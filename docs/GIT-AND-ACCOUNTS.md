@@ -189,7 +189,7 @@ One thread of the server (`bs.maintenance`) does it, one repository at a time. I
 - **Space.** Nothing begins if the new packs could fill the disk: 100 MB have to be left for pushes.
 - **A failure** is in the log once, and in the table `maintenance` until it works again, where `doctor` finds it. The next try comes after an hour, then after two, and so on up to a day.
 - **Stopping.** `Engine.halt()` ends the Git process of the maintenance. Its unfinished files go at the next run.
-- Leftovers of a crash (temporary files, quarantine directories, lock files) go after two days. An old lock would otherwise block its ref for good.
+- Leftovers of a crash (temporary files, quarantine directories, lock files) go after two days. An old lock would otherwise block its ref for good. So do the small files beside a pack that is gone. A pack that lost its index gets a new one and is never deleted for that, because it may have objects that are nowhere else.
 - Refs stay in files of their own. `git pack-refs` would hold locks that a push needs. Repositories with very many refs may want it one day.
 
 ## Backup

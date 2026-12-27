@@ -173,11 +173,12 @@ priv fn check_modes(l: bs.store.Layout, known: Known) -> Vec<Finding> needs { st
     let name = REPOSITORY_CHECK
     let (open, foreign): (Vec<str>, Vec<str>) = ([], [])
     let writable = false
-    let owner = owner_and_mode(l.root)?
+    // The data directory itself may be a link.
+    let owner = owner_and_mode(l.root, .ReadNonBlock)?
     for r in known.repositories {
         let top = l.repository(r.storage_key)
         for path in [std.path.parent(top) ?? l.root, top.clone(), "$top/refs", "$top/objects", "$top/objects/pack"] {
-            let there = owner_and_mode(path) catch { std.sys.IoError { kind: .NotFound, .. } => continue, e => fail e }
+            let there = owner_and_mode(path, .ReadNonBlockNoFollow) catch { std.sys.IoError { kind: .NotFound, .. } => continue, e => fail e }
             if there.0 != owner.0 && !foreign.contains(path) { foreign.push(path.clone()) }
             if there.1 & 63 != 0 && !open.contains(path) { open.push(path.clone()) }
             if there.1 & 18 != 0 { writable = true }
@@ -200,8 +201,8 @@ priv fn check_modes(l: bs.store.Layout, known: Known) -> Vec<Finding> needs { st
 }
 
 /// The number of the owner and the mode of a directory.
-priv fn owner_and_mode(path: str) -> (u32, u32) needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
-    let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
+priv fn owner_and_mode(path: str, how: std.sys.OpenHow) -> (u32, u32) needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, how)?
     defer std.sys.Fs.close_quiet(move fd)
     let mode = std.sys.Fs.stat_fd(fd)?.mode.to_u32() & 511
     (std.sys.stat_uid(fd.fstat() catch { e => fail std.sys.io_of(e.code, path) }), mode)

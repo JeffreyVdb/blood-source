@@ -109,6 +109,38 @@ test "what a crash left is removed when it is old, and nothing else" {
     }
 }
 
+test "a pack that lost its index gets it back, and what is left of a deleted pack goes" {
+    provide { TestMachine } {
+        provide { Engine.Of(test_git()?), Git } {
+            let tmp = std.r#test.TempDir.with_prefix("vcs")?
+            defer { tmp.close()? }
+            let repo = VersionControl.create(tmp.join("r.git")?, branch("main"), .Sha1)?
+            let one = commit_on(repo, .None, 0, "one", [write_file(path("a"), "1")])?
+            VersionControl.change_refs(repo, [point(branch("main"), .Any, .Some(one))], "")?
+            VersionControl.drop_replaced(repo, VersionControl.repack(repo)?)?
+            VersionControl.drop_packed(repo)?
+            let dir = "${repo.dir}/objects/pack"
+            let old = std.sys.FileTime.At(std.time.Timestamp { ns: 1_600_000_000_000_000_000 })
+            let pack = ""
+            for e in std.sys.Fs.list(dir)? {
+                if e.name.ends_with(".idx") || e.name.starts_with("multi-pack-index") { std.sys.Fs.remove("$dir/${e.name}")? }
+                if e.name.ends_with(".pack") { pack = e.name.clone() }
+            }
+            for name in ["pack-gone.rev", "pack-gone.mtimes", "pack-new.rev"] { std.sys.Fs.write("$dir/$name", [])? }
+            assert !VersionControl.fsck(repo, .Connectivity)?.is_empty()
+
+            // It could be one that a push is just bringing.
+            assert VersionControl.remove_stale(repo, 172_800)?.is_empty()
+            assert !VersionControl.fsck(repo, .Connectivity)?.is_empty()
+
+            for name in [pack.clone(), "pack-gone.rev", "pack-gone.mtimes"] { std.sys.Fs.set_times("$dir/$name", old, old)? }
+            assert VersionControl.remove_stale(repo, 172_800)?.len() == 2
+            assert VersionControl.fsck(repo, .Connectivity)?.is_empty()
+            assert !std.sys.Fs.exists("$dir/pack-gone.rev")? && std.sys.Fs.exists("$dir/pack-new.rev")? && std.sys.Fs.exists("$dir/$pack")?
+        }
+    }
+}
+
 test "fsck finds what is missing, damaged and wrong" {
     provide { TestMachine } {
         provide { Engine.Of(test_git()?), Git } {

@@ -250,11 +250,17 @@ def killed_at_any_moment():
                 kills += 1
                 p.wait()
             repos.fsck(r.path)
-            assert repos.refs(r.path)["refs/heads/main"] == repos.git("-C", r.work, "rev-parse", "HEAD")
+            found, pushed = repos.refs(r.path)["refs/heads/main"], repos.git("-C", r.work, "rev-parse", "HEAD")
+            assert found == pushed, (found, pushed)
         assert kills > 5, kills
+        # Git runs in a group of its own, so it survives the kill and finishes what it was doing.
+        while subprocess.run(["pgrep", "-f", r.path], stdout=subprocess.DEVNULL).returncode == 0:
+            assert time.monotonic() < end + 30, "a Git process does not end"
+            time.sleep(0.02)
         # Whatever they left goes with the next one.
         assert maintain(data, "--full")[0]["result"] == "done"
-        assert len(repos.packs(r.path)) <= 2 and not [x for x in os.listdir(r.path + "/objects/pack") if "tmp" in x]
+        left = sorted(os.listdir(r.path + "/objects/pack"))
+        assert len(repos.packs(r.path)) <= 2 and not [x for x in left if "tmp" in x], left
         repos.fsck(r.path)
         return f"{kills} kills in {n} runs"
 

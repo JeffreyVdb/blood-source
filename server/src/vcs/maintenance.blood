@@ -286,13 +286,45 @@ priv fn measure_objects(repo: Repository) -> ObjectCount needs { Machine } fails
 }
 
 /// Removes what a crash left behind and nobody will finish: temporary files, the directories of
-/// broken pushes, and locks. Only what is older than `older_than_s`, which has to be longer than
-/// anything may run: two days. Answers what it removed, below the directory of the repository.
+/// broken pushes, locks, and what belongs to a pack that is gone. Only what is older than
+/// `older_than_s`, which has to be longer than anything may run: two days. A pack that lost its index
+/// gets a new one, because it may have objects that are nowhere else. Answers what it removed, below the directory of the repository.
 priv fn remove_leftovers(repo: Repository, older_than_s: u64) -> Vec<str> needs { Machine, std.sys.Clock } fails { Error } {
     let before = std.sys.Clock.wall().ns - ns_of(std.num.min<u64>(older_than_s, 1_000_000_000) * 1000).to_i64()
     let removed: Vec<str> = []
-    stale_in(repo.dir, "", before, mut removed) catch { e => fail system("remove old temporary files", e) }
+    let lost = try {
+        stale_in(repo.dir, "", before, mut removed)?
+        halves_in(repo, before, mut removed)?
+    } catch {
+        e => fail system("remove old temporary files", e),
+    }
+    for pack in lost { long(repo, ["index-pack", pack.clone()])? }
     removed
+}
+
+/// A pack is several files, and a crash can come between them. Removes those whose pack is gone, and
+/// answers the packs without an index: Git does not use them.
+priv fn halves_in(repo: Repository, before: i64, mut removed: Vec<str>) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let below = "objects/pack/"
+    let entries = std.sys.Fs.list("${repo.dir}/$below")?
+    let names: std.Set<str> = std.Set.new()
+    for e in entries { names.insert(e.name.clone()) }
+    let lost: Vec<str> = []
+    for e in entries {
+        if !e.name.starts_with("pack-") { continue }
+        let dot = e.name.find(".") ?? continue
+        let (name, ending) = (e.name[0..dot].clone(), e.name[dot..e.name.len()].clone())
+        let is_lost = ending == ".pack" && !names.contains("$name.idx")
+        let is_rest = (ending == ".rev" || ending == ".mtimes" || ending == ".bitmap") && !names.contains("$name.pack")
+        if !is_lost && !is_rest { continue }
+        let path = "${repo.dir}/$below${e.name}"
+        let st = std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => continue }
+        if st.modified.ns >= before { continue }
+        if is_lost { lost.push(path); continue }
+        std.sys.Fs.remove(path)?
+        removed.push("$below${e.name}")
+    }
+    lost
 }
 
 /// `below` is empty or ends with `/`.
