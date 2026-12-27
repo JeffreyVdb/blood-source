@@ -240,6 +240,66 @@ One thread of the server (`bs.maintenance`) does it, one repository at a time. I
 - Leftovers of a crash (temporary files, quarantine directories, lock files) go after two days. An old lock would otherwise block its ref for good. So do the small files beside a pack that is gone. A pack that lost its index gets a new one and is never deleted for that, because it may have objects that are nowhere else.
 - Refs stay in files of their own. `git pack-refs` would hold locks that a push needs. Repositories with very many refs may want it one day.
 
+## Activity
+
+`bs.activity` knows how many commits each address made on each day in each repository. The heat map on a profile shows them.
+
+**What counts.** Commits that the default branch leads to, merges too, by the address of the author, on the day of the author's date in the author's own time zone. Upper and lower case do not matter in addresses. A commit without a date that Git can read, or from before 1970 or after 2099, does not count. A zone of a day or more is taken as UTC.
+
+**Whose they are** is found when somebody asks. An account has its confirmed addresses, and `<name>@noreply.<host>` for its name and its earlier names. So an address that is confirmed today brings its past along. For an organisation, everybody's commits in its repositories count.
+
+**Who sees what.** Every query has the condition `bs.access.visible_repositories`, so each viewer gets their own numbers. Nothing says that there is more. A test compares the numbers with `decide` for strangers, people, agents, limited tokens and administrators. A token needs `read:user` and `read:repository`, and without them the answer is 403.
+
+**The period.** The last 53 weeks end today in UTC, or tomorrow if a commit has that date already, because it was made in the east. Commits with a later date do not show until their day comes.
+
+**The tables** (migration 4):
+
+| Table | |
+|---|---|
+| `commit_addresses` | Addresses in lower case. Empty ones and those of more than 320 bytes share one row |
+| `commit_tallies` | One count of a repository, and the commit up to which it goes |
+| `commit_counts` | Address, day, tally, number of commits. The key begins with address and day, for people; an index begins with the tally, for organisations |
+| `commit_count_work` | Repositories that somebody wants counted anew, and those that could not be counted |
+
+None of them refers to an account. All of it is derived from the repositories.
+
+**How it counts.** One thread looks for new events four times a second.
+
+- **A push that moves the default branch forward** adds its commits. The counts, the commit up to which they go, and the position in `event_consumers` change in one transaction. Git has ended by then.
+- **Everything else** is found by comparison: is the commit of the tally the one of the default branch? If not, and it is not an ancestor either, the repository is counted anew. That covers forced pushes, another default branch, a restored repository, one that was never counted, and a database from before migration 4. The comparison runs at the start, once a minute, and when an event says that it is needed.
+- **A whole count** goes into a new tally, in transactions of at most 1,000 rows. The last one puts it in the place of the old, which is shown until then and cleared away later. Pushes to other repositories are counted meanwhile. After a crash the unfinished tally is cleared away, and the count begins again.
+- **A deleted repository** keeps its counts and does not show, because nobody may see it. Purging it ends them.
+- **A failure** is in the log and in `commit_count_work`, and `doctor` names it. It is tried again after a minute, then after two, and so on up to a day. Other repositories are not kept waiting.
+- **Stopping** ends Git with `Engine.halt()`.
+
+`blood-source activity rebuild [OWNER/NAME]` counts anew, one repository or all. The running server does it; without one, the command does it itself with the server's lock. The wish is a row, so a restart does not forget it. The exit code is 3 if a repository could not be counted.
+
+**Tests.** `tests/activity/run.py` kills the server at random moments of pushes and compares what is in the database with `git log`, before and after the next start.
+
+### The answers
+
+`GET /api/blood-source/v1/accounts/{username}/activity`, with `?year=2026` or without:
+
+```json
+{"account": "ada", "from": "2025-12-22", "to": "2026-12-27", "year": null,
+ "days": [{"date": "2026-03-01", "commits": 3}], "total": 3,
+ "longest_streak": {"days": 1, "from": "2026-03-01", "to": "2026-03-01"},
+ "years": [2026, 2024]}
+```
+
+`days` has only days with commits, the oldest first. `longest_streak` is `null` without commits, and the latest of several. `years` does not depend on the period.
+
+With `?day=2026-03-01`:
+
+```json
+{"account": "ada", "day": "2026-03-01", "total": 3, "more": false,
+ "repositories": [{"owner": "ada", "name": "site", "full_name": "ada/site", "private": false, "commits": 3}]}
+```
+
+At most 100 repositories, those with the most commits first. `more` is true if there are others. A year outside 1970 to 2099, a day that does not exist, or both at once are answered with 422.
+
+`GET /api/v1/users/{username}/heatmap` has `[{"timestamp": 1772366400, "contributions": 3}]` for the last 53 weeks, one entry for each day, at noon in UTC.
+
 ## Backup
 
 Two parts, in this order: the database, then every repository that the copy of the database names, deleted ones included. [BACKUP.md](BACKUP.md) explains how to use it.
@@ -282,6 +342,18 @@ All branches and tags of two public repositories were pushed at once into a new 
 | After one more small push | 2.2 s, 0.4 MB more | 13 s, 0.2 MB more |
 | `backup verify` | 20 s, 520 MiB | 87 s, 1.6 GiB |
 | `restore` | 2.7 s | 13 s |
+
+**Activity**, on the same machine and day:
+
+| | |
+|---|---|
+| Counting rust-lang/rust, 353,010 commits by 9,152 addresses | 3.5 s. The server's memory stayed at 18 MiB, Git took 305 MiB with mapped packs |
+| Counting 300,000 generated commits | 3.3 s. The server went from 19 to 32 MiB, Git took 95 MiB |
+| Small pushes to another repository, alone and during that count | median 0.17 s and 0.19 s |
+| One more commit in that repository | counted 0.02 s after the push, in one try. At most about 0.3 s later is expected, as the thread looks every 0.25 s |
+| Stopping the server during a count | 0.1 s |
+| Answer for a person, over HTTP, with 8.2 million commits in 4.0 million rows and 3,000 repositories | median 0.8 to 1.3 ms for a year, 0.3 ms for a day. The first ones took up to 45 ms |
+| The same for an organisation with 1,000 of these repositories | median 41 to 74 ms for a year, 2 ms for a day |
 
 - What makes clones faster is the bitmap, which the first maintenance writes. The number of packs did not matter up to 300.
 - After any change, a backup takes as long as Git needs to check that everything is there.

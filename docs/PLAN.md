@@ -73,7 +73,7 @@ Every phase ends with a working program, its tests, and up-to-date documentation
 - **One place decides who may do what:** `bs.access.decide`. Whoever may not read a repository gets the answer for something that does not exist, on every path.
 - **A push** is written down before Git starts. A hook shows the changes to the server, which can refuse them. Git's answer is held back until everything is on disk and recorded. A push that a crash interrupts is compared with the repository at the next start.
 - **Replaced commits** are kept for 30 days by refs under `refs/blood-source/kept/`, which clients do not see in lists.
-- **Events** are recorded in the transaction of the change itself. Search, webhooks and CI follow them with `bs.events.unread` and `advance`; both are private until something uses them, because lint refuses unused functions.
+- **Events** are recorded in the transaction of the change itself. Search, webhooks and CI follow them with `bs.events.unread` and `advance`, as `bs.activity` does.
 - **Git 2.43 or later** is needed. Every Git that the server starts holds a lock, so that the next start ends those that a crash left running before it repairs anything.
 - **New repositories are private** unless the request says `private: false`.
 - **Three roles in an organisation:** owners, writers and readers. The compatible API shows them as three teams.
