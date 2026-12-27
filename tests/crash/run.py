@@ -71,8 +71,9 @@ class Person:
         name = f"r{self.number}-{self.made}-{self.rng.randrange(1 << 30)}"
         try:
             made = self.t.w.create(name)
-        except (OSError, accounts.http.client.HTTPException):
-            return self.failed("create")
+        except (OSError, accounts.http.client.HTTPException, AssertionError) as e:
+            # Also a 500, if only its Git was killed.
+            return self.failed(e)
         self.t.counts["created"] += 1
         # The first branch becomes the default one, which cannot be deleted.
         ref = "refs/heads/main"
@@ -161,6 +162,30 @@ def orphans(top, way, stage):
         # The same refs can be changed at once.
         w.git("bob", "push", "-q", "--force", w.url("bob/tool", "bob", way), "main", "main:refs/heads/new", "main:refs/heads/old", cwd=here)
         assert set(w.check(r).values()) == {new}
+    finally:
+        w.close()
+
+
+def half_a_repository(top):
+    """The server dies while `git init` runs, which goes on writing into `tmp` while the next one starts."""
+    top = Path(top) / "init"
+    top.mkdir()
+    w = World(top)
+    try:
+        w.start()
+        w.server.kill()
+        place = w.data / "tmp" / ("a" * 32 + ".git")
+        script = 'exec 9< "$1"; flock -s 9; n=0; while mkdir -p "$2/objects" 2> /dev/null || true; do n=$((n + 1)); : > "$2/objects/$n"; done'
+        for _ in range(5):
+            # As every Git of the server, it holds the lock by which the next server finds it.
+            job = subprocess.Popen(["bash", "-c", script, "bash", w.data / "git.lock", place], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            while not (place / "objects" / "50").exists():
+                assert job.poll() is None, "the writer ended by itself"
+                time.sleep(0.005)
+            w.start()
+            assert job.wait(5) == -signal.SIGKILL, "it was not ended"
+            assert not place.exists(), "half a repository was left"
+            w.server.kill()
     finally:
         w.close()
 
@@ -311,7 +336,7 @@ def main():
     counts = collections.Counter()
     try:
         with concurrent.futures.ThreadPoolExecutor(SIDE_BY_SIDE) as pool:
-            for job in [pool.submit(orphans, top, way, stage) for way in WAYS for stage in ("prepared", "committed")]:
+            for job in [pool.submit(half_a_repository, top), *(pool.submit(orphans, top, way, stage) for way in WAYS for stage in ("prepared", "committed"))]:
                 job.result()
             print("ok      a Git that outlives its server changes nothing after the next start", flush=True)
             for one in [pool.submit(lambda n: Torment(top, n).run(), n) for n in range(SIDE_BY_SIDE)]:

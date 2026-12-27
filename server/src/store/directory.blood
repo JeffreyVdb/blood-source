@@ -227,6 +227,21 @@ priv const NEW_DATABASE: str = "new.db"
 priv const NEW_SNAPSHOT: str = "snapshot.db"
 priv const NEW_IDENTITY: str = "installation"
 
+/// Removes the repositories in `tmp` that an earlier process began, and answers how many stay. A Git
+/// that outlived a killed server can still be writing one of them. That must not keep anybody from
+/// starting: the names are never used again, so it does no harm.
+pub fn remove_new_repositories(l: Layout) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    let stay: u64 = 0
+    for entry in std.sys.Fs.list(l.tmp)? {
+        if !(entry.kind is .Dir) || !is_new_repository(entry.name) { continue }
+        // Does not follow links, also not inside.
+        std.sys.Fs.remove_tree(std.path.join(l.tmp, entry.name)) catch {
+            e => if e.kind is .NotEmpty | .NotFound { stay += 1 } else { fail e },
+        }
+    }
+    stay
+}
+
 /// Creates the directories inside, and removes what an earlier process left in `tmp`. Only for the
 /// holder of the lock, and only once the directory is known to be ours.
 priv fn prepare_inside(l: Layout) needs { std.sys.Fs } fails { Error } {
@@ -234,12 +249,10 @@ priv fn prepare_inside(l: Layout) needs { std.sys.Fs } fails { Error } {
         for path in [l.tmp.clone(), l.snapshots.clone(), l.repositories.clone()] {
             if !std.sys.Fs.exists(path)? { std.sys.Fs.create_dir_mode(path, PRIVATE)? }
         }
+        let _ = remove_new_repositories(l)?
         for entry in std.sys.Fs.list(l.tmp)? {
             let path = std.path.join(l.tmp, entry.name)
-            if is_new_repository(entry.name) {
-                // Does not follow links, also not inside.
-                if entry.kind is .Dir { std.sys.Fs.remove_tree(path)? }
-            } else if entry.kind is .File && is_temporary(entry.name) { std.sys.Fs.remove(path)? }
+            if entry.kind is .File && !is_new_repository(entry.name) && is_temporary(entry.name) { std.sys.Fs.remove(path)? }
         }
         sync_dir(l.root)?
         if !std.sys.Fs.exists(l.identity)? { sync_above(l)? }
