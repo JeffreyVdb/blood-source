@@ -273,10 +273,8 @@ priv fn lists_refs(call: httpd.Call, is_zipped: bool) -> bool {
     if !is_zipped { return is_listing(start) }
     let decoder = std.compress.gzip.Decoder.with_options(std.compress.gzip.Options { max_out: std.u64.MAX })
     let out: Vec<u8> = []
-    try {
-        let _ = decoder.push_bounded(start, 64, mut out)?
-        is_listing(out)
-    } catch { _ => false }
+    let is_zip = (try decoder.push_bounded(start, 64, mut out)).is_ok()
+    is_zip && is_listing(out)
 }
 
 /// The first line of a request, with its length in front: `0014command=ls-refs`, with or without its end.

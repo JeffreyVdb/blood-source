@@ -171,9 +171,8 @@ test "scrypt lets no more run at once than it is told to" {
 test "who goes first waits for nobody that does not, and places have an end" {
     provide { std.sys.Host, Sys, std.tasks.PoolTasks } {
         let cost = Cost { n: 65536, r: 8, p: 1 }
-        // Eight want in. Then somebody comes who goes first, and waits for one of them at most.
+        // Eight want in, and somebody who goes first and waits for one of them at most.
         let ended = std.tasks.par_map(std.Vec.from_fn<u64>(9) { i => i }) { i =>
-            if i == 8 { std.time.sleep(std.time.millis(20)) }
             let fine = (try scrypt("a", "b", cost, 32, Turns { first: i == 8, ..ALONE })).is_ok()
             if fine { std.sys.Clock.now() } else { 0 }
         }

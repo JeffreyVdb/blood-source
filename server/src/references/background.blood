@@ -27,7 +27,7 @@ pub bundle Following = { sql.Db, bs.vcs.VersionControl, bs.vcs.Engine, std.sys.C
 pub fn follow_pushes(l: bs.store.Layout, site: str) needs { Following } {
     let failed: i64 = 0
     // What was there at the start may be what ended the server.
-    let old = bs.events.newest() catch { _ => std.i64.MAX }
+    let old = bs.events.newest() ?? std.i64.MAX
     let tries: u64 = 0
     while !bs.vcs.Engine.is_halted() {
         let seen = bs.store.Bell.heard(bs.store.NEW_EVENTS)
