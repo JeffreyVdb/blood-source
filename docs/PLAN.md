@@ -80,12 +80,12 @@ Every phase ends with a working program, its tests, and up-to-date documentation
    **3b. First impression.** The README as a shop window, installation in one step, and a fair benchmark against Forgejo and Gitea (see below). Runs beside phase 4, because it touches other files.
 4. **Issues and merge requests.** Issues, labels, milestones, assignees, comments, Kanban board with drag and keyboard. Merge requests with reviews, line comments, merge methods, conflicts, checks and protected branches. The Forgejo API that T3 Code, `fj` and `gt` need, with tests that run the real command lines. Webhooks. Forks, and merge requests from them. The settings marked 4 in [SETTINGS.md](SETTINGS.md).
    **Then it is deployed, and the project moves onto itself.** GitHub becomes a mirror. Later phases are pushed to Blood Source.
-   **4b. Large files and full settings.** Git LFS and fast clones (see below). Everything in [SETTINGS.md](SETTINGS.md) that is marked 4b: deploy keys, mirrors, tag protection, releases with assets, wiki, templates, topics, stars and notifications, chat webhooks. It is built after the first deployment.
+   **4b. Large files and full settings.** Git LFS and fast clones (see below). Everything in [SETTINGS.md](SETTINGS.md) that is marked 4b: deploy keys, mirrors, tag protection, releases with assets, wiki, templates, topics, stars and notifications, chat webhooks. It is built after the first deployment. Then `blood-source import` for [moving from Forgejo or Gitea](#moving-from-forgejo-or-gitea), which each later phase extends.
 5. **Actions and runner.** Workflow parser, expressions, scheduler, runner in rootless containers, `uses:` actions, matrices, services, secrets, artifacts, caches, re-runs, cancelling, statuses as checks. Approval for outside contributors.
 6. **Logs, easy runners, agents.** Log store, live streaming, search in logs, failed-step summaries, `blood-source` commands made for agents, adding a runner with one command, finding machines through Tailscale. The project's own CI moves over.
 7. **Code search and MCP.** What [AGENT-ACCESS.md](AGENT-ACCESS.md) describes: Zoekt's query language over a trigram index, and an MCP server.
    **7b. Packages.** Container images and generic files first, on the store for large files. Others by demand.
-8. **Release.** Whole-system review for security, data safety, speed and accessibility. Install and upgrade guides, signed release builds, each made on a machine of its architecture, Forgejo import if it fits.
+8. **Release.** Whole-system review for security, data safety, speed and accessibility. Install and upgrade guides, signed release builds, each made on a machine of its architecture.
 
 ### Decided in phase 1
 
@@ -186,6 +186,30 @@ Asked for by the user on 2026-12-27: like the cron tasks of Forgejo, but quick, 
 Each step has tests with `kill -9` of `serve`, the worker and Git at every stage. If the probe shows no safe way for full repacks, those stay in `serve`.
 
 **Against the worker:** repeating a repack costs little (34 s for rust-lang/rust, 5 s for git/git), and restarts are rare. It is built all the same, because mirrors and indexes take longer, and because its memory can be limited apart from the server's.
+
+### Moving from Forgejo or Gitea
+
+Asked for by the user on 2026-12-27: copy everything from an existing Forgejo to Blood Source, try it beside the old server, and switch later. Planned by GPT-6.3 Astra from a real server. It becomes a command that every Forgejo and Gitea user can run, `blood-source import`. It is built in steps, and the first copy comes after phase 4b, not only at the release.
+
+- **The old server is only read.** The import never changes, stops, archives or redirects anything there. Moving the remotes and archiving the old repositories is for people to do.
+- **From its data directory**, on the same machine or from a backup: a snapshot of the database made with SQLite's backup API, and the files. The API alone leaves out hidden refs, original numbers and dates, and packages that belong to no repository. The snapshot has secrets in it: it stays on that machine, readable by the import only, and is deleted afterwards. The layout is learned from a running server and its documentation, never from its source.
+- **Everything keeps its identity:** object ids, every ref with `refs/pull/*`, tags, numbers with their gaps, authors, dates, and the ids that files and attachments are addressed by. An author without an account here stays a name. Accounts are joined only when somebody says so, never because an address matches.
+- **`plan` first, then `apply`.** `plan` changes nothing and says what would be copied, what cannot be, and which names are taken. After a kill `apply` goes on where it was; run twice, it changes nothing the second time. Only `serve` writes, as always.
+- **Nothing starts by itself.** An import sends no webhooks or mail and starts no workflows. Schedules, webhooks, mirrors and Actions arrive switched off, with their settings, and the owner turns them on for each repository. Otherwise two servers would deploy, publish and clean up at once.
+- **Secrets are not copied.** Their names arrive, marked as missing a value.
+- **Nobody sees more than before.** Where the old server asks everybody to sign in, its public repositories arrive private.
+- **Catching up:** a later run brings what is new on the old server. What was changed on both sides is reported and left alone, for that repository only. Nothing here is overwritten without being asked.
+- **Proof:** a second program, which shares no code with the import, compares both sides: every ref and object, the hash of every large file, attachment and package, and every issue, comment and setting. Its report also says for each repository which features it uses and whether they were tried here.
+- **Two servers on one machine** need different users for SSH: `ssh.user` can be something other than `git`.
+
+| After | The import can copy |
+|---|---|
+| Phase 4b | Accounts, repositories, large files, issues, merge requests with their history, attachments, releases, wikis, settings. The first copy to try |
+| Phase 5 | Settings of Actions, names of secrets, schedules, all switched off |
+| Phase 6 | Earlier runs and their logs |
+| Phase 7b | Packages. The first copy that is complete |
+
+The tests need made-up servers of the newest Forgejo and Gitea and of the version before, kills at each step, a full disk, and names that are already taken.
 
 ### README, installation and benchmark (phase 3b)
 
