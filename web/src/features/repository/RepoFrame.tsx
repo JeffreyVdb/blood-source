@@ -97,6 +97,16 @@ export default function RepoFrame(props: RouteSectionProps) {
         keys: 'g i',
       });
     }
+    if (now.has.merge_requests) {
+      list.push({
+        words: t.mergeRequests,
+        icon: 'pull',
+        to: `${at}/pulls`,
+        count: now.open.merge_requests,
+        current: /^\/pulls(\/|$)/.test(rest),
+        keys: 'g m',
+      });
+    }
     if (now.has.board) {
       list.push({
         words: t.board,

@@ -225,6 +225,10 @@ pub service Merges {
     /// The one for these branches, an open one if there is one, else the newest.
     fn find(who: bs.access.Subject, repository: i64, base: str, head: Head) -> Shown fails { bs.work.Failure };
     fn list(who: bs.access.Subject, repository: i64, filter: Filter) -> bs.db.Listed<Shown> fails { bs.work.Failure };
+    /// What stands in its way and what `who` may do about it. Ask [[Merges.get]] first, which looks at the branches.
+    fn outlook(who: bs.access.Subject, repository: i64, number: i64) -> Outlook fails { bs.work.Failure };
+    /// What a list says about those with these numbers, in this order.
+    fn glances(who: bs.access.Subject, repository: i64, numbers: Vec<i64>) -> Vec<Glance> fails { bs.work.Failure };
     /// What stands in the way of merging it now.
     fn standing(who: bs.access.Subject, repository: i64, number: i64) -> Standing fails { bs.work.Failure };
     /// The rows of the open merge requests that `who` opened, in all repositories, and that have this trouble.
@@ -259,6 +263,8 @@ pub layer Merges.Live: Merges needs { Parts } {
     fn get(who: bs.access.Subject, repository: i64, number: i64) -> Shown fails { bs.work.Failure } { show_one(who, repository, number)? }
     fn find(who: bs.access.Subject, repository: i64, base: str, head: Head) -> Shown fails { bs.work.Failure } { find_one(who, repository, base, head)? }
     fn list(who: bs.access.Subject, repository: i64, filter: Filter) -> bs.db.Listed<Shown> fails { bs.work.Failure } { list_some(who, repository, filter)? }
+    fn outlook(who: bs.access.Subject, repository: i64, number: i64) -> Outlook fails { bs.work.Failure } { look_ahead(who, repository, number)? }
+    fn glances(who: bs.access.Subject, repository: i64, numbers: Vec<i64>) -> Vec<Glance> fails { bs.work.Failure } { glances(who, repository, numbers)? }
     fn standing(who: bs.access.Subject, repository: i64, number: i64) -> Standing fails { bs.work.Failure } { standing_of(who, repository, number)? }
     fn in_trouble(who: bs.access.Subject, trouble: Trouble, page: bs.db.Page) -> bs.db.Listed<i64> fails { bs.work.Failure } { troubled(who, trouble, page)? }
     fn edit(who: bs.access.Subject, repository: i64, number: i64, change: Edit) fails { bs.work.Failure } { change_one(who, repository, number, change)? }

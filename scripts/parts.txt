@@ -64,3 +64,4 @@ required file tests/clients/world.py
 required file tests/clients/shapes.json
 required file scripts/clients.lock
 required file scripts/fetch-clients
+required file tests/whole/run.py

@@ -37,6 +37,8 @@ pub service Statuses {
     fn list(who: bs.access.Subject, repository: i64, commit: str, state: str, order: Order, page: bs.db.Page) -> bs.db.Listed<Status> fails { bs.work.Failure };
     /// The last one for each context, see [[latest]].
     fn last(who: bs.access.Subject, repository: i64, commit: str) -> Vec<Status> fails { bs.work.Failure };
+    /// The names of checks that reported lately, whatever they said, in the order of the alphabet. To choose from.
+    fn contexts(who: bs.access.Subject, repository: i64) -> Vec<str> fails { bs.work.Failure };
 }
 
 pub layer Statuses.Live: Statuses needs { sql.Db, std.sys.Clock } {
@@ -48,7 +50,19 @@ pub layer Statuses.Live: Statuses needs { sql.Db, std.sys.Clock } {
         let _ = bs.work.allowed(who, repository, .ReadRepository)?
         latest(repository, commit)?
     }
+    fn contexts(who: bs.access.Subject, repository: i64) -> Vec<str> fails { bs.work.Failure } {
+        let _ = bs.work.allowed(who, repository, .ReadRepository)?
+        [c.context.clone() for c in bs.work.all<Context>(sql"SELECT DISTINCT context FROM
+            (SELECT context FROM commit_statuses WHERE repository_id = $repository ORDER BY id DESC LIMIT $LATELY) ORDER BY context LIMIT $MOST_CHOICES")?]
+    }
 }
+
+/// How many statuses [[Statuses.contexts]] looks at, and how many names it answers.
+priv const LATELY: i64 = 2000
+priv const MOST_CHOICES: i64 = 100
+
+@derive(sql.Row)
+priv struct Context { context: str }
 
 pub fn is_state(word: str) -> bool { ["pending", "success", "error", "failure", "warning", "skipped"].any({ s => s == word }) }
 

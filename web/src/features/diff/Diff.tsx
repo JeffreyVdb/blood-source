@@ -11,6 +11,7 @@ import { isPhone } from '../../design/media';
 import { watchNear } from '../../design/near';
 import { Picker, type Choice } from '../../design/Picker';
 import { Counts, File, KINDS } from './File';
+import type { Notes } from './notes';
 import { readPlace, writePlace, type Place } from './place';
 import type { FileState } from './state';
 import { stateOf } from './state';
@@ -64,7 +65,13 @@ function leadTo(to: () => Element | null | undefined, block: ScrollLogicalPositi
  * What changed between two commits: the list of the files, and each with its lines. `#path` in
  * the address leads to a file, `#path:R10-R12` to lines of the new one, with `L` of the old one.
  */
-export function Diff(props: { repo: Repo; diff: DiffData; ignoresSpace: boolean }) {
+export function Diff(props: {
+  repo: Repo;
+  diff: DiffData;
+  ignoresSpace: boolean;
+  /** What a review puts into it. */
+  notes?: Notes;
+}) {
   const location = useLocation();
   const navigate = useNavigate();
   const preload = usePreloadRoute();
@@ -233,6 +240,7 @@ export function Diff(props: { repo: Repo; diff: DiffData; ignoresSpace: boolean 
             ignoresSpace={props.ignoresSpace}
             place={place()}
             onPick={pick}
+            notes={props.notes}
           />
         )}
       </For>

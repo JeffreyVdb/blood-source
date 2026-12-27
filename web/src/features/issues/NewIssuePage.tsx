@@ -3,7 +3,7 @@ import { createMemo, createSignal, For, Show, untrack } from 'solid-js';
 import * as d from '#texts/discussion';
 import * as t from '#texts/new-issue';
 import type { Repo } from '../../api/shapes';
-import type { IssueChoices, NewIssueData, Template } from '../../api/shapes-issues';
+import type { NewIssueData, Template } from '../../api/shapes-issues';
 import { pointAddress, repoAddress } from '../../app/addresses';
 import { Answered } from '../../app/Answered';
 import { createForm } from '../../app/form';
@@ -17,6 +17,7 @@ import { forgejo, getChoices, ours } from '../discussion/api';
 import { change } from '../../api/page';
 import { createDraft } from '../discussion/draft-form';
 import { DraftNote } from '../discussion/DraftNote';
+import { parsed, withChange } from '../discussion/facts-of-new';
 import { Facts, type FactChange, type FactsOf } from '../discussion/Facts';
 import { LabelChips } from '../discussion/LabelChip';
 import { MarkdownEditor } from '../discussion/MarkdownEditor';
@@ -297,39 +298,6 @@ function Write(props: { data: NewIssueData; template?: Template; query: URLSearc
 }
 
 const PLAIN = { description: '', exclusive: false, archived: false, shared: false };
-
-function parsed(text: string | undefined): FactsOf | undefined {
-  try {
-    const facts = JSON.parse(text ?? '') as FactsOf;
-    return Array.isArray(facts.labels) && Array.isArray(facts.assignees) ? facts : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-/** The same as the server does for an issue that is there, for one that is still being written. */
-async function withChange(
-  now: FactsOf,
-  change: FactChange,
-  choices: () => Promise<IssueChoices>,
-): Promise<FactsOf> {
-  if ('due' in change) return { ...now, due_at: change.due && `${change.due}T23:59:59Z` };
-  const { labels, writers, milestones } = await choices();
-  if ('labels' in change)
-    return {
-      ...now,
-      labels: [...now.labels, ...labels].filter(
-        ({ id }, at, all) =>
-          change.labels.includes(id) && all.findIndex((label) => label.id === id) === at,
-      ),
-    };
-  if ('assignees' in change)
-    return {
-      ...now,
-      assignees: writers.filter(({ account }) => account && change.assignees.includes(account)),
-    };
-  return { ...now, milestone: milestones.find(({ id }) => id === change.milestone) ?? null };
-}
 
 /** The answers to a form as Markdown. The server makes it, as Forgejo's does. */
 async function filled(repo: Repo, { file, fields }: Template, form: FormData): Promise<string> {

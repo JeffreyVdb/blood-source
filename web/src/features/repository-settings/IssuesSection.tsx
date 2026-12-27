@@ -8,13 +8,14 @@ import { createSettingsForm } from '../settings/form';
 import { NotOffered, Part } from '../settings/parts';
 import { changeRepo } from './api';
 
-/** Whether a repository has issues and a board. */
+/** Whether a repository has issues, merge requests and a board. */
 export default function IssuesSection(props: { data: OfRepo }) {
   const repo = () => props.data.repo;
-  const { busy, at, submit, keep } = createSettingsForm<'issues' | 'board'>({
+  const { busy, at, submit, keep } = createSettingsForm<'issues' | 'merges' | 'board'>({
     send: (values) =>
       changeRepo(repo(), {
         has_issues: values.issues === 'on',
+        has_pull_requests: values.merges === 'on',
         has_projects: values.board === 'on',
       }),
     saved: t.savedParts,
@@ -30,6 +31,13 @@ export default function IssuesSection(props: { data: OfRepo }) {
               <span>
                 <strong>{t.issues}</strong>
                 <span class="hint">{t.issuesHint}</span>
+              </span>
+            </label>
+            <label class="choice">
+              <input type="checkbox" name="merges" checked={repo().has.merge_requests} />
+              <span>
+                <strong>{t.mergeRequests}</strong>
+                <span class="hint">{t.mergeRequestsHint}</span>
               </span>
             </label>
             <label class="choice">

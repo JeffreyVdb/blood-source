@@ -141,7 +141,10 @@ function sentence(group: TimelineEntry[], repo: Repo, merge: boolean): JSX.Eleme
     case 'milestone': {
       const link = (id: unknown, title: unknown) => () => (
         <Show when={id} fallback={<strong dir="auto">{word(title)}</strong>}>
-          <a href={`${repoAddress(repo)}/issues?milestone=${String(id)}`} dir="auto">
+          <a
+            href={`${repoAddress(repo)}/${merge ? 'pulls' : 'issues'}?milestone=${String(id)}`}
+            dir="auto"
+          >
             {word(title)}
           </a>
         </Show>

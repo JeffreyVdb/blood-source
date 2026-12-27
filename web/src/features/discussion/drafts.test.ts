@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { dropDraft, readDraft, writeDraft } from './drafts';
+import { draftsBelow, dropDraft, readDraft, writeDraft } from './drafts';
 
 afterEach(() => {
   localStorage.clear();
@@ -41,4 +41,12 @@ it('makes room for the newest when the browser has none left', () => {
   writeDraft('ada', 'new', draft('the one that counts'));
   expect(readDraft('ada', 'new')?.fields.body).toEqual(['the one that counts']);
   expect(readDraft('ada', 'p7')).toBeDefined();
+});
+
+it('finds all drafts below a place', () => {
+  for (const place of ['7/pulls/1/line/a:R1', '7/pulls/1/line/b:L2', '7/pulls/12/line/c:R3'])
+    writeDraft('ada', place, draft('x'));
+  writeDraft('bo', '7/pulls/1/line/d:R4', draft('x'));
+  expect(draftsBelow('ada', '7/pulls/1/line/').toSorted()).toEqual(['a:R1', 'b:L2']);
+  expect(draftsBelow('ada', '7/pulls/2/')).toEqual([]);
 });

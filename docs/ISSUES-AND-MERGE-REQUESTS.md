@@ -145,7 +145,7 @@ Deleting the branch afterwards is a change of its own. It does not happen to the
 - Numbers of comments at lines begin after 1,000,000,000,000. So they are never the number of an entry in the timeline, and an address such as `issues/comments/{id}` can tell them apart.
 - If the last verdict of an account is dismissed, it has none. An approval before it does not come back.
 - A review that was submitted cannot be deleted, only dismissed: by administrators, and by its author.
-- A comment that is deleted can come back for 30 days. If others answered it, an empty place stays where it was.
+- A comment that is deleted can come back for 30 days. If others answered it, an empty place stays where it was. A conversation of which nothing is left is only shown to those who can still bring something of it back.
 
 ## Protected branches
 

@@ -17,6 +17,8 @@ pub fn all_sections() -> Vec<Section> {
     [
         Section { name: "general", needs: .Admin },
         Section { name: "issues", needs: .Admin },
+        Section { name: "merging", needs: .Admin },
+        Section { name: "branches", needs: .Admin },
         Section { name: "people", needs: .Admin },
         Section { name: "hooks", needs: .Admin },
         Section { name: "danger", needs: .Admin },
@@ -47,6 +49,8 @@ pub fn reply_section(mut call: httpd.Call, wanted: str) needs { bs.web.Services 
         "general" => general(mut call, move head, r)?,
         // What is turned on is in the head of every page already.
         "issues" => bs.web.page.reply(mut call, Parts { page: PAGE, section: head.section, sections: head.sections, repo: head.repo })?,
+        "merging" => merging(mut call, move head, me, r)?,
+        "branches" => branches(mut call, move head, me, r)?,
         "people" => people(mut call, move head, me, r)?,
         "hooks" => {
             let (at, view) = bs.web.page.hooks.look(call, me.subject, .Repository(r.id))?
@@ -103,6 +107,47 @@ priv fn facts_of(r: bs.repositories.Repository) -> Facts needs { bs.oversight.Ov
 
 @derive(std.Json)
 priv struct Parts { page: str, section: str, sections: Vec<str>, repo: bs.web.page.RepoShape }
+
+// Merging
+
+/// The names are those of the API, which changes them.
+@derive(std.Json)
+priv struct MergingShape {
+    allow_merge_commits: bool, allow_rebase: bool, allow_rebase_explicit: bool, allow_squash_merge: bool, allow_fast_forward_only_merge: bool,
+    allow_manual_merge: bool, autodetect_manual_merge: bool, allow_rebase_update: bool, default_merge_style: str, default_update_style: str,
+    default_delete_branch_after_merge: bool, default_allow_maintainer_edit: bool, ignore_whitespace_conflicts: bool,
+}
+
+@derive(std.Json)
+priv struct Merging { page: str, section: str, sections: Vec<str>, repo: bs.web.page.RepoShape, merging: MergingShape }
+
+priv fn merging(mut call: httpd.Call, move h: Head, me: bs.identify.Caller, r: bs.repositories.Repository) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let k = bs.web.from_work(try bs.settings.Settings.get(me.subject, r.id))?
+    let merging = MergingShape {
+        allow_merge_commits: k.allow_merge, allow_rebase: k.allow_rebase, allow_rebase_explicit: k.allow_rebase_merge, allow_squash_merge: k.allow_squash,
+        allow_fast_forward_only_merge: k.allow_fast_forward, allow_manual_merge: k.allow_by_hand, autodetect_manual_merge: k.find_merged_by_hand,
+        allow_rebase_update: k.allow_update_rebase, default_merge_style: k.default_method.word(), default_update_style: k.default_update.word(),
+        default_delete_branch_after_merge: k.delete_branch, default_allow_maintainer_edit: k.maintainers_may_edit, ignore_whitespace_conflicts: k.ignore_blanks,
+    }
+    bs.web.page.reply(mut call, Merging { page: PAGE, section: h.section, sections: h.sections, repo: h.repo, merging })?
+}
+
+// Protected branches
+
+@derive(std.Json)
+priv struct Protected {
+    page: str, section: str, sections: Vec<str>, repo: bs.web.page.RepoShape,
+    /// In the order in which they count.
+    rules: Vec<bs.web.protection.RuleShape>,
+    /// Checks that reported lately, to choose from.
+    checks: Vec<str>,
+}
+
+priv fn branches(mut call: httpd.Call, move h: Head, me: bs.identify.Caller, r: bs.repositories.Repository) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let rules = [bs.web.protection.shape_of(one) for one in bs.web.from_work(try bs.protection.Protections.list(me.subject, r.id))?]
+    let checks = bs.web.from_work(try bs.statuses.Statuses.contexts(me.subject, r.id))?
+    bs.web.page.reply(mut call, Protected { page: PAGE, section: h.section, sections: h.sections, repo: h.repo, rules, checks })?
+}
 
 // Webhooks
 

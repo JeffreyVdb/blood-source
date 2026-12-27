@@ -8,7 +8,7 @@ import type { Text } from '../../api/shapes-issues';
 import { createForm } from '../../app/form';
 import { Dialog } from '../../design/Dialog';
 import { FormError, SendButton } from '../../design/Field';
-import { changeIn, draftOf, getText, oursOf, type TextPlace } from './api';
+import { changedText, changeIn, draftOf, getText, oursOf, type TextPlace } from './api';
 import { Conflict } from './Conflict';
 import { createDraft } from './draft-form';
 import { DraftNote } from './DraftNote';
@@ -25,6 +25,12 @@ export function EditText(props: {
   onClose: () => void;
 }) {
   let writing!: Writing;
+  // Several texts of a page can be changed at once, and each field needs a name of its own.
+  const name = untrack(() => {
+    const { comment, line, review } = props.place;
+    const id = comment ?? line ?? review;
+    return id === undefined ? 'body' : `body-${id}`;
+  });
   const body = untrack(() => props.text.body ?? '');
   /** What the server had when the writing began, or when somebody saw that it had changed. */
   let base = untrack(() => ({ body, version: props.text.version }));
@@ -48,10 +54,7 @@ export function EditText(props: {
   const save = async (text: string): Promise<void> => {
     const { place, onClose } = untrack(() => ({ ...props }));
     try {
-      await changeIn(place.repo, 'PATCH', oursOf(place), {
-        body: text,
-        content_version: base.version,
-      });
+      await changeIn(place.repo, 'PATCH', oursOf(place), changedText(place, text, base.version));
     } catch (error) {
       if (!(error instanceof ApiError) || error.code !== 'outdated') throw error;
       const now = await getText(place);
@@ -65,12 +68,12 @@ export function EditText(props: {
     draft.sent();
     onClose();
   };
-  const { busy, at, submit } = createForm<'body'>({
-    check: ({ body }) =>
-      props.required && !body.trim() ? { at: 'body', text: t.writeSomething } : undefined,
-    send: ({ body }) => save(body),
+  const { busy, at, submit } = createForm<string>({
+    check: (values) =>
+      props.required && !values[name]?.trim() ? { at: name, text: t.writeSomething } : undefined,
+    send: (values) => save(values[name] ?? ''),
     explain: (error) =>
-      error.code === 'text-too-long' ? { at: 'body', text: error.message } : undefined,
+      error.code === 'text-too-long' ? { at: name, text: error.message } : undefined,
   });
   return (
     <form class="writing-form" ref={draft.keep} onSubmit={submit} novalidate>
@@ -91,13 +94,13 @@ export function EditText(props: {
       </Show>
       <MarkdownEditor
         repo={props.place.repo}
-        name="body"
+        name={name}
         label={props.label}
         labelled="hidden"
         value={body}
         people={props.people}
         busy={busy()}
-        error={at('body')}
+        error={at(name)}
         ref={(it) => (writing = it)}
       />
       <div class="writing-end">

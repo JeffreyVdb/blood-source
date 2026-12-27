@@ -1,0 +1,415 @@
+/* The pages of merge requests. What they share with issues is in issues.css and discussion.css. */
+.merge-way {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+}
+.merge-way code {
+  min-width: 3ch;
+  max-width: 22ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.merge-way .icon,
+.issue-about .state svg {
+  flex: none;
+  width: 16px;
+  height: 16px;
+}
+.issue-about .state {
+  gap: var(--s1);
+  color: var(--ink);
+}
+.merge-links {
+  margin-inline-start: 0;
+}
+.merge-branches {
+  gap: var(--s2) var(--s3);
+}
+.merge-branches .ref-button {
+  max-width: 100%;
+}
+.new-merge-title {
+  justify-self: start;
+}
+
+/* The head of all three pages. */
+.merge-stand {
+  min-width: 0;
+  line-height: 1.75;
+  overflow-wrap: anywhere;
+}
+.merge-branch .icon-button {
+  width: 28px;
+  height: 28px;
+  vertical-align: middle;
+}
+.merge-branch .icon-button .icon {
+  width: 16px;
+  height: 16px;
+}
+.merge-notice {
+  flex-wrap: wrap;
+  align-items: center;
+}
+.merge-notice > p {
+  flex: 1 1 240px;
+}
+.issue-beside > .issue-facts + .issue-facts {
+  border-top: 1px solid var(--line);
+}
+.reviewers > li {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0 var(--s3);
+  min-height: 32px;
+}
+.reviewers .state {
+  font-size: var(--t-small);
+  white-space: normal;
+}
+.reviewers .state svg {
+  width: 18px;
+  height: 18px;
+}
+.reviewers .icon-button {
+  width: 32px;
+  height: 32px;
+}
+
+/* What is missing for the merge, each with its shape. */
+.merge-box {
+  overflow: visible;
+}
+.merge-points {
+  display: grid;
+}
+.merge-points > li {
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1fr) auto;
+  gap: var(--s2) var(--s3);
+  align-items: start;
+  padding: var(--s3) var(--s4);
+}
+.merge-points > li + li {
+  border-top: 1px solid var(--line);
+}
+.merge-points > li > .state {
+  height: 24px;
+}
+.merge-point {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--s2);
+  overflow-wrap: anywhere;
+}
+.merge-point-end {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s2);
+}
+.merge-point-end:empty {
+  display: none;
+}
+.merge-paths {
+  max-height: 220px;
+  overflow-y: auto;
+}
+.merge-box summary {
+  width: fit-content;
+  cursor: pointer;
+}
+.merge-box details[open] > summary {
+  margin-bottom: var(--s2);
+}
+.merge-commands {
+  margin-top: var(--s2);
+  padding: var(--s3);
+  overflow-x: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--r-control);
+  background: var(--ground);
+  font: 400 var(--t-code) / 1.6 var(--mono);
+}
+.merge-checks {
+  display: grid;
+  gap: var(--s2);
+}
+.merge-checks > li {
+  display: grid;
+  grid-template-columns: 104px minmax(0, 1fr);
+  gap: 0 var(--s3);
+  align-items: baseline;
+}
+.merge-checks .state {
+  align-self: start;
+  font-size: var(--t-small);
+}
+.merge-checks .state svg {
+  width: 18px;
+  height: 18px;
+}
+.check-name {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 var(--s3);
+  overflow-wrap: anywhere;
+}
+.merge-act {
+  display: grid;
+  gap: var(--s3);
+  padding: var(--s4);
+  border-top: 1px solid var(--line);
+}
+.merge-act [role='alert']:empty,
+.merge-form:empty,
+.merge-form:not(:has(> .button, > .form, .notice)),
+.merge-act:not(:has(.button, .form, .notice, p)) {
+  display: none;
+}
+.merge-form,
+.merge-form .form {
+  display: grid;
+  gap: var(--s4);
+  justify-items: start;
+}
+.merge-form .form > :not(.choices, .check) {
+  width: 100%;
+}
+
+/* A review, and the conversations that began with it. */
+.review-entry {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--s3);
+}
+.review-entry > [role='alert']:empty {
+  display: none;
+}
+.review-said {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px var(--s3);
+}
+.event-icon.approve,
+.event-icon.changes {
+  width: 26px;
+  border-radius: var(--r-full);
+}
+.event-icon.approve {
+  box-shadow: inset 0 0 0 2px var(--pass);
+  color: var(--pass);
+}
+.event-icon.changes {
+  background: var(--clot);
+  color: var(--bone);
+}
+.event-icon.changes .icon {
+  width: 14px;
+  height: 14px;
+}
+.talk {
+  overflow: clip;
+  scroll-margin-block: 80px;
+}
+.talk:focus {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+.talk:focus:not(:focus-visible, :target) {
+  outline: none;
+}
+.sheet > .talk-head {
+  flex-wrap: wrap;
+  gap: 2px var(--s3);
+  font-weight: 400;
+}
+.talk-place {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.talk-place bdi {
+  font: 600 var(--t-code) / 1.5 var(--mono);
+}
+.talk-settled {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.hunk {
+  border-bottom: 1px solid var(--line);
+}
+/* Comments of a conversation lie on its sheet, with a line between them. */
+.talk .text-card {
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+.talk .text-card + *,
+.talk-deleted + * {
+  border-top: 1px solid var(--line);
+}
+.talk .text-card > header {
+  border-bottom: 0;
+}
+.talk .text-card-body {
+  gap: var(--s3);
+  padding-top: 0;
+}
+.talk-deleted,
+.talk-end {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s2) var(--s3);
+  padding: var(--s3) var(--s4);
+}
+.talk-end > [role='alert']:empty,
+.talk-deleted > [role='alert']:empty {
+  display: none;
+}
+.talk-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--s3);
+}
+.talk-form > .field.writing {
+  max-width: none;
+}
+.talk-end > .talk-form {
+  flex: 1 1 100%;
+  min-width: 0;
+}
+.talk-end:empty,
+.talk-end:not(:has(button, .notice)) {
+  display: none;
+}
+/* A resolved one is only its head. */
+.talk > header:last-child {
+  border-bottom: 0;
+}
+.talk-new {
+  padding: var(--s4);
+}
+/* Suggestions push down what is below, because a diff cuts off what goes over its edge. */
+.talk .writing-suggest:not([hidden]) {
+  position: static;
+  box-shadow: none;
+}
+.talk-count {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding-inline: var(--s2);
+  font-size: var(--t-small);
+  font-weight: 650;
+}
+.talk-count .icon {
+  width: 18px;
+  height: 18px;
+}
+.choose-numbers {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--s3);
+}
+.choose-lines {
+  width: 260px;
+}
+.choose-lines > [role='alert']:empty {
+  display: none;
+}
+.merge-files,
+.outdated-talks {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--s4);
+}
+.outdated-talks > .talk {
+  max-width: 860px;
+}
+/* One of the two, by what somebody has to point with. */
+.for-touch {
+  display: none;
+}
+@media (pointer: coarse) {
+  .for-touch {
+    display: inline;
+  }
+  .for-keys {
+    display: none;
+  }
+}
+/* Always at hand, at the lower edge of the window. */
+.review-bar {
+  position: sticky;
+  bottom: 0;
+  z-index: 4;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s2) var(--s4);
+  padding: var(--s3) var(--s4);
+  border: 1px solid var(--line);
+  border-radius: var(--r-sheet) var(--r-sheet) 0 0;
+  background: var(--sheet);
+}
+.review-bar > p {
+  flex: 1 1 240px;
+  min-width: 0;
+}
+.dialog:has(.review-form) {
+  width: min(680px, calc(100vw - 24px));
+}
+.review-form .field.writing {
+  max-width: none;
+}
+@media (max-width: 640px) {
+  /* The name of a file and what one can do with it need a row each. */
+  .merge-files .diff-head {
+    flex-wrap: wrap;
+  }
+  .merge-files .diff-head h3 {
+    flex-basis: calc(100% - 110px);
+  }
+  .merge-files .diff-head-end {
+    margin-inline-start: auto;
+  }
+  .merge-points > li {
+    grid-template-columns: 22px minmax(0, 1fr);
+  }
+  .merge-point-end {
+    grid-column: 2;
+  }
+  .merge-checks > li {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .review-bar {
+    gap: var(--s2);
+    padding: var(--s2) var(--s3);
+  }
+  .review-bar > p {
+    flex-basis: 140px;
+    font-size: var(--t-small);
+  }
+}
+@media (pointer: coarse) {
+  .merge-branch .icon-button,
+  .reviewers .icon-button {
+    width: 40px;
+    height: 40px;
+  }
+}
+@media (forced-colors: active) {
+  .event-icon.approve,
+  .event-icon.changes {
+    border: 2px solid;
+  }
+}

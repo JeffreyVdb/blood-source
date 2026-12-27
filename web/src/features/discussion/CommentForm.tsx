@@ -22,6 +22,8 @@ export function CommentForm(props: {
   repo: Repo;
   number: number;
   people?: Someone[];
+  /** Another button of the page is the filled one. */
+  quiet?: boolean;
   ref?: (writing: Writing) => void;
   /** More buttons at the end, such as for closing. */
   children?: (commenting: Commenting) => JSX.Element;
@@ -78,7 +80,9 @@ export function CommentForm(props: {
         }}
       />
       <div class="writing-end">
-        <SendButton busy={busy()}>{t.comment}</SendButton>
+        <SendButton busy={busy()} quiet={props.quiet}>
+          {t.comment}
+        </SendButton>
         {props.children?.({ hasText, send: () => send() })}
       </div>
     </form>

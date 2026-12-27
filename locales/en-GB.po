@@ -2125,12 +2125,12 @@ msgctxt "errors.last-way-in"
 msgid "This is the only way to sign in to the account. Set a password or connect an identity provider first."
 msgstr ""
 
-msgctxt "errors.usual-method-off"
-msgid "The usual way to merge has to be one that is allowed."
+msgctxt "errors.merge-method-off"
+msgid "The settings of this repository do not allow this way of merging."
 msgstr ""
 
-msgctxt "errors.closed-to-reviews"
-msgid "The merge request is closed. You can still comment on it."
+msgctxt "errors.merge-request-closed"
+msgid "The merge request is closed. Open it again first."
 msgstr ""
 
 msgctxt "errors.merge-request-locked"
@@ -2516,11 +2516,6 @@ msgctxt "errors.too-many.board-columns"
 msgid "There can be at most {most} columns."
 msgstr ""
 
-#. The name of a page of a repository, with columns and cards.
-msgctxt "repository.board"
-msgid "Board"
-msgstr ""
-
 #. A tab of a repository, a link to its history, and a heading above commits. A noun.
 msgctxt "repository.commits"
 msgid "Commits"
@@ -2768,6 +2763,15 @@ msgstr ""
 #. A short message, after switching to {name}, a branch, tag or commit without the file or directory {path}.
 msgctxt "repository-switch.notThere"
 msgid "{path} does not exist at {name}. These are the files there."
+msgstr ""
+
+#. The placeholder of a search in which only branches are found.
+msgctxt "repository-switch.branchPlaceholder"
+msgid "A branch"
+msgstr ""
+
+msgctxt "repository-switch.noBranch"
+msgid "No branch has this in its name."
 msgstr ""
 
 #. Title of the page of a file or directory. {point} is the name of a branch or tag, or the id of a commit.
@@ -4372,6 +4376,29 @@ msgctxt "diff.facts"
 msgid "{facts}, {next}"
 msgstr ""
 
+#. On the button at a line of a diff.
+msgctxt "diff.addComment"
+msgid "Comment on this line"
+msgstr ""
+
+#. Read out when somebody goes through a diff with the arrow keys. {line} is a number, and {text} is code.
+msgctxt "diff.lineAdded"
+msgid "Line {line}, added: {text}"
+msgstr ""
+
+msgctxt "diff.lineDeleted"
+msgid "Line {line}, deleted: {text}"
+msgstr ""
+
+msgctxt "diff.lineSame"
+msgid "Line {line}, unchanged: {text}"
+msgstr ""
+
+#. Follows one of the texts above when more than one line is chosen.
+msgctxt "diff.linesChosen"
+msgid "Lines {from} to {to} are chosen."
+msgstr ""
+
 #. A verb. Heading of the page while it is loading.
 msgctxt "compare.title"
 msgid "Compare"
@@ -4547,6 +4574,11 @@ msgstr ""
 #. In the place of the changes.
 msgctxt "compare.sameFiles"
 msgid "The files are the same."
+msgstr ""
+
+#. On a button beside two branches that are compared. It opens the page for a new merge request.
+msgctxt "compare.newMerge"
+msgid "New merge request"
 msgstr ""
 
 #. Title of the page.
@@ -6500,11 +6532,6 @@ msgstr ""
 #. In the list of sections, heading, and the name of a number.
 msgctxt "administration.repositories"
 msgid "Repositories"
-msgstr ""
-
-#. In the list of sections, and heading: what the server does by itself, such as cleaning up.
-msgctxt "administration.backgroundWork"
-msgid "Background work"
 msgstr ""
 
 #. In the list of sections, and heading: about the program and what is on it.
@@ -9133,7 +9160,7 @@ msgid "Issues"
 msgstr ""
 
 msgctxt "repository-settings.issuesTitle"
-msgid "Issues and the board"
+msgid "Issues, merge requests and the board"
 msgstr ""
 
 #. Heading.
@@ -9185,46 +9212,44 @@ msgctxt "repository-settings.toMilestones"
 msgid "To the milestones"
 msgstr ""
 
-#. {most} is a number.
-msgctxt "errors.too-many.webhooks"
-msgid "There can be at most {most} webhooks here."
+msgctxt "repository-settings.mergeRequests"
+msgid "Merge requests"
 msgstr ""
 
-#. {most} is a number.
-msgctxt "errors.bad-webhook-url"
-msgid "The address has to begin with https:// or http://, with at most {most} characters, all of them ASCII, and without a user name, a password or a #."
+msgctxt "repository-settings.mergeRequestsHint"
+msgid "To look at changes together before they go into a branch."
 msgstr ""
 
-#. {host} is a name such as ci.example.com, or an address of the internet.
-msgctxt "errors.webhook-internal"
-msgid "{host} leads to an internal address, and webhooks may not go there. Whoever runs the server can allow it with the setting webhooks.allowed_hosts."
+#. The name of a part of the settings.
+msgctxt "repository-settings.merging"
+msgid "Merging"
 msgstr ""
 
-msgctxt "errors.webhook-nothing-to-test"
-msgid "There is no repository here yet, so there is nothing to test the webhook with."
+msgctxt "repository-settings.mergingTitle"
+msgid "Merging"
 msgstr ""
 
-msgctxt "errors.bad-webhook-filter"
-msgid "This cannot be a pattern for branches. * stands for anything but /, and ** for anything. The characters ? [ ] and \\ are not possible."
+#. The name of a part of the settings. What each of these is for is in branch-rules.
+msgctxt "repository-settings.branches"
+msgid "Protected branches"
 msgstr ""
 
-#. {most} is a number.
-msgctxt "errors.bad-webhook-header"
-msgid "The authorization header can have at most {most} characters, all of them visible ASCII."
+msgctxt "errors.usual-method-off"
+msgid "The usual way to merge has to be one that is allowed."
 msgstr ""
 
-#. {most} is a number.
-msgctxt "errors.bad-webhook-secret"
-msgid "The secret can have at most {most} bytes."
+msgctxt "errors.closed-to-reviews"
+msgid "The merge request is closed. You can still comment on it."
 msgstr ""
 
-#. {most} is a number.
-msgctxt "errors.bad-webhook-name"
-msgid "The name can have at most {most} bytes, in one line."
+#. The name of a page of a repository, with columns and cards.
+msgctxt "repository.board"
+msgid "Board"
 msgstr ""
 
-msgctxt "errors.secret-key-unusable"
-msgid "The server cannot keep secrets, because its key for them is missing or damaged. Whoever runs it finds the reason with blood-source doctor."
+#. The tab of a repository.
+msgctxt "repository.mergeRequests"
+msgid "Merge requests"
 msgstr ""
 
 #. The name of the page with the columns and cards of a repository.
@@ -9742,16 +9767,8 @@ msgctxt "errors.merge-head-there"
 msgid "The branch is there already."
 msgstr ""
 
-msgctxt "errors.merge-method-off"
-msgid "The settings of this repository do not allow this way of merging."
-msgstr ""
-
 msgctxt "errors.merge-not-asked"
 msgid "This merge request is not set to merge by itself."
-msgstr ""
-
-msgctxt "errors.merge-request-closed"
-msgid "The merge request is closed. Open it again first."
 msgstr ""
 
 #. {number} is the number of a merge request, written !7.
@@ -9820,6 +9837,1577 @@ msgstr ""
 
 msgctxt "errors.same-branches"
 msgid "A merge request needs two different branches."
+msgstr ""
+
+#. The page with the merge requests of a repository.
+msgctxt "merges.title"
+msgid "Merge requests"
+msgstr ""
+
+msgctxt "merges.find"
+msgid "Search in merge requests"
+msgstr ""
+
+msgctxt "merges.newMerge"
+msgid "New merge request"
+msgstr ""
+
+#. The name of the links to the next and the previous page of the list.
+msgctxt "merges.pages"
+msgid "Pages of merge requests"
+msgstr ""
+
+msgctxt "merges.none"
+msgid "No merge requests yet"
+msgstr ""
+
+msgctxt "merges.noneAbout"
+msgid "A merge request proposes to bring the commits of one branch into another. People can look at them, comment on each line and approve them before that happens."
+msgstr ""
+
+msgctxt "merges.noneInEmpty"
+msgid "Merge requests need commits, and this repository has none yet. Push something first."
+msgstr ""
+
+msgctxt "merges.noneOpen"
+msgid "No open merge requests."
+msgstr ""
+
+msgctxt "merges.noneClosed"
+msgid "No closed or merged merge requests."
+msgstr ""
+
+msgctxt "merges.nothingFits"
+msgid "No merge request fits."
+msgstr ""
+
+#. In the filter of the list, when there is nobody to choose.
+msgctxt "merges.noAssignees"
+msgid "No merge request is assigned to anybody."
+msgstr ""
+
+msgctxt "merges.noAuthors"
+msgid "Nobody has opened a merge request yet."
+msgstr ""
+
+#. In the menu “About you” above the list.
+msgctxt "merges.waitingForYou"
+msgid "Waiting for your review"
+msgstr ""
+
+#. A filter in use. {person} is the name of somebody.
+msgctxt "merges.waitingFor"
+msgid "Waiting for a review by {person}"
+msgstr ""
+
+#. Checks are what a machine tries with a commit. {passed} is how many of all of them passed.
+msgctxt "merges.someFailed"
+msgid "{passed} of {count} check passed"
+msgid_plural "{passed} of {count} checks passed"
+msgstr[0] ""
+msgstr[1] ""
+
+#. Some checks are still running. {passed} is how many have passed so far.
+msgctxt "merges.someRunning"
+msgid "{passed} of {count} check passed so far"
+msgid_plural "{passed} of {count} checks passed so far"
+msgstr[0] ""
+msgstr[1] ""
+
+msgctxt "merges.passedWithWarnings"
+msgid "Checks passed with warnings"
+msgstr ""
+
+msgctxt "merges.allPassed"
+msgid "Check passed"
+msgid_plural "All {count} checks passed"
+msgstr[0] ""
+msgstr[1] ""
+
+#. Everybody whose review counts agrees.
+msgctxt "merges.approved"
+msgid "Approved"
+msgstr ""
+
+msgctxt "merges.changesAsked"
+msgid "Changes asked for"
+msgstr ""
+
+msgctxt "merges.waitsForReview"
+msgid "Waits for a review"
+msgstr ""
+
+msgctxt "merges.hasConflicts"
+msgid "Has conflicts"
+msgstr ""
+
+#. {from} and {into} are names of branches.
+msgctxt "merges.fromInto"
+msgid "From {from} into {into}"
+msgstr ""
+
+#. In a list, for a merge request that is a draft.
+msgctxt "merges.isDraft"
+msgid "Draft"
+msgstr ""
+
+msgctxt "new-merge.title"
+msgid "New merge request"
+msgstr ""
+
+msgctxt "new-merge.archived"
+msgid "This repository is archived, so there can be no new merge requests."
+msgstr ""
+
+msgctxt "new-merge.mayNot"
+msgid "You may not open merge requests here."
+msgstr ""
+
+#. Before the name of a branch that can be chosen.
+msgctxt "new-merge.from"
+msgid "From"
+msgstr ""
+
+#. Before the name of the branch that the commits go into.
+msgctxt "new-merge.into"
+msgid "into"
+msgstr ""
+
+msgctxt "new-merge.noBranchYet"
+msgid "Choose a branch"
+msgstr ""
+
+msgctxt "new-merge.fromBranch"
+msgid "Branch to merge"
+msgstr ""
+
+msgctxt "new-merge.fromBranchNow"
+msgid "Branch to merge: {name}"
+msgstr ""
+
+msgctxt "new-merge.fromRepository"
+msgid "Repository of the branch"
+msgstr ""
+
+msgctxt "new-merge.intoBranch"
+msgid "Branch to merge into"
+msgstr ""
+
+msgctxt "new-merge.intoBranchNow"
+msgid "Branch to merge into: {name}"
+msgstr ""
+
+msgctxt "new-merge.intoRepository"
+msgid "Repository to merge into"
+msgstr ""
+
+msgctxt "new-merge.chooseBranch"
+msgid "Choose the branch with your commits. What it would bring is shown here before you open anything."
+msgstr ""
+
+#. {number} is that of a merge request.
+msgctxt "new-merge.isThere"
+msgid "There is an open merge request for these two branches already: <link>merge request #{number}</link>."
+msgstr ""
+
+msgctxt "new-merge.nothingToMerge"
+msgid "The branch to merge into has all of these commits already. Choose another branch."
+msgstr ""
+
+msgctxt "new-merge.sameBranches"
+msgid "A merge request needs two different branches."
+msgstr ""
+
+msgctxt "new-merge.unrelated"
+msgid "These two branches have no history in common, so they cannot be merged."
+msgstr ""
+
+msgctxt "new-merge.noBase"
+msgid "There is no such branch to merge into. Choose another one."
+msgstr ""
+
+msgctxt "new-merge.noHead"
+msgid "There is no such branch to merge. Choose another one."
+msgstr ""
+
+msgctxt "new-merge.notAFork"
+msgid "The branch to merge has to be in this repository or in a fork of it."
+msgstr ""
+
+msgctxt "new-merge.cannot"
+msgid "These two branches cannot be merged."
+msgstr ""
+
+#. The heading above the commits that a new merge request would bring.
+msgctxt "new-merge.brings"
+msgid "{count} commit"
+msgid_plural "{count} commits"
+msgstr[0] ""
+msgstr[1] ""
+
+msgctxt "new-merge.showCommits"
+msgid "Show {count} commit"
+msgid_plural "Show all {count} commits"
+msgstr[0] ""
+msgstr[1] ""
+
+msgctxt "new-merge.lastCommits"
+msgid "These are the last {known} of {count}."
+msgid_plural "These are the last {known} of {count}."
+msgstr[0] ""
+msgstr[1] ""
+
+msgctxt "new-merge.titleLabel"
+msgid "Title"
+msgstr ""
+
+msgctxt "new-merge.enterTitle"
+msgid "Enter a title."
+msgstr ""
+
+msgctxt "new-merge.text"
+msgid "Text"
+msgstr ""
+
+msgctxt "new-merge.textPlaceholder"
+msgid "What changes, and why? Type @ for a person and # for an issue. “Closes #12” closes that issue with the merge."
+msgstr ""
+
+msgctxt "new-merge.reviewers"
+msgid "Reviewers"
+msgstr ""
+
+msgctxt "new-merge.chooseReviewers"
+msgid "Choose reviewers"
+msgstr ""
+
+msgctxt "new-merge.nobodyToAsk"
+msgid "Nobody else can give a review here."
+msgstr ""
+
+#. A box to tick. A draft is a merge request that is not ready yet.
+msgctxt "new-merge.asDraft"
+msgid "It is a draft"
+msgstr ""
+
+msgctxt "new-merge.asDraftAbout"
+msgid "Others can see it and comment on it, and nobody can merge it before you say that it is ready."
+msgstr ""
+
+#. A box to tick. Maintainers are those who may write to the repository into which it is merged.
+msgctxt "new-merge.maintainers"
+msgid "Maintainers may push to it"
+msgstr ""
+
+msgctxt "new-merge.maintainersAbout"
+msgid "Those who may write to this repository can then push to the branch {branch} of your fork, too, until this is merged or closed."
+msgstr ""
+
+msgctxt "new-merge.create"
+msgid "Open the merge request"
+msgstr ""
+
+#. The heading while a merge request is loading.
+msgctxt "one-merge.waiting"
+msgid "Merge request"
+msgstr ""
+
+#. The title of the page. {title} is that of the merge request, and {number} its number.
+msgctxt "one-merge.title"
+msgid "{title}, #{number}"
+msgstr ""
+
+msgctxt "one-merge.commitsOf"
+msgid "Commits of {title}, #{number}"
+msgstr ""
+
+msgctxt "one-merge.filesOf"
+msgid "Changes of {title}, #{number}"
+msgstr ""
+
+#. The name of the links to the three pages of a merge request.
+msgctxt "one-merge.pages"
+msgid "Pages of this merge request"
+msgstr ""
+
+msgctxt "one-merge.conversation"
+msgid "Conversation"
+msgstr ""
+
+msgctxt "one-merge.commits"
+msgid "Commits"
+msgstr ""
+
+msgctxt "one-merge.files"
+msgid "Changes"
+msgstr ""
+
+#. A group in the list of everything that can be done with keys.
+msgctxt "one-merge.thisMerge"
+msgid "Merge request #{number}"
+msgstr ""
+
+#. {count} is the number of commits. <from/> and <into/> are names of branches.
+msgctxt "one-merge.openLine"
+msgid "<person/> wants to merge {count} commit from <from/> into <into/>"
+msgid_plural "<person/> wants to merge {count} commits from <from/> into <into/>"
+msgstr[0] ""
+msgstr[1] ""
+
+msgctxt "one-merge.mergedLine"
+msgid "<person/> merged {count} commit from <from/> into <into/> <time/>"
+msgid_plural "<person/> merged {count} commits from <from/> into <into/> <time/>"
+msgstr[0] ""
+msgstr[1] ""
+
+msgctxt "one-merge.closedLine"
+msgid "<person/> closed this <time/>. It was to merge <from/> into <into/>"
+msgstr ""
+
+msgctxt "one-merge.copyBranch"
+msgid "Copy the name of the branch"
+msgstr ""
+
+msgctxt "one-merge.more"
+msgid "More for this merge request"
+msgstr ""
+
+msgctxt "one-merge.makeReady"
+msgid "Mark it as ready"
+msgstr ""
+
+msgctxt "one-merge.isReadyNow"
+msgid "The merge request is ready now."
+msgstr ""
+
+msgctxt "one-merge.makeDraft"
+msgid "Make it a draft"
+msgstr ""
+
+msgctxt "one-merge.isDraftNow"
+msgid "The merge request is a draft now."
+msgstr ""
+
+msgctxt "one-merge.changeBase"
+msgid "Merge into another branch"
+msgstr ""
+
+msgctxt "one-merge.changeBaseAbout"
+msgid "It is to go into <branch/> now. Approvals can lose their value, because the changes are others then."
+msgstr ""
+
+msgctxt "one-merge.baseChanged"
+msgid "It is to go into {branch} now."
+msgstr ""
+
+#. Maintainers are those who may write to the repository into which it is merged. The branch is in a fork.
+msgctxt "one-merge.letMaintainers"
+msgid "Let maintainers push to it"
+msgstr ""
+
+msgctxt "one-merge.stopMaintainers"
+msgid "No longer let maintainers push to it"
+msgstr ""
+
+msgctxt "one-merge.maintainersMay"
+msgid "Maintainers may push to your branch now."
+msgstr ""
+
+msgctxt "one-merge.maintainersMayNot"
+msgid "Maintainers may no longer push to your branch."
+msgstr ""
+
+#. The name of the column beside the conversation, for screen readers.
+msgctxt "one-merge.facts"
+msgid "Details of the merge request"
+msgstr ""
+
+msgctxt "one-merge.reviewers"
+msgid "Reviewers"
+msgstr ""
+
+msgctxt "one-merge.chooseReviewers"
+msgid "Choose reviewers"
+msgstr ""
+
+msgctxt "one-merge.nobodyToAsk"
+msgid "Nobody else can give a review here."
+msgstr ""
+
+#. The state of a reviewer, beside their name.
+msgctxt "one-merge.isAsked"
+msgid "Asked"
+msgstr ""
+
+msgctxt "one-merge.hasApproved"
+msgid "Approved"
+msgstr ""
+
+msgctxt "one-merge.wantsChanges"
+msgid "Asks for changes"
+msgstr ""
+
+#. The same for a review of commits that are not the last ones. {said} is “Approved” or “Asks for changes”.
+msgctxt "one-merge.wasEarlier"
+msgid "{said}, before the last commits"
+msgstr ""
+
+msgctxt "one-merge.askAgain"
+msgid "Ask again"
+msgstr ""
+
+msgctxt "one-merge.askAgainThis"
+msgid "Ask {person} for a review again"
+msgstr ""
+
+msgctxt "one-merge.approvedBy"
+msgid "<person/> approved the changes <time/>"
+msgstr ""
+
+msgctxt "one-merge.askedForChanges"
+msgid "<person/> asked for changes <time/>"
+msgstr ""
+
+msgctxt "one-merge.reviewedBy"
+msgid "<person/> reviewed the changes <time/>"
+msgstr ""
+
+#. Beside a review.
+msgctxt "one-merge.stale"
+msgid "Before the last commits"
+msgstr ""
+
+msgctxt "one-merge.staleAbout"
+msgid "New commits came after this review."
+msgstr ""
+
+msgctxt "one-merge.dismissedBy"
+msgid "Dismissed by {person}"
+msgstr ""
+
+msgctxt "one-merge.dismiss"
+msgid "Dismiss it"
+msgstr ""
+
+msgctxt "one-merge.countAgain"
+msgid "Let it count again"
+msgstr ""
+
+msgctxt "one-merge.dismissTitle"
+msgid "Dismiss this review?"
+msgstr ""
+
+msgctxt "one-merge.dismissAbout"
+msgid "It stays here to read, and no longer counts for the merge."
+msgstr ""
+
+msgctxt "one-merge.dismissReason"
+msgid "Why?"
+msgstr ""
+
+#. Where a comment stands in a file.
+msgctxt "one-merge.line"
+msgid "Line {line}"
+msgstr ""
+
+msgctxt "one-merge.lines"
+msgid "Lines {from} to {to}"
+msgstr ""
+
+msgctxt "one-merge.oldLine"
+msgid "Line {line} of the old version"
+msgstr ""
+
+msgctxt "one-merge.oldLines"
+msgid "Lines {from} to {to} of the old version"
+msgstr ""
+
+#. The name of a conversation for screen readers. {lines} is “Line 12”.
+msgctxt "one-merge.conversationAt"
+msgid "Conversation about {path}, {lines}"
+msgstr ""
+
+#. The name of a piece of code for screen readers.
+msgctxt "one-merge.linesThen"
+msgid "The lines when this was written"
+msgstr ""
+
+msgctxt "one-merge.outdated"
+msgid "Outdated"
+msgstr ""
+
+msgctxt "one-merge.outdatedAbout"
+msgid "These lines have changed since, or are gone."
+msgstr ""
+
+msgctxt "one-merge.outdatedTitle"
+msgid "{count} conversation about lines that have changed"
+msgid_plural "{count} conversations about lines that have changed"
+msgstr[0] ""
+msgstr[1] ""
+
+#. A button that shows a conversation that is over.
+msgctxt "one-merge.settledBy"
+msgid "Resolved by {person}, {count} comment"
+msgid_plural "Resolved by {person}, {count} comments"
+msgstr[0] ""
+msgstr[1] ""
+
+msgctxt "one-merge.settle"
+msgid "Resolve"
+msgstr ""
+
+msgctxt "one-merge.unsettle"
+msgid "Open it again"
+msgstr ""
+
+msgctxt "one-merge.answer"
+msgid "Reply"
+msgstr ""
+
+msgctxt "one-merge.yourAnswer"
+msgid "Your reply"
+msgstr ""
+
+msgctxt "one-merge.commentDeleted"
+msgid "This comment was deleted."
+msgstr ""
+
+msgctxt "one-merge.bringBack"
+msgid "Bring back"
+msgstr ""
+
+#. On a comment that belongs to a review which is not finished.
+msgctxt "one-merge.notSent"
+msgid "Not sent"
+msgstr ""
+
+msgctxt "one-merge.notSentAbout"
+msgid "It belongs to your review. Nobody else sees it before you send that."
+msgstr ""
+
+msgctxt "one-merge.comment"
+msgid "Comment"
+msgstr ""
+
+#. The name of the field for a comment. {lines} is “Line 12”.
+msgctxt "one-merge.commentOn"
+msgid "{lines}: your comment"
+msgstr ""
+
+msgctxt "one-merge.beginReview"
+msgid "Begin a review"
+msgstr ""
+
+msgctxt "one-merge.beginReviewAbout"
+msgid "A review gathers comments, and others see them when you send it."
+msgstr ""
+
+msgctxt "one-merge.addToReview"
+msgid "Add to the review"
+msgstr ""
+
+msgctxt "one-merge.sendAtOnce"
+msgid "Send it at once"
+msgstr ""
+
+msgctxt "one-merge.giveReview"
+msgid "Give a review"
+msgstr ""
+
+msgctxt "one-merge.finishReview"
+msgid "Finish the review"
+msgstr ""
+
+msgctxt "one-merge.reviewNotSent"
+msgid "Your review is not sent. {count} comment in it is seen only by you."
+msgid_plural "Your review is not sent. {count} comments in it are seen only by you."
+msgstr[0] ""
+msgstr[1] ""
+
+#. Below a diff. The + is the sign on a button.
+msgctxt "one-merge.howToComment"
+msgid "Point at a line and choose +, or use the arrow keys in the lines and press C."
+msgstr ""
+
+msgctxt "one-merge.reviewText"
+msgid "Your review"
+msgstr ""
+
+msgctxt "one-merge.withComments"
+msgid "{count} comment goes with it."
+msgid_plural "{count} comments go with it."
+msgstr[0] ""
+msgstr[1] ""
+
+msgctxt "one-merge.verdict"
+msgid "What do you think of it?"
+msgstr ""
+
+msgctxt "one-merge.justComment"
+msgid "Comment"
+msgstr ""
+
+msgctxt "one-merge.justCommentAbout"
+msgid "Says something without deciding"
+msgstr ""
+
+msgctxt "one-merge.approve"
+msgid "Approve"
+msgstr ""
+
+msgctxt "one-merge.approveAbout"
+msgid "It is good, and can be merged"
+msgstr ""
+
+msgctxt "one-merge.askForChanges"
+msgid "Ask for changes"
+msgstr ""
+
+msgctxt "one-merge.askForChangesAbout"
+msgid "Something has to change before it is merged"
+msgstr ""
+
+msgctxt "one-merge.notYourOwn"
+msgid "You opened this merge request, so you can comment, and others decide."
+msgstr ""
+
+msgctxt "one-merge.sendReview"
+msgid "Send the review"
+msgstr ""
+
+msgctxt "one-merge.sentComment"
+msgid "Your review is sent."
+msgstr ""
+
+msgctxt "one-merge.sentApproval"
+msgid "You have approved the changes."
+msgstr ""
+
+msgctxt "one-merge.sentChanges"
+msgid "You have asked for changes."
+msgstr ""
+
+msgctxt "one-merge.discardReview"
+msgid "Throw the review away"
+msgstr ""
+
+msgctxt "one-merge.discardTitle"
+msgid "Throw your review away?"
+msgstr ""
+
+msgctxt "one-merge.discardAbout"
+msgid "Nobody has seen it, and it cannot come back. {count} comment goes with it."
+msgid_plural "Nobody has seen it, and it cannot come back. {count} comments go with it."
+msgstr[0] ""
+msgstr[1] ""
+
+msgctxt "one-merge.discarded"
+msgid "Your review is gone."
+msgstr ""
+
+#. A group in the list of everything that can be done with keys.
+msgctxt "one-merge.conversations"
+msgid "Conversations"
+msgstr ""
+
+msgctxt "one-merge.nextTalk"
+msgid "Next conversation"
+msgstr ""
+
+msgctxt "one-merge.previousTalk"
+msgid "Previous conversation"
+msgstr ""
+
+#. In the head of a file. An open conversation is one that nobody has resolved.
+msgctxt "one-merge.openHere"
+msgid "{count} open conversation"
+msgid_plural "{count} open conversations"
+msgstr[0] ""
+msgstr[1] ""
+
+msgctxt "one-merge.commentOnLines"
+msgid "Comment on lines"
+msgstr ""
+
+msgctxt "one-merge.commentOnFile"
+msgid "Comment on lines of {path}"
+msgstr ""
+
+msgctxt "one-merge.fromLine"
+msgid "From line"
+msgstr ""
+
+msgctxt "one-merge.toLine"
+msgid "To line"
+msgstr ""
+
+#. Which version of a file the numbers of lines are from.
+msgctxt "one-merge.version"
+msgid "Version"
+msgstr ""
+
+msgctxt "one-merge.versionAfter"
+msgid "After the changes"
+msgstr ""
+
+msgctxt "one-merge.versionBefore"
+msgid "Before the changes"
+msgstr ""
+
+msgctxt "one-merge.enterLine"
+msgid "Enter the number of a line."
+msgstr ""
+
+#. A button that opens the field for a comment.
+msgctxt "one-merge.writeComment"
+msgid "Write"
+msgstr ""
+
+msgctxt "one-merge.newerCommits"
+msgid "Somebody has just pushed. These are the changes before that."
+msgstr ""
+
+msgctxt "one-merge.onlyBlanks"
+msgid "Only spaces or tabs differ."
+msgstr ""
+
+msgctxt "one-merge.noDifference"
+msgid "The files are the same as before."
+msgstr ""
+
+msgctxt "one-merge.noCommits"
+msgid "There are no commits that the base branch does not have."
+msgstr ""
+
+msgctxt "one-merge.lastCommits"
+msgid "These are the last {known} of {count} commit."
+msgid_plural "These are the last {known} of {count} commits."
+msgstr[0] ""
+msgstr[1] ""
+
+msgctxt "one-merge.close"
+msgid "Close the merge request"
+msgstr ""
+
+#. Below a diff, for fingers. The + is the sign on a button.
+msgctxt "one-merge.howToTouch"
+msgid "Tap the number of a line, then +, to comment on it."
+msgstr ""
+
+#. The headings of the part about merging. They say how things are.
+msgctxt "merging.isMerged"
+msgid "Merged"
+msgstr ""
+
+msgctxt "merging.isClosed"
+msgid "Closed without merging"
+msgstr ""
+
+msgctxt "merging.isMerging"
+msgid "It is being merged"
+msgstr ""
+
+msgctxt "merging.cannotNow"
+msgid "It cannot be merged yet"
+msgstr ""
+
+msgctxt "merging.isDraft"
+msgid "It is still a draft"
+msgstr ""
+
+msgctxt "merging.nothingLeft"
+msgid "There is nothing left to merge"
+msgstr ""
+
+msgctxt "merging.isLooking"
+msgid "Checking whether it can be merged"
+msgstr ""
+
+msgctxt "merging.hasToWait"
+msgid "Something is still missing"
+msgstr ""
+
+msgctxt "merging.isReady"
+msgid "It is ready to be merged"
+msgstr ""
+
+msgctxt "merging.mergedBy"
+msgid "<person/> merged it into <base/> <time/>."
+msgstr ""
+
+#. <id/> is the id of a commit.
+msgctxt "merging.toCommit"
+msgid "See the commit <id/>"
+msgstr ""
+
+msgctxt "merging.mergingAbout"
+msgid "This takes a moment. The page shows it when it is done."
+msgstr ""
+
+msgctxt "merging.baseGone"
+msgid "The branch <base/> is gone. Choose another one to merge into."
+msgstr ""
+
+msgctxt "merging.draftAbout"
+msgid "It is a draft. Nobody can merge it before it is marked as ready."
+msgstr ""
+
+msgctxt "merging.makeReady"
+msgid "Mark it as ready"
+msgstr ""
+
+msgctxt "merging.fits"
+msgid "It has no conflicts with <base/>."
+msgstr ""
+
+msgctxt "merging.looking"
+msgid "Trying whether it has conflicts with <base/>."
+msgstr ""
+
+msgctxt "merging.nothingAbout"
+msgid "<base/> has all of these changes already."
+msgstr ""
+
+msgctxt "merging.conflicts"
+msgid "It has conflicts with <base/> in {count} file:"
+msgid_plural "It has conflicts with <base/> in {count} files:"
+msgstr[0] ""
+msgstr[1] ""
+
+msgctxt "merging.howToSolve"
+msgid "How to solve them"
+msgstr ""
+
+msgctxt "merging.solveAbout"
+msgid "Merge the other branch into yours on your computer, decide in each file what is right, commit, and push:"
+msgstr ""
+
+msgctxt "merging.protectedFiles"
+msgid "It changes {count} file that nobody may change:"
+msgid_plural "It changes {count} files that nobody may change:"
+msgstr[0] ""
+msgstr[1] ""
+
+msgctxt "merging.notAllowed"
+msgid "The rules of <base/> do not let you merge into it."
+msgstr ""
+
+#. <base/> is the branch to merge into.
+msgctxt "merging.behind"
+msgid "<base/> has {count} commit that is not in here."
+msgid_plural "<base/> has {count} commits that are not in here."
+msgstr[0] ""
+msgstr[1] ""
+
+msgctxt "merging.behindRule"
+msgid "The rules ask for the last commits of <base/>, and {count} of them is not in here."
+msgid_plural "The rules ask for the last commits of <base/>, and {count} of them are not in here."
+msgstr[0] ""
+msgstr[1] ""
+
+#. Two buttons that bring the new commits of the base branch into this one.
+msgctxt "merging.updateByMerge"
+msgid "Update by merging"
+msgstr ""
+
+msgctxt "merging.updateByRebase"
+msgid "Update by rebasing"
+msgstr ""
+
+#. All of them passed. With one check, there is no number.
+msgctxt "merging.checksPassed"
+msgid "The check passed"
+msgid_plural "All {count} checks passed"
+msgstr[0] ""
+msgstr[1] ""
+
+msgctxt "merging.checksWarned"
+msgid "The checks passed with warnings"
+msgstr ""
+
+#. {passed} is how many of all checks passed.
+msgctxt "merging.checksRunning"
+msgid "The check is still running"
+msgid_plural "{passed} of {count} checks passed, and some are still running"
+msgstr[0] ""
+msgstr[1] ""
+
+msgctxt "merging.checksFailed"
+msgid "The check failed"
+msgid_plural "{passed} of {count} checks passed, and some failed"
+msgstr[0] ""
+msgstr[1] ""
+
+#. {names} are the names of checks.
+msgctxt "merging.checksMissing"
+msgid "The rules wait for {count} check that has not reported yet: {names}"
+msgid_plural "The rules wait for {count} checks that have not reported yet: {names}"
+msgstr[0] ""
+msgstr[1] ""
+
+#. The state of one check.
+msgctxt "merging.checkPassed"
+msgid "Passed"
+msgstr ""
+
+msgctxt "merging.checkWarned"
+msgid "Warning"
+msgstr ""
+
+msgctxt "merging.checkRunning"
+msgid "Running"
+msgstr ""
+
+msgctxt "merging.checkFailed"
+msgid "Failed"
+msgstr ""
+
+msgctxt "merging.checkBroken"
+msgid "Broken"
+msgstr ""
+
+msgctxt "merging.checkSkipped"
+msgid "Skipped"
+msgstr ""
+
+msgctxt "merging.approvedBy"
+msgid "Approved by {names}."
+msgstr ""
+
+#. {has} is how many have approved, and {count} how many have to.
+msgctxt "merging.approvals"
+msgid "{has} of {count} approval that the rules ask for."
+msgid_plural "{has} of {count} approvals that the rules ask for."
+msgstr[0] ""
+msgstr[1] ""
+
+msgctxt "merging.changesBy"
+msgid "{names} asked for changes."
+msgstr ""
+
+msgctxt "merging.changesAsked"
+msgid "Somebody asked for changes."
+msgstr ""
+
+msgctxt "merging.reviewsBy"
+msgid "Waiting for the review of {names}."
+msgstr ""
+
+msgctxt "merging.reviewsOpen"
+msgid "Somebody who was asked for a review has not given one yet."
+msgstr ""
+
+msgctxt "merging.mergesByItself"
+msgid "<person/> wants it to be merged by itself as soon as nothing is missing, since <time/>."
+msgstr ""
+
+msgctxt "merging.takeBack"
+msgid "Take that back"
+msgstr ""
+
+msgctxt "merging.branchGone"
+msgid "The branch <branch/> is gone."
+msgstr ""
+
+msgctxt "merging.branchGoneOpen"
+msgid "The branch <branch/> is gone, so nothing new can come. The commits are still here."
+msgstr ""
+
+msgctxt "merging.branchNotNeeded"
+msgid "Nobody needs the branch <branch/> any more."
+msgstr ""
+
+msgctxt "merging.deleteBranch"
+msgid "Delete the branch"
+msgstr ""
+
+msgctxt "merging.restoreBranch"
+msgid "Bring the branch back"
+msgstr ""
+
+msgctxt "merging.onlyWriters"
+msgid "Only those who may write to this repository can merge it."
+msgstr ""
+
+#. A verb: it opens the form for merging.
+msgctxt "merging.merge"
+msgid "Merge…"
+msgstr ""
+
+msgctxt "merging.way"
+msgid "How"
+msgstr ""
+
+msgctxt "merging.byMerge"
+msgid "With a merge commit"
+msgstr ""
+
+msgctxt "merging.byMergeAbout"
+msgid "All commits stay as they are, and one more joins the two branches."
+msgstr ""
+
+msgctxt "merging.byRebase"
+msgid "Rebased"
+msgstr ""
+
+msgctxt "merging.byRebaseAbout"
+msgid "Each commit is made again on top of the other branch. There is no merge commit."
+msgstr ""
+
+msgctxt "merging.byRebaseMerge"
+msgid "Rebased, with a merge commit"
+msgstr ""
+
+msgctxt "merging.byRebaseMergeAbout"
+msgid "Each commit is made again on top of the other branch, and one more says that they belong together."
+msgstr ""
+
+msgctxt "merging.bySquash"
+msgid "As one commit"
+msgstr ""
+
+msgctxt "merging.bySquashAbout"
+msgid "All changes become a single commit."
+msgstr ""
+
+msgctxt "merging.byForward"
+msgid "Only by moving the branch forward"
+msgstr ""
+
+msgctxt "merging.byForwardAbout"
+msgid "No commit is made. It works only if the other branch has nothing new."
+msgstr ""
+
+msgctxt "merging.commitTitle"
+msgid "Title of the commit"
+msgstr ""
+
+msgctxt "merging.commitMessage"
+msgid "Message of the commit"
+msgstr ""
+
+msgctxt "merging.enterTitle"
+msgid "Enter a title for the commit."
+msgstr ""
+
+msgctxt "merging.deleteAfter"
+msgid "Delete the branch {branch} afterwards"
+msgstr ""
+
+msgctxt "merging.byForceAbout"
+msgid "Something is missing. You may merge it anyway, against the rules of the branch."
+msgstr ""
+
+msgctxt "merging.mergeNow"
+msgid "Merge now"
+msgstr ""
+
+msgctxt "merging.mergeAnyway"
+msgid "Merge anyway"
+msgstr ""
+
+msgctxt "merging.mergeWhenReady"
+msgid "Merge when nothing is missing"
+msgstr ""
+
+msgctxt "merging.merged"
+msgid "It is merged."
+msgstr ""
+
+msgctxt "merging.willMerge"
+msgid "It is merged as soon as nothing is missing."
+msgstr ""
+
+#. A button for a merge request whose commits came into the branch by another way.
+msgctxt "merging.wasByHand"
+msgid "It was merged by hand"
+msgstr ""
+
+msgctxt "merging.byHandTitle"
+msgid "Mark it as merged"
+msgstr ""
+
+msgctxt "merging.byHandAbout"
+msgid "For changes that are in <base/> already because somebody merged them elsewhere and pushed. Nothing in the repository changes."
+msgstr ""
+
+msgctxt "merging.commitId"
+msgid "Id of the commit"
+msgstr ""
+
+msgctxt "merging.commitIdHint"
+msgid "All 40 or 64 characters of the commit in which the merge ended."
+msgstr ""
+
+msgctxt "merging.enterCommit"
+msgid "Enter the whole id of a commit."
+msgstr ""
+
+msgctxt "merging.markMerged"
+msgid "Mark it as merged"
+msgstr ""
+
+#. Which of the ways to merge people can choose from. Their names are in “merging”.
+msgctxt "merging-settings.ways"
+msgid "Ways to merge"
+msgstr ""
+
+msgctxt "merging-settings.waysAbout"
+msgid "Whoever merges chooses one of these."
+msgstr ""
+
+msgctxt "merging-settings.byHand"
+msgid "Marked as merged by hand"
+msgstr ""
+
+msgctxt "merging-settings.byHandAbout"
+msgid "For changes that somebody merged elsewhere and pushed. The merge request is closed as merged, and nothing else happens."
+msgstr ""
+
+msgctxt "merging-settings.findByHand"
+msgid "Notice merges that were done by hand"
+msgstr ""
+
+msgctxt "merging-settings.findByHandAbout"
+msgid "When all commits of a merge request reach the branch with a push, it counts as merged."
+msgstr ""
+
+msgctxt "merging-settings.defaultWay"
+msgid "Offered first"
+msgstr ""
+
+msgctxt "merging-settings.defaultWayAbout"
+msgid "Has to be one of those that are allowed."
+msgstr ""
+
+msgctxt "merging-settings.allowOne"
+msgid "Allow at least one way to merge."
+msgstr ""
+
+msgctxt "merging-settings.defaultIsAllowed"
+msgid "This way is not allowed. Allow it above, or choose another one."
+msgstr ""
+
+msgctxt "merging-settings.updating"
+msgid "Updating a merge request"
+msgstr ""
+
+msgctxt "merging-settings.updatingAbout"
+msgid "When the branch to merge into has new commits, they can be brought into the other one."
+msgstr ""
+
+msgctxt "merging-settings.rebaseUpdate"
+msgid "Allow rebasing"
+msgstr ""
+
+msgctxt "merging-settings.rebaseUpdateAbout"
+msgid "Rebasing makes the commits again and forces the branch. Whoever has it on their computer has to take it over."
+msgstr ""
+
+msgctxt "merging-settings.defaultUpdate"
+msgid "Offered first"
+msgstr ""
+
+msgctxt "merging-settings.updateMerge"
+msgid "Merging"
+msgstr ""
+
+msgctxt "merging-settings.updateRebase"
+msgid "Rebasing"
+msgstr ""
+
+msgctxt "merging-settings.beginWith"
+msgid "Usually"
+msgstr ""
+
+msgctxt "merging-settings.beginWithAbout"
+msgid "What is chosen at first. It can be changed for each merge request."
+msgstr ""
+
+msgctxt "merging-settings.deleteBranch"
+msgid "Delete the branch after the merge"
+msgstr ""
+
+msgctxt "merging-settings.deleteBranchAbout"
+msgid "It can be brought back from the merge request."
+msgstr ""
+
+msgctxt "merging-settings.maintainers"
+msgid "Let maintainers push to branches of forks"
+msgstr ""
+
+msgctxt "merging-settings.maintainersAbout"
+msgid "So they can correct something small themselves. Whoever opens the merge request decides."
+msgstr ""
+
+msgctxt "merging-settings.blanks"
+msgid "Ignore spaces and tabs in conflicts"
+msgstr ""
+
+msgctxt "merging-settings.blanksAbout"
+msgid "Two changes of the same line are no conflict if only spaces or tabs differ."
+msgstr ""
+
+msgctxt "merging-settings.saved"
+msgid "The settings for merging are saved."
+msgstr ""
+
+msgctxt "merging-settings.archived"
+msgid "This repository is archived, so nothing is merged."
+msgstr ""
+
+msgctxt "branch-rules.title"
+msgid "Rules"
+msgstr ""
+
+msgctxt "branch-rules.about"
+msgid "A rule says who may push to a branch, and what a merge request needs before it is merged into it. A protected branch cannot be deleted or forced unless its rule says so."
+msgstr ""
+
+msgctxt "branch-rules.archived"
+msgid "This repository is archived, so nobody can change its rules or its branches."
+msgstr ""
+
+msgctxt "branch-rules.none"
+msgid "No branch is protected. Everybody who may write can push to each of them."
+msgstr ""
+
+msgctxt "branch-rules.add"
+msgid "Protect a branch"
+msgstr ""
+
+msgctxt "branch-rules.change"
+msgid "Change"
+msgstr ""
+
+#. The same for screen readers. {name} is a branch or a pattern such as release/*.
+msgctxt "branch-rules.changeRule"
+msgid "Change the rule for {name}"
+msgstr ""
+
+msgctxt "branch-rules.moreFor"
+msgid "More for {name}"
+msgstr ""
+
+msgctxt "branch-rules.moveUp"
+msgid "Move up"
+msgstr ""
+
+msgctxt "branch-rules.moveDown"
+msgid "Move down"
+msgstr ""
+
+msgctxt "branch-rules.order"
+msgid "A rule with the exact name of a branch comes first. Among patterns, the upper one counts."
+msgstr ""
+
+msgctxt "branch-rules.orderSaved"
+msgid "The order is saved."
+msgstr ""
+
+msgctxt "branch-rules.deleteIt"
+msgid "Delete the rule"
+msgstr ""
+
+msgctxt "branch-rules.deleteTitle"
+msgid "Delete the rule for {name}?"
+msgstr ""
+
+msgctxt "branch-rules.deleteAbout"
+msgid "From then on, everybody who may write can push to these branches, force them and delete them, unless another rule fits."
+msgstr ""
+
+msgctxt "branch-rules.deleted"
+msgid "The rule is deleted."
+msgstr ""
+
+#. These sentences stand one after the other below the name of a rule.
+msgctxt "branch-rules.pushNobody"
+msgid "Nobody pushes directly."
+msgstr ""
+
+msgctxt "branch-rules.pushWriters"
+msgid "Everybody who may write can push."
+msgstr ""
+
+msgctxt "branch-rules.pushListed"
+msgid "Only some may push."
+msgstr ""
+
+msgctxt "branch-rules.needsApprovals"
+msgid "A merge needs {count} approval."
+msgid_plural "A merge needs {count} approvals."
+msgstr[0] ""
+msgstr[1] ""
+
+msgctxt "branch-rules.needsChecks"
+msgid "{count} check has to pass: {names}."
+msgid_plural "{count} checks have to pass: {names}."
+msgstr[0] ""
+msgstr[1] ""
+
+msgctxt "branch-rules.needsAllChecks"
+msgid "All checks have to pass."
+msgstr ""
+
+msgctxt "branch-rules.guardsFiles"
+msgid "Some files cannot be changed."
+msgstr ""
+
+msgctxt "branch-rules.newRule"
+msgid "A new rule"
+msgstr ""
+
+#. <name/> is a branch or a pattern.
+msgctxt "branch-rules.ruleFor"
+msgid "The rule for <name/>"
+msgstr ""
+
+msgctxt "branch-rules.name"
+msgid "Branch or pattern"
+msgstr ""
+
+msgctxt "branch-rules.nameHint"
+msgid "release/* fits all branches directly below release/. Two stars fit any number of parts."
+msgstr ""
+
+msgctxt "branch-rules.enterName"
+msgid "Enter the name of a branch or a pattern."
+msgstr ""
+
+msgctxt "branch-rules.enterNumber"
+msgid "Enter a number, or 0 for none."
+msgstr ""
+
+msgctxt "branch-rules.enterSomebody"
+msgid "Choose somebody below, or something else here."
+msgstr ""
+
+msgctxt "branch-rules.pushing"
+msgid "Pushing"
+msgstr ""
+
+msgctxt "branch-rules.mayPush"
+msgid "Who may push directly?"
+msgstr ""
+
+msgctxt "branch-rules.mayPushHint"
+msgid "Merge requests are merged by other rules, which are below."
+msgstr ""
+
+msgctxt "branch-rules.mayForce"
+msgid "Who may force it?"
+msgstr ""
+
+msgctxt "branch-rules.mayForceHint"
+msgid "Forcing can throw commits away. It needs the right to push, too."
+msgstr ""
+
+msgctxt "branch-rules.mayDelete"
+msgid "Who may delete it?"
+msgstr ""
+
+#. Answers to “Who may …?”
+msgctxt "branch-rules.nobody"
+msgid "Nobody"
+msgstr ""
+
+msgctxt "branch-rules.writers"
+msgid "Everybody who may write"
+msgstr ""
+
+msgctxt "branch-rules.onlyListed"
+msgid "Only certain people and teams"
+msgstr ""
+
+msgctxt "branch-rules.nobodyElse"
+msgid "Nobody else"
+msgstr ""
+
+msgctxt "branch-rules.merging"
+msgid "Merging"
+msgstr ""
+
+msgctxt "branch-rules.mayMerge"
+msgid "Who may merge into it?"
+msgstr ""
+
+msgctxt "branch-rules.approvals"
+msgid "How many approvals does it need?"
+msgstr ""
+
+msgctxt "branch-rules.approvalsHint"
+msgid "The author of a merge request does not count."
+msgstr ""
+
+msgctxt "branch-rules.whoCounts"
+msgid "Whose approval counts?"
+msgstr ""
+
+msgctxt "branch-rules.blockOnChanges"
+msgid "Wait while somebody asks for changes"
+msgstr ""
+
+msgctxt "branch-rules.blockOnRequests"
+msgid "Wait for everybody who was asked for a review"
+msgstr ""
+
+msgctxt "branch-rules.blockOnOutdated"
+msgid "Ask for the last commits of the branch before a merge"
+msgstr ""
+
+msgctxt "branch-rules.dismissStale"
+msgid "Dismiss approvals when new commits come"
+msgstr ""
+
+msgctxt "branch-rules.dismissStaleHint"
+msgid "Whoever approved has to look again."
+msgstr ""
+
+msgctxt "branch-rules.ignoreStale"
+msgid "Do not count approvals of older commits"
+msgstr ""
+
+msgctxt "branch-rules.ignoreStaleHint"
+msgid "They stay, and count again if the branch goes back to those commits."
+msgstr ""
+
+msgctxt "branch-rules.checks"
+msgid "Checks"
+msgstr ""
+
+msgctxt "branch-rules.needChecks"
+msgid "Checks have to pass"
+msgstr ""
+
+msgctxt "branch-rules.needChecksHint"
+msgid "Without names below, all that reported have to."
+msgstr ""
+
+msgctxt "branch-rules.whichChecks"
+msgid "Which ones?"
+msgstr ""
+
+msgctxt "branch-rules.whichChecksHint"
+msgid "One name in each line. A star stands for anything but a slash."
+msgstr ""
+
+msgctxt "branch-rules.knownChecks"
+msgid "Reported lately:"
+msgstr ""
+
+msgctxt "branch-rules.addCheck"
+msgid "Add the check {name}"
+msgstr ""
+
+msgctxt "branch-rules.files"
+msgid "Files"
+msgstr ""
+
+msgctxt "branch-rules.guarded"
+msgid "Files that nobody may change"
+msgstr ""
+
+msgctxt "branch-rules.guardedHint"
+msgid "Patterns with semicolons between them, such as LICENSE;ci/**"
+msgstr ""
+
+msgctxt "branch-rules.free"
+msgid "Files that everybody who may write can always change"
+msgstr ""
+
+msgctxt "branch-rules.freeHint"
+msgid "A push that changes only these is let through."
+msgstr ""
+
+msgctxt "branch-rules.exceptions"
+msgid "Exceptions"
+msgstr ""
+
+msgctxt "branch-rules.forAdmins"
+msgid "The rule holds for administrators, too"
+msgstr ""
+
+msgctxt "branch-rules.forAdminsHint"
+msgid "Without this, whoever administers the repository can merge against the rule, after a question. Pushes follow the rule for everybody."
+msgstr ""
+
+msgctxt "branch-rules.mayBypass"
+msgid "Who else may merge against the rule?"
+msgstr ""
+
+#. The name of a list of people for screen readers. {what} is a question from above.
+msgctxt "branch-rules.listOf"
+msgid "People and teams: {what}"
+msgstr ""
+
+msgctxt "branch-rules.nobodyListed"
+msgid "Nobody yet."
+msgstr ""
+
+msgctxt "branch-rules.choosePeople"
+msgid "Choose people and teams"
+msgstr ""
+
+msgctxt "branch-rules.nobodyToChoose"
+msgid "Nobody else may write to this repository."
+msgstr ""
+
+#. {name} is the name of a team.
+msgctxt "branch-rules.team"
+msgid "Team {name}"
+msgstr ""
+
+msgctxt "branch-rules.protect"
+msgid "Protect"
+msgstr ""
+
+msgctxt "branch-rules.saved"
+msgid "The rule is saved."
+msgstr ""
+
+#. {most} is a number.
+msgctxt "errors.too-many.webhooks"
+msgid "There can be at most {most} webhooks here."
+msgstr ""
+
+#. {most} is a number.
+msgctxt "errors.bad-webhook-url"
+msgid "The address has to begin with https:// or http://, with at most {most} characters, all of them ASCII, and without a user name, a password or a #."
+msgstr ""
+
+#. {host} is a name such as ci.example.com, or an address of the internet.
+msgctxt "errors.webhook-internal"
+msgid "{host} leads to an internal address, and webhooks may not go there. Whoever runs the server can allow it with the setting webhooks.allowed_hosts."
+msgstr ""
+
+msgctxt "errors.bad-webhook-filter"
+msgid "This cannot be a pattern for branches. * stands for anything but /, and ** for anything. The characters ? [ ] and \\ are not possible."
+msgstr ""
+
+#. {most} is a number.
+msgctxt "errors.bad-webhook-header"
+msgid "The authorization header can have at most {most} characters, all of them visible ASCII."
+msgstr ""
+
+#. {most} is a number.
+msgctxt "errors.bad-webhook-secret"
+msgid "The secret can have at most {most} bytes."
+msgstr ""
+
+#. {most} is a number.
+msgctxt "errors.bad-webhook-name"
+msgid "The name can have at most {most} bytes, in one line."
+msgstr ""
+
+msgctxt "errors.secret-key-unusable"
+msgid "The server cannot keep secrets, because its key for them is missing or damaged. Whoever runs it finds the reason with blood-source doctor."
+msgstr ""
+
+#. In the list of sections, and heading: what the server does by itself, such as cleaning up.
+msgctxt "administration.backgroundWork"
+msgid "Background work"
 msgstr ""
 
 #. Heading above the list of tasks.
@@ -10127,6 +11715,10 @@ msgstr ""
 #. Below background-work.webhook: what that does and why.
 msgctxt "background-work.webhookAbout"
 msgid "Tells another server that something happened here. If it does not answer, the server tries again later."
+msgstr ""
+
+msgctxt "errors.webhook-nothing-to-test"
+msgid "There is no repository here yet, so there is nothing to test the webhook with."
 msgstr ""
 
 #. In the list of settings, and the heading of that page: requests that tell another server what happened here.

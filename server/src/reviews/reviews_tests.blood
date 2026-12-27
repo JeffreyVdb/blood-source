@@ -306,10 +306,12 @@ test "comments are changed, deleted, brought back and counted" {
             assert [c.id for c in Reviews.talks(s.eve, s.git, s.of)?.comments] == [line, next, more]
             Reviews.delete(s.ada, s.of, next)?
             Reviews.delete(s.bob, s.of, more)?
-            // Nothing of it is left to show or to answer.
+            // Nothing of it is left to show or to answer, except to those who can bring back what they deleted.
+            for who in [s.ada.clone(), s.bob.clone(), s.owner.clone()] { assert Reviews.talks(who, s.git, s.of)?.comments.len() == 3 }
             assert Reviews.talks(s.eve, s.git, s.of)?.comments.is_empty() && comments_counted(s.of)? == 0
             assert (try Reviews.reply(s.eve, s.of, line, "x", false)).err() == .Some(bs.work.Failure.NotFound)
             bs.fixtures.pass(30 * 86_400 + 1)
+            assert Reviews.talks(s.bob, s.git, s.of)?.comments.is_empty()
             assert purge_deleted()? == 3 && purge_deleted()? == 0
 
             // The text of a review.

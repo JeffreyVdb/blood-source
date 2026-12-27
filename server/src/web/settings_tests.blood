@@ -165,7 +165,7 @@ test "settings of a repository are for those who administer it" {
         }
         let _ = expect(t, t.bob, "GET", "$page/access", "", 404)?
         // The interface makes its links from this list.
-        assert expect(t, t.bob, "GET", page, "", 200)?.contains(r#""section":"general","sections":["general","issues","people","hooks","danger"]"#)
+        assert expect(t, t.bob, "GET", page, "", 200)?.contains(r#""section":"general","sections":["general","issues","merging","branches","people","hooks","danger"]"#)
         assert expect(t, t.bob, "GET", page, "", 200)?.contains(r#""names":["main","side/x","topic"],"more":false"#)
         assert expect(t, t.bob, "GET", "$page/people", "", 200)?.contains(r#""name":"dave","full_name":"","agent":false,"permission":"read""#)
         // Where it could go: his organisations, and not himself, because he has it.

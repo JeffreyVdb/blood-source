@@ -71,7 +71,7 @@ priv fn pending_of(who: bs.access.Subject, m: Merge) -> Option<Review> needs { s
 priv fn select_comments(who: bs.access.Subject, m: Merge) -> sql.Query {
     let is_now = sql"(t.placed_at = ${m.head_version} AND t.placed_base = ${m.merge_base})"
     sql"SELECT c.id, c.review_id, t.id AS thread, c.author_id, CASE WHEN c.deleted_at IS NULL THEN c.body ELSE '' END AS body, c.version, r.state = 'pending' AS is_pending,
-            c.created_at, c.updated_at, c.edited_at, c.deleted_at, t.path, t.side, t.base_commit, t.head_commit, t.first_line, t.last_line, t.hunk,
+            c.created_at, c.updated_at, c.edited_at, c.deleted_at, c.purge_after, t.path, t.side, t.base_commit, t.head_commit, t.first_line, t.last_line, t.hunk,
             CASE WHEN $is_now THEN t.now_path END AS now_path, CASE WHEN $is_now THEN t.now_first END AS now_first,
             CASE WHEN $is_now THEN t.now_last END AS now_last, t.resolved_at, t.resolved_by
         FROM line_comments c JOIN reviews r ON r.id = c.review_id JOIN line_comments t ON t.id = COALESCE(c.thread_id, c.id)
@@ -105,16 +105,21 @@ priv fn all_talks(who: bs.access.Subject, git: bs.vcs.Repository, of: Of) -> Tal
     catch_up(git, open(who, of, .ReadRepository)?)
     let m = open(who, of, .ReadRepository)?
     let all = bs.work.all<LineComment>(sql"${select_comments(who, m)} ORDER BY thread, c.created_at, c.id")?
-    // A conversation of which nothing is left is not shown.
+    let is_moderator = may_moderate(who, m.repository_id)?
+    let now = bs.db.now()
+    // A conversation of which nothing is left is only shown to whoever can bring something of it back.
     let living: std.Set<i64> = std.Set.new()
-    for c in all { if c.deleted_at is .None { let _ = living.insert(c.thread) } }
+    for c in all {
+        let is_theirs = is_moderator || who.account_id() == .Some(c.author_id)
+        if c.deleted_at is .None || (is_theirs && c.can_return(now)) { let _ = living.insert(c.thread) }
+    }
     Talks {
         base: m.merge_base.clone(), head: m.head_commit.clone(), version: m.head_version,
         comments: [c.clone() for c in all if living.contains(c.thread)],
         reactions: bs.work.all<Reaction>(sql"SELECT x.line_id, x.account_id, x.content, x.created_at FROM reactions x JOIN line_comments c ON c.id = x.line_id JOIN reviews r ON r.id = c.review_id
             WHERE x.issue_id = ${m.id} AND c.deleted_at IS NULL AND ${seen_by(who)} ORDER BY x.id")?,
         pending: pending_of(who, m)?,
-        may_moderate: may_moderate(who, m.repository_id)?, is_author: who.account_id() == .Some(m.author_id),
+        may_moderate: is_moderator, is_author: who.account_id() == .Some(m.author_id),
     }
 }
 

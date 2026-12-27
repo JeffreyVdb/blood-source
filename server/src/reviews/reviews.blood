@@ -95,6 +95,8 @@ pub struct LineComment {
     pub updated_at: i64,
     pub edited_at: Option<i64>,
     pub deleted_at: Option<i64>,
+    /// Until then it can come back.
+    pub purge_after: Option<i64>,
 
     pub path: str,
     pub side: str,
@@ -111,6 +113,9 @@ pub struct LineComment {
     pub resolved_at: Option<i64>,
     pub resolved_by: Option<i64>,
 }
+
+/// Whether it was deleted and can come back.
+pub fn LineComment.can_return(c: LineComment, now: i64) -> bool { if c.purge_after is .Some(end) { end > now } else { false } }
 
 pub fn LineComment.is_on(c: LineComment) -> Side { side_named(c.side) ?? .New }
 
