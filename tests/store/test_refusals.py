@@ -19,6 +19,7 @@ def a_failing_migration_is_rolled_back():
     with h.scratch() as top:
         data = top + "/data"
         acked = prepared(data)
+        before = h.version_of(data)
         status, lines = h.run("open", data, "failing")
         assert status == 1 and "MigrationFailed" in lines[0] and "no such table: nowhere" in lines[1], lines
         assert len(h.snapshots(data)) == 1 and h.snapshots(data)[0] in lines[1], lines
@@ -27,7 +28,7 @@ def a_failing_migration_is_rolled_back():
             # The good one before it stays. Of the bad one there is no trace.
             assert db.execute("SELECT x FROM good").fetchall() == [(1,)]
             assert db.execute("SELECT count(*) FROM sqlite_schema WHERE name = 'half'").fetchone() == (0,)
-            assert db.execute("SELECT max(version) FROM schema_migrations").fetchone() == (3,)
+            assert db.execute("SELECT max(version) FROM schema_migrations").fetchone() == (before + 1,)
         h.check_ledger(data, acked)
         # It fails the same way again, and an update that works still goes through from the snapshot.
         assert h.run("open", data, "failing")[0] == 1

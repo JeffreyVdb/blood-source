@@ -8,7 +8,7 @@ import harness as h
 def reading_and_copying_beside_a_server():
     with h.scratch() as top:
         data = top + "/data"
-        assert h.run("start", data) == (0, ["open from 0 to 1"])
+        assert h.run("start", data) == (0, [f"open from 0 to {h.newest()}"])
         w = h.Writer("write", data, "a", 4)
         copies = 0
         end = h.time.monotonic() + h.SECONDS / 2
@@ -25,7 +25,7 @@ def reading_and_copying_beside_a_server():
             copies += 1
             # The writer migrated further than this program would, so it only reports that.
             status, lines = h.run("look", data)
-            assert status == 1 and "status current=2 known=1 pending=0 problem=true" in lines[0], lines
+            assert status == 1 and f"status current={h.newest('base')} known={h.newest()} pending=0 problem=true" in lines[0], lines
             status, lines = h.run("open", data, "base")
             assert status == 1 and "Locked" in lines[0], "a reader made the server lose its lock"
         w.kill()
@@ -42,9 +42,9 @@ def looking_changes_nothing():
         assert h.run("start", data)[0] == 0
         before = h.digest(h.database(data))
         status, lines = h.run("look", data)
-        assert status == 0 and "open for reading at version 1" in lines and "Usage" in lines[-1], lines
+        assert status == 0 and f"open for reading at version {h.newest()}" in lines and "Usage" in lines[-1], lines
         assert h.digest(h.database(data)) == before
-        assert h.run("start", data) == (0, ["open from 1 to 1"])
+        assert h.run("start", data) == (0, [f"open from {h.newest()} to {h.newest()}"])
 
 
 if __name__ == "__main__":
