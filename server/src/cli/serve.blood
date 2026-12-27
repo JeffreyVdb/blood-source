@@ -221,6 +221,8 @@ priv fn serve_all(
     limits: httpd.Config,
     config: bs.config.Config,
 ) needs { Machine, bs.secrets.Secrets, bs.oidc.Provider, bs.web.Shared, bs.vcs.Engine, bs.maintenance.Orders, bs.store.Bell, bs.secrets.Vault, bs.hooks.Wire } fails { Problem } {
+    // The clock can move back between repairing the schedules and the first turn of their thread.
+    let started = (std.sys.Clock.now(), bs.db.now())
     let repaired = try {
         repair(db, config.data)?
         begin_tasks(db)?
@@ -266,7 +268,7 @@ priv fn serve_all(
         let reader = fork { refer_until_halted(db, bs.store.Layout.new(config.data), config.public_url ?? "") }
         let merging = fork { merge_until_halted(db) }
         let keepers = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
-        for i in 0..bs.tasks.threads(bs.tasks.known_kinds()) { keepers.push_linear(fork { keep_until_halted(i, db, bs.store.Layout.new(config.data), config.public_url) }) }
+        for i in 0..bs.tasks.threads(bs.tasks.known_kinds()) { keepers.push_linear(fork { keep_until_halted(i, db, bs.store.Layout.new(config.data), config.public_url, started) }) }
         let served = provide { bs.hooks.Payloads.On(db, bs.store.Layout.new(config.data), setup), bs.web.Site(db, setup) } { try httpd.serve(move listener, stopper, limits) }
         stopper.stop()
         stop.cancel()
@@ -356,11 +358,11 @@ priv bundle TaskMachine = {
 }
 
 /// One of the threads that do tasks.
-priv fn keep_until_halted(thread: u64, db: bs.store.Handle, l: bs.store.Layout, public_url: Option<str>) needs { TaskMachine } {
+priv fn keep_until_halted(thread: u64, db: bs.store.Handle, l: bs.store.Layout, public_url: Option<str>, started: (u64, i64)) needs { TaskMachine } {
     provide {
         bs.store.Database(db), bs.repositories.Git.Real, bs.repositories.Storage.On(l), bs.repositories.Repositories.Live,
         bs.pushes.Git.Real, bs.pushes.Pushes.Live, bs.accounts.Accounts.Live, bs.merges.Host.Of(public_url), bs.tasks.Kinds.Live(db),
-    } { bs.tasks.keep(thread) }
+    } { bs.tasks.keep(thread, started) }
 }
 
 /// Puts back the tasks that were running when the last server ended. Before any thread takes one.

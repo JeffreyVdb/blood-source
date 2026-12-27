@@ -30,19 +30,19 @@ priv fn posts(kinds: [Kind]) -> Vec<Option<Lane>> {
 pub bundle Keeping = { sql.Db, std.sys.Clock, std.Log, bs.vcs.Engine, bs.store.Bell, Kinds }
 
 /// The work of the thread with this number, below [[threads]], until [[bs.vcs.Engine.halt]] and the bell.
-/// Call [[begin]] before the first.
-pub fn keep(thread: u64) needs { Keeping } {
+/// Pass the monotonic and wall clocks as they were before [[begin]].
+pub fn keep(thread: u64, started: (u64, i64)) needs { Keeping } {
     let all = posts(Kinds.all())
     let post = all.get_view(thread) ?? return
-    if post is .Some(lane) { keep_lane([k.clone() for k in Kinds.all() if k.lane == lane]) } else { keep_schedule() }
+    if post is .Some(lane) { keep_lane([k.clone() for k in Kinds.all() if k.lane == lane]) } else { keep_schedule(started) }
 }
 
 /// How long to wait when the database does not work, for example because the disk is full.
 priv const BROKEN_MS: i64 = 10_000
 
-priv fn keep_schedule() needs { Keeping } {
+priv fn keep_schedule(started: (u64, i64)) needs { Keeping } {
     let broken = false
-    let before = (std.sys.Clock.now(), bs.db.now())
+    let before = started
     while !bs.vcs.Engine.is_halted() {
         let seen = bs.store.Bell.heard(0)
         let wait = try {
