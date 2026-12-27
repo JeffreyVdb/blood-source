@@ -5,8 +5,11 @@ namespace bs.web
 priv const MOST_JSON: u64 = 65_536
 
 /// The body as JSON. Fields that `T` does not have are ignored, as Forgejo does.
-pub fn read_json<T: std.Json>(mut call: httpd.Call) -> T needs { httpd.Io } fails { httpd.Error, Refusal } {
-    let bytes = call.read_all(MOST_JSON)?
+pub fn read_json<T: std.Json>(mut call: httpd.Call) -> T needs { httpd.Io } fails { httpd.Error, Refusal } { read_large_json<T>(mut call, MOST_JSON)? }
+
+/// As [[read_json]] with a limit of its own. The policy of the route has to allow as much.
+pub fn read_large_json<T: std.Json>(mut call: httpd.Call, most: u64) -> T needs { httpd.Io } fails { httpd.Error, Refusal } {
+    let bytes = call.read_all(most)?
     std.json.decode_bytes<T>(bytes) catch {
         bad => {
             let field = bad.path() ?? ""
@@ -63,6 +66,23 @@ pub fn set_page_headers(mut call: httpd.Call, page: bs.db.Page, total: i64) need
         links.push(link_to(call, std.num.min(page.page - 1, last), "prev"))
     }
     if !links.is_empty() { let _ = call.set_header("Link", std.text.join(links, ",")) }
+}
+
+/// As [[set_page_headers]] when nobody knows how long the list is, only whether it goes on.
+pub fn set_open_page_headers(mut call: httpd.Call, page: bs.db.Page, more: bool) needs { Front } {
+    let links: Vec<str> = []
+    if more { links.push(link_to(call, page.page + 1, "next")) }
+    if page.page > 1 {
+        links.push(link_to(call, 1, "first"))
+        links.push(link_to(call, page.page - 1, "prev"))
+    }
+    if !links.is_empty() { let _ = call.set_header("Link", std.text.join(links, ",")) }
+}
+
+/// The part of `all` that is on `page`, for lists that are at hand as a whole.
+pub fn on_page<T: std.Clone>(all: [T], page: bs.db.Page) -> Vec<T> {
+    let from = std.num.min(page.offset(), all.len())
+    all[from..std.num.min(from + page.size(), all.len())].to_vec()
 }
 
 /// This address with another page. The rest of the query stays.

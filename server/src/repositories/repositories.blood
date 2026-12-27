@@ -23,6 +23,8 @@ pub struct Repository {
     pub pushed_at: Option<i64>,
     /// Bytes on disk, as last measured.
     pub size: i64,
+    /// Whether it has neither a branch nor a tag, as the record of pushes says.
+    pub is_empty: bool,
     pub archived_at: Option<i64>,
     pub deleted_at: Option<i64>,
     /// When a deleted one goes for good.
@@ -50,8 +52,13 @@ pub enum Sort { Name, Created, Updated, Pushed, Size }
 pub struct Filter {
     /// The name of an account.
     pub owner: Option<str> = .None,
+    pub owner_id: Option<i64> = .None,
+    /// Only those that the subject owns, or has a role or permission in.
+    pub is_own: bool = false,
     /// Part of the name of the repository.
     pub text: str = "",
+    /// Whether `text` may also be a part of the description.
+    pub in_description: bool = false,
     pub is_private: Option<bool> = .None,
     pub is_archived: Option<bool> = .None,
     pub sort: Sort = Sort.Name,
@@ -91,6 +98,10 @@ pub struct Change {
     pub website: Option<str> = .None,
     pub default_branch: Option<str> = .None,
     pub is_private: Option<bool> = .None,
+    /// Needs what `rename` needs.
+    pub name: Option<str> = .None,
+    /// Needs what `archive` needs. Unarchiving comes before all other changes, and archiving after them.
+    pub is_archived: Option<bool> = .None,
 }
 
 /// What somebody can be given. Owning is not among it: for that, transfer the repository.
@@ -102,6 +113,13 @@ pub struct Collaborator {
     pub account_id: i64,
     pub name: str,
     pub permission: Grant,
+}
+
+/// What one account may do with a repository.
+@derive(Copy, Eq, Show)
+pub struct Standing {
+    pub account_id: i64,
+    pub permission: bs.access.Permission,
 }
 
 /// What [[Repositories.purge]] did.
@@ -182,6 +200,7 @@ pub service Repositories {
     fn list(who: bs.access.Subject, filter: Filter) -> Listing fails { Failure };
 
     fn create(who: bs.access.Subject, new: New) -> Repository fails { Failure };
+    /// All of the changes or none.
     fn update(who: bs.access.Subject, id: i64, change: Change) -> Repository fails { Failure };
     fn archive(who: bs.access.Subject, id: i64, archived: bool) -> Repository fails { Failure };
     /// The old name leads to the repository until another one takes it.
@@ -191,6 +210,12 @@ pub service Repositories {
     fn transfer(who: bs.access.Subject, id: i64, receiver: str) -> Repository fails { Failure };
 
     fn collaborators(who: bs.access.Subject, id: i64) -> Vec<Collaborator> fails { Failure };
+    /// What the account called `account` may do. Everybody may ask about themselves, and whoever
+    /// administers the repository about others.
+    fn standing(who: bs.access.Subject, id: i64, account: str) -> Standing fails { Failure };
+    /// The numbers of the people and agents who may write, for whoever may write too: it tells who
+    /// is in an organisation. Site administrators are left out unless they have a part in it.
+    fn writers(who: bs.access.Subject, id: i64) -> Vec<i64> fails { Failure };
     /// Adds one, or changes what they may do.
     fn set_collaborator(who: bs.access.Subject, id: i64, account: str, grant: Grant) fails { Failure };
     /// Fine if they are none.
@@ -229,6 +254,8 @@ pub layer Repositories.Live: Repositories needs { sql.Db, Storage, Locks, bs.sec
         write({ tx => provide { sql.InTx(tx) } { transfer_in(who, id, receiver)? } })?
     }
     fn collaborators(who: bs.access.Subject, id: i64) -> Vec<Collaborator> fails { Failure } { list_collaborators(who, id)? }
+    fn standing(who: bs.access.Subject, id: i64, account: str) -> Standing fails { Failure } { find_standing(who, id, account)? }
+    fn writers(who: bs.access.Subject, id: i64) -> Vec<i64> fails { Failure } { list_writers(who, id)? }
     fn set_collaborator(who: bs.access.Subject, id: i64, account: str, grant: Grant) fails { Failure } {
         write({ tx => provide { sql.InTx(tx) } { give(who, id, account, grant)? } })?
     }

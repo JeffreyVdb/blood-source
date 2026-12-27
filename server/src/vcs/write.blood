@@ -28,6 +28,14 @@ pub struct Written {
     pub tree: ObjectId,
 }
 
+pub struct NewTag {
+    pub name: RefName,
+    pub target: ObjectId,
+    pub kind: ObjectKind,
+    pub tagger: Person,
+    pub message: str,
+}
+
 /// Why a commit was not made.
 @derive(Eq, Show)
 pub enum EditProblem {
@@ -82,10 +90,15 @@ priv fn write_commit_object(repo: Repository, tree: ObjectId, new: NewCommit) ->
 }
 
 priv fn person_vars(role: str, p: Person) -> Vec<str> {
-    let minutes = if p.zone < 0 { 0 - p.zone } else { p.zone }
-    let zone = "${if p.zone < 0 { "-" } else { "+" }}${two(minutes / 60)}${two(minutes % 60)}"
+    let zone = zone_text(p.zone)
     let email = p.email.lossy().replace("\n", "").replace("\0", "")
     ["GIT_${role}_NAME=${usable_name(p.name)}", "GIT_${role}_EMAIL=$email", "GIT_${role}_DATE=@${std.num.max<i64>(p.seconds, 0)} $zone"]
+}
+
+/// `+0130`
+priv fn zone_text(zone: i32) -> str {
+    let minutes = if zone < 0 { 0 - zone } else { zone }
+    "${if zone < 0 { "-" } else { "+" }}${two(minutes / 60)}${two(minutes % 60)}"
 }
 
 priv fn two(n: i32) -> str { if n < 10 { "0$n" } else { "$n" } }
@@ -263,3 +276,21 @@ pub fn Trees.write_tree(mut t: Trees, i: u64) -> ObjectId needs { Machine } fail
     t.wrote.push(id)
     id
 }
+
+/// Git reads the tag again before it writes it, and refuses one that is not well formed or whose
+/// target is missing.
+priv fn write_tag_object(repo: Repository, new: NewTag) -> ObjectId needs { Machine } fails { Error } {
+    if !(new.name.kind() is .Tag) { fail invalid("Only a tag can be called this.") }
+    if has_byte(std.bytes.of_str(new.message), 0) { fail invalid("A message cannot hold a NUL.") }
+    let kind = match new.kind { .Commit => "commit", .Tree => "tree", .Blob => "blob", .Tag => "tag" }
+    let email = without_marks(new.tagger.email.lossy())
+    let who = "${without_marks(usable_name(new.tagger.name)).trim()} <$email> ${std.num.max<i64>(new.tagger.seconds, 0)} ${zone_text(new.tagger.zone)}"
+    let end = if new.message.ends_with("\n") { "" } else { "\n" }
+    let text = "object ${new.target.hex()}\ntype $kind\ntag ${new.name.short()}\ntagger $who\n\n${new.message}$end"
+    let id = id_said(ask(repo, Command { args: ["mktag"] }, std.bytes.of_str(text))?)?
+    sync_loose(repo, [id])?
+    id
+}
+
+/// What Git leaves out of names and addresses, because they stand between these.
+priv fn without_marks(text: str) -> str { text.replace("<", "").replace(">", "").replace("\n", " ").replace("\0", "") }

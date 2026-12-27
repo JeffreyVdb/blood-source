@@ -1,0 +1,329 @@
+/// The JSON for repositories, commits, branches and files, as Forgejo's API description names the
+/// fields. What Blood Source does not have is there with the value that says so.
+namespace bs.web
+
+/// `Permission`.
+@derive(std.Json, Copy)
+pub struct PermissionShape { pub admin: bool, pub push: bool, pub pull: bool }
+
+/// For fields that are objects or missing, and always missing here.
+@derive(std.Json, Copy)
+pub struct Never {}
+
+/// `Repository`.
+@derive(std.Json)
+pub struct RepositoryShape {
+    pub id: i64,
+    pub owner: UserShape,
+    pub name: str,
+    pub full_name: str,
+    pub description: str,
+    pub empty: bool,
+    pub private: bool,
+    pub fork: bool,
+    pub template: bool,
+    pub parent: Option<Never>,
+    pub mirror: bool,
+    /// In KiB, as last measured.
+    pub size: i64,
+    pub language: str,
+    pub languages_url: str,
+    pub html_url: str,
+    pub url: str,
+    pub link: str,
+    pub ssh_url: str,
+    pub clone_url: str,
+    pub original_url: str,
+    pub website: str,
+    pub stars_count: i64,
+    pub forks_count: i64,
+    pub watchers_count: i64,
+    pub open_issues_count: i64,
+    pub open_pr_counter: i64,
+    pub release_counter: i64,
+    pub default_branch: str,
+    pub archived: bool,
+    pub created_at: str,
+    pub updated_at: str,
+    /// The beginning of 1970 if it is not archived.
+    pub archived_at: str,
+    pub permissions: PermissionShape,
+    pub has_issues: bool,
+    pub internal_tracker: Option<Never>,
+    pub external_tracker: Option<Never>,
+    pub has_wiki: bool,
+    pub has_wiki_contents: bool,
+    pub external_wiki: Option<Never>,
+    pub wiki_branch: str,
+    pub wiki_ssh_url: str,
+    pub wiki_clone_url: str,
+    pub globally_editable_wiki: bool,
+    pub has_pull_requests: bool,
+    pub has_projects: bool,
+    pub has_releases: bool,
+    pub has_packages: bool,
+    pub has_actions: bool,
+    pub ignore_whitespace_conflicts: bool,
+    pub allow_merge_commits: bool,
+    pub allow_rebase: bool,
+    pub allow_rebase_explicit: bool,
+    pub allow_squash_merge: bool,
+    pub allow_fast_forward_only_merge: bool,
+    pub allow_rebase_update: bool,
+    pub default_delete_branch_after_merge: bool,
+    pub default_merge_style: str,
+    pub default_allow_maintainer_edit: bool,
+    pub default_update_style: str,
+    pub avatar_url: str,
+    pub internal: bool,
+    pub mirror_interval: str,
+    pub object_format_name: str,
+    pub mirror_updated: str,
+    pub repo_transfer: Option<Never>,
+    pub topics: Vec<str>,
+}
+
+/// The page of a repository. Addresses of its parts begin with it.
+pub fn page_url(site: str, r: bs.repositories.Repository) -> str { "$site/${r.owner}/${r.name}" }
+pub fn api_url(site: str, r: bs.repositories.Repository) -> str { "$site/api/v1/repos/${r.owner}/${r.name}" }
+
+/// The host of an address, without its port. For addresses of SSH and of email.
+pub fn host_of(site: str) -> str {
+    let from = (site.find("://") ?? 0) + 3
+    let host = site[std.num.min(from, site.len())..site.len()].clone()
+    if host.starts_with("[") { return host[0..(host.find("]") ?? host.len() - 1) + 1].clone() }
+    host.split(":")[0].clone()
+}
+
+priv fn ssh_url(site: str, r: bs.repositories.Repository) -> str needs { Front } {
+    let ssh = Front.ssh()
+    let host = ssh.host ?? host_of(site)
+    if ssh.port == 22 && !host.contains(":") { return "${ssh.user}@$host:${r.owner}/${r.name}.git" }
+    let place = if host.contains(":") && !host.starts_with("[") { "[$host]" } else { host }
+    "ssh://${ssh.user}@$place${if ssh.port == 22 { "" } else { ":${ssh.port}" }}/${r.owner}/${r.name}.git"
+}
+
+/// `r` for whoever sees it with its `permission`.
+pub fn repository_shape(r: bs.repositories.Repository, owner: UserShape, site: str) -> RepositoryShape needs { Front } {
+    let page = page_url(site, r)
+    let api = api_url(site, r)
+    let changed = std.num.max(r.updated_at, r.pushed_at ?? 0)
+    RepositoryShape {
+        id: r.id, owner: owner.clone(), name: r.name.clone(), full_name: "${r.owner}/${r.name}", description: r.description.clone(), empty: r.is_empty,
+        private: r.is_private, fork: false, template: false, parent: .None, mirror: false, size: (r.size + 1023) / 1024, language: "",
+        languages_url: "$api/languages", html_url: page.clone(), url: api, link: "", ssh_url: ssh_url(site, r), clone_url: "$page.git",
+        original_url: "", website: r.website.clone(), stars_count: 0, forks_count: 0, watchers_count: 0, open_issues_count: 0,
+        open_pr_counter: 0, release_counter: 0, default_branch: r.default_branch.clone(), archived: r.archived_at is .Some(_),
+        created_at: time_text(r.created_at), updated_at: time_text(changed), archived_at: time_text(r.archived_at ?? 0),
+        permissions: PermissionShape {
+            admin: r.permission.includes(.Admin), push: r.permission.includes(.Write), pull: r.permission.includes(.Read),
+        },
+        has_issues: false, internal_tracker: .None, external_tracker: .None, has_wiki: false, has_wiki_contents: false, external_wiki: .None,
+        wiki_branch: "", wiki_ssh_url: "", wiki_clone_url: "", globally_editable_wiki: false, has_pull_requests: false, has_projects: false,
+        has_releases: false, has_packages: false, has_actions: false, ignore_whitespace_conflicts: false, allow_merge_commits: false,
+        allow_rebase: false, allow_rebase_explicit: false, allow_squash_merge: false, allow_fast_forward_only_merge: false,
+        allow_rebase_update: false, default_delete_branch_after_merge: false, default_merge_style: "merge", default_allow_maintainer_edit: false,
+        default_update_style: "merge", avatar_url: "", internal: false, mirror_interval: "", object_format_name: "sha1",
+        mirror_updated: NEVER.clone(), repo_transfer: .None, topics: [],
+    }
+}
+
+/// The owner of a repository that `who` may see. One can see a repository of a private organisation
+/// without being a member. Then its name is all there is to know, which the address of the repository
+/// says too.
+priv fn owner_shape(who: bs.access.Subject, r: bs.repositories.Repository, site: str) -> UserShape needs { bs.accounts.Accounts } fails { bs.accounts.Problem } {
+    for asker in [bs.access.Subject.Stranger, who.clone()] {
+        match try bs.accounts.Accounts.get(asker, r.owner_id) {
+            .Ok(a) => return user_shape(a, "", site),
+            .Err(.NotFound) | .Err(.Refused(_)) => (),
+            .Err(e) => fail e,
+        }
+    }
+    user_shape(bs.accounts.Account {
+        id: r.owner_id, kind: .Organisation, name: r.owner.clone(), full_name: "", description: "", website: "", location: "", owner_id: .None,
+        is_admin: false, is_private: true, created_at: 0, updated_at: 0, disabled_at: .None,
+    }, "", site)
+}
+
+pub fn show_repository(call: httpd.Call, who: bs.access.Subject, r: bs.repositories.Repository) -> RepositoryShape needs { bs.accounts.Accounts, Front } fails { bs.accounts.Problem } {
+    let site = site_url(call)
+    repository_shape(r, owner_shape(who, r, site)?, site)
+}
+
+/// As [[show_repository]] for many, asking once for each owner.
+pub fn show_repositories(call: httpd.Call, who: bs.access.Subject, all: [bs.repositories.Repository]) -> Vec<RepositoryShape> needs { bs.accounts.Accounts, Front } fails { bs.accounts.Problem } {
+    let site = site_url(call)
+    let owners: Map<i64, UserShape> = Map.new()
+    let out: Vec<RepositoryShape> = []
+    for r in all {
+        if !owners.contains(r.owner_id) { owners.insert(r.owner_id, owner_shape(who, r, site)?) }
+        let .Some(owner) = owners.lookup(r.owner_id) else { continue }
+        out.push(repository_shape(r, owner, site))
+    }
+    out
+}
+
+/// `CommitMeta`.
+@derive(std.Json)
+pub struct CommitMeta { pub url: str, pub sha: str, pub created: str }
+
+/// `TagArchiveDownloadCount`. Nobody counts.
+@derive(std.Json, Copy)
+pub struct Downloads { pub zip: i64, pub tar_gz: i64 }
+
+/// `CommitUser`.
+@derive(std.Json)
+pub struct CommitUser { pub name: str, pub email: str, pub date: str }
+
+/// `PayloadUser`.
+@derive(std.Json)
+pub struct PayloadUser { pub name: str, pub email: str, pub username: str }
+
+/// `PayloadCommitVerification`.
+@derive(std.Json)
+pub struct Verification { pub verified: bool, pub reason: str, pub signature: str, pub signer: Option<PayloadUser>, pub payload: str }
+
+/// `RepoCommit`.
+@derive(std.Json)
+pub struct RepoCommit {
+    pub url: str,
+    pub author: CommitUser,
+    pub committer: CommitUser,
+    pub message: str,
+    pub tree: CommitMeta,
+    pub verification: Option<Verification>,
+}
+
+/// `CommitStats`.
+@derive(std.Json, Copy)
+pub struct CommitStats { pub total: u64, pub additions: u64, pub deletions: u64 }
+
+/// `CommitAffectedFiles`.
+@derive(std.Json)
+pub struct AffectedFile { pub filename: str, pub status: str }
+
+/// `Commit`.
+@derive(std.Json)
+pub struct CommitShape {
+    pub url: str,
+    pub sha: str,
+    pub created: str,
+    pub html_url: str,
+    pub commit: RepoCommit,
+    /// The account whose confirmed address it is, or null.
+    pub author: Option<UserShape>,
+    pub committer: Option<UserShape>,
+    pub parents: Vec<CommitMeta>,
+    pub files: Option<Vec<AffectedFile>>,
+    pub stats: Option<CommitStats>,
+}
+
+/// `PayloadCommit`.
+@derive(std.Json)
+pub struct PayloadCommit {
+    pub id: str,
+    pub message: str,
+    pub url: str,
+    pub author: PayloadUser,
+    pub committer: PayloadUser,
+    pub verification: Verification,
+    pub timestamp: str,
+    pub added: Option<Vec<str>>,
+    pub removed: Option<Vec<str>>,
+    pub modified: Option<Vec<str>>,
+}
+
+/// The time of a commit where its author was. A commit can hold any time at all, also years that
+/// nobody can write.
+pub fn person_time(p: bs.vcs.Person) -> str {
+    let zone = if p.zone > -1440 && p.zone < 1440 { p.zone.to_i64() } else { 0 }
+    let there = std.num.clamp(p.seconds, -9_000_000_000, 9_000_000_000) + zone * 60
+    let text = std.time.format_rfc3339(std.time.Timestamp { ns: there * 1_000_000_000 })
+    if zone == 0 { return text }
+    let minutes = if zone < 0 { 0 - zone } else { zone }
+    "${text[0..text.len() - 1]}${if zone < 0 { "-" } else { "+" }}${two_digits(minutes / 60)}:${two_digits(minutes % 60)}"
+}
+
+priv fn two_digits(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+pub fn commit_user(p: bs.vcs.Person) -> CommitUser { CommitUser { name: p.name.lossy(), email: p.email.lossy(), date: person_time(p) } }
+
+/// Nobody checks signatures yet, so none is called valid. The words for a commit without one are
+/// those that clients of Forgejo know.
+pub fn verification_of(signature: Option<bs.vcs.Text>) -> Verification {
+    let reason: str = if signature is .Some(_) { "Blood Source does not check signatures yet." } else { "gpg.error.not_signed_commit" }
+    Verification { verified: false, reason, signature: if signature is .Some(s) { s.lossy() } else { "" }, signer: .None, payload: "" }
+}
+
+/// Whose commits those with an address are. Remembers whom it asked for.
+pub struct Authors {
+    priv site: str,
+    priv known: Map<str, Option<UserShape>>,
+}
+
+pub fn Authors.new(site: str) -> Authors { Authors { site: site.clone(), known: Map.new() } }
+
+/// The account with this confirmed address, or whose address here it is, see [[noreply_address]].
+pub fn Authors.find(mut a: Authors, email: str) -> Option<UserShape> needs { bs.accounts.Accounts } fails { bs.accounts.Problem } {
+    if a.known.lookup(email) is .Some(found) { return found.clone() }
+    let end = "@noreply.${host_of(a.site)}"
+    let account = if email.ends_with(end) { account_named(email[0..email.len() - end.len()].clone())? } else { bs.accounts.Accounts.account_for_email(email)? }
+    let shape: Option<UserShape> = match account { .Some(one) => .Some(user_shape(one, "", a.site)), .None => .None }
+    a.known.insert(email.clone(), shape.clone())
+    shape
+}
+
+priv fn account_named(name: str) -> Option<bs.accounts.Account> needs { bs.accounts.Accounts } fails { bs.accounts.Problem } {
+    match try bs.accounts.Accounts.find(.Stranger, name) {
+        .Ok(found) => .Some(found.account.clone()),
+        .Err(.NotFound) => .None,
+        .Err(e) => fail e,
+    }
+}
+
+/// The address in commits of somebody without a confirmed one.
+pub fn noreply_address(account: str, site: str) -> str { "$account@noreply.${host_of(site)}" }
+
+/// `c` without what it changed.
+pub fn commit_shape(r: bs.repositories.Repository, c: bs.vcs.Commit, mut authors: Authors, verify: bool) -> CommitShape needs { bs.accounts.Accounts } fails { bs.accounts.Problem } {
+    let api = api_url(authors.site, r)
+    let id = c.id.hex()
+    let when = person_time(c.committer)
+    let url = "$api/git/commits/$id"
+    CommitShape {
+        url: url.clone(), sha: id.clone(), created: when.clone(), html_url: "${page_url(authors.site, r)}/commit/$id",
+        commit: RepoCommit {
+            url, author: commit_user(c.author), committer: commit_user(c.committer), message: c.message.lossy(),
+            tree: CommitMeta { url: "$api/git/trees/${c.tree.hex()}", sha: c.tree.hex(), created: when },
+            verification: if verify { .Some(verification_of(c.signature)) } else { .None },
+        },
+        author: authors.find(c.author.email.lossy())?, committer: authors.find(c.committer.email.lossy())?,
+        parents: [parent_meta(api, p) for p in c.parents], files: .None, stats: .None,
+    }
+}
+
+/// As Forgejo, without looking up when it was.
+pub fn parent_meta(api: str, id: bs.vcs.ObjectId) -> CommitMeta {
+    CommitMeta { url: "$api/git/commits/${id.hex()}", sha: id.hex(), created: NEVER.clone() }
+}
+
+pub fn payload_commit(r: bs.repositories.Repository, c: bs.vcs.Commit, mut authors: Authors) -> PayloadCommit needs { bs.accounts.Accounts } fails { bs.accounts.Problem } {
+    PayloadCommit {
+        id: c.id.hex(), message: c.message.lossy(), url: "${page_url(authors.site, r)}/commit/${c.id.hex()}",
+        author: payload_user(c.author, mut authors)?, committer: payload_user(c.committer, mut authors)?,
+        verification: verification_of(c.signature), timestamp: person_time(c.committer), added: .None, removed: .None, modified: .None,
+    }
+}
+
+priv fn payload_user(p: bs.vcs.Person, mut authors: Authors) -> PayloadUser needs { bs.accounts.Accounts } fails { bs.accounts.Problem } {
+    let email = p.email.lossy()
+    let username = match authors.find(email)? { .Some(u) => u.login.clone(), .None => "" }
+    PayloadUser { name: p.name.lossy(), email, username }
+}
+
+/// Whoever asks, as the author of a commit that is made now.
+pub fn signature_of(me: bs.identify.Caller, site: str) -> bs.vcs.Person needs { bs.accounts.Accounts, std.sys.Clock } fails { bs.accounts.Problem } {
+    let s = bs.accounts.Accounts.signature(me.account)?
+    let email = s.email ?? noreply_address(s.account, site)
+    bs.vcs.Person { name: bs.vcs.Text.of(s.name), email: bs.vcs.Text.of(email), seconds: std.sys.Clock.wall().ns / 1_000_000_000, zone: 0 }
+}

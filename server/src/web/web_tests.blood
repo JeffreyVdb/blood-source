@@ -65,8 +65,14 @@ pub layer NoProvider: bs.oidc.Provider {
 /// The checks run on a fresh store, because `Site` needs one.
 priv fn ask(r: httpd.Request, db: bs.store.Handle) -> httpd.Reply needs {
     httpd.Io, csqlite.Sys, bs.assets.Packed, std.Log, std.sys.Random, std.sys.Clock, bs.secrets.Secrets, bs.vcs.Host,
+} fails { http.RouteConflict } { ask_in(r, db, "")? }
+
+/// As [[ask]], with the data directory that repositories are in.
+priv fn ask_in(r: httpd.Request, db: bs.store.Handle, data: str) -> httpd.Reply needs {
+    httpd.Io, csqlite.Sys, bs.assets.Packed, std.Log, std.sys.Random, std.sys.Clock, bs.secrets.Secrets, bs.vcs.Host,
 } fails { http.RouteConflict } {
-    provide { NoProvider, bs.vcs.Engine.Of(usual_git()), bs.vcs.Git, bs.repositories.Locks.Live, bs.pushes.Underway.Live, Site(db, Setup {}) } { r.send()? }
+    let setup = Setup { data: data.clone() }
+    provide { NoProvider, bs.vcs.Engine.Of(usual_git()), bs.vcs.Git, bs.repositories.Locks.Live, bs.pushes.Underway.Live, Site(db, setup) } { r.send()? }
 }
 
 test "answers on a real store" {
@@ -146,7 +152,7 @@ priv layer SiteDown: httpd.Site needs { httpd.Io, bs.assets.Packed, std.Log, std
             Down, NoDatabase, NoProvider, bs.assets.Embedded, FrontOf(Setup {}),
             bs.accounts.Accounts.Live, bs.organisations.Organisations.Live, bs.sessions.Sessions.Live, bs.tokens.Tokens.Live,
             bs.keys.Keys.Live, bs.invitations.Invitations.Live, bs.signin.SignIn.Live, bs.identify.Identify.Live,
-            bs.repositories.Git.Real, bs.repositories.Storage.On(bs.store.Layout.new("/")), bs.repositories.Repositories.Live,
+            bs.repositories.Git.Real, bs.repositories.Storage.On(bs.store.Layout.new("/")), bs.repositories.Repositories.Live, bs.repositories.Places.Live,
             bs.pushes.Git.Real, bs.pushes.Pushes.Live, bs.pushes.HookPlace.In("/"),
         } { answer(mut call)? }
     }

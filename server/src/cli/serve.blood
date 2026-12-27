@@ -208,7 +208,7 @@ priv fn serve_all(
     let entry = bs.link.begin(move doors, config.ssh.user, stopper, finish, link_limits)
     let setup = bs.web.Setup {
         address: address.clone(), public_url: config.public_url.clone(), trusted_proxies: config.http.trusted_proxies.clone(),
-        data: config.data.clone(),
+        data: config.data.clone(), ssh: bs.web.SshAddress { user: config.ssh.user.clone(), host: config.ssh.host.clone(), port: config.ssh.port },
     }
     let setup_ssh = bs.ssh.Setup { user: config.ssh.user.clone(), host: ssh_host(config), port: config.ssh.port, data: config.data.clone() }
     let stop = std.tasks.CancelSource.new()

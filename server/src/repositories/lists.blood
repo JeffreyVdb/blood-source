@@ -23,9 +23,12 @@ priv fn condition(who: bs.access.Subject, f: Filter) -> sql.Query {
         let key = bs.names.key(owner)
         q = sql"$q AND o.name_key = $key AND o.deleted_at IS NULL"
     }
+    if f.owner_id is .Some(id) { q = sql"$q AND r.owner_id = $id" }
+    if f.is_own { q = sql"$q AND ${bs.access.tied_repositories(who)}" }
     if !f.text.is_empty() {
         let pattern = "%${bs.names.key(f.text).replace("!", "!!").replace("%", "!%").replace("_", "!_")}%"
-        q = sql"$q AND r.name_key LIKE $pattern ESCAPE '!'"
+        let also = if f.in_description { sql" OR r.description LIKE $pattern ESCAPE '!'" } else { sql"" }
+        q = sql"$q AND (r.name_key LIKE $pattern ESCAPE '!'$also)"
     }
     if f.is_private is .Some(yes) { q = sql"$q AND (r.is_private = 1) = $yes" }
     if f.is_archived is .Some(yes) { q = sql"$q AND (r.archived_at IS NOT NULL) = $yes" }

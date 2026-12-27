@@ -47,6 +47,17 @@ pub struct Changes {
 }
 
 /// How many agents a person can have.
+/// Who somebody is in a commit.
+@derive(Eq, Show)
+pub struct Signature {
+    /// The full name, or that of the account.
+    pub name: str,
+    /// The name of the account.
+    pub account: str,
+    /// The main address, if it is confirmed.
+    pub email: Option<str>,
+}
+
 pub const MOST_AGENTS: u64 = 50
 
 /// Everything about accounts. `who` is always the one who asks.
@@ -81,6 +92,9 @@ pub service Accounts {
     /// Whose commits those with this address are, as everybody may see the account. Only for
     /// confirmed addresses.
     fn account_for_email(address: str) -> Option<Account> fails { Problem };
+    /// How a person or agent signs the commits that the server makes for them. It asks nobody for
+    /// permission: only for the account that sent the request, whatever its token may read.
+    fn signature(id: i64) -> Signature fails { Problem };
 }
 
 /// [[Accounts]] on the database.
@@ -144,6 +158,14 @@ pub layer Accounts.Live: Accounts needs { sql.Db, std.sys.Clock } {
         let found = bs.db.first<Account>(sql"SELECT ${columns()} FROM emails e JOIN accounts a ON a.id = e.account_id
             WHERE e.address_key = $key AND e.verified_at IS NOT NULL AND a.deleted_at IS NULL")?
         if move found is .Some(account) { .Some(show(.Stranger, account)?) } else { .None }
+    }
+    fn signature(id: i64) -> Signature fails { Problem } {
+        let a = load_user(id)?
+        let main = list_emails(id)?.find({ e => e.is_primary && e.verified_at is .Some(_) })
+        Signature {
+            name: if a.full_name.trim() == "" { a.name.clone() } else { a.full_name.clone() }, account: a.name.clone(),
+            email: match main { .Some(e) => .Some(e.address.clone()), .None => .None },
+        }
     }
 }
 
