@@ -62,9 +62,11 @@ def owner(*command, **more):
     return run("runuser", "-u", "blood-source", "--", *command, cwd="/", **more)
 
 
-def served(path="/readyz", token=None, body=None, method=None):
+def served(path="/readyz", token=None, body=None, origin=None):
     """Status and text of an answer, or None if nobody answers."""
-    request = urllib.request.Request(WEB + path, method=method, data=None if body is None else json.dumps(body).encode())
+    request = urllib.request.Request(WEB + path, data=None if body is None else json.dumps(body).encode())
+    if origin:
+        request.add_header("Origin", origin)
     if token:
         request.add_header("Authorization", "token " + token)
     try:
@@ -416,7 +418,7 @@ def a_fresh_install():
     took = time.monotonic() - began
     print(f"        from nothing to ready in {took:.1f} s")
     assert took < 60, took
-    assert served()[0] == 200 and "Blood Source 0.1.0 runs at http://127.0.0.1:3000" in said and "ssh -L 3000:127.0.0.1:3000" in said, said
+    assert served()[0] == 200 and "Blood Source 0.1.0 runs at http://127.0.0.1:3000" in said, said
     assert 'public_url = "https://git.example.com"' in CONFIG.read_text()
     who = pwd.getpwnam("blood-source")
     assert (DATA.stat().st_uid, DATA.stat().st_mode & 0o7777) == (who.pw_uid, 0o700)
@@ -424,6 +426,17 @@ def a_fresh_install():
     assert (CONFIG.stat().st_uid, CONFIG.stat().st_gid, CONFIG.stat().st_mode & 0o7777) == (0, who.pw_gid, 0o640)
     assert unit("UnitFileState") == "enabled" and unit("FragmentPath") == str(UNIT)
     assert not list(Path("/usr/bin").glob(".blood*")) and not list(Path("/tmp").glob("blood-source-install*")) and not OWN.exists()
+    # The link in the answer creates the first administrator, once.
+    link = re.search(r"^  (https://git\.example\.com/setup#(\S+))$", said, re.M)
+    assert link, said
+    body = {"code": link[2], "name": "owner", "password": "a good long password"}
+    status, text = served("/api/blood-source/v1/setup", body=body, origin="https://git.example.com")
+    assert status == 201 and json.loads(text)["name"] == "owner", (status, text)
+    print(f"        from nothing to the first administrator in {time.monotonic() - began:.1f} s")
+    assert served("/api/blood-source/v1/setup", body=body, origin="https://git.example.com")[0] == 403
+    run("systemctl", "restart", "blood-source")
+    wait_until(lambda: served()[0] == 200)
+    assert "/setup#" not in install()
     shown = run("systemd-analyze", "security", "--no-pager", "blood-source").stdout.strip().splitlines()[-1]
     print("        systemd-analyze security:", shown.lstrip("→ "))
 
@@ -486,8 +499,9 @@ def fresh():
 def a_killed_first_install_is_finished_by_the_next():
     for step in FRESH_STEPS:
         Paused(step).kill()
-        install()
+        said = install()
         assert is_new() and served()[0] == 200 and unit("UnitFileState") == "enabled", step
+        assert "http://127.0.0.1:3000/setup#" in said and "ssh -L 3000:127.0.0.1:3000" in said, (step, said)
         assert not list(Path("/usr/bin").glob(".blood*")), step
         wipe()
 

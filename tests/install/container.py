@@ -85,11 +85,23 @@ class Compose:
     def wait_until(self, true, seconds=60):
         end = time.monotonic() + seconds
         while not true():
-            assert time.monotonic() < end, "waited in vain: " + self.logs()[-3000:]
+            assert time.monotonic() < end, "waited in vain"
             time.sleep(0.1)
 
     def git(self, *words, **more):
         return self.run("git", *words, env=self.git_env, **more).stdout
+
+
+def the_first_administrator(c, image):
+    """From nothing to signed in, with the link in the log, as it works from this machine."""
+    c.up(image)
+    link = re.findall(r"url=(\S+/setup#[0-9A-Z-]+)", c.logs())[-1]
+    assert link.startswith(c.web + "/setup#"), link
+    body = {"code": link.split("#")[1], "name": "ada", "password": "a good long password"}
+    status, text = c.ask("/api/blood-source/v1/setup", body=body, Origin=c.web)
+    assert status == 201 and json.loads(text)["name"] == "ada", (status, text)
+    assert c.ask("/api/blood-source/v1/setup", body=body, Origin=c.web)[0] == 403
+    c("down", "--volumes")
 
 
 def test(c, asked, home):
@@ -194,13 +206,15 @@ def main():
         c = Compose(asked, Path(home))
         try:
             began = time.monotonic()
+            the_first_administrator(c, asked.image)
+            print(f"        from nothing to the first administrator in {time.monotonic() - began:.1f} s, and gone again", flush=True)
             test(c, asked, Path(home))
             print(f"ok      {asked.compose} ({time.monotonic() - began:.1f} s)")
         except BaseException:
             print(c("ps", "--all", ok=None).stdout, c.logs()[-3000:], c("logs", "ssh", ok=None).stdout[-1500:])
             raise
         finally:
-            c("down", "--volumes", "--timeout", "5", ok=None)
+            c("down", "--volumes", ok=None)
 
 
 if __name__ == "__main__":

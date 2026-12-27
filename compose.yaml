@@ -58,7 +58,7 @@ services:
     entrypoint: ["/usr/libexec/blood-source/sshd"]
     command: []
     ports:
-      - "${BLOOD_SOURCE_BIND:-127.0.0.1}:${BLOOD_SOURCE_SSH_PORT:-2222}:22"
+      - "${BLOOD_SOURCE_BIND:-127.0.0.1}:${BLOOD_SOURCE_SSH_PORT:-2222}:2222"
     volumes:
       - ssh-keys:/etc/ssh/keys
       - run:/run/blood-source:ro
