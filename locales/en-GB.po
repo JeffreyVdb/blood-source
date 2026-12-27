@@ -682,7 +682,12 @@ msgctxt "setup.lead"
 msgid "Create the first account. It administers the server."
 msgstr ""
 
-#. When the server has an account already. The link leads to the page for signing in.
+#. Below the title, when the server has an account already.
+msgctxt "setup.nothingLeft"
+msgid "There is nothing left to do here."
+msgstr ""
+
+#. Below that. The link leads to the page for signing in.
 msgctxt "setup.closed"
 msgid "This server is set up already. <link>Sign in</link>"
 msgstr ""
@@ -699,7 +704,7 @@ msgstr ""
 
 #. Below the field for the code, when the link that somebody opened had it.
 msgctxt "setup.codeGiven"
-msgid "Your link had it."
+msgid "Taken from your link."
 msgstr ""
 
 #. An error at the field for the code, which was left empty.
@@ -707,9 +712,9 @@ msgctxt "setup.enterCode"
 msgid "Enter the code from the log of the server."
 msgstr ""
 
-#. Opens an explanation. “It” is the setup code.
+#. Opens an explanation.
 msgctxt "setup.where"
-msgid "Where do I find it?"
+msgid "Where do I find the code?"
 msgstr ""
 
 #. A log is the text that a program writes about what it does. <end/> is how the link ends, such as /setup#…
@@ -739,11 +744,6 @@ msgstr ""
 #. The last sentence of the explanation.
 msgctxt "setup.newest"
 msgid "Every start makes a new code, so take the last one."
-msgstr ""
-
-#. For screen readers: names a command that one can copy.
-msgctxt "setup.command"
-msgid "Command"
 msgstr ""
 
 #. On the button that sends the form. A verb.

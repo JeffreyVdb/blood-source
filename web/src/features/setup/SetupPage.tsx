@@ -40,7 +40,7 @@ export default function SetupPage() {
   });
 
   return (
-    <Front title={t.title} say={t.lead}>
+    <Front title={t.title} say={known().open === false ? t.nothingLeft : t.lead}>
       <Switch fallback={<p class="muted late">{fields.wait}</p>}>
         <Match when={known().error}>
           {(error) => (
@@ -144,14 +144,14 @@ function WhereItIs(props: { open?: boolean }) {
       <dl>
         <dt>{t.asService}</dt>
         <dd>
-          <Command text={SYSTEMD} />
+          <code>{SYSTEMD}</code>
         </dd>
         <dt>{t.inContainer}</dt>
         <dd>
-          <Command text={COMPOSE} />
+          <code>{COMPOSE}</code>
         </dd>
         <dd>
-          <Command text={PODMAN} />
+          <code>{PODMAN}</code>
         </dd>
         <dt>{t.inTerminal}</dt>
         <dd>{t.sameWindow}</dd>
@@ -160,9 +160,3 @@ function WhereItIs(props: { open?: boolean }) {
     </details>
   );
 }
-
-const Command = (props: { text: string }) => (
-  <pre class="code sheet" tabindex="0" aria-label={t.command}>
-    {props.text}
-  </pre>
-);
