@@ -20,7 +20,11 @@ priv const HERE: str = "https://git.example.com"
 
 /// Answers `r` as a server at [[HERE]] does.
 priv fn ask(r: httpd.Request, db: bs.store.Handle) -> httpd.Reply needs { Around } fails { http.RouteConflict } {
-    provide { Pretend, bs.vcs.Engine.Of(bs.web.usual_git()), bs.vcs.Git, bs.repositories.Locks.Live, bs.pushes.Underway.Live, bs.browse.Cache.Live(8_388_608), bs.web.Site(db, bs.web.Setup { public_url: .Some(HERE) }) } { r.send()? }
+    let setup = bs.web.Setup { public_url: .Some(HERE) }
+    provide {
+        Pretend, bs.vcs.Engine.Of(bs.web.usual_git()), bs.vcs.Git, bs.repositories.Locks.Live, bs.pushes.Underway.Live, bs.browse.Cache.Live(8_388_608),
+        bs.web.Site(db, setup)
+    } { r.send()? }
 }
 
 priv bundle Around = { httpd.Io, csqlite.Sys, bs.assets.Packed, std.Log, std.sys.Random, std.sys.Clock, bs.secrets.Secrets, bs.vcs.Host }
