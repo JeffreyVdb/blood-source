@@ -1,0 +1,35 @@
+/// Finding the name that somebody meant.
+namespace bs.config
+
+/// The entry of `known` that looks most like `word`, or `None` when none is close. A name that is
+/// right but stands in the wrong table counts as close: `listen` finds `http.listen`.
+pub fn nearest(word: str, known: [str]) -> Option<str> {
+    let best: Option<str> = .None
+    let best_distance: u64 = 4
+    for name in known {
+        let whole = distance(word, name)
+        let ends = distance(last_part(word), last_part(name)) + 1
+        let d = std.num.min(whole, ends)
+        if d < best_distance {
+            best = .Some(name.clone())
+            best_distance = d
+        }
+    }
+    best
+}
+
+/// The number of slips between two names, or 100 when they are too different to be the same word.
+priv fn distance(a: str, b: str) -> u64 {
+    if a.len() > 64 || b.len() > 64 { return 100 }
+    let allowed: u64 = if a.len() <= 2 { 0 } else if a.len() <= 6 { 2 } else { 3 }
+    std.text.damerau_levenshtein(a, b, allowed) ?? 100
+}
+
+/// What follows the last dot.
+priv fn last_part(name: str) -> view str {
+    let start: u64 = 0
+    for i in 0..name.len() {
+        if name.byte(i) == '.' { start = i + 1 }
+    }
+    name[start..name.len()]
+}

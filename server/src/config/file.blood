@@ -1,0 +1,107 @@
+/// Reading the configuration file, a TOML document.
+namespace bs.config
+
+/// A larger file is no configuration.
+priv const MAX_FILE: u64 = 1048576
+
+/// One `key = value` of a file.
+priv struct FileEntry {
+    /// The full name with its table, such as `http.listen`.
+    key: str,
+    line: u64,
+    /// The value as text, or `None` when it is no text, whole number, `true` or `false`.
+    text: Option<str>,
+}
+
+/// Every setting written in `source`, in order, or the mistake that makes it no TOML.
+priv fn file_entries(source: str) -> Vec<FileEntry> fails { toml.Error } {
+    let bytes: [u8] = source
+    let doc = toml.parse_cst_bytes_with(bytes, .V1_1)?
+    let out: Vec<FileEntry> = []
+    for section in doc.sections {
+        let table: Vec<str> = [segment.name.clone() for segment in section.header_keys]
+        // `[[name]]` starts a list of tables, and no setting is a list.
+        if section.kind is .ArrayTable {
+            out.push(FileEntry { key: key_text(table), line: line_at(bytes, section.start_offset), text: .None })
+            continue
+        }
+        for item in section.items {
+            if item is .Entry { entry } {
+                add_entry(mut out, bytes, table, entry.keys, entry.value)?
+            }
+        }
+    }
+    out
+}
+
+/// Adds the entry named `table` and `keys` together. A table written as `{ .. }` adds its members.
+priv fn add_entry(
+    mut out: Vec<FileEntry>,
+    bytes: [u8],
+    table: Vec<str>,
+    keys: Vec<toml.KeySegment>,
+    value: toml.CstValue,
+) fails { toml.Error } {
+    let path = table.clone()
+    for segment in keys { path.push(segment.name.clone()) }
+    if value is .InlineTable { table: members } {
+        for member in members.entries { add_entry(mut out, bytes, path, member.keys, member.value)? }
+        return
+    }
+    let line = if keys.get_view(0) is .Some(first) { line_at(bytes, first.span.start) } else { 1 }
+    let text = if value is .Scalar { span } { scalar_text(bytes[span.start..span.end])? } else { Option<str>.None }
+    out.push(FileEntry { key: key_text(path), line, text })
+}
+
+/// The text of one value: a string without its quotes, a number in decimal.
+priv fn scalar_text(raw: [u8]) -> Option<str> fails { toml.Error } {
+    let source = std.bytes.Bytes.new()
+    source.push_str("v = ")
+    source.push_bytes(raw)
+    let doc = toml.parse_bytes(source.view_of())?
+    if doc.get_str("v") is .Some(s) { return .Some(s) }
+    if doc.get_int("v") is .Some(n) { return .Some("$n") }
+    if doc.get_bool("v") is .Some(b) { return .Some("$b") }
+    .None
+}
+
+/// The parts joined by dots. A part that needs quotes keeps them, so that the one part
+/// `"http.listen"` is not taken for `listen` in the table `http`.
+priv fn key_text(parts: Vec<str>) -> str {
+    let out = std.bytes.Bytes.new()
+    toml.write_toml_key_path(mut out, parts)
+    out.to_str() ?? ""
+}
+
+/// The line, from 1, that byte `at` stands on.
+priv fn line_at(bytes: [u8], at: u64) -> u64 {
+    let line: u64 = 1
+    for i in 0..std.num.min(at, bytes.len()) {
+        if bytes[i] == '\n' { line += 1 }
+    }
+    line
+}
+
+/// Why a file could not be read, for a sentence that starts with its name.
+priv enum Unreadable { Missing, Because { why: str } }
+
+/// The text of the file at `path`, which may also be a pipe.
+priv fn read_small_file(path: str) -> str needs { std.sys.Fs } fails { Unreadable } {
+    let bytes = std.bytes.Bytes.new()
+    try {
+        let fd = std.sys.Fs.open(path, .Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        while bytes.len() <= MAX_FILE {
+            if std.sys.Fs.read_some_max(fd, mut bytes, 65536)? == 0 { break }
+        }
+    } catch {
+        std.sys.IoError { kind, .. } => match kind {
+            .NotFound => fail .Missing,
+            .Denied | .NotPermitted => fail .Because("cannot be read: permission denied. Run the command as the user of the server, or with sudo."),
+            .IsDir => fail .Because("is a directory. Name the file in it."),
+            _ => fail .Because("cannot be read."),
+        },
+    }
+    if bytes.len() > MAX_FILE { fail .Because("is larger than 1 MiB, so it is no configuration.") }
+    bytes.to_str() ?? fail .Because("is not text in UTF-8.")
+}
