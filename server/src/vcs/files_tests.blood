@@ -113,3 +113,50 @@ test "archives hold the files in a folder" {
         }
     }
 }
+
+// A small repository can ask for any size: each `$Format$` becomes the message of the commit.
+test "an archive gets no larger and takes no longer than it may" {
+    provide { TestMachine } {
+        let git = test_git()?
+        let tmp = std.r#test.TempDir.with_prefix("vcs")?
+        defer { tmp.close()? }
+        let made: Option<(Repository, ObjectId, ObjectId)> = .None
+        provide { Engine.Of(git), Git } {
+            let repo = VersionControl.create(tmp.join("r.git")?, branch("main"), .Sha1)?
+            let message = std.text.repeat("words ", 5000)
+            let attributes = write_file(path(".gitattributes"), "*.txt export-subst\nsecret export-ignore\n")
+            let small = commit_on(repo, .None, 0, message, [attributes, write_file(path("a.txt"), "at $$Format:%H$$\n"), write_file(path("secret"), "x")])?
+            let large = commit_on(repo, .Some(small), 1, message, [write_file(path("b.txt"), std.text.repeat("$$Format:%B$$", 3000))])?
+            // What people use these attributes for goes on working.
+            let zip = std.text.from_utf8_lossy(drain(VersionControl.open_archive(repo, small, .Zip, "n")?, 1000)?)
+            assert zip.contains("n/a.txt") && !zip.contains("secret")
+            assert drain(VersionControl.open_archive(repo, large, .Zip, "n")?, 65_536)?.len() > 100_000
+            made = .Some((repo, small, large))
+        }
+        let .Some((repo, small, large)) = made else { return }
+        for (limits, is_large) in [(ArchiveLimits { bytes: 50_000 }, true), (ArchiveLimits { work_ms: 5 }, false)] {
+            provide { Engine.Of(Found { archives: limits, ..git.clone() }), Git } {
+                let failure = archive_failure(repo, large)
+                if is_large { assert failure is .Some(.TooLarge { max: 50_000 }) } else { assert failure is .Some(.TooSlow) }
+                if is_large { assert archive_failure(repo, small) is .None }
+            }
+        }
+    }
+}
+
+priv fn archive_failure(repo: Repository, commit: ObjectId) -> Option<Error> needs { VersionControl } {
+    let s = match try VersionControl.open_archive(repo, commit, .Zip, "n") { .Ok(s) => s, .Err(e) => return .Some(e) }
+    let bytes = std.bytes.Bytes.new()
+    let failure: Option<Error> = .None
+    loop {
+        match try VersionControl.read(mut s, mut bytes, 65_536) {
+            .Ok(n) => if n == 0 { break },
+            .Err(e) => {
+                failure = .Some(e)
+                break
+            },
+        }
+    }
+    VersionControl.close(move s)
+    failure
+}

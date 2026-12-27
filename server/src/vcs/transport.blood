@@ -22,7 +22,8 @@ pub struct ExchangeOptions {
     pub vars: Vec<(str, str)> = [],
     /// Whether it answers one request of HTTP, instead of talking until the end.
     pub stateless: bool = false,
-    /// After this it is ended, whatever it does. A large clone over a slow line takes hours.
+    /// After this it is ended, whatever it does. A large clone over a slow line takes hours. An
+    /// archive gets an hour at most, as over HTTP.
     pub limit_ms: u64 = 21_600_000,
 }
 
@@ -68,7 +69,7 @@ priv fn start_session(repo: Repository, what: Exchange, o: ExchangeOptions) -> S
     Session { child, what }
 }
 
-priv fn exchange_command(repo: Repository, what: Exchange, o: ExchangeOptions, flags: Vec<str>) -> Command needs { Sys } fails { Error } {
+priv fn exchange_command(repo: Repository, what: Exchange, o: ExchangeOptions, flags: Vec<str>) -> Command needs { Sys, Engine } fails { Error } {
     let args: Vec<str> = [program_of(what)]
     // Only this directory, not one inside of it.
     if what is .Fetch { args.push("--strict") }
@@ -87,7 +88,12 @@ priv fn exchange_command(repo: Repository, what: Exchange, o: ExchangeOptions, f
         if !is_variable(name) { fail invalid("A variable for hooks has a name that it cannot have.") }
         vars.push("$name=$value")
     }
-    Command { args, settings, vars, slot: .Long, limit_ms: o.limit_ms }
+    let cmd = Command { args, settings, vars, slot: .Long, limit_ms: o.limit_ms }
+    if what is .Archive {
+        cmd.limit_ms = std.num.min(o.limit_ms, STREAM_MS)
+        cmd.allowance = .Some(archive_allowance())
+    }
+    cmd
 }
 
 /// Whether Git would run the hook at `path`.
@@ -111,5 +117,10 @@ priv fn stream_archive(repo: Repository, commit: ObjectId, format: ArchiveFormat
     let prefix = TreePath.of(folder) ?? fail invalid("The folder of an archive has to be a path.")
     let name = if format is .Zip { "zip" } else { "tar.gz" }
     let args: Vec<str> = ["archive", "--format=$name", "--prefix=${prefix.lossy()}/", commit.hex()]
-    open_stream(repo, Command { args, settings: ["tar.umask=0022"] })?
+    open_stream(repo, Command { args, settings: ["tar.umask=0022"], allowance: .Some(archive_allowance()) })?
+}
+
+priv fn archive_allowance() -> Allowance needs { Engine } {
+    let limits = Engine.found().archives
+    Allowance { work_ns: ns_of(limits.work_ms), most: limits.bytes, left: limits.bytes }
 }

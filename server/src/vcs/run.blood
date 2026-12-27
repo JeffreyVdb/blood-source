@@ -38,6 +38,8 @@ priv struct Command {
     priv steps_back: bool = false,
     /// It is `git fsck`: of the many lines about blemishes that it can write, only the first are kept.
     priv is_fsck: bool = false,
+    /// What it may take while somebody waits for its answer, if a repository decides how much that is.
+    priv allowance: Option<Allowance> = .None,
 }
 
 /// How long a question may take, and how large its answer may be, if nothing else is said.
@@ -49,7 +51,7 @@ priv const SEARCH: str = "/usr/local/bin:/usr/bin:/bin"
 
 /// The settings of every call. They win over the file `config` in a repository, so that nothing in
 /// there decides how safe a push is. docs/GIT-AND-ACCOUNTS.md says why each is there.
-priv const SETTINGS: [str; 24] = [
+priv const SETTINGS: [str; 29] = [
     "core.fsync=all",
     "core.fsyncMethod=fsync",
     "core.logAllRefUpdates=always",
@@ -67,6 +69,12 @@ priv const SETTINGS: [str; 24] = [
     "transfer.hideRefs=refs/blood-source/",
     "transfer.advertiseSID=false",
     "uploadpack.allowFilter=true",
+    // Those that people use: `blob:none`, `blob:limit=…` and `tree:0`. The others cost much more to answer.
+    "uploadpackfilter.allow=false",
+    "uploadpackfilter.blob:none.allow=true",
+    "uploadpackfilter.blob:limit.allow=true",
+    "uploadpackfilter.tree.allow=true",
+    "uploadpackfilter.tree.maxDepth=0",
     "log.showSignature=false",
     "diff.external=",
     // Settings that start programs. Those whose names somebody can choose, such as `filter.<name>.smudge`,
@@ -123,6 +131,7 @@ priv fn start_git(repo: Option<Repository>, cmd: Command) -> Child needs { Machi
     if words.broken { fail invalid("An argument of Git has a NUL in it.") }
     if !Engine.take(cmd.slot) { fail .Busy }
     let child = start_child(words.bytes, args, words.count - args, cmd.limit_ms, cmd.slot)?
+    child.allowance = cmd.allowance
     // If the system refuses, it only runs as any other.
     if cmd.steps_back { let _ = Sys.step_back(child.pid) }
     child

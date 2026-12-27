@@ -52,7 +52,8 @@ priv fn run_server(config: bs.config.Config) -> Exit needs { Machine } fails { P
     if asked > most { fail not_started(.BadWorkers { requested: asked, limit: most }) }
     let listener = httpd.bind(config.http.listen.text()) catch { e => fail not_started(e) }
     let address = listener.address().text()
-    let git = bs.vcs.find_git(bs.vcs.EngineOptions { program: config.git.program.clone(), processes: config.git.processes, clients: clients_of(config, limits) }) catch {
+    let git = bs.vcs.find_git(bs.vcs.EngineOptions { program: config.git.program.clone(), processes: config.git.processes, clients: clients_of(config, limits),
+        archives: bs.vcs.ArchiveLimits { bytes: config.git.archive_mb * 1_048_576, work_ms: config.git.archive_seconds * 1000 } }) catch {
         e => {
             httpd.Listener.close(move listener)
             fail Problem { what: e.what(), next: e.next() }

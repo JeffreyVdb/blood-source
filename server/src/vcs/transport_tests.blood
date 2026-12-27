@@ -299,10 +299,12 @@ test "objects of a push that is being checked can be read, and nothing of elsewh
 }
 
 test "only what we know gets into the environment" {
-    provide { TestMachine } { check_environment() }
+    provide { TestMachine } {
+        provide { Engine.Of(test_git()?) } { check_environment() }
+    }
 }
 
-priv fn check_environment() needs { Sys, std.test.Asserts } {
+priv fn check_environment() needs { Sys, Engine, std.test.Asserts } {
     for good in ["version=0", "version=1", "version=2"] { assert known_protocol(good) == .Some(good.clone()) }
     for bad in ["", "version=3", "version=2:x", "VERSION=2", "version=2\n", "2"] { assert known_protocol(bad) is .None }
     let repo = Repository.at("/x")

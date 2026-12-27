@@ -204,6 +204,20 @@ class Exchange(Case):
                     self.assertGreaterEqual(missing, 20)
                     if version == "2":
                         self.assertEqual(w.git("bob", *v, "show", "HEAD~5:file", cwd=there).stdout, "commit 14\n")
+                    # Only small files, and no directories either.
+                    for n, (filter, least) in enumerate((("blob:limit=5", 20), ("blob:limit=1m", 0), ("tree:0", 20))):
+                        there = w.work / f"partial-{way}{version}-{n}"
+                        w.git("bob", *v, "clone", "-q", f"--filter={filter}", "--no-checkout", url, there)
+                        missing = w.git(None, "rev-list", "--objects", "--all", "--missing=print", cwd=there).stdout.count("\n?")
+                        self.assertTrue(missing >= least if least else missing == 0, (filter, missing))
+                        # The older protocol cannot fetch what is missing: nobody may ask for objects without a name.
+                        if version == "2":
+                            w.git("bob", *v, "checkout", "-q", "main", cwd=there)
+                            self.assertTrue((there / "file").exists())
+                    # Those that nobody uses and that cost much are refused.
+                    for n, filter in enumerate(("tree:1", "tree:3", "object:type=blob", "sparse:oid=main:file", "combine:blob:none+tree:3")):
+                        said = w.git("bob", *v, "clone", "-q", f"--filter={filter}", "--no-checkout", url, w.work / f"refused-{way}{version}-{n}", ok=False).stderr
+                        self.assertIn("not supported" if "tree" not in filter or "combine" in filter else "tree filter allows max depth 0", said, filter)
         w.check(r)
 
     def test_submodules_with_relative_addresses(self):
@@ -1050,6 +1064,28 @@ class Shell(Case):
         w.git("bob", "push", "-q", w.url("bob/tool", "bob", "ssh"), "main", cwd=here)
         w.git("bob", "archive", "-o", w.work / "a.tar", f"--remote={w.url('bob/tool', 'bob', 'ssh')}", "main")
         self.assertIn(b"commit 0", (w.work / "a.tar").read_bytes())
+        # What is in it can grow it to any size, up to what this server allows.
+        (here / ".gitattributes").write_text("*.txt export-subst\nhidden export-ignore\n")
+        (here / "hidden").write_text("x")
+        (here / "a.txt").write_text("$Format:%H$\n")
+        w.git("bob", "add", ".", cwd=here)
+        w.git("bob", "commit", "-qm", "words " * 20_000, cwd=here)
+        w.git("bob", "tag", "fine", cwd=here)
+        (here / "b.txt").write_text("$Format:%B$" * 100)
+        w.git("bob", "add", ".", cwd=here)
+        w.git("bob", "commit", "-qm", "words " * 20_000, cwd=here)
+        w.git("bob", "push", "-q", w.url("bob/tool", "bob", "ssh"), "main", "fine", cwd=here)
+        w.server.stop()
+        w.config.write_text(w.config.read_text() + "\n[git]\narchive_mb = 1\n")
+        w.start()
+        remote = f"--remote={w.url('bob/tool', 'bob', 'ssh')}"
+        w.git("bob", "archive", "-o", w.work / "b.tar", remote, "fine")
+        listed = subprocess.run(["tar", "-xOf", w.work / "b.tar", "a.txt"], capture_output=True, encoding="ascii", check=True).stdout
+        self.assertEqual(listed.strip(), w.git(None, "rev-parse", "fine", cwd=here).stdout.strip())
+        self.assertNotIn(b"hidden", (w.work / "b.tar").read_bytes().replace(b"hidden export-ignore", b""))
+        said = w.git("bob", "archive", "-o", w.work / "c.tar", remote, "main", ok=False).stderr
+        self.assertIn("larger than the server makes them", said)
+        self.assertLess((w.work / "c.tar").stat().st_size, 3 << 20)
         # The key of a disabled account opens nothing.
         w.admin("person", "disable", "bob")
         self.assertEqual(ssh("").returncode, 255)

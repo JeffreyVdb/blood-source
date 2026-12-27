@@ -24,6 +24,17 @@ pub struct EngineOptions {
     /// How many commands clients can have going that last as long as they take: a place for each of them, so
     /// that nobody waits here for somebody else's slow line. Whoever lets clients in counts them.
     pub clients: u64 = 16,
+    pub archives: ArchiveLimits = ArchiveLimits {},
+}
+
+/// What one archive may take. The files of a repository decide how large it gets, and with `export-subst`
+/// in its attributes a few of them become any size.
+@derive(Copy, Eq, Show)
+pub struct ArchiveLimits {
+    /// How much is sent.
+    pub bytes: u64 = 8_589_934_592,
+    /// How long Git works on it. The time in which it waits for the client does not count.
+    pub work_ms: u64 = 300_000,
 }
 
 /// Why this machine's Git cannot be used.
@@ -64,6 +75,7 @@ pub struct Found {
     /// How many short and long commands may run at once.
     pub short: u64,
     pub long: u64,
+    pub archives: ArchiveLimits = ArchiveLimits {},
     /// What [[Leash.end]] gave, for every process to hold on to, or -1.
     pub leash: i32 = -1,
 }
@@ -133,7 +145,7 @@ pub fn find_git(options: EngineOptions) -> Found needs { Host, std.sys.Env } fai
     let program = find_program(options.program)?
     let short = if options.processes > 0 { options.processes } else { std.num.clamp<u64>(cores() * 2, 8, 64) }
     // Most of their time the long ones wait for the network. Some more, for what the server does by itself.
-    let found = Found { program, version: OLDEST, short, long: options.clients + std.num.max<u64>(short, 8) }
+    let found = Found { program, version: OLDEST, short, long: options.clients + std.num.max<u64>(short, 8), archives: options.archives }
     found.version = provide { Engine.Of(found.clone()) } { ask_version(found.program)? }
     found
 }

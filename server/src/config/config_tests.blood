@@ -29,6 +29,7 @@ test "the defaults are valid" {
         assert loaded.config.public_url is .None
         assert loaded.config.http.listen.text() == "127.0.0.1:3000"
         assert loaded.config.http.workers == 64 && loaded.config.http.drain_seconds == 30
+        assert loaded.config.http.exchanges == 0 && loaded.config.http.downloads == 16 && loaded.config.git.archive_mb == 8192 && loaded.config.git.archive_seconds == 300
         assert loaded.config.log.level == .Info && loaded.config.log.format == .Text
         assert loaded.file is .None && loaded.warnings.is_empty()
         assert loaded.shown.len() == settings().len()

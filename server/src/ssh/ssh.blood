@@ -162,7 +162,12 @@ priv fn fetch(asked: bs.link.Session, what: bs.vcs.Exchange, r: bs.repositories.
     if talk.lost is .Some(lost) { fail lost }
     let end = match done {
         .Ok(d) => d,
-        .Err(e) => fail failed("a fetch did not come to its end", "The server had to stop this. Its log says why.", "$e"),
+        .Err(e) => {
+            if what is .Archive && e is .TooLarge { .. } | .TooSlow {
+                fail failed("an archive was too much", "This archive is larger than the server makes them. Clone the repository instead.", "$e")
+            }
+            fail failed("a fetch did not come to its end", "The server had to stop this. Its log says why.", "$e")
+        },
     }
     if end.code != 0 {
         log_failure("git ended with code ${end.code}", end.errors.lossy())
