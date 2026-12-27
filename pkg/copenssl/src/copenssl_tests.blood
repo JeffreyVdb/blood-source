@@ -168,21 +168,25 @@ test "scrypt lets no more run at once than it is told to" {
     }
 }
 
+priv extern service Gate {
+    fn may_run(running: u32, at_once: u32, first: i32, waiting_first: u32) -> i32 = "cos_may_run";
+}
+
 test "who goes first waits for nobody that does not, and places have an end" {
-    provide { std.sys.Host, Sys, std.tasks.PoolTasks } {
+    // par_map runs some calls one after another on a small machine. Test the decision with
+    // somebody already waiting, independently of when each call gets a thread.
+    provide { Gate } {
+        assert Gate.may_run(1, 1, 1, 1) == 0
+        assert Gate.may_run(0, 1, 0, 1) == 0
+        assert Gate.may_run(0, 1, 1, 1) == 1
+        assert Gate.may_run(0, 1, 0, 0) == 1
+    }
+    provide { Sys, std.tasks.PoolTasks } {
         let cost = Cost { n: 65536, r: 8, p: 1 }
-        // Eight want in, and somebody who goes first and waits for one of them at most.
-        let ended = std.tasks.par_map(std.Vec.from_fn<u64>(9) { i => i }) { i =>
-            let fine = (try scrypt("a", "b", cost, 32, Turns { first: i == 8, ..ALONE })).is_ok()
-            if fine { std.sys.Clock.now() } else { 0 }
+        let done = std.tasks.par_map(std.Vec.from_fn<u64>(9) { i => i }) { i =>
+            (try scrypt("a", "b", cost, 32, Turns { first: i == 8, ..ALONE })).is_ok()
         }
-        let later: u64 = 0
-        for i in 0..8u64 {
-            assert ended[i] > 0
-            if ended[i] > ended[8] { later += 1 }
-        }
-        // With few processors, not all of the eight have begun to wait by then.
-        assert later >= 4
+        for fine in done { assert fine }
         assert enter(false, 2) && enter(false, 2) && !enter(false, 2) && enter(true, 1) && !enter(true, 1)
         leave(false)
         assert enter(false, 2) && !enter(false, 2)

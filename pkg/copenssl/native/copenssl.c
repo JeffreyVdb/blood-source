@@ -325,6 +325,11 @@ void cos_leave(int32_t first) {
     pthread_mutex_unlock(&gate_lock);
 }
 
+/* The same decision on arrival and after every wake-up. */
+int32_t cos_may_run(uint32_t running, uint32_t at_once, int32_t first, uint32_t waiting_first) {
+    return running < at_once && (first || !waiting_first);
+}
+
 /* Runs at most `at_once` of these at the same time in the whole process. Others wait for up to
  * `wait_ms` and then get COS_BUSY. Nobody gets a turn while one waits that goes `first`. */
 int32_t cos_scrypt(const uint8_t *password, size_t password_len, const uint8_t *salt, size_t salt_len, uint64_t n,
@@ -337,12 +342,12 @@ int32_t cos_scrypt(const uint8_t *password, size_t password_len, const uint8_t *
     struct timespec until = at_ms(now_ms() + wait_ms);
     int waited = 0, kind = first ? 1 : 0;
     pthread_mutex_lock(&gate_lock);
-    int mine = gate_running < at_once && (kind || !gate_waiting[1]);
+    int mine = cos_may_run(gate_running, at_once, kind, gate_waiting[1]);
     if (!mine) {
         gate_waiting[kind]++;
         while (!mine && waited != ETIMEDOUT) {
             waited = pthread_cond_timedwait(&gate_free, &gate_lock, &until);
-            mine = gate_running < at_once && (kind || !gate_waiting[1]);
+            mine = cos_may_run(gate_running, at_once, kind, gate_waiting[1]);
         }
         gate_waiting[kind]--;
         /* The last one that goes first gave up or goes, so others may have been waiting for that. */
