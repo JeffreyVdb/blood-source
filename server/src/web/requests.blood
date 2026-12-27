@@ -5,8 +5,11 @@ namespace bs.web
 priv const MOST_JSON: u64 = 65_536
 
 /// The body as JSON. Fields that `T` does not have are ignored, as Forgejo does.
-pub fn read_json<T: std.Json>(mut call: httpd.Call) -> T needs { httpd.Io } fails { httpd.Error, Refusal } {
-    let bytes = call.read_all(MOST_JSON)?
+pub fn read_json<T: std.Json>(mut call: httpd.Call) -> T needs { httpd.Io } fails { httpd.Error, Refusal } { read_large_json<T>(mut call, MOST_JSON)? }
+
+/// As [[read_json]] with a limit of its own. The policy of the route has to allow as much.
+pub fn read_large_json<T: std.Json>(mut call: httpd.Call, most: u64) -> T needs { httpd.Io } fails { httpd.Error, Refusal } {
+    let bytes = call.read_all(most)?
     std.json.decode_bytes<T>(bytes) catch {
         bad => {
             let field = bad.path() ?? ""

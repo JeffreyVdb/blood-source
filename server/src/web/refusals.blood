@@ -14,6 +14,8 @@ pub struct Refusal {
     pub location: Option<str> = .None,
     /// The cookie leads nowhere, so the browser should forget it.
     pub forget_session: bool = false,
+    /// What went wrong inside, for the log only.
+    pub reason: Option<str> = .None,
 }
 
 pub fn refuse(status: u16, message: str) -> Refusal { Refusal { status, message: message.clone() } }
@@ -55,7 +57,10 @@ pub fn reply_problem(mut call: httpd.Call, p: bs.accounts.Problem) needs { httpd
     reply_refusal(mut call, refusal_of(p, call.raw_path().starts_with("/api/v1/")))?
 }
 
-pub fn reply_refusal(mut call: httpd.Call, r: Refusal) needs { httpd.Io, Front } fails { httpd.Error } {
+pub fn reply_refusal(mut call: httpd.Call, r: Refusal) needs { httpd.Io, std.Log, Front } fails { httpd.Error } {
+    if r.reason is .Some(reason) {
+        std.Log.log(.Error, "http", "a request failed inside", [.Str("reason", reason), .Str("request_id", call.reply_header(REQUEST_ID) ?? "")])
+    }
     if r.wait is .Some(seconds) { let _ = call.set_header("Retry-After", "$seconds") }
     if r.location is .Some(address) { let _ = call.set_header("Location", address) }
     // Not Basic: a browser would ask for a password in a window of its own.

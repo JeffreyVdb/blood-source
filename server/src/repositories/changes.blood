@@ -118,11 +118,25 @@ priv fn change_settings(who: bs.access.Subject, id: i64, c: Change) -> Repositor
     if c.default_branch is .Some(branch) && !is_branch_name(branch) { fail Failure.BadBranch }
     Locks.enter(id)
     defer Locks.leave(id)
-    let (before, after) = write({ tx => provide { sql.InTx(tx) } { settings_in(who, id, c)? } })?
+    let (before, after) = write({ tx => provide { sql.InTx(tx) } { change_in(who, id, c)? } })?
     if after.default_branch != before.default_branch {
         Storage.set_head(after.storage_key, after.default_branch) catch { StorageFailed { reason } => fail Failure.Storage { reason } }
     }
     after
+}
+
+/// The repository before and after all of `c`.
+priv fn change_in(who: bs.access.Subject, id: i64, c: Change) -> (Repository, Repository) needs { sql.Db, std.sys.Clock } fails { Failure } {
+    if c.is_archived == .Some(false) { let _ = set_archived(who, id, false)? }
+    // An archived one can be archived again, as long as nothing else is asked.
+    let is_more = c.description is .Some(_) || c.website is .Some(_) || c.default_branch is .Some(_) || c.is_private is .Some(_)
+    let (before, after) = if is_more || (c.name is .None && c.is_archived is .None) { settings_in(who, id, c)? } else {
+        let now = allowed(who, id, .ReadRepository)?
+        (now.clone(), now)
+    }
+    if c.name is .Some(name) { after = rename_in(who, id, name)? }
+    if c.is_archived == .Some(true) { after = set_archived(who, id, true)? }
+    (before, after)
 }
 
 priv fn settings_in(who: bs.access.Subject, id: i64, c: Change) -> (Repository, Repository) needs { sql.Db, std.sys.Clock } fails { Failure } {
@@ -237,4 +251,49 @@ priv fn take_away(who: bs.access.Subject, id: i64, account: str) needs { sql.Db,
     let account_id = them.id
     let gone = run(sql"DELETE FROM collaborators WHERE repository_id = $id AND account_id = $account_id")?
     if gone > 0 { note("collaborator", id, who, std.json.encode(Given { account: account_id, permission: .None }))? }
+}
+
+/// Who an account is, to ask about it instead of about whoever sent the request.
+@derive(sql.Row)
+priv struct Person { id: i64, is_admin: bool, belongs_to: Option<i64> }
+
+priv fn find_standing(who: bs.access.Subject, id: i64, account: str) -> Standing needs { sql.Db } fails { Failure } {
+    let _ = allowed(who, id, .ReadRepository)?
+    let key = bs.names.key(account)
+    let row = sql"SELECT a.id, a.is_admin, a.owner_id AS belongs_to FROM accounts a WHERE a.name_key = $key AND a.deleted_at IS NULL
+        AND a.kind <> 'organisation'".query_opt<Person>() catch { e => fail Failure.Database(e) }
+    let is_self = row is .Some(p) && doer(who) == .Some(p.id)
+    if !is_self {
+        let _ = allowed(who, id, .AdminRepository) catch {
+            Failure.Refused(.Archived) => allowed(who, id, .ReadRepository)?,
+            e => fail e,
+        }
+    }
+    let .Some(p) = row else { fail Failure.NoSuchAccount }
+    let them = bs.access.Subject.Known { account: bs.access.Account { id: p.id, is_admin: p.is_admin, belongs_to: p.belongs_to }, credential: .Person }
+    Standing { account_id: p.id, permission: seen(them, id)?.permission }
+}
+
+@derive(sql.Row, Copy)
+priv struct Candidate { id: i64, is_admin: bool, belongs_to: Option<i64> }
+
+/// `bs.access` decides about each, because an agent has at most what its person has.
+priv fn list_writers(who: bs.access.Subject, id: i64) -> Vec<i64> needs { sql.Db } fails { Failure } {
+    let r = allowed(who, id, .WriteRepository) catch {
+        Failure.Refused(.Archived) => allowed(who, id, .ReadRepository)?,
+        e => fail e,
+    }
+    let owner = r.owner_id
+    let rows = sql"SELECT a.id, a.is_admin, a.owner_id AS belongs_to FROM accounts a
+        WHERE a.kind <> 'organisation' AND a.deleted_at IS NULL AND a.disabled_at IS NULL AND (a.id = $owner
+            OR a.id = (SELECT o.owner_id FROM accounts o WHERE o.id = $owner)
+            OR EXISTS (SELECT 1 FROM organisation_members m WHERE m.organisation_id = $owner AND m.account_id = a.id AND m.role <> 'reader')
+            OR EXISTS (SELECT 1 FROM collaborators c WHERE c.repository_id = $id AND c.account_id = a.id AND c.permission <> 'read'))
+        ORDER BY a.name_key".query_as<Candidate>() catch { e => fail Failure.Database(e) }
+    let out: Vec<i64> = []
+    for c in rows {
+        let them = bs.access.Subject.Known { account: bs.access.Account { id: c.id, is_admin: c.is_admin, belongs_to: c.belongs_to }, credential: .Person }
+        if seen(them, id)?.permission.includes(.Write) { out.push(c.id) }
+    }
+    out
 }

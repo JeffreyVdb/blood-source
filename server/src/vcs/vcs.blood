@@ -41,6 +41,8 @@ pub shareable service VersionControl {
 
     /// The entries of a directory, at most `most`.
     fn directory(repo: Repository, commit: ObjectId, path: TreePath, most: u64) -> Directory fails { Error };
+    /// Everything in a directory and the directories in it, or in a commit. `root` can be either.
+    fn list_tree(repo: Repository, root: ObjectId, query: TreeQuery) -> TreePage fails { Error };
     /// What is at `path`, or `None`.
     fn find(repo: Repository, commit: ObjectId, path: TreePath) -> Option<Entry> fails { Error };
     /// The commit that last changed each entry of a directory. Stops after `limit_ms` with what it has.
@@ -76,6 +78,8 @@ pub shareable service VersionControl {
     fn blame(repo: Repository, query: BlameQuery) -> Blame fails { Error };
     /// Makes a commit. No ref leads to it until [[VersionControl.change_refs]] says so.
     fn commit(repo: Repository, new: NewCommit) -> Written fails { Error, EditProblem };
+    /// Makes an annotated tag. As with a commit, no ref leads to it yet.
+    fn write_tag(repo: Repository, new: NewTag) -> ObjectId fails { Error };
 
     // Content in pieces.
 
@@ -138,6 +142,7 @@ pub layer Git: VersionControl needs { Machine, std.sys.Clock } {
     fn directory(repo: Repository, commit: ObjectId, path: TreePath, most: u64) -> Directory fails { Error } {
         read_directory(repo, commit, path, most)?
     }
+    fn list_tree(repo: Repository, root: ObjectId, query: TreeQuery) -> TreePage fails { Error } { page_of_tree(repo, root, query)? }
     fn find(repo: Repository, commit: ObjectId, path: TreePath) -> Option<Entry> fails { Error } { find_entry(repo, commit, path)? }
     fn last_commits(repo: Repository, commit: ObjectId, path: TreePath, limit_ms: u64) -> LastCommits fails { Error } {
         find_last_commits(repo, commit, path, limit_ms)?
@@ -165,6 +170,7 @@ pub layer Git: VersionControl needs { Machine, std.sys.Clock } {
     }
     fn blame(repo: Repository, query: BlameQuery) -> Blame fails { Error } { find_blame(repo, query)? }
     fn commit(repo: Repository, new: NewCommit) -> Written fails { Error, EditProblem } { write_commit(repo, new)? }
+    fn write_tag(repo: Repository, new: NewTag) -> ObjectId fails { Error } { write_tag_object(repo, new)? }
 
     fn read(mut s: Stream, mut into: std.bytes.Bytes, max: u64) -> u64 fails { Error } { read_stream(mut s, mut into, max)? }
     fn close(move s: Stream) { close_stream(move s) }

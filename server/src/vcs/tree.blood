@@ -1,0 +1,78 @@
+/// All files of a commit, in pages.
+namespace bs.vcs
+
+pub struct TreeQuery {
+    /// Also what is in the directories, however deep.
+    pub recursive: bool = false,
+    pub skip: u64 = 0,
+    /// At most [[MAX_IN_TREE]].
+    pub limit: u64 = 1000,
+}
+
+@derive(Eq, Show)
+pub struct TreeItem {
+    pub path: Text,
+    pub kind: EntryKind,
+    /// As it is stored, such as `100644`.
+    pub mode: str,
+    pub id: ObjectId,
+    /// The bytes of a file or link. `None` for the others.
+    pub size: Option<u64> = .None,
+}
+
+pub struct TreePage {
+    /// A directory comes before what is in it.
+    pub items: Vec<TreeItem>,
+    /// How many there are on all pages.
+    pub total: u64,
+}
+
+pub const MAX_IN_TREE: u64 = 10_000
+
+/// Git goes through all of them for the total. Only those on the page are kept, and only their
+/// sizes looked up, because each means opening an object.
+priv fn page_of_tree(repo: Repository, root: ObjectId, q: TreeQuery) -> TreePage needs { Machine } fails { Error } {
+    if q.limit > MAX_IN_TREE { fail .TooLarge { max: MAX_IN_TREE } }
+    let args: Vec<str> = ["ls-tree", "-z", "--full-tree"]
+    if q.recursive { args.push("-r"); args.push("-t") }
+    args.push(root.hex())
+    let t = talk_about(repo, Command { args }, [])?
+    let out = TreePage { items: [], total: 0 }
+    let read = try read_tree_lines(mut t, q, mut out)
+    if read is .Err(e) {
+        Talk.stop(move t)
+        fail e.clone()
+    }
+    match try Talk.end(move t) {
+        .Ok(_) => (),
+        // Git says the same for what is missing and for a file.
+        .Err(.Git { detail, .. }) if detail.contains("not a tree object") => fail .NotFound,
+        .Err(e) => fail e,
+    }
+    add_item_sizes(repo, mut out.items)?
+    out
+}
+
+/// `100644 blob <id><tab>path`
+priv fn read_tree_lines(mut t: Talk, q: TreeQuery, mut out: TreePage) needs { Machine } fails { Error } {
+    loop {
+        let .Some(line) = t.until(0)? else { break }
+        out.total += 1
+        if out.total <= q.skip || out.items.len() >= q.limit { continue }
+        let tab = std.bytes.find_byte(line, 0, line.len(), '\t')
+        let words = split_bytes(line[0..tab], ' ')
+        if words.len() != 3 || tab == line.len() { fail t.broken() }
+        out.items.push(TreeItem {
+            path: Text.of_bytes(line[tab + 1..line.len()]), kind: entry_kind(words[0]), mode: std.text.from_utf8_lossy(words[0]),
+            id: id_of_digits(words[2]) ?? fail t.broken(),
+        })
+    }
+}
+
+priv fn add_item_sizes(repo: Repository, mut items: Vec<TreeItem>) needs { Machine } fails { Error } {
+    let files = [Entry { name: Text.of(""), kind: i.kind, id: i.id } for i in items]
+    let t = open_objects(repo)?
+    defer Talk.stop(move t)
+    add_sizes(mut t, mut files)?
+    for i in 0..items.len() { items[i].size = files[i].size }
+}

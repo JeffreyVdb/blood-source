@@ -54,7 +54,7 @@ priv fn token_of(who: bs.access.Subject, id: i64, scope: str) -> Who needs { bs.
 }
 
 priv fn send(t: Town, who: Who, method: str, path: str, body: str) -> httpd.Reply needs {
-    httpd.Io, csqlite.Sys, bs.assets.Packed, std.Log, std.sys.Random, std.sys.Clock, bs.secrets.Secrets,
+    httpd.Io, csqlite.Sys, bs.assets.Packed, std.Log, std.sys.Random, std.sys.Clock, bs.secrets.Secrets, bs.vcs.Host,
 } fails { http.RouteConflict } {
     let r = httpd.Request.new(method, path).with_header(who.header, who.value).with_header("Sec-Fetch-Site", "same-origin")
     ask(if body == "" { r } else { r.with_body(std.bytes.of_str(body)) }, t.db)?
@@ -62,7 +62,7 @@ priv fn send(t: Town, who: Who, method: str, path: str, body: str) -> httpd.Repl
 
 /// Sends a request and fails with everything about it unless the status is `want`. Answers the body.
 priv fn expect(t: Town, who: Who, method: str, path: str, body: str, want: u16) -> str needs {
-    httpd.Io, csqlite.Sys, bs.assets.Packed, std.Log, std.sys.Random, std.sys.Clock, bs.secrets.Secrets, std.test.Asserts,
+    httpd.Io, csqlite.Sys, bs.assets.Packed, std.Log, std.sys.Random, std.sys.Clock, bs.secrets.Secrets, bs.vcs.Host, std.test.Asserts,
 } fails { http.RouteConflict } {
     let r = send(t, who, method, path, body)?
     if r.status != want { std.test.fail_msg("$method $path is ${r.status}, not $want: ${r.text()}") }
