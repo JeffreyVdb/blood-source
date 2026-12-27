@@ -61,7 +61,7 @@ priv struct Reacted { content: str }
 // What is answered. Accounts are names, `null` for those that are gone.
 
 @derive(std.Json)
-priv struct TalksShape {
+pub struct TalksShape {
     base: str,
     head: str,
     /// How often the head has changed.
@@ -73,7 +73,7 @@ priv struct TalksShape {
 }
 
 @derive(std.Json)
-priv struct OwnReview {
+pub struct OwnReview {
     id: i64,
     author: Option<str>,
     state: str,
@@ -91,7 +91,7 @@ priv struct OwnReview {
 }
 
 @derive(std.Json)
-priv struct Talk {
+pub struct Talk {
     id: i64,
     /// Where it was written.
     path: str,
@@ -113,10 +113,10 @@ priv struct Talk {
 }
 
 @derive(std.Json)
-priv struct Now { path: str, first: i64, last: i64 }
+pub struct Now { path: str, first: i64, last: i64 }
 
 @derive(std.Json)
-priv struct Said {
+pub struct Said {
     id: i64,
     review: i64,
     author: Option<str>,
@@ -135,7 +135,7 @@ priv struct Said {
 }
 
 @derive(std.Json)
-priv struct Reactions { content: str, accounts: Vec<str> }
+pub struct Reactions { content: str, accounts: Vec<str> }
 
 @derive(std.Json)
 priv struct DraftShape { pending_review: Option<OwnReview> }
@@ -161,23 +161,32 @@ priv fn Names.maybe(mut n: Names, who: bs.access.Subject, id: Option<i64>) -> Op
     if id is .Some(one) { n.find(who, one)? } else { .None }
 }
 
-/// Text as people write it, as HTML that is safe to put into our page. Links to files lead to the commit at hand.
-priv fn html_of(at: bs.web.At, commit: str, text: str) -> str {
-    let home = bs.web.page_url("", at.it)
-    markdown.render(text, markdown.Place { links: "$home/src/commit/$commit", images: "$home/media/commit/$commit", folder: "" })
+/// Texts as people write them, as HTML that is safe to put into our page. What they mention becomes links, as
+/// in any other comment.
+priv fn html_of(call: httpd.Call, at: bs.web.At, texts: Vec<str>) -> Vec<str> needs { bs.web.Services } fails { bs.web.Refusal } {
+    if texts.is_empty() { return [] }
+    bs.web.from_work(try bs.references.References.render_all(at.who, at.it.id, texts, bs.web.site_url(call)))?
 }
 
-priv fn own_review(at: bs.web.At, r: bs.reviews.Review, mut names: Names) -> OwnReview needs { bs.web.Services } fails { bs.accounts.Problem } {
+priv fn own_reviews(call: httpd.Call, at: bs.web.At, all: Vec<bs.reviews.Review>, mut names: Names) -> Vec<OwnReview> needs { bs.web.Services } fails { bs.web.Refusal, bs.accounts.Problem } {
+    let html = html_of(call, at, [r.body.clone() for r in all])?
+    let out: Vec<OwnReview> = []
+    for i in 0..all.len() { out.push(own_review(at, all[i], html[i], mut names)?) }
+    out
+}
+
+priv fn own_review(at: bs.web.At, r: bs.reviews.Review, html: str, mut names: Names) -> OwnReview needs { bs.web.Services } fails { bs.accounts.Problem } {
     OwnReview {
-        id: r.id, author: names.find(at.who, r.author_id)?, state: r.state.word(), body: r.body.clone(), html: html_of(at, r.commit_id, r.body), version: r.version,
+        id: r.id, author: names.find(at.who, r.author_id)?, state: r.state.word(), body: r.body.clone(), html: html.clone(), version: r.version,
         commit: r.commit_id.clone(), stale: r.is_stale, comments: r.comments, submitted_at: bs.web.time_or_none(r.submitted_at),
         edited_at: bs.web.time_or_none(r.edited_at), dismissed_at: bs.web.time_or_none(r.dismissed_at), dismissed_by: names.maybe(at.who, r.dismissed_by)?,
         dismiss_reason: r.dismiss_reason.clone(),
     }
 }
 
-priv fn talk_shapes(at: bs.web.At, t: bs.reviews.Talks, mut names: Names) -> Vec<Talk> needs { bs.web.Services } fails { bs.accounts.Problem } {
+priv fn talk_shapes(call: httpd.Call, at: bs.web.At, t: bs.reviews.Talks, mut names: Names) -> Vec<Talk> needs { bs.web.Services } fails { bs.web.Refusal, bs.accounts.Problem } {
     let me = at.who.account_id()
+    let html = html_of(call, at, [c.body.clone() for c in t.comments])?
     let reactions: Map<i64, Vec<Reactions>> = Map.new()
     for r in t.reactions {
         let Some(name) = names.find(at.who, r.account_id)? else { continue }
@@ -193,7 +202,8 @@ priv fn talk_shapes(at: bs.web.At, t: bs.reviews.Talks, mut names: Names) -> Vec
         reactions.insert(r.line_id, all)
     }
     let out: Vec<Talk> = []
-    for c in t.comments {
+    for i in 0..t.comments.len() {
+        let c = t.comments[i].clone()
         // The first comment of a conversation is the first in the list.
         if c.id == c.thread {
             let now: Option<Now> = if c.now() is .Some(s) { .Some(Now { path: s.path.clone(), first: s.range.first, last: s.range.last }) } else { .None }
@@ -210,12 +220,23 @@ priv fn talk_shapes(at: bs.web.At, t: bs.reviews.Talks, mut names: Names) -> Vec
         let author: Option<str> = if deleted { .None } else { names.find(at.who, c.author_id)? }
         let last = out.len() - 1
         out[last].comments.push(Said {
-            id: c.id, review: c.review_id, author, body: c.body.clone(), html: html_of(at, c.head_commit, c.body), version: c.version, created_at: bs.web.time_text(c.created_at),
+            id: c.id, review: c.review_id, author, body: c.body.clone(), html: html[i].clone(), version: c.version, created_at: bs.web.time_text(c.created_at),
             edited_at: bs.web.time_or_none(c.edited_at), deleted, pending: c.is_pending, can_edit: mine && !deleted, can_delete: mine && !deleted, can_restore: mine && deleted,
             reactions: reactions.lookup(c.id) ?? [],
         })
     }
     out
+}
+
+/// Everything that is said in reviews and at lines, and the numbers of the accounts in it. For pages too.
+pub fn talks_of(call: httpd.Call, at: bs.web.At, of: bs.reviews.Of) -> (TalksShape, Vec<i64>) needs { bs.web.Services } fails { bs.web.Refusal, bs.accounts.Problem } {
+    let t = bs.web.from_work(try bs.reviews.Reviews.talks(at.who, at.git, of))?
+    let names = Names { known: Map.new() }
+    let submitted = [r.clone() for r in bs.web.from_work(try bs.reviews.Reviews.list(at.who, of))? if r.state != .Pending]
+    let reviews = own_reviews(call, at, submitted, mut names)?
+    let pending: Option<OwnReview> = if t.pending is .Some(r) { .Some(own_reviews(call, at, [r.clone()], mut names)?[0].clone()) } else { .None }
+    let conversations = talk_shapes(call, at, t, mut names)?
+    (TalksShape { base: t.base.clone(), head: t.head.clone(), version: t.version, reviews, conversations, pending_review: pending }, names.known.keys())
 }
 
 priv fn handle_own(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
@@ -230,13 +251,8 @@ priv fn handle_own(mut call: httpd.Call, id: u32) needs { bs.web.Services } fail
     let _ = bs.web.from_work(try bs.reviews.Reviews.head(at.who, of))?
     match id {
         TALKS => {
-            let t = bs.web.from_work(try bs.reviews.Reviews.talks(at.who, at.git, of))?
-            let names = Names { known: Map.new() }
-            let reviews: Vec<OwnReview> = []
-            for r in bs.web.from_work(try bs.reviews.Reviews.list(at.who, of))? { if r.state != .Pending { reviews.push(own_review(at, r, mut names)?) } }
-            let pending: Option<OwnReview> = if t.pending is .Some(r) { .Some(own_review(at, r, mut names)?) } else { .None }
-            let conversations = talk_shapes(at, t, mut names)?
-            bs.web.reply_json(mut call, 200, TalksShape { base: t.base.clone(), head: t.head.clone(), version: t.version, reviews, conversations, pending_review: pending })?
+            let (shape, _) = talks_of(call, at, of)?
+            bs.web.reply_json(mut call, 200, shape)?
         },
         START => {
             let b = bs.web.read_large_json<NewTalk>(mut call, MOST_WORDS)?
@@ -300,7 +316,7 @@ priv fn draft(mut call: httpd.Call, at: bs.web.At, of: bs.reviews.Of, id: u32) n
     match id {
         DRAFT => {
             let names = Names { known: Map.new() }
-            let shape: Option<OwnReview> = if mine is .Some(r) { .Some(own_review(at, r, mut names)?) } else { .None }
+            let shape: Option<OwnReview> = if mine is .Some(r) { .Some(own_reviews(call, at, [r.clone()], mut names)?[0].clone()) } else { .None }
             bs.web.reply_json(mut call, 200, DraftShape { pending_review: shape })?
         },
         SUBMIT_DRAFT => {
@@ -328,7 +344,7 @@ priv fn draft(mut call: httpd.Call, at: bs.web.At, of: bs.reviews.Of, id: u32) n
 priv fn reply_talk(mut call: httpd.Call, at: bs.web.At, of: bs.reviews.Of, status: u16, id: i64) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
     let t = bs.web.from_work(try bs.reviews.Reviews.talks(at.who, at.git, of))?
     let names = Names { known: Map.new() }
-    for one in talk_shapes(at, t, mut names)? {
+    for one in talk_shapes(call, at, t, mut names)? {
         if one.id == id || one.comments.any({ c => c.id == id }) {
             bs.web.reply_json(mut call, status, one)?
             return
@@ -340,7 +356,7 @@ priv fn reply_talk(mut call: httpd.Call, at: bs.web.At, of: bs.reviews.Of, statu
 priv fn reply_own(mut call: httpd.Call, at: bs.web.At, of: bs.reviews.Of, id: i64) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
     let r = bs.web.from_work(try bs.reviews.Reviews.get(at.who, of, id))?
     let names = Names { known: Map.new() }
-    let shape = own_review(at, r, mut names)?
+    let shape = own_reviews(call, at, [r.clone()], mut names)?[0].clone()
     bs.web.reply_json(mut call, 200, shape)?
 }
 

@@ -93,7 +93,7 @@ pub fn Crew.person(c: Crew, id: Option<i64>) -> bs.web.page.PersonShape {
 }
 
 /// Those that are still there.
-priv fn Crew.persons(c: Crew, ids: Vec<i64>) -> Vec<bs.web.page.PersonShape> { [c.person(.Some(id)) for id in ids if c.known.lookup(id) is .Some(_)] }
+pub fn Crew.persons(c: Crew, ids: Vec<i64>) -> Vec<bs.web.page.PersonShape> { [c.person(.Some(id)) for id in ids if c.known.lookup(id) is .Some(_)] }
 
 /// `IssueLine` of docs/WEB.md: an issue or merge request in a list.
 @derive(std.Json)
@@ -143,8 +143,8 @@ pub struct IssueList { pub items: Vec<IssueLine>, pub total: i64, pub page: u64,
 
 priv const ON_PAGE: u64 = 30
 
-priv fn page_wanted(call: httpd.Call) -> bs.db.Page { bs.db.Page { page: std.num.min<u64>(bs.web.wanted_page(call).page, 1_000_000), limit: ON_PAGE } }
-priv fn more_after(p: bs.db.Page, total: i64) -> bool { (p.page * p.limit).to_i64() < total }
+pub fn page_wanted(call: httpd.Call) -> bs.db.Page { bs.db.Page { page: std.num.min<u64>(bs.web.wanted_page(call).page, 1_000_000), limit: ON_PAGE } }
+pub fn more_after(p: bs.db.Page, total: i64) -> bool { (p.page * p.limit).to_i64() < total }
 
 /// What the address says about the order, or the latest first.
 priv fn wanted_sort(call: httpd.Call) -> (str, bs.issues.Sort) {
@@ -186,7 +186,7 @@ priv fn list_all(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.E
 
 /// What the list is limited to, with the names of it.
 @derive(std.Json)
-priv struct FilterShape {
+pub struct FilterShape {
     q: str, state: str, sort: str,
     labels: Vec<LabelLine>,
     milestone: Option<MilestoneLine>,
@@ -201,9 +201,9 @@ priv struct FilterShape {
 
 /// What somebody may do with issues here.
 @derive(std.Json, Copy)
-priv struct MayHere { open: bool, manage: bool, admin: bool }
+pub struct MayHere { open: bool, manage: bool, admin: bool }
 
-priv fn may_here(at: bs.web.At) -> MayHere needs { bs.repositories.Repositories } {
+pub fn may_here(at: bs.web.At) -> MayHere needs { bs.repositories.Repositories } {
     MayHere { open: at.may(.Discuss), manage: at.may(.ManageIssues), admin: at.may(.AdminRepository) }
 }
 
@@ -217,7 +217,7 @@ priv struct ListPage {
 }
 
 /// Somebody whom the address names, and whether there is such an account. That people exist is no secret.
-priv fn person_named(call: httpd.Call, name: str, mut unknown: bool) -> Option<bs.accounts.Account> needs { bs.accounts.Accounts } fails { bs.accounts.Problem } {
+pub fn person_named(call: httpd.Call, name: str, mut unknown: bool) -> Option<bs.accounts.Account> needs { bs.accounts.Accounts } fails { bs.accounts.Problem } {
     let word = call.query(name) ?? ""
     if word == "" { return .None }
     match try bs.accounts.Accounts.find(.Stranger, word) {
@@ -229,31 +229,37 @@ priv fn person_named(call: httpd.Call, name: str, mut unknown: bool) -> Option<b
     .None
 }
 
-priv fn shape_of(a: Option<bs.accounts.Account>) -> Option<bs.web.page.PersonShape> {
+pub fn shape_of(a: Option<bs.accounts.Account>) -> Option<bs.web.page.PersonShape> {
     let some = a?
     .Some(bs.web.page.PersonShape { name: if some.full_name == "" { some.name.clone() } else { some.full_name.clone() }, account: .Some(some.name.clone()), agent: some.kind is .Agent })
 }
 
-priv fn id_of(a: Option<bs.accounts.Account>) -> Option<i64> { if a is .Some(some) { .Some(some.id) } else { .None } }
+pub fn id_of(a: Option<bs.accounts.Account>) -> Option<i64> { if a is .Some(some) { .Some(some.id) } else { .None } }
 
 /// The words of `text` between commas.
-priv fn parts_in(text: str) -> Vec<str> {
+pub fn parts_in(text: str) -> Vec<str> {
     let out: Vec<str> = []
     for p in text.split(",") { if p.trim() != "" && out.len() < bs.issues.MOST_LABELS { out.push(p.trim().clone()) } }
     out
 }
 
-/// The list as the address filters it: `labels` are numbers with commas between them, `milestone` is a
-/// number, and people are named. 0 is nothing: `labels=0` finds issues without a label.
-priv fn list_one(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
-    let s = bs.web.page.show(call, .ReadIssues)?
-    if !s.repo.has.issues { fail bs.web.missing() }
-    let (who, id) = (s.at.who.clone(), s.at.it.id)
+/// A list as its address filters it.
+pub struct Asked {
+    pub f: bs.issues.Filter,
+    pub shape: FilterShape,
+    /// Whether nothing is filtered but the state.
+    pub is_plain: bool,
+}
+
+/// Reads the filter of a list: `labels` are numbers with commas between them, `milestone` is a number, and
+/// people are named. 0 is nothing: `labels=0` finds issues without a label.
+pub fn asked_for(call: httpd.Call, at: bs.web.At, is_merge: bool) -> Asked needs { bs.web.Services } fails { bs.web.Refusal, bs.accounts.Problem } {
+    let (who, id) = (at.who.clone(), at.it.id)
     let (word, sort) = wanted_sort(call)
     let page = page_wanted(call)
     let unknown = false
     let without: Vec<str> = []
-    let f = bs.issues.Filter { repository: .Some(id), is_merge: .Some(false), state: bs.web.read_state(call), text: wanted_text(call), sort, page }
+    let f = bs.issues.Filter { repository: .Some(id), is_merge: .Some(is_merge), state: bs.web.read_state(call), text: wanted_text(call), sort, page }
 
     let labels: Vec<LabelLine> = []
     let named = parts_in(call.query("labels") ?? "")
@@ -295,18 +301,33 @@ priv fn list_one(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.E
     f.assignee = id_of(assignee)
     f.author = id_of(author)
     f.mentioned = id_of(mentions)
-
-    let found = if unknown { bs.issues.Survey { items: [], total: 0, open: 0, closed: 0 } } else { bs.web.from_work(try bs.issues.Issues.survey(who, f))? }
     let is_plain = !unknown && f.text == "" && named.is_empty() && without.is_empty() && milestone is .None && f.assignee is .None && f.author is .None && f.mentioned is .None
-    let pinned: Vec<bs.issues.Issue> = if is_plain && page.page == 1 && f.state == .Open { bs.web.from_work(try bs.issues.Issues.pinned(who, id, false))? } else { [] }
+    let shape = FilterShape {
+        q: f.text.clone(), state: wanted_state(call), sort: word, labels, milestone, author: shape_of(author), assignee: shape_of(assignee), mentions: shape_of(mentions),
+        without, unknown,
+    }
+    Asked { f, shape, is_plain }
+}
+
+/// What a filter finds. Nothing, if it asks for something that is not there.
+pub fn survey(who: bs.access.Subject, a: Asked) -> bs.issues.Survey needs { bs.issues.Issues } fails { bs.web.Refusal } {
+    if a.shape.unknown { return bs.issues.Survey { items: [], total: 0, open: 0, closed: 0 } }
+    bs.web.from_work(try bs.issues.Issues.survey(who, a.f))?
+}
+
+priv fn list_one(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let s = bs.web.page.show(call, .ReadIssues)?
+    if !s.repo.has.issues { fail bs.web.missing() }
+    let (who, id) = (s.at.who.clone(), s.at.it.id)
+    let a = asked_for(call, s.at, false)?
+    let page = a.f.page
+    let found = survey(who, a)?
+    let pinned: Vec<bs.issues.Issue> = if a.is_plain && page.page == 1 && a.f.state == .Open { bs.web.from_work(try bs.issues.Issues.pinned(who, id, false))? } else { [] }
     let may = may_here(s.at)
     let deleted: i64 = if may.admin { bs.web.from_work(try bs.issues.Issues.deleted(who, id, bs.db.Page { page: 1, limit: 1 }))?.total } else { 0 }
     bs.web.page.reply(mut call, ListPage {
         page: "issues", repo: s.repo, may, open: found.open, closed: found.closed, pinned: issue_lines(pinned)?, deleted,
-        filter: FilterShape {
-            q: f.text.clone(), state: wanted_state(call), sort: word, labels, milestone, author: shape_of(author), assignee: shape_of(assignee), mentions: shape_of(mentions),
-            without, unknown,
-        },
+        filter: a.shape,
         list: IssueList { items: issue_lines(found.items)?, total: found.total, page: page.page, more: more_after(page, found.total) },
     })?
 }

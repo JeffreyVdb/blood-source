@@ -35,7 +35,7 @@ pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { h
 
 /// A commit in a list, with what the graph and the names beside it need.
 @derive(std.Json)
-priv struct Row {
+pub struct Row {
     @std.Json(flatten)
     line: bs.web.page.CommitLine,
     @std.Json(omit_empty)
@@ -49,7 +49,7 @@ priv struct Row {
     link: Option<str>,
 }
 
-priv fn rows(call: httpd.Call, s: bs.web.page.Shown, steps: [bs.browse.Step]) -> Vec<Row> needs { bs.web.Services } fails { bs.web.Refusal, bs.accounts.Problem } {
+pub fn rows(call: httpd.Call, s: bs.web.page.Shown, steps: [bs.browse.Step]) -> Vec<Row> needs { bs.web.Services } fails { bs.web.Refusal, bs.accounts.Problem } {
     let ids = [id for t in steps if bs.vcs.ObjectId.parse(t.id) is .Some(id)]
     let lines = bs.web.from_git(try bs.browse.lines_of(s.place, ids))?
     let wanted: std.Set<str> = std.Set.new()

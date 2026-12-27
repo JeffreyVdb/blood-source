@@ -1,0 +1,145 @@
+/// The data of the pages about merge requests, in memory on a real store with real Git.
+namespace bs.web
+
+priv const VAULT_PULLS: str = "/api/v1/repos/bob/vault/pulls"
+priv const OWN_PULLS: str = "/api/blood-source/v1/repos/bob/vault/pulls"
+
+test "the page of a merge request says what stands in the way and who may do what" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("web")?
+        defer { tmp.close()? }
+        let store = bs.store.open(tmp.join("data")?, .{ readers: 1 })?
+        defer bs.store.Store.close(move store)
+        let v = settle_village(store.handle(), tmp.join("data")?)?
+        let t = v.town.clone()
+        let one = "/bob/vault/pulls/1"
+        for who in [stranger(), t.carol.clone(), t.bot.clone(), v.narrow.clone()] {
+            for path in ["/pulls", "/pulls/1", "/pulls/1/commits", "/pulls/1/files", "/pulls/new"] {
+                assert page_of(t, who, "/bob/vault$path", 404)? == page_of(t, who, "/bob/nothing$path", 404)?
+            }
+        }
+        // An issue is somewhere else, and so is a merge request.
+        let _ = page_of(t, t.bob, "/bob/vault/pulls/2", 307)?
+        let _ = page_of(t, t.bob, "/bob/vault/issues/1", 307)?
+        for path in ["/pulls/x", "/pulls/77", "/pulls/77/files"] { let _ = page_of(t, t.bob, "/bob/vault$path", 404)? }
+
+        let for_dave = page_of(t, v.dave, one, 200)?
+        assert field(for_dave, "page") == "merge-request" && field(for_dave, "base") == "main" && field(for_dave, "branch") == "topic"
+        assert for_dave.contains(r#""may":{"comment":true,"react":true,"change":false,"manage":false,"review":true,"judge":true,"merge":false,"cancel":false}"#)
+        // Whoever may not merge is told so, and gets no way to do it.
+        assert for_dave.contains(r#""kind":"not-allowed""#) && for_dave.contains(r#""ways":[]"#) && field(for_dave, "commits") == "1"
+        let for_erin = page_of(t, v.erin, one, 200)?
+        assert for_erin.contains(r#""change":true,"manage":true,"review":true,"judge":true,"merge":true"#) && for_erin.contains(r#""obstacles":[]"#)
+        assert for_erin.contains(r#"{"method":"merge","title":"Merge !1: Topic","message":"Merge-request: bob/vault!1"}"#)
+        assert for_erin.contains(r#"{"method":"squash","title":"Topic (!1)","message":""}"#) && for_erin.contains(r#"{"method":"rebase","title":"","message":""}"#)
+        assert field(for_erin, "fit") == "clean" && for_erin.contains(r#""may_update":true"#) && for_erin.contains(r#""may_delete_branch":false"#)
+        // Nobody judges their own.
+        assert page_of(t, t.bob, one, 200)?.contains(r#""review":true,"judge":false,"merge":true"#)
+        assert page_of(t, stranger(), "/bob/square/pulls/1", 200)?.contains(r#""comment":false,"react":false,"change":false,"manage":false,"review":false,"judge":false,"merge":false,"cancel":false"#)
+
+        // Rules of the base branch, one by one.
+        let _ = expect(t, t.bob, "POST", "/api/v1/repos/bob/vault/branch_protections", r#"{"rule_name":"main","required_approvals":1,"enable_status_check":true,"status_check_contexts":["build"],"enable_push":true}"#, 201)?
+        let held = page_of(t, v.erin, one, 200)?
+        assert held.contains(r#"{"kind":"approvals","has":0,"needs":1,"names":[]}"#) && held.contains(r#"{"kind":"checks","has":0,"needs":0,"names":["build"]}"#) && held.contains(r#""by_force":false"#)
+        assert page_of(t, t.bob, one, 200)?.contains(r#""by_force":true"#)
+        let head = field(expect(t, t.bob, "GET", "$VAULT_PULLS/1", "", 200)?.split("\"head\":")[1], "sha")
+        let _ = expect(t, v.erin, "POST", "/api/v1/repos/bob/vault/statuses/$head", r#"{"state":"pending","context":"build","target_url":"https://ci.example/1"}"#, 201)?
+        // A review that is not submitted is known to its author alone.
+        let _ = expect(t, v.dave, "POST", "$OWN_PULLS/1/conversations", r#"{"path":"topic.txt","side":"new","first":1,"body":"Why? #2","pending":true}"#, 201)?
+        assert page_of(t, v.dave, "$one/files", 200)?.contains("Why?") && !page_of(t, v.erin, "$one/files", 200)?.contains("Why?") && !page_of(t, v.erin, one, 200)?.contains("Why?")
+        let _ = expect(t, v.dave, "POST", "$OWN_PULLS/1/pending-review", r#"{"verdict":"changes","body":"Not **yet**"}"#, 200)?
+        let _ = expect(t, t.bob, "POST", "$VAULT_PULLS/1/requested_reviewers", r#"{"reviewers":["erin"]}"#, 201)?
+        let judged = page_of(t, v.erin, one, 200)?
+        assert judged.contains("<strong>yet</strong>") && judged.contains(r#""account":"dave","agent":false},"state":"changes","stale":false"#) && judged.contains(r#""account":"erin","agent":false},"state":"waiting""#)
+        // What a comment at a line mentions is a link, as anywhere else.
+        assert judged.contains("/bob/vault/issues/2") && judged.contains(r#""checks":{"state":"pending","items":[{"context":"build""#) && judged.contains("https://ci.example/1")
+
+        let list = page_of(t, v.dave, "/bob/vault/pulls", 200)?
+        assert field(list, "total") == "1" && list.contains(r#""checks":"pending","checks_passed":0,"checks_total":1,"review":"changes","approvals":0,"conflict":false"#)
+
+        // It merges by itself as soon as it can, and can be told not to.
+        let _ = expect(t, t.bob, "DELETE", "/api/v1/repos/bob/vault/branch_protections/main", "", 204)?
+        let _ = expect(t, v.erin, "POST", "$VAULT_PULLS/1/merge", r#"{"Do":"squash","merge_when_checks_succeed":true}"#, 200)?
+        assert page_of(t, v.erin, one, 200)?.contains(r#""account":"erin","agent":false},"method":"squash""#)
+        let _ = expect(t, v.erin, "DELETE", "$VAULT_PULLS/1/merge", "", 204)?
+        let _ = expect(t, v.erin, "POST", "$VAULT_PULLS/1/merge", r#"{"Do":"merge"}"#, 200)?
+        let done = page_of(t, v.erin, one, 200)?
+        assert field(done, "state") == "merged" && done.contains(r#""merged":{"at":"#) && done.contains(r#""method":"merge""#) && done.contains(r#""may_delete_branch":true"#) && done.contains(r#""ways":[]"#)
+        assert page_of(t, v.dave, one, 200)?.contains(r#""may_delete_branch":false"#)
+        let _ = expect(t, v.erin, "DELETE", "$OWN_PULLS/1/branch", "", 204)?
+        let gone = page_of(t, v.erin, one, 200)?
+        assert gone.contains(r#""gone":true"#) && gone.contains(r#""may_restore_branch":true"#) && gone.contains(r#""may_delete_branch":false"#)
+        // Its commits and files are what they were.
+        assert page_of(t, v.erin, "$one/commits", 200)?.contains("\"commits\":[{") && page_of(t, v.erin, "$one/files?patient=1", 200)?.contains("topic.txt")
+
+        let _ = expect(t, t.bob, "PATCH", "/api/v1/repos/bob/vault", r#"{"has_pull_requests":false}"#, 200)?
+        for path in ["/pulls", "/pulls/1", "/pulls/1/commits", "/pulls/1/files", "/pulls/new"] { let _ = page_of(t, t.bob, "/bob/vault$path", 404)? }
+    }
+}
+
+test "the page for a new merge request says what would be merged, also from a fork" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("web")?
+        defer { tmp.close()? }
+        let store = bs.store.open(tmp.join("data")?, .{ readers: 1 })?
+        defer bs.store.Store.close(move store)
+        let v = settle_village(store.handle(), tmp.join("data")?)?
+        let t = v.town.clone()
+        let new = "/bob/vault/pulls/new"
+        let empty = page_of(t, v.dave, new, 200)?
+        assert field(empty, "problem") == "" && field(empty, "base") == "main" && field(empty, "head") == "" && empty.contains(r#""may":{"open":true,"manage":false}"#)
+        let known = page_of(t, v.dave, "$new?head=topic", 200)?
+        assert field(known, "existing") == "1" && field(known, "ahead") == "1"
+        for (query, problem) in [("head=nothing", "no-head-branch"), ("base=nothing&head=topic", "no-base-branch"), ("head=side/x", "nothing-to-merge"), ("head=main", "same-branches"), ("head=carol:x", "not-a-related-fork")] {
+            assert field(page_of(t, v.dave, "$new?$query", 200)?, "problem") == problem
+        }
+
+        let _ = expect(t, v.dave, "POST", "/api/v1/repos/bob/vault/forks", r#"{"name":"mine"}"#, 202)?
+        let fork = "/api/v1/repos/dave/mine/contents"
+        let _ = expect(t, v.dave, "POST", "$fork/one.txt", r#"{"content":"b25lCg==","new_branch":"fix","message":"Mend it\n\nBecause it broke."}"#, 201)?
+        let single = page_of(t, v.dave, "$new?head=dave/mine:fix&patient=1", 200)?
+        assert field(single, "title") == "Mend it" && field(single, "body") == "Because it broke." && field(single, "head_repository") == "mine" && single.contains("one.txt") && field(single, "problem") == ""
+        let _ = expect(t, v.dave, "POST", "$fork/two.txt", r#"{"content":"b25lCg==","branch":"fix","message":"Mend more"}"#, 201)?
+        let several = page_of(t, v.dave, "$new?head=dave:fix", 200)?
+        assert field(several, "title") == "Mend it" && several.contains(r#""body":"- Mend it\n- Mend more""#) && field(several, "ahead") == "2"
+        // The fork leads to where it came from, and the other way round.
+        assert single.contains(r#"{"owner":"dave","repository":"mine""#)
+        assert page_of(t, v.dave, "/dave/mine/pulls/new", 200)?.contains(r#""into":[{"owner":"dave","repository":"mine","default_branch":"main"},{"owner":"bob","repository":"vault""#)
+        // The fork is private: others hear the same as of one that is not there, and its commits are nowhere here.
+        let tip = field(expect(t, v.dave, "GET", "/api/v1/repos/dave/mine/branches/fix", "", 200)?, "id")
+        assert field(page_of(t, v.erin, "$new?head=dave:fix", 200)?, "problem") == "not-a-related-fork" && !page_of(t, v.erin, new, 200)?.contains("mine")
+        let _ = page_of(t, v.erin, "/bob/vault/commit/$tip", 404)?
+
+        let _ = expect(t, v.dave, "POST", VAULT_PULLS, r#"{"title":"From a fork","base":"main","head":"dave:fix","reviewers":["erin"]}"#, 201)?
+        let list = page_of(t, v.erin, "/bob/vault/pulls?asked=erin", 200)?
+        assert field(list, "total") == "1" && list.contains("From a fork") && list.contains(r#""head":{"branch":"fix","owner":null,"repository":null"#) && list.contains(r#""review":"waiting""#)
+        assert page_of(t, v.dave, "/bob/vault/pulls", 200)?.contains(r#""head":{"branch":"fix","owner":"dave","repository":"mine""#)
+        assert field(page_of(t, v.erin, "/bob/vault/pulls?asked=nobody", 200)?, "total") == "0" && field(page_of(t, v.erin, "/bob/vault/pulls?q=fork", 200)?, "total") == "1"
+        assert page_of(t, v.dave, "/bob/vault/pulls/3", 200)?.contains(r#""maintainers_may_edit":true,"may_let_maintainers":true"#)
+    }
+}
+
+test "the settings for merging and for branches are those that the API changes" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("web")?
+        defer { tmp.close()? }
+        let store = bs.store.open(tmp.join("data")?, .{ readers: 1 })?
+        defer bs.store.Store.close(move store)
+        let v = settle_village(store.handle(), tmp.join("data")?)?
+        let t = v.town.clone()
+        for section in ["merging", "branches"] {
+            let _ = page_of(t, v.erin, "/bob/vault/settings/$section", 403)?
+            let _ = page_of(t, t.carol, "/bob/vault/settings/$section", 404)?
+        }
+        assert page_of(t, t.bob, "/bob/vault/settings/merging", 200)?.contains(r#""allow_squash_merge":true"#)
+        let _ = expect(t, t.bob, "PATCH", "/api/v1/repos/bob/vault", r#"{"allow_squash_merge":false,"default_merge_style":"rebase"}"#, 200)?
+        let now = page_of(t, t.bob, "/bob/vault/settings/merging", 200)?
+        assert now.contains(r#""allow_squash_merge":false"#) && field(now, "default_merge_style") == "rebase"
+        assert page_of(t, t.bob, "/bob/vault/settings/branches", 200)?.contains(r#""rules":[],"checks":[]"#)
+        let tip = field(expect(t, t.bob, "GET", "/api/v1/repos/bob/vault/branches/main", "", 200)?, "id")
+        let _ = expect(t, t.bob, "POST", "/api/v1/repos/bob/vault/statuses/$tip", r#"{"state":"success","context":"lint"}"#, 201)?
+        let _ = expect(t, t.bob, "POST", "/api/v1/repos/bob/vault/branch_protections", r#"{"rule_name":"rel/*","required_approvals":2}"#, 201)?
+        let kept = page_of(t, t.bob, "/bob/vault/settings/branches", 200)?
+        assert field(kept, "rule_name") == "rel/*" && kept.contains(r#""required_approvals":2"#) && kept.contains(r#""checks":["lint"]"#)
+    }
+}
