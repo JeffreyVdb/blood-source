@@ -25,7 +25,7 @@ pub fn verify(path: str, tmp: Option<str>) -> Verified needs { Machine } fails {
     let Inspected { manifest, problems } = inspect(dir)?
     if problems.is_empty() && manifest is .Some(m) {
         let doing = "restore the backup to a temporary place"
-        let hint = "$nothing Another place can be named with --tmp DIR."
+        let hint = "$nothing You can choose another place for the check with --tmp DIR."
         let base = std.sys.Fs.resolve(tmp ?? (std.path.parent(dir) ?? "/")) catch { e => fail refused(doing, e, hint) }
         let inside = is_inside(base, dir) catch { e => fail refused(doing, e, hint) }
         if inside { fail Error { what: "The temporary place is inside the backup. $nothing", next: "Name another directory with --tmp." } }
@@ -72,7 +72,7 @@ pub fn restore(path: str, data: str) -> Restored needs { Machine } fails { Error
     problems = fill(dir, m, data, nothing)?
     if !problems.is_empty() {
         fail Error {
-            what: "The backup $dir is as it was made, but a server cannot use what is in it.",
+            what: "The backup $dir matches its manifest, but the server cannot use what is in it.",
             details: problems,
             next: "The server refuses to start on $data. Delete everything in it and restore another backup.",
         }
@@ -143,7 +143,7 @@ priv fn check_space(to: str, needed: u64, result: str) needs { std.sys.Fs, Disk 
         let free = free_space(place)?
         if free < needed {
             fail Error {
-                what: "There is not enough space at $place: the backup needs ${size_text(needed)}, and ${size_text(free)} are free.",
+                what: "There is not enough space at $place: the backup needs ${size_text(needed)}, and ${size_text(free)} is free.",
                 next: "$result Free some space or choose another place.",
             }
         }

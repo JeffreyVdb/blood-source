@@ -24,9 +24,12 @@ priv fn copy_database(from: bs.store.Layout, to: str) -> Vec<File> needs { Machi
         let Digest { size, sha256 } = digest(path)?
         [File { path: DATABASE_FILE.clone(), size, sha256 }]
     } catch {
-        csqlite.Failure { code, os_error, at, message } => fail Error {
-            what: "Could not copy the database ${from.database} to $path: ${bs.store.explain_failure(csqlite.Failure { code, os_error, at, message })}",
-            next: "No backup was made.",
+        csqlite.Failure { code, os_error, at, message } => {
+            let f = csqlite.Failure { code, os_error, at, message }
+            fail Error {
+                what: "Could not copy the database ${from.database} to $path: ${bs.store.describe_failure(f)}",
+                next: "No backup was made. ${bs.store.advise_failure(f)}",
+            }
         },
         std.sys.IoError { kind, path: at } => fail refused("copy the database ${from.database}", std.sys.io(kind, at), "No backup was made."),
         e => fail e,
@@ -72,7 +75,7 @@ priv fn check_database_list(files: Vec<File>, mut problems: Vec<str>) {
     let there = false
     for f in files {
         if f.path == DATABASE_FILE { there = true } else if f.path.starts_with("database/") {
-            problems.push("The manifest names ${bs.system.quoted(f.path)}, which is no file of a database.")
+            problems.push("The manifest names ${bs.system.quoted(f.path)}, which is not a database file.")
         }
     }
     if !there { problems.push("The manifest names no database.") }
@@ -92,11 +95,11 @@ priv fn check_database(m: Manifest, restored: bs.store.Layout) -> Vec<str> needs
         if status.problem is .Some(e) { return [e.what()] }
         let found = read_contents(restored.database)?
         if found.schema != m.schema { problems.push("The database has version ${found.schema}, but the manifest says ${m.schema}.") }
-        if found.instance != m.instance { problems.push("The database belongs to another installation than the manifest says.") }
+        if found.instance != m.instance { problems.push("The database belongs to a different installation than the manifest says.") }
         problems
     } catch {
         csqlite.Failure { code, os_error, at, message } =>
-            ["The database cannot be read: ${bs.store.explain_failure(csqlite.Failure { code, os_error, at, message })}"],
+            ["The database cannot be read: ${bs.store.describe_failure(csqlite.Failure { code, os_error, at, message })}"],
         e => [e.what()],
     }
 }

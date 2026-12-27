@@ -44,7 +44,7 @@ priv fn parse_identity(text: str) -> Identity {
 }
 
 priv fn identity_text(id: str) -> str {
-    "instance $id\nThis file belongs to Blood Source. With it, a database that went missing is noticed.\n"
+    "instance $id\nThis file belongs to Blood Source. With it, the server notices when the database is missing.\n"
 }
 
 /// Writes the file if it is missing. Only for the holder of the lock.

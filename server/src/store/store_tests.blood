@@ -263,8 +263,8 @@ priv fn open_and_close_read_only(dir: str) needs { Machine } fails { Error } { S
 
 test "messages say what to do" {
     let locked = Error.Locked { path: "/data", pid: .Some(7), since: .Some("2026-12-27T09:30:00Z") }
-    assert locked.explain() == "The data directory /data is in use by process 7, running since 2026-12-27T09:30:00Z. Only one server can use it. Stop the other one first."
-    assert locked.what().ends_with("can use it.") && locked.next() == "Stop the other one first."
+    assert locked.explain() == "The data directory /data is in use by process 7, running since 2026-12-27T09:30:00Z. Only one process may write to it. Stop that process first."
+    assert locked.what().ends_with("may write to it.") && locked.next() == "Stop that process first."
     let full = Error.SnapshotFailed { path: "/data/db", reason: .Copy(csqlite.Failure { code: 13, os_error: 28, at: .None, message: "database or disk is full" }) }
     assert full.explain() == "Could not make a snapshot of the database /data/db before updating it: the disk is full (SQLite code 13, system error 28). Nothing was changed. Free some space and try again."
     // A path is named once.

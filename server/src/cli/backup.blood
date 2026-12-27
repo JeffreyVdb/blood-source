@@ -6,7 +6,7 @@ pub enum BackupArguments {
     Create {
         @cli.Command(positional: true, value_name: "DIRECTORY", help: "Put the backup into this directory. It has to exist")
         directory: str,
-        @cli.Command(value_name: "N", help: "Then delete older backups of this installation there, except for the newest N")
+        @cli.Command(value_name: "N", help: "Keep the newest N backups of this installation there, counting the new one, and delete older ones")
         keep: Option<u64>,
         output: Output,
     },
@@ -30,7 +30,7 @@ pub struct VerifyArguments {
 impl Answer for bs.ops.BackupMade {
     fn words(a: Self) -> str {
         let out = "${a.path}\n\nThe backup is complete: ${bs.ops.size_text(a.bytes)} in ${a.milliseconds} ms.\nTo check it: blood-source backup verify ${a.path}"
-        for path in a.deleted { out.push("\nDeleted: $path") }
+        for path in a.deleted { out.push("\nDeleted the old backup $path") }
         out
     }
 }
@@ -38,7 +38,7 @@ impl Answer for bs.ops.BackupMade {
 impl Answer for bs.ops.Verified {
     fn words(a: Self) -> str {
         if a.ok {
-            return "The backup is good: ${a.backup}\nIt was made at ${a.created ?? "?"} and has ${bs.ops.size_text(a.bytes)}."
+            return "The backup is good: ${a.backup}\nIt was made at ${a.created ?? "?"}. Its size is ${bs.ops.size_text(a.bytes)}."
         }
         let out = "The backup is not good: ${a.backup}\n"
         for p in a.problems { out.push("\n  $p") }

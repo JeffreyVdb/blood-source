@@ -57,8 +57,8 @@ pub fn backup(data: str, directory: str, keep: Option<u64>) -> BackupMade needs 
     for part in parts() { files.append_move(copy_part(part, from, partial)?) }
     let contents = read_contents(std.path.join(partial, DATABASE_FILE)) catch {
         e => fail Error {
-            what: "The database ${from.database} has nothing in it that Blood Source knows: ${bs.store.explain_failure(e)}",
-            next: "$nothing Check the data directory. A server that starts there for the first time fills the database.",
+            what: "The database ${from.database} is not a valid Blood Source database: ${bs.store.describe_failure(e)}",
+            next: "$nothing Check the path of the data directory. If the first start of the server there was cut short, start it again: it completes the database.",
         },
     }
     let m = Manifest {
@@ -78,7 +78,10 @@ pub fn backup(data: str, directory: str, keep: Option<u64>) -> BackupMade needs 
         e => fail refused(doing, e, nothing),
     }
     sync_dir(target) catch {
-        e => fail refused(doing, e, "The backup $path is complete, but a power cut could still undo it."),
+        e => fail Error {
+            what: "The backup $path is complete, but its entry in the directory $target could not be synced to disk: ${e.kind.message()}.",
+            next: "A power cut could still lose this backup. Check the disk, then make another backup.",
+        },
     }
     let deleted: Vec<str> = []
     if keep is .Some(count) { deleted = delete_older(target, path, m.instance, count, mut notes) }
@@ -155,7 +158,7 @@ priv fn unfinished_notes(directory: str) -> Vec<str> needs { std.sys.Fs } fails 
     let names = unfinished_in(directory)?
     if names.is_empty() { return [] }
     let paths = [std.path.join(directory, name) for name in names]
-    ["Unfinished directories are left in $directory. If no backup or check is running there, delete them: ${std.text.join(paths, ", ")}"]
+    ["There are unfinished backups or checks in $directory. If no backup or check is running there, delete these directories: ${std.text.join(paths, ", ")}"]
 }
 
 priv fn remove_quietly(path: str) needs { std.sys.Fs } {

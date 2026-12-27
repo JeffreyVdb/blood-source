@@ -91,7 +91,7 @@ def missing_and_extra_files_are_noticed():
         path = next(fresh)
         with open(os.fsencode(path) + b"/\xff\xfe", "w"):
             pass
-        check_refused(top, path, "is not text")
+        check_refused(top, path, "is not valid UTF-8")
         os.mkdir(top + "/empty")
         check_refused(top, top + "/empty", "This is not a backup")
         assert "No such file" in ops.run("backup", "verify", top + "/nowhere", code=1)
@@ -121,18 +121,18 @@ def hostile_manifests_are_refused():
         cases += [
             ({**good, "files": good["files"] * 2}, "twice"),
             ({**good, "files": []}, "names no database"),
-            ({**good, "files": good["files"] + [{**entry, "path": "database/other.db"}]}, "no file of a database"),
-            ({**good, "files": good["files"] + [{**entry, "path": "secrets/x"}]}, "no part of a backup"),
+            ({**good, "files": good["files"] + [{**entry, "path": "database/other.db"}]}, "not a database file"),
+            ({**good, "files": good["files"] + [{**entry, "path": "secrets/x"}]}, "not belong to any backup part"),
             ({**good, "files": [{**good["files"][0], "size": 2**64 - 1}, {**good["files"][0], "path": "database/x", "size": 2**64 - 1}]}, "bytes, but it had"),
-            ({**good, "files": [{**good["files"][0], "size": -1}]}, "not complete"),
-            ({**good, "files": [{**good["files"][0], "size": 2**64}]}, "not complete"),
-            ({**good, "files": None}, "not complete"),
+            ({**good, "files": [{**good["files"][0], "size": -1}]}, "manifest.json is not valid"),
+            ({**good, "files": [{**good["files"][0], "size": 2**64}]}, "manifest.json is not valid"),
+            ({**good, "files": None}, "manifest.json is not valid"),
             ({**good, "format": 2}, "format 2"),
-            ({"format": 2**64 - 1}, "Use a newer Blood Source"),
+            ({"format": 2**64 - 1}, "Use a newer version of Blood Source"),
             ({**good, "schema": 99}, "newer than this program"),
             ({**good, "schema": 0}, "but the manifest says 0"),
             ({**good, "schema": -(2**63)}, "but the manifest says"),
-            ({**good, "instance": "somebody else"}, "another installation"),
+            ({**good, "instance": "somebody else"}, "a different installation"),
             ({**good, "created": "\u001b[31mnow"}, "no valid time"),
             ([], "is not the manifest"),
         ]
@@ -140,7 +140,7 @@ def hostile_manifests_are_refused():
         texts += [("", "is not the manifest"), ("[" * 100000, "is not the manifest"), (b"\xff" * 100, "is not the manifest"), ('{"format":1' + ',"x":[' * 100000, "is not the manifest")]
         for text, wanted in texts:
             put_manifest(backup, text)
-            if wanted.startswith(("but the manifest", "another inst")):
+            if wanted.startswith(("but the manifest", "a different inst")):
                 # Only the restored database shows this.
                 assert wanted in ops.run("backup", "verify", backup, code=3)
                 assert wanted in ops.run("restore", backup, "--data", top + "/new", code=1)
