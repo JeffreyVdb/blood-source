@@ -143,7 +143,7 @@ priv fn start_git(repo: Option<Repository>, cmd: Command) -> Child needs { Machi
 priv fn is_change(cmd: Command) -> bool { cmd.args[0] is "update-ref" | "symbolic-ref" | "reflog" | "pack-refs" | "fetch" }
 
 priv fn slot_of(repo: Option<Repository>, cmd: Command) -> Slot {
-    if repo is .Some(r) && r.is_roomy && cmd.slot is .Short { .Heavy } else { cmd.slot }
+    if repo is .Some(r) && r.is_roomy && cmd.slot is .Short | .Listing { .Heavy } else { cmd.slot }
 }
 
 /// How a question fails that needs more memory than any may use: whoever asked can only ask for less.

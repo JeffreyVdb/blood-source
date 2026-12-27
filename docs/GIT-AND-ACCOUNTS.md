@@ -229,6 +229,7 @@ What a repository holds decides how much memory Git needs, and it can be far mor
 | Kind | For | Memory of each | At the same time |
 |---|---|---|---|
 | Short | Questions for pages and the API | 256 MiB | `git.processes` |
+| Listing | All files of a commit | 256 MiB | Half of `git.processes` |
 | Heavy | The same question once more, if that was not enough | 1.5 GiB | A quarter of the memory of the machine, 1 to 8 |
 | Stream | Archives, `.diff`, `.patch`, files over 48 MiB | 1.5 GiB | Half of the memory, 4 to 24 |
 | File | Other files | 256 MiB | As many as long ones |
@@ -238,7 +239,7 @@ What a repository holds decides how much memory Git needs, and it can be far mor
 - **What is still too much** is answered with 413 by the API, and pages say that a comparison is too large. Webhooks are sent without the list of files then. Nothing is tried again and again.
 - **Before Git compares, archives or lists the files that differ,** the server counts how many files that is about, and reads each directory once, however often it is there. Beyond 300,000 changed files, or 1,000,000 in an archive, Git is not asked at all.
 - **Text files over 8 MiB** are compared as binary ones, and have no blame. A `.diff` or `.patch` has files up to 384 MiB, before and after together.
-- **Waiting:** at most 16 heavy questions and 8 streams wait for a place, others get 503 at once. Each keeps a request of `http.workers` waiting, and other pages need those.
+- **Waiting:** at most 8 listings, 16 heavy questions and 8 streams wait for a place, others get 503 at once. Each keeps a request of `http.workers` waiting, and other pages need those.
 - **When the whole machine runs out,** the kernel ends a Git first and not the server: every Git has a higher `oom_score_adj`. Heavy ones go before short ones, and clones, pushes and maintenance last.
 - **A push has a limit on processor time too,** `git.push_cpu_seconds`, for each process that it needs. A push that reaches one of the two limits changes nothing, and `git` shows which one it was.
 - **Maintenance that reaches the limit** changes nothing either: old packs are deleted only after new ones are complete and synced. It is a failure like any other, tried again after an hour, then after two.

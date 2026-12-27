@@ -186,6 +186,32 @@ class Size(Case):
         # Each is 6 MB, and several times that until it is sent. Neither they nor what they leave add up.
         self.assertLess(seen.server, 500 * MIB)
 
+    def test_many_long_listings(self):
+        w = self.world()
+        here = self.repository(w)
+        self.repository(w, "calm")
+        many = self.commit(w, here, self.many(w, here))
+        self.push(w, here, f"{many}:refs/heads/many")
+        got, over = [], threading.Event()
+
+        def ask():
+            while not over.is_set():
+                got.append(w.raw("GET", f"{API}/repos/ada/odd/git/trees/{many}?recursive=1")[0])
+
+        threads = [threading.Thread(target=ask) for _ in range(64)]
+        for t in threads:
+            t.start()
+        try:
+            time.sleep(2)
+            for _ in range(6):
+                self.get(w, f"{OWN}/page/ada/calm")
+        finally:
+            over.set()
+            for t in threads:
+                t.join()
+        self.assertLessEqual(set(got), {200, 503})
+        self.assertIn(200, got)
+
     def test_a_list_of_long_messages(self):
         w = self.world()
         here = self.repository(w)

@@ -100,6 +100,9 @@ pub bundle Machine = { Host, Engine }
 pub enum Slot {
     /// It answers a question and ends within seconds.
     Short,
+    /// It answers a question that leads through all directories of a commit. It needs as little as a short one,
+    /// but there are half as many, so that the others find a place.
+    Listing,
     /// It answers a question that needed more memory than others may use. There are few of these, so
     /// that they never add up to the memory of the machine, and the others do not wait for them.
     Heavy,
@@ -137,11 +140,13 @@ pub shareable service Engine {
 /// much memory keep a page from being shown.
 priv struct Slots {
     priv short: std.sync.Semaphore,
+    priv listings: std.sync.Semaphore,
     priv long: std.sync.Semaphore,
     priv heavy: std.sync.Semaphore,
     priv streams: std.sync.Semaphore,
     priv files: std.sync.Semaphore,
-    /// How many wait for a heavy question, and for a diff or an archive.
+    /// How many wait for a listing, for a heavy question, and for a diff or an archive.
+    priv listing_queue: std.sync.Semaphore,
     priv heavy_queue: std.sync.Semaphore,
     priv stream_queue: std.sync.Semaphore,
     /// Has no place and never gets one: for waiting a moment.
@@ -151,8 +156,9 @@ priv struct Slots {
 
 /// How long a command waits for another one to end before it gives up.
 priv const SLOT_WAIT_MS: u64 = 20_000
-/// How many commands may wait like that for a heavy question, and for a diff or an archive. Each keeps
+/// How many commands may wait like that for a listing, for a heavy question, and for a diff or an archive. Each keeps
 /// a request of http.workers waiting too, and pages have to find one that is free.
+priv const LISTING_QUEUE: u64 = 8
 priv const HEAVY_QUEUE: u64 = 16
 priv const STREAM_QUEUE: u64 = 8
 
@@ -184,6 +190,7 @@ priv fn new_slots(git: Found) -> std.sync.Shared<Slots> {
     std.sync.Shared.new(Slots {
         short: std.sync.Semaphore.new(git.short), long: std.sync.Semaphore.new(git.long), heavy: std.sync.Semaphore.new(git.heavy),
         streams: std.sync.Semaphore.new(git.streams), files: std.sync.Semaphore.new(git.long),
+        listings: std.sync.Semaphore.new(git.listings()), listing_queue: std.sync.Semaphore.new(LISTING_QUEUE),
         heavy_queue: std.sync.Semaphore.new(HEAVY_QUEUE), stream_queue: std.sync.Semaphore.new(STREAM_QUEUE), nothing: std.sync.Semaphore.new(0),
         halted: std.sync.Atomic.new(false),
     })
@@ -191,7 +198,7 @@ priv fn new_slots(git: Found) -> std.sync.Shared<Slots> {
 priv fn release_slots(move slots: std.sync.Shared<Slots>) { std.sync.Shared.release(move slots) }
 
 priv fn Slots.of(all: Slots, slot: Slot) -> view std.sync.Semaphore from { all } {
-    match slot { .Short => all.short, .Long => all.long, .Heavy => all.heavy, .Stream => all.streams, .File => all.files }
+    match slot { .Short => all.short, .Listing => all.listings, .Long => all.long, .Heavy => all.heavy, .Stream => all.streams, .File => all.files }
 }
 
 priv fn Slots.pause(all: Slots) { let _ = all.nothing.acquire_timeout(1, std.time.millis(1)) }
@@ -200,6 +207,7 @@ priv fn Slots.take(all: Slots, slot: Slot, wait_ms: u64) -> bool {
     let wait = std.time.millis(wait_ms.to_i64())
     let now = std.time.millis(0)
     match slot {
+        .Listing => all.listings.acquire_timeout(1, now) || wait_in(all.listing_queue, all.listings, wait),
         .Heavy => all.heavy.acquire_timeout(1, now) || wait_in(all.heavy_queue, all.heavy, wait),
         .Stream => all.streams.acquire_timeout(1, now) || wait_in(all.stream_queue, all.streams, wait),
         _ => all.of(slot).acquire_timeout(1, wait),
@@ -213,10 +221,13 @@ priv fn wait_in(queue: std.sync.Semaphore, place: std.sync.Semaphore, wait: std.
     place.acquire_timeout(1, wait)
 }
 
+/// How many listings may run at once.
+pub fn Found.listings(git: Found) -> u64 { std.num.max<u64>(git.short / 2, 1) }
+
 /// What a command with this kind of place may use.
 pub fn Found.allowance(git: Found, slot: Slot) -> Allowance {
     match slot {
-        .Short | .File => Allowance { memory: QUESTION_ROOM, score: 800 },
+        .Short | .Listing | .File => Allowance { memory: QUESTION_ROOM, score: 800 },
         .Heavy | .Stream => Allowance { memory: HEAVY_ROOM, score: 900 },
         // Ending one of these costs a client or a night's work more than a page.
         .Long => Allowance { memory: git.large_room, score: 500 },

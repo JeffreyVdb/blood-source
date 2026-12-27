@@ -51,6 +51,8 @@ exit 128
             // The few that need much do not take the places of the others.
             for i in 0..git.heavy { assert Engine.take(.Heavy, 1000) }
             assert !Engine.take(.Heavy, 1)
+            for i in 0..git.listings() { assert Engine.take(.Listing, 1000) }
+            assert !Engine.take(.Listing, 1)
             assert Engine.take(.Short, 1)
         }
     }
