@@ -104,9 +104,6 @@ pub layer NoHooks: Hooks {
     fn pre_receive(_hook: Hook, _changes: [RefChange]) fails { NotAllowed } { fail NotAllowed { message: NOT_YET.clone() } }
 }
 
-pub layer NoAdmin: Admin {
-    fn answer(_request: str) -> str fails { NotNow } { fail NotNow { message: NOT_YET.clone() } }
-}
 
 // The JSON of the first frame, and of the answers.
 

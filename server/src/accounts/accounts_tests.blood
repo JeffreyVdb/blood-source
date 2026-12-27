@@ -231,7 +231,7 @@ test "deleting an account keeps its row, and frees its name, keys and addresses"
         for id in [ada, helper] { assert why(try bs.accounts.Accounts.get(bs.fixtures.operator(), id)) == .Some(.NotFound) }
         for name in ["ada", "countess", "helper"] { assert why(try bs.accounts.Accounts.find(.Stranger, name)) == .Some(.NotFound) }
         assert bs.tokens.find(secret)? is .None && bs.accounts.Accounts.account_for_email("ada@example.org")? is .None
-        assert bs.organisations.Organisations.members(.Stranger, club, bs.db.Page {})?.total == 0
+        assert bs.organisations.Organisations.members(.Stranger, club, bs.organisations.MemberFilter {}, bs.db.Page {})?.total == 0
         assert bs.db.number(sql"SELECT count(*) FROM accounts WHERE deleted_at IS NOT NULL")? == 2
         // Everything it had can be used again.
         let new = bs.fixtures.person("countess")?

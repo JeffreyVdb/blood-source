@@ -1,0 +1,122 @@
+/// `/api/v1/admin/users`: people and agents, for administrators of the site.
+///
+/// An administrator creates accounts and shuts them out, but never gets into them: setting a
+/// password or a key for somebody else is for the one who runs the server.
+namespace bs.web.admin
+
+priv const LIST: u32 = 1
+priv const CREATE: u32 = 2
+priv const CHANGE: u32 = 3
+priv const DELETE: u32 = 4
+priv const RENAME: u32 = 5
+
+pub fn routes() -> Vec<bs.web.Route> {
+    [
+        bs.web.Route { method: .Get, path: "/api/v1/admin/users", id: LIST },
+        bs.web.Route { method: .Post, path: "/api/v1/admin/users", id: CREATE },
+        bs.web.Route { method: .Patch, path: "/api/v1/admin/users/{username}", id: CHANGE },
+        bs.web.Route { method: .Delete, path: "/api/v1/admin/users/{username}", id: DELETE },
+        bs.web.Route { method: .Post, path: "/api/v1/admin/users/{username}/rename", id: RENAME },
+    ]
+}
+
+pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let who = bs.web.signed_in(call)?.subject.clone()
+    bs.accounts.require(who, .AdminSite, .Site)?
+    match id {
+        LIST => {
+            let page = bs.web.wanted_page(call)
+            let filter = bs.accounts.Filter { text: call.query("login_name") ?? "", no_organisations: true }
+            let found = bs.accounts.Accounts.list(who, filter, page)?
+            bs.web.set_page_headers(mut call, page, found.total)
+            let out: Vec<bs.web.UserShape> = []
+            for a in found.items { out.push(bs.web.show_user(call, who, a)?) }
+            bs.web.reply_json(mut call, 200, out)?
+        },
+        CREATE => {
+            let new = bs.web.read_json<New>(mut call)?
+            refuse_what_is_missing(new.password, new.restricted, new.visibility)?
+            let email: Option<str> = if new.email is .Some(text) && text != "" { .Some(text.clone()) } else { .None }
+            let made = bs.accounts.Accounts.create_person(who, bs.accounts.NewPerson { name: new.username.clone(), full_name: new.full_name.clone() ?? "", email })?
+            bs.web.reply_json(mut call, 201, bs.web.show_user(call, who, made)?)?
+        },
+        CHANGE => {
+            let a = change(who, bs.web.person_at(call, "username")?.id, bs.web.read_json<Change>(mut call)?)?
+            bs.web.reply_json(mut call, 200, bs.web.show_user(call, who, a)?)?
+        },
+        // `purge` would delete repositories too. The answer says that they have to go first.
+        DELETE => {
+            bs.accounts.Accounts.delete(who, bs.web.person_at(call, "username")?.id)?
+            bs.web.reply_nothing(mut call)?
+        },
+        RENAME => {
+            let a = bs.web.person_at(call, "username")?
+            let _ = bs.accounts.Accounts.rename(who, a.id, bs.web.read_json<NewName>(mut call)?.new_username)?
+            bs.web.reply_nothing(mut call)?
+        },
+        _ => (),
+    }
+}
+
+@derive(std.Json)
+priv struct New {
+    username: str,
+    email: Option<str>,
+    full_name: Option<str>,
+    password: Option<str>,
+    restricted: Option<bool>,
+    visibility: Option<str>,
+}
+
+@derive(std.Json)
+priv struct Change {
+    full_name: Option<str>,
+    description: Option<str>,
+    website: Option<str>,
+    location: Option<str>,
+    email: Option<str>,
+    admin: Option<bool>,
+    active: Option<bool>,
+    prohibit_login: Option<bool>,
+    password: Option<str>,
+    restricted: Option<bool>,
+    visibility: Option<str>,
+}
+
+@derive(std.Json)
+priv struct NewName { new_username: str }
+
+/// Whoever asks for these believes afterwards that they hold, so they are not just left out.
+priv fn refuse_what_is_missing(password: Option<str>, restricted: Option<bool>, visibility: Option<str>) fails { bs.web.Refusal } {
+    if password is .Some(text) && text != "" {
+        fail bs.web.refuse(422, "Administrators cannot set passwords here. Send an invitation, or run \"blood-source admin person set-password\" on the server.")
+    }
+    if restricted == .Some(true) { fail bs.web.refuse(422, "Accounts cannot be restricted here. They can be disabled.") }
+    if visibility is .Some(word) && word != "" && word != "public" { fail bs.web.refuse(422, "The profile of an account is always public here.") }
+}
+
+priv fn change(who: bs.access.Subject, id: i64, c: Change) -> bs.accounts.Account needs { bs.accounts.Accounts } fails { bs.web.Refusal, bs.accounts.Problem } {
+    refuse_what_is_missing(c.password, c.restricted, c.visibility)?
+    if c.email is .Some(address) && address != "" { bs.accounts.check_email(address)? }
+    let _ = bs.accounts.Accounts.update(who, id, bs.accounts.Changes {
+        full_name: c.full_name.clone(), description: c.description.clone(), website: c.website.clone(), location: c.location.clone(),
+    })?
+    if c.email is .Some(address) && address != "" { set_email(who, id, address)? }
+    if c.admin is .Some(is_admin) { let _ = bs.accounts.Accounts.set_admin(who, id, is_admin)? }
+    // Two words of Forgejo for one thing here. Shutting out wins when they disagree.
+    if c.active == .Some(false) || c.prohibit_login == .Some(true) {
+        let _ = bs.accounts.Accounts.disable(who, id)?
+    } else if c.active == .Some(true) || c.prohibit_login == .Some(false) {
+        let _ = bs.accounts.Accounts.enable(who, id)?
+    }
+    bs.accounts.Accounts.get(who, id)?
+}
+
+/// Makes `address` the main one, and vouches for it. The others stay.
+priv fn set_email(who: bs.access.Subject, id: i64, address: str) needs { bs.accounts.Accounts } fails { bs.accounts.Problem } {
+    let key = bs.accounts.email_key(address)
+    let has = bs.accounts.Accounts.emails(who, id)?.find({ e => bs.accounts.email_key(e.address) == key })
+    let email = if has is .Some(e) { e.id } else { bs.accounts.Accounts.add_email(who, id, address)?.id }
+    bs.accounts.Accounts.verify_email(who, id, email)?
+    bs.accounts.Accounts.set_primary_email(who, id, email)?
+}

@@ -1,0 +1,55 @@
+/// `/api/blood-source/v1/sessions`: where the one who asks is signed in.
+namespace bs.web.sessions
+
+priv const LIST: u32 = 1
+priv const END: u32 = 2
+priv const END_OTHERS: u32 = 3
+
+pub fn routes() -> Vec<bs.web.Route> {
+    [
+        bs.web.Route { method: .Get, path: "/api/blood-source/v1/sessions", id: LIST },
+        bs.web.Route { method: .Delete, path: "/api/blood-source/v1/sessions/{id}", id: END },
+        // All but the one that asks.
+        bs.web.Route { method: .Delete, path: "/api/blood-source/v1/sessions", id: END_OTHERS },
+    ]
+}
+
+pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let me = bs.web.signed_in(call)?
+    let who = me.subject.clone()
+    let current: Option<i64> = if me.via is .Session { id: mine } { .Some(mine) } else { .None }
+    match id {
+        LIST => {
+            let all = bs.sessions.Sessions.list(who, me.account)?
+            bs.web.reply_json(mut call, 200, [shape(s, current) for s in all])?
+        },
+        END => {
+            bs.sessions.Sessions.end(who, me.account, bs.web.number(call, "id")?)?
+            bs.web.reply_nothing(mut call)?
+        },
+        END_OTHERS => bs.web.reply_json(mut call, 200, Ended { ended: bs.sessions.Sessions.end_others(who, me.account, current)? })?,
+        _ => (),
+    }
+}
+
+@derive(std.Json, Copy)
+priv struct Ended { ended: i64 }
+
+@derive(std.Json)
+priv struct Shape {
+    id: i64,
+    user_agent: str,
+    address: str,
+    created_at: str,
+    last_seen_at: str,
+    expires_at: str,
+    /// Whether this request came with it.
+    current: bool,
+}
+
+priv fn shape(s: bs.sessions.Session, current: Option<i64>) -> Shape {
+    Shape {
+        id: s.id, user_agent: s.user_agent.clone(), address: s.address.clone(), created_at: bs.web.time_text(s.created_at),
+        last_seen_at: bs.web.time_text(s.last_seen_at), expires_at: bs.web.time_text(s.expires_at), current: current == .Some(s.id),
+    }
+}

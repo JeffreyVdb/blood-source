@@ -6,7 +6,7 @@ priv fn why<T>(move r: Result<T, bs.accounts.Problem>) -> Option<bs.accounts.Pro
 /// Members and roles as one text, by name.
 priv fn members(who: bs.access.Subject, organisation: i64) -> str needs { bs.fixtures.World } fails { bs.accounts.Problem } {
     let out: Vec<str> = []
-    for m in bs.organisations.Organisations.members(who, organisation, bs.db.Page {})?.items { out.push("${m.name}:${m.role.word()}") }
+    for m in bs.organisations.Organisations.members(who, organisation, bs.organisations.MemberFilter {}, bs.db.Page {})?.items { out.push("${m.name}:${m.role.word()}") }
     std.text.join(out, " ")
 }
 
@@ -54,7 +54,7 @@ test "owners manage members, and others do not" {
         assert why(try bs.organisations.Organisations.remove(writer, club, ada)) == .Some(.Refused(.Permission))
         // Whoever is not in it does not learn that it is there.
         for who in [bs.access.Subject.Stranger, bs.fixtures.signed_in(eve)?] {
-            assert why(try bs.organisations.Organisations.members(who, club, bs.db.Page {})) == .Some(.NotFound)
+            assert why(try bs.organisations.Organisations.members(who, club, bs.organisations.MemberFilter {}, bs.db.Page {})) == .Some(.NotFound)
             assert why(try bs.organisations.Organisations.add(who, club, eve, .Owner)) == .Some(.NotFound)
             assert why(try bs.organisations.Organisations.remove(who, club, ada)) == .Some(.NotFound)
             assert why(try bs.accounts.Accounts.delete(who, club)) == .Some(.NotFound)
@@ -154,5 +154,32 @@ test "memberships are public only if the member wants it" {
         bs.organisations.Organisations.set_public(me, open, bob, false)?
         assert members(.Stranger, open)? == "" && bs.organisations.Organisations.of_account(.Stranger, bob, bs.db.Page {})?.total == 0
         assert why(try bs.organisations.Organisations.set_public(bs.fixtures.signed_in(eve)?, open, eve, true)) == .Some(.NotFound)
+    }
+}
+
+test "members can be asked for by role, by account, and as strangers see them" {
+    provide { bs.fixtures.Live, csqlite.Open("", .{ access: .Memory }) } {
+        bs.fixtures.prepare()?
+        let ada = bs.fixtures.person("ada")?
+        let bob = bs.fixtures.person("bob")?
+        let eve = bs.fixtures.person("eve")?
+        let club = bs.fixtures.organisation(ada, "club", false)?
+        let me = bs.fixtures.signed_in(ada)?
+        bs.organisations.Organisations.add(me, club, bob, .Writer)?
+        bs.organisations.Organisations.set_public(bs.fixtures.signed_in(bob)?, club, bob, true)?
+        let cases: Vec<(bs.access.Subject, bs.organisations.MemberFilter, str)> = [
+            (me.clone(), bs.organisations.MemberFilter { role: .Some(.Owner) }, "ada"),
+            (me.clone(), bs.organisations.MemberFilter { role: .Some(.Reader) }, ""),
+            (me.clone(), bs.organisations.MemberFilter { is_public: true }, "bob"),
+            (me.clone(), bs.organisations.MemberFilter { account: .Some(ada) }, "ada"),
+            (me.clone(), bs.organisations.MemberFilter { account: .Some(eve) }, ""),
+            (.Stranger, bs.organisations.MemberFilter { account: .Some(ada) }, ""),
+            (.Stranger, bs.organisations.MemberFilter { role: .Some(.Owner) }, ""),
+            (.Stranger, bs.organisations.MemberFilter {}, "bob"),
+        ]
+        for (who, filter, want) in cases {
+            let found = bs.organisations.Organisations.members(who, club, filter, bs.db.Page {})?
+            assert std.text.join([m.name.clone() for m in found.items], " ") == want && found.total == found.items.len().to_i64()
+        }
     }
 }

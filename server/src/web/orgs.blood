@@ -1,0 +1,206 @@
+/// Organisations and their members: `/api/v1/orgs`. Roles are at our own addresses, below.
+namespace bs.web.orgs
+
+priv const LIST: u32 = 1
+priv const CREATE: u32 = 2
+priv const GET: u32 = 3
+priv const CHANGE: u32 = 4
+priv const DELETE: u32 = 5
+priv const RENAME: u32 = 6
+priv const MEMBERS: u32 = 7
+priv const IS_MEMBER: u32 = 8
+priv const REMOVE: u32 = 9
+priv const PUBLIC_MEMBERS: u32 = 10
+priv const IS_PUBLIC: u32 = 11
+priv const PUBLICISE: u32 = 12
+priv const CONCEAL: u32 = 13
+priv const ROLES: u32 = 14
+priv const SET_ROLE: u32 = 15
+priv const REMOVE_ROLE: u32 = 16
+
+pub fn routes() -> Vec<bs.web.Route> {
+    [
+        bs.web.Route { method: .Get, path: "/api/v1/orgs", id: LIST },
+        bs.web.Route { method: .Post, path: "/api/v1/orgs", id: CREATE },
+        bs.web.Route { method: .Get, path: "/api/v1/orgs/{org}", id: GET },
+        bs.web.Route { method: .Patch, path: "/api/v1/orgs/{org}", id: CHANGE },
+        bs.web.Route { method: .Delete, path: "/api/v1/orgs/{org}", id: DELETE },
+        bs.web.Route { method: .Post, path: "/api/v1/orgs/{org}/rename", id: RENAME },
+        bs.web.Route { method: .Get, path: "/api/v1/orgs/{org}/members", id: MEMBERS },
+        bs.web.Route { method: .Get, path: "/api/v1/orgs/{org}/members/{username}", id: IS_MEMBER },
+        bs.web.Route { method: .Delete, path: "/api/v1/orgs/{org}/members/{username}", id: REMOVE },
+        bs.web.Route { method: .Get, path: "/api/v1/orgs/{org}/public_members", id: PUBLIC_MEMBERS },
+        bs.web.Route { method: .Get, path: "/api/v1/orgs/{org}/public_members/{username}", id: IS_PUBLIC },
+        bs.web.Route { method: .Put, path: "/api/v1/orgs/{org}/public_members/{username}", id: PUBLICISE },
+        bs.web.Route { method: .Delete, path: "/api/v1/orgs/{org}/public_members/{username}", id: CONCEAL },
+        bs.web.Route { method: .Get, path: "/api/blood-source/v1/organisations/{org}/members", id: ROLES },
+        bs.web.Route { method: .Put, path: "/api/blood-source/v1/organisations/{org}/members/{username}", id: SET_ROLE },
+        bs.web.Route { method: .Delete, path: "/api/blood-source/v1/organisations/{org}/members/{username}", id: REMOVE_ROLE },
+    ]
+}
+
+pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    match id {
+        LIST => {
+            let who = bs.web.who_asks(call)?.subject()
+            let page = bs.web.wanted_page(call)
+            let found = bs.accounts.Accounts.list(who, bs.accounts.Filter { kind: .Some(.Organisation) }, page)?
+            bs.web.set_page_headers(mut call, page, found.total)
+            bs.web.reply_json(mut call, 200, [bs.web.organisation_shape(a) for a in found.items])?
+        },
+        CREATE => create(mut call)?,
+        _ => {
+            // Strangers may read. The services refuse them the rest, once they may see it at all.
+            let who = bs.web.who_asks(call)?.subject()
+            on_one(mut call, id, who, bs.web.organisation_at(call, who, "org")?)?
+        },
+    }
+}
+
+priv fn on_one(mut call: httpd.Call, id: u32, who: bs.access.Subject, o: bs.accounts.Account) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    match id {
+        GET => bs.web.reply_json(mut call, 200, bs.web.organisation_shape(o))?,
+        CHANGE => {
+            let changes = read_changes(bs.web.read_json<Change>(mut call)?)?
+            bs.web.reply_json(mut call, 200, bs.web.organisation_shape(bs.accounts.Accounts.update(who, o.id, changes)?))?
+        },
+        DELETE => {
+            bs.accounts.Accounts.delete(who, o.id)?
+            bs.web.reply_nothing(mut call)?
+        },
+        RENAME => {
+            let name = bs.web.read_json<NewName>(mut call)?.new_name
+            let _ = bs.accounts.Accounts.rename(who, o.id, name)?
+            bs.web.reply_nothing(mut call)?
+        },
+        MEMBERS | PUBLIC_MEMBERS => {
+            let found = members_page(mut call, who, o.id, id == PUBLIC_MEMBERS)?
+            let site = bs.web.site_url(call)
+            bs.web.reply_json(mut call, 200, [bs.web.member_shape(m, site) for m in found])?
+        },
+        ROLES => bs.web.reply_json(mut call, 200, [role_shape(m) for m in members_page(mut call, who, o.id, false)?])?,
+        _ => on_member(mut call, id, who, o.id, bs.web.person_at(call, "username")?.id)?,
+    }
+}
+
+priv fn on_member(mut call: httpd.Call, id: u32, who: bs.access.Subject, o: i64, member: i64) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    match id {
+        // Outsiders learn of public members only. Forgejo sends them to the other address for that.
+        IS_MEMBER | IS_PUBLIC => if find_member(who, o, member, id == IS_PUBLIC)? is .None { fail bs.web.missing() },
+        REMOVE | REMOVE_ROLE => bs.organisations.Organisations.remove(who, o, member)?,
+        PUBLICISE => bs.organisations.Organisations.set_public(who, o, member, true)?,
+        CONCEAL => bs.organisations.Organisations.set_public(who, o, member, false)?,
+        SET_ROLE => {
+            let role = read_role(bs.web.read_json<NewRole>(mut call)?.role)?
+            set_role(who, o, member, role)?
+            let now = find_member(who, o, member, false)?
+            if now is .Some(m) { bs.web.reply_json(mut call, 200, role_shape(m))? } else { fail bs.web.missing() }
+            return
+        },
+        _ => return,
+    }
+    bs.web.reply_nothing(mut call)?
+}
+
+priv fn members_page(mut call: httpd.Call, who: bs.access.Subject, o: i64, only_public: bool) -> Vec<bs.organisations.Member> needs { bs.web.Services } fails { bs.accounts.Problem } {
+    let page = bs.web.wanted_page(call)
+    let found = bs.organisations.Organisations.members(who, o, bs.organisations.MemberFilter { is_public: only_public }, page)?
+    bs.web.set_page_headers(mut call, page, found.total)
+    let bs.db.Listed { items, .. } = move found
+    items
+}
+
+/// The membership of an account, if `who` may see it.
+pub fn find_member(who: bs.access.Subject, o: i64, account: i64, only_public: bool) -> Option<bs.organisations.Member> needs { bs.organisations.Organisations } fails { bs.accounts.Problem } {
+    let filter = bs.organisations.MemberFilter { account: .Some(account), is_public: only_public }
+    let found = bs.organisations.Organisations.members(who, o, filter, bs.db.Page {})?
+    if found.items.get_view(0) is .Some(m) { .Some(m.to_owned()) } else { .None }
+}
+
+/// Makes the account a member with this role, whether it is one already or not.
+pub fn set_role(who: bs.access.Subject, o: i64, account: i64, role: bs.access.Role) needs { bs.organisations.Organisations } fails { bs.accounts.Problem } {
+    match try bs.organisations.Organisations.add(who, o, account, role) {
+        .Ok(_) => (),
+        .Err(.AlreadyMember) => bs.organisations.Organisations.set_role(who, o, account, role)?,
+        .Err(p) => fail p,
+    }
+}
+
+@derive(std.Json)
+priv struct New {
+    username: str,
+    full_name: Option<str>,
+    description: Option<str>,
+    website: Option<str>,
+    location: Option<str>,
+    email: Option<str>,
+    visibility: Option<str>,
+}
+
+priv fn create(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let me = bs.web.signed_in(call)?
+    let new = bs.web.read_json<New>(mut call)?
+    refuse_email(new.email)?
+    let made = bs.organisations.Organisations.create(me.subject, me.account, bs.organisations.NewOrganisation {
+        name: new.username.clone(), full_name: new.full_name.clone() ?? "", description: new.description.clone() ?? "",
+        website: new.website.clone() ?? "", location: new.location.clone() ?? "", is_private: bs.web.read_visibility(new.visibility)? ?? false,
+    })?
+    bs.web.reply_json(mut call, 201, bs.web.organisation_shape(made))?
+}
+
+@derive(std.Json)
+priv struct Change {
+    full_name: Option<str>,
+    description: Option<str>,
+    website: Option<str>,
+    location: Option<str>,
+    email: Option<str>,
+    visibility: Option<str>,
+}
+
+priv fn read_changes(c: Change) -> bs.accounts.Changes fails { bs.web.Refusal } {
+    refuse_email(c.email)?
+    bs.accounts.Changes {
+        full_name: c.full_name.clone(), description: c.description.clone(), website: c.website.clone(), location: c.location.clone(),
+        is_private: bs.web.read_visibility(c.visibility)?,
+    }
+}
+
+priv fn refuse_email(email: Option<str>) fails { bs.web.Refusal } {
+    if email is .Some(text) && text != "" { fail bs.web.refuse(422, "An organisation has no email address here. You can write one into the description.") }
+}
+
+@derive(std.Json)
+priv struct NewName { new_name: str }
+
+@derive(std.Json)
+priv struct NewRole { role: str }
+
+priv fn read_role(word: str) -> bs.access.Role fails { bs.web.Refusal } {
+    match word {
+        "owner" => .Owner,
+        "writer" => .Writer,
+        "reader" => .Reader,
+        _ => fail bs.web.refuse(422, "The role can be owner, writer or reader."),
+    }
+}
+
+/// A member with their role.
+@derive(std.Json)
+priv struct RoleShape {
+    id: i64,
+    login: str,
+    full_name: str,
+    /// `person` or `agent`.
+    kind: str,
+    role: str,
+    is_public: bool,
+    since: str,
+}
+
+priv fn role_shape(m: bs.organisations.Member) -> RoleShape {
+    RoleShape {
+        id: m.id, login: m.name.clone(), full_name: m.full_name.clone(), kind: m.kind.word(), role: m.role.word(), is_public: m.is_public,
+        since: bs.web.time_text(m.created_at),
+    }
+}

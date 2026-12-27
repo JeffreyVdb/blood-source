@@ -1,0 +1,60 @@
+/// `/api/v1/users`: what everybody may see of accounts.
+namespace bs.web.users
+
+priv const SEARCH: u32 = 1
+priv const GET: u32 = 2
+priv const ORGANISATIONS: u32 = 3
+
+pub fn routes() -> Vec<bs.web.Route> {
+    [
+        bs.web.Route { method: .Get, path: "/api/v1/users/search", id: SEARCH },
+        bs.web.Route { method: .Get, path: "/api/v1/users/{username}", id: GET },
+        bs.web.Route { method: .Get, path: "/api/v1/users/{username}/orgs", id: ORGANISATIONS },
+    ]
+}
+
+pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let who = bs.web.who_asks(call)?.subject()
+    match id {
+        SEARCH => search(mut call, who)?,
+        GET => {
+            let a = bs.web.account_at(call, who, "username")?
+            bs.web.reply_json(mut call, 200, bs.web.show_user(call, who, a)?)?
+        },
+        ORGANISATIONS => reply_organisations(mut call, who, bs.web.person_at(call, "username")?.id)?,
+        _ => (),
+    }
+}
+
+/// The organisations of an account, as far as `who` may know of them.
+pub fn reply_organisations(mut call: httpd.Call, who: bs.access.Subject, account: i64) needs { bs.web.Services } fails { httpd.Error, bs.accounts.Problem } {
+    let page = bs.web.wanted_page(call)
+    let found = bs.organisations.Organisations.of_account(who, account, page)?
+    bs.web.set_page_headers(mut call, page, found.total)
+    bs.web.reply_json(mut call, 200, [bs.web.membership_shape(m) for m in found.items])?
+}
+
+@derive(std.Json)
+priv struct SearchResults { data: Vec<bs.web.UserShape>, ok: bool }
+
+priv fn search(mut call: httpd.Call, who: bs.access.Subject) needs { bs.web.Services } fails { httpd.Error, bs.accounts.Problem } {
+    let site = bs.web.site_url(call)
+    let data: Vec<bs.web.UserShape> = []
+    // `uid=0` is how some clients leave it out.
+    let uid = (try std.num.parse_i64(call.query("uid") ?? "0")).ok() ?? 0
+    if uid != 0 {
+        match try bs.accounts.Accounts.get(who, uid) {
+            .Ok(a) => if a.kind != .Organisation { data.push(bs.web.user_shape(a, "", site)) },
+            .Err(.NotFound) => (),
+            .Err(e) => fail e,
+        }
+        bs.web.set_page_headers(mut call, bs.db.Page {}, data.len().to_i64())
+    } else {
+        let page = bs.web.wanted_page(call)
+        let filter = bs.accounts.Filter { text: call.query("q") ?? "", no_organisations: true }
+        let found = bs.accounts.Accounts.list(who, filter, page)?
+        bs.web.set_page_headers(mut call, page, found.total)
+        for a in found.items { data.push(bs.web.user_shape(a, "", site)) }
+    }
+    bs.web.reply_json(mut call, 200, SearchResults { data, ok: true })?
+}
