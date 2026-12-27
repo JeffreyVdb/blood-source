@@ -6,6 +6,7 @@
 Each test copies scripts/ into a small project of its own. Python's standard library only.
 """
 
+import json
 import os
 import re
 import shutil
@@ -243,9 +244,106 @@ class Texts(Case):
         self.assertIn("'en-XA'", (self.dir / "build/texts-en-XA/language.ts").read_text(encoding="utf-8"))
 
 
+class Suites(Case):
+    """scripts/check external: what runs beside what, and what it says."""
+
+    SUITE = """import pathlib, sys, time
+here = pathlib.Path("running"); here.mkdir(exist_ok=True)
+me = here / pathlib.Path(__file__).parent.name
+me.touch()
+end = time.monotonic() + {seconds}
+most = set()
+while time.monotonic() < end:
+    most = max(most, {{p.name for p in here.iterdir()}}, key=len)
+    time.sleep(0.01)
+me.unlink()
+print("beside", *sorted(most - {{me.name}}))
+sys.exit({code})
+"""
+
+    def suites(self, codes, seconds=0.4):
+        for name, code in codes.items():
+            self.write(f"tests/{name}/run.py", self.SUITE.format(code=code, seconds=seconds))
+        return self.check("external", BINARY=shutil.which("true"), EXTERNAL_SUITES=" ".join(codes))
+
+    def test_all_run_when_one_fails(self):
+        r = self.suites({"board": 0, "cli": 3, "git": 1, "issues": 0})
+        self.fails(r, "FAILED: scripts/check external")
+        self.assertIn("4 suites, 2 failed: git cli\n", r.stdout)
+        for name, how in (("board", "ok"), ("cli", "FAILED with exit code 3"), ("git", "FAILED with exit code 1"), ("issues", "ok")):
+            # The output of a suite is in one piece, between its name and how it ended.
+            self.assertRegex(r.stdout, rf"--- tests/{name}/run.py\nbeside[a-z ]*\n    {name}: {how} in \d+ s\n")
+
+    def test_two_at_a_time_and_some_alone(self):
+        r = self.suites({"board": 0, "crash": 0, "issues": 0, "git": 0, "cli": 0, "merges": 0, "forks": 0})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        beside = dict(re.findall(r"--- tests/(\w+)/run.py\nbeside ?(.*)\n", r.stdout))
+        self.assertEqual(len(beside), 7)
+        for name in ("crash", "git", "merges"):
+            self.assertEqual(beside[name], "")
+        for name in ("board", "issues", "cli", "forks"):
+            self.assertLessEqual(len(beside[name].split()), 1)
+        self.assertIn("issues", beside["board"])
+
+    def test_all_of_the_blood_tests_run_when_one_fails(self):
+        r = self.run_it("scripts/check", "test", "asan", "tsan")
+        self.fails(r, "FAILED: scripts/check test asan tsan")
+
+
+class UbsanOnlyForC(Case):
+    def test_since(self):
+        def git(*words):
+            r = self.run_it("git", "-c", "user.name=a", "-c", "user.email=a@localhost", *words)
+            self.assertEqual(r.returncode, 0, r.stderr)
+
+        def commit(name):
+            self.write(name, "")
+            git("add", ".")
+            git("commit", "--quiet", "--message=a")
+
+        git("init", "--quiet")
+        self.write(".gitignore", "/build/\n")
+        commit("a.c")
+        self.fails(self.check("ubsan", UBSAN_SINCE="HEAD^1"), "cannot compare with HEAD^1")
+        commit("a.blood")
+        r = self.check("ubsan", UBSAN_SINCE="HEAD^1")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("No C changed", r.stdout)
+        # Then it runs, and there is nothing here to run.
+        self.fails(self.check("ubsan"), "there are no Blood tests")
+        for name in ("pkg/b.c", "pkg/deep/b.h"):
+            commit(name)
+            r = self.check("ubsan", UBSAN_SINCE="HEAD^1")
+            self.fails(r, "there are no Blood tests")
+            self.assertIn(f"C changed: {name}", r.stdout)
+
+
+CACHE = """      - uses: actions/cache{which}@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: a
+          key: a
+"""
+OTHER = """name: Other
+on:
+{on}
+jobs:
+  a:
+    runs-on: {runner}
+    strategy:
+      matrix: &many
+        n: [{n}]
+    steps:
+      - run: "true"
+{steps}"""
+
+
 class CiWorkflow(Case):
-    def copy_repo_layout(self):
-        self.write(".github/workflows/ci.yml", (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+    """Each rule of scripts/lib/check_ci.py: the real workflows keep it, and a small change to them breaks it."""
+
+    def setUp(self):
+        super().setUp()
+        for name in ("ci.yml", "main.yml"):
+            self.write(f".github/workflows/{name}", (ROOT / ".github/workflows" / name).read_text(encoding="utf-8"))
         for suite in (ROOT / "tests").glob("*/run.py"):
             self.write(f"tests/{suite.parent.name}/run.py", "")
         for mjs in (ROOT / "tests/web").glob("*.mjs"):
@@ -255,72 +353,215 @@ class CiWorkflow(Case):
     def check_ci(self):
         return self.run_it("python3", "-I", "scripts/lib/check_ci.py", "--root", str(self.dir))
 
-    def test_real_workflow_covers_everything(self):
-        self.copy_repo_layout()
+    def passes(self):
         r = self.check_ci()
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn("external suites on both targets", r.stdout)
+        return r.stdout
+
+    def broken(self, name, old, new, *reasons, count=1):
+        """What the check says after a change to a workflow, which is then taken back."""
+        path = self.dir / ".github/workflows" / name
+        text = path.read_text(encoding="utf-8")
+        with self.subTest(file=name, old=old, new=new):
+            self.assertTrue(old in text, "the workflow has no such text any more")
+            path.write_text(text.replace(old, new, count), encoding="utf-8")
+            r = self.check_ci()
+            for reason in reasons:
+                self.fails(r, reason)
+        path.write_text(text, encoding="utf-8")
+
+    def other(self, n, on="  pull_request:", runner="ubuntu-24.04", steps=""):
+        self.write(".github/workflows/other.yml", OTHER.format(on=on, runner=runner, n=", ".join("abcdefghijkl"[:n]), steps=steps))
+
+    def test_the_real_workflows(self):
+        self.assertIn("external suites and", self.passes())
 
     def test_unassigned_suite_fails(self):
-        self.copy_repo_layout()
-        ci = self.dir / ".github/workflows/ci.yml"
-        # Use explicit EXTERNAL_SUITES so a new suite is not picked up by wildcard.
-        ci.write_text("""name: CI
-jobs:
-  all:
-    runs-on: ${{ matrix.runner }}
-    strategy:
-      matrix:
-        include:
-          - target: linux-x64
-            runner: ubuntu-24.04
-          - target: linux-arm64
-            runner: ubuntu-24.04-arm
-    steps:
-      - run: scripts/check parts format shell workflows vendor lock check lint colors texts web notices test asan ubsan tsan build binary smoke
-      - env:
-          EXTERNAL_SUITES: accounts cli
-        run: scripts/check external
-""", encoding="utf-8")
-        for p in list((self.dir / "tests").glob("*/run.py")):
-            if p.parent.name not in ("smoke", "accounts", "cli"):
-                p.unlink()
-        for p in list((self.dir / "tests/web").glob("*.mjs")):
-            p.unlink()
-        self.assertEqual(self.check_ci().returncode, 0)
         self.write("tests/mystery/run.py", "")
-        self.fails(self.check_ci(), "mystery")
+        self.fails(self.check_ci(), "external suite 'mystery' (tests/mystery/run.py) does not run on linux-x64")
+        self.assertIn("'mystery' (tests/mystery/run.py) runs neither for a pull request nor on main, on linux-arm64", self.check_ci().stderr)
 
     def test_unassigned_web_file_fails(self):
-        self.copy_repo_layout()
-        ci = self.dir / ".github/workflows/ci.yml"
-        ci.write_text("""name: CI
-jobs:
-  base:
-    runs-on: ${{ matrix.runner }}
-    strategy:
-      matrix:
-        include:
-          - target: linux-x64
-            runner: ubuntu-24.04
-          - target: linux-arm64
-            runner: ubuntu-24.04-arm
-    steps:
-      - run: scripts/check parts format shell workflows vendor lock check lint colors texts web notices test asan ubsan tsan build binary smoke
-      - env:
-          EXTERNAL_SUITES: web
-          WEB_FILES: pages.mjs
-        run: scripts/check external
-""", encoding="utf-8")
-        for p in list((self.dir / "tests").glob("*/run.py")):
-            if p.parent.name not in ("smoke", "web"):
-                p.unlink()
-        for p in list((self.dir / "tests/web").glob("*.mjs")):
-            if p.name != "pages.mjs":
-                p.unlink()
-        self.assertEqual(self.check_ci().returncode, 0)
         self.write("tests/web/mystery.mjs", 'import { it } from "node:test";\n')
         self.fails(self.check_ci(), "mystery.mjs")
+
+    def test_unassigned_step_fails(self):
+        check = self.dir / "scripts/check"
+        check.write_text(check.read_text().replace('    "format ', '    "mystery     something new"\n    "format ', 1))
+        self.fails(self.check_ci(), "step 'mystery' does not run on linux-x64")
+
+    def test_names_that_do_not_exist(self):
+        self.broken("ci.yml", "EXTERNAL_SUITES: git crash", "EXTERNAL_SUITES: git crahs", "unknown external suite 'crahs'")
+        self.broken("ci.yml", "files: board.mjs", "files: baord.mjs", "unknown web test file 'baord.mjs'")
+
+    def test_too_many_jobs_in_ci(self):
+        self.broken("ci.yml", "          - half: 1\n", "          - half: 3\n            files: board.mjs\n          - half: 1\n", "ci.yml has 9 jobs. 8 are allowed")
+        self.broken("main.yml", "    timeout-minutes: 25\n", "    timeout-minutes: 25\n    strategy:\n      matrix:\n        n: [1, 2, 3]\n", "main.yml has 5 jobs that run only on main")
+
+    def test_too_many_jobs_on_a_pull_request(self):
+        self.other(2)
+        self.assertIn("10 jobs for a pull request", self.passes())
+        # Those that only run when their files change count too: a pull request can change them all.
+        for on in ("  pull_request:", "  pull_request:\n    paths:\n      - install.sh", "  push:", "  pull_request:\n    branches: [main]"):
+            with self.subTest(on=on):
+                self.other(3, on)
+                self.fails(self.check_ci(), "a pull request can have 11 jobs")
+        for on in ("  workflow_dispatch:", '  push:\n    tags: ["v*"]', '  push:\n    branches: ["bench/**"]', "  push:\n    branches: [main]\n    paths: [install.sh]"):
+            with self.subTest(on=on):
+                self.other(9, on)
+                self.passes()
+        # A matrix that another job uses again.
+        self.other(2)
+        with (self.dir / ".github/workflows/other.yml").open("a", encoding="utf-8") as f:
+            f.write("  b:\n    runs-on: ubuntu-24.04\n    strategy:\n      matrix: *many\n    steps:\n      - run: echo\n")
+        self.fails(self.check_ci(), "a pull request can have 12 jobs")
+
+    def test_what_a_pull_request_has_to_run_on_x64(self):
+        self.broken("ci.yml", "scripts/check asan tsan test ubsan", "scripts/check asan test ubsan", "step 'tsan' does not run on linux-x64 for a pull request")
+        self.broken("ci.yml", "scripts/check asan tsan test ubsan", "scripts/check asan tsan test", "step 'ubsan' does not run on linux-x64 for a pull request")
+        self.broken("ci.yml", "scripts/check parts format", "scripts/check parts", "step 'format' does not run on linux-x64")
+        self.broken("ci.yml", "tests/smoke/run.py --container \"$EL9\" build/linux-x64", "echo build/linux-x64", "step 'smoke --container' does not run on linux-x64")
+        self.broken("ci.yml", "git crash merges", "git merges", "external suite 'crash' (tests/crash/run.py) does not run on linux-x64 for a pull request")
+        self.broken("ci.yml", "tasks.mjs people.mjs", "people.mjs", "web test file 'tasks.mjs' (tests/web/tasks.mjs) does not run for a pull request")
+
+    def test_what_a_pull_request_has_to_run_on_arm64(self):
+        for suite in ("httpd", "link", "oidc", "ops", "ssh", "store"):
+            text = "httpd link oidc ops ssh store"
+            self.broken("ci.yml", text, " ".join(s for s in text.split() if s != suite), f"external suite '{suite}' (tests/{suite}/run.py) does not run on linux-arm64 for a pull request")
+        self.broken("ci.yml", "run: scripts/check test\n", "run: scripts/check vendor\n", "step 'test' does not run on linux-arm64 for a pull request")
+        self.broken("ci.yml", "scripts/check binary smoke\n", "scripts/check binary\n", "step 'smoke' does not run on linux-arm64 for a pull request")
+        self.broken("ci.yml", "scripts/check binary smoke\n", "scripts/check smoke\n", "step 'binary' does not run on linux-arm64 for a pull request")
+        self.broken("ci.yml", "scripts/build --release\n", "true\n", "step 'build' does not run on linux-arm64 for a pull request")
+        self.broken("ci.yml", "tests/smoke/run.py --container \"$EL9\" build/linux-arm64", "echo build/linux-arm64", "step 'smoke --container' does not run on linux-arm64")
+
+    def test_what_runs_nowhere(self):
+        self.broken("main.yml", "scripts/check asan tsan ubsan", "scripts/check asan ubsan", "step 'tsan' runs neither for a pull request nor on main, on linux-arm64")
+        self.broken("main.yml", "scripts/check ubsan\n", "scripts/check asan\n", "step 'ubsan' runs neither for a pull request nor on main, on linux-x64")
+        self.broken("main.yml", "hooks tasks", "tasks", "external suite 'hooks' (tests/hooks/run.py) runs neither for a pull request nor on main, on linux-arm64")
+        self.broken("main.yml", "    branches: [main]", "    branches: [other]", "'hooks' (tests/hooks/run.py) runs neither for a pull request nor on main, on linux-arm64")
+        self.broken("main.yml", "    branches: [main]", "    branches: [main]\n    paths: [server/**]", "'hooks' (tests/hooks/run.py) runs neither")
+
+    def test_what_may_not_run_counts_for_nothing(self):
+        nowhere = "external suite 'git' (tests/git/run.py) does not run on linux-x64"
+        self.broken("ci.yml", "    name: Git, crashes", "    if: github.actor == 'ada'\n    name: Git, crashes", nowhere)
+        self.broken("ci.yml", "    name: Git, crashes", "    continue-on-error: true\n    name: Git, crashes", nowhere)
+        self.broken("ci.yml", "      - run: scripts/check test\n", "      - if: github.actor == 'ada'\n        run: scripts/check test\n", "step 'test' does not run on linux-arm64")
+        self.broken("ci.yml", "  pull_request:\n", "  pull_request:\n    paths: [server/**]\n", nowhere, "ci.yml has to run for every pull request")
+        self.broken("ci.yml", "  push:\n    branches: [main]\n", "", "for every push to main")
+
+    def test_other_machines(self):
+        reason = "is not one of the free"
+        self.broken("ci.yml", "runs-on: ubuntu-24.04-arm", "runs-on: ubuntu-latest", f"'ubuntu-latest' {reason}")
+        self.broken("main.yml", "runs-on: ubuntu-24.04-arm", "runs-on: ubuntu-24.04-arm-16-cores", reason)
+        self.other(1, "  workflow_dispatch:", "macos-15")
+        self.fails(self.check_ci(), f"runner 'macos-15' {reason}")
+        self.other(2, "  workflow_dispatch:", "${{ matrix.n == 'a' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}")
+        self.passes()
+        self.other(2, "  workflow_dispatch:", "${{ matrix.n == 'a' && 'ubuntu-24.04-arm' || 'ubuntu-26.04' }}")
+        self.fails(self.check_ci(), f"runner 'ubuntu-26.04' {reason}")
+        self.other(2, "  workflow_dispatch:", "${{ matrix.n }}")
+        self.fails(self.check_ci(), reason)
+
+    def test_caches_are_written_on_main_only(self):
+        on_main = "github.event_name == 'push' && github.ref == 'refs/heads/main'"
+        missed = "steps.objects.outputs.cache-hit != 'true'"
+        save = "\n        uses: actions/cache/save"
+        for name in ("ci.yml", "main.yml"):
+            self.broken(name, f"if: {on_main} && {missed}{save}", f"if: {missed}{save}", "this cache can be written outside main")
+        self.broken("ci.yml", f"if: {on_main} && {missed}{save}", f"if: {on_main} || {missed}{save}", "outside main")
+        self.broken("ci.yml", f"if: {on_main} && {missed}{save}", f"if: {on_main.replace('==', '!=')} && {missed}{save}", "outside main")
+        self.broken("ci.yml", "actions/cache/restore@", "actions/cache@", "actions/cache also writes")
+        self.broken("ci.yml", "          package-manager-cache: false\n", "", "actions/setup-node may write a cache")
+        self.broken("ci.yml", "          package-manager-cache: false\n", "          package-manager-cache: false\n          cache: npm\n", "actions/setup-node writes a cache")
+        for which, fails in (("", True), ("/save", True), ("/restore", False)):
+            self.other(1, "  workflow_dispatch:", steps=CACHE.format(which=which))
+            self.assertEqual(self.check_ci().returncode != 0, fails, which)
+
+
+GH = """#!/usr/bin/env python3
+import json, pathlib, sys
+here = pathlib.Path(__file__).parent
+path = next(w for w in sys.argv if w.startswith("repos/")).removeprefix("repos/{owner}/{repo}/")
+name, _, query = path.partition("?")
+if name == "actions/runs":
+    given = dict(q.split("=") for q in query.split("&"))
+    runs = json.loads((here / "runs.json").read_text())
+    assert given["branch"] == "main" and given["event"] == "push", given
+    first = (int(given["page"]) - 1) * 100
+    print(json.dumps({"workflow_runs": runs[first:first + 100]}))
+elif name == "contents/.github/workflows":
+    print(json.dumps([{"name": p.name, "path": f".github/workflows/{p.name}"} for p in sorted(here.glob("*.yml"))]))
+else:
+    print((here / pathlib.Path(name).name).read_text())
+"""
+
+
+class CommitGreen(Case):
+    SHA = "a" * 64
+
+    def setUp(self):
+        super().setUp()
+        self.write("gh/gh", GH)
+        (self.dir / "gh/gh").chmod(0o755)
+        for name in ("ci.yml", "main.yml"):
+            shutil.copy(ROOT / ".github/workflows" / name, self.dir / "gh" / name)
+
+    def run_of(self, name, conclusion="success", number=1, **more):
+        return {"path": f".github/workflows/{name}", "run_number": number, "status": "completed", "conclusion": conclusion, "head_sha": self.SHA,
+                "head_branch": "main", "event": "push", "html_url": f"https://example.org/{name}/{number}", **more}
+
+    def ask(self, *runs, sha=SHA):
+        self.write("gh/runs.json", json.dumps(runs))
+        return self.run_it("scripts/check-commit-green", sha, PATH=f"{self.dir / 'gh'}:{os.environ['PATH']}")
+
+    def test_green(self):
+        r = self.ask(self.run_of("ci.yml"), self.run_of("main.yml"))
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+        self.assertIn(f"{self.SHA} is green", r.stdout)
+
+    def test_missing_running_or_red(self):
+        ci = self.run_of("ci.yml")
+        for runs, said in [
+            ([], "MISSING  .github/workflows/ci.yml"),
+            ([ci], "MISSING  .github/workflows/main.yml"),
+            ([ci, self.run_of("main.yml", "failure")], "main.yml: failure"),
+            ([ci, self.run_of("main.yml", "cancelled")], "main.yml: cancelled"),
+            ([ci, self.run_of("main.yml", "skipped")], "main.yml: skipped"),
+            ([ci, self.run_of("main.yml", None, status="in_progress")], "main.yml: in_progress"),
+            ([ci, self.run_of("main.yml", None, status="queued")], "main.yml: queued"),
+            # The newest one counts, wherever it is in the answer.
+            ([ci, self.run_of("main.yml", "failure", 2), self.run_of("main.yml", "success", 1)], "main.yml: failure"),
+            # Something else that this commit started.
+            ([ci, self.run_of("main.yml", event="pull_request")], "MISSING"),
+            ([ci, self.run_of("main.yml", head_branch="other")], "MISSING"),
+            ([ci, self.run_of("main.yml", head_sha="b" * 64)], "MISSING"),
+        ]:
+            with self.subTest(runs=runs):
+                r = self.ask(*runs)
+                self.fails(r, "is not green")
+                self.assertIn(said, r.stdout)
+
+    def test_more_than_one_page(self):
+        many = [self.run_of("ci.yml", number=n) for n in range(100)]
+        self.assertEqual(self.ask(*many, self.run_of("main.yml")).returncode, 0)
+
+    def test_one_that_looks_at_the_files(self):
+        self.write("gh/install.yml", OTHER.format(on="  push:\n    branches: [main]\n    paths: [install.sh]", runner="ubuntu-24.04", n="a", steps=""))
+        both = [self.run_of("ci.yml"), self.run_of("main.yml")]
+        r = self.ask(*both)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("not run  .github/workflows/install.yml", r.stdout)
+        self.assertEqual(self.ask(*both, self.run_of("install.yml")).returncode, 0)
+        self.fails(self.ask(*both, self.run_of("install.yml", "failure")), "is not green")
+
+    def test_what_cannot_be_answered(self):
+        self.fails(self.ask(sha="905bd7b"), "the whole id")
+        self.fails(self.ask(sha="main"), "the whole id")
+        for name in ("ci.yml", "main.yml"):
+            (self.dir / "gh" / name).unlink()
+        self.fails(self.ask(), "no workflow")
+        self.write("gh/gh", "#!/bin/sh\necho no such commit >&2\nexit 1\n")
+        self.fails(self.ask(), "GitHub did not answer")
 
 
 if __name__ == "__main__":

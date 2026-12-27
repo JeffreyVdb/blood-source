@@ -1,0 +1,39 @@
+/// Every program that the tests in `tests/` need beside `blood-source`, in one file. Nothing of it is in
+/// `blood-source`. Together they are compiled and linked once; each on its own would cost CI minutes.
+///
+/// Like BusyBox, it does what the name says under which it was started. `scripts/build-helpers` makes the names.
+namespace bs.testing.programs
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, copenssl.Sys, csqlite.Sys, bs.link.Users } {
+        let args = std.os.args()
+        let path = if std.sys.Env.arg0_bytes() is .Some(name) { std.text.from_utf8_lossy(name) } else { "" }
+        let parts = path.split("/")
+        match parts[parts.len() - 1] {
+            "link_desk" => {
+                provide { bs.system.LogOutput(.Info, bs.system.log_shape(.Text)) } { bs.testing.link_desk.enter(args) }
+            },
+            "store_writer" => bs.testing.store_writer.enter(args),
+            "oidc_client" => {
+                provide { bs.system.LogOutput(.Debug, bs.system.log_shape(.Text)) } { bs.testing.oidc_client.enter(args) }
+            },
+            "repository_writer" => {
+                provide { bs.pushes.Underway.Live, bs.repositories.Locks.Live } { bs.testing.repository_writer.enter(args) }
+            },
+            "test_server" => {
+                provide { httpd.Sys, httpd.Io.Live, bs.assets.Packed, bs.ops.Disk, bs.vcs.Sys } {
+                    let clock = std.sys.Env.var("BLOOD_SOURCE_TEST_CLOCK") ?? ""
+                    let times = std.num.parse_i64(std.sys.Env.var("BLOOD_SOURCE_TEST_PACE") ?? "") ?? 1
+                    let more = (std.sys.Env.var("BLOOD_SOURCE_TEST_KINDS") ?? "") == "1"
+                    provide { bs.testing.server.SetBy(clock), bs.testing.server.Faster(std.num.max(times, 1)), bs.testing.server.Kinds(more) } {
+                        provide { bs.system.LogOutput(.Info, bs.system.log_shape(.Text)) } { bs.cli.run() }
+                    }
+                }
+            },
+            name => {
+                std.sys.Stdio.eprintln("no test program is called \"$name\"")
+                2
+            },
+        }
+    }
+}

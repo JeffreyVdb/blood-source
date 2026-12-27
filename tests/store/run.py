@@ -4,7 +4,7 @@
 Builds the program that these tests drive, then runs the files at the same time. scripts/check
 gives every run.py the path of blood-source, which is not needed here.
 
-BLOOD_SOURCE_STORE_WRITER   a built bs.testing.store_writer to use instead
+BLOOD_SOURCE_TEST_PROGRAMS  the built test_programs to use instead of building it
 BLOOD_SOURCE_TEST_SECONDS   how long each random test runs, 6 by default
 BLOOD_SOURCE_TEST_SEED      repeat the choices of an earlier run
 """
@@ -20,14 +20,9 @@ import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
+sys.path.insert(0, os.path.join(ROOT, "tests"))
+from programs import helper  # noqa: E402
 NATIVE = os.path.join(ROOT, "pkg", "csqlite", "native")
-
-
-def build():
-    path = os.path.join(ROOT, "build", "store_writer")
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    subprocess.run(["blood", "build", "bs.testing.store_writer.main", "-o", path], cwd=ROOT, check=True)
-    return path
 
 
 def compile_strictly():
@@ -51,7 +46,7 @@ def run_file(path, binary, env, part=None):
 
 
 def main():
-    binary = os.path.abspath(os.environ["BLOOD_SOURCE_STORE_WRITER"]) if "BLOOD_SOURCE_STORE_WRITER" in os.environ else build()
+    binary = helper("store_writer")
     env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
     env.setdefault("BLOOD_SOURCE_TEST_SEED", str(random.randrange(1 << 32)))
     files = sorted(glob.glob(os.path.join(HERE, "test_*.py")))

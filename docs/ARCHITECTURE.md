@@ -22,7 +22,7 @@ One process, one binary, one data directory. What to build when is in [PLAN.md](
 | `web/` | Web interface: SolidJS and Vite. Its build is packed into the binary. |
 | `ui/` | Design system and landing page: static, no build step. `web/` takes tokens, styles, fonts and icons from here. |
 | `tests/` | Tests from outside, in Python without dependencies: they start the real binary, kill it, fill its disk. |
-| `scripts/` | `setup`, `build`, `check`: the same commands on a laptop and in CI. |
+| `scripts/` | `setup`, `build`, `check`: the same commands on a laptop and in CI. [CI.md](CI.md) says what runs where. |
 
 In `server/src/`, one directory per namespace:
 

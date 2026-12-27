@@ -1,16 +1,18 @@
 #!/usr/bin/env bash
 # Builds the binary for Linux with glibc 2.34 or later.
 #
-#   scripts/build [--target linux-x64|linux-arm64] [--release|--dev]
+#   scripts/build [--target linux-x64|linux-arm64] [--release|--dev] [--packed-web]
 #
 # The default is a release build for this machine. It writes build/<target>/blood-source, and
-# build/<target>-dev/blood-source with --dev.
+# build/<target>-dev/blood-source with --dev. --packed-web takes the web interface that `scripts/check web`
+# built and packed, instead of building it again.
 set -euo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
 
-usage="usage: scripts/build [--target linux-x64|linux-arm64] [--release|--dev]"
+usage="usage: scripts/build [--target linux-x64|linux-arm64] [--release|--dev] [--packed-web]"
 target=$(host_target)
 mode=release
+packed=no
 while [ "$#" -gt 0 ]; do
     case $1 in
         --target)
@@ -20,6 +22,7 @@ while [ "$#" -gt 0 ]; do
             ;;
         --release) mode=release ;;
         --dev) mode=dev ;;
+        --packed-web) packed=yes ;;
         *) die "$usage" ;;
     esac
     shift
@@ -37,7 +40,11 @@ esac
 
 use_blood
 write_build_info
-build_web
+if [ "$packed" = no ]; then
+    build_web
+elif [ ! -f "$root/web/dist/index.html" ] || [ ! "$root/server/generated/web.inc" -nt "$root/web/dist/index.html" ]; then
+    die "the web interface is not packed. Run scripts/check web, or leave --packed-web out."
+fi
 sysroot=$("$root/scripts/sysroot" "$target")
 
 # Blood starts the program in BLOOD_CC as its C compiler and linker. The name has to be "clang".
