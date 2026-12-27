@@ -183,6 +183,30 @@ def add(w, name, about, commits, kind="sha1"):
     w.git("ada", "push", "-q", address, "refs/heads/*:refs/heads/*", "refs/tags/*:refs/tags/*", cwd=work)
 
 
+def add_too_large(w):
+    """A commit that changes a million files, and one that changes only a file whose path is too long."""
+    begin = Story()
+    begin.commit("main", ADA, "Begin", [("README.md", "# Too large\n")])
+    add(w, "too-large", "What is too large to be compared", begin.stream())
+    work = w.work / "ada-too-large"
+
+    def tree(*entries):
+        (w.work / "tree").write_bytes(b"".join(f"{mode} {name}\0".encode() + bytes.fromhex(i) for mode, name, i in entries))
+        return w.git(None, "hash-object", "-w", "-t", "tree", "--literally", w.work / "tree", cwd=work).stdout.strip()
+
+    def commit(subject, root):
+        return w.git(None, "-c", "user.name=Ada", "-c", "user.email=ada@example.org", "commit-tree", "-p", "main", "-m", subject, root, cwd=work).stdout.strip()
+
+    file = w.git(None, "rev-parse", "main:README.md", cwd=work).stdout.strip()
+    many = tree(*(("100644", f"f{n}", file) for n in range(10)))
+    for _ in range(5):
+        many = tree(*(("40000", f"d{n}", many) for n in range(10)))
+    # git sorts by name, and capitals come first.
+    long = tree(("100644", "README.md", file), ("40000", "n" * 4090, tree(("100644", "a-name-of-its-own", file))))
+    made = [f"{commit('A million files', many)}:refs/heads/many", f"{commit('A path that is too long', long)}:refs/heads/long-path"]
+    w.git("ada", "push", "-q", w.url("ada/too-large.git", "ada", "http"), *made, cwd=work)
+
+
 def add_to(w):
     all_of_them = (
         ("strange", "Every kind of history and change", strange(40)), ("strange-256", "The same with SHA-256", strange(64), "sha256"),
@@ -190,4 +214,6 @@ def add_to(w):
     )
     # They do not depend on each other.
     with ThreadPoolExecutor(4) as pool:
+        apart = pool.submit(add_too_large, w)
         list(pool.map(lambda one: add(w, *one), all_of_them))
+        apart.result()
