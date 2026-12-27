@@ -148,7 +148,9 @@ How to install is in [INSTALL.md](INSTALL.md), how a release is made in [RELEASI
 - **The script starts nothing if in doubt.** If the settings or the data are not those of the server that ran before, it leaves the server stopped and says why, because an empty server would take pushes.
 - **Releases are signed with an OpenSSH key** whose public half is in the script. There is no option to go on without the check.
 - **The container is based on AlmaLinux 9**, the system our tests use. INSTALL.md has the comparison of sizes.
-- **The benchmark's tasks were fixed before anything was measured**, in `bench/TASKS.md`. Numbers with too much spread are left out.
+- **The benchmark's rules were published before anything was timed**, in `bench/TASKS.md`, revised during the trials, and final before the run that is reported. Every number comes with its spread, and a difference inside the spread is called no clear difference.
+- **Who last changed what is kept in files**, under `cache/last-commits/`, and continued from an earlier commit. The first page of a large repository then no longer depends on memory. They are only copies: losing them costs time and nothing else.
+- **Git that is slow to go away is not an error.** If it said everything within its time, the page is shown and marked as not complete.
 
 ### Languages (from phase 3)
 
@@ -393,6 +395,11 @@ From phase 3b:
 - Not tested: SELinux in enforcing mode with containers, machines in FIPS mode, RHEL, Rocky and Oracle Linux themselves (AlmaLinux 9 was), a power cut, a really full disk while the settings of sshd are put back.
 - How long the server is away during an upgrade was measured with small repositories only.
 - If the kernel runs out of memory, it ended the server together with Git in 9 of 30 tries in CI. systemd started it again. Raising `oom_score_adj` for the Git processes could spare the server; nobody has tried that yet.
+
+*First pages*
+- A large directory that nobody opened before still takes a whole search, about 0.7 s for the largest one of `git/git`.
+- `git reflog expire` met the lock of a push once, in one run of all suites together. Maintenance then fails for that repository and is tried again later. It could not be repeated in 14 runs.
+- Small pushes were compared on the disks of GitHub's machines, which confirm a write in under a millisecond. On a slower disk the lead is smaller; see [BENCHMARK.md](BENCHMARK.md).
 
 *The first administrator*
 - Behind a proxy that is missing from `http.trusted_proxies`, everybody shares one count of wrong codes, so a stranger can make the owner wait. The command line needs no code.
