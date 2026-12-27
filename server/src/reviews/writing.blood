@@ -264,8 +264,8 @@ priv fn undismiss_in(who: bs.access.Subject, of: Of, id: i64) needs { sql.Db, st
 }
 
 /// Asks for reviews. The author of the merge request does that, and whoever may write. Everybody can take back what was
-/// asked of themselves.
-priv fn ask_in(who: bs.access.Subject, of: Of, names: Vec<str>, is_asked: bool) -> Vec<Request> needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+/// asked of themselves. In a transaction. `bs.merges` calls it for a new merge request.
+pub fn ask_in(who: bs.access.Subject, of: Of, names: Vec<str>, is_asked: bool) -> Vec<Request> needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
     let m = open(who, of, .Propose)?
     let me = bs.work.doer(who)?
     let may_ask = m.author_id == me || may_moderate(who, m.repository_id)?

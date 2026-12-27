@@ -11,7 +11,7 @@ priv fn commit(path: str, parent: Option<bs.vcs.ObjectId>, message: str) -> bs.v
 test "the record sees and changes the refs of a real repository" {
     provide { std.sys.Host, std.os.Libc, bs.vcs.Sys } {
         let found = bs.vcs.find_git(bs.vcs.EngineOptions {})?
-        provide { bs.vcs.Engine.Of(found), bs.vcs.Git, Git.Real, bs.repositories.Git.Real } {
+        provide { bs.vcs.Engine.Of(found), bs.vcs.Git, csqlite.Sys, csqlite.Open("", .{ access: .Memory }), Git.Real, bs.repositories.Git.Real } {
             let tmp = std.r#test.TempDir.with_prefix("on-git")?
             defer { tmp.close()? }
             let path = tmp.join("r.git")?

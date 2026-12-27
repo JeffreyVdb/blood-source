@@ -24,7 +24,8 @@ pub shareable service VersionControl {
 
     fn list_refs(repo: Repository, query: RefQuery) -> RefPage fails { Error };
     fn read_ref(repo: Repository, name: RefName) -> Option<Ref> fails { Error };
-    /// Every ref with what it points to, except those of the server itself. Fails rather than leaving
+    /// Every ref with what it points to, except those that only the server writes: `refs/blood-source/`
+    /// and `refs/pull/`. Fails rather than leaving
     /// one out, because for `bs.pushes` a ref that is missing here was deleted.
     fn all_refs(repo: Repository) -> AllRefs fails { Error };
     /// For each ref how many commits only it has, and how many only `base`. `None` for one that is gone.
@@ -128,6 +129,17 @@ pub shareable service VersionControl {
     fn commit(repo: Repository, new: NewCommit) -> Written fails { Error, EditProblem };
     /// Makes an annotated tag. As with a commit, no ref leads to it yet.
     fn write_tag(repo: Repository, new: NewTag) -> ObjectId fails { Error };
+
+    // Merging, without a working copy. No ref leads to what these make until `change_refs` says so.
+
+    /// Whether `theirs` can be merged into `ours`. Leaves nothing behind.
+    fn try_merge(repo: Repository, query: MergeQuery) -> Mergeable fails { Error };
+    /// Makes the commit that a merge or a squash is.
+    fn merge(repo: Repository, new: NewMerge) -> Merging fails { Error };
+    /// Makes the commits that `head` has and `onto` lacks again, one after the other, on top of `onto`.
+    fn rebase(repo: Repository, new: NewRebase) -> Rebased fails { Error };
+    /// Brings the commit `id` and everything that led to it here from another repository of this server.
+    fn fetch(repo: Repository, from: Repository, id: ObjectId) fails { Error };
 
     // Content in pieces.
 
@@ -263,6 +275,11 @@ pub layer Git: VersionControl needs { Machine, std.sys.Clock } {
     fn line_shifts(repo: Repository, old: ObjectId, new: ObjectId) -> Option<Vec<Shift>> fails { Error } { shifts_between(repo, old, new)? }
     fn commit(repo: Repository, new: NewCommit) -> Written fails { Error, EditProblem } { write_commit(repo, new)? }
     fn write_tag(repo: Repository, new: NewTag) -> ObjectId fails { Error } { write_tag_object(repo, new)? }
+
+    fn try_merge(repo: Repository, query: MergeQuery) -> Mergeable fails { Error } { see_merge(repo, query)? }
+    fn merge(repo: Repository, new: NewMerge) -> Merging fails { Error } { make_merge(repo, new)? }
+    fn rebase(repo: Repository, new: NewRebase) -> Rebased fails { Error } { make_rebase(repo, new)? }
+    fn fetch(repo: Repository, from: Repository, id: ObjectId) fails { Error } { fetch_beside(repo, from, id)? }
 
     fn read(mut s: Stream, mut into: std.bytes.Bytes, max: u64) -> u64 fails { Error } { read_stream(mut s, mut into, max)? }
     fn close(move s: Stream) { close_stream(move s) }

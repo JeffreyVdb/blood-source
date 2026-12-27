@@ -15,6 +15,16 @@ pub layer HookPlace.In(data: str): HookPlace {
     fn socket() -> str { bs.link.control_socket(data) }
 }
 
+/// The repository of this name for somebody who may only push to branches in it that are the heads of merge
+/// requests, see [[bs.merges.may_push_to_head]]. The push itself is checked once more, with its branches.
+pub fn find_for_heads(who: bs.access.Subject, owner: str, name: str) -> Option<bs.repositories.Found> needs { Pushes, bs.repositories.Repositories } {
+    // Whoever asks has a refusal already, and gives that if there is none.
+    match try bs.repositories.Repositories.find(who, owner, name, .ReadRepository) {
+        .Ok(found) => if (try Pushes.undecided(who, found.repository.id)).is_ok() { .Some(found) } else { .None },
+        .Err(_) => .None,
+    }
+}
+
 /// What a client brings.
 pub struct Incoming {
     pub who: bs.access.Subject,

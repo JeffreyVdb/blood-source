@@ -2120,11 +2120,11 @@ msgctxt "errors.last-way-in"
 msgid "This is the only way to sign in to the account. Set a password or connect an identity provider first."
 msgstr ""
 
-msgctxt "errors.merge-method-off"
+msgctxt "errors.usual-method-off"
 msgid "The usual way to merge has to be one that is allowed."
 msgstr ""
 
-msgctxt "errors.merge-request-closed"
+msgctxt "errors.closed-to-reviews"
 msgid "The merge request is closed. You can still comment on it."
 msgstr ""
 
@@ -7254,4 +7254,139 @@ msgstr ""
 #. For screen readers: the links to more pages of deleted branches. The branches themselves have some too, see branches.pages.
 msgctxt "branches.deletedPages"
 msgid "Pages of deleted branches"
+msgstr ""
+
+#. Two numbers of approvals.
+msgctxt "errors.approvals-missing"
+msgid "It has {has} of the {needs} approvals that it needs."
+msgstr ""
+
+msgctxt "errors.bad-merge-method"
+msgid "A merge can be merge, rebase, rebase-merge, squash, fast-forward-only or manually-merged."
+msgstr ""
+
+msgctxt "errors.changes-asked"
+msgid "Somebody asked for changes."
+msgstr ""
+
+#. {count} is a number of checks.
+msgctxt "errors.checks-missing"
+msgid "{count} check has not passed yet."
+msgid_plural "{count} checks have not passed yet."
+msgstr[0] ""
+msgstr[1] ""
+
+msgctxt "errors.may-not-merge"
+msgid "The rules of the base branch do not let you merge into it."
+msgstr ""
+
+msgctxt "errors.merge-asked"
+msgid "This merge request is set to merge by itself already."
+msgstr ""
+
+msgctxt "errors.merge-behind"
+msgid "The base branch has new commits. Update the branch first."
+msgstr ""
+
+msgctxt "errors.merge-blocked"
+msgid "The rules of the base branch do not allow this merge at the moment."
+msgstr ""
+
+#. {count} is a number of files.
+msgctxt "errors.merge-conflicts"
+msgid "Both sides changed the same lines in {count} file. Solve this in the branch first."
+msgid_plural "Both sides changed the same lines in {count} files. Solve this in the branch first."
+msgstr[0] ""
+msgstr[1] ""
+
+msgctxt "errors.merge-draft"
+msgid "This is a draft. Mark it as ready first."
+msgstr ""
+
+msgctxt "errors.merge-head-gone"
+msgid "The branch of this merge request is gone. Restore it first."
+msgstr ""
+
+msgctxt "errors.merge-head-there"
+msgid "The branch is there already."
+msgstr ""
+
+msgctxt "errors.merge-method-off"
+msgid "The settings of this repository do not allow this way of merging."
+msgstr ""
+
+msgctxt "errors.merge-not-asked"
+msgid "This merge request is not set to merge by itself."
+msgstr ""
+
+msgctxt "errors.merge-request-closed"
+msgid "The merge request is closed. Open it again first."
+msgstr ""
+
+#. {number} is the number of a merge request, written !7.
+msgctxt "errors.merge-request-exists"
+msgid "There is an open merge request for these two branches already: !{number}."
+msgstr ""
+
+msgctxt "errors.merge-request-merged"
+msgid "The merge request is merged already."
+msgstr ""
+
+msgctxt "errors.no-base-branch"
+msgid "There is no such branch to merge into."
+msgstr ""
+
+msgctxt "errors.no-checks"
+msgid "Checks have to pass first, and there are none yet."
+msgstr ""
+
+msgctxt "errors.no-head-branch"
+msgid "There is no such branch to merge."
+msgstr ""
+
+msgctxt "errors.not-a-related-fork"
+msgid "Only a branch of this repository or of a fork of it can be merged here."
+msgstr ""
+
+msgctxt "errors.not-fast-forward"
+msgid "The base branch has commits that this branch lacks. Update the branch first."
+msgstr ""
+
+msgctxt "errors.not-in-base"
+msgid "This commit is not in the base branch."
+msgstr ""
+
+msgctxt "errors.nothing-to-merge"
+msgid "The base branch has all of these changes already."
+msgstr ""
+
+msgctxt "errors.outdated.merge-head"
+msgid "Somebody pushed to the branch of this merge request. Look at it again and retry."
+msgstr ""
+
+msgctxt "errors.outdated.merge-request"
+msgid "The merge request has changed in the meantime. Look at it again and retry."
+msgstr ""
+
+#. {count} is a number of files.
+msgctxt "errors.protected-files"
+msgid "It changes {count} file that nobody may change."
+msgid_plural "It changes {count} files that nobody may change."
+msgstr[0] ""
+msgstr[1] ""
+
+msgctxt "errors.rebase-has-merges"
+msgid "The branch has merge commits, so it cannot be rebased. Merge it in another way."
+msgstr ""
+
+msgctxt "errors.rebase-too-long"
+msgid "The branch has more than {most} commits, too many to rebase here. Merge it in another way."
+msgstr ""
+
+msgctxt "errors.reviews-open"
+msgid "Somebody who was asked for a review has not given one yet."
+msgstr ""
+
+msgctxt "errors.same-branches"
+msgid "A merge request needs two different branches."
 msgstr ""

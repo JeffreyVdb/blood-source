@@ -52,3 +52,6 @@ required file tests/board/run.py
 required file tests/references/run.py
 required file tests/templates/run.py
 required file tests/issues/run.py
+required file tests/merges/run.py
+required file tests/merges/torment.py
+required file tests/merges/full_disk.py

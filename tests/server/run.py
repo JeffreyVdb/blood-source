@@ -519,8 +519,8 @@ class Trouble(Case):
         self.assertFalse(server.ask(STATUS).json()["ready"])
         server.signal()
         self.assertEqual(server.end(), 0, server.text())
-        # Maintenance and counting commits begin with the server, and say for themselves what they could not do.
-        loud = [entry for entry in server.log() if entry["level"] == "error" and entry["target"] not in ("maintenance", "activity")]
+        # Maintenance, counting commits and following merge requests begin with the server, and say for themselves what they could not do.
+        loud = [entry for entry in server.log() if entry["level"] == "error" and entry["target"] not in ("maintenance", "activity", "references", "merges")]
         self.assertEqual(len(loud), 1, server.text())
         self.assertIn("stopped accepting writes", loud[0]["msg"])
         self.assertIn("damaged", loud[0]["fields"]["reason"])

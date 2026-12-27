@@ -123,12 +123,36 @@ pub fn edit(who: bs.access.Subject, issue: i64, title: Option<str>, body: Option
     true
 }
 
+/// What belongs to an issue or merge request besides its text. `None` leaves something as it is.
+pub struct Belongings {
+    pub labels: Option<Vec<Which>> = .None,
+    pub milestone: Option<Option<i64>> = .None,
+    pub due_at: Option<Option<i64>> = .None,
+    pub assignees: Option<Vec<str>> = .None,
+}
+
+/// Replaces those that are given. Asks for no rights. For `bs.merges`, in a transaction.
+pub fn arrange(issue: i64, by: Option<i64>, b: Belongings) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let c = core(issue)?
+    if b.labels is .Some(all) { set_labels(c, by, .Replace, all)? }
+    if b.milestone is .Some(m) { set_milestone(c, by, m)? }
+    if b.due_at is .Some(at) { set_due(c, by, at)? }
+    if b.assignees is .Some(names) { set_assignees(c, by, .Replace, names)? }
+}
+
+/// Fails if a title or text cannot be saved.
+pub fn check_texts(title: str, body: str) fails { bs.work.Failure } {
+    let _ = checked_title(title)?
+    check_body(body)?
+}
+
 /// Closes an issue or merge request, with its entry in the timeline, its event and its card on the board.
 /// Answers `false` if it is closed or deleted already. Asks for no rights. `by` is `None` for the server
 /// itself. A merge request that is merged is closed by `bs.merges` and not with this.
 pub fn close(issue: i64, by: Option<i64>, reason: Reason, cause: Cause) -> bool needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
     let c = core(issue)?
     if c.closed_at is .Some(_) || c.deleted_at is .Some(_) { return false }
+    if c.is_merge { bs.merges.check_quiet(issue)? }
     let now = bs.db.now()
     let word: Option<str> = if c.is_merge { .None } else { .Some(reason.word()) }
     let _ = bs.work.run(sql"UPDATE issues SET closed_at = $now, closed_by = $by, close_reason = $word, updated_at = $now WHERE id = $issue")?
@@ -142,6 +166,7 @@ pub fn close(issue: i64, by: Option<i64>, reason: Reason, cause: Cause) -> bool 
         .Merge { issue: from } => more.push(("issue", std.json.Value.from_i64(from))),
     }
     let _ = note(issue, "closed", by, detail_of(more))?
+    if c.is_merge { bs.merges.on_closed(issue, by)? }
     bs.board.follow_state(issue, true)?
     // `issue` is the closed one in an event, so what closed it has another name there.
     tell(c, "closed", by, [(if name == "issue" { "by_issue" } else { name.clone() }, value.clone()) for (name, value) in more])?
@@ -152,6 +177,7 @@ pub fn close(issue: i64, by: Option<i64>, reason: Reason, cause: Cause) -> bool 
 pub fn reopen(issue: i64, by: Option<i64>) -> bool needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
     let c = core(issue)?
     if c.closed_at is .None || c.deleted_at is .Some(_) || c.merged_at is .Some(_) { return false }
+    if c.is_merge { bs.merges.check_reopening(issue)? }
     let _ = bs.work.run(sql"UPDATE issues SET closed_at = NULL, closed_by = NULL, close_reason = NULL WHERE id = $issue")?
     let _ = note(issue, "reopened", by, "{}")?
     bs.board.follow_state(issue, false)?

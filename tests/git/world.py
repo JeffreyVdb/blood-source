@@ -255,10 +255,21 @@ class World:
         return name
 
     def refs(self, repository):
-        """The refs that people see, as Git has them."""
+        """The refs that people push, as Git has them. The server alone writes those of merge requests, see `pulls`."""
         out = self.git(None, f"--git-dir={self.readable(repository)}", "for-each-ref", "--format=%(refname) %(objectname)").stdout
         refs = dict(line.split(" ") for line in out.splitlines())
-        return {name: target for name, target in refs.items() if not name.startswith("refs/blood-source/")}
+        return {name: target for name, target in refs.items() if not name.startswith(("refs/blood-source/", "refs/pull/"))}
+
+    def pulls(self, repository):
+        """The heads of the merge requests by their numbers. Git and the table agree about them, and the commit is there."""
+        out = self.git(None, f"--git-dir={self.readable(repository)}", "for-each-ref", "--format=%(refname) %(objectname) %(objecttype)", "refs/pull/", "refs/blood-source/heads/").stdout
+        there = {name: (target, kind) for name, target, kind in (line.split(" ") for line in out.splitlines())}
+        rows = self.query("SELECT number, head_commit, head_version FROM merge_requests JOIN issues ON id = issue_id WHERE repository_id = ?", repository)
+        for number, head, version in rows:
+            for name in (f"refs/pull/{number}/head", f"refs/blood-source/heads/{number}/{version}"):
+                assert there.get(name) == (head, "commit"), f"{name} is {there.get(name)}, not {head}"
+        assert {name for name in there if name.startswith("refs/pull/")} == {f"refs/pull/{number}/head" for number, *_ in rows}, "there are refs of merge requests that nobody knows"
+        return {number: head for number, head, _ in rows}
 
     def kept(self, repository):
         """What was kept of refs that were deleted or forced."""

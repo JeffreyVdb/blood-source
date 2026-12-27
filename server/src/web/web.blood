@@ -89,6 +89,8 @@ pub bundle Services = {
     bs.templates.Templates,
     // Issues, labels, milestones and settings
     bs.issues.Issues, bs.issues.Labels, bs.settings.Settings,
+    // Merge requests
+    bs.merges.Merges,
 }
 
 /// What exists once for the whole server, because all its threads and ways in have to share it.
@@ -297,6 +299,8 @@ pub layer Site(db: bs.store.Handle, setup: Setup): httpd.Site needs {
             bs.templates.Templates.Live,
             // Issues, labels, milestones and settings
             bs.issues.Issues.Live, bs.issues.Labels.Live, bs.settings.Settings.Live,
+            // Merge requests
+            bs.merges.Merges.Live,
         } {
             let failed = try answer(mut call)
             if failed is .Err(e) { reply_failure(mut call, e)? }

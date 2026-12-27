@@ -166,6 +166,7 @@ priv layer SiteDown: httpd.Site needs { httpd.Io, bs.assets.Packed, std.Log, std
             bs.references.References.Live,
             bs.templates.Templates.Live,
             bs.issues.Issues.Live, bs.issues.Labels.Live, bs.settings.Settings.Live,
+            bs.merges.Merges.Live,
         } { answer(mut call)? }
     }
 }

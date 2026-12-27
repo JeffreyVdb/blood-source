@@ -286,7 +286,7 @@ class Making(Case):
         w.ask("eve", "PATCH", "repos/eve/tool", {"private": False})
 
     def test_tells_nobody(self):
-        w = self.world(ssh=False)
+        w = self.world(ssh=False, passwords=True)
         self.tool(w, private=True)
         w.ask("bob", "PUT", f"{ONE}/collaborators/carol", {"permission": "read"}, 204)
         w.ask("carol", "POST", f"{ONE}/forks", {}, 202)

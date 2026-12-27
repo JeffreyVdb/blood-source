@@ -288,7 +288,7 @@ class Settings(Case):
         self.assertEqual(self.ask(None, "GET", ONE), {**changed, "permissions": {"admin": False, "push": False, "pull": True}})
 
         # What we would not keep to is refused, and then nothing else changes either.
-        for body, code in [({"allow_squash_merge": False}, "no-merge-method"), ({"default_merge_style": "rebase"}, "merge-method-off"), ({"default_merge_style": "octopus"}, "bad-merge-style"),
+        for body, code in [({"allow_squash_merge": False}, "no-merge-method"), ({"default_merge_style": "rebase"}, "usual-method-off"), ({"default_merge_style": "octopus"}, "bad-merge-style"),
                            ({"default_update_style": "rebase"}, "update-method-off"), ({"default_update_style": "x"}, "bad-update-style"), ({"has_code": False}, "not-possible-yet"),
                            ({"allow_merge_update": False}, "not-possible-yet"), ({"projects_mode": "all"}, "not-possible-yet"), ({"squash_merge_commit_message": "x"}, "not-possible-yet"),
                            ({"pull_requests_creation_restriction": "writer"}, "not-possible-yet"), ({"internal_tracker": {"enable_time_tracker": True}}, "not-possible-yet"),

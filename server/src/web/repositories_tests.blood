@@ -47,15 +47,14 @@ priv fn furnish(t: Town, name: str, is_private: bool) needs { Machine } fails { 
     let _ = expect(t, t.bob, "POST", "$one/contents/dir/a.txt", r#"{"content":"b25lCg=="}"#, 201)?
     let _ = expect(t, t.bob, "POST", "$one/branches", r#"{"new_branch_name":"side/x"}"#, 201)?
     let _ = expect(t, t.bob, "POST", "$one/tags", r#"{"tag_name":"rel/1"}"#, 201)?
+    // Merge requests: number 1 is open, from `topic`.
+    let _ = expect(t, t.bob, "POST", "$one/contents/topic.txt", r#"{"content":"b25lCg==","new_branch":"topic"}"#, 201)?
+    let _ = expect(t, t.bob, "POST", "$one/pulls", r#"{"title":"Topic","base":"main","head":"topic"}"#, 201)?
     let _ = expect(t, t.bob, "PUT", "$one/collaborators/dave", r#"{"permission":"read"}"#, 204)?
     let _ = expect(t, t.bob, "PUT", "$one/collaborators/erin", r#"{"permission":"write"}"#, 204)?
-    provide { bs.store.Database(t.db) } {
-        let id = std.num.parse_i64(field(expect(t, t.bob, "GET", one, "", 200)?, "id")) ?? 0
-        let author = std.num.parse_i64(field(expect(t, t.bob, "GET", "/api/v1/user", "", 200)?, "id")) ?? 0
-        assert (try bs.work.run(sql"INSERT INTO issues (repository_id, number, title, body, author_id, created_at, updated_at) VALUES ($id, 1, 'One', '', $author, 1, 1)")).is_ok()
-        assert (try bs.work.run(sql"INSERT INTO issue_numbers (repository_id, last) VALUES ($id, 1)")).is_ok()
-    }
-    let _ = expect(t, t.bob, "PUT", "/api/blood-source/v1/repos/bob/$name/board/cards/1", r#"{"column":-1}"#, 200)?
+    // Number 2 is an issue with a card.
+    let _ = expect(t, t.bob, "POST", "$one/issues", r#"{"title":"One"}"#, 201)?
+    let _ = expect(t, t.bob, "PUT", "/api/blood-source/v1/repos/bob/$name/board/cards/2", r#"{"column":-1}"#, 200)?
 }
 
 /// Of `one\n`, which is the file in each of them.
@@ -121,6 +120,22 @@ priv fn repository_decisions() -> Vec<(str, u16, u16, u16, u16)> {
         // The same as addresses for people.
         ("GET /raw/{kind}/{rest}", 200, 200, 200, 200),
         ("GET /media/{kind}/{rest}", 200, 200, 200, 200),
+
+        // Merge requests. What the body asks for cannot be opened, and the author is Bob.
+        ("GET /pulls", 200, 200, 200, 200),
+        ("POST /pulls", 401, 422, 422, 422),
+        ("GET /pulls/pinned", 200, 200, 200, 200),
+        ("GET /pulls/{index}", 200, 200, 200, 200),
+        ("PATCH /pulls/{index}", 401, 403, 201, 201),
+        ("GET /pulls/{index}/{head}", 200, 200, 200, 200),
+        ("GET /pulls/{index}/commits", 200, 200, 200, 200),
+        ("GET /pulls/{index}/files", 200, 200, 200, 200),
+        ("GET /pulls/{index}/merge", 404, 404, 404, 404),
+        ("POST /pulls/{index}/merge", 401, 403, 200, 200),
+        ("DELETE /pulls/{index}/merge", 401, 403, 404, 404),
+        ("POST /pulls/{index}/update", 401, 403, 200, 200),
+        ("DELETE /pulls/{index}/branch", 401, 403, 204, 204),
+        ("POST /pulls/{index}/branch", 401, 403, 409, 409),
 
         ("GET /last-commits", 200, 200, 200, 200),
         ("GET /blame", 200, 200, 200, 200),
@@ -290,6 +305,7 @@ priv fn address_in(t: Town, name: str, r: Route) -> str needs { csqlite.Sys, std
         "{id}" => FILE.clone(),
         "{comment}" => "1000000000001",
         "{section}" => "people",
+        "{head}" => "topic",
         "{archive}" | "*archive" => "side/x.zip",
         "{name}" | "*name" => "side/x",
         "{sha}" | "*sha" => if r.path.contains("/statuses/") || r.path.contains("/trees/") || r.path.contains("/commits/") { "side/x" } else { FILE.clone() },
@@ -297,12 +313,12 @@ priv fn address_in(t: Town, name: str, r: Route) -> str needs { csqlite.Sys, std
     }
     // The first route takes the slashes only written like this, and the second one only as they are.
     let written = if last.starts_with("{") { value.replace("/", "%2F") } else { value }
-    let path = "${r.path[0..r.path.len() - last.len()]}$written".replace("{owner}", "bob").replace("{repo}", name).replace("{collaborator}", "dave").replace("{kind}", "branch")
-        .replace("{index}", if r.path.ends_with("/mentions") { "1" } else { "7" }).replace("/{id}", "/1000000000001").replace("{ref}", "side%2Fx")
+    let path = "${r.path[0..r.path.len() - last.len()]}$written".replace("{index}/topic", "main/topic").replace("{owner}", "bob").replace("{repo}", name).replace("{collaborator}", "dave").replace("{kind}", "branch")
+        .replace("{index}", if r.id / IDS == REVIEWS { "7" } else { "1" }).replace("/{id}", "/1000000000001").replace("{ref}", "side%2Fx")
     // The board. The numbers below 0 are the columns that every board begins with.
     let (its_id, issue) = ids_in(t, name)
     let column = if r.path.contains("/issues/") { "-1" } else { "-2" }
-    path = path.replace("{column_id}", column).replace("{column}", column).replace("{number}", "1").replace("{issue_id}", "$issue").replace("{workflow_id}", "1")
+    path = path.replace("{column_id}", column).replace("{column}", column).replace("{number}", "2").replace("{issue_id}", "$issue").replace("{workflow_id}", "1")
     if r.path.contains("/projects/") { path = path.replace("/projects/$FILE", "/projects/$its_id").replace("/projects/1000000000001", "/projects/$its_id").replace("{id}", "$its_id") }
     if last == "blobs" { "$path?shas=$FILE" } else if last == "blame" { "$path?path=dir/a.txt" } else { path }
 }
@@ -313,7 +329,7 @@ priv struct Ids { repository: i64, issue: i64 }
 /// The ids of the repository `bob/$name` and of its issue, or others if there is none.
 priv fn ids_in(t: Town, name: str) -> (i64, i64) needs { csqlite.Sys, std.test.Asserts } {
     let found = provide { bs.store.Database(t.db) } {
-        try { bs.work.first<Ids>(sql"SELECT r.id AS repository, i.id AS issue FROM repositories r JOIN issues i ON i.repository_id = r.id WHERE r.name = $name")? } catch {
+        try { bs.work.first<Ids>(sql"SELECT r.id AS repository, i.id AS issue FROM repositories r JOIN issues i ON i.repository_id = r.id AND i.is_merge = 0 WHERE r.name = $name")? } catch {
             e => {
                 std.test.fail_msg(e.code().said().message)
                 .None

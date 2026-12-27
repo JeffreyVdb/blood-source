@@ -233,6 +233,7 @@ priv fn serve_all(
         let counter = fork { count_until_halted(db, bs.store.Layout.new(config.data)) }
         // Reads which commits speak of which issues.
         let reader = fork { refer_until_halted(db, bs.store.Layout.new(config.data), config.public_url ?? "") }
+        let merging = fork { merge_until_halted(db, bs.store.Layout.new(config.data), config.public_url) }
         let served = provide { bs.web.Site(db, setup) } { try httpd.serve(move listener, stopper, limits) }
         stopper.stop()
         stop.cancel()
@@ -248,6 +249,7 @@ priv fn serve_all(
         std.tasks.Task.join_ok(move house)
         std.tasks.Task.join_ok(move counter)
         std.tasks.Task.join_ok(move reader)
+        std.tasks.Task.join_ok(move merging)
         served
     }
     bs.link.end(move entry)
@@ -326,12 +328,87 @@ priv fn refer_until_halted(db: bs.store.Handle, l: bs.store.Layout, site: str) n
     provide { bs.store.Database(db) } { bs.references.follow_pushes(l, site) }
 }
 
+/// The thread that follows the branches of merge requests, and merges those that are to merge by themselves.
+///
+/// FOR NOW, until `bs.tasks` is there: this loop then becomes two kinds of tasks, one that calls
+/// `bs.merges.follow_repository` and one that calls `bs.merges.try_auto_merge`, and goes away with
+/// `look_after_merges`. Everything that it has to know is in the tables, so nothing is lost with it.
+priv fn merge_until_halted(db: bs.store.Handle, l: bs.store.Layout, public_url: Option<str>) needs {
+    csqlite.Sys, std.sys.Clock, std.Log, bs.secrets.Secrets, bs.web.Shared, bs.vcs.Engine,
+} {
+    provide {
+        bs.store.Database(db), bs.repositories.Git.Real, bs.repositories.Storage.On(l), bs.pushes.Git.Real, bs.pushes.Pushes.Live, bs.accounts.Accounts.Live,
+    } {
+        let host = bs.web.host_of(public_url ?? "http://localhost")
+        // After a start anything can be behind.
+        let is_first = true
+        let rounds: u64 = 0
+        let next_walk: u64 = 0
+        while !bs.vcs.Engine.is_halted() {
+            let pause = try {
+                let news = if is_first { bs.merges.News { repositories: bs.merges.with_merge_requests()?, last: 0 } } else { bs.merges.read_news()? }
+                let is_done = true
+                // Mostly somebody is merging or pushing at this moment.
+                let level: std.log.Level = if rounds >= 10 { .Warn } else { .Info }
+                for r in news.repositories { if !look_after_merges(r, is_first, host, level)? { is_done = false } }
+                // What does not work after some time will not work soon. The next event, start or visit tries again.
+                if is_done || rounds >= 10 {
+                    bs.merges.note_followed(news.last)?
+                    is_first = false
+                    rounds = 0
+                } else { rounds += 1 }
+                if std.sys.Clock.now() >= next_walk {
+                    for r in bs.merges.with_begun_merges()? { let _ = look_after_merges(r, false, host, .Info)? }
+                    for issue in bs.merges.asked_to_merge(.None)? { let _ = merge_alone(issue, host, .Info) }
+                    next_walk = std.sys.Clock.now() + 15_000_000_000
+                }
+                if rounds > 0 { 5_000 } else if news.last > 0 { 0 } else { 250 }
+            } catch {
+                e => {
+                    std.Log.log(.Error, "merges", "could not follow the branches of merge requests", [.Str("reason", bs.system.without_hazards("$e"))])
+                    10_000
+                },
+            }
+            let until = std.sys.Clock.now() + pause * 1_000_000
+            while !bs.vcs.Engine.is_halted() && std.sys.Clock.now() < until { std.time.sleep(std.time.millis(250)) }
+        }
+    }
+}
+
+/// Answers whether it is done with the repository.
+priv fn look_after_merges(repository: i64, is_first: bool, host: str, level: std.log.Level) -> bool needs { bs.merges.Following } fails { bs.work.Failure } {
+    let is_done = true
+    let results = [if is_first { bs.merges.hold_repository(repository) } else { bs.merges.Followed.Done }, bs.merges.follow_repository(repository)]
+    for r in results {
+        if r is .Later { reason } {
+            is_done = false
+            std.Log.log(level, "merges", "could not follow the branches of a repository", [.Int("repository", repository), .Str("reason", bs.system.without_hazards(reason))])
+        }
+    }
+    for issue in bs.merges.asked_to_merge(.Some(repository))? { if !merge_alone(issue, host, level) { is_done = false } }
+    is_done
+}
+
+/// Answers false if it is worth trying again soon.
+priv fn merge_alone(issue: i64, host: str, level: std.log.Level) -> bool needs { bs.merges.Following } {
+    if bs.vcs.Engine.is_halted() { return false }
+    match bs.merges.try_auto_merge(issue, host) {
+        .Merged { commit } => std.Log.log(.Info, "merges", "merged by itself", [.Int("issue", issue), .Str("commit", commit)]),
+        .Later { reason } => {
+            std.Log.log(level, "merges", "could not merge a merge request by itself", [.Int("issue", issue), .Str("reason", bs.system.without_hazards(reason))])
+            return false
+        },
+        .Waits { .. } | .Never { .. } => (),
+    }
+    true
+}
+
 /// The socket for sshd, if there is to be one. Before the store, as the port, so that a mistake in the
 /// settings does not update the database.
 priv fn open_ssh(config: bs.config.Config) -> Vec<bs.link.Door> needs { Machine } fails { Problem } {
     let doors = Vec.new_linear<bs.link.Door>()
-    // One for maintenance, one that counts commits, and one that reads what they speak of.
-    let need = config.http.workers + bs.link.threads(config.ssh.sessions, config.ssh.socket is .Some(_)) + 3
+    // For maintenance, for counting commits, for reading what they speak of, and for following merge requests.
+    let need = config.http.workers + bs.link.threads(config.ssh.sessions, config.ssh.socket is .Some(_)) + 4
     let most = std.tasks.Tasks.carrier_limit()
     if need > most {
         close_doors(move doors)

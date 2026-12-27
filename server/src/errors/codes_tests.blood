@@ -38,6 +38,36 @@ priv fn samples() -> Vec<Code> {
         // The board, references and templates
         .BadColor, .CardsNeedColumn, .LastColumn, .OneBoard, .NoProjectWorkflows,
         .AnswerMissing { question: 2 }, .AnswerNotNumber { question: 2 }, .AnswerNotOffered { question: 2 },
+        // Merge requests
+        .SameBranches,
+        .NoBaseBranch,
+        .NoHeadBranch,
+        .NotARelatedFork,
+        .MergeRequestExists { number: 7 },
+        .MergeRequestClosed,
+        .MergeRequestMerged,
+        .MergeDraft,
+        .MergeConflicts { count: 2 },
+        .NothingToMerge,
+        .MergeHeadGone,
+        .BadMergeMethod,
+        .MergeMethodOff,
+        .RebaseHasMerges,
+        .RebaseTooLong { most: 500 },
+        .NotFastForward,
+        .NotInBase,
+        .MergeAsked,
+        .MergeNotAsked,
+        .MergeHeadThere,
+        .MergeBlocked,
+        .MayNotMerge,
+        .ApprovalsMissing { has: 1, needs: 2 },
+        .ChangesAsked,
+        .ReviewsOpen,
+        .MergeBehind,
+        .ChecksMissing { count: 2 },
+        .NoChecks,
+        .ProtectedFiles { count: 2 },
     ]
     // Forks
     for code in [Code.ForkStaysPrivate, .AlreadyForked, .OwnFork, .DiskFull, .NotAFork, .ForkDiverged, .OriginalPrivate] { all.push(code.clone()) }
@@ -56,7 +86,7 @@ priv fn samples() -> Vec<Code> {
     for of in [Owner.Account, .Repository] { all.push(.BadWebsite { of }) }
     for what in [Things.Agents, .EmailAddresses, .ReviewComments, .BoardColumns, .PinnedIssues, .PinnedMergeRequests, .Labels] { all.push(.TooMany { what, most: 50 }) }
     for what in [Feature.Issues, .Wiki, .MergeRequests, .Projects, .Releases, .Packages, .Actions, .Templates] { all.push(.NotYet { what }) }
-    for what in [Changed.Ref, .Branch, .File, .LineComment, .Review, .Board, .Text] { all.push(.Outdated { what }) }
+    for what in [Changed.Ref, .Branch, .File, .LineComment, .Review, .Board, .Text, .MergeRequest, .MergeHead] { all.push(.Outdated { what }) }
     for what in [
         Feature.Projects, .Attachments, .Dependencies, .TimeTracking, .Subscriptions, .IssueBranches, .OwnTimes, .SeveralBoards, .CreationLimits, .CodeOff,
         .MergeUpdateOff, .SquashTexts, .OtherTrackers,

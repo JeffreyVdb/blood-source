@@ -206,6 +206,41 @@ What is asked for and does not exist here is refused with 422 rather than ignore
 | Accounts that are gone | Look like the user `Ghost` with the id -1 |
 | Files, dependencies, blocks, tracked times, subscriptions | Reading gives an empty list, and `subscriptions/check` says that you are not subscribed. Changing is refused with 422 |
 | Fields that never have anything | Issues: `assets`, `projects`, `ref`, `time_estimate`, `original_author`, `original_author_id`. Comments: `assets`, `original_author`, `original_author_id`. Timelines: `tracked_time`, `dependent_issue`, `assignee_team`, `resolve_doer` and the ids of projects |
+### Merge requests: what is the same, and what differs from Forgejo and Gitea
+
+`tests/merges/run.py` drives these addresses with real requests and the real git. The names and types of the fields come from the API descriptions of both servers, and some values from what a public Forgejo server answered. No client has been run against them yet. `P` is `repos/{owner}/{repo}/pulls`.
+
+| Address | Works |
+|---|---|
+| `GET P`, `POST P`, `GET P/pinned` | Yes |
+| `GET`, `PATCH P/{index}`, `P/{index}.diff`, `P/{index}.patch` | Yes |
+| `GET P/{base}/{head}` | Yes. A `/` in a branch is `%2F`. `head` can be `branch`, `owner:branch` or `owner/repo:branch` |
+| `GET P/{index}/commits`, `/files` | Yes. The newest commit is first, as on Forgejo |
+| `GET`, `POST`, `DELETE P/{index}/merge` | Yes. `DELETE` takes back the wish to merge automatically |
+| `POST P/{index}/update?style=` | Yes, `merge` or `rebase`. It answers 409 if that conflicts |
+| `refs/pull/{index}/head` | Can be fetched over HTTP and SSH, and `ls-remote` shows it. Nobody can push to it |
+
+Where Forgejo and Gitea ask for different things, both are accepted:
+
+| Where | Forgejo | Gitea |
+|---|---|---|
+| Listing | `base` | `base_branch` |
+| Creating | | `allow_maintainer_edit`. `reviewers` and `team_reviewers` are refused with 422 for now |
+| Changing | | `content_version`: 409 if somebody changed the title or text since then, and nothing is changed |
+| Merging | `Do`, `MergeTitleField`, `MergeMessageField`, `MergeCommitID` | `do`, `merge_title_field`, `merge_message_field`, `merge_commit_id` |
+| The answer to merging | 200 | 200 or 201: here always 200 |
+| A merge request | `flow`, always 0 | `auto_merge`, `content_version` |
+
+| Area | Difference |
+|---|---|
+| Merge queues | There are none, and no addresses or fields for them |
+| Drafts | A state of their own. In the API they are known by `WIP:` at the start of the title, and `WIP:`, `[WIP]`, `Draft:` and `[Draft]` are understood |
+| Merging | 405 with a sentence that says why it cannot be merged, 409 if the head is not `head_commit_id` any more, 423 if the repository is archived. With `merge_when_checks_succeed` the answer is 200 whether it merged at once or waits |
+| Messages of merges | Ours: `Merge !5: title`, with `Merge-request:` and `Reviewed-by:` below. For a squash `title (!5)`, the subjects of the commits and `Co-authored-by:` |
+| `additions`, `deletions`, `changed_files` | Null if counting took longer than 5 seconds for one answer |
+| `head.ref` | `refs/pull/{index}/head` if the branch is gone. `head.repo` is null if the fork is gone, or if whoever asks may not read it |
+| `diff_url`, `patch_url` | Lead to the addresses in the API |
+| `files` | At most 3000. All values of `whitespace` but `show-all` do the same |
 
 What Forgejo has no address for is under `/api/blood-source/v1`:
 
@@ -230,6 +265,7 @@ What Forgejo has no address for is under `/api/blood-source/v1`:
 | the same with `/revisions` | The earlier texts, for everybody who may read the issue |
 | the same with `/undelete` | `POST` brings it back within 30 days |
 | `repos/{owner}/{repo}/deleted-issues`, `.../issues/{n}/deleted-comments` | What you may bring back |
+| `repos/{owner}/{repo}/pulls/{index}/branch` | `DELETE` deletes the branch of a merge request, if nothing was pushed to it that the server has not seen, and `POST` brings it back |
 | `invitations`, `invitations/{id}` | For administrators: list, create, revoke. The code is shown once |
 
 ### Reviews: what is the same, and what differs from Forgejo and Gitea

@@ -446,6 +446,46 @@ jobs:
       - run: scripts/ci-prepare
       - run: scripts/check external
 
+  run-issues-arm64:
+    name: Run issues, board (linux-arm64)
+    needs: build-arm64
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    env:
+      TARGET: linux-arm64
+      EXTERNAL_SUITES: board issues references templates
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: blood-source-linux-arm64
+          path: build/linux-arm64
+      - run: chmod +x "build/$TARGET/blood-source"
+      - run: scripts/ci-prepare
+      - run: scripts/check external
+
+  run-merges-arm64:
+    name: Run merge requests, forks (linux-arm64)
+    needs: build-arm64
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    env:
+      TARGET: linux-arm64
+      EXTERNAL_SUITES: forks merges protection reviews
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: blood-source-linux-arm64
+          path: build/linux-arm64
+      - run: chmod +x "build/$TARGET/blood-source"
+      - run: scripts/ci-prepare
+      - run: scripts/check external
+
   run-api-arm64:
     name: Run API, CLI, activity suites (linux-arm64)
     needs: [build-arm64, helpers-arm64]
@@ -570,6 +610,46 @@ jobs:
           name: helpers-linux-x64
           path: build/helpers
       - run: chmod +x "build/$TARGET/blood-source" build/helpers/*
+      - run: scripts/ci-prepare
+      - run: scripts/check external
+
+  run-issues-x64:
+    name: Run issues, board (linux-x64)
+    needs: build-x64
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      TARGET: linux-x64
+      EXTERNAL_SUITES: board issues references templates
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: blood-source-linux-x64
+          path: build/linux-x64
+      - run: chmod +x "build/$TARGET/blood-source"
+      - run: scripts/ci-prepare
+      - run: scripts/check external
+
+  run-merges-x64:
+    name: Run merge requests, forks (linux-x64)
+    needs: build-x64
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      TARGET: linux-x64
+      EXTERNAL_SUITES: forks merges protection reviews
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: blood-source-linux-x64
+          path: build/linux-x64
+      - run: chmod +x "build/$TARGET/blood-source"
       - run: scripts/ci-prepare
       - run: scripts/check external
 

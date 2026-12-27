@@ -83,6 +83,9 @@ priv layer PlainGit: bs.repositories.Git, bs.pushes.Git needs { std.sys.Process 
     fn parting(path: str, quarantine: Option<str>, a: str, b: str) -> Option<str> fails { bs.pushes.GitFailed } {
         match try git(["-C", path.clone(), "merge-base", a.clone(), b.clone()], "") { .Ok(id) => .Some(id.trim().clone()), .Err(_) => .None }
     }
+    fn rule(who: bs.access.Subject, r: bs.repositories.Repository, path: str, issue: i64) -> bs.protection.Ruling fails { bs.pushes.GitFailed } {
+        bs.protection.Ruling { obstacles: [], is_override: false }
+    }
     fn change(path: str, changes: [bs.pushes.Change]) fails { bs.pushes.GitFailed } {
         let lines = ""
         for c in changes { lines.push("update ${c.name} ${c.new ?? nothing_like(c.old)} ${c.old ?? nothing_like(c.new)}\n") }
