@@ -30,3 +30,4 @@ required file tests/accounts/run.py
 required file tests/repos/run.py
 required file tests/repos/shapes.json
 required file tests/git/run.py
+required file tests/crash/run.py

@@ -124,6 +124,47 @@ class Person:
         self.unsure.clear()
 
 
+def orphans(top, way, stage):
+    """The server dies while Git holds the locks of refs ("prepared") or has just moved them ("committed"),
+    and Git goes on long after the next server has started. Random kills hardly ever leave it that long."""
+    top = Path(top) / f"{way}-{stage}"
+    top.mkdir()
+    w = World(top)
+    try:
+        w.start()
+        r = w.create("tool")["id"]
+        here = w.make()
+        url = w.url("bob/tool", "bob", way)
+        w.git("bob", "push", "-q", url, "main", "main:refs/heads/old", cwd=here)
+        before = w.check(r)
+        # Git runs this one of its hooks by itself. It leaves a sign when it was allowed to go on.
+        hook = w.data / "hooks" / "reference-transaction"
+        hook.write_text(f'#!/bin/sh\n[ "$1" = {stage} ] || exit 0\ntouch {top}/there\nsleep 3\ntouch {top}/late\n')
+        hook.chmod(0o755)
+        new = w.commit(here, "new")
+        w.start_git("bob", "push", url, "main", "main:refs/heads/new", ":refs/heads/old", cwd=here)
+        end = time.monotonic() + 20
+        while not (top / "there").exists():
+            assert time.monotonic() < end, "Git never got there"
+            time.sleep(0.01)
+        w.server.kill()
+        assert processes(w), "Git did not outlive the server, so this shows nothing"
+        hook.unlink()
+        w.start()
+        assert not processes(w)
+        refs = w.check(r)
+        if stage == "prepared":
+            assert refs == before
+        assert w.query("SELECT count(*) FROM pushes WHERE state IN ('open', 'repaired')") == [(0,)]
+        time.sleep(3.5)
+        assert w.check(r) == refs and not (top / "late").exists(), "a Git of the dead server went on"
+        # The same refs can be changed at once.
+        w.git("bob", "push", "-q", "--force", w.url("bob/tool", "bob", way), "main", "main:refs/heads/new", "main:refs/heads/old", cwd=here)
+        assert set(w.check(r).values()) == {new}
+    finally:
+        w.close()
+
+
 class Torment:
     def __init__(self, top, number):
         self.seed = f"{SEED}-{number}"
@@ -270,6 +311,9 @@ def main():
     counts = collections.Counter()
     try:
         with concurrent.futures.ThreadPoolExecutor(SIDE_BY_SIDE) as pool:
+            for job in [pool.submit(orphans, top, way, stage) for way in WAYS for stage in ("prepared", "committed")]:
+                job.result()
+            print("ok      a Git that outlives its server changes nothing after the next start", flush=True)
             for one in [pool.submit(lambda n: Torment(top, n).run(), n) for n in range(SIDE_BY_SIDE)]:
                 counts += one.result()
     except BaseException:
