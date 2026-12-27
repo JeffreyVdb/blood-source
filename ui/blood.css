@@ -1,7 +1,7 @@
 /* Blood Source: components. Needs tokens.css. Everything takes its colours from the roles there. */
 *,*::before,*::after{box-sizing:border-box}
 html{-webkit-text-size-adjust:100%;scrollbar-color:var(--edge) transparent;scroll-padding-top:80px}
-body{margin:0;background:var(--ground);color:var(--ink);font:450 var(--t-body)/1.55 var(--sans);accent-color:var(--scarlet);caret-color:var(--act)}
+body{margin:0;background:var(--ground);color:var(--ink);font:450 var(--t-body)/1.55 var(--sans);accent-color:var(--scarlet);caret-color:var(--act);overflow-wrap:break-word}
 .on-scarlet,.on-clot,.on-serum{background:var(--ground);color:var(--ink)}
 h1,h2,h3,p,ul,ol,dl,dd,figure,pre{margin:0}
 ul,ol{padding:0;list-style:none}
@@ -93,7 +93,7 @@ kbd{font-size:.8125rem}
 .keys kbd{min-width:24px;padding:0 6px;border:1px solid var(--control-edge);border-radius:6px;background:var(--sheet);color:var(--ink);line-height:22px;text-align:center}
 
 /* Fields */
-.field{display:grid;gap:6px;max-width:480px}
+.field{display:grid;grid-template-columns:minmax(0,1fr);gap:6px;max-width:480px}
 .field label{font-weight:600}
 .input{width:100%;min-height:var(--control);padding:8px 12px;border:1.5px solid var(--control-edge);border-radius:var(--r-control);background:var(--sheet);color:var(--ink)}
 .input::placeholder{color:var(--muted);opacity:1}
@@ -115,14 +115,15 @@ select.input{appearance:none;padding-inline-end:36px;background-image:linear-gra
 textarea.input{line-height:1.5;resize:vertical}
 .mono{font-family:var(--mono);font-size:var(--t-code)}
 /* A form: its fields below each other, with the button at the end */
-.form{display:grid;gap:var(--s3);justify-items:start}
+.form{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--s3);justify-items:start}
 .form>*{width:100%}
 .form>.button{width:auto}
 .form>[role=alert]:empty{display:none}
-.choices-field{display:grid;gap:var(--s2);max-width:560px;margin:0;padding:0;border:0}
+.choices-field{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--s2);min-width:0;max-width:560px;margin:0;padding:0;border:0}
 .choices-field legend{margin-bottom:var(--s2);padding:0;font-weight:600}
 .choice{display:flex;gap:10px;align-items:start;padding:var(--s1) 0}
 .choice input{flex:none;width:20px;height:20px;margin:2px 0 0}
+.choice>span,.check>span,.notice>:is(p,div){min-width:0}
 .choice .hint{display:block}
 
 /* Sheets and rows */
@@ -465,7 +466,8 @@ a.licence:hover{border-color:var(--ink);background:var(--hover);color:var(--ink)
 .heat-foot{display:flex;flex-wrap:wrap;align-items:start;justify-content:space-between;gap:var(--s3) var(--s5)}
 .heat-legend{display:flex;align-items:start;gap:var(--s3);color:var(--muted)}
 .heat-legend figcaption{line-height:27px}
-.heat-table[open]{flex:1 0 100%}
+.heat-legend svg{direction:ltr}
+.heat-table[open]{flex:1 0 100%;min-width:0}
 .heat-table summary{width:max-content;color:var(--act);font-size:var(--t-small);font-weight:600;line-height:27px;cursor:pointer}
 .heat-table[open] summary{margin-bottom:var(--s2)}
 .heat-table tbody th{padding-block:10px;border-top:1px solid var(--line);color:var(--ink);font-size:1rem}
