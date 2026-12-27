@@ -24,7 +24,7 @@ This makes a new directory, named after the time in UTC:
 
 - Until everything is on disk, the name ends in `.partial`. A backup without that ending is complete.
 - The database shows one moment. Everything saved before the backup began is in it.
-- The copy of the database is checked before the backup gets its name.
+- The copy of the database is checked before the backup gets its name, as `backup verify` does it. If the copy could not be restored, there is no backup, and the command fails.
 - `/srv/backup` has to exist. So a disk that is not mounted is noticed, instead of the backup going to the wrong disk.
 - If a backup is cut short, for example by a power cut, its `.partial` directory stays. The next backup names it. Delete it when no backup or check is running.
 
@@ -44,7 +44,7 @@ RequiresMountsFor=/srv/backup
 [Service]
 Type=oneshot
 User=blood-source
-ExecStart=/usr/local/bin/blood-source backup /srv/backup
+ExecStart=/usr/local/bin/blood-source backup /srv/backup --keep 30
 ```
 
 `/etc/systemd/system/blood-source-backup.timer`:
@@ -68,16 +68,25 @@ systemctl enable --now blood-source-backup.timer
 Or one line for cron:
 
 ```
-30 3 * * * /usr/local/bin/blood-source backup /srv/backup
+30 3 * * * /usr/local/bin/blood-source backup /srv/backup --keep 30
 ```
 
 The exit code is 0 only when the backup is complete. Let something tell you when it is not.
 
-Old backups are never deleted for you. This keeps the newest 30, and deletes nothing while there are fewer:
+## Delete old backups
+
+Without `--keep`, no backup is ever deleted. `--keep 30` keeps the newest 30, counting the one just made:
 
 ```sh
-ls -d /srv/backup/blood-source-*Z | head -n -30 | xargs -r rm -r --
+blood-source backup /srv/backup --keep 30
 ```
+
+- It deletes only after the new backup is complete. If the new one fails, all old ones stay.
+- It deletes and counts only complete backups of the same installation: with the exact name, a valid manifest, and the files that the manifest lists, no more and no fewer. It does not read those files again, so run `backup verify` now and then.
+- Everything else in the directory stays, also `.partial` directories and links.
+- It lists what it deleted. If one cannot be deleted, it says so, and the new backup still counts.
+
+Do not use a shell line with `ls` and `rm` for this. A strange name can make it delete the wrong thing.
 
 ## Check a backup
 
@@ -92,6 +101,19 @@ The temporary place is beside the backup and needs as much space as the backup. 
 The exit code is 0 for a good backup and 3 for one with problems, which are listed. With 1, the check itself could not be done. `--json` gives the same answer to scripts.
 
 The hashes show damage. They do not show who made a backup: somebody who can write to it can change the manifest too.
+
+## If a backup is refused
+
+`blood-source backup` refuses a database that is damaged, or that this program could not restore. Then there is no complete backup, but you may still want a copy of what is there:
+
+1. Stop the server. A copy of a running database can be broken.
+2. Copy the whole data directory, with every file in it. The `-wal` file beside the database can hold the last changes.
+
+   ```sh
+   cp -a /var/lib/blood-source /srv/backup/raw-copy
+   ```
+
+`restore` and `backup verify` do not accept such a copy. It is there so that nothing gets worse while you look for the reason.
 
 ## Restore
 
@@ -118,15 +140,25 @@ The hashes show damage. They do not show who made a backup: somebody who can wri
 Good to know:
 
 - The backup is checked before anything is written, and it is never changed.
-- A directory with anything in it is refused, so nothing is overwritten.
+- A directory with anything in it is refused, so nothing is overwritten. Only an unused `lock` of Blood Source may be there.
+- A directory inside the backup is refused too.
 - If a restore is cut short, the file `restore-unfinished` stays in the directory. The server refuses to start there. Delete everything in the directory and restore again.
 - A backup of an older version is fine: the server brings the database up to date when it starts. A backup of a newer version is refused. Install that version first.
+
+## If the database is gone
+
+If the server says that the database is missing or empty, it does not start with a new one, because that would hide the loss.
+
+1. Look whether a disk is not mounted. If so, mount it and start the server.
+2. If somebody moved the database, stop the server and move it back, together with its `-wal` file if there is one.
+3. Otherwise [restore](#restore) your newest backup into a new directory. Move the old directory away and keep all of it: a `-wal` file in it can hold the last changes. Never put a backup or a snapshot beside an old `-wal` file.
 
 ## What is not in a backup
 
 - The configuration file, `/etc/blood-source/config.toml`. Copy it yourself.
 - `snapshots/`, the copies the server makes before an update. The backup has the database itself.
 - `tmp/` and `lock`, which mean nothing without the running server.
+- `installation`, which holds the id that is also in the database. `restore` writes it.
 
 ## Look for problems
 

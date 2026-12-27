@@ -45,16 +45,33 @@ In `server/src/`, one directory per namespace:
 ```
 <data>/                      mode 0700
   lock                       held with flock by the process that may write
+  installation               the id of the installation, written once the database is there
   blood-source.db (-wal, -shm)
-  snapshots/                 one copy of the database before each migration
-  tmp/                       emptied on start
+  snapshots/                 one copy of the database before each update
+  tmp/                       unfinished files. The start deletes those with a name that the program gives, nothing else
   restore-unfinished         only while a restore runs, or after one was cut off: the store refuses such a directory
   repositories/              phase 2
 ```
 
+The first start of a new version makes one snapshot and then runs all its migrations. Each is a transaction of its own, so one that fails leaves the ones before it in place. The snapshot has the version from before the update.
+
 Only the holder of `lock` writes. Another process may open the database for reading while the server runs; that is how `backup` works. Anything else that wants to write has to ask the server.
 
 `schema_migrations` belongs to `sql.migrate`. `PRAGMA application_id` marks the file as ours, and a file with another mark is refused.
+
+**What the start refuses, it leaves as it was.** It looks first and writes after that, so an error that says "Nothing was changed." is true for the whole directory. The order is:
+
+1. The directory and the parts of it that we use belong to us, and neither the group nor others may write to them.
+2. The directory is empty, or has our database or a trace of it. Files of somebody else without a database are refused.
+3. Only then is a missing `lock` created. It has to be an ordinary file of ours with one name, and it is never followed as a link. Its content is written after flock has succeeded.
+4. Under the lock everything is looked at again, and the database has to be ours and not newer than the program.
+5. Now `tmp/` is tidied, and the database is created or updated.
+
+**A lost database is not replaced by an empty one.** `installation` holds the same id as the database and is durable after the first start. If it is there, or a `-wal` file or a snapshot, and the database is not, the start fails and says what to do. If the first start is cut off between the two, the next one writes `installation`. A backup does not need the file, `restore` writes it from the database. `doctor` compares both ids.
+
+**Names are durable, not only content.** Missing parent directories are made one at a time, and the parent of each is synced. SQLite ignores a failed sync of the directory after it created the log, so `pkg/csqlite` syncs it again when it opens a database for writing, and does not open it if that fails.
+
+`restore` takes the lock, looks again whether the directory is empty, and then writes `restore-unfinished`, before anything else. So a start and a restore at the same moment cannot both win.
 
 ## Start and stop
 
