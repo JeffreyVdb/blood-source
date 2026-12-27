@@ -92,6 +92,11 @@ def is_new():
     return PROGRAM.read_bytes() == (RELEASES / "new.bin").read_bytes()
 
 
+# Where programs of the system write at any time. A real machine runs more of them than a container.
+OTHERS = ("/tmp/systemd-private", "/tmp/snap", *(f"/var/lib/{name}" for name in (
+    "private", "dbus", "waagent", "snapd", "docker", "containerd", "cloud", "logrotate", "ubuntu-advantage", "update-notifier")))
+
+
 def fingerprint():
     """Every file where the script could leave something. Of directories the names count, not the times."""
     found = {}
@@ -110,7 +115,7 @@ def unchanged(before):
     after = fingerprint()
     changed = sorted(p for p in before.keys() | after.keys() if before.get(p) != after.get(p))
     # What systemd and others do by themselves meanwhile.
-    changed = [p for p in changed if not p.startswith(("/tmp/systemd-private", "/var/lib/private", "/tmp/snap", "/var/lib/dbus", "/var/lib/waagent"))]
+    changed = [p for p in changed if not p.startswith(OTHERS)]
     assert not changed, f"something changed: {changed[:20]}"
 
 
