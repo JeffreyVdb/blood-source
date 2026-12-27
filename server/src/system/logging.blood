@@ -114,13 +114,18 @@ pub struct Access {
     /// The address at the other end of the connection.
     pub peer: view str,
     pub request_id: view str,
+    /// Why the client did not get the whole answer, if it did not.
+    pub cut_short: Option<str> = .None,
+    /// A request that a machine repeats all day, such as a health check. It is logged as `debug`,
+    /// whatever its answer.
+    pub routine: bool = false,
 }
 
 /// Writes one line about an answered request: a warning when the server failed, else information.
 /// Headers have no place here, so that nobody logs a token or a cookie.
 pub fn log_access(a: Access) needs { std.Log } {
-    let level: std.log.Level = if a.status >= 500 { .Warn } else { .Info }
-    std.Log.log(level, "http", "request", [
+    let level: std.log.Level = if a.routine { .Debug } else if a.status >= 500 { .Warn } else { .Info }
+    let fields: Vec<std.log.Field> = [
         .Str("method", a.method),
         .Str("path", without_query(a.path)),
         .Str("route", a.route),
@@ -129,7 +134,9 @@ pub fn log_access(a: Access) needs { std.Log } {
         .Uint("ms", a.milliseconds),
         .Str("peer", a.peer),
         .Str("request_id", a.request_id),
-    ])
+    ]
+    if a.cut_short is .Some(why) { fields.push(.Str("cut_short", why)) }
+    std.Log.log(level, "http", "request", fields)
 }
 
 /// `target` up to the first `?` or `#`.

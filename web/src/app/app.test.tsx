@@ -61,6 +61,13 @@ it('says when the server is not ready', async () => {
   expect(text()).toContain('0.1.0');
 });
 
+it('says so when the database does not answer at all', async () => {
+  fetch.mockImplementation(json({ ...ready, ready: false, schema: null }));
+  open('/');
+  await shows('The server is not ready.');
+  expect(text()).toContain('Unknown');
+});
+
 it('says when the server does not answer, and checks again only on request', async () => {
   fetch.mockRejectedValueOnce(new TypeError('Failed to fetch'));
   open('/');

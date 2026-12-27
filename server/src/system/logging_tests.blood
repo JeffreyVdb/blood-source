@@ -71,6 +71,16 @@ test "a failed request is a warning, and the level is a floor" {
     }
 }
 
+test "a health check is logged only for those who want all, and a cut answer says why" {
+    provide { std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Fixed } {
+        let check = bs.system.Access { method: "GET", path: "/readyz", route: "/readyz", status: 503, bytes: 0, milliseconds: 0, peer: "", request_id: "", routine: true }
+        provide { bs.system.LogOutput(.Info, .Plain) } { bs.system.log_access(check) }
+        assert std.sys.Stdio.Capture.stderr_text()? == ""
+        provide { bs.system.LogOutput(.Debug, .Plain) } { bs.system.log_access(bs.system.Access { cut_short: .Some("Error.TooSlow"), ..check }) }
+        assert std.sys.Stdio.Capture.stderr_text()?.ends_with(" cut_short=Error.TooSlow\n")
+    }
+}
+
 test "colours only on a terminal, and not with NO_COLOR" {
     provide { std.sys.Stdio.Capture, std.sys.Env.Test } {
         assert !bs.system.colours(2)

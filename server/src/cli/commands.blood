@@ -75,7 +75,10 @@ is ever overwritten. Name another one with --data."#)
 }
 
 /// What commands may use of the machine. A command that needs more adds it here and in `main`.
-pub bundle Machine = { std.Log, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio }
+pub bundle Machine = {
+    std.Log, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random,
+    std.sys.Signals, std.sys.Stdio, std.os.Libc, std.tasks.Tasks, csqlite.Sys, httpd.Io, httpd.Sys, bs.assets.Packed,
+}
 
 priv fn dispatch(globals: Globals, command: Command) -> Exit needs { Machine } fails { Problem } {
     match command {

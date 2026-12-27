@@ -1,0 +1,62 @@
+/// Replies: JSON, errors and the files of the web interface.
+namespace bs.web
+
+/// An error as every address of the API gives it. Forgejo documents this shape, and its clients
+/// show `message` to people.
+@derive(std.Json)
+priv struct ErrorReply {
+    message: str,
+    /// Where the API is described.
+    url: str,
+}
+
+priv const API_HELP: str = "https://github.com/JeffreyVdb/blood-source/blob/main/docs/COMPATIBILITY.md"
+
+/// Answers with `value` as JSON.
+pub fn reply_json<T: std.Json>(mut call: httpd.Call, status: u16, value: T) needs { httpd.Io } fails { httpd.Error } {
+    call.reply(http.Response.json(status, value))?
+}
+
+/// Answers with an error. `message` is a sentence for people, without anything the client sent.
+pub fn reply_error(mut call: httpd.Call, status: u16, message: str) needs { httpd.Io } fails { httpd.Error } {
+    reply_json(mut call, status, ErrorReply { message: message.clone(), url: API_HELP })?
+}
+
+/// Answers for a handler that failed, or passes the failure on when it is too late for that.
+priv fn reply_failure(mut call: httpd.Call, e: httpd.Error) needs { httpd.Io } fails { httpd.Error } {
+    if call.has_reply() { fail e }
+    match e {
+        .BodyTooLarge { max } => reply_error(mut call, 413, "The body is longer than the $max bytes that this address takes.")?,
+        .BadBody => reply_error(mut call, 400, "The body is not in valid chunks.")?,
+        .TooSlow => reply_error(mut call, 408, "The request took too long to arrive.")?,
+        .Stopping => reply_error(mut call, 503, "The server is stopping.")?,
+        .ClientGone | .Misuse => fail e,
+    }
+}
+
+/// Answers with a file or a page of the web interface.
+priv fn reply_page(mut call: httpd.Call) needs { httpd.Io, bs.assets.Files } fails { httpd.Error } {
+    let a = bs.assets.answer(bs.assets.Ask {
+        method: http.method_name(call.method()),
+        path: call.raw_path(),
+        accept: call.header("Accept"),
+        accept_encoding: call.header("Accept-Encoding"),
+        if_none_match: call.header("If-None-Match"),
+    })
+    let headers = http.HeaderBuf.new()
+    let length: u64 = 0
+    for h in a.headers {
+        // `httpd` writes the length itself.
+        if h.name == "Content-Length" { length = std.num.parse_u64(h.value) ?? 0 } else { let _ = headers.push(h.name, h.value) }
+    }
+    call.start_sized(a.status, headers, length)?
+    a.each_part { part => call.write(part)? }?
+}
+
+/// The headers that every reply has. A page brings its own policy and caching, which win.
+priv fn set_common_headers(mut call: httpd.Call) needs { std.sys.Random } {
+    let _ = call.set_header(REQUEST_ID, new_request_id())
+    let _ = call.set_header("X-Content-Type-Options", "nosniff")
+    let _ = call.set_header("Cache-Control", "no-store")
+    let _ = call.set_header("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
+}

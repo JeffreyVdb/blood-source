@@ -1,0 +1,116 @@
+/// The web server's addresses, and what answers them.
+///
+/// Each subject has a file and a namespace of its own, such as `bs.web.server`, with two functions:
+/// `routes` lists its addresses, each with an id that only this subject has to keep apart, and
+/// `handle` answers them. To add a subject, write its file, give it a number below, and add it to
+/// [[all_routes]] and [[answer]]. A test names the addresses that clash.
+///
+/// A handler reads the request, calls a service and writes its answer with [[reply_json]] or
+/// [[reply_error]]. It finds its services in [[Services]].
+namespace bs.web
+
+// The number of each subject. The id of a route is this number times `IDS`, plus its own.
+priv const SERVER: u32 = 1
+
+/// How many ids a subject has. Its own ids are smaller than this.
+priv const IDS: u32 = 1000
+
+/// One address of a subject.
+pub struct Route {
+    pub method: http.Method,
+    /// The pattern, such as `/api/v1/repos/{owner}/{repo}`. A `GET` answers `HEAD` too.
+    pub path: str,
+    /// From 1 to 999, and different within the subject.
+    pub id: u32,
+    /// The largest body, and how it is read.
+    pub policy: http.RoutePolicy = http.RoutePolicy {},
+}
+
+/// What a handler may use. To add a service, name it here and provide its layer in [[Site]].
+/// `sql.Db` is missing on purpose: only services talk to the database.
+pub bundle Services = { httpd.Io, std.Log, bs.assets.Files, bs.system.System }
+
+/// Every address, with its final id.
+priv fn all_routes() -> Vec<Route> {
+    let all: Vec<Route> = []
+    add_subject(mut all, SERVER, bs.web.server.routes())
+    all
+}
+
+/// Answers one request, always with a reply unless the client is gone.
+priv fn answer(mut call: httpd.Call) needs { Services } fails { httpd.Error } {
+    let id = call.route_id()
+    if id == http.NO_ROUTE {
+        answer_unknown(mut call)?
+        return
+    }
+    match id / IDS {
+        SERVER => bs.web.server.handle(mut call, id % IDS)?,
+        _ => (),
+    }
+    if !call.has_reply() { reply_error(mut call, 500, "The server made a mistake.")? }
+}
+
+priv fn add_subject(mut all: Vec<Route>, subject: u32, move routes: Vec<Route>) {
+    for r in move routes {
+        let Route { method, path, id, policy } = move r
+        all.push(Route { method, path, id: subject * IDS + id, policy })
+    }
+}
+
+/// An address that no subject has: an error in JSON for programs, else the web interface.
+priv fn answer_unknown(mut call: httpd.Call) needs { Services } fails { httpd.Error } {
+    if call.request().match_status == 405 {
+        let _ = call.set_header("Allow", call.request().allow.clone())
+        reply_error(mut call, 405, "This address does not take this method.")?
+    } else if is_api(call.raw_path()) {
+        reply_error(mut call, 404, "There is nothing at this address.")?
+    } else {
+        reply_page(mut call)?
+    }
+}
+
+priv fn is_api(path: str) -> bool { path == "/api" || path.starts_with("/api/") }
+
+/// Everything that Blood Source answers over HTTP, on an open store. This is the one place that
+/// gives handlers their services. `address` is where it listens, for the log.
+pub layer Site(db: bs.store.Handle, address: str): httpd.Site needs { httpd.Io, csqlite.Sys, bs.assets.Packed, std.Log, std.sys.Random } {
+    let stop_told: std.sync.Shared<std.sync.Atomic<u32>> = new_flag()
+    defer release_flag(move stop_told)
+
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        for r in all_routes() { b.add(r.method, r.path, r.id, r.policy)? }
+    }
+
+    fn started() { std.Log.log(.Info, "serve", "listening", [.Str("address", address)]) }
+
+    fn handle(mut call: httpd.Call) fails { httpd.Error } {
+        provide { bs.store.Database(db), bs.store.WriterOf(db), bs.system.System.Live, bs.assets.Embedded } {
+            let failed = try answer(mut call)
+            if failed is .Err(e) { reply_failure(mut call, e)? }
+        }
+    }
+
+    fn begin(mut call: httpd.Call) { set_common_headers(mut call) }
+
+    fn finished(call: httpd.Call, done: httpd.Done) {
+        log_request(call, done)
+        provide { bs.store.WriterOf(db) } {
+            if bs.store.Writer.stopped() is .Some(reason) {
+                let before = stop_told.with { told => told.swap(1, .AcqRel) }
+                if before == 0 { log_stop(reason) }
+            }
+        }
+    }
+}
+
+// A layer can only call plain functions for its own state, not generic ones.
+priv fn new_flag() -> std.sync.Shared<std.sync.Atomic<u32>> { std.sync.Shared.new_atomic<u32>(0) }
+priv fn release_flag(move flag: std.sync.Shared<std.sync.Atomic<u32>>) { std.sync.Shared.release_atomic(move flag) }
+
+/// Said once, because it does not go away before a restart.
+priv fn log_stop(reason: str) needs { std.Log } {
+    std.Log.log(.Error, "store", "the database stopped writing after an error, so that nothing is lost; check the disk, then restart the server", [
+        .Str("reason", reason),
+    ])
+}

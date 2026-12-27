@@ -18,6 +18,10 @@ pub shareable service Site {
     /// fails gets the status that [[Error]] names.
     fn handle(mut call: Call) fails { Error }
 
+    /// Runs once, when requests will be answered and signals stop the server in an orderly way. Say
+    /// here that the server is up: a signal that comes earlier ends the process at once.
+    fn started() {}
+
     /// Runs before every reply, also before those of the server itself, so that
     /// [[Call.set_header]] here reaches all of them. A request that could not be parsed has an
     /// empty path. Must not block: refusals run on the thread that accepts connections.

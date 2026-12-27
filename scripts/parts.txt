@@ -18,4 +18,4 @@ required file scripts/pack-web
 required file tests/cli/run.py
 required file tests/store/run.py
 required file tests/httpd/run.py
-later file tests/server/run.py
+required file tests/server/run.py
