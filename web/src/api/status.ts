@@ -4,10 +4,10 @@ export interface Status {
   version: string;
   /** The commit the server was built from. Empty when the build did not know it. */
   commit: string;
-  /** Whether the database answers. */
+  /** Whether the database answers and still takes changes. */
   ready: boolean;
-  /** The version of the database's tables. */
-  schema: number;
+  /** The version of the database's tables, or null when the database does not answer. */
+  schema: number | null;
 }
 
 export function getStatus(signal?: AbortSignal): Promise<Status> {
@@ -20,7 +20,7 @@ function readStatus(json: unknown): Status {
     typeof version !== 'string' ||
     typeof commit !== 'string' ||
     typeof ready !== 'boolean' ||
-    typeof schema !== 'number'
+    !(schema === null || typeof schema === 'number')
   ) {
     throw new TypeError('Not a status');
   }

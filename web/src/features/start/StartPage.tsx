@@ -153,7 +153,7 @@ function Facts(props: { status?: Status }) {
         </div>
         <div>
           <dt>Database schema</dt>
-          <dd class="num">{props.status?.schema ?? '…'}</dd>
+          <dd class="num">{props.status ? (props.status.schema ?? 'Unknown') : '…'}</dd>
         </div>
       </dl>
     </div>
