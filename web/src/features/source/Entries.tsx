@@ -1,5 +1,5 @@
 import { useLocation } from '@solidjs/router';
-import { createMemo, createSignal, For, onSettled, Show } from 'solid-js';
+import { createMemo, createSignal, For, lazy, onSettled, Show } from 'solid-js';
 import { pageAddress } from '../../api/page';
 import type { Entry, Tree } from '../../api/shapes';
 import { commitAddress, encodePath, repoAddress, shortId } from '../../app/addresses';
@@ -7,7 +7,10 @@ import { FileIcon } from '../../design/Icon';
 import { whenNear } from '../../design/near';
 import { sizes } from '../../design/sizes';
 import { Time } from '../../design/Time';
-import { LastCommitLine } from '../file/FileHead';
+import { hasManyPictures } from './is-picture';
+import { LastCommitLine } from './LastCommitLine';
+
+const Pictures = lazy(() => import('./Pictures'));
 
 /** Rows that are made and laid out together. */
 const PIECE = 100;
@@ -28,6 +31,9 @@ export function Entries(props: { tree: Tree; path: string }) {
       ? pageAddress(location.pathname)
       : `${repoAddress(repo)}/src/${point.kind}/${encodePath(point.name)}`;
   };
+  const asPictures = () =>
+    hasManyPictures(props.tree.entries) &&
+    new URLSearchParams(location.search).get('display') === 'pictures';
   const above = () => (props.path ? base().slice(0, base().lastIndexOf('/')) : undefined);
   const pieces = createMemo(() => {
     const all = props.tree.entries;
@@ -43,18 +49,35 @@ export function Entries(props: { tree: Tree; path: string }) {
       <Show when={props.tree.last}>
         {(last) => <LastCommitLine repo={props.tree.repo} commit={last()} />}
       </Show>
-      <For each={pieces()} keyed={(piece) => piece.from}>
-        {(piece) => (
-          <Piece
-            tree={props.tree}
-            entries={piece().entries}
-            from={piece().from}
-            base={base()}
-            above={piece().from === 0 ? above() : undefined}
-            only={pieces().length === 1}
-          />
-        )}
-      </For>
+      <Show when={hasManyPictures(props.tree.entries)}>
+        <nav class="tree-views" aria-label="Show as">
+          <div class="segments">
+            <a href={location.pathname} aria-current={asPictures() ? undefined : 'true'}>
+              List
+            </a>
+            <a
+              href={`${location.pathname}?display=pictures`}
+              aria-current={asPictures() ? 'true' : undefined}
+            >
+              Pictures
+            </a>
+          </div>
+        </nav>
+      </Show>
+      <Show when={!asPictures()} fallback={<Pictures entries={props.tree.entries} base={base()} />}>
+        <For each={pieces()} keyed={(piece) => piece.from}>
+          {(piece) => (
+            <Piece
+              tree={props.tree}
+              entries={piece().entries}
+              from={piece().from}
+              base={base()}
+              above={piece().from === 0 ? above() : undefined}
+              only={pieces().length === 1}
+            />
+          )}
+        </For>
+      </Show>
       <Show when={props.tree.total > props.tree.entries.length}>
         <p class="tree-cut">
           These are the first {props.tree.entries.length.toLocaleString('en-GB')} of{' '}
@@ -97,6 +120,23 @@ function Piece(props: {
   // eslint-disable-next-line solid/reactivity -- a piece never becomes another one
   const isFirst = props.from === 0;
   const [ready, setReady] = createSignal(isFirst);
+  const rows = createMemo(() =>
+    ready()
+      ? props.entries.map((entry): RowData => {
+          const commit =
+            entry.last === undefined ? undefined : props.tree.last_commits?.commits[entry.last];
+          return {
+            name: entry.name,
+            kind: entry.kind,
+            to: `${props.base}/${entry.link ?? encodeURIComponent(entry.name)}`,
+            submodule: entry.kind === 'submodule' ? shortId(entry.id) : undefined,
+            subject: commit?.subject,
+            commit: commit && commitAddress(props.tree.repo, commit.id),
+            at: commit?.committed_at,
+          };
+        })
+      : [],
+  );
   let box: HTMLElement | undefined;
   onSettled(() => {
     if (ready() || !box) return;
@@ -154,8 +194,8 @@ function Piece(props: {
                 </tr>
               )}
             </Show>
-            <For each={props.entries}>
-              {(entry) => <Row entry={entry} tree={props.tree} base={props.base} />}
+            <For each={rows()} keyed={(row) => row.name}>
+              {(row) => <Row row={row()} />}
             </For>
           </tbody>
         </table>
@@ -164,28 +204,40 @@ function Piece(props: {
   );
 }
 
-function Row(props: { entry: Entry; tree: Tree; base: string }) {
-  const commit = () =>
-    props.entry.last === undefined ? undefined : props.tree.last_commits?.commits[props.entry.last];
+/**
+ * What one row says, worked out once for all of a piece. If each row read the answer of the page
+ * by itself, thousands of readers would wait for the next one whenever somebody goes elsewhere.
+ */
+interface RowData {
+  name: string;
+  kind: Entry['kind'];
+  to: string;
+  submodule?: string;
+  subject?: string;
+  commit?: string;
+  at?: string;
+}
+
+function Row(props: { row: RowData }) {
   return (
     <tr>
       <td class="tree-name">
-        <FileIcon kind={props.entry.kind} />
-        <a href={`${props.base}/${props.entry.link ?? encodeURIComponent(props.entry.name)}`}>
-          {props.entry.name}
-          <Show when={props.entry.kind === 'submodule'}>
+        <FileIcon kind={props.row.kind} />
+        <a href={props.row.to}>
+          {props.row.name}
+          <Show when={props.row.submodule}>
             {' '}
-            <code class="muted">@ {shortId(props.entry.id)}</code>
+            <code class="muted">@ {props.row.submodule}</code>
           </Show>
         </a>
       </td>
       <td class="tree-commit">
-        <Show when={commit()}>
-          {(commit) => <a href={commitAddress(props.tree.repo, commit().id)}>{commit().subject}</a>}
+        <Show when={props.row.commit}>
+          <a href={props.row.commit}>{props.row.subject}</a>
         </Show>
       </td>
       <td class="tree-time">
-        <Show when={commit()}>{(commit) => <Time at={commit().committed_at} />}</Show>
+        <Show when={props.row.at}>{(at) => <Time at={at()} />}</Show>
       </td>
     </tr>
   );

@@ -146,9 +146,15 @@
     padding-left: var(--s2);
     overflow: hidden;
   }
-  .piece-author,
-  .piece-subject {
+  .piece-subject,
+  .piece:not(.tall) .piece-author {
     display: none;
+  }
+  .piece.tall .piece-words {
+    height: 44px;
+  }
+  .piece-author {
+    order: 2;
   }
   .piece > .piece-words:has(+ .age) {
     margin-right: 0;

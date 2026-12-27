@@ -102,6 +102,11 @@
   color: var(--muted);
 }
 
+/* Three dots are small in thin lines. */
+.file-tools [popovertarget] .icon {
+  stroke-width: 3.2;
+}
+
 /* What it is, and what one can do with it. */
 .file-head {
   display: flex;
@@ -161,18 +166,22 @@
 .file-other > p {
   overflow-wrap: anywhere;
 }
-.submodule {
+.named {
   display: grid;
   gap: var(--s2);
 }
-.submodule dt {
+.named dt {
   color: var(--muted);
 }
-.submodule dd {
+.named dd {
   display: flex;
   align-items: center;
   gap: var(--s1);
   overflow-wrap: anywhere;
+}
+
+.pointer {
+  border-bottom: 1px solid var(--line);
 }
 
 /* A ground of neither colour of ours, on which both dark and pale pictures can be seen. */

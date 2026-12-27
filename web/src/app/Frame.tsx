@@ -40,7 +40,9 @@ export function Frame(props: ParentProps) {
     (now, before) => {
       if (!before) return;
       navigated();
-      if (now.path !== before.path) {
+      // Whoever goes through a tree of files goes on there. It says itself which file it is at.
+      const inTree = document.activeElement?.closest('[role=tree]');
+      if (now.path !== before.path && !inTree) {
         (main?.querySelector<HTMLElement>('h1') ?? main)?.focus({ preventScroll: true });
       } else {
         setNews(`${document.title}. The page has changed.`);

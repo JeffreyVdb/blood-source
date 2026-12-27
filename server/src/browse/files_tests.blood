@@ -55,3 +55,9 @@ test "addresses and fields" {
     assert encoded(b"a b/\xe9#?.md") == "a%20b/%E9%23%3F.md" && decoded("a%20b/%E9%23%3F.md%2") == b"a b/\xe9#?.md%2".to_vec()
     assert with_field(b"{}", "a", b"1") == b"{\"a\":1}".to_vec() && with_field(b"{\"b\":2}", "a", b"[]") == b"{\"b\":2,\"a\":[]}".to_vec()
 }
+
+test "images in Markdown" {
+    let html = "<p><img src=\"/a/b/media/branch/main/x%20y.png\" alt=\"\"><img src=\"/a/b/media/branch/main/c&amp;d.png\"> <img src=\"/other/x.png\"><img src=\"/a/b/media/branch/main/e.png?x\"> <img src=\"/a/b/media/branch/main/cut"
+    assert sources_in(html, "/a/b/media/branch/main/") == ["/a/b/media/branch/main/x%20y.png", "/a/b/media/branch/main/c&d.png", "/a/b/media/branch/main/cut"]
+    assert sources_in("", "/a/").is_empty()
+}

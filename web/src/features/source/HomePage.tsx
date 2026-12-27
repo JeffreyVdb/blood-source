@@ -1,4 +1,4 @@
-import { createMemo, Match, Show, Switch } from 'solid-js';
+import { createMemo, lazy, Match, Show, Switch } from 'solid-js';
 import type { EmptyData } from '../../api/shapes';
 import type { HomeAnswer } from '../../api/shapes-source';
 import { Answered } from '../../app/Answered';
@@ -8,13 +8,14 @@ import { usePage } from '../../app/use-page';
 import { Icon } from '../../design/Icon';
 import { RowsShape } from '../../design/Shape';
 import { CloneMenu } from '../repository/CloneMenu';
-import { EmptyRepository } from './EmptyRepository';
 import { Entries } from './Entries';
 import { useLater } from './later';
 import { LicenceLinks } from './LicenceLinks';
 import { Readme } from './Markdown';
 import { SourceTools } from './SourceTools';
 import './source.css';
+
+const EmptyRepository = lazy(() => import('./EmptyRepository'));
 
 /** The first page of a repository: what it is, and its files at the default branch. */
 export default function HomePage() {

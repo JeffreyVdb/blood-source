@@ -47,10 +47,9 @@ export function LicenceLinks(props: { repo: Repo; point: Point; licences: Licenc
       <Show when={known().length + custom().length === 0 && mayWrite()}>
         <span class="licence none">
           <Icon name="licence" />
-          <span>
-            No licence <span class="muted">(only those who can push see this)</span>
-          </span>
+          No licence
         </span>
+        <span class="licence-hint muted small">Only those who can push see this.</span>
       </Show>
     </div>
   );

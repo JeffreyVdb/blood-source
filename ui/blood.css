@@ -348,11 +348,10 @@ pre.code{padding:var(--s4)}
 .segments a:hover{background:var(--hover)}
 .segments a[aria-current]{background:var(--ink);color:var(--sheet)}
 /* Under which licence one may use this */
-.licences{display:flex;flex-wrap:wrap;gap:var(--s2)}
+.licences{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s2)}
 .licence{display:inline-flex;align-items:center;gap:var(--s2);min-height:32px;padding:0 14px 0 10px;border:1.5px solid var(--control-edge);border-radius:var(--r-full);background:var(--sheet);color:var(--ink);font-weight:650;text-decoration:none;overflow-wrap:anywhere}
 a.licence:hover{border-color:var(--ink);background:var(--hover);color:var(--ink)}
 .licence.none{border-style:dashed}
-.licence.none .muted{font-weight:450}
 /* A long directory in pieces of 100 rows. One that is far from the screen is not laid out. */
 .tree-piece.far{min-height:calc(var(--rows)*41px);content-visibility:auto;contain-intrinsic-size:auto none auto calc(var(--rows)*41px)}
 .tree-piece+.tree-piece{border-top:1px solid var(--line)}
@@ -361,6 +360,8 @@ a.licence:hover{border-color:var(--ink);background:var(--hover);color:var(--ink)
 .dialog.side .dialog-body{grid-template-rows:auto minmax(0,1fr);height:100%;padding:var(--s3) 0 0}
 .dialog.side .dialog-body>header{padding:0 var(--s5) 0 var(--s4)}
 .dialog.side .files-tree{height:100%}
+/* A README below a long list is laid out when it comes near */
+.readme{content-visibility:auto;contain-intrinsic-size:auto none auto 1200px}
 /* What the server makes of Markdown: the classes are listed in pkg/markdown/src/markdown.blood */
 .readme .markdown{padding:var(--s5) clamp(16px,4vw,48px) var(--s6)}
 .rendered :is(h1,h2,h3,h4,h5,h6):focus,.rendered li:focus{outline:none}
@@ -377,7 +378,7 @@ a.licence:hover{border-color:var(--ink);background:var(--hover);color:var(--ink)
 .rendered .task>input{width:16px;height:16px;margin:0 .4em 0 -1.5em;vertical-align:-2px}
 .rendered i{font-style:normal}
 .rendered em{font-style:italic}
-.rendered .alert{padding:var(--s3) var(--s4);border:1.5px solid var(--control-edge);border-radius:var(--r-control)}
+.rendered .alert{min-height:0;font-size:inherit;line-height:inherit;padding:var(--s3) var(--s4);border:1.5px solid var(--control-edge);border-radius:var(--r-control)}
 .rendered .alert>*+*{margin-top:var(--s2)}
 .rendered .alert-title{font-weight:700}
 .rendered .alert.important{border-color:var(--scarlet)}

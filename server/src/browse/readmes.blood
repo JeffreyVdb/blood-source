@@ -18,9 +18,9 @@ priv struct Html { html: str }
 pub fn rendered(p: Place, base: Base, folder: bs.vcs.TreePath, id: bs.vcs.ObjectId, is_markdown: bool) -> Option<str> needs { Reading } fails { bs.vcs.Error } {
     let key = "${key_of(p, if is_markdown { "markdown" } else { "plain" }, id.hex(), folder.bytes())} ${base.links}"
     if Cache.get(key) is .Some(bytes) { return .Some(std.text.from_utf8_lossy(bytes)) }
-    let part = bs.vcs.VersionControl.read_file(p.git, id, 0, MOST_README)?
+    let part = bs.files.read(p.git, id, MOST_README)?
     if part.size > MOST_README { return .None }
-    let bs.vcs.FilePart { bytes, .. } = move part
+    let bs.files.Content { bytes, .. } = move part
     let Decoded { text, .. } = decode(move bytes)?
     let html = if is_markdown { markdown.render(text, markdown.Place { links: base.links.clone(), images: base.images.clone(), folder: folder.lossy() }) } else { markdown.plain_readme(text) }
     Cache.put(key, std.bytes.of_str(html))
@@ -89,6 +89,66 @@ priv fn decoded(text: str) -> Vec<u8> {
             out.push(text.byte(i))
             i += 1
         }
+    }
+    out
+}
+
+/// An image in Markdown that comes from the repository itself. With its size the page keeps its place free,
+/// so that nothing moves when it arrives.
+@derive(Eq, Show, std.Json)
+pub struct Image {
+    /// As it stands in the HTML, without its escapes.
+    pub src: str,
+    @std.Json(omit_empty)
+    pub width: Option<u64> = .None,
+    @std.Json(omit_empty)
+    pub height: Option<u64> = .None,
+    /// The repository has only a pointer of Git LFS there, so there is no image to show.
+    @std.Json(omit_empty)
+    pub pointer: Option<bs.files.Pointer> = .None,
+}
+
+/// So many images of one page are looked at. The others come without a size.
+priv const MOST_IMAGES: u64 = 500
+
+/// The images in `html`, which [[rendered]] made with `base`, for as long as `is_time_left` says so. Those that
+/// were looked at before cost next to nothing, so a page that is opened again soon has all of them.
+pub fn images_in(p: Place, commit: bs.vcs.ObjectId, base: Base, html: str, is_time_left: () -> bool) -> Vec<Image> needs { Reading } fails { bs.vcs.Error } {
+    let out: Vec<Image> = []
+    let seen: std.Set<str> = std.Set.new()
+    for src in sources_in(html, base.images) {
+        if out.len() >= MOST_IMAGES || !is_time_left() { break }
+        if !seen.insert(src.clone()) { continue }
+        let path = bs.vcs.TreePath.parse(decoded(src[base.images.len()..src.len()])) ?? continue
+        let e = entry(p, commit, path)? ?? continue
+        if e.kind != "file" && e.kind != "program" { continue }
+        let known = kept<Image>(key_of(p, "image", e.id, []), {
+            =>
+            let start = bs.files.read(p.git, id_in(e)?, PICTURE_BYTES)?
+            let image = Image { src: "", pointer: start.pointer.clone() }
+            if picture_of(start.bytes) is .Some(picture) {
+                image.width = picture.width
+                image.height = picture.height
+            }
+            image
+        })?
+        out.push(Image { src: src.clone(), width: known.width, height: known.height, pointer: known.pointer.clone() })
+    }
+    out
+}
+
+/// What the images in `html` point to, of those that begin with `start`. The renderer writes every image as
+/// `<img src="..."`, and everything in it that is not safe there has a `%` or `&amp;`.
+priv fn sources_in(html: str, start: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let is_before = true
+    for part in html.split("<img src=\"") {
+        if is_before { is_before = false; continue }
+        if !part.starts_with(start) { continue }
+        let end = std.bytes.find_byte(part, 0, part.len(), '"')
+        let src = part[0..end].clone().replace("&amp;", "&")
+        // What follows the path is for the browser.
+        if !src.contains("?") && !src.contains("#") { out.push(src) }
     }
     out
 }

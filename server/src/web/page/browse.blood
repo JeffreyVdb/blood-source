@@ -89,7 +89,7 @@ priv fn list(call: httpd.Call, s: bs.web.page.Shown, here: bs.web.page.Here, dir
 
 /// `Readme` of docs/WEB.md.
 @derive(std.Json)
-priv struct ReadmeShape { name: str, link: str, html: Option<str> }
+priv struct ReadmeShape { name: str, link: str, html: Option<str>, images: Vec<bs.browse.Image> }
 
 /// What the addresses in Markdown begin with, at the same branch, tag or commit as the page.
 priv fn base_of(s: bs.web.page.Shown, point: bs.web.page.PointShape) -> bs.browse.Base {
@@ -100,7 +100,14 @@ priv fn base_of(s: bs.web.page.Shown, point: bs.web.page.PointShape) -> bs.brows
 
 priv fn readme(s: bs.web.page.Shown, here: bs.web.page.Here, dir: bs.browse.Directory) -> Option<ReadmeShape> needs { bs.web.Services } fails { bs.web.Refusal } {
     let found = bs.web.from_git(try bs.browse.readme(s.place, base_of(s, here.point), here.commit, here.path, dir))?
-    if found is .Some(r) { .Some(ReadmeShape { name: r.name.clone(), link: r.link.clone(), html: r.html.clone() }) } else { .None }
+    let .Some(r) = found else { return .None }
+    .Some(ReadmeShape { name: r.name.clone(), link: r.link.clone(), html: r.html.clone(), images: images(s, here, r.html ?? "")? })
+}
+
+/// The images in Markdown, as many as can be looked at while a page waits.
+priv fn images(s: bs.web.page.Shown, here: bs.web.page.Here, html: str) -> Vec<bs.browse.Image> needs { bs.web.Services } fails { bs.web.Refusal } {
+    let until = std.sys.Clock.now() + bs.browse.PAGE_MS * 1_000_000
+    bs.web.from_git(try bs.browse.images_in(s.place, here.commit, base_of(s, here.point), html, { => std.sys.Clock.now() < until }))?
 }
 
 /// The path as an address has it, if its text does not say.
@@ -182,9 +189,11 @@ priv struct FileHead {
     link: Option<str>,
     /// `None` if it was not found in time.
     last: Option<bs.web.page.CommitLine>,
-    /// Markdown as HTML.
+    /// Markdown as HTML, and the images in it.
     @std.Json(omit_empty)
     html: Option<str>,
+    @std.Json(omit_empty)
+    images: Vec<bs.browse.Image>,
 }
 
 priv fn file(mut call: httpd.Call, move s: bs.web.page.Shown, move here: bs.web.page.Here) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
@@ -197,7 +206,8 @@ priv fn file(mut call: httpd.Call, move s: bs.web.page.Shown, move here: bs.web.
         html = bs.web.from_git(try bs.browse.rendered(s.place, base_of(s, here.point), folder, id, true))?
     }
     let last = last_of(call, s, here)?
-    let head = FileHead { page: "file", repo: s.repo, point: here.point, path: here.path.lossy(), link: link_of(here.path), last, html }
+    let images = images(s, here, html ?? "")?
+    let head = FileHead { page: "file", repo: s.repo, point: here.point, path: here.path.lossy(), link: link_of(here.path), last, html, images }
     bs.web.page.reply_encoded(mut call, bs.browse.with_field(std.bytes.of_str(std.json.encode(head)), "file", content))?
 }
 

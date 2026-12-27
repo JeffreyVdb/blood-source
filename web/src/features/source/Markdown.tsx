@@ -1,7 +1,7 @@
 import { useLocation } from '@solidjs/router';
 import { createEffect, Show } from 'solid-js';
 import type { Point, Repo } from '../../api/shapes';
-import type { Readme as ReadmeData } from '../../api/shapes-source';
+import type { Image, Readme as ReadmeData } from '../../api/shapes-source';
 import { encodePath, repoAddress } from '../../app/addresses';
 import { Icon } from '../../design/Icon';
 import { Rendered } from '../../design/Rendered';
@@ -11,8 +11,11 @@ const FILES = /^\/[^/]+\/[^/]+\/(raw|media|archive)\//;
 /** The server puts this before the name of every heading, so that none is taken for one of ours. */
 const PREFIX = 'user-content-';
 
-/** Markdown with links that work: to its headings, to other pages here, and to files. */
-export function Markdown(props: { html: string }) {
+/**
+ * Markdown with links that work: to its headings, to other pages here, and to files. Its images
+ * load when they come near the screen, and those in `images` have their place from the start.
+ */
+export function Markdown(props: { html: string; images?: Image[] }) {
   const location = useLocation();
   let box: HTMLElement | undefined;
   createEffect(
@@ -20,6 +23,15 @@ export function Markdown(props: { html: string }) {
     () => {
       for (const link of box?.querySelectorAll('a') ?? [])
         if (FILES.test(link.getAttribute('href') ?? '')) link.rel = 'external';
+    },
+  );
+  // Before the page is drawn, so nothing moves.
+  createEffect(
+    () => ({ html: props.html, images: props.images ?? [] }),
+    ({ images }) => {
+      if (!box) return;
+      prepare(box, images);
+      return reachable(box);
     },
   );
   // Also when the page comes after the address: the text was not there when the browser looked.
@@ -31,10 +43,68 @@ export function Markdown(props: { html: string }) {
     },
   );
   return (
-    <div class="markdown" ref={(element) => (box = element)}>
+    <div
+      class="markdown"
+      ref={(element) => {
+        box = element;
+        // Errors of images don't bubble, but they can be caught on their way down.
+        element.addEventListener(
+          'error',
+          ({ target }) => {
+            if (target instanceof HTMLImageElement) putLink(target, "can't be shown");
+          },
+          true,
+        );
+      }}
+    >
       <Rendered html={props.html} />
     </div>
   );
+}
+
+function prepare(box: HTMLElement, images: Image[]) {
+  const known = new Map(images.map((image) => [image.src, image]));
+  for (const img of box.querySelectorAll('img')) {
+    img.decoding = 'async';
+    const image = known.get(img.getAttribute('src') ?? '');
+    if (!image) continue;
+    const { width, height, pointer } = image;
+    if (pointer) putLink(img, 'stored with Git LFS');
+    else if (width && height) {
+      // Whoever wrote a size meant it. The shape is enough to keep the place then.
+      if (!img.hasAttribute('width') && !img.hasAttribute('height')) {
+        img.width = width;
+        img.height = height;
+      } else {
+        img.style.setProperty('aspect-ratio', `${width} / ${height}`);
+      }
+    }
+  }
+}
+
+/** Code that is wider than the page scrolls. Those without a mouse have to get there with Tab. */
+function reachable(box: HTMLElement): (() => void) | undefined {
+  if (typeof ResizeObserver === 'undefined') return undefined;
+  const observer = new ResizeObserver((all) => {
+    for (const { target } of all) {
+      if (target.scrollWidth > target.clientWidth) target.setAttribute('tabindex', '0');
+      else target.removeAttribute('tabindex');
+    }
+  });
+  for (const pre of box.querySelectorAll('pre')) observer.observe(pre);
+  return () => observer.disconnect();
+}
+
+/** In place of an image that there is none of: what it was, and the way to its file. */
+function putLink(img: HTMLImageElement, why: string) {
+  const inLink = img.closest('a') !== null;
+  const words = document.createElement(inLink ? 'span' : 'a');
+  words.className = 'remote-image';
+  words.textContent = `Image: ${img.alt || 'no description'} (${why})`;
+  const [, before, rest] =
+    /^(\/[^/]+\/[^/]+\/)media(\/.*)$/.exec(img.getAttribute('src') ?? '') ?? [];
+  if (words instanceof HTMLAnchorElement && before && rest) words.href = `${before}src${rest}`;
+  img.replaceWith(words);
 }
 
 function goTo(box: HTMLElement, hash: string) {
@@ -70,7 +140,10 @@ export function Readme(props: { repo: Repo; point: Point; readme: ReadmeData | n
           <section class="sheet readme" aria-label={readme().name}>
             <header>
               <Icon name="file" />
-              <a href={link()}>{readme().name}</a>
+              <span>
+                <a href={link()}>{readme().name}</a>
+              </span>
+              <span />
             </header>
             <Show
               when={readme().html}
@@ -80,7 +153,7 @@ export function Readme(props: { repo: Repo; point: Point; readme: ReadmeData | n
                 </p>
               }
             >
-              {(html) => <Markdown html={html()} />}
+              {(html) => <Markdown html={html()} images={readme().images} />}
             </Show>
           </section>
         );

@@ -48,6 +48,32 @@ export function CloneAddress(props: { repo: Repo }) {
   );
 }
 
+/** For repositories that got heavy: everything but the contents of files that nobody opens. */
+function PartialClone(props: { repo: Repo }) {
+  const command = () => `git clone --filter=blob:none ${cloneAddress(props.repo)}`;
+  return (
+    <div class="clone">
+      <p>
+        <strong>Clone faster</strong>
+      </p>
+      <div class="clone-line">
+        <input
+          class="input mono"
+          readonly
+          aria-label="Command for a faster clone"
+          value={command()}
+          onFocus={(event) => event.currentTarget.select()}
+        />
+        <CopyButton label="Copy the command" text={command()} />
+      </div>
+      <p class="hint">
+        Helps with a long history or many images. Git fetches the files of old versions when you
+        need them, so you need a connection then.
+      </p>
+    </div>
+  );
+}
+
 export const cloneAddress = (repo: Repo) =>
   withSsh() && repo.clone_ssh ? repo.clone_ssh : repo.clone_http;
 
@@ -68,6 +94,7 @@ export function CloneMenu(props: { repo: Repo }) {
       <p class="hint">
         In a terminal: <code>git clone</code> and this address.
       </p>
+      <PartialClone repo={props.repo} />
     </Menu>
   );
 }

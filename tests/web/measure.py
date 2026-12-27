@@ -62,6 +62,33 @@ def measure(w, name, path, cold_times, warm_times, late=()):
     print(f"| {name} | {statistics.median(cold):.1f} ms | {max(cold):.1f} ms | {statistics.median(warm):.2f} ms | {warm[int(len(warm) * .95)]:.2f} ms | {size / 1024:.1f} KB |", flush=True)
 
 
+def measure_files(w):
+    """The pages that show files: git.git, and what tests/web/source_example.py makes."""
+    history = example.History()
+    history.commit("main", example.PEOPLE["ada"], "Bring 10,000 files", [(f"all/file-{n:05}.txt", f"{n}\n") for n in range(10_000)])
+    w.add("ada", "wide", "A directory with 10,000 files", False, history.stream())
+    page = f"{V1}/page/ada"
+    print("| Answer | Cold, median | Cold, worst | Warm, median | Warm, 95% | Size |\n|---|---|---|---|---|---|")
+    code = "measured/src/branch/main/convert.c"
+    measure(w, "`file` of 2,062 lines, C", f"{page}/{code}", 5, 300)
+    measure(w, "`file` of 50,404 lines, Blood", f"{page}/showcase/src/branch/main/src/long.blood", 3, 50)
+    measure(w, "`file`, Markdown", f"{page}/measured/src/branch/main/README.md", 3, 300)
+    measure(w, "`home` with 60 images in its README", f"{page}/album", 3, 300)
+    commit = json.loads(ask_whole(w, f"{page}/measured"))["point"]["commit"]
+    for name in ("convert.c", "diff.c"):
+        late = [f"{V1}/repos/ada/measured/blame-file?ref={commit}&path={name}"]
+        measure(w, f"`blame` of `{name}`", f"{page}/measured/blame/branch/main/{name}", 3, 100, late)
+    measure(w, "`dir` of 10,000 files", f"{page}/wide/src/branch/main/all", 3, 50, [f"{V1}/repos/ada/wide/last-commits?ref={json.loads(ask_whole(w, page + '/wide'))['point']['commit']}&path=all"])
+    server = {"address": f"http://{w.server.address}"}
+    return subprocess.run(["node", str(HERE / "measure_files.mjs"), json.dumps(server)], timeout=120).returncode
+
+
+def ask_whole(w, path):
+    link = http.client.HTTPConnection(w.server.address, timeout=60)
+    link.request("GET", path)
+    return link.getresponse().read()
+
+
 def main():
     parse = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parse.add_argument("binary", type=Path)
@@ -69,6 +96,7 @@ def main():
     parse.add_argument("--branch", default="master")
     parse.add_argument("--directory", default="t", help="a large directory in it")
     parse.add_argument("--small", default="xdiff", help="an ordinary directory in it")
+    parse.add_argument("--only-files", action="store_true", help="only the pages that show files")
     said = parse.parse_args()
     example.accounts.BINARY = said.binary.resolve()
     with tempfile.TemporaryDirectory(prefix="blood-source-measure-") as top:
@@ -77,6 +105,8 @@ def main():
             w.add("ada", "measured", "A public repository", False, None)
             ref = f"refs/heads/{said.branch}"
             w.git("ada", "push", "-q", w.url("ada/measured.git", "ada", "http"), f"{ref}:refs/heads/main", cwd=said.repository.resolve())
+            if said.only_files:
+                return measure_files(w)
             link = connect(w)
             commits = {}
             for name in ("measured", "atlas"):
@@ -93,7 +123,8 @@ def main():
             measure(w, "`files` of 60,000", f"{V1}/repos/ada/atlas/files?commit={commits['atlas']}", 5, 300)
             restart(w)
             server = {"address": f"http://{w.server.address}", "directory": said.directory, "small": said.small}
-            return subprocess.run(["node", str(HERE / "measure.mjs"), json.dumps(server)], timeout=120).returncode
+            done = subprocess.run(["node", str(HERE / "measure.mjs"), json.dumps(server)], timeout=120).returncode
+            return done or measure_files(w)
         finally:
             w.close()
 

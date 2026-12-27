@@ -5,7 +5,7 @@ import { Empty } from '../../design/Empty';
 import { cloneAddress, CloneAddress } from '../repository/CloneMenu';
 
 /** A repository without a commit at its default branch: how to bring the first one. */
-export function EmptyRepository(props: { repo: Repo }) {
+export default function EmptyRepository(props: { repo: Repo }) {
   const mayPush = () => props.repo.permission !== 'read' && !props.repo.archived;
   const branch = () => props.repo.default_branch;
   return (

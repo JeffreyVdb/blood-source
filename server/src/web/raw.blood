@@ -36,8 +36,8 @@ priv fn file(mut call: httpd.Call, at: bs.web.At) needs { bs.web.Services } fail
     // A link is sent as the text it is, and not followed.
     if entry.kind is .Directory | .Submodule { fail bs.web.missing() }
     if bs.web.is_known(mut call, entry.id.hex())? { return }
-    let start = bs.web.from_git(try bs.vcs.VersionControl.read_file(at.git, entry.id, 0, LOOK_BYTES))?
-    let content = bs.web.opened(try bs.vcs.VersionControl.open_file(at.git, entry.id))?
+    let start = bs.web.from_git(try bs.files.read(at.git, entry.id, LOOK_BYTES))?
+    let content = bs.web.opened(try bs.files.open(at.git, entry.id))?
     bs.web.reply_stream(mut call, move content, bs.web.Sent {
         content_type: type_of(start), disposition: bs.web.disposition("inline", entry.name.bytes()),
     })?
@@ -54,13 +54,13 @@ priv fn page_file(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.
     let id = bs.vcs.ObjectId.parse(entry.id) ?? fail bs.web.missing()
     if bs.web.is_known(mut call, entry.id)? { return }
     let name = bs.browse.last_name(here.path)
-    let start = bs.web.from_git(try bs.vcs.VersionControl.read_file(s.at.git, id, 0, LOOK_BYTES))?
+    let start = bs.web.from_git(try bs.files.read(s.at.git, id, LOOK_BYTES))?
     let sent = bs.web.Sent { content_type: type_of(start), disposition: bs.web.disposition("inline", name.bytes()) }
     if bs.browse.picture_of(start.bytes) is .Some(picture) { sent.content_type = picture.content_type() } else if !start.is_binary && bs.browse.is_svg(name.bytes(), start.bytes) {
         sent.content_type = "image/svg+xml"
         sent.policy = bs.web.NOTHING_RUNS_IN_SVG
     } else if start.is_binary { sent.disposition = bs.web.disposition("attachment", name.bytes()) }
-    let content = bs.web.opened(try bs.vcs.VersionControl.open_file(s.at.git, id))?
+    let content = bs.web.opened(try bs.files.open(s.at.git, id))?
     bs.web.reply_stream(mut call, move content, sent)?
 }
 
@@ -68,7 +68,7 @@ priv fn page_file(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.
 priv const LOOK_BYTES: u64 = 8000
 
 /// Never what the name of the file says, such as HTML or SVG.
-priv fn type_of(start: bs.vcs.FilePart) -> str {
+priv fn type_of(start: bs.files.Content) -> str {
     if start.is_binary { return "application/octet-stream" }
     // The last character may be cut.
     let end = start.bytes.len()

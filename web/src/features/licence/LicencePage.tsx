@@ -92,9 +92,9 @@ function Summary(props: { licence: Licence }) {
         </span>
       </header>
       <div class="licence-rules">
-        <Rules title="You may" kind="may" icon="check" rules={props.licence.permitted} />
-        <Rules title="You must" kind="must" icon="issue" rules={props.licence.required} />
-        <Rules title="Not included" kind="not" icon="close" rules={props.licence.excluded} />
+        <Rules title="Permitted" kind="may" icon="check" rules={props.licence.permitted} />
+        <Rules title="Required" kind="must" icon="issue" rules={props.licence.required} />
+        <Rules title="Excluded" kind="not" icon="close" rules={props.licence.excluded} />
       </div>
       <Show when={props.licence.versions}>
         <p class="panel licence-more">{props.licence.versions}</p>

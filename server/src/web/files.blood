@@ -10,8 +10,8 @@ pub fn too_large_for_json() -> Refusal {
 }
 
 /// A whole file for an answer in JSON.
-pub fn read_whole(at: At, id: bs.vcs.ObjectId) -> bs.vcs.FilePart needs { bs.vcs.VersionControl } fails { Refusal } {
-    let part = from_git(try bs.vcs.VersionControl.read_file(at.git, id, 0, MOST_IN_JSON))?
+pub fn read_whole(at: At, id: bs.vcs.ObjectId) -> bs.files.Content needs { bs.vcs.VersionControl } fails { Refusal } {
+    let part = from_git(try bs.files.read(at.git, id, MOST_IN_JSON))?
     if part.size > MOST_IN_JSON { fail too_large_for_json() }
     part
 }

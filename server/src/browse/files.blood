@@ -56,7 +56,7 @@ priv struct Facts {
     mode: str,
     id: str,
     size: Option<u64>,
-    /// `text`, `empty`, `picture`, `binary`, `large`, `link` or `submodule`.
+    /// `text`, `empty`, `picture`, `binary`, `large`, `pointer`, `link` or `submodule`.
     what: str,
     /// Such as `Blood`, or empty.
     language: str,
@@ -69,6 +69,8 @@ priv struct Facts {
     open_end: bool,
     picture: Option<Picture>,
     target: Option<Target>,
+    /// Of a file in Git LFS. `code` is the text of the pointer then, never a picture or what the name promises.
+    pointer: Option<bs.files.Pointer>,
     /// Where the submodule comes from, as `.gitmodules` says.
     address: Option<str>,
 }
@@ -77,7 +79,7 @@ priv fn facts_of(e: Entry, what: str) -> Facts {
     let mode = match e.kind { "program" => "100755", "link" => "120000", "submodule" => "160000", _ => "100644" }
     Facts {
         kind: e.kind.clone(), mode, id: e.id.clone(), size: e.size, what: what.clone(), language: "", encoding: "", crlf: false, lines: 0, open_end: false,
-        picture: .None, target: .None, address: .None,
+        picture: .None, target: .None, pointer: .None, address: .None,
     }
 }
 
@@ -111,7 +113,8 @@ priv fn read_content(p: Place, name: bs.vcs.Text, e: Entry) -> Vec<u8> needs { R
     let size = e.size ?? 0u64
     if size == 0 { return std.bytes.of_str(std.json.encode(facts_of(e, "empty"))) }
     let is_large = size > MOST_SHOWN
-    let part = bs.vcs.VersionControl.read_file(p.git, id, 0, if is_large { PICTURE_BYTES } else { MOST_SHOWN })?
+    let part = bs.files.read(p.git, id, if is_large { PICTURE_BYTES } else { MOST_SHOWN })?
+    let pointer = part.pointer.clone()
     if picture_of(part.bytes) is .Some(picture) {
         let facts = facts_of(e, "picture")
         facts.picture = .Some(picture)
@@ -124,13 +127,14 @@ priv fn read_content(p: Place, name: bs.vcs.Text, e: Entry) -> Vec<u8> needs { R
         return std.bytes.of_str(std.json.encode(facts))
     }
     let is_drawing = is_svg(name.bytes(), part.bytes[0..std.num.min(part.bytes.len(), PICTURE_BYTES)])
-    let bs.vcs.FilePart { bytes, .. } = move part
+    let bs.files.Content { bytes, .. } = move part
     let .Some(decoded) = decode(move bytes) else { return std.bytes.of_str(std.json.encode(facts_of(e, "binary"))) }
     let Decoded { text, encoding } = move decoded
-    let facts = facts_of(e, "text")
+    let facts = facts_of(e, if pointer is .Some(_) { "pointer" } else { "text" })
+    facts.pointer = pointer.clone()
     facts.encoding = encoding
     if is_drawing { facts.picture = .Some(Picture { format: "SVG", width: .None, height: .None }) }
-    let language = highlight.language_of(title, first_line(text))
+    let language = if pointer is .Some(_) { highlight.language_of("", "") } else { highlight.language_of(title, first_line(text)) }
     let marked = highlight.highlight(move text, language)
     facts.language = marked.language.title()
     // A line feed ends a line. It does not begin one more.
@@ -173,7 +177,7 @@ priv fn first_line(text: str) -> str {
 pub fn target_of(p: Place, commit: bs.vcs.ObjectId, path: bs.vcs.TreePath, e: Entry) -> Target needs { Reading } fails { bs.vcs.Error } {
     kept<Target>(key_of(p, "target", commit.hex(), path.bytes()), {
         =>
-        let part = bs.vcs.VersionControl.read_file(p.git, id_in(e)?, 0, MOST_TARGET)?
+        let part = bs.files.read(p.git, id_in(e)?, MOST_TARGET)?
         let there = place_of_link(path, part.bytes)
         let target = Target { text: std.text.from_utf8_lossy(part.bytes), link: .None, kind: "", outside: there is .None }
         if there is .Some(to) {
@@ -233,7 +237,7 @@ priv fn submodule_address(p: Place, commit: bs.vcs.ObjectId, path: bs.vcs.TreePa
     let file = bs.vcs.TreePath.of(".gitmodules")?
     let e = (entry(p, commit, file)?)?
     if e.kind != "file" { return .None }
-    let part = bs.vcs.VersionControl.read_file(p.git, id_in(e)?, 0, PICTURE_BYTES)?
+    let part = bs.files.read(p.git, id_in(e)?, PICTURE_BYTES)?
     address_in_modules(std.text.from_utf8_lossy(part.bytes), path.lossy())
 }
 

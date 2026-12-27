@@ -2,12 +2,27 @@ import type { Code, CommitLine, DirData, HomeData, OfRepo, Point } from './shape
 
 /** The answers about files, licences and who wrote what: docs/WEB.md. */
 
+/** Git LFS keeps the file elsewhere. The repository has only this. */
+export interface Pointer {
+  sha256: string;
+  size: number;
+}
+
+/** An image of the repository in Markdown, as far as the server had time to look at it. */
+export interface Image {
+  src: string;
+  width?: number;
+  height?: number;
+  pointer?: Pointer;
+}
+
 export interface Readme {
   name: string;
   /** Its path as an address has it, percent signs included. */
   link: string;
   /** Null when it is too large or not text. */
   html: string | null;
+  images: Image[];
 }
 
 /** What the first page says about licences: names of SPDX, and files with other words. */
@@ -38,7 +53,7 @@ export interface FileFacts {
   mode: string;
   id: string;
   size: number;
-  what: 'text' | 'empty' | 'picture' | 'binary' | 'large' | 'link' | 'submodule';
+  what: 'text' | 'empty' | 'picture' | 'binary' | 'large' | 'pointer' | 'link' | 'submodule';
   language: string;
   encoding: string;
   crlf: boolean;
@@ -47,6 +62,8 @@ export interface FileFacts {
   open_end: boolean;
   picture: Picture | null;
   target: Target | null;
+  /** `code` is the text of the pointer then. */
+  pointer: Pointer | null;
   address: string | null;
   code?: Code;
 }
@@ -66,6 +83,7 @@ export interface FileAnswer extends AtFile {
   last: CommitLine | null;
   /** Markdown as it looks. */
   html?: string;
+  images?: Image[];
 }
 
 /** Neighbouring lines that came with the same commit. */

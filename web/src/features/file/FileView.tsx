@@ -11,9 +11,10 @@ import { Icon } from '../../design/Icon';
 import { readRange } from '../../design/lines';
 import { toast } from '../../design/toast';
 import { useLastCommitLater } from '../source/later';
+import { LastCommitLine } from '../source/LastCommitLine';
 import { Markdown } from '../source/Markdown';
 import { SourceTools } from '../source/SourceTools';
-import { FileHead, lastingAddress, LastCommitLine, rawAddress } from './FileHead';
+import { FileHead, lastingAddress, rawAddress } from './FileHead';
 import { filesShown, isWide, showFiles } from './files-shown';
 import { FileTree } from './FileTree';
 import { sizeInWords } from './words';
@@ -152,10 +153,40 @@ function Body(props: { data: FileAnswer }) {
       </FileHead>
       <Switch fallback={<Other data={props.data} />}>
         <Match when={!asSource() && props.data.html !== undefined}>
-          <Markdown html={props.data.html ?? ''} />
+          <Markdown html={props.data.html ?? ''} images={props.data.images} />
         </Match>
         <Match when={file().what === 'picture' || (isDrawing() && !asSource())}>
           <PictureView data={props.data} />
+        </Match>
+        <Match when={file().pointer}>
+          {(pointer) => (
+            <>
+              <div class="file-other pointer">
+                <p>
+                  <strong>Stored with Git LFS.</strong> Blood Source does not have the file itself.
+                </p>
+                <dl class="named">
+                  <div>
+                    <dt>Size</dt>
+                    <dd class="num" title={`${pointer().size.toLocaleString('en-GB')} bytes`}>
+                      {sizeInWords(pointer().size)}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>SHA-256</dt>
+                    <dd>
+                      <code>{pointer().sha256}</code>
+                      <CopyButton label="Copy the hash" text={pointer().sha256} />
+                    </dd>
+                  </div>
+                </dl>
+                <p class="muted">This is the pointer that the repository has in its place:</p>
+              </div>
+              <Show when={file().code}>
+                {(code) => <Code code={code()} label={props.data.path} />}
+              </Show>
+            </>
+          )}
         </Match>
         <Match when={file().code}>{(code) => <Code code={code()} label={props.data.path} />}</Match>
       </Switch>
@@ -237,7 +268,7 @@ function Other(props: { data: FileAnswer }) {
         </Match>
         <Match when={file().what === 'submodule'}>
           <p>This is a submodule: another repository, at one of its commits.</p>
-          <dl class="submodule">
+          <dl class="named">
             <div>
               <dt>Commit</dt>
               <dd>

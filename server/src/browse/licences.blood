@@ -71,7 +71,7 @@ priv fn find_licences(p: Place, commit: bs.vcs.ObjectId) -> Licences needs { Rea
     for (at, e) in sorted {
         let .Some((_, end)) = follow(p, commit, at, e)? else { continue }
         let id = id_in(end)?
-        let part = bs.vcs.VersionControl.read_file(p.git, id, 0, LICENCE_BYTES)?
+        let part = bs.files.read(p.git, id, LICENCE_BYTES)?
         let reading = bs.licences.read(e.name, part.bytes)
         let (word, found): (str, Vec<bs.licences.Found>) = match reading { .Empty => ("empty", []), .Known(all) => ("known", all.clone()), .Custom { contains } => ("custom", contains.clone()) }
         files.push(LicenceFile { path: at.lossy(), link: encoded(at.bytes()), id: end.id.clone(), reading: word, licences: [f.spdx() for f in found] })
@@ -91,8 +91,8 @@ priv fn offer_of(f: bs.licences.Found) -> LicenceOffer {
 
 /// The text of a licence, and whether there is more of it.
 pub fn licence_text(p: Place, f: LicenceFile) -> (str, bool) needs { Reading } fails { bs.vcs.Error } {
-    let part = bs.vcs.VersionControl.read_file(p.git, bs.vcs.ObjectId.parse(f.id) ?? fail bs.vcs.Error.NotFound, 0, LICENCE_BYTES)?
+    let part = bs.files.read(p.git, bs.vcs.ObjectId.parse(f.id) ?? fail bs.vcs.Error.NotFound, LICENCE_BYTES)?
     let is_cut = part.size > part.bytes.len()
-    let bs.vcs.FilePart { bytes, .. } = move part
+    let bs.files.Content { bytes, .. } = move part
     (if decode(move bytes) is .Some(d) { d.text.clone() } else { "" }, is_cut)
 }

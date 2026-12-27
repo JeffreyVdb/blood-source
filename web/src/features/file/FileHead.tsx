@@ -1,14 +1,11 @@
 import type { JSX } from '@solidjs/web';
 import { Show } from 'solid-js';
-import type { CommitLine, Repo } from '../../api/shapes';
 import type { AtFile, FileFacts } from '../../api/shapes-source';
-import { commitAddress, placeAddress, shortId } from '../../app/addresses';
-import { Author } from '../../design/Avatar';
+import { placeAddress } from '../../app/addresses';
 import { copyText } from '../../design/copy';
 import { CopyButton } from '../../design/CopyButton';
 import { Icon } from '../../design/Icon';
 import { Menu } from '../../design/Menu';
-import { Time } from '../../design/Time';
 import { toast } from '../../design/toast';
 import { sizeInWords } from './words';
 
@@ -24,26 +21,6 @@ export function textOf(file: FileFacts): string {
   return file.open_end || !text ? text : `${text}\n`;
 }
 
-/** The commit that changed something last, on one line. */
-export function LastCommitLine(props: { repo: Repo; commit: CommitLine }) {
-  const address = () => commitAddress(props.repo, props.commit.id);
-  return (
-    <header class="last-commit">
-      <Author of={props.commit.author} />
-      <a class="last-subject" href={address()}>
-        {props.commit.subject}
-      </a>
-      <span class="last-when">
-        <a class="last-id" href={address()}>
-          <span class="sr">Commit </span>
-          <code>{shortId(props.commit.id)}</code>
-        </a>
-        <Time at={props.commit.committed_at} />
-      </span>
-    </header>
-  );
-}
-
 /** What a file is, and what one can do with it. */
 export function FileHead(props: {
   at: AtFile;
@@ -52,7 +29,7 @@ export function FileHead(props: {
   children?: JSX.Element;
 }) {
   const file = () => props.at.file;
-  const hasText = () => file().what === 'text' && file().code !== undefined;
+  const hasText = () => file().code !== undefined;
   const isBlob = () => file().kind === 'file' || file().kind === 'program';
   const name = () => props.at.path.slice(props.at.path.lastIndexOf('/') + 1);
   const copy = async (text: string, words: string) =>

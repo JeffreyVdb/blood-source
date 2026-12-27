@@ -134,7 +134,7 @@ function Piece(props: {
 }) {
   return (
     <div
-      class={['piece', { start: props.isStart }]}
+      class={['piece', { start: props.isStart, tall: props.lines > 1 }]}
       ref={sizes(() => ({ first: props.first, lines: props.lines }))}
     >
       <Show when={props.commit} fallback={<span class="piece-words muted">Older</span>}>

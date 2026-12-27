@@ -2,7 +2,8 @@
 
 ada/showcase has one of everything that a file can be: pictures, drawings with a script in them, links,
 a submodule, odd encodings and names, long files, a README that uses all of Markdown, and hostile text.
-ada/seal is the same with SHA-256. bo/patchwork has several licences, and one that nobody knows.
+ada/seal is the same with SHA-256. ada/album has 300 pictures in a folder, 60 of them in its README, and
+one of which the repository has only a pointer of Git LFS. bo/patchwork has several licences, and one that nobody knows.
 """
 
 import struct
@@ -129,9 +130,19 @@ def patchwork(e):
     return e.small("Patchwork", e.PEOPLE["bo"], [("LICENSE-MIT", e.LICENCE), ("LICENSE-ISC", ISC), ("COPYING.pictures", f"Ask Bo before you print a picture. {XSS}\n")])
 
 
+POINTER = "version https://git-lfs.github.com/spec/v1\noid sha256:4d7a214614ab2935c943f9e0ff69d22eadbb8f32b1258daaa5e2ca24d17e2393\nsize 7340032\n"
+
+
+def album(e):
+    shots = [(f"shots/shot-{n:03}.png", png(320 + n, 200 + n % 90)) for n in range(300)]
+    readme = "# Album\n\n![A large photo](photos/large.png)\n\n" + "\n\n".join(f"![Shot {n}](shots/shot-{n:03}.png)" for n in range(60)) + "\n\n## The end\n"
+    return e.small("Album", e.PEOPLE["ada"], [("README.md", readme), ("photos/large.png", POINTER), *shots])
+
+
 def add(w, e):
     e.ID_LENGTH = 40
     w.add("ada", "showcase", "One of everything that a file can be", False, showcase(e))
+    w.add("ada", "album", "Many pictures", False, album(e))
     w.add("bo", "patchwork", "Parts under several licences", False, patchwork(e))
     e.ID_LENGTH = 64
     add_sha256(w, "ada", "seal", "The showcase, with SHA-256", showcase(e))
