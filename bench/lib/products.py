@@ -30,7 +30,7 @@ COMMON = {
 DURABLE = {"git.config": {"core.fsync": "all", "core.fsyncMethod": "fsync"}}
 # What Blood Source has not got yet is switched off, as far as there is a documented setting for it.
 LEAN = {
-    "repository": {"DISABLED_REPO_UNITS": "repo.issues,repo.ext_issues,repo.pulls,repo.wiki,repo.ext_wiki,repo.projects,repo.packages,repo.actions,repo.releases"},
+    "repository": {"DISABLED_REPO_UNITS": "repo.ext_issues,repo.wiki,repo.ext_wiki,repo.packages,repo.actions,repo.releases"},
     "actions": {"ENABLED": "false"},
     "packages": {"ENABLED": "false"},
     "mirror": {"ENABLED": "false"},
