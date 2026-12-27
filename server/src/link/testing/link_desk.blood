@@ -1,0 +1,227 @@
+/// A program for `tests/link` and `tests/ssh`: it answers on the local sockets as the server does, with
+/// simple stand-ins for the parts that know accounts and repositories. It is not part of `blood-source`.
+///
+///     link_desk DATA SOCKET USER KEYS REPOSITORIES [SESSIONS [DRAIN_MS [FIRST_MS [IDLE_MS [WAITING]]]]]
+///
+/// `KEYS` is a file with lines of a number, a type and a key. `REPOSITORIES` has bare repositories at
+/// `OWNER/NAME.git`. Those of the owner `test` are no repositories but ways to behave: see `play`.
+namespace bs.testing.link_desk
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, bs.link.Users } {
+        provide { bs.system.LogOutput(.Info, bs.system.log_shape(.Text)) } { start(std.os.args()) }
+    }
+}
+
+priv fn start(args: Vec<str>) -> u8 needs { bs.link.Host, bs.link.Users, std.sys.Unix, std.sys.Signals, std.sys.Stdio } {
+    if args.len() < 5 {
+        std.sys.Stdio.eprintln("usage: link_desk DATA SOCKET USER KEYS REPOSITORIES [SESSIONS [DRAIN_MS [FIRST_MS [IDLE_MS [WAITING]]]]]")
+        return 2
+    }
+    let limits = bs.link.Limits {
+        sessions: number(args, 5, 4),
+        drain_ms: number(args, 6, 2000),
+        first_ms: number(args, 7, 1000),
+        idle_ms: number(args, 8, 20_000),
+        waiting: number(args, 9, 8),
+    }
+    let uid = (bs.link.user_id(args[2]) ?? Option<u32>.None) ?? {
+        std.sys.Stdio.eprintln("no user ${args[2]}")
+        return 1
+    }
+    let doors = Vec.new_linear<bs.link.Door>()
+    let failed: Option<bs.link.DoorError> = .None
+    for (path, purpose, mode) in [(args[1].clone(), bs.link.Purpose.Ssh, 438u32), (bs.link.control_socket(args[0]), .Control, 384)] {
+        match try bs.link.open_door(path, purpose, mode, [uid]) {
+            .Ok(door) => doors.push_linear(move door),
+            .Err(e) => { failed = .Some(e) },
+        }
+    }
+    if failed is .Some(e) {
+        std.sys.Stdio.eprintln("refused $e")
+        for d in move doors { bs.link.Door.close(move d) }
+        return 1
+    }
+    run(move doors, args, limits)
+    std.sys.Stdio.eprintln("ended")
+    0
+}
+
+priv fn number(args: [str], at: u64, fallback: u64) -> u64 {
+    if at >= args.len() { return fallback }
+    std.num.parse_u64(args[at]) ?? fallback
+}
+
+priv fn run(move doors: Vec<bs.link.Door>, args: Vec<str>, limits: bs.link.Limits) needs { bs.link.Host, std.sys.Signals, std.sys.Stdio } {
+    let signals = std.sys.Signals.open([.Int, .Term]) catch {
+        std.sys.IoError { .. } => {
+            for d in move doors { bs.link.Door.close(move d) }
+            return
+        },
+    }
+    defer signals.close() ?? ()
+    let stopper = httpd.Stopper.new()
+    defer stopper.release()
+    let finish = bs.link.Finish.new()
+    defer finish.release()
+    let entry = bs.link.begin(move doors, args[2], stopper, finish, limits)
+    scope {
+        let link = fork {
+            provide { KeysIn(args[3]), GitIn(args[4]), Hooks, Echo } { bs.link.serve(entry) }
+        }
+        std.sys.Stdio.eprintln("ready")
+        while (std.sys.Signals.wait(signals, .None) ?? Option<std.sys.Signal>.None) is .None {}
+        stopper.stop()
+        finish.tell()
+        std.tasks.Task.join_ok(move link)
+    }
+    bs.link.end(move entry)
+}
+
+/// Looks keys up in a file, each time anew.
+layer KeysIn(path: str): bs.link.Keys needs { std.sys.Fs } {
+    fn find(kind: str, content: str) -> Option<i64> fails { bs.link.NotNow } {
+        let text = std.sys.Fs.read_text(path) catch { _ => fail bs.link.NotNow { message: "The keys cannot be read now." } }
+        for line in text.lines() {
+            let words = line.split(" ")
+            if words.len() == 3 && words[1] == kind && words[2] == content { return .Some(std.num.parse_i64(words[0]) ?? 0) }
+        }
+        .None
+    }
+}
+
+layer Echo: bs.link.Admin {
+    fn answer(request: str) -> str fails { bs.link.NotNow } {
+        if request.contains("fail") { fail bs.link.NotNow { message: "Not now." } }
+        request.clone()
+    }
+}
+
+/// Refuses pushes that name a ref with "refuse" in it, or that have another secret than "secret".
+layer Hooks: bs.link.Hooks {
+    fn pre_receive(hook: bs.link.Hook, changes: [bs.link.RefChange]) fails { bs.link.NotAllowed } {
+        if hook.secret != "secret" { fail bs.link.NotAllowed { message: "This is not the hook of push ${hook.push}." } }
+        for c in changes {
+            if c.name.contains("refuse") { fail bs.link.NotAllowed { message: "${c.name} is one of ${changes.len()} and refused." } }
+        }
+    }
+}
+
+/// Runs Git in a directory with repositories.
+layer GitIn(root: str): bs.link.Sessions needs { bs.link.Wire, std.sys.Process, std.Log } {
+    fn run(asked: bs.link.Session, stream: bs.link.Stream) -> u8 fails { bs.link.Lost } {
+        match asked.command {
+            .Hello => {
+                stream.say("Hello, owner of key ${asked.key} at ${asked.address}. There is no shell here.")?
+                0
+            },
+            .Git { service, owner, name } => if owner == "test" {
+                let ended = try play(name, stream)
+                if ended is .Err(e) { std.Log.log(.Info, "desk", "$name ended by $e") }
+                ended?
+            } else {
+                git(service, "$root/$owner/$name.git", asked.protocol, stream)?
+            },
+        }
+    }
+}
+
+priv fn play(name: str, stream: bs.link.Stream) -> u8 needs { bs.link.Wire } fails { bs.link.Lost } {
+    let bytes = std.bytes.Bytes.new()
+    match name {
+        // Gives back what comes in.
+        "echo" => {
+            while stream.read(mut bytes, 100_000)? > 0 {
+                stream.output(bytes)?
+                bytes.clear()
+            }
+            stream.say("done")?
+            0
+        },
+        "exit-7" => {
+            stream.output(b"out\n")?
+            stream.errors(b"err\n")?
+            7
+        },
+        // Reads everything, then says nothing for ever.
+        "quiet" => {
+            stream.say("quiet")?
+            while stream.read(mut bytes, 100_000)? > 0 { bytes.clear() }
+            loop {
+                if stream.watch(100) is .Some(lost) { fail lost }
+            }
+        },
+        // Waits for input that may never come.
+        "hold" => {
+            stream.say("hold")?
+            while stream.read(mut bytes, 100_000)? > 0 { bytes.clear() }
+            0
+        },
+        "flood" => {
+            bytes.resize(200_000, 'x')
+            while true { stream.output(bytes)? }
+            0
+        },
+        // Pays no attention to anything.
+        "stubborn" => {
+            stream.say("stubborn")?
+            while true { std.time.sleep(std.time.millis(50)) }
+            0
+        },
+        _ => {
+            stream.say("The owner test has nothing called $name.")?
+            1
+        },
+    }
+}
+
+/// One thread for both directions, which is slow but simple.
+priv fn git(service: bs.link.GitService, directory: str, protocol: str, stream: bs.link.Stream) -> u8 needs { bs.link.Wire, std.sys.Process } fails { bs.link.Lost } {
+    let command = std.sys.command("git")
+    command.args = [service.word(), directory.clone()]
+    command.env = .Some(["PATH=/usr/bin:/bin", "HOME=/nonexistent", "GIT_PROTOCOL=$protocol"])
+    let child = std.sys.spawn_io(command, std.sys.SpawnOptions.piped()) catch {
+        std.sys.IoError { .. } => {
+            stream.say("Git cannot be started.")?
+            return 1
+        },
+    }
+    match try relay(mut child, stream) {
+        .Ok(_) => (),
+        .Err(e) => {
+            std.sys.IoChild.abort(move child)
+            fail e
+        },
+    }
+    match std.sys.IoChild.close_exit(move child) catch { std.sys.IoError { .. } => return 1 } {
+        .Code { code } => code,
+        _ => 128,
+    }
+}
+
+priv fn relay(mut child: std.sys.IoChild, stream: bs.link.Stream) needs { bs.link.Wire, std.sys.Process } fails { bs.link.Lost } {
+    let bytes = std.bytes.Bytes.new()
+    let input = true
+    let (out, err) = (true, true)
+    while out || err {
+        bytes.clear()
+        if out {
+            let got = try child.read_stdout_within(mut bytes, if input { 2_000_000 } else { 20_000_000 })
+            if got is .Ok(n) { if n > 0 { stream.output(bytes)? } else { out = false } } else if got is .Err(e) && !(e.kind is .TimedOut) { out = false }
+        }
+        bytes.clear()
+        if err {
+            let got = try child.read_stderr_within(mut bytes, 0)
+            if got is .Ok(n) { if n > 0 { stream.errors(bytes)? } else { err = false } } else if got is .Err(e) && !(e.kind is .TimedOut) { err = false }
+        }
+        bytes.clear()
+        if input {
+            if stream.try_read(mut bytes, 65_536)? is .Some(n) {
+                if n > 0 { child.write_all(bytes) ?? () } else {
+                    child.close_stdin()
+                    input = false
+                }
+            }
+        } else if stream.watch(0) is .Some(lost) { fail lost }
+    }
+}

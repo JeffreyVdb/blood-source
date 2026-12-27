@@ -73,6 +73,14 @@ them."#)
 The server must be stopped. A directory that is not empty is refused, so nothing
 is ever overwritten. Name another one with --data."#)
     Restore(RestoreArguments),
+    @cli.Command(help: r#"Answer sshd, for Git over SSH
+
+Nobody types these commands. sshd runs them, as docs/SSH.md sets it up."#)
+    Ssh(SshArguments),
+    @cli.Command(help: r#"Answer Git, for the hooks of repositories
+
+Nobody types this command. Git runs it while the server handles a push."#)
+    Hook(HookArguments),
     @cli.Command(help: "Show the version")
     Version(VersionArguments),
     @cli.Command(help: "Explain a command, or list the settings")
@@ -83,7 +91,7 @@ is ever overwritten. Name another one with --data."#)
 pub bundle Machine = {
     std.Log, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random,
     std.sys.Signals, std.sys.Stdio, std.os.Libc, std.tasks.Tasks, csqlite.Sys, httpd.Io, httpd.Sys, bs.assets.Packed,
-    bs.ops.Disk,
+    bs.ops.Disk, bs.link.Users, std.sys.Unix,
 }
 
 priv fn dispatch(globals: Globals, command: Command) -> Exit needs { Machine } fails { Problem } {
@@ -93,6 +101,8 @@ priv fn dispatch(globals: Globals, command: Command) -> Exit needs { Machine } f
         .Doctor(a) => doctor(globals, a)?,
         .Backup(a) => backup(globals, a)?,
         .Restore(a) => restore(globals, a)?,
+        .Ssh(a) => ssh(a)?,
+        .Hook(a) => hook(a)?,
         .Version(a) => version(a)?,
         .Help(a) => help(a)?,
     }

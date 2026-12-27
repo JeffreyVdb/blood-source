@@ -1,0 +1,164 @@
+/// The two sockets on disk: making them, replacing what a crash left, and reaching them.
+namespace bs.link
+
+/// What a socket is for, and so which requests it takes.
+@derive(Copy, Eq, Show)
+pub enum Purpose {
+    /// `control.sock` in the data directory: hooks of Git, and `blood-source admin`.
+    Control,
+    /// `ssh.socket`: the commands that sshd runs.
+    Ssh,
+}
+
+/// A socket that listens. It has to be closed.
+pub linear struct Door {
+    priv fd: std.os.Fd,
+    priv purpose: Purpose,
+    priv path: str,
+    /// Our file, so that closing does not take away that of somebody else.
+    priv file: Option<std.sys.FileId>,
+    /// The users who may connect, besides root and the user of this process.
+    priv others: Vec<u32>,
+}
+
+/// Why there is no socket.
+@derive(Eq, Show)
+pub enum DoorError {
+    /// Another server answers there.
+    InUse { path: str },
+    /// Something is there that is no socket. It stays as it is.
+    NotASocket { path: str },
+    /// Others could put a socket of their own in its place.
+    OpenDirectory { path: str },
+    NameTooLong { path: str },
+    System { path: str, kind: std.sys.IoKind },
+}
+
+/// The control socket of a data directory.
+pub fn control_socket(data: str) -> str { std.path.join(data, "control.sock") }
+
+/// The users of this machine, by name.
+pub shareable extern service Users {
+    priv fn find(@ptr name: [u8], mut uid: UserId) -> i32 = "bs_link_user"
+}
+
+@derive(Copy)
+@repr(C)
+priv struct UserId { value: u32 }
+
+/// The number of the user `name`, or `None` if this machine does not know such a user.
+pub fn user_id(name: str) -> Option<u32> needs { Users } fails { std.sys.IoError } {
+    let text = std.bytes.Bytes.new()
+    text.push_str(name)
+    text.push_byte(0)
+    let out = UserId { value: 0 }
+    let code = Users.find(text.view_of(), mut out)
+    if code == 0 { return .Some(out.value) }
+    if code != std.os.ENOENT { fail std.sys.io_of(code, name) }
+    .None
+}
+
+/// How long a path may be to be used as it is. The system takes 107 bytes, and making a socket needs
+/// some more for a moment. A longer path goes through its open directory.
+priv const PLAIN_PATH: u64 = 60
+
+/// Connections that wait to be accepted.
+priv const BACKLOG: i32 = 128
+
+/// The part of a mode that says what a file is, and its value for a socket.
+priv const FILE_TYPE: u32 = 61440 // 0170000
+priv const SOCKET: u32 = 49152 // 0140000
+
+priv const LOCK_TRIES: u64 = 25
+priv const LOCK_PAUSE_MS: i64 = 40
+
+/// Makes the socket `path`, with the rights `mode`. A socket that nobody listens on is what a crash
+/// left, and is replaced. Nothing else is ever removed.
+pub fn open_door(path: str, purpose: Purpose, mode: u32, move others: Vec<u32>) -> Door needs {
+    std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, std.os.Libc,
+} fails { DoorError } {
+    try {
+        let parent = std.path.parent(path) ?? "/"
+        let leaf = leaf_of(path)
+        if leaf.len() > PLAIN_PATH { fail DoorError.NameTooLong { path: path.clone() } }
+        let directory = std.sys.Fs.open(parent, .ReadNonBlock)?
+        defer std.sys.Fs.close_quiet(move directory)
+        refuse_open_directory(directory, parent)?
+        // Two servers that find the same leftover must not remove each other's new socket. Closing
+        // the directory gives the lock back.
+        lock_directory(directory)?
+        let near = if path.len() <= PLAIN_PATH { path.clone() } else { "/proc/self/fd/${directory.borrow().raw_fd()}/$leaf" }
+        clear_leftover(near, path)?
+        let fd = std.sys.Unix.listen_with_mode(near, BACKLOG, mode)?
+        errdefer std.sys.Net.close_quiet(move fd)
+        std.sys.Net.set_nonblocking(fd, true)?
+        let file = std.sys.Fs.stat(near)?.file_id()
+        Door { fd, purpose, path: path.clone(), file, others }
+    } catch {
+        std.sys.IoError { kind, .. } => fail DoorError.System { path: path.clone(), kind },
+        e => fail e,
+    }
+}
+
+/// Stops listening and removes the socket, if it is still ours.
+pub fn Door.close(move d: Door) needs { std.sys.Net, std.sys.Fs } {
+    let Door { fd, path, file, .. } = move d
+    let mine = try { std.sys.Fs.stat(path)?.file_id() == file } catch { std.sys.IoError { .. } => false }
+    // One that stays does no harm: the next start replaces it.
+    if mine { std.sys.Fs.remove(path) ?? () }
+    std.sys.Net.close_quiet(move fd)
+}
+
+/// Whoever may write to the directory of a socket can put another one there, and tell sshd which keys
+/// are good.
+priv fn refuse_open_directory(directory: std.os.Fd, path: str) needs { std.sys.Fs, std.os.Libc } fails { DoorError, std.sys.IoError } {
+    let st = std.sys.Fs.stat_fd(directory)?
+    if !(st.kind is .Dir) { fail std.sys.io(.NotDir, path) }
+    let owner = std.sys.stat_uid(directory.fstat() catch { e => fail std.sys.io_of(e.code, path) })
+    let safe = owner == 0 || owner == (std.os.current_euid() ?? 0)
+    if !safe || st.mode.to_u32() & 18 != 0 { fail DoorError.OpenDirectory { path: path.clone() } }
+}
+
+priv fn lock_directory(directory: std.os.Fd) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    for attempt in 1..=LOCK_TRIES {
+        match try std.sys.Fs.lock(directory, .ExclusiveNonBlocking) {
+            .Ok(_) => return,
+            .Err(e) => if !(e.kind is .WouldBlock) || attempt == LOCK_TRIES { fail e },
+        }
+        std.time.sleep(std.time.millis(LOCK_PAUSE_MS))
+    }
+}
+
+/// Removes a socket on which nobody listens. `near` is how to reach `path`.
+priv fn clear_leftover(near: str, path: str) needs { std.sys.Fs, std.sys.Net, std.os.Libc } fails { DoorError, std.sys.IoError } {
+    let found = match try std.sys.Fs.stat(near) {
+        .Ok(st) => st,
+        .Err(e) => if e.kind is .NotFound { return } else { fail e },
+    }
+    if found.mode.to_u32() & FILE_TYPE != SOCKET { fail DoorError.NotASocket { path: path.clone() } }
+    // Without waiting: a server that is too busy to answer is a living one.
+    match try std.os.unix_connect_nonblocking(near) {
+        .Ok(fd) => {
+            std.sys.Net.close_quiet(move fd)
+            fail DoorError.InUse { path: path.clone() }
+        },
+        .Err(e) => if e.code == std.os.EAGAIN { fail DoorError.InUse { path: path.clone() } } else if e.code != std.os.ECONNREFUSED { fail std.sys.io_of(e.code, path) },
+    }
+    std.sys.Fs.remove(near)?
+}
+
+/// What comes after the last slash.
+priv fn leaf_of(path: str) -> str {
+    let parts = path.split("/")
+    parts[parts.len() - 1].clone()
+}
+
+/// Connects to a socket, however long its path is.
+priv fn reach(path: str) -> std.os.Fd needs { std.sys.Fs, std.sys.Unix } fails { std.sys.IoError } {
+    if path.len() <= std.os.UNIX_PATH_MAX { return std.sys.Unix.connect(path)? }
+    let parent = std.path.parent(path) ?? "/"
+    let leaf = leaf_of(path)
+    let directory = std.sys.Fs.open(parent, .ReadNonBlock)?
+    defer std.sys.Fs.close_quiet(move directory)
+    std.sys.Unix.connect("/proc/self/fd/${directory.borrow().raw_fd()}/$leaf")?
+}

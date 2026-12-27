@@ -32,6 +32,11 @@ Blood Source takes each setting from the first place that has it:
 | `http.listen` | `BLOOD_SOURCE_HTTP_LISTEN` | `--listen` | `127.0.0.1:3000` | Address and port to listen on. IPv6 goes in brackets: `[::1]:3000`. Port 0 takes any free port |
 | `http.workers` | `BLOOD_SOURCE_HTTP_WORKERS` | `--workers` | `64` | How many requests are answered at the same time, 1 to 4096. The highest number for your machine can be lower, because it depends on the number of processor cores. If yours is too high, the server says so and does not start |
 | `http.drain_seconds` | `BLOOD_SOURCE_HTTP_DRAIN_SECONDS` | `--drain-seconds` | `30` | How long running requests may take to finish on shutdown, 0 to 3600 |
+| `ssh.socket` | `BLOOD_SOURCE_SSH_SOCKET` | none | not set | The socket through which sshd reaches the server, such as `/run/blood-source/ssh.sock`, in a directory of its own. Without it there is no Git over SSH. [SSH.md](SSH.md) has the whole setup |
+| `ssh.user` | `BLOOD_SOURCE_SSH_USER` | none | `git` | The user of this machine whom people log in as for Git over SSH. It has to exist, and it cannot be `root` |
+| `ssh.host` | `BLOOD_SOURCE_SSH_HOST` | none | not set | The host in SSH addresses for cloning. Not set, it is the one of `public_url` |
+| `ssh.port` | `BLOOD_SOURCE_SSH_PORT` | none | `22` | The port in SSH addresses for cloning. It is sshd that listens on it, so this changes only what people are shown |
+| `ssh.sessions` | `BLOOD_SOURCE_SSH_SESSIONS` | none | `32` | How many people can use Git over SSH at the same time, 1 to 1024. One key gets three quarters of that at most. Each needs two threads, so the highest number depends on the machine, as for `http.workers` |
 | `log.level` | `BLOOD_SOURCE_LOG_LEVEL` | `--log-level` | `info` | The lowest log level to write: `trace`, `debug`, `info`, `warn` or `error` |
 | `log.format` | `BLOOD_SOURCE_LOG_FORMAT` | `--log-format` | `text` | `text` for people, `json` for machines |
 
