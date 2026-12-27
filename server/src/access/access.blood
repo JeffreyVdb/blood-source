@@ -142,8 +142,10 @@ pub enum Action {
     ReadAccount,
     /// What only the account itself sees, such as its email addresses.
     ReadOwnAccount,
-    /// Change the profile, create repositories and organisations.
+    /// Change the profile, create repositories.
     WriteOwnAccount,
+    /// Found an organisation. Its first owner is this account.
+    CreateOrganisation,
     /// Passwords, tokens, keys, sessions, identities, agents: whatever lets somebody in.
     ManageCredentials,
 
@@ -283,6 +285,7 @@ priv fn on_account(who: Subject, action: Action, id: i64, belongs_to: Option<i64
     let own = itself || belongs_to == .Some(account.id) || who.is_operator()
     match action {
         .ReadOwnAccount => if own { with_scope(who, .User, false) } else { .Refuse(.Permission) },
+        .CreateOrganisation => if own && !is_limited(who) { with_scope(who, .Organization, true) } else { .Refuse(.Permission) },
         .WriteOwnAccount => if own && !is_limited(who) { with_scope(who, .User, true) } else { .Refuse(.Permission) },
         // An agent cannot give itself keys either.
         .ManageCredentials => if !own || account.belongs_to is .Some(_) { .Refuse(.Permission) }

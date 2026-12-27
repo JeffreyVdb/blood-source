@@ -221,6 +221,16 @@ test "the operator of the server manages every account" {
     assert !token.is_operator() && !admin(.Person).is_operator() && !Subject.Stranger.is_operator()
 }
 
+test "creating an organisation needs the scope for organisations" {
+    let itself: Target = .Account { id: PERSON, belongs_to: .None }
+    assert letter(decide(person(.Person), .CreateOrganisation, itself)) == "+"
+    assert letter(decide(person(token(.Organization, true)), .CreateOrganisation, itself)) == "+"
+    assert letter(decide(person(token(.Organization, false)), .CreateOrganisation, itself)) == "T"
+    assert letter(decide(person(token(.User, true)), .CreateOrganisation, itself)) == "T"
+    assert letter(decide(person(.Person), .CreateOrganisation, .Account { id: 8, belongs_to: .None })) == "-"
+    assert letter(decide(.Stranger, .CreateOrganisation, itself)) == "S"
+}
+
 test "the site" {
     assert decide(.Stranger, .ReadSite, .Site) == .Allow
     assert letter(decide(.Stranger, .AdminSite, .Site)) == "S"
@@ -238,7 +248,8 @@ test "an action on the wrong kind of target is never allowed" {
     let all: Vec<Action> = [
         .ReadRepository, .WriteRepository, .AdminRepository, .ArchiveRepository, .OwnRepository, .UndeleteRepository,
         .ReadOrganisation, .ReadMembers, .CreateInOrganisation, .AdminOrganisation,
-        .ReadAccount, .ReadOwnAccount, .WriteOwnAccount, .ManageCredentials, .ReadSite, .AdminSite,
+        .ReadAccount, .ReadOwnAccount, .WriteOwnAccount, .ManageCredentials,
+        .CreateOrganisation, .ReadSite, .AdminSite,
     ]
     let who = admin(.Person)
     let allowed: Vec<u64> = []
@@ -249,5 +260,5 @@ test "an action on the wrong kind of target is never allowed" {
         for a in all { if decide(who, a, t) == .Allow { n += 1 } }
         allowed.push(n)
     }
-    assert allowed == [5, 4, 4, 2]
+    assert allowed == [5, 4, 5, 2]
 }
