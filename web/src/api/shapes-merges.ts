@@ -205,6 +205,8 @@ export interface Merging {
   update: 'merge' | 'rebase';
   may_delete_branch: boolean;
   may_restore_branch: boolean;
+  /** It can go with the merge. */
+  may_delete_after: boolean;
   /** Null if the branch is not of a fork. */
   maintainers_may_edit: boolean | null;
   may_let_maintainers: boolean;

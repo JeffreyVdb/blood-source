@@ -140,10 +140,16 @@ export function MergeForm(props: { data: MergeData; offer?: Offer }) {
                   rows={5}
                 />
               </Show>
-              <label class="check">
-                <input type="checkbox" name="delete" checked={props.data.merging.deletes_branch} />
-                {t.deleteAfter({ branch: props.data.merge.head.branch })}
-              </label>
+              <Show when={props.data.merging.may_delete_after}>
+                <label class="check">
+                  <input
+                    type="checkbox"
+                    name="delete"
+                    checked={props.data.merging.deletes_branch}
+                  />
+                  {t.deleteAfter({ branch: props.data.merge.head.branch })}
+                </label>
+              </Show>
               <Show when={offer().isForced && offer().now}>
                 <p class="notice wait">
                   <Icon name="lock" />

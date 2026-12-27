@@ -76,6 +76,8 @@ priv struct MergingShape {
     update: str,
     may_delete_branch: bool,
     may_restore_branch: bool,
+    /// Whether it can go with the merge.
+    may_delete_after: bool,
     /// Whether maintainers may push to the branch of a fork. Null if that is not asked.
     maintainers_may_edit: Option<bool>,
     may_let_maintainers: bool,
@@ -165,7 +167,7 @@ priv fn conversation(mut call: httpd.Call, move s: bs.web.page.Shown) needs { bs
         ways: [WayShape { method: w.method.word(), title: w.title.clone(), message: w.message.clone() } for w in o.ways], by_hand: o.settings.allow_by_hand,
         asked: if m.asked is .Some(a) { .Some(AskedShape { by: crew.person(.Some(a.account_id)), method: a.method.clone(), at: bs.web.time_text(a.created_at) }) } else { .None },
         deletes_branch: o.settings.delete_branch, may_update: o.may_update, may_rebase: o.settings.allow_update_rebase, update: o.settings.default_update.word(),
-        may_delete_branch: o.may_delete_branch, may_restore_branch: o.may_restore_branch,
+        may_delete_branch: o.may_delete_branch, may_restore_branch: o.may_restore_branch, may_delete_after: o.may_delete_after,
         maintainers_may_edit: if is_fork { .Some(m.it.maintainers_may_edit) } else { .None }, may_let_maintainers: is_fork && who.account_id() == .Some(i.author) && s.at.may(.Propose),
     }
     let closed: Option<bs.web.page.issues.ClosedShape> = if i.closed_at is .Some(at) {

@@ -25,6 +25,8 @@ pub struct Outlook {
     pub may_update: bool,
     pub may_delete_branch: bool,
     pub may_restore_branch: bool,
+    /// Whether the branch can go with the merge. A rule for the branch can still be against it then.
+    pub may_delete_after: bool,
 }
 
 /// A merge request in a list.
@@ -36,7 +38,7 @@ priv fn look_ahead(who: bs.access.Subject, repository: i64, number: i64) -> Outl
     let settings = bs.settings.of(repository)?
     let out = Outlook {
         obstacles: [], is_override: false, ways: [], checks: bs.statuses.latest(repository, m.head_commit)?, verdicts: bs.reviews.verdicts(m.id)?, settings,
-        has_branch: head_tip(m)? is .Some(_), may_update: false, may_delete_branch: false, may_restore_branch: false,
+        has_branch: head_tip(m)? is .Some(_), may_update: false, may_delete_branch: false, may_restore_branch: false, may_delete_after: false,
     }
     if m.is_open() {
         let git = place_of(repository)?
@@ -56,7 +58,9 @@ priv fn look_ahead(who: bs.access.Subject, repository: i64, number: i64) -> Outl
     }
     if able(who, from, .WriteRepository)? {
         out.may_restore_branch = !out.has_branch
-        out.may_delete_branch = !m.is_open() && head_tip(m)? == .Some(m.head_commit.clone()) && !is_default(from, m.head_branch)? && !is_needed(m, from)?
+        let can_go = out.has_branch && !is_default(from, m.head_branch)? && !is_needed(m, from)?
+        out.may_delete_branch = can_go && !m.is_open() && head_tip(m)? == .Some(m.head_commit.clone())
+        out.may_delete_after = can_go && m.is_open()
     }
     out
 }

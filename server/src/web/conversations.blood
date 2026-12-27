@@ -213,7 +213,8 @@ priv fn talk_shapes(call: httpd.Call, at: bs.web.At, t: bs.reviews.Talks, mut na
             out.push(Talk {
                 id: c.id, path: c.path.clone(), side: c.side.clone(), first: c.first_line, last: c.last_line, commit: c.head_commit.clone(), base_commit: c.base_commit.clone(),
                 hunk: c.hunk.clone(), outdated: spot is .None, now: spot, resolved: c.resolved_at is .Some(_), resolved_by: names.maybe(at.who, c.resolved_by)?,
-                resolved_at: bs.web.time_or_none(c.resolved_at), can_resolve: !c.is_pending && living.contains(c.thread) && me is .Some(_) && (t.is_author || t.may_moderate || me == .Some(c.author_id)),
+                resolved_at: bs.web.time_or_none(c.resolved_at),
+                can_resolve: !c.is_pending && living.contains(c.thread) && me is .Some(_) && (t.is_author || t.may_moderate || me == .Some(c.author_id)),
                 pending: c.is_pending, comments: [],
             })
         }

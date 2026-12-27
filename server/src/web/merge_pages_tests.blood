@@ -33,6 +33,11 @@ test "the page of a merge request says what stands in the way and who may do wha
         assert for_erin.contains(r#"{"method":"merge","title":"Merge !1: Topic","message":"Merge-request: bob/vault!1"}"#)
         assert for_erin.contains(r#"{"method":"squash","title":"Topic (!1)","message":""}"#) && for_erin.contains(r#"{"method":"rebase","title":"","message":""}"#)
         assert field(for_erin, "fit") == "clean" && for_erin.contains(r#""may_update":true"#) && for_erin.contains(r#""may_delete_branch":false"#)
+        // The branch goes with the merge if whoever merges may delete it, and nothing else needs it.
+        assert for_erin.contains(r#""may_delete_after":true"#) && for_dave.contains(r#""may_delete_after":false"#)
+        let other = field(expect(t, v.erin, "POST", VAULT_PULLS, r#"{"title":"The same","head":"topic","base":"side/x"}"#, 201)?, "number")
+        assert page_of(t, v.erin, one, 200)?.contains(r#""may_delete_after":false"#)
+        let _ = expect(t, v.erin, "PATCH", "$VAULT_PULLS/$other", r#"{"state":"closed"}"#, 201)?
         // Nobody judges their own.
         assert page_of(t, t.bob, one, 200)?.contains(r#""review":true,"judge":false,"merge":true"#)
         assert page_of(t, stranger(), "/bob/square/pulls/1", 200)?.contains(r#""comment":false,"react":false,"change":false,"manage":false,"review":false,"judge":false,"merge":false,"cancel":false"#)
