@@ -1,0 +1,121 @@
+/// The branch of a merge request: bringing it up to date, deleting it and making it again.
+namespace bs.merges
+
+/// The change of the branch, as `bs.pushes` checks and records it.
+priv fn move_head(who: bs.access.Subject, from: i64, branch: str, old: Option<str>, new: Option<str>) needs { Parts } fails { bs.pushes.Failure } {
+    let done = bs.pushes.Pushes.change_refs(who, from, [bs.pushes.Change { name: "$BRANCHES$branch", old: old.clone(), new: new.clone() }])?
+    if done.changes.is_empty() { fail bs.pushes.Failure.Git { reason: "Git did not change $branch" } }
+}
+
+/// Whoever may push to the branch may update it.
+priv fn check_pusher(who: bs.access.Subject, m: MergeRequest, from: i64) needs { sql.Db } fails { bs.work.Failure } {
+    match try bs.work.allowed(who, from, .WriteRepository) {
+        .Ok(_) => return,
+        .Err(.Database(e)) => fail bs.work.Failure.Database(e),
+        .Err(e) => {
+            let may = may_push_to_head(who, from, .Some("$BRANCHES${m.head_branch}")) catch { d => fail bs.work.Failure.Database(d) }
+            // That there is a fork which they may not read is nothing to tell them.
+            if !may { fail if e is .NotFound { bs.work.Failure.Refused(.Permission) } else { e.clone() } }
+        },
+    }
+}
+
+priv fn update_head(who: bs.access.Subject, repository: i64, number: i64, by: Option<UpdateBy>, committer: bs.vcs.Person) -> bool needs { Parts } fails { bs.work.Failure } {
+    let _ = open_to(who, repository, .Propose)?
+    let m = numbered(repository, number)?
+    if m.merged_at is .Some(_) { fail bs.work.Failure.Bad(.MergeRequestMerged) }
+    if !m.is_open() { fail bs.work.Failure.Bad(.MergeRequestClosed) }
+    let from = m.head_repository_id ?? fail bs.work.Failure.Conflict(.MergeHeadGone)
+    check_pusher(who, m, from)?
+    let s = settings_of(repository)?
+    let way = by ?? (if s.default_update == "rebase" { UpdateBy.Rebase } else { UpdateBy.Merge })
+    if way == .Rebase && !s.allow_update_rebase { fail bs.work.Failure.Forbidden(.MergeMethodOff) }
+    await_merge(m)?
+    let git = place_of(from)?
+    for _ in 0..TRIES {
+        let now = again(m.id)?
+        let tip = head_tip(now)? ?? fail bs.work.Failure.Conflict(.MergeHeadGone)
+        let base = tip_of(repository, now.base_branch)? ?? fail bs.work.Failure.Conflict(.NoBaseBranch)
+        let (ours, theirs) = (id_of(tip)?, id_of(base)?)
+        if from != repository { asked(try bs.vcs.VersionControl.fetch(git, place_of(repository)?, theirs))? }
+        if asked(try bs.vcs.VersionControl.is_ancestor(git, theirs, ours))? { return false }
+        let new = match way {
+            .Merge => updated_by_merge(git, now, ours, theirs, committer, s)?,
+            .Rebase => as_conflict(try rebased(git, theirs, ours, committer, s))?.hex(),
+        }
+        // Then nothing of the branch would be left.
+        if new == base { fail bs.work.Failure.Conflict(.NothingToMerge) }
+        match try move_head(who, from, m.head_branch, .Some(tip), .Some(new)) {
+            .Ok(_) => { let _ = fresh(now)?; return true },
+            .Err(.Outdated { .. }) => continue,
+            .Err(e) => fail of_push(e),
+        }
+    }
+    fail bs.work.Failure.Conflict(.Outdated { what: .MergeHead })
+}
+
+priv fn updated_by_merge(
+    git: bs.vcs.Repository, m: MergeRequest, ours: bs.vcs.ObjectId, theirs: bs.vcs.ObjectId, committer: bs.vcs.Person, s: Settings,
+) -> str needs { bs.vcs.VersionControl } fails { bs.work.Failure } {
+    let message = "Merge branch '${m.base_branch}' into ${m.head_branch}\n"
+    let new = bs.vcs.NewMerge { ours, theirs, kind: .Merge, ignore_blanks: s.ignore_blanks, author: committer.clone(), committer: committer.clone(), message }
+    as_conflict(try made(asked(try bs.vcs.VersionControl.merge(git, new))?, ours))?
+}
+
+/// Nothing forbids an update: the two just do not fit.
+priv fn as_conflict<T>(move r: Result<T, bs.work.Failure>) -> T fails { bs.work.Failure } {
+    match move r {
+        .Ok(value) => value,
+        .Err(.Forbidden(code)) => fail bs.work.Failure.Conflict(code),
+        .Err(e) => fail e,
+    }
+}
+
+/// Whether another open merge request needs the branch, from it or into it.
+priv fn is_needed(m: MergeRequest, from: i64) -> bool needs { sql.Db } fails { bs.work.Failure } {
+    bs.work.number(sql"SELECT EXISTS (SELECT 1 FROM merge_requests o JOIN issues i ON i.id = o.issue_id
+        WHERE i.closed_at IS NULL AND i.deleted_at IS NULL AND i.id <> ${m.id}
+            AND ((o.head_repository_id = $from AND o.head_branch = ${m.head_branch}) OR (i.repository_id = $from AND o.base_branch = ${m.head_branch})))")? == 1
+}
+
+priv fn delete_head(who: bs.access.Subject, repository: i64, number: i64) needs { Parts } fails { bs.work.Failure } {
+    let _ = open_to(who, repository, .ReadRepository)?
+    let m = numbered(repository, number)?
+    let from = m.head_repository_id ?? fail bs.work.Failure.Conflict(.MergeHeadGone)
+    // Not for maintainers of the base: the branch belongs to the fork.
+    let place = bs.work.allowed(who, from, .WriteRepository)?
+    if place.default_branch == m.head_branch { fail bs.work.Failure.Forbidden(.DefaultBranchStays) }
+    let tip = head_tip(m)? ?? fail bs.work.Failure.Conflict(.MergeHeadGone)
+    if tip != m.head_commit { fail bs.work.Failure.Conflict(.Outdated { what: .MergeHead }) }
+    move_head(who, from, m.head_branch, .Some(tip), .None) catch { e => fail of_push(e) }
+    let _ = fresh(m)?
+}
+
+/// After a merge. That it does not work changes nothing about the merge.
+priv fn delete_after(who: bs.access.Subject, issue: i64) needs { Parts } {
+    try {
+        let m = again(issue)?
+        let from = m.head_repository_id ?? return
+        if !able(who, from, .WriteRepository)? || is_needed(m, from)? { return }
+        delete_head(who, m.repository_id, m.number)?
+    } catch {
+        // Somebody pushed again, or a rule is against it.
+        bs.work.Failure.Conflict(c) | bs.work.Failure.Forbidden(c) =>
+            std.Log.log(.Info, "merges", "did not delete the branch of a merge request", [.Int("issue", issue), .Str("reason", c.message())]),
+        e => note_trouble(issue, "could not delete the branch of a merge request", e),
+    }
+}
+
+priv fn restore_head(who: bs.access.Subject, repository: i64, number: i64) needs { Parts } fails { bs.work.Failure } {
+    let _ = open_to(who, repository, .ReadRepository)?
+    let m = numbered(repository, number)?
+    let from = m.head_repository_id ?? fail bs.work.Failure.Conflict(.MergeHeadGone)
+    let _ = bs.work.allowed(who, from, .WriteRepository)?
+    if head_tip(m)? is .Some(_) { fail bs.work.Failure.Conflict(.MergeHeadThere) }
+    if from != repository { asked(try bs.vcs.VersionControl.fetch(place_of(from)?, place_of(repository)?, id_of(m.head_commit)?))? }
+    move_head(who, from, m.head_branch, .None, .Some(m.head_commit.clone())) catch {
+        bs.pushes.Failure.Outdated { .. } => fail bs.work.Failure.Conflict(.MergeHeadThere),
+        e => fail of_push(e),
+    }
+    let _ = fresh(m)?
+}

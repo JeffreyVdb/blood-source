@@ -1,7 +1,7 @@
 /// What the record needs of Git, from `bs.vcs`.
 namespace bs.pushes
 
-pub layer Git.Real: Git needs { bs.vcs.VersionControl } {
+pub layer Git.Real: Git needs { bs.vcs.VersionControl, sql.Db } {
     fn refs(path: str) -> Refs fails { GitFailed } {
         let all = bs.vcs.VersionControl.all_refs(bs.vcs.Repository.at(path)) catch { e => fail failed(e) }
         let bs.vcs.AllRefs { head, targets } = move all
@@ -35,6 +35,9 @@ pub layer Git.Real: Git needs { bs.vcs.VersionControl } {
             all.push(bs.vcs.RefChange { name: ref_of(c.name)?, before, after })
         }
         update(path, all, "changed through Blood Source")?
+    }
+    fn rule(who: bs.access.Subject, r: bs.repositories.Repository, path: str, issue: i64) -> bs.protection.Ruling fails { GitFailed } {
+        bs.protection.check_merge(who, r, bs.vcs.Repository.at(path), issue) catch { e => fail GitFailed { reason: "$e" } }
     }
 }
 

@@ -1,0 +1,231 @@
+/// Reading merge requests and what hangs on them.
+namespace bs.merges
+
+priv const BRANCHES: str = "refs/heads/"
+
+/// How a repository merges, see the table `repository_settings`.
+@derive(sql.Row, Eq, Show)
+priv struct Settings {
+    has_merge_requests: bool, allow_merge: bool, allow_rebase: bool, allow_rebase_merge: bool, allow_squash: bool, allow_fast_forward: bool,
+    allow_by_hand: bool, find_merged_by_hand: bool, default_method: str, default_update: str, allow_update_rebase: bool, delete_branch: bool,
+    maintainers_may_edit: bool, ignore_blanks: bool,
+}
+
+// REPLACE with bs.settings when that is there. No row means the defaults of the table.
+priv fn settings_of(repository: i64) -> Settings needs { sql.Db } fails { bs.work.Failure } {
+    let found = bs.work.first<Settings>(sql"SELECT has_merge_requests, allow_merge, allow_rebase, allow_rebase_merge, allow_squash, allow_fast_forward,
+        allow_by_hand, find_merged_by_hand, default_method, default_update, allow_update_rebase, delete_branch, maintainers_may_edit, ignore_blanks
+        FROM repository_settings WHERE repository_id = $repository")?
+    if move found is .Some(s) { return s }
+    Settings {
+        has_merge_requests: true, allow_merge: true, allow_rebase: true, allow_rebase_merge: true, allow_squash: true, allow_fast_forward: true,
+        allow_by_hand: false, find_merged_by_hand: false, default_method: "merge", default_update: "merge", allow_update_rebase: true,
+        delete_branch: false, maintainers_may_edit: true, ignore_blanks: false,
+    }
+}
+
+priv fn allows(s: Settings, m: Method) -> bool {
+    match m {
+        .Merge => s.allow_merge, .Rebase => s.allow_rebase, .RebaseMerge => s.allow_rebase_merge, .Squash => s.allow_squash,
+        .FastForward => s.allow_fast_forward, .ByHand => s.allow_by_hand,
+    }
+}
+
+/// The repository, if `who` may do `action` to it and it has merge requests.
+priv fn open_to(who: bs.access.Subject, repository: i64, action: bs.access.Action) -> bs.repositories.Repository needs { sql.Db } fails { bs.work.Failure } {
+    // Whoever may not read it learns nothing, and a part that is off is missing for everybody.
+    let r = bs.work.allowed(who, repository, .ReadRepository)?
+    if !settings_of(repository)?.has_merge_requests { fail bs.work.Failure.NotFound }
+    if action != .ReadRepository { let _ = bs.work.allowed(who, repository, action)? }
+    r
+}
+
+/// `i` is the row in `issues` and `m` the one in `merge_requests`. A `WHERE` follows it.
+priv fn select() -> sql.Query {
+    sql"SELECT i.id, i.repository_id, i.number, i.title, i.body, i.version, i.author_id, i.milestone_id, i.due_at, i.created_at, i.updated_at,
+            i.closed_at, i.closed_by, i.locked_at, i.pinned, i.comments, m.base_branch, m.head_repository_id, m.head_branch, m.merge_base, m.head_commit,
+            m.head_version, m.head_gone_at, m.is_draft, m.maintainers_may_edit, m.checked_base, m.checked_head, m.checked_result, m.conflicts,
+            m.merged_at, m.merged_by, m.merge_method, m.merge_commit, m.merged_onto,
+            EXISTS (SELECT 1 FROM merge_intents t WHERE t.issue_id = i.id) AS is_merging
+        FROM issues i JOIN merge_requests m ON m.issue_id = i.id"
+}
+
+/// By the number of its row in `issues`. `None` also for a deleted one.
+priv fn load(issue: i64) -> Option<MergeRequest> needs { sql.Db } fails { bs.work.Failure } {
+    bs.work.first<MergeRequest>(sql"${select()} WHERE i.id = $issue AND i.deleted_at IS NULL")?
+}
+
+priv fn again(issue: i64) -> MergeRequest needs { sql.Db } fails { bs.work.Failure } {
+    let .Some(m) = load(issue)? else { fail bs.work.Failure.NotFound }
+    m
+}
+
+priv fn numbered(repository: i64, number: i64) -> MergeRequest needs { sql.Db } fails { bs.work.Failure } {
+    let .Some(m) = bs.work.first<MergeRequest>(sql"${select()} WHERE i.repository_id = $repository AND i.number = $number AND i.deleted_at IS NULL")? else {
+        fail bs.work.Failure.NotFound
+    }
+    m
+}
+
+@derive(sql.Row)
+priv struct Word { word: str }
+
+priv fn word_in(q: sql.Query) -> Option<str> needs { sql.Db } fails { bs.work.Failure } {
+    if move bs.work.first<Word>(q)? is .Some(w) { .Some(w.word.clone()) } else { .None }
+}
+
+/// What a branch leads to, as the record of pushes says. `None` if it is not there, or the repository is
+/// deleted.
+priv fn tip_of(repository: i64, branch: str) -> Option<str> needs { sql.Db } fails { bs.work.Failure } {
+    word_in(sql"SELECT f.target AS word FROM refs f JOIN repositories r ON r.id = f.repository_id
+        WHERE f.repository_id = $repository AND f.name = ${"$BRANCHES$branch"} AND r.deleted_at IS NULL")?
+}
+
+priv fn head_tip(m: MergeRequest) -> Option<str> needs { sql.Db } fails { bs.work.Failure } {
+    match m.head_repository_id { .Some(id) => tip_of(id, m.head_branch)?, .None => .None }
+}
+
+/// The files of a repository, which need not be one that anybody may see.
+priv fn place_of(repository: i64) -> bs.vcs.Repository needs { sql.Db, bs.repositories.Storage } fails { bs.work.Failure } {
+    let key = word_in(sql"SELECT storage_key AS word FROM repositories WHERE id = $repository")? ?? fail bs.work.Failure.NotFound
+    let path = bs.repositories.Storage.path(key) catch { bs.repositories.StorageFailed { reason } => fail bs.work.Failure.Git { reason } }
+    bs.vcs.Repository.at(path)
+}
+
+priv fn id_of(text: str) -> bs.vcs.ObjectId fails { bs.work.Failure } {
+    bs.vcs.ObjectId.parse(text) ?? fail bs.work.Failure.Git { reason: "${bs.system.quoted(text)} is no commit" }
+}
+
+/// What Git answered, or its failure as one of ours.
+priv fn asked<T>(move r: Result<T, bs.vcs.Error>) -> T fails { bs.work.Failure } {
+    match move r {
+        .Ok(value) => value,
+        .Err(e) => fail of_git(e),
+    }
+}
+
+priv fn of_git(e: bs.vcs.Error) -> bs.work.Failure {
+    match e {
+        .Busy => .Busy,
+        .Unrelated => .Bad(.Unrelated),
+        _ => .Git { reason: "$e" },
+    }
+}
+
+priv fn of_push(f: bs.pushes.Failure) -> bs.work.Failure {
+    match f {
+        .NotFound => .NotFound,
+        .Refused(reason) => .Refused(reason),
+        .Busy { .. } | .TooMany => .Busy,
+        .Git { reason } => .Git { reason: reason.clone() },
+        .Database(e) => .Database(e),
+        .Outdated { .. } | .MergeChanged => .Conflict(f.code()),
+        _ => .Forbidden(f.code()),
+    }
+}
+
+/// A text for a detail in JSON.
+priv fn json(text: str) -> str { std.json.encode(text) }
+priv fn json_or_null(text: Option<str>) -> str { if text is .Some(t) { json(t) } else { "null" } }
+
+/// The start of the details of an event.
+priv fn about(m: MergeRequest) -> str { "\"issue\":${m.id},\"number\":${m.number}" }
+
+/// The account that last changed a branch to this. `None` if nobody knows.
+priv fn who_moved(repository: i64, branch: str, target: Option<str>) -> Option<i64> needs { sql.Db } fails { bs.work.Failure } {
+    let found = bs.work.first<Actor>(sql"SELECT CASE WHEN c.new_target IS $target THEN e.account_id END AS account_id FROM ref_changes c JOIN events e ON e.id = c.event_id
+        WHERE e.repository_id = $repository AND c.name = ${"$BRANCHES$branch"} ORDER BY e.id DESC LIMIT 1")?
+    match found { .Some(a) => a.account_id, .None => .None }
+}
+
+@derive(Copy, sql.Row)
+priv struct Actor { account_id: Option<i64> }
+
+priv fn show_one(who: bs.access.Subject, repository: i64, number: i64) -> Shown needs { Parts } fails { bs.work.Failure } {
+    let _ = open_to(who, repository, .ReadRepository)?
+    shown(who, fresh(numbered(repository, number)?)?)?
+}
+
+/// `m` after a look at its branches. That it did not work is no reason to show nothing.
+priv fn fresh(m: MergeRequest) -> MergeRequest needs { Parts } fails { bs.work.Failure } {
+    match try catch_up(m.id) {
+        .Ok(_) => (),
+        .Err(.Database(e)) => fail bs.work.Failure.Database(e),
+        .Err(e) => note_trouble(m.id, "could not look at the branches of a merge request", e),
+    }
+    again(m.id)?
+}
+
+priv fn note_trouble(issue: i64, what: str, e: bs.work.Failure) needs { std.Log } {
+    std.Log.log(if e is .Busy { .Warn } else { .Error }, "merges", what, [.Int("issue", issue), .Str("reason", bs.system.without_hazards("$e"))])
+}
+
+priv fn shown(who: bs.access.Subject, m: MergeRequest) -> Shown needs { sql.Db } fails { bs.work.Failure } {
+    let id = m.id
+    let head: Option<bs.repositories.Repository> = match m.head_repository_id {
+        .None => .None,
+        .Some(from) => match try bs.work.allowed(who, from, .ReadRepository) {
+            .Ok(r) => .Some(r.clone()),
+            .Err(.NotFound) | .Err(.Refused(_)) => .None,
+            .Err(e) => fail e.clone(),
+        },
+    }
+    Shown {
+        it: m.clone(), labels: labels_of(id)?, milestone: if m.milestone_id is .Some(n) { milestone(n)? } else { .None },
+        assignees: bs.work.ids(sql"SELECT account_id AS id FROM issue_assignees WHERE issue_id = $id ORDER BY assigned_at, account_id")?,
+        reviewers: bs.work.ids(sql"SELECT account_id AS id FROM review_requests WHERE issue_id = $id ORDER BY requested_at, account_id")?,
+        line_comments: bs.work.number(sql"SELECT count(*) FROM line_comments c JOIN reviews r ON r.id = c.review_id
+            WHERE c.issue_id = $id AND c.deleted_at IS NULL AND r.state <> 'pending'")?,
+        asked: bs.work.first<Asked>(sql"SELECT account_id, method, title, message, delete_branch, created_at FROM auto_merges WHERE issue_id = $id")?,
+        head, base_tip: tip_of(m.repository_id, m.base_branch)?,
+    }
+}
+
+priv fn find_one(who: bs.access.Subject, repository: i64, base: str, head: Head) -> Shown needs { Parts } fails { bs.work.Failure } {
+    let r = open_to(who, repository, .ReadRepository)?
+    let found = bs.work.ids(sql"SELECT i.id FROM issues i JOIN merge_requests m ON m.issue_id = i.id
+        WHERE i.repository_id = $repository AND i.deleted_at IS NULL AND m.base_branch = $base AND ${from_head(who, r, head)?}
+        ORDER BY (i.closed_at IS NULL) DESC, i.id DESC LIMIT 1")?
+    if found.is_empty() { fail bs.work.Failure.NotFound }
+    shown(who, fresh(again(found[0])?)?)?
+}
+
+/// The condition that `m` comes from this branch. A place that `who` may not read fits nothing, as one
+/// that does not exist.
+priv fn from_head(who: bs.access.Subject, r: bs.repositories.Repository, head: Head) -> sql.Query needs { sql.Db } fails { bs.work.Failure } {
+    let from = match try head_place(who, r, head) {
+        .Ok(found) => found.id,
+        .Err(.NotFound) | .Err(.Refused(_)) | .Err(.Bad(_)) => 0,
+        .Err(e) => fail e.clone(),
+    }
+    sql"(m.head_repository_id = $from AND m.head_branch = ${head.branch})"
+}
+
+priv fn list_some(who: bs.access.Subject, repository: i64, f: Filter) -> bs.db.Listed<Shown> needs { Parts } fails { bs.work.Failure } {
+    let r = open_to(who, repository, .ReadRepository)?
+    let state: str = match f.state { .Open => "open", .Closed => "closed", .All => "all" }
+    let author: Option<str> = if f.author is .Some(name) { .Some(bs.names.key(name)) } else { .None }
+    let head = match f.head {
+        .None => sql"TRUE",
+        // Without an owner it is every branch of this name, as Forgejo documents it: a name.
+        .Some(h) => if h.owner is .None { sql"m.head_branch = ${h.branch}" } else { from_head(who, r, h)? },
+    }
+    let labels = "[${std.text.join(["$id" for id in f.labels], ",")}]"
+    let wanted = sql"i.repository_id = $repository AND i.is_merge = 1 AND i.deleted_at IS NULL
+        AND ($state = 'all' OR ($state = 'open') = (i.closed_at IS NULL)) AND (${f.milestone} IS NULL OR i.milestone_id = ${f.milestone})
+        AND ($author IS NULL OR i.author_id IN (SELECT id FROM accounts WHERE name_key = $author AND deleted_at IS NULL))
+        AND (${f.base} IS NULL OR m.base_branch = ${f.base}) AND (NOT ${f.is_pinned} OR i.pinned IS NOT NULL) AND $head
+        AND NOT EXISTS (SELECT 1 FROM json_each($labels) w WHERE NOT EXISTS
+            (SELECT 1 FROM issue_labels l WHERE l.issue_id = i.id AND l.label_id = w.value))"
+    let total = bs.work.number(sql"SELECT count(*) FROM issues i JOIN merge_requests m ON m.issue_id = i.id WHERE $wanted")?
+    let order = if f.is_pinned { sql"i.pinned" } else {
+        match f.sort {
+            .Newest => sql"i.id DESC", .Oldest => sql"i.id", .RecentUpdate => sql"i.updated_at DESC, i.id DESC", .LeastUpdate => sql"i.updated_at, i.id",
+            .RecentClose => sql"i.closed_at DESC, i.id DESC", .MostComments => sql"i.comments DESC, i.id DESC", .LeastComments => sql"i.comments, i.id",
+        }
+    }
+    let rows = bs.work.all<MergeRequest>(sql"${select()} WHERE $wanted ORDER BY $order LIMIT ${f.page.size()} OFFSET ${f.page.offset()}")?
+    let items: Vec<Shown> = []
+    for m in rows { items.push(shown(who, if m.is_open() { fresh(m)? } else { m.clone() })?) }
+    bs.db.Listed { items, total }
+}

@@ -77,6 +77,9 @@ priv layer PlainGit: bs.repositories.Git, bs.pushes.Git needs { std.sys.Process 
         let _ = git(["-C", path.clone(), "update-ref", "--stdin"], lines)?
     }
     fn has_refs(path: str) -> bool fails { bs.pushes.GitFailed } { git(["-C", path.clone(), "for-each-ref"], "")? != "" }
+    fn rule(who: bs.access.Subject, r: bs.repositories.Repository, path: str, issue: i64) -> bs.protection.Ruling fails { bs.pushes.GitFailed } {
+        bs.protection.Ruling { obstacles: [], is_override: false }
+    }
     fn change(path: str, changes: [bs.pushes.Change]) fails { bs.pushes.GitFailed } {
         let lines = ""
         for c in changes { lines.push("update ${c.name} ${c.new ?? nothing_like(c.old)} ${c.old ?? nothing_like(c.new)}\n") }

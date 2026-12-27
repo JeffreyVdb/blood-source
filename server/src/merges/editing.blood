@@ -1,0 +1,180 @@
+/// Changing, closing and opening again.
+namespace bs.merges
+
+/// How long to wait for a merge that is under way, and between looks.
+priv const WAIT_MS: i64 = 10_000
+priv const LOOK_MS: i64 = 20
+
+/// Whether `who` may do this. Fails only with the database.
+priv fn able(who: bs.access.Subject, repository: i64, action: bs.access.Action) -> bool needs { sql.Db } fails { bs.work.Failure } {
+    match try bs.work.allowed(who, repository, action) {
+        .Ok(_) => true,
+        .Err(.Database(e)) => fail bs.work.Failure.Database(e),
+        .Err(_) => false,
+    }
+}
+
+/// Waits until nobody is merging it. If that takes too long, a merge may have been cut short: then a
+/// comparison of the repository finishes or forgets it.
+priv fn await_merge(m: MergeRequest) needs { Parts } fails { bs.work.Failure } {
+    let until = std.sys.Clock.now() + WAIT_MS.to_u64() * 1_000_000
+    while is_merging(m.id)? {
+        if std.sys.Clock.now() >= until {
+            let _ = bs.pushes.Pushes.reconcile(m.repository_id) catch { e => fail of_push(e) }
+            if is_merging(m.id)? { fail bs.work.Failure.Busy }
+            return
+        }
+        std.time.sleep(std.time.millis(LOOK_MS))
+    }
+}
+
+priv fn is_merging(issue: i64) -> bool needs { sql.Db } fails { bs.work.Failure } {
+    bs.work.number(sql"SELECT EXISTS (SELECT 1 FROM merge_intents WHERE issue_id = $issue)")? == 1
+}
+
+priv fn changed_meanwhile() -> bs.work.Failure { .Conflict(.Outdated { what: .MergeRequest }) }
+
+/// Where the merge request goes instead, and where the branches parted.
+priv struct Moved { base: str, merge_base: str, head: str }
+
+priv fn change_one(who: bs.access.Subject, repository: i64, number: i64, c: Edit) needs { Parts } fails { bs.work.Failure } {
+    let _ = open_to(who, repository, .Propose)?
+    let by = bs.work.doer(who)?
+    let m = numbered(repository, number)?
+    let is_author = m.author_id == by
+    let may_write = able(who, repository, .WriteRepository)?
+    let is_managing = c.labels is .Some(_) || c.assignees is .Some(_) || c.milestone is .Some(_) || c.due_at is .Some(_)
+    if !may_write && (is_managing || !is_author) { fail bs.work.Failure.Refused(.Permission) }
+    // This lets others push to the branch of the author, so only the author can say it.
+    if c.maintainers_may_edit is .Some(wanted) && wanted != m.maintainers_may_edit && !is_author { fail bs.work.Failure.Refused(.Permission) }
+    let title: Option<str> = if c.title is .Some(t) { .Some(checked_title(t)?) } else { .None }
+    let body: Option<str> = if c.body is .Some(b) { .Some(checked_body(b)?) } else { .None }
+    await_merge(m)?
+    let moved: Option<Moved> = if c.base is .Some(base) && base != m.base_branch { .Some(see_base(m, base)?) } else { .None }
+    change_all(who, by, m.id, m.repository_id, c, title, body, moved)?
+    let _ = fresh(again(m.id)?)?
+}
+
+/// Whether the merge request can go into `base` instead.
+priv fn see_base(m: MergeRequest, base: str) -> Moved needs { Parts } fails { bs.work.Failure } {
+    if m.head_repository_id == .Some(m.repository_id) && m.head_branch == base { fail bs.work.Failure.Bad(.SameBranches) }
+    let tip = tip_of(m.repository_id, base)? ?? fail bs.work.Failure.Bad(.NoBaseBranch)
+    let parted = asked(try bs.vcs.VersionControl.merge_base(place_of(m.repository_id)?, id_of(tip)?, id_of(m.head_commit)?))?
+    let .Some(found) = parted else { fail bs.work.Failure.Bad(.Unrelated) }
+    if found.hex() == m.head_commit { fail bs.work.Failure.Bad(.NothingToMerge) }
+    Moved { base: base.clone(), merge_base: found.hex(), head: m.head_commit.clone() }
+}
+
+/// All of it in one transaction. The lock keeps the refs of the head from moving for a merge request that
+/// is just being closed.
+priv fn change_all(
+    who: bs.access.Subject, by: i64, issue: i64, repository: i64, c: Edit, title: Option<str>, body: Option<str>, moved: Option<Moved>,
+) needs { sql.Db, std.sys.Clock, bs.repositories.Locks } fails { bs.work.Failure } {
+    bs.repositories.Locks.enter(repository)
+    defer bs.repositories.Locks.leave(repository)
+    bs.work.write({ tx => provide { sql.InTx(tx) } {
+        let _ = open_to(who, repository, .Propose)?
+        let m = again(issue)?
+        if m.is_merging { fail changed_meanwhile() }
+        if c.version is .Some(seen) && seen != m.version { fail changed_meanwhile() }
+        if c.is_open == .Some(true) { reopen(m, by)? }
+        change_text(who, m, by, title, body)?
+        if moved is .Some(to) { change_base(again(issue)?, by, to)? }
+        if c.is_draft is .Some(wanted) && wanted != m.is_draft { change_draft(m, by, wanted)? }
+        if c.maintainers_may_edit is .Some(wanted) {
+            let _ = bs.work.run(sql"UPDATE merge_requests SET maintainers_may_edit = $wanted WHERE issue_id = $issue")?
+        }
+        if c.labels is .Some(wanted) { change_labels(m, by, wanted)? }
+        if c.assignees is .Some(wanted) { change_assignees(m, by, wanted)? }
+        if c.milestone is .Some(wanted) { change_milestone(m, by, wanted)? }
+        if c.due_at is .Some(wanted) { change_due(m, by, wanted)? }
+        if c.is_open == .Some(false) { close(m, by)? }
+    } })?
+}
+
+priv fn change_text(who: bs.access.Subject, m: MergeRequest, by: i64, title: Option<str>, body: Option<str>) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let new_title = title ?? m.title.clone()
+    let new_body = body ?? m.body.clone()
+    let (is_renamed, is_rewritten) = (new_title != m.title, new_body != m.body)
+    if !is_renamed && !is_rewritten { return }
+    let (id, now) = (m.id, bs.db.now())
+    let _ = bs.work.run(sql"INSERT INTO revisions (issue_id, title, body, edited_by, edited_at) VALUES ($id, ${m.title}, ${m.body}, $by, $now)")?
+    let _ = bs.work.run(sql"UPDATE issues SET title = $new_title, body = $new_body, version = version + 1, edited_at = $now, updated_at = $now WHERE id = $id")?
+    let detail = about(m)
+    if is_renamed {
+        let _ = bs.issues.note(id, "renamed", .Some(by), "{\"from\":${json(m.title)},\"to\":${json(new_title)}}")?
+        detail = "$detail,\"from_title\":${json(m.title)}"
+    }
+    if is_rewritten { detail = "$detail,\"from_body\":${json(m.body)}" }
+    bs.work.tell("merge.edited", m.repository_id, .Some(by), "{$detail}")?
+    bs.references.scan(who, bs.references.Source { repository: m.repository_id, issue: id, entry: .None }, words_of(new_title, new_body))?
+}
+
+/// What can name issues in a merge request.
+priv fn words_of(title: str, body: str) -> str { "$title\n\n$body" }
+
+priv fn change_base(m: MergeRequest, by: i64, to: Moved) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    if m.merged_at is .Some(_) { fail bs.work.Failure.Bad(.MergeRequestMerged) }
+    if !m.is_open() { fail bs.work.Failure.Bad(.MergeRequestClosed) }
+    if m.head_commit != to.head { fail changed_meanwhile() }
+    if m.head_repository_id is .Some(from) && open_one(m.repository_id, to.base, from, m.head_branch, m.id)? is .Some(number) {
+        fail bs.work.Failure.Conflict(.MergeRequestExists { number })
+    }
+    let _ = bs.work.run(sql"UPDATE merge_requests SET base_branch = ${to.base}, merge_base = ${to.merge_base}, checked_base = NULL, checked_head = NULL,
+        checked_result = NULL, conflicts = '[]' WHERE issue_id = ${m.id}")?
+    let _ = bs.issues.note(m.id, "base-changed", .Some(by), "{\"from\":${json(m.base_branch)},\"to\":${json(to.base)}}")?
+    // Whoever wanted it merged wanted it in the other branch.
+    end_asked(m, .Some(by), "base-changed")?
+    bs.work.tell("merge.edited", m.repository_id, .Some(by), "{${about(m)},\"from_base\":${json(m.base_branch)}}")?
+}
+
+priv fn change_draft(m: MergeRequest, by: i64, wanted: bool) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    if m.merged_at is .Some(_) { fail bs.work.Failure.Bad(.MergeRequestMerged) }
+    let _ = bs.work.run(sql"UPDATE merge_requests SET is_draft = $wanted WHERE issue_id = ${m.id}")?
+    let word = if wanted { "draft" } else { "ready" }
+    let _ = bs.issues.note(m.id, word, .Some(by), "{}")?
+    bs.work.tell("merge.$word", m.repository_id, .Some(by), "{${about(m)}}")?
+}
+
+priv fn close(m: MergeRequest, by: i64) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let (id, now) = (m.id, bs.db.now())
+    let written = bs.work.run(sql"UPDATE issues SET closed_at = $now, closed_by = $by, updated_at = $now WHERE id = $id AND closed_at IS NULL")?
+    if written != 1 { return }
+    let _ = bs.issues.note(id, "closed", .Some(by), "{\"reason\":null}")?
+    end_asked(m, .Some(by), "closed")?
+    bs.board.follow_state(id, true)?
+    bs.work.tell("merge.closed", m.repository_id, .Some(by), "{${about(m)}}")?
+}
+
+/// Also when its branch is gone: the commits are here.
+priv fn reopen(m: MergeRequest, by: i64) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    if m.merged_at is .Some(_) { fail bs.work.Failure.Bad(.MergeRequestMerged) }
+    if m.is_open() { return }
+    if m.head_repository_id is .Some(from) && open_one(m.repository_id, m.base_branch, from, m.head_branch, m.id)? is .Some(number) {
+        fail bs.work.Failure.Conflict(.MergeRequestExists { number })
+    }
+    let (id, now) = (m.id, bs.db.now())
+    let _ = bs.work.run(sql"UPDATE issues SET closed_at = NULL, closed_by = NULL, updated_at = $now WHERE id = $id")?
+    let _ = bs.issues.note(id, "reopened", .Some(by), "{}")?
+    bs.board.follow_state(id, false)?
+    bs.work.tell("merge.reopened", m.repository_id, .Some(by), "{${about(m)}}")?
+}
+
+/// Forgets that it was to merge by itself, and says why. Answers whether it was.
+priv fn end_asked(m: MergeRequest, by: Option<i64>, reason: str) -> bool needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let gone = bs.work.run(sql"DELETE FROM auto_merges WHERE issue_id = ${m.id}")?
+    if gone > 0 { let _ = bs.issues.note(m.id, "auto-merge-ended", by, "{\"reason\":${json(reason)}}")? }
+    gone > 0
+}
+
+priv fn cancel_asked(who: bs.access.Subject, repository: i64, number: i64) needs { Parts } fails { bs.work.Failure } {
+    let _ = open_to(who, repository, .Propose)?
+    let by = bs.work.doer(who)?
+    let m = numbered(repository, number)?
+    let may_write = able(who, repository, .WriteRepository)?
+    bs.work.write({ tx => provide { sql.InTx(tx) } {
+        let asked_by = bs.work.ids(sql"SELECT account_id AS id FROM auto_merges WHERE issue_id = ${m.id}")?
+        if !may_write && !asked_by.contains(by) { fail bs.work.Failure.Refused(.Permission) }
+        if !end_asked(m, .Some(by), "cancelled")? { fail bs.work.Failure.Conflict(.MergeNotAsked) }
+    } })?
+}

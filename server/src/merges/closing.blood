@@ -1,0 +1,45 @@
+/// Which issues a text closes. REPLACE with what bs.references writes down, and delete this file.
+namespace bs.merges
+
+priv const CLOSERS: [str; 9] = ["close", "closes", "closed", "fix", "fixes", "fixed", "resolve", "resolves", "resolved"]
+
+priv fn is_closer(word: str) -> bool {
+    for c in CLOSERS { if c == word { return true } }
+    false
+}
+
+/// The numbers in `closes #4` and the like. Not in code.
+priv fn closing_numbers(text: str) -> Vec<i64> {
+    let out: Vec<i64> = []
+    let is_code = false
+    for line in text.lines() {
+        let start = line.trim()
+        if start.starts_with("```") || start.starts_with("~~~") { is_code = !is_code; continue }
+        if is_code || line.starts_with("    ") || line.starts_with("\t") { continue }
+        let parts = line.split("`")
+        let i: u64 = 0
+        // Every second part stands between two marks.
+        while i < parts.len() {
+            for n in closing_in(parts[i]) { if !out.contains(n) { out.push(n) } }
+            i += 2
+        }
+    }
+    out
+}
+
+priv fn closing_in(text: str) -> Vec<i64> {
+    let words = [w.trim().clone() for w in text.replace("\t", " ").split(" ") if w.trim() != ""]
+    let out: Vec<i64> = []
+    for i in 1..words.len() {
+        let before = std.text.ascii_lower_str(words[i - 1])
+        if before.ends_with(":") { before = before[0..before.len() - 1].clone() }
+        if !is_closer(before) || !words[i].starts_with("#") { continue }
+        let end: u64 = 1
+        while end < words[i].len() && std.text.is_ascii_digit(words[i].byte(end)) { end += 1 }
+        // `#4a` is no number, but `#4,` and `#4.` are.
+        if end < words[i].len() && std.text.is_ascii_alnum(words[i].byte(end)) { continue }
+        let n: Option<i64> = try std.num.parse_i64(words[i][1..end])
+        if n is .Some(number) { out.push(number) }
+    }
+    out
+}

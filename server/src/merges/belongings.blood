@@ -1,0 +1,114 @@
+/// Labels, assignees, milestones and due dates of a merge request. REPLACE with the functions of bs.issues
+/// when they are there, and delete this file. All of it runs in the transaction of a change.
+namespace bs.merges
+
+/// What a list lost and got.
+priv struct Diff { added: Vec<i64>, removed: Vec<i64> }
+
+priv fn differ(old: Vec<i64>, new: Vec<i64>) -> Diff {
+    Diff { added: [n for n in new if !old.contains(n)], removed: [o for o in old if !new.contains(o)] }
+}
+
+pub fn Diff.is_empty(d: Diff) -> bool { d.added.is_empty() && d.removed.is_empty() }
+pub fn Diff.json(d: Diff) -> str { "\"added\":[${std.text.join(["$n" for n in d.added], ",")}],\"removed\":[${std.text.join(["$n" for n in d.removed], ",")}]" }
+
+priv fn labels_of(issue: i64) -> Vec<Label> needs { sql.Db } fails { bs.work.Failure } {
+    bs.work.all<Label>(sql"SELECT l.id, l.name, l.color, l.description, l.is_exclusive, l.archived_at IS NOT NULL AS is_archived, l.account_id IS NOT NULL AS is_of_account
+        FROM issue_labels x JOIN labels l ON l.id = x.label_id WHERE x.issue_id = $issue ORDER BY l.name, l.id")?
+}
+
+priv fn milestone(id: i64) -> Option<Milestone> needs { sql.Db } fails { bs.work.Failure } {
+    bs.work.first<Milestone>(sql"SELECT s.id, s.title, s.description, s.due_at, s.created_at, s.updated_at, s.closed_at,
+            (SELECT count(*) FROM issues i WHERE i.milestone_id = s.id AND i.deleted_at IS NULL AND i.closed_at IS NULL) AS open,
+            (SELECT count(*) FROM issues i WHERE i.milestone_id = s.id AND i.deleted_at IS NULL AND i.closed_at IS NOT NULL) AS closed
+        FROM milestones s WHERE s.id = $id")?
+}
+
+/// Only labels of the repository and of its owner exist here.
+priv fn set_labels(issue: i64, repository: i64, wanted: Vec<i64>) -> Diff needs { sql.Db } fails { bs.work.Failure } {
+    for id in wanted {
+        let is_there = bs.work.number(sql"SELECT count(*) FROM labels l JOIN repositories r ON r.id = $repository
+            WHERE l.id = $id AND (l.repository_id = r.id OR l.account_id = r.owner_id)")?
+        if is_there == 0 { fail bs.work.Failure.Bad(.BadField { field: "labels" }) }
+    }
+    let d = differ(bs.work.ids(sql"SELECT label_id AS id FROM issue_labels WHERE issue_id = $issue")?, wanted)
+    for id in d.removed { let _ = bs.work.run(sql"DELETE FROM issue_labels WHERE issue_id = $issue AND label_id = $id")? }
+    for id in d.added { let _ = bs.work.run(sql"INSERT OR IGNORE INTO issue_labels (issue_id, label_id) VALUES ($issue, $id)")? }
+    d
+}
+
+/// Whoever may read the repository can be given it.
+priv fn set_assignees(issue: i64, repository: i64, names: Vec<str>) -> Diff needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let wanted: Vec<i64> = []
+    for name in names {
+        let key = bs.names.key(name)
+        let found = bs.work.ids(sql"SELECT id FROM accounts WHERE name_key = $key AND deleted_at IS NULL AND kind <> 'organisation'")?
+        if found.is_empty() { fail bs.work.Failure.Bad(.NoSuchAccount) }
+        let who = subject_of(found[0])? ?? fail bs.work.Failure.Bad(.NoSuchAccount)
+        match try bs.work.allowed(who, repository, .ReadRepository) {
+            .Ok(_) => (),
+            .Err(.Database(e)) => fail bs.work.Failure.Database(e),
+            .Err(_) => fail bs.work.Failure.Bad(.NoSuchAccount),
+        }
+        if !wanted.contains(found[0]) { wanted.push(found[0]) }
+    }
+    let now = bs.db.now()
+    let d = differ(bs.work.ids(sql"SELECT account_id AS id FROM issue_assignees WHERE issue_id = $issue")?, wanted)
+    for id in d.removed { let _ = bs.work.run(sql"DELETE FROM issue_assignees WHERE issue_id = $issue AND account_id = $id")? }
+    for id in d.added { let _ = bs.work.run(sql"INSERT INTO issue_assignees (issue_id, account_id, assigned_at) VALUES ($issue, $id, $now)")? }
+    d
+}
+
+/// 0 for none. Answers the one before.
+priv fn set_milestone(issue: i64, repository: i64, wanted: i64) -> Option<i64> needs { sql.Db } fails { bs.work.Failure } {
+    let old = bs.work.ids(sql"SELECT milestone_id AS id FROM issues WHERE id = $issue AND milestone_id IS NOT NULL")?
+    let new: Option<i64> = if wanted <= 0 { .None } else { .Some(wanted) }
+    if new is .Some(id) && bs.work.number(sql"SELECT count(*) FROM milestones WHERE id = $id AND repository_id = $repository")? == 0 {
+        fail bs.work.Failure.Bad(.BadField { field: "milestone" })
+    }
+    let _ = bs.work.run(sql"UPDATE issues SET milestone_id = $new WHERE id = $issue")?
+    if old.is_empty() { .None } else { .Some(old[0]) }
+}
+
+priv fn change_labels(m: MergeRequest, by: i64, wanted: Vec<i64>) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let before = labels_of(m.id)?
+    let d = set_labels(m.id, m.repository_id, wanted)?
+    if d.is_empty() { return }
+    let after = labels_of(m.id)?
+    for (all, some, kind) in [(before, d.removed.clone(), "unlabelled"), (after, d.added.clone(), "labelled")] {
+        for l in all { if some.contains(l.id) {
+            let _ = bs.issues.note(m.id, kind, .Some(by), "{\"label\":${l.id},\"name\":${json(l.name)},\"color\":${json(l.color)}}")?
+        } }
+    }
+    bs.work.tell("merge.labels", m.repository_id, .Some(by), "{${about(m)},${d.json()}}")?
+}
+
+priv fn change_assignees(m: MergeRequest, by: i64, wanted: Vec<str>) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let d = set_assignees(m.id, m.repository_id, wanted)?
+    if d.is_empty() { return }
+    for id in d.removed { let _ = bs.issues.note(m.id, "unassigned", .Some(by), "{\"account\":$id}")? }
+    for id in d.added { let _ = bs.issues.note(m.id, "assigned", .Some(by), "{\"account\":$id}")? }
+    bs.work.tell("merge.assignees", m.repository_id, .Some(by), "{${about(m)},${d.json()}}")?
+}
+
+priv fn change_milestone(m: MergeRequest, by: i64, wanted: i64) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let old = set_milestone(m.id, m.repository_id, wanted)?
+    if (old ?? 0) == std.num.max<i64>(wanted, 0) { return }
+    let (from, to) = (named_milestone(old)?, named_milestone(if wanted > 0 { .Some(wanted) } else { .None })?)
+    let _ = bs.issues.note(m.id, "milestone", .Some(by), "{\"from\":${from.0},\"from_title\":${from.1},\"to\":${to.0},\"to_title\":${to.1}}")?
+    let d = Diff { added: if wanted > 0 { [wanted] } else { [] }, removed: if old is .Some(o) { [o] } else { [] } }
+    bs.work.tell("merge.milestone", m.repository_id, .Some(by), "{${about(m)},${d.json()}}")?
+}
+
+/// Its number and title in JSON.
+priv fn named_milestone(id: Option<i64>) -> (str, str) needs { sql.Db } fails { bs.work.Failure } {
+    if id is .Some(n) && milestone(n)? is .Some(found) { ("$n", json(found.title)) } else { ("null", "null") }
+}
+
+priv fn change_due(m: MergeRequest, by: i64, wanted: Option<i64>) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    if wanted == m.due_at { return }
+    let _ = bs.work.run(sql"UPDATE issues SET due_at = $wanted WHERE id = ${m.id}")?
+    let _ = bs.issues.note(m.id, "due", .Some(by), "{\"from\":${number_or_null(m.due_at)},\"to\":${number_or_null(wanted)}}")?
+}
+
+priv fn number_or_null(n: Option<i64>) -> str { if n is .Some(x) { "$x" } else { "null" } }

@@ -28,6 +28,36 @@ priv fn samples() -> Vec<Code> {
         .TooLargeBody { most: 65_536 }, .BadField { field: "name" }, .LongName { most: 39 }, .OwnsRepositories { count: 3 },
         .BadExpiry { most: 30 }, .Throttled { seconds: 7 }, .OtherFormat { is: .Sha1, sent: .Sha256 },
         .OtherFormat { is: .Sha256, sent: .Sha1 },
+        // Merge requests
+        .SameBranches,
+        .NoBaseBranch,
+        .NoHeadBranch,
+        .NotAFork,
+        .MergeRequestExists { number: 7 },
+        .MergeRequestClosed,
+        .MergeRequestMerged,
+        .MergeDraft,
+        .MergeConflicts { count: 2 },
+        .NothingToMerge,
+        .MergeHeadGone,
+        .BadMergeMethod,
+        .MergeMethodOff,
+        .RebaseHasMerges,
+        .RebaseTooLong { most: 500 },
+        .NotFastForward,
+        .NotInBase,
+        .MergeAsked,
+        .MergeNotAsked,
+        .MergeHeadThere,
+        .MergeBlocked,
+        .MayNotMerge,
+        .ApprovalsMissing { has: 1, needs: 2 },
+        .ChangesAsked,
+        .ReviewsOpen,
+        .MergeBehind,
+        .ChecksMissing { count: 2 },
+        .NoChecks,
+        .ProtectedFiles { count: 2 },
     ]
     for field in [Needed.Content, .Files, .Sha] { all.push(.Missing { field }) }
     for with in [Work.Anything, .Requests, .Pushes] { all.push(.Busy { with }) }
@@ -37,7 +67,7 @@ priv fn samples() -> Vec<Code> {
     for of in [Owner.Account, .Repository] { all.push(.BadWebsite { of }) }
     for what in [Things.Agents, .EmailAddresses] { all.push(.TooMany { what, most: 50 }) }
     for what in [Feature.Issues, .Wiki, .MergeRequests, .Projects, .Releases, .Packages, .Actions, .Templates] { all.push(.NotYet { what }) }
-    for what in [Changed.Ref, .Branch, .File] { all.push(.Outdated { what }) }
+    for what in [Changed.Ref, .Branch, .File, .MergeRequest, .MergeHead] { all.push(.Outdated { what }) }
     for of in [IdAt.Object, .Target, .Sha, .Commit, .Head, .Base, .Blob] { all.push(.BadId { of }) }
     for (area, _) in bs.tokens.areas() {
         for write in [false, true] { all.push(.TokenScope { needs: bs.access.Scope { area, write } }) }

@@ -76,6 +76,8 @@ pub bundle Services = {
     bs.pushes.Pushes, bs.pushes.Underway, bs.pushes.HookPlace, bs.browse.Cache, bs.browse.Refs, bs.activity.Activity,
     bs.people.People,
     bs.oversight.Oversight,
+    // Merge requests
+    bs.merges.Merges,
 }
 
 /// What exists once for the whole server, because all its threads and ways in have to share it.
@@ -268,6 +270,8 @@ pub layer Site(db: bs.store.Handle, setup: Setup): httpd.Site needs {
             bs.pushes.Git.Real, bs.pushes.Pushes.Live, bs.pushes.HookPlace.In(setup.data), bs.activity.Activity.Live,
             bs.people.People.Live,
             bs.oversight.Oversight.Live,
+            // Merge requests
+            bs.merges.Merges.Live,
         } {
             let failed = try answer(mut call)
             if failed is .Err(e) { reply_failure(mut call, e)? }

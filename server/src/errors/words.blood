@@ -109,12 +109,15 @@ pub fn Needed.term(n: Needed) -> Term {
 
 /// What others changed in the meantime. The English is the start of the sentence.
 @derive(Copy, Eq, Show)
-pub enum Changed { Ref, Branch, File }
+pub enum Changed { Ref, Branch, File, MergeRequest, MergeHead }
 
 pub fn Changed.term(c: Changed) -> Term {
     match c {
         .Ref => term("ref", "The branch or tag has changed in the meantime."),
         .Branch => term("branch", "Others changed the branch at the same time."),
         .File => term("file", "The file has changed: its sha is another one now."),
+        // Merge requests
+        .MergeRequest => term("merge-request", "The merge request has changed in the meantime."),
+        .MergeHead => term("merge-head", "Somebody pushed to the branch of this merge request."),
     }
 }

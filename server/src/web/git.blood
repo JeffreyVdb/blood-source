@@ -111,6 +111,9 @@ priv fn find(call: httpd.Call, who: bs.access.Subject, what: bs.vcs.Exchange) ->
     let action: bs.access.Action = if what is .Push { .WriteRepository } else { .ReadRepository }
     bs.repositories.Repositories.find(who, owner, name, action) catch {
         bs.repositories.Failure.NotFound => fail hidden(who),
+        bs.repositories.Failure.Refused(.Permission) => if bs.pushes.find_for_heads(who, owner, name) is .Some(found) { found } else {
+            fail no(403, bs.repositories.explain(.Permission))
+        },
         bs.repositories.Failure.Refused(reason) => fail if reason is .SignIn { sign_in() } else { no(403, bs.repositories.explain(reason)) },
         e => fail failed(call, e.message(), 503, "$e"),
     }

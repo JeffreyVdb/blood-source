@@ -1,0 +1,194 @@
+/// What nobody waits for: following branches after pushes, and merging what is to merge by itself.
+///
+/// Each function here is for one subject, can be called at any time, and does no harm the second time. What
+/// is to be done follows from the tables, never from what a thread remembers. They answer how it went
+/// instead of failing, so that a task can be made of each. docs/BACKGROUND-WORK.md explains tasks.
+namespace bs.merges
+
+/// Its name in `event_consumers`.
+pub const CONSUMER: str = "merges"
+
+priv const MOST_EVENTS: u64 = 500
+priv const MOST_REFS: u64 = 1_000_000
+
+/// What merging without anybody needs besides [[Parts]]: it signs commits as accounts.
+pub bundle Following = { Parts, bs.vcs.Engine, bs.accounts.Accounts }
+
+/// How it went to bring the merge requests of a repository up to date.
+@derive(Eq, Show)
+pub enum Followed {
+    Done,
+    /// Something was in the way. Trying again helps, or somebody has to look at the disk.
+    Later { reason: str },
+}
+
+/// How it went to merge what somebody asked for.
+@derive(Eq, Show)
+pub enum Attempt {
+    Merged { commit: str },
+    /// Something is still missing. An event of the repository says when it is worth trying again.
+    Waits { missing: bs.errors.Code },
+    /// Something was in the way. Trying again helps, or somebody has to look at the disk.
+    Later { reason: str },
+    /// It does not merge by itself any more. The timeline says why, unless somebody took it back.
+    Never { reason: str },
+}
+
+/// The repositories in which something happened, up to the event `last`.
+pub struct News { pub repositories: Vec<i64>, pub last: i64 }
+
+/// What happened since [[note_followed]] was called last. Whoever has done the work for these repositories calls
+/// that. If the server dies before, the work is done again.
+pub fn read_news() -> News needs { sql.Db } fails { bs.work.Failure } {
+    let news = News { repositories: [], last: 0 }
+    let events = bs.events.unread(CONSUMER, MOST_EVENTS) catch { e => fail bs.work.Failure.Database(e) }
+    for e in events {
+        news.last = e.id
+        let .Some(r) = e.repository_id else { continue }
+        // Whether blanks count may be another thing now.
+        if e.kind == "settings.changed" { forget_fits(r)? }
+        if !news.repositories.contains(r) { news.repositories.push(r) }
+    }
+    news
+}
+
+pub fn note_followed(last: i64) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    if last > 0 { bs.events.advance(CONSUMER, last) catch { e => fail bs.work.Failure.Database(e) } }
+}
+
+/// The repositories that have merge requests. After a start anything can be behind.
+pub fn with_merge_requests() -> Vec<i64> needs { sql.Db } fails { bs.work.Failure } {
+    bs.work.ids(sql"SELECT DISTINCT i.repository_id AS id FROM merge_requests m JOIN issues i ON i.id = m.issue_id ORDER BY i.repository_id")?
+}
+
+/// The merge requests that are to merge by themselves, those of one repository or all.
+pub fn asked_to_merge(repository: Option<i64>) -> Vec<i64> needs { sql.Db } fails { bs.work.Failure } {
+    bs.work.ids(sql"SELECT a.issue_id AS id FROM auto_merges a JOIN issues i ON i.id = a.issue_id
+        WHERE $repository IS NULL OR i.repository_id = $repository ORDER BY a.issue_id")?
+}
+
+/// Lets Git look again at whether the branches fit.
+priv fn forget_fits(repository: i64) needs { sql.Db } fails { bs.work.Failure } {
+    let _ = bs.work.run(sql"UPDATE merge_requests SET checked_base = NULL WHERE merged_at IS NULL
+        AND issue_id IN (SELECT id FROM issues WHERE repository_id = $repository AND is_merge = 1 AND closed_at IS NULL AND deleted_at IS NULL)")?
+}
+
+/// Brings the merge requests up to date whose base or head is in `repository`. What is up to date costs one
+/// question to the database.
+pub fn follow_repository(repository: i64) -> Followed needs { Following } {
+    let behind = are_behind(repository) catch { e => return .Later { reason: "$e" } }
+    let trouble: Option<str> = .None
+    for issue in behind {
+        if bs.vcs.Engine.is_halted() { return .Later { reason: "the server stops" } }
+        // One that is broken keeps none of the others back.
+        match try look(issue) {
+            .Ok(_) | .Err(.NotFound) => (),
+            .Err(e) => { trouble = .Some("merge request with the id $issue: $e") },
+        }
+    }
+    if trouble is .Some(reason) { .Later { reason: reason.clone() } } else { .Done }
+}
+
+/// Which merge requests do not say what the table `refs` says. The same questions as in [[catch_up]].
+priv fn are_behind(repository: i64) -> Vec<i64> needs { sql.Db } fails { bs.work.Failure } {
+    bs.work.ids(sql"SELECT m.issue_id AS id FROM merge_requests m JOIN issues i ON i.id = m.issue_id
+        LEFT JOIN refs h ON h.repository_id = m.head_repository_id AND h.name = 'refs/heads/' || m.head_branch
+        LEFT JOIN refs b ON b.repository_id = i.repository_id AND b.name = 'refs/heads/' || m.base_branch
+        WHERE m.issue_id IN (SELECT id FROM issues WHERE repository_id = $repository AND is_merge = 1
+                UNION SELECT issue_id FROM merge_requests WHERE head_repository_id = $repository)
+            AND i.deleted_at IS NULL
+            AND ((h.target IS NULL AND m.head_gone_at IS NULL)
+                OR (h.target = m.head_commit AND m.head_gone_at IS NOT NULL)
+                OR (m.merged_at IS NULL AND i.closed_at IS NULL
+                    AND (h.target <> m.head_commit OR (b.target IS NOT NULL AND (m.checked_base IS NOT b.target OR m.checked_head IS NOT m.head_commit)))))
+        ORDER BY m.issue_id")?
+}
+
+priv fn look(issue: i64) needs { Parts } fails { bs.work.Failure } {
+    let .Some(m) = load(issue)? else { return }
+    if m.is_merging { fail bs.work.Failure.Busy }
+    catch_up(issue)?
+}
+
+/// Makes `refs/pull/<n>/head` and the hidden ref of the present version lead to the head of each merge request of
+/// `repository`, open or not. They always do, unless a backup or a disk lost them, so once after a start is enough.
+pub fn hold_repository(repository: i64) -> Followed needs { Following } {
+    try {
+        let git = place_of(repository)?
+        let there: Map<str, str> = Map.new()
+        for prefix in ["refs/pull/", "refs/blood-source/heads/"] {
+            for r in asked(try bs.vcs.VersionControl.list_refs(git, bs.vcs.RefQuery { prefix: prefix.clone(), limit: MOST_REFS }))?.refs { there.insert(r.name.full(), r.target.hex()) }
+        }
+        let rows = bs.work.all<Held>(sql"SELECT m.issue_id, i.number, m.head_version, m.head_commit FROM merge_requests m JOIN issues i ON i.id = m.issue_id WHERE i.repository_id = $repository")?
+        let trouble: Option<str> = .None
+        for m in rows {
+            if bs.vcs.Engine.is_halted() { return .Later { reason: "the server stops" } }
+            let is_held = there.lookup("refs/pull/${m.number}/head") == .Some(m.head_commit.clone())
+                && there.lookup("refs/blood-source/heads/${m.number}/${m.head_version}") == .Some(m.head_commit.clone())
+            if is_held { continue }
+            match try hold_present(m.issue_id) {
+                .Ok(_) | .Err(.NotFound) => (),
+                .Err(e) => { trouble = .Some("the refs of !${m.number} do not lead to its head: $e") },
+            }
+        }
+        if trouble is .Some(reason) { Followed.Later { reason: reason.clone() } } else { Followed.Done }
+    } catch {
+        // The first push makes its directory.
+        bs.work.Failure.NotFound => .Done,
+        e => .Later { reason: "$e" },
+    }
+}
+
+@derive(sql.Row)
+priv struct Held { issue_id: i64, number: i64, head_version: i64, head_commit: str }
+
+@derive(sql.Row)
+priv struct Order { account_id: i64, method: str, title: str, message: str, delete_branch: bool }
+
+/// Merges what somebody asked for, if it can be merged now, with the rights that they have now. `host` is that
+/// of this server, for the addresses in commits of accounts without one.
+pub fn try_auto_merge(issue: i64, host: str) -> Attempt needs { Following } {
+    merge_asked(issue, host) catch {
+        bs.work.Failure.NotFound => .Never { reason: "gone" },
+        e => .Later { reason: "$e" },
+    }
+}
+
+priv fn merge_asked(issue: i64, host: str) -> Attempt needs { Following } fails { bs.work.Failure } {
+    // A push by somebody else ends it here.
+    catch_up(issue)?
+    let m = again(issue)?
+    let .Some(o) = bs.work.first<Order>(sql"SELECT account_id, method, title, message, delete_branch FROM auto_merges WHERE issue_id = $issue")? else {
+        return .Never { reason: "gone" }
+    }
+    let .Some(who) = subject_of(o.account_id)? else { return end_for(m, "rights")? }
+    let method = method_named(o.method) ?? return end_for(m, "method")?
+    let sign = bs.accounts.Accounts.signature(o.account_id) catch {
+        bs.accounts.Problem.Database(e) => fail bs.work.Failure.Database(e),
+        _ => return end_for(m, "rights")?,
+    }
+    let committer = bs.vcs.Person {
+        name: bs.vcs.Text.of(sign.name), email: bs.vcs.Text.of(sign.email ?? "${sign.account}@noreply.$host"),
+        seconds: bs.db.now() / 1000, zone: 0,
+    }
+    let w = Wish {
+        method: .Some(method), title: o.title.clone(), message: o.message.clone(), head: .Some(m.head_commit.clone()),
+        delete_branch: .Some(o.delete_branch), when_ready: true, committer,
+    }
+    match try merge_as(who, m, method, w) {
+        .Ok(commit) => .Merged { commit },
+        .Err(.Forbidden(code)) => .Waits { missing: code.clone() },
+        .Err(.NotFound) | .Err(.Refused(_)) => end_for(m, "rights")?,
+        .Err(e) => fail e,
+    }
+}
+
+priv fn merge_as(who: bs.access.Subject, m: MergeRequest, method: Method, w: Wish) -> str needs { Parts } fails { bs.work.Failure } {
+    let _ = open_to(who, m.repository_id, .WriteRepository)?
+    merge_now(who, m, method, w)?
+}
+
+priv fn end_for(m: MergeRequest, reason: str) -> Attempt needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    bs.work.write({ tx => provide { sql.InTx(tx) } { let _ = end_asked(m, .None, reason)? } })?
+    .Never { reason: reason.clone() }
+}

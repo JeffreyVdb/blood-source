@@ -1,0 +1,253 @@
+/// Merging. docs/ISSUES-AND-MERGE-REQUESTS.md says under "Merging is one step" why it cannot be half done.
+namespace bs.merges
+
+/// How often somebody else may be faster before this gives up.
+priv const TRIES: u64 = 10
+
+/// How one try ended.
+priv enum Tried {
+    Merged { commit: str },
+    /// Something moved meanwhile, so everything has to be looked at again.
+    Again(bs.work.Failure),
+}
+
+priv fn merge_one(who: bs.access.Subject, repository: i64, number: i64, w: Wish) -> Done needs { Parts } fails { bs.work.Failure } {
+    let _ = open_to(who, repository, .WriteRepository)?
+    let by = bs.work.doer(who)?
+    let m = numbered(repository, number)?
+    let method = w.method ?? method_named(settings_of(repository)?.default_method) ?? .Merge
+    if method == .ByHand { return .Merged { commit: merge_by_hand(m, by, w)? } }
+    match try merge_now(who, m, method, w) {
+        .Ok(commit) => .Merged { commit },
+        .Err(.Forbidden(code)) => {
+            if !w.when_ready || !can_pass(code) { fail bs.work.Failure.Forbidden(code.clone()) }
+            ask(who, by, m.id, method, w)?
+            .Waiting
+        },
+        .Err(e) => fail e,
+    }
+}
+
+/// Whether this can go away without anybody changing the merge request.
+priv fn can_pass(c: bs.errors.Code) -> bool {
+    c is .ApprovalsMissing { .. } | .ChangesAsked | .ReviewsOpen | .MergeBehind | .ChecksMissing { .. } | .NoChecks
+}
+
+/// Writes down that it is to merge as soon as it can.
+priv fn ask(who: bs.access.Subject, by: i64, issue: i64, method: Method, w: Wish) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    bs.work.write({ tx => provide { sql.InTx(tx) } {
+        let m = again(issue)?
+        let _ = open_to(who, m.repository_id, .WriteRepository)?
+        check_state(m, w.head)?
+        let now = bs.db.now()
+        let is_deleting = w.delete_branch ?? settings_of(m.repository_id)?.delete_branch
+        let written = bs.work.run(sql"INSERT INTO auto_merges (issue_id, account_id, method, title, message, delete_branch, created_at)
+            VALUES ($issue, $by, ${method.word()}, ${w.title}, ${w.message}, $is_deleting, $now) ON CONFLICT (issue_id) DO NOTHING")?
+        if written != 1 { fail bs.work.Failure.Conflict(.MergeAsked) }
+        let _ = bs.issues.note(issue, "auto-merge", .Some(by), "{\"method\":${json(method.word())}}")?
+    } })?
+}
+
+/// Merges it, or fails with why that cannot be. Answers what the base branch is now.
+priv fn merge_now(who: bs.access.Subject, seen: MergeRequest, method: Method, w: Wish) -> str needs { Parts } fails { bs.work.Failure } {
+    let s = settings_of(seen.repository_id)?
+    if !allows(s, method) { fail bs.work.Failure.Forbidden(.MergeMethodOff) }
+    await_merge(seen)?
+    catch_up(seen.id)?
+    let first = again(seen.id)?
+    // From here on it is this head and no other, also if somebody pushes.
+    let head = w.head ?? first.head_commit.clone()
+    let last = bs.work.Failure.Busy
+    for _ in 0..TRIES {
+        match try_merge_once(who, seen.id, method, w, head, s)? {
+            .Merged { commit } => {
+                let is_deleting = w.delete_branch ?? s.delete_branch
+                if is_deleting { delete_after(who, seen.id) }
+                return commit.clone()
+            },
+            .Again(e) => { last = e.clone() },
+        }
+        await_merge(seen)?
+        catch_up(seen.id)?
+    }
+    fail last
+}
+
+/// Fails unless it is open, no draft, and has the head that is meant.
+priv fn check_state(m: MergeRequest, head: Option<str>) fails { bs.work.Failure } {
+    if m.merged_at is .Some(_) { fail bs.work.Failure.Forbidden(.MergeRequestMerged) }
+    if !m.is_open() { fail bs.work.Failure.Forbidden(.MergeRequestClosed) }
+    if head is .Some(h) && h != m.head_commit { fail bs.work.Failure.Conflict(.Outdated { what: .MergeHead }) }
+    if m.is_draft { fail bs.work.Failure.Forbidden(.MergeDraft) }
+}
+
+priv fn try_merge_once(who: bs.access.Subject, issue: i64, method: Method, w: Wish, head: str, s: Settings) -> Tried needs { Parts } fails { bs.work.Failure } {
+    let m = again(issue)?
+    check_state(m, .Some(head.clone()))?
+    let r = bs.work.allowed(who, m.repository_id, .WriteRepository)?
+    let git = place_of(m.repository_id)?
+    let base = tip_of(m.repository_id, m.base_branch)? ?? fail bs.work.Failure.Forbidden(.NoBaseBranch)
+    let ruling = bs.protection.check_merge(who, r, git, issue)?
+    if !ruling.obstacles.is_empty() && !(w.by_force && ruling.is_override) { fail bs.work.Failure.Forbidden(code_of(ruling.obstacles[0])) }
+    if w.when_ready {
+        let open = open_checks(m)?
+        if open > 0 { fail bs.work.Failure.Forbidden(.ChecksMissing { count: open }) }
+    }
+    let new = make_commits(r, git, m, id_of(base)?, method, w, s)?
+    if new == base { fail bs.work.Failure.Forbidden(.NothingToMerge) }
+    let change = bs.pushes.Change { name: "$BRANCHES${m.base_branch}", old: .Some(base), new: .Some(new.clone()) }
+    let what = bs.pushes.Merge { issue, method: method.word(), head: head.clone(), delete_branch: w.delete_branch ?? s.delete_branch, by_force: w.by_force }
+    match try bs.pushes.Pushes.merge(who, m.repository_id, change, what) {
+        .Ok(done) => {
+            // An answer without the change means that Git refused it.
+            if !done.changes.is_empty() { return .Merged { commit: new } }
+            .Again(bs.work.Failure.Busy)
+        },
+        .Err(.Outdated { .. }) | .Err(.MergeChanged) | .Err(.Busy { .. }) => .Again(bs.work.Failure.Busy),
+        .Err(.MergeBlocked) => .Again(bs.work.Failure.Forbidden(.MergeBlocked)),
+        .Err(e) => fail of_push(e),
+    }
+}
+
+/// How many checks of the head did not pass, whatever the rules say about them.
+priv fn open_checks(m: MergeRequest) -> i64 needs { sql.Db } fails { bs.work.Failure } {
+    let n: i64 = 0
+    for one in bs.statuses.latest(m.repository_id, m.head_commit)? { if one.state is "pending" | "error" | "failure" { n += 1 } }
+    n
+}
+
+priv fn code_of(o: bs.protection.Obstacle) -> bs.errors.Code {
+    match o {
+        .NotAllowed => .MayNotMerge,
+        .Approvals { has, needs } => .ApprovalsMissing { has, needs },
+        .ChangesAsked => .ChangesAsked,
+        .ReviewsOpen => .ReviewsOpen,
+        .Behind => .MergeBehind,
+        .Checks { missing } => if missing.is_empty() { .NoChecks } else { .ChecksMissing { count: missing.len().to_i64() } },
+        .ProtectedFiles { paths } => .ProtectedFiles { count: paths.len().to_i64() },
+    }
+}
+
+/// Makes what the base branch is to become. No ref leads to it yet.
+priv fn make_commits(
+    r: bs.repositories.Repository, git: bs.vcs.Repository, m: MergeRequest, base: bs.vcs.ObjectId, method: Method, w: Wish, s: Settings,
+) -> str needs { sql.Db, bs.vcs.VersionControl } fails { bs.work.Failure } {
+    let head = id_of(m.head_commit)?
+    // Everything is there already, whichever way it would be merged.
+    if asked(try bs.vcs.VersionControl.is_ancestor(git, head, base))? { return base.hex() }
+    match method {
+        .Merge => joined(r, git, m, base, head, w, s)?,
+        .FastForward => {
+            if !asked(try bs.vcs.VersionControl.is_ancestor(git, base, head))? { fail bs.work.Failure.Forbidden(.NotFastForward) }
+            head.hex()
+        },
+        .Rebase => rebased(git, base, head, w.committer, s)?.hex(),
+        .RebaseMerge => {
+            let tip = rebased(git, base, head, w.committer, s)?
+            if tip == base { base.hex() } else { joined(r, git, m, base, tip, w, s)? }
+        },
+        .Squash => {
+            let commits = asked(try bs.vcs.VersionControl.history(git, bs.vcs.HistoryQuery { from: head, without: .Some(base), limit: bs.vcs.MAX_COMMITS }))?.steps
+            let message = words(w, "${m.title} (!${m.number})", squash_body(commits))
+            // Whoever wrote the first commit made the branch.
+            let author = if commits.is_empty() { w.committer.clone() } else { commits[commits.len() - 1].commit.author.clone() }
+            let new = bs.vcs.NewMerge { ours: base, theirs: head, kind: .Squash, ignore_blanks: s.ignore_blanks, author, committer: w.committer.clone(), message }
+            made(asked(try bs.vcs.VersionControl.merge(git, new))?, base)?
+        },
+        .ByHand => fail bs.work.Failure.Forbidden(.MergeMethodOff),
+    }
+}
+
+priv fn joined(r: bs.repositories.Repository, git: bs.vcs.Repository, m: MergeRequest, base: bs.vcs.ObjectId, tip: bs.vcs.ObjectId, w: Wish, s: Settings) -> str
+    needs { sql.Db, bs.vcs.VersionControl } fails { bs.work.Failure }
+{
+    let message = words(w, "Merge !${m.number}: ${m.title}", trailers(r, m)?)
+    let new = bs.vcs.NewMerge {
+        ours: base, theirs: tip, kind: .Merge, ignore_blanks: s.ignore_blanks, author: w.committer.clone(), committer: w.committer.clone(), message,
+    }
+    made(asked(try bs.vcs.VersionControl.merge(git, new))?, base)?
+}
+
+priv fn made(m: bs.vcs.Merging, base: bs.vcs.ObjectId) -> str fails { bs.work.Failure } {
+    match m {
+        .Made { commit } => commit.hex(),
+        .Conflict { paths } => fail bs.work.Failure.Forbidden(.MergeConflicts { count: paths.len().to_i64() }),
+        .NothingChanged => base.hex(),
+    }
+}
+
+priv fn rebased(git: bs.vcs.Repository, onto: bs.vcs.ObjectId, head: bs.vcs.ObjectId, committer: bs.vcs.Person, s: Settings) -> bs.vcs.ObjectId
+    needs { bs.vcs.VersionControl } fails { bs.work.Failure }
+{
+    match asked(try bs.vcs.VersionControl.rebase(git, bs.vcs.NewRebase { onto, head, ignore_blanks: s.ignore_blanks, committer: committer.clone() }))? {
+        .Done { tip } => tip,
+        .Conflict { paths, .. } => fail bs.work.Failure.Forbidden(.MergeConflicts { count: paths.len().to_i64() }),
+        .HasMerges => fail bs.work.Failure.Forbidden(.RebaseHasMerges),
+        .TooMany => fail bs.work.Failure.Forbidden(.RebaseTooLong { most: bs.vcs.MAX_REBASED }),
+    }
+}
+
+/// The message of a commit: what was asked for, or ours. Without a title and a message both are ours.
+priv fn words(w: Wish, title: str, body: str) -> str {
+    let is_ours = w.title.trim() == "" && w.message.trim() == ""
+    let first = if w.title.trim() == "" { title.clone() } else { w.title.trim().clone() }
+    let rest = if is_ours { body.trim().clone() } else { w.message.trim().clone() }
+    if rest == "" { "$first\n" } else { "$first\n\n$rest\n" }
+}
+
+@derive(sql.Row)
+priv struct Name { name: str }
+
+/// Where it comes from and who approved it. Our own words, which no other program knows.
+priv fn trailers(r: bs.repositories.Repository, m: MergeRequest) -> str needs { sql.Db } fails { bs.work.Failure } {
+    let out = "Merge-request: ${r.owner}/${r.name}!${m.number}"
+    for v in bs.reviews.verdicts(m.id)? {
+        if !v.approves || v.is_stale { continue }
+        if bs.work.first<Name>(sql"SELECT name FROM accounts WHERE id = ${v.account} AND deleted_at IS NULL")? is .Some(a) { out = "$out\nReviewed-by: ${a.name}" }
+    }
+    out
+}
+
+/// The first lines of the commits, oldest first, and everybody who wrote one besides the author.
+priv fn squash_body(commits: [bs.vcs.Step]) -> str {
+    let subjects: Vec<str> = []
+    let others: Vec<str> = []
+    let first: Option<str> = .None
+    let i = commits.len()
+    while i > 0 {
+        i -= 1
+        let c = commits[i].commit.clone()
+        if c.parents.len() > 1 { continue }
+        let lines = c.message.lossy().lines()
+        if !lines.is_empty() { subjects.push("* ${lines[0]}") }
+        let person = "${c.author.name.lossy()} <${c.author.email.lossy()}>"
+        if first is .None { first = .Some(person.clone()) }
+        if first != .Some(person.clone()) && !others.contains(person) { others.push(person) }
+    }
+    let parts: Vec<str> = []
+    // One commit says nothing that the title does not say.
+    if subjects.len() > 1 { parts.push(std.text.join(subjects, "\n")) }
+    if !others.is_empty() { parts.push(std.text.join(["Co-authored-by: $o" for o in others], "\n")) }
+    std.text.join(parts, "\n\n")
+}
+
+/// Only notes that somebody merged it with their own Git. Moves nothing.
+priv fn merge_by_hand(m: MergeRequest, by: i64, w: Wish) -> str needs { Parts } fails { bs.work.Failure } {
+    if !settings_of(m.repository_id)?.allow_by_hand { fail bs.work.Failure.Forbidden(.MergeMethodOff) }
+    await_merge(m)?
+    catch_up(m.id)?
+    let now = again(m.id)?
+    check_state(now, w.head)?
+    let commit = bs.vcs.ObjectId.parse(w.commit ?? "") ?? fail bs.work.Failure.Bad(.BadId { of: .Commit })
+    let git = place_of(m.repository_id)?
+    let base = tip_of(m.repository_id, now.base_branch)? ?? fail bs.work.Failure.Forbidden(.NoBaseBranch)
+    let is_there = match try bs.vcs.VersionControl.is_ancestor(git, commit, id_of(base)?) {
+        .Ok(yes) => yes,
+        .Err(.NotFound) | .Err(.WrongKind) => false,
+        .Err(e) => asked<bool>(.Err(e))?,
+    }
+    if !is_there { fail bs.work.Failure.Forbidden(.NotInBase) }
+    let d = Merged { by: .Some(by), method: Method.ByHand.word(), head: now.head_commit.clone(), commit: commit.hex(), onto: .None, by_hand: true }
+    if !note_by_hand(now, d)? { fail changed_meanwhile() }
+    commit.hex()
+}

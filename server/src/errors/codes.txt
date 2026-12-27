@@ -7,6 +7,7 @@ agent-beyond-person {} An agent can only be where its person is a member, and wi
 already-member {} The account is a member already.
 ambiguous-id {} This short id fits several commits. Write more of it.
 answer-too-large {} The answer would be too large. Ask for less at once.
+approvals-missing {"has":1,"needs":2} It has 1 of the 2 approvals that it needs.
 bad-archive {} An archive can be a .zip or a .tar.gz.
 bad-authorization {} The Authorization header is not valid. Use "token", "Bearer" or "Basic".
 bad-body {} The body has to be a JSON object with the documented fields.
@@ -29,6 +30,7 @@ bad-id {"of":"object"} This is not the full id of an object.
 bad-id {"of":"sha"} The field sha has to be the full id of the file.
 bad-id {"of":"target"} This is not the id of an object.
 bad-invitation {} This invitation is not valid. It may have expired or been used. Ask for a new one.
+bad-merge-method {} A merge can be merge, rebase, rebase-merge, squash, fast-forward-only or manually-merged.
 bad-object-format {} The object format can be sha1 or sha256.
 bad-operation {} An operation can be create, update or delete.
 bad-order {} This is not one of the documented orders, such as name, newest or recentupdate.
@@ -59,6 +61,8 @@ branch-in-the-way {} Another branch is in the way. If one is called "fix", no ot
 busy {"with":"anything"} The server is busy. Try again in a moment.
 busy {"with":"pushes"} The server is busy with other pushes. Try again in a moment.
 busy {"with":"requests"} The server is busy with other requests. Try again in a moment.
+changes-asked {} Somebody asked for changes.
+checks-missing {"count":2} 2 checks have not passed yet.
 database-failed {} The database did not answer. The log of the server says why.
 database-not-ready {} The database is not ready. To see why, look at the server's log: on standard error, or with journalctl under systemd.
 date-too-early {} A date cannot be before 1970.
@@ -83,6 +87,19 @@ key-weak {} RSA keys need at least 2048 bits. A key of type ssh-ed25519 is short
 last-administrator {} This is the last administrator. Make somebody else an administrator first.
 last-owner {} This is the last owner of an organisation. Give it another owner first.
 last-way-in {} Without this, nobody could sign in to the account. Add another way first.
+may-not-merge {} The rules of the base branch do not let you merge into it.
+merge-asked {} This merge request is set to merge by itself already.
+merge-behind {} The base branch has new commits. Update the branch first.
+merge-blocked {} The rules of the base branch do not allow this merge at the moment.
+merge-conflicts {"count":2} Both sides changed the same lines in 2 files. Solve this in the branch first.
+merge-draft {} This is a draft. Mark it as ready first.
+merge-head-gone {} The branch of this merge request is gone. Restore it first.
+merge-head-there {} The branch is there already.
+merge-method-off {} The settings of this repository do not allow this way of merging.
+merge-not-asked {} This merge request is not set to merge by itself.
+merge-request-closed {} The merge request is closed. Open it again first.
+merge-request-exists {"number":7} There is an open merge request for these two branches already: !7.
+merge-request-merged {} The merge request is merged already.
 method-not-allowed {} This HTTP method is not allowed for this address.
 name-characters {} A name can have the letters a to z, digits, and the characters - _ and . only.
 name-ending {} A name cannot end in .git, .wiki, .atom, .rss or .lock.
@@ -96,8 +113,11 @@ needs-invitation {} There is no account for this sign-in. You need an invitation
 new-branch-exists {} The new branch exists already. Choose another name, or set force_overwrite_new_branch.
 no-active-owner {} None of the owners of this organisation is active. Bring one back, or enable one, first.
 no-annotated-tag {} This is no annotated tag. A tag without a message of its own is only a name for a commit.
+no-base-branch {} There is no such branch to merge into.
+no-checks {} Checks have to pass first, and there are none yet.
 no-common-history {} The two commits have no common history.
 no-forks {} Blood Source cannot fork yet. Create a repository and push to it.
+no-head-branch {} There is no such branch to merge.
 no-labels {} There are no labels yet. Leave issue_labels out.
 no-licence-templates {} Blood Source has no templates for licences and .gitignore files. Leave them out and add the files afterwards.
 no-limited-token-here {} Create a token that is limited to some repositories at /api/blood-source/v1/accounts/{username}/tokens.
@@ -118,8 +138,11 @@ no-sudo {} Acting for others with sudo is not possible here. Use a token of that
 no-team-repositories {} Teams cannot be given a repository here. Everybody in the organisation has the rights of their role.
 no-template-repositories {} There are no template repositories. Leave template out.
 not-a-file {} This is a directory or a submodule, or a part of the path is a file.
+not-a-fork {} Only a branch of this repository or of a fork of it can be merged here.
 not-base64 {} The content has to be base64.
+not-fast-forward {} The base branch has commits that this branch lacks. Update the branch first.
 not-found {} This does not exist, or you may not see it.
+not-in-base {} This commit is not in the base branch.
 not-in-person {} Sign in to do this. A token or a key is not enough.
 not-there-yet {"what":"actions"} Blood Source does not have actions yet. Leave the field out.
 not-there-yet {"what":"issues"} Blood Source does not have issues yet. Leave the field out.
@@ -130,6 +153,7 @@ not-there-yet {"what":"releases"} Blood Source does not have releases yet. Leave
 not-there-yet {"what":"templates"} Blood Source does not have templates yet. Leave the field out.
 not-there-yet {"what":"wiki"} Blood Source does not have a wiki yet. Leave the field out.
 nothing-changed {} The files are like this already, so there is nothing to commit.
+nothing-to-merge {} The base branch has all of these changes already.
 nul-in-message {} A message cannot hold a NUL.
 object-format-undecided {} Another push to this empty repository is under way, in another object format. Try again when it is over.
 other-account {} This browser is now signed in as another account. Reload the page to go on as that one.
@@ -138,16 +162,21 @@ other-object-format {"repository":"sha256","push":"sha1"} The repository has obj
 other-site {} This request did not come from a page of this server. If it did, check that public_url in the settings is the address in the browser.
 outdated {"what":"branch"} Others changed the branch at the same time. Look at it again and retry.
 outdated {"what":"file"} The file has changed: its sha is another one now. Look at it again and retry.
+outdated {"what":"merge-head"} Somebody pushed to the branch of this merge request. Look at it again and retry.
+outdated {"what":"merge-request"} The merge request has changed in the meantime. Look at it again and retry.
 outdated {"what":"ref"} The branch or tag has changed in the meantime. Look at it again and retry.
 owns-repositories {"count":3} The account still owns 3 repositories, counting deleted ones that can be restored. Transfer them first.
 path-missing {} The parameter path has to name a file.
 person-deleted {} The person this agent belongs to is deleted. Bring that person back first.
 primary-email {} This is the main address. Make another one the main address first.
 profile-always-public {} The profile of an account is always public here.
+protected-files {"count":2} It changes 2 files that nobody may change.
 provider-down {} The provider is not responding. Try again in a moment.
 provider-refused {} The provider refused this sign-in. Try again.
 provider-setup {} The sign-in with the provider is not set up correctly. An administrator finds the reason in the log of the server.
 provider-untrusted {} The answer of the provider could not be verified. An administrator finds the reason in the log of the server.
+rebase-has-merges {} The branch has merge commits, so it cannot be rebased. Merge it in another way.
+rebase-too-long {"most":500} The branch has more than 500 commits, too many to rebase here. Merge it in another way.
 ref-busy {} Somebody else is changing this branch or tag. Try again in a moment.
 ref-changed-twice {} One ref cannot be changed twice at once.
 ref-reserved {} Only the server itself changes refs of this name.
@@ -155,6 +184,8 @@ repository-archived {} The repository is archived. Unarchive it first.
 repository-empty {} The repository is empty.
 repository-renamed {} The repository has another name now.
 request-too-slow {} The request took too long to arrive.
+reviews-open {} Somebody who was asked for a review has not given one yet.
+same-branches {} A merge request needs two different branches.
 server-failed {} The server could not do this. Its log says why.
 server-mistake {} The server made a mistake.
 server-stopping {} The server is stopping.

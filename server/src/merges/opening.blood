@@ -1,0 +1,154 @@
+/// Opening merge requests, also from forks.
+namespace bs.merges
+
+/// The most characters of a title and bytes of a text, as for issues.
+priv const MOST_TITLE: u64 = 255
+priv const MOST_BODY: u64 = 65_536
+
+@derive(Copy, sql.Row)
+priv struct Near { id: i64 }
+
+/// The repository that a head names: this one, or one of the same family of forks. What `who` may not read
+/// is not there.
+priv fn head_place(who: bs.access.Subject, r: bs.repositories.Repository, h: Head) -> bs.repositories.Repository needs { sql.Db } fails { bs.work.Failure } {
+    let .Some(owner) = h.owner else { return r.clone() }
+    let key = bs.names.key(owner)
+    let name: Option<str> = if h.name is .Some(n) { .Some(bs.names.key(n)) } else { .None }
+    // Forks have the repository as origin, are its origin, or come from the same one.
+    let near = bs.work.all<Near>(sql"SELECT f.id FROM repositories f JOIN accounts a ON a.id = f.owner_id JOIN repositories b ON b.id = ${r.id}
+        WHERE a.name_key = $key AND a.deleted_at IS NULL AND f.deleted_at IS NULL AND ($name IS NULL OR f.name_key = $name)
+            AND (f.id = b.id OR f.fork_of = b.id OR b.fork_of = f.id OR f.fork_of = b.fork_of)
+        ORDER BY (f.id = b.id) DESC, (f.fork_of = b.id) DESC, f.id")?
+    for n in near {
+        match try bs.work.allowed(who, n.id, .ReadRepository) {
+            .Ok(found) => return found.clone(),
+            .Err(.NotFound) | .Err(.Refused(_)) => (),
+            .Err(e) => fail e.clone(),
+        }
+    }
+    // The same whether it does not exist, is no fork or is hidden.
+    fail bs.work.Failure.Bad(.NotAFork)
+}
+
+priv fn see_prospect(who: bs.access.Subject, repository: i64, base: str, h: Head) -> Prospect needs { Parts } fails { bs.work.Failure } {
+    let r = open_to(who, repository, .ReadRepository)?
+    let from = head_place(who, r, h)?
+    let base_tip = tip_of(r.id, base)? ?? fail bs.work.Failure.Bad(.NoBaseBranch)
+    let head_tip = tip_of(from.id, h.branch)? ?? fail bs.work.Failure.Bad(.NoHeadBranch)
+    if from.object_format != r.object_format { fail bs.work.Failure.Bad(.OtherFormat { is: r.object_format, sent: from.object_format }) }
+    let git = place_of(r.id)?
+    if from.id != r.id { git.beside = .Some(place_of(from.id)?.dir.clone()) }
+    let (b, h_id) = (id_of(base_tip)?, id_of(head_tip)?)
+    let merge_base = asked(try bs.vcs.VersionControl.merge_base(git, b, h_id))?
+    Prospect { git, base: b, head: h_id, merge_base, existing: open_one(r.id, base, from.id, h.branch, 0)? }
+}
+
+/// The number of an open merge request for these two branches, other than `not`.
+priv fn open_one(repository: i64, base: str, from: i64, branch: str, not: i64) -> Option<i64> needs { sql.Db } fails { bs.work.Failure } {
+    let found = bs.work.ids(sql"SELECT i.number AS id FROM issues i JOIN merge_requests m ON m.issue_id = i.id
+        WHERE i.repository_id = $repository AND i.deleted_at IS NULL AND i.closed_at IS NULL AND m.base_branch = $base
+            AND m.head_repository_id = $from AND m.head_branch = $branch AND i.id <> $not ORDER BY i.id LIMIT 1")?
+    if found.is_empty() { .None } else { .Some(found[0]) }
+}
+
+// REPLACE with the checks of bs.issues when they are there.
+priv fn checked_title(text: str) -> str fails { bs.work.Failure } {
+    let title = text.trim().clone()
+    if title == "" { fail bs.work.Failure.Bad(.BadField { field: "title" }) }
+    let count: u64 = 0
+    for c in title.chars() {
+        count += 1
+        if c < 32 || c == 127 { fail bs.work.Failure.Bad(.BadText { what: .KeyTitle, most: MOST_TITLE }) }
+    }
+    if count > MOST_TITLE { fail bs.work.Failure.Bad(.BadText { what: .KeyTitle, most: MOST_TITLE }) }
+    title
+}
+
+priv fn checked_body(text: str) -> str fails { bs.work.Failure } {
+    if text.len() > MOST_BODY { fail bs.work.Failure.Bad(.LongText { field: .Description, most: MOST_BODY }) }
+    text.clone()
+}
+
+/// 1. Rights on both repositories, both branches, and whether there is anything to merge.
+/// 2. The commits of a fork are fetched. A ref of the server keeps the head from now on, for as long as
+///    everything that a push replaced.
+/// 3. The rows, in one transaction.
+/// 4. The refs that belong to the merge request. If the server dies before this, the thread makes them
+///    after the next start, and until then step 2 keeps the commits.
+priv fn open_new(who: bs.access.Subject, repository: i64, n: New) -> i64 needs { Parts } fails { bs.work.Failure } {
+    let r = open_to(who, repository, .Propose)?
+    let by = bs.work.doer(who)?
+    let title = checked_title(n.title)?
+    let body = checked_body(n.body)?
+    // The labels and the like of a repository are for those who may write to it.
+    let has_more = !n.labels.is_empty() || !n.assignees.is_empty() || n.milestone is .Some(_) || n.due_at is .Some(_)
+    let may_write = able(who, repository, .WriteRepository)?
+    if has_more && !may_write { fail bs.work.Failure.Refused(.Permission) }
+    let from = head_place(who, r, n.head)?
+    if from.id == r.id && n.head.branch == n.base { fail bs.work.Failure.Bad(.SameBranches) }
+    if from.id != r.id { let _ = bs.work.allowed(who, from.id, .ReadRepository)? }
+    let p = see_prospect(who, repository, n.base, n.head)?
+    if p.existing is .Some(number) { fail bs.work.Failure.Conflict(.MergeRequestExists { number }) }
+    let merge_base = p.merge_base ?? fail bs.work.Failure.Bad(.Unrelated)
+    if merge_base == p.head { fail bs.work.Failure.Bad(.NothingToMerge) }
+
+    let git = place_of(r.id)?
+    if from.id != r.id { asked(try bs.vcs.VersionControl.fetch(git, place_of(from.id)?, p.head))? }
+    keep(git, p.head)?
+
+    // Nobody lets others push to a branch to which they may not push themselves.
+    let may_edit = (n.maintainers_may_edit ?? settings_of(r.id)?.maintainers_may_edit) && able(who, from.id, .WriteRepository)?
+    let placed = bs.work.write({ tx => provide { sql.InTx(tx) } {
+        let _ = open_to(who, repository, .Propose)?
+        if open_one(r.id, n.base, from.id, n.head.branch, 0)? is .Some(number) { fail bs.work.Failure.Conflict(.MergeRequestExists { number }) }
+        let p2 = bs.issues.insert_row(bs.issues.NewRow { repository: r.id, is_merge: true, title: title.clone(), body: body.clone(), author: by })?
+        let _ = bs.work.run(sql"INSERT INTO merge_requests (issue_id, base_branch, head_repository_id, head_branch, merge_base, head_commit, is_draft, maintainers_may_edit)
+            VALUES (${p2.id}, ${n.base}, ${from.id}, ${n.head.branch}, ${merge_base.hex()}, ${p.head.hex()}, ${n.is_draft}, $may_edit)")?
+        // What it begins with is not news, so there are no entries for it.
+        set_labels(p2.id, r.id, n.labels)?
+        set_assignees(p2.id, r.id, n.assignees)?
+        if n.milestone is .Some(m) && m > 0 { set_milestone(p2.id, r.id, m)? }
+        if n.due_at is .Some(at) { let _ = bs.work.run(sql"UPDATE issues SET due_at = $at WHERE id = ${p2.id}")? }
+        bs.work.tell("merge.opened", r.id, .Some(by), "{\"issue\":${p2.id},\"number\":${p2.number}}")?
+        bs.references.scan(who, bs.references.Source { repository: r.id, issue: p2.id, entry: .None }, words_of(title, body))?
+        p2
+    } })?
+    // It is open now, whatever happens here. The thread does what is missing.
+    match try hold_present(placed.id) {
+        .Ok(_) => { let _ = fresh(again(placed.id)?)? },
+        .Err(e) => note_trouble(placed.id, "the refs of a new merge request are not there yet", e),
+    }
+    placed.number
+}
+
+/// Makes a commit safe from maintenance until the rows and refs are there.
+priv fn keep(git: bs.vcs.Repository, id: bs.vcs.ObjectId) needs { bs.vcs.VersionControl, std.sys.Clock } fails { bs.work.Failure } {
+    // Maintenance reads the time in the name, and removes the ref when it is old.
+    let nanos = std.sys.Clock.wall().ns
+    let name = ref_named("refs/blood-source/kept/${nanos / 1_000_000}-0-${nanos % 1_000_000}")?
+    point_to(git, [bs.vcs.RefChange { name, before: .Any, after: .Some(id) }], "keep what is proposed")?
+}
+
+priv fn ref_named(name: str) -> bs.vcs.RefName fails { bs.work.Failure } {
+    bs.vcs.RefName.parse(name) ?? fail bs.work.Failure.Git { reason: "$name cannot be a ref" }
+}
+
+/// Changes refs that only the server writes, so they do not go through `bs.pushes`.
+priv fn point_to(git: bs.vcs.Repository, move changes: Vec<bs.vcs.RefChange>, message: str) needs { bs.vcs.VersionControl } fails { bs.work.Failure } {
+    bs.vcs.VersionControl.change_refs(git, changes, message) catch {
+        bs.vcs.RefProblem.Locked { .. } => fail bs.work.Failure.Busy,
+        bs.vcs.RefProblem.Changed { name } | bs.vcs.RefProblem.Exists { name } => fail bs.work.Failure.Git { reason: "${name.full()} is not what it should be" },
+        bs.vcs.RefProblem.Conflict { reason, .. } => fail bs.work.Failure.Git { reason },
+        bs.vcs.RefProblem.BadTarget { name } => fail bs.work.Failure.Git { reason: "${name.full()} cannot point to that" },
+        e => fail of_git(e),
+    }
+}
+
+/// Makes the refs of a merge request lead to its head: first the hidden one of this version, then the one
+/// that people fetch. Git makes both or none.
+priv fn hold_heads(git: bs.vcs.Repository, number: i64, version: i64, head: bs.vcs.ObjectId) needs { bs.vcs.VersionControl } fails { bs.work.Failure } {
+    point_to(git, [
+        bs.vcs.RefChange { name: ref_named("refs/blood-source/heads/$number/$version")?, before: .Any, after: .Some(head) },
+        bs.vcs.RefChange { name: ref_named("refs/pull/$number/head")?, before: .Any, after: .Some(head) },
+    ], "the head of !$number")?
+}

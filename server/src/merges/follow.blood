@@ -1,0 +1,192 @@
+/// Bringing a merge request up to date with its two branches.
+namespace bs.merges
+
+/// How often a branch may move while this looks, before it gives up for now.
+priv const TURNS: u64 = 10
+
+/// Where counting the commits of a push ends.
+priv const MOST_COUNTED: u64 = 10_000
+
+/// How long to look for the commit that merged a branch by hand.
+priv const SEARCH_MS: u64 = 5_000
+
+/// Looks at both branches, and writes down what is new: the head, where the two parted, whether they fit,
+/// whether the head is gone or back, and whether somebody merged it by hand. Before a merge request is
+/// shown or merged, and in the thread. Doing it twice changes nothing.
+///
+/// Not in a transaction, and not with the lock of a repository held.
+pub fn catch_up(issue: i64) needs { Parts } fails { bs.work.Failure } {
+    for _ in 0..TURNS { if !follow_once(issue)? { return } }
+    fail bs.work.Failure.Busy
+}
+
+/// Answers whether to look again, because something moved.
+priv fn follow_once(issue: i64) -> bool needs { Parts } fails { bs.work.Failure } {
+    let .Some(m) = load(issue)? else { return false }
+    // Whoever merges it has just looked.
+    if m.is_merging { return false }
+    let tip = head_tip(m)?
+    if tip is .None && m.head_gone_at is .None { note_gone(m)? }
+    // Another branch that got the name of a merged one later is not that branch.
+    if tip is .Some(t) && m.head_gone_at is .Some(_) && (m.is_open() || t == m.head_commit) { note_back(m)? }
+    if !m.is_open() { return false }
+    if tip is .Some(t) && t != m.head_commit { follow_push(m, t)?; return true }
+    !look_whether_it_fits(m)?
+}
+
+priv fn note_gone(m: MergeRequest) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let by: Option<i64> = if m.head_repository_id is .Some(from) { who_moved(from, m.head_branch, .None)? } else { .None }
+    bs.work.write({ tx => provide { sql.InTx(tx) } {
+        let now = bs.db.now()
+        let written = bs.work.run(sql"UPDATE merge_requests SET head_gone_at = $now WHERE issue_id = ${m.id} AND head_gone_at IS NULL")?
+        if written == 1 { let _ = bs.issues.note(m.id, "head-deleted", by, "{\"branch\":${json(m.head_branch)},\"commit\":${json(m.head_commit)}}")? }
+    } })?
+}
+
+priv fn note_back(m: MergeRequest) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let by: Option<i64> = if m.head_repository_id is .Some(from) { who_moved(from, m.head_branch, head_tip(m)?)? } else { .None }
+    bs.work.write({ tx => provide { sql.InTx(tx) } {
+        let written = bs.work.run(sql"UPDATE merge_requests SET head_gone_at = NULL WHERE issue_id = ${m.id} AND head_gone_at IS NOT NULL")?
+        if written == 1 { let _ = bs.issues.note(m.id, "head-restored", by, "{\"branch\":${json(m.head_branch)},\"commit\":${json(m.head_commit)}}")? }
+    } })?
+}
+
+/// A head that is new, with what Git says about it.
+priv struct NewHead { id: str, by: Option<i64>, is_forced: bool, commits: Option<i64>, merge_base: str }
+
+priv fn follow_push(m: MergeRequest, tip: str) needs { Parts } fails { bs.work.Failure } {
+    let git = place_of(m.repository_id)?
+    let new = id_of(tip)?
+    let from = m.head_repository_id ?? fail bs.work.Failure.Busy
+    if from != m.repository_id { asked(try bs.vcs.VersionControl.fetch(git, place_of(from)?, new))? }
+    let old = id_of(m.head_commit)?
+    // If the old one is missing, which should not be, the push lost it.
+    let is_forced = !((try bs.vcs.VersionControl.is_ancestor(git, old, new)).ok() ?? false)
+    let commits: Option<i64> = if is_forced { .None } else {
+        let c = asked(try bs.vcs.VersionControl.count_commits(git, new, .Some(old), .None, MOST_COUNTED))?
+        if c.is_more { .None } else { .Some(c.number.to_i64()) }
+    }
+    let base = tip_of(m.repository_id, m.base_branch)?
+    let merge_base = if base is .Some(b) { parted_at(m, git, id_of(b)?, new)? } else { m.merge_base.clone() }
+    let _ = record_head(m, git, new, NewHead { id: tip.clone(), by: who_moved(from, m.head_branch, .Some(tip.clone()))?, is_forced, commits, merge_base })?
+}
+
+/// Where the two parted. If the base has all of the head, or they have nothing in common, that is where
+/// they parted before: otherwise nothing could be shown any more.
+priv fn parted_at(m: MergeRequest, git: bs.vcs.Repository, base: bs.vcs.ObjectId, head: bs.vcs.ObjectId) -> str needs { bs.vcs.VersionControl } fails { bs.work.Failure } {
+    match asked(try bs.vcs.VersionControl.merge_base(git, base, head))? {
+        .Some(found) => if found == head { m.merge_base.clone() } else { found.hex() },
+        .None => m.merge_base.clone(),
+    }
+}
+
+/// First the refs, then the rows, while nobody can announce a merge. Answers whether it was still to be done.
+priv fn record_head(m: MergeRequest, git: bs.vcs.Repository, id: bs.vcs.ObjectId, h: NewHead) -> bool needs { Parts } fails { bs.work.Failure } {
+    bs.repositories.Locks.enter(m.repository_id)
+    defer bs.repositories.Locks.leave(m.repository_id)
+    let .Some(now) = load(m.id)? else { return false }
+    if now.is_merging || !now.is_open() || now.head_version != m.head_version || now.head_commit != m.head_commit { return false }
+    let version = m.head_version + 1
+    hold_heads(git, m.number, version, id)?
+    bs.work.write(|tx: u64| -> bool { provide { sql.InTx(tx) } {
+        let written = bs.work.run(sql"UPDATE merge_requests SET head_commit = ${h.id}, head_version = $version, merge_base = ${h.merge_base}, checked_base = NULL,
+            checked_head = NULL, checked_result = NULL, conflicts = '[]' WHERE issue_id = ${m.id} AND head_version = ${m.head_version} AND merged_at IS NULL
+                AND base_branch = ${m.base_branch}")?
+        if written == 1 {
+            let commits = number_or_null(h.commits)
+            let _ = bs.issues.note(m.id, "pushed", h.by,
+                "{\"old\":${json(m.head_commit)},\"new\":${json(h.id)},\"forced\":${h.is_forced},\"version\":$version,\"commits\":$commits}")?
+            bs.work.tell("merge.pushed", m.repository_id, h.by, "{${about(m)},\"old\":${json(m.head_commit)},\"new\":${json(h.id)}}")?
+            // Whoever wanted it merged has not seen this.
+            let wanted_by = bs.work.ids(sql"SELECT account_id AS id FROM auto_merges WHERE issue_id = ${m.id}")?
+            if !wanted_by.is_empty() && h.by != .Some(wanted_by[0]) { let _ = end_asked(m, h.by, "pushed")? }
+        }
+        written == 1
+    } })?
+}
+
+/// What Git says about merging the two.
+priv struct Fit { result: str, conflicts: str, merge_base: str }
+
+/// Asks Git whether the branches fit, if it was not asked about these two commits. Answers false if the
+/// merge request changed meanwhile.
+priv fn look_whether_it_fits(m: MergeRequest) -> bool needs { Parts } fails { bs.work.Failure } {
+    let git = place_of(m.repository_id)?
+    // `checked_head` also says that everything is done that a new head needs, so it is written last: a crash
+    // can come after the rows of a merge request and before its refs, or before the reviews follow.
+    if m.checked_head != .Some(m.head_commit.clone()) {
+        hold_present(m.id)?
+        bs.reviews.follow_head(git, m.id)?
+    }
+    let .Some(base) = tip_of(m.repository_id, m.base_branch)? else { return true }
+    if m.checked_base == .Some(base.clone()) && m.checked_head == .Some(m.head_commit.clone()) { return true }
+    let settings = settings_of(m.repository_id)?
+    let (ours, theirs) = (id_of(base)?, id_of(m.head_commit)?)
+    let f = fit_of(m, git, ours, theirs, settings.ignore_blanks)?
+    // It had something that the base branch lacked, and now that is there without us.
+    let had_something = m.checked_head == .Some(m.head_commit.clone()) && m.checked_result != .Some("nothing")
+    if f.result == "nothing" && had_something && settings.find_merged_by_hand { return note_found(m, git, base, ours, theirs)? }
+    let written = bs.work.run(sql"UPDATE merge_requests SET checked_base = $base, checked_head = head_commit, checked_result = ${f.result}, conflicts = ${f.conflicts},
+        merge_base = ${f.merge_base} WHERE issue_id = ${m.id} AND head_commit = ${m.head_commit} AND base_branch = ${m.base_branch} AND merged_at IS NULL")?
+    written == 1
+}
+
+priv fn fit_of(m: MergeRequest, git: bs.vcs.Repository, ours: bs.vcs.ObjectId, theirs: bs.vcs.ObjectId, ignore_blanks: bool) -> Fit needs { bs.vcs.VersionControl } fails { bs.work.Failure } {
+    let .Some(parted) = asked(try bs.vcs.VersionControl.merge_base(git, ours, theirs))? else {
+        return Fit { result: "conflict", conflicts: "[]", merge_base: m.merge_base.clone() }
+    }
+    if parted == theirs { return Fit { result: "nothing", conflicts: "[]", merge_base: m.merge_base.clone() } }
+    match asked(try bs.vcs.VersionControl.try_merge(git, bs.vcs.MergeQuery { ours, theirs, ignore_blanks }))? {
+        .Clean { .. } => Fit { result: "clean", conflicts: "[]", merge_base: parted.hex() },
+        .Conflict { paths } => Fit { result: "conflict", conflicts: "[${std.text.join([json(p.lossy()) for p in paths], ",")}]", merge_base: parted.hex() },
+    }
+}
+
+/// Somebody merged it with their own Git and pushed that.
+priv fn note_found(m: MergeRequest, git: bs.vcs.Repository, base: str, ours: bs.vcs.ObjectId, theirs: bs.vcs.ObjectId) -> bool needs { Parts } fails { bs.work.Failure } {
+    let entry = asked(try bs.vcs.VersionControl.entry_of(git, ours, theirs, SEARCH_MS))?
+    let by = who_moved(m.repository_id, m.base_branch, .Some(base.clone()))?
+    // `entry` is where the branch was before it had these commits, or none of them came through a merge.
+    let commit = if entry is .Some(_) { first_with(git, ours, theirs, entry)? } else { base.clone() }
+    note_by_hand(m, Merged { by, method: Method.ByHand.word(), head: m.head_commit.clone(), commit, onto: m.checked_base.clone(), by_hand: true })?
+}
+
+/// The oldest commit on the line of `trunk` after `before`: the one that brought `tip`.
+priv fn first_with(git: bs.vcs.Repository, trunk: bs.vcs.ObjectId, tip: bs.vcs.ObjectId, before: Option<bs.vcs.ObjectId>) -> str needs { bs.vcs.VersionControl } fails { bs.work.Failure } {
+    if before == .Some(trunk) || trunk == tip { return trunk.hex() }
+    let h = asked(try bs.vcs.VersionControl.history(git, bs.vcs.HistoryQuery { from: trunk, without: .Some(tip), first_parent: true, limit: bs.vcs.MAX_COMMITS }))?
+    if h.more || h.steps.is_empty() { trunk.hex() } else { h.steps[h.steps.len() - 1].commit.id.hex() }
+}
+
+/// Marks it as merged without moving a branch, unless it changed since `m` was read. Answers whether it did.
+priv fn note_by_hand(m: MergeRequest, d: Merged) -> bool needs { Parts } fails { bs.work.Failure } {
+    bs.repositories.Locks.enter(m.repository_id)
+    defer bs.repositories.Locks.leave(m.repository_id)
+    bs.work.write(|tx: u64| -> bool { provide { sql.InTx(tx) } {
+        let now = again(m.id)?
+        let is_same = !now.is_merging && now.is_open() && now.head_commit == m.head_commit && now.base_branch == m.base_branch
+        if is_same { mark_merged(now, d)? }
+        is_same
+    } })?
+}
+
+/// Makes the refs of a merge request lead to its head again, if they do not: a crash came in between.
+priv fn hold_present(issue: i64) needs { Parts } fails { bs.work.Failure } {
+    let .Some(m) = load(issue)? else { return }
+    let git = place_of(m.repository_id)?
+    if is_held(git, m)? { return }
+    bs.repositories.Locks.enter(m.repository_id)
+    defer bs.repositories.Locks.leave(m.repository_id)
+    let now = again(issue)?
+    if is_held(git, now)? { return }
+    hold_heads(git, now.number, now.head_version, id_of(now.head_commit)?)?
+}
+
+priv fn is_held(git: bs.vcs.Repository, m: MergeRequest) -> bool needs { bs.vcs.VersionControl } fails { bs.work.Failure } {
+    for name in ["refs/pull/${m.number}/head", "refs/blood-source/heads/${m.number}/${m.head_version}"] {
+        let found = asked(try bs.vcs.VersionControl.read_ref(git, ref_named(name)?))?
+        let is_right = if found is .Some(r) { r.target.hex() == m.head_commit } else { false }
+        if !is_right { return false }
+    }
+    true
+}
