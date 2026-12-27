@@ -1,3 +1,4 @@
+import * as t from '#texts/not-made';
 import { Answered } from './Answered';
 import { Page } from './Page';
 import { usePage } from './use-page';
@@ -7,7 +8,7 @@ import { TextShape } from '../design/Shape';
 export function NotMade() {
   return (
     <p class="sheet panel" data-placeholder>
-      This part of the interface is not made yet. Git and the API can do more.
+      {t.notMade}
     </p>
   );
 }

@@ -1,4 +1,9 @@
 import { For, Match, Show, Switch } from 'solid-js';
+import * as common from '#texts/common';
+import * as browse from '#texts/browse';
+import * as accounts from '#texts/accounts';
+import * as list from '#texts/list';
+import * as t from '#texts/explore';
 import type {
   AccountLine,
   AccountsData,
@@ -9,19 +14,19 @@ import { Answered } from '../../app/Answered';
 import { accountAddress } from '../../app/addresses';
 import { useActions } from '../../app/actions';
 import { Page } from '../../app/Page';
-import { counted } from '../../app/query';
 import { useSession } from '../../app/session';
 import { usePage } from '../../app/use-page';
 import { Avatar } from '../../design/Avatar';
 import { RowsShape } from '../../design/Shape';
 import { Tabs } from '../../design/Tabs';
-import { Pick, REPOSITORY_SORTS, SearchList } from './ListTools';
+import { SearchList } from './ListTools';
+import { Pick, REPOSITORY_SORTS } from './Pick';
 import { Listed, RepositoryRows } from './Repositories';
 
 const TABS = [
-  { words: 'Repositories', section: 'repos', icon: 'repo', keys: 'g r' },
-  { words: 'People and agents', section: 'users', icon: 'person', keys: 'g u' },
-  { words: 'Organisations', section: 'organizations', icon: 'people', keys: 'g o' },
+  { words: t.repositories, section: 'repos', icon: 'repo', keys: 'g r' },
+  { words: t.people, section: 'users', icon: 'person', keys: 'g u' },
+  { words: t.organisations, section: 'organizations', icon: 'people', keys: 'g o' },
 ] as const;
 
 /** `/explore/{repos,users,organizations}`: everything here that whoever asks may see. */
@@ -30,18 +35,18 @@ export default function ExplorePage() {
   useActions(() =>
     TABS.map((tab) => ({
       words: tab.words,
-      group: 'Explore',
+      group: common.explore,
       icon: tab.icon,
       keys: tab.keys,
       to: `/explore/${tab.section}`,
     })),
   );
   return (
-    <Answered page={page()} waiting={<RowsShape title="Explore" />}>
+    <Answered page={page()} waiting={<RowsShape title={common.explore} />}>
       {(data) => (
-        <Page title="Explore">
+        <Page title={common.explore}>
           <Tabs
-            label="Explore"
+            label={common.explore}
             tabs={TABS.map((tab) => ({
               words: tab.words,
               icon: tab.icon,
@@ -65,33 +70,39 @@ const asAccounts = (data: ExploreData) => (data.section === 'repos' ? undefined 
 function Repositories(props: { data: RepositoriesData }) {
   const { session } = useSession();
   const filters = () => [
-    { value: 'all', words: 'All' },
+    { value: 'all', words: t.all },
     // Strangers see public ones only, so there is nothing to choose.
     ...(session().person
       ? [
-          { value: 'public', words: 'Public' },
-          { value: 'private', words: 'Private' },
+          { value: 'public', words: t.onlyPublic },
+          { value: 'private', words: t.onlyPrivate },
         ]
       : []),
-    { value: 'active', words: 'Not archived' },
-    { value: 'archived', words: 'Archived' },
+    { value: 'active', words: t.notArchived },
+    { value: 'archived', words: t.archived },
   ];
   return (
     <>
       <div class="list-tools">
-        <SearchList label="Find a repository" q={props.data.q} />
-        <Pick label="Show" name="show" value={props.data.show} options={filters()} />
-        <Pick label="Sort by" name="sort" value={props.data.sort} options={REPOSITORY_SORTS} />
+        <SearchList label={browse.findRepository} q={props.data.q} />
+        <Pick label={t.show} name="show" value={props.data.show} options={filters()} />
+        <Pick
+          label={browse.sortBy}
+          name="sort"
+          value={props.data.sort}
+          options={REPOSITORY_SORTS}
+        />
       </div>
       <p class="list-count muted num">
-        {counted(props.data.repositories.total, 'repository', 'repositories')}
+        {browse.repositories({ count: props.data.repositories.total })}
       </p>
       <Listed
         list={props.data.repositories}
         narrowed={props.data.q !== '' || props.data.show !== 'all'}
-        thing="repository"
         q={props.data.q}
-        none={<p class="sheet panel">There are no repositories that you may see.</p>}
+        noSuch={browse.noSuchRepository}
+        noneFits={browse.noRepositoryFits}
+        none={<p class="sheet panel">{t.noRepositories}</p>}
       >
         <RepositoryRows items={props.data.repositories.items} />
       </Listed>
@@ -100,8 +111,8 @@ function Repositories(props: { data: RepositoriesData }) {
 }
 
 const ACCOUNT_SORTS = [
-  { value: 'name', words: 'Name' },
-  { value: 'newest', words: 'Newest' },
+  { value: 'name', words: browse.byName },
+  { value: 'newest', words: browse.newest },
 ];
 
 function Accounts(props: { data: AccountsData }) {
@@ -109,35 +120,33 @@ function Accounts(props: { data: AccountsData }) {
   return (
     <>
       <div class="list-tools">
-        <SearchList
-          label={isPeople() ? 'Find a person or agent' : 'Find an organisation'}
-          q={props.data.q}
-        />
+        <SearchList label={isPeople() ? t.findPerson : t.findOrganisation} q={props.data.q} />
         <Show when={isPeople()}>
           <Pick
-            label="Show"
+            label={t.show}
             name="show"
             value={props.data.show}
             options={[
-              { value: 'all', words: 'All' },
-              { value: 'people', words: 'People' },
-              { value: 'agents', words: 'Agents' },
+              { value: 'all', words: t.all },
+              { value: 'people', words: t.onlyPeople },
+              { value: 'agents', words: t.onlyAgents },
             ]}
           />
         </Show>
-        <Pick label="Sort by" name="sort" value={props.data.sort} options={ACCOUNT_SORTS} />
+        <Pick label={browse.sortBy} name="sort" value={props.data.sort} options={ACCOUNT_SORTS} />
       </div>
       <p class="list-count muted num">
         {isPeople()
-          ? counted(props.data.accounts.total, 'account', 'accounts')
-          : counted(props.data.accounts.total, 'organisation', 'organisations')}
+          ? t.accounts({ count: props.data.accounts.total })
+          : t.organisationCount({ count: props.data.accounts.total })}
       </p>
       <Listed
         list={props.data.accounts}
         narrowed={props.data.q !== '' || props.data.show !== 'all'}
-        thing={isPeople() ? 'account' : 'organisation'}
         q={props.data.q}
-        none={<p class="sheet panel">There are no organisations that you may see.</p>}
+        noSuch={isPeople() ? t.noSuchAccount : t.noSuchOrganisation}
+        noneFits={isPeople() ? t.noAccountFits : t.noOrganisationFits}
+        none={<p class="sheet panel">{t.noOrganisations}</p>}
       >
         <ul class="rows sheet entries">
           <For each={props.data.accounts.items} keyed={(account) => account.name}>
@@ -167,14 +176,16 @@ function AccountRow(props: { account: AccountLine }) {
           </Show>
           <Show when={props.account.kind === 'agent'}>
             <span class="agent">
-              {props.account.agent_of ? `Agent of ${props.account.agent_of}` : 'Agent'}
+              {props.account.agent_of
+                ? accounts.agentOf({ person: props.account.agent_of })
+                : accounts.agent}
             </span>
           </Show>
           <Show when={props.account.private}>
-            <span class="label">Private</span>
+            <span class="label">{list.isPrivate}</span>
           </Show>
           <Show when={props.account.disabled}>
-            <span class="label">Disabled</span>
+            <span class="label">{browse.disabled}</span>
           </Show>
         </p>
         <Show when={props.account.description}>

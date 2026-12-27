@@ -1,4 +1,6 @@
 import { createSignal, createUniqueId, For, Show } from 'solid-js';
+import * as t from '#texts/fields';
+import * as accounts from '#texts/accounts';
 import { getJson } from '../api/client';
 import { BASE } from '../api/page';
 import { Avatar } from './Avatar';
@@ -46,11 +48,11 @@ export function AccountField(props: {
     const query = new URLSearchParams({ q: text });
     if (props.organisation) query.set('organisation', props.organisation);
     try {
-      const list = await getJson(`${BASE}/find/accounts?${query}`, {
+      const accounts = await getJson(`${BASE}/find/accounts?${query}`, {
         read: (json) => (json as { accounts: Candidate[] }).accounts,
       });
       if (now !== asked) return;
-      setFound(list);
+      setFound(accounts);
       setAt(-1);
     } catch {
       // The field works without suggestions.
@@ -114,7 +116,7 @@ export function AccountField(props: {
           class="suggest-list sheet float"
           id={id}
           role="listbox"
-          aria-label="Accounts that fit"
+          aria-label={t.accountsThatFit}
           hidden={found().length === 0}
           // The field keeps the focus.
           onMouseDown={(event) => event.preventDefault()}
@@ -134,10 +136,10 @@ export function AccountField(props: {
                   {one.full_name === one.name ? '' : one.full_name}
                 </span>
                 <Show when={one.agent_of}>
-                  <span class="agent">Agent of {one.agent_of}</span>
+                  <span class="agent">{accounts.agentOf({ person: one.agent_of ?? '' })}</span>
                 </Show>
                 <Show when={one.is_member}>
-                  <span class="label">Member</span>
+                  <span class="label">{t.member}</span>
                 </Show>
               </li>
             )}

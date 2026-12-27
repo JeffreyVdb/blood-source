@@ -1,3 +1,4 @@
+import * as t from '#texts/list';
 import { useLocation } from '@solidjs/router';
 import { Show } from 'solid-js';
 
@@ -13,16 +14,16 @@ export function Pages(props: { page: number; more: boolean; label?: string }) {
   };
   return (
     <Show when={props.more || props.page > 1}>
-      <nav class="pages" aria-label={props.label ?? 'Pages'}>
+      <nav class="pages" aria-label={props.label ?? t.pages}>
         <Show when={props.page > 1}>
           <a class="button quiet" rel="prev" href={to(props.page - 1)}>
-            Previous
+            {t.previous}
           </a>
         </Show>
-        <span class="num muted">Page {props.page}</span>
+        <span class="num muted">{t.page({ page: props.page })}</span>
         <Show when={props.more}>
           <a class="button quiet" rel="next" href={to(props.page + 1)}>
-            Next
+            {t.next}
           </a>
         </Show>
       </nav>

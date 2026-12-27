@@ -1,5 +1,8 @@
 import { useLocation } from '@solidjs/router';
 import { createSignal, Match, onSettled, Show, Switch } from 'solid-js';
+import * as common from '#texts/common';
+import * as fields from '#texts/fields';
+import * as t from '#texts/sign-in';
 import { ApiError } from '../../api/client';
 import { signIn } from '../../api/session';
 import { getOffer, type Offer } from '../../api/sign-in';
@@ -22,16 +25,16 @@ export default function SignInPage() {
   const known = () => (session().state === 'asking' ? undefined : offer());
 
   return (
-    <Front title="Sign in" say="One account for Git, for the web and for your agents.">
-      <Switch fallback={<p class="muted late">Loading…</p>}>
+    <Front title={common.signIn} say={t.lead}>
+      <Switch fallback={<p class="muted late">{fields.wait}</p>}>
         <Match when={session().person}>
           {(person) => (
             <div class="sign-in">
               <p>
-                You are signed in as <strong class="address">{person().name}</strong>.
+                {t.signedInAs({ name: () => <strong class="address">{person().name}</strong> })}
               </p>
               <p>
-                <a href="/">Go to the start page</a>
+                <a href="/">{common.goToStart}</a>
               </p>
               <SignOutButton then="/user/login" />
             </div>
@@ -45,7 +48,7 @@ export default function SignInPage() {
                 <Problem error={error()} />
               </div>
               <button class="button" type="button" onClick={ask}>
-                Try again
+                {common.tryAgain}
               </button>
             </div>
           )}
@@ -80,12 +83,12 @@ function Ways(props: { offer: Offer; returnTo: string }) {
       </Show>
       <Show when={props.offer.password}>
         <Show when={props.offer.provider}>
-          <h2 class="title">Or sign in with a password</h2>
+          <h2 class="title">{t.orPassword}</h2>
         </Show>
         <PasswordForm returnTo={props.returnTo} quiet={props.offer.provider !== null} />
       </Show>
       <Show when={props.offer.provider || props.offer.password} fallback={<NothingOffered />}>
-        <p class="muted">New here? You need an invitation from an administrator of this server.</p>
+        <p class="muted">{t.newHere}</p>
       </Show>
     </>
   );
@@ -94,8 +97,8 @@ function Ways(props: { offer: Offer; returnTo: string }) {
 function PasswordForm(props: { returnTo: string; quiet: boolean }) {
   const { busy, at, submit } = createForm<'name' | 'password'>({
     check: ({ name, password }) => {
-      if (!name.trim()) return { at: 'name', text: 'Enter the name of your account.' };
-      if (!password) return { at: 'password', text: 'Enter your password.' };
+      if (!name.trim()) return { at: 'name', text: t.enterAccount };
+      if (!password) return { at: 'password', text: t.enterPassword };
       return undefined;
     },
     send: async ({ name, password }) =>
@@ -111,14 +114,14 @@ function PasswordForm(props: { returnTo: string; quiet: boolean }) {
       <FormError text={at('form')} />
       <NameField
         name="name"
-        label="Account name"
+        label={fields.accountName}
         autocomplete="username"
         error={at('name')}
         invalid={at('password') !== undefined}
       />
       <PasswordField
         name="password"
-        label="Password"
+        label={fields.password}
         autocomplete="current-password"
         error={at('password')}
       />
@@ -130,11 +133,15 @@ function PasswordForm(props: { returnTo: string; quiet: boolean }) {
         <Show when={busy()}>
           <Icon name="wait" />
         </Show>
-        Sign in
+        {common.signIn}
       </button>
     </form>
   );
 }
+
+/** What one types, and so the same in every language. */
+const COMMAND = 'blood-source admin person create NAME --admin';
+const OPTION = '--password-stdin';
 
 /** A server without a provider, on which nobody has a password: most likely a new one. */
 function NothingOffered() {
@@ -143,16 +150,16 @@ function NothingOffered() {
       <Icon name="issue" />
       <div class="sign-in-help">
         <p>
-          <strong>Nobody can sign in to this server yet.</strong>
+          <strong>{t.nobodyCan}</strong>
         </p>
-        <p>If you run it, create the first administrator on its command line:</p>
-        <pre class="code sheet" tabindex="0" aria-label="Command">
-          blood-source admin person create NAME --admin <span class="option">--password-stdin</span>
+        <p>{t.createFirst}</p>
+        <pre class="code sheet" tabindex="0" aria-label={t.command}>
+          {COMMAND} <span class="option">{OPTION}</span>
         </pre>
         <p>
-          Or connect an identity provider.{' '}
+          {t.orConnect}{' '}
           <a href="https://github.com/JeffreyVdb/blood-source/blob/main/docs/SIGN-IN.md">
-            How to set up signing in
+            {t.howTo}
           </a>
         </p>
       </div>

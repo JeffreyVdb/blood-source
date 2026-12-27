@@ -1,4 +1,8 @@
 import { createSignal, For, Show } from 'solid-js';
+import * as fields from '#texts/fields';
+import * as accounts from '#texts/accounts';
+import * as own from '#texts/members';
+import * as t from '#texts/organisation-settings';
 import { inWords } from '../../api/client';
 import { change } from '../../api/page';
 import type { ListOf, Member, OrganisationSettingsData, Role } from '../../api/shapes-people';
@@ -19,6 +23,9 @@ import { pagesOf } from './addresses';
 
 const memberPath = (organisation: string, name: string) =>
   `/api/blood-source/v1/organisations/${encodeURIComponent(organisation)}/members/${encodeURIComponent(name)}`;
+
+/** Said after somebody got another role. */
+const NOW = { owner: t.isOwner, writer: t.isWriter, reader: t.isReader };
 
 /** Who is in an organisation and with which role, and adding somebody. */
 export function MembersSettings(props: {
@@ -43,7 +50,7 @@ export function MembersSettings(props: {
           forget: [...pagesOf(organisation()), accountAddress(member.name)],
         },
       );
-      toast(`${member.name} is ${role === 'owner' ? 'an owner' : `a ${role}`} now.`);
+      toast(NOW[role]({ name: member.name }));
     } catch (error) {
       field.value = member.role;
       setWrong(`${member.name}: ${inWords(error)}`);
@@ -52,7 +59,7 @@ export function MembersSettings(props: {
 
   return (
     <div class="beside">
-      <section class="stack" aria-label="Members">
+      <section class="stack" aria-label={t.members}>
         <FormError text={wrong()} />
         <ul class="rows sheet members">
           <For each={props.members.items} keyed={(member) => member.name}>
@@ -63,17 +70,15 @@ export function MembersSettings(props: {
                   <p class="entry-name">
                     <a href={accountAddress(member().name)}>{member().name}</a>
                     <Show when={member().agent}>
-                      <span class="agent">Agent</span>
+                      <span class="agent">{accounts.agent}</span>
                     </Show>
                   </p>
-                  <p class="small muted">
-                    Added <Time at={member().since} />
-                  </p>
+                  <p class="small muted">{t.added({ time: () => <Time at={member().since} /> })}</p>
                 </div>
                 <div class="member-tools">
                   <select
                     class="input"
-                    aria-label={`Role of ${member().name}`}
+                    aria-label={t.roleOf({ name: member().name })}
                     onChange={(event) => void setRole(member(), event.currentTarget)}
                   >
                     <For each={ROLES}>
@@ -89,8 +94,8 @@ export function MembersSettings(props: {
                     type="button"
                     aria-label={
                       member().name === session().person?.name
-                        ? `Leave ${organisation()}`
-                        : `Remove ${member().name}`
+                        ? own.leaveOrganisation({ organisation: organisation() })
+                        : t.removeMember({ name: member().name })
                     }
                     onClick={() =>
                       member().name === session().person?.name
@@ -98,7 +103,7 @@ export function MembersSettings(props: {
                         : setRemoving(member())
                     }
                   >
-                    {member().name === session().person?.name ? 'Leave' : 'Remove'}
+                    {member().name === session().person?.name ? own.leave : t.remove}
                   </button>
                 </div>
               </li>
@@ -126,7 +131,7 @@ export function MembersSettings(props: {
 
 function AddMember(props: { organisation: string }) {
   const { busy, at, submit } = createForm<'member' | 'role'>({
-    check: ({ member }) => (member.trim() ? undefined : { at: 'member', text: 'Enter a name.' }),
+    check: ({ member }) => (member.trim() ? undefined : { at: 'member', text: fields.enterName }),
     send: async (values) => {
       const name = values.member.trim();
       await change(
@@ -137,30 +142,30 @@ function AddMember(props: { organisation: string }) {
           forget: [...pagesOf(props.organisation), accountAddress(name)],
         },
       );
-      toast(`${name} is in ${props.organisation} now.`);
+      toast(t.isIn({ name, organisation: props.organisation }));
       const field = document.querySelector<HTMLInputElement>('#member');
       if (field) field.value = '';
     },
     explain: (error) => ({
       at: 'member',
-      text: error.status === 404 ? 'Nobody here has this name.' : error.message,
+      text: error.status === 404 ? t.nobody : error.message,
     }),
   });
   return (
     <section class="sheet">
       <header>
-        <h2>Add somebody</h2>
+        <h2>{t.addSomebody}</h2>
       </header>
       <form class="form panel" onSubmit={submit} novalidate>
         <AccountField
           name="member"
-          label="Account name"
-          hint="A person, or an agent of somebody who is in it."
+          label={fields.accountName}
+          hint={t.addHint}
           organisation={props.organisation}
           error={at('member') ?? at('form')}
         />
-        <Choices name="role" label="Role" value="reader" options={ROLES} />
-        <SendButton busy={busy()}>Add</SendButton>
+        <Choices name="role" label={t.role} value="reader" options={ROLES} />
+        <SendButton busy={busy()}>{t.add}</SendButton>
       </form>
     </section>
   );
@@ -172,24 +177,25 @@ function Remove(props: { organisation: string; member: Member; onClose: () => vo
       await change('DELETE', memberPath(props.organisation, props.member.name), undefined, {
         forget: [...pagesOf(props.organisation), accountAddress(props.member.name)],
       });
-      toast(`${props.member.name} was removed.`);
+      toast(t.removed({ name: props.member.name }));
       props.onClose();
     },
   });
   return (
-    <Dialog title={`Remove ${props.member.name}`} onClose={() => props.onClose()}>
+    <Dialog title={t.removeMember({ name: props.member.name })} onClose={() => props.onClose()}>
       <form class="form" onSubmit={submit}>
         <FormError text={at('form')} />
         <p>
-          <strong class="address">{props.member.name}</strong>
-          {props.member.agent ? ' loses' : ' and their agents lose'} what a member may do in{' '}
-          {props.organisation}. What they have pushed stays.
+          {(props.member.agent ? t.removeAgentHint : t.removeHint)({
+            name: () => <strong class="address">{props.member.name}</strong>,
+            organisation: props.organisation,
+          })}
         </p>
         <div class="choices">
-          <SendButton busy={busy()}>Remove</SendButton>
+          <SendButton busy={busy()}>{t.remove}</SendButton>
           <button class="button quiet" type="button" onClick={() => props.onClose()}>
             <Icon name="close" />
-            Cancel
+            {fields.cancel}
           </button>
         </div>
       </form>

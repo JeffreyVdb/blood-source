@@ -1,5 +1,6 @@
 import { useLocation, useNavigate } from '@solidjs/router';
 import { createEffect, createMemo, createSignal, For, onSettled, Show } from 'solid-js';
+import * as t from '#texts/lines';
 import type { Code as CodeData } from '../api/shapes';
 import type { JSX } from '@solidjs/web';
 import { useActions } from '../app/actions';
@@ -67,8 +68,8 @@ export function Code(props: {
 
   useActions(() => [
     {
-      words: 'Go to line',
-      group: 'This file',
+      words: t.goToLine,
+      group: t.thisFile,
       icon: 'arrow',
       keys: 'l',
       run: () => setAsking(true),
@@ -116,11 +117,11 @@ export function Code(props: {
           <div class="marked-tools sheet float">
             <span class="num">
               {range().from === range().to
-                ? `Line ${range().from}`
-                : `Lines ${range().from} to ${range().to}`}
+                ? t.marked({ line: String(range().from) })
+                : t.markedRange({ from: String(range().from), to: String(range().to) })}
             </span>
             <CopyButton
-              label="Copy the text of these lines"
+              label={t.copy}
               text={props.code.lines.slice(range().from - 1, range().to).join('\n')}
             />
           </div>
@@ -232,22 +233,21 @@ function AskForLine(props: { count: number; onPick: (range: Range) => void; onCl
     },
     check: ({ line }) => {
       const range = readRange(`L${line.replace(/\s/g, '')}`);
-      if (!range) return { at: 'line', text: 'Type a number such as 10, or lines such as 10-20.' };
-      if (range.from > props.count)
-        return { at: 'line', text: `This file has ${props.count} lines.` };
+      if (!range) return { at: 'line', text: t.typeNumber };
+      if (range.from > props.count) return { at: 'line', text: t.fileHas({ count: props.count }) };
       return undefined;
     },
   });
   return (
-    <Dialog title="Go to line" onClose={() => props.onClose()}>
+    <Dialog title={t.goToLine} onClose={() => props.onClose()}>
       <form class="form" onSubmit={submit} novalidate>
         <TextField
           name="line"
-          label="Line"
-          hint={`From 1 to ${props.count}. For several lines, type 10-20.`}
+          label={t.line}
+          hint={t.hint({ last: String(props.count) })}
           error={at('line')}
         />
-        <SendButton busy={busy()}>Go</SendButton>
+        <SendButton busy={busy()}>{t.go}</SendButton>
       </form>
     </Dialog>
   );

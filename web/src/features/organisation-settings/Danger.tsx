@@ -1,12 +1,11 @@
 import { useNavigate } from '@solidjs/router';
-import { number } from '../../app/language';
 import { createSignal, Show } from 'solid-js';
+import * as t from '#texts/organisation-settings';
 import { change, forgetOnLeaving } from '../../api/page';
 import type { OrganisationSettingsData } from '../../api/shapes-people';
 import { accountAddress } from '../../app/addresses';
 import { createNameCheck } from '../../app/check-name';
 import { createForm } from '../../app/form';
-import { counted } from '../../app/query';
 import { ConfirmByName } from '../../design/ConfirmByName';
 import { FormError, NameField, SendButton } from '../../design/Field';
 import { toast } from '../../design/toast';
@@ -28,7 +27,7 @@ function Rename(props: { name: string }) {
     check: ({ new_name }) =>
       new_name.trim() && new_name.trim() !== props.name
         ? undefined
-        : { at: 'new_name', text: 'Enter another name.' },
+        : { at: 'new_name', text: t.enterAnotherName },
     send: async ({ new_name }) => {
       const name = new_name.trim();
       await change(
@@ -37,7 +36,7 @@ function Rename(props: { name: string }) {
         { new_name: name },
         { forget: [] },
       );
-      toast(`${props.name} is called ${name} now.`);
+      toast(t.isCalled({ name: props.name, new: name }));
       // Its name is in the address of everything that it owns.
       forgetOnLeaving();
       navigate(`/org${accountAddress(name)}/settings/danger`, { replace: true });
@@ -47,7 +46,7 @@ function Rename(props: { name: string }) {
   return (
     <section class="sheet">
       <header>
-        <h2>Another name</h2>
+        <h2>{t.anotherName}</h2>
       </header>
       <form
         class="form panel"
@@ -57,20 +56,17 @@ function Rename(props: { name: string }) {
         }
         novalidate
       >
-        <p>
-          All its repositories get new addresses. The old ones lead to the new ones, for the web and
-          for Git, until somebody else takes the name.
-        </p>
+        <p>{t.anotherNameHint}</p>
         <FormError text={at('form')} />
         <NameField
           name="new_name"
-          label="New name"
+          label={t.newName}
           autocomplete={'off' as 'username'}
           value={props.name}
           error={at('new_name') ?? verdict()?.problem ?? undefined}
         />
         <SendButton quiet busy={busy()}>
-          Rename
+          {t.rename}
         </SendButton>
       </form>
     </section>
@@ -87,57 +83,49 @@ function Delete(props: { data: OrganisationSettingsData }) {
     await change('DELETE', `/api/v1/orgs${accountAddress(name())}`, undefined, {
       forget: [],
     });
-    toast(`${name()} was deleted.`);
+    toast(t.wasDeleted({ name: name() }));
     forgetOnLeaving();
     navigate('/');
   };
   return (
     <section class="sheet">
       <header>
-        <h2>Delete this organisation</h2>
+        <h2>{t.deleteThis}</h2>
       </header>
       <div class="form panel">
         <Show
           when={props.data.repositories > 0}
           fallback={
             <>
-              <p>
-                Its page and its memberships go, and nobody can work in it any more. An
-                administrator of this server can bring it back for a while.
-              </p>
+              <p>{t.deleteHint}</p>
               <button class="button quiet" type="button" onClick={() => setAsking(true)}>
-                Delete {name()}
+                {t.deleteName({ name: name() })}
               </button>
             </>
           }
         >
           <p>
-            This is not possible yet: it owns{' '}
-            {counted(props.data.repositories, 'repository', 'repositories')}
-            <Show when={deleted() > 0}>
-              , of which {number(deleted())} {deleted() === 1 ? 'is' : 'are'} deleted but can still
-              come back
-            </Show>
-            . Nothing is deleted along with an organisation, so transfer or delete each repository
-            first.
+            {t.deleteOwns({ count: props.data.repositories })}{' '}
+            <Show when={deleted() > 0}>{t.deleteOfThem({ count: deleted() })} </Show>
+            {t.deleteFirst}
           </p>
           <p class="choices">
-            <a href={accountAddress(name())}>See the repositories</a>
+            <a href={accountAddress(name())}>{t.deleteSee}</a>
             <Show when={deleted() > 0}>
-              <a href={`${settings()}/deleted`}>See the deleted ones</a>
+              <a href={`${settings()}/deleted`}>{t.deleteSeeDeleted}</a>
             </Show>
           </p>
         </Show>
       </div>
       <Show when={asking()}>
         <ConfirmByName
-          title={`Delete ${name()}`}
+          title={t.deleteName({ name: name() })}
           name={name()}
-          action="Delete this organisation"
+          action={t.deleteThis}
           onClose={() => setAsking(false)}
           act={remove}
         >
-          <p>Its members lose their access at once. It has no repositories, so none are lost.</p>
+          <p>{t.deleteLast}</p>
         </ConfirmByName>
       </Show>
     </section>

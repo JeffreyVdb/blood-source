@@ -1,17 +1,22 @@
 import { For, Show } from 'solid-js';
+import * as common from '#texts/common';
+import * as browse from '#texts/browse';
+import * as accounts from '#texts/accounts';
+import * as list from '#texts/list';
+import * as t from '#texts/account';
 import type { Account, AccountData, May } from '../../api/shapes-people';
 import { useActions, type Action } from '../../app/actions';
 import { accountAddress } from '../../app/addresses';
 import { Answered } from '../../app/Answered';
 import { Heading, Page } from '../../app/Page';
-import { counted } from '../../app/query';
 import { usePage } from '../../app/use-page';
 import { Avatar } from '../../design/Avatar';
 import { Empty } from '../../design/Empty';
 import { Icon } from '../../design/Icon';
 import { RowsShape } from '../../design/Shape';
 import { Time } from '../../design/Time';
-import { Pick, REPOSITORY_SORTS, SearchList } from '../explore/ListTools';
+import { SearchList } from '../explore/ListTools';
+import { Pick, REPOSITORY_SORTS } from '../explore/Pick';
 import { Listed, RepositoryRows } from '../explore/Repositories';
 import { HeatMap } from '../heat-map/HeatMap';
 import { OrganisationHeat } from '../heat-map/OrganisationHeat';
@@ -31,8 +36,8 @@ export default function AccountPage() {
 function Shown(props: { data: AccountData }) {
   const account = () => props.data.account;
   const isOrganisation = () => account().kind === 'organisation';
-  const list = () => props.data.repositories;
-  const hasNone = () => list().total === 0 && !props.data.q;
+  const repositories = () => props.data.repositories;
+  const hasNone = () => repositories().total === 0 && !props.data.q;
   useActions(() => actionsOf(props.data));
   return (
     <Page title={account().full_name || account().name} heading="own">
@@ -51,12 +56,12 @@ function Shown(props: { data: AccountData }) {
         <section class="stack" aria-labelledby="repositories">
           <div class="list-tools">
             <h2 class="title" id="repositories">
-              {hasNone() ? 'Repositories' : counted(list().total, 'repository', 'repositories')}
+              {hasNone() ? t.repositories : browse.repositories({ count: repositories().total })}
             </h2>
             <Show when={!hasNone()}>
-              <SearchList label="Find a repository" q={props.data.q} />
+              <SearchList label={browse.findRepository} q={props.data.q} />
               <Pick
-                label="Sort by"
+                label={browse.sortBy}
                 name="sort"
                 value={props.data.sort}
                 options={REPOSITORY_SORTS}
@@ -64,13 +69,14 @@ function Shown(props: { data: AccountData }) {
             </Show>
           </div>
           <Listed
-            list={list()}
+            list={repositories()}
             narrowed={props.data.q !== ''}
-            thing="repository"
             q={props.data.q}
+            noSuch={browse.noSuchRepository}
+            noneFits={browse.noRepositoryFits}
             none={<NoRepositories data={props.data} />}
           >
-            <RepositoryRows items={list().items} without="owner" />
+            <RepositoryRows items={repositories().items} without="owner" />
           </Listed>
         </section>
         <Show when={hasAside(props.data)}>
@@ -105,7 +111,7 @@ function actionsOf({ account, may }: AccountData): Action[] {
     ...(may.create
       ? [
           {
-            words: 'New repository here',
+            words: t.newRepositoryHere,
             group,
             icon: 'plus',
             to: createAddress(account.name),
@@ -115,7 +121,7 @@ function actionsOf({ account, may }: AccountData): Action[] {
     ...(may.settings
       ? [
           {
-            words: 'Settings',
+            words: common.settings,
             group,
             icon: 'gear',
             keys: 'g s',
@@ -149,20 +155,22 @@ function About(props: { account: Account; may: May }) {
           </Show>
           <Show when={props.account.kind === 'agent'}>
             <span class="agent">
-              <Show when={props.account.agent_of} fallback="Agent">
+              <Show when={props.account.agent_of} fallback={accounts.agent}>
                 {(person) => (
                   <>
-                    Agent of <a href={accountAddress(person())}>{person()}</a>
+                    {t.agentOf({
+                      person: () => <a href={accountAddress(person())}>{person()}</a>,
+                    })}
                   </>
                 )}
               </Show>
             </span>
           </Show>
           <Show when={props.account.private}>
-            <span class="label">Private</span>
+            <span class="label">{list.isPrivate}</span>
           </Show>
           <Show when={props.account.disabled}>
-            <span class="label">Disabled</span>
+            <span class="label">{browse.disabled}</span>
           </Show>
         </p>
         <Show when={props.account.description}>
@@ -184,8 +192,9 @@ function About(props: { account: Account; may: May }) {
             )}
           </Show>
           <span>
-            {props.account.kind === 'organisation' ? 'Created' : 'Joined'}{' '}
-            <Time at={props.account.created_at} />
+            {(props.account.kind === 'organisation' ? t.created : t.joined)({
+              time: () => <Time at={props.account.created_at} />,
+            })}
           </span>
         </p>
       </div>
@@ -194,13 +203,13 @@ function About(props: { account: Account; may: May }) {
           <Show when={props.may.settings}>
             <a class="button quiet" href={settingsAddress(props.account)}>
               <Icon name="gear" />
-              Settings
+              {common.settings}
             </a>
           </Show>
           <Show when={props.may.create}>
             <a class="button" href={createAddress(props.account.name)}>
               <Icon name="plus" />
-              New repository
+              {common.newRepository}
             </a>
           </Show>
         </div>
@@ -211,13 +220,10 @@ function About(props: { account: Account; may: May }) {
 
 function NoRepositories(props: { data: AccountData }) {
   return (
-    <Show
-      when={props.data.may.create}
-      fallback={<p class="sheet panel">There are no repositories here that you may see.</p>}
-    >
-      <Empty title="No repositories yet">
+    <Show when={props.data.may.create} fallback={<p class="sheet panel">{t.noneToSee}</p>}>
+      <Empty title={t.none}>
         <a class="button" href={createAddress(props.data.account.name)}>
-          New repository
+          {common.newRepository}
         </a>
       </Empty>
     </Show>
@@ -228,7 +234,7 @@ function Organisations(props: { data: AccountData }) {
   return (
     <section class="sheet">
       <header>
-        <h2>Organisations</h2>
+        <h2>{t.organisations}</h2>
       </header>
       <ul class="rows">
         <For each={props.data.organisations} keyed={(one) => one.name}>

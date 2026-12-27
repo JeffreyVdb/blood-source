@@ -1,4 +1,6 @@
 import { Match, Switch } from 'solid-js';
+import * as common from '#texts/common';
+import * as t from '#texts/organisation-settings';
 import type { OrganisationSettingsData } from '../../api/shapes-people';
 import { accountAddress } from '../../app/addresses';
 import { Answered } from '../../app/Answered';
@@ -13,27 +15,28 @@ import { Profile } from './Profile';
 import './settings.css';
 
 const SECTIONS = [
-  { section: 'profile', words: 'Profile', to: '' },
-  { section: 'members', words: 'Members', to: '/members' },
-  { section: 'deleted', words: 'Deleted repositories', to: '/deleted' },
-  { section: 'danger', words: 'Rename or delete', to: '/danger' },
+  { section: 'profile', words: t.profile, to: '' },
+  { section: 'members', words: t.members, to: '/members' },
+  { section: 'deleted', words: t.deleted, to: '/deleted' },
+  { section: 'danger', words: t.danger, to: '/danger' },
 ] as const;
 
 /** `/org/{org}/settings` and what is below it, for owners. */
 export default function OrganisationSettingsPage() {
   const page = usePage<OrganisationSettingsData>();
   return (
-    <Answered page={page()} waiting={<TextShape title="Settings" />}>
+    <Answered page={page()} waiting={<TextShape title={common.settings} />}>
       {(data) => (
-        <Page title={`Settings of ${data().account.name}`} heading="hidden">
+        <Page title={t.title({ name: data().account.name })} heading="hidden">
           <p class="settings-of">
             <a class="address" href={accountAddress(data().account.name)}>
               {data().account.name}
             </a>
-            <span class="crumb-slash">/</span>Settings
+            <span class="crumb-slash">/</span>
+            {common.settings}
           </p>
           <Tabs
-            label={`Settings of ${data().account.name}`}
+            label={t.title({ name: data().account.name })}
             tabs={SECTIONS.map(({ section, words, to }) => ({
               words,
               to: `/org/${encodeURIComponent(data().account.name)}/settings${to}`,

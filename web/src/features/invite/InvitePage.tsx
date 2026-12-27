@@ -1,3 +1,6 @@
+import * as common from '#texts/common';
+import * as fields from '#texts/fields';
+import * as t from '#texts/invite';
 import { dateAndMinute } from '../../app/language';
 import { useLocation } from '@solidjs/router';
 import { createMemo, createSignal, Match, onSettled, Show, Switch } from 'solid-js';
@@ -54,17 +57,14 @@ export default function InvitePage() {
   const isBad = () => known().error?.code === 'bad-invitation';
 
   return (
-    <Front title="Accept your invitation" say="It creates your account on this server.">
-      <Switch fallback={<p class="muted late">Loading…</p>}>
+    <Front title={t.title} say={t.lead}>
+      <Switch fallback={<p class="muted late">{fields.wait}</p>}>
         <Match when={session().person}>
           {(person) => (
             <div class="sign-in">
+              <p>{t.signedIn({ name: () => <strong class="address">{person().name}</strong> })}</p>
               <p>
-                You are signed in as <strong class="address">{person().name}</strong>. An invitation
-                creates a new account. If you want one, sign out and open the link again.
-              </p>
-              <p>
-                <a href="/">Go to the start page</a>
+                <a href="/">{common.goToStart}</a>
               </p>
               <SignOutButton />
             </div>
@@ -73,9 +73,7 @@ export default function InvitePage() {
         <Match when={isBad()}>
           <div class="sign-in">
             <FormError text={known().error?.message} />
-            <p>
-              If you have an account already, <a href="/user/login">sign in</a>.
-            </p>
+            <p>{t.haveAccount({ link: (words) => <a href="/user/login">{words}</a> })}</p>
           </div>
         </Match>
         <Match when={known().error}>
@@ -86,7 +84,7 @@ export default function InvitePage() {
                 <Problem error={error()} />
               </div>
               <button class="button" type="button" onClick={ask}>
-                Try again
+                {common.tryAgain}
               </button>
             </div>
           )}
@@ -107,15 +105,13 @@ function Accept(props: { code: string; invitation: Invitation; provider: Provide
   return (
     <div class="sign-in">
       <p>
-        This invitation creates your account on this server
-        {props.invitation.is_admin ? ', as an administrator' : ''}. It is valid until {until()}.
+        {props.invitation.is_admin
+          ? t.createsAdministrator({ until: until() })
+          : t.creates({ until: until() })}
       </p>
       <Show when={props.invitation.email}>
         {(email) => (
-          <p>
-            It is for <strong class="address">{email()}</strong>. Only a sign-in that confirms this
-            address can accept it.
-          </p>
+          <p>{t.forEmail({ email: () => <strong class="address">{email()}</strong> })}</p>
         )}
       </Show>
       <Show when={props.provider}>
@@ -125,12 +121,12 @@ function Accept(props: { code: string; invitation: Invitation; provider: Provide
         when={!props.invitation.email}
         fallback={
           <Show when={!props.provider}>
-            <FormError text="This invitation needs an identity provider, and this server has none. Ask for one that is not limited to an email address." />
+            <FormError text={t.needsProvider} />
           </Show>
         }
       >
         <Show when={props.provider}>
-          <h2 class="title">Or choose a password</h2>
+          <h2 class="title">{t.orPassword}</h2>
         </Show>
         <WithPassword code={props.code} quiet={props.provider !== null} />
       </Show>
@@ -175,11 +171,11 @@ function WithProvider(props: { code: string; name: string }) {
 function WithPassword(props: { code: string; quiet: boolean }) {
   const { busy, at, submit } = createForm<'name' | 'password'>({
     check: ({ name, password }) => {
-      if (!name.trim()) return { at: 'name', text: 'Choose a name for your account.' };
+      if (!name.trim()) return { at: 'name', text: t.chooseName };
       if ([...password].length < LEAST_CHARACTERS)
-        return { at: 'password', text: `Use at least ${LEAST_CHARACTERS} characters.` };
+        return { at: 'password', text: t.useAtLeast({ count: LEAST_CHARACTERS }) };
       if (new TextEncoder().encode(password).length > MOST_BYTES)
-        return { at: 'password', text: 'This password is too long.' };
+        return { at: 'password', text: t.tooLong };
       return undefined;
     },
     send: async ({ name, password }) =>
@@ -196,16 +192,16 @@ function WithPassword(props: { code: string; quiet: boolean }) {
       <FormError text={at('form')} />
       <NameField
         name="name"
-        label="Account name"
+        label={fields.accountName}
         autocomplete="username"
-        hint="Part of the address of your repositories. Letters and digits, with - _ or . between them."
+        hint={t.nameHint}
         error={at('name')}
       />
       <PasswordField
         name="password"
-        label="Password"
+        label={fields.password}
         autocomplete="new-password"
-        hint={`At least ${LEAST_CHARACTERS} characters. A few random words work well.`}
+        hint={t.passwordHint({ count: LEAST_CHARACTERS })}
         error={at('password')}
       />
       <button
@@ -216,7 +212,7 @@ function WithPassword(props: { code: string; quiet: boolean }) {
         <Show when={busy()}>
           <Icon name="wait" />
         </Show>
-        Create account
+        {t.createAccount}
       </button>
     </form>
   );

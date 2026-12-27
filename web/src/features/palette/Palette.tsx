@@ -1,4 +1,7 @@
 import { createEffect, createMemo, createSignal } from 'solid-js';
+import * as common from '#texts/common';
+import * as browse from '#texts/browse';
+import * as t from '#texts/keys';
 import { getJson } from '../../api/client';
 import { BASE } from '../../api/page';
 import { allActions, keyCaps, type Action } from '../../app/actions';
@@ -34,7 +37,7 @@ export default function Palette(props: { onClose: () => void; perform: (action: 
       byName.set(action.group, [...(byName.get(action.group) ?? []), action]);
     }
     const own = [...byName].map(([name, list]) => ({ name, choices: list.map(choiceOf) }));
-    const repositories = { name: 'Repositories', choices: found().map(repositoryChoice) };
+    const repositories = { name: t.repositories, choices: found().map(repositoryChoice) };
     // Nothing typed yet: what one can do here comes first. A name is more likely a repository.
     return text().trim() ? [repositories, ...own] : [...own, repositories];
   });
@@ -45,21 +48,16 @@ export default function Palette(props: { onClose: () => void; perform: (action: 
   };
 
   return (
-    <Dialog title="Search and go to" kind="top" onClose={() => props.onClose()}>
+    <Dialog title={common.search} kind="top" onClose={() => props.onClose()}>
       <Picker
-        label="Search and go to"
-        placeholder="A repository, a page or what you want to do"
+        label={common.search}
+        placeholder={t.placeholder}
         text={text()}
         onText={setText}
         groups={groups()}
         onPick={pick}
         busy={busy()}
-        none={
-          <p>
-            No repository, page or command is called{' '}
-            <strong class="address">{text().trim()}</strong>.
-          </p>
-        }
+        none={<p>{t.none({ words: () => <strong class="address">{text().trim()}</strong> })}</p>}
       />
     </Dialog>
   );
@@ -86,7 +84,7 @@ const repositoryChoice = (found: Found): Choice => ({
       <Icon name={found.private ? 'lock' : 'repo'} />
       <span class="picker-words">
         {found.owner}/<strong>{found.name}</strong>
-        {found.private ? <span class="sr"> (private)</span> : null}
+        {found.private ? <span class="sr"> {browse.aloudPrivate}</span> : null}
       </span>
       <span class="picker-more">{found.description}</span>
     </>
@@ -103,11 +101,14 @@ function createSearch(text: () => string) {
     const ask = async () => {
       setBusy(true);
       try {
-        const list = await getJson(`${BASE}/find/repositories?q=${encodeURIComponent(now)}`, {
-          read: (json) => (json as { repositories: Found[] }).repositories,
-          signal: left.signal,
-        });
-        setFound(list);
+        const repositories = await getJson(
+          `${BASE}/find/repositories?q=${encodeURIComponent(now)}`,
+          {
+            read: (json) => (json as { repositories: Found[] }).repositories,
+            signal: left.signal,
+          },
+        );
+        setFound(repositories);
       } catch {
         // Without an answer the palette still has everything else.
         if (!left.signal.aborted) setFound([]);

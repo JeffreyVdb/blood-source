@@ -1,4 +1,5 @@
 import { useLocation, useNavigate } from '@solidjs/router';
+import * as t from '#texts/heat-map';
 import { number } from '../../app/language';
 import {
   createEffect,
@@ -19,6 +20,7 @@ import {
   byMonth,
   commitsInWords,
   dayInFull,
+  dayInWords,
   dayPlain,
   daysOf,
   monthsOf,
@@ -126,7 +128,7 @@ export function HeatMap(props: {
     <section class={['heat', { small: props.organisation }]} aria-labelledby={id}>
       <header class="heat-head">
         <h2 class="title" id={id}>
-          Commits
+          {t.title}
         </h2>
         <p>{summary(props.activity)}</p>
         <Show when={props.activity.years.length > 0}>
@@ -139,7 +141,7 @@ export function HeatMap(props: {
         <div class="heat-map">
           <div class="heat-weekdays" aria-hidden="true">
             <For each={weekdays()}>
-              {(name, row) => <span>{row() % 2 ? '' : name.slice(0, 3)}</span>}
+              {(weekday, row) => <span>{row() % 2 ? '' : weekday.short}</span>}
             </For>
           </div>
           <div
@@ -162,7 +164,7 @@ export function HeatMap(props: {
               width={size().width}
               height={size().height}
               role="grid"
-              aria-label={`Commits of ${props.name} by day, a row for each weekday`}
+              aria-label={t.label({ name: props.name })}
               aria-describedby={`${id}-how`}
               onKeyDown={onKeyDown}
               onPointerMove={(event) =>
@@ -179,8 +181,8 @@ export function HeatMap(props: {
             >
               <Vessel {...size()} closed={!isOver()} />
               <For each={weekdays()}>
-                {(name, row) => (
-                  <g role="row" aria-label={name}>
+                {(weekday, row) => (
+                  <g role="row" aria-label={weekday.words}>
                     <For each={days().filter((day) => day.weekday === row())}>
                       {(day) => (
                         <Cell
@@ -209,8 +211,7 @@ export function HeatMap(props: {
           </Show>
         </div>
         <p class="sr" id={`${id}-how`}>
-          Arrow up and down go by day, left and right by week. Enter shows the repositories of a
-          day.
+          {t.how}
         </p>
         <Show when={chosen()}>
           {(date) => (
@@ -279,7 +280,7 @@ function Cell(props: {
       role="gridcell"
       data-day={props.day.date}
       tabindex={props.current ? 0 : -1}
-      aria-label={`${dayInFull(props.day.date)}: ${commitsInWords(props.day.commits)}`}
+      aria-label={dayInWords(props.day)}
       aria-selected={props.chosen ? 'true' : undefined}
       cx={props.x}
       cy={props.y}
@@ -325,13 +326,13 @@ function Told(props: { day: Day; at: () => number }) {
 /** The last 12 months, or one of the years with commits. */
 function Years(props: { activity: Activity }) {
   const location = useLocation();
-  const words = () => (props.activity.year ? String(props.activity.year) : 'Last 12 months');
+  const words = () => (props.activity.year ? String(props.activity.year) : t.lastYear);
   const link = (year: number | null) =>
     withQuery(location, { year: year ? String(year) : undefined });
   return (
     <Menu
       align="end"
-      label={`Period: ${words()}`}
+      label={props.activity.year ? t.period({ year: words() }) : t.periodLastYear}
       button={
         <>
           {words()}
@@ -340,7 +341,7 @@ function Years(props: { activity: Activity }) {
       }
     >
       <a class="pick" href={link(null)} aria-current={props.activity.year ? undefined : 'true'}>
-        Last 12 months
+        {t.lastYear}
         {props.activity.year ? null : <Icon name="check" />}
       </a>
       <For each={props.activity.years}>
@@ -371,12 +372,12 @@ function Legend(props: { scale: Scale }) {
   const width = 5 * KEY.pitch;
   return (
     <figure class="heat-legend">
-      <figcaption class="small">Commits on a day</figcaption>
+      <figcaption class="small">{t.key}</figcaption>
       <svg
         width={width}
         height="46"
         role="img"
-        aria-label={`Larger and brighter with more commits: ${stepWords(props.scale).join(', ')}`}
+        aria-label={t.keyLabel({ steps: stepWords(props.scale).join(', ') })}
       >
         <rect class="heat-inside" width={width} height={KEY.height} rx={KEY.height / 2} />
         <Repeat count={5}>
@@ -403,19 +404,19 @@ function Legend(props: { scale: Scale }) {
 function Months(props: { activity: Activity }) {
   return (
     <details class="heat-table">
-      <summary>Show as a table</summary>
+      <summary>{t.showTable}</summary>
       <div class="sheet table">
         <table>
           <thead>
             <tr>
-              <th scope="col">Month</th>
+              <th scope="col">{t.month}</th>
               <th scope="col" class="num">
-                Commits
+                {t.commitsColumn}
               </th>
               <th scope="col" class="num">
-                Days with commits
+                {t.daysColumn}
               </th>
-              <th scope="col">Busiest day</th>
+              <th scope="col">{t.busiest}</th>
             </tr>
           </thead>
           <tbody>
@@ -427,7 +428,10 @@ function Months(props: { activity: Activity }) {
                   <td class="num">{month.days}</td>
                   <td>
                     {month.most
-                      ? `${dayPlain(month.most.date)}, ${commitsInWords(month.most.commits)}`
+                      ? t.busiestDay({
+                          day: dayPlain(month.most.date),
+                          count: month.most.commits,
+                        })
                       : ''}
                   </td>
                 </tr>

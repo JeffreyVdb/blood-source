@@ -2,13 +2,16 @@ import type { JSX } from '@solidjs/web';
 import { createEffect, onSettled, Show, type ParentProps } from 'solid-js';
 import { useRepo } from './repo';
 
+/** A name, and so the same in every language. */
+export const PRODUCT = 'Blood Source';
+
 /** Whether somebody came here by a link, and not by a load of the browser. */
 let hasNavigated = false;
 export const navigated = () => (hasNavigated = true);
 
 /**
  * A page: its heading and content, and its name in the title of the browser. In a repository the
- * title of the browser also says which one.
+ * title of the browser also says which one. These are names beside each other, not a sentence.
  */
 export function Page(
   props: ParentProps<{
@@ -25,7 +28,7 @@ export function Page(
       return name && name !== props.title ? `${props.title}, ${name}` : props.title;
     },
     (title) => {
-      document.title = `${title}: Blood Source`;
+      document.title = `${title}: ${PRODUCT}`;
     },
   );
 

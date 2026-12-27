@@ -1,8 +1,9 @@
 import { lazy, Loading, Match, Show, Switch } from 'solid-js';
+import * as common from '#texts/common';
+import * as t from '#texts/start';
 import type { FrontData, StartData } from '../../api/shapes-people';
 import { Answered } from '../../app/Answered';
 import { Page } from '../../app/Page';
-import { counted } from '../../app/query';
 import { usePage } from '../../app/use-page';
 import { Empty } from '../../design/Empty';
 import { Icon } from '../../design/Icon';
@@ -19,7 +20,7 @@ const Front = lazy(() => import('./Front'));
 export default function StartPage() {
   const page = usePage<StartData | FrontData>();
   return (
-    <Answered page={page()} waiting={<RowsShape title="Your repositories" />}>
+    <Answered page={page()} waiting={<RowsShape title={t.title} />}>
       {(data) => (
         <Switch>
           <Match when={asStart(data())}>{(start) => <Start data={start()} />}</Match>
@@ -43,26 +44,28 @@ function Start(props: { data: StartData }) {
   const list = () => props.data.repositories;
   const hasNone = () => list().total === 0 && !props.data.q;
   return (
-    <Page title="Your repositories">
+    <Page title={t.title}>
       <Show when={props.data.server?.ready === false}>
         <div class="notice wait" role="status">
           <Icon name="wait" />
           <p>
-            <strong>The server is not ready.</strong> It is running, but something it needs is
-            missing. Its log says what: on standard error, or with <code>journalctl</code> under
-            systemd.
+            {t.notReady({
+              strong: (words) => <strong>{words}</strong>,
+              log: (words) => <code>{words}</code>,
+            })}
           </p>
         </div>
       </Show>
       <div class="beside">
-        <section class="stack" aria-label="Your repositories">
+        <section class="stack" aria-label={t.title}>
           <Show when={!hasNone()}>
             <div class="list-tools">
-              <SearchList label="Find one of your repositories" q={props.data.q} />
+              <SearchList label={t.find} q={props.data.q} />
               <a class="button" href="/repo/create">
                 <Icon name="plus" />
                 <span>
-                  New<span class="wide-words"> repository</span>
+                  <span class="narrow-words">{t.newShort}</span>
+                  <span class="wide-words">{common.newRepository}</span>
                 </span>
               </a>
             </div>
@@ -70,24 +73,21 @@ function Start(props: { data: StartData }) {
           <Listed
             list={list()}
             narrowed={props.data.q !== ''}
-            thing="repository of yours"
             q={props.data.q}
+            noSuch={t.noSuch}
+            noneFits={t.noneFits}
             none={
-              <Empty title="No repositories yet">
-                <p>
-                  Yours will be here, with those of your organisations and those that others share
-                  with you.
-                </p>
+              <Empty title={t.none}>
+                <p>{t.noneHint}</p>
                 <a class="button" href="/repo/create">
-                  New repository
+                  {common.newRepository}
                 </a>
               </Empty>
             }
           >
             <RepositoryRows items={list().items} />
             <p class="list-count muted num">
-              {counted(list().total, 'repository', 'repositories')}, last push first.{' '}
-              <a href="/explore/repos">Explore all on this server</a>
+              {t.count({ count: list().total })} <a href="/explore/repos">{t.exploreAll}</a>
             </p>
           </Listed>
         </section>
