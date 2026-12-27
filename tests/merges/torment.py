@@ -242,9 +242,11 @@ class Torment:
         copy = self.w.top / "stage"
         shutil.rmtree(copy, ignore_errors=True)
         copy.mkdir()
-        for name in ("blood-source.db", "blood-source.db-wal"):
-            if (self.w.data / name).exists():
-                shutil.copyfile(self.w.data / name, copy / name)
+        # Without the server, closing the connection of next_issue would write the log back and remove it meanwhile.
+        with self.lock:
+            for name in ("blood-source.db", "blood-source.db-wal"):
+                if (self.w.data / name).exists():
+                    shutil.copyfile(self.w.data / name, copy / name)
         db = sqlite3.connect(copy / "blood-source.db")
         for target, name in db.execute("SELECT merge_intents.new_target, name FROM merge_intents JOIN proposed_changes USING (push_id)").fetchall():
             moved = self.w.refs(self.id).get(name) == target
