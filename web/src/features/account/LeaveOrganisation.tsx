@@ -1,5 +1,7 @@
 import { useNavigate } from '@solidjs/router';
 import { createSignal, Show } from 'solid-js';
+import * as fields from '#texts/fields';
+import * as t from '#texts/members';
 import { inWords } from '../../api/client';
 import { change, forgetOnLeaving } from '../../api/page';
 import { useSession } from '../../app/session';
@@ -26,7 +28,7 @@ export function LeaveOrganisation(props: { organisation: string; onClose: () => 
         undefined,
         { forget: [] },
       );
-      toast(`You have left ${props.organisation}.`);
+      toast(t.left({ organisation: props.organisation }));
       // Private repositories of it can be in every list, so nothing from before stays.
       forgetOnLeaving();
       navigate('/');
@@ -36,21 +38,21 @@ export function LeaveOrganisation(props: { organisation: string; onClose: () => 
     }
   };
   return (
-    <Dialog title={`Leave ${props.organisation}`} onClose={() => props.onClose()}>
+    <Dialog
+      title={t.leaveOrganisation({ organisation: props.organisation })}
+      onClose={() => props.onClose()}
+    >
       <FormError text={wrong()} />
-      <p>
-        You and your agents lose what you may do here as members. Repositories, commits and all else
-        that you made stay. To come back, an owner has to add you again.
-      </p>
+      <p>{t.leaveHint}</p>
       <div class="choices">
         <button class="button" type="button" aria-busy={busy() ? 'true' : 'false'} onClick={leave}>
           <Show when={busy()}>
             <Icon name="wait" />
           </Show>
-          Leave
+          {t.leave}
         </button>
         <button class="button quiet" type="button" onClick={() => props.onClose()}>
-          Cancel
+          {fields.cancel}
         </button>
       </div>
     </Dialog>

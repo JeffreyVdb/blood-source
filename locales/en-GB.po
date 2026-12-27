@@ -14,6 +14,1722 @@ msgctxt "common.tryAgain"
 msgid "Try again"
 msgstr ""
 
+#. The first link of every page, seen only with the keyboard. It jumps over the bar.
+msgctxt "common.skip"
+msgid "Skip to content"
+msgstr ""
+
+#. On the search button in the bar at the top. A verb.
+msgctxt "common.goSomewhere"
+msgid "Go to a repository or page"
+msgstr ""
+
+#. Name of the window that opens with Ctrl+K, and of its field: it searches, and goes to what was found.
+msgctxt "common.search"
+msgid "Search and go to"
+msgstr ""
+
+#. Link and title of the page with everything on this server. In the bar and on the front page it is a verb.
+msgctxt "common.explore"
+msgid "Explore"
+msgstr ""
+
+#. In the list of commands. A verb.
+msgctxt "common.exploreRepositories"
+msgid "Explore repositories"
+msgstr ""
+
+#. Title of the window with all shortcuts, and what opens it.
+msgctxt "common.keyboardShortcuts"
+msgid "Keyboard shortcuts"
+msgstr ""
+
+#. Heading above commands and shortcuts that work on every page.
+msgctxt "common.everywhere"
+msgid "Everywhere"
+msgstr ""
+
+#. Heading above commands that lead to a page, such as “Your settings”. A verb.
+msgctxt "common.goTo"
+msgid "Go to"
+msgstr ""
+
+#. Heading above commands that make something new, such as “New repository”. A verb.
+msgctxt "common.create"
+msgid "Create"
+msgstr ""
+
+#. In place of the page, while its code is on its way.
+msgctxt "common.loadingPage"
+msgid "Loading the page…"
+msgstr ""
+
+#. Read out when the list on the page is another one now, such as its second page. {title} is the title of the window.
+msgctxt "common.pageChanged"
+msgid "{title}. The page has changed."
+msgstr ""
+
+#. On buttons and links, and the title of the page with the form. A verb.
+msgctxt "common.signIn"
+msgid "Sign in"
+msgstr ""
+
+#. On a button. A verb.
+msgctxt "common.signOut"
+msgid "Sign out"
+msgstr ""
+
+#. Below the button for signing out.
+msgctxt "common.stillSignedIn"
+msgid "You are still signed in, because the server did not answer. Try again."
+msgstr ""
+
+#. Name of the menu of whoever is signed in. {name} is their account.
+msgctxt "common.account"
+msgid "Account: {name}"
+msgstr ""
+
+#. At the top of the menu of the account. <name/> is the account, in bold.
+msgctxt "common.signedInAs"
+msgid "Signed in as <name/>"
+msgstr ""
+
+#. In the menu of the account and in the list of commands: the page that others see of you.
+msgctxt "common.yourPage"
+msgid "Your page"
+msgstr ""
+
+#. In the list of commands.
+msgctxt "common.yourSettings"
+msgid "Your settings"
+msgstr ""
+
+#. On links to the settings of an account or organisation, and a title. A noun.
+msgctxt "common.settings"
+msgid "Settings"
+msgstr ""
+
+#. In the menu of an administrator: the pages for running this server.
+msgctxt "common.administration"
+msgid "Administration"
+msgstr ""
+
+#. On the button in the bar with a menu below it: a new repository or a new organisation.
+msgctxt "common.newOne"
+msgid "New"
+msgstr ""
+
+#. On links to the form for one, and its title.
+msgctxt "common.newRepository"
+msgid "New repository"
+msgstr ""
+
+#. On links to the form for one, and its title.
+msgctxt "common.newOrganisation"
+msgid "New organisation"
+msgstr ""
+
+#. When there is no answer at all.
+msgctxt "common.noResponse"
+msgid "The server is not responding."
+msgstr ""
+
+#. After common.noResponse, above a page that is still there.
+msgctxt "common.saidBefore"
+msgid "This is what it said before."
+msgstr ""
+
+#. After common.noResponse. <program>blood-source</program> is the name of the program and stays as it is.
+msgctxt "common.checkConnection"
+msgid "Check your connection, and check that <program>blood-source</program> is running."
+msgstr ""
+
+#. Above the number of the error, such as HTTP 503.
+msgctxt "common.answeredWithError"
+msgid "The server answered with an error."
+msgstr ""
+
+#. When the answer came from another program than Blood Source.
+msgctxt "common.somethingElse"
+msgid "Something else answered."
+msgstr ""
+
+#. After common.somethingElse. <address>/api</address> is an address and stays as it is.
+msgctxt "common.checkProxy"
+msgid "The answer is not from Blood Source. If there is a proxy in front of the server, check where it sends <address>/api</address>."
+msgstr ""
+
+#. Title of the page when the server answered with an error.
+msgctxt "common.cannotBeShown"
+msgid "This page can’t be shown"
+msgstr ""
+
+#. Title of the page.
+msgctxt "common.didNotLoad"
+msgid "This page did not load"
+msgstr ""
+
+msgctxt "common.wentWrong"
+msgid "Something went wrong in the web interface. If the server was just updated, loading the page again fixes it."
+msgstr ""
+
+#. On a button: loads the page again. A verb.
+msgctxt "common.loadAgain"
+msgid "Load again"
+msgstr ""
+
+msgctxt "common.goToStart"
+msgid "Go to the start page"
+msgstr ""
+
+#. Title of a page that takes long, before it is known what it is.
+msgctxt "common.loading"
+msgid "Loading"
+msgstr ""
+
+#. On the button with a cross that closes a window or a message. A verb.
+msgctxt "common.close"
+msgid "Close"
+msgstr ""
+
+#. A time in the past, less than a minute ago.
+msgctxt "common.justNow"
+msgid "just now"
+msgstr ""
+
+#. A time in the future, less than a minute away.
+msgctxt "common.inAMoment"
+msgid "in a moment"
+msgstr ""
+
+#. In place of a time that is not known.
+msgctxt "common.unknownTime"
+msgid "Unknown"
+msgstr ""
+
+#. Read out before the name of a file that can be run. Keep the colon.
+msgctxt "common.program"
+msgid "Program:"
+msgstr ""
+
+#. Read out before the name in a list of files. Keep the colon.
+msgctxt "common.symbolicLink"
+msgid "Symbolic link:"
+msgstr ""
+
+#. Read out before the name in a list of files: a repository of Git inside another one. Keep the colon.
+msgctxt "common.submodule"
+msgid "Submodule:"
+msgstr ""
+
+#. Title of the page.
+msgctxt "no-answer.signInToSee"
+msgid "Sign in to see this page"
+msgstr ""
+
+msgctxt "no-answer.forSignedIn"
+msgid "This page is for people who are signed in."
+msgstr ""
+
+#. Title of the page. The reason is below it.
+msgctxt "no-answer.mayNotSee"
+msgid "You may not see this page"
+msgstr ""
+
+#. Title of the page for an address that does not exist, or that is hidden.
+msgctxt "no-answer.nothingHere"
+msgid "Nothing here"
+msgstr ""
+
+#. <address/> is the address of the page.
+msgctxt "no-answer.nothingAt"
+msgid "There is nothing at <address/>, or you may not see it."
+msgstr ""
+
+#. After no-answer.nothingAt. The link leads to the page for signing in.
+msgctxt "no-answer.signInIfPrivate"
+msgid "<link>Sign in</link> if it could be private."
+msgstr ""
+
+#. The size of something small.
+msgctxt "sizes.bytes"
+msgid "{count} byte"
+msgid_plural "{count} bytes"
+msgstr[0] ""
+msgstr[1] ""
+
+#. {size} is a number such as 1.5 or 120. The units count in steps of 1,000.
+msgctxt "sizes.kilobytes"
+msgid "{size} KB"
+msgstr ""
+
+msgctxt "sizes.megabytes"
+msgid "{size} MB"
+msgstr ""
+
+msgctxt "sizes.gigabytes"
+msgid "{size} GB"
+msgstr ""
+
+msgctxt "sizes.terabytes"
+msgid "{size} TB"
+msgstr ""
+
+msgctxt "not-made.notMade"
+msgid "This part of the interface is not made yet. Git and the API can do more."
+msgstr ""
+
+#. Read out after a click on a button that copies something.
+msgctxt "copy.copied"
+msgid "Copied"
+msgstr ""
+
+#. Read out when the browser did not allow it.
+msgctxt "copy.notCopied"
+msgid "Not copied"
+msgstr ""
+
+#. A box to tick below a field for a password. A verb.
+msgctxt "fields.showPassword"
+msgid "Show password"
+msgstr ""
+
+#. A field: the name with which somebody signs in, or that of another account.
+msgctxt "fields.accountName"
+msgid "Account name"
+msgstr ""
+
+#. A field.
+msgctxt "fields.password"
+msgid "Password"
+msgstr ""
+
+#. A field: the name of a repository or organisation, as it is in addresses.
+msgctxt "fields.name"
+msgid "Name"
+msgstr ""
+
+#. A field: the name of an organisation as people write it, with blanks.
+msgctxt "fields.fullName"
+msgid "Full name"
+msgstr ""
+
+#. A field: what a repository or organisation is, in a sentence.
+msgctxt "fields.description"
+msgid "Description"
+msgstr ""
+
+#. Above the choice between private and public.
+msgctxt "fields.whoCanSee"
+msgid "Who can see it"
+msgstr ""
+
+#. An error at a field that was left empty.
+msgctxt "fields.enterName"
+msgid "Enter a name."
+msgstr ""
+
+#. Read out: the name of the list of suggestions below a field for an account.
+msgctxt "fields.accountsThatFit"
+msgid "Accounts that fit"
+msgstr ""
+
+#. Beside an account in that list, which is in the organisation already.
+msgctxt "fields.member"
+msgid "Member"
+msgstr ""
+
+#. Label of the field in the window that asks before something is deleted. {name} is what has to be typed, such as ada/engine.
+msgctxt "fields.typeToConfirm"
+msgid "Type {name} to confirm"
+msgstr ""
+
+#. An error at that field. There is no full stop, because it could seem to be a part of the name.
+msgctxt "fields.notTheName"
+msgid "This is not the name. Type {name}"
+msgstr ""
+
+#. While a part of a page is on its way.
+msgctxt "fields.wait"
+msgid "Loading…"
+msgstr ""
+
+#. On the button that closes a window without doing anything. A verb.
+msgctxt "fields.cancel"
+msgid "Cancel"
+msgstr ""
+
+#. Title of a window, and in the list of commands. A verb: jumps to a line of the file.
+msgctxt "lines.goToLine"
+msgid "Go to line"
+msgstr ""
+
+#. Heading above the commands for the file on the page.
+msgctxt "lines.thisFile"
+msgid "This file"
+msgstr ""
+
+#. Label of the field for the number of a line.
+msgctxt "lines.line"
+msgid "Line"
+msgstr ""
+
+#. Below that field. {last} is the number of the last line. 10-20 is what one types.
+msgctxt "lines.hint"
+msgid "From 1 to {last}. For several lines, type 10-20."
+msgstr ""
+
+#. On the button that jumps to the line. A verb.
+msgctxt "lines.go"
+msgid "Go"
+msgstr ""
+
+#. An error at the field.
+msgctxt "lines.typeNumber"
+msgid "Type a number such as 10, or lines such as 10-20."
+msgstr ""
+
+#. An error at the field, for a number that is too high.
+msgctxt "lines.fileHas"
+msgid "This file has {count} line."
+msgid_plural "This file has {count} lines."
+msgstr[0] ""
+msgstr[1] ""
+
+#. The line that is marked. {line} is its number.
+msgctxt "lines.marked"
+msgid "Line {line}"
+msgstr ""
+
+#. The lines that are marked, by their numbers.
+msgctxt "lines.markedRange"
+msgid "Lines {from} to {to}"
+msgstr ""
+
+#. On a button beside lines.marked and lines.markedRange.
+msgctxt "lines.copy"
+msgid "Copy the text of these lines"
+msgstr ""
+
+#. Read out: the name of the links to the page before and the next one, below a list.
+msgctxt "list.pages"
+msgid "Pages"
+msgstr ""
+
+#. On the link to the page of the list before this one.
+msgctxt "list.previous"
+msgid "Previous"
+msgstr ""
+
+#. {page} is a number, between list.previous and list.next.
+msgctxt "list.page"
+msgid "Page {page}"
+msgstr ""
+
+#. On the link to the next page of the list.
+msgctxt "list.next"
+msgid "Next"
+msgstr ""
+
+#. Heading above the commands of the page.
+msgctxt "list.thisPage"
+msgid "This page"
+msgstr ""
+
+#. Beside something that only some people see.
+msgctxt "list.isPrivate"
+msgid "Private"
+msgstr ""
+
+#. Beside a repository that nobody can change any more.
+msgctxt "list.archived"
+msgid "Archived"
+msgstr ""
+
+#. Beside a repository to which nothing was pushed, in place of a time.
+msgctxt "list.noCommits"
+msgid "No commits yet"
+msgstr ""
+
+#. On the link that takes the search and the filters away. A verb.
+msgctxt "list.showAll"
+msgid "Show all"
+msgstr ""
+
+#. A role in an organisation, beside its name or that of a member.
+msgctxt "list.owner"
+msgid "Owner"
+msgstr ""
+
+#. A role in an organisation: may push.
+msgctxt "list.writer"
+msgid "Writer"
+msgstr ""
+
+#. A role in an organisation: may only read.
+msgctxt "list.reader"
+msgid "Reader"
+msgstr ""
+
+#. Above a menu with ways to sort, and in front of the chosen one. A verb.
+msgctxt "browse.sortBy"
+msgid "Sort by"
+msgstr ""
+
+#. A way to sort repositories: by when something was pushed, the latest first.
+msgctxt "browse.lastPush"
+msgid "Last push"
+msgstr ""
+
+#. A way to sort: by name.
+msgctxt "browse.byName"
+msgid "Name"
+msgstr ""
+
+#. A way to sort: those that were created last come first.
+msgctxt "browse.newest"
+msgid "Newest"
+msgstr ""
+
+#. Label of a field, and in the list of commands. A verb.
+msgctxt "browse.findRepository"
+msgid "Find a repository"
+msgstr ""
+
+#. How many there are, above the list.
+msgctxt "browse.repositories"
+msgid "{count} repository"
+msgid_plural "{count} repositories"
+msgstr[0] ""
+msgstr[1] ""
+
+#. Beside an account that can't sign in.
+msgctxt "browse.disabled"
+msgid "Disabled"
+msgstr ""
+
+#. When a filter leaves nothing.
+msgctxt "browse.noSuchRepository"
+msgid "There is no such repository here."
+msgstr ""
+
+#. When a search finds nothing. <words/> is what was searched for.
+msgctxt "browse.noRepositoryFits"
+msgid "No repository here fits <words/>."
+msgstr ""
+
+#. Read out after the name of a repository that only some people see.
+msgctxt "browse.aloudPrivate"
+msgid "(private)"
+msgstr ""
+
+#. Beside an account: a program that works for a person.
+msgctxt "accounts.agent"
+msgid "Agent"
+msgstr ""
+
+#. Beside an account. {person} is the account of the person for whom the agent works.
+msgctxt "accounts.agentOf"
+msgid "Agent of {person}"
+msgstr ""
+
+#. In the empty field of the window that opens with Ctrl+K.
+msgctxt "keys.placeholder"
+msgid "A repository, a page or what you want to do"
+msgstr ""
+
+#. Heading above the repositories that were found.
+msgctxt "keys.repositories"
+msgid "Repositories"
+msgstr ""
+
+#. When nothing was found. <words/> is what somebody has typed.
+msgctxt "keys.none"
+msgid "No repository, page or command is called <words/>."
+msgstr ""
+
+#. A box to tick in the window with the shortcuts. It turns those on and off that need no other key, such as “t”.
+msgctxt "keys.singleKeys"
+msgid "Shortcuts with a single key"
+msgstr ""
+
+#. Below that box. {key} is the key Ctrl, or ⌘ on a Mac: shortcuts with it always work.
+msgctxt "keys.singleKeysHint"
+msgid "Turn them off if you use speech input, or press keys by accident. Those with {key} stay."
+msgstr ""
+
+#. Below the title of the page.
+msgctxt "sign-in.lead"
+msgid "One account for Git, for the web and for your agents."
+msgstr ""
+
+#. When somebody opens the page and is signed in already. <name/> is their account.
+msgctxt "sign-in.signedInAs"
+msgid "You are signed in as <name/>."
+msgstr ""
+
+#. Heading above the form, below the button of an identity provider.
+msgctxt "sign-in.orPassword"
+msgid "Or sign in with a password"
+msgstr ""
+
+msgctxt "sign-in.newHere"
+msgid "New here? You need an invitation from an administrator of this server."
+msgstr ""
+
+#. An error at a field that was left empty.
+msgctxt "sign-in.enterAccount"
+msgid "Enter the name of your account."
+msgstr ""
+
+#. An error at a field that was left empty.
+msgctxt "sign-in.enterPassword"
+msgid "Enter your password."
+msgstr ""
+
+#. On a new server.
+msgctxt "sign-in.nobodyCan"
+msgid "Nobody can sign in to this server yet."
+msgstr ""
+
+#. Above a command to copy.
+msgctxt "sign-in.createFirst"
+msgid "If you run it, create the first administrator on its command line:"
+msgstr ""
+
+#. Read out: the name of the box with the command to type.
+msgctxt "sign-in.command"
+msgid "Command"
+msgstr ""
+
+#. After the command. An identity provider is a service that knows who people are, such as Pocket ID.
+msgctxt "sign-in.orConnect"
+msgid "Or connect an identity provider."
+msgstr ""
+
+#. A link to a page of the documentation.
+msgctxt "sign-in.howTo"
+msgid "How to set up signing in"
+msgstr ""
+
+#. All of these say why signing in with an identity provider did not work.
+msgctxt "sign-in-reasons.cancelled"
+msgid "The sign-in was cancelled at the provider."
+msgstr ""
+
+msgctxt "sign-in-reasons.expired"
+msgid "This sign-in took longer than 10 minutes, was used already, or began in another browser. Sign in again."
+msgstr ""
+
+msgctxt "sign-in-reasons.needsInvitation"
+msgid "There is no account for you here yet. Ask an administrator of this server for an invitation."
+msgstr ""
+
+msgctxt "sign-in-reasons.badInvitation"
+msgid "This invitation is no longer valid. It may have expired or been used. Ask for a new one."
+msgstr ""
+
+msgctxt "sign-in-reasons.otherEmail"
+msgid "The invitation is for another email address, or the provider has not confirmed yours. Open the link of the invitation again and choose the right account."
+msgstr ""
+
+#. An identity is the account that somebody has at the provider.
+msgctxt "sign-in-reasons.identityTaken"
+msgid "This identity belongs to another account here, so it was not connected. Sign in to that account and disconnect it there first."
+msgstr ""
+
+msgctxt "sign-in-reasons.disabled"
+msgid "Your account is disabled. Ask an administrator of this server."
+msgstr ""
+
+msgctxt "sign-in-reasons.providerDown"
+msgid "The provider is not responding. Try again in a moment, or sign in with a password if you have one."
+msgstr ""
+
+msgctxt "sign-in-reasons.providerSetup"
+msgid "The sign-in with the provider is not set up correctly. An administrator finds the reason in the log of the server."
+msgstr ""
+
+msgctxt "sign-in-reasons.providerRefused"
+msgid "The provider did not accept this sign-in. Try again."
+msgstr ""
+
+msgctxt "sign-in-reasons.providerUntrusted"
+msgid "The answer of the provider could not be verified, so nobody was signed in. An administrator finds the reason in the log of the server."
+msgstr ""
+
+msgctxt "sign-in-reasons.busy"
+msgid "The server is busy. Try again in a moment."
+msgstr ""
+
+#. For any other reason.
+msgctxt "sign-in-reasons.other"
+msgid "The sign-in did not work. Try again. If it keeps failing, ask an administrator of this server."
+msgstr ""
+
+#. Title of the page. A verb.
+msgctxt "invite.title"
+msgid "Accept your invitation"
+msgstr ""
+
+#. Below the title. “It” is the invitation.
+msgctxt "invite.lead"
+msgid "It creates your account on this server."
+msgstr ""
+
+#. When somebody opens the link and is signed in. <name/> is their account.
+msgctxt "invite.signedIn"
+msgid "You are signed in as <name/>. An invitation creates a new account. If you want one, sign out and open the link again."
+msgstr ""
+
+#. After the reason why the invitation is not valid. The link leads to the page for signing in.
+msgctxt "invite.haveAccount"
+msgid "If you have an account already, <link>sign in</link>."
+msgstr ""
+
+#. {until} is a date with a time.
+msgctxt "invite.creates"
+msgid "This invitation creates your account on this server. It is valid until {until}."
+msgstr ""
+
+#. {until} is a date with a time.
+msgctxt "invite.createsAdministrator"
+msgid "This invitation creates your account on this server, as an administrator. It is valid until {until}."
+msgstr ""
+
+#. <email/> is an email address.
+msgctxt "invite.forEmail"
+msgid "It is for <email/>. Only a sign-in that confirms this address can accept it."
+msgstr ""
+
+#. An identity provider is a service that knows who people are, such as Pocket ID.
+msgctxt "invite.needsProvider"
+msgid "This invitation needs an identity provider, and this server has none. Ask for one that is not limited to an email address."
+msgstr ""
+
+#. Heading above the form, below the button of an identity provider. A verb.
+msgctxt "invite.orPassword"
+msgid "Or choose a password"
+msgstr ""
+
+#. An error at a field that was left empty.
+msgctxt "invite.chooseName"
+msgid "Choose a name for your account."
+msgstr ""
+
+#. An error at the field for the password.
+msgctxt "invite.useAtLeast"
+msgid "Use at least {count} character."
+msgid_plural "Use at least {count} characters."
+msgstr[0] ""
+msgstr[1] ""
+
+#. An error at the field for the password.
+msgctxt "invite.tooLong"
+msgid "This password is too long."
+msgstr ""
+
+#. Below the field for the name of the account.
+msgctxt "invite.nameHint"
+msgid "Part of the address of your repositories. Letters and digits, with - _ or . between them."
+msgstr ""
+
+#. Below the field for the password.
+msgctxt "invite.passwordHint"
+msgid "At least {count} character. A few random words work well."
+msgid_plural "At least {count} characters. A few random words work well."
+msgstr[0] ""
+msgstr[1] ""
+
+#. On the button that sends the form. A verb.
+msgctxt "invite.createAccount"
+msgid "Create account"
+msgstr ""
+
+#. For strangers, below the name of the server.
+msgctxt "front.lead"
+msgid "Git repositories, kept on this server and served by Blood Source."
+msgstr ""
+
+#. Heading.
+msgctxt "front.publicRepositories"
+msgid "Public repositories"
+msgstr ""
+
+msgctxt "front.none"
+msgid "There are none. Sign in to see those that you have a part in."
+msgstr ""
+
+#. A link below the first few of them.
+msgctxt "front.all"
+msgid "All {count} public repository"
+msgid_plural "All {count} public repositories"
+msgstr[0] ""
+msgstr[1] ""
+
+#. Title of the page, and the name of the list on it.
+msgctxt "start.title"
+msgid "Your repositories"
+msgstr ""
+
+#. <log>journalctl</log> is a command and stays as it is, and systemd is a name.
+msgctxt "start.notReady"
+msgid "<strong>The server is not ready.</strong> It is running, but something it needs is missing. Its log says what: on standard error, or with <log>journalctl</log> under systemd."
+msgstr ""
+
+#. Label of a field, and in the list of commands. A verb.
+msgctxt "start.find"
+msgid "Find one of your repositories"
+msgstr ""
+
+#. On the button for a new repository, where there is no room for common.newRepository.
+msgctxt "start.newShort"
+msgid "New"
+msgstr ""
+
+msgctxt "start.noSuch"
+msgid "There is no such repository of yours here."
+msgstr ""
+
+#. When a search finds nothing. <words/> is what was searched for.
+msgctxt "start.noneFits"
+msgid "No repository of yours here fits <words/>."
+msgstr ""
+
+#. Heading.
+msgctxt "start.none"
+msgid "No repositories yet"
+msgstr ""
+
+#. Below start.none. “Yours” are repositories.
+msgctxt "start.noneHint"
+msgid "Yours will be here, with those of your organisations and those that others share with you."
+msgstr ""
+
+#. Below the list. The second part says how it is sorted: the repository with the latest push comes first.
+msgctxt "start.count"
+msgid "{count} repository, last push first."
+msgid_plural "{count} repositories, last push first."
+msgstr[0] ""
+msgstr[1] ""
+
+#. On a link after start.count. “All” are repositories.
+msgctxt "start.exploreAll"
+msgid "Explore all on this server"
+msgstr ""
+
+#. Heading.
+msgctxt "start.pushes"
+msgid "Recent pushes"
+msgstr ""
+
+msgctxt "start.noPushes"
+msgid "Nobody has pushed anything that you can see."
+msgstr ""
+
+#. In place of the name of an account that is gone, at <who/> in the texts below.
+msgctxt "start.somebody"
+msgid "Somebody"
+msgstr ""
+
+#. In a list of what was pushed lately. In all of these <who/> is an account, <ref/> the name of a branch or tag, and <repo/> a repository such as ada/engine.
+msgctxt "start.pushed"
+msgid "<who/> pushed in <repo/>"
+msgstr ""
+
+msgctxt "start.pushedTo"
+msgid "<who/> pushed to <ref/> in <repo/>"
+msgstr ""
+
+#. {count} is how many other branches and tags changed with the same push, also in all the texts below.
+msgctxt "start.pushedToMore"
+msgid "<who/> pushed to <ref/> and {count} other in <repo/>"
+msgid_plural "<who/> pushed to <ref/> and {count} others in <repo/>"
+msgstr[0] ""
+msgstr[1] ""
+
+#. Force-pushing replaces the history of a branch.
+msgctxt "start.forced"
+msgid "<who/> force-pushed to <ref/> in <repo/>"
+msgstr ""
+
+msgctxt "start.forcedMore"
+msgid "<who/> force-pushed to <ref/> and {count} other in <repo/>"
+msgid_plural "<who/> force-pushed to <ref/> and {count} others in <repo/>"
+msgstr[0] ""
+msgstr[1] ""
+
+msgctxt "start.createdBranch"
+msgid "<who/> created the branch <ref/> in <repo/>"
+msgstr ""
+
+msgctxt "start.createdBranchMore"
+msgid "<who/> created the branch <ref/> and {count} other in <repo/>"
+msgid_plural "<who/> created the branch <ref/> and {count} others in <repo/>"
+msgstr[0] ""
+msgstr[1] ""
+
+msgctxt "start.deletedBranch"
+msgid "<who/> deleted the branch <ref/> in <repo/>"
+msgstr ""
+
+msgctxt "start.deletedBranchMore"
+msgid "<who/> deleted the branch <ref/> and {count} other in <repo/>"
+msgid_plural "<who/> deleted the branch <ref/> and {count} others in <repo/>"
+msgstr[0] ""
+msgstr[1] ""
+
+msgctxt "start.createdTag"
+msgid "<who/> created the tag <ref/> in <repo/>"
+msgstr ""
+
+msgctxt "start.createdTagMore"
+msgid "<who/> created the tag <ref/> and {count} other in <repo/>"
+msgid_plural "<who/> created the tag <ref/> and {count} others in <repo/>"
+msgstr[0] ""
+msgstr[1] ""
+
+#. The tag is at another commit now.
+msgctxt "start.movedTag"
+msgid "<who/> moved the tag <ref/> in <repo/>"
+msgstr ""
+
+msgctxt "start.movedTagMore"
+msgid "<who/> moved the tag <ref/> and {count} other in <repo/>"
+msgid_plural "<who/> moved the tag <ref/> and {count} others in <repo/>"
+msgstr[0] ""
+msgstr[1] ""
+
+msgctxt "start.deletedTag"
+msgid "<who/> deleted the tag <ref/> in <repo/>"
+msgstr ""
+
+msgctxt "start.deletedTagMore"
+msgid "<who/> deleted the tag <ref/> and {count} other in <repo/>"
+msgid_plural "<who/> deleted the tag <ref/> and {count} others in <repo/>"
+msgstr[0] ""
+msgstr[1] ""
+
+#. Here and below, <ref/> is something in Git that is neither a branch nor a tag, such as refs/notes/commits.
+msgctxt "start.createdRef"
+msgid "<who/> created <ref/> in <repo/>"
+msgstr ""
+
+msgctxt "start.createdRefMore"
+msgid "<who/> created <ref/> and {count} other in <repo/>"
+msgid_plural "<who/> created <ref/> and {count} others in <repo/>"
+msgstr[0] ""
+msgstr[1] ""
+
+msgctxt "start.changedRef"
+msgid "<who/> changed <ref/> in <repo/>"
+msgstr ""
+
+msgctxt "start.changedRefMore"
+msgid "<who/> changed <ref/> and {count} other in <repo/>"
+msgid_plural "<who/> changed <ref/> and {count} others in <repo/>"
+msgstr[0] ""
+msgstr[1] ""
+
+msgctxt "start.deletedRef"
+msgid "<who/> deleted <ref/> in <repo/>"
+msgstr ""
+
+msgctxt "start.deletedRefMore"
+msgid "<who/> deleted <ref/> and {count} other in <repo/>"
+msgid_plural "<who/> deleted <ref/> and {count} others in <repo/>"
+msgstr[0] ""
+msgstr[1] ""
+
+#. Heading.
+msgctxt "start.organisations"
+msgid "Organisations"
+msgstr ""
+
+#. On a link beside the heading start.organisations. It makes a new organisation.
+msgctxt "start.newOrganisationShort"
+msgid "New"
+msgstr ""
+
+msgctxt "start.noOrganisations"
+msgid "You are not in an organisation."
+msgstr ""
+
+#. On a link below the first few of them.
+msgctxt "start.allOrganisations"
+msgid "All organisations"
+msgstr ""
+
+#. At the end of the page. {version} is that of Blood Source, {schema} is a number.
+msgctxt "start.server"
+msgid "Blood Source {version}, database version {schema}. Only administrators see this."
+msgstr ""
+
+#. <commit/> is the id of the commit from which it was built.
+msgctxt "start.serverCommit"
+msgid "Blood Source {version}, commit <commit/>, database version {schema}. Only administrators see this."
+msgstr ""
+
+msgctxt "start.serverUnknown"
+msgid "Blood Source {version}, database version unknown. Only administrators see this."
+msgstr ""
+
+msgctxt "start.serverCommitUnknown"
+msgid "Blood Source {version}, commit <commit/>, database version unknown. Only administrators see this."
+msgstr ""
+
+#. Name of a part of the page.
+msgctxt "explore.repositories"
+msgid "Repositories"
+msgstr ""
+
+#. Name of a part of the page. An agent is a program with an account.
+msgctxt "explore.people"
+msgid "People and agents"
+msgstr ""
+
+#. Name of a part of the page.
+msgctxt "explore.organisations"
+msgid "Organisations"
+msgstr ""
+
+#. Above a menu that leaves out some of the list, and in front of what is chosen. A verb.
+msgctxt "explore.show"
+msgid "Show"
+msgstr ""
+
+#. In the menu explore.show: nothing is left out.
+msgctxt "explore.all"
+msgid "All"
+msgstr ""
+
+#. In the menu explore.show: repositories that everybody sees.
+msgctxt "explore.onlyPublic"
+msgid "Public"
+msgstr ""
+
+#. In the menu explore.show: repositories that only some people see.
+msgctxt "explore.onlyPrivate"
+msgid "Private"
+msgstr ""
+
+#. In the menu explore.show: repositories that are still in use.
+msgctxt "explore.notArchived"
+msgid "Not archived"
+msgstr ""
+
+#. In the menu explore.show: repositories that nobody can change any more.
+msgctxt "explore.archived"
+msgid "Archived"
+msgstr ""
+
+#. In the menu explore.show: only people, no agents.
+msgctxt "explore.onlyPeople"
+msgid "People"
+msgstr ""
+
+#. In the menu explore.show: only agents, no people.
+msgctxt "explore.onlyAgents"
+msgid "Agents"
+msgstr ""
+
+msgctxt "explore.noRepositories"
+msgid "There are no repositories that you may see."
+msgstr ""
+
+#. Label of a field, and in the list of commands. A verb.
+msgctxt "explore.findPerson"
+msgid "Find a person or agent"
+msgstr ""
+
+#. Label of a field, and in the list of commands. A verb.
+msgctxt "explore.findOrganisation"
+msgid "Find an organisation"
+msgstr ""
+
+#. How many people and agents there are, above the list.
+msgctxt "explore.accounts"
+msgid "{count} account"
+msgid_plural "{count} accounts"
+msgstr[0] ""
+msgstr[1] ""
+
+#. How many there are, above the list.
+msgctxt "explore.organisationCount"
+msgid "{count} organisation"
+msgid_plural "{count} organisations"
+msgstr[0] ""
+msgstr[1] ""
+
+msgctxt "explore.noOrganisations"
+msgid "There are no organisations that you may see."
+msgstr ""
+
+#. When a filter leaves nothing.
+msgctxt "explore.noSuchAccount"
+msgid "There is no such account here."
+msgstr ""
+
+#. When a search finds nothing. <words/> is what was searched for.
+msgctxt "explore.noAccountFits"
+msgid "No account here fits <words/>."
+msgstr ""
+
+msgctxt "explore.noSuchOrganisation"
+msgid "There is no such organisation here."
+msgstr ""
+
+#. When a search finds nothing. <words/> is what was searched for.
+msgctxt "explore.noOrganisationFits"
+msgid "No organisation here fits <words/>."
+msgstr ""
+
+#. In the list of commands. “Here” is the account whose page it is.
+msgctxt "account.newRepositoryHere"
+msgid "New repository here"
+msgstr ""
+
+#. Below the name of an agent. <person/> is the account of the person for whom it works.
+msgctxt "account.agentOf"
+msgid "Agent of <person/>"
+msgstr ""
+
+#. About an organisation. <time/> is such as “3 days ago”.
+msgctxt "account.created"
+msgid "Created <time/>"
+msgstr ""
+
+#. About a person or an agent. <time/> is such as “3 days ago”.
+msgctxt "account.joined"
+msgid "Joined <time/>"
+msgstr ""
+
+#. Heading, when there are none.
+msgctxt "account.repositories"
+msgid "Repositories"
+msgstr ""
+
+#. Heading. The button for a new one is below it.
+msgctxt "account.none"
+msgid "No repositories yet"
+msgstr ""
+
+msgctxt "account.noneToSee"
+msgid "There are no repositories here that you may see."
+msgstr ""
+
+#. Heading above the organisations of a person.
+msgctxt "account.organisations"
+msgid "Organisations"
+msgstr ""
+
+#. Heading above the members of an organisation. Their number is beside it.
+msgctxt "account.members"
+msgid "Members"
+msgstr ""
+
+#. On the link to the settings of the members. A verb.
+msgctxt "account.manage"
+msgid "Manage"
+msgstr ""
+
+msgctxt "account.noMembers"
+msgid "Nobody shows that they are a member."
+msgstr ""
+
+#. Below the first few members.
+msgctxt "account.more"
+msgid "And {count} more."
+msgid_plural "And {count} more."
+msgstr[0] ""
+msgstr[1] ""
+
+#. A box to tick for a member.
+msgctxt "account.showMe"
+msgid "Show everybody that I am a member"
+msgstr ""
+
+#. After the box was ticked.
+msgctxt "account.nowPublic"
+msgid "Everybody sees that you are a member."
+msgstr ""
+
+#. After the box was emptied. “One” is a member.
+msgctxt "account.nowHidden"
+msgid "Only members see that you are one."
+msgstr ""
+
+#. On a button: ends one’s own membership in an organisation. A verb.
+msgctxt "members.leave"
+msgid "Leave"
+msgstr ""
+
+#. Title of a window, and the name of a button. {organisation} is a name.
+msgctxt "members.leaveOrganisation"
+msgid "Leave {organisation}"
+msgstr ""
+
+msgctxt "members.leaveHint"
+msgid "You and your agents lose what you may do here as members. Repositories, commits and all else that you made stay. To come back, an owner has to add you again."
+msgstr ""
+
+#. Said for a moment afterwards.
+msgctxt "members.left"
+msgid "You have left {organisation}."
+msgstr ""
+
+#. What a reader may do in an organisation.
+msgctxt "members.readerHint"
+msgid "Sees and clones all repositories of the organisation, private ones too."
+msgstr ""
+
+#. What a writer may do. It stands below members.readerHint, and “them” are the repositories there.
+msgctxt "members.writerHint"
+msgid "Also pushes to them, and creates new ones."
+msgstr ""
+
+#. What an owner may do. It stands below members.writerHint.
+msgctxt "members.ownerHint"
+msgid "Also changes the settings of every repository, the members and the organisation, and can delete all of it."
+msgstr ""
+
+#. Heading above a year of days with their commits.
+msgctxt "heat-map.title"
+msgid "Commits"
+msgstr ""
+
+#. {year} is a year such as 2026.
+msgctxt "heat-map.inYear"
+msgid "{count} commit in {year}."
+msgid_plural "{count} commits in {year}."
+msgstr[0] ""
+msgstr[1] ""
+
+msgctxt "heat-map.noneInYear"
+msgid "No commits in {year}."
+msgstr ""
+
+msgctxt "heat-map.inLastYear"
+msgid "{count} commit in the last 12 months."
+msgid_plural "{count} commits in the last 12 months."
+msgstr[0] ""
+msgstr[1] ""
+
+msgctxt "heat-map.noneInLastYear"
+msgid "No commits in the last 12 months."
+msgstr ""
+
+#. After one of the four above: the most days in a row with commits. {from} and {to} are dates. {from} has no year if it is the same.
+msgctxt "heat-map.streak"
+msgid "Longest streak: {count} day, from {from} to {to}."
+msgid_plural "Longest streak: {count} days, from {from} to {to}."
+msgstr[0] ""
+msgstr[1] ""
+
+#. Read out: the name of the map. {name} is an account.
+msgctxt "heat-map.label"
+msgid "Commits of {name} by day, a row for each weekday"
+msgstr ""
+
+#. Read out: how to use the map by keyboard.
+msgctxt "heat-map.how"
+msgid "Arrow up and down go by day, left and right by week. Enter shows the repositories of a day."
+msgstr ""
+
+#. Read out for each day. {day} is a date with its weekday.
+msgctxt "heat-map.day"
+msgid "{day}: {count} commit"
+msgid_plural "{day}: {count} commits"
+msgstr[0] ""
+msgstr[1] ""
+
+#. Read out for a day without commits.
+msgctxt "heat-map.dayNone"
+msgid "{day}: No commits"
+msgstr ""
+
+#. Beside a date or a repository.
+msgctxt "heat-map.commits"
+msgid "{count} commit"
+msgid_plural "{count} commits"
+msgstr[0] ""
+msgstr[1] ""
+
+#. Beside a date.
+msgctxt "heat-map.noCommits"
+msgid "No commits"
+msgstr ""
+
+#. After heat-map.commits, beside a date: in how many repositories they are.
+msgctxt "heat-map.repositories"
+msgid "{count} repository"
+msgid_plural "{count} repositories"
+msgstr[0] ""
+msgstr[1] ""
+
+#. In place of heat-map.repositories, when there are too many to count.
+msgctxt "heat-map.manyRepositories"
+msgid "more than 100 repositories"
+msgstr ""
+
+#. On the button that closes the list of the repositories of a day. A verb.
+msgctxt "heat-map.closeDay"
+msgid "Close the day"
+msgstr ""
+
+#. On the button that chooses the period, and in its menu.
+msgctxt "heat-map.lastYear"
+msgid "Last 12 months"
+msgstr ""
+
+#. Read out: the name of that button, for the last 12 months.
+msgctxt "heat-map.periodLastYear"
+msgid "Period: Last 12 months"
+msgstr ""
+
+#. Read out: the name of that button. {year} is a year such as 2026.
+msgctxt "heat-map.period"
+msgid "Period: {year}"
+msgstr ""
+
+#. Below the map, beside the key to its sizes and colours.
+msgctxt "heat-map.key"
+msgid "Commits on a day"
+msgstr ""
+
+#. Read out: the key in words. {steps} are numbers such as “1, 2–4, 5–9”.
+msgctxt "heat-map.keyLabel"
+msgid "Larger and brighter with more commits: {steps}"
+msgstr ""
+
+#. On a button that opens the same numbers in a table. A verb.
+msgctxt "heat-map.showTable"
+msgid "Show as a table"
+msgstr ""
+
+#. Heading of a column.
+msgctxt "heat-map.month"
+msgid "Month"
+msgstr ""
+
+#. Heading of a column with numbers.
+msgctxt "heat-map.commitsColumn"
+msgid "Commits"
+msgstr ""
+
+#. Heading of a column with numbers.
+msgctxt "heat-map.daysColumn"
+msgid "Days with commits"
+msgstr ""
+
+#. Heading of a column: the day with the most commits.
+msgctxt "heat-map.busiest"
+msgid "Busiest day"
+msgstr ""
+
+#. In the column heat-map.busiest. {day} is a date.
+msgctxt "heat-map.busiestDay"
+msgid "{day}, {count} commit"
+msgid_plural "{day}, {count} commits"
+msgstr[0] ""
+msgstr[1] ""
+
+#. Before the reason, in place of the map.
+msgctxt "heat-map.failed"
+msgid "The commits by day could not be counted."
+msgstr ""
+
+#. A field: the account to which the repository will belong.
+msgctxt "new-repository.owner"
+msgid "Owner"
+msgstr ""
+
+#. Below that field.
+msgctxt "new-repository.ownerHint"
+msgid "You, or an organisation in which you may create repositories."
+msgstr ""
+
+#. Below the field for the name, once it can be had. {address} is such as ada/engine.
+msgctxt "new-repository.willBe"
+msgid "It will be {address}."
+msgstr ""
+
+#. Below the field for the name.
+msgctxt "new-repository.nameHint"
+msgid "Short and easy to type."
+msgstr ""
+
+#. Below the field for the description.
+msgctxt "new-repository.descriptionHint"
+msgid "Optional. What it is, in a sentence."
+msgstr ""
+
+#. A choice: only some people see the repository.
+msgctxt "new-repository.asPrivate"
+msgid "Private"
+msgstr ""
+
+#. Below new-repository.asPrivate, for somebody’s own repository.
+msgctxt "new-repository.privateHint"
+msgid "Only you, those you add as collaborators, and the administrators of this server."
+msgstr ""
+
+#. Below new-repository.asPrivate. {owner} is the name of an organisation.
+msgctxt "new-repository.privateHintOrganisation"
+msgid "Only the members of {owner}, collaborators, and the administrators of this server."
+msgstr ""
+
+#. A choice: everybody sees the repository.
+msgctxt "new-repository.asPublic"
+msgid "Public"
+msgstr ""
+
+#. Below new-repository.asPublic.
+msgctxt "new-repository.publicHint"
+msgid "Everybody who can reach this server can read and clone it, also without an account."
+msgstr ""
+
+#. A box to tick. README is the name of a file.
+msgctxt "new-repository.readme"
+msgid "Begin with a README, so that it can be cloned at once"
+msgstr ""
+
+#. On a button that opens the rest of the form.
+msgctxt "new-repository.moreOptions"
+msgid "More options"
+msgstr ""
+
+#. A field: the name of the branch, such as main.
+msgctxt "new-repository.branch"
+msgid "Default branch"
+msgstr ""
+
+#. Below that field.
+msgctxt "new-repository.branchHint"
+msgid "What people see first, and what they clone."
+msgstr ""
+
+#. Above the choice between SHA-1 and SHA-256: how Git stores and names everything.
+msgctxt "new-repository.format"
+msgid "Object format"
+msgstr ""
+
+msgctxt "new-repository.formatHint"
+msgid "It decides how commits are named, and can’t be changed later. A repository without commits takes the format of the first push."
+msgstr ""
+
+#. Below the choice SHA-1.
+msgctxt "new-repository.sha1Hint"
+msgid "Works with every version of Git and every tool."
+msgstr ""
+
+#. Below the choice SHA-256. A forge is a server such as this one.
+msgctxt "new-repository.sha256Hint"
+msgid "A stronger hash with longer commit ids. Needs Git 2.29 or later, and many tools and other forges do not support it."
+msgstr ""
+
+#. On the button that sends the form. A verb.
+msgctxt "new-repository.create"
+msgid "Create repository"
+msgstr ""
+
+msgctxt "new-organisation.lead"
+msgid "An organisation owns repositories together with others. You will be its owner, and can add people and agents afterwards."
+msgstr ""
+
+#. Below the field for the name, once it can be had. {address} is such as git.example.org/blood-bank.
+msgctxt "new-organisation.willBe"
+msgid "Its page will be {address}."
+msgstr ""
+
+#. Below the field for the name.
+msgctxt "new-organisation.nameHint"
+msgid "It is part of every address of its repositories."
+msgstr ""
+
+#. Below the field for the full name.
+msgctxt "new-organisation.fullNameHint"
+msgid "Optional. It can have blanks and any characters."
+msgstr ""
+
+#. Below the field for the description, which can stay empty.
+msgctxt "new-organisation.optional"
+msgid "Optional."
+msgstr ""
+
+#. A choice: only some people see the organisation.
+msgctxt "new-organisation.asPrivate"
+msgid "Private"
+msgstr ""
+
+#. Below new-organisation.asPrivate.
+msgctxt "new-organisation.privateHint"
+msgid "Only its members and the administrators of this server see its page. A public repository in it is still public."
+msgstr ""
+
+#. A choice: everybody sees the organisation.
+msgctxt "new-organisation.asPublic"
+msgid "Public"
+msgstr ""
+
+#. Below new-organisation.asPublic.
+msgctxt "new-organisation.publicHint"
+msgid "Everybody sees its page and its public repositories. Private repositories stay private."
+msgstr ""
+
+#. On the button that sends the form. A verb.
+msgctxt "new-organisation.create"
+msgid "Create organisation"
+msgstr ""
+
+#. Title of the page. {name} is an organisation.
+msgctxt "organisation-settings.title"
+msgid "Settings of {name}"
+msgstr ""
+
+#. Name of a part of the page: what the organisation says about itself.
+msgctxt "organisation-settings.profile"
+msgid "Profile"
+msgstr ""
+
+#. Name of a part of the page, and of the list on it.
+msgctxt "organisation-settings.members"
+msgid "Members"
+msgstr ""
+
+#. Name of a part of the page.
+msgctxt "organisation-settings.deleted"
+msgid "Deleted repositories"
+msgstr ""
+
+#. Name of a part of the page. Verbs.
+msgctxt "organisation-settings.danger"
+msgid "Rename or delete"
+msgstr ""
+
+#. A field: the address of a website.
+msgctxt "organisation-settings.website"
+msgid "Website"
+msgstr ""
+
+#. An error at that field. There is no full stop, because it could seem to be a part of the address.
+msgctxt "organisation-settings.beginWith"
+msgid "Begin the address with https:// or http://"
+msgstr ""
+
+#. A field: where the organisation is, such as a city.
+msgctxt "organisation-settings.place"
+msgid "Place"
+msgstr ""
+
+#. On a button. A verb.
+msgctxt "organisation-settings.save"
+msgid "Save"
+msgstr ""
+
+#. Said for a moment afterwards.
+msgctxt "organisation-settings.saved"
+msgid "The profile was saved."
+msgstr ""
+
+#. Below the name of a member. <time/> is such as “3 days ago”.
+msgctxt "organisation-settings.added"
+msgid "Added <time/>"
+msgstr ""
+
+#. Read out: the name of the menu that chooses the role of a member.
+msgctxt "organisation-settings.roleOf"
+msgid "Role of {name}"
+msgstr ""
+
+#. On a button beside a member, and in the window that asks. A verb.
+msgctxt "organisation-settings.remove"
+msgid "Remove"
+msgstr ""
+
+#. Title of that window, and the name of the button. {name} is a member.
+msgctxt "organisation-settings.removeMember"
+msgid "Remove {name}"
+msgstr ""
+
+#. In that window, about a person. <name/> is the member.
+msgctxt "organisation-settings.removeHint"
+msgid "<name/> and their agents lose what a member may do in {organisation}. What they have pushed stays."
+msgstr ""
+
+#. In that window, about an agent. <name/> is the member.
+msgctxt "organisation-settings.removeAgentHint"
+msgid "<name/> loses what a member may do in {organisation}. What they have pushed stays."
+msgstr ""
+
+#. Said for a moment afterwards.
+msgctxt "organisation-settings.removed"
+msgid "{name} was removed."
+msgstr ""
+
+#. Said for a moment after the role of a member was changed.
+msgctxt "organisation-settings.isOwner"
+msgid "{name} is an owner now."
+msgstr ""
+
+msgctxt "organisation-settings.isWriter"
+msgid "{name} is a writer now."
+msgstr ""
+
+msgctxt "organisation-settings.isReader"
+msgid "{name} is a reader now."
+msgstr ""
+
+#. Heading above the form for a new member. A verb.
+msgctxt "organisation-settings.addSomebody"
+msgid "Add somebody"
+msgstr ""
+
+#. Below the field for the name of the account. “It” is the organisation.
+msgctxt "organisation-settings.addHint"
+msgid "A person, or an agent of somebody who is in it."
+msgstr ""
+
+#. Above the choice of the role of a new member.
+msgctxt "organisation-settings.role"
+msgid "Role"
+msgstr ""
+
+#. On the button that adds the member. A verb.
+msgctxt "organisation-settings.add"
+msgid "Add"
+msgstr ""
+
+#. Said for a moment afterwards.
+msgctxt "organisation-settings.isIn"
+msgid "{name} is in {organisation} now."
+msgstr ""
+
+#. An error at the field for the name.
+msgctxt "organisation-settings.nobody"
+msgid "Nobody here has this name."
+msgstr ""
+
+msgctxt "organisation-settings.keptFor"
+msgid "A deleted repository is kept for 30 days. Until then it can come back as it was, with everything in it."
+msgstr ""
+
+msgctxt "organisation-settings.noneDeleted"
+msgid "No repository of {organisation} is deleted."
+msgstr ""
+
+#. Below the name of a repository. <time/> is such as “3 days ago”.
+msgctxt "organisation-settings.deletedAt"
+msgid "Deleted <time/>"
+msgstr ""
+
+#. The same, when it is known until when it can come back. <until/> is such as “in 27 days”.
+msgctxt "organisation-settings.deletedUntil"
+msgid "Deleted <time/>, gone for good <until/>"
+msgstr ""
+
+#. On a button: makes a deleted repository exist again. A verb.
+msgctxt "organisation-settings.bringBack"
+msgid "Bring back"
+msgstr ""
+
+#. The name of that button, and the title of the window it opens. {name} is a repository.
+msgctxt "organisation-settings.bringBackRepository"
+msgid "Bring back {name}"
+msgstr ""
+
+#. Below the field for its name, in that window. “One” is a name.
+msgctxt "organisation-settings.bringBackHint"
+msgid "Choose another one if there is a new repository with this name."
+msgstr ""
+
+#. Said for a moment afterwards.
+msgctxt "organisation-settings.isBack"
+msgid "{name} is back."
+msgstr ""
+
+#. Heading above the form for another name of the organisation.
+msgctxt "organisation-settings.anotherName"
+msgid "Another name"
+msgstr ""
+
+msgctxt "organisation-settings.anotherNameHint"
+msgid "All its repositories get new addresses. The old ones lead to the new ones, for the web and for Git, until somebody else takes the name."
+msgstr ""
+
+#. A field.
+msgctxt "organisation-settings.newName"
+msgid "New name"
+msgstr ""
+
+#. An error at that field, when it is empty or still the same.
+msgctxt "organisation-settings.enterAnotherName"
+msgid "Enter another name."
+msgstr ""
+
+#. On the button that sends the form. A verb.
+msgctxt "organisation-settings.rename"
+msgid "Rename"
+msgstr ""
+
+#. Said for a moment afterwards.
+msgctxt "organisation-settings.isCalled"
+msgid "{name} is called {new} now."
+msgstr ""
+
+#. Heading, and on a button. A verb.
+msgctxt "organisation-settings.delete.this"
+msgid "Delete this organisation"
+msgstr ""
+
+#. On a button, and the title of the window it opens. {name} is the organisation.
+msgctxt "organisation-settings.delete.name"
+msgid "Delete {name}"
+msgstr ""
+
+msgctxt "organisation-settings.delete.hint"
+msgid "Its page and its memberships go, and nobody can work in it any more. An administrator of this server can bring it back for a while."
+msgstr ""
+
+#. In the window that asks. “It” is the organisation.
+msgctxt "organisation-settings.delete.last"
+msgid "Its members lose their access at once. It has no repositories, so none are lost."
+msgstr ""
+
+#. Why an organisation cannot be deleted. “It” is the organisation.
+msgctxt "organisation-settings.delete.owns"
+msgid "This is not possible yet: it owns {count} repository."
+msgid_plural "This is not possible yet: it owns {count} repositories."
+msgstr[0] ""
+msgstr[1] ""
+
+#. After organisation-settings.delete.owns. “Them” are those repositories.
+msgctxt "organisation-settings.delete.ofThem"
+msgid "{count} of them is deleted but can still come back."
+msgid_plural "{count} of them are deleted but can still come back."
+msgstr[0] ""
+msgstr[1] ""
+
+#. After the two above.
+msgctxt "organisation-settings.delete.first"
+msgid "Nothing is deleted along with an organisation, so transfer or delete each repository first."
+msgstr ""
+
+#. A link to the list of them.
+msgctxt "organisation-settings.delete.see"
+msgid "See the repositories"
+msgstr ""
+
+#. A link to the list of the deleted repositories.
+msgctxt "organisation-settings.delete.seeDeleted"
+msgid "See the deleted ones"
+msgstr ""
+
+#. Said for a moment afterwards.
+msgctxt "organisation-settings.wasDeleted"
+msgid "{name} was deleted."
+msgstr ""
+
 #. Heading of the page while it is loading.
 msgctxt "commits.title"
 msgid "Commits"

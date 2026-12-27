@@ -1,5 +1,6 @@
 import type { JSX } from '@solidjs/web';
 import { createSignal } from 'solid-js';
+import * as t from '#texts/fields';
 import { createForm } from '../app/form';
 import { Dialog } from './Dialog';
 import { FormError, SendButton, TextField } from './Field';
@@ -24,7 +25,7 @@ export function ConfirmByName(props: {
     check: ({ confirm }) =>
       confirm.trim() === props.name
         ? undefined
-        : { at: 'confirm', text: `This is not the name. Type ${props.name}` },
+        : { at: 'confirm', text: t.notTheName({ name: props.name }) },
     send: () => props.act(),
   });
   return (
@@ -32,13 +33,17 @@ export function ConfirmByName(props: {
       <form class="form" onSubmit={submit} onInput={(event) => setTyped(valueOf(event))} novalidate>
         <FormError text={at('form')} />
         <div>{props.children}</div>
-        <TextField name="confirm" label={`Type ${props.name} to confirm`} error={at('confirm')} />
+        <TextField
+          name="confirm"
+          label={t.typeToConfirm({ name: props.name })}
+          error={at('confirm')}
+        />
         <div class="choices">
           <SendButton busy={busy()} disabled={typed().trim() !== props.name}>
             {props.action}
           </SendButton>
           <button class="button quiet" type="button" onClick={() => props.onClose()}>
-            Cancel
+            {t.cancel}
           </button>
         </div>
       </form>

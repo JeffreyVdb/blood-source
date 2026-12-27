@@ -1,9 +1,9 @@
 import { useLocation, useNavigate } from '@solidjs/router';
-import { createEffect, createUniqueId, For, onCleanup } from 'solid-js';
+import { createEffect, createUniqueId, onCleanup } from 'solid-js';
+import * as t from '#texts/list';
 import { useActions } from '../../app/actions';
 import { withQuery } from '../../app/query';
 import { Icon } from '../../design/Icon';
-import { Menu } from '../../design/Menu';
 
 /** Between two letters of somebody who types, so that not each of them is a question. */
 const TYPING_MS = 90;
@@ -37,7 +37,7 @@ export function SearchList(props: { label: string; q: string }) {
   useActions(() => [
     {
       words: props.label,
-      group: 'This page',
+      group: t.thisPage,
       icon: 'search',
       keys: '/',
       run: () => field?.focus(),
@@ -77,53 +77,3 @@ export function SearchList(props: { label: string; q: string }) {
     </form>
   );
 }
-
-/** One of a few ways to sort or to filter. Each is a link, so pointing at it fetches its list. */
-export function Pick(props: {
-  /** What is chosen: 'Sort by'. */
-  label: string;
-  /** Its name in the address. */
-  name: string;
-  value: string;
-  /** The first one is what holds when the address says nothing. */
-  options: { value: string; words: string }[];
-}) {
-  const location = useLocation();
-  const now = () =>
-    props.options.find((option) => option.value === props.value) ?? props.options[0];
-  return (
-    <Menu
-      align="end"
-      label={`${props.label}: ${now()?.words}`}
-      button={
-        <>
-          {now()?.words}
-          <Icon name="down" />
-        </>
-      }
-    >
-      <p class="menu-note">{props.label}</p>
-      <For each={props.options} keyed={(option) => option.value}>
-        {(option) => (
-          <a
-            class="pick"
-            href={withQuery(location, {
-              [props.name]: option() === props.options[0] ? undefined : option().value,
-              page: undefined,
-            })}
-            aria-current={option().value === props.value ? 'true' : undefined}
-          >
-            {option().words}
-            {option().value === props.value ? <Icon name="check" /> : null}
-          </a>
-        )}
-      </For>
-    </Menu>
-  );
-}
-
-export const REPOSITORY_SORTS = [
-  { value: 'pushed', words: 'Last push' },
-  { value: 'name', words: 'Name' },
-  { value: 'newest', words: 'Newest' },
-];

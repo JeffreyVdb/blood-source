@@ -1,4 +1,5 @@
 import { createEffect, createSignal, onSettled, Show } from 'solid-js';
+import * as t from '#texts/common';
 import { ApiError } from '../api/client';
 import { getStatus } from '../api/status';
 import { Icon } from '../design/Icon';
@@ -26,16 +27,8 @@ export function PageError(props: { error: unknown; retry: () => void }) {
   });
 
   return (
-    <Page title="This page did not load">
-      <Show
-        when={unreachable()}
-        fallback={
-          <p class="lead prose">
-            Something went wrong in the web interface. If the server was just updated, loading the
-            page again fixes it.
-          </p>
-        }
-      >
+    <Page title={t.didNotLoad}>
+      <Show when={unreachable()} fallback={<p class="lead prose">{t.wentWrong}</p>}>
         {(error) => (
           <div class="notice fail on-clot" role="alert">
             <Icon name="issue" />
@@ -45,10 +38,10 @@ export function PageError(props: { error: unknown; retry: () => void }) {
       </Show>
       <p class="choices">
         <button class="button" type="button" onClick={load}>
-          Load again
+          {t.loadAgain}
         </button>
         <a href="/" onClick={() => props.retry()}>
-          Go to the start page
+          {t.goToStart}
         </a>
       </p>
     </Page>

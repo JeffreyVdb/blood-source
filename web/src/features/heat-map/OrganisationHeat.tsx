@@ -1,5 +1,6 @@
 import { useLocation } from '@solidjs/router';
 import { createEffect, createSignal, Show } from 'solid-js';
+import * as t from '#texts/heat-map';
 import { getJson, inWords } from '../../api/client';
 import { BASE } from '../../api/page';
 import type { Activity } from '../../api/shapes-people';
@@ -29,7 +30,7 @@ export function OrganisationHeat(props: { name: string }) {
     <div class="heat-place">
       <Show when={answer().error}>
         <p class="muted" role="alert">
-          The commits by day could not be counted. {answer().error}
+          {t.failed} {answer().error}
         </p>
       </Show>
       <Show when={answer().activity}>

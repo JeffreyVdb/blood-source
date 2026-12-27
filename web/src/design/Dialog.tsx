@@ -1,5 +1,6 @@
 import type { JSX } from '@solidjs/web';
 import { createUniqueId, onSettled } from 'solid-js';
+import * as t from '#texts/common';
 import { Icon } from './Icon';
 
 const FIELD = 'input:not([type=checkbox], [type=radio]), textarea, select';
@@ -49,7 +50,7 @@ export function Dialog(props: {
           <button
             class="icon-button"
             type="button"
-            aria-label="Close"
+            aria-label={t.close}
             onClick={() => props.onClose()}
           >
             <Icon name="close" />

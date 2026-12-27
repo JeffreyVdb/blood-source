@@ -9,6 +9,7 @@ import {
   Show,
   type ParentProps,
 } from 'solid-js';
+import * as t from '#texts/common';
 import mark from '../../../ui/brand/mark-on-scarlet.svg?no-inline';
 import { askAgain } from '../api/page';
 import { Icon } from '../design/Icon';
@@ -16,7 +17,7 @@ import { Toasts } from '../design/toast';
 import { AccountMenu, CreateMenu } from './AccountMenu';
 import { keyCaps, listenForKeys, useActions, type Action } from './actions';
 import { overlay, setOverlay } from './overlay';
-import { navigated } from './Page';
+import { navigated, PRODUCT } from './Page';
 import { PageError } from './PageError';
 import { SessionProvider } from './session';
 
@@ -45,7 +46,7 @@ export function Frame(props: ParentProps) {
       if (now.path !== before.path && !inTree) {
         (main?.querySelector<HTMLElement>('h1') ?? main)?.focus({ preventScroll: true });
       } else {
-        setNews(`${document.title}. The page has changed.`);
+        setNews(t.pageChanged({ title: document.title }));
       }
     },
   );
@@ -64,16 +65,16 @@ export function Frame(props: ParentProps) {
   });
   useActions(() => [
     {
-      words: 'Search and go to',
-      group: 'Everywhere',
+      words: t.search,
+      group: t.everywhere,
       keys: 'mod+k',
       run: () => setOverlay('palette'),
       unlisted: true,
     },
-    { words: 'Explore repositories', group: 'Go to', icon: 'search', to: '/explore/repos' },
+    { words: t.exploreRepositories, group: t.goTo, icon: 'search', to: '/explore/repos' },
     {
-      words: 'Keyboard shortcuts',
-      group: 'Everywhere',
+      words: t.keyboardShortcuts,
+      group: t.everywhere,
       icon: 'keyboard',
       keys: '?',
       run: () => setOverlay('help'),
@@ -90,12 +91,12 @@ export function Frame(props: ParentProps) {
           main?.focus();
         }}
       >
-        Skip to content
+        {t.skip}
       </a>
       <header class="bar on-scarlet">
-        <a class="wordmark" href="/" aria-label="Blood Source">
+        <a class="wordmark" href="/" aria-label={PRODUCT}>
           <img src={mark} alt="" width="34" height="34" />
-          <span class="wordmark-words">Blood Source</span>
+          <span class="wordmark-words">{PRODUCT}</span>
         </a>
         <button
           class="bar-search"
@@ -104,12 +105,12 @@ export function Frame(props: ParentProps) {
           onClick={() => setOverlay('palette')}
         >
           <Icon name="search" />
-          <span class="bar-search-words">Go to a repository or page</span>
+          <span class="bar-search-words">{t.goSomewhere}</span>
           <kbd aria-hidden="true">{keyCaps('mod+k').join(' ')}</kbd>
         </button>
         <div class="bar-end">
           <a class="bar-link wide-words" href="/explore/repos">
-            Explore
+            {t.explore}
           </a>
           <CreateMenu />
           <AccountMenu onHelp={() => setOverlay('help')} />
@@ -118,7 +119,7 @@ export function Frame(props: ParentProps) {
       <div class={['progress', { on: isRouting() }]} aria-hidden="true" />
       <main id="main" class="page" tabindex="-1" ref={(element) => (main = element)}>
         <Errored fallback={(error, retry) => <PageError error={error()} retry={retry} />}>
-          <Loading fallback={<p class="muted late">Loading the page…</p>}>{props.children}</Loading>
+          <Loading fallback={<p class="muted late">{t.loadingPage}</p>}>{props.children}</Loading>
         </Errored>
       </main>
       <Loading fallback={null}>

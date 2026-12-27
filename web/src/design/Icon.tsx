@@ -1,3 +1,4 @@
+import * as t from '#texts/common';
 import icons from '../../../ui/icons.svg?no-inline';
 
 /** The symbols in ui/icons.svg. */
@@ -71,12 +72,13 @@ export function State(props: { name: StateName; word: string }) {
   );
 }
 
+/** The icon, and what is read out before the name. */
 const KINDS = {
-  dir: ['folder', 'Directory'],
-  file: ['file', 'File'],
-  program: ['program', 'Program'],
-  link: ['link', 'Symbolic link'],
-  submodule: ['submodule', 'Submodule'],
+  dir: ['folder', ''],
+  file: ['file', ''],
+  program: ['program', t.program],
+  link: ['link', t.symbolicLink],
+  submodule: ['submodule', t.submodule],
 } as const;
 
 /** What an entry of a directory is. Only what is not a plain file or directory is read out. */
@@ -84,9 +86,7 @@ export function FileIcon(props: { kind: keyof typeof KINDS }) {
   return (
     <span class={['file-icon', props.kind]}>
       <Icon name={KINDS[props.kind][0]} />
-      {props.kind === 'file' || props.kind === 'dir' ? null : (
-        <span class="sr">{KINDS[props.kind][1]}: </span>
-      )}
+      {KINDS[props.kind][1] ? <span class="sr">{KINDS[props.kind][1]} </span> : null}
     </span>
   );
 }

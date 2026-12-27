@@ -1,4 +1,8 @@
 import { createSignal, For, Show } from 'solid-js';
+import * as t from '#texts/account';
+import * as accounts from '#texts/accounts';
+import * as list from '#texts/list';
+import * as own from '#texts/members';
 import { number } from '../../app/language';
 import { inWords } from '../../api/client';
 import { change } from '../../api/page';
@@ -9,7 +13,6 @@ import { Avatar } from '../../design/Avatar';
 import { FormError } from '../../design/Field';
 import { toast } from '../../design/toast';
 import { LeaveOrganisation } from './LeaveOrganisation';
-import { ROLE_WORDS } from './roles';
 
 /** Who is in an organisation, as far as whoever asks may know. */
 export function Members(props: { organisation: string; members: ListOf<Member>; may: May }) {
@@ -18,15 +21,15 @@ export function Members(props: { organisation: string; members: ListOf<Member>; 
     <section class="sheet">
       <header>
         <h2>
-          Members <span class="count num">{number(props.members.total)}</span>
+          {t.members} <span class="count num">{number(props.members.total)}</span>
         </h2>
         <Show when={props.may.settings}>
-          <a href={base()}>Manage</a>
+          <a href={base()}>{t.manage}</a>
         </Show>
       </header>
       <Show
         when={props.members.items.length > 0}
-        fallback={<p class="panel muted">Nobody shows that they are a member.</p>}
+        fallback={<p class="panel muted">{t.noMembers}</p>}
       >
         <ul class="rows">
           <For each={props.members.items} keyed={(member) => member.name}>
@@ -37,10 +40,10 @@ export function Members(props: { organisation: string; members: ListOf<Member>; 
                   {member().name}
                 </a>
                 <Show when={member().agent}>
-                  <span class="agent">Agent</span>
+                  <span class="agent">{accounts.agent}</span>
                 </Show>
                 <Show when={props.may.role}>
-                  <span class="end small">{ROLE_WORDS[member().role]}</span>
+                  <span class="end small">{list[member().role]}</span>
                 </Show>
               </li>
             )}
@@ -48,7 +51,7 @@ export function Members(props: { organisation: string; members: ListOf<Member>; 
         </ul>
         <Show when={props.members.more}>
           <p class="panel small muted">
-            And {number(props.members.total - props.members.items.length)} more.
+            {t.more({ count: props.members.total - props.members.items.length })}
           </p>
         </Show>
       </Show>
@@ -75,9 +78,7 @@ function Mine(props: { organisation: string; may: May }) {
         undefined,
         { forget: [accountAddress(props.organisation), accountAddress(me)] },
       );
-      toast(
-        isPublic ? 'Everybody sees that you are a member.' : 'Only members see that you are one.',
-      );
+      toast(isPublic ? t.nowPublic : t.nowHidden);
     } catch (error) {
       setWrong(inWords(error));
     }
@@ -91,10 +92,10 @@ function Mine(props: { organisation: string; may: May }) {
           checked={props.may.public}
           onChange={(event) => void show(event.currentTarget.checked)}
         />
-        Show everybody that I am a member
+        {t.showMe}
       </label>
       <button class="button quiet" type="button" onClick={() => setLeaving(true)}>
-        Leave
+        {own.leave}
       </button>
       <Show when={leaving()}>
         <LeaveOrganisation organisation={props.organisation} onClose={() => setLeaving(false)} />

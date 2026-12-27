@@ -1,4 +1,5 @@
 import { Repeat } from 'solid-js';
+import * as t from '#texts/common';
 import { Page } from '../app/Page';
 
 /** Page after page of the same length looks odd. These are the lengths of the lines, in turn. */
@@ -15,7 +16,7 @@ function Lines(props: { count: number; class?: string }) {
 /** The shape of a page with a list or table, for when it takes longer than a second. */
 export function RowsShape(props: { title?: string; rows?: number }) {
   return (
-    <Page title={props.title ?? 'Loading'}>
+    <Page title={props.title ?? t.loading}>
       <Lines class="sheet shape-rows" count={props.rows ?? 10} />
     </Page>
   );
@@ -24,7 +25,7 @@ export function RowsShape(props: { title?: string; rows?: number }) {
 /** The shape of a page with code. */
 export function CodeShape(props: { title?: string }) {
   return (
-    <Page title={props.title ?? 'Loading'}>
+    <Page title={props.title ?? t.loading}>
       <Lines class="sheet shape-code" count={24} />
     </Page>
   );
@@ -33,7 +34,7 @@ export function CodeShape(props: { title?: string }) {
 /** The shape of a page with text or a form. */
 export function TextShape(props: { title?: string }) {
   return (
-    <Page title={props.title ?? 'Loading'}>
+    <Page title={props.title ?? t.loading}>
       <Lines class="shape-text" count={6} />
     </Page>
   );

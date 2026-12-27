@@ -1,3 +1,5 @@
+import * as fields from '#texts/fields';
+import * as t from '#texts/organisation-settings';
 import { change } from '../../api/page';
 import type { Account } from '../../api/shapes-people';
 import { createForm } from '../../app/form';
@@ -12,13 +14,13 @@ export function Profile(props: { account: Account }) {
   const { busy, at, submit } = createForm<Field>({
     check: ({ website }) =>
       website.trim() && !/^https?:\/\/\S+$/i.test(website.trim())
-        ? { at: 'website', text: 'Begin the address with https:// or http://' }
+        ? { at: 'website', text: t.beginWith }
         : undefined,
     send: async (values) => {
       await change('PATCH', `/api/v1/orgs/${encodeURIComponent(props.account.name)}`, values, {
         forget: pagesOf(props.account.name),
       });
-      toast('The profile was saved.');
+      toast(t.saved);
     },
     explain: (error) => ({
       at: /website/i.test(error.message) ? 'website' : 'form',
@@ -30,37 +32,37 @@ export function Profile(props: { account: Account }) {
       <FormError text={at('form')} />
       <TextField
         name="full_name"
-        label="Full name"
+        label={fields.fullName}
         value={props.account.full_name}
         error={at('full_name')}
       />
       <TextArea
         name="description"
-        label="Description"
+        label={fields.description}
         rows={3}
         value={props.account.description}
         error={at('description')}
       />
       <TextField
         name="website"
-        label="Website"
+        label={t.website}
         type="url"
         value={props.account.website}
         error={at('website')}
       />
       <TextField
         name="location"
-        label="Place"
+        label={t.place}
         value={props.account.location}
         error={at('location')}
       />
       <Choices
         name="visibility"
-        label="Who can see it"
+        label={fields.whoCanSee}
         value={props.account.private ? 'private' : 'public'}
         options={VISIBILITIES}
       />
-      <SendButton busy={busy()}>Save</SendButton>
+      <SendButton busy={busy()}>{t.save}</SendButton>
     </form>
   );
 }

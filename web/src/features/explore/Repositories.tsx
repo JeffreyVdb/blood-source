@@ -1,6 +1,7 @@
 import { useLocation } from '@solidjs/router';
 import type { JSX } from '@solidjs/web';
 import { For, Show } from 'solid-js';
+import * as t from '#texts/list';
 import type { ListOf, RepoLine } from '../../api/shapes-people';
 import { repoAddress } from '../../app/addresses';
 import { withQuery } from '../../app/query';
@@ -29,10 +30,10 @@ export function RepositoryRows(props: {
                   {repo().name}
                 </a>
                 <Show when={repo().private}>
-                  <span class="label">Private</span>
+                  <span class="label">{t.isPrivate}</span>
                 </Show>
                 <Show when={repo().archived}>
-                  <span class="label">Archived</span>
+                  <span class="label">{t.archived}</span>
                 </Show>
               </p>
               <Show when={repo().description}>
@@ -42,7 +43,7 @@ export function RepositoryRows(props: {
               </Show>
             </div>
             <span class="end small">
-              <Show when={repo().pushed_at} fallback="No commits yet">
+              <Show when={repo().pushed_at} fallback={t.noCommits}>
                 {(at) => <Time at={at()} />}
               </Show>
             </span>
@@ -58,9 +59,10 @@ export function Listed<T>(props: {
   list: ListOf<T>;
   /** Whether a search or a filter left things out. */
   narrowed: boolean;
-  /** What there is none of: 'repository'. */
-  thing: string;
   q: string;
+  /** Why the list is empty: a filter left nothing, or nothing fits `q`. */
+  noSuch: string;
+  noneFits: (v: { words: () => JSX.Element }) => JSX.Element;
   none: JSX.Element;
   children: JSX.Element;
 }) {
@@ -73,11 +75,11 @@ export function Listed<T>(props: {
         <Show when={props.narrowed || props.list.page > 1} fallback={props.none}>
           <div class="sheet panel nothing-fits">
             <p>
-              <Show when={props.q} fallback={`There is no such ${props.thing} here.`}>
-                No {props.thing} here fits <strong class="address">{props.q}</strong>.
+              <Show when={props.q} fallback={props.noSuch}>
+                {props.noneFits({ words: () => <strong class="address">{props.q}</strong> })}
               </Show>
             </p>
-            <a href={all()}>Show all</a>
+            <a href={all()}>{t.showAll}</a>
           </div>
         </Show>
       }

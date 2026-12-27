@@ -1,4 +1,6 @@
 import { createMemo, For } from 'solid-js';
+import * as common from '#texts/common';
+import * as t from '#texts/keys';
 import { allActions, keyCaps, setSingleKeys, singleKeys, type Action } from '../../app/actions';
 import { Dialog } from '../../design/Dialog';
 import { Keys } from './Keys';
@@ -14,7 +16,7 @@ export default function HelpSheet(props: { onClose: () => void }) {
   });
 
   return (
-    <Dialog title="Keyboard shortcuts" onClose={() => props.onClose()}>
+    <Dialog title={common.keyboardShortcuts} onClose={() => props.onClose()}>
       <div class="help">
         <For each={groups()}>
           {([name, list]) => (
@@ -42,12 +44,9 @@ export default function HelpSheet(props: { onClose: () => void }) {
           checked={singleKeys()}
           onChange={(event) => setSingleKeys(event.currentTarget.checked)}
         />
-        Shortcuts with a single key
+        {t.singleKeys}
       </label>
-      <p class="hint">
-        Turn them off if you use speech input, or press keys by accident. Those with{' '}
-        {keyCaps('mod+k')[0]} stay.
-      </p>
+      <p class="hint">{t.singleKeysHint({ key: keyCaps('mod+k')[0] ?? '' })}</p>
     </Dialog>
   );
 }

@@ -1,4 +1,5 @@
 import { createSignal, For } from 'solid-js';
+import * as t from '#texts/common';
 import { Icon } from './Icon';
 
 interface Toast {
@@ -34,7 +35,7 @@ export function Toasts() {
             <button
               class="icon-button"
               type="button"
-              aria-label="Close"
+              aria-label={t.close}
               onClick={() => close(toast.id)}
             >
               <Icon name="close" />

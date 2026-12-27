@@ -1,4 +1,5 @@
 import { createSignal } from 'solid-js';
+import * as t from '#texts/common';
 import { distance, fullTime } from '../app/language';
 
 const MINUTE = 60;
@@ -24,7 +25,7 @@ export function howLongAgo(at: number, from: number): string {
     if (Math.abs(seconds) < length) continue;
     return distance(Math.trunc(seconds / length), unit);
   }
-  return seconds > 0 ? 'in a moment' : 'just now';
+  return seconds > 0 ? t.inAMoment : t.justNow;
 }
 
 /** A time from the server (RFC 3339), with the full date when the pointer rests on it. */
@@ -32,7 +33,7 @@ export function Time(props: { at: string }) {
   const time = () => Date.parse(props.at);
   return (
     <time datetime={props.at} title={full(time())}>
-      {Number.isNaN(time()) ? 'Unknown' : howLongAgo(time(), now())}
+      {Number.isNaN(time()) ? t.unknownTime : howLongAgo(time(), now())}
     </time>
   );
 }

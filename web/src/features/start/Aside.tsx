@@ -1,10 +1,10 @@
 import { For, Show } from 'solid-js';
+import * as list from '#texts/list';
+import * as t from '#texts/start';
 import type { Change, Push, StartData } from '../../api/shapes-people';
 import { accountAddress, encodePath, repoAddress, shortId } from '../../app/addresses';
 import { Avatar } from '../../design/Avatar';
 import { Time } from '../../design/Time';
-
-const ROLES = { owner: 'Owner', writer: 'Writer', reader: 'Reader' };
 
 /** Beside the repositories: what was pushed lately, and the organisations. */
 export function Aside(props: { data: StartData }) {
@@ -12,11 +12,11 @@ export function Aside(props: { data: StartData }) {
     <div class="stack">
       <section class="sheet">
         <header>
-          <h2>Recent pushes</h2>
+          <h2>{t.pushes}</h2>
         </header>
         <Show
           when={props.data.pushes.length > 0}
-          fallback={<p class="panel muted">Nobody has pushed anything that you can see.</p>}
+          fallback={<p class="panel muted">{t.noPushes}</p>}
         >
           <ul class="pushes">
             <For each={props.data.pushes} keyed={(push) => push.id}>
@@ -27,12 +27,12 @@ export function Aside(props: { data: StartData }) {
       </section>
       <section class="sheet">
         <header>
-          <h2>Organisations</h2>
-          <a href="/org/create">New</a>
+          <h2>{t.organisations}</h2>
+          <a href="/org/create">{t.newOrganisationShort}</a>
         </header>
         <Show
           when={props.data.organisations.length > 0}
-          fallback={<p class="panel muted">You are not in an organisation.</p>}
+          fallback={<p class="panel muted">{t.noOrganisations}</p>}
         >
           <ul class="rows">
             <For each={props.data.organisations} keyed={(one) => one.name}>
@@ -42,36 +42,73 @@ export function Aside(props: { data: StartData }) {
                   <a class="cut" href={accountAddress(one().name)}>
                     {one().name}
                   </a>
-                  <span class="end small">{ROLES[one().role]}</span>
+                  <span class="end small">{list[one().role]}</span>
                 </li>
               )}
             </For>
           </ul>
           <Show when={props.data.more_organisations}>
             <p class="panel">
-              <a href="/explore/organizations">All organisations</a>
+              <a href="/explore/organizations">{t.allOrganisations}</a>
             </p>
           </Show>
         </Show>
       </section>
       <Show when={props.data.server}>
-        {(server) => (
-          <p class="small muted">
-            Blood Source {server().version}
-            <Show when={server().commit}>
-              , commit <code title={server().commit}>{shortId(server().commit)}</code>
-            </Show>
-            , database version {server().schema ?? 'unknown'}. Only administrators see this.
-          </p>
-        )}
+        {(server) => <p class="small muted">{aboutServer(server())}</p>}
       </Show>
     </div>
   );
 }
 
+function aboutServer({ version, commit, schema }: NonNullable<StartData['server']>) {
+  const known = { version, schema: String(schema) };
+  if (!commit) return schema === null ? t.serverUnknown(known) : t.server(known);
+  const all = { ...known, commit: () => <code title={commit}>{shortId(commit)}</code> };
+  return schema === null ? t.serverCommitUnknown(all) : t.serverCommit(all);
+}
+
+/** What a push did first, in Git's words: alone, and with others that changed with it. */
+const PUSHED = {
+  branch: {
+    created: [t.createdBranch, t.createdBranchMore],
+    deleted: [t.deletedBranch, t.deletedBranchMore],
+    forced: [t.forced, t.forcedMore],
+    updated: [t.pushedTo, t.pushedToMore],
+  },
+  tag: {
+    created: [t.createdTag, t.createdTagMore],
+    deleted: [t.deletedTag, t.deletedTagMore],
+    forced: [t.movedTag, t.movedTagMore],
+    updated: [t.movedTag, t.movedTagMore],
+  },
+  ref: {
+    created: [t.createdRef, t.createdRefMore],
+    deleted: [t.deletedRef, t.deletedRefMore],
+    forced: [t.changedRef, t.changedRefMore],
+    updated: [t.changedRef, t.changedRefMore],
+  },
+} as const;
+
 function PushRow(props: { push: Push }) {
-  const first = () => props.push.changes[0];
-  const others = () => props.push.total - 1;
+  const who = () => (
+    <Show when={props.push.account} fallback={t.somebody}>
+      {(name) => <a href={accountAddress(name())}>{name()}</a>}
+    </Show>
+  );
+  const repo = () => (
+    <a href={repoAddress(props.push)}>
+      {props.push.owner}/{props.push.name}
+    </a>
+  );
+  const what = () => {
+    const [first] = props.push.changes;
+    if (!first) return t.pushed({ who, repo });
+    const [alone, more] = PUSHED[first.kind][first.what];
+    const ref = () => <Ref change={first} push={props.push} />;
+    const count = props.push.total - 1;
+    return count > 0 ? more({ who, ref, repo, count }) : alone({ who, ref, repo });
+  };
   return (
     <li>
       <Avatar
@@ -80,22 +117,7 @@ function PushRow(props: { push: Push }) {
         agent={props.push.agent}
       />
       <div>
-        <p>
-          <Show when={props.push.account} fallback="Somebody">
-            {(name) => <a href={accountAddress(name())}>{name()}</a>}
-          </Show>{' '}
-          <Show when={first()} fallback="pushed">
-            {(change) => <What change={change()} push={props.push} />}
-          </Show>
-          <Show when={others() > 0}>
-            {' '}
-            and {others()} {others() === 1 ? 'other' : 'others'}
-          </Show>{' '}
-          in{' '}
-          <a href={repoAddress(props.push)}>
-            {props.push.owner}/{props.push.name}
-          </a>
-        </p>
+        <p>{what()}</p>
         <p class="small muted">
           <Time at={props.push.at} />
         </p>
@@ -104,26 +126,16 @@ function PushRow(props: { push: Push }) {
   );
 }
 
-/** In Git's words, with a link to what is still there. */
-function What(props: { change: Change; push: Push }) {
-  const verb = () => {
-    const { kind, what } = props.change;
-    if (what === 'deleted') return kind === 'ref' ? 'deleted' : `deleted the ${kind}`;
-    if (what === 'created') return kind === 'ref' ? 'created' : `created the ${kind}`;
-    if (kind === 'branch') return what === 'forced' ? 'force-pushed to' : 'pushed to';
-    return kind === 'tag' ? 'moved the tag' : 'changed';
-  };
+/** The name of a branch or tag, with a link to it if it is still there. */
+function Ref(props: { change: Change; push: Push }) {
   const isThere = () => props.change.what !== 'deleted' && props.change.kind !== 'ref';
   return (
-    <>
-      {verb()}{' '}
-      <Show when={isThere()} fallback={<code>{props.change.name}</code>}>
-        <a
-          href={`${repoAddress(props.push)}/src/${props.change.kind}/${encodePath(props.change.name)}`}
-        >
-          <code>{props.change.name}</code>
-        </a>
-      </Show>
-    </>
+    <Show when={isThere()} fallback={<code>{props.change.name}</code>}>
+      <a
+        href={`${repoAddress(props.push)}/src/${props.change.kind}/${encodePath(props.change.name)}`}
+      >
+        <code>{props.change.name}</code>
+      </a>
+    </Show>
   );
 }

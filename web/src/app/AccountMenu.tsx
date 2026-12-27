@@ -1,5 +1,6 @@
 import { useLocation } from '@solidjs/router';
 import { createSignal, Match, Show, Switch } from 'solid-js';
+import * as t from '#texts/common';
 import { signOut, type Person } from '../api/session';
 import { Avatar } from '../design/Avatar';
 import { Icon } from '../design/Icon';
@@ -27,7 +28,7 @@ export function AccountMenu(props: { onHelp: () => void }) {
       </Match>
       <Match when={session().state === 'nobody' && !signsIn()}>
         <a class="bar-link" href={`/user/login${back()}`}>
-          Sign in
+          {t.signIn}
         </a>
       </Match>
     </Switch>
@@ -36,16 +37,16 @@ export function AccountMenu(props: { onHelp: () => void }) {
 
 function OwnMenu(props: { person: Person; onHelp: () => void }) {
   useActions(() => [
-    { words: 'Your page', group: 'Go to', icon: 'person', to: accountAddress(props.person.name) },
-    { words: 'Your settings', group: 'Go to', icon: 'gear', to: '/user/settings' },
+    { words: t.yourPage, group: t.goTo, icon: 'person', to: accountAddress(props.person.name) },
+    { words: t.yourSettings, group: t.goTo, icon: 'gear', to: '/user/settings' },
     ...(props.person.is_admin
-      ? ([{ words: 'Administration', group: 'Go to', icon: 'lock', to: '/admin' }] as const)
+      ? ([{ words: t.administration, group: t.goTo, icon: 'lock', to: '/admin' }] as const)
       : []),
   ]);
   return (
     <Menu
       class="bar-link account-button"
-      label={`Account: ${props.person.name}`}
+      label={t.account({ name: props.person.name })}
       align="end"
       button={
         <>
@@ -57,20 +58,20 @@ function OwnMenu(props: { person: Person; onHelp: () => void }) {
       {(close) => (
         <>
           <p class="menu-note">
-            Signed in as <strong class="address">{props.person.name}</strong>
+            {t.signedInAs({ name: () => <strong class="address">{props.person.name}</strong> })}
           </p>
           <a href={accountAddress(props.person.name)}>
             <Icon name="person" />
-            Your page
+            {t.yourPage}
           </a>
           <a href="/user/settings">
             <Icon name="gear" />
-            Settings
+            {t.settings}
           </a>
           <Show when={props.person.is_admin}>
             <a href="/admin">
               <Icon name="lock" />
-              Administration
+              {t.administration}
             </a>
           </Show>
           <button
@@ -81,7 +82,7 @@ function OwnMenu(props: { person: Person; onHelp: () => void }) {
             }}
           >
             <Icon name="keyboard" />
-            Keyboard shortcuts
+            {t.keyboardShortcuts}
           </button>
           <div class="menu-end">
             <SignOutButton />
@@ -104,29 +105,29 @@ export function CreateMenu() {
 
 function CreateList() {
   useActions(() => [
-    { words: 'New repository', group: 'Create', icon: 'plus', to: '/repo/create' },
-    { words: 'New organisation', group: 'Create', icon: 'plus', to: '/org/create' },
+    { words: t.newRepository, group: t.create, icon: 'plus', to: '/repo/create' },
+    { words: t.newOrganisation, group: t.create, icon: 'plus', to: '/org/create' },
   ]);
   return (
     <Menu
       class="bar-link"
-      label="New"
-      title="New"
+      label={t.newOne}
+      title={t.newOne}
       align="end"
       button={
         <>
           <Icon name="plus" />
-          <span class="bar-words">New</span>
+          <span class="bar-words">{t.newOne}</span>
         </>
       }
     >
       <a href="/repo/create">
         <Icon name="repo" />
-        New repository
+        {t.newRepository}
       </a>
       <a href="/org/create">
         <Icon name="people" />
-        New organisation
+        {t.newOrganisation}
       </a>
     </Menu>
   );
@@ -153,13 +154,13 @@ export function SignOutButton(props: { then?: string }) {
         aria-busy={state() === 'busy' ? 'true' : 'false'}
         onClick={leave}
       >
-        Sign out
+        {t.signOut}
       </button>
       <div role="alert">
         <Show when={state() === 'failed'}>
           <p class="error">
             <Icon name="issue" />
-            You are still signed in, because the server did not answer. Try again.
+            {t.stillSignedIn}
           </p>
         </Show>
       </div>

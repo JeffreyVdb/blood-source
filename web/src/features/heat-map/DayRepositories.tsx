@@ -1,9 +1,10 @@
 import { createEffect, createSignal, For, Show } from 'solid-js';
+import * as browse from '#texts/browse';
+import * as t from '#texts/heat-map';
 import { getJson, inWords } from '../../api/client';
 import { BASE } from '../../api/page';
 import type { DayOfWork } from '../../api/shapes-people';
 import { repoAddress } from '../../app/addresses';
-import { counted } from '../../app/query';
 import { Icon } from '../../design/Icon';
 import { commitsInWords, dayInFull } from './days';
 
@@ -30,10 +31,10 @@ export function DayRepositories(props: { name: string; date: string; onClose: ()
             <Show when={answer().day}>
               {(day) => (
                 <span class="muted">
-                  : {commitsInWords(day().total)} in{' '}
+                  : {commitsInWords(day().total)},{' '}
                   {day().more
-                    ? 'more than 100 repositories'
-                    : counted(day().repositories.length, 'repository', 'repositories')}
+                    ? t.manyRepositories
+                    : t.repositories({ count: day().repositories.length })}
                 </span>
               )}
             </Show>
@@ -42,7 +43,7 @@ export function DayRepositories(props: { name: string; date: string; onClose: ()
         <button
           class="icon-button"
           type="button"
-          aria-label="Close the day"
+          aria-label={t.closeDay}
           onClick={() => props.onClose()}
         >
           <Icon name="close" />
@@ -60,7 +61,7 @@ export function DayRepositories(props: { name: string; date: string; onClose: ()
               <Icon name={repo.private ? 'lock' : 'repo'} />
               <a class="cut" href={repoAddress(repo)}>
                 {repo.owner}/{repo.name}
-                {repo.private ? <span class="sr"> (private)</span> : null}
+                {repo.private ? <span class="sr"> {browse.aloudPrivate}</span> : null}
               </a>
               <span class="end num">{commitsInWords(repo.commits)}</span>
             </li>

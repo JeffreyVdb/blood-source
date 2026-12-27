@@ -1,4 +1,7 @@
 import { useNavigate } from '@solidjs/router';
+import * as common from '#texts/common';
+import * as fields from '#texts/fields';
+import * as t from '#texts/new-organisation';
 import { change } from '../../api/page';
 import { accountAddress } from '../../app/addresses';
 import { Answered } from '../../app/Answered';
@@ -16,13 +19,10 @@ import '../new-repository/new.css';
 export default function NewOrganisationPage() {
   const page = usePage<{ page: 'new-organisation' }>();
   return (
-    <Answered page={page()} waiting={<TextShape title="New organisation" />}>
+    <Answered page={page()} waiting={<TextShape title={common.newOrganisation} />}>
       {() => (
-        <Page title="New organisation">
-          <p class="prose">
-            An organisation owns repositories together with others. You will be its owner, and can
-            add people and agents afterwards.
-          </p>
+        <Page title={common.newOrganisation}>
+          <p class="prose">{t.lead}</p>
           <Make />
         </Page>
       )}
@@ -35,7 +35,7 @@ function Make() {
   const { session } = useSession();
   const { verdict, check } = createNameCheck('account');
   const { busy, at, submit } = createForm<'name' | 'full_name' | 'description' | 'visibility'>({
-    check: ({ name }) => (name.trim() ? undefined : { at: 'name', text: 'Enter a name.' }),
+    check: ({ name }) => (name.trim() ? undefined : { at: 'name', text: fields.enterName }),
     send: async ({ name, full_name, description, visibility }) => {
       const me = session().person;
       const made = await change(
@@ -62,8 +62,8 @@ function Make() {
   const nameHint = () => {
     const now = verdict();
     return now && !now.problem
-      ? `Its page will be ${window.location.host}/${now.name}.`
-      : 'It is part of every address of its repositories.';
+      ? t.willBe({ address: `${window.location.host}/${now.name}` })
+      : t.nameHint;
   };
 
   return (
@@ -79,25 +79,25 @@ function Make() {
       <FormError text={at('form')} />
       <NameField
         name="name"
-        label="Name"
+        label={fields.name}
         autocomplete={'off' as 'username'}
         hint={nameHint()}
         error={at('name') ?? verdict()?.problem ?? undefined}
       />
       <TextField
         name="full_name"
-        label="Full name"
-        hint="Optional. It can have blanks and any characters."
+        label={fields.fullName}
+        hint={t.fullNameHint}
         error={at('full_name')}
       />
       <TextField
         name="description"
-        label="Description"
-        hint="Optional."
+        label={fields.description}
+        hint={t.optional}
         error={at('description')}
       />
-      <Choices name="visibility" label="Who can see it" value="private" options={VISIBILITIES} />
-      <SendButton busy={busy()}>Create organisation</SendButton>
+      <Choices name="visibility" label={fields.whoCanSee} value="private" options={VISIBILITIES} />
+      <SendButton busy={busy()}>{t.create}</SendButton>
     </form>
   );
 }

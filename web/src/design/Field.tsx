@@ -1,5 +1,6 @@
 import type { JSX } from '@solidjs/web';
 import { createSignal, For, Show } from 'solid-js';
+import * as t from '#texts/fields';
 import { Icon } from './Icon';
 
 interface Props {
@@ -175,7 +176,7 @@ export function PasswordField(props: NameProps) {
       <Note {...props} />
       <label class="check">
         <input type="checkbox" onChange={(event) => setShown(event.currentTarget.checked)} />
-        Show password
+        {t.showPassword}
       </label>
     </div>
   );

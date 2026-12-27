@@ -1,5 +1,6 @@
+import * as t from '#texts/heat-map';
 import type { Activity } from '../../api/shapes-people';
-import { calendar, number } from '../../app/language';
+import { calendar } from '../../app/language';
 
 /** The days of a heat map: where each one lies, how much was done, and what to call it. */
 
@@ -67,8 +68,11 @@ export function daysOf(activity: Activity, scale: Scale): Day[] {
 }
 
 /** 5 January 1970 was a Monday. */
-export const weekdays = (): string[] =>
-  Array.from({ length: 7 }, (_, at) => calendar.weekday((4 + at) * DAY_MS));
+export const weekdays = (): { words: string; short: string }[] =>
+  Array.from({ length: 7 }, (_, at) => {
+    const time = (4 + at) * DAY_MS;
+    return { words: calendar.weekday(time), short: calendar.shortWeekday(time) };
+  });
 
 /** 'Sunday 1 March 2026' */
 export const dayInFull = (date: string) => calendar.full(parse(date)).replace(',', '');
@@ -119,18 +123,29 @@ export function byMonth(activity: Activity): Month[] {
   return [...months.values()].reverse();
 }
 
-export const commitsInWords = (count: number) =>
-  count === 0 ? 'No commits' : `${number(count)} ${count === 1 ? 'commit' : 'commits'}`;
+export const commitsInWords = (count: number) => (count === 0 ? t.noCommits : t.commits({ count }));
+
+/** What a screen reader says at a day. */
+export const dayInWords = ({ date, commits }: Pick<Day, 'date' | 'commits'>) => {
+  const day = dayInFull(date);
+  return commits === 0 ? t.dayNone({ day }) : t.day({ day, count: commits });
+};
+
+function totalInWords({ total: count, year }: Activity): string {
+  if (!year) return count === 0 ? t.noneInLastYear : t.inLastYear({ count });
+  return count === 0
+    ? t.noneInYear({ year: String(year) })
+    : t.inYear({ count, year: String(year) });
+}
 
 /** The heading of the map in a sentence or two. */
 export function summary(activity: Activity): string {
-  const when = activity.year ? `in ${activity.year}` : 'in the last 12 months';
   const streak = activity.longest_streak;
-  const total = `${commitsInWords(activity.total)} ${when}.`;
+  const total = totalInWords(activity);
   if (!streak || streak.days < 2) return total;
   const isOneYear = streak.from.slice(0, 4) === streak.to.slice(0, 4);
-  const begin = isOneYear ? dayPlain(streak.from).slice(0, -5) : dayPlain(streak.from);
-  return `${total} Longest streak: ${streak.days} days, from ${begin} to ${dayPlain(streak.to)}.`;
+  const from = isOneYear ? calendar.dayAndMonth(parse(streak.from)) : dayPlain(streak.from);
+  return `${total} ${t.streak({ count: streak.days, from, to: dayPlain(streak.to) })}`;
 }
 
 /** The day that an arrow key leads to. Days outside the period are never reached. */

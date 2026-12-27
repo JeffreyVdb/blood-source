@@ -1,5 +1,8 @@
 import { useNavigate } from '@solidjs/router';
 import { createSignal } from 'solid-js';
+import * as common from '#texts/common';
+import * as fields from '#texts/fields';
+import * as t from '#texts/new-repository';
 import { change } from '../../api/page';
 import type { NewRepositoryData } from '../../api/shapes-people';
 import { accountAddress, repoAddress } from '../../app/addresses';
@@ -23,15 +26,19 @@ import './new.css';
 export default function NewRepositoryPage() {
   const page = usePage<NewRepositoryData>();
   return (
-    <Answered page={page()} waiting={<TextShape title="New repository" />}>
+    <Answered page={page()} waiting={<TextShape title={common.newRepository} />}>
       {(data) => (
-        <Page title="New repository">
+        <Page title={common.newRepository}>
           <Make data={data()} />
         </Page>
       )}
     </Answered>
   );
 }
+
+/** Names, and so the same in every language. */
+const SHA_1 = 'SHA-1';
+const SHA_256 = 'SHA-256';
 
 type Field = 'owner' | 'name' | 'description' | 'visibility' | 'branch' | 'readme' | 'format';
 
@@ -42,7 +49,7 @@ function Make(props: { data: NewRepositoryData }) {
   const isMine = (name: string) => name === props.data.owners[0]?.name;
 
   const { busy, at, submit } = createForm<Field>({
-    check: ({ name }) => (name.trim() ? undefined : { at: 'name', text: 'Enter a name.' }),
+    check: ({ name }) => (name.trim() ? undefined : { at: 'name', text: fields.enterName }),
     send: async (values) => {
       const path = isMine(values.owner)
         ? '/api/v1/user/repos'
@@ -81,7 +88,7 @@ function Make(props: { data: NewRepositoryData }) {
   };
   const nameHint = () => {
     const now = verdict();
-    return now && !now.problem ? `It will be ${owner()}/${now.name}.` : 'Short and easy to type.';
+    return now && !now.problem ? t.willBe({ address: `${owner()}/${now.name}` }) : t.nameHint;
   };
 
   return (
@@ -89,79 +96,77 @@ function Make(props: { data: NewRepositoryData }) {
       <FormError text={at('form')} />
       <SelectField
         name="owner"
-        label="Owner"
-        hint="You, or an organisation in which you may create repositories."
+        label={t.owner}
+        hint={t.ownerHint}
         value={props.data.owner}
         options={props.data.owners.map((one) => ({ value: one.name, words: one.name }))}
       />
       <NameField
         name="name"
-        label="Name"
+        label={fields.name}
         autocomplete={'off' as 'username'}
         hint={nameHint()}
         error={at('name') ?? verdict()?.problem ?? undefined}
       />
       <TextField
         name="description"
-        label="Description"
-        hint="Optional. What it is, in a sentence."
+        label={fields.description}
+        hint={t.descriptionHint}
         error={at('description')}
       />
       <Choices
         name="visibility"
-        label="Who can see it"
+        label={fields.whoCanSee}
         value="private"
         options={[
           {
             value: 'private',
-            words: 'Private',
-            hint: isMine(owner())
-              ? 'Only you, those you add as collaborators, and the administrators of this server.'
-              : `Only the members of ${owner()}, collaborators, and the administrators of this server.`,
+            words: t.asPrivate,
+            hint: isMine(owner()) ? t.privateHint : t.privateHintOrganisation({ owner: owner() }),
           },
           {
             value: 'public',
-            words: 'Public',
-            hint: 'Everybody who can reach this server can read and clone it, also without an account.',
+            words: t.asPublic,
+            hint: t.publicHint,
           },
         ]}
       />
       <label class="check">
         <input type="checkbox" name="readme" />
-        Begin with a README, so that it can be cloned at once
+        {t.readme}
       </label>
       <details class="more">
-        <summary>More options</summary>
+        <summary>{t.moreOptions}</summary>
         <div class="form">
           <NameField
             name="branch"
-            label="Default branch"
+            label={t.branch}
             autocomplete={'off' as 'username'}
             value="main"
-            hint="What people see first, and what they clone."
+            hint={t.branchHint}
             error={at('branch')}
           />
           <Choices
             name="format"
-            label="Object format"
+            label={t.format}
             value="sha1"
-            hint="It decides how commits are named, and can't be changed later. A repository without commits takes the format of the first push."
+            hint={t.formatHint}
             options={[
               {
                 value: 'sha1',
-                words: 'SHA-1',
-                hint: 'Works with every version of Git and every tool.',
+                words: SHA_1,
+                hint: t.sha1Hint,
               },
               {
                 value: 'sha256',
-                words: 'SHA-256',
-                hint: 'A stronger hash with longer commit ids. Needs Git 2.29 or later, and many tools and other forges do not support it.',
+                words: SHA_256,
+                hint: t.sha256Hint,
               },
             ]}
           />
         </div>
       </details>
-      <SendButton busy={busy()}>Create repository</SendButton>
+      <SendButton busy={busy()}>{t.create}</SendButton>
     </form>
   );
 }

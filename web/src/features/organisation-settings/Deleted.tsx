@@ -1,5 +1,7 @@
 import { useNavigate } from '@solidjs/router';
 import { createSignal, For, Show } from 'solid-js';
+import * as fields from '#texts/fields';
+import * as t from '#texts/organisation-settings';
 import { change } from '../../api/page';
 import type { DeletedRepository } from '../../api/shapes-people';
 import { repoAddress } from '../../app/addresses';
@@ -16,13 +18,10 @@ export function Deleted(props: { organisation: string; deleted: DeletedRepositor
   const [back, setBack] = createSignal<DeletedRepository>();
   return (
     <div class="stack">
-      <p class="prose">
-        A deleted repository is kept for 30 days. Until then it can come back as it was, with
-        everything in it.
-      </p>
+      <p class="prose">{t.keptFor}</p>
       <Show
         when={props.deleted.length > 0}
-        fallback={<p class="sheet panel">No repository of {props.organisation} is deleted.</p>}
+        fallback={<p class="sheet panel">{t.noneDeleted({ organisation: props.organisation })}</p>}
       >
         <ul class="rows sheet entries">
           <For each={props.deleted} keyed={(repo) => repo.id}>
@@ -35,23 +34,17 @@ export function Deleted(props: { organisation: string; deleted: DeletedRepositor
                   </p>
                   <p class="small muted">
                     <Show when={repo().deleted_at}>
-                      {(at) => (
-                        <>
-                          Deleted <Time at={at()} />
-                        </>
-                      )}
-                    </Show>
-                    <Show when={repo().purge_after}>
-                      {(at) => (
-                        <>
-                          , gone for good <Time at={at()} />
-                        </>
-                      )}
+                      {(at) => <When at={at()} until={repo().purge_after} />}
                     </Show>
                   </p>
                 </div>
-                <button class="button quiet" type="button" onClick={() => setBack(repo())}>
-                  Bring back<span class="sr"> {repo().name}</span>
+                <button
+                  class="button quiet"
+                  type="button"
+                  aria-label={t.bringBackRepository({ name: repo().name })}
+                  onClick={() => setBack(repo())}
+                >
+                  {t.bringBack}
                 </button>
               </li>
             )}
@@ -71,10 +64,20 @@ export function Deleted(props: { organisation: string; deleted: DeletedRepositor
   );
 }
 
+/** When it was deleted, and when it is gone for good. */
+function When(props: { at: string; until: string | null }) {
+  const time = () => <Time at={props.at} />;
+  return (
+    <Show when={props.until} fallback={t.deletedAt({ time })}>
+      {(until) => <>{t.deletedUntil({ time, until: () => <Time at={until()} /> })}</>}
+    </Show>
+  );
+}
+
 function BringBack(props: { organisation: string; repo: DeletedRepository; onClose: () => void }) {
   const navigate = useNavigate();
   const { busy, at, submit } = createForm<'name'>({
-    check: ({ name }) => (name.trim() ? undefined : { at: 'name', text: 'Enter a name.' }),
+    check: ({ name }) => (name.trim() ? undefined : { at: 'name', text: fields.enterName }),
     send: async ({ name }) => {
       await change(
         'POST',
@@ -82,27 +85,30 @@ function BringBack(props: { organisation: string; repo: DeletedRepository; onClo
         { name: name.trim() },
         { forget: pagesOf(props.organisation) },
       );
-      toast(`${name.trim()} is back.`);
+      toast(t.isBack({ name: name.trim() }));
       navigate(repoAddress({ owner: props.organisation, name: name.trim() }));
     },
     explain: (error) => ({ at: 'name', text: error.message }),
   });
   return (
-    <Dialog title={`Bring back ${props.repo.name}`} onClose={() => props.onClose()}>
+    <Dialog
+      title={t.bringBackRepository({ name: props.repo.name })}
+      onClose={() => props.onClose()}
+    >
       <form class="form" onSubmit={submit} novalidate>
         <FormError text={at('form')} />
         <NameField
           name="name"
-          label="Name"
+          label={fields.name}
           autocomplete={'off' as 'username'}
           value={props.repo.name}
-          hint="Choose another one if there is a new repository with this name."
+          hint={t.bringBackHint}
           error={at('name')}
         />
         <div class="choices">
-          <SendButton busy={busy()}>Bring back</SendButton>
+          <SendButton busy={busy()}>{t.bringBack}</SendButton>
           <button class="button quiet" type="button" onClick={() => props.onClose()}>
-            Cancel
+            {fields.cancel}
           </button>
         </div>
       </form>

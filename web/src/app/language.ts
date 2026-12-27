@@ -54,8 +54,12 @@ export const calendar = {
   month: moment({ month: 'short', timeZone: 'UTC' }),
   /** 'March 2026' */
   monthAndYear: moment({ month: 'long', year: 'numeric', timeZone: 'UTC' }),
+  /** '1 March' */
+  dayAndMonth: moment({ day: 'numeric', month: 'long', timeZone: 'UTC' }),
   /** 'Sunday' */
   weekday: moment({ weekday: 'long', timeZone: 'UTC' }),
+  /** 'Sun' */
+  shortWeekday: moment({ weekday: 'short', timeZone: 'UTC' }),
 };
 
 const relative = later(() => new Intl.RelativeTimeFormat(LANGUAGE));
