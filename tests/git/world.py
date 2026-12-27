@@ -154,7 +154,7 @@ class World:
     def ask(self, who, method, path, body=None, want=None):
         """The API: the JSON of the answer. `want` is the status, or else anything that is no error."""
         status, text, _ = self.raw(method, "/api/v1/" + path, None if body is None else json.dumps(body), Authorization="token " + self.tokens[who])
-        assert (status < 400) if want is None else status == want, (method, path, status, text[:500])
+        assert (status < 400) if want is None else status == want, (method, path, status, text[:500], self.server.problems()[-5:])
         return json.loads(text) if text else None
 
     def raw(self, method, path, body=None, **headers):

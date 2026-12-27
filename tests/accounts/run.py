@@ -43,7 +43,8 @@ class Server:
     def _read(self):
         for line in self.process.stderr:
             with self.changed:
-                self.lines.append(json.loads(line))
+                # Why it refuses to start is a sentence for people.
+                self.lines.append(json.loads(line) if line.startswith("{") else {"level": "error", "msg": line.rstrip(), "fields": {}})
                 self.changed.notify_all()
         with self.changed:
             self.lines.append(None)
