@@ -1,5 +1,6 @@
 import { createMemo, Match, Show, Switch } from 'solid-js';
-import type { EmptyData, HomeData } from '../../api/shapes';
+import type { EmptyData } from '../../api/shapes';
+import type { HomeAnswer } from '../../api/shapes-source';
 import { Answered } from '../../app/Answered';
 import { pointAddress } from '../../app/addresses';
 import { Page } from '../../app/Page';
@@ -10,12 +11,14 @@ import { CloneMenu } from '../repository/CloneMenu';
 import { EmptyRepository } from './EmptyRepository';
 import { Entries } from './Entries';
 import { useLater } from './later';
+import { LicenceLinks } from './LicenceLinks';
+import { Readme } from './Markdown';
 import { SourceTools } from './SourceTools';
 import './source.css';
 
 /** The first page of a repository: what it is, and its files at the default branch. */
 export default function HomePage() {
-  const page = usePage<HomeData | EmptyData>();
+  const page = usePage<HomeAnswer | EmptyData>();
   return (
     <Answered page={page()} waiting={<RowsShape />}>
       {(data) => (
@@ -32,9 +35,9 @@ export default function HomePage() {
   );
 }
 
-const asHome = (data: HomeData | EmptyData) => (data.page === 'home' ? data : undefined);
+const asHome = (data: HomeAnswer | EmptyData) => (data.page === 'home' ? data : undefined);
 
-function Home(props: { data: HomeData }) {
+function Home(props: { data: HomeAnswer }) {
   useLater(() => props.data);
   const commits = createMemo(() => props.data.commits);
   return (
@@ -62,31 +65,29 @@ function Home(props: { data: HomeData }) {
         <CloneMenu repo={props.data.repo} />
       </SourceTools>
       <Entries tree={props.data} path="" />
-      {/* The README belongs here: `<Rendered>` with `readme` of docs/WEB.md. */}
+      <Readme repo={props.data.repo} point={props.data.point} readme={props.data.readme} />
     </>
   );
 }
 
-function About(props: { data: HomeData }) {
+function About(props: { data: HomeAnswer }) {
   const website = () => {
     const { website } = props.data.repo;
     return /^https?:\/\//i.test(website) ? website : undefined;
   };
   return (
-    <Show when={props.data.repo.description || website()}>
-      <div class="about">
-        <Show when={props.data.repo.description}>
-          <p class="prose">{props.data.repo.description}</p>
-        </Show>
-        <Show when={website()}>
-          {(address) => (
-            <a class="address" href={address()} rel="nofollow noopener noreferrer external">
-              {address().replace(/^https?:\/\//i, '')}
-            </a>
-          )}
-        </Show>
-        {/* The licence belongs here, beside the website. */}
-      </div>
-    </Show>
+    <div class="about">
+      <Show when={props.data.repo.description}>
+        <p class="prose">{props.data.repo.description}</p>
+      </Show>
+      <Show when={website()}>
+        {(address) => (
+          <a class="address" href={address()} rel="nofollow noopener noreferrer external">
+            {address().replace(/^https?:\/\//i, '')}
+          </a>
+        )}
+      </Show>
+      <LicenceLinks {...props.data} />
+    </div>
   );
 }

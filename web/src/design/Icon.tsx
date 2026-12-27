@@ -31,7 +31,12 @@ export type IconName =
   | 'down'
   | 'keyboard'
   | 'wait'
-  | 'more';
+  | 'more'
+  | 'licence'
+  | 'download'
+  | 'history'
+  | 'blame'
+  | 'sidebar';
 
 /** The symbols that show a state. They bring their own colours. */
 export type StateName = 'passed' | 'failed' | 'running' | 'skipped';

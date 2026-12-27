@@ -1,6 +1,6 @@
 import type { JSX } from '@solidjs/web';
 import type { Point, Repo } from '../../api/shapes';
-import { pointAddress } from '../../app/addresses';
+import { placeAddress, type View } from '../../app/addresses';
 import { useRepo } from '../../app/repo';
 import { Icon } from '../../design/Icon';
 import { Crumbs } from '../repository/Crumbs';
@@ -11,6 +11,12 @@ export function SourceTools(props: {
   repo: Repo;
   point: Point;
   path: string;
+  /** Only when the path is not UTF-8. */
+  link?: string;
+  /** The page that the switcher leads to at another branch. */
+  view?: View;
+  /** Before everything else. */
+  start?: JSX.Element;
   /** Between the switcher and the search. Without it, the path stands there: the page's heading. */
   middle?: JSX.Element;
   /** At the end. */
@@ -19,15 +25,19 @@ export function SourceTools(props: {
   const { findFile } = useRepo();
   return (
     <div class="source-tools">
+      {props.start}
       <RefSwitcher
         repo={props.repo}
         point={props.point}
-        to={(point) => pointAddress(props.repo, point, props.path)}
+        path={props.path}
+        to={(point) => placeAddress(props.repo, point, props, props.view)}
       />
-      {props.middle ?? <Crumbs repo={props.repo} point={props.point} path={props.path} />}
+      {props.middle ?? (
+        <Crumbs repo={props.repo} point={props.point} path={props.path} link={props.link} />
+      )}
       <div class="source-tools-end">
         <button class="button quiet" type="button" title="Go to file" onClick={findFile}>
-          <Icon name="file" />
+          <Icon name="search" />
           <span class="wide-words">Go to file</span>
           <span class="sr narrow-words">Go to file</span>
         </button>
