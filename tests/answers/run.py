@@ -222,7 +222,7 @@ class Tests(Case):
     def test_killed_while_writing(self):
         """The server is killed while pages are read, their answers written, and commits pushed. Every page is
         right, and every push that was accepted is there."""
-        dice = random.Random(SEED)
+        dice, pauses = random.Random(SEED), random.Random(SEED)
         heads = [self.commit("a", "b", "d/x", "d/y")]
         self.push()
         # Every file that somebody saw between a start and a kill.
@@ -257,6 +257,9 @@ class Tests(Case):
                 if self.try_push():
                     heads.append(head)
                     done += 1
+                    # An answer is only kept if its commit is still the newest when the search ends. Where pushes
+                    # are quicker than searches, that would never be so.
+                    stop.wait(pauses.uniform(0, 0.4))
             return done
 
         with concurrent.futures.ThreadPoolExecutor(5) as pool:
