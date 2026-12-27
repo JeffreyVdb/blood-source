@@ -1,5 +1,6 @@
 import { useNavigate } from '@solidjs/router';
 import { createSignal, Show } from 'solid-js';
+import * as t from '#texts/account-settings';
 import { BASE, change, forgetOnLeaving } from '../../api/page';
 import type { AgentData } from '../../api/shapes-settings';
 import { accountAddress } from '../../app/addresses';
@@ -19,7 +20,7 @@ export default function AgentSection(props: { data: AgentData }) {
     const gone = name();
     await change('DELETE', `${BASE}/agents/${encodeURIComponent(gone)}`, undefined, { forget: [] });
     setAsking(false);
-    toast(`The agent ${gone} is deleted.`);
+    toast(t.agentDeleted({ name: gone }));
     forgetOnLeaving();
     navigate(`${HERE}/agents`);
   };
@@ -27,7 +28,7 @@ export default function AgentSection(props: { data: AgentData }) {
     <>
       <div class="agent-head">
         <p>
-          <a href={`${HERE}/agents`}>Your agents</a> / <strong>{name()}</strong>
+          <a href={`${HERE}/agents`}>{t.yourAgents}</a> / <strong>{name()}</strong>
         </p>
         <Show when={props.data.agent.description}>
           <p class="prose">
@@ -35,45 +36,36 @@ export default function AgentSection(props: { data: AgentData }) {
           </p>
         </Show>
         <Show when={props.data.agent.disabled}>
-          <p class="notice">
-            An administrator has disabled this agent, so its tokens and keys do not work.
-          </p>
+          <p class="notice">{t.agentDisabled}</p>
         </Show>
         <p class="muted prose">
-          Add <a href={accountAddress(name())}>{name()}</a> as a collaborator to each repository
-          where it should work, or as a member to an organisation.
+          {t.agentWhere({ agent: () => <a href={accountAddress(name())}>{name()}</a> })}
         </p>
       </div>
-      <Part title="Its tokens">
-        <TokenList account={name()} tokens={props.data.tokens} none="It has no tokens yet." />
-        <h3>Make a token for it</h3>
+      <Part title={t.agentTokens}>
+        <TokenList account={name()} tokens={props.data.tokens} none={t.agentNoTokens} />
+        <h3>{t.agentMakeToken}</h3>
         <AddToken account={name()} agent />
       </Part>
-      <Part title="Its SSH keys">
-        <KeyList account={name()} keys={props.data.keys} none="It has no keys yet." />
-        <h3>Add a key for it</h3>
+      <Part title={t.agentKeys}>
+        <KeyList account={name()} keys={props.data.keys} none={t.agentNoKeys} />
+        <h3>{t.agentAddKey}</h3>
         <AddKey account={name()} />
       </Part>
-      <Part
-        title="Delete the agent"
-        about="Its tokens and keys stop working at once. What it did stays, under its name."
-      >
+      <Part title={t.deleteAgentTitle} about={t.deleteAgentAbout}>
         <button class="button quiet" type="button" onClick={() => setAsking(true)}>
-          Delete this agent
+          {t.deleteAgent}
         </button>
       </Part>
       <Show when={asking()}>
         <ConfirmByName
-          title="Delete this agent?"
+          title={t.deleteAgentQuestion}
           name={name()}
-          action="Delete this agent"
+          action={t.deleteAgent}
           act={remove}
           onClose={() => setAsking(false)}
         >
-          <p>
-            Its tokens and keys stop working at once, and its roles in repositories and
-            organisations end. Its commits stay.
-          </p>
+          <p>{t.deleteAgentQuestionAbout}</p>
         </ConfirmByName>
       </Show>
     </>

@@ -1,6 +1,7 @@
 import { useNavigate } from '@solidjs/router';
 import { createSignal, Show } from 'solid-js';
 import * as t from '#texts/organisation-settings';
+import * as settingsTexts from '#texts/settings';
 import { change, forgetOnLeaving } from '../../api/page';
 import type { OrganisationSettingsData } from '../../api/shapes-people';
 import { accountAddress } from '../../app/addresses';
@@ -27,7 +28,7 @@ function Rename(props: { name: string }) {
     check: ({ new_name }) =>
       new_name.trim() && new_name.trim() !== props.name
         ? undefined
-        : { at: 'new_name', text: t.enterAnotherName },
+        : { at: 'new_name', text: settingsTexts.enterAnotherName },
     send: async ({ new_name }) => {
       const name = new_name.trim();
       await change(
@@ -60,13 +61,13 @@ function Rename(props: { name: string }) {
         <FormError text={at('form')} />
         <NameField
           name="new_name"
-          label={t.newName}
+          label={settingsTexts.newName}
           autocomplete={'off' as 'username'}
           value={props.name}
           error={at('new_name') ?? verdict()?.problem ?? undefined}
         />
         <SendButton quiet busy={busy()}>
-          {t.rename}
+          {settingsTexts.rename}
         </SendButton>
       </form>
     </section>

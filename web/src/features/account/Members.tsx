@@ -1,7 +1,7 @@
+import * as list from '#texts/list';
 import { createSignal, For, Show } from 'solid-js';
 import * as t from '#texts/account';
 import * as accounts from '#texts/accounts';
-import * as list from '#texts/list';
 import * as own from '#texts/members';
 import { number } from '../../app/language';
 import { inWords } from '../../api/client';

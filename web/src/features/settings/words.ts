@@ -1,5 +1,6 @@
+import * as t from '#texts/settings';
 import { sizeInWords } from '../../app/size';
-import { dateInWords, number } from '../../app/language';
+import { dateInWords } from '../../app/language';
 import type { ApiError } from '../../api/client';
 import type { Wrong } from '../../app/form';
 
@@ -10,15 +11,10 @@ export const belongsTo =
     [400, 409, 422].includes(error.status) ? { at: field, text: error.message } : undefined;
 
 /** The server measures a repository when it tidies it up, so after a push there may be no size yet. */
-export const measuredInWords = (bytes: number) =>
-  bytes > 0 ? sizeInWords(bytes) : 'Not measured yet';
+export const measuredInWords = (bytes: number) => (bytes > 0 ? sizeInWords(bytes) : t.notMeasured);
 
 /** '3 March 2026', in the clock of the browser. */
 export const dayInWords = (at: string) => dateInWords(Date.parse(at));
-
-/** `2 people`, `1 person`. */
-export const counted = (count: number, one: string, many = `${one}s`) =>
-  `${number(count)} ${count === 1 ? one : many}`;
 
 /** What a browser calls itself, in words that people know. */
 export function browserInWords(agent: string): string {
@@ -44,6 +40,6 @@ export function browserInWords(agent: string): string {
           : /\bLinux\b/.test(agent)
             ? 'Linux'
             : undefined;
-  if (!browser) return agent.trim() ? agent : 'An unknown program';
-  return system ? `${browser} on ${system}` : browser;
+  if (!browser) return agent.trim() ? agent : t.unknownProgram;
+  return system ? t.browserOn({ browser, system }) : browser;
 }

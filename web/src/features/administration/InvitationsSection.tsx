@@ -1,4 +1,5 @@
 import { createSignal, For, Show } from 'solid-js';
+import * as t from '#texts/administration';
 import { BASE, change } from '../../api/page';
 import { readText } from '../../api/session';
 import type { InvitationsData, Invited } from '../../api/shapes-settings';
@@ -16,16 +17,13 @@ export default function InvitationsSection(props: { data: InvitationsData }) {
   const [revoking, setRevoking] = createSignal<Invited>();
   return (
     <>
-      <Part
-        title="Invite somebody"
-        about="An invitation is a link that creates one account. Send it to them yourself: this server sends no email."
-      >
+      <Part title={t.invite} about={t.inviteAbout}>
         <Invite />
       </Part>
-      <Part title="All invitations">
+      <Part title={t.allInvitations}>
         <Show
           when={props.data.invitations.length > 0}
-          fallback={<p class="muted">Nobody was invited yet.</p>}
+          fallback={<p class="muted">{t.noInvitations}</p>}
         >
           <ul class="sheet rows things">
             <For each={props.data.invitations} keyed={(invitation) => invitation.id}>
@@ -38,25 +36,24 @@ export default function InvitationsSection(props: { data: InvitationsData }) {
                   />
                   <div class="thing">
                     <span class="thing-name">
-                      {invitation().email ?? 'For whoever has the link'}
+                      {invitation().email ?? t.forWhoever}
                       <Show when={invitation().is_admin}>
-                        <span class="label">Administrator</span>
+                        <span class="label">{t.administrator}</span>
                       </Show>
                     </span>
                     <span>
                       <What invitation={invitation()} />
                     </span>
                     <span class="muted">
-                      Made <Time at={invitation().created_at} /> by{' '}
-                      {invitation().created_by ?? 'the command line, or somebody who is gone'}
+                      <Made invitation={invitation()} />
                     </span>
                   </div>
                   <Show when={isOpen(invitation())}>
                     <ActButton
-                      label={`Revoke the invitation for ${invitation().email ?? 'whoever has the link'}`}
+                      label={revokeInWords(invitation())}
                       onClick={() => setRevoking(invitation())}
                     >
-                      Revoke
+                      {t.revoke}
                     </ActButton>
                   </Show>
                 </li>
@@ -69,15 +66,15 @@ export default function InvitationsSection(props: { data: InvitationsData }) {
       <Show when={revoking()} keyed>
         {(invitation) => (
           <Confirm
-            title="Revoke this invitation?"
-            action="Revoke it"
+            title={t.revokeTitle}
+            action={t.revokeIt}
             act={() =>
               change('DELETE', `${INVITATIONS}/${invitation.id}`, undefined, { forget: [HERE] })
             }
-            done="The invitation is revoked."
+            done={t.invitationRevoked}
             onClose={() => setRevoking(undefined)}
           >
-            <p>Its link stops working at once. You can make a new invitation at any time.</p>
+            <p>{t.revokeAbout}</p>
           </Confirm>
         )}
       </Show>
@@ -88,43 +85,30 @@ export default function InvitationsSection(props: { data: InvitationsData }) {
 const isOpen = (i: Invited) =>
   !i.accepted_at && !i.revoked_at && Date.parse(i.expires_at) > Date.now();
 
+const revokeInWords = ({ email }: Invited) => (email ? t.revokeFor({ email }) : t.revokeForWhoever);
+
+function Made(props: { invitation: Invited }) {
+  const words = () => {
+    const { created_at, created_by: name } = props.invitation;
+    const time = () => <Time at={created_at} />;
+    return name ? t.invitationMadeBy({ time, name }) : t.invitationMade({ time });
+  };
+  return <>{words()}</>;
+}
+
+/** What became of an invitation, and when. */
 function What(props: { invitation: Invited }) {
-  return (
-    <Show
-      when={props.invitation.accepted_at}
-      fallback={
-        <Show
-          when={props.invitation.revoked_at}
-          fallback={
-            <>
-              {isOpen(props.invitation) ? 'Open, ends ' : 'Ended '}
-              <Time at={props.invitation.expires_at} />
-            </>
-          }
-        >
-          {(at) => (
-            <>
-              Revoked <Time at={at()} />
-            </>
-          )}
-        </Show>
-      }
-    >
-      {(at) => (
-        <>
-          Accepted <Time at={at()} />
-          <Show when={props.invitation.accepted_by}>
-            {(name) => (
-              <>
-                {' '}
-                by <a href={personAddress(name())}>{name()}</a>
-              </>
-            )}
-          </Show>
-        </>
-      )}
-    </Show>
-  );
+  const words = () => {
+    const { accepted_at, accepted_by: name, revoked_at, expires_at } = props.invitation;
+    const time = () => <Time at={accepted_at ?? revoked_at ?? expires_at} />;
+    if (accepted_at) {
+      const person = () => <a href={personAddress(name ?? '')}>{name}</a>;
+      return name ? t.invitationAcceptedBy({ time, person }) : t.invitationAccepted({ time });
+    }
+    if (revoked_at) return t.invitationRevokedAt({ time });
+    return isOpen(props.invitation) ? t.invitationOpen({ time }) : t.invitationEnded({ time });
+  };
+  return <>{words()}</>;
 }
 
 function Invite() {
@@ -148,7 +132,8 @@ function Invite() {
         },
       );
       // Without public_url in the settings, the server does not know its own address. We do.
-      setMade({ text: url ?? `${window.location.origin}/invite#${code}` });
+      const address = url ?? `${window.location.origin}/invite#${code}`;
+      setMade({ text: address });
     },
     adds: true,
     explain: (error) =>
@@ -161,10 +146,10 @@ function Invite() {
       <Show when={made()} keyed>
         {(made) => (
           <ShownOnce
-            title="The invitation is made."
-            about="Copy the link now. It is not shown again, and whoever has it can use it once."
+            title={t.invitationIsMade}
+            about={t.copyLinkNow}
             text={made.text}
-            copy="Copy the link"
+            copy={t.copyLink}
           />
         )}
       </Show>
@@ -172,37 +157,37 @@ function Invite() {
         <FormError text={at('form')} />
         <TextField
           name="email"
-          label="Only for this email address"
+          label={t.onlyForAddress}
           type="email"
           exact
-          hint="Not needed. With one, only a sign-in with the identity provider that confirms this address can accept it."
+          hint={t.onlyForAddressHint}
           error={at('email')}
         />
         <Choices
           name="role"
-          label="What they become"
+          label={t.become}
           value="person"
           options={[
-            { value: 'person', words: 'A person like others' },
+            { value: 'person', words: t.becomePerson },
             {
               value: 'admin',
-              words: 'An administrator',
-              hint: 'They see and change everything on this server.',
+              words: t.becomeAdministrator,
+              hint: t.becomeAdministratorHint,
             },
           ]}
         />
         <SelectField
           name="days"
-          label="Valid for"
+          label={t.validFor}
           value="7"
           options={[
-            { value: '1', words: 'A day' },
-            { value: '7', words: '7 days' },
-            { value: '30', words: '30 days' },
+            { value: '1', words: t.aDay },
+            { value: '7', words: t.days({ count: 7 }) },
+            { value: '30', words: t.days({ count: 30 }) },
           ]}
           error={at('days')}
         />
-        <SendButton busy={busy()}>Make an invitation</SendButton>
+        <SendButton busy={busy()}>{t.makeInvitation}</SendButton>
       </form>
     </>
   );

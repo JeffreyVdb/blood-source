@@ -1,5 +1,8 @@
 import { useNavigate } from '@solidjs/router';
 import { Show } from 'solid-js';
+import * as t from '#texts/repository-settings';
+import * as settings from '#texts/settings';
+import * as fields from '#texts/fields';
 import { badText } from '../../api/client';
 import { forgetOnLeaving } from '../../api/page';
 import type { GeneralData } from '../../api/shapes-settings';
@@ -31,8 +34,9 @@ function Archived(props: { data: GeneralData }) {
   return (
     <div class="notice">
       <p>
-        This repository is archived, so nothing about it can be changed. Unarchive it in the{' '}
-        <a href={`${repoAddress(props.data.repo)}/settings/danger`}>danger zone</a> first.
+        {t.archivedNotice({
+          link: (words) => <a href={`${repoAddress(props.data.repo)}/settings/danger`}>{words}</a>,
+        })}
       </p>
     </div>
   );
@@ -50,7 +54,7 @@ function About(props: { data: GeneralData }) {
         website: values.website.trim(),
         ...(repo().empty ? {} : { default_branch: values['default-branch'].trim() }),
       }),
-    saved: 'The settings are saved.',
+    saved: t.saved,
     explain: (error) => {
       if (error.status !== 422) return undefined;
       const field =
@@ -65,39 +69,34 @@ function About(props: { data: GeneralData }) {
     },
   });
   return (
-    <Part title="About this repository">
+    <Part title={t.about}>
       <form class="form" ref={keep} onSubmit={submit} novalidate>
         <FormError text={at('form')} />
         <TextArea
           name="description"
-          label="Description"
+          label={fields.description}
           rows={3}
           value={repo().description}
           error={at('description')}
         />
         <TextField
           name="website"
-          label="Website"
+          label={settings.website}
           type="url"
           placeholder="https://"
           exact
           value={repo().website}
           error={at('website')}
         />
-        <Show
-          when={!repo().empty}
-          fallback={
-            <p class="muted">The default branch can be chosen once something was pushed.</p>
-          }
-        >
+        <Show when={!repo().empty} fallback={<p class="muted">{t.noBranches}</p>}>
           <Show
             when={!branches().more}
             fallback={
               <TextField
                 name="default-branch"
-                label="Default branch"
+                label={t.defaultBranch}
                 exact
-                hint="The complete name. There are too many branches for a list."
+                hint={t.defaultBranchTyped}
                 value={repo().default_branch}
                 error={at('default-branch')}
               />
@@ -105,15 +104,15 @@ function About(props: { data: GeneralData }) {
           >
             <SelectField
               name="default-branch"
-              label="Default branch"
-              hint="What people see first, and what a clone checks out."
+              label={t.defaultBranch}
+              hint={t.defaultBranchHint}
               value={repo().default_branch}
               error={at('default-branch')}
               options={branches().names.map((name) => ({ value: name, words: name }))}
             />
           </Show>
         </Show>
-        <SendButton busy={busy()}>Save</SendButton>
+        <SendButton busy={busy()}>{settings.save}</SendButton>
       </form>
     </Part>
   );
@@ -124,9 +123,7 @@ function Name(props: { data: GeneralData }) {
   const repo = () => props.data.repo;
   const { busy, at, submit, keep } = createSettingsForm<'repo-name'>({
     check: (values) =>
-      values['repo-name'].trim()
-        ? undefined
-        : { at: 'repo-name', text: 'Enter a name for the repository.' },
+      values['repo-name'].trim() ? undefined : { at: 'repo-name', text: t.enterName },
     send: async (values) => {
       const name = values['repo-name'].trim();
       const { owner } = repo();
@@ -134,30 +131,24 @@ function Name(props: { data: GeneralData }) {
       forgetOnLeaving();
       navigate(`${repoAddress({ owner, name })}/settings`, { replace: true });
     },
-    saved: 'The repository has its new name.',
+    saved: t.renamed,
     explain: belongsTo('repo-name'),
   });
   return (
-    <Part
-      title="Name"
-      about="After renaming, the old address goes on working for the web, for Git and for the API, until another repository takes the old name."
-    >
-      <Show
-        when={isOwner(repo())}
-        fallback={<NotOffered>Only an owner of the repository can rename it.</NotOffered>}
-      >
+    <Part title={t.name} about={t.nameAbout}>
+      <Show when={isOwner(repo())} fallback={<NotOffered>{t.onlyOwnerRenames}</NotOffered>}>
         <form class="form" ref={keep} onSubmit={submit} novalidate>
           <FormError text={at('form')} />
           <TextField
             name="repo-name"
-            label="Name of the repository"
+            label={t.nameLabel}
             exact
-            hint="Letters, digits, dots, dashes and underscores."
+            hint={t.nameHint}
             value={repo().name}
             error={at('repo-name')}
           />
           <SendButton busy={busy()} quiet>
-            Rename
+            {settings.rename}
           </SendButton>
         </form>
       </Show>
@@ -165,34 +156,34 @@ function Name(props: { data: GeneralData }) {
   );
 }
 
+const FORMATS = { sha1: 'SHA-1', sha256: 'SHA-256' };
+
 function Facts(props: { data: GeneralData }) {
   const repo = () => props.data.repo;
   const facts = () => props.data.facts;
   return (
-    <Part title="Facts">
+    <Part title={t.facts}>
       <dl class="facts sheet">
         <div>
-          <dt>Who can see it</dt>
-          <dd>
-            {repo().private ? 'Those with a role in it' : 'Everybody who reaches this server'}
-          </dd>
+          <dt>{fields.whoCanSee}</dt>
+          <dd>{repo().private ? t.visibleToRoles : t.visibleToAll}</dd>
         </div>
         <div>
-          <dt>Object format</dt>
-          <dd>{repo().object_format === 'sha256' ? 'SHA-256' : 'SHA-1'}</dd>
+          <dt>{t.objectFormat}</dt>
+          <dd>{FORMATS[repo().object_format]}</dd>
         </div>
         <div>
-          <dt>Size on the server</dt>
-          <dd class="num">{repo().empty ? 'Empty' : measuredInWords(facts().size)}</dd>
+          <dt>{t.size}</dt>
+          <dd class="num">{repo().empty ? settings.empty : measuredInWords(facts().size)}</dd>
         </div>
         <div>
-          <dt>Created</dt>
+          <dt>{t.created}</dt>
           <dd>{dayInWords(facts().created_at)}</dd>
         </div>
         <div>
-          <dt>Last tidied up by Git</dt>
+          <dt>{t.tidied}</dt>
           <dd>
-            <Show when={facts().packed_at ?? facts().packed_all_at} fallback="Not yet">
+            <Show when={facts().packed_at ?? facts().packed_all_at} fallback={t.notTidied}>
               {(at) => <Time at={at()} />}
             </Show>
           </dd>
@@ -200,10 +191,8 @@ function Facts(props: { data: GeneralData }) {
         <Show when={facts().failed_at}>
           {(at) => (
             <div>
-              <dt>Tidying up failed</dt>
-              <dd>
-                <Time at={at()} />. The administrators of this server see why.
-              </dd>
+              <dt>{t.tidyingFailed}</dt>
+              <dd>{t.tidyingFailedAt({ time: () => <Time at={at()} /> })}</dd>
             </div>
           )}
         </Show>

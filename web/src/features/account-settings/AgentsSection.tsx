@@ -1,5 +1,8 @@
 import { useNavigate } from '@solidjs/router';
 import { For, Show } from 'solid-js';
+import * as t from '#texts/account-settings';
+import * as settings from '#texts/settings';
+import * as fields from '#texts/fields';
 import { badText } from '../../api/client';
 import { BASE, change } from '../../api/page';
 import type { AgentsData } from '../../api/shapes-settings';
@@ -13,14 +16,8 @@ import { HERE } from './api';
 export default function AgentsSection(props: { data: AgentsData }) {
   return (
     <>
-      <Part
-        title="Your agents"
-        about="An agent is an account for a program that works for you. Its commits and changes carry its own name, so everybody sees what it did. It may never do more than you, and only where you or an organisation let it in. It can’t sign in here: it uses tokens and SSH keys that you give it."
-      >
-        <Show
-          when={props.data.agents.length > 0}
-          fallback={<p class="muted">You have no agents yet.</p>}
-        >
+      <Part title={t.yourAgents} about={t.yourAgentsAbout}>
+        <Show when={props.data.agents.length > 0} fallback={<p class="muted">{t.noAgents}</p>}>
           <ul class="sheet rows things">
             <For each={props.data.agents} keyed={(agent) => agent.name}>
               {(agent) => (
@@ -32,7 +29,7 @@ export default function AgentsSection(props: { data: AgentsData }) {
                         {agent().name}
                       </a>
                       <Show when={agent().disabled}>
-                        <span class="label">Disabled</span>
+                        <span class="label">{settings.disabled}</span>
                       </Show>
                     </span>
                     <Show when={agent().full_name}>
@@ -47,7 +44,7 @@ export default function AgentsSection(props: { data: AgentsData }) {
                     </Show>
                   </div>
                   <span class="muted">
-                    Made <Time at={agent().created_at} />
+                    {t.agentMadeAt({ time: () => <Time at={agent().created_at} /> })}
                   </span>
                 </li>
               )}
@@ -55,12 +52,10 @@ export default function AgentsSection(props: { data: AgentsData }) {
           </ul>
         </Show>
       </Part>
-      <Part title="Make an agent">
+      <Part title={t.makeAgentTitle}>
         <Show
           when={props.data.agents.length < props.data.most}
-          fallback={
-            <NotOffered>You have {props.data.most} agents, and that is the most.</NotOffered>
-          }
+          fallback={<NotOffered>{t.mostAgents({ count: props.data.most })}</NotOffered>}
         >
           <Make />
         </Show>
@@ -75,9 +70,7 @@ function Make() {
     'agent-name' | 'agent-full-name' | 'agent-about'
   >({
     check: (values) =>
-      values['agent-name'].trim()
-        ? undefined
-        : { at: 'agent-name', text: 'Enter a name for the agent.' },
+      values['agent-name'].trim() ? undefined : { at: 'agent-name', text: t.enterAgentName },
     send: async (values) => {
       const name = values['agent-name'].trim();
       await change(
@@ -92,7 +85,7 @@ function Make() {
       );
       navigate(`${HERE}/agents/${encodeURIComponent(name)}`);
     },
-    saved: 'The agent is made. Now give it a token or a key.',
+    saved: t.agentMade,
     explain: (error) => {
       if (![409, 422].includes(error.status)) return undefined;
       const field =
@@ -109,19 +102,19 @@ function Make() {
       <FormError text={at('form')} />
       <TextField
         name="agent-name"
-        label="Account name"
+        label={fields.accountName}
         exact
-        hint="Letters and digits, with - _ or . between them."
+        hint={settings.accountNameHint}
         error={at('agent-name')}
       />
-      <TextField name="agent-full-name" label="Full name" error={at('agent-full-name')} />
+      <TextField name="agent-full-name" label={fields.fullName} error={at('agent-full-name')} />
       <TextField
         name="agent-about"
-        label="Description"
-        hint="What it does for you."
+        label={fields.description}
+        hint={t.agentDescriptionHint}
         error={at('agent-about')}
       />
-      <SendButton busy={busy()}>Make the agent</SendButton>
+      <SendButton busy={busy()}>{t.makeAgent}</SendButton>
     </form>
   );
 }

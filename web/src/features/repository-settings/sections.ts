@@ -1,4 +1,5 @@
 import { lazy } from 'solid-js';
+import * as t from '#texts/repository-settings';
 import { sectionPage, type Section } from '../settings/SettingsPage';
 
 /**
@@ -9,18 +10,18 @@ import { sectionPage, type Section } from '../settings/SettingsPage';
 export const SECTIONS: Section[] = [
   {
     name: 'general',
-    words: 'General',
-    title: 'General settings',
+    words: t.general,
+    title: t.generalTitle,
     component: sectionPage(lazy(() => import('./GeneralSection'))),
   },
   {
     name: 'people',
-    words: 'People',
+    words: t.people,
     component: sectionPage(lazy(() => import('./PeopleSection'))),
   },
   {
     name: 'danger',
-    words: 'Danger zone',
+    words: t.danger,
     component: sectionPage(lazy(() => import('./DangerSection'))),
   },
 ];

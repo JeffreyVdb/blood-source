@@ -1,5 +1,5 @@
 import * as t from '#texts/blame';
-import * as file from '#texts/file';
+import * as linesTexts from '#texts/lines';
 import { createMemo, For, Match, Show, Switch } from 'solid-js';
 import type { CommitLine, Repo } from '../../api/shapes';
 import type { BlameAnswer, BlameRange } from '../../api/shapes-source';
@@ -43,7 +43,7 @@ function Blame(props: { data: BlameAnswer }) {
   useBlameLater(() => props.data);
   const address = () => placeAddress(props.data.repo, props.data.point, props.data);
   useActions(() => [
-    { words: t.back, group: file.thisFile, icon: 'file', keys: 'b', to: address() },
+    { words: t.back, group: linesTexts.thisFile, icon: 'file', keys: 'b', to: address() },
   ]);
   const code = () => props.data.file.code;
   const pieces = createMemo(() => piecesOf(props.data.blame?.ranges ?? []));

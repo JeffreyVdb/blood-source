@@ -93,7 +93,7 @@ export async function askWhole<T>(
     text = await response.text();
   } catch (cause) {
     signal?.throwIfAborted();
-    throw new ApiError('unreachable', t.notResponding, 0, {
+    throw new ApiError('unreachable', t.noResponse, 0, {
       code: 'unreachable',
       cause,
     });

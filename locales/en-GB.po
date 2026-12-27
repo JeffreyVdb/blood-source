@@ -1507,11 +1507,6 @@ msgctxt "organisation-settings.danger"
 msgid "Rename or delete"
 msgstr ""
 
-#. A field: the address of a website.
-msgctxt "organisation-settings.website"
-msgid "Website"
-msgstr ""
-
 #. An error at that field. There is no full stop, because it could seem to be a part of the address.
 msgctxt "organisation-settings.beginWith"
 msgid "Begin the address with https:// or http://"
@@ -1520,11 +1515,6 @@ msgstr ""
 #. A field: where the organisation is, such as a city.
 msgctxt "organisation-settings.place"
 msgid "Place"
-msgstr ""
-
-#. On a button. A verb.
-msgctxt "organisation-settings.save"
-msgid "Save"
 msgstr ""
 
 #. Said for a moment afterwards.
@@ -1540,11 +1530,6 @@ msgstr ""
 #. Read out: the name of the menu that chooses the role of a member.
 msgctxt "organisation-settings.roleOf"
 msgid "Role of {name}"
-msgstr ""
-
-#. On a button beside a member, and in the window that asks. A verb.
-msgctxt "organisation-settings.remove"
-msgid "Remove"
 msgstr ""
 
 #. Title of that window, and the name of the button. {name} is a member.
@@ -1593,11 +1578,6 @@ msgstr ""
 #. Above the choice of the role of a new member.
 msgctxt "organisation-settings.role"
 msgid "Role"
-msgstr ""
-
-#. On the button that adds the member. A verb.
-msgctxt "organisation-settings.add"
-msgid "Add"
 msgstr ""
 
 #. Said for a moment afterwards.
@@ -1655,21 +1635,6 @@ msgstr ""
 
 msgctxt "organisation-settings.anotherNameHint"
 msgid "All its repositories get new addresses. The old ones lead to the new ones, for the web and for Git, until somebody else takes the name."
-msgstr ""
-
-#. A field.
-msgctxt "organisation-settings.newName"
-msgid "New name"
-msgstr ""
-
-#. An error at that field, when it is empty or still the same.
-msgctxt "organisation-settings.enterAnotherName"
-msgid "Enter another name."
-msgstr ""
-
-#. On the button that sends the form. A verb.
-msgctxt "organisation-settings.rename"
-msgid "Rename"
 msgstr ""
 
 #. Said for a moment afterwards.
@@ -1802,10 +1767,6 @@ msgstr ""
 #. {status} is a number such as 502.
 msgctxt "common.httpError"
 msgid "The server answered with an error (HTTP {status})."
-msgstr ""
-
-msgctxt "common.notResponding"
-msgid "The server is not responding."
 msgstr ""
 
 msgctxt "common.notRespondingNow"
@@ -2717,11 +2678,6 @@ msgctxt "source-pictures.noPreview"
 msgid "{size}, no preview"
 msgstr ""
 
-#. A heading in the list of commands.
-msgctxt "file.thisFile"
-msgid "This file"
-msgstr ""
-
 #. On a button and in the list of commands: shows the list of all files beside this one.
 msgctxt "file.showFiles"
 msgid "Show the files"
@@ -2763,13 +2719,6 @@ msgstr[1] ""
 msgctxt "file.lines"
 msgid "{count} line"
 msgid_plural "{count} lines"
-msgstr[0] ""
-msgstr[1] ""
-
-#. How large a file is, exactly. Shown when the pointer rests on its size.
-msgctxt "file.bytes"
-msgid "{count} byte"
-msgid_plural "{count} bytes"
 msgstr[0] ""
 msgstr[1] ""
 
@@ -3999,11 +3948,6 @@ msgctxt "diff.tooLarge"
 msgid "The changes of this file are too large to be shown."
 msgstr ""
 
-#. In the place of the changed lines, while they are on their way.
-msgctxt "diff.loading"
-msgid "Loading"
-msgstr ""
-
 #. In the place of the changed lines, for a file that only has another name now.
 msgctxt "diff.moved"
 msgid "Moved as it was."
@@ -4445,16 +4389,6 @@ msgctxt "branches.notBroughtBack"
 msgid "{branch} could not be brought back. {reason}"
 msgstr ""
 
-#. A verb. On a button that closes a dialog about a branch or tag and changes nothing.
-msgctxt "branches.cancel"
-msgid "Cancel"
-msgstr ""
-
-#. Label of a field: the name of a new branch or tag.
-msgctxt "branches.name"
-msgid "Name"
-msgstr ""
-
 #. Label of a field: where a new branch begins. branches.refHint is below it.
 msgctxt "branches.from"
 msgid "From"
@@ -4473,11 +4407,6 @@ msgstr ""
 #. Said after branches.createIt.
 msgctxt "branches.created"
 msgid "Created the branch {branch}"
-msgstr ""
-
-#. At the empty field for the name of a branch or tag.
-msgctxt "branches.enterName"
-msgid "Enter a name."
 msgstr ""
 
 #. At the empty field branches.from or tags.at.
@@ -4648,3 +4577,2318 @@ msgstr ""
 msgctxt "tags.deleted"
 msgid "Deleted the tag {tag}"
 msgstr ""
+
+#. Label of a field, in several settings.
+msgctxt "settings.yourPassword"
+msgid "Your password"
+msgstr ""
+
+#. Error at a field.
+msgctxt "settings.enterPassword"
+msgid "Enter your password."
+msgstr ""
+
+#. Error at a field.
+msgctxt "settings.wrongPassword"
+msgid "This is not your password."
+msgstr ""
+
+#. On a button: saves what stands in the form.
+msgctxt "settings.save"
+msgid "Save"
+msgstr ""
+
+#. On a button beside a field: adds what stands in the field to a list, such as an email address, a person or a repository.
+msgctxt "settings.add"
+msgid "Add"
+msgstr ""
+
+#. On a button beside a field with a name: gives a repository or an account this name.
+msgctxt "settings.rename"
+msgid "Rename"
+msgstr ""
+
+#. On a button in a row of a list: takes an address or a person out of the list.
+msgctxt "settings.remove"
+msgid "Remove"
+msgstr ""
+
+#. Title of a dialog, when somebody goes to another page with something typed that was not saved.
+msgctxt "settings.leaveTitle"
+msgid "Leave without saving?"
+msgstr ""
+
+msgctxt "settings.leaveAbout"
+msgid "What you typed on this page is not saved. If you leave, it is gone."
+msgstr ""
+
+#. On a button in the dialog settings.leaveTitle.
+msgctxt "settings.stay"
+msgid "Stay here"
+msgstr ""
+
+#. On a button in the dialog settings.leaveTitle.
+msgctxt "settings.leave"
+msgid "Leave without saving"
+msgstr ""
+
+#. After a deleted repository was restored. <repository/> is its name, as a link.
+msgctxt "settings.restored"
+msgid "<repository/> is back."
+msgstr ""
+
+#. In a list of deleted repositories. <time/> is such as “3 days ago”.
+msgctxt "settings.deletedAt"
+msgid "Deleted <time/>"
+msgstr ""
+
+#. In a list of deleted repositories. <time/> is such as “3 days ago”, {size} is such as “1.5 MB”.
+msgctxt "settings.deletedAtWithSize"
+msgid "Deleted <time/>, {size}"
+msgstr ""
+
+#. Of a deleted repository: until {date}, such as “3 March 2026”, it can be restored.
+msgctxt "settings.goneAfter"
+msgid "Gone for good after {date}"
+msgstr ""
+
+#. Error at the field settings.newName, when another repository has the old name of a deleted one.
+msgctxt "settings.enterAnotherName"
+msgid "Enter another name."
+msgstr ""
+
+#. Label of a field: the name that a deleted repository gets when it is restored.
+msgctxt "settings.newName"
+msgid "New name"
+msgstr ""
+
+#. On a button: brings a deleted repository back.
+msgctxt "settings.restore"
+msgid "Restore"
+msgstr ""
+
+#. In place of the size of a repository, such as “1.5 MB”.
+msgctxt "settings.notMeasured"
+msgid "Not measured yet"
+msgstr ""
+
+#. In place of the size of a repository to which nothing was pushed.
+msgctxt "settings.empty"
+msgid "Empty"
+msgstr ""
+
+#. A session of somebody who is signed in, such as “Firefox on Linux”. {system} is an operating system.
+msgctxt "settings.browserOn"
+msgid "{browser} on {system}"
+msgstr ""
+
+#. In place of settings.browserOn, when nothing is known about it.
+msgctxt "settings.unknownProgram"
+msgid "An unknown program"
+msgstr ""
+
+#. Below a field for the name of an account. The three signs are the ones that are allowed.
+msgctxt "settings.accountNameHint"
+msgid "Letters and digits, with - _ or . between them."
+msgstr ""
+
+#. Label of a field: the address of a website.
+msgctxt "settings.website"
+msgid "Website"
+msgstr ""
+
+#. Label of a field for one address.
+msgctxt "settings.emailAddress"
+msgid "Email address"
+msgstr ""
+
+#. In the list of sections, and heading: all addresses of a person.
+msgctxt "settings.emailAddresses"
+msgid "Email addresses"
+msgstr ""
+
+#. Beside the one email address of a person that is used first.
+msgctxt "settings.mainAddress"
+msgid "Main address"
+msgstr ""
+
+#. On a button in the row of an email address: says that it belongs to the person. A verb.
+msgctxt "settings.confirm"
+msgid "Confirm"
+msgstr ""
+
+#. For screen readers, on the button settings.confirm. {address} is an email address.
+msgctxt "settings.confirmAddress"
+msgid "Confirm {address}"
+msgstr ""
+
+#. After the button settings.confirm. {address} is an email address.
+msgctxt "settings.addressConfirmed"
+msgid "{address} is confirmed."
+msgstr ""
+
+#. State of an email address.
+msgctxt "settings.confirmed"
+msgid "Confirmed"
+msgstr ""
+
+#. State of an email address.
+msgctxt "settings.notConfirmed"
+msgid "Not confirmed"
+msgstr ""
+
+#. Heading, and the name of a fact about the server: another service with which people sign in here.
+msgctxt "settings.identityProvider"
+msgid "Identity provider"
+msgstr ""
+
+#. In the list of sections, heading, and the name of a number: the accounts of programs that work for people.
+msgctxt "settings.agents"
+msgid "Agents"
+msgstr ""
+
+#. Beside the name of an account, with an icon: it belongs to a program, not to a person.
+msgctxt "settings.agent"
+msgid "agent"
+msgstr ""
+
+#. Beside the name of an account that nobody can use at the moment.
+msgctxt "settings.disabled"
+msgid "Disabled"
+msgstr ""
+
+#. Name of the list of sections, and of the group of commands.
+msgctxt "account-settings.label"
+msgid "Your settings"
+msgstr ""
+
+#. In the list of sections, and heading: what others see about oneself.
+msgctxt "account-settings.profile"
+msgid "Profile"
+msgstr ""
+
+#. In the list of sections, and heading: passwords and sessions.
+msgctxt "account-settings.signIn"
+msgid "Signing in"
+msgstr ""
+
+#. In the list of sections, and heading.
+msgctxt "account-settings.keys"
+msgid "SSH keys"
+msgstr ""
+
+#. In the list of sections, and heading.
+msgctxt "account-settings.tokens"
+msgid "Access tokens"
+msgstr ""
+
+#. Heading of the page of one agent.
+msgctxt "account-settings.oneAgent"
+msgid "Agent"
+msgstr ""
+
+#. In the list of sections, and heading. repository-settings.deleteQuestionAbout names it.
+msgctxt "account-settings.deleted"
+msgid "Deleted repositories"
+msgstr ""
+
+#. Heading.
+msgctxt "account-settings.about"
+msgid "About you"
+msgstr ""
+
+msgctxt "account-settings.aboutAbout"
+msgid "Everybody who reaches this server can see these."
+msgstr ""
+
+#. Label of a field: where somebody lives or works.
+msgctxt "account-settings.place"
+msgid "Place"
+msgstr ""
+
+msgctxt "account-settings.profileSaved"
+msgid "Your profile is saved."
+msgstr ""
+
+#. Below the heading settings.accountName.
+msgctxt "account-settings.accountNameAbout"
+msgid "It is part of the address of your repositories, and what you sign in with. The old addresses go on working until somebody else takes the old name."
+msgstr ""
+
+#. Error at a field.
+msgctxt "account-settings.enterAccountName"
+msgid "Enter a name for your account."
+msgstr ""
+
+#. Error at a field for a new name.
+msgctxt "account-settings.sameAccountName"
+msgid "This is the name you have now."
+msgstr ""
+
+#. On a button.
+msgctxt "account-settings.renameAccount"
+msgid "Rename the account"
+msgstr ""
+
+#. Heading above the email addresses of oneself.
+msgctxt "account-settings.yourAddresses"
+msgid "Your addresses"
+msgstr ""
+
+#. Heading above a field for an email address.
+msgctxt "account-settings.addAddress"
+msgid "Add an address"
+msgstr ""
+
+#. In place of the field, when nobody can have more email addresses.
+msgctxt "account-settings.mostAddresses"
+msgid "You have {count} address, and that is the most."
+msgid_plural "You have {count} addresses, and that is the most."
+msgstr[0] ""
+msgstr[1] ""
+
+#. Heading.
+msgctxt "account-settings.whyConfirm"
+msgid "Why confirming matters"
+msgstr ""
+
+msgctxt "account-settings.whyConfirmAbout"
+msgid "Commits carry the email address of who wrote them. Only a confirmed address links them to you: your name beside a commit, and your days on the calendar of commits. Otherwise anybody could claim the work of somebody else."
+msgstr ""
+
+#. On a server without an identity provider.
+msgctxt "account-settings.howConfirmed"
+msgid "This server sends no email. An address is confirmed by an administrator of this server."
+msgstr ""
+
+#. On a server with an identity provider, another service that knows the address of a person.
+msgctxt "account-settings.howConfirmedWithProvider"
+msgid "This server sends no email. An address is confirmed when you connect a sign-in with the identity provider that vouches for it, or by an administrator of this server."
+msgstr ""
+
+msgctxt "account-settings.noAddress"
+msgid "Your account has no address yet."
+msgstr ""
+
+#. After the button account-settings.makeMain. {address} is an email address.
+msgctxt "account-settings.mainNow"
+msgid "{address} is your main address now."
+msgstr ""
+
+#. On a button in the row of an email address.
+msgctxt "account-settings.makeMain"
+msgid "Make it the main one"
+msgstr ""
+
+#. For screen readers, on the button account-settings.makeMain. {address} is an email address.
+msgctxt "account-settings.makeAddressMain"
+msgid "Make {address} the main address"
+msgstr ""
+
+#. For screen readers, on the button settings.remove. {address} is an email address.
+msgctxt "account-settings.removeAddress"
+msgid "Remove {address}"
+msgstr ""
+
+#. Title of a dialog, about an email address.
+msgctxt "account-settings.removeAddressTitle"
+msgid "Remove this address?"
+msgstr ""
+
+#. On a button in the dialog.
+msgctxt "account-settings.removeTheAddress"
+msgid "Remove the address"
+msgstr ""
+
+msgctxt "account-settings.addressRemoved"
+msgid "The address is removed."
+msgstr ""
+
+#. In the dialog. <address/> is an email address.
+msgctxt "account-settings.removeAddressAbout"
+msgid "<address/> no longer belongs to you here, and commits with it are no longer linked to you. The commits stay as they are."
+msgstr ""
+
+#. In the dialog, about an email address that is confirmed.
+msgctxt "account-settings.removeConfirmed"
+msgid "If you add it again, it has to be confirmed again."
+msgstr ""
+
+#. Error at a field.
+msgctxt "account-settings.enterAddress"
+msgid "Enter an email address."
+msgstr ""
+
+msgctxt "account-settings.addressAdded"
+msgid "The address is added. It still has to be confirmed."
+msgstr ""
+
+msgctxt "account-settings.providerAbout"
+msgid "You can sign in with it instead of a password. A connection belongs to one account only."
+msgstr ""
+
+#. <subject/> is what the identity provider calls the person, often a number.
+msgctxt "account-settings.knownAs"
+msgid "Known there as <subject/>"
+msgstr ""
+
+#. About the connection with an identity provider. <time/> is such as “3 days ago”.
+msgctxt "account-settings.connectedNotUsed"
+msgid "Connected <time/>, not used yet"
+msgstr ""
+
+#. About the connection with an identity provider. Both are times such as “3 days ago”.
+msgctxt "account-settings.connectedUsed"
+msgid "Connected <connected/>, last used <used/>"
+msgstr ""
+
+#. On a button: ends the connection with an identity provider.
+msgctxt "account-settings.disconnect"
+msgid "Disconnect"
+msgstr ""
+
+#. For screen readers, on the button account-settings.disconnect. {provider} is the address of an identity provider.
+msgctxt "account-settings.disconnectProvider"
+msgid "Disconnect {provider}"
+msgstr ""
+
+msgctxt "account-settings.onlyWay"
+msgid "This is your only way to sign in, so it can’t be disconnected. Set a password first."
+msgstr ""
+
+#. Title of a dialog.
+msgctxt "account-settings.disconnectTitle"
+msgid "Disconnect the identity provider?"
+msgstr ""
+
+msgctxt "account-settings.disconnected"
+msgid "It is disconnected, and your other sessions have ended."
+msgstr ""
+
+#. In the dialog. <provider/> is the address of an identity provider, <subject/> what it calls the person.
+msgctxt "account-settings.disconnectAbout"
+msgid "You can then no longer sign in with <provider/> as <subject/>. All your other sessions end at once."
+msgstr ""
+
+msgctxt "account-settings.connectPasswordHint"
+msgid "Asked once more, so that nobody else can do this in a browser that you left open."
+msgstr ""
+
+#. On a button. {provider} is what the server calls the identity provider, such as “Sign in with Example”.
+msgctxt "account-settings.connect"
+msgid "Connect: {provider}"
+msgstr ""
+
+#. On a button, when one is connected already. {provider} is what the server calls the identity provider, such as “Sign in with Example”.
+msgctxt "account-settings.connectAnother"
+msgid "Connect another: {provider}"
+msgstr ""
+
+#. After an error, because signing in was too long ago.
+msgctxt "account-settings.signInAgain"
+msgid "<link>Go to the sign-in page</link>, sign out there and sign in again. You come back here."
+msgstr ""
+
+#. Heading.
+msgctxt "account-settings.password"
+msgid "Password"
+msgstr ""
+
+#. Below the heading account-settings.password, for who has one.
+msgctxt "account-settings.passwordAbout"
+msgid "A new password ends all your other sessions. Tokens and keys go on working."
+msgstr ""
+
+#. Below the heading account-settings.password: “none” is no password.
+msgctxt "account-settings.noPasswordAbout"
+msgid "You have none. With one, you can also sign in when the identity provider is down."
+msgstr ""
+
+#. Error at a field.
+msgctxt "account-settings.enterCurrentPassword"
+msgid "Enter the password you have now."
+msgstr ""
+
+#. Error at a field for a new password.
+msgctxt "account-settings.passwordTooShort"
+msgid "Use at least {count} character."
+msgid_plural "Use at least {count} characters."
+msgstr[0] ""
+msgstr[1] ""
+
+msgctxt "account-settings.passwordSet"
+msgid "The new password is set, and your other sessions have ended."
+msgstr ""
+
+#. Label of a field.
+msgctxt "account-settings.currentPassword"
+msgid "Password you have now"
+msgstr ""
+
+#. Label of a field.
+msgctxt "account-settings.newPassword"
+msgid "New password"
+msgstr ""
+
+#. Below the field for a new password.
+msgctxt "account-settings.passwordHint"
+msgid "At least {count} character. A few random words work well."
+msgid_plural "At least {count} characters. A few random words work well."
+msgstr[0] ""
+msgstr[1] ""
+
+#. On a button.
+msgctxt "account-settings.changePassword"
+msgid "Change the password"
+msgstr ""
+
+#. On a button, for who has no password.
+msgctxt "account-settings.setPassword"
+msgid "Set a password"
+msgstr ""
+
+#. Heading: the browsers in which somebody is signed in.
+msgctxt "account-settings.sessions"
+msgid "Sessions"
+msgstr ""
+
+msgctxt "account-settings.sessionsAbout"
+msgid "Where you are signed in with a browser. End those that you don’t know, then change your password."
+msgstr ""
+
+msgctxt "account-settings.sessionEnded"
+msgid "The session has ended."
+msgstr ""
+
+msgctxt "account-settings.othersEnded"
+msgid "All other sessions have ended."
+msgstr ""
+
+#. Beside the session with which somebody looks at the page.
+msgctxt "account-settings.thisBrowser"
+msgid "This browser"
+msgstr ""
+
+#. About a session. <address/> is an IP address, <time/> is such as “3 days ago”.
+msgctxt "account-settings.sessionFrom"
+msgid "From <address/>, last used <time/>"
+msgstr ""
+
+#. About a session. The address is an IP address, <time/> is such as “3 days ago”.
+msgctxt "account-settings.sessionFromUnknown"
+msgid "Address not known, last used <time/>"
+msgstr ""
+
+#. About a session. <start/> is such as “3 days ago”, <end/> such as “in 2 weeks”.
+msgctxt "account-settings.sessionTimes"
+msgid "Signed in <start/>, ends <end/>"
+msgstr ""
+
+#. On a button: ends one session. A verb.
+msgctxt "account-settings.end"
+msgid "End"
+msgstr ""
+
+#. For screen readers, on the button account-settings.end. {browser} is such as “Firefox on Linux”, {address} an IP address.
+msgctxt "account-settings.endSession"
+msgid "End the session of {browser} from {address}"
+msgstr ""
+
+#. As account-settings.endSession, when the address is not known.
+msgctxt "account-settings.endSessionUnknown"
+msgid "End the session of {browser}"
+msgstr ""
+
+#. On a button.
+msgctxt "account-settings.endOthers"
+msgid "End all other sessions"
+msgstr ""
+
+#. Heading above the SSH keys of oneself.
+msgctxt "account-settings.yourKeys"
+msgid "Your keys"
+msgstr ""
+
+msgctxt "account-settings.yourKeysAbout"
+msgid "With an SSH key, Git reaches your repositories without a password. Each key belongs to one account."
+msgstr ""
+
+msgctxt "account-settings.noKeys"
+msgid "You have no keys yet."
+msgstr ""
+
+#. Heading above a form for an SSH key.
+msgctxt "account-settings.addKeyTitle"
+msgid "Add a key"
+msgstr ""
+
+#. About an SSH key. <time/> is such as “3 days ago”.
+msgctxt "account-settings.keyNotUsed"
+msgid "Added <time/>, never used"
+msgstr ""
+
+#. About an SSH key. Both are times such as “3 days ago”.
+msgctxt "account-settings.keyUsed"
+msgid "Added <added/>, last used <used/>"
+msgstr ""
+
+#. On a button in the row of an SSH key or an access token.
+msgctxt "account-settings.deleteOne"
+msgid "Delete"
+msgstr ""
+
+#. For screen readers, on the button account-settings.deleteOne. {name} is what somebody calls the key.
+msgctxt "account-settings.deleteKey"
+msgid "Delete the key {name}"
+msgstr ""
+
+#. Title of a dialog, about an SSH key.
+msgctxt "account-settings.deleteKeyTitle"
+msgid "Delete this key?"
+msgstr ""
+
+#. On a button in the dialog.
+msgctxt "account-settings.deleteTheKey"
+msgid "Delete the key"
+msgstr ""
+
+msgctxt "account-settings.keyDeleted"
+msgid "The key is deleted."
+msgstr ""
+
+#. In the dialog. <key/> is what somebody calls the SSH key.
+msgctxt "account-settings.deleteKeyAbout"
+msgid "Whoever uses <key/> can no longer reach this server with it. You can add the same key again."
+msgstr ""
+
+#. Error at the field for an SSH key.
+msgctxt "account-settings.pasteKey"
+msgid "Paste a public key."
+msgstr ""
+
+#. Error at the field for an SSH key. “.pub” is the end of the name of a file.
+msgctxt "account-settings.privateKey"
+msgid "This is the private key, which nobody else may have. Nothing was sent. Paste the content of the file that ends in .pub."
+msgstr ""
+
+#. Error at the field for an SSH key.
+msgctxt "account-settings.pasteOneKey"
+msgid "Paste one key, in one line."
+msgstr ""
+
+msgctxt "account-settings.keyAdded"
+msgid "The key is added."
+msgstr ""
+
+#. Label of a field for the public half of an SSH key.
+msgctxt "account-settings.publicKey"
+msgid "Public key"
+msgstr ""
+
+#. Below the field for an SSH key. The names of the sorts of key stay as they are.
+msgctxt "account-settings.publicKeyHint"
+msgid "It begins with ssh-ed25519, ssh-rsa or ecdsa-sha2, or with sk- for a security key."
+msgstr ""
+
+#. Label of a field: what somebody calls an SSH key or an access token.
+msgctxt "account-settings.name"
+msgid "Name"
+msgstr ""
+
+#. Below the field for the name of an SSH key.
+msgctxt "account-settings.keyNameHint"
+msgid "Which device it is on. Left empty, it is what stands at the end of the key."
+msgstr ""
+
+#. On a button.
+msgctxt "account-settings.addKey"
+msgid "Add the key"
+msgstr ""
+
+#. The name that an SSH key gets when nobody gave it one.
+msgctxt "account-settings.keyWithoutName"
+msgid "Key"
+msgstr ""
+
+#. Opens an explanation, about an SSH key.
+msgctxt "account-settings.howToMakeKey"
+msgid "How to make a key"
+msgstr ""
+
+#. Above a command.
+msgctxt "account-settings.makeKeyFirst"
+msgid "In a terminal, on the device where you use Git:"
+msgstr ""
+
+#. For screen readers: what stands here is a command for a terminal. A noun.
+msgctxt "account-settings.command"
+msgid "Command"
+msgstr ""
+
+#. Below a command that asks for a passphrase.
+msgctxt "account-settings.passphrase"
+msgid "Choose a passphrase. It protects the key if somebody gets the file."
+msgstr ""
+
+#. Above a command that shows a file.
+msgctxt "account-settings.showPublicHalf"
+msgid "Show the public half, and paste it here:"
+msgstr ""
+
+#. “.pub” is the end of the name of a file.
+msgctxt "account-settings.privateHalf"
+msgid "The file without .pub is the private half. Never paste or send that one."
+msgstr ""
+
+#. Heading above the access tokens of oneself.
+msgctxt "account-settings.yourTokens"
+msgid "Your tokens"
+msgstr ""
+
+msgctxt "account-settings.yourTokensAbout"
+msgid "A token stands for you in a program: as the password for Git over HTTP, or for the API. It can’t change how you sign in, and it can never do more than you."
+msgstr ""
+
+msgctxt "account-settings.noTokens"
+msgid "You have no tokens yet."
+msgstr ""
+
+#. Heading above a form for an access token.
+msgctxt "account-settings.makeTokenTitle"
+msgid "Make a token"
+msgstr ""
+
+#. About an access token: {part} is a part of the server, such as account-settings.repositories.
+msgctxt "account-settings.scopeRead"
+msgid "{part}: read"
+msgstr ""
+
+#. About an access token: {part} is a part of the server, such as account-settings.repositories.
+msgctxt "account-settings.scopeWrite"
+msgid "{part}: read and write"
+msgstr ""
+
+#. About an access token that may do all there is.
+msgctxt "account-settings.scopeAll"
+msgid "Everything: read and write"
+msgstr ""
+
+#. About an access token. {repositories} is a list of names, such as “ada/engine, ada/workbench”.
+msgctxt "account-settings.onlyIn"
+msgid "Only in {repositories}"
+msgstr ""
+
+#. About an access token.
+msgctxt "account-settings.onlyInUnseen"
+msgid "Only in repositories that you can no longer see"
+msgstr ""
+
+#. About an access token.
+msgctxt "account-settings.tokenNotUsedNoEnd"
+msgid "Never used, has no end"
+msgstr ""
+
+#. About an access token. <end/> is such as “in 2 weeks”.
+msgctxt "account-settings.tokenNotUsedEnds"
+msgid "Never used, ends <end/>"
+msgstr ""
+
+#. About an access token that is no longer valid. <end/> is such as “3 days ago”.
+msgctxt "account-settings.tokenNotUsedEnded"
+msgid "Never used, ended <end/>"
+msgstr ""
+
+#. About an access token. <used/> is such as “3 days ago”.
+msgctxt "account-settings.tokenUsedNoEnd"
+msgid "Last used <used/>, has no end"
+msgstr ""
+
+#. About an access token. <used/> is such as “3 days ago”, <end/> such as “in 2 weeks”.
+msgctxt "account-settings.tokenUsedEnds"
+msgid "Last used <used/>, ends <end/>"
+msgstr ""
+
+#. About an access token that is no longer valid. Both are times such as “3 days ago”.
+msgctxt "account-settings.tokenUsedEnded"
+msgid "Last used <used/>, ended <end/>"
+msgstr ""
+
+#. For screen readers, on the button account-settings.deleteOne. {name} is what somebody calls the token.
+msgctxt "account-settings.deleteToken"
+msgid "Delete the token {name}"
+msgstr ""
+
+#. Title of a dialog, about an access token.
+msgctxt "account-settings.deleteTokenTitle"
+msgid "Delete this token?"
+msgstr ""
+
+#. On a button in the dialog.
+msgctxt "account-settings.deleteTheToken"
+msgid "Delete the token"
+msgstr ""
+
+msgctxt "account-settings.tokenDeleted"
+msgid "The token is deleted."
+msgstr ""
+
+#. In the dialog. <token/> is what somebody calls the access token.
+msgctxt "account-settings.deleteTokenAbout"
+msgid "Whatever uses <token/> stops working at once. This can’t be undone, but you can make a new token."
+msgstr ""
+
+#. Above a new access token. {name} is what somebody calls it.
+msgctxt "account-settings.tokenMade"
+msgid "The token {name} is made."
+msgstr ""
+
+#. After account-settings.tokenMade.
+msgctxt "account-settings.copyNow"
+msgid "Copy it now. It is not shown again."
+msgstr ""
+
+#. On a button with an icon, beside an access token.
+msgctxt "account-settings.copyToken"
+msgid "Copy the token"
+msgstr ""
+
+#. Error at a field.
+msgctxt "account-settings.enterTokenName"
+msgid "Enter a name that says what the token is for."
+msgstr ""
+
+#. Error above the form for an access token.
+msgctxt "account-settings.chooseScope"
+msgid "Choose at least one thing that the token may do."
+msgstr ""
+
+#. Error at a field.
+msgctxt "account-settings.addRepository"
+msgid "Add at least one repository."
+msgstr ""
+
+#. Below the field for the name of an access token.
+msgctxt "account-settings.tokenNameHint"
+msgid "What it is for, such as “backup” or “laptop”."
+msgstr ""
+
+#. Above a choice: what an access token may do.
+msgctxt "account-settings.mayDo"
+msgid "What it may do"
+msgstr ""
+
+#. One of the choices for account-settings.mayDo. A verb.
+msgctxt "account-settings.mayRead"
+msgid "Read repositories"
+msgstr ""
+
+msgctxt "account-settings.mayReadHint"
+msgid "Clone and fetch, and ask the API about them."
+msgstr ""
+
+#. One of the choices for account-settings.mayDo. Verbs.
+msgctxt "account-settings.mayWrite"
+msgid "Read and write repositories"
+msgstr ""
+
+msgctxt "account-settings.mayWriteHint"
+msgid "Also push, and change repositories through the API."
+msgstr ""
+
+#. One of the choices for account-settings.mayDo.
+msgctxt "account-settings.mayElse"
+msgid "Something else"
+msgstr ""
+
+#. Below account-settings.mayElse. A verb.
+msgctxt "account-settings.mayElseHint"
+msgid "Choose for each part of the server."
+msgstr ""
+
+#. Above a choice: in which repositories an access token works.
+msgctxt "account-settings.where"
+msgid "Where"
+msgstr ""
+
+#. One of the choices for account-settings.where.
+msgctxt "account-settings.everywhere"
+msgid "All repositories that you can use"
+msgstr ""
+
+#. One of the choices for account-settings.where, when the token is for an agent.
+msgctxt "account-settings.everywhereOfAgent"
+msgid "All repositories that the agent can use"
+msgstr ""
+
+#. Below account-settings.everywhere: new repositories are part of it.
+msgctxt "account-settings.everywhereHint"
+msgid "Also those that come later."
+msgstr ""
+
+#. One of the choices for account-settings.where.
+msgctxt "account-settings.somewhere"
+msgid "Only some repositories"
+msgstr ""
+
+#. Label of a field for the time after which an access token ends.
+msgctxt "account-settings.lifetime"
+msgid "How long it is valid"
+msgstr ""
+
+#. One of the choices for account-settings.lifetime.
+msgctxt "account-settings.days"
+msgid "{count} day"
+msgid_plural "{count} days"
+msgstr[0] ""
+msgstr[1] ""
+
+#. One of the choices for account-settings.lifetime.
+msgctxt "account-settings.aYear"
+msgid "A year"
+msgstr ""
+
+#. One of the choices for account-settings.lifetime.
+msgctxt "account-settings.noEnd"
+msgid "No end"
+msgstr ""
+
+#. On a button.
+msgctxt "account-settings.makeToken"
+msgid "Make the token"
+msgstr ""
+
+#. Above a list in which one chooses what an access token may do with each part.
+msgctxt "account-settings.parts"
+msgid "Parts of the server"
+msgstr ""
+
+#. Opens a list. A scope is a right of an access token.
+msgctxt "account-settings.unusedScopes"
+msgid "Scopes that change nothing yet"
+msgstr ""
+
+msgctxt "account-settings.unusedScopesHint"
+msgid "This server does not have these parts yet. Some programs insist on having the scope."
+msgstr ""
+
+#. One of the choices for a part of the server: the access token may do nothing with it.
+msgctxt "account-settings.accessNone"
+msgid "Nothing"
+msgstr ""
+
+#. One of the choices for a part of the server. A verb.
+msgctxt "account-settings.accessRead"
+msgid "Read"
+msgstr ""
+
+#. One of the choices for a part of the server. Verbs.
+msgctxt "account-settings.accessWrite"
+msgid "Read and write"
+msgstr ""
+
+#. A part of the server that an access token can be for.
+msgctxt "account-settings.repositories"
+msgid "Repositories"
+msgstr ""
+
+msgctxt "account-settings.repositoriesAbout"
+msgid "Their files, history and settings, over Git and the API"
+msgstr ""
+
+#. A part of the server that an access token can be for.
+msgctxt "account-settings.yourAccount"
+msgid "Your account"
+msgstr ""
+
+msgctxt "account-settings.yourAccountAbout"
+msgid "Its profile and its email addresses"
+msgstr ""
+
+#. A part of the server that an access token can be for.
+msgctxt "account-settings.organisations"
+msgid "Organisations"
+msgstr ""
+
+msgctxt "account-settings.organisationsAbout"
+msgid "Those you belong to, and their members"
+msgstr ""
+
+#. A part of the server that an access token can be for.
+msgctxt "account-settings.administration"
+msgid "Administration"
+msgstr ""
+
+msgctxt "account-settings.administrationAbout"
+msgid "Everything an administrator can do for others"
+msgstr ""
+
+#. A part of the server that an access token can be for.
+msgctxt "account-settings.issues"
+msgid "Issues and merge requests"
+msgstr ""
+
+#. A part of the server that an access token can be for.
+msgctxt "account-settings.notifications"
+msgid "Notifications"
+msgstr ""
+
+#. A part of the server that an access token can be for.
+msgctxt "account-settings.packages"
+msgid "Packages"
+msgstr ""
+
+#. A part of the server that an access token can be for: what has no part of its own.
+msgctxt "account-settings.misc"
+msgid "Other things"
+msgstr ""
+
+#. A part of the server that an access token can be for. The name of a protocol.
+msgctxt "account-settings.activitypub"
+msgid "ActivityPub"
+msgstr ""
+
+#. Error at a field. “ada/engine” is an example.
+msgctxt "account-settings.enterOwnerAndName"
+msgid "Enter the owner and the name, such as ada/engine."
+msgstr ""
+
+#. Error at a field.
+msgctxt "account-settings.noRepository"
+msgid "There is no repository with this name that you can see."
+msgstr ""
+
+#. Label of a field.
+msgctxt "account-settings.repository"
+msgid "Repository"
+msgstr ""
+
+#. In an empty field: how the name of a repository is written, with a slash.
+msgctxt "account-settings.ownerAndName"
+msgid "owner/name"
+msgstr ""
+
+#. For screen readers: the name of a list.
+msgctxt "account-settings.tokenRepositories"
+msgid "Repositories of the token"
+msgstr ""
+
+#. For screen readers, on a button with a cross. {name} is a repository, which is taken out of a list.
+msgctxt "account-settings.takeOut"
+msgid "Take out {name}"
+msgstr ""
+
+#. Heading above a list, and a link to it.
+msgctxt "account-settings.yourAgents"
+msgid "Your agents"
+msgstr ""
+
+msgctxt "account-settings.yourAgentsAbout"
+msgid "An agent is an account for a program that works for you. Its commits and changes carry its own name, so everybody sees what it did. It may never do more than you, and only where you or an organisation let it in. It can’t sign in here: it uses tokens and SSH keys that you give it."
+msgstr ""
+
+msgctxt "account-settings.noAgents"
+msgid "You have no agents yet."
+msgstr ""
+
+#. When an agent was created. <time/> is such as “3 days ago”.
+msgctxt "account-settings.agentMadeAt"
+msgid "Made <time/>"
+msgstr ""
+
+#. Heading above a form.
+msgctxt "account-settings.makeAgentTitle"
+msgid "Make an agent"
+msgstr ""
+
+#. In place of the form, when nobody can have more agents.
+msgctxt "account-settings.mostAgents"
+msgid "You have {count} agent, and that is the most."
+msgid_plural "You have {count} agents, and that is the most."
+msgstr[0] ""
+msgstr[1] ""
+
+#. Error at a field.
+msgctxt "account-settings.enterAgentName"
+msgid "Enter a name for the agent."
+msgstr ""
+
+msgctxt "account-settings.agentMade"
+msgid "The agent is made. Now give it a token or a key."
+msgstr ""
+
+#. Below the field for the description of an agent.
+msgctxt "account-settings.agentDescriptionHint"
+msgid "What it does for you."
+msgstr ""
+
+#. On a button.
+msgctxt "account-settings.makeAgent"
+msgid "Make the agent"
+msgstr ""
+
+msgctxt "account-settings.agentDisabled"
+msgid "An administrator has disabled this agent, so its tokens and keys do not work."
+msgstr ""
+
+#. <agent/> is the name of the agent, as a link.
+msgctxt "account-settings.agentWhere"
+msgid "Add <agent/> as a collaborator to each repository where it should work, or as a member to an organisation."
+msgstr ""
+
+#. Heading above the access tokens of an agent.
+msgctxt "account-settings.agentTokens"
+msgid "Its tokens"
+msgstr ""
+
+#. About an agent.
+msgctxt "account-settings.agentNoTokens"
+msgid "It has no tokens yet."
+msgstr ""
+
+#. Heading above a form: “it” is an agent.
+msgctxt "account-settings.agentMakeToken"
+msgid "Make a token for it"
+msgstr ""
+
+#. Heading above the SSH keys of an agent.
+msgctxt "account-settings.agentKeys"
+msgid "Its SSH keys"
+msgstr ""
+
+#. About an agent.
+msgctxt "account-settings.agentNoKeys"
+msgid "It has no keys yet."
+msgstr ""
+
+#. Heading above a form: “it” is an agent.
+msgctxt "account-settings.agentAddKey"
+msgid "Add a key for it"
+msgstr ""
+
+#. Heading.
+msgctxt "account-settings.deleteAgentTitle"
+msgid "Delete the agent"
+msgstr ""
+
+msgctxt "account-settings.deleteAgentAbout"
+msgid "Its tokens and keys stop working at once. What it did stays, under its name."
+msgstr ""
+
+#. On a button.
+msgctxt "account-settings.deleteAgent"
+msgid "Delete this agent"
+msgstr ""
+
+#. Title of a dialog.
+msgctxt "account-settings.deleteAgentQuestion"
+msgid "Delete this agent?"
+msgstr ""
+
+#. In the dialog.
+msgctxt "account-settings.deleteAgentQuestionAbout"
+msgid "Its tokens and keys stop working at once, and its roles in repositories and organisations end. Its commits stay."
+msgstr ""
+
+#. {name} is the name of the agent.
+msgctxt "account-settings.agentDeleted"
+msgid "The agent {name} is deleted."
+msgstr ""
+
+#. Heading above deleted repositories.
+msgctxt "account-settings.canBeRestored"
+msgid "Can still be restored"
+msgstr ""
+
+msgctxt "account-settings.canBeRestoredAbout"
+msgid "Yours, those of your agents and those of organisations that you own. They come back with everything that was in them."
+msgstr ""
+
+msgctxt "account-settings.nothingDeleted"
+msgid "You have deleted nothing in the last 30 days."
+msgstr ""
+
+#. Name of the list of sections, and of the group of commands.
+msgctxt "repository-settings.label"
+msgid "Settings of the repository"
+msgstr ""
+
+#. In the list of sections.
+msgctxt "repository-settings.general"
+msgid "General"
+msgstr ""
+
+#. Heading of the section repository-settings.general.
+msgctxt "repository-settings.generalTitle"
+msgid "General settings"
+msgstr ""
+
+#. In the list of sections, and heading: who can do what in the repository.
+msgctxt "repository-settings.people"
+msgid "People"
+msgstr ""
+
+#. In the list of sections, and heading: what is hard to take back, such as deleting.
+msgctxt "repository-settings.danger"
+msgid "Danger zone"
+msgstr ""
+
+#. <link> goes to the section repository-settings.danger.
+msgctxt "repository-settings.archivedNotice"
+msgid "This repository is archived, so nothing about it can be changed. Unarchive it in the <link>danger zone</link> first."
+msgstr ""
+
+#. Heading.
+msgctxt "repository-settings.about"
+msgid "About this repository"
+msgstr ""
+
+msgctxt "repository-settings.saved"
+msgid "The settings are saved."
+msgstr ""
+
+#. In place of a field, in a repository to which nothing was pushed.
+msgctxt "repository-settings.noBranches"
+msgid "The default branch can be chosen once something was pushed."
+msgstr ""
+
+#. Label of a field.
+msgctxt "repository-settings.defaultBranch"
+msgid "Default branch"
+msgstr ""
+
+#. Below a field in which one types the name of the default branch.
+msgctxt "repository-settings.defaultBranchTyped"
+msgid "The complete name. There are too many branches for a list."
+msgstr ""
+
+#. Below a list of branches.
+msgctxt "repository-settings.defaultBranchHint"
+msgid "What people see first, and what a clone checks out."
+msgstr ""
+
+#. Heading above a field with the name of the repository.
+msgctxt "repository-settings.name"
+msgid "Name"
+msgstr ""
+
+msgctxt "repository-settings.nameAbout"
+msgid "After renaming, the old address goes on working for the web, for Git and for the API, until another repository takes the old name."
+msgstr ""
+
+#. Error at a field.
+msgctxt "repository-settings.enterName"
+msgid "Enter a name for the repository."
+msgstr ""
+
+msgctxt "repository-settings.renamed"
+msgid "The repository has its new name."
+msgstr ""
+
+msgctxt "repository-settings.onlyOwnerRenames"
+msgid "Only an owner of the repository can rename it."
+msgstr ""
+
+#. Label of a field.
+msgctxt "repository-settings.nameLabel"
+msgid "Name of the repository"
+msgstr ""
+
+#. Below a field: what can be in the name of a repository.
+msgctxt "repository-settings.nameHint"
+msgid "Letters, digits, dots, dashes and underscores."
+msgstr ""
+
+#. Heading above what is known about the repository.
+msgctxt "repository-settings.facts"
+msgid "Facts"
+msgstr ""
+
+#. About repository-settings.visibility, of a private repository.
+msgctxt "repository-settings.visibleToRoles"
+msgid "Those with a role in it"
+msgstr ""
+
+#. About repository-settings.visibility, of a public repository.
+msgctxt "repository-settings.visibleToAll"
+msgid "Everybody who reaches this server"
+msgstr ""
+
+#. Name of a fact: with which sort of hash Git names its objects, such as SHA-256.
+msgctxt "repository-settings.objectFormat"
+msgid "Object format"
+msgstr ""
+
+#. Name of a fact: how much room the repository takes.
+msgctxt "repository-settings.size"
+msgid "Size on the server"
+msgstr ""
+
+#. Name of a fact, before a date.
+msgctxt "repository-settings.created"
+msgid "Created"
+msgstr ""
+
+#. Name of a fact, before a time such as “3 days ago”: when Git packed the objects of the repository.
+msgctxt "repository-settings.tidied"
+msgid "Last tidied up by Git"
+msgstr ""
+
+#. In place of a time, about repository-settings.tidied.
+msgctxt "repository-settings.notTidied"
+msgid "Not yet"
+msgstr ""
+
+#. Name of a fact, before repository-settings.tidyingFailedAt.
+msgctxt "repository-settings.tidyingFailed"
+msgid "Tidying up failed"
+msgstr ""
+
+#. <time/> is such as “3 days ago”.
+msgctxt "repository-settings.tidyingFailedAt"
+msgid "<time/>. The administrators of this server see why."
+msgstr ""
+
+#. Heading: the accounts that were given a role in the repository.
+msgctxt "repository-settings.collaborators"
+msgid "Collaborators"
+msgstr ""
+
+msgctxt "repository-settings.collaboratorsOfPrivate"
+msgid "The repository is private: only its owner, those listed here and the administrators of the server see it."
+msgstr ""
+
+msgctxt "repository-settings.collaboratorsOfPublic"
+msgid "Everybody can read this repository. Those listed here can do more."
+msgstr ""
+
+#. Follows repository-settings.collaboratorsOfPrivate or collaboratorsOfPublic. {organisation} owns the repository.
+msgctxt "repository-settings.membersToo"
+msgid "Members of {organisation} have the role that the organisation gives them, and are not listed."
+msgstr ""
+
+msgctxt "repository-settings.collaboratorsClosed"
+msgid "The repository is archived, so its collaborators can’t be changed."
+msgstr ""
+
+#. Error at a field.
+msgctxt "repository-settings.enterAccount"
+msgid "Enter the name of an account."
+msgstr ""
+
+#. Error at a field for a new collaborator.
+msgctxt "repository-settings.isOwner"
+msgid "This is the owner, who can do everything already."
+msgstr ""
+
+#. Error at a field for a new collaborator.
+msgctxt "repository-settings.isListed"
+msgid "This account is in the list already. Change its role there."
+msgstr ""
+
+msgctxt "repository-settings.collaboratorAdded"
+msgid "The collaborator is added."
+msgstr ""
+
+#. Error at a field.
+msgctxt "repository-settings.noAccount"
+msgid "There is no account with this name."
+msgstr ""
+
+#. Label of a field.
+msgctxt "repository-settings.accountLabel"
+msgid "Name of the account"
+msgstr ""
+
+#. Label of a field: what a collaborator can do.
+msgctxt "repository-settings.role"
+msgid "Role"
+msgstr ""
+
+#. A role of a collaborator. A verb.
+msgctxt "repository-settings.roleRead"
+msgid "Read"
+msgstr ""
+
+#. A role of a collaborator. A verb.
+msgctxt "repository-settings.roleWrite"
+msgid "Write"
+msgstr ""
+
+#. A role of a collaborator. A verb.
+msgctxt "repository-settings.roleAdmin"
+msgid "Administer"
+msgstr ""
+
+#. After a change. {name} is an account, “Read” is repository-settings.roleRead.
+msgctxt "repository-settings.hasRoleRead"
+msgid "{name} has the role Read now."
+msgstr ""
+
+#. After a change. {name} is an account, “Write” is repository-settings.roleWrite.
+msgctxt "repository-settings.hasRoleWrite"
+msgid "{name} has the role Write now."
+msgstr ""
+
+#. After a change. {name} is an account, “Administer” is repository-settings.roleAdmin.
+msgctxt "repository-settings.hasRoleAdmin"
+msgid "{name} has the role Administer now."
+msgstr ""
+
+#. After somebody was taken out of the list. {name} is an account.
+msgctxt "repository-settings.collaboratorRemoved"
+msgid "{name} is no longer a collaborator."
+msgstr ""
+
+msgctxt "repository-settings.noCollaborators"
+msgid "Nobody was added to this repository."
+msgstr ""
+
+#. For screen readers: the label of a list of roles. {name} is an account.
+msgctxt "repository-settings.roleOf"
+msgid "Role of {name}"
+msgstr ""
+
+#. For screen readers, on the button settings.remove. {name} is an account.
+msgctxt "repository-settings.removeAccount"
+msgid "Remove {name}"
+msgstr ""
+
+#. Heading above a list of the roles.
+msgctxt "repository-settings.rolesTitle"
+msgid "What each role can do"
+msgstr ""
+
+#. What repository-settings.roleRead means.
+msgctxt "repository-settings.roleReadAbout"
+msgid "See and clone it, also while it is private"
+msgstr ""
+
+#. What repository-settings.roleWrite means, more than roleReadAbout.
+msgctxt "repository-settings.roleWriteAbout"
+msgid "Also push, and make and delete branches and tags"
+msgstr ""
+
+#. What repository-settings.roleAdmin means, more than roleWriteAbout.
+msgctxt "repository-settings.roleAdminAbout"
+msgid "Also change its settings and its collaborators"
+msgstr ""
+
+msgctxt "repository-settings.rolesOwner"
+msgid "Renaming, transferring, archiving, deleting and making it public stay with its owner."
+msgstr ""
+
+msgctxt "repository-settings.visibilityPrivate"
+msgid "It is private. Only its owner, its collaborators and the administrators of the server see it."
+msgstr ""
+
+msgctxt "repository-settings.visibilityPublic"
+msgid "It is public. Everybody who reaches this server can read and clone it, without signing in."
+msgstr ""
+
+msgctxt "repository-settings.unarchiveFirst"
+msgid "Unarchive it first to change who can see it."
+msgstr ""
+
+msgctxt "repository-settings.onlyOwnerPublishes"
+msgid "Only an owner of the repository can make it public."
+msgstr ""
+
+#. On a button.
+msgctxt "repository-settings.makePublic"
+msgid "Make it public"
+msgstr ""
+
+#. On a button.
+msgctxt "repository-settings.makePrivate"
+msgid "Make it private"
+msgstr ""
+
+#. Title of a dialog.
+msgctxt "repository-settings.makePrivateTitle"
+msgid "Make this repository private?"
+msgstr ""
+
+#. In the dialog.
+msgctxt "repository-settings.makePrivateAbout"
+msgid "From then on, only its owner, its collaborators and the administrators of the server can read it. For everybody else it looks as if it did not exist."
+msgstr ""
+
+#. In the dialog.
+msgctxt "repository-settings.makePrivateCloned"
+msgid "What people have cloned before stays with them."
+msgstr ""
+
+msgctxt "repository-settings.isPrivateNow"
+msgid "The repository is private now."
+msgstr ""
+
+#. Title of a dialog.
+msgctxt "repository-settings.makePublicTitle"
+msgid "Make this repository public?"
+msgstr ""
+
+#. In the dialog.
+msgctxt "repository-settings.makePublicAbout"
+msgid "Everybody who reaches this server can then read all files, all branches and the whole history, also what was deleted in a later commit. Check it for passwords and keys."
+msgstr ""
+
+#. In the dialog.
+msgctxt "repository-settings.makePublicCloned"
+msgid "You can make it private again, but not take back what somebody has cloned."
+msgstr ""
+
+msgctxt "repository-settings.isPublicNow"
+msgid "The repository is public now."
+msgstr ""
+
+#. Heading above a button that archives a repository. A verb or a noun.
+msgctxt "repository-settings.archive"
+msgid "Archive"
+msgstr ""
+
+msgctxt "repository-settings.archiveAbout"
+msgid "An archived repository can be read and cloned, but not pushed to or changed. You can take that back at any time."
+msgstr ""
+
+msgctxt "repository-settings.archivedAbout"
+msgid "It is archived: people can read and clone it, and nobody can push to it or change its settings."
+msgstr ""
+
+msgctxt "repository-settings.isArchivedNow"
+msgid "The repository is archived."
+msgstr ""
+
+msgctxt "repository-settings.isUnarchivedNow"
+msgid "The repository takes changes again."
+msgstr ""
+
+msgctxt "repository-settings.onlyOwnerArchives"
+msgid "Only an owner of the repository can archive it."
+msgstr ""
+
+msgctxt "repository-settings.onlyOwnerUnarchives"
+msgid "Only an owner of the repository can unarchive it."
+msgstr ""
+
+#. On a button.
+msgctxt "repository-settings.archiveIt"
+msgid "Archive it"
+msgstr ""
+
+#. On a button.
+msgctxt "repository-settings.unarchiveIt"
+msgid "Unarchive it"
+msgstr ""
+
+#. Heading above a form that gives the repository to another owner. A verb or a noun.
+msgctxt "repository-settings.transfer"
+msgid "Transfer"
+msgstr ""
+
+msgctxt "repository-settings.transferAbout"
+msgid "Gives the repository to an organisation where you can create repositories, or takes it to yourself. The old address goes on working."
+msgstr ""
+
+#. Error at a list of accounts.
+msgctxt "repository-settings.chooseReceiver"
+msgid "Choose who gets the repository."
+msgstr ""
+
+msgctxt "repository-settings.onlyOwnerTransfers"
+msgid "Only an owner of the repository can transfer it."
+msgstr ""
+
+msgctxt "repository-settings.nobodyToTransfer"
+msgid "There is nobody it could go to: you can’t create repositories in another organisation. Giving it to another person is not possible yet, because they would have to accept it."
+msgstr ""
+
+#. Label of a list of accounts.
+msgctxt "repository-settings.newOwner"
+msgid "New owner"
+msgstr ""
+
+#. First in a list of accounts, when none is chosen.
+msgctxt "repository-settings.chooseOne"
+msgid "Choose one"
+msgstr ""
+
+#. In a list of accounts: {name} is the account of whoever looks.
+msgctxt "repository-settings.nameOfYou"
+msgid "{name} (you)"
+msgstr ""
+
+#. On a button.
+msgctxt "repository-settings.transferIt"
+msgid "Transfer it"
+msgstr ""
+
+#. Title of a dialog. {name} is an account.
+msgctxt "repository-settings.transferTitle"
+msgid "Transfer this repository to {name}?"
+msgstr ""
+
+#. In the dialog. {name} is an account.
+msgctxt "repository-settings.transferQuestionAbout"
+msgid "From then on, {name} decides about it. Collaborators keep their roles, and the old address leads to the new one."
+msgstr ""
+
+#. In the dialog.
+msgctxt "repository-settings.transferBack"
+msgid "Taking it back needs somebody who may give it away there."
+msgstr ""
+
+#. {name} is an account.
+msgctxt "repository-settings.transferred"
+msgid "The repository belongs to {name} now."
+msgstr ""
+
+#. Heading above a button that deletes the repository. A verb or a noun.
+msgctxt "repository-settings.deletion"
+msgid "Delete"
+msgstr ""
+
+msgctxt "repository-settings.deleteAbout"
+msgid "Takes the repository away for everybody. For 30 days it can be restored with everything that was in it. After that it is gone for good."
+msgstr ""
+
+msgctxt "repository-settings.onlyOwnerDeletes"
+msgid "Only an owner of the repository can delete it."
+msgstr ""
+
+#. On a button.
+msgctxt "repository-settings.deleteIt"
+msgid "Delete this repository"
+msgstr ""
+
+#. <link> goes to the section account-settings.deleted.
+msgctxt "repository-settings.deletedAreIn"
+msgid "Deleted repositories are in <link>your settings</link>, where you can restore them."
+msgstr ""
+
+#. Title of a dialog.
+msgctxt "repository-settings.deleteTitle"
+msgid "Delete this repository?"
+msgstr ""
+
+#. In the dialog. “Deleted repositories” is account-settings.deleted.
+msgctxt "repository-settings.deleteQuestionAbout"
+msgid "Nobody can read it, clone it or push to it from then on. Within 30 days you can restore it from your settings, under “Deleted repositories”."
+msgstr ""
+
+msgctxt "repository-settings.deleted"
+msgid "The repository is deleted. You can restore it for 30 days."
+msgstr ""
+
+#. Name of the list of sections, and of the group of commands.
+msgctxt "administration.label"
+msgid "Administration"
+msgstr ""
+
+#. In the list of sections, heading, and a link to it.
+msgctxt "administration.people"
+msgid "People and agents"
+msgstr ""
+
+#. Heading of the page of one person or agent.
+msgctxt "administration.account"
+msgid "Account"
+msgstr ""
+
+#. In the list of sections, and heading.
+msgctxt "administration.invitations"
+msgid "Invitations"
+msgstr ""
+
+#. In the list of sections, heading, and the name of a number.
+msgctxt "administration.repositories"
+msgid "Repositories"
+msgstr ""
+
+#. In the list of sections, and heading: about the program and what is on it.
+msgctxt "administration.server"
+msgid "Server"
+msgstr ""
+
+#. In an empty field that looks for accounts.
+msgctxt "administration.searchPeople"
+msgid "Part of a name"
+msgstr ""
+
+#. On a button, and heading above a form.
+msgctxt "administration.invite"
+msgid "Invite somebody"
+msgstr ""
+
+#. For screen readers: the name of the choices administration.allAccounts, administrators, agents and disabledAccounts.
+msgctxt "administration.whichAccounts"
+msgid "Which accounts"
+msgstr ""
+
+#. One of the choices for administration.whichAccounts.
+msgctxt "administration.allAccounts"
+msgid "All"
+msgstr ""
+
+#. One of the choices for administration.whichAccounts.
+msgctxt "administration.administrators"
+msgid "Administrators"
+msgstr ""
+
+#. One of the choices for administration.whichAccounts.
+msgctxt "administration.disabledAccounts"
+msgid "Disabled"
+msgstr ""
+
+#. Above a list.
+msgctxt "administration.countAccounts"
+msgid "{count} account"
+msgid_plural "{count} accounts"
+msgstr[0] ""
+msgstr[1] ""
+
+#. Above a list. {words} is what somebody looks for.
+msgctxt "administration.countAccountsWith"
+msgid "{count} account with “{words}” in the name"
+msgid_plural "{count} accounts with “{words}” in the name"
+msgstr[0] ""
+msgstr[1] ""
+
+#. In place of a list, when nothing was found.
+msgctxt "administration.noAccountFits"
+msgid "No account fits."
+msgstr ""
+
+#. When an account was created. <time/> is such as “3 days ago”.
+msgctxt "administration.since"
+msgid "Since <time/>"
+msgstr ""
+
+#. Heading, above administration.createYourself: the other way is to invite somebody.
+msgctxt "administration.withoutInvitation"
+msgid "Without an invitation"
+msgstr ""
+
+#. Opens a form.
+msgctxt "administration.createYourself"
+msgid "Create an account yourself"
+msgstr ""
+
+#. Beside the name of an account, and heading: the person sees and changes everything on the server.
+msgctxt "administration.administrator"
+msgid "Administrator"
+msgstr ""
+
+#. Error at a field.
+msgctxt "administration.enterAccountName"
+msgid "Enter a name for the account."
+msgstr ""
+
+msgctxt "administration.accountCreated"
+msgid "The account is created."
+msgstr ""
+
+#. <command/> is a command for a terminal.
+msgctxt "administration.createAbout"
+msgid "Nobody can sign in to the new account until whoever runs the server gives it a password, with <command/>. An invitation is easier: people choose their own name and password."
+msgstr ""
+
+#. Below the field for an email address.
+msgctxt "administration.createEmailHint"
+msgid "Not needed. With one, commits can be linked to the account."
+msgstr ""
+
+#. On a button.
+msgctxt "administration.createAccount"
+msgid "Create the account"
+msgstr ""
+
+#. About an account. <time/> is such as “3 days ago”, <page> goes to what everybody sees of the account.
+msgctxt "administration.sinceWithoutRepositories"
+msgid "Since <time/>, without repositories. <page>Public page</page>"
+msgstr ""
+
+#. About an account. <time/> is such as “3 days ago”, <page> goes to what everybody sees of the account.
+msgctxt "administration.sinceWithRepositories"
+msgid "Since <time/>, {count} repository. <page>Public page</page>"
+msgid_plural "Since <time/>, {count} repositories. <page>Public page</page>"
+msgstr[0] ""
+msgstr[1] ""
+
+#. About an agent. <owner/> is the person it belongs to, as a link.
+msgctxt "administration.agentOf"
+msgid "Agent of <owner/>"
+msgstr ""
+
+#. Below the heading settings.emailAddresses, about another person.
+msgctxt "administration.emailsAbout"
+msgid "Confirm an address only if you know that it belongs to this person. From then on, commits with it are linked to them."
+msgstr ""
+
+msgctxt "administration.noAddress"
+msgid "The account has no address."
+msgstr ""
+
+#. {name} is an account.
+msgctxt "administration.administers"
+msgid "{name} administers this server."
+msgstr ""
+
+msgctxt "administration.administratorsAbout"
+msgid "Administrators see and change every repository, also private ones, and all accounts. They can’t sign in as somebody else."
+msgstr ""
+
+#. In place of the button administration.takeAway, on one’s own account.
+msgctxt "administration.takeAwayNotOwn"
+msgid "Another administrator has to take this from you, so that nobody does it by accident."
+msgstr ""
+
+#. On a button: the person is then no longer an administrator.
+msgctxt "administration.takeAway"
+msgid "Take administration away"
+msgstr ""
+
+#. On a button.
+msgctxt "administration.makeAdministrator"
+msgid "Make an administrator"
+msgstr ""
+
+#. Title of a dialog.
+msgctxt "administration.takeAwayTitle"
+msgid "Take administration away?"
+msgstr ""
+
+#. Title of a dialog.
+msgctxt "administration.makeAdministratorTitle"
+msgid "Make an administrator?"
+msgstr ""
+
+#. On a button in the dialog administration.takeAwayTitle.
+msgctxt "administration.takeItAway"
+msgid "Take it away"
+msgstr ""
+
+#. {name} is an account.
+msgctxt "administration.noAdministratorNow"
+msgid "{name} is no longer an administrator."
+msgstr ""
+
+#. {name} is an account.
+msgctxt "administration.administratorNow"
+msgid "{name} is an administrator now."
+msgstr ""
+
+#. In the dialog administration.makeAdministratorTitle. <name/> is an account.
+msgctxt "administration.makeAdministratorAbout"
+msgid "<name/> can then read and change everything on this server, also private repositories, and take your role away."
+msgstr ""
+
+#. In the dialog administration.takeAwayTitle. <name/> is an account.
+msgctxt "administration.takeAwayAbout"
+msgid "<name/> keeps the account and the roles in repositories and organisations."
+msgstr ""
+
+#. Error at a field for a new name of an account.
+msgctxt "administration.sameAccountName"
+msgid "This is the name it has now."
+msgstr ""
+
+msgctxt "administration.renamed"
+msgid "The account has its new name."
+msgstr ""
+
+#. Below the heading settings.accountName, about another person.
+msgctxt "administration.accountNameAbout"
+msgid "They sign in with the new name from then on, so tell them. The old addresses go on working until somebody else takes the old name."
+msgstr ""
+
+#. Heading above a button that lets nobody use the account. A verb.
+msgctxt "administration.disable"
+msgid "Disable"
+msgstr ""
+
+#. Heading above a button that lets the person use the account again. A verb.
+msgctxt "administration.enable"
+msgid "Enable"
+msgstr ""
+
+msgctxt "administration.disableAbout"
+msgid "Shuts somebody out without deleting anything. You can take that back at any time."
+msgstr ""
+
+msgctxt "administration.enableAbout"
+msgid "The account is disabled: nobody can sign in to it, and its tokens and keys do not work."
+msgstr ""
+
+#. In place of a button, because nobody can disable or delete the own account.
+msgctxt "administration.ownAccount"
+msgid "This is your own account."
+msgstr ""
+
+#. On a button.
+msgctxt "administration.disableAccount"
+msgid "Disable the account"
+msgstr ""
+
+#. On a button.
+msgctxt "administration.enableAccount"
+msgid "Enable the account"
+msgstr ""
+
+#. {name} is an account.
+msgctxt "administration.enabledNow"
+msgid "{name} can sign in again."
+msgstr ""
+
+#. Title of a dialog.
+msgctxt "administration.disableTitle"
+msgid "Disable this account?"
+msgstr ""
+
+#. {name} is an account.
+msgctxt "administration.disabledNow"
+msgid "{name} is disabled."
+msgstr ""
+
+#. In the dialog, about a person. <name/> is the account.
+msgctxt "administration.disablePersonAbout"
+msgid "<name/> is signed out everywhere at once, and their agents stop working too. Tokens and SSH keys no longer let anybody in. Repositories stay where they are."
+msgstr ""
+
+#. In the dialog, about an agent. <name/> is the account.
+msgctxt "administration.disableAgentAbout"
+msgid "<name/> is signed out everywhere at once. Tokens and SSH keys no longer let anybody in. Repositories stay where they are."
+msgstr ""
+
+#. Heading above a button that deletes the account. A verb or a noun.
+msgctxt "administration.deletion"
+msgid "Delete"
+msgstr ""
+
+msgctxt "administration.deleteAbout"
+msgid "Takes the account away. Commits stay, and whoever runs the server can restore the account for 30 days."
+msgstr ""
+
+#. In place of a button, about an account.
+msgctxt "administration.stillOwns"
+msgid "It still owns {count} repository. Transfer or delete it first, so that nothing is lost."
+msgid_plural "It still owns {count} repositories. Transfer or delete them first, so that nothing is lost."
+msgstr[0] ""
+msgstr[1] ""
+
+#. On a button.
+msgctxt "administration.deleteAccount"
+msgid "Delete the account"
+msgstr ""
+
+#. Title of a dialog.
+msgctxt "administration.deleteTitle"
+msgid "Delete this account?"
+msgstr ""
+
+#. In the dialog.
+msgctxt "administration.deleteQuestionAbout"
+msgid "It is signed out everywhere, its tokens and SSH keys stop working, and its agents go with it."
+msgstr ""
+
+#. {name} is an account.
+msgctxt "administration.accountDeleted"
+msgid "The account {name} is deleted."
+msgstr ""
+
+msgctxt "administration.inviteAbout"
+msgid "An invitation is a link that creates one account. Send it to them yourself: this server sends no email."
+msgstr ""
+
+#. Heading above a list.
+msgctxt "administration.allInvitations"
+msgid "All invitations"
+msgstr ""
+
+msgctxt "administration.noInvitations"
+msgid "Nobody was invited yet."
+msgstr ""
+
+#. In place of an email address, about an invitation that is for nobody in particular.
+msgctxt "administration.forWhoever"
+msgid "For whoever has the link"
+msgstr ""
+
+#. About an invitation. <time/> is such as “3 days ago”, {name} the account that made it.
+msgctxt "administration.invitationMadeBy"
+msgid "Made <time/> by {name}"
+msgstr ""
+
+#. About an invitation. <time/> is such as “3 days ago”.
+msgctxt "administration.invitationMade"
+msgid "Made <time/> by the command line, or somebody who is gone"
+msgstr ""
+
+#. On a button: an invitation no longer works from then on.
+msgctxt "administration.revoke"
+msgid "Revoke"
+msgstr ""
+
+#. For screen readers, on the button administration.revoke. {email} is an email address.
+msgctxt "administration.revokeFor"
+msgid "Revoke the invitation for {email}"
+msgstr ""
+
+#. For screen readers, on the button administration.revoke.
+msgctxt "administration.revokeForWhoever"
+msgid "Revoke the invitation for whoever has the link"
+msgstr ""
+
+#. Title of a dialog.
+msgctxt "administration.revokeTitle"
+msgid "Revoke this invitation?"
+msgstr ""
+
+#. On a button in the dialog.
+msgctxt "administration.revokeIt"
+msgid "Revoke it"
+msgstr ""
+
+msgctxt "administration.invitationRevoked"
+msgid "The invitation is revoked."
+msgstr ""
+
+#. In the dialog.
+msgctxt "administration.revokeAbout"
+msgid "Its link stops working at once. You can make a new invitation at any time."
+msgstr ""
+
+#. State of an invitation: it can still be accepted. <time/> is such as “in 3 days”.
+msgctxt "administration.invitationOpen"
+msgid "Open, ends <time/>"
+msgstr ""
+
+#. State of an invitation that nobody accepted. <time/> is such as “3 days ago”.
+msgctxt "administration.invitationEnded"
+msgid "Ended <time/>"
+msgstr ""
+
+#. State of an invitation. <time/> is such as “3 days ago”.
+msgctxt "administration.invitationRevokedAt"
+msgid "Revoked <time/>"
+msgstr ""
+
+#. State of an invitation. <time/> is such as “3 days ago”.
+msgctxt "administration.invitationAccepted"
+msgid "Accepted <time/>"
+msgstr ""
+
+#. State of an invitation. <time/> is such as “3 days ago”, <person/> the new account, as a link.
+msgctxt "administration.invitationAcceptedBy"
+msgid "Accepted <time/> by <person/>"
+msgstr ""
+
+#. Above a new link.
+msgctxt "administration.invitationIsMade"
+msgid "The invitation is made."
+msgstr ""
+
+#. After administration.invitationIsMade.
+msgctxt "administration.copyLinkNow"
+msgid "Copy the link now. It is not shown again, and whoever has it can use it once."
+msgstr ""
+
+#. On a button with an icon, beside a link.
+msgctxt "administration.copyLink"
+msgid "Copy the link"
+msgstr ""
+
+#. Label of a field, for an invitation.
+msgctxt "administration.onlyForAddress"
+msgid "Only for this email address"
+msgstr ""
+
+msgctxt "administration.onlyForAddressHint"
+msgid "Not needed. With one, only a sign-in with the identity provider that confirms this address can accept it."
+msgstr ""
+
+#. Above a choice: what whoever accepts an invitation becomes.
+msgctxt "administration.become"
+msgid "What they become"
+msgstr ""
+
+#. One of the choices for administration.become.
+msgctxt "administration.becomePerson"
+msgid "A person like others"
+msgstr ""
+
+#. One of the choices for administration.become.
+msgctxt "administration.becomeAdministrator"
+msgid "An administrator"
+msgstr ""
+
+msgctxt "administration.becomeAdministratorHint"
+msgid "They see and change everything on this server."
+msgstr ""
+
+#. Label of a choice: how long an invitation can be accepted. It is followed by a time, such as “7 days”.
+msgctxt "administration.validFor"
+msgid "Valid for"
+msgstr ""
+
+#. One of the choices for administration.validFor.
+msgctxt "administration.aDay"
+msgid "A day"
+msgstr ""
+
+#. One of the choices for administration.validFor.
+msgctxt "administration.days"
+msgid "{count} day"
+msgid_plural "{count} days"
+msgstr[0] ""
+msgstr[1] ""
+
+#. On a button.
+msgctxt "administration.makeInvitation"
+msgid "Make an invitation"
+msgstr ""
+
+#. In an empty field that looks for repositories.
+msgctxt "administration.searchRepositories"
+msgid "Part of a name, or owner/name"
+msgstr ""
+
+#. For screen readers: the name of the choices administration.allRepositories and deletedRepositories.
+msgctxt "administration.whichRepositories"
+msgid "Which repositories"
+msgstr ""
+
+#. One of the choices for administration.whichRepositories.
+msgctxt "administration.allRepositories"
+msgid "All"
+msgstr ""
+
+#. One of the choices for administration.whichRepositories.
+msgctxt "administration.deletedRepositories"
+msgid "Deleted"
+msgstr ""
+
+#. Above a list, and how it is sorted.
+msgctxt "administration.countRepositories"
+msgid "{count} repository, the largest first"
+msgid_plural "{count} repositories, the largest first"
+msgstr[0] ""
+msgstr[1] ""
+
+#. Above a list, and how it is sorted. {words} is what somebody looks for.
+msgctxt "administration.countRepositoriesWith"
+msgid "{count} repository with “{words}” in the name, the largest first"
+msgid_plural "{count} repositories with “{words}” in the name, the largest first"
+msgstr[0] ""
+msgstr[1] ""
+
+#. Above a list of deleted repositories, and how it is sorted.
+msgctxt "administration.countDeleted"
+msgid "{count} repository, the last deleted first"
+msgid_plural "{count} repositories, the last deleted first"
+msgstr[0] ""
+msgstr[1] ""
+
+#. Above a list of deleted repositories, and how it is sorted. {words} is what somebody looks for.
+msgctxt "administration.countDeletedWith"
+msgid "{count} repository with “{words}” in the name, the last deleted first"
+msgid_plural "{count} repositories with “{words}” in the name, the last deleted first"
+msgstr[0] ""
+msgstr[1] ""
+
+#. In place of a list, when nothing was found.
+msgctxt "administration.noRepositoryFits"
+msgid "No repository fits."
+msgstr ""
+
+msgctxt "administration.nothingDeleted"
+msgid "Nothing was deleted in the last 30 days."
+msgstr ""
+
+msgctxt "administration.noRepositories"
+msgid "There are no repositories yet."
+msgstr ""
+
+#. About a repository.
+msgctxt "administration.nothingPushed"
+msgid "Nothing was pushed yet"
+msgstr ""
+
+#. About a repository. <time/> is such as “3 days ago”.
+msgctxt "administration.lastPush"
+msgid "Last push <time/>"
+msgstr ""
+
+#. A link to the settings of a repository. Only screen readers say what is in <more>. {repository} is such as “ada/engine”.
+msgctxt "administration.settingsOf"
+msgid "Settings <more>of {repository}</more>"
+msgstr ""
+
+#. Heading above facts about the server.
+msgctxt "administration.program"
+msgid "This program"
+msgstr ""
+
+#. Name of a fact: whether the server works.
+msgctxt "administration.state"
+msgid "State"
+msgstr ""
+
+#. About administration.state.
+msgctxt "administration.stateReady"
+msgid "Ready"
+msgstr ""
+
+#. About administration.state.
+msgctxt "administration.stateFailed"
+msgid "The database takes no changes"
+msgstr ""
+
+#. Name of a fact, before a number such as 0.1.0.
+msgctxt "administration.version"
+msgid "Version"
+msgstr ""
+
+#. Name of a fact, before a number: the version of the tables in the database.
+msgctxt "administration.schema"
+msgid "Schema of the database"
+msgstr ""
+
+#. Name of a fact: the web address of the server.
+msgctxt "administration.publicAddress"
+msgid "Public address"
+msgstr ""
+
+#. About administration.publicAddress. “public_url” is the name of a setting and stays as it is.
+msgctxt "administration.noPublicAddress"
+msgid "Not set: public_url in the settings of the server"
+msgstr ""
+
+#. About settings.identityProvider: there is none.
+msgctxt "administration.noProvider"
+msgid "None"
+msgstr ""
+
+#. Heading above numbers of what is on the server.
+msgctxt "administration.contents"
+msgid "What is on it"
+msgstr ""
+
+#. Name of a number of accounts.
+msgctxt "administration.countPeople"
+msgid "People"
+msgstr ""
+
+#. Name of a number.
+msgctxt "administration.countDisabled"
+msgid "Disabled accounts"
+msgstr ""
+
+#. Name of a number.
+msgctxt "administration.countOrganisations"
+msgid "Organisations"
+msgstr ""
+
+#. After administration.repositories. {number} is how many there are, {size} all of them together, such as “1.5 MB”.
+msgctxt "administration.repositoriesAndSize"
+msgid "{number}, {size}"
+msgstr ""
+
+#. Name of a number of repositories.
+msgctxt "administration.countRestorable"
+msgid "Deleted, can still be restored"
+msgstr ""
+
+#. Name of a size, such as “1.5 MB”.
+msgctxt "administration.database"
+msgid "Database"
+msgstr ""
+
+#. Heading: Git packs the objects of repositories.
+msgctxt "administration.tidying"
+msgid "Tidying up"
+msgstr ""
+
+msgctxt "administration.tidyingAbout"
+msgid "Git packs the objects of each repository from time to time. If that fails, nothing is lost, but the repository grows and gets slower."
+msgstr ""
+
+#. About administration.tidying.
+msgctxt "administration.tidyingFine"
+msgid "It worked for every repository the last time."
+msgstr ""
+
+#. Heading: the server counts the commits of each day.
+msgctxt "administration.counting"
+msgid "Counting commits"
+msgstr ""
+
+msgctxt "administration.countingAbout"
+msgid "Pushes are counted for the calendars of commits. A repository that can’t be counted is missing there."
+msgstr ""
+
+#. About administration.counting.
+msgctxt "administration.countingFine"
+msgid "Every repository could be counted."
+msgstr ""
+
+#. Heading.
+msgctxt "administration.cache"
+msgid "Cache of pages"
+msgstr ""
+
+msgctxt "administration.cacheAbout"
+msgid "What was worked out for a page and is kept in memory. A restart empties it."
+msgstr ""
+
+#. Name of a fact about the cache: how much memory it takes.
+msgctxt "administration.cacheUsed"
+msgid "In use"
+msgstr ""
+
+#. About administration.cacheUsed. {size} and {limit} are such as “1.5 MB”. The answers are those for pages, which the cache keeps.
+msgctxt "administration.cacheUsedOf"
+msgid "{size} of {limit}, for {count} answer"
+msgid_plural "{size} of {limit}, for {count} answers"
+msgstr[0] ""
+msgstr[1] ""
+
+#. Name of a fact about the cache: how often it had what was asked for.
+msgctxt "administration.cacheFound"
+msgid "Found there"
+msgstr ""
+
+#. About administration.cacheFound.
+msgctxt "administration.cacheNotAsked"
+msgid "Nothing was asked yet"
+msgstr ""
+
+#. About administration.cacheFound. {number} is how often something was asked.
+msgctxt "administration.cacheFoundOf"
+msgid "{percent} % of {number}"
+msgstr ""
+
+#. Name of a number: what the cache threw away.
+msgctxt "administration.cacheDropped"
+msgid "Dropped to make room"
+msgstr ""
+
+#. Heading above administration.commands.
+msgctxt "administration.commandLine"
+msgid "On the command line"
+msgstr ""
+
+#. <doctor/> and <maintenance/> are commands for a terminal.
+msgctxt "administration.commands"
+msgid "<doctor/> also checks files, rights and settings, and <maintenance/> tidies up at once."
+msgstr ""
+
+msgctxt "administration.passwordsThere"
+msgid "Passwords of others can only be set there, never here."
+msgstr ""
+
+#. When something failed with a repository, and how often it was tried. <time/> is such as “3 days ago”.
+msgctxt "administration.attempts"
+msgid "<time/>, {count} attempt"
+msgid_plural "<time/>, {count} attempts"
+msgstr[0] ""
+msgstr[1] ""

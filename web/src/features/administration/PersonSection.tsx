@@ -1,5 +1,8 @@
 import { useNavigate } from '@solidjs/router';
 import { createSignal, For, Show } from 'solid-js';
+import * as t from '#texts/administration';
+import * as settings from '#texts/settings';
+import * as fields from '#texts/fields';
 import { BASE, change, forgetOnLeaving } from '../../api/page';
 import type { Email, PersonData } from '../../api/shapes-settings';
 import { accountAddress } from '../../app/addresses';
@@ -8,11 +11,11 @@ import { ConfirmByName } from '../../design/ConfirmByName';
 import { FormError, SendButton, TextField } from '../../design/Field';
 import { Time } from '../../design/Time';
 import { toast } from '../../design/toast';
-import { EmailState } from '../account-settings/EmailsSection';
+
 import { createAct } from '../settings/act';
 import { createSettingsForm } from '../settings/form';
-import { ActButton, Confirm, NotOffered, Part } from '../settings/parts';
-import { belongsTo, counted } from '../settings/words';
+import { ActButton, Confirm, EmailState, NotOffered, Part } from '../settings/parts';
+import { belongsTo } from '../settings/words';
 import { ADMIN, personAddress } from './parts';
 import { Standing } from './PeopleSection';
 
@@ -27,7 +30,7 @@ export default function PersonSection(props: { data: PersonData }) {
         <Avatar account={person().name} name={person().full_name} agent={person().agent} large />
         <div class="thing">
           <span class="thing-name">
-            <a href={ADMIN}>People and agents</a> / <strong>{person().name}</strong>
+            <a href={ADMIN}>{t.people}</a> / <strong>{person().name}</strong>
             <Standing person={person()} />
           </span>
           <Show when={person().full_name}>
@@ -36,23 +39,19 @@ export default function PersonSection(props: { data: PersonData }) {
             </span>
           </Show>
           <span class="muted">
-            Since <Time at={person().created_at} />,{' '}
-            {props.data.repositories === 0
-              ? 'without repositories'
-              : counted(props.data.repositories, 'repository', 'repositories')}
-            . <a href={accountAddress(person().name)}>Public page</a>
+            <Since data={props.data} />
           </span>
           <Show when={props.data.belongs_to}>
             {(owner) => (
               <span class="muted">
-                Agent of <a href={personAddress(owner())}>{owner()}</a>
+                {t.agentOf({ owner: () => <a href={personAddress(owner())}>{owner()}</a> })}
               </span>
             )}
           </Show>
         </div>
       </div>
       <Show when={props.data.agents.length > 0}>
-        <Part title="Agents">
+        <Part title={settings.agents}>
           <ul class="choices">
             <For each={props.data.agents}>
               {(name) => (
@@ -75,6 +74,19 @@ export default function PersonSection(props: { data: PersonData }) {
   );
 }
 
+/** How long somebody has had the account, and what is in it. */
+function Since(props: { data: PersonData }) {
+  const words = () => {
+    const { person, repositories: count } = props.data;
+    const time = () => <Time at={person.created_at} />;
+    const page = (words: string) => <a href={accountAddress(person.name)}>{words}</a>;
+    return count === 0
+      ? t.sinceWithoutRepositories({ time, page })
+      : t.sinceWithRepositories({ count, time, page });
+  };
+  return <>{words()}</>;
+}
+
 function Emails(props: { data: PersonData }) {
   const act = createAct();
   const confirm = (email: Email) => {
@@ -88,19 +100,13 @@ function Emails(props: { data: PersonData }) {
           undefined,
           { forget: [''] },
         ),
-      `${email.address} is confirmed.`,
+      settings.addressConfirmed({ address: email.address }),
     );
   };
   return (
-    <Part
-      title="Email addresses"
-      about="Confirm an address only if you know that it belongs to this person. From then on, commits with it are linked to them."
-    >
+    <Part title={settings.emailAddresses} about={t.emailsAbout}>
       <FormError text={act.error()} />
-      <Show
-        when={props.data.emails.length > 0}
-        fallback={<p class="muted">The account has no address.</p>}
-      >
+      <Show when={props.data.emails.length > 0} fallback={<p class="muted">{t.noAddress}</p>}>
         <ul class="sheet rows things">
           <For each={props.data.emails} keyed={(email) => email.id}>
             {(email) => (
@@ -109,18 +115,18 @@ function Emails(props: { data: PersonData }) {
                   <span class="thing-name">
                     <span>{email().address}</span>
                     <Show when={email().main}>
-                      <span class="label">Main address</span>
+                      <span class="label">{settings.mainAddress}</span>
                     </Show>
                   </span>
                   <EmailState email={email()} />
                 </div>
                 <Show when={!email().confirmed_at}>
                   <ActButton
-                    label={`Confirm ${email().address}`}
+                    label={settings.confirmAddress({ address: email().address })}
                     busy={act.busy(`confirm ${email().id}`)}
                     onClick={() => void confirm(email())}
                   >
-                    Confirm
+                    {settings.confirm}
                   </ActButton>
                 </Show>
               </li>
@@ -141,50 +147,33 @@ function Role(props: { data: PersonData }) {
   const person = () => props.data.person;
   return (
     <Part
-      title="Administrator"
-      about={
-        person().admin
-          ? `${person().name} administers this server.`
-          : 'Administrators see and change every repository, also private ones, and all accounts. They can’t sign in as somebody else.'
-      }
+      title={t.administrator}
+      about={person().admin ? t.administers({ name: person().name }) : t.administratorsAbout}
     >
       <Show
         when={!(props.data.me && person().admin)}
-        fallback={
-          <NotOffered>
-            Another administrator has to take this from you, so that nobody does it by accident.
-          </NotOffered>
-        }
+        fallback={<NotOffered>{t.takeAwayNotOwn}</NotOffered>}
       >
         <button class="button quiet" type="button" onClick={() => setAsking(true)}>
-          {person().admin ? 'Take administration away' : 'Make an administrator'}
+          {person().admin ? t.takeAway : t.makeAdministrator}
         </button>
       </Show>
       <Show when={asking()}>
         <Confirm
-          title={person().admin ? 'Take administration away?' : 'Make an administrator?'}
-          action={person().admin ? 'Take it away' : 'Make an administrator'}
+          title={person().admin ? t.takeAwayTitle : t.makeAdministratorTitle}
+          action={person().admin ? t.takeItAway : t.makeAdministrator}
           act={() => changePerson(person().name, { admin: !person().admin })}
           done={
             person().admin
-              ? `${person().name} is no longer an administrator.`
-              : `${person().name} is an administrator now.`
+              ? t.noAdministratorNow({ name: person().name })
+              : t.administratorNow({ name: person().name })
           }
           onClose={() => setAsking(false)}
         >
           <p>
-            <Show
-              when={person().admin}
-              fallback={
-                <>
-                  <strong>{person().name}</strong> can then read and change everything on this
-                  server, also private repositories, and take your role away.
-                </>
-              }
-            >
-              <strong>{person().name}</strong> keeps the account and the roles in repositories and
-              organisations.
-            </Show>
+            {person().admin
+              ? t.takeAwayAbout({ name: () => <strong>{person().name}</strong> })
+              : t.makeAdministratorAbout({ name: () => <strong>{person().name}</strong> })}
           </p>
         </Confirm>
       </Show>
@@ -197,9 +186,8 @@ function Rename(props: { data: PersonData }) {
   const { busy, at, submit, keep } = createSettingsForm<'new-username'>({
     check: (values) => {
       const name = values['new-username'].trim();
-      if (!name) return { at: 'new-username', text: 'Enter a name for the account.' };
-      if (name === props.data.person.name)
-        return { at: 'new-username', text: 'This is the name it has now.' };
+      if (!name) return { at: 'new-username', text: t.enterAccountName };
+      if (name === props.data.person.name) return { at: 'new-username', text: t.sameAccountName };
       return undefined;
     },
     send: async (values) => {
@@ -213,25 +201,22 @@ function Rename(props: { data: PersonData }) {
       forgetOnLeaving();
       navigate(personAddress(name), { replace: true });
     },
-    saved: 'The account has its new name.',
+    saved: t.renamed,
     explain: belongsTo('new-username'),
   });
   return (
-    <Part
-      title="Account name"
-      about="They sign in with the new name from then on, so tell them. The old addresses go on working until somebody else takes the old name."
-    >
+    <Part title={fields.accountName} about={t.accountNameAbout}>
       <form class="line-form" ref={keep} onSubmit={submit} novalidate>
         <FormError text={at('form')} />
         <TextField
           name="new-username"
-          label="Account name"
+          label={fields.accountName}
           exact
           value={props.data.person.name}
           error={at('new-username')}
         />
         <SendButton busy={busy()} quiet>
-          Rename
+          {settings.rename}
         </SendButton>
       </form>
     </Part>
@@ -244,48 +229,40 @@ function Disable(props: { data: PersonData }) {
   const person = () => props.data.person;
   const enable = () => {
     const { name } = person();
-    return act.run(
-      'enable',
-      () => changePerson(name, { active: true }),
-      `${name} can sign in again.`,
-    );
+    return act.run('enable', () => changePerson(name, { active: true }), t.enabledNow({ name }));
   };
   return (
     <Part
-      title={person().disabled ? 'Enable' : 'Disable'}
-      about={
-        person().disabled
-          ? 'The account is disabled: nobody can sign in to it, and its tokens and keys do not work.'
-          : 'Shuts somebody out without deleting anything. You can take that back at any time.'
-      }
+      title={person().disabled ? t.enable : t.disable}
+      about={person().disabled ? t.enableAbout : t.disableAbout}
     >
       <FormError text={act.error()} />
-      <Show when={!props.data.me} fallback={<NotOffered>This is your own account.</NotOffered>}>
+      <Show when={!props.data.me} fallback={<NotOffered>{t.ownAccount}</NotOffered>}>
         <Show
           when={person().disabled}
           fallback={
             <button class="button quiet" type="button" onClick={() => setAsking(true)}>
-              Disable the account
+              {t.disableAccount}
             </button>
           }
         >
           <ActButton busy={act.busy('enable')} onClick={() => void enable()}>
-            Enable the account
+            {t.enableAccount}
           </ActButton>
         </Show>
       </Show>
       <Show when={asking()}>
         <Confirm
-          title="Disable this account?"
-          action="Disable the account"
+          title={t.disableTitle}
+          action={t.disableAccount}
           act={() => changePerson(person().name, { active: false })}
-          done={`${person().name} is disabled.`}
+          done={t.disabledNow({ name: person().name })}
           onClose={() => setAsking(false)}
         >
           <p>
-            <strong>{person().name}</strong> is signed out everywhere at once
-            {person().agent ? '' : ', and their agents stop working too'}. Tokens and SSH keys no
-            longer let anybody in. Repositories stay where they are.
+            {person().agent
+              ? t.disableAgentAbout({ name: () => <strong>{person().name}</strong> })
+              : t.disablePersonAbout({ name: () => <strong>{person().name}</strong> })}
           </p>
         </Confirm>
       </Show>
@@ -301,42 +278,31 @@ function Delete(props: { data: PersonData }) {
     const { name } = person();
     await change('DELETE', userApi(name), undefined, { forget: [] });
     setAsking(false);
-    toast(`The account ${name} is deleted.`);
+    toast(t.accountDeleted({ name }));
     forgetOnLeaving();
     navigate(ADMIN);
   };
   return (
-    <Part
-      title="Delete"
-      about="Takes the account away. Commits stay, and whoever runs the server can restore the account for 30 days."
-    >
-      <Show when={!props.data.me} fallback={<NotOffered>This is your own account.</NotOffered>}>
+    <Part title={t.deletion} about={t.deleteAbout}>
+      <Show when={!props.data.me} fallback={<NotOffered>{t.ownAccount}</NotOffered>}>
         <Show
           when={props.data.repositories === 0}
-          fallback={
-            <NotOffered>
-              It still owns {counted(props.data.repositories, 'repository', 'repositories')}.
-              Transfer or delete them first, so that nothing is lost.
-            </NotOffered>
-          }
+          fallback={<NotOffered>{t.stillOwns({ count: props.data.repositories })}</NotOffered>}
         >
           <button class="button quiet" type="button" onClick={() => setAsking(true)}>
-            Delete the account
+            {t.deleteAccount}
           </button>
         </Show>
       </Show>
       <Show when={asking()}>
         <ConfirmByName
-          title="Delete this account?"
+          title={t.deleteTitle}
           name={person().name}
-          action="Delete the account"
+          action={t.deleteAccount}
           act={remove}
           onClose={() => setAsking(false)}
         >
-          <p>
-            It is signed out everywhere, its tokens and SSH keys stop working, and its agents go
-            with it.
-          </p>
+          <p>{t.deleteQuestionAbout}</p>
         </ConfirmByName>
       </Show>
     </Part>

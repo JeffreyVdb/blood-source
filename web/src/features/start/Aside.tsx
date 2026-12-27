@@ -1,5 +1,5 @@
-import { For, Show } from 'solid-js';
 import * as list from '#texts/list';
+import { For, Show } from 'solid-js';
 import * as t from '#texts/start';
 import type { Change, Push, StartData } from '../../api/shapes-people';
 import { accountAddress, encodePath, repoAddress, shortId } from '../../app/addresses';

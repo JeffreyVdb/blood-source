@@ -1,4 +1,5 @@
 import { createSignal, For, Show } from 'solid-js';
+import * as t from '#texts/account-settings';
 import { badText } from '../../api/client';
 import type { Key } from '../../api/shapes-settings';
 import { FormError, SendButton, TextArea, TextField } from '../../design/Field';
@@ -26,21 +27,24 @@ export function KeyList(props: { account: string; keys: Key[]; none: string }) {
                     {key().kind} {key().fingerprint}
                   </code>
                   <span class="muted">
-                    Added <Time at={key().created_at} />
-                    <Show when={key().last_used_at} fallback=", never used">
-                      {(at) => (
-                        <>
-                          , last used <Time at={at()} />
-                        </>
-                      )}
+                    <Show
+                      when={key().last_used_at}
+                      fallback={t.keyNotUsed({ time: () => <Time at={key().created_at} /> })}
+                    >
+                      {(at) =>
+                        t.keyUsed({
+                          added: () => <Time at={key().created_at} />,
+                          used: () => <Time at={at()} />,
+                        })
+                      }
                     </Show>
                   </span>
                 </div>
                 <ActButton
-                  label={`Delete the key ${key().title}`}
+                  label={t.deleteKey({ name: key().title })}
                   onClick={() => setRemoving(key())}
                 >
-                  Delete
+                  {t.deleteOne}
                 </ActButton>
               </li>
             )}
@@ -50,16 +54,13 @@ export function KeyList(props: { account: string; keys: Key[]; none: string }) {
       <Show when={removing()} keyed>
         {(key) => (
           <Confirm
-            title="Delete this key?"
-            action="Delete the key"
+            title={t.deleteKeyTitle}
+            action={t.deleteTheKey}
             act={() => changeHere('DELETE', `${accountApi(props.account)}/keys/${key.id}`)}
-            done="The key is deleted."
+            done={t.keyDeleted}
             onClose={() => setRemoving(undefined)}
           >
-            <p>
-              Whoever uses <strong>{key.title}</strong> can no longer reach this server with it. You
-              can add the same key again.
-            </p>
+            <p>{t.deleteKeyAbout({ key: () => <strong>{key.title}</strong> })}</p>
           </Confirm>
         )}
       </Show>
@@ -74,13 +75,13 @@ export function AddKey(props: { account: string }) {
   const { busy, at, submit, keep } = createSettingsForm<'key-title' | 'key'>({
     check: ({ key }) => {
       const text = key.trim();
-      if (!text) return { at: 'key', text: 'Paste a public key.' };
+      if (!text) return { at: 'key', text: t.pasteKey };
       if (PRIVATE.test(text))
         return {
           at: 'key',
-          text: 'This is the private key, which nobody else may have. Nothing was sent. Paste the content of the file that ends in .pub.',
+          text: t.privateKey,
         };
-      if (text.split('\n').length > 1) return { at: 'key', text: 'Paste one key, in one line.' };
+      if (text.split('\n').length > 1) return { at: 'key', text: t.pasteOneKey };
       return undefined;
     },
     send: (values) =>
@@ -90,7 +91,7 @@ export function AddKey(props: { account: string }) {
         key: values.key.trim(),
       }),
     adds: true,
-    saved: 'The key is added.',
+    saved: t.keyAdded,
     explain: (error) =>
       [409, 422].includes(error.status)
         ? { at: badText(error) === 'title' ? 'key-title' : 'key', text: error.message }
@@ -101,48 +102,46 @@ export function AddKey(props: { account: string }) {
       <FormError text={at('form')} />
       <TextArea
         name="key"
-        label="Public key"
+        label={t.publicKey}
         rows={4}
         code
-        hint="It begins with ssh-ed25519, ssh-rsa or ecdsa-sha2, or with sk- for a security key."
+        hint={t.publicKeyHint}
         error={at('key')}
       />
-      <TextField
-        name="key-title"
-        label="Name"
-        hint="Which device it is on. Left empty, it is what stands at the end of the key."
-        error={at('key-title')}
-      />
-      <SendButton busy={busy()}>Add the key</SendButton>
+      <TextField name="key-title" label={t.name} hint={t.keyNameHint} error={at('key-title')} />
+      <SendButton busy={busy()}>{t.addKey}</SendButton>
     </form>
   );
 }
 
-const nameIn = (key: string) => key.trim().split(/\s+/).slice(2).join(' ') || 'Key';
+const nameIn = (key: string) => key.trim().split(/\s+/).slice(2).join(' ') || t.keyWithoutName;
+
+const MAKE_KEY = 'ssh-keygen -t ed25519';
+const SHOW_KEY = 'cat ~/.ssh/id_ed25519.pub';
 
 /** For who has none yet. */
 export function HowToMakeOne() {
   return (
     <details>
-      <summary>How to make a key</summary>
+      <summary>{t.howToMakeKey}</summary>
       <ol class="steps">
         <li>
-          <p>In a terminal, on the device where you use Git:</p>
-          <pre class="code sheet" tabindex="0" aria-label="Command">
-            ssh-keygen -t ed25519
+          <p>{t.makeKeyFirst}</p>
+          <pre class="code sheet" tabindex="0" aria-label={t.command}>
+            {MAKE_KEY}
           </pre>
-          <p class="muted">Choose a passphrase. It protects the key if somebody gets the file.</p>
+          <p class="muted">{t.passphrase}</p>
         </li>
         <li>
-          <p>Show the public half, and paste it here:</p>
-          <pre class="code sheet" tabindex="0" aria-label="Command">
-            cat ~/.ssh/id_ed25519.pub
+          <p>{t.showPublicHalf}</p>
+          <pre class="code sheet" tabindex="0" aria-label={t.command}>
+            {SHOW_KEY}
           </pre>
         </li>
       </ol>
       <p class="not-offered">
         <Icon name="lock" />
-        <span>The file without .pub is the private half. Never paste or send that one.</span>
+        <span>{t.privateHalf}</span>
       </p>
     </details>
   );

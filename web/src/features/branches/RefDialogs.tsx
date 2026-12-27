@@ -1,4 +1,5 @@
 import * as t from '#texts/branches';
+import * as fields from '#texts/fields';
 import * as tags from '#texts/tags';
 import { Show, type ParentProps } from 'solid-js';
 import type { ApiError } from '../../api/client';
@@ -27,7 +28,7 @@ function Buttons(props: ParentProps<{ busy: boolean; onClose: () => void }>) {
     <div class="choices">
       <SendButton busy={props.busy}>{props.children}</SendButton>
       <button class="button quiet" type="button" onClick={() => props.onClose()}>
-        {t.cancel}
+        {fields.cancel}
       </button>
     </div>
   );
@@ -45,7 +46,7 @@ const atField =
 export function NewBranch(props: Props & { from?: string }) {
   const { busy, at, submit } = createForm<'name' | 'from'>({
     check: ({ name, from }) => {
-      if (!name.trim()) return { at: 'name', text: t.enterName };
+      if (!name.trim()) return { at: 'name', text: fields.enterName };
       if (!from.trim()) return { at: 'from', text: t.enterRef };
       return undefined;
     },
@@ -61,7 +62,7 @@ export function NewBranch(props: Props & { from?: string }) {
     <Dialog title={t.create} onClose={() => props.onClose()}>
       <form class="form" onSubmit={submit} novalidate>
         <FormError text={at('form')} />
-        <NameField name="name" label={t.name} autocomplete="off" error={at('name')} />
+        <NameField name="name" label={fields.name} autocomplete="off" error={at('name')} />
         <TextField
           name="from"
           label={t.from}
@@ -80,7 +81,7 @@ export function NewBranch(props: Props & { from?: string }) {
 export function RenameBranch(props: Props & { name: string }) {
   const { busy, at, submit } = createForm<'name'>({
     check: ({ name }) => {
-      if (!name.trim()) return { at: 'name', text: t.enterName };
+      if (!name.trim()) return { at: 'name', text: fields.enterName };
       if (name.trim() === props.name) return { at: 'name', text: t.sameName };
       return undefined;
     },
@@ -157,7 +158,7 @@ export function DeleteRef(
 export function NewTag(props: Props) {
   const { busy, at, submit } = createForm<'name' | 'target' | 'message'>({
     check: ({ name, target }) => {
-      if (!name.trim()) return { at: 'name', text: t.enterName };
+      if (!name.trim()) return { at: 'name', text: fields.enterName };
       if (!target.trim()) return { at: 'target', text: t.enterRef };
       return undefined;
     },
@@ -173,7 +174,7 @@ export function NewTag(props: Props) {
     <Dialog title={tags.create} onClose={() => props.onClose()}>
       <form class="form" onSubmit={submit} novalidate>
         <FormError text={at('form')} />
-        <NameField name="name" label={t.name} autocomplete="off" error={at('name')} />
+        <NameField name="name" label={fields.name} autocomplete="off" error={at('name')} />
         <TextField
           name="target"
           label={tags.at}

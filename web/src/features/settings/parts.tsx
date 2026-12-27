@@ -1,6 +1,9 @@
 import type { JSX } from '@solidjs/web';
 import { useBeforeLeave, useLocation, type BeforeLeaveEventArgs } from '@solidjs/router';
 import { createSignal, createUniqueId, onSettled, Show, untrack } from 'solid-js';
+import * as t from '#texts/settings';
+import * as fields from '#texts/fields';
+import type { Email } from '../../api/shapes-settings';
 import { createForm } from '../../app/form';
 import { CopyButton } from '../../design/CopyButton';
 import { Dialog } from '../../design/Dialog';
@@ -71,7 +74,7 @@ export function Confirm(props: {
   const { busy, at, submit } = createForm<'confirm-password'>({
     check: (values) =>
       props.password && !values['confirm-password']
-        ? { at: 'confirm-password', text: 'Enter your password.' }
+        ? { at: 'confirm-password', text: t.enterPassword }
         : undefined,
     send: async (values) => {
       // Afterwards the dialog may be gone, and its properties with it.
@@ -83,7 +86,7 @@ export function Confirm(props: {
     },
     explain: (error) =>
       error.code === 'wrong-password' && props.password
-        ? { at: 'confirm-password', text: 'This is not your password.' }
+        ? { at: 'confirm-password', text: t.wrongPassword }
         : undefined,
   });
   return (
@@ -94,7 +97,7 @@ export function Confirm(props: {
         <Show when={props.password}>
           <PasswordField
             name="confirm-password"
-            label="Your password"
+            label={t.yourPassword}
             autocomplete="current-password"
             error={at('confirm-password')}
           />
@@ -102,7 +105,7 @@ export function Confirm(props: {
         <div class="choices">
           <SendButton busy={busy()}>{props.action}</SendButton>
           <button class="button quiet" type="button" onClick={() => props.onClose()}>
-            Cancel
+            {fields.cancel}
           </button>
         </div>
       </form>
@@ -157,6 +160,16 @@ export function ShownOnce(props: { title: string; text: string; copy: string; ab
   );
 }
 
+/** Whether an address is confirmed: with a sign and in words. */
+export function EmailState(props: { email: Email }) {
+  return (
+    <span class="muted email-state">
+      <Icon name={props.email.confirmed_at ? 'check' : 'issue'} />
+      {props.email.confirmed_at ? t.confirmed : t.notConfirmed}
+    </span>
+  );
+}
+
 /** Asks somebody who goes elsewhere with something in a form that was not saved. */
 function AskBeforeLeaving() {
   const location = useLocation();
@@ -182,11 +195,11 @@ function AskBeforeLeaving() {
   return (
     <Show when={leaving()} keyed>
       {(event) => (
-        <Dialog title="Leave without saving?" onClose={() => setLeaving(undefined)}>
-          <p>What you typed on this page is not saved. If you leave, it is gone.</p>
+        <Dialog title={t.leaveTitle} onClose={() => setLeaving(undefined)}>
+          <p>{t.leaveAbout}</p>
           <div class="choices">
             <button class="button" type="button" onClick={() => setLeaving(undefined)}>
-              Stay here
+              {t.stay}
             </button>
             <button
               class="button quiet"
@@ -196,7 +209,7 @@ function AskBeforeLeaving() {
                 event.retry(true);
               }}
             >
-              Leave without saving
+              {t.leave}
             </button>
           </div>
         </Dialog>

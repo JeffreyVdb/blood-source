@@ -1,5 +1,7 @@
 import { useLocation } from '@solidjs/router';
 import { createSignal, For, Show } from 'solid-js';
+import * as t from '#texts/account-settings';
+import * as settings from '#texts/settings';
 import type { ApiError } from '../../api/client';
 import { change } from '../../api/page';
 import type { Identity, Session, WaysInData } from '../../api/shapes-settings';
@@ -40,10 +42,7 @@ function Provider(props: { data: WaysInData }) {
   const identities = () => props.data.identities;
   return (
     <Show when={props.data.provider || identities().length > 0}>
-      <Part
-        title="Identity provider"
-        about="You can sign in with it instead of a password. A connection belongs to one account only."
-      >
+      <Part title={settings.identityProvider} about={t.providerAbout}>
         <Show when={identities().length > 0}>
           <ul class="sheet rows things">
             <For each={identities()}>
@@ -53,25 +52,30 @@ function Provider(props: { data: WaysInData }) {
                   <div class="thing">
                     <span class="thing-name">{identity.issuer}</span>
                     <span class="muted">
-                      Known there as <code>{identity.subject}</code>
+                      {t.knownAs({ subject: () => <code>{identity.subject}</code> })}
                     </span>
                     <span class="muted">
-                      Connected <Time at={identity.connected_at} />
-                      <Show when={identity.last_used_at} fallback=", not used yet">
-                        {(at) => (
-                          <>
-                            , last used <Time at={at()} />
-                          </>
-                        )}
+                      <Show
+                        when={identity.last_used_at}
+                        fallback={t.connectedNotUsed({
+                          time: () => <Time at={identity.connected_at} />,
+                        })}
+                      >
+                        {(at) =>
+                          t.connectedUsed({
+                            connected: () => <Time at={identity.connected_at} />,
+                            used: () => <Time at={at()} />,
+                          })
+                        }
                       </Show>
                     </span>
                   </div>
                   <Show when={props.data.password || identities().length > 1}>
                     <ActButton
-                      label={`Disconnect ${identity.issuer}`}
+                      label={t.disconnectProvider({ provider: identity.issuer })}
                       onClick={() => setRemoving(identity)}
                     >
-                      Disconnect
+                      {t.disconnect}
                     </ActButton>
                   </Show>
                 </li>
@@ -79,9 +83,7 @@ function Provider(props: { data: WaysInData }) {
             </For>
           </ul>
           <Show when={!props.data.password && identities().length === 1}>
-            <NotOffered>
-              This is your only way to sign in, so it can’t be disconnected. Set a password first.
-            </NotOffered>
+            <NotOffered>{t.onlyWay}</NotOffered>
           </Show>
         </Show>
         <Show when={props.data.provider}>
@@ -96,8 +98,8 @@ function Provider(props: { data: WaysInData }) {
         <Show when={removing()} keyed>
           {(identity) => (
             <Confirm
-              title="Disconnect the identity provider?"
-              action="Disconnect"
+              title={t.disconnectTitle}
+              action={t.disconnect}
               password={props.data.password}
               act={(password) =>
                 changeHere('DELETE', IDENTITIES, {
@@ -106,12 +108,14 @@ function Provider(props: { data: WaysInData }) {
                   ...(props.data.password ? { password } : {}),
                 })
               }
-              done="It is disconnected, and your other sessions have ended."
+              done={t.disconnected}
               onClose={() => setRemoving(undefined)}
             >
               <p>
-                You can then no longer sign in with <strong>{identity.issuer}</strong> as{' '}
-                <code>{identity.subject}</code>. All your other sessions end at once.
+                {t.disconnectAbout({
+                  provider: () => <strong>{identity.issuer}</strong>,
+                  subject: () => <code>{identity.subject}</code>,
+                })}
               </p>
             </Confirm>
           )}
@@ -127,7 +131,7 @@ function Connect(props: { name: string; password: boolean; another: boolean }) {
   const { busy, at, submit, keep } = createSettingsForm<'connect-password'>({
     check: (values) =>
       props.password && !values['connect-password']
-        ? { at: 'connect-password', text: 'Enter your password.' }
+        ? { at: 'connect-password', text: settings.enterPassword }
         : undefined,
     send: async (values) => {
       const address = await change(
@@ -140,7 +144,7 @@ function Connect(props: { name: string; password: boolean; another: boolean }) {
     },
     explain: (error) => {
       if (error.code === 'wrong-password')
-        return { at: 'connect-password', text: 'This is not your password.' };
+        return { at: 'connect-password', text: settings.wrongPassword };
       if (isTooOld(error)) setTooOld(true);
       return undefined;
     },
@@ -154,14 +158,16 @@ function Connect(props: { name: string; password: boolean; another: boolean }) {
       <Show when={props.password}>
         <PasswordField
           name="connect-password"
-          label="Your password"
+          label={settings.yourPassword}
           autocomplete="current-password"
-          hint="Asked once more, so that nobody else can do this in a browser that you left open."
+          hint={t.connectPasswordHint}
           error={at('connect-password')}
         />
       </Show>
       <SendButton busy={busy()} quiet>
-        {props.another ? `Connect another: ${props.name}` : `Connect: ${props.name}`}
+        {props.another
+          ? t.connectAnother({ provider: props.name })
+          : t.connect({ provider: props.name })}
       </SendButton>
     </form>
   );
@@ -169,10 +175,11 @@ function Connect(props: { name: string; password: boolean; another: boolean }) {
 
 const SignInAgain = () => (
   <p>
-    <a href={`/user/login?redirect_to=${encodeURIComponent(`${HERE}/sign-in`)}`}>
-      Go to the sign-in page
-    </a>
-    , sign out there and sign in again. You come back here.
+    {t.signInAgain({
+      link: (words) => (
+        <a href={`/user/login?redirect_to=${encodeURIComponent(`${HERE}/sign-in`)}`}>{words}</a>
+      ),
+    })}
   </p>
 );
 
@@ -185,9 +192,9 @@ function Password(props: { data: WaysInData }) {
   const { busy, at, submit, keep } = createSettingsForm<'current-password' | 'new-password'>({
     check: (values) => {
       if (has() && !values['current-password'])
-        return { at: 'current-password', text: 'Enter the password you have now.' };
+        return { at: 'current-password', text: t.enterCurrentPassword };
       if ([...values['new-password']].length < LEAST_CHARACTERS)
-        return { at: 'new-password', text: `Use at least ${LEAST_CHARACTERS} characters.` };
+        return { at: 'new-password', text: t.passwordTooShort({ count: LEAST_CHARACTERS }) };
       return undefined;
     },
     send: (values) =>
@@ -196,24 +203,17 @@ function Password(props: { data: WaysInData }) {
         password: values['new-password'],
       }),
     adds: true,
-    saved: 'The new password is set, and your other sessions have ended.',
+    saved: t.passwordSet,
     explain: (error) => {
       if (error.code === 'wrong-password')
-        return { at: 'current-password', text: 'This is not your password.' };
+        return { at: 'current-password', text: settings.wrongPassword };
       if (error.status === 422) return { at: 'new-password', text: error.message };
       if (isTooOld(error)) setTooOld(true);
       return undefined;
     },
   });
   return (
-    <Part
-      title="Password"
-      about={
-        has()
-          ? 'A new password ends all your other sessions. Tokens and keys go on working.'
-          : 'You have none. With one, you can also sign in when the identity provider is down.'
-      }
-    >
+    <Part title={t.password} about={has() ? t.passwordAbout : t.noPasswordAbout}>
       <form class="form" ref={keep} onSubmit={submit} novalidate>
         <FormError text={at('form')} />
         <Show when={tooOld()}>
@@ -230,22 +230,27 @@ function Password(props: { data: WaysInData }) {
         <Show when={has()}>
           <PasswordField
             name="current-password"
-            label="Password you have now"
+            label={t.currentPassword}
             autocomplete="current-password"
             error={at('current-password')}
           />
         </Show>
         <PasswordField
           name="new-password"
-          label="New password"
+          label={t.newPassword}
           autocomplete="new-password"
-          hint={`At least ${LEAST_CHARACTERS} characters. A few random words work well.`}
+          hint={t.passwordHint({ count: LEAST_CHARACTERS })}
           error={at('new-password')}
         />
-        <SendButton busy={busy()}>{has() ? 'Change the password' : 'Set a password'}</SendButton>
+        <SendButton busy={busy()}>{has() ? t.changePassword : t.setPassword}</SendButton>
       </form>
     </Part>
   );
+}
+
+function endInWords({ user_agent, address }: Session): string {
+  const browser = browserInWords(user_agent);
+  return address ? t.endSession({ browser, address }) : t.endSessionUnknown({ browser });
 }
 
 function Sessions(props: { data: WaysInData }) {
@@ -258,19 +263,12 @@ function Sessions(props: { data: WaysInData }) {
     act.run(
       `end ${session.id}`,
       () => changeHere('DELETE', `${BASE}/sessions/${session.id}`),
-      'The session has ended.',
+      t.sessionEnded,
     );
   const endOthers = () =>
-    act.run(
-      'others',
-      () => changeHere('DELETE', `${BASE}/sessions`),
-      'All other sessions have ended.',
-    );
+    act.run('others', () => changeHere('DELETE', `${BASE}/sessions`), t.othersEnded);
   return (
-    <Part
-      title="Sessions"
-      about="Where you are signed in with a browser. End those that you don’t know, then change your password."
-    >
+    <Part title={t.sessions} about={t.sessionsAbout}>
       <FormError text={act.error()} />
       <ul class="sheet rows things">
         <For each={ordered()} keyed={(session) => session.id}>
@@ -280,27 +278,33 @@ function Sessions(props: { data: WaysInData }) {
                 <span class="thing-name">
                   <span title={session().user_agent}>{browserInWords(session().user_agent)}</span>
                   <Show when={session().current}>
-                    <span class="label">This browser</span>
+                    <span class="label">{t.thisBrowser}</span>
                   </Show>
                 </span>
                 <span class="muted">
-                  <Show when={session().address} fallback="Address not known">
-                    From <span class="mono">{session().address}</span>
-                  </Show>
-                  , last used <Time at={session().last_seen_at} />
+                  {session().address
+                    ? t.sessionFrom({
+                        address: () => <span class="mono">{session().address}</span>,
+                        time: () => <Time at={session().last_seen_at} />,
+                      })
+                    : t.sessionFromUnknown({
+                        time: () => <Time at={session().last_seen_at} />,
+                      })}
                 </span>
                 <span class="muted">
-                  Signed in <Time at={session().created_at} />, ends{' '}
-                  <Time at={session().expires_at} />
+                  {t.sessionTimes({
+                    start: () => <Time at={session().created_at} />,
+                    end: () => <Time at={session().expires_at} />,
+                  })}
                 </span>
               </div>
               <Show when={!session().current}>
                 <ActButton
-                  label={`End the session of ${browserInWords(session().user_agent)} from ${session().address}`}
+                  label={endInWords(session())}
                   busy={act.busy(`end ${session().id}`)}
                   onClick={() => void end(session())}
                 >
-                  End
+                  {t.end}
                 </ActButton>
               </Show>
             </li>
@@ -309,7 +313,7 @@ function Sessions(props: { data: WaysInData }) {
       </ul>
       <Show when={others() > 0}>
         <ActButton busy={act.busy('others')} onClick={() => void endOthers()}>
-          End all other sessions
+          {t.endOthers}
         </ActButton>
       </Show>
     </Part>

@@ -1,5 +1,7 @@
 import { useLocation, useNavigate } from '@solidjs/router';
 import * as t from '#texts/file';
+import * as lines from '#texts/lines';
+import * as sizes from '#texts/sizes';
 import * as repository from '#texts/repository';
 import * as source from '#texts/source';
 import { createSignal, Match, Show, Switch } from 'solid-js';
@@ -39,7 +41,7 @@ export default function FileView(props: { data: FileAnswer }) {
   const hasText = () => props.data.file.code !== undefined;
   useActions(() => {
     const at = props.data;
-    const group = t.thisFile;
+    const group = lines.thisFile;
     return [
       {
         words: beside() ? t.hideFiles : t.showFiles,
@@ -175,7 +177,7 @@ function Body(props: { data: FileAnswer }) {
                 <dl class="named">
                   <div>
                     <dt>{t.size}</dt>
-                    <dd class="num" title={t.bytes({ count: pointer().size })}>
+                    <dd class="num" title={sizes.bytes({ count: pointer().size })}>
                       {sizeInWords(pointer().size)}
                     </dd>
                   </div>

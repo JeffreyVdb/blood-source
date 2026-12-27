@@ -1,5 +1,6 @@
 import * as fields from '#texts/fields';
 import * as t from '#texts/organisation-settings';
+import * as settingsTexts from '#texts/settings';
 import { change } from '../../api/page';
 import type { Account } from '../../api/shapes-people';
 import { createForm } from '../../app/form';
@@ -45,7 +46,7 @@ export function Profile(props: { account: Account }) {
       />
       <TextField
         name="website"
-        label={t.website}
+        label={settingsTexts.website}
         type="url"
         value={props.account.website}
         error={at('website')}
@@ -62,7 +63,7 @@ export function Profile(props: { account: Account }) {
         value={props.account.private ? 'private' : 'public'}
         options={VISIBILITIES}
       />
-      <SendButton busy={busy()}>{t.save}</SendButton>
+      <SendButton busy={busy()}>{settingsTexts.save}</SendButton>
     </form>
   );
 }

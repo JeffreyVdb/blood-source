@@ -287,7 +287,7 @@ function Later(props: { state: FileState }) {
         </button>
       </Show>
       <Show when={isNear() && !props.state.wrong()}>
-        <span class="late muted">{t.loading}</span>
+        <span class="late muted">{common.loading}</span>
       </Show>
     </div>
   );

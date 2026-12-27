@@ -1,4 +1,6 @@
 import { For, Show } from 'solid-js';
+import * as t from '#texts/administration';
+import * as settings from '#texts/settings';
 import { number } from '../../app/language';
 import type { ServerData, Trouble } from '../../api/shapes-settings';
 import { repoAddress } from '../../app/addresses';
@@ -6,7 +8,9 @@ import { Icon, State } from '../../design/Icon';
 import { Time } from '../../design/Time';
 import { NotOffered, Part } from '../settings/parts';
 import { sizeInWords } from '../../app/size';
-import { counted } from '../settings/words';
+
+const DOCTOR = 'blood-source doctor';
+const MAINTENANCE = 'blood-source maintenance run';
 
 export default function ServerSection(props: { data: ServerData }) {
   const status = () => props.data.status;
@@ -15,22 +19,19 @@ export default function ServerSection(props: { data: ServerData }) {
   const asked = () => cache().hits + cache().misses;
   return (
     <>
-      <Part title="This program">
+      <Part title={t.program}>
         <dl class="facts sheet">
           <div>
-            <dt>State</dt>
+            <dt>{t.state}</dt>
             <dd>
               {/* The page itself came from the database, so without one there is no page. */}
-              <Show
-                when={status().ready}
-                fallback={<State name="failed" word="The database takes no changes" />}
-              >
-                <State name="passed" word="Ready" />
+              <Show when={status().ready} fallback={<State name="failed" word={t.stateFailed} />}>
+                <State name="passed" word={t.stateReady} />
               </Show>
             </dd>
           </div>
           <div>
-            <dt>Version</dt>
+            <dt>{t.version}</dt>
             <dd>
               {status().version}
               <Show when={status().commit}>
@@ -40,100 +41,99 @@ export default function ServerSection(props: { data: ServerData }) {
             </dd>
           </div>
           <div>
-            <dt>Schema of the database</dt>
+            <dt>{t.schema}</dt>
             <dd class="num">{status().schema}</dd>
           </div>
           <div>
-            <dt>Public address</dt>
-            <dd>{props.data.public_url ?? 'Not set: public_url in the settings of the server'}</dd>
+            <dt>{t.publicAddress}</dt>
+            <dd>{props.data.public_url ?? t.noPublicAddress}</dd>
           </div>
           <div>
-            <dt>Identity provider</dt>
-            <dd>{props.data.provider ?? 'None'}</dd>
+            <dt>{settings.identityProvider}</dt>
+            <dd>{props.data.provider ?? t.noProvider}</dd>
           </div>
         </dl>
       </Part>
-      <Part title="What is on it">
+      <Part title={t.contents}>
         <dl class="facts sheet">
           <div>
-            <dt>People</dt>
+            <dt>{t.countPeople}</dt>
             <dd class="num">{number(counts().people)}</dd>
           </div>
           <div>
-            <dt>Agents</dt>
+            <dt>{settings.agents}</dt>
             <dd class="num">{number(counts().agents)}</dd>
           </div>
           <div>
-            <dt>Disabled accounts</dt>
+            <dt>{t.countDisabled}</dt>
             <dd class="num">{number(counts().disabled)}</dd>
           </div>
           <div>
-            <dt>Organisations</dt>
+            <dt>{t.countOrganisations}</dt>
             <dd class="num">{number(counts().organisations)}</dd>
           </div>
           <div>
-            <dt>Repositories</dt>
+            <dt>{t.repositories}</dt>
             <dd class="num">
-              {number(counts().repositories)}, {sizeInWords(counts().bytes)}
+              {t.repositoriesAndSize({
+                number: counts().repositories,
+                size: sizeInWords(counts().bytes),
+              })}
             </dd>
           </div>
           <div>
-            <dt>Deleted, can still be restored</dt>
+            <dt>{t.countRestorable}</dt>
             <dd class="num">{number(counts().deleted)}</dd>
           </div>
           <div>
-            <dt>Database</dt>
+            <dt>{t.database}</dt>
             <dd class="num">{sizeInWords(counts().database_bytes)}</dd>
           </div>
         </dl>
       </Part>
-      <Part
-        title="Tidying up"
-        about="Git packs the objects of each repository from time to time. If that fails, nothing is lost, but the repository grows and gets slower."
-      >
-        <Troubles
-          troubles={props.data.maintenance}
-          none="It worked for every repository the last time."
-        />
+      <Part title={t.tidying} about={t.tidyingAbout}>
+        <Troubles troubles={props.data.maintenance} none={t.tidyingFine} />
       </Part>
-      <Part
-        title="Counting commits"
-        about="Pushes are counted for the calendars of commits. A repository that can’t be counted is missing there."
-      >
-        <Troubles troubles={props.data.counting} none="Every repository could be counted." />
+      <Part title={t.counting} about={t.countingAbout}>
+        <Troubles troubles={props.data.counting} none={t.countingFine} />
       </Part>
-      <Part
-        title="Cache of pages"
-        about="What was worked out for a page and is kept in memory. A restart empties it."
-      >
+      <Part title={t.cache} about={t.cacheAbout}>
         <dl class="facts sheet">
           <div>
-            <dt>In use</dt>
+            <dt>{t.cacheUsed}</dt>
             <dd class="num">
-              {sizeInWords(cache().bytes)} of {sizeInWords(cache().limit)}, for{' '}
-              {counted(cache().entries, 'answer')}
+              {t.cacheUsedOf({
+                size: sizeInWords(cache().bytes),
+                limit: sizeInWords(cache().limit),
+                count: cache().entries,
+              })}
             </dd>
           </div>
           <div>
-            <dt>Found there</dt>
+            <dt>{t.cacheFound}</dt>
             <dd class="num">
               {asked() === 0
-                ? 'Nothing was asked yet'
-                : `${Math.round((100 * cache().hits) / asked())} % of ${number(asked())}`}
+                ? t.cacheNotAsked
+                : t.cacheFoundOf({
+                    percent: Math.round((100 * cache().hits) / asked()),
+                    number: asked(),
+                  })}
             </dd>
           </div>
           <div>
-            <dt>Dropped to make room</dt>
+            <dt>{t.cacheDropped}</dt>
             <dd class="num">{number(cache().dropped)}</dd>
           </div>
         </dl>
       </Part>
-      <Part title="On the command line">
+      <Part title={t.commandLine}>
         <p class="prose">
-          <code>blood-source doctor</code> also checks files, rights and settings, and{' '}
-          <code>blood-source maintenance run</code> tidies up at once.
+          {t.commands({
+            doctor: () => <code>{DOCTOR}</code>,
+            maintenance: () => <code>{MAINTENANCE}</code>,
+          })}
         </p>
-        <NotOffered>Passwords of others can only be set there, never here.</NotOffered>
+        <NotOffered>{t.passwordsThere}</NotOffered>
       </Part>
     </>
   );
@@ -163,7 +163,7 @@ function Troubles(props: { troubles: Trouble[]; none: string }) {
                 </span>
                 <span>{trouble.reason}</span>
                 <span class="muted">
-                  <Time at={trouble.at} />, {counted(trouble.failures, 'attempt')}
+                  {t.attempts({ time: () => <Time at={trouble.at} />, count: trouble.failures })}
                 </span>
               </div>
             </li>

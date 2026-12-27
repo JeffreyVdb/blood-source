@@ -1,5 +1,6 @@
 import type { JSX } from '@solidjs/web';
 import * as t from '#texts/file';
+import * as sizes from '#texts/sizes';
 import { Show } from 'solid-js';
 import type { AtFile, FileFacts } from '../../api/shapes-source';
 import { placeAddress } from '../../app/addresses';
@@ -127,7 +128,7 @@ function Facts(props: { file: FileFacts }) {
         <li class="num">{t.lines({ count: props.file.lines })}</li>
       </Show>
       <Show when={props.file.kind !== 'submodule' && props.file.kind !== 'link'}>
-        <li class="num" title={t.bytes({ count: props.file.size })}>
+        <li class="num" title={sizes.bytes({ count: props.file.size })}>
           {sizeInWords(props.file.size)}
         </li>
       </Show>

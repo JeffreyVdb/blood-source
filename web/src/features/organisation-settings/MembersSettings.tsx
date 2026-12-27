@@ -3,6 +3,7 @@ import * as fields from '#texts/fields';
 import * as accounts from '#texts/accounts';
 import * as own from '#texts/members';
 import * as t from '#texts/organisation-settings';
+import * as settings from '#texts/settings';
 import { inWords } from '../../api/client';
 import { change } from '../../api/page';
 import type { ListOf, Member, OrganisationSettingsData, Role } from '../../api/shapes-people';
@@ -103,7 +104,7 @@ export function MembersSettings(props: {
                         : setRemoving(member())
                     }
                   >
-                    {member().name === session().person?.name ? own.leave : t.remove}
+                    {member().name === session().person?.name ? own.leave : settings.remove}
                   </button>
                 </div>
               </li>
@@ -165,7 +166,7 @@ function AddMember(props: { organisation: string }) {
           error={at('member') ?? at('form')}
         />
         <Choices name="role" label={t.role} value="reader" options={ROLES} />
-        <SendButton busy={busy()}>{t.add}</SendButton>
+        <SendButton busy={busy()}>{settings.add}</SendButton>
       </form>
     </section>
   );
@@ -192,7 +193,7 @@ function Remove(props: { organisation: string; member: Member; onClose: () => vo
           })}
         </p>
         <div class="choices">
-          <SendButton busy={busy()}>{t.remove}</SendButton>
+          <SendButton busy={busy()}>{settings.remove}</SendButton>
           <button class="button quiet" type="button" onClick={() => props.onClose()}>
             <Icon name="close" />
             {fields.cancel}

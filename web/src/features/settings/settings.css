@@ -9,6 +9,8 @@
   grid-template-columns: minmax(0, 1fr);
   align-content: start;
   gap: var(--s4);
+  /* Texts have names and addresses in them, and other languages have longer words. */
+  overflow-wrap: break-word;
 }
 @media (min-width: 960px) {
   .settings {
@@ -47,6 +49,10 @@
 }
 .setting > .title:not(:last-child) + .form {
   margin-top: var(--s1);
+}
+/* A long word must not make a form wider than the screen. */
+.settings-main .form {
+  grid-template-columns: minmax(0, 1fr);
 }
 .setting.wide,
 .settings-main > .wide {
