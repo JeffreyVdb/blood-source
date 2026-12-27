@@ -86,7 +86,7 @@ class Merges(example.Example):
         self.sessions = {name: self.sign_in(name) for name in example.PEOPLE}
         with ThreadPoolExecutor(6) as pool:
             jobs = [pool.submit(self.simple, name) for name in SIMPLE]
-            jobs += [pool.submit(self.engine), pool.submit(self.strange), pool.submit(self.empty)]
+            jobs += [pool.submit(self.engine), pool.submit(self.strange), pool.submit(self.empty), pool.submit(self.private_fork)]
             for job in jobs:
                 job.result()
 
@@ -132,6 +132,17 @@ class Merges(example.Example):
                 self.ask("ada", "POST", "repos/ada/facts/labels", {"name": label, "color": color}, 201)
             self.ask("ada", "POST", "repos/ada/facts/milestones", {"title": "0.3"}, 201)
         return tips
+
+    def private_fork(self):
+        """ada/share-it is public, and Cleo has a private fork of it with a branch that nobody else can see."""
+        self.repository("share-it", simple_history())
+        self.ask("cleo", "POST", "repos/ada/share-it/forks", {"name": "quiet"}, 202)
+        self.ask("cleo", "PATCH", "repos/cleo/quiet", {"private": True}, 200)
+        self.quiet("hidden", "1")
+
+    def quiet(self, branch, text):
+        content = base64.b64encode(text.encode()).decode()
+        self.ask("cleo", "POST", "repos/cleo/quiet/contents/hidden.txt", {"content": content, "branch": "main", "new_branch": branch, "message": "Something that is not known yet"}, 201)
 
     def push_line(self, name, branch, line, text):
         """Another commit on a branch, as somebody would push it."""

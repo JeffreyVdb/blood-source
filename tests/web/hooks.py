@@ -63,7 +63,7 @@ class Hooked(example.Example):
         self.start()
         self.sessions = {name: self.sign_in(name) for name in ("ada", "bo")}
         self.ask("ada", "POST", "orgs", {"username": "blood-bank", "visibility": "public"}, 201)
-        for name in ("engine", "pumps", "valves", "keys", "old", "full"):
+        for name in ("engine", "pumps", "valves", "keys", "old", "full", "left"):
             self.add("ada", name, f"An example with webhooks: {name}", False, example.engine() if name == "engine" else example.small(name, example.PEOPLE["ada"]))
         self.add("blood-bank", "fridge", "Keeps it cold", False, example.small("fridge", example.PEOPLE["ada"]))
 
@@ -78,6 +78,10 @@ class Hooked(example.Example):
         self.hook("repos/ada/valves/hooks", "/ok/valves", name="Valves", secret="s3cret", authorization="Bearer s3cret")
         self.hook("repos/ada/keys/hooks", "/ok/keys", name="Keys")
         self.hook("repos/ada/old/hooks", "/ok/old", name="Old")
+        # Bo set it up, and may not administer the repository any more.
+        self.ask("ada", "PUT", "repos/ada/left/collaborators/bo", {"permission": "admin"}, 204)
+        self.left = self.ask("bo", "POST", "repos/ada/left/hooks", {"type": "forgejo", "config": {"url": self.receiver.url("/ok/left"), "content_type": "json"}, "events": ["push"], "active": True}, 201)["id"]
+        self.ask("ada", "PUT", "repos/ada/left/collaborators/bo", {"permission": "write"}, 204)
         for place in ("organisations/blood-bank/hooks", "user/hooks", "admin/hooks"):
             self.send(place, self.hook(place, "/ok", name="Everywhere", events=["push"]))
         self.ask("ada", "PATCH", "repos/ada/old", {"archived": True})
@@ -133,7 +137,7 @@ class Hooked(example.Example):
         self.receiver.server_close()
 
     def people_for_browsers(self):
-        return {**super().people_for_browsers(), "hooks": {"receiver": self.receiver.url(""), "builds": self.builds, "strange": self.strange, "broken": self.broken, "off": self.off}}
+        return {**super().people_for_browsers(), "hooks": {"receiver": self.receiver.url(""), "builds": self.builds, "strange": self.strange, "broken": self.broken, "off": self.off, "left": self.left}}
 
 
 def main():

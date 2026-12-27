@@ -6,10 +6,11 @@ A server with issues, boards, merge requests, reviews, forks, webhooks and check
 - Nothing private is told: every address that the tables in server/src/web/*_tests.blood know is asked, by a
   stranger and by somebody who runs a public repository beside the private one. No answer holds a word of it.
 - A backup, made while people write, holds all of it, and what is restored answers as the server did.
-- A database of the version before issues is brought up to date, and everything works on it.
+- A database of the version before issues is brought up to date, and everything works on it. So does one of the version before 0010.
 """
 
 import json
+import os
 import re
 import shutil
 import sqlite3
@@ -32,6 +33,9 @@ from git.world import World  # noqa: E402
 # Every private text begins with it, in every case.
 WORD = "zqx"
 BEFORE_ISSUES = 5
+BEFORE_RIGHTS = 9
+# A program of the version before, for data that it made itself. Without it the layout of its tables is made here.
+OLDER = os.environ.get("BLOOD_SOURCE_OLDER")
 
 
 def routes():
@@ -83,7 +87,8 @@ class Town:
         """A merge request from the private fork into the public repository. Its branch and its commits are public then."""
         head = self.commit("offer", "plain offer")
         self.w.git("bob", "push", "-q", self.w.url(self.secret, "bob", "http"), "offer", cwd=self.here)
-        self.w.ask("bob", "POST", "repos/bob/open/pulls", {"title": "plain offer", "head": f"{WORD}-org:offer", "base": "main"}, 201)
+        # Only our own API can say that this is wanted.
+        self.ours("POST", "repos/bob/open/pulls", {"title": "plain offer", "head": f"{WORD}-org:offer", "base": "main", "share_head": True})
         return head
 
     def commit(self, branch, text):
@@ -330,7 +335,87 @@ def an_older_database_is_updated(top):
         w.close()
 
 
-TESTS = [nothing_private_is_told, a_backup_holds_everything, an_older_database_is_updated]
+def merge_requests_of_the_version_before_go_on(top):
+    """What was open before rights were asked for again at the moment when they matter works as it did, except where they are missing."""
+    w = World(top, people=("ada", "bob", "carol", "dave"), ssh=False, config='[webhooks]\nallowed_hosts = "127.0.0.1"\n', binary=OLDER)
+    one = "repos/bob/tool"
+    try:
+        w.start()
+        here = w.make("here")
+        number = w.create("tool", private=False)["id"]
+        w.git("bob", "push", "-q", w.url("bob/tool", "bob", "http"), "main", "main:stable", cwd=here)
+        w.ask("bob", "PUT", f"{one}/collaborators/dave", {"permission": "write"}, 204)
+        w.ask("bob", "PUT", f"{one}/collaborators/carol", {"permission": "admin"}, 204)
+        hook = w.ask("carol", "POST", f"{one}/hooks", {"type": "forgejo", "config": {"url": "http://127.0.0.1:9/", "content_type": "json"}, "events": ["push"], "active": True}, 201)["id"]
+        w.ask("carol", "POST", f"{one}/forks", {"name": "fork"}, 202)
+        w.ask("bob", "POST", f"{one}/branch_protections", {"rule_name": "main", "enable_push": True, "required_approvals": 1, "apply_to_admins": True}, 201)
+
+        def write(branch, repo="bob/tool", who="bob"):
+            w.git(None, "checkout", "-q", "-B", branch, "main", cwd=here)
+            (here / branch).write_text(f"{branch}\n")
+            w.git(None, "add", "-A", cwd=here)
+            w.git(None, "commit", "-q", "-m", branch, cwd=here)
+            w.git(who, "push", "-q", w.url(repo, who, "http"), branch, cwd=here)
+            return w.git(None, "rev-parse", "HEAD", cwd=here).stdout.strip()
+
+        heads = [write("approved"), write("elsewhere"), write("waits"), write("forked", "carol/fork", "carol")]
+        for branch, base, who in (("approved", "main", "bob"), ("elsewhere", "stable", "bob"), ("waits", "stable", "bob"), ("carol/fork:forked", "stable", "carol")):
+            w.ask(who, "POST", f"{one}/pulls", {"title": branch, "base": base, "head": branch}, 201)
+        for n in (1, 2):
+            w.ask("dave", "POST", f"{one}/pulls/{n}/reviews", {"event": "APPROVED", "body": "ok"}, 200)
+        w.ask("bob", "PATCH", f"{one}/pulls/2", {"base": "main"}, 201)
+        w.ask("bob", "POST", f"{one}/statuses/{heads[2]}", {"context": "test", "state": "pending"}, 201)
+        w.ask("dave", "POST", f"{one}/pulls/3/merge", {"Do": "merge", "merge_when_checks_succeed": True}, 201)
+        w.ask("carol", "PATCH", "repos/carol/fork", {"private": True}, 200)
+        w.ask("bob", "PUT", f"{one}/collaborators/carol", {"permission": "read"}, 204)
+        for n in range(1, 5):
+            w.ask("bob", "GET", f"{one}/pulls/{n}")
+        w.server.stop()
+        db = sqlite3.connect(w.data / "blood-source.db")
+        with db:
+            if not OLDER:
+                older.go_back(db, BEFORE_RIGHTS)
+            # So the version before left it.
+            db.execute("UPDATE reviews SET is_stale = 0")
+            db.execute("UPDATE webhooks SET is_active = 1")
+        db.close()
+        old = tables(w.data)
+        w.binary = None
+        w.start()
+        kept = tables(w.data)
+        for name, rows in old.items():
+            assert name in kept and len(kept[name]) >= len(rows), name
+        for n, head in enumerate(heads, 1):
+            now = w.ask("bob", "GET", f"{one}/pulls/{n}")
+            assert (now["state"], now["mergeable"], now["head"]["sha"]) == ("open", True, head), (n, now)
+        # An approval counts where it was given for. The order stands, with its token or without one.
+        assert [r["stale"] for n in (1, 2) for r in w.ask("bob", "GET", f"{one}/pulls/{n}/reviews")] == [False, True]
+        assert w.ask("bob", "POST", f"{one}/pulls/2/merge", {"Do": "merge"}, 405)["code"] == "approvals-missing"
+        w.ask("bob", "POST", f"{one}/pulls/1/merge", {"Do": "merge"}, 200)
+        w.ask("bob", "POST", f"{one}/statuses/{heads[2]}", {"context": "test", "state": "success"}, 201)
+        end = time.monotonic() + 20
+        while not w.ask("bob", "GET", f"{one}/pulls/3")["merged"]:
+            assert time.monotonic() < end, "what was asked for before the update did not merge"
+            time.sleep(0.1)
+        # Nobody agreed to more of the private fork, and what is there can be merged.
+        w.git(None, "checkout", "-q", "forked", cwd=here)
+        more = w.commit(here, "more")
+        w.git("carol", "push", "-q", w.url("carol/fork", "carol", "http"), "forked", cwd=here)
+        assert w.ask("bob", "GET", f"{one}/pulls/4")["head"]["sha"] == heads[3] != more
+        w.ask("bob", "POST", f"{one}/pulls/4/merge", {"Do": "merge"}, 200)
+        end = time.monotonic() + 20
+        while w.query("SELECT is_active, off_because FROM webhooks WHERE id = ?", hook) != [(0, "maker")]:
+            assert time.monotonic() < end, "a webhook of somebody without rights goes on"
+            time.sleep(0.1)
+        w.check(number)
+        w.server.stop()
+        command("doctor", "--data", w.data, "--json")
+        return "made by the older program" if OLDER else "of an older layout"
+    finally:
+        w.close()
+
+
+TESTS = [nothing_private_is_told, a_backup_holds_everything, an_older_database_is_updated, merge_requests_of_the_version_before_go_on]
 
 
 def run(test):

@@ -17,6 +17,9 @@ priv const CANCEL: u32 = 11
 priv const UPDATE: u32 = 12
 priv const DELETE_BRANCH: u32 = 13
 priv const RESTORE_BRANCH: u32 = 14
+priv const CREATE_OURS: u32 = 15
+priv const SHARE_HEAD: u32 = 16
+priv const UNSHARE_HEAD: u32 = 17
 
 /// A text of 64 KiB can be six times as long in JSON.
 priv const MOST_JSON: u64 = 524_288
@@ -40,6 +43,9 @@ pub fn routes() -> Vec<bs.web.Route> {
         bs.web.Route { method: .Post, path: "$base/{index}/update", id: UPDATE },
         bs.web.Route { method: .Get, path: "$base/{index}/{head}", id: BY_BRANCHES, policy: http.RoutePolicy { encoding: .Encoded } },
         bs.web.Route { method: .Get, path: "/api/v1/repos/{owner}/{repo}/commits/{ref}/pull", id: OF_COMMIT, policy: http.RoutePolicy { encoding: .Encoded } },
+        bs.web.Route { method: .Post, path: own.clone(), id: CREATE_OURS, policy: long },
+        bs.web.Route { method: .Put, path: "$own/{index}/shared-head", id: SHARE_HEAD },
+        bs.web.Route { method: .Delete, path: "$own/{index}/shared-head", id: UNSHARE_HEAD },
         bs.web.Route { method: .Delete, path: "$own/{index}/branch", id: DELETE_BRANCH },
         bs.web.Route { method: .Post, path: "$own/{index}/branch", id: RESTORE_BRANCH },
     ]
@@ -47,7 +53,7 @@ pub fn routes() -> Vec<bs.web.Route> {
 
 pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
     let action: bs.access.Action = match id {
-        CREATE | EDIT | CANCEL | UPDATE => .Propose,
+        CREATE | CREATE_OURS | EDIT | CANCEL | UPDATE => .Propose,
         MERGE | DELETE_BRANCH | RESTORE_BRANCH => .WriteRepository,
         _ => .ReadRepository,
     }
@@ -55,7 +61,13 @@ pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { h
     match id {
         LIST => list(mut call, at, false)?,
         PINNED => list(mut call, at, true)?,
-        CREATE => create(mut call, at)?,
+        CREATE => create(mut call, at, false)?,
+        CREATE_OURS => create(mut call, at, true)?,
+        // It is the repository of the branch that whoever asks has to be able to write to. The service looks.
+        SHARE_HEAD | UNSHARE_HEAD => {
+            bs.web.from_work(try bs.merges.Merges.share_head(at.who, at.it.id, index(call)?, id == SHARE_HEAD))?
+            bs.web.reply_nothing(mut call)?
+        },
         BY_BRANCHES => {
             let base = std.text.from_utf8_lossy(bs.web.unescape(bs.web.word(call, "index")?))
             let head = std.text.from_utf8_lossy(bs.web.unescape(bs.web.word(call, "head")?))
@@ -308,9 +320,13 @@ priv struct NewPull {
     allow_maintainer_edit: Option<bool>,
     reviewers: Option<Vec<str>>,
     team_reviewers: Option<Vec<str>>,
+    /// Ours: that the commits of a private repository may be shown to everybody who can read this one.
+    share_head: Option<bool>,
 }
 
-priv fn create(mut call: httpd.Call, at: bs.web.At) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+/// `is_ours`: at the address of our own API. Programs written for other forges do not know that anybody has to agree to
+/// something, so at theirs nothing private is ever shown to more people.
+priv fn create(mut call: httpd.Call, at: bs.web.At, is_ours: bool) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
     let n = bs.web.read_large_json<NewPull>(mut call, MOST_JSON)?
     if n.team_reviewers is .Some(teams) && !teams.is_empty() { fail bs.web.refuse(422, .NoTeamReviewers) }
     let reviewers = n.reviewers ?? []
@@ -319,6 +335,7 @@ priv fn create(mut call: httpd.Call, at: bs.web.At) needs { bs.web.Services } fa
     let new = bs.merges.New {
         base: n.base.clone(), head: bs.merges.Head.parse(n.head), title, is_draft, body: n.body ?? "", maintainers_may_edit: n.allow_maintainer_edit,
         assignees: names(n.assignee, n.assignees) ?? [], labels: n.labels ?? [], milestone: n.milestone, due_at: moment(n.due_date)?, reviewers,
+        shares_head: is_ours && n.share_head == .Some(true),
     }
     let number = bs.web.from_work(try bs.merges.Merges.open(at.who, at.it.id, new))?
     reply(mut call, at, 201, one(at, number)?)?

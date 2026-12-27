@@ -32,12 +32,13 @@ priv fn update_head(who: bs.access.Subject, repository: i64, number: i64, by: Op
     if way == .Rebase && !s.allow_update_rebase { fail bs.work.Failure.Forbidden(.MergeMethodOff) }
     await_merge(m)?
     let git = place_of(from)?
+    let road = way_back(who, repository, from)
     for _ in 0..TRIES {
         let now = again(m.id)?
         let tip = head_tip(now)? ?? fail bs.work.Failure.Conflict(.MergeHeadGone)
         let base = tip_of(repository, now.base_branch)? ?? fail bs.work.Failure.Conflict(.NoBaseBranch)
         let (ours, theirs) = (id_of(tip)?, id_of(base)?)
-        if from != repository { asked(try bs.vcs.VersionControl.fetch(git, place_of(repository)?, theirs))? }
+        if carry(road, git, theirs)? is .Some(_) { fail bs.work.Failure.Forbidden(.BasePrivate) }
         if asked(try bs.vcs.VersionControl.is_ancestor(git, theirs, ours))? { return false }
         let new = match way {
             .Merge => updated_by_merge(git, now, ours, theirs, committer, s)?,
@@ -45,6 +46,8 @@ priv fn update_head(who: bs.access.Subject, repository: i64, number: i64, by: Op
         }
         // Then nothing of the branch would be left.
         if new == base { fail bs.work.Failure.Conflict(.NothingToMerge) }
+        // Making the commits took a while, and who may read the two can have changed.
+        if admitted(road)? is .Some(_) { fail bs.work.Failure.Forbidden(.BasePrivate) }
         match try move_head(who, from, m.head_branch, .Some(tip), .Some(new)) {
             .Ok(_) => { let _ = fresh(now)?; return true },
             .Err(.Outdated { .. }) => continue,
@@ -112,7 +115,10 @@ priv fn restore_head(who: bs.access.Subject, repository: i64, number: i64) needs
     let from = m.head_repository_id ?? fail bs.work.Failure.Conflict(.MergeHeadGone)
     let _ = bs.work.allowed(who, from, .WriteRepository)?
     if head_tip(m)? is .Some(_) { fail bs.work.Failure.Conflict(.MergeHeadThere) }
-    if from != repository { asked(try bs.vcs.VersionControl.fetch(place_of(from)?, place_of(repository)?, id_of(m.head_commit)?))? }
+    let (git, last) = (place_of(from)?, id_of(m.head_commit)?)
+    // Usually the fork still has the commit, and nothing goes from one to the other.
+    let is_there = (try bs.vcs.VersionControl.contains_commit(git, last, last)).ok() ?? false
+    if !is_there && carry(way_back(who, repository, from), git, last)? is .Some(_) { fail bs.work.Failure.Forbidden(.BasePrivate) }
     move_head(who, from, m.head_branch, .None, .Some(m.head_commit.clone())) catch {
         bs.pushes.Failure.Outdated { .. } => fail bs.work.Failure.Conflict(.MergeHeadThere),
         e => fail of_push(e),

@@ -115,7 +115,11 @@ test "the page for a new merge request says what would be merged, also from a fo
         assert field(page_of(t, v.erin, "$new?head=dave:fix", 200)?, "problem") == "not-a-related-fork" && !page_of(t, v.erin, new, 200)?.contains("mine")
         let _ = page_of(t, v.erin, "/bob/vault/commit/$tip", 404)?
 
-        let _ = expect(t, v.dave, "POST", VAULT_PULLS, r#"{"title":"From a fork","base":"main","head":"dave:fix","reviewers":["erin"]}"#, 201)?
+        let _ = expect(t, v.dave, "POST", VAULT_PULLS, r#"{"title":"From a fork","base":"main","head":"dave:fix"}"#, 201)?
+        // Dave only reads there, and cannot know that Erin does.
+        let asked = r#"{"reviewers":["erin"]}"#
+        let _ = expect(t, v.dave, "POST", "$VAULT_PULLS/3/requested_reviewers", asked, 422)?
+        let _ = expect(t, t.bob, "POST", "$VAULT_PULLS/3/requested_reviewers", asked, 201)?
         let list = page_of(t, v.erin, "/bob/vault/pulls?asked=erin", 200)?
         assert field(list, "total") == "1" && list.contains("From a fork") && list.contains(r#""head":{"branch":"fix","owner":null,"repository":null"#) && list.contains(r#""review":"waiting""#)
         assert page_of(t, v.dave, "/bob/vault/pulls", 200)?.contains(r#""head":{"branch":"fix","owner":"dave","repository":"mine""#)

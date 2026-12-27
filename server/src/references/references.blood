@@ -69,18 +69,22 @@ pub fn scan(who: bs.access.Subject, from: Source, text: str) needs { sql.Db, std
         if m.id == from.issue { continue }
         closes.insert(m.id, (closes.lookup(m.id) ?? false) || (by_word.lookup(m.word) ?? false))
     }
+    let visible = issues_meant(from.repository, wanted, bs.access.repositories_with_visible_issues(who))?
+    let known: std.Set<i64> = std.Set.new()
+    for m in visible { let _ = known.insert(m.id) }
     let there: std.Set<i64> = std.Set.new()
     for old in bs.work.all<Row>(sql"SELECT id, target_id, closes FROM issue_references WHERE from_issue_id = ${from.issue} AND from_timeline_id IS ${from.entry}")? {
         let id = old.id
         if closes.lookup(old.target_id) is .Some(now) {
             let _ = there.insert(old.target_id)
-            if now != old.closes { let _ = bs.work.run(sql"UPDATE issue_references SET closes = $now WHERE id = $id")? }
+            // Nobody closes what they may not read.
+            if now != old.closes && (!now || known.contains(old.target_id)) { let _ = bs.work.run(sql"UPDATE issue_references SET closes = $now WHERE id = $id")? }
         } else { let _ = bs.work.run(sql"DELETE FROM issue_references WHERE id = $id")? }
     }
     let at = bs.db.now()
     let by = who.account_id()
     let done: std.Set<i64> = std.Set.new()
-    for m in issues_meant(from.repository, wanted, bs.access.repositories_with_visible_issues(who))? {
+    for m in visible {
         if m.id == from.issue || there.contains(m.id) || !done.insert(m.id) { continue }
         let is_closing = closes.lookup(m.id) ?? false
         let _ = bs.work.run(sql"INSERT INTO issue_references (target_id, from_repository_id, from_issue_id, from_timeline_id, closes, actor_id, created_at)

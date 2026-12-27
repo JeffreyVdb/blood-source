@@ -10,13 +10,16 @@ which fills its disk.
 """
 
 import concurrent.futures
+import http.client
 import json
 import os
+import random
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import traceback
 import urllib.parse
@@ -642,6 +645,489 @@ def strangers_learn_nothing(w):
     p.check()
 
 
+# Who may read which commits, and with whose rights something happens later
+
+
+OURS = "/api/blood-source/v1"
+
+
+def ours(w, who, method, path, body=None, want=200, token=None):
+    """The JSON of an answer at an address that only we have."""
+    status, text, _ = w.raw(method, f"{OURS}/{path}", None if body is None else json.dumps(body), Authorization="token " + (token or w.tokens[who]))
+    assert status == want, (method, path, status, text[:500])
+    return json.loads(text) if text else None
+
+
+def make_token(w, who, scopes="all", only=None):
+    """Another token, and its number. `only` limits it to these repositories."""
+    text = w.admin("token", "create", who, "--name", f"more-{time.monotonic_ns()}", "--scopes", scopes)
+    [(number,)] = w.query("SELECT max(id) FROM tokens")
+    if only is not None:
+        execute(w, "UPDATE tokens SET is_limited = 1 WHERE id = ?", number)
+        for repository in only:
+            execute(w, "INSERT INTO token_repositories (token_id, repository_id) VALUES (?, ?)", number, repository)
+    return text, number
+
+
+def with_token(w, token, method, path, body=None, want=None):
+    status, text, _ = w.raw(method, "/api/v1/" + path, None if body is None else json.dumps(body), Authorization="token " + token)
+    assert (status < 400) if want is None else status == want, (method, path, status, text[:500])
+    return json.loads(text) if text else None
+
+
+def of_the_server(w, repository):
+    """The refs that only the server writes."""
+    out = w.git(None, f"--git-dir={w.directory(repository)}", "for-each-ref", "--format=%(refname) %(objectname)", "refs/pull", "refs/blood-source").stdout
+    return sorted(out.splitlines())
+
+
+def paused(w, p, number, who="bob"):
+    """Why it does not follow its branch, or None."""
+    now = ours(w, who, "GET", f"{p.path}/pulls/{number}/brief")["head"]["paused"]
+    return now and now["code"]
+
+
+def settled(w):
+    wait(lambda: followed(w))
+    time.sleep(0.3)
+
+
+def private_commits_stay_private(w):
+    """Commits of a private repository reach a public one only after somebody who may write there said yes."""
+    p = Place(w, "open", private=False)
+    fork = make_fork(w, p, "carol", private=True)
+    w.ask("carol", "PUT", f"{fork.path}/collaborators/bob", {"permission": "read"}, 204)
+    first = fork.write("fix", {"a.txt": lines(9, l1="one")}, push=True)
+    before = of_the_server(w, p.id)
+    wish = {"title": "x", "base": "main", "head": "carol/fork:fix"}
+    # Programs for other forges do not know the question, so there the answer is always no.
+    for body in (wish, {**wish, "share_head": True}):
+        assert p.ask("POST", "pulls", body, 403, who="carol")["code"] == "head-private"
+    assert ours(w, "carol", "POST", f"{p.path}/pulls", wish, 403)["code"] == "head-private"
+    # Reading it is not enough to show it to everybody.
+    assert ours(w, "bob", "POST", f"{p.path}/pulls", {**wish, "share_head": True}, 403)["code"] == "head-private"
+    assert of_the_server(w, p.id) == before and w.query("SELECT count(*) FROM issues") == [(0,)]
+    p.ask("GET", f"git/commits/{first}", want=404)
+    assert ours(w, "carol", "POST", f"{p.path}/pulls", {**wish, "share_head": True}, 201)["number"] == 1
+    assert p.pull(1)["head"]["sha"] == first and paused(w, p, 1) is None
+    second = fork.write("fix", {"a.txt": lines(9, l1="two")}, start=None, push=True)
+    wait(lambda: p.pull(1)["head"]["sha"] == second)
+    # Taken back: what is there stays, and nothing new comes.
+    for who in ("bob", "ada"):
+        w.raw("DELETE", f"{OURS}/{p.path}/pulls/1/shared-head", Authorization="token " + w.tokens[who])
+    ours(w, "carol", "DELETE", f"{p.path}/pulls/1/shared-head", want=204)
+    third = fork.write("fix", {"a.txt": lines(9, l1="three")}, start=None, push=True)
+    settled(w)
+    assert p.pull(1)["head"]["sha"] == second and paused(w, p, 1) == "head-private"
+    p.ask("GET", f"git/commits/{third}", want=404)
+    assert ours(w, "bob", "PUT", f"{p.path}/pulls/1/shared-head", want=403)["code"] == "no-permission"
+    ours(w, "carol", "PUT", f"{p.path}/pulls/1/shared-head", want=204)
+    wait(lambda: p.pull(1)["head"]["sha"] == third)
+    assert paused(w, p, 1) is None
+    # Whoever agreed cannot write there any more, so nobody agrees.
+    w.ask("carol", "PUT", f"{fork.path}/collaborators/bob", {"permission": "write"}, 204)
+    ours(w, "carol", "DELETE", f"{p.path}/pulls/1/shared-head", want=204)
+    ours(w, "bob", "PUT", f"{p.path}/pulls/1/shared-head", want=204)
+    assert paused(w, p, 1) is None
+    w.ask("carol", "PUT", f"{fork.path}/collaborators/bob", {"permission": "read"}, 204)
+    fork.write("fix", {"a.txt": lines(9, l1="four")}, start=None, push=True)
+    settled(w)
+    assert p.pull(1)["head"]["sha"] == third and paused(w, p, 1) == "head-private"
+    # What everybody can see already can be merged.
+    p.merge(1)
+    p.check()
+
+
+def made_private(w):
+    """A fork that becomes private shows nothing new from that moment on, and goes on when it is public again."""
+    p = Place(w, "open", private=False)
+    fork = make_fork(w, p, "carol", private=False)
+    first = fork.write("fix", {"a.txt": lines(9, l1="one")}, push=True)
+    p.open("carol/fork:fix", who="carol")
+    # Shared once, private again: becoming private takes the yes back.
+    w.ask("carol", "PATCH", fork.path, {"private": True}, 200)
+    ours(w, "carol", "PUT", f"{p.path}/pulls/1/shared-head", want=204)
+    w.ask("carol", "PATCH", fork.path, {"private": False}, 200)
+    w.ask("carol", "PATCH", fork.path, {"private": True}, 200)
+    secret = fork.write("fix", {"a.txt": lines(9, l1="secret")}, start=None, push=True)
+    settled(w)
+    seen = p.pull(1)
+    assert seen["head"]["sha"] == first and seen["head"]["repo"] is None and seen["state"] == "open"
+    # Bob may not learn that there is a private repository. Carol may.
+    assert paused(w, p, 1) == "head-not-followed" and paused(w, p, 1, "carol") == "head-private"
+    p.ask("GET", f"git/commits/{secret}", want=404)
+    assert secret not in " ".join(of_the_server(w, p.id))
+    w.server.stop()
+    w.start()
+    settled(w)
+    assert p.pull(1)["head"]["sha"] == first, "a start brings nothing either"
+    w.ask("carol", "PATCH", fork.path, {"private": False}, 200)
+    wait(lambda: p.pull(1)["head"]["sha"] == secret)
+    assert paused(w, p, 1) is None
+    # The other way: a base that became private does not go into a public fork.
+    p.write("main", {"base": "secret\n"}, start=None, push=True)
+    w.ask("bob", "PUT", f"{p.path}/collaborators/carol", {"permission": "write"}, 204)
+    w.ask("bob", "PATCH", p.path, {"private": True}, 200)
+    kept = w.refs(fork.id)
+    for style in ("merge", "rebase"):
+        assert p.ask("POST", f"pulls/1/update?style={style}", want=403, who="carol")["code"] == "base-private"
+    assert w.refs(fork.id) == kept
+    p.check()
+    fork.check()
+
+
+def without_the_author(w):
+    """New commits come for the author. Without their right to read them, none come."""
+    p = Place(w, "base", private=True)
+    w.ask("bob", "PUT", f"{p.path}/collaborators/carol", {"permission": "read"}, 204)
+    source = make_fork(w, p, "ada", "source", private=True)
+    w.ask("ada", "PUT", f"{source.path}/collaborators/carol", {"permission": "read"}, 204)
+    first = source.write("fix", {"a.txt": lines(9, l1="one")}, push=True)
+    p.open("ada/source:fix", who="carol")
+    second = source.write("fix", {"a.txt": lines(9, l1="two")}, start=None, push=True)
+    wait(lambda: p.pull(1)["head"]["sha"] == second)
+    w.ask("ada", "DELETE", f"{source.path}/collaborators/carol", want=204)
+    third = source.write("fix", {"a.txt": lines(9, l1="three")}, start=None, push=True)
+    settled(w)
+    assert p.pull(1)["head"]["sha"] == second != first and paused(w, p, 1, "ada") == "head-unreadable" and paused(w, p, 1) == "head-not-followed"
+    w.ask("ada", "PUT", f"{source.path}/collaborators/carol", {"permission": "read"}, 204)
+    wait(lambda: p.pull(1)["head"]["sha"] == third)
+    p.check()
+
+
+def secret_from_one_moment_on(w):
+    """Pushes, merges and updates while the fork changes who may read it, moves, and goes."""
+    p = Place(w, "open", private=False)
+    fork = make_fork(w, p, "carol", private=False)
+    fork.write("fix", {"n": "0\n"}, push=True)
+    p.open("carol/fork:fix", who="carol")
+    secrets, stop = [], threading.Event()
+
+    def look():
+        # Every look brings the merge request up to date, and so does the thread.
+        while not stop.is_set():
+            w.raw("GET", f"/api/v1/{p.path}/pulls/1", Authorization="token " + w.tokens["bob"])
+            w.raw("POST", f"/api/v1/{p.path}/pulls/1/update", Authorization="token " + w.tokens["carol"])
+
+    with concurrent.futures.ThreadPoolExecutor(3) as pool:
+        looking = [pool.submit(look) for _ in range(3)]
+        try:
+            for n in range(1, 13):
+                fork.push(f"{fork.write('fix', {'n': f'{n}'}, start=None)}:refs/heads/fix")
+                time.sleep(n % 4 * 0.01)
+                w.ask("carol", "PATCH", fork.path, {"private": True}, 200)
+                secrets.append(fork.write("fix", {"n": f"secret {n}"}, start=None))
+                fork.push("fix")
+                time.sleep(n % 3 * 0.02)
+                assert p.pull(1)["head"]["sha"] not in secrets
+                # Public again with something that everybody may see.
+                fork.git("reset", "-q", "--hard", "HEAD~1")
+                fork.push("fix")
+                w.ask("carol", "PATCH", fork.path, {"private": False}, 200)
+        finally:
+            stop.set()
+        for one in looking:
+            one.result()
+    settled(w)
+    there = " ".join(of_the_server(w, p.id))
+    for one in secrets:
+        assert one not in there, "a commit from the time when the fork was private is in the public repository"
+        p.ask("GET", f"git/commits/{one}", want=404)
+    p.check()
+    # It goes to somebody else, and then for good, while it is followed.
+    w.ask("carol", "POST", "orgs", {"username": "guild"}, 201)
+    pushed = [p.pull(1)["head"]["sha"]]
+    for n, (method, path, body) in enumerate([("POST", f"{fork.path}/transfer", {"new_owner": "guild"}), ("DELETE", "repos/guild/fork", None)]):
+        head = fork.write("fix", {"n": f"last {n}"}, start=None)
+        with concurrent.futures.ThreadPoolExecutor(2) as pool:
+            url = w.url("carol/fork" if n == 0 else "guild/fork", "carol", "http")
+            pushing = pool.submit(lambda: w.git("carol", "push", "-q", "--force", url, "fix", cwd=fork.here, ok=None))
+            w.ask("carol", method, path, body)
+            pushing.result()
+        settled(w)
+        assert p.pull(1)["head"]["sha"] in (head, *pushed)
+        pushed.append(head)
+    assert p.pull(1)["head"]["repo"] is None
+    p.merge(1)
+    p.check()
+
+
+def orders_end_with_their_token(w):
+    """Nothing merges with a token that is gone, too old or too narrow, or for somebody who may not sign in."""
+    p = Place(w, "auto")
+    w.ask("bob", "PUT", f"{p.path}/collaborators/carol", {"permission": "write"}, 204)
+
+    def ordered(token=None, who="carol", **more):
+        branch = f"b{w.query('SELECT count(*) FROM issues')[0][0]}"
+        head = p.write(branch, {branch: "1\n"}, push=True)
+        n = p.open(branch, **more)["number"]
+        p.ask("POST", f"statuses/{head}", {"context": "test", "state": "pending"}, 201)
+        with_token(w, token or w.tokens[who], "POST", f"{p.path}/pulls/{n}/merge", {"Do": "merge", "merge_when_checks_succeed": True}, 201)
+        return n, head
+
+    def passes(n, head):
+        p.ask("POST", f"statuses/{head}", {"context": "test", "state": "success"}, 201)
+        wait(lambda: p.kinds(n)[-1] in ("merged", "auto-merge-ended"))
+        return p.timeline(n)[-1][2].get("reason", "merged")
+
+    token, _ = make_token(w, "carol")
+    assert passes(*ordered(token)) == "merged"
+    token, number = make_token(w, "carol")
+    order = ordered(token)
+    execute(w, "DELETE FROM tokens WHERE id = ?", number)
+    assert passes(*order) == "token"
+    token, number = make_token(w, "carol")
+    order = ordered(token)
+    execute(w, "UPDATE tokens SET expires_at = 1 WHERE id = ?", number)
+    assert passes(*order) == "token"
+    token, number = make_token(w, "carol", only=[p.id])
+    assert passes(*ordered(token)) == "merged"
+    order = ordered(token)
+    execute(w, "DELETE FROM token_repositories WHERE token_id = ?", number)
+    assert passes(*order) == "rights"
+    token, number = make_token(w, "carol")
+    order = ordered(token)
+    execute(w, "UPDATE tokens SET scopes = 'read:repository' WHERE id = ?", number)
+    assert passes(*order) == "rights"
+    token, _ = make_token(w, "carol")
+    order = ordered(token)
+    w.admin("person", "disable", "carol")
+    assert passes(*order) == "rights"
+    w.admin("person", "enable", "carol")
+    assert w.query("SELECT count(*) FROM auto_merges") == [(0,)]
+    p.check()
+
+
+def orders_end_with_the_words(w):
+    """Whoever asked for a merge has read the title, the text and that it was ready."""
+    p = Place(w, "words", private=False)
+    fork = make_fork(w, p, "carol", private=False)
+
+    def ordered(n):
+        head = fork.write(f"b{n}", {f"b{n}": "1\n"}, push=True)
+        p.open(f"carol/fork:b{n}", who="carol")
+        p.ask("POST", f"statuses/{head}", {"context": "test", "state": "pending"}, 201)
+        p.merge(n, want=201, merge_when_checks_succeed=True)
+        return head
+
+    for n, (who, change, reason) in enumerate([
+        ("carol", {"title": "Another"}, "edited"), ("carol", {"body": "closes #1"}, "edited"), ("carol", {"title": "WIP: Merge carol/fork:b3"}, "draft"),
+        ("bob", {"title": "WIP: Merge carol/fork:b4"}, "draft"), ("bob", {"title": "Better"}, None), ("carol", {"title": "Merge carol/fork:b6"}, None),
+    ], 1):
+        head = ordered(n)
+        p.ask("PATCH", f"pulls/{n}", change, 201, who=who)
+        ended = [detail for kind, _, detail in p.timeline(n) if kind == "auto-merge-ended"]
+        assert ended == ([{"reason": reason}] if reason else []), (n, p.timeline(n))
+        p.ask("POST", f"statuses/{head}", {"context": "test", "state": "success"}, 201)
+        if reason:
+            settled(w)
+            assert not p.pull(n)["merged"]
+        else:
+            wait(lambda: p.pull(n)["merged"])
+    p.check()
+
+
+def add_issue(w, repository, number, who="bob"):
+    execute(w, "INSERT INTO issues (repository_id, number, is_merge, title, body, author_id, created_at, updated_at) VALUES (?, ?, 0, 'i', '', (SELECT id FROM accounts WHERE name = ?), 1, 1)",
+            repository, number, who)
+    execute(w, "INSERT INTO issue_numbers (repository_id, last) VALUES (?, ?) ON CONFLICT DO UPDATE SET last = ?", repository, number, number)
+
+
+def tokens_close_what_they_may(w):
+    """A merge closes issues with the token that merged, also when the server dies between Git and its record."""
+    p, other = Place(w, "closing"), Place(w, "other")
+    for number in range(1, 6):
+        add_issue(w, p.id, number)
+        add_issue(w, other.id, number)
+    is_open = lambda repository, number: w.query("SELECT closed_at IS NULL FROM issues WHERE repository_id = ? AND number = ?", repository, number) == [(1,)]
+    tokens = [make_token(w, "bob", "write:repository"), make_token(w, "bob", only=[p.id]), make_token(w, "bob"), make_token(w, "bob", "write:repository"), make_token(w, "bob")]
+    expected = [(False, False), (True, False), (True, True), (False, False), (True, True)]
+    for n, ((token, number), (here, there)) in enumerate(zip(tokens, expected), 1):
+        head = p.write(f"b{n}", {f"b{n}": "1\n"}, start="main", push=True)
+        made = p.open(f"b{n}", body=f"closes #{n} and closes bob/other#{n}")["number"]
+        if n <= 3:
+            with_token(w, token, "POST", f"{p.path}/pulls/{made}/merge", {"Do": "fast-forward-only"}, 200)
+        else:
+            # What a kill leaves after Git moved the branch and before the database knows.
+            settled(w)
+            p.pull(made)
+            w.server.kill()
+            [(issue,)] = w.query("SELECT id FROM issues WHERE repository_id = ? AND number = ?", p.id, made)
+            old = p.git("rev-parse", "main")
+            push = execute(w, "INSERT INTO pushes (repository_id, account_id, via, token_id, started_at, state) VALUES (?, (SELECT id FROM accounts WHERE name = 'bob'), 'api', ?, 1, 'open')", p.id, number)
+            execute(w, "INSERT INTO proposed_changes (push_id, name, old_target, new_target, is_forced) VALUES (?, 'refs/heads/main', ?, ?, 0)", push, old, head)
+            execute(w, "INSERT INTO merge_intents (push_id, issue_id, method, head_commit, new_target) VALUES (?, ?, 'fast-forward-only', ?, ?)", push, issue, head, head)
+            w.git(None, f"--git-dir={w.directory(p.id)}", "update-ref", "refs/heads/main", head)
+            w.start()
+        wait(lambda: p.pull(made)["merged"])
+        assert (not is_open(p.id, n), not is_open(other.id, n)) == (here, there), n
+        p.git("checkout", "-q", "-B", "main", head)
+    p.check()
+
+
+def nobody_closes_what_they_cannot_see(w):
+    """A text can keep a reference to something its editor may not read. It cannot begin to close it."""
+    p, secret = Place(w, "seen"), Place(w, "secret", private=True)
+    w.ask("bob", "PUT", f"{p.path}/collaborators/carol", {"permission": "write"}, 204)
+    for number in (1, 2):
+        add_issue(w, secret.id, number)
+    p.write("fix", {"f": "1\n"}, push=True)
+    n = p.open("fix", body="See bob/secret#1, and closes bob/secret#2")["number"]
+    closing = lambda: w.query("SELECT i.number, f.closes FROM issue_references f JOIN issues i ON i.id = f.target_id WHERE i.repository_id = ? ORDER BY i.number", secret.id)
+    assert closing() == [(1, 0), (2, 1)]
+    p.ask("PATCH", f"pulls/{n}", {"body": "closes bob/secret#1, closes bob/secret#2"}, 201, who="carol")
+    assert closing() == [(1, 0), (2, 1)]
+    p.merge(n)
+    assert w.query("SELECT number, closed_at IS NULL FROM issues WHERE repository_id = ? ORDER BY number", secret.id) == [(1, 1), (2, 0)]
+
+
+def handed_over(w):
+    """After a transfer nothing happens that the earlier owner's people were trusted with."""
+    w.ask("bob", "POST", "orgs", {"username": "club"}, 201)
+    p = Place(w, "moving", private=False)
+    fork = make_fork(w, p, "carol", private=False)
+    head = fork.write("fix", {"f": "1\n"}, push=True)
+    n = p.open("carol/fork:fix", who="carol", allow_maintainer_edit=True)["number"]
+    p.ask("POST", f"statuses/{head}", {"context": "test", "state": "pending"}, 201)
+    p.merge(n, want=201, merge_when_checks_succeed=True)
+    [(issue, may)] = w.query("SELECT issue_id, maintainers_may_edit FROM merge_requests")
+    assert may == 1
+    w.ask("bob", "POST", f"{p.path}/transfer", {"new_owner": "club"})
+    assert w.query("SELECT count(*) FROM auto_merges") == [(0,)] and p.timeline(n)[-1][2] == {"reason": "transferred"}, p.timeline(n)
+    assert w.query("SELECT maintainers_may_edit FROM merge_requests WHERE issue_id = ?", issue) == [(0,)]
+    w.check(p.id)
+
+
+def merged_by_hand_by_the_rules(w):
+    """Saying that something was merged needs what merging needs, and a commit that can have done it."""
+    p = Place(w, "hand")
+    p.settings(allow_by_hand=1)
+    w.ask("bob", "PUT", f"{p.path}/collaborators/carol", {"permission": "write"}, 204)
+    old = p.write("main", {"old": "1\n"}, start=None, push=True)
+    p.write("main", {"old": "2\n"}, start=None, push=True)
+    add_issue(w, p.id, 1)
+    p.write("fix", {"f": "1\n"}, push=True)
+    n = p.open("fix", who="carol", body="closes #1")["number"]
+    parted = p.git("rev-parse", "main")
+    for commit in (old, parted):
+        assert p.merge(n, "manually-merged", want=405, who="carol", MergeCommitID=commit)["code"] == "commit-too-old"
+    p.write("main", {"later": "1\n"}, start=None, push=True)
+    squashed = p.git("rev-parse", "main")
+    p.ask("POST", "branch_protections", {"rule_name": "main", "enable_push": True, "required_approvals": 1}, 201)
+    assert p.merge(n, "manually-merged", want=405, who="carol", MergeCommitID=squashed)["code"] == "approvals-missing"
+    p.ask("PATCH", "branch_protections/main", {"required_approvals": 0, "enable_merge_whitelist": True, "merge_whitelist_usernames": ["bob"]}, 200)
+    assert p.merge(n, "manually-merged", want=405, who="carol", MergeCommitID=squashed)["code"] == "may-not-merge"
+    assert w.query("SELECT closed_at FROM issues WHERE number = 1 AND repository_id = ?", p.id) == [(None,)] and p.pull(n)["state"] == "open"
+    p.merge(n, "manually-merged", MergeCommitID=squashed)
+    assert p.pull(n)["merged"]
+    p.check()
+
+
+def nothing_is_kept_in_vain(w):
+    """An opening that is refused leaves nothing in Git."""
+    p = Place(w, "vain", private=False)
+    fork = make_fork(w, p, "carol", private=False)
+    head = fork.write("fix", {"f": "1\n"}, push=True)
+    p.write("own", {"o": "1\n"}, push=True)
+    before = of_the_server(w, p.id)
+    for who, more, status in [
+        ("carol", {"reviewers": ["nobody"]}, 422), ("carol", {"reviewers": ["carol"]}, 422), ("ada", {"labels": [77]}, 422),
+        ("ada", {"assignees": ["nobody"]}, 422), ("ada", {"milestone": 9}, 422),
+    ]:
+        for name in ("carol/fork:fix", "own") if who == "ada" else ("carol/fork:fix",):
+            p.ask("POST", "pulls", {"title": "x", "base": "main", "head": name, **more}, status, who=who)
+            assert of_the_server(w, p.id) == before, (who, more)
+    p.ask("GET", f"git/commits/{head}", want=404)
+    # Two at once: one is refused after its commits came, and what the other needs stays.
+    with concurrent.futures.ThreadPoolExecutor(6) as pool:
+        send = lambda _: w.raw("POST", f"/api/v1/{p.path}/pulls", json.dumps({"title": "x", "base": "main", "head": "carol/fork:fix"}), Authorization="token " + w.tokens["carol"])[0]
+        answers = sorted(pool.map(send, range(6)))
+    assert answers == [201] + [409] * 5, answers
+    kept = [line for line in of_the_server(w, p.id) if line not in before]
+    assert sorted(line.split()[0].split("/")[1] for line in kept if "/kept/" not in line) == ["blood-source", "pull"]
+    assert len([line for line in kept if "/kept/" in line]) == 1, kept
+    p.check()
+
+
+def rights_survive_kills(w):
+    """The server dies while somebody changes who may read, shows commits, opens and hands over. Each is whole or not there."""
+    rng = random.Random(seed := random.randrange(1 << 32))
+    print(f"        seed {seed}", flush=True)
+    for name in ("acme", "guild"):
+        w.ask("bob", "POST", "orgs", {"username": name}, 201)
+    p = Place(w, "open", private=False)
+    fork = make_fork(w, p, "carol", private=True)
+    say = lambda who, method, path, body=None: w.raw(method, path, None if body is None else json.dumps(body), Authorization="token " + w.tokens[who])[0]
+    share = f"{OURS}/{p.path}/pulls"
+    secrets, opened, moved = [], {}, {}
+
+    def play(n):
+        """One round. Answers what was told before the server died."""
+        try:
+            branch = f"b{n}"
+            wish = {"title": branch, "base": "main", "head": f"carol/fork:{branch}", "share_head": True}
+            opened[branch] = say("carol", "POST", share, wish)
+            number = next((x["number"] for x in p.ask("GET", "pulls?state=open&limit=50") if x["title"] == branch), None)
+            if number and opened[branch] == 201 and say("carol", "DELETE", f"{share}/{number}/shared-head") == 204:
+                secrets.append(fork.git("rev-parse", f"secret{n}"))
+                fork.push(f"secret{n}:refs/heads/{branch}", ok=None)
+                p.pull(number)
+        except (OSError, http.client.HTTPException, AssertionError):
+            pass
+
+    def hand_over(n, after):
+        time.sleep(after)
+        try:
+            moved[n] = say("bob", "POST", f"/api/v1/repos/acme/box{n}/transfer", {"new_owner": "guild"})
+        except (OSError, http.client.HTTPException):
+            pass
+
+    rounds = 10
+    for n in range(rounds):
+        fork.write(f"b{n}", {f"b{n}": "1\n"}, push=True)
+        fork.write(f"secret{n}", {f"b{n}": "2\n"}, start=f"b{n}")
+        w.ask("bob", "POST", "orgs/acme/repos", {"name": f"box{n}", "private": True, "auto_init": True}, 201)
+        w.ask("bob", "POST", f"repos/acme/box{n}/branch_protections", {"rule_name": "main", "enable_push": True, "enable_push_whitelist": True, "push_whitelist_teams": ["Writers"]}, 201)
+    for n in range(rounds):
+        with concurrent.futures.ThreadPoolExecutor(2) as pool:
+            begin, until = time.monotonic(), 0.05 + rng.random() * 0.6
+            playing = [pool.submit(play, n), pool.submit(hand_over, n, max(0, until - rng.random() * 0.02))]
+            time.sleep(max(0, begin + until - time.monotonic()))
+            w.server.kill()
+            for one in playing:
+                one.result()
+        w.start()
+        settled(w)
+        there = " ".join(of_the_server(w, p.id))
+        for one in secrets:
+            assert one not in there, "a commit came after its owner took the yes back"
+        for branch, status in opened.items():
+            rows = w.query("SELECT m.shared_by IS NOT NULL, m.head_commit FROM merge_requests m JOIN issues i ON i.id = m.issue_id WHERE i.title = ?", branch)
+            assert len(rows) <= 1 and (rows or status != 201), (branch, status)
+            assert not rows or rows[0][1] == fork.git("rev-parse", branch)
+        for number in range(n + 1):
+            [(owner, roles)] = w.query("""SELECT a.name, (SELECT count(*) FROM protected_branch_lists l JOIN protected_branches b ON b.id = l.protection_id WHERE b.repository_id = r.id)
+                                          FROM repositories r JOIN accounts a ON a.id = r.owner_id WHERE r.name = ?""", f"box{number}")
+            assert (owner, roles) in (("acme", 1), ("guild", 0)) and (owner == "guild" or moved.get(number) != 202), (number, owner, roles)
+        p.check()
+        fork.check()
+    print(f"        {sum(s == 201 for s in opened.values())} opened, {len(secrets)} taken back, {sum(s == 202 for s in moved.values())} handed over before the kill", flush=True)
+
+
+def copying_goes_one_way(w):
+    """Only `bs.repositories.pass` may let commits go from one repository into another, besides making a fork."""
+    root = Path(__file__).resolve().parents[2] / "server" / "src"
+    found = []
+    for file in sorted(root.rglob("*.blood")):
+        if file.name.endswith("_tests.blood"):
+            continue
+        for line in file.read_text(encoding="utf-8").splitlines():
+            if re.search(r"VersionControl\.(fetch|copy_branch)\(|Copies\.bring\(|\bbeside = ", line) and not line.strip().startswith("//"):
+                found.append((str(file.relative_to(root)), "pass(" in line))
+    # Making a fork, asking Git about two repositories without copying anything, and the two that pass.
+    assert found == [("forks/forks.blood", True), ("merges/opening.blood", False), ("merges/passing.blood", True), ("repositories/forking.blood", False)], found
+
+
 # At the same moment
 
 
@@ -896,7 +1382,10 @@ def main():
     tests = [*both_formats(every_method), *both_formats(what_git_refuses), *both_formats(blanks_can_be_ignored), *both_formats(races)]
     tests += [(t.__name__, t) for t in (opening, lists_and_reading, following, branches, merged_by_hand, closing_issues, forks, nobody_gives_away_what_is_not_theirs,
                                         strangers_learn_nothing, automatically, nothing_changes_during_a_merge, taken_back_in_time,
-                                        earlier_heads_come_back, deleted_for_good, a_killed_server_still_merges_by_itself)]
+                                        earlier_heads_come_back, deleted_for_good, a_killed_server_still_merges_by_itself,
+                                        private_commits_stay_private, made_private, without_the_author, secret_from_one_moment_on, orders_end_with_their_token,
+                                        orders_end_with_the_words, tokens_close_what_they_may, nobody_closes_what_they_cannot_see, handed_over,
+                                        merged_by_hand_by_the_rules, nothing_is_kept_in_vain, rights_survive_kills, copying_goes_one_way)]
     tests = [(name, test) for name, test in tests if not words or any(word in name for word in words)]
     top = Path(tempfile.mkdtemp(prefix="bs-merges-"))
 

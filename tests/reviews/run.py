@@ -364,6 +364,66 @@ class Own(Case):
         self.own("dave", "DELETE", seen(None), want=204)
 
 
+class Limited(Case):
+    def test_a_token_for_other_repositories(self):
+        """One that is for repositories only reads who wrote what there. None reads a private repository that it does not name."""
+        pull = self.merge_request(private=True)
+        self.ask("dave", "POST", f"{pull}/reviews", {"event": "COMMENT", "body": "One", "comments": [{"path": "a.txt", "body": "Hm", "new_position": 3}]})
+        review = self.ask("dave", "GET", f"{pull}/reviews")[0]["id"]
+        line = self.ask("dave", "GET", f"{pull}/reviews/{review}/comments")[0]["id"]
+        self.create("other", private=True)
+        self.tokens["narrow"] = self.admin("token", "create", "bob", "--name", "narrow", "--scopes", "all").strip()
+        self.database(("UPDATE tokens SET is_limited = 1 WHERE name = 'narrow'",),
+                      ("INSERT INTO token_repositories (token_id, repository_id) SELECT t.id, r.id FROM tokens t, repositories r WHERE t.name = 'narrow' AND r.name = 'other'",))
+        self.tokens["fitting"] = self.admin("token", "create", "bob", "--name", "fitting", "--scopes", "write:repository,write:issue").strip()
+        self.database(("UPDATE tokens SET is_limited = 1 WHERE name = 'fitting'",),
+                      ("INSERT INTO token_repositories (token_id, repository_id) SELECT t.id, r.id FROM tokens t, repositories r WHERE t.name = 'fitting' AND r.name = 'tool'",))
+        self.assertEqual([r["user"]["login"] for r in self.ask("fitting", "GET", f"{pull}/reviews")], ["dave"])
+        self.assertEqual([c["user"]["login"] for c in self.ask("fitting", "GET", f"{pull}/reviews/{review}/comments")], ["dave"])
+        self.assertIn('"author":"dave"', json.dumps(self.own("fitting", "GET", f"{pull}/conversations"), separators=(",", ":")))
+        self.assertEqual(self.ask("fitting", "POST", f"{pull}/comments/{line}/replies", {"body": "Yes"}, 201)["user"]["login"], "bob")
+        for who in ("narrow", "carol"):
+            for method, path, body in [
+                ("GET", f"{pull}/reviews", None), ("GET", f"{pull}/reviews/{review}", None), ("GET", f"{pull}/reviews/{review}/comments", None),
+                ("POST", f"{pull}/reviews", {"event": "COMMENT", "body": "x"}), ("POST", f"{pull}/requested_reviewers", {"reviewers": ["dave"]}),
+                ("POST", f"repos/bob/tool/pulls/comments/{line}/resolve", None), ("POST", f"{pull}/comments/{line}/replies", {"body": "x"}),
+            ]:
+                self.ask(who, method, path, body, 404)
+            self.own(who, "GET", f"{pull}/conversations", want=404)
+
+    def test_reactions_where_it_is_locked(self):
+        pull = self.merge_request()
+        comment = self.ask("dave", "POST", "repos/bob/tool/issues/1/comments", {"body": "x"}, 201)["id"]
+        places = ["repos/bob/tool/issues/1/reactions", f"repos/bob/tool/issues/comments/{comment}/reactions"]
+        for place in places:
+            self.ask("dave", "POST", place, {"content": "heart"}, 201)
+        self.database(("UPDATE issues SET locked_at = 1 WHERE id = ?", self.issue))
+        for place in places:
+            self.assertEqual(self.ask("dave", "POST", place, {"content": "+1"}, 403)["code"], "conversation-locked", place)
+            self.ask("erin", "POST", place, {"content": "+1"}, 201)
+            # Taking back one's own says nothing new.
+            self.ask("dave", "DELETE", place, {"content": "heart"}, 200)
+            self.assertEqual([r["user"]["login"] for r in self.ask(None, "GET", place)], ["erin"])
+        self.assertTrue(pull)
+
+    def test_who_can_be_asked(self):
+        """Asking for a review tells nobody who else can read a private repository, or who runs the server."""
+        self.merge_request(private=True, author="dave")
+        path = "repos/bob/tool/pulls/1/requested_reviewers"
+        self.ask("bob", "PUT", "repos/bob/tool/collaborators/carol", {"permission": "read"}, 204)
+        # Dave only reads. Ada runs the server, and Carol reads too: neither shows anywhere.
+        answers = {name: self.ask("dave", "POST", path, {"reviewers": [name]}, 422) for name in ("ada", "carol", "nobody")}
+        self.assertEqual({a["code"] for a in answers.values()}, {"bad-reviewer"}, answers)
+        self.ask("dave", "POST", path, {"reviewers": ["bob"]}, 201)
+        self.ask("carol", "POST", "repos/bob/tool/issues/1/comments", {"body": "Here"}, 201)
+        self.ask("dave", "POST", path, {"reviewers": ["carol"]}, 201)
+        # Whoever writes there knows whom to ask, but not who runs the server.
+        self.ask("erin", "POST", path, {"reviewers": ["carol"]}, 201)
+        self.assertEqual(self.ask("erin", "POST", path, {"reviewers": ["ada"]}, 422)["code"], "bad-reviewer")
+        self.assertEqual(self.ask("bob", "PATCH", "repos/bob/tool/issues/1", {"assignees": ["ada"]}, 422)["code"], "not-assignable")
+        self.ask("ada", "PATCH", "repos/bob/tool/issues/1", {"assignees": ["ada"]}, 201)
+
+
 class Secrets(Case):
     def requests(self, pull, review, line):
         """Every address with something to read or to change, for this review and this comment."""

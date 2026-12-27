@@ -53,6 +53,8 @@ pub enum Problem {
     /// For who proved with an identity that the account is theirs.
     Disabled,
     Throttled { seconds: i64 },
+    /// Somebody asked for many names in a short time.
+    AskedTooOften { seconds: i64 },
     BadPassword,
     BadReturnAddress,
     /// The session has gone on for too long to prove that the person is still the same.
@@ -103,7 +105,7 @@ pub fn Problem.sort(p: Problem) -> Sort {
         .AlreadyMember | .IdentityTaken | .LastWayIn | .TokenNameTaken | .KeyTaken | .TooMany { .. } => .Conflict,
         .BadName(_) | .BadText { .. } | .BadWebsite | .BadEmail | .WrongKind | .AgentBeyondPerson | .BadExpiry { .. } => .Invalid,
         .BadPassword | .BadReturnAddress | .BadScope { .. } | .BadKey(_) => .Invalid,
-        .Throttled { .. } => .TooOften,
+        .Throttled { .. } | .AskedTooOften { .. } => .TooOften,
         .Busy | .Database(.Busy) | .Database(.Timeout) => .Later,
         .Database(_) => .Broken,
     }
@@ -141,6 +143,7 @@ pub fn Problem.code(p: Problem) -> bs.errors.Code {
         .WrongPassword => .WrongPassword,
         .Disabled => .Disabled,
         .Throttled { seconds } => .Throttled { seconds },
+        .AskedTooOften { seconds } => .AskedTooOften { seconds },
         .BadPassword => .BadPassword,
         .BadReturnAddress => .BadReturnAddress,
         .SignInAgain => .SignInAgain,

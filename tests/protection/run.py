@@ -239,6 +239,89 @@ class Rules(Case):
         w.ask("bob", "POST", "repos/acme/tool/contents/c", body, 201)
 
 
+    def test_roles_after_a_transfer(self):
+        """A rule names the roles of one organisation. In another one they mean nobody, and never everybody."""
+        w = self.world(ssh=False)
+        for name in ("acme", "guild"):
+            w.ask("bob", "POST", "orgs", {"username": name}, 201)
+        teams = {t["name"]: t["id"] for t in w.ask("bob", "GET", "orgs/guild/teams")}
+        w.ask("bob", "PUT", f"teams/{teams['Writers']}/members/carol", None, 204)
+        w.ask("bob", "POST", "orgs/acme/repos", {"name": "tool", "private": True, "auto_init": True}, 201)
+        w.ask("bob", "PUT", "repos/acme/tool/collaborators/dave", {"permission": "write"}, 204)
+        lists = {"enable_push": True, "enable_push_whitelist": True, "push_whitelist_teams": ["Writers"], "enable_merge_whitelist": True, "merge_whitelist_teams": ["Writers"]}
+        w.ask("bob", "POST", "repos/acme/tool/branch_protections", {"rule_name": "main", **lists}, 201)
+        w.ask("bob", "POST", "repos/acme/tool/branch_protections", {"rule_name": "both", **lists, "push_whitelist_usernames": ["dave"]}, 201)
+        w.ask("bob", "POST", "repos/acme/tool/transfer", {"new_owner": "guild"}, 202)
+        rules = {r["rule_name"]: r for r in w.ask("bob", "GET", "repos/guild/tool/branch_protections")}
+        for name, people in (("main", []), ("both", ["dave"])):
+            rule = rules[name]
+            self.assertEqual((rule["enable_push_whitelist"], rule["push_whitelist_teams"], rule["push_whitelist_usernames"]), (True, [], people))
+            self.assertEqual((rule["enable_merge_whitelist"], rule["merge_whitelist_teams"]), (True, []))
+        body = {"content": "eA==", "branch": "main"}
+        for who in ("carol", "dave", "bob"):
+            self.refused(w, who, "POST", "repos/guild/tool/contents/a", body, 403, "branch-protected")
+
+
+class Merging(Case):
+    """What approvals are good for."""
+
+    def branch(self, w, here, name, files, start="main", who="carol"):
+        w.git(None, "checkout", "-q", "-B", name, start, cwd=here)
+        for path in files:
+            (here / path).write_text(f"{path}\n")
+            w.git(None, "add", "-A", cwd=here)
+            w.git(None, "commit", "-q", "-m", path, cwd=here)
+        w.git(who, "push", "-q", "--force", w.url("bob/tool", who, "http"), name, cwd=here)
+
+    def test_an_approval_is_for_one_base(self):
+        w = self.world(ssh=False)
+        _, here = self.tool(w)
+        w.ask("bob", "PUT", f"{ONE}/collaborators/dave", {"permission": "write"}, 204)
+        w.ask("bob", "POST", RULES, {"rule_name": "main", "required_approvals": 1, "block_on_rejected_reviews": True, "apply_to_admins": True}, 201)
+        self.branch(w, here, "dev", ["large"])
+        self.branch(w, here, "fix", ["small"], "dev")
+        n = w.ask("carol", "POST", f"{ONE}/pulls", {"title": "t", "base": "dev", "head": "fix"}, 201)["number"]
+        one = f"{ONE}/pulls/{n}"
+        w.ask("dave", "POST", f"{one}/reviews", {"event": "APPROVED", "body": "ok"}, 200)
+        stale = lambda: [r["stale"] for r in w.ask("bob", "GET", f"{one}/reviews")]
+        self.assertEqual(stale(), [False])
+        w.ask("carol", "PATCH", one, {"base": "main"}, 201)
+        self.assertEqual(stale(), [True])
+        self.refused(w, "carol", "POST", f"{one}/merge", {"Do": "merge"}, 405, "approvals-missing")
+        # Back where it was given for, it counts again. A wish for changes goes along everywhere.
+        w.ask("carol", "PATCH", one, {"base": "dev"}, 201)
+        self.assertEqual(stale(), [False])
+        w.ask("dave", "POST", f"{one}/reviews", {"event": "REQUEST_CHANGES", "body": "no"}, 200)
+        w.ask("carol", "PATCH", one, {"base": "main"}, 201)
+        w.ask("bob", "POST", f"{one}/reviews", {"event": "APPROVED"}, 200)
+        self.refused(w, "carol", "POST", f"{one}/merge", {"Do": "merge"}, 405, "changes-asked")
+        w.ask("dave", "POST", f"{one}/reviews", {"event": "APPROVED"}, 200)
+        w.ask("carol", "POST", f"{one}/merge", {"Do": "merge"}, 200)
+
+    def test_whoever_pushed_last(self):
+        w = self.world(ssh=False)
+        _, here = self.tool(w)
+        w.ask("bob", "PUT", f"{ONE}/collaborators/dave", {"permission": "write"}, 204)
+        rule = w.ask("bob", "POST", RULES, {"rule_name": "main", "required_approvals": 1}, 201)
+        self.assertIs(rule["ignore_pusher_approvals"], False)
+        self.branch(w, here, "fix", ["one"])
+        self.branch(w, here, "own", ["two"], who="dave")
+        for head in ("fix", "own"):
+            n = w.ask("carol", "POST", f"{ONE}/pulls", {"title": head, "base": "main", "head": head}, 201)["number"]
+            if head == "fix":
+                # Dave adds something to it, and approves that.
+                self.branch(w, here, "fix", ["more"], "fix", who="dave")
+            w.ask("bob", "GET", f"{ONE}/pulls/{n}")
+            w.ask("dave", "POST", f"{ONE}/pulls/{n}/reviews", {"event": "APPROVED"}, 200)
+        self.assertIs(w.ask("bob", "PATCH", f"{RULES}/main", {"ignore_pusher_approvals": True}, 200)["ignore_pusher_approvals"], True)
+        for n in (1, 2):
+            self.refused(w, "carol", "POST", f"{ONE}/pulls/{n}/merge", {"Do": "merge"}, 405, "approvals-missing")
+        w.ask("bob", "POST", f"{ONE}/pulls/1/reviews", {"event": "APPROVED"}, 200)
+        w.ask("carol", "POST", f"{ONE}/pulls/1/merge", {"Do": "merge"}, 200)
+        w.ask("bob", "PATCH", f"{RULES}/main", {"ignore_pusher_approvals": False}, 200)
+        w.ask("carol", "POST", f"{ONE}/pulls/2/merge", {"Do": "merge"}, 200)
+
+
 class Statuses(Case):
     def test_reporting_and_reading(self):
         w = self.world(ssh=False)

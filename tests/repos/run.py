@@ -37,7 +37,7 @@ GIT = {"PATH": os.environ["PATH"], "HOME": "/nonexistent", "GIT_CONFIG_GLOBAL": 
        "GIT_AUTHOR_DATE": "1700000000 +0130", "GIT_COMMITTER_DATE": "1700000000 +0130"}
 # Forgejo sends it too, although its description does not say so.
 # `id` is what the address for the order of rules takes.
-NOT_DESCRIBED = {"User.username", "BranchProtection.id"}
+NOT_DESCRIBED = {"User.username", "BranchProtection.id", "BranchProtection.ignore_pusher_approvals"}
 
 
 def b64(data):
@@ -305,6 +305,38 @@ class Repositories(Case):
         self.tokens["narrow"] = self.admin("token", "create", "bob", "--name", "r", "--scopes", "read:repository").strip()
         self.ask("narrow", "GET", one)
         self.write("no", "x", who="narrow", want=403)
+
+    def test_who_runs_the_server_is_not_told(self):
+        self.create("tool", private=True, auto_init=True)
+        of = lambda who, name: self.ask(who, "GET", f"repos/bob/tool/collaborators/{name}/permission")["permission"]
+        self.assertEqual((of("bob", "ada"), of("bob", "carol")), ("none", "none"))
+        self.assertEqual(of("ada", "ada"), "owner")
+        self.ask("bob", "PUT", "repos/bob/tool/collaborators/dave", {"permission": "write"}, 204)
+        self.assertEqual(of("bob", "dave"), "write")
+        self.admin("person", "disable", "dave")
+        self.assertEqual(of("bob", "dave"), "none")
+
+    def test_a_token_for_some_repositories_only_reads_elsewhere(self):
+        mine, other, theirs = self.create("mine", auto_init=True), self.create("other", auto_init=True), self.create("theirs", who="carol", auto_init=True)
+        self.tokens["narrow"] = self.admin("token", "create", "bob", "--name", "narrow", "--scopes", "all").strip()
+        link = sqlite3.connect(self.data / "blood-source.db", timeout=30)
+        with link:
+            link.execute("UPDATE tokens SET is_limited = 1 WHERE name = 'narrow'")
+            link.execute("INSERT INTO token_repositories (token_id, repository_id) SELECT id, ? FROM tokens WHERE name = 'narrow'", (mine["id"],))
+        link.close()
+        for one in (other, theirs):
+            path = f"repos/{one['full_name']}"
+            self.ask("bob", "POST", f"{path}/issues", {"title": "t"}, 201)
+            self.ask("narrow", "GET", path)
+            self.ask("narrow", "GET", f"{path}/issues/1")
+            for method, what, body in [
+                ("POST", "/issues", {"title": "x"}), ("POST", "/issues/1/comments", {"body": "x"}), ("PATCH", "/issues/1", {"title": "x"}),
+                ("POST", "/issues/1/reactions", {"content": "+1"}), ("POST", "/forks", {"name": "copy"}), ("POST", "/branches", {"new_branch_name": "x"}),
+                ("PATCH", "", {"description": "x"}), ("POST", "/pulls", {"title": "x", "base": "main", "head": "x"}),
+            ]:
+                self.assertEqual(self.ask("narrow", method, path + what, body, 403)["code"], "no-permission", (method, what))
+        self.ask("narrow", "POST", "repos/bob/mine/issues", {"title": "x"}, 201)
+        self.ask("narrow", "POST", "repos/bob/mine/branches", {"new_branch_name": "x"}, 201)
 
     def test_the_web_interface_tells_nobody_of_a_private_repository(self):
         """What a page answers to somebody without access is what it answers about a repository that does not
