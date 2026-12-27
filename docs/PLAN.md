@@ -42,6 +42,25 @@ These rules outrank features and dates. A change that breaks one does not merge.
 - Tokens are stored as hashes, have scopes and can expire. Secrets are encrypted at rest, masked in logs and never given to workflows from people without write access.
 - Workflows from outside contributors wait for approval.
 
+## Other people's work
+
+This project stands on open source, so it follows the licences of what it uses. Audited on 2026-12-27, `main` and the branch of phase 3; this is what we found, not legal advice.
+
+- **Every copy says whose it is.** Code, data, fonts and pictures from elsewhere come with their licence and copyright line, the address and version they came from, and what we changed. That also holds for a single function, a table, or a translation from another language.
+- **Allowed in the binary:** public domain, MIT, BSD, ISC, Apache 2.0 with its notice, Unicode, and OFL for fonts. Anything else is decided here first. GPL, LGPL, AGPL, and code without a licence: never copied, translated or used as a model line by line. Tools that only build or test may have other licences, and are not shipped.
+- **Our own code is written from documentation, standards and what programs do.** An interface that has to match, such as the functions of `sql.Db`, may match.
+- **The binary carries its notices.** Most of these licences ask for that in every copy, not only in the repository. `THIRD-PARTY-NOTICES.md` is made by a script from the packages that are really in the build, `blood-source licences` prints it, and a page of the interface shows it. `scripts/check` fails on a shipped package without a licence we allow, or when the file is out of date. Until the binary has them there is no release and no deployment.
+
+| In the binary | Licence |
+|---|---|
+| Blood's library and packages, with what they contain from others (Unicode data, Zstandard, libdeflate, Dragonbox and so on; its `THIRD-PARTY-NOTICES.md` names them) | MIT, and those of the parts |
+| SQLite | Public domain |
+| SolidJS, its router and what they bring along | MIT |
+| Bagel Fat One, Hanken Grotesk, Commit Mono (two of them reduced to fewer characters; none reserves its name) | OFL 1.1 |
+| Start-up code of GCC and glibc, as in every C program | With exceptions that ask nothing of the program |
+
+OpenSSL and Git are programs of the system and not part of ours. The examples of the CommonMark and GitHub specifications (CC BY-SA 4.0, BSD) are in the repository for tests only, with their notices beside them.
+
 ## Phases
 
 Every phase ends with a working program, its tests, and up-to-date documentation.
