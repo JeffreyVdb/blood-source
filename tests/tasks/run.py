@@ -212,6 +212,10 @@ def test_random_kills(world):
         world.clock.write_text(str(ahead))
         for state, again, n in world.query("SELECT state, again_at IS NOT NULL, count(*) FROM tasks WHERE kind = 'test.mark' GROUP BY 1, 2"):
             states[state + (" and wanted again" if again else "")] += n
+    # Only a start finds out what the last kill cut short, and from then on that waits.
+    world.start()
+    assert world.stop()[0] == 0
+    world.clock.write_text(str(ahead + HOUR))
     added, done = finish_marks(world)
     assert enough(), (kills, states)
     return f"{kills} kills, {added} tasks asked for, {done} times done; found after the kills: {dict(states)}"
