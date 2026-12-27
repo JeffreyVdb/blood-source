@@ -181,10 +181,10 @@ priv fn shape_of(h: bs.hooks.Hook) -> HookShape {
 }
 
 @derive(std.Json)
-priv struct Asked { url: str, http_method: str, headers: std.json.Value, body: str }
+pub struct Asked { url: str, http_method: str, headers: std.json.Value, body: str }
 
 @derive(std.Json)
-priv struct Answered { status: i64, headers: std.json.Value, body: str }
+pub struct Answered { status: i64, headers: std.json.Value, body: str }
 
 /// `HookDelivery` of Gitea.
 @derive(std.Json)
@@ -241,7 +241,7 @@ priv fn own_wish(b: OwnBody) -> bs.hooks.Wish {
 }
 
 @derive(std.Json)
-priv struct OwnHook {
+pub struct OwnHook {
     id: i64, kind: str, name: str, url: str, method: str, content_type: str, has_secret: bool, has_authorization: bool, events: Vec<str>, branch_filter: str,
     is_active: bool, created_at: str, updated_at: str,
     /// Of the last delivery that is over: `done` or `failed`.
@@ -249,7 +249,7 @@ priv struct OwnHook {
     last_at: Option<str>,
 }
 
-priv fn own_shape(h: bs.hooks.Hook) -> OwnHook {
+pub fn own_shape(h: bs.hooks.Hook) -> OwnHook {
     OwnHook {
         id: h.id, kind: h.kind.clone(), name: h.name.clone(), url: h.url.clone(), method: h.method.clone(), content_type: h.content_type.clone(),
         has_secret: h.has_secret, has_authorization: h.has_authorization, events: h.wanted(), branch_filter: h.branch_filter.clone(), is_active: h.is_active,
@@ -259,7 +259,7 @@ priv fn own_shape(h: bs.hooks.Hook) -> OwnHook {
 }
 
 @derive(std.Json)
-priv struct OwnDelivery {
+pub struct OwnDelivery {
     uuid: str,
     /// The uuid of the one that this repeats.
     repeats: Option<str>,
@@ -276,7 +276,7 @@ priv struct OwnDelivery {
     response: Option<Answered>,
 }
 
-priv fn own_delivery(d: bs.hooks.Delivery) -> OwnDelivery {
+pub fn own_delivery(d: bs.hooks.Delivery) -> OwnDelivery {
     let both = delivery_of(d)
     OwnDelivery {
         uuid: d.uuid.clone(), repeats: d.repeats.clone(), event: d.event.clone(), state: d.state.clone(), attempts: d.attempts, created_at: bs.web.time_text(d.created_at),

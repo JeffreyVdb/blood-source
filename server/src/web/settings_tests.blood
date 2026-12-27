@@ -21,7 +21,7 @@ test "settings of an account are for the account" {
         let t = settle(store.handle())?
         let settings = "$PAGES/user/settings"
 
-        for section in ["profile", "emails", "sign-in", "tokens", "keys", "agents", "deleted"] {
+        for section in ["profile", "emails", "sign-in", "tokens", "keys", "agents", "hooks", "deleted"] {
             let _ = expect(t, stranger(), "GET", "$settings/$section", "", 401)?
             assert field(expect(t, t.bob, "GET", "$settings/$section", "", 200)?, "section") == section
         }
@@ -118,10 +118,10 @@ test "administration is there for administrators only" {
         defer bs.store.Store.close(move store)
         let t = settle(store.handle())?
         let missing = expect(t, t.carol, "GET", "$PAGES/nobody", "", 404)?
-        for path in ["", "/people", "/invitations", "/repositories", "/tasks", "/server", "/people/bob", "/nothing"] {
+        for path in ["", "/people", "/invitations", "/repositories", "/hooks", "/hooks/new", "/hooks/1", "/tasks", "/server", "/people/bob", "/nothing"] {
             for who in [stranger(), t.carol.clone(), t.bot.clone(), t.reader.clone()] { assert expect(t, who, "GET", "$PAGES/admin$path", "", 404)? == missing }
             assert send(t, t.carol, "GET", "/admin$path", "")?.status == 404
-            let _ = expect(t, t.ada, "GET", "$PAGES/admin$path", "", if path == "/nothing" { 404 } else { 200 })?
+            let _ = expect(t, t.ada, "GET", "$PAGES/admin$path", "", if path == "/nothing" || path == "/hooks/1" { 404 } else { 200 })?
         }
         let _ = expect(t, t.ada, "GET", "$PAGES/admin/people/acme", "", 404)?
 
@@ -165,7 +165,7 @@ test "settings of a repository are for those who administer it" {
         }
         let _ = expect(t, t.bob, "GET", "$page/access", "", 404)?
         // The interface makes its links from this list.
-        assert expect(t, t.bob, "GET", page, "", 200)?.contains(r#""section":"general","sections":["general","issues","people","danger"]"#)
+        assert expect(t, t.bob, "GET", page, "", 200)?.contains(r#""section":"general","sections":["general","issues","people","hooks","danger"]"#)
         assert expect(t, t.bob, "GET", page, "", 200)?.contains(r#""names":["main","side/x","topic"],"more":false"#)
         assert expect(t, t.bob, "GET", "$page/people", "", 200)?.contains(r#""name":"dave","full_name":"","agent":false,"permission":"read""#)
         // Where it could go: his organisations, and not himself, because he has it.
@@ -198,6 +198,51 @@ test "settings of a repository are for those who administer it" {
         }
         assert expect(t, t.ada, "GET", "$PAGES/admin/server", "", 200)?.contains(r#""maintenance":[{"owner":"bob","name":"shed","reason":"fatal: <b>disk</b>","at":"1970-01-01T00:00:05Z","failures":3}]"#)
         assert field(expect(t, t.bob, "GET", "$PAGES/bob/shed/settings", "", 200)?, "failed_at") == "1970-01-01T00:00:05Z"
+    }
+}
+
+test "webhooks have the same pages in four places" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("web")?
+        defer { tmp.close()? }
+        let store = bs.store.open(tmp.join("data")?, .{ readers: 1 })?
+        defer bs.store.Store.close(move store)
+        let v = settle_village(store.handle(), tmp.join("data")?)?
+        let t = v.town
+        // One at each place, written by hand: saving one would ask for its name.
+        provide { bs.store.Database(t.db) } {
+            for (id, of) in [
+                (1i64, sql"(SELECT id FROM repositories WHERE name = 'vault'), NULL"), (2i64, sql"NULL, (SELECT id FROM accounts WHERE name = 'acme')"),
+                (3i64, sql"NULL, (SELECT id FROM accounts WHERE name = 'bob')"), (4i64, sql"NULL, NULL"),
+            ] {
+                let _ = bs.db.run(sql"INSERT INTO webhooks (id, repository_id, account_id, kind, url, events, secret, authorization, created_at, updated_at)
+                    VALUES ($id, $of, 'forgejo', 'https://ci.example.org/' || $id, '[\"push\"]', x'7365637265742d31', x'7365637265742d32', 1000, 1000)")?
+                let _ = bs.db.run(sql"INSERT INTO webhook_payloads (id, content) VALUES ($id, '{\"a\":\"<b>\"}')")?
+                let _ = bs.db.run(sql"INSERT INTO webhook_deliveries (webhook_id, uuid, event, payload_id, state, attempts, created_at, tried_at, finished_at, url, method, status,
+                        took_ms, answer_headers, answer_body, problem)
+                    VALUES ($id, 'one-' || $id, 'push', $id, 'failed', 7, 1000, 2000, 2000, 'https://ci.example.org/', 'POST', 500, 12, 'Server: <i>', '<script>', 'The answer had the status 500.')")?
+            }
+        }
+        let places = [
+            (t.bob.clone(), "$PAGES/bob/vault/settings/hooks", "1", v.dave.clone(), 403u16), (t.bob.clone(), "$PAGES/org/acme/settings/hooks", "2", t.carol.clone(), 403u16),
+            (t.bob.clone(), "$PAGES/user/settings/hooks", "3", t.carol.clone(), 404u16), (t.ada.clone(), "$PAGES/admin/hooks", "4", t.bob.clone(), 404u16),
+        ]
+        for (who, page, id, other, status) in places {
+            let all = expect(t, who, "GET", page, "", 200)?
+            assert field(all, "section") == "hooks" && all.contains("\"url\":\"https://ci.example.org/$id\"") && all.contains("\"last_state\":\"failed\"")
+            assert all.split("\"url\"").len() == 2 && !all.contains("secret-") && all.contains("\"has_secret\":true")
+            assert field(expect(t, who, "GET", "$page/new", "", 200)?, "section") == "hook-new"
+            let one = expect(t, who, "GET", "$page/$id", "", 200)?
+            // The log is short: what was sent and what came back is on the page of each.
+            assert field(one, "section") == "hook" && one.contains("\"status\":500") && !one.contains("<script>") && field(one, "total") == "1"
+            let sent = expect(t, who, "GET", "$page/$id/deliveries/one-$id", "", 200)?
+            assert field(sent, "section") == "hook-delivery" && sent.contains("<script>") && sent.contains(r#""Server":"<i>""#) && !sent.contains("secret-")
+            assert field(expect(t, who, "GET", "$page/$id?page=99999999999", "", 200)?, "deliveries") == "[]"
+            // Those of the other places look like missing ones.
+            for n in ["1", "2", "3", "4", "0", "-1", "x", "99999999999999999999"] { if n != id { let _ = expect(t, who, "GET", "$page/$n", "", 404)? } }
+            for uuid in ["one-9", "%00", "one"] { let _ = expect(t, who, "GET", "$page/$id/deliveries/$uuid", "", 404)? }
+            for path in ["/$id", "/$id/deliveries/one-$id"] { let _ = expect(t, other, "GET", "$page$path", "", status)? }
+        }
     }
 }
 

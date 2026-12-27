@@ -292,6 +292,9 @@ priv fn repository_decisions() -> Vec<(str, u16, u16, u16, u16)> {
         ("PAGE /milestones", 200, 200, 200, 200),
         ("PAGE /settings", 401, 403, 403, 200),
         ("PAGE /settings/{section}", 401, 403, 403, 200),
+        // There is no webhook.
+        ("PAGE /settings/hooks/{id}", 401, 403, 403, 404),
+        ("PAGE /settings/hooks/{id}/deliveries/{uuid}", 401, 403, 403, 404),
     ]
 }
 

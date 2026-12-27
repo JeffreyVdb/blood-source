@@ -12,6 +12,11 @@ priv const SITE: u32 = 7
 priv const SITE_SECTION: u32 = 8
 priv const AGENT: u32 = 11
 priv const PERSON: u32 = 12
+priv const REPOSITORY_HOOKS: u32 = 13
+priv const USER_HOOKS: u32 = 14
+priv const SITE_HOOKS: u32 = 15
+/// This one more is for one delivery of a webhook.
+priv const DELIVERY: u32 = 10
 
 pub fn routes() -> Vec<bs.web.Route> {
     [
@@ -23,16 +28,26 @@ pub fn routes() -> Vec<bs.web.Route> {
         bs.web.page.page_at("/admin", SITE),
         bs.web.page.page_at("/admin/{section}", SITE_SECTION),
         bs.web.page.page_at("/admin/people/{username}", PERSON),
+        // `new` instead of a number is the form for a new one.
+        bs.web.page.page_at("/{owner}/{repo}/settings/hooks/{id}", REPOSITORY_HOOKS),
+        bs.web.page.page_at("/{owner}/{repo}/settings/hooks/{id}/deliveries/{uuid}", DELIVERY + REPOSITORY_HOOKS),
+        bs.web.page.page_at("/user/settings/hooks/{id}", USER_HOOKS),
+        bs.web.page.page_at("/user/settings/hooks/{id}/deliveries/{uuid}", DELIVERY + USER_HOOKS),
+        bs.web.page.page_at("/admin/hooks/{id}", SITE_HOOKS),
+        bs.web.page.page_at("/admin/hooks/{id}/deliveries/{uuid}", DELIVERY + SITE_HOOKS),
     ]
 }
 
 pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
-    match id {
+    match if id > DELIVERY + PERSON { id - DELIVERY } else { id } {
         REPOSITORY => bs.web.page.repository_settings.reply_section(mut call, "")?,
         REPOSITORY_SECTION => bs.web.page.repository_settings.reply_section(mut call, bs.web.word(call, "section")?)?,
         USER => bs.web.page.own.reply_section(mut call, "profile")?,
         USER_SECTION => bs.web.page.own.reply_section(mut call, bs.web.word(call, "section")?)?,
         AGENT => bs.web.page.own.reply_agent(mut call)?,
+        REPOSITORY_HOOKS => bs.web.page.repository_settings.reply_section(mut call, "hooks")?,
+        USER_HOOKS => bs.web.page.own.reply_section(mut call, "hooks")?,
+        SITE_HOOKS => bs.web.page.site.reply_section(mut call, "hooks")?,
         SITE => bs.web.page.site.reply_section(mut call, "people")?,
         SITE_SECTION => bs.web.page.site.reply_section(mut call, bs.web.word(call, "section")?)?,
         _ => bs.web.page.site.reply_person(mut call)?,

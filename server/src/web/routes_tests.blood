@@ -116,6 +116,12 @@ priv fn decisions() -> Vec<(str, u16, u16)> {
         ("GET /api/blood-source/v1/page/admin", 404, 404),
         ("GET /api/blood-source/v1/page/admin/{section}", 404, 404),
         ("GET /api/blood-source/v1/page/admin/people/{username}", 404, 404),
+        ("GET /api/blood-source/v1/page/admin/hooks/{id}", 404, 404),
+        ("GET /api/blood-source/v1/page/admin/hooks/{id}/deliveries/{uuid}", 404, 404),
+        ("GET /api/blood-source/v1/page/user/settings/hooks/{id}", 401, 404),
+        ("GET /api/blood-source/v1/page/user/settings/hooks/{id}/deliveries/{uuid}", 401, 404),
+        ("GET /api/blood-source/v1/page/org/{org}/settings/hooks/{id}", 401, 404),
+        ("GET /api/blood-source/v1/page/org/{org}/settings/hooks/{id}/deliveries/{uuid}", 401, 404),
         // Bob is no agent of hers.
         ("GET /api/blood-source/v1/page/user/settings/agents/{username}", 401, 404),
         ("GET /api/blood-source/v1/page/repo/create", 401, 200),
