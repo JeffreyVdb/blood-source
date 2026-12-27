@@ -26,13 +26,13 @@ Without a password, the person signs in through the identity provider, or after
     Create(AdminCreateArguments),
     @cli.Command(help: "List people and agents")
     List(Output),
-    @cli.Command(help: r#"Shut somebody out at once, with all their agents
+    @cli.Command(help: r#"Disable an account and all of its agents at once
 
 Nothing is deleted. "admin person enable" lets them in again."#)
     Disable(AdminNameArguments),
     @cli.Command(help: "Let a disabled account in again")
     Enable(AdminNameArguments),
-    @cli.Command(help: "Make a person an administrator of the site")
+    @cli.Command(help: "Make a person an administrator of this server")
     SetAdmin(AdminNameArguments),
     @cli.Command(help: "Make an administrator an ordinary person")
     UnsetAdmin(AdminNameArguments),
@@ -51,7 +51,7 @@ pub struct AdminCreateArguments {
     pub name: str,
     @cli.Command(value_name: "EMAIL", help: "Their email address. It counts as confirmed")
     pub email: Option<str>,
-    @cli.Command(help: "Make them an administrator of the site")
+    @cli.Command(help: "Make them an administrator of this server")
     pub admin: bool,
     @cli.Command(value_name: "FILE", help: "Read the password from the first line of FILE")
     pub password_file: Option<str>,
@@ -89,9 +89,9 @@ pub struct AdminEmailArguments {
 
 @derive(cli.Command)
 pub struct AdminInviteArguments {
-    @cli.Command(value_name: "EMAIL", help: "Only for who signs in through the identity provider with this address")
+    @cli.Command(value_name: "EMAIL", help: "Only for somebody who signs in through the identity provider with this address")
     pub email: Option<str>,
-    @cli.Command(help: "Make them an administrator of the site")
+    @cli.Command(help: "Make them an administrator of this server")
     pub admin: bool,
     @cli.Command(value_name: "N", help: "How long the invitation is valid, up to 30 days [default: 7]")
     pub days: Option<i64>,
@@ -261,7 +261,7 @@ priv fn do_here(config: bs.config.Config, task: bs.admin.Task) -> bs.admin.Answe
     let is_new = store.migrated().from == 0
     bs.store.Store.close(move store)
     if is_new {
-        let owner = if std.os.current_euid() == .Some(0) { " It belongs to root, so the server has to run as root too, or it needs another owner." } else { "" }
+        let owner = if std.os.current_euid() == .Some(0) { " It belongs to root now. Give it to the user of the server, or run the server as root." } else { "" }
         warn("There was no database in ${config.data}, so a new one was created.$owner")
     }
     done
@@ -339,7 +339,7 @@ impl Answer for bs.admin.Account {
 
 impl Answer for bs.admin.Invitation {
     fn words(a: Self) -> str {
-        let whom = if a.email is .Some(address) { "Only who signs in with $address can use it, once" } else { "Whoever has it can use it once" }
+        let whom = if a.email is .Some(address) { "Only somebody who signs in through the identity provider with $address can use it, once" } else { "Whoever has it can use it once" }
         let what = if a.is_admin { ", and becomes an administrator" } else { "" }
         let until = "$whom$what. It is valid until ${a.expires_at}."
         if a.url is .Some(link) { "$link\n\n$until" } else {

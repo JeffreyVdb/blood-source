@@ -33,7 +33,7 @@ pub fn settings() -> Vec<Setting> {
         Setting { key: "ssh.socket", about: "The socket through which sshd reaches the server, in a directory of its own. Without it there is no Git over SSH." },
         Setting { key: "ssh.user", default: "git", about: "The user of this machine whom people log in as for Git over SSH." },
         Setting { key: "ssh.host", about: "The host in SSH addresses for cloning. Not set, it is the one of public_url." },
-        Setting { key: "ssh.port", default: "22", about: "The port in SSH addresses for cloning. It is sshd that listens on it." },
+        Setting { key: "ssh.port", default: "22", about: "The port shown in SSH addresses for cloning. It does not change the port of sshd." },
         Setting { key: "ssh.sessions", default: "32", about: "How many people can use Git over SSH at the same time, from 1 to 1024." },
         Setting { key: "git.program", default: "git", about: "The Git to use: a name to look for in PATH, or an absolute path. Version 2.43 or newer." },
         Setting { key: "git.processes", default: "0", about: "How many short Git commands run at the same time, up to 1024. 0 chooses by the number of processor cores." },

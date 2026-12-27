@@ -44,10 +44,10 @@ In `server/src/`, one directory per namespace:
 | `bs.repositories` | Finding, listing, creating, changing, deleting and purging repositories, and their directories | 2 |
 | `bs.pushes` | The record of every change of a ref | 2 |
 | `bs.edits` | Changes files without a clone: a commit, and a branch that moves to it | 2 |
-| `bs.maintenance` | Packing repositories in the background, and deleting what is over: old sessions, purged repositories, leftovers | 2 |
+| `bs.maintenance` | Packing repositories in the background, and deleting what has expired: old sessions, purged repositories, leftovers | 2 |
 | `bs.oidc` | The conversation with an OpenID Connect provider. It keeps nothing about a sign-in and knows no accounts | 2 |
 | `bs.admin` | What the one who runs the server can do to accounts: one function, for the command and for the control socket | 2 |
-| `bs.link` | The two local sockets: frames, who may connect, sessions of Git over SSH, hooks, and the other end for commands | 2 |
+| `bs.link` | The two local sockets: frames, who may connect, sessions of Git over SSH, hooks, and the server's side for commands | 2 |
 
 ## Rules
 

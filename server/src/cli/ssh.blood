@@ -63,7 +63,7 @@ priv fn ssh_keys(a: SshKeysArguments) -> Exit needs { Machine } fails { Problem 
         }
         let line = bs.link.authorized_line(program, a.socket, n, key) ?? fail Problem {
             what: "The path of this program or of the socket has characters that are not safe in a file of sshd: ${bs.system.quoted(program)}, ${bs.system.quoted(a.socket)}.",
-            next: "Install Blood Source and its socket under paths of letters, digits and the marks / . _ - only, such as /usr/bin/blood-source.",
+            next: "Install Blood Source and its socket under paths of letters, digits and the characters / . _ - only, such as /usr/bin/blood-source.",
         }
         print(line)?
     }

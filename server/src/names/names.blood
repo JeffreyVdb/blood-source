@@ -21,7 +21,7 @@ pub fn BadName.message(b: BadName) -> str {
     match b {
         .Empty => "A name is needed.",
         .TooLong { most } => "The name is longer than $most characters.",
-        .Character => "A name can have the letters a to z, digits, and the marks - _ and . only.",
+        .Character => "A name can have the letters a to z, digits, and the characters - _ and . only.",
         .Marks => "A name has to begin and end with a letter or a digit, without two marks in a row.",
         .Ending => "A name cannot end in .git, .wiki, .atom, .rss or .lock.",
         .Reserved => "This name is reserved. Choose another one.",

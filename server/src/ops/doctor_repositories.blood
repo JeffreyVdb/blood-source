@@ -83,7 +83,7 @@ priv fn check_all_repositories(p: Patient, l: bs.store.Layout, running: bool, gi
                 "Remove the reason, then run: blood-source maintenance run ${f.owner}/${f.name}"))
         }
         if !running && !known.open.is_empty() {
-            out.push(note(name, "A crash cut pushes to ${count_of(known.open.len(), "repository", "repositories")} short.", "Start the server. It looks at what came of them before it serves anybody."))
+            out.push(note(name, "A crash interrupted pushes to ${count_of(known.open.len(), "repository", "repositories")}.", "Start the server. It looks at what came of them before it serves anybody."))
         }
         if git is .Some(found) {
             provide { bs.vcs.Engine.Of(found), bs.vcs.Git } { out.append_move(check_refs(l, known, there, running)) }
@@ -163,7 +163,7 @@ priv fn tell_misplaced(m: Misplaced, running: bool) -> Vec<Finding> {
             "They only take space. If you do not miss a repository, delete them. The server leaves them alone."))
     }
     if m.doomed > 0 && !running {
-        out.push(note(name, "The directories of ${count_of(m.doomed, "deleted repository", "deleted repositories")} are still there, although their time is over.", "You do not have to do anything. The server removes them."))
+        out.push(note(name, "The directories of ${count_of(m.doomed, "deleted repository", "deleted repositories")} are still there, although their 30 days are over.", "You do not have to do anything. The server removes them."))
     }
     out
 }

@@ -112,7 +112,7 @@ function Accept(props: { code: string; invitation: Invitation; provider: Provide
   return (
     <div class="sign-in">
       <p>
-        It creates your account on this server
+        This invitation creates your account on this server
         {props.invitation.is_admin ? ', as an administrator' : ''}. It is valid until {until()}.
       </p>
       <Show when={props.invitation.email}>
@@ -130,7 +130,7 @@ function Accept(props: { code: string; invitation: Invitation; provider: Provide
         when={!props.invitation.email}
         fallback={
           <Show when={!props.provider}>
-            <FormError text="That needs an identity provider, and this server has none. Ask for an invitation without an email address." />
+            <FormError text="This invitation needs an identity provider, and this server has none. Ask for one that is not limited to an email address." />
           </Show>
         }
       >

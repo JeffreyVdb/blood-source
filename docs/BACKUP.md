@@ -29,7 +29,7 @@ This makes a new directory, named after the time in UTC:
 - Each repository in it has every ref and every object that was there when the backup came to it, or that the database refers to. Pushes and clones go on. Only the server's own deleting of old files waits until the backup is done.
 - After copying, Git checks each repository that changed since the last backup: everything that its refs lead to has to be there.
 - `/srv/backup` has to exist. If the disk for backups is not mounted, the command fails, and the backup does not go to the wrong disk.
-- If a backup is cut short, for example by a power cut, its `.partial` directory stays. The next backup names it. Delete it when no backup or check is running.
+- If a backup is cut short, for example by a power cut, its `.partial` directory stays. The next backup says so, with its name. Delete it when no backup or check is running.
 
 Each repository in a backup is one that Git can read, so `git clone /srv/backup/…/repositories/ab/ab….git` works without Blood Source. The names of the directories are in the table `repositories` of the database.
 
@@ -39,7 +39,7 @@ Git never changes the large files of a repository, its packs. If the newest back
 
 - **Each backup is complete.** You can delete any of them, and the others still have all of their files.
 - **Damage to a shared pack damages every backup that shares it.** So each backup first reads the older copy to its end. If a byte is wrong, it copies the pack from the server again. Backups on one disk still do not replace a second disk or machine.
-- **Never change a file in a backup.** You may change it in other backups too.
+- **Never change a file in a backup.** Backups share packs, so that can change other backups too.
 - When you copy backups to another place, tell the tool to keep hard links, as `rsync -aH` does. Otherwise each copy has its full size.
 - If the file system has no hard links, every backup is a full copy.
 

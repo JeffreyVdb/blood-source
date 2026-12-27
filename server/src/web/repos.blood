@@ -287,7 +287,7 @@ priv struct Edited {
 
 priv fn read_change(e: Edited) -> bs.repositories.Change fails { bs.web.Refusal } {
     for (wanted, what) in [
-        (e.has_issues, "issues"), (e.has_wiki, "a wiki"), (e.has_pull_requests, "pull requests"), (e.has_projects, "projects"),
+        (e.has_issues, "issues"), (e.has_wiki, "a wiki"), (e.has_pull_requests, "merge requests"), (e.has_projects, "projects"),
         (e.has_releases, "releases"), (e.has_packages, "packages"), (e.has_actions, "actions"), (e.template, "templates"),
     ] {
         if wanted == .Some(true) { fail bs.web.refuse(422, "Blood Source does not have $what yet. Leave the field out.") }

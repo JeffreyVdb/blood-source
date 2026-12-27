@@ -153,7 +153,9 @@ priv fn provider_refusal(kind: bs.oidc.Kind) -> bs.web.Refusal {
     match kind {
         .Off => bs.web.refuse(409, "This server has no identity provider."),
         .Unreachable => bs.web.refuse(503, "The provider is not responding. Try again in a moment."),
-        _ => bs.web.refuse(502, "The sign-in with the provider is not set up correctly. An administrator finds the reason in the log of the server."),
+        .Refused => bs.web.refuse(502, "The provider refused this sign-in. Try again."),
+        .Untrusted => bs.web.refuse(502, "The answer of the provider could not be verified. An administrator finds the reason in the log of the server."),
+        .Misconfigured => bs.web.refuse(502, "The sign-in with the provider is not set up correctly. An administrator finds the reason in the log of the server."),
     }
 }
 

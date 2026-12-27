@@ -118,7 +118,7 @@ Keep your own session open until you have logged in with a second one, as after 
 ## About that snippet
 
 - Everything in it belongs to `Match User git`. `Match all` at the end closes the block, so that nothing that follows, in this file or another, falls into it by accident.
-- Directives outside a `Match` block count from the first place that has them, also in included files. That is why there is none here.
+- Of a setting outside `Match` blocks, sshd uses the first one it reads, also from included files. So this file sets nothing outside its block.
 - `AcceptEnv` in the block replaces one that the system may have, so not even `LANG` gets through for `git`. `GIT_PROTOCOL` makes fetching faster, and Blood Source checks its value.
 - There is no `ForceCommand`. It looks like a second lock, but it takes the place of the command in the line that `ssh keys` printed, and with it the number of the key would be lost. The line starts with `restrict`, which is a second lock for everything else.
 - If you use `AllowUsers` or `AllowGroups`, add `git`.
@@ -155,8 +155,8 @@ It greets you and ends. `ssh git@git.example.com ls` says that only Git works he
 | What you see | What it is |
 |---|---|
 | `journalctl -u sshd` says `AuthorizedKeysCommand ... failed, status 1` | The server does not run, or refuses. sshd drops the message, so run the command above by hand to see it |
-| `Unsafe AuthorizedKeysCommand` in the same log | The program or a directory above it belongs to somebody else than root, or others can write to it |
-| `This user may not use this socket` from the command by hand | `ssh.user` is another user than `AuthorizedKeysCommandUser` |
+| `Unsafe AuthorizedKeysCommand` in the same log | The program or a directory above it does not belong to root, or others can write to it |
+| `This user may not use this socket` from the command by hand | `ssh.user` and `AuthorizedKeysCommandUser` are not the same user |
 | `drop connection ... penalty: failed authentication` in the same log | sshd shuts out an address for a while after failed logins (`PerSourcePenalties`). Many people behind one address can get this together, also when Blood Source was down and is back. It ends by itself |
 | The command by hand is fine, and `sshd` still fails | [SELinux](#selinux): `ausearch -m avc -ts recent` |
 | Nothing at all in the log of sshd about a command | The snippet is not read. `sshd -T -C user=git,host=localhost,addr=127.0.0.1` shows it |

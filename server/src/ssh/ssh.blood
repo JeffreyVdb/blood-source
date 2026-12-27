@@ -140,7 +140,7 @@ priv fn fetch(asked: bs.link.Session, what: bs.vcs.Exchange, r: bs.repositories.
         bs.repositories.StorageFailed { reason } => fail failed("a repository has no place", "The server cannot find the files of this repository.", reason),
     }
     let session = bs.vcs.VersionControl.open_session(bs.vcs.Repository.at(path), what, bs.vcs.ExchangeOptions { protocol: .Some(asked.protocol.clone()) }) catch {
-        bs.vcs.Error.Busy => fail failed("git was not started", "The server is busy with others. Try again in a moment.", "too many run already"),
+        bs.vcs.Error.Busy => fail failed("git was not started", "The server is busy with other requests. Try again in a moment.", "too many run already"),
         e => fail failed("git was not started", "The server could not read this repository. Its log says why.", "$e"),
     }
     let talk = Talking {}

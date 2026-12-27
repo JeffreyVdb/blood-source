@@ -16,7 +16,7 @@ It works whether the server runs or not. Pushes and clones go on."#)
 pub struct MaintenanceRunArguments {
     @cli.Command(positional: true, value_name: "OWNER/NAME", help: "Only this repository")
     pub repository: Option<str>,
-    @cli.Command(help: "Pack everything anew, and delete what nobody needs any more. Large repositories take minutes")
+    @cli.Command(help: "Pack everything anew, and delete objects that nothing has needed for 30 days. Large repositories take minutes")
     pub full: bool,
     pub output: Output,
 }
@@ -31,7 +31,7 @@ impl Answer for MaintenanceAnswer {
         for r in a.repositories {
             lines.push(match r.result {
                 .Done => "${r.repository}: ${bs.ops.size_text(r.bytes_before)} in ${count(r.packs_before, "pack")} before, ${bs.ops.size_text(r.bytes_after)} in ${count(r.packs_after, "pack")} now.",
-                .Postponed => "${r.repository}: not now. ${r.reason} The server tries again soon.",
+                .Postponed => "${r.repository}: postponed. ${r.reason} Try again later, or leave it to the server.",
                 .Failed => "${r.repository}: failed. ${r.reason}",
             })
         }

@@ -285,7 +285,7 @@ priv fn read_step(operation: str, path: bs.vcs.TreePath, content: Option<str>, s
     }
     // Without it, two people who change the same file would undo each other's work.
     let given = or_usual(sha, "")
-    if given == "" { fail bs.web.refuse(422, "The field sha is missing: the id of the file as you know it.") }
+    if given == "" { fail bs.web.refuse(422, "The field sha is missing. Send the sha that the file had when you read it.") }
     let before = bs.vcs.ObjectId.parse(given) ?? fail bs.web.refuse(422, "The field sha has to be the full id of the file.")
     match operation {
         "delete" => Step { edit: .Delete { path: path.clone(), before: .Some(before) }, path: path.clone(), verb: "Delete" },
@@ -439,7 +439,7 @@ priv fn refusal_of(p: bs.edits.Problem) -> bs.web.Refusal {
             .Exists { .. } => bs.web.refuse(422, "There is a file of this name already. To change it, use PUT and send its sha."),
             .Missing { .. } => bs.web.refuse(404, "There is no such file."),
             .Changed { .. } => bs.web.refuse(409, "The file has changed: its sha is another one now. Look at it again and retry."),
-            .NotAFile { .. } => bs.web.refuse(422, "This is a directory or a submodule, or below something that is a file."),
+            .NotAFile { .. } => bs.web.refuse(422, "This is a directory or a submodule, or a part of the path is a file."),
             .BadPath { .. } => bad_path(),
             .NothingChanged => bs.web.refuse(422, "The files are like this already, so there is nothing to commit."),
         },

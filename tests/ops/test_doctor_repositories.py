@@ -52,7 +52,7 @@ def what_is_wrong():
         one.commit(70)
         one.push(record=False)
         notes = said(data)
-        assert [level for level, _ in notes] == ["note", "note"] and "cut pushes" in notes[0][1] and "differ" in notes[1][1], notes
+        assert [level for level, _ in notes] == ["note", "note"] and "interrupted pushes" in notes[0][1] and "differ" in notes[1][1], notes
         db.execute("UPDATE pushes SET state = 'done'")
         # The database knows something that Git does not have.
         db.execute("UPDATE refs SET target = ? WHERE repository_id = ?", ("12" * 20, one.id))

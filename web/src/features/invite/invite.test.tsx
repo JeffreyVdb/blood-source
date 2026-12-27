@@ -37,7 +37,7 @@ it('creates an account with a password', async () => {
     },
   });
   open('/invite#s3cret');
-  await shows('It creates your account on this server.');
+  await shows('This invitation creates your account on this server.');
   expect(text()).toContain('2027');
   expect(field('Password').autocomplete).toBe('new-password');
   create('ada', 'correct horse battery');

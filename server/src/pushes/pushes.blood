@@ -119,7 +119,7 @@ pub fn Failure.message(f: Failure) -> str {
         .BadTarget { name } => "The push names no valid object for $name.",
         .Outdated { name } => "$name has changed in the meantime. Fetch and try again.",
         .Busy { name } => "Another push is changing $name. Try again in a moment.",
-        .TooMany => "The server is busy with others. Try again in a moment.",
+        .TooMany => "The server is busy with other pushes. Try again in a moment.",
         .Git { .. } => "The server could not work on the repository. Its log says why.",
         .Database(_) => "The database did not answer. Try again.",
     }

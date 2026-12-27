@@ -156,7 +156,7 @@ What Forgejo has no address for is under `/api/blood-source/v1`:
 | `deleted-repositories/{id}/undelete` | `POST` brings one back. `{"name": "..."}` gives it another name, if its own is taken |
 | `repos/{owner}/{repo}/last-commits?ref=&path=` | The commit that last changed each entry of a directory. `complete` is false if 10 seconds were not enough |
 | `repos/{owner}/{repo}/blame?ref=&path=&first=&lines=` | Which commit each range of lines comes from, at most 5000 lines, with the same `complete` |
-| `invitations`, `invitations/{id}` | For administrators: list, create, take back. The code is shown once |
+| `invitations`, `invitations/{id}` | For administrators: list, create, revoke. The code is shown once |
 
 ## 3. Actions
 

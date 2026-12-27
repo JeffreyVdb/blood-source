@@ -162,7 +162,7 @@ priv fn require_free(at: bs.web.At, name: bs.vcs.RefName) needs { bs.vcs.Version
 }
 
 priv fn beside(kind: str) -> bs.web.Refusal {
-    bs.web.refuse(409, "Another $kind is in the way: one cannot have a name that begins with the whole name of another and a slash.")
+    bs.web.refuse(409, "Another $kind is in the way. If one is called \"fix\", no other can begin with \"fix/\".")
 }
 
 @derive(std.Json)

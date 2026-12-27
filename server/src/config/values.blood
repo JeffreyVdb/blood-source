@@ -96,7 +96,7 @@ priv fn read_format(text: str) -> Result<bs.system.LogFormat, str> {
 /// nothing there are allowed. `bs.link` checks that again before it writes the line.
 priv fn read_socket(text: str) -> Result<Option<str>, str> {
     if text == "" { return .Ok(.None) }
-    let help = "Use an absolute path of letters, digits and the marks / . _ - only, such as /run/blood-source/ssh.sock."
+    let help = "Use an absolute path of letters, digits and the characters / . _ - only, such as /run/blood-source/ssh.sock."
     if !text.starts_with("/") || text.ends_with("/") || !bs.link.is_harmless(text) { return .Err(help) }
     let path = std.path.normalize(text)
     if (std.path.parent(path) ?? "/") == "/" { return .Err("Put the socket into a directory of its own, such as /run/blood-source/ssh.sock.") }

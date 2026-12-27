@@ -353,7 +353,7 @@ priv fn no_door(e: bs.link.DoorError, other: str) -> Problem {
     let (what, next): (str, str) = match e {
         .InUse { path } => ("Another server answers at the socket $path.", "Stop it first."),
         .NotASocket { path } => ("There is something at $path that is not a socket. Nothing was changed.", "Move it away."),
-        .OpenDirectory { path } => ("Others could replace a socket in $path, because the directory belongs to somebody else or others may write to it.", "Make it belong to the user of the server, with mode 0755 or less."),
+        .OpenDirectory { path } => ("Others could replace a socket in $path, because the directory belongs to somebody else or others may write to it.", "Make it belong to the user of the server, and let nobody else write to it, for example with mode 0755."),
         .NameTooLong { path } => ("The name of the socket $path is too long.", "Use a name with fewer than 60 characters."),
         .System { path, kind } => ("Could not make the socket $path: ${kind.message()}.", "Check that its directory exists and belongs to the user of the server. RuntimeDirectory= makes one with systemd."),
     }

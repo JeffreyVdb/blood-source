@@ -347,7 +347,7 @@ priv fn hand_over(move w: Waiting, move asked: Asked, hub: Hub, state: std.sync.
     if asked is .Session(s) {
         if !begin_session(state, s.key, limits.sessions) {
             std.Log.log(.Warn, "ssh", "refused a session, because too many are running", [.Int("key", s.key), .Uint("limit", limits.sessions)])
-            refuse_waiting(move w, "Too many people use Git over SSH at the moment. Try again in a moment.")
+            refuse_waiting(move w, "Too many Git connections over SSH are open. Try again in a moment.")
             return
         }
     } else {

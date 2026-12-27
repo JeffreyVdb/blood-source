@@ -6,7 +6,7 @@ For whoever runs a Blood Source server. There is no open registration: an accoun
 
 ## The first administrator
 
-A new server has no accounts, and its sign-in page says so. Create one on the machine it runs on, as the user of the server:
+A new server has no accounts. Create the first one on the machine it runs on, as the user of the server:
 
 ```sh
 blood-source admin person create ada --admin --password-stdin
@@ -61,13 +61,13 @@ Who may use this client is up to the provider. Somebody whom it lets in still ge
 
 ## Invitations
 
-`blood-source admin invite` prints a link such as `https://git.example.com/invite#...`. Send it to one person. Whoever has the link can use it, once.
+`blood-source admin invite` prints a link such as `https://git.example.com/invite#...`, or only the code if `public_url` is not set. Send it to one person. Whoever has the link can use it, once.
 
 - It is valid for 7 days, or what `--days` says, at most 30.
 - `--admin` makes the new account an administrator.
 - `--email ada@example.com` limits it to that address. Then it can only be accepted through the provider, which has to confirm the address, not with a password.
 - The code stands behind the `#`. Browsers do not send that part, so it is in no log of a server or proxy.
-- An invitation ends when the administrator who made it is no administrator any more.
+- An invitation ends if the person who made it is no longer an administrator.
 
 Accepted through the provider, the account gets a name close to the one at the provider. Accepted with a password, people choose it.
 
@@ -94,7 +94,7 @@ The command line works without any sign-in, for the user of the server and for r
 | Password forgotten | `blood-source admin person set-password NAME --password-stdin` |
 | The only administrator is disabled | `blood-source admin person enable NAME` |
 | Nobody is an administrator you can reach | `blood-source admin person set-admin NAME` |
-| The provider was replaced, and people come back as strangers | They sign in with a password. Set one for each as above |
+| The provider was replaced, and the new one gives people new identities | They sign in with a password. Set one for each as above |
 
 Setting a password ends all sessions of the account.
 
@@ -127,5 +127,5 @@ These addresses belong to the web interface, under `/api/blood-source/v1/`. Prog
 | `POST session` with `name`, `password`, `return_to` | `name`, `return_to`, and the cookie |
 | `DELETE session` | 204 |
 | `POST invitation` with `code` | `email` or `null`, `is_admin`, `expires_at` |
-| `POST invitation/accept` with `code`, `name`, `password`, and maybe `full_name`, `email` | 201, `name`, `return_to`, and the cookie |
+| `POST invitation/accept` with `code`, `name`, `password`, and optionally `full_name`, `email` | 201, `name`, `return_to`, and the cookie |
 | `PUT password` with `current`, `password` | 204 |

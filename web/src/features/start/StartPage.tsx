@@ -81,8 +81,11 @@ export default function StartPage() {
         </section>
 
         <section class="sheet empty">
-          <h2 class="headline">No repositories</h2>
-          <p>This version can't hold any yet. That part is still being built.</p>
+          <h2 class="headline">Repositories</h2>
+          <p>
+            Blood Source can store repositories, but this page can't show them yet. Use Git or the
+            API.
+          </p>
         </section>
       </div>
     </Page>

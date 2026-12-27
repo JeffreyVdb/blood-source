@@ -71,7 +71,7 @@ priv fn answer_no(mut call: httpd.Call, n: No) needs { httpd.Io } fails { httpd.
 
 // Who asks, and for what
 
-priv const TOKEN_HELP: str = "Git needs a token here, not the password of your account. Create a token in your settings, and give it as the password with any user name."
+priv const TOKEN_HELP: str = "Git needs a token here, not the password of your account. Create one through the API, or ask an administrator, and give it as the password with any user name."
 
 /// The one who asks. Only the header `Authorization` counts.
 priv fn who_asks(call: httpd.Call) -> bs.access.Subject needs { bs.web.Services } fails { No } {
@@ -363,5 +363,5 @@ priv fn path_of(call: httpd.Call, r: bs.repositories.Repository) -> str needs { 
 }
 
 priv fn git_failed(call: httpd.Call, e: bs.vcs.Error) -> No needs { std.Log } {
-    if e is .Busy { failed(call, "The server is busy with others. Try again in a moment.", 503, "$e") } else { failed(call, "The server could not read this repository. Its log says why.", 500, "$e") }
+    if e is .Busy { failed(call, "The server is busy with other requests. Try again in a moment.", 503, "$e") } else { failed(call, "The server could not read this repository. Its log says why.", 500, "$e") }
 }

@@ -38,7 +38,7 @@ pub fn refusal_of_push(f: bs.pushes.Failure) -> Refusal {
         .BadTarget { .. } => refuse(422, "This is not the id of an object."),
         .Outdated { .. } => refuse(409, "The branch or tag has changed in the meantime. Look at it again and retry."),
         .Busy { .. } => Refusal { status: 503, message: "Somebody else is changing this branch or tag. Try again in a moment.", wait: .Some(1) },
-        .TooMany => Refusal { status: 503, message: "The server is busy with others. Try again in a moment.", wait: .Some(5) },
+        .TooMany => Refusal { status: 503, message: "The server is busy with other requests. Try again in a moment.", wait: .Some(5) },
         .NotUnderWay => broken(message),
         .Git { reason } => broken(reason),
         .Database(e) => refusal_of_database(e),
@@ -48,7 +48,7 @@ pub fn refusal_of_push(f: bs.pushes.Failure) -> Refusal {
 pub fn refusal_of_git(e: bs.vcs.Error) -> Refusal {
     match e {
         .NotFound => missing(),
-        .WrongKind => refuse(422, "This is there, but it is something else, such as a file where a directory was asked for."),
+        .WrongKind => refuse(422, "This exists, but it is of another kind, for example a file where a directory was asked for."),
         .Ambiguous => refuse(422, "This short id fits several commits. Write more of it."),
         .Unrelated => refuse(422, "The two commits have no common history."),
         .Busy => Refusal { status: 503, message: "The server is busy with other repositories. Try again in a moment.", wait: .Some(1) },
