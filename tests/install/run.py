@@ -42,7 +42,7 @@ SYSTEMS = {
     # The same as in .github/workflows/ci.yml.
     "alma": ("quay.io/almalinuxorg/9-minimal@sha256:3e24285c7341003c4448ce0a9c3295e3736bcb1a21c47220b32a87cd3716b621", DNF),
 }
-GROUPS = ["refusals", "fresh", "upgrade", "failures", "killed-script", "killed-both", "killed-anywhere", "ssh", "two-at-once"]
+GROUPS = ["refusals", "fresh", "upgrade", "failures", "killed-script", "killed-both", "killed-anywhere", "ssh", "two-at-once", "memory", "two-services"]
 
 
 def script(name, *words):
@@ -133,6 +133,25 @@ def make_releases(top, new, old):
     release(top, "web-0.0.8", patched(top, new, "eight", (b"0.1.0", b"0.0.8")), "0.0.8")
 
 
+def with_a_second_service(top):
+    """What a later version will bring: one more service. Its script has it in the list, its archive the unit."""
+    text = (ROOT / "install.sh").read_text()
+    assert text.count("UNITS=(blood-source.service)\n") == 1
+    (top / "install-two.sh").write_text(text.replace("UNITS=(blood-source.service)\n", "UNITS=(blood-source.service second-test.service)\n"))
+    for name, program in (("two", "new"), ("two-broken", "broken-late")):
+        out = top / name
+        shutil.copytree(top / program, out)
+        archive = next(out.glob("*.tar.gz"))
+        with tempfile.TemporaryDirectory() as work:
+            subprocess.run(["tar", "xzf", archive, "-C", work], check=True)
+            # It notes which program it started with, and stays.
+            (next(Path(work).iterdir()) / "second-test.service").write_text(
+                "[Unit]\nDescription=A second service for a test\n[Service]\n"
+                "ExecStart=/bin/sh -c 'sha256sum < /usr/bin/blood-source > /run/second-test; exec sleep infinity'\n[Install]\nWantedBy=multi-user.target\n")
+            subprocess.run(["tar", "czf", archive, "-C", work, *os.listdir(work)], check=True)
+        sign(out, top / "key")
+
+
 def image(system):
     base, packages = SYSTEMS[system]
     text = f'FROM {base}\n{packages}CMD ["/sbin/init"]\n'
@@ -187,6 +206,7 @@ def main():
         top = Path(out)
         top.chmod(0o755)
         make_releases(top, asked.binary, asked.old)
+        with_a_second_service(top)
         with concurrent.futures.ThreadPoolExecutor(asked.jobs) as pool:
             for _ in pool.map(image, [s for s in systems if s != "machine"]):
                 pass

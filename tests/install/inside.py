@@ -604,10 +604,10 @@ def a_backup_that_fails_stops_the_upgrade():
     old.world.check()
 
 
-def commands_to_go_back(said):
+def commands_to_go_back(said, first="systemctl stop blood-source"):
     lines = said[said.index("To go back:"):said.index("To try the new version again")].splitlines()[1:]
     commands = [line.strip() for line in lines if line.startswith("  ")]
-    assert commands[0] == "systemctl stop blood-source" and commands[-1] == "systemctl start blood-source", commands
+    assert commands[0] == first and commands[-1] == "systemctl start blood-source", commands
     return commands
 
 
@@ -666,6 +666,15 @@ def killed_script():
     old = OldState()
     for step in UPGRADE_STEPS:
         killed_at(old, step, server_too=False)
+    # Between making the directory for backups and giving it to the user of the service.
+    old.bring_back()
+    BACKUPS.mkdir(mode=0o700)
+    (BACKUPS / "of somebody").touch()
+    assert "cannot write to" in install(ok=False) and BACKUPS.stat().st_uid == 0 and served()[0] == 200
+    (BACKUPS / "of somebody").unlink()
+    install()
+    assert is_new() and list(BACKUPS.glob("blood-source-*Z"))
+    old.world.check()
 
 
 def killed_both():
@@ -699,6 +708,103 @@ def killed_anywhere():
             install()
         assert is_new() and served()[0] == 200
         old.world.check()
+
+
+def the_server_outlives_a_child_without_memory():
+    """The kernel ends a program that Git started, because the service has no memory left for it."""
+    install()
+    world = World()
+    drop = Path("/etc/systemd/system/blood-source.service.d")
+    hook = DATA / "hooks" / "reference-transaction"
+
+    def starve(more=""):
+        drop.mkdir(exist_ok=True)
+        (drop / "memory.conf").write_text(f"[Service]\nMemoryMax=300M\nMemorySwapMax=0\n{more}")
+        run("systemctl", "daemon-reload")
+        run("systemctl", "restart", "blood-source")
+        wait_until(lambda: served()[0] == 200)
+        events = Path("/sys/fs/cgroup" + unit("ControlGroup")) / "memory.events"
+        before = dict(line.split() for line in events.read_text().splitlines())["oom_kill"]
+        # Git runs this one of its hooks by itself. There is no end of a line, so tail keeps everything.
+        hook.write_text("#!/bin/sh\ntail /dev/zero\n")
+        hook.chmod(0o755)
+        os.chown(hook, DATA.stat().st_uid, DATA.stat().st_gid)
+        pid = unit("MainPID")
+        answers = []
+        stop = threading.Event()
+
+        def asking():
+            while not stop.is_set():
+                answers.append(served()[0])
+                time.sleep(0.02)
+
+        asker = threading.Thread(target=asking)
+        asker.start()
+        world.push("engine")
+        time.sleep(0.5)
+        stop.set()
+        asker.join()
+        hook.unlink(missing_ok=True)
+        if events.exists():
+            assert int(dict(line.split() for line in events.read_text().splitlines())["oom_kill"]) > int(before) or more, "nothing was ended, so this shows nothing"
+        return pid, unit("MainPID"), answers
+
+    before, after, answers = starve()
+    assert before == after and set(answers) == {200} and len(answers) > 10, (before, after, answers)
+    assert world.push("engine")
+    world.check()
+    print(f"        same process {after}, {len(answers)} answers meanwhile, all of them 200")
+    # Without the line in the unit it would not be so.
+    before, after, answers = starve("OOMPolicy=stop\n")
+    assert before != after, "OOMPolicy= makes no difference here"
+    shutil.rmtree(drop)
+    run("systemctl", "daemon-reload")
+    run("systemctl", "restart", "blood-source")
+    wait_until(lambda: served()[0] == 200)
+    # And if it is the server that has to go, systemd brings it back.
+    before = unit("MainPID")
+    kill_server()
+    wait_until(lambda: unit("MainPID") not in ("0", before) and served()[0] == 200)
+    assert world.push("engine")
+    world.check()
+
+
+def more_than_one_service():
+    """A version that brings a second one: added, stopped and started with the server, and removed."""
+    global INSTALL
+    both = ("blood-source", "second-test")
+
+    def states(what="is-active"):
+        return [run("systemctl", what, name, ok=None).stdout.strip().splitlines()[-1] for name in both]
+
+    old = OldState()
+    old.bring_back()
+    INSTALL = RELEASES / "install-two.sh"
+    # An upgrade that does not work: going back leaves the second one out.
+    said = install("two-broken", "--wait", "10", ok=False)
+    commands = commands_to_go_back(said, "systemctl disable --now second-test")
+    for command in commands:
+        run("bash", "-c", command, cwd="/root")
+    wait_until(lambda: served()[0] == 200)
+    assert states() == ["active", "inactive"] and states("is-enabled")[1] == "disabled"
+    old.world.check()
+    install("two")
+    assert states() == ["active", "active"] and states("is-enabled") == ["enabled", "enabled"]
+    pids = [run("systemctl", "show", "-p", "MainPID", "--value", name).stdout for name in both]
+    install("two")
+    assert pids == [run("systemctl", "show", "-p", "MainPID", "--value", name).stdout for name in both], "restarted for nothing"
+    # An upgrade that is cut short when all of them are stopped.
+    run("install", "-m", "755", RELEASES / "older.bin", PROGRAM)
+    paused = Paused("stopped", "two")
+    assert states() == ["inactive", "inactive"]
+    paused.kill()
+    install("two")
+    assert states() == ["active", "active"] and is_new()
+    assert Path("/run/second-test").read_text().split()[0] == run("sha256sum", PROGRAM).stdout.split()[0], "it runs with the old program"
+    old.world.check()
+    said = run("bash", INSTALL, "--uninstall").stdout
+    assert states()[0] == states()[1] == "inactive" and not UNIT.with_name("second-test.service").exists(), said
+    assert not list(Path("/etc/systemd/system/multi-user.target.wants").glob("*second-test*"))
 
 
 def git_over_ssh():
@@ -804,6 +910,8 @@ GROUPS = {
     "killed-both": [killed_both],
     "killed-anywhere": [killed_anywhere],
     "ssh": [git_over_ssh],
+    "memory": [the_server_outlives_a_child_without_memory],
+    "two-services": [more_than_one_service],
 }
 # What runs on the machine of GitHub itself, one after the other.
 GROUPS["machine"] = [fresh, upgrade]

@@ -35,7 +35,11 @@ SOURCE=$REPOSITORY
 OWNER=blood-source
 PROGRAM=/usr/bin/blood-source
 STAGED=/usr/bin/.blood-source.new
-UNIT=/usr/lib/systemd/system/blood-source.service
+UNIT_DIR=/usr/lib/systemd/system
+# The services, in the order in which they start. The first one is the server: it has to be ready before the
+# others start, and it stops last.
+UNITS=(blood-source.service)
+UNIT=$UNIT_DIR/${UNITS[0]}
 CONFIG=/etc/blood-source/config.toml
 # What this script keeps for itself: programs from before upgrades, and how far an upgrade came.
 OWN=/usr/lib/blood-source
@@ -123,8 +127,35 @@ place() { # from, to, mode
     if have restorecon; then restorecon -- "$2" || warn "SELinux: restorecon failed for $2"; fi
 }
 
-unit_value() { systemctl show --property "$1" --value blood-source.service; }
-is_running() { systemctl is-active --quiet blood-source.service; }
+# About the server.
+unit_value() { systemctl show --property "$1" --value "${UNITS[0]}"; }
+is_running() { systemctl is-active --quiet "${UNITS[0]}"; }
+
+# About all services. One that is not installed yet does not run and need not stop.
+are_running() {
+    local name
+    for name in "${UNITS[@]}"; do systemctl is-active --quiet "$name" || return 1; done
+}
+stop_all() {
+    local at name
+    for ((at = ${#UNITS[@]} - 1; at >= 0; at--)); do
+        name=${UNITS[at]}
+        [ "$(systemctl show --property LoadState --value "$name")" != not-found ] || continue
+        systemctl stop "$name"
+        ! systemctl is-active --quiet "$name" || return 1
+    done
+}
+start_installed() {
+    local name bad=0
+    for name in "${UNITS[@]}"; do
+        [ "$(systemctl show --property LoadState --value "$name")" != not-found ] || continue
+        systemctl reset-failed "$name" 2> /dev/null || true
+        systemctl start "$name" || bad=1
+    done
+    return "$bad"
+}
+# Their names as people type them.
+unit_names() { printf '%s\n' "${@%.service}" | paste -sd ' '; }
 
 # --- What the machine needs ---
 
@@ -231,7 +262,7 @@ find_version() {
 
 # Everything here works on copies that nobody else can change. What is not signed is never unpacked.
 fetch_release() {
-    local names key
+    local names key name
     mkdir -- "$WORK/release" "$WORK/unpacked"
     if [ -n "$TEST_KEY" ]; then
         warn "this trusts the key in $TEST_KEY, not the key of the releases. That is for tests only."
@@ -261,8 +292,9 @@ fetch_release() {
         die "$ARCHIVE is damaged: its SHA-256 is not the one that was signed. Nothing was changed."
     tar --extract --gzip --no-same-owner --no-same-permissions --file "$WORK/release/$ARCHIVE" --directory "$WORK/unpacked"
     FILES=$WORK/unpacked/${ARCHIVE%.tar.gz}
-    [ -f "$FILES/blood-source" ] && [ -f "$FILES/blood-source.service" ] && [ -f "$FILES/config.toml" ] ||
-        die "$ARCHIVE is not complete. Nothing was changed."
+    for name in blood-source config.toml "${UNITS[@]}"; do
+        [ -f "$FILES/$name" ] || die "$ARCHIVE is not complete: it has no $name. Nothing was changed."
+    done
     # Bytes 18 and 19 of a program say for which processor it is.
     [ "$(od -An -tu2 -j18 -N2 -- "$FILES/blood-source" | tr -d ' ')" = "$MACHINE" ] ||
         die "The program in $ARCHIVE is for another processor. Nothing was changed."
@@ -362,6 +394,9 @@ make_backup_directory() {
         # Only this one directory is made: if the one above is missing, a disk may not be mounted.
         if [ "$BACKUPS" = /var/backups/blood-source ]; then install -d -m 0755 -o root -g root /var/backups; fi
         mkdir -m 0700 -- "$BACKUPS" || die "Could not create $BACKUPS. Nothing was upgraded."
+    fi
+    # Also if an earlier run was cut short between these two: still empty, and only root can open it.
+    if [ ! -L "$BACKUPS" ] && [ "$(stat -c %u:%a -- "$BACKUPS")" = 0:700 ] && [ -z "$(ls -A -- "$BACKUPS")" ]; then
         chown "$OWNER:$OWNER" -- "$BACKUPS"
     fi
     as_owner test -w "$BACKUPS" || die "The user $OWNER cannot write to $BACKUPS. Nothing was upgraded."
@@ -379,10 +414,13 @@ noted() { sed -n "s/^$1=//p" "$JOURNAL"; } # name
 
 # Keeps the old program and its unit, for going back.
 keep_old_program() {
+    local name
     PREVIOUS=$OWN/previous/$OLD_VERSION-${OLD_SHA:0:12}
     install -d -m 0755 -o root -g root -- "$OWN" "$OWN/previous" "$PREVIOUS"
     place "$PROGRAM" "$PREVIOUS/blood-source" 0755
-    if [ -f "$UNIT" ]; then place "$UNIT" "$PREVIOUS/blood-source.service" 0644; fi
+    for name in "${UNITS[@]}"; do
+        if [ -f "$UNIT_DIR/$name" ]; then place "$UNIT_DIR/$name" "$PREVIOUS/$name" 0644; fi
+    done
 }
 
 # After an upgrade that worked, only the program from before it stays.
@@ -400,16 +438,19 @@ forget_older_programs() {
 pick_up() {
     [ -f "$JOURNAL" ] || return 0
     say "An upgrade from version $(noted from_version) to $(noted to_version) did not finish. Its last backup is $(noted backup)."
-    if [ -f "$PROGRAM" ] && [ -n "$(unit_value FragmentPath)" ] && ! is_running; then
+    if [ -f "$PROGRAM" ] && [ -n "$(unit_value FragmentPath)" ] && ! are_running; then
         step "Starting the server, which that upgrade left stopped"
-        systemctl reset-failed blood-source.service 2> /dev/null || true
-        systemctl start blood-source.service || true
+        start_installed || true
     fi
 }
 
 how_to_go_back() {
-    local from previous backup data away
+    local from previous backup data away name now=() then=()
     from=$(noted from_version) previous=$(noted previous) backup=$(noted backup) data=$(noted data)
+    # The version before may have had fewer services. Those that it did not have are not started for it.
+    for name in "${UNITS[@]}"; do
+        if [ "$name" = "${UNITS[0]}" ] || [ -f "$previous/$name" ]; then then+=("$name"); else now+=("$name"); fi
+    done
     say ""
     say "What is where:"
     say "  the new program        $PROGRAM, version $(noted to_version)"
@@ -426,24 +467,26 @@ how_to_go_back() {
         say "The new version has not changed the database, so the old program can go on with it, and nothing is"
         say "lost. To go back:"
         say ""
-        say "  systemctl stop blood-source"
+        if [ "${#now[@]}" -gt 0 ]; then say "  systemctl disable --now $(unit_names "${now[@]}")"; fi
+        say "  systemctl stop $(unit_names "${then[@]}")"
         say "  install -m 755 $previous/blood-source $PROGRAM"
-        say "  systemctl start blood-source"
+        say "  systemctl start $(unit_names "${then[@]}")"
     else
         away=$data.moved-away-$(date -u +%Y%m%dT%H%M%SZ)
         say "The new version has already updated the database, and the old program refuses it. Going back needs"
         say "the backup. Whatever anybody changed or pushed after the new version first answered is then missing,"
         say "so the commands below move the data away and do not delete it. To go back:"
         say ""
-        say "  systemctl stop blood-source"
+        if [ "${#now[@]}" -gt 0 ]; then say "  systemctl disable --now $(unit_names "${now[@]}")"; fi
+        say "  systemctl stop $(unit_names "${then[@]}")"
         say "  mv -T $data $away"
         say "  install -d -m 700 -o $OWNER -g $OWNER $data"
         say "  install -m 755 $previous/blood-source $PROGRAM"
         say "  runuser -u $OWNER -- $PROGRAM restore $backup"
-        say "  systemctl start blood-source"
+        say "  systemctl start $(unit_names "${then[@]}")"
     fi
     say ""
-    say "To try the new version again, after correcting the cause: systemctl restart blood-source"
+    say "To try the new version again, after correcting the cause: systemctl restart $(unit_names "${UNITS[@]}")"
 }
 
 # --- Putting things in place ---
@@ -471,12 +514,15 @@ make_config() {
     sync -- /etc/blood-source
 }
 
-put_unit() {
-    UNIT_CHANGED=no
-    if [ ! -f "$UNIT" ] || [ "$(sha_of "$FILES/blood-source.service")" != "$(sha_of "$UNIT")" ]; then
-        place "$FILES/blood-source.service" "$UNIT" 0644
-        UNIT_CHANGED=yes
-    fi
+put_units() {
+    local name
+    UNITS_CHANGED=no
+    for name in "${UNITS[@]}"; do
+        if [ ! -f "$UNIT_DIR/$name" ] || [ "$(sha_of "$FILES/$name")" != "$(sha_of "$UNIT_DIR/$name")" ]; then
+            place "$FILES/$name" "$UNIT_DIR/$name" 0644
+            UNITS_CHANGED=yes
+        fi
+    done
     systemctl daemon-reload
 }
 
@@ -521,11 +567,11 @@ wait_until_ready() {
 
 start() {
     step "Starting the server"
-    systemctl enable --quiet blood-source.service
-    systemctl reset-failed blood-source.service 2> /dev/null || true
-    systemctl start blood-source.service || true
+    systemctl enable --quiet "${UNITS[@]}"
+    systemctl reset-failed "${UNITS[@]}" 2> /dev/null || true
+    systemctl start "${UNITS[0]}" || true
     at started
-    wait_until_ready && return
+    if wait_until_ready && start_installed && are_running; then return; fi
     printf 'error: Version %s is installed, but it is not ready after %s seconds.\n' "$VERSION" "$WAIT" >&2
     say "The end of its log (journalctl -u blood-source):"
     journalctl --quiet --no-pager --output cat --unit blood-source.service --lines 15 2> /dev/null | sed 's/^/  | /' || true
@@ -611,7 +657,7 @@ install_or_upgrade() {
         at user
         make_config
         at config
-        put_unit
+        put_units
         at unit
         step "Installing $PROGRAM"
         put_program
@@ -632,13 +678,13 @@ same_version() {
     [ "$HAS_DATA" = yes ] || FRESH=yes
     make_user
     make_config
-    put_unit
+    put_units
     if is_running; then
         # A process whose file is gone was started from the program before this one.
-        if [ "$UNIT_CHANGED" = yes ] || [[ $(readlink "/proc/$(unit_value MainPID)/exe") == *' (deleted)' ]]; then
+        if [ "$UNITS_CHANGED" = yes ] || [[ $(readlink "/proc/$(unit_value MainPID)/exe") == *' (deleted)' ]]; then
             step "Stopping the server, because its unit or program changed"
-            systemctl stop blood-source.service
-        elif is_ready; then
+            stop_all || die "The server did not stop."
+        elif is_ready && are_running; then
             return
         fi
     fi
@@ -680,8 +726,7 @@ upgrade() {
     step "Stopping the server"
     if [ -n "$(unit_value FragmentPath)" ]; then
         BRING_BACK=yes
-        systemctl stop blood-source.service
-        ! is_running || die "The server did not stop."
+        stop_all || die "The server did not stop."
     fi
     at stopped
     if [ "$HAS_DATA" = yes ]; then
@@ -692,7 +737,7 @@ upgrade() {
     at stopped-backup
 
     step "Installing $PROGRAM"
-    put_unit
+    put_units
     at unit
     put_program
     BRING_BACK=no
@@ -733,10 +778,10 @@ set_up_ssh() {
         cp -p -- "$CONFIG" "$WORK/without-ssh.toml"
         put_config "$WORK/with-ssh.toml"
         socket=/run/blood-source/ssh.sock
-        if ! systemctl restart blood-source.service || ! wait_until_ready; then
+        if ! systemctl restart "${UNITS[0]}" || ! wait_until_ready; then
             put_config "$WORK/without-ssh.toml"
-            systemctl reset-failed blood-source.service 2> /dev/null || true
-            systemctl restart blood-source.service || true
+            systemctl reset-failed "${UNITS[0]}" 2> /dev/null || true
+            systemctl restart "${UNITS[0]}" || true
             ssh_refused "The server does not start with a socket for sshd, so $CONFIG is as it was. Look at: journalctl -u blood-source"
         fi
         at ssh-config
@@ -746,7 +791,7 @@ set_up_ssh() {
     if have getenforce && [ "$(getenforce)" = Enforcing ]; then
         say "    loading the policy for SELinux"
         semodule -i "$FILES/selinux/blood-source.cil"
-        systemctl restart blood-source.service
+        systemctl restart "${UNITS[0]}"
         wait_until_ready || ssh_refused "The server is not ready after a restart. Look at: journalctl -u blood-source"
     fi
 
@@ -779,7 +824,7 @@ set_up_ssh() {
 # --- Uninstall ---
 
 uninstall() {
-    local data=/var/lib/blood-source sshd=ssh said
+    local data=/var/lib/blood-source sshd=ssh said name
     take_lock
     if [ -f "$PROGRAM" ] && said=$(cd / && env -i "$PROGRAM" serve --check --json 2> /dev/null); then
         SETTINGS=$said
@@ -797,11 +842,13 @@ uninstall() {
     fi
     if [ -n "$(unit_value FragmentPath)" ]; then
         step "Stopping the server"
-        systemctl disable --now --quiet blood-source.service
-        ! is_running || die "The server did not stop. Nothing else was removed."
+        stop_all || die "The server did not stop. Nothing else was removed."
+        for name in "${UNITS[@]}"; do
+            if [ -f "$UNIT_DIR/$name" ]; then systemctl disable --quiet "$name"; fi
+        done
     fi
     step "Removing the program and its service"
-    rm -f -- "$UNIT" "$STAGED" "$PROGRAM" "$JOURNAL"
+    rm -f -- "${UNITS[@]/#/$UNIT_DIR/}" "$STAGED" "$PROGRAM" "$JOURNAL"
     if [ -d "$OWN/previous" ]; then forget_older_programs none; rmdir -- "$OWN/previous"; fi
     if [ -d "$OWN" ]; then rmdir --ignore-fail-on-non-empty -- "$OWN"; fi
     systemctl daemon-reload
@@ -833,9 +880,9 @@ finish() {
     local status=$?
     trap - EXIT ERR
     set +e
-    if [ "$BRING_BACK" = yes ] && ! is_running; then
+    if [ "$BRING_BACK" = yes ] && ! are_running; then
         step "Starting the old version again"
-        systemctl start blood-source.service || warn "It does not start. Look at: journalctl -u blood-source"
+        start_installed || warn "It does not start. Look at: journalctl -u blood-source"
     fi
     if [ "$LOCKED" = yes ]; then rm -f -- "$STAGED"; fi
     if [ -n "$WORK" ]; then rm -rf -- "$WORK"; fi

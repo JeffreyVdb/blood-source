@@ -181,6 +181,7 @@ It takes away from the server everything it does not need: it can write to its d
 - Your own changes: `systemctl edit blood-source`. The script never touches that file.
 - Data somewhere else: set `data` in the configuration file, and give the service the right to write there with `ReadWritePaths=/srv/blood-source`. Set it in the file and not with a variable or an option in the service: otherwise the script refuses to upgrade, because it would not know where the data is.
 - `TasksMax=4096` is there because the server works out from that number how many requests it can answer at the same time, and some systems give a service so few that it would not start.
+- `OOMPolicy=continue` keeps the server running when one Git process gets more memory than there is and the kernel ends it. Otherwise systemd would stop the whole service with it. Which process the kernel ends is its own choice, usually the largest. If it is the server, `Restart=` starts it again.
 
 ### By hand
 

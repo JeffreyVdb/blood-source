@@ -17,6 +17,10 @@ RestartSec=1
 # A mistake in the settings does not go away by trying again.
 RestartPreventExitStatus=2
 
+# If the machine runs out of memory, the kernel ends one process, mostly a Git that packs a large repository.
+# Without this, systemd would then stop the whole server. If the kernel picks the server itself, Restart=
+# brings it back.
+OOMPolicy=continue
 # Threads and processes: one for each request, and those of Git. Some systems allow a service far fewer,
 # and the server then refuses to start.
 TasksMax=4096

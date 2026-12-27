@@ -21,7 +21,7 @@ trap 'rm -rf "$work"' EXIT
 put() { install -D -m "$1" -- "$2" "$work/$name/$3"; }
 put 755 "$binary" blood-source
 put 755 "$root/install.sh" install.sh
-put 644 "$root/contrib/systemd/blood-source.service" blood-source.service
+for unit in "$root"/contrib/systemd/*.service; do put 644 "$unit" "$(basename "$unit")"; done
 put 644 "$root/contrib/config.toml" config.toml
 put 644 "$root/contrib/sshd/40-blood-source.conf" sshd/40-blood-source.conf
 put 644 "$root/contrib/selinux/blood-source.cil" selinux/blood-source.cil
