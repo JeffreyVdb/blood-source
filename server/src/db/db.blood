@@ -1,0 +1,107 @@
+/// `sql.Db` for services: every failure is a [[bs.accounts.Problem]], and a transaction is one call.
+namespace bs.db
+
+/// All rows of `q`.
+pub fn all<T: sql.Row>(q: sql.Query) -> Vec<T> needs { sql.Db } fails { bs.accounts.Problem } {
+    q.query_as<T>() catch { e => fail bs.accounts.Problem.Database(e) }
+}
+
+/// The row of `q`, if there is one.
+pub fn first<T: sql.Row>(q: sql.Query) -> Option<T> needs { sql.Db } fails { bs.accounts.Problem } {
+    q.query_opt<T>() catch { e => fail bs.accounts.Problem.Database(e) }
+}
+
+/// The row that a changing `q` with `RETURNING` gives back, if it changed one.
+pub fn changed<T: sql.Row>(q: sql.Query) -> Option<T> needs { sql.Db } fails { bs.accounts.Problem } {
+    q.returning_opt<T>() catch { e => fail bs.accounts.Problem.Database(e) }
+}
+
+/// The number that `q` answers, such as a count.
+pub fn number(q: sql.Query) -> i64 needs { sql.Db } fails { bs.accounts.Problem } {
+    q.scalar<i64>() catch { e => fail bs.accounts.Problem.Database(e) }
+}
+
+/// Changes rows, and says how many.
+pub fn run(q: sql.Query) -> i64 needs { sql.Db } fails { bs.accounts.Problem } {
+    q.exec() catch { e => fail bs.accounts.Problem.Database(e) }
+}
+
+/// As `run`. Fails with `taken` if the row would break a rule of uniqueness.
+pub fn run_unique(q: sql.Query, taken: bs.accounts.Problem) -> i64 needs { sql.Db } fails { bs.accounts.Problem } {
+    q.exec() catch {
+        sql.Error.UniqueViolation => fail taken.clone(),
+        e => fail bs.accounts.Problem.Database(e),
+    }
+}
+
+@derive(sql.Row, Copy)
+priv struct Id { id: i64 }
+
+/// The numbers that `q` answers in a column called `id`.
+pub fn ids(q: sql.Query) -> Vec<i64> needs { sql.Db } fails { bs.accounts.Problem } {
+    let out: Vec<i64> = []
+    for row in all<Id>(q)? { out.push(row.id) }
+    out
+}
+
+/// Inserts a row and answers the `id` that `q` returns. Fails with `taken` as `run_unique` does.
+pub fn insert(q: sql.Query, taken: bs.accounts.Problem) -> i64 needs { sql.Db } fails { bs.accounts.Problem } {
+    let row = q.returning_one<Id>() catch {
+        sql.Error.UniqueViolation => fail taken.clone(),
+        e => fail bs.accounts.Problem.Database(e),
+    }
+    row.id
+}
+
+/// Runs `body` as one transaction that may write. It holds the only writer from the start, so what
+/// `body` reads stays true until the end. Nothing in it may take long: no passwords, no network.
+///
+/// `body` gets the number of the transaction, for `provide { sql.InTx(tx) }`.
+pub fn write<T>(body: |u64| -> T from { body } fails E) -> T needs { sql.Db } fails { bs.accounts.Problem, E } {
+    let tx = sql.Db.begin(.Immediate) catch { e => fail bs.accounts.Problem.Database(e) }
+    let done = false
+    defer { if !done { let _ = (try sql.Db.rollback(tx)).ok() } }
+    let out = body(tx)?
+    sql.Db.commit(tx) catch { e => fail bs.accounts.Problem.Database(e) }
+    done = true
+    out
+}
+
+/// Writes an event about accounts, in the transaction of the change. `by` is who did it, `None` for
+/// the one who runs the server.
+pub fn record(kind: str, by: Option<i64>, detail: str) needs { sql.Db, std.sys.Clock } fails { bs.accounts.Problem } {
+    let _ = bs.events.record(kind, .None, by, .None, detail) catch { e => fail bs.accounts.Problem.Database(e) }
+}
+
+/// The time in milliseconds since 1970, as the tables have it.
+pub fn now() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000 }
+
+pub const MINUTE: i64 = 60_000
+pub const DAY: i64 = 86_400_000
+
+/// `text` as a pattern for `LIKE ... ESCAPE '\'` that finds it anywhere.
+pub fn containing(text: str) -> str { "%${text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")}%" }
+
+/// Which part of a list somebody wants. Values that make no sense are brought into range.
+@derive(Copy, Eq, Show)
+pub struct Page {
+    /// From 1.
+    pub page: u64 = 1,
+    /// At most 50.
+    pub limit: u64 = 50,
+}
+
+pub const MOST_ON_PAGE: u64 = 50
+
+pub fn Page.size(p: Page) -> u64 { std.num.clamp(p.limit, 1, MOST_ON_PAGE) }
+
+/// How many rows come before it.
+pub fn Page.offset(p: Page) -> u64 { (std.num.clamp(p.page, 1, 1_000_000_000) - 1) * p.size() }
+
+/// One page of a list.
+@derive(Eq, Show)
+pub struct Listed<T> {
+    pub items: Vec<T>,
+    /// How many there are on all pages.
+    pub total: i64,
+}

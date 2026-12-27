@@ -1,0 +1,304 @@
+/// People, agents and organisations. What is special to organisations is in `bs.organisations`.
+namespace bs.accounts
+
+/// The answer to a question for a name.
+@derive(Eq, Show)
+pub struct Found {
+    pub account: Account,
+    /// The name asked for is an earlier one. Send people to the new one.
+    pub renamed: bool,
+}
+
+/// Which accounts a list has.
+@derive(Eq, Show)
+pub struct Filter {
+    /// Part of a name or full name.
+    pub text: str = "",
+    pub kind: Option<Kind> = .None,
+}
+
+@derive(Eq, Show)
+pub struct NewPerson {
+    pub name: str,
+    pub full_name: str = "",
+    /// Counts as confirmed, because an administrator says so.
+    pub email: Option<str> = .None,
+    pub is_admin: bool = false,
+}
+
+@derive(Eq, Show)
+pub struct NewAgent {
+    pub name: str,
+    pub full_name: str = "",
+    pub description: str = "",
+}
+
+/// What changes in a profile. `None` stays as it is.
+@derive(Eq, Show)
+pub struct Changes {
+    pub full_name: Option<str> = .None,
+    pub description: Option<str> = .None,
+    pub website: Option<str> = .None,
+    pub location: Option<str> = .None,
+    /// For organisations only.
+    pub is_private: Option<bool> = .None,
+}
+
+/// How many agents a person can have.
+pub const MOST_AGENTS: u64 = 50
+
+/// Everything about accounts. `who` is always the one who asks.
+pub service Accounts {
+    fn get(who: bs.access.Subject, id: i64) -> Account fails { Problem };
+    /// By name, also by one the account had before.
+    fn find(who: bs.access.Subject, name: str) -> Found fails { Problem };
+    /// In the order of their names. Disabled accounts are listed for administrators only.
+    fn list(who: bs.access.Subject, filter: Filter, page: bs.db.Page) -> bs.db.Listed<Account> fails { Problem };
+    /// For administrators. Everybody else comes with an invitation.
+    fn create_person(who: bs.access.Subject, person: NewPerson) -> Account fails { Problem };
+    fn create_agent(who: bs.access.Subject, person: i64, agent: NewAgent) -> Account fails { Problem };
+    fn agents(who: bs.access.Subject, person: i64) -> Vec<Account> fails { Problem };
+    fn update(who: bs.access.Subject, id: i64, changes: Changes) -> Account fails { Problem };
+    /// The old name leads to the account until another one takes it.
+    fn rename(who: bs.access.Subject, id: i64, name: str) -> Account fails { Problem };
+    fn set_admin(who: bs.access.Subject, id: i64, is_admin: bool) -> Account fails { Problem };
+    /// Shuts a person or an agent out at once, with all agents of the person. Nothing is deleted.
+    fn disable(who: bs.access.Subject, id: i64) -> Account fails { Problem };
+    fn enable(who: bs.access.Subject, id: i64) -> Account fails { Problem };
+    /// The row stays, because history refers to it. What let somebody in goes for good, and the
+    /// agents of a person go with it.
+    fn delete(who: bs.access.Subject, id: i64) fails { Problem };
+
+    /// The main address first.
+    fn emails(who: bs.access.Subject, id: i64) -> Vec<Email> fails { Problem };
+    fn add_email(who: bs.access.Subject, id: i64, address: str) -> Email fails { Problem };
+    fn remove_email(who: bs.access.Subject, id: i64, email: i64) fails { Problem };
+    fn set_primary_email(who: bs.access.Subject, id: i64, email: i64) fails { Problem };
+    /// For administrators, who vouch for it.
+    fn verify_email(who: bs.access.Subject, id: i64, email: i64) fails { Problem };
+    /// Whose commits those with this address are, as everybody may see the account. Only for
+    /// confirmed addresses.
+    fn account_for_email(address: str) -> Option<Account> fails { Problem };
+}
+
+/// [[Accounts]] on the database.
+pub layer Accounts.Live: Accounts needs { sql.Db, std.sys.Clock } {
+    fn get(who: bs.access.Subject, id: i64) -> Account fails { Problem } { show(who, load(id)?)? }
+    fn find(who: bs.access.Subject, name: str) -> Found fails { Problem } { find_account(who, name)? }
+    fn list(who: bs.access.Subject, filter: Filter, page: bs.db.Page) -> bs.db.Listed<Account> fails { Problem } {
+        list_accounts(who, filter, page)?
+    }
+    fn create_person(who: bs.access.Subject, person: NewPerson) -> Account fails { Problem } {
+        require(who, .AdminSite, .Site)?
+        bs.db.write(|tx: u64| -> Account { provide { sql.InTx(tx) } { insert_person(who, person)? } })?
+    }
+    fn create_agent(who: bs.access.Subject, person: i64, agent: NewAgent) -> Account fails { Problem } {
+        bs.db.write(|tx: u64| -> Account { provide { sql.InTx(tx) } { insert_agent(who, person, agent)? } })?
+    }
+    fn agents(who: bs.access.Subject, person: i64) -> Vec<Account> fails { Problem } {
+        require(who, .ReadOwnAccount, target_of(who, load(person)?)?)?
+        bs.db.all<Account>(sql"SELECT ${columns()} FROM accounts a WHERE a.owner_id = $person AND a.deleted_at IS NULL ORDER BY a.name_key")?
+    }
+    fn update(who: bs.access.Subject, id: i64, changes: Changes) -> Account fails { Problem } {
+        bs.db.write(|tx: u64| -> Account { provide { sql.InTx(tx) } { update_in(who, id, changes)? } })?
+    }
+    fn rename(who: bs.access.Subject, id: i64, name: str) -> Account fails { Problem } {
+        bs.db.write(|tx: u64| -> Account { provide { sql.InTx(tx) } { rename_in(who, id, name)? } })?
+    }
+    fn set_admin(who: bs.access.Subject, id: i64, is_admin: bool) -> Account fails { Problem } {
+        require(who, .AdminSite, .Site)?
+        bs.db.write(|tx: u64| -> Account { provide { sql.InTx(tx) } { set_admin_in(who, id, is_admin)? } })?
+    }
+    fn disable(who: bs.access.Subject, id: i64) -> Account fails { Problem } {
+        require(who, .AdminSite, .Site)?
+        bs.db.write(|tx: u64| -> Account { provide { sql.InTx(tx) } { disable_in(who, id)? } })?
+    }
+    fn enable(who: bs.access.Subject, id: i64) -> Account fails { Problem } {
+        require(who, .AdminSite, .Site)?
+        bs.db.write(|tx: u64| -> Account { provide { sql.InTx(tx) } { enable_in(who, id)? } })?
+    }
+    fn delete(who: bs.access.Subject, id: i64) fails { Problem } {
+        bs.db.write(|tx: u64| -> () { provide { sql.InTx(tx) } { delete_in(who, id)? } })?
+    }
+    fn emails(who: bs.access.Subject, id: i64) -> Vec<Email> fails { Problem } {
+        require_or_admin(who, .ReadOwnAccount, target_of(who, load_user(id)?)?)?
+        list_emails(id)?
+    }
+    fn add_email(who: bs.access.Subject, id: i64, address: str) -> Email fails { Problem } {
+        bs.db.write(|tx: u64| -> Email { provide { sql.InTx(tx) } { add_email_in(who, id, address)? } })?
+    }
+    fn remove_email(who: bs.access.Subject, id: i64, email: i64) fails { Problem } {
+        bs.db.write(|tx: u64| -> () { provide { sql.InTx(tx) } { remove_email_in(who, id, email)? } })?
+    }
+    fn set_primary_email(who: bs.access.Subject, id: i64, email: i64) fails { Problem } {
+        bs.db.write(|tx: u64| -> () { provide { sql.InTx(tx) } { set_primary_email_in(who, id, email)? } })?
+    }
+    fn verify_email(who: bs.access.Subject, id: i64, email: i64) fails { Problem } {
+        require(who, .AdminSite, .Site)?
+        bs.db.write(|tx: u64| -> () { provide { sql.InTx(tx) } { verify_email_in(id, email)? } })?
+    }
+    fn account_for_email(address: str) -> Option<Account> fails { Problem } {
+        let key = email_key(address)
+        let found = bs.db.first<Account>(sql"SELECT ${columns()} FROM emails e JOIN accounts a ON a.id = e.account_id
+            WHERE e.address_key = $key AND e.verified_at IS NOT NULL AND a.deleted_at IS NULL")?
+        if move found is .Some(account) { .Some(show(.Stranger, account)?) } else { .None }
+    }
+}
+
+/// A person or an agent. Organisations have no addresses, passwords and keys.
+pub fn load_user(id: i64) -> Account needs { sql.Db } fails { Problem } {
+    let a = load(id)?
+    if a.kind == .Organisation { fail Problem.NotFound }
+    a
+}
+
+/// A person or an agent, for who may change what lets it in.
+pub fn load_managed(who: bs.access.Subject, id: i64) -> Account needs { sql.Db } fails { Problem } {
+    let a = load_user(id)?
+    require(who, .ManageCredentials, .Account { id: a.id, belongs_to: a.owner_id })?
+    a
+}
+
+priv fn find_account(who: bs.access.Subject, name: str) -> Found needs { sql.Db } fails { Problem } {
+    if move load_named(name)? is .Some(account) { return Found { account: show(who, account)?, renamed: false } }
+    if move load_renamed(name)? is .Some(account) { return Found { account: show(who, account)?, renamed: true } }
+    fail Problem.NotFound
+}
+
+priv fn list_accounts(who: bs.access.Subject, filter: Filter, page: bs.db.Page) -> bs.db.Listed<Account> needs { sql.Db } fails { Problem } {
+    require(who, .ReadAccount, .Account { id: 0, belongs_to: .None })?
+    let v = viewer(who)
+    let kind: Option<str> = if filter.kind is .Some(k) { .Some(k.word()) } else { .None }
+    let pattern = bs.db.containing(std.text.ascii_lower_str(filter.text))
+    let wanted = sql"a.deleted_at IS NULL AND ($kind IS NULL OR a.kind = $kind)
+        AND (a.name_key LIKE $pattern ESCAPE '\\' OR lower(a.full_name) LIKE $pattern ESCAPE '\\')
+        AND (${v.sees_all} OR a.disabled_at IS NULL)
+        AND (${v.sees_all} OR a.is_private = 0
+            OR EXISTS (SELECT 1 FROM organisation_members m WHERE m.organisation_id = a.id AND m.account_id = ${v.member}))"
+    let total = bs.db.number(sql"SELECT count(*) FROM accounts a WHERE $wanted")?
+    let found = bs.db.all<Account>(sql"SELECT ${columns()} FROM accounts a WHERE $wanted
+        ORDER BY a.name_key LIMIT ${page.size()} OFFSET ${page.offset()}")?
+    let items: Vec<Account> = []
+    for a in move found { items.push(show(who, a)?) }
+    bs.db.Listed { items, total }
+}
+
+priv fn insert_person(who: bs.access.Subject, person: NewPerson) -> Account needs { sql.Db, std.sys.Clock } fails { Problem } {
+    let made = insert(Draft { kind: .Person, name: person.name.clone(), full_name: person.full_name.clone(), is_admin: person.is_admin }, who.account_id())?
+    if person.email is .Some(address) { let _ = insert_email(made.id, address, true)? }
+    made
+}
+
+priv fn insert_agent(who: bs.access.Subject, person: i64, agent: NewAgent) -> Account needs { sql.Db, std.sys.Clock } fails { Problem } {
+    let owner = load_managed(who, person)?
+    if owner.kind != .Person { fail Problem.WrongKind }
+    let has = bs.db.number(sql"SELECT count(*) FROM accounts WHERE owner_id = $person AND deleted_at IS NULL")?
+    if has >= MOST_AGENTS.to_i64() { fail Problem.TooMany { what: "agents", most: MOST_AGENTS } }
+    let NewAgent { name, full_name, description } = agent.clone()
+    insert(Draft { kind: .Agent, name, full_name, description, owner_id: .Some(person) }, who.account_id())?
+}
+
+/// Who may change the profile and the name of `a`.
+priv fn require_owner(who: bs.access.Subject, a: Account) needs { sql.Db } fails { Problem } {
+    require_or_admin(who, if a.kind == .Organisation { .AdminOrganisation } else { .WriteOwnAccount }, target_of(who, a)?)?
+}
+
+priv fn update_in(who: bs.access.Subject, id: i64, changes: Changes) -> Account needs { sql.Db, std.sys.Clock } fails { Problem } {
+    let a = load(id)?
+    require_owner(who, a)?
+    let Changes { full_name, description, website, location, is_private } = changes.clone()
+    if is_private is .Some(_) && a.kind != .Organisation { fail Problem.WrongKind }
+    if full_name is .Some(text) { check_text("full name", text, MOST_IN_FULL_NAME)? }
+    if description is .Some(text) { check_text("description", text, MOST_IN_DESCRIPTION)? }
+    if location is .Some(text) { check_text("location", text, MOST_IN_LOCATION)? }
+    if website is .Some(text) { check_website(text)? }
+    let _ = bs.db.run(sql"UPDATE accounts SET full_name = COALESCE($full_name, full_name), description = COALESCE($description, description),
+        website = COALESCE($website, website), location = COALESCE($location, location),
+        is_private = COALESCE($is_private, is_private), updated_at = ${bs.db.now()} WHERE id = $id")?
+    show(who, load(id)?)?
+}
+
+@derive(std.Json)
+priv struct Renamed { account: i64, from: str, to: str }
+
+priv fn rename_in(who: bs.access.Subject, id: i64, name: str) -> Account needs { sql.Db, std.sys.Clock } fails { Problem } {
+    let a = load(id)?
+    require_owner(who, a)?
+    if a.name == name { return show(who, a)? }
+    check_name(name)?
+    let old = bs.names.key(a.name)
+    let key = bs.names.key(name)
+    let now = bs.db.now()
+    let _ = bs.db.run_unique(sql"UPDATE accounts SET name = $name, name_key = $key, updated_at = $now WHERE id = $id", .NameTaken)?
+    if key != old {
+        let _ = bs.db.run(sql"DELETE FROM account_redirects WHERE name_key = $key")?
+        let _ = bs.db.run(sql"INSERT INTO account_redirects(name_key, account_id, created_at) VALUES($old, $id, $now)
+            ON CONFLICT (name_key) DO UPDATE SET account_id = excluded.account_id, created_at = excluded.created_at")?
+    }
+    let detail = std.json.encode(Renamed { account: id, from: a.name.clone(), to: name.clone() })
+    bs.db.record("account.renamed", who.account_id(), detail)?
+    show(who, load(id)?)?
+}
+
+priv fn set_admin_in(who: bs.access.Subject, id: i64, is_admin: bool) -> Account needs { sql.Db, std.sys.Clock } fails { Problem } {
+    let a = load(id)?
+    if a.kind != .Person { fail Problem.WrongKind }
+    if a.is_admin == is_admin { return a }
+    let _ = bs.db.run(sql"UPDATE accounts SET is_admin = $is_admin, updated_at = ${bs.db.now()} WHERE id = $id")?
+    if !is_admin { keep_an_administrator()? }
+    record(if is_admin { "account.made_admin" } else { "account.unmade_admin" }, who.account_id(), id)?
+    load(id)?
+}
+
+priv fn disable_in(who: bs.access.Subject, id: i64) -> Account needs { sql.Db, std.sys.Clock } fails { Problem } {
+    let a = load(id)?
+    if a.kind == .Organisation { fail Problem.WrongKind }
+    if a.disabled_at is .Some(_) { return a }
+    let now = bs.db.now()
+    let _ = bs.db.run(sql"UPDATE accounts SET disabled_at = $now, updated_at = $now WHERE id = $id")?
+    end_sessions(id)?
+    if a.is_admin { keep_an_administrator()? }
+    record("account.disabled", who.account_id(), id)?
+    load(id)?
+}
+
+priv fn enable_in(who: bs.access.Subject, id: i64) -> Account needs { sql.Db, std.sys.Clock } fails { Problem } {
+    let a = load(id)?
+    if a.disabled_at is .None { return a }
+    let _ = bs.db.run(sql"UPDATE accounts SET disabled_at = NULL, updated_at = ${bs.db.now()} WHERE id = $id")?
+    record("account.enabled", who.account_id(), id)?
+    load(id)?
+}
+
+/// Ends the sessions of the account and of its agents, and sign-ins that are under way for them.
+priv fn end_sessions(id: i64) needs { sql.Db } fails { Problem } {
+    let theirs = sql"(SELECT id FROM accounts WHERE id = $id OR owner_id = $id)"
+    let _ = bs.db.run(sql"DELETE FROM sessions WHERE account_id IN $theirs")?
+    let _ = bs.db.run(sql"DELETE FROM sign_ins WHERE account_id IN $theirs")?
+}
+
+priv fn delete_in(who: bs.access.Subject, id: i64) needs { sql.Db, std.sys.Clock } fails { Problem } {
+    let a = load(id)?
+    let action: bs.access.Action = if a.kind == .Organisation { .AdminOrganisation } else { .ManageCredentials }
+    require_or_admin(who, action, target_of(who, a)?)?
+    let theirs = sql"(SELECT id FROM accounts WHERE (id = $id OR owner_id = $id) AND deleted_at IS NULL)"
+    // Deleted repositories count: somebody could want them back, and then they need an owner.
+    let count = bs.db.number(sql"SELECT count(*) FROM repositories WHERE owner_id IN $theirs")?
+    if count > 0 { fail Problem.OwnsRepositories { count } }
+
+    let owned = bs.db.ids(sql"SELECT organisation_id AS id FROM organisation_members WHERE account_id = $id AND role = 'owner'")?
+    let _ = bs.db.run(sql"DELETE FROM organisation_members WHERE account_id IN $theirs OR organisation_id = $id")?
+    for o in owned { bs.organisations.keep_an_owner(o)? }
+
+    end_sessions(id)?
+    for table in ["tokens", "ssh_keys", "passwords", "identities", "collaborators", "account_redirects"] {
+        let _ = bs.db.run(sql"DELETE FROM ${sql.ident(table)} WHERE account_id IN $theirs")?
+    }
+    // The addresses are free for another account now.
+    let _ = bs.db.run(sql"UPDATE emails SET verified_at = NULL WHERE account_id IN $theirs")?
+    let gone = bs.db.ids(sql"SELECT id FROM accounts WHERE id IN $theirs ORDER BY id")?
+    let now = bs.db.now()
+    let _ = bs.db.run(sql"UPDATE accounts SET deleted_at = $now, updated_at = $now WHERE id IN $theirs")?
+    if a.is_admin { keep_an_administrator()? }
+    for g in gone { record("account.deleted", who.account_id(), g)? }
+}

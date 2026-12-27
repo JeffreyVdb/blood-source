@@ -1,0 +1,81 @@
+/// What the tests of accounts, sign-in, tokens, keys and organisations share.
+namespace bs.fixtures
+
+/// All services around accounts, on a database in memory and a clock that the test moves.
+pub bundle World = {
+    csqlite.Sys, sql.Db, std.sys.Clock, std.sys.Clock.TestControl, bs.secrets.Secrets, bs.secrets.SecretsControl, bs.access.Operator,
+    bs.accounts.Accounts, bs.organisations.Organisations, bs.sessions.Sessions, bs.tokens.Tokens, bs.keys.Keys,
+    bs.invitations.Invitations, bs.signin.SignIn, bs.identify.Identify,
+}
+
+/// To provide together with `csqlite.Open("", .{ access: .Memory })`.
+pub bundle Live = {
+    csqlite.Sys, std.sys.Clock.Test, bs.secrets.Secrets.Testing, bs.access.Operator.Local,
+    bs.accounts.Accounts.Live, bs.organisations.Organisations.Live, bs.sessions.Sessions.Live, bs.tokens.Tokens.Live, bs.keys.Keys.Live,
+    bs.invitations.Invitations.Live, bs.signin.SignIn.Live, bs.identify.Identify.Live,
+}
+
+test "fixture" {
+    provide { Live, csqlite.Open("", .{ access: .Memory }) } { prepare()? }
+}
+
+/// Creates the tables, and sets the clock to a day in 2026.
+pub fn prepare() needs { World } fails { sql.Error } {
+    let _ = sql.migrate(bs.store.migrations())?
+    pass(1_790_000_000)
+}
+
+/// Lets time pass, in seconds.
+pub fn pass(seconds: i64) needs { std.sys.Clock.TestControl } { std.sys.Clock.TestControl.advance(std.time.seconds(seconds)) }
+
+pub fn operator() -> bs.access.Subject needs { bs.access.Operator } { bs.access.Operator.subject() }
+
+/// A new person. Answers the number.
+pub fn person(name: str) -> i64 needs { World } fails { bs.accounts.Problem } {
+    bs.accounts.Accounts.create_person(operator(), bs.accounts.NewPerson { name: name.clone() })?.id
+}
+
+pub fn administrator(name: str) -> i64 needs { World } fails { bs.accounts.Problem } {
+    bs.accounts.Accounts.create_person(operator(), bs.accounts.NewPerson { name: name.clone(), is_admin: true })?.id
+}
+
+pub fn agent(person: i64, name: str) -> i64 needs { World } fails { bs.accounts.Problem } {
+    bs.accounts.Accounts.create_agent(operator(), person, bs.accounts.NewAgent { name: name.clone() })?.id
+}
+
+pub fn organisation(owner: i64, name: str, is_private: bool) -> i64 needs { World } fails { bs.accounts.Problem } {
+    bs.organisations.Organisations.create(operator(), owner, bs.organisations.NewOrganisation { name: name.clone(), is_private })?.id
+}
+
+/// A repository, as `bs.repositories` would make it. Answers the number.
+pub fn repository(owner: i64, name: str, is_private: bool) -> i64 needs { World } fails { bs.accounts.Problem } {
+    let key = std.text.to_hex(bs.secrets.Secrets.random(16).view_of().to_vec())
+    let now = bs.db.now()
+    bs.db.insert(sql"INSERT INTO repositories(storage_key, owner_id, name, name_key, is_private, default_branch, created_at, updated_at)
+        VALUES($key, $owner, $name, $name, $is_private, 'main', $now, $now) RETURNING id", .NameTaken)?
+}
+
+/// `id` as somebody who came with `credential`.
+pub fn subject(id: i64, credential: bs.access.Credential) -> bs.access.Subject needs { World } fails { bs.accounts.Problem } {
+    let .Some(a) = bs.accounts.load_actor(id)? else { fail bs.accounts.Problem.NotFound }
+    let account = bs.access.Account { id, is_admin: a.is_admin, belongs_to: a.owner_id }
+    .Known { account, credential: credential.clone() }
+}
+
+/// `id`, signed in.
+pub fn signed_in(id: i64) -> bs.access.Subject needs { World } fails { bs.accounts.Problem } { subject(id, .Person)? }
+
+/// `id` with a token for `scopes`.
+pub fn with_token(id: i64, scopes: Vec<str>) -> bs.access.Subject needs { World } fails { bs.accounts.Problem } {
+    subject(id, .Token { scopes: bs.tokens.parse_scopes(scopes)?, limited: false })?
+}
+
+/// The kinds of all events so far, in order.
+pub fn events() -> Vec<str> needs { World } fails { bs.accounts.Problem } {
+    let out: Vec<str> = []
+    for e in bs.db.all<Happened>(sql"SELECT kind FROM events ORDER BY id")? { out.push(e.kind.clone()) }
+    out
+}
+
+@derive(sql.Row)
+priv struct Happened { kind: str }

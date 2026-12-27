@@ -1,0 +1,88 @@
+/// The SSH keys of people and agents.
+namespace bs.keys
+
+@derive(sql.Row, Eq, Show)
+pub struct Key {
+    pub id: i64,
+    pub account_id: i64,
+    pub title: str,
+    /// Such as `ssh-ed25519`, and the key in base64. With a blank between them they are a line for sshd.
+    pub kind: str,
+    pub content: str,
+    /// As `ssh-keygen -l` shows it.
+    pub fingerprint: str,
+    pub created_at: i64,
+    pub last_used_at: Option<i64>,
+}
+
+/// The SSH keys of an account. A key belongs to one account only, because it says who somebody is.
+pub service Keys {
+    /// `line` is what a .pub file has. Without a title, its comment becomes the title.
+    fn add(who: bs.access.Subject, account: i64, title: Option<str>, line: str) -> Key fails { bs.accounts.Problem };
+    /// The newest first.
+    fn list(who: bs.access.Subject, account: i64, page: bs.db.Page) -> bs.db.Listed<Key> fails { bs.accounts.Problem };
+    fn delete(who: bs.access.Subject, account: i64, key: i64) fails { bs.accounts.Problem };
+    /// For sshd, which asks with the type and the base64 that a client offered. `None` also when
+    /// the account may not sign in.
+    fn for_sshd(kind: str, content: str) -> Option<Key> fails { bs.accounts.Problem };
+}
+
+/// [[Keys]] on the database.
+pub layer Keys.Live: Keys needs { sql.Db, std.sys.Clock, bs.secrets.Secrets } {
+    fn add(who: bs.access.Subject, account: i64, title: Option<str>, line: str) -> Key fails { bs.accounts.Problem } {
+        bs.db.write(|tx: u64| -> Key { provide { sql.InTx(tx) } { add_in(who, account, title, line)? } })?
+    }
+    fn list(who: bs.access.Subject, account: i64, page: bs.db.Page) -> bs.db.Listed<Key> fails { bs.accounts.Problem } {
+        let _ = bs.accounts.load_managed(who, account)?
+        let total = bs.db.number(sql"SELECT count(*) FROM ssh_keys WHERE account_id = $account")?
+        let items = bs.db.all<Key>(sql"SELECT ${columns()} FROM ssh_keys k WHERE k.account_id = $account
+            ORDER BY k.id DESC LIMIT ${page.size()} OFFSET ${page.offset()}")?
+        bs.db.Listed { items, total }
+    }
+    fn delete(who: bs.access.Subject, account: i64, key: i64) fails { bs.accounts.Problem } {
+        let _ = bs.accounts.load_managed(who, account)?
+        if bs.db.run(sql"DELETE FROM ssh_keys WHERE id = $key AND account_id = $account")? == 0 { fail bs.accounts.Problem.NotFound }
+    }
+    fn for_sshd(kind: str, content: str) -> Option<Key> fails { bs.accounts.Problem } {
+        // What does not parse was never stored.
+        let .Ok(key) = try parse("$kind $content") else { return .None }
+        bs.db.first<Key>(sql"SELECT ${columns()} FROM ssh_keys k JOIN accounts a ON a.id = k.account_id
+            WHERE k.fingerprint = ${fingerprint(key)} AND k.kind = ${key.kind} AND k.content = ${key.content} AND ${bs.accounts.acting()}")?
+    }
+}
+
+priv fn columns() -> sql.Query { sql.frag("k.id, k.account_id, k.title, k.kind, k.content, k.fingerprint, k.created_at, k.last_used_at") }
+
+/// As `ssh-keygen -l` shows it: `SHA256:` and the hash in base64 without padding.
+pub fn fingerprint(key: PublicKey) -> str needs { bs.secrets.Secrets } {
+    "SHA256:${std.enc.base64_str(bs.secrets.Secrets.digest(key.blob), .StandardNoPad)}"
+}
+
+priv const MOST_IN_TITLE: u64 = 100
+
+priv fn add_in(who: bs.access.Subject, account: i64, title: Option<str>, line: str) -> Key needs { sql.Db, std.sys.Clock, bs.secrets.Secrets } fails { bs.accounts.Problem } {
+    let _ = bs.accounts.load_managed(who, account)?
+    let key = parse(line) catch { why => fail bs.accounts.Problem.BadKey(why) }
+    let called = (title ?? "").clone()
+    bs.accounts.check_text("title", called, MOST_IN_TITLE)?
+    if called.trim().is_empty() { called = bs.accounts.tidy_text(key.comment, MOST_IN_TITLE) }
+    if called.is_empty() { called = key.kind.clone() }
+    let print = fingerprint(key)
+    let now = bs.db.now()
+    let id = bs.db.insert(sql"INSERT INTO ssh_keys(account_id, title, kind, content, fingerprint, created_at)
+        VALUES($account, $called, ${key.kind}, ${key.content}, $print, $now) RETURNING id", .KeyTaken)?
+    let PublicKey { kind, content, .. } = move key
+    Key { id, account_id: account, title: called, kind, content, fingerprint: print, created_at: now, last_used_at: .None }
+}
+
+/// The key with this number. Asks nobody for permission.
+pub fn find(id: i64) -> Option<Key> needs { sql.Db } fails { bs.accounts.Problem } {
+    bs.db.first<Key>(sql"SELECT ${columns()} FROM ssh_keys k WHERE k.id = $id")?
+}
+
+/// Notes that the key was used, at most once in 5 minutes. As for tokens, a failure stops nobody.
+pub fn note_use(k: Key) needs { sql.Db, std.sys.Clock } {
+    let now = bs.db.now()
+    if k.last_used_at is .Some(at) && at > now - 5 * bs.db.MINUTE { return }
+    let _ = (try bs.db.run(sql"UPDATE ssh_keys SET last_used_at = $now WHERE id = ${k.id}")).ok()
+}

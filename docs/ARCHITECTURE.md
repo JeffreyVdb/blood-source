@@ -32,6 +32,12 @@ In `server/src/`, one directory per namespace:
 | `bs.web` | Routes, security headers, access log. One namespace below it for each subject, such as `bs.web.server` | 1 |
 | `bs.assets` | The web interface inside the binary | 1 |
 | `bs.system` | Version, health, status | 1 |
+| `bs.access`, `bs.names` | Who may do what, and which names are allowed | 2 |
+| `bs.accounts`, `bs.organisations` | People, agents, organisations, members, email addresses | 2 |
+| `bs.invitations`, `bs.signin`, `bs.sessions`, `bs.tokens`, `bs.keys` | What lets somebody in | 2 |
+| `bs.identify` | Turns a credential into the subject that `bs.access` asks about | 2 |
+| `bs.secrets` | Random values, hashes, passwords | 2 |
+| `bs.db`, `bs.events` | Transactions and pages for services, and the record of what happened | 2 |
 
 ## Rules
 

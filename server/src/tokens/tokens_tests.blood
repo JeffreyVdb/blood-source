@@ -1,0 +1,125 @@
+/// Tokens and their scopes.
+namespace bs.tokens.tests
+
+priv fn why<T>(move r: Result<T, bs.accounts.Problem>) -> Option<bs.accounts.Problem> { r.err() }
+
+test "scopes are read and written in Forgejo's words" {
+    let cases: Vec<(str, str)> = [
+        ("read:user", "read:user"),
+        ("write:repository,read:repository", "write:repository"),
+        ("read:user,read:issue,read:user", "read:issue,read:user"),
+        ("all", "all"),
+        ("read:misc,all", "all"),
+        ("write:activitypub,write:admin,write:issue,write:misc,write:notification,write:organization,write:package,write:repository,write:user", "all"),
+        ("write:activitypub,write:admin,write:issue,write:misc,write:notification,write:organization,write:package,write:repository,read:user",
+            "write:activitypub,write:admin,write:issue,write:misc,write:notification,write:organization,write:package,write:repository,read:user"),
+    ]
+    for (given, want) in cases { assert std.text.join(bs.tokens.scope_names(bs.tokens.parse_scopes(given.split(","))?), ",") == want }
+    for bad in ["", "repo", "read", "read:", ":user", "READ:user", "read:user ", "admin:user", "read:everything", "write:all"] {
+        assert why(try bs.tokens.parse_scopes(["read:user", bad.clone()])) == .Some(.BadScope { scope: bad.clone() })
+    }
+    let none: Vec<str> = []
+    assert why(try bs.tokens.parse_scopes(none)) is .Some(.BadScope { .. })
+}
+
+test "a token is shown once, found by its secret, and ends" {
+    provide { bs.fixtures.Live, csqlite.Open("", .{ access: .Memory }) } {
+        bs.fixtures.prepare()?
+        let ada = bs.fixtures.person("ada")?
+        let me = bs.fixtures.signed_in(ada)?
+        let at = bs.db.now() + 60_000
+        let made = bs.tokens.Tokens.create(me, ada, bs.tokens.NewToken { name: "ci", scopes: ["write:repository"], expires_at: .Some(at) })?
+        assert made.secret.len() == 50 && made.secret.starts_with("bs_pat_") && made.secret.ends_with(made.token.last_eight) && made.token.last_eight.len() == 8
+        assert bs.db.number(sql"SELECT count(*) FROM tokens WHERE instr(secret_hash, ${made.secret}) > 0")? == 0
+        assert bs.tokens.find(made.secret)? is .Some(t) && t.account == ada && !t.is_limited
+        for wrong in ["", "bs_pat_", "bs_pat_${"A".repeat(43)}", "${made.secret}A", made.secret[7..50].clone(), "bs_pat_${"ä".repeat(21)}x", made.secret.replace("bs_pat_", "BS_PAT_")] {
+            assert bs.tokens.find(wrong)? is .None
+        }
+        bs.fixtures.pass(59)
+        assert bs.tokens.find(made.secret)? is .Some(_)
+        bs.fixtures.pass(1)
+        assert bs.tokens.find(made.secret)? is .None
+        assert bs.tokens.Tokens.list(me, ada, bs.db.Page {})?.items[0] == made.token
+        bs.tokens.Tokens.delete(me, ada, made.token.id)?
+        assert why(try bs.tokens.Tokens.delete(me, ada, made.token.id)) == .Some(.NotFound)
+    }
+}
+
+test "what a new token needs" {
+    provide { bs.fixtures.Live, csqlite.Open("", .{ access: .Memory }) } {
+        bs.fixtures.prepare()?
+        let ada = bs.fixtures.person("ada")?
+        let me = bs.fixtures.signed_in(ada)?
+        let _ = bs.tokens.Tokens.create(me, ada, bs.tokens.NewToken { name: "ci", scopes: ["all"] })?
+        let all: Vec<str> = ["all"]
+        let bad: Vec<(bs.tokens.NewToken, bs.accounts.Problem)> = [
+            (bs.tokens.NewToken { name: "ci", scopes: all.clone() }, .TokenNameTaken),
+            (bs.tokens.NewToken { name: " ", scopes: all.clone() }, .BadText { what: "name of a token", most: 100 }),
+            (bs.tokens.NewToken { name: "a\nb", scopes: all.clone() }, .BadText { what: "name of a token", most: 100 }),
+            (bs.tokens.NewToken { name: "x", scopes: [] }, .BadScope { scope: "" }),
+            (bs.tokens.NewToken { name: "x", scopes: all.clone(), expires_at: .Some(bs.db.now()) }, .BadExpiry { most_days: .None }),
+            (bs.tokens.NewToken { name: "x", scopes: all.clone(), repositories: .Some([99]) }, .NotFound),
+        ]
+        for (new, problem) in bad { assert why(try bs.tokens.Tokens.create(me, ada, new)) == .Some(problem.clone()) }
+        // Nothing is left of those that failed half way.
+        assert bs.tokens.Tokens.list(me, ada, bs.db.Page {})?.total == 1
+    }
+}
+
+test "tokens belong to the person and their agents, and make no tokens" {
+    provide { bs.fixtures.Live, csqlite.Open("", .{ access: .Memory }) } {
+        bs.fixtures.prepare()?
+        let root = bs.fixtures.administrator("root")?
+        let ada = bs.fixtures.person("ada")?
+        let helper = bs.fixtures.agent(ada, "helper")?
+        let new = bs.tokens.NewToken { name: "t", scopes: ["all"] }
+        let refused: Vec<(bs.access.Subject, bs.access.Reason)> = [
+            (.Stranger, .SignIn), (bs.fixtures.signed_in(root)?, .Permission), (bs.fixtures.with_token(ada, ["all"])?, .InPerson),
+            (bs.fixtures.subject(ada, .SshKey)?, .InPerson), (bs.fixtures.signed_in(helper)?, .Permission),
+        ]
+        for (who, reason) in refused {
+            assert why(try bs.tokens.Tokens.create(who, helper, new)) == .Some(.Refused(reason))
+            assert why(try bs.tokens.Tokens.list(who, helper, bs.db.Page {})) == .Some(.Refused(reason))
+            assert why(try bs.tokens.Tokens.delete(who, helper, 1)) == .Some(.Refused(reason))
+        }
+        let made = bs.tokens.Tokens.create(bs.fixtures.signed_in(ada)?, helper, new)?
+        // It is the agent's, so it is not found among those of the person.
+        assert why(try bs.tokens.Tokens.delete(bs.fixtures.signed_in(ada)?, ada, made.token.id)) == .Some(.NotFound)
+        let _ = bs.tokens.Tokens.create(bs.fixtures.operator(), ada, new)?
+    }
+}
+
+test "a token is limited to repositories that the person can read" {
+    provide { bs.fixtures.Live, csqlite.Open("", .{ access: .Memory }) } {
+        bs.fixtures.prepare()?
+        let ada = bs.fixtures.person("ada")?
+        let bob = bs.fixtures.person("bob")?
+        let helper = bs.fixtures.agent(ada, "helper")?
+        let club = bs.fixtures.organisation(bob, "club", true)?
+        let own = bs.fixtures.repository(ada, "own", true)?
+        let public = bs.fixtures.repository(bob, "public", false)?
+        let private = bs.fixtures.repository(bob, "private", true)?
+        let shared = bs.fixtures.repository(club, "shared", true)?
+        let me = bs.fixtures.signed_in(ada)?
+        let new = bs.tokens.NewToken { name: "few", scopes: ["read:repository"], repositories: .Some([public, own, own]) }
+        let made = bs.tokens.Tokens.create(me, helper, new)?
+        assert made.token.repositories == .Some([own, public])
+        assert bs.tokens.find(made.secret)? is .Some(t) && t.is_limited
+        // One it may not see and one that does not exist are the same.
+        for id in [private, shared, 12345, -1] {
+            let bad = bs.tokens.NewToken { name: "bad", scopes: ["read:repository"], repositories: .Some([own, id]) }
+            assert why(try bs.tokens.Tokens.create(me, ada, bad)) == .Some(.NotFound)
+        }
+        let _ = bs.db.run(sql"INSERT INTO collaborators(repository_id, account_id, permission, created_at) VALUES($private, $ada, 'read', 1)")?
+        bs.organisations.Organisations.add(bs.fixtures.signed_in(bob)?, club, ada, .Reader)?
+        let _ = bs.tokens.Tokens.create(me, ada, bs.tokens.NewToken { name: "more", scopes: ["all"], repositories: .Some([private, shared]) })?
+        let theirs = bs.fixtures.repository(helper, "theirs", true)?
+        let _ = bs.tokens.Tokens.create(me, helper, bs.tokens.NewToken { name: "own", scopes: ["all"], repositories: .Some([theirs]) })?
+        // A list without anything in it is for nothing, not for everything.
+        let none = bs.tokens.Tokens.create(me, ada, bs.tokens.NewToken { name: "none", scopes: ["all"], repositories: .Some([]) })?
+        assert none.token.repositories == .Some([]) && bs.tokens.find(none.secret)? is .Some(t) && t.is_limited
+        // The same goes for one whose repositories are all gone.
+        let _ = bs.db.run(sql"DELETE FROM repositories WHERE id IN ($own, $public)")?
+        assert bs.tokens.find(made.secret)? is .Some(t) && t.is_limited
+    }
+}

@@ -1,0 +1,192 @@
+/// Organisations and their members. An organisation is an account: its name, profile and deletion
+/// are in `bs.accounts`.
+namespace bs.organisations
+
+@derive(Eq, Show)
+pub struct NewOrganisation {
+    pub name: str,
+    pub full_name: str = "",
+    pub description: str = "",
+    pub is_private: bool = false,
+}
+
+@derive(sql.Row, Eq, Show)
+pub struct Member {
+    pub id: i64,
+    pub name: str,
+    pub full_name: str,
+    pub kind: bs.accounts.Kind,
+    pub role: bs.access.Role,
+    /// Whether everybody may see the membership.
+    pub is_public: bool,
+    pub created_at: i64,
+}
+
+/// One organisation of an account.
+@derive(sql.Row, Eq, Show)
+pub struct Membership {
+    pub id: i64,
+    pub name: str,
+    pub full_name: str,
+    pub description: str,
+    pub is_private: bool,
+    pub role: bs.access.Role,
+    pub is_public: bool,
+}
+
+/// Organisations and who belongs to them. An organisation always has an owner who can act: a
+/// person who is not disabled.
+pub service Organisations {
+    /// Every person may. `owner` is the first member, and normally the one who asks.
+    fn create(who: bs.access.Subject, owner: i64, organisation: NewOrganisation) -> bs.accounts.Account fails { bs.accounts.Problem };
+    /// Outsiders get the members who made that public.
+    fn members(who: bs.access.Subject, organisation: i64, page: bs.db.Page) -> bs.db.Listed<Member> fails { bs.accounts.Problem };
+    /// The organisations of an account, as far as `who` may know of them.
+    fn of_account(who: bs.access.Subject, account: i64, page: bs.db.Page) -> bs.db.Listed<Membership> fails { bs.accounts.Problem };
+    /// An agent can join only where its person is, and with no higher role.
+    fn add(who: bs.access.Subject, organisation: i64, account: i64, role: bs.access.Role) fails { bs.accounts.Problem };
+    /// The agents of a person never keep a higher role than the person.
+    fn set_role(who: bs.access.Subject, organisation: i64, account: i64, role: bs.access.Role) fails { bs.accounts.Problem };
+    /// For owners, and for members who leave. The agents of a person go too.
+    fn remove(who: bs.access.Subject, organisation: i64, account: i64) fails { bs.accounts.Problem };
+    /// Only members show their membership to everybody. Owners may hide it again.
+    fn set_public(who: bs.access.Subject, organisation: i64, account: i64, is_public: bool) fails { bs.accounts.Problem };
+}
+
+/// [[Organisations]] on the database.
+pub layer Organisations.Live: Organisations needs { sql.Db, std.sys.Clock } {
+    fn create(who: bs.access.Subject, owner: i64, organisation: NewOrganisation) -> bs.accounts.Account fails { bs.accounts.Problem } {
+        bs.db.write(|tx: u64| -> bs.accounts.Account { provide { sql.InTx(tx) } { create_in(who, owner, organisation)? } })?
+    }
+    fn members(who: bs.access.Subject, organisation: i64, page: bs.db.Page) -> bs.db.Listed<Member> fails { bs.accounts.Problem } {
+        list_members(who, organisation, page)?
+    }
+    fn of_account(who: bs.access.Subject, account: i64, page: bs.db.Page) -> bs.db.Listed<Membership> fails { bs.accounts.Problem } {
+        list_of_account(who, account, page)?
+    }
+    fn add(who: bs.access.Subject, organisation: i64, account: i64, role: bs.access.Role) fails { bs.accounts.Problem } {
+        bs.db.write(|tx: u64| -> () { provide { sql.InTx(tx) } { add_in(who, organisation, account, role)? } })?
+    }
+    fn set_role(who: bs.access.Subject, organisation: i64, account: i64, role: bs.access.Role) fails { bs.accounts.Problem } {
+        bs.db.write(|tx: u64| -> () { provide { sql.InTx(tx) } { set_role_in(who, organisation, account, role)? } })?
+    }
+    fn remove(who: bs.access.Subject, organisation: i64, account: i64) fails { bs.accounts.Problem } {
+        bs.db.write(|tx: u64| -> () { provide { sql.InTx(tx) } { remove_in(who, organisation, account)? } })?
+    }
+    fn set_public(who: bs.access.Subject, organisation: i64, account: i64, is_public: bool) fails { bs.accounts.Problem } {
+        bs.db.write(|tx: u64| -> () { provide { sql.InTx(tx) } { set_public_in(who, organisation, account, is_public)? } })?
+    }
+}
+
+/// An organisation that `who` may see, with what they are in it.
+priv fn load(who: bs.access.Subject, id: i64) -> bs.access.Target needs { sql.Db } fails { bs.accounts.Problem } {
+    let o = bs.accounts.load(id)?
+    if o.kind != .Organisation { fail bs.accounts.Problem.NotFound }
+    let target = bs.accounts.target_of(who, o)?
+    bs.accounts.require(who, .ReadOrganisation, target)?
+    target
+}
+
+priv fn create_in(who: bs.access.Subject, owner: i64, o: NewOrganisation) -> bs.accounts.Account needs { sql.Db, std.sys.Clock } fails { bs.accounts.Problem } {
+    let person = bs.accounts.load_user(owner)?
+    bs.accounts.require(who, .WriteOwnAccount, .Account { id: person.id, belongs_to: person.owner_id })?
+    if person.kind != .Person || person.disabled_at is .Some(_) { fail bs.accounts.Problem.WrongKind }
+    let NewOrganisation { name, full_name, description, is_private } = o.clone()
+    let made = bs.accounts.insert(bs.accounts.Draft { kind: .Organisation, name, full_name, description, is_private }, who.account_id())?
+    insert_member(made.id, owner, .Owner)?
+    made
+}
+
+priv fn insert_member(organisation: i64, account: i64, role: bs.access.Role) needs { sql.Db, std.sys.Clock } fails { bs.accounts.Problem } {
+    let _ = bs.db.run_unique(sql"INSERT INTO organisation_members(organisation_id, account_id, role, created_at)
+        VALUES($organisation, $account, ${role.word()}, ${bs.db.now()})", .AlreadyMember)?
+}
+
+priv fn list_members(who: bs.access.Subject, organisation: i64, page: bs.db.Page) -> bs.db.Listed<Member> needs { sql.Db } fails { bs.accounts.Problem } {
+    let target = load(who, organisation)?
+    let all = bs.accounts.may(who, .ReadMembers, target)
+    let wanted = sql"FROM organisation_members m JOIN accounts a ON a.id = m.account_id
+        WHERE m.organisation_id = $organisation AND a.deleted_at IS NULL AND ($all OR m.is_public = 1)"
+    let total = bs.db.number(sql"SELECT count(*) $wanted")?
+    let items = bs.db.all<Member>(sql"SELECT a.id, a.name, a.full_name, a.kind, m.role, m.is_public, m.created_at $wanted
+        ORDER BY a.name_key LIMIT ${page.size()} OFFSET ${page.offset()}")?
+    bs.db.Listed { items, total }
+}
+
+priv fn list_of_account(who: bs.access.Subject, account: i64, page: bs.db.Page) -> bs.db.Listed<Membership> needs { sql.Db } fails { bs.accounts.Problem } {
+    let a = bs.accounts.load_user(account)?
+    bs.accounts.require(who, .ReadAccount, .Account { id: a.id, belongs_to: a.owner_id })?
+    let v = bs.accounts.viewer(who)
+    let wanted = sql"FROM organisation_members m JOIN accounts o ON o.id = m.organisation_id
+        WHERE m.account_id = $account AND o.deleted_at IS NULL AND (${v.sees_all} OR (m.is_public = 1 AND o.is_private = 0)
+            OR EXISTS (SELECT 1 FROM organisation_members w WHERE w.organisation_id = o.id AND w.account_id = ${v.member}))"
+    let total = bs.db.number(sql"SELECT count(*) $wanted")?
+    let items = bs.db.all<Membership>(sql"SELECT o.id, o.name, o.full_name, o.description, o.is_private, m.role, m.is_public $wanted
+        ORDER BY o.name_key LIMIT ${page.size()} OFFSET ${page.offset()}")?
+    bs.db.Listed { items, total }
+}
+
+@derive(std.Json)
+priv struct AboutMember { organisation: i64, account: i64, role: str }
+
+priv fn record(kind: str, who: bs.access.Subject, organisation: i64, account: i64, role: bs.access.Role) needs { sql.Db, std.sys.Clock } fails { bs.accounts.Problem } {
+    let detail = std.json.encode(AboutMember { organisation, account, role: role.word() })
+    bs.db.record(kind, who.account_id(), detail)?
+}
+
+/// Fails if `account` is an agent, and `role` is more than its person has.
+priv fn check_agent(organisation: i64, a: bs.accounts.Account, role: bs.access.Role) needs { sql.Db } fails { bs.accounts.Problem } {
+    let .Some(person) = a.owner_id else { return }
+    let .Some(most) = role_of(organisation, person)? else { fail bs.accounts.Problem.AgentBeyondPerson }
+    if rank(role) > rank(most) { fail bs.accounts.Problem.AgentBeyondPerson }
+}
+
+priv fn add_in(who: bs.access.Subject, organisation: i64, account: i64, role: bs.access.Role) needs { sql.Db, std.sys.Clock } fails { bs.accounts.Problem } {
+    bs.accounts.require(who, .AdminOrganisation, load(who, organisation)?)?
+    let a = bs.accounts.load_user(account)?
+    check_agent(organisation, a, role)?
+    insert_member(organisation, account, role)?
+    record("organisation.member_added", who, organisation, account, role)?
+}
+
+priv fn set_role_in(who: bs.access.Subject, organisation: i64, account: i64, role: bs.access.Role) needs { sql.Db, std.sys.Clock } fails { bs.accounts.Problem } {
+    bs.accounts.require(who, .AdminOrganisation, load(who, organisation)?)?
+    let a = bs.accounts.load_user(account)?
+    let .Some(had) = role_of(organisation, account)? else { fail bs.accounts.Problem.NotFound }
+    if had == role { return }
+    check_agent(organisation, a, role)?
+    let _ = bs.db.run(sql"UPDATE organisation_members SET role = ${role.word()} WHERE organisation_id = $organisation AND account_id = $account")?
+    let mine = sql"organisation_id = $organisation AND account_id IN (SELECT id FROM accounts WHERE owner_id = $account)"
+    match role {
+        .Owner => (),
+        .Writer => { let _ = bs.db.run(sql"UPDATE organisation_members SET role = 'writer' WHERE role = 'owner' AND $mine")? },
+        .Reader => { let _ = bs.db.run(sql"UPDATE organisation_members SET role = 'reader' WHERE $mine")? },
+    }
+    if had == .Owner { keep_an_owner(organisation)? }
+    record("organisation.member_changed", who, organisation, account, role)?
+}
+
+priv fn remove_in(who: bs.access.Subject, organisation: i64, account: i64) needs { sql.Db, std.sys.Clock } fails { bs.accounts.Problem } {
+    let target = load(who, organisation)?
+    let a = bs.accounts.load_user(account)?
+    // Everybody may leave, and take their agents away.
+    if !bs.accounts.may(who, .AdminOrganisation, target) {
+        let itself = bs.access.Target.Account { id: a.id, belongs_to: a.owner_id }
+        if !bs.accounts.may(who, .WriteOwnAccount, itself) { bs.accounts.require(who, .AdminOrganisation, target)? }
+    }
+    let .Some(had) = role_of(organisation, account)? else { fail bs.accounts.Problem.NotFound }
+    let _ = bs.db.run(sql"DELETE FROM organisation_members WHERE organisation_id = $organisation
+        AND account_id IN (SELECT id FROM accounts WHERE id = $account OR owner_id = $account)")?
+    if had == .Owner { keep_an_owner(organisation)? }
+    record("organisation.member_removed", who, organisation, account, had)?
+}
+
+priv fn set_public_in(who: bs.access.Subject, organisation: i64, account: i64, is_public: bool) needs { sql.Db } fails { bs.accounts.Problem } {
+    let target = load(who, organisation)?
+    let a = bs.accounts.load_user(account)?
+    if is_public || !bs.accounts.may(who, .AdminOrganisation, target) {
+        bs.accounts.require(who, .WriteOwnAccount, .Account { id: a.id, belongs_to: a.owner_id })?
+    }
+    let changed = bs.db.run(sql"UPDATE organisation_members SET is_public = $is_public WHERE organisation_id = $organisation AND account_id = $account")?
+    if changed == 0 { fail bs.accounts.Problem.NotFound }
+}

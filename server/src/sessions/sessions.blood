@@ -1,0 +1,108 @@
+/// Sessions: browsers in which somebody signed in.
+namespace bs.sessions
+
+/// A session ends when it was not used for this long,
+pub const IDLE: i64 = 30 * bs.db.DAY
+/// and in any case after this time.
+pub const LONGEST: i64 = 90 * bs.db.DAY
+
+@derive(sql.Row, Eq, Show)
+pub struct Session {
+    pub id: i64,
+    pub account_id: i64,
+    pub created_at: i64,
+    pub last_seen_at: i64,
+    pub expires_at: i64,
+    /// What the browser said it was, and where it came from. Shown to the person only.
+    pub user_agent: str,
+    pub address: str,
+}
+
+/// The browser or program at the other end.
+@derive(Eq, Show)
+pub struct Client {
+    pub user_agent: str = "",
+    /// The IP address.
+    pub address: str = "",
+}
+
+/// A session that just began.
+@derive(Eq, Show)
+pub struct Started {
+    pub id: i64,
+    /// For the cookie. Shown this once: the database has only its hash.
+    pub secret: str,
+    pub expires_at: i64,
+}
+
+/// The sessions of an account. They begin in `bs.signin`.
+pub service Sessions {
+    /// The ones that are valid, the last used first.
+    fn list(who: bs.access.Subject, account: i64) -> Vec<Session> fails { bs.accounts.Problem };
+    /// Ends one, also the one somebody is in: that is signing out.
+    fn end(who: bs.access.Subject, account: i64, session: i64) fails { bs.accounts.Problem };
+    /// Ends all but `keep`, and says how many.
+    fn end_others(who: bs.access.Subject, account: i64, keep: Option<i64>) -> i64 fails { bs.accounts.Problem };
+}
+
+/// [[Sessions]] on the database.
+pub layer Sessions.Live: Sessions needs { sql.Db, std.sys.Clock } {
+    fn list(who: bs.access.Subject, account: i64) -> Vec<Session> fails { bs.accounts.Problem } {
+        let _ = bs.accounts.load_managed(who, account)?
+        bs.db.all<Session>(sql"SELECT ${columns()} FROM sessions s WHERE s.account_id = $account AND ${valid()} ORDER BY s.last_seen_at DESC, s.id DESC")?
+    }
+    fn end(who: bs.access.Subject, account: i64, session: i64) fails { bs.accounts.Problem } {
+        let _ = bs.accounts.load_managed(who, account)?
+        if bs.db.run(sql"DELETE FROM sessions WHERE id = $session AND account_id = $account")? == 0 { fail bs.accounts.Problem.NotFound }
+    }
+    fn end_others(who: bs.access.Subject, account: i64, keep: Option<i64>) -> i64 fails { bs.accounts.Problem } {
+        let _ = bs.accounts.load_managed(who, account)?
+        end_all(account, keep)?
+    }
+}
+
+priv fn columns() -> sql.Query { sql.frag("s.id, s.account_id, s.created_at, s.last_seen_at, s.expires_at, s.user_agent, s.address") }
+
+priv fn valid() -> sql.Query needs { std.sys.Clock } {
+    let now = bs.db.now()
+    sql"(s.expires_at > $now AND s.last_seen_at > ${now - IDLE})"
+}
+
+/// Ends all sessions of the account but `keep`. Asks nobody for permission.
+pub fn end_all(account: i64, keep: Option<i64>) -> i64 needs { sql.Db } fails { bs.accounts.Problem } {
+    bs.db.run(sql"DELETE FROM sessions WHERE account_id = $account AND id <> ${keep ?? 0}")?
+}
+
+/// Begins a session, in a transaction of the caller, who knows that the account may sign in.
+pub fn start(account: i64, client: Client) -> Started needs { sql.Db, std.sys.Clock, bs.secrets.Secrets } fails { bs.accounts.Problem } {
+    // Nobody misses the ones that ended by themselves.
+    let _ = bs.db.run(sql"DELETE FROM sessions AS s WHERE NOT ${valid()}")?
+    let secret = bs.secrets.new_text()
+    let now = bs.db.now()
+    let expires_at = now + LONGEST
+    let user_agent = bs.accounts.tidy_text(client.user_agent, 255)
+    let address = bs.accounts.tidy_text(client.address, 64)
+    let id = bs.db.insert(sql"INSERT INTO sessions(secret_hash, account_id, created_at, last_seen_at, expires_at, user_agent, address)
+        VALUES(${bs.secrets.stored(secret)}, $account, $now, $now, $expires_at, $user_agent, $address) RETURNING id", .NotFound)?
+    Started { id, secret, expires_at }
+}
+
+/// The session with this secret, if it is still valid. Asks nobody for permission.
+pub fn find(secret: str) -> Option<Session> needs { sql.Db, std.sys.Clock, bs.secrets.Secrets } fails { bs.accounts.Problem } {
+    if !bs.secrets.is_text(secret) { return .None }
+    bs.db.first<Session>(sql"SELECT ${columns()} FROM sessions s WHERE s.secret_hash = ${bs.secrets.stored(secret)} AND ${valid()}")?
+}
+
+/// Notes that the session is in use, at most once in 5 minutes. A failure stops nobody: people can
+/// still read when the database cannot write.
+pub fn note_use(s: Session) needs { sql.Db, std.sys.Clock } {
+    let now = bs.db.now()
+    if s.last_seen_at > now - 5 * bs.db.MINUTE { return }
+    let _ = (try bs.db.run(sql"UPDATE sessions SET last_seen_at = $now WHERE id = ${s.id}")).ok()
+}
+
+/// Whether somebody is signed in to the account at `address`.
+pub fn is_used_at(account: i64, address: str) -> bool needs { sql.Db, std.sys.Clock } fails { bs.accounts.Problem } {
+    let from = bs.accounts.tidy_text(address, 64)
+    bs.db.number(sql"SELECT count(*) FROM sessions s WHERE s.account_id = $account AND s.address = $from AND s.address <> '' AND ${valid()}")? > 0
+}

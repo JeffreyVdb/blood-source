@@ -1,0 +1,20 @@
+namespace bs.names
+
+test "names made from what a provider says" {
+    let cases: Vec<(str, Option<str>)> = [
+        ("ada", .Some("ada")), ("Ada.Lovelace@example.org", .Some("Ada.Lovelace")), ("Ada Lovelace", .Some("Ada-Lovelace")),
+        ("  ada  ", .Some("ada")), ("__ada__", .Some("ada")), ("a--b..c", .Some("a-b.c")), ("Zoë", .Some("Zo")), ("Jürgen", .Some("J-rgen")),
+        ("李", .None), ("", .None), ("...", .None), ("admin", .None), ("API", .None), ("x.git", .Some("x-git")), ("a/../b", .Some("a-b")),
+        ("@ada", .None), ("a@b@c", .Some("a-b-c")), ("\0\n<script>", .Some("script")),
+    ]
+    for (wanted, name) in cases { assert (wanted.clone(), make_valid(wanted)) == (wanted.clone(), name.clone()) }
+    assert make_valid("x".repeat(100)) == .Some("x".repeat(39))
+    assert make_valid("${"x".repeat(38)}-yz") == .Some("x".repeat(38))
+}
+
+test "numbers after names" {
+    assert numbered("ada", 2) == "ada-2"
+    for name in ["x".repeat(39), "${"x".repeat(36)}-yz", "a.b"] {
+        for n in [2u64, 1000, 33_000_000] { assert (try check_account(numbered(name, n))).is_ok() }
+    }
+}

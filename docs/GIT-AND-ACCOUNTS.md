@@ -29,6 +29,34 @@ Decided for phase 2 on 2026-12-27. [ARCHITECTURE.md](ARCHITECTURE.md) says where
 
 Tokens, passwords, SSH keys, sessions and identities can be changed with a session, a password or the command line, never with a token.
 
+**The one who runs the server** is `bs.access.Operator.subject()`: an administrator without an account, who may also manage what lets others in. It is a service, and only the command line and the socket of the server's user provide it. A route that wanted it would not compile. Site administrators do not have that right: they cannot make tokens for others or set their passwords.
+
+## Accounts
+
+The services around accounts take the `Subject` of who asks and call `bs.access.decide` themselves. Routes and commands only translate. All of them fail with one type, `bs.accounts.Problem`, which has a sentence for people and a sort for choosing the HTTP status.
+
+- `bs.identify` turns a session, a token, a name with a password, or an SSH key into a `Subject`. A disabled or deleted account and an agent of such a person never get through.
+- **Disabling** is for administrators. It ends all sessions at once, also those of the person's agents. Tokens and keys stay, and work again after enabling.
+- **Deleting** keeps the row of the account. Its tokens, keys, password, identities, memberships and earlier names go for good, and its agents are deleted too. An account that owns repositories cannot go, and deleted repositories that can still be restored count.
+- **There is always** an administrator who is not disabled, and in every organisation a person as owner who is not disabled. This also holds for the command line.
+- **Renaming** leaves a redirect. It ends when another account takes the name.
+- **Email addresses** count as confirmed only if the identity provider or an administrator says so. One account can have a confirmed address.
+- **Agents in organisations** are there only with their person, with the same role or a lower one. If the person gets a lower role or leaves, so do they.
+
+## Signing in
+
+There is no open registration. An unknown identity becomes an account with an invitation only.
+
+**An identity is never connected to an existing account because the email address is the same.** Addresses are given to other people, some providers confirm what they did not check, and whoever takes over a provider could take every account whose address they can guess. A person who is signed in connects an identity, or an invitation creates an account with it.
+
+With OpenID Connect, `bs.signin` does everything but talk to the provider: `begin` gives state, nonce, PKCE verifier and a secret for a cookie, `resume` takes the sign-in back up once, in the same browser and within 10 minutes, and `finish` takes the claims of the checked ID token.
+
+An invitation is valid for 7 days, at most 30, and is used once. It ends with the rights of the administrator who made it. One for an email address can only be accepted by a sign-in that confirms this address, not with a password, because nothing else here proves whose an address is.
+
+Failed passwords are counted per account name and per address (per /64 with IPv6), in the table `sign_in_failures`. After 10 for a name or 30 for an address, the next attempt has to wait, from 1 second up to 60. The count of a name does not matter at an address where the account has a session, so others cannot keep somebody out there. After 15 minutes without a failure it is forgotten. If the server does not know the real address of its clients, because a proxy hides it, they all share one count.
+
+A session ends 30 days after its last use, and after 90 days in any case. Changing a password needs the old one and ends the other sessions.
+
 ## Secrets
 
 `pkg/copenssl` loads the OpenSSL of the system (`libssl.so.3` or newer) when the program starts, with `dlopen`. Reasons: Blood's cryptography and TLS are unaudited; OpenSSL is audited, is on every machine that has OpenSSH, and gets its security updates from the distribution, without a new release of ours. Nothing is vendored that we would have to patch in a hurry. Without it, `serve` does not start and says what to install.
