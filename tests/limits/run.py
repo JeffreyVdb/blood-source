@@ -164,6 +164,28 @@ class Size(Case):
             self.get(w, f"/ada/odd/commit/{larger}.diff", 413)
         self.assertLess(seen.git, 100 * MIB)
 
+    def test_many_large_answers(self):
+        w = self.world()
+        here = self.repository(w)
+        large = self.commit(w, here, self.tree(w, here, ("100644", "large", self.file(w, here, os.urandom(5_900_000)))))
+        self.push(w, here, f"{large}:refs/heads/large")
+        got = []
+
+        def ask():
+            for _ in range(2):
+                got.append(w.raw("GET", f"{API}/repos/ada/odd/contents/large?ref=large")[0])
+
+        with Watch(w) as seen:
+            threads = [threading.Thread(target=ask) for _ in range(48)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+        self.assertLessEqual(set(got), {200, 503})
+        self.assertGreaterEqual(got.count(200), 48)
+        # Each is 6 MB, and several times that until it is sent. Neither they nor what they leave add up.
+        self.assertLess(seen.server, 500 * MIB)
+
     def test_a_list_of_long_messages(self):
         w = self.world()
         here = self.repository(w)

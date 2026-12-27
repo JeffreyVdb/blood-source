@@ -1,0 +1,34 @@
+/// A few large answers at a time. One in JSON is in memory as a whole, several times over, until the
+/// client has it.
+namespace bs.web
+
+/// The places for them. One for the whole server.
+pub shareable service Large {
+    /// Waits for a place, and answers whether there was one. Then it has to be given back.
+    fn enter() -> bool;
+    fn leave();
+}
+
+/// From this size on, a file needs a place to be answered in JSON.
+pub const LARGE_FROM: u64 = 524_288
+priv const MOST_LARGE: u64 = 6
+priv const LARGE_WAIT_MS: i64 = 10_000
+
+pub layer Large.Live: Large {
+    let places: std.sync.Shared<std.sync.Semaphore> = new_places()
+    defer release_places(move places)
+
+    fn enter() -> bool { places.with { p => p.acquire_timeout(1, std.time.millis(LARGE_WAIT_MS)) } }
+    fn leave() { places.with { p => p.release(1) } }
+}
+
+priv fn new_places() -> std.sync.Shared<std.sync.Semaphore> { std.sync.Shared.new(std.sync.Semaphore.new(MOST_LARGE)) }
+priv fn release_places(move p: std.sync.Shared<std.sync.Semaphore>) { std.sync.Shared.release(move p) }
+
+/// Takes a place if `size` bytes of files need one, and answers whether it did. Then call `Large.leave`
+/// after the reply.
+pub fn enter_large(size: u64) -> bool needs { Large } fails { Refusal } {
+    if size < LARGE_FROM { return false }
+    if !Large.enter() { fail Refusal { status: 503, code: .Busy { with: .Requests }, wait: .Some(5) } }
+    true
+}

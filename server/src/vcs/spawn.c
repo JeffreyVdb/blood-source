@@ -45,7 +45,15 @@ static int lower(int what, rlim_t soft, rlim_t hard) {
     if (now.rlim_cur != RLIM_INFINITY && now.rlim_cur < soft) soft = now.rlim_cur;
     now.rlim_cur = soft < hard ? soft : hard;
     now.rlim_max = hard;
-    return setrlimit(what, &now) != 0 ? errno : 0;
+    if (setrlimit(what, &now) == 0) return 0;
+    /* A filter around the server can forbid this. Then Git runs without: see bs_vcs_can_limit. */
+    return errno == EPERM || errno == ENOSYS ? 0 : errno;
+}
+
+/* Whether the system lets the server limit what its children may use. */
+int32_t bs_vcs_can_limit(void) {
+    struct rlimit now;
+    return getrlimit(RLIMIT_CORE, &now) == 0 && setrlimit(RLIMIT_CORE, &now) == 0;
 }
 
 /* Copies a descriptor to a number that the program keeps. */

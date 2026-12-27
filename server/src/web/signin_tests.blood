@@ -22,7 +22,7 @@ priv const HERE: str = "https://git.example.com"
 priv fn ask(r: httpd.Request, db: bs.store.Handle) -> httpd.Reply needs { Around } fails { http.RouteConflict } {
     let setup = bs.web.Setup { public_url: .Some(HERE) }
     provide {
-        Pretend, bs.vcs.Engine.Of(bs.web.usual_git()), bs.vcs.Git, bs.repositories.Locks.Live, bs.pushes.Underway.Live, bs.browse.Cache.Live(8_388_608),
+        Pretend, bs.vcs.Engine.Of(bs.web.usual_git()), bs.vcs.Git, bs.repositories.Locks.Live, bs.pushes.Underway.Live, bs.browse.Cache.Live(8_388_608), bs.web.Large.Live,
         bs.web.NoVault, bs.web.NoWire, bs.web.NoPayloads, bs.web.Site(db, setup)
     } { r.send()? }
 }

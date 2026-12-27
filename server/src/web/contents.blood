@@ -99,7 +99,11 @@ priv fn get(mut call: httpd.Call, at: bs.web.At, path: bs.vcs.TreePath) needs { 
     let place = place_of(at, point, ref, bs.web.site_url(call))
     if !path.is_top() {
         let .Some(entry) = bs.web.from_git(try bs.vcs.VersionControl.find(at.git, point.commit, path))? else { fail bs.web.missing() }
-        if entry.kind != .Directory { return bs.web.reply_json(mut call, 200, one_file(at, place, path, entry)?)? }
+        if entry.kind != .Directory {
+            let is_large = bs.web.enter_large(entry.size ?? 0)?
+            defer { if is_large { bs.web.Large.leave() } }
+            return bs.web.reply_json(mut call, 200, one_file(at, place, path, entry)?)?
+        }
     }
     list(mut call, at, place, path)?
 }

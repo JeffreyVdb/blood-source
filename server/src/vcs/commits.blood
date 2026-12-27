@@ -51,7 +51,7 @@ pub const MAX_MESSAGE: u64 = 1_048_576
 /// How many commits can be asked for at once.
 pub const MAX_COMMITS: u64 = 1000
 /// How much the commits of one answer may have together. The messages that come late in it are cut then.
-pub const MAX_TOGETHER: u64 = 8_388_608
+pub const MAX_TOGETHER: u64 = 2_097_152
 /// What a message has at least, however much came before it.
 priv const LEAST_MESSAGE: u64 = 1024
 /// The most parents that are told. Nobody merges as many, and a commit can name any number.

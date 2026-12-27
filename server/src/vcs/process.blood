@@ -5,6 +5,7 @@ namespace bs.vcs
 pub shareable extern service Sys {
     fn spawn(words: [u8], args: u64, vars: u64, keep: i32, memory: u64, seconds: u64, score: i32, mut ends: [i32]) -> i64 = "bs_vcs_spawn"
     fn memory() -> u64 = "bs_vcs_memory"
+    fn can_limit() -> i32 = "bs_vcs_can_limit"
     fn step_back(pid: i32) -> i32 = "bs_vcs_step_back"
     fn has_ended(pid: i32) -> i32 = "bs_vcs_has_ended"
     fn end(pid: i32) -> i32 = "bs_vcs_end"

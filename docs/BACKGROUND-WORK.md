@@ -81,7 +81,7 @@ A row in `schedules` for each kind that repeats: `@every 1h`, or five fields as 
 
 ## Priority of Git
 
-Packing, the index over packs and the commit graph run with `nice 19`, the idle class for reading and writing, at most half of the cores and four threads (`pack.threads`), and 128 MB for each thread (`pack.windowMemory`). They give way to what somebody waits for, and packing cannot take all the memory. [PERFORMANCE.md](PERFORMANCE.md#pages-while-a-repository-is-packed) has the numbers, also on how little the pages gained.
+Packing, the index over packs and the commit graph run with `nice 19`, the idle class for reading and writing, at most half of the cores and four threads (`pack.threads`), and 128 MB for each thread (`pack.windowMemory`). They give way to what somebody waits for, and packing cannot take all the memory: there is [a limit for each process](GIT-AND-ACCOUNTS.md#what-git-may-use) as well, and one that reaches it leaves the repository as it was. [PERFORMANCE.md](PERFORMANCE.md#pages-while-a-repository-is-packed) has the numbers, also on how little the pages gained.
 
 - **Not behind the others:** Git that somebody waits for, and the short commands of maintenance that hold a lock. On a busy machine a push would wait for these.
 - **Where the system refuses:** the server asks for the idle class, then for the lowest place in the normal one, and else goes on without. Nothing fails. That is so in containers whose filter answers "not permitted". A filter that ends the process instead, such as `SystemCallFilter=~@resources` of systemd without `SystemCallErrorNumber=EPERM`, would end the server.

@@ -296,6 +296,34 @@ The limits are for the memory. `git pack-objects` alone, once each, on all cores
 
 The server uses 128 MiB, a little above the smallest that kept the pack as small. That value itself was not measured. `rust` needs 911 MiB with any of these limits, because Git keeps a list of all objects.
 
+## Memory of Git
+
+On 2026-12-27, the same machine, Git 2.56.1. The highest `VmData` of one process of Git, which is what `RLIMIT_DATA` counts: its own memory, without the packs that it maps. No repository had a commit graph or a bitmap, which is the worst case: a fresh import. [The limits](GIT-AND-ACCOUNTS.md#what-git-may-use) follow from this.
+
+| | `git.git`, 0.3 GiB | `rust`, 1.2 GiB, 3.7 M objects | `linux`, 6.6 GiB, 12.2 M objects |
+|---|---|---|---|
+| History in the order of the graph | | 100 MiB | 477 MiB |
+| Common ancestor of two branches | | 267 MiB | 837 MiB |
+| Blame of a large file | 109 MiB | 169 MiB | 171 MiB |
+| Comparing two far releases | 99 MiB | 207 MiB | 299 MiB |
+| Archive | 47 MiB | 131 MiB | 242 MiB |
+| Reading a push of everything | 251 MiB, 21 s of processor time | | 2,339 MiB, 580 s |
+| Clone of everything | | | 2,870 MiB, 100 s |
+
+- With a commit graph, which the first maintenance writes, the common ancestor in `rust` needs 19 MiB instead of 267, and the history 41.
+- So nearly every question fits into 256 MiB. The few that do not are asked a second time, which costs what the first try took: up to a few seconds in `linux`, until its graph is there.
+- Comparing texts takes up to 70 times their size, in the worst case that we could make: 593 MiB for two files of 8 MiB. That is why larger ones are not compared line by line.
+- `git diff -M` looks for renames among at most 1,000 files on each side, as Git does by itself. 900 renamed and changed files of 5 KB took 0.6 s, and of 50 KB 6.1 s. With a limit of 300 they are not found at all. In `rust`, both limits took the same time.
+
+And of the server (`RssAnon`), with 64 clients at once that ask for the same as fast as they can:
+
+| | Before | After |
+|---|---|---|
+| A file of 5.9 MB in JSON | 1,445 MiB | 112 MiB |
+| 50 commits with messages of 1 MiB, 40 clients | 1,319 MiB | 245 MiB |
+
+Most of that was memory that was free already: the C library keeps what a thread gave back, up to 32 MiB in a piece, for each thread. The server now has it return pieces from 256 KiB on.
+
 ## A server with nothing to do
 
 An empty data directory, nobody connected, 60 seconds after ten to settle. Before, threads looked for work several times a second. Now they sleep until a commit rings or something is due.
