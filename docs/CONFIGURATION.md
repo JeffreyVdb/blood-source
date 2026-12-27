@@ -89,4 +89,4 @@ Colours appear on a terminal only. Set `NO_COLOR=1` to turn them off.
 | 2 | Used wrongly: an unknown command or option, or a mistake in the configuration. Trying again does not help |
 | 3 | `doctor` or `backup verify` did its work and found problems |
 
-Answers go to standard output, everything else to standard error. `version`, `migrate`, `doctor`, `backup verify` and `serve --check` take `--json` and then answer with one JSON object on one line. When a command ends with 1 or 2, standard output stays empty.
+Answers go to standard output, everything else to standard error. `version`, `migrate`, `doctor`, `backup`, `backup verify`, `restore` and `serve --check` take `--json` and then answer with one JSON object on one line. When a command ends with 1 or 2, standard output stays empty.
