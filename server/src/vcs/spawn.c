@@ -2,7 +2,8 @@
  *
  * In C because arguments are bytes: a file in a repository can have a name that is not UTF-8, and a
  * `str` of Blood cannot hold one. It also closes every other descriptor of the server in the child,
- * so that no child keeps the lock of the data directory or somebody's connection open. */
+ * so that no child keeps the lock of the data directory or somebody's connection open. One is passed
+ * on deliberately: see leash.blood. */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
@@ -21,7 +22,7 @@ static void close_pair(int pair[2]) {
     if (pair[1] >= 0) close(pair[1]);
 }
 
-static int start(pid_t *pid, char **argv, char **envp, int in, int out, int err) {
+static int start(pid_t *pid, char **argv, char **envp, int in, int out, int err, int keep) {
     posix_spawn_file_actions_t actions;
     posix_spawnattr_t attributes;
     sigset_t none, all;
@@ -36,6 +37,8 @@ static int start(pid_t *pid, char **argv, char **envp, int in, int out, int err)
     failed = posix_spawn_file_actions_adddup2(&actions, in, 0);
     if (!failed) failed = posix_spawn_file_actions_adddup2(&actions, out, 1);
     if (!failed) failed = posix_spawn_file_actions_adddup2(&actions, err, 2);
+    /* Last, because an end that is 3 was copied by now. See leash.blood. */
+    if (!failed && keep >= 0) failed = posix_spawn_file_actions_adddup2(&actions, keep, 3);
     if (!failed) failed = posix_spawn_file_actions_addchdir_np(&actions, "/");
     /* The server blocks and ignores some signals. A child starts as from a shell. */
     sigemptyset(&none);
@@ -81,8 +84,9 @@ static int make_pipe(int pair[2]) {
 /* Starts a program in a process group of its own. `words` holds `args` arguments, the first being
  * the path of the program, and then `vars` variables, each ending with NUL. `ends` gets our side of
  * its input, output and errors, none of which blocks, and a descriptor that can be read once it has
- * ended, or -1 where the system has none. Returns its id, or an errno below zero. */
-int64_t bs_vcs_spawn(const uint8_t *words, size_t len, uint64_t args, uint64_t vars, int32_t *ends, size_t count) {
+ * ended, or -1 where the system has none. `keep` is above 2 and becomes descriptor 3 of the child and
+ * of all that it starts, unless it is -1. Returns its id, or an errno below zero. */
+int64_t bs_vcs_spawn(const uint8_t *words, size_t len, uint64_t args, uint64_t vars, int32_t keep, int32_t *ends, size_t count) {
     if (count != 4 || args == 0 || args > len || vars > len || len == 0 || words[len - 1] != 0) return -EINVAL;
     char **list = calloc(args + vars + 2, sizeof *list);
     if (!list) return -ENOMEM;
@@ -107,7 +111,7 @@ int64_t bs_vcs_spawn(const uint8_t *words, size_t len, uint64_t args, uint64_t v
         failed = errno;
     }
     keep_descriptors_here();
-    if (!failed) failed = start(&pid, list, list + args + 1, in[0], out[1], err[1]);
+    if (!failed) failed = start(&pid, list, list + args + 1, in[0], out[1], err[1], keep);
     free(list);
     if (failed) {
         close_pair(in);

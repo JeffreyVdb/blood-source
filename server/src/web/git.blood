@@ -1,0 +1,367 @@
+/// Git over HTTP: what `git clone`, `fetch` and `push` ask for at an address such as
+/// `https://git.example.com/ada/engine.git`. Only the "smart" protocol exists here, versions 0 to 2.
+///
+/// `git` shows people the body of an error if it is plain text, so refusals are sentences here and not
+/// JSON. A sign-in cookie never counts: no page has a reason to come here.
+namespace bs.web.git
+
+priv const REFS: u32 = 1
+priv const FETCH: u32 = 2
+priv const PUSH: u32 = 3
+
+/// `{repo}` can end with `.git` or not.
+pub fn routes() -> Vec<bs.web.Route> {
+    [
+        bs.web.Route { method: .Get, path: "/{owner}/{repo}/info/refs", id: REFS },
+        bs.web.Route { method: .Post, path: "/{owner}/{repo}/git-upload-pack", id: FETCH },
+        bs.web.Route { method: .Post, path: "/{owner}/{repo}/git-receive-pack", id: PUSH, policy: http.RoutePolicy { body_plan: .Pipe {} } },
+    ]
+}
+
+/// How long a client may be silent. While `git push` looks for what to send, nothing comes.
+priv const WAIT_MS: u64 = 600_000
+
+/// The longest request for a fetch, unpacked. It lists commits, some 50 bytes for each, so this is
+/// enough for a million. It counts for a push only if that is compressed: a few kilobytes could become
+/// millions of refs in the memory of Git, and git itself never compresses one.
+priv const MOST_ASKED: u64 = 67_108_864
+
+/// Why there is an early answer.
+@derive(Eq, Show)
+priv struct No {
+    status: u16,
+    /// A sentence for the person at the terminal.
+    message: str,
+    /// Where the repository is now.
+    location: Option<str> = .None,
+}
+
+priv fn no(status: u16, message: str) -> No { No { status, message: message.clone() } }
+
+pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { httpd.Error } {
+    call.limit_wait(WAIT_MS)
+    // An answer depends on who asks and on this moment.
+    let _ = call.set_header("Cache-Control", "no-cache, no-store, max-age=0, must-revalidate")
+    let _ = call.set_header("Vary", "Authorization, Git-Protocol")
+    try {
+        match id {
+            REFS => show_refs(mut call)?,
+            FETCH => fetch(mut call)?,
+            PUSH => push(mut call)?,
+            _ => (),
+        }
+    } catch {
+        No { status, message, location } => answer_no(mut call, No { status, message, location })?,
+        httpd.Error.BodyTooLarge { max } => fail httpd.Error.BodyTooLarge { max },
+        httpd.Error.BadBody => fail httpd.Error.BadBody,
+        httpd.Error.TooSlow => fail httpd.Error.TooSlow,
+        httpd.Error.Stopping => fail httpd.Error.Stopping,
+        httpd.Error.ClientGone => fail httpd.Error.ClientGone,
+        httpd.Error.Misuse => fail httpd.Error.Misuse,
+    }
+}
+
+priv fn answer_no(mut call: httpd.Call, n: No) needs { httpd.Io } fails { httpd.Error } {
+    // Only with this header does git ask for a password, and look for a stored one.
+    if n.status == 401 { let _ = call.set_header("WWW-Authenticate", "Basic realm=\"Blood Source\", charset=\"UTF-8\"") }
+    if n.status == 503 { let _ = call.set_header("Retry-After", "5") }
+    if n.location is .Some(address) { let _ = call.set_header("Location", address) }
+    call.reply(http.Response.text(n.status, "${n.message}\n"))?
+}
+
+// Who asks, and for what
+
+priv const TOKEN_HELP: str = "Git needs a token here, not the password of your account. Create a token in your settings, and give it as the password with any user name."
+
+/// The one who asks. Only the header `Authorization` counts.
+priv fn who_asks(call: httpd.Call) -> bs.access.Subject needs { bs.web.Services } fails { No } {
+    let count = call.header_count("Authorization")
+    if count == 0 { return .Stranger }
+    if count > 1 { fail no(400, "The request has more than one Authorization header.") }
+    let proof = bs.web.read_authorization(call.header("Authorization") ?? "", "")
+    let secret = match proof {
+        .Some(.Token { secret }) => secret.clone(),
+        .Some(.Password { password, .. }) if password.starts_with(bs.tokens.PREFIX) => password.clone(),
+        // The same whether the password is right or not, and it is not looked at.
+        .Some(.Password { .. }) => fail no(401, TOKEN_HELP),
+        _ => fail no(401, "The Authorization header is not valid. Use \"Basic\", \"Bearer\" or \"token\"."),
+    }
+    let found = bs.identify.Identify.caller(.Token { secret }) catch { p => fail failed(call, p.message(), bs.web.status_of(p.sort()), "$p") }
+    match found {
+        .Some(caller) => caller.subject.clone(),
+        .None => fail no(401, "This token is wrong, or it is no longer valid."),
+    }
+}
+
+/// A failure of ours: the sentence for the client, and the reason for the log.
+priv fn failed(call: httpd.Call, message: str, status: u16, reason: str) -> No needs { std.Log } {
+    log(call, if status >= 500 { .Error } else { .Info }, "a request of Git failed", reason)
+    no(status, message)
+}
+
+priv fn log(call: httpd.Call, level: std.log.Level, what: str, reason: str) needs { std.Log } {
+    std.Log.log(level, "git", what, [.Str("reason", bs.system.without_hazards(reason)), .Str("path", call.raw_path()), .Str("request_id", call.reply_header(bs.web.REQUEST_ID) ?? "")])
+}
+
+/// The repository of the address, if `who` may do this to it.
+priv fn find(call: httpd.Call, who: bs.access.Subject, what: bs.vcs.Exchange) -> bs.repositories.Found needs { bs.web.Services } fails { No } {
+    let owner = call.param_named("owner") ?? ""
+    let repo = call.param_named("repo") ?? ""
+    let name = if repo.ends_with(".git") { repo[0..repo.len() - 4].clone() } else { repo.clone() }
+    let action: bs.access.Action = if what is .Push { .WriteRepository } else { .ReadRepository }
+    bs.repositories.Repositories.find(who, owner, name, action) catch {
+        bs.repositories.Failure.NotFound => fail hidden(who),
+        bs.repositories.Failure.Refused(reason) => fail if reason is .SignIn { sign_in() } else { no(403, bs.repositories.explain(reason)) },
+        e => fail failed(call, e.message(), 503, "$e"),
+    }
+}
+
+/// For what is missing and what `who` may not know of. git asks for a password only after 401, so a
+/// stranger gets that for both.
+priv fn hidden(who: bs.access.Subject) -> No {
+    if who is .Stranger { sign_in() } else { no(404, "There is no such repository, or you may not see it.") }
+}
+
+priv fn sign_in() -> No { no(401, "This needs a token: give it as the password, with any user name.") }
+
+// The three addresses
+
+/// What a client asks first: the refs, and what this server can do.
+priv fn show_refs(mut call: httpd.Call) needs { bs.web.Services } fails { No, httpd.Error } {
+    let what: bs.vcs.Exchange = match call.query("service") {
+        .Some("git-upload-pack") => .Fetch,
+        .Some("git-receive-pack") => .Push,
+        .Some(_) => fail no(403, "There is no such service of Git here."),
+        // Before 2010, git read the files of a repository one by one.
+        .None => fail no(403, "This server speaks only the smart HTTP protocol of Git. Use git 1.6.6 or newer."),
+    }
+    let found = find(call, who_asks(call)?, what)?
+    if found.moved {
+        // git follows this, and uses the new address for the rest, also for a push.
+        let r = found.repository
+        fail No {
+            status: 301, message: "The repository is now ${r.owner}/${r.name}.",
+            location: .Some("/${r.owner}/${r.name}.git/info/refs?service=${service_of(what)}"),
+        }
+    }
+    let protocol = protocol_of(call)
+    let path = path_of(call, found.repository)?
+    let refs = bs.vcs.VersionControl.advertise(bs.vcs.Repository.at(path), what, bs.vcs.ExchangeOptions { protocol: protocol.clone(), stateless: true }) catch {
+        e => fail git_failed(call, e),
+    }
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_bytes(std.bytes.of_str(bs.vcs.advertisement_start(what, protocol)))
+    // The first piece before the status, so that a repository that cannot be read is an error.
+    let first = try bs.vcs.VersionControl.read(mut refs, mut bytes, PIECE)
+    let sent: Result<(), httpd.Error> = if first is .Ok(_) { try send_refs(mut call, mut refs, what, mut bytes) } else { .Ok(()) }
+    bs.vcs.VersionControl.close(move refs)
+    if first is .Err(e) { fail git_failed(call, e) }
+    if sent is .Err(e) { fail e }
+}
+
+priv const PIECE: u64 = 65_536
+
+/// Sends `bytes`, and then the rest of `refs`.
+priv fn send_refs(mut call: httpd.Call, mut refs: bs.vcs.Stream, what: bs.vcs.Exchange, mut bytes: std.bytes.Bytes) needs { bs.web.Services } fails { httpd.Error } {
+    call.start(200, typed("application/x-${service_of(what)}-advertisement"))?
+    loop {
+        call.write(bytes)?
+        bytes.clear()
+        let n = bs.vcs.VersionControl.read(mut refs, mut bytes, PIECE) catch {
+            e => {
+                log(call, .Error, "git could not list all refs", "$e")
+                // Too late for a status. Without its end, nobody takes the list for a whole one.
+                fail httpd.Error.ClientGone
+            },
+        }
+        if n == 0 { return }
+    }
+}
+
+priv fn fetch(mut call: httpd.Call) needs { bs.web.Services } fails { No, httpd.Error } {
+    let found = find(call, who_asks(call)?, .Fetch)?
+    let exchange = Exchanging { what: .Fetch, is_zipped: is_zipped(call, .Fetch)? }
+    call.limit_body(.Some(MOST_ASKED))
+    let path = path_of(call, found.repository)?
+    let options = bs.vcs.ExchangeOptions { protocol: protocol_of(call), stateless: true }
+    let session = bs.vcs.VersionControl.open_session(bs.vcs.Repository.at(path), .Fetch, options) catch { e => fail git_failed(call, e) }
+    let done = try bs.vcs.pump(move session, mut exchange, bs.vcs.PumpOptions { idle_ms: WAIT_MS }, { mut x, turn, mut bytes => x.act(mut call, turn, mut bytes) }, || false)
+    match done {
+        .Ok(d) => {
+            if d.code != 0 && !d.is_peer_gone { log(call, .Info, "git ended a fetch with code ${d.code}", d.errors.lossy()) }
+            if d.code != 0 && !call.has_reply() && exchange.problem is .None { fail not_understood() }
+            // A signal ended it in the middle of something.
+            exchange.end(mut call, d.code < 256)?
+        },
+        .Err(e) => {
+            log(call, .Warn, "a fetch did not come to its end", "$e")
+            exchange.end(mut call, false)?
+        },
+    }
+}
+
+priv fn push(mut call: httpd.Call) needs { bs.web.Services } fails { No, httpd.Error } {
+    let who = who_asks(call)?
+    // An old name works here too: a client can have asked for the refs a moment before it changed.
+    let found = find(call, who, .Push)?
+    let exchange = Exchanging { what: .Push, is_zipped: is_zipped(call, .Push)? }
+    call.limit_body(.None)
+    if call.body_len() == .Some(4) {
+        // Before a large push git sends an empty one, to see whether its password is taken.
+        let probe = call.read_all(4)?
+        if probe.view_of() == b"0000" {
+            exchange.end(mut call, true)?
+            return
+        }
+        fail no(400, "This is no push.")
+    }
+    let incoming = bs.pushes.Incoming {
+        who: who.clone(), repository: found.repository.id, via: .Http, protocol: protocol_of(call), stateless: true, pump: bs.vcs.PumpOptions { idle_ms: WAIT_MS },
+    }
+    let done = bs.pushes.receive(incoming, mut exchange, { mut x, turn, mut bytes => x.act(mut call, turn, mut bytes) }) catch {
+        bs.pushes.Failure.NotFound => fail hidden(who),
+        bs.pushes.Failure.Refused(reason) => fail no(403, bs.repositories.explain(reason)),
+        e => fail failed(call, e.message(), 503, "$e"),
+    }
+    match done {
+        .Answered { code, errors } => {
+            if code != 0 { log(call, .Info, "git ended a push with code $code", errors.lossy()) }
+            if code != 0 && !call.has_reply() && exchange.problem is .None { fail not_understood() }
+            exchange.end(mut call, true)?
+        },
+        .Unknown { reason } => {
+            log(call, .Error, "the outcome of a push is unknown to its client", reason)
+            exchange.end(mut call, false)?
+        },
+    }
+}
+
+/// Git ended without a word.
+priv fn not_understood() -> No { no(400, "Git could not do anything with this request.") }
+
+/// One request that Git answers, while [[bs.vcs.pump]] copies.
+priv struct Exchanging {
+    priv what: bs.vcs.Exchange,
+    priv is_zipped: bool,
+    /// For a body that is compressed. It allocates nothing before that.
+    priv decoder: std.compress.gzip.Decoder = std.compress.gzip.Decoder.with_options(std.compress.gzip.Options { max_out: std.u64.MAX }),
+    /// How much of the body there was, unpacked.
+    priv unpacked: u64 = 0,
+    /// Why the request or the answer cannot go on.
+    priv problem: Option<httpd.Error> = .None,
+}
+
+/// What [[bs.vcs.pump]] wants of the client.
+pub fn Exchanging.act(mut x: Exchanging, mut call: httpd.Call, turn: bs.vcs.Turn, mut bytes: std.bytes.Bytes) -> bs.vcs.PeerRead needs { httpd.Io } {
+    match turn {
+        .Read => x.read(mut call, mut bytes),
+        .Write => if x.write(mut call, mut bytes) { .Some } else { .Gone },
+        .Look => if call.is_client_gone() { .Gone } else { .Nothing },
+    }
+}
+
+/// The next piece of the body, unpacked.
+pub fn Exchanging.read(mut x: Exchanging, mut call: httpd.Call, mut into: std.bytes.Bytes) -> bs.vcs.PeerRead needs { httpd.Io } {
+    let had = into.len()
+    match try x.read_some(mut call, mut into) {
+        .Ok(more) => {
+            x.unpacked += into.len() - had
+            if !more { .End } else if into.len() > had { .Some } else { .Nothing }
+        },
+        .Err(e) => {
+            x.problem = .Some(e)
+            .Gone
+        },
+    }
+}
+
+/// `false` at the end of the body. At most two pieces at once, however well it was compressed.
+priv fn Exchanging.read_some(mut x: Exchanging, mut call: httpd.Call, mut into: std.bytes.Bytes) -> bool needs { httpd.Io } fails { httpd.Error } {
+    if !x.is_zipped { return call.read(mut into, PIECE)? > 0 }
+    if x.unpacked > MOST_ASKED { fail httpd.Error.BodyTooLarge { max: MOST_ASKED } }
+    let out: Vec<u8> = []
+    let packed = std.bytes.Bytes.new()
+    let is_open = true
+    try {
+        // First what the last piece still has, and only then more of it.
+        let _ = x.decoder.push_bounded([], PIECE, mut out)?
+        if out.is_empty() {
+            if call.read(mut packed, PIECE)? > 0 {
+                let _ = x.decoder.push_bounded(packed, PIECE, mut out)?
+            } else {
+                let _ = x.decoder.finish_bounded(PIECE, mut out)?
+                is_open = !x.decoder.is_finished()
+            }
+        }
+    } catch {
+        std.compress.gzip.Error.BadMagic | std.compress.gzip.Error.Corrupt | std.compress.gzip.Error.Truncated
+        | std.compress.gzip.Error.ChecksumMismatch | std.compress.gzip.Error.OutputTooLarge => fail httpd.Error.BadBody,
+        e => fail e,
+    }
+    into.push_bytes(out)
+    is_open || !out.is_empty()
+}
+
+/// Passes on what Git says. The first bytes begin the reply.
+pub fn Exchanging.write(mut x: Exchanging, mut call: httpd.Call, mut from: std.bytes.Bytes) -> bool needs { httpd.Io } {
+    let sent = try {
+        x.begin(mut call)?
+        call.write(from)?
+        call.flush()?
+    }
+    if sent is .Err(e) { x.problem = .Some(e) }
+    from.clear()
+    sent.is_ok()
+}
+
+priv fn Exchanging.begin(mut x: Exchanging, mut call: httpd.Call) needs { httpd.Io } fails { httpd.Error } {
+    if !call.has_reply() { call.start(200, typed("application/x-${service_of(x.what)}-result"))? }
+}
+
+/// Ends the reply, or cuts it if it is not `whole`.
+priv fn Exchanging.end(mut x: Exchanging, mut call: httpd.Call, whole: bool) needs { httpd.Io } fails { No, httpd.Error } {
+    if x.problem is .Some(e) { fail e }
+    if whole {
+        x.begin(mut call)?
+        return
+    }
+    if call.has_reply() { fail httpd.Error.ClientGone }
+    fail no(500, if x.what is .Push { "The server cannot say what became of this push. Fetch to see." } else { "The server could not finish this. Its log says why." })
+}
+
+/// Whether the body is compressed. Fails if it is not what git sends for this.
+priv fn is_zipped(call: httpd.Call, what: bs.vcs.Exchange) -> bool fails { No } {
+    // No form of a web page can send this type.
+    if (call.header("Content-Type") ?? "") != "application/x-${service_of(what)}-request" { fail no(415, "This address is for git. The type of the request is wrong.") }
+    match call.header("Content-Encoding") {
+        .None | .Some("identity") => false,
+        .Some("gzip") | .Some("x-gzip") => true,
+        .Some(_) => fail no(415, "The request may be compressed with gzip only."),
+    }
+}
+
+priv fn service_of(what: bs.vcs.Exchange) -> str { if what is .Push { "git-receive-pack" } else { "git-upload-pack" } }
+
+priv fn typed(kind: str) -> http.HeaderBuf {
+    let headers = http.HeaderBuf.new()
+    let _ = headers.set("Content-Type", kind)
+    // For proxies such as nginx, which would otherwise gather the answer before they pass it on.
+    let _ = headers.set("X-Accel-Buffering", "no")
+    headers
+}
+
+/// The version of the protocol that the client asks for. `Git-Protocol` can hold more than that.
+priv fn protocol_of(call: httpd.Call) -> Option<str> {
+    for part in (call.header("Git-Protocol") ?? "").split(":") {
+        if bs.vcs.known_protocol(part) is .Some(version) { return .Some(version.clone()) }
+    }
+    .None
+}
+
+priv fn path_of(call: httpd.Call, r: bs.repositories.Repository) -> str needs { bs.web.Services } fails { No } {
+    bs.repositories.Storage.path(r.storage_key) catch { bs.repositories.StorageFailed { reason } => fail failed(call, "The server cannot find the files of this repository.", 500, reason) }
+}
+
+priv fn git_failed(call: httpd.Call, e: bs.vcs.Error) -> No needs { std.Log } {
+    if e is .Busy { failed(call, "The server is busy with others. Try again in a moment.", 503, "$e") } else { failed(call, "The server could not read this repository. Its log says why.", 500, "$e") }
+}

@@ -1,5 +1,6 @@
 /// Who is asking. Every handler that is not for everybody alike begins with [[who_asks]] or
-/// [[signed_in]], and nothing else reads credentials.
+/// [[signed_in]], and nothing else reads credentials. Only `bs.web.git` has a way of its own, because
+/// neither a cookie nor the password of an account opens anything there.
 namespace bs.web
 
 /// Who sent a request, once what they sent was checked.
@@ -87,7 +88,8 @@ priv fn read_hop(text: str) -> Option<std.sys.IpAddr> {
     .Some(whole.ip())
 }
 
-priv fn read_authorization(header: str, address: str) -> Option<bs.identify.Proof> {
+/// What the header `Authorization` says, or `None` if it makes no sense.
+pub fn read_authorization(header: str, address: str) -> Option<bs.identify.Proof> {
     let text = header.trim()
     let end = std.bytes.find_byte(text, 0, text.len(), ' ')
     if end == text.len() { return .None }

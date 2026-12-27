@@ -16,6 +16,8 @@ pub struct Layout {
     pub restoring: str,
     /// The Git repositories. See [[Layout.repository]].
     pub repositories: str,
+    /// Every process of Git that the server starts holds a lock on it. See `bs.vcs.Leash`.
+    pub leash: str,
 }
 
 pub fn Layout.new(dir: str) -> Layout {
@@ -28,6 +30,7 @@ pub fn Layout.new(dir: str) -> Layout {
         identity: std.path.join(dir, "installation"),
         restoring: std.path.join(dir, "restore-unfinished"),
         repositories: std.path.join(dir, "repositories"),
+        leash: std.path.join(dir, "git.lock"),
     }
 }
 

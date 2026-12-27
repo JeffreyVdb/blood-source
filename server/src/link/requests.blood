@@ -85,26 +85,6 @@ pub shareable service Admin {
 /// Everybody who answers.
 pub bundle Desk = { Keys, Sessions, Hooks, Admin }
 
-priv const NOT_YET: str = "This version of Blood Source cannot do that yet."
-
-// Until the parts exist that know the answers.
-
-pub layer NoKeys: Keys {
-    fn find(_kind: str, _content: str) -> Option<i64> fails { NotNow } { .None }
-}
-
-pub layer NoSessions: Sessions needs { Wire } {
-    fn run(_asked: Session, stream: Stream) -> u8 fails { Lost } {
-        stream.say("Git is not available yet in this version of Blood Source.")?
-        1
-    }
-}
-
-pub layer NoHooks: Hooks {
-    fn pre_receive(_hook: Hook, _changes: [RefChange]) fails { NotAllowed } { fail NotAllowed { message: NOT_YET.clone() } }
-}
-
-
 // The JSON of the first frame, and of the answers.
 
 @derive(std.Json)

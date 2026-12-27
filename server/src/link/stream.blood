@@ -19,6 +19,8 @@ pub enum Lost {
     Idle,
     /// The server ends and does not wait any longer.
     Stopping,
+    /// The server does not know how it went, and must not make it look like an end.
+    Unknown,
 }
 
 /// How far the server is with stopping.
@@ -157,6 +159,13 @@ pub fn Stream.watch(s: Stream, ms: u64) -> Option<Lost> needs { Wire } {
         }
     }
 }
+
+/// Whether the server ends now and waits for nobody any more.
+pub fn Stream.is_ending(s: Stream) -> bool { stage_of(s.state) == ENDING }
+
+/// The descriptor, only for waiting until something happens. What was read already can still be in
+/// the [[Stream]], so call [[Stream.try_read]] until it has nothing before waiting.
+pub fn Stream.raw(s: Stream) -> i32 { s.fd.borrow().raw_fd() }
 
 @derive(Copy)
 priv enum Got { Some, Nothing, Gone }

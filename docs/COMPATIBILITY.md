@@ -71,7 +71,7 @@ Seen in the same way on 2026-12-27. `tests/repos/run.py` runs these commands, un
 | `repo edit` | `PATCH R` | Name, description, website, default branch, private, archived. `--template true` and mirrors are refused |
 | `repo delete` | `DELETE R` | Yes. It can be undone for 30 days |
 | `repo browse` | none | It opens `/{owner}/{repo}`, where the web interface has no page yet |
-| `repo clone` | `GET R`, then Git from `clone_url` | Not yet: Git over HTTP is missing |
+| `repo clone` | `GET R`, then Git from `clone_url` | Over HTTP: public ones yes, private ones if git has the token in a credential helper, because fj does not pass its own on to Git. Not tried with `--ssh` |
 | `repo fork` | `POST R/forks` | No. The answer is 422 with a sentence, which fj shows |
 | `repo watch-status`, `watch` | `GET R/subscription`, `PUT` | It says that you are not subscribed. Watching fails with 405 |
 | `repo star-status`, `star` | `GET user/starred/{owner}/{repo}`, `GET R`, `PUT` | It says that you have not starred it. Starring fails with 404 |

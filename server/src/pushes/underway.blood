@@ -19,6 +19,8 @@ pub shareable service Underway {
     fn find(push: i64) -> Option<Running>;
     /// Notes that its hook asks now. False if it did before, or if the push is not running.
     fn ask(push: i64) -> bool;
+    /// Whether its hook has asked, or it is over: from then on Git may have changed something.
+    fn has_asked(push: i64) -> bool;
     /// False if it was not there.
     fn remove(push: i64) -> bool;
     /// The numbers of those that are running in a repository.
@@ -32,6 +34,7 @@ pub layer Underway.Live: Underway {
     fn add(running: Running) { all.with_mutex({ mut v => v.push(running.clone()) }) }
     fn find(push: i64) -> Option<Running> { all.with_mutex({ mut v => pick(v, push) }) }
     fn ask(push: i64) -> bool { all.with_mutex({ mut v => mark(mut v, push) }) }
+    fn has_asked(push: i64) -> bool { all.with_mutex({ mut v => asked(v, push) }) }
     fn remove(push: i64) -> bool { all.with_mutex({ mut v => cut(mut v, push) }) }
     fn of(repository: i64) -> Vec<i64> { all.with_mutex({ mut v => numbers(v, repository) }) }
 }
@@ -53,6 +56,11 @@ priv fn mark(mut all: Vec<Running>, push: i64) -> bool {
         }
     }
     false
+}
+
+priv fn asked(all: [Running], push: i64) -> bool {
+    for r in all { if r.push == push { return r.asked } }
+    true
 }
 
 priv fn cut(mut all: Vec<Running>, push: i64) -> bool {

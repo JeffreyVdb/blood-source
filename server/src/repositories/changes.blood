@@ -159,6 +159,16 @@ priv fn settings_in(who: bs.access.Subject, id: i64, c: Change) -> (Repository, 
     (before, seen(who, id)?)
 }
 
+/// Makes `branch` the default one, because the first push brought it and not the one that was set.
+/// Only for `bs.pushes`, in the transaction that records this push. `HEAD` follows after it.
+pub fn adopt_branch(id: i64, branch: str) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let at = now()
+    let is_private = sql"UPDATE repositories SET default_branch = $branch, updated_at = $at WHERE id = $id RETURNING is_private".scalar<bool>()?
+    let detail = std.json.encode(Changed { changed: ["default_branch"], is_private })
+    // Nobody asked for it: the server decided.
+    let _ = bs.events.record("repository.updated", .Some(id), .None, .None, detail)?
+}
+
 priv fn pick(wanted: Option<str>, now: str, field: str, mut changed: Vec<str>) -> str {
     let value: str = match wanted { .Some(v) => v.clone(), .None => now.clone() }
     if value != now { changed.push(field.clone()) }

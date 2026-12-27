@@ -1,11 +1,14 @@
 /// A child process and the three pipes to it. Nothing here knows what program it runs.
 namespace bs.vcs
 
-/// The calls in spawn.c.
+/// The calls in spawn.c and leash.c.
 pub shareable extern service Sys {
-    fn spawn(words: [u8], args: u64, vars: u64, mut ends: [i32]) -> i64 = "bs_vcs_spawn"
+    fn spawn(words: [u8], args: u64, vars: u64, keep: i32, mut ends: [i32]) -> i64 = "bs_vcs_spawn"
     fn has_ended(pid: i32) -> i32 = "bs_vcs_has_ended"
     fn end(pid: i32) -> i32 = "bs_vcs_end"
+    fn keep(fd: i32) -> i32 = "bs_vcs_keep"
+    fn end_holders(fd: i32) -> i32 = "bs_vcs_end_holders"
+    fn can_run(path: [u8]) -> i32 = "bs_vcs_can_run"
 }
 
 /// A running process. It has to be ended by `finish` or `kill`, which leave no zombie, no open
@@ -109,7 +112,7 @@ priv fn start_child(words: [u8], args: u64, vars: u64, limit_ms: u64, slot: Slot
         },
     }
     let ends: [i32; 4] = [-1; 4]
-    let pid = Sys.spawn(words, args, vars, mut ends)
+    let pid = Sys.spawn(words, args, vars, Engine.found().leash, mut ends)
     if pid <= 0 {
         std.sys.Poll.close(mut poller) ?? ()
         std.sys.SigpipeGuard.restore(move quiet)

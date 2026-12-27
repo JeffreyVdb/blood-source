@@ -9,7 +9,7 @@ set -euo pipefail
 as_root() { if [ "$(id -u)" -eq 0 ]; then "$@"; else sudo "$@"; fi; }
 
 packages=()
-for package in binutils clang curl git libclang-rt-18-dev lld podman python3 xz-utils; do
+for package in binutils clang curl git libclang-rt-18-dev lld openssh-client openssh-server podman python3 xz-utils; do
     dpkg-query --show --showformat='${Status}' "$package" 2>/dev/null | grep -c '^install ok' >/dev/null ||
         packages+=("$package")
 done

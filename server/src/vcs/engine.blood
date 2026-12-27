@@ -42,6 +42,8 @@ pub struct Found {
     /// How many short and long commands may run at once.
     pub short: u64,
     pub long: u64,
+    /// What [[Leash.end]] gave, for every process to hold on to, or -1.
+    pub leash: i32 = -1,
 }
 
 /// What starting Git needs from the machine.

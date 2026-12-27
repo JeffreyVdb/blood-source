@@ -38,6 +38,7 @@ pub fn refusal_of_push(f: bs.pushes.Failure) -> Refusal {
         .BadTarget { .. } => refuse(422, "This is not the id of an object."),
         .Outdated { .. } => refuse(409, "The branch or tag has changed in the meantime. Look at it again and retry."),
         .Busy { .. } => Refusal { status: 503, message: "Somebody else is changing this branch or tag. Try again in a moment.", wait: .Some(1) },
+        .TooMany => Refusal { status: 503, message: "The server is busy with others. Try again in a moment.", wait: .Some(5) },
         .NotUnderWay => broken(message),
         .Git { reason } => broken(reason),
         .Database(e) => refusal_of_database(e),

@@ -136,10 +136,43 @@ A crash in between leaves an open push. At the next start, before anything is se
 - A lock in memory for each repository covers the comparison and steps 3, 6 and 7. Nobody holds it while a client sends data or `git receive-pack` runs.
 - Git reads its refs one after the other, so the answer can mix two moments. That does no harm: the refs of a push that is under way are not looked at, that push records them itself, and all others stand still.
 - If a comparison fails, nothing is written. The push counts as over, and the next comparison closes it.
-- All of this needs the processes of a push to be gone when the server calls `finish` or `abandon`, and to die with the server. Whoever starts them has to see to that.
+- All of this needs the processes of a push to be gone when the server calls `finish` or `abandon`, and that none of an earlier server is left. See [When the server dies](#when-the-server-dies-while-git-runs).
 - The same comparison points `HEAD` to `repositories.default_branch`, in case a crash came between the two.
 
 Changes of refs by the API go the same way, without hooks: `bs.pushes.change_refs`.
+
+**The first push chooses the default branch.** If a push makes the first branches of a repository, and its default branch is not among them, then the default branch becomes the only one that was pushed, or else `main`, or else `master`. With several others it stays as it is. Git refuses to delete the default branch.
+
+**What a client gets.** The answer of Git, held back from the moment the hook asked, at most 64 MiB of it. Beyond that, or if the push could not be recorded, or if Git was ended by a signal, the connection is cut or the answer is an error. Fetching shows what happened. While refs are written nothing is sent: that took 15 to 37 seconds for a push of 1500 new refs on a busy laptop, so a proxy in front must wait longer than that for an answer.
+
+Push options (`git push -o`) are refused, because nothing reads them yet.
+
+### When the server dies while Git runs
+
+A killed server leaves its `git receive-pack` behind, which could still move refs after the next server has looked at them. And a killed Git leaves files that block a ref, or the same push, for good. So the start does this before it reads a repository:
+
+1. Every Git that the server starts inherits an open file, `<data>/git.lock`, with a lock on it (flock). The lock belongs to the open file, so it stays until the last process is gone that inherited it, also those that Git started. The next server ends every process that has this very file open with the lock, and waits until it gets the lock itself. If it does not get it within 30 seconds, it does not start.
+2. With the lock, no Git of ours is running. Then it removes what killed ones left, however young: `*.lock`, `packed-refs.new`, the directories of broken pushes, unfinished packs, and the `.keep` file with which Git protects the pack of a push until the refs have moved. With such a file left, the same push fails for ever and no repack takes the pack. A `.keep` file of an administrator says something else and stays.
+3. Then the pushes that were open are repaired, as described above. Only now are requests answered.
+
+`tests/crash/run.py` kills the server, Git, and both at random during pushes over HTTP and SSH, and holds Git at the two worst moments while the server is replaced.
+
+**Not solved:** if only Git is killed, for example because the machine has no memory left, and the server goes on, then the refs of that push can stay locked until the next start, or until maintenance finds the lock after two days. Nobody is told that such a push succeeded.
+
+Do not run Git commands that write in a data directory while a server starts there: it would take their locks for abandoned ones.
+
+## Git over HTTP
+
+`server/src/web/git.blood`. The addresses are `/{owner}/{repo}/info/refs`, `/git-upload-pack` and `/git-receive-pack`, with and without `.git`.
+
+- Only the smart protocol, versions 0, 1 and 2. The old way of reading the files of a repository one by one gets 403 and a sentence.
+- **Tokens only**, as the password in Basic with any name, or as `Bearer` or `token`. The password of an account is not looked at, and the 401 says so. A sign-in cookie never counts here, so no page can make a browser push.
+- `git` sends a token only after a 401. So on a public repository a wrong token goes unnoticed until somebody pushes.
+- An old name of a repository answers `info/refs` with 301, for those who may read it. `git` follows that and uses the new address for the rest, also for a push. Over SSH the old name works, with a note.
+- Bodies are streamed, chunked ones too. Compressed ones are unpacked in pieces, up to 64 MiB for a request, because a small one can become very large. Git compresses only what it asks for in a fetch, never a push. A push has no limit yet.
+- A client may be silent for ten minutes, because it can take that long to look for what to send. When Git needs long, nothing is sent. A proxy in front has to allow for both, and must not collect whole requests or answers before it passes them on.
+
+**What everybody should know:** with protocol 2, whoever may read a repository can fetch every object in it by its hash, also one that no ref holds any more. A forced push or a deleted branch does not make a secret disappear: what was replaced is kept for 30 days on purpose. Whoever pushed a password has to change it.
 
 ## Changes through the API
 
