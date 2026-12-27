@@ -94,6 +94,25 @@ Browsing code comes first in the web interface. Asked for by the user on 2026-12
 - **README.** `README.md` and its usual variants, as GitHub-flavoured Markdown: tables, task lists, footnotes, alerts, heading links, highlighted code, relative links and images that resolve within the branch being viewed. The HTML is cleaned on the server. `README` and `.txt` show as plain text.
 - **Licence.** The repository page names the licence near the top, for example "MIT", as a link. Its page shows a short summary above the full text: what is permitted, what is required, what is excluded, as choosealicense.com and GitHub do, with a note that this is not legal advice. Detection compares the normalised text of `LICENSE`, `LICENCE`, `COPYING` and `LICENSES/` with the SPDX texts and gives the SPDX identifier. Several licences are all listed. A text that is not recognised says "Custom licence" and links to the file; it never guesses. No licence says so to the owner. The API gives the same result. Check the terms of the licence data before embedding it.
 
+### Languages (from phase 3)
+
+The interface is built for many languages and ships in English (`en-GB`) only. Adding one later means adding a file, not changing code.
+
+- **Catalogues.** gettext PO, in `locales/`: `en-GB.po` is the source, one more file per language. PO has comments for translators, contexts, plural forms and a mark for outdated translations, and Weblate and the usual editors read it. We use the file format only, not GNU's library or tools.
+- **Keys.** `msgctxt` holds a stable key such as `repo.commits`, `msgid` the English text, and `#.` a comment wherever the text alone does not say where it stands or what a placeholder is.
+- **Compiled at build time.** `scripts/pack-i18n` checks the catalogues and writes one typed module per language for the web. A wrong key or a missing value is then a type error. No message is parsed in the browser and nothing needs `eval`, which the content security policy forbids. No library of messages at runtime: on 2026-12-27 the start page had 2.2 KB of its 52 KB left. Measure what this adds.
+- **Loading.** A browser gets its own language only. Once the texts of a language weigh on the budget, split them by part of the interface, as the pages are.
+- **Whole sentences.** Never glue a sentence together from parts, or add an "s". Placeholders have names. A link or a name in bold inside a sentence is a named slot in the message. Plural forms come from `Intl.PluralRules`; the plural expression in a PO header is never executed, and one that does not fit the language fails the check. One message counts one thing.
+- **Numbers, dates, sorting.** Only through `web/src/app/language.ts`. Paths and Git's own order stay sorted by bytes.
+- **What stays English.** API answers, webhooks, logs, the command line and what `git push` prints. Tools and agents read those. Every API error has a stable code beside its English message, and the interface picks its own text by that code.
+- **The server.** It writes no text for people beyond that yet. E-mails will be the first; then `scripts/pack-i18n` also writes Blood functions from the same catalogues. Not before.
+- **Choosing a language.** Account setting, then a cookie, then `Accept-Language`, then English. Built with the second language; until then there is no menu with one entry. Page answers stay free of language, so that their caches and ETags do not split.
+- **Checks.** `scripts/check` fails on missing, unused or malformed messages, on placeholders that differ between languages, and on text written straight into a component (also in `title`, `aria-label`, `placeholder` and `alt`). A made-up language, `en-XA`, with accents and longer texts is generated for tests only and runs through the browser tests, once also from right to left. Code, hashes and paths always run from left to right.
+- **Fonts.** The shipped files cover Western European languages. Others need more of the font, loaded by `unicode-range`, or the system font. To solve with the first such language.
+- **Contributed translations** are under MIT like the rest, and the contributing file says so.
+
+Considered: ICU MessageFormat (its libraries take 10 KB or more; its syntax is harder for translators), MessageFormat 2 (Weblate cannot read it yet), Fluent (large at runtime), Lingui (its Solid package is for Solid 1), Paraglide (every language in every page, or the whole interface once per language).
+
 ### README, installation and benchmark (phase 3b)
 
 Asked for by the user on 2026-12-27: the README has to make people want the product, show how to install it very easily, and say why it is quicker than Forgejo and Gitea and what it offers beyond them.
