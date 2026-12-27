@@ -5,7 +5,7 @@ namespace bs.reviews
 /// Files larger than this have no comments at lines.
 priv const MOST_FILE: u64 = 2_097_152
 /// All files together that one request can comment on.
-priv const MOST_FILES: u64 = 67_108_864
+priv const MOST_FILES: u64 = 16_777_216
 /// A file with a NUL in its beginning is binary, as Git sees it.
 priv const LOOKED_AT: u64 = 8000
 

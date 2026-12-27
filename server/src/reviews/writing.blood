@@ -19,8 +19,6 @@ priv struct About {
     dismissed: Option<bool> = .None,
     @std.Json(omit_empty)
     resolved: Option<bool> = .None,
-    @std.Json(omit_empty)
-    from_body: Option<str> = .None,
 }
 
 @derive(std.Json)
@@ -168,7 +166,17 @@ priv fn submit_in(who: bs.access.Subject, of: Of, id: i64, state: State, body: O
     let text = body.clone() ?? r.body.clone()
     let head = looked_at.clone() ?? r.commit_id.clone()
     let _ = bs.work.run(sql"UPDATE reviews SET body = $text, commit_id = $head, is_stale = ${head != m.head_commit} WHERE id = $id")?
+    drop_deleted(id)?
     publish(who, m, me, id, state)?
+}
+
+/// Others never learn that there was a comment which its author deleted before submitting it. One that has an answer
+/// of the same review stays as an empty place, because it says where the conversation is.
+priv fn drop_deleted(review: i64) needs { sql.Db } fails { bs.work.Failure } {
+    let gone = sql"SELECT c.id FROM line_comments c WHERE c.review_id = $review AND c.deleted_at IS NOT NULL"
+    for table in [sql"DELETE FROM reactions", sql"DELETE FROM revisions"] { let _ = bs.work.run(sql"$table WHERE line_id IN ($gone)")? }
+    let _ = bs.work.run(sql"DELETE FROM line_comments WHERE review_id = $review AND deleted_at IS NOT NULL
+        AND NOT EXISTS (SELECT 1 FROM line_comments a WHERE a.thread_id = line_comments.id AND a.deleted_at IS NULL)")?
 }
 
 priv fn keep_draft(who: bs.access.Subject, of: Of, body: str) -> i64 needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
@@ -212,7 +220,7 @@ priv fn rewrite_in(who: bs.access.Subject, of: Of, id: i64, text: NewText) needs
     let _ = bs.work.run(sql"INSERT INTO revisions (issue_id, timeline_id, body, edited_by, edited_at) VALUES (${m.id}, $entry, ${r.body}, $me, $now)")?
     let _ = bs.work.run(sql"UPDATE reviews SET body = ${text.body}, version = version + 1, updated_at = $now, edited_at = $now WHERE id = $id")?
     if may_refer(r.body) || may_refer(text.body) { refer(who, m, id)? }
-    tell("merge.comment-edited", m, me, About { review: .Some(id), from_body: .Some(r.body.clone()), ..about(m) })?
+    tell("merge.comment-edited", m, me, About { review: .Some(id), ..about(m) })?
 }
 
 /// Whether `who` may dismiss `r`: whoever administers the repository, and everybody their own.
@@ -406,7 +414,7 @@ priv fn edit_in(who: bs.access.Subject, of: Of, id: i64, text: NewText) needs { 
     if c.is_pending { return }
     let _ = bs.work.run(sql"INSERT INTO revisions (issue_id, line_id, body, edited_by, edited_at) VALUES (${m.id}, $id, ${c.body}, $me, $now)")?
     if may_refer(c.body) || may_refer(text.body) { refer(who, m, c.review_id)? }
-    tell("merge.comment-edited", m, me, About { line: .Some(id), from_body: .Some(c.body.clone()), ..about(m) })?
+    tell("merge.comment-edited", m, me, About { line: .Some(id), ..about(m) })?
 }
 
 priv fn delete_in(who: bs.access.Subject, of: Of, id: i64) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {

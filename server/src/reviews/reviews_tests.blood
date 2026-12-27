@@ -121,6 +121,7 @@ test "nobody else learns of a pending review" {
             let r = Reviews.get(bs.access.Subject.Stranger, s.of, id)?
             assert r.state == .Changes && r.comments == 3 && r.body == "Still secret." && r.submitted_at == .Some(bs.db.now())
             assert Reviews.comments(s.eve, s.git, s.of, id)?.all({ c => c.created_at == bs.db.now() && !c.is_pending })
+            assert Reviews.talks(s.eve, s.git, s.of)?.comments.len() == 3
             assert comments_counted(s.of)? == 3 && [1u64 for k in bs.fixtures.events()? if k == "merge.reviewed"].len() == 1
             assert (try Reviews.submit(s.bob, s.git, s.of, id, .Approve, .None, "")).err() == .Some(bs.work.Failure.Conflict(.ReviewSubmitted))
             assert (try Reviews.discard(s.bob, s.of, id)).err() == .Some(bs.work.Failure.Forbidden(.ReviewStays))
