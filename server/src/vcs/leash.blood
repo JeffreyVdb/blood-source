@@ -129,6 +129,7 @@ priv fn clear_in(root: str, below: str, mut out: Cleared) needs { std.sys.Fs } {
 /// else. Files of this kind that an administrator made say something of their own, and stay.
 priv fn is_keep_of_push(below: str, name: str, path: str) -> bool needs { std.sys.Fs } {
     if below != "objects/pack/" || !name.ends_with(".keep") { return false }
-    let said = std.sys.Fs.read_text(path) catch { _ => return false }
-    said.starts_with("receive-pack ")
+    let said: Option<str> = try std.sys.Fs.read_text(path)
+    // One that cannot be read stays, because nobody knows whose it is.
+    said is .Some(text) && text.starts_with("receive-pack ")
 }
