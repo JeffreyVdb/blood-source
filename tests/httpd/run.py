@@ -101,7 +101,10 @@ class Server:
         self.process.send_signal(which)
 
     def wait(self, seconds=15):
-        return self.process.wait(seconds)
+        code = self.process.wait(seconds)
+        # The last lines of the log can still be on their way here.
+        self.reader.join(seconds)
+        return code
 
     def log(self, text, seconds=5):
         """The first log line with `text`, waiting for it."""
