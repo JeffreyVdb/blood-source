@@ -1,6 +1,6 @@
 /// What speaks of an issue, and how a text will look, at addresses of our own.
 ///
-///     GET  /api/blood-source/v1/repos/{owner}/{repo}/issues/{number}/mentions?page=&limit=
+///     GET  /api/blood-source/v1/repos/{owner}/{repo}/issues/{index}/mentions?page=&limit=
 ///     POST /api/blood-source/v1/repos/{owner}/{repo}/rendered    {"text"} becomes {"html"}
 namespace bs.web.references
 
@@ -14,7 +14,7 @@ priv const MOST_BODY: u64 = MOST_TEXT * 6 + 1024
 pub fn routes() -> Vec<bs.web.Route> {
     let base = "/api/blood-source/v1/repos/{owner}/{repo}"
     [
-        bs.web.Route { method: .Get, path: "$base/issues/{number}/mentions", id: MENTIONS },
+        bs.web.Route { method: .Get, path: "$base/issues/{index}/mentions", id: MENTIONS },
         bs.web.Route { method: .Post, path: "$base/rendered", id: RENDERED, policy: http.RoutePolicy { max_body: .Some(MOST_BODY) } },
     ]
 }
@@ -41,7 +41,7 @@ pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { h
     }
     let at = bs.web.repository_at(call, .ReadIssues)?
     let page = bs.web.wanted_page(call)
-    let found = bs.web.from_work(try bs.references.References.mentions(at.who, at.it.id, bs.web.number(call, "number")?, page))?
+    let found = bs.web.from_work(try bs.references.References.mentions(at.who, at.it.id, bs.web.number(call, "index")?, page))?
     bs.web.set_page_headers(mut call, page, found.total)
     bs.web.reply_json(mut call, 200, [shape(m) for m in found.items])?
 }

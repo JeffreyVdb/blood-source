@@ -1,0 +1,149 @@
+/// Comments, reactions, and what a text was before.
+namespace bs.issues
+
+/// Comments `c` with their issue `i`. A `WHERE` follows it.
+priv fn select_comments() -> sql.Query {
+    sql"SELECT c.id, c.issue_id, i.number, i.is_merge, c.actor_id AS author, c.body, c.version, c.created_at, c.updated_at, c.edited_at, c.deleted_at, c.purge_after
+        FROM issues i CROSS JOIN timeline c ON c.issue_id = i.id"
+}
+
+priv fn list_comments(who: bs.access.Subject, repository: i64, number: Option<i64>, since: Option<i64>, before: Option<i64>, skip: u64, most: u64) -> bs.db.Listed<Comment> needs {
+    sql.Db,
+} fails { bs.work.Failure } {
+    let p = enter(who, repository)?
+    let all: Vec<sql.Query> = [sql"i.repository_id = $repository", sql"i.deleted_at IS NULL", sql"c.kind = 'comment' AND c.deleted_at IS NULL"]
+    if number is .Some(n) { all.push(sql"i.id = ${p.find(n, false)?.id}") } else { all.push(kinds(p)) }
+    if since is .Some(at) { all.push(sql"c.updated_at >= $at") }
+    if before is .Some(at) { all.push(sql"c.updated_at <= $at") }
+    let those = sql.join_queries(all, " AND ")
+    let total = bs.work.number(sql"SELECT count(*) FROM issues i CROSS JOIN timeline c ON c.issue_id = i.id WHERE $those")?
+    let items = bs.work.all<Comment>(sql"${select_comments()} WHERE $those ORDER BY c.id LIMIT ${std.num.min(most, MOST_COMMENTS)} OFFSET $skip")?
+    bs.db.Listed { items, total }
+}
+
+/// The comment with this number, deleted or not as `is_deleted` says, of an issue that is there.
+priv fn find_comment(p: Place, id: i64, is_deleted: bool) -> Comment needs { sql.Db } fails { bs.work.Failure } {
+    let found = bs.work.first<Comment>(sql"SELECT c.id, c.issue_id, i.number, i.is_merge, c.actor_id AS author, c.body, c.version, c.created_at, c.updated_at, c.edited_at,
+            c.deleted_at, c.purge_after FROM timeline c JOIN issues i ON i.id = c.issue_id
+        WHERE c.id = $id AND c.kind = 'comment' AND (c.deleted_at IS NOT NULL) = $is_deleted AND i.repository_id = ${p.repository.id} AND i.deleted_at IS NULL")?
+    let .Some(c) = move found else { fail bs.work.Failure.NotFound }
+    if !p.has(c.is_merge) { fail bs.work.Failure.NotFound }
+    c
+}
+
+priv fn check_comment(body: str) fails { bs.work.Failure } {
+    if body.trim() == "" { fail bs.work.Failure.Bad(.CommentEmpty) }
+    check_body(body)?
+}
+
+priv fn comment_in(who: bs.access.Subject, repository: i64, number: i64, body: str) -> Comment needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let p = enter(who, repository)?
+    let c = p.find(number, false)?
+    p.require(.Discuss)?
+    let by = bs.work.doer(who)?
+    if c.locked_at is .Some(_) && !p.may(.ManageIssues) { fail bs.work.Failure.Forbidden(.ConversationLocked) }
+    check_comment(body)?
+    let now = bs.db.now()
+    let id = bs.work.insert(sql"INSERT INTO timeline (issue_id, kind, actor_id, body, created_at, updated_at) VALUES (${c.id}, 'comment', $by, $body, $now, $now) RETURNING id")?
+    let _ = bs.work.run(sql"UPDATE issues SET comments = comments + 1, updated_at = $now WHERE id = ${c.id}")?
+    bs.references.scan(who, bs.references.Source { repository, issue: c.id, entry: .Some(id) }, body)?
+    tell(c, "commented", .Some(by), [("entry", std.json.Value.from_i64(id))])?
+    find_comment(p, id, false)?
+}
+
+priv fn change_comment_in(who: bs.access.Subject, repository: i64, id: i64, body: str, version: Option<i64>) -> Comment needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let p = enter(who, repository)?
+    let was = find_comment(p, id, false)?
+    p.require_author(was.author)?
+    if version is .Some(v) && v != was.version { fail bs.work.Failure.Conflict(.Outdated { what: .Text }) }
+    check_comment(body)?
+    if body == was.body { return was }
+    let (by, now) = (who.account_id(), bs.db.now())
+    let _ = bs.work.run(sql"INSERT INTO revisions (issue_id, timeline_id, body, edited_by, edited_at) VALUES (${was.issue_id}, $id, ${was.body}, $by, $now)")?
+    let _ = bs.work.run(sql"UPDATE timeline SET body = $body, version = version + 1, edited_at = $now, updated_at = $now WHERE id = $id")?
+    let _ = bs.work.run(sql"UPDATE issues SET updated_at = $now WHERE id = ${was.issue_id}")?
+    bs.references.scan(who, bs.references.Source { repository, issue: was.issue_id, entry: .Some(id) }, body)?
+    tell(core(was.issue_id)?, "comment-edited", by, [("entry", std.json.Value.from_i64(id)), ("from_body", text_value(was.body))])?
+    find_comment(p, id, false)?
+}
+
+priv fn delete_comment_in(who: bs.access.Subject, repository: i64, id: i64) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let p = enter(who, repository)?
+    let c = find_comment(p, id, false)?
+    p.require_author(c.author)?
+    let (by, now) = (who.account_id(), bs.db.now())
+    let _ = bs.work.run(sql"UPDATE timeline SET deleted_at = $now, deleted_by = $by, purge_after = ${now + GRACE_DAYS * bs.db.DAY} WHERE id = $id")?
+    let _ = bs.work.run(sql"UPDATE issues SET comments = comments - 1, updated_at = $now WHERE id = ${c.issue_id}")?
+    tell(core(c.issue_id)?, "comment-deleted", by, [("entry", std.json.Value.from_i64(id))])?
+}
+
+/// That `who` may bring back the deleted comment `c`: those who may manage issues any, and others only
+/// what they wrote and deleted themselves. What was deleted by somebody else stays so.
+priv fn returnable(p: Place) -> sql.Query {
+    if p.may(.ManageIssues) { return sql"(1 = 1)" }
+    let me = p.who.account_id() ?? -1
+    sql"(c.actor_id = $me AND c.deleted_by = $me)"
+}
+
+priv fn undelete_comment_in(who: bs.access.Subject, repository: i64, id: i64) -> Comment needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let p = enter(who, repository)?
+    p.require(.Discuss)?
+    let c = find_comment(p, id, true)?
+    if bs.work.number(sql"SELECT count(*) FROM timeline c WHERE c.id = $id AND ${returnable(p)}")? == 0 { fail bs.work.Failure.NotFound }
+    let now = bs.db.now()
+    let _ = bs.work.run(sql"UPDATE timeline SET deleted_at = NULL, deleted_by = NULL, purge_after = NULL WHERE id = $id")?
+    let _ = bs.work.run(sql"UPDATE issues SET comments = comments + 1, updated_at = $now WHERE id = ${c.issue_id}")?
+    tell(core(c.issue_id)?, "comment-undeleted", who.account_id(), [("entry", std.json.Value.from_i64(id))])?
+    find_comment(p, id, false)?
+}
+
+priv fn list_deleted_comments(who: bs.access.Subject, repository: i64, number: i64) -> Vec<Comment> needs { sql.Db } fails { bs.work.Failure } {
+    let p = enter(who, repository)?
+    let issue = p.find(number, false)?.id
+    let _ = bs.work.doer(who)?
+    bs.work.all<Comment>(sql"${select_comments()} WHERE i.id = $issue AND c.kind = 'comment' AND c.deleted_at IS NOT NULL AND ${returnable(p)} ORDER BY c.deleted_at DESC, c.id DESC LIMIT $MOST_COMMENTS")?
+}
+
+/// The issue and, for a comment, its entry.
+priv fn target_of(p: Place, on: On) -> (i64, Option<i64>) needs { sql.Db } fails { bs.work.Failure } {
+    match on {
+        .Issue(number) => (p.find(number, false)?.id, .None),
+        .Comment(id) => (find_comment(p, id, false)?.issue_id, .Some(id)),
+    }
+}
+
+priv fn list_revisions(who: bs.access.Subject, repository: i64, on: On) -> Vec<Revision> needs { sql.Db } fails { bs.work.Failure } {
+    let (issue, entry) = target_of(enter(who, repository)?, on)?
+    bs.work.all<Revision>(sql"SELECT id, title, body, edited_by, edited_at FROM revisions
+        WHERE issue_id = $issue AND COALESCE(timeline_id, 0) = ${entry ?? 0} AND line_id IS NULL ORDER BY id DESC LIMIT 200")?
+}
+
+priv const REACTIONS: [str; 8] = ["+1", "-1", "laugh", "hooray", "confused", "heart", "rocket", "eyes"]
+
+priv fn reactions_to(issue: i64, entry: Option<i64>) -> sql.Query { sql"issue_id = $issue AND COALESCE(timeline_id, 0) = ${entry ?? 0} AND COALESCE(line_id, 0) = 0" }
+
+priv fn list_reactions(who: bs.access.Subject, repository: i64, on: On) -> Vec<Reaction> needs { sql.Db } fails { bs.work.Failure } {
+    let (issue, entry) = target_of(enter(who, repository)?, on)?
+    bs.work.all<Reaction>(sql"SELECT id, account_id, content, created_at FROM reactions WHERE ${reactions_to(issue, entry)} ORDER BY id LIMIT 5000")?
+}
+
+priv fn react_in(who: bs.access.Subject, repository: i64, on: On, content: str) -> (Reaction, bool) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let p = enter(who, repository)?
+    let (issue, entry) = target_of(p, on)?
+    p.require(.Discuss)?
+    let me = bs.work.doer(who)?
+    if !REACTIONS.any({ r => r == content }) { fail bs.work.Failure.Forbidden(.BadReaction) }
+    let mine = sql"SELECT id, account_id, content, created_at FROM reactions WHERE ${reactions_to(issue, entry)} AND account_id = $me AND content = $content"
+    if bs.work.first<Reaction>(mine)? is .Some(there) { return (there.clone(), false) }
+    let now = bs.db.now()
+    let id = bs.work.insert(sql"INSERT INTO reactions (issue_id, timeline_id, account_id, content, created_at) VALUES ($issue, $entry, $me, $content, $now) RETURNING id")?
+    (Reaction { id, account_id: me, content: content.clone(), created_at: now }, true)
+}
+
+priv fn unreact_in(who: bs.access.Subject, repository: i64, on: On, content: str) needs { sql.Db } fails { bs.work.Failure } {
+    let p = enter(who, repository)?
+    let (issue, entry) = target_of(p, on)?
+    p.require(.Discuss)?
+    let me = bs.work.doer(who)?
+    let _ = bs.work.run(sql"DELETE FROM reactions WHERE ${reactions_to(issue, entry)} AND account_id = $me AND content = $content")?
+}

@@ -196,7 +196,7 @@ priv fn drop_column(who: bs.access.Subject, repository: i64, column: i64, receiv
         let by = bs.work.doer(who)?
         for issue in bs.work.ids(sql"SELECT i.id FROM board_cards c JOIN issues i ON i.id = c.issue_id
                 WHERE c.column_id = $target AND i.is_merge = 0 AND i.closed_at IS NULL AND i.deleted_at IS NULL")? {
-            let _ = close_for_now(issue, by, "{\"reason\":\"done\"}")?
+            let _ = bs.issues.close(issue, .Some(by), .Done, .Hand)?
         }
     }
 }

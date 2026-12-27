@@ -63,7 +63,7 @@ priv fn count_cards(who: bs.access.Subject, repository: i64) -> Totals needs { s
 priv fn list_with_cards(who: bs.access.Subject, repository: i64, issues: Vec<i64>) -> Vec<i64> needs { sql.Db } fails { bs.work.Failure } {
     let _ = bs.work.allowed(who, repository, .ReadIssues)?
     let ids = std.json.encode(issues)
-    bs.work.ids(sql"SELECT c.issue_id FROM board_cards c JOIN board_columns b ON b.id = c.column_id
+    bs.work.ids(sql"SELECT c.issue_id AS id FROM board_cards c JOIN board_columns b ON b.id = c.column_id
         WHERE b.repository_id = $repository AND c.issue_id IN (SELECT value FROM json_each($ids))
         AND NOT EXISTS (SELECT 1 FROM repository_settings s WHERE s.repository_id = $repository AND s.has_board = 0)")?
 }

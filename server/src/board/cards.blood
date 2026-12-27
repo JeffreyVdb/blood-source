@@ -25,7 +25,7 @@ priv fn place_card(who: bs.access.Subject, repository: i64, which: Which, to: Mo
     let spot = spot_for(repository, column.id, issue.id, to, has)?
     put_card(issue.id, column.id, spot)?
     let closed = issue.is_closed
-    if column.is_done && !issue.is_closed && !issue.is_merge { closed = close_for_now(issue.id, bs.work.doer(who)?, "{\"reason\":\"done\"}")? }
+    if column.is_done && !issue.is_closed && !issue.is_merge { closed = bs.issues.close(issue.id, .Some(bs.work.doer(who)?), .Done, .Hand)? }
     let (after, before) = neighbours(issue.id, column.id, has)?
     Placed { number: issue.number, column: column.id, after, before, is_closed: closed }
 }
@@ -132,26 +132,4 @@ priv fn issue_at(repository: i64, which: Which, has: Has) -> Issue needs { sql.D
     let is_it = match which { .Number(n) => sql"i.number = $n", .Id(id) => sql"i.id = $id" }
     bs.work.first<Issue>(sql"SELECT i.id, i.number, i.is_merge, i.closed_at IS NOT NULL AS is_closed FROM issues i
         WHERE i.repository_id = $repository AND $is_it AND ${is_shown(has)}")? ?? fail bs.work.Failure.NotFound
-}
-
-@derive(Copy, std.Json)
-priv struct Closed { issue: i64, number: i64 }
-
-@derive(Copy, sql.Row)
-priv struct JustClosed { repository_id: i64, number: i64 }
-
-/// MERGE: `bs.issues` gets a function that closes an issue inside a transaction, with the note in the timeline,
-/// the event and the card. Then this one goes, and its two callers, here and in `bs.references`, call that.
-///
-/// Closes an issue in the transaction of the caller, for somebody who may. `detail` is that of the note `closed`.
-/// Answers whether it is closed now, which a merge request never is this way.
-pub fn close_for_now(issue: i64, by: i64, detail: str) -> bool needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
-    let now = bs.db.now()
-    let done = bs.work.changed<JustClosed>(sql"UPDATE issues SET closed_at = $now, closed_by = $by, close_reason = 'done', updated_at = $now
-        WHERE id = $issue AND is_merge = 0 AND closed_at IS NULL AND deleted_at IS NULL RETURNING repository_id, number")?
-    let .Some(one) = done else { return false }
-    let _ = bs.issues.note(issue, "closed", .Some(by), detail)?
-    bs.work.tell("issue.closed", one.repository_id, .Some(by), std.json.encode(Closed { issue, number: one.number }))?
-    follow_state(issue, true)?
-    true
 }

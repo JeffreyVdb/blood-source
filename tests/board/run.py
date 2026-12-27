@@ -163,6 +163,18 @@ class Columns(Case):
             self.call("bob", "POST", f"{at}/columns", {"name": str(n)}, 201)
         self.refused("bob", "POST", f"{at}/columns", {"name": "one more"}, 409, "too-many")
 
+    def test_an_issue_says_that_it_is_on_the_board(self):
+        r = self.w.create("x")["id"]
+        self.issues(r, 2)
+        self.call("bob", "PUT", f"{OURS}bob/x/board/cards/1", {"column": -1})
+        for path in ("bob/x/issues?state=all", "issues/search?state=all"):
+            there = {i["number"]: [(p["id"], p["title"]) for p in i["projects"]] for i in self.call("bob", "GET", THEIRS + path)}
+            self.assertEqual(there, {1: [(r, "Board")], 2: []})
+        self.assertEqual(self.call("bob", "GET", f"{THEIRS}bob/x/issues/1")["projects"][0]["num_open_issues"], 1)
+        # And the other way round, with the whole shape.
+        column = self.board()["columns"][0]["id"]
+        self.assertEqual(self.call("bob", "GET", f"{THEIRS}bob/x/projects/{r}/columns/{column}/issues"), [self.call("bob", "GET", f"{THEIRS}bob/x/issues/1")])
+
     def test_done_closes_once(self):
         r = self.w.create("x")["id"]
         ids = self.issues(r, 4, merges=(4,))
@@ -174,7 +186,7 @@ class Columns(Case):
         self.assertEqual(self.w.query("SELECT kind, actor_id, detail FROM timeline WHERE issue_id = ?", ids[1]), [("closed", actor, '{"reason":"done"}')])
         self.assertEqual(self.w.query("SELECT close_reason, closed_by, closed_at IS NOT NULL FROM issues WHERE number = 1"), [("done", actor, 1)])
         [(kind, repository, by, detail)] = self.w.query("SELECT kind, repository_id, account_id, detail FROM events WHERE kind LIKE 'issue%'")
-        self.assertEqual((kind, repository, by, json.loads(detail)), ("issue.closed", r, actor, {"issue": ids[1], "number": 1}))
+        self.assertEqual((kind, repository, by, json.loads(detail)), ("issue.closed", r, actor, {"issue": ids[1], "number": 1, "reason": "done"}))
         # Taking the card away keeps the issue as it is.
         self.call("bob", "DELETE", f"{at}/1", None, 204)
         self.call("bob", "DELETE", f"{at}/1", None, 204)

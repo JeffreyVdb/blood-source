@@ -179,9 +179,6 @@ priv fn speaker_of(p: Pushed) -> Speaker needs { sql.Db } fails { bs.work.Failur
     Speaker { account: p.account_id, here: .Known { account: account.clone(), credential: .Person }, elsewhere: .Known { account, credential: elsewhere } }
 }
 
-@derive(std.Json)
-priv struct ClosedBy { reason: str, commit: str, repository: i64 }
-
 /// Writes down what the commits of a push speak of, and closes what they close.
 priv fn write_down(p: Pushed, e: bs.events.Event, said: Vec<Said>, site: str) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
     let by = speaker_of(p)?
@@ -214,8 +211,7 @@ priv fn write_down(p: Pushed, e: bs.events.Event, said: Vec<Said>, site: str) ne
             let t = Target { id: target, repository_id: m.repository_id, author_id: m.author_id }
             if !(if m.repository_id == own { may_close(by.here, t)? } else { may_close(by.elsewhere, t)? }) { continue }
             if was_answered(target, one.commit, e.happened_at)? { continue }
-            let detail = std.json.encode(ClosedBy { reason: "done", commit: one.commit.clone(), repository: own })
-            let _ = bs.board.close_for_now(target, doer, detail)?
+            let _ = bs.issues.close(target, .Some(doer), .Done, .Commit { repository: own, commit: one.commit.clone() })?
         }
     }
 }

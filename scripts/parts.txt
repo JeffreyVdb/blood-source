@@ -49,3 +49,4 @@ required file tests/forks/run.py
 required file tests/board/run.py
 required file tests/references/run.py
 required file tests/templates/run.py
+required file tests/issues/run.py

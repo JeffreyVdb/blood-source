@@ -20,7 +20,7 @@ pub fn Guarded.term(g: Guarded) -> Term {
 
 /// What there can be too many of.
 @derive(Copy, Eq, Show)
-pub enum Things { Agents, EmailAddresses, ReviewComments, BoardColumns }
+pub enum Things { Agents, EmailAddresses, ReviewComments, BoardColumns, PinnedIssues, PinnedMergeRequests, Labels }
 
 pub fn Things.term(t: Things) -> Term {
     match t {
@@ -29,12 +29,18 @@ pub fn Things.term(t: Things) -> Term {
         .ReviewComments => term("review-comments", "comments in one request"),
         // The board
         .BoardColumns => term("board-columns", "columns"),
+        .PinnedIssues => term("pinned-issues", "pinned issues"),
+        .PinnedMergeRequests => term("pinned-merge-requests", "pinned merge requests"),
+        .Labels => term("labels", "labels"),
     }
 }
 
 /// A text that people write.
 @derive(Copy, Eq, Show)
-pub enum Text { FullName, Description, Location, Website, KeyTitle, TokenName, LineComment, Review, ColumnName }
+pub enum Text {
+    FullName, Description, Location, Website, KeyTitle, TokenName, LineComment, Review, ColumnName, Title,
+    Body, LabelName, LockReason,
+}
 
 pub fn Text.term(t: Text) -> Term {
     match t {
@@ -48,12 +54,20 @@ pub fn Text.term(t: Text) -> Term {
         .Review => term("review", "review"),
         // The board
         .ColumnName => term("column-name", "name of a column"),
+        .Title => term("title", "title"),
+        .Body => term("body", "text"),
+        .LabelName => term("label-name", "name of a label"),
+        .LockReason => term("lock-reason", "reason for locking"),
     }
 }
 
 /// What Forgejo has and Blood Source does not have yet.
 @derive(Copy, Eq, Show)
-pub enum Feature { Issues, Wiki, MergeRequests, Projects, Releases, Packages, Actions, Templates }
+pub enum Feature {
+    Issues, Wiki, MergeRequests, Projects, Releases, Packages, Actions, Templates,
+    // Issues and the settings of a repository
+    Attachments, Dependencies, TimeTracking, Subscriptions, IssueBranches, OwnTimes, SeveralBoards, CreationLimits, CodeOff, MergeUpdateOff, SquashTexts, OtherTrackers,
+}
 
 pub fn Feature.term(f: Feature) -> Term {
     match f {
@@ -65,6 +79,18 @@ pub fn Feature.term(f: Feature) -> Term {
         .Packages => term("packages", "packages"),
         .Actions => term("actions", "actions"),
         .Templates => term("templates", "templates"),
+        .Attachments => term("attachments", "attachments"),
+        .Dependencies => term("dependencies", "dependencies between issues"),
+        .TimeTracking => term("time-tracking", "time tracking"),
+        .Subscriptions => term("subscriptions", "subscriptions to issues"),
+        .IssueBranches => term("issue-branches", "branches that belong to issues"),
+        .OwnTimes => term("own-times", "times that a client chooses"),
+        .SeveralBoards => term("several-boards", "more than one board for a repository"),
+        .CreationLimits => term("creation-limits", "limits on who may open issues and merge requests"),
+        .CodeOff => term("code-off", "repositories without code"),
+        .MergeUpdateOff => term("merge-update-off", "a way to forbid updating by merge"),
+        .SquashTexts => term("squash-texts", "a choice of messages for squashing"),
+        .OtherTrackers => term("other-trackers", "external trackers and wikis"),
     }
 }
 
@@ -82,12 +108,13 @@ pub fn Work.term(w: Work) -> Term {
 
 /// What has the name that somebody wants. The English is the start of the sentence.
 @derive(Copy, Eq, Show)
-pub enum Taken { Name, Repository }
+pub enum Taken { Name, Repository, Label }
 
 pub fn Taken.term(t: Taken) -> Term {
     match t {
         .Name => term("name", "This name is taken."),
         .Repository => term("repository", "There is already a repository of this name."),
+        .Label => term("label", "There is already a label of this name."),
     }
 }
 
@@ -132,7 +159,7 @@ pub fn Needed.term(n: Needed) -> Term {
 
 /// What others changed in the meantime. The English is the start of the sentence.
 @derive(Copy, Eq, Show)
-pub enum Changed { Ref, Branch, File, LineComment, Review, Board }
+pub enum Changed { Ref, Branch, File, LineComment, Review, Board, Text }
 
 pub fn Changed.term(c: Changed) -> Term {
     match c {
@@ -143,5 +170,6 @@ pub fn Changed.term(c: Changed) -> Term {
         .Review => term("review", "Somebody changed the review in the meantime."),
         // The board
         .Board => term("board", "The board has changed in the meantime."),
+        .Text => term("text", "Somebody else has changed the text."),
     }
 }

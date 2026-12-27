@@ -215,6 +215,25 @@ class OnlyGitea(Case):
         for body in ({}, {"body": ""}):
             self.ask("bob", "POST", f"{pull}/comments/{line}/replies", body, 422)
 
+        # T3 Code edits them, and reads their reactions, where other comments are.
+        there = f"repos/bob/tool/issues/comments/{reply['id']}"
+        self.assertEqual(self.ask(None, "GET", there)["body"], "Why?")
+        self.ask("dave", "PATCH", there, {"body": "x"}, 403)
+        self.assertEqual(self.ask("bob", "PATCH", there, {"body": "Why so?"})["body"], "Why so?")
+        self.assertEqual(self.ask("dave", "POST", f"{there}/reactions", {"content": "heart"}, 201)["user"]["login"], "dave")
+        self.ask("dave", "POST", f"{there}/reactions", {"content": "heart"}, 200)
+        self.assertEqual([(r["content"], r["user"]["login"]) for r in self.ask(None, "GET", f"{there}/reactions")], [("heart", "dave")])
+        self.ask("dave", "DELETE", f"{there}/reactions", {"content": "heart"}, 200)
+        self.assertEqual(self.ask(None, "GET", f"{there}/reactions"), [])
+        self.ask("dave", "DELETE", there, want=403)
+        for gone in (f"repos/bob/tool/issues/comments/{NO_LINE}", f"repos/bob/tool/issues/comments/{10 ** 15 + 1}"):
+            for method, path, body in (("GET", gone, None), ("PATCH", gone, {"body": "x"}), ("DELETE", gone, None), ("GET", f"{gone}/reactions", None), ("POST", f"{gone}/reactions", {"content": "heart"})):
+                self.ask("bob", method, path, body, 404)
+        last = self.ask("bob", "POST", f"{pull}/comments/{line}/replies", {"body": "Never mind"}, 201)["id"]
+        self.ask("bob", "DELETE", f"repos/bob/tool/issues/comments/{last}", want=204)
+        self.ask("bob", "GET", f"repos/bob/tool/issues/comments/{last}", want=404)
+        self.ask("bob", "PATCH", there, {"body": "Why?"})
+
         lines = "repos/bob/tool/pulls/comments"
         self.ask("carol", "POST", f"{lines}/{line}/resolve", want=403)
         self.ask(None, "POST", f"{lines}/{line}/resolve", want=401)
@@ -308,8 +327,11 @@ class Secrets(Case):
         own, api, repo = f"/api/blood-source/v1/{pull}", f"/api/v1/{pull}", pull.split("/pulls/")[0]
         words = {"body": "x", "event": "COMMENT", "verdict": "comment", "content": "eyes", "reviewers": ["dave"], "path": "a.txt", "side": "new", "first": 3, "new_position": 3}
         reading = [f"{api}/reviews", f"{api}/reviews/{review}", f"{api}/reviews/{review}/comments", f"{api}/reviews/{review}/comments/{line}", f"{own}/conversations", f"{own}/pending-review",
-                   f"{own}/line-comments/{line}/revisions", f"{own}/reviews/{review}/revisions"]
-        writing = [("POST", f"{api}/reviews/{review}"), ("DELETE", f"{api}/reviews/{review}"), ("PUT", f"{api}/reviews/{review}"), ("POST", f"{api}/reviews/{review}/comments"),
+                   f"{own}/line-comments/{line}/revisions", f"{own}/reviews/{review}/revisions",
+                   f"/api/v1/{repo}/issues/comments/{line}", f"/api/v1/{repo}/issues/comments/{line}/reactions"]
+        writing = [("PATCH", f"/api/v1/{repo}/issues/comments/{line}"), ("DELETE", f"/api/v1/{repo}/issues/comments/{line}"),
+                   ("POST", f"/api/v1/{repo}/issues/comments/{line}/reactions"), ("DELETE", f"/api/v1/{repo}/issues/comments/{line}/reactions"),
+                   ("POST", f"{api}/reviews/{review}"), ("DELETE", f"{api}/reviews/{review}"), ("PUT", f"{api}/reviews/{review}"), ("POST", f"{api}/reviews/{review}/comments"),
                    ("DELETE", f"{api}/reviews/{review}/comments/{line}"), ("POST", f"{api}/reviews/{review}/dismissals"), ("POST", f"{api}/reviews/{review}/undismissals"),
                    ("POST", f"{api}/comments/{line}/replies"), ("POST", f"/api/v1/{repo}/pulls/comments/{line}/resolve"), ("POST", f"/api/v1/{repo}/pulls/comments/{line}/unresolve"),
                    ("POST", f"{own}/conversations/{line}/replies"), ("POST", f"{own}/conversations/{line}/resolve"), ("POST", f"{own}/conversations/{line}/unresolve"),

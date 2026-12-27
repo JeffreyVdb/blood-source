@@ -136,8 +136,10 @@ priv fn handle_project(mut call: httpd.Call, id: u32) needs { bs.web.Services } 
             let page = bs.web.wanted_page(call)
             let found = bs.web.from_work(try bs.board.Board.page(at.who, at.it.id, bs.web.number(call, "column_id")?, page))?
             bs.web.set_page_headers(mut call, page, found.total)
-            let base = "${bs.web.site_url(call)}/${at.it.owner}/${at.it.name}"
-            bs.web.reply_json(mut call, 200, [issue_for_now(c, base) for c in found.items])?
+            let issues = bs.web.from_work(try bs.issues.Issues.several(at.who, [c.issue for c in found.items]))?
+            let shapes = bs.web.issue_shapes(issues, bs.web.site_url(call))?
+            bs.web.issues.add_projects(call, at.who, mut shapes)?
+            bs.web.reply_json(mut call, 200, shapes)?
         },
         ISSUE_ADD => {
             let column = bs.web.number(call, "column_id")?
@@ -264,20 +266,5 @@ priv fn project_column(r: bs.repositories.Repository, c: bs.board.Column, index:
     ProjectColumnShape {
         id: c.id, title: c.name.clone(), default: index == 0, sorting: index.to_i64(), color: if c.color == "" { "" } else { "#${c.color}" },
         project_id: r.id, creator: .None, created_at: bs.web.time_text(c.created_at ?? r.created_at), updated_at: .None,
-    }
-}
-
-/// MERGE: `bs.web.issues` gets the whole shape of an issue. Then `ISSUES` above asks it for these ids, in this
-/// order, and the rest of this file goes.
-@derive(std.Json)
-priv struct IssueForNow {
-    id: i64, number: i64, title: str, state: str, comments: i64, updated_at: str, url: str, html_url: str, due_date: Option<str>,
-}
-
-priv fn issue_for_now(c: bs.board.Card, base: str) -> IssueForNow {
-    let part = if c.is_merge { "pulls" } else { "issues" }
-    IssueForNow {
-        id: c.issue, number: c.number, title: c.title.clone(), state: if c.is_closed { "closed" } else { "open" }, comments: c.comments,
-        updated_at: bs.web.time_text(c.updated_at), url: "", html_url: "$base/$part/${c.number}", due_date: bs.web.time_or_none(c.due_at),
     }
 }

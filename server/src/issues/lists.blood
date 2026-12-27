@@ -1,0 +1,136 @@
+/// Lists and searches of issues.
+namespace bs.issues
+
+/// More words than this are not looked at.
+priv const MOST_WORDS: u64 = 8
+
+@derive(sql.Row, Copy)
+priv struct Hit { id: i64, total: i64 }
+
+priv fn find_all(who: bs.access.Subject, f: Filter) -> bs.db.Listed<Issue> needs { sql.Db } fails { bs.work.Failure } {
+    let (source, all) = if f.repository is .Some(id) { in_one(who, id, f)? } else { everywhere(who, f)? }
+    match f.state {
+        .Open => all.push(sql"i.closed_at IS NULL"),
+        .Closed => all.push(sql"i.closed_at IS NOT NULL"),
+        .All => (),
+    }
+    all.push(sql"i.deleted_at IS NULL")
+    if f.since is .Some(at) { all.push(sql"i.updated_at >= $at") }
+    if f.before is .Some(at) { all.push(sql"i.updated_at <= $at") }
+    if f.author is .Some(id) { all.push(sql"i.author_id = $id") }
+    if f.assignee is .Some(id) { all.push(sql"i.id IN (SELECT a.issue_id FROM issue_assignees a WHERE a.account_id = $id)") }
+    if f.asked is .Some(id) { all.push(sql"i.id IN (SELECT q.issue_id FROM review_requests q WHERE q.account_id = $id)") }
+    if f.reviewer is .Some(id) {
+        // A review that is not sent yet is nobody else's business.
+        all.push(sql"EXISTS (SELECT 1 FROM reviews v WHERE v.issue_id = i.id AND v.author_id = $id AND v.state <> 'pending')")
+    }
+    let words = words_of(f.text)
+    for w in words { all.push(has_word(w)) }
+    if f.mentioned is .Some(id) { all.push(mentions(id)?) }
+
+    let rest = sql"$source WHERE ${sql.join_queries(all, " AND ")}"
+    let part = sql"ORDER BY ${order(f, words)} LIMIT ${f.page.size()} OFFSET ${f.page.offset()}"
+    if words.is_empty() && f.mentioned is .None {
+        let total = bs.work.number(sql"SELECT count(*) $rest")?
+        return bs.db.Listed { items: load_many(bs.work.ids(sql"SELECT i.id $rest $part")?)?, total }
+    }
+    // Reading all texts takes the time, so counting and listing do it once together.
+    let hits = bs.work.all<Hit>(sql"SELECT i.id, count(*) OVER () AS total $rest $part")?
+    let total = if hits.get_view(0) is .Some(h) { h.total } else if f.page.page <= 1 { 0 } else { bs.work.number(sql"SELECT count(*) $rest")? }
+    bs.db.Listed { items: load_many([h.id for h in hits])?, total }
+}
+
+/// Where the issues of one repository are, and the conditions that only this has.
+priv fn in_one(who: bs.access.Subject, repository: i64, f: Filter) -> (sql.Query, Vec<sql.Query>) needs { sql.Db } fails { bs.work.Failure } {
+    let p = enter(who, repository)?
+    // Without a word about the kind, this is the list of issues, with the merge requests among them.
+    if !p.has(f.is_merge ?? false) { fail bs.work.Failure.NotFound }
+    let all: Vec<sql.Query> = [sql"i.repository_id = $repository"]
+    all.push(if f.is_merge is .Some(yes) { sql"i.is_merge = $yes" } else { kinds(p) })
+    if !f.labels.is_empty() {
+        let names = among_words(f.labels)
+        let ids = bs.work.ids(sql"SELECT id FROM labels WHERE lower(name) IN $names AND (repository_id = $repository OR account_id = ${p.repository.owner_id})")?
+        if !ids.is_empty() { all.push(sql"i.id IN (SELECT l.issue_id FROM issue_labels l WHERE l.label_id IN ${among(ids)})") }
+    }
+    if !f.milestones.is_empty() {
+        let ids: Vec<i64> = []
+        for m in f.milestones {
+            let named = bs.work.ids(sql"SELECT id FROM milestones WHERE repository_id = $repository AND lower(title) = ${std.text.ascii_lower_str(m)}")?
+            if named.is_empty() && whole(m) is .Some(id) { named = bs.work.ids(sql"SELECT id FROM milestones WHERE repository_id = $repository AND id = $id")? }
+            for id in named { ids.push(id) }
+        }
+        if !ids.is_empty() { all.push(sql"i.milestone_id IN ${among(ids)}") }
+    }
+    (sql"FROM issues i", all)
+}
+
+/// The same for all repositories that `who` may read. A name that no issue has finds nothing here:
+/// ignoring it, as in one repository, would tell whether a hidden repository has it.
+priv fn everywhere(who: bs.access.Subject, f: Filter) -> (sql.Query, Vec<sql.Query>) fails { bs.work.Failure } {
+    bs.work.require(bs.access.may_list_issues(who))?
+    let all: Vec<sql.Query> = [bs.access.repositories_with_visible_issues(who), kinds_anywhere()]
+    if f.is_merge is .Some(yes) { all.push(sql"i.is_merge = $yes") }
+    if f.owner != "" { all.push(sql"o.name_key = ${bs.names.key(f.owner)} AND o.deleted_at IS NULL") }
+    if !f.labels.is_empty() {
+        all.push(sql"EXISTS (SELECT 1 FROM issue_labels il JOIN labels l ON l.id = il.label_id WHERE il.issue_id = i.id AND lower(l.name) IN ${among_words(f.labels)})")
+    }
+    if !f.milestones.is_empty() { all.push(sql"i.milestone_id IN (SELECT m.id FROM milestones m WHERE lower(m.title) IN ${among_words(f.milestones)})") }
+    // Somebody has few issues, so those are looked up first. Otherwise each repository is decided about once.
+    let is_personal = f.author is .Some(_) || f.assignee is .Some(_) || f.asked is .Some(_)
+    let rest = sql"JOIN accounts o ON o.id = r.owner_id LEFT JOIN repository_settings s ON s.repository_id = r.id"
+    (if is_personal { sql"FROM issues i JOIN repositories r ON r.id = i.repository_id $rest" } else { sql"FROM repositories r CROSS JOIN issues i ON i.repository_id = r.id $rest" }, all)
+}
+
+priv fn among_words(words: [str]) -> sql.Query { sql"(${sql.join_queries([sql"${std.text.ascii_lower_str(w)}" for w in words], ", ")})" }
+
+priv fn words_of(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for w in text.replace("\t", " ").replace("\n", " ").split(" ") { if w != "" && out.len() < MOST_WORDS { out.push(w.clone()) } }
+    out
+}
+
+/// That a word is somewhere in the issue: in its title, its text or a comment, or that it is its number.
+priv fn has_word(word: str) -> sql.Query {
+    let p = bs.db.containing(word)
+    let is_number = if whole(if word.starts_with("#") { word[1..word.len()].clone() } else { word.clone() }) is .Some(n) { sql"i.number = $n OR " } else { sql"" }
+    sql"(${is_number}i.title LIKE $p ESCAPE '\\' OR i.body LIKE $p ESCAPE '\\' OR EXISTS (SELECT 1 FROM timeline c
+        WHERE c.issue_id = i.id AND c.kind = 'comment' AND c.deleted_at IS NULL AND c.body LIKE $p ESCAPE '\\'))"
+}
+
+/// That `@name` is in the title, the text or a comment, and not only as the beginning of a longer name.
+priv fn mentions(account: i64) -> sql.Query needs { sql.Db } fails { bs.work.Failure } {
+    let found = bs.work.all<Named>(sql"SELECT name_key AS name FROM accounts WHERE id = $account AND deleted_at IS NULL")?
+    let .Some(n) = found.get_view(0) else { return sql"(0 = 1)" }
+    // A name has only letters, digits and - _ . in it, none of which means something to GLOB.
+    let name = n.name.clone()
+    let once = "*[^a-z0-9_.@-]@$name[^a-z0-9_.-]*"
+    let before_dot = "*[^a-z0-9_.@-]@$name.[^a-z0-9]*"
+    let quick = bs.db.containing("@$name")
+    let text = sql"' ' || lower(i.title || ' ' || i.body) || '  '"
+    sql"(((i.title LIKE $quick ESCAPE '\\' OR i.body LIKE $quick ESCAPE '\\') AND ($text GLOB $once OR $text GLOB $before_dot))
+        OR EXISTS (SELECT 1 FROM timeline c WHERE c.issue_id = i.id AND c.kind = 'comment' AND c.deleted_at IS NULL AND c.body LIKE $quick ESCAPE '\\'
+            AND (' ' || lower(c.body) || '  ' GLOB $once OR ' ' || lower(c.body) || '  ' GLOB $before_dot)))"
+}
+
+@derive(sql.Row)
+priv struct Named { name: str }
+
+priv fn order(f: Filter, words: [str]) -> sql.Query {
+    // In one repository the numbers are in the order of time, and there is an index for them.
+    let (newest, oldest) = if f.repository is .Some(_) { (sql"i.number DESC", sql"i.number") } else { (sql"i.created_at DESC, i.id DESC", sql"i.created_at, i.id") }
+    let by = match f.sort {
+        .Relevance => {
+            let parts = [sql"i.title LIKE ${bs.db.containing(w)} ESCAPE '\\'" for w in words]
+            if parts.is_empty() { newest } else { sql"(${sql.join_queries(parts, " AND ")}) DESC, $newest" }
+        },
+        .Latest => newest,
+        .Oldest => oldest,
+        .RecentUpdate => sql"i.updated_at DESC, i.id DESC",
+        .LeastUpdate => sql"i.updated_at, i.id",
+        .MostComments => sql"i.comments DESC, $newest",
+        .LeastComments => sql"i.comments, $newest",
+        .NearDue => sql"i.due_at IS NULL, i.due_at, $newest",
+        .FarDue => sql"i.due_at IS NULL, i.due_at DESC, $newest",
+    }
+    if f.first is .Some(id) { sql"i.repository_id = $id DESC, $by" } else { by }
+}

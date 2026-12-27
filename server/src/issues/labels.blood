@@ -1,0 +1,312 @@
+/// Labels of repositories and organisations, and milestones.
+namespace bs.issues
+
+pub const MOST_IN_LABEL: u64 = 50
+/// How many labels an issue can have, and how many a request may name.
+pub const MOST_LABELS: u64 = 100
+
+/// Whose labels these are.
+@derive(Copy, Eq, Show)
+pub enum Home { Repository(i64), Organisation(i64) }
+
+@derive(Copy, Eq, Show)
+pub enum LabelSort { ByName, ByNameBackwards, MostIssues, FewestIssues }
+
+/// What to change about a label, or how a new one is. `None` leaves something as it is.
+@derive(Eq, Show)
+pub struct LabelChange {
+    pub name: Option<str> = .None,
+    pub color: Option<str> = .None,
+    pub description: Option<str> = .None,
+    pub is_exclusive: Option<bool> = .None,
+    pub is_archived: Option<bool> = .None,
+}
+
+/// The same for a milestone.
+@derive(Eq, Show)
+pub struct MilestoneChange {
+    pub title: Option<str> = .None,
+    pub description: Option<str> = .None,
+    pub due_at: Option<Option<i64>> = .None,
+    pub is_closed: Option<bool> = .None,
+}
+
+/// Labels and milestones. Whoever may read the issues of a repository sees its labels, and whoever may manage
+/// the issues changes them. The labels of an organisation belong to its owners.
+pub service Labels {
+    fn list(who: bs.access.Subject, home: Home, sort: LabelSort, page: bs.db.Page) -> bs.db.Listed<Label> fails { bs.work.Failure };
+    fn get(who: bs.access.Subject, home: Home, id: i64) -> Label fails { bs.work.Failure };
+    fn create(who: bs.access.Subject, home: Home, new: LabelChange) -> Label fails { bs.work.Failure };
+    fn change(who: bs.access.Subject, home: Home, id: i64, change: LabelChange) -> Label fails { bs.work.Failure };
+    /// Takes it away from everything that has it. Their timelines keep its name.
+    fn delete(who: bs.access.Subject, home: Home, id: i64) fails { bs.work.Failure };
+
+    /// Those with `name` in their title, the next date first.
+    fn milestones(who: bs.access.Subject, repository: i64, state: State, name: str, page: bs.db.Page) -> bs.db.Listed<Milestone> fails { bs.work.Failure };
+    /// By its number, or else by its title.
+    fn milestone(who: bs.access.Subject, repository: i64, which: str) -> Milestone fails { bs.work.Failure };
+    fn create_milestone(who: bs.access.Subject, repository: i64, new: MilestoneChange) -> Milestone fails { bs.work.Failure };
+    fn change_milestone(who: bs.access.Subject, repository: i64, which: str, change: MilestoneChange) -> Milestone fails { bs.work.Failure };
+    fn delete_milestone(who: bs.access.Subject, repository: i64, which: str) fails { bs.work.Failure };
+}
+
+pub layer Labels.Live: Labels needs { sql.Db, std.sys.Clock } {
+    fn list(who: bs.access.Subject, home: Home, sort: LabelSort, page: bs.db.Page) -> bs.db.Listed<Label> fails { bs.work.Failure } { list_labels(who, home, sort, page)? }
+    fn get(who: bs.access.Subject, home: Home, id: i64) -> Label fails { bs.work.Failure } {
+        reach(who, home, false)?
+        label_at(home, id)?
+    }
+    fn create(who: bs.access.Subject, home: Home, new: LabelChange) -> Label fails { bs.work.Failure } {
+        bs.work.write({ tx => provide { sql.InTx(tx) } { create_label(who, home, new)? } })?
+    }
+    fn change(who: bs.access.Subject, home: Home, id: i64, change: LabelChange) -> Label fails { bs.work.Failure } {
+        bs.work.write({ tx => provide { sql.InTx(tx) } { change_label(who, home, id, change)? } })?
+    }
+    fn delete(who: bs.access.Subject, home: Home, id: i64) fails { bs.work.Failure } {
+        bs.work.write({ tx => provide { sql.InTx(tx) } { delete_label(who, home, id)? } })?
+    }
+    fn milestones(who: bs.access.Subject, repository: i64, state: State, name: str, page: bs.db.Page) -> bs.db.Listed<Milestone> fails { bs.work.Failure } {
+        list_milestones(who, repository, state, name, page)?
+    }
+    fn milestone(who: bs.access.Subject, repository: i64, which: str) -> Milestone fails { bs.work.Failure } { milestone_at(enter(who, repository)?, which)? }
+    fn create_milestone(who: bs.access.Subject, repository: i64, new: MilestoneChange) -> Milestone fails { bs.work.Failure } {
+        bs.work.write({ tx => provide { sql.InTx(tx) } { create_milestone_in(who, repository, new)? } })?
+    }
+    fn change_milestone(who: bs.access.Subject, repository: i64, which: str, change: MilestoneChange) -> Milestone fails { bs.work.Failure } {
+        bs.work.write({ tx => provide { sql.InTx(tx) } { change_milestone_in(who, repository, which, change)? } })?
+    }
+    fn delete_milestone(who: bs.access.Subject, repository: i64, which: str) fails { bs.work.Failure } {
+        bs.work.write({ tx => provide { sql.InTx(tx) } { delete_milestone_in(who, repository, which)? } })?
+    }
+}
+
+/// Fails unless `who` may read the labels there, or change them.
+priv fn reach(who: bs.access.Subject, home: Home, is_change: bool) needs { sql.Db } fails { bs.work.Failure } {
+    match home {
+        .Repository(id) => {
+            let p = enter(who, id)?
+            if is_change { p.require(.ManageIssues)? }
+        },
+        .Organisation(id) => {
+            let o = bs.accounts.load(id) catch { e => fail failure_of(e) }
+            if o.kind != .Organisation { fail bs.work.Failure.NotFound }
+            let facts = bs.organisations.facts(who, o) catch { e => fail failure_of(e) }
+            bs.work.require(bs.access.decide(who, .ReadOrganisation, .Organisation(facts)))?
+            if is_change { bs.work.require(bs.access.decide(who, .AdminOrganisation, .Organisation(facts)))? }
+        },
+    }
+}
+
+priv fn failure_of(p: bs.accounts.Problem) -> bs.work.Failure {
+    match p { .Database(e) => .Database(e), _ => .NotFound }
+}
+
+priv fn at_home(home: Home) -> sql.Query { match home { .Repository(id) => sql"l.repository_id = $id", .Organisation(id) => sql"l.account_id = $id" } }
+priv fn select_labels() -> sql.Query { sql"SELECT l.id, l.repository_id, l.account_id, l.name, l.color, l.description, l.is_exclusive, l.archived_at FROM labels l" }
+
+priv fn list_labels(who: bs.access.Subject, home: Home, sort: LabelSort, page: bs.db.Page) -> bs.db.Listed<Label> needs { sql.Db } fails { bs.work.Failure } {
+    reach(who, home, false)?
+    // How many issues have a label of an organisation would tell of repositories that `who` may not see.
+    let count = match home {
+        .Repository(_) => sql"(SELECT count(*) FROM issue_labels il JOIN issues i ON i.id = il.issue_id WHERE il.label_id = l.id AND i.deleted_at IS NULL)",
+        .Organisation(_) => sql"(SELECT count(*) FROM issue_labels il JOIN issues i ON i.id = il.issue_id JOIN repositories r ON r.id = i.repository_id
+            LEFT JOIN repository_settings s ON s.repository_id = r.id
+            WHERE il.label_id = l.id AND i.deleted_at IS NULL AND ${kinds_anywhere()} AND ${bs.access.repositories_with_visible_issues(who)})",
+    }
+    let order = match sort {
+        .ByName => sql"lower(l.name), l.id",
+        .ByNameBackwards => sql"lower(l.name) DESC, l.id DESC",
+        .MostIssues => sql"$count DESC, lower(l.name), l.id",
+        .FewestIssues => sql"$count, lower(l.name), l.id",
+    }
+    let total = bs.work.number(sql"SELECT count(*) FROM labels l WHERE ${at_home(home)}")?
+    let items = bs.work.all<Label>(sql"${select_labels()} WHERE ${at_home(home)} ORDER BY $order LIMIT ${page.size()} OFFSET ${page.offset()}")?
+    bs.db.Listed { items, total }
+}
+
+priv fn label_at(home: Home, id: i64) -> Label needs { sql.Db } fails { bs.work.Failure } {
+    let found = bs.work.first<Label>(sql"${select_labels()} WHERE l.id = $id AND ${at_home(home)}")?
+    if move found is .Some(l) { l } else { fail bs.work.Failure.NotFound }
+}
+
+/// Six digits in lower case, from `#rrggbb`, `rrggbb` or the short `#rgb`.
+priv fn checked_color(text: str) -> str fails { bs.work.Failure } {
+    let trimmed = std.text.ascii_lower_str(text.trim())
+    let digits: str = if trimmed.starts_with("#") { trimmed[1..trimmed.len()].clone() } else { trimmed.clone() }
+    for c in std.bytes.of_str(digits) { if !((c >= 48 && c <= 57) || (c >= 97 && c <= 102)) { fail bs.work.Failure.Bad(.BadLabelColor) } }
+    if digits.len() == 6 { return digits }
+    if digits.len() != 3 { fail bs.work.Failure.Bad(.BadLabelColor) }
+    let long = ""
+    for i in 0..3 { long = "$long${digits[i..i + 1]}${digits[i..i + 1]}" }
+    long
+}
+
+/// What stands before the last `/`.
+priv fn scope_of(name: str) -> Option<str> {
+    let parts = [p.clone() for p in name.split("/")]
+    if parts.len() < 2 { return .None }
+    let last = parts.pop() ?? ""
+    let scope = std.text.join(parts, "/")
+    if scope == "" || last == "" { .None } else { .Some(std.text.ascii_lower_str(scope)) }
+}
+
+/// The label as it will be, checked.
+priv fn checked_label(was: Label, change: LabelChange, home: Home) -> Label needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let name = one_line(change.name ?? was.name, .LabelName, MOST_IN_LABEL)?
+    if name == "" { fail bs.work.Failure.Bad(.BadText { what: .LabelName, most: MOST_IN_LABEL }) }
+    let color = if change.color is .Some(c) { checked_color(c)? } else { was.color.clone() }
+    if color == "" { fail bs.work.Failure.Bad(.BadLabelColor) }
+    let description = one_line(change.description ?? was.description, .Description, MOST_IN_TITLE)?
+    let is_exclusive = change.is_exclusive ?? was.is_exclusive
+    if is_exclusive && scope_of(name) is .None { fail bs.work.Failure.Bad(.LabelScope) }
+    if bs.work.number(sql"SELECT count(*) FROM labels l WHERE ${at_home(home)} AND lower(l.name) = ${std.text.ascii_lower_str(name)} AND l.id <> ${was.id}")? > 0 {
+        fail bs.work.Failure.Bad(.NameTaken { by: .Label })
+    }
+    let archived_at: Option<i64> = match change.is_archived { .None => was.archived_at, .Some(false) => .None, .Some(true) => .Some(was.archived_at ?? bs.db.now()) }
+    Label { id: was.id, repository_id: was.repository_id, account_id: was.account_id, name, color, description, is_exclusive, archived_at }
+}
+
+priv fn create_label(who: bs.access.Subject, home: Home, new: LabelChange) -> Label needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    reach(who, home, true)?
+    let (repository_id, account_id): (Option<i64>, Option<i64>) = match home { .Repository(id) => (.Some(id), .None), .Organisation(id) => (.None, .Some(id)) }
+    let l = checked_label(Label { id: 0, repository_id, account_id, name: "", color: "", description: "", is_exclusive: false, archived_at: .None }, new, home)?
+    let id = bs.work.insert(sql"INSERT INTO labels (repository_id, account_id, name, color, description, is_exclusive, archived_at, created_at)
+        VALUES ($repository_id, $account_id, ${l.name}, ${l.color}, ${l.description}, ${l.is_exclusive}, ${l.archived_at}, ${bs.db.now()}) RETURNING id")?
+    label_at(home, id)?
+}
+
+priv fn change_label(who: bs.access.Subject, home: Home, id: i64, change: LabelChange) -> Label needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    reach(who, home, true)?
+    let l = checked_label(label_at(home, id)?, change, home)?
+    let _ = bs.work.run(sql"UPDATE labels SET name = ${l.name}, color = ${l.color}, description = ${l.description}, is_exclusive = ${l.is_exclusive},
+        archived_at = ${l.archived_at} WHERE id = $id")?
+    l
+}
+
+priv fn delete_label(who: bs.access.Subject, home: Home, id: i64) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    reach(who, home, true)?
+    let l = label_at(home, id)?
+    let (by, now) = (who.account_id(), bs.db.now())
+    let _ = bs.work.run(sql"INSERT INTO timeline (issue_id, kind, actor_id, detail, created_at, updated_at)
+        SELECT issue_id, 'unlabelled', $by, ${label_detail(l)}, $now, $now FROM issue_labels WHERE label_id = $id")?
+    let _ = bs.work.run(sql"DELETE FROM labels WHERE id = $id")?
+}
+
+priv fn label_detail(l: Label) -> str { detail_of([("label", std.json.Value.from_i64(l.id)), ("name", text_value(l.name)), ("color", text_value(l.color))]) }
+
+priv fn label_in(who: bs.access.Subject, repository: i64, number: i64, way: Way, labels: Vec<Which>) -> Vec<Label> needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let p = enter(who, repository)?
+    let c = p.find(number, false)?
+    p.require(.ManageIssues)?
+    set_labels(c, who.account_id(), way, labels)?
+    labels_on(c.id)?
+}
+
+priv fn labels_on(issue: i64) -> Vec<Label> needs { sql.Db } fails { bs.work.Failure } {
+    bs.work.all<Label>(sql"${select_labels()} JOIN issue_labels il ON il.label_id = l.id WHERE il.issue_id = $issue ORDER BY lower(l.name), l.id")?
+}
+
+/// Adds, removes or replaces labels. Of several exclusive ones with the same scope, the last one stays.
+priv fn set_labels(c: Core, by: Option<i64>, way: Way, labels: Vec<Which>) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    if labels.len() > MOST_LABELS { fail bs.work.Failure.Bad(.NoSuchLabel) }
+    let was = labels_on(c.id)?
+    let named: Vec<Label> = []
+    for w in labels {
+        let is_this = match w { .Id(id) => sql"l.id = $id", .Name(name) => sql"lower(l.name) = ${std.text.ascii_lower_str(name)}" }
+        // A label of the repository goes before one of the organisation with the same name.
+        let found = bs.work.first<Label>(sql"${select_labels()} WHERE $is_this AND (l.repository_id = ${c.repository_id}
+            OR l.account_id = (SELECT r.owner_id FROM repositories r WHERE r.id = ${c.repository_id})) ORDER BY l.repository_id IS NULL, l.id LIMIT 1")?
+        let .Some(l) = move found else { fail bs.work.Failure.Bad(.NoSuchLabel) }
+        if !named.any({ n => n.id == l.id }) { named.push(l) }
+    }
+    let after: Vec<Label> = match way {
+        .Add => was.clone(),
+        .Remove => [l.clone() for l in was if !named.any({ n => n.id == l.id })],
+        .Replace => [],
+    }
+    if way != .Remove {
+        for l in named {
+            if after.any({ a => a.id == l.id }) { continue }
+            if l.archived_at is .Some(_) && !was.any({ w => w.id == l.id }) { fail bs.work.Failure.Bad(.LabelArchived) }
+            if l.is_exclusive {
+                let scope = scope_of(l.name)
+                after = [a.clone() for a in after if !(a.is_exclusive && scope_of(a.name) == scope)]
+            }
+            after.push(l.clone())
+        }
+    }
+    let removed: Vec<Label> = [l.clone() for l in was if !after.any({ a => a.id == l.id })]
+    let added: Vec<Label> = [l.clone() for l in after if !was.any({ w => w.id == l.id })]
+    if added.is_empty() && removed.is_empty() { return }
+    if after.len() > MOST_LABELS { fail bs.work.Failure.Bad(.TooMany { what: .Labels, most: MOST_LABELS }) }
+    for l in removed {
+        let _ = bs.work.run(sql"DELETE FROM issue_labels WHERE issue_id = ${c.id} AND label_id = ${l.id}")?
+        let _ = note(c.id, "unlabelled", by, label_detail(l))?
+    }
+    for l in added {
+        let _ = bs.work.run(sql"INSERT INTO issue_labels (issue_id, label_id) VALUES (${c.id}, ${l.id})")?
+        let _ = note(c.id, "labelled", by, label_detail(l))?
+    }
+    tell(c, "labels", by, [("added", numbers([l.id for l in added])), ("removed", numbers([l.id for l in removed]))])?
+}
+
+priv fn list_milestones(who: bs.access.Subject, repository: i64, state: State, name: str, page: bs.db.Page) -> bs.db.Listed<Milestone> needs { sql.Db } fails { bs.work.Failure } {
+    let _ = enter(who, repository)?
+    let all: Vec<sql.Query> = [sql"m.repository_id = $repository"]
+    match state { .Open => all.push(sql"m.closed_at IS NULL"), .Closed => all.push(sql"m.closed_at IS NOT NULL"), .All => () }
+    if name != "" { all.push(sql"m.title LIKE ${bs.db.containing(name)} ESCAPE '\\'") }
+    let those = sql.join_queries(all, " AND ")
+    let total = bs.work.number(sql"SELECT count(*) FROM milestones m WHERE $those")?
+    let items = bs.work.all<Milestone>(sql"${select_milestones()} WHERE $those ORDER BY m.due_at IS NULL, m.due_at, m.id LIMIT ${page.size()} OFFSET ${page.offset()}")?
+    bs.db.Listed { items, total }
+}
+
+priv fn milestone_at(p: Place, which: str) -> Milestone needs { sql.Db } fails { bs.work.Failure } {
+    if whole(which) is .Some(id) {
+        let found = bs.work.first<Milestone>(sql"${select_milestones()} WHERE m.repository_id = ${p.repository.id} AND m.id = $id")?
+        if move found is .Some(m) { return m }
+    }
+    let named = bs.work.first<Milestone>(sql"${select_milestones()} WHERE m.repository_id = ${p.repository.id} AND lower(m.title) = ${std.text.ascii_lower_str(which)} ORDER BY m.id LIMIT 1")?
+    if move named is .Some(m) { m } else { fail bs.work.Failure.NotFound }
+}
+
+priv fn create_milestone_in(who: bs.access.Subject, repository: i64, new: MilestoneChange) -> Milestone needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let p = enter(who, repository)?
+    p.require(.ManageIssues)?
+    let title = checked_title(new.title ?? "")?
+    let description = new.description ?? ""
+    check_body(description)?
+    let now = bs.db.now()
+    let due: Option<i64> = new.due_at ?? .None
+    let closed: Option<i64> = if new.is_closed == .Some(true) { .Some(now) } else { .None }
+    let id = bs.work.insert(sql"INSERT INTO milestones (repository_id, title, description, due_at, created_at, updated_at, closed_at)
+        VALUES ($repository, $title, $description, $due, $now, $now, $closed) RETURNING id")?
+    milestone_at(p, "$id")?
+}
+
+priv fn change_milestone_in(who: bs.access.Subject, repository: i64, which: str, change: MilestoneChange) -> Milestone needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let p = enter(who, repository)?
+    p.require(.ManageIssues)?
+    let was = milestone_at(p, which)?
+    let title = if change.title is .Some(t) { checked_title(t)? } else { was.title.clone() }
+    let description = change.description ?? was.description
+    check_body(description)?
+    let now = bs.db.now()
+    let due: Option<i64> = change.due_at ?? was.due_at
+    let closed: Option<i64> = match change.is_closed { .None => was.closed_at, .Some(false) => .None, .Some(true) => .Some(was.closed_at ?? now) }
+    let _ = bs.work.run(sql"UPDATE milestones SET title = $title, description = $description, due_at = $due, closed_at = $closed, updated_at = $now WHERE id = ${was.id}")?
+    milestone_at(p, "${was.id}")?
+}
+
+/// Its issues stay, without it. Their timelines say which one it was.
+priv fn delete_milestone_in(who: bs.access.Subject, repository: i64, which: str) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let p = enter(who, repository)?
+    p.require(.ManageIssues)?
+    let m = milestone_at(p, which)?
+    let (by, now) = (who.account_id(), bs.db.now())
+    let detail = detail_of([("from", std.json.Value.from_i64(m.id)), ("from_title", text_value(m.title)), ("to", .Null), ("to_title", text_value(""))])
+    let _ = bs.work.run(sql"INSERT INTO timeline (issue_id, kind, actor_id, detail, created_at, updated_at)
+        SELECT id, 'milestone', $by, $detail, $now, $now FROM issues WHERE milestone_id = ${m.id}")?
+    let _ = bs.work.run(sql"UPDATE issues SET milestone_id = NULL WHERE milestone_id = ${m.id}")?
+    let _ = bs.work.run(sql"DELETE FROM milestones WHERE id = ${m.id}")?
+}

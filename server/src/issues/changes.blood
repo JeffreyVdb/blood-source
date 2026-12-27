@@ -1,0 +1,312 @@
+/// Opening, changing, closing, deleting and pinning issues.
+namespace bs.issues
+
+/// Writes an event about an issue or merge request. `more` comes behind its numbers.
+priv fn tell(c: Core, what: str, by: Option<i64>, more: Vec<(str, std.json.Value)>) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let detail = std.json.object()
+    detail.push("issue", std.json.Value.from_i64(c.id))
+    detail.push("number", std.json.Value.from_i64(c.number))
+    for (name, value) in more { detail.push(name, value) }
+    bs.work.tell("${if c.is_merge { "merge" } else { "issue" }}.$what", c.repository_id, by, detail.finish().encode())?
+}
+
+priv fn text_value(text: str) -> std.json.Value { std.json.Value.Str { value: text.clone() } }
+priv fn number_or_null(n: Option<i64>) -> std.json.Value { if n is .Some(some) { std.json.Value.from_i64(some) } else { .Null } }
+priv fn numbers(all: [i64]) -> std.json.Value { parsed("[${std.text.join(["$n" for n in all], ",")}]") }
+
+/// An object with these members, for the timeline.
+priv fn detail_of(members: Vec<(str, std.json.Value)>) -> str {
+    let all = std.json.object()
+    for (name, value) in members { all.push(name, value) }
+    all.finish().encode()
+}
+
+/// One line of at most `most` characters, without what cannot be shown.
+priv fn one_line(text: str, what: bs.errors.Text, most: u64) -> str fails { bs.work.Failure } {
+    let line = text.trim().clone()
+    let count: u64 = 0
+    for c in line.chars() {
+        count += 1
+        if c < 32 || c == 127 || count > most { fail bs.work.Failure.Bad(.BadText { what, most }) }
+    }
+    line
+}
+
+priv fn checked_title(text: str) -> str fails { bs.work.Failure } {
+    let title = one_line(text, .Title, MOST_IN_TITLE)?
+    if title == "" { fail bs.work.Failure.Bad(.NoTitle) }
+    title
+}
+
+priv fn check_body(text: str) fails { bs.work.Failure } {
+    if text.len() > MOST_IN_TEXT { fail bs.work.Failure.Bad(.LongText { field: .Body, most: MOST_IN_TEXT }) }
+    if text.contains("\0") { fail bs.work.Failure.Bad(.NulInText) }
+}
+
+/// What a text refers to is found in its title too.
+priv fn scan_text(who: bs.access.Subject, c: Core, title: str, body: str) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    bs.references.scan(who, bs.references.Source { repository: c.repository_id, issue: c.id, entry: .None }, "$title\n\n$body")?
+}
+
+/// Opens an issue or merge request: checks the texts, gives it a number, and writes its labels, assignees,
+/// milestone and date, its references and events. For [[Issues.open]] and `bs.merges`, in a transaction, once
+/// they have decided that `who` may open one. Whether `who` may choose labels and the like is asked here.
+pub fn begin(who: bs.access.Subject, repository: i64, is_merge: bool, new: New) -> Placed needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let title = checked_title(new.title)?
+    check_body(new.body)?
+    let by = bs.work.doer(who)?
+    if !new.labels.is_empty() || !new.assignees.is_empty() || new.milestone is .Some(_) || new.due_at is .Some(_) { let _ = bs.work.allowed(who, repository, .ManageIssues)? }
+    let placed = insert_row(NewRow { repository, is_merge, title: title.clone(), body: new.body.clone(), author: by })?
+    let c = core(placed.id)?
+    tell(c, "opened", .Some(by), [])?
+    scan_text(who, c, title, new.body)?
+    if !new.labels.is_empty() { set_labels(c, .Some(by), .Add, new.labels)? }
+    if !new.assignees.is_empty() { set_assignees(c, .Some(by), .Add, new.assignees)? }
+    if new.milestone is .Some(m) { set_milestone(c, .Some(by), .Some(m))? }
+    if new.due_at is .Some(_) { set_due(c, .Some(by), new.due_at)? }
+    placed
+}
+
+priv fn open_in(who: bs.access.Subject, repository: i64, new: New) -> Issue needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let p = enter(who, repository)?
+    if !p.settings.has_issues { fail bs.work.Failure.NotFound }
+    p.require(.Discuss)?
+    let placed = begin(who, repository, false, new)?
+    if new.is_closed { let _ = close(placed.id, who.account_id(), .Done, .Hand)? }
+    load(placed.id)?
+}
+
+/// Fails unless `who` may change what `author` wrote.
+pub fn Place.require_author(p: Place, author: Option<i64>) fails { bs.work.Failure } {
+    p.require(.Discuss)?
+    if author is .None || author != p.who.account_id() { p.require(.ManageIssues)? }
+}
+
+priv fn change_in(who: bs.access.Subject, repository: i64, number: i64, change: Change) -> Issue needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let p = enter(who, repository)?
+    let c = p.find(number, false)?
+    p.require_author(.Some(c.author_id))?
+    if change.milestone is .Some(_) || change.due_at is .Some(_) || change.assignees is .Some(_) { p.require(.ManageIssues)? }
+    let by = who.account_id()
+    if change.version is .Some(v) && v != c.version { fail bs.work.Failure.Conflict(.Outdated { what: .Text }) }
+    let _ = edit(who, c.id, change.title, change.body, change.version)?
+    if change.is_closed is .Some(yes) {
+        if c.merged_at is .Some(_) && yes == (c.closed_at is .None) { fail bs.work.Failure.Conflict(.MergedStays) }
+        let _ = if yes { close(c.id, by, change.reason ?? .Done, .Hand)? } else { reopen(c.id, by)? }
+    }
+    if change.milestone is .Some(m) { set_milestone(c, by, m)? }
+    if change.due_at is .Some(at) { set_due(c, by, at)? }
+    if change.assignees is .Some(names) { set_assignees(c, by, .Replace, names)? }
+    load(c.id)?
+}
+
+/// Changes title and text, keeps what they were, and answers whether anything changed. With a `version`, only
+/// if that is the present one. Asks for no rights. For merge requests too, in a transaction.
+pub fn edit(who: bs.access.Subject, issue: i64, title: Option<str>, body: Option<str>, version: Option<i64>) -> bool needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let c = core(issue)?
+    if version is .Some(v) && v != c.version { fail bs.work.Failure.Conflict(.Outdated { what: .Text }) }
+    let new_title = if title is .Some(t) { checked_title(t)? } else { c.title.clone() }
+    let new_body: str = if body is .Some(b) { b.clone() } else { c.body.clone() }
+    check_body(new_body)?
+    if new_title == c.title && new_body == c.body { return false }
+    let (by, now) = (who.account_id(), bs.db.now())
+    let _ = bs.work.run(sql"INSERT INTO revisions (issue_id, title, body, edited_by, edited_at) VALUES ($issue, ${c.title}, ${c.body}, $by, $now)")?
+    let _ = bs.work.run(sql"UPDATE issues SET title = $new_title, body = $new_body, version = version + 1, edited_at = $now, updated_at = $now WHERE id = $issue")?
+    let more: Vec<(str, std.json.Value)> = []
+    if new_title != c.title {
+        let _ = note(issue, "renamed", by, detail_of([("from", text_value(c.title)), ("to", text_value(new_title))]))?
+        more.push(("from_title", text_value(c.title)))
+    }
+    if new_body != c.body { more.push(("from_body", text_value(c.body))) }
+    scan_text(who, c, new_title, new_body)?
+    tell(c, "edited", by, more)?
+    true
+}
+
+/// Closes an issue or merge request, with its entry in the timeline, its event and its card on the board.
+/// Answers `false` if it is closed or deleted already. Asks for no rights. `by` is `None` for the server
+/// itself. A merge request that is merged is closed by `bs.merges` and not with this.
+pub fn close(issue: i64, by: Option<i64>, reason: Reason, cause: Cause) -> bool needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let c = core(issue)?
+    if c.closed_at is .Some(_) || c.deleted_at is .Some(_) { return false }
+    let now = bs.db.now()
+    let word: Option<str> = if c.is_merge { .None } else { .Some(reason.word()) }
+    let _ = bs.work.run(sql"UPDATE issues SET closed_at = $now, closed_by = $by, close_reason = $word, updated_at = $now WHERE id = $issue")?
+    let more: Vec<(str, std.json.Value)> = if c.is_merge { [] } else { [("reason", text_value(reason.word()))] }
+    match cause {
+        .Hand => (),
+        .Commit { repository, commit } => {
+            more.push(("commit", text_value(commit)))
+            more.push(("repository", std.json.Value.from_i64(repository)))
+        },
+        .Merge { issue: from } => more.push(("issue", std.json.Value.from_i64(from))),
+    }
+    let _ = note(issue, "closed", by, detail_of(more))?
+    bs.board.follow_state(issue, true)?
+    // `issue` is the closed one in an event, so what closed it has another name there.
+    tell(c, "closed", by, [(if name == "issue" { "by_issue" } else { name.clone() }, value.clone()) for (name, value) in more])?
+    true
+}
+
+/// Opens it again, as [[close]]. Answers `false` if it is open or deleted.
+pub fn reopen(issue: i64, by: Option<i64>) -> bool needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let c = core(issue)?
+    if c.closed_at is .None || c.deleted_at is .Some(_) || c.merged_at is .Some(_) { return false }
+    let _ = bs.work.run(sql"UPDATE issues SET closed_at = NULL, closed_by = NULL, close_reason = NULL WHERE id = $issue")?
+    let _ = note(issue, "reopened", by, "{}")?
+    bs.board.follow_state(issue, false)?
+    tell(c, "reopened", by, [])?
+    true
+}
+
+priv fn set_milestone(c: Core, by: Option<i64>, to: Option<i64>) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let was = bs.work.first<Titled>(sql"SELECT m.id, m.title FROM issues i JOIN milestones m ON m.id = i.milestone_id WHERE i.id = ${c.id}")?
+    let from: Option<i64> = if was is .Some(w) { .Some(w.id) } else { .None }
+    if from == to { return }
+    let next: Option<Titled> = if to is .Some(id) {
+        let found = bs.work.first<Titled>(sql"SELECT id, title FROM milestones WHERE id = $id AND repository_id = ${c.repository_id}")?
+        if found is .None { fail bs.work.Failure.Bad(.NoSuchMilestone) }
+        found
+    } else { .None }
+    let _ = bs.work.run(sql"UPDATE issues SET milestone_id = $to WHERE id = ${c.id}")?
+    let _ = note(c.id, "milestone", by, detail_of([
+        ("from", number_or_null(from)), ("from_title", text_value(title_of(was))), ("to", number_or_null(to)), ("to_title", text_value(title_of(next))),
+    ]))?
+    tell(c, "milestone", by, [
+        ("added", if to is .Some(id) { numbers([id]) } else { numbers([]) }), ("removed", if from is .Some(id) { numbers([id]) } else { numbers([]) }),
+    ])?
+}
+
+@derive(sql.Row, Eq, Show)
+priv struct Titled { id: i64, title: str }
+priv fn title_of(t: Option<Titled>) -> str { if t is .Some(some) { some.title.clone() } else { "" } }
+
+priv fn set_due(c: Core, by: Option<i64>, to: Option<i64>) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    if c.due_at == to { return }
+    let _ = bs.work.run(sql"UPDATE issues SET due_at = $to WHERE id = ${c.id}")?
+    let _ = note(c.id, "due", by, detail_of([("from", number_or_null(c.due_at)), ("to", number_or_null(to))]))?
+}
+
+priv fn assign_in(who: bs.access.Subject, repository: i64, number: i64, way: Way, names: Vec<str>) -> Issue needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let p = enter(who, repository)?
+    let c = p.find(number, false)?
+    p.require(.ManageIssues)?
+    set_assignees(c, who.account_id(), way, names)?
+    load(c.id)?
+}
+
+priv fn set_assignees(c: Core, by: Option<i64>, way: Way, names: Vec<str>) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let was = bs.work.ids(sql"SELECT account_id AS id FROM issue_assignees WHERE issue_id = ${c.id} ORDER BY assigned_at, account_id")?
+    let named: Vec<i64> = []
+    for name in names {
+        if name == "" { continue }
+        let id = account_named(name)? ?? fail bs.work.Failure.Bad(.NoSuchAccount)
+        if !named.contains(id) { named.push(id) }
+    }
+    let added: Vec<i64> = if way == .Remove { [] } else { [id for id in named if !was.contains(id)] }
+    let removed: Vec<i64> = match way { .Add => [], .Remove => [id for id in named if was.contains(id)], .Replace => [id for id in was if !named.contains(id)] }
+    // Whoever works on it already may stay, whatever became of their rights.
+    for id in added { if !is_writer(id, c.repository_id)? { fail bs.work.Failure.Bad(.NotAssignable) } }
+    if added.is_empty() && removed.is_empty() { return }
+    let now = bs.db.now()
+    for id in removed {
+        let _ = bs.work.run(sql"DELETE FROM issue_assignees WHERE issue_id = ${c.id} AND account_id = $id")?
+        let _ = note(c.id, "unassigned", by, detail_of([("account", std.json.Value.from_i64(id))]))?
+    }
+    for id in added {
+        let _ = bs.work.run(sql"INSERT INTO issue_assignees (issue_id, account_id, assigned_at) VALUES (${c.id}, $id, $now)")?
+        let _ = note(c.id, "assigned", by, detail_of([("account", std.json.Value.from_i64(id))]))?
+    }
+    tell(c, "assignees", by, [("added", numbers(added)), ("removed", numbers(removed))])?
+}
+
+priv fn lock_in(who: bs.access.Subject, repository: i64, number: i64, reason: Option<str>) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let p = enter(who, repository)?
+    let c = p.find(number, false)?
+    p.require(.ManageIssues)?
+    let by = who.account_id()
+    if reason is .Some(text) {
+        let why = one_line(text, .LockReason, MOST_IN_TITLE)?
+        if c.locked_at is .Some(_) { fail bs.work.Failure.Conflict(.AlreadyLocked) }
+        let _ = bs.work.run(sql"UPDATE issues SET locked_at = ${bs.db.now()}, lock_reason = $why WHERE id = ${c.id}")?
+        let _ = note(c.id, "locked", by, detail_of([("reason", text_value(why))]))?
+    } else {
+        if c.locked_at is .None { fail bs.work.Failure.Conflict(.NotLocked) }
+        let _ = bs.work.run(sql"UPDATE issues SET locked_at = NULL, lock_reason = '' WHERE id = ${c.id}")?
+        let _ = note(c.id, "unlocked", by, "{}")?
+    }
+}
+
+priv fn pin_in(who: bs.access.Subject, repository: i64, number: i64) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let p = enter(who, repository)?
+    let c = p.find(number, false)?
+    p.require(.ManageIssues)?
+    if c.pinned is .Some(_) { return }
+    let there = pinned_ids(repository, c.is_merge)?
+    if there.len() >= MOST_PINNED { fail bs.work.Failure.Forbidden(.TooMany { what: if c.is_merge { .PinnedMergeRequests } else { .PinnedIssues }, most: MOST_PINNED }) }
+    there.push(c.id)
+    order_pins(there)?
+    let _ = note(c.id, "pinned", who.account_id(), "{}")?
+}
+
+/// Pins these and gives them the places from 1.
+priv fn order_pins(ids: Vec<i64>) needs { sql.Db } fails { bs.work.Failure } {
+    let place: i64 = 0
+    for id in ids {
+        place += 1
+        let _ = bs.work.run(sql"UPDATE issues SET pinned = $place WHERE id = $id AND pinned IS NOT $place")?
+    }
+}
+
+/// Takes the pin away and closes the gap.
+priv fn remove_pin(c: Core) needs { sql.Db } fails { bs.work.Failure } {
+    let _ = bs.work.run(sql"UPDATE issues SET pinned = NULL WHERE id = ${c.id}")?
+    order_pins(pinned_ids(c.repository_id, c.is_merge)?)?
+}
+
+priv fn unpin_in(who: bs.access.Subject, repository: i64, number: i64) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let p = enter(who, repository)?
+    let c = p.find(number, false)?
+    p.require(.ManageIssues)?
+    if c.pinned is .None { return }
+    remove_pin(c)?
+    let _ = note(c.id, "unpinned", who.account_id(), "{}")?
+}
+
+/// Behind the last one is the last place.
+priv fn move_pin_in(who: bs.access.Subject, repository: i64, number: i64, place: i64) needs { sql.Db } fails { bs.work.Failure } {
+    let p = enter(who, repository)?
+    let c = p.find(number, false)?
+    p.require(.ManageIssues)?
+    if c.pinned is .None { fail bs.work.Failure.Bad(.NotPinned) }
+    let others = [id for id in pinned_ids(repository, c.is_merge)? if id != c.id]
+    let at = std.num.min(std.num.max(place, 1).to_u64() - 1, others.len())
+    let all: Vec<i64> = []
+    for i in 0..others.len() + 1 {
+        if i == at { all.push(c.id) }
+        if others.get_view(i) is .Some(id) { all.push(id.to_owned()) }
+    }
+    order_pins(all)?
+}
+
+priv fn delete_in(who: bs.access.Subject, repository: i64, number: i64) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let p = enter(who, repository)?
+    let c = p.find(number, false)?
+    p.require(.AdminRepository)?
+    // What was merged is a part of the history of the branch.
+    if c.merged_at is .Some(_) { fail bs.work.Failure.Conflict(.MergedStays) }
+    if c.pinned is .Some(_) { remove_pin(c)? }
+    let (by, now) = (who.account_id(), bs.db.now())
+    let _ = bs.work.run(sql"UPDATE issues SET deleted_at = $now, deleted_by = $by, purge_after = ${now + GRACE_DAYS * bs.db.DAY} WHERE id = ${c.id}")?
+    tell(c, "deleted", by, [])?
+}
+
+priv fn undelete_in(who: bs.access.Subject, repository: i64, number: i64) -> Issue needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let p = enter(who, repository)?
+    // Before looking for it: whoever may not do this does not learn which numbers were deleted.
+    p.require(.AdminRepository)?
+    let c = p.find(number, true)?
+    let _ = bs.work.run(sql"UPDATE issues SET deleted_at = NULL, deleted_by = NULL, purge_after = NULL WHERE id = ${c.id}")?
+    tell(c, "undeleted", who.account_id(), [])?
+    load(c.id)?
+}

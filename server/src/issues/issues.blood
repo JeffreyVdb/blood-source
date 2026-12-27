@@ -1,0 +1,361 @@
+/// Issues, and what merge requests share with them: text, comments, labels, milestones, assignees,
+/// reactions, the timeline, lists and searches. docs/ISSUES-AND-MERGE-REQUESTS.md says how they work.
+///
+/// The operations of [[Issues]] and [[Labels]] take the [[bs.access.Subject]] and decide themselves, in the
+/// transaction that does the work. What a repository does not have, because the part is off, fails with
+/// `NotFound` for everybody. The public functions beside them are for other services, in a transaction of
+/// theirs. Those ask for no rights.
+namespace bs.issues
+
+pub const MOST_IN_TITLE: u64 = 255
+pub const MOST_IN_TEXT: u64 = 65_536
+/// How many can be pinned in a repository: issues, and as many merge requests.
+pub const MOST_PINNED: u64 = 3
+/// How many comments come at once where nobody asks for pages.
+pub const MOST_COMMENTS: u64 = 1000
+
+/// Why an issue was closed.
+@derive(Copy, Eq, Show)
+pub enum Reason { Done, NotPlanned, Duplicate }
+
+pub fn Reason.word(r: Reason) -> str { match r { .Done => "done", .NotPlanned => "not-planned", .Duplicate => "duplicate" } }
+pub fn reason_named(word: str) -> Option<Reason> {
+    match word { "done" => .Some(.Done), "not-planned" => .Some(.NotPlanned), "duplicate" => .Some(.Duplicate), _ => .None }
+}
+
+/// What closed an issue, if it was not somebody by hand.
+@derive(Eq, Show)
+pub enum Cause {
+    Hand,
+    /// A commit that reached the default branch.
+    Commit { repository: i64, commit: str },
+    /// A merge request, by the number of its row.
+    Merge { issue: i64 },
+}
+
+/// A label of a repository, or of an organisation for all its repositories.
+@derive(sql.Row, Eq, Show)
+pub struct Label {
+    pub id: i64,
+    pub repository_id: Option<i64>,
+    /// The organisation.
+    pub account_id: Option<i64>,
+    pub name: str,
+    /// Six hexadecimal digits.
+    pub color: str,
+    pub description: str,
+    pub is_exclusive: bool,
+    pub archived_at: Option<i64>,
+}
+
+@derive(sql.Row, Eq, Show)
+pub struct Milestone {
+    pub id: i64,
+    pub repository_id: i64,
+    pub title: str,
+    pub description: str,
+    pub due_at: Option<i64>,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub closed_at: Option<i64>,
+    /// Issues and merge requests in it.
+    pub open: i64,
+    pub closed: i64,
+}
+
+/// What only a merge request has.
+@derive(Copy, Eq, Show)
+pub struct Merge { pub merged_at: Option<i64>, pub is_draft: bool }
+
+/// An issue or merge request with what belongs to it. Times are in milliseconds since 1970.
+@derive(Eq, Show)
+pub struct Issue {
+    pub id: i64,
+    pub repository_id: i64,
+    /// The names of the owner and the repository.
+    pub owner: str,
+    pub repository: str,
+    pub number: i64,
+    pub is_merge: bool,
+    pub title: str,
+    pub body: str,
+    pub version: i64,
+    pub author: i64,
+    pub milestone: Option<Milestone>,
+    pub due_at: Option<i64>,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub edited_at: Option<i64>,
+    pub closed_at: Option<i64>,
+    pub closed_by: Option<i64>,
+    pub close_reason: Option<Reason>,
+    pub locked_at: Option<i64>,
+    pub lock_reason: str,
+    /// The place among the pinned ones, from 1.
+    pub pinned: Option<i64>,
+    pub comments: i64,
+    pub labels: Vec<Label>,
+    /// The numbers of accounts, in the order in which they were assigned.
+    pub assignees: Vec<i64>,
+    pub merge: Option<Merge>,
+    pub deleted_at: Option<i64>,
+    pub purge_after: Option<i64>,
+}
+
+/// How somebody names a label.
+@derive(Eq, Show)
+pub enum Which { Id(i64), Name(str) }
+
+/// Something new. Labels, milestone, assignees and the date are for those who may manage issues.
+@derive(Eq, Show)
+pub struct New {
+    pub title: str,
+    pub body: str = "",
+    pub labels: Vec<Which> = [],
+    pub milestone: Option<i64> = .None,
+    /// Names of accounts.
+    pub assignees: Vec<str> = [],
+    pub due_at: Option<i64> = .None,
+    pub is_closed: bool = false,
+}
+
+/// What to change. `None` leaves something as it is.
+@derive(Eq, Show)
+pub struct Change {
+    pub title: Option<str> = .None,
+    pub body: Option<str> = .None,
+    /// The version of the text that this was made from. If there is a newer one, nothing changes.
+    pub version: Option<i64> = .None,
+    pub is_closed: Option<bool> = .None,
+    /// For closing. `Done` if nobody says.
+    pub reason: Option<Reason> = .None,
+    /// `Some(None)` takes it away.
+    pub milestone: Option<Option<i64>> = .None,
+    pub due_at: Option<Option<i64>> = .None,
+    /// All of them, by name.
+    pub assignees: Option<Vec<str>> = .None,
+}
+
+/// What to do with some of a list, such as labels.
+@derive(Copy, Eq, Show)
+pub enum Way { Add, Remove, Replace }
+
+@derive(Copy, Eq, Show)
+pub enum State { Open, Closed, All }
+
+@derive(Copy, Eq, Show)
+pub enum Sort {
+    /// Those with the words in the title first.
+    Relevance,
+    Latest, Oldest, RecentUpdate, LeastUpdate, MostComments, LeastComments,
+    /// Those without a date come last in both.
+    NearDue, FarDue,
+}
+
+/// Which issues somebody wants to see. The defaults are all open ones that they may see.
+@derive(Eq, Show)
+pub struct Filter {
+    /// `None` for all repositories that `who` may read.
+    pub repository: Option<i64> = .None,
+    pub state: State = State.Open,
+    /// Only merge requests, or only issues.
+    pub is_merge: Option<bool> = .None,
+    /// Words that have to be in the title, the text or the comments, or a number.
+    pub text: str = "",
+    /// Names. One of them is enough, and names that nothing has do not count.
+    pub labels: Vec<str> = [],
+    /// Titles or numbers, in the same way.
+    pub milestones: Vec<str> = [],
+    /// By the last change.
+    pub since: Option<i64> = .None,
+    pub before: Option<i64> = .None,
+    pub author: Option<i64> = .None,
+    pub assignee: Option<i64> = .None,
+    pub mentioned: Option<i64> = .None,
+    /// Whose review is wanted.
+    pub asked: Option<i64> = .None,
+    pub reviewer: Option<i64> = .None,
+    /// The name of an account whose repositories these are.
+    pub owner: str = "",
+    /// The repository whose issues come first.
+    pub first: Option<i64> = .None,
+    pub sort: Sort = Sort.Latest,
+    pub page: bs.db.Page = bs.db.Page {},
+}
+
+/// A comment, and the issue or merge request it is about.
+@derive(sql.Row, Eq, Show)
+pub struct Comment {
+    pub id: i64,
+    pub issue_id: i64,
+    pub number: i64,
+    pub is_merge: bool,
+    pub author: Option<i64>,
+    pub body: str,
+    pub version: i64,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub edited_at: Option<i64>,
+    pub deleted_at: Option<i64>,
+    pub purge_after: Option<i64>,
+}
+
+/// Something that happened to an issue, as one subject may know of it.
+@derive(Eq, Show)
+pub struct Entry {
+    /// References have numbers of their own, from [[REFERENCES_FROM]].
+    pub id: i64,
+    /// As the document lists them, and `referenced` for what mentions this from elsewhere.
+    pub kind: str,
+    pub actor: Option<i64>,
+    pub body: str,
+    pub version: i64,
+    /// An object. What `who` may not know of is not in it, and nothing says so.
+    pub detail: std.json.Value,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub edited_at: Option<i64>,
+    /// What mentions or closed this one.
+    pub issue: Option<Issue>,
+    pub commit: Option<Commit>,
+}
+
+/// Where a commit is that says something about an issue.
+@derive(Eq, Show)
+pub struct Commit { pub id: str, pub owner: str, pub repository: str }
+
+pub const REFERENCES_FROM: i64 = 1_000_000_000_000_000
+
+/// A text as it was before somebody changed it.
+@derive(sql.Row, Eq, Show)
+pub struct Revision { pub id: i64, pub title: str, pub body: str, pub edited_by: Option<i64>, pub edited_at: i64 }
+
+/// What a reaction is to: an issue by its number, or a comment.
+@derive(Copy, Eq, Show)
+pub enum On { Issue(i64), Comment(i64) }
+
+@derive(sql.Row, Eq, Show)
+pub struct Reaction { pub id: i64, pub account_id: i64, pub content: str, pub created_at: i64 }
+
+pub service Issues {
+    fn get(who: bs.access.Subject, repository: i64, number: i64) -> Issue fails { bs.work.Failure };
+    fn list(who: bs.access.Subject, filter: Filter) -> bs.db.Listed<Issue> fails { bs.work.Failure };
+    /// Those of these issues that `who` may read, in this order.
+    fn several(who: bs.access.Subject, ids: Vec<i64>) -> Vec<Issue> fails { bs.work.Failure };
+    /// In their order.
+    fn pinned(who: bs.access.Subject, repository: i64, is_merge: bool) -> Vec<Issue> fails { bs.work.Failure };
+
+    fn open(who: bs.access.Subject, repository: i64, new: New) -> Issue fails { bs.work.Failure };
+    /// All of the changes or none.
+    fn change(who: bs.access.Subject, repository: i64, number: i64, change: Change) -> Issue fails { bs.work.Failure };
+    /// Adds, removes or replaces labels, and answers those that it has now.
+    fn label(who: bs.access.Subject, repository: i64, number: i64, way: Way, labels: Vec<Which>) -> Vec<Label> fails { bs.work.Failure };
+    /// The same for the people and agents who work on it, by name.
+    fn assign(who: bs.access.Subject, repository: i64, number: i64, way: Way, names: Vec<str>) -> Issue fails { bs.work.Failure };
+    /// Whether the account of this name could work on issues here. For whoever may manage them.
+    fn may_be_assigned(who: bs.access.Subject, repository: i64, name: str) -> bool fails { bs.work.Failure };
+    /// `None` unlocks it.
+    fn lock(who: bs.access.Subject, repository: i64, number: i64, reason: Option<str>) fails { bs.work.Failure };
+    /// Pins it behind the others. Fine if it is pinned.
+    fn pin(who: bs.access.Subject, repository: i64, number: i64) fails { bs.work.Failure };
+    fn unpin(who: bs.access.Subject, repository: i64, number: i64) fails { bs.work.Failure };
+    fn move_pin(who: bs.access.Subject, repository: i64, number: i64, place: i64) fails { bs.work.Failure };
+    /// Hides it. For [[GRACE_DAYS]] days it can come back.
+    fn delete(who: bs.access.Subject, repository: i64, number: i64) fails { bs.work.Failure };
+    fn undelete(who: bs.access.Subject, repository: i64, number: i64) -> Issue fails { bs.work.Failure };
+    /// Those that can come back, the latest first.
+    fn deleted(who: bs.access.Subject, repository: i64, page: bs.db.Page) -> bs.db.Listed<Issue> fails { bs.work.Failure };
+
+    /// Of one issue, or of a whole repository, the oldest first.
+    fn comments(who: bs.access.Subject, repository: i64, number: Option<i64>, since: Option<i64>, before: Option<i64>, skip: u64, most: u64) -> bs.db.Listed<Comment> fails { bs.work.Failure };
+    fn read_comment(who: bs.access.Subject, repository: i64, id: i64) -> Comment fails { bs.work.Failure };
+    fn comment(who: bs.access.Subject, repository: i64, number: i64, body: str) -> Comment fails { bs.work.Failure };
+    /// With a `version`, only if nobody changed the text since.
+    fn change_comment(who: bs.access.Subject, repository: i64, id: i64, body: str, version: Option<i64>) -> Comment fails { bs.work.Failure };
+    fn delete_comment(who: bs.access.Subject, repository: i64, id: i64) fails { bs.work.Failure };
+    fn undelete_comment(who: bs.access.Subject, repository: i64, id: i64) -> Comment fails { bs.work.Failure };
+    /// The deleted comments of an issue that `who` may bring back.
+    fn deleted_comments(who: bs.access.Subject, repository: i64, number: i64) -> Vec<Comment> fails { bs.work.Failure };
+
+    fn timeline(who: bs.access.Subject, repository: i64, number: i64, since: Option<i64>, before: Option<i64>, page: bs.db.Page) -> bs.db.Listed<Entry> fails { bs.work.Failure };
+    /// What the text was before each change, the latest first.
+    fn revisions(who: bs.access.Subject, repository: i64, on: On) -> Vec<Revision> fails { bs.work.Failure };
+    fn reactions(who: bs.access.Subject, repository: i64, on: On) -> Vec<Reaction> fails { bs.work.Failure };
+    /// The reaction, and whether it is new.
+    fn react(who: bs.access.Subject, repository: i64, on: On, content: str) -> (Reaction, bool) fails { bs.work.Failure };
+    /// Fine if there is none.
+    fn unreact(who: bs.access.Subject, repository: i64, on: On, content: str) fails { bs.work.Failure };
+    /// What everybody may see of these accounts. Those that were deleted are missing.
+    fn people(ids: Vec<i64>) -> Vec<bs.accounts.Account> fails { bs.work.Failure };
+}
+
+pub layer Issues.Live: Issues needs { sql.Db, std.sys.Clock } {
+    fn get(who: bs.access.Subject, repository: i64, number: i64) -> Issue fails { bs.work.Failure } { get_one(who, repository, number)? }
+    fn list(who: bs.access.Subject, filter: Filter) -> bs.db.Listed<Issue> fails { bs.work.Failure } { find_all(who, filter)? }
+    fn several(who: bs.access.Subject, ids: Vec<i64>) -> Vec<Issue> fails { bs.work.Failure } {
+        let seen = visible_among(who, ids)?
+        load_many([id for id in ids if seen.contains(id)])?
+    }
+    fn pinned(who: bs.access.Subject, repository: i64, is_merge: bool) -> Vec<Issue> fails { bs.work.Failure } { list_pinned(who, repository, is_merge)? }
+    fn open(who: bs.access.Subject, repository: i64, new: New) -> Issue fails { bs.work.Failure } {
+        bs.work.write({ tx => provide { sql.InTx(tx) } { open_in(who, repository, new)? } })?
+    }
+    fn change(who: bs.access.Subject, repository: i64, number: i64, change: Change) -> Issue fails { bs.work.Failure } {
+        bs.work.write({ tx => provide { sql.InTx(tx) } { change_in(who, repository, number, change)? } })?
+    }
+    fn label(who: bs.access.Subject, repository: i64, number: i64, way: Way, labels: Vec<Which>) -> Vec<Label> fails { bs.work.Failure } {
+        bs.work.write({ tx => provide { sql.InTx(tx) } { label_in(who, repository, number, way, labels)? } })?
+    }
+    fn assign(who: bs.access.Subject, repository: i64, number: i64, way: Way, names: Vec<str>) -> Issue fails { bs.work.Failure } {
+        bs.work.write({ tx => provide { sql.InTx(tx) } { assign_in(who, repository, number, way, names)? } })?
+    }
+    fn may_be_assigned(who: bs.access.Subject, repository: i64, name: str) -> bool fails { bs.work.Failure } { is_assignable(who, repository, name)? }
+    fn lock(who: bs.access.Subject, repository: i64, number: i64, reason: Option<str>) fails { bs.work.Failure } {
+        bs.work.write({ tx => provide { sql.InTx(tx) } { lock_in(who, repository, number, reason)? } })?
+    }
+    fn pin(who: bs.access.Subject, repository: i64, number: i64) fails { bs.work.Failure } {
+        bs.work.write({ tx => provide { sql.InTx(tx) } { pin_in(who, repository, number)? } })?
+    }
+    fn unpin(who: bs.access.Subject, repository: i64, number: i64) fails { bs.work.Failure } {
+        bs.work.write({ tx => provide { sql.InTx(tx) } { unpin_in(who, repository, number)? } })?
+    }
+    fn move_pin(who: bs.access.Subject, repository: i64, number: i64, place: i64) fails { bs.work.Failure } {
+        bs.work.write({ tx => provide { sql.InTx(tx) } { move_pin_in(who, repository, number, place)? } })?
+    }
+    fn delete(who: bs.access.Subject, repository: i64, number: i64) fails { bs.work.Failure } {
+        bs.work.write({ tx => provide { sql.InTx(tx) } { delete_in(who, repository, number)? } })?
+    }
+    fn undelete(who: bs.access.Subject, repository: i64, number: i64) -> Issue fails { bs.work.Failure } {
+        bs.work.write({ tx => provide { sql.InTx(tx) } { undelete_in(who, repository, number)? } })?
+    }
+    fn deleted(who: bs.access.Subject, repository: i64, page: bs.db.Page) -> bs.db.Listed<Issue> fails { bs.work.Failure } { list_deleted(who, repository, page)? }
+    fn comments(who: bs.access.Subject, repository: i64, number: Option<i64>, since: Option<i64>, before: Option<i64>, skip: u64, most: u64) -> bs.db.Listed<Comment> fails { bs.work.Failure } {
+        list_comments(who, repository, number, since, before, skip, most)?
+    }
+    fn read_comment(who: bs.access.Subject, repository: i64, id: i64) -> Comment fails { bs.work.Failure } { find_comment(enter(who, repository)?, id, false)? }
+    fn comment(who: bs.access.Subject, repository: i64, number: i64, body: str) -> Comment fails { bs.work.Failure } {
+        bs.work.write({ tx => provide { sql.InTx(tx) } { comment_in(who, repository, number, body)? } })?
+    }
+    fn change_comment(who: bs.access.Subject, repository: i64, id: i64, body: str, version: Option<i64>) -> Comment fails { bs.work.Failure } {
+        bs.work.write({ tx => provide { sql.InTx(tx) } { change_comment_in(who, repository, id, body, version)? } })?
+    }
+    fn delete_comment(who: bs.access.Subject, repository: i64, id: i64) fails { bs.work.Failure } {
+        bs.work.write({ tx => provide { sql.InTx(tx) } { delete_comment_in(who, repository, id)? } })?
+    }
+    fn undelete_comment(who: bs.access.Subject, repository: i64, id: i64) -> Comment fails { bs.work.Failure } {
+        bs.work.write({ tx => provide { sql.InTx(tx) } { undelete_comment_in(who, repository, id)? } })?
+    }
+    fn deleted_comments(who: bs.access.Subject, repository: i64, number: i64) -> Vec<Comment> fails { bs.work.Failure } { list_deleted_comments(who, repository, number)? }
+    fn timeline(who: bs.access.Subject, repository: i64, number: i64, since: Option<i64>, before: Option<i64>, page: bs.db.Page) -> bs.db.Listed<Entry> fails { bs.work.Failure } {
+        read_timeline(who, repository, number, since, before, page)?
+    }
+    fn revisions(who: bs.access.Subject, repository: i64, on: On) -> Vec<Revision> fails { bs.work.Failure } { list_revisions(who, repository, on)? }
+    fn reactions(who: bs.access.Subject, repository: i64, on: On) -> Vec<Reaction> fails { bs.work.Failure } { list_reactions(who, repository, on)? }
+    fn react(who: bs.access.Subject, repository: i64, on: On, content: str) -> (Reaction, bool) fails { bs.work.Failure } {
+        bs.work.write({ tx => provide { sql.InTx(tx) } { react_in(who, repository, on, content)? } })?
+    }
+    fn unreact(who: bs.access.Subject, repository: i64, on: On, content: str) fails { bs.work.Failure } {
+        bs.work.write({ tx => provide { sql.InTx(tx) } { unreact_in(who, repository, on, content)? } })?
+    }
+    fn people(ids: Vec<i64>) -> Vec<bs.accounts.Account> fails { bs.work.Failure } { load_people(ids)? }
+}

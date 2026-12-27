@@ -25,12 +25,16 @@ priv fn samples() -> Vec<Code> {
         .Undecided, .AmbiguousId, .Unrelated, .WrongKind, .NoAnnotatedTag, .NoMergePatch, .BadRefKind, .BadArchive,
         .NoSuchFile, .FileExists, .NotAFile, .BadPath, .NoPath, .NothingChanged, .BadOperation, .BadFileCount,
         .TooManyBlobs, .TooLargeForJson, .NotBase64, .NulInMessage, .BadDate, .EarlyDate,
+        // Issues, labels, milestones and the settings of a repository
+        .NoTitle, .NulInText, .BadLabelColor, .LabelScope, .LabelArchived, .NoSuchLabel, .NoSuchMilestone, .NotAssignable,
+        .BadReaction, .ConversationLocked, .AlreadyLocked, .NotLocked, .NotPinned, .MergedStays, .BadIssueState, .BadCloseReason, .BadIssueSort,
+        .BadIssueType, .BadMergeStyle, .BadUpdateStyle, .NoMergeMethod, .MethodOff, .UpdateOff,
         .TooLargeBody { most: 65_536 }, .BadField { field: "name" }, .LongName { most: 39 }, .OwnsRepositories { count: 3 },
         .BadExpiry { most: 30 }, .Throttled { seconds: 7 }, .OtherFormat { is: .Sha1, sent: .Sha256 },
         .OtherFormat { is: .Sha256, sent: .Sha1 },
         // Reviews
         .NotInDiff, .NoLineComments, .NotOfMerge, .OwnWork, .MergeClosed, .MergeLocked, .ReviewSubmitted, .ReviewStays,
-        .ReviewEmpty, .BadVerdict, .NoVerdict, .BadReviewer, .AuthorReviews, .NoTeamReviewers, .CommentEmpty, .BadReaction,
+        .ReviewEmpty, .BadVerdict, .NoVerdict, .BadReviewer, .AuthorReviews, .NoTeamReviewers, .CommentEmpty,
         // The board, references and templates
         .BadColor, .CardsNeedColumn, .LastColumn, .OneBoard, .NoProjectWorkflows,
         .AnswerMissing { question: 2 }, .AnswerNotNumber { question: 2 }, .AnswerNotOffered { question: 2 },
@@ -46,13 +50,17 @@ priv fn samples() -> Vec<Code> {
     for from in [Guarded.Push, .Create, .Force, .Delete, .Files] { all.push(.BranchProtected { from }) }
     for field in [Needed.Content, .Files, .Sha] { all.push(.Missing { field }) }
     for with in [Work.Anything, .Requests, .Pushes] { all.push(.Busy { with }) }
-    for by in [Taken.Name, .Repository] { all.push(.NameTaken { by }) }
-    for what in [Text.FullName, .Description, .Location, .KeyTitle, .TokenName, .ColumnName] { all.push(.BadText { what, most: 100 }) }
-    for field in [Text.Description, .Website, .LineComment, .Review] { all.push(.LongText { field, most: 255 }) }
+    for by in [Taken.Name, .Repository, .Label] { all.push(.NameTaken { by }) }
+    for what in [Text.FullName, .Description, .Location, .KeyTitle, .TokenName, .ColumnName, .LabelName, .LockReason] { all.push(.BadText { what, most: 100 }) }
+    for field in [Text.Description, .Website, .LineComment, .Review, .Body] { all.push(.LongText { field, most: 255 }) }
     for of in [Owner.Account, .Repository] { all.push(.BadWebsite { of }) }
-    for what in [Things.Agents, .EmailAddresses, .ReviewComments, .BoardColumns] { all.push(.TooMany { what, most: 50 }) }
+    for what in [Things.Agents, .EmailAddresses, .ReviewComments, .BoardColumns, .PinnedIssues, .PinnedMergeRequests, .Labels] { all.push(.TooMany { what, most: 50 }) }
     for what in [Feature.Issues, .Wiki, .MergeRequests, .Projects, .Releases, .Packages, .Actions, .Templates] { all.push(.NotYet { what }) }
-    for what in [Changed.Ref, .Branch, .File, .LineComment, .Review, .Board] { all.push(.Outdated { what }) }
+    for what in [Changed.Ref, .Branch, .File, .LineComment, .Review, .Board, .Text] { all.push(.Outdated { what }) }
+    for what in [
+        Feature.Projects, .Attachments, .Dependencies, .TimeTracking, .Subscriptions, .IssueBranches, .OwnTimes, .SeveralBoards, .CreationLimits, .CodeOff,
+        .MergeUpdateOff, .SquashTexts, .OtherTrackers,
+    ] { all.push(.NotPossible { what }) }
     for of in [IdAt.Object, .Target, .Sha, .Commit, .Head, .Base, .Blob] { all.push(.BadId { of }) }
     for (area, _) in bs.tokens.areas() {
         for write in [false, true] { all.push(.TokenScope { needs: bs.access.Scope { area, write } }) }

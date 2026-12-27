@@ -76,6 +76,9 @@ pub struct NewReview {
     pub comments: Vec<NewComment> = [],
 }
 
+/// Comments at lines have larger numbers than this, and all other comments smaller ones. The migration says so.
+pub const LINES_FROM: i64 = 1_000_000_000_000
+
 /// A comment at lines. What says where it is comes from the comment that began the conversation.
 @derive(sql.Row, Eq, Show)
 pub struct LineComment {
@@ -135,7 +138,7 @@ pub enum Into {
 pub struct Request { pub account_id: i64, pub requested_by: Option<i64>, pub requested_at: i64 }
 
 @derive(sql.Row, Eq, Show)
-pub struct Reaction { pub line_id: i64, pub account_id: i64, pub content: str }
+pub struct Reaction { pub line_id: i64, pub account_id: i64, pub content: str, pub created_at: i64 }
 
 /// What a text was before somebody changed it.
 @derive(sql.Row, Eq, Show)
@@ -274,7 +277,7 @@ pub layer Reviews.Live: Reviews needs { sql.Db, std.sys.Clock, bs.vcs.VersionCon
     }
     fn reactions(who: bs.access.Subject, of: Of, id: i64) -> Vec<Reaction> fails { bs.work.Failure } {
         let c = live_comment(who, open(who, of, .ReadIssues)?, id)?
-        bs.work.all<Reaction>(sql"SELECT line_id, account_id, content FROM reactions WHERE line_id = ${c.id} ORDER BY id")?
+        bs.work.all<Reaction>(sql"SELECT line_id, account_id, content, created_at FROM reactions WHERE line_id = ${c.id} ORDER BY id")?
     }
     fn merge_of(who: bs.access.Subject, repository: i64, comment: i64) -> Of fails { bs.work.Failure } { find_merge_of(who, repository, comment)? }
 }

@@ -96,7 +96,9 @@ CREATE TABLE issues (
 CREATE INDEX issues_by_update ON issues (repository_id, is_merge, updated_at) WHERE deleted_at IS NULL;
 CREATE INDEX issues_open ON issues (repository_id, is_merge, number) WHERE deleted_at IS NULL AND closed_at IS NULL;
 CREATE INDEX issues_by_author ON issues (author_id);
-CREATE INDEX issues_by_milestone ON issues (milestone_id) WHERE milestone_id IS NOT NULL;
+-- With what counting the open and closed ones needs.
+CREATE INDEX issues_by_milestone ON issues (milestone_id, deleted_at, closed_at) WHERE milestone_id IS NOT NULL;
+CREATE INDEX issues_pinned ON issues (repository_id, is_merge, pinned) WHERE pinned IS NOT NULL;
 CREATE INDEX issues_deleted ON issues (purge_after) WHERE purge_after IS NOT NULL;
 
 CREATE TABLE issue_labels (
@@ -136,6 +138,7 @@ CREATE TABLE timeline (
     CHECK ((deleted_at IS NULL) = (purge_after IS NULL))
 ) STRICT;
 CREATE INDEX timeline_by_issue ON timeline (issue_id, id);
+CREATE INDEX timeline_comments ON timeline (issue_id, id) WHERE kind = 'comment' AND deleted_at IS NULL;
 CREATE INDEX timeline_deleted ON timeline (purge_after) WHERE purge_after IS NOT NULL;
 
 -- What a title or text was before an edit.
@@ -153,6 +156,8 @@ CREATE TABLE revisions (
     edited_at     INTEGER NOT NULL
 ) STRICT;
 CREATE INDEX revisions_by_issue ON revisions (issue_id, id);
+-- Without the ones on `timeline_id`, deleting an entry for good would read the whole table.
+CREATE INDEX revisions_by_entry ON revisions (timeline_id) WHERE timeline_id IS NOT NULL;
 
 -- Which issue is mentioned where. For a mention in a commit, `commit_id` and `from_repository_id`.
 CREATE TABLE issue_references (
@@ -171,6 +176,7 @@ CREATE TABLE issue_references (
 ) STRICT;
 CREATE INDEX issue_references_by_target ON issue_references (target_id, id);
 CREATE INDEX issue_references_by_source ON issue_references (from_issue_id) WHERE from_issue_id IS NOT NULL;
+CREATE INDEX issue_references_by_entry ON issue_references (from_timeline_id) WHERE from_timeline_id IS NOT NULL;
 CREATE UNIQUE INDEX issue_references_by_commit ON issue_references (target_id, from_repository_id, commit_id) WHERE commit_id IS NOT NULL;
 
 CREATE TABLE reactions (
@@ -183,6 +189,7 @@ CREATE TABLE reactions (
     created_at    INTEGER NOT NULL
 ) STRICT;
 CREATE UNIQUE INDEX reactions_once ON reactions (issue_id, COALESCE(timeline_id, 0), COALESCE(line_id, 0), account_id, content);
+CREATE INDEX reactions_by_entry ON reactions (timeline_id) WHERE timeline_id IS NOT NULL;
 
 -- The board of a repository. Its columns are made when somebody opens it for the first time to change it.
 CREATE TABLE board_columns (

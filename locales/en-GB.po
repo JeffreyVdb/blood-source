@@ -1806,6 +1806,10 @@ msgctxt "errors.already-forked"
 msgid "There is a fork of this repository in this place already."
 msgstr ""
 
+msgctxt "errors.already-locked"
+msgid "The conversation is locked already."
+msgstr ""
+
 msgctxt "errors.already-member"
 msgid "The account is a member already."
 msgstr ""
@@ -1868,6 +1872,10 @@ msgctxt "errors.bad-invitation"
 msgid "This invitation is not valid. It may have expired or been used. Ask for a new one."
 msgstr ""
 
+msgctxt "errors.bad-label-color"
+msgid "The colour of a label has to look like #1a2b3c."
+msgstr ""
+
 msgctxt "errors.bad-object-format"
 msgid "The object format can be sha1 or sha256."
 msgstr ""
@@ -1927,8 +1935,18 @@ msgid "The full name has more than {most} characters, or characters that cannot 
 msgstr ""
 
 #. {most} is a number.
+msgctxt "errors.bad-text.label-name"
+msgid "The name of a label has more than {most} characters, or characters that cannot be shown."
+msgstr ""
+
+#. {most} is a number.
 msgctxt "errors.bad-text.location"
 msgid "The location has more than {most} characters, or characters that cannot be shown."
+msgstr ""
+
+#. {most} is a number.
+msgctxt "errors.bad-text.lock-reason"
+msgid "The reason for locking has more than {most} characters, or characters that cannot be shown."
 msgstr ""
 
 #. {most} is a number.
@@ -2010,6 +2028,10 @@ msgctxt "errors.commit-not-in-merge-request"
 msgid "This commit does not belong to the merge request."
 msgstr ""
 
+msgctxt "errors.conversation-locked"
+msgid "The conversation is locked. Only those who may write to the repository can comment."
+msgstr ""
+
 msgctxt "errors.database-failed"
 msgid "The database did not answer. Try again. If it happens again, ask an administrator to look at the server’s log."
 msgstr ""
@@ -2078,6 +2100,14 @@ msgctxt "errors.key-weak"
 msgid "RSA keys need at least 2048 bits. A key of type ssh-ed25519 is shorter and safer."
 msgstr ""
 
+msgctxt "errors.label-archived"
+msgid "This label is archived, so nothing can get it any more."
+msgstr ""
+
+msgctxt "errors.label-scope-missing"
+msgid "An exclusive label needs a scope in its name, such as priority/high."
+msgstr ""
+
 msgctxt "errors.last-administrator"
 msgid "This is the last administrator. Make somebody else an administrator first."
 msgstr ""
@@ -2090,12 +2120,20 @@ msgctxt "errors.last-way-in"
 msgid "This is the only way to sign in to the account. Set a password or connect an identity provider first."
 msgstr ""
 
+msgctxt "errors.merge-method-off"
+msgid "The usual way to merge has to be one that is allowed."
+msgstr ""
+
 msgctxt "errors.merge-request-closed"
 msgid "The merge request is closed. You can still comment on it."
 msgstr ""
 
 msgctxt "errors.merge-request-locked"
 msgid "The merge request is locked. Only people who can write to the repository can comment."
+msgstr ""
+
+msgctxt "errors.merged-stays"
+msgid "This merge request was merged. It cannot be closed, opened again or deleted."
 msgstr ""
 
 msgctxt "errors.method-not-allowed"
@@ -2120,6 +2158,10 @@ msgstr ""
 
 msgctxt "errors.name-reserved"
 msgid "This name is reserved. Choose another one."
+msgstr ""
+
+msgctxt "errors.name-taken.label"
+msgid "There is already a label of this name. Choose another one."
 msgstr ""
 
 msgctxt "errors.name-taken.name"
@@ -2151,6 +2193,10 @@ msgctxt "errors.no-line-comments-here"
 msgid "Lines of this file cannot be commented on, because it is binary or too large."
 msgstr ""
 
+msgctxt "errors.no-merge-method"
+msgid "At least one way to merge has to be allowed."
+msgstr ""
+
 msgctxt "errors.no-permission"
 msgid "You do not have the permission to do this."
 msgstr ""
@@ -2179,12 +2225,24 @@ msgctxt "errors.no-such-file"
 msgid "There is no such file."
 msgstr ""
 
+msgctxt "errors.no-such-label"
+msgid "There is no such label here."
+msgstr ""
+
+msgctxt "errors.no-such-milestone"
+msgid "There is no such milestone here."
+msgstr ""
+
 msgctxt "errors.not-a-file"
 msgid "This is a directory or a submodule, or a part of the path is a file."
 msgstr ""
 
 msgctxt "errors.not-a-fork"
 msgid "This repository is not a fork, or you may not see the original."
+msgstr ""
+
+msgctxt "errors.not-assignable"
+msgid "Only somebody who may write to the repository can be assigned."
 msgstr ""
 
 msgctxt "errors.not-found"
@@ -2197,6 +2255,10 @@ msgstr ""
 
 msgctxt "errors.not-in-person"
 msgid "Sign in to do this. A token or a key is not enough."
+msgstr ""
+
+msgctxt "errors.not-locked"
+msgid "The conversation is not locked."
 msgstr ""
 
 msgctxt "errors.original-private"
@@ -2217,6 +2279,10 @@ msgstr ""
 
 msgctxt "errors.outdated.ref"
 msgid "The branch or tag has changed in the meantime. Look at it again and retry."
+msgstr ""
+
+msgctxt "errors.outdated.text"
+msgid "Somebody else has changed the text. Look at it again and retry."
 msgstr ""
 
 msgctxt "errors.own-fork"
@@ -2315,6 +2381,11 @@ msgid "Another tag is in the way. If one is called “fix”, no other can begin
 msgstr ""
 
 #. {most} is a number.
+msgctxt "errors.text-too-long.body"
+msgid "The text is longer than {most} bytes."
+msgstr ""
+
+#. {most} is a number.
 msgctxt "errors.text-too-long.description"
 msgid "The description is longer than {most} bytes."
 msgstr ""
@@ -2322,6 +2393,10 @@ msgstr ""
 #. {most} is a number.
 msgctxt "errors.text-too-long.website"
 msgid "The website is longer than {most} bytes."
+msgstr ""
+
+msgctxt "errors.title-missing"
+msgid "A title is needed."
 msgstr ""
 
 msgctxt "errors.token-name-taken"
@@ -2349,8 +2424,27 @@ msgctxt "errors.too-many-files"
 msgid "At most 50 files can be asked for at once."
 msgstr ""
 
+#. {most} is a number.
+msgctxt "errors.too-many.labels"
+msgid "There can be at most {most} labels."
+msgstr ""
+
+#. {most} is a number.
+msgctxt "errors.too-many.pinned-issues"
+msgid "There can be at most {most} pinned issues."
+msgstr ""
+
+#. {most} is a number.
+msgctxt "errors.too-many.pinned-merge-requests"
+msgid "There can be at most {most} pinned merge requests."
+msgstr ""
+
 msgctxt "errors.took-too-long"
 msgid "This took too long. Ask for less at once, or try again."
+msgstr ""
+
+msgctxt "errors.update-method-off"
+msgid "Updating by rebase is not allowed here, so it cannot be the usual way."
 msgstr ""
 
 msgctxt "errors.wrong-account-kind"
