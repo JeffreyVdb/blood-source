@@ -162,7 +162,8 @@ def beside_a_server_that_works():
             looks, end = 0, time.monotonic() + h.SECONDS
             while time.monotonic() < end or looks < 5:
                 for level, text in said(data, *(["--full"] if looks % 2 else [])):
-                    assert level == "ok", text
+                    # True of a repository that `create` made a moment ago.
+                    assert level == "ok" or "The commits of 1 repository are not counted yet" in text, text
                 looks += 1
         finally:
             stop.set()

@@ -46,7 +46,8 @@ def main():
     if not set(ONLY) <= known:
         sys.exit(f"There are only these files with tests: {', '.join(sorted(known))}.")
     example.accounts.BINARY = Path(sys.argv[1]).resolve()
-    build_made_up()
+    if not ONLY or "languages.mjs" in ONLY:
+        build_made_up()
     with ThreadPoolExecutor(2) as pool:
         beside = [
             pool.submit(on_an_example, [[HISTORY]], history.check, None, history=True),
