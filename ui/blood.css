@@ -162,6 +162,7 @@ textarea.input{line-height:1.5;resize:vertical}
 
 /* People as cells: no pictures, but the same form and ink for the same account */
 .cell{display:inline-grid;place-items:center;flex:none;width:26px;height:26px;border-radius:53% 47% 58% 42%/48% 56% 44% 52%;background:var(--cell);color:var(--cell-ink);font:700 .6875rem/1 var(--sans);letter-spacing:-.02em;text-transform:uppercase}
+.cell[data-initials]::before{content:attr(data-initials)}
 .cell.large{width:72px;height:72px;font-size:1.5rem}
 .cell .icon{width:66%;height:66%}
 .shape-1{border-radius:46% 54% 44% 56%/56% 46% 54% 44%}.shape-2{border-radius:58% 42% 46% 54%/44% 52% 48% 56%}
@@ -236,7 +237,7 @@ textarea.input{line-height:1.5;resize:vertical}
 
 /* A working page: everything below the bar */
 .page{display:grid;align-content:start;gap:var(--s4);max-width:1180px;margin:auto;padding:var(--s6) clamp(16px,4vw,40px) var(--s8)}
-.page:focus,.page-title:focus{outline:none}
+.page:focus,h1:focus,h2:focus{outline:none}
 .choices{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s3) var(--s5)}
 .address{overflow-wrap:anywhere}
 

@@ -58,7 +58,9 @@ export function Code(props: {
   // Goes to the marked lines when the page opens and when the address changes, unless they are
   // on the screen already, as after a click on a number.
   createEffect(marked, (range) => {
-    if (box && range) goTo(box, range);
+    // After the blocks have got their sizes.
+    const frame = requestAnimationFrame(() => box && range && goTo(box, range));
+    return () => cancelAnimationFrame(frame);
   });
 
   useActions(() => [

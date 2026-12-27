@@ -110,8 +110,8 @@ function CreateList() {
   return (
     <Menu
       class="bar-link"
-      label="Create"
-      title="Create"
+      label="New"
+      title="New"
       align="end"
       button={
         <>

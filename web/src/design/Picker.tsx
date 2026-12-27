@@ -49,7 +49,8 @@ export function Picker(props: {
   const preload = usePreloadRoute();
   let field: HTMLInputElement | undefined;
   let list: HTMLElement | undefined;
-  const flat = createMemo(() => props.groups.flatMap((group) => group.choices));
+  const groups = createMemo(() => props.groups);
+  const flat = createMemo(() => groups().flatMap((group) => group.choices));
   // The marked one is remembered by what it is, so that it stays when others come and go.
   const [marked, setMarked] = createSignal<{ text: string; id: string }>();
   const at = createMemo(() => {
@@ -127,7 +128,7 @@ export function Picker(props: {
         aria-label={props.label}
         aria-busy={props.busy ? 'true' : 'false'}
       >
-        <For each={props.groups} keyed={(group) => group.name}>
+        <For each={groups()} keyed={(group) => group.name}>
           {(group) => (
             <Show when={group().choices.length > 0}>
               <div role="group" aria-label={group().name || undefined}>
@@ -138,7 +139,7 @@ export function Picker(props: {
                 </Show>
                 <For each={group().choices} keyed={(choice) => choice.id}>
                   {(choice) => {
-                    const place = () => flat().indexOf(choice());
+                    const place = () => flat().findIndex((c) => c.id === choice().id);
                     return (
                       <a
                         class="picker-choice"

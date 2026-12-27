@@ -44,8 +44,10 @@ export function Avatar(props: {
         { large: props.large, robot: props.agent },
       ]}
       aria-hidden="true"
+      // Drawn by the style sheet, so that nobody selects or copies them with the name.
+      data-initials={props.agent ? undefined : initials(props.name || props.account)}
     >
-      {props.agent ? <Icon name="agent" /> : initials(props.name || props.account)}
+      {props.agent ? <Icon name="agent" /> : null}
     </span>
   );
 }

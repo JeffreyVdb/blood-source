@@ -4,6 +4,8 @@ import { FormError, SendButton, TextField } from './Field';
 import { createForm } from '../app/form';
 import { Icon } from './Icon';
 
+const FIELD = 'input:not([type=checkbox], [type=radio]), textarea, select';
+
 /**
  * A window above the page, open for as long as it exists: put it into a `<Show>`. The browser
  * keeps the focus inside, closes it on Escape, and gives the focus back to where it was.
@@ -19,6 +21,9 @@ export function Dialog(props: {
   let dialog: HTMLDialogElement | undefined;
   onSettled(() => {
     dialog?.showModal();
+    // Typing goes into the first field. Without one, a screen reader begins at the title.
+    const first = dialog?.querySelector<HTMLElement>(FIELD) ?? dialog?.querySelector('h2');
+    first?.focus();
     // Closing it, and not only taking it away, is what gives the focus back.
     return () => dialog?.close();
   });
@@ -37,7 +42,7 @@ export function Dialog(props: {
     >
       <div class="dialog-body">
         <header class={{ sr: props.kind === 'top' }}>
-          <h2 class="title" id={id}>
+          <h2 class="title" id={id} tabindex="-1">
             {props.title}
           </h2>
           <button

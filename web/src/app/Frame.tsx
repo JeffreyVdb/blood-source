@@ -97,7 +97,6 @@ export function Frame(props: ParentProps) {
         <button
           class="bar-search"
           type="button"
-          aria-label="Search and go to"
           aria-keyshortcuts="Control+K Meta+K"
           onClick={() => setOverlay('palette')}
         >
