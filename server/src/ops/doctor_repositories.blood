@@ -14,9 +14,16 @@ priv struct Known {
     /// Repositories with pushes that did not end.
     open: Vec<i64>,
     failing: Vec<Failing>,
+    /// Repositories whose commits could not be counted.
+    uncounted: Vec<Failing>,
+    /// How many have commits that nobody has counted yet.
+    never_counted: i64,
 }
 
-/// A repository whose maintenance does not work.
+/// The first version of the database that counts commits.
+priv const WITH_ACTIVITY: i64 = 4
+
+/// A repository with something that does not work.
 @derive(Eq, sql.Row)
 priv struct Failing {
     owner: str,
@@ -36,8 +43,9 @@ priv fn read_known(path: str) -> Known needs { csqlite.Sys } fails { csqlite.Fai
     defer csqlite.Pool.close(move pool)
     provide { csqlite.On(pool.handle()) } {
         try {
-            let out = Known { repositories: [], deleted: std.Set.new(), purges: std.Set.new(), open: [], failing: [] }
-            if sql"SELECT COALESCE(MAX(version), 0) FROM schema_migrations".scalar<i64>()? < WITH_REPOSITORIES { return out }
+            let out = Known { repositories: [], deleted: std.Set.new(), purges: std.Set.new(), open: [], failing: [], uncounted: [], never_counted: 0 }
+            let version = sql"SELECT COALESCE(MAX(version), 0) FROM schema_migrations".scalar<i64>()?
+            if version < WITH_REPOSITORIES { return out }
             out.repositories = sql"SELECT r.id, r.storage_key, a.name AS owner, r.name FROM repositories r JOIN accounts a ON a.id = r.owner_id ORDER BY r.id"
                 .query_as<KnownRepository>()?
             for n in sql"SELECT id FROM repositories WHERE deleted_at IS NOT NULL".query_as<Number>()? { out.deleted.insert(n.id) }
@@ -45,6 +53,12 @@ priv fn read_known(path: str) -> Known needs { csqlite.Sys } fails { csqlite.Fai
             for n in sql"SELECT DISTINCT repository_id AS id FROM pushes WHERE state = 'open'".query_as<Number>()? { out.open.push(n.id) }
             out.failing = sql"SELECT a.name AS owner, r.name, m.failures, m.last_error FROM maintenance m JOIN repositories r ON r.id = m.repository_id
                 JOIN accounts a ON a.id = r.owner_id WHERE m.failures > 0 AND r.deleted_at IS NULL ORDER BY r.id".query_as<Failing>()?
+            if version < WITH_ACTIVITY { return out }
+            out.uncounted = sql"SELECT a.name AS owner, r.name, w.failures, w.last_error FROM commit_count_work w JOIN repositories r ON r.id = w.repository_id
+                JOIN accounts a ON a.id = r.owner_id WHERE w.failures > 0 AND r.deleted_at IS NULL ORDER BY r.id".query_as<Failing>()?
+            out.never_counted = sql"SELECT COUNT(*) FROM repositories r JOIN refs f ON f.repository_id = r.id AND f.name = 'refs/heads/' || r.default_branch
+                WHERE r.deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM commit_tallies t WHERE t.repository_id = r.id)
+                AND NOT EXISTS (SELECT 1 FROM commit_count_work w WHERE w.repository_id = r.id AND w.failures > 0)".scalar<i64>()?
             out
         } catch {
             _ => fail csqlite.Control.last_failure(),
@@ -81,6 +95,14 @@ priv fn check_all_repositories(p: Patient, l: bs.store.Layout, running: bool, gi
         for f in known.failing {
             out.push(problem(name, "The maintenance of ${f.owner}/${f.name} has failed ${times(f.failures)}. The last reason: ${f.last_error ?? "unknown"} Until it works, the repository takes more space and gets slower.",
                 "Remove the reason, then run: blood-source maintenance run ${f.owner}/${f.name}"))
+        }
+        for f in known.uncounted {
+            out.push(problem(name, "Counting the commits of ${f.owner}/${f.name} has failed ${times(f.failures)}. The last reason: ${f.last_error ?? "unknown"} Until it works, its newest commits are missing on profiles.",
+                "Remove the reason, then run: blood-source activity rebuild ${f.owner}/${f.name}"))
+        }
+        if known.never_counted > 0 {
+            out.push(note(name, "The commits of ${count_of(known.never_counted.to_u64(), "repository", "repositories")} are not counted yet, so they are missing on profiles.",
+                if running { "You do not have to do anything. The server is counting them." } else { "Start the server. It counts them in the background." }))
         }
         if !running && !known.open.is_empty() {
             out.push(note(name, "A crash interrupted pushes to ${count_of(known.open.len(), "repository", "repositories")}.", "Start the server. It looks at what came of them before it serves anybody."))

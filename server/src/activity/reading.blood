@@ -1,0 +1,191 @@
+/// Answering when somebody was active. Every query asks which repositories the one who asks may see, so
+/// the numbers differ between viewers, and nothing says that there is more.
+namespace bs.activity
+
+/// What an account did in a period.
+@derive(Eq, Show)
+pub struct Overview {
+    /// The first and the last day of the period, as `YYYY-MM-DD`.
+    pub from: str,
+    pub to: str,
+    /// Only days with commits, the oldest first.
+    pub days: Vec<Day>,
+    pub total: i64,
+    pub longest_streak: Option<Streak>,
+    /// The years in which there are commits, whatever the period, the newest first.
+    pub years: Vec<i64>,
+}
+
+@derive(Eq, Show, std.Json)
+pub struct Day { pub date: str, pub commits: i64 }
+
+/// Days with commits, one after the other.
+@derive(Eq, Show, std.Json)
+pub struct Streak { pub days: i64, pub from: str, pub to: str }
+
+/// What an account did on one day.
+@derive(Eq, Show)
+pub struct OneDay {
+    pub day: str,
+    pub total: i64,
+    /// Those with the most commits first, at most [[MOST_REPOSITORIES]].
+    pub repositories: Vec<Share>,
+    /// Whether there are more repositories than these.
+    pub more: bool,
+}
+
+/// The commits of one day in one repository.
+@derive(sql.Row, Eq, Show)
+pub struct Share { pub owner: str, pub name: str, pub is_private: bool, pub commits: i64 }
+
+pub const MOST_REPOSITORIES: u64 = 100
+
+/// Which period somebody asks for.
+@derive(Copy, Eq, Show)
+pub enum Period {
+    /// 53 weeks that end today.
+    Recent,
+    /// From [[FIRST_YEAR]] to [[LAST_YEAR]].
+    Year(i64),
+}
+
+priv const RECENT_DAYS: i64 = 371
+
+/// `account` is the number of an account. For an organisation, the commits of everybody in its
+/// repositories count. `noreply` is what addresses on this server end with, such as
+/// `@noreply.git.example.com`.
+pub service Activity {
+    fn overview(who: bs.access.Subject, account: i64, noreply: str, period: Period) -> Overview fails { bs.accounts.Problem };
+    /// `day` is a number from [[parse_day]].
+    fn on_day(who: bs.access.Subject, account: i64, noreply: str, day: i64) -> OneDay fails { bs.accounts.Problem };
+}
+
+pub layer Activity.Live: Activity needs { sql.Db, std.sys.Clock, bs.accounts.Accounts } {
+    fn overview(who: bs.access.Subject, account: i64, noreply: str, period: Period) -> Overview fails { bs.accounts.Problem } {
+        look_over(who, account, noreply, period)?
+    }
+    fn on_day(who: bs.access.Subject, account: i64, noreply: str, day: i64) -> OneDay fails { bs.accounts.Problem } {
+        look_at_day(who, account, noreply, day)?
+    }
+}
+
+@derive(Copy, sql.Row)
+priv struct DayRow { day: i64, commits: i64 }
+
+priv fn look_over(who: bs.access.Subject, account: i64, noreply: str, period: Period) -> Overview needs { sql.Db, std.sys.Clock, bs.accounts.Accounts } fails { bs.accounts.Problem } {
+    let whose = commits_of(who, account, noreply)?
+    let now = today()
+    // In the east it may be tomorrow already. What is dated later than that is a mistake, and does not show.
+    let last = day_number(now + 1)
+    let (from, to) = match period {
+        .Recent => (day_number(now + 1 - RECENT_DAYS), last),
+        .Year(year) => (year * 10_000 + 101, year * 10_000 + 1231),
+    }
+    let rows: Vec<DayRow> = []
+    if whose is .Some(found) {
+        let until = std.num.min(to, last)
+        rows = bs.db.all<DayRow>(sql"SELECT c.day, SUM(c.commits) AS commits FROM ${with_days(found, from, until)} GROUP BY c.day ORDER BY c.day")?
+    }
+    if period == .Recent && (rows.is_empty() || rows[rows.len() - 1].day != last) { to = day_number(now) }
+    let total: i64 = 0
+    for r in rows { total += r.commits }
+    Overview {
+        from: day_text(from), to: day_text(to), days: [Day { date: day_text(r.day), commits: r.commits } for r in rows], total,
+        longest_streak: longest_streak([days_since_1970(r.day) for r in rows]),
+        years: if whose is .Some(found) { years_with(found, day_number(now) / 10_000 + 1, last)? } else { [] },
+    }
+}
+
+/// The longest run of days, and the last one of several. `days` go up.
+priv fn longest_streak(days: [i64]) -> Option<Streak> {
+    let (best, end) = (0i64, 0i64)
+    let run: i64 = 0
+    for i in 0..days.len() {
+        run = if i > 0 && days[i] == days[i - 1] + 1 { run + 1 } else { 1 }
+        if run >= best { best = run; end = days[i] }
+    }
+    if best == 0 { return .None }
+    .Some(Streak { days: best, from: day_text(day_number(end - best + 1)), to: day_text(day_number(end)) })
+}
+
+@derive(Copy, sql.Row)
+priv struct YearRow { year: i64 }
+
+/// It asks for each year whether there is a commit, because reading them all would take long.
+priv fn years_with(found: Commits, newest: i64, last: i64) -> Vec<i64> needs { sql.Db } fails { bs.accounts.Problem } {
+    let there = in_year(found, last)
+    let rows = bs.db.all<YearRow>(sql"WITH RECURSIVE years (year) AS (SELECT $newest UNION ALL SELECT year - 1 FROM years WHERE year > $FIRST_YEAR)
+        SELECT year FROM years WHERE EXISTS (SELECT 1 FROM $there) ORDER BY year DESC")?
+    [r.year for r in rows]
+}
+
+priv fn look_at_day(who: bs.access.Subject, account: i64, noreply: str, day: i64) -> OneDay needs { sql.Db, std.sys.Clock, bs.accounts.Accounts } fails { bs.accounts.Problem } {
+    let out = OneDay { day: day_text(day), total: 0, repositories: [], more: false }
+    let .Some(found) = commits_of(who, account, noreply)? else { return out }
+    if day > day_number(today() + 1) { return out }
+    let there = with_days(found, day, day)
+    let most = MOST_REPOSITORIES + 1
+    let rows = bs.db.all<Share>(sql"SELECT a.name AS owner, s.name, s.is_private, s.commits FROM
+        (SELECT r.id, r.owner_id, r.name, r.is_private, SUM(c.commits) AS commits FROM $there GROUP BY r.id ORDER BY commits DESC, r.id LIMIT $most) s
+        JOIN accounts a ON a.id = s.owner_id ORDER BY s.commits DESC, s.id")?
+    out.more = rows.len() > MOST_REPOSITORIES
+    if out.more {
+        out.total = bs.db.number(sql"SELECT COALESCE(SUM(c.commits), 0) FROM $there")?
+        rows.truncate(MOST_REPOSITORIES)
+    } else {
+        for r in rows { out.total += r.commits }
+    }
+    out.repositories = rows
+    out
+}
+
+/// The commits of an account that somebody may see, for queries: `r` is the repository, `t` its tally
+/// and `c` a day.
+priv struct Commits {
+    /// The addresses of a person or an agent, as numbers of `commit_addresses`.
+    addresses: Vec<i64>,
+    organisation: Option<i64>,
+    visible: sql.Query,
+}
+
+/// What stands behind `FROM`, for days from `from` to `to`. CROSS JOIN is a join in this order: without
+/// it, SQLite could begin with all repositories.
+priv fn with_days(c: Commits, from: i64, to: i64) -> sql.Query { where_days(c, sql"c.day BETWEEN $from AND $to") }
+
+/// The same for the year in the column `years.year`, until the day `last`.
+priv fn in_year(c: Commits, last: i64) -> sql.Query { where_days(c, sql"c.day BETWEEN years.year * 10000 AND MIN(years.year * 10000 + 9999, $last)") }
+
+priv fn where_days(c: Commits, days: sql.Query) -> sql.Query {
+    if c.organisation is .Some(id) {
+        return sql"repositories r CROSS JOIN commit_tallies t ON t.repository_id = r.id CROSS JOIN commit_counts c ON c.tally_id = t.id
+            WHERE r.owner_id = $id AND ${c.visible} AND $days"
+    }
+    let numbers = sql.join_queries([sql"$n" for n in c.addresses], ", ")
+    sql"commit_counts c CROSS JOIN commit_tallies t ON t.id = c.tally_id CROSS JOIN repositories r ON r.id = t.repository_id
+        WHERE c.address_id IN ($numbers) AND $days AND ${c.visible}"
+}
+
+@derive(sql.Row)
+priv struct Key { key: str }
+
+/// `None` if no commit has an address of the account.
+priv fn commits_of(who: bs.access.Subject, account: i64, noreply: str) -> Option<Commits> needs { sql.Db, bs.accounts.Accounts } fails { bs.accounts.Problem } {
+    let a = bs.accounts.Accounts.get(who, account)?
+    // A token without the scope is told so, instead of an empty year.
+    bs.accounts.require(who, .ReadRepository, .Repository(bs.access.Repository { is_private: false }))?
+    let visible = bs.access.visible_repositories(who)
+    if a.kind == .Organisation { return .Some(Commits { addresses: [], organisation: .Some(a.id), visible }) }
+    let keys: Vec<str> = []
+    let end = bs.accounts.email_key(noreply)
+    // An address on this server belongs to the account of that name, whoever confirmed it.
+    for row in bs.db.all<Key>(sql"SELECT address_key AS key FROM emails WHERE account_id = $account AND verified_at IS NOT NULL")? {
+        if !row.key.ends_with(end) { keys.push(row.key.clone()) }
+    }
+    for row in bs.db.all<Key>(sql"SELECT name_key AS key FROM accounts WHERE id = $account UNION SELECT name_key FROM account_redirects WHERE account_id = $account")? {
+        keys.push("${row.key}$end")
+    }
+    let wanted = sql.join_queries([sql"$k" for k in keys], ", ")
+    let addresses = bs.db.ids(sql"SELECT id FROM commit_addresses WHERE address_key IN ($wanted)")?
+    if addresses.is_empty() { return .None }
+    .Some(Commits { addresses, organisation: .None, visible })
+}

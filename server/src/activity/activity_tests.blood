@@ -1,0 +1,288 @@
+/// Days, counting with a real Git, and what is answered from it.
+namespace bs.activity
+
+bundle TestMachine = { std.sys.Host, std.os.Libc, csqlite.Sys, bs.vcs.Sys, std.Log.Null }
+
+priv const NOON: i64 = 1_772_366_400 // 2026-03-01T12:00:00Z
+
+priv fn on(seconds: i64, zone: i32) -> Option<i64> { day_of(bs.vcs.Authored { email: bs.vcs.Text.of("a@b"), seconds, zone }) }
+
+test "a commit belongs to the day of its author" {
+    assert on(NOON, 0) == .Some(20_260_301)
+    assert on(NOON, 719) == .Some(20_260_301) && on(NOON, 720) == .Some(20_260_302) && on(NOON, 840) == .Some(20_260_302)
+    assert on(NOON, -720) == .Some(20_260_301) && on(NOON, -721) == .Some(20_260_228)
+    assert on(1_709_164_800, 0) == .Some(20_240_229) && on(1, 0) == .Some(19_700_101)
+    // A zone that no place has is not believed.
+    assert on(NOON, 5999) == .Some(20_260_301) && on(NOON, -5999) == .Some(20_260_301)
+    // The years 1, 1969, 2100 and 9999, and a date that Git cannot read.
+    for bad in [-62_135_596_800i64, -1, 0, 4_102_444_800, 253_402_300_799, 999_999_999_999, std.i64.MAX, std.i64.MIN] { assert on(bad, 0) is .None }
+    assert on(1, -60) is .None && on(4_102_444_799, 0) == .Some(20_991_231) && on(4_102_444_799, 60) is .None
+}
+
+test "days are written and read" {
+    for d in [19_700_101i64, 20_240_229, 20_260_301, 20_991_231] { assert parse_day(day_text(d)) == .Some(d) && day_number(days_since_1970(d)) == d }
+    assert day_text(20_260_301) == "2026-03-01"
+    for bad in ["", "2026", "2026-3-1", "2026-02-29", "2026-13-01", "2026-00-10", "1969-12-31", "2100-01-01", "0001-01-01", "2026-03-01T00:00", "-026-03-01", " 2026-03-01"] {
+        assert (bad.clone(), parse_day(bad)) == (bad.clone(), Option<i64>.None)
+    }
+}
+
+test "the longest streak, and the last of several" {
+    assert longest_streak([]) is .None
+    let first = days_since_1970(20_231_230)
+    assert longest_streak([first]) == .Some(Streak { days: 1, from: "2023-12-30", to: "2023-12-30" })
+    assert longest_streak([first, first + 1, first + 2, first + 5, first + 6]) == .Some(Streak { days: 3, from: "2023-12-30", to: "2024-01-01" })
+    assert longest_streak([first, first + 1, first + 4, first + 5]) == .Some(Streak { days: 2, from: "2024-01-03", to: "2024-01-04" })
+}
+
+test "a failure is tried again later, and later each time" {
+    assert distance(1) == RETRY_MS && distance(2) == 2 * RETRY_MS && distance(11) == 1024 * RETRY_MS && distance(99) == bs.db.DAY
+}
+
+priv fn git() -> bs.vcs.Found needs { TestMachine } fails { bs.vcs.EngineProblem } {
+    bs.vcs.find_git(bs.vcs.EngineOptions { program: std.sys.Env.var("BLOOD_SOURCE_TEST_GIT") ?? "git" })?
+}
+
+priv const KEY: str = "0123456789abcdef0123456789abcdef"
+
+/// A person called ada, and a repository of theirs.
+priv fn furnish(l: bs.store.Layout, hash: bs.vcs.HashKind) -> bs.vcs.Repository needs { sql.Db, std.sys.Fs, bs.vcs.VersionControl } fails { sql.Error, std.sys.IoError, bs.vcs.Error } {
+    let _ = sql.migrate(bs.store.migrations())?
+    let _ = sql"INSERT INTO accounts (id, kind, name, name_key, created_at, updated_at) VALUES (1, 'person', 'Ada', 'ada', 1, 1)".exec()?
+    let _ = sql"INSERT INTO emails (account_id, address, address_key, is_primary, created_at) VALUES (1, 'Ada@example.org', 'ada@example.org', 1, 1)".exec()?
+    let _ = sql"INSERT INTO repositories (id, storage_key, owner_id, name, name_key, is_private, default_branch, created_at, updated_at)
+        VALUES (1, $KEY, 1, 'site', 'site', 0, 'main', 1, 1)".exec()?
+    let dir = l.repository(KEY)
+    std.sys.Fs.make_dir_all(std.path.parent(dir) ?? "/")?
+    bs.vcs.VersionControl.create(dir, bs.vcs.RefName.branch("main") ?? fail sql.Error.NotFound, hash)?
+}
+
+/// A commit by `email` on a day in March 2026.
+priv fn commit(repo: bs.vcs.Repository, parent: Option<bs.vcs.ObjectId>, email: str, day: i64) -> bs.vcs.ObjectId needs { bs.vcs.VersionControl } fails {
+    bs.vcs.Error, bs.vcs.EditProblem, sql.Error,
+} {
+    let who = bs.vcs.Person { name: bs.vcs.Text.of("x"), email: bs.vcs.Text.of(email), seconds: NOON + (day - 1) * 86_400, zone: 0 }
+    let name = if parent is .Some(p) { "f${p.hex()[0..12]}$day" } else { "first$day" }
+    let edits: Vec<bs.vcs.Edit> = [.Create { path: bs.vcs.TreePath.of(name) ?? fail sql.Error.NotFound, content: std.bytes.of_str(email), kind: .File }]
+    bs.vcs.VersionControl.commit(repo, bs.vcs.NewCommit { parent, edits: move edits, author: who.clone(), committer: who, message: "m" })?.commit
+}
+
+/// What a push writes down.
+priv fn push(branch: str, to: bs.vcs.ObjectId) -> i64 needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let (name, target) = ("refs/heads/$branch", to.hex())
+    let _ = sql"INSERT INTO refs (repository_id, name, target) VALUES (1, $name, $target) ON CONFLICT DO UPDATE SET target = excluded.target".exec()?
+    bs.events.record("push", .Some(1), .None, .None, "{}")?
+}
+
+/// Does everything that the thread would do now. Answers how many repositories it counted as a whole.
+priv fn catch_up(l: bs.store.Layout) -> u64 needs { Parts } fails { bs.accounts.Problem } {
+    let n: u64 = 0
+    let _ = follow(l)?
+    while next_behind()? is .Some(s) { bring_up(l, s)?; n += 1 }
+    while clear_some()? {}
+    n
+}
+
+@derive(sql.Row)
+priv struct Line { line: str }
+
+/// All counts, as `address day commits`.
+priv fn counted() -> str needs { sql.Db } fails { sql.Error } {
+    let all = sql"SELECT a.address_key || ' ' || (c.day % 100) || ' ' || c.commits AS line FROM commit_counts c JOIN commit_addresses a ON a.id = c.address_id
+        JOIN commit_tallies t ON t.id = c.tally_id WHERE t.repository_id = 1 ORDER BY a.address_key, c.day".query_as<Line>()?
+    std.text.join([x.line.clone() for x in all], ", ")
+}
+
+priv fn position() -> i64 needs { sql.Db } fails { sql.Error } { sql"SELECT position FROM event_consumers WHERE name = 'activity'".scalar<i64>()? }
+priv fn tally() -> i64 needs { sql.Db } fails { sql.Error } { sql"SELECT id FROM commit_tallies WHERE repository_id = 1".scalar<i64>()? }
+
+test "pushes add what is new, and everything else counts anew" {
+    provide { TestMachine } {
+        for hash in [bs.vcs.HashKind.Sha1, bs.vcs.HashKind.Sha256] {
+            let tmp = std.r#test.TempDir.with_prefix("activity")?
+            defer { tmp.close()? }
+            let l = bs.store.Layout.new(tmp.join("data")?)
+            provide { bs.vcs.Engine.Of(git()?), bs.vcs.Git, csqlite.Open("", .{ access: .Memory }) } {
+                let repo = furnish(l, hash)?
+                // Nothing there: nothing to do.
+                assert catch_up(l)? == 0 && counted()? == ""
+                let one = commit(repo, .None, "ada@example.org", 1)?
+                let two = commit(repo, .Some(one), "ADA@Example.org", 1)?
+                let _ = push("main", two)?
+                assert catch_up(l)? == 1 && counted()? == "ada@example.org 1 2"
+                let first = tally()?
+
+                // A push adds, and moves the position with it.
+                let three = commit(repo, .Some(two), "bob@example.org", 2)?
+                let last = push("main", three)?
+                assert !follow(l)? && counted()? == "ada@example.org 1 2, bob@example.org 2 1" && position()? == last
+                // The same events once more, as after a crash or a restore.
+                let _ = sql"UPDATE event_consumers SET position = 0".exec()?
+                assert !follow(l)? && catch_up(l)? == 0 && counted()? == "ada@example.org 1 2, bob@example.org 2 1" && tally()? == first
+                // Another branch does not count.
+                let side = commit(repo, .Some(one), "eve@example.org", 3)?
+                let _ = push("side", side)?
+                assert catch_up(l)? == 0 && counted()? == "ada@example.org 1 2, bob@example.org 2 1"
+
+                // A forced push.
+                let _ = push("main", side)?
+                assert follow(l)? && catch_up(l)? == 1 && counted()? == "ada@example.org 1 1, eve@example.org 3 1" && tally()? != first
+                assert sql"SELECT COUNT(*) FROM commit_tallies".scalar<i64>()? == 1 && sql"SELECT COUNT(*) FROM commit_addresses".scalar<i64>()? == 2
+                // Another default branch, one that is not there, and back.
+                let _ = push("next", three)?
+                for (branch, want) in [("next", "ada@example.org 1 2, bob@example.org 2 1"), ("none", ""), ("main", "ada@example.org 1 1, eve@example.org 3 1")] {
+                    let _ = sql"UPDATE repositories SET default_branch = $branch".exec()?
+                    let _ = bs.events.record("repository.updated", .Some(1), .None, .None, "{}")?
+                    let _ = catch_up(l)?
+                    assert (branch.clone(), counted()?) == (branch.clone(), want.clone())
+                }
+
+                // The commit up to which it counted is gone, and a row of the count too.
+                let gone = "1".repeat(two.hex().len())
+                let _ = sql"UPDATE commit_tallies SET counted_to = $gone".exec()?
+                let _ = sql"DELETE FROM commit_counts WHERE day % 100 = 3".exec()?
+                assert catch_up(l)? == 1 && counted()? == "ada@example.org 1 1, eve@example.org 3 1"
+                // Somebody asks for it.
+                let _ = sql"UPDATE commit_counts SET commits = 99".exec()?
+                assert catch_up(l)? == 0 && want(.Some("ADA/Site"))? == 1 && want(.Some("ada/other"))? == 0 && want(.Some("ada"))? == 0
+                assert progress(.None)?.left == 1 && catch_up(l)? == 1 && counted()? == "ada@example.org 1 1, eve@example.org 3 1"
+                assert progress(.Some("ada/site"))? == Progress { repositories: 1, left: 0, problems: [] }
+
+                // Pushed while it was deleted, then restored.
+                let _ = sql"UPDATE repositories SET deleted_at = 1, purge_after = 2".exec()?
+                let _ = push("main", three)?
+                assert catch_up(l)? == 0
+                let _ = sql"UPDATE repositories SET deleted_at = NULL, purge_after = NULL".exec()?
+                let _ = catch_up(l)?
+                assert counted()? == "ada@example.org 1 2, bob@example.org 2 1"
+                // Purged.
+                let _ = sql"DELETE FROM repositories".exec()?
+                assert catch_up(l)? == 0
+                for table in ["commit_tallies", "commit_counts", "commit_addresses", "commit_count_work"] {
+                    assert sql"SELECT COUNT(*) FROM ${sql.ident(table)}".scalar<i64>()? == 0
+                }
+            }
+        }
+    }
+}
+
+test "a repository that cannot be read waits, and says why" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("activity")?
+        defer { tmp.close()? }
+        let l = bs.store.Layout.new(tmp.join("data")?)
+        provide { bs.vcs.Engine.Of(git()?), bs.vcs.Git, csqlite.Open("", .{ access: .Memory }) } {
+            let repo = furnish(l, .Sha1)?
+            let _ = push("main", bs.vcs.ObjectId.parse("1".repeat(40)) ?? fail sql.Error.NotFound)?
+            assert catch_up(l)? == 1 && catch_up(l)? == 0 && counted()? == ""
+            let p = progress(.None)?
+            assert p.left == 0 && p.problems.len() == 1 && p.problems[0].repository == "Ada/site" && p.problems[0].reason != ""
+            // A push that helps is counted when it is tried again.
+            let one = commit(repo, .None, "ada@example.org", 1)?
+            let _ = push("main", one)?
+            assert catch_up(l)? == 0
+            let _ = sql"UPDATE commit_count_work SET last_error_at = last_error_at - $RETRY_MS".exec()?
+            assert catch_up(l)? == 1 && counted()? == "ada@example.org 1 1" && progress(.None)?.problems.is_empty()
+        }
+    }
+}
+
+test "more in one piece than fits into a transaction" {
+    provide { TestMachine, csqlite.Open("", .{ access: .Memory }) } {
+        let _ = sql.migrate(bs.store.migrations())?
+        let _ = sql"INSERT INTO commit_tallies (id, repository_id, counted_to) VALUES (7, NULL, '')".exec()?
+        for _ in 0..2 {
+            let pairs = new_pairs()?
+            for i in 0i64..2_500 {
+                add_author(mut pairs, bs.vcs.Authored { email: bs.vcs.Text.of("n${i % 1250}@example.org"), seconds: NOON, zone: 0 })
+                if pairs.all.len() >= PIECE { empty_into(mut pairs, 7)? }
+            }
+            // Neither an address nor a date that makes sense.
+            add_author(mut pairs, bs.vcs.Authored { email: bs.vcs.Text.of("x".repeat(400)), seconds: NOON, zone: 0 })
+            add_author(mut pairs, bs.vcs.Authored { email: bs.vcs.Text.of(""), seconds: NOON, zone: 0 })
+            add_author(mut pairs, bs.vcs.Authored { email: bs.vcs.Text.of("late@example.org"), seconds: 253_402_300_799, zone: 0 })
+            empty_into(mut pairs, 7)?
+        }
+        assert sql"SELECT SUM(commits) FROM commit_counts".scalar<i64>()? == 5_004 && sql"SELECT COUNT(*) FROM commit_counts".scalar<i64>()? == 1_251
+        assert sql"SELECT commits FROM commit_counts c JOIN commit_addresses a ON a.id = c.address_id WHERE a.address_key = ''".scalar<i64>()? == 4
+        let pieces: u64 = 0
+        while clear_some()? { pieces += 1 }
+        assert pieces == 3 && sql"SELECT COUNT(*) FROM commit_addresses".scalar<i64>()? == 0
+    }
+}
+
+/// Commits on one day, in repository 1.
+priv fn note(address: str, day: i64, commits: i64) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"INSERT OR IGNORE INTO commit_addresses (address_key) VALUES ($address)".exec()?
+    let _ = sql"INSERT INTO commit_counts (address_id, day, tally_id, commits) SELECT id, $day, 1, $commits FROM commit_addresses WHERE address_key = $address".exec()?
+}
+
+priv fn seen(period: Period) -> Overview needs { Activity } fails { bs.accounts.Problem } { Activity.overview(.Stranger, 1, "@noreply.Here", period)? }
+
+test "an account has the commits of its confirmed addresses and of those on this server" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("activity")?
+        defer { tmp.close()? }
+        provide { bs.vcs.Engine.Of(git()?), bs.vcs.Git, csqlite.Open("", .{ access: .Memory }), bs.accounts.Accounts.Live, Activity.Live } {
+            let _ = furnish(bs.store.Layout.new(tmp.join("data")?), .Sha1)?
+            let _ = sql"INSERT INTO commit_tallies (id, repository_id, counted_to) VALUES (1, 1, 'x')".exec()?
+            let now = today()
+            note("ada@example.org", 20_120_229, 5)?
+            note("ada@example.org", day_number(now), 2)?
+            note("bob@example.org", day_number(now), 50)?
+            // Not confirmed yet.
+            assert seen(.Recent)? == Overview { from: day_text(day_number(now - 370)), to: day_text(day_number(now)), days: [], total: 0, longest_streak: .None, years: [] }
+            let _ = sql"UPDATE emails SET verified_at = 1".exec()?
+            let year = day_number(now) / 10_000
+            let recent = seen(.Recent)?
+            assert recent.total == 2 && recent.days == [Day { date: day_text(day_number(now)), commits: 2 }] && recent.years == [year, 2012]
+            let old = seen(.Year(2012))?
+            assert old.from == "2012-01-01" && old.to == "2012-12-31" && old.days == [Day { date: "2012-02-29", commits: 5 }] && old.years == [year, 2012]
+
+            // The addresses here, also under an earlier name. A confirmed one of somebody else does not count.
+            let _ = sql"INSERT INTO account_redirects (name_key, account_id, created_at) VALUES ('lovelace', 1, 1)".exec()?
+            let _ = sql"INSERT INTO emails (account_id, address, address_key, verified_at, created_at) VALUES (1, 'bob@noreply.here', 'bob@noreply.here', 1, 1)".exec()?
+            note("ada@noreply.here", day_number(now), 10)?
+            note("lovelace@noreply.here", day_number(now - 1), 20)?
+            note("bob@noreply.here", day_number(now), 1000)?
+            let recent = seen(.Recent)?
+            assert recent.total == 32 && recent.longest_streak == .Some(Streak { days: 2, from: day_text(day_number(now - 1)), to: day_text(day_number(now)) })
+
+            // Tomorrow has begun in the east. The day after has not, anywhere.
+            note("ada@example.org", day_number(now + 2), 100)?
+            assert seen(.Recent)?.total == 32 && seen(.Recent)?.to == day_text(day_number(now))
+            assert Activity.on_day(.Stranger, 1, "@noreply.here", day_number(now + 2))?.total == 0
+            note("ada@example.org", day_number(now + 1), 100)?
+            assert seen(.Recent)?.total == 132 && seen(.Recent)?.to == day_text(day_number(now + 1))
+
+            let day = Activity.on_day(.Stranger, 1, "@noreply.here", day_number(now))?
+            assert day == OneDay {
+                day: day_text(day_number(now)), total: 12, repositories: [Share { owner: "Ada", name: "site", is_private: false, commits: 12 }], more: false,
+            }
+            assert Activity.on_day(.Stranger, 1, "@noreply.here", 20_000_101)?.repositories.is_empty()
+            assert (try Activity.overview(.Stranger, 9, "@noreply.here", .Recent)) is .Err(.NotFound)
+            let _ = sql"UPDATE repositories SET is_private = 1".exec()?
+            assert seen(.Recent)?.total == 0 && seen(.Recent)?.years.is_empty() && Activity.on_day(.Stranger, 1, "@noreply.here", day_number(now))?.total == 0
+        }
+    }
+}
+
+@derive(sql.Row)
+priv struct Step { detail: str }
+
+test "reading begins with the addresses, or with the repositories of an organisation" {
+    provide { TestMachine, csqlite.Open("", .{ access: .Memory }) } {
+        let _ = sql.migrate(bs.store.migrations())?
+        let person = Commits { addresses: [1, 2], organisation: .None, visible: bs.access.visible_repositories(.Stranger) }
+        let group = Commits { addresses: [], organisation: .Some(1), visible: bs.access.visible_repositories(.Stranger) }
+        for (found, wanted) in [
+            (person, ["SEARCH c USING PRIMARY KEY (address_id=? AND day>? AND day<?)", "SEARCH t USING INTEGER PRIMARY KEY", "SEARCH r USING INTEGER PRIMARY KEY"]),
+            (group, ["SEARCH r USING INDEX repositories_by_name (owner_id=?)", "SEARCH t USING", "SEARCH c USING COVERING INDEX commit_counts_by_tally (tally_id=? AND day>? AND day<?)"]),
+        ] {
+            let plan = sql"EXPLAIN QUERY PLAN SELECT c.day, SUM(c.commits) FROM ${with_days(found, 20_250_101, 20_251_231)} GROUP BY c.day".query_as<Step>()?
+            let steps = std.text.join([s.detail.clone() for s in plan], "; ")
+            for w in wanted { assert (steps.clone(), steps.contains(w)) == (steps.clone(), true) }
+            assert (steps.clone(), steps.contains("SCAN")) == (steps.clone(), false)
+        }
+    }
+}

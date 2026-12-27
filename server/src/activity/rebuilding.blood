@@ -1,0 +1,59 @@
+/// `blood-source activity rebuild`: what was counted is thrown away and counted again.
+namespace bs.activity
+
+/// How far that is. It is asked for again until nothing is left.
+@derive(Eq, Show, std.Json)
+pub struct Progress {
+    /// How many repositories were meant.
+    pub repositories: i64,
+    /// How many of them still wait for their turn.
+    pub left: i64,
+    /// Those that could not be counted, at most [[MOST_PROBLEMS]]. The server tries them again later.
+    pub problems: Vec<Unreadable>,
+}
+
+/// A repository that could not be counted.
+@derive(sql.Row, Eq, Show, std.Json)
+pub struct Unreadable {
+    /// Its owner and its name.
+    pub repository: str,
+    pub reason: str,
+}
+
+priv const MOST_PROBLEMS: i64 = 100
+
+/// Which repositories a name means: `OWNER/NAME`, or all without one.
+priv fn meant(name: Option<str>) -> sql.Query {
+    let .Some(text) = name else { return sql"(r.deleted_at IS NULL)" }
+    let parts = text.split("/")
+    if parts.len() != 2 { return sql"(0 = 1)" }
+    let (owner, key) = (bs.names.key(parts[0]), bs.names.key(parts[1]))
+    sql"(r.deleted_at IS NULL AND r.name_key = $key AND r.owner_id IN (SELECT id FROM accounts WHERE name_key = $owner AND deleted_at IS NULL))"
+}
+
+/// Asks for a new count, which the server makes soon. A restart does not forget it. Answers how many
+/// repositories that are.
+pub fn want(name: Option<str>) -> i64 needs { sql.Db } fails { bs.accounts.Problem } {
+    let which = meant(name)
+    bs.db.run(sql"INSERT INTO commit_count_work (repository_id, is_wanted) SELECT r.id, 1 FROM repositories r WHERE $which
+        ON CONFLICT (repository_id) DO UPDATE SET is_wanted = 1, failures = 0, last_error = NULL, last_error_at = NULL")?
+}
+
+pub fn progress(name: Option<str>) -> Progress needs { sql.Db } fails { bs.accounts.Problem } {
+    let which = meant(name)
+    Progress {
+        repositories: bs.db.number(sql"SELECT COUNT(*) FROM repositories r WHERE $which")?,
+        left: bs.db.number(sql"SELECT COUNT(*) FROM commit_count_work w JOIN repositories r ON r.id = w.repository_id WHERE w.is_wanted = 1 AND w.failures = 0 AND $which")?,
+        problems: bs.db.all<Unreadable>(sql"SELECT a.name || '/' || r.name AS repository, COALESCE(w.last_error, 'unknown') AS reason
+            FROM commit_count_work w JOIN repositories r ON r.id = w.repository_id JOIN accounts a ON a.id = r.owner_id
+            WHERE w.failures > 0 AND $which ORDER BY r.id LIMIT $MOST_PROBLEMS")?,
+    }
+}
+
+/// Does what [[want]] asked for in this process, for a command when no server runs.
+pub fn count_wanted(l: bs.store.Layout, name: Option<str>) -> Progress needs { Parts } fails { bs.accounts.Problem } {
+    let which = meant(name)
+    for s in states(sql"(w.is_wanted = 1 AND $which)")? { bring_up(l, s)? }
+    while clear_some()? {}
+    progress(name)?
+}

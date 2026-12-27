@@ -139,6 +139,8 @@ priv fn decisions() -> Vec<(str, u16, u16)> {
 
         // Of another account.
         ("GET /api/v1/users/{username}/orgs", 200, 200),
+        ("GET /api/v1/users/{username}/heatmap", 200, 200),
+        ("GET /api/blood-source/v1/accounts/{username}/activity", 200, 200),
         ("GET /api/v1/users/{username}/keys", 401, 403),
         ("GET /api/v1/users/{username}/tokens", 401, 403),
         ("POST /api/v1/users/{username}/tokens", 401, 403),
