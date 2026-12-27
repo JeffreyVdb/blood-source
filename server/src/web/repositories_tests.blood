@@ -147,6 +147,8 @@ priv fn repository_decisions() -> Vec<(str, u16, u16, u16, u16)> {
         ("DELETE /board/columns/{column}", 401, 403, 204, 204),
         ("PUT /board/cards/{number}", 401, 403, 200, 200),
         ("DELETE /board/cards/{number}", 401, 403, 204, 204),
+        ("GET /issues/{number}/mentions", 200, 200, 200, 200),
+        ("POST /rendered", 401, 200, 200, 200),
         // The same board, as Gitea's projects.
         ("GET /projects", 200, 200, 200, 200),
         ("POST /projects", 401, 403, 409, 409),
@@ -190,7 +192,7 @@ priv fn repository_decisions() -> Vec<(str, u16, u16, u16, u16)> {
 /// Every field that any of them needs.
 priv const REPOSITORY_BODY: str = r#"{"description":"x","new_owner":"acme","permission":"read","new_branch_name":"more","name":"newer","tag_name":"v2","content":"dHdvCg==",
     "sha":"5626abf0f72e58d7a153368ba57db4c673c0e171","files":[{"operation":"create","path":"n","content":""}],
-    "title":"Board","order":[-3,-2,-1],"column":-1,"column_ids":[-3,-2,-1],"column_id":-1}"#
+    "title":"Board","order":[-3,-2,-1],"column":-1,"column_ids":[-3,-2,-1],"column_id":-1,"text":"x"}"#
 
 /// The line of the table for `r`. An address that ends with a name with slashes has two routes and one line.
 priv fn line_of(r: Route) -> str {

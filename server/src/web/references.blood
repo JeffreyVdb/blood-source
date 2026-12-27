@@ -1,0 +1,55 @@
+/// What speaks of an issue, and how a text will look, at addresses of our own.
+///
+///     GET  /api/blood-source/v1/repos/{owner}/{repo}/issues/{number}/mentions?page=&limit=
+///     POST /api/blood-source/v1/repos/{owner}/{repo}/rendered    {"text"} becomes {"html"}
+namespace bs.web.references
+
+priv const MENTIONS: u32 = 1
+priv const RENDERED: u32 = 2
+
+/// As long as the text of an issue may be. In JSON, a character can take six times as much.
+priv const MOST_TEXT: u64 = 65_536
+priv const MOST_BODY: u64 = MOST_TEXT * 6 + 1024
+
+pub fn routes() -> Vec<bs.web.Route> {
+    let base = "/api/blood-source/v1/repos/{owner}/{repo}"
+    [
+        bs.web.Route { method: .Get, path: "$base/issues/{number}/mentions", id: MENTIONS },
+        bs.web.Route { method: .Post, path: "$base/rendered", id: RENDERED, policy: http.RoutePolicy { max_body: .Some(MOST_BODY) } },
+    ]
+}
+
+@derive(std.Json)
+priv struct TextSent { text: str }
+@derive(std.Json)
+priv struct Rendered { html: str }
+
+/// `kind` is `issue`, `merge` or `commit`. A commit has `commit`, and the others have `number`, `title` and `state`.
+@derive(std.Json)
+priv struct MentionShape {
+    kind: str, repository: str, number: Option<i64>, title: Option<str>, state: Option<str>, commit: Option<str>, closes: bool, by: Option<str>, at: str,
+}
+
+pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    if id == RENDERED {
+        let at = bs.web.repository_at(call, .Discuss)?
+        let text = bs.web.read_large_json<TextSent>(mut call, MOST_BODY)?.text
+        if text.len() > MOST_TEXT { fail bs.web.refuse(422, .BadField { field: "text" }) }
+        let html = bs.web.from_work(try bs.references.References.render(at.who, at.it.id, text, bs.web.site_url(call)))?
+        bs.web.reply_json(mut call, 200, Rendered { html })?
+        return
+    }
+    let at = bs.web.repository_at(call, .ReadIssues)?
+    let page = bs.web.wanted_page(call)
+    let found = bs.web.from_work(try bs.references.References.mentions(at.who, at.it.id, bs.web.number(call, "number")?, page))?
+    bs.web.set_page_headers(mut call, page, found.total)
+    bs.web.reply_json(mut call, 200, [shape(m) for m in found.items])?
+}
+
+priv fn shape(m: bs.references.Mention) -> MentionShape {
+    let state = if m.commit is .Some(_) { Option<str>.None } else { Option.Some(if m.is_merged { "merged" } else if m.is_closed { "closed" } else { "open" }) }
+    MentionShape {
+        kind: if m.commit is .Some(_) { "commit" } else if m.is_merge { "merge" } else { "issue" }, repository: "${m.owner}/${m.name}", number: m.number,
+        title: m.title.clone(), state, commit: m.commit.clone(), closes: m.closes, by: m.by.clone(), at: bs.web.time_text(m.at),
+    }
+}

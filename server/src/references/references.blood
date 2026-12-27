@@ -11,8 +11,124 @@ pub struct Source {
     pub issue: i64,
     /// The entry in the timeline. `None` for the text of the issue itself.
     pub entry: Option<i64>,
+    /// The address of this server, such as `https://code.example`. Without it, addresses in the text do not count.
+    pub site: str = "",
 }
+
+/// Something that speaks of an issue: another issue, a merge request, or a commit.
+@derive(sql.Row, Eq, Show)
+pub struct Mention {
+    pub owner: str,
+    pub name: str,
+    /// `None` for a commit.
+    pub number: Option<i64>,
+    pub title: Option<str>,
+    pub is_merge: bool,
+    pub is_closed: bool,
+    pub is_merged: bool,
+    /// `None` for an issue.
+    pub commit: Option<str>,
+    /// Whether it says that it closes the issue.
+    pub closes: bool,
+    pub by: Option<str>,
+    pub at: i64,
+}
+
+/// Texts with links, and who speaks of an issue. Everything is for whoever looks: what they may not know of
+/// stays the text that it is, just like what does not exist.
+pub service References {
+    /// What speaks of an issue, the oldest first. An issue is there once, however often it does.
+    fn mentions(who: bs.access.Subject, repository: i64, number: i64, page: bs.db.Page) -> bs.db.Listed<Mention> fails { bs.work.Failure };
+    /// Markdown of an issue or comment as HTML that is safe to put into our page. `site` as in [[Source]].
+    fn render(who: bs.access.Subject, repository: i64, text: str, site: str) -> str fails { bs.work.Failure };
+    /// The same for many texts of one repository, such as all comments of a page. Much faster than one by one.
+    fn render_all(who: bs.access.Subject, repository: i64, texts: Vec<str>, site: str) -> Vec<str> fails { bs.work.Failure };
+}
+
+pub layer References.Live: References needs { sql.Db, bs.repositories.Places, bs.vcs.VersionControl } {
+    fn mentions(who: bs.access.Subject, repository: i64, number: i64, page: bs.db.Page) -> bs.db.Listed<Mention> fails { bs.work.Failure } { list_mentions(who, repository, number, page)? }
+    fn render(who: bs.access.Subject, repository: i64, text: str, site: str) -> str fails { bs.work.Failure } { render_texts(who, repository, [text.clone()], site)?[0].clone() }
+    fn render_all(who: bs.access.Subject, repository: i64, texts: Vec<str>, site: str) -> Vec<str> fails { bs.work.Failure } { render_texts(who, repository, texts, site)? }
+}
+
+@derive(Copy, sql.Row)
+priv struct Row { id: i64, target_id: i64, closes: bool }
 
 /// Brings the references of a text up to date, in the transaction that saves it. Only what `who` may read
 /// becomes a reference. Text that names something else says nothing about it, not even that it is missing.
-pub fn scan(who: bs.access.Subject, from: Source, text: str) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } { () }
+///
+/// What stays in the text keeps its reference, also if whoever changed the text may not read what it means.
+/// For a merge request, give title and body: what it closes is said in either.
+pub fn scan(who: bs.access.Subject, from: Source, text: str) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let wanted = wanted_in(markdown.candidates(text, from.site), from.site)
+    // What each text means, whether `who` may know or not. Nobody is told.
+    let closes: std.Map<i64, bool> = std.Map.new()
+    let by_word: std.Map<str, bool> = std.Map.new()
+    for w in wanted { by_word.insert(w.text.clone(), w.closes) }
+    for m in issues_meant(from.repository, wanted, sql"(1 = 1)")? {
+        if m.id == from.issue { continue }
+        closes.insert(m.id, (closes.lookup(m.id) ?? false) || (by_word.lookup(m.word) ?? false))
+    }
+    let there: std.Set<i64> = std.Set.new()
+    for old in bs.work.all<Row>(sql"SELECT id, target_id, closes FROM issue_references WHERE from_issue_id = ${from.issue} AND from_timeline_id IS ${from.entry}")? {
+        let id = old.id
+        if closes.lookup(old.target_id) is .Some(now) {
+            let _ = there.insert(old.target_id)
+            if now != old.closes { let _ = bs.work.run(sql"UPDATE issue_references SET closes = $now WHERE id = $id")? }
+        } else { let _ = bs.work.run(sql"DELETE FROM issue_references WHERE id = $id")? }
+    }
+    let at = bs.db.now()
+    let by = who.account_id()
+    let done: std.Set<i64> = std.Set.new()
+    for m in issues_meant(from.repository, wanted, bs.access.repositories_with_visible_issues(who))? {
+        if m.id == from.issue || there.contains(m.id) || !done.insert(m.id) { continue }
+        let is_closing = closes.lookup(m.id) ?? false
+        let _ = bs.work.run(sql"INSERT INTO issue_references (target_id, from_repository_id, from_issue_id, from_timeline_id, closes, actor_id, created_at)
+            VALUES (${m.id}, ${from.repository}, ${from.issue}, ${from.entry}, $is_closing, $by, $at)")?
+    }
+}
+
+/// The open issues that merging a merge request closes, in the transaction that merges: those its title or
+/// text names behind a word such as `closes`, as [[scan]] wrote down, if `who` may close them now. Comments
+/// close nothing.
+pub fn to_close(who: bs.access.Subject, merge: i64) -> Vec<i64> needs { sql.Db } fails { bs.work.Failure } {
+    let named = bs.work.all<Target>(sql"SELECT DISTINCT i.id, i.repository_id, i.author_id FROM issue_references f JOIN issues i ON i.id = f.target_id
+        WHERE f.from_issue_id = $merge AND f.from_timeline_id IS NULL AND f.closes = 1
+        AND i.is_merge = 0 AND i.closed_at IS NULL AND ${is_there()} ORDER BY i.id")?
+    let out: Vec<i64> = []
+    for t in named { if may_close(who, t)? { out.push(t.id) } }
+    out
+}
+
+@derive(Copy, sql.Row)
+priv struct Target { id: i64, repository_id: i64, author_id: i64 }
+
+/// As for closing by hand: whoever may manage issues, and the author.
+priv fn may_close(who: bs.access.Subject, t: Target) -> bool needs { sql.Db } fails { bs.work.Failure } {
+    let found = bs.repositories.look_up(who, t.repository_id) catch { e => fail bs.work.Failure.Database(e) }
+    let .Some(k) = found else { return false }
+    if bs.access.decide(who, .ManageIssues, .Repository(k.facts)) is .Allow { return true }
+    who.account_id() == .Some(t.author_id) && bs.access.decide(who, .Discuss, .Repository(k.facts)) is .Allow
+}
+
+priv fn list_mentions(who: bs.access.Subject, repository: i64, number: i64, page: bs.db.Page) -> bs.db.Listed<Mention> needs { sql.Db } fails { bs.work.Failure } {
+    let _ = bs.work.allowed(who, repository, .ReadIssues)?
+    let issue = bs.work.ids(sql"SELECT i.id FROM issues i WHERE i.repository_id = $repository AND i.number = $number AND ${is_there()}")?
+    if issue.is_empty() { fail bs.work.Failure.NotFound }
+    let target = issue[0]
+    // `r` is where it was said, and `i` the issue that says it.
+    let from = sql"FROM issue_references f JOIN repositories r ON r.id = f.from_repository_id LEFT JOIN issues i ON i.id = f.from_issue_id
+        LEFT JOIN timeline t ON t.id = f.from_timeline_id
+        WHERE f.target_id = $target AND CASE WHEN f.commit_id IS NOT NULL THEN ${bs.access.visible_repositories(who)}
+            ELSE t.deleted_at IS NULL AND ${is_there()} AND ${bs.access.repositories_with_visible_issues(who)} END"
+    let total = bs.work.number(sql"SELECT COUNT(DISTINCT COALESCE(f.commit_id || ' ' || f.from_repository_id, f.from_issue_id)) $from")?
+    let items = bs.work.all<Mention>(sql"WITH said AS (
+            SELECT MIN(f.id) AS id, MAX(f.closes) AS closes $from GROUP BY COALESCE(f.commit_id || ' ' || f.from_repository_id, f.from_issue_id)
+        )
+        SELECT o.name AS owner, r.name, i.number, i.title, COALESCE(i.is_merge, 0) AS is_merge, i.closed_at IS NOT NULL AS is_closed,
+            m.merged_at IS NOT NULL AS is_merged, f.commit_id AS \"commit\", said.closes, a.name AS \"by\", f.created_at AS at
+        FROM said JOIN issue_references f ON f.id = said.id JOIN repositories r ON r.id = f.from_repository_id JOIN accounts o ON o.id = r.owner_id
+        LEFT JOIN issues i ON i.id = f.from_issue_id LEFT JOIN merge_requests m ON m.issue_id = i.id LEFT JOIN accounts a ON a.id = f.actor_id
+        ORDER BY f.id LIMIT ${page.size()} OFFSET ${page.offset()}")?
+    bs.db.Listed { items, total }
+}

@@ -217,6 +217,7 @@ priv fn put_image(mut p: Page, place: Place, dest: [u8], alt: [u8], title: Optio
             put_lone(mut p, .Img, true, attrs.view_of())
         }
         .Outside => {
+            flush(mut p)
             need_cell(mut p)
             space_out(mut p)
             let link = p.links == 0

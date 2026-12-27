@@ -51,6 +51,8 @@ priv const STATUSES: u32 = 55
 priv const PROTECTION: u32 = 56
 priv const HOOKS: u32 = 57
 priv const WORK: u32 = 58
+// The board, references and templates.
+priv const REFERENCES: u32 = 59
 
 /// How many ids a subject has. Its own ids are smaller than this.
 priv const IDS: u32 = 1000
@@ -78,6 +80,7 @@ pub bundle Services = {
     bs.oversight.Oversight,
     // The board, references and templates.
     bs.board.Board,
+    bs.references.References,
 }
 
 /// What exists once for the whole server, because all its threads and ways in have to share it.
@@ -152,6 +155,7 @@ priv fn all_routes() -> Vec<Route> {
     add_subject(mut all, ISSUES, bs.web.issues.routes())
     add_subject(mut all, LABELS, bs.web.labels.routes())
     add_subject(mut all, BOARD, bs.web.board.routes())
+    add_subject(mut all, REFERENCES, bs.web.references.routes())
     add_subject(mut all, PULLS, bs.web.pulls.routes())
     add_subject(mut all, REVIEWS, bs.web.reviews.routes())
     add_subject(mut all, STATUSES, bs.web.statuses.routes())
@@ -216,6 +220,7 @@ priv fn dispatch(mut call: httpd.Call, subject: u32, id: u32) needs { Services }
         ISSUES => bs.web.issues.handle(mut call, id)?,
         LABELS => bs.web.labels.handle(mut call, id)?,
         BOARD => bs.web.board.handle(mut call, id)?,
+        REFERENCES => bs.web.references.handle(mut call, id)?,
         PULLS => bs.web.pulls.handle(mut call, id)?,
         REVIEWS => bs.web.reviews.handle(mut call, id)?,
         STATUSES => bs.web.statuses.handle(mut call, id)?,
@@ -272,6 +277,7 @@ pub layer Site(db: bs.store.Handle, setup: Setup): httpd.Site needs {
             bs.oversight.Oversight.Live,
             // The board, references and templates.
             bs.board.Board.Live,
+            bs.references.References.Live,
         } {
             let failed = try answer(mut call)
             if failed is .Err(e) { reply_failure(mut call, e)? }

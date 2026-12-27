@@ -1,0 +1,283 @@
+/// References in a text, such as `#4`, `@name` or the id of a commit, as links.
+///
+/// This package knows nothing of issues or people. A caller first asks [[candidates]] what in a text looks like
+/// a reference, finds out what each of them is, and gives [[render_linked]] an address for those that there are.
+/// The others stay the text that they were. Both go through the text with the same writer, so they cannot
+/// disagree about what is code, and in code nothing counts.
+namespace markdown
+
+@derive(Copy, Eq, Show)
+pub enum Kind {
+    /// `#4`, `!4` or `owner/name#4`.
+    Number
+    /// `@name`.
+    Name
+    /// 7 to 64 hexadecimal digits in lower case.
+    Commit
+    /// An address that begins with the one of the site.
+    Address
+}
+
+@derive(Eq, Show)
+pub struct Candidate {
+    pub kind: Kind
+    /// As it stands in the text.
+    pub text: str
+    /// Behind a word such as `closes`, at least once.
+    pub closes: bool
+}
+
+/// What a candidate leads to.
+pub struct Target {
+    pub href: str
+    pub title: str = ""
+    /// Shown instead of a bare address.
+    pub text: Option<str> = .None
+}
+
+/// More in one text stay text.
+pub const MOST_CANDIDATES: u64 = 500
+
+/// What looks like a reference in a text, in order, each once. `site` is such as `https://code.example`, or
+/// empty if addresses do not count.
+pub fn candidates(source: str, site: str) -> Vec<Candidate> {
+    if source.len > MOST_SOURCE { return [] }
+    let p = page_new(source.len * 2 + 256, source.len * 8 + MOST_SOURCE)
+    p.linking = Linking { is_on: true, site: site.clone() }
+    read_page(mut p, Place { links: "/", images: "/", folder: "" }, source)
+    let out: Vec<Candidate> = []
+    for c in p.linking.found { out.push(c.clone()) }
+    out
+}
+
+/// Renders a text like [[render]], with a link for each candidate that `targets` has, by its text. Boxes of
+/// tasks get their number as `data-task`, for [[ticked]].
+pub fn render_linked(source: str, place: Place, site: str, move targets: std.Map<str, Target>) -> str {
+    if source.len > MOST_SOURCE { return plain_readme(source) }
+    // The links are ours and not of the text, so the page may grow by them.
+    let p = page_new(source.len * 2 + 256, source.len * 8 + MOST_SOURCE * 4)
+    p.linking = Linking { is_on: true, site: site.clone(), targets: move targets }
+    read_page(mut p, place, source)
+    if p.full { return plain_readme(source) }
+    p.out.into_str_lossy()
+}
+
+/// The text with the box number `n` ticked or not, counted from 0 as in `data-task`. `None` if there is no such box.
+///
+/// Which `[ ]` in the text is that box, only reading the text as Markdown tells: others can stand in code. So
+/// every possible place gets a number, and the text is read once for each bit of those numbers, with the boxes
+/// ticked whose number has it. Then the box says itself which place it is.
+pub fn ticked(source: str, n: u64, done: bool) -> Option<str> {
+    if source.len > MOST_SOURCE { return .None }
+    let s: [u8] = source
+    let places: Vec<u64> = []
+    for i in 0..s.len {
+        if s[i] == '[' && i + 2 < s.len && s[i + 2] == ']' && (s[i + 1] == ' ' || s[i + 1] == 'x' || s[i + 1] == 'X')
+            && i > 0 && (s[i - 1] == ' ' || s[i - 1] == '\t') && (i + 3 == s.len || is_blank(s[i + 3..i + 4])) { places.push(i + 1) }
+    }
+    let count = boxes_of(source).len()
+    if n >= count { return .None }
+    // Counted from 1, so that a box that is at none of the places is noticed.
+    let which: u64 = 0
+    let bit: u64 = 1
+    while bit <= places.len() {
+        let probe = std.bytes.Bytes.with_capacity(s.len)
+        let from: u64 = 0
+        for k in 0..places.len() {
+            probe.push_bytes(s[from..places[k]])
+            probe.push_byte(if (k + 1) / bit % 2 == 1 { 'x' } else { ' ' })
+            from = places[k] + 1
+        }
+        probe.push_bytes(s[from..s.len])
+        let boxes = boxes_of(probe.into_str_lossy())
+        if boxes.len() != count { return .None }
+        if boxes[n] { which += bit }
+        bit *= 2
+    }
+    if which == 0 || which > places.len() { return .None }
+    let at = places[which - 1]
+    let out = std.bytes.Bytes.with_capacity(s.len)
+    out.push_bytes(s[0..at])
+    out.push_byte(if done { 'x' } else { ' ' })
+    out.push_bytes(s[at + 1..s.len])
+    .Some(out.into_str_lossy())
+}
+
+/// The boxes of a text in order: whether each is ticked.
+pub fn boxes_of(source: str) -> Vec<bool> {
+    if source.len > MOST_SOURCE { return [] }
+    let p = page_new(source.len * 2 + 256, source.len * 8 + MOST_SOURCE)
+    p.linking = Linking { is_on: true, site: "" }
+    read_page(mut p, Place { links: "/", images: "/", folder: "" }, source)
+    p.linking.boxes.clone()
+}
+
+/// The part of a [[Page]] that is about links to references.
+priv struct Linking {
+    /// Off for files, whose output has none of this.
+    priv is_on: bool = false
+    priv site: str = ""
+    priv targets: std.Map<str, Target> = std.Map.new()
+    /// Text that was not written yet. `md` gives it in pieces, and a reference can lie across two.
+    priv waiting: std.bytes.Bytes = std.bytes.Bytes.new()
+    priv found: Vec<Candidate> = []
+    /// Where each text is in `found`.
+    priv known: std.Map<str, u64> = std.Map.new()
+    priv boxes: Vec<bool> = []
+    /// How long the output was behind a word such as `closes`, for the address that may follow.
+    priv closing_at: u64 = 0
+}
+
+/// Whether text at this place can have references: not in code, and not in a link.
+priv fn may_link(p: Page) -> bool {
+    if !p.linking.is_on || p.links > 0 { return false }
+    for o in p.open { if o.el is .Code | .Pre | .Kbd | .Samp | .Tt { return false } }
+    true
+}
+
+/// Writes the text that waits. Everything that writes something else calls this before.
+priv fn flush(mut p: Page) {
+    if p.linking.waiting.len() == 0 { return }
+    let text = std.bytes.Bytes.new()
+    text.push_bytes(p.linking.waiting.view_of())
+    p.linking.waiting.clear()
+    let s = text.view_of()
+    let done: u64 = 0
+    while next_token(s, done) is .Some(t) {
+        put_escaped(s[done..t.from], mut p.out)
+        let word = std.text.from_utf8_lossy(s[t.from..t.to])
+        notice(mut p, t.kind, word, t.closes)
+        if p.linking.targets.get_view(word) is .Some(target) {
+            put_target(mut p.out, t.kind, target.href, target.title, word)
+        } else { put_escaped(s[t.from..t.to], mut p.out) }
+        done = t.to
+    }
+    put_escaped(s[done..s.len], mut p.out)
+    p.linking.closing_at = if is_closing(s, s.len) { p.out.len() } else { 0 }
+    if p.out.len() > p.most { p.full = true }
+}
+
+priv fn put_target(mut out: std.bytes.Bytes, kind: Kind, href: str, title: str, shown: str) {
+    out.push_str("<a class=\"")
+    out.push_str(match kind { .Name => "mention", .Commit => "commit", _ => "reference" })
+    out.push_byte('"')
+    put_attr(mut out, "href", href)
+    if title != "" { put_attr(mut out, "title", title) }
+    out.push_byte('>')
+    put_escaped(shown, mut out)
+    out.push_str("</a>")
+}
+
+priv fn notice(mut p: Page, kind: Kind, text: str, closes: bool) {
+    if p.linking.known.lookup(text) is .Some(k) {
+        if closes { p.linking.found[k].closes = true }
+        return
+    }
+    let k = p.linking.found.len()
+    if k >= MOST_CANDIDATES { return }
+    p.linking.known.insert(text.clone(), k)
+    p.linking.found.push(Candidate { kind, text: text.clone(), closes })
+}
+
+/// Looks at the address of a link. Answers whether it was written, which is for bare addresses only.
+priv fn meet_address(mut p: Page, dest: [u8], is_bare: bool) -> bool {
+    if !p.linking.is_on || p.full || p.images > 0 { return false }
+    flush(mut p)
+    let site = p.linking.site.clone()
+    if site == "" || dest.len > MOST_ADDRESS || !may_link(p) || dest.len <= site.len || !std.bytes.starts_with(dest, site) || dest[site.len] != '/' { return false }
+    let word = std.text.from_utf8_lossy(dest)
+    notice(mut p, .Address, word, p.linking.closing_at > 0 && p.linking.closing_at == p.out.len())
+    if !is_bare { return false }
+    let (href, title, shown) = if p.linking.targets.get_view(word) is .Some(t) { (t.href.clone(), t.title.clone(), t.text.clone() ?? word.clone()) } else { return false }
+    need_cell(mut p)
+    put_target(mut p.out, .Address, href, title, shown)
+    if p.out.len() > p.most { p.full = true }
+    true
+}
+
+// What looks like a reference
+
+@derive(Copy)
+priv struct Token { priv from: u64, priv to: u64, priv kind: Kind, priv closes: bool }
+
+priv const LONGEST_NAME: u64 = 100
+
+/// The next reference in `s` at `start` or behind it.
+priv fn next_token(s: [u8], start: u64) -> Option<Token> {
+    let i = start
+    while i < s.len {
+        let c = s[i]
+        if c == '#' || c == '!' {
+            if number_end(s, i + 1) is .Some(to) && token_start(s, start, i) is .Some(from) {
+                return .Some(Token { from, to, kind: .Number, closes: is_closing(s, from) })
+            }
+        } else if c == '@' {
+            if mention_end(s, start, i) is .Some(to) { return .Some(Token { from: i, to, kind: .Name, closes: false }) }
+        } else if is_hex(c) && (i == 0 || is_free(s[i - 1])) {
+            let to = i
+            while to < s.len && is_hex(s[to]) { to += 1 }
+            let whole = to == s.len || (!is_word(s[to]) && s[to] != '-' && s[to] != '@' && !(s[to] == '.' && to + 1 < s.len && is_word(s[to + 1])))
+            if whole && to - i >= 7 && to - i <= 64 && !is_path(s, to) { return .Some(Token { from: i, to, kind: .Commit, closes: false }) }
+            // A long run of digits is not read again from each of them.
+            i = to
+            continue
+        }
+        i += 1
+    }
+    .None
+}
+
+priv fn is_hex(c: u8) -> bool { (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') }
+/// Letters of other scripts are none here: in some, nobody writes blanks.
+priv fn is_word(c: u8) -> bool { std.text.is_ascii_alnum(c) || c == '_' }
+priv fn is_name(c: u8) -> bool { is_word(c) || c == '-' || c == '.' }
+/// Whether a reference can begin behind this.
+priv fn is_free(c: u8) -> bool { !is_name(c) && c != '#' && c != '/' && c != '&' && c != '@' && c != '!' }
+/// `abcdef0/x`, which is a path or a repository.
+priv fn is_path(s: [u8], at: u64) -> bool { at < s.len && (s[at] == '/' || s[at] == '#') }
+
+/// The end of a number without leading zeros at `at`.
+priv fn number_end(s: [u8], at: u64) -> Option<u64> {
+    let to = at
+    while to < s.len && s[to] >= '0' && s[to] <= '9' && to - at < 16 { to += 1 }
+    if to == at || s[at] == '0' || (to < s.len && is_word(s[to])) { .None } else { .Some(to) }
+}
+
+/// Where a reference begins whose `#` is at `at`: there, or at the owner before it.
+priv fn token_start(s: [u8], start: u64, at: u64) -> Option<u64> {
+    if at == 0 || is_free(s[at - 1]) { return .Some(at) }
+    let slash = at
+    while slash > start && is_name(s[slash - 1]) && at - slash <= LONGEST_NAME { slash -= 1 }
+    if slash == at || slash <= start || s[slash - 1] != '/' { return .None }
+    slash -= 1
+    let from = slash
+    while from > start && is_name(s[from - 1]) && slash - from <= LONGEST_NAME { from -= 1 }
+    if from == slash || (from > 0 && !is_free(s[from - 1])) { .None } else { .Some(from) }
+}
+
+/// The end of the name behind an `@` at `at`. An address of email has none, and `@team/name` neither.
+priv fn mention_end(s: [u8], start: u64, at: u64) -> Option<u64> {
+    if at > 0 && !is_free(s[at - 1]) { return .None }
+    let to = at + 1
+    if to >= s.len || !std.text.is_ascii_alnum(s[to]) { return .None }
+    while to < s.len && is_name(s[to]) && to - at <= LONGEST_NAME { to += 1 }
+    if to < s.len && (is_name(s[to]) || s[to] == '/' || s[to] == '@') { return .None }
+    // The end of a sentence.
+    while !std.text.is_ascii_alnum(s[to - 1]) && s[to - 1] != '_' { to -= 1 }
+    .Some(to)
+}
+
+/// Whether one of the words that close stands directly before `at`, with a blank and perhaps a colon.
+priv fn is_closing(s: [u8], at: u64) -> bool {
+    let to = at
+    while to > 0 && (s[to - 1] == ' ' || s[to - 1] == '\t' || s[to - 1] == '\n') { to -= 1 }
+    if to == at { return false }
+    if to > 0 && s[to - 1] == ':' { to -= 1 }
+    let from = to
+    while from > 0 && std.text.is_ascii_alpha(s[from - 1]) && to - from <= 8 { from -= 1 }
+    if from > 0 && (is_name(s[from - 1]) || s[from - 1] == '@' || s[from - 1] == '#' || s[from - 1] == '/') { return false }
+    match lower_of(s[from..to]) {
+        "close" | "closes" | "closed" | "fix" | "fixes" | "fixed" | "resolve" | "resolves" | "resolved" => true,
+        _ => false,
+    }
+}
