@@ -81,7 +81,7 @@ Below `/api/blood-source/v1`:
 
 ## In the browser
 
-- **Before any script runs**, the browser already fetches what the page needs: the `Link` headers name its data and the session, and the HTML has `modulepreload` for the code of a repository's first page (`web/build/early.ts`). The tests check that nothing is fetched twice.
+- **Before any script runs**, the browser already fetches what the page needs: the `Link` headers name its data and the session (not on a 404), and the HTML has `modulepreload` for the code of a repository's first page (`web/build/early.ts`). The tests check that nothing is fetched twice.
 - **Router and cache.** `web/src/api/page.ts` keeps the last answers by address in memory. A page that is there shows at once, and is asked for again in the background. What differs replaces it, without moving what somebody reads.
 - **Intent.** Pointing at a link for a moment, focusing it, or touching it fetches the page's data and code. Clicking then shows it without a wait.
 - **No spinners for fast answers.** While a page loads, the one before stays. After 200 ms a thin bar shows that something happens; after a second, a placeholder in the shape of the page.

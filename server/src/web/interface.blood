@@ -23,8 +23,8 @@ priv fn reply_interface(mut call: httpd.Call) needs { Services } fails { httpd.E
     if bs.assets.Files.find(call.raw_path()) is .Some(_) { is_page = false }
     if is_page && is_plain_address(call) {
         let parts = parts_of(call.raw_path())
-        if has_data(parts) { let _ = headers.push("Link", fetch_early(call)) }
-        if status == 200 && is_missing(call, parts) { status = 404 }
+        // What is hidden answers exactly as what is not there: without a header that names it.
+        if is_missing(call, parts) { if status == 200 { status = 404 } } else if has_data(parts) { let _ = headers.push("Link", fetch_early(call)) }
     }
     call.start_sized(status, headers, length)?
     a.each_part { part => call.write(part)? }?
