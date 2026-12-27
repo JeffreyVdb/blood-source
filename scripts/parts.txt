@@ -41,3 +41,4 @@ required file tests/web/run.py
 required file tests/crash/run.py
 required file tests/activity/run.py
 required file tests/board/run.py
+required file tests/references/run.py
