@@ -167,3 +167,13 @@ pub fn note_use(t: Known) needs { sql.Db, std.sys.Clock } {
     // Reading has to work also while the database cannot write, so a failure here stops nobody.
     let _ = (try bs.db.run(sql"UPDATE tokens SET last_used_at = $now WHERE id = ${t.id}")).ok()
 }
+
+/// The most days that a token with an end can be valid.
+pub const MOST_DAYS: i64 = 3650
+
+/// When a token made now ends that is valid for `days`.
+pub fn end_after(days: Option<i64>) -> Option<i64> needs { std.sys.Clock } fails { bs.accounts.Problem } {
+    let .Some(n) = days else { return .None }
+    if n < 1 || n > MOST_DAYS { fail bs.accounts.Problem.BadExpiry { most_days: .Some(MOST_DAYS) } }
+    .Some(bs.db.now() + n * bs.db.DAY)
+}

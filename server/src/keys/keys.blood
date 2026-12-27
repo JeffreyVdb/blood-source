@@ -19,8 +19,9 @@ pub struct Key {
 pub service Keys {
     /// `line` is what a .pub file has. Without a title, its comment becomes the title.
     fn add(who: bs.access.Subject, account: i64, title: Option<str>, line: str) -> Key fails { bs.accounts.Problem };
-    /// The newest first.
+    /// The newest first. Reading them is possible with a token, changing them is not.
     fn list(who: bs.access.Subject, account: i64, page: bs.db.Page) -> bs.db.Listed<Key> fails { bs.accounts.Problem };
+    fn get(who: bs.access.Subject, account: i64, key: i64) -> Key fails { bs.accounts.Problem };
     fn delete(who: bs.access.Subject, account: i64, key: i64) fails { bs.accounts.Problem };
     /// For sshd, which asks with the type and the base64 that a client offered. `None` also when
     /// the account may not sign in.
@@ -33,11 +34,16 @@ pub layer Keys.Live: Keys needs { sql.Db, std.sys.Clock, bs.secrets.Secrets } {
         bs.db.write(|tx: u64| -> Key { provide { sql.InTx(tx) } { add_in(who, account, title, line)? } })?
     }
     fn list(who: bs.access.Subject, account: i64, page: bs.db.Page) -> bs.db.Listed<Key> fails { bs.accounts.Problem } {
-        let _ = bs.accounts.load_managed(who, account)?
+        require_reading(who, account)?
         let total = bs.db.number(sql"SELECT count(*) FROM ssh_keys WHERE account_id = $account")?
         let items = bs.db.all<Key>(sql"SELECT ${columns()} FROM ssh_keys k WHERE k.account_id = $account
             ORDER BY k.id DESC LIMIT ${page.size()} OFFSET ${page.offset()}")?
         bs.db.Listed { items, total }
+    }
+    fn get(who: bs.access.Subject, account: i64, key: i64) -> Key fails { bs.accounts.Problem } {
+        require_reading(who, account)?
+        let found = find(key)?
+        if move found is .Some(k) && k.account_id == account { k } else { fail bs.accounts.Problem.NotFound }
     }
     fn delete(who: bs.access.Subject, account: i64, key: i64) fails { bs.accounts.Problem } {
         let _ = bs.accounts.load_managed(who, account)?
@@ -49,6 +55,11 @@ pub layer Keys.Live: Keys needs { sql.Db, std.sys.Clock, bs.secrets.Secrets } {
         bs.db.first<Key>(sql"SELECT ${columns()} FROM ssh_keys k JOIN accounts a ON a.id = k.account_id
             WHERE k.fingerprint = ${fingerprint(key)} AND k.kind = ${key.kind} AND k.content = ${key.content} AND ${bs.accounts.acting()}")?
     }
+}
+
+priv fn require_reading(who: bs.access.Subject, account: i64) needs { sql.Db } fails { bs.accounts.Problem } {
+    let a = bs.accounts.load_user(account)?
+    bs.accounts.require(who, .ReadOwnAccount, .Account { id: a.id, belongs_to: a.owner_id })?
 }
 
 priv fn columns() -> sql.Query { sql.frag("k.id, k.account_id, k.title, k.kind, k.content, k.fingerprint, k.created_at, k.last_used_at") }

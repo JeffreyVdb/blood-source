@@ -155,3 +155,7 @@ priv fn accept_in(code: str, newcomer: Newcomer, hash: str) -> bs.accounts.Accou
     use_up(invitation.id, made.id)?
     made
 }
+
+/// The address to send to somebody. The code stands behind `#`, which browsers keep to themselves,
+/// so it gets into no log. `site` is scheme and host.
+pub fn link(site: str, code: str) -> str { "$site/invite#$code" }

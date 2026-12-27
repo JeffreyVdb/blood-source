@@ -169,6 +169,11 @@ test "a key belongs to one account, and sshd finds it while the account may sign
         assert Keys.add(me, ada, .Some("Work"), rsa([1, 0, 1], 2048))?.title == "Work"
         assert Keys.add(me, ada, .None, rsa([1, 0, 1], 3072))?.title == "ssh-rsa"
         assert Keys.list(me, ada, bs.db.Page {})?.total == 2 && Keys.list(me, helper, bs.db.Page {})?.items == [key.clone()]
+        // A token can read them, and nobody else can.
+        assert Keys.get(bs.fixtures.with_token(ada, ["read:user"])?, helper, key.id)? == key
+        assert why(try Keys.get(me, ada, key.id)) == .Some(.NotFound)
+        assert why(try Keys.get(bs.fixtures.signed_in(bob)?, helper, key.id)) == .Some(.Refused(.Permission))
+        assert why(try Keys.list(.Stranger, helper, bs.db.Page {})) == .Some(.Refused(.SignIn))
 
         assert Keys.for_sshd(key.kind, key.content)? == .Some(key.clone())
         for (kind, content) in [("ssh-rsa", key.content.clone()), (key.kind.clone(), "AAAA"), ("", ""), (key.kind.clone(), "${key.content} x\ny")] {

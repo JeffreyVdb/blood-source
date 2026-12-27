@@ -7,6 +7,8 @@ pub struct NewOrganisation {
     pub name: str,
     pub full_name: str = "",
     pub description: str = "",
+    pub website: str = "",
+    pub location: str = "",
     pub is_private: bool = false,
 }
 
@@ -20,6 +22,21 @@ pub struct Member {
     /// Whether everybody may see the membership.
     pub is_public: bool,
     pub created_at: i64,
+    pub description: str,
+    pub website: str,
+    pub location: str,
+    /// When the account was created, not the membership.
+    pub account_created_at: i64,
+}
+
+/// Which members a list has. The defaults are all that somebody may see.
+@derive(Copy, Eq, Show)
+pub struct MemberFilter {
+    pub role: Option<bs.access.Role> = .None,
+    /// To ask whether this one is a member.
+    pub account: Option<i64> = .None,
+    /// Only those who made it public.
+    pub is_public: bool = false,
 }
 
 /// One organisation of an account.
@@ -32,6 +49,10 @@ pub struct Membership {
     pub is_private: bool,
     pub role: bs.access.Role,
     pub is_public: bool,
+    pub website: str,
+    pub location: str,
+    /// When the organisation was created, not the membership.
+    pub created_at: i64,
 }
 
 /// Organisations and who belongs to them. An organisation always has an owner who can act: a
@@ -40,7 +61,7 @@ pub service Organisations {
     /// Every person may. `owner` is the first member, and normally the one who asks.
     fn create(who: bs.access.Subject, owner: i64, organisation: NewOrganisation) -> bs.accounts.Account fails { bs.accounts.Problem };
     /// Outsiders get the members who made that public.
-    fn members(who: bs.access.Subject, organisation: i64, page: bs.db.Page) -> bs.db.Listed<Member> fails { bs.accounts.Problem };
+    fn members(who: bs.access.Subject, organisation: i64, filter: MemberFilter, page: bs.db.Page) -> bs.db.Listed<Member> fails { bs.accounts.Problem };
     /// The organisations of an account, as far as `who` may know of them.
     fn of_account(who: bs.access.Subject, account: i64, page: bs.db.Page) -> bs.db.Listed<Membership> fails { bs.accounts.Problem };
     /// An agent can join only where its person is, and with no higher role.
@@ -58,8 +79,8 @@ pub layer Organisations.Live: Organisations needs { sql.Db, std.sys.Clock } {
     fn create(who: bs.access.Subject, owner: i64, organisation: NewOrganisation) -> bs.accounts.Account fails { bs.accounts.Problem } {
         bs.db.write(|tx: u64| -> bs.accounts.Account { provide { sql.InTx(tx) } { create_in(who, owner, organisation)? } })?
     }
-    fn members(who: bs.access.Subject, organisation: i64, page: bs.db.Page) -> bs.db.Listed<Member> fails { bs.accounts.Problem } {
-        list_members(who, organisation, page)?
+    fn members(who: bs.access.Subject, organisation: i64, filter: MemberFilter, page: bs.db.Page) -> bs.db.Listed<Member> fails { bs.accounts.Problem } {
+        list_members(who, organisation, filter, page)?
     }
     fn of_account(who: bs.access.Subject, account: i64, page: bs.db.Page) -> bs.db.Listed<Membership> fails { bs.accounts.Problem } {
         list_of_account(who, account, page)?
@@ -91,8 +112,9 @@ priv fn create_in(who: bs.access.Subject, owner: i64, o: NewOrganisation) -> bs.
     let person = bs.accounts.load_user(owner)?
     bs.accounts.require(who, .WriteOwnAccount, .Account { id: person.id, belongs_to: person.owner_id })?
     if person.kind != .Person || person.disabled_at is .Some(_) { fail bs.accounts.Problem.WrongKind }
-    let NewOrganisation { name, full_name, description, is_private } = o.clone()
-    let made = bs.accounts.insert(bs.accounts.Draft { kind: .Organisation, name, full_name, description, is_private }, who.account_id())?
+    let NewOrganisation { name, full_name, description, website, location, is_private } = o.clone()
+    let draft = bs.accounts.Draft { kind: .Organisation, name, full_name, description, website, location, is_private }
+    let made = bs.accounts.insert(draft, who.account_id())?
     insert_member(made.id, owner, .Owner)?
     made
 }
@@ -102,13 +124,16 @@ priv fn insert_member(organisation: i64, account: i64, role: bs.access.Role) nee
         VALUES($organisation, $account, ${role.word()}, ${bs.db.now()})", .AlreadyMember)?
 }
 
-priv fn list_members(who: bs.access.Subject, organisation: i64, page: bs.db.Page) -> bs.db.Listed<Member> needs { sql.Db } fails { bs.accounts.Problem } {
+priv fn list_members(who: bs.access.Subject, organisation: i64, filter: MemberFilter, page: bs.db.Page) -> bs.db.Listed<Member> needs { sql.Db } fails { bs.accounts.Problem } {
     let target = load(who, organisation)?
-    let all = bs.accounts.may(who, .ReadMembers, target)
+    let all = bs.accounts.may(who, .ReadMembers, target) && !filter.is_public
+    let role: Option<str> = if filter.role is .Some(r) { .Some(r.word()) } else { .None }
     let wanted = sql"FROM organisation_members m JOIN accounts a ON a.id = m.account_id
-        WHERE m.organisation_id = $organisation AND a.deleted_at IS NULL AND ($all OR m.is_public = 1)"
+        WHERE m.organisation_id = $organisation AND a.deleted_at IS NULL AND ($all OR m.is_public = 1)
+            AND ($role IS NULL OR m.role = $role) AND (${filter.account} IS NULL OR a.id = ${filter.account})"
     let total = bs.db.number(sql"SELECT count(*) $wanted")?
-    let items = bs.db.all<Member>(sql"SELECT a.id, a.name, a.full_name, a.kind, m.role, m.is_public, m.created_at $wanted
+    let items = bs.db.all<Member>(sql"SELECT a.id, a.name, a.full_name, a.kind, m.role, m.is_public, m.created_at,
+            a.description, a.website, a.location, a.created_at AS account_created_at $wanted
         ORDER BY a.name_key LIMIT ${page.size()} OFFSET ${page.offset()}")?
     bs.db.Listed { items, total }
 }
@@ -121,7 +146,8 @@ priv fn list_of_account(who: bs.access.Subject, account: i64, page: bs.db.Page) 
         WHERE m.account_id = $account AND o.deleted_at IS NULL AND (${v.sees_all} OR (m.is_public = 1 AND o.is_private = 0)
             OR EXISTS (SELECT 1 FROM organisation_members w WHERE w.organisation_id = o.id AND w.account_id = ${v.member}))"
     let total = bs.db.number(sql"SELECT count(*) $wanted")?
-    let items = bs.db.all<Membership>(sql"SELECT o.id, o.name, o.full_name, o.description, o.is_private, m.role, m.is_public $wanted
+    let items = bs.db.all<Membership>(sql"SELECT o.id, o.name, o.full_name, o.description, o.is_private, m.role, m.is_public,
+            o.website, o.location, o.created_at $wanted
         ORDER BY o.name_key LIMIT ${page.size()} OFFSET ${page.offset()}")?
     bs.db.Listed { items, total }
 }

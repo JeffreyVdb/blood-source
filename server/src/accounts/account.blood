@@ -109,6 +109,8 @@ pub struct Draft {
     pub name: str,
     pub full_name: str = "",
     pub description: str = "",
+    pub website: str = "",
+    pub location: str = "",
     pub owner_id: Option<i64> = .None,
     pub is_admin: bool = false,
     pub is_private: bool = false,
@@ -116,16 +118,18 @@ pub struct Draft {
 
 /// Creates an account, in a transaction of the caller. `by` is who did it, for the record.
 pub fn insert(draft: Draft, by: Option<i64>) -> Account needs { sql.Db, std.sys.Clock } fails { Problem } {
-    let Draft { kind, name, full_name, description, owner_id, is_admin, is_private } = draft.clone()
+    let Draft { kind, name, full_name, description, website, location, owner_id, is_admin, is_private } = draft.clone()
     check_name(name)?
     check_text("full name", full_name, MOST_IN_FULL_NAME)?
     check_text("description", description, MOST_IN_DESCRIPTION)?
+    check_text("location", location, MOST_IN_LOCATION)?
+    check_website(website)?
     let key = bs.names.key(name)
     let now = bs.db.now()
     // The name leads to the new account from now on.
     let _ = bs.db.run(sql"DELETE FROM account_redirects WHERE name_key = $key")?
-    let id = bs.db.insert(sql"INSERT INTO accounts(kind, name, name_key, full_name, description, owner_id, is_admin, is_private, created_at, updated_at)
-        VALUES(${kind.word()}, $name, $key, $full_name, $description, $owner_id, $is_admin, $is_private, $now, $now) RETURNING id", .NameTaken)?
+    let id = bs.db.insert(sql"INSERT INTO accounts(kind, name, name_key, full_name, description, website, location, owner_id, is_admin, is_private, created_at, updated_at)
+        VALUES(${kind.word()}, $name, $key, $full_name, $description, $website, $location, $owner_id, $is_admin, $is_private, $now, $now) RETURNING id", .NameTaken)?
     record("account.created", by, id)?
     load(id)?
 }
