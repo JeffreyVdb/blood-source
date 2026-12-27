@@ -198,11 +198,11 @@ pub layer Git: VersionControl needs { Machine, std.sys.Clock } {
     fn set_default_branch(repo: Repository, branch: RefName) fails { Error } { write_default_branch(repo, branch)? }
     fn is_empty(repo: Repository) -> bool fails { Error } { has_no_refs(repo)? }
 
-    fn list_refs(repo: Repository, query: RefQuery) -> RefPage fails { Error } { page_of_refs(repo, query)? }
+    fn list_refs(repo: Repository, query: RefQuery) -> RefPage fails { Error } { in_room(repo, { r => try page_of_refs(r, query) })? }
     fn read_ref(repo: Repository, name: RefName) -> Option<Ref> fails { Error } { one_ref(repo, name)? }
     fn all_refs(repo: Repository) -> AllRefs fails { Error } { read_all_refs(repo)? }
     fn ahead_behind(repo: Repository, names: Vec<RefName>, base: ObjectId) -> Vec<Option<AheadBehind>> fails { Error } {
-        distances(repo, names, base)?
+        in_room(repo, { r => try distances(r, names, base) })?
     }
     fn change_refs(repo: Repository, changes: Vec<RefChange>, message: str) fails { Error, RefProblem } { update_refs(repo, changes, message)? }
     fn sync_push(repo: Repository, names: Vec<RefName>) fails { Error } {
@@ -210,75 +210,75 @@ pub layer Git: VersionControl needs { Machine, std.sys.Clock } {
         sync_objects(repo)?
         sync_refs(repo, names)?
     }
-    fn resolve(repo: Repository, rev: Revision) -> ObjectId fails { Error } { find_commit(repo, rev)? }
+    fn resolve(repo: Repository, rev: Revision) -> ObjectId fails { Error } { in_room(repo, { r => try find_commit(r, rev) })? }
 
     fn directory(repo: Repository, commit: ObjectId, path: TreePath, most: u64) -> Directory fails { Error } {
-        read_directory(repo, commit, path, most)?
+        in_room(repo, { r => try read_directory(r, commit, path, most) })?
     }
-    fn list_tree(repo: Repository, root: ObjectId, query: TreeQuery) -> TreePage fails { Error } { page_of_tree(repo, root, query)? }
-    fn paths(repo: Repository, commit: ObjectId, most: u64) -> PathPage fails { Error } { list_paths(repo, commit, most)? }
-    fn find(repo: Repository, commit: ObjectId, path: TreePath) -> Option<Entry> fails { Error } { find_entry(repo, commit, path)? }
+    fn list_tree(repo: Repository, root: ObjectId, query: TreeQuery) -> TreePage fails { Error } { in_room(repo, { r => try page_of_tree(r, root, query) })? }
+    fn paths(repo: Repository, commit: ObjectId, most: u64) -> PathPage fails { Error } { in_room(repo, { r => try list_paths(r, commit, most) })? }
+    fn find(repo: Repository, commit: ObjectId, path: TreePath) -> Option<Entry> fails { Error } { in_room(repo, { r => try find_entry(r, commit, path) })? }
     fn last_commits(repo: Repository, commit: ObjectId, path: TreePath, limit_ms: u64) -> LastCommits fails { Error } {
-        find_last_commits(repo, commit, path, limit_ms)?
+        in_room(repo, { r => try find_last_commits(r, commit, path, limit_ms) })?
     }
     fn last_change(repo: Repository, commit: ObjectId, path: TreePath, limit_ms: u64) -> Option<ObjectId> fails { Error } {
-        find_last_change(repo, commit, path, limit_ms)?
+        in_room(repo, { r => try find_last_change(r, commit, path, limit_ms) })?
     }
-    fn read_file(repo: Repository, file: ObjectId, from: u64, most: u64) -> FilePart fails { Error } { read_file_part(repo, file, from, most)? }
+    fn read_file(repo: Repository, file: ObjectId, from: u64, most: u64) -> FilePart fails { Error } { in_room(repo, { r => try read_file_part(r, file, from, most) })? }
     fn open_file(repo: Repository, file: ObjectId) -> Stream fails { Error } { stream_file(repo, file)? }
     fn open_archive(repo: Repository, commit: ObjectId, format: ArchiveFormat, folder: str) -> Stream fails { Error } {
         stream_archive(repo, commit, format, folder)?
     }
 
-    fn commits(repo: Repository, ids: Vec<ObjectId>) -> Vec<Commit> fails { Error } { read_commits(repo, ids)? }
-    fn read_tag(repo: Repository, id: ObjectId) -> Tag fails { Error } { read_annotated_tag(repo, id)? }
-    fn history(repo: Repository, query: HistoryQuery) -> History fails { Error } { read_history(repo, query)? }
-    fn walk(repo: Repository, query: WalkQuery) -> Walk fails { Error } { walk_nodes(repo, query)? }
-    fn entry_of(repo: Repository, trunk: ObjectId, tip: ObjectId, limit_ms: u64) -> Option<ObjectId> fails { Error } { find_entry_of(repo, trunk, tip, limit_ms)? }
+    fn commits(repo: Repository, ids: Vec<ObjectId>) -> Vec<Commit> fails { Error } { in_room(repo, { r => try read_commits(r, ids) })? }
+    fn read_tag(repo: Repository, id: ObjectId) -> Tag fails { Error } { in_room(repo, { r => try read_annotated_tag(r, id) })? }
+    fn history(repo: Repository, query: HistoryQuery) -> History fails { Error } { in_room(repo, { r => try read_history(r, query) })? }
+    fn walk(repo: Repository, query: WalkQuery) -> Walk fails { Error } { in_room(repo, { r => try walk_nodes(r, query) })? }
+    fn entry_of(repo: Repository, trunk: ObjectId, tip: ObjectId, limit_ms: u64) -> Option<ObjectId> fails { Error } { in_room(repo, { r => try find_entry_of(r, trunk, tip, limit_ms) })? }
     fn holders(repo: Repository, id: ObjectId, kind: RefKind, most: u64, limit_ms: u64) -> Option<Holders> fails { Error } {
-        find_holders(repo, id, kind, most, limit_ms)?
+        in_room(repo, { r => try find_holders(r, id, kind, most, limit_ms) })?
     }
     fn apart(repo: Repository, refs: Vec<(RefName, ObjectId)>, base: ObjectId, limit_ms: u64) -> Option<Vec<Option<AheadBehind>>> fails { Error } {
-        find_apart(repo, refs, base, limit_ms)?
+        in_room(repo, { r => try find_apart(r, refs, base, limit_ms) })?
     }
-    fn read_tags(repo: Repository, ids: Vec<ObjectId>) -> Vec<Option<Tag>> fails { Error } { read_tags(repo, ids)? }
+    fn read_tags(repo: Repository, ids: Vec<ObjectId>) -> Vec<Option<Tag>> fails { Error } { in_room(repo, { r => try read_tags(r, ids) })? }
     fn read_files(repo: Repository, ids: Vec<ObjectId>, each: u64, total: u64) -> Vec<Option<Vec<u8>>> fails { Error } {
-        read_blobs(repo, ids, each, total)?
+        in_room(repo, { r => try read_blobs(r, ids, each, total) })?
     }
-    fn sizes(repo: Repository, ids: Vec<ObjectId>) -> Vec<Option<u64>> fails { Error } { read_sizes(repo, ids)? }
-    fn find_commits(repo: Repository, words: Vec<str>) -> Vec<Option<ObjectId>> fails { Error } { look_for_commits(repo, words)? }
+    fn sizes(repo: Repository, ids: Vec<ObjectId>) -> Vec<Option<u64>> fails { Error } { in_room(repo, { r => try read_sizes(r, ids) })? }
+    fn find_commits(repo: Repository, words: Vec<str>) -> Vec<Option<ObjectId>> fails { Error } { in_room(repo, { r => try look_for_commits(r, words) })? }
     fn count_commits(repo: Repository, from: ObjectId, without: Option<ObjectId>, path: Option<TreePath>, most: u64) -> Count fails { Error } {
-        count_history(repo, from, without, path, most)?
+        in_room(repo, { r => try count_history(r, from, without, path, most) })?
     }
-    fn count_all(repo: Repository, from: ObjectId, limit_ms: u64) -> Option<u64> fails { Error } { count_in_time(repo, from, limit_ms)? }
-    fn compare(repo: Repository, base: ObjectId, head: ObjectId) -> Comparison fails { Error } { compare_commits(repo, base, head)? }
+    fn count_all(repo: Repository, from: ObjectId, limit_ms: u64) -> Option<u64> fails { Error } { in_room(repo, { r => try count_in_time(r, from, limit_ms) })? }
+    fn compare(repo: Repository, base: ObjectId, head: ObjectId) -> Comparison fails { Error } { in_room(repo, { r => try compare_commits(r, base, head) })? }
     fn open_authors(repo: Repository, from: ObjectId, without: Option<ObjectId>) -> AuthorStream fails { Error } { stream_authors(repo, from, without)? }
     fn read_authors(mut a: AuthorStream) -> Vec<Authored> fails { Error } { next_authors(mut a)? }
     fn close_authors(move a: AuthorStream) { close_author_stream(move a) }
-    fn merge_base(repo: Repository, a: ObjectId, b: ObjectId) -> Option<ObjectId> fails { Error } { find_merge_base(repo, a, b)? }
-    fn is_ancestor(repo: Repository, old: ObjectId, new: ObjectId) -> bool fails { Error } { leads_to(repo, old, new)? }
-    fn contains_commit(repo: Repository, new: ObjectId, old: ObjectId) -> bool fails { Error } { both_lead_to(repo, old, new)? }
+    fn merge_base(repo: Repository, a: ObjectId, b: ObjectId) -> Option<ObjectId> fails { Error } { in_room(repo, { r => try find_merge_base(r, a, b) })? }
+    fn is_ancestor(repo: Repository, old: ObjectId, new: ObjectId) -> bool fails { Error } { in_room(repo, { r => try leads_to(r, old, new) })? }
+    fn contains_commit(repo: Repository, new: ObjectId, old: ObjectId) -> bool fails { Error } { in_room(repo, { r => try both_lead_to(r, old, new) })? }
     fn copy_all(from: Repository, into: Repository) -> AllRefs fails { Error } { copy_everything(from, into)? }
     fn copy_branch(from: Repository, into: Repository, branch: RefName, commit: ObjectId) fails { Error } { copy_branch(from, into, branch, commit)? }
-    fn distance(repo: Repository, mine: ObjectId, other: Repository, theirs: ObjectId) -> AheadBehind fails { Error } { distance_between(repo, mine, other, theirs)? }
-    fn changed_paths(repo: Repository, old: Option<ObjectId>, new: ObjectId) -> Vec<str> fails { Error } { paths_between(repo, old, new)? }
+    fn distance(repo: Repository, mine: ObjectId, other: Repository, theirs: ObjectId) -> AheadBehind fails { Error } { in_room(repo, { r => try distance_between(r, mine, other, theirs) })? }
+    fn changed_paths(repo: Repository, old: Option<ObjectId>, new: ObjectId) -> Vec<str> fails { Error } { in_room(repo, { r => try paths_between(r, old, new) })? }
 
-    fn diff(repo: Repository, query: DiffQuery) -> Diff fails { Error } { make_diff(repo, query)? }
+    fn diff(repo: Repository, query: DiffQuery) -> Diff fails { Error } { in_room(repo, { r => try make_diff(r, query) })? }
     fn open_diff(repo: Repository, base: DiffBase, head: ObjectId, format: PatchFormat) -> Stream fails { Error } {
         stream_diff(repo, base, head, format)?
     }
-    fn blame(repo: Repository, query: BlameQuery) -> Blame fails { Error } { find_blame(repo, query)? }
+    fn blame(repo: Repository, query: BlameQuery) -> Blame fails { Error } { in_room(repo, { r => try find_blame(r, query) })? }
     // For comments at lines.
     fn changed_files(repo: Repository, old: ObjectId, new: ObjectId, paths: Vec<TreePath>) -> Vec<FileDiff> fails { Error } {
-        files_that_changed(repo, old, new, paths)?
+        in_room(repo, { r => try files_that_changed(r, old, new, paths) })?
     }
-    fn line_shifts(repo: Repository, old: ObjectId, new: ObjectId) -> Option<Vec<Shift>> fails { Error } { shifts_between(repo, old, new)? }
+    fn line_shifts(repo: Repository, old: ObjectId, new: ObjectId) -> Option<Vec<Shift>> fails { Error } { in_room(repo, { r => try shifts_between(r, old, new) })? }
     fn commit(repo: Repository, new: NewCommit) -> Written fails { Error, EditProblem } { write_commit(repo, new)? }
     fn write_tag(repo: Repository, new: NewTag) -> ObjectId fails { Error } { write_tag_object(repo, new)? }
 
-    fn try_merge(repo: Repository, query: MergeQuery) -> Mergeable fails { Error } { see_merge(repo, query)? }
-    fn merge(repo: Repository, new: NewMerge) -> Merging fails { Error } { make_merge(repo, new)? }
-    fn rebase(repo: Repository, new: NewRebase) -> Rebased fails { Error } { make_rebase(repo, new)? }
+    fn try_merge(repo: Repository, query: MergeQuery) -> Mergeable fails { Error } { in_room(repo, { r => try see_merge(r, query) })? }
+    fn merge(repo: Repository, new: NewMerge) -> Merging fails { Error } { in_room(repo, { r => try make_merge(r, new) })? }
+    fn rebase(repo: Repository, new: NewRebase) -> Rebased fails { Error } { in_room(repo, { r => try make_rebase(r, new) })? }
     fn fetch(repo: Repository, from: Repository, id: ObjectId) fails { Error } { fetch_beside(repo, from, id)? }
 
     fn read(mut s: Stream, mut into: std.bytes.Bytes, max: u64) -> u64 fails { Error } { read_stream(mut s, mut into, max)? }

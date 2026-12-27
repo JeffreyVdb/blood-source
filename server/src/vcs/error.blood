@@ -25,6 +25,8 @@ pub enum Error {
     Halted,
     /// The answer is larger than it may be.
     TooLarge { max: u64 },
+    /// Git needed more memory than it may use, see docs/GIT-AND-ACCOUNTS.md. The repository is as it was.
+    NoRoom,
     /// Objects are missing or damaged. `detail` is what Git said, for the log.
     Damaged { detail: str },
     /// Git failed for another reason. `detail` is what it said, for the log: it can name directories
@@ -50,6 +52,7 @@ pub fn Error.what(e: Error) -> str {
         .TooSlow => "Git took too long.",
         .Halted => "The server is stopping.",
         .TooLarge { max } => "Git had more to say than $max bytes.",
+        .NoRoom => "Git needs more memory than it may use here.",
         .Damaged { detail } => "It is damaged. Git says: $detail.",
         .Git { command, detail, .. } => "git $command failed. Git says: $detail.",
         .System { doing, reason } => "Could not $doing: ${bs.store.describe_system(doing, reason)}.",
@@ -77,6 +80,8 @@ priv fn detail_of(errors: [u8]) -> str {
 /// with `LC_ALL=C`.
 priv fn git_failure(command: str, code: u32, errors: [u8], dir: str) -> Error {
     let detail = detail_of(errors)
+    // First, because Git goes on about what it could not read then, as if that were damaged.
+    if is_out_of_memory(detail) { return .NoRoom }
     if detail.contains("not a git repository") || detail.contains("does not appear to be a git repository") {
         return .NoRepository { dir: dir.clone() }
     }
@@ -87,4 +92,10 @@ priv fn git_failure(command: str, code: u32, errors: [u8], dir: str) -> Error {
         if detail.contains(sign) { return .NotFound }
     }
     .Git { command: command.clone(), code, detail }
+}
+
+/// Whether Git, zlib or the C library asked for memory in vain.
+priv fn is_out_of_memory(said: str) -> bool {
+    for sign in ["ut of memory", "annot allocate memory", "unable to create thread", "Resource temporarily unavailable"] { if said.contains(sign) { return true } }
+    false
 }

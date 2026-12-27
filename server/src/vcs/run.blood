@@ -12,6 +12,9 @@ pub struct Repository {
     /// The directory of another repository whose objects can be read as if they were here: to compare
     /// with a fork before anything of it was fetched. Nothing may be written with this set.
     pub beside: Option<str> = .None,
+    /// Questions about it may use much memory, because one that may not was not enough. Only
+    /// [[in_room]] sets it.
+    pub is_roomy: bool = false,
 }
 
 pub fn Repository.at(dir: str) -> Repository { Repository { dir: dir.clone() } }
@@ -28,6 +31,8 @@ priv struct Command {
     priv vars: Vec<str> = [],
     /// 0 for no limit.
     priv limit_ms: u64 = QUICK_MS,
+    /// The most seconds of the processor, for it and for each process that it starts. 0 for no limit.
+    priv cpu_s: u64 = 0,
     priv slot: Slot = Slot.Short,
     /// [[Engine.halt]] ends it. For work that can be done again later.
     priv stoppable: bool = false,
@@ -114,11 +119,35 @@ priv fn start_git(repo: Option<Repository>, cmd: Command) -> Child needs { Machi
     }
     for v in cmd.vars { words.add(v) }
     if words.broken { fail invalid("An argument of Git has a NUL in it.") }
-    if !Engine.take(cmd.slot) { fail .Busy }
-    let child = start_child(words.bytes, args, words.count - args, cmd.limit_ms, cmd.slot)?
+    let slot = slot_of(repo, cmd)
+    let may = Engine.found().allowance(slot)
+    may.seconds = cmd.cpu_s
+    // Whoever has little time does not spend more than that in the queue.
+    if !Engine.take(slot, if cmd.limit_ms == 0 { SLOT_WAIT_MS } else { cmd.limit_ms }) { fail .Busy }
+    let child = start_child(words.bytes, args, words.count - args, cmd.limit_ms, slot, may)?
     // If the system refuses, it only runs as any other.
     if cmd.steps_back { let _ = Sys.step_back(child.pid) }
     child
+}
+
+priv fn slot_of(repo: Option<Repository>, cmd: Command) -> Slot {
+    if repo is .Some(r) && r.is_roomy && cmd.slot is .Short { .Heavy } else { cmd.slot }
+}
+
+/// Does something with Git that needs little memory for nearly every repository. If that was not
+/// enough, does it again from the start, as one of the few that may use much. So `body` must not leave
+/// anything behind that matters if it fails.
+@inline
+priv fn in_room<T>(repo: Repository, body: |Repository| -> Result<T, Error> from { body }) -> T fails { Error } {
+    let now = repo.clone()
+    loop {
+        let got = body(now)
+        if got is .Err(.NoRoom) && !now.is_roomy {
+            now.is_roomy = true
+            continue
+        }
+        return got?
+    }
 }
 
 priv fn same_name(a: str, b: str) -> bool {

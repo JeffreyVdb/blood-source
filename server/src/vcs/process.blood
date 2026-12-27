@@ -3,7 +3,8 @@ namespace bs.vcs
 
 /// The calls in spawn.c and leash.c.
 pub shareable extern service Sys {
-    fn spawn(words: [u8], args: u64, vars: u64, keep: i32, mut ends: [i32]) -> i64 = "bs_vcs_spawn"
+    fn spawn(words: [u8], args: u64, vars: u64, keep: i32, memory: u64, seconds: u64, score: i32, mut ends: [i32]) -> i64 = "bs_vcs_spawn"
+    fn memory() -> u64 = "bs_vcs_memory"
     fn step_back(pid: i32) -> i32 = "bs_vcs_step_back"
     fn has_ended(pid: i32) -> i32 = "bs_vcs_has_ended"
     fn end(pid: i32) -> i32 = "bs_vcs_end"
@@ -40,6 +41,9 @@ pub linear struct Child {
     /// See [[Command.is_fsck]].
     priv is_fsck: bool = false,
 }
+
+/// The signal that ends a process which used more of the processor than it may.
+priv const SIGNAL_CPU: u32 = 24
 
 /// More than this of the errors is not kept.
 priv const MOST_SAID: u64 = 16_384
@@ -100,9 +104,20 @@ pub struct Wants {
     priv is_look: bool = false,
 }
 
+/// What a process may use, and each one that it starts.
+@derive(Copy)
+pub struct Allowance {
+    /// Bytes of memory of its own. Files that it maps, such as packs, do not count. 0 for no limit.
+    priv memory: u64,
+    /// Seconds of the processor, of all its threads together. 0 for no limit.
+    priv seconds: u64 = 0,
+    /// How soon the kernel ends it when memory runs out, up to 1000. The server itself has 0.
+    priv score: i32,
+}
+
 /// Starts a process that holds a slot already. `words` are the arguments and the environment, each
 /// ending with NUL.
-priv fn start_child(words: [u8], args: u64, vars: u64, limit_ms: u64, slot: Slot) -> Child needs { Machine } fails { Error } {
+priv fn start_child(words: [u8], args: u64, vars: u64, limit_ms: u64, slot: Slot, may: Allowance) -> Child needs { Machine } fails { Error } {
     let quiet = std.sys.ignore_sigpipe_scoped() catch {
         std.os.Errno { code } => {
             Engine.give_back(slot)
@@ -117,7 +132,7 @@ priv fn start_child(words: [u8], args: u64, vars: u64, limit_ms: u64, slot: Slot
         },
     }
     let ends: [i32; 4] = [-1; 4]
-    let pid = Sys.spawn(words, args, vars, Engine.found().leash, mut ends)
+    let pid = Sys.spawn(words, args, vars, Engine.found().leash, may.memory, may.seconds, may.score, mut ends)
     if pid <= 0 {
         std.sys.Poll.close(mut poller) ?? ()
         std.sys.SigpipeGuard.restore(move quiet)
