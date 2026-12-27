@@ -24,8 +24,9 @@ COMMON = {
     "cron.git_gc_repos": {"TIMEOUT": "15m"},
     "git.timeout": {"GC": "900"},
 }
-# Git syncs everything it writes, and checks what a push brings, as Blood Source always does.
-DURABLE = {"git.config": {"core.fsync": "all", "core.fsyncMethod": "fsync", "receive.fsckObjects": "true"}}
+# Git syncs everything it writes, as Blood Source always does. That Git checks what a push brings
+# (transfer.fsckObjects) is already the default of both.
+DURABLE = {"git.config": {"core.fsync": "all", "core.fsyncMethod": "fsync"}}
 # What Blood Source has not got yet is switched off, as far as there is a documented setting for it.
 LEAN = {
     "repository": {"DISABLED_REPO_UNITS": "repo.issues,repo.ext_issues,repo.pulls,repo.wiki,repo.ext_wiki,repo.projects,repo.packages,repo.actions,repo.releases"},
