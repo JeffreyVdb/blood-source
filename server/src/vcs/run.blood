@@ -28,6 +28,8 @@ priv struct Command {
     priv slot: Slot = Slot.Short,
     /// [[Engine.halt]] ends it. For work that can be done again later.
     priv stoppable: bool = false,
+    /// It is `git fsck`: of the many lines about blemishes that it can write, only the first are kept.
+    priv is_fsck: bool = false,
 }
 
 /// How long a question may take, and how large its answer may be, if nothing else is said.
@@ -153,6 +155,7 @@ priv fn attempt(repo: Repository, cmd: Command, input: [u8], max: u64) -> Done n
     if cmd.stoppable && Engine.is_halted() { fail .Halted }
     let child = start_git(.Some(repo.clone()), cmd)?
     child.stoppable = cmd.stoppable
+    child.is_fsck = cmd.is_fsck
     capture(move child, input, max)?
 }
 

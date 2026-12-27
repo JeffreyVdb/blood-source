@@ -13,7 +13,8 @@ priv fn assert_slot() needs { Engine } fails { Error } { if !Engine.take(.Short)
 
 priv fn is_running(pid: str) -> bool needs { std.sys.Fs } {
     let status = std.sys.Fs.read_text("/proc/$pid/status") catch { std.sys.IoError { .. } => return false, std.Malformed { .. } => return false }
-    !status.contains("State:\tZ")
+    // A zombie, or one whose status its parent is just taking.
+    !status.contains("State:\tZ") && !status.contains("State:\tX")
 }
 
 test "a time limit ends the whole group" {

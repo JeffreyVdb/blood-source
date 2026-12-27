@@ -46,6 +46,8 @@ priv fn titled(r: KnownRepository) -> str { "${r.owner}/${r.name} (${r.path()})"
 priv struct KnownRef {
     name: str,
     target: str,
+    /// A push deleted it or replaced it with something else, so a ref of the server has to keep it.
+    is_replaced: bool = false,
 }
 
 /// The repositories in the database at `path`, deleted ones too. Nobody else has it open.
@@ -63,11 +65,20 @@ priv fn known_repositories(path: str) -> Vec<KnownRepository> needs { csqlite.Sy
     }
 }
 
-priv fn known_refs(path: str, repository: i64) -> Vec<KnownRef> needs { csqlite.Sys } fails { csqlite.Failure } {
+/// What refs have to lead to: where the database says that they are, and what pushes replaced in the
+/// last days. Nothing but these pushes knows that the server's own refs were there, if a disk loses one.
+/// The time is that of the beginning of a push, which is never later than that in the name of the ref.
+priv fn known_refs(path: str, repository: i64) -> Vec<KnownRef> needs { csqlite.Sys, std.sys.Clock } fails { csqlite.Failure } {
+    let since = bs.db.now() - bs.maintenance.KEEP_DAYS * bs.db.DAY
     let pool = csqlite.Pool.open(path, .{ access: .Inspect, readers: 1, wait_ms: WAIT_MS })?
     defer csqlite.Pool.close(move pool)
     provide { csqlite.On(pool.handle()) } {
-        sql"SELECT name, target FROM refs WHERE repository_id = $repository ORDER BY name".query_as<KnownRef>() catch {
+        // A repair notes what somebody changed without the server, who kept nothing of it.
+        sql"SELECT name, target, 0 AS is_replaced FROM refs WHERE repository_id = $repository
+            UNION SELECT c.name, c.old_target, 1 FROM pushes p JOIN events e ON e.push_id = p.id JOIN ref_changes c ON c.event_id = e.id
+            WHERE p.repository_id = $repository AND e.repository_id = $repository AND p.via <> 'repair' AND p.started_at >= $since
+                AND c.is_forced AND c.old_target IS NOT NULL
+            ORDER BY is_replaced, name, target".query_as<KnownRef>() catch {
             _ => fail csqlite.Control.last_failure(),
         }
     }
@@ -451,11 +462,16 @@ priv fn problems_of(dir: str, known: Vec<KnownRef>, kinds: Vec<bs.vcs.FsckKind>)
             targets.insert(name.clone(), target.clone())
             all.insert(target.clone())
         }
+        let seen = all
         for k in known {
             // A push that came after the copy of the database replaced it. Then its history or a kept ref has it.
-            if targets.lookup(k.name) == .Some(k.target.clone()) || all.contains(k.target) { continue }
+            if targets.lookup(k.name) == .Some(k.target.clone()) || !seen.insert(k.target.clone()) { continue }
             let id = bs.vcs.ObjectId.parse(k.target)
             if id is .Some(o) && bs.vcs.VersionControl.is_reachable(repo, o)? { continue }
+            if k.is_replaced {
+                out.push("What a push replaced at ${bs.system.quoted(k.name)}, ${bs.system.quoted(k.target)}, is lost before its ${bs.maintenance.KEEP_DAYS} days are over.")
+                continue
+            }
             out.push("The database knows ${bs.system.quoted(k.name)} at ${bs.system.quoted(k.target)}, and no ref leads there.")
         }
     } catch {

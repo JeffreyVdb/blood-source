@@ -425,6 +425,13 @@ test "administrators of the site" {
             let _ = expect(t, t.ada, "POST", users, body, 422)?
         }
         assert expect(t, t.ada, "GET", users, "", 200)?.contains("dan@example.com")
+        // His organisations would have nobody left.
+        let _ = expect(t, t.ada, "PATCH", "$users/bob", r#"{"active":false,"full_name":"Bob"}"#, 422)?
+        provide { bs.store.Database(t.db) } {
+            let _ = bs.db.run(sql"INSERT INTO organisation_members (organisation_id, account_id, role, is_public, created_at)
+                SELECT o.id, p.id, 'owner', 0, 1 FROM accounts o JOIN accounts p ON p.name = 'carol' WHERE o.kind = 'organisation'
+                ON CONFLICT DO UPDATE SET role = 'owner'")?
+        }
         let shut = expect(t, t.ada, "PATCH", "$users/bob", r#"{"active":false,"full_name":"Bob"}"#, 200)?
         assert field(shut, "active") == "false" && field(shut, "prohibit_login") == "true" && field(shut, "full_name") == "Bob"
         // At once, and the agent with him.

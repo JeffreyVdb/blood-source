@@ -322,6 +322,15 @@ class SignIn(unittest.TestCase):
             self.assertEqual(b.sign_in("ada").status, 200)
             self.assertEqual(b.name(), "ada")
 
+    def test_sessions_go_on_without_the_provider(self):
+        p = Provider()
+        with p, Server(p) as s:
+            b = s.browser()
+            self.assertEqual(b.through_provider(invitation=s.invite()), "/")
+            p.server.shutdown()
+            p.server.server_close()
+            self.assertEqual(b.name(), "ada")
+
     def test_disabled_account(self):
         with Provider() as p, Server(p) as s:
             b = s.browser()
@@ -334,6 +343,16 @@ class SignIn(unittest.TestCase):
             wrong, right = s.browser().sign_in("bob", "wrong password here"), s.browser().sign_in("bob")
             self.assertEqual((right.status, right.body), (wrong.status, wrong.body))
             self.assertEqual(right.status, 401)
+
+    def test_an_invitation_with_everything_optional(self):
+        with Server() as s:
+            b = s.browser()
+            r = b.api("POST", "invitation/accept", {
+                "code": s.invite(), "name": "ada", "password": PASSWORD, "full_name": "Ada Lovelace", "email": "ada@example.com"})
+            self.assertEqual((r.status, r.json()["name"]), (201, "ada"))
+            self.assertEqual(b.api("GET", "session").json(), {"name": "ada", "full_name": "Ada Lovelace", "is_admin": False})
+            # Nobody has shown that the address is theirs.
+            self.assertEqual(s.sql("SELECT address, verified_at FROM emails"), [("ada@example.com", None)])
 
     def test_passwords(self):
         with Server() as s:

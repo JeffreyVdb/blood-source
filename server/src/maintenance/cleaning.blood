@@ -1,7 +1,7 @@
 /// Deleting what is over from the database, and repositories whose grace period has passed.
 namespace bs.maintenance
 
-/// How long an invitation that nobody accepted is still listed after its end.
+/// How long an invitation is still listed after somebody accepted it, or after its end.
 priv const INVITATION_MS: i64 = 30 * bs.db.DAY
 /// A wrong password only counts for minutes.
 priv const FAILURE_MS: i64 = bs.db.DAY
@@ -12,7 +12,7 @@ priv fn clear_rows() -> i64 needs { sql.Db, std.sys.Clock } fails { bs.accounts.
     let now = bs.db.now()
     let gone = bs.db.run(sql"DELETE FROM sessions WHERE expires_at <= $now OR last_seen_at <= ${now - bs.sessions.IDLE}")?
     gone += bs.db.run(sql"DELETE FROM sign_ins WHERE expires_at <= $now")?
-    gone += bs.db.run(sql"DELETE FROM invitations WHERE accepted_at IS NULL AND expires_at <= ${now - INVITATION_MS}
+    gone += bs.db.run(sql"DELETE FROM invitations WHERE COALESCE(accepted_at, expires_at) <= ${now - INVITATION_MS}
         AND NOT EXISTS (SELECT 1 FROM sign_ins s WHERE s.invitation_id = invitations.id)")?
     gone += bs.db.run(sql"DELETE FROM sign_in_failures WHERE last_at <= ${now - FAILURE_MS}")?
     gone += bs.accounts.purge_deleted()?

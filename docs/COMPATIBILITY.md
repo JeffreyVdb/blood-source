@@ -130,7 +130,7 @@ What is asked for and does not exist here is refused with 422 rather than ignore
 | `forks`, `stargazers`, `subscribers`, `topics`, `languages` | Empty. `languages` is an empty object, because nobody counts them yet |
 | Branches | Never `protected`. `POST` and `PATCH` check whether another name is in the way: 409, and 422 when renaming. Renaming the default branch makes the new one the default |
 | Tags | One that points to a file or directory is only in `git/refs` |
-| `git/refs` | At most 5000, with `X-Total-Count`. `refs/blood-source/` is not in it |
+| `git/refs`, `branches`, `tags` | Beyond 100,000 refs nothing is counted or listed, and the total is missing. `git/refs` has at most 5000 in one answer, with `X-Total-Count`. `refs/blood-source/` is not in it |
 | Signatures | Always `verified: false`. If there is one, `reason` says that nobody checked it |
 | Commits | `author` and `committer` are the accounts with this confirmed address, or null. `stats` and `files` are null when they took too long: 10 seconds for one answer. More than 100,000 commits, or 1,000 for a `path`, are not counted: then the headers with totals are missing, and `X-HasMore` and `next` are there |
 | A commit as `.diff` or `.patch` | The changes against the first parent. A merge has no `.patch`: 422 |

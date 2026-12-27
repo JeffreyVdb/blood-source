@@ -225,7 +225,7 @@ priv fn create(mut call: httpd.Call, me: bs.identify.Caller, owner: Option<str>)
         default_branch: branch.clone(),
     }))?
     if new.auto_init == .Some(true) {
-        write_readme(call, me, made)?
+        begin_with_readme(call, me, made)?
         made = bs.web.from_repositories(try bs.repositories.Repositories.find(me.subject, made.owner, made.name, .ReadRepository))?.repository.clone()
     }
     bs.web.reply_json(mut call, 201, bs.web.show_repository(call, me.subject, made)?)?
@@ -244,22 +244,36 @@ priv fn refuse_what_is_missing(new: New) fails { bs.web.Refusal } {
     if or_usual(new.object_format_name, "sha1") != "sha1" { fail bs.web.refuse(422, "The only object format is sha1.") }
 }
 
+/// Whoever tries again after a failure finds the name free. What others pushed meanwhile stays, and an
+/// empty repository can be undeleted, like any other.
+priv fn begin_with_readme(call: httpd.Call, me: bs.identify.Caller, r: bs.repositories.Repository) needs { bs.web.Services } fails { bs.web.Refusal } {
+    let reason = match try write_readme(call, me, r) {
+        .Ok(_) => return,
+        .Err(e) => e.reason,
+    }
+    let rest: str = match try bs.repositories.Repositories.delete_unused(me.subject, r.id) {
+        .Ok(true) => "",
+        .Ok(false) => ", and the repository stays, because somebody has pushed to it",
+        .Err(e) => ", and the empty repository stays: $e",
+    }
+    fail bs.web.broken("cannot write the README of a new repository: $reason$rest")
+}
+
+/// Why there is no README.
+@derive(Eq, Show)
+priv struct NoReadme { reason: str }
+
 /// The first commit, with a README that says what the repository is called.
-priv fn write_readme(call: httpd.Call, me: bs.identify.Caller, r: bs.repositories.Repository) needs { bs.web.Services } fails { bs.web.Refusal, bs.accounts.Problem } {
-    let git = bs.web.from_repositories(try bs.repositories.Places.of(r))?
-    let person = bs.web.signature_of(me, bs.web.site_url(call))?
+priv fn write_readme(call: httpd.Call, me: bs.identify.Caller, r: bs.repositories.Repository) needs { bs.web.Services } fails { NoReadme } {
+    let git = bs.repositories.Places.of(r) catch { e => fail NoReadme { reason: "$e" } }
+    let person = bs.web.signature_of(me, bs.web.site_url(call)) catch { e => fail NoReadme { reason: "$e" } }
     let text = if r.description == "" { "# ${r.name}\n" } else { "# ${r.name}\n\n${r.description}\n" }
-    let path = bs.vcs.TreePath.of("README.md") ?? fail bs.web.broken("no path for the README")
+    let path = bs.vcs.TreePath.of("README.md") ?? fail NoReadme { reason: "it has no path" }
     let done = try bs.edits.make(me.subject, r.id, git, bs.edits.Wanted {
         branch: r.default_branch.clone(), edits: [bs.vcs.Edit.Create { path, content: std.bytes.of_str(text), kind: .File }],
         author: person.clone(), committer: person, message: "Initial commit",
     })
-    if done is .Err(p) {
-        // Whoever tries again finds the name free. The empty repository can be undeleted, like any other.
-        let undone = try bs.repositories.Repositories.delete(me.subject, r.id)
-        let rest: str = if undone is .Err(e) { ", and the empty repository stays: $e" } else { "" }
-        fail bs.web.broken("cannot write the README of a new repository: $p$rest")
-    }
+    if done is .Err(p) { fail NoReadme { reason: "$p" } }
 }
 
 @derive(std.Json)

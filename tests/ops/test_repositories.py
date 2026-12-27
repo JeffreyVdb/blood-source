@@ -347,6 +347,54 @@ def damage_since_the_last_backup():
     return with_data(test, ("one", "two", "three", "four"))
 
 
+def what_a_push_replaced_is_missed():
+    """Git finds nothing wrong if a ref of the server is gone with its objects. The database remembers the push."""
+
+    def test(top, data, there):
+        r = there[0]
+        lost = r.commit(50)
+        r.push("side")
+        repos.git("-C", r.work, "reset", "-q", "--hard", "HEAD~1")
+        r.push("side", source="", force=True)
+        whole = backup(top, data)
+        assert not whole["damaged"], whole
+        for name in repos.refs(r.path):
+            if name.startswith("refs/blood-source/kept/"):
+                repos.git("-C", r.path, "update-ref", "-d", name)
+        repos.git("-C", r.path, "reflog", "expire", "--expire=now", "--all")
+        repos.git("-C", r.path, "repack", "-adq")
+        repos.fsck(r.path)
+        assert repos.git("-C", r.path, "cat-file", "-e", lost, code=None) == "" and lost not in repos.git("-C", r.path, "rev-list", "--all")
+        made = backup(top, data, "--keep", "1", code=3)
+        assert [d["name"] for d in made["damaged"]] == ["ann/one"] and "refs/heads/side" in made["damaged"][0]["reason"] and made["deleted"] == [], made
+        # After its 30 days it may be gone.
+        with repos.connect(data) as db:
+            db.execute("UPDATE pushes SET started_at = started_at - ?", (31 * repos.DAY,))
+        db.close()
+        made = backup(top, data, "--keep", "1")
+        assert not made["damaged"] and made["deleted"], made
+
+    return with_data(test, ("one",))
+
+
+def many_blemishes_are_no_damage():
+    """Git warns about every one of these commits, with more words than anybody keeps."""
+
+    def test(top, data, there):
+        r = there[0]
+        new = "".join(f"commit refs/heads/main\ncommitter t <t@example.org> {10**9 + n} +0000\ndata 4\na\0b\n" + ("from refs/heads/main^0\n" if n == 0 else "") + "\n"
+                      for n in range(600))
+        repos.git("-C", r.work, "fast-import", "--quiet", stdin=new)
+        r.push()
+        done = subprocess.run(["git", "-C", r.path, "fsck", "--full"], capture_output=True, env=repos.GIT)
+        assert done.returncode == 0 and len(done.stderr) > 40_000, done
+        made = backup(top, data)
+        assert not made["damaged"], made
+        assert ops.answer("backup", "verify", made["path"])["ok"]
+
+    return with_data(test, ("one",))
+
+
 def the_format_of_phase_1():
     """tests/ops/phase1/backup was made by the program of phase 1."""
     with h.scratch() as top:
@@ -405,4 +453,4 @@ def a_missing_git_makes_no_backup():
 
 if __name__ == "__main__":
     h.main([beside_pushes, what_is_in_it, packs_are_stored_once, damage_is_found, verify_asks_git_and_the_database,
-            a_damaged_repository_does_not_keep_the_others_out, damage_since_the_last_backup, the_format_of_phase_1, killed_at_any_moment, a_missing_git_makes_no_backup])
+            a_damaged_repository_does_not_keep_the_others_out, damage_since_the_last_backup, what_a_push_replaced_is_missed, many_blemishes_are_no_damage, the_format_of_phase_1, killed_at_any_moment, a_missing_git_makes_no_backup])

@@ -19,9 +19,10 @@ Whoever has it can use it once."#)
     Deleted(Output),
     @cli.Command(help: r#"Bring a deleted account back
 
-For 30 days after it was deleted, with its password, tokens, SSH keys and
-memberships. The agents of a person come back too. What others have taken
-meanwhile stays theirs, and the answer names it."#)
+For 30 days after it was deleted, with its password, sign-in with the provider,
+email addresses, tokens, SSH keys and memberships. Agents that were deleted with
+their person come back too. What others have taken meanwhile stays theirs, and
+the answer names it."#)
     Restore(AdminRestoreArguments),
 }
 
@@ -387,7 +388,7 @@ impl Answer for AdminDeleted {
 impl Answer for bs.admin.Restored {
     fn words(a: Self) -> str {
         let out = if a.old_name is .Some(old) { "$old is back as ${a.account.name}." } else { "${a.account.name} is back." }
-        if !a.agents.is_empty() { out.push(" So are its agents: ${std.text.join(a.agents, ", ")}.") }
+        if a.agents.len() == 1 { out.push(" So is its agent ${a.agents[0]}.") } else if !a.agents.is_empty() { out.push(" So are its agents: ${std.text.join(a.agents, ", ")}.") }
         if a.account.disabled { out.push("\nIt was disabled before it was deleted, and still is.") }
         for m in a.missing { out.push("\n- ${m.message}") }
         out

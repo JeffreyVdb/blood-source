@@ -346,12 +346,12 @@ priv fn bring_member(id: i64, r: Aside, all: Vec<Origin>, mut missing: Vec<Missi
     if whoever(member)?.owner_id is .Some(person) {
         // The person may have left, or have a lower role than before.
         let .Some(most) = bs.organisations.role_of(organisation, person)? else {
-            missing.push(Missing { what: "membership", name: other.name.clone(), message: "$what did not come back, because the person of the agent is no member." })
+            missing.push(Missing { what: "membership", name: other.name.clone(), message: "$what did not come back, because the person of the agent is not a member." })
             return
         }
         must_put_back(r, all)?
         if bs.organisations.limit_agent(organisation, member, most)? {
-            missing.push(Missing { what: "membership", name: other.name.clone(), message: "$what came back with a lower role, because an agent cannot have more than its person." })
+            missing.push(Missing { what: "membership", name: other.name.clone(), message: "$what came back with a lower role, because an agent cannot have a higher role than its person." })
         }
         return
     }

@@ -410,7 +410,8 @@ priv fn after(place: Place, s: Step, e: bs.vcs.Entry, c: bs.vcs.Commit) -> Conte
         .Move { content, .. } => content.clone(),
         .Delete { .. } => .None,
     }
-    if content is .Some(bytes) && e.kind != .Link {
+    // Another step can have put a directory there after the file moved away.
+    if content is .Some(bytes) && (e.kind == .File || e.kind == .Program) {
         shape.encoding = .Some("base64")
         shape.content = .Some(std.enc.base64_str(bytes, .Standard))
     }

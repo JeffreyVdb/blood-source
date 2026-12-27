@@ -44,10 +44,10 @@ The services around accounts take the `Subject` of who asks and call `bs.access.
 - **Deleting** keeps the row of the account. Its sessions end, and its agents are deleted too. Its name, addresses, keys, identities and earlier names are free for others at once. An account that owns repositories cannot go, and deleted repositories that can still be restored count.
 - **Bringing an account back** is for the one who runs the server, for 30 days. Deleting moves the rows of the account and its agents from their tables into `deleted_rows`, as JSON with hashes as they were. `server/src/accounts/deleted.blood` lists the tables, and a test compares that list with the schema. Restoring moves the rows back in one transaction.
   - What others have taken since stays theirs, and the answer names it. If the name is taken, the account needs a new one. A confirmed address that is taken comes back unconfirmed. An agent whose name is taken stays deleted, and can then be brought back by itself under another name.
-  - A membership needs both sides. If the organisation and the member are both deleted, it returns with whichever comes back last. An organisation only comes back when one of its owners is there, and an agent never gets a higher role than its person.
+  - A membership needs both sides. If the organisation and the member are both deleted, it returns with whichever comes back last. An organisation only comes back when one of its owners is active, and an agent never gets a higher role than its person.
   - What the account was limited to stays: a disabled one is still disabled, and a token that was limited to a repository that is gone may read no other.
   - After the 30 days the saved rows are deleted, with addresses and hashes. The row of the account stays, with its name and profile.
-- **There is always** an administrator who is not disabled, and in every organisation a person as owner who is not disabled. This also holds for the command line.
+- **There is always** an administrator who is not disabled, and in every organisation a person as owner who is not disabled. This also holds for the command line, and for disabling: whoever owns an organisation alone can be disabled once it has another owner.
 - **Renaming** leaves a redirect. It ends when another account takes the name.
 - **Email addresses** count as confirmed only if the identity provider or an administrator says so. One account can have a confirmed address.
 - **Agents in organisations** are there only with their person, with the same role or a lower one. If the person gets a lower role or leaves, so do they.
@@ -225,7 +225,7 @@ One thread of the server (`bs.maintenance`) does it, one repository at a time. I
 | The first push, then after 50 pushes, or a day after the last time if anything was pushed | **Quick:** new objects go into one pack, and small packs become one, so that each pack has at least twice as many objects as the next. Index over all packs with a bitmap, commit graph with changed paths |
 | A week after the last full one, if anything was pushed. After a month without a push, if there are kept refs or objects that no ref leads to | **Full:** everything into one pack, and what nobody needs goes |
 | After a start | Quick, for repositories without an index over their packs. A backup leaves it out, so that is each one after a restore |
-| Every hour | Sessions and sign-ins that ended, invitations that ended 30 days ago, old wrong passwords, what was kept of accounts deleted 30 days ago, deleted repositories whose 30 days are over |
+| Every hour | Sessions and sign-ins that ended, invitations that were accepted or ended 30 days ago, old wrong passwords, what was kept of accounts deleted 30 days ago, deleted repositories whose 30 days are over |
 
 `blood-source maintenance run [OWNER/NAME] [--full]` puts an order on the list of that thread and waits. Without a server it does the same itself, with the server's lock.
 
@@ -249,6 +249,7 @@ Two parts, in this order: the database, then every repository that the copy of t
 - **What is copied:** packs with index, reverse index and times, and objects in files of their own. Bitmaps, the index over all packs, commit graphs and the logs of refs are left out.
 - **Links.** A pack that the newest backup of this installation in the same directory has becomes a hard link to it. Name and size have to be the same, and the hash that Git writes at the end. Then the older copy is read as a whole and compared with the hash in its manifest. The pack of the server is not read then: the older copy is what the new backup has. If the older copy is damaged, or if the repository was damaged in that backup, the pack is copied.
 - **Check.** A repository counts as changed if anything in it was copied, or if anything that the older backup had is gone. Then `git fsck --connectivity-only` looks whether all is there (2.3 s for git/git and 12 s for rust-lang/rust), and `git fsck --no-full` reads the objects that have a file of their own. Of each pack that is copied, the hash at its end is compared with its content. So what `--keep` relies on is known to be whole.
+- **What pushes replaced.** Git finds nothing wrong if a disk loses one of the server's own refs together with its objects. So the backup asks the database for the forced pushes and deletes of the last 30 days, and looks whether some ref still leads to what each of them replaced.
 - **Malformed objects**, which Git would not make that way, are no damage: they are what somebody pushed long ago. `backup verify` passes over them if Git finds nothing else.
 - **A damaged repository** does not keep the others out. The manifest names it in `damaged`, the exit code is 3, and `--keep` deletes nothing.
 - `backup verify` hashes every byte, runs a full `git fsck`, and compares refs with the list and with the database. Newer refs in Git are fine. A target in the database that no ref leads to is not.
@@ -289,4 +290,4 @@ All branches and tags of two public repositories were pushed at once into a new 
 
 ## Names
 
-`bs.names` checks account and repository names. Account names and organisation names share one space. 1 to 39 characters, ASCII letters, digits, `-`, `_`, `.`; starting and ending with a letter or digit; no two marks in a row. Repository names: 1 to 100 of the same characters, not `.` or `..`, not ending in `.git`, `.atom`, `.rss`, `.wiki` or `.lock`. Upper and lower case are kept and do not count when comparing. Reserved account names: every first part of an address that the server or the web interface uses.
+`bs.names` checks account and repository names. Account names and organisation names share one space. 1 to 39 characters, ASCII letters, digits, `-`, `_`, `.`; starting and ending with a letter or digit; no two of `-`, `_` and `.` in a row. Repository names: 1 to 100 of the same characters, not `.` or `..`, not ending in `.git`, `.atom`, `.rss`, `.wiki` or `.lock`. Upper and lower case are kept and do not count when comparing. Reserved account names: every first part of an address that the server or the web interface uses.

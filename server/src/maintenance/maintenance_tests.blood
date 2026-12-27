@@ -217,7 +217,9 @@ test "only what is over is deleted" {
         for (n, expires, seen) in [(1i64, soon, now), (2i64, before, now), (3i64, soon, idle)] {
             let _ = sql"INSERT INTO sessions (id, secret_hash, account_id, created_at, last_seen_at, expires_at) VALUES ($n, randomblob(32), 1, 1, $seen, $expires)".exec()?
         }
-        for (n, expires, accepted) in [(1i64, soon, Option<i64>.None), (2i64, before, Option<i64>.None), (3i64, old, Option<i64>.None), (4i64, old, .Some(5i64)), (5i64, old, Option<i64>.None)] {
+        for (n, expires, accepted) in [
+            (1i64, soon, Option<i64>.None), (2i64, before, Option<i64>.None), (3i64, old, Option<i64>.None), (4i64, old, .Some(5i64)), (5i64, old, Option<i64>.None), (6i64, old, .Some(before)),
+        ] {
             let _ = sql"INSERT INTO invitations (id, code_hash, created_at, expires_at, accepted_at) VALUES ($n, randomblob(32), 1, $expires, $accepted)".exec()?
         }
         for (expires, invitation) in [(soon, 5i64), (before, 3i64)] {
@@ -230,9 +232,9 @@ test "only what is over is deleted" {
             let _ = sql"INSERT INTO deleted_accounts (account_id, deleted_at, purge_after) VALUES ($id, 1, $until)".exec()?
             let _ = sql"INSERT INTO deleted_rows (account_id, origin, content) VALUES ($id, 'passwords', '{}')".exec()?
         }
-        assert clear_rows()? == 6
+        assert clear_rows()? == 7
         assert bs.db.ids(sql"SELECT account_id AS id FROM deleted_rows")? == [3] && sql"SELECT count(*) FROM accounts".scalar<i64>()? == 3
-        assert bs.db.ids(sql"SELECT id FROM sessions")? == [1] && bs.db.ids(sql"SELECT id FROM invitations ORDER BY id")? == [1, 2, 4, 5]
+        assert bs.db.ids(sql"SELECT id FROM sessions")? == [1] && bs.db.ids(sql"SELECT id FROM invitations ORDER BY id")? == [1, 2, 5, 6]
         assert sql"SELECT count(*) FROM sign_ins".scalar<i64>()? == 1 && sql"SELECT last_at FROM sign_in_failures".scalar<i64>()? == now
         assert clear_rows()? == 0
     }

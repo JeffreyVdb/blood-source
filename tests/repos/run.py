@@ -358,6 +358,12 @@ class Files(Case):
             {"operation": "create", "path": "x/4", "content": b64("one")},
             {"operation": "update", "path": "x/4", "content": b64("three"), "sha": step}]}, 201, "FilesResponse")["files"]
         self.assertEqual([(f["size"], base64.b64decode(f["content"])) for f in twice], [(5, b"three")] * 2)
+        # A file moves away, and a directory takes its name: that has no content.
+        moved = self.ask("bob", "POST", f"{one}/contents", {"files": [
+            {"operation": "create", "path": "y", "content": b64("one")},
+            {"operation": "update", "path": "z", "from_path": "y", "content": b64("one"), "sha": step},
+            {"operation": "create", "path": "y/in", "content": b64("two")}]}, 201, "FilesResponse")["files"]
+        self.assertEqual([(f["path"], f["type"], f["content"]) for f in moved], [("y", "dir", None), ("z", "file", b64("one")), ("y/in", "file", b64("two"))])
         gone = self.ask("bob", "DELETE", f"{one}/contents/x/1", {"sha": many["files"][0]["sha"]}, 200, "FileDeleteResponse")
         self.assertIsNone(gone["content"])
         for bad in ["../x", ".git/config", "a//b", "x/2/y"]:
@@ -652,6 +658,14 @@ class History(Case):
         self.assertEqual(len(self.ask(None, "GET", f"{one}/git/blobs?shas={file['sha']},{file['sha']}", shape=["GitBlob"])), 2)
         self.ask(None, "GET", f"{one}/git/blobs/xyz", want=400)
         self.ask(None, "GET", f"{one}/git/blobs/{'0' * 40}", want=404)
+        # The answers have addresses in them, so they are other ones after a renaming.
+        for path in (f"git/blobs/{file['sha']}", "git/trees/main"):
+            tag = self.raw(None, "GET", f"/api/v1/{one}/{path}")[2]["ETag"]
+            self.assertEqual(self.raw(None, "GET", f"/api/v1/{one}/{path}", If_None_Match=tag)[0], 304)
+            self.ask("bob", "PATCH", one, {"name": "gadget"})
+            again = self.raw(None, "GET", f"/api/v1/repos/bob/gadget/{path}", If_None_Match=tag)
+            self.assertEqual((again[0], b"/bob/gadget/" in again[1]), (200, True))
+            self.ask("bob", "PATCH", "repos/bob/gadget", {"name": one.split("/")[-1]})
         # A tag that leads to a file has no place among those of commits.
         self.assertEqual([t["name"] for t in self.ask(None, "GET", f"{one}/tags", shape=["Tag"])], ["v1"])
         self.ask(None, "GET", f"{one}/tags/of-a-file", want=404)

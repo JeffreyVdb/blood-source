@@ -115,8 +115,8 @@ blood-source admin restore ada
 - **Somebody else has the name now:** `blood-source admin restore ada --as lovelace` brings it back under another one.
 - **Several deleted accounts had the name:** add `--number N`. `admin deleted` shows the numbers.
 - **Somebody else has a key, address or identity now:** it stays with them, and the answer says so.
-- **An agent** comes back with its person. One that was deleted by itself comes back by itself, once its person is there.
-- **An organisation** needs one of its owners. Bring that person back first.
+- **An agent** that was deleted with its person comes back with them. One that was deleted by itself has to be brought back by itself, while its person is not deleted.
+- **An organisation** needs an active owner. Bring one back, or enable one, first.
 
 ## What the sign-in page says
 
@@ -131,7 +131,7 @@ blood-source admin restore ada
 
 ## Sessions
 
-A session ends 30 days after its last use, and 90 days after it began in any case. Signing out ends it at once. Changing a password ends all others of the account, and disabling an account ends all of them.
+A session ends 30 days after its last use (the server notes a use at most every 5 minutes, so it can be that much earlier), and 90 days after it began in any case. Signing out ends it at once. Changing a password ends all others of the account, and disabling an account ends all of them.
 
 ## For programs
 

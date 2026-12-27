@@ -41,7 +41,7 @@ priv const MOST_FINDINGS: u64 = 1000
 priv fn check_repository(repo: Repository, kind: FsckKind) -> Vec<Finding> needs { Machine } fails { Error } {
     let args: Vec<str> = ["fsck", "--no-dangling", "--no-progress", if kind is .Loose { "--no-full" } else { "--full" }]
     if kind is .Connectivity { args.push("--connectivity-only") }
-    let cmd = Command { args, slot: .Long, limit_ms: LONG_MS }
+    let cmd = Command { args, slot: .Long, limit_ms: LONG_MS, is_fsck: true }
     let done = attempt(repo, cmd, [], MOST_OUTPUT)?
     let out: Vec<Finding> = []
     for text in [done.output.clone(), done.errors.clone()] {
@@ -56,6 +56,35 @@ priv fn check_repository(repo: Repository, kind: FsckKind) -> Vec<Finding> needs
         let failure = failure_of(repo, cmd, done)
         if failure is .NoRepository { .. } { fail failure }
         out.push(Finding { kind: .Other, is_error: true, object: .None, detail: "git fsck ended with ${done.code}: ${detail_of(done.errors)}" })
+    }
+    out
+}
+
+/// How many lines about malformed objects are kept of one check.
+priv const MOST_BLEMISHES: u64 = 40
+/// Longer ones are cut. The end only says more about what is wrong.
+priv const BLEMISH_BYTES: u64 = 300
+
+/// Old histories can have a blemish in every commit. Without this, the lines about them would push out
+/// the one that says that an object is lost.
+priv fn without_blemishes(said: [u8]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    let (from, blemishes) = (0u64, 0u64)
+    while from < said.len() {
+        let end = std.bytes.find_byte(said, from, said.len(), '\n')
+        // The last line may go on, so it stays as it is.
+        if end == said.len() {
+            out.push_bytes(said[from..end])
+            break
+        }
+        let line = said[from..end]
+        let is_blemish = std.bytes.starts_with(line, "warning in ") || std.bytes.starts_with(line, "error in ")
+        if is_blemish { blemishes += 1 }
+        if !is_blemish || blemishes <= MOST_BLEMISHES {
+            out.push_bytes(if is_blemish { line[0..std.num.min(line.len(), BLEMISH_BYTES)] } else { line })
+            out.push_byte('\n')
+        }
+        from = end + 1
     }
     out
 }

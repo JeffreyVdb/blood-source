@@ -77,12 +77,13 @@ class Repository:
     def push(self, branch="main", source="HEAD", force=False, record=True):
         """A push as the server handles it. What it replaces is kept. Returns the new target."""
         ref = f"refs/heads/{branch}"
+        began = int(time.time() * 1000)
         old = git("-C", self.path, "rev-parse", "-q", "--verify", ref, code=None)
         new = "" if source == "" else git("-C", self.work, "rev-parse", f"{source}^{{commit}}")
         if force and old:
             git(*SERVER, "-C", self.path, "update-ref", f"refs/blood-source/kept/{int(time.time() * 1000)}-1-{random.randrange(1 << 30)}", old)
         db = connect(self.data)
-        number = db.execute("INSERT INTO pushes (repository_id, account_id, via, started_at, state) VALUES (?, 1, 'http', 1, 'open')", (self.id,)).lastrowid if record else 0
+        number = db.execute("INSERT INTO pushes (repository_id, account_id, via, started_at, state) VALUES (?, 1, 'http', ?, 'open')", (self.id, began)).lastrowid if record else 0
         done = subprocess.run(["git", "-C", self.work, "push", "-q", *(["--force"] if force else []), f"--receive-pack=git {' '.join(SERVER)} receive-pack",
                                self.path, f"{new}:{ref}"], capture_output=True, text=True, env=GIT, timeout=60)
         assert done.returncode == 0, f"a push was refused: {done.stderr}"
@@ -94,6 +95,9 @@ class Repository:
                 db.execute("DELETE FROM refs WHERE repository_id = ? AND name = ?", (self.id, ref))
             db.execute("INSERT INTO maintenance (repository_id, pushes_since) VALUES (?, 1) ON CONFLICT DO UPDATE SET pushes_since = pushes_since + 1", (self.id,))
             db.execute("UPDATE pushes SET state = 'done', finished_at = 1 WHERE id = ?", (number,))
+            if old != new:
+                event = db.execute("INSERT INTO events (kind, repository_id, push_id, happened_at) VALUES ('push', ?, ?, ?)", (self.id, number, began)).lastrowid
+                db.execute("INSERT INTO ref_changes VALUES (?, ?, ?, ?, ?)", (event, ref, old or None, new or None, int(force and bool(old))))
             db.execute("COMMIT")
         db.close()
         return new

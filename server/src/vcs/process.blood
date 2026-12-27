@@ -36,6 +36,8 @@ pub linear struct Child {
     priv slot: Slot,
     /// Whether [[Engine.halt]] ends it.
     priv stoppable: bool = false,
+    /// See [[Command.is_fsck]].
+    priv is_fsck: bool = false,
 }
 
 /// More than this of the errors is not kept.
@@ -230,7 +232,10 @@ pub fn Child.hear(mut c: Child) needs { Machine } {
     // If it cannot be read, the reason for a failure is lost, but not the failure.
     if got is .Ok(.Some(0)) | .Err(_) { c.close_at(AT_ERRORS) }
     // The reason is mostly at the end.
-    if c.said.len() > 2 * MOST_SAID { c.said.consume(c.said.len() - MOST_SAID) }
+    if c.said.len() > 2 * MOST_SAID {
+        if c.is_fsck { c.said = without_blemishes(c.said) }
+        if c.said.len() > 2 * MOST_SAID { c.said.consume(c.said.len() - MOST_SAID) }
+    }
 }
 
 /// Gives the process as much of `bytes` as it takes now. A process that reads no more is no failure:

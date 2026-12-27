@@ -310,6 +310,9 @@ priv fn disable_in(who: bs.access.Subject, id: i64) -> Account needs { sql.Db, s
     let now = bs.db.now()
     let _ = bs.db.run(sql"UPDATE accounts SET disabled_at = $now, updated_at = $now WHERE id = $id")?
     end_sessions(id)?
+    for o in bs.db.ids(sql"SELECT organisation_id AS id FROM organisation_members WHERE account_id = $id AND role = 'owner'")? {
+        bs.organisations.keep_an_owner(o)?
+    }
     if a.is_admin { keep_an_administrator()? }
     record("account.disabled", who.account_id(), id)?
     load(id)?

@@ -9,6 +9,14 @@ priv fn mark_deleted(who: bs.access.Subject, id: i64) needs { sql.Db, std.sys.Cl
     note("deleted", id, who, std.json.encode(names(r)))?
 }
 
+/// A push is in the database before it changes anything, so none can come in between.
+priv fn delete_if_unused(who: bs.access.Subject, id: i64) -> bool needs { sql.Db, std.sys.Clock } fails { Failure } {
+    let pushes = sql"SELECT count(*) FROM pushes WHERE repository_id = $id AND state NOT IN ('refused', 'failed')".scalar<i64>() catch { e => fail Failure.Database(e) }
+    if pushes > 0 { return false }
+    mark_deleted(who, id)?
+    true
+}
+
 /// Deleted ones of one owner are few, so `decide` looks at each of them.
 priv fn list_deleted(who: bs.access.Subject, owner: str) -> Vec<Repository> needs { sql.Db } fails { Failure } {
     let key = bs.names.key(owner)

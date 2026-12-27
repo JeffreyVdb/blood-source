@@ -121,7 +121,7 @@ pub fn Problem.message(p: Problem) -> str {
         .LastAdministrator => "This is the last administrator. Make somebody else an administrator first.",
         .LastOwner { .. } => "This is the last owner of an organisation. Give it another owner first.",
         .PersonDeleted => "The person this agent belongs to is deleted. Bring that person back first.",
-        .NoOwner => "None of the owners of this organisation is there. Bring one of them back, or enable one, first.",
+        .NoOwner => "None of the owners of this organisation is active. Bring one back, or enable one, first.",
         .AlreadyMember => "The account is a member already.",
         .AgentBeyondPerson => "An agent can only be where its person is a member, and with no higher role.",
         .BadInvitation => "This invitation is not valid. It may have expired or been used. Ask for a new one.",

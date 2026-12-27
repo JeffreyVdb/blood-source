@@ -23,4 +23,11 @@ fi
 if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
     as_root sysctl --write kernel.apparmor_restrict_unprivileged_userns=0
 fi
+
+# sshd in the container of tests/ssh asks PAM about accounts, and PAM starts unix_chkpwd. The profile
+# of Ubuntu for its own unix_chkpwd also applies to that one, which then cannot read /etc/shadow.
+if [ -e /etc/apparmor.d/unix-chkpwd ]; then
+    as_root apparmor_parser --remove /etc/apparmor.d/unix-chkpwd || warn "the profile of unix_chkpwd was not loaded"
+fi
+
 unshare --user --map-root-user --mount true || die "user namespaces do not work here"

@@ -22,12 +22,18 @@ pub fn handle(mut call: httpd.Call, wide_id: u32) needs { bs.web.Services } fail
         TREE => tree(mut call, at)?,
         BLOB => {
             let id = id_of(call.param(2) ?? "")?
-            if bs.web.is_known(mut call, id.hex())? { return }
+            if bs.web.is_known(mut call, tag_of(call, at, id.hex()))? { return }
             bs.web.reply_json(mut call, 200, blob(at, id, bs.web.site_url(call))?)?
         },
         BLOBS => blobs(mut call, at)?,
         _ => tag(mut call, at)?,
     }
+}
+
+/// The answers have addresses in them, which change when the repository gets another name or owner.
+priv fn tag_of(call: httpd.Call, at: bs.web.At, what: str) -> str needs { bs.web.Front } {
+    let place = std.crypto.sha256(std.bytes.of_str(bs.web.api_url(bs.web.site_url(call), at.it)))
+    "$what-${std.enc.hex_str(place)[0..16]}"
 }
 
 /// 400 is what the description says for an id that cannot be one.
@@ -52,7 +58,7 @@ priv fn tree(mut call: httpd.Call, at: bs.web.At) needs { bs.web.Services } fail
     let limit = std.num.min(std.num.parse_u64(call.query("per_page") ?? "") ?? USUAL_IN_TREE, bs.vcs.MAX_IN_TREE)
     if limit == 0 { limit = USUAL_IN_TREE }
     let recursive = bs.web.flag(call, "recursive", false)
-    if bs.web.is_known(mut call, "${root.hex()}-$page-$limit-$recursive")? { return }
+    if bs.web.is_known(mut call, tag_of(call, at, "${root.hex()}-$page-$limit-$recursive"))? { return }
     let found = bs.web.from_git(try bs.vcs.VersionControl.list_tree(at.git, root, bs.vcs.TreeQuery { recursive, skip: (page - 1) * limit, limit }))?
     let api = "${bs.web.api_url(bs.web.site_url(call), at.it)}/git"
     let _ = call.set_header("X-Total-Count", "${found.total}")

@@ -312,6 +312,26 @@ test "a deleted repository can come back until it is purged" {
     }
 }
 
+test "taking back a new repository spares what somebody pushed" {
+    provide { std.sys.Host, std.os.Libc, csqlite.Sys, csqlite.Open("", .{ access: .Memory }) } {
+        let tmp = std.r#test.TempDir.with_prefix("repositories")?
+        defer { tmp.close()? }
+        let l = bs.store.Layout.new(tmp.path())
+        prepare(l)?
+        add_accounts()?
+        provide { PlainGit, Storage.On(l), Locks.Live, TestSecrets, Repositories.Live } {
+            for (state, goes) in [("refused", true), ("failed", true), ("open", false), ("done", false), ("repaired", false)] {
+                let r = Repositories.create(person(1), named("a"))?
+                let _ = sql"INSERT INTO pushes (repository_id, via, started_at, state) VALUES (${r.id}, 'http', 1, $state)".exec()?
+                assert (try Repositories.delete_unused(person(2), r.id)) is .Err(_) || !goes
+                assert Repositories.delete_unused(person(1), r.id)? == goes
+                assert (try Repositories.get(person(1), r.id, .ReadRepository)).is_ok() != goes
+                if !goes { Repositories.delete(person(1), r.id)? }
+            }
+        }
+    }
+}
+
 test "purging follows no links and spares what is in use" {
     provide { std.sys.Host, std.os.Libc, csqlite.Sys, csqlite.Open("", .{ access: .Memory }) } {
         let tmp = std.r#test.TempDir.with_prefix("repositories")?

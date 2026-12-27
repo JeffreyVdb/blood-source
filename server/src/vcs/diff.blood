@@ -20,6 +20,8 @@ pub struct DiffQuery {
     /// Unchanged lines around each change.
     pub context: u64 = 3,
     pub limits: DiffLimits = DiffLimits {},
+    /// How long Git may take.
+    pub limit_ms: u64 = QUICK_MS,
 }
 
 /// How much is answered. What is beyond is counted, but not shown.
@@ -143,7 +145,7 @@ priv fn make_diff(repo: Repository, q: DiffQuery) -> Diff needs { Machine } fail
     let base = base_of(repo, q.head, q.base)?
     let context = std.num.min<u64>(q.context, 1000)
     let args = diff_args(base, q.head, ["--raw", "--numstat", "-z", "-U$context"])
-    let t = talk_about(repo, Command { args, paths: paths_of(q.path) }, [])?
+    let t = talk_about(repo, Command { args, paths: paths_of(q.path), limit_ms: q.limit_ms }, [])?
     let out = Diff { base, files: [], total_files: 0, additions: 0, deletions: 0 }
     let whole = try read_diff(mut t, q.limits, mut out)
     if whole is .Ok(true) { Talk.end(move t)? } else { Talk.stop(move t) }

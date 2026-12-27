@@ -238,7 +238,7 @@ priv fn do_task(who: bs.access.Subject, task: Task, site: Option<str>) -> Answer
                 },
                 p => fail p,
             }
-            .Restored(Restored { account: show(who, made.account)?, old_name: made.old_name.clone(), agents: made.agents.clone(), missing: made.missing.clone() })
+            .Restored(Restored { account: show(who, made.account)?, old_name: made.old_name.clone(), agents: made.agents.clone(), missing: shortened(made.missing) })
         },
         .Maintain { repository, full } => {
             bs.accounts.require(who, .AdminSite, .Site)?
@@ -295,6 +295,17 @@ priv fn account_called(who: bs.access.Subject, name: str) -> bs.accounts.Account
     found.account.clone()
 }
 
+/// How many things the answer about an account lists that did not come back. It has to fit into one.
+priv const MOST_MISSING: u64 = 500
+
+priv fn shortened(all: Vec<bs.accounts.Missing>) -> Vec<bs.accounts.Missing> {
+    if all.len() <= MOST_MISSING { return all.clone() }
+    let out = all[0..MOST_MISSING].to_vec()
+    let rest = all.len() - MOST_MISSING
+    out.push(bs.accounts.Missing { what: "more", name: "", message: "$rest more things did not come back as they were, mostly memberships of deleted accounts." })
+    out
+}
+
 /// The one deleted account that had this name. The answer never guesses between several.
 priv fn deleted_called(who: bs.access.Subject, name: str, number: Option<i64>) -> bs.accounts.Deleted needs { bs.accounts.Accounts } fails { Refused, bs.accounts.Problem } {
     let found = bs.accounts.Accounts.deleted(who, bs.accounts.DeletedFilter { name: .Some(name.clone()), id: number }, bs.db.Page {})?.items
@@ -346,8 +357,8 @@ priv fn explain(p: bs.accounts.Problem) -> Refused {
     let next: str = match p {
         .BadScope { .. } => "Scopes are read: or write: and one of repository, issue, user, organization, admin, misc, notification, package. \"all\" is everything.",
         .TokenNameTaken => "Choose another name with --name.",
-        .PersonDeleted => "Their agents come back with them. \"blood-source admin deleted\" shows whose agent it is.",
-        .NoOwner => "\"blood-source admin deleted\" shows deleted people, and \"blood-source admin person enable NAME\" enables one.",
+        .PersonDeleted => "Agents that were deleted with their person come back then. One that was deleted by itself has to be restored afterwards. \"blood-source admin deleted\" shows which is which.",
+        .NoOwner => "\"blood-source admin restore NAME\" brings back a deleted owner, and \"blood-source admin person enable NAME\" enables a disabled one.",
         .LastAdministrator => "\"blood-source admin person set-admin NAME\" does that.",
         _ => match sort {
             .Later => "Run the command again in a moment.",

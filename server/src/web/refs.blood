@@ -91,7 +91,10 @@ priv fn page_of(mut call: httpd.Call, at: bs.web.At, prefix: str) -> Vec<bs.vcs.
     let page = bs.web.wanted_page(call)
     let all = bs.web.from_git(try bs.vcs.VersionControl.list_refs(at.git, bs.vcs.RefQuery { prefix: prefix.clone(), limit: MOST_REFS, newest: true }))?
     let shown = [r.clone() for r in all.refs if r.commit is .Some(_)]
-    bs.web.set_page_headers(mut call, page, shown.len().to_i64())
+    // The total is missing rather than wrong if there are more than anybody counts.
+    if all.more { bs.web.set_open_page_headers(mut call, page, page.offset() + page.size() < shown.len()) } else {
+        bs.web.set_page_headers(mut call, page, shown.len().to_i64())
+    }
     bs.web.on_page(shown, page)
 }
 
@@ -292,6 +295,6 @@ priv fn list_refs(mut call: httpd.Call, at: bs.web.At, start: str) needs { bs.we
         })
     }
     if out.is_empty() && start != "" { fail bs.web.missing() }
-    let _ = call.set_header("X-Total-Count", "$total")
+    if !found.more { let _ = call.set_header("X-Total-Count", "$total") }
     bs.web.reply_json(mut call, 200, out)?
 }

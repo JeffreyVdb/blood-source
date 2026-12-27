@@ -191,6 +191,18 @@ test "an object whose file has other content is found without reading the packs"
     }
 }
 
+test "many blemishes leave room for what is lost" {
+    let said = std.bytes.Bytes.new()
+    for i in 0..1000 {
+        said.push_str("warning in commit $i: nulInCommit: NUL byte in the commit object body\n")
+        if i == 5 { said.push_str("error: abc: hash-path mismatch\n") }
+    }
+    said.push_str("warning in comm")
+    let left = std.text.from_utf8_lossy(without_blemishes(said).view_of())
+    assert left.lines().len() == MOST_BLEMISHES + 2 && left.contains("mismatch") && left.ends_with("\nwarning in comm")
+    assert MOST_BLEMISHES * BLEMISH_BYTES < MOST_SAID
+}
+
 test "a tag or a file is reachable only if a ref leads to itself" {
     provide { TestMachine } {
         provide { Engine.Of(test_git()?), Git } {
