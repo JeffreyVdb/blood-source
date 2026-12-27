@@ -2416,6 +2416,11 @@ msgctxt "errors.too-many.board-columns"
 msgid "There can be at most {most} columns."
 msgstr ""
 
+#. The name of a page of a repository, with columns and cards.
+msgctxt "repository.board"
+msgid "Board"
+msgstr ""
+
 #. A tab of a repository, a link to its history, and a heading above commits. A noun.
 msgctxt "repository.commits"
 msgid "Commits"
@@ -7160,4 +7165,464 @@ msgstr ""
 #. For screen readers: the links to more pages of deleted branches. The branches themselves have some too, see branches.pages.
 msgctxt "branches.deletedPages"
 msgid "Pages of deleted branches"
+msgstr ""
+
+#. The name of the page with the columns and cards of a repository.
+msgctxt "board.title"
+msgid "Board"
+msgstr ""
+
+#. The name of the list with the issues that have no card. Also a choice among the columns.
+msgctxt "board.off"
+msgid "Not on the board"
+msgstr ""
+
+#. In the list of commands.
+msgctxt "board.showOff"
+msgid "Show what is not on the board"
+msgstr ""
+
+#. In the list of commands, and the name of a button that closes that list.
+msgctxt "board.hideOff"
+msgid "Hide what is not on the board"
+msgstr ""
+
+#. On a button, and the title of the window it opens.
+msgctxt "board.addColumn"
+msgid "Add a column"
+msgstr ""
+
+#. A message. The card has gone back to where it was. {number} is the number of an issue or merge request, {reason} a whole sentence.
+msgctxt "board.notMoved"
+msgid "Card #{number} went back, because it could not be moved. {reason}"
+msgstr ""
+
+#. A message. {reason} is a whole sentence.
+msgctxt "board.notOrdered"
+msgid "The columns went back, because their order could not be changed. {reason}"
+msgstr ""
+
+#. Read out: the name of a card.
+msgctxt "board.issueName"
+msgid "Issue #{number}: {title}"
+msgstr ""
+
+#. Read out: the name of a card.
+msgctxt "board.mergeName"
+msgid "Merge request #{number}: {title}"
+msgstr ""
+
+#. Read out, on a card.
+msgctxt "board.comments"
+msgid "{count} comment"
+msgid_plural "{count} comments"
+msgstr[0] ""
+msgstr[1] ""
+
+#. Shown when the pointer rests on the name of a milestone, which may be cut off.
+msgctxt "board.milestone"
+msgid "Milestone: {name}"
+msgstr ""
+
+#. Shown when the pointer rests on the button of a card that opens a window to choose a place.
+msgctxt "board.moveTo"
+msgid "Move to…"
+msgstr ""
+
+#. Read out: the name of that button.
+msgctxt "board.moveCardTo"
+msgid "Move #{number} to…"
+msgstr ""
+
+#. Read out, beside the name of a column.
+msgctxt "board.cards"
+msgid "{count} card"
+msgid_plural "{count} cards"
+msgstr[0] ""
+msgstr[1] ""
+
+#. Beside the name of a column: how many cards it has and how many it should have at most, such as 3 / 5.
+msgctxt "board.countOfLimit"
+msgid "{total} / {limit}"
+msgstr ""
+
+#. In a column with more cards than it should have. {limit} is a number.
+msgctxt "board.overLimit"
+msgid "{count} card over the limit of {limit}"
+msgid_plural "{count} cards over the limit of {limit}"
+msgstr[0] ""
+msgstr[1] ""
+
+#. Below the name of a column. Done is what the work in it is.
+msgctxt "board.doneNote"
+msgid "An issue you move here is closed."
+msgstr ""
+
+#. At the place where a card is about to land, in a column for what is done.
+msgctxt "board.closesIt"
+msgid "Closes the issue"
+msgstr ""
+
+#. In a column without cards.
+msgctxt "board.empty"
+msgid "No cards"
+msgstr ""
+
+#. In a column without cards, for somebody who can move cards.
+msgctxt "board.emptyEditable"
+msgid "No cards. Move one here."
+msgstr ""
+
+#. Above a board on which nothing can be yet.
+msgctxt "board.bare"
+msgid "This repository has no issues or merge requests yet. Those on the board will show here."
+msgstr ""
+
+#. Above a board on which nothing can be yet, for somebody who can change it.
+msgctxt "board.bareEditable"
+msgid "This repository has no issues or merge requests yet. Once it has, you can put them on the board and move them from column to column."
+msgstr ""
+
+#. On a button at the end of a long column.
+msgctxt "board.showMore"
+msgid "Show more cards"
+msgstr ""
+
+#. Read out: the name of a button that opens a menu. {column} is the name of a column.
+msgctxt "board.moreAboutColumn"
+msgid "Change column {column}"
+msgstr ""
+
+#. In the menu of a column, and the title of a window.
+msgctxt "board.editColumn"
+msgid "Edit column"
+msgstr ""
+
+#. In the menu of a column: moves it by one place, towards the beginning of the line.
+msgctxt "board.earlier"
+msgid "Move one place back"
+msgstr ""
+
+#. In the menu of a column: moves it by one place, towards the end of the line.
+msgctxt "board.later"
+msgid "Move one place forward"
+msgstr ""
+
+#. In the menu of a column.
+msgctxt "board.deleteColumn"
+msgid "Delete column…"
+msgstr ""
+
+#. In a field for searching, in the list of what is not on the board.
+msgctxt "board.findOff"
+msgid "Find by title or number"
+msgstr ""
+
+#. Read out: the name of the choice between issues and merge requests.
+msgctxt "board.kinds"
+msgid "What to show"
+msgstr ""
+
+#. One of two choices.
+msgctxt "board.issues"
+msgid "Issues"
+msgstr ""
+
+#. One of two choices.
+msgctxt "board.merges"
+msgid "Merge requests"
+msgstr ""
+
+#. In the list of what is not on the board, after a search. {words} is what was typed.
+msgctxt "board.noneFound"
+msgid "Nothing here matches “{words}”."
+msgstr ""
+
+#. In the list of what is not on the board.
+msgctxt "board.noneOff"
+msgid "Every open issue is on the board."
+msgstr ""
+
+#. In the list of what is not on the board.
+msgctxt "board.noMergesOff"
+msgid "Every open merge request is on the board."
+msgstr ""
+
+#. Read out after the name of a card.
+msgctxt "board.keys"
+msgid "Press Space to pick the card up, Enter to open it, and the arrow keys to go to other cards."
+msgstr ""
+
+#. Read out after the name of a card, for somebody who cannot move it.
+msgctxt "board.keysToRead"
+msgid "Press Enter to open the card, and the arrow keys to go to other cards."
+msgstr ""
+
+#. Read out. {where} is one or two whole sentences about the place of the card.
+msgctxt "board.pickedUp"
+msgid "You picked up card #{number}. {where} Move it with the arrow keys, put it down with Space, or cancel with Escape."
+msgstr ""
+
+#. Read out while a card is moved. {place} and {total} are numbers, {column} is the name of a column.
+msgctxt "board.nowAt"
+msgid "It is card {place} of {total} in {column}."
+msgstr ""
+
+#. Read out while a card is moved over a column for what is done.
+msgctxt "board.nowAtCloses"
+msgid "It is card {place} of {total} in {column}. Putting it down here closes the issue."
+msgstr ""
+
+#. Read out while a card is moved.
+msgctxt "board.nowOff"
+msgid "It is not on the board."
+msgstr ""
+
+#. Read out after a card was moved.
+msgctxt "board.putDown"
+msgid "Card #{number} is now card {place} of {total} in {column}."
+msgstr ""
+
+#. Read out after a card was moved to a column for what is done.
+msgctxt "board.putDownCloses"
+msgid "Card #{number} is now card {place} of {total} in {column}, and its issue is closed."
+msgstr ""
+
+#. Read out after a card was moved.
+msgctxt "board.putOff"
+msgid "Card #{number} is not on the board any more."
+msgstr ""
+
+#. Read out after somebody cancelled a move. {column} is the name of a column.
+msgctxt "board.wentBack"
+msgid "Cancelled. Card #{number} is back in {column}."
+msgstr ""
+
+#. Read out.
+msgctxt "board.columnAdded"
+msgid "The column {column} was added."
+msgstr ""
+
+#. Read out.
+msgctxt "board.columnSaved"
+msgid "The column {column} was saved."
+msgstr ""
+
+#. Read out.
+msgctxt "board.columnDeleted"
+msgid "The column {column} was deleted."
+msgstr ""
+
+#. Title of a window.
+msgctxt "board.moveCard"
+msgid "Move card #{number}"
+msgstr ""
+
+#. Label of a choice.
+msgctxt "board.column"
+msgid "Column"
+msgstr ""
+
+#. Label of a choice: where in the column.
+msgctxt "board.place"
+msgid "Place"
+msgstr ""
+
+#. A choice: the first place in a column.
+msgctxt "board.atTop"
+msgid "At the top"
+msgstr ""
+
+#. A choice: the last place in a column.
+msgctxt "board.atEnd"
+msgid "At the end"
+msgstr ""
+
+#. A choice: the place after another card.
+msgctxt "board.below"
+msgid "Below #{number}: {title}"
+msgstr ""
+
+#. On a button. A verb.
+msgctxt "board.moveIt"
+msgid "Move"
+msgstr ""
+
+#. Before a card is moved to a column for what is done.
+msgctxt "board.willClose"
+msgid "This column is for finished work. Moving the card there closes the issue."
+msgstr ""
+
+#. Before the card of a merge request is moved to a column for what is done.
+msgctxt "board.mergeStaysOpen"
+msgid "This column is for finished work. The merge request stays open until somebody merges or closes it."
+msgstr ""
+
+#. Before the card of a closed issue is moved out of the column for what is done.
+msgctxt "board.staysClosed"
+msgid "The issue stays closed. You can open it again on its own page."
+msgstr ""
+
+#. Above the choice of a colour for a column.
+msgctxt "board.colour"
+msgid "Colour"
+msgstr ""
+
+#. One of the colours for a column.
+msgctxt "board.noColour"
+msgid "None"
+msgstr ""
+
+#. One of the colours for a column.
+msgctxt "board.scarlet"
+msgid "Scarlet"
+msgstr ""
+
+#. One of the colours for a column.
+msgctxt "board.coral"
+msgid "Coral"
+msgstr ""
+
+#. One of the colours for a column.
+msgctxt "board.yellow"
+msgid "Yellow"
+msgstr ""
+
+#. One of the colours for a column.
+msgctxt "board.teal"
+msgid "Teal"
+msgstr ""
+
+#. One of the colours for a column.
+msgctxt "board.blue"
+msgid "Blue"
+msgstr ""
+
+#. One of the colours for a column.
+msgctxt "board.brown"
+msgid "Brown"
+msgstr ""
+
+#. One of the colours for a column.
+msgctxt "board.dark"
+msgid "Dark red"
+msgstr ""
+
+#. One of the colours for a column: the one that it has now, which is none of the usual ones.
+msgctxt "board.presentColour"
+msgid "As it is now"
+msgstr ""
+
+#. Label of a field for a number.
+msgctxt "board.limit"
+msgid "Most cards"
+msgstr ""
+
+#. Below that field.
+msgctxt "board.limitHint"
+msgid "Leave it empty for no limit. More cards still fit, but the column says that it has too many."
+msgstr ""
+
+#. An error at that field.
+msgctxt "board.wrongLimit"
+msgid "Enter a whole number from 1 to 100,000, or leave the field empty."
+msgstr ""
+
+#. A box to tick.
+msgctxt "board.isDone"
+msgid "This column is for finished work"
+msgstr ""
+
+#. Below that box.
+msgctxt "board.isDoneHint"
+msgid "Moving a card here closes its issue. Issues that are closed elsewhere move here by themselves. Only one column can be for finished work."
+msgstr ""
+
+#. On the button that adds a column. A verb.
+msgctxt "board.addIt"
+msgid "Add"
+msgstr ""
+
+#. On the button that saves a column. A verb.
+msgctxt "board.saveIt"
+msgid "Save"
+msgstr ""
+
+#. Title of a window. {column} is the name of a column.
+msgctxt "board.askDelete"
+msgid "Delete the column {column}?"
+msgstr ""
+
+#. Before a column is deleted.
+msgctxt "board.deleteEmpty"
+msgid "It has no cards."
+msgstr ""
+
+#. Before a column is deleted.
+msgctxt "board.deleteCards"
+msgid "Its {count} card is kept and moves to the end of another column."
+msgid_plural "Its {count} cards are kept and move to the end of another column."
+msgstr[0] ""
+msgstr[1] ""
+
+#. Label of a choice among the other columns.
+msgctxt "board.cardsGoTo"
+msgid "Move the cards to"
+msgstr ""
+
+#. Before a column is deleted whose cards go to the column for what is done.
+msgctxt "board.deleteCloses"
+msgid "That column is for finished work, so the open issues among these cards are closed."
+msgstr ""
+
+#. On the button that deletes a column. A verb.
+msgctxt "board.deleteIt"
+msgid "Delete column"
+msgstr ""
+
+#. Read out in place of an icon.
+msgctxt "issue.openIssue"
+msgid "Open issue"
+msgstr ""
+
+#. Read out in place of an icon.
+msgctxt "issue.openMerge"
+msgid "Open merge request"
+msgstr ""
+
+#. The state of an issue or merge request. It may stand alone, or be read out in place of an icon.
+msgctxt "issue.closed"
+msgid "Closed"
+msgstr ""
+
+#. The state of a merge request.
+msgctxt "issue.merged"
+msgid "Merged"
+msgstr ""
+
+#. The state of a merge request that is not ready yet.
+msgctxt "issue.draft"
+msgid "Draft"
+msgstr ""
+
+#. After the first few labels of an issue.
+msgctxt "issue.moreLabels"
+msgid "{count} more"
+msgid_plural "{count} more"
+msgstr[0] ""
+msgstr[1] ""
+
+#. Read out: who works on an issue. {names} is a list such as ada, bob and carol.
+msgctxt "issue.assignedTo"
+msgid "Assigned to {names}"
+msgstr ""
+
+#. On a card. {day} is a date such as 3 May.
+msgctxt "issue.due"
+msgid "Due {day}"
+msgstr ""
+
+#. On a card whose date has passed. {day} is a date such as 3 May.
+msgctxt "issue.overdue"
+msgid "Overdue since {day}"
 msgstr ""

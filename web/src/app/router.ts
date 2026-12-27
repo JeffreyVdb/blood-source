@@ -13,6 +13,7 @@ const page = (path: string, load: Load) => ({
 
 const loadAdministration = () => import('../features/administration/AdministrationPage');
 const loadSource = () => import('../features/source/SourcePage');
+const loadBoard = () => import('../features/board/BoardPage');
 const loadCommits = () => import('../features/commits/CommitsPage');
 
 /** Below `/{owner}/{repo}`. They have the head of the repository around them. */
@@ -25,6 +26,9 @@ const REPOSITORY = [
   page('/commit/:id', () => import('../features/commit/CommitPage')),
   page('/compare/*range', () => import('../features/compare/ComparePage')),
   page('/branches', () => import('../features/branches/BranchesPage')),
+  page('/board', loadBoard),
+  // Forgejo's address of the board. The server leads from there to ours.
+  page('/projects/*rest', loadBoard),
   page('/tags', () => import('../features/tags/TagsPage')),
   page('/licence', () => import('../features/licence/LicencePage')),
   page(

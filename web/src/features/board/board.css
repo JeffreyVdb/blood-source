@@ -1,0 +1,407 @@
+/* The board: columns side by side, as high as the window allows. Each scrolls in itself. */
+.page:has(.board) {
+  padding-bottom: var(--s5);
+}
+.board-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s2) var(--s3);
+}
+.board-tools .button:first-child {
+  margin-inline-end: auto;
+}
+.board-tools [aria-expanded='true'] {
+  background: var(--hover);
+}
+.board-wrong:empty {
+  display: none;
+}
+.board-wrong p {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.board-wrong .icon-button {
+  margin: calc(-1 * var(--s2));
+}
+/* It reaches to both edges of the page, so that nothing is cut off before them */
+.board {
+  --edge-room: clamp(16px, 4vw, 40px);
+  position: relative;
+  display: flex;
+  align-items: stretch;
+  gap: var(--s4);
+  height: calc(100dvh - var(--board-top, 320px));
+  min-height: 420px;
+  margin-inline: calc(-1 * var(--edge-room));
+  padding-inline: var(--edge-room);
+  padding-block-end: var(--s2);
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scroll-padding-inline: var(--edge-room);
+  scrollbar-width: thin;
+}
+.column {
+  display: flex;
+  flex-direction: column;
+  flex: 1 0 256px;
+  max-width: 442px;
+  min-height: 0;
+  max-height: 100%;
+  align-self: start;
+  border-radius: var(--r-sheet);
+  background: var(--hover);
+}
+.column.off {
+  border: 1.5px dashed var(--control-edge);
+  background: none;
+}
+.column.held {
+  outline: 2.5px solid var(--control-edge);
+  outline-offset: -2.5px;
+}
+.column.shape {
+  gap: var(--s4);
+  padding: var(--s4);
+}
+.column.shape span {
+  background: var(--sheet);
+}
+.column-head {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  min-height: 52px;
+  padding-block: var(--s1);
+  padding-inline: var(--s4) var(--s2);
+}
+.column-name {
+  min-width: 0;
+  overflow: hidden;
+  font-size: 1rem;
+  font-weight: 700;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.column-head .count {
+  flex: none;
+  background: var(--sheet);
+}
+.column-head .count.over {
+  background: var(--plasma);
+  color: var(--clot);
+}
+.column-menu {
+  margin-inline-start: auto;
+}
+.column-note {
+  display: flex;
+  gap: 6px;
+  margin-top: -4px;
+  padding: 0 var(--s4) var(--s2);
+  color: var(--muted);
+  font-size: var(--t-small);
+  line-height: 1.4;
+}
+.column-note .icon {
+  margin-top: 1px;
+}
+.off-tools {
+  display: grid;
+  gap: var(--s2);
+  padding: 0 var(--s3) var(--s2);
+}
+.off-tools .input {
+  min-width: 0;
+}
+.off-tools .segments {
+  justify-self: start;
+}
+.off-tools .segments button {
+  padding-inline: 12px;
+  font-size: var(--t-small);
+}
+/* The space at the end is there to drop a card on */
+.column-cards {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: var(--s2);
+  min-height: 0;
+  padding: 2px var(--s2) var(--s4);
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  scroll-padding-block: var(--s2);
+  scrollbar-width: thin;
+}
+.column-empty {
+  padding: 0 var(--s4) var(--s5);
+  color: var(--muted);
+  font-size: var(--t-small);
+  overflow-wrap: anywhere;
+}
+.column-cards:empty {
+  padding-bottom: 0;
+}
+.column-more {
+  display: grid;
+  gap: var(--s2);
+  justify-items: center;
+  padding: var(--s2);
+  font-size: var(--t-small);
+}
+
+/* The arrow of "back" points the other way */
+.turn .icon {
+  transform: scaleX(-1);
+}
+[dir='rtl'] .turn .icon {
+  transform: none;
+}
+
+/* The colours of a column */
+.inks {
+  grid-template-columns: repeat(auto-fill, minmax(128px, 1fr));
+  gap: 0 var(--s3);
+}
+.inks legend {
+  grid-column: 1/-1;
+}
+.ink-choice {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  min-height: var(--control);
+}
+.ink-choice input {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  margin: 0;
+}
+.ink-choice .swatch {
+  width: 18px;
+  height: 18px;
+}
+
+/* A card. Its copy under the pointer is outside of the board */
+.card-item {
+  min-width: 0;
+  content-visibility: auto;
+  contain-intrinsic-size: auto none auto 104px;
+}
+.card {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+  padding: var(--s2) var(--s3) var(--s3);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--sheet);
+  color: var(--ink);
+}
+.card:hover {
+  border-color: var(--control-edge);
+}
+.card:focus-visible {
+  outline-offset: -2px;
+  border-radius: 12px;
+}
+.card-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  color: var(--muted);
+  font-size: var(--t-small);
+}
+.card-top .pill {
+  min-height: 24px;
+  padding-inline: 7px 9px;
+  font-size: 0.8125rem;
+}
+.card-top .icon {
+  width: 18px;
+  height: 18px;
+}
+.card-number {
+  font-variant-numeric: tabular-nums;
+}
+.card-comments {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin-inline-start: var(--s1);
+}
+.card-top .card-comments .icon {
+  width: 16px;
+  height: 16px;
+}
+.card-grip {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 28px;
+  margin-inline: -7px -3px;
+  touch-action: none;
+}
+.card-move {
+  width: 28px;
+  height: 28px;
+  margin-inline: auto -4px;
+  color: var(--ink);
+}
+.card-title {
+  color: var(--ink);
+  font-weight: 600;
+  line-height: 1.35;
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+.card-title:hover {
+  color: var(--ink);
+  text-decoration: underline;
+}
+.card-end {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s1) var(--s3);
+  color: var(--muted);
+  font-size: var(--t-small);
+}
+.card-end .icon {
+  width: 16px;
+  height: 16px;
+}
+.card-milestone {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+}
+.card-milestone-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.card-end .avatars {
+  margin-inline-start: auto;
+}
+.card-end .cell {
+  width: 24px;
+  height: 24px;
+}
+.board.editable :is(.card, .column:not(.off) > .column-head) {
+  cursor: grab;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+
+/* Where the card in the hand would land: an outline of its size. With keys it is the card itself */
+.card-item.held {
+  position: relative;
+  content-visibility: visible;
+}
+.by-pointer .card {
+  border: 2px dashed var(--control-edge);
+  background: none;
+}
+.by-pointer .card > * {
+  visibility: hidden;
+}
+.by-pointer .card-warning {
+  position: absolute;
+  inset: 0;
+  justify-content: center;
+  align-items: center;
+  padding: var(--s2);
+}
+.by-keys .card {
+  border-color: var(--ink);
+  box-shadow: 0 0 0 1.5px var(--ink);
+}
+.card-warning {
+  display: flex;
+  gap: 6px;
+  padding: var(--s2) var(--s3) 0;
+  font-size: var(--t-small);
+  font-weight: 650;
+}
+.dragged {
+  position: fixed;
+  inset: 0 auto auto 0;
+  z-index: 9;
+  margin: 0;
+  pointer-events: none;
+  border-color: var(--control-edge);
+  box-shadow: var(--float);
+}
+.is-dragging,
+.is-dragging .board * {
+  cursor: grabbing !important;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.is-dragging .board {
+  scroll-snap-type: none;
+}
+.is-dragging .column-cards {
+  overflow-anchor: none;
+}
+
+/* It would happen now. The card in the hand can lie over its gap, so the head of the column says it */
+.column-note.now {
+  align-self: start;
+  margin: -2px var(--s2) var(--s2);
+  padding: 2px 8px;
+  border-radius: var(--r-control);
+  background: var(--plasma);
+  color: var(--clot);
+  font-weight: 650;
+}
+
+@media (max-width: 400px) {
+  .board-tools {
+    gap: var(--s1);
+  }
+  .board-tools .button > .icon {
+    display: none;
+  }
+}
+@media (max-width: 640px) {
+  .board {
+    --edge-room: 16px;
+    gap: var(--s3);
+    scroll-snap-type: x proximity;
+  }
+  .column {
+    flex: 0 0 min(86vw, 340px);
+    scroll-snap-align: start;
+  }
+  .board-tools .button {
+    padding-inline: 14px;
+  }
+  .card-grip {
+    width: 32px;
+    height: 36px;
+    margin-inline: -10px -6px;
+  }
+  .card-move {
+    width: 44px;
+    height: 36px;
+    margin-inline-end: -10px;
+  }
+}
+@media (forced-colors: active) {
+  .column {
+    border: 1px solid;
+  }
+  .by-keys .card {
+    outline: 3px solid Highlight;
+  }
+}

@@ -123,10 +123,14 @@ pub struct CardShape {
 }
 
 @derive(std.Json)
-priv struct FilledShape { id: i64, name: str, color: str, done: bool, limit: Option<i64>, count: i64, cards: Vec<CardShape>, more: bool }
+pub struct FilledShape {
+    pub id: i64, pub name: str, pub color: str, pub done: bool, pub limit: Option<i64>, pub count: i64, pub cards: Vec<CardShape>, pub more: bool,
+    /// Another text as soon as a card came or went or its issue changed. Clients only compare it.
+    pub version: str,
+}
 /// `unplaced` counts issues only. `stored` is false as long as nobody has changed the board.
 @derive(std.Json)
-priv struct BoardShape { columns: Vec<FilledShape>, unplaced: i64, stored: bool, editable: bool }
+pub struct BoardShape { pub columns: Vec<FilledShape>, pub unplaced: i64, pub stored: bool, pub editable: bool }
 @derive(std.Json)
 priv struct CardsShape { cards: Vec<CardShape>, more: bool }
 @derive(std.Json)
@@ -151,23 +155,28 @@ priv fn wanted_number(call: httpd.Call, name: str) -> Option<i64> fails { bs.web
 }
 
 /// How many cards of a column go into one answer.
-priv const USUAL_CARDS: u64 = 30
+pub const USUAL_CARDS: u64 = 30
 priv const MOST_CARDS: u64 = 100
 priv fn wanted_cards(call: httpd.Call) -> u64 { std.num.clamp(std.num.parse_u64(call.query("limit") ?? "") ?? USUAL_CARDS, 1, MOST_CARDS) }
 
 priv fn show(mut call: httpd.Call, at: bs.web.At) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal } {
-    let found = bs.web.from_work(try bs.board.Board.show(at.who, at.it.id, wanted_cards(call)))?
+    bs.web.reply_json(mut call, 200, board_shape(at, wanted_cards(call))?)?
+}
+
+/// The board with the first `most` cards of each column.
+pub fn board_shape(at: bs.web.At, most: u64) -> BoardShape needs { bs.board.Board } fails { bs.web.Refusal } {
+    let found = bs.web.from_work(try bs.board.Board.show(at.who, at.it.id, most))?
     let columns: Vec<FilledShape> = []
     for (c, some) in found.columns {
         columns.push(FilledShape {
             id: c.id, name: c.name.clone(), color: c.color.clone(), done: c.is_done, limit: c.most, count: c.cards,
-            cards: [card_shape(one) for one in some.items], more: some.more,
+            cards: [card_shape(one) for one in some.items], more: some.more, version: "${c.cards}-${c.changed_at}",
         })
     }
     let stored = columns.any({ c => c.id > 0 })
     // For showing only. Each change is decided by itself.
     let editable = at.it.permission.includes(.Write) && at.it.archived_at is .None
-    bs.web.reply_json(mut call, 200, BoardShape { columns, unplaced: found.unplaced, stored, editable })?
+    BoardShape { columns, unplaced: found.unplaced, stored, editable }
 }
 
 priv fn unplaced(mut call: httpd.Call, at: bs.web.At) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal } {

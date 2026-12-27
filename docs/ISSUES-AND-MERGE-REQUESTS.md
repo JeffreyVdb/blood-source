@@ -85,6 +85,7 @@ References from elsewhere are not in the timeline: they are found in `issue_refe
 - **A move names neighbours, not positions.** `{"column", "after": issue or null, "before": issue or null}`. The server places the card in one transaction, against what is there at that moment. If `after` is still in the column, the card goes right behind it. Otherwise, if `before` is, right before it. Otherwise at the end. So two people who move cards at once both succeed, no card is lost, none is there twice, and both see the same order.
 - `place` has gaps of 65,536. If there is no room between two cards, the column is numbered anew in the same transaction.
 - One column can be the one for what is done: closing moves a card there, and moving a card there closes its issue. A merge request cannot be merged or closed that way, so its card just moves. Reopening moves the card to the first column.
+- The interface says before it happens that a move closes an issue. How it learns of others' changes is in [WEB.md](WEB.md#the-board).
 - Deleting a column needs another one for its cards, if it has any.
 - **Gitea's `projects` are this board.** A repository has exactly one project, whose id is that of the repository. Its columns, issues and moves are those of the board, with the same rules. A second project, deleting it, projects of accounts and organisations, and workflows are refused with an error that says why.
 

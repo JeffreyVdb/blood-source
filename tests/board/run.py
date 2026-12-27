@@ -198,6 +198,39 @@ class Columns(Case):
             if want is not None:
                 self.assertEqual(got, want, query)
 
+    def test_page(self):
+        r = self.w.create("x")["id"]
+        ids = self.issues(r, 40, merges=(40,))
+        address = "/api/blood-source/v1/page/bob/x"
+        page = self.call("bob", "GET", f"{address}/board")
+        self.assertEqual((page["page"], page["repo"]["name"], page["unplaced"], page["stored"], page["editable"]), ("board", "x", 39, False, True))
+        self.assertEqual(page["repo"]["has"], {"issues": True, "merge_requests": True, "board": True})
+        for n in range(1, 36):
+            self.call("bob", "PUT", f"{OURS}bob/x/board/cards/{n}", {"column": -1})
+        first = self.call("bob", "GET", f"{address}/board")["columns"][0]
+        self.assertEqual(([c["number"] for c in first["cards"]], first["more"], first["count"]), (list(range(1, 31)), True, 35))
+
+        def versions():
+            return [c["version"] for c in self.call("bob", "GET", f"{address}/board")["columns"]]
+
+        # Only the column where something happened has another version, also if that is behind the first cards.
+        before = versions()
+        self.assertEqual(before, versions())
+        self.call("bob", "PUT", f"{OURS}bob/x/board/cards/34", {"column": first["id"], "after": 35})
+        moved = versions()
+        self.assertEqual([a == b for a, b in zip(before, moved)], [False, True, True])
+        self.sql(("UPDATE issues SET title = 'x', updated_at = ? WHERE id = ?", int(time.time() * 1000) + 5000, ids[33]))
+        self.assertEqual([a == b for a, b in zip(moved, versions())], [False, True, True])
+        # Forgejo's addresses lead to the board, and tell nobody else about it.
+        for path in ("projects", "projects/7", "projects/new"):
+            self.call("bob", "GET", f"{address}/{path}", None, 307)
+            self.assertEqual(self.headers["Location"], f"{address}/board")
+            self.assertEqual(self.call("mallory", "GET", f"{address}/{path}", None, 404), self.call("mallory", "GET", f"{address}/board", None, 404))
+        self.sql(("INSERT INTO repository_settings (repository_id, has_board) VALUES (?, 0)", r))
+        for path in ("board", "projects"):
+            self.call("bob", "GET", f"{address}/{path}", None, 404)
+        self.assertEqual(self.call("bob", "GET", f"{address}/branches")["repo"]["has"], {"issues": True, "merge_requests": True, "board": False})
+
     def test_many_issues(self):
         r = self.w.create("x")["id"]
         ids = self.issues(r, MANY)
