@@ -4,7 +4,7 @@
 namespace bs.web.page.hooks
 
 /// How many deliveries of the log an answer has. The request and the answer of each are on its own page.
-priv const ON_PAGE: u64 = 20
+priv const ON_PAGE: u64 = 10
 
 /// One line of the log.
 @derive(std.Json)

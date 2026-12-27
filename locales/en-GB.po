@@ -10128,3 +10128,667 @@ msgstr ""
 msgctxt "background-work.webhookAbout"
 msgid "Tells another server that something happened here. If it does not answer, the server tries again later."
 msgstr ""
+
+#. In the list of settings, and the heading of that page: requests that tell another server what happened here.
+msgctxt "hooks.webhooks"
+msgid "Webhooks"
+msgstr ""
+
+#. Heading of the page of one webhook.
+msgctxt "hooks.webhook"
+msgid "Webhook"
+msgstr ""
+
+#. Heading of the page with the form for a new webhook.
+msgctxt "hooks.newWebhook"
+msgid "New webhook"
+msgstr ""
+
+#. Heading of the page about one request that a webhook sent.
+msgctxt "hooks.delivery"
+msgid "Delivery"
+msgstr ""
+
+#. Heading above the list of webhooks.
+msgctxt "hooks.whoHears"
+msgid "Who is told what happens"
+msgstr ""
+
+#. Below hooks.whoHears, in the settings of a repository.
+msgctxt "hooks.aboutRepository"
+msgid "Each of these addresses gets a request when something happens in this repository, such as a push or a new issue. That is how a CI or a chat hears of it."
+msgstr ""
+
+#. Below hooks.whoHears, in the settings of an organisation.
+msgctxt "hooks.aboutOrganisation"
+msgid "Each of these addresses gets a request when something happens in any repository of this organisation. That is how a CI or a chat hears of it."
+msgstr ""
+
+#. Below hooks.whoHears, in the settings of one's account.
+msgctxt "hooks.aboutAccount"
+msgid "Each of these addresses gets a request when something happens in any of your own repositories. That is how a CI or a chat hears of it."
+msgstr ""
+
+#. Below hooks.whoHears, for administrators.
+msgctxt "hooks.aboutServer"
+msgid "Each of these addresses gets a request when something happens in any repository of this server, also in private ones."
+msgstr ""
+
+#. A button above the list: it leads to the form.
+msgctxt "hooks.add"
+msgid "Add a webhook"
+msgstr ""
+
+#. The button that sends the form for a new webhook.
+msgctxt "hooks.addThis"
+msgid "Add this webhook"
+msgstr ""
+
+#. Instead of the list.
+msgctxt "hooks.none"
+msgid "There is no webhook here yet."
+msgstr ""
+
+#. A mark beside the name of a webhook that sends nothing.
+msgctxt "hooks.off"
+msgid "Switched off"
+msgstr ""
+
+#. A state in the list of webhooks.
+msgctxt "hooks.nothingSent"
+msgid "Nothing sent yet"
+msgstr ""
+
+#. A state in the list of webhooks, before a time: the last request got a good answer.
+msgctxt "hooks.lastArrived"
+msgid "Last one arrived"
+msgstr ""
+
+#. A state in the list of webhooks, before a time: the last request got no good answer.
+msgctxt "hooks.lastFailed"
+msgid "Last one failed"
+msgstr ""
+
+#. Instead of a form.
+msgctxt "hooks.archived"
+msgid "This repository is archived. Its webhooks can be read, but not changed, and they send nothing."
+msgstr ""
+
+#. Heading above the form for a new webhook.
+msgctxt "hooks.whereAndWhat"
+msgid "Where to send what"
+msgstr ""
+
+#. Label of a field: the address on the internet that gets the requests.
+msgctxt "hooks.url"
+msgid "Address"
+msgstr ""
+
+#. Below hooks.url.
+msgctxt "hooks.urlHint"
+msgid "Where the request goes. The other server says what belongs here."
+msgstr ""
+
+#. An error at hooks.url.
+msgctxt "hooks.enterUrl"
+msgid "Enter the address that gets the requests."
+msgstr ""
+
+#. Opens the explanation hooks.internalWhy, below hooks.url.
+msgctxt "hooks.whichAddresses"
+msgid "Which addresses are refused?"
+msgstr ""
+
+#. Below hooks.whichAddresses.
+msgctxt "hooks.internalWhy"
+msgid "Addresses inside the network of this server are refused: the server itself, private networks, and those where a cloud keeps its credentials. Otherwise everybody who may add a webhook could reach what is there."
+msgstr ""
+
+#. After hooks.internalWhy.
+msgctxt "hooks.internalWhen"
+msgid "The server looks when you save, and again before each request, because a name can lead elsewhere later."
+msgstr ""
+
+#. After hooks.internalWhen, before an example. <command/> is the name of a setting.
+msgctxt "hooks.internalAllow"
+msgid "Does your CI or chat run in that network? Whoever runs the server can allow single hosts and networks with <command/> in the configuration file. It counts after a restart of the server."
+msgstr ""
+
+#. Label of a field: what people call the webhook.
+msgctxt "hooks.name"
+msgid "Name"
+msgstr ""
+
+#. Below hooks.name.
+msgctxt "hooks.nameHint"
+msgid "For you and others here. Without one, the list shows the host."
+msgstr ""
+
+#. Above the choices hooks.onlyPushes, everything and someEvents.
+msgctxt "hooks.events"
+msgid "What to send"
+msgstr ""
+
+#. One of the choices for hooks.events.
+msgctxt "hooks.onlyPushes"
+msgid "Only pushes"
+msgstr ""
+
+#. One of the choices for hooks.events.
+msgctxt "hooks.everything"
+msgid "Everything"
+msgstr ""
+
+#. Below hooks.everything.
+msgctxt "hooks.everythingHint"
+msgid "Pushes, issues, merge requests, reviews, comments, statuses and what happens to the repository itself."
+msgstr ""
+
+#. One of the choices for hooks.events. It opens a list to pick from.
+msgctxt "hooks.someEvents"
+msgid "What I pick"
+msgstr ""
+
+#. An error at hooks.events.
+msgctxt "hooks.chooseEvent"
+msgid "Pick at least one thing to send."
+msgstr ""
+
+#. Label of a field: a pattern for names.
+msgctxt "hooks.branches"
+msgid "Branches and tags"
+msgstr ""
+
+#. Below hooks.branches. The patterns stay as they are.
+msgctxt "hooks.branchesHint"
+msgid "Only pushes, new and deleted branches and tags are looked at. Write main, release/* or {{main,release/**}}, and * for all."
+msgstr ""
+
+#. Label of a field, as for a password.
+msgctxt "hooks.secret"
+msgid "Secret"
+msgstr ""
+
+#. Below hooks.secret.
+msgctxt "hooks.secretHint"
+msgid "A word that only you and the other server know. Requests are signed with it, so that the other server can tell who sent them."
+msgstr ""
+
+#. A box to tick below hooks.secret and hooks.authorization: shows what somebody types there.
+msgctxt "hooks.showSecret"
+msgid "Show what I type"
+msgstr ""
+
+#. Below hooks.secret, when there is one.
+msgctxt "hooks.secretKept"
+msgid "There is a secret, and it is not shown again. Leave this empty to keep it."
+msgstr ""
+
+#. A box to tick below hooks.secretKept.
+msgctxt "hooks.dropSecret"
+msgid "Send without a secret from now on"
+msgstr ""
+
+#. Label of a field. Authorization is the name of a header in HTTP.
+msgctxt "hooks.authorization"
+msgid "Authorization header"
+msgstr ""
+
+#. Below hooks.authorization. Bearer stays as it is.
+msgctxt "hooks.authorizationHint"
+msgid "If the other server asks for one, such as Bearer and a token. Most don’t."
+msgstr ""
+
+#. Below hooks.authorization, when there is one.
+msgctxt "hooks.authorizationKept"
+msgid "There is one, and it is not shown again. Leave this empty to keep it."
+msgstr ""
+
+#. A box to tick below hooks.authorizationKept.
+msgctxt "hooks.dropAuthorization"
+msgid "Send without this header from now on"
+msgstr ""
+
+#. A warning while somebody changes hooks.url.
+msgctxt "hooks.losesHeader"
+msgid "The address is another one now. The authorization header was meant for the old one, so it goes away when you save. Enter one again if the new address needs it."
+msgstr ""
+
+#. Opens the fields hooks.contentType, method and kind.
+msgctxt "hooks.format"
+msgid "How the request looks"
+msgstr ""
+
+#. Label of a list with hooks.asJson and asForm.
+msgctxt "hooks.contentType"
+msgid "Format of the content"
+msgstr ""
+
+#. Below hooks.contentType.
+msgctxt "hooks.contentTypeHint"
+msgid "JSON unless the other server says otherwise."
+msgstr ""
+
+#. One of the choices for hooks.contentType.
+msgctxt "hooks.asJson"
+msgid "JSON"
+msgstr ""
+
+#. One of the choices for hooks.contentType. “payload” is a name and stays.
+msgctxt "hooks.asForm"
+msgid "A form with the JSON in the field payload"
+msgstr ""
+
+#. Label of a list with POST and GET, which are methods of HTTP.
+msgctxt "hooks.method"
+msgid "Method"
+msgstr ""
+
+#. Below hooks.method.
+msgctxt "hooks.methodHint"
+msgid "With GET, the content is in the address. Gogs knows only POST."
+msgstr ""
+
+#. Label of a list with the names of programs: Forgejo, Gitea, Gogs.
+msgctxt "hooks.kind"
+msgid "Made for"
+msgstr ""
+
+#. Below hooks.kind.
+msgctxt "hooks.kindHint"
+msgid "What the other server expects. The requests are the same for all three."
+msgstr ""
+
+#. A box to tick: whether the webhook sends anything.
+msgctxt "hooks.active"
+msgid "Switched on"
+msgstr ""
+
+#. Below hooks.active.
+msgctxt "hooks.activeHint"
+msgid "What happens while it is off is not sent later either."
+msgstr ""
+
+#. Said for a moment after a new webhook was made.
+msgctxt "hooks.added"
+msgid "The webhook is there. Send a test to see whether it arrives."
+msgstr ""
+
+#. Said for a moment.
+msgctxt "hooks.saved"
+msgid "The webhook is saved."
+msgstr ""
+
+#. What a webhook sends, in a list.
+msgctxt "hooks.hearsAll"
+msgid "Sends everything"
+msgstr ""
+
+#. What a webhook sends. {events} is a list such as “Pushes, Forks”.
+msgctxt "hooks.hears"
+msgid "Sends: {events}"
+msgstr ""
+
+#. Heading above the list of requests that a webhook sent.
+msgctxt "hooks.deliveries"
+msgid "What it sent"
+msgstr ""
+
+#. Below hooks.deliveries.
+msgctxt "hooks.deliveriesAbout"
+msgid "The newest first. The last 100 stay here, for 30 days at most. If one does not arrive, the server tries again for about a day."
+msgstr ""
+
+#. Above the list of what it sent.
+msgctxt "hooks.isOff"
+msgid "This webhook is switched off. It sends only tests, and what you repeat."
+msgstr ""
+
+#. A button.
+msgctxt "hooks.sendTest"
+msgid "Send a test"
+msgstr ""
+
+#. Beside the button hooks.sendTest.
+msgctxt "hooks.testAbout"
+msgid "Sends a push with the newest commit there is here."
+msgstr ""
+
+#. Said for a moment.
+msgctxt "hooks.testSent"
+msgid "The test is on its way."
+msgstr ""
+
+#. Instead of the list of what a webhook sent.
+msgctxt "hooks.noDeliveries"
+msgid "Nothing was sent yet."
+msgstr ""
+
+#. When somebody asks for a page that is not there.
+msgctxt "hooks.pastTheEnd"
+msgid "The list ends before this page."
+msgstr ""
+
+#. A mark beside a request that repeats an earlier one.
+msgctxt "hooks.repeated"
+msgid "Repeated"
+msgstr ""
+
+#. A button: sends the same request once more.
+msgctxt "hooks.repeat"
+msgid "Send again"
+msgstr ""
+
+#. Beside the button hooks.repeat.
+msgctxt "hooks.repeatAbout"
+msgid "The same content goes out once more, as a delivery of its own, to the address that the webhook has now."
+msgstr ""
+
+#. Said for a moment.
+msgctxt "hooks.repeatSent"
+msgid "It is on its way again."
+msgstr ""
+
+#. A state: the other server gave a good answer.
+msgctxt "hooks.arrived"
+msgid "Arrived"
+msgstr ""
+
+#. A state: there was no good answer, and the server does not try again.
+msgctxt "hooks.failed"
+msgid "Failed"
+msgstr ""
+
+#. A state: it is sent in a moment.
+msgctxt "hooks.waits"
+msgid "On its way"
+msgstr ""
+
+#. A state: it did not arrive yet, and the server tries again.
+msgctxt "hooks.triedAgain"
+msgid "Tried again later"
+msgstr ""
+
+#. Heading above the form of a webhook.
+msgctxt "hooks.settings"
+msgid "Settings"
+msgstr ""
+
+#. Heading.
+msgctxt "hooks.deleteTitle"
+msgid "Delete this webhook"
+msgstr ""
+
+#. Below hooks.deleteTitle.
+msgctxt "hooks.deleteAbout"
+msgid "Nothing more is sent to its address, and the list of what it sent goes too."
+msgstr ""
+
+#. A button.
+msgctxt "hooks.deleteOne"
+msgid "Delete the webhook"
+msgstr ""
+
+#. Heading of the window that asks.
+msgctxt "hooks.deleteQuestion"
+msgid "Delete this webhook?"
+msgstr ""
+
+#. <name/> is the name of the webhook, in bold.
+msgctxt "hooks.deleteQuestionAbout"
+msgid "<name/> and all that is known about what it sent are gone at once. That cannot be undone."
+msgstr ""
+
+#. Said for a moment.
+msgctxt "hooks.deleted"
+msgid "The webhook is deleted."
+msgstr ""
+
+#. Heading above the state of one request.
+msgctxt "hooks.howItWent"
+msgid "How it went"
+msgstr ""
+
+#. Before the id of a request.
+msgctxt "hooks.id"
+msgid "Id"
+msgstr ""
+
+#. Before the id of the earlier request that this one repeats. A verb.
+msgctxt "hooks.repeats"
+msgid "Repeats"
+msgstr ""
+
+#. Before a number: how often the server tried.
+msgctxt "hooks.tries"
+msgid "Tries"
+msgstr ""
+
+#. Before a time such as “120 ms”.
+msgctxt "hooks.took"
+msgid "The answer took"
+msgstr ""
+
+#. A very short time. ms is the sign for milliseconds.
+msgctxt "hooks.milliseconds"
+msgid "{number} ms"
+msgstr ""
+
+#. Heading above the headers and the content of a request.
+msgctxt "hooks.request"
+msgid "What was sent"
+msgstr ""
+
+#. Heading above the headers and the content of the answer.
+msgctxt "hooks.answer"
+msgid "What came back"
+msgstr ""
+
+#. Heading above lines such as “Content-Type: application/json”.
+msgctxt "hooks.headers"
+msgid "Headers"
+msgstr ""
+
+#. Heading above the body of a request or an answer.
+msgctxt "hooks.body"
+msgid "Content"
+msgstr ""
+
+#. A button with an icon.
+msgctxt "hooks.copyBody"
+msgid "Copy the content as it was sent"
+msgstr ""
+
+#. <status/> is a number such as 200: how HTTP says whether something worked.
+msgctxt "hooks.status"
+msgid "Status <status/>"
+msgstr ""
+
+#. Instead of headers or content.
+msgctxt "hooks.empty"
+msgid "Empty"
+msgstr ""
+
+#. Instead of the answer.
+msgctxt "hooks.noAnswer"
+msgid "There was no answer."
+msgstr ""
+
+#. Instead of the answer.
+msgctxt "hooks.notSentYet"
+msgid "It was not sent yet."
+msgstr ""
+
+#. Below the content of a long answer.
+msgctxt "hooks.answerCut"
+msgid "Only the first 8 KB of an answer are kept."
+msgstr ""
+
+#. Above a group of things that a webhook can send.
+msgctxt "hooks.groupRepository"
+msgid "Repository"
+msgstr ""
+
+#. Above a group of things that a webhook can send.
+msgctxt "hooks.groupIssues"
+msgid "Issues"
+msgstr ""
+
+#. Above a group of things that a webhook can send.
+msgctxt "hooks.groupMerges"
+msgid "Merge requests"
+msgstr ""
+
+#. What a webhook can send, as a box to tick and as the name of a request that was sent.
+msgctxt "hooks.eventPush"
+msgid "Pushes"
+msgstr ""
+
+#. Below hooks.eventPush and hooks.onlyPushes.
+msgctxt "hooks.eventPushHint"
+msgid "New commits in branches, and new tags."
+msgstr ""
+
+#. What a webhook can send.
+msgctxt "hooks.eventCreate"
+msgid "New branches and tags"
+msgstr ""
+
+#. What a webhook can send.
+msgctxt "hooks.eventDelete"
+msgid "Deleted branches and tags"
+msgstr ""
+
+#. What a webhook can send.
+msgctxt "hooks.eventStatus"
+msgid "Statuses of commits"
+msgstr ""
+
+#. Below hooks.eventStatus.
+msgctxt "hooks.eventStatusHint"
+msgid "What a CI says about a commit."
+msgstr ""
+
+#. What a webhook can send.
+msgctxt "hooks.eventFork"
+msgid "Forks"
+msgstr ""
+
+#. What a webhook can send.
+msgctxt "hooks.eventRepository"
+msgid "The repository itself"
+msgstr ""
+
+#. Below hooks.eventRepository.
+msgctxt "hooks.eventRepositoryHint"
+msgid "When it is made, renamed, transferred, deleted or restored."
+msgstr ""
+
+#. What a webhook can send.
+msgctxt "hooks.eventIssues"
+msgid "Issues"
+msgstr ""
+
+#. Below hooks.eventIssues. Three boxes follow.
+msgctxt "hooks.eventIssuesHint"
+msgid "When one is opened, changed, closed, reopened or deleted, and all of the following."
+msgstr ""
+
+#. What a webhook can send.
+msgctxt "hooks.eventIssueAssign"
+msgid "Who issues are assigned to"
+msgstr ""
+
+#. What a webhook can send.
+msgctxt "hooks.eventIssueLabel"
+msgid "Labels of issues"
+msgstr ""
+
+#. What a webhook can send.
+msgctxt "hooks.eventIssueMilestone"
+msgid "Milestones of issues"
+msgstr ""
+
+#. What a webhook can send: those on issues and merge requests.
+msgctxt "hooks.eventComment"
+msgid "Comments"
+msgstr ""
+
+#. What a webhook can send.
+msgctxt "hooks.eventMergeComment"
+msgid "Comments on merge requests"
+msgstr ""
+
+#. What a webhook can send.
+msgctxt "hooks.eventMerge"
+msgid "Merge requests"
+msgstr ""
+
+#. Below hooks.eventMerge. Five boxes follow.
+msgctxt "hooks.eventMergeHint"
+msgid "When one is opened, changed, closed, reopened or merged, and all of the following."
+msgstr ""
+
+#. What a webhook can send.
+msgctxt "hooks.eventMergeSync"
+msgid "New commits in merge requests"
+msgstr ""
+
+#. What a webhook can send.
+msgctxt "hooks.eventReviewRequest"
+msgid "Who is asked for a review"
+msgstr ""
+
+#. What a webhook can send.
+msgctxt "hooks.eventMergeAssign"
+msgid "Who merge requests are assigned to"
+msgstr ""
+
+#. What a webhook can send.
+msgctxt "hooks.eventMergeLabel"
+msgid "Labels of merge requests"
+msgstr ""
+
+#. What a webhook can send.
+msgctxt "hooks.eventMergeMilestone"
+msgid "Milestones of merge requests"
+msgstr ""
+
+#. What a webhook can send.
+msgctxt "hooks.eventReview"
+msgid "Reviews"
+msgstr ""
+
+#. What a webhook can send: reviews that approve.
+msgctxt "hooks.eventApproved"
+msgid "Approvals"
+msgstr ""
+
+#. What a webhook can send: reviews that ask for changes.
+msgctxt "hooks.eventRejected"
+msgid "Requests for changes"
+msgstr ""
+
+#. What a webhook can send: reviews that neither approve nor ask for changes.
+msgctxt "hooks.eventReviewComment"
+msgid "Reviews with comments only"
+msgstr ""
+
+#. After the state hooks.triedAgain. <time/> is a time such as “in 5 minutes”.
+msgctxt "hooks.nextTry"
+msgid "{count} try so far, next one <time/>"
+msgid_plural "{count} tries so far, next one <time/>"
+msgstr[0] ""
+msgstr[1] ""
+
+#. In a list. {status} is a number such as 200, how HTTP says that something worked. {number} is a time in milliseconds.
+msgctxt "hooks.answered"
+msgid "Status {status}, after {number} ms"
+msgstr ""
+
+#. {count} is how many there are, and the most there can be.
+msgctxt "hooks.most"
+msgid "There is room for {count} webhook, and it is taken. Delete one to add another."
+msgid_plural "There is room for {count} webhooks, and all of it is taken. Delete one to add another."
+msgstr[0] ""
+msgstr[1] ""

@@ -197,6 +197,8 @@ Deleting the branch afterwards is a change of its own. It does not happen to the
 - **Not sent, because receivers have no word for it:** changed settings, restored issues and comments, and changed texts of reviews. A draft that becomes ready is an `edited` merge request.
 - **Compared with real servers.** `tests/hooks/steps.py` does what people do with a repository, step by step. `tests/hooks/run.py` checks what comes of each step. `tests/hooks/compare.py record forgejo` (or `gitea`) plays the same steps on that server in Podman, and `compare.py with forgejo` prints what differs. It does not run in CI.
 
+The pages are in the settings of each place: [WEB.md](WEB.md#webhooks).
+
 Whoever administers a repository sets up its webhooks, and sees their log also while it is archived. Those of an organisation belong to its owners, those of a person to that person, and those of the server to its administrators. One place can have 50. A test sends a push of the newest commit. For an organisation, a person or the server, it is one of the repository there that was pushed to last, and without any repository there is nothing to test.
 
 ## Events

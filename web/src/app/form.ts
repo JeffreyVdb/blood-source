@@ -53,7 +53,10 @@ export function createForm<Field extends string>(options: {
     setWrong(() => found);
     flush();
     if (found && found.at !== 'form') {
-      (form.elements.namedItem(found.at) as HTMLElement | null)?.focus();
+      const field = form.elements.namedItem(found.at);
+      // Of several with one name, such as choices, the first.
+      const first = field instanceof Element ? field : field?.[0];
+      (first as HTMLElement | undefined)?.focus();
     }
   };
 

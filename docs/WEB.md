@@ -142,7 +142,7 @@ Below `/api/blood-source/v1`:
 | `/{name}` | `account` | `account`, `may`, `repositories`, `organisations`, `members` of an organisation, `activity` for `?year=` or the last 12 months |
 | `/repo/create?owner=` | `new-repository` | `owners` where one may create, and the `owner` to begin with |
 | `/org/create` | `new-organisation` | |
-| `/org/{org}/settings[/{members,labels,deleted,danger}]` | `organisation-settings` | `section`, and what it shows. For owners. Others get 404 or 403 as the rules say |
+| `/org/{org}/settings[/{members,labels,hooks,deleted,danger}]` | `organisation-settings` | `section`, and what it shows. For owners. Others get 404 or 403 as the rules say |
 
 - A list is `{ items, total, page, more }`, and `total` counts only what whoever asks may see.
 - `may` is for showing buttons. The server decides again when one is pressed.
@@ -278,9 +278,9 @@ To add an error, write a variant and its arm in `server/src/errors/codes.blood`,
 
 | Address | `page` | Sections |
 |---|---|---|
-| `/{owner}/{repo}/settings` | `settings` | `general` (`facts`, `branches`), `issues` (issues and board on or off), `people` (`collaborators`), `danger` (`receivers`: who the repository can go to, for its owner). `sections` names those that this person may see |
-| `/user/settings` | `account-settings` | `profile`, `emails`, `sign-in` (provider, password, sessions), `tokens`, `keys`, `agents`, `deleted`. `/agents/{name}` is `agent` |
-| `/admin` | `admin` | `people` (`?q=`, `?state=administrators`, `disabled` or `agents`), `invitations`, `repositories` (`?q=`, `?state=deleted`), `tasks` (`?state=failed`, `running` or `waiting`), `server`. `/people/{name}` is `person` |
+| `/{owner}/{repo}/settings` | `settings` | `general` (`facts`, `branches`), `issues` (issues and board on or off), `people` (`collaborators`), `hooks` ([below](#webhooks)), `danger` (`receivers`: who the repository can go to, for its owner). `sections` names those that this person may see |
+| `/user/settings` | `account-settings` | `profile`, `emails`, `sign-in` (provider, password, sessions), `tokens`, `keys`, `agents`, `hooks`, `deleted`. `/agents/{name}` is `agent` |
+| `/admin` | `admin` | `people` (`?q=`, `?state=administrators`, `disabled` or `agents`), `invitations`, `repositories` (`?q=`, `?state=deleted`), `hooks`, `tasks` (`?state=failed`, `running` or `waiting`), `server`. `/people/{name}` is `person` |
 
 - The settings of a repository are for `Admin` and `Owner`, and stay readable while it is archived, because that is where one unarchives it. Renaming, transferring, archiving, deleting and making public need `Owner`. The page says so instead of leaving them out.
 - `/admin` answers 404 to everybody who is not an administrator, in the HTML and in the data.
@@ -294,6 +294,22 @@ To add an error, write a variant and its arm in `server/src/errors/codes.blood`,
 | `PUT accounts/{name}/emails/{id}/main` | Another main address |
 | `PUT accounts/{name}/emails/{id}/confirmed` | Administrators vouch for an address |
 | `POST identities` with `password`, `DELETE identities` with `issuer`, `subject`, `password` | Connecting and disconnecting the identity provider: [SIGN-IN.md](SIGN-IN.md) |
+
+### Webhooks
+
+The same four pages stand in the settings of a repository, of an organisation and of an account, and below `/admin`. `server/src/web/page/hooks.blood` answers for all of them, and `web/src/features/hooks` shows them. `place.ts` there knows which addresses belong to which place. A page has the field `hooks` beside what else its settings say:
+
+| Address, after that of the settings | `section` | In `hooks` |
+|---|---|---|
+| `/hooks` | `hooks` | `list`, with `last_state` and `last_at` of each. `most` is how many there can be |
+| `/hooks/new` | `hook-new` | `list`, to know whether there is room for one more |
+| `/hooks/{id}` (`?page=`) | `hook` | `hook`, and `deliveries`: ten lines of its log, without what was sent and what came back |
+| `/hooks/{id}/deliveries/{uuid}` | `hook-delivery` | `hook`, and `delivery` with the whole request and the whole answer |
+
+- `hook` and `delivery` look as at [our own addresses](COMPATIBILITY.md), where changes go too. A secret is never in an answer, only `has_secret` and `has_authorization`.
+- While something is about to be sent, the pages ask again every 2 seconds, as long as they can be seen.
+- The answer of a receiver is what a stranger wrote. It is shown in a `<pre>`, as text, and is not even formatted. Only our own request gets a line for each value.
+- What people can ask for is in `events.ts`. A test compares it with `server/src/hooks/events.blood`, also what comes along with what.
 
 ### How to add a section to the settings of a repository
 

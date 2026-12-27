@@ -1,5 +1,6 @@
 import { lazy } from 'solid-js';
 import * as t from '#texts/repository-settings';
+import { HOOK_SECTIONS } from '../hooks/sections';
 import { sectionPage, type Section } from '../settings/SettingsPage';
 
 /**
@@ -25,6 +26,7 @@ export const SECTIONS: Section[] = [
     words: t.people,
     component: sectionPage(lazy(() => import('./PeopleSection'))),
   },
+  ...HOOK_SECTIONS,
   {
     name: 'danger',
     words: t.danger,
