@@ -33,7 +33,7 @@ test "administrators invite, for 1 to 30 days" {
         assert bs.invitations.Invitations.look_up(made.code)?.id == made.invitation.id
         bs.fixtures.pass(1)
         assert why(try bs.invitations.Invitations.look_up(made.code)) == .Some(.BadInvitation)
-        assert why(try bs.invitations.Invitations.accept(made.code, newcomer("late"))) == .Some(.BadInvitation)
+        assert why(try bs.invitations.Invitations.accept(made.code, newcomer("late"), .{})) == .Some(.BadInvitation)
     }
 }
 
@@ -43,16 +43,16 @@ test "an invitation makes one account" {
         let me = bs.fixtures.signed_in(bs.fixtures.administrator("root")?)?
         let made = bs.invitations.Invitations.create(me, bs.invitations.NewInvitation { is_admin: true })?
         // What goes wrong first leaves the invitation as it was.
-        assert why(try bs.invitations.Invitations.accept(made.code, newcomer("ROOT"))) == .Some(.NameTaken)
-        assert why(try bs.invitations.Invitations.accept(made.code, newcomer("a b"))) == .Some(.BadName(.Character))
-        assert why(try bs.invitations.Invitations.accept(made.code, bs.invitations.Newcomer { password: "short", ..newcomer("ada") })) == .Some(.BadPassword)
-        assert why(try bs.invitations.Invitations.accept(made.code, bs.invitations.Newcomer { email: .Some("x"), ..newcomer("ada") })) == .Some(.BadEmail)
+        assert why(try bs.invitations.Invitations.accept(made.code, newcomer("ROOT"), .{})) == .Some(.NameTaken)
+        assert why(try bs.invitations.Invitations.accept(made.code, newcomer("a b"), .{})) == .Some(.BadName(.Character))
+        assert why(try bs.invitations.Invitations.accept(made.code, bs.invitations.Newcomer { password: "short", ..newcomer("ada") }, .{})) == .Some(.BadPassword)
+        assert why(try bs.invitations.Invitations.accept(made.code, bs.invitations.Newcomer { email: .Some("x"), ..newcomer("ada") }, .{})) == .Some(.BadEmail)
         assert bs.accounts.load_named("ada")? is .None
-        let ada = bs.invitations.Invitations.accept(made.code, bs.invitations.Newcomer { email: .Some("ada@example.org"), ..newcomer("ada") })?
+        let ada = bs.invitations.Invitations.accept(made.code, bs.invitations.Newcomer { email: .Some("ada@example.org"), ..newcomer("ada") }, .{})?.account
         assert ada.is_admin && ada.kind == .Person
         // Nobody checked the address.
         assert bs.accounts.Accounts.account_for_email("ada@example.org")? is .None
-        assert why(try bs.invitations.Invitations.accept(made.code, newcomer("eve"))) == .Some(.BadInvitation)
+        assert why(try bs.invitations.Invitations.accept(made.code, newcomer("eve"), .{})) == .Some(.BadInvitation)
         assert why(try bs.invitations.Invitations.revoke(me, made.invitation.id)) == .Some(.BadInvitation)
         let kept = bs.invitations.Invitations.list(me, bs.db.Page {})?.items[0].clone()
         assert kept.accepted_by == .Some(ada.id) && kept.accepted_at is .Some(_)
@@ -72,23 +72,23 @@ test "codes that are no good" {
         assert why(try bs.invitations.Invitations.revoke(me, 99)) == .Some(.NotFound)
         for code in [revoked.code.clone(), "", "x", "A".repeat(43), "' OR 1=1 --"] {
             assert why(try bs.invitations.Invitations.look_up(code)) == .Some(.BadInvitation)
-            assert why(try bs.invitations.Invitations.accept(code, newcomer("eve"))) == .Some(.BadInvitation)
+            assert why(try bs.invitations.Invitations.accept(code, newcomer("eve"), .{})) == .Some(.BadInvitation)
         }
         // Nobody comes back with an invitation they made while they were an administrator.
         let old = invite(bs.fixtures.signed_in(other)?)?
         let _ = bs.accounts.Accounts.set_admin(me, other, false)?
-        assert why(try bs.invitations.Invitations.accept(old.code, newcomer("eve"))) == .Some(.BadInvitation)
+        assert why(try bs.invitations.Invitations.accept(old.code, newcomer("eve"), .{})) == .Some(.BadInvitation)
         // For an address, only a sign-in that confirms it will do.
         let bound = bs.invitations.Invitations.create(me, bs.invitations.NewInvitation { email: .Some("Eve@example.org") })?
         assert bound.invitation.email == .Some("eve@example.org")
-        assert why(try bs.invitations.Invitations.accept(bound.code, bs.invitations.Newcomer { email: .Some("eve@example.org"), ..newcomer("eve") })) == .Some(.InvitationForEmail)
+        assert why(try bs.invitations.Invitations.accept(bound.code, bs.invitations.Newcomer { email: .Some("eve@example.org"), ..newcomer("eve") }, .{})) == .Some(.InvitationForEmail)
     }
 }
 
 /// One of several who accept at the same moment, each with a connection to the same database.
 priv fn race(db: csqlite.Handle, code: str, who: u64) -> bool needs { csqlite.Sys, std.sys.Clock, bs.secrets.Secrets } {
     provide { csqlite.On(db), bs.invitations.Invitations.Live } {
-        match try bs.invitations.Invitations.accept(code, newcomer("racer$who")) {
+        match try bs.invitations.Invitations.accept(code, newcomer("racer$who"), .{}) {
             .Ok(_) => true,
             .Err(why) => {
                 assert why == .BadInvitation

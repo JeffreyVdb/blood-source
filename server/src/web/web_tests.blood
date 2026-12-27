@@ -36,17 +36,34 @@ test "a clash names the addresses" {
     assert clash([route("/a", 2000)]) == Option.Some("GET /a has an id outside its subject")
 }
 
+test "no account can have the name of an address" {
+    for r in all_routes() {
+        let first = r.path.split("/")[1]
+        if first.starts_with("{") { continue }
+        if !bs.names.is_reserved(bs.names.key(first)) { std.test.fail_msg("$first of ${r.path} is missing in bs.names.reserved") }
+        assert bs.names.is_reserved(first)
+    }
+}
+
 test "the id of a route stays within its subject" {
     for r in bs.web.server.routes() { assert r.id > 0 && r.id < IDS }
+    for r in bs.web.signin.routes() { assert r.id > 0 && r.id < IDS }
 }
 
 bundle TestMachine = { std.sys.Host, std.os.Libc, csqlite.Sys, bs.assets.Packed, httpd.Io.Memory, std.Log.Null, bs.secrets.Secrets.Testing }
+
+/// A server without an identity provider.
+pub layer NoProvider: bs.oidc.Provider {
+    fn button() -> Option<str> { .None }
+    fn start(_s: bs.oidc.Start) -> str fails { bs.oidc.Failure } { fail bs.oidc.Failure { kind: .Off, why: "" } }
+    fn finish(_r: bs.oidc.Return) -> bs.oidc.Person fails { bs.oidc.Failure } { fail bs.oidc.Failure { kind: .Off, why: "" } }
+}
 
 /// The checks run on a fresh store, because `Site` needs one.
 priv fn ask(r: httpd.Request, db: bs.store.Handle) -> httpd.Reply needs {
     httpd.Io, csqlite.Sys, bs.assets.Packed, std.Log, std.sys.Random, std.sys.Clock, bs.secrets.Secrets,
 } fails { http.RouteConflict } {
-    provide { Site(db, Setup {}) } { r.send()? }
+    provide { NoProvider, Site(db, Setup {}) } { r.send()? }
 }
 
 test "answers on a real store" {
@@ -123,7 +140,7 @@ priv layer SiteDown: httpd.Site needs { httpd.Io, bs.assets.Packed, std.Log, std
     }
     fn handle(mut call: httpd.Call) fails { httpd.Error } {
         provide {
-            Down, NoDatabase, bs.assets.Embedded, FrontOf(Setup {}),
+            Down, NoDatabase, NoProvider, bs.assets.Embedded, FrontOf(Setup {}),
             bs.accounts.Accounts.Live, bs.organisations.Organisations.Live, bs.sessions.Sessions.Live, bs.tokens.Tokens.Live,
             bs.keys.Keys.Live, bs.invitations.Invitations.Live, bs.signin.SignIn.Live, bs.identify.Identify.Live,
         } { answer(mut call)? }

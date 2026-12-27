@@ -12,6 +12,7 @@ namespace bs.web
 
 // The number of each subject. The id of a route is this number times `IDS`, plus its own.
 priv const SERVER: u32 = 1
+priv const SIGNIN: u32 = 2
 
 /// How many ids a subject has. Its own ids are smaller than this.
 priv const IDS: u32 = 1000
@@ -32,7 +33,7 @@ pub struct Route {
 pub bundle Services = {
     httpd.Io, std.Log, std.sys.Clock, bs.assets.Files, bs.system.System, Front,
     bs.identify.Identify, bs.accounts.Accounts, bs.organisations.Organisations, bs.sessions.Sessions, bs.tokens.Tokens,
-    bs.keys.Keys, bs.invitations.Invitations, bs.signin.SignIn,
+    bs.keys.Keys, bs.invitations.Invitations, bs.signin.SignIn, bs.oidc.Provider,
 }
 
 /// What the web server has to know of the settings.
@@ -59,6 +60,7 @@ pub layer FrontOf(setup: Setup): Front {
 priv fn all_routes() -> Vec<Route> {
     let all: Vec<Route> = []
     add_subject(mut all, SERVER, bs.web.server.routes())
+    add_subject(mut all, SIGNIN, bs.web.signin.routes())
     all
 }
 
@@ -85,6 +87,7 @@ priv fn answer(mut call: httpd.Call) needs { Services } fails { httpd.Error } {
 priv fn dispatch(mut call: httpd.Call, subject: u32, id: u32) needs { Services } fails { httpd.Error, Refusal, bs.accounts.Problem } {
     match subject {
         SERVER => bs.web.server.handle(mut call, id)?,
+        SIGNIN => bs.web.signin.handle(mut call, id)?,
         _ => (),
     }
 }
@@ -113,7 +116,7 @@ priv fn is_api(path: str) -> bool { path == "/api" || path.starts_with("/api/") 
 /// Everything that Blood Source answers over HTTP, on an open store. This is the one place that
 /// gives handlers their services.
 pub layer Site(db: bs.store.Handle, setup: Setup): httpd.Site needs {
-    httpd.Io, csqlite.Sys, bs.assets.Packed, std.Log, std.sys.Random, std.sys.Clock, bs.secrets.Secrets,
+    httpd.Io, csqlite.Sys, bs.assets.Packed, std.Log, std.sys.Random, std.sys.Clock, bs.secrets.Secrets, bs.oidc.Provider,
 } {
     let stop_told: std.sync.Shared<std.sync.Atomic<u32>> = new_flag()
     defer release_flag(move stop_told)
