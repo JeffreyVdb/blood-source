@@ -31,10 +31,22 @@ pub struct MilestoneChange {
     pub is_closed: Option<bool> = .None,
 }
 
+pub const MOST_AT_HOME: u64 = 1000
+
+/// A label, and how many open issues have it.
+@derive(Eq, Show)
+pub struct Counted { pub label: Label, pub open: i64 }
+
 /// Labels and milestones. Whoever may read the issues of a repository sees its labels, and whoever may manage
 /// the issues changes them. The labels of an organisation belong to its owners.
 pub service Labels {
     fn list(who: bs.access.Subject, home: Home, sort: LabelSort, page: bs.db.Page) -> bs.db.Listed<Label> fails { bs.work.Failure };
+    /// All of them by name, up to [[MOST_AT_HOME]], and how many open issues that `who` may read have each.
+    fn counted(who: bs.access.Subject, home: Home) -> Vec<Counted> fails { bs.work.Failure };
+    /// The same for the labels of the organisation that has the repository. Only issues of this repository count.
+    fn shared_counted(who: bs.access.Subject, repository: i64) -> Vec<Counted> fails { bs.work.Failure };
+    /// Those that issues of a repository can have: its own and those of its organisation, by name.
+    fn usable(who: bs.access.Subject, repository: i64) -> Vec<Label> fails { bs.work.Failure };
     fn get(who: bs.access.Subject, home: Home, id: i64) -> Label fails { bs.work.Failure };
     fn create(who: bs.access.Subject, home: Home, new: LabelChange) -> Label fails { bs.work.Failure };
     fn change(who: bs.access.Subject, home: Home, id: i64, change: LabelChange) -> Label fails { bs.work.Failure };
@@ -52,6 +64,18 @@ pub service Labels {
 
 pub layer Labels.Live: Labels needs { sql.Db, std.sys.Clock } {
     fn list(who: bs.access.Subject, home: Home, sort: LabelSort, page: bs.db.Page) -> bs.db.Listed<Label> fails { bs.work.Failure } { list_labels(who, home, sort, page)? }
+    fn counted(who: bs.access.Subject, home: Home) -> Vec<Counted> fails { bs.work.Failure } {
+        reach(who, home, false)?
+        count_labels(who, at_home(home), sql"1 = 1")?
+    }
+    fn shared_counted(who: bs.access.Subject, repository: i64) -> Vec<Counted> fails { bs.work.Failure } {
+        let p = enter(who, repository)?
+        count_labels(who, shared_with(p)?, sql"i.repository_id = $repository")?
+    }
+    fn usable(who: bs.access.Subject, repository: i64) -> Vec<Label> fails { bs.work.Failure } {
+        let p = enter(who, repository)?
+        bs.work.all<Label>(sql"${select_labels()} WHERE l.repository_id = $repository OR ${shared_with(p)?} ORDER BY lower(l.name), l.id LIMIT $MOST_AT_HOME")?
+    }
     fn get(who: bs.access.Subject, home: Home, id: i64) -> Label fails { bs.work.Failure } {
         reach(who, home, false)?
         label_at(home, id)?
@@ -122,6 +146,34 @@ priv fn list_labels(who: bs.access.Subject, home: Home, sort: LabelSort, page: b
     let total = bs.work.number(sql"SELECT count(*) FROM labels l WHERE ${at_home(home)}")?
     let items = bs.work.all<Label>(sql"${select_labels()} WHERE ${at_home(home)} ORDER BY $order LIMIT ${page.size()} OFFSET ${page.offset()}")?
     bs.db.Listed { items, total }
+}
+
+@derive(sql.Row, Copy)
+priv struct CountOn { id: i64, open: i64 }
+
+/// The labels `l` of the organisation that has the repository. Somebody who sees the repository need not see
+/// the organisation. Then there are only those that its issues here have.
+priv fn shared_with(p: Place) -> sql.Query needs { sql.Db } fails { bs.work.Failure } {
+    let owner = p.repository.owner_id
+    if p.may(.ManageIssues) { return sql"l.account_id = $owner" }
+    match try reach(p.who, .Organisation(owner), false) {
+        .Ok(_) => sql"l.account_id = $owner",
+        .Err(.NotFound) | .Err(.Refused(_)) => sql"(l.account_id = $owner AND EXISTS (SELECT 1 FROM issue_labels x JOIN issues y ON y.id = x.issue_id
+            WHERE x.label_id = l.id AND y.repository_id = ${p.repository.id} AND y.deleted_at IS NULL))",
+        .Err(e) => fail e,
+    }
+}
+
+/// These labels, with how many open issues have each among `those` that `who` may read.
+priv fn count_labels(who: bs.access.Subject, home: sql.Query, those: sql.Query) -> Vec<Counted> needs { sql.Db } fails { bs.work.Failure } {
+    let labels = bs.work.all<Label>(sql"${select_labels()} WHERE $home ORDER BY lower(l.name), l.id LIMIT $MOST_AT_HOME")?
+    // Many labels can have few issues or the other way round, so all are counted in one go.
+    let counts: Map<i64, i64> = Map.new()
+    for c in bs.work.all<CountOn>(sql"SELECT il.label_id AS id, count(*) AS open FROM labels l JOIN issue_labels il ON il.label_id = l.id
+        JOIN issues i ON i.id = il.issue_id JOIN repositories r ON r.id = i.repository_id LEFT JOIN repository_settings s ON s.repository_id = r.id
+        WHERE $home AND $those AND i.is_merge = 0 AND i.closed_at IS NULL AND i.deleted_at IS NULL AND ${kinds_anywhere()}
+            AND ${bs.access.repositories_with_visible_issues(who)} GROUP BY il.label_id")? { counts.insert(c.id, c.open) }
+    [Counted { label: l.clone(), open: counts.lookup(l.id) ?? 0 } for l in labels]
 }
 
 priv fn label_at(home: Home, id: i64) -> Label needs { sql.Db } fails { bs.work.Failure } {

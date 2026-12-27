@@ -269,6 +269,12 @@ priv fn repository_decisions() -> Vec<(str, u16, u16, u16, u16)> {
         // They lead to the board, for whoever may read it.
         ("PAGE /projects", 307, 307, 307, 307),
         ("PAGE /projects/{rest}", 307, 307, 307, 307),
+        ("PAGE /issues", 200, 200, 200, 200),
+        ("PAGE /issues/new", 401, 200, 200, 200),
+        ("PAGE /issues/deleted", 401, 403, 403, 200),
+        ("PAGE /issues/{index}", 200, 200, 200, 200),
+        ("PAGE /labels", 200, 200, 200, 200),
+        ("PAGE /milestones", 200, 200, 200, 200),
         ("PAGE /settings", 401, 403, 403, 200),
         ("PAGE /settings/{section}", 401, 403, 403, 200),
     ]

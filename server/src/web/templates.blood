@@ -53,31 +53,32 @@ priv struct Sent { file: str, answers: Vec<AnswerSent> }
 @derive(std.Json)
 priv struct Filled { body: str }
 @derive(std.Json)
-priv struct LinkShape { name: str, url: str, about: str }
+pub struct LinkShape { name: str, url: str, about: str }
 
 // For the page
 
 /// `html` of a field is its text, or the description above its input.
 @derive(std.Json)
-priv struct FieldShape {
+pub struct FieldShape {
     id: str, kind: str, label: str, html: str, placeholder: str, value: str, code: Option<str>, multiple: bool, options: Vec<OptionShape>,
     required: bool, number: bool, regex: Option<str>,
 }
 /// `label` is what an answer names, and `html` how it is shown.
 @derive(std.Json)
-priv struct OptionShape { label: str, html: str, required: bool }
+pub struct OptionShape { label: str, html: str, required: bool }
 @derive(std.Json)
-priv struct LabelShape { id: i64, name: str, color: str }
+pub struct LabelShape { id: i64, name: str, color: str }
 @derive(std.Json)
-priv struct TemplateShape {
+pub struct TemplateShape {
     file: str, name: str, about: str, title: str, ref: str, labels: Vec<LabelShape>, content: str, fields: Vec<FieldShape>,
 }
 @derive(std.Json)
-priv struct BrokenShape { file: str, line: u64, what: str }
+pub struct BrokenShape { file: str, line: u64, what: str }
 @derive(std.Json)
-priv struct Page { issues: Vec<TemplateShape>, merge: Option<TemplateShape>, blank: bool, links: Vec<LinkShape>, broken: Vec<BrokenShape> }
+pub struct Page { pub issues: Vec<TemplateShape>, pub merge: Option<TemplateShape>, pub blank: bool, pub links: Vec<LinkShape>, pub broken: Vec<BrokenShape> }
 
-priv fn page(call: httpd.Call, at: bs.web.At, found: bs.templates.Found) -> Page needs { bs.web.Services } fails { bs.web.Refusal } {
+/// Everything that the page for a new issue needs. For [[bs.web.page.issues]] too.
+pub fn page(call: httpd.Call, at: bs.web.At, found: bs.templates.Found) -> Page needs { bs.web.Services } fails { bs.web.Refusal } {
     let all = found.issues.clone()
     if found.merge is .Some(m) { all.push(m.clone()) }
     let names: Vec<str> = []
