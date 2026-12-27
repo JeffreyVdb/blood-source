@@ -16,6 +16,8 @@ priv fn clear_rows() -> i64 needs { sql.Db, std.sys.Clock } fails { bs.accounts.
         AND NOT EXISTS (SELECT 1 FROM sign_ins s WHERE s.invitation_id = invitations.id)")?
     gone += bs.db.run(sql"DELETE FROM sign_in_failures WHERE last_at <= ${now - FAILURE_MS}")?
     gone += bs.accounts.purge_deleted()?
+    // Reviews.
+    gone += bs.reviews.purge_deleted()?
     gone
 }
 

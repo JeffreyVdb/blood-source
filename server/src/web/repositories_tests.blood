@@ -129,6 +129,42 @@ priv fn repository_decisions() -> Vec<(str, u16, u16, u16, u16)> {
         ("GET /diff-file", 422, 422, 422, 422),
         ("GET /file-lines", 422, 422, 422, 422),
 
+        // Reviews. There is no merge request 7 here. What they answer with one is in tests/reviews/run.py.
+        ("GET /pulls/{index}/reviews", 404, 404, 404, 404),
+        ("POST /pulls/{index}/reviews", 401, 404, 404, 404),
+        ("GET /pulls/{index}/reviews/{id}", 404, 404, 404, 404),
+        ("POST /pulls/{index}/reviews/{id}", 401, 404, 404, 404),
+        ("PUT /pulls/{index}/reviews/{id}", 401, 404, 404, 404),
+        ("PATCH /pulls/{index}/reviews/{id}", 401, 404, 404, 404),
+        ("DELETE /pulls/{index}/reviews/{id}", 401, 404, 404, 404),
+        ("GET /pulls/{index}/reviews/{id}/comments", 404, 404, 404, 404),
+        ("POST /pulls/{index}/reviews/{id}/comments", 401, 404, 404, 404),
+        ("GET /pulls/{index}/reviews/{id}/comments/{comment}", 404, 404, 404, 404),
+        ("DELETE /pulls/{index}/reviews/{id}/comments/{comment}", 401, 404, 404, 404),
+        ("POST /pulls/{index}/reviews/{id}/dismissals", 401, 404, 404, 404),
+        ("POST /pulls/{index}/reviews/{id}/undismissals", 401, 404, 404, 404),
+        ("GET /pulls/{index}/reviews/{id}/revisions", 404, 404, 404, 404),
+        ("POST /pulls/{index}/requested_reviewers", 401, 404, 404, 404),
+        ("DELETE /pulls/{index}/requested_reviewers", 401, 404, 404, 404),
+        ("POST /pulls/{index}/comments/{id}/replies", 401, 404, 404, 404),
+        ("POST /pulls/comments/{id}/resolve", 401, 404, 404, 404),
+        ("POST /pulls/comments/{id}/unresolve", 401, 404, 404, 404),
+        ("GET /pulls/{index}/conversations", 404, 404, 404, 404),
+        ("POST /pulls/{index}/conversations", 401, 404, 404, 404),
+        ("POST /pulls/{index}/conversations/{id}/replies", 401, 404, 404, 404),
+        ("POST /pulls/{index}/conversations/{id}/resolve", 401, 404, 404, 404),
+        ("POST /pulls/{index}/conversations/{id}/unresolve", 401, 404, 404, 404),
+        ("GET /pulls/{index}/pending-review", 404, 404, 404, 404),
+        ("PUT /pulls/{index}/pending-review", 401, 404, 404, 404),
+        ("POST /pulls/{index}/pending-review", 401, 404, 404, 404),
+        ("DELETE /pulls/{index}/pending-review", 401, 404, 404, 404),
+        ("PATCH /pulls/{index}/line-comments/{id}", 401, 404, 404, 404),
+        ("DELETE /pulls/{index}/line-comments/{id}", 401, 404, 404, 404),
+        ("POST /pulls/{index}/line-comments/{id}/restore", 401, 404, 404, 404),
+        ("GET /pulls/{index}/line-comments/{id}/revisions", 404, 404, 404, 404),
+        ("POST /pulls/{index}/line-comments/{id}/reactions", 401, 404, 404, 404),
+        ("DELETE /pulls/{index}/line-comments/{id}/reactions", 401, 404, 404, 404),
+
         // Pages of the interface.
         ("PAGE ", 200, 200, 200, 200),
         ("PAGE /src/{kind}/{rest}", 200, 200, 200, 200),
@@ -177,6 +213,7 @@ priv fn address_in(name: str, r: Route) -> str {
         "*rest" => if r.path.contains("/raw/") || r.path.contains("/media/") || r.path.contains("/blame/") { "side/x/dir/a.txt" } else { "side/x" },
         "*range" => "main...side/x",
         "{id}" => FILE.clone(),
+        "{comment}" => "1000000000001",
         "{section}" => "people",
         "{archive}" | "*archive" => "side/x.zip",
         "{sha}" | "*sha" => if r.path.contains("/trees/") || r.path.contains("/commits/") { "side/x" } else { FILE.clone() },
@@ -185,6 +222,7 @@ priv fn address_in(name: str, r: Route) -> str {
     // The first route takes the slashes only written like this, and the second one only as they are.
     let written = if last.starts_with("{") { value.replace("/", "%2F") } else { value }
     let path = "${r.path[0..r.path.len() - last.len()]}$written".replace("{owner}", "bob").replace("{repo}", name).replace("{collaborator}", "dave").replace("{kind}", "branch")
+        .replace("{index}", "7").replace("/{id}", "/1000000000001")
     if last == "blobs" { "$path?shas=$FILE" } else if last == "blame" { "$path?path=dir/a.txt" } else { path }
 }
 

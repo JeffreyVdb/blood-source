@@ -7,6 +7,7 @@ agent-beyond-person {} An agent can only be where its person is a member, and wi
 already-member {} The account is a member already.
 ambiguous-id {} This short id fits several commits. Write more of it.
 answer-too-large {} The answer would be too large. Ask for less at once.
+author-as-reviewer {} The author of a merge request cannot review it. An agent counts as the person it belongs to.
 bad-archive {} An archive can be a .zip or a .tar.gz.
 bad-authorization {} The Authorization header is not valid. Use "token", "Bearer" or "Basic".
 bad-body {} The body has to be a JSON object with the documented fields.
@@ -35,10 +36,12 @@ bad-order {} This is not one of the documented orders, such as name, newest or r
 bad-password {} A password needs at least 12 characters, and at most 1024 bytes.
 bad-path {} No file can have this path.
 bad-permission {} The permission can be read, write or admin.
+bad-reaction {} A reaction can be +1, -1, laugh, hooray, confused, heart, rocket or eyes.
 bad-receiver {} A repository can be transferred to yourself or to an organisation.
 bad-ref-kind {} The parameter kind can be branch or tag.
 bad-ref-name {} This cannot be the name of a branch or tag.
 bad-return-address {} The address to return to has to be a path on this server.
+bad-reviewer {} There is no such account, or it cannot read this repository.
 bad-role {} The role can be owner, writer or reader.
 bad-scope {} The token needs at least one scope, and only scopes that exist.
 bad-sign-in {} This sign-in is no longer valid. Start again.
@@ -49,6 +52,7 @@ bad-text {"what":"full-name","most":100} The full name has more than 100 charact
 bad-text {"what":"location","most":100} The location has more than 100 characters, or characters that cannot be shown.
 bad-text {"what":"title","most":100} The title has more than 100 characters, or characters that cannot be shown.
 bad-text {"what":"token-name","most":100} The name of a token has more than 100 characters, or characters that cannot be shown.
+bad-verdict {} A review can be a comment, an approval or a request for changes.
 bad-visibility {} The visibility can be public or private.
 bad-website {"of":"account"} The website has to begin with https:// or http://, with at most 255 characters and no spaces.
 bad-website {"of":"repository"} The website has to begin with http:// or https://.
@@ -59,6 +63,8 @@ branch-in-the-way {} Another branch is in the way. If one is called "fix", no ot
 busy {"with":"anything"} The server is busy. Try again in a moment.
 busy {"with":"pushes"} The server is busy with other pushes. Try again in a moment.
 busy {"with":"requests"} The server is busy with other requests. Try again in a moment.
+comment-empty {} A comment needs a text.
+commit-not-in-merge-request {} This commit does not belong to the merge request.
 database-failed {} The database did not answer. The log of the server says why.
 database-not-ready {} The database is not ready. To see why, look at the server's log: on standard error, or with journalctl under systemd.
 date-too-early {} A date cannot be before 1970.
@@ -83,6 +89,8 @@ key-weak {} RSA keys need at least 2048 bits. A key of type ssh-ed25519 is short
 last-administrator {} This is the last administrator. Make somebody else an administrator first.
 last-owner {} This is the last owner of an organisation. Give it another owner first.
 last-way-in {} Without this, nobody could sign in to the account. Add another way first.
+merge-request-closed {} The merge request is closed. You can still comment on it.
+merge-request-locked {} The merge request is locked. Only people who can write to the repository can comment.
 method-not-allowed {} This HTTP method is not allowed for this address.
 name-characters {} A name can have the letters a to z, digits, and the characters - _ and . only.
 name-ending {} A name cannot end in .git, .wiki, .atom, .rss or .lock.
@@ -101,6 +109,7 @@ no-forks {} Blood Source cannot fork yet. Create a repository and push to it.
 no-labels {} There are no labels yet. Leave issue_labels out.
 no-licence-templates {} Blood Source has no templates for licences and .gitignore files. Leave them out and add the files afterwards.
 no-limited-token-here {} Create a token that is limited to some repositories at /api/blood-source/v1/accounts/{username}/tokens.
+no-line-comments-here {} Lines of this file cannot be commented on, because it is binary or too large.
 no-merge-patch {} A merge commit has no patch. Ask for .diff to see what it changed against its first parent.
 no-mirrors {} There are no mirrors yet. Leave mirror_interval out.
 no-organisation-email {} An organisation has no email address here. You can write one into the description.
@@ -116,10 +125,12 @@ no-such-branch {} There is no such branch.
 no-such-file {} There is no such file.
 no-sudo {} Acting for others with sudo is not possible here. Use a token of that account.
 no-team-repositories {} Teams cannot be given a repository here. Everybody in the organisation has the rights of their role.
+no-team-reviewers {} Teams cannot be asked for a review here. Name the people instead.
 no-template-repositories {} There are no template repositories. Leave template out.
 not-a-file {} This is a directory or a submodule, or a part of the path is a file.
 not-base64 {} The content has to be base64.
 not-found {} This does not exist, or you may not see it.
+not-in-diff {} The merge request does not change this file, or the file does not have these lines. Reload the page and choose the lines again.
 not-in-person {} Sign in to do this. A token or a key is not enough.
 not-there-yet {"what":"actions"} Blood Source does not have actions yet. Leave the field out.
 not-there-yet {"what":"issues"} Blood Source does not have issues yet. Leave the field out.
@@ -138,7 +149,10 @@ other-object-format {"repository":"sha256","push":"sha1"} The repository has obj
 other-site {} This request did not come from a page of this server. If it did, check that public_url in the settings is the address in the browser.
 outdated {"what":"branch"} Others changed the branch at the same time. Look at it again and retry.
 outdated {"what":"file"} The file has changed: its sha is another one now. Look at it again and retry.
+outdated {"what":"line-comment"} Somebody changed the comment in the meantime. Look at it again and retry.
 outdated {"what":"ref"} The branch or tag has changed in the meantime. Look at it again and retry.
+outdated {"what":"review"} Somebody changed the review in the meantime. Look at it again and retry.
+own-merge-request {} Nobody approves or asks for changes on their own merge request. An agent counts as the person it belongs to.
 owns-repositories {"count":3} The account still owns 3 repositories, counting deleted ones that can be restored. Transfer them first.
 path-missing {} The parameter path has to name a file.
 person-deleted {} The person this agent belongs to is deleted. Bring that person back first.
@@ -155,6 +169,10 @@ repository-archived {} The repository is archived. Unarchive it first.
 repository-empty {} The repository is empty.
 repository-renamed {} The repository has another name now.
 request-too-slow {} The request took too long to arrive.
+review-empty {} Write something, or comment on a line. Only an approval can do without.
+review-stays {} A submitted review cannot be deleted. It can be dismissed.
+review-submitted {} This review was submitted already.
+review-without-verdict {} Only a submitted review that approves or asks for changes can be dismissed.
 server-failed {} The server could not do this. Its log says why.
 server-mistake {} The server made a mistake.
 server-stopping {} The server is stopping.
@@ -165,6 +183,8 @@ sign-in-first {} Sign in first.
 tag-exists {} There is a tag of this name already.
 tag-in-the-way {} Another tag is in the way. If one is called "fix", no other can begin with "fix/".
 text-too-long {"field":"description","most":255} The description is longer than 255 bytes.
+text-too-long {"field":"line-comment","most":255} The comment is longer than 255 bytes.
+text-too-long {"field":"review","most":255} The review is longer than 255 bytes.
 text-too-long {"field":"website","most":255} The website is longer than 255 bytes.
 token-name-taken {} There is a token with this name already.
 token-scope-missing {"scope":"read:activitypub"} The token needs the scope read:activitypub.
@@ -187,6 +207,7 @@ token-scope-missing {"scope":"write:repository"} The token needs the scope write
 token-scope-missing {"scope":"write:user"} The token needs the scope write:user.
 too-many {"what":"agents","most":50} There can be at most 50 agents.
 too-many {"what":"email-addresses","most":50} There can be at most 50 email addresses.
+too-many {"what":"review-comments","most":50} There can be at most 50 comments in one request.
 too-many-attempts {"seconds":7} Too many failed attempts. Try again in 7 seconds.
 too-many-files {} At most 50 files can be asked for at once.
 took-too-long {} This took too long. Ask for less at once, or try again.

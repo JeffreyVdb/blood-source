@@ -1,0 +1,286 @@
+/// Where comments belong in a diff: finding the lines they are written at, and finding them again after the head
+/// moved. All of it asks Git, so nothing here runs in a transaction.
+namespace bs.reviews
+
+/// Files larger than this have no comments at lines.
+priv const MOST_FILE: u64 = 2_097_152
+/// All files together that one request can comment on.
+priv const MOST_FILES: u64 = 67_108_864
+/// A file with a NUL in its beginning is binary, as Git sees it.
+priv const LOOKED_AT: u64 = 8000
+
+priv fn asked<T>(move r: Result<T, bs.vcs.Error>) -> T fails { bs.work.Failure } {
+    match move r {
+        .Ok(value) => value,
+        .Err(e) => fail if e == .NotFound { bs.work.Failure.NotFound } else if e.is_temporary() { bs.work.Failure.Busy } else { bs.work.Failure.Git { reason: "$e" } },
+    }
+}
+
+/// The ids in the tables come from Git.
+priv fn known_id(hex: str) -> bs.vcs.ObjectId fails { bs.work.Failure } {
+    bs.vcs.ObjectId.parse(hex) ?? fail bs.work.Failure.Git { reason: "a merge request has ${bs.system.quoted(hex)} where a commit should be" }
+}
+
+priv fn is_text_file(s: Option<bs.vcs.Side>) -> bool { s is .Some(one) && one.kind is .File | .Program }
+
+/// The path as text, or `None` if it is none: the tables and the API have only text.
+priv fn plain(p: bs.vcs.TreePath) -> Option<str> {
+    let text = p.lossy()
+    if std.bytes.of_str(text).view_of() == p.bytes() { .Some(text) } else { .None }
+}
+
+/// What the diff calls a file.
+priv fn shown_name(f: bs.vcs.FileDiff) -> Option<str> {
+    match (f.new, f.old) { (.Some(s), _) => plain(s.path), (.None, .Some(s)) => plain(s.path), _ => .None }
+}
+
+// Finding the lines.
+
+/// What is compared: the merge base and a head.
+@derive(Copy)
+priv struct Compared { priv base: bs.vcs.ObjectId, priv head: bs.vcs.ObjectId }
+
+/// Lines that are there, with the piece of the diff around them.
+priv struct Measured { priv spot: Spot, priv hunk: str }
+
+priv fn has_side(f: bs.vcs.FileDiff, side: Side) -> bool { match side { .Old => f.old is .Some(_), .New => f.new is .Some(_) } }
+
+/// The file of the diff that `s` means. Some clients give the old name for the old side of a file that was renamed.
+priv fn file_for(files: [bs.vcs.FileDiff], s: Spot, path: bs.vcs.TreePath) -> Option<bs.vcs.FileDiff> {
+    for f in files { if f.new is .Some(n) && n.path == path && has_side(f, s.side) { return .Some(f.clone()) } }
+    for f in files { if f.old is .Some(o) && o.path == path && has_side(f, s.side) { return .Some(f.clone()) } }
+    .None
+}
+
+/// Checks that all these lines are in files that changed between the two commits, and cuts out the diff around them.
+priv fn measure(git: bs.vcs.Repository, c: Compared, spots: Vec<Spot>) -> Vec<Measured> needs { bs.vcs.VersionControl } fails { bs.work.Failure } {
+    let not_there = bs.work.Failure.Bad(.NotInDiff)
+    let paths: Vec<bs.vcs.TreePath> = []
+    for s in spots {
+        if s.path == "" { fail not_there.clone() }
+        paths.push(bs.vcs.TreePath.of(s.path) ?? fail not_there.clone())
+    }
+    let files = asked(try bs.vcs.VersionControl.changed_files(git, c.base, c.head, paths))?
+    let out: Vec<Measured> = []
+    let known: Map<str, Contents> = Map.new()
+    let left = MOST_FILES
+    for i in 0..spots.len() {
+        let s = spots[i].clone()
+        let f = file_for(files, s, paths[i]) ?? fail not_there.clone()
+        let name = shown_name(f) ?? fail not_there.clone()
+        if !known.contains(name) { known.insert(name.clone(), contents(git, f, mut left)?) }
+        let .Some(text) = known.get_view(name) else { fail not_there.clone() }
+        let most = match s.side { .Old => text.old.starts.len(), .New => text.new.starts.len() } - 1
+        if s.range.first < 1 || s.range.last < s.range.first || s.range.last > most.to_i64() { fail not_there.clone() }
+        let hunk = hunk_around(text.old, text.new, text.shifts, s.side, s.range)
+        out.push(Measured { spot: Spot { path: name, side: s.side, range: s.range }, hunk })
+    }
+    out
+}
+
+/// A file before and after, and what changed.
+priv struct Contents { priv old: Lines, priv new: Lines, priv shifts: Vec<bs.vcs.Shift> }
+
+/// What a side of a file says. Nothing if it is not there.
+priv fn text_of(git: bs.vcs.Repository, s: Option<bs.vcs.Side>, mut left: u64) -> Vec<u8> needs { bs.vcs.VersionControl } fails { bs.work.Failure } {
+    let .Some(one) = s else { return [] }
+    if !is_text_file(s) { fail bs.work.Failure.Bad(.NoLineComments) }
+    let found = asked(try bs.vcs.VersionControl.read_files(git, [one.id], MOST_FILE, left))?
+    let first: Option<Vec<u8>> = if found.is_empty() { .None } else { found[0].clone() }
+    let .Some(bytes) = first else { fail bs.work.Failure.Bad(.NoLineComments) }
+    left -= std.num.min(bytes.len(), left)
+    bytes
+}
+
+priv fn contents(git: bs.vcs.Repository, f: bs.vcs.FileDiff, mut left: u64) -> Contents needs { bs.vcs.VersionControl } fails { bs.work.Failure } {
+    let cannot = bs.work.Failure.Bad(.NoLineComments)
+    let old = text_of(git, f.old, mut left)?
+    let new = text_of(git, f.new, mut left)?
+    for text in [old.view_of(), new.view_of()] {
+        let start = std.num.min(text.len(), LOOKED_AT)
+        if std.bytes.find_byte(text, 0, start, 0) < start { fail cannot.clone() }
+    }
+    let (before, after) = (lines_of(move old), lines_of(move new))
+    let shifts: Vec<bs.vcs.Shift> = match (f.old, f.new) {
+        (.Some(a), .Some(b)) => asked(try bs.vcs.VersionControl.line_shifts(git, a.id, b.id))? ?? fail cannot.clone(),
+        _ => [bs.vcs.Shift {
+            old_start: std.num.min<u64>(before.starts.len() - 1, 1), old_lines: before.starts.len() - 1,
+            new_start: std.num.min<u64>(after.starts.len() - 1, 1), new_lines: after.starts.len() - 1,
+        }],
+    }
+    Contents { old: before, new: after, shifts }
+}
+
+@derive(sql.Row)
+priv struct Told { priv detail: str }
+@derive(std.Json)
+priv struct Pushed { priv old: Option<str>, priv new: Option<str> }
+
+/// What somebody looked at who names `commit`: empty for the present head. Fails unless it is a head that the merge
+/// request had, or one of its commits.
+priv fn compared(git: bs.vcs.Repository, m: Merge, commit: str) -> Compared needs { sql.Db, bs.vcs.VersionControl } fails { bs.work.Failure } {
+    let now = Compared { base: known_id(m.merge_base)?, head: known_id(m.head_commit)? }
+    if commit == "" { return now }
+    let foreign = bs.work.Failure.Bad(.NotOfMerge)
+    let id = bs.vcs.ObjectId.parse(commit) ?? fail foreign.clone()
+    if id == now.head { return now }
+    let hex = id.hex()
+    let is_ours = false
+    for t in bs.work.all<Told>(sql"SELECT detail FROM timeline WHERE issue_id = ${m.id} AND kind = 'pushed' ORDER BY id DESC")? {
+        if (try std.json.decode<Pushed>(t.detail)) is .Ok(p) && ((p.old ?? "") == hex || (p.new ?? "") == hex) { is_ours = true }
+    }
+    if !is_ours {
+        is_ours = asked(try bs.vcs.VersionControl.contains_commit(git, now.head, id))? && !asked(try bs.vcs.VersionControl.contains_commit(git, now.base, id))?
+    }
+    if !is_ours { fail foreign }
+    // Git throws commits away that nothing leads to any more.
+    if !is_there(git, id)? { fail foreign }
+    let base = asked(try bs.vcs.VersionControl.merge_base(git, id, now.base))? ?? fail bs.work.Failure.Bad(.Unrelated)
+    Compared { base, head: id }
+}
+
+priv fn is_there(git: bs.vcs.Repository, commit: bs.vcs.ObjectId) -> bool needs { bs.vcs.VersionControl } fails { bs.work.Failure } {
+    asked(try bs.vcs.VersionControl.contains_commit(git, commit, commit))?
+}
+
+// Finding them again.
+
+@derive(sql.Row)
+priv struct Head { priv merge_base: str, priv head_commit: str, priv head_version: i64 }
+
+/// The first comment of a conversation whose place is not known for the present diff.
+@derive(sql.Row)
+priv struct Lost {
+    priv id: i64,
+    priv path: str,
+    priv side: str,
+    priv base_commit: str,
+    priv head_commit: str,
+    priv first_line: i64,
+    priv last_line: i64,
+}
+
+/// The head of a merge request moved, or its merge base: comments at lines find their place in the new diff or become
+/// outdated, and reviews of another commit are stale. `bs.merges` calls it after the new head is recorded, outside of
+/// any transaction.
+///
+/// A place follows from where the comment was written and from the present diff, never from the place before. So doing
+/// it twice changes nothing, it does not matter which pushes somebody saw in between, and if the head goes back to what
+/// it was, so do the comments. If two do it at once, only what fits the row of the merge request at that moment is written.
+pub fn follow_head(git: bs.vcs.Repository, issue: i64) needs { sql.Db, std.sys.Clock, bs.vcs.VersionControl } fails { bs.work.Failure } {
+    // If the head keeps moving, whoever moved it comes here too.
+    for _ in 0..3 {
+        let h = bs.work.first<Head>(sql"SELECT merge_base, head_commit, head_version FROM merge_requests WHERE issue_id = $issue")? ?? return
+        let lost = bs.work.all<Lost>(sql"SELECT id, path, side, base_commit, head_commit, first_line, last_line FROM line_comments
+            WHERE issue_id = $issue AND thread_id IS NULL AND (placed_at <> ${h.head_version} OR placed_base <> ${h.merge_base})")?
+        let others = bs.work.number(sql"SELECT count(*) FROM reviews WHERE issue_id = $issue AND is_stale <> (commit_id <> ${h.head_commit})")?
+        if lost.is_empty() && others == 0 { return }
+        let places = find_places(git, Compared { base: known_id(h.merge_base)?, head: known_id(h.head_commit)? }, lost)?
+        let is_written = bs.work.write(|tx: u64| -> bool { provide { sql.InTx(tx) } { write_places(issue, h, lost, places)? } })?
+        if is_written { return }
+    }
+}
+
+/// `false` if the head or the merge base is another one by now.
+priv fn write_places(issue: i64, h: Head, lost: [Lost], places: [Option<Spot>]) -> bool needs { sql.Db } fails { bs.work.Failure } {
+    let same = bs.work.number(sql"SELECT count(*) FROM merge_requests WHERE issue_id = $issue AND head_version = ${h.head_version}
+        AND head_commit = ${h.head_commit} AND merge_base = ${h.merge_base}")?
+    if same == 0 { return false }
+    for i in 0..lost.len() {
+        let (path, first, last): (Option<str>, Option<i64>, Option<i64>) = match places[i] {
+            .Some(s) => (.Some(s.path.clone()), .Some(s.range.first), .Some(s.range.last)),
+            .None => (.None, .None, .None),
+        }
+        let _ = bs.work.run(sql"UPDATE line_comments SET now_path = $path, now_first = $first, now_last = $last,
+            placed_at = ${h.head_version}, placed_base = ${h.merge_base} WHERE id = ${lost[i].id}")?
+    }
+    let _ = bs.work.run(sql"UPDATE reviews SET is_stale = (commit_id <> ${h.head_commit}) WHERE issue_id = $issue AND is_stale <> (commit_id <> ${h.head_commit})")?
+    true
+}
+
+/// Lines in one file of a commit.
+priv struct Mark { priv path: bs.vcs.TreePath, priv range: Range }
+
+/// Where the lines of each comment are in the diff `now`, or `None`.
+priv fn find_places(git: bs.vcs.Repository, now: Compared, lost: [Lost]) -> Vec<Option<Spot>> needs { bs.vcs.VersionControl } fails { bs.work.Failure } {
+    let marks: Vec<Option<Mark>> = [.None for _ in lost]
+    // Those that were written at the same diff are looked up together.
+    let groups: Map<str, Vec<u64>> = Map.new()
+    for i in 0..lost.len() {
+        let key = "${lost[i].side} ${lost[i].base_commit} ${lost[i].head_commit}"
+        let one = groups.lookup(key) ?? []
+        one.push(i)
+        groups.insert(key, one)
+    }
+    for (_, members) in groups.entries() {
+        let first = members[0]
+        let then = Compared { base: known_id(lost[first].base_commit)?, head: known_id(lost[first].head_commit)? }
+        let here = [Mark { path: bs.vcs.TreePath.of(lost[i].path) ?? bs.vcs.TreePath.top(), range: Range { first: lost[i].first_line, last: lost[i].last_line } } for i in members]
+        let moved = try move_all(git, side_named(lost[first].side) ?? .New, then, now, here)
+        let moved = match move moved {
+            .Ok(all) => all,
+            .Err(e) => {
+                // Where a commit is gone that they were written at, nobody can say any more what became of the lines.
+                if e != .NotFound || (is_there(git, then.base)? && is_there(git, then.head)?) { fail e }
+                continue
+            },
+        }
+        for k in 0..members.len() { marks[members[k]] = moved[k].clone() }
+    }
+    let paths = [m.path.clone() for one in marks if one is .Some(m)]
+    let files = asked(try bs.vcs.VersionControl.changed_files(git, now.base, now.head, paths))?
+    let out: Vec<Option<Spot>> = []
+    for i in 0..lost.len() {
+        out.push(match marks[i] { .Some(m) => in_diff(files, side_named(lost[i].side) ?? .New, m), .None => .None })
+    }
+    out
+}
+
+/// Lines that were written at the diff `then`, in the commit that has their side of the diff `now`.
+priv fn move_all(git: bs.vcs.Repository, side: Side, then: Compared, now: Compared, marks: Vec<Mark>) -> Vec<Option<Mark>> needs { bs.vcs.VersionControl } fails { bs.work.Failure } {
+    match side {
+        .Old => carried(git, then.base, now.base, old_names(git, then, marks)?)?,
+        .New => carried(git, then.head, now.head, [.Some(m.clone()) for m in marks])?,
+    }
+}
+
+/// The lines in the diff, if their file is still in it.
+priv fn in_diff(files: [bs.vcs.FileDiff], side: Side, m: Mark) -> Option<Spot> {
+    for f in files {
+        let there = match side { .Old => f.old.clone(), .New => f.new.clone() }
+        if there is .Some(s) && s.path == m.path && is_text_file(there) { return .Some(Spot { path: shown_name(f)?, side, range: m.range }) }
+    }
+    .None
+}
+
+/// The same lines by the names that their files had before the diff `then`.
+priv fn old_names(git: bs.vcs.Repository, then: Compared, marks: [Mark]) -> Vec<Option<Mark>> needs { bs.vcs.VersionControl } fails { bs.work.Failure } {
+    let files = asked(try bs.vcs.VersionControl.changed_files(git, then.base, then.head, [m.path.clone() for m in marks]))?
+    let out: Vec<Option<Mark>> = []
+    for m in marks {
+        let f = files.find({ f => match (f.new, f.old) { (.Some(s), .Some(_)) => s.path == m.path, (.None, .Some(s)) => s.path == m.path, _ => false } })
+        out.push(if f is .Some(file) && file.old is .Some(s) { .Some(Mark { path: s.path.clone(), range: m.range }) } else { .None })
+    }
+    out
+}
+
+/// Where lines of the commit `from` are in the commit `to`. `None` if they changed or are gone.
+priv fn carried(git: bs.vcs.Repository, from: bs.vcs.ObjectId, to: bs.vcs.ObjectId, marks: [Option<Mark>]) -> Vec<Option<Mark>> needs { bs.vcs.VersionControl } fails { bs.work.Failure } {
+    let paths = [m.path.clone() for one in marks if one is .Some(m)]
+    let files = asked(try bs.vcs.VersionControl.changed_files(git, from, to, paths))?
+    let known: Map<str, Option<Vec<bs.vcs.Shift>>> = Map.new()
+    let out: Vec<Option<Mark>> = []
+    for one in marks {
+        let .Some(m) = one else { out.push(.None); continue }
+        let f = files.find({ f => f.old is .Some(s) && s.path == m.path })
+        // Git does not name what stayed the same.
+        let .Some(file) = f else { out.push(.Some(m.clone())); continue }
+        let (.Some(old), .Some(new)) = (file.old.clone(), file.new.clone()) else { out.push(.None); continue }
+        if !is_text_file(file.old) || !is_text_file(file.new) { out.push(.None); continue }
+        let key = "${old.id} ${new.id}"
+        if !known.contains(key) { known.insert(key.clone(), asked(try bs.vcs.VersionControl.line_shifts(git, old.id, new.id))?) }
+        let there: Option<Range> = if known.lookup(key) is .Some(.Some(shifts)) { moved_by(shifts, m.range) } else { .None }
+        out.push(if there is .Some(range) { .Some(Mark { path: new.path.clone(), range }) } else { .None })
+    }
+    out
+}

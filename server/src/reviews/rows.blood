@@ -1,0 +1,206 @@
+/// Reading reviews and comments, for one subject each.
+namespace bs.reviews
+
+/// What reviews need to know of a merge request.
+@derive(sql.Row, Eq, Show)
+priv struct Merge {
+    /// The number of its row in `issues`.
+    priv id: i64,
+    priv repository_id: i64,
+    priv number: i64,
+    priv author_id: i64,
+    priv closed_at: Option<i64>,
+    priv merged_at: Option<i64>,
+    priv locked_at: Option<i64>,
+    priv merge_base: str,
+    priv head_commit: str,
+    priv head_version: i64,
+}
+
+/// The merge request, if `who` may do `action` to its repository. One that is deleted, or in a repository without
+/// merge requests, does not exist.
+priv fn open(who: bs.access.Subject, of: Of, action: bs.access.Action) -> Merge needs { sql.Db } fails { bs.work.Failure } {
+    let _ = bs.work.allowed(who, of.repository, action)?
+    bs.work.first<Merge>(sql"SELECT i.id, i.repository_id, i.number, i.author_id, i.closed_at, m.merged_at, i.locked_at, m.merge_base, m.head_commit, m.head_version
+        FROM issues i JOIN merge_requests m ON m.issue_id = i.id
+        WHERE i.repository_id = ${of.repository} AND i.number = ${of.number} AND i.deleted_at IS NULL
+            AND NOT EXISTS (SELECT 1 FROM repository_settings s WHERE s.repository_id = i.repository_id AND s.has_merge_requests = 0)")?
+        ?? fail bs.work.Failure.NotFound
+}
+
+/// Whether `who` may do `action` to the repository.
+priv fn may(who: bs.access.Subject, repository: i64, action: bs.access.Action) -> bool needs { sql.Db } fails { bs.work.Failure } {
+    let found = bs.repositories.look_up(who, repository) catch { e => fail bs.work.Failure.Database(e) }
+    match found { .Some(k) => bs.access.decide(who, action, .Repository(k.facts)) == .Allow, .None => false }
+}
+
+/// Whether `who` looks after the words of others. A token can have the scope for issues or the one for code.
+priv fn may_moderate(who: bs.access.Subject, repository: i64) -> bool needs { sql.Db } fails { bs.work.Failure } {
+    may(who, repository, .ManageIssues)? || may(who, repository, .WriteRepository)?
+}
+
+/// The condition that `who` may know of the review `r`: it was submitted, or it is their own.
+priv fn seen_by(who: bs.access.Subject) -> sql.Query {
+    match who.account_id() { .Some(me) => sql"(r.state <> 'pending' OR r.author_id = $me)", .None => sql"(r.state <> 'pending')" }
+}
+
+priv fn review_columns() -> sql.Query {
+    sql.frag("r.id, r.author_id, r.state, r.body, r.version, r.commit_id, r.created_at, r.updated_at, r.submitted_at, r.edited_at, r.is_stale,
+        r.dismissed_at, r.dismissed_by, r.dismiss_reason, r.timeline_id,
+        (SELECT count(*) FROM line_comments l WHERE l.review_id = r.id AND l.deleted_at IS NULL) AS comments")
+}
+
+priv fn list_reviews(who: bs.access.Subject, of: Of) -> Vec<Review> needs { sql.Db } fails { bs.work.Failure } {
+    let m = open(who, of, .ReadRepository)?
+    bs.work.all<Review>(sql"SELECT ${review_columns()} FROM reviews r WHERE r.issue_id = ${m.id} AND ${seen_by(who)}
+        ORDER BY r.submitted_at IS NULL, r.submitted_at, r.id")?
+}
+
+priv fn one_review(who: bs.access.Subject, m: Merge, id: i64) -> Review needs { sql.Db } fails { bs.work.Failure } {
+    bs.work.first<Review>(sql"SELECT ${review_columns()} FROM reviews r WHERE r.id = $id AND r.issue_id = ${m.id} AND ${seen_by(who)}")?
+        ?? fail bs.work.Failure.NotFound
+}
+
+priv fn pending_of(who: bs.access.Subject, m: Merge) -> Option<Review> needs { sql.Db } fails { bs.work.Failure } {
+    let me = who.account_id() ?? return .None
+    bs.work.first<Review>(sql"SELECT ${review_columns()} FROM reviews r WHERE r.issue_id = ${m.id} AND r.author_id = $me AND r.state = 'pending'")?
+}
+
+/// Comments `c` in the merge request `m`, with the first one `t` of each conversation. A place that is not for the present
+/// diff is not told: [[follow_head]] has not come that far.
+priv fn select_comments(who: bs.access.Subject, m: Merge) -> sql.Query {
+    let is_now = sql"(t.placed_at = ${m.head_version} AND t.placed_base = ${m.merge_base})"
+    sql"SELECT c.id, c.review_id, t.id AS thread, c.author_id, CASE WHEN c.deleted_at IS NULL THEN c.body ELSE '' END AS body, c.version, r.state = 'pending' AS is_pending,
+            c.created_at, c.updated_at, c.edited_at, c.deleted_at, t.path, t.side, t.base_commit, t.head_commit, t.first_line, t.last_line, t.hunk,
+            CASE WHEN $is_now THEN t.now_path END AS now_path, CASE WHEN $is_now THEN t.now_first END AS now_first,
+            CASE WHEN $is_now THEN t.now_last END AS now_last, t.resolved_at, t.resolved_by
+        FROM line_comments c JOIN reviews r ON r.id = c.review_id JOIN line_comments t ON t.id = COALESCE(c.thread_id, c.id)
+        WHERE c.issue_id = ${m.id} AND ${seen_by(who)}"
+}
+
+/// A comment that `who` can see, also a deleted one.
+priv fn any_comment(who: bs.access.Subject, m: Merge, id: i64) -> LineComment needs { sql.Db } fails { bs.work.Failure } {
+    bs.work.first<LineComment>(sql"${select_comments(who, m)} AND c.id = $id")? ?? fail bs.work.Failure.NotFound
+}
+
+priv fn live_comment(who: bs.access.Subject, m: Merge, id: i64) -> LineComment needs { sql.Db } fails { bs.work.Failure } {
+    let c = any_comment(who, m, id)?
+    if c.deleted_at is .Some(_) { fail bs.work.Failure.NotFound }
+    c
+}
+
+/// Brings the places of comments up to date before somebody reads them. If Git cannot say, the reader still gets
+/// the comments, without a place.
+priv fn catch_up(git: bs.vcs.Repository, m: Merge) needs { sql.Db, std.sys.Clock, bs.vcs.VersionControl } { let _ = (try follow_head(git, m.id)).is_ok() }
+
+priv fn comments_of(who: bs.access.Subject, git: bs.vcs.Repository, of: Of, review: i64) -> Vec<LineComment> needs { sql.Db, std.sys.Clock, bs.vcs.VersionControl } fails { bs.work.Failure } {
+    let before = open(who, of, .ReadRepository)?
+    let _ = one_review(who, before, review)?
+    catch_up(git, before)
+    let m = open(who, of, .ReadRepository)?
+    bs.work.all<LineComment>(sql"${select_comments(who, m)} AND c.review_id = $review AND c.deleted_at IS NULL ORDER BY thread, c.created_at, c.id")?
+}
+
+priv fn all_talks(who: bs.access.Subject, git: bs.vcs.Repository, of: Of) -> Talks needs { sql.Db, std.sys.Clock, bs.vcs.VersionControl } fails { bs.work.Failure } {
+    catch_up(git, open(who, of, .ReadRepository)?)
+    let m = open(who, of, .ReadRepository)?
+    let all = bs.work.all<LineComment>(sql"${select_comments(who, m)} ORDER BY thread, c.created_at, c.id")?
+    // A conversation of which nothing is left is not shown.
+    let living: std.Set<i64> = std.Set.new()
+    for c in all { if c.deleted_at is .None { let _ = living.insert(c.thread) } }
+    Talks {
+        base: m.merge_base.clone(), head: m.head_commit.clone(), version: m.head_version,
+        comments: [c.clone() for c in all if living.contains(c.thread)],
+        reactions: bs.work.all<Reaction>(sql"SELECT x.line_id, x.account_id, x.content FROM reactions x JOIN line_comments c ON c.id = x.line_id JOIN reviews r ON r.id = c.review_id
+            WHERE x.issue_id = ${m.id} AND c.deleted_at IS NULL AND ${seen_by(who)} ORDER BY x.id")?,
+        pending: pending_of(who, m)?,
+        may_moderate: may_moderate(who, m.repository_id)?, is_author: who.account_id() == .Some(m.author_id),
+    }
+}
+
+/// Who was asked for a review of the merge request `issue` and has not given one, in the order in which they were asked.
+/// For what shows a merge request, once it decided that somebody may see it.
+pub fn requested(issue: i64) -> Vec<Request> needs { sql.Db } fails { bs.work.Failure } {
+    bs.work.all<Request>(sql"SELECT account_id, requested_by, requested_at FROM review_requests WHERE issue_id = $issue ORDER BY requested_at, account_id")?
+}
+
+priv fn revisions_of_review(who: bs.access.Subject, of: Of, id: i64) -> Vec<Revision> needs { sql.Db } fails { bs.work.Failure } {
+    let r = one_review(who, open(who, of, .ReadRepository)?, id)?
+    let .Some(entry) = r.timeline_id else { return [] }
+    bs.work.all<Revision>(sql"SELECT body, edited_by, edited_at FROM revisions WHERE timeline_id = $entry ORDER BY id")?
+}
+
+priv fn revisions_of_line(who: bs.access.Subject, of: Of, id: i64) -> Vec<Revision> needs { sql.Db } fails { bs.work.Failure } {
+    let c = live_comment(who, open(who, of, .ReadRepository)?, id)?
+    bs.work.all<Revision>(sql"SELECT body, edited_by, edited_at FROM revisions WHERE line_id = ${c.id} ORDER BY id")?
+}
+
+@derive(sql.Row, Copy)
+priv struct Numbered { priv number: i64 }
+
+priv fn find_merge_of(who: bs.access.Subject, repository: i64, comment: i64) -> Of needs { sql.Db } fails { bs.work.Failure } {
+    let _ = bs.work.allowed(who, repository, .ReadRepository)?
+    let found = bs.work.first<Numbered>(sql"SELECT i.number FROM line_comments c JOIN reviews r ON r.id = c.review_id JOIN issues i ON i.id = c.issue_id
+        WHERE c.id = $comment AND i.repository_id = $repository AND ${seen_by(who)}")? ?? fail bs.work.Failure.NotFound
+    Of { repository, number: found.number }
+}
+
+@derive(sql.Row, Copy, Eq, Show)
+priv struct Last { priv author_id: i64, priv state: State, priv is_stale: bool, priv dismissed_at: Option<i64> }
+
+/// The last review with a verdict of an account, if it was not dismissed.
+@derive(Copy, Eq, Show)
+pub struct Verdict {
+    pub account: i64,
+    /// Else it asks for changes.
+    pub approves: bool,
+    /// The head is another one than the one it is about.
+    pub is_stale: bool,
+}
+
+/// The verdict of each account that has one. If the last one of somebody was dismissed they have none: an earlier
+/// approval does not come back because somebody dismissed the objections that followed it.
+pub fn verdicts(issue: i64) -> Vec<Verdict> needs { sql.Db } fails { bs.work.Failure } {
+    let last = bs.work.all<Last>(sql"SELECT r.author_id, r.state, r.is_stale, r.dismissed_at FROM reviews r
+        WHERE r.issue_id = $issue AND r.state IN ('approve', 'changes') AND NOT EXISTS (SELECT 1 FROM reviews n
+            WHERE n.issue_id = r.issue_id AND n.author_id = r.author_id AND n.state IN ('approve', 'changes')
+                AND (n.submitted_at > r.submitted_at OR (n.submitted_at = r.submitted_at AND n.id > r.id)))
+        ORDER BY r.submitted_at, r.id")?
+    [Verdict { account: r.author_id, approves: r.state == .Approve, is_stale: r.is_stale } for r in last if r.dismissed_at is .None]
+}
+
+/// An account as [[bs.access.decide]] sees it once it has signed in, or `None` if it cannot do anything.
+priv fn as_subject(account: i64) -> Option<bs.access.Subject> needs { sql.Db } fails { bs.work.Failure } {
+    match try bs.accounts.load_actor(account) {
+        .Ok(.Some(a)) => .Some(bs.access.Subject.Known { account: bs.access.Account { id: a.id, is_admin: a.is_admin, belongs_to: a.owner_id }, credential: .Person }),
+        .Ok(.None) => .None,
+        .Err(.Database(e)) => fail bs.work.Failure.Database(e),
+        .Err(_) => .None,
+    }
+}
+
+priv fn writers_among(who: bs.access.Subject, repository: i64, accounts: Vec<i64>) -> Vec<i64> needs { sql.Db } fails { bs.work.Failure } {
+    if !may(who, repository, .ReadRepository)? { fail bs.work.Failure.NotFound }
+    let out: Vec<i64> = []
+    if !writes(who, repository)? { return out }
+    for id in accounts {
+        if out.contains(id) { continue }
+        if as_subject(id)? is .Some(one) && writes(one, repository)? { out.push(id) }
+    }
+    out
+}
+
+/// Whether the account may write, also while the repository is archived.
+priv fn writes(who: bs.access.Subject, repository: i64) -> bool needs { sql.Db } fails { bs.work.Failure } {
+    let found = bs.repositories.look_up(who, repository) catch { e => fail bs.work.Failure.Database(e) }
+    match found { .Some(k) => bs.access.permission(who, k.facts).includes(.Write), .None => false }
+}
+
+@derive(sql.Row, Copy)
+priv struct Behind { priv person: i64 }
+
+/// The person behind an account: itself, or whom the agent belongs to.
+priv fn person_behind(account: i64) -> i64 needs { sql.Db } fails { bs.work.Failure } {
+    let found = bs.work.first<Behind>(sql"SELECT COALESCE(owner_id, id) AS person FROM accounts WHERE id = $account")?
+    match found { .Some(b) => b.person, .None => account }
+}

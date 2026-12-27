@@ -1,0 +1,57 @@
+/// Where lines go, and what is kept of a diff.
+namespace bs.reviews
+
+priv fn text(lines: Vec<str>) -> Lines { lines_of(std.bytes.of_str(if lines.is_empty() { "" } else { "${std.text.join(lines, "\n")}\n" })) }
+priv fn shift(old_start: u64, old_lines: u64, new_start: u64, new_lines: u64) -> bs.vcs.Shift { bs.vcs.Shift { old_start, old_lines, new_start, new_lines } }
+priv fn lines(first: i64, last: i64) -> Range { Range { first, last } }
+
+test "lines move by what came and went before them" {
+    // Line 3 was replaced by two, and one came in behind line 6.
+    let shifts = [shift(3, 1, 3, 2), shift(6, 0, 8, 1)]
+    for (r, want) in [
+        (lines(1, 2), Option.Some(lines(1, 2))), (lines(3, 3), .None), (lines(2, 4), .None), (lines(4, 6), .Some(lines(5, 7))),
+        (lines(6, 7), .None), (lines(7, 9), .Some(lines(9, 11))), (lines(0, 1), .None), (lines(5, 4), .None),
+    ] { assert moved_by(shifts, r) == want }
+    // At the top, and everything gone.
+    assert moved_by([shift(0, 0, 1, 5)], lines(1, 1)) == .Some(lines(6, 6))
+    assert moved_by([shift(1, 4, 0, 0)], lines(5, 5)) == .Some(lines(1, 1))
+    assert moved_by([shift(1, 4, 0, 0)], lines(4, 4)) is .None
+}
+
+test "the piece of the diff has the lines around" {
+    let old = text(["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"])
+    let new = text(["a", "b", "c", "D", "D2", "e", "f", "g", "h", "i", "j"])
+    let shifts = [shift(4, 1, 4, 2)]
+    assert hunk_around(old, new, shifts, .New, lines(4, 5)) == "@@ -2,6 +2,7 @@\n b\n c\n-d\n+D\n+D2\n e\n f\n g"
+    assert hunk_around(old, new, shifts, .Old, lines(4, 4)) == "@@ -1,5 +1,6 @@\n a\n b\n c\n-d\n+D\n+D2\n e"
+    // Far from every change it is only context.
+    assert hunk_around(old, new, shifts, .New, lines(11, 11)) == "@@ -7,4 +8,4 @@\n g\n h\n i\n j"
+    assert hunk_around(old, new, shifts, .New, lines(1, 1)) == "@@ -1,4 +1,3 @@\n a\n b\n c\n-d"
+    // A new file, and one that is gone.
+    assert hunk_around(text([]), text(["x", "y"]), [shift(0, 0, 1, 2)], .New, lines(2, 2)) == "@@ -0,0 +1,2 @@\n+x\n+y"
+    assert hunk_around(text(["x", "y"]), text([]), [shift(1, 2, 0, 0)], .Old, lines(1, 1)) == "@@ -1,2 +0,0 @@\n-x\n-y"
+}
+
+test "clients of Forgejo get the piece up to the line" {
+    let whole = "@@ -2,6 +2,7 @@\n b\n c\n-d\n+D\n+D2\n e\n f\n g"
+    assert hunk_until(whole, .New, 4) == "@@ -2,3 +2,3 @@\n b\n c\n-d\n+D"
+    assert hunk_until(whole, .Old, 4) == "@@ -2,3 +2,2 @@\n b\n c\n-d"
+    assert hunk_until("@@ -0,0 +1,2 @@\n+x\n+y", .New, 1) == "@@ -0,0 +1,1 @@\n+x"
+    assert hunk_until("@@ -0,0 +5,2 @@\n+x\n+y", .New, 6) == "@@ -0,0 +5,2 @@\n+x\n+y"
+    assert hunk_until("nonsense", .New, 1) == "nonsense"
+}
+
+test "long lines and long pieces are cut" {
+    let long = "x${"é".repeat(400)}"
+    let many: Vec<str> = []
+    for i in 0u64..200 { many.push("line $i") }
+    many.push(long)
+    let whole = text(many)
+    let one = hunk_around(text([]), whole, [shift(0, 0, 1, 201)], .New, lines(201, 201))
+    assert one.starts_with("@@ -0,0 +198,4 @@\n+line 197\n+line 198\n+line 199\n+x") && !one.contains("\u{FFFD}") && one.len() < 560
+    let all = hunk_around(text([]), whole, [shift(0, 0, 1, 201)], .New, lines(1, 150)).split("\n")
+    assert all.len() == 64 && all[60] == "+line 149" && all[63] == "+line 152"
+    // Without an end, and with bytes that are no text.
+    let odd = hunk_around(lines_of([]), lines_of(b"\xff\na".to_vec()), [shift(0, 0, 1, 2)], .New, lines(1, 2))
+    assert odd == "@@ -0,0 +1,2 @@\n+\u{FFFD}\n+a"
+}

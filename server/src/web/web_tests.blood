@@ -157,6 +157,8 @@ priv layer SiteDown: httpd.Site needs { httpd.Io, bs.assets.Packed, std.Log, std
             bs.pushes.Git.Real, bs.pushes.Pushes.Live, bs.pushes.HookPlace.In("/"), bs.activity.Activity.Live,
             bs.people.People.Live,
             bs.oversight.Oversight.Live,
+            // Reviews.
+            bs.reviews.Reviews.Live,
         } { answer(mut call)? }
     }
 }

@@ -1,0 +1,257 @@
+/// Comments follow their lines: compared with a simple model over many edits of real files.
+namespace bs.reviews
+
+/// Something that happens as if by chance, the same each time.
+priv struct Chance { state: u64, lines: u64 }
+
+priv fn chance(seed: u64) -> Chance { Chance { state: seed * 7919 + 17, lines: 0 } }
+priv fn Chance.below(mut c: Chance, n: u64) -> u64 {
+    c.state = c.state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407)
+    if n == 0 { 0 } else { (c.state >> 33) % n }
+}
+/// A line that no other is like.
+priv fn Chance.line(mut c: Chance) -> str {
+    c.lines += 1
+    "line ${c.lines} ${c.below(1_000_000)}"
+}
+
+/// A comment as the model sees it: the file, and the words of its lines.
+priv struct Mine { id: i64, file: u64, side: Side, words: Vec<str> }
+
+/// A few changes: lines that are new, gone or other ones, files that come, go and get other names.
+priv fn edited(mut c: Chance, t: Tree) -> Tree {
+    let out = t.clone()
+    for _ in 0..1 + c.below(3) {
+        let ids = out.files.keys()
+        let id = ids[c.below(ids.len())]
+        let f = file_in(out.files, id)
+        let place = c.below(f.lines.len())
+        match c.below(12) {
+            0 | 1 | 2 | 3 => {
+                let more: Vec<str> = f.lines[0..place].to_vec()
+                for _ in 0..1 + c.below(3) { more.push(c.line()) }
+                more.append_cloned(f.lines[place..f.lines.len()].to_vec())
+                f.lines = more
+            },
+            4 | 5 | 6 => if f.lines.len() > 20 {
+                let end = std.num.min(place + 1 + c.below(3), f.lines.len())
+                let less: Vec<str> = f.lines[0..place].to_vec()
+                less.append_cloned(f.lines[end..f.lines.len()].to_vec())
+                f.lines = less
+            },
+            7 | 8 | 9 => f.lines[place] = c.line(),
+            10 => f.path = "name ${c.line()}",
+            _ => if c.below(3) == 0 && ids.len() > 2 {
+                let _ = out.files.remove(id)
+                continue
+            } else if ids.len() < 5 {
+                let fresh = File { path: "new ${c.line()}", lines: [c.line() for _ in 0u64..30] }
+                out.files.insert(1000 + c.lines, fresh)
+            },
+        }
+        out.files.insert(id, f)
+    }
+    out
+}
+
+priv fn file_in(m: Map<u64, File>, id: u64) -> File { m.lookup(id) ?? File { path: "", lines: [] } }
+
+priv fn differs(base: Tree, head: Tree, id: u64) -> bool {
+    match (base.files.get_view(id), head.files.get_view(id)) {
+        (.Some(a), .Some(b)) => a.path != b.path || a.lines != b.lines,
+        (.None, .None) => false,
+        _ => true,
+    }
+}
+
+/// Where the model expects the comment: its lines are all there and next to each other, in a file that the diff has.
+priv fn expected(base: Tree, head: Tree, m: Mine) -> Option<Spot> {
+    if !differs(base, head, m.file) { return .None }
+    let f = match m.side { .Old => base.files.get_view(m.file)?.clone(), .New => head.files.get_view(m.file)?.clone() }
+    let shown = if head.files.get_view(m.file) is .Some(h) { h.path.clone() } else { f.path.clone() }
+    for i in 0..f.lines.len() {
+        if f.lines[i] != m.words[0] { continue }
+        if i + m.words.len() > f.lines.len() || f.lines[i..i + m.words.len()].to_vec() != m.words { return .None }
+        return .Some(at(shown, m.side, i.to_i64() + 1, (i + m.words.len()).to_i64()))
+    }
+    .None
+}
+
+/// Writes a comment at lines that the diff has, chosen by chance.
+priv fn comment_somewhere(who: bs.access.Subject, git: bs.vcs.Repository, of: Of, mut c: Chance, base: Tree, head: Tree) -> Option<Mine>
+    needs { Reviews } fails { bs.work.Failure }
+{
+    let side: Side = if c.below(3) == 0 { .Old } else { .New }
+    let of_side = match side { .Old => base.clone(), .New => head.clone() }
+    let ids = [id for id in of_side.files.keys() if differs(base, head, id)]
+    if ids.is_empty() { return .None }
+    let id = ids[c.below(ids.len())]
+    let f = file_in(of_side.files, id)
+    let first = c.below(f.lines.len())
+    let last = std.num.min(first + c.below(3), f.lines.len() - 1)
+    let shown = if head.files.get_view(id) is .Some(h) { h.path.clone() } else { f.path.clone() }
+    let made = Reviews.start(who, git, of, remark(at(shown, side, first.to_i64() + 1, last.to_i64() + 1), "here"), "", .New)?
+    .Some(Mine { id: made, file: id, side, words: f.lines[first..last + 1].to_vec() })
+}
+
+/// One merge request with a life of its own. Answers how many places were compared, and how many of them were there.
+priv fn live_through(seed: u64, hash: bs.vcs.HashKind, dir: str) -> (u64, u64) needs { Place, std.test.Asserts } fails {
+    bs.vcs.Error, bs.vcs.EditProblem, bs.work.Failure, bs.accounts.Problem,
+} {
+    let c = chance(seed)
+    let git = bs.vcs.VersionControl.create("$dir/$seed.git", bs.vcs.RefName.branch("main") ?? fail bs.work.Failure.NotFound, hash)?
+    let ada = bs.fixtures.person("ada$seed")?
+    let repository = bs.fixtures.repository(ada, "r$seed", false)?
+    let who = bs.fixtures.signed_in(ada)?
+    let files: Map<u64, File> = Map.new()
+    for i in 0u64..3 { files.insert(i, File { path: "dir/file $i", lines: [c.line() for _ in 0u64..60] }) }
+    let empty = Tree { files: Map.new() }
+    let base = Tree { files: move files }
+    let base_id = commit_tree(git, .None, empty, base)?
+    let head = edited(mut c, edited(mut c, base))
+    let head_id = commit_tree(git, .Some(base_id), base, head)?
+    let of = merge_request(repository, ada, base_id.hex(), head_id.hex())?
+    let issue = issue_of(of)?
+    let all: Vec<Mine> = []
+    let (compared, there): (u64, u64) = (0, 0)
+    let earlier: Vec<(Tree, bs.vcs.ObjectId)> = []
+    for step in 0u64..14 {
+        for _ in 0..c.below(3) + 1 { if comment_somewhere(who, git, of, mut c, base, head)? is .Some(m) { all.push(m) } }
+        // Sometimes nobody looks between two pushes.
+        for _ in 0..1 + c.below(2) {
+            earlier.push((head.clone(), head_id))
+            match c.below(8) {
+                // Back to what it was.
+                0 => {
+                    let (old, id) = earlier[c.below(earlier.len())]
+                    head = old.clone()
+                    head_id = id
+                },
+                // The base goes on, and with it the merge base, but not the head.
+                1 => {
+                    let next = edited(mut c, base)
+                    base_id = commit_tree(git, .Some(base_id), base, next)?
+                    base = next
+                },
+                // Rebased: another base, and a head that comes from there and not from the last one.
+                2 => {
+                    let next = edited(mut c, base)
+                    let new_base = commit_tree(git, .Some(base_id), base, next)?
+                    let new_head = edited(mut c, edited(mut c, next))
+                    head_id = commit_tree(git, .Some(new_base), next, new_head)?
+                    base = next
+                    base_id = new_base
+                    head = new_head
+                },
+                _ => {
+                    let next = edited(mut c, head)
+                    head_id = commit_tree(git, .Some(head_id), head, next)?
+                    head = next
+                },
+            }
+            move_head(of, base_id.hex(), head_id.hex())?
+        }
+        for _ in 0u64..step % 3 { follow_head(git, issue)? }
+        let now = Reviews.talks(who, git, of)?
+        for m in all {
+            let found = now.comments.find({ l => l.id == m.id }) ?? fail bs.work.Failure.NotFound
+            let want = expected(base, head, m)
+            if found.now() != want { std.test.fail_msg("seed $seed, step $step, ${m.words}: ${found.now()} is not $want") }
+            compared += 1
+            if want is .Some(_) { there += 1 }
+        }
+        for r in Reviews.list(who, of)? { if r.is_stale != (r.commit_id != head_id.hex()) { std.test.fail_msg("seed $seed, step $step: a review is wrong about being stale") } }
+    }
+    (compared, there)
+}
+
+priv fn live_through_all(from: u64, to: u64, hash: bs.vcs.HashKind) needs { TestMachine, std.test.Asserts } fails {
+    bs.vcs.Error, bs.vcs.EditProblem, bs.vcs.EngineProblem, bs.work.Failure, bs.accounts.Problem, sql.Error, std.sys.IoError, csqlite.Failure,
+} {
+    let tmp = std.r#test.TempDir.with_prefix("reviews")?
+    defer { tmp.close()? }
+    provide { bs.vcs.Engine.Of(found_git()?), bs.vcs.Git, Live, csqlite.Open("", .{ access: .Memory }) } {
+        bs.fixtures.prepare()?
+        let (compared, there): (u64, u64) = (0, 0)
+        for seed in from..to {
+            let (a, b) = live_through(seed, hash, tmp.path())?
+            compared += a
+            there += b
+        }
+        // Both have to happen, or the test tests nothing.
+        assert there > 50 && compared - there > 50
+    }
+}
+
+test "comments follow their lines through many edits" { provide { TestMachine } { live_through_all(1, 5, .Sha1)? } }
+test "comments follow their lines through other edits" { provide { TestMachine } { live_through_all(5, 9, .Sha1)? } }
+test "comments follow their lines with SHA-256" { provide { TestMachine } { live_through_all(9, 12, .Sha256)? } }
+
+/// Asks for the places again and again while the head moves.
+priv fn follow_often(db: bs.store.Handle, git: bs.vcs.Repository, issue: i64, who: u64, heads: Vec<str>, base: str) -> u64 needs { csqlite.Sys, std.sys.Clock, bs.vcs.VersionControl } {
+    let failed: u64 = 0
+    provide { bs.store.Database(db) } {
+        for i in 0u64..12 {
+            // One of them moves the head, the others only look.
+            if who == 0 {
+                let of = Of { repository: 1, number: 1 }
+                if !(try bs.work.write(|tx: u64| -> () { provide { sql.InTx(tx) } { move_head(of, base, heads[i % heads.len()])? } })).is_ok() { failed += 1 }
+            }
+            if !(try follow_head(git, issue)).is_ok() { failed += 1 }
+        }
+    }
+    failed
+}
+
+test "several can follow at once while the head moves" {
+    provide { std.sys.Host, std.os.Libc, csqlite.Sys, bs.vcs.Sys, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("reviews")?
+        defer { tmp.close()? }
+        let store = bs.store.open(tmp.join("data")?, .{})?
+        defer bs.store.Store.close(move store)
+        let db = store.handle()
+        provide { bs.vcs.Engine.Of(found_git()?), bs.vcs.Git, bs.store.Database(db), Reviews.Live } {
+            let git = bs.vcs.VersionControl.create(tmp.join("a.git")?, bs.vcs.RefName.branch("main") ?? { return }, .Sha1)?
+            let _ = sql"INSERT INTO accounts (id, kind, name, name_key, created_at, updated_at) VALUES (1, 'person', 'ada', 'ada', 1, 1)".exec()?
+            let key = "0123456789abcdef0123456789abcdef"
+            let _ = sql"INSERT INTO repositories (id, storage_key, owner_id, name, name_key, is_private, default_branch, created_at, updated_at)
+                VALUES (1, $key, 1, 'r', 'r', 0, 'main', 1, 1)".exec()?
+            let c = chance(77)
+            let empty = Tree { files: Map.new() }
+            let base = Tree { files: Map.new() }
+            base.files.insert(1, File { path: "a", lines: [c.line() for _ in 0u64..60] })
+            let base_id = commit_tree(git, .None, empty, base)?
+            let (trees, ids): (Vec<Tree>, Vec<str>) = ([], [])
+            let last = (base.clone(), base_id)
+            // Every head changes the only file, so it is in each of the diffs.
+            for _ in 0u64..5 {
+                let next = last.0.clone()
+                let f = file_in(next.files, 1)
+                let place = c.below(20) + 5
+                let lines: Vec<str> = f.lines[0..place].to_vec()
+                lines.push(c.line())
+                lines.append_cloned(f.lines[place..f.lines.len()].to_vec())
+                next.files.insert(1, File { path: "a", lines })
+                let id = commit_tree(git, .Some(last.1), last.0, next)?
+                trees.push(next.clone())
+                ids.push(id.hex())
+                last = (next, id)
+            }
+            let of = merge_request(1, 1, base_id.hex(), ids[0])?
+            let issue = issue_of(of)?
+            let who = bs.access.Subject.Known { account: bs.access.Account { id: 1, is_admin: false, belongs_to: .None }, credential: .Person }
+            let all: Vec<Mine> = []
+            for _ in 0u64..8 { if comment_somewhere(who, git, of, mut c, base, trees[0])? is .Some(m) { all.push(m) } }
+            assert all.len() == 8
+            let moves = ids.clone()
+            let start = base_id.hex()
+            let failed: u64 = 0
+            let results = std.tasks.run_workers(4) { who => follow_often(db, git, issue, who, moves, start) }
+            for n in results { failed += n }
+            assert failed == 0
+            // The last of the twelve moves led to this head.
+            follow_head(git, issue)?
+            for m in all { assert Reviews.comment(who, of, m.id)?.now() == expected(base, trees[1], m) }
+        }
+    }
+}

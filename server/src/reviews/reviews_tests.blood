@@ -1,0 +1,400 @@
+/// Who may do what with reviews, and who learns of it.
+namespace bs.reviews
+
+priv struct Scene {
+    git: bs.vcs.Repository,
+    repository: i64,
+    base: str,
+    head: str,
+    of: Of,
+    /// Wrote the merge request, and may write to the repository.
+    ada: bs.access.Subject,
+    /// Owns the repository.
+    owner: bs.access.Subject,
+    /// May read, as everybody may.
+    bob: bs.access.Subject,
+    eve: bs.access.Subject,
+    /// Agents of Ada and Bob.
+    ada_bot: bs.access.Subject,
+    bob_bot: bs.access.Subject,
+}
+
+priv fn me(s: bs.access.Subject) -> i64 { s.account_id() ?? 0 }
+
+/// `a.txt` with 20 lines of which the third is another one, `new.txt` that came, `gone.txt` that went, `moved.txt` that was
+/// `old.txt`, and `same.txt`.
+priv fn scene(dir: str) -> Scene needs { Place } fails { bs.vcs.Error, bs.vcs.EditProblem, bs.work.Failure, bs.accounts.Problem, sql.Error } {
+    bs.fixtures.prepare()?
+    let git = bs.vcs.VersionControl.create("$dir/a.git", bs.vcs.RefName.branch("main") ?? fail bs.work.Failure.NotFound, .Sha1)?
+    let owner = bs.fixtures.person("olga")?
+    let ada = bs.fixtures.person("ada")?
+    let bob = bs.fixtures.person("bob")?
+    let eve = bs.fixtures.person("eve")?
+    let ada_bot = bs.fixtures.agent(ada, "ada-bot")?
+    let bob_bot = bs.fixtures.agent(bob, "bob-bot")?
+    let repository = bs.fixtures.repository(owner, "tool", false)?
+    let before = Tree { files: Map.new() }
+    let lines = [ "line $i" for i in 1..21 ]
+    before.files.insert(1, File { path: "a.txt", lines: lines.clone() })
+    before.files.insert(2, File { path: "gone.txt", lines: ["gone 1", "gone 2"] })
+    before.files.insert(3, File { path: "old.txt", lines: [ "moved $i" for i in 1..21 ] })
+    before.files.insert(4, File { path: "same.txt", lines: ["same"] })
+    let base = commit_tree(git, .None, Tree { files: Map.new() }, before)?
+    let after = before.clone()
+    lines[2] = "third"
+    after.files.insert(1, File { path: "a.txt", lines: lines })
+    let _ = after.files.remove(2)
+    after.files.insert(3, File { path: "moved.txt", lines: [ "moved $i" for i in 1..22 ] })
+    after.files.insert(5, File { path: "new.txt", lines: ["new 1", "new 2"] })
+    let head = commit_tree(git, .Some(base), before, after)?
+    let of = merge_request(repository, ada, base.hex(), head.hex())?
+    Scene {
+        git, repository, base: base.hex(), head: head.hex(), of, ada: bs.fixtures.signed_in(ada)?, owner: bs.fixtures.signed_in(owner)?, bob: bs.fixtures.signed_in(bob)?,
+        eve: bs.fixtures.signed_in(eve)?, ada_bot: bs.fixtures.signed_in(ada_bot)?, bob_bot: bs.fixtures.signed_in(bob_bot)?,
+    }
+}
+
+priv fn third(body: str) -> NewComment { remark(at("a.txt", .New, 3, 3), body) }
+priv fn verdict(state: State) -> NewReview { NewReview { state, body: "Because." } }
+priv fn comments_counted(of: Of) -> i64 needs { sql.Db } fails { bs.work.Failure } {
+    bs.work.number(sql"SELECT comments FROM issues WHERE repository_id = ${of.repository} AND number = ${of.number}")?
+}
+/// All that others could notice: events, timeline, the time of the last change, the number of comments.
+priv fn traces(of: Of) -> i64 needs { sql.Db } fails { bs.work.Failure } {
+    bs.work.number(sql"SELECT (SELECT count(*) FROM events) * 1000 + (SELECT count(*) FROM timeline) * 100 + (SELECT count(*) FROM issue_references)")? + comments_counted(of)?
+}
+
+priv fn whom(s: Scene) -> Vec<i64> needs { Reviews } fails { bs.work.Failure } { [r.account_id for r in Reviews.requests(s.eve, s.of)?] }
+priv fn start(s: Scene, spot: Spot, commit: str) -> i64 needs { Reviews } fails { bs.work.Failure } { Reviews.start(s.bob, s.git, s.of, remark(spot, "x"), commit, .New)? }
+priv fn hunk(s: Scene, id: i64) -> str needs { Reviews } fails { bs.work.Failure } { Reviews.comment(s.eve, s.of, id)?.hunk }
+
+test "nobody else learns of a pending review" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("reviews")?
+        defer { tmp.close()? }
+        provide { bs.vcs.Engine.Of(found_git()?), bs.vcs.Git, Live, csqlite.Open("", .{ access: .Memory }) } {
+            let s = scene(tmp.path())?
+            let before = traces(s.of)?
+            let id = Reviews.create(s.bob, s.git, s.of, NewReview { state: .Pending, body: "Secret.", comments: [third("Secret line.")] })?
+            let line = Reviews.start(s.bob, s.git, s.of, third("Another."), "", .Pending)?
+            let _ = Reviews.start(s.bob, s.git, s.of, third("And one."), "", .Review(id))?
+            let answer = Reviews.reply(s.bob, s.of, line, "To myself.", false)?
+            assert Reviews.draft(s.bob, s.of, "Still secret.")? == id
+            assert Reviews.comment(s.bob, s.of, answer)?.is_pending
+            Reviews.edit(s.bob, s.of, answer, NewText { body: "Changed." })?
+            assert Reviews.revisions(s.bob, s.of, answer)?.is_empty()
+            // Its author has all of it, in one review.
+            assert Reviews.pending(s.bob, s.of)? is .Some(r) && r.id == id && r.comments == 4 && r.body == "Still secret."
+            assert Reviews.list(s.bob, s.of)?.len() == 1 && Reviews.talks(s.bob, s.git, s.of)?.comments.len() == 4
+            // Everybody else has nothing, also who administers the repository, the agent of its author, and strangers.
+            assert traces(s.of)? == before
+            for who in [s.ada.clone(), s.owner.clone(), s.eve.clone(), s.bob_bot.clone(), bs.access.Subject.Stranger] {
+                assert Reviews.list(who, s.of)?.is_empty() && Reviews.pending(who, s.of)? is .None
+                let t = Reviews.talks(who, s.git, s.of)?
+                assert t.comments.is_empty() && t.reactions.is_empty() && t.pending is .None
+                assert (try Reviews.get(who, s.of, id)).err() == .Some(bs.work.Failure.NotFound)
+                assert (try Reviews.comments(who, s.git, s.of, id)).err() == .Some(bs.work.Failure.NotFound)
+                assert (try Reviews.comment(who, s.of, line)).err() == .Some(bs.work.Failure.NotFound)
+                assert (try Reviews.revisions(who, s.of, line)).err() == .Some(bs.work.Failure.NotFound)
+                assert (try Reviews.reactions(who, s.of, line)).err() == .Some(bs.work.Failure.NotFound)
+                assert (try Reviews.merge_of(who, s.repository, line)).err() == .Some(bs.work.Failure.NotFound)
+            }
+            for who in [s.ada.clone(), s.owner.clone(), s.eve.clone(), s.bob_bot.clone()] {
+                assert (try Reviews.submit(who, s.git, s.of, id, .Comment, .None, "")).err() == .Some(bs.work.Failure.NotFound)
+                assert (try Reviews.discard(who, s.of, id)).err() == .Some(bs.work.Failure.NotFound)
+                assert (try Reviews.rewrite(who, s.of, id, NewText { body: "x" })).err() == .Some(bs.work.Failure.NotFound)
+                assert (try Reviews.dismiss(who, s.of, id, "", false)).err() == .Some(bs.work.Failure.NotFound)
+                assert (try Reviews.reply(who, s.of, line, "x", false)).err() == .Some(bs.work.Failure.NotFound)
+                assert (try Reviews.resolve(who, s.of, line, true)).err() == .Some(bs.work.Failure.NotFound)
+                assert (try Reviews.edit(who, s.of, line, NewText { body: "x" })).err() == .Some(bs.work.Failure.NotFound)
+                assert (try Reviews.delete(who, s.of, line)).err() == .Some(bs.work.Failure.NotFound)
+                assert (try Reviews.restore(who, s.of, line)).err() == .Some(bs.work.Failure.NotFound)
+                assert (try Reviews.react(who, s.of, line, "eyes", true)).err() == .Some(bs.work.Failure.NotFound)
+                assert (try Reviews.start(who, s.git, s.of, third("x"), "", .Review(id))).err() == .Some(bs.work.Failure.NotFound)
+            }
+            assert verdicts(issue_of(s.of)?)?.is_empty() && traces(s.of)? == before
+
+            // One of the comments goes again before it is submitted, and then everybody has the rest at once.
+            Reviews.delete(s.bob, s.of, answer)?
+            bs.fixtures.pass(3600)
+            Reviews.submit(s.bob, s.git, s.of, id, .Changes, .None, "")?
+            let r = Reviews.get(bs.access.Subject.Stranger, s.of, id)?
+            assert r.state == .Changes && r.comments == 3 && r.body == "Still secret." && r.submitted_at == .Some(bs.db.now())
+            assert Reviews.comments(s.eve, s.git, s.of, id)?.all({ c => c.created_at == bs.db.now() && !c.is_pending })
+            assert comments_counted(s.of)? == 3 && [1u64 for k in bs.fixtures.events()? if k == "merge.reviewed"].len() == 1
+            assert (try Reviews.submit(s.bob, s.git, s.of, id, .Approve, .None, "")).err() == .Some(bs.work.Failure.Conflict(.ReviewSubmitted))
+            assert (try Reviews.discard(s.bob, s.of, id)).err() == .Some(bs.work.Failure.Forbidden(.ReviewStays))
+
+            // What is thrown away leaves nothing.
+            let at_first = traces(s.of)?
+            let other = Reviews.create(s.eve, s.git, s.of, NewReview { state: .Pending, comments: [third("x")] })?
+            let mine = Reviews.comments(s.eve, s.git, s.of, other)?[0].id
+            Reviews.react(s.eve, s.of, mine, "eyes", true)?
+            Reviews.discard(s.eve, s.of, other)?
+            assert Reviews.pending(s.eve, s.of)? is .None && traces(s.of)? == at_first
+            assert bs.work.number(sql"SELECT count(*) FROM reactions")? == 0 && bs.work.number(sql"SELECT count(*) FROM line_comments WHERE review_id = $other")? == 0
+        }
+    }
+}
+
+test "nobody approves their own work, and the last verdict of each counts" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("reviews")?
+        defer { tmp.close()? }
+        provide { bs.vcs.Engine.Of(found_git()?), bs.vcs.Git, Live, csqlite.Open("", .{ access: .Memory }) } {
+            let s = scene(tmp.path())?
+            let issue = issue_of(s.of)?
+            let own = bs.work.Failure.Bad(.OwnWork)
+            for who in [s.ada.clone(), s.ada_bot.clone()] {
+                for state in [State.Approve, .Changes] { assert (try Reviews.create(who, s.git, s.of, verdict(state))).err() == .Some(own.clone()) }
+                let _ = Reviews.create(who, s.git, s.of, verdict(.Comment))?
+                // Also not in two steps.
+                let id = Reviews.create(who, s.git, s.of, NewReview { state: .Pending, body: "x" })?
+                assert (try Reviews.submit(who, s.git, s.of, id, .Approve, .None, "")).err() == .Some(own.clone())
+            }
+            // The other way round: what an agent proposes, its person does not approve, and neither does another agent of theirs.
+            let of_bot = merge_request(s.repository, me(s.ada_bot), s.base, s.head)?
+            assert (try Reviews.create(s.ada, s.git, of_bot, verdict(.Approve))).err() == .Some(own.clone())
+            let second = bs.fixtures.signed_in(bs.fixtures.agent(me(s.ada), "ada-bot-2")?)?
+            assert (try Reviews.create(second, s.git, of_bot, verdict(.Approve))).err() == .Some(own)
+            let _ = Reviews.create(s.bob, s.git, of_bot, verdict(.Approve))?
+            assert verdicts(issue)?.is_empty()
+
+            let first = Reviews.create(s.bob, s.git, s.of, NewReview { state: .Approve })?
+            let _ = Reviews.create(s.bob, s.git, s.of, verdict(.Comment))?
+            let _ = Reviews.create(s.bob_bot, s.git, s.of, verdict(.Changes))?
+            let yes = Verdict { account: me(s.bob), approves: true, is_stale: false }
+            let no = Verdict { account: me(s.bob_bot), approves: false, is_stale: false }
+            assert verdicts(issue)? == [yes, no]
+            let last = Reviews.create(s.bob, s.git, s.of, verdict(.Changes))?
+            assert verdicts(issue)? == [no, Verdict { approves: false, ..yes }]
+
+            // Dismissing: administrators, and everybody their own.
+            assert (try Reviews.dismiss(s.eve, s.of, last, "", false)).err() == .Some(bs.work.Failure.Refused(.Permission))
+            assert (try Reviews.dismiss(s.ada, s.of, last, "", false)).err() == .Some(bs.work.Failure.Refused(.Permission))
+            Reviews.dismiss(s.owner, s.of, last, "Settled.", false)?
+            Reviews.dismiss(s.owner, s.of, last, "Again.", false)?
+            let r = Reviews.get(s.eve, s.of, last)?
+            assert r.dismissed_by == s.owner.account_id() && r.dismiss_reason == "Settled."
+            // The approval before does not come back by that.
+            assert verdicts(issue)? == [no]
+            assert (try Reviews.undismiss(s.bob, s.of, last)).err() == .Some(bs.work.Failure.Refused(.Permission))
+            Reviews.undismiss(s.owner, s.of, last)?
+            assert verdicts(issue)?.len() == 2
+            Reviews.dismiss(s.bob, s.of, last, "", true)?
+            assert Reviews.get(s.eve, s.of, first)?.dismissed_at is .Some(_) && verdicts(issue)? == [no]
+            Reviews.undismiss(s.bob, s.of, last)?
+            assert verdicts(issue)?.len() == 2
+            let plain = Reviews.create(s.eve, s.git, s.of, verdict(.Comment))?
+            assert (try Reviews.dismiss(s.eve, s.of, plain, "", false)).err() == .Some(bs.work.Failure.Bad(.NoVerdict))
+
+            // Another head makes them stale, and the same head again does not.
+            move_head(s.of, s.base, s.base)?
+            follow_head(s.git, issue)?
+            assert verdicts(issue)?.all({ v => v.is_stale })
+            move_head(s.of, s.base, s.head)?
+            follow_head(s.git, issue)?
+            assert !verdicts(issue)?.any({ v => v.is_stale })
+
+            // Whose word has weight is told to those who may write.
+            assert Reviews.official(s.owner, s.repository, [me(s.bob), me(s.owner)])? == [me(s.owner)]
+            assert Reviews.official(s.eve, s.repository, [me(s.owner)])?.is_empty()
+
+            // An approval says enough, the others do not.
+            for state in [State.Comment, .Changes] { assert (try Reviews.create(s.eve, s.git, s.of, NewReview { state, body: "  " })).err() == .Some(bs.work.Failure.Bad(.ReviewEmpty)) }
+        }
+    }
+}
+
+test "asking for reviews" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("reviews")?
+        defer { tmp.close()? }
+        provide { bs.vcs.Engine.Of(found_git()?), bs.vcs.Git, Live, csqlite.Open("", .{ access: .Memory }) } {
+            let s = scene(tmp.path())?
+            assert (try Reviews.ask(s.eve, s.of, ["bob"], true)).err() == .Some(bs.work.Failure.Refused(.Permission))
+            // Who may not ask does not find out either who has an account.
+            assert (try Reviews.ask(s.eve, s.of, ["nobody"], true)).err() == .Some(bs.work.Failure.Refused(.Permission))
+            assert (try Reviews.ask(bs.access.Subject.Stranger, s.of, ["bob"], true)).err() == .Some(bs.work.Failure.Refused(.SignIn))
+            assert Reviews.ask(s.ada, s.of, ["bob", "Bob", "bob-bot"], true)?.len() == 2
+            let events = bs.fixtures.events()?.len()
+            assert Reviews.ask(s.owner, s.of, ["bob"], true)?.len() == 1 && bs.fixtures.events()?.len() == events
+            // All of them or none.
+            assert (try Reviews.ask(s.ada, s.of, ["eve", "nobody"], true)).err() == .Some(bs.work.Failure.Bad(.BadReviewer))
+            for own in ["ada", "ada-bot"] { assert (try Reviews.ask(s.owner, s.of, [own.clone()], true)).err() == .Some(bs.work.Failure.Bad(.AuthorReviews)) }
+            assert whom(s)? == [me(s.bob), me(s.bob_bot)]
+            // A remark does not end it, a review does, for that account only. Asking again is possible.
+            let _ = Reviews.start(s.bob, s.git, s.of, third("Hm."), "", .New)?
+            assert whom(s)?.len() == 2
+            let _ = Reviews.create(s.bob, s.git, s.of, verdict(.Comment))?
+            assert whom(s)? == [me(s.bob_bot)]
+            assert Reviews.ask(s.ada, s.of, ["bob"], true)?.len() == 1 && whom(s)?.len() == 2
+            // Who was asked can say no.
+            assert Reviews.ask(s.bob, s.of, ["bob"], false)?.is_empty() && whom(s)? == [me(s.bob_bot)]
+            assert (try Reviews.ask(s.bob, s.of, ["bob-bot"], false)).err() == .Some(bs.work.Failure.Refused(.Permission))
+            assert Reviews.ask(s.owner, s.of, ["bob-bot"], false)?.is_empty() && whom(s)?.is_empty()
+
+            // Whoever cannot read the repository is the same as nobody.
+            let _ = bs.work.run(sql"UPDATE repositories SET is_private = 1")?
+            for name in ["bob", "nobody"] { assert (try Reviews.ask(s.owner, s.of, [name.clone()], true)).err() == .Some(bs.work.Failure.Bad(.BadReviewer)) }
+            assert (try Reviews.requests(s.eve, s.of)).err() == .Some(bs.work.Failure.NotFound)
+            assert (try Reviews.list(s.eve, s.of)).err() == .Some(bs.work.Failure.NotFound)
+        }
+    }
+}
+
+test "comments are changed, deleted, brought back and counted" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("reviews")?
+        defer { tmp.close()? }
+        provide { bs.vcs.Engine.Of(found_git()?), bs.vcs.Git, Live, csqlite.Open("", .{ access: .Memory }) } {
+            let s = scene(tmp.path())?
+            let line = Reviews.start(s.bob, s.git, s.of, third("One."), "", .New)?
+            let answer = Reviews.reply(s.eve, s.of, line, "Two.", false)?
+            // An answer to an answer is in the same conversation, and in the review that it began with.
+            let next = Reviews.reply(s.ada, s.of, answer, "Three.", false)?
+            let c = Reviews.comment(s.eve, s.of, next)?
+            assert c.thread == line && c.review_id == Reviews.comment(s.eve, s.of, line)?.review_id && c.now() == .Some(at("a.txt", .New, 3, 3))
+            assert comments_counted(s.of)? == 3 && line > 1_000_000_000_000
+            assert Reviews.merge_of(s.eve, s.repository, next)? == s.of
+            assert (try Reviews.merge_of(s.eve, s.repository + 1, next)).err() == .Some(bs.work.Failure.NotFound)
+
+            Reviews.edit(s.bob, s.of, line, NewText { body: "One!", version: .Some(1) })?
+            assert (try Reviews.edit(s.bob, s.of, line, NewText { body: "Une.", version: .Some(1) })).err() == .Some(bs.work.Failure.Conflict(.Outdated { what: .LineComment }))
+            assert (try Reviews.edit(s.eve, s.of, line, NewText { body: "Mine." })).err() == .Some(bs.work.Failure.Refused(.Permission))
+            // Whoever may write looks after all words.
+            Reviews.edit(s.owner, s.of, line, NewText { body: "Uno." })?
+            assert [r.body.clone() for r in Reviews.revisions(s.eve, s.of, line)?] == ["One.", "One!"]
+            for bad in ["", " \n"] { assert (try Reviews.edit(s.bob, s.of, line, NewText { body: bad.clone() })).err() == .Some(bs.work.Failure.Bad(.CommentEmpty)) }
+            assert (try Reviews.reply(s.bob, s.of, line, "x".repeat(MOST_TEXT + 1), false)).err() is .Some(.Bad(.LongText { .. }))
+
+            // Resolving: who wrote the merge request, who began, and who may write.
+            assert (try Reviews.resolve(s.eve, s.of, line, true)).err() == .Some(bs.work.Failure.Refused(.Permission))
+            for who in [s.ada.clone(), s.bob.clone(), s.owner.clone()] {
+                Reviews.resolve(who, s.of, answer, true)?
+                assert Reviews.comment(s.eve, s.of, next)?.resolved_by == who.account_id()
+                Reviews.resolve(who, s.of, answer, false)?
+            }
+            Reviews.react(s.eve, s.of, line, "+1", true)?
+            Reviews.react(s.eve, s.of, line, "+1", true)?
+            assert Reviews.reactions(s.bob, s.of, line)?.len() == 1
+            assert (try Reviews.react(s.eve, s.of, line, "tada", true)).err() == .Some(bs.work.Failure.Bad(.BadReaction))
+
+            // The first one is deleted, and the conversation goes on.
+            assert (try Reviews.delete(s.eve, s.of, line)).err() == .Some(bs.work.Failure.Refused(.Permission))
+            Reviews.delete(s.bob, s.of, line)?
+            assert comments_counted(s.of)? == 2
+            for f in [(try Reviews.comment(s.bob, s.of, line)).err(), (try Reviews.delete(s.bob, s.of, line)).err(), (try Reviews.revisions(s.owner, s.of, line)).err()] {
+                assert f == .Some(bs.work.Failure.NotFound)
+            }
+            let t = Reviews.talks(s.eve, s.git, s.of)?
+            assert t.comments.len() == 3 && t.comments[0].body == "" && t.comments[0].now() is .Some(_) && t.reactions.is_empty()
+            let more = Reviews.reply(s.bob, s.of, line, "Four.", false)?
+            Reviews.restore(s.bob, s.of, line)?
+            Reviews.restore(s.bob, s.of, line)?
+            assert Reviews.comment(s.eve, s.of, line)?.body == "Uno." && comments_counted(s.of)? == 4
+
+            // After 30 days it is gone for good, but the others keep their place.
+            Reviews.delete(s.bob, s.of, line)?
+            Reviews.delete(s.eve, s.of, answer)?
+            assert purge_deleted()? == 0
+            bs.fixtures.pass(30 * 86_400 + 1)
+            assert (try Reviews.restore(s.bob, s.of, line)).err() == .Some(bs.work.Failure.NotFound)
+            assert purge_deleted()? == 1
+            assert bs.work.number(sql"SELECT count(*) FROM revisions")? == 0 && bs.work.number(sql"SELECT length(body) FROM line_comments WHERE id = $line")? == 0
+            assert [c.id for c in Reviews.talks(s.eve, s.git, s.of)?.comments] == [line, next, more]
+            Reviews.delete(s.ada, s.of, next)?
+            Reviews.delete(s.bob, s.of, more)?
+            // Nothing of it is left to show or to answer.
+            assert Reviews.talks(s.eve, s.git, s.of)?.comments.is_empty() && comments_counted(s.of)? == 0
+            assert (try Reviews.reply(s.eve, s.of, line, "x", false)).err() == .Some(bs.work.Failure.NotFound)
+            bs.fixtures.pass(30 * 86_400 + 1)
+            assert purge_deleted()? == 3 && purge_deleted()? == 0
+
+            // The text of a review.
+            let id = Reviews.create(s.bob, s.git, s.of, verdict(.Comment))?
+            Reviews.rewrite(s.bob, s.of, id, NewText { body: "Better.", version: .Some(1) })?
+            assert (try Reviews.rewrite(s.bob, s.of, id, NewText { body: "x", version: .Some(1) })).err() == .Some(bs.work.Failure.Conflict(.Outdated { what: .Review }))
+            assert (try Reviews.rewrite(s.eve, s.of, id, NewText { body: "x" })).err() == .Some(bs.work.Failure.Refused(.Permission))
+            assert (try Reviews.rewrite(s.bob, s.of, id, NewText { body: "" })).err() == .Some(bs.work.Failure.Bad(.ReviewEmpty))
+            assert Reviews.get(s.eve, s.of, id)?.body == "Better." && Reviews.review_revisions(s.eve, s.of, id)?[0].body == "Because."
+        }
+    }
+}
+
+test "what is locked, closed, archived or switched off" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("reviews")?
+        defer { tmp.close()? }
+        provide { bs.vcs.Engine.Of(found_git()?), bs.vcs.Git, Live, csqlite.Open("", .{ access: .Memory }) } {
+            let s = scene(tmp.path())?
+            let line = Reviews.start(s.bob, s.git, s.of, third("One."), "", .New)?
+            let _ = bs.work.run(sql"UPDATE issues SET locked_at = 1")?
+            let locked = bs.work.Failure.Forbidden(.MergeLocked)
+            assert (try Reviews.create(s.bob, s.git, s.of, verdict(.Approve))).err() == .Some(locked.clone())
+            assert (try Reviews.start(s.bob, s.git, s.of, third("x"), "", .New)).err() == .Some(locked.clone())
+            assert (try Reviews.reply(s.bob, s.of, line, "x", false)).err() == .Some(locked.clone())
+            assert (try Reviews.react(s.bob, s.of, line, "eyes", true)).err() == .Some(locked)
+            let _ = Reviews.reply(s.owner, s.of, line, "x", false)?
+            let _ = bs.work.run(sql"UPDATE issues SET locked_at = NULL, closed_at = 1")?
+            assert (try Reviews.create(s.bob, s.git, s.of, verdict(.Approve))).err() == .Some(bs.work.Failure.Conflict(.MergeClosed))
+            assert (try Reviews.ask(s.ada, s.of, ["bob"], true)).err() == .Some(bs.work.Failure.Conflict(.MergeClosed))
+            let _ = Reviews.create(s.bob, s.git, s.of, verdict(.Comment))?
+            let _ = bs.work.run(sql"UPDATE repositories SET archived_at = 1")?
+            assert (try Reviews.create(s.owner, s.git, s.of, verdict(.Comment))).err() is .Some(.Refused(_))
+            assert Reviews.list(s.eve, s.of)?.len() == 2
+            // A token needs the scope for code to read, and to write.
+            let _ = bs.work.run(sql"UPDATE repositories SET archived_at = NULL")?
+            let reader = bs.fixtures.with_token(me(s.bob), ["read:repository"])?
+            assert Reviews.list(reader, s.of)?.len() == 2
+            assert (try Reviews.create(reader, s.git, s.of, verdict(.Comment))).err() is .Some(.Refused(_))
+            let _ = bs.work.run(sql"INSERT INTO repository_settings (repository_id, has_merge_requests) VALUES (${s.repository}, 0)")?
+            assert (try Reviews.list(s.owner, s.of)).err() == .Some(bs.work.Failure.NotFound)
+        }
+    }
+}
+
+test "only lines of the diff can be commented on" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("reviews")?
+        defer { tmp.close()? }
+        provide { bs.vcs.Engine.Of(found_git()?), bs.vcs.Git, Live, csqlite.Open("", .{ access: .Memory }) } {
+            let s = scene(tmp.path())?
+            let bad = bs.work.Failure.Bad(.NotInDiff)
+            for spot in [
+                at("same.txt", .New, 1, 1), at("nope", .New, 1, 1), at("", .New, 1, 1), at("../a.txt", .New, 1, 1), at("a.txt", .New, 0, 1), at("a.txt", .New, 21, 21), at("a.txt", .New, 5, 4),
+                at("a.txt", .New, 1, std.i64.MAX), at("a.txt", .New, std.i64.MIN, 1), at("gone.txt", .New, 1, 1), at("new.txt", .Old, 1, 1),
+            ] {
+                let got = (try Reviews.start(s.bob, s.git, s.of, remark(spot, "x"), "", .New)).err()
+                if got != .Some(bad.clone()) { std.test.fail_msg("$spot: $got") }
+            }
+            assert hunk(s, start(s, at("a.txt", .New, 3, 3), "")?)? == "@@ -1,6 +1,6 @@\n line 1\n line 2\n-line 3\n+third\n line 4\n line 5\n line 6"
+            assert hunk(s, start(s, at("new.txt", .New, 1, 2), "")?)? == "@@ -0,0 +1,2 @@\n+new 1\n+new 2"
+            let gone = Reviews.comment(s.eve, s.of, start(s, at("gone.txt", .Old, 2, 2), "")?)?
+            assert gone.hunk == "@@ -1,2 +0,0 @@\n-gone 1\n-gone 2" && gone.now() == .Some(at("gone.txt", .Old, 2, 2))
+            // The old side of a file with another name, by either name.
+            for name in ["old.txt", "moved.txt"] {
+                assert Reviews.comment(s.eve, s.of, start(s, at(name, .Old, 20, 20), "")?)?.now() == .Some(at("moved.txt", .Old, 20, 20))
+            }
+
+            // An earlier head still counts, any other commit does not.
+            let tree = Tree { files: Map.new() }
+            tree.files.insert(1, File { path: "far.txt", lines: ["far"] })
+            let far = commit_tree(s.git, .None, Tree { files: Map.new() }, tree)?.hex()
+            for commit in [far.clone(), s.base.clone(), "0123456789012345678901234567890123456789", "main", "-x"] {
+                assert (try Reviews.start(s.bob, s.git, s.of, third("x"), commit, .New)).err() == .Some(bs.work.Failure.Bad(.NotOfMerge))
+            }
+            let after = commit_tree(s.git, bs.vcs.ObjectId.parse(s.head), Tree { files: Map.new() }, tree)?.hex()
+            move_head(s.of, s.base, after)?
+            let late = Reviews.comment(s.eve, s.of, start(s, at("a.txt", .New, 3, 3), s.head)?)?
+            assert late.head_commit == s.head && late.now() == .Some(at("a.txt", .New, 3, 3))
+            assert Reviews.get(s.eve, s.of, late.review_id)?.is_stale
+
+            // What was looked at too long ago is not written over what is true now.
+            let issue = issue_of(s.of)?
+            let old = Head { merge_base: s.base.clone(), head_commit: s.head.clone(), head_version: 1 }
+            let lost = Lost { id: late.id, path: "a.txt", side: "new", base_commit: s.base.clone(), head_commit: s.head.clone(), first_line: 3, last_line: 3 }
+            assert !write_places(issue, old, [lost], [.None])? && Reviews.comment(s.eve, s.of, late.id)?.now() is .Some(_)
+        }
+    }
+}
