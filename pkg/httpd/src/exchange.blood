@@ -59,7 +59,8 @@ priv fn converse(mut c: Call, here: Lane, router: http.Router, config: Config) -
                     c.stage = .Head
                     c.lane = .Short
                 },
-                .Some(false) => break .Close,
+                // Something may still come. The client has to be able to read the reply before that is refused.
+                .Some(false) => break end_of(c),
             },
         }
     }
@@ -125,6 +126,9 @@ priv fn read_head(mut c: Call, router: http.Router, config: Config) -> Option<Ne
 
 /// Reads what is there of the body. `true` once a handler can begin: the body is whole, or there is
 /// enough of one of any length, or no more of it will come, which the handler finds out by reading.
+///
+/// Every byte counts for [[Config.max_held]] as it comes. A client that is quick never waits at the poller, so at the limit
+/// it goes there: the poller decides whose bodies are too much.
 priv fn gather(mut c: Call) -> bool needs { Io } {
     if has_enough(mut c) { return true }
     if c.expects { send_continue(mut c) ?? { return true } }
@@ -135,7 +139,10 @@ priv fn gather(mut c: Call) -> bool needs { Io } {
             .Some(n) => {
                 if n == 0 { return true }
                 link_received(mut c.link, n)
+                let holds = weight(c)
+                count_held(mut c, holds)
                 if has_enough(mut c) { return true }
+                if held_in_all(c.link.control) > c.limits.max_held { return false }
             },
         }
     }
@@ -167,7 +174,16 @@ priv fn has_enough(mut c: Call) -> bool {
                 c.gather.count += scratch.len()
                 if c.gather.count > limit { return true }
             }
-            c.gather.decoder.is_done() || (c.is_pipe && c.gather.count >= FIRST_BYTES)
+            if c.gather.decoder.is_done() { return true }
+            if c.is_pipe { return have >= FIRST_BYTES }
+            // Nobody said how long it is, so the handler hears of it once it is a large one.
+            if !c.tried && have > EARLY_BYTES { return true }
+            // What stands around the chunks takes memory too. If that is more than what is in them, the body is too long.
+            if have > std.u64.saturating_add(std.u64.saturating_mul(limit, 2), EARLY_BYTES) {
+                c.max_body = .Some(0)
+                return true
+            }
+            false
         },
     }
 }
@@ -382,6 +398,13 @@ priv fn conclude(mut c: Call, failed: Option<Error>, missing: u16) needs { Site,
     c.stage = .Reply
     // Whoever is silent for good reasons while a handler works has none to be slow now.
     c.link.writing = Patience { ms: c.limits.write_ms, min_bytes: c.link.writing.min_bytes }
+    // A large body that was read is of no use to anybody now, however long the client takes for its reply.
+    if c.at >= c.rest.len() && c.rest.cap() > MAX_SCRATCH_CAP {
+        c.rest = std.bytes.Bytes.new()
+        c.at = 0
+    }
+    let holds = weight(c)
+    count_held(mut c, holds)
 }
 
 /// Drops what the handler left of the body, so that the next request can be found. `None` while more has

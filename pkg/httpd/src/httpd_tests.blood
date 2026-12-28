@@ -759,10 +759,14 @@ test "keep-alive connection refreshes who across Idle, Drain, Head, and Linger" 
         c.link.script.input.push_str("POST /ignore HTTP/1.1\r\nHost: a\r\nX-Forwarded-For: client-c\r\nContent-Length: 70000\r\n\r\nabc")
         assert converse(mut c, .Short, router, config) == .Body
         assert c.who == "client-c"
+        // What a worker gathers counts as it comes, and not only at the poller.
+        c.link.script.input.push_str("a".repeat(1000))
+        assert converse(mut c, .Short, router, config) == .Body
+        assert held_in_all(control) == weight(c) && weight(c) > 1000
         // Send enough bytes to pass FIRST_BYTES (65536) so `/ignore` runs while leaving 4464 unread -> .Drain.
-        c.link.script.input.push_str("a".repeat(65_533))
+        c.link.script.input.push_str("a".repeat(64_533))
         assert converse(mut c, .Short, router, config) == .Drain
-        assert c.who == "client-c"
+        assert c.who == "client-c" && held_in_all(control) == c.counted
         // Finish draining req 3 body -> back to .Idle as client-c.
         c.link.script.input.push_str("b".repeat(4464))
         assert converse(mut c, .Short, router, config) == .Idle
@@ -776,5 +780,6 @@ test "keep-alive connection refreshes who across Idle, Drain, Head, and Linger" 
         assert converse(mut c, .Short, router, config) == .Linger
         assert c.who == ""
         close_call(move c)
+        assert held_in_all(control) == 0
     }
 }
