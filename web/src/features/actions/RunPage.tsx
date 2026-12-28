@@ -98,6 +98,7 @@ function Run(props: { data: RunData }) {
           repo={repo()}
           commit={run().commit}
           number={run().number}
+          attempt={props.data.attempt < run().attempt ? props.data.attempt : undefined}
           remarks={props.data.remarks}
           jobs={props.data.jobs}
         />
@@ -143,6 +144,7 @@ function Artifacts(props: { data: RunData }) {
   const { error } = createAct();
   const [deleting, setDeleting] = createSignal<Artifact>();
   const at = (one: Artifact) => `${theirs(props.data.repo)}/artifacts/${one.id}`;
+  const all = () => `${theirs(props.data.repo)}/runs/${props.data.run.id}/artifacts`;
   const mayDelete = () => props.data.may.change && !props.data.repo.archived;
   return (
     <section class="sheet" aria-labelledby="artifacts">
@@ -194,7 +196,11 @@ function Artifacts(props: { data: RunData }) {
         </For>
       </ul>
       <Show when={props.data.more_artifacts}>
-        <p class="tree-cut">{t.moreArtifacts}</p>
+        <p class="tree-cut">
+          {t.moreArtifacts({
+            address: () => <code>{all()}</code>,
+          })}
+        </p>
       </Show>
       <FormError text={error()} />
       <Show when={deleting()} keyed>

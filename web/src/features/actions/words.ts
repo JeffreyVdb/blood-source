@@ -42,7 +42,7 @@ export const lookOfAttempt = (one: Attempt): Look =>
 const EVENTS: Record<string, string> = {
   push: t.eventPush,
   pull_request: t.eventMerge,
-  pull_request_target: t.eventMerge,
+  pull_request_target: t.eventMergeBase,
   pull_request_review: t.eventReview,
   issues: t.eventIssue,
   issue_comment: t.eventComment,

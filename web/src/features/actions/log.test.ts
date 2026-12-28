@@ -52,6 +52,48 @@ describe('a long log', () => {
     expect(log.line(0)).toBeUndefined();
   });
 
+  it('goes on until everything is there when an answer has less than was asked for', async () => {
+    // Long lines: only 16 of them fit into one answer.
+    const ask = vi.fn<Ask>(({ from }) =>
+      Promise.resolve(
+        answer({ lines: lines(Number(from), Number(from) + 16), next: Number(from) + 16 }),
+      ),
+    );
+    const { log } = make(ask, 500);
+    log.need({ from: 0, to: 40 });
+    // Somebody scrolls on before the first answer is there.
+    log.need({ from: 100, to: 120 });
+    await vi.waitFor(() => expect(log.line(119)).toBeDefined());
+    for (let number = 0; number < 120; number += 1) expect(log.line(number)?.number).toBe(number);
+    expect(ask).toHaveBeenCalledTimes(8);
+    log.need({ from: 0, to: 120 });
+    expect(ask).toHaveBeenCalledTimes(8);
+  });
+
+  it('says which lines are damaged, and asks for them once', async () => {
+    const there = [...lines(0, 4), ...lines(5, 8), ...lines(10, 12)];
+    const ask = vi.fn<Ask>(({ from }) =>
+      Promise.resolve(
+        answer({ lines: there.filter((one) => one.number >= Number(from)), next: 14 }),
+      ),
+    );
+    const { log } = make(ask, 20);
+    log.need({ from: 0, to: 20 });
+    await vi.waitFor(() => expect(log.damageAt(19)).toBeDefined());
+    expect([4, 8, 9, 12, 19].map((number) => log.damageAt(number))).toEqual([
+      { from: 4, to: 5 },
+      { from: 8, to: 10 },
+      { from: 8, to: 10 },
+      { from: 12, to: 20 },
+      { from: 12, to: 20 },
+    ]);
+    expect(log.damageAt(5)).toBeUndefined();
+    // The second question got no further, so there is no third.
+    expect(ask.mock.calls.map(([{ from }]) => from)).toEqual([0, 14]);
+    log.need({ from: 0, to: 20 });
+    expect(ask).toHaveBeenCalledTimes(2);
+  });
+
   it('does not keep everything', async () => {
     const ask: Ask = ({ from }) =>
       Promise.resolve(answer({ lines: lines(Number(from), Number(from) + 500) }));
@@ -102,6 +144,23 @@ describe('following a log', () => {
     expect(ask.mock.calls.map(([{ from }]) => from)).toEqual([2, 4, 4, 4]);
     expect(slept).toEqual([1000, 2000]);
     expect([log.total(), log.following(), log.firstOf(1)]).toEqual([5, 'over', 2]);
+  });
+
+  it('goes on behind new lines that are damaged', async () => {
+    const steps = [
+      answer({ lines: [], next: 3 }),
+      answer({ lines: lines(5, 6), next: 6, is_complete: true }),
+    ];
+    const ask = vi.fn<Ask>(() => Promise.resolve(steps.shift()!));
+    const { log } = make(ask, 2);
+    await log.follow();
+    flush();
+    expect(ask.mock.calls.map(([{ from }]) => from)).toEqual([2, 3]);
+    expect([log.total(), log.damageAt(2), log.damageAt(5)]).toEqual([
+      6,
+      { from: 2, to: 5 },
+      undefined,
+    ]);
   });
 
   it('notices at once that the network is gone, and goes on when it is back', async () => {

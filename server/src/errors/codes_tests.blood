@@ -83,7 +83,7 @@ priv fn samples() -> Vec<Code> {
     // Actions
     for code in [
         Code.CheckOfServer, .RunNotDone, .RunDone, .JobDone, .RunNotWaiting, .RunOtherCommit, .TooManyRuns { most: 500 },
-        .RunsTooDeep { most: 500 }, .NoWorkflow, .WorkflowBroken { reason: "line 3: no such key" }, .WorkflowOff, .NotByHand, .BadRunInput { name: "version" }, .NoRunPlace, .BadJobReport,
+        .RunAgainTooOften { most: 50 }, .RunsTooDeep { most: 500 }, .NoWorkflow, .WorkflowBroken { reason: "line 3: no such key" }, .WorkflowOff, .NotByHand, .BadRunInput { name: "version" }, .NoRunPlace, .BadJobReport,
     ] { all.push(code.clone()) }
     // Webhooks
     for code in [

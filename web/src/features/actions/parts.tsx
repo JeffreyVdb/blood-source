@@ -46,11 +46,22 @@ export function Waiting(props: {
   /** Whoever asks can change the settings of the repository. */
   admin: boolean;
 }) {
-  const labels = () => <code>{list(props.wait.labels)}</code>;
+  const labels = () => ({
+    count: props.wait.labels.length,
+    labels: () => <code>{list(props.wait.labels)}</code>,
+  });
   const settings = (words: JSX.Element) => (
-    <Show when={props.admin} fallback={words}>
-      <a href={`${repoAddress(props.repo)}/settings/runners`}>{words}</a>
-    </Show>
+    <a href={`${repoAddress(props.repo)}/settings/runners`}>{words}</a>
+  );
+  /** What is wrong, and then what whoever reads this can do about it, or whom to ask. */
+  const helped = (
+    why: JSX.Element,
+    act: (values: { link: typeof settings }) => JSX.Element,
+    ask: string,
+  ) => (
+    <>
+      {why} {props.admin ? act({ link: settings }) : ask}
+    </>
   );
   const run = () => props.wait.runs[0];
   const words = (): JSX.Element => {
@@ -77,15 +88,15 @@ export function Waiting(props: {
       case 'matrix':
         return t.waitsMatrix;
       case 'no-runner':
-        return t.waitsNoRunner({ link: settings });
+        return helped(t.waitsNoRunner, t.doNoRunner, t.askNoRunner);
       case 'no-labels':
-        return t.waitsNoLabels({ labels, link: settings });
+        return helped(t.waitsNoLabels(labels()), t.doNoLabels, t.askNoLabels);
       case 'no-outside':
-        return t.waitsNoOutside({ labels, link: settings });
+        return helped(t.waitsNoOutside(labels()), t.doNoOutside, t.askNoOutside);
       case 'paused':
-        return t.waitsPaused({ labels, link: settings });
+        return helped(t.waitsPaused(labels()), t.doPaused, t.askPaused);
       case 'offline':
-        return t.waitsOffline({ labels, link: settings });
+        return helped(t.waitsOffline(labels()), t.doOffline, t.askOffline);
       case 'turn':
         return t.waitsTurn;
       default:

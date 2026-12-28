@@ -35,7 +35,8 @@ test "a job says what it waits for, in the order in which somebody would mend it
             let _ = work_off(r, "1", .Failure, "")?
             assert why(eve, c.repository)? == "- -"
             let _ = Actions.again(who(c.bob)?, c.repository, 1, .All)?
-            assert Actions.setting(eve, c.repository, 1, 0)?.attempts.len() == 1 && Actions.setting(eve, c.repository, 1, 0)?.attempts[0].result == "failure"
+            assert [a.result.clone() for a in Actions.attempts(eve, c.repository, 1)?] == ["failure"] && Actions.attempt(eve, c.repository, 1, 1)?.result == "failure"
+            assert (try Actions.attempt(eve, c.repository, 1, 2)) is .Err(.NotFound)
             // The old attempt waits for nothing.
             assert Actions.setting(eve, c.repository, 1, 1)?.ties.all({ t => t.wait is .None })
         }

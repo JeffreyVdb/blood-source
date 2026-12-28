@@ -310,6 +310,7 @@ review-without-verdict {} Only a submitted review that approves or asks for chan
 reviews-open {} Somebody who was asked for a review has not given one yet.
 rule-exists {} There is a rule for this name or pattern already. Change that one.
 rule-not-enforced {"field":"require_signed_commits"} Blood Source cannot enforce require_signed_commits yet, so nothing was saved. Switch it off or leave it out.
+run-again-too-often {"most":50} This run was run again 50 times, and that is the most. Start a new one.
 run-done {} This run is done already.
 run-not-done {} This run is not done yet. Cancel it first.
 run-not-waiting {} This run does not wait for approval.

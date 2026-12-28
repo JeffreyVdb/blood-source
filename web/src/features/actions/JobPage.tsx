@@ -58,6 +58,13 @@ function Job(props: { data: JobData }) {
     const [here, at] = [repo(), `${theirs(repo())}/jobs/${job().id}/rerun`];
     return act('again', () => changeRuns(here, 'POST', at), t.runsAgain);
   };
+  /** What needs it runs again too, and a job in a workflow that is called runs with all of that call. */
+  const againInWords = () => {
+    if (job().parent !== null || job().calls) return t.againCall;
+    return props.data.jobs.some(({ needs }) => needs.includes(job().place))
+      ? t.againNeeded
+      : t.againOne;
+  };
   const cancel = () => {
     const here = repo();
     const at = `${ours(here)}/runs/${run().number}/jobs/${job().place}/cancel`;
@@ -72,7 +79,7 @@ function Job(props: { data: JobData }) {
           <Show when={run().state === 'done' && attempt() === undefined}>
             <ActButton busy={busy('again')} onClick={() => void again()}>
               <Icon name="run" />
-              {t.againOne}
+              {againInWords()}
             </ActButton>
           </Show>
         }
@@ -156,6 +163,7 @@ function Job(props: { data: JobData }) {
               repo={repo()}
               commit={run().commit}
               number={run().number}
+              attempt={attempt()}
               remarks={props.data.remarks}
             />
           </Show>

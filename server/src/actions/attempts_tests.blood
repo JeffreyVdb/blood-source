@@ -193,3 +193,24 @@ test "whoever follows a run hears how it ended, although it runs again already, 
         }
     }
 }
+
+test "a run runs again only so often" {
+    provide { Props, csqlite.Open("", .{ access: .Memory }) } {
+        provide { Shelf(stock(THREE)), Actions.Live } {
+            let c = furnish()?
+            let bob = who(c.bob)?
+            let r = add_runner("", 0, "[\"linux\"]")?
+            once(c, r, "a", ["c"])?
+            for n in 0..MOST_AGAIN {
+                let _ = Actions.again(bob, c.repository, 1, .Failed)?
+                drive()?
+                all_off(r, "b$n-", ["c"])?
+            }
+            for what in [Again.All, .Failed, .One { job: job_at(4)? }] {
+                assert (try Actions.again(bob, c.repository, 1, what)).err() == .Some(bs.work.Failure.Conflict(.RunAgainTooOften { most: MOST_AGAIN }))
+            }
+            // Each of them can still be looked at.
+            assert [a.attempt for a in Actions.attempts(bob, c.repository, 1)?] == [n for n in 1..MOST_AGAIN + 1] && Actions.attempt(bob, c.repository, 1, 7)?.result == "failure"
+        }
+    }
+}

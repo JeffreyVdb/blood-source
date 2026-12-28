@@ -125,6 +125,10 @@ test "a run waits for somebody who may write, and for the commit that they saw" 
             assert (try Actions.approve(bob, c.repository, second, ONE, false)).err() == .Some(bs.work.Failure.Conflict(.RunOtherCommit))
             assert (try Actions.approve(eve, c.repository, second, FORK, false)).err() == .Some(bs.work.Failure.Refused(.Permission))
             assert (try Actions.again(bob, c.repository, first, .All)).err() == .Some(bs.work.Failure.Conflict(.RunNotWaiting))
+            // The merge request has moved on, and the run of the new commit is not there yet.
+            let _ = bs.work.run(sql"UPDATE merge_requests SET head_commit = $TWO WHERE issue_id = $issue")?
+            assert (try Actions.approve(bob, c.repository, second, FORK, true)).err() == .Some(bs.work.Failure.Conflict(.RunOtherCommit)) && Actions.trusted(bob, c.repository)?.is_empty()
+            let _ = bs.work.run(sql"UPDATE merge_requests SET head_commit = $FORK WHERE issue_id = $issue")?
             Actions.approve(bob, c.repository, second, FORK, true)?
             assert Actions.trusted(bob, c.repository)? == [c.eve]
             drive()?

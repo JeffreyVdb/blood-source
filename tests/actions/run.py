@@ -361,9 +361,9 @@ jobs:
         self.assertNotIn("\x1b", run("log", 1, 0))
         run("log", 1, 99, code=4)
 
-        self.assertIn("runs again", run("again", 1, "--failed"))
+        self.assertIn("was asked to run again", run("again", 1, "--failed"))
         self.assertIn("attempt 2", run("show", 1))
-        self.assertIn("stops", run("cancel", 1))
+        self.assertIn("was asked to stop", run("cancel", 1))
         self.until(lambda: "cancelled" in run("show", 1), "it does not stop")
         self.run_it("carol", "run", "cancel", 1, code=5)
         self.run_it("carol", "run", "delete", 1, code=5)
@@ -825,17 +825,28 @@ class Life(Case):
     def test_a_job_far_down_the_list_runs_again(self):
         """One of more jobs than a page has: the answer is the new one, and an attempt without any job that failed is what it was."""
         many = "name: CI\non: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    if: %s\n    strategy: {matrix: {x: [" + ", ".join(map(str, range(60))) + "]}}\n    steps: [{run: make}]\n"
-        self.workflow(many % "true")
+        many += many[many.index("  a:"):].replace("  a:", "  b:")
+        self.workflow(many % (("true",) * 2))
         run = self.run_of("push")
-        self.until(lambda: self.rows("SELECT count(*) FROM jobs") == [(60,)], "there are not all jobs")
+        self.until(lambda: self.rows("SELECT count(*) FROM jobs") == [(120,)], "there are not all jobs")
         self.ask("bob", "POST", f"{ONE}/actions/runs/{run}/cancel")
         self.until(lambda: self.rows("SELECT 1 FROM runs WHERE id = ? AND state = 'done'", run), "the run does not end")
-        [(job, name)] = self.rows("SELECT id, name FROM jobs WHERE entry = 57")
+        [(job, name)] = self.rows("SELECT id, name FROM jobs WHERE place = 117")
         new = self.ask("bob", "POST", f"{ONE}/actions/runs/{run}/jobs/{job}/rerun", want=201)
         self.assertGreater(new["id"], job)
         self.assertEqual((new["name"], new["run_attempt"], self.rows("SELECT count(*) FROM jobs WHERE attempt = 2 AND state <> 'done'")), (name, 2, [(1,)]))
 
-        self.write(".forgejo/workflows/none.yml", (many % "false").encode())
+        # A run in short names 100 jobs, and the others can be chosen all the same.
+        [(number,)] = self.rows("SELECT number FROM runs WHERE id = ?", run)
+        self.run_it("bob", "run", "cancel", number)
+        self.until(lambda: self.rows("SELECT 1 FROM runs WHERE id = ? AND state = 'done'", run), "the run does not end")
+        self.assertNotIn(116, [j["place"] for j in json.loads(self.run_it("bob", "run", "show", number, "--json"))["jobs"]])
+        self.assertIn("20 are not here: 20 cancelled", self.run_it("bob", "run", "show", number))
+        self.assertIn("was asked to run again", self.run_it("bob", "run", "again", number, "--job", 116))
+        self.assertEqual(self.rows("SELECT place FROM jobs WHERE attempt = 3 AND state <> 'done'"), [(116,)])
+        self.assertIn(f"run show {number}", self.run_it("bob", "run", "again", number, "--job", 120, code=4))
+
+        self.write(".forgejo/workflows/none.yml", (many % (("false",) * 2)).encode())
         [(last,)] = self.until(lambda: self.rows("SELECT id FROM runs WHERE path LIKE '%/none.yml' AND state = 'done'"), "the run does not end")
         self.ask("bob", "POST", f"{ONE}/actions/runs/{last}/rerun", want=201)
         self.assertEqual(self.ask("bob", "GET", f"{ONE}/actions/runs/{last}/attempts/1")["conclusion"], "skipped")
@@ -878,6 +889,14 @@ class Life(Case):
         # Approved was that commit, and not what comes later.
         self.write("more", b"x", "carol", "carol/tool", branch="new")
         self.until(lambda: self.rows("SELECT 1 FROM runs WHERE id > ? AND approved_at IS NULL AND state = 'blocked'", run), "the second push does not wait")
+        self.machine.claim(want=204)
+        # Somebody looks at the second one while a third arrives. Whether the server has followed that already or not, nothing begins.
+        [(second, number, seen)] = self.rows("SELECT id, number, commit_id FROM runs WHERE id > ? AND state = 'blocked'", run)
+        self.write("again", b"x", "carol", "carol/tool", branch="new")
+        self.run_it("bob", "run", "approve", number, "--commit", seen, "--trust", code=6)
+        self.ask("bob", "POST", f"{ONE}/actions/runs/{second}/approve", want=409)
+        self.assertEqual(self.rows("SELECT count(*) FROM runs WHERE id >= ? AND approved_at IS NOT NULL", second), [(0,)])
+        self.assertEqual(self.rows("SELECT count(*) FROM action_trust"), [(0,)])
         self.machine.claim(want=204)
 
     def test_a_runner_that_waits(self):

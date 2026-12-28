@@ -168,7 +168,6 @@ interface OfRun extends OfRepo {
   run: RunLine;
   /** The one on the screen, which `?attempt=` chooses. */
   attempt: number;
-  attempts: Attempt[];
   wait: Wait | null;
   jobs: JobLine[];
   remarks: Remark[];
@@ -187,6 +186,8 @@ export interface Artifact {
 /** `/{owner}/{repo}/actions/runs/{number}` */
 export interface RunData extends OfRun {
   page: 'run';
+  /** All attempts, the present one too. */
+  attempts: Attempt[];
   summaries: { place: number; html: string }[];
   artifacts: Artifact[];
   more_artifacts: boolean;

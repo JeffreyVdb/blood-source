@@ -292,20 +292,22 @@ priv fn run_at(call: httpd.Call, s: bs.web.page.Shown) -> (RunLine, i64, bs.acti
     let setting = bs.web.from_work(try bs.actions.Actions.setting(who, id, number, attempt))?
     let line = run_lines([r.clone()])?[0].clone()
     if attempt != r.attempt {
-        let old = setting.attempts.find({ a => a.attempt == attempt }) ?? fail bs.web.missing()
+        let old = bs.web.from_work(try bs.actions.Actions.attempt(who, id, number, attempt))?
         line.state = "done"
         line.result = .Some(old.result.clone())
         line.mistake = old.mistake.clone()
         line.started_at = bs.web.time_or_none(old.started_at)
         line.finished_at = bs.web.time_or_none(old.finished_at)
     }
-    // The present attempt is not among those that ended, and whoever looks at an older one needs the way to it.
-    setting.attempts.push(bs.actions.Attempt { attempt: r.attempt, result: r.result.clone() ?? "", mistake: r.mistake.clone(), started_at: r.started_at, finished_at: r.finished_at })
     (line, attempt, setting)
 }
 
-pub fn attempt_lines(s: bs.actions.Setting) -> Vec<AttemptLine> {
-    [AttemptLine { attempt: a.attempt, result: a.result.clone(), started_at: bs.web.time_or_none(a.started_at), finished_at: bs.web.time_or_none(a.finished_at) } for a in s.attempts]
+/// All attempts of a run, the present one too: whoever looks at an older one needs the way to it.
+priv fn attempt_lines(who: bs.access.Subject, repository: i64, number: i64) -> Vec<AttemptLine> needs { bs.web.Services } fails { bs.web.Refusal } {
+    let r = bs.web.from_work(try bs.actions.Actions.run(who, repository, number))?
+    let all: Vec<bs.actions.Attempt> = if r.attempt > 1 { bs.web.from_work(try bs.actions.Actions.attempts(who, repository, number))? } else { [] }
+    all.push(bs.actions.Attempt { attempt: r.attempt, result: r.result.clone() ?? "", mistake: r.mistake.clone(), started_at: r.started_at, finished_at: r.finished_at })
+    [AttemptLine { attempt: a.attempt, result: a.result.clone(), started_at: bs.web.time_or_none(a.started_at), finished_at: bs.web.time_or_none(a.finished_at) } for a in all]
 }
 
 pub fn remark_line(a: bs.actions.Remark) -> RemarkLine {
@@ -328,7 +330,7 @@ priv fn run(mut call: httpd.Call, move s: bs.web.page.Shown) needs { bs.web.Serv
     let (_, log_days) = bs.web.Front.days()
     let may = may_here(s)
     bs.web.page.reply(mut call, RunPage {
-        page: "run", repo: s.repo, may, run: line, attempt, attempts: attempt_lines(setting), wait: setting.wait.clone(), jobs: job_lines(jobs, setting),
+        page: "run", repo: s.repo, may, run: line, attempt, attempts: attempt_lines(who, id, number)?, wait: setting.wait.clone(), jobs: job_lines(jobs, setting),
         remarks: [remark_line(a) for a in remarks], summaries,
         artifacts: [
             ArtifactLine { id: a.id, name: a.name.clone(), size: a.size, created_at: bs.web.time_text(a.finished_at), expires_at: bs.web.time_text(a.expires_at), gone: a.is_gone }
@@ -382,7 +384,7 @@ priv struct LogShape {
 
 @derive(std.Json)
 priv struct JobPage {
-    page: str, repo: bs.web.page.RepoShape, may: May, run: RunLine, attempt: i64, attempts: Vec<AttemptLine>, wait: Option<bs.actions.Wait>,
+    page: str, repo: bs.web.page.RepoShape, may: May, run: RunLine, attempt: i64, wait: Option<bs.actions.Wait>,
     /// All jobs of the attempt, to go from one to the next.
     jobs: Vec<JobLine>,
     place: i64,
@@ -406,7 +408,7 @@ priv fn job(mut call: httpd.Call, move s: bs.web.page.Shown) needs { bs.web.Serv
     let (_, log_days) = bs.web.Front.days()
     let may = may_here(s)
     bs.web.page.reply(mut call, JobPage {
-        page: "job", repo: s.repo, may, run: line, attempt, attempts: attempt_lines(setting), wait: setting.wait.clone(), jobs: job_lines(jobs, setting), place,
+        page: "job", repo: s.repo, may, run: line, attempt, wait: setting.wait.clone(), jobs: job_lines(jobs, setting), place,
         steps: [
             StepLine {
                 number: t.number, name: t.name.clone(), state: t.state.clone(), result: t.result.clone(), started_at: bs.web.time_or_none(t.started_at),

@@ -140,10 +140,11 @@ The shapes are in [`shapes-board.ts`](../web/src/api/shapes-board.ts). A page ha
 | Address below `/{owner}/{repo}` | `page` | What is in it |
 |---|---|---|
 | `/actions` | `actions` | 30 runs to a page, the newest first. `?workflow=`, `?branch=`, `?event=`, `?state=`, `?by=` and `?page=` choose among them. Also what one can choose from, and how many runs wait for approval |
-| `/actions/workflows` | `workflows` | Each workflow: whether it is on, still there and free of mistakes, whether it can be started by hand, and its schedules with their last and next time. A schedule without a next time pauses |
+| `/actions/workflows` | `workflows` | Each workflow: whether it is on, still there and free of mistakes, whether it can be started by hand, and its schedules with their last and next time. A schedule without a next time is paused |
 | `/actions/runs/{n}` | `run` | The run, all its `attempts`, why it waits, its jobs with what each one needs, annotations, summaries, artifacts. For a run that waits for approval also what the change does to workflows. `?attempt=` shows an earlier attempt |
-| `/actions/runs/{n}/jobs/{place}` | `job` | The same run and jobs, the steps of one of them, and where its log is. `#L12` and `#L12-L20` lead to lines |
+| `/actions/runs/{n}/jobs/{place}` | `job` | The same run and jobs, but not the other attempts, the steps of one of them, and where its log is. `#L12` and `#L12-L20` lead to lines |
 
+- **Lines of a log that are damaged** say so in their place, `[lines 5 to 9 are damaged]`, with the numbers of the page. The text of the log has the same words. Nobody asks for them a second time.
 - **Where Actions are off** these are 404, except for those who can switch them on. They get `on: false`, and the page offers the switch.
 - **None of these answers is kept** in the cache of rendered pages, and neither are the pages of commits and merge requests: states change without a push, so the key of the cache would not change. An unchanged answer is still a 304.
 - **A summary** is Markdown that a job wrote. `pkg/markdown` renders it on the server like every other text of strangers. Annotations and lines are text and nothing else.

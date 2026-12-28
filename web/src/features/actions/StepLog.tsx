@@ -8,7 +8,7 @@ import type { Log } from './log';
 import type { Shown } from './LogView';
 import { paint, type Kind, type Painted } from './paint';
 import { StateMark } from './parts';
-import { rowsOf, type Group } from './rows';
+import { rowsOf, type Group, type Lines } from './rows';
 import { lookOf, tookInWords, type Look } from './words';
 
 /** So many rows above and below the window are there too, for those who scroll fast. */
@@ -218,8 +218,16 @@ function Row(props: {
     const now = one();
     return now && paint(now.text, props.words);
   });
+  const damage = createMemo(() => {
+    props.log.version();
+    return props.log.damageAt(props.line);
+  });
   const shown = () => props.line + 1;
-  const text = () => <Text of={painted()} />;
+  const text = () => (
+    <Show when={damage()} fallback={<Text of={painted()} />}>
+      {(lines) => <span class="act-text muted">{damageInWords(lines())}</span>}
+    </Show>
+  );
   return (
     <div
       class={[
@@ -266,6 +274,10 @@ function Row(props: {
     </div>
   );
 }
+
+/** As the text of the log says it. The numbers are those beside the lines, from 1 on. */
+const damageInWords = ({ from, to }: Lines) =>
+  to === from + 1 ? t.damagedLine({ number: to }) : t.damagedLines({ from: from + 1, to });
 
 function Text(props: { of: Painted | undefined }) {
   return (

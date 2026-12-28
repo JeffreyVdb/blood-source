@@ -30,6 +30,8 @@ export default function SecretsSection(props: { data: SecretsData }) {
   const place = () => placeOf(props.data);
   const [setting, setSetting] = createSignal<Setting>();
   const [deleting, setDeleting] = createSignal<{ kind: Kind; name: string }>();
+  /** A secret that was just saved and that logs can’t hide. */
+  const [short, setShort] = createSignal<string>();
   const isArchived = () => props.data.page === 'settings' && props.data.repo.archived;
   const about = () =>
     ({
@@ -38,6 +40,7 @@ export default function SecretsSection(props: { data: SecretsData }) {
       'account-settings': t.aboutAccount,
       admin: '',
     })[props.data.page];
+  const allOf = (kind: Kind) => `${place().values}/${kind}s`;
   const start = (kind: Kind) => () => setSetting({ kind });
   return (
     <>
@@ -47,6 +50,14 @@ export default function SecretsSection(props: { data: SecretsData }) {
             <Icon name="plus" />
             {t.addSecret}
           </button>
+        </Show>
+        <Show when={short()}>
+          {(name) => (
+            <p class="notice wait" role="status">
+              <Icon name="issue" />
+              <span>{t.tooShort({ name: name() })}</span>
+            </p>
+          )}
         </Show>
         <Show
           when={props.data.shelf.secrets.length > 0}
@@ -95,11 +106,23 @@ export default function SecretsSection(props: { data: SecretsData }) {
         </Show>
       </Part>
       <Show when={props.data.shelf.more}>
-        <p class="muted">{t.more}</p>
+        <p class="muted">
+          {t.more({
+            secrets: () => <code>{allOf('secret')}</code>,
+            variables: () => <code>{allOf('variable')}</code>,
+          })}
+        </p>
       </Show>
       <Show when={setting()} keyed>
         {(setting) => (
-          <SetValue of={setting} place={place()} onClose={() => setSetting(undefined)} />
+          <SetValue
+            of={setting}
+            place={place()}
+            onSaved={(name, isTooShort) =>
+              setShort((now) => (isTooShort ? name : now === name ? undefined : now))
+            }
+            onClose={() => setSetting(undefined)}
+          />
         )}
       </Show>
       <Show when={deleting()} keyed>
@@ -207,7 +230,12 @@ function Ends(props: {
   );
 }
 
-function SetValue(props: { of: Setting; place: Place; onClose: () => void }) {
+function SetValue(props: {
+  of: Setting;
+  place: Place;
+  onSaved: (name: string, isTooShort: boolean) => void;
+  onClose: () => void;
+}) {
   const { kind, name, value, description } = untrack(() => props.of);
   const isSecret = kind === 'secret';
   const back = keepPlace();
@@ -221,7 +249,7 @@ function SetValue(props: { of: Setting; place: Place; onClose: () => void }) {
       return undefined;
     },
     send: async (values) => {
-      const { place, onClose } = untrack(() => ({ ...props }));
+      const { place, onSaved, onClose } = untrack(() => ({ ...props }));
       const called = (name ?? values['value-name']).trim().toUpperCase();
       const said = values['value-description'].trim();
       await change(
@@ -233,7 +261,8 @@ function SetValue(props: { of: Setting; place: Place; onClose: () => void }) {
         { forget: [place.here] },
       );
       onClose();
-      toast((isSecret && isShort(values.value) ? t.savedShort : t.saved)({ name: called }));
+      if (isSecret) onSaved(called, isShort(values.value));
+      toast(t.saved({ name: called }));
       setTimeout(back);
     },
     explain: (error) =>

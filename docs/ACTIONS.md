@@ -43,7 +43,7 @@ This is a plan until the part is built. "Built so far" at the end says what is.
 
 **Outside runs** get no secrets, and a token that only reads. That does not depend on the person: a fork is never inside, also not that of an owner.
 
-**Approval.** A run that somebody without write access caused waits until somebody with write access approves it, before any runner hears of it. That goes for `pull_request` from forks and for all other events, also those whose workflow comes from the base branch. One can approve this run, or trust the person in this repository from now on. A new push to the merge request is a new run and asks again. Every change of what a run does (the commit, the workflow) needs its own approval: approving names the commit that was shown.
+**Approval.** A run that somebody without write access caused waits until somebody with write access approves it, before any runner hears of it. That goes for `pull_request` from forks and for all other events, also those whose workflow comes from the base branch. One can approve this run, or trust the person in this repository from now on. A new push to the merge request is a new run and asks again. Every change of what a run does (the commit, the workflow) needs its own approval: approving names the commit that was shown. The merge request looks at its branch once more before that, so a push that arrived a moment ago counts too, and the approval of a commit that is no longer proposed is refused (`run-other-commit`). A run from outside gets no secrets, approved or not. A run whose workflow comes from the base branch, such as one for `pull_request_target`, has the secrets and may write once it is approved, and the page warns of that.
 
 **A changed workflow gets no more rights.** What a run may have is decided from where its event came from, before the workflow is read. `permissions:` can only take away.
 
@@ -103,6 +103,7 @@ All of them are for input from strangers. A workflow that breaks one makes a run
 | Steps of a job | 1,000 |
 | Reusable workflows inside each other | 4, and 20 files for a run |
 | Runs that are not done | 500 for a repository, and 100 more that wait for approval, so that strangers fill only their own places. More are refused, and the commit gets a check that failed |
+| Attempts of a run | Running it again works 50 times, as on GitHub. Then a new run has to be started (`run-again-too-often`) |
 | Outputs of a job | 1 MiB |
 | Lines of a log | 65,536 bytes each, the rest is cut; 256 MiB for a job |
 | Artifacts | 2 GiB each in at most 1,000 blocks, 100 for a run, and 10 GiB for a repository unless the settings say otherwise. 200 MB of the disk stay free |
@@ -229,8 +230,8 @@ What stays: somebody who breaks out of the container, through a hole in the kern
 
 | Address | What |
 |---|---|
-| `GET /api/v1/repos/{owner}/{repo}/actions/jobs/{job_id}/logs` | The log as text, with the time before each line. `from`, `tail`, `step`, `attempt` and `q` (with `qi=true` for any case) choose lines, `format=ndjson` gives an object for each |
-| `GET /api/blood-source/v1/repos/{owner}/{repo}/actions/jobs/{job_id}/lines` | Up to `limit` lines from the number `from` on, with `next` to go on from, and `is_complete`. With `wait=25` it answers when there is something new, or after so many seconds. `again_ms` says how long to wait before the next request |
+| `GET /api/v1/repos/{owner}/{repo}/actions/jobs/{job_id}/logs` | The log as text, with the time before each line. `from`, `tail`, `step`, `attempt` and `q` (with `qi=true` for any case) choose lines, `format=ndjson` gives an object for each. With `q`, `tail` counts what was found. Lines that are damaged are named in their place, counted from 1 as on the page |
+| `GET /api/blood-source/v1/repos/{owner}/{repo}/actions/jobs/{job_id}/lines` | Up to `limit` lines from the number `from` on, with `next` to go on from, and `is_complete`. An answer ends after about 1 MiB, so it can have fewer lines than `limit`, also with `q`. A number that is missing before `next` is a damaged line. With `wait=25` it answers when there is something new, or after so many seconds. `again_ms` says how long to wait before the next request |
 
 A log whose time is over answers 410, for those who may read the repository.
 

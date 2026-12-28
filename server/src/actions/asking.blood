@@ -43,8 +43,12 @@ pub service Actions {
     fn remarks(who: bs.access.Subject, repository: i64, number: i64, attempt: i64, most: i64) -> Vec<Remark> fails { bs.work.Failure };
     /// The summaries of all jobs of an attempt. What is too much together is missing.
     fn summaries(who: bs.access.Subject, repository: i64, number: i64, attempt: i64) -> Vec<Told> fails { bs.work.Failure };
-    /// How its jobs stand to each other, what they wait for, and how earlier attempts ended.
+    /// How its jobs stand to each other, and what they wait for.
     fn setting(who: bs.access.Subject, repository: i64, number: i64, attempt: i64) -> Setting fails { bs.work.Failure };
+    /// How each attempt before the last one ended.
+    fn attempts(who: bs.access.Subject, repository: i64, number: i64) -> Vec<Attempt> fails { bs.work.Failure };
+    /// How one of them ended. The last one is no earlier one, and not found.
+    fn attempt(who: bs.access.Subject, repository: i64, number: i64, attempt: i64) -> Attempt fails { bs.work.Failure };
     /// What the merge request of a run changes of workflows and actions, for whoever has to let it begin.
     fn touched(who: bs.access.Subject, repository: i64, number: i64) -> Option<Touched> fails { bs.work.Failure };
     /// Whether any runner works for this repository, paused or not.
@@ -138,6 +142,14 @@ pub layer Actions.Live: Actions needs { sql.Db, std.sys.Clock, std.Log, Language
         let _ = may_read(who, repository)?
         setting_of(repository, number, attempt)?
     }
+    fn attempts(who: bs.access.Subject, repository: i64, number: i64) -> Vec<Attempt> fails { bs.work.Failure } {
+        let _ = may_read(who, repository)?
+        attempts_of(run_numbered(repository, number)?.id)?
+    }
+    fn attempt(who: bs.access.Subject, repository: i64, number: i64, attempt: i64) -> Attempt fails { bs.work.Failure } {
+        let _ = may_read(who, repository)?
+        attempt_of(run_numbered(repository, number)?.id, attempt)?
+    }
     fn touched(who: bs.access.Subject, repository: i64, number: i64) -> Option<Touched> fails { bs.work.Failure } {
         let _ = may_read(who, repository)?
         touched_by(repository, number)?
@@ -227,13 +239,20 @@ priv fn give_trust(repository: i64, account: i64, by: i64) needs { sql.Db, std.s
         ON CONFLICT (repository_id, account_id) DO NOTHING")?
 }
 
+/// Whether the merge request of a run is still at the commit that this run is for. After a push the old run stays for a moment, until the new
+/// one takes its place.
+priv fn is_still_proposed(r: Run) -> bool needs { sql.Db } fails { bs.work.Failure } {
+    if !r.event.starts_with("pull_request") { return true }
+    bs.work.number(sql"SELECT count(*) FROM merge_requests WHERE issue_id = ${r.issue_id} AND head_commit <> ${r.status_commit}")? == 0
+}
+
 priv fn approve_run(who: bs.access.Subject, repository: i64, number: i64, commit: str, trust: bool) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
     bs.work.write({ tx => provide { sql.InTx(tx) } {
         let _ = may_approve(who, repository)?
         let by = bs.work.doer(who)?
         let r = run_numbered(repository, number)?
         if r.state == "done" || r.approved_at is .Some(_) { fail bs.work.Failure.Conflict(.RunNotWaiting) }
-        if r.commit_id != commit { fail bs.work.Failure.Conflict(.RunOtherCommit) }
+        if r.commit_id != commit || !is_still_proposed(r)? { fail bs.work.Failure.Conflict(.RunOtherCommit) }
         if is_full(repository, true)? { fail bs.work.Failure.Conflict(.TooManyRuns { most: MOST_OPEN }) }
         if trust && r.actor_id is .Some(actor) { give_trust(repository, actor, by)? }
         let _ = bs.work.run(sql"UPDATE runs SET approved_at = ${bs.db.now()}, approved_by = $by, state = 'waiting', version = version + 1 WHERE id = ${r.id}")?
@@ -305,6 +324,7 @@ priv fn run_again(who: bs.access.Subject, repository: i64, number: i64, what: Ag
         if r.state != "done" { fail bs.work.Failure.Conflict(.RunNotDone) }
         // One that nobody ever let begin has nothing to do again.
         if r.approved_at is .None { fail bs.work.Failure.Conflict(.RunNotWaiting) }
+        if r.attempt > MOST_AGAIN { fail bs.work.Failure.Conflict(.RunAgainTooOften { most: MOST_AGAIN }) }
         if is_full(repository, true)? { fail bs.work.Failure.Conflict(.TooManyRuns { most: MOST_OPEN }) }
         let old = load_jobs(r.id, r.attempt)?
         let one: Option<Row> = if what is .One { job } { .Some(outermost(old, job)?) } else { .None }

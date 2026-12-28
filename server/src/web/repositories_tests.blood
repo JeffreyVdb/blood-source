@@ -279,6 +279,7 @@ priv fn repository_decisions() -> Vec<(str, u16, u16, u16, u16)> {
         // At our own addresses, about the run that is there.
         ("GET /actions/workflows/{workflow}/form", 401, 403, 404, 404),
         ("GET /actions/runs/{number}/brief", 200, 200, 200, 200),
+        ("GET /actions/runs/{number}/jobs/{place}", 200, 200, 200, 200),
         ("POST /actions/runs/{number}/approve", 401, 403, 422, 422),
         ("POST /actions/runs/{number}/jobs/{place}/cancel", 401, 403, 204, 204),
         ("GET /actions/trusted", 401, 403, 200, 200),

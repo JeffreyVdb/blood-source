@@ -56,7 +56,10 @@ export class Log {
   private readonly setTrouble: (error: ApiError | undefined) => void;
 
   private readonly chunks = new Map<number, (LogLine | undefined)[]>();
-  private readonly flights = new Set<number>();
+  /** Which lines somebody waits for, for each piece that is being asked for. */
+  private readonly flights = new Map<number, Lines>();
+  /** Lines that the server cannot read, in order and without overlaps. */
+  private damaged: Lines[] = [];
   private readonly firsts = new Map<number, number>();
   private readonly over = new AbortController();
   /** The number of lines without the signal, which tells its readers later. */
@@ -92,6 +95,11 @@ export class Log {
     return this.chunks.get(Math.floor(number / CHUNK))?.[number % CHUNK];
   }
 
+  /** The damaged lines around this one, if it is one of them. */
+  damageAt(number: number): Lines | undefined {
+    return this.damaged.find(({ from, to }) => number >= from && number < to);
+  }
+
   /** The first line that came in for a step while this page was open. */
   firstOf(step: number): number | undefined {
     return this.firsts.get(step);
@@ -102,26 +110,70 @@ export class Log {
     const end = Math.min(to, this.known);
     for (let chunk = Math.floor(from / CHUNK); chunk * CHUNK < end; chunk += 1) {
       const [first, last] = [Math.max(from, chunk * CHUNK), Math.min(end, (chunk + 1) * CHUNK)];
-      let isThere = true;
-      for (let number = first; number < last && isThere; number += 1)
-        isThere = this.line(number) !== undefined;
-      if (!isThere) void this.load(chunk);
+      if (this.missing(first, last) !== undefined) void this.load(chunk, { from: first, to: last });
     }
   }
 
-  private async load(chunk: number) {
-    if (this.flights.has(chunk)) return;
-    this.flights.add(chunk);
+  /** The first of these lines of which nothing is known. */
+  private missing(from: number, to: number): number | undefined {
+    for (let number = from; number < to; number += 1) {
+      if (this.line(number)) continue;
+      const damage = this.damageAt(number);
+      if (!damage) return number;
+      number = damage.to - 1;
+    }
+    return undefined;
+  }
+
+  /** Loads a piece. An answer can have less than was asked for, so it goes on until everything that somebody waits for is there. */
+  private async load(chunk: number, lines: Lines) {
+    const flight = this.flights.get(chunk);
+    if (flight) {
+      flight.from = Math.min(flight.from, lines.from);
+      flight.to = Math.max(flight.to, lines.to);
+      return;
+    }
+    const wanted = { ...lines };
+    this.flights.set(chunk, wanted);
+    const end = (chunk + 1) * CHUNK;
     try {
-      const { lines } = await this.ask({ from: chunk * CHUNK, limit: CHUNK }, this.over.signal);
-      this.keep(lines);
-      this.setTrouble(undefined);
-      this.touch();
+      let from = this.chunks.has(chunk) ? this.missing(wanted.from, wanted.to) : chunk * CHUNK;
+      while (from !== undefined) {
+        const answer = await this.ask({ from, limit: end - from }, this.over.signal);
+        const next = Math.min(end, Math.max(answer.next, (answer.lines.at(-1)?.number ?? -1) + 1));
+        this.keep(answer.lines);
+        // Without progress the server has nothing more, whatever the page says.
+        this.noteGaps(from, next > from ? next : wanted.to, answer.lines);
+        this.setTrouble(undefined);
+        this.touch();
+        from = this.missing(wanted.from, wanted.to);
+      }
     } catch (error) {
       this.failed(error);
     } finally {
       this.flights.delete(chunk);
     }
+  }
+
+  /** Lines have numbers without gaps. What is missing between `from` and `to` is damaged. */
+  private noteGaps(from: number, to: number, lines: readonly LogLine[]) {
+    let next = from;
+    for (const { number } of lines) {
+      if (number > next) this.noteDamage({ from: next, to: number });
+      next = Math.max(next, number + 1);
+    }
+    if (to > next) this.noteDamage({ from: next, to });
+  }
+
+  private noteDamage(lines: Lines) {
+    let { from, to } = lines;
+    const apart = this.damaged.filter((one) => {
+      if (one.to < from || one.from > to) return true;
+      from = Math.min(from, one.from);
+      to = Math.max(to, one.to);
+      return false;
+    });
+    this.damaged = [...apart, { from, to }].sort((a, b) => a.from - b.from);
   }
 
   private keep(lines: readonly LogLine[]) {
@@ -229,8 +281,9 @@ export class Log {
   }
 
   private take({ lines, next }: Answer) {
-    if (lines.length === 0) return;
+    if (lines.length === 0 && next <= this.known) return;
     this.keep(lines);
+    this.noteGaps(this.known, next, lines);
     const marks: Mark[] = [];
     for (const line of lines) {
       const mark = markOf(line);

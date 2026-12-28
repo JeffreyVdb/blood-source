@@ -20,6 +20,8 @@ namespace bs.actions
 /// Runs of a repository that are not done, and of those that wait for approval. A stranger can only use up the second.
 pub const MOST_OPEN: i64 = 500
 pub const MOST_UNAPPROVED: i64 = 100
+/// How often one run can be run again, as on GitHub.
+pub const MOST_AGAIN: i64 = 50
 pub const MOST_JOBS: u64 = 512
 pub const MOST_ENTRIES: u64 = 256
 /// How many runs can start each other.

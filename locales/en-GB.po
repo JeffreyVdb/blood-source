@@ -13041,7 +13041,7 @@ msgstr ""
 
 #. Why a job failed.
 msgctxt "actions-words.reasonTooLong"
-msgid "It took longer than it may."
+msgid "It took longer than it was allowed to."
 msgstr ""
 
 #. Why a job was cancelled. A runner is the machine that does jobs.
@@ -13124,30 +13124,38 @@ msgctxt "actions-words.waitsMatrix"
 msgid "It waits for its turn, because its workflow lets only some of these jobs run at once."
 msgstr ""
 
-#. Why a job waits. A runner is a machine that does jobs.
+#. Why a job waits. A runner is a machine that does jobs. What helps follows.
 msgctxt "actions-words.waitsNoRunner"
-msgid "There is no runner yet, so nothing can do this job. <link>Add a machine as a runner.</link>"
+msgid "There is no runner yet, so nothing can do this job."
 msgstr ""
 
-#. Why a job waits. <labels/> are one or more names such as ubuntu-latest. “runs-on” is a word in the file of the workflow and stays as it is.
+#. Why a job waits. <labels/> are names such as ubuntu-latest. What helps follows.
 msgctxt "actions-words.waitsNoLabels"
-msgid "No runner has the label <labels/>. <link>Give a runner this label</link>, or change “runs-on” in the workflow."
-msgstr ""
+msgid "No runner has the label <labels/>."
+msgid_plural "No runner has all {count} labels: <labels/>."
+msgstr[0] ""
+msgstr[1] ""
 
-#. Why a job waits. From outside: from somebody who may not write here.
+#. Why a job waits. From outside: from somebody who may not write here. <labels/> are names such as ubuntu-latest. What helps follows.
 msgctxt "actions-words.waitsNoOutside"
-msgid "No runner with the label <labels/> takes jobs from outside. <link>Let one do so</link>, or run it on a branch of this repository."
-msgstr ""
+msgid "No runner with the label <labels/> takes jobs from outside."
+msgid_plural "No runner with all {count} labels takes jobs from outside: <labels/>."
+msgstr[0] ""
+msgstr[1] ""
 
-#. Why a job waits.
+#. Why a job waits. <labels/> are names such as ubuntu-latest. What helps follows.
 msgctxt "actions-words.waitsPaused"
-msgid "Every runner with the label <labels/> is paused. <link>Let one go on.</link>"
-msgstr ""
+msgid "Every runner with the label <labels/> is paused."
+msgid_plural "Every runner with all {count} labels is paused: <labels/>."
+msgstr[0] ""
+msgstr[1] ""
 
-#. Why a job waits. The runners are switched off or have no network.
+#. Why a job waits. The runners are switched off or have no network. <labels/> are names such as ubuntu-latest. What helps follows.
 msgctxt "actions-words.waitsOffline"
-msgid "No runner with the label <labels/> has been heard of in the last minutes. <link>See which ones there are</link>, and start the machine."
-msgstr ""
+msgid "No runner with the label <labels/> has been heard of in the last 3 minutes."
+msgid_plural "No runner with all {count} labels has been heard of in the last 3 minutes: <labels/>."
+msgstr[0] ""
+msgstr[1] ""
 
 #. Why a job waits.
 msgctxt "actions-words.waitsTurn"
@@ -13458,19 +13466,19 @@ msgstr ""
 
 #. Before a list of files.
 msgctxt "actions-approval.changesFiles"
-msgid "It changes a workflow:"
-msgid_plural "It changes {count} workflows:"
+msgid "It changes a workflow or action file:"
+msgid_plural "It changes {count} workflow or action files:"
 msgstr[0] ""
 msgstr[1] ""
 
 #. Of a change by somebody who may not write here.
 msgctxt "actions-approval.noFiles"
-msgid "It changes no workflow. What the workflows run can still be different, such as a script or a test."
+msgid "It changes no workflow or action file. What the workflows run can still be different, such as a script or a test."
 msgstr ""
 
 #. Of a change by somebody who may not write here.
 msgctxt "actions-approval.unknownFiles"
-msgid "The server couldn’t find out which workflows it changes. Look at the whole change."
+msgid "The server couldn’t find out which workflow or action files it changes. Look at the whole change."
 msgstr ""
 
 #. A link to the files of a merge request.
@@ -13483,14 +13491,14 @@ msgctxt "actions-approval.once"
 msgid "Approve and run"
 msgstr ""
 
-#. On a button: let everything that this person does here run from now on.
+#. On a button: a window opens that asks whether everything that this person does here may run from now on. {person} is a name, and the name of the account after it.
 msgctxt "actions-approval.always"
 msgid "Always trust {person}"
 msgstr ""
 
 #. Below the two buttons “Approve and run” and “Always trust …”.
 msgctxt "actions-approval.trustAbout"
-msgid "Your approval is for this commit only. Somebody whom you trust needs none from now on. You can take that back in the settings."
+msgid "Your approval is for this commit only. Somebody whom you trust needs none from now on. That can be taken back in the settings."
 msgstr ""
 
 #. Said for a moment.
@@ -13533,14 +13541,14 @@ msgctxt "actions-log.foundMore"
 msgid "{number} of more than {all}"
 msgstr ""
 
-#. For screen readers, on a button: to the place before, of those that a search found.
+#. For screen readers, on a button: to the one before, of those that a search found.
 msgctxt "actions-log.before"
-msgid "Place before"
+msgid "Previous match"
 msgstr ""
 
-#. For screen readers, on a button: to the next of the places that a search found.
+#. For screen readers, on a button: to the next of those that a search found.
 msgctxt "actions-log.after"
-msgid "Next place"
+msgid "Next match"
 msgstr ""
 
 #. On a button that switches the time before each line on and off.
@@ -13555,7 +13563,7 @@ msgstr ""
 
 #. On a button.
 msgctxt "actions-log.unfoldAll"
-msgid "Open all steps"
+msgid "Unfold all steps"
 msgstr ""
 
 #. On a button: as a file with text.
@@ -13712,9 +13720,9 @@ msgctxt "run.again"
 msgid "Run again"
 msgstr ""
 
-#. In a menu below “Run again”.
+#. In a menu below “Run again”: only those jobs.
 msgctxt "run.againFailed"
-msgid "Only what didn’t pass"
+msgid "What failed or was cancelled, and what needs it"
 msgstr ""
 
 #. In a menu below “Run again”.
@@ -13722,7 +13730,7 @@ msgctxt "run.againAll"
 msgid "All jobs"
 msgstr ""
 
-#. On a button. The jobs that need it run again too.
+#. On a button. No other job needs this one.
 msgctxt "run.againOne"
 msgid "Run this job again"
 msgstr ""
@@ -13844,7 +13852,7 @@ msgstr ""
 
 #. Below a list of files that is cut off.
 msgctxt "run.moreArtifacts"
-msgid "There are more. The API has them all."
+msgid "There are more. The API has them all, at <address/>."
 msgstr ""
 
 #. Below a run.
@@ -13901,12 +13909,12 @@ msgstr ""
 
 #. On a button: runs of this person wait for an approval again.
 msgctxt "repository-settings.distrust"
-msgid "Ask again"
+msgid "Stop trusting"
 msgstr ""
 
-#. For screen readers, on the button “Ask again”.
+#. For screen readers, on the button “Stop trusting”.
 msgctxt "repository-settings.distrustOne"
-msgid "Ask again before runs of {name}"
+msgid "Stop trusting {name}"
 msgstr ""
 
 #. Said for a moment.
@@ -13963,9 +13971,9 @@ msgctxt "secrets.secrets"
 msgid "Secrets"
 msgstr ""
 
-#. Below the heading “Secrets”. Another sentence follows, about where these are used.
+#. Below the heading “Secrets”. Another sentence follows, about where these are used. pull_request_target is a word in the file of a workflow and stays as it is.
 msgctxt "secrets.secretsAbout"
-msgid "Workflows can use a secret, such as a key for another server. Nobody can see it again, and logs show *** in its place. Runs from outside never get one."
+msgid "Workflows can use a secret, such as a key for another server. Nobody can see it again, and logs show *** in its place, unless it is shorter than 3 bytes. Runs from outside get none. A run for pull_request_target does, once somebody has approved it."
 msgstr ""
 
 #. After secrets.secretsAbout, in the settings of a repository.
@@ -14018,9 +14026,9 @@ msgctxt "secrets.archived"
 msgid "This repository is archived, so nothing can change here."
 msgstr ""
 
-#. Below lists that are cut off.
+#. Below lists that are cut off. Both are addresses.
 msgctxt "secrets.more"
-msgid "There are more than this page shows. The API has them all."
+msgid "There are more than this page shows. The API has them all, at <secrets/> and <variables/>."
 msgstr ""
 
 #. When a secret got its value. <time/> is a time such as “3 days ago”.
@@ -14028,9 +14036,9 @@ msgctxt "secrets.setAt"
 msgid "Set <time/>"
 msgstr ""
 
-#. At a secret that has no value.
+#. At a secret that has no value. “Replace” is the button beside it.
 msgctxt "secrets.hasNoValue"
-msgid "Only the name came along when this was imported. Set the value anew."
+msgid "Only the name came along when this was imported. Set its value with “Replace”."
 msgstr ""
 
 #. In place of the value of a variable.
@@ -14093,9 +14101,9 @@ msgctxt "secrets.saved"
 msgid "{name} is saved."
 msgstr ""
 
-#. Said for a moment, of a secret with one or two characters.
-msgctxt "secrets.savedShort"
-msgid "{name} is saved. It is so short that logs can’t hide it."
+#. On the page, after a secret with such a short value was saved. {name} is its name.
+msgctxt "secrets.tooShort"
+msgid "Logs can’t hide {name}, because its value is shorter than 3 bytes. Use a longer one."
 msgstr ""
 
 #. The label of a field.
@@ -14190,7 +14198,7 @@ msgstr ""
 
 #. Below a list that is cut off.
 msgctxt "runners.more"
-msgid "There are more than this page shows. The API has them all."
+msgid "There are more than this page shows. The API has them all, at <address/>."
 msgstr ""
 
 #. A heading.
@@ -14367,12 +14375,12 @@ msgstr ""
 
 #. On a button: a paused machine takes jobs again.
 msgctxt "runners.goOn"
-msgid "Go on"
+msgid "Resume"
 msgstr ""
 
 #. For screen readers, on a button. {name} is a machine.
 msgctxt "runners.goOnOne"
-msgid "Go on: {name}"
+msgid "Resume {name}"
 msgstr ""
 
 #. Said for a moment. {name} is a machine.
@@ -14400,9 +14408,9 @@ msgctxt "runners.removeIt"
 msgid "Remove the runner"
 msgstr ""
 
-#. Before a machine is removed. “blood-source runner remove” is a command and stays as it is.
+#. Before a machine is removed. <command/> is a command.
 msgctxt "runners.removeAbout"
-msgid "What it does now is lost, and those jobs fail. On the machine itself, blood-source runner remove takes everything away."
+msgid "The jobs that it does now fail, and its secret stops working. This cannot be undone. On the machine itself, <command/> takes everything away."
 msgstr ""
 
 #. Said for a moment. {name} is a machine.
@@ -14445,9 +14453,9 @@ msgctxt "runners.add"
 msgid "Add a runner"
 msgstr ""
 
-#. Below “Add a runner”. blood-source is the name of a program.
+#. Below “Add a runner”. blood-source is the name of a program, and Podman of another.
 msgctxt "runners.addAbout"
-msgid "On a Linux machine, put the program blood-source of version {version} into a directory, and paste one command there. It says what it is going to do, and asks first."
+msgid "This needs a Linux machine with Podman. Put the program blood-source of version {version} into a directory there, and run one command in that directory. It says what it is going to do, and asks first."
 msgstr ""
 
 #. On a button: a command to paste on a machine appears.
@@ -14462,10 +14470,10 @@ msgstr ""
 
 #. The first words above a command.
 msgctxt "runners.pasteThis"
-msgid "Paste this on the machine."
+msgid "Paste this on the machine, in the directory of the program."
 msgstr ""
 
-#. After “Paste this on the machine.”
+#. After “Paste this on the machine, in the directory of the program.”
 msgctxt "runners.pasteAbout"
 msgid "It is for one machine, and works for one hour. Everybody who has it can add one, so keep it to yourself."
 msgstr ""
@@ -14506,3 +14514,118 @@ msgid "{count} more waits."
 msgid_plural "{count} more wait."
 msgstr[0] ""
 msgstr[1] ""
+
+#. In place of “… may not write here, and this change says …” at a run that is not kept apart, such as one for pull_request_target. A warning.
+msgctxt "actions-approval.aboutInside"
+msgid "<person/> may not write here, but caused this run of a workflow that is in your repository. Once you approve it, it has your secrets and may write to this repository. If the workflow runs code of the change, such as its tests or its build, you hand both to its author. Look at the workflow and at the change first."
+msgstr ""
+
+#. The same when nobody knows who it was.
+msgctxt "actions-approval.insideNobody"
+msgid "Somebody who may not write here caused this run of a workflow that is in your repository. Once you approve it, it has your secrets and may write to this repository. If the workflow runs code of the change, such as its tests or its build, you hand both to its author. Look at the workflow and at the change first."
+msgstr ""
+
+#. The title of a window. {person} is a name, and the name of the account after it.
+msgctxt "actions-approval.trustTitle"
+msgid "Always trust {person}?"
+msgstr ""
+
+#. In the window “Always trust …?”.
+msgctxt "actions-approval.trustWhat"
+msgid "All later runs that {person} causes in this repository begin without approval, also those that change workflows. This run begins now."
+msgstr ""
+
+#. In the window “Always trust …?”.
+msgctxt "actions-approval.trustBack"
+msgid "This can be taken back in the settings of the repository, under Actions."
+msgstr ""
+
+#. On the button in the window “Always trust …?”.
+msgctxt "actions-approval.trust"
+msgid "Trust and run"
+msgstr ""
+
+#. What caused a run of Actions: the same as “Merge request”, but what runs is the workflow of the base branch, with its rights. The number of the merge request follows.
+msgctxt "actions-words.eventMergeBase"
+msgid "Merge request, base workflow"
+msgstr ""
+
+#. After “There is no runner yet …”, for those who can do that.
+msgctxt "actions-words.doNoRunner"
+msgid "<link>Add a machine as a runner.</link>"
+msgstr ""
+
+#. After “There is no runner yet …”, for those who can’t do that.
+msgctxt "actions-words.askNoRunner"
+msgid "An administrator of this repository can add one."
+msgstr ""
+
+#. After “No runner has the label …”, for those who can do that. “runs-on” is a word in the file of the workflow and stays as it is.
+msgctxt "actions-words.doNoLabels"
+msgid "<link>Change the labels of a runner</link>, or change “runs-on” in the workflow."
+msgstr ""
+
+#. After “No runner has the label …”, for those who can’t change runners. “runs-on” is a word in the file of the workflow and stays as it is.
+msgctxt "actions-words.askNoLabels"
+msgid "Change “runs-on” in the workflow, or ask an administrator of this repository to change the labels of a runner."
+msgstr ""
+
+#. After “No runner … takes jobs from outside”, for those who can do that.
+msgctxt "actions-words.doNoOutside"
+msgid "<link>Allow a runner to take jobs from outside</link>, or run it on a branch of this repository."
+msgstr ""
+
+#. After “No runner … takes jobs from outside”, for those who can’t do that. “Them” are the jobs.
+msgctxt "actions-words.askNoOutside"
+msgid "An administrator of this repository can allow a runner to take them."
+msgstr ""
+
+#. After “Every runner … is paused”, for those who can do that.
+msgctxt "actions-words.doPaused"
+msgid "<link>Resume one.</link>"
+msgstr ""
+
+#. After “Every runner … is paused”, for those who can’t do that.
+msgctxt "actions-words.askPaused"
+msgid "An administrator of this repository can resume one."
+msgstr ""
+
+#. After “No runner … has been heard of …”, for those who can see the list.
+msgctxt "actions-words.doOffline"
+msgid "<link>See which ones there are</link>, and start the machine."
+msgstr ""
+
+#. After “No runner … has been heard of …”, for those who can’t see the list.
+msgctxt "actions-words.askOffline"
+msgid "Ask an administrator of this repository to start one."
+msgstr ""
+
+#. In a window that starts workflows, in place of the form.
+msgctxt "actions-start.allOff"
+msgid "Every workflow here that can be started by hand is switched off. <link>Switch one on</link> first."
+msgstr ""
+
+#. On a button. Other jobs need this one, and run again too.
+msgctxt "run.againNeeded"
+msgid "Run this job and what needs it again"
+msgstr ""
+
+#. On a button, at a job in a workflow that another one calls: all jobs of that call run again.
+msgctxt "run.againCall"
+msgid "Run the whole call again"
+msgstr ""
+
+#. In the log, in place of a line that the server cannot read any more.
+msgctxt "actions-log.damagedLine"
+msgid "[line {number} is damaged]"
+msgstr ""
+
+#. In the log, in place of each of several lines that the server cannot read any more.
+msgctxt "actions-log.damagedLines"
+msgid "[lines {from} to {to} are damaged]"
+msgstr ""
+
+#. {most} is a number.
+msgctxt "errors.run-again-too-often"
+msgid "This run was run again {most} times, and that is the most. Start a new one."
+msgstr ""

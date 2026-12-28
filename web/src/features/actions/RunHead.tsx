@@ -24,7 +24,8 @@ interface Data {
   run: RunLine;
   may: MayAct;
   attempt: number;
-  attempts: Attempt[];
+  /** Only the page of the run has them. */
+  attempts?: Attempt[];
 }
 
 /** What a run is, how it stands, and what can be done with it. On the page of a job, that comes below. */
@@ -216,8 +217,9 @@ export function RunHead(props: {
 /** All attempts of a run that ran more than once, the last one first. */
 function Attempts(props: { data: Data }) {
   const location = useLocation();
+  const all = () => props.data.attempts ?? [];
   return (
-    <Show when={props.data.attempts.length > 1}>
+    <Show when={all().length > 1}>
       <Menu
         class="as-link act-attempts"
         button={
@@ -227,7 +229,7 @@ function Attempts(props: { data: Data }) {
           </>
         }
       >
-        <For each={[...props.data.attempts].reverse()} keyed={(one) => one.attempt}>
+        <For each={[...all()].reverse()} keyed={(one) => one.attempt}>
           {(one) => (
             <a
               class="pick"

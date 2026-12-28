@@ -111,3 +111,146 @@ test "a run in short, trust, and the settings of Actions" {
         }
     }
 }
+
+test "a run with many jobs, in short and one by one" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("web")?
+        defer { tmp.close()? }
+        let store = bs.store.open(tmp.join("data")?, .{ readers: 1 })?
+        defer bs.store.Store.close(move store)
+        let v = settle_village(store.handle(), tmp.join("data")?)?
+        let t = v.town.clone()
+        let (id, _) = ids_in(t, "vault")
+        provide { bs.store.Database(t.db) } {
+            // 130 passed, 8 failed, one failed and may do so, and two wait. Those that need somebody are at the end.
+            let _ = sql"WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 141)
+                INSERT INTO jobs (run_id, repository_id, owner_id, attempt, place, key, name, state, result, is_forgiven, timeout_ms)
+                SELECT $id, $id, (SELECT owner_id FROM repositories WHERE id = $id), 1, i, 'j' || i, 'j' || i, iif(i > 139, 'waiting', 'done'),
+                    CASE WHEN i > 139 THEN NULL WHEN i > 130 THEN 'failure' ELSE 'success' END, i = 139, 1 FROM n".exec()?
+            let _ = sql"UPDATE runs SET approved_at = 1, is_admitted = 1 WHERE id = $id".exec()?
+        }
+        let brief = expect(t, v.dave, "GET", "$OUR_ACTIONS/runs/1/brief", "", 200)?
+        let places = [std.num.parse_i64(field("\"place\":$part", "place")) ?? -1 for part in brief.split("\"place\":")[1..brief.split("\"place\":").len()]]
+        assert places.len() == 100 && places[0..12] == [131, 132, 133, 134, 135, 136, 137, 138, 0, 140, 141, 139]
+        assert brief.contains("8 jobs failed, and the first 5 show") && brief.contains("There are 142 jobs, and 42 are not here: 42 success. All are at /api/v1/repos/bob/vault/actions/runs/$id/jobs.")
+        // One that is not in the brief is there by itself.
+        assert !places.contains(120) && field(expect(t, v.dave, "GET", "$OUR_ACTIONS/runs/1/jobs/120", "", 200)?, "name") == "j120"
+        assert expect(t, v.dave, "GET", "$OUR_ACTIONS/runs/1/jobs/140", "", 200)?.contains(r#""state":"waiting","waits":"There is no runner"#)
+        for path in ["runs/1/jobs/142", "runs/2/jobs/0"] { let _ = expect(t, v.dave, "GET", "$OUR_ACTIONS/$path", "", 404)? }
+
+        // More that wait than there is room for: they are left out, and nobody hears that they passed.
+        provide { bs.store.Database(t.db) } { let _ = sql"UPDATE jobs SET state = 'waiting', result = NULL WHERE run_id = $id AND place BETWEEN 1 AND 120".exec()? }
+        assert expect(t, v.dave, "GET", "$OUR_ACTIONS/runs/1/brief", "", 200)?.contains("42 are not here: 31 waiting, 1 failure, 10 success") == false
+        assert expect(t, v.dave, "GET", "$OUR_ACTIONS/runs/1/brief", "", 200)?.contains("42 are not here: 1 failure, 31 waiting, 10 success.")
+    }
+}
+
+test "a log with long lines and with damage" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("web")?
+        defer { tmp.close()? }
+        let store = bs.store.open(tmp.join("data")?, .{ readers: 1 })?
+        defer bs.store.Store.close(move store)
+        let v = settle_village(store.handle(), tmp.join("data")?)?
+        let t = v.town.clone()
+        let (id, _) = ids_in(t, "vault")
+        let l = bs.store.Layout.new(t.data)
+        let long = "x".repeat(60_000)
+        // Line 0 is there already. Then 40 long ones, 2 short ones that get damaged, one that does not, and one more damaged one at the end.
+        let ends: Vec<u64> = []
+        provide { bs.store.Database(t.db), bs.logs.Memory.Live, bs.logs.Logs.On(l) } {
+            for i in 1..41i64 { let _ = bs.logs.Logs.append(id, i, [bs.logs.Line { at: 1, step: 0, text: long.clone() }])? }
+            let last: Vec<(i64, str)> = [(41, "a"), (43, "c"), (45, "d")]
+            for (first, text) in last {
+                ends.push(std.sys.Fs.stat(l.log(id))?.len)
+                let _ = bs.logs.Logs.append(id, first, [bs.logs.Line { at: 1, step: 0, text: text.clone() }, bs.logs.Line { at: 1, step: 0, text: text.clone() }])?
+            }
+            let _ = bs.logs.Logs.complete(id, .None)?
+        }
+        let bytes = std.sys.Fs.read(l.log(id))?
+        for at in [ends[0], ends[2]] { bytes[at + 60] = bytes[at + 60] ^ 1 }
+        std.sys.Fs.write(l.log(id), bytes)?
+
+        // Everything that is found comes, a megabyte at a time, and nothing twice.
+        let (from, found, asked): (i64, Vec<i64>, u64) = (0, [], 0)
+        while from < 41 && asked < 10 {
+            let part = expect(t, v.dave, "GET", "$OUR_ACTIONS/jobs/$id/lines?q=xx&from=$from", "", 200)?
+            assert part.len() < 1_100_000
+            for one in part.split("{\"number\":")[1..part.split("{\"number\":").len()] { found.push(std.num.parse_i64(field("\"number\":$one", "number")) ?? -1) }
+            from = std.num.parse_i64(field(part, "next")) ?? 99
+            asked += 1
+        }
+        assert found == [i for i in 1..41i64] && asked == 3
+
+        // With words to look for, `tail` counts what was found.
+        let of_job = "/api/v1/repos/bob/vault/actions/jobs/$id/logs"
+        assert expect(t, v.dave, "GET", "$of_job?q=x&tail=3&from=2&format=ndjson", "", 200)?.split("\n").len() == 4
+        assert expect(t, v.dave, "GET", "$of_job?q=one&tail=1", "", 200)?.split("\n").len() == 2 && expect(t, v.dave, "GET", "$of_job?q=c&tail=9&format=ndjson", "", 200)?.split("\n").len() == 3
+        assert expect(t, v.dave, "GET", "$of_job?q=c&tail=0", "", 200)? == ""
+
+        // Lines without damage have a number too, and the text says it as the page does.
+        let text = expect(t, v.dave, "GET", "$of_job?from=41", "", 200)?
+        assert text == "[lines 42 to 43 are damaged]\n1970-01-01T00:00:00.001Z c\n1970-01-01T00:00:00.001Z c\n[lines 46 to 47 are damaged]\n"
+    }
+}
+
+test "an approval is for the commit that is proposed now, and pages show what is so now" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("web")?
+        defer { tmp.close()? }
+        let store = bs.store.open(tmp.join("data")?, .{ readers: 1 })?
+        defer bs.store.Store.close(move store)
+        let v = settle_village(store.handle(), tmp.join("data")?)?
+        let t = v.town.clone()
+        let (id, _) = ids_in(t, "vault")
+        let api = "/api/v1/repos/bob/vault"
+        let tip = field(expect(t, t.bob, "GET", "$api/branches/topic", "", 200)?.split("\"commit\":")[1], "id")
+        let (approved, old) = provide { bs.store.Database(t.db) } {
+            let out: Vec<i64> = []
+            for number in [2i64, 3] {
+                let made = bs.work.insert(sql"INSERT INTO runs (repository_id, number, path, name, title, content, workflow_commit, event, payload,
+                    commit_id, status_commit, ref, is_outside, state, created_at, issue_id)
+                    SELECT $id, $number, 'b.yml', 'b', 'b', '', '', 'pull_request', '{}', $tip, $tip, '', 1, 'blocked', 1, id FROM issues WHERE repository_id = $id AND number = 1 RETURNING id")?
+                out.push(made)
+            }
+            (out[0], out[1])
+        }
+        assert page_of(t, v.erin, "/bob/vault/actions/runs/2", 200)?.contains(r#""why":"approval""#)
+        let _ = expect(t, v.erin, "POST", "$OUR_ACTIONS/runs/2/approve", "{\"commit\":\"$tip\"}", 204)?
+        // A page asked for a second time is the new one, also for whoever says what they have.
+        assert !page_of(t, v.erin, "/bob/vault/actions/runs/2", 200)?.contains(r#""why":"approval""#)
+
+        // Somebody looks at run 3. Then a push arrives, and the approval of what they saw is refused, although nobody has followed the push yet.
+        let _ = expect(t, t.bob, "POST", "$api/contents/more.txt", r#"{"content":"b25lCg==","branch":"topic"}"#, 201)?
+        assert field(expect(t, v.erin, "POST", "$OUR_ACTIONS/runs/3/approve", "{\"commit\":\"$tip\"}", 409)?, "code") == "run-other-commit"
+        let _ = expect(t, v.erin, "POST", "$api/actions/runs/$old/approve", "", 409)?
+        provide { bs.store.Database(t.db) } {
+            assert bs.work.number(sql"SELECT count(*) FROM runs WHERE id = $old AND approved_at IS NULL")? == 1 && bs.work.number(sql"SELECT count(*) FROM runs WHERE id = $approved AND approved_at IS NOT NULL")? == 1
+        }
+
+        // The checks of a merge request, and of a job, with what a browser has kept.
+        let head = field(expect(t, t.bob, "GET", "$api/branches/topic", "", 200)?.split("\"commit\":")[1], "id")
+        for state in ["pending", "failure"] {
+            let _ = expect(t, v.erin, "POST", "$api/statuses/$head", "{\"state\":\"$state\",\"context\":\"build\"}", 201)?
+            assert page_of(t, v.dave, "/bob/vault/pulls/1", 200)?.contains("\"state\":\"$state\"")
+        }
+        let tag: str = ""
+        for (state, result) in [("running", "null"), ("done", "\"failure\"")] {
+            provide { bs.store.Database(t.db) } { let _ = sql"UPDATE jobs SET state = $state, result = iif($state = 'done', 'failure', NULL) WHERE id = $id".exec()? }
+            let path = "$PAGES/bob/vault/actions/runs/1/jobs/0"
+            let (status, new, text) = known_page(t, v.dave, path, tag)?
+            assert status == 200 && text.contains("\"state\":\"$state\",\"result\":$result")
+            let (again, _, _) = known_page(t, v.dave, path, new)?
+            assert again == 304
+            tag = new.clone()
+        }
+    }
+}
+
+/// The status, the tag and the body of a page, for a browser that has it with `tag`.
+priv fn known_page(t: Town, who: Who, path: str, tag: str) -> (u16, str, str) needs {
+    httpd.Io, csqlite.Sys, bs.assets.Packed, std.Log, std.sys.Random, std.sys.Clock, bs.secrets.Secrets, bs.vcs.Host,
+} fails { http.RouteConflict } {
+    let r = ask_in(httpd.Request.new("GET", path).with_header(who.header, who.value).with_header("If-None-Match", tag), t.db, t.data)?
+    (r.status, r.header("ETag") ?? "", r.text().clone())
+}

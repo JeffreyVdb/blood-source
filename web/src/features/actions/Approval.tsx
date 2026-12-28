@@ -1,4 +1,4 @@
-import { lazy, Loading, Show } from 'solid-js';
+import { createSignal, lazy, Loading, Show } from 'solid-js';
 import * as t from '#texts/actions-approval';
 import type { Repo } from '../../api/shapes';
 import type { RunLine } from '../../api/shapes-actions';
@@ -7,7 +7,10 @@ import { FormError } from '../../design/Field';
 import { Icon } from '../../design/Icon';
 import { nameOf } from '../discussion/AvatarRow';
 import { Person } from '../discussion/Person';
+import { forget } from '../../api/page';
+import { repoAddress } from '../../app/addresses';
 import { createAct } from '../settings/act';
+import { Confirm } from '../settings/parts';
 import { Paths } from './parts';
 import { changeRuns, ours } from './places';
 
@@ -32,19 +35,22 @@ export function Approval(props: {
 }) {
   const { run, busy, error } = createAct();
   const by = () => props.runs[0]?.by ?? null;
-  const approve = (trust: boolean) => {
+  const [isTrusting, setTrusting] = createSignal(false);
+  /** One of them has secrets and may write, once it runs: the workflow is that of the base branch. */
+  const isInside = () => props.runs.some(({ outside }) => !outside);
+  const approve = async (trust: boolean) => {
     const { repo, runs } = props;
-    return run(
-      trust ? 'trust' : 'once',
-      async () => {
-        for (const [index, { number, commit }] of runs.entries()) {
-          // To trust somebody once is enough.
-          const body = { commit, trust: trust && index === 0 };
-          await changeRuns(repo, 'POST', `${ours(repo)}/runs/${number}/approve`, body);
-        }
-      },
-      t.approved,
-    );
+    try {
+      for (const [index, { number, commit }] of runs.entries()) {
+        // To trust somebody once is enough.
+        const body = { commit, trust: trust && index === 0 };
+        await changeRuns(repo, 'POST', `${ours(repo)}/runs/${number}/approve`, body);
+      }
+    } catch (error) {
+      // Mostly there is another commit by now, and the page shows the old one.
+      void forget(repoAddress(repo));
+      throw error;
+    }
   };
   return (
     <>
@@ -57,11 +63,20 @@ export function Approval(props: {
         </header>
         <div class="panel stack">
           <p class="prose">
-            <Show when={by()} fallback={t.aboutNobody}>
-              {(by) => t.about({ person: () => <Person of={by()} /> })}
+            <Show when={by()} fallback={isInside() ? t.insideNobody : t.aboutNobody}>
+              {(by) =>
+                (isInside() ? t.aboutInside : t.about)({ person: () => <Person of={by()} /> })
+              }
             </Show>
           </p>
-          <Show when={props.paths} fallback={<p class="prose">{t.unknownFiles}</p>}>
+          <Show
+            when={props.paths}
+            fallback={
+              <Show when={props.changes && !isInside()}>
+                <p class="prose">{t.unknownFiles}</p>
+              </Show>
+            }
+          >
             {(paths) => (
               <Show when={paths().length > 0} fallback={<p class="prose">{t.noFiles}</p>}>
                 <div>
@@ -82,23 +97,15 @@ export function Approval(props: {
                 class={['button', { quiet: props.quiet }]}
                 type="button"
                 aria-busy={busy('once') ? 'true' : 'false'}
-                onClick={() => void approve(false)}
+                onClick={() => void run('once', () => approve(false), t.approved)}
               >
                 <Icon name={busy('once') ? 'wait' : 'check'} />
                 {t.once}
               </button>
               <Show when={by()?.account ? by() : null}>
                 {(by) => (
-                  <button
-                    class="button quiet"
-                    type="button"
-                    aria-busy={busy('trust') ? 'true' : 'false'}
-                    onClick={() => void approve(true)}
-                  >
-                    <Show when={busy('trust')}>
-                      <Icon name="wait" />
-                    </Show>
-                    {t.always({ person: nameOf(by()) })}
+                  <button class="button quiet" type="button" onClick={() => setTrusting(true)}>
+                    {t.always({ person: fullName(by()) })}
                   </button>
                 )}
               </Show>
@@ -108,6 +115,20 @@ export function Approval(props: {
           <FormError text={error()} />
         </div>
       </section>
+      <Show when={isTrusting() && by()} keyed>
+        {(by) => (
+          <Confirm
+            title={t.trustTitle({ person: fullName(by) })}
+            action={t.trust}
+            act={() => approve(true)}
+            done={t.approved}
+            onClose={() => setTrusting(false)}
+          >
+            <p>{t.trustWhat({ person: fullName(by) })}</p>
+            <p>{t.trustBack}</p>
+          </Confirm>
+        )}
+      </Show>
       <Show when={props.diff}>
         {(diff) => (
           <Loading fallback={null}>
@@ -118,3 +139,7 @@ export function Approval(props: {
     </>
   );
 }
+
+/** Anybody can call themselves anything, but only one has this account. */
+const fullName = (one: NonNullable<RunLine['by']>) =>
+  one.account && nameOf(one) !== one.account ? `${nameOf(one)} (${one.account})` : nameOf(one);

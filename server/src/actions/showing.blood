@@ -36,7 +36,7 @@ pub struct Attempt { pub attempt: i64, pub result: str, pub mistake: str, pub st
 
 /// What stands around a run.
 @derive(Eq, Show)
-pub struct Setting { pub ties: Vec<Tie>, pub wait: Option<Wait>, pub attempts: Vec<Attempt> }
+pub struct Setting { pub ties: Vec<Tie>, pub wait: Option<Wait> }
 
 /// What somebody has to say to start a workflow by hand.
 pub struct Form {
@@ -85,8 +85,16 @@ priv fn setting_of(repository: i64, number: i64, attempt: i64) -> Setting needs 
         }
         ties.push(Tie { place: j.place, needs: [o.place for o in needed], parent: if above is .Some(a) { .Some(a.place) } else { .None }, wait })
     }
-    let attempts = bs.work.all<Attempt>(sql"SELECT attempt, result, mistake, started_at, finished_at FROM run_attempts WHERE run_id = ${r.id} ORDER BY attempt")?
-    Setting { ties, wait: of_run, attempts }
+    Setting { ties, wait: of_run }
+}
+
+/// The attempts before the last one, in order. There are no more than [[MOST_AGAIN]].
+priv fn attempts_of(run: i64) -> Vec<Attempt> needs { sql.Db } fails { bs.work.Failure } {
+    bs.work.all<Attempt>(sql"SELECT attempt, result, mistake, started_at, finished_at FROM run_attempts WHERE run_id = $run ORDER BY attempt LIMIT $MOST_AGAIN")?
+}
+
+priv fn attempt_of(run: i64, attempt: i64) -> Attempt needs { sql.Db } fails { bs.work.Failure } {
+    bs.work.first<Attempt>(sql"SELECT attempt, result, mistake, started_at, finished_at FROM run_attempts WHERE run_id = $run AND attempt = $attempt")? ?? fail bs.work.Failure.NotFound
 }
 
 priv fn run_wait(r: Run) -> Option<Wait> needs { sql.Db } fails { bs.work.Failure } {

@@ -11,7 +11,7 @@ import { createForm } from '../../app/form';
 import { Dialog } from '../../design/Dialog';
 import { FormError, SelectField, SendButton, TextField } from '../../design/Field';
 import { toast } from '../../design/toast';
-import { changeRuns, fileName, flowName, ours, runAddress, theirs } from './places';
+import { actionsAddress, changeRuns, fileName, flowName, ours, runAddress, theirs } from './places';
 
 const INPUT = 'input-';
 /** Two words of the language of workflows. */
@@ -25,9 +25,16 @@ export default function StartRun(props: { repo: Repo; path?: string; onClose: ()
   const navigate = useNavigate();
   const repo = untrack(() => props.repo);
   const [flows, setFlows] = createSignal<Workflow[]>();
+  /** There are some, but somebody switched them off. */
+  const [areOff, setOff] = createSignal(false);
   const [path, setPath] = createSignal(untrack(() => props.path) ?? '');
   const [ref, setRef] = createSignal(repo.default_branch);
-  const [form, setForm] = createSignal<StartForm>();
+  const [loaded, setLoaded] = createSignal<{ path: string; ref: string; form: StartForm }>();
+  /** Only what the chosen workflow asks for on the chosen branch, and nothing while that loads. */
+  const form = () => {
+    const now = loaded();
+    return now && now.path === path() && now.ref === ref() ? now.form : undefined;
+  };
   const [wrong, setWrong] = createSignal<string>();
   const [branches, setBranches] = createSignal<string[]>([]);
 
@@ -35,6 +42,7 @@ export default function StartRun(props: { repo: Repo; path?: string; onClose: ()
     try {
       const all = await getJson(`${ours(repo)}/workflows`, { read: (json) => json as Workflow[] });
       const usable = all.filter((flow) => flow.by_hand && flow.on);
+      setOff(usable.length === 0 && all.some((flow) => flow.by_hand && !flow.gone));
       setFlows(usable);
       setPath((path) => path || (usable[0]?.path ?? ''));
     } catch (error) {
@@ -51,18 +59,17 @@ export default function StartRun(props: { repo: Repo; path?: string; onClose: ()
     () => ({ path: path(), ref: ref() }),
     ({ path, ref }) => {
       if (!path) return;
+      setWrong(undefined);
       const over = new AbortController();
       const timer = setTimeout(() => {
         const words = new URLSearchParams({ ref });
         const address = `${ours(repo)}/workflows/${encodeURIComponent(path)}/form?${words}`;
         getJson(address, { read: (json) => json as StartForm, signal: over.signal }).then(
           (form) => {
-            setWrong(undefined);
-            setForm(() => form);
+            setLoaded({ path, ref, form });
           },
           (error: unknown) => {
             if (over.signal.aborted) return;
-            setForm(undefined);
             setWrong(isMissing(error) ? t.notOnBranch : inWords(error));
           },
         );
@@ -72,6 +79,12 @@ export default function StartRun(props: { repo: Repo; path?: string; onClose: ()
         over.abort();
       };
     },
+  );
+
+  const toWorkflows = (words: string) => (
+    <a href={`${actionsAddress(repo)}/workflows`} onClick={() => props.onClose()}>
+      {words}
+    </a>
   );
 
   const { busy, at, submit } = createForm<string>({
@@ -84,13 +97,14 @@ export default function StartRun(props: { repo: Repo; path?: string; onClose: ()
     },
     send: async (values) => {
       const { onClose } = untrack(() => ({ ...props }));
+      const { path, ref } = untrack(loaded)!;
       const inputs: Record<string, string> = {};
       for (const { name, type } of form()?.inputs ?? []) {
         const value = values[INPUT + name];
         inputs[name] = type === 'boolean' ? String(value !== undefined) : (value ?? '');
       }
-      const address = `${theirs(repo)}/workflows/${encodeURIComponent(path())}/dispatches`;
-      const body = { ref: ref(), inputs, return_run_info: true };
+      const address = `${theirs(repo)}/workflows/${encodeURIComponent(path)}/dispatches`;
+      const body = { ref, inputs, return_run_info: true };
       const read = (json: unknown) => (json as { run_number: number }).run_number;
       const number = await changeRuns(repo, 'POST', address, body, read);
       onClose();
@@ -105,7 +119,9 @@ export default function StartRun(props: { repo: Repo; path?: string; onClose: ()
         when={flows()?.length !== 0}
         fallback={
           <p class="prose">
-            {t.noneByHand({ code: () => <code>{BY_HAND}</code>, on: () => <code>{WHEN}</code> })}
+            <Show when={!areOff()} fallback={t.allOff({ link: toWorkflows })}>
+              {t.noneByHand({ code: () => <code>{BY_HAND}</code>, on: () => <code>{WHEN}</code> })}
+            </Show>
           </p>
         }
       >

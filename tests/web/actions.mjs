@@ -136,6 +136,15 @@ const finish = (name, result = "success") =>
     ],
   });
 
+const runsOf = async (name) =>
+  (await ask(`/api/v1/repos/ada/${name}/actions/runs`)).workflow_runs;
+/** The numbers of the jobs of the first run, by their names. */
+const jobsOf = async (name) => {
+  const { jobs } = await ask(
+    `/api/blood-source/v1/repos/ada/${name}/actions/runs/1/brief`,
+  );
+  return Object.fromEntries(jobs.map((job) => [job.name, job.place]));
+};
 const line = (page, text) => page.locator(".act-line", { hasText: text });
 /** A page that asks for new lines is never quiet. */
 const visitLive = async (page, name) => {
@@ -457,7 +466,9 @@ describe("the pages of Actions", { concurrency: 4 }, () => {
   inPage("say why a job waits and what to do", {}, async (page) => {
     await visit(page, "/ada/nobody/actions/runs/1");
     await page.getByText("No runner has the label gpu.").waitFor();
-    await page.getByRole("link", { name: "Give a runner this label" }).click();
+    await page
+      .getByRole("link", { name: "Change the labels of a runner" })
+      .click();
     await page.waitForURL("**/ada/nobody/settings/runners");
     await page.getByRole("button", { name: "Change nobody-machine" }).click();
     const dialog = page.getByRole("dialog");
@@ -471,8 +482,107 @@ describe("the pages of Actions", { concurrency: 4 }, () => {
     await page.goBack();
     await page
       .getByText("It waits until a runner has time for it.")
-      .or(page.getByText("No runner with the label gpu has been heard of"))
+      .or(
+        page.getByText(
+          "No runner with the label gpu has been heard of in the last 3 minutes",
+        ),
+      )
       .waitFor();
+  });
+
+  inPage(
+    "say whom to ask when somebody can only wait",
+    { who: "cleo" },
+    async (page) => {
+      await visit(page, "/ada/nobody/actions/runs/1");
+      await page
+        .getByText(
+          /gpu.*Change “runs-on” in the workflow, or ask an administrator|runner has time|Ask an administrator of this repository to start one/,
+        )
+        .waitFor();
+      assert.equal(
+        await page.locator("a[href*='/settings/runners']").count(),
+        0,
+      );
+    },
+  );
+
+  inPage(
+    "send only what the workflow asks for on the chosen branch",
+    { alone: true },
+    async (page) => {
+      let sent = 0;
+      await page.route("**/dispatches", (route) => {
+        sent += 1;
+        return route.abort();
+      });
+      let letGo;
+      await page.route("**/form?ref=other", async (route) => {
+        await new Promise((resolve) => (letGo = resolve));
+        await route.continue();
+      });
+      await visit(page, "/ada/hand/actions");
+      await page.getByRole("button", { name: "Run workflow" }).click();
+      const dialog = page.getByRole("dialog");
+      await dialog.getByLabel("Why").fill("It is Friday");
+      const branch = dialog.getByLabel("Branch or tag");
+      await branch.fill("other");
+      // What the first branch asks for is gone at once, and nothing goes out.
+      assert.equal(await dialog.getByLabel("Why").count(), 0);
+      await branch.press("Enter");
+      await until(() => letGo, "nobody asks for the other form");
+      await branch.press("Enter");
+      assert.equal(sent, 0);
+      letGo();
+      await dialog.getByLabel("Who asked").waitFor();
+      await dialog.getByLabel("Which door").waitFor();
+      await branch.press("Enter");
+      await dialog.getByText("Enter a value.").waitFor();
+      assert.equal(sent, 0);
+    },
+  );
+
+  inPage("show all of a log whose lines are long", {}, async (page) => {
+    const jobs = await jobsOf("odd");
+    await page.goto(`/ada/odd/actions/runs/1/jobs/${jobs.test}`);
+    // They come 17 at a time, and those further down once somebody scrolls there.
+    for (const n of [0, 25])
+      await page.locator(".act-line", { hasText: `long ${n} x` }).waitFor();
+    await page.evaluate(() =>
+      window.scrollTo(0, document.documentElement.scrollHeight),
+    );
+    await page.locator(".act-line", { hasText: "long 59 x" }).waitFor();
+  });
+
+  inPage("say which lines of a log are damaged", {}, async (page) => {
+    const jobs = await jobsOf("odd");
+    let asked = 0;
+    page.on("request", (request) => {
+      if (/lines\?from=\d+&limit=/.test(request.url())) asked += 1;
+    });
+    await visit(page, `/ada/odd/actions/runs/1/jobs/${jobs.lost}`);
+    const step = page.getByRole("button", { name: /Look around/ }).last();
+    if ((await step.getAttribute("aria-expanded")) === "false")
+      await step.click();
+    await line(page, "line number 2").waitFor();
+    await line(page, "line number 6").waitFor();
+    assert.equal(await line(page, "[lines 4 to 6 are damaged]").count(), 3);
+    const before = asked;
+    await page.setViewportSize({ width: 900, height: 500 });
+    await page.setViewportSize(DESKTOP);
+    await page.waitForTimeout(300);
+    assert.equal(asked, before);
+    // The file says the same.
+    const text = await page.evaluate(
+      async (path) => (await fetch(path)).text(),
+      await page
+        .getByRole("link", { name: "Download the log" })
+        .getAttribute("href"),
+    );
+    assert.match(
+      text,
+      /line number 2\n\[lines 4 to 6 are damaged\]\n.*line number 6/,
+    );
   });
 
   inPage("run a workflow by hand", {}, async (page) => {
@@ -502,6 +612,13 @@ describe("the pages of Actions", { concurrency: 4 }, () => {
     await page.getByRole("link", { name: /Attempt 1/ }).click();
     await page.waitForURL("**/runs/1?attempt=1");
     await page.getByText("You are looking at attempt 1.").waitFor();
+    // What was said about the code then belongs to that attempt too.
+    const said = page.getByRole("region", { name: "Annotations" });
+    await said.getByText("One test failed").waitFor();
+    assert.match(
+      await said.getByRole("link", { name: "test" }).getAttribute("href"),
+      /\/jobs\/0\?attempt=1$/,
+    );
     await page
       .getByRole("region", { name: "Jobs" })
       .getByRole("link", { name: "test" })
@@ -546,15 +663,46 @@ describe("the pages of Actions", { concurrency: 4 }, () => {
 
   inPage("let somebody trust a person, and take it back", {}, async (page) => {
     await visit(page, "/ada/trusting/pulls/1");
-    await page.getByRole("button", { name: "Always trust Cleo Marsh" }).click();
+    const trust = page.getByRole("button", {
+      name: "Always trust Cleo Marsh (cleo)",
+    });
+    // One key is not enough, and whoever changes their mind is where they were.
+    await trust.focus();
+    await page.keyboard.press("Enter");
+    const dialog = page.getByRole("dialog", {
+      name: "Always trust Cleo Marsh (cleo)?",
+    });
+    await dialog.getByText("also those that change workflows").waitFor();
+    await checkAxe(page);
+    await page.keyboard.press("Escape");
+    await dialog.waitFor({ state: "detached" });
+    await until(
+      () => trust.evaluate((button) => button === document.activeElement),
+      "the focus is lost",
+    );
+    await page.keyboard.press("Enter");
+    await dialog.getByRole("button", { name: "Trust and run" }).click();
     await page
       .getByRole("region", { name: /waiting for your approval/ })
       .waitFor({ state: "detached" });
     await visit(page, "/ada/trusting/settings/actions");
     await page
-      .getByRole("button", { name: "Ask again before runs of Cleo Marsh" })
+      .getByRole("button", { name: "Stop trusting Cleo Marsh" })
       .click();
     await page.getByText("There is nobody yet.").waitFor();
+  });
+
+  inPage("warn of a run that has secrets", {}, async (page) => {
+    const [run] = await runsOf("target");
+    await visit(page, `/ada/target/actions/runs/${run.run_number}`);
+    await page.getByText("Merge request, base workflow").waitFor();
+    await page.getByText("it has your secrets and may write").waitFor();
+    assert.equal(await page.getByText("none of your secrets").count(), 0);
+    await visit(page, "/ada/target/pulls/1");
+    await page.getByText("it has your secrets and may write").waitFor();
+    // The other kind says the opposite.
+    await visit(page, "/ada/careful/actions/runs/2");
+    await page.getByText("It gets none of your secrets.").waitFor();
   });
 
   inPage(
@@ -635,6 +783,19 @@ describe("the pages of Actions", { concurrency: 4 }, () => {
       await secrets.getByRole("button", { name: "Delete A_KEY" }).click();
       await dialog.getByRole("button", { name: "Delete the secret" }).click();
       await secrets.getByText("There are no secrets yet.").waitFor();
+      // Logs cannot hide a value that is too short. That stays on the page until there is a longer one.
+      await page.getByRole("button", { name: "Add a secret" }).click();
+      await dialog.getByLabel("Name").fill("SHORT");
+      await dialog.getByLabel("Value").fill("ab");
+      await dialog.getByRole("button", { name: "Save" }).click();
+      const warning = secrets.getByText("Logs can’t hide SHORT");
+      await warning.waitFor();
+      await secrets.getByRole("button", { name: "Replace SHORT" }).click();
+      await dialog.getByLabel("Value").fill("long enough");
+      await dialog.getByRole("button", { name: "Save" }).click();
+      await warning.waitFor({ state: "detached" });
+      await secrets.getByRole("button", { name: "Delete SHORT" }).click();
+      await dialog.getByRole("button", { name: "Delete the secret" }).click();
 
       await page.getByRole("button", { name: "Add a variable" }).click();
       await dialog.getByLabel("Name").fill("PLACE");
@@ -658,7 +819,7 @@ describe("the pages of Actions", { concurrency: 4 }, () => {
     );
     await page.getByRole("button", { name: "Pause machines-machine" }).click();
     await page.getByText("Paused", { exact: true }).waitFor();
-    await page.getByRole("button", { name: "Go on: machines-machine" }).click();
+    await page.getByRole("button", { name: "Resume machines-machine" }).click();
     await page.getByText("Online", { exact: true }).waitFor();
     await page.getByRole("button", { name: "Remove machines-machine" }).click();
     await page
@@ -717,6 +878,7 @@ describe("the pages of Actions", { concurrency: 4 }, () => {
     const paths = [
       ["/ada/ending/actions", ".act-runs"],
       ["/ada/ending/actions/runs/1", ".act-facts"],
+      [jobOf("ending"), ".act-facts"],
       [`/ada/ending/commit/${sha}`, ".checks"],
     ];
     const reads = async (word) => {
@@ -727,7 +889,27 @@ describe("the pages of Actions", { concurrency: 4 }, () => {
         }
     };
     await reads(/Running|still running/);
+    // Without loading the page anew: from the list to the run, and back once it is over.
+    await page.goto("/ada/ending/actions");
+    await page
+      .getByRole("list", { name: "Runs" })
+      .getByText("Running", { exact: true })
+      .first()
+      .waitFor();
+    await page.locator(".act-runs a").first().click();
+    await page.waitForURL("**/actions/runs/1");
     await finish("ending", "failure");
+    // Whoever cannot see it hears it.
+    await page.getByRole("status").getByText("Failed").waitFor();
+    await page
+      .getByRole("navigation", { name: /./ })
+      .getByRole("link", { name: "Actions", exact: true })
+      .first()
+      .click();
+    await page.waitForURL("**/ada/ending/actions");
+    const list = page.getByRole("list", { name: "Runs" });
+    await list.getByText("Failed", { exact: true }).first().waitFor();
+    assert.equal(await list.getByText("Running", { exact: true }).count(), 0);
     await reads(/Failed|failed/);
   });
 });

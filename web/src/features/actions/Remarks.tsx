@@ -17,6 +17,8 @@ export function Remarks(props: {
   repo: Repo;
   commit: string;
   number: number;
+  /** The attempt that is on the screen, unless it is the last one. */
+  attempt?: number;
   remarks: Remark[];
   /** Says of which job each is. */
   jobs?: JobLine[];
@@ -54,7 +56,10 @@ export function Remarks(props: {
                   </Show>
                   <Show when={nameOf(one)}>
                     {(name) => (
-                      <a href={jobAddress(props.repo, props.number, one.place)} dir="auto">
+                      <a
+                        href={jobAddress(props.repo, props.number, one.place, props.attempt)}
+                        dir="auto"
+                      >
                         {name()}
                       </a>
                     )}

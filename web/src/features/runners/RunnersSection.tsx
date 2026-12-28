@@ -106,7 +106,7 @@ export default function RunnersSection(props: { data: RunnersData }) {
           </ul>
         </Show>
         <Show when={props.data.machines.more}>
-          <p class="muted">{t.more}</p>
+          <p class="muted">{t.more({ address: () => <code>{place().runners}</code> })}</p>
         </Show>
       </Part>
       <Part title={t.add} about={t.addAbout({ version: props.data.machines.version })}>
@@ -130,7 +130,7 @@ export default function RunnersSection(props: { data: RunnersData }) {
             done={t.isRemoved({ name: one.name })}
             onClose={() => setRemoving(undefined)}
           >
-            <p>{t.removeAbout}</p>
+            <p>{t.removeAbout({ command: () => <code>{REMOVE}</code> })}</p>
           </Confirm>
         )}
       </Show>
@@ -303,6 +303,8 @@ function Stands(props: { of: Machine }) {
     </Show>
   );
 }
+
+const REMOVE = 'sudo blood-source runner remove';
 
 /** Makes a code, and shows the one command with it. */
 function Add(props: { place: Place; site: string }) {

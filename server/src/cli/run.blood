@@ -24,7 +24,7 @@ Only one with "workflow_dispatch" below "on" can be started by hand."#)
 Look at what it changes first: it does what its files say. --commit is the one
 you looked at, and the server refuses if it is another one."#)
     Approve(RunApproveArguments),
-    @cli.Command(help: "Delete a run with its logs and artifacts")
+    @cli.Command(help: "Delete a run with its logs and artifacts. This cannot be undone")
     Delete(RunNumberArguments),
 }
 
@@ -96,9 +96,9 @@ pub struct RunLogArguments {
     pub job: i64,
     @cli.Command(value_name: "N", help: "Only this step")
     pub step: Option<i64>,
-    @cli.Command(value_name: "N", help: "Only the last N lines")
+    @cli.Command(value_name: "N", help: "Only the last N lines, or with --search the last N of those")
     pub tail: Option<i64>,
-    @cli.Command(value_name: "WORDS", help: "Only lines with these words, in any case")
+    @cli.Command(value_name: "WORDS", help: "Only lines with exactly this text. A to Z are the same as a to z")
     pub search: Option<str>,
     pub far: Far,
 }
@@ -109,7 +109,7 @@ pub struct RunStartArguments {
     pub workflow: str,
     @cli.Command(value_name: "NAME", help: "The branch or tag to run it on [default: the default branch]")
     pub ref: Option<str>,
-    @cli.Command(value_name: "NAME=VALUE", help: "What the workflow asks for. Can be there several times")
+    @cli.Command(value_name: "NAME=VALUE", help: "What the workflow asks for. May be repeated")
     pub input: Vec<str>,
     pub output: Output,
     pub far: Far,
@@ -121,7 +121,7 @@ pub struct RunApproveArguments {
     pub number: str,
     @cli.Command(value_name: "COMMIT", help: "The commit that you looked at, in full")
     pub commit: str,
-    @cli.Command(help: "Approve everything of this person from now on")
+    @cli.Command(help: "Let all later runs of this person in this repository begin without approval, also those that change workflows. The settings of the repository can take it back")
     pub trust: bool,
     pub output: Output,
     pub far: Far,
@@ -167,7 +167,7 @@ priv fn run_words(r: SeenRun) -> str {
     }
     for j in r.jobs {
         let .Some(s) = j.failed_step else { continue }
-        out.push("\n\n${j.name}, step ${s.number} (${s.name}) failed${if s.log == "" { "." } else { ". Its log ends with line ${s.first_line + 1} and after:\n${indented(s.log)}" }}")
+        out.push("\n\n${j.name}, step ${s.number} (${s.name}) failed${if s.log == "" { "." } else { ". The end of its log, from line ${s.first_line + 1}:\n${indented(s.log)}" }}")
     }
     if !r.annotations.is_empty() { out.push("\n\nAnnotations:") }
     for a in r.annotations {
@@ -253,9 +253,13 @@ priv fn run_brief(d: Desk, number: i64) -> str needs { Machine } fails { Problem
 priv fn run_id(d: Desk, number: i64) -> i64 needs { Machine } fails { Problem } { understood<SeenRun>(run_brief(d, number)?)?.id }
 
 priv fn job_id(d: Desk, number: i64, place: i64) -> i64 needs { Machine } fails { Problem } {
-    let r = understood<SeenRun>(run_brief(d, number)?)?
-    for j in r.jobs { if j.place == place { return j.id } }
-    fail Problem { what: "\"run show $number\" has no job $place.", next: "Take the number before the name of the job there.", exit: .NotThere }
+    let text = d.forge.ask(.Get, "$OUR_API${d.path()}/actions/runs/$number/jobs/$place", "") catch {
+        e => {
+            if e.exit is .NotThere { e.next = "\"run show $number\" has the numbers of jobs, before their names. ${e.next}" }
+            fail e
+        },
+    }
+    understood<SeenJob>(text.body)?.id
 }
 
 priv fn told_run(d: Desk, number: i64, done: str, output: Output) -> Exit needs { Machine } fails { Problem } {
@@ -323,7 +327,7 @@ priv fn run_command(a: RunArguments) -> Exit needs { Machine } fails { Problem }
             let d = reach_repository(g.far)?
             let what = if g.job is .Some(place) { "jobs/${job_id(d, n, place)?}/rerun" } else { "runs/${run_id(d, n)?}/${if g.failed { "rerun-failed-jobs" } else { "rerun" }}" }
             let _ = d.forge.ask(.Post, "/api/v1${d.path()}/actions/$what", "")?
-            told_run(d, n, "runs again", g.output)?
+            told_run(d, n, "was asked to run again", g.output)?
         },
         .Cancel(c) => {
             let n = number_in(c.number)?
@@ -331,7 +335,7 @@ priv fn run_command(a: RunArguments) -> Exit needs { Machine } fails { Problem }
             if c.job is .Some(place) { let _ = d.forge.ask(.Post, "$OUR_API${d.path()}/actions/runs/$n/jobs/$place/cancel", "")? } else {
                 let _ = d.forge.ask(.Post, "/api/v1${d.path()}/actions/runs/${run_id(d, n)?}/cancel", "")?
             }
-            told_run(d, n, if c.job is .Some(place) { "stops job $place" } else { "stops" }, c.output)?
+            told_run(d, n, if c.job is .Some(place) { "was asked to stop job $place" } else { "was asked to stop" }, c.output)?
         },
         .Approve(p) => {
             let n = number_in(p.number)?

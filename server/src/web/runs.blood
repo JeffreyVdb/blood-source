@@ -12,6 +12,7 @@ priv const CANCEL_JOB: u32 = 5
 priv const TRUSTED: u32 = 6
 priv const TRUST: u32 = 7
 priv const DISTRUST: u32 = 8
+priv const JOB: u32 = 9
 
 /// Of so many jobs that failed the end of the log is in the answer: so many lines, and no more than so many bytes.
 priv const MOST_FAILED: u64 = 5
@@ -20,7 +21,7 @@ priv const TAIL_BYTES: u64 = 6_000
 priv const MOST_LINE: u64 = 1_000
 priv const MOST_REMARKS: i64 = 30
 priv const MOST_SUMMARY: u64 = 4_000
-/// Jobs that passed are only counted if there are more than this.
+/// More jobs than this are only counted, those first that passed.
 priv const MOST_JOBS: u64 = 100
 
 pub fn routes() -> Vec<bs.web.Route> {
@@ -30,6 +31,7 @@ pub fn routes() -> Vec<bs.web.Route> {
         // Its path can stand there, with `%2F` in it.
         bs.web.Route { method: .Get, path: "$base/workflows/{workflow}/form", id: FORM, policy: http.RoutePolicy { encoding: .Encoded } },
         bs.web.Route { method: .Get, path: "$base/runs/{number}/brief", id: BRIEF },
+        bs.web.Route { method: .Get, path: "$base/runs/{number}/jobs/{place}", id: JOB },
         bs.web.Route { method: .Post, path: "$base/runs/{number}/approve", id: APPROVE },
         bs.web.Route { method: .Post, path: "$base/runs/{number}/jobs/{place}/cancel", id: CANCEL_JOB },
         bs.web.Route { method: .Get, path: "$base/trusted", id: TRUSTED },
@@ -39,18 +41,19 @@ pub fn routes() -> Vec<bs.web.Route> {
 }
 
 pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
-    let at = bs.web.repository_at(call, match id { WORKFLOWS | BRIEF => .ReadActions, FORM | CANCEL_JOB => .WriteActions, _ => .ApproveRuns })?
+    let at = bs.web.repository_at(call, match id { WORKFLOWS | BRIEF | JOB => .ReadActions, FORM | CANCEL_JOB => .WriteActions, _ => .ApproveRuns })?
     let (who, repository) = (at.who.clone(), at.it.id)
     match id {
         WORKFLOWS => bs.web.reply_json(mut call, 200, bs.web.page.actions.flow_lines(who, repository)?)?,
         FORM => form(mut call, at)?,
         BRIEF => brief(mut call, at)?,
+        JOB => job(mut call, at)?,
         APPROVE => {
             let b = bs.web.read_json<Approval>(mut call)?
             let number = bs.web.number(call, "number")?
             // Whoever approves says what they looked at: the change can have got another commit meanwhile, and that is another run.
             let .Some(commit) = b.commit else { fail bs.web.refuse(422, .BadField { field: "commit" }) }
-            bs.web.from_work(try bs.actions.Actions.approve(who, repository, number, commit, b.trust ?? false))?
+            approve(who, repository, number, commit, b.trust ?? false)?
             bs.web.reply_nothing(mut call)?
         },
         CANCEL_JOB => {
@@ -72,6 +75,22 @@ pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { h
 
 @derive(std.Json)
 priv struct Approval { commit: Option<str>, trust: Option<bool> }
+
+/// Lets the run `number` begin, for somebody who looked at `commit`.
+///
+/// A push can have arrived since then that nobody has followed yet. So the merge request looks at its branch first: the approval of a commit that
+/// is no longer proposed is refused.
+pub fn approve(who: bs.access.Subject, repository: i64, number: i64, commit: str, trust: bool) needs { bs.web.Services } fails { bs.web.Refusal } {
+    let r = bs.web.from_work(try bs.actions.Actions.run(who, repository, number))?
+    if r.event.starts_with("pull_request") && r.issue is .Some(n) {
+        match try bs.merges.Merges.get(who, repository, n) {
+            // Without a merge request to look at, or without the right to, the run itself says what it is for.
+            .Ok(_) | .Err(.NotFound) | .Err(.Refused(_)) => (),
+            .Err(e) => fail bs.web.refusal_of_work(e),
+        }
+    }
+    bs.web.from_work(try bs.actions.Actions.approve(who, repository, number, commit, trust))?
+}
 
 /// Whose runs need no approval, although they may not write.
 pub fn trusted(who: bs.access.Subject, repository: i64) -> Vec<bs.web.page.PersonShape> needs { bs.web.Services } fails { bs.web.Refusal } {
@@ -155,24 +174,67 @@ priv struct RunBrief {
     cut: Vec<str>,
 }
 
-/// What a run or a job waits for, in one sentence that says what to do.
-priv fn wait_words(w: bs.actions.Wait, names: Vec<str>) -> str {
-    let labels = std.text.join(w.labels, ", ")
+/// What a run or a job waits for, and what helps. Whoever reads it may not be allowed to do that, so it says who is.
+priv fn wait_words(w: bs.actions.Wait, names: Vec<str>, is_outside: bool) -> str {
+    let labels = "the label${if w.labels.len() == 1 { "" } else { "s" }} ${std.text.join(w.labels, ", ")}"
     let run = if w.runs.is_empty() { "another run" } else { "run ${w.runs[0]}" }
+    let places = "the settings of the repository, of its owner or of the server"
     match w.why {
-        "approval" => "It comes from outside and waits until somebody with write access approves it.",
+        "approval" => if is_outside { "It comes from outside and waits until somebody with write access approves it. It gets no secrets." } else {
+            "Somebody from outside caused it, and it waits until somebody with write access approves it. Then it runs with secrets and with the right to write: look first at what it does with their change."
+        },
         "run-group" => "It waits for $run, which has the same concurrency group.",
         "needs" => "It waits for ${std.text.join(names, ", ")}.",
         "group" => "It waits for a job of $run, which has the same concurrency group.",
         "matrix" => "It waits for its turn: the workflow lets only some jobs of this matrix run at once.",
-        "no-runner" => "There is no runner for this repository. Add one in its settings.",
-        "no-labels" => "No runner has the labels $labels. Change runs-on, or add a runner with them.",
-        "no-outside" => "No runner with the labels $labels takes runs from outside.",
-        "paused" => "Every runner with the labels $labels is paused.",
-        "offline" => "No runner with the labels $labels has called in the last minutes. Start one.",
+        "no-runner" => "There is no runner for this repository. An administrator can add one in $places.",
+        "no-labels" => "No runner has $labels. Change runs-on in the workflow, or ask an administrator to give a runner ${if w.labels.len() == 1 { "this label" } else { "these labels" }} in $places.",
+        "no-outside" => "No runner with $labels takes jobs from outside. An administrator can allow that for a runner in $places.",
+        "paused" => "Every runner with $labels is paused. An administrator can resume one in $places.",
+        "offline" => "No runner with $labels has called in the last 3 minutes. Whoever looks after its machine has to start it.",
         "turn" => "It waits until a runner has a place.",
         _ => "The server prepares it.",
     }
+}
+
+/// What needs somebody comes first: what failed, what is not done, what was cancelled or may fail, and the rest.
+priv fn rank_of(j: bs.actions.JobShown) -> u64 {
+    if j.state != "done" { return 1 }
+    match j.result ?? "" { "failure" => if j.is_forgiven { 2 } else { 0 }, "cancelled" => 2, _ => 3 }
+}
+
+priv fn job_brief(j: bs.actions.JobShown, jobs: Vec<bs.actions.JobShown>, s: bs.actions.Setting, url: str,
+    move failed_step: Option<FailedStep>
+) -> JobBrief {
+    let waits: Option<str> = .None
+    if s.ties.find({ t => t.place == j.place }) is .Some(t) && t.wait is .Some(w) { waits = .Some(wait_words(w, [o.name.clone() for o in jobs if w.places.contains(o.place)], false)) }
+    JobBrief {
+        id: j.id, place: j.place, name: j.name.clone(), url: "$url/jobs/${j.place}", state: j.result.clone() ?? j.state.clone(), reason: if j.reason == "" { .None } else { .Some(j.reason.clone()) }, waits,
+        failed_step,
+    }
+}
+
+/// `3 waiting, 400 success`, for jobs that are left out.
+priv fn counted(left: Vec<bs.actions.JobShown>) -> str {
+    let out: Vec<str> = []
+    for state in ["failure", "running", "waiting", "blocked", "cancelled", "success", "skipped"] {
+        let n = [j.place for j in left if (j.result ?? j.state) == state].len()
+        if n > 0 { out.push("$n $state") }
+    }
+    std.text.join(out, ", ")
+}
+
+priv fn run_url(call: httpd.Call, at: bs.web.At, number: i64) -> str needs { bs.web.Services } { "${bs.web.page_url(bs.web.site_url(call), at.it)}/actions/runs/$number" }
+
+/// One job of the last attempt. A run can have more than its brief names.
+priv fn job(mut call: httpd.Call, at: bs.web.At) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal } {
+    let (who, repository, number, place) = (at.who.clone(), at.it.id, bs.web.number(call, "number")?, bs.web.number(call, "place")?)
+    let r = bs.web.from_work(try bs.actions.Actions.run(who, repository, number))?
+    let jobs = bs.web.from_work(try bs.actions.Actions.jobs(who, repository, number, r.attempt))?
+    let j = jobs.find({ one => one.place == place }) ?? fail bs.web.missing()
+    let s = bs.web.from_work(try bs.actions.Actions.setting(who, repository, number, r.attempt))?
+    let step: Option<FailedStep> = if rank_of(j) == 0 && !j.is_call { end_of_failure(who, repository, number, r.attempt, j)? } else { .None }
+    bs.web.reply_json(mut call, 200, job_brief(j, jobs, s, run_url(call, at, number), move step))?
 }
 
 priv fn brief(mut call: httpd.Call, at: bs.web.At) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal } {
@@ -181,33 +243,27 @@ priv fn brief(mut call: httpd.Call, at: bs.web.At) needs { bs.web.Services } fai
     let s = bs.web.from_work(try bs.actions.Actions.setting(who, repository, number, r.attempt))?
     let jobs = bs.web.from_work(try bs.actions.Actions.jobs(who, repository, number, r.attempt))?
     let line = bs.web.page.actions.run_lines([r.clone()])?[0].clone()
-    let url = "${bs.web.page_url(bs.web.site_url(call), at.it)}/actions/runs/$number"
+    let url = run_url(call, at, number)
     let cut: Vec<str> = []
     let out: Vec<JobBrief> = []
-    let (failed, left): (u64, u64) = (0, 0)
-    // What needs somebody first.
-    for rank in 0..3 {
+    let left: Vec<bs.actions.JobShown> = []
+    let shown: u64 = 0
+    for rank in 0..4 {
         for j in jobs {
-            let is_failed = j.result == .Some("failure") && !j.is_forgiven
-            let own: u64 = if is_failed { 0 } else if j.state != "done" { 1 } else { 2 }
-            if own != rank { continue }
-            if out.len() >= MOST_JOBS { left += 1; continue }
+            if rank_of(j) != rank { continue }
+            if out.len() >= MOST_JOBS { left.push(j.clone()); continue }
             let step: Option<FailedStep> = .None
-            if is_failed && !j.is_call {
-                failed += 1
-                if failed <= MOST_FAILED { step = end_of_failure(who, repository, number, r.attempt, j)? }
+            if rank == 0 && !j.is_call && shown < MOST_FAILED {
+                shown += 1
+                step = end_of_failure(who, repository, number, r.attempt, j)?
             }
-            let tie = s.ties.find({ t => t.place == j.place })
-            let waits: Option<str> = .None
-            if tie is .Some(t) && t.wait is .Some(w) { waits = .Some(wait_words(w, [o.name.clone() for o in jobs if w.places.contains(o.place)])) }
-            out.push(JobBrief {
-                id: j.id, place: j.place, name: j.name.clone(), url: "$url/jobs/${j.place}", state: j.result.clone() ?? j.state.clone(), reason: if j.reason == "" { .None } else { .Some(j.reason.clone()) }, waits,
-                failed_step: step,
-            })
+            out.push(job_brief(j, jobs, s, url, move step))
         }
     }
-    if failed > MOST_FAILED { cut.push("$failed jobs failed, and the first $MOST_FAILED show the end of their log. The rest is at /api/v1/repos/${at.it.owner}/${at.it.name}/actions/jobs/ID/logs?tail=50.") }
-    if left > 0 { cut.push("There are ${jobs.len()} jobs, and $left that passed are not here.") }
+    let failed = [j.place for j in jobs if rank_of(j) == 0 && !j.is_call].len()
+    let api = "/api/v1/repos/${at.it.owner}/${at.it.name}/actions"
+    if failed > MOST_FAILED { cut.push("$failed jobs failed, and the first $MOST_FAILED show the end of their log. The rest is at $api/jobs/ID/logs?tail=50.") }
+    if !left.is_empty() { cut.push("There are ${jobs.len()} jobs, and ${left.len()} are not here: ${counted(left)}. All are at $api/runs/${r.id}/jobs.") }
     let remarks: Vec<RemarkShape> = []
     let all = bs.web.from_work(try bs.actions.Actions.remarks(who, repository, number, r.attempt, MOST_REMARKS + 1))?
     for a in all {
@@ -225,7 +281,8 @@ priv fn brief(mut call: httpd.Call, at: bs.web.At) needs { bs.web.Services } fai
     bs.web.reply_json(mut call, 200, RunBrief {
         repository: "${at.it.owner}/${at.it.name}", number, id: r.id, url, title: r.title.clone(), workflow: r.path.clone(), event: r.event.clone(), branch: line.branch.clone(),
         commit: r.commit_id.clone(), merge_request: if is_merge { r.issue } else { .None }, by: if line.by is .Some(p) { p.account.clone() } else { .None }, attempt: r.attempt,
-        state: r.result.clone() ?? r.state.clone(), mistake: if r.mistake == "" { .None } else { .Some(r.mistake.clone()) }, waits: if s.wait is .Some(w) { .Some(wait_words(w, [])) } else { .None },
+        state: r.result.clone() ?? r.state.clone(), mistake: if r.mistake == "" { .None } else { .Some(r.mistake.clone()) },
+        waits: if s.wait is .Some(w) { .Some(wait_words(w, [], r.is_outside)) } else { .None },
         created_at: line.created_at.clone(), started_at: line.started_at.clone(), finished_at: line.finished_at.clone(), jobs: out, annotations: remarks,
         summary: bs.system.shortened(told, MOST_SUMMARY), artifacts: [a.name.clone() for a in files.items if !a.is_gone], cut,
     })?
