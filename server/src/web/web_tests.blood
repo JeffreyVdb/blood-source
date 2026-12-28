@@ -722,3 +722,79 @@ test "cached pages never leak after private, access loss, rename, transfer, or d
         }
     }
 }
+
+/// Spend a first page's time on the batch of image pointers. Reading the art directory
+/// spends even a patient page's time. Neither depends on the speed of Git.
+priv layer SlowImageBatch(ahead: std.sync.Shared<std.sync.Atomic<u64>>): bs.vcs.VersionControl needs { bs.vcs.VersionControl } {
+    fn directory(repo: bs.vcs.Repository, commit: bs.vcs.ObjectId, path: bs.vcs.TreePath, most: u64) -> bs.vcs.Directory fails { bs.vcs.Error } {
+        let found = bs.vcs.VersionControl.directory(repo, commit, path, most)?
+        if path.lossy() == "art" { let _ = ahead.with { a => a.fetch_add((bs.browse.PATIENT_MS + 1) * 1_000_000, .Relaxed) } }
+        found
+    }
+    fn read_files(repo: bs.vcs.Repository, ids: Vec<bs.vcs.ObjectId>, each: u64, total: u64) -> Vec<Option<Vec<u8>>> fails { bs.vcs.Error } {
+        let found = bs.vcs.VersionControl.read_files(repo, ids, each, total)?
+        if each == bs.browse.PICTURE_BYTES { let _ = ahead.with { a => a.fetch_add((bs.browse.PAGE_MS + 1) * 1_000_000, .Relaxed) } }
+        found
+    }
+    ..
+}
+
+priv layer ImageClock(ahead: std.sync.Shared<std.sync.Atomic<u64>>): std.sys.Clock needs { std.sys.Clock } {
+    fn now() -> u64 { std.sys.Clock.now() + ahead.with { a => a.load(.Relaxed) } }
+    ..
+}
+
+test "a patient page sizes a large picture even when the batch took the first page's time" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("web-pictures")?
+        defer { tmp.close()? }
+        let data = tmp.join("data")?
+        let store = bs.store.open(data, .{ readers: 1 })?
+        defer bs.store.Store.close(move store)
+        let db = store.handle()
+        let t = settle(db)?
+        t.data = data.clone()
+        let _ = expect(t, t.bob, "POST", "/api/v1/user/repos", r#"{"name":"pics","private":false}"#, 201)?
+        let gif = "GIF89a\x40\x01\x70\x01"
+        let file = bs.large.file_of(gif)
+        let writer = provide { bs.store.Database(db), TownServices } {
+            let bob = bs.accounts.load_named("bob")? ?? fail bs.accounts.Problem.NotFound
+            let made = bs.tokens.Tokens.create(bs.access.Operator.subject(), bob.id, bs.tokens.NewToken { name: "pictures", scopes: ["write:repository"] })?
+            Who { header: "Authorization", value: "token ${made.secret}" }
+        }
+        let _ = expect(t, writer, "PUT", "/bob/pics.git/info/lfs/objects/${file.sha256}/${file.size}", gif, 200)?
+        let pointer = "version https://git-lfs.github.com/spec/v1\noid sha256:${file.sha256}\nsize ${file.size}\n"
+        for (path, text) in [("pics/a.gif", pointer), ("README.md", "![a](pics/a.gif)")] {
+            let encoded = std.enc.base64_str(std.bytes.of_str(text), .Standard)
+            let _ = expect(t, t.bob, "POST", "/api/v1/repos/bob/pics/contents/$path", "{\"content\":\"$encoded\"}", 201)?
+        }
+        // A separate repository without any large files. A large file alone prevents caching the page.
+        let _ = expect(t, t.bob, "POST", "/api/v1/user/repos", r#"{"name":"plain","private":false}"#, 201)?
+        for (path, text) in [("art/b.gif", gif), ("README.md", "![b](art/b.gif)")] {
+            let encoded = std.enc.base64_str(std.bytes.of_str(text), .Standard)
+            let _ = expect(t, t.bob, "POST", "/api/v1/repos/bob/plain/contents/$path", "{\"content\":\"$encoded\"}", 201)?
+        }
+        let ahead = std.sync.Shared.new_atomic<u64>(0)
+        defer std.sync.Shared.release_atomic(move ahead)
+        provide {
+            NoProvider, bs.vcs.Engine.Of(usual_git()), bs.vcs.Git, bs.repositories.Locks.Live, bs.pushes.Underway.Live,
+            bs.browse.Cache.Live(8_388_608), bs.browse.Answers.Nowhere, bs.previews.Previews.Nowhere, Large.Live, bs.setup.Door.Live, bs.runs.Waiting.Live(1), Quiet, bs.logs.Memory.Live,
+            bs.artifacts.Turns.Live, Watching.Live(2), bs.large.Traffic.Live(bs.large.Limits {}), NoVault, NoWire, NoPayloads,
+        } {
+            provide { ImageClock(ahead), SlowImageBatch(ahead), Site(db, Setup { data, prebake_assets: false }) } {
+                let page = httpd.Request.get("/api/blood-source/v1/page/bob/pics?patient=1").send()?
+                assert page.status == 200
+                assert ahead.with({ a => a.load(.Relaxed) }) > 0
+                assert field(page.text(), "width") == "320" && field(page.text(), "height") == "368"
+
+                // Only the image scan runs out of time. The same address must get the complete page next.
+                let address = "/api/blood-source/v1/page/bob/plain?patient=1"
+                let first = httpd.Request.get(address).send()?
+                assert first.status == 200 && field(first.text(), "images") == "[]"
+                assert first.text().contains("\"last_commits\":{\"complete\":true") && first.text().contains("\"commits\":2,")
+                let second = httpd.Request.get(address).send()?
+                assert second.status == 200 && field(second.text(), "width") == "320" && field(second.text(), "height") == "368"
+            }
+        }
+    }
+}

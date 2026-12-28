@@ -128,7 +128,7 @@ describe("pages of files", { concurrency: 6 }, () => {
 
 describe("README", { concurrency: 4 }, () => {
   inPage("shows below the files, with its pictures", {}, async (page) => {
-    await visit(page, "/ada/showcase");
+    await visit(page, "/ada/showcase?patient=1");
     const readme = page.locator(".readme");
     await readme.scrollIntoViewIfNeeded();
     assert.ok((await top(readme)) > (await top(page.locator(".tree"))));

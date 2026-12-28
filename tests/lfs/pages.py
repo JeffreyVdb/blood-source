@@ -66,18 +66,24 @@ class Reading(Case):
         w.contents("bob/tool", "README.md", b"![one](one.png)\n")
         addresses = {"home": "bob/tool", "sub": "bob/tool/src/branch/main/sub", "one": "bob/tool/src/branch/main/one.png", "text": "bob/tool/src/branch/main/README.md"}
 
-        def seen():
-            # Twice, with all the time it needs: a page is only kept if nothing is left out.
-            pages = [{k: self.page(w, f"{path}?patient=1") for k, path in addresses.items()} for _ in range(3)][-1]
-            large = {e["name"]: e.get("large") for k in ("home", "sub") for e in pages[k]["entries"] if e["name"].endswith(".png")}
-            images = [pages["home"]["readme"]["images"][0].get("pointer") is None, pages["text"]["images"][0].get("pointer") is None]
-            return large, images, pages["one"]["file"]["what"]
+        def check(entries, what):
+            # Check both the first answer and the ones that could come from the cache.
+            for _ in range(3):
+                pages = {k: self.page(w, f"{path}?patient=1") for k, path in addresses.items()}
+                large = {e["name"]: e.get("large") for k in ("home", "sub") for e in pages[k]["entries"] if e["name"].endswith(".png")}
+                self.assertEqual(large, entries)
+                self.assertEqual(pages["one"]["file"]["what"], what)
+                for image in (pages["home"]["readme"]["images"][0], pages["text"]["images"][0]):
+                    if what == "picture":
+                        self.assertEqual((image["width"], image["height"], image.get("pointer")), (1600, 1200, None))
+                    else:
+                        self.assertEqual(image["pointer"], {"sha256": sha(one), "size": len(one)})
 
-        self.assertEqual(seen(), ({"one.png": None, "two.png": None}, [False, False], "pointer"))
+        check({"one.png": None, "two.png": None}, "pointer")
         w.upload("bob/tool", two)
-        self.assertEqual(seen(), ({"one.png": "missing", "two.png": "here"}, [False, False], "pointer"))
+        check({"one.png": "missing", "two.png": "here"}, "pointer")
         w.upload("bob/tool", one)
-        self.assertEqual(seen(), ({"one.png": "here", "two.png": "here"}, [True, True], "picture"))
+        check({"one.png": "here", "two.png": "here"}, "picture")
 
     def test_images_in_a_readme(self):
         w = self.world(ssh=False)
@@ -87,13 +93,13 @@ class Reading(Case):
         w.contents("bob/tool", "here.png", pointer(here))
         w.contents("bob/tool", "lost.png", pointer(lost))
         w.contents("bob/tool", "README.md", b"# Tool\n\n![one](here.png) ![two](lost.png)\n")
-        images = self.page(w, "bob/tool")["readme"]["images"]
+        images = self.page(w, "bob/tool?patient=1")["readme"]["images"]
         one, two = images
         self.assertEqual((one["width"], one["height"], one.get("pointer")), (1600, 1200, None))
         self.assertEqual(two["pointer"], {"sha256": sha(lost), "size": len(lost)})
         # One that the disk has lost is as missing, whatever the cache still knows of it.
         w.large(here).unlink()
-        self.assertEqual(self.page(w, "bob/tool")["readme"]["images"][0]["pointer"], {"sha256": sha(here), "size": len(here)})
+        self.assertEqual(self.page(w, "bob/tool?patient=1")["readme"]["images"][0]["pointer"], {"sha256": sha(here), "size": len(here)})
         # A README that is itself a large file is not shown as three odd lines.
         readme = b"# Long\n" * 200
         w.create("odd")
