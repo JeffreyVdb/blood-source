@@ -5,6 +5,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -272,7 +273,7 @@ exec git "$@"
         self.assertEqual(self.marks(w), {sha(old), sha(new)})
         w.server.kill()
         self.set_clock(now + 40_000)
-        w.start(BS_TEST_CLOCK=str(self.clock))
+        w.start(**self.settings)
         w.ask_site("POST", f"api/blood-source/v1/admin/tasks/{task}/run")
         failed_task()
         self.assertEqual(self.own(w, "GET", "")["removal"], failed)
