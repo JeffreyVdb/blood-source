@@ -153,6 +153,7 @@ pub fn insert(draft: Draft, by: Option<i64>) -> Account needs { sql.Db, std.sys.
     let key = bs.names.key(name)
     let now = bs.db.now()
     // The name leads to the new account from now on.
+    check_reservation(key)?
     let _ = bs.db.run(sql"DELETE FROM account_redirects WHERE name_key = $key")?
     let id = bs.db.insert(sql"INSERT INTO accounts(kind, name, name_key, full_name, description, website, location, owner_id, is_admin, is_private, created_at, updated_at)
         VALUES(${kind.word()}, $name, $key, $full_name, $description, $website, $location, $owner_id, $is_admin, $is_private, $now, $now) RETURNING id", .NameTaken)?
@@ -192,4 +193,9 @@ priv fn record(kind: str, by: Option<i64>, id: i64) needs { sql.Db, std.sys.Cloc
 priv fn keep_an_administrator() needs { sql.Db } fails { Problem } {
     let left = bs.db.number(sql"SELECT count(*) FROM accounts a WHERE a.is_admin = 1 AND ${acting()}")?
     if left == 0 { fail Problem.LastAdministrator }
+}
+
+/// In the same transaction that takes the name, including when restoring an agent.
+priv fn check_reservation(key: str) needs { sql.Db } fails { Problem } {
+    if bs.db.number(sql"SELECT count(*) FROM import_names WHERE owner_id=0 AND name_key=$key")? > 0 { fail Problem.NameTaken }
 }

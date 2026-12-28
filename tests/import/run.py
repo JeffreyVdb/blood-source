@@ -233,7 +233,7 @@ def publication(top):
         assert server.ask("GET", "/api/v1/repos/alice/Red.Cell")[0] == 404
         assert server.ask("GET", "/api/v1/repos/alice/Stamp")[0] == 200
         assert not rows("SELECT id FROM accounts WHERE name_key='cy'")
-        call("admin", "person", "create", "cy", status=1)
+        call("admin", "person", "create", "cy", status=2)
     finally:
         server.stop()
     server = accounts.Server(new, **os.environ)

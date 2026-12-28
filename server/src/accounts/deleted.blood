@@ -262,6 +262,7 @@ priv struct Named { id: i64, name: str }
 /// is free to take.
 priv fn revive(id: i64, name: str) needs { sql.Db, std.sys.Clock } fails { Problem } {
     let key = bs.names.key(name)
+    check_reservation(key)?
     let _ = bs.db.run_unique(sql"UPDATE accounts SET name = $name, name_key = $key, deleted_at = NULL, updated_at = ${bs.db.now()} WHERE id = $id", .NameTaken)?
     let _ = bs.db.run(sql"DELETE FROM account_redirects WHERE name_key = $key")?
 }
@@ -275,7 +276,8 @@ priv fn lead_from(name: str, id: i64) needs { sql.Db, std.sys.Clock } fails { Pr
 
 /// Whether an account has or had the name.
 priv fn is_led(key: str) -> bool needs { sql.Db } fails { Problem } {
-    bs.db.number(sql"SELECT (SELECT count(*) FROM accounts WHERE name_key = $key AND deleted_at IS NULL)
+    bs.db.number(sql"SELECT (SELECT count(*) FROM import_names WHERE owner_id=0 AND name_key=$key)
+        + (SELECT count(*) FROM accounts WHERE name_key = $key AND deleted_at IS NULL)
         + (SELECT count(*) FROM account_redirects WHERE name_key = $key)")? > 0
 }
 
