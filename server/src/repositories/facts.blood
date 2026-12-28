@@ -10,6 +10,7 @@ priv struct Row {
     owns: bool, role: Option<str>, given: Option<str>, teams: Option<str>,
     person_is_admin: bool, person_owns: bool, person_role: Option<str>, person_given: Option<str>, person_teams: Option<str>,
     in_token: bool, in_job: bool, key_writes: Option<bool>,
+    mirror_interval: Option<i64>, mirrored_at: Option<i64>,
     wiki_of: Option<i64>, has_wiki: bool, is_open_wiki: bool,
 }
 
@@ -53,10 +54,12 @@ priv fn select(who: bs.access.Subject) -> sql.Query needs { sql.Db } fails { sql
             (r.owner_id = $person OR COALESCE(o.owner_id = $person, FALSE)) AS person_owns,
             pm.role AS person_role, pc.permission AS person_given, ${bs.access.team_rights_column(person)} AS person_teams,
             EXISTS (SELECT 1 FROM token_repositories t WHERE t.token_id = $token AND t.repository_id = COALESCE(r.wiki_of, r.id)) AS in_token,
+            f.interval_ms AS mirror_interval, f.synced_at AS mirrored_at,
             COALESCE(r.wiki_of, r.id) = $of_job AS in_job, r.wiki_of,
             COALESCE(s.has_wiki = 1 AND s.wiki_address IS NULL, TRUE) AS has_wiki, COALESCE(s.wiki_is_open, FALSE) AS is_open_wiki,
             (SELECT d.can_write FROM deploy_keys d WHERE d.repository_id = r.id AND d.fingerprint = $key AND d.is_active = 1) AS key_writes
         FROM repositories r
+        LEFT JOIN mirrors f ON f.repository_id = r.id AND f.direction = 'pull'
         JOIN accounts o ON o.id = r.owner_id
         LEFT JOIN organisation_members m ON m.organisation_id = r.owner_id AND m.account_id = $me
         LEFT JOIN collaborators c ON c.repository_id = COALESCE(r.wiki_of, r.id) AND c.account_id = $me
@@ -87,6 +90,7 @@ priv fn know(who: bs.access.Subject, move row: Row) -> Known {
     let is_admin = who is .Known { account, .. } && account.is_admin
     let facts = bs.access.Repository {
         is_private: r.is_private,
+        is_mirror: r.mirror_interval is .Some(_),
         is_archived: r.archived_at is .Some(_),
         is_deleted: r.deleted_at is .Some(_),
         ties: bs.access.Ties { is_admin, owns: r.owns, role: role_of(r.role), given: permission_of(r.given), teams: bs.access.team_rights(r.teams) },
@@ -104,6 +108,7 @@ priv fn know(who: bs.access.Subject, move row: Row) -> Known {
         is_private: r.is_private, default_branch: r.default_branch,
         // The table takes no other names.
         object_format: bs.vcs.hash_named(r.object_format) ?? .Sha1, created_at: r.created_at, updated_at: r.updated_at,
+        mirror_interval: r.mirror_interval, mirrored_at: r.mirrored_at,
         pushed_at: r.pushed_at, size: r.size, is_empty: r.is_empty, archived_at: r.archived_at, deleted_at: r.deleted_at,
         purge_after: r.purge_after, permission: bs.access.permission(who, facts), rights: bs.access.rights_of(who, facts), storage_key: r.storage_key,
     }

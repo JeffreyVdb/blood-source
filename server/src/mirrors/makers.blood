@@ -1,0 +1,55 @@
+/// Mirrors whose maker may no longer have them, as for webhooks: one that nobody answers for stops.
+namespace bs.mirrors
+
+pub const MAKER: str = "maker"
+
+@derive(sql.Row, Copy)
+priv struct Made { id: i64, repository_id: i64, maker: i64 }
+
+/// Switches those off whose maker may no longer administer the repository. For `bs.makers`, in the transaction that takes
+/// the right away.
+pub fn check_makers(which: bs.hooks.Those, by: Option<i64>) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let where = match which {
+        .At(.Repository(id)) => sql"m.repository_id = $id",
+        .At(_) => return,
+        .MadeBy(account) => sql"m.created_by IN (SELECT id FROM accounts WHERE id = $account OR owner_id = $account)",
+    }
+    for m in sql"SELECT m.id, m.repository_id, m.created_by AS maker FROM mirrors m WHERE m.is_active = 1 AND $where ORDER BY m.id".query_as<Made>()? {
+        if !bs.hooks.may_still(m.maker, .Repository(m.repository_id))? { switch_off(m.id, m.repository_id, by)? }
+    }
+}
+
+/// One that a repository follows still makes it a mirror. Whoever administers it can switch the mirror on again, or make
+/// it a normal one.
+priv fn switch_off(id: i64, repository: i64, by: Option<i64>) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let changed = sql"UPDATE mirrors SET is_active = 0, off_because = $MAKER, updated_at = max(${bs.db.now()}, updated_at + 1) WHERE id = $id AND is_active = 1".exec()?
+    if changed > 0 { let _ = bs.events.record("mirror.changed", .Some(repository), by, .None, std.json.encode(Told { mirror: id }))? }
+}
+
+/// A mirror with what is needed to run it, in one look.
+@derive(sql.Row, Eq)
+priv struct Order {
+    id: i64, repository_id: i64, direction: str, address: str, login: str, secret: Option<str>, private_key: Option<str>, branch_filter: str, prune: bool,
+    is_once: bool, interval_ms: i64, host_key: str, offered_key: str, is_active: bool, maker: i64, updated_at: i64, synced_at: Option<i64>, failures: i64,
+    took_ms: Option<i64>, wants_alone: bool, alone_since: Option<i64>,
+    most_in_commit: Option<i64>, storage_key: str, object_format: str, default_branch: str, owner_id: i64, is_shut: bool,
+    /// The person behind the maker, whose doing it is.
+    person: i64,
+}
+
+priv fn order(id: i64) -> Option<Order> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT m.id, m.repository_id, m.direction, m.address, m.login, hex(m.secret) AS secret, hex(m.private_key) AS private_key, m.branch_filter, m.prune,
+            m.is_once, m.interval_ms, m.host_key, m.offered_key, m.is_active, m.created_by AS maker, m.updated_at, m.synced_at, m.failures, m.took_ms, m.wants_alone, m.alone_since,
+            r.most_in_commit, r.storage_key, r.object_format, r.default_branch, r.owner_id, (r.archived_at IS NOT NULL OR r.deleted_at IS NOT NULL) AS is_shut,
+            COALESCE(a.owner_id, a.id) AS person
+        FROM mirrors m JOIN repositories r ON r.id = m.repository_id JOIN accounts a ON a.id = m.created_by WHERE m.id = $id".query_opt<Order>()?
+}
+
+/// Whether it may run now. Usually whoever lost the right has switched it off already. This is for what no transaction
+/// noticed.
+priv fn may_run(o: Order) -> bool needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    if !o.is_active || o.is_shut || o.offered_key != "" { return false }
+    if bs.hooks.may_still(o.maker, .Repository(o.repository_id))? { return true }
+    switch_off(o.id, o.repository_id, .None)?
+    false
+}

@@ -9,7 +9,7 @@ priv fn move_head(who: bs.access.Subject, from: i64, branch: str, old: Option<st
 
 /// Whoever may push to the branch may update it.
 priv fn check_pusher(who: bs.access.Subject, m: MergeRequest, from: i64) needs { sql.Db } fails { bs.work.Failure } {
-    match try bs.work.allowed(who, from, .WriteRepository) {
+    match try bs.work.allowed(who, from, .ChangeRefs) {
         .Ok(_) => return,
         .Err(.Database(e)) => fail bs.work.Failure.Database(e),
         .Err(e) => {
@@ -91,7 +91,7 @@ priv fn delete_head(who: bs.access.Subject, repository: i64, number: i64) needs 
     let m = numbered(repository, number)?
     let from = m.head_repository_id ?? fail bs.work.Failure.Conflict(.MergeHeadGone)
     // Not for maintainers of the base: the branch belongs to the fork.
-    let place = bs.work.allowed(who, from, .WriteRepository)?
+    let place = bs.work.allowed(who, from, .ChangeRefs)?
     if place.default_branch == m.head_branch { fail bs.work.Failure.Forbidden(.DefaultBranchStays) }
     let tip = head_tip(m)? ?? fail bs.work.Failure.Conflict(.MergeHeadGone)
     if tip != m.head_commit { fail bs.work.Failure.Conflict(.Outdated { what: .MergeHead }) }
@@ -104,7 +104,7 @@ priv fn delete_after(who: bs.access.Subject, issue: i64) needs { Parts } {
     try {
         let m = again(issue)?
         let from = m.head_repository_id ?? return
-        if !able(who, from, .WriteRepository)? || is_needed(m, from)? { return }
+        if !able(who, from, .ChangeRefs)? || is_needed(m, from)? { return }
         delete_head(who, m.repository_id, m.number)?
     } catch {
         // Somebody pushed again, or a rule is against it.
@@ -118,7 +118,7 @@ priv fn restore_head(who: bs.access.Subject, repository: i64, number: i64) needs
     let _ = open_to(who, repository, .ReadMerges)?
     let m = numbered(repository, number)?
     let from = m.head_repository_id ?? fail bs.work.Failure.Conflict(.MergeHeadGone)
-    let _ = bs.work.allowed(who, from, .WriteRepository)?
+    let _ = bs.work.allowed(who, from, .ChangeRefs)?
     if head_tip(m)? is .Some(_) { fail bs.work.Failure.Conflict(.MergeHeadThere) }
     let (git, last) = (place_of(from)?, id_of(m.head_commit)?)
     bs.vcs.VersionControl.hold(git)

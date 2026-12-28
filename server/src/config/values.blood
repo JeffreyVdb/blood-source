@@ -74,6 +74,8 @@ priv fn is_visible(text: str) -> bool {
     true
 }
 
+priv fn read_switch(text: str) -> Result<bool, str> { match text { "yes" => .Ok(true), "no" => .Ok(false), _ => .Err("Write yes or no.") } }
+
 priv fn read_number(text: str, least: u64, most: u64) -> Result<u64, str> {
     let n = std.num.parse_u64(text) ?? return .Err("Write a whole number from $least to $most.")
     if n < least || n > most { return .Err("Write a whole number from $least to $most.") }

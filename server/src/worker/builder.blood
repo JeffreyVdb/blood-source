@@ -11,9 +11,18 @@ pub enum Ended {
     Nobody { reason: str },
 }
 
-pub service Builder {
+pub struct Watch { priv claimed_at: u64 = 0, priv first_at: Option<u64> = .None, priv limit_s: u64 = 0 }
+
+pub fn Watch.new() -> Watch { Watch {} }
+
+pub fn finish(l: bs.store.Layout, name: str) -> Ended needs { Builder } {
+    let watch = Watch {}
+    loop { if Builder.glance(l, name, mut watch) is .Some(done) { return done } }
+}
+
+pub shareable service Builder {
     /// Waits until a job has a result, which can take hours, or until it is clear that it gets none.
-    fn finish(l: bs.store.Layout, name: str) -> Ended;
+    fn glance(l: bs.store.Layout, name: str, mut watch: Watch) -> Option<Ended>;
     /// Now and then, while there is nothing to do.
     fn look_after();
 }
@@ -91,10 +100,14 @@ pub struct Starter {
     /// Its arguments, without the path of the program. Empty if it may not start one: where the worker is to be another user,
     /// one of our own would have all the rights that this is to keep from it.
     pub args: Vec<str>,
+    pub path: str = "/proc/self/exe",
+    pub vars: Vec<Vec<u8>> = [],
 }
 
 /// For a data directory whose path is absolute.
-pub fn Starter.of(data: str) -> Starter { Starter { args: ["--data", data.clone(), "worker", "--child"] } }
+pub fn Starter.of(data: str) -> Starter needs { std.sys.Process, std.sys.Env } {
+    Starter { args: ["--data", data.clone(), "worker", "--child"], path: std.sys.Process.self_path() ?? "/proc/self/exe", vars: environment() }
+}
 
 /// The worker that this server started.
 priv struct Own {
@@ -125,41 +138,41 @@ priv const SERVICE_MS: u64 = 60_000
 
 /// By a worker: one that is a service of its own, or else one that the server starts when there is work. What a worker says
 /// about its progress is only believed for so long.
-pub layer Builder.ByWorker(starter: Starter): Builder needs { std.sys.Fs, std.sys.Clock, std.os.Libc, bs.vcs.Engine, Crew, bs.store.Bell, bs.vcs.Sys, std.sys.Process, std.sys.Env, std.Log } {
+pub layer Builder.ByWorker(starter: Starter): Builder needs { std.sys.Fs, std.sys.Clock, std.os.Libc, bs.vcs.Engine, Crew, bs.store.Bell, bs.vcs.Sys, std.Log } {
     let began: u64 = now_ns()
     let own: std.sync.Shared<std.sync.Mutex<Own>> = new_own()
     defer drop_own(move own)
     defer stop_shared(own)
 
-    fn finish(l: bs.store.Layout, name: str) -> Ended {
-        bs.store.Bell.ring(bs.store.NEW_WORK)
-        let asked_at = std.sys.Clock.now()
-        let claimed_at = asked_at
-        let first_at: Option<u64> = .None
-        let limit_s = if read_job(l, name) is .Some(j) { std.num.clamp<i64>(j.limit_s, 1, MOST_LIMIT_S).to_u64() } else { return .Nobody { reason: "Somebody has deleted the order." } }
-        loop {
-            let seen = bs.store.Bell.heard(bs.store.NEW_RESULTS)
-            if has_outcome(l, name) { return .Done }
-            if bs.vcs.Engine.is_halted() { return .Stopping }
-            if !(std.sys.Fs.exists(order_of(l, name)) ?? true) { return .Nobody { reason: "Somebody has deleted the order." } }
-            let now = std.sys.Clock.now()
-            let worker = present(l)
-            // Without a worker, it is the Git of one that was killed. The next one ends that.
-            if worker is .Some(_) && is_claimed(l, name) {
-                claimed_at = now
-                let first = first_at ?? now
-                first_at = .Some(first)
-                if now > first + limit_s * 1_000_000_000 { return .Nobody { reason: "The worker did not come to an end within the $limit_s seconds that this may take." } }
-            } else if worker is .Some(_) {
-                if now > claimed_at + NOBODY_MS * 1_000_000 { return .Nobody { reason: "There is a worker, and it does not begin. See its log." } }
-            } else if starter.args.is_empty() {
-                if now > std.num.max(asked_at, claimed_at) + SERVICE_MS * 1_000_000 { return .Nobody { reason: "The worker is not running. It is the service blood-source-worker: see \"systemctl status blood-source-worker\"." } }
-            } else if now > std.num.max(began, Crew.service_at()) + PATIENCE_MS * 1_000_000 {
-                let tries = tries_of(l, name)
-                if !own.with_mutex({ mut o => start_own(mut o, starter, tries, now) }) { return .Nobody { reason: "A worker that the server starts ends at once, again and again. The log says why." } }
-            }
-            bs.store.Bell.wait(bs.store.NEW_RESULTS, seen, if claimed_at == now { GLANCE_MS } else { LOOK_MS })
+    fn glance(l: bs.store.Layout, name: str, mut watch: Watch) -> Option<Ended> {
+        if watch.limit_s == 0 {
+            bs.store.Bell.ring(bs.store.NEW_WORK)
+            watch.claimed_at = std.sys.Clock.now()
+            let .Some(job) = read_job(l, name) else { return .Some(.Nobody { reason: "Somebody has deleted the order." }) }
+            watch.limit_s = std.num.clamp<i64>(job.limit_s, 1, MOST_LIMIT_S).to_u64()
         }
+        let seen = bs.store.Bell.heard(bs.store.NEW_RESULTS)
+        if has_outcome(l, name) { return .Some(.Done) }
+        if bs.vcs.Engine.is_halted() { return .Some(.Stopping) }
+        if !(std.sys.Fs.exists(order_of(l, name)) ?? true) { return .Some(.Nobody { reason: "Somebody has deleted the order." }) }
+        let now = std.sys.Clock.now()
+        let worker = present(l)
+        // Without a worker, it is the Git of one that was killed. The next one ends that.
+        if worker is .Some(_) && is_claimed(l, name) {
+            watch.claimed_at = now
+            let first = watch.first_at ?? now
+            watch.first_at = .Some(first)
+            if now > first + watch.limit_s * 1_000_000_000 { return .Some(.Nobody { reason: "The worker did not come to an end within the ${watch.limit_s} seconds that this may take." }) }
+        } else if worker is .Some(_) {
+            if now > watch.claimed_at + NOBODY_MS * 1_000_000 { return .Some(.Nobody { reason: "There is a worker, and it does not begin. See its log." }) }
+        } else if starter.args.is_empty() {
+            if now > watch.claimed_at + SERVICE_MS * 1_000_000 { return .Some(.Nobody { reason: "The worker is not running. It is the service blood-source-worker: see \"systemctl status blood-source-worker\"." }) }
+        } else if now > std.num.max(began, Crew.service_at()) + PATIENCE_MS * 1_000_000 {
+            let tries = tries_of(l, name)
+            if !own.with_mutex({ mut o => start_own(mut o, starter, tries, now) }) { return .Some(.Nobody { reason: "A worker that the server starts ends at once, again and again. The log says why." }) }
+        }
+        bs.store.Bell.wait(bs.store.NEW_RESULTS, seen, if watch.claimed_at == now { GLANCE_MS } else { LOOK_MS })
+        .None
     }
     fn look_after() { own.with_mutex({ mut o => bury(mut o) }) }
 }
@@ -179,7 +192,7 @@ priv fn bury(mut o: Own) needs { bs.vcs.Sys } {
 }
 
 /// Starts a worker if none of ours is there. `false` if that does not work, again and again.
-priv fn start_own(mut o: Own, starter: Starter, tries: u64, now: u64) -> bool needs { bs.vcs.Sys, std.sys.Fs, std.sys.Process, std.sys.Env, std.Log } {
+priv fn start_own(mut o: Own, starter: Starter, tries: u64, now: u64) -> bool needs { bs.vcs.Sys, std.sys.Fs, std.Log } {
     bury(mut o)
     if o.pid > 0 { return true }
     if o.was_cut {
@@ -194,10 +207,10 @@ priv fn start_own(mut o: Own, starter: Starter, tries: u64, now: u64) -> bool ne
     if now < o.next_at { return true }
     // An upgrade can have put another program there. The system still knows the one that runs.
     let same = "/proc/self/exe"
-    let path = std.sys.Process.self_path() ?? same.clone()
+    let path = starter.path.clone()
     let (a, b): (Option<std.sys.Stat>, Option<std.sys.Stat>) = (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)), try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(same)))
     let is_same = a is .Some(x) && b is .Some(y) && x.file_id() == y.file_id()
-    let pid = bs.vcs.start_beside(if is_same { path } else { same }, starter.args, environment())
+    let pid = bs.vcs.start_beside(if is_same { path } else { same }, starter.args, starter.vars)
     if pid <= 0 {
         o.idle_ends += 1
         std.Log.log(.Error, "worker", "could not start a worker", [.Str("reason", std.sys.io_of((0 - pid).to_i32(), path).kind.message())])

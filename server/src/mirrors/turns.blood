@@ -1,0 +1,52 @@
+/// Admission to the worker. A task that has to wait gives the lane back, so another owner can come through.
+namespace bs.mirrors
+
+pub shareable service Turns {
+    fn limits() -> Limits;
+    fn enter(mirror: i64, host: str, owner: i64, person: i64, alone: bool, others: bool) -> bool;
+    fn holds(mirror: i64, alone: bool) -> bool;
+    fn leave(mirror: i64);
+}
+
+priv struct Turn { mirror: i64, host: str, owner: i64, person: i64, alone: bool }
+priv struct Board {
+    busy: Vec<Turn> = [],
+    last_alone: bool = false,
+    /// Let the jobs still running finish before giving the worker to one mirror. If the task goes away, this expires.
+    drain_until: u64 = 0,
+}
+
+pub layer Turns.Live(config: Limits): Turns needs { std.sys.Clock } {
+    let board: std.sync.Shared<std.sync.Mutex<Board>> = new_board()
+    defer drop_board(move board)
+
+    fn limits() -> Limits { config }
+    fn enter(mirror: i64, host: str, owner: i64, person: i64, alone: bool, others: bool) -> bool {
+        let now = std.sys.Clock.now()
+        board.with_mutex({ mut b => take_turn(mut b, Turn { mirror, host: host.clone(), owner, person, alone }, others, now) })
+    }
+    fn holds(mirror: i64, alone: bool) -> bool { board.with_mutex({ mut b => b.busy.any({ t => t.mirror == mirror && t.alone == alone }) }) }
+    fn leave(mirror: i64) { board.with_mutex({ mut b => b.busy.retain({ t => t.mirror != mirror }) }) }
+}
+
+priv fn new_board() -> std.sync.Shared<std.sync.Mutex<Board>> { std.sync.Shared.new_mutex<Board>(Board {}) }
+priv fn drop_board(move b: std.sync.Shared<std.sync.Mutex<Board>>) { std.sync.Shared.release_mutex(move b) }
+
+priv fn take_turn(mut b: Board, want: Turn, others: bool, now: u64) -> bool {
+    if want.alone {
+        if b.last_alone && others { return false }
+        if !b.busy.is_empty() { b.drain_until = now + 5_000_000_000; return false }
+        b.drain_until = 0
+    } else {
+        if now < b.drain_until || b.busy.len() >= bs.worker.JOB_THREADS { return false }
+        let same: u64 = 0
+        for t in b.busy {
+            if t.alone || t.owner == want.owner || t.person == want.person || t.mirror == want.mirror { return false }
+            if t.host == want.host { same += 1 }
+        }
+        if same >= 2 { return false }
+    }
+    b.busy.push(want.clone())
+    b.last_alone = want.alone
+    true
+}

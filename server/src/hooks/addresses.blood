@@ -119,7 +119,7 @@ pub enum NoWay {
 
 /// Looks `place` up once, and answers the addresses to connect to. One internal address among them is
 /// enough to refuse all: a host that is on the public internet has none.
-priv fn find_place(place: Place, limit_ms: u32, owner: i64) -> Vec<std.sys.IpAddr> needs { Wire } fails { NoWay } {
+pub fn find_place(place: Place, limit_ms: u32, owner: i64) -> Vec<std.sys.IpAddr> needs { Wire } fails { NoWay } {
     let found = Wire.look_up(place.host, limit_ms, owner) catch { f => fail NoWay.Lookup(f) }
     let allowed = Wire.allowed()
     if found.is_empty() { fail NoWay.Lookup(copenssl.Failure { kind: .Lookup, why: "the name has no address" }) }

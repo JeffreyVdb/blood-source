@@ -151,7 +151,9 @@ pub fn make(l: bs.store.Layout, about: About, fill: |str| -> Result<str, bs.vcs.
         format: FORMAT, kind: about.kind.clone(), made_by: bs.build_info.VERSION, boot, made_at: now, repository: about.repository,
         storage_key: about.storage_key.clone(), limit_s: about.limit_s, asked,
     }
-    std.sys.Fs.write("$fresh/$ORDER", std.bytes.of_str(std.json.encode(job)))?
+    let text = std.json.encode(job)
+    if text.len() > MOST_TEXT { fail std.sys.io(.Invalid, fresh) }
+    std.sys.Fs.write("$fresh/$ORDER", std.bytes.of_str(text))?
     publish(l, fresh, name, about.storage_key)?
     Open { name, job }
 }

@@ -114,6 +114,7 @@ priv fn begin_all(e: bs.events.Event, repository: i64, all: [NewRun]) needs { sq
 /// The run as it may be made now, or `None` if whoever caused it may not come in any more. What was free can have to wait, never the other way.
 priv fn as_it_is_now(n: NewRun) -> Option<NewRun> needs { sql.Db } fails { bs.work.Failure } {
     if n.actor is .Some(a) && is_gone(a)? { return .None }
+    if n.answered_by is .Some(person) && !may_write_in(n.repository, person, false)? { return .None }
     if n.actor is .None && !does_key_stand(n.deploy_key, n.repository)? { return .None }
     if is_off(n.repository, n.path)? { return .None }
     let out = n.clone()
@@ -256,6 +257,10 @@ priv fn runs_of(e: bs.events.Event, place: Place, o: Occasion, mut read: Vec<(st
     let proposal: Option<Proposal> = if o.issue is .Some(i) { proposal_of(i)? } else { .None }
     let people = People { actor: e.account_id }
     let deploy_key = key_behind(e)?
+    let answered_by = if e.push_id is .Some(id) && e.account_id is .None {
+        let ids = bs.work.ids(sql"SELECT answered_by AS id FROM pushes WHERE id = $id AND answered_by IS NOT NULL")?
+        if ids.is_empty() { Option<i64>.None } else { Option<i64>.Some(ids[0]) }
+    } else { Option<i64>.None }
     let is_outside = false
     if runs_proposed(o.event) {
         let .Some(m) = proposal else { return out }
@@ -288,7 +293,7 @@ priv fn runs_of(e: bs.events.Event, place: Place, o: Occasion, mut read: Vec<(st
             repository, path: f.found.path.clone(), name, title: if proposal is .Some(m) { m.title.clone() } else { message.clone() }, content: f.found.content.clone(),
             workflow_commit: commit.clone(), event: o.event.clone(), action: o.action.clone(), payload: small(o.payload), commit: commit.clone(), ref: ref.clone(),
             status_commit: if o.status == "" { "" } else if o.object == "" { o.status.clone() } else { commit.clone() }, issue: o.issue, actor: e.account_id,
-            deploy_key, is_outside, is_approved, people: .Some(people), mistake: f.mistake.clone(),
+            answered_by, deploy_key, is_outside, is_approved, people: .Some(people), mistake: f.mistake.clone(),
         }
         if proposal is .Some(m) && (o.event == "pull_request_target" || runs_proposed(o.event)) {
             n.base_ref = m.base_branch.clone()

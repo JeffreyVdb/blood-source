@@ -152,7 +152,7 @@ priv fn give(l: bs.store.Layout, key: str, asked: str, n: u64) needs { bs.cli.Ma
         e => { std.sys.Stdio.eprintln("could not make the order"); return },
     }
     let line = Line { job: job.name.clone(), ended: "done", made: .None, failed: .None }
-    match bs.worker.Builder.finish(l, job.name) {
+    match bs.worker.finish(l, job.name) {
         .Done => if bs.worker.read_outcome(l, job.name) is .Some(o) { line.made = .Some(o.made.clone()); line.failed = o.failed.clone() },
         .Stopping => { line.ended = "stopping" },
         .Nobody { reason } => { line.ended = reason.clone() },

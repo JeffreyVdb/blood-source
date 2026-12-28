@@ -136,6 +136,7 @@ priv fn run_server(config: bs.config.Config) -> Exit needs { Machine } fails { P
     let signing = provide { bs.store.Database(store.handle()), bs.secrets.Vault.In(layout) } { bs.signing.own_key() }
 
     let stopper = httpd.Stopper.new()
+    let starter = if config.worker_user is .Some(_) { bs.worker.Starter { args: [] } } else { bs.worker.Starter.of(config.data) }
     let served = provide {
         bs.secrets.Secrets.Live, bs.oidc.Provider.Live(config.oidc),
         bs.vcs.Engine.Of(git), bs.vcs.Engine.Signing(signing), bs.vcs.Git, bs.repositories.Locks.Live, bs.pushes.Underway.Live, bs.maintenance.Orders.Live,
@@ -143,6 +144,7 @@ priv fn run_server(config: bs.config.Config) -> Exit needs { Machine } fails { P
         bs.browse.Answers.On(layout, bs.browse.AnswerLimits {}), bs.previews.Previews.On(layout, PREVIEWS_ON_DISK), bs.web.Large.Live, bs.avatars.Pictures.Live, bs.setup.Door.Live,
         bs.runs.Waiting.Live(limits.waiting - limits.waiting / 4), bs.logs.Memory.Live, bs.artifacts.Turns.Live, bs.web.Watching.Live(limits.waiting / 4),
         bs.secrets.Vault.In(layout), bs.large.Traffic.Live(upload_limits(config)), bs.hooks.Wire.Real(config.allowed_hosts), bs.worker.Crew.Live,
+        bs.worker.Builder.ByWorker(starter), bs.mirrors.Turns.Live(mirror_limits(config)),
     } {
         if ready { bs.worker.Crew.allow(if account is .Some(a) { a.value } else { std.os.current_euid() ?? 0 }) }
         try serve_all(move listener, move doors, store.handle(), address, stopper, limits, config, worker_settings)
@@ -187,6 +189,14 @@ priv fn http_limits(config: bs.config.Config) -> httpd.Config needs { bs.link.Us
     httpd.Config {
         workers: config.http.workers, exchanges, downloads: config.http.downloads, uploads: config.large_files.uploads,
         costly, waiting: std.num.min<u64>(room, MOST_WAITING), max_connections: connections, drain_ms: config.http.drain_seconds * 1000,
+    }
+}
+
+priv fn mirror_limits(config: bs.config.Config) -> bs.mirrors.Limits {
+    let m = config.mirrors
+    bs.mirrors.Limits {
+        allow_http: m.allow_http, most_bytes: m.max_mb * 1_000_000, keep_free: upload_limits(config).keep_free,
+        limit_ms: m.timeout_seconds * 1000, silence_ms: m.silence_seconds * 1000, per_owner: m.per_owner,
     }
 }
 
@@ -314,7 +324,10 @@ priv fn serve_all(
     limits: httpd.Config,
     config: bs.config.Config,
     worker_settings: bs.worker.Settings,
-) needs { Machine, bs.worker.Crew, bs.secrets.Secrets, bs.oidc.Provider, bs.web.Shared, bs.vcs.Engine, bs.maintenance.Orders, bs.store.Bell, bs.secrets.Vault, bs.hooks.Wire } fails { Problem } {
+) needs {
+    Machine, bs.worker.Crew, bs.worker.Builder, bs.mirrors.Turns, bs.secrets.Secrets, bs.oidc.Provider, bs.web.Shared,
+    bs.vcs.Engine, bs.maintenance.Orders, bs.store.Bell, bs.secrets.Vault, bs.hooks.Wire,
+} fails { Problem } {
     // The clock can move back between repairing the schedules and the first turn of their thread.
     let started = (std.sys.Clock.now(), bs.db.now())
     let repaired = try {
@@ -355,7 +368,8 @@ priv fn serve_all(
         let link = fork {
             provide { bs.ops.Spaces.Live, bs.ssh.Keys.Real(db), bs.ssh.Sessions.Real(db, setup_ssh), bs.ssh.Hooks.Real(db, config.data),
                 bs.admin.ToServer(db, bs.store.Layout.new(config.data), config.public_url),
-                bs.worker.Tickets.None, bs.worker.Desk(bs.store.Layout.new(config.data), bs.build_info.VERSION.clone(), std.json.encode(worker_settings)) } {
+                bs.mirrors.Tickets(db, bs.store.Layout.new(config.data), mirror_limits(config)),
+                 bs.worker.Desk(bs.store.Layout.new(config.data), bs.build_info.VERSION.clone(), std.json.encode(worker_settings)) } {
                 bs.link.serve(entry)
             }
         }
@@ -475,6 +489,7 @@ priv fn maintain_until_halted(db: bs.store.Handle, l: bs.store.Layout) needs {
 
 /// What the work of tasks needs, in one place for [[begin_tasks]] and the threads.
 priv bundle TaskMachine = {
+    bs.worker.Crew, bs.worker.Builder, bs.mirrors.Turns, bs.worker.Rights, std.os.Libc, bs.vcs.Sys,
     csqlite.Sys, std.sys.Clock, std.sys.Random, std.sys.Fs, std.Log, bs.secrets.Secrets, bs.web.Shared, bs.vcs.Engine, bs.maintenance.Orders, bs.store.Bell, bs.tasks.More,
     copenssl.Sys, bs.secrets.Vault, bs.hooks.Wire, bs.hooks.Pace, bs.ops.Disk, bs.large.Traffic,
 }

@@ -264,7 +264,7 @@ test "a worker that never comes to an end keeps the server waiting for a while o
         defer std.sys.Fs.close_quiet(move claim)
         std.sys.Fs.lock(claim, .ExclusiveNonBlocking)?
         provide { bs.vcs.Engine.Of(bs.vcs.find_git(bs.vcs.EngineOptions {})?), Crew.Live, Silent, Builder.ByWorker(Starter { args: [] }) } {
-            let said = Builder.finish(l, job.name)
+            let said = finish(l, job.name)
             assert said is .Nobody { reason } && reason.contains("did not come to an end")
         }
     }

@@ -44,7 +44,7 @@ priv struct Merged { merge_type: str }
 pub fn handle(mut call: httpd.Call, wide_id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
     let id = bs.web.plain_id(wide_id)
     let is_writing = id == SYNC || id == SYNC_BRANCH || id == MERGE_UPSTREAM
-    let at = bs.web.repository_at(call, if is_writing { .WriteRepository } else { .ReadRepository })?
+    let at = bs.web.repository_at(call, if is_writing { .ChangeRefs } else { .ReadRepository })?
     match id {
         LIST => {
             let page = bs.web.wanted_page(call)

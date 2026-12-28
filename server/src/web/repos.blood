@@ -407,7 +407,7 @@ priv fn read_change(e: Edited) -> bs.repositories.Change fails { bs.web.Refusal 
     if e.has_packages == .Some(true) { fail bs.web.refuse(422, .NotYet { what: .Packages }) }
     let is_mirror = e.enable_prune == .Some(true) || or_usual(e.mirror_interval, "") != ""
         || or_usual(e.mirror_username, "") != "" || or_usual(e.mirror_password, "") != "" || or_usual(e.mirror_token, "") != ""
-    if is_mirror { fail bs.web.refuse(422, .NoMirrors) }
+    if is_mirror { fail bs.web.refuse(422, .NotMirror) }
     bs.repositories.Change {
         name: e.name.clone(), description: e.description.clone(), website: e.website.clone(), is_private: e.private,
         default_branch: e.default_branch.clone(), is_archived: e.archived, is_template: e.template,

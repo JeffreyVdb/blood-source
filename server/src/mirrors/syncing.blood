@@ -1,0 +1,415 @@
+/// One sync of a mirror. `bs.tasks` calls it.
+///
+/// 1. A job for a worker gets a directory of its own with the branches and tags of the repository.
+/// 2. The worker talks to the other side, for hours if need be. The server can end and begin again meanwhile, and so can
+///    the worker.
+/// 3. What was fetched is linked into the repository, and then the refs are moved as a push would move them: with the
+///    same rules, the same record, and what is replaced is kept for a while.
+/// 4. The row says how it went, and the job is deleted last.
+///
+/// Whatever ends this in between, the next try goes on with the job that is there, and does only what is left.
+namespace bs.mirrors
+
+pub bundle Syncing = {
+    sql.Db, std.sys.Clock, std.sys.Fs, std.Log, bs.vcs.Engine, bs.vcs.VersionControl, bs.worker.Builder, bs.pushes.Pushes, bs.repositories.Repositories, Turns,
+    std.os.Libc, bs.vcs.Sys, bs.worker.Crew, bs.worker.Rights, bs.secrets.Vault,
+}
+
+/// Before asking for a turn again: at least this long, and longer the more mirrors wait.
+priv const TURN_MS: i64 = 2000
+priv const TURN_EACH_MS: i64 = 100
+priv const MOST_WAITING: i64 = 600
+priv const AGAIN_MS: i64 = bs.db.MINUTE
+/// An exclusive retry cannot keep everyone else waiting for hours.
+priv fn duration(limits: Limits, alone: bool) -> u64 { if alone { std.num.min<u64>(900_000, limits.limit_ms) } else { limits.limit_ms } }
+/// So many refs are moved at once. Git syncs each one, and has 30 seconds for all.
+priv const REFS_AT_ONCE: u64 = 200
+/// After so many refs that Git itself refuses, something else is wrong.
+priv const MOST_BROKEN: u64 = 20
+
+pub fn sync(l: bs.store.Layout, w: bs.tasks.Work) -> bs.tasks.Outcome needs { Syncing } {
+    let id = std.num.parse_i64(w.subject) ?? 0
+    match try sync_one(l, id) {
+        .Ok(outcome) => outcome.clone(),
+        // The job is still there.
+        .Err(e) => .Again { at: bs.db.now() + AGAIN_MS, reason: bs.accounts.Problem.Database(e).message() },
+    }
+}
+
+priv fn sync_one(l: bs.store.Layout, id: i64) -> bs.tasks.Outcome needs { Syncing } fails { sql.Error } {
+    let found = order(id)?
+    let .Some(o) = found else {
+        drop_jobs(l, id, .None)
+        return .Done
+    }
+    if Turns.limits().per_owner == 0 || !may_run(o)? {
+        drop_jobs(l, id, .None)
+        return .Done
+    }
+    // It was checked when it was written down.
+    let host = if (try read_address(o.address)) is .Ok(p) { p.host.clone() } else { o.address.clone() }
+    if bs.worker.Crew.user() is .None { return .Later { at: bs.db.now() + TURN_MS } }
+    let others = o.wants_alone && sql"SELECT EXISTS(SELECT 1 FROM tasks t JOIN mirrors m ON m.id = CAST(t.subject AS INTEGER)
+        WHERE t.kind = $SYNC AND t.state = 'waiting' AND t.due_at <= ${bs.db.now() + TURN_MS} AND m.wants_alone = 0 AND m.is_active = 1)".scalar<i64>()? != 0
+    if !Turns.enter(id, host, o.owner_id, o.person, o.wants_alone, others) {
+        return .Later { at: if o.wants_alone { bs.db.now() + TURN_MS } else { next_turn()? } }
+    }
+    let done = try with_turn(l, o)
+    Turns.leave(id)
+    done?
+}
+
+priv fn next_turn() -> i64 needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let waiting = sql"SELECT count(*) FROM (SELECT 1 FROM tasks WHERE kind = $SYNC AND state = 'waiting' LIMIT $MOST_WAITING)".scalar<i64>()?
+    bs.db.now() + std.num.max<i64>(TURN_MS, waiting * TURN_EACH_MS)
+}
+
+/// Deletes the jobs of a mirror, but not `but`.
+priv fn drop_jobs(l: bs.store.Layout, id: i64, but: Option<str>) needs { std.sys.Fs, std.sys.Clock, bs.worker.Rights } {
+    for j in bs.worker.open_jobs(l) { if bs.worker.errand(j.job) is .Some(e) && e.mirror == id && but != .Some(j.name.clone()) { bs.worker.discard(l, j.name) } }
+}
+
+/// Why a sync did not work.
+priv enum Stop {
+    /// For the people who administer the repository.
+    Reason(str),
+    Memory(u64),
+    /// The server stops. The job stays.
+    Halted,
+    /// The mirror is another one now, or none.
+    Over,
+    /// The fault is on this side. The reason is for the log.
+    Ours(str),
+    Database(sql.Error),
+}
+
+priv fn with_turn(l: bs.store.Layout, o: Order) -> bs.tasks.Outcome needs { Syncing } fails { sql.Error } {
+    let begin = std.sys.Clock.now()
+    let job: Option<bs.worker.Open> = .None
+    for j in bs.worker.open_jobs(l) { if is_for(j.job, o) { job = .Some(j.clone()) } }
+    drop_jobs(l, o.id, if job is .Some(j) { .Some(j.name.clone()) } else { .None })
+    let out = bs.worker.Mirrored {}
+    let done = try {
+        let j = if job is .Some(open) { open.clone() } else { prepare(l, o)? }
+        job = .Some(j.clone())
+        run_job(l, o, j, mut out)?
+        if o.direction == PULL { take_in(l, o, j, out)? } else { remark("The other server did not change", [(r.name.clone(), r.reason.clone()) for r in out.refused]) }
+    }
+    let took = ((std.sys.Clock.now() - begin) / 1_000_000).to_i64()
+    let about: Vec<std.log.Field> = [.Int("mirror", o.id), .Int("repository", o.repository_id), .Str("direction", o.direction), .Int("milliseconds", took)]
+    match done {
+        .Ok(remarks) => {
+            write_success(o, out, remarks, took)?
+            std.Log.log(.Info, "mirrors", "synced a mirror", about)
+        },
+        .Err(.Halted) => return .Later { at: bs.db.now() },
+        .Err(.Database(e)) => fail e,
+        .Err(.Over) => (),
+        .Err(.Memory(mb)) => {
+            if !o.wants_alone && (o.alone_since is .None || (o.alone_since ?? 0) <= bs.db.aged_or_error(bs.db.DAY)? - bs.db.DAY) {
+                let _ = sql"UPDATE mirrors SET wants_alone = 1 WHERE id = ${o.id} AND updated_at = ${o.updated_at}".exec()?
+                if job is .Some(j) { bs.worker.discard(l, j.name) }
+                return .Later { at: bs.db.now() + TURN_MS }
+            }
+            write_failure(o, out, "Git needed more than its $mb MiB of memory. Give the worker more memory for this repository.", took)?
+        },
+        .Err(.Reason(why)) => {
+            write_failure(o, out, why, took)?
+            // The reason is for those who set it up: it can have words of the other server.
+            std.Log.log(.Info, "mirrors", "a mirror did not work", about)
+        },
+        .Err(.Ours(why)) => {
+            write_failure(o, out, "Something is wrong on this server. Its log says what.", took)?
+            about.push(.Str("reason", bs.system.without_hazards(why)))
+            std.Log.log(.Error, "mirrors", "a mirror could not be synced", about)
+        },
+    }
+    // Last: if the server ends before, the same is done once more, and changes nothing.
+    if job is .Some(j) { bs.worker.discard(l, j.name) }
+    .Done
+}
+
+/// `The other server did not change 2 branches or tags: main (protected), ...`, or nothing.
+priv fn remark(what: str, all: Vec<(str, str)>) -> str {
+    if all.is_empty() { return "" }
+    // slice: a list, and never more than there are.
+    let named = std.text.join(["${short_name(r.0)} (${bs.system.shortened(r.1, 200)})" for r in all[0..std.num.min(all.len(), 5)]], ", ")
+    "$what ${all.len()} ${if all.len() == 1 { "branch or tag" } else { "branches or tags" }}: $named${if all.len() > 5 { ", and ${all.len() - 5} more" } else { "" }}."
+}
+
+priv fn short_name(name: str) -> str { bs.system.quoted(name.replace("refs/heads/", "").replace("refs/tags/", "")) }
+
+@derive(sql.Row, Eq)
+priv struct Known { name: str, target: str }
+
+/// The branches and tags of a repository, as the record of pushes has them.
+priv fn tips_of(repository: i64) -> Vec<bs.vcs.Tip> needs { sql.Db } fails { sql.Error } {
+    [bs.vcs.Tip { name: r.name.clone(), id: r.target.clone() } for r in sql"SELECT name, target FROM refs WHERE repository_id = $repository
+        AND (name GLOB 'refs/heads/*' OR name GLOB 'refs/tags/*') ORDER BY name".query_as<Known>()?]
+}
+
+priv fn database<T>(move r: Result<T, sql.Error>) -> T fails { Stop } { match move r { .Ok(v) => v, .Err(e) => fail Stop.Database(e) } }
+
+priv fn of_git(e: bs.vcs.Error) -> Stop {
+    match e { .Halted => .Halted, .Mirror { reason } => .Reason(reason.clone()), _ => .Ours("$e") }
+}
+
+/// Notes that a try begins, and makes the job for it.
+priv fn prepare(l: bs.store.Layout, o: Order) -> bs.worker.Open needs { Syncing } fails { Stop } {
+    let now = bs.db.now()
+    let next: Option<i64> = if o.interval_ms > 0 { .Some(now + o.interval_ms) } else { .None }
+    let alone: Option<i64> = if o.wants_alone { .Some(database(try bs.db.waits_from_or_error())?) } else { o.alone_since }
+    if database(try sql"UPDATE mirrors SET tried_at = $now, alone_since = $alone, next_at = $next WHERE id = ${o.id} AND updated_at = ${o.updated_at}".exec())? == 0 { fail Stop.Over }
+    let repo = bs.vcs.Repository.at(l.repository(o.storage_key))
+    let tips = database(try tips_of(o.repository_id))?
+    if o.direction == PUSH && !patterns(o.branch_filter).is_empty() {
+        let some = [t.clone() for t in tips if is_sent(o.branch_filter, t.name)]
+        let commits: Vec<bs.vcs.ObjectId> = []
+        for t in some { if bs.vcs.ObjectId.parse(t.id) is .Some(id) { commits.push(id) } }
+        if !commits.is_empty() { for t in bs.vcs.VersionControl.tags_within(repo, commits) catch { e => fail of_git(e) } { some.push(t.clone()) } }
+        tips = some
+    }
+    if tips.len() > bs.vcs.MOST_TIPS { fail Stop.Reason("There are too many branches and tags for a mirror.") }
+    let errand = bs.worker.Errand { mirror: o.id, direction: o.direction.clone(), filter: o.branch_filter.clone(), tips, revision: o.updated_at, alone: o.wants_alone }
+    let about = bs.worker.About { kind: bs.worker.MIRROR.clone(), repository: o.repository_id, storage_key: o.storage_key.clone(),
+        limit_s: (duration(Turns.limits(), o.wants_alone) / 1000).to_i64(), mark: "m${o.id}" }
+    bs.worker.make(l, about, { _ => .Ok(std.json.encode(errand)) }) catch {
+        std.sys.IoError { kind, path } => fail Stop.Ours("could not make a directory for the work: ${bs.store.describe_system("write", std.sys.io(kind, path))}"),
+        e => fail of_git(e),
+    }
+}
+
+/// Waits until a worker has done it, and looks now and then whether anybody still wants it.
+priv fn run_job(l: bs.store.Layout, o: Order, j: bs.worker.Open, mut out: bs.worker.Mirrored) needs { Syncing } fails { Stop } {
+    let since = bs.worker.Watch.new()
+    let ended = loop {
+        if bs.worker.Builder.glance(l, j.name, mut since) is .Some(e) { break e }
+        require_same(o)?
+    }
+    match ended {
+        .Done => (),
+        .Stopping => fail Stop.Halted,
+        .Nobody { reason } => fail Stop.Ours(reason),
+    }
+    let said = bs.worker.read_outcome(l, j.name) ?? fail Stop.Ours("another version of Blood Source did the work")
+    require_same(o)?
+    if said.failed is .Some(_) { fail Stop.Reason("The worker could not finish the job. Check its resources and free disk space.") }
+    let read: Option<bs.worker.Mirrored> = try std.json.decode<bs.worker.Mirrored>(said.made)
+    let result = read ?? fail Stop.Ours("an unreadable result")
+    if result.memory_mb > 0 { fail Stop.Memory(result.memory_mb) }
+    let ssh = o.address.starts_with("ssh://")
+    for value in [result.host_key.clone(), result.offered_key.clone()] {
+        if value is .Some(text) {
+            let key = bs.keys.parse(text) catch { _ => fail Stop.Ours("an invalid host key") }
+            if !ssh || text != "${key.kind} ${key.content}" { fail Stop.Ours("an unexpected host key") }
+        }
+    }
+    if result.offered_key is .Some(_) && result.failed is .None { fail Stop.Ours("an unexpected change of host key") }
+    out.host_key = result.host_key.clone()
+    out.offered_key = result.offered_key.clone()
+    if result.failed is .Some(why) { fail Stop.Reason(clean(o, why)?) }
+    if result.refused.len() > bs.vcs.MOST_TIPS * 2 || result.sent > bs.vcs.MOST_TIPS * 2 { fail Stop.Ours("an impossible number of refs") }
+    for r in result.refused {
+        let name = bs.vcs.RefName.parse(r.name) ?? fail Stop.Ours("an invalid ref name")
+        if name.kind() == .Other { fail Stop.Ours("an unexpected ref name") }
+        if out.refused.len() < 5 { out.refused.push(bs.worker.Refused { name: clean(o, r.name)?, reason: clean(o, r.reason)? }) }
+        else { out.refused.push(bs.worker.Refused { name: "", reason: "" }) }
+    }
+    out.fetched = result.fetched.clone()
+}
+
+/// The worker can give back the words of the remote, including the sign-in.
+priv fn clean(o: Order, words: str) -> str needs { bs.secrets.Vault } fails { Stop } {
+    let secret = open(o.secret, secret_of(o.id)) catch { _ => fail Stop.Ours("could not check a message") }
+    let line = bs.system.plain_line(words)
+    if secret != "" {
+        let login = if o.login == "" { bs.vcs.TOKEN_LOGIN } else { o.login }
+        let basic = std.enc.base64_str(std.bytes.of_str("$login:$secret"), .Standard)
+        line = line.replace(basic, "***").replace(secret, "***")
+    }
+    if o.private_key is .Some(text) && text != "" {
+        let key = open(o.private_key, key_of(o.id)) catch { _ => fail Stop.Ours("could not check a message") }
+        for part in key.lines() { if part != "" { line = line.replace(part, "***") } }
+    }
+    bs.system.shortened(line, 500)
+}
+
+/// Whether the mirror is still what the job was made for.
+priv fn require_same(o: Order) needs { sql.Db } fails { Stop } {
+    let same = database(try sql"SELECT count(*) FROM mirrors m JOIN repositories r ON r.id = m.repository_id WHERE m.id = ${o.id} AND m.updated_at = ${o.updated_at}
+        AND m.is_active = 1 AND r.archived_at IS NULL AND r.deleted_at IS NULL".scalar<i64>())?
+    if same == 0 { fail Stop.Over }
+}
+
+/// Brings in what was fetched. Answers what did not work with some refs.
+priv fn take_in(l: bs.store.Layout, o: Order, j: bs.worker.Open, out: bs.worker.Mirrored) -> str needs { Syncing } fails { Stop } {
+    let f = out.fetched.clone() ?? fail Stop.Ours("the work was done, and there is no result")
+    if !f.is_sound() { fail Stop.Ours("invalid branches, tags or packs from a worker") }
+    let who = match try bs.accounts.subject_of(o.maker) {
+        .Ok(.Some(found)) => found.clone(),
+        .Err(.Database(e)) => fail Stop.Database(e),
+        _ => fail Stop.Over,
+    }
+    // A sync that ended between Git and the record, with a full disk for example, left the two apart.
+    let _ = bs.pushes.Pushes.reconcile(o.repository_id) catch { e => fail of_push(e) }
+    let mine = database(try tips_of(o.repository_id))?
+    // Somebody may have lost everything there. Here it stays.
+    if f.there.tips.is_empty() { return if mine.is_empty() { "" } else { "The other repository is empty now. Nothing was deleted here." } }
+    let format = bs.vcs.hash_named(f.format) ?? fail Stop.Ours("an unknown format of objects")
+    let key = o.storage_key.clone()
+    if format.name() != o.object_format {
+        bs.pushes.Pushes.adopt_format(who, o.repository_id, bs.pushes.Source { mirror: o.id, revision: o.updated_at }, format) catch { e => fail of_push(e) }
+        let now = database(try order(o.id))?
+        key = if now is .Some(n) { n.storage_key.clone() } else { fail Stop.Over }
+    }
+    // From here on nothing in it is deleted for good, until refs lead to all of this.
+    let git = bs.vcs.Repository.at(l.repository(key))
+    bs.vcs.VersionControl.hold(git)
+    defer bs.vcs.VersionControl.release(git)
+    let pack = bs.vcs.Foreign { root: bs.worker.results_in(l), below: "${j.name}/git/objects/pack", packs: f.packs.clone() }
+    let limits = bs.vcs.ForeignLimits { packs: 128, bytes: Turns.limits().most_bytes, most_blob: if o.most_in_commit is .Some(n) { .Some(n.to_u64()) } else { .None } }
+    let ids: Vec<bs.vcs.ObjectId> = []
+    for t in f.there.tips { ids.push(bs.vcs.ObjectId.parse(t.id) ?? fail Stop.Ours("an invalid object id")) }
+    let brought = bs.vcs.VersionControl.take_foreign(git, pack, ids, limits) catch { e => fail of_git(e) }
+    if brought is .Refused { .. } { fail Stop.Reason("The server could not verify the objects of the mirror.") }
+    require_same(o)?
+    let had: Map<str, str> = Map.new()
+    for t in mine { had.insert(t.name.clone(), t.id.clone()) }
+    let has: std.Set<str> = std.Set.new()
+    for t in f.there.tips { let _ = has.insert(t.name.clone()) }
+    let main = "refs/heads/${o.default_branch}"
+    let refused: Vec<(str, str)> = []
+    let goes: Vec<bs.pushes.Change> = []
+    if o.prune { for t in mine { if !has.contains(t.name) { goes.push(bs.pushes.Change { name: t.name.clone(), old: .Some(t.id.clone()), new: .None }) } } }
+    // What goes comes first: `a` has to be gone before there can be `a/b`. The default branch waits until there is another.
+    move_refs(o, who, [c.clone() for c in goes if c.name != main], mut refused)?
+    let comes: Vec<bs.pushes.Change> = []
+    for t in f.there.tips {
+        let old = had.get(t.name) ?? ""
+        if old != t.id { comes.push(bs.pushes.Change { name: t.name.clone(), old: if old == "" { .None } else { .Some(old.clone()) }, new: .Some(t.id.clone()) }) }
+    }
+    move_refs(o, who, comes, mut refused)?
+    choose_default(o, who, f.there.head, has)?
+    move_refs(o, who, [c.clone() for c in goes if c.name == main], mut refused)?
+    remark("This server did not change", refused)
+}
+
+/// The default branch is the one of the other repository, until somebody chooses another one here. That stays as long as it
+/// exists.
+priv fn choose_default(o: Order, who: bs.access.Subject, head: str, has: std.Set<str>) needs { Syncing } fails { Stop } {
+    let start = "refs/heads/"
+    if !head.starts_with(start) || !has.contains(head) { return }
+    if o.synced_at is .Some(_) && has.contains("$start${o.default_branch}") { return }
+    // slice: it begins with that.
+    let branch = head[start.len()..head.len()].clone()
+    let found = database(try bs.repositories.look_up(who, o.repository_id))?
+    if found is .Some(k) && k.repository.default_branch == branch { return }
+    match try bs.repositories.Repositories.update(who, o.repository_id, bs.repositories.Change { default_branch: .Some(branch) }) {
+        .Err(.Database(e)) => fail Stop.Database(e),
+        // A rule can have kept it out. The next sync tries again only if there is no default branch.
+        _ => (),
+    }
+}
+
+priv fn of_push(e: bs.pushes.Failure) -> Stop {
+    match e {
+        .Database(d) => .Database(d),
+        .NotFound | .Refused(_) => .Over,
+        .Git { reason } => .Ours(reason.clone()),
+        _ => .Reason(e.message()),
+    }
+}
+
+/// Moves refs as pushes do, some at a time. One that a rule protects is left out, and the others go on.
+priv fn move_refs(o: Order, who: bs.access.Subject, all: Vec<bs.pushes.Change>, mut refused: Vec<(str, str)>) needs { Syncing } fails { Stop } {
+    let left: Vec<Vec<bs.pushes.Change>> = []
+    let at: u64 = 0
+    while at < all.len() {
+        let end = std.num.min(at + REFS_AT_ONCE, all.len())
+        // slice: a list, and both ends are within it.
+        left.push(all[at..end].to_vec())
+        at = end
+    }
+    let broken: u64 = 0
+    while !left.is_empty() {
+        let some = left.pop() ?? []
+        if some.is_empty() { continue }
+        if bs.vcs.Engine.is_halted() { fail Stop.Halted }
+        require_same(o)?
+        let e = match try bs.pushes.Pushes.mirror(who, o.repository_id, bs.pushes.Source { mirror: o.id, revision: o.updated_at }, some) { .Ok(_) => continue, .Err(e) => e.clone() }
+        let name = match e {
+            .Protected { branch, .. } => "refs/heads/$branch",
+            .TagProtected { tag, why } => if why == .TooMany { "" } else { "refs/tags/$tag" },
+            .BadRef { name } | .ReservedRef { name } | .BadTarget { name } => name.clone(),
+            .Git { reason } => {
+                broken += 1
+                if broken > MOST_BROKEN { fail Stop.Ours(reason.clone()) }
+                if some.len() == 1 { some[0].name.clone() } else { "" }
+            },
+            _ => fail of_push(e),
+        }
+        if name != "" && some.any({ c => c.name == name }) {
+            refused.push((name.clone(), e.message()))
+            left.push([c.clone() for c in some if c.name != name])
+        } else if some.len() > 1 {
+            // slice: a list, and its middle is within it.
+            left.push(some[some.len() / 2..some.len()].to_vec())
+            // slice: the same.
+            left.push(some[0..some.len() / 2].to_vec())
+        } else { refused.push((some[0].name.clone(), e.message())) }
+    }
+}
+
+/// How long to wait after so many failures in a row: 10 minutes, then twice as long each time, at most a day.
+priv fn pause_after(failures: i64) -> i64 {
+    let wait = LEAST_INTERVAL_MS
+    for _ in 1..std.num.clamp<i64>(failures, 1, 10) { wait = std.num.min<i64>(wait * 2, bs.db.DAY) }
+    wait
+}
+
+priv fn write_success(o: Order, out: bs.worker.Mirrored, remarks: str, took: i64) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    if o.is_once && remarks == "" {
+        // From now on it is a repository like any other.
+        let _ = sql"DELETE FROM mirrors WHERE id = ${o.id} AND updated_at = ${o.updated_at}".exec()?
+        return
+    }
+    let now = bs.db.now()
+    let next: Option<i64> = if o.interval_ms > 0 { .Some(now + o.interval_ms) } else { .None }
+    let _ = sql"UPDATE mirrors SET wants_alone = 0, synced_at = $now, next_at = $next, failures = 0, took_ms = $took, last_error = $remarks,
+        host_key = CASE host_key WHEN '' THEN ${out.host_key ?? ""} ELSE host_key END WHERE id = ${o.id} AND updated_at = ${o.updated_at}".exec()?
+}
+
+priv fn write_failure(o: Order, out: bs.worker.Mirrored, why: str, took: i64) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let now = bs.db.now()
+    let next = now + pause_after(o.failures + 1)
+    let _ = sql"UPDATE mirrors SET wants_alone = 0, failures = failures + 1, took_ms = $took, last_error = ${bs.system.shortened(why, 2000)},
+        next_at = CASE WHEN interval_ms > 0 OR on_push = 1 THEN $next END,
+        host_key = CASE host_key WHEN '' THEN ${out.host_key ?? ""} ELSE host_key END, offered_key = ${out.offered_key ?? ""}
+        WHERE id = ${o.id} AND updated_at = ${o.updated_at}".exec()?
+}
+
+@derive(sql.Row, Copy)
+priv struct Due { id: i64 }
+
+/// Every few minutes: asks for those that are due, and deletes jobs that nobody wants any more.
+pub fn sweep(l: bs.store.Layout) -> bs.tasks.Outcome needs { Syncing } {
+    bs.worker.Builder.look_after()
+    if bs.worker.Crew.user() is .None { return .Done }
+    let done = try {
+        let now = bs.db.now()
+        // One that is due later than it can be was written down before somebody set the clock back.
+        for m in sql"SELECT m.id FROM mirrors m JOIN repositories r ON r.id = m.repository_id
+            WHERE ${Turns.limits().per_owner > 0} AND m.next_at IS NOT NULL AND (m.next_at <= $now OR m.next_at > $now + max(m.interval_ms, ${bs.db.DAY}) + ${bs.db.MINUTE})
+                AND m.is_active = 1 AND m.offered_key = ''
+                AND r.archived_at IS NULL AND r.deleted_at IS NULL
+                AND NOT EXISTS (SELECT 1 FROM tasks t WHERE t.kind = $SYNC AND t.subject = CAST(m.id AS TEXT) AND t.state = 'running')
+            ORDER BY m.next_at LIMIT 1000".query_as<Due>()? { bs.tasks.add(SYNC, "${m.id}", now)? }
+        for j in bs.worker.open_jobs(l) {
+            let .Some(e) = bs.worker.errand(j.job) else { continue }
+            let known = order(e.mirror)?
+            if Turns.limits().per_owner == 0 || !(known is .Some(o) && is_for(j.job, o) && o.is_active && !o.is_shut) { bs.worker.discard(l, j.name) }
+        }
+    }
+    if done is .Err(e) { return .Again { at: bs.db.now() + AGAIN_MS, reason: bs.accounts.Problem.Database(e).message() } }
+    .Done
+}

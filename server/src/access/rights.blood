@@ -96,7 +96,7 @@ priv fn may_see(who: Subject, r: Repository) -> bool { all_parts().any({ p => ri
 priv fn need_of(action: Action, about: About) -> Option<(Part, Level)> {
     match action {
         .ReadRepository | .ReadStatuses => .Some((.Code, .Read)),
-        .WriteRepository | .WriteStatuses => .Some((.Code, .Write)),
+        .ChangeRefs | .WriteRepository | .WriteStatuses => .Some((.Code, .Write)),
         .ReadIssues | .Discuss => .Some((if about == .Merge { .Merges } else { .Issues }, .Read)),
         .ManageIssues => .Some((if about == .Merge { .Merges } else { .Issues }, .Write)),
         .ReadMerges | .Propose => .Some((.Merges, .Read)),

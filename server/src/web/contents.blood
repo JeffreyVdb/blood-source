@@ -29,7 +29,7 @@ pub fn routes() -> Vec<bs.web.Route> {
 pub fn handle(mut call: httpd.Call, wide_id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
     let id = bs.web.plain_id(wide_id)
     // Asked before the body is read: nobody sends us megabytes that they may not write.
-    let at = bs.web.repository_at(call, if id == TOP || id == GET { .ReadRepository } else { .WriteRepository })?
+    let at = bs.web.repository_at(call, if id == TOP || id == GET { .ReadRepository } else { .ChangeRefs })?
     if id == TOP || id == GET { get(mut call, at, if id == TOP { bs.vcs.TreePath.top() } else { bs.web.path_at(call)? })? } else { write(mut call, id, at)? }
 }
 

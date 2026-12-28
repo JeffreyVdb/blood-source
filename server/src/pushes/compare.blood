@@ -150,6 +150,7 @@ priv fn write_event(repository: i64, push: i64, changes: [Change], at: i64) need
             .None => run(sql"DELETE FROM refs WHERE repository_id = $repository AND name = ${c.name}")?,
         }
     }
+    bs.mirrors.on_pushed(repository) catch { e => fail database(e) }
     let _ = run(sql"UPDATE repositories SET pushed_at = $at WHERE id = $repository")?
     let _ = run(sql"INSERT INTO maintenance (repository_id, pushes_since) VALUES ($repository, 1)
         ON CONFLICT (repository_id) DO UPDATE SET pushes_since = maintenance.pushes_since + 1")?

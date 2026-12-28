@@ -12,7 +12,7 @@ priv enum Tried {
 }
 
 priv fn merge_one(who: bs.access.Subject, repository: i64, number: i64, w: Wish) -> Done needs { Parts } fails { bs.work.Failure } {
-    let _ = open_to(who, repository, .WriteRepository)?
+    let _ = open_to(who, repository, .ChangeRefs)?
     let by = bs.work.doer(who)?
     let m = numbered(repository, number)?
     let method = w.method ?? method_named(bs.settings.of(repository)?.default_method.word()) ?? .Merge
@@ -38,7 +38,7 @@ priv fn can_pass(c: bs.errors.Code) -> bool {
 priv fn ask(who: bs.access.Subject, by: i64, issue: i64, method: Method, w: Wish) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
     bs.work.write({ tx => provide { sql.InTx(tx) } {
         let m = again(issue)?
-        let _ = open_to(who, m.repository_id, .WriteRepository)?
+        let _ = open_to(who, m.repository_id, .ChangeRefs)?
         check_state(m, w.head)?
         let now = bs.db.now()
         let token = token_of(who)
@@ -92,7 +92,7 @@ priv fn try_merge_once(who: bs.access.Subject, issue: i64, method: Method, w: Wi
     if w.order is .Some(at) && bs.work.number(sql"SELECT count(*) FROM auto_merges WHERE issue_id = $issue AND created_at = $at")? == 0 {
         fail bs.work.Failure.Conflict(.MergeNotAsked)
     }
-    let r = bs.work.allowed(who, m.repository_id, .WriteRepository)?
+    let r = bs.work.allowed(who, m.repository_id, .ChangeRefs)?
     let git = place_of(m.repository_id)?
     let base = tip_of(m.repository_id, m.base_branch)? ?? fail bs.work.Failure.Forbidden(.NoBaseBranch)
     let ruling = bs.protection.check_merge(who, r, git, issue)?
@@ -285,7 +285,7 @@ priv fn merge_by_hand(who: bs.access.Subject, m: MergeRequest, by: i64, w: Wish)
     }
     if !is_there { fail bs.work.Failure.Forbidden(.NotInBase) }
     if !is_from_here(git, now, commit)? { fail bs.work.Failure.Forbidden(.CommitTooOld) }
-    let r = bs.work.allowed(who, m.repository_id, .WriteRepository)?
+    let r = bs.work.allowed(who, m.repository_id, .ChangeRefs)?
     let ruling = bs.protection.check_merge(who, r, git, m.id)?
     ruling.obstacles.retain({ o => o != bs.protection.Obstacle.Behind })
     if !ruling.obstacles.is_empty() && !(w.by_force && ruling.is_override) { fail bs.work.Failure.Forbidden(code_of(ruling.obstacles[0])) }

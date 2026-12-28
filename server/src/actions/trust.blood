@@ -122,7 +122,7 @@ pub fn has_actions(repository: i64) -> bool needs { sql.Db } fails { bs.work.Fai
 @derive(sql.Row)
 priv struct Backing {
     repository_id: i64, event: str, actor_id: Option<i64>, approved_by: Option<i64>, rerun_by: Option<i64>, caused_by: Option<i64>,
-    is_outside: bool, deploy_key_id: Option<i64>,
+    is_outside: bool, answered_by: Option<i64>, deploy_key_id: Option<i64>,
 }
 
 /// The deploy key that stands behind a push. `None` if an account does, or nobody, as for a schedule.
@@ -150,7 +150,7 @@ priv fn is_backed(run: i64) -> bool needs { sql.Db } fails { bs.work.Failure } {
     let at = run
     // As long as a chain can be, and one more for what began it.
     for _ in 0..MOST_DEPTH + MOST_FOLLOWING + 1 {
-        let found = bs.work.first<Backing>(sql"SELECT repository_id, event, actor_id, approved_by, rerun_by, caused_by, is_outside, deploy_key_id FROM runs WHERE id = $at")?
+        let found = bs.work.first<Backing>(sql"SELECT repository_id, event, actor_id, approved_by, rerun_by, caused_by, is_outside, answered_by, deploy_key_id FROM runs WHERE id = $at")?
         let .Some(r) = found else { return false }
         if r.rerun_by is .Some(person) { return may_write_in(r.repository_id, person, false)? }
         if r.approved_by is .Some(person) { return may_write_in(r.repository_id, person, false)? && may_still_look(r.repository_id, r.actor_id)? }
@@ -160,7 +160,7 @@ priv fn is_backed(run: i64) -> bool needs { sql.Db } fails { bs.work.Failure } {
             continue
         }
         return if r.actor_id is .Some(person) { may_write_in(r.repository_id, person, is_trust_enough(r.event, r.is_outside))? } else {
-            does_key_stand(r.deploy_key_id, r.repository_id)?
+            if r.answered_by is .Some(person) { may_write_in(r.repository_id, person, false)? } else { does_key_stand(r.deploy_key_id, r.repository_id)? }
         }
     }
     false
