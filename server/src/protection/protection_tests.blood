@@ -388,6 +388,12 @@ test "which reviews count" {
         assert say(r, rule, [(1, true, false), (2, true, false)])? == has(1)
         let _ = sql.exec("UPDATE accounts SET disabled_at = NULL WHERE id = 2", [])?
 
+        // A job brought the newest version. One of the two who approve may be behind it, so it takes a third.
+        let verdicts = [bs.reviews.Verdict { account: id, approves: true, is_stale: false, is_elsewhere: false } for id in [1i64, 2]]
+        let by_job: Vec<Obstacle> = []
+        add_reviews(mut by_job, r, rule, 1, 3, .Some(bs.access.ACTIONS), verdicts)?
+        assert by_job == [.Approvals { has: 2, needs: 3 }]
+
         // Somebody was asked. A review from before does not answer that.
         let waits = Rule { block_on_requests: true, ..new_rule(1, "main", 1) }
         let _ = sql.exec("INSERT INTO review_requests (issue_id, account_id, requested_at) VALUES (1, 2, 10), (1, 8, 10)", [])?

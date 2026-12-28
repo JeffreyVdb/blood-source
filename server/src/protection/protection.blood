@@ -169,6 +169,8 @@ priv fn add_reviews(mut out: Vec<Obstacle>, r: bs.repositories.Repository, rule:
     if rule.approvals > 0 || rule.block_on_changes {
         let behind = person_of(author)?
         let brought: Option<i64> = if pusher is .Some(p) { .Some(person_of(p)?) } else { .None }
+        // Whoever approves may have let the job push, or written what it does, and nobody can tell. So it takes one more.
+        let needs = if rule.approvals > 0 && pusher == .Some(bs.access.ACTIONS) { rule.approvals + 1 } else { rule.approvals }
         // An agent counts as its person, so two of them are one approval. One for another base branch is none, but
         // whoever asked for changes still waits for them: moving the merge request does not answer that.
         let approving: Set<i64> = Set.new()
@@ -183,7 +185,7 @@ priv fn add_reviews(mut out: Vec<Obstacle>, r: bs.repositories.Repository, rule:
             }
         }
         let has = approving.len().to_i64()
-        if has < rule.approvals { out.push(.Approvals { has, needs: rule.approvals }) }
+        if has < needs { out.push(.Approvals { has, needs }) }
         if changes && rule.block_on_changes { out.push(.ChangesAsked) }
     }
     if rule.block_on_requests {
