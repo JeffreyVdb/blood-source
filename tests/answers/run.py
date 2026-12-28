@@ -389,7 +389,7 @@ class MergesWithAnOlderGit(Merges):
 class OneProcess(Case):
     """The only slot for short questions is free while pages are prepared."""
     PROCESSES = 1
-    GIT = 'case " $* " in *" last-modified "*) echo started >> "$log"; [ -e "$log-slow" ] && sleep 8 ;; esac'
+    GIT = 'case " $* " in *" last-modified "*|*" --first-parent "*) echo started >> "$log"; [ -e "$log-slow" ] && sleep 8 ;; esac'
 
     def test_a_push_does_not_wait_for_preparation(self):
         self.commit("a", "d/x")

@@ -204,6 +204,7 @@ How it works, and what is built, is in [ACTIONS.md](ACTIONS.md).
 - **`uses:`** without an address means github.com, as in most workflows.
 - **Artifacts are kept on the server, caches on the runner's machine.** Losing a cache only costs time.
 - **Artifacts and logs have their own files**, not the store of large files: they go when their days are over, and that store keeps what nobody uses for 30 days more.
+- **Our own CI runs in an image** that `contrib/ci` describes. It gives jobs no more rights than others get. What needs more, three suites about runners themselves, stays with GitHub, and so does arm64 until there is a machine for it: [CI.md](CI.md#on-our-own-runner).
 - **Backups have format 5** since logs and artifacts are in them. Older versions of Blood Source cannot restore them.
 
 ### Languages (from phase 3)
@@ -506,6 +507,11 @@ From phase 4b:
 - `git-lfs-transfer`, which sends files over SSH alone, is not supported. HTTP has to be reachable for large files.
 
 From phase 5 (still being built):
+
+*Our own CI*
+- Nothing on our own server tests arm64. Jobs for it show as skipped, which a protected branch counts as passed.
+- `runner`, `actions_whole` and `runner_setup` cannot run in a job of our own runner. They need a virtual machine or GitHub.
+- The image has to be built by hand, and packages of Ubuntu in it get old until somebody does it again.
 
 *Workflows*
 - The events `release` and `repository_dispatch`, and `environment`, are not there. There are no webhooks for runs and jobs.

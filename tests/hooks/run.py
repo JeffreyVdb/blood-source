@@ -257,14 +257,18 @@ class Case(accounts.unittest.TestCase):
         # A faster producer can leave hundreds more deliveries. Bound the time without progress.
         best = None
         while True:
-            [left] = w.query("""
+            [(*left, due)] = w.query("""
                 SELECT (SELECT max(id) FROM events) - coalesce((SELECT position FROM event_consumers WHERE name = 'hooks'), 0),
                        (SELECT count(*) FROM webhook_deliveries WHERE state = 'waiting'),
-                       (SELECT count(*) FROM tasks WHERE kind = 'webhook.deliver')""")
-            if left == (0, 0, 0):
+                       (SELECT count(*) FROM tasks WHERE kind = 'webhook.deliver'),
+                       (SELECT min(due_at) FROM tasks WHERE kind = 'webhook.deliver')""")
+            if left == [0, 0, 0]:
                 return
             if best is None or left < best:
-                best, until = left, time.monotonic() + 40
+                # One that kills cut short waits four times as long each time, a minute after the fourth.
+                pause = max(0, (due or 0) / 1000 - time.time())
+                self.assertLess(pause, 300, "a delivery waits for too long")
+                best, until = left, time.monotonic() + pause + 40
             self.assertLess(time.monotonic(), until, f"events, deliveries and tasks left: {left}")
             time.sleep(0.05)
 

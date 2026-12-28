@@ -34,6 +34,7 @@ Read before you start:
 - **A new suite goes into a job of CI that is there. Never add a job.** A pull request has at most 8 in `ci.yml` and 10 in all. [docs/CI.md](docs/CI.md) says where things go, and `scripts/check workflows` checks it.
 - In CI, each architecture is built and tested on a machine of that architecture: `ubuntu-24.04` for x86-64, `ubuntu-24.04-arm` for arm64. No cross-building and no emulation, also not for releases.
 - A migration that was merged is never edited. `server/src/store/migrations.lock` and its test catch it.
+- CI also runs on our own runner, in the image of `contrib/ci`. A new package for CI goes into `scripts/ci-prepare`, which that image uses too. In scripts use `processors`, not `nproc`.
 - Python tests in `tests/<name>/run.py` drive the real binary. New ones go into `scripts/parts.txt`.
 - A change that touches data needs a test which kills the process or fills the disk.
 
@@ -77,6 +78,7 @@ What cost us time:
 - Large `b"..."` constants make `blood check` take minutes. Embed bytes through C, as `scripts/pack-web` does.
 - C sources have to lie inside their package, and symlinked packages are refused.
 - Two `blood build`s at once in one checkout fail with "superseded by a newer owner". `blood test` runs side by side if each has its own `--db`.
+- `blood test` decides at its start how many tests run at once, and takes fewer when another `blood` of yours runs, down to one. `BLOOD_JOBSERVER=0 BLOOD_JOBS=n` sets the number. It also waits after each package.
 - `blood test` stops a test after 30 seconds, so a busy machine looks like a broken test. Run it alone before you believe it. Without any tests it fails.
 - `blood check` does not notice a missing C include. Build or test does.
 - Linking on a new distribution gives binaries that glibc 2.34 cannot load. Use `scripts/build`, which links against a pinned sysroot.
