@@ -7,10 +7,12 @@ pub fn stop_all(repository: i64, reason: str) needs { sql.Db, std.sys.Clock } fa
     for id in bs.work.ids(sql"SELECT id FROM runs WHERE repository_id = $repository AND state <> 'done' ORDER BY id")? { if load_run(id)? is .Some(r) { cancel_run(r, reason)? } }
 }
 
-/// The new owner has agreed to nothing yet: neither to what runs, nor to whom the old one trusted. Runners and secrets of the old owner are not
+/// The new owner has agreed to nothing yet: neither to what runs, nor to what was pushed before and did not start yet, nor to whom the old one trusted. Runners and secrets of the old owner are not
 /// for it any more either.
 pub fn on_transferred(repository: i64) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
     stop_all(repository, "The repository went to another owner.")?
+    let last = bs.events.newest() catch { e => fail bs.work.Failure.Database(e) }
+    let _ = bs.work.run(sql"UPDATE repositories SET actions_since = $last WHERE id = $repository")?
     let _ = bs.work.run(sql"DELETE FROM action_trust WHERE repository_id = $repository")?
     let _ = bs.work.run(sql"UPDATE jobs SET owner_id = (SELECT owner_id FROM repositories WHERE id = $repository) WHERE repository_id = $repository")?
 }

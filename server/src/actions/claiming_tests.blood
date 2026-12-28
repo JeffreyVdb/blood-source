@@ -91,6 +91,30 @@ test "owners take turns" {
     }
 }
 
+test "one runner with one place serves the owners in turn" {
+    provide { Props, csqlite.Open("", .{ access: .Memory }) } {
+        provide { Shelf(stock(FOUR)) } {
+            let c = furnish()?
+            let theirs = bs.fixtures.repository(c.eve, "small", false)?
+            let _ = bs.db.run(sql"UPDATE repositories SET has_actions = 1 WHERE id = $theirs")?
+            let _ = begun(c)?
+            bs.fixtures.pass(5)
+            take_event(pushed(theirs, .Some(c.eve), ONE)?)?
+            drive()?
+            let r = add_runner("", 0, "[\"linux\"]")?
+            let order: Vec<i64> = []
+            for n in 0..6 {
+                bs.fixtures.pass(1)
+                let p = claimed(r, "$n")? ?? fail bs.work.Failure.NotFound
+                order.push(p.repository)
+                finish(p.job, .Success, "", [], 0)?
+                drive()?
+            }
+            assert order == [c.repository, theirs, c.repository, theirs, c.repository, theirs]
+        }
+    }
+}
+
 test "a context with secrets is never in what the server gives" {
     provide { Props, csqlite.Open("", .{ access: .Memory }) } {
         provide { Shelf(stock("on: push\nenv: {A: b}\njobs: {a: {runs-on: linux, steps: [{run: x}]}}\n")) } {

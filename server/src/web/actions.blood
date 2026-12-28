@@ -717,7 +717,7 @@ priv fn in_repository(mut call: httpd.Call, what: u32) needs { bs.web.Services }
             reply_run(mut call, who, bs.web.from_work(try bs.runs.Runs.get(who, id, r.id))?, 200, false)?
         },
         AGAIN | AGAIN_FAILED => {
-            bs.web.from_work(try bs.actions.Actions.again(who, id, r.number, if what == AGAIN { .All } else { .Failed }))?
+            let _ = bs.web.from_work(try bs.actions.Actions.again(who, id, r.number, if what == AGAIN { .All } else { .Failed }))?
             reply_run(mut call, who, bs.web.from_work(try bs.runs.Runs.get(who, id, r.id))?, 201, false)?
         },
         AGAIN_JOB_OF_RUN => {
@@ -726,9 +726,8 @@ priv fn in_repository(mut call: httpd.Call, what: u32) needs { bs.web.Services }
             again_job(mut call, who, r, j)?
         },
         ATTEMPT => {
-            let wanted = bs.web.number(call, "attempt")?
-            if wanted == r.attempt { return reply_run(mut call, who, r, 200, true)? }
-            reply_run(mut call, who, earlier(who, r, wanted)?, 200, true)?
+            let was = bs.web.from_work(try bs.runs.Runs.attempt(who, id, r.id, bs.web.number(call, "attempt")?))?
+            reply_run(mut call, who, was, 200, true)?
         },
         _ => {
             let attempt: Option<i64> = if what == JOBS_OF_ATTEMPT { .Some(bs.web.number(call, "attempt")?) } else { .None }
@@ -740,29 +739,6 @@ priv fn in_repository(mut call: httpd.Call, what: u32) needs { bs.web.Services }
     }
 }
 
-/// An attempt that is over, put together from its jobs: only the last one has a state of its own.
-priv fn earlier(who: bs.access.Subject, r: bs.runs.Run, attempt: i64) -> bs.runs.Run needs { bs.web.Services } fails { bs.web.Refusal } {
-    let out = r.clone()
-    out.attempt = attempt
-    out.state = "done"
-    out.result = .Some("success")
-    out.started_at = .None
-    out.finished_at = .None
-    let n: u64 = 1
-    loop {
-        let found = bs.web.from_work(try bs.runs.Runs.jobs_of(who, r.repository_id, r.id, .Some(attempt), bs.runs.Filter {}, bs.db.Page { page: n, limit: bs.db.MOST_ON_PAGE }))?
-        for j in found.items {
-            let worst = out.result ?? ""
-            if j.is_forgiven { () } else if j.result == .Some("failure") || (j.result == .Some("cancelled") && worst != "failure") { out.result = j.result.clone() }
-            if j.started_at is .Some(t) { out.started_at = .Some(std.num.min(out.started_at ?? t, t)) }
-            if j.finished_at is .Some(t) { out.finished_at = .Some(std.num.max(out.finished_at ?? t, t)) }
-        }
-        if found.items.len() < bs.db.MOST_ON_PAGE { break }
-        n += 1
-    }
-    out
-}
-
 priv fn reply_job(mut call: httpd.Call, who: bs.access.Subject, j: bs.runs.Job, status: u16) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
     let around = Around.new(call, who)
     bs.web.reply_json(mut call, status, around.job_shape(j, true)? ?? fail bs.web.missing())?
@@ -772,10 +748,8 @@ priv fn reply_job(mut call: httpd.Call, who: bs.access.Subject, j: bs.runs.Job, 
 priv fn again_job(mut call: httpd.Call, who: bs.access.Subject, r: bs.runs.Run, j: bs.runs.Job) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
     // An old attempt is over for good, and its places are not those of the last one.
     if j.attempt != r.attempt { fail bs.web.refuse(409, .JobDone) }
-    bs.web.from_work(try bs.actions.Actions.again(who, r.repository_id, r.number, .One { place: j.place }))?
-    let found = bs.web.from_work(try bs.runs.Runs.jobs_of(who, r.repository_id, r.id, .None, bs.runs.Filter {}, bs.db.Page { page: 1, limit: bs.db.MOST_ON_PAGE }))?
-    let new = found.items.find({ n => n.key == j.key && n.name == j.name }) ?? j.clone()
-    reply_job(mut call, who, new, 201)?
+    let new = bs.web.from_work(try bs.actions.Actions.again(who, r.repository_id, r.number, .One { place: j.place }))?
+    reply_job(mut call, who, bs.web.from_work(try bs.runs.Runs.job(who, r.repository_id, new ?? j.id))?, 201)?
 }
 
 priv fn tasks(mut call: httpd.Call, at: bs.web.At) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {

@@ -122,7 +122,10 @@ class Kills(Case):
             kills += 1
             w.start()
         self.assertGreater(kills, 3)
-        self.wait(w, "SELECT count(*) FROM runs WHERE state <> 'done'", [(0,)], 60)
+        # Whatever is not over has a task that takes it further, so none waits for the look once a minute at what got lost.
+        self.assertEqual([], w.query("SELECT id FROM runs r WHERE state <> 'done' AND NOT EXISTS (SELECT 1 FROM tasks WHERE kind = 'actions.advance' AND subject = CAST(r.id AS TEXT))"))
+        # A task that the server ended in four times in a row waits 64 seconds.
+        self.wait(w, "SELECT count(*) FROM runs WHERE state <> 'done'", [(0,)], 120)
         pushes = w.query("SELECT new_target FROM ref_changes ORDER BY event_id")
         self.wait(w, "SELECT commit_id FROM runs ORDER BY number", pushes, 60)
         self.wait(w, "SELECT DISTINCT state, result, attempt FROM runs", [("done", "skipped", 1)], 60)

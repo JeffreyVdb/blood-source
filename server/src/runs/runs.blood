@@ -86,6 +86,8 @@ pub service Runs {
     /// The newest first. `home` is a repository, everything of an account, or all of the server.
     fn list(who: bs.access.Subject, home: bs.runners.Home, filter: Filter, page: bs.db.Page) -> bs.db.Listed<Run> fails { bs.work.Failure };
     fn get(who: bs.access.Subject, repository: i64, id: i64) -> Run fails { bs.work.Failure };
+    /// The run as it was in this attempt.
+    fn attempt(who: bs.access.Subject, repository: i64, id: i64, attempt: i64) -> Run fails { bs.work.Failure };
     /// What `github.event` holds, in JSON.
     fn payload(who: bs.access.Subject, repository: i64, id: i64) -> str fails { bs.work.Failure };
     /// The jobs of the last attempts.
@@ -110,6 +112,13 @@ pub layer Runs.Live: Runs needs { sql.Db } {
         bs.db.Listed { items: bs.work.all<Run>(sql"${select_runs()} WHERE $wanted ORDER BY r.id DESC LIMIT ${page.size()} OFFSET ${page.offset()}")?, total }
     }
     fn get(who: bs.access.Subject, repository: i64, id: i64) -> Run fails { bs.work.Failure } { one_run(who, repository, id)? }
+    fn attempt(who: bs.access.Subject, repository: i64, id: i64, attempt: i64) -> Run fails { bs.work.Failure } {
+        let r = one_run(who, repository, id)?
+        if attempt == r.attempt { return r }
+        let was = bs.work.first<Attempt>(sql"SELECT result, started_at, finished_at FROM run_attempts WHERE run_id = ${r.id} AND attempt = $attempt")?
+        let .Some(a) = was else { fail bs.work.Failure.NotFound }
+        Run { attempt, state: "done", result: .Some(a.result.clone()), started_at: a.started_at, finished_at: a.finished_at, ..r }
+    }
     fn payload(who: bs.access.Subject, repository: i64, id: i64) -> str fails { bs.work.Failure } {
         let r = one_run(who, repository, id)?
         sql"SELECT payload FROM runs WHERE id = ${r.id}".scalar<str>() catch { e => fail bs.work.Failure.Database(e) }
@@ -131,6 +140,9 @@ pub layer Runs.Live: Runs needs { sql.Db } {
     }
     fn caches(job: i64) -> Caches fails { bs.work.Failure } { caches_of(job)? }
 }
+
+@derive(sql.Row)
+priv struct Attempt { result: str, started_at: Option<i64>, finished_at: Option<i64> }
 
 priv fn select_runs() -> sql.Query {
     sql"SELECT r.id, r.repository_id, r.number, r.path, r.name, r.title, r.event, r.action, r.commit_id, r.ref, r.head_ref, r.actor_id, r.is_outside, r.approved_at,
