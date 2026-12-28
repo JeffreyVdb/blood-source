@@ -97,10 +97,18 @@ priv fn reply<T: std.Json>(mut call: httpd.Call, status: u16, value: T) needs { 
 
 /// The body in JSON.
 priv fn read<T: std.Json>(mut call: httpd.Call, most: u64) -> T needs { httpd.Io } fails { httpd.Error, No } {
+    check_type(call)?
+    let bytes = call.read_all(most)?
+    decode<T>(bytes)?
+}
+
+priv fn check_type(call: httpd.Call) fails { No } {
     // No form of a web page can send these types.
     let kind = std.text.ascii_lower_str((call.header("Content-Type") ?? "").split(";")[0].trim())
     if kind != CONTENT_TYPE && kind != "application/json" { fail no(415, "The request has to be of the type $CONTENT_TYPE.") }
-    let bytes = call.read_all(most)?
+}
+
+priv fn decode<T: std.Json>(bytes: [u8]) -> T fails { No } {
     std.json.decode_bytes<T>(bytes) catch { _ => fail no(422, "The request is not what git-lfs sends.") }
 }
 
@@ -357,7 +365,7 @@ priv fn download(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.E
 
 priv fn upload(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Error, No } {
     let here = at(call, true)?
-    let file = bs.large.File { sha256: call.param_named("oid") ?? "", size: std.num.parse_u64(call.param_named("size") ?? "") ?? std.u64.MAX }
+    let file = bs.large.File { sha256: call.param_named("oid") ?? "", size: size_in(call.param_named("size") ?? "") ?? std.u64.MAX }
     if !is_possible(Object { oid: file.sha256.clone(), size: file.size }) { fail no(422, "This is not the address of a file.") }
     if (call.body_len() ?? file.size) != file.size { fail refused(call, .File(.WrongSize { came: 0 })) }
     if call.header("Content-Encoding") is .Some(coding) && coding != "identity" { fail no(415, "Send the file as it is, not compressed.") }
@@ -377,6 +385,17 @@ priv fn upload(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Err
     }
     bs.lfs.Lfs.keep(here.asker.who, here.asker.key(), here.r.id, file.sha256, move incoming) catch { f => fail refused(call, f) }
     call.reply(http.Response.empty(200))?
+}
+
+/// A size as this server writes it into an address, and in no other way: no sign and no zeros before it.
+priv fn size_in(text: str) -> Option<u64> {
+    let size = std.num.parse_u64(text) ?? return .None
+    if "$size" == text { .Some(size) } else { .None }
+}
+
+test "a size has one form" {
+    assert size_in("0") == .Some(0) && size_in("10") == .Some(10) && size_in("18446744073709551615") == .Some(std.u64.MAX)
+    for bad in ["", "+10", "-1", "0010", "00", " 1", "1 ", "0x1", "18446744073709551616"] { assert size_in(bad) is .None }
 }
 
 priv enum Broken { Client(httpd.Error), Store(bs.large.Failure) }
@@ -482,7 +501,13 @@ priv fn lock(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Error
 
 priv fn unlock(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Error, No } {
     let here = at(call, true)?
-    let asked = if call.body_len() == .Some(0) { UnlockRequest { force: .None, ref: .None } } else { read<UnlockRequest>(mut call, MOST_SMALL)? }
+    // Nothing at all is as good as `{}`, also if the length was not announced.
+    let bytes = call.read_all(MOST_SMALL)?
+    let asked = UnlockRequest { force: .None, ref: .None }
+    if !bytes.is_empty() {
+        check_type(call)?
+        asked = decode<UnlockRequest>(bytes)?
+    }
     let id = std.num.parse_i64(call.param_named("id") ?? "") ?? 0
     let gone = bs.lfs.Lfs.unlock(here.asker.who, here.r.id, id, asked.force ?? false) catch { f => fail refused(call, f) }
     reply(mut call, 200, LockReply { lock: show(gone) })?
