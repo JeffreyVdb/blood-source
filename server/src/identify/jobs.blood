@@ -33,7 +33,7 @@ priv fn running(which: sql.Query) -> Option<bs.access.Credential> needs { sql.Db
     let does_count = bs.actions.counts(j.id) catch {
         bs.work.Failure.Database(e) => fail bs.accounts.Problem.Database(e),
         // It only looks at rows, so nothing else can be the matter.
-        _ => false,
+        _ => fail bs.accounts.Problem.Database(.NotFound),
     }
     if !does_count { return .None }
     .Some(.Job { id: j.id, repository: j.repository_id, rights: bs.access.job_rights(j.may_write, j.permissions) })

@@ -138,7 +138,8 @@ priv fn may_still_look(repository: i64, account: Option<i64>) -> bool needs { sq
     if id == bs.access.ACTIONS { return true }
     let found = bs.accounts.subject_of(id) catch {
         bs.accounts.Problem.Database(e) => fail bs.work.Failure.Database(e),
-        _ => return false,
+        // As above: it asks for nothing but a row.
+        _ => fail bs.work.Failure.NotFound,
     }
     let .Some(who) = found else { return false }
     let place = bs.repositories.look_up(who, repository) catch { e => fail bs.work.Failure.Database(e) }

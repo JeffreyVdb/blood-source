@@ -62,7 +62,8 @@ priv fn select(who: bs.access.Subject) -> sql.Query needs { sql.Db } fails { sql
 priv fn does_count(job: i64) -> bool needs { sql.Db } fails { sql.Error } {
     bs.actions.counts(job) catch {
         bs.work.Failure.Database(e) => fail e,
-        _ => false,
+        // It only looks at rows, so nothing else can be the matter.
+        _ => fail sql.Error.NotFound,
     }
 }
 
