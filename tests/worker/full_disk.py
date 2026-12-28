@@ -76,8 +76,11 @@ def rounds(top, two_disks, stage, format):
     s = Shop(top, format=format)
     try:
         if two_disks:
+            # A running server has its socket for the worker in there.
+            assert s.server.stop() == 0
             shutil.rmtree(s.data / "work", ignore_errors=True)
             disks.append(Disk(s.data / "work", "400m"))
+            s.start()
         s.serve_worker()
         # What a round makes: about 600 kB of packs, and indexes.
         room = [*range(0, 128, 16), *range(128, 1024, 96), 1500, 2500]
@@ -124,8 +127,11 @@ def filled_while_copying(top, format):
     disks = [Disk(top / "data", "800m")]
     s = Shop(top, format=format)
     try:
+        # A running server has its socket for the worker in there.
+        assert s.server.stop() == 0
         shutil.rmtree(s.data / "work", ignore_errors=True)
         disks.append(Disk(s.data / "work", "800m"))
+        s.start()
         s.serve_worker()
         s.commit(s.here, "large", 80_000 * KB)
         s.push()
