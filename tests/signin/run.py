@@ -408,6 +408,8 @@ class SignIn(unittest.TestCase):
             guesses = s.browser()
             for _ in range(10):
                 self.assertEqual(guesses.sign_in("ada", "wrong password here").status, 401)
+            # The first wait is a second, and on a busy machine that is over before the next answer. So the failures are a minute younger.
+            s.sql("UPDATE sign_in_failures SET last_at = last_at + 60000")
             # The right password has to wait as well, or the waiting would tell which one it is.
             replies = [guesses.sign_in("ada", "wrong password here"), guesses.sign_in("ada")]
             self.assertEqual(replies[-1].status, 429, [r.status for r in replies])

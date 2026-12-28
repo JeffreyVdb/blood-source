@@ -74,7 +74,8 @@ class Person:
         status, text, _ = self.t.w.raw(method, f"/api/v1/repos/bob/tool/{path}", None if body is None else json.dumps(body), Authorization="token " + self.t.w.tokens["bob"])
         if status >= 400 and status not in fine:
             raise Failed(method, path, status, text[:300])
-        return status, json.loads(text) if text else None
+        # A server that stops turns people away in plain text.
+        return status, json.loads(text) if text and status != 503 else None
 
     def once(self):
         left = [p for p in self.t.pulls if not p.told and p.number % PEOPLE == self.number]
@@ -301,8 +302,11 @@ class Torment:
         self.merged = sum(1 for row in rows if row[4])
 
     def hold(self, r):
-        """The thread writes refs that a crash cut off. Never is a row there whose commits are gone."""
-        until = time.monotonic() + 10
+        """The task `merge.hold` writes refs that a crash cut off. Never is a row there whose commits are gone.
+
+        A task that kills cut short waits longer each time, 16 seconds after the third (docs/BACKGROUND-WORK.md), so as long as it is
+        there it can still come. Without it nobody makes them any more."""
+        begun = asked = time.monotonic()
         while True:
             try:
                 return self.w.pulls(r)
@@ -310,7 +314,11 @@ class Torment:
                 for (head,) in self.w.query("SELECT head_commit FROM merge_requests"):
                     self.w.git(None, f"--git-dir={self.w.directory(r)}", "cat-file", "-e", head)
                 self.counts["refs that the thread had to make"] += 1
-                if time.monotonic() > until:
+                task = self.w.query("SELECT state, due_at, attempts, cut_short, last_error FROM tasks WHERE kind = 'merge.hold'")
+                if task and task[0][0] != "failed":
+                    asked = time.monotonic()
+                if time.monotonic() > min(asked + 10, begun + 150):
+                    print(f"the task: {task}, careful steps: {self.w.query('SELECT * FROM careful_steps')}, problems: {self.w.server.problems()[-3:]}", flush=True)
                     raise
                 time.sleep(0.05)
 
