@@ -112,7 +112,7 @@ The server is found as for "issue"."#)
     Secret(SecretArguments),
     @cli.Command(help: r#"Set the variables that workflows on a server use
 
-Like "secret", for what everybody who may see the repository's settings can read."#)
+Like "secret", for values that are no secret: whoever sees the settings reads them."#)
     Variable(VariableArguments),
     @cli.Command(help: r#"Show what waits for you on a server
 

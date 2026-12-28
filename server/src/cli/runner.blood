@@ -7,8 +7,8 @@ pub enum AdminRunnerArguments {
     List(Output),
     @cli.Command(help: r#"Let a machine that waits do jobs
 
-Compare its address and name with those of the machine first: whoever reaches the
-server can ask. It sees the secrets of the jobs that it does."#)
+Check its address and name first: whoever reaches the server can ask. It sees the
+secrets of the jobs that it does."#)
     Approve(AdminApproveArguments),
     @cli.Command(help: "Refuse a machine that waits")
     Refuse(AdminRunnerNumber),
@@ -78,7 +78,7 @@ priv struct AdminRunners { runners: Vec<bs.admin.Runner> }
 /// What a machine says about itself was written by whoever runs it.
 impl Answer for AdminRunners {
     fn words(a: Self) -> str {
-        if a.runners.is_empty() { return "There are no runners. \"blood-source admin runner code\" makes a code for the first." }
+        if a.runners.is_empty() { return "There are no runners. Make a code for the first one with \"blood-source admin runner code\"." }
         let rows: Vec<Vec<str>> = [["NUMBER", "NAME", "STATE", "FOR", "MACHINE", "ADDRESS", "LABELS"]]
         for r in a.runners {
             let state = if r.state != "approved" { r.state.clone() } else if r.is_paused { "paused" } else if r.is_online { "online" } else { "offline" }

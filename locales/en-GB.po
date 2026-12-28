@@ -1917,7 +1917,7 @@ msgid "The answer would be too large. Ask for less at once."
 msgstr ""
 
 msgctxt "errors.bad-job-report"
-msgid "This is not what a job can report."
+msgid "This report of a job is not valid. Check the result, the outputs, the states of the steps and the number of lines."
 msgstr ""
 
 #. {name} is what the author of the workflow called it.
@@ -2386,7 +2386,7 @@ msgid "There is no such variable here."
 msgstr ""
 
 msgctxt "errors.not-by-hand"
-msgid "This workflow has no workflow_dispatch, so it cannot be started by hand."
+msgid "This workflow cannot be started by hand, because it has no workflow_dispatch. Add that below “on” to allow it."
 msgstr ""
 
 msgctxt "errors.not-found"
@@ -2525,7 +2525,7 @@ msgid "This run does not wait for approval."
 msgstr ""
 
 msgctxt "errors.run-other-commit"
-msgid "This run is for another commit than the one that you looked at. Look at it again."
+msgid "This run is for a different commit than the one you looked at. Look at the new one and try again."
 msgstr ""
 
 #. {most} is a number.
@@ -2595,7 +2595,7 @@ msgstr ""
 
 #. {most} is a number.
 msgctxt "errors.too-many-runs"
-msgid "There are {most} runs in this repository that are not done, and no more can start."
+msgid "This repository already has {most} unfinished runs. Cancel one, or wait for one to finish."
 msgstr ""
 
 #. {most} is a number.
@@ -11785,7 +11785,7 @@ msgstr ""
 
 #. {most} is a number.
 msgctxt "errors.bad-value-name"
-msgid "The name can have at most {most} letters, digits and _. It cannot begin with a digit, or with GITHUB_, GITEA_, FORGEJO_ or BLOOD_."
+msgid "The name can have at most {most} characters: the letters A to Z, digits and _. It cannot begin with a digit, or with GITHUB_, GITEA_, FORGEJO_ or BLOOD_."
 msgstr ""
 
 #. {most} is a number.
@@ -11799,20 +11799,20 @@ msgstr ""
 
 #. {most} is a number.
 msgctxt "errors.values-full"
-msgid "All values here can have at most {most} bytes together."
+msgid "All secrets and variables here can have at most {most} bytes together. Delete or shorten one first."
 msgstr ""
 
 #. {most} is a number.
 msgctxt "errors.bad-runner-labels"
-msgid "A runner can have at most {most} labels, each with at most 100 letters, digits and the signs . _ : / @ + and -."
+msgid "A runner can have at most {most} labels, each with at most 100 characters: letters, digits and . _ : / @ + -"
 msgstr ""
 
 msgctxt "errors.bad-runner-code"
-msgid "This code is wrong, was used already, or is older than an hour."
+msgid "This code is wrong, was used already, or is older than an hour. Make a new one and try again."
 msgstr ""
 
 msgctxt "errors.runner-not-waiting"
-msgid "Somebody decided about this runner already."
+msgid "This runner was approved or refused already."
 msgstr ""
 
 #. {most} is a number.

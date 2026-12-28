@@ -455,7 +455,7 @@ Workflows are looked up in `.forgejo/workflows`, and in `.github/workflows` if t
 | Secrets, variables | A name is stored in capitals, and one that is not allowed is 400. A variable that was made answers 201 (Forgejo: 204). `GET user/actions/secrets` exists here. A `PUT` without `description` keeps it |
 | `registration-token` | `GET` and `POST` make a new one each time. It works once and for an hour, for `blood-source runner` only: see [Who becomes a runner](ACTIONS.md#who-becomes-a-runner) |
 | `POST runners` | Forgejo's way to make a runner first. `ephemeral: true` is 422 |
-| Who may | Secrets, variables and runners: administrators of the repository, owners of the organisation. Runs: whoever may read. Cancelling and starting: whoever may write. Approving, repeating, deleting, switching workflows on and off: the same, but never a job |
+| Who may | Secrets, variables and runners: administrators of the repository, owners of the organisation. Runs: whoever may read. Cancelling and starting: whoever may write. Approving, running again, deleting, switching workflows on and off: the same, but never a job |
 | Not there | Artifacts and logs (404 until their part comes), runner groups, workflows for a whole organisation, variables for the whole server |
 
 Our own addresses, under `/api/blood-source/v1`: `runners` below `repos/{owner}/{repo}`, `organisations/{org}`, `user` and `admin`, with `state`, `address` and what else one needs to decide, `POST runners/codes`, `/{id}/approve` (for the server also with `account` or `repository` in the body) and `/{id}/refuse`.

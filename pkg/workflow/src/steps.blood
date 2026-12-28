@@ -123,7 +123,7 @@ priv fn read_step(v: Value) -> Step fails { Fault } {
     let .Map(_) = v else { fail wrong_at("", "a step is a map with \"uses\" or \"run\"") }
     // Leaving them out would do something else than what stands there, such as wait for ever for a server.
     for key in ["background", "wait", "wait-all", "cancel", "parallel"] {
-        if own(v, key) is .Some(_) { fail wrong_at(key, "steps beside each other (\"$key\") are not supported") }
+        if own(v, key) is .Some(_) { fail wrong_at(key, "parallel steps (\"$key\") are not supported") }
     }
     let id = text_in(v, "id")?
     if !id.is_empty() && !is_name(id) { fail wrong_at("id", "\"${shortened(id)}\" cannot be the id of a step: letters, digits, - and _ are possible, and a letter or _ comes first") }

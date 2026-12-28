@@ -168,7 +168,7 @@ priv fn filters_at(v: smallyaml.Value, key: str) -> Vec<str> fails { Mistake } {
     }
     if key.ends_with("-ignore") {
         let other = key[0..key.len() - "-ignore".len()].clone()
-        if entry(v, other) is .Some(_) { fail at_line(e.line, "\"$other\" and \"$key\" cannot stand together. Use ! in \"$other\"") }
+        if entry(v, other) is .Some(_) { fail at_line(e.line, "\"$other\" and \"$key\" cannot be used together. Use patterns with ! in \"$other\"") }
     } else if is_only_not { fail at_line(e.line, "\"$key\" needs a pattern without ! too, or it never fits") }
     out
 }

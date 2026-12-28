@@ -47,7 +47,7 @@ bad-invitation {} This invitation is not valid. It may have expired or been used
 bad-issue-sort {} Issues can be sorted by relevance, latest, oldest, recentupdate, leastupdate, mostcomment, leastcomment, nearduedate and farduedate.
 bad-issue-state {} The state can be open or closed.
 bad-issue-type {} The type can be issues or pulls.
-bad-job-report {} This is not what a job can report.
+bad-job-report {} This report of a job is not valid. Check the result, the outputs, the states of the steps and the number of lines.
 bad-label-color {} Enter the colour as six digits or letters from a to f, such as #1a2b3c.
 bad-merge-method {} A merge can be merge, rebase, rebase-merge, squash, fast-forward-only or manually-merged.
 bad-merge-style {} The usual way to merge can be merge, rebase, rebase-merge, squash or fast-forward-only.
@@ -67,8 +67,8 @@ bad-reviewer {} There is no such account, or it cannot read this repository.
 bad-role {} The role can be owner, writer or reader.
 bad-rule-order {} The order has to name rules of this repository, each once.
 bad-run-input {"name":"version"} The input version is missing, unknown, or has a value that it does not take.
-bad-runner-code {} This code is wrong, was used already, or is older than an hour.
-bad-runner-labels {"most":20} A runner can have at most 20 labels, each with at most 100 letters, digits and the signs . _ : / @ + and -.
+bad-runner-code {} This code is wrong, was used already, or is older than an hour. Make a new one and try again.
+bad-runner-labels {"most":20} A runner can have at most 20 labels, each with at most 100 characters: letters, digits and . _ : / @ + -
 bad-scope {} The token needs at least one scope, and only scopes that exist.
 bad-setup-code {} This is not the setup code. The log of the server has it, and every start of the server makes a new one.
 bad-sign-in {} This sign-in is no longer valid. Start again.
@@ -85,7 +85,7 @@ bad-text {"what":"title","most":100} The title has more than 100 characters, or 
 bad-text {"what":"token-name","most":100} The name of a token has more than 100 characters, or characters that cannot be shown.
 bad-update-style {} The usual way to update can be merge or rebase.
 bad-value {"most":65536} A value can have at most 65536 bytes, and no NUL character.
-bad-value-name {"most":255} A name can have at most 255 letters, digits and _. It cannot begin with a digit, or with GITHUB_, GITEA_, FORGEJO_ or BLOOD_.
+bad-value-name {"most":255} The name can have at most 255 characters: the letters A to Z, digits and _. It cannot begin with a digit, or with GITHUB_, GITEA_, FORGEJO_ or BLOOD_.
 bad-verdict {} A review can be a comment, an approval or a request for changes.
 bad-visibility {} The visibility can be public or private.
 bad-webhook-content-type {} The content type of a webhook is json or form.
@@ -228,7 +228,7 @@ not-a-fork {} This repository is not a fork, or you may not see the original.
 not-a-related-fork {} Only a branch of this repository or of a fork of it can be merged here.
 not-assignable {} Only somebody who may write to the repository can be assigned.
 not-base64 {} The content has to be base64.
-not-by-hand {} This workflow has no workflow_dispatch, so it cannot be started by hand.
+not-by-hand {} This workflow cannot be started by hand, because it has no workflow_dispatch. Add that below "on" to allow it.
 not-fast-forward {} The base branch has commits that this branch lacks. Update the branch first.
 not-found {} This does not exist, or you may not see it.
 not-in-base {} This commit is not in the base branch.
@@ -308,9 +308,9 @@ rule-not-enforced {"field":"require_signed_commits"} Blood Source cannot enforce
 run-done {} This run is done already.
 run-not-done {} This run is not done yet. Cancel it first.
 run-not-waiting {} This run does not wait for approval.
-run-other-commit {} This run is for another commit than the one that you looked at. Look at it again.
-runner-not-approved {} This runner is not approved, so it gets no jobs.
-runner-not-waiting {} Somebody decided about this runner already.
+run-other-commit {} This run is for a different commit than the one you looked at. Look at the new one and try again.
+runner-not-approved {} This runner is not approved, so it gets no jobs. An administrator has to approve it first.
+runner-not-waiting {} This runner was approved or refused already.
 runs-too-deep {"most":500} Runs can start each other at most 500 times in a row.
 same-branches {} A merge request needs two different branches.
 secret-empty {} A secret cannot be empty. Delete it instead.
@@ -366,11 +366,11 @@ too-many {"what":"webhooks","most":50} There can be at most 50 webhooks in one p
 too-many-attempts {"seconds":7} Too many failed attempts. Try again in 7 seconds.
 too-many-checks {"most":1000} One commit can have at most 1000 different contexts.
 too-many-files {} At most 50 files can be asked for at once.
-too-many-runs {"most":500} There are 500 runs in this repository that are not done, and no more can start.
+too-many-runs {"most":500} This repository already has 500 unfinished runs. Cancel one, or wait for one to finish.
 took-too-long {} This took too long. Ask for less at once, or try again.
 update-method-off {} Updating by rebase is not allowed here, so it cannot be offered first.
 usual-method-off {} The way to merge that is offered first has to be one that is allowed.
-values-full {"most":1048576} All values here can have at most 1048576 bytes together.
+values-full {"most":1048576} All secrets and variables here can have at most 1048576 bytes together. Delete or shorten one first.
 webhook-event-unknown {"event":"wiki"} Blood Source has no event wiki, so nothing was saved. Leave it out.
 webhook-internal {"host":"localhost"} localhost leads to an internal address, and webhooks may not go there. An administrator can allow it with webhooks.allowed_hosts.
 webhook-kind-unknown {"kind":"telegram"} Blood Source has no webhooks of the type telegram. It has forgejo, gitea and gogs.

@@ -23,10 +23,10 @@ This is a plan until the part is built. "Built so far" at the end says what is.
 - A thread follows `events`, as webhooks do. Its place moves in the transaction that writes the runs, so none is missed and none is there twice.
 - A run has attempts. Running it again makes new rows of jobs and keeps the old ones with their logs.
 - **States of a job:** `blocked` (its `needs` are not done, or the run waits for approval), `waiting` (a runner may take it), `running`, `done`. A job that is done has a result: `success`, `failure`, `cancelled` or `skipped`. The state of a run follows from its jobs.
-- **The state machine** is `bs.actions.advance(run)`. It looks at a run, decides without side effects what can happen next (`planning.blood`), and writes that in one transaction, only if the run is still as it was. Whoever changes something asks for it with the task `actions.advance` in the same transaction, so the server can end anywhere.
+- **The state machine** is `bs.actions.advance(run)`. It looks at a run, decides without side effects what can happen next (`planning.blood`), and writes that in one transaction, only if the run is still as it was. Whoever changes something asks for it with the task `actions.advance` in the same transaction, so the server can stop or crash at any point without losing track of a run.
 - **Checks:** each job reports a status to the commit with the context `<workflow> / <job> (<event>)`, so that protected branches and merge requests work with them. The server writes it itself, in the transaction that changes the job. A job of a matrix and one that calls a workflow report once their entries are known. A job that was skipped because of its `if` passes; one that was skipped because a job before it failed counts as failed. A run that waits for approval reports `<workflow> (<event>)` as pending. Automatic merging also waits for every run of the commit that is not done, and for events that nobody has looked at yet.
-- **`concurrency`** is honoured for workflows and jobs. Groups belong to one repository, those of workflows and of jobs apart, and those of outside runs apart for each merge request. Without a group, a new push replaces the run of the one before, and so does a new version of a merge request. What waits for a group goes in order.
-- **Schedules** are read from the default branch whenever it changes. UTC unless a zone is named (`timezone:` beside `cron:`). A time that is skipped in spring moves forward to the first that exists, and one that comes twice in autumn runs once. A schedule that was missed runs once. After 60 days without any change in the repository its schedules pause, and the page says so. The rules of the zones are those of the machine, in `/usr/share/zoneinfo`; without the package `tzdata` only UTC works, and a workflow that names another zone says so.
+- **`concurrency`** is honoured for workflows and jobs. Groups belong to one repository, those of workflows and of jobs apart, and those of outside runs apart for each merge request. Without a group, a new push cancels the run of the same workflow for the push before it on that branch. A push to a merge request does the same for that merge request. What waits for a group goes in order.
+- **Schedules** are read from the default branch whenever it changes. UTC unless a zone is named (`timezone:` beside `cron:`). A time that is skipped in spring moves forward to the first that exists, and one that comes twice in autumn runs once. A schedule that was missed runs once. After 60 days without any change in the repository its schedules pause, and the page for Actions says so. The rules of the zones are those of the machine, in `/usr/share/zoneinfo`; without the package `tzdata` only UTC works, and a workflow that names another zone says so.
 - **`[skip ci]`**, `[ci skip]`, `[no ci]`, `[skip actions]` and `[actions skip]` in the message of the newest commit start nothing for a push or a merge request.
 - **What changes around it:** archiving or deleting a repository, switching Actions off, and disabling or deleting its owner cancel what is open there, and nothing new begins. The same goes for what a person or agent who was disabled or deleted has started elsewhere. A transfer does too, and ends approvals and trust, because other people decide now. A new name changes nothing.
 
@@ -47,7 +47,7 @@ This is a plan until the part is built. "Built so far" at the end says what is.
 
 **A changed workflow gets no more rights.** What a run may have is decided from where its event came from, before the workflow is read. `permissions:` can only take away.
 
-**Jobs cannot start endless runs.** What a job does with its token makes no new runs, except `workflow_dispatch`, and that at most 8 deep. A run knows which one caused it. `workflow_run` follows at most 3 runs in a row, and never one that nobody approved.
+**Jobs cannot start endless runs.** What a job does with its token starts no new runs. The one exception is `workflow_dispatch`, and such runs can start each other at most 8 deep. Each run records which one caused it. `workflow_run` follows at most 3 runs in a row, and never one that nobody approved.
 
 ## The token of a job
 
@@ -56,10 +56,10 @@ This is a plan until the part is built. "Built so far" at the end says what is.
 - It is for **one repository**. Everywhere else its holder is a stranger, who may read what is public.
 - It acts as the account `actions`, which nobody can sign in as, rename, disable, delete, invite or make a member, and which is in no list. If somebody had this name before the upgrade, the built-in account has the first free one of `actions-2`, `actions-3` and so on. Its number is always -2. A push keeps the number of the job in `pushes.job_id`.
 - Inside: read and write the code, issues, merge requests and statuses of the repository. Never its settings, secrets, webhooks, protected branches or people, never the site. It follows the rules of protected branches as somebody with write access who is not listed. Outside: read only. `permissions:` narrows both.
-- Where a protected branch does not count the approval of whoever pushed last, and a job pushed last, one more approval is needed: whoever let the job do that could be one of those who approve.
-- It cannot approve a merge request, approve or repeat or delete a run, switch a workflow on or off, order an automatic merge, change the checks that the server itself writes, or report one whose name looks like theirs. A commit that it pushes closes no issue.
+- Where a protected branch does not count the approval of whoever pushed last, and a job pushed last, one extra approval is needed: whoever let the job do that could be one of those who approve.
+- It cannot approve a merge request, approve, run again or delete a run, switch a workflow on or off, order an automatic merge, change the checks that the server itself writes, or report one whose name looks like theirs. A commit that it pushes closes no issue.
 - It dies when the job is done, cancelled or lost, when Actions are switched off, and when the repository is deleted. Every use looks at the state of the job.
-- It is good for the API and for Git over HTTP, as the password with any name. Not for SSH, signing in, or making other tokens.
+- It works for the API, and for Git over HTTP as the password with any user name. Not for SSH, signing in, or making other tokens.
 - Addresses for artifacts take it too, and only for its own run.
 
 ## Secrets and variables
@@ -102,7 +102,7 @@ All of them are for input from strangers. A workflow that breaks one makes a run
 | Jobs of a run | 512 |
 | Steps of a job | 1,000 |
 | Reusable workflows inside each other | 4, and 20 files for a run |
-| Runs that are not done | 500 for a repository, and 100 more that wait for approval, so that strangers fill only their own places. More are refused and noted |
+| Runs that are not done | 500 for a repository, and 100 more that wait for approval, so that strangers fill only their own places. More are refused, and the commit gets a check that failed |
 | Outputs of a job | 1 MiB |
 | Lines of a log | 65,536 bytes each, the rest is cut; 256 MiB for a job |
 | Artifacts | 2 GiB each, 100 for a run, and a limit for each repository |
@@ -127,7 +127,7 @@ The runner calls the server, over HTTPS, at `/api/blood-source/v1/runner/`. It n
 
 A job that is over answers 409 `job-done`, and only to its own token. Every other secret gets 401, also for a job that does not exist.
 
-The server keeps a `reason` that it knows, `too-long` or `lost`. Any other is a sentence, and becomes an annotation. An annotation is `{"step": 1, "level": "error", "title": "", "message": "…", "path": "src/a.c", "line": 7}`: at most 50 for a step and 1000 for a job, a text of at most 4 KiB, and only paths inside the repository. What makes no sense in them is left out, because a remark must not keep a job from ending. The summary has at most 1 MiB. All of it comes from the workflow, so whoever shows it treats it like a comment of a stranger.
+The server keeps a `reason` that it knows, `too-long` or `lost`. Any other is a sentence, and becomes an annotation. An annotation is `{"step": 1, "level": "error", "title": "", "message": "…", "path": "src/a.c", "line": 7}`: at most 50 for a step and 1000 for a job, a text of at most 4 KiB, and only paths inside the repository. Invalid ones are left out, because an annotation must not keep a job from ending. The summary has at most 1 MiB. All of it comes from the workflow, so whoever shows it treats it like a comment of a stranger.
 
 ### The answer to `claim`
 
@@ -148,16 +148,16 @@ One JSON object. It is the only answer of the server that has secrets in it, and
 **No job runs twice.**
 - `claim` carries a number that the runner made and wrote to its disk before it asked. If the answer is lost, it asks again with the same number and gets the same job.
 - The server gives a job to one runner, once. If that one is lost, the job has failed, and says so. It is not given to another, because nobody can know what it did already. Only people run it again.
-- The runner writes down that it begins before it does. If it finds a job at its start that it had begun and that is not running any more, it reports it as failed.
+- The runner records that it begins a job before it runs any of it. If it finds a job at its start that it had begun and that is not running any more, it reports it as failed.
 
 **No line is lost.**
 - Lines are counted from 0. The runner writes them to its own disk first, and deletes them once the server has answered.
 - The server stores a batch, syncs, and answers with the number it expects next. What it has already is not stored again; a gap answers 409 with the number it wants.
 - `finish` is refused until all lines are there.
 
-**The server is away.** A job goes on, and the runner keeps its lines. The time in which the server heard nothing counts from its start, so a restart never makes jobs lost. After 10 minutes without a sign, a job is lost. If the runner comes back later, it hears that and ends it.
+**The server is away.** A job goes on, and the runner keeps its lines. When the server starts, it begins to count again how long it heard nothing, so a restart never makes jobs lost. After 10 minutes without a request from its runner, a job is lost. If the runner comes back later, it hears that and ends it.
 
-**Waiting costs little.** `claim` waits as long as the runner says, at most 50 seconds, and ends as soon as there is a job. A runner has one place, and there are as many as a quarter of `http.workers`, because each takes one of those threads. Without a place the answer comes at once, with the time after which to ask again. A lane of its own in `pkg/httpd`, also for people who watch a log, would allow more.
+**Waiting costs little.** `claim` waits as long as the runner says, at most 50 seconds, and ends as soon as there is a job. Each runner can have one request that waits, and at most a quarter of `http.workers` wait at once, because each takes one of those threads. If there is no place, the answer comes at once, with `Retry-After`. A lane of its own in `pkg/httpd`, also for people who watch a log, would allow more.
 
 ## The runner's machine
 
