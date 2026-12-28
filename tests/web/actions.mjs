@@ -411,6 +411,35 @@ describe("the pages of Actions", { concurrency: 4 }, () => {
   );
 
   inPage(
+    "say nothing of code that could not be fetched ahead",
+    { alone: true },
+    async (page) => {
+      // What a page does when the browser is idle waits here until the connection is gone.
+      await page.addInitScript(() => {
+        window.held = [];
+        window.requestIdleCallback = (run) => window.held.push(run);
+        window.cancelIdleCallback = () => {};
+      });
+      await visitLive(page, "lost");
+      await until(() => page.evaluate(() => window.held.length > 0), "idle");
+      await page.context().setOffline(true);
+      const failed = page.waitForEvent("requestfailed", (request) =>
+        request.url().endsWith(".js"),
+      );
+      await page.evaluate(() => window.held.splice(0).forEach((run) => run()));
+      await failed;
+      await page.getByText("The connection is lost.").waitFor();
+      await page.context().setOffline(false);
+      // It is fetched again for whoever needs it.
+      await page.keyboard.press("Control+k");
+      await page.getByRole("dialog").waitFor();
+      page.problems = page.problems.filter(
+        (problem) => !/ERR_INTERNET_DISCONNECTED/.test(problem),
+      );
+    },
+  );
+
+  inPage(
     "work when all places for waiting are taken",
     { alone: true },
     async (page) => {
