@@ -332,3 +332,28 @@ describe("the settings", { concurrency: 4 }, () => {
     },
   );
 });
+
+describe("attaching", () => {
+  inPage(
+    "says which files are too large, also while they are sent",
+    { who: "ada" },
+    async (page) => {
+      await visit(page, "/ada/rules/issues/new");
+      const input = page.locator("input[type=file]");
+      for (const [name, size] of [
+        ["a little.bin", 1_200_000],
+        ["much.bin", 45_000_000],
+      ])
+        await input.setInputFiles({
+          name,
+          mimeType: "",
+          buffer: Buffer.alloc(size, 7),
+        });
+      await until(
+        () => page.locator(".uploads .error").allInnerTexts(),
+        (all) => all.length === 2 && all.every((it) => /1.0 MB/.test(it)),
+      );
+      page.problems = page.problems.filter((it) => !/413/.test(it));
+    },
+  );
+});

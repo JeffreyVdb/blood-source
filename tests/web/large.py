@@ -32,7 +32,7 @@ def pointer(data):
 
 class Large(example.Example):
     def __init__(self, top):
-        World.__init__(self, top, people=example.PEOPLE, ssh=False, passwords=True)
+        World.__init__(self, top, people=example.PEOPLE, config="[attachments]\nfile_mb = 1\n", ssh=False, passwords=True)
         self.start()
         self.sessions = {name: self.sign_in(name) for name in example.PEOPLE}
         self.gallery()
