@@ -246,7 +246,10 @@ default_url = "{settings.get("actions_url", server.url)}"
     def end(self):
         self.stop(signal.SIGKILL)
         for pid in self.job_processes().values():
-            os.kill(pid, signal.SIGKILL)
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass  # The job finished between reading /proc and sending the signal.
         self.log.close()
 
     def identity(self):
