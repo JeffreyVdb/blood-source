@@ -1,0 +1,45 @@
+/* The rights of a team: a row for each part, a column for each level. */
+.rights {
+  width: 100%;
+  max-width: 520px;
+  border-collapse: collapse;
+}
+.rights caption {
+  padding-block-end: var(--s2);
+  font-weight: 600;
+  text-align: start;
+}
+.rights thead th {
+  color: var(--muted);
+  font-size: var(--t-small);
+}
+.rights :is(th, td) {
+  padding: 0;
+  border-block-end: 1px solid var(--line);
+  font-weight: 400;
+  text-align: center;
+}
+.rights :is(thead, tbody) th:first-child {
+  padding-block: var(--s2);
+  text-align: start;
+}
+/* The whole cell can be hit, not only the round mark in it. */
+.rights td label {
+  display: grid;
+  place-items: center;
+  min-width: 56px;
+  min-height: 40px;
+  cursor: pointer;
+}
+.rights td label:hover {
+  background: var(--hover);
+}
+.team-hints {
+  display: grid;
+  gap: var(--s1);
+  max-width: 65ch;
+}
+.rights input {
+  width: 18px;
+  height: 18px;
+}

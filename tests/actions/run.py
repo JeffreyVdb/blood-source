@@ -1241,6 +1241,41 @@ class Life(Case):
                 self.assertEqual(self.rows("SELECT max(depth) FROM runs"), [(depth,)])
         self.assertEqual(json.loads(answer)["code"], "runs-too-deep")
 
+    def test_a_release(self):
+        """Publishing one starts a run at its tag, and the job adds the files. Of a draft nobody hears, neither here nor with a token that only reads."""
+        self.workflow("name: Files\non: {release: {types: [published]}}\npermissions: {contents: write}\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps: [{run: make}]\n")
+        read = lambda: self.until(lambda: self.rows("SELECT 1 FROM event_consumers WHERE name = 'actions' AND position >= (SELECT max(id) FROM events)"), "the events are not read")
+        releases = f"{ONE}/releases"
+        draft = self.ask("bob", "POST", releases, {"tag_name": "v1", "name": "One", "draft": True}, 201)["id"]
+        read()
+        self.assertEqual(self.rows("SELECT count(*) FROM runs"), [(0,)])
+        self.ask("bob", "PATCH", f"{releases}/{draft}", {"draft": False, "body": "News"})
+        given = self.take()
+        told = given["github"]
+        self.assertEqual((told["event_name"], told["ref"], told["ref_name"], told["event"]["action"], told["event"]["release"]["tag_name"]), ("release", "refs/tags/v1", "v1", "published", "v1"))
+        as_job = lambda method, path, body=None, **more: self.raw(given["token"], method, f"/api/v1/{path}", body, **more)
+        self.assertEqual(as_job("POST", f"{releases}/{draft}/assets?name=tool.bin", b"made", Content_Type="application/octet-stream")[0], 201)
+        self.assertEqual([a["name"] for a in self.ask("carol", "GET", f"{releases}/latest")["assets"]], ["tool.bin"])
+        # What a job publishes starts no other one, and neither does a change of the notes, which this workflow did not ask for.
+        self.assertEqual(as_job("POST", releases, {"tag_name": "nightly", "prerelease": True})[0], 201)
+        self.ask("bob", "PATCH", f"{releases}/{draft}", {"body": "Other news"})
+        hidden = self.ask("bob", "POST", releases, {"tag_name": "v2", "draft": True}, 201)["id"]
+        self.assertEqual(as_job("GET", f"{releases}/{hidden}")[0], 200)
+        self.do(given)
+        read()
+        self.assertEqual(self.rows("SELECT count(*) FROM runs"), [(1,)])
+
+        self.write(".forgejo/workflows/less.yml", b"on: workflow_dispatch\npermissions: {contents: read}\njobs: {build: {runs-on: ubuntu-latest, steps: [{run: make}]}}\n")
+        self.until(lambda: self.rows("SELECT 1 FROM workflows WHERE path LIKE '%less.yml'"), "the workflow is not known")
+        self.ask("bob", "POST", f"{ONE}/actions/workflows/less.yml/dispatches", {"ref": "main"}, 204)
+        given = self.take()
+        self.assertEqual(as_job("GET", f"{releases}/{draft}")[0], 200)
+        self.assertEqual(as_job("GET", f"{releases}/{hidden}")[0], 404)
+        self.assertNotIn(b"v2", as_job("GET", releases)[1])
+        self.assertEqual(as_job("POST", releases, {"tag_name": "v3"})[0], 403)
+        self.assertEqual(as_job("DELETE", f"{releases}/{draft}")[0], 403)
+        self.assertIn(as_job("POST", f"{releases}/{hidden}/assets?name=x", b"x", Content_Type="application/octet-stream")[0], (403, 404))
+
     def test_no_check_of_actions_without_its_run(self):
         """A protected branch asks for a check of Actions. Only the run can give it, also where the run was never made."""
         self.workflow(LIFE.replace("[push, pull_request]", "[push, pull_request]").replace("name: CI", "name: Checks").replace("needs: build\n", "needs: [build]\n"))

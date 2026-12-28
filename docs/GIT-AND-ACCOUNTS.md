@@ -8,22 +8,44 @@ Decided for phase 2 on 2026-12-27. [ARCHITECTURE.md](ARCHITECTURE.md) says where
 
 - Every entry point (API, Git over HTTP, Git over SSH, web, admin socket) turns its credentials into a `Subject` and asks before it does anything. There is no second path.
 - What is not allowed by a line in that function is denied.
-- `Hide` answers exactly like something that does not exist: same status, same body, no redirect. Whoever may not read a repository gets `Hide`, for every action. `Refuse` (403) is only for people who may see it.
+- `Hide` answers exactly like something that does not exist: same status, same body, no redirect. Whoever may read no part of a repository gets `Hide`, for every action, and whoever may not read one part gets it for all that is about that part. `Refuse` (403) is only for people who may see it.
 - Git over HTTP answers 401 to a stranger for private and for missing repositories alike, because `git` asks for a password only then. With credentials, both are 404.
-- Lists and counts are filtered in SQL by the same rules (`bs.access.visible_repositories`, true exactly when `decide` allows `ReadRepository`), and a test compares that filter with `decide`.
+- Lists and counts are filtered in SQL by the same rules, and a test compares each of these conditions with `decide` for random people, agents, teams, tokens and jobs: `visible_repositories` for the code, `known_repositories` for that a repository is there, `visible_conversations` for issues and merge requests.
 
 **Permission on a repository** is the highest of:
 - site administrator: `Owner`
 - the owner itself, and the person an owning agent belongs to: `Owner`. Otherwise an agent, which has at most what its person has, could not read its own repositories
-- role in the owning organisation: owner → `Owner`, writer → `Write`, reader → `Read`
+- role in the owning organisation: owner → `Owner`, writer → `Write`, reader → `Read`. The role member gives nothing by itself
 - collaborator: `Read`, `Write` or `Admin`
 - anybody, on a public repository: `Read`
+
+**Rights for each part** come from the teams of an organisation. All of the above count for the whole repository. A team instead has a right of its own, none, read or write, for each of code, issues, merge requests, releases, wiki, projects (the board), packages and actions, in repositories that it names or in all of the organisation (`bs.access.Rights`, `bs.organisations.Teams`).
+
+- For each part, the highest right counts: that of the whole repository, and those of all teams somebody is in. A team never takes anything away. An agent has for each part the lower one of its own and its person's.
+- Wiki and packages do not exist yet. Their rights are kept, and count as soon as they do.
+- **Who reads any part knows that the repository is there** (`SeeRepository`): its name, its description, its topics and its owner. All that comes from the code needs `ReadRepository`: files, commits, branches, statuses, sizes, the time of the last push, forks and clones. A part without a right is missing everywhere: in the API, on the pages, in counts, search, activity, lists over all repositories and what one is reminded of.
+- **Issues and merge requests share addresses, and not rights.** Code that knows which of the two it is about asks for that one (`allowed_on`, `may_on`). Only what both have, such as labels, milestones and the board, is content with either.
+- **Merge requests need the code.** They show commits, changes and lines of code, so without the right to read code nobody has a right to merge requests either, whatever a team says.
+- Reading issues and merge requests includes opening them and taking part, as in public repositories. Writing is for managing them. Merging is writing code.
+- A team never administers. It gives no settings, no collaborators and no new repositories. For that there are the roles, and collaborators with `admin`.
+- Whoever joins a team without being in the organisation becomes a member with the role member. Leaving the organisation ends all teams. Owners make, change and delete teams, members see them, and to others they do not exist, by number or name. There can be 100 in an organisation.
+- A transferred repository leaves its teams. A deleted account comes back into the teams that are still there.
+- **A public repository stays readable for everybody**, so a team only matters there for writing.
 
 Site administrators may create repositories for other people, with a token only if it has `write:admin`.
 
 Everybody may ask what they may do themselves, and `Admin` may ask about others. That somebody can do something only because they run the server is told to those who run it. A disabled account may do nothing. Who may write is told to those who may write too, because it says who is in an organisation.
 
 `Admin` changes settings and collaborators. Only `Owner` renames, transfers, deletes, or makes a private repository public.
+
+**Nobody gets a repository without being asked.** Owners give it at once to themselves or to an organisation in which they may create repositories. To anybody else they offer it, and until the receiver accepts, nothing changes: the owner keeps it, and pushes go on.
+- The receiver finds offers at `/user/waiting` and accepts or refuses there. They see the name, whether it is private, who offers it and until when. They cannot read a private repository before it is theirs. For an organisation, whoever may create repositories in it answers.
+- Site administrators can answer for any organisation through the API. Their list at `/user/waiting` shows offers to organisations only where they are owners or writers.
+- An offer ends after [14 days by a reliable clock](BACKGROUND-WORK.md#what-is-deleted-for-its-age), when an owner takes it back, when the repository or one of the two accounts is deleted, and when it is accepted or refused. An attempt to accept after a clock jump or outside the stated dates ends the offer without moving the repository. When it is accepted, the right of whoever made it is asked again. If they lost it, the offer is not there any more for the receiver.
+- One person can have 20 offers waiting, and there can be 100 for one receiver. A repository is offered to one at a time.
+- If the receiver has a repository of that name already, accepting answers 409 and the offer stays.
+- Administrators of the site cannot push a repository on somebody through the API either. On the machine itself, whoever runs the server can.
+- [What a transfer ends](ISSUES-AND-MERGE-REQUESTS.md#forks) happens when it is accepted, not before.
 
 **Then it is limited:**
 - An agent has at most what the person it belongs to has. It gets nothing by itself: give it a role or make it a collaborator. It never administers the site.
@@ -279,6 +301,23 @@ The smaller of physical memory and the limits of the enclosing control groups co
 Branches, tags and files that the API changes go through `Pushes.change_refs`, with the same checks and the same record as a push. `bs.edits` makes a commit first and then moves the branch from the commit it started on. If somebody was faster, it starts again on the new state, three times at most. That loses nothing, because an edit of an existing file names the version it means.
 
 Such a commit has the full name of the account, or its name, and its main email address if that is confirmed. Otherwise it is `<account>@noreply.<host>`, and the server recognises that address as the account's.
+
+The server signs such a commit if the committer is who is signed in, see [Signed commits](#signed-commits).
+
+## Signed commits
+
+`bs.vcs` checks whether a signature fits a commit, and `bs.signing` says whose it is.
+
+- **What counts.** The signature is by an SSH key of an account here, and that account has the committer's address: one that it confirmed, or `<name>@noreply.<host>`. Or it is by the server itself. Everything else is not certain, and pages say why.
+- **Now, not then.** The key, the address and the account have to be there at the moment somebody looks. A key that was removed, or an account that is disabled, takes its signatures with it. The dates in a commit prove nothing, because whoever makes it writes them.
+- **The committer, not the author.** A signature speaks for whoever made the commit. The author can be somebody else, so pages always name who signed.
+- **How.** The server checks them itself with OpenSSL, in the form of OpenSSH (`gpg.format=ssh`), for Ed25519, RSA from 2048 bits, ECDSA, and security keys that somebody touched. No program is started. Of OpenPGP and X.509 it only says the kind: checking them would need another library, and lists of keys that nobody has here yet.
+- **In doubt it does not count:** two signatures, two committers, a signature for the other object format, a commit of more than a megabyte.
+- **For a protected branch**, one push has 30 seconds for 1,000 different commits of at most 1 MiB each and 256 MiB in all, headers included. All branches share these limits. The server reads up to 64 at a time. A merge has the same limits. When a limit stops the check, the server refuses the change and says to send smaller parts.
+- **The server's own key** is Ed25519, made at the first start. It signs merges, squashes, rebased commits, updates of a branch, and files that somebody changes through the API as themselves. It says that the server made the commit for its committer, who was signed in. Everybody can read the public half at `/api/v1/signing-key.ssh`. With each of its lines behind `* namespaces="git" ` in a file, `git -c gpg.ssh.allowedSignersFile=<file> verify-commit` checks the same.
+- **The private half** is in the database, encrypted with `secret-key`, and so in every backup. If `secret-key` was replaced, the server makes a new one and keeps the old public halves, so older commits still count. If it is missing or damaged while something else needs it, nothing is signed, the log says so, and branches that ask for signatures take no merges that need a new commit.
+
+Protected branches can [take signed commits only](ISSUES-AND-MERGE-REQUESTS.md#protected-branches).
 
 ## Events
 

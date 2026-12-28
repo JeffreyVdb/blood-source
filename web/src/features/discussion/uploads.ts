@@ -31,6 +31,8 @@ const read = (json: unknown): Uploaded => {
  */
 export function createUploads(options: {
   repo: () => Repo;
+  /** Where a file goes, if it is not for a text of the repository. */
+  path?: (file: File) => string;
   onDone: (one: Upload, file: Uploaded) => void;
 }) {
   const [all, setAll] = createSignal<readonly Upload[]>([]);
@@ -49,7 +51,9 @@ export function createUploads(options: {
     const stop = new AbortController();
     now = { id: one.id, stop };
     try {
-      const path = `${ours(options.repo())}/attachments?name=${encodeURIComponent(one.file.name)}`;
+      const path =
+        options.path?.(one.file) ??
+        `${ours(options.repo())}/attachments?name=${encodeURIComponent(one.file.name)}`;
       const done = await sendFile(path, one.file, {
         read,
         signal: stop.signal,

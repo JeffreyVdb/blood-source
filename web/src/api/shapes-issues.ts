@@ -178,8 +178,33 @@ export interface TimelineData {
   parts: { part: number; items: TimelineEntry[] }[];
 }
 
+/** The time that people spent on one. All lengths are in seconds. */
+export interface SpentTime {
+  /** Whether whoever asks may write down time. */
+  may: boolean;
+  total: number;
+  /** 0 for none. */
+  estimate: number;
+  /** Whoever spent most comes first. */
+  shares: { person: Someone; seconds: number }[];
+  /** The last 50, the newest first. */
+  entries: { id: number; person: Someone; seconds: number; at: string; may_remove: boolean }[];
+  /** One's own, wherever it runs. `elsewhere` is nothing if that is here. `began` says which one is meant. */
+  stopwatch: { started_at: string; began: number; elsewhere: IssueLine | null } | null;
+}
+
+/** What this one waits for, and what waits for it. Only what whoever asks may read. */
+export interface Links {
+  waits_for: IssueLine[];
+  blocks: IssueLine[];
+}
+
 /** `/{owner}/{repo}/issues/{number}` */
 export interface IssueData extends OfRepo {
+  /** Nothing if the repository does without dependencies. */
+  links: Links | null;
+  /** Nothing if the repository does not write down time. */
+  time: SpentTime | null;
   issue: IssueLine;
   text: Text;
   closed: { at: string; by: Someone; reason: CloseReason | null } | null;

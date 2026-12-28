@@ -2,6 +2,7 @@
 
 import os
 import shutil
+import signal
 import sqlite3
 import subprocess
 import time
@@ -111,6 +112,63 @@ def repositories_from_before_object_formats():
         assert ops.answer("maintenance", "run", "--data", data)["repositories"][0]["result"] == "done"
 
 
+def a_killed_update_keeps_memberships():
+    """Migration 26 replaces the table. Stop after the copy starts writing to the log, before it commits."""
+    with h.scratch() as top:
+        data = top + "/data"
+        installed(data)
+        # Use the old table, with its old constraints, and the checksums of the shipped migrations.
+        ops.run("migrate", "--data", top + "/new")
+        db = sqlite3.connect(h.database(data))
+        older.apply_through(db, 25, after=1)
+        db.execute("ATTACH DATABASE ? AS fresh", (h.database(top + "/new"),))
+        db.execute("INSERT INTO schema_migrations SELECT * FROM fresh.schema_migrations WHERE version BETWEEN 2 AND 25")
+        # Enough rows that SQLite spills pages to the log while the transaction is still open.
+        db.executemany("INSERT INTO accounts (id, kind, name, name_key, created_at, updated_at) VALUES (?, ?, ?, ?, 1, 1)",
+                       [(n, "person" if n <= 1000 else "organisation", f"a{n}", f"a{n}") for n in range(1, 1201)])
+        db.execute("""INSERT INTO organisation_members
+                      SELECT o.id, p.id, CASE p.id % 3 WHEN 0 THEN 'owner' WHEN 1 THEN 'writer' ELSE 'reader' END,
+                             p.id % 2, o.id * 1000 + p.id
+                      FROM accounts o, accounts p WHERE o.kind = 'organisation' AND p.kind = 'person' AND p.id > 0""")
+        assert db.execute("SELECT count(*) FROM organisation_members").fetchone() == (200_000,)
+        db.commit()
+        db.close()
+
+        wal = h.database(data) + "-wal"
+        assert not os.path.exists(wal)
+        with subprocess.Popen(ops.command("migrate", "--data", data), env={"PATH": os.environ["PATH"]}) as process:
+            end = time.monotonic() + 60
+            try:
+                while process.poll() is None and time.monotonic() < end:
+                    if os.path.exists(wal) and os.path.getsize(wal) > 32768:
+                        break
+                    time.sleep(0.001)
+                else:
+                    raise AssertionError("did not see the membership copy in the log")
+            finally:
+                process.kill()
+                process.wait()
+            assert process.returncode == -signal.SIGKILL
+
+        [snapshot] = h.snapshots(data)
+        assert snapshot.endswith("-v25.db"), snapshot
+
+        def check_memberships(version):
+            with h.copy_of(data) as db:
+                h.check_sound(db)
+                assert db.execute("SELECT max(version) FROM schema_migrations").fetchone() == (version,)
+                db.execute("ATTACH DATABASE ? AS old", (snapshot,))
+                query = "SELECT * FROM {}.organisation_members ORDER BY organisation_id, account_id"
+                before = db.execute(query.format("old"))
+                after = db.execute(query.format("main"))
+                for previous, current in zip(before, after, strict=True):
+                    assert current == previous, (previous, current)
+
+        check_memberships(25)
+        ops.run("migrate", "--data", data)
+        check_memberships(h.newest())
+
+
 def deleting_waits_after_an_update_only_if_the_server_was_off():
     """The database of a server as it was before migration 20, which writes down what the clock says."""
     now, day = int(time.time() * 1000), 86_400_000
@@ -197,4 +255,8 @@ def a_killed_update_is_repaired():
 
 
 if __name__ == "__main__":
-    h.main([an_update_keeps_everything, repositories_from_before_object_formats, deleting_waits_after_an_update_only_if_the_server_was_off, the_old_program_refuses_it_afterwards, a_killed_update_is_repaired])
+    h.main([
+        an_update_keeps_everything, repositories_from_before_object_formats, deleting_waits_after_an_update_only_if_the_server_was_off,
+        the_old_program_refuses_it_afterwards,
+        a_killed_update_is_repaired, a_killed_update_keeps_memberships,
+    ])

@@ -188,6 +188,11 @@ priv fn speaker_of(p: Pushed) -> Speaker needs { sql.Db } fails { bs.work.Failur
     Speaker { account: p.account_id, here: .Known { account: account.clone(), credential: .Person }, elsewhere: .Known { account, credential: elsewhere } }
 }
 
+/// Whether `who` may close it, and nothing that they see is left to wait for.
+priv fn is_closable(who: bs.access.Subject, t: Target) -> bool needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    may_close(who, t)? && bs.issues.open_blockers(who, t.id)?.is_empty()
+}
+
 /// Writes down what the commits of a push speak of, and closes what they close.
 priv fn write_down(p: Pushed, e: bs.events.Event, said: Vec<Said>, site: str) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
     let by = speaker_of(p)?
@@ -199,7 +204,7 @@ priv fn write_down(p: Pushed, e: bs.events.Event, said: Vec<Said>, site: str) ne
     // What stands in a commit is known to whoever reads the repository, so its own issues need no rights.
     let own = p.id
     let meant: std.Map<str, Meant> = std.Map.new()
-    for m in issues_meant(own, wanted, sql"(r.id = $own OR ${bs.access.repositories_with_visible_issues(by.elsewhere)})")? {
+    for m in issues_meant(own, wanted, sql"(r.id = $own OR ${bs.access.visible_conversations(by.elsewhere)})")? {
         // `#5` in an old commit does not mean the fifth issue of later.
         if m.created_at <= e.happened_at { meant.insert(m.word.clone(), m.clone()) }
     }
@@ -218,7 +223,8 @@ priv fn write_down(p: Pushed, e: bs.events.Event, said: Vec<Said>, site: str) ne
             if !closes || !one.is_default || m.is_merge { continue }
             let doer = by.account ?? continue
             let t = Target { id: target, repository_id: m.repository_id, author_id: m.author_id }
-            if !(if m.repository_id == own { may_close(by.here, t)? } else { may_close(by.elsewhere, t)? }) { continue }
+            let is_ready = if m.repository_id == own { is_closable(by.here, t)? } else { is_closable(by.elsewhere, t)? }
+            if !is_ready { continue }
             if was_answered(target, one.commit, e.happened_at)? { continue }
             let _ = bs.issues.close(target, .Some(doer), .Done, .Commit { repository: own, commit: one.commit.clone() })?
         }

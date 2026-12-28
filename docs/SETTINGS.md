@@ -6,25 +6,25 @@ Source: the API description that Forgejo 17.0.4 publishes under the MIT licence 
 
 | Group | Settings | Phase |
 |---|---|---|
-| General | Name, description, website, topics, avatar, default branch, visibility | 3, done; topics and avatar 4b |
-| People | Collaborators with read, write, admin; teams of an organisation, with rights for each part | 3, done for collaborators; teams come with the settings of organisations; rights for each part 4b |
-| Danger zone | Transfer with accept and reject, archive, delete and undelete, make public or private | 3, done; accept and reject 4b |
-| Parts on or off | Code, issues, merge requests, projects, releases, wiki, packages, actions | Issues, the board and merge requests done in 4, Actions in 5; the others with their part, all together 4b |
+| General | Name, description, website, topics, avatar, default branch, visibility | 3, done; topics 4b, done; avatar 4b |
+| People | Collaborators with read, write, admin; teams of an organisation, with rights for each part | Done. Teams are in the settings of the organisation, with rights for each part. They give no administration, see [Git and accounts](GIT-AND-ACCOUNTS.md#who-may-do-what) |
+| Danger zone | Transfer with accept and refuse, archive, delete and undelete, make public or private | Done. An offer waits 14 days: [Git and accounts](GIT-AND-ACCOUNTS.md#who-may-do-what) |
+| Parts on or off | Code, issues, merge requests, projects, releases, wiki, packages, actions | Issues, the board and merge requests done in 4, Actions in 5, releases in 4b; the others with their part, all together 4b |
 | Merging | Allowed methods: merge, rebase, rebase with merge commit, squash, fast-forward only, marked as merged by hand; default method; default way to update; updating by rebase; delete the branch after merging; edits by maintainers; ignore blanks in conflicts; detect merges done by hand | 4, done |
-| Branch protection | Rule by name or pattern, and which rule wins; push off, on or for listed people, teams and deploy keys, and the same for forcing and deleting; who may merge, and who past the rule; required approvals and who counts; dismiss or ignore stale approvals; block on rejected reviews, on open review requests, on an outdated branch; required checks by name or pattern; signed commits; protected and unprotected file patterns; applies to administrators | 4, done, with deploy keys since 4b; signed commits 4b |
+| Branch protection | Rule by name or pattern, and which rule wins; push off, on or for listed people, teams and deploy keys, and the same for forcing and deleting; who may merge, and who past the rule; required approvals and who counts; dismiss or ignore stale approvals; block on rejected reviews, on open review requests, on an outdated branch; required checks by name or pattern; signed commits; protected and unprotected file patterns; applies to administrators | 4, done, with deploy keys and signed commits since 4b |
 | Tag protection | Pattern (name, glob or regular expression), allowed people and teams | 4b, done |
 | Webhooks | Forgejo, Gitea, Gogs, Slack, Discord, Telegram, Microsoft Teams, Matrix, DingTalk, Feishu, WeCom, Packagist, SourceHut; events, branch filter, secret, authorization header, active, test delivery, recent deliveries with redelivery; for a repository, an organisation and the server | 4, done, with pages for a repository, an organisation, an account and the server. The services since 4b; none was tried with the real one |
 | Deploy keys | Title, key, read only or with write access | 4b, done |
 | Mirrors | Push mirror: address, branch filter, sign-in by password, token or generated SSH key, interval, on every push, sync now, last error. Pull mirror: interval, prune, sync now, turn into a normal repository | 4b |
-| Issues | Built-in or external tracker with address and number format; dependencies; time tracking and who may; labels, milestones; templates, forms and `config.yaml`; pinned issues | 4, done; external tracker, dependencies, time tracking 4b |
+| Issues | Built-in or external tracker with address and number format; dependencies; time tracking and who may; labels, milestones; templates, forms and `config.yaml`; pinned issues | 4, done; dependencies, time tracking and an external tracker 4b, done |
 | Wiki | On, external address, editable by everyone, branch | 4b |
-| Releases | On; notes, assets, drafts, pre-releases | 4b |
+| Releases | On; notes, assets, drafts, pre-releases | 4b, done ([RELEASES-AND-TOPICS.md](RELEASES-AND-TOPICS.md)) |
 | Large files | LFS on or off, files and their size, unused files, locks, limit for files in ordinary commits | 4b, done. Also the largest files in history, and the setup that keeps large files out of clones ([LARGE-FILES.md](LARGE-FILES.md)) |
-| Repository kinds | Template and creating from it, fork and syncing it | Fork 4; template 4b |
+| Repository kinds | Template and creating from it, fork and syncing it | Fork 4, done. A repository made from a template starts with its own description and without topics or releases. See [how it works](ISSUES-AND-MERGE-REQUESTS.md#templates) |
 | Following | Star, watch, notifications | 4b; one page with what waits for somebody in 4, done: `/user/waiting` |
 | Actions | On, secrets, variables, runners, approval for outside contributors | 5: in the interface, in the API and on the command line. Secrets, variables and runners are also for an account and an organisation, runners also for the server. Off until somebody switches them on: [ACTIONS.md](ACTIONS.md#settings) |
 | Packages | On, linked packages | 7b |
 
-**What a transfer ends**: orders to merge automatically, roles in the rules of branches, and that maintainers may push to the branches of open merge requests from forks. Webhooks stay if whoever made them administers the repository afterwards too. Otherwise they are switched off, and the settings say why. Secrets, variables and runners of the repository stay. The page says the rest before one confirms. The reasons are in [ISSUES-AND-MERGE-REQUESTS.md](ISSUES-AND-MERGE-REQUESTS.md).
+**What a transfer ends**, when it happens and not while it is only offered: orders to merge automatically, roles in the rules of branches, and that maintainers may push to the branches of open merge requests from forks. Webhooks stay if whoever made them administers the repository afterwards too. Otherwise they are switched off, and the settings say why. Secrets, variables and runners of the repository stay. The page says the rest before one confirms. The reasons are in [ISSUES-AND-MERGE-REQUESTS.md](ISSUES-AND-MERGE-REQUESTS.md).
 
 **Left out on purpose:** Git hooks that administrators type in on a page. They run any command on the server, and Forgejo's own documentation warns about them. Webhooks and Actions do the same work more safely.

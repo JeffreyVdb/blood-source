@@ -83,6 +83,7 @@ priv fn blame(mut call: httpd.Call, at: bs.web.At, commit: bs.vcs.ObjectId, path
 priv fn show(call: httpd.Call, at: bs.web.At, ids: Vec<bs.vcs.ObjectId>) -> Vec<bs.web.CommitShape> needs { bs.web.Services } fails { bs.web.Refusal, bs.accounts.Problem } {
     let known = bs.web.read_commits(at, ids)?
     let authors = bs.web.Authors.new(bs.web.site_url(call))
+    bs.web.from_work(try authors.check(at.git, [c.clone() for (_, c) in known.entries()]))?
     let out: Vec<bs.web.CommitShape> = []
     for (_, c) in known.entries() { out.push(bs.web.commit_shape(at.it, c, mut authors, true)?) }
     out

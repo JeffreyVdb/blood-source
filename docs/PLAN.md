@@ -80,7 +80,7 @@ Every phase ends with a working program, its tests, and up-to-date documentation
    **3b. First impression.** Done on 2026-12-27; see [what it decided](#decided-in-phase-3b). The README as a shop window, installation in one step, and a fair benchmark against Forgejo and Gitea (see below). Runs beside phase 4, because it touches other files.
 4. **Issues and merge requests.** Done on 2026-12-27; see [what it decided](#decided-in-phase-4). Issues, labels, milestones, assignees, comments, Kanban board with drag and keyboard. Merge requests with reviews, line comments, merge methods, conflicts, checks and protected branches. The Forgejo API that T3 Code, `fj` and `gt` need, with tests that run the real command lines. Webhooks. Forks, and merge requests from them. The settings marked 4 in [SETTINGS.md](SETTINGS.md).
    **Then it is deployed, and the project moves onto itself.** GitHub becomes a mirror. Later phases are pushed to Blood Source. **Phases 4b and 5 then run side by side**, so that the project can soon run its own CI (asked for by the user on 2026-12-27).
-   **4b. Large files and full settings.** Git LFS and fast clones (see below). Everything in [SETTINGS.md](SETTINGS.md) that is marked 4b: deploy keys, mirrors, tag protection, releases with assets, wiki, templates, topics, stars and notifications, chat webhooks. It is built after the first deployment. Then `blood-source import` for [moving from Forgejo or Gitea](#moving-from-forgejo-or-gitea), which each later phase extends.
+   **4b. Large files and full settings.** Git LFS and fast clones (see below). Everything in [SETTINGS.md](SETTINGS.md) that is marked 4b: deploy keys, mirrors, tag protection, releases with assets, wiki, templates (done), topics, stars and notifications, chat webhooks. It is built after the first deployment. Then `blood-source import` for [moving from Forgejo or Gitea](#moving-from-forgejo-or-gitea), which each later phase extends.
 5. **Actions and runner.** Workflow parser, expressions, scheduler, runner in rootless containers, `uses:` actions, matrices, services, secrets, artifacts, caches, re-runs, cancelling, statuses as checks. Approval for outside contributors. Also the first part of easy runners: adding one with one command, and finding machines through Tailscale. **It ends with a live test:** a real machine beside the deployed server is found through Tailscale, becomes a runner, and runs this project's own workflow for x86-64.
    **5b. Speed and memory.** After 4b and 5, before 6 (asked for by the user on 2026-12-28). Everything in [BENCHMARK.md](BENCHMARK.md) where Blood Source is behind: the first visit in a browser, pages that nothing was kept for, memory under load and idle, pushes, and what travels. Goal: ahead of both others wherever that is possible without weakening durability, security or what a page shows; where it is not, say why with a measurement.
 6. **Logs, easy runners, agents.** Log store, live streaming, search in logs, failed-step summaries, `blood-source` commands made for agents, and whatever the live test of phase 5 showed to be missing for runners. The project's own CI moves over for good: a job leaves GitHub once it has passed on both for a while, and arm64 stays there until a runner with that architecture exists. From the [benchmark](BENCHMARK.md) of phase 3b, where we were behind: the API gives a part of a file and a whole comparison in one answer, so that agents read far fewer tokens.
@@ -108,7 +108,7 @@ Every phase ends with a working program, its tests, and up-to-date documentation
 - **Events** are recorded in the transaction of the change itself. Search, webhooks and CI follow them with `bs.events.unread` and `advance`, as `bs.activity` does.
 - **Git 2.43 or later** is needed. Every Git that the server starts holds a lock, so that the next start ends those that a crash left running before it repairs anything.
 - **New repositories are private** unless the request says `private: false`.
-- **Three roles in an organisation:** owners, writers and readers. The compatible API shows them as three teams.
+- **Three roles in an organisation:** owners, writers and readers. The compatible API shows them as three teams. Since phase 4b there are teams of one's own beside them.
 - **Agents** are accounts that belong to a person and never may do more than that person.
 - **OpenSSL** 3 is loaded from the system when it starts, for passwords and for HTTPS to the identity provider, whose certificate is always checked.
 - **Git LFS is not included in phase 2.** It came in [phase 4b](#decided-in-phase-4b), with a store, backups and checks of its own.
@@ -180,6 +180,46 @@ How the parts work together is in [ISSUES-AND-MERGE-REQUESTS.md](ISSUES-AND-MERG
 - **The command reads the old installation.** The server gets no new access to files. SQLite sees only private copies of the database and WAL. That costs extra space and avoids creating side files in the old directory.
 - **Check the layout before counting.** The [four release lines](OLD-LAYOUT.md) include several layouts. Both Forgejo lines shared the numeric version markers but differed in the set of migrations.
 
+*Dependencies*, see [Issues and merge requests](ISSUES-AND-MERGE-REQUESTS.md#issues)
+
+- **What somebody may not read neither shows nor holds them back.** Forgejo and Gitea show a placeholder and refuse to close. That tells that something hidden is there. The price is that somebody can close what waits for something they do not know of.
+- **On for every repository, also for those that were there before,** as with both servers. Without a dependency it changes nothing.
+
+*Time tracking*
+
+- **On for every repository, and only for those who may write,** as with both servers.
+- **Everybody who may read an issue sees who spent how much time on it.** Forgejo and Gitea show readers only their own entries in the lists, but tell of all in the timeline. One rule is easier to understand.
+- **Nobody writes down time for somebody else, unless they administer the repository.** Both servers quietly take the caller instead. Here it is refused.
+
+*Another tracker for the issues*, see [Issues and merge requests](ISSUES-AND-MERGE-REQUESTS.md#issues)
+
+- **Patterns run on the engine of Blood's package `regex`,** which reads a text once, whatever the pattern is. So it has no lookaround and no backreferences, and patterns that need them are refused. On top of that come limits on length, and 0.1 seconds for all texts of a page.
+- **The address of an issue has to have `{index}`, and nobody can put a placeholder into the name of the host.** Forgejo and Gitea take an address without it, and then every link leads to the same place.
+- **Only plain addresses are links outside.** They carry `nofollow noopener noreferrer`, so the other site does not learn from which private page somebody comes.
+
+*Signed commits*, see [Git and accounts](GIT-AND-ACCOUNTS.md#signed-commits)
+
+- **SSH signatures only.** OpenPGP would need another library, or GnuPG on every server, and a place for people's keys. A branch that asks for signatures refuses it, because it cannot be checked.
+- **Checked in the server, not by `ssh-keygen`.** OpenSSL is loaded anyway, a page with 100 commits would start 100 programs, and nobody has to install OpenSSH for it. The tests compare the result with Git's own.
+- **A signature counts for the committer's address, and only as long as the key and the address are there.** "At that time" cannot be proven: the dates are written by whoever signs.
+- **The server signs with a key of its own what it makes,** instead of refusing merges. It vouches only for the committer that it knows, so not for a name that a client sends.
+- **One rule for all ways to merge.** With a squash the commits do not get into the branch, but who made them is what the rule asks for.
+- **The noreply address counts by its beginning.** A push does not know under which name people see the server. A key of the account of that name is needed all the same.
+
+*Teams*, see [Git and accounts](GIT-AND-ACCOUNTS.md#who-may-do-what)
+
+- **Teams beside the roles, not in their place.** Roles stay the simple way for a small organisation, and nothing changes for those that are there. A team is for what a role cannot say: some repositories, or some parts.
+- **Merge requests need the right to read code.** A merge request is code with a talk beside it. With a right of its own it would have shown the code to people who were not given it. Forgejo lets one choose that combination; here it gives nothing, and the page says so.
+- **A team never administers and creates no repositories.** Both would give the owner of a team a way to more rights than somebody meant to give.
+- **Parts that do not exist yet can be chosen already,** so that nobody has to go through all teams again when they come. The page says that they do nothing until then.
+
+*Transfers*, see [Git and accounts](GIT-AND-ACCOUNTS.md#who-may-do-what)
+
+- **An offer changes nothing,** also not who may read. Forgejo and Gitea give the receiver the right to read while they decide. Here somebody who types a wrong name has shown nothing but the name of the repository.
+- **It ends after 14 days by a reliable clock.** An offer that nobody answers must not give the repository away a year later, when nobody thinks of it.
+- **Accepting asks again** whether the sender may still give it away, and whether the receiver may have one more. Between the two everything can have changed.
+- **Two answers of the API, as in Forgejo:** 202 if it happened, 201 if it waits.
+
 *Packing and the worker.* [BACKGROUND-WORK.md](BACKGROUND-WORK.md#the-worker) says how both work.
 
 - **Packing is done by the server, not by the worker.** It was in the worker first, and the server checked the result. But old packs are deleted afterwards, and checks that find damage do not find an index that was written on purpose to name objects that are not there. To be sure, the server has to make the index of each new pack itself. Measured with rust-lang/rust, 3.7 million objects, Git 2.56.1, four cores of a busy PC, on 2026-12-28: packing everything took 43 s and 2.1 GB of memory, and making an index of that pack 145 s and 1.7 GB with two threads, before any index over all packs. So a worker that packs costs more than it saves. The price is that a restart in the middle of packing repeats it.
@@ -229,10 +269,18 @@ How the parts work together is in [ISSUES-AND-MERGE-REQUESTS.md](ISSUES-AND-MERG
 - **The limit of an owner** counts each file once, not what others bring with merge requests, and never refuses a fork. A file that counts already can always be uploaded again, by those who may read a repository that has it. Others are told what they would be told of a new file.
 - **Backups have format 4.** Older versions of Blood Source cannot restore them.
 
+*Templates*, see [Issues and merge requests](ISSUES-AND-MERGE-REQUESTS.md#templates)
+
+- **What is documented counts, where the two servers do something else:** `$$NAME` keeps the text. [COMPATIBILITY.md](COMPATIBILITY.md#repositories-where-blood-source-differs-from-forgejo) lists what else is different.
+- **Copying asks for the right to see each part.** Readers do not see the webhooks and rules of a repository, so a template does not give them away.
+- **A webhook without its secret is switched off** and not sent unsigned.
+- **A mistake in the file refuses,** instead of making a repository in which variables are left over.
+- **It is not a fork.** Nobody is told later where it came from, so a private template tells nobody about itself.
+
 *Large files, the pages.*
 - **An attachment is seen by whoever may read a text that uses it.** Its address alone gives nobody the file, unlike at servers where knowing it is enough. [ISSUES-AND-MERGE-REQUESTS.md](ISSUES-AND-MERGE-REQUESTS.md#files-at-issues-and-comments) has the rules.
 - **Earlier versions of a text keep their files.** Everybody can read those versions, and a file that went with an edit would be lost without a warning.
-- **One table says what uses an attachment.** Releases will get a column there and nothing else of their own.
+- **One table says what uses an attachment.** The files of releases have a column there.
 - **The setup is a commit like any other**, made by whoever asked and with the rules for pushes. So it can be read, changed and taken back, and nothing is hidden in the database.
 - **`fetchexclude = *`, not a list.** Whoever wants large files out of clones wants all of them out, and a list would have to follow every new pattern.
 - **A hint counts binary files only.** Texts get much smaller in Git, and a dump or a generated file is rarely meant for Git LFS. The limit counts every file, because whoever sets it wants a certain end.
@@ -245,6 +293,18 @@ How the parts work together is in [ISSUES-AND-MERGE-REQUESTS.md](ISSUES-AND-MERG
 - **An archive that cannot be whole breaks off.** It never has the `ETag` of a whole one, and never ends as if nothing were missing.
 - **What somebody chose in `.lfsconfig` stays.** The setup only adds what is not there.
 - **Small pictures are made in a process of their own** with little memory and time, because the picture can come from anybody. Blood's package `image` reads them. It is under the MIT licence, and its notices are in [THIRD-PARTY-NOTICES.md](../THIRD-PARTY-NOTICES.md).
+
+*Releases and topics.* How they work is in [RELEASES-AND-TOPICS.md](RELEASES-AND-TOPICS.md).
+- **A release is public only once its tag exists.** The transaction that records the push of the tag publishes it, with everything that was changed at the same time, so there is no state in between, also after a crash. If the tag cannot be made, nothing has changed.
+- **Making a tag is a push**, with its checks, its record and the hold of the repository. Rules for tags need no second place.
+- **A push never hides a release.** If its tag is moved or deleted, it says so and stays. A release that disappears because of `git push --delete` would be a loss that nobody asked for.
+- **Deleting a release leaves the tag.** The dialog says so, and where the tag can be deleted.
+- **A file in the list of a release belongs to that release alone.** A text that names its address elsewhere is a link and no use. Otherwise an issue could open the file of a draft to everybody, or keep somebody from deleting it. The notes have ordinary attachments.
+- **A transfer may bring an owner over the limit for files of releases.** Refusing it would be an error that whoever transfers cannot mend. New uploads are refused until there is room.
+- **A name is there once in a release.** Two files with the same name have the same address, and nobody could tell which one they get. That is why `gt release upload --clobber` does not work.
+- **The owner of the repository pays for the files**, with a limit of its own. Jobs upload most of them, and a job has no account to pay with.
+- **No history of the notes.** A change says what it began with, so nobody overwrites another by accident.
+- **Topics of a private repository are nowhere for others**, also not in the number beside a suggestion.
 
 ### Decided in phase 5
 
@@ -463,8 +523,7 @@ From phase 2:
 - Administrators cannot set passwords or add keys for others through the API, and nobody can choose their main email address there.
 - `PATCH /api/v1/admin/users/{name}` makes its changes one after the other, so an error can leave the first ones in place.
 - A crash in the middle of creating a repository with `auto_init` can leave it empty, without the README.
-- Transfers happen at once, and only to oneself or to an organisation.
-- Topics, stars, watchers and languages are always empty. `editorconfig` has no address.
+- Stars, watchers and languages are always empty. `editorconfig` has no address.
 - `fj repo clone --ssh` was not tested.
 
 From phase 3:
@@ -488,7 +547,6 @@ From phase 3:
 *People and settings*
 - The heat map of an organisation with very many repositories took 41 to 74 ms.
 - The lists in the administration were not timed with thousands of accounts.
-- A repository cannot be transferred to another person, because that person would have to accept it first.
 - If a provider does not say when somebody signed in, "Sign in again" before a dangerous step proves less.
 
 *Everywhere*
@@ -530,7 +588,6 @@ From phase 4:
 - Searching the texts of 10,000 issues took 14 to 15 ms, and the goal was 10.
 - Two comments with the same headings on one page have the same ids for them, so a link to a heading finds the first.
 - A closing word in a merge request does nothing if nobody knows who merged, for example after a push with a deploy key.
-- Dependencies between issues, time tracking and an external tracker are for phase 4b.
 
 *Merge requests*
 - With "dismiss old approvals", an approval of an earlier commit stops to count, but it is not shown as dismissed.
@@ -557,6 +614,28 @@ From phase 4b:
 - Only `import plan` exists. It checks local SQLite installations with the layouts in [OLD-LAYOUT.md](OLD-LAYOUT.md). It can refuse a busy installation. It counts bytes and checks the structure of bare repositories, without verifying objects or file hashes.
 - Copying, restarting a copy, catching up and independent verification still have to be built.
 
+*Signed commits*
+- Signatures of tags are not checked. Pages say that there is one, and that nobody checked it.
+- OpenPGP and X.509 are not checked, and nobody can add such a key.
+- An SSH key is for both, logging in and signing. There is no key that may only sign.
+- The key with which the server signs cannot be replaced by hand.
+- Security keys were tested with signatures that a script put together and `ssh-keygen` took, not with a real one.
+
+*Time tracking*
+- There is no page with the times of a whole repository or person. The API has them.
+
+*Teams*
+- Rules for branches name people and the three roles, not teams.
+- The settings of a repository do not show which teams have it. The API does (`repos/{owner}/{repo}/teams`), and so does the page of the team.
+- Labels for a repository and milestones belong to issues and merge requests alike, so whoever may write to one of the two changes them for both.
+
+*Templates*
+- Making a repository from a template runs in the request, as forking does. A client that gives up does not stop it, and then finds the repository when it looks.
+- Topics and an avatar will be copied when repositories have them.
+
+*Transfers*
+- Nobody is told of an offer. It waits at `/user/waiting` until there are notifications.
+
 *Packing and the worker*
 - A packing that was not finished when the server ends begins again from the start.
 - The checks before old packs go find damage, not an index that somebody wrote on purpose. Whoever can write into `packing/` can write into the repositories, too.
@@ -567,6 +646,14 @@ From phase 4b:
 - The two users were not tested where SELinux enforces its rules: the containers with AlmaLinux 9 have it switched off.
 - The two services were tested in containers, not on a small machine that is short of memory for both.
 - The system writes no core dump of the server, which makes a crash harder to look into.
+
+*Releases*
+- There are no feeds of releases.
+- The notes have no earlier versions.
+- `gt release upload --clobber` is refused, because the new file comes before the old one is gone.
+- `blood-source release upload` and `download` hold a file in memory, up to 256 MiB. The API and the pages take larger ones.
+- How often a source archive was fetched is not counted.
+- Rows in lists of repositories do not show topics.
 
 *Large files*
 - Blame is not offered for a text in Git LFS: Git knows only the lines of its pointer.
@@ -584,7 +671,7 @@ From phase 4b:
 From phase 5 (still being built):
 
 *Workflows*
-- The events `release` and `repository_dispatch`, and `environment`, are not there. There are no webhooks for runs and jobs.
+- The event `repository_dispatch`, and `environment`, are not there. There are no webhooks for runs and jobs.
 - `gt workflow run` finds only workflows in `.gitea/workflows` and `.github/workflows`, not those in `.forgejo/workflows`.
 - Two jobs that wait for each other's `concurrency` group wait until somebody cancels one.
 

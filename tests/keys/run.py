@@ -172,9 +172,18 @@ class DeployKeys(Case):
         self.deploy(w, "given", repo="repos/bob/gift", read_only=False)
         w.ask("bob", "POST", "repos/bob/gift/transfer", {"new_owner": "club"}, 202)
         w.git("given", "ls-remote", w.url("club/gift", None, "ssh"))
+        # The earlier address leads there, and tells other keys nothing.
+        w.git("given", "ls-remote", w.url("bob/gift", None, "ssh"))
+        self.assertIn(MISSING, self.said(w.git("ci", "ls-remote", w.url("bob/gift", None, "ssh"), ok=False)))
         # A fork begins without.
         w.ask("bob", "POST", "repos/club/gift/forks", {"name": "copy"}, 202)
         self.assertIn(MISSING, self.said(w.git("given", "ls-remote", w.url("bob/copy", None, "ssh"), ok=False)))
+        # An offer to somebody else changes nothing, and their yes ends the keys of whoever had it before.
+        w.ask("bob", "POST", "repos/club/gift/transfer", {"new_owner": "carol"}, 201)
+        w.git("given", "ls-remote", w.url("club/gift", None, "ssh"))
+        w.ask("carol", "POST", "repos/club/gift/transfer/accept", None, 202)
+        self.assertIn("Permission denied", w.git("given", "ls-remote", w.url("carol/gift", None, "ssh"), ok=False).stderr)
+        self.assertEqual(w.query("SELECT is_active, off_because FROM deploy_keys WHERE title = 'given'"), [(0, "maker")])
 
     def test_a_revoked_key_does_not_finish_its_push(self):
         w = self.world()
@@ -307,6 +316,22 @@ class ProtectedTags(Case):
         w.ask("bob", "DELETE", f"{TAGS}/{rule['id']}", None, 204)
         w.git("ci", "push", "-q", ways["ci"], "main:refs/tags/v3", cwd=here)
         self.assertEqual(set(w.check(made)), {"refs/heads/main", "refs/heads/v2", "refs/tags/V1", "refs/tags/x", "refs/tags/v/1", "refs/tags/v3"})
+
+    def test_a_key_and_the_tag_of_a_release(self):
+        """A key has no part in releases, but it could take their tag away."""
+        w = self.world()
+        made, here = self.tool(w)
+        self.deploy(w, "ci", read_only=False)
+        url = w.url("bob/tool", None, "ssh")
+        w.git("ci", "push", "-q", url, "main:refs/tags/v1", cwd=here)
+        r = w.ask("bob", "POST", f"{ONE}/releases", {"tag_name": "v1"}, 201)
+        self.protect(w, "v*", "bob")
+        w.commit(here, "two")
+        for to, words in (("+main:refs/tags/v1", "you may not move it"), (":refs/tags/v1", "you may not delete it"), ("main:refs/tags/v2", "you may not create this one")):
+            self.assertIn(words, self.said(w.git("ci", "push", url, to, cwd=here, ok=False)))
+        page = json.loads(w.raw("GET", "/api/blood-source/v1/page/bob/tool/releases/tag/v1", None, Authorization="token " + w.tokens["bob"])[1])["release"]
+        self.assertEqual((page["id"], page["tag_state"]), (r["id"], "there"))
+        w.check(made)
 
     def test_one_of_several_rules_is_enough(self):
         w = self.world(ssh=False)

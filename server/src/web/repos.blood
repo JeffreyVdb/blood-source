@@ -66,7 +66,7 @@ pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { h
         SEARCH => search(mut call)?,
         BY_NUMBER => {
             let who = bs.web.who_asks(call)?.subject()
-            let r = bs.web.from_repositories(try bs.repositories.Repositories.get(who, bs.web.number(call, "id")?, .ReadRepository))?
+            let r = bs.web.from_repositories(try bs.repositories.Repositories.get(who, bs.web.number(call, "id")?, .SeeRepository))?
             bs.web.reply_json(mut call, 200, bs.web.show_repository(call, who, r)?)?
         },
         DELETED => deleted(mut call)?,
@@ -84,7 +84,7 @@ priv fn on_one(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { 
     let action: bs.access.Action = match id {
         DELETE | TRANSFER => .OwnRepository,
         // Which right a change needs depends on what changes, so the service decides that.
-        _ => .ReadRepository,
+        _ => .SeeRepository,
     }
     let at = bs.web.repository_at(call, action)?
     match id {
@@ -100,11 +100,11 @@ priv fn on_one(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { 
         },
         TRANSFER => {
             let receiver = bs.web.read_json<Receiver>(mut call)?
-            if receiver.team_ids is .Some(teams) && !teams.is_empty() {
-                fail bs.web.refuse(422, .NoTeamRepositories)
-            }
-            let r = bs.web.from_repositories(try bs.repositories.Repositories.transfer(at.who, at.it.id, receiver.new_owner))?
-            bs.web.reply_json(mut call, 202, bs.web.show_repository(call, at.who, r)?)?
+            // The roles of an organisation have all of its repositories anyway.
+            let teams: Vec<i64> = [bs.web.teams.team_numbered(n) ?? n for n in receiver.team_ids ?? [] if !bs.web.teams.is_role(n)]
+            let done = bs.web.from_repositories(try bs.repositories.Repositories.transfer(at.who, at.it.id, receiver.new_owner, teams))?
+            // Forgejo and Gitea answer 201 as long as the receiver has not accepted.
+            bs.web.reply_json(mut call, if done.is_offered { 201 } else { 202 }, bs.web.show_repository(call, at.who, done.repository)?)?
         },
         _ => (),
     }
@@ -137,9 +137,15 @@ priv fn search(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Err
     }
     let is_private = yes_or_no(call, "is_private")
     if is_private is .None && !bs.web.flag(call, "private", true) { is_private = .Some(false) }
+    let team = bs.web.teams.team_numbered(number_of(call, "team_id"))
+    // Whoever may not know of the team gets what it would be without repositories.
+    if team is .Some(id) && (try bs.organisations.Teams.get(who, id)) is .Err(_) { return bs.web.reply_json(mut call, 200, Results { ok: true, data: [] })? }
+    // With `topic` it looks for repositories with exactly this topic, and without it such a topic counts too.
+    let (words, only_topic) = (call.query("q") ?? "", bs.web.flag(call, "topic", false))
     let filter = bs.repositories.Filter {
-        text: call.query("q") ?? "", in_description: bs.web.flag(call, "includeDesc", false), owner_id: read_owner(call),
-        is_private, is_archived: yes_or_no(call, "archived"), sort, descending,
+        team, text: if only_topic { "" } else { words.clone() }, topic: if only_topic && words != "" { .Some(words.clone()) } else { .None }, in_topics: true,
+        in_description: bs.web.flag(call, "includeDesc", false), owner_id: read_owner(call),
+        is_private, is_archived: yes_or_no(call, "archived"), is_template: yes_or_no(call, "template"), sort, descending,
         is_fork: match call.query("mode") ?? "" { "fork" => .Some(true), "source" => .Some(false), _ => .None },
     }
     bs.web.reply_json(mut call, 200, Results { ok: true, data: find(mut call, who, filter)? })?
@@ -148,9 +154,8 @@ priv fn search(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Err
 /// Whether the client looks for something that no repository here can be.
 priv fn is_for_nothing(call: httpd.Call) -> bool {
     let mode = call.query("mode") ?? ""
-    let teams = number_of(call, "team_id") > 0 || number_of(call, "starredBy") > 0
-    let topic = bs.web.flag(call, "topic", false) && (call.query("q") ?? "") != ""
-    mode == "mirror" || mode == "collaborative" || teams || topic || bs.web.flag(call, "template", false)
+    let teams = (number_of(call, "team_id") > 0 && bs.web.teams.team_numbered(number_of(call, "team_id")) is .None) || number_of(call, "starredBy") > 0
+    mode == "mirror" || mode == "collaborative" || teams
 }
 
 priv fn number_of(call: httpd.Call, name: str) -> i64 { std.num.parse_i64(call.query(name) ?? "") ?? 0 }
@@ -228,7 +233,7 @@ priv fn create(mut call: httpd.Call, me: bs.identify.Caller, owner: Option<str>)
         owner: owner.clone(), name: new.name.clone(), description: new.description.clone() ?? "",
         // Who does not say it may not know that it would be public.
         is_private: new.private ?? true,
-        default_branch: branch.clone(), object_format: format,
+        default_branch: branch.clone(), object_format: format, is_template: new.template ?? false,
     }))?
     if new.auto_init == .Some(true) {
         begin_with_readme(call, me, made)?
@@ -246,7 +251,6 @@ priv fn refuse_what_is_missing(new: New) fails { bs.web.Refusal } {
         fail bs.web.refuse(422, .NoLicenceTemplates)
     }
     if or_usual(new.issue_labels, "") != "" { fail bs.web.refuse(422, .NoLabels) }
-    if new.template == .Some(true) { fail bs.web.refuse(422, .NoTemplates) }
 }
 
 /// Whoever tries again after a failure finds the name free. What others pushed meanwhile stays, and an
@@ -276,7 +280,7 @@ priv fn write_readme(call: httpd.Call, me: bs.identify.Caller, r: bs.repositorie
     let path = bs.vcs.TreePath.of("README.md") ?? fail NoReadme { reason: "it has no path" }
     let done = try bs.edits.make(me.subject, r.id, git, bs.edits.Wanted {
         branch: r.default_branch.clone(), edits: [bs.vcs.Edit.Create { path, content: std.bytes.of_str(text), kind: .File }],
-        author: person.clone(), committer: person, message: "Initial commit",
+        author: person.clone(), committer: person, message: "Initial commit", signs: true,
     })
     if done is .Err(p) { fail NoReadme { reason: "$p" } }
 }
@@ -309,7 +313,7 @@ priv struct Edited {
     wiki_branch: Option<str>,
     globally_editable_wiki: Option<bool>,
     external_wiki: Option<std.json.Value>,
-    external_tracker: Option<std.json.Value>,
+    external_tracker: Option<OtherTracker>,
     internal_tracker: Option<Tracker>,
     allow_merge_commits: Option<bool>,
     allow_rebase: Option<bool>,
@@ -340,6 +344,25 @@ priv struct Tracker {
     creation_restriction: Option<str>,
 }
 
+/// `ExternalTracker`: issues that are somewhere else.
+@derive(std.Json)
+priv struct OtherTracker {
+    external_tracker_url: Option<str>,
+    external_tracker_format: Option<str>,
+    external_tracker_style: Option<str>,
+    external_tracker_regexp_pattern: Option<str>,
+}
+
+/// What is not said is empty, and a tracker counts with numbers if nobody says otherwise.
+priv fn read_tracker(t: OtherTracker) -> bs.settings.Tracker fails { bs.web.Refusal } {
+    let style = or_usual(t.external_tracker_style, "")
+    bs.settings.Tracker {
+        url: or_usual(t.external_tracker_url, "").trim(), format: or_usual(t.external_tracker_format, "").trim(),
+        style: if style == "" { .Numeric } else { bs.settings.style_named(style) ?? fail bs.web.refuse(422, .BadTrackerStyle) },
+        pattern: or_usual(t.external_tracker_regexp_pattern, ""),
+    }
+}
+
 /// Changes the repository and its settings. The settings are checked first, so that a request which makes no
 /// sense changes nothing, and an archived repository takes no changes, so archiving comes last.
 priv fn change(at: bs.web.At, c: bs.repositories.Change, s: bs.settings.Change, has_actions: Option<bool>) -> bs.repositories.Repository needs { bs.web.Services } fails { bs.web.Refusal } {
@@ -363,9 +386,7 @@ priv fn change(at: bs.web.At, c: bs.repositories.Change, s: bs.settings.Change, 
 priv fn read_settings(e: Edited) -> bs.settings.Change fails { bs.web.Refusal } {
     let t = e.internal_tracker.clone() ?? Tracker { enable_time_tracker: .None, allow_only_contributors_to_track_time: .None, enable_issue_dependencies: .None, creation_restriction: .None }
     for (is_wrong, what) in [
-        (t.enable_time_tracker == .Some(true) || t.allow_only_contributors_to_track_time == .Some(true), bs.errors.Feature.TimeTracking),
-        (t.enable_issue_dependencies == .Some(true), .Dependencies), (is_there(e.external_tracker), .OtherTrackers),
-        (e.has_code == .Some(false), .CodeOff), (e.allow_merge_update == .Some(false), .MergeUpdateOff),
+        (e.has_code == .Some(false), bs.errors.Feature.CodeOff), (e.allow_merge_update == .Some(false), .MergeUpdateOff),
         (!is_usual(e.projects_mode, "repo"), .SeveralBoards), (or_usual(e.squash_merge_commit_message, "") != "", .SquashTexts),
         (!is_usual(e.pull_requests_creation_restriction, "reader") || !is_usual(e.issues_creation_restriction, "reader") || !is_usual(t.creation_restriction, "reader"), .CreationLimits),
     ] {
@@ -377,12 +398,16 @@ priv fn read_settings(e: Edited) -> bs.settings.Change fails { bs.web.Refusal } 
     let update: Option<bs.settings.Update> = if or_usual(e.default_update_style, "") == "" { .None } else {
         .Some(bs.settings.update_named(or_usual(e.default_update_style, "")) ?? fail bs.web.refuse(422, .BadUpdateStyle))
     }
+    let tracker: Option<bs.settings.Tracker> = if e.external_tracker is .Some(there) { .Some(read_tracker(there)?) } else { .None }
     bs.settings.Change {
+        // Both servers know from `internal_tracker` that the issues here are meant.
+        is_built_in: e.has_issues == .Some(true) && e.internal_tracker is .Some(_) && tracker is .None, tracker,
         has_issues: e.has_issues, has_merge_requests: e.has_pull_requests, has_board: e.has_projects, allow_merge: e.allow_merge_commits,
         allow_rebase: e.allow_rebase, allow_rebase_merge: e.allow_rebase_explicit, allow_squash: e.allow_squash_merge,
         allow_fast_forward: e.allow_fast_forward_only_merge, allow_by_hand: e.allow_manual_merge, find_merged_by_hand: e.autodetect_manual_merge,
         default_method: method, default_update: update, allow_update_rebase: e.allow_rebase_update, delete_branch: e.default_delete_branch_after_merge,
-        maintainers_may_edit: e.default_allow_maintainer_edit, ignore_blanks: e.ignore_whitespace_conflicts,
+        maintainers_may_edit: e.default_allow_maintainer_edit, ignore_blanks: e.ignore_whitespace_conflicts, has_releases: e.has_releases,
+        has_dependencies: t.enable_issue_dependencies, tracks_time: t.enable_time_tracker, only_writers_track: t.allow_only_contributors_to_track_time,
     }
 }
 
@@ -392,8 +417,8 @@ priv fn is_there(v: Option<std.json.Value>) -> bool { if v is .Some(some) { !som
 
 priv fn read_change(e: Edited) -> bs.repositories.Change fails { bs.web.Refusal } {
     for (wanted, what) in [
-        (e.has_wiki, bs.errors.Feature.Wiki), (e.globally_editable_wiki, .Wiki), (.Some(is_there(e.external_wiki)), .Wiki), (e.has_releases, .Releases),
-        (e.has_packages, .Packages), (e.template, .Templates),
+        (e.has_wiki, bs.errors.Feature.Wiki), (e.globally_editable_wiki, .Wiki), (.Some(is_there(e.external_wiki)), .Wiki),
+        (e.has_packages, .Packages),
     ] {
         if wanted == .Some(true) { fail bs.web.refuse(422, .NotYet { what }) }
     }
@@ -403,7 +428,7 @@ priv fn read_change(e: Edited) -> bs.repositories.Change fails { bs.web.Refusal 
     if or_usual(e.wiki_branch, "") != "" { fail bs.web.refuse(422, .NotYet { what: .Wiki }) }
     bs.repositories.Change {
         name: e.name.clone(), description: e.description.clone(), website: e.website.clone(), is_private: e.private,
-        default_branch: e.default_branch.clone(), is_archived: e.archived,
+        default_branch: e.default_branch.clone(), is_archived: e.archived, is_template: e.template,
     }
 }
 

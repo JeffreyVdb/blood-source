@@ -53,6 +53,15 @@ COMMANDS = {
     "mr merge": ["1"],
     "mr checks": ["1"],
     "mr diff": ["1"],
+    "release list": [],
+    "release show": [],
+    "release create": ["v1"],
+    "release edit": ["v1", "--title", "x"],
+    "release publish": ["v1"],
+    "release upload": ["v1", "somewhere"],
+    "release download": [],
+    "release delete": ["v1"],
+    "release undelete": ["v1"],
 }
 
 

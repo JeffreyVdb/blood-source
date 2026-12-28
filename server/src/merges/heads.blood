@@ -25,7 +25,7 @@ pub fn may_push_to_head(who: bs.access.Subject, repository: i64, name: Option<st
             AND m.merged_at IS NULL AND i.closed_at IS NULL AND i.deleted_at IS NULL AND i.repository_id <> $repository".query_as<Base>()?
     for b in bases {
         // Only as long as the author may push there: nobody can give away what they do not have.
-        let gives = subject_of(b.author) catch {
+        let gives = bs.work.in_person(b.author) catch {
             bs.work.Failure.Database(e) => fail e,
             bs.work.Failure.NotFound | bs.work.Failure.Refused(_) | bs.work.Failure.Bad(_) | bs.work.Failure.Conflict(_) | bs.work.Failure.Forbidden(_)
                 | bs.work.Failure.Busy | bs.work.Failure.TooOften { .. } | bs.work.Failure.Git { .. } => continue,

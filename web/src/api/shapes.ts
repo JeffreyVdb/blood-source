@@ -13,6 +13,8 @@ export interface Repo {
   website: string;
   private: boolean;
   archived: boolean;
+  /** Others can be made from it. */
+  template: boolean;
   /** Nothing was pushed yet. */
   empty: boolean;
   default_branch: string;
@@ -22,9 +24,23 @@ export interface Repo {
   clone_ssh: string;
   branches: number;
   tags: number;
+  /** Those that are published. */
+  releases: number;
+  may_write_releases: boolean;
+  topics: string[];
   pushed_at: string | null;
   /** Which parts it has. There is no link to one that is switched off. */
-  has: { issues: boolean; merge_requests: boolean; board: boolean; actions: boolean };
+  has: {
+    /** False for whoever only has rights to other parts. */
+    code: boolean;
+    issues: boolean;
+    merge_requests: boolean;
+    board: boolean;
+    releases: boolean;
+    actions: boolean;
+    /** Where the issues are, if they are in another tracker. */
+    tracker: string | null;
+  };
   /** How many are open. */
   open: { issues: number; merge_requests: number };
 }
@@ -99,6 +115,11 @@ export interface EmptyData extends OfRepo {
   page: 'empty';
 }
 
+/** For whoever may read some parts of the repository, but not its code. */
+export interface WithoutCodeData extends OfRepo {
+  page: 'without-code';
+}
+
 export interface DirData extends Tree {
   page: 'dir';
   path: string;
@@ -108,4 +129,17 @@ export interface FileData extends OfRepo {
   page: 'file';
   point: Point;
   path: string;
+}
+
+/** A repository that waits until its receiver accepts it. */
+export interface Offer {
+  id: number;
+  repository_id: number;
+  owner: string;
+  name: string;
+  private: boolean;
+  sender: string;
+  receiver: string;
+  created_at: string;
+  ends_at: string;
 }

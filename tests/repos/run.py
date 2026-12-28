@@ -154,7 +154,7 @@ class Repositories(Case):
         self.assertEqual((made["html_url"], made["clone_url"]), (f"{site}/bob/tool", f"{site}/bob/tool.git"))
         self.assertEqual(made["ssh_url"], "git@127.0.0.1:bob/tool.git")
         for body, want in [({"name": "TOOL"}, 409), ({"name": "a/b"}, 422), ({}, 422), ({"name": "x", "license": "MIT"}, 422),
-                           ({"name": "x", "template": True}, 422), ({"name": "x", "object_format_name": "sha512"}, 422),
+                           ({"name": "x", "object_format_name": "sha512"}, 422),
                            ({"name": "x", "gitignores": "Go"}, 422)]:
             self.ask("bob", "POST", "user/repos", body, want)
 
@@ -264,8 +264,10 @@ class Repositories(Case):
             old, never = self.raw(who, "GET", "/api/v1/repos/bob/tool"), self.raw(who, "GET", "/api/v1/repos/bob/never")
             self.assertEqual((old[0], old[1]), (never[0], never[1]))
             self.assertEqual(old[0], 404)
-        self.ask("bob", "POST", "repos/acme/machine/transfer", {"new_owner": "carol"}, 422)
         self.ask("bob", "POST", "repos/acme/machine/transfer", {"new_owner": "nobody"}, 404)
+        # Somebody else has to accept it first. tests/repositories has the rest.
+        self.ask("bob", "POST", "repos/acme/machine/transfer", {"new_owner": "carol"}, 201)
+        self.assertEqual(self.ask("bob", "GET", "repos/acme/machine")["full_name"], "acme/machine")
 
     def test_who_has_access(self):
         self.create("tool", private=True, auto_init=True)
@@ -1000,7 +1002,8 @@ class Fj(Case):
         self.runs("repo", "fork", "carol/gear", "--name", "f", asks=[("POST", "repos/carol/gear/forks", 202)])
         self.assertEqual(self.ask("bob", "GET", "repos/bob/f")["parent"]["full_name"], "carol/gear")
         self.runs("repo", "fork", "carol/gear", asks=[("POST", "repos/carol/gear/forks", 409)], code=1)
-        self.runs("repo", "edit", "bob/tool", "--template", "true", asks=[("PATCH", one, 422)], says="templates", code=1)
+        self.runs("repo", "edit", "bob/tool", "--template", "true", asks=[("PATCH", one, 200)])
+        self.assertTrue(self.ask("bob", "GET", one)["template"])
         self.runs("repo", "watch-status", "bob/tool", asks=[("GET", f"{one}/subscription", 404)], says="not subscribed")
         self.runs("repo", "star-status", "bob/tool", asks=[("GET", "user/starred/bob/tool", 404), ("GET", one, 200)], says="not starred")
 

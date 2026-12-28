@@ -227,7 +227,8 @@ describe("small things", { concurrency: 4 }, () => {
     await page.goBack();
     await field(page, "Description").fill("Sorted by colour");
     const held = await hold(page, `**${API}/page/`);
-    await button(page, "Save").click();
+    const about = page.getByRole("region", { name: "About this repository", exact: true });
+    await button(about, "Save").click();
     await says(page, "The settings are saved.");
     await page.locator("a.wordmark").click();
     await held.asked;

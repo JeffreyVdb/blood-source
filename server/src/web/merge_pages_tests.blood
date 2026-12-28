@@ -136,7 +136,7 @@ test "what waits for somebody is on one page, and nothing of what is hidden" {
         defer bs.store.Store.close(move store)
         let v = settle_village(store.handle(), tmp.join("data")?)?
         let t = v.town.clone()
-        let none = r#"{"page":"waiting","reviews":{"total":0,"items":[]},"changes":{"total":0,"items":[]},"checks":{"total":0,"items":[]},"merges":{"total":0,"items":[]},"issues":{"total":0,"items":[]}}"#
+        let none = r#"{"page":"waiting","offers":[],"reviews":{"total":0,"items":[]},"changes":{"total":0,"items":[]},"checks":{"total":0,"items":[]},"merges":{"total":0,"items":[]},"issues":{"total":0,"items":[]}}"#
         for path in ["/user/waiting", "/pulls", "/pulls?type=assigned"] { let _ = page_of(t, stranger(), path, 401)? }
         for who in [v.erin.clone(), t.carol.clone()] { assert page_of(t, who, "/user/waiting", 200)? == none }
 

@@ -100,6 +100,8 @@ pub struct Issue {
     pub merge: Option<Merge>,
     pub deleted_at: Option<i64>,
     pub purge_after: Option<i64>,
+    /// How long it will take, in seconds. 0 if nobody said.
+    pub estimate: i64,
 }
 
 /// How somebody names a label.
@@ -136,7 +138,22 @@ pub struct Change {
     pub due_at: Option<Option<i64>> = .None,
     /// All of them, by name.
     pub assignees: Option<Vec<str>> = .None,
+    /// In seconds, and 0 for none.
+    pub estimate: Option<i64> = .None,
 }
+
+/// Which end of a dependency an issue is.
+@derive(Copy, Eq, Show)
+pub enum Link {
+    /// It waits for the other one.
+    WaitsFor,
+    /// The other one waits for it.
+    Blocks,
+}
+
+/// An issue or merge request as an address names it.
+@derive(Copy, Eq, Show)
+pub struct Spotted { pub repository: i64, pub number: i64 }
 
 /// What to do with some of a list, such as labels.
 @derive(Copy, Eq, Show)
@@ -320,6 +337,24 @@ pub service Issues {
     fn react(who: bs.access.Subject, repository: i64, on: On, content: str) -> (Reaction, bool) fails { bs.work.Failure };
     /// Fine if there is none.
     fn unreact(who: bs.access.Subject, repository: i64, on: On, content: str) fails { bs.work.Failure };
+    /// What it waits for, or what waits for it: those that `who` may read, open or not, the oldest link first.
+    fn linked(who: bs.access.Subject, repository: i64, number: i64, way: Link) -> Vec<Issue> fails { bs.work.Failure };
+    /// Makes such a link or takes it away. `who` has to manage the one that waits, and to be able to read the other.
+    fn link(who: bs.access.Subject, repository: i64, number: i64, way: Link, other: Spotted, is_there: bool) -> Issue fails { bs.work.Failure };
+    /// Time that was written down, the oldest entry first. Without a repository, that of all that `who` may read.
+    fn times(who: bs.access.Subject, filter: TimeFilter, page: bs.db.Page) -> bs.db.Listed<Spent> fails { bs.work.Failure };
+    /// How much each account spent on one, the most first.
+    fn time_sums(who: bs.access.Subject, repository: i64, number: i64) -> Vec<Share> fails { bs.work.Failure };
+    /// Whether `who` may write down time there. `false` if the repository does without that.
+    fn may_track(who: bs.access.Subject, issue: i64) -> bool fails { bs.work.Failure };
+    /// Writes down `seconds`, at another time than now, or for somebody else by name.
+    fn add_time(who: bs.access.Subject, repository: i64, number: i64, seconds: i64, at: Option<i64>, name: Option<str>) -> Spent fails { bs.work.Failure };
+    fn remove_time(who: bs.access.Subject, repository: i64, number: i64, id: i64) fails { bs.work.Failure };
+    fn remove_own_times(who: bs.access.Subject, repository: i64, number: i64) fails { bs.work.Failure };
+    /// The stopwatch that `who` has running.
+    fn stopwatch(who: bs.access.Subject) -> Option<Watch> fails { bs.work.Failure };
+    /// `began` is when the stopwatch began that somebody has before them, if another one is not meant.
+    fn turn_stopwatch(who: bs.access.Subject, repository: i64, number: i64, turn: Turn, began: Option<i64>) fails { bs.work.Failure };
     /// What everybody may see of these accounts. Those that were deleted are missing.
     fn people(ids: Vec<i64>) -> Vec<bs.accounts.Account> fails { bs.work.Failure };
 }
@@ -332,7 +367,7 @@ pub layer Issues.Live: Issues needs { sql.Db, std.sys.Clock } {
     fn crowd(who: bs.access.Subject, repository: i64, is_merge: bool) -> Crowd fails { bs.work.Failure } { read_crowd(who, repository, is_merge)? }
     fn several(who: bs.access.Subject, ids: Vec<i64>) -> Vec<Issue> fails { bs.work.Failure } {
         let seen = visible_among(who, ids)?
-        load_many([id for id in ids if seen.contains(id)])?
+        load_for(who, [id for id in ids if seen.contains(id)])?
     }
     fn pinned(who: bs.access.Subject, repository: i64, is_merge: bool) -> Vec<Issue> fails { bs.work.Failure } { list_pinned(who, repository, is_merge)? }
     fn open(who: bs.access.Subject, repository: i64, new: New) -> Issue fails { bs.work.Failure } {
@@ -398,6 +433,26 @@ pub layer Issues.Live: Issues needs { sql.Db, std.sys.Clock } {
     }
     fn unreact(who: bs.access.Subject, repository: i64, on: On, content: str) fails { bs.work.Failure } {
         bs.work.write({ tx => provide { sql.InTx(tx) } { unreact_in(who, repository, on, content)? } })?
+    }
+    fn linked(who: bs.access.Subject, repository: i64, number: i64, way: Link) -> Vec<Issue> fails { bs.work.Failure } { list_linked(who, repository, number, way)? }
+    fn link(who: bs.access.Subject, repository: i64, number: i64, way: Link, other: Spotted, is_there: bool) -> Issue fails { bs.work.Failure } {
+        bs.work.write({ tx => provide { sql.InTx(tx) } { link_in(who, repository, number, way, other, is_there)? } })?
+    }
+    fn times(who: bs.access.Subject, filter: TimeFilter, page: bs.db.Page) -> bs.db.Listed<Spent> fails { bs.work.Failure } { list_times(who, filter, page)? }
+    fn time_sums(who: bs.access.Subject, repository: i64, number: i64) -> Vec<Share> fails { bs.work.Failure } { sum_times(who, repository, number)? }
+    fn may_track(who: bs.access.Subject, issue: i64) -> bool fails { bs.work.Failure } { may_track_on(who, issue)? }
+    fn add_time(who: bs.access.Subject, repository: i64, number: i64, seconds: i64, at: Option<i64>, name: Option<str>) -> Spent fails { bs.work.Failure } {
+        bs.work.write({ tx => provide { sql.InTx(tx) } { add_time_in(who, repository, number, seconds, at, name)? } })?
+    }
+    fn remove_time(who: bs.access.Subject, repository: i64, number: i64, id: i64) fails { bs.work.Failure } {
+        bs.work.write({ tx => provide { sql.InTx(tx) } { remove_time_in(who, repository, number, id)? } })?
+    }
+    fn remove_own_times(who: bs.access.Subject, repository: i64, number: i64) fails { bs.work.Failure } {
+        bs.work.write({ tx => provide { sql.InTx(tx) } { remove_own_in(who, repository, number)? } })?
+    }
+    fn stopwatch(who: bs.access.Subject) -> Option<Watch> fails { bs.work.Failure } { seen_watch(who)? }
+    fn turn_stopwatch(who: bs.access.Subject, repository: i64, number: i64, turn: Turn, began: Option<i64>) fails { bs.work.Failure } {
+        bs.work.write({ tx => provide { sql.InTx(tx) } { turn_in(who, repository, number, turn, began)? } })?
     }
     fn people(ids: Vec<i64>) -> Vec<bs.accounts.Account> fails { bs.work.Failure } { load_people(ids)? }
 }

@@ -14,6 +14,7 @@ priv fn all_on_repositories() -> Vec<Action> {
     [
         .ReadRepository, .WriteRepository, .ReadIssues, .Discuss, .ManageIssues, .ReadMerges, .Propose, .ManageMerges, .ReadStatuses, .WriteStatuses,
         .ReadActions, .WriteActions, .ApproveRuns, .AdminRepository, .ArchiveRepository, .OwnRepository, .UndeleteRepository,
+        .ReadDrafts,
     ]
 }
 
@@ -26,40 +27,40 @@ priv fn strong() -> Ties { Ties { is_admin: true, owns: true, role: .Some(.Owner
 test "a job writes in its repository, and administers nothing" {
     for is_private in [false, true] {
         let home = Repository { is_private, in_job: true, ties: strong(), person_ties: strong(), in_token: true }
-        assert line(job(job_rights(true, "null")), home) == "++++++++++++-----"
-        assert line(job(job_rights(false, "null")), home) == "+-+--+--+-+------"
+        assert line(job(job_rights(true, "null")), home) == "++++++++++++-----+"
+        assert line(job(job_rights(false, "null")), home) == "+-+--+--+-+-------"
         // It learns that it is archived, as others do.
-        assert line(job(job_rights(true, "null")), Repository { is_archived: true, ..home }) == "+A+AA+AA+A+A-----"
-        assert line(job(job_rights(true, "null")), Repository { is_deleted: true, ..home }) == "HHHHHHHHHHHHHHHHH"
+        assert line(job(job_rights(true, "null")), Repository { is_archived: true, ..home }) == "+A+AA+AA+A+A-----+"
+        assert line(job(job_rights(true, "null")), Repository { is_deleted: true, ..home }) == "HHHHHHHHHHHHHHHHHH"
     }
 }
 
 test "elsewhere a job is a stranger, whatever the account has" {
     let who = job(job_rights(true, "null"))
     let away = Repository { is_private: true, ties: strong(), person_ties: strong(), in_token: true }
-    assert line(who, away) == "HHHHHHHHHHHHHHHHH"
-    assert line(who, Repository { is_private: false, ..away }) == "+-+--+--+-+------"
+    assert line(who, away) == "HHHHHHHHHHHHHHHHHH"
+    assert line(who, Repository { is_private: false, ..away }) == "+-+--+--+-+-------"
     assert permission(who, away) == .None && permission(who, Repository { is_private: false, ..away }) == .Read
 }
 
 test "permissions only take away" {
     let home = Repository { is_private: true, in_job: true }
     let wanted: Vec<(str, str)> = [
-        ("{}", "-----------------"),
-        ("{\"contents\":\"read\"}", "+----------------"),
-        ("{\"contents\":\"write\"}", "++---------------"),
+        ("{}", "------------------"),
+        ("{\"contents\":\"read\"}", "+-----------------"),
+        ("{\"contents\":\"write\"}", "++---------------+"),
         // Where nobody knows yet which of the two it is, either is enough.
-        ("{\"issues\":\"read\"}", "--+--------------"),
-        ("{\"issues\":\"write\"}", "--+++------------"),
-        ("{\"pull-requests\":\"write\"}", "--++++++---------"),
-        ("{\"statuses\":\"write\"}", "--------++-------"),
-        ("{\"actions\":\"write\"}", "----------++-----"),
-        ("{\"packages\":\"write\"}", "-----------------"),
-        ("\"read-all\"", "+-+--+--+-+------"),
-        ("\"write-all\"", "++++++++++++-----"),
+        ("{\"issues\":\"read\"}", "--+---------------"),
+        ("{\"issues\":\"write\"}", "--+++-------------"),
+        ("{\"pull-requests\":\"write\"}", "--++++++----------"),
+        ("{\"statuses\":\"write\"}", "--------++--------"),
+        ("{\"actions\":\"write\"}", "----------++------"),
+        ("{\"packages\":\"write\"}", "------------------"),
+        ("\"read-all\"", "+-+--+--+-+-------"),
+        ("\"write-all\"", "++++++++++++-----+"),
         // What makes no sense leaves nothing.
-        ("", "-----------------"), ("[]", "-----------------"), ("true", "-----------------"), ("\"all\"", "-----------------"),
-        ("{\"contents\":\"admin\"}", "-----------------"), ("{\"contents\":null,\"administration\":\"write\"}", "-----------------"),
+        ("", "------------------"), ("[]", "------------------"), ("true", "------------------"), ("\"all\"", "------------------"),
+        ("{\"contents\":\"admin\"}", "------------------"), ("{\"contents\":null,\"administration\":\"write\"}", "------------------"),
     ]
     for (permissions, may) in wanted {
         assert (permissions.clone(), line(job(job_rights(true, permissions)), home)) == (permissions.clone(), may.clone())
@@ -69,7 +70,7 @@ test "permissions only take away" {
         }
     }
     // What everybody can read stays readable.
-    assert line(job(job_rights(true, "{}")), Repository { is_private: false, in_job: true }) == "+-+--+--+-+------"
+    assert line(job(job_rights(true, "{}")), Repository { is_private: false, in_job: true }) == "+-+--+--+-+-------"
 }
 
 test "issues and merge requests have a word each" {

@@ -29,6 +29,10 @@ priv const TASKS: u32 = 14
 priv const LFS: u32 = 15
 priv const LARGE_FILES: u32 = 16
 priv const ATTACHMENTS: u32 = 17
+priv const TRANSFERS: u32 = 21
+priv const GENERATING: u32 = 22
+priv const RELEASES: u32 = 18
+priv const TOPICS: u32 = 19
 
 priv const REPOS: u32 = 30
 priv const COLLABORATORS: u32 = 31
@@ -64,6 +68,7 @@ priv const REFERENCES: u32 = 61
 priv const TEMPLATES: u32 = 60
 priv const ACTIONS: u32 = 62
 priv const RUNNER: u32 = 63
+priv const TIMES: u32 = 67
 priv const RUNS: u32 = 66
 
 priv const LOGS: u32 = 70
@@ -88,7 +93,7 @@ pub struct Route {
 /// `sql.Db` is missing on purpose: only services talk to the database.
 pub bundle Services = {
     httpd.Io, std.Log, std.sys.Clock, bs.assets.Files, bs.system.System, Front,
-    bs.identify.Identify, bs.accounts.Accounts, bs.organisations.Organisations, bs.sessions.Sessions, bs.tokens.Tokens,
+    bs.identify.Identify, bs.accounts.Accounts, bs.organisations.Organisations, bs.organisations.Teams, bs.sessions.Sessions, bs.tokens.Tokens,
     bs.keys.Keys, bs.invitations.Invitations, bs.signin.SignIn, bs.oidc.Provider,
     bs.vcs.VersionControl, bs.repositories.Repositories, bs.repositories.Storage, bs.repositories.Places,
     bs.pushes.Pushes, bs.pushes.Underway, bs.pushes.HookPlace, bs.browse.Cache, bs.browse.Answers, bs.previews.Previews, Large, bs.browse.Refs, bs.activity.Activity,
@@ -96,7 +101,7 @@ pub bundle Services = {
     bs.oversight.Oversight, bs.setup.Setup, bs.tasks.Tasks, bs.worker.Window,
     // Reviews.
     bs.reviews.Reviews,
-    bs.protection.Protections, bs.statuses.Statuses, bs.forks.Forks, bs.hooks.Hooks, bs.deploykeys.DeployKeys,
+    bs.protection.Protections, bs.signing.Signatures, bs.statuses.Statuses, bs.forks.Forks, bs.hooks.Hooks, bs.deploykeys.DeployKeys,
     // The board, references and templates.
     bs.board.Board,
     bs.references.References,
@@ -107,6 +112,8 @@ pub bundle Services = {
     bs.merges.Merges,
     // Large files
     bs.large.Store, bs.lfs.Lfs, bs.secrets.Vault, bs.attachments.Attachments, bs.attachments.Lists, bs.sizes.Sizes,
+    // Releases and topics
+    bs.releases.Releases, bs.topics.Topics,
     // Actions
     bs.values.Values, bs.runners.Runners, bs.actions.Actions, bs.runs.Runs, bs.runs.Desk, bs.runs.Waiting,
     // What jobs print and leave behind
@@ -134,6 +141,7 @@ pub struct Setup {
     pub rules: bs.artifacts.Rules = bs.artifacts.Rules {},
     pub lfs: bs.lfs.Limits = bs.lfs.Limits {},
     pub attachments: bs.attachments.Limits = bs.attachments.Limits {},
+    pub releases: bs.attachments.AssetLimits = bs.attachments.AssetLimits {},
     /// Pre-bake immutable `/assets/*` headers on startup. Always true in production; tests that
     /// create a fresh `Site` per request can disable it to avoid rebuilding the asset table on
     /// every call.
@@ -185,6 +193,10 @@ priv fn all_routes() -> Vec<Route> {
     add_subject(mut all, LFS, bs.web.lfs.routes())
     add_subject(mut all, LARGE_FILES, bs.web.repository_files.routes())
     add_subject(mut all, ATTACHMENTS, bs.web.attachments.routes())
+    add_subject(mut all, TRANSFERS, bs.web.transfers.routes())
+    add_subject(mut all, GENERATING, bs.web.generating.routes())
+    add_subject(mut all, RELEASES, bs.web.releases.routes())
+    add_subject(mut all, TOPICS, bs.web.topics.routes())
     add_subject(mut all, REPOS, bs.web.repos.routes())
     add_subject(mut all, COLLABORATORS, bs.web.collaborators.routes())
     add_subject(mut all, REFS, bs.web.refs.routes())
@@ -220,6 +232,7 @@ priv fn all_routes() -> Vec<Route> {
     add_subject(mut all, RESULTS, bs.web.results.routes())
     add_subject(mut all, ACTIONS, bs.web.actions.routes())
     add_subject(mut all, RUNNER, bs.web.runner.routes())
+    add_subject(mut all, TIMES, bs.web.times.routes())
     add_subject(mut all, RUNS, bs.web.runs.routes())
     all
 }
@@ -266,6 +279,10 @@ priv fn dispatch(mut call: httpd.Call, subject: u32, id: u32) needs { Services }
         LFS => bs.web.lfs.handle(mut call, id)?,
         LARGE_FILES => bs.web.repository_files.handle(mut call, id)?,
         ATTACHMENTS => bs.web.attachments.handle(mut call, id)?,
+        TRANSFERS => bs.web.transfers.handle(mut call, id)?,
+        GENERATING => bs.web.generating.handle(mut call, id)?,
+        RELEASES => bs.web.releases.handle(mut call, id)?,
+        TOPICS => bs.web.topics.handle(mut call, id)?,
         REPOS => bs.web.repos.handle(mut call, id)?,
         COLLABORATORS => bs.web.collaborators.handle(mut call, id)?,
         REFS => bs.web.refs.handle(mut call, id)?,
@@ -301,6 +318,7 @@ priv fn dispatch(mut call: httpd.Call, subject: u32, id: u32) needs { Services }
         RESULTS => bs.web.results.handle(mut call, id)?,
         ACTIONS => bs.web.actions.handle(mut call, id)?,
         RUNNER => bs.web.runner.handle(mut call, id)?,
+        TIMES => bs.web.times.handle(mut call, id)?,
         RUNS => bs.web.runs.handle(mut call, id)?,
         _ => (),
     }
@@ -405,7 +423,7 @@ pub layer Site(db: bs.store.Handle, setup: Setup): httpd.Site needs {
         let layout = state.with { st => st.layout.clone() }
         provide {
             bs.store.Database(db), bs.store.WriterOf(db), bs.system.System.Live, bs.assets.Embedded, FrontOf(setup),
-            bs.accounts.Accounts.Live, bs.organisations.Organisations.Live, bs.sessions.Sessions.Live, bs.tokens.Tokens.Live,
+            bs.accounts.Accounts.Live, bs.organisations.Organisations.Live, bs.organisations.Teams.Live, bs.sessions.Sessions.Live, bs.tokens.Tokens.Live,
             bs.keys.Keys.Live, bs.invitations.Invitations.Live, bs.signin.SignIn.Live, bs.identify.Identify.Live,
             bs.repositories.Git.Real, bs.repositories.Storage.On(layout), bs.repositories.Repositories.Live, bs.repositories.Places.Live, bs.browse.Refs.Live,
             bs.pushes.Git.Real, bs.pushes.Pushes.Live, bs.pushes.HookPlace.In(setup.data), bs.activity.Activity.Live,
@@ -413,7 +431,7 @@ pub layer Site(db: bs.store.Handle, setup: Setup): httpd.Site needs {
             bs.oversight.Oversight.Live, bs.setup.Setup.Live, bs.tasks.Tasks.Live, bs.worker.Window.On(bs.store.Layout.new(setup.data)),
             // Reviews.
             bs.reviews.Reviews.Live,
-            bs.protection.Protections.Live, bs.statuses.Statuses.Live,
+            bs.protection.Protections.Live, bs.signing.Signatures.Live, bs.statuses.Statuses.Live,
             bs.repositories.Copies.On(layout), bs.forks.Forks.Live, bs.hooks.Hooks.Live, bs.deploykeys.DeployKeys.Live,
             // The board, references and templates.
             bs.board.Board.Live,
@@ -431,6 +449,8 @@ pub layer Site(db: bs.store.Handle, setup: Setup): httpd.Site needs {
             // Large files
             bs.large.Store.On(bs.store.Layout.new(setup.data)), bs.lfs.Lfs.Live(bs.store.Layout.new(setup.data), setup.lfs),
             bs.attachments.Attachments.Live(bs.store.Layout.new(setup.data), setup.attachments), bs.attachments.Lists.Live, bs.sizes.Sizes.Live,
+            // Releases and topics
+            bs.releases.Releases.Live(bs.store.Layout.new(setup.data), setup.releases), bs.topics.Topics.Live,
         } {
             let failed = try answer(mut call)
             if failed is .Err(e) { reply_failure(mut call, e)? }

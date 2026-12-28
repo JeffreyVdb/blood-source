@@ -2,9 +2,10 @@
 namespace bs.repositories
 
 pub layer Git.Real: Git needs { bs.vcs.VersionControl } {
-    fn init(path: str, branch: str, format: bs.vcs.HashKind) fails { StorageFailed } {
+    fn init(path: str, branch: str, format: bs.vcs.HashKind, effort: Option<bs.vcs.Effort>) fails { StorageFailed } {
         let first = branch_of(branch)?
-        let _ = bs.vcs.VersionControl.create(path, first, format) catch { e => fail StorageFailed { reason: "$e" } }
+        let made = if effort is .Some(e) { try bs.vcs.VersionControl.create_in_time(path, first, format, e) } else { try bs.vcs.VersionControl.create(path, first, format) }
+        if made is .Err(e) { fail StorageFailed { reason: "$e" } }
     }
     fn set_head(path: str, branch: str) fails { StorageFailed } {
         let name = branch_of(branch)?

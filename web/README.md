@@ -151,6 +151,6 @@ tests/web/shoot.py --as bo --press t --press type:pump --width 320 /ada/engine
 English is the only language so far, and others are to come. [locales/README.md](../locales/README.md) says how to write a text and how to add a language. Besides:
 
 - No text is written straight into a component, nor into `title`, `aria-label`, `placeholder` or `alt`. The linter says so.
-- Numbers, dates and "3 days ago" come from `src/app/language.ts`. Nothing else uses `Intl` or `toLocaleString`, and the linter says so.
+- Numbers, dates and "3 days ago" come from `src/app/language.ts` and `src/app/duration.ts`. Nothing else uses `Intl` or `toLocaleString`, and the linter says so.
 - Styles say `inline-start` and `inline-end`, not left and right. Code, diffs and the heat map are always written from left to right. What a person wrote gets `dir="auto"`.
 - Texts can become 40% longer. `tests/web/shoot.py --longer` and `--rtl` show a page with longer texts, and from right to left.

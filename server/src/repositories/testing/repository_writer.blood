@@ -5,12 +5,14 @@
 ///     repository_writer work DIR THREADS    start as a server does, then work until killed
 ///     repository_writer settle DIR          only start, compare everything, purge, and end
 ///
-/// It prints `ready` after the start, and `C`, `R`, `D` with a repository, or `P` with a
+/// It prints `ready` after the start, and `C`, `R`, `O`, `T`, `D` with a repository, or `P` with a
 /// repository, a push and what it changed, only after the call for it returned.
 namespace bs.testing.repository_writer
 
-/// The person that all repositories belong to.
+/// The person that all repositories belong to at first.
 priv const ANN: i64 = 1
+/// Who gets some of them.
+priv const BOB: i64 = 2
 
 pub fn enter(args: Vec<str>) -> u8 needs { bs.store.Machine, Around } {
     if args.len() < 2 {
@@ -52,7 +54,7 @@ priv fn git(args: [str], input: str) -> str needs { std.sys.Process } fails { bs
 
 /// Git for the services. It does not sync: a kill does not lose what the system has.
 priv layer PlainGit: bs.repositories.Git, bs.pushes.Git needs { std.sys.Process } {
-    fn init(path: str, branch: str, format: bs.vcs.HashKind) fails { bs.repositories.StorageFailed } {
+    fn init(path: str, branch: str, format: bs.vcs.HashKind, effort: Option<bs.vcs.Effort>) fails { bs.repositories.StorageFailed } {
         stored(["init", "-q", "--bare", "--template=", "--object-format=${format.name()}", "-b", branch.clone(), path.clone()])?
     }
     fn set_head(path: str, branch: str) fails { bs.repositories.StorageFailed } { stored(["-C", path.clone(), "symbolic-ref", "HEAD", "refs/heads/$branch"])? }
@@ -78,6 +80,7 @@ priv layer PlainGit: bs.repositories.Git, bs.pushes.Git needs { std.sys.Process 
     fn changed_paths(path: str, quarantine: Option<str>, old: Option<str>, new: str) -> Vec<str> fails { bs.pushes.GitFailed } {
         git(["-C", path.clone(), "diff", "--name-only", (old ?? "4b825dc642cb6eb9a060e54bf8d69288fbee4904").clone(), new.clone()], "")?.lines()
     }
+    fn signed_in(mut allowance: bs.signing.Allowance, path: str, quarantine: Option<str>, new: str, without: Vec<str>) -> Option<Vec<bs.signing.Signed>> fails { bs.pushes.GitFailed } { .Some([]) }
     fn parting(path: str, quarantine: Option<str>, a: str, b: str) -> Option<str> fails { bs.pushes.GitFailed } {
         match try git(["-C", path.clone(), "merge-base", a.clone(), b.clone()], "") { .Ok(id) => .Some(id.trim().clone()), .Err(_) => .None }
     }
@@ -118,9 +121,12 @@ priv bundle Around = { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock
 /// What a server does before and after it begins to serve.
 priv fn start(db: bs.store.Handle, l: bs.store.Layout) -> bool needs { Around } {
     provide { bs.store.Database(db), PlainGit, PlainSecrets, bs.repositories.Storage.On(l), bs.repositories.Repositories.Live, bs.pushes.Pushes.Live } {
-        let person = try sql"INSERT INTO accounts (id, kind, name, name_key, created_at, updated_at) VALUES ($ANN, 'person', 'ann', 'ann', 1, 1)
+        let person = try sql"INSERT INTO accounts (id, kind, name, name_key, created_at, updated_at) VALUES ($ANN, 'person', 'ann', 'ann', 1, 1), ($BOB, 'person', 'bob', 'bob', 1, 1)
             ON CONFLICT DO NOTHING".exec()
         if person is .Err(e) { say("E start $e") }
+        // The clock has run steadily since before the first offer and long enough for the deletions below.
+        let clock = try sql"UPDATE clock SET seen_at = unixepoch() * 1000, settled_at = 0".exec()
+        if clock is .Err(e) { say("E clock $e"); return false }
         // The test ended every Git of the one before.
         let _ = bs.vcs.clear_abandoned(l.repositories)
         let open = try bs.pushes.Pushes.repair_open()
@@ -143,12 +149,14 @@ priv fn work(db: bs.store.Handle, l: bs.store.Layout, who: u64) needs { Around }
     }
 }
 
+priv fn person(id: i64) -> bs.access.Subject { .Known { account: bs.access.Account { id, is_admin: false, belongs_to: .None }, credential: .Person } }
+
 /// Any failure in words.
 @derive(Eq, Show)
 priv struct Trouble { what: str }
 
 priv fn round(l: bs.store.Layout, mut rng: std.rand.Rng) needs { sql.Db, std.sys.Stdio, std.sys.Process, bs.repositories.Repositories, bs.pushes.Pushes } fails { Trouble } {
-    let ann = bs.access.Subject.Known { account: bs.access.Account { id: ANN, is_admin: false, belongs_to: .None }, credential: .Person }
+    let (ann, bob) = (person(ANN), person(BOB))
     let r = bs.repositories.Repositories.create(ann, bs.repositories.New { name: "r${rng.next()}" }) catch { e => fail Trouble { what: "create $e" } }
     say("C ${r.id}")
     if rng.below(2) == 0 {
@@ -178,12 +186,22 @@ priv fn round(l: bs.store.Layout, mut rng: std.rand.Rng) needs { sql.Db, std.sys
     }
     let _ = bs.repositories.Repositories.rename(ann, r.id, "${r.name}-done") catch { e => fail Trouble { what: "rename $e" } }
     say("R ${r.id}")
+    let owner = ann.clone()
+    if rng.below(2) == 0 {
+        let _ = bs.repositories.Repositories.transfer(ann, r.id, "bob", []) catch { e => fail Trouble { what: "offer $e" } }
+        say("O ${r.id}")
+        if rng.below(3) == 0 { return }
+        let offer = bs.repositories.Repositories.offer(ann, r.id) catch { e => fail Trouble { what: "offer $e" } }
+        let .Some(o) = offer else { fail Trouble { what: "no offer" } }
+        let _ = bs.repositories.Repositories.accept(bob, o.id) catch { e => fail Trouble { what: "accept $e" } }
+        say("T ${r.id}")
+        owner = bob.clone()
+    }
     if rng.below(2) == 0 { return }
     say("d ${r.id}")
-    bs.repositories.Repositories.delete(ann, r.id) catch { e => fail Trouble { what: "delete $e" } }
+    bs.repositories.Repositories.delete(owner, r.id) catch { e => fail Trouble { what: "delete $e" } }
     let id = r.id
     let _ = sql"UPDATE repositories SET purge_after = 1 WHERE id = $id".exec() catch { e => fail Trouble { what: "age $e" } }
-    let _ = sql"UPDATE clock SET seen_at = unixepoch() * 1000, settled_at = 0".exec() catch { e => fail Trouble { what: "clock $e" } }
     let gone = bs.repositories.Repositories.purge() catch { e => fail Trouble { what: "purge $e" } }
     // Another thread may be removing the same directory, or hold the lock for one.
     if !gone.problems.is_empty() { fail Trouble { what: "purge $gone" } }

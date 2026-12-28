@@ -28,7 +28,16 @@ priv fn lower(a: Permission, b: Permission) -> Permission { if rank(a) <= rank(b
 
 /// The role of a member in an organisation.
 @derive(Copy, Eq, Show)
-pub enum Role { Owner, Writer, Reader }
+pub enum Role {
+    Owner,
+    Writer,
+    Reader,
+    /// Belongs to it, and has only what its teams give. See [[Ties.teams]].
+    Member,
+}
+
+/// Whether it lets somebody create repositories in the organisation.
+pub fn Role.creates(r: Role) -> bool { r == .Owner || r == .Writer }
 
 /// A subject that scopes of tokens speak of, as Forgejo names them.
 @derive(Copy, Eq, Show)
@@ -85,6 +94,8 @@ pub struct Ties {
     pub role: Option<Role> = .None,
     /// What it was given as a collaborator.
     pub given: Permission = Permission.None,
+    /// What its teams give for each part of the repository, all of them together. Never more than writing.
+    pub teams: Rights = Rights {},
 }
 
 /// The facts about a repository, for one subject.
@@ -129,10 +140,14 @@ pub enum Target {
 /// What somebody wants to do.
 @derive(Copy, Eq, Show)
 pub enum Action {
-    /// Repository: its data, its code, clone and fetch.
+    /// Know that the repository is there, its name and description. Whoever may read one part of it may.
+    SeeRepository,
+    /// Its code: files, commits, branches, clone and fetch.
     ReadRepository,
     /// Push, and change branches, tags and files.
     WriteRepository,
+    /// See releases that are not published yet. For those who may write, also while the repository is archived.
+    ReadDrafts,
     /// Settings, collaborators.
     AdminRepository,
     /// Archive and unarchive.
@@ -141,12 +156,16 @@ pub enum Action {
     OwnRepository,
     /// See and undo a deletion.
     UndeleteRepository,
-    /// Read issues, comments, labels, milestones and the board. Merge requests too, where they are read as issues.
+    /// Read issues, comments, labels and milestones. Merge requests too, where they are read as issues.
     ReadIssues,
     /// Open an issue, comment, react, and change what one wrote oneself.
     Discuss,
-    /// Labels, milestones, who works on it, the board, closing, and the words of others.
+    /// Labels, milestones, who works on it, closing, and the words of others.
     ManageIssues,
+    /// Read the board. Its cards need [[ReadIssues]] as well.
+    ReadProjects,
+    /// Move cards, and change columns.
+    WriteProjects,
     /// Read merge requests, their reviews and changes.
     ReadMerges,
     /// Open a merge request, and review one. Merging is `WriteRepository`.
@@ -163,6 +182,12 @@ pub enum Action {
     WriteActions,
     /// Let a run begin that somebody without write access caused, and trust that person.
     ApproveRuns,
+    ReadReleases,
+    WriteReleases,
+    ReadWiki,
+    WriteWiki,
+    ReadPackages,
+    WritePackages,
 
     ReadOrganisation,
     /// The list of members who did not make themselves public.
@@ -232,7 +257,7 @@ pub fn decide(who: Subject, action: Action, target: Target) -> Verdict {
     }
 }
 
-/// What `who` may do with a repository, before looking at scopes, archiving or deletion.
+/// What `who` may do with a repository and its code, before looking at scopes, archiving or deletion.
 /// For showing it, as the API does. To decide something, ask [[decide]].
 pub fn permission(who: Subject, r: Repository) -> Permission {
     let open: Permission = if r.is_private { .None } else { .Read }
@@ -257,12 +282,17 @@ pub fn permission(who: Subject, r: Repository) -> Permission {
 }
 
 priv fn from_ties(t: Ties) -> Permission {
+    higher(whole_from(t), match t.teams.code { .None => .None, .Read => .Read, .Write => .Write })
+}
+
+/// The permission for all parts of the repository, without what teams give for some.
+priv fn whole_from(t: Ties) -> Permission {
     if t.is_admin || t.owns { return .Owner }
     let by_role: Permission = match t.role {
         .Some(.Owner) => .Owner,
         .Some(.Writer) => .Write,
         .Some(.Reader) => .Read,
-        .None => .None,
+        .Some(.Member) | .None => .None,
     }
     // Nobody owns something by being a collaborator.
     higher(by_role, lower(t.given, .Admin))
@@ -276,26 +306,36 @@ priv fn on_repository(who: Subject, action: Action, r: Repository) -> Verdict {
         if !has.includes(.Owner) || action != .UndeleteRepository { return .Hide }
         return with_scope(who, .Repository, true)
     }
-    if !has.includes(.Read) { return .Hide }
+    if !may_see(who, r) { return .Hide }
     // For Git only. What else there is needs somebody who answers for it.
-    if who is .DeployKey { .. } && action != .ReadRepository && action != .WriteRepository { return .Refuse(.InPerson) }
-    let needs: Permission = match action {
-        .ReadRepository | .ReadIssues | .ReadMerges | .ReadStatuses | .ReadActions => .Read,
-        // Whoever may read may take part, but nobody does so without a name.
-        .Discuss | .Propose => if who is .Stranger { return .Refuse(.SignIn) } else { .Read },
-        .WriteRepository | .ManageIssues | .ManageMerges | .WriteStatuses | .WriteActions | .ApproveRuns => .Write,
-        .AdminRepository => .Admin,
-        .ArchiveRepository | .OwnRepository => .Owner,
-        _ => return .Refuse(.Permission),
+    if who is .DeployKey { .. } && action != .SeeRepository && action != .ReadRepository && action != .WriteRepository { return .Refuse(.InPerson) }
+    let may = if need_of(action, r.about) is .Some((part, needs)) {
+        let level = right_for(who, r, part)
+        // A part that somebody may not read is not there for them.
+        if !level.includes(.Read) { return .Hide }
+        level.includes(needs)
+    } else {
+        match action {
+            .SeeRepository => true,
+            .AdminRepository => has.includes(.Admin),
+            .ArchiveRepository | .OwnRepository => has.includes(.Owner),
+            _ => return .Refuse(.Permission),
+        }
     }
-    if !has.includes(needs) { return if who is .Stranger { .Refuse(.SignIn) } else { .Refuse(.Permission) } }
+    // Whoever may read may take part, but nobody does so without a name.
+    let is_named = !(who is .Stranger)
+    if !may || (!is_named && !is_reading(action)) { return if is_named { .Refuse(.Permission) } else { .Refuse(.SignIn) } }
     // A token for some repositories writes nowhere else, not even an issue in a public one.
     let reads = is_reading(action)
     if is_limited(who) && !r.in_token && !reads { return .Refuse(.Permission) }
-    let area: Area = match action { .ReadIssues | .Discuss | .ManageIssues => .Issue, _ => .Repository }
+    let area: Area = match action {
+        .ReadIssues | .Discuss | .ManageIssues | .ReadProjects | .WriteProjects => .Issue,
+        .ReadPackages | .WritePackages => .Package,
+        _ => .Repository,
+    }
     let scoped = with_scope(who, area, !reads)
     if scoped != .Allow { return scoped }
-    if r.is_archived && !reads && action != .ArchiveRepository && action != .OwnRepository { return .Refuse(.Archived) }
+    if r.is_archived && !reads && action != .ArchiveRepository && action != .OwnRepository && action != .ReadDrafts { return .Refuse(.Archived) }
     .Allow
 }
 
@@ -306,7 +346,7 @@ priv fn on_organisation(who: Subject, action: Action, o: Organisation) -> Verdic
     let may = match action {
         .ReadOrganisation => true,
         .ReadMembers => role is .Some(_) || admin,
-        .CreateInOrganisation => role == .Some(.Owner) || role == .Some(.Writer) || admin,
+        .CreateInOrganisation => role is .Some(r) && r.creates() || admin,
         .AdminOrganisation => role == .Some(.Owner) || admin,
         _ => return .Refuse(.Permission),
     }
@@ -330,7 +370,7 @@ priv fn role_of(who: Subject, o: Organisation) -> Option<Role> {
 }
 
 priv fn lower_role(a: Role, b: Role) -> Role {
-    if a == .Reader || b == .Reader { .Reader } else if a == .Writer || b == .Writer { .Writer } else { .Owner }
+    if a == .Member || b == .Member { .Member } else if a == .Reader || b == .Reader { .Reader } else if a == .Writer || b == .Writer { .Writer } else { .Owner }
 }
 
 priv fn on_account(who: Subject, action: Action, id: i64, belongs_to: Option<i64>) -> Verdict {

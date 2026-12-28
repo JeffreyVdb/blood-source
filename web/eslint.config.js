@@ -64,7 +64,7 @@ export default tseslint.config(
     },
   },
   {
-    files: ['src/app/language.ts'],
+    files: ['src/app/language.ts', 'src/app/duration.ts'],
     rules: { 'no-restricted-syntax': 'off' },
   },
 );

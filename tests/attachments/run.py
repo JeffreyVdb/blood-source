@@ -646,6 +646,7 @@ class Bodies(Case):
             out += [("POST", path, here) for path in self.places(repo)]
             out += [(method, f"api/v1/repos/bob/{repo}/contents{file}", here) for method, file in (("POST", "/a"), ("PUT", "/a"), ("DELETE", "/a"), ("POST", ""))]
             out.append(("PUT", f"bob/{repo}.git/info/lfs/objects/{'1' * 64}/5000000", 401))
+            out.append(("POST", f"api/v1/repos/bob/{repo}/releases/1/assets", here))
         return out + [("POST", f"api/blood-source/v1/runner/jobs/1/{step}", 401) for step in ("steps", "finish", "lines")]
 
     def test_many_strangers_take_no_memory(self):

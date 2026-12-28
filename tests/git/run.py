@@ -292,6 +292,10 @@ class Formats(Case):
             db.execute("UPDATE schedules SET next_at = 0 WHERE kind = 'cleanup'")
         db.close()
 
+    def first_clean_up(self, w):
+        """A new server cleans up beside its first requests, late on a busy machine. After this, the next time is in an hour."""
+        until(lambda: w.query("SELECT 1 FROM schedules WHERE kind = 'cleanup' AND last_finished_at IS NOT NULL"), 90, lambda: w.server.lines[-20:])
+
     def purges(self, w):
         return [f"{key}.git" for (key,) in w.query("SELECT storage_key FROM purges")]
 
@@ -303,8 +307,7 @@ class Formats(Case):
 
     def the_first_push_chooses(self, is_, comes):
         w = self.world()
-        # A new server cleans up at once, beside everything else. That may not take what this looks for.
-        until(lambda: w.query("SELECT 1 FROM schedules WHERE kind = 'cleanup' AND last_finished_at IS NOT NULL"))
+        self.first_clean_up(w)
         left = 0
         # More than git sends over HTTP in one piece. Before that it asks with an empty request, which decides nothing.
         here = w.make(comes, commits=3, size=1_500_000, format=comes)
@@ -418,6 +421,7 @@ class Formats(Case):
         with w.config.open("a") as f:
             f.write(f'\n[git]\nprogram = "{slow}"\n')
         w.start()
+        self.first_clean_up(w)
         r = w.create("tool")["id"]
         here, old = w.make(format="sha256"), w.directory(r)
         go.touch()

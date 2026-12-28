@@ -10,6 +10,7 @@ import { CopyButton } from '../../design/CopyButton';
 import { FormError } from '../../design/Field';
 import { Icon } from '../../design/Icon';
 import { Menu } from '../../design/Menu';
+import { Pieces } from '../../design/Pieces';
 import { Tabs, type Tab } from '../../design/Tabs';
 import { Time } from '../../design/Time';
 import { changeIn, forgejo } from '../discussion/api';
@@ -105,7 +106,9 @@ export function MergeHead(props: { repo: Repo; merge: Merge; whole?: MergeData }
         fallback={
           <div class="issue-title">
             <Heading>
-              <span dir="auto">{props.merge.title}</span>{' '}
+              <span dir="auto">
+                <Pieces of={props.merge.title_parts ?? [{ text: props.merge.title }]} />
+              </span>{' '}
               <span class="muted num issue-number">#{props.merge.number}</span>
             </Heading>
             <Show when={props.whole?.may.change}>

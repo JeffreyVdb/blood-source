@@ -233,6 +233,49 @@ class Texts(Case):
         self.render("bob", " ".join(f"{n:07x}" for n in range(1, 8000)))
         self.assertLess(time.monotonic() - began, 5)
 
+    def test_issues_of_another_tracker(self):
+        """They are links in texts, titles and commits, for whoever may know the issues, and never more than links."""
+        self.w.create("x", private=False)
+        base = self.commit("start")
+        self.push("bob/x", base)
+        side = self.commit("Fix #7 <i>\n\nAs BUG-1 said, https://a.example/#8 and #9.\n\"#10\"", base)
+        self.push("bob/x", side, "side")
+        api = "/api/v1/repos/bob/x"
+        tracker = lambda style, pattern="": self.call("bob", "PATCH", api, {"external_tracker": {
+            "external_tracker_url": "https://t.example", "external_tracker_format": "https://t.example/{user}/{repo}?i={index}&x", "external_tracker_style": style,
+            "external_tracker_regexp_pattern": pattern}})
+        page = lambda path, who="bob": self.call(who, "GET", f"/api/blood-source/v1/page/bob/x/{path}")
+        link = lambda text, index: f'<a class="reference" href="https://t.example/bob/x?i={index}&amp;x" rel="nofollow noopener noreferrer">{text}</a>'
+        self.call("bob", "POST", f"{api}/pulls", {"title": "Work on #7", "head": "side", "base": "main", "body": "closes #1"}, 201)
+        self.assertNotIn("subject_parts", page(f"commit/{side}")["commit"])
+
+        self.assertEqual(tracker("numeric")["external_tracker"]["external_tracker_style"], "numeric")
+        self.assertEqual(self.render("bob", "#1, !1 `#2` <b title='#3'>#4</b>").strip(),
+                         f'<p>{link("#1", 1)}, <a class="reference" href="/bob/x/pulls/1" title="Work on #7">!1</a> <code>#2</code> <b title="#3">{link("#4", 4)}</b></p>')
+        # Emphasis splits one Markdown text into many stretches, all with one allowance of links.
+        self.assertEqual(self.render("bob", "#7 *#7* " * 300).count(link("#7", 7)), 500)
+        piece = lambda text, index: {"text": text, "href": f"https://t.example/bob/x?i={index}&x"}
+        for who in ("bob", None):
+            commit = page(f"commit/{side}", who)["commit"]
+            self.assertEqual(commit["subject_parts"], [{"text": "Fix "}, piece("#7", 7), {"text": " <i>"}])
+            self.assertEqual(commit["body_parts"], [{"text": "As BUG-1 said, https://a.example/#8 and "}, piece("#9", 9), {"text": '.\n"'}, piece("#10", 10), {"text": '"'}])
+            merge = page("pulls/1", who)
+            self.assertEqual((merge["merge"]["title_parts"], merge["repo"]["has"]["tracker"]), ([{"text": "Work on "}, piece("#7", 7)], "https://t.example"))
+
+        # The page was kept, and what is in the texts is found anew: another tracker, and then none.
+        tracker("regexp", "BUG-(\\d+)|\"[^\"]*\"")
+        self.assertEqual(self.render("bob", 'BUG-5 #1 "&"').strip(),
+                         f'<p>{link("BUG-5", 5)} <a class="reference" href="/bob/x/pulls/1" title="Work on #7">#1</a> &quot;&amp;&quot;</p>')
+        self.assertEqual(page(f"commit/{side}")["commit"]["body_parts"][1], piece("BUG-1", 1))
+        self.call("bob", "PATCH", api, {"has_issues": False})
+        self.assertNotIn("body_parts", page(f"commit/{side}")["commit"])
+
+        # A pattern that would keep others busy for ages, on as much text as there can be.
+        tracker("regexp", "(a|aa)+(a|b|ab)*c?$")
+        began = time.monotonic()
+        self.render("bob", ("a" * 1_900 + "!\n") * 34)
+        self.assertLess(time.monotonic() - began, 5)
+
     def test_hidden_is_missing(self):
         """Names of what is hidden look like names of what never was, in every kind of text and list."""
         public = self.w.create("x", private=False)["id"]

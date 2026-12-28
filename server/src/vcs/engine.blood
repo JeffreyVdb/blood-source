@@ -170,6 +170,10 @@ pub shareable service Engine {
     /// Whether nobody holds it, and nobody can until `end_deleting`.
     fn begin_deleting(dir: str) -> bool;
     fn end_deleting(dir: str);
+    /// A signature of the server for a commit, or `None` if it has no key to sign with.
+    fn sign(payload: [u8]) -> Option<str>;
+    /// Whether the signature was made for `payload`. `Unable` without [[Engine.Signing]].
+    fn is_signed(s: SshSignature, payload: [u8]) -> Checked;
 }
 
 /// The places that are free. The kinds are apart, so that neither slow clones nor a diff that needs
@@ -230,6 +234,29 @@ pub layer Engine.Of(git: Found): Engine {
     fn is_held(dir: str) -> bool { held.with_mutex({ mut all => has_running(all, dir) }) }
     fn begin_deleting(dir: str) -> bool { held.with_mutex({ mut all => close_off(mut all, dir, false) }) }
     fn end_deleting(dir: str) { held.with_mutex({ mut all => open_again(mut all, dir, true) }) }
+    fn sign(payload: [u8]) -> Option<str> { .None }
+    fn is_signed(s: SshSignature, payload: [u8]) -> Checked { .Unable }
+}
+
+/// The same, and it checks signatures and signs what the server makes, if there is a key.
+pub layer Engine.Signing(key: Option<SigningKey>): Engine needs { Engine, copenssl.Sys } {
+    fn found() -> Found { Engine.found() }
+    fn take(slot: Slot, wait_ms: u64) -> bool { Engine.take(slot, wait_ms) }
+    fn give_back(slot: Slot) { Engine.give_back(slot) }
+    fn halt() { Engine.halt() }
+    fn is_halted() -> bool { Engine.is_halted() }
+    fn begin_change(dir: str) { Engine.begin_change(dir) }
+    fn end_change(dir: str) { Engine.end_change(dir) }
+    fn note_broken(dir: str) { Engine.note_broken(dir) }
+    fn begin_cleaning(dir: str, only_broken: bool) -> bool { Engine.begin_cleaning(dir, only_broken) }
+    fn end_cleaning(dir: str, clean: bool) { Engine.end_cleaning(dir, clean) }
+    fn hold(dir: str) { Engine.hold(dir) }
+    fn let_go(dir: str) { Engine.let_go(dir) }
+    fn is_held(dir: str) -> bool { Engine.is_held(dir) }
+    fn begin_deleting(dir: str) -> bool { Engine.begin_deleting(dir) }
+    fn end_deleting(dir: str) { Engine.end_deleting(dir) }
+    fn sign(payload: [u8]) -> Option<str> { if key is .Some(k) { (try sign_with(k, payload)).ok() } else { .None } }
+    fn is_signed(s: SshSignature, payload: [u8]) -> Checked { check_signature(s, payload) }
 }
 
 // A layer can only call plain functions for its own state, not generic ones.

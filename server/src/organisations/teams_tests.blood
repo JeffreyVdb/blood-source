@@ -1,0 +1,133 @@
+/// Teams: who sees and changes them, who is in them, and what becomes of them.
+namespace bs.organisations.teams_tests
+
+priv fn why<T>(move r: Result<T, bs.accounts.Problem>) -> Option<bs.accounts.Problem> { r.err() }
+
+priv fn new(name: str) -> bs.organisations.NewTeam { bs.organisations.NewTeam { name: name.clone(), rights: bs.access.Rights { issues: .Write } } }
+
+priv fn names(who: bs.access.Subject, those: bs.organisations.Those) -> str needs { bs.fixtures.World } fails { bs.accounts.Problem } {
+    std.text.join([t.name.clone() for t in bs.organisations.Teams.list(who, those, "", bs.db.Page {})?.items], " ")
+}
+
+priv fn in_team(who: bs.access.Subject, id: i64) -> str needs { bs.fixtures.World } fails { bs.accounts.Problem } {
+    std.text.join(["${m.name}:${m.role.word()}" for m in bs.organisations.Teams.members(who, id, bs.db.Page {})?.items], " ")
+}
+
+test "owners make teams, members see them, and for others there are none" {
+    provide { bs.fixtures.Live, csqlite.Open("", .{ access: .Memory }) } {
+        bs.fixtures.prepare()?
+        let ada = bs.fixtures.person("ada")?
+        let bob = bs.fixtures.person("bob")?
+        let eve = bs.fixtures.person("eve")?
+        let me = bs.fixtures.signed_in(ada)?
+        for is_private in [true, false] {
+            let club = bs.fixtures.organisation(ada, if is_private { "club" } else { "guild" }, is_private)?
+            bs.organisations.Organisations.add(me, club, bob, .Writer)?
+            let team = bs.organisations.Teams.create(me, club, bs.organisations.NewTeam { description: "They test", ..new(" Testers ") })?
+            assert team.name == "Testers" && team.rights == bs.access.Rights { issues: .Write } && team.members == 0 && !team.all_repositories
+            for name in ["testers", "Owners", "writers", "READERS"] { assert why(try bs.organisations.Teams.create(me, club, new(name))) == .Some(.TeamNameTaken) }
+            for name in ["", "  ", "a\nb"] { assert why(try bs.organisations.Teams.create(me, club, new(name))) is .Some(.BadTeamName { .. }) }
+            let writer = bs.fixtures.signed_in(bob)?
+            assert names(writer, .Of(club))? == "Testers" && bs.organisations.Teams.get(writer, team.id)? == team
+            let change = bs.organisations.TeamChange { name: .Some("x") }
+            assert why(try bs.organisations.Teams.create(writer, club, new("more"))) == .Some(.Refused(.Permission))
+            assert why(try bs.organisations.Teams.change(writer, team.id, change)) == .Some(.Refused(.Permission))
+            assert why(try bs.organisations.Teams.delete(writer, team.id)) == .Some(.Refused(.Permission))
+            assert why(try bs.organisations.Teams.add(writer, team.id, bob)) == .Some(.Refused(.Permission))
+            // The number of a team says nothing to others, even in a public organisation.
+            for who in [bs.access.Subject.Stranger, bs.fixtures.signed_in(eve)?] {
+                assert why(try bs.organisations.Teams.get(who, team.id)) == .Some(.NotFound)
+                assert why(try bs.organisations.Teams.members(who, team.id, bs.db.Page {})) == .Some(.NotFound)
+                assert why(try bs.organisations.Teams.has(who, team.id, bob)) == .Some(.NotFound)
+                assert why(try bs.organisations.Teams.add(who, team.id, eve)) == .Some(.NotFound)
+                assert why(try bs.organisations.Teams.remove(who, team.id, eve)) == .Some(.NotFound)
+                assert why(try bs.organisations.Teams.delete(who, team.id)) == .Some(.NotFound)
+                assert why(try bs.organisations.Teams.give(who, team.id, 1)) == .Some(.NotFound)
+                assert (try bs.organisations.Teams.list(who, .Of(club), "", bs.db.Page {})) is .Err(_)
+            }
+            let changed = bs.organisations.Teams.change(me, team.id, bs.organisations.TeamChange { name: .Some("TESTERS"), rights: .Some(bs.access.Rights { code: .Read }) })?
+            assert changed.name == "TESTERS" && changed.description == "They test" && changed.rights == bs.access.Rights { code: .Read }
+            bs.organisations.Teams.delete(me, team.id)?
+            assert why(try bs.organisations.Teams.get(me, team.id)) == .Some(.NotFound) && names(me, .Of(club))? == ""
+        }
+    }
+}
+
+test "being in a team makes somebody a member without a role, and leaving the organisation ends it" {
+    provide { bs.fixtures.Live, csqlite.Open("", .{ access: .Memory }) } {
+        bs.fixtures.prepare()?
+        let ada = bs.fixtures.person("ada")?
+        let bob = bs.fixtures.person("bob")?
+        let eve = bs.fixtures.person("eve")?
+        let robot = bs.fixtures.agent(eve, "robot")?
+        let club = bs.fixtures.organisation(ada, "club", true)?
+        let me = bs.fixtures.signed_in(ada)?
+        bs.organisations.Organisations.add(me, club, bob, .Writer)?
+        let one = bs.organisations.Teams.create(me, club, new("one"))?.id
+        let two = bs.organisations.Teams.create(me, club, new("two"))?.id
+        bs.organisations.Teams.add(me, one, bob)?
+        bs.organisations.Teams.add(me, one, bob)?
+        bs.organisations.Teams.add(me, one, eve)?
+        bs.organisations.Teams.add(me, two, eve)?
+        assert in_team(me, one)? == "bob:writer eve:member" && in_team(me, two)? == "eve:member"
+        assert why(try bs.organisations.Teams.add(me, one, club)) == .Some(.NotFound)
+        // What somebody is in, only they and their person see.
+        let hers = bs.fixtures.signed_in(eve)?
+        assert names(hers, .With(eve))? == "one two" && names(hers, .Of(club))? == "one two"
+        assert why(try bs.organisations.Teams.list(bs.fixtures.signed_in(bob)?, .With(eve), "", bs.db.Page {})) == .Some(.Refused(.Permission))
+        // An agent can be in a team if its person is in the organisation.
+        bs.organisations.Teams.add(me, two, robot)?
+        assert in_team(me, two)? == "eve:member robot:member"
+        // Everybody leaves a team by themselves, but takes nobody else out.
+        assert why(try bs.organisations.Teams.remove(hers, one, bob)) == .Some(.Refused(.Permission))
+        bs.organisations.Teams.remove(hers, one, eve)?
+        assert why(try bs.organisations.Teams.remove(hers, one, eve)) == .Some(.NotFound)
+        bs.organisations.Organisations.remove(me, club, eve)?
+        assert in_team(me, two)? == "" && bs.organisations.Organisations.members(me, club, bs.organisations.MemberFilter {}, bs.db.Page {})?.total == 2
+        // Coming back does not bring back the teams.
+        bs.organisations.Organisations.add(me, club, eve, .Reader)?
+        assert in_team(me, two)? == ""
+    }
+}
+
+test "teams end somewhere" {
+    provide { bs.fixtures.Live, csqlite.Open("", .{ access: .Memory }) } {
+        bs.fixtures.prepare()?
+        let ada = bs.fixtures.person("ada")?
+        let club = bs.fixtures.organisation(ada, "club", true)?
+        let me = bs.fixtures.signed_in(ada)?
+        for i in 0..bs.organisations.MOST_TEAMS { let _ = bs.organisations.Teams.create(me, club, new("t$i"))? }
+        assert why(try bs.organisations.Teams.create(me, club, new("more"))) == .Some(.TooMany { what: .Teams, most: bs.organisations.MOST_TEAMS })
+        assert bs.organisations.Teams.list(me, .Of(club), "T9", bs.db.Page {})?.total == 11
+        assert bs.organisations.Teams.list(me, .Of(club), "%", bs.db.Page {})?.total == 0
+    }
+}
+
+test "somebody who was deleted comes back into the teams, whichever side comes back first" {
+    provide { bs.fixtures.Live, csqlite.Open("", .{ access: .Memory }) } {
+        bs.fixtures.prepare()?
+        let ada = bs.fixtures.person("ada")?
+        let bob = bs.fixtures.person("bob")?
+        let robot = bs.fixtures.agent(bob, "robot")?
+        let me = bs.fixtures.signed_in(ada)?
+        let boss = bs.fixtures.operator()
+        for (n, first) in [(1i64, "person"), (2i64, "organisation"), (3i64, "only")] {
+            let club = bs.fixtures.organisation(ada, "club$n", true)?
+            let kept = bs.organisations.Teams.create(me, club, new("kept"))?.id
+            let gone = bs.organisations.Teams.create(me, club, new("gone"))?.id
+            for id in [kept, gone] {
+                bs.organisations.Teams.add(me, id, bob)?
+                bs.organisations.Teams.add(me, id, robot)?
+            }
+            bs.accounts.Accounts.delete(boss, bob)?
+            assert in_team(me, kept)? == ""
+            bs.organisations.Teams.delete(me, gone)?
+            if first != "only" { bs.accounts.Accounts.delete(boss, club)? }
+            if first == "organisation" { let _ = bs.accounts.Accounts.restore(boss, club, .None)? }
+            let _ = bs.accounts.Accounts.restore(boss, bob, .None)?
+            if first == "person" { let _ = bs.accounts.Accounts.restore(boss, club, .None)? }
+            assert "$first ${in_team(me, kept)?}" == "$first bob:member robot:member"
+            assert bs.db.number(sql"SELECT count(*) FROM deleted_rows")? == 0
+        }
+    }
+}

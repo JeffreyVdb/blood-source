@@ -238,7 +238,7 @@ priv fn merge_asked(issue: i64, host: str) -> Attempt needs { Following } fails 
     }
     // Its branch has moved on, and that may not be shown here. Whoever ordered this meant the branch.
     if head_tip(m)? is .Some(tip) && tip != m.head_commit { return .Waits { missing: .HeadNotFollowed } }
-    let .Some(person) = subject_of(o.account_id)? else { return end_for(m, o.created_at, "rights")? }
+    let .Some(person) = bs.work.in_person(o.account_id)? else { return end_for(m, o.created_at, "rights")? }
     // With the rights that the token has now, and only as long as it is good.
     let .Some(who) = with_token(person, o.token_id)? else { return end_for(m, o.created_at, "token")? }
     let method = method_named(o.method) ?? return end_for(m, o.created_at, "method")?

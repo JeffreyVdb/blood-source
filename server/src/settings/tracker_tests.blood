@@ -1,0 +1,89 @@
+/// What is an issue of an external tracker, and which trackers there can be.
+namespace bs.settings
+
+priv fn numbered() -> Tracker { Tracker { url: "https://t.example/x", format: "https://t.example/{user}/{repo}/{index}", style: .Numeric, pattern: "" } }
+
+priv fn matches(f: Finder, text: str) -> Vec<Outside> needs { std.sys.Clock } {
+    let links = Links {}
+    f.find(text, mut links)
+}
+
+/// What was found, as `text>address`, without the beginning of the address.
+priv fn found(t: Tracker, text: str) -> str needs { std.sys.Clock } {
+    // slice: what was found begins and ends between characters.
+    std.text.join(["${text[o.from..o.to]}>${o.href.replace("https://t.example/a/b/", "")}" for o in matches(finder(t, "a", "b", tracker_page()), text)], " ")
+}
+
+priv fn with_pattern(pattern: str) -> Tracker { Tracker { style: .Regexp, pattern: pattern.clone(), ..numbered() } }
+priv fn is_good(t: Tracker) -> bool { (try check_tracker(t)).is_ok() }
+
+test "what is an issue of the tracker" {
+    provide { std.sys.Clock.Test } {
+        for (text, want) in [
+            ("#12, (#6) and #0 #012", "#12>12 #6>6 #0>0 #012>012"), ("x#5 #7a !5 a/b#4 ##3 &#39; #", ""), ("#5é é#5 #1234567890123456789", ""), ("é #5\n#6.", "#5>5 #6>6"),
+        ] { assert found(numbered(), text) == want }
+        let letters = Tracker { style: .Alphanumeric, ..numbered() }
+        for (text, want) in [
+            ("ABC-12 and (T-1).", "ABC-12>ABC-12 T-1>T-1"), ("abc-1 ABC-0 ABC-012 ABCDEFGHIJK-1 XABC-1a A-", ""), ("ABCDEFGHIJ-1", "ABCDEFGHIJ-1>ABCDEFGHIJ-1"),
+        ] { assert found(letters, text) == want }
+        assert found(with_pattern("BUG-(\\d+)"), "BUG-1 xBUG-22\nBUG-") == "BUG-1>1 BUG-22>22"
+        // Without a group it is all of it, and what it finds is written for an address.
+        assert found(with_pattern("<[^>]*>"), "a <b c&\"/> d") == "<b c&\"/>>%3Cb%20c%26%22%2F%3E"
+        // What matches nothing is no link, and does not go on for ever.
+        assert found(with_pattern("x*"), "aaxxa") == "xx>xx"
+        assert found(with_pattern("é+"), "aéé b") == "éé>%C3%A9%C3%A9"
+        // Without the address of an issue there are none.
+        assert found(Tracker { format: "", ..numbered() }, "#1") == ""
+    }
+}
+
+test "a text has a limited number of links" {
+    provide { std.sys.Clock.Test } {
+        let text = std.text.join(["#$i" for i in 0..2_000], "\n")
+        assert matches(finder(numbered(), "a", "b", tracker_page()), text).len() == MOST_OUTSIDE
+        let all = Tracker { style: .Regexp, pattern: "\\d", ..numbered() }
+        assert matches(finder(all, "a", "b", tracker_page()), text).len() == MOST_OUTSIDE
+        // A line that is too long is left out, the next one is not.
+        assert found(all, "${"1".repeat(3_000)}\n7") == "7>7"
+    }
+}
+
+test "patterns have their time and no more" {
+    provide { std.sys.Clock.Test } {
+        let page = tracker_page()
+        let f = finder(with_pattern("\\d"), "a", "b", page)
+        assert matches(f, "1").len() == 1
+        std.sys.Clock.TestControl.advance(std.time.seconds(1))
+        assert matches(f, "1").is_empty() && matches(finder(numbered(), "a", "b", page), "#1").is_empty()
+    }
+}
+
+test "which trackers there can be" {
+    for one in ["https://t.example", "http://t.example:81/a?b=c", "HTTPS://10.0.0.1/", "https://[::1]/x"] { assert is_good(Tracker { url: one.clone(), ..numbered() }) }
+    for one in [
+        "", "t.example", "ftp://t.example", "javascript:alert(1)", "https://", "https:///x", "https://a b", "https://t.example/\"x", "https://t.example/<b>", "https://u@t.example",
+        "https://[/x", "https://host:port/x", "https://é.example", "//t.example", " https://t.example", "https://{user}.example", "https://t.example/${"x".repeat(1_100)}",
+    ] { assert (try check_tracker(Tracker { url: one.clone(), ..numbered() })).err() == .Some(bs.work.Failure.Bad(.BadTrackerUrl)) }
+    assert is_good(Tracker { format: "", ..numbered() })
+    for one in ["https://t.example/x", "javascript:{index}", "https://{index}/", "https://t.example{index}/", "https://t.example/{index}'"] {
+        assert (try check_tracker(Tracker { format: one.clone(), ..numbered() })).err() == .Some(bs.work.Failure.Bad(.BadTrackerFormat))
+    }
+    for one in ["a", "(a|b)+", "(?i)bug (\\d+)", "x".repeat(255)] { assert is_good(with_pattern(one)) }
+    // The last one would need far too much memory.
+    for one in ["", "(", "(?=a)", "(a)\\1", "x".repeat(256), "((a{100}){100}){100}"] {
+        assert (try check_tracker(with_pattern(one))).err() == .Some(bs.work.Failure.Bad(.BadTrackerPattern { most: 255 }))
+    }
+}
+
+test "a tracker takes the place of the issues here" {
+    let there = numbered()
+    let (k, t) = merged(Kept {}, .None, Change { tracker: .Some(there.clone()) })?
+    assert !k.has_issues && t == .Some(there.clone())
+    // Whoever only says that there are issues does not say where.
+    let (k, t) = merged(k, t, Change { has_issues: .Some(true), has_board: .Some(false) })?
+    assert !k.has_issues && t == .Some(there.clone())
+    let (k, t) = merged(k, t, Change { has_issues: .Some(true), is_built_in: true })?
+    assert k.has_issues && t is .None
+    let (k, t) = merged(Kept { has_issues: false }, .Some(there), Change { has_issues: .Some(false) })?
+    assert !k.has_issues && t is .None
+}

@@ -45,7 +45,7 @@ The tab for issues, the addresses of their pages and the way to one's own issues
 | What | Limit | On 2026-12-27 |
 |---|---|---|
 | Start page of a stranger, all that travels, with fonts and pictures | 274 KB | 270 KB |
-| First page of a repository, the same | 204 KB | 201 KB |
+| First page of a repository, the same | 206 KB | 204.4 KB, on 2026-12-28 |
 | File of 50,404 lines, the same | 290 KB | 283 KB |
 | First visit until the files are drawn | 500 ms | 59 ms |
 | A click on a file, not fetched before | 200 ms | 20 ms |
@@ -53,6 +53,8 @@ The tab for issues, the addresses of their pages and the way to one's own issues
 | A frame while scrolling through 50,404 lines, median and 95% | 34 and 100 ms | 16.7 and 16.7 ms |
 | Warm answer: first page of a repository, file | 10 ms | 0.3 ms |
 | Warm answer: file of 50,404 lines, start page | 30 ms | 2.0 and 0.6 ms |
+
+The first page of a repository had 204 KB until 2026-12-28. Templates, parts that are switched off and trackers elsewhere brought their buttons, tabs and texts; what only some repositories need loads when it is needed.
 
 The two clicks are 7 each and differ by less than they vary: at this speed a frame counts for more than the question to the server.
 

@@ -306,12 +306,12 @@ jobs:
         include:
           - half: 1
             group: backups and files
-            suites: ops lfs setup attachments import
+            suites: ops lfs setup attachments releases import
             files: board.mjs history.mjs hooks.mjs large.mjs merges.mjs patience.mjs tasks.mjs people.mjs pages.mjs speed.mjs
           - half: 2
             group: API and commands
             suites: board activity issues references clients signin forks accounts server protection keys repos scripts reviews agents actions templates cli answers install actions_whole
-            files: actions.mjs issues.mjs languages.mjs lasting.mjs settings.mjs setup.mjs source.mjs
+            files: actions.mjs issues.mjs languages.mjs lasting.mjs releases.mjs settings.mjs setup.mjs source.mjs
     env:
       BLOOD_SOURCE_TEST_PROGRAMS: ${{ github.workspace }}/build/helpers/test_programs
       PODMAN: required

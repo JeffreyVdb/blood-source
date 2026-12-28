@@ -44,7 +44,11 @@ export interface Off {
 }
 
 /** A change that the screen shows already. It stays until an answer of the server has it, too. */
-type Pending = ({ move: Move } | { order: number[] }) & { isDone: boolean };
+type Pending = ({ move: Move } | { order: number[] }) & {
+  isDone: boolean;
+  /** The columns have caught up, but the list of unplaced cards has yet to answer. */
+  waitingForOff?: boolean;
+};
 
 /** A card in somebody's hand, or a column. */
 export interface Held {
@@ -166,7 +170,11 @@ export class Board {
     // The answer reaches `take` through a signal.
     flush();
     if (this.state().error) return;
-    await Promise.all([this.loadStale(), this.off.open && this.loadOff()]);
+    await this.loadStale();
+    if (this.off.open) {
+      for (const one of done) one.waitingForOff = true;
+      return this.loadOff();
+    }
     if (done.length === 0) return;
     this.pending = this.pending.filter((one) => !done.includes(one));
     this.publish();
@@ -305,6 +313,7 @@ export class Board {
       const cards = new Map(answers.flatMap(({ value }) => value).map((c) => [c.number, c]));
       const total = Number(answers[0]?.response.headers.get('X-Total-Count') ?? cards.size);
       this.off = { ...this.off, cards: [...cards.values()], total, isWaiting: false, wrong: '' };
+      this.pending = this.pending.filter((one) => !one.waitingForOff);
     } catch (error) {
       if (question !== this.question) return;
       this.off = { ...this.off, isWaiting: false, wrong: inWords(error) };
@@ -330,6 +339,13 @@ export class Board {
   /** What the server said with one's own changes, but without what is still in somebody's hand. */
   private settled(): readonly List[] {
     const { off } = this;
+    const columns = compose(this.page.columns, this.loaded);
+    // The columns and the unplaced cards arrive separately. A move can already be in the
+    // columns while the old list still has the card. Give it one place before replaying moves.
+    const placed = new Set<number>();
+    if (off.open && off.cards.length) {
+      for (const column of columns) for (const card of column.cards) placed.add(card.number);
+    }
     const offList: List = {
       id: OFF,
       name: t.off,
@@ -337,10 +353,10 @@ export class Board {
       done: false,
       limit: null,
       count: this.page.unplaced,
-      cards: off.open ? off.cards : [],
+      cards: off.open ? off.cards.filter((card) => !placed.has(card.number)) : [],
       more: off.cards.length < off.total,
     };
-    let lists: readonly List[] = [offList, ...compose(this.page.columns, this.loaded)];
+    let lists: readonly List[] = [offList, ...columns];
     for (const one of this.pending) {
       lists = 'move' in one ? this.place(lists, one.move) : this.sort(lists, one.order);
     }

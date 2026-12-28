@@ -181,6 +181,7 @@ priv fn read_role(word: str) -> bs.access.Role fails { bs.web.Refusal } {
         "owner" => .Owner,
         "writer" => .Writer,
         "reader" => .Reader,
+        "member" => .Member,
         _ => fail bs.web.refuse(422, .BadRole),
     }
 }

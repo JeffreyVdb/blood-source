@@ -30,6 +30,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 sys.path.insert(0, os.path.join(ROOT, "tests"))
 from programs import helper  # noqa: E402
 SECONDS = float(os.environ.get("BLOOD_SOURCE_TEST_SECONDS", "10"))
+# How much longer it may take on a busy machine until a few of each kind have happened.
+PATIENCE = 600
 SIDE_BY_SIDE = 4
 SEED = int(os.environ.get("BLOOD_SOURCE_TEST_SEED", str(random.randrange(1 << 32))))
 GIT = {"PATH": os.environ["PATH"], "HOME": "/nonexistent", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"}
@@ -58,7 +60,7 @@ def run_and_kill(binary, data, threads, after, rng):
     p.wait()
     reader.join()
     p.stdout.close()
-    wrong = [line for line in lines if not re.match(r"ready$|[CARDPd] ", line)]
+    wrong = [line for line in lines if not re.match(r"ready$|[CARDPOTd] ", line)]
     assert not wrong, wrong[:3]
     return lines
 
@@ -94,6 +96,13 @@ def check(data, acked, doomed):
             assert now.get(ref) == old, (i, ref)
             now[ref] = new
         assert {k: v for k, v in now.items() if v} == table, i
+    # A transfer is there with all that belongs to it, or not at all. One that is offered changed nothing.
+    offered = {i for i, in db.execute("SELECT repository_id FROM transfers")}
+    owners = dict(db.execute("SELECT id, owner_id FROM repositories"))
+    moved = {i for i, in db.execute("SELECT repository_id FROM events WHERE kind = 'repository.transferred'")}
+    led = {i for i, in db.execute("SELECT repository_id FROM repository_redirects WHERE owner_id = 1 AND name_key LIKE '%-done'")}
+    assert {i for i, owner in owners.items() if owner == 2} == moved & rows.keys() == led & rows.keys()
+    assert not offered & moved
     pushed = {}
     for push, ref, new in db.execute("SELECT push_id, c.name, new_target FROM ref_changes c JOIN events e ON e.id = event_id"):
         assert (push, ref) not in pushed, "recorded twice"
@@ -107,6 +116,10 @@ def check(data, acked, doomed):
             assert i in doomed or formats[i] == "sha256", line
         if kind == "R":
             assert i in doomed or rows[i][1].endswith("-done"), line
+        if kind == "O":
+            assert i in doomed or i in offered or owners[i] == 2, line
+        if kind == "T":
+            assert i in doomed or owners[i] == 2, line
         if kind == "D":
             assert i not in rows, line
         for change in rest[1:]:
@@ -125,14 +138,18 @@ def torment(binary, top, number):
     data = f"{top}/{number}"
     acked, doomed, kills, left = [], set(), 0, 0
     end = time.monotonic() + SECONDS
+    reach = 1.2
     # A busy machine takes longer to get to a few of each kind.
-    while time.monotonic() < end or (any(sum(line[0] == kind for line in acked) < 4 for kind in "CAPRD") and time.monotonic() < end + 60):
+    while time.monotonic() < end or (any(sum(line[0] == kind for line in acked) < 4 for kind in "CAPRDOT") and time.monotonic() < end + PATIENCE):
         # Now and then the kill hits the start, with its repairs.
-        after = None if kills % 5 == 4 else rng.random() * 1.2
+        after = None if kills % 5 == 4 else rng.random() * reach
         lines = run_and_kill(binary, data, rng.randint(1, 6), after, rng)
         kills += 1
+        if after is not None:
+            # Deleting comes last. Where the machine is too busy to get there, the kills come later.
+            reach = max(1.2, reach / 2) if any(line.startswith("D ") for line in lines) else min(20, reach * 1.3)
         doomed |= {int(line.split(" ")[1]) for line in lines if line.startswith("d ")}
-        acked += [line for line in lines if line[0] in "CARDP"]
+        acked += [line for line in lines if line[0] in "CARDPOT"]
         done = subprocess.run([binary, "settle", data], capture_output=True, text=True, timeout=60)
         assert (done.returncode, done.stdout) == (0, "ready\n"), done.stdout + done.stderr
         left = check(data, acked, doomed)
@@ -147,7 +164,7 @@ def main():
     try:
         with concurrent.futures.ThreadPoolExecutor(SIDE_BY_SIDE) as pool:
             results = list(pool.map(lambda n: torment(binary, top, n), range(SIDE_BY_SIDE)))
-        kinds = {kind: sum(line[0] == kind for _, acked, _ in results for line in acked) for kind in "CAPRD"}
+        kinds = {kind: sum(line[0] == kind for _, acked, _ in results for line in acked) for kind in "CAPRDOT"}
         assert min(kinds.values()) > 3, f"too little happened to prove anything: {kinds}"
         print(f"ok      {sum(r[0] for r in results)} kills, acknowledged {kinds}, {sum(r[2] for r in results)} directories without a row")
     except BaseException:

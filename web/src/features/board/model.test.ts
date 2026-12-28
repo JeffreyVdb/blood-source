@@ -34,7 +34,7 @@ const column = (id: number, name: string, numbers: number[], done = false) =>
   }) as unknown as FilledColumn;
 const page = (todo: number[], doing: number[], done: number[] = []) =>
   ({
-    repo: { has: { issues: true, merge_requests: true, board: true } },
+    repo: { has: { issues: true, merge_requests: true, board: true, tracker: null } },
     columns: [column(1, 'To do', todo), column(2, 'Doing', doing), column(3, 'Done', done, true)],
     unplaced: 0,
     stored: true,

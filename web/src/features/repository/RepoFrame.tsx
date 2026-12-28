@@ -51,16 +51,17 @@ export default function RepoFrame(props: RouteSectionProps) {
     const at = home();
     const here = point() ?? { kind: 'branch' as const, name: now.default_branch };
     const rest = path().slice(at.length);
-    const list: Tab[] = [
-      {
+    const list: Tab[] = [];
+    if (now.has.code) {
+      list.push({
         words: t.files,
         icon: 'folder',
         to: pointAddress(now, here),
         current: /^(\/(src|blame|licence)(\/|$)|$)/.test(rest),
         keys: 'g f',
-      },
-    ];
-    if (!now.empty) {
+      });
+    }
+    if (now.has.code && !now.empty) {
       list.push(
         {
           words: t.commits,
@@ -87,6 +88,16 @@ export default function RepoFrame(props: RouteSectionProps) {
         },
       );
     }
+    if (now.has.releases && (now.releases > 0 || now.may_write_releases)) {
+      list.push({
+        words: t.releases,
+        icon: 'download',
+        to: `${at}/releases`,
+        count: now.releases,
+        current: /^\/releases(\/|$)/.test(rest),
+        keys: 'g l',
+      });
+    }
     if (now.has.issues) {
       list.push({
         words: t.issues,
@@ -94,6 +105,15 @@ export default function RepoFrame(props: RouteSectionProps) {
         to: `${at}/issues`,
         count: now.open.issues,
         current: /^\/(issues|labels|milestones?)(\/|$)/.test(rest),
+        keys: 'g i',
+      });
+    } else if (now.has.tracker) {
+      list.push({
+        words: t.issues,
+        icon: 'issue',
+        to: now.has.tracker,
+        isOutside: true,
+        current: false,
         keys: 'g i',
       });
     }
@@ -141,14 +161,14 @@ export default function RepoFrame(props: RouteSectionProps) {
     const now = repo();
     if (!now) return [];
     const group = `${now.owner}/${now.name}`;
-    const pages: Action[] = tabs().map(({ words, icon, to, keys }) => ({
+    const pages: Action[] = tabs().map(({ words, icon, to, keys, isOutside }) => ({
       words,
       group,
       icon,
-      to,
       keys,
+      ...(isOutside ? { run: () => window.location.assign(to) } : { to }),
     }));
-    if (now.empty) return pages;
+    if (now.empty || !now.has.code) return pages;
     return [
       { words: t.goToFile, group, icon: 'file', keys: 't', run: () => setFinding(true) },
       ...pages,
@@ -188,6 +208,9 @@ function Name(props: { repo: Repo }) {
       </p>
       <Show when={props.repo.private}>
         <span class="label">{t.isPrivate}</span>
+      </Show>
+      <Show when={props.repo.template}>
+        <span class="label">{t.template}</span>
       </Show>
       <Show when={props.repo.archived}>
         <span class="label">{t.archived}</span>

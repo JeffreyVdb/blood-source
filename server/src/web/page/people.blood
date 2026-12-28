@@ -12,6 +12,8 @@ priv const ORGANISATION: u32 = 6
 priv const ORGANISATION_SECTION: u32 = 7
 priv const ORGANISATION_HOOK: u32 = 8
 priv const ORGANISATION_DELIVERY: u32 = 9
+priv const ORGANISATION_TEAM: u32 = 10
+priv const GENERATE: u32 = 11
 
 pub fn routes() -> Vec<bs.web.Route> {
     [
@@ -19,10 +21,12 @@ pub fn routes() -> Vec<bs.web.Route> {
         bs.web.page.page_at("/explore/{section}", EXPLORE),
         bs.web.page.page_at("/{owner}", ACCOUNT),
         bs.web.page.page_at("/repo/create", NEW_REPOSITORY),
+        bs.web.page.page_at("/{owner}/{repo}/generate", GENERATE),
         bs.web.page.page_at("/org/create", NEW_ORGANISATION),
         bs.web.page.page_at("/org/{org}/settings", ORGANISATION),
         bs.web.page.page_at("/org/{org}/settings/{section}", ORGANISATION_SECTION),
         bs.web.page.page_at("/org/{org}/settings/hooks/{id}", ORGANISATION_HOOK),
+        bs.web.page.page_at("/org/{org}/settings/teams/{id}", ORGANISATION_TEAM),
         bs.web.page.page_at("/org/{org}/settings/hooks/{id}/deliveries/{uuid}", ORGANISATION_DELIVERY),
     ]
 }
@@ -33,12 +37,14 @@ pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { h
         EXPLORE => explore(mut call)?,
         ACCOUNT => account(mut call)?,
         NEW_REPOSITORY => new_repository(mut call)?,
+        GENERATE => from_template(mut call)?,
         NEW_ORGANISATION => {
             let _ = bs.web.signed_in(call)?
             bs.web.page.reply(mut call, bs.web.page.Name { page: "new-organisation" })?
         },
         ORGANISATION => organisation_settings(mut call, "")?,
         ORGANISATION_SECTION => organisation_settings(mut call, bs.web.word(call, "section")?)?,
+        ORGANISATION_TEAM => organisation_settings(mut call, "teams")?,
         ORGANISATION_HOOK | ORGANISATION_DELIVERY => organisation_settings(mut call, "hooks")?,
         _ => (),
     }
@@ -71,7 +77,7 @@ priv fn more_after(page: u64, total: i64) -> bool { (page * ON_PAGE).to_i64() < 
 priv fn list_repositories(call: httpd.Call, who: bs.access.Subject, text: str, f: bs.repositories.Filter) -> RepoList needs { bs.web.Services } fails { bs.web.Refusal } {
     let page = page_number(call)
     let slash = std.bytes.find_byte(text, 0, text.len(), '/')
-    let filter = bs.repositories.Filter { text: text.clone(), in_description: true, page, limit: ON_PAGE, ..f.clone() }
+    let filter = bs.repositories.Filter { text: text.clone(), in_description: true, in_topics: true, page, limit: ON_PAGE, ..f.clone() }
     if slash < text.len() && f.owner_id is .None {
         filter.owner = .Some(text[0..slash].clone())
         filter.text = text[slash + 1..text.len()].clone()
@@ -175,7 +181,9 @@ priv fn change_line(c: bs.people.Change) -> ChangeLine {
 }
 
 @derive(std.Json)
-priv struct RepositoriesFound { page: str, section: str, q: str, sort: str, show: str, repositories: RepoList }
+priv struct RepositoriesFound { page: str, section: str, q: str, sort: str, show: str,
+    /// Whether `q` is a topic, and only repositories with exactly that one are here.
+    topic: bool, repositories: RepoList }
 
 /// Somebody or an organisation in a list.
 @derive(std.Json)
@@ -210,10 +218,14 @@ priv fn explore(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Er
             "private" => { filter.is_private = .Some(true); "private" },
             "active" => { filter.is_archived = .Some(false); "active" },
             "archived" => { filter.is_archived = .Some(true); "archived" },
+            "templates" => { filter.is_template = .Some(true); "templates" },
             _ => "all",
         }
-        let repositories = list_repositories(call, who, q, filter)?
-        return bs.web.page.reply(mut call, RepositoriesFound { page: "explore", section, q, sort, show, repositories })?
+        // As at both servers: `?q=git&topic=1`.
+        let topic = q != "" && bs.web.flag(call, "topic", false)
+        if topic { filter.topic = .Some(q.clone()) }
+        let repositories = list_repositories(call, who, if topic { "" } else { q }, filter)?
+        return bs.web.page.reply(mut call, RepositoriesFound { page: "explore", section, q, sort, show, topic, repositories })?
     }
     if section != "users" && section != "organizations" { fail bs.web.missing() }
     let filter = bs.accounts.Filter { text: q.clone(), no_organisations: true, newest_first: (call.query("sort") ?? "") == "newest" }

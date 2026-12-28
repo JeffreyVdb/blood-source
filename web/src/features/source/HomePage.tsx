@@ -2,10 +2,10 @@ import * as repository from '#texts/repository';
 import * as t from '#texts/source';
 import { createMemo, lazy, Match, Show, Switch } from 'solid-js';
 import { usePatience } from '../../api/patient';
-import type { EmptyData } from '../../api/shapes';
+import type { EmptyData, WithoutCodeData } from '../../api/shapes';
 import type { HomeAnswer } from '../../api/shapes-source';
 import { Answered } from '../../app/Answered';
-import { pointAddress } from '../../app/addresses';
+import { pointAddress, repoAddress } from '../../app/addresses';
 import { Page } from '../../app/Page';
 import { usePage } from '../../app/use-page';
 import { Icon } from '../../design/Icon';
@@ -17,11 +17,14 @@ import { Readme } from './Markdown';
 import { SourceTools } from './SourceTools';
 import './source.css';
 
+const WithoutCode = lazy(() => import('./WithoutCode'));
 const EmptyRepository = lazy(() => import('./EmptyRepository'));
+const LatestRelease = lazy(() => import('./LatestRelease'));
+const Topics = lazy(() => import('./Topics'));
 
 /** The first page of a repository: what it is, and its files at the default branch. */
 export default function HomePage() {
-  const page = usePage<HomeAnswer | EmptyData>();
+  const page = usePage<HomeAnswer | EmptyData | WithoutCodeData>();
   return (
     <Answered page={page()} waiting={<RowsShape />}>
       {(data) => (
@@ -31,6 +34,9 @@ export default function HomePage() {
             <Match when={data().page === 'empty'}>
               <EmptyRepository repo={data().repo} />
             </Match>
+            <Match when={data().page === 'without-code'}>
+              <WithoutCode repo={data().repo} />
+            </Match>
           </Switch>
         </Page>
       )}
@@ -38,7 +44,8 @@ export default function HomePage() {
   );
 }
 
-const asHome = (data: HomeAnswer | EmptyData) => (data.page === 'home' ? data : undefined);
+const asHome = (data: HomeAnswer | EmptyData | WithoutCodeData) =>
+  data.page === 'home' ? data : undefined;
 
 function Home(props: { data: HomeAnswer }) {
   usePatience(
@@ -70,6 +77,17 @@ function Home(props: { data: HomeAnswer }) {
           </a>
         }
       >
+        <Show when={props.data.repo.template}>
+          <a
+            class="button quiet"
+            href={`${repoAddress(props.data.repo)}/generate`}
+            title={t.useTemplate}
+          >
+            <Icon name="copy" />
+            <span class="wide-words">{t.useTemplate}</span>
+            <span class="sr narrow-words">{t.useTemplate}</span>
+          </a>
+        </Show>
         <CloneMenu repo={props.data.repo} />
       </SourceTools>
       <Entries tree={props.data} path="" />
@@ -95,11 +113,17 @@ function About(props: { data: HomeAnswer }) {
           </a>
         )}
       </Show>
+      <Show when={props.data.release}>
+        {(release) => <LatestRelease repo={props.data.repo} release={release()} />}
+      </Show>
       <LicenceLinks
         repo={props.data.repo}
         point={props.data.point}
         licences={props.data.licences}
       />
+      <Show when={props.data.repo.topics.length > 0}>
+        <Topics of={props.data.repo.topics} />
+      </Show>
     </div>
   );
 }

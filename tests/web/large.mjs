@@ -92,10 +92,14 @@ describe("pages with large files", { concurrency: 4 }, () => {
       await checkAxe(page);
       for (const size of [PHONE, NARROW]) {
         await page.setViewportSize(size);
-        const wide = await page.evaluate(
-          () => document.documentElement.scrollWidth - innerWidth,
+        // It is wider for a moment, until it has taken the new size.
+        await until(
+          () =>
+            page.evaluate(
+              () => document.documentElement.scrollWidth - innerWidth,
+            ),
+          (wide) => wide <= 0,
         );
-        assert.ok(wide <= 0, `${wide} pixels too wide at ${size.width}`);
       }
     });
 });

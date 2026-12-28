@@ -46,7 +46,7 @@ priv fn check_body(text: str) fails { bs.work.Failure } {
 /// What a text refers to is found in its title too. Files are only in the text itself.
 priv fn scan_text(who: bs.access.Subject, c: Core, title: str, body: str) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
     bs.references.scan(who, bs.references.Source { repository: c.repository_id, issue: c.id, entry: .None }, "$title\n\n$body")?
-    bs.attachments.note(who, bs.attachments.Text { repository: c.repository_id, issue: c.id }, body)?
+    bs.attachments.note(who, bs.attachments.Text { repository: c.repository_id, issue: .Some(c.id) }, body)?
 }
 
 /// Opens an issue or merge request: checks the texts, gives it a number, and writes its labels, assignees,
@@ -56,7 +56,7 @@ pub fn begin(who: bs.access.Subject, repository: i64, is_merge: bool, new: New) 
     let title = checked_title(new.title)?
     check_body(new.body)?
     let by = bs.work.doer(who)?
-    if !new.labels.is_empty() || !new.assignees.is_empty() || new.milestone is .Some(_) || new.due_at is .Some(_) { let _ = bs.work.allowed(who, repository, .ManageIssues)? }
+    if !new.labels.is_empty() || !new.assignees.is_empty() || new.milestone is .Some(_) || new.due_at is .Some(_) { let _ = bs.work.allowed_on(who, repository, is_merge, .ManageIssues)? }
     let placed = insert_row(NewRow { repository, is_merge, title: title.clone(), body: new.body.clone(), author: by })?
     let c = core(placed.id)?
     tell(c, "opened", .Some(by), [])?
@@ -76,7 +76,7 @@ priv fn open_in(who: bs.access.Subject, repository: i64, new: New) -> Issue need
     p.require_on(false, .Discuss)?
     let placed = begin(who, repository, false, new)?
     if new.is_closed { let _ = close(placed.id, who.account_id(), .Done, .Hand)? }
-    load(placed.id)?
+    load_seen(who, placed.id)?
 }
 
 /// Fails unless `who` may change what `author` wrote.
@@ -89,18 +89,24 @@ priv fn change_in(who: bs.access.Subject, repository: i64, number: i64, change: 
     let p = enter(who, repository)?
     let c = p.find(number, false)?
     p.require_author(c.is_merge, .Some(c.author_id))?
-    if change.milestone is .Some(_) || change.due_at is .Some(_) || change.assignees is .Some(_) { p.require_on(c.is_merge, .ManageIssues)? }
+    if change.milestone is .Some(_) || change.due_at is .Some(_) || change.assignees is .Some(_) || change.estimate is .Some(_) { p.require_on(c.is_merge, .ManageIssues)? }
     let by = who.account_id()
     if change.version is .Some(v) && v != c.version { fail bs.work.Failure.Conflict(.Outdated { what: .Text }) }
     let _ = edit(who, c.id, change.title, change.body, change.version)?
     if change.is_closed is .Some(yes) {
         if c.merged_at is .Some(_) && yes == (c.closed_at is .None) { fail bs.work.Failure.Conflict(.MergedStays) }
+        // What is not planned any more, or is there twice, has nothing to wait for.
+        if yes && c.closed_at is .None && (change.reason ?? .Done) == .Done { check_ready(who, c.id)? }
         let _ = if yes { close(c.id, by, change.reason ?? .Done, .Hand)? } else { reopen(c.id, by)? }
     }
     if change.milestone is .Some(m) { set_milestone(c, by, m)? }
     if change.due_at is .Some(at) { set_due(c, by, at)? }
     if change.assignees is .Some(names) { set_assignees(c, by, .Replace, names)? }
-    load(c.id)?
+    if change.estimate is .Some(to) {
+        if !p.settings.tracks_time { fail bs.work.Failure.NotFound }
+        set_estimate(c, by, to)?
+    }
+    load_seen(who, c.id)?
 }
 
 /// Changes title and text, keeps what they were, and answers whether anything changed. With a `version`, only
@@ -173,10 +179,23 @@ pub fn close(issue: i64, by: Option<i64>, reason: Reason, cause: Cause) -> bool 
     }
     let _ = note(issue, "closed", by, detail_of(more))?
     if c.is_merge { bs.merges.on_closed(issue, by)? }
-    bs.board.follow_state(issue, true)?
+    follow_closing(issue, by)?
     // `issue` is the closed one in an event, so what closed it has another name there.
     tell(c, "closed", by, [(if name == "issue" { "by_issue" } else { name.clone() }, value.clone()) for (name, value) in more])?
     true
+}
+
+/// What follows when an issue or merge request is closed or merged, in the same transaction: the stopwatch of whoever did
+/// it ends, the card moves, and what waited for it is looked at again, wherever that is.
+pub fn follow_closing(issue: i64, by: Option<i64>) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    stop_on_close(issue, by)?
+    bs.board.follow_state(issue, true)?
+    look_at_waiting(issue)?
+}
+
+/// Merges by itself what was asked to and waited only for this one.
+priv fn look_at_waiting(issue: i64) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    for waiting in other_ends(issue, .Blocks)? { bs.merges.look_again(waiting)? }
 }
 
 /// Opens it again, as [[close]]. Answers `false` if it is open or deleted.
@@ -224,7 +243,7 @@ priv fn assign_in(who: bs.access.Subject, repository: i64, number: i64, way: Way
     let c = p.find(number, false)?
     p.require_on(c.is_merge, .ManageIssues)?
     set_assignees(c, who.account_id(), way, names)?
-    load(c.id)?
+    load_seen(who, c.id)?
 }
 
 priv fn set_assignees(c: Core, by: Option<i64>, way: Way, names: Vec<str>) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
@@ -238,7 +257,7 @@ priv fn set_assignees(c: Core, by: Option<i64>, way: Way, names: Vec<str>) needs
     let added: Vec<i64> = if way == .Remove { [] } else { [id for id in named if !was.contains(id)] }
     let removed: Vec<i64> = match way { .Add => [], .Remove => [id for id in named if was.contains(id)], .Replace => [id for id in was if !named.contains(id)] }
     // Whoever works on it already may stay, whatever became of their rights.
-    for id in added { if !is_writer(by, id, c.repository_id)? { fail bs.work.Failure.Bad(.NotAssignable) } }
+    for id in added { if !is_writer(by, id, c.repository_id, if c.is_merge { .Merge } else { .Issue })? { fail bs.work.Failure.Bad(.NotAssignable) } }
     if added.is_empty() && removed.is_empty() { return }
     let now = bs.db.now()
     for id in removed {
@@ -332,6 +351,7 @@ priv fn delete_in(who: bs.access.Subject, repository: i64, number: i64) needs { 
     if c.pinned is .Some(_) { remove_pin(c)? }
     let (by, now) = (who.account_id(), bs.db.now())
     let _ = bs.work.run(sql"UPDATE issues SET deleted_at = $now, deleted_by = $by, purge_after = ${bs.work.waits_from()? + GRACE_DAYS * bs.db.DAY} WHERE id = ${c.id}")?
+    look_at_waiting(c.id)?
     tell(c, "deleted", by, [])?
 }
 
@@ -342,5 +362,5 @@ priv fn undelete_in(who: bs.access.Subject, repository: i64, number: i64) -> Iss
     let c = p.find(number, true)?
     let _ = bs.work.run(sql"UPDATE issues SET deleted_at = NULL, deleted_by = NULL, purge_after = NULL WHERE id = ${c.id}")?
     tell(c, "undeleted", who.account_id(), [])?
-    load(c.id)?
+    load_seen(who, c.id)?
 }

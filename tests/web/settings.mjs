@@ -73,6 +73,8 @@ const EVERYWHERE = [
   ["dot", "/dot/valves/settings"],
   ["dora", "/dot/valves/settings"],
   ["dora", "/dot/valves/settings/danger"],
+  ["dot", "/dot/given/settings/danger"],
+  ["dora", "/user/waiting"],
   ["dora", "/dot/valves/settings/tags"],
   ["dot", "/dot/valves/settings/keys"],
   ["dot", `/dot/${LONG}/settings`],
@@ -209,7 +211,7 @@ describe("settings of a repository", { concurrency: 4 }, () => {
       await visit(page, "/dot/spare/settings");
       await field(page, "Description").fill("Parts in the <b>blue</b> box");
       await field(page, "Website").fill("not an address");
-      await button(page, "Save").click();
+      await button(part(page, "About this repository"), "Save").click();
       await says(page, "The website has to begin with http");
       assert.equal(await focusedField(page), "website");
       assert.equal(
@@ -217,7 +219,7 @@ describe("settings of a repository", { concurrency: 4 }, () => {
         "Parts in the <b>blue</b> box",
       );
       await field(page, "Website").fill("https://example.org/spare");
-      await button(page, "Save").click();
+      await button(part(page, "About this repository"), "Save").click();
       await says(page, "The settings are saved.");
 
       await field(page, "Name of the repository").fill("valves");
@@ -302,7 +304,7 @@ describe("settings of a repository", { concurrency: 4 }, () => {
     const branch = field(page, "Default branch");
     assert.equal(await branch.inputValue(), "main");
     await branch.selectOption("next/نص-🩸");
-    await button(page, "Save").click();
+    await button(part(page, "About this repository"), "Save").click();
     await says(page, "The settings are saved.");
     await page.reload();
     assert.equal(await branch.inputValue(), "next/نص-🩸");
@@ -376,14 +378,78 @@ describe("settings of a repository", { concurrency: 4 }, () => {
       await says(page, "The repository is private now.");
 
       await button(page, "Transfer it").click();
-      await says(page, "Choose who gets the repository.");
-      await field(page, "New owner").selectOption("dot-works");
+      await says(page, "Enter who gets the repository.");
+      await field(page, "New owner").fill("dot");
+      await button(page, "Transfer it").click();
+      await says(page, "This is the owner, who can do everything already.");
+      await field(page, "New owner").fill("dot-works");
       await button(page, "Transfer it").click();
       await dialog.waitFor();
       await page.keyboard.type("dot/moving");
       await dialog.getByRole("button", { name: "Transfer it" }).click();
       await page.waitForURL("**/dot-works/moving");
       await says(page, "The repository belongs to dot-works now.");
+    },
+  );
+
+  inPage(
+    "offers a repository, takes that back, and somebody accepts it",
+    { who: "dot" },
+    async (page) => {
+      await visit(page, "/dot/leaving/settings/danger");
+      const dialog = page.getByRole("dialog");
+      const offer = async () => {
+        await field(page, "New owner").fill("dora");
+        await button(page, "Transfer it").click();
+        await dialog
+          .getByText("Nothing changes until dora accepts it.")
+          .waitFor();
+        await page.keyboard.type("dot/leaving");
+        await dialog.getByRole("button", { name: "Offer it" }).click();
+        await says(page, "dot offers this repository to dora.");
+      };
+      await offer();
+      await checkAxe(page);
+
+      const dora = await openTab(browser, {
+        address,
+        cookie: people.dora.cookie,
+      });
+      await visit(dora, "/dot/leaving");
+      await dora.getByRole("heading", { name: "Nothing here" }).waitFor();
+      await visit(dora, "/user/waiting");
+      const row = (from) => from.locator("li", { hasText: "dot/leaving" });
+      await row(dora).getByText("dot offers it to dora.").waitFor();
+      await checkAxe(dora);
+
+      await button(page, "Take the offer back").click();
+      await says(page, "The offer is taken back.");
+      await row(dora)
+        .getByRole("button", { name: "Accept dot/leaving" })
+        .click();
+      await says(
+        dora,
+        "This offer is no longer available. Reload the page to see current offers.",
+      );
+
+      await offer();
+      await visit(dora, "/user/waiting");
+      await row(dora)
+        .getByRole("button", { name: "Refuse dot/leaving" })
+        .click();
+      await says(dora, "You refused dot/leaving. It stays with its owner.");
+      await row(dora).waitFor({ state: "detached" });
+
+      await visit(page, "/dot/leaving/settings/danger");
+      await offer();
+      await visit(dora, "/user/waiting");
+      await row(dora)
+        .getByRole("button", { name: "Accept dot/leaving" })
+        .click();
+      await dora.waitForURL("**/dora/leaving");
+      await says(dora, "The repository belongs to dora now.");
+      assert.deepEqual(dora.problems, []);
+      await dora.context().close();
     },
   );
 

@@ -47,6 +47,42 @@ pub struct Row {
     path: Option<str>,
     @std.Json(omit_empty)
     link: Option<str>,
+    /// Who signed it, if that is certain. Everything else is on the page of the commit.
+    @std.Json(omit_empty)
+    signed: Option<Signer>,
+}
+
+/// Whose signature is on a commit. Never without the name: a commit can say that somebody else wrote it.
+@derive(std.Json)
+pub struct Signer {
+    /// `account`, `server`, `wrong`, `unknown-key`, `other-address` or `unchecked`.
+    state: str,
+    /// The name of the account, for `account`.
+    @std.Json(omit_empty)
+    account: Option<str> = .None,
+}
+
+priv fn signer_of(v: bs.signing.Verdict) -> Option<Signer> {
+    let state = match v {
+        .Unsigned => return .None,
+        .Account { name, .. } => return .Some(Signer { state: "account", account: .Some(name.clone()) }),
+        .Server => "server",
+        .Wrong => "wrong",
+        .UnknownKey => "unknown-key",
+        .OtherAddress => "other-address",
+        .Unchecked => "unchecked",
+    }
+    .Some(Signer { state })
+}
+
+/// Who signed these commits, by their ids, as it is now.
+priv fn verdicts_of(s: bs.web.page.Shown, ids: [bs.vcs.ObjectId]) -> std.Map<str, bs.signing.Verdict> needs { bs.web.Services } fails { bs.web.Refusal } {
+    let (names, proofs): (Vec<str>, Vec<bs.vcs.Proof>) = ([], [])
+    for (id, proof) in bs.web.from_git(try bs.browse.proofs_of(s.place, ids))?.entries() { names.push(id.clone()); proofs.push(proof.clone()) }
+    let verdicts = bs.web.from_work(try bs.signing.Signatures.judge(proofs))?
+    let out: std.Map<str, bs.signing.Verdict> = std.Map.new()
+    for i in 0..names.len() { out.insert(names[i].clone(), verdicts[i].clone()) }
+    out
 }
 
 pub fn rows(call: httpd.Call, s: bs.web.page.Shown, steps: [bs.browse.Step]) -> Vec<Row> needs { bs.web.Services } fails { bs.web.Refusal, bs.accounts.Problem } {
@@ -56,11 +92,13 @@ pub fn rows(call: httpd.Call, s: bs.web.page.Shown, steps: [bs.browse.Step]) -> 
     for t in steps { let _ = wanted.insert(t.id.clone()) }
     let names = bs.web.from_git(try bs.browse.names_on(s.place, bs.browse.Refs.version(s.repo.id)?, s.repo.default_branch, wanted))?
     let faces = bs.web.page.Faces.new(call)
+    let verdicts = verdicts_of(s, ids)?
     let out: Vec<Row> = []
     for t in steps {
         let .Some(l) = lines.lookup(t.id) else { continue }
         out.push(Row {
             line: faces.line(l)?, parents: t.parents.clone(), refs: names.lookup(t.id) ?? Vec<bs.browse.RefWord>.new(), path: t.path.clone(), link: t.link.clone(),
+            signed: if verdicts.lookup(t.id) is .Some(v) && v.is_verified() { signer_of(v) } else { .None },
         })
     }
     out

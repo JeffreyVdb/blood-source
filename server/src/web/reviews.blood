@@ -100,7 +100,7 @@ pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { h
         REVIEWERS => {
             let _ = at.signed_in()?
             let out: Vec<bs.web.UserShape> = []
-            for one in bs.web.from_repositories(try bs.repositories.Repositories.writers(at.who, at.it.id))? {
+            for one in bs.web.from_repositories(try bs.repositories.Repositories.writers(at.who, at.it.id, .Merges))? {
                 out.push(bs.web.user_shape(bs.accounts.Accounts.get(.Stranger, one)?, "", bs.web.site_url(call)))
             }
             bs.web.reply_json(mut call, 200, out)?

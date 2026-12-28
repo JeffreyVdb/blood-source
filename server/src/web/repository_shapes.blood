@@ -10,13 +10,22 @@ pub struct PermissionShape { pub admin: bool, pub push: bool, pub pull: bool }
 @derive(std.Json, Copy)
 pub struct Never {}
 
-/// `InternalTracker`. Neither the time that people spend nor what depends on what is there yet.
+/// `InternalTracker`.
 @derive(std.Json)
 pub struct InternalTracker {
     pub enable_time_tracker: bool,
     pub allow_only_contributors_to_track_time: bool,
     pub enable_issue_dependencies: bool,
     pub creation_restriction: str,
+}
+
+/// `ExternalTracker`.
+@derive(std.Json)
+pub struct ExternalTracker {
+    pub external_tracker_url: str,
+    pub external_tracker_format: str,
+    pub external_tracker_style: str,
+    pub external_tracker_regexp_pattern: str,
 }
 
 /// `Repository`, with the fields of the newest Forgejo and the newest Gitea.
@@ -60,7 +69,7 @@ pub struct RepositoryShape {
     pub permissions: PermissionShape,
     pub has_issues: bool,
     pub internal_tracker: Option<InternalTracker>,
-    pub external_tracker: Option<Never>,
+    pub external_tracker: Option<ExternalTracker>,
     pub has_wiki: bool,
     pub has_wiki_contents: bool,
     pub external_wiki: Option<Never>,
@@ -89,7 +98,7 @@ pub struct RepositoryShape {
     pub mirror_interval: str,
     pub object_format_name: str,
     pub mirror_updated: str,
-    pub repo_transfer: Option<Never>,
+    pub repo_transfer: Option<TransferShape>,
     pub topics: Vec<str>,
     // Gitea's
     pub allow_manual_merge: bool,
@@ -105,6 +114,10 @@ pub struct RepositoryShape {
     pub pull_requests_creation_restriction: str,
     pub squash_merge_commit_message: str,
 }
+
+/// `RepoTransfer`.
+@derive(std.Json)
+pub struct TransferShape { pub doer: UserShape, pub recipient: UserShape, pub teams: Vec<Never> }
 
 /// The page of a repository. Addresses of its parts begin with it.
 pub fn page_url(site: str, r: bs.repositories.Repository) -> str { "$site/${r.owner}/${r.name}" }
@@ -134,30 +147,40 @@ pub fn repository_shape(r: bs.repositories.Repository, s: bs.settings.Summary, o
     let k = s.settings
     RepositoryShape {
         id: r.id, owner: owner.clone(), name: r.name.clone(), full_name: "${r.owner}/${r.name}", description: r.description.clone(), empty: r.is_empty,
-        private: r.is_private, fork: false, template: false, parent: .None, mirror: false, size: (r.size + 1023) / 1024, language: "",
+        private: r.is_private, fork: false, template: s.is_template, parent: .None, mirror: false, size: (r.size + 1023) / 1024, language: "",
         languages_url: "$api/languages", html_url: page.clone(), url: api, link: "", ssh_url: ssh_url(site, r), clone_url: "$page.git",
         original_url: "", website: r.website.clone(), stars_count: 0, forks_count: 0, watchers_count: 0, open_issues_count: s.open_issues,
-        open_pr_counter: s.open_merge_requests, release_counter: 0, default_branch: r.default_branch.clone(), archived: r.archived_at is .Some(_),
+        open_pr_counter: s.open_merge_requests, release_counter: s.releases, default_branch: r.default_branch.clone(), archived: r.archived_at is .Some(_),
         created_at: time_text(r.created_at), updated_at: time_text(changed), archived_at: time_text(r.archived_at ?? 0),
         permissions: PermissionShape {
             admin: r.permission.includes(.Admin), push: r.permission.includes(.Write), pull: r.permission.includes(.Read),
         },
-        has_issues: k.has_issues,
+        // Issues that are somewhere else are issues too, for whoever only asks whether there are any.
+        has_issues: k.has_issues || s.tracker is .Some(_),
         internal_tracker: if k.has_issues {
-            .Some(InternalTracker { enable_time_tracker: false, allow_only_contributors_to_track_time: false, enable_issue_dependencies: false, creation_restriction: "reader" })
-        } else { .None }, external_tracker: .None, has_wiki: false, has_wiki_contents: false, external_wiki: .None,
+            .Some(InternalTracker {
+                enable_time_tracker: k.tracks_time, allow_only_contributors_to_track_time: k.only_writers_track, enable_issue_dependencies: k.has_dependencies,
+                creation_restriction: "reader",
+            })
+        } else { .None }, external_tracker: if s.tracker is .Some(t) { .Some(external_tracker(t)) } else { .None }, has_wiki: false, has_wiki_contents: false, external_wiki: .None,
         wiki_branch: "", wiki_ssh_url: "", wiki_clone_url: "", globally_editable_wiki: false, has_pull_requests: k.has_merge_requests,
         has_projects: k.has_board,
-        has_releases: false, has_packages: false, has_actions: s.has_actions, ignore_whitespace_conflicts: k.ignore_blanks,
+        has_releases: k.has_releases, has_packages: false, has_actions: s.has_actions, ignore_whitespace_conflicts: k.ignore_blanks,
         allow_merge_commits: k.allow_merge, allow_rebase: k.allow_rebase, allow_rebase_explicit: k.allow_rebase_merge, allow_squash_merge: k.allow_squash,
         allow_fast_forward_only_merge: k.allow_fast_forward, allow_rebase_update: k.allow_update_rebase, default_delete_branch_after_merge: k.delete_branch,
         default_merge_style: k.default_method.word(), default_allow_maintainer_edit: k.maintainers_may_edit, default_update_style: k.default_update.word(),
         avatar_url: "", internal: false, mirror_interval: "", object_format_name: r.object_format.name(),
-        mirror_updated: NEVER.clone(), repo_transfer: .None, topics: [], allow_manual_merge: k.allow_by_hand, allow_merge_update: true,
+        mirror_updated: NEVER.clone(), repo_transfer: .None, topics: s.topics.clone(), allow_manual_merge: k.allow_by_hand, allow_merge_update: true,
         autodetect_manual_merge: k.find_merged_by_hand, branch_count: s.branches, default_target_branch: "", has_code: true,
         // Whoever may read a repository may write issues, so there is no smaller circle.
         issues_creation_restriction: "reader", licenses: .None, mirror_last_sync_at: NEVER.clone(), projects_mode: "repo",
         pull_requests_creation_restriction: "reader", squash_merge_commit_message: "",
+    }
+}
+
+priv fn external_tracker(t: bs.settings.Tracker) -> ExternalTracker {
+    ExternalTracker {
+        external_tracker_url: t.url.clone(), external_tracker_format: t.format.clone(), external_tracker_style: t.style.word(), external_tracker_regexp_pattern: t.pattern.clone(),
     }
 }
 
@@ -172,10 +195,23 @@ priv fn owner_shape(who: bs.access.Subject, r: bs.repositories.Repository, site:
             .Err(e) => fail e,
         }
     }
-    user_shape(bs.accounts.Account {
-        id: r.owner_id, kind: .Organisation, name: r.owner.clone(), full_name: "", description: "", website: "", location: "", owner_id: .None,
+    user_shape(hidden(r.owner_id, r.owner, .Organisation), "", site)
+}
+
+/// For whoever knows of the account already. A private organisation has nothing but its name for strangers.
+priv fn account_shape(id: i64, name: str, kind: bs.accounts.Kind, site: str) -> UserShape needs { bs.accounts.Accounts } fails { bs.accounts.Problem } {
+    match try bs.accounts.Accounts.get(.Stranger, id) {
+        .Ok(a) => user_shape(a, "", site),
+        .Err(.NotFound) | .Err(.Refused(_)) => user_shape(hidden(id, name, kind), "", site),
+        .Err(e) => fail e,
+    }
+}
+
+priv fn hidden(id: i64, name: str, kind: bs.accounts.Kind) -> bs.accounts.Account {
+    bs.accounts.Account {
+        id, kind, name: name.clone(), full_name: "", description: "", website: "", location: "", owner_id: .None,
         is_admin: false, is_private: true, created_at: 0, updated_at: 0, disabled_at: .None,
-    }, "", site)
+    }
 }
 
 pub fn show_repository(call: httpd.Call, who: bs.access.Subject, r: bs.repositories.Repository) -> RepositoryShape
@@ -191,7 +227,7 @@ priv fn summaries_of(all: [bs.repositories.Repository]) -> Map<i64, bs.settings.
         _ => fail bs.accounts.Problem.NotFound,
     }
     let out: Map<i64, bs.settings.Summary> = Map.new()
-    for s in found { out.insert(s.repository, s) }
+    for s in move found { out.insert(s.repository, move s) }
     out
 }
 
@@ -224,13 +260,41 @@ priv fn shape_in_family(who: bs.access.Subject, r: bs.repositories.Repository, s
 mut owners: Map<i64, UserShape>, site: str) -> Option<RepositoryShape> needs { bs.accounts.Accounts, Front } fails { bs.accounts.Problem } {
     let .Some(summary) = summaries.lookup(r.id) else { return .None }
     if !owners.contains(r.owner_id) { owners.insert(r.owner_id, owner_shape(who, r, site)?) }
-    let shape = repository_shape(r, summary, owners.lookup(r.owner_id) ?? owner_shape(who, r, site)?, site)
+    let shape = repository_shape(as_seen(r), summary_for(summary, r.rights), owners.lookup(r.owner_id) ?? owner_shape(who, r, site)?, site)
+    shape.has_code = r.rights.code.includes(.Read)
+    if r.permission is .Owner && summary.offer is .Some(o) {
+        shape.repo_transfer = .Some(TransferShape {
+            doer: account_shape(o.sender_id, o.sender, .Person, site)?, recipient: account_shape(o.receiver_id, o.receiver, .Organisation, site)?, teams: [],
+        })
+    }
     for f in families {
         if f.id != r.id { continue }
         shape.fork = f.parent is .Some(_)
         shape.forks_count = f.forks
     }
     .Some(shape)
+}
+
+/// Without what the code would say about itself, for whoever may not read it.
+priv fn as_seen(r: bs.repositories.Repository) -> bs.repositories.Repository {
+    if r.rights.code.includes(.Read) { r.clone() } else { bs.repositories.Repository { size: 0, pushed_at: .None, is_empty: false, ..r.clone() } }
+}
+
+/// A part that somebody may not read looks as if it were off.
+priv fn summary_for(s: bs.settings.Summary, rights: bs.access.Rights) -> bs.settings.Summary {
+    let (issues, merges) = (rights.issues.includes(.Read), rights.merges.includes(.Read))
+    let k = s.settings
+    bs.settings.Summary {
+        settings: bs.settings.Kept {
+            has_issues: k.has_issues && issues, has_merge_requests: k.has_merge_requests && merges,
+            has_releases: k.has_releases && rights.releases.includes(.Read),
+            has_board: k.has_board && rights.projects.includes(.Read) && (issues || merges), ..k
+        },
+        open_issues: if issues { s.open_issues } else { 0 }, open_merge_requests: if merges { s.open_merge_requests } else { 0 },
+        tracker: if issues { s.tracker.clone() } else { .None }, has_actions: s.has_actions && rights.actions.includes(.Read),
+        releases: if rights.releases.includes(.Read) { s.releases } else { 0 },
+        branches: if rights.code.includes(.Read) { s.branches } else { 0 }, ..s.clone()
+    }
 }
 
 /// A shape cannot have itself as a field.
@@ -330,20 +394,68 @@ priv fn two_digits(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }
 
 pub fn commit_user(p: bs.vcs.Person) -> CommitUser { CommitUser { name: p.name.lossy(), email: p.email.lossy(), date: person_time(p) } }
 
-/// Nobody checks signatures yet, so none is called valid. The words for a commit without one are
-/// those that clients of Forgejo know.
+/// What is said of a commit whose signature nobody looked at: nothing that sounds like a yes. The words for one without a
+/// signature are those that clients of Forgejo know.
 pub fn verification_of(signature: Option<bs.vcs.Text>) -> Verification {
-    let reason: str = if signature is .Some(_) { "Blood Source does not check signatures yet." } else { "gpg.error.not_signed_commit" }
+    let reason: str = if signature is .Some(_) { "This signature was not checked here." } else { NOT_SIGNED.clone() }
     Verification { verified: false, reason, signature: if signature is .Some(s) { s.lossy() } else { "" }, signer: .None, payload: "" }
+}
+
+priv const NOT_SIGNED: str = "gpg.error.not_signed_commit"
+
+/// The name under which the server itself signs.
+pub const SERVER_NAME: str = "Blood Source"
+
+priv fn verification(c: bs.vcs.Commit, verdict: bs.signing.Verdict) -> Verification {
+    let out = verification_of(c.signature)
+    let email = c.committer.email.lossy()
+    match verdict {
+        .Unsigned => { out.reason = NOT_SIGNED.clone() },
+        .Server => {
+            out.verified = true
+            out.reason = "This server made and signed the commit."
+            out.signer = .Some(PayloadUser { name: SERVER_NAME.clone(), email: "", username: "" })
+        },
+        .Account { name, .. } => {
+            out.verified = true
+            out.reason = "Signed with an SSH key of $name."
+            out.signer = .Some(PayloadUser { name: name.clone(), email, username: name.clone() })
+        },
+        .Wrong => { out.reason = "The signature does not fit the commit." },
+        .UnknownKey => { out.reason = "No account here has the key that signed it." },
+        .OtherAddress => { out.reason = "The account that has the key does not have the address of the committer." },
+        .Unchecked => { out.reason = "This server cannot check this signature." },
+    }
+    out
 }
 
 /// Whose commits those with an address are. Remembers whom it asked for.
 pub struct Authors {
     priv site: str,
     priv known: Map<str, Option<bs.accounts.Account>>,
+    priv verdicts: Map<str, bs.signing.Verdict>,
 }
 
-pub fn Authors.new(site: str) -> Authors { Authors { site: site.clone(), known: Map.new() } }
+pub fn Authors.new(site: str) -> Authors { Authors { site: site.clone(), known: Map.new(), verdicts: Map.new() } }
+
+/// Checks the signatures of these commits, for [[commit_shape]] and [[payload_commit]]. Without it they say that nobody did.
+pub fn Authors.check(mut a: Authors, git: bs.vcs.Repository, commits: [bs.vcs.Commit]) needs { bs.signing.Signatures, bs.vcs.VersionControl } fails { bs.work.Failure } {
+    let ids = [c.id for c in commits if c.signature is .Some(_)]
+    let from: u64 = 0
+    while from < ids.len() {
+        // slice: a list, and never more than there are.
+        let some = ids[from..std.num.min(from + bs.vcs.MAX_COMMITS, ids.len())].to_vec()
+        let proofs = bs.vcs.VersionControl.proofs(git, some.clone()) catch { e => fail bs.work.Failure.Git { reason: "$e" } }
+        let verdicts = bs.signing.Signatures.judge(proofs)?
+        for i in 0..some.len() { a.verdicts.insert(some[i].hex(), verdicts[i].clone()) }
+        from += some.len()
+    }
+}
+
+/// What [[Authors.check]] found out about `c`.
+pub fn Authors.verification(a: Authors, c: bs.vcs.Commit) -> Verification {
+    if a.verdicts.lookup(c.id.hex()) is .Some(verdict) { verification(c, verdict) } else { verification_of(c.signature) }
+}
 
 /// The account with this confirmed address, or whose address here it is, see [[noreply_address]].
 pub fn Authors.account(mut a: Authors, email: str) -> Option<bs.accounts.Account> needs { bs.accounts.Accounts } fails { bs.accounts.Problem } {
@@ -411,7 +523,7 @@ pub fn commit_shape(r: bs.repositories.Repository, c: bs.vcs.Commit, mut authors
         commit: RepoCommit {
             url, author: commit_user(c.author), committer: commit_user(c.committer), message: c.message.lossy(),
             tree: CommitMeta { url: "$api/git/trees/${c.tree.hex()}", sha: c.tree.hex(), created: when },
-            verification: if verify { .Some(verification_of(c.signature)) } else { .None },
+            verification: if verify { .Some(authors.verification(c)) } else { .None },
             message_cut: if c.is_cut { .Some(true) } else { .None },
         },
         author: authors.find(c.author.email.lossy())?, committer: authors.find(c.committer.email.lossy())?,
@@ -428,7 +540,7 @@ pub fn payload_commit(r: bs.repositories.Repository, c: bs.vcs.Commit, mut autho
     PayloadCommit {
         id: c.id.hex(), message: c.message.lossy(), url: "${page_url(authors.site, r)}/commit/${c.id.hex()}",
         author: payload_user(c.author, mut authors)?, committer: payload_user(c.committer, mut authors)?,
-        verification: verification_of(c.signature), timestamp: person_time(c.committer), added: .None, removed: .None, modified: .None,
+        verification: authors.verification(c), timestamp: person_time(c.committer), added: .None, removed: .None, modified: .None,
     }
 }
 

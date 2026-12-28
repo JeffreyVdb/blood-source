@@ -1,0 +1,192 @@
+/// Giving a repository to somebody else: at once where one may create repositories oneself, and otherwise as an offer that
+/// waits until the receiver accepts it. An offer changes nothing.
+namespace bs.repositories
+
+/// How long an offer waits for an answer.
+pub const OFFER_DAYS: i64 = 14
+/// So that nobody fills the list of somebody else.
+priv const MOST_FROM_ONE: i64 = 20
+priv const MOST_FOR_ONE: i64 = 100
+
+/// A repository that waits to be accepted. It has nothing of what is in the repository.
+@derive(Eq, Show, sql.Row)
+pub struct Offer {
+    /// Never used again, even for the same repository and receiver.
+    pub id: i64,
+    pub repository_id: i64,
+    /// Its names as they are now.
+    pub owner: str,
+    pub name: str,
+    pub is_private: bool,
+    pub sender_id: i64,
+    pub sender: str,
+    pub receiver_id: i64,
+    pub receiver: str,
+    pub created_at: i64,
+    pub ends_at: i64,
+}
+
+/// What came of giving a repository away.
+@derive(Eq, Show)
+pub struct Transferred {
+    pub repository: Repository,
+    /// It waits for the receiver, and nothing has changed yet.
+    pub is_offered: bool,
+}
+
+/// End offers for good, even if the clock goes back later. The scheduler calls this when it checks the clock,
+/// and an answer checks again before its transaction, so refusing a late answer cannot roll expiry back.
+pub fn expire_offers() needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let over = bs.db.aged_or_error(OFFER_DAYS * DAY_MS)?
+    if over > 0 && sql"SELECT EXISTS (SELECT 1 FROM transfers WHERE ends_at <= $over)".scalar<i64>()? == 1 {
+        let _ = sql"DELETE FROM transfers WHERE ends_at <= $over".exec()?
+    }
+}
+
+/// A row is an offer that can still be answered. A condition follows it.
+priv fn select_offers() -> sql.Query {
+    sql"SELECT t.id, t.repository_id, o.name AS owner, r.name, r.is_private, t.sender_id, s.name AS sender, t.receiver_id, a.name AS receiver, t.created_at, t.ends_at
+        FROM transfers t JOIN repositories r ON r.id = t.repository_id JOIN accounts o ON o.id = r.owner_id
+        JOIN accounts s ON s.id = t.sender_id JOIN accounts a ON a.id = t.receiver_id
+        WHERE r.deleted_at IS NULL"
+}
+
+priv fn offer_on(id: i64) -> Option<Offer> needs { sql.Db } fails { Failure } {
+    sql"${select_offers()} AND r.id = $id".query_opt<Offer>() catch { e => fail Failure.Database(e) }
+}
+
+priv fn offered_as(owner: str, name: str) -> Option<i64> needs { sql.Db } fails { Failure } {
+    let found = sql"${select_offers()} AND o.name_key = ${bs.names.key(owner)} AND r.name_key = ${bs.names.key(name)}".query_opt<Offer>() catch { e => fail Failure.Database(e) }
+    if found is .Some(o) { .Some(o.id) } else { .None }
+}
+
+priv fn transfer_in(who: bs.access.Subject, id: i64, receiver: str, teams: Vec<i64>) -> Transferred needs { sql.Db, std.sys.Clock } fails { Failure } {
+    let before = allowed(who, id, .OwnRepository)?
+    if offer_on(id)? is .Some(_) { fail Failure.OfferedAlready }
+    let owner = find_owner(who, receiver)?
+    // An administrator of the site could create repositories for anybody, but nobody gets one without being asked.
+    let is_direct = owner.kind == "organisation" || doer(who) == .Some(owner.id) || who.is_operator()
+    let verdict = may_create(who, owner)
+    if verdict == .Hide { fail Failure.NoSuchAccount }
+    if verdict is .Refuse(reason) && reason != .Permission { fail Failure.Refused(reason) }
+    if owner.id == before.owner_id { return Transferred { repository: before, is_offered: false } }
+    if is_direct && verdict == .Allow {
+        require_teams(who, owner, teams)?
+        return Transferred { repository: hand_over(who, before, owner.id, teams)?, is_offered: false }
+    }
+    if !teams.is_empty() { fail Failure.NoTeams }
+    let .Some(sender) = doer(who) else { fail Failure.Refused(.Permission) }
+    let (to, at) = (owner.id, now())
+    let from = bs.db.waits_from_or_error() catch { e => fail Failure.Database(e) }
+    if count(sql"SELECT count(*) FROM transfers WHERE sender_id = $sender")? >= MOST_FROM_ONE { fail Failure.TooManyOffers { most: MOST_FROM_ONE.to_u64() } }
+    if count(sql"SELECT count(*) FROM transfers WHERE receiver_id = $to")? >= MOST_FOR_ONE { fail Failure.TooManyOffers { most: MOST_FOR_ONE.to_u64() } }
+    let _ = run(sql"INSERT INTO transfers (repository_id, receiver_id, sender_id, created_at, ends_at) VALUES ($id, $to, $sender, $at, ${from + OFFER_DAYS * DAY_MS})")?
+    note("offered", id, who, std.json.encode(Offered { receiver: to }))?
+    Transferred { repository: before, is_offered: true }
+}
+
+@derive(std.Json)
+priv struct Offered { receiver: i64 }
+
+priv fn count(q: sql.Query) -> i64 needs { sql.Db } fails { Failure } { q.scalar<i64>() catch { e => fail Failure.Database(e) } }
+
+/// Only the owners of an organisation say which repositories its teams have.
+priv fn require_teams(who: bs.access.Subject, owner: Owner, teams: Vec<i64>) needs { sql.Db } fails { Failure } {
+    if teams.is_empty() { return }
+    if owner.kind != "organisation" { fail Failure.NoTeams }
+    if bs.access.decide(who, .AdminOrganisation, .Organisation(facts_of(owner))) != .Allow { fail Failure.NoTeams }
+    for t in teams { if count(sql"SELECT count(*) FROM teams WHERE id = $t AND organisation_id = ${owner.id}")? == 0 { fail Failure.NoSuchTeam } }
+}
+
+/// The change itself. Whoever calls it has asked for all rights.
+priv fn hand_over(who: bs.access.Subject, before: Repository, to: i64, teams: Vec<i64>) -> Repository needs { sql.Db, std.sys.Clock } fails { Failure } {
+    let id = before.id
+    // Whoever owns it needs no permission besides.
+    let _ = run(sql"DELETE FROM collaborators WHERE repository_id = $id AND account_id = $to")?
+    let _ = run(sql"DELETE FROM transfers WHERE repository_id = $id")?
+    let _ = run(sql"DELETE FROM team_repositories WHERE repository_id = $id")?
+    for t in teams { let _ = run(sql"INSERT INTO team_repositories (team_id, repository_id, created_at) VALUES ($t, $id, ${now()}) ON CONFLICT DO NOTHING")? }
+    let after = move_to(who, before, to, before.name, "transferred")?
+    look_after_makers(who, .At(.Repository(id)))?
+    for_owner(try bs.protection.forget_roles(id))?
+    for_owner(try bs.merges.on_transferred(id, doer(who)))?
+    for_owner(try bs.actions.on_transferred(id))?
+    after
+}
+
+/// The account that an offer goes to, as `who` stands to it, if `who` may answer it. Administrators of the site answer for
+/// organisations, but not for people.
+priv fn receiver_of(who: bs.access.Subject, o: Offer) -> Option<Owner> needs { sql.Db } fails { Failure } {
+    let owner = find_owner(who, o.receiver) catch { Failure.NoSuchAccount => return .None, e => fail e }
+    let verdict = if owner.kind == "organisation" { may_create(who, owner) }
+        else { bs.access.decide(who, .WriteOwnAccount, .Account { id: owner.id, belongs_to: owner.belongs_to }) }
+    if verdict is .Refuse(.TokenScope { needs }) { fail Failure.Refused(.TokenScope { needs }) }
+    if verdict == .Allow { .Some(owner) } else { .None }
+}
+
+/// The offer that `who` may answer, and the repository as its sender may still give it away. Fails as if there were none, unless
+/// `who` owns the repository and knows of the offer anyway.
+priv fn to_answer(who: bs.access.Subject, id: i64) -> (Offer, Repository) needs { sql.Db } fails { Failure } {
+    let found = sql"${select_offers()} AND t.id = $id".query_opt<Offer>() catch { e => fail Failure.Database(e) }
+    let .Some(o) = found else { fail Failure.NotFound }
+    if receiver_of(who, o)? is .None {
+        let _ = allowed(who, o.repository_id, .OwnRepository) catch { Failure.Refused(_) => fail Failure.NotFound, e => fail e }
+        fail Failure.Refused(.Permission)
+    }
+    let .Some(r) = still_given(o)? else { fail Failure.NotFound }
+    (o, r)
+}
+
+/// The repository, if whoever offered it may still do that.
+priv fn still_given(o: Offer) -> Option<Repository> needs { sql.Db } fails { Failure } {
+    let found = bs.accounts.subject_for(.None, o.sender_id) catch {
+        bs.accounts.Problem.Database(e) => fail Failure.Database(e),
+        // `subject_for` asks for nobody here, so nothing else comes. If it does, the offer waits.
+        e => fail Failure.Storage { reason: "could not ask for the sender of an offer: ${e.code()}" },
+    }
+    let .Some(sender) = found else { return .None }
+    let r = allowed(sender, o.repository_id, .OwnRepository) catch { Failure.Refused(_) | Failure.NotFound => return .None, e => fail e }
+    .Some(r)
+}
+
+priv fn accept_in(who: bs.access.Subject, id: i64) -> Option<Repository> needs { sql.Db, std.sys.Clock } fails { Failure } {
+    let (o, before) = to_answer(who, id)?
+    // Refusal and withdrawal stay possible while the clock is in doubt. An attempt to accept then
+    // ends the offer for good. Report it as gone only after the transaction has committed.
+    let valid = bs.db.within_offer(o.created_at, o.ends_at) catch { e => fail Failure.Database(e) }
+    if !valid {
+        end_offer(who, o, "offer-ended")?
+        return .None
+    }
+    .Some(hand_over(who, before, o.receiver_id, [])?)
+}
+
+priv fn refuse_in(who: bs.access.Subject, id: i64) -> i64 needs { sql.Db, std.sys.Clock } fails { Failure } {
+    let (o, _) = to_answer(who, id)?
+    end_offer(who, o, "refused")?
+    o.repository_id
+}
+
+priv fn take_back_in(who: bs.access.Subject, id: i64, offer: i64) needs { sql.Db, std.sys.Clock } fails { Failure } {
+    let _ = allowed(who, id, .OwnRepository)?
+    let .Some(o) = offer_on(id)? else { fail Failure.NotFound }
+    if o.id != offer { fail Failure.NotFound }
+    end_offer(who, o, "offer-ended")?
+}
+
+priv fn end_offer(who: bs.access.Subject, o: Offer, kind: str) needs { sql.Db, std.sys.Clock } fails { Failure } {
+    let _ = run(sql"DELETE FROM transfers WHERE id = ${o.id}")?
+    note(kind, o.repository_id, who, "{}")?
+}
+
+/// What waits for an answer of `who`: offers to them, to the agents they look after, and to organisations where they may create
+/// repositories.
+priv fn list_offers(who: bs.access.Subject) -> Vec<Offer> needs { sql.Db } fails { Failure } {
+    let .Some(me) = doer(who) else { return [] }
+    let rows = sql"${select_offers()} AND (t.receiver_id = $me OR a.owner_id = $me
+            OR EXISTS (SELECT 1 FROM organisation_members m WHERE m.organisation_id = t.receiver_id AND m.account_id = $me AND m.role IN ('owner', 'writer')))
+        ORDER BY t.created_at, r.id".query_as<Offer>() catch { e => fail Failure.Database(e) }
+    let out: Vec<Offer> = []
+    for o in rows { if receiver_of(who, o)? is .Some(_) && still_given(o)? is .Some(_) { out.push(o.clone()) } }
+    out
+}
