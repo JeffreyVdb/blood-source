@@ -13553,3 +13553,365 @@ msgid "There can be {count} webhook here at most. Delete it to add another."
 msgid_plural "There can be {count} webhooks here at most. Delete one to add another."
 msgstr[0] ""
 msgstr[1] ""
+
+#. Tab of a repository: pages that people write together.
+msgctxt "repository.wiki"
+msgid "Wiki"
+msgstr ""
+
+#. Title of the wiki of a repository.
+msgctxt "wiki.title"
+msgid "Wiki"
+msgstr ""
+
+#. Button above a page of a wiki. A verb.
+msgctxt "wiki.edit"
+msgid "Edit"
+msgstr ""
+
+#. Button above a page of a wiki: who changed it and when.
+msgctxt "wiki.history"
+msgid "History"
+msgstr ""
+
+#. Button, and title of the page behind it: writes a new page of a wiki.
+msgctxt "wiki.newPage"
+msgid "New page"
+msgstr ""
+
+#. Name of a menu that shows only three dots.
+msgctxt "wiki.more"
+msgid "More about this page"
+msgstr ""
+
+#. In the menu of a page, above the address of the wiki for Git. A verb.
+msgctxt "wiki.clone"
+msgid "Clone the wiki"
+msgstr ""
+
+#. Button, and title of the question that follows.
+msgctxt "wiki.deletePage"
+msgid "Delete this page"
+msgstr ""
+
+#. {title} is the title of a page.
+msgctxt "wiki.deleteAbout"
+msgid "“{title}” will be gone from the wiki. Its history stays, so its text can still be read."
+msgstr ""
+
+msgctxt "wiki.deleted"
+msgid "The page is deleted."
+msgstr ""
+
+#. <id/> is the short id of a commit.
+msgctxt "wiki.earlier"
+msgid "This is an earlier version, <id/>. <link>Read the current one</link>."
+msgstr ""
+
+#. {size} is a size such as 3 MB.
+msgctxt "wiki.notShown"
+msgid "This page is too large to be shown here, or it is not text. It has {size}."
+msgstr ""
+
+msgctxt "wiki.noText"
+msgid "This page has no text yet."
+msgstr ""
+
+#. Below a page. <time/> is a time such as “3 days ago”.
+msgctxt "wiki.lastChanged"
+msgid "Last changed by <person/> <time/>"
+msgstr ""
+
+#. Name of the part beside every page of a wiki, which people write themselves.
+msgctxt "wiki.sidebar"
+msgid "Sidebar"
+msgstr ""
+
+msgctxt "wiki.editSidebar"
+msgid "Edit the sidebar"
+msgstr ""
+
+#. The part below every page of a wiki, which people write themselves.
+msgctxt "wiki.editFooter"
+msgid "Edit the footer"
+msgstr ""
+
+#. Heading above the list of all pages of a wiki.
+msgctxt "wiki.pages"
+msgid "Pages"
+msgstr ""
+
+#. In the list of commands: leads to the list of all pages of a wiki.
+msgctxt "wiki.allPages"
+msgid "All pages"
+msgstr ""
+
+#. Link below the list of pages. It leads to the list of all, which says who changed each last.
+msgctxt "wiki.allOf"
+msgid "The only page, with its last change"
+msgid_plural "All {count} pages, with their last changes"
+msgstr[0] ""
+msgstr[1] ""
+
+#. Headline of a wiki in which nobody has written yet.
+msgctxt "wiki.emptyTitle"
+msgid "A wiki without pages"
+msgstr ""
+
+#. Home is the name of the page and stays as it is.
+msgctxt "wiki.emptyAbout"
+msgid "A place for what does not belong in the code: how things are done here, notes and guides. The first page is called Home."
+msgstr ""
+
+msgctxt "wiki.emptyForReaders"
+msgid "Nobody has written a page yet."
+msgstr ""
+
+#. A verb, on a button.
+msgctxt "wiki.writeFirst"
+msgid "Write the first page"
+msgstr ""
+
+#. Above an address for Git.
+msgctxt "wiki.orPush"
+msgid "Or push pages with Git:"
+msgstr ""
+
+msgctxt "wiki.missing"
+msgid "There is no page with this title."
+msgstr ""
+
+msgctxt "wiki.notThen"
+msgid "This page was not there yet in this version of the wiki."
+msgstr ""
+
+#. A verb, on a button: the page is not there yet.
+msgctxt "wiki.writeIt"
+msgid "Write this page"
+msgstr ""
+
+#. A link after wiki.missing. It leads to the history of a page that may have been deleted.
+msgctxt "wiki.wasThere"
+msgid "Look whether there was one"
+msgstr ""
+
+#. A verb, on a button.
+msgctxt "wiki.openFile"
+msgid "Open the file"
+msgstr ""
+
+#. {title} is the title of a page.
+msgctxt "wiki.historyOf"
+msgid "History of “{title}”"
+msgstr ""
+
+#. A verb, on a button.
+msgctxt "wiki.toPage"
+msgid "Read the page"
+msgstr ""
+
+msgctxt "wiki.gone"
+msgid "The page is not there any more. Each version can still be read."
+msgstr ""
+
+#. In place of the message of a change that has none.
+msgctxt "wiki.noMessage"
+msgid "No message"
+msgstr ""
+
+msgctxt "wiki.notAll"
+msgid "There was not enough time to find all changes."
+msgstr ""
+
+#. Name of the links to older changes.
+msgctxt "wiki.pagesOfHistory"
+msgid "Pages of the history"
+msgstr ""
+
+#. Leads to the newest changes.
+msgctxt "wiki.newest"
+msgid "Newest"
+msgstr ""
+
+#. Leads to older changes.
+msgctxt "wiki.older"
+msgid "Older"
+msgstr ""
+
+#. Title of the page that changes a page of a wiki. A verb.
+msgctxt "wiki.editTitle"
+msgid "Edit “{title}”"
+msgstr ""
+
+msgctxt "wiki.notHere"
+msgid "This page is too large to be changed here, or it is not text. Clone the wiki and change it with Git."
+msgstr ""
+
+msgctxt "wiki.enterTitle"
+msgid "Enter a title."
+msgstr ""
+
+#. Label of the field for the title of a page.
+msgctxt "wiki.pageTitle"
+msgid "Title"
+msgstr ""
+
+#. Label of the field for the text of a page.
+msgctxt "wiki.text"
+msgid "Text"
+msgstr ""
+
+msgctxt "wiki.textHint"
+msgid "Markdown. Two square brackets on each side of a title make a link to that page."
+msgstr ""
+
+#. Label of the field for a message that is shown in the history.
+msgctxt "wiki.message"
+msgid "What you changed"
+msgstr ""
+
+msgctxt "wiki.messageHint"
+msgid "Can stay empty. It is shown in the history."
+msgstr ""
+
+#. A verb, on a button.
+msgctxt "wiki.save"
+msgid "Save the page"
+msgstr ""
+
+#. A verb, on a button.
+msgctxt "wiki.saveAsNew"
+msgid "Save as a new page"
+msgstr ""
+
+msgctxt "wiki.goneMeanwhile"
+msgid "Somebody deleted this page or changed its title while you were writing. Nothing of yours is lost: you can save it as a new page."
+msgstr ""
+
+#. In the list of settings of a repository.
+msgctxt "repository-settings.wiki"
+msgid "Wiki"
+msgstr ""
+
+#. Heading above the settings of a wiki.
+msgctxt "wiki-settings.rules"
+msgid "Pages of this repository"
+msgstr ""
+
+#. Something that is on or off.
+msgctxt "wiki-settings.on"
+msgid "Wiki"
+msgstr ""
+
+msgctxt "wiki-settings.onHint"
+msgid "When it is off, nobody can read it, also not with Git. Its pages stay and are there again when you switch it on."
+msgstr ""
+
+#. Something that is on or off.
+msgctxt "wiki-settings.open"
+msgid "Everybody may write"
+msgstr ""
+
+msgctxt "wiki-settings.openHint"
+msgid "Everybody who is signed in and can read the wiki may change its pages. Otherwise only those who may write to the repository."
+msgstr ""
+
+#. Label of a field for a web address.
+msgctxt "wiki-settings.address"
+msgid "Address of a wiki elsewhere"
+msgstr ""
+
+msgctxt "wiki-settings.addressHint"
+msgid "The tab leads there. Leave it empty to use the wiki that is here."
+msgstr ""
+
+#. Label of a field: the branch in Git that has the pages of the wiki.
+msgctxt "wiki-settings.branch"
+msgid "Branch"
+msgstr ""
+
+msgctxt "wiki-settings.branchHint"
+msgid "The pages are on this branch of the wiki’s Git repository. To choose another one, push it first."
+msgstr ""
+
+msgctxt "wiki-settings.saved"
+msgid "The settings of the wiki are saved."
+msgstr ""
+
+msgctxt "wiki-settings.archived"
+msgid "This repository is archived, so its wiki cannot be changed. Unarchive it first."
+msgstr ""
+
+#. Heading and button. A verb.
+msgctxt "wiki-settings.remove"
+msgid "Delete the wiki"
+msgstr ""
+
+msgctxt "wiki-settings.removeAbout"
+msgid "All pages and their history are deleted. The repository stays as it is."
+msgstr ""
+
+msgctxt "wiki-settings.removeConfirm"
+msgid "Nobody can read the pages any more. You can restore the wiki here for 30 days."
+msgstr ""
+
+msgctxt "wiki-settings.removed"
+msgid "The wiki is deleted."
+msgstr ""
+
+#. Heading above a list.
+msgctxt "wiki-settings.deletedOnes"
+msgid "Deleted wikis"
+msgstr ""
+
+msgctxt "wiki-settings.deletedAbout"
+msgid "If you restore one, the wiki that is here now takes its place in this list."
+msgstr ""
+
+msgctxt "wiki-settings.restored"
+msgid "The wiki is restored."
+msgstr ""
+
+#. What a webhook can send.
+msgctxt "hooks.eventWiki"
+msgid "Wiki pages"
+msgstr ""
+
+#. Below hooks.eventWiki.
+msgctxt "hooks.eventWikiHint"
+msgid "When somebody writes, changes, renames or deletes one here. Not for pushes with Git."
+msgstr ""
+
+msgctxt "errors.no-such-page"
+msgid "This wiki has no such page."
+msgstr ""
+
+msgctxt "errors.page-exists"
+msgid "There is a page with this title already."
+msgstr ""
+
+msgctxt "errors.bad-page-title"
+msgid "A title needs letters, digits or signs, all on one line."
+msgstr ""
+
+msgctxt "errors.long-page-title"
+msgid "This title is too long for the name of a file. Shorten it. Letters outside a to z need more room."
+msgstr ""
+
+msgctxt "errors.reserved-page-title"
+msgid "The wiki itself uses this name. Choose another title."
+msgstr ""
+
+#. {size} is a size such as 1 MB.
+msgctxt "errors.page-too-large"
+msgid "A page can have at most {size} here. Larger ones can be pushed with Git."
+msgstr ""
+
+#. {most} is a number.
+msgctxt "errors.bad-wiki-address"
+msgid "The address has to begin with https:// or http://, with at most {most} characters, no spaces and no name before an @."
+msgstr ""
+
+msgctxt "errors.outdated.page"
+msgid "Somebody else has changed this page. Look at it again and retry."
+msgstr ""

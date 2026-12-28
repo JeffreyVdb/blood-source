@@ -89,6 +89,10 @@ export function MarkdownEditor(props: {
   people?: Someone[];
   /** No files can come into it: nothing would keep those of such a text. */
   noFiles?: boolean;
+  /** Nobody is told of names in it, and `#1` is no link there: nothing is suggested. */
+  noMentions?: boolean;
+  /** What it will look like, where that is not what it would be in an issue. */
+  render?: (text: string) => Promise<string>;
   ref?: (writing: Writing) => void;
 }) {
   const id = createUniqueId();
@@ -130,7 +134,7 @@ export function MarkdownEditor(props: {
     setHtml(text.trim() ? undefined : '');
     if (!text.trim()) return;
     try {
-      const rendered = await getRendered(props.repo, text);
+      const rendered = await (props.render?.(text) ?? getRendered(props.repo, text));
       if (field.value === text) setHtml(rendered);
     } catch (error) {
       setWrong(inWords(error));
@@ -239,6 +243,7 @@ export function MarkdownEditor(props: {
     setFound([]);
   };
   const suggest = () => {
+    if (props.noMentions) return;
     const now =
       field.selectionStart === field.selectionEnd
         ? mentionAt(field.value, field.selectionStart)
@@ -455,7 +460,7 @@ export function MarkdownEditor(props: {
           readonly={props.busy}
           aria-invalid={props.error ? 'true' : undefined}
           aria-describedby={note()}
-          aria-autocomplete="list"
+          aria-autocomplete={props.noMentions ? undefined : 'list'}
           aria-controls={isOpen() ? id : undefined}
           aria-activedescendant={isOpen() ? `${id}-${at()}` : undefined}
           onInput={() => {

@@ -78,13 +78,31 @@ A **`File`** says what it is in `what`. Only `text` and `pointer` have `code`. A
 | `/board` | `board` | `columns`, `unplaced`, `stored`, `editable`: see [The board](#the-board) |
 | `/projects`, `/projects/...` | none | 307 to `/board`, as Forgejo's addresses of projects |
 | `/issues/...`, `/labels`, `/milestones` | `issues` and others | [Issues, labels and milestones](#issues-labels-and-milestones) |
+| `/wiki`, `/wiki/...` | `wiki` | [The wiki](#the-wiki) |
+| `/wiki/raw/...` | none | Files of the wiki as they are, by the same rules as `/raw/...` |
 | `/settings/...` | `settings` | `section`, `sections`, and what the section shows: see [Settings](#settings-and-administration) |
 
 The pages outside repositories are [below](#people-organisations-and-exploring), and settings and administration have [their own part](#settings-and-administration).
 
-`repo.has` says which parts a repository has: `issues`, `merge_requests`, `board`. The tab of the board is there only with `board`, and the address answers 404 without it.
+`repo.has` says which parts a repository has: `issues`, `merge_requests`, `board`, `wiki`. If the wiki is on another server, `repo.wiki_address` says where, and the tab leads there. The tab of the board is there only with `board`, and the address answers 404 without it.
 
 `/actions` and `/releases` belong to later work. Nothing links there yet.
+
+### The wiki
+
+Every address has the same shape, [`shapes-wiki.ts`](../web/src/api/shapes-wiki.ts), and `view` says what it is about. [WIKI.md](WIKI.md) explains pages and titles.
+
+| Address below `/{owner}/{repo}/wiki` | `view` |
+|---|---|
+| (nothing), `/{page}`, and `?rev={commit}` for an earlier version | `page` with `shown`, `sidebar`, `footer`, `images`; `empty` if there are no pages at all; `missing`; `file` for a file that is no page |
+| `/_pages` | `pages` with `list`: all pages, each with its last change |
+| `/_new`, `/{page}?action=_new` | `new` |
+| `/{page}?action=_edit` | `edit` with `shown` and `text`. Without `text`, the page is too large for here, or no text |
+| `/{page}?action=_revision`, `&skip=` | `history`, 100 changes at a time, across changes of the title. It is there for deleted pages too |
+
+- A page that is not there answers 200 with `missing`, because the answer has the pages beside it. A wiki that somebody may not read, or that is off, answers 404 like a repository that is not there. `_new` and `_edit` answer what saving would to whoever may not write.
+- `titles` has the first 500 pages by name, for the list beside a page, and `total` counts all.
+- The editor sends the `sha` of the text that it began with. After 409 it shows what somebody else saved beside one's own text. If the page is gone, it offers to save a new one. What is typed stays in the browser until it is saved.
 
 ### Commits, diffs, branches and tags
 
@@ -308,7 +326,7 @@ To add an error, write a variant and its arm in `server/src/errors/codes.blood`,
 
 | Address | `page` | Sections |
 |---|---|---|
-| `/{owner}/{repo}/settings` | `settings` | `general` (`facts`, `branches`), `issues` (issues, board and merge requests on or off), `merging` (`merging`), `branches` (`rules`, and the names of `checks` that were reported), `people` (`collaborators`), `large-files` (`large_files`, `locks`, `history`, `setup`, as [the API](LARGE-FILES.md) has them), `hooks` ([below](#webhooks)), `danger` (`receivers`: who the repository can go to, for its owner). `sections` names those that this person may see |
+| `/{owner}/{repo}/settings` | `settings` | `general` (`facts`, `branches`), `issues` (issues, board and merge requests on or off), `merging` (`merging`), `branches` (`rules`, and the names of `checks` that were reported), `people` (`collaborators`), `wiki` (`wiki`: on or off, `address`, `open`, `branch`, and those `deleted` that can come back), `large-files` (`large_files`, `locks`, `history`, `setup`, as [the API](LARGE-FILES.md) has them), `hooks` ([below](#webhooks)), `danger` (`receivers`: who the repository can go to, for its owner). `sections` names those that this person may see |
 | `/user/settings` | `account-settings` | `profile`, `emails`, `sign-in` (provider, password, sessions), `tokens`, `keys`, `agents`, `hooks`, `deleted`. `/agents/{name}` is `agent` |
 | `/admin` | `admin` | `people` (`?q=`, `?state=administrators`, `disabled` or `agents`), `invitations`, `repositories` (`?q=`, `?state=deleted`), `hooks`, `tasks` (`?state=failed`, `running` or `waiting`), `server`. `/people/{name}` is `person` |
 

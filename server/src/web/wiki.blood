@@ -68,10 +68,7 @@ pub fn handle(mut call: httpd.Call, wide_id: u32) needs { bs.web.Services } fail
             bs.web.from_repositories(try bs.repositories.Repositories.delete_wiki(at.who, at.it.id))?
             bs.web.reply_nothing(mut call)?
         },
-        DELETED => {
-            let all = bs.web.from_repositories(try bs.repositories.Repositories.deleted_wikis(at.who, at.it.id))?
-            bs.web.reply_json(mut call, 200, [Deleted { id: w.id, deleted_at: bs.web.time_text(w.deleted_at), purge_after: bs.web.time_text(w.purge_after) } for w in all])?
-        },
+        DELETED => bs.web.reply_json(mut call, 200, deleted_of(at.who, at.it.id)?)?,
         UNDELETE => {
             bs.web.from_repositories(try bs.repositories.Repositories.restore_wiki(at.who, at.it.id, bs.web.number(call, "id")?))?
             bs.web.reply_nothing(mut call)?
@@ -86,7 +83,14 @@ pub fn handle(mut call: httpd.Call, wide_id: u32) needs { bs.web.Services } fail
 }
 
 @derive(std.Json)
-priv struct Deleted { id: i64, deleted_at: str, purge_after: str }
+pub struct Deleted { pub id: i64, pub deleted_at: str, pub purge_after: str }
+
+/// The wikis of the repository that can still come back.
+pub fn deleted_of(who: bs.access.Subject, id: i64) -> Vec<Deleted> needs { bs.repositories.Repositories } fails { bs.web.Refusal } {
+    let all = bs.web.from_repositories(try bs.repositories.Repositories.deleted_wikis(who, id))?
+    [Deleted { id: w.id, deleted_at: bs.web.time_text(w.deleted_at), purge_after: bs.web.time_text(w.purge_after) } for w in all]
+}
+
 @derive(std.Json)
 priv struct TextSent { text: str }
 @derive(std.Json)

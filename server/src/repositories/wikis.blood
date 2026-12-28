@@ -101,6 +101,12 @@ priv fn restore_wiki_in(who: bs.access.Subject, id: i64, wiki: i64) needs { sql.
 }
 
 /// The branch whose files are the pages. It has to be there, unless the wiki is empty.
+priv fn check_wiki_branch(who: bs.access.Subject, id: i64, branch: str) needs { sql.Db } fails { Failure } {
+    if !is_branch_name(branch) { fail Failure.BadBranch }
+    // A wiki that is off has its branches too.
+    if wiki_in(who, allowed(who, id, .AdminRepository)?)? is .Some(wiki) { require_branch(wiki.id, branch)? }
+}
+
 priv fn set_wiki_branch(who: bs.access.Subject, id: i64, branch: str) needs { sql.Db, Storage, Locks, bs.secrets.Secrets, std.sys.Clock } fails { Failure } {
     if !is_branch_name(branch) { fail Failure.BadBranch }
     let r = allowed(who, id, .AdminRepository)?

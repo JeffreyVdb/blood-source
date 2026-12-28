@@ -116,6 +116,17 @@ export default function RepoFrame(props: RouteSectionProps) {
         keys: 'g o',
       });
     }
+    if (now.has.wiki) {
+      const elsewhere = now.wiki_address;
+      list.push({
+        words: t.wiki,
+        icon: 'wiki',
+        to: elsewhere ?? `${at}/wiki`,
+        elsewhere: elsewhere !== undefined,
+        current: !elsewhere && /^\/wiki(\/|$)/.test(rest),
+        keys: 'g w',
+      });
+    }
     if (now.permission === 'admin' || now.permission === 'owner') {
       list.push({
         words: t.settings,
@@ -132,12 +143,12 @@ export default function RepoFrame(props: RouteSectionProps) {
     const now = repo();
     if (!now) return [];
     const group = `${now.owner}/${now.name}`;
-    const pages: Action[] = tabs().map(({ words, icon, to, keys }) => ({
+    const pages: Action[] = tabs().map(({ words, icon, to, keys, elsewhere }) => ({
       words,
       group,
       icon,
-      to,
       keys,
+      ...(elsewhere ? { run: () => window.location.assign(to) } : { to }),
     }));
     if (now.empty) return pages;
     return [

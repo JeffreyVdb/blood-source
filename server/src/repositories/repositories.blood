@@ -242,6 +242,8 @@ pub service Repositories {
     /// `wiki` is one of `deleted_wikis`. The one that is there now is deleted instead.
     fn restore_wiki(who: bs.access.Subject, id: i64, wiki: i64) fails { Failure };
     fn set_wiki_branch(who: bs.access.Subject, id: i64, branch: str) fails { Failure };
+    /// Fails as `set_wiki_branch` would, and changes nothing.
+    fn check_wiki_branch(who: bs.access.Subject, id: i64, branch: str) fails { Failure };
     /// Those that `who` may read. An unknown owner has none.
     fn list(who: bs.access.Subject, filter: Filter) -> Listing fails { Failure };
 
@@ -303,6 +305,7 @@ pub layer Repositories.Live: Repositories needs { sql.Db, Storage, Locks, bs.sec
         write({ tx => provide { sql.InTx(tx) } { restore_wiki_in(who, id, wiki)? } })?
     }
     fn set_wiki_branch(who: bs.access.Subject, id: i64, branch: str) fails { Failure } { set_wiki_branch(who, id, branch)? }
+    fn check_wiki_branch(who: bs.access.Subject, id: i64, branch: str) fails { Failure } { check_wiki_branch(who, id, branch)? }
     fn list(who: bs.access.Subject, filter: Filter) -> Listing fails { Failure } { list_visible(who, filter)? }
     fn create(who: bs.access.Subject, new: New) -> Repository fails { Failure } { create_new(who, new)? }
     fn update(who: bs.access.Subject, id: i64, change: Change) -> Repository fails { Failure } { change_settings(who, id, change)? }

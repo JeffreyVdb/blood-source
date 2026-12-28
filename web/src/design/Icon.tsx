@@ -10,6 +10,7 @@ export type IconName =
   | 'issue'
   | 'tag'
   | 'repo'
+  | 'wiki'
   | 'folder'
   | 'file'
   | 'program'

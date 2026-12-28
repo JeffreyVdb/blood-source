@@ -24,7 +24,9 @@ export interface Repo {
   tags: number;
   pushed_at: string | null;
   /** Which parts it has. There is no link to one that is switched off. */
-  has: { issues: boolean; merge_requests: boolean; board: boolean };
+  has: { issues: boolean; merge_requests: boolean; board: boolean; wiki: boolean };
+  /** Where its wiki is, if that is not here. */
+  wiki_address?: string;
   /** How many are open. */
   open: { issues: number; merge_requests: number };
 }

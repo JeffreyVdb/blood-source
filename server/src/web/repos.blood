@@ -351,6 +351,7 @@ priv fn change(at: bs.web.At, c: bs.repositories.Change, s: bs.settings.Change, 
     let (who, id) = (at.who.clone(), at.it.id)
     if s == (bs.settings.Change {}) && has_actions is .None && wiki_branch == "" { return bs.web.from_repositories(try bs.repositories.Repositories.update(who, id, c))? }
     bs.web.from_work(try bs.settings.Settings.check(who, id, s))?
+    if wiki_branch != "" { bs.web.from_repositories(try bs.repositories.Repositories.check_wiki_branch(who, id, wiki_branch))? }
     let is_archiving = c.is_archived == .Some(true) && at.it.archived_at is .None
     let first = bs.repositories.Change { is_archived: if is_archiving { .None } else { c.is_archived }, ..c.clone() }
     let r = bs.web.from_repositories(try bs.repositories.Repositories.update(who, id, first))?

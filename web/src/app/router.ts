@@ -15,6 +15,7 @@ const loadAdministration = () => import('../features/administration/Administrati
 const loadSource = () => import('../features/source/SourcePage');
 const loadBoard = () => import('../features/board/BoardPage');
 const loadIssues = () => import('../features/issues/IssuesPage');
+const loadWiki = () => import('../features/wiki/WikiPage');
 const loadCommits = () => import('../features/commits/CommitsPage');
 const NotFound = lazy(() => import('../features/not-found/NotFoundPage'));
 
@@ -43,6 +44,8 @@ const REPOSITORY = [
   page('/pulls/:number/files', () => import('../features/merges/MergeFilesPage')),
   page('/labels', () => import('../features/issues/LabelsPage')),
   page('/milestones', () => import('../features/issues/MilestonesPage')),
+  page('/wiki', loadWiki),
+  page('/wiki/*rest', loadWiki),
   page('/licence', () => import('../features/licence/LicencePage')),
   page(
     '/settings/*section',

@@ -62,12 +62,12 @@ it('says what a webhook asked for', () => {
   expect(isIncluded(['issue_label'], 'issues')).toBe(false);
   expect(isIncluded(['issues'], 'issues')).toBe(false);
   expect(isIncluded(['pull_request'], 'pull_request_review_approved')).toBe(true);
-  expect(withoutIncluded(['issues', 'issue_label', 'push', 'wiki'])).toEqual([
+  expect(withoutIncluded(['issues', 'issue_label', 'push', 'from_later'])).toEqual([
     'issues',
     'push',
-    'wiki',
+    'from_later',
   ]);
-  expect(eventInWords('wiki')).toBe('wiki');
+  expect(eventInWords('from_later')).toBe('from_later');
   expect(wantedInWords(['push', 'fork'])).toContain('Pushes');
   expect(wantedInWords(EVERYTHING)).not.toContain('Pushes');
 });
