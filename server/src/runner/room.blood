@@ -1,0 +1,229 @@
+/// Room on the disk that jobs fill. Podman keeps its database there too, and cannot even remove a container when it has no
+/// room to write that down. So a part of the disk is held by a file that no container sees. When the disk is full, this is
+/// what happens before Podman is asked: the containers of the job are ended through their control groups, what they wrote is
+/// deleted without the database, and the file is given up until Podman is done.
+namespace bs.runner
+
+/// What the file holds.
+priv const ROOM_KEPT: u64 = 134_217_728
+/// With less than this, the disk counts as full.
+priv const ROOM_LEFT: u64 = 67_108_864
+priv const ERASE_MS: u64 = 600_000
+
+pub fn Home.reserve(h: Home) -> str { "${h.room}/reserve" }
+
+/// Whether the disk for jobs is full. One that cannot be asked is not.
+pub fn is_short(h: Home) -> bool needs { Host } { free_in(h.room) < ROOM_LEFT }
+
+priv fn free_in(path: str) -> u64 needs { Host } {
+    let name = std.bytes.of_str(path)
+    name.push_byte(0)
+    Sys.free(name.view_of())
+}
+
+/// Makes the file again if it is not there and there is room. Not while somebody cleans up with what it held.
+pub fn keep_reserve(h: Home) needs { Host } {
+    let held = take_lock("${h.root}/room.lock") ?? return
+    if move held is .Some(mine) {
+        make_reserve(h)
+        Held.release(move mine)
+    }
+}
+
+priv fn make_reserve(h: Home) needs { Host } {
+    let path = h.reserve()
+    let had: Option<std.sys.Stat> = try std.sys.Fs.lstat(path)
+    if had is .Some(st) {
+        if st.len == ROOM_KEPT { return }
+        // Somebody ended while it was made.
+        std.sys.Fs.remove(path) ?? ()
+    }
+    if free_in(h.room) < ROOM_KEPT + ROOM_LEFT { return }
+    let words: Vec<str> = ["fallocate", "--length=$ROOM_KEPT", path.clone()]
+    let went = try run_program(Program { words, env: ["PATH=/usr/local/bin:/usr/bin:/bin", "LANG=C.UTF-8"] }, 120_000, 65_536)
+    let is_made = if went is .Ok(o) { o.code == 0 } else { false }
+    // A file system that cannot do this has no reserve. What a job wrote is then still deleted without Podman's database.
+    if !is_made { std.sys.Fs.remove(path) ?? () }
+}
+
+/// [[Podman.clean]], also on a full disk. Answers what could not be removed.
+pub fn clean_up(h: Home, p: Podman, job: Option<u64>, alive: Vec<u64>) -> Vec<str> needs { Host } {
+    if !is_short(h) {
+        let wrong = p.clean(job, alive)
+        // Another job can have filled it in the meantime.
+        if wrong.is_empty() || !is_short(h) {
+            keep_reserve(h)
+            return wrong
+        }
+    }
+    let until = now_ms() + ERASE_MS
+    while now_ms() < until {
+        let held = take_lock("${h.root}/room.lock") catch { e => return [e.what] }
+        if move held is .Some(mine) {
+            wipe(h, p, job, alive)
+            std.sys.Fs.remove(h.reserve()) ?? ()
+            let wrong = p.clean(job, alive)
+            make_reserve(h)
+            Held.release(move mine)
+            return wrong
+        }
+        pause(100)
+    }
+    ["Somebody else has been cleaning up the disk for jobs for too long"]
+}
+
+/// For a start: with a full disk Podman would not even say what it can do. Removes what is left of jobs that do not live.
+/// Those that live go on. The reserve stays given up until the start has cleaned up.
+pub fn free_for_start(h: Home, p: Podman) needs { Host } fails { Trouble } {
+    if !is_short(h) { return }
+    let all = numbers_in(h.jobs())?
+    for id in all {
+        // Held meanwhile, so that no process of this job begins in what is being deleted.
+        let held = take_lock("${h.job(id)}/lock")?
+        if move held is .Some(mine) {
+            wipe(h, p, .Some(id), [])
+            Held.release(move mine)
+        }
+    }
+    wipe(h, p, .None, all)
+    // Only this service writes here, and it has only begun.
+    erase(h, p, inside("${h.room}/temporary"))
+    std.sys.Fs.remove(h.reserve()) ?? ()
+}
+
+/// Ends the containers of a job, or of all jobs that are not in `alive`, and deletes what they wrote. Podman still knows
+/// the containers afterwards, and removes them when it can write again.
+priv fn wipe(h: Home, p: Podman, job: Option<u64>, alive: Vec<u64>) needs { Host } {
+    let store = p.store()
+    let begin = if job is .Some(id) { p.name(id, "") } else { "bs-${p.owner}-" }
+    let keep = [p.name(id, "") for id in alive]
+    let paths: Vec<str> = []
+    let ids: Vec<str> = []
+    for file in ["containers.json", "volatile-containers.json"] {
+        let text = std.sys.Fs.read_text("$store/overlay-containers/$file") ?? continue
+        for c in stored_in(text) {
+            if !c.names.any({ n => is_wanted(n, begin, keep) }) { continue }
+            ids.push(c.id.clone())
+            paths.push("$store/overlay/${c.layer}/diff")
+            let settings = std.sys.Fs.read_text("$store/overlay-containers/${c.id}/userdata/config.json") ?? ""
+            for v in volumes_in(settings, store) { paths.push(v.clone()) }
+        }
+    }
+    end_containers(ids)
+    let volumes: Vec<std.sys.DirEntry> = std.sys.Fs.list("$store/volumes") ?? []
+    for v in volumes { if is_wanted(v.name, begin, keep) { paths.push("$store/volumes/${v.name}/_data") } }
+    if job is .Some(id) {
+        for path in inside(h.room_of(id)) {
+            // Podman is told to put its own files there.
+            if path.ends_with("/temporary") { for one in inside(path) { paths.push(one.clone()) } } else { paths.push(path.clone()) }
+        }
+    }
+    for path in inside(h.room_trash()) { paths.push(path.clone()) }
+    erase(h, p, paths)
+}
+
+priv fn is_wanted(name: str, begin: str, keep: Vec<str>) -> bool { name.starts_with(begin) && !keep.any({ k => name.starts_with(k) }) }
+
+priv fn inside(path: str) -> Vec<str> needs { Host } {
+    let all: Vec<std.sys.DirEntry> = std.sys.Fs.list(path) ?? []
+    ["$path/${e.name}" for e in all]
+}
+
+/// A container as Podman's storage has it in its list, which can be read when nothing can be written.
+@derive(Eq, Show)
+priv struct Stored { id: str, names: Vec<str>, layer: str }
+
+priv fn stored_in(text: str) -> Vec<Stored> {
+    let out: Vec<Stored> = []
+    let read = try workflow.from_json(text)
+    if read is .Ok(.List(all)) {
+        for one in all {
+            let c = Stored { id: text_in(one, "id"), names: texts_in(one, "names"), layer: text_in(one, "layer") }
+            // They become paths.
+            if c.id != "" && c.layer != "" && only(c.id, "") && only(c.layer, "") { out.push(c) }
+        }
+    }
+    out
+}
+
+/// The directories of the volumes that the settings of a container name, also of those that have no name of ours.
+priv fn volumes_in(settings: str, store: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let read = try workflow.from_json(settings)
+    let .Ok(v) = read else { return out }
+    let .Some(.List(all)) = v.get("mounts") else { return out }
+    for one in all {
+        let from = text_in(one, "source")
+        let name = from.replace("$store/volumes/", "").replace("/_data", "")
+        if name != "" && only(name, "_.-") && !name.starts_with(".") && from == "$store/volumes/$name/_data" { out.push(from) }
+    }
+    out
+}
+
+/// Where Podman keeps containers. The same rules as its own, without a file of settings that says otherwise.
+pub fn Podman.store(p: Podman) -> str {
+    for w in p.program([]).words { if w.starts_with("--root=") { return w.replace("--root=", "") } }
+    let data = p.variable("XDG_DATA_HOME")
+    if data != "" { "$data/containers/storage" } else { "${p.variable("HOME")}/.local/share/containers/storage" }
+}
+
+priv fn Podman.variable(p: Podman, name: str) -> str {
+    let begin = "$name="
+    // slice: behind what it begins with.
+    for v in p.env { if v.starts_with(begin) { return v[begin.len()..v.len()].clone() } }
+    ""
+}
+
+/// Ends containers without Podman. The account may do that: the control groups of its containers are its own.
+priv fn end_containers(ids: Vec<str>) needs { Host } {
+    if ids.is_empty() { return }
+    let until = now_ms() + 10_000
+    while now_ms() < until {
+        let groups = groups_of(ids)
+        if groups.is_empty() { return }
+        for g in groups { std.sys.write_text("/sys/fs/cgroup$g/cgroup.kill", "1") ?? () }
+        pause(50)
+    }
+}
+
+/// The control groups of containers in which something lives.
+priv fn groups_of(ids: Vec<str>) -> Vec<str> needs { Host } {
+    let out: Vec<str> = []
+    let all: Vec<std.sys.DirEntry> = std.sys.Fs.list("/proc") ?? []
+    for e in all {
+        let pid: Option<u64> = try std.num.parse_u64(e.name)
+        if pid is .None { continue }
+        let text = std.sys.Fs.read_text("/proc/${e.name}/cgroup") ?? continue
+        if group_in(text, ids) is .Some(g) && !out.contains(g) { out.push(g) }
+    }
+    out
+}
+
+/// The part of a line of /proc/PID/cgroup that ends with the group of one of the containers.
+priv fn group_in(text: str, ids: Vec<str>) -> Option<str> {
+    for line in text.split("\n") {
+        if !line.starts_with("0::/") { continue }
+        let path = ""
+        for part in line.replace("0::/", "").split("/") {
+            path = "$path/$part"
+            if ids.any({ id => part == "libpod-$id" || part == "libpod-$id.scope" }) { return .Some(path) }
+        }
+    }
+    .None
+}
+
+/// Deletes, also what belongs to the users of containers. Podman does it as all of them, with a database of its own that is
+/// not on the full disk.
+priv fn erase(h: Home, p: Podman, paths: Vec<str>) needs { Host } {
+    if paths.is_empty() { return }
+    let words: Vec<str> = ["unshare", "rm", "-rf", "--"]
+    for path in paths { words.push(path.clone()) }
+    let run = p.variable("XDG_RUNTIME_DIR")
+    // Short, because Podman refuses long ones.
+    let aside = if run == "" { "${h.root}/aside" } else { "$run/bs-aside" }
+    let all = p.program(["--root=$aside/s", "--runroot=$aside/r", "--tmpdir=$aside/t", "--storage-driver=vfs"])
+    for w in words { all.words.push(w.clone()) }
+    let went = try run_program(all, ERASE_MS, 65_536)
+    if went is .Ok(o) && o.code == 0 { return }
+    let _ = p.call("What jobs wrote cannot be deleted", words, ERASE_MS) ?? ""
+}

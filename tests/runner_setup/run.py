@@ -413,9 +413,9 @@ class Machine(unittest.TestCase):
         return job
 
     @contextlib.contextmanager
-    def running(self, script):
+    def running(self, script, **more):
         """Keep a job here until we have finished changing the machine."""
-        job = self.server.add(given([{"run": f"touch /workspace/wait; echo begins; {script}"}]))
+        job = self.server.add(given([{"run": f"touch /workspace/wait; echo begins; {script}"}], **more))
         try:
             self.begun(job)
             yield job
@@ -667,6 +667,75 @@ class Installed(Machine):
         self.assertEqual(sudo("systemctl", "show", "--property=MainPID", NAME).stdout, pid, "the service stopped")
         self.assertTrue(self.until(lambda: not full(), 60), self.log())
         self.assertEqual(self.job("echo again").end["result"], "success")
+
+    # Leaves not one byte, in every place that a job can write to: the workspace, a volume without a name, and the
+    # container's own files. It goes on trying, so whatever becomes free is taken at once.
+    FILL = """
+        while [ -e /workspace/wait ]; do sleep 0.1; done
+        set -- $(stat -f -c '%a %S' .)
+        part=$(($1 * $2 / 3))
+        fallocate -l $part large; fallocate -l $part /data/large; fallocate -l $part /large
+        while [ -e /workspace/wait2 ]; do
+            for f in /workspace/rest /data/rest /rest; do cat /dev/zero >> $f; done 2>/dev/null
+            sleep 0.01
+        done
+        true"""
+    PLACES = {"container": {"image": IMAGE, "volumes": ["/data"]}}
+
+    @staticmethod
+    def left():
+        """The bytes that are free on the disk for jobs."""
+        return int(sudo("df", "--block-size=1", "--output=avail", f"{BASE}/home", check=True).stdout.split()[-1])
+
+    def nothing_is_left(self, ids):
+        """No container, volume or file of these jobs, and the reserve stands again."""
+        def gone():
+            store = f"{BASE}/home/.local/share/containers/storage"
+            lists = [sudo("cat", f"{store}/overlay-containers/{name}").stdout for name in ("containers.json", "volatile-containers.json")]
+            kept = [c["names"] for text in lists for c in json.loads(text or "[]")], sudo("ls", f"{store}/volumes", check=True).stdout.split()
+            rooms = [sudo("test", "-e", f"{BASE}/home/runner/rooms/{i}").returncode for i in ids]
+            size = sudo("stat", "--format=%s %b", f"{BASE}/home/runner/reserve").stdout.split()
+            self.seen = kept, rooms, size, self.left()
+            return (not any(kept) and all(rooms) and size and int(size[0]) == 128 << 20
+                    and int(size[1]) * 512 >= 128 << 20 and self.left() > 512 << 20)
+        self.assertTrue(self.until(gone, 120), f"{getattr(self, 'seen', None)}\n{self.log()}")
+
+    def test_ga_not_one_byte_is_left(self):
+        pid = sudo("systemctl", "show", "--property=MainPID", NAME).stdout
+        with self.running(f"touch /workspace/wait2; {self.FILL}", body=self.PLACES) as job:
+            self.release(job)
+            self.assertTrue(self.until(lambda: self.left() == 0, 90), self.log())
+            self.assertEqual(sudo("stat", "--format=%s", f"{BASE}/home/runner/reserve").stdout.strip(), str(128 << 20), "the reserve is not there")
+            self.release(job, "wait2")
+        self.nothing_is_left([job.id])
+        self.assertEqual(sudo("systemctl", "show", "--property=MainPID", NAME).stdout, pid, "the service stopped")
+        self.assertEqual(self.job("echo again").end["result"], "success")
+
+    def test_gb_killed_when_not_one_byte_is_left(self):
+        """The second time without a reserve, as with a runner from before there was one."""
+        for has_reserve in (True, False):
+            with self.subTest(has_reserve=has_reserve):
+                with self.running(f"touch /workspace/wait2; {self.FILL}", body=self.PLACES) as job:
+                    if not has_reserve:
+                        sudo("rm", f"{BASE}/home/runner/reserve", check=True)
+                    self.release(job)
+                    self.assertTrue(self.until(lambda: self.left() == 0, 90), self.log())
+                    # The service and the process of the job. The container goes on, and goes on writing.
+                    sudo("pkill", "-KILL", "-u", NAME, "-f", "^/proc/self/exe runner job", check=True)
+                    sudo("systemctl", "kill", "--signal=KILL", "--kill-whom=main", NAME, check=True)
+                self.assertEqual((job.end["result"], job.end["reason"]), ("failure", "lost"), job.text())
+                self.nothing_is_left([job.id])
+                self.assertEqual(self.job("echo again").end["result"], "success", self.log())
+
+    def test_gc_another_job_takes_what_becomes_free(self):
+        with self.running(f"touch /workspace/wait2; {self.FILL}", body=self.PLACES) as greedy:
+            with self.running("while [ -e /workspace/wait ]; do sleep 0.1; done", body=self.PLACES) as other:
+                self.release(greedy)
+                self.assertTrue(self.until(lambda: self.left() == 0, 90), self.log())
+                self.release(other)
+            self.release(greedy, "wait2")
+        self.nothing_is_left([greedy.id, other.id])
+        self.assertEqual(self.job("echo again").end["result"], "success", self.log())
 
     def test_h_setup_again_repairs(self):
         sudo("nft", "delete", "table", "inet", TABLE)

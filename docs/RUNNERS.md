@@ -112,6 +112,8 @@ Both are files of fixed size in `/var/lib/blood-source-runner`, with a file syst
 | Room on the machine | Only what is used | All of it, from the beginning |
 | Holds | Images, workspaces, caches | State, and lines that the server has not got yet |
 
+**When a job fills `home`.** Podman keeps its database on `home` too, and cannot remove a container when it has no room to write that down. So the runner keeps 128 MiB of `home` in the file `runner/reserve`, which no job can see. When less than 64 MiB are free and a job is over, the runner first ends the containers of that job and deletes what they wrote, both without Podman's database. Then it gives up the reserve, has Podman remove the rest, and makes the reserve again. If other jobs take all of that room in the meantime, the job keeps its place among those that run at the same time, and the runner tries again until it is done. A start does the same for everything that jobs of before left, so a full `home` does not need a person.
+
 `home` can take 60 GB, and mostly has much less in it, so its room is not reserved. If the disk of the machine gets full, jobs fail. Then make room and start the machine again. Nothing in it needs to be kept: if it does not work after that, `runner remove` and `runner setup` make a new one.
 
 `--jobs` can grow later. With more than two jobs more than at the first setup, setup gives the log of each job less, so that all still fit. It writes that as `limits.log` into the settings, unless you changed them.
@@ -121,6 +123,8 @@ On btrfs, a snapshot of `/var/lib` needs new room for what is written after it, 
 ## Upgrading from a version without the rules' own service
 
 Copy the new program, and run `sudo ./blood-source runner setup` once. Jobs go on. It adds `blood-source-runner-fence.service`, completes the record, reserves the room of `state.disk`, and narrows what the account may do with control groups. If there is no room to reserve, it says so and goes on as before. The new limits of `blood-source-runner-jobs.service` count after the next start of the machine, because that unit is not restarted while jobs run.
+
+A runner that a full `home` has stopped (its log says "Podman does not work: … database or disk is full") goes on after that setup by itself: the new program frees the room when it starts. The reserve is made then too.
 
 ## Without setup
 

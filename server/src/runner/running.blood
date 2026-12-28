@@ -82,7 +82,7 @@ priv fn recover(c: Config, home: Home, podman: Podman, place: str, b: Begun) nee
         return
     }
     std.Log.log(.Warn, "runner", "A job was interrupted, and is reported as failed", [.Uint("job", b.id)])
-    for what in podman.clean(.Some(b.id), []) { std.Log.log(.Warn, "runner", "Something of a job could not be removed", [.Uint("job", b.id), .Str("why", what)]) }
+    for what in clean_up(home, podman, .Some(b.id), []) { std.Log.log(.Warn, "runner", "Something of a job could not be removed", [.Uint("job", b.id), .Str("why", what)]) }
     let known: Option<Steps> = read_json<Steps>("$place/steps.json")
     let steps = (known ?? Steps { steps: [], annotations: [] })
     let now = time_ms()
@@ -112,7 +112,9 @@ priv fn finish(home: Home, podman: Podman, place: str, id: u64, server: Server, 
         std.Log.log(.Warn, "runner", "The server did not take the end of a job", [.Uint("job", id)])
     }
     // Once more: what could not go right after the job, or was made by one that was killed.
-    let _ = podman.clean(.Some(id), [])
+    let wrong = clean_up(home, podman, .Some(id), [])
+    // Other jobs took all the room. The directory stays, so this is tried again: see look_after.
+    if !wrong.is_empty() && is_short(home) { fail Trouble { what: "The disk for jobs is full, and job $id cannot be removed yet: ${wrong[0]}" } }
     throw_away(home, podman, id)?
 }
 
@@ -148,7 +150,7 @@ priv fn work(
         // The disk is full, or Podman is broken. What the server has so far is all that there is.
         .Err(e) => {
             std.Log.log(.Error, "runner", "A job could not go on", [.Uint("job", id), .Str("why", e.what)])
-            let _ = podman.clean(.Some(id), [])
+            let _ = clean_up(home, podman, .Some(id), [])
             End { result: "failure", reason: "The runner could not go on: ${e.what}", outputs: [], lines: j.spool.next(), steps: ended_reports(j.reports), annotations: j.notes.clone(), summary: "" }
         },
     }
@@ -205,7 +207,7 @@ priv fn Job.do_all(mut j: Job, signs: Signs) -> End needs { Host, std.Log } fail
     let outputs = j.outputs_of(f)?
     if f.status is .Failure { for c in [one.copy_of() for one in j.companions] { j.show_log_of(c) catch { e => j.warn(e.what)? } } }
     j.end_cache()
-    for what in j.podman.clean(.Some(j.given.id), []) { j.warn(what)? }
+    for what in clean_up(j.home, j.podman, .Some(j.given.id), []) { j.warn(what)? }
     let is_cancelled = signs.cancel.load(.SeqCst) != 0 && j.reason != "too-long"
     let result = if is_cancelled { "cancelled" } else if f.status is .Failure || j.is_cancelled() { "failure" } else { "success" }
     j.say("The job is over: $result.")?

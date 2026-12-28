@@ -47,6 +47,7 @@ priv fn with_home(c: Config, name: str, config: str, home: Home, secret: str) ne
     Host, bs.runner.setup.Sys, std.sys.Env, copenssl.Sys, std.tasks.Tasks, std.Log, std.sys.Signals, std.sys.Process,
 } fails { Trouble } {
     let podman = Podman.new(c, home.identity()?, "${home.room}/temporary")
+    free_for_start(home, podman)?
     let missing = podman.missing_limits()?
     if !missing.is_empty() {
         let what = "Podman cannot hold containers to their limits here: ${std.text.join(missing, ", ")}. docs/RUNNERS.md says how to delegate them"
@@ -57,8 +58,9 @@ priv fn with_home(c: Config, name: str, config: str, home: Home, secret: str) ne
     // clean up themselves when they are ended.
     let left = numbers_in(home.jobs())?
     for id in left { drop_unbegun(home, podman, id)? }
-    for what in podman.clean(.None, numbers_in(home.jobs())?) { std.Log.log(.Warn, "runner", "Something of an old job could not be removed", [.Str("why", what)]) }
+    for what in clean_up(home, podman, .None, numbers_in(home.jobs())?) { std.Log.log(.Warn, "runner", "Something of an old job could not be removed", [.Str("why", what)]) }
     empty_trash(home, podman)
+    keep_reserve(home)
     let server = Server.new(c, secret)?
     let desk = Desk { busy: std.sync.Atomic.new(numbers_in(home.jobs())?.len()), passing: std.sync.Atomic.new(0u64), ends: std.sync.Atomic.new(0u64), away: std.sync.Atomic.new(0u64) }
     let signals = std.sys.Signals.open([.Int, .Term]) catch { _ => fail Trouble { what: "Signals cannot be received" } }
@@ -318,4 +320,5 @@ priv fn tidy(c: Config, home: Home, podman: Podman) needs { Host } fails { Troub
     make_room_for_images(home, podman, c.images_size)?
     make_room_for_actions(home, c.actions_size)?
     empty_trash(home, podman)
+    keep_reserve(home)
 }
