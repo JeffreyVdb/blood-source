@@ -223,12 +223,23 @@ class Case(actions.Case):
     def newest(self, event="push", after=0):
         return self.until(lambda: self.rows("SELECT id FROM runs WHERE event = ? AND id > ? ORDER BY id DESC", event, after), f"no run for {event}")[0][0]
 
-    def ended(self, run, result, attempt=1, seconds=150):
+    def wait_for_runs(self, look, why):
+        # A run can take several waves of containers. Wait for the next job to finish
+        # or for the run itself. Each test has its own database and no more pushes here.
+        def finished():
+            return self.rows("SELECT count(*) FROM jobs WHERE state = 'done'")[0][0]
+
+        while not (found := look()):
+            done = finished()
+            self.until(lambda: look() or finished() > done, why, 150)
+        return found
+
+    def ended(self, run, result, attempt=1):
         """Waits for the end of a run and answers its jobs of this attempt by name."""
         def look():
             return self.rows("SELECT result FROM runs WHERE id = ? AND state = 'done' AND attempt = ?", run, attempt)
         try:
-            [(got,)] = self.until(look, f"run {run} attempt {attempt} did not end", seconds)
+            [(got,)] = self.wait_for_runs(look, f"run {run} attempt {attempt} did not end")
         except AssertionError as error:
             got = str(error)
         jobs = {name: (id, how) for id, name, how in self.rows("SELECT id, name, result FROM jobs WHERE run_id = ? AND attempt = ?", run, attempt)}
@@ -564,7 +575,7 @@ class Trouble(Case):
         self.push({".forgejo/workflows/ci.yml": KILLED})
         until, pushes = time.monotonic() + SECONDS, 1
         while time.monotonic() < until:
-            # Always enough to do, and never more than ends in time.
+            # Keep up to three runs in flight.
             if self.rows("SELECT count(*) FROM runs WHERE state <> 'done'")[0][0] < 3:
                 self.write(f"file-{pushes}", b"x")
                 pushes += 1
@@ -573,8 +584,8 @@ class Trouble(Case):
             did[what.__name__] += 1
             what()
         self.way.swallow = 0
-        self.until(lambda: self.rows("SELECT count(*), min(state = 'done') FROM runs") == [(pushes, 1)],
-                   lambda: f"the runs do not end: {self.rows('SELECT id, run_id, key, state, result FROM jobs')}\n{self.worker.said()[-5000:]}", 150)
+        self.wait_for_runs(lambda: self.rows("SELECT count(*), min(state = 'done') FROM runs") == [(pushes, 1)],
+                           lambda: f"the runs do not end: {self.rows('SELECT id, run_id, key, state, result FROM jobs')}\n{self.worker.said()[-5000:]}")
         lost, counted = set(), 0
         for run, result in self.rows("SELECT id, result FROM runs"):
             jobs = self.assert_told(run)
