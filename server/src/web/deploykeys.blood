@@ -1,0 +1,109 @@
+/// Deploy keys of a repository, with the fields of Forgejo and Gitea. What the page needs beyond that is at our own address.
+namespace bs.web.deploykeys
+
+priv const LIST: u32 = 1
+priv const ADD: u32 = 2
+priv const GET: u32 = 3
+priv const DELETE: u32 = 4
+priv const SWITCH: u32 = 5
+
+pub fn routes() -> Vec<bs.web.Route> {
+    let base = "/api/v1/repos/{owner}/{repo}/keys"
+    [
+        bs.web.Route { method: .Get, path: base.clone(), id: LIST },
+        bs.web.Route { method: .Post, path: base.clone(), id: ADD },
+        bs.web.Route { method: .Get, path: "$base/{id}", id: GET },
+        bs.web.Route { method: .Delete, path: "$base/{id}", id: DELETE },
+        bs.web.Route { method: .Patch, path: "/api/blood-source/v1/repos/{owner}/{repo}/keys/{id}", id: SWITCH },
+    ]
+}
+
+pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    // The service asks for more, and lets administrators look also while the repository is archived.
+    let at = bs.web.repository_at(call, .ReadRepository)?
+    if id != LIST && id != GET { let _ = bs.web.repository_at(call, .AdminRepository)? }
+    let (who, repository) = (at.who.clone(), at.it.id)
+    match id {
+        LIST => list(mut call, who, at.it)?,
+        ADD => {
+            let new = bs.web.read_json<NewKey>(mut call)?
+            // As the descriptions of both say: a key that nobody called read-only may write.
+            let wanted = bs.deploykeys.New { title: new.title ?? "", line: new.key.clone(), can_write: !(new.read_only ?? false) }
+            let made = bs.web.from_work(try bs.deploykeys.DeployKeys.add(who, repository, wanted))?
+            bs.web.reply_json(mut call, 201, shape(call, made, at.it, bs.web.show_repository(call, who, at.it)?))?
+        },
+        GET => {
+            let k = bs.web.from_work(try bs.deploykeys.DeployKeys.get(who, repository, bs.web.number(call, "id") ?? 0))?
+            bs.web.reply_json(mut call, 200, shape(call, k, at.it, bs.web.show_repository(call, who, at.it)?))?
+        },
+        DELETE => {
+            bs.web.from_work(try bs.deploykeys.DeployKeys.delete(who, repository, bs.web.number(call, "id") ?? 0))?
+            bs.web.reply_nothing(mut call)?
+        },
+        _ => {
+            let wanted = bs.web.read_json<Switch>(mut call)?
+            bs.web.reply_json(mut call, 200, own_shape(bs.web.from_work(try bs.deploykeys.DeployKeys.switch(who, repository, bs.web.number(call, "id") ?? 0, wanted.is_active))?))?
+        },
+    }
+}
+
+/// `CreateKeyOption` of both.
+@derive(std.Json)
+priv struct NewKey { title: Option<str>, key: str, read_only: Option<bool> }
+
+@derive(std.Json, Copy)
+priv struct Switch { is_active: bool }
+
+/// `DeployKey` of both. `key_id` is the same as `id`: here, a key that opens several repositories has a row for each.
+@derive(std.Json)
+priv struct KeyShape {
+    id: i64, key_id: i64, key: str, url: str, title: str, fingerprint: str, created_at: str, read_only: bool, repository: bs.web.RepositoryShape,
+}
+
+priv fn shape(call: httpd.Call, k: bs.deploykeys.DeployKey, r: bs.repositories.Repository, place: bs.web.RepositoryShape) -> KeyShape needs { bs.web.Services } {
+    KeyShape {
+        id: k.id, key_id: k.id, key: "${k.kind} ${k.content}", url: "${bs.web.site_url(call)}/api/v1/repos/${r.owner}/${r.name}/keys/${k.id}",
+        title: k.title.clone(), fingerprint: k.fingerprint.clone(), created_at: bs.web.time_text(k.created_at), read_only: !k.can_write,
+        repository: place.clone(),
+    }
+}
+
+priv fn list(mut call: httpd.Call, who: bs.access.Subject, r: bs.repositories.Repository) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let page = bs.web.wanted_page(call)
+    let found = bs.web.from_work(try bs.deploykeys.DeployKeys.list(who, r.id, page))?
+    let (items, total) = (found.items.clone(), found.total)
+    let (id, print) = ((call.query("key_id") ?? "").clone(), (call.query("fingerprint") ?? "").clone())
+    if id != "" || print != "" {
+        items = []
+        if print != "" { if bs.web.from_work(try bs.deploykeys.DeployKeys.with_fingerprint(who, r.id, print))? is .Some(k) { items.push(k) } } else {
+            match try bs.deploykeys.DeployKeys.get(who, r.id, std.num.parse_i64(id) ?? 0) {
+                .Ok(k) => items.push(k.clone()),
+                .Err(.NotFound) => (),
+                .Err(e) => { let _ = bs.web.from_work(Result<bool, bs.work.Failure>.Err(e.clone()))? },
+            }
+        }
+        if id != "" { items.retain({ k => "${k.id}" == id }) }
+        total = items.len().to_i64()
+        page = bs.db.Page {}
+    }
+    bs.web.set_page_headers(mut call, page, total)
+    let place = bs.web.show_repository(call, who, r)?
+    let out: Vec<KeyShape> = []
+    for k in items { out.push(shape(call, k, r, place)) }
+    bs.web.reply_json(mut call, 200, out)?
+}
+
+/// For the page.
+@derive(std.Json)
+pub struct OwnKey {
+    id: i64, title: str, kind: str, fingerprint: str, can_write: bool, is_active: bool,
+    /// `maker` if the server switched it off because who answers for it may not administer the repository any more.
+    off_because: Option<str>, maker: Option<str>, created_at: str, last_used_at: Option<str>,
+}
+
+pub fn own_shape(k: bs.deploykeys.DeployKey) -> OwnKey {
+    OwnKey {
+        id: k.id, title: k.title.clone(), kind: k.kind.clone(), fingerprint: k.fingerprint.clone(), can_write: k.can_write, is_active: k.is_active,
+        off_because: k.off_because.clone(), maker: k.maker.clone(), created_at: bs.web.time_text(k.created_at), last_used_at: bs.web.time_or_none(k.last_used_at),
+    }
+}

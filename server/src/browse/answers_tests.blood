@@ -161,7 +161,7 @@ priv fn move_main(repo: bs.vcs.Repository, from: bs.vcs.ObjectId, to: bs.vcs.Obj
 }
 
 /// Who changed the entries last, in the order of their names.
-priv fn touched(p: Place, commit: bs.vcs.ObjectId, path: bs.vcs.TreePath) -> Vec<str> needs { Reading } fails { bs.vcs.Error } {
+priv fn touched(p: Place, commit: bs.vcs.ObjectId, path: bs.vcs.TreePath) -> Vec<str> needs { Reading, std.sys.Clock } fails { bs.vcs.Error } {
     let out = ["${t.key()} ${t.commit}" for t in (last_commits(p, commit, path, PATIENT_MS)? ?? { return [] }).found]
     out.sort()
     out
@@ -248,6 +248,55 @@ test "an answer outlives the process, helps later commits, and never says anythi
                     prepare(repo, key)?
                     assert Answers.names(key) == [answer_name(top)] && kept_at(p, top) == .Some(last)
                 }
+            }
+        }
+    }
+}
+
+test "a restored answer takes the place of a partial one at once" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("answers")?
+        defer { tmp.close()? }
+        let l = bs.store.Layout.new(tmp.path())
+        with_repositories(l)?
+        let p = Place { git: bs.vcs.Repository.at(l.repository(KEY)), key: KEY, hash: .Sha1 }
+        let tip = bs.vcs.ObjectId.parse("0123456789012345678901234567890123456789") ?? { assert false; return }
+        let top = bs.vcs.TreePath.top()
+        provide { bs.vcs.Engine.Of(found_git()?), bs.vcs.Git, Cache.Live(1_048_576), Answers.On(l, AnswerLimits {}), SearchClock(0) } {
+            provide { CutSearch(.Some(true)) } {
+                let first = last_commits(p, tip, top, PATIENT_MS)? ?? { assert false; return }
+                assert first.is_cut
+            }
+            let entry = bs.vcs.Dated { name: bs.vcs.Text.of("restored"), kind: .File, id: tip, last: tip }
+            Answers.write(KEY, answer_name(top), encode_answer(KEY, top, bs.vcs.DatedDirectory { commit: tip, entries: [entry] }))
+            provide { CutSearch(.None) } {
+                assert touched(p, tip, top)? == ["/restored ${tip.hex()}"]
+                Answers.remove(KEY, answer_name(top))
+                assert touched(p, tip, top)? == ["/restored ${tip.hex()}"]
+            }
+        }
+    }
+}
+
+priv layer PreparedTip(id: bs.vcs.ObjectId): bs.vcs.VersionControl needs { bs.vcs.VersionControl } {
+    fn tip(_: bs.vcs.Repository, _: bs.vcs.Effort) -> Option<bs.vcs.ObjectId> fails { bs.vcs.Error } { .Some(id) }
+    ..
+}
+
+test "background work can finish a partial search without writing a file" {
+    provide { TestMachine } {
+        let p = Place { git: bs.vcs.Repository.at("."), key: KEY, hash: .Sha1 }
+        let tip = bs.vcs.ObjectId.parse("0123456789012345678901234567890123456789") ?? { assert false; return }
+        let top = bs.vcs.TreePath.top()
+        provide { bs.vcs.Engine.Of(found_git()?), bs.vcs.Git, Cache.Live(1_048_576), Answers.Nowhere, SearchClock(0) } {
+            provide { CutSearch(.Some(true)) } {
+                let first = last_commits(p, tip, top, PATIENT_MS)? ?? { assert false; return }
+                assert first.is_cut
+            }
+            provide { CutSearch(.Some(false)), PreparedTip(tip) } { prepare(p.git, p.key)? }
+            provide { CutSearch(.None) } {
+                let done = last_commits(p, tip, top, PATIENT_MS)? ?? { assert false; return }
+                assert !done.is_cut && done.found.len() == 1 && done.found[0].commit == tip.hex()
             }
         }
     }

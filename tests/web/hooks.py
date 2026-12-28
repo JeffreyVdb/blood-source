@@ -44,7 +44,8 @@ class Answers(http.server.BaseHTTPRequestHandler):
         self.rfile.read(int(self.headers.get("Content-Length", 0)))
         broken, strange = self.path.startswith("/broken"), self.path.startswith("/strange")
         self.send_response(500 if broken else 200)
-        body = b'{"queued":true,"build":117}'
+        # A chat counts as told only if it says so itself. Slack says it with this word.
+        body = b"ok" if self.path == "/ok/slack" else b'{"queued":true,"build":117}'
         if strange:
             self.send_header("X-Strange", SCRIPT)
             body = f"{SCRIPT}\n{LONG}\n".encode() * 40
@@ -63,7 +64,7 @@ class Hooked(example.Example):
         self.start()
         self.sessions = {name: self.sign_in(name) for name in ("ada", "bo")}
         self.ask("ada", "POST", "orgs", {"username": "blood-bank", "visibility": "public"}, 201)
-        for name in ("engine", "pumps", "valves", "keys", "old", "full", "left"):
+        for name in ("engine", "pumps", "valves", "keys", "old", "full", "left", "chats"):
             self.add("ada", name, f"An example with webhooks: {name}", False, example.engine() if name == "engine" else example.small(name, example.PEOPLE["ada"]))
         self.add("blood-bank", "fridge", "Keeps it cold", False, example.small("fridge", example.PEOPLE["ada"]))
 

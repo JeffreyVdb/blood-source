@@ -167,19 +167,35 @@ priv fn prepare_within(git: bs.vcs.Repository, key: str, effort: bs.vcs.Effort) 
     let p = Place { git: git.clone(), key: key.clone(), hash: tip.hash() }
     let top = bs.vcs.TreePath.top()
     // First what everybody opens.
-    let _ = search_last_commits(p, tip, top, effort, 1)?
+    let _ = prepare_directory(p, tip, top, effort)?
     for name in Answers.names(key) {
         if effort.is_over() { return }
         if name == answer_name(top) { continue }
         let .Some((path, known)) = read_kept(p, name) else { Answers.remove(key, name); continue }
         if known.commit == tip { continue }
-        match try search_last_commits(p, tip, path, effort, 1) {
+        match try prepare_directory(p, tip, path, effort) {
             // Git finds nothing in a directory that is not there.
             .Ok(all) => if all.found.is_empty() && !all.is_cut { Answers.remove(key, name) },
             .Err(.NotFound) | .Err(.WrongKind) => Answers.remove(key, name),
             .Err(e) => fail e,
         }
     }
+}
+
+/// A finished search may be too quick to keep on disk. Replace a partial answer
+/// in memory too, without filling the cache with directories nobody asked for.
+priv fn prepare_directory(p: Place, tip: bs.vcs.ObjectId, path: bs.vcs.TreePath, effort: bs.vcs.Effort) -> bs.vcs.LastCommits needs { Reading } fails { bs.vcs.Error } {
+    let found = search_last_commits(p, tip, path, effort, 1)?
+    if found.is_cut || Cache.state().limit == 0 { return found }
+    let key = key_of(p, "last", tip.hex(), path.bytes())
+    for limit in [PAGE_MS, INSIGHT_MS, PATIENT_MS] {
+        if Cache.get_shared(cut_key(key, limit)) is .Some(earlier) {
+            std.sync.Shared.release(move earlier)
+            Cache.put(key, std.bytes.of_str(std.json.encode(last_of(found))))
+            break
+        }
+    }
+    found
 }
 
 /// Whether anything is kept for a repository, so that [[prepare]] has little to do after a push.

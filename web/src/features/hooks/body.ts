@@ -1,6 +1,7 @@
 import type { ApiError } from '../../api/client';
 import type { Hook } from '../../api/shapes-hooks';
 import type { Wrong } from '../../app/form';
+import { kindOf } from './kinds';
 
 /** The fields of the form of a webhook. */
 export type Field =
@@ -15,18 +16,32 @@ export type Field =
   | 'hook-type'
   | 'hook-method'
   | 'hook-kind'
+  | 'hook-target'
+  | 'hook-thread'
+  | 'hook-login'
+  | 'hook-manifest'
+  | 'hook-visibility'
+  | 'hook-with-secrets'
   | 'hook-active';
 
 /** What the form sends. A box that is not ticked is not in `values`. */
 export function bodyOf(values: Partial<Record<Field, string>>, events: string[]): object {
+  const kind = kindOf(values['hook-kind']);
   return {
     url: (values['hook-url'] ?? '').trim(),
     name: (values['hook-name'] ?? '').trim(),
     events,
     branch_filter: (values['hook-branches'] ?? '').trim() || '*',
-    content_type: values['hook-type'],
-    method: values['hook-method'],
     kind: values['hook-kind'],
+    ...(kind.isProgram && { content_type: values['hook-type'], method: values['hook-method'] }),
+    ...(kind.target && { target: (values['hook-target'] ?? '').trim() }),
+    ...(kind.hasThread && { thread: (values['hook-thread'] ?? '').trim() }),
+    ...(kind.hasLogin && { login: (values['hook-login'] ?? '').trim() }),
+    ...(kind.builds && {
+      manifest: (values['hook-manifest'] ?? '').trim(),
+      visibility: values['hook-visibility'],
+      with_secrets: values['hook-with-secrets'] === 'on',
+    }),
     is_active: values['hook-active'] === 'on',
     ...secretOf('secret', values['hook-secret'], values['hook-secret-drop']),
     ...secretOf('authorization', values['hook-authorization'], values['hook-authorization-drop']),
@@ -39,6 +54,24 @@ function secretOf(name: 'secret' | 'authorization', text = '', drop?: string): o
   return drop === 'on' ? { [name]: '' } : {};
 }
 
+/** Whether a secret is kept when the kind changes: the server takes it away with the form of a service. */
+export const staysSigned = (before: string, after: string) =>
+  before === after || (kindOf(before).isProgram === true && kindOf(after).isProgram === true);
+
+/** Where a service needs something else. */
+const PARTS: Partial<Record<string, Field>> = {
+  chat: 'hook-target',
+  room: 'hook-target',
+  package: 'hook-target',
+  thread: 'hook-thread',
+  token: 'hook-secret',
+  'no-secret': 'hook-secret',
+  login: 'hook-login',
+  manifest: 'hook-manifest',
+  visibility: 'hook-visibility',
+  address: 'hook-url',
+};
+
 const FIELDS: Partial<Record<string, Field>> = {
   'bad-webhook-url': 'hook-url',
   'webhook-internal': 'hook-url',
@@ -50,7 +83,8 @@ const FIELDS: Partial<Record<string, Field>> = {
 
 /** At which field something is wrong that the server refuses. */
 export function wrongAt(error: ApiError): Wrong<Field> | undefined {
-  const at = FIELDS[error.code ?? ''];
+  const at =
+    error.code === 'bad-webhook-part' ? PARTS[String(error.values.what)] : FIELDS[error.code ?? ''];
   return at && { at, text: error.message };
 }
 
@@ -58,6 +92,7 @@ export function wrongAt(error: ApiError): Wrong<Field> | undefined {
 export const losesHeader = (hook: Hook | undefined, values: Partial<Record<Field, string>>) =>
   hook !== undefined &&
   hook.has_authorization &&
+  kindOf(values['hook-kind'] ?? hook.kind).isProgram === true &&
   (values['hook-url'] ?? '').trim() !== hook.url &&
   !values['hook-authorization'] &&
   values['hook-authorization-drop'] !== 'on';

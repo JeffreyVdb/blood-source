@@ -79,6 +79,13 @@ def add(w):
         ask(w, "dot", "PUT", f"/api/v1/repos/dot/{LONG_REPOSITORY}/collaborators/{name}", {"permission": role})
     ask(w, "dot", "PUT", "/api/v1/repos/dot/valves/collaborators/dora", {"permission": "admin"})
 
+    for who, title, writes in (("dot", "Builder", False), ("dora", "Deploys to the pumps, every night and also when somebody asks for it", True)):
+        ask(w, who, "POST", "/api/v1/repos/dot/valves/keys", {"title": title, "key": key(w, f"deploy-{who}"), "read_only": not writes})
+    off = ask(w, "dot", "GET", "/api/v1/repos/dot/valves/keys")[1]["id"]
+    ask(w, "dot", "PATCH", f"repos/dot/valves/keys/{off}", {"is_active": False})
+    for pattern, names in (("v*", ["dot", "dora"]), ("/^nightly-[0-9]{4}-[0-9]{2}-[0-9]{2}$/", [])):
+        ask(w, "dot", "POST", "/api/v1/repos/dot/valves/tag_protections", {"name_pattern": pattern, "whitelist_usernames": names})
+
     ask(w, "dot", "POST", "/api/v1/user/emails", {"emails": ["dot@example.org", "dot.vessel+commits@a-rather-long-subdomain.example.org"]})
     ask(w, "dot", "POST", "accounts/dot/keys", {"title": "Laptop", "key": key(w, "dot")})
     ask(w, "dot", "POST", "agents", {"name": "dot-helper", "full_name": "Helper", "description": "Brings the lists up to date every night"})

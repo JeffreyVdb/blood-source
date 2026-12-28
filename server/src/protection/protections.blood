@@ -12,6 +12,8 @@ pub struct Door {
     pub people: Option<Vec<str>> = .None,
     /// `Owners`, `Writers` or `Readers` of the organisation.
     pub teams: Option<Vec<str>> = .None,
+    /// Whether deploy keys that may write are listed too. Only for pushing and rewriting.
+    pub keys: Option<bool> = .None,
 }
 
 /// What a rule should say. What is `None` stays as it is, or is off in a new rule.
@@ -61,6 +63,13 @@ pub service Protections {
     /// For each of these branches, by its short name, what the rules mean for whoever asks. For everybody
     /// who may read the repository: `rule` is for the handler, which shows only what is meant for all.
     fn standings(who: bs.access.Subject, repository: i64, branches: Vec<str>) -> Vec<Standing> fails { bs.work.Failure };
+
+    /// The rules for tags, the oldest first. For administrators, also while it is archived.
+    fn tags(who: bs.access.Subject, repository: i64) -> Vec<TagRule> fails { bs.work.Failure };
+    fn tag(who: bs.access.Subject, repository: i64, id: i64) -> TagRule fails { bs.work.Failure };
+    fn protect_tags(who: bs.access.Subject, repository: i64, wish: TagWish) -> TagRule fails { bs.work.Failure };
+    fn change_tags(who: bs.access.Subject, repository: i64, id: i64, wish: TagWish) -> TagRule fails { bs.work.Failure };
+    fn release_tags(who: bs.access.Subject, repository: i64, id: i64) fails { bs.work.Failure };
 }
 
 pub layer Protections.Live: Protections needs { sql.Db, std.sys.Clock } {
@@ -77,6 +86,17 @@ pub layer Protections.Live: Protections needs { sql.Db, std.sys.Clock } {
     fn delete(who: bs.access.Subject, repository: i64, pattern: str) fails { bs.work.Failure } { delete_rule(who, repository, pattern)? }
     fn reorder(who: bs.access.Subject, repository: i64, ids: Vec<i64>) fails { bs.work.Failure } { put_first(who, repository, ids)? }
     fn standings(who: bs.access.Subject, repository: i64, branches: Vec<str>) -> Vec<Standing> fails { bs.work.Failure } { standings_of(who, repository, branches)? }
+    fn tags(who: bs.access.Subject, repository: i64) -> Vec<TagRule> fails { bs.work.Failure } {
+        require_seeing(who, repository)?
+        tag_rules_of(repository)?
+    }
+    fn tag(who: bs.access.Subject, repository: i64, id: i64) -> TagRule fails { bs.work.Failure } {
+        require_seeing(who, repository)?
+        tag_rule(repository, id)?
+    }
+    fn protect_tags(who: bs.access.Subject, repository: i64, wish: TagWish) -> TagRule fails { bs.work.Failure } { create_tag_rule(who, repository, wish)? }
+    fn change_tags(who: bs.access.Subject, repository: i64, id: i64, wish: TagWish) -> TagRule fails { bs.work.Failure } { change_tag_rule(who, repository, id, wish)? }
+    fn release_tags(who: bs.access.Subject, repository: i64, id: i64) fails { bs.work.Failure } { delete_tag_rule(who, repository, id)? }
 }
 
 priv fn require_seeing(who: bs.access.Subject, repository: i64) needs { sql.Db } fails { bs.work.Failure } {
@@ -120,7 +140,7 @@ priv fn new_rule(repository: i64, pattern: str, at: i64) -> Rule {
     Rule {
         id: 0, repository, pattern: pattern.clone(), priority: 0, push: .Nobody, force_push: .Nobody, deletion: .Nobody, merge: .Writers, approve: .Writers,
         bypass: .Nobody, approvals: 0, dismiss_stale: false, ignore_stale: false, ignore_pusher: false, block_on_changes: false, block_on_requests: false,
-        block_on_outdated: false, needs_checks: false, checks: [], protected_files: "", unprotected_files: "", applies_to_admins: false,
+        block_on_outdated: false, needs_checks: false, checks: [], protected_files: "", unprotected_files: "", applies_to_admins: false, push_keys: false, force_push_keys: false,
         created_at: at, updated_at: at, lists: [Listing { right, people: [], roles: [] } for right in RIGHTS],
     }
 }
@@ -147,6 +167,9 @@ priv fn wished(before: Rule, wish: Wish) -> Rule needs { sql.Db } fails { bs.wor
         }
     }
     rule.lists = lists
+    // As with a list of people: it counts only where some are listed.
+    rule.push_keys = !(rule.push is .Writers) && (wish.push.keys ?? rule.push_keys)
+    rule.force_push_keys = !(rule.force_push is .Writers) && (wish.force_push.keys ?? rule.force_push_keys)
     if wish.priority is .Some(n) && n > 0 { rule.priority = n }
     rule.approvals = wish.approvals ?? rule.approvals
     rule.dismiss_stale = wish.dismiss_stale ?? rule.dismiss_stale
@@ -180,8 +203,9 @@ priv fn checks_from(names: [str]) -> Vec<str> fails { bs.work.Failure } {
 priv fn opened(before: Rule, right: Right, door: Door) -> (Holders, Listing) needs { sql.Db } fails { bs.work.Failure } {
     let now = before.given(right)
     let old = before.listing(right)
-    let named = !(door.people ?? []).is_empty() || !(door.teams ?? []).is_empty()
-    let only_listed = door.only_listed ?? (named || now is .Listed || old.has_any())
+    let named = !(door.people ?? []).is_empty() || !(door.teams ?? []).is_empty() || (door.keys ?? false)
+    let has_keys = (right is .Push && before.push_keys) || (right is .ForcePush && before.force_push_keys)
+    let only_listed = door.only_listed ?? (named || now is .Listed || old.has_any() || has_keys)
     let holders: Holders = if !(door.is_open ?? !(now is .Nobody)) { .Nobody } else if only_listed { .Listed } else { .Writers }
     if !only_listed { return (holders, Listing { right, people: [], roles: [] }) }
     let people = if door.people is .Some(names) { people_named(names)? } else { old.people.clone() }
@@ -263,6 +287,7 @@ priv fn store_rule(r: Rule) needs { sql.Db } fails { bs.work.Failure } {
             approvals = ${r.approvals}, dismiss_stale = ${r.dismiss_stale}, ignore_stale = ${r.ignore_stale}, ignore_pusher = ${r.ignore_pusher},
             block_on_changes = ${r.block_on_changes}, block_on_requests = ${r.block_on_requests}, block_on_outdated = ${r.block_on_outdated}, needs_checks = ${r.needs_checks}, checks = $checks,
             protected_files = ${r.protected_files}, unprotected_files = ${r.unprotected_files}, applies_to_admins = ${r.applies_to_admins},
+            push_deploy_keys = ${r.push_keys}, force_push_deploy_keys = ${r.force_push_keys},
             updated_at = ${r.updated_at}
         WHERE id = ${r.id}")?
     let _ = bs.work.run(sql"DELETE FROM protected_branch_lists WHERE protection_id = ${r.id}")?
