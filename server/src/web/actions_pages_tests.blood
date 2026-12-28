@@ -185,8 +185,14 @@ test "a log with long lines and with damage" {
         // With words to look for, `tail` counts what was found.
         let of_job = "/api/v1/repos/bob/vault/actions/jobs/$id/logs"
         assert expect(t, v.dave, "GET", "$of_job?q=x&tail=3&from=2&format=ndjson", "", 200)?.split("\n").len() == 4
-        assert expect(t, v.dave, "GET", "$of_job?q=one&tail=1", "", 200)?.split("\n").len() == 2 && expect(t, v.dave, "GET", "$of_job?q=c&tail=9&format=ndjson", "", 200)?.split("\n").len() == 3
+        assert expect(t, v.dave, "GET", "$of_job?q=one&tail=1", "", 200)?.contains(" one\n") && expect(t, v.dave, "GET", "$of_job?q=c&tail=9&format=ndjson", "", 200)?.split("\n").len() == 3
         assert expect(t, v.dave, "GET", "$of_job?q=c&tail=0", "", 200)? == ""
+
+        // Damage is said, and is not one of those that `tail` counts.
+        let c = "1970-01-01T00:00:00.001Z c\n"
+        assert expect(t, v.dave, "GET", "$of_job?q=c&tail=2", "", 200)? == "$c$c[lines 46 to 47 are damaged]\n"
+        assert expect(t, v.dave, "GET", "$of_job?q=c&tail=1&before=44", "", 200)? == c && expect(t, v.dave, "GET", "$of_job?q=c&before=44", "", 200)? == "[lines 42 to 43 are damaged]\n$c"
+        assert expect(t, v.dave, "GET", "$of_job?q=one&tail=2", "", 200)?.ends_with(" one\n[lines 42 to 43 are damaged]\n[lines 46 to 47 are damaged]\n")
 
         // Lines without damage have a number too, and the text says it as the page does.
         let text = expect(t, v.dave, "GET", "$of_job?from=41", "", 200)?
@@ -228,6 +234,19 @@ test "an approval is for the commit that is proposed now, and pages show what is
             assert bs.work.number(sql"SELECT count(*) FROM runs WHERE id = $old AND approved_at IS NULL")? == 1 && bs.work.number(sql"SELECT count(*) FROM runs WHERE id = $approved AND approved_at IS NOT NULL")? == 1
         }
 
+        // If the server cannot look at the branch, it does not take what it knew before for what is so now.
+        let _ = expect(t, t.bob, "POST", "$api/contents/third.txt", r#"{"content":"b25lCg==","branch":"topic"}"#, 201)?
+        let (known, key) = provide { bs.store.Database(t.db) } {
+            (sql"SELECT head_commit FROM merge_requests WHERE issue_id = (SELECT issue_id FROM runs WHERE id = $old)".scalar<str>()?, sql"SELECT storage_key FROM repositories WHERE id = $id".scalar<str>()?)
+        }
+        let shelf = bs.store.Layout.new(t.data).repository(key)
+        provide { bs.store.Database(t.db) } { let _ = sql"UPDATE runs SET commit_id = $known, status_commit = $known WHERE id = $old".exec()? }
+        std.sys.Fs.rename("$shelf/objects", "$shelf/away")?
+        let answer = send(t, v.erin, "POST", "$OUR_ACTIONS/runs/3/approve", "{\"commit\":\"$known\"}")?
+        std.sys.Fs.rename("$shelf/away", "$shelf/objects")?
+        if answer.status < 500 { std.test.fail_msg("${answer.status}: ${answer.text()}") }
+        provide { bs.store.Database(t.db) } { assert bs.work.number(sql"SELECT count(*) FROM runs WHERE id = $old AND approved_at IS NULL")? == 1 }
+
         // The checks of a merge request, and of a job, with what a browser has kept.
         let head = field(expect(t, t.bob, "GET", "$api/branches/topic", "", 200)?.split("\"commit\":")[1], "id")
         for state in ["pending", "failure"] {
@@ -244,6 +263,50 @@ test "an approval is for the commit that is proposed now, and pages show what is
             assert again == 304
             tag = new.clone()
         }
+    }
+}
+
+test "a job whose labels nobody knows waits in whole sentences" {
+    for why in ["no-labels", "no-outside", "paused", "offline"] {
+        let none = bs.web.runs.wait_words(bs.actions.Wait { why: why.clone(), runs: [], places: [], labels: [] }, [], false)
+        let some = bs.web.runs.wait_words(bs.actions.Wait { why: why.clone(), runs: [], places: [], labels: ["gpu"] }, [], false)
+        assert !none.contains("label ") && !none.contains("labels ") && none.contains(" fits") && some.contains("the label gpu")
+    }
+}
+
+test "a job that was kept shows the log of the first time, and the end of a step that failed is its end" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("web")?
+        defer { tmp.close()? }
+        let store = bs.store.open(tmp.join("data")?, .{ readers: 1 })?
+        defer bs.store.Store.close(move store)
+        let v = settle_village(store.handle(), tmp.join("data")?)?
+        let t = v.town.clone()
+        let (id, _) = ids_in(t, "vault")
+        let l = bs.store.Layout.new(t.data)
+        // Line 0 is there already. The step that fails has 40 lines of 60 KB, which come in several pieces.
+        let long = "x".repeat(60_000)
+        let kept = provide { bs.store.Database(t.db), bs.logs.Memory.Live, bs.logs.Logs.On(l) } {
+            for i in 1..41i64 { let _ = bs.logs.Logs.append(id, i, [bs.logs.Line { at: 1, step: 7, text: "$i$long" }])? }
+            let _ = bs.logs.Logs.append(id, 41, [bs.logs.Line { at: 1, step: 7, text: "it broke" }])?
+            let _ = sql"INSERT INTO steps (job_id, number, name, state, result, first_line, lines) VALUES ($id, 7, 'Test', 'done', 'failure', 1, 41)".exec()?
+            let _ = sql"UPDATE jobs SET state = 'done', result = 'failure' WHERE id = $id".exec()?
+            let _ = sql"UPDATE runs SET approved_at = 1, is_admitted = 1, attempt = 2 WHERE id = $id".exec()?
+            bs.work.insert(sql"INSERT INTO jobs (run_id, repository_id, owner_id, attempt, place, key, name, state, result, timeout_ms, same_as)
+                SELECT run_id, repository_id, owner_id, 2, place, key, name, state, result, timeout_ms, id FROM jobs WHERE id = $id RETURNING id")?
+        }
+        let ours = "$OUR_ACTIONS/jobs/$kept/lines"
+        let theirs = "/api/v1/repos/bob/vault/actions/jobs/$kept/logs"
+        for (path, want) in [("$theirs?tail=1", "it broke"), ("$theirs?q=broke&tail=5", "it broke"), ("$theirs?q=broke", "it broke"), ("$ours?from=41", "it broke"), ("$ours?q=broke", "it broke"), ("$ours?tail=1&step=7", "it broke")] {
+            let got = expect(t, v.dave, "GET", path, "", 200)?
+            if !got.contains(want) { std.test.fail_msg("$path gives ${bs.system.shortened(got, 200)}") }
+        }
+        let brief = expect(t, v.dave, "GET", "$OUR_ACTIONS/runs/1/brief", "", 200)?
+        assert field(brief, "log").ends_with("it broke") && brief.contains("40xxx") && brief.len() < 20_000
+        assert expect(t, v.dave, "GET", "$OUR_ACTIONS/runs/1/jobs/0", "", 200)?.contains("\"id\":$kept,")
+        // Once the first one is deleted, the other one has none either.
+        provide { bs.store.Database(t.db) } { let _ = sql"UPDATE jobs SET log_gone_at = 1 WHERE id = $id".exec()? }
+        let _ = expect(t, v.dave, "GET", theirs, "", 410)?
     }
 }
 

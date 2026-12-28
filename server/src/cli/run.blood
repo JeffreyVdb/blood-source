@@ -15,14 +15,17 @@ The end of the log of a step that failed is in the answer. "run log" has the res
 
 Only one with "workflow_dispatch" below "on" can be started by hand."#)
     Start(RunStartArguments),
-    @cli.Command(help: "Run a run again: all of it, what failed, or one job")
+    @cli.Command(help: "Run a run again: all of it, what failed or was cancelled, or one job")
     Again(RunAgainArguments),
     @cli.Command(help: "Stop a run, or one of its jobs")
     Cancel(RunJobArguments),
-    @cli.Command(help: r#"Let a run from outside begin
+    @cli.Command(help: r#"Let a run begin that somebody without write access caused
 
-Look at what it changes first: it does what its files say. --commit is the one
-you looked at, and the server refuses if it is another one."#)
+Look at it first. A run of a merge request from a fork does what the files of the
+fork say, without secrets. A run of a workflow that is in the repository, such as
+one for pull_request_target, issues or issue_comment, gets secrets and may write:
+look whether it runs code from outside, or puts text from outside into a script.
+--commit is the one you looked at, and the server refuses if it is another one."#)
     Approve(RunApproveArguments),
     @cli.Command(help: "Delete a run with its logs and artifacts. This cannot be undone")
     Delete(RunNumberArguments),
@@ -80,9 +83,9 @@ pub struct RunJobArguments {
 pub struct RunAgainArguments {
     @cli.Command(positional: true, value_name: "NUMBER", help: "The number of the run")
     pub number: str,
-    @cli.Command(help: "Only the jobs that failed, and those that need them")
+    @cli.Command(help: "Only the jobs that failed or were cancelled, and those that need them")
     pub failed: bool,
-    @cli.Command(value_name: "N", help: "Only this job and those that need it, with its number from \"run show\"")
+    @cli.Command(value_name: "N", help: "Only this job and those that need it, with its number from \"run show\". One in a called workflow takes all of that workflow")
     pub job: Option<i64>,
     pub output: Output,
     pub far: Far,
@@ -98,7 +101,7 @@ pub struct RunLogArguments {
     pub step: Option<i64>,
     @cli.Command(value_name: "N", help: "Only the last N lines, or with --search the last N of those")
     pub tail: Option<i64>,
-    @cli.Command(value_name: "WORDS", help: "Only lines with exactly this text. A to Z are the same as a to z")
+    @cli.Command(value_name: "WORDS", help: "Only lines containing this text. A to Z are the same as a to z")
     pub search: Option<str>,
     pub far: Far,
 }
@@ -121,7 +124,7 @@ pub struct RunApproveArguments {
     pub number: str,
     @cli.Command(value_name: "COMMIT", help: "The commit that you looked at, in full")
     pub commit: str,
-    @cli.Command(help: "Let all later runs of this person in this repository begin without approval, also those that change workflows. The settings of the repository can take it back")
+    @cli.Command(help: "Let later runs of this person in this repository begin without approval, also those that change workflows or get secrets. A merge request from a fork still waits if its author or last pusher may not write and is not trusted. The settings of the repository can take it back")
     pub trust: bool,
     pub output: Output,
     pub far: Far,
@@ -262,6 +265,32 @@ priv fn job_id(d: Desk, number: i64, place: i64) -> i64 needs { Machine } fails 
     understood<SeenJob>(text.body)?.id
 }
 
+/// Prints a log. A search through a long one takes several requests, and with `is_backwards` each answer belongs before the last one.
+priv fn print_log(d: Desk, path: str, move query: str, is_backwards: bool) needs { Machine } fails { Problem } {
+    let parts: Vec<str> = []
+    loop {
+        let reply = send_to(d.forge, .Get, "$path?$query", "", MOST_DIFF)?
+        let text = safe(reply.body.trim_end())
+        // The server says in one more line that it stopped, which does not matter to whoever goes on.
+        if reply.next is .Some(_) { text = if is_backwards { behind_first_line(text) } else { before_last_line(text) } }
+        if text != "" { if is_backwards { parts.push(text) } else { print(text)? } }
+        if reply.next is .Some(next) && next != query { query = next.clone() } else { break }
+    }
+    let n = parts.len()
+    for k in 0..n { print(parts[n - 1 - k])? }
+}
+
+priv fn behind_first_line(text: str) -> str {
+    let i = text.find("\n") ?? return ""
+    // slice: the end of the line is one byte.
+    text[i + 1..text.len()].clone()
+}
+priv fn before_last_line(text: str) -> str {
+    let i = (try std.text.rfind(text, "\n")).ok() ?? return ""
+    // slice: the end of the line is one byte.
+    text[0..i].clone()
+}
+
 priv fn told_run(d: Desk, number: i64, done: str, output: Output) -> Exit needs { Machine } fails { Problem } {
     answer(RunChanged { repository: "${d.owner}/${d.name}", number, done: done.clone(), url: "${d.forge.site.text()}/${d.owner}/${d.name}/actions/runs/$number" }, output)?
     .Fine
@@ -307,10 +336,10 @@ priv fn run_command(a: RunArguments) -> Exit needs { Machine } fails { Problem }
             }
             let d = reach_repository(l.far)?
             let id = job_id(d, n, l.job)?
-            let query: str = if l.search is .Some(words) { "?qi=true&q=${escaped(words)}" } else { "?qi=true" }
+            let query: str = if l.search is .Some(words) { "qi=true&q=${escaped(words)}" } else { "qi=true" }
             if l.step is .Some(v) { query.push("&step=$v") }
             if l.tail is .Some(v) { query.push("&tail=$v") }
-            print(safe(send_to(d.forge, .Get, "/api/v1${d.path()}/actions/jobs/$id/logs$query", "", MOST_DIFF)?.body.trim_end()))?
+            print_log(d, "/api/v1${d.path()}/actions/jobs/$id/logs", query, l.tail is .Some(_))?
             .Fine
         },
         .Start(s) => {

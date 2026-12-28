@@ -79,13 +79,13 @@ priv struct Approval { commit: Option<str>, trust: Option<bool> }
 /// Lets the run `number` begin, for somebody who looked at `commit`.
 ///
 /// A push can have arrived since then that nobody has followed yet. So the merge request looks at its branch first: the approval of a commit that
-/// is no longer proposed is refused.
+/// is no longer proposed is refused. If it cannot look, so is the approval. A push after that does no harm, because a run does its own commit.
 pub fn approve(who: bs.access.Subject, repository: i64, number: i64, commit: str, trust: bool) needs { bs.web.Services } fails { bs.web.Refusal } {
     let r = bs.web.from_work(try bs.actions.Actions.run(who, repository, number))?
     if r.event.starts_with("pull_request") && r.issue is .Some(n) {
-        match try bs.merges.Merges.get(who, repository, n) {
-            // Without a merge request to look at, or without the right to, the run itself says what it is for.
-            .Ok(_) | .Err(.NotFound) | .Err(.Refused(_)) => (),
+        match try bs.merges.Merges.look(repository, n) {
+            // One that is deleted has no branch to look at. The approval says so.
+            .Ok(_) | .Err(.NotFound) => (),
             .Err(e) => fail bs.web.refusal_of_work(e),
         }
     }
@@ -175,23 +175,25 @@ priv struct RunBrief {
 }
 
 /// What a run or a job waits for, and what helps. Whoever reads it may not be allowed to do that, so it says who is.
-priv fn wait_words(w: bs.actions.Wait, names: Vec<str>, is_outside: bool) -> str {
+pub fn wait_words(w: bs.actions.Wait, names: Vec<str>, is_outside: bool) -> str {
     let labels = "the label${if w.labels.len() == 1 { "" } else { "s" }} ${std.text.join(w.labels, ", ")}"
+    // Labels that cannot be read are none.
+    let fitting = if w.labels.is_empty() { "that fits" } else { "with $labels" }
     let run = if w.runs.is_empty() { "another run" } else { "run ${w.runs[0]}" }
     let places = "the settings of the repository, of its owner or of the server"
     match w.why {
         "approval" => if is_outside { "It comes from outside and waits until somebody with write access approves it. It gets no secrets." } else {
-            "Somebody from outside caused it, and it waits until somebody with write access approves it. Then it runs with secrets and with the right to write: look first at what it does with their change."
+            "Somebody from outside caused it, and it waits until somebody with write access approves it. Then it runs with secrets and with the right to write: look first whether it runs code from outside, or puts text from outside into a script."
         },
         "run-group" => "It waits for $run, which has the same concurrency group.",
         "needs" => "It waits for ${std.text.join(names, ", ")}.",
         "group" => "It waits for a job of $run, which has the same concurrency group.",
         "matrix" => "It waits for its turn: the workflow lets only some jobs of this matrix run at once.",
         "no-runner" => "There is no runner for this repository. An administrator can add one in $places.",
-        "no-labels" => "No runner has $labels. Change runs-on in the workflow, or ask an administrator to give a runner ${if w.labels.len() == 1 { "this label" } else { "these labels" }} in $places.",
-        "no-outside" => "No runner with $labels takes jobs from outside. An administrator can allow that for a runner in $places.",
-        "paused" => "Every runner with $labels is paused. An administrator can resume one in $places.",
-        "offline" => "No runner with $labels has called in the last 3 minutes. Whoever looks after its machine has to start it.",
+        "no-labels" => "${if w.labels.is_empty() { "No runner fits this job" } else { "No runner has $labels" }}. Change runs-on in the workflow, or ask an administrator to give a runner ${if w.labels.len() == 1 { "this label" } else { "these labels" }} in $places.",
+        "no-outside" => "No runner $fitting takes jobs from outside. An administrator can allow that for a runner in $places.",
+        "paused" => "Every runner $fitting is paused. An administrator can resume one in $places.",
+        "offline" => "No runner $fitting has called in the last 3 minutes. Whoever looks after its machine has to start it.",
         "turn" => "It waits until a runner has a place.",
         _ => "The server prepares it.",
     }
@@ -295,18 +297,24 @@ priv fn end_of_failure(who: bs.access.Subject, repository: i64, number: i64, att
     let .Some(t) = steps.find({ one => one.result == .Some("failure") }) else { return .None }
     let .Some(begins) = t.first_line else { return .Some(FailedStep { number: t.number, name: t.name.clone(), first_line: 0, log: "" }) }
     let (first, lines) = (std.num.clamp(begins, 0, bs.logs.MOST_IN_LOG), std.num.clamp(t.lines, 0, bs.logs.MOST_IN_LOG))
-    let from = std.num.max(first, first + lines - TAIL_LINES)
-    let piece = bs.web.logs.from_logs(try bs.logs.Logs.read(j.log_of, from, TAIL_LINES.to_u64(), .Some(t.number)))?
-    // From the end, because that is where it says what went wrong.
+    // Long lines come in several pieces, and what went wrong is said in the last one.
+    let (next, is_end): (i64, bool) = (std.num.max(first, first + lines - TAIL_LINES), false)
+    let last: Vec<(i64, str)> = []
+    while !is_end && next < first + lines {
+        let piece = bs.web.logs.from_logs(try bs.logs.Logs.read(j.log_of, next, TAIL_LINES.to_u64(), .Some(t.number)))?
+        for one in piece.lines { last.push((one.number, bs.system.shortened(bs.logs.plain(one.line.text), MOST_LINE))) }
+        is_end = piece.is_end || piece.next <= next
+        next = piece.next
+    }
     let kept: Vec<str> = []
     let (bytes, start): (u64, i64) = (0, first)
-    let i = piece.lines.len()
+    let i = last.len()
     while i > 0 {
         i -= 1
-        let text = bs.system.shortened(bs.logs.plain(piece.lines[i].line.text), MOST_LINE)
+        let (number, text) = last[i].clone()
         bytes += text.len() + 1
         if bytes > TAIL_BYTES { break }
-        start = piece.lines[i].number
+        start = number
         kept.push(text)
     }
     let n = kept.len()

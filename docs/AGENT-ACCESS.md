@@ -35,11 +35,11 @@ What a person can do in the pages of Actions has an address too. Those of Forgej
 | `GET workflows` | All workflows, whether they are on, and their schedules |
 | `GET workflows/{workflow}/form?ref=` | What somebody has to say to start one by hand |
 | `GET runs/{number}/jobs/{place}` | One job of the last attempt, as in `brief`. That names at most 100 jobs, those first that failed, and says how many of which state it leaves out. A run can have 512 |
-| `POST runs/{number}/approve` with `commit`, `trust` | Letting a run from outside begin. `commit` is the one that was looked at. If the merge request is at another by now, also because of a push a moment ago, it is 409 and nothing runs. `trust: true` also lets all later runs of this person in this repository begin, and `DELETE trusted/{username}` takes that back |
+| `POST runs/{number}/approve` with `commit`, `trust` | Letting a run begin that somebody without write access caused. `commit` is the one that was looked at. If the merge request is at another by now, also because of a push a moment ago, or is closed, it is 409 and nothing runs. A run of a merge request from a fork gets no secrets. One whose workflow comes from the repository itself, such as for `pull_request_target`, `issues` or `issue_comment`, gets them and may write: look whether it runs code from outside, or puts text from outside into a script. `trust: true` also lets later runs of this person in this repository begin without approval, with those that change workflows or get secrets. A merge request from a fork still waits if its author or last pusher may not write and is not trusted. `DELETE trusted/{username}` takes that back |
 | `POST runs/{number}/jobs/{place}/cancel` | Cancelling one job |
-| `GET trusted`, `PUT` and `DELETE trusted/{username}` | Whose runs from outside need no approval |
+| `GET trusted`, `PUT` and `DELETE trusted/{username}` | Whose runs need no approval, although they may not write |
 
-The log of a job can be searched without loading it: `GET /api/v1/repos/{owner}/{repo}/actions/jobs/{job_id}/logs?q=error&qi=true&tail=50`. With `q`, `tail` counts the lines that were found: these are the last 50 with that text. Without `q` they are the last 50 of the log. `qi` takes A to Z for a to z.
+The log of a job can be searched without loading it: `GET /api/v1/repos/{owner}/{repo}/actions/jobs/{job_id}/logs?q=error&qi=true&tail=50`. With `q`, `tail` counts the lines that were found: these are the last 50 with that text. Without `q` they are the last 50 of the log. `qi` takes A to Z for a to z. One request reads up to 64 MiB of the log. If there is more, the first line (without `tail` the last one) says which lines were not searched and how to go on, and `Link` has the address. `run log --search` goes on by itself.
 
 ## On the command line
 

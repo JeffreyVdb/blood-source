@@ -1,0 +1,62 @@
+/// Searches through logs that are longer than one answer may read.
+namespace bs.web.logs
+
+bundle TestMachine = { std.sys.Host, std.os.Libc, bs.logs.Memory.Live }
+
+priv fn numbers(f: Found) -> Vec<str> {
+    let out: Vec<str> = []
+    for p in f.parts { out.push(match p { .Line(text) => text.trim().split(" ")[1].clone(), .Lost { from, end } => "$from-$end" }) }
+    out
+}
+
+test "a search stops after so many bytes, and goes on from there" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("logs")?
+        defer { tmp.close()? }
+        let l = bs.store.Layout.new(tmp.join("data")?)
+        for path in [l.root.clone(), l.tmp.clone(), l.repositories.clone(), l.logs.clone()] { std.sys.Fs.make_dir_all(path)? }
+        provide { bs.logs.Logs.On(l) } {
+            // 30 batches of 100 KB. In each one there is a line to find.
+            let long = "y".repeat(1000)
+            for i in 0..30i64 {
+                let batch = [bs.logs.Line { at: 0, step: 0, text: long.clone() } for _ in 0..99]
+                batch.push(bs.logs.Line { at: 0, step: 0, text: "hit$i" })
+                let _ = bs.logs.Logs.append(1, i * 100, batch)?
+            }
+            let (all, w) = (3000i64, Wanted { from: 0, step: .None, end: .None })
+            let budget: u64 = 700_000
+
+            // From the beginning. Each answer goes on where the last one stopped, and nothing comes twice.
+            let (from, found, asked): (i64, Vec<str>, u64) = (0, [], 0)
+            while asked < 20 {
+                let f = find_first(1, Wanted { from, ..w }, "hit", false, false, budget)?
+                found.append_cloned(numbers(f))
+                asked += 1
+                from = f.stopped ?? break
+            }
+            assert found == ["hit$i" for i in 0..30] && asked > 2
+
+            // From the end, where it finds the last ones without reading all of it.
+            let f = find_last(1, w, all, "hit", false, false, 3, budget)?
+            assert numbers(f) == ["hit27", "hit28", "hit29"] && f.stopped is .None
+            let (before, last, asked): (i64, Vec<str>, u64) = (all, [], 0)
+            while asked < 20 {
+                let f = find_last(1, w, before, "hit", false, false, 100, budget)?
+                let both = numbers(f)
+                both.append_cloned(last)
+                last = both
+                asked += 1
+                if f.stopped is .None { break }
+                assert f.stopped != .Some(before)
+                before = f.stopped ?? 0
+            }
+            assert last == ["hit$i" for i in 0..30] && asked > 2
+            // What is not there is not found, but also only so much is read for it.
+            let none = find_last(1, w, all, "nothing", false, false, 1, budget)?
+            assert none.parts.is_empty() && none.stopped is .Some(at) && at > 1000 && at < all
+            // Not further than somebody asked.
+            assert numbers(find_last(1, Wanted { from: 2700, ..w }, all, "hit", false, false, 100, 100_000_000)?) == ["hit27", "hit28", "hit29"]
+            assert numbers(find_last(1, w, 250, "hit", false, false, 100, budget)?) == ["hit0", "hit1"]
+        }
+    }
+}

@@ -304,7 +304,8 @@ function Stands(props: { of: Machine }) {
   );
 }
 
-const REMOVE = 'sudo blood-source runner remove';
+/** Setup puts the program there, and nowhere in the PATH. */
+const REMOVE = 'sudo /var/lib/blood-source-runner/program/blood-source runner remove';
 
 /** Makes a code, and shows the one command with it. */
 function Add(props: { place: Place; site: string }) {

@@ -2,7 +2,7 @@ import { useLocation } from '@solidjs/router';
 import { For, Show } from 'solid-js';
 import * as t from '#texts/run';
 import * as l from '#texts/actions-log';
-import type { JobData } from '../../api/shapes-actions';
+import type { JobData, JobLine } from '../../api/shapes-actions';
 import { Answered } from '../../app/Answered';
 import { Page } from '../../app/Page';
 import { usePage } from '../../app/use-page';
@@ -47,7 +47,8 @@ function Job(props: { data: JobData }) {
   const attempt = () => (props.data.attempt < run().attempt ? props.data.attempt : undefined);
   useLookingAgain(
     () => location.pathname,
-    () => (isOpen() ? 3000 : undefined),
+    // Its neighbours go on without it, and only once the run is over can it run again.
+    () => (run().state !== 'done' ? 3000 : undefined),
   );
   /** Of which job the lines are, once there can be some. Another attempt has another log. */
   const logOf = () =>
@@ -60,10 +61,13 @@ function Job(props: { data: JobData }) {
   };
   /** What needs it runs again too, and a job in a workflow that is called runs with all of that call. */
   const againInWords = () => {
-    if (job().parent !== null || job().calls) return t.againCall;
-    return props.data.jobs.some(({ needs }) => needs.includes(job().place))
-      ? t.againNeeded
-      : t.againOne;
+    const { jobs } = props.data;
+    let top = job();
+    for (let up: JobLine | undefined = top; up; up = jobs.find(({ place }) => place === top.parent))
+      top = up;
+    const isNeeded = jobs.some(({ needs }) => needs.includes(top.place));
+    if (top.calls || top !== job()) return isNeeded ? t.againCallNeeded : t.againCall;
+    return isNeeded ? t.againNeeded : t.againOne;
   };
   const cancel = () => {
     const here = repo();

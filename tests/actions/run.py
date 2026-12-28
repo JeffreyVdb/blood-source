@@ -701,9 +701,9 @@ class Life(Case):
         self.private.append(given["token"])
         return given
 
-    def do(self, given, result="success", outputs=None):
+    def do(self, given, result="success", outputs=None, lines=0):
         self.assertEqual(self.job(given, "start"), {"cancel": False})
-        self.job(given, "finish", {"result": result, "outputs": outputs or {}, "steps": [{"number": 0, "name": "make", "state": "done", "result": result}], "lines": 0})
+        self.job(given, "finish", {"result": result, "outputs": outputs or {}, "steps": [{"number": 0, "name": "make", "state": "done", "result": result}], "lines": lines})
 
     def propose(self, who="bob", branch="new", text=b"x"):
         """A merge request with a workflow of its own. Answers it."""
@@ -800,7 +800,8 @@ class Life(Case):
         self.assertEqual((again["key"], again["github"]["run_attempt"]), ("build", "2"))
         self.assertNotEqual(again["id"], given["id"])
         self.assertEqual(self.raw(given["token"], "GET", f"/api/v1/{ONE}")[0], 401)
-        self.do(again, outputs={"version": "2"})
+        self.job(again, "lines", {"first": 0, "lines": [[1000, 0, "built it"]]})
+        self.do(again, outputs={"version": "2"}, lines=1)
         broken = self.take()
         self.job(broken, "start")
         self.job(broken, "finish", {"result": "failure", "lines": 0, "reason": "The image\nis not there", "summary": "x", "annotations": [
@@ -820,9 +821,56 @@ class Life(Case):
         self.assertEqual(self.until(done, "the run does not end"), [("success", 3)])
         jobs = self.ask("bob", "GET", f"{ONE}/actions/runs/{run}/jobs", shape="ActionJobsResponse")["jobs"]
         self.assertEqual([(j["conclusion"], j["steps"][0]["name"]) for j in jobs], [("success", "make")] * 3)
+        # The first one was kept, and has the log that it wrote then.
+        self.assertNotEqual(jobs[0]["id"], again["id"])
+        self.assertIn(b"built it", self.raw("bob", "GET", f"/api/v1/{ONE}/actions/jobs/{jobs[0]['id']}/logs")[1])
+        self.assertIn("built it", self.run_it("bob", "run", "log", 1, 0))
+        self.assertIn("built it", self.run_it("bob", "run", "log", 1, 0, "--search", "built", "--tail", 1))
         ended = [self.ask("bob", "GET", f"{ONE}/actions/runs/{run}/attempts/{n}") for n in (1, 2, 3)]
         self.assertEqual([(r["run_attempt"], r["status"], r["conclusion"]) for r in ended], [(1, "completed", "cancelled"), (2, "completed", "failure"), (3, "completed", "success")])
         self.ask("bob", "GET", f"{ONE}/actions/runs/{run}/attempts/4", want=404)
+
+    def test_a_search_goes_through_a_long_log_in_parts(self):
+        """The log has more than one request reads. The answer says where it stopped, and the command goes on by itself."""
+        self.workflow("name: CI\non: push\njobs: {a: {runs-on: ubuntu-latest, steps: [{run: make}]}}\n")
+        self.run_of("push")
+        given = self.take()
+        self.job(given, "start")
+        # 86 MiB: one line to find in each of 24 batches.
+        for n in range(24):
+            self.job(given, "lines", {"first": n * 61, "lines": [[1000, 0, f"hit {n}"], *([[1000, 0, "y" * 62_000]] * 60)]})
+        self.job(given, "finish", {"result": "success", "lines": 24 * 61, "steps": [{"number": 0, "name": "make", "state": "done", "result": "success", "first_line": 0, "lines": 24 * 61}]})
+        all_ = [f"hit {n}" for n in range(24)]
+        found = lambda text: [line.split("Z ", 1)[1] for line in text.splitlines() if not line.startswith("[")]
+        address = f"/api/v1/{ONE}/actions/jobs/{given['id']}/logs"
+
+        read = lambda query: (lambda status, text, headers: (status, text.decode(), headers))(*self.raw("bob", "GET", f"{address}?{query}"))
+        for more, after in (("", False), ("&tail=100", True)):
+            status, text, headers = read(f"q=hit{more}")
+            self.assertEqual(status, 200)
+            part = found(text)
+            self.assertTrue(10 < len(part) < 24, part)
+            self.assertEqual(part, all_[-len(part):] if after else all_[:len(part)])
+            self.assertRegex(text.splitlines()[0 if after else -1], r"^\[Lines .* were not searched\. .*\]$")
+            self.assertIn('rel="next"', headers["Link"])
+            following = headers["Link"].split(">")[0].split("?")[1]
+            rest = read(following)
+            self.assertEqual(sorted(found(rest[1]) + part), sorted(all_))
+            self.assertNotIn("Link", rest[2])
+        # The last ones are there without reading the rest, and JSON has no words of ours.
+        status, text, headers = read("q=hit&tail=2")
+        self.assertEqual((found(text), text.count("["), headers.get("Link")), (all_[-2:], 0, None))
+        status, text, headers = read("q=nothing&format=ndjson")
+        self.assertEqual((status, text), (200, ""))
+        self.assertIn('rel="next"', headers["Link"])
+        # The page asks in the same way.
+        first = self.ours("bob", "GET", f"{ONE}/actions/jobs/{given['id']}/lines?q=nothing")
+        self.assertEqual((first["lines"], first["is_complete"]), ([], False))
+        self.assertTrue(61 * 10 < first["next"] < 61 * 24, first["next"])
+
+        self.assertEqual(found(self.run_it("bob", "run", "log", 1, 0, "--search", "HIT")), all_)
+        self.assertEqual(found(self.run_it("bob", "run", "log", 1, 0, "--search", "hit", "--tail", 20)), all_[-20:])
+        self.assertEqual(self.run_it("bob", "run", "log", 1, 0, "--search", "nothing"), "")
 
     def test_a_job_far_down_the_list_runs_again(self):
         """One of more jobs than a page has: the answer is the new one, and an attempt without any job that failed is what it was."""

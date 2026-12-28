@@ -239,11 +239,18 @@ priv fn give_trust(repository: i64, account: i64, by: i64) needs { sql.Db, std.s
         ON CONFLICT (repository_id, account_id) DO NOTHING")?
 }
 
-/// Whether the merge request of a run is still at the commit that this run is for. After a push the old run stays for a moment, until the new
-/// one takes its place.
-priv fn is_still_proposed(r: Run) -> bool needs { sql.Db } fails { bs.work.Failure } {
-    if !r.event.starts_with("pull_request") { return true }
-    bs.work.number(sql"SELECT count(*) FROM merge_requests WHERE issue_id = ${r.issue_id} AND head_commit <> ${r.status_commit}")? == 0
+@derive(sql.Row)
+priv struct Proposed { head_commit: str, is_open: bool }
+
+/// Fails if the merge request of a run does not propose any more what this run is for. After a push the old run stays for a moment, until the
+/// new one takes its place. Once it is closed nobody looks at it, except by a workflow for the closing itself.
+priv fn need_proposed(r: Run) needs { sql.Db } fails { bs.work.Failure } {
+    if !r.event.starts_with("pull_request") { return }
+    let found = bs.work.first<Proposed>(sql"SELECT m.head_commit, i.closed_at IS NULL AND m.merged_at IS NULL AS is_open
+        FROM merge_requests m JOIN issues i ON i.id = m.issue_id WHERE i.id = ${r.issue_id} AND i.deleted_at IS NULL")?
+    let .Some(m) = found else { fail bs.work.Failure.Conflict(.RunMergeClosed) }
+    if !m.is_open && r.action != "closed" { fail bs.work.Failure.Conflict(.RunMergeClosed) }
+    if m.head_commit != r.status_commit { fail bs.work.Failure.Conflict(.RunOtherCommit) }
 }
 
 priv fn approve_run(who: bs.access.Subject, repository: i64, number: i64, commit: str, trust: bool) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
@@ -252,7 +259,8 @@ priv fn approve_run(who: bs.access.Subject, repository: i64, number: i64, commit
         let by = bs.work.doer(who)?
         let r = run_numbered(repository, number)?
         if r.state == "done" || r.approved_at is .Some(_) { fail bs.work.Failure.Conflict(.RunNotWaiting) }
-        if r.commit_id != commit || !is_still_proposed(r)? { fail bs.work.Failure.Conflict(.RunOtherCommit) }
+        if r.commit_id != commit { fail bs.work.Failure.Conflict(.RunOtherCommit) }
+        need_proposed(r)?
         if is_full(repository, true)? { fail bs.work.Failure.Conflict(.TooManyRuns { most: MOST_OPEN }) }
         if trust && r.actor_id is .Some(actor) { give_trust(repository, actor, by)? }
         let _ = bs.work.run(sql"UPDATE runs SET approved_at = ${bs.db.now()}, approved_by = $by, state = 'waiting', version = version + 1 WHERE id = ${r.id}")?

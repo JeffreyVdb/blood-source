@@ -497,7 +497,7 @@ describe("the pages of Actions", { concurrency: 4 }, () => {
       await visit(page, "/ada/nobody/actions/runs/1");
       await page
         .getByText(
-          /gpu.*Change “runs-on” in the workflow, or ask an administrator|runner has time|Ask an administrator of this repository to start one/,
+          /gpu.*Change “runs-on” in the workflow, or ask an administrator|runner has time|Ask an administrator to start one/,
         )
         .waitFor();
       assert.equal(
@@ -650,7 +650,7 @@ describe("the pages of Actions", { concurrency: 4 }, () => {
       await asks.getByText("Cleo Marsh may not write here").waitFor();
       // From the list of runs to the one that waits, which shows the change.
       await visit(page, "/ada/outside/actions");
-      await page.getByRole("link", { name: "1 run from outside" }).click();
+      await page.getByRole("link", { name: "1 run", exact: true }).click();
       await page.getByRole("link", { name: "Make the tests faster" }).click();
       await page.getByText("curl https://elsewhere.example | sh").waitFor();
       await page.getByRole("button", { name: "Approve and run" }).click();
@@ -672,7 +672,7 @@ describe("the pages of Actions", { concurrency: 4 }, () => {
     const dialog = page.getByRole("dialog", {
       name: "Always trust Cleo Marsh (cleo)?",
     });
-    await dialog.getByText("also those that change workflows").waitFor();
+    await dialog.getByText("runs that change workflows").waitFor();
     await checkAxe(page);
     await page.keyboard.press("Escape");
     await dialog.waitFor({ state: "detached" });
@@ -691,6 +691,44 @@ describe("the pages of Actions", { concurrency: 4 }, () => {
       .click();
     await page.getByText("There is nobody yet.").waitFor();
   });
+
+  // What was approved is the commit that somebody looked at.
+  inPage(
+    "ask again when the change is another one meanwhile",
+    {},
+    async (page) => {
+      for (const [name, path] of [
+        ["swift", "/ada/swift/pulls/1"],
+        ["swiftly", "/ada/swiftly/actions/runs/2"],
+      ]) {
+        await visit(page, path);
+        await page
+          .getByRole("button", { name: "Always trust Cleo Marsh (cleo)" })
+          .click();
+        const dialog = page.getByRole("dialog", {
+          name: "Always trust Cleo Marsh (cleo)?",
+        });
+        await dialog.waitFor();
+        await ask(`/api/v1/repos/cleo/${name}/contents/more.txt`, {
+          who: "cleo",
+          method: "POST",
+          body: { content: "bW9yZQ==", branch: "faster", message: "More" },
+        });
+        await page
+          .getByText("has changed meanwhile, so nothing was approved")
+          .first()
+          .waitFor({ timeout: 25_000 });
+        assert.equal(await dialog.count(), 0);
+        const trusted = await ask(
+          `/api/blood-source/v1/repos/ada/${name}/actions/trusted`,
+        );
+        assert.deepEqual(trusted, []);
+        for (const run of await runsOf(name))
+          if (run.event === "pull_request")
+            assert.ok(run.need_approval || run.conclusion === "cancelled");
+      }
+    },
+  );
 
   inPage("warn of a run that has secrets", {}, async (page) => {
     const [run] = await runsOf("target");
@@ -870,6 +908,78 @@ describe("the pages of Actions", { concurrency: 4 }, () => {
     await page.getByRole("link", { name: "Test / test (high) (push)" }).click();
     await page.waitForURL(`**${JOB}`);
     await line(page, "FAIL").first().waitFor();
+  });
+
+  inPage("go on at a job that is over while its run is not", {}, async (page) => {
+    await visit(page, jobOf("pair"));
+    const later = page
+      .getByRole("navigation", { name: "Jobs" })
+      .getByRole("link", { name: "later" });
+    await later.getByText("Running").waitFor();
+    const again = page.getByRole("button", { name: /^Run this job/ });
+    assert.equal(await again.count(), 0);
+    await finish("pair");
+    await again.waitFor();
+    await later.getByText("Passed").waitFor();
+  });
+
+  inPage("wait for all checks of a commit", {}, async (page) => {
+    const [{ sha }] = await ask("/api/v1/repos/ada/bare/commits?limit=1");
+    const say = (context, state) =>
+      ask(`/api/v1/repos/ada/bare/statuses/${sha}`, {
+        method: "POST",
+        body: { context, state },
+      });
+    await say("lint", "failure");
+    await say("build", "pending");
+    await visit(page, `/ada/bare/commit/${sha}?w=1`);
+    const build = page.locator(".checks li", { hasText: "build" });
+    const before = await build.innerText();
+    await say("build", "success");
+    await until(
+      async () => (await build.innerText()) !== before,
+      "the page never asks again",
+    );
+  });
+
+  inPage("keep the place in a list whose rows go", {}, async (page) => {
+    const start = async () => {
+      const { run_number } = await ask(
+        "/api/v1/repos/ada/leaving/actions/workflows/deploy.yml/dispatches",
+        {
+          method: "POST",
+          body: {
+            ref: "main",
+            inputs: { reason: "x" },
+            return_run_info: true,
+          },
+        },
+      );
+      return run_number;
+    };
+    const stop = async (number) => {
+      const run = (await runsOf("leaving")).find(
+        ({ run_number }) => run_number === number,
+      );
+      await ask(`/api/v1/repos/ada/leaving/actions/runs/${run.id}/cancel`, {
+        method: "POST",
+      });
+    };
+    const [first, last] = [await start(), await start()];
+    await visit(page, "/ada/leaving/actions?state=waiting");
+    const has = (selector) => () =>
+      page.evaluate(
+        (wanted) => document.activeElement?.matches(wanted) ?? false,
+        selector,
+      );
+    await page.locator(`.act-runs a[href$="/runs/${last}"]`).focus();
+    await stop(last);
+    await until(
+      has(`.act-runs a[href$="/runs/${first}"]`),
+      "the next row has not got the focus",
+    );
+    await stop(first);
+    await until(has(".act-filters *"), "the filters have not got the focus");
   });
 
   // Rendered pages are kept, and what runs changes without a push.

@@ -84,9 +84,9 @@ SUMMARY = f"""## What was tested
 # For somebody who may not write, this runs what is in the repository, with all its rights.
 TARGET = SIMPLE.replace("pull_request]", "pull_request_target]")
 # Repositories with one job that is not over: actions.mjs goes on with it.
-OPEN = ("live", "lost", "crowd", "hidden", "ending")
+OPEN = ("live", "lost", "crowd", "hidden", "ending", "pair")
 # One run each that is over, for tests that change it.
-DONE = ("again", "remove", "values", "machines", "switch", "phone")
+DONE = ("again", "remove", "values", "machines", "switch", "phone", "leaving")
 
 
 def now():
@@ -252,7 +252,7 @@ class Acting(example.Example):
 
     def outside(self):
         """Cleo may not write here, and proposes a change to a workflow. One repository for each test."""
-        for name, text in (("outside", SIMPLE), ("trusting", SIMPLE), ("careful", SIMPLE), ("target", TARGET)):
+        for name, text in (("outside", SIMPLE), ("trusting", SIMPLE), ("careful", SIMPLE), ("target", TARGET), ("swift", SIMPLE), ("swiftly", SIMPLE)):
             self.with_machine(name, [("test.yml", text)])
             self.finish_first(name)
             self.ask("cleo", "POST", f"repos/ada/{name}/forks", {}, 202)
@@ -316,8 +316,15 @@ class Acting(example.Example):
             "content": base64.b64encode(text.encode()).decode(), "sha": old["sha"], "branch": "main", "new_branch": "other", "message": "Ask for other things"})
 
     def going_on(self, name):
-        machine = self.with_machine(name, [("test.yml", SIMPLE)])
+        text = SIMPLE
+        if name == "pair":
+            # One job is over, and the other one needs it and goes on.
+            text += text[text.index("  test:"):].replace("  test:", "  later:\n    needs: test")
+        machine = self.with_machine(name, [("test.yml", text)])
         machine.take()
+        if name == "pair":
+            machine.do([Step("Look around", ["README.md"]), Step("Test", ["all passed"])])
+            machine.take()
         begun = now()
         machine.job("lines", {"first": 0, "lines": [[begun, 0, "README.md"], *([begun, 1, f"test {n} passed"] for n in range(400))]})
         machine.job("steps", {"steps": [

@@ -21,6 +21,7 @@ import { nameOf } from '../discussion/AvatarRow';
 import { Pick } from '../explore/Pick';
 import { createAct } from '../settings/act';
 import { ActButton } from '../settings/parts';
+import { useKeptFocus } from './keep-focus';
 import { useLookingAgain, useSeconds } from './look-again';
 import { Cause, StateMark } from './parts';
 import {
@@ -96,6 +97,13 @@ function Runs(props: { data: ActionsOn }) {
     () => location.pathname,
     () => (isBusy() ? 5000 : 30_000),
   );
+  let list: HTMLUListElement | undefined;
+  let filters: HTMLElement | undefined;
+  useKeptFocus(
+    () => props.data.runs.map(({ id }) => id),
+    () => list,
+    () => filters,
+  );
   const all = () =>
     withQuery(location, Object.fromEntries([...NARROWS, 'page'].map((name) => [name, undefined])));
   const canStart = () =>
@@ -114,7 +122,7 @@ function Runs(props: { data: ActionsOn }) {
         fallback={<None data={props.data} start={canStart() && (() => setStarting(true))} />}
       >
         <div class="list-tools">
-          <Filters data={props.data} />
+          <Filters data={props.data} ref={(element) => (filters = element)} />
           <div class="act-tools-end">
             <a class="count-link" href={workflowsAddress(repo())}>
               <Icon name="gear" />
@@ -144,7 +152,7 @@ function Runs(props: { data: ActionsOn }) {
             </div>
           }
         >
-          <ul class="sheet rows entries act-runs" aria-label={t.runs}>
+          <ul class="sheet rows entries act-runs" aria-label={t.runs} ref={list}>
             <For each={props.data.runs} keyed={(run) => run.id}>
               {(run) => <RunRow repo={repo()} run={run()} now={now()} />}
             </For>
@@ -215,7 +223,7 @@ const STATES = [
   ['skipped', w.skipped],
 ].map(([value = '', words = '']) => ({ value, words }));
 
-function Filters(props: { data: ActionsOn }) {
+function Filters(props: { data: ActionsOn; ref: (element: HTMLElement) => void }) {
   const asked = () => props.data.asked;
   /** What the address asks for is there to be seen, also if no run has it. */
   const having = (
@@ -228,7 +236,12 @@ function Filters(props: { data: ActionsOn }) {
     return [{ value: '', words: every }, ...(isThere ? [] : [{ value, words }]), ...options];
   };
   return (
-    <div class="issue-filters act-filters" role="group" aria-label={t.filters}>
+    <div
+      class="issue-filters act-filters"
+      role="group"
+      aria-label={t.filters}
+      ref={(element) => props.ref(element)}
+    >
       <Pick
         label={t.byWorkflow}
         name="workflow"

@@ -7,9 +7,17 @@ interface Changes {
   merge?: object;
   merging?: object;
   checks?: string;
+  /** What each check says by itself. */
+  items?: string[];
   may?: object;
 }
-const known = ({ merge, merging, checks = '', may }: Changes = {}) =>
+const known = ({
+  merge,
+  merging,
+  checks = '',
+  items = checks ? [checks] : [],
+  may,
+}: Changes = {}) =>
   ({
     merge: { state: 'open', merging: false, draft: false, base_tip: 'a', head: {}, ...merge },
     merging: {
@@ -20,7 +28,7 @@ const known = ({ merge, merging, checks = '', may }: Changes = {}) =>
       asked: null,
       ...merging,
     },
-    checks: { state: checks, items: [] },
+    checks: { state: checks, items: items.map((state) => ({ state })) },
     may: { merge: true, ...may },
   }) as unknown as Known;
 const against = (kind: Obstacle['kind']) => [{ kind, has: 0, needs: 1, names: [] }];
@@ -82,6 +90,9 @@ it('asks again only while the server or a check is at work', () => {
   expect(askAgainIn(known({ merge: { merging: true } }))).toBe(1_500);
   expect(askAgainIn(known({ merging: { fit: 'unknown' } }))).toBe(1_500);
   expect(askAgainIn(known({ checks: 'pending' }))).toBe(10_000);
+  // One has failed, and the others go on.
+  expect(askAgainIn(known({ checks: 'failure', items: ['failure', 'pending'] }))).toBe(10_000);
+  expect(askAgainIn(known({ checks: 'failure', items: ['failure', 'success'] }))).toBeUndefined();
   expect(askAgainIn(known({ merging: { asked: {} } }))).toBe(10_000);
   expect(askAgainIn(known({ checks: 'pending', merge: { state: 'closed' } }))).toBeUndefined();
 });

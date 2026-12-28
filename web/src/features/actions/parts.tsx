@@ -50,6 +50,11 @@ export function Waiting(props: {
     count: props.wait.labels.length,
     labels: () => <code>{list(props.wait.labels)}</code>,
   });
+  /** With the labels, if there are some. */
+  const labelled = (
+    some: (values: ReturnType<typeof labels>) => JSX.Element,
+    none: string,
+  ): JSX.Element => (props.wait.labels.length > 0 ? some(labels()) : none);
   const settings = (words: JSX.Element) => (
     <a href={`${repoAddress(props.repo)}/settings/runners`}>{words}</a>
   );
@@ -90,13 +95,17 @@ export function Waiting(props: {
       case 'no-runner':
         return helped(t.waitsNoRunner, t.doNoRunner, t.askNoRunner);
       case 'no-labels':
-        return helped(t.waitsNoLabels(labels()), t.doNoLabels, t.askNoLabels);
+        return helped(labelled(t.waitsNoLabels, t.waitsNoneFits), t.doNoLabels, t.askNoLabels);
       case 'no-outside':
-        return helped(t.waitsNoOutside(labels()), t.doNoOutside, t.askNoOutside);
+        return helped(
+          labelled(t.waitsNoOutside, t.waitsNoneOutside),
+          t.doNoOutside,
+          t.askNoOutside,
+        );
       case 'paused':
-        return helped(t.waitsPaused(labels()), t.doPaused, t.askPaused);
+        return helped(labelled(t.waitsPaused, t.waitsAllPaused), t.doPaused, t.askPaused);
       case 'offline':
-        return helped(t.waitsOffline(labels()), t.doOffline, t.askOffline);
+        return helped(labelled(t.waitsOffline, t.waitsAllOffline), t.doOffline, t.askOffline);
       case 'turn':
         return t.waitsTurn;
       default:

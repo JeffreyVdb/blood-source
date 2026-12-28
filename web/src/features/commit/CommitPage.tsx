@@ -22,6 +22,7 @@ import { useLookingAgain } from '../actions/look-again';
 import { named, RefLabel } from '../commits/CommitRow';
 import { Diff } from '../diff/Diff';
 import { whyEmpty } from '../diff/empty';
+import { isChecking } from '../merges/standing';
 import { linked } from './links';
 import '../commits/history.css';
 import './commit.css';
@@ -46,8 +47,8 @@ function Commit(props: { data: CommitData }) {
   );
   const location = useLocation();
   useLookingAgain(
-    () => location.pathname + location.search,
-    () => (props.data.checks.state === 'pending' ? 8000 : undefined),
+    () => location.pathname,
+    () => (isChecking(props.data.checks) ? 8000 : undefined),
   );
   const files = () => pointAddress(props.data.repo, { kind: 'commit', name: commit().id });
   const plain = (end: string) => `${commitAddress(props.data.repo, commit().id)}${end}`;

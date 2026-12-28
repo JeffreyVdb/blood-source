@@ -2516,6 +2516,10 @@ msgctxt "errors.run-not-waiting"
 msgid "This run does not wait for approval."
 msgstr ""
 
+msgctxt "errors.run-merge-closed"
+msgid "The merge request of this run is closed or deleted, so the run can no longer be approved. Cancel the run, or open the merge request again."
+msgstr ""
+
 msgctxt "errors.run-other-commit"
 msgid "This run is for a different commit than the one you looked at. Look at the new one and try again."
 msgstr ""
@@ -13349,8 +13353,8 @@ msgstr ""
 
 #. From outside: from somebody who may not write here.
 msgctxt "actions.unapproved"
-msgid "<link>{count} run from outside</link> waits until somebody approves it."
-msgid_plural "<link>{count} runs from outside</link> wait until somebody approves them."
+msgid "<link>{count} run</link> waits until somebody approves it."
+msgid_plural "<link>{count} runs</link> wait until somebody approves them."
 msgstr[0] ""
 msgstr[1] ""
 
@@ -13899,7 +13903,7 @@ msgstr ""
 
 #. Below the heading “People whose runs need no approval”.
 msgctxt "repository-settings.trustedAbout"
-msgid "When somebody who may not write here changes something, their run waits until one of you has approved it. For these people it doesn’t."
+msgid "When somebody who may not write here causes a run, it waits until one of you has approved it. Those of these people don’t wait, also if they get secrets."
 msgstr ""
 
 #. In place of a list.
@@ -13971,9 +13975,9 @@ msgctxt "secrets.secrets"
 msgid "Secrets"
 msgstr ""
 
-#. Below the heading “Secrets”. Another sentence follows, about where these are used. pull_request_target is a word in the file of a workflow and stays as it is.
+#. Below the heading “Secrets”. Another sentence follows, about where these are used. pull_request_target and issue_comment are words in the file of a workflow and stay as they are.
 msgctxt "secrets.secretsAbout"
-msgid "Workflows can use a secret, such as a key for another server. Nobody can see it again, and logs show *** in its place, unless it is shorter than 3 bytes. Runs from outside get none. A run for pull_request_target does, once somebody has approved it."
+msgid "Workflows can use a secret, such as a key for another server. Nobody can see it again, and logs show *** in its place, unless it is shorter than 3 bytes. Runs from outside get none. Runs whose workflow comes from the repository itself, such as those for pull_request_target or issue_comment, do get them, after an approval if they need one."
 msgstr ""
 
 #. After secrets.secretsAbout, in the settings of a repository.
@@ -14103,7 +14107,7 @@ msgstr ""
 
 #. On the page, after a secret with such a short value was saved. {name} is its name.
 msgctxt "secrets.tooShort"
-msgid "Logs can’t hide {name}, because its value is shorter than 3 bytes. Use a longer one."
+msgid "Logs can’t hide {name}, because its value is shorter than 3 bytes, without the blanks and line breaks at its ends. Use a longer one."
 msgstr ""
 
 #. The label of a field.
@@ -14410,7 +14414,7 @@ msgstr ""
 
 #. Before a machine is removed. <command/> is a command.
 msgctxt "runners.removeAbout"
-msgid "The jobs that it does now fail, and its secret stops working. This cannot be undone. On the machine itself, <command/> takes everything away."
+msgid "The jobs that it does now fail, and its secret stops working. This can’t be undone. On the machine itself, <command/> takes everything away."
 msgstr ""
 
 #. Said for a moment. {name} is a machine.
@@ -14517,12 +14521,12 @@ msgstr[1] ""
 
 #. In place of “… may not write here, and this change says …” at a run that is not kept apart, such as one for pull_request_target. A warning.
 msgctxt "actions-approval.aboutInside"
-msgid "<person/> may not write here, but caused this run of a workflow that is in your repository. Once you approve it, it has your secrets and may write to this repository. If the workflow runs code of the change, such as its tests or its build, you hand both to its author. Look at the workflow and at the change first."
+msgid "<person/> may not write here, but caused this run of a workflow that is in your repository. Once you approve it, it has your secrets and may write to this repository. If the workflow runs code from outside, or puts text from outside into a script, such as a title or a comment, you hand both to whoever wrote that. Look at the workflow and at what caused the run first."
 msgstr ""
 
 #. The same when nobody knows who it was.
 msgctxt "actions-approval.insideNobody"
-msgid "Somebody who may not write here caused this run of a workflow that is in your repository. Once you approve it, it has your secrets and may write to this repository. If the workflow runs code of the change, such as its tests or its build, you hand both to its author. Look at the workflow and at the change first."
+msgid "Somebody who may not write here caused this run of a workflow that is in your repository. Once you approve it, it has your secrets and may write to this repository. If the workflow runs code from outside, or puts text from outside into a script, such as a title or a comment, you hand both to whoever wrote that. Look at the workflow and at what caused the run first."
 msgstr ""
 
 #. The title of a window. {person} is a name, and the name of the account after it.
@@ -14532,7 +14536,7 @@ msgstr ""
 
 #. In the window “Always trust …?”.
 msgctxt "actions-approval.trustWhat"
-msgid "All later runs that {person} causes in this repository begin without approval, also those that change workflows. This run begins now."
+msgid "Later runs that {person} causes in this repository begin without approval. That goes for runs that change workflows, and for runs of the workflows in this repository, which get its secrets and may write to it. A merge request from a fork still waits if its author, or whoever pushed to it last, may not write here and is not trusted. What waits here begins now."
 msgstr ""
 
 #. In the window “Always trust …?”.
@@ -14557,7 +14561,7 @@ msgstr ""
 
 #. After “There is no runner yet …”, for those who can’t do that.
 msgctxt "actions-words.askNoRunner"
-msgid "An administrator of this repository can add one."
+msgid "An administrator can add one."
 msgstr ""
 
 #. After “No runner has the label …”, for those who can do that. “runs-on” is a word in the file of the workflow and stays as it is.
@@ -14567,17 +14571,17 @@ msgstr ""
 
 #. After “No runner has the label …”, for those who can’t change runners. “runs-on” is a word in the file of the workflow and stays as it is.
 msgctxt "actions-words.askNoLabels"
-msgid "Change “runs-on” in the workflow, or ask an administrator of this repository to change the labels of a runner."
+msgid "Change “runs-on” in the workflow, or ask an administrator to change the labels of a runner."
 msgstr ""
 
 #. After “No runner … takes jobs from outside”, for those who can do that.
 msgctxt "actions-words.doNoOutside"
-msgid "<link>Allow a runner to take jobs from outside</link>, or run it on a branch of this repository."
+msgid "<link>Allow a runner to take jobs from outside</link>, or run this workflow on a branch of this repository."
 msgstr ""
 
 #. After “No runner … takes jobs from outside”, for those who can’t do that. “Them” are the jobs.
 msgctxt "actions-words.askNoOutside"
-msgid "An administrator of this repository can allow a runner to take them."
+msgid "An administrator can allow a runner to take them."
 msgstr ""
 
 #. After “Every runner … is paused”, for those who can do that.
@@ -14587,7 +14591,7 @@ msgstr ""
 
 #. After “Every runner … is paused”, for those who can’t do that.
 msgctxt "actions-words.askPaused"
-msgid "An administrator of this repository can resume one."
+msgid "An administrator can resume one."
 msgstr ""
 
 #. After “No runner … has been heard of …”, for those who can see the list.
@@ -14597,7 +14601,7 @@ msgstr ""
 
 #. After “No runner … has been heard of …”, for those who can’t see the list.
 msgctxt "actions-words.askOffline"
-msgid "Ask an administrator of this repository to start one."
+msgid "Ask an administrator to start one."
 msgstr ""
 
 #. In a window that starts workflows, in place of the form.
@@ -14610,9 +14614,9 @@ msgctxt "run.againNeeded"
 msgid "Run this job and what needs it again"
 msgstr ""
 
-#. On a button, at a job in a workflow that another one calls: all jobs of that call run again.
+#. On a button, at a job in a workflow that another one calls: all jobs of that called workflow run again.
 msgctxt "run.againCall"
-msgid "Run the whole call again"
+msgid "Run this called workflow again"
 msgstr ""
 
 #. In the log, in place of a line that the server cannot read any more.
@@ -14628,4 +14632,44 @@ msgstr ""
 #. {most} is a number.
 msgctxt "errors.run-again-too-often"
 msgid "This run was run again {most} times, and that is the most. Start a new one."
+msgstr ""
+
+#. A heading, in place of “This change is waiting for your approval” when no change caused the run, but an issue or a comment.
+msgctxt "actions-approval.titleRun"
+msgid "This run is waiting for your approval"
+msgstr ""
+
+#. The same for those who may not approve it.
+msgctxt "actions-approval.titleRunOthers"
+msgid "This run is waiting for approval"
+msgstr ""
+
+#. In place of the window “Always trust …?”, which closed by itself because there is another commit now.
+msgctxt "actions-approval.changed"
+msgid "What waited for approval has changed meanwhile, so nothing was approved. Look at it again."
+msgstr ""
+
+#. On a button, at a job in a workflow that another one calls. All jobs of that called workflow run again, and other jobs that need it.
+msgctxt "run.againCallNeeded"
+msgid "Run this called workflow and what needs it again"
+msgstr ""
+
+#. Why a job waits, when nobody knows which labels it asks for. What helps follows.
+msgctxt "actions-words.waitsNoneFits"
+msgid "No runner fits this job."
+msgstr ""
+
+#. Why a job waits, when nobody knows which labels it asks for. From outside: from somebody who may not write here. What helps follows.
+msgctxt "actions-words.waitsNoneOutside"
+msgid "No runner that fits takes jobs from outside."
+msgstr ""
+
+#. Why a job waits, when nobody knows which labels it asks for. What helps follows.
+msgctxt "actions-words.waitsAllPaused"
+msgid "Every runner that fits is paused."
+msgstr ""
+
+#. Why a job waits, when nobody knows which labels it asks for. What helps follows.
+msgctxt "actions-words.waitsAllOffline"
+msgid "No runner that fits has been heard of in the last 3 minutes."
 msgstr ""
