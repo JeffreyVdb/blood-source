@@ -8,6 +8,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -115,4 +116,36 @@ int32_t bs_system_run(const uint8_t *words, size_t len, uint64_t args, uint32_t 
     for (int i = 0; i < 2; i++)
         if (pipes[i][0] >= 0) close(pipes[i][0]);
     return failed ? -failed : verdict;
+}
+
+/* Copies this binary's build target name ("linux-x64" or "linux-arm64") into `out`, returning how many bytes fit. */
+uint64_t bs_system_target(uint8_t *out, size_t room) {
+#if defined(__x86_64__)
+    static const char name[] = "linux-x64";
+#elif defined(__aarch64__)
+    static const char name[] = "linux-arm64";
+#else
+#error "an architecture that we do not build for"
+#endif
+    size_t len = sizeof name - 1;
+    size_t take = len < room ? len : room;
+    if (take > 0) memcpy(out, name, take);
+    return take;
+}
+
+/* Stats a regular file at `path` (length in 1..4095, no embedded NUL). Writes [dev, ino, size] into `out[0..3]`.
+ * Returns 0 on success, or a negative errno (-EINVAL if the path is invalid or not a regular file). */
+int32_t bs_system_file_identity(const uint8_t *path, size_t len, uint64_t *out, size_t count) {
+    if (count != 3 || !len || len >= 4096) return -EINVAL;
+    if (memchr(path, 0, len) != NULL) return -EINVAL;
+    char buf[4096];
+    memcpy(buf, path, len);
+    buf[len] = '\0';
+    struct stat st;
+    if (stat(buf, &st) != 0) return -errno;
+    if (!S_ISREG(st.st_mode)) return -EINVAL;
+    out[0] = (uint64_t)st.st_dev;
+    out[1] = (uint64_t)st.st_ino;
+    out[2] = (uint64_t)st.st_size;
+    return 0;
 }

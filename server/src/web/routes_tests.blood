@@ -373,6 +373,9 @@ priv fn decisions() -> Vec<(str, u16, u16)> {
         ("GET /api/v1/actions/run", 401, 404),
         // For machines, which show a secret of their own. Asking to join is for everybody, and this body has no hash.
         ("POST /api/blood-source/v1/runner/join", 422, 422),
+        ("GET /api/blood-source/v1/runner/install.sh", 200, 200),
+        ("GET /api/blood-source/v1/runner/binary", 401, 401),
+        ("GET /api/blood-source/v1/runner/binary/{target}", 401, 401),
         ("GET /api/blood-source/v1/runner/self", 401, 401),
         ("POST /api/blood-source/v1/runner/leave", 401, 401),
         ("POST /api/blood-source/v1/runner/claim", 401, 401),
@@ -477,7 +480,7 @@ test "every address has a decision about strangers and unrelated people" {
             // The numbers belong to nobody, or to a team of `hidden`.
             let id = if r.path.contains("/teams/") { "${hidden}1" } else { "999" }
             let path = r.path.replace("{owner}", "bob").replace("{repo}", "thing").replace("{username}", "bob").replace("{org}", "hidden").replace("{id}", id).replace("{uuid}", "0a1b2c3d-0000-4000-8000-000000000000").replace("{token}", "999")
-                .replace("{oid}", "0".repeat(64)).replace("{size}", "3").replace("{name}", "SOME_NAME").replace("{section}", "repos").replace("{kind}", "cleanup").replace("{task}", "git_gc_repos")
+                .replace("{oid}", "0".repeat(64)).replace("{size}", "3").replace("{name}", "SOME_NAME").replace("{section}", "repos").replace("{kind}", "cleanup").replace("{task}", "git_gc_repos").replace("{target}", "linux-x64")
             let body = match r.method { .Get => "", _ => ANY_BODY.clone() }
             // Signed in anew for each, because some of them sign her out.
             let carol = provide { bs.store.Database(t.db) } { session_of((bs.accounts.load_named("carol")? ?? fail bs.accounts.Problem.NotFound).id)? }
@@ -789,5 +792,117 @@ test "agents and sessions" {
         let _ = expect(t, t.bob, "DELETE", "$sessions/$mine", "", 404)?
         let _ = expect(t, t.carol, "DELETE", "$sessions/$mine", "", 204)?
         let _ = expect(t, t.carol, "GET", sessions, "", 401)?
+    }
+}
+
+priv fn send_with_setup(t: Town, setup: Setup, who: Who, method: str, path: str, body: str) -> httpd.Reply needs {
+    httpd.Io, csqlite.Sys, bs.assets.Packed, std.Log, std.sys.Random, std.sys.Clock, bs.secrets.Secrets, bs.vcs.Host,
+} fails { http.RouteConflict } {
+    let r = httpd.Request.new(method, path).with_header(who.header, who.value).with_header("Sec-Fetch-Site", "same-origin")
+    let req = if body == "" { r } else { r.with_body(std.bytes.of_str(body)) }
+    provide {
+        NoProvider, bs.vcs.Engine.Of(usual_git()), bs.vcs.Git, bs.repositories.Locks.Live, bs.pushes.Underway.Live,
+        bs.browse.Cache.Live(8_388_608), bs.browse.Answers.Nowhere, bs.previews.Previews.Nowhere, Large.Live, bs.setup.Door.Live, bs.runs.Waiting.Live(1), Quiet, bs.logs.Memory.Live,
+        bs.artifacts.Turns.Live, Watching.Live(2), bs.large.Traffic.Live(bs.large.Limits {}), NoVault, NoWire, NoPayloads,
+        Site(t.db, setup),
+    } { req.send()? }
+}
+
+test "runner bootstrap endpoints serve install.sh and self binary without consuming codes" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("web-runner-boot")?
+        defer { tmp.close()? }
+        let data = tmp.join("data")?
+        let store = bs.store.open(data, .{ readers: 1 })?
+        defer bs.store.Store.close(move store)
+        let t = settle(store.handle())?
+        t.data = data.clone()
+
+        let base = "/api/blood-source/v1/runner"
+        let script = expect(t, stranger(), "GET", "$base/install.sh", "", 200)?
+        assert script.starts_with("#!/usr/bin/env bash")
+        assert script.contains("blood-source")
+        let script_head = send(t, stranger(), "HEAD", "$base/install.sh", "")?
+        assert script_head.status == 200 && script_head.body.len() == 0
+        assert script_head.header("Content-Length") == Option.Some("${script.len()}")
+        assert script_head.header("Content-Type") == Option.Some("text/plain; charset=utf-8")
+        assert script_head.header("Content-Disposition") == Option.Some("attachment; filename=\"install.sh\"")
+        assert script_head.header("Cache-Control") == Option.Some("no-store")
+
+        // Create a valid joining code, a waiting runner, and an approved runner.
+        let code = field(expect(t, t.ada, "POST", "/api/blood-source/v1/admin/runners/codes", "{}", 201)?, "token")
+        let as_code = Who { header: "Authorization", value: "Bearer $code" }
+        let waiting_secret = "${bs.runners.PREFIX}${"a".repeat(43)}"
+        let waiting_hash = std.enc.hex_str(std.crypto.sha256(waiting_secret))
+        let _ = expect(t, stranger(), "POST", "$base/join", "{\"secret_hash\":\"$waiting_hash\",\"name\":\"waiter\"}", 200)?
+        let as_waiting = Who { header: "Authorization", value: "Bearer $waiting_secret" }
+        let approved_secret = field(expect(t, t.ada, "POST", "/api/v1/admin/actions/runners", r#"{"name":"ready"}"#, 201)?, "token")
+        let as_approved = Who { header: "Authorization", value: "Bearer $approved_secret" }
+        let as_bogus_code = Who { header: "Authorization", value: "Bearer bs_code_invalid" }
+
+        // With no self binary configured, /binary returns an empty targets array and /binary/{target} returns 404.
+        let none_setup = Setup { data: data.clone(), prebake_assets: false, self_binary: .None }
+        let empty = send_with_setup(t, none_setup.clone(), as_code.clone(), "GET", "$base/binary", "")?
+        assert empty.status == 200 && empty.text().contains("\"targets\":[]")
+        assert send_with_setup(t, none_setup, as_code.clone(), "GET", "$base/binary/linux-x64", "")?.status == 404
+
+        // Write a fake server binary file to disk and measure it.
+        let bin_path = tmp.join("blood-source-bin")?
+        let content = "fake-blood-source-binary-bytes-0123456789"
+        std.sys.write_text(bin_path, content)?
+        let st = std.sys.Fs.stat(bin_path)?
+        let sha = std.enc.hex_str(std.crypto.sha256(content))
+        let setup = Setup {
+            data: data.clone(), prebake_assets: false,
+            self_binary: .Some(SelfBinary { path: bin_path.clone(), target: "linux-x64", sha256: sha.clone(), size: st.len, dev: st.dev, ino: st.inode }),
+        }
+
+        // Strangers, waiting runners, and bogus codes are refused.
+        for bad in [stranger(), t.bob.clone(), as_waiting, as_bogus_code] {
+            assert send_with_setup(t, setup, bad, "GET", "$base/binary", "")?.status == 401
+            assert send_with_setup(t, setup, bad, "GET", "$base/binary/linux-x64", "")?.status == 401
+        }
+
+        // A valid code lists and downloads the binary without being consumed.
+        let meta = send_with_setup(t, setup.clone(), as_code.clone(), "GET", "$base/binary", "")?
+        assert meta.status == 200
+        assert meta.text().contains("\"version\":\"${bs.build_info.VERSION}\"")
+        assert meta.text().contains("\"target\":\"linux-x64\"")
+        assert meta.text().contains("\"sha256\":\"$sha\"")
+        assert meta.text().contains("\"size\":${st.len}")
+        let dl = send_with_setup(t, setup.clone(), as_code.clone(), "GET", "$base/binary/linux-x64", "")?
+        assert dl.status == 200 && dl.text() == content
+        assert dl.header("Content-Type") == Option.Some("application/octet-stream")
+        assert dl.header("Content-Disposition") == Option.Some("attachment; filename=\"blood-source\"")
+        assert dl.header("X-Blood-Source-Version") == Option.Some(bs.build_info.VERSION)
+        assert dl.header("X-Blood-Source-Sha256") == Option.Some(sha.clone())
+        assert dl.header("Cache-Control") == Option.Some("no-store")
+        let dl_head = send_with_setup(t, setup.clone(), as_code.clone(), "HEAD", "$base/binary/linux-x64", "")?
+        assert dl_head.status == 200 && dl_head.body.len() == 0 && dl_head.header("Content-Length") == Option.Some("${st.len}")
+
+        // Unsupported or mismatched targets return 404.
+        for missing_target in ["darwin-arm64", "linux-arm64", "windows-x64"] {
+            assert send_with_setup(t, setup, as_code, "GET", "$base/binary/$missing_target", "")?.status == 404
+        }
+
+        // The code still works for joining, and is rejected afterwards.
+        let joined_secret = "${bs.runners.PREFIX}${"b".repeat(43)}"
+        let joined_hash = std.enc.hex_str(std.crypto.sha256(joined_secret))
+        let joined = expect(t, stranger(), "POST", "$base/join", "{\"secret_hash\":\"$joined_hash\",\"name\":\"box\",\"code\":\"$code\"}", 200)?
+        assert field(joined, "state") == "approved"
+        assert send_with_setup(t, setup.clone(), as_code.clone(), "GET", "$base/binary", "")?.status == 401
+
+        // An approved runner secret works too.
+        assert send_with_setup(t, setup.clone(), as_approved.clone(), "GET", "$base/binary", "")?.status == 200
+        assert send_with_setup(t, setup.clone(), as_approved.clone(), "GET", "$base/binary/linux-x64", "")?.text() == content
+
+        // Expired code is refused.
+        let expired = field(expect(t, t.ada, "POST", "/api/blood-source/v1/admin/runners/codes", "{}", 201)?, "token")
+        provide { bs.store.Database(t.db) } { let _ = bs.db.run(sql"UPDATE runner_codes SET expires_at = 0")? }
+        assert send_with_setup(t, setup.clone(), Who { header: "Authorization", value: "Bearer $expired" }, "GET", "$base/binary", "")?.status == 401
+
+        // A binary replaced/modified on disk returns 404 instead of serving mismatched bytes.
+        std.sys.write_text(bin_path, "changed")?
+        assert send_with_setup(t, setup, as_approved, "GET", "$base/binary/linux-x64", "")?.status == 404
     }
 }
