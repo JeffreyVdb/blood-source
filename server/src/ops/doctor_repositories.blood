@@ -379,9 +379,10 @@ priv fn differences(l: bs.store.Layout, r: KnownRepository) -> Difference needs 
         let now = bs.vcs.VersionControl.all_refs(repo)?.targets
         // One that belongs to no merge request any more is in nobody's way.
         let heads: std.Set<str> = std.Set.new()
-        for k in table { if k.name.starts_with(HEADS_OF_MERGES) || k.name.starts_with(ALL_HEADS_OF_MERGES) { heads.insert(k.name.clone()) } }
+        let held = [HEADS_OF_MERGES, ALL_HEADS_OF_MERGES, "refs/blood-source/import/"]
+        for k in table { if held.any({ prefix => k.name.starts_with(prefix) }) { heads.insert(k.name.clone()) } }
         if !heads.is_empty() {
-            for prefix in [HEADS_OF_MERGES, ALL_HEADS_OF_MERGES] {
+            for prefix in held {
                 for r in bs.vcs.VersionControl.list_refs(repo, bs.vcs.RefQuery { prefix: prefix.clone(), limit: 1_000_000 })?.refs {
                     if heads.contains(r.name.full()) { now.insert(r.name.full(), r.target.hex()) }
                 }

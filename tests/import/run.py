@@ -263,6 +263,7 @@ def publication(top):
         call("admin", "person", "create", "cy")
         assert rows("SELECT account_id FROM import_accounts WHERE old_id=3") == [(None,)]
         assert contents(old) == before
+        assert json.loads(call("doctor", "--json"))["ok"]
     finally:
         server.stop()
     print("Import publication passed with Git, wiki, LFS, rights, restart, interrupted transfers, full disk and replay.")
