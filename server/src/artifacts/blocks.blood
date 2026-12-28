@@ -42,17 +42,23 @@ priv struct Place { id: i64, artifact_id: i64 }
 
 /// Fails unless the disk has room for `more` bytes, besides everything that others have begun to write. Only
 /// one transaction writes at a time, so two cannot count on the same room.
-priv fn require_room(l: bs.store.Layout, more: i64) needs { sql.Db, bs.ops.Disk } fails { Failure } {
+priv fn require_room(l: bs.store.Layout, more: i64) needs { sql.Db, bs.ops.Spaces } fails { Failure } {
     let begun = number(sql"SELECT COALESCE((SELECT sum(size) FROM artifact_blocks WHERE is_written = 0), 0) + COALESCE((SELECT sum(reserved) FROM artifacts WHERE reserved > 0), 0)")?
-    let free = bs.ops.free_space(l.artifacts) catch { e => fail from_disk("look for free space", e) }
-    if free < SPARE + std.num.max(begun, 0).to_u64() + more.to_u64() { fail Failure.DiskFull }
+    let space = bs.ops.Spaces.of(l.artifacts) catch { e => fail from_disk("look for free space", e) }
+    if space.free < SPARE + std.num.max(begun, 0).to_u64() + more.to_u64() { fail Failure.DiskFull }
+}
+
+/// Fails as a full disk does if `more` bytes would take what stays free for everybody else. Room was reserved, but others that count nothing here, such
+/// as logs, can have used it meanwhile. So each piece asks again.
+priv fn keep_spare(path: str, more: u64) needs { bs.ops.Spaces } fails { std.sys.IoError } {
+    if bs.ops.Spaces.of(path)?.free < SPARE + more { fail std.sys.io_of(std.os.ENOSPC, path) }
 }
 
 @derive(sql.Row, Copy)
 priv struct Sums { repository: i64, blocks: i64, bytes: i64 }
 
 priv fn begin_block(l: bs.store.Layout, rules: Rules, secret: str, artifact: i64, name: str, size: i64) -> Upload needs {
-    sql.Db, std.sys.Fs, std.sys.Clock, bs.secrets.Secrets, bs.ops.Disk,
+    sql.Db, std.sys.Fs, std.sys.Clock, bs.secrets.Secrets, bs.ops.Spaces,
 } fails { Failure } {
     if name.len() > LONGEST_BLOCK_NAME { fail Failure.Bad { why: "The name of a block is too long." } }
     if size < 0 || size > LARGEST { fail too_large() }
@@ -87,9 +93,10 @@ priv fn begin_block(l: bs.store.Layout, rules: Rules, secret: str, artifact: i64
 
 priv fn too_large() -> Failure { .TooMuch { why: "An artifact can have ${bs.ops.size_text(LARGEST.to_u64())} at most." } }
 
-priv fn write_piece(mut u: Upload, bytes: [u8]) needs { std.sys.Fs } fails { Failure } {
+priv fn write_piece(l: bs.store.Layout, mut u: Upload, bytes: [u8]) needs { std.sys.Fs, bs.ops.Spaces } fails { Failure } {
     // More than was reserved is never written.
     if bytes.len.to_i64() > u.size - u.written { fail Failure.Bad { why: "The block is longer than its request said." } }
+    keep_spare(l.artifacts, bytes.len) catch { e => fail from_disk("write a block of an artifact", e) }
     std.sys.Fs.write_all(u.fd, bytes) catch { e => fail from_disk("write a block of an artifact", e) }
     u.written += bytes.len.to_i64()
 }
@@ -139,7 +146,7 @@ priv fn finish_block(l: bs.store.Layout, move u: Upload) needs { sql.Db, std.sys
 priv struct Block { id: i64, name: str, size: i64 }
 
 priv fn join_blocks(l: bs.store.Layout, secret: str, artifact: i64, names: Vec<str>) needs {
-    sql.Db, std.sys.Fs, std.sys.Clock, bs.secrets.Secrets, bs.ops.Disk, Turns,
+    sql.Db, std.sys.Fs, std.sys.Clock, bs.secrets.Secrets, bs.ops.Spaces, Turns,
 } fails { Failure } {
     if artifact <= 0 { fail Failure.Closed }
     Turns.enter(artifact)
@@ -180,7 +187,7 @@ priv fn join_blocks(l: bs.store.Layout, secret: str, artifact: i64, names: Vec<s
 }
 
 /// Makes one file of the blocks in its final place, on the disk, and answers its hash.
-priv fn make_whole(l: bs.store.Layout, artifact: i64, blocks: Vec<i64>) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn make_whole(l: bs.store.Layout, artifact: i64, blocks: Vec<i64>) -> Vec<u8> needs { std.sys.Fs, bs.ops.Spaces } fails { std.sys.IoError } {
     let dir = l.unfinished(artifact)
     let whole = "$dir/$WHOLE"
     // A crash may have left one.
@@ -208,7 +215,7 @@ priv fn make_whole(l: bs.store.Layout, artifact: i64, blocks: Vec<i64>) -> Vec<u
 }
 
 /// Reads a file through `hash`, and adds it to the end of `to`.
-priv fn pour(path: str, mut hash: std.crypto.Sha256, to: Option<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn pour(path: str, mut hash: std.crypto.Sha256, to: Option<str>) needs { std.sys.Fs, bs.ops.Spaces } fails { std.sys.IoError } {
     let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
     defer std.sys.Fs.close_quiet(move fd)
     let piece = std.bytes.Bytes.with_capacity(PIECE)
@@ -221,6 +228,7 @@ priv fn pour(path: str, mut hash: std.crypto.Sha256, to: Option<str>) needs { st
             let n = std.sys.Fs.read_at(fd, at, PIECE, mut piece)?
             if n == 0 { return }
             hash.update(piece)
+            keep_spare(target, n)?
             std.sys.Fs.write_all(out, piece)?
             at += n
         }

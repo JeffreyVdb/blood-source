@@ -225,6 +225,35 @@ test "an address for reading ends when the repository changes hands or closes" {
     }
 }
 
+/// A disk on which this much is free.
+priv layer Nearly(free: std.sync.Shared<std.sync.Atomic<u64>>): bs.ops.Spaces {
+    fn of(_: str) -> bs.ops.Space fails { std.sys.IoError } { bs.ops.Space { free: free.with({ f => f.load(.Acquire) }), block: 4096 } }
+}
+
+test "a block ends when others have used the room that it had" {
+    provide { TestMachine, csqlite.Open("", .{ access: .Memory }) } {
+        let tmp = std.r#test.TempDir.with_prefix("artifacts")?
+        defer { tmp.close()? }
+        let l = furnish(tmp.join("data")?)?
+        let free = std.sync.Shared.new_atomic<u64>(SPARE + 1000)
+        defer std.sync.Shared.release_atomic(move free)
+        provide { Nearly(free), bs.logs.Logs.On(l), Artifacts.On(l, Rules {}) } {
+            let a = Artifacts.create(job(1), "out", ZIP, .None)?
+            put_block(a, "MQ==", "hello ")?
+            put_block(a, "Mg==", "world")?
+            let u = Artifacts.begin(a.secret, a.artifact, "Mw==", 500)?
+            let first = try Artifacts.write(mut u, std.bytes.of_str("x".repeat(100)))
+            let _ = free.with({ f => f.store(SPARE + 50, .Release) })
+            let second = try Artifacts.write(mut u, std.bytes.of_str("x".repeat(100)))
+            Artifacts.abandon(move u)
+            assert first is .Ok(_) && second is .Err(.DiskFull)
+            // What was there before is still good.
+            Artifacts.join(a.secret, a.artifact, ["MQ==", "Mg=="])?
+            assert Artifacts.finalize(job(1), "out", 11, .Some(sum("hello world")))? == a.artifact
+        }
+    }
+}
+
 test "what a killed server left of a block goes at the next start" {
     provide { TestMachine, csqlite.Open("", .{ access: .Memory }) } {
         let tmp = std.r#test.TempDir.with_prefix("artifacts")?

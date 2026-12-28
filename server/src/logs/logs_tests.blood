@@ -87,6 +87,24 @@ test "lines leave room on the disk for others" {
     }
 }
 
+test "what is written to other logs counts too, and a full disk is known as one" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("logs")?
+        defer { tmp.close()? }
+        let l = prepare(tmp.join("data")?)?
+        let free = std.sync.Shared.new_atomic<u64>(bs.artifacts.SPARE + 100_000)
+        defer std.sync.Shared.release_atomic(move free)
+        provide { Nearly(free), Logs.On(l) } {
+            // As if a batch for another job were on its way to the disk.
+            assert Memory.announce(99_950) == 99_950
+            assert (try Logs.append(7, 0, numbered(0, 5))) == .Err(.DiskFull) && Logs.state(7)? is .None
+            Memory.written(99_950)
+            assert Logs.append(7, 0, numbered(0, 5))? == 5 && Memory.announce(0) == 0
+        }
+        assert broken("write a log", std.sys.io_of(std.os.ENOSPC, "x")) == .DiskFull && broken("write a log", std.sys.io_of(5, "x")) is .Broken { .. }
+    }
+}
+
 test "a complete log never changes" {
     provide { TestMachine } {
         let tmp = std.r#test.TempDir.with_prefix("logs")?

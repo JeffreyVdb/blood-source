@@ -167,7 +167,7 @@ pub struct Cleaned {
 
 /// The files below `<data>/artifacts/`.
 pub layer Artifacts.On(l: bs.store.Layout, rules: Rules): Artifacts needs {
-    sql.Db, std.sys.Fs, std.sys.Clock, bs.secrets.Secrets, bs.ops.Disk, Turns, bs.logs.Logs,
+    sql.Db, std.sys.Fs, std.sys.Clock, bs.secrets.Secrets, bs.ops.Spaces, Turns, bs.logs.Logs,
 } {
     fn create(job: Job, name: str, media_type: str, expires_at: Option<i64>) -> Address fails { Failure } { create_one(rules, job, name, media_type, expires_at)? }
     fn finalize(job: Job, name: str, size: i64, sha256: Option<str>) -> i64 fails { Failure } { finalize_one(l, job, name, size, sha256)? }
@@ -177,7 +177,7 @@ pub layer Artifacts.On(l: bs.store.Layout, rules: Rules): Artifacts needs {
 
     fn need_open(secret: str, artifact: i64) fails { Failure } { if !is_open_for(secret, artifact, .Write)? { fail Failure.Closed } }
     fn begin(secret: str, artifact: i64, block: str, size: i64) -> Upload fails { Failure } { begin_block(l, rules, secret, artifact, block, size)? }
-    fn write(mut u: Upload, bytes: [u8]) fails { Failure } { write_piece(mut u, bytes)? }
+    fn write(mut u: Upload, bytes: [u8]) fails { Failure } { write_piece(l, mut u, bytes)? }
     fn finish(move u: Upload) fails { Failure } { finish_block(l, move u)? }
     fn abandon(move u: Upload) { abandon_block(l, move u) }
     fn join(secret: str, artifact: i64, blocks: Vec<str>) fails { Failure } { join_blocks(l, secret, artifact, blocks)? }

@@ -41,6 +41,9 @@ priv fn keep_deadlines() needs { sql.Db, std.sys.Clock, bs.vcs.Engine, bs.logs.L
         if bs.vcs.Engine.is_halted() { return }
         bs.work.write({ tx => provide { sql.InTx(tx) } { if load_run(id)? is .Some(r) && r.approved_at is .None { cancel_run(r, "not-approved")? } } })?
     }
+    // A server that was killed may not have come to these. One whose file is broken is left alone after a day.
+    close_logs(bs.work.ids(sql"SELECT id FROM jobs WHERE state = 'done' AND log_lines IS NULL AND log_gone_at IS NULL AND finished_at > ${now - 86_400_000}
+        AND runner_id IN (SELECT id FROM runners WHERE deleted_at IS NOT NULL) ORDER BY +id LIMIT $MOST_AT_ONCE")?)
     // Every step asks for the next one, so this finds only what a mistake left behind.
     bs.work.write({ tx => provide { sql.InTx(tx) } {
         for id in bs.work.ids(sql"SELECT r.id FROM runs r WHERE r.state <> 'done' AND r.approved_at IS NOT NULL
@@ -85,7 +88,8 @@ pub fn end_jobs_of(runner: i64) -> Vec<i64> needs { sql.Db, std.sys.Clock } fail
     out
 }
 
-/// Closes the logs of jobs that are over already. Nobody can add lines to them any more, so nothing is lost if the server ends before this.
+/// Closes the logs of jobs that are over already. Nobody can add lines to them any more, so nothing is lost if the
+/// server ends before this: [[keep_deadlines]] does it then.
 pub fn close_logs(jobs: [i64]) needs { sql.Db, bs.logs.Logs } {
     for id in jobs { if close_what_is_there(id) is .Some(n) { let _ = (try bs.work.run(sql"UPDATE jobs SET log_lines = $n WHERE id = $id AND log_lines IS NULL")).ok() } }
 }
