@@ -367,7 +367,7 @@ priv const MILESTONE_PAGES: u64 = 4
 pub fn choices(at: bs.web.At, is_merge: bool) -> Choices needs { bs.web.Services } fails { bs.web.Refusal } {
     let (who, id) = (at.who.clone(), at.it.id)
     let crowd = bs.web.from_work(try bs.issues.Issues.crowd(who, id, is_merge))?
-    let writers: Vec<i64> = if at.may(.ManageIssues) { bs.web.from_repositories(try bs.repositories.Repositories.writers(who, id))? } else { [] }
+    let writers: Vec<i64> = if at.may_on(is_merge, .ManageIssues) { bs.web.from_repositories(try bs.repositories.Repositories.writers(who, id, if is_merge { .Merges } else { .Issues }))? } else { [] }
     let milestones: Vec<MilestoneLine> = []
     for (state, pages) in [(bs.issues.State.Open, MILESTONE_PAGES), (.Closed, 1u64)] {
         for page in 1..pages + 1 {

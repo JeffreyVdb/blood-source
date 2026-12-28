@@ -174,4 +174,4 @@ priv fn is_listed(rule: Rule, list: Listing, account: i64) -> bool needs { sql.D
 @derive(sql.Row, Copy)
 priv struct RoleRow { role: bs.access.Role }
 
-priv fn height(r: bs.access.Role) -> u32 { match r { .Reader => 1, .Writer => 2, .Owner => 3 } }
+priv fn height(r: bs.access.Role) -> u32 { match r { .Member => 0, .Reader => 1, .Writer => 2, .Owner => 3 } }

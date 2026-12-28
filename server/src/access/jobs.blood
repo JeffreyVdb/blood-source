@@ -26,6 +26,11 @@ pub struct JobRights {
     pub packages: Level = Level.None,
 }
 
+/// The same by the part of a repository. What `permissions:` has no word for is not there.
+priv fn of_a_job(j: JobRights, part: Part) -> Level {
+    match part { .Code => j.contents, .Issues => j.issues, .Merges => j.pulls, .Actions => j.actions, .Packages => j.packages, _ => .None }
+}
+
 priv fn all_of(l: Level) -> JobRights { JobRights { contents: l, issues: l, pulls: l, statuses: l, actions: l, packages: l } }
 
 /// The rights of a job from its row. `may_write` was decided when the run was made and is the most there can be.
@@ -69,13 +74,16 @@ priv fn job_on(j: JobRights, action: Action, r: Repository) -> Verdict {
         return if is_reading(action) { .Allow } else { .Refuse(.Permission) }
     }
     let (has, needs): (Level, Level) = match action {
-        .ReadRepository => (j.contents, .Read),
-        .ReadIssues => (on_issues(j, r.about), .Read),
+        .SeeRepository | .ReadRepository => (j.contents, .Read),
+        // The board has no word of its own: it is about issues.
+        .ReadIssues | .ReadProjects => (on_issues(j, r.about), .Read),
         .ReadMerges => (j.pulls, .Read),
         .ReadStatuses => (j.statuses, .Read),
         .ReadActions => (j.actions, .Read),
         .WriteRepository => (j.contents, .Write),
-        .Discuss | .ManageIssues => (on_issues(j, r.about), .Write),
+        .ReadPackages => (j.packages, .Read),
+        .WritePackages => (j.packages, .Write),
+        .Discuss | .ManageIssues | .WriteProjects => (on_issues(j, r.about), .Write),
         .Propose | .ManageMerges => (j.pulls, .Write),
         .WriteStatuses => (j.statuses, .Write),
         .WriteActions => (j.actions, .Write),
@@ -89,7 +97,11 @@ priv fn job_on(j: JobRights, action: Action, r: Repository) -> Verdict {
 
 /// Whether it changes nothing, and is open to all in a public repository.
 priv fn is_reading(action: Action) -> bool {
-    match action { .ReadRepository | .ReadIssues | .ReadMerges | .ReadStatuses | .ReadActions => true, _ => false }
+    match action {
+        .SeeRepository | .ReadRepository | .ReadIssues | .ReadMerges | .ReadStatuses | .ReadActions
+            | .ReadProjects | .ReadReleases | .ReadWiki | .ReadPackages => true,
+        _ => false,
+    }
 }
 
 /// The job whose token somebody came with.

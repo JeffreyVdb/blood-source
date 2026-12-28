@@ -28,7 +28,7 @@ priv fn list_linked(who: bs.access.Subject, repository: i64, number: i64, way: L
     let p = enter(who, repository)?
     let c = p.find(number, false)?
     if !p.settings.has_dependencies { fail bs.work.Failure.NotFound }
-    load_many(seen_from(p, other_ends(c.id, way)?)?)?
+    load_for(who, seen_from(p, other_ends(c.id, way)?)?)?
 }
 
 /// The open ones that `who` has to wait for before this one is done. Empty if the repository has no dependencies.
@@ -73,7 +73,7 @@ priv fn link_in(who: bs.access.Subject, repository: i64, number: i64, way: Link,
     note_link(waiting, blocker, if is_there { "dependency-added" } else { "dependency-removed" }, by)?
     note_link(blocker, waiting, if is_there { "blocks-added" } else { "blocks-removed" }, by)?
     bs.merges.look_again(waiting.id)?
-    load(c.id)?
+    load_seen(who, c.id)?
 }
 
 /// An entry in the timeline of `c` about the link to `other`. If that is in another repository, `c` does not count as
@@ -113,5 +113,5 @@ priv fn is_link_seen(p: Place) -> sql.Query {
     sql"(t.kind NOT IN ('dependency-added', 'dependency-removed', 'blocks-added', 'blocks-removed') OR EXISTS (
         SELECT 1 FROM issues i JOIN repositories r ON r.id = i.repository_id LEFT JOIN repository_settings s ON s.repository_id = r.id
         WHERE i.id = t.detail ->> 'issue' AND i.deleted_at IS NULL AND ((r.id = ${p.repository.id} AND ${kinds(p)})
-            OR (${kinds_anywhere()} AND ${bs.access.repositories_with_visible_issues(p.who)}))))"
+            OR (${kinds_anywhere()} AND ${bs.access.visible_conversations(p.who)}))))"
 }

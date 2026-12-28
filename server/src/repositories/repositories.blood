@@ -33,6 +33,8 @@ pub struct Repository {
     pub purge_after: Option<i64>,
     /// For showing, not for deciding.
     pub permission: bs.access.Permission,
+    /// The same for each part of it.
+    pub rights: bs.access.Rights = bs.access.Rights {},
     /// The name of its directory. For [[Storage]], never for people.
     pub storage_key: str,
 }
@@ -55,7 +57,9 @@ pub struct Filter {
     /// The name of an account.
     pub owner: Option<str> = .None,
     pub owner_id: Option<i64> = .None,
-    /// Only those that the subject owns, or has a role or permission in.
+    /// Only those of the team with this number. Whether somebody may know of the team is not asked here.
+    pub team: Option<i64> = .None,
+    /// Only those that the subject owns, or has a role, a permission or a team in.
     pub is_own: bool = false,
     /// Part of the name of the repository.
     pub text: str = "",
@@ -229,7 +233,9 @@ pub service Repositories {
     fn find(who: bs.access.Subject, owner: str, name: str, action: bs.access.Action) -> Found fails { Failure };
     /// As `find`, by its number.
     fn get(who: bs.access.Subject, id: i64, action: bs.access.Action) -> Repository fails { Failure };
-    /// Those that `who` may read. An unknown owner has none.
+    /// Whether `who` may do `action`, for showing it. `about` says whether an issue or a merge request is meant.
+    fn may(who: bs.access.Subject, id: i64, action: bs.access.Action, about: bs.access.About) -> bool fails { Failure };
+    /// Those that `who` may know of. An unknown owner has none.
     fn list(who: bs.access.Subject, filter: Filter) -> Listing fails { Failure };
 
     fn create(who: bs.access.Subject, new: New) -> Repository fails { Failure };
@@ -246,9 +252,9 @@ pub service Repositories {
     /// What the account called `account` may do. Everybody may ask about themselves, and whoever
     /// administers the repository about others.
     fn standing(who: bs.access.Subject, id: i64, account: str) -> Standing fails { Failure };
-    /// The numbers of the people and agents who may write, for whoever may write too: it tells who
+    /// The numbers of the people and agents who may write to `part`, for whoever may write there too: it tells who
     /// is in an organisation. Site administrators are left out unless they have a part in it.
-    fn writers(who: bs.access.Subject, id: i64) -> Vec<i64> fails { Failure };
+    fn writers(who: bs.access.Subject, id: i64, part: bs.access.Part) -> Vec<i64> fails { Failure };
     /// Adds one, or changes what they may do.
     fn set_collaborator(who: bs.access.Subject, id: i64, account: str, grant: Grant) fails { Failure };
     /// Fine if they are none.
@@ -279,6 +285,10 @@ priv const DAY_MS: i64 = 86_400_000
 pub layer Repositories.Live: Repositories needs { sql.Db, Storage, Locks, bs.secrets.Secrets, std.sys.Clock } {
     fn find(who: bs.access.Subject, owner: str, name: str, action: bs.access.Action) -> Found fails { Failure } { find_by_name(who, owner, name, action)? }
     fn get(who: bs.access.Subject, id: i64, action: bs.access.Action) -> Repository fails { Failure } { allowed(who, id, action)? }
+    fn may(who: bs.access.Subject, id: i64, action: bs.access.Action, about: bs.access.About) -> bool fails { Failure } {
+        let .Some(k) = look_up(who, id) catch { e => fail Failure.Database(e) } else { return false }
+        bs.access.decide(who, action, .Repository(bs.access.Repository { about, ..k.facts })) == .Allow
+    }
     fn list(who: bs.access.Subject, filter: Filter) -> Listing fails { Failure } { list_visible(who, filter)? }
     fn create(who: bs.access.Subject, new: New) -> Repository fails { Failure } { create_new(who, new)? }
     fn update(who: bs.access.Subject, id: i64, change: Change) -> Repository fails { Failure } { change_settings(who, id, change)? }
@@ -293,7 +303,7 @@ pub layer Repositories.Live: Repositories needs { sql.Db, Storage, Locks, bs.sec
     }
     fn collaborators(who: bs.access.Subject, id: i64) -> Vec<Collaborator> fails { Failure } { list_collaborators(who, id)? }
     fn standing(who: bs.access.Subject, id: i64, account: str) -> Standing fails { Failure } { find_standing(who, id, account)? }
-    fn writers(who: bs.access.Subject, id: i64) -> Vec<i64> fails { Failure } { list_writers(who, id)? }
+    fn writers(who: bs.access.Subject, id: i64, part: bs.access.Part) -> Vec<i64> fails { Failure } { list_writers(who, id, part)? }
     fn set_collaborator(who: bs.access.Subject, id: i64, account: str, grant: Grant) fails { Failure } {
         write({ tx => provide { sql.InTx(tx) } { give(who, id, account, grant)? } })?
     }

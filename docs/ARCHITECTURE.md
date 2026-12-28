@@ -38,10 +38,10 @@ In `server/src/`, one directory per namespace:
 | `bs.web` | Routes, security headers, access log. One namespace below it for each subject, such as `bs.web.server` | 1 |
 | `bs.assets` | The web interface inside the binary | 1 |
 | `bs.system` | Version, health, status | 1 |
-| `bs.access` | Who may do what: `decide`, and the same rules as SQL for lists | 2 |
+| `bs.access` | Who may do what: `decide`, the rights for each part of a repository, and the same rules as SQL for lists | 2 |
 | `bs.names` | Which names are allowed | 2 |
 | `bs.errors` | The code and the sentence of every error in JSON | 3 |
-| `bs.accounts`, `bs.organisations` | People, agents, organisations, members, email addresses | 2 |
+| `bs.accounts`, `bs.organisations` | People, agents, organisations, members, teams, email addresses | 2 |
 | `bs.invitations`, `bs.signin`, `bs.sessions`, `bs.tokens`, `bs.keys` | What lets somebody in | 2 |
 | `bs.setup` | The first administrator of a new server: the code from the log, only in memory, and how many wrong ones may be tried | 3b |
 | `bs.identify` | Turns a credential into the subject that `bs.access` asks about | 2 |

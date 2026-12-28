@@ -66,7 +66,7 @@ pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { h
         SEARCH => search(mut call)?,
         BY_NUMBER => {
             let who = bs.web.who_asks(call)?.subject()
-            let r = bs.web.from_repositories(try bs.repositories.Repositories.get(who, bs.web.number(call, "id")?, .ReadRepository))?
+            let r = bs.web.from_repositories(try bs.repositories.Repositories.get(who, bs.web.number(call, "id")?, .SeeRepository))?
             bs.web.reply_json(mut call, 200, bs.web.show_repository(call, who, r)?)?
         },
         DELETED => deleted(mut call)?,
@@ -84,7 +84,7 @@ priv fn on_one(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { 
     let action: bs.access.Action = match id {
         DELETE | TRANSFER => .OwnRepository,
         // Which right a change needs depends on what changes, so the service decides that.
-        _ => .ReadRepository,
+        _ => .SeeRepository,
     }
     let at = bs.web.repository_at(call, action)?
     match id {
@@ -137,8 +137,11 @@ priv fn search(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Err
     }
     let is_private = yes_or_no(call, "is_private")
     if is_private is .None && !bs.web.flag(call, "private", true) { is_private = .Some(false) }
+    let team = bs.web.teams.team_numbered(number_of(call, "team_id"))
+    // Whoever may not know of the team gets what it would be without repositories.
+    if team is .Some(id) && (try bs.organisations.Teams.get(who, id)) is .Err(_) { return bs.web.reply_json(mut call, 200, Results { ok: true, data: [] })? }
     let filter = bs.repositories.Filter {
-        text: call.query("q") ?? "", in_description: bs.web.flag(call, "includeDesc", false), owner_id: read_owner(call),
+        team, text: call.query("q") ?? "", in_description: bs.web.flag(call, "includeDesc", false), owner_id: read_owner(call),
         is_private, is_archived: yes_or_no(call, "archived"), sort, descending,
         is_fork: match call.query("mode") ?? "" { "fork" => .Some(true), "source" => .Some(false), _ => .None },
     }
@@ -148,7 +151,7 @@ priv fn search(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Err
 /// Whether the client looks for something that no repository here can be.
 priv fn is_for_nothing(call: httpd.Call) -> bool {
     let mode = call.query("mode") ?? ""
-    let teams = number_of(call, "team_id") > 0 || number_of(call, "starredBy") > 0
+    let teams = (number_of(call, "team_id") > 0 && bs.web.teams.team_numbered(number_of(call, "team_id")) is .None) || number_of(call, "starredBy") > 0
     let topic = bs.web.flag(call, "topic", false) && (call.query("q") ?? "") != ""
     mode == "mirror" || mode == "collaborative" || teams || topic || bs.web.flag(call, "template", false)
 }

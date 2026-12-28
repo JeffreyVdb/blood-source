@@ -11,7 +11,7 @@ priv fn samples() -> Vec<Code> {
         .Stopping, .Failed, .NoAnswer, .DatabaseFailed, .NotReady, .SignIn, .Permission, .InPerson, .NoSudo,
         .TwoAuthorizations, .BadAuthorization, .BadCredentials, .SessionEnded, .OtherSite, .OtherAccount, .NoName, .NameCharacters,
         .NameMarks, .NameEnding, .NameReserved, .BadEmail, .EmailTaken, .PrimaryEmail, .WrongAccountKind,
-        .LastAdministrator, .LastOwner, .PersonDeleted, .NoOwner, .AlreadyMember, .AgentBeyondPerson, .HigherRole,
+        .LastAdministrator, .LastOwner, .PersonDeleted, .NoOwner, .AlreadyMember, .BadTeamName { most: 100 }, .TeamNameTaken, .TeamOfRole, .NoTeamsHere, .TeamRight, .AgentBeyondPerson, .HigherRole,
         .NoSuchAccount, .AccountRenamed, .NoPasswordByAdministrator, .NoRestricting, .ProfilePublic, .NoPronouns,
         .EmailHidden, .ActivityShown, .NoOrganisationEmail, .BadRole, .BadVisibility, .BadInvitation, .BadSetupCode, .SetupClosed,
         .InvitationForEmail, .NeedsInvitation, .ExpiryPast, .BadSignIn, .WrongPassword, .Disabled, .BadPassword,
@@ -107,18 +107,18 @@ priv fn samples() -> Vec<Code> {
     for field in [Needed.Content, .Files, .Sha] { all.push(.Missing { field }) }
     for with in [Work.Anything, .Requests, .Pushes] { all.push(.Busy { with }) }
     for by in [Taken.Name, .Repository, .Label, .Variable] { all.push(.NameTaken { by }) }
-    for what in [Text.FullName, .Description, .Location, .KeyTitle, .TokenName, .ColumnName, .LabelName, .LockReason, .RunnerName] { all.push(.BadText { what, most: 100 }) }
+    for what in [Text.TeamName, .FullName, .Description, .Location, .KeyTitle, .TokenName, .ColumnName, .LabelName, .LockReason, .RunnerName] { all.push(.BadText { what, most: 100 }) }
     for field in [Text.Description, .Website, .LineComment, .Review, .Body] { all.push(.LongText { field, most: 255 }) }
     for of in [Owner.Account, .Repository] { all.push(.BadWebsite { of }) }
     for what in [
-        Things.Agents, .EmailAddresses, .ReviewComments, .BoardColumns, .PinnedIssues, .PinnedMergeRequests, .Labels, .Dependencies, .Times,
+        Things.Agents, .EmailAddresses, .ReviewComments, .BoardColumns, .PinnedIssues, .PinnedMergeRequests, .Labels, .Teams, .Dependencies, .Times,
         .Webhooks, .SshKeys, .Attachments, .LooseAttachments, .Secrets, .Variables, .Runners, .WaitingRunners,
     ] { all.push(.TooMany { what, most: 50 }) }
     for what in [Feature.Issues, .Wiki, .MergeRequests, .Projects, .Releases, .Packages, .Actions, .Templates] { all.push(.NotYet { what }) }
     for what in [Changed.Ref, .Branch, .File, .LineComment, .Review, .Board, .Text, .MergeRequest, .MergeHead] { all.push(.Outdated { what }) }
     for what in [
         Feature.Projects, .Attachments, .Subscriptions, .IssueBranches, .OwnTimes, .SeveralBoards, .CreationLimits, .CodeOff,
-        .MergeUpdateOff, .SquashTexts,
+        .MergeUpdateOff, .SquashTexts, .TeamsCreating,
     ] { all.push(.NotPossible { what }) }
     for of in [IdAt.Object, .Target, .Sha, .Commit, .Head, .Base, .Blob] { all.push(.BadId { of }) }
     for (area, _) in bs.tokens.areas() {

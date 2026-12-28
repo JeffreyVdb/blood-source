@@ -69,7 +69,7 @@ bad-ref-kind {} The parameter kind can be branch or tag.
 bad-ref-name {} This cannot be the name of a branch or tag.
 bad-return-address {} The address to return to has to be a path on this server.
 bad-reviewer {} There is no such account, or it cannot read this repository.
-bad-role {} The role can be owner, writer or reader.
+bad-role {} The role can be owner, writer, reader or member.
 bad-rule-order {} The order has to name rules of this repository, each once.
 bad-run-input {"name":"version"} The input version is missing, unknown, or has a value that it does not take.
 bad-runner-code {} This code is wrong, was used already, or is older than an hour. Make a new one and try again.
@@ -79,6 +79,7 @@ bad-setup-code {} This is not the setup code. The log of the server has it, and 
 bad-sign-in {} This sign-in is no longer valid. Start again.
 bad-sort {} Repositories can be sorted by alpha, created, updated, size, git_size, lfs_size, stars, forks and id.
 bad-tag-name {} This cannot be the name of a tag.
+bad-team-name {"most":100} The name of a team has 1 to 100 characters that can be shown.
 bad-text {"what":"column-name","most":100} The name of a column has more than 100 characters, or characters that cannot be shown.
 bad-text {"what":"description","most":100} The description has more than 100 characters, or characters that cannot be shown.
 bad-text {"what":"full-name","most":100} The full name has more than 100 characters, or characters that cannot be shown.
@@ -86,6 +87,7 @@ bad-text {"what":"label-name","most":100} The name of a label has more than 100 
 bad-text {"what":"location","most":100} The location has more than 100 characters, or characters that cannot be shown.
 bad-text {"what":"lock-reason","most":100} The reason for locking has more than 100 characters, or characters that cannot be shown.
 bad-text {"what":"runner-name","most":100} The name of a runner has more than 100 characters, or characters that cannot be shown.
+bad-text {"what":"team-name","most":100} The name of a team has more than 100 characters, or characters that cannot be shown.
 bad-text {"what":"title","most":100} The title has more than 100 characters, or characters that cannot be shown.
 bad-text {"what":"token-name","most":100} The name of a token has more than 100 characters, or characters that cannot be shown.
 bad-time {"most":31622400} A time is a whole number of seconds from 1 to 31622400.
@@ -241,8 +243,9 @@ no-such-milestone {} There is no such milestone here.
 no-such-secret {} There is no such secret here.
 no-such-variable {} There is no such variable here.
 no-sudo {} Acting for others with sudo is not possible here. Use a token of that account.
-no-team-repositories {} Teams cannot be given a repository here. Everybody in the organisation has the rights of their role.
+no-team-repositories {} A transfer cannot name teams. The owners of the organisation give them the repository afterwards.
 no-team-reviewers {} Teams cannot be asked for a review here. Name the people instead.
+no-teams-here {} Only organisations have teams.
 no-template-repositories {} There are no template repositories. Leave template out.
 no-workflow {} There is no such workflow at this place.
 not-a-file {} This is a directory or a submodule, or a part of the path is a file.
@@ -268,6 +271,7 @@ not-possible-yet {"what":"projects"} Blood Source does not have projects yet.
 not-possible-yet {"what":"several-boards"} Blood Source does not have more than one board for a repository yet.
 not-possible-yet {"what":"squash-texts"} Blood Source does not have a choice of messages for squashing yet.
 not-possible-yet {"what":"subscriptions"} Blood Source does not have subscriptions to issues yet.
+not-possible-yet {"what":"teams-creating"} Blood Source does not have teams that create repositories yet.
 not-there-yet {"what":"actions"} Blood Source does not have actions yet. Leave the field out.
 not-there-yet {"what":"issues"} Blood Source does not have issues yet. Leave the field out.
 not-there-yet {"what":"merge-requests"} Blood Source does not have merge requests yet. Leave the field out.
@@ -347,6 +351,9 @@ stopwatch-elsewhere {} Your stopwatch is running somewhere that this token is no
 stopwatch-runs {} Your stopwatch is running here already.
 tag-exists {} There is a tag of this name already.
 tag-in-the-way {} Another tag is in the way. If one is called "fix", no other can begin with "fix/".
+team-name-taken {} The organisation has a team with this name already.
+team-of-role {} Owners, writers and readers are roles of the organisation. Only who has them can be changed.
+team-right {} A team can give read or write for each part of a repository. Administration is for owners and for people invited to the repository.
 text-too-long {"field":"body","most":255} The text is longer than 255 bytes.
 text-too-long {"field":"description","most":255} The description is longer than 255 bytes.
 text-too-long {"field":"line-comment","most":255} The comment is longer than 255 bytes.
@@ -386,6 +393,7 @@ too-many {"what":"review-comments","most":50} There can be at most 50 comments i
 too-many {"what":"runners","most":50} There can be at most 50 runners in one place.
 too-many {"what":"secrets","most":50} There can be at most 50 secrets in one place.
 too-many {"what":"ssh-keys","most":50} There can be at most 50 SSH keys.
+too-many {"what":"teams","most":50} There can be at most 50 teams.
 too-many {"what":"times","most":50} There can be at most 50 entries of one account on one issue.
 too-many {"what":"variables","most":50} There can be at most 50 variables in one place.
 too-many {"what":"waiting-runners","most":50} There can be at most 50 machines that wait to become runners.
@@ -394,8 +402,8 @@ too-many-attempts {"seconds":7} Too many failed attempts. Try again in 7 seconds
 too-many-checks {"most":1000} One commit can have at most 1000 different contexts.
 too-many-files {} At most 50 files can be asked for at once.
 too-many-runs {"most":500} This repository already has 500 unfinished runs. Cancel one, or wait for one to finish.
-too-many-to-check {"most":1000} The base branch only takes signed commits, and only 1000 can be checked at once. Bring them in parts.
 too-many-runs-from-jobs {"most":50} Jobs have started 50 runs already that go back to the same one. Somebody has to start the next one.
+too-many-to-check {"most":1000} The base branch only takes signed commits, and only 1000 can be checked at once. Bring them in parts.
 took-too-long {} This took too long. Ask for less at once, or try again.
 update-method-off {} Updating by rebase is not allowed here, so it cannot be offered first.
 usual-method-off {} The way to merge that is offered first has to be one that is allowed.

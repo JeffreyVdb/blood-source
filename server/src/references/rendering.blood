@@ -47,7 +47,7 @@ priv fn finder_of(who: bs.access.Subject, it: bs.repositories.Repository) -> Opt
 }
 
 priv fn outside_of(who: bs.access.Subject, repository: i64, texts: Vec<str>) -> Vec<Option<Vec<Piece>>> needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
-    let it = bs.work.allowed(who, repository, .ReadRepository)?
+    let it = bs.work.allowed(who, repository, .SeeRepository)?
     let .Some(f) = finder_of(who, it)? else { return [Option<Vec<Piece>>.None for _ in texts] }
     let out: Vec<Option<Vec<Piece>>> = []
     for text in texts {
@@ -83,7 +83,7 @@ priv fn targets(who: bs.access.Subject, it: bs.repositories.Repository, all: std
             _ => if wanted_of(c, site) is .Some(w) { wanted.push(w) },
         }
     }
-    for m in issues_meant(it.id, wanted, bs.access.repositories_with_visible_issues(who))? {
+    for m in issues_meant(it.id, wanted, bs.access.visible_conversations(who))? {
         let mark = if m.is_merge { "!" } else { "#" }
         let short = if m.repository_id == it.id { "$mark${m.number}" } else { "${m.owner}/${m.name}$mark${m.number}" }
         let href = "/${m.owner}/${m.name}/${if m.is_merge { "pulls" } else { "issues" }}/${m.number}${place_in_page(m.word, site)}"

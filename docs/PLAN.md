@@ -108,7 +108,7 @@ Every phase ends with a working program, its tests, and up-to-date documentation
 - **Events** are recorded in the transaction of the change itself. Search, webhooks and CI follow them with `bs.events.unread` and `advance`, as `bs.activity` does.
 - **Git 2.43 or later** is needed. Every Git that the server starts holds a lock, so that the next start ends those that a crash left running before it repairs anything.
 - **New repositories are private** unless the request says `private: false`.
-- **Three roles in an organisation:** owners, writers and readers. The compatible API shows them as three teams.
+- **Three roles in an organisation:** owners, writers and readers. The compatible API shows them as three teams. Since phase 4b there are teams of one's own beside them.
 - **Agents** are accounts that belong to a person and never may do more than that person.
 - **OpenSSL** 3 is loaded from the system when it starts, for passwords and for HTTPS to the identity provider, whose certificate is always checked.
 - **Git LFS is not included in phase 2.** It came in [phase 4b](#decided-in-phase-4b), with a store, backups and checks of its own.
@@ -200,6 +200,13 @@ How the parts work together is in [ISSUES-AND-MERGE-REQUESTS.md](ISSUES-AND-MERG
 - **The server signs with a key of its own what it makes,** instead of refusing merges. It vouches only for the committer that it knows, so not for a name that a client sends.
 - **One rule for all ways to merge.** With a squash the commits do not get into the branch, but who made them is what the rule asks for.
 - **The noreply address counts by its beginning.** A push does not know under which name people see the server. A key of the account of that name is needed all the same.
+
+*Teams*, see [Git and accounts](GIT-AND-ACCOUNTS.md#who-may-do-what)
+
+- **Teams beside the roles, not in their place.** Roles stay the simple way for a small organisation, and nothing changes for those that are there. A team is for what a role cannot say: some repositories, or some parts.
+- **Merge requests need the right to read code.** A merge request is code with a talk beside it. With a right of its own it would have shown the code to people who were not given it. Forgejo lets one choose that combination; here it gives nothing, and the page says so.
+- **A team never administers and creates no repositories.** Both would give the owner of a team a way to more rights than somebody meant to give.
+- **Parts that do not exist yet can be chosen already,** so that nobody has to go through all teams again when they come. The page says that they do nothing until then.
 
 *The worker*, as planned in [Scheduled and background work](#scheduled-and-background-work). [BACKGROUND-WORK.md](BACKGROUND-WORK.md#the-worker) says how it works.
 
@@ -561,6 +568,11 @@ From phase 4b:
 
 *Time tracking*
 - There is no page with the times of a whole repository or person. The API has them.
+
+*Teams*
+- Rules for branches name people and the three roles, not teams.
+- The settings of a repository do not show which teams have it. The API does (`repos/{owner}/{repo}/teams`), and so does the page of the team.
+- Labels for a repository and milestones belong to issues and merge requests alike, so whoever may write to one of the two changes them for both.
 
 *The worker*
 - After a restart of the machine, a packing that was not finished begins again. What the worker wrote until then was never synced.

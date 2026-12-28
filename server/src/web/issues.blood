@@ -476,7 +476,7 @@ pub fn add_projects(call: httpd.Call, who: bs.access.Subject, mut shapes: Vec<bs
     for s in shapes { let _ = places.insert(s.repository.id) }
     for place in places.items_view() {
         // It can be gone since the issues were read.
-        let .Ok(r) = try bs.repositories.Repositories.get(who, place, .ReadRepository) else { continue }
+        let .Ok(r) = try bs.repositories.Repositories.get(who, place, .SeeRepository) else { continue }
         let (on, project) = bs.web.board.projects_for(call, who, r, [s.id for s in shapes if s.repository.id == place])?
         let .Some(p) = project else { continue }
         for i in 0..shapes.len() { if on.contains(shapes[i].id) { shapes[i].projects = [p.clone()] } }

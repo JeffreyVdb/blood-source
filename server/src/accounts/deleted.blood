@@ -67,6 +67,7 @@ priv struct Origin {
 /// with the schema, so a new column or a new reference to accounts cannot be forgotten here.
 priv fn origins() -> Vec<Origin> {
     let member: Vec<str> = ["organisation_id", "account_id", "role", "is_public", "created_at"]
+    let in_team: Vec<str> = ["organisation_id", "account_id", "team_id", "created_at"]
     [
         Origin { table: "emails", account: "account_id", columns: ["id", "account_id", "address", "address_key", "is_primary", "verified_at", "created_at"] },
         Origin { table: "passwords", account: "account_id", columns: ["account_id", "hash", "changed_at"] },
@@ -83,6 +84,8 @@ priv fn origins() -> Vec<Origin> {
         Origin { table: "organisation_members", account: "account_id", columns: member.clone() },
         // Those of an organisation that is deleted.
         Origin { table: "organisation_members", account: "organisation_id", columns: member },
+        Origin { table: "team_members", account: "account_id", columns: in_team.clone() },
+        Origin { table: "team_members", account: "organisation_id", columns: in_team },
         Origin { table: "collaborators", account: "account_id", columns: ["repository_id", "account_id", "permission", "created_at"] },
         Origin { table: "account_redirects", account: "account_id", columns: ["name_key", "account_id", "created_at"] },
         Origin { table: "issue_assignees", account: "account_id", columns: ["issue_id", "account_id", "assigned_at"] },
@@ -124,7 +127,7 @@ priv fn staying() -> Vec<str> {
         // Nobody merges in the name of an account that is gone: bs.merges asks for its rights first.
         "auto_merges.account_id",
         // They belong to an organisation and come back with it. Without it they do nothing.
-        "labels.account_id", "webhooks.account_id",
+        "labels.account_id", "webhooks.account_id", "teams.organisation_id",
         // What was done with workflows stays, and so do the numbers of jobs. Whoever owned a repository owns none any more.
         "runs.actor_id", "runs.approved_by", "runs.rerun_by", "jobs.owner_id", "action_turns.owner_id", "action_trust.trusted_by", "action_values.created_by", "runners.approved_by", "runner_codes.created_by",
         // They get no jobs while the account is gone or disabled: bs.actions asks. Codes are deleted with it.
@@ -277,15 +280,20 @@ priv struct Aside {
 priv fn bring_rows(id: i64, mut missing: Vec<Missing>) needs { sql.Db, std.sys.Clock } fails { Problem } {
     let all = origins()
     // In the order of `origins`, a token before its repositories. Only of the members of an
-    // organisation, people come before agents, for the same reason as above.
+    // organisation, people come before agents, for the same reason as above. Their teams come last, because
+    // only members are in teams.
     let rows = bs.db.all<Aside>(sql"SELECT r.id, r.origin,
             COALESCE(r.content ->> 'address', r.content ->> 'issuer', r.content ->> 'title', r.content ->> 'name_key') AS label,
             r.content ->> 'organisation_id' AS organisation_id, r.content ->> 'account_id' AS member_id
         FROM deleted_rows r LEFT JOIN accounts m ON m.id = r.content ->> 'account_id'
-        WHERE r.account_id = $id ORDER BY r.origin = 'organisation_members' AND m.kind = 'agent', r.id")?
+        WHERE r.account_id = $id ORDER BY r.origin = 'team_members', r.origin = 'organisation_members' AND m.kind = 'agent', r.id")?
     for r in rows {
         if r.origin == "organisation_members" {
             bring_member(id, r, all, mut missing)?
+            continue
+        }
+        if r.origin == "team_members" {
+            bring_team(id, r, all)?
             continue
         }
         let label = r.label.clone() ?? ""
@@ -355,6 +363,18 @@ priv fn must_put_back(r: Aside, all: Vec<Origin>) needs { sql.Db } fails { Probl
         .Taken => fail Problem.Database(.UniqueViolation),
         .Gone => fail Problem.Database(.ForeignKeyViolation),
     }
+}
+
+/// Being in a team needs the membership, and says nothing if that did not come back: the list has it already.
+/// If the other side can still come back, it brings this along too. The team may be deleted by now.
+priv fn bring_team(id: i64, r: Aside, all: Vec<Origin>) needs { sql.Db, std.sys.Clock } fails { Problem } {
+    let (.Some(organisation), .Some(member)) = (r.organisation_id, r.member_id) else { fail Problem.Database(.Decode) }
+    let other = whoever(if organisation == id { member } else { organisation })?
+    if other.is_deleted {
+        if other.can_return { let _ = bs.db.run(sql"UPDATE deleted_rows SET account_id = ${other.id} WHERE id = ${r.id}")? }
+        return
+    }
+    if put_back(r, all)? is .Taken { fail Problem.Database(.UniqueViolation) }
 }
 
 /// A membership needs both sides. If the other one is deleted too, but can come back, it brings the

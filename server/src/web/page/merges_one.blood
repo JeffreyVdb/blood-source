@@ -127,11 +127,11 @@ priv fn merge_shape(s: bs.web.page.Shown, i: bs.issues.Issue, m: bs.merges.Shown
 
 priv fn may_with(s: bs.web.page.Shown, i: bs.issues.Issue, m: bs.merges.Shown) -> MayWithMerge needs { bs.web.Services } {
     let me = s.at.who.account_id()
-    let (may_discuss, may_manage, may_write, may_propose) = (s.at.may(.Discuss), s.at.may(.ManageIssues), s.at.may(.WriteRepository), s.at.may(.Propose))
+    let (may_discuss, may_manage, may_write, may_propose) = (s.at.may_on(true, .Discuss), s.at.may(.ManageMerges), s.at.may(.WriteRepository), s.at.may(.Propose))
     let is_author = me == .Some(i.author)
     let is_quiet = i.locked_at is .None || may_manage
     MayWithMerge {
-        comment: may_discuss && is_quiet, react: may_discuss, change: may_write || (may_propose && is_author), manage: may_write, review: may_propose && is_quiet,
+        comment: may_discuss && is_quiet, react: may_discuss, change: may_manage || (may_propose && is_author), manage: may_manage, review: may_propose && is_quiet,
         judge: may_propose && is_quiet && !is_author && m.it.is_open(), merge: may_write && m.it.is_open(),
         cancel: may_write || (m.asked is .Some(a) && me == .Some(a.account_id)),
     }

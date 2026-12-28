@@ -226,7 +226,7 @@ priv fn roles_named(repository: i64, names: [str]) -> Vec<bs.access.Role> needs 
 }
 
 /// The name of a role as a team, which the API shows.
-pub fn team_name(r: bs.access.Role) -> str { match r { .Owner => "Owners", .Writer => "Writers", .Reader => "Readers" } }
+pub fn team_name(r: bs.access.Role) -> str { match r { .Owner => "Owners", .Writer => "Writers", .Reader => "Readers", .Member => "Members" } }
 
 priv fn now_ms() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000 }
 

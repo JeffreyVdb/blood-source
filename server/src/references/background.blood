@@ -204,7 +204,7 @@ priv fn write_down(p: Pushed, e: bs.events.Event, said: Vec<Said>, site: str) ne
     // What stands in a commit is known to whoever reads the repository, so its own issues need no rights.
     let own = p.id
     let meant: std.Map<str, Meant> = std.Map.new()
-    for m in issues_meant(own, wanted, sql"(r.id = $own OR ${bs.access.repositories_with_visible_issues(by.elsewhere)})")? {
+    for m in issues_meant(own, wanted, sql"(r.id = $own OR ${bs.access.visible_conversations(by.elsewhere)})")? {
         // `#5` in an old commit does not mean the fifth issue of later.
         if m.created_at <= e.happened_at { meant.insert(m.word.clone(), m.clone()) }
     }

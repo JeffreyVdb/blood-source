@@ -130,13 +130,10 @@ priv fn select_labels() -> sql.Query { sql"SELECT l.id, l.repository_id, l.accou
 
 priv fn list_labels(who: bs.access.Subject, home: Home, sort: LabelSort, page: bs.db.Page) -> bs.db.Listed<Label> needs { sql.Db } fails { bs.work.Failure } {
     reach(who, home, false)?
-    // How many issues have a label of an organisation would tell of repositories that `who` may not see.
-    let count = match home {
-        .Repository(_) => sql"(SELECT count(*) FROM issue_labels il JOIN issues i ON i.id = il.issue_id WHERE il.label_id = l.id AND i.deleted_at IS NULL)",
-        .Organisation(_) => sql"(SELECT count(*) FROM issue_labels il JOIN issues i ON i.id = il.issue_id JOIN repositories r ON r.id = i.repository_id
-            LEFT JOIN repository_settings s ON s.repository_id = r.id
-            WHERE il.label_id = l.id AND i.deleted_at IS NULL AND ${kinds_anywhere()} AND ${bs.access.repositories_with_visible_issues(who)})",
-    }
+    // How many issues have a label would tell of repositories and kinds that `who` may not see.
+    let count = sql"(SELECT count(*) FROM issue_labels il JOIN issues i ON i.id = il.issue_id JOIN repositories r ON r.id = i.repository_id
+        LEFT JOIN repository_settings s ON s.repository_id = r.id
+        WHERE il.label_id = l.id AND i.deleted_at IS NULL AND ${kinds_anywhere()} AND ${bs.access.visible_conversations(who)})"
     let order = match sort {
         .ByName => sql"lower(l.name), l.id",
         .ByNameBackwards => sql"lower(l.name) DESC, l.id DESC",
@@ -172,7 +169,7 @@ priv fn count_labels(who: bs.access.Subject, home: sql.Query, those: sql.Query) 
     for c in bs.work.all<CountOn>(sql"SELECT il.label_id AS id, count(*) AS open FROM labels l JOIN issue_labels il ON il.label_id = l.id
         JOIN issues i ON i.id = il.issue_id JOIN repositories r ON r.id = i.repository_id LEFT JOIN repository_settings s ON s.repository_id = r.id
         WHERE $home AND $those AND i.is_merge = 0 AND i.closed_at IS NULL AND i.deleted_at IS NULL AND ${kinds_anywhere()}
-            AND ${bs.access.repositories_with_visible_issues(who)} GROUP BY il.label_id")? { counts.insert(c.id, c.open) }
+            AND ${bs.access.visible_conversations(who)} GROUP BY il.label_id")? { counts.insert(c.id, c.open) }
     [Counted { label: l.clone(), open: counts.lookup(l.id) ?? 0 } for l in labels]
 }
 
@@ -309,16 +306,16 @@ priv fn list_milestones(who: bs.access.Subject, repository: i64, state: State, n
     if name != "" { all.push(sql"m.title LIKE ${bs.db.containing(name)} ESCAPE '\\'") }
     let those = sql.join_queries(all, " AND ")
     let total = bs.work.number(sql"SELECT count(*) FROM milestones m WHERE $those")?
-    let items = bs.work.all<Milestone>(sql"${select_milestones()} WHERE $those ORDER BY m.due_at IS NULL, m.due_at, m.id LIMIT ${page.size()} OFFSET ${page.offset()}")?
+    let items = bs.work.all<Milestone>(sql"${select_milestones(.Some(who.clone()))} WHERE $those ORDER BY m.due_at IS NULL, m.due_at, m.id LIMIT ${page.size()} OFFSET ${page.offset()}")?
     bs.db.Listed { items, total }
 }
 
 priv fn milestone_at(p: Place, which: str) -> Milestone needs { sql.Db } fails { bs.work.Failure } {
     if whole(which) is .Some(id) {
-        let found = bs.work.first<Milestone>(sql"${select_milestones()} WHERE m.repository_id = ${p.repository.id} AND m.id = $id")?
+        let found = bs.work.first<Milestone>(sql"${select_milestones(.Some(p.who.clone()))} WHERE m.repository_id = ${p.repository.id} AND m.id = $id")?
         if move found is .Some(m) { return m }
     }
-    let named = bs.work.first<Milestone>(sql"${select_milestones()} WHERE m.repository_id = ${p.repository.id} AND lower(m.title) = ${std.text.ascii_lower_str(which)} ORDER BY m.id LIMIT 1")?
+    let named = bs.work.first<Milestone>(sql"${select_milestones(.Some(p.who.clone()))} WHERE m.repository_id = ${p.repository.id} AND lower(m.title) = ${std.text.ascii_lower_str(which)} ORDER BY m.id LIMIT 1")?
     if move named is .Some(m) { m } else { fail bs.work.Failure.NotFound }
 }
 

@@ -2,7 +2,7 @@ import * as repository from '#texts/repository';
 import * as t from '#texts/source';
 import { createMemo, lazy, Match, Show, Switch } from 'solid-js';
 import { usePatience } from '../../api/patient';
-import type { EmptyData } from '../../api/shapes';
+import type { EmptyData, WithoutCodeData } from '../../api/shapes';
 import type { HomeAnswer } from '../../api/shapes-source';
 import { Answered } from '../../app/Answered';
 import { pointAddress } from '../../app/addresses';
@@ -17,11 +17,12 @@ import { Readme } from './Markdown';
 import { SourceTools } from './SourceTools';
 import './source.css';
 
+const WithoutCode = lazy(() => import('./WithoutCode'));
 const EmptyRepository = lazy(() => import('./EmptyRepository'));
 
 /** The first page of a repository: what it is, and its files at the default branch. */
 export default function HomePage() {
-  const page = usePage<HomeAnswer | EmptyData>();
+  const page = usePage<HomeAnswer | EmptyData | WithoutCodeData>();
   return (
     <Answered page={page()} waiting={<RowsShape />}>
       {(data) => (
@@ -31,6 +32,9 @@ export default function HomePage() {
             <Match when={data().page === 'empty'}>
               <EmptyRepository repo={data().repo} />
             </Match>
+            <Match when={data().page === 'without-code'}>
+              <WithoutCode repo={data().repo} />
+            </Match>
           </Switch>
         </Page>
       )}
@@ -38,7 +42,8 @@ export default function HomePage() {
   );
 }
 
-const asHome = (data: HomeAnswer | EmptyData) => (data.page === 'home' ? data : undefined);
+const asHome = (data: HomeAnswer | EmptyData | WithoutCodeData) =>
+  data.page === 'home' ? data : undefined;
 
 function Home(props: { data: HomeAnswer }) {
   usePatience(

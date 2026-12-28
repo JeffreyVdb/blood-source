@@ -31,13 +31,14 @@ Four actions of `bs.access` are new. An archived repository refuses the last thr
 | `ManageIssues` | Write | `write:issue` | Labels, milestones, assignees, the board, pins, locks, and the issues and comments of others |
 | `Propose` | Read, and an account | `write:repository` | Opening a merge request and reviewing one |
 
-- Merge requests are read with `ReadRepository` at `pulls` and with `ReadIssues` at `issues`, as in Forgejo. Merging, updating a branch and deleting it are `WriteRepository` on the repository of that branch.
+- The table is about the whole repository. A team can also give rights for issues, merge requests and the board one by one, see [Who may do what](GIT-AND-ACCOUNTS.md#who-may-do-what). The board then needs `ReadProjects` or `WriteProjects`, and shows only the cards whose kind somebody may read. Moving a card to a column that closes it needs `ManageIssues` for it as well.
+- Merge requests are read with `ReadMerges` at `pulls` and with `ReadIssues` at `issues`, as in Forgejo. Both need the right to read the code. Merging, updating a branch and deleting it are `WriteRepository` on the repository of that branch.
 - The author of a merge request may edit, close and reopen it.
 - Deleting an issue needs `AdminRepository`; deleting a comment, its author or `ManageIssues`.
 - A locked issue takes comments and reactions only from those who have `ManageIssues`. Everybody can still take back a reaction of their own.
 - **Who can be asked for a review, or assigned**, must not tell who else can read a private repository. Whoever may write there hears it. Everybody else can only name the owner, members that they can see, and people who already said or did something there. All others get the same answer as a name that does not exist. That somebody runs the server is told to administrators of the server only.
 - If a part is off (`has_issues` and so on), its addresses answer 404 to everybody, and its rows stay.
-- **One repository never tells about another.** A list, count or search over several repositories has `bs.access.repositories_with_visible_issues` or `visible_repositories` in its `WHERE`. What names an issue, commit or fork of another repository is left out for whoever may not read that one, also from counts, and never says that something was left out.
+- **One repository never tells about another.** A list, count or search over several repositories has `bs.access.visible_conversations`, `repositories_with_visible_merges` or `visible_repositories` in its `WHERE`. What names an issue, commit or fork of another repository is left out for whoever may not read that one, also from counts, and never says that something was left out.
 
 ## Issues
 

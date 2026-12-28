@@ -16,7 +16,9 @@ pub fn routes() -> Vec<bs.web.Route> {
 }
 
 pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
-    let s = bs.web.page.show(call, .ReadRepository)?
+    let s = bs.web.page.show(call, if id == HOME { .SeeRepository } else { .ReadRepository })?
+    // Whoever may read other parts of it, but not the code, gets the ways there.
+    if !s.repo.has.code { return bs.web.page.reply(mut call, bs.web.page.Bare { page: "without-code", repo: s.repo })? }
     match id {
         HOME => home(mut call, move s)?,
         SOURCE => source(mut call, move s)?,

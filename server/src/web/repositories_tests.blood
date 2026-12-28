@@ -83,6 +83,11 @@ priv fn repository_decisions() -> Vec<(str, u16, u16, u16, u16)> {
 
         ("GET /topics", 200, 200, 200, 200),
         ("GET /languages", 200, 200, 200, 200),
+        // A person has no teams.
+        ("GET /teams", 401, 405, 405, 405),
+        ("GET /teams/{team}", 401, 405, 405, 405),
+        ("PUT /teams/{team}", 401, 405, 405, 405),
+        ("DELETE /teams/{team}", 401, 405, 405, 405),
         ("GET /subscription", 401, 404, 404, 404),
         ("GET /stargazers", 200, 200, 200, 200),
         ("GET /subscribers", 200, 200, 200, 200),
@@ -395,6 +400,7 @@ priv fn line_of(r: Route) -> str {
 
 /// Whether the address is about one repository, and not about its Git, which has a table in tests/git.
 priv fn is_about_repository(r: Route) -> bool {
+    if r.path.starts_with("/api/v1/teams/") { return false }
     let is_file = ["raw", "media", "archive"].any({ place => r.path.starts_with("/{owner}/{repo}/$place/") })
     is_file || r.path.contains("/repos/{owner}/{repo}") || r.path.starts_with("${bs.web.page.BASE}/{owner}/{repo}")
 }
@@ -414,6 +420,7 @@ priv fn address_in(t: Town, name: str, r: Route) -> str needs { csqlite.Sys, std
         "{attachment_id}" => "1",
         "{comment}" => "1000000000001",
         "{section}" => "people",
+        "{team}" => "crew",
         "{head}" => "topic",
         "{archive}" | "*archive" => "side/x.zip",
         "{name}" | "*name" => if r.path.contains("/actions/") { "SOME_NAME" } else { "side/x" },

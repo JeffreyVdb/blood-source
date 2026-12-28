@@ -1,0 +1,63 @@
+/// Teams of organisations, with a right for each part of a repository. docs/GIT-AND-ACCOUNTS.md explains them.
+namespace bs.store
+
+priv const M0044: str = r#"
+-- The same table as before. New is the role `member`, which gives nothing by itself.
+CREATE TABLE new_organisation_members (
+    organisation_id INTEGER NOT NULL REFERENCES accounts (id),
+    account_id      INTEGER NOT NULL REFERENCES accounts (id),
+    role            TEXT    NOT NULL CHECK (role IN ('owner', 'writer', 'reader', 'member')),
+    is_public       INTEGER NOT NULL DEFAULT 0 CHECK (is_public IN (0, 1)),
+    created_at      INTEGER NOT NULL,
+    PRIMARY KEY (organisation_id, account_id)
+) STRICT, WITHOUT ROWID;
+INSERT INTO new_organisation_members (organisation_id, account_id, role, is_public, created_at)
+    SELECT organisation_id, account_id, role, is_public, created_at FROM organisation_members;
+DROP TABLE organisation_members;
+ALTER TABLE new_organisation_members RENAME TO organisation_members;
+CREATE INDEX organisation_members_by_account ON organisation_members (account_id);
+
+-- The owners, writers and readers of an organisation are no teams here: they are roles.
+CREATE TABLE teams (
+    id               INTEGER PRIMARY KEY AUTOINCREMENT,
+    organisation_id  INTEGER NOT NULL REFERENCES accounts (id),
+    name             TEXT    NOT NULL CHECK (length(name) BETWEEN 1 AND 100),
+    name_key         TEXT    NOT NULL,
+    description      TEXT    NOT NULL DEFAULT '',
+    -- Those of the organisation, also later ones. Otherwise those in `team_repositories`.
+    all_repositories INTEGER NOT NULL DEFAULT 0 CHECK (all_repositories IN (0, 1)),
+    -- For each part: 0 nothing, 1 reading, 2 writing. Some parts do not exist yet.
+    code             INTEGER NOT NULL DEFAULT 0 CHECK (code IN (0, 1, 2)),
+    issues           INTEGER NOT NULL DEFAULT 0 CHECK (issues IN (0, 1, 2)),
+    merges           INTEGER NOT NULL DEFAULT 0 CHECK (merges IN (0, 1, 2)),
+    releases         INTEGER NOT NULL DEFAULT 0 CHECK (releases IN (0, 1, 2)),
+    wiki             INTEGER NOT NULL DEFAULT 0 CHECK (wiki IN (0, 1, 2)),
+    projects         INTEGER NOT NULL DEFAULT 0 CHECK (projects IN (0, 1, 2)),
+    packages         INTEGER NOT NULL DEFAULT 0 CHECK (packages IN (0, 1, 2)),
+    actions          INTEGER NOT NULL DEFAULT 0 CHECK (actions IN (0, 1, 2)),
+    created_at       INTEGER NOT NULL,
+    UNIQUE (organisation_id, name_key),
+    -- For the reference below.
+    UNIQUE (id, organisation_id)
+) STRICT;
+
+-- Only members of the organisation are in its teams, and whoever leaves it leaves them.
+CREATE TABLE team_members (
+    organisation_id INTEGER NOT NULL,
+    account_id      INTEGER NOT NULL,
+    team_id         INTEGER NOT NULL,
+    created_at      INTEGER NOT NULL,
+    PRIMARY KEY (organisation_id, account_id, team_id),
+    FOREIGN KEY (organisation_id, account_id) REFERENCES organisation_members (organisation_id, account_id) ON DELETE CASCADE,
+    FOREIGN KEY (team_id, organisation_id) REFERENCES teams (id, organisation_id) ON DELETE CASCADE
+) STRICT, WITHOUT ROWID;
+CREATE INDEX team_members_by_team ON team_members (team_id);
+
+CREATE TABLE team_repositories (
+    team_id       INTEGER NOT NULL REFERENCES teams (id) ON DELETE CASCADE,
+    repository_id INTEGER NOT NULL REFERENCES repositories (id) ON DELETE CASCADE,
+    created_at    INTEGER NOT NULL,
+    PRIMARY KEY (team_id, repository_id)
+) STRICT, WITHOUT ROWID;
+CREATE INDEX team_repositories_by_repository ON team_repositories (repository_id);
+"#

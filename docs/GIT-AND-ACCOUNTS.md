@@ -8,16 +8,28 @@ Decided for phase 2 on 2026-12-27. [ARCHITECTURE.md](ARCHITECTURE.md) says where
 
 - Every entry point (API, Git over HTTP, Git over SSH, web, admin socket) turns its credentials into a `Subject` and asks before it does anything. There is no second path.
 - What is not allowed by a line in that function is denied.
-- `Hide` answers exactly like something that does not exist: same status, same body, no redirect. Whoever may not read a repository gets `Hide`, for every action. `Refuse` (403) is only for people who may see it.
+- `Hide` answers exactly like something that does not exist: same status, same body, no redirect. Whoever may read no part of a repository gets `Hide`, for every action, and whoever may not read one part gets it for all that is about that part. `Refuse` (403) is only for people who may see it.
 - Git over HTTP answers 401 to a stranger for private and for missing repositories alike, because `git` asks for a password only then. With credentials, both are 404.
-- Lists and counts are filtered in SQL by the same rules (`bs.access.visible_repositories`, true exactly when `decide` allows `ReadRepository`), and a test compares that filter with `decide`.
+- Lists and counts are filtered in SQL by the same rules, and a test compares each of these conditions with `decide` for random people, agents, teams, tokens and jobs: `visible_repositories` for the code, `known_repositories` for that a repository is there, `visible_conversations` for issues and merge requests.
 
 **Permission on a repository** is the highest of:
 - site administrator: `Owner`
 - the owner itself, and the person an owning agent belongs to: `Owner`. Otherwise an agent, which has at most what its person has, could not read its own repositories
-- role in the owning organisation: owner → `Owner`, writer → `Write`, reader → `Read`
+- role in the owning organisation: owner → `Owner`, writer → `Write`, reader → `Read`. The role member gives nothing by itself
 - collaborator: `Read`, `Write` or `Admin`
 - anybody, on a public repository: `Read`
+
+**Rights for each part** come from the teams of an organisation. All of the above count for the whole repository. A team instead has a right of its own, none, read or write, for each of code, issues, merge requests, releases, wiki, projects (the board), packages and actions, in repositories that it names or in all of the organisation (`bs.access.Rights`, `bs.organisations.Teams`).
+
+- For each part, the highest right counts: that of the whole repository, and those of all teams somebody is in. A team never takes anything away. An agent has for each part the lower one of its own and its person's.
+- Releases, wiki and packages do not exist yet. Their rights are kept, and count as soon as they do.
+- **Who reads any part knows that the repository is there** (`SeeRepository`): its name, its description and its owner. All that comes from the code needs `ReadRepository`: files, commits, branches, statuses, sizes, the time of the last push, forks and clones. A part without a right is missing everywhere: in the API, on the pages, in counts, search, activity, lists over all repositories and what one is reminded of.
+- **Merge requests need the code.** They show commits, changes and lines of code, so without the right to read code nobody has a right to merge requests either, whatever a team says.
+- Reading issues and merge requests includes opening them and taking part, as in public repositories. Writing is for managing them. Merging is writing code.
+- A team never administers. It gives no settings, no collaborators and no new repositories. For that there are the roles, and collaborators with `admin`.
+- Whoever joins a team without being in the organisation becomes a member with the role member. Leaving the organisation ends all teams. Owners make, change and delete teams, members see them, and to others they do not exist, by number or name. There can be 100 in an organisation.
+- A transferred repository leaves its teams. A deleted account comes back into the teams that are still there.
+- **A public repository stays readable for everybody**, so a team only matters there for writing.
 
 Site administrators may create repositories for other people, with a token only if it has `write:admin`.
 

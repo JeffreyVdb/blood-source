@@ -204,7 +204,7 @@ priv layer SiteDown: httpd.Site needs { httpd.Io, bs.assets.Packed, std.Log, std
     fn handle(mut call: httpd.Call) fails { httpd.Error } {
         provide {
             Down, NoDatabase, NoProvider, bs.assets.Embedded, FrontOf(Setup {}),
-            bs.accounts.Accounts.Live, bs.organisations.Organisations.Live, bs.sessions.Sessions.Live, bs.tokens.Tokens.Live,
+            bs.accounts.Accounts.Live, bs.organisations.Organisations.Live, bs.organisations.Teams.Live, bs.sessions.Sessions.Live, bs.tokens.Tokens.Live,
             bs.keys.Keys.Live, bs.invitations.Invitations.Live, bs.signin.SignIn.Live, bs.identify.Identify.Live,
             bs.repositories.Git.Real, bs.repositories.Storage.On(bs.store.Layout.new("/")), bs.repositories.Repositories.Live, bs.repositories.Places.Live, bs.browse.Refs.Live,
             bs.pushes.Git.Real, bs.pushes.Pushes.Live, bs.pushes.HookPlace.In("/"), bs.activity.Activity.Live,

@@ -133,7 +133,7 @@ pub fn timeline_of(call: httpd.Call, at: bs.web.At, i: bs.issues.Issue) -> (Time
     let files = bs.web.attachments.from(try bs.attachments.Lists.of_comments(comments))?
     let people = crew(ids)?
     let html = bs.web.from_work(try bs.references.References.render_all(who, repository, texts, bs.web.site_url(call)))?
-    let (me, may_discuss, may_manage) = (who.account_id(), at.may(.Discuss), at.may(.ManageIssues))
+    let (me, may_discuss, may_manage) = (who.account_id(), at.may_on(i.is_merge, .Discuss), at.may_on(i.is_merge, .ManageIssues))
 
     let text = TextShape {
         html: html[0].clone(), body: if may_manage || (may_discuss && me == .Some(i.author)) { .Some(i.body.clone()) } else { .None }, version: i.version,
@@ -267,7 +267,7 @@ priv fn one_issue(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.
     // Numbers are shared, so an address of an issue can mean a merge request.
     if i.is_merge { fail bs.web.Refusal { status: 307, code: .NotFound, location: .Some("${bs.web.page.BASE}/${i.owner}/${i.repository}/pulls/$number") } }
     let (timeline, text) = timeline_of(call, s.at, i)?
-    let (may_discuss, may_manage) = (s.at.may(.Discuss), s.at.may(.ManageIssues))
+    let (may_discuss, may_manage) = (s.at.may_on(false, .Discuss), s.at.may_on(false, .ManageIssues))
     let is_locked = i.locked_at is .Some(_)
     let closed: Option<ClosedShape> = if i.closed_at is .Some(at) {
         .Some(ClosedShape {

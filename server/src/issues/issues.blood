@@ -366,7 +366,7 @@ pub layer Issues.Live: Issues needs { sql.Db, std.sys.Clock } {
     fn crowd(who: bs.access.Subject, repository: i64, is_merge: bool) -> Crowd fails { bs.work.Failure } { read_crowd(who, repository, is_merge)? }
     fn several(who: bs.access.Subject, ids: Vec<i64>) -> Vec<Issue> fails { bs.work.Failure } {
         let seen = visible_among(who, ids)?
-        load_many([id for id in ids if seen.contains(id)])?
+        load_for(who, [id for id in ids if seen.contains(id)])?
     }
     fn pinned(who: bs.access.Subject, repository: i64, is_merge: bool) -> Vec<Issue> fails { bs.work.Failure } { list_pinned(who, repository, is_merge)? }
     fn open(who: bs.access.Subject, repository: i64, new: New) -> Issue fails { bs.work.Failure } {

@@ -35,10 +35,14 @@ priv const MOST_COUNTED: u64 = 100_000
 /// `site` is the address of this server, for the links.
 pub layer Payloads.On(db: bs.store.Handle, l: bs.store.Layout, setup: bs.web.Setup): Payloads needs { csqlite.Sys, std.sys.Clock, std.sys.Random, std.Log, bs.vcs.VersionControl } {
     fn of_event(e: bs.events.Event) -> Vec<Parcel> fails { bs.work.Failure } {
-        provide { bs.store.Database(db), bs.accounts.Accounts.Live, bs.issues.Issues.Live, bs.attachments.Lists.Live, bs.signing.Signatures.Live, bs.web.FrontOf(setup) } { parcels(site_of(setup), l, e)? }
+        provide {
+            bs.store.Database(db), bs.accounts.Accounts.Live, bs.issues.Issues.Live, bs.attachments.Lists.Live, bs.signing.Signatures.Live, bs.web.FrontOf(setup),
+        } { parcels(site_of(setup), l, e)? }
     }
     fn of_test(repository: i64, by: Option<i64>, ref: str) -> Parcel fails { bs.work.Failure } {
-        provide { bs.store.Database(db), bs.accounts.Accounts.Live, bs.issues.Issues.Live, bs.attachments.Lists.Live, bs.signing.Signatures.Live, bs.web.FrontOf(setup) } { test_push(site_of(setup), l, repository, by, ref)? }
+        provide {
+            bs.store.Database(db), bs.accounts.Accounts.Live, bs.issues.Issues.Live, bs.attachments.Lists.Live, bs.signing.Signatures.Live, bs.web.FrontOf(setup),
+        } { test_push(site_of(setup), l, repository, by, ref)? }
     }
 }
 

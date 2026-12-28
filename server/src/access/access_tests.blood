@@ -206,7 +206,7 @@ test "organisations" {
         assert org_row(person(.Person), Organisation { is_private }) == none
         assert org_row(.Stranger, Organisation { is_private }) == if is_private { "HHHH" } else { "+SSS" }
         assert org_row(admin(.Person), Organisation { is_private }) == "++++"
-        let wanted: Vec<(Role, str)> = [(.Reader, "++--"), (.Writer, "+++-"), (.Owner, "++++")]
+        let wanted: Vec<(Role, str)> = [(.Member, "++--"), (.Reader, "++--"), (.Writer, "+++-"), (.Owner, "++++")]
         for (role, letters) in wanted {
             let o = Organisation { is_private, role: .Some(role) }
             assert org_row(person(.Person), o) == letters
@@ -286,7 +286,8 @@ test "an action on the wrong kind of target is never allowed" {
     let all: Vec<Action> = [
         .ReadRepository, .WriteRepository, .AdminRepository, .ArchiveRepository, .OwnRepository, .UndeleteRepository,
         .ReadIssues, .Discuss, .ManageIssues, .Propose, .ReadMerges, .ManageMerges, .ReadStatuses, .WriteStatuses,
-        .ReadActions, .WriteActions, .ApproveRuns,
+        .ReadActions, .WriteActions, .ApproveRuns, .SeeRepository, .ReadProjects, .WriteProjects,
+        .ReadReleases, .WriteReleases, .ReadWiki, .WriteWiki, .ReadPackages, .WritePackages,
         .ReadOrganisation, .ReadMembers, .CreateInOrganisation, .AdminOrganisation,
         .ReadAccount, .ReadOwnAccount, .WriteOwnAccount, .ManageCredentials,
         .CreateOrganisation, .ReadSite, .AdminSite,
@@ -300,5 +301,5 @@ test "an action on the wrong kind of target is never allowed" {
         for a in all { if decide(who, a, t) == .Allow { n += 1 } }
         allowed.push(n)
     }
-    assert allowed == [16, 4, 5, 2]
+    assert allowed == [25, 4, 5, 2]
 }

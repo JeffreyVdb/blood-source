@@ -27,7 +27,7 @@ priv fn seen_entries(p: Place, issue: i64, after: i64, until: i64) -> sql.Query 
             LEFT JOIN issues i ON i.id = f.from_issue_id LEFT JOIN timeline e ON e.id = f.from_timeline_id
             WHERE f.target_id = $issue AND f.created_at >= $after AND f.created_at <= $until AND e.deleted_at IS NULL
                 AND ((f.commit_id IS NOT NULL AND ${bs.access.visible_repositories(who)})
-                    OR (i.id <> $issue AND i.deleted_at IS NULL AND ${kinds_anywhere()} AND ${bs.access.repositories_with_visible_issues(who)})))"
+                    OR (i.id <> $issue AND i.deleted_at IS NULL AND ${kinds_anywhere()} AND ${bs.access.visible_conversations(who)})))"
 }
 
 /// How many entries come before `entry`, or nothing if `who` does not see it.
@@ -61,7 +61,7 @@ priv fn read_timeline(who: bs.access.Subject, repository: i64, number: i64, sinc
     if !others.is_empty() {
         for r in bs.work.all<ReferenceRow>(sql"SELECT f.id, f.from_issue_id, f.from_timeline_id, f.commit_id, f.closes, f.actor_id, f.created_at, o.name AS owner, r.name AS repository
             FROM issue_references f JOIN repositories r ON r.id = f.from_repository_id JOIN accounts o ON o.id = r.owner_id WHERE f.id IN ${among(others)}")? {
-            known.insert(REFERENCES_FROM + r.id, reference_of(r)?)
+            known.insert(REFERENCES_FROM + r.id, reference_of(who, r)?)
         }
     }
     let items: Vec<Entry> = []
@@ -69,13 +69,13 @@ priv fn read_timeline(who: bs.access.Subject, repository: i64, number: i64, sinc
     bs.db.Listed { items, total }
 }
 
-priv fn reference_of(r: ReferenceRow) -> Entry needs { sql.Db } fails { bs.work.Failure } {
+priv fn reference_of(who: bs.access.Subject, r: ReferenceRow) -> Entry needs { sql.Db } fails { bs.work.Failure } {
     let detail = std.json.object()
     detail.push("closes", std.json.Value.Bool { value: r.closes })
     if r.from_timeline_id is .Some(id) { detail.push("comment", std.json.Value.from_i64(id)) }
     Entry {
         id: REFERENCES_FROM + r.id, kind: "referenced", actor: r.actor_id, body: "", version: 1, detail: detail.finish(), created_at: r.created_at,
-        updated_at: r.created_at, edited_at: .None, issue: if r.from_issue_id is .Some(id) { .Some(load(id)?) } else { .None },
+        updated_at: r.created_at, edited_at: .None, issue: if r.from_issue_id is .Some(id) { .Some(load_seen(who, id)?) } else { .None },
         commit: if r.commit_id is .Some(id) { .Some(Commit { id: id.clone(), owner: r.owner.clone(), repository: r.repository.clone() }) } else { .None },
     }
 }
@@ -88,7 +88,7 @@ priv fn entry_of(who: bs.access.Subject, r: EntryRow) -> Entry needs { sql.Db } 
         // By what it was closed can be in a repository that `who` may not read. Then there is only the reason.
         let plain = std.json.object()
         if detail.get_view("reason") is .Some(reason) { plain.push("reason", reason.to_owned()) }
-        if number_in(detail, "issue") is .Some(id) && !visible_among(who, [id])?.is_empty() { issue = .Some(load(id)?) }
+        if number_in(detail, "issue") is .Some(id) && !visible_among(who, [id])?.is_empty() { issue = .Some(load_seen(who, id)?) }
         if number_in(detail, "repository") is .Some(id) && detail.get_view("commit") is .Some(c) && c.as_str() is .Some(text) {
             let place = bs.work.first<Whose>(sql"SELECT o.name AS owner, r.name AS repository FROM repositories r JOIN accounts o ON o.id = r.owner_id
                 WHERE r.id = $id AND ${bs.access.visible_repositories(who)}")?
@@ -97,7 +97,7 @@ priv fn entry_of(who: bs.access.Subject, r: EntryRow) -> Entry needs { sql.Db } 
         detail = plain.finish()
     } else if r.kind is "dependency-added" | "dependency-removed" | "blocks-added" | "blocks-removed" {
         // [[seen_entries]] left out those with an issue that `who` may not read.
-        if number_in(detail, "issue") is .Some(id) { issue = .Some(load(id)?) }
+        if number_in(detail, "issue") is .Some(id) { issue = .Some(load_seen(who, id)?) }
         detail = std.json.object().finish()
     }
     Entry {

@@ -66,7 +66,7 @@
   "forgejo: fj org members guild": {"exit": 0, "asks": ["GET user 200", "GET orgs/guild/members/bob 204", "GET orgs/guild/members?page 200"]},
   "forgejo: fj org repo create guild hall": {"exit": 0, "asks": ["POST orgs/guild/repos 201"]},
   "forgejo: fj org repo list guild": {"exit": 0, "asks": ["GET orgs/guild/repos?page 200"]},
-  "forgejo: fj org team create guild ReadersN --read-permissions repo.code": {"exit": 0, "asks": ["POST orgs/guild/teams 201"]},
+  "forgejo: fj org team create guild ReadersN --read-permissions code": {"exit": 0, "asks": ["POST orgs/guild/teams 201"]},
   "forgejo: fj org team list guild": {"exit": 0, "asks": ["GET orgs/guild/teams 200"]},
   "forgejo: fj org team member add guild Owners carol": {"exit": 0, "asks": ["GET orgs/guild/teams 200", "PUT teams/{n}/members/carol 204"]},
   "forgejo: fj org team member list guild Owners": {"exit": 0, "asks": ["GET orgs/guild/teams 200", "GET teams/{n}/members?limit&page 200"]},

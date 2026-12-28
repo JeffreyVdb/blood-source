@@ -120,7 +120,7 @@ pub service Settings {
 
 pub layer Settings.Live: Settings needs { sql.Db, std.sys.Clock } {
     fn get(who: bs.access.Subject, repository: i64) -> Kept fails { bs.work.Failure } {
-        let _ = bs.work.allowed(who, repository, .ReadRepository)?
+        let _ = bs.work.allowed(who, repository, .SeeRepository)?
         of(repository)?
     }
     fn tracker(who: bs.access.Subject, repository: i64) -> Option<Tracker> fails { bs.work.Failure } {

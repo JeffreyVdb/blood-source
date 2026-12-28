@@ -25,6 +25,8 @@ export interface Repo {
   pushed_at: string | null;
   /** Which parts it has. There is no link to one that is switched off. */
   has: {
+    /** False for whoever only has rights to other parts. */
+    code: boolean;
     issues: boolean;
     merge_requests: boolean;
     board: boolean;
@@ -103,6 +105,11 @@ export interface HomeData extends Tree {
 
 export interface EmptyData extends OfRepo {
   page: 'empty';
+}
+
+/** For whoever may read some parts of the repository, but not its code. */
+export interface WithoutCodeData extends OfRepo {
+  page: 'without-code';
 }
 
 export interface DirData extends Tree {

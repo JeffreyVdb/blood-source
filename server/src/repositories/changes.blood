@@ -250,6 +250,7 @@ priv fn transfer_in(who: bs.access.Subject, id: i64, receiver: str) -> Repositor
     let _ = run(sql"DELETE FROM collaborators WHERE repository_id = $id AND account_id = $to")?
     let after = move_to(who, before, to, before.name, "transferred")?
     look_after_hooks(who, .At(.Repository(id)))?
+    let _ = run(sql"DELETE FROM team_repositories WHERE repository_id = $id")?
     for_owner(try bs.protection.forget_roles(id))?
     for_owner(try bs.merges.on_transferred(id, doer(who)))?
     for_owner(try bs.actions.on_transferred(id))?
@@ -324,7 +325,7 @@ priv fn look_after_hooks(who: bs.access.Subject, those: bs.hooks.Those) needs { 
 }
 
 priv fn find_standing(who: bs.access.Subject, id: i64, account: str) -> Standing needs { sql.Db } fails { Failure } {
-    let _ = allowed(who, id, .ReadRepository)?
+    let _ = allowed(who, id, .SeeRepository)?
     let key = bs.names.key(account)
     let found = sql"SELECT a.id FROM accounts a WHERE a.name_key = $key AND a.deleted_at IS NULL AND a.kind <> 'organisation'".scalar_opt<i64>() catch { e => fail Failure.Database(e) }
     let is_self = found is .Some(them) && doer(who) == .Some(them)
@@ -347,22 +348,21 @@ priv fn find_standing(who: bs.access.Subject, id: i64, account: str) -> Standing
 priv struct Candidate { id: i64, is_admin: bool, belongs_to: Option<i64> }
 
 /// `bs.access` decides about each, because an agent has at most what its person has.
-priv fn list_writers(who: bs.access.Subject, id: i64) -> Vec<i64> needs { sql.Db } fails { Failure } {
-    let r = allowed(who, id, .WriteRepository) catch {
-        Failure.Refused(.Archived) => allowed(who, id, .ReadRepository)?,
-        e => fail e,
-    }
+priv fn list_writers(who: bs.access.Subject, id: i64, part: bs.access.Part) -> Vec<i64> needs { sql.Db } fails { Failure } {
+    let r = allowed(who, id, .SeeRepository)?
+    if !r.rights.of(part).includes(.Write) { fail if who is .Stranger { Failure.Refused(.SignIn) } else { Failure.Refused(.Permission) } }
     let owner = r.owner_id
     let rows = sql"SELECT a.id, a.is_admin, a.owner_id AS belongs_to FROM accounts a
         WHERE a.id > 0 AND a.kind <> 'organisation' AND a.deleted_at IS NULL AND a.disabled_at IS NULL AND (a.id = $owner
             OR a.id = (SELECT o.owner_id FROM accounts o WHERE o.id = $owner)
-            OR EXISTS (SELECT 1 FROM organisation_members m WHERE m.organisation_id = $owner AND m.account_id = a.id AND m.role <> 'reader')
+            OR EXISTS (SELECT 1 FROM organisation_members m WHERE m.organisation_id = $owner AND m.account_id = a.id
+                AND (m.role IN ('owner', 'writer') OR EXISTS (SELECT 1 FROM team_members t WHERE t.organisation_id = $owner AND t.account_id = a.id)))
             OR EXISTS (SELECT 1 FROM collaborators c WHERE c.repository_id = $id AND c.account_id = a.id AND c.permission <> 'read'))
         ORDER BY a.name_key".query_as<Candidate>() catch { e => fail Failure.Database(e) }
     let out: Vec<i64> = []
     for c in rows {
         let them = bs.access.Subject.Known { account: bs.access.Account { id: c.id, is_admin: c.is_admin, belongs_to: c.belongs_to }, credential: .Person }
-        if seen(them, id)?.permission.includes(.Write) { out.push(c.id) }
+        if seen(them, id)?.rights.of(part).includes(.Write) { out.push(c.id) }
     }
     out
 }

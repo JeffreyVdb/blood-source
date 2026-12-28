@@ -91,6 +91,10 @@ const EVERYWHERE = [
   [undefined, "/repo/create"],
   ["finn", "/org/lighthouse/settings"],
   ["finn", "/org/lighthouse/settings/members"],
+  ["finn", "/org/lighthouse/settings/teams"],
+  ["finn", "/org/lighthouse/settings/teams/new"],
+  ["finn", "/org/lighthouse/settings/teams/10"],
+  ["bo", "/lighthouse/foghorn"],
   ["finn", "/org/lighthouse/settings/deleted"],
   ["finn", "/org/lighthouse/settings/danger"],
   ["mariam", "/org/lighthouse/settings"],
@@ -103,24 +107,36 @@ describe("licences", () => {
     const solid = page.locator("details", { hasText: "solid-js" });
     await solid.locator("summary").click();
     await solid.getByText("Copyright (c) 2016-2025 Ryan Carniato").waitFor();
-    for (const name of ["Hanken Grotesk 3.013", "Commit Mono 1.143", "Unicode data in Blood"])
+    for (const name of [
+      "Hanken Grotesk 3.013",
+      "Commit Mono 1.143",
+      "Unicode data in Blood",
+    ])
       await page.getByText(name, { exact: true }).waitFor();
     const file = await page.request.get("/licences.txt");
     assert.equal(file.headers()["content-type"], "text/plain; charset=utf-8");
     assert.match(await file.text(), /UNICODE LICENSE V3/);
   });
 
-  inPage("leads there from the shortcuts, and loads it only then", {}, async (page) => {
-    const asked = [];
-    page.on("request", (request) => asked.push(new URL(request.url()).pathname));
-    await visit(page, "/");
-    await page.keyboard.press("?");
-    await page.getByRole("link", { name: "Open-source licences" }).waitFor();
-    assert.ok(!asked.includes("/licences.txt"));
-    await page.getByRole("link", { name: "Open-source licences" }).click();
-    await page.getByRole("heading", { level: 1, name: "Open-source licences" }).waitFor();
-    await page.getByText(/^SQLite/).waitFor();
-  });
+  inPage(
+    "leads there from the shortcuts, and loads it only then",
+    {},
+    async (page) => {
+      const asked = [];
+      page.on("request", (request) =>
+        asked.push(new URL(request.url()).pathname),
+      );
+      await visit(page, "/");
+      await page.keyboard.press("?");
+      await page.getByRole("link", { name: "Open-source licences" }).waitFor();
+      assert.ok(!asked.includes("/licences.txt"));
+      await page.getByRole("link", { name: "Open-source licences" }).click();
+      await page
+        .getByRole("heading", { level: 1, name: "Open-source licences" })
+        .waitFor();
+      await page.getByText(/^SQLite/).waitFor();
+    },
+  );
 });
 
 describe("pages about people", { concurrency: 6 }, () => {
@@ -451,6 +467,89 @@ describe("making", { concurrency: 4 }, () => {
         .click();
       await page.waitForURL(`${address}/`);
       await page.getByText("You are not in an organisation.").waitFor();
+    },
+  );
+
+  inPage(
+    "a team gives the issues of a repository, and not its code",
+    { who: "finn" },
+    async (page) => {
+      await visit(page, "/org/lighthouse/settings/teams");
+      await page.getByRole("link", { name: "New team" }).click();
+      await page.getByRole("button", { name: "Create team" }).click();
+      await page.getByText("Enter a name.").waitFor();
+      const name = page.getByLabel("Name", { exact: true });
+      await name.fill("watch");
+      await page.getByRole("button", { name: "Create team" }).click();
+      await page.getByText("has a team with this name already").waitFor();
+      await name.fill("Listeners");
+      await page.getByRole("radio", { name: "Issues: Read" }).check();
+      await page.getByRole("button", { name: "Create team" }).click();
+      await page.getByText("Nobody is in this team.").waitFor();
+      await checkAxe(page);
+
+      await page.getByRole("combobox", { name: "Account name" }).fill("gil");
+      await page
+        .getByRole("button", { name: "Add", exact: true })
+        .first()
+        .click();
+      await page.getByRole("link", { name: "gil", exact: true }).waitFor();
+      const repository = page.getByLabel("Name of the repository");
+      await repository.fill("no-such-thing");
+      await repository.press("Enter");
+      await page.getByText("no repository with this name").waitFor();
+      const seen = async (path) =>
+        (await api(page, "gil", "GET", `/api/v1/repos/lighthouse/${path}`))
+          .status;
+      assert.equal(await seen("foghorn"), 404);
+      await repository.fill("foghorn");
+      await repository.press("Enter");
+      await page.getByRole("link", { name: "foghorn", exact: true }).waitFor();
+      assert.equal(await seen("foghorn/issues"), 200);
+      assert.equal(await seen("foghorn/contents"), 404);
+      assert.equal(await seen("foghorn/pulls"), 404);
+
+      await page.getByRole("radio", { name: "Code: Read" }).check();
+      await page.getByRole("button", { name: "Save" }).click();
+      await page.getByText("The team is saved.").waitFor();
+      assert.equal(await seen("foghorn/contents"), 200);
+      await page.getByRole("button", { name: /Remove foghorn from/ }).click();
+      await page.getByText("The team has no repository").waitFor();
+      assert.equal(await seen("foghorn"), 404);
+
+      await page.getByRole("button", { name: "Delete this team" }).click();
+      await page
+        .getByRole("dialog")
+        .getByRole("button", { name: "Delete this team" })
+        .click();
+      await page.waitForURL("**/org/lighthouse/settings/teams");
+      await page
+        .getByRole("link", { name: "Listeners" })
+        .waitFor({ state: "detached" });
+      // Who is only in teams stays in the organisation without them.
+      const left = await api(
+        page,
+        "finn",
+        "DELETE",
+        "/api/v1/orgs/lighthouse/members/gil",
+      );
+      assert.equal(left.status, 204);
+    },
+  );
+
+  inPage(
+    "whoever only has the issues finds the way to them",
+    { who: "bo" },
+    async (page) => {
+      await visit(page, "/lighthouse/foghorn");
+      await page
+        .getByText("You can see parts of this repository, but not its code.")
+        .waitFor();
+      const nav = page.getByRole("navigation", { name: "lighthouse/foghorn" });
+      assert.equal(await nav.getByRole("link", { name: /Files/ }).count(), 0);
+      await nav.getByRole("link", { name: /Issues/ }).click();
+      await page.waitForURL("**/lighthouse/foghorn/issues");
+      await page.getByRole("heading", { name: "Issues" }).first().waitFor();
     },
   );
 

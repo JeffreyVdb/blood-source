@@ -23,7 +23,7 @@ pub fn Guarded.term(g: Guarded) -> Term {
 /// What there can be too many of.
 @derive(Copy, Eq, Show)
 pub enum Things {
-    Agents, EmailAddresses, ReviewComments, BoardColumns, PinnedIssues, PinnedMergeRequests, Labels, Dependencies, Times, Webhooks, SshKeys,
+    Agents, EmailAddresses, ReviewComments, BoardColumns, PinnedIssues, PinnedMergeRequests, Labels, Teams, Dependencies, Times, Webhooks, SshKeys,
     Attachments, LooseAttachments, Secrets, Variables, Runners, WaitingRunners,
 }
 
@@ -37,6 +37,7 @@ pub fn Things.term(t: Things) -> Term {
         .PinnedIssues => term("pinned-issues", "pinned issues"),
         .PinnedMergeRequests => term("pinned-merge-requests", "pinned merge requests"),
         .Labels => term("labels", "labels"),
+        .Teams => term("teams", "teams"),
         .Dependencies => term("dependencies", "dependencies of one issue"),
         .Times => term("times", "entries of one account on one issue"),
         .Webhooks => term("webhooks", "webhooks in one place"),
@@ -54,12 +55,13 @@ pub fn Things.term(t: Things) -> Term {
 /// A text that people write.
 @derive(Copy, Eq, Show)
 pub enum Text {
-    FullName, Description, Location, Website, KeyTitle, TokenName, LineComment, Review, ColumnName, Title,
+    TeamName, FullName, Description, Location, Website, KeyTitle, TokenName, LineComment, Review, ColumnName, Title,
     Body, LabelName, LockReason, RunnerName,
 }
 
 pub fn Text.term(t: Text) -> Term {
     match t {
+        .TeamName => term("team-name", "name of a team"),
         .FullName => term("full-name", "full name"),
         .Description => term("description", "description"),
         .Location => term("location", "location"),
@@ -83,7 +85,7 @@ pub fn Text.term(t: Text) -> Term {
 pub enum Feature {
     Issues, Wiki, MergeRequests, Projects, Releases, Packages, Actions, Templates,
     // Issues and the settings of a repository
-    Attachments, Subscriptions, IssueBranches, OwnTimes, SeveralBoards, CreationLimits, CodeOff, MergeUpdateOff, SquashTexts,
+    Attachments, Subscriptions, IssueBranches, OwnTimes, SeveralBoards, CreationLimits, CodeOff, MergeUpdateOff, SquashTexts, TeamsCreating,
 }
 
 pub fn Feature.term(f: Feature) -> Term {
@@ -105,6 +107,7 @@ pub fn Feature.term(f: Feature) -> Term {
         .CodeOff => term("code-off", "repositories without code"),
         .MergeUpdateOff => term("merge-update-off", "a way to forbid updating by merge"),
         .SquashTexts => term("squash-texts", "a choice of messages for squashing"),
+        .TeamsCreating => term("teams-creating", "teams that create repositories"),
     }
 }
 

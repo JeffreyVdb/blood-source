@@ -481,6 +481,11 @@ msgctxt "list.reader"
 msgid "Reader"
 msgstr ""
 
+#. A role in an organisation that gives no rights by itself.
+msgctxt "list.member"
+msgid "Member"
+msgstr ""
+
 #. Above a menu with ways to sort, and in front of the chosen one. A verb.
 msgctxt "browse.sortBy"
 msgid "Sort by"
@@ -1272,6 +1277,11 @@ msgctxt "members.readerHint"
 msgid "Sees and clones all repositories of the organisation, private ones too."
 msgstr ""
 
+#. What somebody without another role may do in an organisation.
+msgctxt "members.memberHint"
+msgid "Only gets what the teams give that they are in."
+msgstr ""
+
 #. What a writer may do. It stands below members.readerHint, and “them” are the repositories there.
 msgctxt "members.writerHint"
 msgid "Also pushes to them, and creates new ones."
@@ -1668,6 +1678,10 @@ msgctxt "organisation-settings.isReader"
 msgid "{name} is a reader now."
 msgstr ""
 
+msgctxt "organisation-settings.isMember"
+msgid "{name} is a member now and only has what teams give."
+msgstr ""
+
 #. Heading above the form for a new member. A verb.
 msgctxt "organisation-settings.addSomebody"
 msgid "Add somebody"
@@ -1796,6 +1810,254 @@ msgstr ""
 #. Said for a moment afterwards.
 msgctxt "organisation-settings.wasDeleted"
 msgid "{name} was deleted."
+msgstr ""
+
+#. Heading and tab in the settings of an organisation.
+msgctxt "teams.teams"
+msgid "Teams"
+msgstr ""
+
+msgctxt "teams.about"
+msgid "Roles count for all repositories and everything in them. A team gives its members rights to some parts of some repositories, such as the issues without the code."
+msgstr ""
+
+#. Button, and the title of the page behind it.
+msgctxt "teams.newTeam"
+msgid "New team"
+msgstr ""
+
+msgctxt "teams.most"
+msgid "An organisation has at most {count} teams. Delete one to make another."
+msgid_plural "An organisation has at most {count} teams. Delete one to make another."
+msgstr[0] ""
+msgstr[1] ""
+
+msgctxt "teams.none"
+msgid "No teams yet. Everybody in the organisation has the rights of their role."
+msgstr ""
+
+#. About a team that has no right to anything.
+msgctxt "teams.givesNothing"
+msgid "Gives no rights yet"
+msgstr ""
+
+#. {parts} is a list such as “code, issues”.
+msgctxt "teams.writes"
+msgid "Writes: {parts}"
+msgstr ""
+
+#. {parts} is a list such as “code, issues”.
+msgctxt "teams.reads"
+msgid "Reads: {parts}"
+msgstr ""
+
+msgctxt "teams.members"
+msgid "{count} member"
+msgid_plural "{count} members"
+msgstr[0] ""
+msgstr[1] ""
+
+msgctxt "teams.repositories"
+msgid "{count} repository"
+msgid_plural "{count} repositories"
+msgstr[0] ""
+msgstr[1] ""
+
+msgctxt "teams.all"
+msgid "All repositories"
+msgstr ""
+
+msgctxt "teams.name"
+msgid "Name"
+msgstr ""
+
+msgctxt "teams.enterName"
+msgid "Enter a name."
+msgstr ""
+
+msgctxt "teams.whichRepositories"
+msgid "Which repositories"
+msgstr ""
+
+msgctxt "teams.allHint"
+msgid "Those of the organisation, also new ones."
+msgstr ""
+
+msgctxt "teams.some"
+msgid "Chosen repositories"
+msgstr ""
+
+msgctxt "teams.someHint"
+msgid "You choose them on the page of the team."
+msgstr ""
+
+msgctxt "teams.rights"
+msgid "Rights for each part"
+msgstr ""
+
+#. Head of the column with the names of the parts.
+msgctxt "teams.part"
+msgid "Part"
+msgstr ""
+
+#. Head of a column.
+msgctxt "teams.noRight"
+msgid "None"
+msgstr ""
+
+#. Head of a column.
+msgctxt "teams.reading"
+msgid "Read"
+msgstr ""
+
+#. Head of a column.
+msgctxt "teams.writing"
+msgid "Write"
+msgstr ""
+
+#. For screen readers. {part} is such as “Issues”, {level} such as “Read”.
+msgctxt "teams.chooseFor"
+msgid "{part}: {level}"
+msgstr ""
+
+msgctxt "teams.code"
+msgid "Code"
+msgstr ""
+
+msgctxt "teams.issues"
+msgid "Issues"
+msgstr ""
+
+msgctxt "teams.mergeRequests"
+msgid "Merge requests"
+msgstr ""
+
+msgctxt "teams.projects"
+msgid "Board"
+msgstr ""
+
+msgctxt "teams.actions"
+msgid "Actions"
+msgstr ""
+
+msgctxt "teams.releases"
+msgid "Releases"
+msgstr ""
+
+msgctxt "teams.wiki"
+msgid "Wiki"
+msgstr ""
+
+msgctxt "teams.packages"
+msgid "Packages"
+msgstr ""
+
+msgctxt "teams.mergesNeedCode"
+msgid "Merge requests show code, so they also need the right to read it."
+msgstr ""
+
+msgctxt "teams.notThereYet"
+msgid "Releases, wiki and packages do not exist yet. What you choose for them counts once they do."
+msgstr ""
+
+msgctxt "teams.whatReadingIs"
+msgid "Whoever reads issues or merge requests can also open them and take part. Everybody reads public repositories anyway."
+msgstr ""
+
+#. Button.
+msgctxt "teams.create"
+msgid "Create team"
+msgstr ""
+
+msgctxt "teams.saved"
+msgid "The team is saved."
+msgstr ""
+
+#. Heading.
+msgctxt "teams.settings"
+msgid "Name and rights"
+msgstr ""
+
+#. Heading.
+msgctxt "teams.membersOf"
+msgid "Members"
+msgstr ""
+
+msgctxt "teams.membersAbout"
+msgid "Somebody who is not in the organisation yet becomes a member of it."
+msgstr ""
+
+msgctxt "teams.noMembers"
+msgid "Nobody is in this team."
+msgstr ""
+
+msgctxt "teams.memberAdded"
+msgid "The account is in the team."
+msgstr ""
+
+msgctxt "teams.memberRemoved"
+msgid "{name} is not in the team any more."
+msgstr ""
+
+#. For screen readers.
+msgctxt "teams.leavesTeam"
+msgid "Remove {name} from the team"
+msgstr ""
+
+#. Heading.
+msgctxt "teams.repositoriesOf"
+msgid "Repositories"
+msgstr ""
+
+msgctxt "teams.allOfThem"
+msgid "The team is for all repositories of the organisation."
+msgstr ""
+
+msgctxt "teams.noRepositories"
+msgid "The team has no repository, so it gives no rights yet."
+msgstr ""
+
+msgctxt "teams.repositoryName"
+msgid "Name of the repository"
+msgstr ""
+
+msgctxt "teams.enterRepository"
+msgid "Enter the name of a repository."
+msgstr ""
+
+msgctxt "teams.noRepository"
+msgid "The organisation has no repository with this name."
+msgstr ""
+
+msgctxt "teams.repositoryAdded"
+msgid "The team has the repository."
+msgstr ""
+
+msgctxt "teams.repositoryRemoved"
+msgid "The team does not have {name} any more."
+msgstr ""
+
+#. For screen readers.
+msgctxt "teams.takeRepository"
+msgid "Remove {name} from the repositories of the team"
+msgstr ""
+
+#. Heading and button.
+msgctxt "teams.deleteThis"
+msgid "Delete this team"
+msgstr ""
+
+msgctxt "teams.deleteAbout"
+msgid "Its members stay in the organisation and lose what only this team gave them."
+msgstr ""
+
+msgctxt "teams.wasDeleted"
+msgid "The team {name} is deleted."
+msgstr ""
+
+#. For screen readers.
+msgctxt "teams.pagesOfRepositories"
+msgid "Pages of repositories"
 msgstr ""
 
 #. A noun. Heading of the page while it is loading, name of a list of commits for screen readers, and
@@ -2087,6 +2349,10 @@ msgstr ""
 #. {most} is a number.
 msgctxt "errors.bad-text.token-name"
 msgid "The name of a token has more than {most} characters, or characters that cannot be shown."
+msgstr ""
+
+msgctxt "errors.bad-text.team-name"
+msgid "The name of the team is longer than {most} characters or has characters that cannot be shown."
 msgstr ""
 
 msgctxt "errors.bad-visibility"
@@ -2675,6 +2941,20 @@ msgctxt "errors.token-name-taken"
 msgid "There is a token with this name already."
 msgstr ""
 
+msgctxt "errors.team-name-taken"
+msgid "The organisation has a team with this name already, or the name is taken by a role."
+msgstr ""
+
+#. {most} is a number.
+msgctxt "errors.bad-team-name"
+msgid "The name of a team has 1 to {most} characters that can be shown."
+msgstr ""
+
+#. {most} is a number.
+msgctxt "errors.too-many.teams"
+msgid "An organisation can have at most {most} teams."
+msgstr ""
+
 #. {most} is a number.
 msgctxt "errors.too-many-runs"
 msgid "This repository already has {most} unfinished runs. Cancel one, or wait for one to finish."
@@ -3119,6 +3399,18 @@ msgstr ""
 #. Where the licence would stand.
 msgctxt "source.noLicence"
 msgid "No licence"
+msgstr ""
+
+msgctxt "source.withoutCode"
+msgid "You can see parts of this repository, but not its code."
+msgstr ""
+
+msgctxt "source.withoutCodeAsk"
+msgid "Ask an owner of {organisation} if you need more."
+msgstr ""
+
+msgctxt "source.nothingToShow"
+msgid "There is nothing to show here yet for what you may see."
 msgstr ""
 
 #. After source.noLicence. “This” is that sentence. “Push” is what one does with Git.

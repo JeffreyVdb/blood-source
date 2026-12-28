@@ -202,10 +202,10 @@ priv fn as_subject(account: i64) -> Option<bs.access.Subject> needs { sql.Db } f
     }
 }
 
-/// Whether the account may read the repository, as far as `asker` may know it.
+/// Whether the account may read merge requests of the repository, as far as `asker` may know it.
 priv fn reads(asker: i64, repository: i64, account: i64) -> bool needs { sql.Db } fails { bs.work.Failure } {
     match try bs.accounts.subject_for(.Some(asker), account) {
-        .Ok(.Some(one)) => may(one, repository, .ReadRepository)?,
+        .Ok(.Some(one)) => may(one, repository, .ReadMerges)?,
         .Err(.Database(e)) => fail bs.work.Failure.Database(e),
         _ => false,
     }

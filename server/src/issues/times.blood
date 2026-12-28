@@ -54,7 +54,7 @@ priv fn Place.require_tracking(p: Place, is_merge: bool) fails { bs.work.Failure
 
 /// That the repository `r` with the settings `s` writes down time, and `who` may read the issue `i`.
 priv fn is_timed(who: bs.access.Subject) -> sql.Query {
-    sql"(i.deleted_at IS NULL AND COALESCE(s.tracks_time, 1) = 1 AND ${kinds_anywhere()} AND ${bs.access.repositories_with_visible_issues(who)})"
+    sql"(i.deleted_at IS NULL AND COALESCE(s.tracks_time, 1) = 1 AND ${kinds_anywhere()} AND ${bs.access.visible_conversations(who)})"
 }
 
 priv fn list_times(who: bs.access.Subject, f: TimeFilter, page: bs.db.Page) -> bs.db.Listed<Spent> needs { sql.Db } fails { bs.work.Failure } {
@@ -111,7 +111,7 @@ priv fn add_time_in(who: bs.access.Subject, repository: i64, number: i64, second
         if named != .Some(by) {
             p.require(.AdminRepository)?
             account = named ?? fail bs.work.Failure.Bad(.NoSuchAccount)
-            if !is_writer(.Some(by), account, repository)? { fail bs.work.Failure.Bad(.NotAssignable) }
+            if !is_writer(.Some(by), account, repository, if c.is_merge { .Merge } else { .Issue })? { fail bs.work.Failure.Bad(.NotAssignable) }
         }
     }
     if seconds < 1 || seconds > MOST_SECONDS { fail bs.work.Failure.Bad(.BadTime { most: MOST_SECONDS }) }

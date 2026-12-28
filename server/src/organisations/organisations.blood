@@ -70,6 +70,8 @@ pub service Organisations {
     fn set_role(who: bs.access.Subject, organisation: i64, account: i64, role: bs.access.Role) fails { bs.accounts.Problem };
     /// For owners, and for members who leave. The agents of a person go too.
     fn remove(who: bs.access.Subject, organisation: i64, account: i64) fails { bs.accounts.Problem };
+    /// Whether the account is in a team of the organisation. Asks nobody for permission.
+    fn in_teams(organisation: i64, account: i64) -> bool fails { bs.accounts.Problem };
     /// Only members show their membership to everybody. Owners may hide it again.
     fn set_public(who: bs.access.Subject, organisation: i64, account: i64, is_public: bool) fails { bs.accounts.Problem };
 }
@@ -94,6 +96,9 @@ pub layer Organisations.Live: Organisations needs { sql.Db, std.sys.Clock } {
     }
     fn remove(who: bs.access.Subject, organisation: i64, account: i64) fails { bs.accounts.Problem } {
         bs.db.write(|tx: u64| -> () { provide { sql.InTx(tx) } { remove_in(who, organisation, account)? } })?
+    }
+    fn in_teams(organisation: i64, account: i64) -> bool fails { bs.accounts.Problem } {
+        bs.db.number(sql"SELECT count(*) FROM team_members WHERE organisation_id = $organisation AND account_id = $account")? > 0
     }
     fn set_public(who: bs.access.Subject, organisation: i64, account: i64, is_public: bool) fails { bs.accounts.Problem } {
         bs.db.write(|tx: u64| -> () { provide { sql.InTx(tx) } { set_public_in(who, organisation, account, is_public)? } })?
@@ -125,6 +130,11 @@ priv fn insert_member(organisation: i64, account: i64, role: bs.access.Role) nee
         VALUES($organisation, $account, ${role.word()}, ${bs.db.now()})", .AlreadyMember)?
 }
 
+/// What [[Member]] has, from a membership `m` and its account `a`.
+priv fn member_columns() -> sql.Query {
+    sql"a.id, a.name, a.full_name, a.kind, m.role, m.is_public, m.created_at, a.description, a.website, a.location, a.created_at AS account_created_at"
+}
+
 priv fn list_members(who: bs.access.Subject, organisation: i64, filter: MemberFilter, page: bs.db.Page) -> bs.db.Listed<Member> needs { sql.Db } fails { bs.accounts.Problem } {
     let target = load(who, organisation)?
     let all = bs.accounts.may(who, .ReadMembers, target) && !filter.is_public
@@ -133,8 +143,7 @@ priv fn list_members(who: bs.access.Subject, organisation: i64, filter: MemberFi
         WHERE m.organisation_id = $organisation AND a.deleted_at IS NULL AND ($all OR m.is_public = 1)
             AND ($role IS NULL OR m.role = $role) AND (${filter.account} IS NULL OR a.id = ${filter.account})"
     let total = bs.db.number(sql"SELECT count(*) $wanted")?
-    let items = bs.db.all<Member>(sql"SELECT a.id, a.name, a.full_name, a.kind, m.role, m.is_public, m.created_at,
-            a.description, a.website, a.location, a.created_at AS account_created_at $wanted
+    let items = bs.db.all<Member>(sql"SELECT ${member_columns()} $wanted
         ORDER BY a.name_key LIMIT ${page.size()} OFFSET ${page.offset()}")?
     bs.db.Listed { items, total }
 }
@@ -187,7 +196,8 @@ priv fn set_role_in(who: bs.access.Subject, organisation: i64, account: i64, rol
     match role {
         .Owner => (),
         .Writer => { let _ = bs.db.run(sql"UPDATE organisation_members SET role = 'writer' WHERE role = 'owner' AND $mine")? },
-        .Reader => { let _ = bs.db.run(sql"UPDATE organisation_members SET role = 'reader' WHERE $mine")? },
+        .Reader => { let _ = bs.db.run(sql"UPDATE organisation_members SET role = 'reader' WHERE role IN ('owner', 'writer') AND $mine")? },
+        .Member => { let _ = bs.db.run(sql"UPDATE organisation_members SET role = 'member' WHERE $mine")? },
     }
     if had == .Owner { keep_an_owner(organisation)? }
     look_after_hooks(who, account)?

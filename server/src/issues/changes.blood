@@ -76,7 +76,7 @@ priv fn open_in(who: bs.access.Subject, repository: i64, new: New) -> Issue need
     p.require_on(false, .Discuss)?
     let placed = begin(who, repository, false, new)?
     if new.is_closed { let _ = close(placed.id, who.account_id(), .Done, .Hand)? }
-    load(placed.id)?
+    load_seen(who, placed.id)?
 }
 
 /// Fails unless `who` may change what `author` wrote.
@@ -106,7 +106,7 @@ priv fn change_in(who: bs.access.Subject, repository: i64, number: i64, change: 
         if !p.settings.tracks_time { fail bs.work.Failure.NotFound }
         set_estimate(c, by, to)?
     }
-    load(c.id)?
+    load_seen(who, c.id)?
 }
 
 /// Changes title and text, keeps what they were, and answers whether anything changed. With a `version`, only
@@ -232,7 +232,7 @@ priv fn assign_in(who: bs.access.Subject, repository: i64, number: i64, way: Way
     let c = p.find(number, false)?
     p.require_on(c.is_merge, .ManageIssues)?
     set_assignees(c, who.account_id(), way, names)?
-    load(c.id)?
+    load_seen(who, c.id)?
 }
 
 priv fn set_assignees(c: Core, by: Option<i64>, way: Way, names: Vec<str>) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
@@ -246,7 +246,7 @@ priv fn set_assignees(c: Core, by: Option<i64>, way: Way, names: Vec<str>) needs
     let added: Vec<i64> = if way == .Remove { [] } else { [id for id in named if !was.contains(id)] }
     let removed: Vec<i64> = match way { .Add => [], .Remove => [id for id in named if was.contains(id)], .Replace => [id for id in was if !named.contains(id)] }
     // Whoever works on it already may stay, whatever became of their rights.
-    for id in added { if !is_writer(by, id, c.repository_id)? { fail bs.work.Failure.Bad(.NotAssignable) } }
+    for id in added { if !is_writer(by, id, c.repository_id, if c.is_merge { .Merge } else { .Issue })? { fail bs.work.Failure.Bad(.NotAssignable) } }
     if added.is_empty() && removed.is_empty() { return }
     let now = bs.db.now()
     for id in removed {
@@ -350,5 +350,5 @@ priv fn undelete_in(who: bs.access.Subject, repository: i64, number: i64) -> Iss
     let c = p.find(number, true)?
     let _ = bs.work.run(sql"UPDATE issues SET deleted_at = NULL, deleted_by = NULL, purge_after = NULL WHERE id = ${c.id}")?
     tell(c, "undeleted", who.account_id(), [])?
-    load(c.id)?
+    load_seen(who, c.id)?
 }

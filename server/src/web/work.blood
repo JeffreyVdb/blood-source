@@ -434,7 +434,7 @@ priv struct LineShape {
 }
 
 priv fn show_merge_request(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
-    let at = bs.web.repository_at(call, .ReadRepository)?
+    let at = bs.web.repository_at(call, .ReadMerges)?
     let (who, repository, number) = (at.who.clone(), at.it.id, index(call)?)
     let s = bs.web.from_work(try bs.merges.Merges.get(who, repository, number))?
     let m = s.it.clone()

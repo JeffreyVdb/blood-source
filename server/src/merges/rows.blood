@@ -156,7 +156,7 @@ priv fn shown(who: bs.access.Subject, m: MergeRequest) -> Shown needs { sql.Db }
             .Err(e) => fail e.clone(),
         },
     }
-    let belongs = bs.issues.load(id)?
+    let belongs = bs.issues.load_seen(who, id)?
     Shown {
         it: m.clone(), labels: belongs.labels.clone(), milestone: belongs.milestone.clone(), assignees: belongs.assignees.clone(),
         reviewers: bs.work.ids(sql"SELECT account_id AS id FROM review_requests WHERE issue_id = $id ORDER BY requested_at, account_id")?,

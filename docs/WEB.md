@@ -66,7 +66,7 @@ A **`File`** says what it is in `what`. Only `text` and `pointer` have `code`. A
 
 | Address below `/{owner}/{repo}` | `page` | Beside `repo` |
 |---|---|---|
-| (nothing) | `home`, or `empty` | `point`, `Tree`, `commits` (number, or `null` if counting took too long), `readme` (or null), `licences: { known: id[], custom: { path, link }[] }` |
+| (nothing) | `home`, `empty`, or `without-code` for whoever may read other parts of the repository, but not the code | `point`, `Tree`, `commits` (number, or `null` if counting took too long), `readme` (or null), `licences: { known: id[], custom: { path, link }[] }` |
 | `/src/{branch,tag,commit}/...` | `dir` or `file` | `point`, `path`, `link?`, and `Tree`, `readme`, or `file`, `last` (or `null` if it took too long), and for Markdown `html`, `images` |
 | `/blame/{branch,tag,commit}/...` | `blame` | `point`, `path`, `link?`, `file`, `blame: { complete, ranges: Range[], commits: CommitLine[] }`, `null` while the server needs longer |
 | `/raw/...`, `/media/...`, `/archive/...` | none | Files and archives, for browsers: see [untrusted content](#untrusted-content) |
@@ -169,7 +169,7 @@ Below `/api/blood-source/v1`:
 | `/{name}` | `account` | `account`, `may`, `repositories`, `organisations`, `members` of an organisation, `activity` for `?year=` or the last 12 months |
 | `/repo/create?owner=` | `new-repository` | `owners` where one may create, and the `owner` to begin with |
 | `/org/create` | `new-organisation` | |
-| `/org/{org}/settings[/{members,labels,hooks,deleted,danger}]` | `organisation-settings` | `section`, and what it shows. For owners. Others get 404 or 403 as the rules say |
+| `/org/{org}/settings[/{members,teams,labels,hooks,deleted,danger}]` | `organisation-settings` | `section`, and what it shows. `teams/new` and `teams/{id}` are below `teams`, with the number of the API. For owners. Others get 404 or 403 as the rules say |
 
 - A list is `{ items, total, page, more }`, and `total` counts only what whoever asks may see.
 - `may` is for showing buttons. The server decides again when one is pressed.

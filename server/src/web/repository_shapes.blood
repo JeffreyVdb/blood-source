@@ -243,13 +243,34 @@ priv fn shape_in_family(who: bs.access.Subject, r: bs.repositories.Repository, s
 mut owners: Map<i64, UserShape>, site: str) -> Option<RepositoryShape> needs { bs.accounts.Accounts, Front } fails { bs.accounts.Problem } {
     let .Some(summary) = summaries.lookup(r.id) else { return .None }
     if !owners.contains(r.owner_id) { owners.insert(r.owner_id, owner_shape(who, r, site)?) }
-    let shape = repository_shape(r, summary, owners.lookup(r.owner_id) ?? owner_shape(who, r, site)?, site)
+    let shape = repository_shape(as_seen(r), summary_for(summary, r.rights), owners.lookup(r.owner_id) ?? owner_shape(who, r, site)?, site)
+    shape.has_code = r.rights.code.includes(.Read)
     for f in families {
         if f.id != r.id { continue }
         shape.fork = f.parent is .Some(_)
         shape.forks_count = f.forks
     }
     .Some(shape)
+}
+
+/// Without what the code would say about itself, for whoever may not read it.
+priv fn as_seen(r: bs.repositories.Repository) -> bs.repositories.Repository {
+    if r.rights.code.includes(.Read) { r.clone() } else { bs.repositories.Repository { size: 0, pushed_at: .None, is_empty: false, ..r.clone() } }
+}
+
+/// A part that somebody may not read looks as if it were off.
+priv fn summary_for(s: bs.settings.Summary, rights: bs.access.Rights) -> bs.settings.Summary {
+    let (issues, merges) = (rights.issues.includes(.Read), rights.merges.includes(.Read))
+    let k = s.settings
+    bs.settings.Summary {
+        settings: bs.settings.Kept {
+            has_issues: k.has_issues && issues, has_merge_requests: k.has_merge_requests && merges,
+            has_board: k.has_board && rights.projects.includes(.Read) && (issues || merges), ..k
+        },
+        open_issues: if issues { s.open_issues } else { 0 }, open_merge_requests: if merges { s.open_merge_requests } else { 0 },
+        tracker: if issues { s.tracker.clone() } else { .None }, has_actions: s.has_actions && rights.actions.includes(.Read),
+        branches: if rights.code.includes(.Read) { s.branches } else { 0 }, ..s.clone()
+    }
 }
 
 /// A shape cannot have itself as a field.

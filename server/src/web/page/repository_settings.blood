@@ -231,7 +231,7 @@ priv fn receivers_for(me: bs.identify.Caller, r: bs.repositories.Repository) -> 
     let out: Vec<Receiver> = []
     if me.account != r.owner_id { out.push(Receiver { name: me.name.clone(), organisation: false }) }
     for m in bs.web.page.organisations_of(me)? {
-        if m.role != .Reader && m.id != r.owner_id { out.push(Receiver { name: m.name.clone(), organisation: true }) }
+        if m.role.creates() && m.id != r.owner_id { out.push(Receiver { name: m.name.clone(), organisation: true }) }
     }
     out
 }

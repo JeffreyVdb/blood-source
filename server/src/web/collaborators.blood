@@ -31,7 +31,7 @@ pub fn routes() -> Vec<bs.web.Route> {
 }
 
 pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
-    let at = bs.web.repository_at(call, if id == ADD || id == REMOVE { .AdminRepository } else { .ReadRepository })?
+    let at = bs.web.repository_at(call, if id == ADD || id == REMOVE { .AdminRepository } else if id == LANGUAGES { .ReadRepository } else { .SeeRepository })?
     match id {
         LIST => {
             // The service lets administrators see them, also while the repository is archived.
@@ -60,7 +60,14 @@ pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { h
         PERMISSION => permission(mut call, at)?,
         ASSIGNEES => {
             let _ = at.signed_in()?
-            reply_people(mut call, bs.web.from_repositories(try bs.repositories.Repositories.writers(at.who, at.it.id))?)?
+            // Whoever may write to one of the two can work on it.
+            let ids: Vec<i64> = []
+            let parts = [p for p in [bs.access.Part.Issues, .Merges] if at.it.rights.of(p).includes(.Write)]
+            if parts.is_empty() { fail bs.accounts.Problem.Refused(.Permission) }
+            for part in parts {
+                for one in bs.web.from_repositories(try bs.repositories.Repositories.writers(at.who, at.it.id, part))? { if !ids.contains(one) { ids.push(one) } }
+            }
+            reply_people(mut call, ids)?
         },
         _ => nothing_yet(mut call, id, at)?,
     }

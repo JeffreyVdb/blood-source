@@ -55,6 +55,8 @@ Seen in the log of a running server on 2026-12-27. `tests/accounts/run.py` runs 
 | `org members` | `GET user`, `GET orgs/{org}/members/{me}`, `GET orgs/{org}/members` |
 | `org visibility` | `GET user`, `GET orgs/{org}/members/{me}`, then `GET`, `PUT` or `DELETE orgs/{org}/public_members/{me}` |
 | `org team list`, `view` | `GET orgs/{org}/teams` |
+| `org team create`, `edit`, `delete` | `POST orgs/{org}/teams`, `PATCH` and `DELETE teams/{id}` |
+| `org team repo list`, `add`, `rm` | `GET teams/{id}/repos`, `PUT` and `DELETE teams/{id}/repos/{org}/{repo}` |
 | `org team member list`, `add`, `rm` | `GET orgs/{org}/teams`, then `GET teams/{id}/members`, or `PUT` or `DELETE teams/{id}/members/{name}` |
 
 `fj org visibility ORG --set public` sends `DELETE public_members/{me}` and says that you are public now. That is a mistake in fj 0.7.0, whatever the server.
@@ -135,7 +137,7 @@ fj shows our sentence for the statuses that the API description names for an add
 | Group | Works | Not supported |
 |---|---|---|
 | `auth status`, `status`, `api`, `doctor`, `schema`, `version`, `browse` | Yes | `activity` |
-| `org`, `org member`, `team` | List, view, create, edit, delete; members, also public ones; teams with members and repositories. Teams are the three roles | `team create` |
+| `org`, `org member`, `team` | List, view, create, edit, delete; members, also public ones; teams with members and repositories, also creating them. `Owners`, `Writers` and `Readers` are roles | |
 | `ssh-key`, `admin` | `ssh-key list`, `admin user list`, `view`, `edit`, `admin org list`, `admin cron list` and `run`, with the one task `git_gc_repos` | `admin user create --password`, `admin email`, the other tasks of cron |
 | `repo` | `view`, `list`, `create`, `clone`, `fork`, `sync`, `edit`, `archive`, `unarchive`, `rename`, `transfer`, `delete` | `list --starred`, `list --watched`, `edit --enable-wiki`, `edit --add-topic`, `activity`, `license`, `gitignore`, `deploy-key` |
 | `branch`, `commit`, `tag` | All, with `branch protect`, `commit status` and `commit pr` | `tag protect`, `tag protection` |
@@ -156,7 +158,7 @@ fj shows our sentence for the statuses that the API description names for an add
 ### What neither client gets here
 
 Not supported by us, and answered with 404, 405 or 422:
-- **fj:** `user repos --starred`, `user edit pronouns`, `activity` and `email --visibility`, `follow`, `unfollow`, `following`, `followers`, `block`, `unblock`, `user activity`, `user gpg`, `user key upload` with a token, `org activity`, `org team create`, `edit` and `delete`, `repo star`, `repo watch`, `repo edit --template`, `repo units` for the wiki, releases and packages, `depend` and `block` of issues and merge requests, `pr create --agit`, `release`, `wiki`.
+- **fj:** `user repos --starred`, `user edit pronouns`, `activity` and `email --visibility`, `follow`, `unfollow`, `following`, `followers`, `block`, `unblock`, `user activity`, `user gpg`, `user key upload` with a token, `org activity`, `repo star`, `repo watch`, `repo edit --template`, `repo units` for the wiki, releases and packages, `depend` and `block` of issues and merge requests, `pr create --agit`, `release`, `wiki`.
 - **gt:** the last column above.
 
 ### Where our answers differ from both official servers
@@ -195,7 +197,8 @@ What is asked for and does not exist here is refused with 422 rather than ignore
 | Keys | A token can read them with `read:user`, but not add or delete them: 403. So `fj user key upload` does not work. Use `blood-source admin key add`. `read_only` keys do not exist |
 | Tokens | Only with a password or a session, as in Forgejo. At least one scope is needed. Tokens for some repositories, or with an end, are made at our own address |
 | Members | `GET orgs/{org}/members/{name}` answers outsiders 204 or 404 for public members, without the redirect to `public_members` |
-| Teams | The three roles of an organisation look like the teams `Owners`, `Writers` and `Readers`. `teams/{id}/repos` lists all repositories of the organisation that you may see. They cannot be created, changed or deleted. A member is in exactly one. Adding somebody to a higher one moves them there, and to a lower one is answered with 409, because in Forgejo one more team never takes anything away |
+| Teams | Real ones, with `none`, `read` or `write` for each of `repo.code`, `repo.issues`, `repo.pulls`, `repo.releases`, `repo.wiki`, `repo.projects`, `repo.packages` and `repo.actions`. `repo.ext_issues` and `repo.ext_wiki` count as issues and wiki. `units_map` says everything; without it `permission` counts for the parts in `units`, or for all of them. `permission` in answers is `none` if the parts differ. `admin`, `owner` and `can_create_org_repo` are refused with 422: a team never administers. Without `repo.code`, `repo.pulls` gives nothing. A team shows to members of the organisation only |
+| Teams that are roles | The roles of an organisation look like the teams `Owners`, `Writers` and `Readers`, for all repositories. They cannot be changed, deleted or given repositories: 422. A member has at most one role. Whoever is taken out of it stays in the other teams, and without any leaves the organisation. Adding somebody to a higher one moves them there, and to a lower one is answered with 409, because in Forgejo one more team never takes anything away |
 | Administrators | They cannot set passwords, or add keys to other accounts: 403 or 422. `restricted` accounts do not exist. `active: false` and `prohibit_login: true` both disable. Reading `admin/` needs `write:admin` |
 | `admin/cron` | Only tasks that do something here have a name: `git_gc_repos`, which packs all repositories. It has no `schedule`, because each repository is packed when it is due, so `next` is the time 0001-01-01. `POST admin/cron/{task}` answers 204 as soon as the task is written down, and 404 for any other name |
 | Deleting an account | Refused while it owns repositories, also with `purge`. The one who runs the server can undo it for 30 days |
@@ -263,7 +266,7 @@ What is asked for and does not exist here is refused with 422 rather than ignore
 | Parts | `has_issues`, `has_pull_requests` and `has_projects` can be turned off. Then the addresses of that part are 404 for everybody, and nothing is deleted |
 | Another tracker | `external_tracker` works as with both: `has_issues` stays true, `internal_tracker` is null, and `issues` answers 404. An address for issues without `{index}` is 422, and so is a pattern that is empty, broken, longer than 255 bytes, or has lookaround or backreferences. A pattern without a group makes a link of all it finds |
 | What cannot be set differently | `has_code: false`, `allow_merge_update: false`, `projects_mode` other than `repo`, `squash_merge_commit_message`, and limits on who may open issues or merge requests: 422 |
-| Fields that never change | `allow_merge_update` and `has_code` are true, `projects_mode` is `repo`, both `*_creation_restriction` are `reader`, `default_target_branch` and `squash_merge_commit_message` are empty, `mirror_last_sync_at` is the year 1, and the fields about the wiki are empty |
+| Fields that never change | `allow_merge_update` is true, `has_code` is false only for whoever may not read the code, `projects_mode` is `repo`, both `*_creation_restriction` are `reader`, `default_target_branch` and `squash_merge_commit_message` are empty, `mirror_last_sync_at` is the year 1, and the fields about the wiki are empty |
 | `licenses` | Null, which means that nobody looked: finding them needs Git. Our own address `licences` has them |
 
 ### Issues: where Blood Source differs

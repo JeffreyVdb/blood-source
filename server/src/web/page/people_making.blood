@@ -21,7 +21,7 @@ priv fn new_repository(mut call: httpd.Call) needs { bs.web.Services } fails { h
     for page in 1..MOST_OWNER_PAGES + 1 {
         let found = bs.organisations.Organisations.of_account(who, me.account, bs.db.Page { page })?
         for m in found.items {
-            if m.role != .Reader { owners.push(OwnerLine { name: m.name.clone(), full_name: m.full_name.clone(), kind: "organisation" }) }
+            if m.role.creates() { owners.push(OwnerLine { name: m.name.clone(), full_name: m.full_name.clone(), kind: "organisation" }) }
         }
         if (page * bs.db.MOST_ON_PAGE).to_i64() >= found.total { break }
     }
@@ -46,11 +46,12 @@ priv struct DeletedLine { id: i64, name: str, description: str, private: bool, d
 @derive(std.Json)
 priv struct OrganisationSettings {
     page: str,
-    /// `profile`, `members`, `labels`, `hooks` and what is below it, `deleted` or `danger`.
+    /// `profile`, `members`, `teams` and what is below it, `labels`, `hooks` and what is below it, `deleted` or `danger`.
     section: str,
     account: AccountShape,
     may: May,
     members: Option<MemberList>,
+    teams: Option<TeamsView>,
     labels: Option<Vec<bs.web.page.issues.LabelCounted>>,
     hooks: Option<bs.web.page.hooks.View>,
     deleted: Option<Vec<DeletedLine>>,
@@ -65,15 +66,20 @@ priv fn organisation_settings(mut call: httpd.Call, asked: str) needs { bs.web.S
     let o = bs.web.organisation_at(call, who, "org")?
     let may = may_in(who, o, me.account)?
     if !may.settings { fail bs.accounts.Problem.Refused(.Permission) }
-    let section: str = match asked { "" => "profile", "members" | "labels" | "hooks" | "deleted" | "danger" => asked.clone(), _ => fail bs.web.missing() }
+    let section: str = match asked { "" => "profile", "members" | "teams" | "labels" | "hooks" | "deleted" | "danger" => asked.clone(), _ => fail bs.web.missing() }
     let out = OrganisationSettings {
-        page: "organisation-settings", section: section.clone(), account: account_shape(who, o)?, may, members: .None, labels: .None, hooks: .None, deleted: .None,
+        page: "organisation-settings", section: section.clone(), account: account_shape(who, o)?, may, members: .None, teams: .None, labels: .None, hooks: .None, deleted: .None,
         repositories: 0, deleted_repositories: 0,
     }
     if section == "members" {
         let page = page_number(call)
         let found = bs.organisations.Organisations.members(who, o.id, bs.organisations.MemberFilter {}, bs.db.Page { page, limit: ON_PAGE })?
         out.members = .Some(MemberList { items: [member_line(m) for m in found.items], total: found.total, page, more: more_after(page, found.total) })
+    }
+    if section == "teams" {
+        let (at, view) = look_at_teams(call, who, o.id)?
+        out.section = at
+        out.teams = .Some(view)
     }
     if section == "labels" { out.labels = .Some(bs.web.page.issues.labels_at(who, .Organisation(o.id))?) }
     if section == "hooks" {

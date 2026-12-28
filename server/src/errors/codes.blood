@@ -67,6 +67,14 @@ pub enum Code {
     PersonDeleted,
     NoOwner,
     AlreadyMember,
+    BadTeamName { most: u64 },
+    TeamNameTaken,
+    /// A role that the API shows as a team, but that cannot be changed.
+    TeamOfRole,
+    /// The repository belongs to a person.
+    NoTeamsHere,
+    /// Teams have no administration of repositories.
+    TeamRight,
     AgentBeyondPerson,
     HigherRole,
     NoSuchAccount,
@@ -464,6 +472,11 @@ pub fn Code.said(c: Code) -> Said {
         .PersonDeleted => said("person-deleted", "The person this agent belongs to is deleted. Bring that person back first."),
         .NoOwner => said("no-active-owner", "None of the owners of this organisation is active. Bring one back, or enable one, first."),
         .AlreadyMember => said("already-member", "The account is a member already."),
+        .BadTeamName { most } => said_with("bad-team-name", [("most", .Count(most.to_i64()))], "The name of a team has 1 to $most characters that can be shown."),
+        .TeamNameTaken => said("team-name-taken", "The organisation has a team with this name already."),
+        .TeamOfRole => said("team-of-role", "Owners, writers and readers are roles of the organisation. Only who has them can be changed."),
+        .NoTeamsHere => said("no-teams-here", "Only organisations have teams."),
+        .TeamRight => said("team-right", "A team can give read or write for each part of a repository. Administration is for owners and for people invited to the repository."),
         .AgentBeyondPerson => said("agent-beyond-person", "An agent can only be where its person is a member, and with no higher role."),
         .HigherRole => said("higher-role", "The account has a higher role in this organisation already. Remove it from that team first."),
         .NoSuchAccount => said("no-such-account", "There is no such account."),
@@ -475,7 +488,7 @@ pub fn Code.said(c: Code) -> Said {
         .EmailHidden => said("email-always-hidden", "Email addresses are always hidden from others here."),
         .ActivityShown => said("activity-always-shown", "Activity cannot be hidden here."),
         .NoOrganisationEmail => said("no-organisation-email", "An organisation has no email address here. You can write one into the description."),
-        .BadRole => said("bad-role", "The role can be owner, writer or reader."),
+        .BadRole => said("bad-role", "The role can be owner, writer, reader or member."),
         .BadVisibility => said("bad-visibility", "The visibility can be public or private."),
 
         // Signing in, tokens and keys
@@ -519,7 +532,7 @@ pub fn Code.said(c: Code) -> Said {
         .BadReceiver => said("bad-receiver", "A repository can be transferred to yourself or to an organisation."),
         .BadCollaborator => said("bad-collaborator", "Organisations and the owner cannot be collaborators."),
         .BadPermission => said("bad-permission", "The permission can be read, write or admin."),
-        .NoTeamRepositories => said("no-team-repositories", "Teams cannot be given a repository here. Everybody in the organisation has the rights of their role."),
+        .NoTeamRepositories => said("no-team-repositories", "A transfer cannot name teams. The owners of the organisation give them the repository afterwards."),
         .BadDirection => said("bad-direction", "The order can be asc or desc."),
         .BadSort => said("bad-sort", "Repositories can be sorted by alpha, created, updated, size, git_size, lfs_size, stars, forks and id."),
         .BadOrder => said("bad-order", "This is not one of the documented orders, such as name, newest or recentupdate."),

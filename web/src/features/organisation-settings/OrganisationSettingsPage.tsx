@@ -2,6 +2,7 @@ import { lazy, Match, Switch } from 'solid-js';
 import * as common from '#texts/common';
 import * as hooks from '#texts/hooks';
 import * as t from '#texts/organisation-settings';
+import * as teams from '#texts/teams';
 import type { OrganisationSettingsData } from '../../api/shapes-people';
 import { accountAddress } from '../../app/addresses';
 import { Answered } from '../../app/Answered';
@@ -17,11 +18,13 @@ import { MembersSettings } from './MembersSettings';
 import { Profile } from './Profile';
 import './settings.css';
 
+const Teams = lazy(() => import('./Teams'));
 const Labels = lazy(() => import('./Labels'));
 
 const SECTIONS = [
   { section: 'profile', words: t.profile, to: '' },
   { section: 'members', words: t.members, to: '/members' },
+  { section: 'teams', words: teams.teams, to: '/teams' },
   { section: 'labels', words: t.labels, to: '/labels' },
   { section: 'hooks', words: hooks.webhooks, to: '/hooks' },
   { section: 'deleted', words: t.deleted, to: '/deleted' },
@@ -51,7 +54,9 @@ export default function OrganisationSettingsPage() {
             tabs={SECTIONS.map(({ section, words, to }) => ({
               words,
               to: `/org/${encodeURIComponent(data().account.name)}/settings${to}`,
-              current: (hookSection(data())?.below ?? data().section) === section,
+              current:
+                (data().teams ? 'teams' : (hookSection(data())?.below ?? data().section)) ===
+                section,
             }))}
           />
           <Switch>
@@ -60,6 +65,9 @@ export default function OrganisationSettingsPage() {
             </Match>
             <Match when={data().members}>
               {(members) => <MembersSettings data={data()} members={members()} />}
+            </Match>
+            <Match when={data().teams}>
+              {(view) => <Teams organisation={data().account.name} view={view()} />}
             </Match>
             <Match when={data().labels}>
               {(labels) => <Labels organisation={data().account.name} labels={labels()} />}

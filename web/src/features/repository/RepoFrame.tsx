@@ -51,16 +51,17 @@ export default function RepoFrame(props: RouteSectionProps) {
     const at = home();
     const here = point() ?? { kind: 'branch' as const, name: now.default_branch };
     const rest = path().slice(at.length);
-    const list: Tab[] = [
-      {
+    const list: Tab[] = [];
+    if (now.has.code) {
+      list.push({
         words: t.files,
         icon: 'folder',
         to: pointAddress(now, here),
         current: /^(\/(src|blame|licence)(\/|$)|$)/.test(rest),
         keys: 'g f',
-      },
-    ];
-    if (!now.empty) {
+      });
+    }
+    if (now.has.code && !now.empty) {
       list.push(
         {
           words: t.commits,
@@ -148,7 +149,7 @@ export default function RepoFrame(props: RouteSectionProps) {
       keys,
       ...(isOutside ? { run: () => window.location.assign(to) } : { to }),
     }));
-    if (now.empty) return pages;
+    if (now.empty || !now.has.code) return pages;
     return [
       { words: t.goToFile, group, icon: 'file', keys: 't', run: () => setFinding(true) },
       ...pages,

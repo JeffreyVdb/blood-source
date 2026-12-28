@@ -7,7 +7,7 @@ Source: the API description that Forgejo 17.0.4 publishes under the MIT licence 
 | Group | Settings | Phase |
 |---|---|---|
 | General | Name, description, website, topics, avatar, default branch, visibility | 3, done; topics and avatar 4b |
-| People | Collaborators with read, write, admin; teams of an organisation, with rights for each part | 3, done for collaborators; teams come with the settings of organisations; rights for each part 4b |
+| People | Collaborators with read, write, admin; teams of an organisation, with rights for each part | Done. Teams are in the settings of the organisation, with rights for each part. They give no administration, see [Git and accounts](GIT-AND-ACCOUNTS.md#who-may-do-what) |
 | Danger zone | Transfer with accept and reject, archive, delete and undelete, make public or private | 3, done; accept and reject 4b |
 | Parts on or off | Code, issues, merge requests, projects, releases, wiki, packages, actions | Issues, the board and merge requests done in 4, Actions in 5; the others with their part, all together 4b |
 | Merging | Allowed methods: merge, rebase, rebase with merge commit, squash, fast-forward only, marked as merged by hand; default method; default way to update; updating by rebase; delete the branch after merging; edits by maintainers; ignore blanks in conflicts; detect merges done by hand | 4, done |
