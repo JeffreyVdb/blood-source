@@ -78,6 +78,7 @@ pub struct Filter {
     pub settings: bs.settings.Change = bs.settings.Change {},
     pub has_actions: Option<bool> = .None,
     pub wiki_branch: str = "",
+    pub mirror: Option<bs.mirrors.Patch> = .None,
     /// Whether it is a fork, as far as the subject may know: only if they may read the original too.
     pub is_fork: Option<bool> = .None,
     /// Whether it follows a repository of another server.
@@ -133,6 +134,7 @@ pub struct Change {
     pub settings: bs.settings.Change = bs.settings.Change {},
     pub has_actions: Option<bool> = .None,
     pub wiki_branch: str = "",
+    pub mirror: Option<bs.mirrors.Patch> = .None,
 }
 
 /// What somebody can be given. Owning is not among it: for that, transfer the repository.

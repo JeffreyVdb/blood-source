@@ -170,6 +170,10 @@ priv fn change_in(who: bs.access.Subject, id: i64, c: Change, key: Option<str>) 
             wiki = branch_in(who, id, c.wiki_branch, key)?
         }
     }
+    if c.mirror is .Some(patch) {
+        bs.mirrors.apply_in(who, id, patch) catch { e => fail setting_failure(e) }
+        after = seen(who, id)?
+    }
     if c.has_actions is .Some(on) {
         bs.actions.switch_in(who, id, on) catch { e => fail setting_failure(e) }
         after = seen(who, id)?

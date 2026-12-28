@@ -95,6 +95,7 @@ priv fn decisions() -> Vec<(str, u16, u16)> {
         ("GET /api/v1/users/search", 200, 200),
         ("GET /api/v1/users/{username}", 200, 200),
         ("GET /api/v1/orgs", 200, 200),
+        ("POST /api/v1/repos/migrate", 401, 422),
         ("GET /api/v1/repos/search", 200, 200),
         ("GET /api/v1/topics/search", 200, 200),
         ("GET /api/v1/repos/issues/search", 200, 200),

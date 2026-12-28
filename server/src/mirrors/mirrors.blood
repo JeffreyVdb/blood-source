@@ -96,6 +96,8 @@ pub enum NotImported {
 }
 
 pub service Mirrors {
+    /// Seals a sign-in for the transaction that changes the other settings of this repository.
+    fn prepare(who: bs.access.Subject, repository: i64, w: Wish) -> Patch fails { bs.work.Failure };
     /// The one that the repository follows first, then those it is pushed to, the oldest first. For administrators of
     /// the repository, also while it is archived.
     fn list(who: bs.access.Subject, repository: i64) -> Vec<Mirror> fails { bs.work.Failure };
@@ -115,6 +117,15 @@ pub service Mirrors {
 }
 
 pub layer Mirrors.Live(limits: Limits): Mirrors needs { sql.Db, std.sys.Clock, bs.secrets.Secrets, bs.secrets.Vault, bs.repositories.Storage } {
+    fn prepare(who: bs.access.Subject, repository: i64, w: Wish) -> Patch fails { bs.work.Failure } {
+        require_seeing(who, repository)?
+        let found = bs.work.first<Mirror>(sql"SELECT ${columns()} FROM mirrors m WHERE m.repository_id = $repository AND direction = 'pull'")?
+        let before = found ?? fail bs.work.Failure.Bad(.NotMirror)
+        check_wish(limits, w)?
+        let _ = place_for(limits, before.address, w)?
+        let secret = if w.secret is .Some(text) { sealed(text, secret_of(before.id))? } else { Option<str>.None }
+        Patch { id: before.id, revision: before.updated_at, interval_ms: w.interval_ms, prune: w.prune, login: w.login.clone(), change_secret: w.secret is .Some(_), secret }
+    }
     fn list(who: bs.access.Subject, repository: i64) -> Vec<Mirror> fails { bs.work.Failure } {
         require_seeing(who, repository)?
         bs.work.all<Mirror>(sql"SELECT ${columns()} FROM mirrors m WHERE m.repository_id = $repository ORDER BY m.direction, m.id")?

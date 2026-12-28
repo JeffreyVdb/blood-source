@@ -165,3 +165,23 @@ priv fn change_in(limits: Limits, who: bs.access.Subject, repository: i64, id: i
     tell_change(repository, id, .Some(maker))?
     find(repository, id)?
 }
+
+/// The subset of mirror settings that can be changed together with repository settings. The secret is sealed already.
+@derive(Eq, Show)
+pub struct Patch {
+    priv id: i64, priv revision: i64, priv interval_ms: Option<i64>, priv prune: Option<bool>,
+    priv login: Option<str>, priv change_secret: bool, priv secret: Option<str>,
+}
+
+pub fn apply_in(who: bs.access.Subject, repository: i64, patch: Patch) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let _ = bs.work.allowed(who, repository, .AdminRepository)?
+    let m = find(repository, patch.id)?
+    if m.direction != PULL || m.updated_at != patch.revision { fail bs.work.Failure.Bad(.NotMirror) }
+    let now = bs.db.now()
+    let interval = if m.is_once { 0 } else { patch.interval_ms ?? m.interval_ms }
+    let next: Option<i64> = if interval == 0 { .None } else if interval == m.interval_ms { .Some(m.next_at ?? now + interval) } else { .Some(now + interval) }
+    let _ = bs.work.run(sql"UPDATE mirrors SET login = ${patch.login ?? m.login}, secret = CASE WHEN ${patch.change_secret} THEN unhex(${patch.secret}) ELSE secret END,
+        prune = ${patch.prune ?? m.prune}, interval_ms = $interval, next_at = $next, wants_alone = 0, updated_at = max($now, updated_at + 1) WHERE id = ${m.id}")?
+    if m.is_active && (patch.change_secret || patch.login is .Some(_)) { ask(m.id, now)? }
+    tell_change(repository, m.id, who.account_id())?
+}

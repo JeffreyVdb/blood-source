@@ -123,6 +123,8 @@ priv fn openers() -> Vec<(str, Vec<str>)> {
             "POST /branch_protections/priority", "DELETE /branch_protections/{name}", "GET /branch_protections/{name}", "PATCH /branch_protections/{name}",
             "GET /collaborators", "DELETE /collaborators/{collaborator}", "GET /collaborators/{collaborator}", "PUT /collaborators/{collaborator}",
             "GET /collaborators/{collaborator}/permission", "OUR GET /deleted-issues", "GET /hooks", "POST /hooks", "DELETE /hooks/{id}", "GET /hooks/{id}",
+            "POST /convert", "POST /mirror-sync", "GET /push_mirrors", "POST /push_mirrors", "GET /push_mirrors/{remote}", "DELETE /push_mirrors/{remote}", "POST /push_mirrors-sync",
+            "OUR GET /mirrors", "OUR POST /mirrors", "OUR PATCH /mirrors/{id}", "OUR DELETE /mirrors/{id}", "OUR POST /mirrors/{id}/sync", "OUR POST /mirrors/{id}/host-key",
             "PATCH /hooks/{id}", "GET /hooks/{id}/deliveries", "GET /hooks/{id}/deliveries/{uuid}", "POST /hooks/{id}/deliveries/{uuid}/repeat",
             "POST /hooks/{id}/tests", "PAGE /issues/deleted", "OUR POST /issues/{index}/undelete", "GET /keys", "POST /keys", "DELETE /keys/{id}", "GET /keys/{id}", "PATCH /keys/{id}",
             "PUT /large-files", "POST /large-files/history",

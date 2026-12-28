@@ -152,7 +152,7 @@ pub fn repository_shape(r: bs.repositories.Repository, s: bs.settings.Summary, o
     let wiki = bs.repositories.Repository { name: "${r.name}${bs.repositories.WIKI}", ..r.clone() }
     RepositoryShape {
         id: r.id, owner: owner.clone(), name: r.name.clone(), full_name: "${r.owner}/${r.name}", description: r.description.clone(), empty: r.is_empty,
-        private: r.is_private, fork: false, template: s.is_template, parent: .None, mirror: false, size: (r.size + 1023) / 1024, language: "",
+        private: r.is_private, fork: false, template: s.is_template, parent: .None, mirror: r.mirror_interval is .Some(_), size: (r.size + 1023) / 1024, language: "",
         languages_url: "$api/languages", html_url: page.clone(), url: api, link: "", ssh_url: ssh_url(site, r), clone_url: "$page.git",
         original_url: "", website: r.website.clone(), stars_count: 0, forks_count: 0, watchers_count: 0, open_issues_count: s.open_issues,
         open_pr_counter: s.open_merge_requests, release_counter: s.releases, default_branch: r.default_branch.clone(), archived: r.archived_at is .Some(_),
@@ -177,11 +177,12 @@ pub fn repository_shape(r: bs.repositories.Repository, s: bs.settings.Summary, o
         allow_merge_commits: k.allow_merge, allow_rebase: k.allow_rebase, allow_rebase_explicit: k.allow_rebase_merge, allow_squash_merge: k.allow_squash,
         allow_fast_forward_only_merge: k.allow_fast_forward, allow_rebase_update: k.allow_update_rebase, default_delete_branch_after_merge: k.delete_branch,
         default_merge_style: k.default_method.word(), default_allow_maintainer_edit: k.maintainers_may_edit, default_update_style: k.default_update.word(),
-        avatar_url: if s.picture is .Some(_) { "$site/repo-avatars/${r.owner}/${r.name}" } else { "" }, internal: false, mirror_interval: "", object_format_name: r.object_format.name(),
-        mirror_updated: NEVER.clone(), repo_transfer: .None, topics: s.topics.clone(), allow_manual_merge: k.allow_by_hand, allow_merge_update: true,
+        avatar_url: if s.picture is .Some(_) { "$site/repo-avatars/${r.owner}/${r.name}" } else { "" }, internal: false,
+        mirror_interval: if r.mirror_interval is .Some(ms) { bs.mirrors.show_interval(ms) } else { "" }, object_format_name: r.object_format.name(),
+        mirror_updated: time_or_none(r.mirrored_at) ?? NEVER, repo_transfer: .None, topics: s.topics.clone(), allow_manual_merge: k.allow_by_hand, allow_merge_update: true,
         autodetect_manual_merge: k.find_merged_by_hand, branch_count: s.branches, default_target_branch: "", has_code: true,
         // Whoever may read a repository may write issues, so there is no smaller circle.
-        issues_creation_restriction: "reader", licenses: .None, mirror_last_sync_at: NEVER.clone(), projects_mode: "repo",
+        issues_creation_restriction: "reader", licenses: .None, mirror_last_sync_at: time_or_none(r.mirrored_at) ?? NEVER, projects_mode: "repo",
         pull_requests_creation_restriction: "reader", squash_merge_commit_message: "",
     }
 }
