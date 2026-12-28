@@ -112,9 +112,6 @@ pub service Settings {
     fn summaries(repositories: Vec<i64>) -> Vec<Summary> fails { bs.work.Failure };
     /// All of the changes or none. For whoever may administer the repository.
     fn change(who: bs.access.Subject, repository: i64, change: Change) -> Kept fails { bs.work.Failure };
-    /// Fails as `change` would, and changes nothing. That the repository is archived does not count, because the
-    /// request that asks may be about to change that.
-    fn check(who: bs.access.Subject, repository: i64, change: Change) fails { bs.work.Failure };
 }
 
 pub layer Settings.Live: Settings needs { sql.Db, std.sys.Clock } {
@@ -129,13 +126,6 @@ pub layer Settings.Live: Settings needs { sql.Db, std.sys.Clock } {
     }
     fn change(who: bs.access.Subject, repository: i64, change: Change) -> Kept fails { bs.work.Failure } {
         bs.work.write({ tx => provide { sql.InTx(tx) } { change_in(who, repository, change)? } })?
-    }
-    fn check(who: bs.access.Subject, repository: i64, change: Change) fails { bs.work.Failure } {
-        let _ = bs.work.allowed(who, repository, .AdminRepository) catch {
-            bs.work.Failure.Refused(.Archived) => bs.work.allowed(who, repository, .ReadRepository)?,
-            e => fail e,
-        }
-        let _ = merged(of(repository)?, change)?
     }
 }
 
@@ -214,7 +204,7 @@ priv fn wiki_address(text: str) -> Option<str> fails { bs.work.Failure } {
 priv const MOST_ADDRESS: u64 = 1024
 
 /// `now` with `c`. Something that can merge has to be left, and the usual way has to be one of those.
-priv fn merged(now: Kept, c: Change) -> Kept fails { bs.work.Failure } {
+pub fn merged(now: Kept, c: Change) -> Kept fails { bs.work.Failure } {
     let k = Kept {
         has_issues: c.has_issues ?? now.has_issues, has_merge_requests: c.has_merge_requests ?? now.has_merge_requests,
         has_board: c.has_board ?? now.has_board, allow_merge: c.allow_merge ?? now.allow_merge, allow_rebase: c.allow_rebase ?? now.allow_rebase,

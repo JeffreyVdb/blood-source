@@ -427,6 +427,7 @@ webhook-event-unknown {"event":"release"} Blood Source has no event release, so 
 webhook-internal {"host":"localhost"} localhost leads to an internal address, and webhooks may not go there. An administrator can allow it with webhooks.allowed_hosts.
 webhook-kind-unknown {"kind":"irc"} Blood Source has no webhooks of the type irc. It has forgejo, gitea, gogs, slack, discord, telegram, msteams, matrix, dingtalk, feishu, wechatwork, packagist and sourcehut_builds.
 webhook-nothing-to-test {} There is no repository yet that this webhook would hear of, so there is nothing to test it with.
+wiki-branch-off {} To choose a wiki branch, turn on the wiki and leave its external address empty.
 workflow-broken {"reason":"line 3: no such key"} This workflow cannot be used: line 3: no such key.
 workflow-off {} This workflow is switched off.
 wrong-account-kind {} This is not possible for this kind of account.

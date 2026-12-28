@@ -22,6 +22,8 @@ Nothing about the directories or the format of a backup changed for this. The al
 
 **There is none until somebody writes.** The first page or the first push makes it. Whoever may only read is told that there is nothing. The first push also chooses the format of its objects and its branch, as with a repository.
 
+A change of `wiki_branch` requires the wiki to be on and hosted here after the change. The server checks the request as a whole and saves the repository settings and branch in one transaction.
+
 ## Git
 
 `https://<server>/<owner>/<repo>.wiki.git`, and the same over SSH. Earlier names of the repository lead there too. It works as every repository does, with one difference: **a push to a wiki does nothing else.** It starts no workflow, closes no issue, links to none, calls no webhook, as at Forgejo and Gitea, and does not count as work of the person. In the record of events, everything about a wiki has `wiki.` before its kind, so whoever looks for `push` finds only those to repositories.

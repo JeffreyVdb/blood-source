@@ -249,6 +249,7 @@ pub enum Code {
     ReservedPageTitle,
     PageTooLarge { most: u64 },
     BadWikiAddress { most: u64 },
+    WikiBranchOff,
 
     // Files
     NoSuchFile,
@@ -659,6 +660,7 @@ pub fn Code.said(c: Code) -> Said {
         .LongPageTitle => said("long-page-title", "This title is too long for the name of a file. Shorten it. Letters outside a to z need more room."),
         .ReservedPageTitle => said("reserved-page-title", "The wiki itself uses this name. Choose another title."),
         .PageTooLarge { most } => said_with("page-too-large", [("most", .Count(most.to_i64()))], "A page can have at most ${bs.ops.size_text(most)} here. Larger ones can be pushed with Git."),
+        .WikiBranchOff => said("wiki-branch-off", "To choose a wiki branch, turn on the wiki and leave its external address empty."),
         .BadWikiAddress { most } => said_with("bad-wiki-address", [("most", .Count(most.to_i64()))], "The address of a wiki elsewhere has to begin with https:// or http://, with at most $most bytes, no spaces and no name before an @."),
 
         // Files

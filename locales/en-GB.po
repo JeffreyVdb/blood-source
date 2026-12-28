@@ -14119,6 +14119,10 @@ msgctxt "errors.not-a-picture"
 msgid "No picture could be read from this file. Take a PNG, JPEG, GIF or WebP with at most 40 million pixels. SVG is not possible."
 msgstr ""
 
+msgctxt "errors.wiki-branch-off"
+msgid "To choose a wiki branch, turn on the wiki and leave its external address empty."
+msgstr ""
+
 #. {most} is a number.
 msgctxt "errors.bad-wiki-address"
 msgid "The address has to begin with https:// or http://, with at most {most} characters, no spaces and no name before an @."

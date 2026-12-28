@@ -100,23 +100,47 @@ priv fn restore_wiki_in(who: bs.access.Subject, id: i64, wiki: i64) needs { sql.
     note("wiki_restored", id, who, "{}")?
 }
 
-/// The branch whose files are the pages. It has to be there, unless the wiki is empty.
-priv fn check_wiki_branch(who: bs.access.Subject, id: i64, branch: str) needs { sql.Db } fails { Failure } {
-    if !is_branch_name(branch) { fail Failure.BadBranch }
-    // A wiki that is off has its branches too.
-    if wiki_in(who, allowed(who, id, .AdminRepository)?)? is .Some(wiki) { require_branch(wiki.id, branch)? }
+/// Prepare a directory only for a new wiki with a non-default branch. Its row is made with the rest of the changes.
+priv fn prepare_wiki(who: bs.access.Subject, id: i64, c: Change) -> Option<str>
+    needs { sql.Db, Storage, bs.secrets.Secrets } fails { Failure } {
+    if c.wiki_branch == "" { return .None }
+    let r = allowed(who, id, .AdminRepository) catch {
+        Failure.Refused(.Archived) if c.is_archived == .Some(false) => allowed(who, id, .ArchiveRepository)?,
+        e => fail e,
+    }
+    let before = bs.settings.of(id) catch { e => fail setting_failure(e) }
+    let after = bs.settings.merged(before, c.settings) catch { e => fail setting_failure(e) }
+    require_local(after)?
+    if !is_branch_name(c.wiki_branch) { fail Failure.BadBranch }
+    if wiki_in(who, r)? is .Some(w) { require_branch(w.id, c.wiki_branch)?; return .None }
+    if c.wiki_branch == "main" { return .None }
+    let key = new_key()
+    Storage.create(key, c.wiki_branch, r.object_format) catch { StorageFailed { reason } => fail Failure.Storage { reason } }
+    .Some(key)
 }
 
-priv fn set_wiki_branch(who: bs.access.Subject, id: i64, branch: str) needs { sql.Db, Storage, Locks, bs.secrets.Secrets, std.sys.Clock } fails { Failure } {
-    if !is_branch_name(branch) { fail Failure.BadBranch }
+priv fn require_local(k: bs.settings.Kept) fails { Failure } {
+    if !k.has_wiki || k.wiki_address is .Some(_) { fail Failure.BadSetting(.WikiBranchOff) }
+}
+
+/// Return the wiki whose HEAD needs updating. A change to which wiki is current is checked again inside the transaction.
+priv fn branch_in(who: bs.access.Subject, id: i64, branch: str, key: Option<str>) -> Option<i64> needs { sql.Db, std.sys.Clock } fails { Failure } {
     let r = allowed(who, id, .AdminRepository)?
-    let wiki = make_wiki(who, r)?
-    Locks.enter(wiki.id)
-    defer Locks.leave(wiki.id)
-    write({ tx => provide { sql.InTx(tx) } {
-        let _ = allowed(who, id, .AdminRepository)?
-        require_branch(wiki.id, branch)?
-        let _ = run(sql"UPDATE repositories SET default_branch = $branch, updated_at = ${now()} WHERE id = ${wiki.id}")?
-    } })?
-    Storage.set_head(wiki.storage_key, branch) catch { StorageFailed { reason } => fail Failure.Storage { reason } }
+    if key is .Some(fresh) && !insert_wiki(who, id, fresh)? { fail Failure.Busy }
+    let .Some(wiki) = wiki_in(who, r)? else {
+        if branch != "main" { fail Failure.Busy }
+        return .None
+    }
+    require_branch(wiki.id, branch)?
+    if wiki.default_branch == branch { return .None }
+    let _ = run(sql"UPDATE repositories SET default_branch = $branch, updated_at = ${now()} WHERE id = ${wiki.id}")?
+    if key is .Some(_) { .None } else { .Some(wiki.id) }
+}
+
+/// Never hold two locks. Another change can go first, so take the branch from the database under the wiki's own lock.
+priv fn follow_branch(id: i64) needs { sql.Db, Storage, Locks } fails { Failure } {
+    Locks.enter(id)
+    defer Locks.leave(id)
+    let w = seen(.Stranger, id)?
+    Storage.set_head(w.storage_key, w.default_branch) catch { StorageFailed { reason } => fail Failure.Storage { reason } }
 }
