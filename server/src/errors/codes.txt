@@ -68,7 +68,7 @@ bad-role {} The role can be owner, writer or reader.
 bad-rule-order {} The order has to name rules of this repository, each once.
 bad-run-input {"name":"version"} The input version is missing, unknown, or has a value that it does not take.
 bad-runner-code {} This code is wrong, was used already, or is older than an hour. Make a new one and try again.
-bad-runner-labels {"most":20} A runner can have at most 20 labels, each with at most 100 characters: letters, digits and . _ : / @ + -
+bad-runner-labels {"most":20} A runner can have at most 20 labels, each with at most 100 characters: letters, digits and the signs . _ : / @ + -.
 bad-scope {} The token needs at least one scope, and only scopes that exist.
 bad-setup-code {} This is not the setup code. The log of the server has it, and every start of the server makes a new one.
 bad-sign-in {} This sign-in is no longer valid. Start again.

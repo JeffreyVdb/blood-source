@@ -11804,7 +11804,7 @@ msgstr ""
 
 #. {most} is a number.
 msgctxt "errors.bad-runner-labels"
-msgid "A runner can have at most {most} labels, each with at most 100 characters: letters, digits and . _ : / @ + -"
+msgid "A runner can have at most {most} labels, each with at most 100 characters: letters, digits and the signs . _ : / @ + -."
 msgstr ""
 
 msgctxt "errors.bad-runner-code"

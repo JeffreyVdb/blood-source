@@ -45,8 +45,8 @@ priv fn run_schedule(id: i64) needs { sql.Db, std.sys.Clock, std.Log, Language, 
         }
         let next = Language.next_time(d.rule, d.zone, now)
         // What jobs do is no sign that anybody still looks at the repository.
-        let seen = bs.work.number(sql"SELECT MAX(COALESCE((SELECT max(happened_at) FROM events WHERE repository_id = ${d.repository_id} AND account_id IS NOT NULL
-            AND account_id <> ${bs.access.ACTIONS}), 0), (SELECT created_at FROM repositories WHERE id = ${d.repository_id}))")?
+        let seen = bs.work.number(sql"SELECT MAX(COALESCE((SELECT happened_at FROM events WHERE repository_id = ${d.repository_id} AND account_id IS NOT NULL
+            AND account_id <> ${bs.access.ACTIONS} ORDER BY id DESC LIMIT 1), 0), (SELECT created_at FROM repositories WHERE id = ${d.repository_id}))")?
         let is_asleep = seen < now - PAUSE_MS
         if is_asleep { next = .None }
         let _ = bs.work.run(sql"UPDATE action_schedules SET next_at = $next, last_at = CASE WHEN $is_asleep THEN last_at ELSE $now END WHERE id = $id")?

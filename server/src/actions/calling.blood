@@ -156,7 +156,8 @@ priv fn made_of(r: Run) -> Result<Prepared, workflow.Mistake> needs { Engine } f
     let (group, cancels) = ("", false)
     if w.concurrency is .Some(c) {
         group = group_of("w", r, (Language.fill(c.group, scope) catch { m => return .Err(m) }))
-        cancels = group != "" && (Language.is_yes(c.cancel, is_newer_better(r), scope) catch { m => return .Err(m) })
+        // Whoever names a group decides about it: without `cancel-in-progress` nothing is cancelled.
+        cancels = group != "" && (Language.is_yes(c.cancel, false, scope) catch { m => return .Err(m) })
     } else if is_newer_better(r) {
         // As Forgejo does it: a new push replaces the run of the one before.
         group = group_of("a", r, "${r.path} ${r.event} ${r.ref}")

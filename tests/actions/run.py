@@ -723,7 +723,27 @@ class Life(Case):
         self.assertEqual(self.until(done, "the run does not end"), [("success", 3)])
         jobs = self.ask("bob", "GET", f"{ONE}/actions/runs/{run}/jobs", shape="ActionJobsResponse")["jobs"]
         self.assertEqual([(j["conclusion"], j["steps"][0]["name"]) for j in jobs], [("success", "make")] * 3)
-        self.assertEqual(self.ask("bob", "GET", f"{ONE}/actions/runs/{run}/attempts/2")["conclusion"], "failure")
+        ended = [self.ask("bob", "GET", f"{ONE}/actions/runs/{run}/attempts/{n}") for n in (1, 2, 3)]
+        self.assertEqual([(r["run_attempt"], r["status"], r["conclusion"]) for r in ended], [(1, "completed", "cancelled"), (2, "completed", "failure"), (3, "completed", "success")])
+        self.ask("bob", "GET", f"{ONE}/actions/runs/{run}/attempts/4", want=404)
+
+    def test_a_job_far_down_the_list_runs_again(self):
+        """One of more jobs than a page has: the answer is the new one, and an attempt without any job that failed is what it was."""
+        many = "name: CI\non: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    if: %s\n    strategy: {matrix: {x: [" + ", ".join(map(str, range(60))) + "]}}\n    steps: [{run: make}]\n"
+        self.workflow(many % "true")
+        run = self.run_of("push")
+        self.until(lambda: self.rows("SELECT count(*) FROM jobs") == [(60,)], "there are not all jobs")
+        self.ask("bob", "POST", f"{ONE}/actions/runs/{run}/cancel")
+        self.until(lambda: self.rows("SELECT 1 FROM runs WHERE id = ? AND state = 'done'", run), "the run does not end")
+        [(job, name)] = self.rows("SELECT id, name FROM jobs WHERE entry = 57")
+        new = self.ask("bob", "POST", f"{ONE}/actions/runs/{run}/jobs/{job}/rerun", want=201)
+        self.assertGreater(new["id"], job)
+        self.assertEqual((new["name"], new["run_attempt"], self.rows("SELECT count(*) FROM jobs WHERE attempt = 2 AND state <> 'done'")), (name, 2, [(1,)]))
+
+        self.write(".forgejo/workflows/none.yml", (many % "false").encode())
+        [(last,)] = self.until(lambda: self.rows("SELECT id FROM runs WHERE path LIKE '%/none.yml' AND state = 'done'"), "the run does not end")
+        self.ask("bob", "POST", f"{ONE}/actions/runs/{last}/rerun", want=201)
+        self.assertEqual(self.ask("bob", "GET", f"{ONE}/actions/runs/{last}/attempts/1")["conclusion"], "skipped")
 
     def test_what_a_stranger_proposes(self):
         self.ask("bob", "PUT", f"{ONE}/actions/secrets/KEY", {"data": "a secret of bob"}, 201)
@@ -832,10 +852,12 @@ class Life(Case):
         """Machines work as the real one does: they write down what they are about to do, and ask again until they have an answer."""
         # Otherwise one that fails cancels the other, whatever that says.
         self.workflow(LIFE.replace("[push, pull_request]", "push").replace("strategy: {", "strategy: {fail-fast: false, "))
-        machines, stop, said, begun, wrong = [self.machine, self.runner("two"), self.runner("three")], threading.Event(), {}, [], []
+        machines, stop, failed, said, begun, wrong = [self.machine, self.runner("two"), self.runner("three")], threading.Event(), threading.Event(), {}, [], []
 
         def insist(machine, method, path, body, token=None):
-            while True:
+            # What was begun is still said after `stop`. Nobody waits for a server that does not come back, or for a test that failed.
+            end = time.monotonic() + 60
+            while time.monotonic() < end and not failed.is_set():
                 try:
                     status, answer = machine.call(method, path, body, token)
                     if status < 500:
@@ -843,6 +865,7 @@ class Life(Case):
                 except (OSError, http.client.HTTPException, ValueError):
                     pass
                 time.sleep(0.01)
+            raise TimeoutError(f"no answer to {path}")
 
         def work(machine):
             while not stop.is_set():
@@ -871,6 +894,9 @@ class Life(Case):
                     self.crash()
                     kills += 1
                 self.until(lambda: self.rows("SELECT count(*) = ? AND min(state = 'done') FROM runs", pushes) == [(1,)], "the runs do not end", 90)
+            except BaseException:
+                failed.set()
+                raise
             finally:
                 stop.set()
             for w in workers:
@@ -948,6 +974,7 @@ class Clients(Case):
         waiting, _ = self.add_run(self.repository, labels=["none"])
         gt("run", "cancel", waiting)
         self.until(lambda: self.ask("bob", "GET", f"{ONE}/actions/runs/{waiting}")["conclusion"] == "cancelled", "the run does not end")
+        self.until(lambda: self.rows("SELECT position >= (SELECT max(id) FROM events) FROM event_consumers WHERE name = 'actions'") == [(1,)], "nobody reads the events")
         gt("run", "delete", waiting, "--yes")
         self.ask("bob", "GET", f"{ONE}/actions/runs/{waiting}", want=404)
 

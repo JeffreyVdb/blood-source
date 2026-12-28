@@ -1,0 +1,136 @@
+/// How SQLite goes about what the engine asks of it. A query that reads more than it has to is quick in every other test, and slow only where there
+/// are many runs.
+namespace bs.actions
+
+/// The database, which also keeps how it would go about each statement, in the table `seen`.
+priv layer Watched: sql.Db needs { sql.Db } {
+    fn dialect() -> sql.Dialect { sql.Db.dialect() }
+    fn run(tx: sql.TxScope, kind: sql.BatchKind, s: str, params: [sql.Val], stmt_id: u64) -> sql.BatchOut fails { sql.Error } {
+        note(tx, s, params)?
+        sql.Db.run(tx, kind, s, params, stmt_id)?
+    }
+    fn run_batch(tx: sql.TxScope, ops: [sql.BatchOp]) -> Vec<sql.BatchOut> fails { sql.Error } {
+        for op in ops { note(tx, op.sql, op.params)? }
+        sql.Db.run_batch(tx, ops)?
+    }
+    fn exec_script(s: str) fails { sql.Error } { sql.Db.exec_script(s)? }
+    fn begin(mode: sql.TxMode) -> u64 fails { sql.Error } { sql.Db.begin(mode)? }
+    fn commit(tx_id: u64) fails { sql.Error } { sql.Db.commit(tx_id)? }
+    fn rollback(tx_id: u64) fails { sql.Error } { sql.Db.rollback(tx_id)? }
+}
+
+priv fn note(tx: sql.TxScope, s: str, params: [sql.Val]) needs { sql.Db } fails { sql.Error } {
+    // To SQLite, explaining a statement that writes is one that writes.
+    let .Rows { rows } = sql.Db.run(tx, .Returning, "EXPLAIN QUERY PLAN $s", params, 0)? else { return }
+    for r in rows.items {
+        if r.vals.len() == 4 && r.vals[3] is .Text(step) {
+            let _ = sql.Db.run(tx, .Exec, "INSERT OR IGNORE INTO seen (step, statement) VALUES (?1, ?2)", [.Text(step.clone()), .Text(s.clone())], 0)?
+        }
+    }
+}
+
+/// Steps that read all of something. Allowed is what only has rows that are not over, or few in any case.
+priv fn too_much() -> sql.Query {
+    sql"SELECT step || ' <<< ' || statement AS line FROM seen WHERE (step LIKE 'SCAN %' AND step NOT LIKE '% VIRTUAL TABLE %' AND step NOT LIKE 'SCAN (subquery-%'
+            AND step NOT IN ('SCAN CONSTANT ROW', 'SCAN runners', 'SCAN action_schedules USING COVERING INDEX sqlite_autoindex_action_schedules_1')
+            AND step NOT LIKE '% USING INDEX jobs_waiting' AND step NOT LIKE '% USING INDEX jobs_running' AND step NOT LIKE '% USING INDEX runs_open'
+            AND NOT (step = 'SCAN a' AND statement LIKE 'WITH RECURSIVE around%'))
+        OR step LIKE '% runs_by_repository (repository_id=?)' OR step LIKE '% runs_by_workflow (repository_id=?)' ORDER BY step"
+}
+
+test "nothing that the engine does often reads more than it has to" {
+    provide { Props, csqlite.Open("", .{ access: .Memory }) } {
+        let c = furnish()?
+        let issue = propose(c, 1, c.eve, bs.fixtures.repository(c.eve, "thing", false)?, c.eve)?
+        sql.exec_script("CREATE TABLE seen (step TEXT NOT NULL, statement TEXT NOT NULL, UNIQUE (step, statement))")?
+        provide { Shelf(busy_stock()), Watched } { everything(c, issue)? }
+        assert lines_of(too_much())? == ""
+        // It did see them, and each has the index that was made for it.
+        for (step, statement) in [
+            ("% jobs_by_group (repository_id=? AND concurrency=?%", "SELECT EXISTS%"), ("% jobs_by_group (repository_id=? AND concurrency=?%", "SELECT DISTINCT run_id%"),
+            ("% runs_by_group (repository_id=? AND concurrency=?%", "SELECT count(*)%"), ("% runs_by_group (repository_id=? AND concurrency=?%", "%is_admitted = 0%"),
+            ("% runs_by_check (repository_id=? AND status_commit=?)", "SELECT j.state%"), ("% runs_by_check (repository_id=? AND status_commit=?)", "SELECT count(*)%"),
+            ("% runs_open (repository_id=?)", "%approved_at IS NULL"), ("% runs_open (repository_id=?)", "%approved_at IS NOT NULL"), ("% runs_open", "%NOT EXISTS%"),
+            ("% runs_by_issue (issue_id=?)", "SELECT id%"), ("% jobs_waiting", "WITH has%"), ("% jobs_running", "WITH has%"), ("%jobs_running", "%beat_at%LIMIT ?"),
+            ("% jobs_waiting (ready_at<?)", "%"), ("% jobs_by_parent (parent=?)", "%"), ("% jobs_by_runner (runner_id=?)", "%"), ("% events_by_repository (repository_id=? AND id>?)", "%"),
+        ] {
+            assert (step.clone(), statement.clone(), bs.work.number(sql"SELECT count(*) FROM seen WHERE step LIKE $step AND statement LIKE $statement")? > 0) == (step.clone(), statement.clone(), true)
+        }
+    }
+}
+
+priv const BUSY: str = "name: CI
+on: [push, workflow_dispatch]
+concurrency: {group: all, cancel-in-progress: true}
+jobs:
+  all:
+    uses: ./.forgejo/workflows/inner.yml
+    with: {what: 3}
+  end:
+    needs: all
+    concurrency: {group: one, cancel-in-progress: true}
+    runs-on: linux
+    steps: [{run: x}]
+"
+priv const BUSY_INNER: str = "on: {workflow_call: {inputs: {what: {type: number}}}}
+jobs:
+  make:
+    runs-on: linux
+    strategy: {matrix: {x: [1, 2]}}
+    concurrency: \"g$${{matrix.x }}\"
+    steps: [{run: x}]
+"
+
+priv fn busy_stock() -> Stock {
+    let s = stock(BUSY)
+    s.files.push((ONE.clone(), ".forgejo/workflows/inner.yml", BUSY_INNER.clone()))
+    s.files.push((ONE.clone(), ".forgejo/workflows/after.yml", AFTER.clone()))
+    s.files.push((FORK.clone(), ".forgejo/workflows/pull.yml", "on: pull_request\njobs: {a: {runs-on: linux, steps: [{run: x}]}}\n"))
+    s.files.push((ONE.clone(), ".forgejo/workflows/clock.yml", "on: {schedule: [{cron: '0 3 * * *'}]}\njobs: {a: {runs-on: other, steps: [{run: x}]}}\n"))
+    s
+}
+
+/// Everything that the engine does by itself, and what runners ask for.
+priv fn everything(c: Cast, issue: i64) needs { Scene } fails { bs.work.Failure, bs.accounts.Problem } {
+    provide { Untiring, Silent, Actions.Live } {
+        let r = add_runner("", 0, "[\"linux\"]")?
+        let bob = who(c.bob)?
+        for _ in 0..3 { let _ = pushed(c.repository, .Some(c.ann), ONE)? }
+        let stuck = Stuck { event: 0, since: 0 }
+        assert is_behind(c.repository)?
+        refresh(c.repository)?
+        let _ = follow(0, mut stuck)?
+        drive()?
+        assert open_runs(c.repository, ONE)? == 1
+        let p = claimed(r, "1")? ?? fail bs.work.Failure.NotFound
+        let _ = start(p.job)?
+        let _ = report_steps(p.job, [Step { number: 0, name: "x", state: "running" }])?
+        let _ = beat(p.job)?
+        finish(p.job, .Failure, "{}", [], 0)?
+        drive()?
+        for _ in 0..2 { for n in pulled(c, issue, .Some(c.eve), "pull_request", "opened")? { let _ = add_run(n)? } }
+        let _ = Actions.start(bob, c.repository, Start { workflow: "ci.yml" })?
+        drive()?
+        let _ = claimed(r, "2")? ?? fail bs.work.Failure.NotFound
+        runner_gone(r)?
+        begin() catch { e => fail bs.work.Failure.Database(e) }
+        later(601)?
+        all_off(r, "a", [])?
+        let _ = Actions.start(bob, c.repository, Start { workflow: "ci.yml" })?
+        drive()?
+        all_off(r, "b", [])?
+        for _ in 0..3 {
+            let _ = follow(0, mut stuck)?
+            drive()?
+        }
+        bs.fixtures.pass(86_400)
+        for id in bs.work.ids(sql"SELECT id FROM action_schedules")? { run_schedule(id)? }
+        let last = bs.work.number(sql"SELECT max(number) FROM runs WHERE state = 'done' AND event = 'workflow_dispatch'")?
+        let _ = Actions.again(bob, c.repository, last, .One { place: 0 })?
+        drive()?
+        bs.work.write({ tx => provide { sql.InTx(tx) } { on_transferred(c.repository)? } })?
+        drive()?
+        for _ in 0..3 { let _ = follow(0, mut stuck)? }
+        let _ = Actions.delete(bob, c.repository, last)?
+    }
+}

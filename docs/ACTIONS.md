@@ -21,14 +21,14 @@ This is a plan until the part is built. "Built so far" at the end says what is.
 
 - An event becomes a run for each workflow whose `on` fits. The run keeps the commit, the ref, the event, who caused it, and the text of the workflow. What happens to the branch later changes nothing.
 - A thread follows `events`, as webhooks do. Its place moves in the transaction that writes the runs, so none is missed and none is there twice.
-- A run has attempts. Running it again makes new rows of jobs and keeps the old ones with their logs.
+- A run has attempts. Running it again makes new rows of jobs and keeps the old ones with their logs. How each earlier attempt ended, why, and when it began and ended is in `run_attempts`. One can run everything again, what did not pass, or one job. What needs those jobs runs again too, and everything else keeps its result. Of a matrix only the chosen entry runs again, whatever became of the others. A job inside a workflow that is called runs again with all of that call.
 - **States of a job:** `blocked` (its `needs` are not done, or the run waits for approval), `waiting` (a runner may take it), `running`, `done`. A job that is done has a result: `success`, `failure`, `cancelled` or `skipped`. The state of a run follows from its jobs.
 - **The state machine** is `bs.actions.advance(run)`. It looks at a run, decides without side effects what can happen next (`planning.blood`), and writes that in one transaction, only if the run is still as it was. Whoever changes something asks for it with the task `actions.advance` in the same transaction, so the server can stop or crash at any point without losing track of a run.
 - **Checks:** each job reports a status to the commit with the context `<workflow> / <job> (<event>)`, so that protected branches and merge requests work with them. The server writes it itself, in the transaction that changes the job. A job of a matrix and one that calls a workflow report once their entries are known. A job that was skipped because of its `if` passes; one that was skipped because a job before it failed counts as failed. A run that waits for approval reports `<workflow> (<event>)` as pending. Automatic merging also waits for every run of the commit that is not done, and for events that nobody has looked at yet.
-- **`concurrency`** is honoured for workflows and jobs. Groups belong to one repository, those of workflows and of jobs apart, and those of outside runs apart for each merge request. Without a group, a new push cancels the run of the same workflow for the push before it on that branch. A push to a merge request does the same for that merge request. What waits for a group goes in order.
+- **`concurrency`** is honoured for workflows and jobs. Groups belong to one repository, those of workflows and of jobs apart, and those of outside runs apart for each merge request. Without a group, a new push cancels the run of the same workflow for the push before it on that branch. A push to a merge request does the same for that merge request. A workflow that names a group decides itself: nothing is cancelled unless it says `cancel-in-progress`. What waits for a group goes in order, and a run that is cancelled before its turn is over at once. A job whose group is held by a job that it is inside of, because that one calls its workflow, would wait for ever, so it fails and says why. Two jobs that each hold a group and call a workflow with a job in the group of the other do wait for each other, until somebody cancels one.
 - **Schedules** are read from the default branch whenever it changes. UTC unless a zone is named (`timezone:` beside `cron:`). A time that is skipped in spring moves forward to the first that exists, and one that comes twice in autumn runs once. A schedule that was missed runs once. After 60 days without any change in the repository its schedules pause, and the page for Actions says so. The rules of the zones are those of the machine, in `/usr/share/zoneinfo`; without the package `tzdata` only UTC works, and a workflow that names another zone says so.
 - **`[skip ci]`**, `[ci skip]`, `[no ci]`, `[skip actions]` and `[actions skip]` in the message of the newest commit start nothing for a push or a merge request.
-- **What changes around it:** archiving or deleting a repository, switching Actions off, and disabling or deleting its owner cancel what is open there, and nothing new begins. The same goes for what a person or agent who was disabled or deleted has started elsewhere. A transfer does too, and ends approvals and trust, because other people decide now. A new name changes nothing.
+- **What changes around it:** archiving or deleting a repository, switching Actions off, and disabling or deleting its owner cancel what is open there, and nothing new begins. The same goes for what a person or agent who was disabled or deleted has started elsewhere. A transfer does too, and ends approvals and trust, because other people decide now. What happened before a transfer, or before Actions were switched on, starts nothing afterwards. All of this is asked again in the transaction that writes the runs. A new name changes nothing.
 
 ## Who may start what
 
@@ -47,7 +47,7 @@ This is a plan until the part is built. "Built so far" at the end says what is.
 
 **A changed workflow gets no more rights.** What a run may have is decided from where its event came from, before the workflow is read. `permissions:` can only take away.
 
-**Jobs cannot start endless runs.** What a job does with its token starts no new runs. The one exception is `workflow_dispatch`, and such runs can start each other at most 8 deep. Each run records which one caused it. `workflow_run` follows at most 3 runs in a row, and never one that nobody approved.
+**Jobs cannot start endless runs.** What a job does with its token starts no new runs. The one exception is `workflow_dispatch`, and such runs can start each other at most 8 deep. Each run records which one caused it. `workflow_run` follows at most 3 runs in a row, and never one that nobody approved. It tells the attempt and the result that the run had when it ended, also if it runs again by then. That is why a run cannot be deleted in the moment before its end was read: the answer is `busy`.
 
 ## The token of a job
 
@@ -108,7 +108,7 @@ All of them are for input from strangers. A workflow that breaks one makes a run
 | Artifacts | 2 GiB each, 100 for a run, and a limit for each repository |
 | Time of a job | 6 hours unless `timeout-minutes` says less, or the settings of the runner |
 
-**Taking turns.** Of the jobs that a runner could take, it gets the oldest of the owner with the fewest running jobs. So one busy repository does not keep the others waiting.
+**Taking turns.** Of the jobs that a runner could take, it gets one of the owner with the fewest running jobs. If several have as few, it is the turn of the one who got a job the longest ago (`action_turns`), and of theirs the oldest job goes first. So one busy repository does not keep the others waiting, also where there is only one runner with one place.
 
 ## Between runner and server
 
