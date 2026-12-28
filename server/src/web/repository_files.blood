@@ -51,7 +51,10 @@ priv struct Wish { on: Option<bool>, most_in_commit: Option<i64> }
 /// The last time that somebody asked for the unused files to go: whether the server is still searching, or could not finish, and what went when it was
 /// done.
 @derive(std.Json)
-pub struct RemovalShape { pub looking: bool, pub failed: bool, pub ended_at: Option<str>, pub count: i64, pub bytes: i64 }
+pub struct RemovalShape {
+    pub looking: bool, pub failed: bool, pub ended_at: Option<str>, pub count: i64, pub bytes: i64,
+    pub clock_ahead: bool, pub message: Option<str>,
+}
 
 @derive(std.Json)
 pub struct LockShape { pub id: i64, pub path: str, pub owner: str, pub locked_at: str }
@@ -147,7 +150,11 @@ pub fn page_of(at: bs.web.At, page: bs.db.Page) -> Page needs { bs.web.Services 
 
 priv fn removal_shape(removal: Option<bs.lfs.Removal>) -> Option<RemovalShape> {
     let .Some(r) = removal else { return .None }
-    .Some(RemovalShape { looking: r.is_looking, failed: r.has_failed && !r.is_looking, ended_at: bs.web.time_or_none(r.ended_at), count: r.files, bytes: r.bytes })
+    let again = r.clock_ahead && !r.is_looking
+    .Some(RemovalShape {
+        looking: r.is_looking, failed: r.has_failed && !r.is_looking, ended_at: bs.web.time_or_none(r.ended_at), count: r.files, bytes: r.bytes,
+        clock_ahead: again, message: if again { .Some(bs.lfs.ASK_AGAIN.clone()) } else { .None },
+    })
 }
 
 priv fn places_in(at: bs.web.At) -> Vec<bs.browse.LargePlace> needs { bs.web.Services } fails { bs.web.Refusal } {
