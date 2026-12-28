@@ -25,7 +25,7 @@ pub fn enter(args: Vec<str>) -> u8 needs { bs.link.Host, bs.link.Users, std.sys.
     }
     let doors = Vec.new_linear<bs.link.Door>()
     let failed: Option<bs.link.DoorError> = .None
-    for (path, purpose, mode) in [(args[1].clone(), bs.link.Purpose.Ssh, 438u32), (bs.link.control_socket(args[0]), .Control, 384)] {
+    for (path, purpose, mode) in [(args[1].clone(), bs.link.Purpose.Ssh, 438u32), (bs.link.control_socket(args[0]), .Control, 384), ("${args[0]}/worker.sock", .Worker, 384)] {
         match try bs.link.open_door(path, purpose, mode, [uid]) {
             .Ok(door) => doors.push_linear(move door),
             .Err(e) => { failed = .Some(e) },
@@ -61,7 +61,7 @@ priv fn run(move doors: Vec<bs.link.Door>, args: Vec<str>, limits: bs.link.Limit
     let entry = bs.link.begin(move doors, args[2], stopper, finish, limits)
     scope {
         let link = fork {
-            provide { KeysIn(args[3]), GitIn(args[4]), Hooks, Echo, NoWork } { bs.link.serve(entry) }
+            provide { KeysIn(args[3]), GitIn(args[4]), Hooks, Echo, NoWork(args[0]) } { bs.link.serve(entry) }
         }
         std.sys.Stdio.eprintln("ready")
         while (std.sys.Signals.wait(signals, .None) ?? Option<std.sys.Signal>.None) is .None {}
@@ -225,6 +225,9 @@ priv fn relay(mut child: std.sys.IoChild, stream: bs.link.Stream) needs { bs.lin
 }
 
 /// There is never work for a worker.
-priv layer NoWork: bs.link.Workers {
-    fn call(asked: bs.link.WorkerCall) -> bs.link.WorkerAnswer { bs.link.WorkerAnswer { leave: true } }
+priv layer NoWork(data: str): bs.link.Workers needs { std.sys.Fs, std.sys.Clock } {
+    fn call(asked: bs.link.WorkerCall) -> bs.link.WorkerAnswer {
+        while std.sys.Fs.exists("$data/busy") ?? false { std.time.sleep(std.time.millis(10)) }
+        bs.link.WorkerAnswer { leave: true }
+    }
 }

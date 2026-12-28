@@ -16,6 +16,7 @@ import os
 import random
 import shutil
 import signal
+import select
 import socket
 import stat
 import struct
@@ -398,6 +399,18 @@ def nobody_can_block_or_break_the_sockets():
             assert len(got) == 1 and got[0][0] == REFUSED and got[0][1].endswith(b"."), (case[:50], got)
         for op in (ask(op="keys", user=USER, kind="a", content="b"), session("echo")):
             assert p.connect(p.control).send(op).rest()[0][0] == REFUSED
+        # Worker calls have bounded space of their own, also after the first frame.
+        busy = os.path.join(p.data, "busy")
+        open(busy, "w").close()
+        try:
+            calls = [p.connect(p.data + "/worker.sock").send(ask(op="worker", version="1", is_child=False)) for _ in range(24)]
+            ready, _, _ = select.select([c.socket for c in calls], [], [], 10)
+            assert ready and Client(ready[0]).frame()[0] == REFUSED
+            assert hook(p, "refs/heads/a").returncode == 0
+        finally:
+            os.unlink(busy)
+        for c in calls:
+            c.close()
         # Frames that do not belong into a session.
         for case in (frame(EXIT, b"\0"), b"\x63", struct.pack(">BI", INPUT, 1 << 30)):
             assert p.connect().send(session("hold"), case).rest()[-1][0] == REFUSED, case
