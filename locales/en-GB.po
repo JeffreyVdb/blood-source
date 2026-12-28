@@ -15671,7 +15671,7 @@ msgstr ""
 
 #. Below “The whole machine”.
 msgctxt "runners.resourcesAllHint"
-msgid "Uses all memory and processors, including hardware upgrades later. Best for a dedicated machine or VM."
+msgid "Jobs can use all processors. The system keeps 10% of memory or 512 MiB, whichever is more. This can slow the machine down."
 msgstr ""
 
 #. A radio choice when adding or updating a runner: specify memory and processors manually.
@@ -15701,7 +15701,7 @@ msgstr ""
 
 #. Below “Memory”. 8g, 512m and all are values typed on the command line and stay as they are.
 msgctxt "runners.memoryHint"
-msgid "Such as 8g or 512m, or all for the whole machine."
+msgid "Such as 8g or 512m. With all, the system keeps 10% or 512 MiB, whichever is more. The machine may slow down."
 msgstr ""
 
 #. Example value inside the empty “Memory” field.
@@ -15721,7 +15721,7 @@ msgstr ""
 
 #. Below “Processors”. 4, 1.5 and all are values typed on the command line and stay as they are.
 msgctxt "runners.cpusHint"
-msgid "Such as 4 or 1.5, or all for the whole machine."
+msgid "Such as 4 or 1.5. With all, jobs can use every processor and slow the machine down."
 msgstr ""
 
 #. Example value inside the empty “Processors” field.
@@ -15771,7 +15771,7 @@ msgstr ""
 
 #. Below “Data directory”. The paths stay as they are.
 msgctxt "runners.dataDirHint"
-msgid "Where runner disks and files live. Give a new subdirectory on another disk, such as /data/blood-source-runner. Defaults to /var/lib/blood-source-runner and can’t be moved later."
+msgid "Defaults to /var/lib/blood-source-runner. To use another disk, enter a path such as /mnt/ci/runner. Only root may own or write to the directory and its parents. Changing it later requires removing the runner."
 msgstr ""
 
 #. Example path inside the empty “Data directory” field.
@@ -15781,7 +15781,7 @@ msgstr ""
 
 #. Error below the “Data directory” field. The paths stay as they are.
 msgctxt "runners.dataDirBad"
-msgid "Enter an absolute path such as /data/blood-source-runner, outside system directories like /etc or /home."
+msgid "Enter an absolute path such as /data/blood-source-runner, outside system directories like /etc or /usr."
 msgstr ""
 
 #. The label of a field for the runner disk image size.
@@ -15801,7 +15801,7 @@ msgstr ""
 
 #. Error below the “Disk size for jobs” field.
 msgctxt "runners.diskBad"
-msgid "Enter a size such as 60g or 100g, at least 2g."
+msgid "Enter a size such as 60g or 100g, at least 3g."
 msgstr ""
 
 #. The label of a field for the name passed to --name when setting up a runner.

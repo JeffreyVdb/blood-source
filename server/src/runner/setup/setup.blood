@@ -48,7 +48,13 @@ pub bundle Host = { Sys, bs.system.Programs, std.sys.Clock, std.sys.Fs, std.sys.
 pub const USUAL_NAME: str = "blood-source-runner"
 
 /// Everything that belongs to one installation has its name. What of it setup made is in the record: [[Names.mark]].
-pub struct Names { pub name: str }
+pub struct Names { pub name: str, pub dir: str = "" }
+
+/// Reserved or conflicting system directories that `--data-dir` may never be or live inside.
+priv const RESERVED_DATA_DIRS: [str; 16] = [
+    "/bin", "/boot", "/dev", "/etc", "/lib", "/lib32", "/lib64", "/proc", "/root",
+    "/run", "/sbin", "/sys", "/tmp", "/usr", "/var/tmp", "/var/run",
+]
 
 /// Names go into units, rules and file names as they are.
 pub fn Names.new(name: str) -> Option<Names> {
@@ -60,6 +66,59 @@ pub fn Names.new(name: str) -> Option<Names> {
     .Some(Names { name: name.clone() })
 }
 
+pub fn Names.with_dir(n: Names, dir: str) -> Names { Names { name: n.name.clone(), dir: dir.clone() } }
+
+/// Validates and normalizes `--data-dir`, rejecting relative paths, special characters, traversal,
+/// overly long systemd mount unit names, and reserved system directories.
+pub fn clean_data_dir(text: str) -> Result<str, str> {
+    if text == "" { return .Err("The path is empty.") }
+    if !text.starts_with("/") { return .Err("The path has to start with /.") }
+    let clean = if text.len() > 1 && text.ends_with("/") {
+        // slice: drops one trailing slash checked above.
+        text[0..text.len() - 1].clone()
+    } else {
+        text.clone()
+    }
+    if clean == "/" || clean == "/home" { return .Err("Choose a directory below / or /home.") }
+    if clean.len() > 180 { return .Err("The path is longer than 180 characters.") }
+    // slice: behind the leading slash checked above.
+    for part in clean[1..clean.len()].clone().split("/") {
+        if part == "" { return .Err("The path cannot contain empty segments (//).") }
+        if part == "." || part == ".." { return .Err("The path cannot contain . or .. segments.") }
+        if part.starts_with(".") || part.starts_with("-") { return .Err("No directory name in the path may start with . or -.") }
+        for i in 0..part.len() {
+            let b = part.byte(i)
+            let ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '.' || b == '_' || b == '-'
+            if !ok { return .Err("Use only ASCII letters, digits, ., _, - and / (no spaces or control characters).") }
+        }
+    }
+    // systemd unit file names (including `.mount`) and our atomic staging suffix (`.blood-source-new`)
+    // must fit within the 255-byte filename limit.
+    if escape_mount_path("$clean/state").len() + 23 > 255 {
+        return .Err("The escaped systemd mount unit name for this path is too long.")
+    }
+    for dir in RESERVED_DATA_DIRS {
+        if clean == dir || clean.starts_with("$dir/") {
+            return .Err("The path cannot be or lie inside $dir.")
+        }
+    }
+    .Ok(clean)
+}
+
+/// Escapes an absolute normalized path the same way as `systemd-escape --path` for paths accepted by [[clean_data_dir]].
+pub fn escape_mount_path(path: str) -> str {
+    // slice: only drop a leading slash.
+    let rest = if path.starts_with("/") { path[1..path.len()].clone() } else { path.clone() }
+    rest.replace("-", "\\x2d").replace("/", "-")
+}
+
+/// The parent directory of an absolute normalized path (`/data/runner` -> `/data`, `/runner` -> `/`).
+pub fn parent_dir(path: str) -> str {
+    let at = path.rfind("/") ?? 0
+    // slice: at a slash that was found.
+    if at == 0 { "/" } else { path[0..at].clone() }
+}
+
 /// Configuration: belongs to root.
 pub fn Names.etc(n: Names) -> str { "/etc/${n.name}" }
 /// The record: what was chosen, and which things setup makes or made. The first file that is made and the last one that goes.
@@ -69,24 +128,24 @@ pub fn Names.secret(n: Names) -> str { "/etc/${n.name}/secret" }
 pub fn Names.ca(n: Names) -> str { "/etc/${n.name}/ca.pem" }
 pub fn Names.containers(n: Names) -> str { "/etc/${n.name}/containers.conf" }
 /// Belongs to root, with the program, and the disk in a file.
-pub fn Names.base(n: Names) -> str { "/var/lib/${n.name}" }
-pub fn Names.program(n: Names) -> str { "/var/lib/${n.name}/program/blood-source" }
+pub fn Names.base(n: Names) -> str { if n.dir == "" { "/var/lib/${n.name}" } else { n.dir.clone() } }
+pub fn Names.program(n: Names) -> str { "${n.base()}/program/blood-source" }
 /// What jobs can fill: images, workspaces and caches.
-pub fn Names.home(n: Names) -> str { "/var/lib/${n.name}/home" }
+pub fn Names.home(n: Names) -> str { "${n.base()}/home" }
 /// What they cannot: which jobs there are, lines that the server does not have yet, and what Podman needs to clean up.
-pub fn Names.state(n: Names) -> str { "/var/lib/${n.name}/state" }
+pub fn Names.state(n: Names) -> str { "${n.base()}/state" }
 /// Each of the two is a disk in a file, mounted there.
 pub fn Names.disk(n: Names) -> str { "${n.home()}.disk" }
 pub fn Names.state_disk(n: Names) -> str { "${n.state()}.disk" }
 /// What the account sees as `/`: empty directories, into which the service puts what is needed.
-pub fn Names.root(n: Names) -> str { "/var/lib/${n.name}/root" }
+pub fn Names.root(n: Names) -> str { "${n.base()}/root" }
 /// What the last self-test found. The account writes it.
-pub fn Names.found(n: Names) -> str { "/var/lib/${n.name}/state/runner/check.json" }
+pub fn Names.found(n: Names) -> str { "${n.base()}/state/runner/check.json" }
 pub fn Names.unit(n: Names) -> str { "${n.name}.service" }
 pub fn Names.unit_file(n: Names) -> str { "/etc/systemd/system/${n.name}.service" }
 /// systemd wants a mount unit to be called like its directory, with `-` written as `\x2d`.
 pub fn Names.mounts(n: Names) -> [Mount; 2] {
-    let begin = "var-lib-${n.name.replace("-", "\\x2d")}"
+    let begin = escape_mount_path(n.base())
     [
         Mount { directory: n.home(), disk: n.disk(), unit: "$begin-home.mount", file: "/etc/systemd/system/$begin-home.mount" },
         Mount { directory: n.state(), disk: n.state_disk(), unit: "$begin-state.mount", file: "/etc/systemd/system/$begin-state.mount" },

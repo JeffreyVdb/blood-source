@@ -8,7 +8,7 @@ namespace bs.runner.setup
 
 @derive(std.Json, Eq, Show)
 pub struct Part {
-    /// `file`, `directory`, `group`, `account`, `subuid`, `subgid` or `table`.
+    /// `file`, `directory`, `data`, `group`, `account`, `subuid`, `subgid` or `table`.
     pub kind: str,
     /// Its path or name.
     pub name: str,
@@ -27,7 +27,7 @@ priv const OLD_BEGINNING: str = "{\"version\":1,\"server\":\""
 priv const SIGNS: [str; 2] = ["# Written by \"blood-source runner setup\"", "# The settings of this runner. docs/RUNNERS.md explains them."]
 /// The description of the account in /etc/passwd, and the comment of the table.
 pub const COMMENT: str = "Made by blood-source runner setup"
-/// A file in the directory in /var/lib with [[COMMENT]] in it.
+/// A file in the data directory with [[COMMENT]] in it.
 priv const SIGN_FILE: str = "made-by-blood-source-runner-setup"
 /// The detail of that directory while it is still without that file, because an older version made it. Never in a record.
 priv const UNSIGNED: str = "unsigned"
@@ -100,6 +100,7 @@ priv fn Part.is_exact(p: Part) -> bool needs { bs.system.Programs, std.sys.Fs, c
         "subuid" | "subgid" => p.detail != "" && lines_of("/etc/${p.kind}", p.name).contains("${p.name}:${p.detail}"),
         // People may change the settings, also their first line.
         "file" => if p.name.ends_with("/runner.toml") { is_plain(p.name) } else { p.is_marked() },
+        "data" => p.detail != "" && p.detail == data_identity(p.name),
         "directory" => p.is_marked() || (p.detail == UNSIGNED && is_directory(p.name)),
         _ => p.is_there(),
     }
@@ -221,6 +222,61 @@ priv fn beside_parts(n: Names, w: Wanted, removing: bool) -> Vec<str> needs { st
     out
 }
 
+/// The disks and the two directories that stay visible on the host. A mounted
+/// home or state hides the mount point, so those can only be removed when empty.
+priv fn permanent_data(n: Names) -> Vec<str> { [n.disk(), n.state_disk(), n.root(), "${n.base()}/program"] }
+
+/// An operator can put another disk or directory under the same name after setup.
+/// The sign on the enclosing directory alone cannot identify that replacement.
+priv fn data_identity(path: str) -> str needs { std.sys.Fs } {
+    let st = (try std.sys.Fs.lstat(path)).ok() ?? return ""
+    let parent = (try std.sys.Fs.lstat(parent_dir(path))).ok() ?? return ""
+    if parent.dev != st.dev { return "" }
+    if path.ends_with(".disk") || path.ends_with(".disk.new") {
+        if st.kind != .File || st.nlink != 1 { return "" }
+    } else if st.kind != .Dir { return "" }
+    "${st.inode}"
+}
+
+priv fn check_data(n: Names, w: Wanted) needs { std.sys.Fs } fails { Trouble } {
+    if n.dir == "" { return }
+    for path in [n.home(), n.state()] {
+        if is_there(path) && !is_directory(path) { fail foreign(path) }
+    }
+    for path in permanent_data(n) {
+        let staged = "$path.new"
+        let found = is_there(path)
+        if found && is_there(staged) { fail foreign(staged) }
+        if !found && !is_there(staged) { continue }
+        let current = if found { path.clone() } else { staged.clone() }
+        let p = w.part("data", path) ?? fail foreign(current)
+        if p.detail == "" || p.detail != data_identity(current) { fail foreign(current) }
+    }
+}
+
+/// Nothing that setup will use may already be in a directory provided by the operator.
+/// Until the sign is in place a kill can leave only the plan and an unfinished sign.
+priv fn occupied(n: Names, first: bool) -> Vec<str> needs { std.sys.Fs } {
+    let paths = data_paths(n)
+    paths.push("${n.base()}/$SIGN_FILE")
+    let staged = staged_for("${n.base()}/$SIGN_FILE")
+    if first || !is_plain(staged) || !"$COMMENT\n".starts_with(text_of(staged)) { paths.push(staged) }
+    [path.clone() for path in paths if is_there(path)]
+}
+
+priv fn data_paths(n: Names) -> Vec<str> {
+    let paths = permanent_data(n)
+    paths.append_cloned([n.home(), n.state(), "${n.disk()}.new", "${n.state_disk()}.new"])
+    if n.dir != "" { paths.append_cloned(["${n.root()}.new", "${n.base()}/program.new"]) }
+    paths
+}
+
+/// The directory existed before setup. A plan alone gives no right to its contents.
+priv fn waiting_for_sign(w: Wanted, n: Names) -> bool needs { std.sys.Fs } {
+    let part = w.part("directory", n.base()) ?? return false
+    w.keep_base && !part.is_made && !is_there("${n.base()}/$SIGN_FILE")
+}
+
 /// What is there with a name that setup needs and was not made by setup, for a person to read. If there is anything, setup
 /// changes nothing.
 pub fn strangers(n: Names, takes_ca: bool = false) -> Vec<str> needs { Host, copenssl.Sys } {
@@ -231,12 +287,19 @@ pub fn strangers(n: Names, takes_ca: bool = false) -> Vec<str> needs { Host, cop
     if record is .Whole(_) {
         for p in parts_of(n, w.has_ca || takes_ca) {
             if !p.is_there() { continue }
+            if p.kind == "directory" && waiting_for_sign(w, n) {
+                out.append_cloned(occupied(n, false))
+                continue
+            }
             let known = w.part(p.kind, p.name) ?? p.clone()
             if w.part(p.kind, p.name) is .None || !known.is_ours() { out.push(known.for_person()) }
         }
         return out
     }
-    for p in parts_of(n, true) { if p.is_there() { out.push(p.for_person()) } }
+    for p in parts_of(n, true) {
+        if !p.is_there() { continue }
+        if p.kind == "directory" && n.dir != "" && record is .None { out.append_cloned(occupied(n, true)) } else { out.push(p.for_person()) }
+    }
     if is_there(n.etc()) { out.push(n.etc()) }
     if is_there(staged_for(n.base())) { out.push(staged_for(n.base())) }
     if is_there(n.group()) { out.push("the control group ${n.group()}, which a unit uses (systemctl status ${n.slice()})") }

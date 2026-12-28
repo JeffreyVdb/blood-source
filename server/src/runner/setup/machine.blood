@@ -35,6 +35,11 @@ pub fn is_root() -> bool needs { std.sys.Fs } {
     ids.len() == 4 && ids[1] == "0"
 }
 
+/// An existing runner must still be able to upgrade.
+pub fn refuse_new_runner(enforce: str, old: Option<Wanted>) -> bool {
+    enforce.trim() == "1" && !(old is .Some(w) && w.is_done)
+}
+
 /// The number of an account and of its group, from the file: ours is always made on this machine.
 @derive(Copy, Eq, Show)
 pub struct Account { pub uid: u64, pub gid: u64 }
@@ -57,7 +62,7 @@ pub fn range_of(n: Names) -> Option<Range> needs { std.sys.Fs } {
     .None
 }
 
-pub fn room() -> Room needs { bs.system.Programs, std.sys.Fs } {
+pub fn room(disk_dir: str) -> Room needs { bs.system.Programs, std.sys.Fs } {
     let memory: u64 = 0
     for line in text_of("/proc/meminfo").split("\n") {
         let words = std.text.split_whitespace(line)
@@ -66,7 +71,7 @@ pub fn room() -> Room needs { bs.system.Programs, std.sys.Fs } {
     let processors: u64 = 0
     for line in text_of("/proc/cpuinfo").split("\n") { if line.starts_with("processor") { processors += 1 } }
     let free: u64 = 0
-    if bs.system.run_program(["df", "--output=avail", "--block-size=1", "/var/lib"], 20_000, 4096) is .Some(said) {
+    if bs.system.run_program(["df", "--output=avail", "--block-size=1", disk_dir.clone()], 20_000, 4096) is .Some(said) {
         let lines = said.out.trim().split("\n")
         free = number_of(lines[lines.len() - 1].trim()) ?? 0
     }
@@ -181,4 +186,59 @@ pub fn own_addresses() -> Vec<(str, str)> needs { Sys } {
         if words.len() == 2 { out.push((words[0].clone(), words[1].clone())) }
     }
     out
+}
+
+/// Start at / and inspect just the next name. Once a directory passes, only root can
+/// exchange its children. The group write bit also covers the mask of a POSIX ACL.
+priv fn require_parent(path: str, may_be_missing: bool) needs { std.os.Libc } fails { Trouble } {
+    let next = "Choose real directories owned by root, with no group or other write permission."
+    let raw = match try std.os.lstat(path) {
+        .Ok(found) => found,
+        .Err(e) => {
+            if may_be_missing && e.code == std.os.ENOENT { return }
+            fail trouble_of("--data-dir needs an existing parent directory", std.sys.io_of(e.code, path))
+        },
+    }
+    let st = std.sys.stat_meta(raw)
+    if st.kind == .Symlink { fail Trouble { what: "--data-dir cannot use the symbolic link $path", next } }
+    if st.kind != .Dir { fail Trouble { what: "--data-dir needs a directory at $path", next } }
+    if std.sys.stat_uid(raw) != 0 || st.mode & 18 != 0 {
+        fail Trouble { what: "--data-dir needs $path to belong to root and be writable only by root", next }
+    }
+}
+
+/// Read the host path only from the record in /etc or an explicit first setup.
+/// Never look through a component before checking it, even on repair or removal.
+pub fn host_names(n: Names, requested: Option<str> = .None) -> Names needs { std.os.Libc, std.sys.Fs } fails { Trouble } {
+    let old = read_mark(n)
+    let given = if old is .Some(w) { w.data_dir.clone() } else { "" }
+    let host = n.with_dir(given)
+    if given != "" && clean_data_dir(given) != .Ok(given.clone()) {
+        fail Trouble { what: "${n.mark()} has an invalid data_dir", next: "Restore the original record before continuing." }
+    }
+    if requested is .Some(raw) {
+        let path = match clean_data_dir(raw) {
+            .Ok(dir) => dir,
+            .Err(why) => fail Trouble { what: "--data-dir is not valid", details: [why], next: "Choose an absolute path such as /mnt/ci/runner." },
+        }
+        if old is .Some(_) && path != host.base() {
+            fail Trouble { what: "This runner keeps its files in ${host.base()}. Setup cannot move them with --data-dir",
+                next: "Wait for jobs to finish. To discard the disks and register again, run sudo blood-source runner remove, then runner setup with --data-dir." }
+        }
+        if path != n.base() { host.dir = path }
+    }
+    let at = "/"
+    require_parent(at, false)?
+    for part in host.base().split("/") {
+        if part == "" { continue }
+        at = std.path.join(at, part)
+        require_parent(at, at == host.base())?
+    }
+    if old is .Some(w) {
+        if given != "" && (w.version != VERSION || w.part("directory", host.base()) is .None) {
+            fail Trouble { what: "${n.mark()} does not identify this data directory", next: "Restore the original record before continuing." }
+        }
+        check_data(host, w)?
+    }
+    host
 }

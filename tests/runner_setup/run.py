@@ -207,18 +207,22 @@ class Installer(accounts.Case):
         script.write_bytes(installer)
         self.assertFalse(left())
         self.addCleanup(Machine.clear)
-        args = ["sudo", "-n", "bash", str(script), "--runner", "--from-server", "--server", url,
+        data = f"/mnt/{NAME}"
+        self.assertFalse(os.path.lexists(data))
+        args = ["sudo", "-n", "bash", str(script), "--runner", "--from-server", "--server", url, "--data-dir", data,
                 "--as-name", NAME, "--yes", "--no-wait", *Machine.options, "--code-file", "-"]
         done = command(args, input=code.encode() + b"\n", timeout=300, capture_output=True)
         self.assertEqual(done.returncode, 0, (done.stdout + done.stderr).decode(errors="replace").replace(code, "[code]"))
         self.assertTrue(code.encode() not in done.stdout + done.stderr and code not in str(server.lines))
         self.assertEqual(json.loads(self.admin("runner", "list", "--json"))["runners"][0]["state"], "approved")
         self.assertEqual(server.ask("GET", base + "/binary/" + target, **headers)[0], 401)
-        installed = f"{BASE}/program/blood-source"
+        installed = f"{data}/program/blood-source"
         self.assertEqual(sudo("sha256sum", installed, check=True).stdout.split()[0], hashlib.sha256(BINARY.read_bytes()).hexdigest())
         # The approved machine can check for updates with its saved secret after the code is spent.
         checked = sudo(installed, "update", "--check", "--json", "--from-server", url, "--as-name", NAME, check=True)
         self.assertFalse(json.loads(checked.stdout)["update_available"])
+        sudo("bash", script, "--runner", "--uninstall", "--as-name", NAME, "--yes", check=True)
+        self.assertFalse(os.path.lexists(data))
 
 
 class Words(unittest.TestCase):
@@ -407,7 +411,7 @@ class Machine(unittest.TestCase):
                 server.resume.set()
 
     @classmethod
-    def use_small_image(cls):
+    def use_small_image(cls, base=BASE):
         """Names a small image for the jobs, as an administrator would: in runner.toml."""
         # An active systemd unit may still be opening its Podman store. Wait for
         # the enrolled runner to ask for work before changing its configuration.
@@ -422,11 +426,11 @@ class Machine(unittest.TestCase):
             config = json.load(source.extractfile("manifest.json"))[0]["Config"]
         image = Path(config).stem
         assert re.fullmatch("[a-f0-9]{64}", image), image
-        archive = f"{BASE}/home/alpine.tar"
+        archive = f"{base}/home/alpine.tar"
         sudo("install", "-o", NAME, "-m", "600", ROOT / "build/runner-alpine.tar", archive, check=True)
         drop = f"/run/systemd/system/{NAME}.service.d"
         sudo("mkdir", "-p", drop, check=True)
-        command(["sudo", "-n", "tee", f"{drop}/image.conf"], input=f"[Service]\nExecStartPre=/usr/bin/podman load -i {archive}\nExecStartPre=/usr/bin/podman tag {image} {IMAGE}\n",
+        command(["sudo", "-n", "tee", f"{drop}/image.conf"], input=f"[Service]\nExecStartPre=/usr/bin/podman load -i {BASE}/home/alpine.tar\nExecStartPre=/usr/bin/podman tag {image} {IMAGE}\n",
                 text=True, check=True, stdout=subprocess.DEVNULL)
         try:
             sudo("systemctl", "daemon-reload", check=True)
@@ -496,6 +500,7 @@ class Installed(Machine):
         self.use_small_image()
         self.check_isolation()
         self.check_upgrade(registration)
+        self.check_changed_limits(registration)
         self.check_full_disk()
         self.check_private_addresses()
         if CHANGES == "all":
@@ -527,6 +532,7 @@ class Installed(Machine):
         self.assertEqual((current["version"], current["uuid"]), (2, self.server.runners[registration]["uuid"]))
         self.assertEqual(list(self.server.runners), [registration])
         self.assertEqual(sudo("stat", "-c%i", f"{state}/runner/boot", check=True).stdout, boot)
+        self.assertNotIn("check.json", sudo("ls", "-A", state, check=True).stdout.splitlines())
         pid = sudo("systemctl", "show", NAME, "-p", "MainPID", "--value", check=True).stdout.strip()
         for root in (home, state):
             self.assertEqual(sudo("stat", "-c%U:%G %a", root, check=True).stdout.strip(), "root:root 755")
@@ -534,6 +540,21 @@ class Installed(Machine):
             ids = sudo("stat", "-Lc%d:%i", path, f"/proc/{pid}/root{target}", check=True).stdout.split()
             self.assertEqual(ids[0], ids[1], target)
             self.assertNotEqual(sudo("-u", NAME, "mv", path, path + ".saved").returncode, 0, path)
+
+    def check_changed_limits(self, registration):
+        # The edited settings stay. The slice of the running installation changes in both directions.
+        settings = sudo("cat", f"{ETC}/runner.toml", check=True).stdout
+        memory, cpu = Path(GROUP, "memory.max"), Path(GROUP, "cpu.max")
+        runner("setup", "--yes", "--memory", "all", "--cpus", "all", check=True)
+        total = int(Path("/proc/meminfo").read_text().split()[1]) * 1024
+        self.assertEqual(int(memory.read_text()), (total - max(total // 10, 512 << 20)) // 2**20 * 2**20)
+        self.assertEqual(cpu.read_text().split()[0], "max")
+        runner("setup", "--yes", "--memory", "2g", "--cpus", "1.5", "--jobs", "2", check=True)
+        self.assertEqual(int(memory.read_text()), 2 << 30)
+        quota, period = map(int, cpu.read_text().split())
+        self.assertEqual(quota * 2, period * 3)
+        self.assertEqual(sudo("cat", f"{ETC}/runner.toml", check=True).stdout, settings)
+        self.assertEqual(list(self.server.runners), [registration])
 
     def check_full_disk(self):
         home = f"{BASE}/home/runner"
@@ -692,6 +713,74 @@ class Installed(Machine):
         self.until(lambda: "unexpected" not in sudo("nft", "list", "table", "inet", TABLE, check=True).stdout)
 
 
+class DataDirectory(Machine):
+    def test_refused_parents(self):
+        parent = Path(sudo("mktemp", "-d", "/mnt/ci-XXXXXX", check=True).stdout.strip())
+        self.addCleanup(sudo, "rmdir", parent, check=True)
+        sub = parent / "sub"
+        sudo("mkdir", sub, check=True)
+        self.addCleanup(sudo, "rmdir", sub, check=True)
+        link = parent / "link"
+        sudo("ln", "-s", sub, link, check=True)
+        self.addCleanup(sudo, "unlink", link, check=True)
+        for directory, why in ((link, "symbolic link"), (sub, "writable only by root"), (sub, "belong to root")):
+            if why == "writable only by root":
+                sudo("chmod", "775", parent, check=True)
+            elif why == "belong to root":
+                sudo("chmod", "755", parent, check=True)
+                sudo("chown", "1", sub, check=True)
+            said = runner("setup", "--data-dir", directory / "runner", "--yes", "--server", self.server.url, *self.options)
+            self.assertEqual(said.returncode, 2, said.stderr)
+            self.assertIn(why, said.stderr)
+            self.assertEqual(left(), [])
+
+    def test_custom_directory(self):
+        # In a part of the host that must remain invisible, even from the service itself.
+        data = Path(sudo("mktemp", "-d", f"/home/{NAME}-XXXXXX", check=True).stdout.strip())
+        self.addCleanup(sudo, "rmdir", data, check=True)
+        sentinel = data / "keep"
+        sudo("install", "-m644", "/etc/os-release", sentinel, check=True)
+        self.addCleanup(sudo, "unlink", sentinel, check=True)
+        self.addCleanup(self.clear)
+        before = sudo("stat", "-c%i %a %u %g", data, sentinel, check=True).stdout
+        setup = ["setup", "--server", self.server.url, "--disk", "3g", "--data-dir", str(data), "--memory", "all", "--cpus", "all", "--no-wait"]
+        self.interrupted("join", *setup, "--code", CODE)
+        runner("setup", "--yes", "--no-wait", check=True)
+        self.assertFalse(os.path.lexists(BASE))
+        refused = runner("setup", "--yes", "--data-dir", f"/srv/{NAME}")
+        self.assertEqual(refused.returncode, 2, refused.stderr)
+        self.assertIn("runner remove", refused.stderr)
+        for name in ("home", "state"):
+            target = data / name
+            unit = command(["systemd-escape", "--path", "--suffix=mount", str(target)], capture_output=True, text=True, check=True).stdout.strip()
+            self.assertEqual(sudo("systemctl", "is-active", unit, check=True).stdout.strip(), "active")
+            self.assertEqual(sudo("stat", "-c%U:%G %a", target, target / "runner", check=True).stdout.splitlines(), ["root:root 755", f"{NAME}:{NAME} 700"])
+        self.assertTrue(json.loads(runner("check", "--json", check=True).stdout)["good"])
+        self.use_small_image(data)
+        pid = sudo("systemctl", "show", NAME, "-p", "MainPID", "--value", check=True).stdout.strip()
+        self.assertNotEqual(pid, "0")
+        self.assertEqual(sudo("test", "!", "-e", f"/proc/{pid}/root{sentinel}").returncode, 0)
+        job = self.job(f"test ! -e {data} && test ! -e {BASE} && echo private")
+        self.assertEqual(job.end["result"], "success", job.text())
+        self.assertRegex(job.text(), r"(?m)^private$")
+        program = data / "program"
+        saved = data / "saved"
+        sudo("mv", program, saved, check=True)
+        try:
+            sudo("mkdir", program, check=True)
+            refused = runner("remove", "--yes")
+            self.assertNotEqual(refused.returncode, 0)
+            self.assertIn(str(program), refused.stderr)
+            sudo("rmdir", program, check=True)
+        finally:
+            sudo("mv", "-T", saved, program, check=True)
+        runner("remove", "--yes", check=True)
+        self.assertEqual((left(), self.server.runners), ([], {}))
+        self.assertEqual(sudo("ls", "-A", data, check=True).stdout.splitlines(), ["keep"])
+        self.assertEqual(sudo("stat", "-c%i %a %u %g", data, sentinel, check=True).stdout, before)
+        sudo("cmp", "/etc/os-release", sentinel, check=True)
+
+
 def main():
     global BINARY
     words = sys.argv[1:]
@@ -699,7 +788,7 @@ def main():
         BINARY = Path(words.pop(0)).resolve()
     accounts.BINARY = BINARY
     loader = unittest.TestLoader()
-    every = [t for c in (Words, Tailnet, Installer, Installed) for t in loader.loadTestsFromTestCase(c)]
+    every = [t for c in (Words, Tailnet, Installer, Installed, DataDirectory) for t in loader.loadTestsFromTestCase(c)]
     chosen = [t for t in every if not words or any(w in t.id() for w in words)]
     if not chosen or (os.getenv("CI") and (not CHANGES or os.geteuid() == 0)):
         sys.exit("Choose runner setup tests. CI needs an unprivileged user on a disposable machine with BLOOD_SOURCE_TEST_ROOT=all.")

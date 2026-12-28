@@ -16,11 +16,11 @@ Requires=JOBS
 # FENCE loads the rules and watches them. Below, a start without it fails and is tried again.
 Wants=FENCE
 After=JOBS FENCE
-RequiresMountsFor=/var/lib/NAME/home /var/lib/NAME/state
+RequiresMountsFor=BASE/home BASE/state
 # Check the sources before systemd sets up the mounts, also on the first start after an upgrade.
-AssertPathIsSymbolicLink=!/var/lib/NAME/home/tmp
-AssertPathIsSymbolicLink=!/var/lib/NAME/state/run
-AssertPathIsSymbolicLink=!/var/lib/NAME/state/shm
+AssertPathIsSymbolicLink=!BASE/home/tmp
+AssertPathIsSymbolicLink=!BASE/state/run
+AssertPathIsSymbolicLink=!BASE/state/shm
 StartLimitIntervalSec=0
 
 [Service]
@@ -58,12 +58,12 @@ OOMScoreAdjust=500
 
 # What the account sees of the machine: a root of its own with programs and configuration to read, and its disk to write.
 # Directories for temporary files are on its disks too, so that nobody can fill those of the machine.
-RootDirectory=/var/lib/NAME/root
+RootDirectory=BASE/root
 MountAPIVFS=yes
-BindReadOnlyPaths=/usr /etc /var/lib/NAME/program -/run/systemd/resolve/stub-resolv.conf -/run/systemd/resolve/resolv.conf -/run/NetworkManager/resolv.conf -/run/resolvconf
+BindReadOnlyPaths=/usr /etc BASE/program:/var/lib/NAME/program -/run/systemd/resolve/stub-resolv.conf -/run/systemd/resolve/resolv.conf -/run/NetworkManager/resolv.conf -/run/resolvconf
 # Podman 4 has a /var of its own while it makes networks, so what it needs then cannot be below /var.
-BindPaths=/var/lib/NAME/state/run:/run/NAME /var/lib/NAME/home:/srv/NAME /var/lib/NAME/home /var/lib/NAME/state
-BindPaths=/var/lib/NAME/home/tmp:/tmp /var/lib/NAME/home/tmp:/var/tmp /var/lib/NAME/state/shm:/dev/shm
+BindPaths=BASE/state/run:/run/NAME BASE/home:/srv/NAME BASE/home:/var/lib/NAME/home BASE/state:/var/lib/NAME/state
+BindPaths=BASE/home/tmp:/tmp BASE/home/tmp:/var/tmp BASE/state/shm:/dev/shm
 InaccessiblePaths=-/etc/sudoers -/etc/sudoers.d -/etc/doas.conf
 ProtectSystem=strict
 ReadWritePaths=/run/NAME /srv/NAME /var/lib/NAME/home /var/lib/NAME/state /tmp /var/tmp /dev/shm
@@ -86,12 +86,12 @@ KeyringMode=private
 
 [Install]
 WantedBy=multi-user.target
-"#.replace("NAME", n.name).replace("SLICE", n.slice()).replace("JOBS", n.jobs()).replace("LAUNCH", n.launch()).replace("FENCE", n.fence())
+"#.replace("NAME", n.name).replace("SLICE", n.slice()).replace("JOBS", n.jobs()).replace("LAUNCH", n.launch()).replace("FENCE", n.fence()).replace("BASE", n.base())
 }
 
 /// The limits of the runner and all jobs together.
 pub fn slice_text(n: Names, w: Wanted) -> str {
-    let quota = std.num.max(w.processors / 10, 1)
+    let quota = if w.processors_all { "" } else { "CPUQuota=${std.num.max(w.processors / 10, 1)}%" }
     // Each job may have 2048 processes, its services too, and Podman needs some itself.
     let tasks = std.num.min(w.jobs * 4096 + 1024, 65_536)
     r#"# Written by "blood-source runner setup". All jobs together. Each one has limits of its own below these.
@@ -102,7 +102,7 @@ Description=Limits for jobs of Blood Source (NAME)
 [Slice]
 MemoryMax=MEMORY
 MemorySwapMax=0
-CPUQuota=QUOTA%
+QUOTA
 CPUWeight=20
 IOWeight=20
 TasksMax=TASKS
@@ -152,14 +152,14 @@ Wants=network-online.target
 # The firewall first: loading it often removes the rules of everybody else.
 After=network-online.target nftables.service firewalld.service ufw.service JOBS
 ReloadPropagatedFrom=nftables.service firewalld.service ufw.service
-RequiresMountsFor=/var/lib/NAME/state
+RequiresMountsFor=BASE/state
 StartLimitIntervalSec=0
 
 [Service]
 Type=notify-reload
-ExecStart=/var/lib/NAME/program/blood-source runner fence --watch --as-name NAME
+ExecStart=BASE/program/blood-source runner fence --watch --as-name NAME
 # Nobody looks any more, so nothing goes on until somebody does.
-ExecStopPost=/var/lib/NAME/program/blood-source runner fence --hold --as-name NAME
+ExecStopPost=BASE/program/blood-source runner fence --hold --as-name NAME
 TimeoutStartSec=120
 Restart=always
 RestartSec=1
@@ -170,30 +170,32 @@ OOMScoreAdjust=-900
 CapabilityBoundingSet=CAP_NET_ADMIN CAP_CHOWN CAP_FOWNER CAP_FSETID CAP_DAC_OVERRIDE CAP_SETFCAP
 NoNewPrivileges=yes
 ProtectSystem=strict
-ReadWritePaths=/var/lib/NAME
-ProtectHome=yes
+ReadWritePaths=BASE/program BASE/state.disk
+ProtectHome=PROTECT
 PrivateTmp=yes
 DevicePolicy=closed
 LimitCORE=0
 "#.replace("NAME", n.name).replace("JOBS", n.jobs())
+        .replace("PROTECT", if n.base().starts_with("/home/") { "read-only" } else { "yes" }).replace("BASE", n.base())
 }
 
 /// A disk from a file of fixed size.
 pub fn mount_text(m: Mount) -> str {
-    r#"# Written by "blood-source runner setup". The runner writes here and nowhere else, so that it cannot fill the disk of this machine.
+    "# Written by \"blood-source runner setup\". The runner writes here and nowhere else, so that it cannot fill the disk of this machine.
 
 [Unit]
-Description=Disk for Blood Source: DIRECTORY
+Description=Disk for Blood Source: ${m.directory}
+RequiresMountsFor=${m.disk}
 
 [Mount]
-What=DISK
-Where=DIRECTORY
+What=${m.disk}
+Where=${m.directory}
 Type=ext4
 Options=loop,nosuid,nodev,noatime
 
 [Install]
 WantedBy=multi-user.target
-"#.replace("DISK", m.disk).replace("DIRECTORY", m.directory)
+"
 }
 
 /// Podman, for this account only.
@@ -221,6 +223,8 @@ events_logger = "none"
 pub fn config_text(n: Names, w: Wanted, log: u64) -> str {
     let share = std.num.max(w.memory / std.num.max(w.jobs, 1), 268_435_456)
     let part = std.num.max(w.processors / std.num.max(w.jobs, 1), 100)
+    let memory = if w.memory_all { "all" } else { mib_text(share) }
+    let processors = if w.processors_all { "\"all\"" } else { parts_text(part) }
     r#"# The settings of this runner. docs/RUNNERS.md explains them. You may change this file: setup then leaves it as it is.
 # Afterwards: sudo systemctl restart NAME
 server = SERVER
@@ -246,7 +250,7 @@ size = "ACTIONS"
 [caches]
 size = "CACHES"
 repository_size = "ONE"
-"#.replace("CAFILE", if w.has_ca { "ca_file = \"/etc/NAME/ca.pem\"\n" } else { "" }).replace("NAME", n.name).replace("SLOTS", "${w.jobs}").replace("SHARE", mib_text(share)).replace("PART", parts_text(part)).replace("LOG", mib_text(log))
+"#.replace("CAFILE", if w.has_ca { "ca_file = \"/etc/NAME/ca.pem\"\n" } else { "" }).replace("NAME", n.name).replace("SLOTS", "${w.jobs}").replace("SHARE", memory).replace("PART", processors).replace("LOG", mib_text(log))
         .replace("IMAGES", mib_text(images_share(w.disk))).replace("ACTIONS", mib_text(w.disk / 20)).replace("CACHES", mib_text(w.disk / 5)).replace("ONE", mib_text(w.disk / 10))
         // Last: what people chose must not be replaced in turn.
         .replace("SERVER", bs.system.quoted(w.server)).replace("TITLE", bs.system.quoted(w.title))

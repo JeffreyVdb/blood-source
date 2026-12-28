@@ -56,6 +56,10 @@ priv fn begin(n: Names, mut w: Wanted, takes_ca: bool) needs { Change } fails { 
     for i in 0..w.parts.len() { if !w.parts[i].is_there() { w.parts[i].is_made = false } }
     for p in parts_of(n, w.has_ca) {
         if w.part(p.kind, p.name) is .Some(known) {
+            if p.kind == "directory" && waiting_for_sign(w, n) {
+                for path in occupied(n, false) { fail foreign(path) }
+                continue
+            }
             if known.is_there() && !known.is_ours() { fail foreign(known.for_person()) }
             continue
         }
@@ -63,7 +67,9 @@ priv fn begin(n: Names, mut w: Wanted, takes_ca: bool) needs { Change } fails { 
             if takes_ca && p.is_there() { fail foreign(p.for_person()) }
             continue
         }
-        if p.is_there() { fail foreign(p.for_person()) }
+        if p.kind == "directory" && w.keep_base && is_first {
+            for path in occupied(n, true) { fail foreign(path) }
+        } else if p.is_there() { fail foreign(p.for_person()) }
         w.parts.push(p.clone())
     }
     choose_account(n, mut w)?
@@ -95,6 +101,32 @@ priv fn sign_base(n: Names, mut w: Wanted) needs { Host } fails { Trouble } {
     }
 }
 
+/// On a custom disk, record the identity before giving a new file or directory
+/// its final name. After an interruption either name still has that identity.
+priv fn remember_data(n: Names, mut w: Wanted, path: str, staged: str) needs { Change } fails { Trouble } {
+    let detail = data_identity(staged)
+    if detail == "" { fail foreign(staged) }
+    let part = Part { kind: "data", name: path.clone(), detail, is_made: true }
+    if w.part("data", path) is .Some(_) {
+        let at = place_of(w, "data", path)?
+        w.parts[at] = part
+    } else { w.parts.push(part) }
+    write_mark(n, w)?
+}
+
+priv fn prepare_directory(n: Names, mut w: Wanted, path: str) needs { Change } fails { Trouble } {
+    if n.dir == "" || is_there(path) {
+        make_directory(path, 493)?
+        return
+    }
+    let staged = "$path.new"
+    if is_there(staged) { std.sys.Fs.remove(staged) catch { _ => fail foreign(staged) } }
+    std.sys.Fs.create_dir_mode(staged, 493) catch { e => fail trouble_of("A directory cannot be made", e) }
+    give(staged, 0, 0, 493)?
+    remember_data(n, mut w, path, staged)?
+    publish_new(staged, path)?
+}
+
 /// Builds everything up to the service, which is not started yet. `exe` is the program to copy.
 pub fn build(n: Names, mut w: Wanted, exe: str, ca_file: Option<str>) needs { Change } fails { Trouble } {
     say("Writing down what is chosen, and what will be made: ${n.mark()}")
@@ -116,9 +148,10 @@ pub fn build(n: Names, mut w: Wanted, exe: str, ca_file: Option<str>) needs { Ch
         let _ = call("The runner cannot be stopped", ["systemctl", "--quiet", "--no-reload", "disable", "--now", n.unit()], 120_000)?
         Progress.reached("stopped for the disks")
     }
+    prepare_directory(n, mut w, n.root())?
     make_root(n)?
     for m in n.mounts() {
-        make_disk(m, if m.directory == n.state() { state_size(w) } else { w.disk }, m.directory == n.state())?
+        make_disk(n, mut w, m, if m.directory == n.state() { state_size(w) } else { w.disk }, m.directory == n.state())?
         // Nobody can write here while nothing is mounted.
         if !is_mounted(m.directory) { make_directory(m.directory, 0)? }
         place(n, mut w, m.file, mount_text(m), 420)?
@@ -136,11 +169,11 @@ pub fn build(n: Names, mut w: Wanted, exe: str, ca_file: Option<str>) needs { Ch
     place(n, mut w, n.fence_file(), fence_unit_text(n), 420)?
     place(n, mut w, n.unit_file(), unit_text(n), 420)?
     // Beside the units, because each needs the other: an old service with a new program does not start.
-    make_directory("${n.base()}/program", 493)?
+    prepare_directory(n, mut w, "${n.base()}/program")?
     copy_program(n, exe)?
     Progress.reached("program")
     let _ = call("systemd cannot read its units again", ["systemctl", "daemon-reload"])?
-    for m in n.mounts() { mount_disk(m)? }
+    for m in n.mounts() { mount_disk(n, m)? }
     make_places(n, account)?
     let _ = call("The service cannot be enabled", ["systemctl", "--quiet", "enable", n.unit()])?
     Progress.reached("enabled")
@@ -249,10 +282,16 @@ priv fn make_range(n: Names, mut w: Wanted) needs { Change } fails { Trouble } {
     fail Trouble { what: "The subordinate ids for ${n.name} are taken by others again and again", next: "Look at /etc/subuid and /etc/subgid, then run this again." }
 }
 
-/// The directory in /var/lib. It gets its name together with the file that says whose it is.
+/// A new data directory gets its name together with the file that says whose it is.
 priv fn make_base(n: Names, mut w: Wanted) needs { Change } fails { Trouble } {
     let at = place_of(w, "directory", n.base())?
-    if w.parts[at].is_there() {
+    if w.keep_base {
+        if waiting_for_sign(w, n) {
+            for path in occupied(n, false) { fail foreign(path) }
+            write_file("${n.base()}/$SIGN_FILE", "$COMMENT\n", 420, 0, 0, "", false)?
+        }
+        if !w.parts[at].is_ours() { fail foreign(w.parts[at].for_person()) }
+    } else if w.parts[at].is_there() {
         if !w.parts[at].is_ours() { fail foreign(w.parts[at].for_person()) }
         give(n.base(), 0, 0, 493)?
     } else {
@@ -277,8 +316,9 @@ priv fn clear_staged_base(n: Names) needs { Host } fails { Trouble } {
     if (try std.sys.Fs.remove(staged)) is .Err(_) { fail foreign(staged) }
 }
 
-priv fn make_disk(m: Mount, size: u64, is_reserved: bool) needs { Change } fails { Trouble } {
+priv fn make_disk(n: Names, mut w: Wanted, m: Mount, size: u64, is_reserved: bool) needs { Change } fails { Trouble } {
     if is_there(m.disk) {
+        if !is_plain(m.disk) { fail foreign(m.disk) }
         // It may be from a version that did not reserve it. If there is no room for that now, all is as it was.
         if is_reserved && !reserve(m.disk) { say("There is no room to reserve ${m.disk} on this machine. Make some, then run this again") }
         return
@@ -287,14 +327,15 @@ priv fn make_disk(m: Mount, size: u64, is_reserved: bool) needs { Change } fails
     let _ = try std.sys.Fs.remove(staged)
     let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(staged), .CreateNew, 384) catch { e => fail trouble_of("The file for the disk cannot be made", e) }
     std.sys.Fs.close_quiet(move fd)
+    if n.dir != "" { remember_data(n, mut w, m.disk, staged)? }
     // On btrfs a file that is written all over is slow with copies on write. Elsewhere this fails, which is fine.
     let _ = does(["chattr", "+C", staged.clone()])
     let _ = call("The file for the disk cannot be made", ["truncate", "--size=$size", staged.clone()])?
-    if is_reserved && !reserve(staged) { fail Trouble { what: "The disk for logs needs ${size_text(size)}, and /var/lib has no room for it" } }
+    if is_reserved && !reserve(staged) { fail Trouble { what: "The disk for logs needs ${size_text(size)}, and there is no room at ${m.disk}" } }
     // "nodiscard": otherwise it gives back what was just reserved.
     let _ = call("The file system for jobs cannot be made", ["mkfs.ext4", "-q", "-m", "0", "-E", "nodiscard,root_owner=0:0", staged.clone()], 600_000)?
     Progress.reached("staged ${m.disk}")
-    std.sys.Fs.rename(staged, m.disk) catch { e => fail trouble_of("The file for the disk cannot be made", e) }
+    publish_new(staged, m.disk)?
     Progress.reached("made ${m.disk}")
 }
 
@@ -308,7 +349,6 @@ priv fn reserve(path: str) -> bool needs { Host } {
 
 /// The empty directories that the service sees as its root.
 priv fn make_root(n: Names) needs { Host } fails { Trouble } {
-    make_directory(n.root(), 493)?
     for d in ["usr", "etc", "proc", "sys", "dev", "run", "run/${n.name}", "srv", "srv/${n.name}", "tmp", "var", "var/tmp", "var/lib", "var/lib/${n.name}", "var/lib/${n.name}/home", "var/lib/${n.name}/state", "var/lib/${n.name}/program"] {
         make_directory("${n.root()}/$d", 493)?
     }
@@ -327,9 +367,19 @@ priv fn is_mounted(directory: str) -> bool needs { std.sys.Fs } {
     false
 }
 
-priv fn mount_disk(m: Mount) needs { Change } fails { Trouble } {
+priv fn mount_disk(n: Names, m: Mount) needs { Change } fails { Trouble } {
     let _ = call("The disk for jobs cannot be mounted", ["systemctl", "--quiet", "--no-reload", "enable", "--now", m.unit.clone()])?
     if !is_mounted(m.directory) { fail Trouble { what: "The disk for jobs is not mounted at ${m.directory}", next: "See: systemctl status '${m.unit}'" } }
+    // Older versions left the report at the root of the private state disk.
+    // Take ownership and unlink it without opening it before making the root public.
+    if m.directory == n.state() {
+        if !safe_parent(m.directory) { give(m.directory, 0, 0, 448)? }
+        let report = "${m.directory}/check.json"
+        if is_there(report) {
+            if is_directory(report) { fail foreign(report) }
+            std.sys.Fs.remove(report) catch { e => fail trouble_of("The old check report cannot be removed", e) }
+        }
+    }
     give(m.directory, 0, 0, 493)?
     Progress.reached("mounted ${m.directory}")
 }
@@ -349,9 +399,9 @@ priv fn places(n: Names) -> Vec<str> {
 
 /// Also before a separate runner check, which can start the service and read what it wrote.
 priv fn ready_disks(n: Names) -> bool needs { std.sys.Fs, std.os.Libc } {
-    if !safe_parent(n.base()) { return false }
+    if (try require_parent(n.base(), false)).is_err() { return false }
     for m in n.mounts() { if !is_mounted(m.directory) || !safe_parent(m.directory) { return false } }
-    !is_there("${n.state()}/boot") && places(n).all({ p => is_directory(p) })
+    !is_there("${n.state()}/boot") && !is_there("${n.state()}/check.json") && places(n).all({ p => is_directory(p) })
 }
 
 /// Both disks belong to root now. Look only at their immediate children, never through a link.
@@ -532,8 +582,9 @@ pub fn finish(n: Names, mut w: Wanted) needs { Host } fails { Trouble } {
 }
 
 /// Tests at once, in the running service or by starting it.
-pub fn check_now(n: Names) -> Found needs { Host, std.os.Libc } fails { Trouble } {
+pub fn check_now(base: Names) -> Found needs { Host, std.os.Libc } fails { Trouble } {
     be_alone()?
+    let n = host_names(base)?
     if read_mark(n) is .None { fail Trouble { what: "This machine is no runner", next: "docs/RUNNERS.md says how to make it one." } }
     if !ready_disks(n) { fail Trouble { what: "The disks of the runner need setup before they can be checked", next: "Run this version of blood-source with runner setup." } }
     let pid = (call("", ["systemctl", "show", "--property=MainPID", "--value", n.unit()]) ?? "").trim().clone()
@@ -550,7 +601,7 @@ pub fn check_now(n: Names) -> Found needs { Host, std.os.Libc } fails { Trouble 
         "nsenter", "--target=$pid", "--mount", "--ipc", "setpriv", "--reuid=${a.uid}", "--regid=${a.gid}", "--clear-groups", "--inh-caps=-all", "--ambient-caps=-all",
         "--bounding-set=-all,+setuid,+setgid",
     ]
-    words.append_cloned(check_words(n, n.program()))
+    words.append_cloned(check_words(base, base.program()))
     words.append_cloned(["runner", "check", "--as-name", n.name.clone(), "--inside"])
     let _ = try call("The self-test did not end", words, 300_000)
     last_found(n) ?? fail no_answer(n)
@@ -597,6 +648,8 @@ priv fn known_parts(n: Names) -> Wanted needs { bs.system.Programs, std.sys.Fs, 
 pub fn require_removable(n: Names) needs { Host, copenssl.Sys } fails { Trouble } {
     if is_there(n.etc()) && !is_directory(n.etc()) { fail foreign(n.etc()) }
     let w = known_parts(n)
+    check_data(n, w)?
+    for path in permanent_data(n) { if is_mounted(path) { fail foreign(path) } }
     for path in beside_parts(n, w, true) { fail foreign(path) }
     let has_account = if w.part("account", n.name) is .Some(p) { p.is_ours() } else { false }
     let lines = foreign_ranges(n, w)
@@ -612,7 +665,7 @@ pub fn require_removable(n: Names) needs { Host, copenssl.Sys } fails { Trouble 
         if is_mounted(m.directory) && !is_free(w, m.file) { fail Trouble { what: "${m.directory} is mounted, and the unit for that, ${m.file}, is not from setup. Nothing was removed", next: "Stop what uses it and unmount it: sudo umount ${m.directory}" } }
     }
     let staged = staged_for(n.base())
-    if w.part("directory", n.base()) is .Some(_) && is_there(staged) {
+    if !w.keep_base && w.part("directory", n.base()) is .Some(_) && is_there(staged) {
         if !is_directory(staged) { fail foreign(staged) }
         let all = std.sys.Fs.list(staged) catch { _ => fail foreign(staged) }
         if all.any({ e => e.name != SIGN_FILE && e.name != staged_for(SIGN_FILE) }) { fail foreign(staged) }
@@ -705,8 +758,8 @@ pub fn unbuild(n: Names) -> Vec<str> needs { Change } fails { Trouble } {
 
     say("Removing the disks with images, workspaces, caches and logs")
     if w.part("directory", n.base()) is .Some(p) {
-        if p.is_ours() { drop_base(n)? }
-        clear_staged_base(n)?
+        if p.is_ours() { drop_base(n, w.keep_base)? }
+        if !w.keep_base { clear_staged_base(n)? }
     }
     Progress.reached("disks removed")
 
@@ -725,7 +778,10 @@ pub fn unbuild(n: Names) -> Vec<str> needs { Change } fails { Trouble } {
     for path in [n.config(), n.secret(), n.ca(), n.containers()] { drop_file(w, path)? }
 
     let left: Vec<str> = []
-    for p in parts_of(n, false) { if p.is_there() { left.push(p.for_person()) } }
+    for p in parts_of(n, false) {
+        if p.kind == "directory" && w.keep_base && !is_there("${n.base()}/$SIGN_FILE") { continue }
+        if p.is_there() { left.push(p.for_person()) }
+    }
     for path in n.unit_files() {
         if is_there("$path.d") { left.push("$path.d") }
         // It starts what somebody else put in the place of our unit.
@@ -746,18 +802,23 @@ priv fn drop_file(w: Wanted, path: str) needs { Change } fails { Trouble } {
     Progress.reached("removed $path")
 }
 
-/// Removes our directory in /var/lib, with everything in it that setup makes. If somebody put something else there, that stays.
-priv fn drop_base(n: Names) needs { Change } fails { Trouble } {
+/// Remove the contents setup made. Keep an existing directory and anything the operator put beside our files.
+priv fn drop_base(n: Names, keep: bool) needs { Change } fails { Trouble } {
     let base = n.base()
     for m in n.mounts() { if is_mounted(m.directory) { fail Trouble { what: "${m.directory} is still mounted", next: "Look who uses it: sudo fuser --verbose --mount ${m.directory}" } } }
-    for path in [n.home(), n.state(), n.disk(), n.state_disk(), "${n.disk()}.new", "${n.state_disk()}.new", n.root(), "$base/program"] {
-        if is_there(path) { let _ = call("$path cannot be removed", ["rm", "--recursive", "--force", "--one-file-system", path.clone()], 600_000)? }
+    for path in data_paths(n) {
+        if !is_there(path) { continue }
+        if path == n.home() || path == n.state() || path.ends_with(".new") || path.ends_with(".disk") {
+            std.sys.Fs.remove(path) catch { e => fail trouble_of("$path cannot be removed", e) }
+        } else {
+            let _ = call("$path cannot be removed", ["rm", "--recursive", "--force", "--one-file-system", path.clone()], 600_000)?
+        }
         Progress.reached("removed $path")
     }
     let _ = try std.sys.Fs.remove("$base/${staged_for(SIGN_FILE)}")
     let rest = std.sys.Fs.list(base) catch { e => fail trouble_of("The directory of the runner cannot be read", e) }
-    if rest.any({ e => e.name != SIGN_FILE }) {
-        let _ = try std.sys.Fs.remove("$base/$SIGN_FILE")
+    if keep || rest.any({ e => e.name != SIGN_FILE }) {
+        std.sys.Fs.remove("$base/$SIGN_FILE") catch { e => fail trouble_of("The sign of the runner cannot be removed", e) }
         return
     }
     // The other name says what it is without the file in it, if this ends before both are gone.

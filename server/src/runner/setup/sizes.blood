@@ -20,7 +20,14 @@ pub struct Wanted {
     pub memory: u64 = 0,
     /// Thousandths of a processor.
     pub processors: u64 = 0,
+    /// The numbers above are the machine's share at the last setup. Keep the choice too.
+    pub memory_all: bool = false,
+    pub processors_all: bool = false,
     pub jobs: u64 = 1,
+    /// Host path only. An empty path keeps the layout of older installations.
+    pub data_dir: str = "",
+    /// The operator provided an existing directory. Never change its mode or remove it.
+    pub keep_base: bool = false,
     /// The size of the disk in a file.
     pub disk: u64 = 0,
     /// Networks and addresses that jobs shall not reach, beside those that they never do.
@@ -58,6 +65,13 @@ pub fn usual(room: Room) -> Wanted {
 
 pub fn usual_jobs(memory: u64, processors: u64) -> u64 { std.num.clamp(std.num.min(memory / (4 * GIB), processors / 2000), 1u64, 16u64) }
 
+/// Leave the system a tenth of physical memory, at least 512 MiB. Round down
+/// to the same units as an explicit size. Small machines still have to pass mistakes().
+pub fn available_memory(total: u64) -> u64 {
+    let reserve = std.num.max(total / 10, GIB / 2)
+    (total - std.num.min(total, reserve)) / 1_048_576 * 1_048_576
+}
+
 /// What the log of one job may take while the server is away, and the least with which that is still worth something.
 priv const LOG: u64 = 268_435_456
 priv const LEAST_LOG: u64 = 16_777_216
@@ -84,14 +98,14 @@ pub const LEAST_DISK: u64 = 3_221_225_472
 pub fn images_share(disk: u64) -> u64 { std.num.max(disk / 10 * 4, std.num.min(1_610_612_736, disk / 10 * 6)) }
 
 /// What is wrong with `w` on a machine with `room`, where the disk for logs has `state` bytes.
-pub fn mistakes(w: Wanted, room: Room, is_new: bool, state: u64) -> Vec<str> {
+pub fn mistakes(w: Wanted, room: Room, is_new: bool, state: u64, disk_dir: str = "/var/lib") -> Vec<str> {
     let out: Vec<str> = []
     if w.memory < 536_870_912 { out.push("--memory has to be at least 512m.") }
     if w.memory > room.memory { out.push("--memory is more than this machine has: ${size_text(room.memory)}.") }
     if w.processors < 100 || w.processors > (room.processors.checked_mul(1000) ?? 0) { out.push("--cpus has to be from 0.1 to ${room.processors}.") }
     if w.jobs < 1 || w.jobs > 64 { out.push("--jobs has to be from 1 to 64.") }
-    if is_new && w.disk < LEAST_DISK { out.push("The disk for jobs would have ${size_text(w.disk)}, and needs at least ${size_text(LEAST_DISK)}. Give a larger --disk, or make room in /var/lib.") }
-    if is_new && (w.disk.checked_add(state) ?? w.disk) > room.free_disk { out.push("--disk and ${size_text(state)} for logs are more than what is free in /var/lib: ${size_text(room.free_disk)}.") }
+    if is_new && w.disk < LEAST_DISK { out.push("The disk for jobs would have ${size_text(w.disk)}, and needs at least ${size_text(LEAST_DISK)}. Give a larger --disk, or make room in $disk_dir.") }
+    if is_new && (w.disk.checked_add(state) ?? w.disk) > room.free_disk { out.push("--disk and ${size_text(state)} for logs are more than what is free in $disk_dir: ${size_text(room.free_disk)}.") }
     if w.jobs >= 1 && w.jobs <= 64 && most_log(state, w.jobs) == 0 { out.push("--jobs is too much for the disk with logs, which has ${size_text(state)}. To make it again, first remove the runner.") }
     for r in w.refuse { if bs.config.read_network(r) is .None { out.push("--refuse ${bs.system.quoted(r)} is no address and no network such as 203.0.113.0/24.") } }
     out
