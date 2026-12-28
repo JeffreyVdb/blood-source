@@ -186,7 +186,9 @@ def finish_marks(world, quiet=True):
     wait(lambda: not world.query("SELECT 1 FROM tasks"), what=lambda: world.query("SELECT * FROM tasks"))
     assert world.stop()[0] == 0
     world.check_sound()
-    assert not quiet or not (world.errors() or world.refusals()), (world.errors()[:3], world.refusals(), world.log.read_text()[-3000:])
+    # One that five kills in a row hit is given up, as it should be. Those of this test may be tried more often.
+    errors = [line for line in world.errors() if "The server ended while it did this" not in line or '"kind":"test.' in line]
+    assert not quiet or not (errors or world.refusals()), (errors[:3], world.refusals(), world.log.read_text()[-3000:])
     return check_marks(world)
 
 
@@ -204,7 +206,8 @@ def test_random_kills(world):
     # A busy machine takes longer to get to as many.
     while time.monotonic() < end or (not enough() and time.monotonic() < end + 120):
         world.start(ready=choose.random() < 0.8)
-        time.sleep(choose.uniform(0, 0.7))
+        # There it also takes longer until a task begins and is wanted again.
+        time.sleep(choose.uniform(0, 0.7 if time.monotonic() < end else 3))
         world.kill()
         kills += 1
         # What was cut short several times in a row waits up to an hour.

@@ -136,6 +136,8 @@ class Torment:
         self.pulls, self.issues = [], 0
         self.people = [Person(self, n) for n in range(PEOPLE)]
         self.checked = set()
+        self.merged = 0
+        self.all = [self]
 
     def next_issue(self):
         """An issue, as the part for issues will make it."""
@@ -159,7 +161,8 @@ class Torment:
             w.git("bob", "push", "-q", w.url("bob/tool", "bob", "http"), "main", "main:stable", cwd=here)
             w.server.kill()
             until = time.monotonic() + SECONDS
-            while time.monotonic() < until:
+            # A busy machine takes longer to get to as many.
+            while time.monotonic() < until or (not is_enough(self.all) and time.monotonic() < until + 120):
                 self.round()
             self.start()
             self.check()
@@ -323,6 +326,13 @@ class Torment:
                 time.sleep(0.05)
 
 
+def is_enough(torments):
+    """Whether the kills of all together hit what they were meant for."""
+    def count(*words):
+        return sum(n for t in torments for word, n in t.counts.copy().items() if word.startswith(words))
+    return sum(t.merged for t in torments) > 5 and count("kills") > 5 and count("merges cut between Git and the record", "merges cut before Git moved the branch") > 0
+
+
 def main():
     if len(sys.argv) > 1:
         accounts.BINARY = Path(sys.argv[1]).resolve()
@@ -334,6 +344,8 @@ def main():
     try:
         with concurrent.futures.ThreadPoolExecutor(SIDE_BY_SIDE) as pool:
             torments = [Torment(top, n) for n in range(SIDE_BY_SIDE)]
+            for t in torments:
+                t.all = torments
             for one in [pool.submit(t.run) for t in torments]:
                 counts += one.result()
             merged = sum(t.merged for t in torments)
@@ -344,7 +356,7 @@ def main():
     for word, count in sorted(counts.items()):
         print(f"        {count:5} {word}")
     kills = sum(n for word, n in counts.items() if word.startswith("kills"))
-    assert merged > 5 and kills > 5 and counts["merges cut between Git and the record"] + counts["merges cut before Git moved the branch"] > 0, "too little happened to prove anything"
+    assert is_enough(torments), "too little happened to prove anything"
     print(f"ok      {kills} kills, {merged} merges, each of them whole and once")
 
 
