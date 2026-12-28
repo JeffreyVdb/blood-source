@@ -22,7 +22,7 @@ def page(w, path, who="ada"):
 
 
 def commits(w, repo):
-    return {c["subject"]: c for c in page(w, f"/ada/{repo}/graph")["commits"]}
+    return {c["subject"]: c for c in page(w, f"/ada/{repo}/graph?patient=1")["commits"]}
 
 
 def check(w):
@@ -37,7 +37,7 @@ def check(w):
 
 
 def check_history(w, repo, length):
-    answer = page(w, f"/ada/{repo}/graph")
+    answer = page(w, f"/ada/{repo}/graph?patient=1")
     at = {c["id"]: n for n, c in enumerate(answer["commits"])}
     assert len(at) == 28 and all(len(i) == length for i in at), len(at)
     for c in answer["commits"]:
@@ -47,14 +47,14 @@ def check_history(w, repo, length):
     assert answer["trunk"]["name"] == "main" and answer["trunk"]["is_tip"], answer["trunk"]
     named = {(r["kind"], r["name"]) for c in answer["commits"] for r in c.get("refs", [])}
     assert {("tag", "v1.0.0"), ("tag", "nightly"), ("branch", "x/<img/src=x/onerror=alert(1)>")} <= named, named
-    moved = page(w, f"/ada/{repo}/commits/branch/main/src/new%20name.txt")
+    moved = page(w, f"/ada/{repo}/commits/branch/main/src/new%20name.txt?patient=1")
     assert [c.get("path") for c in moved["commits"]][-1] == "old name.txt", moved["commits"]
     return {c["subject"]: c for c in answer["commits"]}
 
 
 def check_commit(w, repo, all_commits):
     one = all_commits["Change every kind of file at once"]
-    full = page(w, f"/ada/{repo}/commit/{one['id']}")
+    full = page(w, f"/ada/{repo}/commit/{one['id']}?patient=1")
     assert page(w, f"/ada/{repo}/commit/{one['id'][:12]}")["commit"]["id"] == one["id"]
     people = [t["person"]["name"] for t in full["commit"]["trailers"] if t.get("person")]
     assert people == ["Ada Fox", "Dana <img src=x onerror=alert(1)>", "Cleo Marsh"], people
@@ -103,12 +103,12 @@ def check_beside(w, repo, all_commits, length):
 
 
 def check_comparisons(w, repo, all_commits):
-    ahead = page(w, f"/ada/{repo}/compare/main...topic/ahead")
+    ahead = page(w, f"/ada/{repo}/compare/main...topic/ahead?patient=1")
     assert (ahead["ahead"], ahead["behind"], len(ahead["commits"]), ahead["diff"]["total"]) == (3, 0, 3, 1), ahead["ahead"]
     assert ahead["merge_base"] == all_commits["Say what is strange here"]["id"]
     alone = page(w, f"/ada/{repo}/compare/main...alone")
     assert alone["merge_base"] is None and alone["diff"] is None, alone["merge_base"]
-    ends = page(w, f"/ada/{repo}/compare/main..alone")
+    ends = page(w, f"/ada/{repo}/compare/main..alone?patient=1")
     assert ends["direct"] and ends["diff"]["total"] > 10, ends["direct"]
     strange = page(w, f"/ada/{repo}/compare/{urllib.parse.quote('x/<img/src=x/onerror=alert(1)>')}...main")
     assert strange["base"]["point"] and strange["behind"] == 1, strange["base"]
@@ -121,11 +121,11 @@ def check_pages(w):
     seen, address = [], "/ada/long/commits/branch/main"
     query = ""
     for _ in range(5):
-        answer = page(w, address + query)
+        answer = page(w, address + query + ("&" if query else "?") + "patient=1")
         seen += [c["id"] for c in answer["commits"]]
         query = "?at={at}&skip={skip}&order={order}".format(**answer["next"])
     assert len(seen) == len(set(seen)) == 500, len(seen)
-    branches = page(w, "/ada/long/branches?page=9")
+    branches = page(w, "/ada/long/branches?page=9&patient=1")
     assert (branches["total"], branches["items"][-1]["apart"] is not None) == (401, True) or branches["total"] > 400, branches["total"]
     first = page(w, "/ada/long/branches")["items"][0]
     assert first["name"] == "main" and first["apart"] is None, first
@@ -153,6 +153,6 @@ def check_deleted(w):
 
 def check_pictures(w):
     one = commits(w, "pictures")["Draw it again, and larger"]
-    files = {(f.get("new") or f["old"])["path"]: f for f in page(w, f"/ada/pictures/commit/{one['id']}")["diff"]["files"]}
+    files = {(f.get("new") or f["old"])["path"]: f for f in page(w, f"/ada/pictures/commit/{one['id']}?patient=1")["diff"]["files"]}
     assert files["stored.png"]["new"]["lfs"] and files["stored.png"]["new"]["size"] == 3_100_000, files["stored.png"]
     assert files["first.png"]["old"]["lfs"] and "lfs" not in files["first.png"]["new"], files["first.png"]
