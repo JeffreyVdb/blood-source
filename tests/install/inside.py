@@ -117,7 +117,7 @@ def the_worker_works(data=DATA, repositories=True):
     wait_until(lambda: worked() > before)
 
 
-def the_worker_is_locked_in(data=DATA, first=False):
+def the_worker_is_locked_in(data=DATA, first=False, repositories=False):
     """It reads the repositories, writes into work, and sees nothing else of the data. Not only what was there when it
     started: what appears later is out of its reach as well. `first` says that no other worker ran here before it."""
     wait_until(lambda: states()[1] == "active" and unit("MainPID", WORKER) != "0")
@@ -140,6 +140,18 @@ def the_worker_is_locked_in(data=DATA, first=False):
         run(*inside, "rm", data / "work/x")
         for path in (data / "x", data / "repositories/x", data / "repositories/zz/x", *(r / "x" for r in data.glob("repositories/*/*.git"))):
             run(*inside, "touch", path, ok=False)
+        # It finds the packs through links in its jobs. Those lead to what it can only read, and a second name for a file there
+        # is refused as well.
+        packs = list(data.glob("repositories/*/*.git/objects/pack/*.pack"))
+        assert packs or not repositories, "there is nothing to try it with"
+        for pack in packs:
+            link = data / "work/x"
+            run(*inside, "ln", "-s", pack, link)
+            run(*inside, "head", "-c", "4", link)
+            for attempt in (("dd", "if=/dev/null", f"of={link}", "conv=notrunc"), ("chmod", "u+w", link), ("touch", link), ("ln", pack, data / "work/y"), ("rm", pack)):
+                said = run(*inside, "env", "LC_ALL=C", *attempt, ok=False)
+                assert any(why in said.stdout for why in ("Read-only file system", "cross-device link", "Permission denied")), (attempt, said)
+            run(*inside, "rm", link)
     finally:
         for path in late:
             path.unlink()
@@ -1201,6 +1213,9 @@ def the_server_outlives_a_child_without_memory():
         run("systemctl", "reset-failed", "blood-source")
         run("systemctl", "restart", "blood-source")
         wait_until(lambda: served()[0] == 200)
+        # After a start the server looks after its repositories. If the kernel ended a Git of that as well, `doctor` would name
+        # the repository, and rightly. This waits until nothing is left to do.
+        owner(PROGRAM, "maintenance", "run")
         events = Path("/sys/fs/cgroup" + unit("ControlGroup")) / "memory.events"
         before = dict(line.split() for line in events.read_text().splitlines())["oom_kill"]
         # Git runs this one of its hooks by itself. There is no end of a line, so tail keeps everything.
@@ -1269,15 +1284,20 @@ def the_worker_comes_and_goes_with_the_server():
     """The version that brings it: added, stopped and started with the server, and removed."""
     old = OldState()
     old.bring_back()
-    # An upgrade that does not work: going back leaves the worker out.
-    said = install("broken-late", "--wait", "10", ok=False)
-    go_back(said)
-    wait_until(lambda: served()[0] == 200)
-    assert states() == ["active", "inactive"] and states("is-enabled")[1] == "disabled"
-    old.world.check()
+    # Two upgrades in a row that do not work: going back takes the worker away again, each time.
+    for release in ("broken-late", "broken-early"):
+        said = install(release, "--wait", "10", ok=False)
+        assert WORKER_UNIT.exists(), "the new version did not bring it"
+        go_back(said)
+        wait_until(lambda: served()[0] == 200)
+        assert states() == ["active", "inactive"] and not WORKER_UNIT.exists()
+        assert not list(Path("/etc/systemd/system").glob("*.wants/blood-source-worker*"))
+        assert not list(OWN.glob(f"previous/*/{WORKER}.service")), "it was kept as if it were of the old version"
+        old.world.check()
     install()
     assert states() == ["active", "active"] and states("is-enabled") == ["enabled", "enabled"]
     the_worker_works()
+    the_worker_is_locked_in(repositories=True)
     had = pids()
     install()
     assert pids() == had, "restarted for nothing"

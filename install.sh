@@ -512,7 +512,8 @@ keep_old_program() {
     install -d -m 0755 -o root -g root -- "$OWN" "$OWN/previous" "$PREVIOUS"
     place "$PROGRAM" "$PREVIOUS/blood-source" 0755
     for name in "${UNITS[@]}"; do
-        if [ -f "$UNIT_DIR/$name" ]; then place "$UNIT_DIR/$name" "$PREVIOUS/$name" 0644; fi
+        # An earlier try from the same version can have kept one that is not there now.
+        if [ -f "$UNIT_DIR/$name" ]; then place "$UNIT_DIR/$name" "$PREVIOUS/$name" 0644; else rm -f -- "${PREVIOUS:?}/$name"; fi
     done
 }
 
@@ -551,11 +552,12 @@ pick_up() {
 quoted() { printf '%q' "$1"; }
 
 how_to_go_back() {
-    local from previous backup data away="" stamp name said then=()
+    local from previous backup data away="" stamp name said then=() gone=()
     from=$(noted from_version) previous=$(noted previous) backup=$(noted backup) data=$(noted data)
-    # The version before may have had fewer services. Those that it did not have are not started for it.
+    # The version before may have had fewer services. Those that it did not have go: it could not run them, and the next
+    # upgrade would take them for its own.
     for name in "${UNITS[@]}"; do
-        if [ "$name" = "${UNITS[0]}" ] || [ -f "$previous/$name" ]; then then+=("$name"); fi
+        if [ "$name" = "${UNITS[0]}" ] || [ -f "$previous/$name" ]; then then+=("$name"); else gone+=("$UNIT_DIR/$name"); fi
     done
     say ""
     say "What is where:"
@@ -603,6 +605,7 @@ how_to_go_back() {
     for name in "${then[@]}"; do
         if [ -f "$previous/$name" ]; then say "  install -m 644 $(quoted "$previous/$name") $UNIT_DIR/$name"; fi
     done
+    if [ "${#gone[@]}" -gt 0 ]; then say "  rm -f ${gone[*]}"; fi
     say "  systemctl daemon-reload"
     say "  systemctl enable --now $(unit_names "${then[@]}")"
     say "  )"
