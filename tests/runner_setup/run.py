@@ -509,6 +509,11 @@ class Machine(unittest.TestCase):
         finally:
             self.finish(job, 120)
 
+    def check_podman_records(self):
+        store = f"{BASE}/home/.local/share/containers/storage"
+        for name in ("db.sql", "overlay-containers"):
+            self.assertEqual(sudo("readlink", f"{store}/{name}").stdout.strip(), f"{BASE}/state/runner/podman/{name}")
+
     def release(self, job, name="wait"):
         sudo("-u", NAME, "rm", f"{BASE}/home/runner/rooms/{job.id}/work/{name}", check=True)
 
@@ -787,9 +792,7 @@ class Installed(Machine):
         self.assertTrue(self.until(gone, 120), f"{getattr(self, 'seen', None)}\n{self.log()}")
 
     def test_fd_podmans_records_are_not_where_jobs_write(self):
-        store = f"{BASE}/home/.local/share/containers/storage"
-        for name in ("db.sql", "overlay-containers"):
-            self.assertEqual(sudo("readlink", f"{store}/{name}").stdout.strip(), f"{BASE}/state/runner/podman/{name}")
+        self.check_podman_records()
 
     def test_fe_a_job_cannot_fill_the_disk_for_logs(self):
         """The files that Podman makes for a container are on the disk for jobs."""
@@ -1292,34 +1295,77 @@ class Before(Machine):
         self.clear()
         self.assertEqual(left(), [])
 
+    def version_one(self):
+        """Install the files from 8644cf1c. Only the server address, name, hash and registration depend on this run."""
+        fixture = Path(__file__).with_name("v1")
+        state = f"{BASE}/state"
+        store = f"{BASE}/home/.local/share/containers/storage"
+        disk = f"{state}.disk"
+        mount = Path(UNITS[5]).name
+        # Keep the real account, mounts, registration and Podman database of this machine. Stop their writers first.
+        sudo("systemctl", "stop", NAME, f"{NAME}-jobs", check=True)
+        sudo("systemctl", "stop", f"{NAME}-fence", f"{TABLE}.slice", check=True)
+        sudo("rm", f"{BASE}/made-by-blood-source-runner-setup", UNITS[2], check=True)
+        sudo("usermod", "--comment", "", NAME, check=True)
+        for path, name in zip((*UNITS[:2], *UNITS[3:], f"{ETC}/containers.conf"),
+                              ("runner.service", "jobs.service", "runner.slice", "home.mount", "state.mount", "containers.conf"), strict=True):
+            sudo("install", "-m644", fixture / name, path, check=True)
+        sudo("systemctl", "daemon-reload", check=True)
+
+        def write(name, text):
+            command(["sudo", "-n", "tee", f"{ETC}/{name}"], input=text, text=True, check=True, stdout=subprocess.DEVNULL)
+
+        settings = (fixture / "runner.toml").read_text().replace("SERVER", self.server.url)
+        write("runner.toml", settings)
+        registration, = self.server.runners.values()
+        record = (fixture / "setup.json").read_text().replace("SERVER", self.server.url).replace("UUID", registration["uuid"])
+        write("setup.json", record.replace("HASH", hashlib.sha256(settings.encode()).hexdigest()))
+
+        # Version 1 had no reserve. Podman's records were files on home, and state was a sparse 1536 MiB disk.
+        for name in ("db.sql", "overlay-containers"):
+            path = f"{store}/{name}"
+            sudo("unlink", path, check=True)
+            sudo("mv", f"{state}/runner/podman/{name}", path, check=True)
+            self.assertNotEqual(sudo("test", "-L", path).returncode, 0)
+        sudo("rmdir", f"{state}/runner/podman", check=True)
+        sudo("rm", "-f", f"{BASE}/home/runner/reserve", check=True)
+        sudo("mv", f"{state}/runner", f"{BASE}/runner", check=True)
+        sudo("systemctl", "stop", mount, check=True)
+        sudo("truncate", "--size=0", disk, check=True)
+        sudo("truncate", "--size=1536M", disk, check=True)
+        uid, gid = (sudo("id", flag, NAME, check=True).stdout.strip() for flag in ("-u", "-g"))
+        sudo("mkfs.ext4", "-q", "-m", "0", "-E", f"root_owner={uid}:{gid}", disk, check=True)
+        sudo("systemctl", "start", mount, check=True)
+        sudo("chmod", "700", state, check=True)
+        sudo("mv", f"{BASE}/runner", state, check=True)
+        sudo("install", "-d", "-m700", "-o", NAME, "-g", NAME, f"{state}/run", f"{state}/shm", check=True)
+        self.assertLess(int(sudo("stat", "-c%b", disk, check=True).stdout) * 512, 1536 << 20)
+        sudo("nft", f"delete table inet {TABLE}; table inet {TABLE} {{ chain fence {{ }}; }}", check=True)
+        sudo("systemctl", "start", f"{NAME}-jobs", check=True)
+        sudo("chown", f"{NAME}:{NAME}", f"{GROUP}/cgroup.procs", check=True)
+        sudo("chmod", "644", f"{GROUP}/cgroup.procs", check=True)
+
     def test_an_installation_of_an_older_version(self):
-        """Its record names no parts, its account, table and directory do not say whose they are, and the service loads the rules."""
         before = world()
-
-        def age():
-            sudo("systemctl", "stop", NAME, f"{NAME}-fence", check=True)
-            record = json.loads(sudo("cat", f"{ETC}/setup.json", check=True).stdout)
-            del record["made_by"], record["parts"]
-            record["version"] = 1
-            subprocess.run(["sudo", "-n", "tee", f"{ETC}/setup.json"], input=json.dumps(record, separators=(",", ":")), text=True, check=True, stdout=subprocess.DEVNULL)
-            unit = sudo("cat", UNITS[0], check=True).stdout.replace(f"systemctl reload {NAME}-fence.service", f"{BASE}/program/blood-source runner fence --as-name {NAME}")
-            unit = "\n".join(line for line in unit.splitlines() if not line.startswith("Wants=bs-")).replace(f" {NAME}-fence.service", "")
-            subprocess.run(["sudo", "-n", "tee", UNITS[0]], input=unit + "\n", text=True, check=True, stdout=subprocess.DEVNULL)
-            sudo("rm", f"{BASE}/made-by-blood-source-runner-setup", UNITS[2], check=True)
-            sudo("usermod", "--comment", "", NAME, check=True)
-            sudo("nft", f"delete table inet {TABLE}; table inet {TABLE} {{ chain fence {{ }}; }}", check=True)
-            sudo("systemctl", "daemon-reload", check=True)
-            sudo("chown", NAME, f"{GROUP}/cgroup.procs")
-
-        self.set_up()
-        secret = sudo("sha256sum", f"{ETC}/secret").stdout
-        age()
+        self.set_up("--name", "shed")
+        job = lambda: self.job("echo working", labels=["ubuntu-latest"], body={"container": IMAGE})
+        self.assertEqual(job().end["result"], "success", self.log())
+        secret = sudo("sha256sum", f"{ETC}/secret", check=True).stdout
+        self.version_one()
         said = self.set_up(code=False)
         self.assertIn("already", said.stderr)
+        self.assertIn("one with 1.5 GiB for logs", said.stderr)
         self.assertEqual((sudo("sha256sum", f"{ETC}/secret").stdout, len(self.server.runners)), (secret, 1))
         self.assertTrue(json.loads(runner("check", "--json").stdout)["good"])
         self.assertIn("made by blood-source", sudo("nft", "list", "table", "inet", TABLE).stdout.lower())
-        age()
+        self.assertIn('log = "256m"', sudo("cat", f"{ETC}/runner.toml", check=True).stdout)
+        self.assertEqual(json.loads(sudo("cat", f"{ETC}/setup.json", check=True).stdout)["version"], 2)
+        self.assertEqual(sudo("stat", "-c%U %G %a", f"{GROUP}/cgroup.procs", check=True).stdout.strip(), f"root {NAME} 620")
+        self.assertGreaterEqual(int(sudo("stat", "-c%b", f"{BASE}/state.disk", check=True).stdout) * 512, 1536 << 20)
+        self.assertEqual(job().end["result"], "success", self.log())
+        self.check_podman_records()
+        # Removal also understands version 1 without an upgrade first.
+        self.version_one()
         said = runner("remove", "--yes")
         self.assertEqual((said.returncode, left(), self.server.runners), (0, [], {}), said.stderr)
         self.assertEqual(world(), before)

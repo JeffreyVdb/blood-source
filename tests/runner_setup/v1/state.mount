@@ -1,0 +1,13 @@
+# Written by "blood-source runner setup". All that jobs can write to, so that they cannot fill the disk of this machine.
+
+[Unit]
+Description=Disk for Blood Source: /var/lib/bs-runner-test/state
+
+[Mount]
+What=/var/lib/bs-runner-test/state.disk
+Where=/var/lib/bs-runner-test/state
+Type=ext4
+Options=loop,nosuid,nodev,noatime
+
+[Install]
+WantedBy=multi-user.target
