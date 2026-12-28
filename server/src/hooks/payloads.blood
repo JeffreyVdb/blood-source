@@ -425,7 +425,7 @@ priv fn release_of(c: Context) -> Vec<Parcel> needs { Sources } fails { bs.work.
     let action = match c.event.kind { "release.published" | "release.restored" => "published", "release.edited" => "updated", "release.deleted" => "deleted", _ => return [] }
     let .Some(r) = bs.releases.look_up(c.detail.release ?? 0)? else { return [] }
     if r.is_draft { return [] }
-    let files = bs.attachments.assets_of([r.id]) catch { bs.attachments.Failure.Work(e) => fail e, _ => [] }
+    let files = bs.attachments.assets_of([r.id]) catch { bs.attachments.Failure.Work(e) => fail e, _ => fail bs.work.Failure.NotFound }
     let shape = bs.web.releases.release_shape(c.repository, r, files, person(c.site, r.author_id)?, c.site)
     [parcel_of(c, "release", .None, [("action", json(action)), ("release", std.json.encode(shape))])]
 }
