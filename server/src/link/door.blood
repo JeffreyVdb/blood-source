@@ -135,22 +135,39 @@ priv fn lock_directory(directory: std.os.Fd) needs { std.sys.Fs, std.sys.Clock }
     }
 }
 
+/// When a server is killed while it starts a program, that has a copy of the socket until it runs. So one that
+/// answers is asked again for half a second. That is less than others wait for the lock.
+priv const GONE_TRIES: u64 = 12
+
+/// Whether somebody listens there. Without waiting: a server that is too busy to answer is a living one.
+priv fn is_answered(near: str, path: str) -> bool needs { std.sys.Net, std.os.Libc } fails { std.sys.IoError } {
+    match try std.os.unix_connect_nonblocking(near) {
+        .Ok(fd) => {
+            std.sys.Net.close_quiet(move fd)
+            true
+        },
+        .Err(e) => {
+            if e.code != std.os.EAGAIN && e.code != std.os.ECONNREFUSED { fail std.sys.io_of(e.code, path) }
+            e.code == std.os.EAGAIN
+        },
+    }
+}
+
 /// Removes a socket on which nobody listens. `near` is how to reach `path`.
-priv fn clear_leftover(near: str, path: str) needs { std.sys.Fs, std.sys.Net, std.os.Libc } fails { DoorError, std.sys.IoError } {
+priv fn clear_leftover(near: str, path: str) needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.os.Libc } fails { DoorError, std.sys.IoError } {
     let found = match try std.sys.Fs.stat(near) {
         .Ok(st) => st,
         .Err(e) => if e.kind is .NotFound { return } else { fail e },
     }
     if found.mode.to_u32() & FILE_TYPE != SOCKET { fail DoorError.NotASocket { path: path.clone() } }
-    // Without waiting: a server that is too busy to answer is a living one.
-    match try std.os.unix_connect_nonblocking(near) {
-        .Ok(fd) => {
-            std.sys.Net.close_quiet(move fd)
-            fail DoorError.InUse { path: path.clone() }
-        },
-        .Err(e) => if e.code == std.os.EAGAIN { fail DoorError.InUse { path: path.clone() } } else if e.code != std.os.ECONNREFUSED { fail std.sys.io_of(e.code, path) },
+    for attempt in 1..=GONE_TRIES {
+        if !is_answered(near, path)? {
+            std.sys.Fs.remove(near)?
+            return
+        }
+        if attempt < GONE_TRIES { std.time.sleep(std.time.millis(LOCK_PAUSE_MS)) }
     }
-    std.sys.Fs.remove(near)?
+    fail DoorError.InUse { path: path.clone() }
 }
 
 /// What comes after the last slash.
