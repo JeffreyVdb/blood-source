@@ -62,7 +62,7 @@ test "which trackers there can be" {
     for one in ["https://t.example", "http://t.example:81/a?b=c", "HTTPS://10.0.0.1/", "https://[::1]/x"] { assert is_good(Tracker { url: one.clone(), ..numbered() }) }
     for one in [
         "", "t.example", "ftp://t.example", "javascript:alert(1)", "https://", "https:///x", "https://a b", "https://t.example/\"x", "https://t.example/<b>", "https://u@t.example",
-        "https://é.example", "//t.example", " https://t.example", "https://{user}.example", "https://t.example/${"x".repeat(1_100)}",
+        "https://[/x", "https://host:port/x", "https://é.example", "//t.example", " https://t.example", "https://{user}.example", "https://t.example/${"x".repeat(1_100)}",
     ] { assert (try check_tracker(Tracker { url: one.clone(), ..numbered() })).err() == .Some(bs.work.Failure.Bad(.BadTrackerUrl)) }
     assert is_good(Tracker { format: "", ..numbered() })
     for one in ["https://t.example/x", "javascript:{index}", "https://{index}/", "https://t.example{index}/", "https://t.example/{index}'"] {

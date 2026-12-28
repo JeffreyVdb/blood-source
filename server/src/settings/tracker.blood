@@ -46,16 +46,11 @@ priv const MOST_OUTSIDE: u64 = 500
 priv fn is_address(text: str) -> bool {
     if text.len() > MOST_IN_ADDRESS { return false }
     for b in std.bytes.of_str(text) { if b <= ' ' || b >= 127 || b == '"' || b == '\'' || b == '<' || b == '>' || b == '`' || b == '\\' { return false } }
-    let low = std.text.ascii_lower_str(text)
-    let start: u64 = if low.starts_with("https://") { 8 } else if low.starts_with("http://") { 7 } else { return false }
-    let end = start
-    while end < text.len() && text.byte(end) != '/' && text.byte(end) != '?' && text.byte(end) != '#' {
-        // A placeholder there would let a text choose the host, and a name before `@` looks like one.
-        let b = text.byte(end)
-        if !std.text.is_ascii_alnum(b) && b != '.' && b != '-' && b != '_' && b != ':' && b != '[' && b != ']' { return false }
-        end += 1
-    }
-    end > start && std.text.is_ascii_alnum(text.byte(start)) || (end > start && text.byte(start) == '[')
+    // Fragments are useful for a tracker, but never sent to a webhook. Check the rest by the same rules.
+    let end = std.bytes.find_byte(text, 0, text.len(), '#')
+    // slice: the whole address is ASCII.
+    let .Some(place) = bs.hooks.read_url(text[0..end].clone()) else { return false }
+    std.text.is_ascii_alnum(place.host.byte(0)) || place.host.contains(":")
 }
 
 priv fn check_tracker(t: Tracker) fails { bs.work.Failure } {
