@@ -22,13 +22,14 @@ pub struct Hook {
     pub repository_id: Option<i64>,
     pub account_id: Option<i64>,
     pub name: str,
-    /// `forgejo`, `gitea` or `gogs`.
+    /// `forgejo`, `gitea` or `gogs`, or a service, see [[is_service]].
     pub kind: str,
     pub url: str,
-    /// `POST` or `GET`.
+    /// `POST` or `GET`. Of a service always `POST`, although Matrix is sent a `PUT`.
     pub method: str,
     /// `json` or `form`.
     pub content_type: str,
+    /// The secret of a service that needs a token is that token.
     pub has_secret: bool,
     pub has_authorization: bool,
     /// A JSON array of names of events, see [[Hook.wanted]].
@@ -44,6 +45,8 @@ pub struct Hook {
     /// Of the last delivery that is over: `done`, `failed`, or nothing yet.
     pub last_state: str,
     pub last_at: Option<i64>,
+    /// Of a service, see [[Hook.extras]].
+    pub options: str,
 }
 
 /// The events that it asked for, as they were sent.
@@ -66,6 +69,13 @@ pub struct Wish {
     pub events: Vec<str> = [],
     pub branch_filter: Option<str> = .None,
     pub is_active: Option<bool> = .None,
+    // Of a service, see [[Extras]].
+    pub target: Option<str> = .None,
+    pub thread: Option<str> = .None,
+    pub login: Option<str> = .None,
+    pub manifest: Option<str> = .None,
+    pub visibility: Option<str> = .None,
+    pub with_secrets: Option<bool> = .None,
 }
 
 /// One entry of the log.
@@ -78,6 +88,8 @@ pub struct Delivery {
     pub repeats: Option<str>,
     pub event: str,
     pub payload: str,
+    /// What the last try sent, if that is something else than the payload.
+    pub sent: str,
     /// `waiting`, `done` or `failed`.
     pub state: str,
     pub attempts: i64,
@@ -164,11 +176,11 @@ priv fn require_seeing(who: bs.access.Subject, home: Home) needs { sql.Db } fail
 
 /// The columns of [[Hook]] from `webhooks h`.
 priv fn columns() -> sql.Query {
-    sql"h.id, h.repository_id, h.account_id, h.name, h.kind, h.url, h.method, h.content_type, h.secret IS NOT NULL AS has_secret,
+    sql"h.id, h.repository_id, h.account_id, h.name, COALESCE(h.service, h.kind) AS kind, h.url, h.method, h.content_type, h.secret IS NOT NULL AS has_secret,
         h.authorization IS NOT NULL AS has_authorization, h.events, h.branch_filter, h.is_active, h.off_because,
         (SELECT a.name FROM accounts a WHERE a.id = h.created_by AND a.deleted_at IS NULL) AS maker, h.created_at, h.updated_at,
         COALESCE((SELECT d.state FROM webhook_deliveries d WHERE d.webhook_id = h.id AND d.state <> 'waiting' ORDER BY d.id DESC LIMIT 1), '') AS last_state,
-        (SELECT d.finished_at FROM webhook_deliveries d WHERE d.webhook_id = h.id AND d.state <> 'waiting' ORDER BY d.id DESC LIMIT 1) AS last_at"
+        (SELECT d.finished_at FROM webhook_deliveries d WHERE d.webhook_id = h.id AND d.state <> 'waiting' ORDER BY d.id DESC LIMIT 1) AS last_at, h.options"
 }
 
 priv fn at(home: Home) -> sql.Query {

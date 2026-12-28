@@ -42,11 +42,11 @@ pub fn follow_events() needs { Following } {
 
 /// A webhook that hears of a repository.
 @derive(sql.Row)
-priv struct Listener { id: i64, events: str, branch_filter: str }
+priv struct Listener { id: i64, kind: str, events: str, branch_filter: str }
 
 priv fn listeners(e: bs.events.Event) -> Vec<Listener> needs { sql.Db } fails { bs.work.Failure } {
     let .Some(repository) = e.repository_id else { return [] }
-    let all = bs.work.all<Listener>(sql"SELECT id, events, branch_filter FROM webhooks WHERE is_active = 1 AND since_event < ${e.id} AND (
+    let all = bs.work.all<Listener>(sql"SELECT id, COALESCE(service, kind) AS kind, events, branch_filter FROM webhooks WHERE is_active = 1 AND since_event < ${e.id} AND (
             repository_id = $repository OR account_id = (SELECT owner_id FROM repositories WHERE id = $repository)
             OR (repository_id IS NULL AND account_id IS NULL)) ORDER BY id")?
     // Without a wish for them, Git is not asked what a push brought.
@@ -75,29 +75,40 @@ priv fn follow(old: i64) -> bool needs { Following } fails { bs.work.Failure } {
             }
         }
         let parcels = try Payloads.of_event(e)
+        let quiet = if parcels is .Ok(all) { quiet_kinds(who, all) } else { [] }
         // Also if it failed: that is no end of the server.
         if e.id <= old { bs.tasks.leave(CONSUMER, e.id) catch { d => fail bs.work.Failure.Database(d) } }
         let some = parcels?
         if some.is_empty() { continue }
-        write_down_for(e.id, who, some)?
+        write_down_for(e.id, who, some, quiet)?
         open = 0
     }
     if open > 0 { bs.events.advance(CONSUMER, open) catch { e => fail bs.work.Failure.Database(e) } }
     events.len() == MOST_EVENTS
 }
 
-/// Writes down what the webhooks `who` get of the event `id`, and that it is done with.
-priv fn write_down_for(id: i64, who: [Listener], parcels: [Parcel]) needs { sql.Db, std.sys.Clock, bs.secrets.Secrets } fails { bs.work.Failure } {
+/// For each parcel, the kinds among those of `who` that have nothing to say about it. Read once for each kind.
+priv fn quiet_kinds(who: [Listener], parcels: [Parcel]) -> Vec<Vec<str>> {
+    let kinds: Vec<str> = []
+    for l in who { if is_service(l.kind) && !kinds.contains(l.kind) { kinds.push(l.kind.clone()) } }
+    [[k.clone() for k in kinds if !has_news(k, p)] for p in parcels]
+}
+
+/// Writes down what the webhooks `who` get of the event `id`, and that it is done with. `quiet` is of [[quiet_kinds]].
+priv fn write_down_for(id: i64, who: [Listener], parcels: [Parcel], quiet: Vec<Vec<str>>) needs { sql.Db, std.sys.Clock, bs.secrets.Secrets } fails { bs.work.Failure } {
     bs.work.write({ tx => provide { sql.InTx(tx) } {
-        for p in parcels {
+        for i in 0..parcels.len() {
+            let p = parcels[i]
             let payload: i64 = 0
             for one in who {
                 let hook = one.id
                 // It can be another one since Git was asked: gone, switched off, or off and on again, and then it hears
                 // of what comes after that.
-                let .Some(l) = bs.work.first<Listener>(sql"SELECT id, events, branch_filter FROM webhooks WHERE id = $hook AND is_active = 1 AND since_event < $id")? else { continue }
+                let .Some(l) = bs.work.first<Listener>(sql"SELECT id, COALESCE(service, kind) AS kind, events, branch_filter FROM webhooks
+                    WHERE id = $hook AND is_active = 1 AND since_event < $id")? else { continue }
                 if !is_wanted(wanted_by(l), p.event) { continue }
                 if p.ref is .Some(ref) && !passes(l.branch_filter, ref) { continue }
+                if quiet[i].contains(l.kind) { continue }
                 if payload == 0 { payload = add_payload(p.payload)? }
                 let _ = add_delivery(hook, .Some(id), .None, p.event, payload)?
             }

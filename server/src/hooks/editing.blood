@@ -9,24 +9,37 @@ priv fn usual() -> Hook {
     Hook {
         id: 0, repository_id: .None, account_id: .None, name: "", kind: "gitea", url: "", method: "POST", content_type: "json", has_secret: false,
         has_authorization: false, events: "[\"push\"]", branch_filter: "*", is_active: true, off_because: .None,
-        maker: .None, created_at: 0, updated_at: 0, last_state: "", last_at: .None,
+        maker: .None, created_at: 0, updated_at: 0, last_state: "", last_at: .None, options: "{}",
     }
 }
 
-/// `before` with what `w` changes. Fails if that makes no sense.
+/// `before` with what `w` changes, which was [[tidied]]. Fails if that makes no sense.
 priv fn wished(before: Hook, w: Wish) -> Hook fails { bs.work.Failure } {
     let h = before.clone()
     h.kind = w.kind.clone() ?? h.kind
+    // What was made for one kind says nothing to another.
+    let is_other = h.kind != before.kind && (is_service(h.kind) || is_service(before.kind))
+    if is_other {
+        h.method = "POST"
+        h.content_type = "json"
+        h.options = "{}"
+        if before.id != 0 && w.url is .None { h.url = "" }
+    }
     h.name = (w.name.clone() ?? h.name).trim()
     h.url = w.url.clone() ?? h.url
     h.method = std.text.ascii_upper_str(if w.method == .Some("") { "POST" } else { w.method.clone() ?? h.method })
     h.content_type = std.text.ascii_lower_str(if w.content_type == .Some("") { "json" } else { w.content_type.clone() ?? h.content_type })
     h.branch_filter = (w.branch_filter.clone() ?? h.branch_filter).trim()
     h.is_active = w.is_active ?? h.is_active
-    if !["forgejo", "gitea", "gogs"].any({ k => k == h.kind }) { fail bs.work.Failure.Bad(.HookKind { kind: sayable(h.kind) }) }
+    if !is_service(h.kind) && !["forgejo", "gitea", "gogs"].any({ k => k == h.kind }) { fail bs.work.Failure.Bad(.HookKind { kind: sayable(h.kind) }) }
     if h.name.len() > MOST_NAME || has_control(h.name) { fail bs.work.Failure.Bad(.BadHookName { most: MOST_NAME }) }
+    // What was meant for one server is not for another: the header, and a token. A secret that only signs stays.
+    let is_moved = is_other || (h.url != before.url && !(h.url == "" && usual_address(h.kind) == before.url))
+    h.has_authorization = if w.authorization is .Some(text) { text != "" } else { before.has_authorization && !is_moved }
+    h.has_secret = if w.secret is .Some(text) { text != "" } else { before.has_secret && !is_other && !(is_moved && has_token(h.kind)) }
+    if h.url == "" { h.url = usual_address(h.kind) }
     if read_url(h.url) is .None { fail bs.work.Failure.Bad(.BadHookUrl { most: MOST_URL }) }
-    if h.method != "POST" && (h.method != "GET" || h.kind == "gogs") { fail bs.work.Failure.Bad(.BadHookMethod) }
+    if !is_service(h.kind) && h.method != "POST" && (h.method != "GET" || h.kind == "gogs") { fail bs.work.Failure.Bad(.BadHookMethod) }
     if h.content_type != "json" && h.content_type != "form" { fail bs.work.Failure.Bad(.BadHookContentType) }
     if read_filter(h.branch_filter) is .None { fail bs.work.Failure.Bad(.BadHookFilter) }
     if (w.secret ?? "").len() > MOST_SECRET { fail bs.work.Failure.Bad(.BadHookSecret { most: MOST_SECRET }) }
@@ -39,6 +52,7 @@ priv fn wished(before: Hook, w: Wish) -> Hook fails { bs.work.Failure } {
         }
         h.events = std.json.encode(once)
     }
+    if is_service(h.kind) { fit_service(mut h, w, is_other || before.id == 0)? }
     h
 }
 
@@ -78,6 +92,9 @@ priv fn check_place(url: str, who: bs.access.Subject) needs { Wire, sql.Db } fai
     }
 }
 
+/// What stands in the columns `kind` and `service` for a kind. The first knows only three, see the migration 19.
+priv fn columns_of(kind: str) -> (str, Option<str>) { if is_service(kind) { ("gitea", .Some(kind.clone())) } else { (kind.clone(), .None) } }
+
 priv fn secret_of(id: i64) -> str { "webhook/$id/secret" }
 priv fn authorization_of(id: i64) -> str { "webhook/$id/authorization" }
 
@@ -99,6 +116,7 @@ priv fn tell_change(who: bs.access.Subject, home: Home, id: i64) needs { sql.Db,
 priv fn create_hook(who: bs.access.Subject, home: Home, wish: Wish) -> Hook needs { sql.Db, std.sys.Clock, bs.secrets.Vault, Wire } fails { bs.work.Failure } {
     // Before the name is looked up: nobody else makes the server ask for names.
     require_managing(who, home)?
+    let wish = tidied(wish.kind ?? "", wish)
     let h = wished(usual(), wish)?
     check_place(h.url, who)?
     bs.work.write({ tx => provide { sql.InTx(tx) } {
@@ -107,10 +125,11 @@ priv fn create_hook(who: bs.access.Subject, home: Home, wish: Wish) -> Hook need
         if there >= MOST_HOOKS.to_i64() { fail bs.work.Failure.Conflict(.TooMany { what: .Webhooks, most: MOST_HOOKS }) }
         let (repository, account): (Option<i64>, Option<i64>) = match home { .Repository(r) => (.Some(r), .None), .Account(a) => (.None, .Some(a)), .Server => (.None, .None) }
         let now = bs.db.now()
-        let id = bs.work.insert(sql"INSERT INTO webhooks (repository_id, account_id, name, kind, url, method, content_type, events, branch_filter, is_active,
+        let (kind, service) = columns_of(h.kind)
+        let id = bs.work.insert(sql"INSERT INTO webhooks (repository_id, account_id, name, kind, service, options, url, method, content_type, events, branch_filter, is_active,
                 since_event, created_by, created_at, updated_at)
-            VALUES ($repository, $account, ${h.name}, ${h.kind}, ${h.url}, ${h.method}, ${h.content_type}, ${h.events}, ${h.branch_filter}, ${h.is_active},
-                (SELECT COALESCE(max(id), 0) FROM events), ${who.account_id()}, $now, $now) RETURNING id")?
+            VALUES ($repository, $account, ${h.name}, $kind, $service, ${h.options}, ${h.url}, ${h.method}, ${h.content_type}, ${h.events}, ${h.branch_filter},
+                ${h.is_active}, (SELECT COALESCE(max(id), 0) FROM events), ${who.account_id()}, $now, $now) RETURNING id")?
         let secret = sealed(wish.secret ?? "", secret_of(id))?
         let authorization = sealed(wish.authorization ?? "", authorization_of(id))?
         let _ = bs.work.run(sql"UPDATE webhooks SET secret = unhex($secret), authorization = unhex($authorization) WHERE id = $id")?
@@ -122,6 +141,7 @@ priv fn create_hook(who: bs.access.Subject, home: Home, wish: Wish) -> Hook need
 priv fn change_hook(who: bs.access.Subject, home: Home, id: i64, wish: Wish) -> Hook needs { sql.Db, std.sys.Clock, bs.secrets.Vault, Wire } fails { bs.work.Failure } {
     require_managing(who, home)?
     let seen = find_hook(home, id)?
+    let wish = tidied(wish.kind ?? seen.kind, wish)
     let first = wished(seen, wish)?
     // One whose address stays can be switched off or renamed wherever it leads by now.
     if first.url != seen.url { check_place(first.url, who)? }
@@ -132,13 +152,14 @@ priv fn change_hook(who: bs.access.Subject, home: Home, id: i64, wish: Wish) -> 
         // Somebody else changed it in between, to an address that was not looked at here.
         if h.url != before.url && h.url != first.url { fail bs.work.Failure.Busy }
         let now = bs.db.now()
-        let _ = bs.work.run(sql"UPDATE webhooks SET name = ${h.name}, kind = ${h.kind}, url = ${h.url}, method = ${h.method}, content_type = ${h.content_type},
+        let (kind, service) = columns_of(h.kind)
+        let _ = bs.work.run(sql"UPDATE webhooks SET name = ${h.name}, kind = $kind, service = $service, options = ${h.options}, url = ${h.url}, method = ${h.method}, content_type = ${h.content_type},
             events = ${h.events}, branch_filter = ${h.branch_filter}, is_active = ${h.is_active}, updated_at = $now WHERE id = $id")?
         if wish.secret is .Some(text) {
             let secret = sealed(text, secret_of(id))?
             let _ = bs.work.run(sql"UPDATE webhooks SET secret = unhex($secret) WHERE id = $id")?
-        }
-        if wish.authorization is .Some(_) || h.url != before.url {
+        } else if before.has_secret && !h.has_secret { let _ = bs.work.run(sql"UPDATE webhooks SET secret = NULL WHERE id = $id")? }
+        if wish.authorization is .Some(_) || (before.has_authorization && !h.has_authorization) {
             let authorization = sealed(wish.authorization ?? "", authorization_of(id))?
             let _ = bs.work.run(sql"UPDATE webhooks SET authorization = unhex($authorization) WHERE id = $id")?
         }

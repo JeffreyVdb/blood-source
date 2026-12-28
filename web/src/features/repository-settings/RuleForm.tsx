@@ -17,7 +17,7 @@ import {
 import { createSettingsForm } from '../settings/form';
 import { repoApi } from './api';
 import { ListedField } from './ListedField';
-import { doorBody, linesOf, listedIn, whoOf, type Door, type Who } from './rules';
+import { doorBody, keysIn, linesOf, listedIn, whoOf, type Door, type Who } from './rules';
 import { Tick } from './Tick';
 
 /** What a new rule begins with, as the server does: pushes and merges by whoever may write. */
@@ -28,10 +28,12 @@ const FRESH: BranchRule = {
   enable_push_whitelist: false,
   push_whitelist_usernames: [],
   push_whitelist_teams: [],
+  push_whitelist_deploy_keys: false,
   enable_force_push: false,
   enable_force_push_allowlist: false,
   force_push_allowlist_usernames: [],
   force_push_allowlist_teams: [],
+  force_push_allowlist_deploy_keys: false,
   enable_deletion: false,
   enable_deletion_allowlist: false,
   deletion_allowlist_usernames: [],
@@ -79,6 +81,7 @@ type Field =
   | 'free-files'
   | `who-${Door}`
   | `listed-${Door}`
+  | `keys-${Door}`
   | (typeof SWITCHES)[number];
 
 /** A rule for one branch or for all whose names fit a pattern. */
@@ -100,7 +103,10 @@ export function RuleForm(props: {
       if (!/^\d{1,3}$/.test(values.approvals.trim() || '0'))
         return { at: 'approvals', text: t.enterNumber };
       const empty = ALL_DOORS.find(
-        (door) => values[`who-${door}`] === 'listed' && listed(values, door).length === 0,
+        (door) =>
+          values[`who-${door}`] === 'listed' &&
+          listed(values, door).length === 0 &&
+          values[`keys-${door}`] !== 'on',
       );
       return empty && { at: `who-${empty}`, text: t.enterSomebody };
     },
@@ -109,7 +115,12 @@ export function RuleForm(props: {
         ...Object.assign(
           {},
           ...ALL_DOORS.map((door) =>
-            doorBody(door, values[`who-${door}`] as Who, listed(values, door)),
+            doorBody(
+              door,
+              values[`who-${door}`] as Who,
+              listed(values, door),
+              values[`keys-${door}`] === 'on',
+            ),
           ),
         ),
         ...Object.fromEntries(SWITCHES.map((name) => [name, values[name] === 'on'])),
@@ -302,6 +313,13 @@ function WhoField(props: {
           label={t.listOf({ what: props.label })}
           listed={listedIn(props.rule, props.door)}
         />
+        <Show when={keysIn(props.rule, props.door) !== undefined}>
+          <Tick
+            name={`keys-${props.door}`}
+            on={keysIn(props.rule, props.door) === true}
+            words={t.alsoKeys}
+          />
+        </Show>
       </Show>
     </div>
   );

@@ -339,6 +339,7 @@ The same four pages stand in the settings of a repository, of an organisation an
 
 - `hook` and `delivery` look as at [our own addresses](COMPATIBILITY.md), where changes go too. A secret is never in an answer, only `has_secret` and `has_authorization`.
 - `off_because` says why the server switched a webhook off, and `maker` who answers for it. The page shows both, and what switching it on again means.
+- The form asks first who gets it. `kinds.ts` says which fields each service has, and a test compares its list with `server/src/hooks/services.blood`.
 - While something is about to be sent, the pages ask again every 2 seconds, as long as they can be seen.
 - The answer of a receiver is what a stranger wrote. It is shown in a `<pre>`, as text, and is not even formatted. Only our own request gets a line for each value.
 - What people can ask for is in `events.ts`. A test compares it with `server/src/hooks/events.blood`, also what comes along with what.

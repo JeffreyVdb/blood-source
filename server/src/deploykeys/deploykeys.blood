@@ -1,0 +1,221 @@
+/// Deploy keys: an SSH key that opens exactly one repository and belongs to nobody, for a machine that fetches or
+/// pushes. docs/SSH.md says what they may do.
+///
+/// `bs.access` decides with [[bs.access.Subject.DeployKey]], from the row in `deploy_keys`. Somebody answers for each
+/// key: who added it, or switched it on last. When they may not administer the repository any more, it is switched off,
+/// as a webhook is.
+namespace bs.deploykeys
+
+@derive(sql.Row, Eq, Show)
+pub struct DeployKey {
+    pub id: i64,
+    pub repository_id: i64,
+    pub title: str,
+    /// Such as `ssh-ed25519`, and the key in base64.
+    pub kind: str,
+    pub content: str,
+    /// As `ssh-keygen -l` shows it.
+    pub fingerprint: str,
+    pub can_write: bool,
+    pub is_active: bool,
+    /// Why the server switched it off: `maker`. `None` if it is on, or if somebody switched it off.
+    pub off_because: Option<str>,
+    pub created_by: Option<i64>,
+    /// The name of the account that answers for it.
+    pub maker: Option<str>,
+    pub created_at: i64,
+    pub last_used_at: Option<i64>,
+}
+
+/// What to add.
+@derive(Eq, Show)
+pub struct New {
+    /// Empty: the comment of the key.
+    pub title: str = "",
+    /// What a .pub file has.
+    pub line: str,
+    pub can_write: bool = false,
+}
+
+/// How many one repository can have.
+pub const MOST_KEYS: u64 = 50
+priv const MOST_IN_TITLE: u64 = 100
+
+pub service DeployKeys {
+    /// The newest first. For administrators of the repository, also while it is archived.
+    fn list(who: bs.access.Subject, repository: i64, page: bs.db.Page) -> bs.db.Listed<DeployKey> fails { bs.work.Failure };
+    fn get(who: bs.access.Subject, repository: i64, id: i64) -> DeployKey fails { bs.work.Failure };
+    /// The one with this fingerprint.
+    fn with_fingerprint(who: bs.access.Subject, repository: i64, fingerprint: str) -> Option<DeployKey> fails { bs.work.Failure };
+    fn add(who: bs.access.Subject, repository: i64, new: New) -> DeployKey fails { bs.work.Failure };
+    /// Whoever switches it on answers for it from then on.
+    fn switch(who: bs.access.Subject, repository: i64, id: i64, is_active: bool) -> DeployKey fails { bs.work.Failure };
+    fn delete(who: bs.access.Subject, repository: i64, id: i64) fails { bs.work.Failure };
+}
+
+pub layer DeployKeys.Live: DeployKeys needs { sql.Db, std.sys.Clock, bs.secrets.Secrets } {
+    fn list(who: bs.access.Subject, repository: i64, page: bs.db.Page) -> bs.db.Listed<DeployKey> fails { bs.work.Failure } {
+        require_seeing(who, repository)?
+        let total = bs.work.number(sql"SELECT count(*) FROM deploy_keys WHERE repository_id = $repository")?
+        let items = bs.work.all<DeployKey>(sql"SELECT ${columns()} FROM deploy_keys d WHERE d.repository_id = $repository
+            ORDER BY d.id DESC LIMIT ${page.size().to_i64()} OFFSET ${page.offset().to_i64()}")?
+        bs.db.Listed { items, total }
+    }
+    fn get(who: bs.access.Subject, repository: i64, id: i64) -> DeployKey fails { bs.work.Failure } {
+        require_seeing(who, repository)?
+        find(repository, id)?
+    }
+    fn with_fingerprint(who: bs.access.Subject, repository: i64, fingerprint: str) -> Option<DeployKey> fails { bs.work.Failure } {
+        require_seeing(who, repository)?
+        bs.work.first<DeployKey>(sql"SELECT ${columns()} FROM deploy_keys d WHERE d.repository_id = $repository AND d.fingerprint = $fingerprint")?
+    }
+    fn add(who: bs.access.Subject, repository: i64, new: New) -> DeployKey fails { bs.work.Failure } {
+        bs.work.write({ tx => provide { sql.InTx(tx) } { add_in(who, repository, new)? } })?
+    }
+    fn switch(who: bs.access.Subject, repository: i64, id: i64, is_active: bool) -> DeployKey fails { bs.work.Failure } {
+        bs.work.write({ tx => provide { sql.InTx(tx) } { switch_in(who, repository, id, is_active)? } })?
+    }
+    fn delete(who: bs.access.Subject, repository: i64, id: i64) fails { bs.work.Failure } {
+        bs.work.write({ tx => provide { sql.InTx(tx) } {
+            let _ = bs.work.allowed(who, repository, .AdminRepository)?
+            if bs.work.run(sql"DELETE FROM deploy_keys WHERE id = $id AND repository_id = $repository")? == 0 { fail bs.work.Failure.NotFound }
+            tell_change(repository, id, who.account_id())?
+        } })?
+    }
+}
+
+priv fn require_seeing(who: bs.access.Subject, repository: i64) needs { sql.Db } fails { bs.work.Failure } {
+    let _ = bs.work.allowed(who, repository, .AdminRepository) catch {
+        bs.work.Failure.Refused(.Archived) => return,
+        e => fail e,
+    }
+}
+
+priv fn columns() -> sql.Query {
+    sql.frag("d.id, d.repository_id, d.title, d.kind, d.content, d.fingerprint, d.can_write, d.is_active, d.off_because, d.created_by,
+        (SELECT a.name FROM accounts a WHERE a.id = d.created_by AND a.deleted_at IS NULL) AS maker, d.created_at, d.last_used_at")
+}
+
+priv fn find(repository: i64, id: i64) -> DeployKey needs { sql.Db } fails { bs.work.Failure } {
+    let found = bs.work.first<DeployKey>(sql"SELECT ${columns()} FROM deploy_keys d WHERE d.id = $id AND d.repository_id = $repository")?
+    match move found { .Some(k) => k, .None => fail bs.work.Failure.NotFound }
+}
+
+@derive(Copy, std.Json)
+priv struct Told { deploy_key: i64 }
+
+priv fn tell_change(repository: i64, id: i64, by: Option<i64>) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    bs.work.tell("deploy-key.changed", repository, by, std.json.encode(Told { deploy_key: id }))?
+}
+
+priv fn add_in(who: bs.access.Subject, repository: i64, new: New) -> DeployKey needs { sql.Db, std.sys.Clock, bs.secrets.Secrets } fails { bs.work.Failure } {
+    let _ = bs.work.allowed(who, repository, .AdminRepository)?
+    let key = bs.keys.parse(new.line) catch { why => fail bs.work.Failure.Bad(why.code()) }
+    let title = new.title.trim().clone()
+    let checked = try bs.accounts.check_text(.KeyTitle, title, MOST_IN_TITLE)
+    if checked is .Err(p) { fail bs.work.Failure.Bad(p.code()) }
+    if title.is_empty() { title = bs.accounts.tidy_text(key.comment, MOST_IN_TITLE) }
+    if title.is_empty() { title = key.kind.clone() }
+    if bs.work.number(sql"SELECT count(*) FROM deploy_keys WHERE repository_id = $repository")? >= MOST_KEYS.to_i64() {
+        fail bs.work.Failure.Conflict(.TooMany { what: .DeployKeys, most: MOST_KEYS })
+    }
+    let print = bs.keys.fingerprint(key)
+    if bs.work.number(sql"SELECT count(*) FROM ssh_keys WHERE fingerprint = $print")? > 0 { fail bs.work.Failure.Bad(.DeployKeyTaken) }
+    let now = bs.db.now()
+    let _ = bs.work.run_unique(sql"INSERT INTO deploy_keys (repository_id, title, kind, content, fingerprint, can_write, created_by, created_at)
+        VALUES ($repository, $title, ${key.kind}, ${key.content}, $print, ${new.can_write}, ${who.account_id()}, $now)", .Bad(.DeployKeyExists))?
+    let id = bs.work.number(sql"SELECT id FROM deploy_keys WHERE repository_id = $repository AND fingerprint = $print")?
+    tell_change(repository, id, who.account_id())?
+    find(repository, id)?
+}
+
+priv fn switch_in(who: bs.access.Subject, repository: i64, id: i64, is_active: bool) -> DeployKey needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let _ = bs.work.allowed(who, repository, .AdminRepository)?
+    let before = find(repository, id)?
+    let _ = bs.work.run(sql"UPDATE deploy_keys SET is_active = $is_active, off_because = NULL WHERE id = $id")?
+    if is_active && !before.is_active { let _ = bs.work.run(sql"UPDATE deploy_keys SET created_by = ${who.account_id()} WHERE id = $id")? }
+    if is_active != before.is_active { tell_change(repository, id, who.account_id())? }
+    find(repository, id)?
+}
+
+// For sshd and sessions. They ask nobody for permission.
+
+/// The numbers of deploy keys for sshd, the record of pushes and `bs.identify`, which know keys by one number: this, and
+/// the id of the row. No account ever gets so many keys.
+pub const FIRST: i64 = 1_000_000_000_000
+
+pub fn is_number(key: i64) -> bool { key >= FIRST }
+pub fn DeployKey.number(k: DeployKey) -> i64 { FIRST + k.id }
+
+pub fn has(fingerprint: str) -> bool needs { sql.Db } fails { bs.accounts.Problem } {
+    bs.db.number(sql"SELECT EXISTS (SELECT 1 FROM deploy_keys WHERE fingerprint = $fingerprint)")? != 0
+}
+
+/// The row with a number from [[DeployKey.number]].
+pub fn by_number(key: i64) -> Option<DeployKey> needs { sql.Db } fails { bs.accounts.Problem } {
+    if !is_number(key) { return .None }
+    let id = key - FIRST
+    bs.db.first<DeployKey>(sql"SELECT ${columns()} FROM deploy_keys d WHERE d.id = $id")?
+}
+
+/// One of the rows of a key, for sshd: it only wants to know whether to let it in. The one that was used last, so that
+/// nobody can take the place of its owner by adding the same public key elsewhere.
+pub fn for_sshd(fingerprint: str, kind: str, content: str) -> Option<DeployKey> needs { sql.Db } fails { bs.accounts.Problem } {
+    bs.db.first<DeployKey>(sql"SELECT ${columns()} FROM deploy_keys d WHERE d.fingerprint = $fingerprint AND d.kind = $kind AND d.content = $content
+        AND d.is_active = 1 ORDER BY d.last_used_at IS NULL, d.last_used_at DESC, d.id LIMIT 1")?
+}
+
+/// The row of a key in one repository.
+pub fn in_repository(repository: i64, fingerprint: str) -> Option<DeployKey> needs { sql.Db } fails { bs.accounts.Problem } {
+    bs.db.first<DeployKey>(sql"SELECT ${columns()} FROM deploy_keys d WHERE d.repository_id = $repository AND d.fingerprint = $fingerprint")?
+}
+
+/// Whether the key opens its repository now: it is on, and whoever answers for it may still administer the repository.
+pub fn does_open(k: DeployKey) -> bool needs { sql.Db } fails { bs.accounts.Problem } {
+    if !k.is_active { return false }
+    let .Some(maker) = k.created_by else { return true }
+    bs.hooks.may_still(maker, .Repository(k.repository_id)) catch { e => fail bs.accounts.Problem.Database(e) }
+}
+
+/// Whether the key with this id may push to `repository` now.
+pub fn may_push(id: i64, repository: i64) -> bool needs { sql.Db } fails { bs.accounts.Problem } {
+    let .Some(k) = by_number(FIRST + id)? else { return false }
+    k.repository_id == repository && k.can_write && does_open(k)?
+}
+
+@derive(sql.Row, Copy)
+priv struct Person { id: i64 }
+
+/// The person whose sessions those with this key are: who answers for it, or the owner of the repository.
+pub fn person_behind(key: i64) -> Option<i64> needs { sql.Db } fails { bs.accounts.Problem } {
+    let id = key - FIRST
+    let found = bs.db.first<Person>(sql"SELECT COALESCE(a.owner_id, a.id) AS id FROM deploy_keys d JOIN repositories r ON r.id = d.repository_id
+        JOIN accounts a ON a.id = COALESCE(d.created_by, r.owner_id) WHERE d.id = $id")?
+    if found is .Some(person) { .Some(person.id) } else { .None }
+}
+
+/// Notes that the key was used, at most once in 5 minutes. A failure stops nobody.
+pub fn note_use(k: DeployKey) needs { sql.Db, std.sys.Clock } {
+    let now = bs.db.now()
+    if k.last_used_at is .Some(at) && at > now - 5 * bs.db.MINUTE { return }
+    let _ = (try bs.db.run(sql"UPDATE deploy_keys SET last_used_at = $now WHERE id = ${k.id}")).ok()
+}
+
+@derive(sql.Row, Copy)
+priv struct Made { id: i64, repository_id: i64, maker: i64 }
+
+/// Switches those off whose maker may no longer administer the repository. For `bs.makers`.
+pub fn check_makers(which: bs.hooks.Those, by: Option<i64>) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let where = match which {
+        .At(.Repository(id)) => sql"d.repository_id = $id",
+        .At(_) => return,
+        .MadeBy(account) => sql"d.created_by IN (SELECT id FROM accounts WHERE id = $account OR owner_id = $account)",
+    }
+    for k in sql"SELECT d.id, d.repository_id, d.created_by AS maker FROM deploy_keys d WHERE d.is_active = 1 AND d.created_by IS NOT NULL AND $where
+        ORDER BY d.id".query_as<Made>()?
+    {
+        if bs.hooks.may_still(k.maker, .Repository(k.repository_id))? { continue }
+        let _ = sql"UPDATE deploy_keys SET is_active = 0, off_because = 'maker' WHERE id = ${k.id}".exec()?
+        let _ = bs.events.record("deploy-key.changed", .Some(k.repository_id), by, .None, std.json.encode(Told { deploy_key: k.id }))?
+    }
+}
