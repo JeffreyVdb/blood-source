@@ -186,7 +186,7 @@ def finish_marks(world, quiet=True):
     wait(lambda: not world.query("SELECT 1 FROM tasks"), what=lambda: world.query("SELECT * FROM tasks"))
     assert world.stop()[0] == 0
     world.check_sound()
-    assert not quiet or not (world.errors() or world.refusals()), world.log.read_text()[-3000:]
+    assert not quiet or not (world.errors() or world.refusals()), (world.errors()[:3], world.refusals(), world.log.read_text()[-3000:])
     return check_marks(world)
 
 
@@ -433,7 +433,7 @@ def test_commands(world):
     world.start()
     wait(lambda: world.task("test.never")[0] == "failed")
     listed = world.command("tasks", "list", "--json")
-    assert {s["kind"]: s["rule"] for s in listed["schedules"]} == {"cleanup": "@every 1h", "merge.sweep": "@every 5m", "pack-all": None, "test.hourly": "@every 1h", "test.nightly": "30 2 * * *"}, listed
+    assert {s["kind"]: s["rule"] for s in listed["schedules"]} == {"cleanup": "@every 1h", "large-files": "@every 24h", "merge.sweep": "@every 5m", "pack-all": None, "test.hourly": "@every 1h", "test.nightly": "30 2 * * *"}, listed
     assert [(t["kind"], t["state"], t["last_error"]) for t in listed["tasks"]] == [("test.never", "failed", "It never works.")]
     number = listed["tasks"][0]["id"]
     assert "It never works." in world.command("tasks", "list", "--failed") and "tasks run" in world.command("tasks", "show", number)
@@ -465,7 +465,7 @@ def test_the_release(world):
     world.program = BINARY
     world.start()
     wait(lambda: world.query("SELECT runs FROM schedules WHERE kind = 'cleanup'") == [(1,)])
-    assert [s["kind"] for s in world.command("tasks", "list", "--json")["schedules"]] == ["cleanup", "merge.sweep", "pack-all"]
+    assert [s["kind"] for s in world.command("tasks", "list", "--json")["schedules"]] == ["cleanup", "large-files", "merge.sweep", "pack-all"]
     assert world.command("doctor", "--json")["ok"]
     assert world.stop()[0] == 0
 

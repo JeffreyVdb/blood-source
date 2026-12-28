@@ -1172,15 +1172,23 @@ def rights_survive_kills(w):
 def copying_goes_one_way(w):
     """Only `bs.repositories.pass` may let commits go from one repository into another, besides making a fork."""
     root = Path(__file__).resolve().parents[2] / "server" / "src"
-    found = []
+    found, files = [], []
     for file in sorted(root.rglob("*.blood")):
         if file.name.endswith("_tests.blood"):
             continue
         for line in file.read_text(encoding="utf-8").splitlines():
             if re.search(r"VersionControl\.(fetch|copy_branch)\(|Copies\.bring\(|\bbeside = ", line) and not line.strip().startswith("//"):
                 found.append((str(file.relative_to(root)), "pass(" in line))
+        # Large files count from the moment that their rows are there, so this has to be asked in the same transaction.
+        text = file.read_text(encoding="utf-8")
+        for call in re.finditer(r"bs\.lfs\.(share_all|bring_files)\(", text):
+            before = text[:call.start()]
+            begun = before.rfind("sql.InTx(tx)")
+            files.append((str(file.relative_to(root)), begun >= 0 and re.search(r"\badmit(ted)?\(", before[begun:]) is not None))
     # Making a fork, asking Git about two repositories without copying anything, and the two that pass.
     assert found == [("forks/forks.blood", True), ("merges/opening.blood", False), ("merges/passing.blood", True), ("repositories/forking.blood", False)], found
+    # Making a fork is its own transaction, which reads anew who may see the original.
+    assert files == [("forks/forks.blood", True), ("merges/passing.blood", True), ("repositories/forking.blood", False)], files
 
 
 # At the same moment
