@@ -1,0 +1,127 @@
+/// The token of a job at every address there is: what it gets, and above all what it does not. The rules are in
+/// `bs.access`; this finds the address that asks the wrong question.
+namespace bs.web
+
+/// The token of a job of `bob/$name` that is running.
+priv fn worker(t: Town, name: str, may_write: bool, permissions: str) -> Who needs { csqlite.Sys, std.sys.Clock, bs.secrets.Secrets } fails { bs.accounts.Problem } {
+    provide { bs.store.Database(t.db) } {
+        let id = bs.db.number(sql"SELECT id FROM repositories WHERE name = $name")?
+        Who { header: "Authorization", value: "Bearer ${bs.fixtures.job(id, may_write, permissions)?.1}" }
+    }
+}
+
+/// Where the account of jobs differs from a writer, although both may read or ask: what a job gets.
+priv fn differs() -> Vec<(str, u16)> {
+    [
+        // Whatever lets a run have more, or takes away what it did, is for people.
+        ("DELETE /actions/runs/{run}", 403),
+        ("POST /actions/runs/{run}/approve", 403),
+        ("POST /actions/runs/{run}/rerun", 403),
+        ("POST /actions/runs/{run}/rerun-failed-jobs", 403),
+        ("POST /actions/runs/{run}/jobs/{job}/rerun", 403),
+        ("POST /actions/jobs/{job}/rerun", 403),
+        ("PUT /actions/workflows/{workflow}/enable", 403),
+        ("PUT /actions/workflows/{workflow}/disable", 403),
+    ]
+}
+
+/// What a job gets at the addresses that are not about a repository, where that is not what a stranger gets.
+priv fn elsewhere() -> Vec<(str, u16)> {
+    [
+        // Who it is, which many scripts ask first. There is no address of anybody in it.
+        ("GET /api/v1/user", 200), ("GET /api/v1/user/settings", 200), ("GET /api/blood-source/v1/session", 200), ("GET /api/blood-source/v1/page/user/settings", 200),
+        // Its own repository and its own run, and nothing else.
+        ("GET /api/v1/actions/run", 200),
+        ("GET /api/v1/user/repos", 200), ("GET /api/blood-source/v1/deleted-repositories", 200),
+        // Lists of what belongs to the account: they are empty.
+        ("GET /api/v1/user/projects", 200), ("GET /api/blood-source/v1/waiting", 200), ("GET /api/blood-source/v1/page/issues", 200),
+        ("GET /api/blood-source/v1/page/pulls", 200), ("GET /api/blood-source/v1/page/user/waiting", 200),
+        // A page with nothing in it but its name.
+        ("GET /api/blood-source/v1/page/org/create", 200),
+        // The first page is for people.
+        ("GET /api/blood-source/v1/page/", 404),
+    ]
+}
+
+/// Asks as jobs of `home` at all addresses about repositories, or about issues. Bob owns `other` too, and both are private.
+priv fn check_job(t: Town, home: str, other: str, about_issues: bool) needs { Machine } fails { bs.accounts.Problem, http.RouteConflict } {
+    let (writer, reader, nothing) = (worker(t, home, true, "null")?, worker(t, home, false, "null")?, worker(t, home, true, "{}")?)
+    let table = if about_issues { issue_decisions() } else { repository_decisions() }
+    let wrong: Vec<str> = []
+    for r in all_routes() {
+        if !is_about_repository(r) || is_about_issues(r) != about_issues { continue }
+        let (name, method, body) = (line_of(r), http.method_name(r.method), body_for(r))
+        let .Some((_, _, _, for_writer, _)) = table.find({ d => d.0 == name }) else { continue }
+        // The private repository of the same owner: not one byte says that it is there.
+        let never = send(t, writer, method, place_of(t, "never", r)?, body)?
+        let away = send(t, writer, method, place_of(t, other, r)?, body)?
+        if away.status != 404 || away.text() != never.text() { wrong.push("$name tells a job of another repository: ${away.status} ${away.text()}") }
+        // One that may do nothing learns nothing, and one that only reads changes nothing.
+        let here = place_of(t, home, r)?
+        let none = send(t, nothing, method, here, body)?
+        if none.status < 400 { wrong.push("$name answers ${none.status} to a job without permissions: ${none.text()}") }
+        if !is_reading(r) {
+            let got = send(t, reader, method, here, body)?
+            if got.status < 400 && name != "POST /rendered" { wrong.push("$name answers ${got.status} to a job that only reads") }
+        }
+        let want = for_writer
+        if differs().find({ d => d.0 == name }) is .Some((_, other)) { want = other }
+        // What changes something is tried in tests/actions/run.py.
+        if !is_reading(r) && want < 400 { continue }
+        let got = send(t, writer, method, here, body)?
+        if got.status != want { wrong.push("$name answers ${got.status} to a job, not $want: ${got.text()}") }
+    }
+    if !wrong.is_empty() { std.test.fail_msg(std.text.join(wrong, "\n")) }
+    assert wrong.is_empty()
+}
+
+test "a job gets what a writer gets in its repository, and administers nothing" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("web")?
+        defer { tmp.close()? }
+        let store = bs.store.open(tmp.join("data")?, .{ readers: 1 })?
+        defer bs.store.Store.close(move store)
+        check_job(settle_village(store.handle(), tmp.join("data")?)?.town, "vault", "shed", false)?
+    }
+}
+
+test "a job gets what a writer gets about issues" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("web")?
+        defer { tmp.close()? }
+        let store = bs.store.open(tmp.join("data")?, .{ readers: 1 })?
+        defer bs.store.Store.close(move store)
+        let t = settle_village(store.handle(), tmp.join("data")?)?.town
+        for name in ["talk", "whisper"] { furnish_issues(t, name, true)? }
+        check_job(t, "talk", "whisper", true)?
+    }
+}
+
+test "a job is a stranger to accounts, organisations and the site" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("web")?
+        defer { tmp.close()? }
+        let store = bs.store.open(tmp.join("data")?, .{ readers: 1 })?
+        defer bs.store.Store.close(move store)
+        let v = settle_village(store.handle(), tmp.join("data")?)?
+        let t = v.town
+        let job = worker(t, "vault", true, "null")?
+        let table = decisions()
+        let wrong: Vec<str> = []
+        for r in all_routes() {
+            if is_about_repository(r) { continue }
+            let name = "${http.method_name(r.method)} ${r.path}"
+            let .Some((_, for_stranger, _)) = table.find({ d => d.0 == name }) else { continue }
+            let path = r.path.replace("{owner}", "bob").replace("{repo}", "thing").replace("{username}", "bob").replace("{org}", "hidden").replace("{id}", "999").replace("{uuid}", "0a1b2c3d-0000-4000-8000-000000000000").replace("{token}", "999")
+                .replace("{name}", "SOME_NAME").replace("{section}", "repos").replace("{kind}", "cleanup").replace("{task}", "git_gc_repos")
+            let want = for_stranger
+            let known = elsewhere().find({ d => d.0 == name })
+            if known is .Some((_, other)) { want = other }
+            let got = send(t, job, http.method_name(r.method), path, match r.method { .Get => "", _ => ANY_BODY.clone() })?
+            // Which refusal it is does not matter: it has an account, so it is not asked to sign in.
+            if got.status != want && (want < 400 || got.status < 400) { wrong.push("$name answers ${got.status} to a job, not $want: ${got.text()}") }
+        }
+        if !wrong.is_empty() { std.test.fail_msg(std.text.join(wrong, "\n")) }
+        assert wrong.is_empty()
+    }
+}

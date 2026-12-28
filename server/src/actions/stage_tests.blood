@@ -43,11 +43,14 @@ priv layer Sent: bs.hooks.Payloads {
     }
 }
 
-priv layer At_: Site { fn url() -> str { "https://git.example.org" } }
+priv layer At_: Site {
+    fn url() -> str { "https://git.example.org" }
+    fn artifact_days() -> i64 { 90 }
+}
 
 /// To provide together with `csqlite.Open("", .{ access: .Memory })` and a [[Shelf]].
-priv bundle Props = { std.sys.MemFs, bs.fixtures.Live, std.Log.Null, Language.Real, At_, Sent }
-priv bundle Scene = { bs.fixtures.World, std.Log, Language, Site, bs.hooks.Payloads, Sources }
+priv bundle Props = { std.sys.MemFs, bs.fixtures.Live, std.Log.Null, Language.Real, At_, Sent, bs.fixtures.NoLogs }
+priv bundle Scene = { bs.fixtures.World, std.Log, Language, Site, bs.hooks.Payloads, Sources, bs.logs.Logs }
 
 /// The people of every scene: who owns the repository, who may write to it, and who may only read it.
 @derive(Copy)

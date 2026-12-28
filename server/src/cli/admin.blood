@@ -24,6 +24,8 @@ email addresses, tokens, SSH keys and memberships. Agents that were deleted with
 their person come back too. What others have taken meanwhile stays theirs, and
 the answer names it."#)
     Restore(AdminRestoreArguments),
+    @cli.Command(help: "Decide which machines do the jobs of Actions")
+    Runner(AdminRunnerArguments),
 }
 
 @derive(cli.Command)
@@ -174,6 +176,7 @@ priv fn admin(globals: Globals, a: AdminArguments) -> Exit needs { Machine } fai
         },
         .Deleted(output) => admin_deleted(globals, output)?,
         .Restore(r) => admin_one(globals, .Restore { name: r.name.clone(), number: r.number, new_name: r.as.clone() }, r.output)?,
+        .Runner(r) => admin_runner(globals, r)?,
     }
 }
 
@@ -207,6 +210,8 @@ priv fn admin_one(globals: Globals, task: bs.admin.Task, output: Output) -> Exit
         .Token(t) => answer(t, output)?,
         .Key(k) => answer(k, output)?,
         .Restored(r) => answer(r, output)?,
+        .OneRunner(r) => answer(r, output)?,
+        .RunnerCode(c) => answer(c, output)?,
         _ => fail no_sense(),
     }
     .Fine
@@ -295,7 +300,7 @@ priv fn do_here(config: bs.config.Config, task: bs.admin.Task) -> bs.admin.Answe
     }
     let store = bs.store.open(config.data, .{ readers: 1 }) catch { e => fail store_refused(e) }
     let done = provide { bs.secrets.Secrets.Live, bs.store.Database(store.handle()) } {
-        provide { bs.admin.Local, bs.maintenance.Orders.Live } { bs.admin.run(task, config.public_url) }
+        provide { bs.logs.Memory.Live, bs.logs.Logs.On(bs.store.Layout.new(config.data)), bs.admin.Local, bs.maintenance.Orders.Live } { bs.admin.run(task, config.public_url) }
     }
     let is_new = store.migrated().from == 0
     bs.store.Store.close(move store)

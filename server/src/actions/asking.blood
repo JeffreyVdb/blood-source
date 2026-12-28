@@ -37,6 +37,8 @@ pub service Actions {
     fn job(who: bs.access.Subject, repository: i64, number: i64, attempt: i64, place: i64) -> JobShown fails { bs.work.Failure };
     fn steps(who: bs.access.Subject, repository: i64, number: i64, attempt: i64, place: i64) -> Vec<Step> fails { bs.work.Failure };
     fn annotations(who: bs.access.Subject, repository: i64, number: i64, attempt: i64, place: i64) -> Vec<Annotation> fails { bs.work.Failure };
+    /// What the steps wrote to `GITHUB_STEP_SUMMARY`: Markdown of whoever wrote the workflow, or "".
+    fn summary(who: bs.access.Subject, repository: i64, number: i64, attempt: i64, place: i64) -> str fails { bs.work.Failure };
     fn cancel(who: bs.access.Subject, repository: i64, number: i64) fails { bs.work.Failure };
     fn cancel_job(who: bs.access.Subject, repository: i64, number: i64, place: i64) fails { bs.work.Failure };
     fn again(who: bs.access.Subject, repository: i64, number: i64, what: Again) fails { bs.work.Failure };
@@ -51,7 +53,7 @@ pub service Actions {
 pub layer Actions.Live: Actions needs { sql.Db, std.sys.Clock, std.Log, Language, Sources, bs.hooks.Payloads } {
     fn set_on(who: bs.access.Subject, repository: i64, on: bool) fails { bs.work.Failure } { switch(who, repository, on)? }
     fn is_on(who: bs.access.Subject, repository: i64) -> bool fails { bs.work.Failure } {
-        let _ = bs.work.allowed(who, repository, .ReadRepository)?
+        let _ = bs.work.allowed(who, repository, .ReadActions)?
         is_switched_on(repository)?
     }
     fn workflows(who: bs.access.Subject, repository: i64) -> Vec<Flow> fails { bs.work.Failure } {
@@ -97,7 +99,12 @@ pub layer Actions.Live: Actions needs { sql.Db, std.sys.Clock, std.Log, Language
     fn annotations(who: bs.access.Subject, repository: i64, number: i64, attempt: i64, place: i64) -> Vec<Annotation> fails { bs.work.Failure } {
         let _ = may_read(who, repository)?
         let j = job_placed(run_numbered(repository, number)?, attempt, place)?
-        bs.work.all<Annotation>(sql"SELECT step, level, title, message, path, line FROM annotations WHERE job_id = ${j.log_of} ORDER BY id")?
+        annotations_of(j.log_of)?
+    }
+    fn summary(who: bs.access.Subject, repository: i64, number: i64, attempt: i64, place: i64) -> str fails { bs.work.Failure } {
+        let _ = may_read(who, repository)?
+        let j = job_placed(run_numbered(repository, number)?, attempt, place)?
+        if bs.work.first<Summary>(sql"SELECT content FROM summaries WHERE job_id = ${j.log_of}")? is .Some(s) { s.content.clone() } else { "" }
     }
     fn cancel(who: bs.access.Subject, repository: i64, number: i64) fails { bs.work.Failure } {
         bs.work.write({ tx => provide { sql.InTx(tx) } {
@@ -143,6 +150,9 @@ pub layer Actions.Live: Actions needs { sql.Db, std.sys.Clock, std.Log, Language
     }
 }
 
+@derive(sql.Row)
+priv struct Summary { content: str }
+
 @derive(std.Json)
 priv struct Switched { changed: Vec<str>, has_actions: bool }
 
@@ -162,7 +172,7 @@ priv fn switch(who: bs.access.Subject, repository: i64, on: bool) needs { sql.Db
 }
 
 priv fn give_trust(repository: i64, account: i64, by: i64) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
-    if account == bs.runners.account() || bs.work.number(sql"SELECT count(*) FROM accounts WHERE id = $account AND deleted_at IS NULL")? == 0 { fail bs.work.Failure.NotFound }
+    if account == bs.access.ACTIONS || bs.work.number(sql"SELECT count(*) FROM accounts WHERE id = $account AND deleted_at IS NULL")? == 0 { fail bs.work.Failure.NotFound }
     let _ = bs.work.run(sql"INSERT INTO action_trust (repository_id, account_id, trusted_by, created_at) VALUES ($repository, $account, $by, ${bs.db.now()})
         ON CONFLICT (repository_id, account_id) DO NOTHING")?
 }
@@ -194,7 +204,7 @@ priv fn start_by_hand(who: bs.access.Subject, repository: i64, s: Start) -> i64 
     if s.from_job is .Some(job) {
         cause = bs.work.first<Cause>(sql"SELECT j.run_id, r.depth FROM jobs j JOIN runs r ON r.id = j.run_id WHERE j.id = $job AND j.repository_id = $repository AND j.state = 'running'")?
         if cause is .None { fail bs.work.Failure.Refused(.Permission) }
-    } else if by == bs.runners.account() { fail bs.work.Failure.Refused(.Permission) }
+    } else if by == bs.access.ACTIONS { fail bs.work.Failure.Refused(.Permission) }
     let depth = if cause is .Some(c) { c.depth + 1 } else { 0 }
     if depth > MOST_DEPTH { fail bs.work.Failure.Forbidden(.RunsTooDeep { most: MOST_DEPTH }) }
     let f = flow_named(repository, s.workflow)?

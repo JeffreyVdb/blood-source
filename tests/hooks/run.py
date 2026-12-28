@@ -662,8 +662,11 @@ class Guard(Case):
         for name, id in hooks.items():
             for path in ("", "/" + self.log(w, id)[0]["uuid"]):
                 w.ask("bob", "GET", f"{HOOKS}/{id}/deliveries{path}", want=200)
-        self.assertIn("redirect to http://example.com/é", self.log(w, hooks["even"])[0]["problem"])
-        self.assertIn("redirect to http://example.comx/é", self.log(w, hooks["odd"])[0]["problem"])
+        for name, text in [("even", "redirect to http://example.com/é"), ("odd", "redirect to http://example.comx/é")]:
+            # While it is sent again, there is no problem.
+            while text not in self.log(w, hooks[name])[0]["problem"]:
+                self.assertLess(time.monotonic(), until, self.log(w, hooks[name])[0])
+                time.sleep(0.02)
         [tight] = w.ask("bob", "GET", f"{HOOKS}/{hooks['tight']}/deliveries", want=200)
         self.assertEqual({k: v for k, v in tight["response"]["headers"].items() if k.startswith("x-")}, {"x-tight": "é", "x-none": ""})
         self.assertIsNone(self.log(w, hooks["broken"])[0]["response"])

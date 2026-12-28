@@ -1,0 +1,39 @@
+/// Runners of Actions, for `blood-source admin runner`.
+namespace bs.admin
+
+/// The account or the repository that somebody named, or the whole server.
+priv fn runner_home(who: bs.access.Subject, whose: Option<str>) -> bs.runners.Home needs { Needs } fails { Refused, bs.accounts.Problem } {
+    let .Some(name) = whose else { return .Server }
+    if name.contains("/") {
+        let found = bs.maintenance.named(.Some(name.clone())) catch { e => fail explain(.Database(e)) }
+        let .Some(id) = found.get_view(0) else { fail no_repository(name, "A deleted one has no runners.") }
+        return .Repository(id.to_owned())
+    }
+    .Account(account_called(who, name)?.id)
+}
+
+priv fn show_runner(r: bs.runners.Runner) -> Runner needs { sql.Db, std.sys.Clock } fails { bs.accounts.Problem } {
+    let whose: Option<str> = match r.home() {
+        .Server => .None,
+        .Account(id) => sql"SELECT name FROM accounts WHERE id = $id".scalar_opt<str>() catch { e => fail bs.accounts.Problem.Database(e) },
+        .Repository(id) => sql"SELECT a.name || '/' || r.name FROM repositories r JOIN accounts a ON a.id = r.owner_id WHERE r.id = $id".scalar_opt<str>() catch { e => fail bs.accounts.Problem.Database(e) },
+    }
+    Runner {
+        id: r.id, name: r.name.clone(), state: r.state.clone(), whose, is_paused: r.is_paused, is_online: r.is_online(bs.db.now()), labels: r.label_list(),
+        system: r.system.clone(), processor: r.processor.clone(), version: r.version.clone(), address: r.address.clone(), tailnet_name: r.tailnet_name.clone(),
+        created_at: time_text(r.created_at), last_seen_at: if r.last_seen_at is .Some(at) { .Some(time_text(at)) } else { .None },
+    }
+}
+
+/// `id` is the runner that was named, if one was.
+priv fn no_runner(f: bs.work.Failure, id: Option<i64>) -> Refused {
+    match f {
+        .NotFound => Refused {
+            what: if id is .Some(n) { "There is no runner with the number $n." } else { "There is no such runner." },
+            next: "\"blood-source admin runner list\" shows all of them.", misused: true,
+        },
+        .Database(e) => explain(.Database(e)),
+        .Busy => explain(.Busy),
+        _ => Refused { what: f.code().message(), next: "Nothing was changed. \"blood-source admin runner list\" shows how things are.", misused: true },
+    }
+}

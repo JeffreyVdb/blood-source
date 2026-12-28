@@ -2,7 +2,7 @@
 namespace bs.actions
 
 /// What the work of the tasks may use.
-pub bundle Working = { sql.Db, std.sys.Clock, std.Log, bs.vcs.Engine, bs.hooks.Payloads, Language, Sources, Site }
+pub bundle Working = { sql.Db, std.sys.Clock, std.Log, bs.vcs.Engine, bs.hooks.Payloads, Language, Sources, Site, bs.logs.Logs }
 
 priv const RETRY_MS: i64 = 1000
 /// How many rows are looked at in one go. The rest is there a minute later.
@@ -27,11 +27,12 @@ pub fn begin() needs { sql.Db, std.sys.Clock } fails { sql.Error } {
     let _ = sql"UPDATE jobs SET beat_at = ${bs.db.now()} WHERE state = 'running' AND calls IS NULL".exec()?
 }
 
-priv fn keep_deadlines() needs { sql.Db, std.sys.Clock, bs.vcs.Engine } fails { bs.work.Failure } {
+priv fn keep_deadlines() needs { sql.Db, std.sys.Clock, bs.vcs.Engine, bs.logs.Logs } fails { bs.work.Failure } {
     let now = bs.db.now()
     let own = sql"state = 'running' AND calls IS NULL"
     // A runner that was asked to stop and does not, is not waited for.
     end_all(sql"$own AND cancel_at < ${now - ENDING_MS}", .Cancelled, "")?
+    end_all(without_runner(), .Failure, "lost")?
     end_all(sql"$own AND max(COALESCE(beat_at, 0), COALESCE(claimed_at, 0)) < ${now - LOST_MS}", .Failure, "lost")?
     end_all(sql"$own AND COALESCE(started_at, claimed_at) + timeout_ms < ${now - GRACE_MS}", .Failure, "too-long")?
     end_all(sql"state = 'waiting' AND ready_at < ${now - WAIT_MS}", .Cancelled, "no-runner")?
@@ -47,18 +48,34 @@ priv fn keep_deadlines() needs { sql.Db, std.sys.Clock, bs.vcs.Engine } fails { 
     } })?
 }
 
-/// Ends each of these jobs in a transaction of its own, if it is still one of them.
-priv fn end_all(which: sql.Query, result: Outcome, reason: str) needs { sql.Db, std.sys.Clock, bs.vcs.Engine } fails { bs.work.Failure } {
+/// Ends each of these jobs, if it is still one of them.
+priv fn end_all(which: sql.Query, result: Outcome, reason: str) needs { sql.Db, std.sys.Clock, bs.vcs.Engine, bs.logs.Logs } fails { bs.work.Failure } {
     for id in bs.work.ids(sql"SELECT id FROM jobs WHERE $which ORDER BY id LIMIT $MOST_AT_ONCE")? {
         if bs.vcs.Engine.is_halted() { return }
-        // A sign may have come while the others were ended.
-        let now_ = rows_where(sql"id = $id AND $which")?
-        if now_.is_empty() { continue }
-        let kept: Option<i64> = if now_[0].state == "running" { close_log(id, .None)? } else { .None }
-        bs.work.write({ tx => provide { sql.InTx(tx) } {
-            let rows = rows_where(sql"id = $id AND $which")?
-            if !rows.is_empty() && kept is .Some(n) { let _ = bs.work.run(sql"UPDATE jobs SET log_lines = $n WHERE id = $id")? }
-            if !rows.is_empty() && load_run(rows[0].run_id)? is .Some(r) { let _ = end_job(r, rows[0], result, if reason == "" { rows[0].reason } else { reason }, "")? }
-        } })?
+        end_one(id, which, result, reason)?
     }
+}
+
+/// In a transaction of its own.
+priv fn end_one(id: i64, which: sql.Query, result: Outcome, reason: str) needs { sql.Db, std.sys.Clock, bs.logs.Logs } fails { bs.work.Failure } {
+    // A sign may have come while the others were ended.
+    let now_ = rows_where(sql"id = $id AND $which")?
+    if now_.is_empty() { return }
+    let was_running = now_[0].state == "running"
+    let kept: Option<i64> = if was_running { close_what_is_there(id) } else { .None }
+    bs.work.write({ tx => provide { sql.InTx(tx) } {
+        // Once its log is closed there is no way back, also if the runner was heard in between.
+        let rows = if was_running { rows_where(sql"id = $id AND state = 'running'")? } else { rows_where(sql"id = $id AND $which")? }
+        if !rows.is_empty() && kept is .Some(n) { let _ = bs.work.run(sql"UPDATE jobs SET log_lines = $n WHERE id = $id")? }
+        if !rows.is_empty() && load_run(rows[0].run_id)? is .Some(r) { let _ = end_job(r, rows[0], result, if reason == "" { rows[0].reason } else { reason }, "")? }
+    } })?
+}
+
+/// Jobs of runners that were removed.
+priv fn without_runner() -> sql.Query { sql"state = 'running' AND calls IS NULL AND runner_id IN (SELECT id FROM runners WHERE deleted_at IS NOT NULL)" }
+
+/// Ends the jobs of a runner that was removed as lost. After the transaction that removed it: the tokens of these jobs are worth nothing from that
+/// one on, and what is not ended here [[keep_deadlines]] finds within a minute.
+pub fn runner_gone(runner: i64) needs { sql.Db, std.sys.Clock, bs.logs.Logs } fails { bs.work.Failure } {
+    for id in bs.work.ids(sql"SELECT id FROM jobs WHERE runner_id = $runner AND state = 'running' ORDER BY id")? { end_one(id, without_runner(), .Failure, "lost")? }
 }

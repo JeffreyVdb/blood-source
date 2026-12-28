@@ -41,8 +41,9 @@ priv struct Batch { first: i64, lines: Vec<Vec<std.json.Value>> }
 priv struct Stored { next: i64, cancel: bool }
 
 priv fn append(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal } {
-    let job = bs.web.job_of(call)? ?? fail bs.web.refuse(401, .BadCredentials)
-    if bs.web.number(call, "id")? != job.id { fail bs.web.missing() }
+    let (secret, id) = (bs.web.runner.bearer(call)?, bs.web.number(call, "id")?)
+    if !bs.web.from_work(try bs.runs.Desk.is_token_of(secret, id))? { fail bs.web.refuse(401, .BadCredentials) }
+    let job = bs.web.from_work(try bs.runs.Desk.holder(secret))? ?? fail bs.web.refuse(409, .JobDone)
     let sent = bs.web.read_large_json<Batch>(mut call, MOST_SENT)?
     let next = from_logs(try bs.logs.Logs.append(job.id, sent.first, read_batch(sent.lines)?))?
     if !sent.lines.is_empty() { bs.store.Bell.ring(bs.store.NEW_LINES) }

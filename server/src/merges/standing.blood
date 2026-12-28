@@ -25,7 +25,7 @@ pub enum Trouble {
 }
 
 priv fn standing_of(who: bs.access.Subject, repository: i64, number: i64) -> Standing needs { Parts } fails { bs.work.Failure } {
-    let r = open_to(who, repository, .ReadRepository)?
+    let r = open_to(who, repository, .ReadMerges)?
     let m = fresh(numbered(repository, number)?)?
     let out = Standing { blocks: [], is_override: false, checks: [], files: [] }
     if m.merged_at is .Some(_) { out.blocks.push(.MergeRequestMerged) } else if !m.is_open() { out.blocks.push(.MergeRequestClosed) }

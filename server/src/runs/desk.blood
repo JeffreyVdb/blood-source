@@ -1,0 +1,151 @@
+/// Where runners get their jobs and say what becomes of them: between the addresses in `bs.web.runner`, the engine in `bs.actions`, and
+/// the secrets in `bs.values`. Who the runner is was found out before; whose token it is, is asked here.
+///
+/// Secrets leave the server at this one place, in the answer of [[Desk.claim]]. They are in no error and in no log.
+namespace bs.runs
+
+/// What a job says at its end.
+@derive(Eq, Show)
+pub struct End {
+    pub result: str,
+    pub outputs: Vec<(str, str)> = [],
+    pub steps: Vec<bs.actions.Step> = [],
+    /// How many lines its log has.
+    pub lines: i64 = 0,
+    pub remarks: bs.actions.Remarks = bs.actions.Remarks {},
+}
+
+pub service Desk {
+    /// Sleeps until there is a job for this runner, for at most `ms`, and answers whether there is one. Ask [[Waiting]] first.
+    fn wait(r: bs.runners.Runner, ms: i64) -> bool fails { bs.work.Failure };
+    /// A job for the runner, or none. The answer is JSON, as docs/ACTIONS.md says under "The answer to claim", with the token and the secrets
+    /// in it. The same `claim` gets the same job, until that has begun, and another token.
+    fn claim(r: bs.runners.Runner, claim: str) -> Option<str> fails { bs.work.Failure };
+    /// The job with this token, as long as it is running and may do anything at all.
+    fn holder(secret: str) -> Option<bs.artifacts.Job> fails { bs.work.Failure };
+    /// Whether `secret` is the token of this job, also when the job is over.
+    fn is_token_of(secret: str, job: i64) -> bool fails { bs.work.Failure };
+    /// The next three answer whether the job is to end, and fail with `Conflict` if it is over.
+    fn start(job: i64) -> bool fails { bs.work.Failure };
+    fn report(job: i64, steps: Vec<bs.actions.Step>, annotations: Vec<bs.actions.Annotation>) -> bool fails { bs.work.Failure };
+    fn beat(job: i64) -> bool fails { bs.work.Failure };
+    /// Saying the same twice is no mistake.
+    fn finish(job: i64, end: End) fails { bs.work.Failure };
+}
+
+pub layer Desk.Live: Desk needs { bs.actions.Engine, bs.store.Bell, bs.vcs.Engine, bs.secrets.Secrets, bs.values.Values } {
+    fn wait(r: bs.runners.Runner, ms: i64) -> bool fails { bs.work.Failure } { bs.actions.wait_for_job(r.id, ms)? }
+    fn claim(r: bs.runners.Runner, claim: str) -> Option<str> fails { bs.work.Failure } {
+        let token = "${bs.identify.JOB_PREFIX}${bs.secrets.new_text()}"
+        let .Some(p) = bs.actions.claim(r.id, claim, bs.secrets.stored(token))? else { return .None }
+        .Some(told(p, token, caches_of(p.job)?, bs.values.Values.for_job(p.repository, p.is_outside)?, labels_of(p.job)?))
+    }
+    fn holder(secret: str) -> Option<bs.artifacts.Job> fails { bs.work.Failure } {
+        let .Some(id) = bs.values.from_accounts(try bs.identify.running_job(secret))? else { return .None }
+        bs.work.first<bs.artifacts.Job>(sql"SELECT id, run_id AS run, repository_id AS repository, attempt FROM jobs WHERE id = $id")?
+    }
+    fn is_token_of(secret: str, job: i64) -> bool fails { bs.work.Failure } {
+        let found = bs.values.from_accounts(try bs.identify.job_with(secret))?
+        found is .Some(t) && t.job == job
+    }
+    fn start(job: i64) -> bool fails { bs.work.Failure } { bs.actions.start(job)? }
+    fn report(job: i64, steps: Vec<bs.actions.Step>, annotations: Vec<bs.actions.Annotation>) -> bool fails { bs.work.Failure } { bs.actions.report_steps(job, steps, annotations)? }
+    fn beat(job: i64) -> bool fails { bs.work.Failure } { bs.actions.beat(job)? }
+    fn finish(job: i64, end: End) fails { bs.work.Failure } {
+        let result = bs.actions.Outcome.parse(end.result) ?? fail bs.work.Failure.Bad(.BadJobReport)
+        if end.outputs.len() > MOST_OUTPUTS { fail bs.work.Failure.Bad(.BadJobReport) }
+        // The last of the same name counts, as in a file for outputs.
+        let last: Map<str, str> = Map.new()
+        for o in end.outputs { last.insert(o.0.clone(), o.1.clone()) }
+        bs.actions.finish(job, result, object([(name.clone(), std.json.encode(value)) for (name, value) in last.entries()]), end.steps, end.lines, end.remarks)?
+    }
+}
+
+priv const MOST_OUTPUTS: u64 = 1000
+
+@derive(sql.Row)
+priv struct Labels { labels: str }
+
+priv fn labels_of(job: i64) -> Vec<str> needs { sql.Db } fails { bs.work.Failure } {
+    if bs.work.first<Labels>(sql"SELECT labels FROM jobs WHERE id = $job")? is .Some(j) { words(j.labels) } else { [] }
+}
+
+/// A JSON object of names and JSON.
+priv fn object(fields: Vec<(str, str)>) -> str { "{${std.text.join(["${std.json.encode(f.0)}:${f.1}" for f in fields], ",")}}" }
+
+priv fn told(p: bs.actions.Package, token: str, c: Caches, v: bs.values.ForJob, labels: Vec<str>) -> str {
+    let (secrets, missing) = handed_down(p.passing, v.secrets)
+    let unreadable = v.unreadable.clone()
+    for name in missing { unreadable.push(name.clone()) }
+    // Each job has these, also one that got no secrets: its token is what it may do anyway.
+    for name in ["GITHUB_TOKEN", "FORGEJO_TOKEN", "GITEA_TOKEN"] { secrets.push(bs.values.Given { name: name.clone(), value: token.clone() }) }
+    let fields: Vec<(str, str)> = [
+        ("id", "${p.job}"), ("token", std.json.encode(token)), ("name", std.json.encode(p.title)), ("key", std.json.encode(p.key)),
+        ("labels", std.json.encode(labels)), ("timeout_ms", "${p.timeout_ms}"), ("body", or_null(p.body)),
+        ("env", object([(e.name.clone(), std.json.encode(e.value)) for e in p.env])),
+        ("defaults", object([("shell", std.json.encode(p.shell)), ("directory", std.json.encode(p.directory))])),
+        ("outputs", outputs_in(p.body)),
+        ("secrets", object([(s.name.clone(), std.json.encode(s.value)) for s in secrets])), ("unreadable", std.json.encode(unreadable)),
+        ("cache", object([("repository", "\"${p.repository}\""), ("write", std.json.encode(c.write)), ("read", std.json.encode(c.read))])),
+    ]
+    let has_variables = false
+    for one in p.contexts {
+        if one.name == "vars" { has_variables = true }
+        fields.push((one.name.clone(), if one.name == "vars" { variables(v) } else { or_null(one.value) }))
+    }
+    if !has_variables { fields.push(("vars", variables(v))) }
+    object(fields)
+}
+
+priv fn or_null(json: str) -> str { if json == "" { "null" } else { json.clone() } }
+priv fn variables(v: bs.values.ForJob) -> str { object([(one.name.clone(), std.json.encode(one.value)) for one in v.variables]) }
+
+/// `outputs` of the job as it was written: names and expressions.
+priv fn outputs_in(body: str) -> str {
+    let written = workflow.from_json(or_null(body)) catch { workflow.Mistake { .. } => workflow.Value.Null }
+    if written.get("outputs") is .Some(o) && o is .Map(_) { workflow.to_json(o) } else { "{}" }
+}
+
+/// The secrets of a job in a workflow that others call: each caller says which ones it gives. Answers also the names of those that a
+/// workflow cannot do without and did not get, or whose expression makes no sense.
+priv fn handed_down(passing: Vec<bs.actions.Passing>, all: Vec<bs.values.Given>) -> (Vec<bs.values.Given>, Vec<str>) {
+    let now = all.clone()
+    let missing: Vec<str> = []
+    for p in passing {
+        let said = workflow.from_json(or_null(p.secrets)) catch { workflow.Mistake { .. } => workflow.Value.Null }
+        if said is .Text(word) && word == "inherit" { continue }
+        let next: Vec<bs.values.Given> = []
+        if said is .Map(fields) {
+            let contexts: Vec<(str, workflow.Value)> = [("secrets", .Map([(s.name.clone(), workflow.Value.Text(s.value.clone())) for s in now]))]
+            for c in p.contexts { contexts.push((c.name.clone(), workflow.from_json(or_null(c.value)) catch { workflow.Mistake { .. } => workflow.Value.Null })) }
+            let scope_ = workflow.Scope { contexts }
+            for f in fields {
+                let value = provide { workflow.Files.None } { try workflow.fill(f.1.as_text(), scope_) }
+                // Why it failed is not passed on: a sentence about it could have the value in it.
+                match value { .Ok(text) => next.push(bs.values.Given { name: f.0.clone(), value: text.clone() }), .Err(_) => missing.push(f.0.clone()) }
+            }
+        }
+        for d in p.declared { if d.is_required && !next.any({ n => n.name == d.name }) && !missing.contains(d.name) { missing.push(d.name.clone()) } }
+        now = next
+    }
+    (now, missing)
+}
+
+priv fn given(name: str, value: str) -> bs.values.Given { bs.values.Given { name: name.clone(), value: value.clone() } }
+priv fn step(secrets: str, required: str) -> bs.actions.Passing {
+    bs.actions.Passing { secrets: secrets.clone(), contexts: [], declared: [bs.actions.Declared { name: required.clone(), is_required: true }] }
+}
+
+/// What a job gets, as `NAME=value`, and what is missing.
+priv fn got(passing: Vec<bs.actions.Passing>) -> str {
+    let (secrets, missing) = handed_down(passing, [given("A", "one"), given("B", "two")])
+    "${std.text.join(["${s.name}=${s.value}" for s in secrets], " ")} | ${std.text.join(missing, " ")}"
+}
+
+test "a called workflow gets the secrets that its callers give" {
+    assert got([]) == "A=one B=two | " && got([step("\"inherit\"", "A")]) == "A=one B=two | " && got([step("null", "A")]) == " | A"
+    assert got([step(r#"{"X":"${{ secrets.B }}!"}"#, "X")]) == "X=two! | "
+    // The second caller sees only what the first one gave.
+    assert got([step(r#"{"X":"${{ secrets.A }}"}"#, "X"), step(r#"{"Y":"${{ secrets.X }}${{ secrets.B }}"}"#, "Y")]) == "Y=one | "
+    assert got([step(r#"{"X":"${{ nonsense( }}"}"#, "X")]) == " | X"
+}

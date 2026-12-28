@@ -9,7 +9,7 @@ priv struct Row {
     size: i64, is_empty: bool, archived_at: Option<i64>, deleted_at: Option<i64>, purge_after: Option<i64>,
     owns: bool, role: Option<str>, given: Option<str>,
     person_is_admin: bool, person_owns: bool, person_role: Option<str>, person_given: Option<str>,
-    in_token: bool,
+    in_token: bool, in_job: bool,
 }
 
 /// No account has this number.
@@ -30,10 +30,13 @@ priv fn select(who: bs.access.Subject) -> sql.Query {
     let me = NOBODY
     let person = NOBODY
     let token: i64 = 0
+    // No repository has this number.
+    let of_job: i64 = 0
     if who is .Known { account, credential } {
         me = account.id
         person = account.belongs_to ?? NOBODY
         if credential is .Token { id, .. } { token = id }
+        if credential is .Job { repository, .. } { of_job = repository }
     }
     sql"SELECT r.id, r.storage_key, r.owner_id, o.name AS owner, r.name, r.description, r.website,
             r.is_private, r.default_branch, r.object_format, r.created_at, r.updated_at, r.pushed_at,
@@ -43,7 +46,8 @@ priv fn select(who: bs.access.Subject) -> sql.Query {
             COALESCE(p.is_admin = 1, FALSE) AS person_is_admin,
             (r.owner_id = $person OR COALESCE(o.owner_id = $person, FALSE)) AS person_owns,
             pm.role AS person_role, pc.permission AS person_given,
-            EXISTS (SELECT 1 FROM token_repositories t WHERE t.token_id = $token AND t.repository_id = r.id) AS in_token
+            EXISTS (SELECT 1 FROM token_repositories t WHERE t.token_id = $token AND t.repository_id = r.id) AS in_token,
+            r.id = $of_job AS in_job
         FROM repositories r
         JOIN accounts o ON o.id = r.owner_id
         LEFT JOIN organisation_members m ON m.organisation_id = r.owner_id AND m.account_id = $me
@@ -71,6 +75,7 @@ priv fn know(who: bs.access.Subject, move row: Row) -> Known {
         ties: bs.access.Ties { is_admin, owns: r.owns, role: role_of(r.role), given: permission_of(r.given) },
         person_ties: bs.access.Ties { is_admin: r.person_is_admin, owns: r.person_owns, role: role_of(r.person_role), given: permission_of(r.person_given) },
         in_token: r.in_token,
+        in_job: r.in_job,
     }
     let repository = Repository {
         id: r.id, owner_id: r.owner_id, owner: r.owner, name: r.name, description: r.description, website: r.website,
@@ -148,6 +153,7 @@ priv struct Owner {
     id: i64, name: str, kind: str, belongs_to: Option<i64>, is_private: bool, role: Option<str>, person_role: Option<str>,
 }
 
+/// The account of jobs owns nothing and is given nothing, so it is none here.
 priv fn find_owner(who: bs.access.Subject, name: str) -> Owner needs { sql.Db } fails { Failure } {
     let me = NOBODY
     let person = NOBODY
@@ -160,7 +166,7 @@ priv fn find_owner(who: bs.access.Subject, name: str) -> Owner needs { sql.Db } 
         FROM accounts a
         LEFT JOIN organisation_members m ON m.organisation_id = a.id AND m.account_id = $me
         LEFT JOIN organisation_members pm ON pm.organisation_id = a.id AND pm.account_id = $person
-        WHERE a.name_key = $key AND a.deleted_at IS NULL".query_opt<Owner>() catch { e => fail Failure.Database(e) }
+        WHERE a.name_key = $key AND a.id > 0 AND a.deleted_at IS NULL".query_opt<Owner>() catch { e => fail Failure.Database(e) }
     let .Some(owner) = move row else { fail Failure.NoSuchAccount }
     owner
 }

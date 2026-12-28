@@ -29,7 +29,7 @@ priv fn is_free(event: str, is_outside: bool, p: People, is_known: |i64| -> bool
 }
 
 priv fn is_known_in(repository: i64, account: i64) -> bool needs { sql.Db } fails { bs.work.Failure } {
-    if account == bs.runners.account() { return false }
+    if account == bs.access.ACTIONS { return false }
     let found = bs.accounts.subject_of(account) catch {
         bs.accounts.Problem.Database(e) => fail bs.work.Failure.Database(e),
         // It asks for nothing but a row, so nothing else can be the matter.
@@ -78,26 +78,18 @@ priv fn left_of(outer: workflow.Value, name: str) -> str {
 priv fn rank(word: str) -> u64 { match word { "write" => 2, "read" => 1, _ => 0 } }
 priv fn lower(a: str, b: str) -> str { match std.num.min(rank(a), rank(b)) { 2 => "write", 1 => "read", _ => "none" } }
 
-// What the rest of the engine asks before it does something for somebody. One place, because `bs.access` gets words of its own for these.
+// What the rest of the engine asks before it does something for somebody.
 
-priv fn may_read(who: bs.access.Subject, repository: i64) -> bs.repositories.Repository needs { sql.Db } fails { bs.work.Failure } {
-    let r = bs.work.allowed(who, repository, .ReadRepository)?
+priv fn may(who: bs.access.Subject, repository: i64, action: bs.access.Action) -> bs.repositories.Repository needs { sql.Db } fails { bs.work.Failure } {
+    let r = bs.work.allowed(who, repository, action)?
+    // Where Actions are off, there is nothing.
     if !is_switched_on(repository)? { fail bs.work.Failure.NotFound }
     r
 }
-
-priv fn may_change(who: bs.access.Subject, repository: i64) -> bs.repositories.Repository needs { sql.Db } fails { bs.work.Failure } {
-    let r = bs.work.allowed(who, repository, .WriteRepository)?
-    if !is_switched_on(repository)? { fail bs.work.Failure.NotFound }
-    r
-}
-
+priv fn may_read(who: bs.access.Subject, repository: i64) -> bs.repositories.Repository needs { sql.Db } fails { bs.work.Failure } { may(who, repository, .ReadActions)? }
+priv fn may_change(who: bs.access.Subject, repository: i64) -> bs.repositories.Repository needs { sql.Db } fails { bs.work.Failure } { may(who, repository, .WriteActions)? }
 /// Approving, trusting and running again are for people: a job must not let itself have more.
-priv fn may_approve(who: bs.access.Subject, repository: i64) -> bs.repositories.Repository needs { sql.Db } fails { bs.work.Failure } {
-    let r = may_change(who, repository)?
-    if bs.work.doer(who)? == bs.runners.account() { fail bs.work.Failure.Refused(.Permission) }
-    r
-}
+priv fn may_approve(who: bs.access.Subject, repository: i64) -> bs.repositories.Repository needs { sql.Db } fails { bs.work.Failure } { may(who, repository, .ApproveRuns)? }
 
 priv fn is_switched_on(repository: i64) -> bool needs { sql.Db } fails { bs.work.Failure } {
     bs.work.number(sql"SELECT count(*) FROM repositories WHERE id = $repository AND has_actions = 1")? > 0

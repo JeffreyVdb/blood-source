@@ -60,7 +60,9 @@ priv fn kept_out(b: bs.repositories.Barrier) -> bs.work.Failure {
 }
 
 priv fn agree(who: bs.access.Subject, repository: i64, number: i64, agreed: bool) needs { Parts } fails { bs.work.Failure } {
-    let _ = open_to(who, repository, .ReadRepository)?
+    let _ = open_to(who, repository, .ReadMerges)?
+    // It would give away what is in its own repository, and nobody asked the job for that.
+    if who.job() is .Some(_) { fail bs.work.Failure.Refused(.Permission) }
     let by = bs.work.doer(who)?
     let m = numbered(repository, number)?
     bs.work.write({ tx => provide { sql.InTx(tx) } {

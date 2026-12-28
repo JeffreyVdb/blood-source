@@ -352,7 +352,7 @@ priv fn list_writers(who: bs.access.Subject, id: i64) -> Vec<i64> needs { sql.Db
     }
     let owner = r.owner_id
     let rows = sql"SELECT a.id, a.is_admin, a.owner_id AS belongs_to FROM accounts a
-        WHERE a.kind <> 'organisation' AND a.deleted_at IS NULL AND a.disabled_at IS NULL AND (a.id = $owner
+        WHERE a.id > 0 AND a.kind <> 'organisation' AND a.deleted_at IS NULL AND a.disabled_at IS NULL AND (a.id = $owner
             OR a.id = (SELECT o.owner_id FROM accounts o WHERE o.id = $owner)
             OR EXISTS (SELECT 1 FROM organisation_members m WHERE m.organisation_id = $owner AND m.account_id = a.id AND m.role <> 'reader')
             OR EXISTS (SELECT 1 FROM collaborators c WHERE c.repository_id = $id AND c.account_id = a.id AND c.permission <> 'read'))

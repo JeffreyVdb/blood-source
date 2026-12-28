@@ -1,6 +1,192 @@
-/// A placeholder: runners, their secrets and the account of jobs are built beside this. What stands here is what
-/// `bs.actions` asks for.
+/// The machines that do the jobs of Actions: who becomes one, whose jobs it may take, and who looks after it.
+///
+/// Anybody who reaches the server can ask to join. That gives a row that waits, and nothing else: a machine gets jobs
+/// with a code that somebody made for it, or once somebody approved it. docs/ACTIONS.md says how the two talk.
 namespace bs.runners
 
-/// The account `actions`, in whose name jobs act.
-pub fn account() -> i64 { -2 }
+/// Whose jobs a runner takes.
+@derive(Copy, Eq, Show)
+pub enum Home {
+    Repository(i64),
+    /// Of all repositories that belong to an organisation or a person.
+    Account(i64),
+    /// Of all repositories of the server.
+    Server,
+}
+
+@derive(sql.Row, Eq, Show)
+pub struct Runner {
+    pub id: i64,
+    pub uuid: str,
+    pub account_id: Option<i64>,
+    pub repository_id: Option<i64>,
+    pub name: str,
+    pub description: str,
+    /// `waiting`, `approved` or `refused`.
+    pub state: str,
+    pub is_paused: bool,
+    /// Whether it takes jobs of runs from outside, once somebody approved those.
+    pub takes_outside: bool,
+    /// A JSON array, see [[Runner.label_list]].
+    pub labels: str,
+    pub system: str,
+    pub processor: str,
+    pub version: str,
+    /// Where it called from when it joined.
+    pub address: str,
+    pub tailnet_name: str,
+    pub created_at: i64,
+    pub approved_at: Option<i64>,
+    /// The name of the account that approved it, or made its code. `None` for the command line.
+    pub approver: Option<str>,
+    pub last_seen_at: Option<i64>,
+    /// How many jobs it has now.
+    pub jobs: i64,
+}
+
+pub fn Runner.label_list(r: Runner) -> Vec<str> { std.json.decode<Vec<str>>(r.labels) catch { std.json.Bad { .. } => [] } }
+
+pub fn Runner.home(r: Runner) -> Home {
+    if r.repository_id is .Some(id) { return .Repository(id) }
+    if r.account_id is .Some(id) { return .Account(id) }
+    .Server
+}
+
+/// Whether it called a short while ago. It asks for jobs at least once a minute.
+pub fn Runner.is_online(r: Runner, now: i64) -> bool { r.last_seen_at is .Some(at) && now - at < ONLINE_MS }
+
+/// What a machine says about itself when it asks to join.
+@derive(Eq)
+pub struct Joining {
+    /// The hash of the secret that it made: [[bs.secrets.stored]] of `bs_run_` and 43 characters.
+    pub secret_hash: Vec<u8>,
+    pub name: str,
+    pub labels: Vec<str> = [],
+    pub system: str = "",
+    pub processor: str = "",
+    pub version: str = "",
+    pub code: Option<str> = .None,
+    pub address: str = "",
+    /// What Tailscale confirmed, if it did.
+    pub tailnet_name: str = "",
+}
+
+@derive(Eq, Show)
+pub struct Joined { pub uuid: str, pub state: str }
+
+/// What somebody changes about a runner. `None` stays as it is.
+@derive(Eq, Show)
+pub struct Change {
+    pub name: Option<str> = .None,
+    pub description: Option<str> = .None,
+    pub labels: Option<Vec<str>> = .None,
+    pub is_paused: Option<bool> = .None,
+    pub takes_outside: Option<bool> = .None,
+}
+
+/// Shown once. The database has its hash. No `Show`, so that it stays out of logs.
+pub struct NewCode { pub code: str, pub expires_at: i64 }
+
+/// A runner that somebody made for a machine that does not know the server yet. The same goes for its secret.
+pub struct Made { pub id: i64, pub uuid: str, pub secret: str }
+
+/// What the secret of a runner and a code begin with, for people and for scanners that look for leaked secrets.
+pub const PREFIX: str = "bs_run_"
+pub const CODE_PREFIX: str = "bs_code_"
+pub const CODE_MS: i64 = 3_600_000
+
+/// How many machines can wait on the whole server, and how many of those from one address.
+pub const MOST_WAITING: i64 = 50
+pub const MOST_FROM_ONE: i64 = 5
+/// Afterwards a machine that nobody approved is forgotten, and one that was refused too.
+pub const WAITING_MS: i64 = bs.db.DAY
+/// Codes that one place can have at the same time.
+pub const MOST_CODES: i64 = 20
+pub const MOST_RUNNERS: i64 = 200
+
+pub const MOST_LABELS: u64 = 20
+pub const MOST_LABEL: u64 = 100
+pub const MOST_NAME: u64 = 100
+priv const MOST_DESCRIPTION: u64 = 255
+priv const MOST_WORD: u64 = 100
+
+priv const SEEN_MS: i64 = 60_000
+priv const ONLINE_MS: i64 = 180_000
+
+pub service Runners {
+    /// For a machine that nobody knows. It learns what became of its wish, and nothing about the server. Asking twice with
+    /// the same secret is one wish.
+    fn join(wish: Joining) -> Joined fails { bs.work.Failure };
+    /// The runner with this secret, in whatever state. `None` once it was removed, or what it belongs to is gone.
+    fn find(secret: str) -> Option<Runner> fails { bs.work.Failure };
+    /// Notes that the machine called. Writes at most once a minute, and never fails.
+    fn note_seen(r: Runner);
+
+    /// Those of `home`: for the server all there are. With `usable` also those of others that take jobs from there, for
+    /// which [[Runner.address]] is empty. The ones that wait come first.
+    fn list(who: bs.access.Subject, home: Home, usable: bool, page: bs.db.Page) -> bs.db.Listed<Runner> fails { bs.work.Failure };
+    fn get(who: bs.access.Subject, home: Home, id: i64) -> Runner fails { bs.work.Failure };
+    /// Lets a machine in, for the jobs of `for_whom`. Without that, for those of its present home.
+    fn approve(who: bs.access.Subject, home: Home, id: i64, for_whom: Option<Home>) -> Runner fails { bs.work.Failure };
+    /// Refuses a machine that waits.
+    fn refuse(who: bs.access.Subject, home: Home, id: i64) -> Runner fails { bs.work.Failure };
+    fn change(who: bs.access.Subject, home: Home, id: i64, change: Change) -> Runner fails { bs.work.Failure };
+    /// Its secret is worth nothing from then on, and its jobs are lost.
+    fn remove(who: bs.access.Subject, home: Home, id: i64) fails { bs.work.Failure };
+    /// A code with which one machine joins `home` without waiting.
+    fn make_code(who: bs.access.Subject, home: Home) -> NewCode fails { bs.work.Failure };
+    /// A runner that is approved before its machine called for the first time.
+    fn make(who: bs.access.Subject, home: Home, name: str, description: str) -> Made fails { bs.work.Failure };
+}
+
+pub layer Runners.Live: Runners needs { sql.Db, std.sys.Clock, bs.secrets.Secrets, bs.logs.Logs } {
+    fn join(wish: Joining) -> Joined fails { bs.work.Failure } {
+        let w = checked(wish)?
+        bs.work.write({ tx => provide { sql.InTx(tx) } { join_in(w)? } })?
+    }
+    fn find(secret: str) -> Option<Runner> fails { bs.work.Failure } {
+        if !bs.secrets.is_secret(secret, PREFIX) { return .None }
+        bs.work.first<Runner>(sql"${select()} WHERE n.secret_hash = ${bs.secrets.stored(secret)} AND ${is_there()}")?
+    }
+    fn note_seen(r: Runner) {
+        let now = bs.db.now()
+        if r.last_seen_at is .Some(at) && now - at < SEEN_MS && now >= at { return }
+        // It is only for people who look. What the machine wanted goes on without it.
+        let _ = (try bs.db.run(sql"UPDATE runners SET last_seen_at = $now WHERE id = ${r.id}")).ok()
+    }
+    fn list(who: bs.access.Subject, home: Home, usable: bool, page: bs.db.Page) -> bs.db.Listed<Runner> fails { bs.work.Failure } { list_runners(who, home, usable, page)? }
+    fn get(who: bs.access.Subject, home: Home, id: i64) -> Runner fails { bs.work.Failure } {
+        require_seeing(who, home)?
+        load(home, id)?
+    }
+    fn approve(who: bs.access.Subject, home: Home, id: i64, for_whom: Option<Home>) -> Runner fails { bs.work.Failure } {
+        bs.work.write({ tx => provide { sql.InTx(tx) } { approve_in(who, home, id, for_whom)? } })?
+    }
+    fn refuse(who: bs.access.Subject, home: Home, id: i64) -> Runner fails { bs.work.Failure } {
+        bs.work.write({ tx => provide { sql.InTx(tx) } {
+            require_managing(who, home)?
+            if load(home, id)?.state != "waiting" { fail bs.work.Failure.Conflict(.RunnerNotWaiting) }
+            let _ = bs.work.run(sql"UPDATE runners SET state = 'refused' WHERE id = $id")?
+            tell(who, home, id)?
+            load(home, id)?
+        } })?
+    }
+    fn change(who: bs.access.Subject, home: Home, id: i64, change: Change) -> Runner fails { bs.work.Failure } {
+        bs.work.write({ tx => provide { sql.InTx(tx) } { change_in(who, home, id, change)? } })?
+    }
+    fn remove(who: bs.access.Subject, home: Home, id: i64) fails { bs.work.Failure } {
+        bs.work.write({ tx => provide { sql.InTx(tx) } {
+            require_managing(who, home)?
+            let r = load(home, id)?
+            let _ = bs.work.run(sql"UPDATE runners SET deleted_at = ${bs.db.now()} WHERE id = ${r.id}")?
+            tell(who, home, r.id)?
+        } })?
+        bs.actions.runner_gone(id)?
+    }
+    fn make_code(who: bs.access.Subject, home: Home) -> NewCode fails { bs.work.Failure } {
+        bs.work.write({ tx => provide { sql.InTx(tx) } { make_code_in(who, home)? } })?
+    }
+    fn make(who: bs.access.Subject, home: Home, name: str, description: str) -> Made fails { bs.work.Failure } {
+        bs.work.write({ tx => provide { sql.InTx(tx) } { make_in(who, home, name, description)? } })?
+    }
+}

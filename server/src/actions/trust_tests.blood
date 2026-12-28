@@ -72,9 +72,9 @@ test "what a job does starts nothing" {
     provide { Props, csqlite.Open("", .{ access: .Memory }) } {
         provide { Shelf(stock(CHAIN)) } {
             let c = furnish()?
-            assert runs_for(pushed(c.repository, .Some(bs.runners.account()), ONE)?, c.repository)?.is_empty()
+            assert runs_for(pushed(c.repository, .Some(bs.access.ACTIONS), ONE)?, c.repository)?.is_empty()
             assert runs_for(pushed(c.repository, .Some(c.ann), ONE)?, c.repository)?.len() == 1
-            assert !is_known_in(c.repository, bs.runners.account())?
+            assert !is_known_in(c.repository, bs.access.ACTIONS)?
         }
     }
 }

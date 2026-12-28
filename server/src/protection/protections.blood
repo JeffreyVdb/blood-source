@@ -198,7 +198,7 @@ priv fn people_named(names: [str]) -> Vec<(i64, str)> needs { sql.Db } fails { b
     let out: Vec<(i64, str)> = []
     for n in names {
         let key = bs.names.key(n)
-        let row = bs.work.first<Named>(sql"SELECT id, name FROM accounts WHERE name_key = $key AND deleted_at IS NULL AND kind <> 'organisation'")?
+        let row = bs.work.first<Named>(sql"SELECT id, name FROM accounts WHERE name_key = $key AND id > 0 AND deleted_at IS NULL AND kind <> 'organisation'")?
         let .Some(a) = row else { fail bs.work.Failure.Bad(.NoSuchAccount) }
         if !out.any({ p => p.0 == a.id }) { out.push((a.id, a.name.clone())) }
     }

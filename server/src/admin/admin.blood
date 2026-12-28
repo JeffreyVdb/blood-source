@@ -45,6 +45,14 @@ pub enum Task {
     RunTask { id: i64 },
     /// The same for something that repeats, or that only people start.
     StartTask { kind: str },
+    /// Machines that do the jobs of Actions, those that wait first.
+    ListRunners { page: u64 },
+    /// `whose` is an account or `OWNER/NAME`, whose jobs it takes. Without it, those of the whole server.
+    ApproveRunner { id: i64, whose: Option<str> },
+    RefuseRunner { id: i64 },
+    RemoveRunner { id: i64 },
+    /// A code with which one machine joins without waiting.
+    RunnerCode { whose: Option<str> },
 }
 
 @derive(std.Json, Copy, Eq, Show)
@@ -65,6 +73,9 @@ pub enum Answer {
     Counting(bs.activity.Progress),
     Tasks { schedules: Vec<bs.tasks.ScheduleState>, tasks: Vec<bs.tasks.TaskState>, total: i64 },
     OneTask(bs.tasks.TaskState),
+    Runners { runners: Vec<Runner>, total: i64 },
+    OneRunner(Runner),
+    RunnerCode(RunnerCode),
     /// It was not done.
     Refused(Refused),
 }
@@ -140,6 +151,34 @@ pub struct Restored {
 }
 
 @derive(std.Json, Eq, Show)
+pub struct Runner {
+    pub id: i64,
+    pub name: str,
+    /// `waiting`, `approved`, `refused` or `removed`.
+    pub state: str,
+    /// The account or the repository whose jobs it takes. `None` is the whole server.
+    pub whose: Option<str>,
+    pub is_paused: bool,
+    pub is_online: bool,
+    pub labels: Vec<str>,
+    pub system: str,
+    pub processor: str,
+    pub version: str,
+    /// Where it asked from. What it says about itself may be wrong, this is not.
+    pub address: str,
+    pub tailnet_name: str,
+    pub created_at: str,
+    pub last_seen_at: Option<str>,
+}
+
+@derive(std.Json)
+pub struct RunnerCode {
+    pub code: str,
+    pub whose: Option<str>,
+    pub expires_at: str,
+}
+
+@derive(std.Json, Eq, Show)
 pub struct Refused {
     pub what: str,
     pub next: str,
@@ -150,13 +189,13 @@ pub struct Refused {
 /// What [[run]] works with.
 pub bundle Needs = {
     sql.Db, std.sys.Clock, bs.secrets.Secrets, bs.access.Operator, bs.accounts.Accounts, bs.signin.SignIn, bs.tokens.Tokens, bs.keys.Keys,
-    bs.invitations.Invitations, bs.maintenance.Orders, bs.tasks.Tasks,
+    bs.invitations.Invitations, bs.maintenance.Orders, bs.tasks.Tasks, bs.runners.Runners, bs.logs.Logs,
 }
 
 /// Its services, on an open store.
 pub bundle Local = {
     bs.access.Operator.Local, bs.accounts.Accounts.Live, bs.signin.SignIn.Live, bs.tokens.Tokens.Live, bs.keys.Keys.Live,
-    bs.invitations.Invitations.Live, bs.tasks.Tasks.Live,
+    bs.invitations.Invitations.Live, bs.tasks.Tasks.Live, bs.runners.Runners.Live,
 }
 
 /// Does one task. `site` is `public_url`, for links.
@@ -169,13 +208,15 @@ pub fn run(task: Task, site: Option<str>) -> Answer needs { Needs } {
 }
 
 /// [[run]] for the control socket of a server.
-pub layer ToServer(db: bs.store.Handle, site: Option<str>): bs.link.Admin needs { csqlite.Sys, std.sys.Clock, bs.secrets.Secrets, bs.maintenance.Orders } {
+pub layer ToServer(db: bs.store.Handle, l: bs.store.Layout, site: Option<str>): bs.link.Admin needs {
+    csqlite.Sys, std.sys.Clock, std.sys.Fs, std.sys.Random, bs.secrets.Secrets, bs.maintenance.Orders, bs.logs.Memory,
+} {
     fn answer(request: str) -> str fails { bs.link.NotNow } {
         // An older or newer command may ask for what this server does not know.
         let asked = std.json.decode<Request>(request) catch {
             _ => fail bs.link.NotNow { message: "The server does not know this request. Restart it if Blood Source was just updated." },
         }
-        provide { bs.store.Database(db), Local } { std.json.encode(run(asked.task, site)) }
+        provide { bs.store.Database(db), bs.logs.Logs.On(l), Local } { std.json.encode(run(asked.task, site)) }
     }
 }
 
@@ -281,6 +322,27 @@ priv fn do_task(who: bs.access.Subject, task: Task, site: Option<str>) -> Answer
         .ShowTask { id } => .OneTask(or_no_task(try bs.tasks.Tasks.get(who, id), "with the number $id")?),
         .RunTask { id } => .OneTask(or_no_task(try bs.tasks.Tasks.run(who, id), "with the number $id")?),
         .StartTask { kind } => .OneTask(or_no_task(try bs.tasks.Tasks.start(who, kind), "that is called ${bs.system.quoted(kind)}")?),
+        .ListRunners { page } => {
+            let found = bs.runners.Runners.list(who, .Server, false, bs.db.Page { page }) catch { f => fail no_runner(f, .None) }
+            let runners: Vec<Runner> = []
+            for r in found.items { runners.push(show_runner(r)?) }
+            .Runners { runners, total: found.total }
+        },
+        .ApproveRunner { id, whose } => {
+            let home = runner_home(who, whose)?
+            .OneRunner(show_runner(bs.runners.Runners.approve(who, .Server, id, .Some(home)) catch { f => fail no_runner(f, .Some(id)) })?)
+        },
+        .RefuseRunner { id } => .OneRunner(show_runner(bs.runners.Runners.refuse(who, .Server, id) catch { f => fail no_runner(f, .Some(id)) })?),
+        .RemoveRunner { id } => {
+            let was = show_runner(bs.runners.Runners.get(who, .Server, id) catch { f => fail no_runner(f, .Some(id)) })?
+            bs.runners.Runners.remove(who, .Server, id) catch { f => fail no_runner(f, .Some(id)) }
+            .OneRunner(Runner { state: "removed", is_online: false, ..was })
+        },
+        .RunnerCode { whose } => {
+            let home = runner_home(who, whose)?
+            let made = bs.runners.Runners.make_code(who, home) catch { f => fail no_runner(f, .None) }
+            .RunnerCode(RunnerCode { code: made.code.clone(), whose: whose.clone(), expires_at: time_text(made.expires_at) })
+        },
     }
 }
 

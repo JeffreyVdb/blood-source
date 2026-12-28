@@ -32,6 +32,12 @@ pub const MOST_CALLED: u64 = 20
 pub const MOST_OUTPUTS: u64 = 1_048_576
 pub const MOST_STEPS: u64 = 1000
 pub const MOST_LABELS: u64 = 20
+/// Annotations of a job and of one of its steps, and the bytes of one.
+priv const MOST_ANNOTATIONS: u64 = 1000
+priv const MOST_OF_STEP: u64 = 50
+priv const MOST_REMARK: u64 = 4096
+priv const MOST_PATH: u64 = 1024
+priv const MOST_SUMMARY: u64 = 1_048_576
 /// What `github.event` may be. A push that is larger is stored without its commits.
 priv const MOST_PAYLOAD: u64 = 1_048_576
 priv const MOST_INPUTS: u64 = 65_536
@@ -53,10 +59,15 @@ priv const GRACE_MS: i64 = 2 * bs.db.MINUTE
 pub const WAIT_MS: i64 = 7 * bs.db.DAY
 pub const LONGEST_JOB_MS: i64 = 360 * bs.db.MINUTE
 
-/// The address of this server, without a slash at the end. There is no request whose `Host` could say it.
-pub shareable service Site { fn url() -> str; }
+pub shareable service Site {
+    /// The address of this server, without a slash at the end. There is no request whose `Host` could say it.
+    fn url() -> str;
+    /// How many days artifacts are kept, for `github.retention_days`.
+    fn artifact_days() -> i64;
+}
 pub layer Site.Of(setup: bs.web.Setup): Site {
     fn url() -> str { if setup.public_url is .Some(url) { url.clone() } else { "http://${setup.address}" } }
+    fn artifact_days() -> i64 { setup.rules.artifact_days }
 }
 
 @derive(Copy, Eq, Show)

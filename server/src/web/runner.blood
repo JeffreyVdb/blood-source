@@ -1,0 +1,201 @@
+/// The addresses for runners, as docs/ACTIONS.md describes them under "Between runner and server". A machine shows its own secret, or the
+/// token of the job that it speaks of. Neither opens anything else here, and what opens other addresses opens none of these.
+///
+/// The lines of logs have their address in `bs.web.logs`.
+namespace bs.web.runner
+
+priv const JOIN: u32 = 1
+priv const SELF: u32 = 2
+priv const CLAIM: u32 = 3
+priv const START: u32 = 4
+priv const STEPS: u32 = 5
+priv const BEAT: u32 = 6
+priv const FINISH: u32 = 7
+
+/// The largest bodies. All steps of a job are at most a thousand, as its annotations, and outputs and summary 1 MiB each, in which every byte
+/// may be escaped.
+priv const MOST_JOIN: u64 = 16_384
+priv const MOST_CLAIM: u64 = 1024
+priv const MOST_STEPS: u64 = 8_388_608
+priv const MOST_END: u64 = 16_777_216
+
+/// When a runner that got no job asks again, in seconds.
+priv const ASK_AGAIN: i64 = 5
+/// How long it may wait, in seconds. Many proxies give up after a minute.
+priv const MOST_WAIT: i64 = 50
+
+pub fn routes() -> Vec<bs.web.Route> {
+    let base = "/api/blood-source/v1/runner"
+    let out: Vec<bs.web.Route> = [bs.web.Route { method: .Get, path: "$base/self", id: SELF }]
+    for (path, id, most) in [
+        ("join", JOIN, MOST_JOIN), ("claim", CLAIM, MOST_CLAIM), ("jobs/{id}/start", START, MOST_CLAIM), ("jobs/{id}/steps", STEPS, MOST_STEPS),
+        ("jobs/{id}/beat", BEAT, MOST_CLAIM), ("jobs/{id}/finish", FINISH, MOST_END),
+    ] { out.push(bs.web.Route { method: .Post, path: "$base/$path", id, policy: http.RoutePolicy { max_body: .Some(most) } }) }
+    out
+}
+
+pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    match id {
+        JOIN => join(mut call)?,
+        SELF => {
+            let r = runner_of(call)?
+            bs.runners.Runners.note_seen(r)
+            bs.web.reply_json(mut call, 200, SelfShape {
+                uuid: r.uuid.clone(), state: r.state.clone(), name: r.name.clone(), labels: r.label_list(), is_paused: r.is_paused, takes_outside: r.takes_outside,
+            })?
+        },
+        CLAIM => claim(mut call)?,
+        _ => job(mut call, id)?,
+    }
+}
+
+/// The secret in `Authorization: Bearer`. There is no other way to say who one is here.
+pub fn bearer(call: httpd.Call) -> str fails { bs.web.Refusal } {
+    if call.header_count("Authorization") != 1 { fail bs.web.refuse(401, .BadCredentials) }
+    match bs.web.read_authorization(call.header("Authorization") ?? "", "") {
+        .Some(.Token { secret }) => secret.clone(),
+        _ => fail bs.web.refuse(401, .BadCredentials),
+    }
+}
+
+priv fn runner_of(call: httpd.Call) -> bs.runners.Runner needs { bs.web.Services } fails { bs.web.Refusal } {
+    bs.web.from_work(try bs.runners.Runners.find(bearer(call)?))? ?? fail bs.web.refuse(401, .BadCredentials)
+}
+
+@derive(std.Json)
+priv struct SelfShape { uuid: str, state: str, name: str, labels: Vec<str>, is_paused: bool, takes_outside: bool }
+
+@derive(std.Json)
+priv struct JoinBody {
+    /// SHA-256 of the secret that the machine made, in hexadecimal.
+    secret_hash: Option<str>,
+    name: Option<str>, labels: Option<Vec<str>>, system: Option<str>, processor: Option<str>, version: Option<str>, code: Option<str>,
+}
+
+@derive(std.Json)
+priv struct JoinedShape { uuid: str, state: str }
+
+/// For machines that nobody knows. A browser is no machine: a page of another site must not fill the places of those that wait.
+priv fn join(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    if call.header("Origin") is .Some(_) || call.header("Sec-Fetch-Site") is .Some(_) { bs.web.require_this_site(call)? }
+    let b = bs.web.read_large_json<JoinBody>(mut call, MOST_JOIN)?
+    let hash = bytes_of(b.secret_hash ?? "")
+    if hash.len() != 32 { fail bs.web.refuse(422, .BadField { field: "secret_hash" }) }
+    let code: Option<str> = if b.code is .Some(c) && c != "" { .Some(c.clone()) } else { .None }
+    let done = bs.web.from_work(try bs.runners.Runners.join(bs.runners.Joining {
+        secret_hash: hash, name: b.name ?? "", labels: b.labels.clone() ?? [], system: b.system ?? "", processor: b.processor ?? "", version: b.version ?? "", code,
+        address: bs.web.client_of(call).address,
+    }))?
+    bs.web.reply_json(mut call, 200, JoinedShape { uuid: done.uuid.clone(), state: done.state.clone() })?
+}
+
+/// What hexadecimal digits say, or nothing if there is anything else.
+priv fn bytes_of(hex: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    if hex.len() % 2 != 0 || hex.len() > 128 { return out }
+    for i in 0..hex.len() / 2 {
+        let (.Some(high), .Some(low)) = (std.enc.hex_nibble(hex.byte(2 * i)), std.enc.hex_nibble(hex.byte(2 * i + 1))) else { return [] }
+        out.push(high * 16 + low)
+    }
+    out
+}
+
+/// `wait` is how long the runner would wait for a job, in seconds.
+@derive(std.Json)
+priv struct ClaimBody { claim: Option<str>, free: Option<i64>, wait: Option<i64> }
+
+priv fn claim(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let r = runner_of(call)?
+    if r.state != "approved" { fail bs.web.refuse(403, .RunnerNotApproved) }
+    let b = bs.web.read_large_json<ClaimBody>(mut call, MOST_CLAIM)?
+    let number = b.claim ?? ""
+    if !is_claim(number) { fail bs.web.refuse(422, .BadField { field: "claim" }) }
+    bs.runners.Runners.note_seen(r)
+    // It may hold secrets.
+    let _ = call.set_header("Cache-Control", "no-store")
+    if (b.free ?? 1) >= 1 {
+        let given = bs.web.from_work(try bs.runs.Desk.claim(r, number))?
+        if given is .None && wait_for_job(mut call, r, b.wait ?? 0)? { given = bs.web.from_work(try bs.runs.Desk.claim(r, number))? }
+        if given is .Some(job_) { return bs.web.reply_bytes(mut call, 200, std.bytes.of_str(job_), false)? }
+    }
+    let _ = call.set_header("Retry-After", "$ASK_AGAIN")
+    bs.web.reply_nothing(mut call)?
+}
+
+/// Answers whether there is a job now. It looks up every second, because neither a client that leaves nor a server that stops rings the bell.
+priv fn wait_for_job(mut call: httpd.Call, r: bs.runners.Runner, seconds: i64) -> bool needs { bs.web.Services } fails { bs.web.Refusal } {
+    if seconds <= 0 || !bs.runs.Waiting.enter(r.id) { return false }
+    defer bs.runs.Waiting.leave(r.id)
+    let end = bs.db.now() + std.num.min<i64>(seconds, MOST_WAIT) * 1000
+    loop {
+        let left = std.num.min<i64>(end - bs.db.now(), 1000)
+        if left <= 0 || call.is_stopping() || call.is_client_gone() { return false }
+        if bs.web.from_work(try bs.runs.Desk.wait(r, left))? { return true }
+    }
+}
+
+/// A UUID, or anything of its kind.
+priv fn is_claim(text: str) -> bool {
+    for i in 0..text.len() { if !std.text.is_ascii_alnum(text.byte(i)) && text.byte(i) != '-' { return false } }
+    text.len() >= 16 && text.len() <= 64
+}
+
+@derive(std.Json)
+priv struct Told { cancel: bool }
+
+/// A step as the runner sends it.
+@derive(std.Json)
+priv struct StepBody {
+    number: i64, name: Option<str>, state: str, result: Option<str>, started_at: Option<i64>, finished_at: Option<i64>, first_line: Option<i64>, lines: Option<i64>,
+}
+
+@derive(std.Json)
+priv struct StepsBody { steps: Vec<StepBody>, annotations: Option<Vec<RemarkBody>> }
+
+@derive(std.Json)
+priv struct EndBody {
+    result: Option<str>, outputs: Option<Map<str, str>>, steps: Option<Vec<StepBody>>, lines: Option<i64>,
+    reason: Option<str>, annotations: Option<Vec<RemarkBody>>, summary: Option<str>,
+}
+
+@derive(std.Json)
+priv struct RemarkBody { step: Option<i64>, level: Option<str>, title: Option<str>, message: Option<str>, path: Option<str>, line: Option<i64> }
+
+priv fn steps_of(all: Vec<StepBody>) -> Vec<bs.actions.Step> {
+    [bs.actions.Step {
+        number: s.number, name: (s.name ?? "").clone(), state: s.state.clone(), result: s.result.clone(), started_at: s.started_at, finished_at: s.finished_at, first_line: s.first_line,
+        lines: s.lines ?? 0,
+    } for s in all]
+}
+
+priv fn annotations_of(all: Option<Vec<RemarkBody>>) -> Vec<bs.actions.Annotation> {
+    let .Some(list) = all else { return [] }
+    [bs.actions.Annotation {
+        step: a.step ?? 0, level: (a.level ?? "").clone(),
+        title: (a.title ?? "").clone(), message: (a.message ?? "").clone(), path: (a.path ?? "").clone(), line: a.line,
+    } for a in list]
+}
+
+/// What a machine says of a job. A token for another job is as good as none: not even that the job is there is said.
+priv fn job(mut call: httpd.Call, what: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let secret = bearer(call)?
+    let id = (try std.num.parse_i64(call.param_named("id") ?? "")).ok() ?? 0
+    if !bs.web.from_work(try bs.runs.Desk.is_token_of(secret, id))? { fail bs.web.refuse(401, .BadCredentials) }
+    let is_cancelled = match what {
+        START => bs.web.from_work(try bs.runs.Desk.start(id))?,
+        BEAT => bs.web.from_work(try bs.runs.Desk.beat(id))?,
+        STEPS => {
+            let b = bs.web.read_large_json<StepsBody>(mut call, MOST_STEPS)?
+            bs.web.from_work(try bs.runs.Desk.report(id, steps_of(b.steps), annotations_of(b.annotations)))?
+        },
+        _ => {
+            let b = bs.web.read_large_json<EndBody>(mut call, MOST_END)?
+            let outputs: Vec<(str, str)> = []
+            if b.outputs is .Some(all) { for (name, value) in all.entries() { outputs.push((name.clone(), value.clone())) } }
+            let remarks = bs.actions.Remarks { reason: (b.reason ?? "").clone(), annotations: annotations_of(b.annotations), summary: (b.summary ?? "").clone() }
+            bs.web.from_work(try bs.runs.Desk.finish(id, bs.runs.End { result: b.result ?? "", outputs, steps: steps_of(b.steps.clone() ?? []), lines: b.lines ?? 0, remarks }))?
+            false
+        },
+    }
+    bs.web.reply_json(mut call, 200, Told { cancel: is_cancelled })?
+}
