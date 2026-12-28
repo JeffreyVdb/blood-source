@@ -45,6 +45,8 @@ pub enum Failure {
 
 /// [[begin]], [[open]] and what belongs to them, for those who have no disk: the web server.
 pub service Store {
+    /// The data directory that they are in, for a process that reads them by itself.
+    fn root() -> str;
     fn add(mut i: Incoming, bytes: [u8]) fails { Failure };
     fn give_up(move i: Incoming);
     fn open(want: File) -> Option<Reading> fails { Failure };
@@ -53,6 +55,7 @@ pub service Store {
 }
 
 pub layer Store.On(l: bs.store.Layout): Store needs { Disk } {
+    fn root() -> str { l.root.clone() }
     fn add(mut i: Incoming, bytes: [u8]) fails { Failure } { i.add(l, bytes)? }
     fn give_up(move i: Incoming) { Incoming.give_up(move i) }
     fn open(want: File) -> Option<Reading> fails { Failure } { open(l, want)? }

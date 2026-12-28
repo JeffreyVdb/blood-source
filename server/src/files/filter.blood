@@ -1,0 +1,117 @@
+/// Puts large files in the place of their pointers while `git archive` writes. Git starts `blood-source lfs-filter` once for an
+/// archive and talks to it as gitattributes(5) describes it, under "Long Running Filter Process". git-lfs needs
+/// nothing of this: it is only for archives.
+///
+/// The program gets the hashes that it may send from the server, which knows what the repository has. A pointer proves nothing:
+/// whoever may push can write any. For every other file it says that it can do nothing, and Git takes the file as it is.
+namespace bs.files
+
+/// Larger files stay pointers in archives. Git holds each file whole in memory while it writes, and for a ZIP nearly twice.
+pub const MOST_IN_ARCHIVE: u64 = 33_554_432
+/// So many different files get into one archive, the smallest first. Their hashes have to fit into the environment of a process.
+pub const FILES_IN_ARCHIVE: u64 = 20_000
+
+/// What Git may put into one packet, without the four digits of its length.
+priv const MOST_IN_PACKET: u64 = 65_516
+
+/// Whether the talk with Git can go on.
+priv enum Broken { Pipe(std.sys.IoError), Protocol }
+
+/// What came and is not looked at yet.
+priv struct Incoming { priv bytes: std.bytes.Bytes, priv at: u64 }
+
+/// Answers Git until it hangs up. Fails if that is not Git.
+pub fn filter(l: bs.store.Layout, allowed: Set<str>) -> bool needs { std.sys.Stdio, std.sys.Fs } {
+    (try answer_all(l, allowed)) is .Ok(_)
+}
+
+priv fn answer_all(l: bs.store.Layout, allowed: Set<str>) needs { std.sys.Stdio, std.sys.Fs } fails { Broken } {
+    let i = Incoming { bytes: std.bytes.Bytes.new(), at: 0 }
+    if !lines(mut i)?.any({ x => x == "version=2" }) { fail Broken.Protocol }
+    say(["git-filter-server", "version=2"])?
+    let _ = lines(mut i)?
+    say(["capability=smudge"])?
+    while has_more(mut i)? {
+        let _ = lines(mut i)?
+        let start = beginning(mut i)?
+        let pointer = pointer_in(start)
+        let is_sent = if pointer is .Some(p) && p.size <= MOST_IN_ARCHIVE && allowed.contains(p.sha256) { send(l, p)? } else { false }
+        if !is_sent { say(["status=error"])? }
+    }
+}
+
+/// Sends the file, or answers `false` before it has sent a byte of it.
+priv fn send(l: bs.store.Layout, p: Pointer) -> bool needs { std.sys.Stdio, std.sys.Fs } fails { Broken } {
+    let .Ok(opened) = try bs.large.open(l, bs.large.File { sha256: p.sha256.clone(), size: p.size }) else { return false }
+    let r = move opened ?? return false
+    defer r.close()
+    say(["status=success"])?
+    let at: u64 = 0
+    while at < p.size {
+        let part = std.bytes.Bytes.new()
+        let n = (try r.read(at, std.num.min(MOST_IN_PACKET, p.size - at), mut part)).ok() ?? 0
+        // What was sent does not count if this comes behind it. Git takes the pointer then.
+        if n == 0 { put(b"0000")?; say(["status=error"])?; return true }
+        put_packet(part)?
+        at += n
+    }
+    // The end of the file, and an empty list: the status is still the same.
+    put(b"00000000")?
+    true
+}
+
+/// The next packet, or `None` for the end of a list or of a file.
+priv fn packet(mut i: Incoming) -> Option<Vec<u8>> needs { std.sys.Stdio } fails { Broken } {
+    let digits = take(mut i, 4)?
+    let size = std.num.parse_u64_radix(std.text.from_utf8_lossy(digits), 16) ?? fail Broken.Protocol
+    if size == 0 { return .None }
+    if size < 4 || size > MOST_IN_PACKET + 4 { fail Broken.Protocol }
+    .Some(take(mut i, size - 4)?)
+}
+
+priv fn lines(mut i: Incoming) -> Vec<str> needs { std.sys.Stdio } fails { Broken } {
+    let out: Vec<str> = []
+    while packet(mut i)? is .Some(p) { out.push(std.text.from_utf8_lossy(p).trim().clone()) }
+    out
+}
+
+/// Reads a whole file, and keeps as much of it as says whether it is a pointer.
+priv fn beginning(mut i: Incoming) -> Vec<u8> needs { std.sys.Stdio } fails { Broken } {
+    let out: Vec<u8> = []
+    while packet(mut i)? is .Some(p) { if out.len() < POINTER_READS { out.append_cloned(p) } }
+    out
+}
+
+priv fn has_more(mut i: Incoming) -> bool needs { std.sys.Stdio } fails { Broken } {
+    if i.at < i.bytes.len() { return true }
+    (std.sys.Stdio.read_in(mut i.bytes) catch { e => fail Broken.Pipe(e) }) > 0
+}
+
+priv fn take(mut i: Incoming, n: u64) -> Vec<u8> needs { std.sys.Stdio } fails { Broken } {
+    while i.bytes.len() - i.at < n {
+        if i.at > 0 {
+            // slice: `at` is never beyond the end.
+            let rest = i.bytes.view_of()[i.at..i.bytes.len()].to_vec()
+            i = Incoming { bytes: std.bytes.Bytes.from_vec(move rest), at: 0 }
+        }
+        if (std.sys.Stdio.read_in(mut i.bytes) catch { e => fail Broken.Pipe(e) }) == 0 { fail Broken.Protocol }
+    }
+    i.at += n
+    // slice: so many are there, as the loop has seen.
+    i.bytes.view_of()[i.at - n..i.at].to_vec()
+}
+
+priv fn put(bytes: [u8]) needs { std.sys.Stdio } fails { Broken } { std.sys.Stdio.write_out(bytes) catch { e => fail Broken.Pipe(e) } }
+
+priv fn put_packet(bytes: [u8]) needs { std.sys.Stdio } fails { Broken } {
+    let out = std.bytes.Bytes.with_capacity(bytes.len() + 4)
+    out.push_hex(bytes.len() + 4, 4, .Lower)
+    out.push_bytes(bytes)
+    put(out)?
+}
+
+/// A list of lines, and its end.
+priv fn say(words: [str]) needs { std.sys.Stdio } fails { Broken } {
+    for w in words { put_packet(std.bytes.of_str("$w\n"))? }
+    put(b"0000")?
+}

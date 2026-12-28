@@ -18,9 +18,9 @@ In Git there is then a *pointer* instead of the file, a text of about 130 bytes 
 | `media/…` on the web and `media` in the API | The file. If the repository does not have it, the pointer |
 | `contents/{path}` in the API | The pointer, and `lfs_oid` and `lfs_size` of the file, also in the list of a directory |
 | Pages | The file. If the repository does not have it, they say so and show the pointer |
-| Archives | The pointers |
+| Archives | The file up to 32 MiB, [see below](#archives) |
 
-That is what Forgejo 17.0.5 and Gitea 28.5.0 returned on 2026-12-27 (only Gitea returned `lfs_oid` and `lfs_size`). An archive with pointers also keeps the hash and the size of an archive the same whether a file is there or not, and one request cannot make the server send gigabytes that nobody expects.
+For `raw`, `media` and the API that is what Forgejo 17.0.5 and Gitea 28.5.0 returned on 2026-12-27 (only Gitea returned `lfs_oid` and `lfs_size`). Their archives had the pointers.
 
 Our own addresses, with `/api/blood-source/v1` in front:
 
@@ -36,6 +36,18 @@ Our own addresses, with `/api/blood-source/v1` in front:
 What only reads is for whoever may read the repository. Changing the settings, removing unused files and looking at the history is for whoever administers it, and the setup for whoever may push.
 
 **Off** stops new uploads and new locks. What is there can still be downloaded, or clones of older commits would break. Files that belong to commits of a merge or a fork still come along.
+
+### Archives
+
+`archive/main.zip` and `.tar.gz` have the real files, so that a download is of use without git-lfs. As in a clone, that goes for files that `.gitattributes` gives to git-lfs (`filter=lfs`). These stay pointers:
+
+- a file that the repository does not have,
+- a file over 32 MiB, because Git holds each file whole in memory while it writes an archive,
+- the largest ones, if all of them together would take more than a quarter of `git.archive_mb` (2 GiB unless it was changed) or are more than 20,000.
+
+The archive of a commit changes when one of its large files comes later, and so does its `ETag`. Whoever needs the same bytes each time takes the archive of a commit whose files are all there. `git archive --remote` over SSH always has the pointers.
+
+`git archive` does the work, and the server gives it a filter: `blood-source lfs-filter`, which Git starts once for each archive. It gets the hashes of the files that the repository has, and gives no other.
 
 ## Keeping large files out of clones
 
@@ -158,6 +170,7 @@ On 2026-12-28, with the release build, git-lfs 3.8.1 and Git 2.56, client and se
 | Clone it | 1.8 s | 37 MiB |
 | Ask for 1,000 files in one batch | 10 ms or less | 39 MiB |
 | Push 200 images of 1 MB | 2.5 s | 52 MiB |
+| An archive with 100 files of 1 MB, development build | 1.3 s as `.zip`, 1.2 s as `.tar.gz` | 8 MiB for Git, 13 MiB for the filter |
 | The thorough look before a file goes, in the repository of Rust: 3.7 million objects, 1.2 GB | 209 s, while other programs kept half of the cores busy | 32 MiB, without Git's own |
 
 Making a small picture of a PNG, with the development build: 0.04 s and 21 MiB for 1600 × 1200, 0.33 s and 59 MiB for 4000 × 3000, 1.2 s and 166 MiB for 7000 × 5700. After that it comes from the cache.

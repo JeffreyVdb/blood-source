@@ -183,7 +183,7 @@ How the parts work together is in [ISSUES-AND-MERGE-REQUESTS.md](ISSUES-AND-MERG
 - **Large files never hold up a merge request.** If looking for them takes too long while somebody waits, a task does it, and until then the repository says that files may be missing.
 - **A repository has only the files that somebody brought to it.** That somebody else has a file is never told, and whoever uploads it sends all of it.
 - **Off stops new uploads and new locks.** Downloads go on, or clones of older commits would break.
-- **`raw/` and archives have the pointer, `media/` has the file**, as with Forgejo and Gitea.
+- **`raw/` has the pointer, `media/` has the file**, as with Forgejo and Gitea. Archives have the files up to 32 MiB, unlike theirs: an archive is for people without git-lfs. Larger ones stay pointers because Git holds each file whole in memory, 576 MB for one of 300 MB in a ZIP.
 - **The credential from SSH is encrypted, not stored:** for one repository, one direction, one key, 30 minutes. Rights are asked anew each time.
 - **Uploads have places of their own in the web server**, not among those of `http.exchanges` as planned: they need no process of Git, and git-lfs opens eight at once, which is too many for the 16 places of a small machine. Eight for one person, 24 in all.
 - **A push without git-lfs ignores locks.** git-lfs checks them before pushing, and the server only keeps the list.
@@ -337,7 +337,7 @@ Only the last one needs nothing from whoever types `git clone`. So:
 - **Ready-made setup.** When creating a repository, and later in its settings: "Keep images and other large files out of clones". It commits `.gitattributes` and, if wanted, `.lfsconfig`, and says in plain words what changes. Off by default, because without git-lfs people get pointers instead of files.
 - **Help when it is too late.** A push with large binary files in ordinary commits gets a short hint with the command that fixes it. A repository can set a limit above which such a push is refused. The settings show the largest files in history. Rewriting history is explained, and never done by the server.
 - **For agents.** One request gets one image, or a small preview of it, without a clone. Lists give size and type, so that an agent can choose. Images can be attached to issues and merge requests, so that screenshots need no commit.
-- **Reading.** Files, diffs (side by side, overlay) and READMEs show the real file instead of the pointer. `media/` has the file already; `raw/` and archives keep the pointer, as Forgejo and Gitea do.
+- **Reading.** Files, diffs (side by side, overlay) and READMEs show the real file instead of the pointer. `media/` has the file already; `raw/` keeps the pointer, as Forgejo and Gitea do. Archives have the files.
 - **Partial clones** work already. The clone menu offers the command for them, and the documentation says when they are better than LFS: history stays complete and nothing extra is installed, but a connection is needed later.
 - **Not now:** Git's large object promisors and bundle addresses. Clients have to turn both on (`promisor.acceptFromServer`, `transfer.bundleURI`), so a plain clone gains nothing. Look again when Git changes the defaults.
 

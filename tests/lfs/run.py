@@ -352,6 +352,7 @@ class Exchange(Case):
             shown = w.ask("bob", "GET", f"repos/bob/tool/contents/{path}")
             self.assertEqual((base64.b64decode(shown["content"]), shown["size"], shown["lfs_oid"], shown["lfs_size"]), (pointer(data), len(pointer(data)), sha(data), len(data)))
         self.assertNotIn("lfs_oid", w.ask("bob", "GET", "repos/bob/tool/contents/README.md"))
+        # Without a line in .gitattributes, an archive has the pointer, as a clone has. tests/lfs/pages.py has the rest.
         status, archive, _ = w.call("GET", "bob/tool/archive/main.tar.gz")
         packed = subprocess.run(["tar", "-xzO", "tool/words"], input=archive, capture_output=True, check=True).stdout
         self.assertEqual(packed, pointer(text))

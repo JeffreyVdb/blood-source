@@ -104,12 +104,12 @@ test "archives hold the files in a folder" {
             defer { tmp.close()? }
             let repo = VersionControl.create(tmp.join("r.git")?, branch("main"), .Sha1)?
             let at = commit_on(repo, .None, 0, "x", [write_file(path("a"), "hello"), write_file(path("d/b"), "x")])?
-            let zip = drain(VersionControl.open_archive(repo, at, .Zip, "name-1.0")?, 1000)?
+            let zip = drain(VersionControl.open_archive(repo, at, .Zip, "name-1.0", .None)?, 1000)?
             assert zip.view_of()[0..4] == b"PK\x03\x04" && std.text.from_utf8_lossy(zip).contains("name-1.0/d/b")
-            let tar = drain(VersionControl.open_archive(repo, at, .TarGz, "-n ü")?, 1000)?
+            let tar = drain(VersionControl.open_archive(repo, at, .TarGz, "-n ü", .None)?, 1000)?
             assert tar.view_of()[0..2] == b"\x1f\x8b"
-            for bad in ["../x", "/x", "a//b"] { assert stream_failure(try VersionControl.open_archive(repo, at, .Zip, bad)) is .Some(.Invalid { .. }) }
-            assert stream_failure(try VersionControl.open_archive(repo, some_id("1"), .Zip, "x")) is .Some(_)
+            for bad in ["../x", "/x", "a//b"] { assert stream_failure(try VersionControl.open_archive(repo, at, .Zip, bad, .None)) is .Some(.Invalid { .. }) }
+            assert stream_failure(try VersionControl.open_archive(repo, some_id("1"), .Zip, "x", .None)) is .Some(_)
         }
     }
 }
@@ -128,9 +128,9 @@ test "an archive gets no larger and takes no longer than it may" {
             let small = commit_on(repo, .None, 0, message, [attributes, write_file(path("a.txt"), "at $$Format:%H$$\n"), write_file(path("secret"), "x")])?
             let large = commit_on(repo, .Some(small), 1, message, [write_file(path("b.txt"), std.text.repeat("$$Format:%B$$", 3000))])?
             // What people use these attributes for goes on working.
-            let zip = std.text.from_utf8_lossy(drain(VersionControl.open_archive(repo, small, .Zip, "n")?, 1000)?)
+            let zip = std.text.from_utf8_lossy(drain(VersionControl.open_archive(repo, small, .Zip, "n", .None)?, 1000)?)
             assert zip.contains("n/a.txt") && !zip.contains("secret")
-            assert drain(VersionControl.open_archive(repo, large, .Zip, "n")?, 65_536)?.len() > 100_000
+            assert drain(VersionControl.open_archive(repo, large, .Zip, "n", .None)?, 65_536)?.len() > 100_000
             made = .Some((repo, small, large))
         }
         let .Some((repo, small, large)) = made else { return }
@@ -145,7 +145,7 @@ test "an archive gets no larger and takes no longer than it may" {
 }
 
 priv fn archive_failure(repo: Repository, commit: ObjectId) -> Option<Error> needs { VersionControl } {
-    let s = match try VersionControl.open_archive(repo, commit, .Zip, "n") { .Ok(s) => s, .Err(e) => return .Some(e) }
+    let s = match try VersionControl.open_archive(repo, commit, .Zip, "n", .None) { .Ok(s) => s, .Err(e) => return .Some(e) }
     let bytes = std.bytes.Bytes.new()
     let failure: Option<Error> = .None
     loop {
@@ -159,4 +159,21 @@ priv fn archive_failure(repo: Repository, commit: ObjectId) -> Option<Error> nee
     }
     VersionControl.close(move s)
     failure
+}
+
+test "the hashes for an archive come through the environment" {
+    let hashes: Vec<str> = [std.enc.hex_str(std.crypto.sha256(std.bytes.of_str("$n"))) for n in 0..6000]
+    let f = LargeFiles { root: "/data", hashes: hashes.clone() }
+    let vars = large_variables(f)
+    assert vars.len() == 4 && vars[0] == "BLOOD_SOURCE_LARGE_FILES=/data"
+    // Linux refuses more in one, with its name.
+    for v in vars { assert v.len() < 131_072 }
+    let found = LargeFiles.of_environment({ name => read_from(vars, name) })
+    assert found.len() == 6000
+    for h in hashes { assert found.contains(h) }
+}
+
+priv fn read_from(vars: [str], name: str) -> Option<str> {
+    for v in vars { if (try v.strip_prefix("$name=")) is .Ok(rest) { return .Some(rest.clone()) } }
+    .None
 }

@@ -122,6 +122,10 @@ Nobody types this command. Git runs it while the server handles a push."#)
 Nobody types this command. The server runs it with little memory, because the
 picture can come from anybody. It reads the picture and writes the small one."#)
     Preview(PreviewArguments),
+    @cli.Command(help: r#"Give Git the large files for an archive
+
+Nobody types this command. Git runs it while the server sends an archive."#)
+    LfsFilter(LfsFilterArguments),
     @cli.Command(help: "Show the version")
     Version(VersionArguments),
     @cli.Command(help: "Print the licences of the software and fonts in this program")
@@ -154,6 +158,7 @@ priv fn dispatch(globals: Globals, command: Command) -> Exit needs { Machine } f
         .Waiting(a) => waiting(a)?,
         .Ssh(a) => ssh(a)?,
         .Preview(a) => preview(a)?,
+        .LfsFilter(a) => lfs_filter(a)?,
         .Hook(a) => hook(a)?,
         .Version(a) => version(a)?,
         .Licences(_) => licences()?,

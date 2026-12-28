@@ -135,9 +135,32 @@ priv fn archive(mut call: httpd.Call, at: bs.web.At) needs { bs.web.Services } f
         else { fail bs.web.refuse(404, .BadArchive) }
     let ref = name[0..name.len() - end.len()].clone()
     let point = bs.web.find_point(at, ref)?
-    if bs.web.is_known(mut call, "${point.commit.hex()}-${at.it.name}$end")? { return }
+    let large = large_in(at, point.commit)?
+    // Another file as soon as a large one comes or goes.
+    let state = if large.is_empty() { "" } else { "-${bs.web.page.sha256_hex(std.bytes.of_str(std.text.join(large, "")))}" }
+    if bs.web.is_known(mut call, "${point.commit.hex()}-${at.it.name}$state$end")? { return }
     bs.web.leave_pages(mut call, .None)?
-    let content = bs.web.opened(try bs.vcs.VersionControl.open_archive(at.git, point.commit, format, at.it.name))?
+    let files = bs.vcs.LargeFiles { root: bs.large.Store.root(), hashes: large }
+    let content = bs.web.opened(try bs.vcs.VersionControl.open_archive(at.git, point.commit, format, at.it.name, .Some(files)))?
     let file = "${at.it.name}-${ref.replace("/", "-")}$end"
     bs.web.reply_stream(mut call, move content, bs.web.Sent { content_type, disposition: bs.web.disposition("attachment", std.bytes.of_str(file)) })?
+}
+
+/// The files of Git LFS that an archive of `commit` gets, by hash: those that the repository has, are on the disk and not too large, the
+/// smallest first until together they have a quarter of what an archive may have. The others stay pointers.
+priv fn large_in(at: bs.web.At, commit: bs.vcs.ObjectId) -> Vec<str> needs { bs.web.Services } fails { bs.web.Refusal } {
+    if !bs.lfs.Lfs.has_any(at.it.id) { return [] }
+    let places = [p.clone() for p in bs.web.from_git(try bs.browse.large_places(at.place(), commit))?.items if p.size <= bs.files.MOST_IN_ARCHIVE]
+    places.sort_by({ a, b => if a.size == b.size { a.sha256.cmp(b.sha256) } else { a.size.cmp(b.size) } })
+    let has = bs.lfs.Lfs.has(at.who, at.it.id, [bs.large.File { sha256: p.sha256.clone(), size: p.size } for p in places]) catch { e => fail bs.web.broken("$e") }
+    let left = bs.vcs.VersionControl.archive_room() / 4
+    let out: Vec<str> = []
+    for i in 0..places.len() {
+        if !has[i] { continue }
+        let bytes = std.u64.saturating_mul(places[i].size, places[i].count)
+        if bytes > left || out.len() >= bs.files.FILES_IN_ARCHIVE { break }
+        left -= bytes
+        out.push(places[i].sha256.clone())
+    }
+    out
 }

@@ -62,8 +62,10 @@ pub shareable service VersionControl {
     fn read_file(repo: Repository, file: ObjectId, from: u64, most: u64) -> FilePart fails { Error };
     /// The whole file, whatever its size.
     fn open_file(repo: Repository, file: ObjectId) -> Stream fails { Error };
-    /// All files of a commit as an archive, in a folder of this name.
-    fn open_archive(repo: Repository, commit: ObjectId, format: ArchiveFormat, folder: str) -> Stream fails { Error };
+    /// All files of a commit as an archive, in a folder of this name, with these large files in the place of their pointers.
+    fn open_archive(repo: Repository, commit: ObjectId, format: ArchiveFormat, folder: str, large: Option<LargeFiles>) -> Stream fails { Error };
+    /// How many bytes an archive may have.
+    fn archive_room() -> u64;
 
     // History.
 
@@ -269,8 +271,9 @@ pub layer Git: VersionControl needs { Machine, std.sys.Clock } {
     }
     fn read_file(repo: Repository, file: ObjectId, from: u64, most: u64) -> FilePart fails { Error } { in_room(repo, { r => try read_file_part(r, file, from, most) })? }
     fn open_file(repo: Repository, file: ObjectId) -> Stream fails { Error } { stream_file(repo, file)? }
-    fn open_archive(repo: Repository, commit: ObjectId, format: ArchiveFormat, folder: str) -> Stream fails { Error } {
-        stream_archive(repo, commit, format, folder)?
+    fn archive_room() -> u64 { Engine.found().archives.bytes }
+    fn open_archive(repo: Repository, commit: ObjectId, format: ArchiveFormat, folder: str, large: Option<LargeFiles>) -> Stream fails { Error } {
+        stream_archive(repo, commit, format, folder, large)?
     }
 
     fn commits(repo: Repository, ids: Vec<ObjectId>) -> Vec<Commit> fails { Error } { in_room(repo, { r => try read_commits(r, ids) })? }

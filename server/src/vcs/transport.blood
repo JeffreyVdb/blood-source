@@ -118,8 +118,54 @@ pub enum ArchiveFormat { TarGz, Zip }
 /// The end of 2105, as far as a ZIP file can count.
 priv const LAST_IN_ARCHIVE: i64 = 4_291_747_199
 
+/// The large files that an archive gets in the place of their pointers.
+pub struct LargeFiles {
+    /// The data directory, where `bs.large` keeps them.
+    pub root: str,
+    /// The SHA-256 of each that may be sent. Everything else stays a pointer.
+    pub hashes: Vec<str>,
+}
+
+/// The variable with [[LargeFiles.root]]. The hashes are in this name with a number behind it.
+pub const LARGE_ROOT: str = "BLOOD_SOURCE_LARGE_FILES"
+/// Linux takes 128 KiB in one variable. A hash has 43 letters in base64.
+priv const HASHES_IN_ONE: u64 = 2_900
+priv const HASH_LETTERS: u64 = 43
+
+/// For the environment of Git, which hands it on to [[LargeFiles.of_environment]] in `blood-source lfs-filter`.
+priv fn large_variables(f: LargeFiles) -> Vec<str> {
+    let out: Vec<str> = ["$LARGE_ROOT=${f.root}"]
+    let at: u64 = 0
+    while at < f.hashes.len() {
+        let end = std.num.min(at + HASHES_IN_ONE, f.hashes.len())
+        let text = std.bytes.Bytes.new()
+        // slice: `end` is at most the length.
+        for h in f.hashes[at..end] { if (try std.enc.hex_decode_vec(h)) is .Ok(raw) && raw.len() == 32 { text.push_str(std.enc.base64_str(raw, .UrlNoPad)) } }
+        out.push("${LARGE_ROOT}_${at / HASHES_IN_ONE}=${text.into_str() ?? ""}")
+        at = end
+    }
+    out
+}
+
+/// The hashes in these variables.
+pub fn LargeFiles.of_environment(read: |str| -> Option<str> from { read }) -> Set<str> {
+    let out: Set<str> = Set.new()
+    let number: u64 = 0
+    while read("${LARGE_ROOT}_$number") is .Some(text) {
+        let letters = std.bytes.of_str(text)
+        let at: u64 = 0
+        while at + HASH_LETTERS <= letters.len() {
+            // slice: checked right above.
+            if (try std.enc.base64_decode_vec(letters[at..at + HASH_LETTERS], .UrlNoPad)) is .Ok(raw) { let _ = out.insert(std.enc.hex_str(raw)) }
+            at += HASH_LETTERS
+        }
+        number += 1
+    }
+    out
+}
+
 /// All files of a commit in one. Each gets `folder` in front of its name.
-priv fn stream_archive(repo: Repository, commit: ObjectId, format: ArchiveFormat, folder: str) -> Stream needs { Machine } fails { Error } {
+priv fn stream_archive(repo: Repository, commit: ObjectId, format: ArchiveFormat, folder: str, large: Option<LargeFiles>) -> Stream needs { Machine } fails { Error } {
     let prefix = TreePath.of(folder) ?? fail invalid("The folder of an archive has to be a path.")
     let name = if format is .Zip { "zip" } else { "tar.gz" }
     let args: Vec<str> = ["archive", "--format=$name", "--prefix=${prefix.lossy()}/"]
@@ -129,7 +175,14 @@ priv fn stream_archive(repo: Repository, commit: ObjectId, format: ArchiveFormat
     args.push(commit.hex())
     check_extent(repo, .None, commit, [], MOST_ARCHIVED)?
     // A large file goes through in pieces, where it is not stored as a difference.
-    open_stream(repo, Command { args, settings: ["tar.umask=0022", BIG_IN_PIECES], quota: .Some(archive_quota()) }, .Stream)?
+    let (settings, vars): (Vec<str>, Vec<str>) = (["tar.umask=0022", BIG_IN_PIECES], [])
+    if large is .Some(f) && !f.hashes.is_empty() {
+        // This very program, also right after an update has put another one in its place. Without `required`, a file that it
+        // cannot give stays as it is in Git.
+        settings.push("filter.lfs.process=/proc/${std.sys.Process.pid()}/exe lfs-filter")
+        vars = large_variables(f)
+    }
+    open_stream(repo, Command { args, settings, vars, quota: .Some(archive_quota()) }, .Stream)?
 }
 
 priv fn archive_quota() -> Quota needs { Engine } {

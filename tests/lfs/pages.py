@@ -112,5 +112,81 @@ class Reading(Case):
             self.page(w, "bob/vault/src/branch/main/a.png", who, 404)
 
 
+class Archives(Case):
+    def files_in(self, w, path, who="bob"):
+        """What an archive holds, by path, and its ETag."""
+        status, body, headers = w.call("GET", path, who=who)
+        self.assertEqual(status, 200, body[:300])
+        if path.endswith(".zip"):
+            with zipfile.ZipFile(io.BytesIO(body)) as z:
+                self.assertIsNone(z.testzip())
+                return {n: z.read(n) for n in z.namelist() if not n.endswith("/")}, headers["ETag"]
+        with tarfile.open(fileobj=io.BytesIO(body)) as t:
+            return {m.name: t.extractfile(m).read() for m in t if m.isfile()}, headers["ETag"]
+
+    def test_archives_have_the_files(self):
+        w = self.world(ssh=False)
+        w.create("tool")
+        small, wide, empty_ish, lost = os.urandom(200_000), os.urandom(65_516 * 3), b"x", os.urandom(5000)
+        ordinary = b"words\n" * 40_000
+        w.contents("bob/tool", ".gitattributes", b"*.bin filter=lfs diff=lfs merge=lfs -text\n")
+        for name, data in (("a.bin", small), ("deep/er/w.bin", wide), ("again.bin", small), ("one.bin", empty_ish), ("lost.bin", lost)):
+            w.contents("bob/tool", name, pointer(data))
+        # An ordinary file in the way of git-lfs, and a pointer that no attribute names: both stay as they are, as in a clone.
+        w.contents("bob/tool", "plain.bin", ordinary)
+        w.contents("bob/tool", "pointer.txt", pointer(small))
+        ends = (".zip", ".tar.gz")
+        before = {end: self.files_in(w, f"bob/tool/archive/main{end}") for end in ends}
+        for files, _ in before.values():
+            self.assertEqual(files["tool/a.bin"], pointer(small))
+        for data in (small, wide, empty_ish):
+            w.upload("bob/tool", data)
+        want = {"a.bin": small, "deep/er/w.bin": wide, "again.bin": small, "one.bin": empty_ish, "lost.bin": pointer(lost), "plain.bin": ordinary, "pointer.txt": pointer(small)}
+        for end in ends:
+            files, tag = self.files_in(w, f"bob/tool/archive/main{end}")
+            files.pop("tool/.gitattributes")
+            self.assertEqual({k: sha(v) for k, v in files.items()}, {f"tool/{k}": sha(v) for k, v in want.items()})
+            # What came later makes it another archive.
+            self.assertNotEqual(tag, before[end][1])
+            self.assertEqual(w.call("GET", f"bob/tool/archive/main{end}", who="bob", headers={"If-None-Match": tag})[0], 304)
+            self.assertEqual(w.call("GET", f"bob/tool/archive/main{end}", who="bob", headers={"If-None-Match": before[end][1]})[0], 200)
+        # One that the disk has lost, or that is damaged in its length, is a pointer again and breaks nothing.
+        w.large(wide).unlink()
+        w.large(empty_ish).write_bytes(b"xy")
+        files, _ = self.files_in(w, "bob/tool/archive/main.zip")
+        self.assertEqual((files["tool/deep/er/w.bin"], files["tool/one.bin"], files["tool/a.bin"]), (pointer(wide), pointer(empty_ish), small))
+
+    def test_an_archive_gives_nothing_from_elsewhere(self):
+        """Whoever may push can write any pointer. Only a file that the repository itself has goes into its archive."""
+        w = self.world(people=PEOPLE, ssh=False)
+        w.create("vault")
+        w.create("open", who="carol", private=False)
+        secret, own = os.urandom(3000), os.urandom(3000)
+        w.upload("bob/vault", secret)
+        w.upload("carol/open", own, "carol")
+        w.contents("carol/open", ".gitattributes", b"*.bin filter=lfs\n", who="carol")
+        w.contents("carol/open", "secret.bin", pointer(secret), who="carol")
+        w.contents("carol/open", "own.bin", pointer(own), who="carol")
+        # Its size is not true, so it is no file that anybody has.
+        w.contents("carol/open", "lie.bin", pointer(own).replace(b"size 3000", b"size 2999"), who="carol")
+        for who in ("carol", "bob", None):
+            files, _ = self.files_in(w, "carol/open/archive/main.zip", who)
+            self.assertEqual((files["open/secret.bin"], files["open/own.bin"]), (pointer(secret), own))
+            self.assertIn(b"size 2999", files["open/lie.bin"])
+
+    def test_very_large_ones_stay_pointers(self):
+        w = self.world(ssh=False)
+        w.create("tool")
+        most = 33_554_432
+        fits, over = bytes(most), bytes(most + 1)
+        w.contents("bob/tool", ".gitattributes", b"*.bin filter=lfs\n")
+        for name, data in (("fits.bin", fits), ("over.bin", over)):
+            w.upload("bob/tool", data)
+            w.contents("bob/tool", name, pointer(data))
+        for end in (".zip", ".tar.gz"):
+            files, _ = self.files_in(w, f"bob/tool/archive/main{end}")
+            self.assertEqual((sha(files["tool/fits.bin"]), files["tool/over.bin"]), (sha(fits), pointer(over)))
+
+
 if __name__ == "__main__":
     accounts.main(__name__)
