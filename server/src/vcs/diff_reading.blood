@@ -2,6 +2,9 @@
 /// the counts for each file, then the patches, all in the same order.
 namespace bs.vcs
 
+/// The most bytes that the paths of the files of a comparison take together, the old and the new one of each.
+const MOST_PATHS: u64 = 64 * 1024 * 1024
+
 /// `false` if it stopped before the end, because nothing more would be kept.
 priv fn read_diff(mut t: Talk, q: DiffQuery, mut out: Diff) -> bool needs { Machine } fails { Error } {
     let is_whole = read_parts(mut t, q, mut out)?
@@ -16,6 +19,7 @@ priv fn read_diff(mut t: Talk, q: DiffQuery, mut out: Diff) -> bool needs { Mach
 priv fn read_parts(mut t: Talk, q: DiffQuery, mut out: Diff) -> bool needs { Machine } fails { Error } {
     let limits = q.limits
     let good: u64 = 0
+    let paths: u64 = 0
     while t.peek()? is .Some(':') {
         let one = read_raw(mut t)?
         out.total_files += 1
@@ -24,6 +28,9 @@ priv fn read_parts(mut t: Talk, q: DiffQuery, mut out: Diff) -> bool needs { Mac
         // With blanks ignored some of these go again, see below. There are never more than MOST_CHANGED.
         if good < limits.files || q.ignore_space {
             if !one.is_odd { good += 1 }
+            if one.old is .Some(s) { paths += s.path.bytes().len() }
+            if one.new is .Some(s) { paths += s.path.bytes().len() }
+            if paths > MOST_PATHS { fail .TooLarge { max: MOST_PATHS } }
             out.files.push(one)
         }
     }
@@ -52,8 +59,8 @@ priv fn read_parts(mut t: Talk, q: DiffQuery, mut out: Diff) -> bool needs { Mac
     read_patches(mut t, limits, mut out)?
 }
 
+/// A path that nothing here can hold is the top in both.
 priv fn is_at(f: FileDiff, path: TreePath) -> bool {
-    if f.is_odd { return path.is_top() }
     match (f.new, f.old) {
         (.Some(s), _) => s.path == path,
         (_, .Some(s)) => s.path == path,

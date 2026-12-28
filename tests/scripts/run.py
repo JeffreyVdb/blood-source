@@ -314,12 +314,12 @@ print("beside", *sorted(most - {{me.name}}))
 sys.exit({code})
 """
 
-    def suites(self, codes):
+    def suites(self, codes, **env):
         # The first two parallel suites must both start before either ends.
-        pair = [name for name in codes if name not in ("git", "crash", "merges")][:2]
+        pair = [name for name in codes if name not in ("git", "crash", "merges", "runner")][:2]
         for name, code in codes.items():
             self.write(f"tests/{name}/run.py", self.SUITE.format(code=code, pair=repr(set(pair))))
-        return self.check("external", BINARY=shutil.which("true"), EXTERNAL_SUITES=" ".join(codes))
+        return self.check("external", BINARY=shutil.which("true"), EXTERNAL_SUITES=" ".join(codes), **env)
 
     def test_all_run_when_one_fails(self):
         r = self.suites({"board": 0, "cli": 3, "git": 1, "issues": 0})
@@ -328,6 +328,18 @@ sys.exit({code})
         for name, how in (("board", "ok"), ("cli", "FAILED with exit code 3"), ("git", "FAILED with exit code 1"), ("issues", "ok")):
             # The output of a suite is in one piece, between its name and how it ended.
             self.assertRegex(r.stdout, rf"--- tests/{name}/run.py\nbeside[a-z ]*\n    {name}: {how} in \d+ s\n")
+
+    def test_only_these_may_be_skipped_and_only_in_our_own_image(self):
+        r = self.suites({"runner": 77, "cli": 0, "board": 0}, BLOOD_SOURCE_CI_IMAGE="1")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("    runner: skipped in ", r.stdout)
+        self.assertIn("3 suites, 1 skipped: runner, 0 failed\n", r.stdout)
+        r = self.suites({"runner": 0, "cli": 77, "board": 0}, BLOOD_SOURCE_CI_IMAGE="1")
+        self.fails(r, "FAILED: scripts/check external")
+        self.assertIn("3 suites, 1 failed: cli\n", r.stdout)
+        r = self.suites({"runner": 77, "cli": 0, "board": 0}, BLOOD_SOURCE_CI_IMAGE="")
+        self.fails(r, "FAILED: scripts/check external")
+        self.assertIn("3 suites, 1 failed: runner\n", r.stdout)
 
     def test_two_at_a_time_and_some_alone(self):
         r = self.suites({"board": 0, "crash": 0, "issues": 0, "git": 0, "cli": 0, "merges": 0, "forks": 0})
@@ -504,6 +516,16 @@ class CiWorkflow(Case):
         arm64 = "vars.HAS_ARM64_RUNNER == 'true'"
         self.broken("ci.yml", arm64, "vars.OTHER == 'true'", "step 'test' does not run on linux-arm64")
         self.broken("ci.yml", "    name: Git, crashes", f"    if: github.server_url == 'https://github.com' || {arm64}\n    name: Git, crashes", nowhere)
+        # Also when both architectures are rows of one matrix, in either order.
+        name = ".github/workflows/ci.yml"
+        text = (self.dir / name).read_text(encoding="utf-8")
+        head, _, rest = text.partition("    name: Git, crashes")
+        for rows in ("ubuntu-24.04-arm, ubuntu-24.04", "ubuntu-24.04, ubuntu-24.04-arm"):
+            both = rest.replace("    runs-on: ubuntu-24.04\n", f"    strategy:\n      matrix:\n        on: [{rows}]\n    runs-on: ${{{{ matrix.on }}}}\n", 1)
+            self.assertNotEqual(both, rest)
+            self.write(name, f"{head}    if: github.server_url == 'https://github.com' || {arm64}\n    name: Git, crashes{both}")
+            self.fails(self.check_ci(), nowhere)
+        self.write(name, text)
         self.broken("ci.yml", "      - run: scripts/check test\n", "      - if: github.actor == 'ada'\n        run: scripts/check test\n", "step 'test' does not run on linux-arm64")
         self.broken("ci.yml", "  pull_request:\n", "  pull_request:\n    paths: [server/**]\n", nowhere, "ci.yml has to run for every pull request")
         self.broken("ci.yml", "  push:\n    branches: [main]\n", "", "for every push to main")

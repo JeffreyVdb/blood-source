@@ -144,6 +144,52 @@ test "a Git that names files with other blanks, but does not count them, as 2.43
     }
 }
 
+/// A commit of this directory, below so many others with the longest names there are.
+priv fn buried(repo: Repository, entries: str, depth: u64, beside: str, parent: Option<ObjectId>) -> ObjectId needs { Machine } fails { Error } {
+    let input = entries
+    for i in 0u64..depth + 1 {
+        let whole = if i == depth { "$input$beside" } else { input }
+        let tree = id_said(ask(repo, Command { args: ["mktree", "-z"] }, std.bytes.of_str(whole))?)?
+        if i == depth {
+            let args: Vec<str> = ["commit-tree", tree.hex(), "-m", "buried"]
+            if parent is .Some(p) { args.push("-p"); args.push(p.hex()) }
+            return id_said(ask(repo, Command { args }, [])?)?
+        }
+        input = "040000 tree ${tree.hex()}\t${"d".repeat(255)}\0"
+    }
+    fail Error.TooSlow {}
+}
+
+test "with blanks ignored, a path that is too long hides no other file, and paths have a limit together" {
+    provide { TestMachine } {
+        provide { Engine.Of(test_git()?), Git } {
+            let tmp = std.r#test.TempDir.with_prefix("vcs")?
+            defer { tmp.close()? }
+            let repo = VersionControl.create(tmp.join("r.git")?, branch("main"), .Sha1)?
+            let base = commit_on(repo, .None, 0, "one", [write_file(path("x"), numbers(1, 30)), write_file(path("y"), "a\n"), write_file(path("z"), "b\n")])?
+            let x = must(VersionControl.find(repo, base, path("x"))?)?.id.hex()
+            let y = must(VersionControl.find(repo, base, path("y"))?)?.id.hex()
+            let z = must(VersionControl.find(repo, base, path("z"))?)?.id.hex()
+            let one = buried(repo, "100644 blob $x\tlong\0", 17, "100644 blob $y\tb\0", .None)?
+            let two = buried(repo, "100644 blob $x\ta\0", 0, "100644 blob $z\tb\0", .Some(one))?
+            let d = VersionControl.diff(repo, DiffQuery { head: two, ignore_space: true })?
+            assert [shape(f) for f in d.files] == ["ChangeKind.Modified b b +1 -1 1"] && d.total_files == 1
+
+            let before = ""
+            let after = ""
+            for i in 0u64..9000 {
+                before.push("100644 blob $y\t${10_000 + i}${"n".repeat(200)}\0")
+                after.push("100644 blob $z\t${10_000 + i}${"n".repeat(200)}\0")
+            }
+            let many = buried(repo, before, 15, "", .None)?
+            let changed = buried(repo, after, 15, "", .Some(many))?
+            let one_file = DiffLimits { files: 1 }
+            assert (try VersionControl.diff(repo, DiffQuery { head: changed, ignore_space: true, limits: one_file })) is .Err(.TooLarge { .. })
+            assert VersionControl.diff(repo, DiffQuery { head: changed, limits: one_file })?.total_files == 9000
+        }
+    }
+}
+
 test "a Git that said everything but is slow to go away gives a cut answer, not a failure" {
     provide { TestMachine } {
         let git = test_git()?

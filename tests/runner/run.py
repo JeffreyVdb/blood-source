@@ -967,7 +967,7 @@ def skipped_in_a_job(why):
     """In a job of our own runner some things cannot be tested without more rights than a job gets: docs/CI.md."""
     what = f"{Path(sys.argv[0]).parent.name} was not tested in this job, because {why}. GitHub runs it"
     print(f"SKIPPED: {what}\n::warning title=Not tested::{what}")
-    return 0
+    return 77  # scripts/lib/run_suites.py
 
 
 def main():

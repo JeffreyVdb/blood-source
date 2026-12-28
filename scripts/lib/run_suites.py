@@ -37,6 +37,10 @@ if os.environ.get("BLOOD_SOURCE_CI_IMAGE"):
     # A job of our own runner: contrib/ci/containers.conf.
     ALONE["ssh"] = "ends every server that it sees, and its container sees the processes of the whole job"
 
+# What a suite ends with that cannot be tested inside of such a job. From any other suite, and anywhere else, it is a failure.
+SKIPPED = 77
+MAY_SKIP = {"actions_whole", "runner", "runner_setup"} if os.environ.get("BLOOD_SOURCE_CI_IMAGE") else set()
+
 printing = threading.Lock()
 
 
@@ -53,13 +57,15 @@ def run(suite, binary):
     began = time.monotonic()
     done = subprocess.run(words, cwd=ROOT, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     seconds = time.monotonic() - began
+    skipped = done.returncode == SKIPPED and suite in MAY_SKIP
+    how = "skipped" if skipped else "ok" if done.returncode == 0 else f"FAILED with exit code {done.returncode}"
     with printing:
         say(f"--- tests/{suite}/run.py")
         sys.stdout.buffer.write(done.stdout)
         if done.stdout and not done.stdout.endswith(b"\n"):
             sys.stdout.buffer.write(b"\n")
-        say(f"    {suite}: {'ok' if done.returncode == 0 else f'FAILED with exit code {done.returncode}'} in {seconds:.0f} s")
-    return done.returncode == 0
+        say(f"    {suite}: {how} in {seconds:.0f} s")
+    return how.split()[0]
 
 
 def main():
@@ -68,10 +74,13 @@ def main():
         sys.exit("run_suites: no suites")
     alone = [s for s in suites if s in ALONE]
     beside = [s for s in suites if s not in ALONE]
-    failed = [s for s in alone if not run(s, binary)]
+    ends = {s: run(s, binary) for s in alone}
     with ThreadPoolExecutor(SIDE_BY_SIDE) as pool:
-        failed += [s for s, ok in zip(beside, pool.map(lambda s: run(s, binary), beside)) if not ok]
-    say(f"{len(suites)} suites, {len(failed)} failed" + (f": {' '.join(failed)}" if failed else ""))
+        ends.update(zip(beside, pool.map(lambda s: run(s, binary), beside)))
+    failed = [s for s, how in ends.items() if how == "FAILED"]
+    skipped = [s for s, how in ends.items() if how == "skipped"]
+    say(f"{len(suites)} suites, " + (f"{len(skipped)} skipped: {' '.join(skipped)}, " if skipped else "")
+        + f"{len(failed)} failed" + (f": {' '.join(failed)}" if failed else ""))
     sys.exit(1 if failed else 0)
 
 

@@ -759,7 +759,7 @@ def main():
     if os.environ.get("BLOOD_SOURCE_CI_IMAGE"):
         what = "runner_setup was not tested in this job, because it needs a machine with systemd that it may change. GitHub runs it"
         print(f"SKIPPED: {what}\n::warning title=Not tested::{what}")
-        return
+        sys.exit(77)  # scripts/lib/run_suites.py
     loader = unittest.TestLoader()
     every = [t for c in (Words, Tailnet, Installed, SecondMachine, Approval, RealServer, Killed) for t in loader.loadTestsFromTestCase(c)]
     chosen = [t for t in every if not words or any(w in t.id() for w in words)]

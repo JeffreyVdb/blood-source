@@ -71,7 +71,7 @@ processes = 8192
 
 **Jobs for arm64** wait for nobody. `if: github.server_url == 'https://github.com' || vars.HAS_ARM64_RUNNER == 'true'` leaves them out on a server of our own, where they show as skipped. Once a runner of that architecture has the label `ubuntu-24.04-arm`, set the variable `HAS_ARM64_RUNNER` of the repository to `true`. On GitHub nothing changes, and only this exact condition is allowed. A skipped job counts as passed for a protected branch, so until then nothing on our own server tests arm64.
 
-**What a job cannot do there.** A job gets no more rights for our own sake: no devices, no `--privileged`, no other seccomp profile. So Podman inside of a job shares the network and the processes of the job, and has no limits. These suites need more. They say `SKIPPED` with a warning, and only GitHub or a machine of your own runs them:
+**What a job cannot do there.** A job gets no more rights for our own sake: no devices, no `--privileged`, no other seccomp profile. So Podman inside of a job shares the network and the processes of the job, and has no limits. These suites need more. They say `SKIPPED` with a warning, the last line of `scripts/check external` counts them apart, and only GitHub or a machine of your own runs them:
 
 | Suite | What is missing |
 |---|---|

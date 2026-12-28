@@ -383,13 +383,13 @@ def check_job(where, job, project, notes):
         declared = env.get("TARGET") or row.get("target")
         if declared and declared != target:
             yield f"{where}: target {declared!r} does not match runner {machines[0]!r} ({target})"
-        if target == ARM64 and job.get("if") == WHERE_ARM64_IS:
-            job = {k: v for k, v in job.items() if k != "if"}
+        # Asked for each row, because a matrix can have both architectures.
+        always = "if" not in job or (target == ARM64 and job["if"] == WHERE_ARM64_IS)
         for step in job.get("steps") or []:
             if not isinstance(step, dict) or "run" not in step:
                 continue
             # A step that may be left out, or may fail, checks nothing for certain.
-            certain = notes is not None and not any(k in part for k in ("if", "continue-on-error") for part in (job, step))
+            certain = notes is not None and always and "if" not in step and not any("continue-on-error" in part for part in (job, step))
             step_env = dict(env)
             for k, v in (step.get("env") or {}).items():
                 step_env[k] = subst(str(v), {"matrix": row, "env": step_env})
