@@ -978,6 +978,34 @@ class Limits(Case):
         self.assertGreaterEqual(ended, 2)
         until(lambda: going() == 0)
 
+    def test_an_upload_that_hardly_moves_ends(self):
+        """Also when nobody waits for its place. Its bytes go with it. A thin line gets through."""
+        w = self.world(ssh=False)
+        r = w.create("tool")["id"]
+        silent, trickle, thin = (os.urandom(400_000) for _ in range(3))
+        # The server opens a file when 64 KiB of it are there.
+        going = {}
+        for data in (silent, trickle, thin):
+            s = going[data] = socket.create_connection(w.server.address.split(":"))
+            self.addCleanup(s.close)
+            s.sendall(f"PUT /bob/tool.git/info/lfs/objects/{sha(data)}/{len(data)} HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {w.tokens['bob']}\r\nContent-Length: {len(data)}\r\n\r\n".encode() + data[:70_000])
+        new = w.data / "large-files" / "tmp"
+        until(lambda: len(list(new.iterdir())) == 3)
+        # A byte or 20 kB every 5 seconds, until the first two have ended.
+        at = 70_000
+        while len(list(new.iterdir())) > 1:
+            self.assertLess(at, len(thin), "they are still there")
+            time.sleep(5)
+            with contextlib.suppress(OSError):
+                going[trickle].sendall(trickle[at:at + 1])
+            going[thin].sendall(thin[at:at + 20_000])
+            at += 20_000
+        for data in (silent, trickle):
+            self.assertRegex(going[data].recv(100), rb"^HTTP/1.1 408")
+        going[thin].sendall(thin[at:])
+        self.assertRegex(going[thin].recv(100), rb"^HTTP/1.1 200")
+        self.assertEqual(w.has(r), {sha(thin)})
+
     def test_a_push_with_many_files(self):
         """git-lfs sends eight at once. There are fewer places, so some wait, and all arrive."""
         w = self.world(ssh=False, config="[large_files]\nuploads = 4\n")

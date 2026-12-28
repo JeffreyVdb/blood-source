@@ -185,7 +185,7 @@ How the parts work together is in [ISSUES-AND-MERGE-REQUESTS.md](ISSUES-AND-MERG
 - **Off stops new uploads and new locks.** Downloads go on, or clones of older commits would break.
 - **`raw/` and archives have the pointer, `media/` has the file**, as with Forgejo and Gitea.
 - **The credential from SSH is encrypted, not stored:** for one repository, one direction, one key, 30 minutes. Rights are asked anew each time.
-- **Uploads have places of their own in the web server**, not among those of `http.exchanges` as planned: they need no process of Git, and git-lfs opens eight at once, which is too many for the 16 places of a small machine. Eight for one person, 24 in all. What is announced and has not arrived takes no room from others, and slow uploads give way when the disk is full.
+- **Uploads have places of their own in the web server**, not among those of `http.exchanges` as planned: they need no process of Git, and git-lfs opens eight at once, which is too many for the 16 places of a small machine. Eight for one person, 24 in all. What is announced and has not arrived takes no room from others. Nobody's upload ends because the disk is short of room for somebody else's.
 - **A push without git-lfs ignores locks.** git-lfs checks them before pushing, and the server only keeps the list.
 - **Taking away the lock of somebody else** needs the right to administer the repository.
 - **The limit of an owner** counts each file once, not what others bring with merge requests, and never refuses a fork. A file that counts already can always be uploaded again, by those who may read a repository that has it. Others are told what they would be told of a new file.

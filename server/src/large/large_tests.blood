@@ -84,7 +84,7 @@ priv fn pass_days(days: i64) needs { sql.Db } fails { bs.accounts.Problem } {
 priv fn arriving(l: bs.store.Layout) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.list(l.new_large_files())?.len() }
 
 test "a file is stored once, and read back" {
-    provide { std.sys.Host, std.os.Libc, csqlite.Sys, bs.ops.Disk, csqlite.Open("", .{ access: .Memory }) } {
+    provide { std.sys.Host, std.os.Libc, csqlite.Sys, bs.ops.Disk, bs.ops.Spaces.Live, csqlite.Open("", .{ access: .Memory }) } {
         let tmp = std.r#test.TempDir.with_prefix("large")?
         defer { tmp.close()? }
         let l = bs.store.Layout.new(tmp.path())
@@ -108,7 +108,7 @@ test "a file is stored once, and read back" {
 }
 
 test "what is not as announced leaves nothing" {
-    provide { std.sys.Host, std.os.Libc, csqlite.Sys, bs.ops.Disk, csqlite.Open("", .{ access: .Memory }) } {
+    provide { std.sys.Host, std.os.Libc, csqlite.Sys, bs.ops.Disk, bs.ops.Spaces.Live, csqlite.Open("", .{ access: .Memory }) } {
         let tmp = std.r#test.TempDir.with_prefix("large")?
         defer { tmp.close()? }
         let l = bs.store.Layout.new(tmp.path())
@@ -138,13 +138,17 @@ test "places are shared out, and what is announced takes nothing from others" {
         let b = Traffic.begin(1, .Some(9), sized("1", 50))?
         assert (try Traffic.begin(1, .Some(9), sized("1", 1))).err() == .Some(Failure.TooMany { most: 2 })
         // Only for the same person.
-        assert Traffic.announced(b) == 90
+        assert Traffic.announced(b, 1) == 90
         let c = Traffic.begin(2, .Some(9), sized("2", 21))?
-        assert Traffic.announced(c) == 21 && Traffic.announced(a) == 90
+        assert Traffic.announced(c, 1) == 21 && Traffic.announced(a, 1) == 90
         assert (try Traffic.begin(3, .Some(9), sized("3", 0))).err() == .Some(Failure.Busy)
         // What is being written counts for all.
-        assert Traffic.set_aside(a, 30) == 30 && Traffic.set_aside(c, 5) == 35 && Traffic.announced(c) == 51 && Traffic.announced(a) == 95
-        assert Traffic.wrote(a, 30) && Traffic.set_aside(c, 5) == 5 && Traffic.announced(a) == 65
+        assert Traffic.set_aside(a, 30) == 30 && Traffic.set_aside(c, 5) == 35 && Traffic.announced(c, 1) == 51 && Traffic.announced(a, 1) == 95
+        Traffic.wrote(a, 30)
+        assert Traffic.announced(a, 1) == 65
+        Traffic.wrote(c, 5)
+        // The disk gives whole blocks: one of 30 for `a` is there, and one for it and two for `b` are to come.
+        assert Traffic.announced(a, 30) == 90 && Traffic.announced(c, 30) == 0
         // Each file once, with the largest size that somebody gave, and none of other people.
         assert Traffic.promised(1, 9) == [sized("1", 50)] && Traffic.promised(2, 9) == [sized("2", 21)] && Traffic.promised(1, 1).is_empty()
         Traffic.end(a)
@@ -154,25 +158,62 @@ test "places are shared out, and what is announced takes nothing from others" {
     }
 }
 
-test "uploads that hardly move give way when the disk is full" {
-    let (s, limits) = (State {}, Limits {})
-    let second: u64 = 1_000_000_000
-    let begin = begin_in(mut s, limits, 1, .None, sized("1", 5_000_000), 0)?
-    let quick = begin_in(mut s, limits, 1, .None, sized("2", 5_000_000), 0)?
-    let small = begin_in(mut s, limits, 2, .None, sized("3", 5_000), 0)?
-    for t in [begin, quick, small] { assert wrote_in(mut s, t, if t == small { 5_000 } else { 1_000_000 }, second) }
-    let mine = begin_in(mut s, limits, 3, .None, sized("4", 400_000), second)?
-    // Nobody is slow yet.
-    assert !make_room_in(mut s, mine, 300_000, 2 * second)
-    assert wrote_in(mut s, begin, 1, 9 * second) && wrote_in(mut s, quick, 1, 9 * second)
-    assert wrote_in(mut s, begin, 1_000, 18 * second) && wrote_in(mut s, quick, 1_000_000, 18 * second)
-    // There is not that much to get, so nobody ends for nothing.
-    assert !make_room_in(mut s, mine, 1_100_000, 19 * second) && wrote_in(mut s, begin, 1, 19 * second)
-    assert make_room_in(mut s, mine, 300_000, 19 * second)
-    assert !wrote_in(mut s, begin, 1, 20 * second) && wrote_in(mut s, quick, 1, 20 * second) && wrote_in(mut s, small, 0, 20 * second)
-    // Whoever asks for more than others have gets nothing of theirs.
-    s.uploads.retain({ u => u.ticket != begin && u.ticket != quick })
-    assert !make_room_in(mut s, mine, 1, 40 * second)
+priv fn make_places(l: bs.store.Layout) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for dir in [l.large_files.clone(), l.new_large_files()] { std.sys.Fs.create_dir_mode(dir, 448)? }
+}
+
+/// Whether an upload of `want` can begin.
+priv fn can_begin(l: bs.store.Layout, person: i64, want: File) -> bool needs { Disk } fails { Failure } {
+    match try begin(l, person, .None, want) {
+        .Ok(i) => { i.give_up(); true },
+        .Err(e) => { if e != .NoRoom { fail e }; false },
+    }
+}
+
+test "a file takes whole blocks of the disk" {
+    provide { std.sys.Host, Traffic.Live(Limits { keep_free: 4096 }) } {
+        let tmp = std.r#test.TempDir.with_prefix("large")?
+        defer { tmp.close()? }
+        let l = bs.store.Layout.new(tmp.path())
+        make_places(l)?
+        // Two are free, and one of them has to stay.
+        provide { bs.ops.Spaces.Nearly(2, 0) } {
+            assert can_begin(l, 1, sized("1", 4096))? && !can_begin(l, 1, sized("1", 4097))?
+        }
+        provide { bs.ops.Spaces.Nearly(9, 0) } {
+            let i = begin(l, 1, .None, sized("1", 10_000))?
+            defer i.give_up()
+            i.add(l, "a")?
+            provide { bs.ops.Spaces.Nearly(1, 0) } {
+                // The first block has room for more, and nothing else has.
+                i.add(l, "b".repeat(4095))?
+                assert (try i.add(l, "c")).err() == .Some(Failure.NoRoom)
+            }
+            provide { bs.ops.Spaces.Nearly(2, 0) } { assert (try i.add(l, "c".repeat(4097))).err() == .Some(Failure.NoRoom) }
+        }
+    }
+}
+
+test "a piece that is just written does not count twice" {
+    provide { std.sys.Host, Traffic.Live(Limits { keep_free: 0 }) } {
+        let tmp = std.r#test.TempDir.with_prefix("large")?
+        defer { tmp.close()? }
+        let l = bs.store.Layout.new(tmp.path())
+        make_places(l)?
+        provide { bs.ops.Spaces.Nearly(9, 0) } {
+            let i = begin(l, 1, .None, sized("1", 4096))?
+            defer i.give_up()
+            // Somebody else is writing a block. The disk has counted it already when it says that one is left.
+            let other = Traffic.begin(2, .None, sized("2", 4096))?
+            assert Traffic.set_aside(other, 4096) == 4096
+            provide { bs.ops.Spaces.Nearly(1, other) } { i.add(l, "a".repeat(4096))? }
+            Traffic.end(other)
+            // The same for an upload that begins.
+            let third = Traffic.begin(3, .None, sized("3", 4096))?
+            assert Traffic.set_aside(third, 4096) == 4096
+            provide { bs.ops.Spaces.Nearly(1, third) } { assert can_begin(l, 4, sized("4", 4096))? }
+        }
+    }
 }
 
 test "only one at a time changes files that share a lock" {
@@ -202,7 +243,7 @@ test "only one at a time changes files that share a lock" {
 }
 
 test "a file goes 30 days after its last reference, and not before" {
-    provide { std.sys.Host, std.os.Libc, csqlite.Sys, bs.ops.Disk, csqlite.Open("", .{ access: .Memory }) } {
+    provide { std.sys.Host, std.os.Libc, csqlite.Sys, bs.ops.Disk, bs.ops.Spaces.Live, csqlite.Open("", .{ access: .Memory }) } {
         let tmp = std.r#test.TempDir.with_prefix("large")?
         defer { tmp.close()? }
         let l = bs.store.Layout.new(tmp.path())
@@ -235,7 +276,7 @@ test "a file goes 30 days after its last reference, and not before" {
 }
 
 test "what a crash left is finished, and what nobody knows is kept for a while" {
-    provide { std.sys.Host, std.os.Libc, csqlite.Sys, bs.ops.Disk, csqlite.Open("", .{ access: .Memory }) } {
+    provide { std.sys.Host, std.os.Libc, csqlite.Sys, bs.ops.Disk, bs.ops.Spaces.Live, csqlite.Open("", .{ access: .Memory }) } {
         let tmp = std.r#test.TempDir.with_prefix("large")?
         defer { tmp.close()? }
         let l = bs.store.Layout.new(tmp.path())

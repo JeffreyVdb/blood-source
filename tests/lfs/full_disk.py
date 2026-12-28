@@ -105,6 +105,16 @@ def uploads(top, counts):
         disk.close()
 
 
+def taken(top, without=()):
+    """The bytes of the disk that the files under `top` take."""
+    sum_ = 0
+    for path in top.rglob("*"):
+        if not any(path.is_relative_to(w) for w in without):
+            with contextlib.suppress(FileNotFoundError):
+                sum_ += path.lstat().st_blocks * 512
+    return sum_
+
+
 def two_people(top):
     """One person announces more than there is room for and sends next to nothing. Others notice nothing of it."""
     disk = Disk(top / "data")
@@ -114,6 +124,8 @@ def two_people(top):
         for who in ("bob", "carol"):
             w.create("tool", who=who)
         disk.leave(40_000_000)
+        others = lambda: taken(disk.path, (w.data / "large-files", disk.ballast))  # noqa: E731
+        before = others()
         slow = []
         for n in range(8):
             data = bytes([n]) * 3_500_000
@@ -134,8 +146,11 @@ def two_people(top):
             with contextlib.suppress(OSError):
                 ended += s.recv(100).startswith(b"HTTP/1.1 200")
             s.close()
-        now = os.statvfs(disk.path)
-        assert 0 < ended < 8 and now.f_bavail * now.f_bsize >= 9_000_000, (ended, now)
+        # Uploads leave 10 MB to the byte. Only what everything else has taken since, the database above all, is missing from it:
+        # that is what this room is for.
+        now, grown = os.statvfs(disk.path), others() - before
+        free = now.f_bavail * now.f_bsize
+        assert 0 < ended < 8 and free + max(grown, 0) >= 10_000_000, (ended, free, grown)
         until(lambda: not list((w.data / "large-files" / "tmp").iterdir()))
         w.upload("carol/tool", b"small", "carol")
     except BaseException:

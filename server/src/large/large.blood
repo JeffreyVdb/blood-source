@@ -61,7 +61,7 @@ pub layer Store.On(l: bs.store.Layout): Store needs { Disk } {
 }
 
 /// What putting and reading files needs of the machine.
-pub bundle Disk = { std.sys.Fs, bs.ops.Disk, Traffic }
+pub bundle Disk = { std.sys.Fs, bs.ops.Spaces, Traffic }
 
 priv fn broken(e: std.sys.IoError) -> Failure {
     if e.kind is .Other { code } && (code == std.os.ENOSPC || code == EDQUOT) { return .NoRoom }
@@ -82,6 +82,8 @@ pub linear struct Incoming {
     priv size: u64 = 0,
     /// Its place in [[Traffic]].
     priv ticket: u64,
+    /// The disk gives room in blocks of so many bytes.
+    priv block: u64,
     /// At this size it is synced again.
     priv sync_at: u64 = SYNC_EVERY,
 }
@@ -95,24 +97,23 @@ priv const SYNC_EVERY: u64 = 67_108_864
 pub fn begin(l: bs.store.Layout, person: i64, payer: Option<i64>, want: File) -> Incoming needs { Disk } fails { Failure } {
     let ticket = Traffic.begin(person, payer, want)?
     errdefer Traffic.end(ticket)
-    need_room(l, ticket, Traffic.announced(ticket))?
+    let block = space(l)?.block
+    if Traffic.announced(ticket, block) > room(l)? {
+        Traffic.hold_writes()
+        defer Traffic.free_writes(ticket, 0)
+        if Traffic.announced(ticket, block) > room(l)? { fail Failure.NoRoom }
+    }
     let path = std.path.join(l.new_large_files(), bs.store.new_large_file(ticket))
     let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, PRIVATE_FILE) catch { e => fail broken(e) }
-    Incoming { fd, path, want: want.clone(), ticket }
+    Incoming { fd, path, want: want.clone(), ticket, block }
 }
 
 /// Bytes that uploads may still take.
 pub fn room(l: bs.store.Layout) -> u64 needs { Disk } fails { Failure } {
-    let free = bs.ops.free_space(l.large_files) catch { e => fail broken(e) }
-    std.u64.saturating_sub(free, Traffic.limits().keep_free)
+    std.u64.saturating_sub(space(l)?.free, Traffic.limits().keep_free)
 }
 
-/// Fails if the disk has less than `bytes` for uploads. If others give way, it is only a matter of time.
-priv fn need_room(l: bs.store.Layout, ticket: u64, bytes: u64) needs { Disk } fails { Failure } {
-    let free = room(l)?
-    if bytes <= free { return }
-    fail if Traffic.make_room(ticket, bytes - free) { Failure.Busy } else { Failure.NoRoom }
-}
+priv fn space(l: bs.store.Layout) -> bs.ops.Space needs { Disk } fails { Failure } { bs.ops.Spaces.of(l.large_files) catch { e => fail broken(e) } }
 
 /// Adds the next bytes. After a failure it can only be given up.
 pub fn Incoming.add(mut i: Incoming, l: bs.store.Layout, bytes: [u8]) needs { Disk } fails { Failure } {
@@ -122,11 +123,38 @@ pub fn Incoming.add(mut i: Incoming, l: bs.store.Layout, bytes: [u8]) needs { Di
         std.sys.Fs.sync(i.fd, .Stable) catch { e => fail broken(std.sys.io(e.kind, i.path)) }
         i.sync_at = std.u64.saturating_add(size, SYNC_EVERY)
     }
-    need_room(l, i.ticket, Traffic.set_aside(i.ticket, bytes.len()))?
-    std.sys.Fs.write_all(i.fd, bytes) catch { e => fail broken(std.sys.io(e.kind, i.path)) }
+    if !i.write_beside_others(l, bytes, size)? { i.write_alone(l, bytes, size)? }
     i.hash.update(bytes)
     i.size = size
-    if !Traffic.wrote(i.ticket, bytes.len()) { fail Failure.Busy }
+}
+
+/// What the file takes of the disk when it grows to `size`.
+priv fn Incoming.takes(i: Incoming, size: u64) -> u64 { std.u64.saturating_sub(in_blocks(size, i.block), in_blocks(i.size, i.block)) }
+
+/// False if there seems to be no room for these bytes, and then nothing is written. It can be wrong about that, see
+/// [[Traffic.hold_writes]].
+priv fn Incoming.write_beside_others(i: Incoming, l: bs.store.Layout, bytes: [u8], size: u64) -> bool needs { Disk } fails { Failure } {
+    let all = Traffic.set_aside(i.ticket, i.takes(size))
+    let has = i.size
+    defer Traffic.wrote(i.ticket, has)
+    if all > room(l)? { return false }
+    i.write(bytes)?
+    has = size
+    true
+}
+
+/// The same while nobody else writes, so it knows exactly.
+priv fn Incoming.write_alone(i: Incoming, l: bs.store.Layout, bytes: [u8], size: u64) needs { Disk } fails { Failure } {
+    Traffic.hold_writes()
+    let has = i.size
+    defer Traffic.free_writes(i.ticket, has)
+    if i.takes(size) > room(l)? { fail Failure.NoRoom }
+    i.write(bytes)?
+    has = size
+}
+
+priv fn Incoming.write(i: Incoming, bytes: [u8]) needs { Disk } fails { Failure } {
+    std.sys.Fs.write_all(i.fd, bytes) catch { e => fail broken(std.sys.io(e.kind, i.path)) }
 }
 
 /// Removes what has arrived.
