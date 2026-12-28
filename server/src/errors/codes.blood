@@ -326,8 +326,13 @@ pub enum Code {
     BadRunnerCode,
     RunnerNotApproved,
     RunnerNotWaiting,
-    JobOver,
     RunNotDone,
+    RunDone,
+    JobDone,
+    RunNotWaiting,
+    RunOtherCommit,
+    NoWorkflow,
+    BadJobReport,
     NoShortRunners,
 }
 
@@ -678,8 +683,13 @@ pub fn Code.said(c: Code) -> Said {
         .BadRunnerCode => said("bad-runner-code", "This code is wrong, was used already, or is older than an hour."),
         .RunnerNotApproved => said("runner-not-approved", "This runner is not approved, so it gets no jobs."),
         .RunnerNotWaiting => said("runner-not-waiting", "Somebody decided about this runner already."),
-        .JobOver => said("job-over", "This job is over."),
         .RunNotDone => said("run-not-done", "This run is not done yet. Cancel it first."),
+        .RunDone => said("run-done", "This run is done already."),
+        .JobDone => said("job-done", "This job is over already."),
+        .RunNotWaiting => said("run-not-waiting", "This run does not wait for approval."),
+        .RunOtherCommit => said("run-other-commit", "This run is for another commit than the one that you looked at. Look at it again."),
+        .NoWorkflow => said("no-workflow", "There is no such workflow at this place."),
+        .BadJobReport => said("bad-job-report", "This is not what a job can report."),
         .NoShortRunners => said("no-ephemeral-runners", "Blood Source has no runners for one job only. Leave ephemeral out."),
     }
 }

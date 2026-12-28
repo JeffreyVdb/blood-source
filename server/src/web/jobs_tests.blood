@@ -13,6 +13,15 @@ priv fn job_of(t: Town, name: str, may_write: bool, permissions: str) -> Who nee
 /// Where the account of jobs differs from a writer, although both may read or ask: what a job gets.
 priv fn differs() -> Vec<(str, u16)> {
     [
+        // Whatever lets a run have more, or takes away what it did, is for people.
+        ("DELETE /actions/runs/{run}", 403),
+        ("POST /actions/runs/{run}/approve", 403),
+        ("POST /actions/runs/{run}/rerun", 403),
+        ("POST /actions/runs/{run}/rerun-failed-jobs", 403),
+        ("POST /actions/runs/{run}/jobs/{job}/rerun", 403),
+        ("POST /actions/jobs/{job}/rerun", 403),
+        ("PUT /actions/workflows/{workflow}/enable", 403),
+        ("PUT /actions/workflows/{workflow}/disable", 403),
     ]
 }
 
@@ -21,7 +30,8 @@ priv fn elsewhere() -> Vec<(str, u16)> {
     [
         // Who it is, which many scripts ask first. There is no address of anybody in it.
         ("GET /api/v1/user", 200), ("GET /api/v1/user/settings", 200), ("GET /api/blood-source/v1/session", 200), ("GET /api/blood-source/v1/page/user/settings", 200),
-        // Its own repository, and nothing else.
+        // Its own repository and its own run, and nothing else.
+        ("GET /api/v1/actions/run", 200),
         ("GET /api/v1/user/repos", 200), ("GET /api/blood-source/v1/deleted-repositories", 200),
         // Lists of what belongs to the account: they are empty.
         ("GET /api/v1/user/projects", 200), ("GET /api/blood-source/v1/waiting", 200), ("GET /api/blood-source/v1/page/issues", 200),
@@ -102,7 +112,8 @@ test "a job is a stranger to accounts, organisations and the site" {
             if is_about_repository(r) { continue }
             let name = "${http.method_name(r.method)} ${r.path}"
             let .Some((_, for_stranger, _)) = table.find({ d => d.0 == name }) else { continue }
-            let path = r.path.replace("{owner}", "bob").replace("{repo}", "thing").replace("{username}", "bob").replace("{org}", "hidden").replace("{id}", "999").replace("{uuid}", "0a1b2c3d-0000-4000-8000-000000000000").replace("{token}", "999").replace("{section}", "repos").replace("{kind}", "cleanup").replace("{task}", "git_gc_repos")
+            let path = r.path.replace("{owner}", "bob").replace("{repo}", "thing").replace("{username}", "bob").replace("{org}", "hidden").replace("{id}", "999").replace("{uuid}", "0a1b2c3d-0000-4000-8000-000000000000").replace("{token}", "999")
+                .replace("{name}", "SOME_NAME").replace("{section}", "repos").replace("{kind}", "cleanup").replace("{task}", "git_gc_repos")
             let want = for_stranger
             let known = elsewhere().find({ d => d.0 == name })
             if known is .Some((_, other)) { want = other }

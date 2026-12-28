@@ -1,363 +1,137 @@
 /// A stand-in for the engine of Actions, so that the addresses and `bs.runners` can be built and tested without it. The engine
-/// replaces this file whole. What it has to keep is the interface: the types, the service [[Actions]] and [[runner_gone]].
+/// replaces this file whole. It has the same names and types, as they were in its branch on 2026-12-28, and one more: [[runner_gone]].
 ///
-/// Reading asks the real tables. What changes something does the least that makes sense, without `needs`, `concurrency`, checks
-/// at commits or outputs, and starting a workflow is refused.
+/// What changes something does the least that makes sense, without `needs`, `concurrency` or checks at commits. Starting a workflow and
+/// running one again are refused. Lists of runs and jobs are in `bs.runs`, which stays.
 namespace bs.actions
 
-/// A run with its present attempt, without what the workflow is and what `github.event` holds: those are large.
+/// What to run again.
+@derive(Eq, Show)
+pub enum Again {
+    All,
+    /// Those that failed or were cancelled, and those that need them.
+    Failed,
+    /// The one at this place, and those that need it.
+    One { place: i64 },
+}
+
+pub struct Start {
+    /// The path of the workflow, the name of its file, or its number in [[Flow]].
+    pub workflow: str,
+    /// A branch or a tag. Empty is the default branch.
+    pub ref: str = "",
+    pub inputs: Vec<(str, str)> = [],
+    /// The job whose token asks, if one does.
+    pub from_job: Option<i64> = .None,
+}
+
 @derive(sql.Row, Eq, Show)
-pub struct Run {
-    pub id: i64,
-    pub repository_id: i64,
-    pub number: i64,
-    /// Such as `.forgejo/workflows/test.yml`.
-    pub path: str,
-    pub name: str,
-    pub title: str,
-    /// Such as `push`, and what of it, such as `opened`, or ``.
-    pub event: str,
-    pub action: str,
-    pub commit_id: str,
-    pub ref: str,
-    pub head_ref: str,
-    pub actor_id: Option<i64>,
-    pub is_outside: bool,
-    pub approved_at: Option<i64>,
-    pub approved_by: Option<i64>,
-    pub attempt: i64,
-    /// `blocked`, `waiting`, `running` or `done`, and if it is done, `success`, `failure`, `cancelled` or `skipped`.
-    pub state: str,
-    pub result: Option<str>,
+pub struct Flow {
+    pub id: i64, pub path: str, pub name: str,
+    /// Why it cannot be used, or "".
     pub mistake: str,
-    pub created_at: i64,
-    pub started_at: Option<i64>,
-    pub finished_at: Option<i64>,
+    pub is_on: bool, pub gone_at: Option<i64>, pub created_at: i64, pub updated_at: i64,
 }
 
-@derive(sql.Row, Eq, Show)
-pub struct Job {
-    pub id: i64,
-    pub run_id: i64,
-    pub repository_id: i64,
-    pub owner_id: i64,
-    pub attempt: i64,
-    pub key: str,
-    pub name: str,
-    /// JSON arrays of words.
-    pub needs: str,
-    pub labels: str,
-    /// As those of a run.
-    pub state: str,
-    pub result: Option<str>,
-    pub reason: str,
-    pub runner_id: Option<i64>,
-    pub runner_name: Option<str>,
-    /// Of its run.
-    pub commit_id: str,
-    pub ref: str,
-    pub ready_at: Option<i64>,
-    pub created_at: i64,
-    pub started_at: Option<i64>,
-    pub finished_at: Option<i64>,
-}
-
-@derive(sql.Row, Eq, Show)
-pub struct Step {
-    pub number: i64,
-    pub name: str,
-    /// `waiting`, `running` or `done`.
-    pub state: str,
-    pub result: Option<str>,
-    pub started_at: Option<i64>,
-    pub finished_at: Option<i64>,
-}
-
-@derive(sql.Row, Eq, Show)
-pub struct Workflow {
-    pub id: i64,
-    pub path: str,
-    pub name: str,
-    pub mistake: str,
-    pub is_on: bool,
-    pub gone_at: Option<i64>,
-    pub created_at: i64,
-    pub updated_at: i64,
-}
-
-/// Which runs or jobs a list has. A state is one of the four, or a result.
-@derive(Eq, Show)
-pub struct Filter {
-    pub states: Vec<str> = [],
-    pub event: Option<str> = .None,
-    /// A full name such as `refs/heads/main`.
-    pub ref: Option<str> = .None,
-    pub commit: Option<str> = .None,
-    pub number: Option<i64> = .None,
-    /// The name of an account.
-    pub actor: Option<str> = .None,
-    /// The file of a workflow, with or without its directory.
-    pub workflow: Option<str> = .None,
-    pub is_oldest_first: bool = false,
-}
-
-/// What is run again.
-@derive(Copy, Eq, Show)
-pub enum Again { All, Failed, Job(i64) }
-
-/// A job that a runner got. `token` is there once, so this has no `Show`.
-pub struct Claimed {
-    pub job: Job,
-    pub run: Run,
-    /// The token of the job.
-    pub token: str,
-    /// The text of the workflow, what `github.event` holds, the matrix and `permissions`, the last three in JSON.
-    pub content: str,
-    pub payload: str,
-    pub matrix: str,
-    pub permissions: str,
-    /// Its place in the matrix.
-    pub entry: i64,
-    /// What the jobs before it gave, in JSON: `{"build": {"result": "success", "outputs": {}}}`.
-    pub needs: str,
-    pub timeout_ms: i64,
-}
-
-/// What a runner says of a step. Each time all of it, so that it can be said twice.
-@derive(Eq, Show)
-pub struct StepReport {
-    pub number: i64,
-    pub name: str,
-    pub state: str,
-    pub result: Option<str> = .None,
-    pub started_at: Option<i64> = .None,
-    pub finished_at: Option<i64> = .None,
-}
-
-@derive(Eq, Show)
-pub struct Finish {
-    pub result: str,
-    /// A JSON object of texts.
-    pub outputs: str = "{}",
-    pub steps: Vec<StepReport> = [],
-    /// How many lines the runner sent.
-    pub lines: i64 = 0,
-}
-
+/// Numbers of runs are those of the repository, as in its addresses.
 pub service Actions {
-    /// The newest first. `home` is a repository, everything of an account, or all of the server.
-    fn runs(who: bs.access.Subject, home: bs.runners.Home, filter: Filter, page: bs.db.Page) -> bs.db.Listed<Run> fails { bs.work.Failure };
-    fn run(who: bs.access.Subject, repository: i64, id: i64) -> Run fails { bs.work.Failure };
-    /// What `github.event` holds, in JSON.
-    fn payload(who: bs.access.Subject, repository: i64, run: i64) -> str fails { bs.work.Failure };
-    fn jobs(who: bs.access.Subject, home: bs.runners.Home, filter: Filter, page: bs.db.Page) -> bs.db.Listed<Job> fails { bs.work.Failure };
-    /// The jobs of one attempt, the last one if it is not said.
-    fn jobs_of(who: bs.access.Subject, repository: i64, run: i64, attempt: Option<i64>, filter: Filter, page: bs.db.Page) -> bs.db.Listed<Job> fails { bs.work.Failure };
-    fn job(who: bs.access.Subject, repository: i64, id: i64) -> Job fails { bs.work.Failure };
-    fn steps(who: bs.access.Subject, repository: i64, job: i64) -> Vec<Step> fails { bs.work.Failure };
-    /// Those of the default branch, and those that were there.
-    fn workflows(who: bs.access.Subject, repository: i64) -> Vec<Workflow> fails { bs.work.Failure };
-    /// `file` is `test.yml` or the whole path.
-    fn workflow(who: bs.access.Subject, repository: i64, file: str) -> Workflow fails { bs.work.Failure };
-    fn turn(who: bs.access.Subject, repository: i64, file: str, is_on: bool) fails { bs.work.Failure };
-    /// `workflow_dispatch`. `inputs` is a JSON object. Asked for with the token of a job, the run is caused by that job.
-    fn dispatch(who: bs.access.Subject, repository: i64, file: str, ref: str, inputs: str) -> Run fails { bs.work.Failure };
-    /// Lets a run of somebody without write access begin. `commit` is what was shown to whoever approves, if they said so.
-    fn approve(who: bs.access.Subject, repository: i64, run: i64, commit: Option<str>) -> Run fails { bs.work.Failure };
-    fn cancel(who: bs.access.Subject, repository: i64, run: i64) -> Run fails { bs.work.Failure };
-    fn rerun(who: bs.access.Subject, repository: i64, run: i64, what: Again) -> Run fails { bs.work.Failure };
-    /// Only one that is done.
-    fn delete(who: bs.access.Subject, repository: i64, run: i64) fails { bs.work.Failure };
-
-    // For runners. Whether the runner may, or whose token it was, is asked before: bs.web.runner does it.
-
-    /// A job for the approved runner `r`, which has room for `free` more. Waits up to `wait_ms`. The same `claim` gets the same job.
-    fn claim(r: bs.runners.Runner, claim: str, free: i64, wait_ms: i64) -> Option<Claimed> fails { bs.work.Failure };
-    /// The four fail with `Conflict(JobOver)` if the job is not running any more.
-    fn start(job: i64) fails { bs.work.Failure };
-    fn report(job: i64, steps: Vec<StepReport>) fails { bs.work.Failure };
-    /// Whether the job is to end.
-    fn beat(job: i64) -> bool fails { bs.work.Failure };
-    fn finish(job: i64, end: Finish) fails { bs.work.Failure };
+    /// Turns Actions on or off. What was pushed before starts nothing, and what is open when they are turned off is cancelled.
+    fn set_on(who: bs.access.Subject, repository: i64, on: bool) fails { bs.work.Failure };
+    fn workflows(who: bs.access.Subject, repository: i64) -> Vec<Flow> fails { bs.work.Failure };
+    fn workflow(who: bs.access.Subject, repository: i64, name: str) -> Flow fails { bs.work.Failure };
+    fn set_workflow_on(who: bs.access.Subject, repository: i64, name: str, on: bool) fails { bs.work.Failure };
+    /// Starts one by hand. Answers the number of the run.
+    fn start(who: bs.access.Subject, repository: i64, s: Start) -> i64 fails { bs.work.Failure };
+    fn cancel(who: bs.access.Subject, repository: i64, number: i64) fails { bs.work.Failure };
+    fn again(who: bs.access.Subject, repository: i64, number: i64, what: Again) fails { bs.work.Failure };
+    /// Lets a run begin that waits for it. `commit` is the one that was looked at. `trust` also lets the person who caused it start others from now on.
+    fn approve(who: bs.access.Subject, repository: i64, number: i64, commit: str, trust: bool) fails { bs.work.Failure };
+    /// Deletes a run that is done, with its jobs. Answers their numbers, for the logs.
+    fn delete(who: bs.access.Subject, repository: i64, number: i64) -> Vec<i64> fails { bs.work.Failure };
 }
 
-/// Ends the jobs of a runner that was removed. Called in the transaction that removes it.
-pub fn runner_gone(runner: i64) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
-    let _ = bs.work.run(sql"UPDATE jobs SET state = 'done', result = 'failure', reason = 'lost', finished_at = ${bs.db.now()} WHERE runner_id = $runner AND state = 'running'")?
-}
+@derive(std.Json)
+priv struct Switched { changed: Vec<str>, has_actions: bool }
 
-pub layer Actions.Stub: Actions needs { sql.Db, std.sys.Clock, bs.secrets.Secrets } {
-    fn runs(who: bs.access.Subject, home: bs.runners.Home, filter: Filter, page: bs.db.Page) -> bs.db.Listed<Run> fails { bs.work.Failure } {
-        let state = in_state("r", filter)
-        let wanted = sql"${reach(who, home)?} AND ${fits(filter)} AND $state"
-        let total = bs.work.number(sql"SELECT count(*) FROM runs r WHERE $wanted")?
-        bs.db.Listed { items: bs.work.all<Run>(sql"${select_runs()} WHERE $wanted ORDER BY r.id DESC LIMIT ${page.size()} OFFSET ${page.offset()}")?, total }
+pub layer Actions.Live: Actions needs { sql.Db, std.sys.Clock } {
+    fn set_on(who: bs.access.Subject, repository: i64, on: bool) fails { bs.work.Failure } {
+        bs.work.write({ tx => provide { sql.InTx(tx) } {
+            let _ = bs.work.allowed(who, repository, .AdminRepository)?
+            if bs.work.run(sql"UPDATE repositories SET has_actions = $on, updated_at = ${bs.db.now()} WHERE id = $repository AND has_actions <> $on")? == 0 { return }
+            bs.work.tell("settings.changed", repository, who.account_id(), std.json.encode(Switched { changed: ["has_actions"], has_actions: on }))?
+        } })?
     }
-    fn run(who: bs.access.Subject, repository: i64, id: i64) -> Run fails { bs.work.Failure } { one_run(who, repository, id, .ReadActions)? }
-    fn payload(who: bs.access.Subject, repository: i64, run: i64) -> str fails { bs.work.Failure } {
-        let r = one_run(who, repository, run, .ReadActions)?
-        sql"SELECT payload FROM runs WHERE id = ${r.id}".scalar<str>() catch { e => fail bs.work.Failure.Database(e) }
+    fn workflows(who: bs.access.Subject, repository: i64) -> Vec<Flow> fails { bs.work.Failure } {
+        let _ = there(who, repository, .ReadActions)?
+        flows(repository)?
     }
-    fn jobs(who: bs.access.Subject, home: bs.runners.Home, filter: Filter, page: bs.db.Page) -> bs.db.Listed<Job> fails { bs.work.Failure } {
-        list_jobs(sql"${reach(who, home)?} AND j.attempt = r.attempt", filter, page)?
+    fn workflow(who: bs.access.Subject, repository: i64, name: str) -> Flow fails { bs.work.Failure } {
+        let _ = there(who, repository, .ReadActions)?
+        flow_named(repository, name)?
     }
-    fn jobs_of(who: bs.access.Subject, repository: i64, run: i64, attempt: Option<i64>, filter: Filter, page: bs.db.Page) -> bs.db.Listed<Job> fails { bs.work.Failure } {
-        let r = one_run(who, repository, run, .ReadActions)?
-        let which = attempt ?? r.attempt
-        if which < 1 || which > r.attempt { fail bs.work.Failure.NotFound }
-        list_jobs(sql"r.id = ${r.id} AND j.attempt = $which", Filter { is_oldest_first: true, ..filter.clone() }, page)?
+    fn set_workflow_on(who: bs.access.Subject, repository: i64, name: str, on: bool) fails { bs.work.Failure } {
+        let _ = there(who, repository, .ApproveRuns)?
+        let _ = bs.work.run(sql"UPDATE workflows SET is_on = $on, updated_at = ${bs.db.now()} WHERE id = ${flow_named(repository, name)?.id}")?
     }
-    fn job(who: bs.access.Subject, repository: i64, id: i64) -> Job fails { bs.work.Failure } { one_job(who, repository, id)? }
-    fn steps(who: bs.access.Subject, repository: i64, job: i64) -> Vec<Step> fails { bs.work.Failure } {
-        let j = one_job(who, repository, job)?
-        bs.work.all<Step>(sql"SELECT number, name, state, result, started_at, finished_at FROM steps WHERE job_id = ${j.id} ORDER BY number")?
-    }
-    fn workflows(who: bs.access.Subject, repository: i64) -> Vec<Workflow> fails { bs.work.Failure } {
-        let _ = bs.work.allowed(who, repository, .ReadActions)?
-        bs.work.all<Workflow>(sql"${select_workflows()} WHERE w.repository_id = $repository ORDER BY w.path")?
-    }
-    fn workflow(who: bs.access.Subject, repository: i64, file: str) -> Workflow fails { bs.work.Failure } {
-        let _ = bs.work.allowed(who, repository, .ReadActions)?
-        find_workflow(repository, file)?
-    }
-    fn turn(who: bs.access.Subject, repository: i64, file: str, is_on: bool) fails { bs.work.Failure } {
-        let _ = bs.work.allowed(who, repository, .WriteActions)?
-        let _ = bs.work.run(sql"UPDATE workflows SET is_on = $is_on, updated_at = ${bs.db.now()} WHERE id = ${find_workflow(repository, file)?.id}")?
-    }
-    fn dispatch(who: bs.access.Subject, repository: i64, file: str, _ref: str, _inputs: str) -> Run fails { bs.work.Failure } {
-        let _ = bs.work.allowed(who, repository, .WriteActions)?
-        let _ = find_workflow(repository, file)?
+    fn start(who: bs.access.Subject, repository: i64, s: Start) -> i64 fails { bs.work.Failure } {
+        let _ = there(who, repository, .WriteActions)?
+        let _ = flow_named(repository, s.workflow)?
         fail bs.work.Failure.Bad(.NotYet { what: .Actions })
     }
-    fn approve(who: bs.access.Subject, repository: i64, run: i64, commit: Option<str>) -> Run fails { bs.work.Failure } {
-        let r = one_run(who, repository, run, .ApproveRuns)?
-        if commit is .Some(id) && id != r.commit_id { fail bs.work.Failure.Conflict(.Outdated { what: .MergeHead }) }
-        let _ = bs.work.run(sql"UPDATE runs SET approved_at = ${bs.db.now()}, approved_by = ${who.account_id()}, state = 'waiting' WHERE id = ${r.id} AND state = 'blocked'")?
-        let _ = bs.work.run(sql"UPDATE jobs SET state = 'waiting', ready_at = ${bs.db.now()} WHERE run_id = ${r.id} AND state = 'blocked' AND needs = '[]'")?
-        one_run(who, repository, run, .ReadActions)?
-    }
-    fn cancel(who: bs.access.Subject, repository: i64, run: i64) -> Run fails { bs.work.Failure } {
-        let r = one_run(who, repository, run, .WriteActions)?
+    fn cancel(who: bs.access.Subject, repository: i64, number: i64) fails { bs.work.Failure } {
+        let _ = there(who, repository, .WriteActions)?
+        let r = run_numbered(repository, number)?
+        if r.state == "done" { fail bs.work.Failure.Conflict(.RunDone) }
         let now = bs.db.now()
         let _ = bs.work.run(sql"UPDATE jobs SET cancel_at = $now WHERE run_id = ${r.id} AND state = 'running'")?
         let _ = bs.work.run(sql"UPDATE jobs SET state = 'done', result = 'cancelled', finished_at = $now WHERE run_id = ${r.id} AND state IN ('blocked', 'waiting')")?
         settle(r.id)?
-        one_run(who, repository, run, .ReadActions)?
     }
-    fn rerun(who: bs.access.Subject, repository: i64, run: i64, what: Again) -> Run fails { bs.work.Failure } {
-        if what is .Job(id) { let _ = one_job(who, repository, id)? }
-        let _ = one_run(who, repository, run, .WriteActions)?
+    fn again(who: bs.access.Subject, repository: i64, number: i64, _what: Again) fails { bs.work.Failure } {
+        let _ = there(who, repository, .ApproveRuns)?
+        if run_numbered(repository, number)?.state != "done" { fail bs.work.Failure.Conflict(.RunNotDone) }
         fail bs.work.Failure.Bad(.NotYet { what: .Actions })
     }
-    fn delete(who: bs.access.Subject, repository: i64, run: i64) fails { bs.work.Failure } {
-        let r = one_run(who, repository, run, .WriteActions)?
+    fn approve(who: bs.access.Subject, repository: i64, number: i64, commit: str, _trust: bool) fails { bs.work.Failure } {
+        let _ = there(who, repository, .ApproveRuns)?
+        let r = run_numbered(repository, number)?
+        if r.state == "done" || r.approved_at is .Some(_) { fail bs.work.Failure.Conflict(.RunNotWaiting) }
+        if r.commit_id != commit { fail bs.work.Failure.Conflict(.RunOtherCommit) }
+        let _ = bs.work.run(sql"UPDATE runs SET approved_at = ${bs.db.now()}, approved_by = ${bs.work.doer(who)?}, state = 'waiting' WHERE id = ${r.id}")?
+        let _ = bs.work.run(sql"UPDATE jobs SET state = 'waiting', ready_at = ${bs.db.now()} WHERE run_id = ${r.id} AND state = 'blocked' AND needs = '[]'")?
+    }
+    fn delete(who: bs.access.Subject, repository: i64, number: i64) -> Vec<i64> fails { bs.work.Failure } {
+        let _ = there(who, repository, .ApproveRuns)?
+        let r = run_numbered(repository, number)?
         if r.state != "done" { fail bs.work.Failure.Conflict(.RunNotDone) }
+        let jobs = bs.work.ids(sql"SELECT id FROM jobs WHERE run_id = ${r.id} ORDER BY id")?
         let _ = bs.work.run(sql"DELETE FROM runs WHERE id = ${r.id}")?
-    }
-
-    fn claim(r: bs.runners.Runner, claim: str, free: i64, _wait_ms: i64) -> Option<Claimed> fails { bs.work.Failure } {
-        bs.work.write({ tx => provide { sql.InTx(tx) } { claim_in(r, claim, free)? } })?
-    }
-    fn start(job: i64) fails { bs.work.Failure } { touch(job, sql"started_at = COALESCE(started_at, ${bs.db.now()})")? }
-    fn report(job: i64, steps: Vec<StepReport>) fails { bs.work.Failure } {
-        bs.work.write({ tx => provide { sql.InTx(tx) } {
-            touch(job, sql"attempt = attempt")?
-            keep_steps(job, steps)?
-        } })?
-    }
-    fn beat(job: i64) -> bool fails { bs.work.Failure } {
-        touch(job, sql"attempt = attempt")?
-        bs.work.number(sql"SELECT cancel_at IS NOT NULL FROM jobs WHERE id = $job")? == 1
-    }
-    fn finish(job: i64, end: Finish) fails { bs.work.Failure } {
-        bs.work.write({ tx => provide { sql.InTx(tx) } {
-            keep_steps(job, end.steps)?
-            touch(job, sql"state = 'done', result = ${end.result}, outputs = ${end.outputs}, finished_at = ${bs.db.now()}")?
-            settle(bs.work.number(sql"SELECT run_id FROM jobs WHERE id = $job")?)?
-        } })?
+        jobs
     }
 }
 
-priv fn select_runs() -> sql.Query {
-    sql"SELECT r.id, r.repository_id, r.number, r.path, r.name, r.title, r.event, r.action, r.commit_id, r.ref, r.head_ref, r.actor_id, r.is_outside, r.approved_at,
-        r.approved_by, r.attempt, r.state, r.result, r.mistake, r.created_at, r.started_at, r.finished_at FROM runs r"
+/// A repository in which Actions are on. Where they are off, there is nothing.
+priv fn there(who: bs.access.Subject, repository: i64, action: bs.access.Action) -> bs.repositories.Repository needs { sql.Db } fails { bs.work.Failure } {
+    let r = bs.work.allowed(who, repository, action)?
+    if bs.work.number(sql"SELECT count(*) FROM repositories WHERE id = $repository AND has_actions = 1")? == 0 { fail bs.work.Failure.NotFound }
+    r
 }
 
-priv fn select_jobs() -> sql.Query {
-    sql"SELECT j.id, j.run_id, j.repository_id, j.owner_id, j.attempt, j.key, j.name, j.needs, j.labels, j.state, j.result, j.reason, j.runner_id,
-        (SELECT n.name FROM runners n WHERE n.id = j.runner_id) AS runner_name, r.commit_id, r.ref, j.ready_at, r.created_at, j.started_at, j.finished_at
-        FROM jobs j JOIN runs r ON r.id = j.run_id"
+priv fn flows(repository: i64) -> Vec<Flow> needs { sql.Db } fails { bs.work.Failure } {
+    bs.work.all<Flow>(sql"SELECT id, path, name, mistake, is_on, gone_at, created_at, updated_at FROM workflows WHERE repository_id = $repository ORDER BY path")?
 }
 
-priv fn select_workflows() -> sql.Query { sql"SELECT w.id, w.path, w.name, w.mistake, w.is_on, w.gone_at, w.created_at, w.updated_at FROM workflows w" }
-
-/// The condition for what `who` may see of `home`.
-priv fn reach(who: bs.access.Subject, home: bs.runners.Home) -> sql.Query needs { sql.Db } fails { bs.work.Failure } {
-    match home {
-        .Repository(id) => {
-            let _ = bs.work.allowed(who, id, .ReadActions)?
-            sql"r.repository_id = $id"
-        },
-        .Account(id) => {
-            bs.values.require_owner(who, id)?
-            sql"r.repository_id IN (SELECT o.id FROM repositories o WHERE o.owner_id = $id AND o.deleted_at IS NULL)"
-        },
-        .Server => {
-            bs.work.require(bs.access.decide(who, .AdminSite, .Site))?
-            sql"r.repository_id IN (SELECT o.id FROM repositories o WHERE o.deleted_at IS NULL)"
-        },
-    }
+priv fn flow_named(repository: i64, name: str) -> Flow needs { sql.Db } fails { bs.work.Failure } {
+    let own = (try std.num.parse_i64(name)).ok() ?? 0
+    for f in flows(repository)? { if f.id == own || f.path == name || f.path.ends_with("/$name") { return f.clone() } }
+    fail bs.work.Failure.Conflict(.NoWorkflow)
 }
 
-priv fn fits(f: Filter) -> sql.Query {
-    sql"(${f.event} IS NULL OR r.event = ${f.event}) AND (${f.ref} IS NULL OR r.ref = ${f.ref}) AND (${f.commit} IS NULL OR r.commit_id = ${f.commit})
-        AND (${f.number} IS NULL OR r.number = ${f.number}) AND (${f.workflow} IS NULL OR r.path = ${f.workflow} OR r.path LIKE '%/' || ${f.workflow})
-        AND (${f.actor} IS NULL OR r.actor_id = (SELECT a.id FROM accounts a WHERE a.name_key = lower(${f.actor}) AND a.deleted_at IS NULL))"
-}
+@derive(sql.Row)
+priv struct Run { id: i64, commit_id: str, state: str, approved_at: Option<i64> }
 
-priv fn in_state(table: str, f: Filter) -> sql.Query {
-    if f.states.is_empty() { return sql"1 = 1" }
-    let all = std.json.encode(f.states)
-    let of = sql.ident(table)
-    sql"($of.state IN (SELECT value FROM json_each($all)) OR $of.result IN (SELECT value FROM json_each($all)))"
-}
-
-priv fn list_jobs(which: sql.Query, filter: Filter, page: bs.db.Page) -> bs.db.Listed<Job> needs { sql.Db } fails { bs.work.Failure } {
-    let state = in_state("j", filter)
-    let wanted = sql"$which AND $state"
-    let total = bs.work.number(sql"SELECT count(*) FROM jobs j JOIN runs r ON r.id = j.run_id WHERE $wanted")?
-    let order = if filter.is_oldest_first { sql"j.id" } else { sql"j.id DESC" }
-    bs.db.Listed { items: bs.work.all<Job>(sql"${select_jobs()} WHERE $wanted ORDER BY $order LIMIT ${page.size()} OFFSET ${page.offset()}")?, total }
-}
-
-priv fn one_run(who: bs.access.Subject, repository: i64, id: i64, action: bs.access.Action) -> Run needs { sql.Db } fails { bs.work.Failure } {
-    let _ = bs.work.allowed(who, repository, action)?
-    bs.work.first<Run>(sql"${select_runs()} WHERE r.id = $id AND r.repository_id = $repository")? ?? fail bs.work.Failure.NotFound
-}
-
-priv fn one_job(who: bs.access.Subject, repository: i64, id: i64) -> Job needs { sql.Db } fails { bs.work.Failure } {
-    let _ = bs.work.allowed(who, repository, .ReadActions)?
-    bs.work.first<Job>(sql"${select_jobs()} WHERE j.id = $id AND j.repository_id = $repository")? ?? fail bs.work.Failure.NotFound
-}
-
-priv fn find_workflow(repository: i64, file: str) -> Workflow needs { sql.Db } fails { bs.work.Failure } {
-    bs.work.first<Workflow>(sql"${select_workflows()} WHERE w.repository_id = $repository AND (w.path = $file OR w.path IN ('.forgejo/workflows/' || $file,
-        '.gitea/workflows/' || $file, '.github/workflows/' || $file)) ORDER BY w.path LIMIT 1")? ?? fail bs.work.Failure.NotFound
-}
-
-/// Changes a job that is running.
-priv fn touch(job: i64, change: sql.Query) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
-    let changed = bs.work.run(sql"UPDATE jobs SET beat_at = ${bs.db.now()}, $change WHERE id = $job AND state = 'running'")?
-    if changed == 0 { fail bs.work.Failure.Conflict(.JobOver) }
-}
-
-priv fn keep_steps(job: i64, steps: Vec<StepReport>) needs { sql.Db } fails { bs.work.Failure } {
-    for s in steps {
-        let _ = bs.work.run(sql"INSERT INTO steps (job_id, number, name, state, result, started_at, finished_at)
-            VALUES ($job, ${s.number}, ${s.name}, ${s.state}, ${s.result}, ${s.started_at}, ${s.finished_at})
-            ON CONFLICT (job_id, number) DO UPDATE SET name = excluded.name, state = excluded.state, result = excluded.result, started_at = excluded.started_at,
-                finished_at = excluded.finished_at")?
-    }
+priv fn run_numbered(repository: i64, number: i64) -> Run needs { sql.Db } fails { bs.work.Failure } {
+    bs.work.first<Run>(sql"SELECT id, commit_id, state, approved_at FROM runs WHERE repository_id = $repository AND number = $number")? ?? fail bs.work.Failure.NotFound
 }
 
 /// Ends a run whose jobs are all done.
@@ -367,32 +141,176 @@ priv fn settle(run: i64) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure
         WHERE id = $run AND state <> 'done' AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.run_id = $run AND j.state <> 'done')")?
 }
 
-@derive(sql.Row)
-priv struct Rest { content: str, payload: str, matrix: str, permissions: str, entry: i64, timeout_ms: i64 }
+// For runners. Whether the runner may, or whose token it was, was asked before.
 
-priv fn claim_in(r: bs.runners.Runner, claim: str, free: i64) -> Option<Claimed> needs { sql.Db, std.sys.Clock, bs.secrets.Secrets } fails { bs.work.Failure } {
-    let now = bs.db.now()
-    let mine = bs.work.ids(sql"SELECT id FROM jobs WHERE claim = $claim AND runner_id = ${r.id} AND state = 'running'")?
-    if mine.is_empty() {
-        if free < 1 || r.is_paused { return .None }
-        mine = bs.work.ids(sql"SELECT j.id FROM jobs j JOIN runs n ON n.id = j.run_id JOIN repositories o ON o.id = j.repository_id
-            WHERE j.state = 'waiting' AND o.has_actions = 1 AND o.deleted_at IS NULL AND (n.is_outside = 0 OR ${r.takes_outside})
-                AND (${r.repository_id} IS NULL OR j.repository_id = ${r.repository_id}) AND (${r.account_id} IS NULL OR j.owner_id = ${r.account_id})
-                AND NOT EXISTS (SELECT 1 FROM json_each(j.labels) l WHERE l.value NOT IN (SELECT value FROM json_each(${r.labels})))
+/// Ends the jobs of a runner that was removed. Called in the transaction that removes it.
+pub fn runner_gone(runner: i64) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let _ = bs.work.run(sql"UPDATE jobs SET state = 'done', result = 'failure', reason = 'lost', finished_at = ${bs.db.now()} WHERE runner_id = $runner AND state = 'running'")?
+}
+
+@derive(Copy, Eq, Show)
+pub enum Outcome { Success, Failure, Cancelled, Skipped }
+
+pub fn Outcome.word(o: Outcome) -> str { match o { .Success => "success", .Failure => "failure", .Cancelled => "cancelled", .Skipped => "skipped" } }
+pub fn Outcome.parse(word: str) -> Option<Outcome> {
+    match word { "success" => .Some(.Success), "failure" => .Some(.Failure), "cancelled" => .Some(.Cancelled), "skipped" => .Some(.Skipped), _ => .None }
+}
+
+pub const MOST_OUTPUTS: u64 = 1_048_576
+pub const MOST_STEPS: u64 = 1000
+
+/// Everything about a job except secrets and its token, which the caller adds. What is JSON is a text here.
+@derive(std.Json, Eq, Show)
+pub struct Package {
+    pub job: i64, pub run: i64, pub number: i64, pub attempt: i64, pub place: i64,
+    pub repository: i64, pub owner_id: i64, pub owner: str, pub name: str, pub is_private: bool,
+    /// The id of the job in the workflow, and what people see.
+    pub key: str, pub title: str,
+    pub is_outside: bool, pub may_write: bool,
+    /// null for all that it may have, "read-all", or a map.
+    pub permissions: str,
+    pub timeout_ms: i64,
+    /// The address of this server.
+    pub site: str,
+    /// `env` and `defaults` of the workflow: names and texts with expressions.
+    pub env: Vec<Pair>, pub shell: str, pub directory: str,
+    /// The job as it was written.
+    pub body: str,
+    /// `github`, `needs`, `matrix`, `strategy`, `inputs` and `vars`.
+    pub contexts: Vec<Pair>,
+    /// How secrets come to a job in a workflow that is called: from the outermost caller inwards. Empty for a job of the run itself, which has all.
+    pub passing: Vec<Passing>,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct Pair { pub name: str, pub value: str }
+@derive(std.Json, Eq, Show)
+pub struct Declared { pub name: str, pub is_required: bool }
+
+/// What one caller gives to the workflow that it calls.
+@derive(std.Json, Eq, Show)
+pub struct Passing {
+    /// `"inherit"`, null for none, or a map with expressions. They see `contexts`, and `secrets` as they are at the caller.
+    pub secrets: str,
+    pub contexts: Vec<Pair>,
+    /// Those that the workflow names, and whether it cannot do without.
+    pub declared: Vec<Declared>,
+}
+
+/// A step as the runner knows it. It sends each one whole, so that it can send it twice.
+@derive(std.Json, sql.Row, Eq, Show)
+pub struct Step {
+    pub number: i64, pub name: str, pub state: str, pub result: Option<str> = .None, pub started_at: Option<i64> = .None, pub finished_at: Option<i64> = .None,
+    pub first_line: Option<i64> = .None, pub lines: i64 = 0,
+}
+
+@derive(sql.Row)
+priv struct Claimed { id: i64, runner_id: Option<i64>, state: str, started_at: Option<i64> }
+
+/// Gives the runner a job, or none. `claim` is a number that it made and keeps: asking again with it answers the same job, until that has
+/// begun. `token_hash` is that of a token which the caller made for the job.
+pub fn claim(runner: i64, claim: str, token_hash: Vec<u8>) -> Option<Package> needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    if claim.len() < 16 || claim.len() > 64 || token_hash.len() != 32 { fail bs.work.Failure.Bad(.BadJobReport) }
+    bs.work.write({ tx => provide { sql.InTx(tx) } {
+        let now = bs.db.now()
+        if bs.work.first<Claimed>(sql"SELECT id, runner_id, state, started_at FROM jobs WHERE claim = $claim")? is .Some(old) {
+            if old.runner_id != .Some(runner) { fail bs.work.Failure.NotFound }
+            if old.state != "running" || old.started_at is .Some(_) { fail bs.work.Failure.Conflict(.JobDone) }
+            let _ = bs.work.run(sql"UPDATE jobs SET token_hash = $token_hash, beat_at = $now WHERE id = ${old.id}")?
+            return .Some(package_of(old.id)?)
+        }
+        let found = bs.work.ids(sql"SELECT j.id FROM jobs j JOIN runs r ON r.id = j.run_id JOIN repositories p ON p.id = j.repository_id JOIN runners n ON n.id = $runner
+            WHERE j.state = 'waiting' AND r.approved_at IS NOT NULL AND p.has_actions = 1 AND p.deleted_at IS NULL AND (n.takes_outside = 1 OR r.is_outside = 0)
+                AND n.state = 'approved' AND n.is_paused = 0 AND n.deleted_at IS NULL
+                AND (n.account_id IS NULL OR j.owner_id = n.account_id) AND (n.repository_id IS NULL OR j.repository_id = n.repository_id)
+                AND NOT EXISTS (SELECT 1 FROM json_each(j.labels) l WHERE l.value NOT IN (SELECT value FROM json_each(n.labels)))
             ORDER BY j.ready_at, j.id LIMIT 1")?
+        let .Some(id) = found.get_view(0) else { return .None }
+        let _ = bs.work.run(sql"UPDATE jobs SET state = 'running', runner_id = $runner, claim = $claim, token_hash = $token_hash, claimed_at = $now, beat_at = $now WHERE id = $id")?
+        let _ = bs.work.run(sql"UPDATE runs SET state = 'running', started_at = COALESCE(started_at, $now) WHERE id = (SELECT run_id FROM jobs WHERE id = $id)")?
+        .Some(package_of(id.to_owned())?)
+    } })?
+}
+
+@derive(sql.Row)
+priv struct Whole {
+    id: i64, run_id: i64, number: i64, attempt: i64, repository_id: i64, owner_id: i64, owner: str, name: str, is_private: bool, key: str, title: str, is_outside: bool,
+    permissions: str, timeout_ms: i64, matrix: str, payload: str, commit_id: str, ref: str, base_ref: str, event: str,
+}
+
+priv fn package_of(job: i64) -> Package needs { sql.Db } fails { bs.work.Failure } {
+    let w = bs.work.first<Whole>(sql"SELECT j.id, j.run_id, r.number, j.attempt, j.repository_id, j.owner_id, o.name AS owner, p.name, p.is_private, j.key, j.name AS title, r.is_outside,
+        j.permissions, j.timeout_ms, j.matrix, r.payload, r.commit_id, r.ref, r.base_ref, r.event
+        FROM jobs j JOIN runs r ON r.id = j.run_id JOIN repositories p ON p.id = j.repository_id JOIN accounts o ON o.id = p.owner_id WHERE j.id = $job")? ?? fail bs.work.Failure.NotFound
+    let fields: Vec<str> = []
+    for (name, value) in [
+        ("event_name", w.event), ("sha", w.commit_id), ("ref", w.ref), ("base_ref", w.base_ref), ("repository", "${w.owner}/${w.name}"), ("run_id", "${w.run_id}"),
+        ("run_number", "${w.number}"), ("run_attempt", "${w.attempt}"),
+    ] { fields.push("${std.json.encode(name)}:${std.json.encode(value)}") }
+    fields.push("\"event\":${w.payload}")
+    Package {
+        job: w.id, run: w.run_id, number: w.number, attempt: w.attempt, place: 0, repository: w.repository_id, owner_id: w.owner_id, owner: w.owner.clone(), name: w.name.clone(),
+        is_private: w.is_private, key: w.key.clone(), title: w.title.clone(), is_outside: w.is_outside, may_write: !w.is_outside, permissions: w.permissions.clone(),
+        timeout_ms: w.timeout_ms, site: "", env: [], shell: "", directory: "", body: "{\"steps\":[]}",
+        contexts: [
+            Pair { name: "github", value: "{${std.text.join(fields, ",")}}" }, Pair { name: "needs", value: "{}" }, Pair { name: "matrix", value: w.matrix.clone() },
+            Pair { name: "strategy", value: "{}" }, Pair { name: "inputs", value: "null" }, Pair { name: "vars", value: "{}" },
+        ],
+        passing: [],
     }
-    let .Some(id) = mine.get_view(0) else { return .None }
-    // The secret is not kept, so asking again gives another one, and the one that was lost on the way is worth nothing.
-    let token = "${bs.identify.JOB_PREFIX}${bs.secrets.new_text()}"
-    let _ = bs.work.run(sql"UPDATE jobs SET state = 'running', claim = $claim, runner_id = ${r.id}, token_hash = ${bs.secrets.stored(token)}, claimed_at = $now, beat_at = $now
-        WHERE id = $id")?
-    let job = bs.work.first<Job>(sql"${select_jobs()} WHERE j.id = $id")? ?? fail bs.work.Failure.NotFound
-    let _ = bs.work.run(sql"UPDATE runs SET state = 'running', started_at = COALESCE(started_at, $now) WHERE id = ${job.run_id}")?
-    let run = bs.work.first<Run>(sql"${select_runs()} WHERE r.id = ${job.run_id}")? ?? fail bs.work.Failure.NotFound
-    let rest = bs.work.first<Rest>(sql"SELECT r.content, r.payload, j.matrix, j.permissions, j.entry, j.timeout_ms FROM jobs j JOIN runs r ON r.id = j.run_id WHERE j.id = $id")?
-        ?? fail bs.work.Failure.NotFound
-    .Some(Claimed {
-        job, run, token, content: rest.content.clone(), payload: rest.payload.clone(), matrix: rest.matrix.clone(), permissions: rest.permissions.clone(),
-        entry: rest.entry, needs: "{}", timeout_ms: rest.timeout_ms,
-    })
+}
+
+@derive(sql.Row, Copy)
+priv struct Asked { cancel_at: Option<i64> }
+
+/// It is still there. Answers whether the job is to be cancelled. Fails with `Conflict` if it is over, as the next two do.
+pub fn beat(job: i64) -> bool needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let a = bs.work.changed<Asked>(sql"UPDATE jobs SET beat_at = ${bs.db.now()} WHERE id = $job AND state = 'running' RETURNING cancel_at")?
+    let .Some(one) = a else { fail bs.work.Failure.Conflict(.JobDone) }
+    one.cancel_at is .Some(_)
+}
+
+/// The machine begins now.
+pub fn start(job: i64) -> bool needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let is_cancelled = beat(job)?
+    let _ = bs.work.run(sql"UPDATE jobs SET started_at = COALESCE(started_at, ${bs.db.now()}) WHERE id = $job")?
+    is_cancelled
+}
+
+pub fn report_steps(job: i64, steps: [Step]) -> bool needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    bs.work.write({ tx => provide { sql.InTx(tx) } {
+        let is_cancelled = beat(job)?
+        keep_steps(job, steps)?
+        is_cancelled
+    } })?
+}
+
+priv fn keep_steps(job: i64, steps: [Step]) needs { sql.Db } fails { bs.work.Failure } {
+    if steps.len() > MOST_STEPS { fail bs.work.Failure.Bad(.BadJobReport) }
+    for s in steps {
+        let is_state = ["waiting", "running", "done"].any({ w => w == s.state })
+        let is_result = if s.result is .Some(w) { Outcome.parse(w) is .Some(_) } else { true }
+        if s.number < 0 || s.number >= MOST_STEPS.to_i64() || !is_state || !is_result || s.lines < 0 || (s.first_line ?? 0) < 0 { fail bs.work.Failure.Bad(.BadJobReport) }
+        let name = bs.system.shortened(bs.system.without_hazards(s.name), 255)
+        let _ = bs.work.run(sql"INSERT INTO steps (job_id, number, name, state, result, started_at, finished_at)
+            VALUES ($job, ${s.number}, $name, ${s.state}, ${s.result}, ${s.started_at}, ${s.finished_at})
+            ON CONFLICT (job_id, number) DO UPDATE SET name = excluded.name, state = excluded.state, result = excluded.result, started_at = excluded.started_at,
+                finished_at = excluded.finished_at")?
+    }
+}
+
+@derive(sql.Row)
+priv struct Ending { state: str, result: Option<str> }
+
+/// The job is over. `outputs` is a JSON object of texts, and `lines` how many lines its log has. The same again is no mistake.
+pub fn finish(job: i64, result: Outcome, outputs: str, steps: [Step], _lines: i64) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    if outputs.len() > MOST_OUTPUTS { fail bs.work.Failure.Bad(.BadJobReport) }
+    bs.work.write({ tx => provide { sql.InTx(tx) } {
+        let e = bs.work.first<Ending>(sql"SELECT state, result FROM jobs WHERE id = $job")? ?? fail bs.work.Failure.NotFound
+        if e.state == "done" && e.result == .Some(result.word()) { return }
+        let _ = beat(job)?
+        keep_steps(job, steps)?
+        let _ = bs.work.run(sql"UPDATE jobs SET state = 'done', result = ${result.word()}, outputs = $outputs, finished_at = ${bs.db.now()} WHERE id = $job")?
+        settle(bs.work.number(sql"SELECT run_id FROM jobs WHERE id = $job")?)?
+    } })?
 }

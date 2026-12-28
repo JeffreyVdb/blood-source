@@ -57,6 +57,8 @@ priv const FORKS: u32 = 59
 // The board, references and templates.
 priv const REFERENCES: u32 = 61
 priv const TEMPLATES: u32 = 60
+priv const ACTIONS: u32 = 62
+priv const RUNNER: u32 = 63
 
 /// How many ids a subject has. Its own ids are smaller than this.
 priv const IDS: u32 = 1000
@@ -93,6 +95,8 @@ pub bundle Services = {
     bs.issues.Issues, bs.issues.Labels, bs.settings.Settings,
     // Merge requests
     bs.merges.Merges,
+    // Actions
+    bs.values.Values, bs.runners.Runners, bs.actions.Actions, bs.runs.Runs, bs.runs.Desk,
 }
 
 /// What exists once for the whole server, because all its threads and ways in have to share it.
@@ -178,6 +182,8 @@ priv fn all_routes() -> Vec<Route> {
     add_subject(mut all, HOOKS, bs.web.hooks.routes())
     add_subject(mut all, WORK, bs.web.work.routes())
     add_subject(mut all, FORKS, bs.web.forks.routes())
+    add_subject(mut all, ACTIONS, bs.web.actions.routes())
+    add_subject(mut all, RUNNER, bs.web.runner.routes())
     all
 }
 
@@ -248,6 +254,8 @@ priv fn dispatch(mut call: httpd.Call, subject: u32, id: u32) needs { Services }
         HOOKS => bs.web.hooks.handle(mut call, id)?,
         WORK => bs.web.work.handle(mut call, id)?,
         FORKS => bs.web.forks.handle(mut call, id)?,
+        ACTIONS => bs.web.actions.handle(mut call, id)?,
+        RUNNER => bs.web.runner.handle(mut call, id)?,
         _ => (),
     }
 }
@@ -317,6 +325,8 @@ pub layer Site(db: bs.store.Handle, setup: Setup): httpd.Site needs {
             bs.issues.Issues.Live, bs.issues.Labels.Live, bs.settings.Settings.Live,
             // Merge requests
             bs.merges.Merges.Live,
+            // Actions
+            bs.values.Values.Live, bs.runners.Runners.Live, bs.actions.Actions.Live, bs.runs.Runs.Live, bs.runs.Desk.Live,
         } {
             let failed = try answer(mut call)
             if failed is .Err(e) { reply_failure(mut call, e)? }

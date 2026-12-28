@@ -11752,6 +11752,22 @@ msgctxt "errors.run-not-done"
 msgid "This run is not done yet. Cancel it first."
 msgstr ""
 
+msgctxt "errors.run-done"
+msgid "This run is done already."
+msgstr ""
+
+msgctxt "errors.run-not-waiting"
+msgid "This run does not wait for approval."
+msgstr ""
+
+msgctxt "errors.run-other-commit"
+msgid "This run is for another commit than the one that you looked at. Look at it again."
+msgstr ""
+
+msgctxt "errors.no-workflow"
+msgid "There is no such workflow at this place."
+msgstr ""
+
 msgctxt "errors.secret-key-unusable"
 msgid "The server cannot keep secrets, because its key for them is missing or damaged. An administrator can find the reason with blood-source doctor."
 msgstr ""

@@ -285,7 +285,7 @@ class Settings(Case):
         made = self.create()
         on = ["has_issues", "has_pull_requests", "has_projects", "allow_merge_commits", "allow_rebase", "allow_rebase_explicit", "allow_squash_merge", "allow_fast_forward_only_merge",
               "allow_rebase_update", "allow_merge_update", "has_code", "default_allow_maintainer_edit"]
-        off = ["allow_manual_merge", "autodetect_manual_merge", "default_delete_branch_after_merge", "ignore_whitespace_conflicts", "has_wiki", "has_wiki_contents", "globally_editable_wiki"]
+        off = ["allow_manual_merge", "autodetect_manual_merge", "default_delete_branch_after_merge", "ignore_whitespace_conflicts", "has_wiki", "has_wiki_contents", "globally_editable_wiki", "has_actions"]
         self.assertEqual(([made[k] for k in on], [made[k] for k in off]), ([True] * len(on), [False] * len(off)))
         self.assertEqual([made[k] for k in ("default_merge_style", "default_update_style", "projects_mode", "issues_creation_restriction", "pull_requests_creation_restriction")],
                          ["merge", "merge", "repo", "reader", "reader"])
@@ -304,7 +304,7 @@ class Settings(Case):
                            ({"allow_merge_update": False}, "not-possible-yet"), ({"projects_mode": "all"}, "not-possible-yet"), ({"squash_merge_commit_message": "x"}, "not-possible-yet"),
                            ({"pull_requests_creation_restriction": "writer"}, "not-possible-yet"), ({"internal_tracker": {"enable_time_tracker": True}}, "not-possible-yet"),
                            ({"internal_tracker": {"enable_issue_dependencies": True}}, "not-possible-yet"), ({"external_tracker": {"external_tracker_url": "x"}}, "not-possible-yet"),
-                           ({"has_wiki": True}, "not-there-yet"), ({"globally_editable_wiki": True}, "not-there-yet"), ({"mirror_token": "x"}, "no-mirrors"), ({"has_actions": True}, "not-there-yet")]:
+                           ({"has_wiki": True}, "not-there-yet"), ({"globally_editable_wiki": True}, "not-there-yet"), ({"mirror_token": "x"}, "no-mirrors"), ({"has_packages": True}, "not-there-yet")]:
             self.assertEqual(self.ask("bob", "PATCH", ONE, {**body, "description": "lost", "has_projects": True}, 422)["code"], code, body)
         self.assertEqual(self.ask("bob", "GET", ONE), changed)
         self.ask("bob", "PATCH", ONE, {"internal_tracker": {"enable_time_tracker": False}, "has_wiki": False, "projects_mode": "repo", "external_wiki": None})
