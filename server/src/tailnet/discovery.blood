@@ -1,0 +1,121 @@
+/// The listener of a server for machines of its private network that look for it. It answers two things: which server this is,
+/// and a request to join. Only to those whom Tailscale knows. docs/RUNNERS.md says how to switch it on.
+namespace bs.tailnet
+
+priv const WHICH: u32 = 1
+priv const JOIN: u32 = 2
+pub const WHICH_PATH: str = "/api/blood-source/v1/discovery"
+pub const JOIN_PATH: str = "/api/blood-source/v1/runner/join"
+priv const MOST_JOIN: u64 = 16_384
+/// How long to wait before looking again for an address that is not there yet.
+priv const AGAIN_S: u64 = 30
+
+/// Where to listen: `runners.discovery`.
+@derive(Eq, Show)
+pub enum Listening { Off, Tailscale, At(std.sys.SocketAddr) }
+
+/// Which server this is.
+@derive(std.Json, Eq, Show)
+pub struct Which { pub name: str, pub url: str, pub version: str }
+
+/// Takes the wish of a machine to join: the body as it came, its address, and who Tailscale says that it is. Answers a status
+/// and a body.
+pub shareable service Joining {
+    fn join(body: str, address: str, tailnet_name: str) -> (u16, str)
+}
+
+/// This server for one that looks for it. Everything else, and everybody else, gets nothing.
+pub layer Desk(which: Which): httpd.Site needs { httpd.Io, Tailscale, bs.system.Programs, Joining } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, WHICH_PATH, WHICH, http.RoutePolicy {})?
+        b.add(.Post, JOIN_PATH, JOIN, http.RoutePolicy { max_body: .Some(MOST_JOIN) })?
+    }
+
+    fn handle(mut call: httpd.Call) fails { httpd.Error } {
+        // No page of a browser asks here. One could be made to, by a site that its user looks at.
+        if call.route_id() == http.NO_ROUTE || call.header("Origin") is .Some(_) || call.header("Sec-Fetch-Site") is .Some(_) { return reply(mut call, 404, "{}")? }
+        let peer: Option<Peer> = if call.peer() is .Some(p) { who_is(p) } else { .None }
+        let .Some(p) = peer else { return reply(mut call, 403, "{\"code\":\"not-allowed\",\"message\":\"Tailscale does not know this machine.\"}")? }
+        if call.route_id() == WHICH { return reply(mut call, 200, std.json.encode(which))? }
+        let body = std.text.from_utf8_lossy(call.read_all(MOST_JOIN)?.view_of())
+        let address = if call.peer() is .Some(a) { bs.config.plain_address(a.ip()) } else { "" }
+        let (status, text) = Joining.join(body, address, p.text())
+        reply(mut call, status, text)?
+    }
+}
+
+priv fn reply(mut call: httpd.Call, status: u16, body: str) needs { httpd.Io } fails { httpd.Error } {
+    let _ = call.set_header("Cache-Control", "no-store")
+    call.reply(http.Response.bytes(status, std.bytes.of_str(body)).with_content_type("application/json"))?
+}
+
+/// Where to listen now. `None` if this machine has no address in the private network at the moment.
+priv fn place_of(where: Listening) -> Option<str> needs { Tailscale, bs.system.Programs } {
+    match where {
+        .Off => .None,
+        .At(a) => .Some(a.text()),
+        .Tailscale => {
+            let all = machines()
+            if all.is_empty() || !all[0].is_this { return .None }
+            let ip = all[0].addresses[0].clone()
+            .Some(if ip.contains(":") { "[$ip]:$PORT" } else { "$ip:$PORT" })
+        },
+    }
+}
+
+priv fn reason_of(e: httpd.StartError) -> str {
+    match e {
+        .Listen { address, kind } => "$address: ${kind.message()}",
+        .BadAddress { address } => "$address is no address",
+        .System { kind } => kind.message(),
+        _ => "the listener cannot start",
+    }
+}
+
+/// A stopper for [[answer_searches]], which runs in another thread: only a channel can bring it there.
+pub fn hand_over(stopper: httpd.Stopper) -> std.sync.Channel<httpd.Stopper> {
+    let desk = std.sync.Channel.new<httpd.Stopper>(1)
+    match desk.send(stopper.share()) {
+        .Ok(_) => (),
+        .Err(.Full { item }) | .Err(.Closed { item }) => item.release(),
+    }
+    desk
+}
+
+pub fn drop_desk(move desk: std.sync.Channel<httpd.Stopper>) { std.sync.Channel.close_drain(move desk) { move s => s.release() } }
+
+/// Answers those who look for this server, until the stopper in `desk` says so. Tailscale often starts later than the server and may never have
+/// an address, so this waits for one, and nothing that goes wrong here ends the server.
+pub fn answer_searches(where: Listening, which: Which, desk: std.sync.Channel<httpd.Stopper>) needs {
+    Tailscale, Joining, bs.system.Programs, httpd.Io, httpd.Sys, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Process, std.tasks.Tasks,
+} {
+    if where is .Off { return }
+    let stopper = desk.recv() catch { std.sync.ChannelClosed {} => return }
+    defer stopper.release()
+    let told = ""
+    while !stopper.is_stopping() {
+        let why = "this machine has no address of Tailscale"
+        if place_of(where) is .Some(place) {
+            match try httpd.bind(place) {
+                .Ok(listener) => {
+                    std.Log.log(.Info, "tailnet", "machines of the private network can find this server", [.Str("address", listener.address().text())])
+                    // Few: whoever asks waits for a program.
+                    let few = httpd.Config {
+                        workers: 2, exchanges: 1, downloads: 1, costly: 1, waiting: 0, max_connections: 64, max_queue: 32, max_body: MOST_JOIN, max_held: 1_048_576,
+                        idle_ms: 5_000, drain_ms: 5_000, signals: false,
+                    }
+                    match try { provide { Desk(which) } { httpd.serve(move listener, stopper, few)? } } {
+                        .Ok(_) => return,
+                        .Err(e) => { why = reason_of(e) },
+                    }
+                },
+                .Err(e) => { why = reason_of(e) },
+            }
+        }
+        if why != told {
+            std.Log.log(.Warn, "tailnet", "machines of the private network cannot find this server yet", [.Str("reason", bs.system.without_hazards(why))])
+            told = why
+        }
+        for _ in 0..AGAIN_S * 4 { if !stopper.is_stopping() { std.sys.Clock.sleep(std.time.millis(250)) } }
+    }
+}

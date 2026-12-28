@@ -2,7 +2,7 @@
 namespace bs.admin
 
 test "an account with a password from the command line can sign in" {
-    provide { bs.fixtures.Live, bs.maintenance.Orders.Live, bs.tasks.Tasks.Live, bs.runners.Runners.Live, csqlite.Open("", .{ access: .Memory }) } {
+    provide { bs.fixtures.Live, bs.fixtures.NoLogs, bs.maintenance.Orders.Live, bs.tasks.Tasks.Live, bs.runners.Runners.Live, csqlite.Open("", .{ access: .Memory }) } {
         bs.fixtures.prepare()?
         let made = run(.CreatePerson { name: "ada", email: .Some("ada@example.com"), is_admin: true, password: .Some("a good long password") }, .None)
         assert made is .Account(a) && a.is_admin && a.email_verified && a.email == Option.Some("ada@example.com")
@@ -23,7 +23,7 @@ test "an account with a password from the command line can sign in" {
 }
 
 test "agents get tokens and keys, organisations do not" {
-    provide { bs.fixtures.Live, bs.maintenance.Orders.Live, bs.tasks.Tasks.Live, bs.runners.Runners.Live, csqlite.Open("", .{ access: .Memory }) } {
+    provide { bs.fixtures.Live, bs.fixtures.NoLogs, bs.maintenance.Orders.Live, bs.tasks.Tasks.Live, bs.runners.Runners.Live, csqlite.Open("", .{ access: .Memory }) } {
         bs.fixtures.prepare()?
         let ada = bs.fixtures.administrator("ada")?
         let _ = bs.fixtures.agent(ada, "bot")?
@@ -43,7 +43,7 @@ test "agents get tokens and keys, organisations do not" {
 }
 
 test "a deleted account is brought back by its name, and by its number if several had it" {
-    provide { bs.fixtures.Live, bs.maintenance.Orders.Live, bs.tasks.Tasks.Live, bs.runners.Runners.Live, csqlite.Open("", .{ access: .Memory }) } {
+    provide { bs.fixtures.Live, bs.fixtures.NoLogs, bs.maintenance.Orders.Live, bs.tasks.Tasks.Live, bs.runners.Runners.Live, csqlite.Open("", .{ access: .Memory }) } {
         bs.fixtures.prepare()?
         let ids: Vec<i64> = []
         for _ in 0..2u64 {
@@ -63,7 +63,7 @@ test "a deleted account is brought back by its name, and by its number if severa
 }
 
 test "an invitation is a link when the address of the server is known" {
-    provide { bs.fixtures.Live, bs.maintenance.Orders.Live, bs.tasks.Tasks.Live, bs.runners.Runners.Live, csqlite.Open("", .{ access: .Memory }) } {
+    provide { bs.fixtures.Live, bs.fixtures.NoLogs, bs.maintenance.Orders.Live, bs.tasks.Tasks.Live, bs.runners.Runners.Live, csqlite.Open("", .{ access: .Memory }) } {
         bs.fixtures.prepare()?
         let task: Task = .Invite { email: .None, is_admin: false, days: 7 }
         assert run(task, .None) is .Invitation(i) && i.url is .None
@@ -81,7 +81,7 @@ test "a request survives the socket, and nonsense is refused" {
 }
 
 test "tasks are listed, shown and begun by hand" {
-    provide { bs.fixtures.Live, bs.maintenance.Orders.Live, bs.tasks.Tasks.Live, bs.runners.Runners.Live, csqlite.Open("", .{ access: .Memory }) } {
+    provide { bs.fixtures.Live, bs.fixtures.NoLogs, bs.maintenance.Orders.Live, bs.tasks.Tasks.Live, bs.runners.Runners.Live, csqlite.Open("", .{ access: .Memory }) } {
         bs.fixtures.prepare()?
         assert run(.ListTasks { state: .None, page: 1 }, .None) is .Tasks { schedules, tasks, total } && schedules.is_empty() && tasks.is_empty() && total == 0
         let _ = bs.db.run(sql"INSERT INTO tasks (kind, subject, state, due_at, created_at, attempts, last_error, failed_at)
@@ -110,7 +110,7 @@ priv fn waiting_machine(name: str) -> i64 needs { sql.Db, bs.runners.Runners, bs
 }
 
 test "runners are let in, refused and removed, and codes are made" {
-    provide { bs.fixtures.Live, bs.maintenance.Orders.Live, bs.tasks.Tasks.Live, bs.runners.Runners.Live, csqlite.Open("", .{ access: .Memory }) } {
+    provide { bs.fixtures.Live, bs.fixtures.NoLogs, bs.maintenance.Orders.Live, bs.tasks.Tasks.Live, bs.runners.Runners.Live, csqlite.Open("", .{ access: .Memory }) } {
         bs.fixtures.prepare()?
         let ada = bs.fixtures.administrator("ada")?
         let _ = bs.fixtures.repository(ada, "tool", true)?

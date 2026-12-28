@@ -8,8 +8,8 @@ namespace bs.ops
 /// The form of a backup. A program refuses a form that it does not know. Raise it when an older
 /// program would restore a new backup wrongly.
 ///
-/// 1: only the database. 2: with repositories. 3: with the key for secrets. 4: with large files.
-pub const FORMAT: u64 = 4
+/// 1: only the database. 2: with repositories. 3: with the key for secrets. 4: with large files. 5: with logs and artifacts of jobs.
+pub const FORMAT: u64 = 5
 
 priv const MANIFEST: str = "manifest.json"
 priv const MANIFEST_SUM: str = "manifest.sha256"
@@ -29,15 +29,15 @@ pub struct Manifest {
     /// When the backup began, in RFC 3339.
     pub created: str,
     pub files: Vec<File>,
-    /// What was not whole when the backup was made: repositories, large files, or the key for secrets. All else in it is.
+    /// What was not whole when the backup was made: repositories, logs, artifacts, large files, or the key for secrets. All else in it is.
     @std.Json(omit_empty: true)
     pub damaged: Vec<Damaged>,
 }
 
-/// A repository or a large file of which the backup has only what could be read, or the key for secrets if it is missing.
+/// A repository, a log, an artifact or a large file of which the backup has only what could be read, or the key for secrets if it is missing.
 @derive(Eq, Show, std.Json)
 pub struct Damaged {
-    /// Its directory in the backup and in the data directory.
+    /// Its directory or file in the backup and in the data directory.
     pub path: str,
     /// Its owner and its name, or what it is.
     pub name: str,

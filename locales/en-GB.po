@@ -2658,6 +2658,14 @@ msgctxt "errors.took-too-long"
 msgid "This took too long. Ask for less at once, or try again."
 msgstr ""
 
+msgctxt "errors.log-gone"
+msgid "This log has expired and was deleted."
+msgstr ""
+
+msgctxt "errors.artifact-gone"
+msgid "This artifact has expired and was deleted."
+msgstr ""
+
 msgctxt "errors.update-method-off"
 msgid "Updating by rebase is not allowed here, so it cannot be offered first."
 msgstr ""

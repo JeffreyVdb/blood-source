@@ -68,6 +68,11 @@ In `server/src/`, one directory per namespace:
 | `bs.work`, `bs.issues`, `bs.references`, `bs.templates`, `bs.board`, `bs.merges`, `bs.reviews`, `bs.protection`, `bs.statuses`, `bs.forks`, `bs.settings`, `bs.hooks` | Issues, merge requests and what belongs to them: [ISSUES-AND-MERGE-REQUESTS.md](ISSUES-AND-MERGE-REQUESTS.md) | 4 |
 | `bs.tasks` | Tasks, schedules, and the threads that do them: [BACKGROUND-WORK.md](BACKGROUND-WORK.md) | 4 |
 | `bs.actions`, `bs.runs`, `bs.runners`, `bs.values` | Runs and jobs, what people and runners get to see of them, the machines that do them, secrets and variables: [ACTIONS.md](ACTIONS.md) | 5 |
+| `bs.logs` | What jobs print, in numbered lines, and the text of it made safe to show | 5 |
+| `bs.artifacts` | Files that jobs leave behind: uploads in blocks, addresses for them, limits, and when they go | 5 |
+| `bs.runner` | The program on the machine that does jobs, `blood-source runner`. It uses nothing of the server and no database, only `pkg/workflow`: [RUNNERS.md](RUNNERS.md) | 5 |
+| `bs.runner.setup` | Making a machine a runner and taking it back, its firewall rules, and the self-test. Each file has one part, and what computes is apart from what changes the machine | 5 |
+| `bs.tailnet` | Reading what the `tailscale` of this machine says, and the listener with which machines of a tailnet find the server | 5 |
 | `bs.licences` | Which licence a file is, and what that licence allows. Names and bytes in, an answer out: [LICENCES.md](LICENCES.md) | 3 |
 
 ## Rules
@@ -92,7 +97,10 @@ In `server/src/`, one directory per namespace:
   tmp/                       unfinished files. The next start deletes those that Blood Source made there, and nothing else
   restore-unfinished         there while a restore runs, or after one was cut short. The store refuses such a directory
   repositories/              <k[0..2]>/<k>.git for each repository, k being its storage_key
-    maintenance.lock         held with flock while files of repositories are deleted or backed up
+    maintenance.lock         held with flock while files of repositories, logs or artifacts are deleted or backed up
+  logs/<n>/<job>.log         what a job printed, n being its number divided by 1000: batches with checksums, only ever added to
+  artifacts/<n>/<id>         an artifact that arrived whole. Its row has its size and SHA-256
+  artifacts/unfinished/<id>/ the blocks of one that is being sent. No backup has them
   work/                      jobs of the worker, one directory each. Links to packs, and new packs that the server has not checked yet
     server.sock              there while the server runs. A worker asks it for work
     worker.lock              held with flock by the one worker, and says who it is
@@ -173,11 +181,13 @@ A push that is cut that way was not taken, as with any connection that ends earl
 
 **Something that has to be deleted when its time is over.** A line in `clear_rows` in `server/src/maintenance/cleaning.blood`. The task `cleanup` calls it every hour. It stops with `Engine.halt()`, so whatever takes long there has to look at `Engine.is_halted()`.
 
+**A file of a job that has to go.** Triggers write it into `job_file_removals` in the transaction that ends its row, also when the whole repository goes. `Artifacts.clean` deletes it afterwards, as soon as neither a backup nor a reader holds it.
+
 **Work that is done later, again, or on a schedule.** A kind of task in `server/src/tasks/kinds.blood`, whose first lines say how. [BACKGROUND-WORK.md](BACKGROUND-WORK.md) has the rules and an example.
 
 **Work that follows events.** `server/src/activity/background.blood` is the model: `bs.events.unread`, the work, and `bs.events.advance` in the transaction that writes its result. No transaction is open while Git runs. Give it a thread in `bs.cli.serve`, count that thread in `open_ssh`, and end it when `Engine.is_halted()`. It sleeps with `bs.store.Bell.wait`, which ends when an event is committed and when the server stops. Never look several times a second.
 
-**A part of the backup** (logs, artifacts): a variant in `bs.ops.Part`, its place in `parts()`, and a file with its functions to copy, restore and check. The database is copied first, then what it refers to, so that a copy can have too much but never too little. Raise `FORMAT` if an older program would restore the new part wrongly.
+**A part of the backup**, as logs and artifacts are: a variant in `bs.ops.Part`, its place in `parts()`, and a file with its functions to copy, restore and check. The database is copied first, then what it refers to, so that a copy can have too much but never too little. Raise `FORMAT` if an older program would restore the new part wrongly.
 
 **A check of `doctor`.** A function that returns findings, and a line in `examine`. It runs beside a server that works, so it has to look twice at anything that a request in this moment could explain.
 

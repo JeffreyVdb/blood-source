@@ -1,0 +1,118 @@
+/// What Tailscale on this machine knows: which machines are in the private network, and whose a connection is. Never needed,
+/// and never a reason to give somebody a right.
+///
+/// It asks the program `tailscale` on this machine, and changes nothing. Names in its answers were chosen by other people.
+///
+/// Files: this one reads what Tailscale says, `discovery` answers to machines that look for a server, `finding` looks for one.
+namespace bs.tailnet
+
+/// The port where a server listens for machines that look for it.
+pub const PORT: u32 = 3417
+
+pub const MOST_MACHINES: u64 = 500
+/// The status of a machine is about 1.5 KiB.
+priv const MOST_STATUS: u64 = 4_194_304
+priv const MOST_WHOIS: u64 = 262_144
+priv const PATIENCE_MS: u32 = 5_000
+
+/// The program to ask. A service, so that tests can put another one there.
+pub shareable service Tailscale {
+    fn program() -> str
+}
+
+pub layer Tailscale.Named(name: str): Tailscale { fn program() -> str { name.clone() } }
+
+@derive(std.Json, Eq, Show)
+pub struct Machine {
+    /// Its name in the network, such as `workshop.example.ts.net`.
+    pub name: str,
+    /// Who it belongs to, as Tailscale shows them. `""` for a machine with tags.
+    pub owner: str,
+    pub system: str,
+    pub addresses: Vec<str>,
+    pub is_online: bool,
+    /// Whether it is this machine.
+    pub is_this: bool,
+}
+
+/// Whom Tailscale says that a connection is from.
+@derive(Eq, Show)
+pub struct Peer { pub name: str, pub owner: str }
+
+/// `workshop.example.ts.net (somebody@example.com)`.
+pub fn Peer.text(p: Peer) -> str { if p.owner == "" { p.name.clone() } else { "${p.name} (${p.owner})" } }
+
+/// The machines of the network, this one first. Empty if there is no Tailscale, or if it does not run or answer.
+pub fn machines() -> Vec<Machine> needs { Tailscale, bs.system.Programs } {
+    let .Some(said) = bs.system.run_program([Tailscale.program(), "status", "--json"], PATIENCE_MS, MOST_STATUS) else { return [] }
+    if said.code != 0 { return [] }
+    read_status(said.out)
+}
+
+/// Whose machine is at the other end of a connection. `None` if Tailscale does not know it: then it is not from the network.
+pub fn who_is(address: std.sys.SocketAddr) -> Option<Peer> needs { Tailscale, bs.system.Programs } {
+    if !is_ours(address.ip()) { return .None }
+    let ip = bs.config.plain_address(address.ip())
+    let place = if ip.contains(":") { "[$ip]:${address.port()}" } else { "$ip:${address.port()}" }
+    let said = bs.system.run_program([Tailscale.program(), "whois", "--json", place], PATIENCE_MS, MOST_WHOIS)?
+    if said.code != 0 { return .None }
+    read_whois(said.out, ip)
+}
+
+/// Whether Tailscale gives out such addresses: 100.64.0.0/10 and fd7a:115c:a1e0::/48.
+pub fn is_ours(ip: std.sys.IpAddr) -> bool {
+    ["100.64.0.0/10", "fd7a:115c:a1e0::/48"].any({ n => bs.config.read_network(n) is .Some(w) && w.contains(ip) })
+}
+
+/// Reads `tailscale status --json`. What is no machine with an address of the network is left out.
+pub fn read_status(text: str) -> Vec<Machine> {
+    let all = (try workflow.from_json(text)).ok() ?? return []
+    let out: Vec<Machine> = []
+    if text_in(all, "BackendState") != "Running" { return out }
+    let people = all.get("User")
+    if all.get("Self") is .Some(own) && machine_of(own, people, true) is .Some(m) { out.push(m.clone()) }
+    if all.get("Peer") is .Some(.Map(peers)) {
+        for p in peers {
+            if out.len() >= MOST_MACHINES { break }
+            if machine_of(p.1, people, false) is .Some(m) { out.push(m.clone()) }
+        }
+    }
+    out
+}
+
+priv fn machine_of(v: workflow.Value, people: Option<workflow.Value>, is_this: bool) -> Option<Machine> {
+    let addresses: Vec<str> = []
+    if v.get("TailscaleIPs") is .Some(.List(ips)) {
+        for ip in ips { if (try std.sys.IpAddr.parse(ip.as_text())) is .Ok(a) && is_ours(a) && addresses.len() < 4 { addresses.push(a.text()) } }
+    }
+    let name = plain(text_in(v, "DNSName"))
+    while name.ends_with(".") { name = name[0..name.len() - 1].clone() }
+    if name == "" { name = plain(text_in(v, "HostName")) }
+    if addresses.is_empty() || name == "" { return .None }
+    let owner = if has_tags(v) { "" } else if people is .Some(p) && p.get(text_in(v, "UserID")) is .Some(who) { plain(text_in(who, "LoginName")) } else { "" }
+    .Some(Machine { name, owner, system: plain(text_in(v, "OS")), addresses, is_online: is_this || text_in(v, "Online") == "true", is_this })
+}
+
+/// Reads `tailscale whois --json`. It has to be about `address`.
+pub fn read_whois(text: str, address: str) -> Option<Peer> {
+    let all = (try workflow.from_json(text)).ok()?
+    let node = all.get("Node")?
+    let is_it = false
+    if node.get("Addresses") is .Some(.List(ips)) { is_it = ips.any({ ip => ip.as_text().split("/")[0] == address }) }
+    let name = plain(text_in(node, "Name"))
+    while name.ends_with(".") { name = name[0..name.len() - 1].clone() }
+    if !is_it || name == "" { return .None }
+    let owner = if has_tags(node) { "" } else if all.get("UserProfile") is .Some(who) { plain(text_in(who, "LoginName")) } else { "" }
+    .Some(Peer { name, owner })
+}
+
+priv fn has_tags(v: workflow.Value) -> bool { v.get("Tags") is .Some(.List(tags)) && !tags.is_empty() }
+
+priv fn text_in(v: workflow.Value, name: str) -> str { match v.get(name) { .Some(w) => w.as_text(), _ => "" } }
+
+/// A name that somebody else chose, for one line.
+priv fn plain(text: str) -> str {
+    let out = ""
+    for c in bs.system.beginning(text.trim(), 1000).chars() { out.push(if c < 32 || c == 127 { " " } else { std.text.from_scalar(c) }) }
+    bs.system.shortened(bs.system.without_hazards(out), 200)
+}

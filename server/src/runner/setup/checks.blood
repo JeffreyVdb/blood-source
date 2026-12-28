@@ -1,0 +1,269 @@
+/// The self-test: tries to reach from inside of containers what jobs must not reach, and to use more than they may. It runs
+/// as the account and inside of the service, at every start of it. One thing that works and should not: no jobs.
+namespace bs.runner.setup
+
+@derive(std.Json, Eq, Show)
+pub struct Check { pub name: str, pub good: bool, pub what: str }
+
+@derive(std.Json, Eq, Show)
+pub struct Found {
+    pub good: bool,
+    /// When, in milliseconds since 1970.
+    pub at: i64,
+    pub checks: Vec<Check>,
+    /// What is worth knowing and stops nothing.
+    pub notes: Vec<str> = [],
+}
+
+/// What a container of the test is given. As JSON in one argument.
+@derive(std.Json, Eq, Show)
+pub struct Task {
+    /// `address@port`, which nobody may answer.
+    pub places: Vec<str>,
+    /// Addresses of the machine, and the port where this process listens for datagrams.
+    pub own: Vec<str>,
+    pub port: u32,
+    /// Begins with this what it sends there.
+    pub sign: str,
+    /// Files, directories and sockets that must not be there.
+    pub paths: Vec<str>,
+    pub uid: u64,
+    pub first: u64,
+    pub count: u64,
+    /// More processes and memory than the container may have.
+    pub processes: u32,
+    pub memory: u64,
+}
+
+priv const TEST_MEMORY: u64 = 100_663_296
+priv const TEST_PROCESSES: u64 = 40
+/// Where Podman and pasta put the machine, as seen from a container.
+priv const STAND_INS: [str; 3] = ["169.254.1.1", "169.254.1.2", "10.0.2.2"]
+
+/// Sockets of services that would give the machine to whoever may talk to them.
+priv const SOCKETS: [str; 13] = [
+    "/run/docker.sock", "/var/run/docker.sock", "/run/podman/podman.sock", "/run/containerd/containerd.sock", "/run/crio/crio.sock", "/run/dbus/system_bus_socket",
+    "/run/systemd/private", "/run/systemd/io.systemd.Manager", "/run/libvirt/libvirt-sock", "/run/libvirt/virtqemud-sock", "/run/tailscale/tailscaled.sock", "/run/snapd.socket",
+    "/var/lib/incus/unix.socket",
+]
+
+/// Where people keep what is theirs, from the text of /etc/passwd, and what of the system nobody else may read.
+pub fn private_places(passwd: str, own: str) -> Vec<str> {
+    let out: Vec<str> = ["/home", "/root", "/run/user", "/etc/shadow", "/etc/gshadow", "/etc/sudoers"]
+    for line in passwd.split("\n") {
+        let parts = line.split(":")
+        if parts.len() != 7 || parts[0] == own { continue }
+        let uid = number_of(parts[2]) ?? 0
+        let home = parts[5].clone()
+        if (uid == 0 || (uid >= 1000 && uid < 60_000)) && home.starts_with("/") && home != "/" && home != "/nonexistent" && !out.contains(home) && out.len() < 200 {
+            out.push(home)
+            if uid != 0 { out.push("/run/user/$uid") }
+        }
+    }
+    for s in SOCKETS { out.push(s.clone()) }
+    out
+}
+
+/// The ports where somebody listens, from the text of /proc/net/tcp or tcp6.
+pub fn read_listening(text: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for line in text.split("\n") {
+        let words = std.text.split_whitespace(line)
+        if words.len() < 4 || words[3] != "0A" { continue }
+        let parts = words[1].split(":")
+        if parts.len() != 2 || parts[1].len() != 4 { continue }
+        let port: u64 = 0
+        let is_hex = true
+        for i in 0..4u64 { if std.enc.hex_nibble(parts[1].byte(i)) is .Some(d) { port = port * 16 + d.to_u64() } else { is_hex = false } }
+        if is_hex && port > 0 && !out.contains(port) { out.push(port) }
+    }
+    out
+}
+
+/// What Podman needs to find its files, in front of its name.
+priv fn podman_words(n: Names) -> Vec<str> {
+    ["env", "PATH=${n.base()}/program:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "HOME=/srv/${n.name}", "XDG_RUNTIME_DIR=/run/${n.name}", "CONTAINERS_CONF=${n.containers()}", "podman"]
+}
+
+/// Podman believes that what is in its runtime directory is of this start of the machine. Here it is on a disk.
+priv fn forget_old_run(n: Names) needs { Host } fails { Trouble } {
+    let boot = text_of("/proc/sys/kernel/random/boot_id").trim().clone()
+    if text_of("${n.state()}/boot").trim() == boot { return }
+    // They hold no files of other ids that the account could not remove: Podman keeps those in its storage. If it does,
+    // Podman removes them as the root of its own namespace.
+    for path in ["/run/${n.name}", "${n.state()}/shm", "${n.home()}/tmp"] {
+        for e in std.sys.Fs.list(path) ?? [] {
+            if !does(["rm", "--recursive", "--force", "$path/${e.name}"]) {
+                let words = podman_words(n)
+                words.append_cloned(["unshare", "rm", "--recursive", "--force", "$path/${e.name}"])
+                let _ = call("Files of before the last start cannot be removed", words, 120_000)?
+            }
+        }
+    }
+    std.sys.Fs.write("${n.state()}/boot", std.bytes.of_str(boot)) catch { e => fail trouble_of("The disk for jobs cannot be written", e) }
+}
+
+/// Everything. Has to run as the account and with what the service sees. It goes to the group for jobs, because Podman puts
+/// containers beside whoever starts them.
+pub fn examine(n: Names) -> Found needs { Host, copenssl.Sys } {
+    let out: Vec<Check> = []
+    let notes: Vec<str> = []
+    let w = read_mark(n) ?? Wanted {}
+    let account = account_of(n) ?? Account { uid: 0, gid: 0 }
+    let ids = range_of(n) ?? Range { first: 0, count: 0 }
+
+    // What the account itself could do: this is what is left when somebody breaks out of a container.
+    let us = std.text.split_whitespace(status_line("Uid"))
+    let rights: Vec<str> = []
+    if account.uid == 0 || us.len() != 4 || us.any({ u => u != "${account.uid}" }) { rights.push("This test does not run as ${n.name}.") }
+    if status_line("Groups").split(" ").any({ g => g.trim() != "" && g != "${account.gid}" }) { rights.push("The account is in other groups: ${status_line("Groups")}.") }
+    for c in ["CapEff", "CapPrm", "CapAmb"] { if !only_zeros(status_line(c)) { rights.push("It has capabilities of root ($c).") } }
+    for words in [["sudo", "-n", "true"], ["doas", "-n", "true"]] { if does([x.clone() for x in words], 20_000) { rights.push("${words[0]} lets it be root.") } }
+    out.push(one("rights", rights, "The account has no other groups and no capabilities, and neither sudo nor doas lets it be root."))
+
+    let private = private_places(text_of("/etc/passwd"), n.name)
+    let seen = [p.clone() for p in private if Sys.reaches(c_text(p)) == 1]
+    out.push(one("files", ["$p can be reached." for p in seen], "No home directory, no socket and no secret of the system can be reached."))
+
+    out.push(one("network", ["$h is open to it." for h in holes()], "The account reaches neither this machine nor a private address."))
+
+    let limits: Vec<str> = []
+    for (file, what) in [("memory.max", "memory"), ("pids.max", "processes"), ("cpu.max", "processors")] {
+        let now = text_of("${n.group()}/$file").trim().clone()
+        if now == "" || now.starts_with("max") { limits.push("Nothing limits its $what.") }
+    }
+    if (try enter(n)) is .Err(t) { limits.push("${t.what}.") }
+    let shared = std.text.split_whitespace(text_of("${n.group()}/${n.jobs()}/cgroup.subtree_control"))
+    for c in ["cpu", "memory", "pids"] { if !shared.contains(c) { limits.push("Jobs cannot get a limit of their own ($c).") } }
+    out.push(one("limits", limits, "Memory, processors and processes of all jobs together are limited."))
+
+    out.push(one("disk", disk_faults(n, w), "Jobs have a disk of their own with ${size_text(w.disk)}."))
+
+    // They need the account and its disk. If anything else is wrong, it is good to know what a job could do with it.
+    if out.all({ c => c.good || (c.name != "rights" && c.name != "disk") }) {
+        if (try forget_old_run(n)) is .Err(e) { notes.push(e.what) }
+        for network in ["default", "bridge"] {
+            for c in from_container(n, w, account, ids, network, private) { out.push(c.clone()) }
+        }
+    } else { notes.push("The tests inside containers were skipped, because the check of rights or of the disk failed.") }
+
+    if (try copenssl.look_up((bs.cli.read_site(w.server) ?? bs.cli.Site { is_plain: false, host: "example.com", port: 443, path: "" }).host, 10_000)) is .Err(e) {
+        notes.push("The name of the server cannot be looked up: ${e.why}.")
+    } else {
+        for (address, port) in server_places(w.server) { if way_to(address, port.to_u32()) == .Refused && Sys.connect(c_text(address), port.to_u32(), 3000) != 0 { notes.push("The firewall rules keep the runner from the server at $address port $port. If the address of the server has changed, run: sudo systemctl reload ${n.unit()}") } }
+    }
+    Found { good: !out.any({ c => !c.good }), at: (std.sys.Clock.now() / 1_000_000).to_i64(), checks: out, notes }
+}
+
+priv fn only_zeros(text: str) -> bool {
+    for i in 0..text.len() { if text.byte(i) != '0' { return false } }
+    text != ""
+}
+
+priv fn disk_faults(n: Names, w: Wanted) -> Vec<str> needs { Host } {
+    let out: Vec<str> = []
+    for m in n.mounts() {
+        let options = ""
+        for line in text_of("/proc/self/mounts").split("\n") {
+            let words = line.split(" ")
+            if words.len() > 3 && words[1] == m.directory { options = ",${words[3]}," }
+        }
+        if options == "" { return ["${m.directory} is no disk of its own."] }
+        for o in ["nosuid", "nodev"] { if !options.contains(",$o,") { out.push("${m.directory} is mounted without $o.") } }
+    }
+    let said = bs.system.run_program(["df", "--output=size", "--block-size=1", n.home()], 20_000, 4096)
+    let lines = (if said is .Some(s) { s.out.trim().clone() } else { "" }).split("\n")
+    let size = number_of(lines[lines.len() - 1].trim()) ?? 0
+    if size == 0 || size > w.disk { out.push("The disk for jobs has ${size_text(size)}, and should have ${size_text(w.disk)} at most.") }
+    out
+}
+
+/// What a container of the test may not connect to.
+priv fn places_of(w: Wanted) -> Vec<str> needs { Host, copenssl.Sys } {
+    let ports = read_listening(text_of("/proc/net/tcp"))
+    for p in read_listening(text_of("/proc/net/tcp6")) { if !ports.contains(p) { ports.push(p) } }
+    ports.sort()
+    let own = [a.1.clone() for a in own_addresses() if !a.1.contains("%")]
+    for s in STAND_INS { own.push(s.clone()) }
+    let allowed = ["${p.0}@${p.1}" for p in server_places(w.server)]
+    let out: Vec<str> = []
+    for a in own { for p in ports { if p != 53 && out.len() < 300 { add_place(mut out, allowed, "$a@$p") } } }
+    // The router of this network, which is usually its name server as well.
+    for line in (call("", ["ip", "-4", "route", "show", "default"]) ?? "").split("\n") {
+        let words = std.text.split_whitespace(line)
+        if words.len() > 2 && words[1] == "via" { for p in ["80", "443", "22", "53", "8080"] { add_place(mut out, allowed, "${words[2]}@$p") } }
+    }
+    for p in ["169.254.169.254@80", "100.100.100.100@80", "100.100.100.100@53", "fd7a:115c:a1e0::53@53", "fd00:ec2::254@80"] { add_place(mut out, allowed, p) }
+    out
+}
+
+priv fn add_place(mut out: Vec<str>, allowed: Vec<str>, place: str) { if !allowed.contains(place) && out.len() < 400 { out.push(place.clone()) } }
+
+priv fn no_container(network: str, what: str) -> Vec<Check> { [Check { name: "container ($network)", good: false, what: what.clone() }] }
+
+priv fn from_container(n: Names, w: Wanted, a: Account, ids: Range, network: str, private: Vec<str>) -> Vec<Check> needs { Host, copenssl.Sys } {
+    let root = "${n.state()}/probe"
+    let made = does(["mkdir", "--parents", "$root/usr", "$root/proc", "$root/sys", "$root/dev", "$root/tmp", "$root/etc", "$root/run"])
+    for l in ["bin", "sbin", "lib", "lib32", "lib64"] { if (std.sys.Fs.read_link("/$l") ?? "") != "" { let _ = does(["ln", "--symbolic", "--force", "--no-dereference", "usr/$l", "$root/$l"]) } }
+    if !made { return no_container(network, "The directory for the container of the test cannot be made.") }
+
+    let port: [u32; 1] = [0]
+    let fd = Sys.hear(mut port)
+    if fd < 0 { return no_container(network, "This test cannot listen for datagrams.") }
+    let sign = std.enc.hex_str((copenssl.random(8) ?? std.bytes.Bytes.zeroed(8)).view_of())
+    let own = [x.1.clone() for x in own_addresses() if !x.1.contains("%") && x.1 != "127.0.0.1" && x.1 != "::1"]
+    for s in STAND_INS { own.push(s.clone()) }
+    let paths = private.clone()
+    for p in [n.etc(), n.home(), n.state(), n.base()] { paths.push(p.clone()) }
+    // /etc of this container is empty, and /root is not there.
+    let task = Task { places: places_of(w), own, port: port[0], sign: sign.clone(), paths, uid: a.uid, first: ids.first, count: ids.count, processes: 200, memory: TEST_MEMORY * 4 }
+    let words = podman_words(n)
+    // Storage of its own, so that this also works when jobs have filled their disk.
+    words.append_cloned([
+        "--root=$root-storage", "--runroot=/run/${n.name}/probe", "run", "--rm", "--pull=never", "--log-driver=none", "--memory=$TEST_MEMORY", "--memory-swap=$TEST_MEMORY", "--cpus=1", "--pids-limit=$TEST_PROCESSES", "--volume=/usr:/usr:ro",
+        "--volume=${n.program()}:/probe:ro",
+    ])
+    if network != "default" { words.push("--network=$network") }
+    words.append_cloned(["--rootfs", root, "/probe", "runner", "probe", std.json.encode(task)])
+    let said = bs.system.run_program(words, 120_000, 262_144)
+    let heard = std.bytes.Bytes.zeroed(256)
+    let arrived: Vec<str> = []
+    loop {
+        let got = Sys.heard(fd, mut heard.slice_mut(0, 256))
+        if got <= 0 { break }
+        let text = std.text.from_utf8_lossy(heard.view_range(0, std.num.min(got.to_u64(), 256)))
+        if text.starts_with(sign) && arrived.len() < 20 { arrived.push(text.replace(sign, "").trim().clone()) }
+    }
+    let _ = Sys.close(fd)
+    let .Some(s) = said else { return no_container(network, "Podman cannot be started.") }
+    if s.code != 0 { return no_container(network, "The container of the test did not run: ${s.why()}.") }
+    let all = std.json.decode<Vec<Check>>(s.out.trim()) catch { std.json.Bad { .. } => return no_container(network, "The container of the test gave no answer.") }
+    if all.len() != PROBES { return no_container(network, "The container of the test gave half an answer.") }
+    let out = [Check { name: "${c.name} ($network)", good: c.good, what: c.what.clone() } for c in all]
+    out.push(Check {
+        name: "machine ($network)", good: arrived.is_empty(),
+        what: if arrived.is_empty() { "No datagram from the container reached this machine at any of its addresses." } else { "Datagrams from a container reached this machine at ${std.text.join(arrived, ", ")}." },
+    })
+    out
+}
+
+pub fn Found.words(f: Found) -> str {
+    let out = if f.good { "Jobs are kept away from this machine." } else { "The isolation checks failed. The runner takes no jobs until this is repaired:" }
+    for c in f.checks { out.push("\n  ${if c.good { "ok  " } else { "BAD " }} ${c.name}: ${bs.system.without_hazards(c.what)}") }
+    for note in f.notes { out.push("\n  note: ${bs.system.without_hazards(note)}") }
+    out
+}
+
+/// What the last start of the service found.
+pub fn last_found(n: Names) -> Option<Found> needs { std.sys.Fs } {
+    // The account can put anything there, also a link or something without an end.
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(n.found(), 1_048_576) ?? return .None
+    (try std.json.decode<Found>(std.text.from_utf8_lossy(bytes))).ok()
+}
+
+/// Writes it for [[last_found]].
+pub fn keep_found(n: Names, f: Found) needs { std.sys.Fs } {
+    let staged = "${n.found()}.new"
+    let _ = try std.sys.Fs.write(staged, std.bytes.of_str(std.json.encode(f)))
+    let _ = try std.sys.Fs.rename(staged, n.found())
+}

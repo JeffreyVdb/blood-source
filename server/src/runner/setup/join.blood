@@ -1,0 +1,91 @@
+/// Speaking to the server, as docs/ACTIONS.md describes it under "Between runner and server".
+namespace bs.runner.setup
+
+priv const API: str = "/api/blood-source/v1/runner"
+priv const MOST_ANSWER: u64 = 65_536
+
+/// A server, and how to know it.
+pub struct Server {
+    pub site: bs.cli.Site,
+    pub ca_file: Option<str> = .None,
+    /// Where it answered in the private network, if it was found there. The wish to join goes that way: then the server can ask
+    /// Tailscale whose machine this is. The secret itself never does.
+    pub via: str = "",
+}
+
+pub fn Server.new(address: str, ca_file: Option<str>) -> Option<Server> {
+    let site = bs.cli.read_site(address)?
+    .Some(Server { site, ca_file: ca_file.clone() })
+}
+
+@derive(std.Json)
+priv struct JoinSent { secret_hash: str, name: str, labels: Vec<str>, system: str, processor: str, version: str, code: Option<str> }
+
+/// How it went.
+@derive(std.Json, Eq, Show)
+pub struct Joined { pub uuid: str, pub state: str }
+
+@derive(std.Json)
+priv struct Refused { code: Option<str>, message: Option<str> }
+
+/// The status and the text of an answer.
+priv fn ask(s: Server, method: copenssl.Method, path: str, secret: str, body: str) -> (u64, str) needs { copenssl.Sys } fails { Trouble } {
+    let headers: Vec<(str, str)> = [("Accept", "application/json"), ("User-Agent", "blood-source-runner")]
+    if secret != "" { headers.push(("Authorization", "Bearer $secret")) }
+    if body != "" { headers.push(("Content-Type", "application/json")) }
+    let request = copenssl.Request { method, secure: !s.site.is_plain, host: s.site.host.clone(), port: s.site.port, target: "${s.site.path}$API/$path", headers, body: body.clone() }
+    let r = copenssl.send(request, s.ca_file, copenssl.Limits { time_ms: 30_000, max_body: MOST_ANSWER }) catch {
+        e => fail Trouble { what: "No answer from ${s.site.text()}: ${bs.system.without_hazards(e.why)}", next: "Check the address, and that the server runs. If its certificate is by an authority of your own, name that with --ca-file." }
+    }
+    (r.status, std.text.from_utf8_lossy(r.body))
+}
+
+/// What the server said against it.
+priv fn refused(s: Server, status: u64, text: str) -> Trouble {
+    let said = (try std.json.decode<Refused>(text)).ok() ?? Refused { code: .None, message: .None }
+    let why = if said.message is .Some(m) { bs.system.shortened(bs.system.without_hazards(m), 500) } else { "status $status" }
+    Trouble { what: "${s.site.text()} refused: $why", next: if status == 404 { "Check the address, and that this server is new enough for runners." } else { "Correct it and run this again." } }
+}
+
+/// Whether a server for runners is there. It has to say in our own words that it does not know who asks.
+pub fn greet(s: Server) needs { copenssl.Sys } fails { Trouble } {
+    let (status, text) = ask(s, .Get, "self", "", "")?
+    let said = (try std.json.decode<Refused>(text)).ok() ?? Refused { code: .None, message: .None }
+    if status != 401 || said.code is .None {
+        fail Trouble { what: "${s.site.text()} answered with HTTP status $status, but not as a Blood Source server that takes runners", next: "Check the address. The server may also be too old." }
+    }
+}
+
+priv fn secret_of(n: Names) -> str needs { std.sys.Fs } { text_of(n.secret()).trim().clone() }
+
+/// Makes this machine known to the server. Doing it again changes nothing there: the secret is the same.
+pub fn join(n: Names, s: Server, title: str, code: Option<str>) -> Joined needs { Host, copenssl.Sys } fails { Trouble } {
+    let hash = hash_of(secret_of(n))
+    if hash == "" { fail Trouble { what: "OpenSSL cannot make the hash of the secret" } }
+    let processor = (call("", ["uname", "--machine"]) ?? "").trim().clone()
+    let body = std.json.encode(JoinSent {
+        secret_hash: hash, name: title.clone(), labels: [l.clone() for l in bs.runner.USUAL_LABELS], system: "linux", processor, version: bs.build_info.VERSION, code: code.clone(),
+    })
+    let near: Option<bs.cli.Site> = if s.via != "" { bs.cli.read_site("http://${if s.via.contains(":") { "[${s.via}]" } else { s.via }}:${bs.tailnet.PORT}") } else { .None }
+    let door = if near is .Some(site) { Server { site } } else { Server { site: s.site.clone(), ca_file: s.ca_file.clone() } }
+    let (status, text) = ask(door, .Post, "join", "", body)?
+    if status < 200 || status > 299 { fail refused(s, status, text) }
+    (try std.json.decode<Joined>(text)).ok() ?? fail Trouble { what: "${s.site.text()} answered something that this program does not understand", next: "Check that both have the same version." }
+}
+
+/// What the server thinks of this runner: `approved`, `waiting`, `refused`, or `""` if it does not know it.
+pub fn state(n: Names, s: Server) -> str needs { std.sys.Fs, copenssl.Sys } fails { Trouble } {
+    let (status, text) = ask(s, .Get, "self", secret_of(n), "")?
+    if status == 401 || status == 403 { return "" }
+    if status != 200 { fail refused(s, status, text) }
+    let it: Option<Joined> = (try std.json.decode<Joined>(text)).ok()
+    if it is .Some(j) { j.state.clone() } else { "" }
+}
+
+/// Tells the server that this runner is gone. One that the server does not know is gone already.
+pub fn leave(n: Names, s: Server) needs { std.sys.Fs, copenssl.Sys } fails { Trouble } {
+    let secret = secret_of(n)
+    if secret == "" { return }
+    let (status, text) = ask(s, .Post, "leave", secret, "{}")?
+    if status != 401 && (status < 200 || status > 299) { fail refused(s, status, text) }
+}

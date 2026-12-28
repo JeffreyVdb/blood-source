@@ -32,10 +32,10 @@ STEPS = [*range(0, 56), *range(56, 96, 8), *range(96, 224, 32)]
 
 
 class Disk:
-    def __init__(self, path):
+    def __init__(self, path, size="120m"):
         self.path, self.ballast = path, path / "ballast"
         path.mkdir()
-        subprocess.run(["mount", "-t", "tmpfs", "-o", "size=120m,mode=700", "tmpfs", path], check=True)
+        subprocess.run(["mount", "-t", "tmpfs", "-o", f"size={size},mode=700", "tmpfs", path], check=True)
 
     def leave(self, wanted):
         """Fills the disk up to `wanted` bytes."""

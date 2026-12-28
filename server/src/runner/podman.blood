@@ -1,0 +1,214 @@
+/// Podman. Always with a list of arguments, never through a shell, and with an environment that holds nothing of a
+/// workflow: what a workflow says goes to the helper inside a container, see helper.c.
+namespace bs.runner
+
+/// How to call it. Docker understands nearly the same, which is why everything that calls it is in this file.
+pub struct Podman {
+    priv words: Vec<str>,
+    /// For every program of the machine that the runner starts.
+    pub env: Vec<str>,
+    /// In front of every name, and in a label of everything that this runner makes.
+    pub owner: str,
+}
+
+/// The labels by which things are found again.
+priv const LABEL_OWNER: str = "org.blood-source.runner"
+priv const LABEL_JOB: str = "org.blood-source.job"
+
+/// `owner` is the identity of this runner, `job` the directory for its temporary files.
+pub fn Podman.new(c: Config, owner: str, temporary: str) -> Podman needs { std.sys.Env } {
+    let words: Vec<str> = [c.podman.clone(), "--events-backend=none"]
+    if c.podman_root != "" { words.push("--root=${c.podman_root}") }
+    if c.podman_runroot != "" { words.push("--runroot=${c.podman_runroot}") }
+    if c.cgroup_manager != "" { words.push("--cgroup-manager=${c.cgroup_manager}") }
+    Podman { words, env: own_environment(temporary), owner: owner.clone() }
+}
+
+/// What a program of the machine gets to see of the environment of the runner.
+pub fn own_environment(temporary: str) -> Vec<str> needs { std.sys.Env } {
+    let out: Vec<str> = ["LANG=C.UTF-8", "TMPDIR=$temporary"]
+    // Podman finds its storage, and systemd for limits, with these.
+    for name in ["HOME", "PATH", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS", "XDG_DATA_HOME", "XDG_CONFIG_HOME", "CONTAINERS_CONF", "CONTAINERS_STORAGE_CONF"] {
+        if std.sys.Env.var(name) is .Some(value) && value != "" { out.push("$name=$value") }
+    }
+    if std.sys.Env.var("PATH") is .None { out.push("PATH=/usr/local/bin:/usr/bin:/bin") }
+    out
+}
+
+pub fn Podman.program(p: Podman, more: Vec<str>) -> Program {
+    let words = p.words.clone()
+    for w in more { words.push(w.clone()) }
+    Program { words, env: p.env.clone() }
+}
+
+/// Runs a command that prints little, to its end.
+pub fn Podman.ask(p: Podman, more: Vec<str>, limit_ms: u64) -> Outcome needs { Host } fails { Trouble } {
+    run_program(p.program(more), limit_ms, 16_777_216)?
+}
+
+/// The same for one that has to work. Answers what it printed.
+pub fn Podman.call(p: Podman, doing: str, more: Vec<str>, limit_ms: u64) -> str needs { Host } fails { Trouble } {
+    let o = p.ask(more, limit_ms)?
+    if o.is_late { fail Trouble { what: "$doing: it took longer than ${limit_ms / 1000} s" } }
+    if o.code != 0 { fail Trouble { what: "$doing: ${bs.system.shortened(last_line(o.errors), 2000)}" } }
+    o.text()
+}
+
+priv fn last_line(text: str) -> str {
+    let out = ""
+    for line in text.split("\n") { if line.trim() != "" { out = line.trim().clone() } }
+    if out == "" { "it gave no reason" } else { out }
+}
+
+/// The name of something of a job. The names are ours, so nothing in them has to be checked.
+pub fn Podman.name(p: Podman, job: u64, what: str) -> str { "bs-${p.owner}-$job-$what" }
+
+pub fn Podman.labels(p: Podman, job: u64) -> Vec<str> { ["--label=$LABEL_OWNER=${p.owner}", "--label=$LABEL_JOB=$job"] }
+
+/// What the kind of a thing is called, how it is listed, and how it is removed.
+priv struct Kind { list: Vec<str>, remove: Vec<str> }
+
+priv fn kinds() -> Vec<Kind> {
+    [
+        Kind { list: ["ps", "--all", "--format={{.Names}}"], remove: ["rm", "--force", "--volumes", "--time=0", "--ignore"] },
+        Kind { list: ["volume", "ls", "--format={{.Name}}"], remove: ["volume", "rm", "--force"] },
+        Kind { list: ["network", "ls", "--format={{.Name}}"], remove: ["network", "rm", "--force"] },
+    ]
+}
+
+/// Removes everything of one job, or of all jobs of this runner that are not in `alive`. Only what has our label.
+/// Answers what could not be removed.
+pub fn Podman.clean(p: Podman, job: Option<u64>, alive: Vec<u64>) -> Vec<str> needs { Host } {
+    let wrong: Vec<str> = []
+    // Podman 4.9 returns even live containers for two label!= filters. Check the names ourselves,
+    // including the dash after the number so that job 1 does not keep what job 12 left.
+    let begin = if job is .Some(id) { p.name(id, "") } else { "bs-${p.owner}-" }
+    let keep = [p.name(id, "") for id in alive]
+    for kind in kinds() {
+        let words = kind.list.clone()
+        words.push("--filter=label=$LABEL_OWNER=${p.owner}")
+        if job is .Some(id) { words.push("--filter=label=$LABEL_JOB=$id") }
+        let found = p.call("Podman could not list what is left", words, 60_000) catch {
+            e => {
+                wrong.push(e.what)
+                continue
+            },
+        }
+        let remove = kind.remove.clone()
+        let count: u64 = 0
+        for line in found.split("\n") {
+            let name = line.trim()
+            if !name.starts_with(begin) || keep.any({ prefix => name.starts_with(prefix) }) { continue }
+            remove.push(name.clone())
+            count += 1
+        }
+        if count == 0 { continue }
+        let _ = p.call("Podman could not remove what is left", remove, 120_000) catch {
+            e => {
+                wrong.push(e.what)
+                ""
+            },
+        }
+    }
+    // Secrets have no filter for labels in every version, but the names are ours.
+    let secrets = p.call("Podman could not list secrets", ["secret", "ls", "--format={{.Name}}"], 60_000) ?? ""
+    for name in secrets.split("\n") {
+        let one = name.trim()
+        if !one.starts_with(begin) || keep.any({ prefix => one.starts_with(prefix) }) { continue }
+        let _ = p.call("Podman could not remove a secret", ["secret", "rm", one.clone()], 60_000) ?? ""
+    }
+    wrong
+}
+
+/// The arguments that hold a container to its limits.
+pub fn limits_of(b: Bounds, w: Wishes) -> Vec<str> {
+    let memory = std.num.min(w.memory ?? b.memory, b.memory)
+    let processors = std.num.min(w.processors ?? b.processors, b.processors)
+    let processes = std.num.min(w.processes ?? b.processes, b.processes)
+    let part = "${processors % 1000 + 1000}"
+    // The same for both means no swap.
+    // slice: four digits, of which the first is always 1.
+    ["--memory=$memory", "--memory-swap=$memory", "--cpus=${processors / 1000}.${part[1..4]}", "--pids-limit=$processes"]
+}
+
+/// Which limits this machine cannot hold a container to.
+pub fn Podman.missing_limits(p: Podman) -> Vec<str> needs { Host } fails { Trouble } {
+    let found = p.call("Podman does not work", ["info", "--format={{json .Host.CgroupControllers}} {{.Host.CgroupsVersion}}"], 120_000)?
+    let out: Vec<str> = []
+    for (controller, limit) in [("memory", "memory"), ("cpu", "processors"), ("pids", "processes")] { if !found.contains("\"$controller\"") { out.push(limit.clone()) } }
+    out
+}
+
+/// Whether the system really holds a container to its limits. Podman says nothing when it cannot set them, and `info` can name
+/// limits that then have no effect.
+pub fn Podman.is_held(p: Podman, container: str, b: Bounds) -> bool needs { Host } fails { Trouble } {
+    let pid = p.call("The container of the job cannot be looked at", ["inspect", "--type=container", "--format={{.State.Pid}}", container.clone()], 60_000)?.trim().clone()
+    let text: Option<str> = if only(pid, "") { try std.sys.Fs.read_text("/proc/$pid/cgroup") } else { .None }
+    let at = (text ?? "").trim().clone()
+    if !at.starts_with("0::/") { return false }
+    // slice: behind the four characters that are there.
+    let path = at[4..at.len()].clone()
+    for (file, most) in [("memory.max", b.memory), ("pids.max", b.processes)] { if !is_below(path, file, most) { return false } }
+    true
+}
+
+/// Whether the group, or one around it, has a limit in `file` that is at most `most`.
+priv fn is_below(path: str, file: str, most: u64) -> bool needs { Host } {
+    let group = path.clone()
+    while group != "" {
+        let text: Option<str> = try std.sys.Fs.read_text("/sys/fs/cgroup/$group/$file")
+        let limit: Option<u64> = try std.num.parse_u64((text ?? "").trim().clone())
+        if limit is .Some(n) && n <= most { return true }
+        let up = group.rfind("/") ?? 0
+        // slice: before a slash that was found.
+        group = group[0..up].clone()
+    }
+    false
+}
+
+/// What an image says about itself.
+@derive(Eq, Show)
+pub struct Image { pub entrypoint: Vec<str>, pub command: Vec<str>, pub has_health_check: bool, pub directory: str }
+
+pub fn Podman.image(p: Podman, name: str) -> Image needs { Host } fails { Trouble } {
+    let text = p.call("The image $name cannot be looked at", ["image", "inspect", "--format={{json .Config}} {{json .HealthCheck}}", name.clone()], 60_000)?
+    let end = text.find("\n") ?? text.len()
+    // What follows the first value of JSON is the second one.
+    let c = std.json.Cursor.new(std.bytes.of_str(text[0..end].clone()))
+    let v = config_of(c) ?? workflow.Value.Null
+    Image { entrypoint: words_in(v, "Entrypoint"), command: words_in(v, "Cmd"), has_health_check: text.contains("\"Test\":[\"CMD"), directory: text_in(v, "WorkingDir") }
+}
+
+priv fn config_of(c: std.json.Cursor) -> Option<workflow.Value> {
+    let docs = c
+    let first: Option<Option<std.json.Cursor>> = try docs.next_doc()
+    let raw: Option<[u8]> = if first is .Some(.Some(one)) { try one.raw() } else { .None }
+    if raw is .Some(bytes) { try workflow.from_json(std.text.from_utf8_lossy(bytes)) } else { .None }
+}
+
+/// A list of words, or one text that a shell reads.
+priv fn words_in(v: workflow.Value, name: str) -> Vec<str> {
+    match v.get(name) {
+        .Some(.List(all)) => [one.as_text() for one in all],
+        .Some(.Text(line)) if line != "" => ["/bin/sh", "-c", line.clone()],
+        _ => [],
+    }
+}
+
+/// The frame that the helper reads: see helper.c.
+pub fn frame(argv: Vec<str>, env: Variables, paths: Vec<str>, directory: str) -> std.bytes.Bytes fails { Trouble } {
+    let text = std.bytes.Bytes.new()
+    let vars: Vec<str> = []
+    for (name, value) in env.all {
+        if !is_variable(name, value) { fail Trouble { what: "The variable ${bs.system.quoted(name)} has a name or a value that no program can get" } }
+        vars.push("$name=$value")
+    }
+    if !with_ends([directory.clone()], mut text) || !with_ends(argv, mut text) || !with_ends(vars, mut text) || !with_ends(paths, mut text) {
+        fail Trouble { what: "Something in the command has a NUL in it" }
+    }
+    if text.len() > 33_554_432 { fail Trouble { what: "The environment of the step is too large" } }
+    let out = std.bytes.Bytes.new()
+    for n in [text.len(), argv.len(), vars.len(), paths.len()] { out.push_u32_le(n.to_u32()) }
+    out.push_bytes(text)
+    out
+}
