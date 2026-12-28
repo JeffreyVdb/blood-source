@@ -137,7 +137,7 @@ format = "json"
 
 The name of a variable is `BLOOD_SOURCE_` and the name of the setting in capitals, with `_` for the dot. An empty variable is ignored. A variable that starts with `BLOOD_SOURCE_` but is not a setting triggers a warning and is ignored. It is not a mistake, because Kubernetes adds variables such as `BLOOD_SOURCE_SERVICE_HOST` by itself.
 
-The commands `issue`, `mr` and `waiting` talk to a server, perhaps on another machine, and have variables of their own. They are not settings and do not go into the file:
+The commands `issue`, `mr`, `file` and `waiting` talk to a server, perhaps on another machine, and have variables of their own. They are not settings and do not go into the file:
 
 | Variable | Option | What it is |
 |---|---|---|
@@ -186,6 +186,6 @@ Ordinary log lines (`trace`, `debug`, `info` and HTTP access logs) are buffered 
 | 7 | The server did not answer, or is too busy. If something may have happened all the same, the message says so |
 | 8 | Something has to happen first: a check is still running or missing, or a merge waits for one |
 
-Only the commands that talk to a server (`issue`, `mr`, `waiting`) end with 4 to 8.
+Only the commands that talk to a server (`issue`, `mr`, `file`, `waiting`) end with 4 to 8.
 
-Answers go to standard output, everything else to standard error. `version`, `migrate`, `doctor`, `backup`, `backup verify`, `restore`, `serve --check` and the commands of `admin`, `issue`, `mr` and `waiting` take `--json` and then answer with one JSON object on one line. When a command ends with 1 or 2, standard output stays empty.
+Answers go to standard output, everything else to standard error. `version`, `migrate`, `doctor`, `backup`, `backup verify`, `restore`, `serve --check` and the commands of `admin`, `issue`, `mr`, `file` and `waiting` take `--json` and then answer with one JSON object on one line. When a command ends with 1 or 2, standard output stays empty.

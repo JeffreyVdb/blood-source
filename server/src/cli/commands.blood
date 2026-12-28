@@ -109,6 +109,10 @@ repository is known."#)
 Issues and merge requests assigned to you, reviews that others want from you, and
 your merge requests with changes asked for or failed checks."#)
     Waiting(WaitingArguments),
+    @cli.Command(help: r#"Attach files to texts, and get files without a clone
+
+It talks to a server over HTTP, with a token."#)
+    File(FileArguments),
     @cli.Command(help: r#"Answer sshd, for Git over SSH
 
 Nobody types these commands. sshd runs them, as docs/SSH.md sets it up."#)
@@ -156,6 +160,7 @@ priv fn dispatch(globals: Globals, command: Command) -> Exit needs { Machine } f
         .Issue(a) => issue(a)?,
         .Mr(a) => merge_request(a)?,
         .Waiting(a) => waiting(a)?,
+        .File(a) => file(a)?,
         .Ssh(a) => ssh(a)?,
         .Preview(a) => preview(a)?,
         .LfsFilter(a) => lfs_filter(a)?,

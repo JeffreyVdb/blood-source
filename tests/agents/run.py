@@ -15,6 +15,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from accounts import run as accounts  # noqa: E402
+from lfs.pictures import png, size_of  # noqa: E402
 from repos import run as repos  # noqa: E402
 
 OWN = "/api/blood-source/v1"
@@ -191,6 +192,59 @@ class Commands(Case):
         self.assertEqual([i["number"] for i in json.loads(run("list", "--json"))["items"]], [3])
         self.assertIn("reopened", run("reopen", 1))
         self.assertIn("does not exist", run("show", 99, code=4))
+
+    def test_files(self):
+        """A screenshot goes into a comment without a commit, and comes back without a clone."""
+        run = lambda who, *words, **how: self.run_it(who, *words, **how)
+        picture, notes = png(1600, 1200), "what happened\n" * 50
+        (self.dir / "shot [1].png").write_bytes(picture)
+        (self.dir / "notes.txt").write_text(notes)
+        there = self.dir / "there"
+        there.mkdir()
+
+        made = json.loads(run("dave", "file", "upload", "shot [1].png", "notes.txt", "--json"))["files"]
+        self.assertEqual([(f["name"], f["size"], f.get("type")) for f in made], [("shot [1].png", len(picture), "PNG"), ("notes.txt", len(notes), None)])
+        self.assertTrue(made[0]["markdown"].startswith("![shot \\[1\\].png](/attachments/"), made[0])
+        self.assertTrue(made[1]["markdown"].startswith("[notes.txt](/attachments/"))
+        # Nobody else sees it until a text shows it.
+        run("bob", "file", "get", made[1]["url"], code=4, where=there)
+        self.assertIn("written", run("dave", "issue", "comment", 1, "--body", "Look", "--attach", "shot [1].png", "--attach", "notes.txt"))
+        shown = json.loads(run("bob", "issue", "show", 1, "--json"))["comments"]["items"][0]
+        self.assertTrue(shown["body"].startswith("Look\n\n![shot"), shown["body"])
+        self.assertEqual([(f["name"], f.get("type"), f.get("width")) for f in shown["files"]], [("shot [1].png", "PNG", 1600), ("notes.txt", None, None)])
+        words = run("bob", "issue", "show", 1)
+        self.assertIn("File: shot [1].png (%d bytes, PNG, 1600 x 1200) http://" % len(picture), words)
+
+        address = shown["files"][0]["url"]
+        self.assertIn("image/png", run("bob", "file", "get", address, where=there, BLOOD_SOURCE_REPOSITORY=None))
+        self.assertEqual((there / "shot [1].png").read_bytes(), picture)
+        # What is there stays, unless its name was given.
+        self.assertIn("--to", run("bob", "file", "get", address, code=2, where=there))
+        got = json.loads(run("bob", "file", "get", address[address.index("/attachments/"):], "--preview", 320, "--json", where=there))
+        small = (there / got["file"]).read_bytes()
+        self.assertEqual((size_of(small)[1:], got["size"]), ((320, 240), len(small)))
+        self.assertTrue(got["file"].startswith("shot [1]-320."), got)
+        self.assertEqual(run("bob", "file", "get", shown["files"][1]["url"].rsplit("/", 1)[1], "--to", "-"), notes)
+        run("bob", "file", "get", shown["files"][1]["url"], "--to", "shot [1].png", where=there)
+        self.assertEqual((there / "shot [1].png").read_text(), notes)
+
+        # A path in the repository, at a branch.
+        self.assertIn("a.txt written", run("dave", "file", "get", "a.txt", "--ref", "topic", where=there))
+        self.assertIn("third", (there / "a.txt").read_text())
+        self.assertEqual(run("dave", "file", "get", "a.txt", "--to", "-"), TEXT)
+        # With the token from a pipe, which can be read only once.
+        self.assertEqual(run(None, "file", "get", "a.txt", "--to", "-", "--token-stdin", stdin=self.tokens["bob"] + "\n"), TEXT)
+        for words, code in [(("get", "none.txt"), 4), (("get", "https://elsewhere.example/attachments/x"), 2), (("get", address, "--ref", "main"), 2), (("upload", "none.png"), 2), (("upload",), 2),
+                            (("upload", "a", "b", "--name", "c"), 2), (("get", "a.txt", "--to", "-", "--json"), 2), (("get", "a.txt", "--to", "no/where"), 1)]:
+            run("bob", "file", *words, code=code, where=there)
+        # A file at a merge request, in its text and in a review.
+        run("bob", "mr", "review", 2, "--comment", "--attach", "notes.txt")
+        self.assertIn("[notes.txt](/attachments/", run("erin", "mr", "show", 2))
+        run("erin", "mr", "comment", 2, "--at", "a.txt:3", "--attach", "notes.txt")
+        self.assertIn("[notes.txt](/attachments/", json.loads(run("bob", "mr", "show", 2, "--json"))["conversations"]["items"][0]["comments"][0]["body"])
+        # What somebody may not see is as missing as what never was.
+        self.ask("bob", "PATCH", self.path, {"private": True})
+        self.assertEqual(run("carol", "file", "get", address, code=4), run("carol", "file", "get", address[:-12] + "0" * 12, code=4))
 
     def test_a_merge_request_from_open_to_merged(self):
         run = lambda who, *words, **how: self.run_it(who, "mr", *words, **how)

@@ -12,6 +12,5 @@ priv fn preview(a: PreviewArguments) -> Exit needs { Machine } fails { Problem }
         _ => fail Problem { what: "The picture could not be read.", next: "Give one of at most ${bs.previews.MOST_SOURCE / 1_000_000} MB on the standard input." },
     }
     let small = bs.previews.shrink(picture, bs.previews.edge_for(a.edge)) ?? return .Found
-    std.sys.Stdio.write_out(small) catch { _ => return .Failed }
-    .Fine
+    if (try std.sys.Stdio.write_out(small)) is .Ok(_) { .Fine } else { .Failed }
 }

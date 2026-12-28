@@ -22,10 +22,10 @@ pub fn shrink(bytes: [u8], edge: u32) -> Option<Vec<u8>> {
     let is_jpeg = bytes.len() > 2 && bytes[0] == 0xff && bytes[1] == 0xd8
     let caps = image.Caps { max_pixels: if is_jpeg { MOST_JPEG_PIXELS } else { MOST_PIXELS } }
     let header = image.probe(bytes, caps)?
-    let decoded = if header.format == .Jpeg { image.jpeg_decode_with(bytes, caps, image.JpegOptions { scale: eighths(header, edge) }) catch { _ => return .None } }
-        else { image.decode(bytes, caps) catch { _ => return .None } }
+    let decoded = if header.format == .Jpeg { (try image.jpeg_decode_with(bytes, caps, image.JpegOptions { scale: eighths(header, edge) })).ok()? }
+        else { (try image.decode(bytes, caps)).ok()? }
     let (w, h) = fitting(decoded.w, decoded.h, edge)
-    let small = if w == decoded.w && h == decoded.h { move decoded } else { image.resize_with_cap(decoded, w, h, MOST_PIXELS) catch { _ => return .None } }
+    let small = if w == decoded.w && h == decoded.h { move decoded } else { (try image.resize_with_cap(decoded, w, h, MOST_PIXELS)).ok()? }
     let upright = if header.format == .Jpeg { turned(move small, orientation_of(bytes)) } else { move small }
     let made = if is_solid(upright) { try image.jpeg_encode(upright, QUALITY) } else { try image.png_encode(upright) }
     made.ok()

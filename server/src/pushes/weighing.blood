@@ -136,7 +136,7 @@ priv fn find_heavy(path: str, quarantine: str, news: [str], least: u64, is_stric
     let tips: Vec<bs.vcs.ObjectId> = []
     for n in news { tips.push(object_of(n)?) }
     // A name only helps. What is too large is so without one.
-    let paths = bs.vcs.VersionControl.paths_of(repo, [w.id for w in fresh], tips, effort) catch { _ => Map.new() }
+    let paths = (try bs.vcs.VersionControl.paths_of(repo, [w.id for w in fresh], tips, effort)).ok() ?? Map.new()
     let out: Vec<Heavy> = []
     for w in fresh {
         let is_binary = out.len() < MOST_OPENED && !effort.is_over() && bs.vcs.VersionControl.read_file(repo, w.id, 0, START)?.is_binary
