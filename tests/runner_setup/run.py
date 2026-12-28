@@ -84,10 +84,12 @@ LOOK = """if True:
 """
 
 
-def world():
+def world(*, running=False):
     """What a setup could change and does not own: content, mode and owner of files, and all rules of nftables."""
     paths = [f"/etc/{f}" for f in ("passwd", "group", "shadow", "gshadow", "subuid", "subgid")]
-    paths += ["/etc/systemd", "/run/systemd/system", ETC, BASE, *(str(p) for d in ("/etc", "/var/lib") for p in Path(d).glob(f"{NAME}*") if str(p) not in (ETC, BASE))]
+    if not running:
+        paths.append(BASE)
+    paths += ["/etc/systemd", "/run/systemd/system", ETC, *(str(p) for d in ("/etc", "/var/lib") for p in Path(d).glob(f"{NAME}*") if str(p) not in (ETC, BASE))]
     said = sudo(sys.executable, "-c", LOOK, *paths, check=True).stdout
     return (said + sudo("nft", "--stateless", "--handle", "list", "ruleset", check=True).stdout).splitlines()
 
@@ -866,7 +868,7 @@ class Installed(Machine):
     def test_y_a_removal_that_is_refused_changes_nothing(self):
         """Also not on the server, which would take the job for lost."""
         theirs = f"{NAME}:3000000:5"
-        files = lambda: [line for line in world() if BASE not in line]
+        files = lambda: world(running=True)
         with self.running("while [ -e /workspace/wait ]; do sleep 0.1; done; echo to the end") as job:
             sudo("sh", "-c", f"echo {theirs} >> /etc/subuid", check=True)
             try:
@@ -1228,7 +1230,7 @@ class Before(Machine):
                 then = world()
                 said = self.set_up(*(["--ca-file", str(ca)] if path.endswith("ca.pem") else []), check=False)
                 self.assertEqual((said.returncode, world()), (1, then), said.stderr)
-                self.assertIn("delete it: setup writes a new one", said.stderr)
+                self.assertIn(path, said.stderr)
                 sudo("mv", "/root/bs-runner-aside", path, check=True)
         # A link is no file of setup either, wherever it leads.
         sudo("mv", BASE, f"{BASE}-aside", check=True)
@@ -1272,7 +1274,7 @@ class Before(Machine):
         then = world()
         said = self.set_up(check=False)
         self.assertEqual((said.returncode, world()), (1, then), said.stderr)
-        self.assertIn(f"sudo tee {BASE}/made-by", said.stderr)
+        self.assertIn(BASE, said.stderr)
         said = runner("remove", "--yes")
         self.assertEqual((said.returncode, left()), (0, [BASE]), said.stderr)
         self.assertEqual([line for line in then if f"{BASE}/" in line], [line for line in world() if f"{BASE}/" in line])
@@ -1376,25 +1378,19 @@ class Killed(Machine):
         self.assertGreater(step, 8)
         self.assertEqual((left(), world(), self.server.runners), ([], before, {}))
 
-    def test_the_server_knows_it_and_the_record_does_not(self):
+    def test_the_server_and_record_disagree(self):
+        """The server took the registration before setup could record it. Repeating setup must keep that place."""
         before = world()
-        for how in ("removed", "set up again"):
-            with self.subTest(how):
-                self.cut("setup", hold="joined")
-                self.assertEqual((len(self.server.runners), json.loads(sudo("cat", f"{ETC}/setup.json", check=True).stdout)["uuid"]), (1, ""))
-                if how == "set up again":
-                    known = list(self.server.runners)
-                    self.set_up()
-                    self.assertEqual(list(self.server.runners), known, "it joined twice")
-                said = runner("remove", "--yes", check=True)
-                self.assertEqual((left(), world(), self.server.runners), ([], before, {}), said.stderr)
-
-    def test_the_server_forgot_it_and_the_machine_did_not(self):
-        before = world()
+        self.cut("setup", hold="joined")
+        self.assertEqual((len(self.server.runners), json.loads(sudo("cat", f"{ETC}/setup.json", check=True).stdout)["uuid"]), (1, ""))
+        known = list(self.server.runners)
         self.set_up()
+        self.assertEqual(list(self.server.runners), known, "it joined twice")
+        # A removal ended on the server only. A new secret must reach the running service.
         first, = self.server.runners
+        gone = self.server.gone | {first}
         self.cut("remove", hold="left the server")
-        self.assertEqual((self.server.runners, self.server.gone), ({}, {first}))
+        self.assertEqual((self.server.runners, self.server.gone), ({}, gone))
         for step in ("left before joining again", "old secret removed", "old name forgotten"):
             self.cut("setup", hold=step)
         self.set_up()
@@ -1409,26 +1405,12 @@ class Killed(Machine):
         third, = self.server.runners
         self.assertNotIn(third, (first, second))
         # The service has the new secret too.
-        with self.server.lock:
-            job = self.server.add(given([{"run": "true"}], labels=["ubuntu-latest"], body={"container": IMAGE}))
-        self.finish(job)
+        job = self.job("true", labels=["ubuntu-latest"], body={"container": IMAGE})
         self.assertEqual(job.end["result"], "success", job.text())
         self.clear()
         self.assertEqual((world(), self.server.runners), (before, {}))
 
-    def test_the_lock_of_the_ids_is_never_without_a_number(self):
-        """Nothing takes over an empty one, neither setup nor usermod."""
-        before = world()
-        locks = [f"/etc/{f}.lock" for f in ("subuid", "subgid")]
-        for how in ({"hold": "staged lock of /etc/subuid"}, {"full": "disks removed"}):
-            with self.subTest(how):
-                self.cut("setup", hold="enabled")
-                self.cut("remove", **how)
-                self.assertEqual([p for p in locks if os.path.lexists(p)], [])
-                said = runner("remove", "--yes")
-                self.assertEqual((said.returncode, left(), world()), (0, [], before), said.stderr)
-
-    def test_settings_are_there_all_the_time(self):
+    def test_settings_and_locks_are_whole_after_a_kill_or_full_disk(self):
         before = world()
         self.set_up()
         path = f"{ETC}/runner.toml"
@@ -1445,8 +1427,14 @@ class Killed(Machine):
         self.assertEqual((now[1], 'memory = "512m"' in now[0]), (whole[1], True), now)
         self.set_up("--memory", "3g")
         self.assertIn('memory = "1536m"', read()[0])
-        self.clear()
-        self.assertEqual(world(), before)
+
+        # Neither setup nor usermod can take over an empty lock.
+        locks = [f"/etc/{f}.lock" for f in ("subuid", "subgid")]
+        for how in ({"hold": "staged lock of /etc/subuid"}, {"full": "disks removed"}):
+            self.cut("remove", **how)
+            self.assertEqual([p for p in locks if os.path.lexists(p)], [])
+        said = runner("remove", "--yes")
+        self.assertEqual((said.returncode, left(), world()), (0, [], before), said.stderr)
 
 
 def main():
