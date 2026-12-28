@@ -139,7 +139,12 @@ priv fn give_turn(p: Picture, planned: Row) -> bool needs { sql.Db, std.sys.Cloc
     let r = p.run.clone()
     let .Some(j) = load_job(planned.id)? else { return false }
     if j.state != "blocked" { return false }
-    if j.concurrency != "" && !has_group(j)? { return false }
+    if j.concurrency != "" {
+        if is_inside_of(j)? {
+            return end_job(r, j, .Failure, "Its concurrency group is held by the job that calls this workflow, which waits for this one. Give one of them another group.", "")?
+        }
+        if !has_group(j)? { return false }
+    }
     let now = bs.db.now()
     if j.calls is .Some(_) {
         let f = family_of(.Some(j.clone()))
@@ -161,16 +166,24 @@ priv fn ring_for_jobs() needs { sql.Db } fails { bs.work.Failure } { let _ = bs.
 @derive(sql.Row, Copy)
 priv struct Cancels { cancels: bool }
 
+/// Whether one of the jobs that this one is inside of has the same group. That one is done after this one, so it would wait for ever.
+priv fn is_inside_of(j: Row) -> bool needs { sql.Db } fails { bs.work.Failure } {
+    bs.work.number(sql"WITH RECURSIVE around (id) AS (SELECT ${j.parent} UNION SELECT o.parent FROM around a JOIN jobs o ON o.id = a.id WHERE o.parent IS NOT NULL)
+        SELECT count(*) FROM around a JOIN jobs o ON o.id = a.id WHERE o.concurrency = ${j.concurrency}")? > 0
+}
+
 /// Whether a job may have its group now. One that cancels others does so here, and waits for those that are running to end.
 priv fn has_group(j: Row) -> bool needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
-    let others = sql"repository_id = ${j.repository_id} AND concurrency = ${j.concurrency} AND id <> ${j.id}"
+    let ready = waits_for(j.repository_id, j.concurrency)
+    // The conditions of the index jobs_by_group, word for word: without them SQLite does not use it.
+    let holding = sql"repository_id = ${j.repository_id} AND concurrency = ${j.concurrency} AND concurrency <> '' AND state <> 'done' AND state IN ('waiting', 'running') AND id <> ${j.id}"
     if bs.work.first<Cancels>(sql"SELECT cancels FROM jobs WHERE id = ${j.id}")? is .Some(c) && c.cancels {
-        for o in rows_where(sql"$others AND id < ${j.id} AND (state IN ('waiting', 'running') OR (state = 'blocked' AND is_met = 1))")? {
-            if load_run(o.run_id)? is .Some(theirs) { cancel_job(theirs, o, "replaced")? }
+        for which in [sql"$holding AND id < ${j.id}", sql"$ready AND id < ${j.id}"] {
+            for o in rows_where(which)? { if load_run(o.run_id)? is .Some(theirs) { cancel_job(theirs, o, "replaced")? } }
         }
     }
     // The oldest goes first.
-    bs.work.number(sql"SELECT count(*) FROM jobs WHERE $others AND (state IN ('waiting', 'running') OR (state = 'blocked' AND is_met = 1 AND max_parallel = 0 AND id < ${j.id}))")? == 0
+    bs.work.number(sql"SELECT EXISTS (SELECT 1 FROM jobs WHERE $holding) OR EXISTS (SELECT 1 FROM jobs WHERE $ready AND max_parallel = 0 AND id < ${j.id})")? == 0
 }
 
 /// Adds jobs of which nothing is evaluated yet. False if there would be too many, and then none is there.
@@ -192,8 +205,10 @@ priv fn sow(r: Run, all: [Seed], parent: Option<i64>) -> bool needs { sql.Db, st
 priv fn admit(r: Run) -> bool needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
     bs.work.write({ tx => provide { sql.InTx(tx) } {
         if !is_as_it_was(r)? { return true }
+        // Somebody cancelled its jobs one by one.
+        if end_early(r)? { return true }
         if r.concurrency != "" {
-            let others = sql"repository_id = ${r.repository_id} AND concurrency = ${r.concurrency} AND id <> ${r.id} AND state <> 'done'"
+            let others = sql"repository_id = ${r.repository_id} AND concurrency = ${r.concurrency} AND concurrency <> '' AND id <> ${r.id} AND state <> 'done'"
             if bs.work.number(sql"SELECT count(*) FROM runs WHERE $others AND id > ${r.id} AND cancels = 1")? > 0 {
                 cancel_run(r, "replaced")?
                 return true

@@ -27,6 +27,7 @@ pub fn begin() needs { sql.Db, std.sys.Clock } fails { sql.Error } {
     let _ = sql"UPDATE jobs SET beat_at = ${bs.db.now()} WHERE state = 'running' AND calls IS NULL".exec()?
 }
 
+/// `+id`, here and below: with `id` alone SQLite goes through the whole table in that order, instead of the few that an index has.
 priv fn keep_deadlines() needs { sql.Db, std.sys.Clock, bs.vcs.Engine, bs.logs.Logs } fails { bs.work.Failure } {
     let now = bs.db.now()
     let own = sql"state = 'running' AND calls IS NULL"
@@ -36,7 +37,7 @@ priv fn keep_deadlines() needs { sql.Db, std.sys.Clock, bs.vcs.Engine, bs.logs.L
     end_all(sql"$own AND max(COALESCE(beat_at, 0), COALESCE(claimed_at, 0)) < ${now - LOST_MS}", .Failure, "lost")?
     end_all(sql"$own AND COALESCE(started_at, claimed_at) + timeout_ms < ${now - GRACE_MS}", .Failure, "too-long")?
     end_all(sql"state = 'waiting' AND ready_at < ${now - WAIT_MS}", .Cancelled, "no-runner")?
-    for id in bs.work.ids(sql"SELECT id FROM runs WHERE state <> 'done' AND approved_at IS NULL AND created_at < ${now - WAIT_MS} ORDER BY id LIMIT $MOST_AT_ONCE")? {
+    for id in bs.work.ids(sql"SELECT id FROM runs WHERE state <> 'done' AND approved_at IS NULL AND created_at < ${now - WAIT_MS} ORDER BY +id LIMIT $MOST_AT_ONCE")? {
         if bs.vcs.Engine.is_halted() { return }
         bs.work.write({ tx => provide { sql.InTx(tx) } { if load_run(id)? is .Some(r) && r.approved_at is .None { cancel_run(r, "not-approved")? } } })?
     }
@@ -44,13 +45,13 @@ priv fn keep_deadlines() needs { sql.Db, std.sys.Clock, bs.vcs.Engine, bs.logs.L
     bs.work.write({ tx => provide { sql.InTx(tx) } {
         for id in bs.work.ids(sql"SELECT r.id FROM runs r WHERE r.state <> 'done' AND r.approved_at IS NOT NULL
             AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.run_id = r.id AND j.state IN ('waiting', 'running') AND j.calls IS NULL)
-            AND NOT EXISTS (SELECT 1 FROM tasks t WHERE t.kind = $ADVANCE AND t.subject = CAST(r.id AS TEXT) AND t.state <> 'failed') ORDER BY r.id LIMIT $MOST_AT_ONCE")? { ask_to_advance(id)? }
+            AND NOT EXISTS (SELECT 1 FROM tasks t WHERE t.kind = $ADVANCE AND t.subject = CAST(r.id AS TEXT) AND t.state <> 'failed') ORDER BY +r.id LIMIT $MOST_AT_ONCE")? { ask_to_advance(id)? }
     } })?
 }
 
 /// Ends each of these jobs, if it is still one of them.
 priv fn end_all(which: sql.Query, result: Outcome, reason: str) needs { sql.Db, std.sys.Clock, bs.vcs.Engine, bs.logs.Logs } fails { bs.work.Failure } {
-    for id in bs.work.ids(sql"SELECT id FROM jobs WHERE $which ORDER BY id LIMIT $MOST_AT_ONCE")? {
+    for id in bs.work.ids(sql"SELECT id FROM jobs WHERE $which ORDER BY +id LIMIT $MOST_AT_ONCE")? {
         if bs.vcs.Engine.is_halted() { return }
         end_one(id, which, result, reason)?
     }

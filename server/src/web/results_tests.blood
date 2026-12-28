@@ -94,7 +94,7 @@ test "a job sends lines and an artifact, and people get them" {
 
         // Once the job is over, its token opens nothing.
         provide { bs.store.Database(t.db) } { let _ = sql"UPDATE jobs SET state = 'done', result = 'success' WHERE id = $id".exec()? }
-        let _ = expect(t, plain_token, "POST", send_to, r#"{"first":3,"lines":[[1,0,"x"]]}"#, 401)?
+        let _ = expect(t, plain_token, "POST", send_to, r#"{"first":3,"lines":[[1,0,"x"]]}"#, 409)?
         let _ = expect(t, job, "POST", "$SERVICE/ListArtifacts", "{$ids}", 401)?
         assert expect(t, t.bob, "GET", "/api/blood-source/v1/repos/bob/vault/actions/jobs/$id/lines?from=3&wait=20", "", 200)?.contains(r#""is_complete":true"#)
         provide { bs.store.Database(t.db) } { let _ = sql"UPDATE jobs SET log_gone_at = 1 WHERE id = $id".exec()? }

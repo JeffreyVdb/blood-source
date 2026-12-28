@@ -113,8 +113,7 @@ priv fn handed_down(passing: Vec<bs.actions.Passing>, all: Vec<bs.values.Given>)
     let missing: Vec<str> = []
     for p in passing {
         let said = workflow.from_json(or_null(p.secrets)) catch { workflow.Mistake { .. } => workflow.Value.Null }
-        if said is .Text(word) && word == "inherit" { continue }
-        let next: Vec<bs.values.Given> = []
+        let next: Vec<bs.values.Given> = if said is .Text(word) && word == "inherit" { now.clone() } else { [] }
         if said is .Map(fields) {
             let contexts: Vec<(str, workflow.Value)> = [("secrets", .Map([(s.name.clone(), workflow.Value.Text(s.value.clone())) for s in now]))]
             for c in p.contexts { contexts.push((c.name.clone(), workflow.from_json(or_null(c.value)) catch { workflow.Mistake { .. } => workflow.Value.Null })) }
@@ -125,7 +124,10 @@ priv fn handed_down(passing: Vec<bs.actions.Passing>, all: Vec<bs.values.Given>)
                 match value { .Ok(text) => next.push(bs.values.Given { name: f.0.clone(), value: text.clone() }), .Err(_) => missing.push(f.0.clone()) }
             }
         }
-        for d in p.declared { if d.is_required && !next.any({ n => n.name == d.name }) && !missing.contains(d.name) { missing.push(d.name.clone()) } }
+        for d in p.declared {
+            let is_there = next.any({ n => std.text.ascii_lower_str(n.name) == std.text.ascii_lower_str(d.name) })
+            if d.is_required && !is_there && !missing.contains(d.name) { missing.push(d.name.clone()) }
+        }
         now = next
     }
     (now, missing)
@@ -145,6 +147,8 @@ priv fn got(passing: Vec<bs.actions.Passing>) -> str {
 test "a called workflow gets the secrets that its callers give" {
     assert got([]) == "A=one B=two | " && got([step("\"inherit\"", "A")]) == "A=one B=two | " && got([step("null", "A")]) == " | A"
     assert got([step(r#"{"X":"${{ secrets.B }}!"}"#, "X")]) == "X=two! | "
+    // Also with all of them, one that nobody has is missing. Names are the same in small letters.
+    assert got([step("\"inherit\"", "C")]) == "A=one B=two | C" && got([step("\"inherit\"", "a")]) == "A=one B=two | "
     // The second caller sees only what the first one gave.
     assert got([step(r#"{"X":"${{ secrets.A }}"}"#, "X"), step(r#"{"Y":"${{ secrets.X }}${{ secrets.B }}"}"#, "Y")]) == "Y=one | "
     assert got([step(r#"{"X":"${{ nonsense( }}"}"#, "X")]) == " | X"

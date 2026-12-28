@@ -6,6 +6,8 @@ priv struct NewRun {
     repository: i64, path: str, name: str, title: str, content: str, workflow_commit: str, event: str, action: str = "", payload: str = "null", inputs: str = "null",
     commit: str, ref: str, status_commit: str = "", base_ref: str = "", head_ref: str = "", issue: Option<i64> = .None, actor: Option<i64> = .None,
     is_outside: bool = false, is_approved: bool = true, caused_by: Option<i64> = .None, depth: i64 = 0,
+    /// Those whose standing decided about `is_approved`, if it did.
+    people: Option<People> = .None,
     /// Why it cannot run, or "". Then it is done at once.
     mistake: str = "",
 }

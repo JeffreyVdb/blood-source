@@ -2,12 +2,13 @@
 namespace bs.actions
 
 @derive(std.Json)
-priv struct ToldRun { run: i64, number: i64, state: str, result: str }
+priv struct ToldRun { run: i64, number: i64, attempt: i64, state: str, result: str }
 @derive(std.Json)
 priv struct ToldJob { run: i64, number: i64, job: i64, place: i64, state: str, result: str }
 
+/// Says all that whoever follows the events needs: by the time they read it, the run can be in another attempt.
 priv fn tell_of_run(kind: str, r: Run, state: str, result: str) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
-    bs.work.tell(kind, r.repository_id, .None, std.json.encode(ToldRun { run: r.id, number: r.number, state: state.clone(), result: result.clone() }))?
+    bs.work.tell(kind, r.repository_id, .None, std.json.encode(ToldRun { run: r.id, number: r.number, attempt: r.attempt, state: state.clone(), result: result.clone() }))?
 }
 
 priv fn tell_of_job(r: Run, j: Row, state: str, result: str) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
@@ -62,7 +63,7 @@ priv fn cancel_job(r: Run, j: Row, reason: str) needs { sql.Db, std.sys.Clock } 
     if n > 0 { tell_of_job(r, j, "running", "")? }
 }
 
-/// Cancels whatever of a run is not over. One without jobs ends at once.
+/// Cancels whatever of a run is not over. One without jobs ends at once, and so does one that never had its turn: no runner has anything of it.
 priv fn cancel_run(r: Run, reason: str) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
     if r.state == "done" { return }
     let jobs = load_jobs(r.id, r.attempt)?
@@ -73,8 +74,17 @@ priv fn cancel_run(r: Run, reason: str) needs { sql.Db, std.sys.Clock } fails { 
         return
     }
     for j in jobs { cancel_job(r, j, reason)? }
+    if !r.is_admitted && end_early(r)? { return }
     touch(r.id)?
     ask_to_advance(r.id)?
+}
+
+/// Ends a run that waits for its turn, if all its jobs are over. Nothing plans one that has no turn, and those behind it would wait for it.
+priv fn end_early(r: Run) -> bool needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let jobs = load_jobs(r.id, r.attempt)?
+    if jobs.any({ j => !is_over(j) }) { return false }
+    end_run(r, together([seen_as(j) for j in jobs]), "")?
+    true
 }
 
 priv fn end_run(r: Run, result: Outcome, mistake: str) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
@@ -88,12 +98,23 @@ priv fn end_run(r: Run, result: Outcome, mistake: str) needs { sql.Db, std.sys.C
 
 /// The next run of a group, if this one kept it waiting.
 priv fn wake_run(repository: i64, group: str) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
-    for id in bs.work.ids(sql"SELECT id FROM runs WHERE repository_id = $repository AND concurrency = $group AND state <> 'done' AND is_admitted = 0 ORDER BY id LIMIT 1")? {
+    for id in bs.work.ids(sql"SELECT id FROM runs WHERE repository_id = $repository AND concurrency = $group AND concurrency <> '' AND state <> 'done' AND is_admitted = 0
+        ORDER BY id LIMIT 1")? {
         ask_to_advance(id)?
     }
 }
 
+/// The next job of a group. Those with `max-parallel` may have to wait for room too, so nobody waits behind them and they are asked besides.
 priv fn wake_jobs(repository: i64, group: str) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
-    for id in bs.work.ids(sql"SELECT run_id AS id FROM jobs WHERE repository_id = $repository AND concurrency = $group AND state = 'blocked' AND is_met = 1
-        ORDER BY id LIMIT 1")? { ask_to_advance(id)? }
+    let ready = waits_for(repository, group)
+    for id in bs.work.ids(sql"SELECT DISTINCT run_id AS id FROM jobs WHERE $ready AND (max_parallel > 0 OR id = (SELECT min(id) FROM jobs WHERE $ready AND max_parallel = 0))")? {
+        ask_to_advance(id)?
+    }
+}
+
+/// The jobs that nothing but their group or `max-parallel` keeps waiting. Not those of a run that waits for its own turn: they cannot begin,
+/// and that turn may depend on the one who asks.
+priv fn waits_for(repository: i64, group: str) -> sql.Query {
+    sql"repository_id = $repository AND concurrency = $group AND concurrency <> '' AND state <> 'done' AND state = 'blocked' AND is_met = 1
+        AND (SELECT is_admitted FROM runs WHERE runs.id = jobs.run_id) = 1"
 }

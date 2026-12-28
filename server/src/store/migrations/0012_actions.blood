@@ -113,11 +113,23 @@ CREATE TABLE runs (
     CHECK ((state = 'done') = (result IS NOT NULL))
 ) STRICT;
 CREATE INDEX runs_by_repository ON runs (repository_id, id);
-CREATE INDEX runs_by_commit ON runs (repository_id, commit_id);
+CREATE INDEX runs_by_workflow ON runs (repository_id, path, id);
 CREATE INDEX runs_by_check ON runs (repository_id, status_commit, path, event, id) WHERE status_commit <> '';
 CREATE INDEX runs_by_group ON runs (repository_id, concurrency, id) WHERE concurrency <> '' AND state <> 'done';
 CREATE INDEX runs_by_issue ON runs (issue_id) WHERE issue_id IS NOT NULL;
 CREATE INDEX runs_open ON runs (repository_id, id) WHERE state <> 'done';
+
+-- How the earlier attempts of a run ended. `runs` has the last one.
+CREATE TABLE run_attempts (
+    run_id         INTEGER NOT NULL REFERENCES runs (id) ON DELETE CASCADE,
+    attempt        INTEGER NOT NULL,
+    result         TEXT    NOT NULL CHECK (result IN ('success', 'failure', 'cancelled', 'skipped')),
+    -- As in `runs`.
+    mistake        TEXT    NOT NULL DEFAULT '',
+    started_at     INTEGER,
+    finished_at    INTEGER,
+    PRIMARY KEY (run_id, attempt)
+) STRICT, WITHOUT ROWID;
 
 -- The reusable workflows that a run calls, as they were when it was prepared.
 CREATE TABLE run_files (
@@ -261,6 +273,12 @@ CREATE TABLE job_news (
     count          INTEGER NOT NULL
 ) STRICT;
 INSERT INTO job_news (id, count) VALUES (1, 0);
+
+-- When a runner last got a job of each owner, so that they take turns.
+CREATE TABLE action_turns (
+    owner_id       INTEGER PRIMARY KEY REFERENCES accounts (id),
+    last_at        INTEGER NOT NULL
+) STRICT;
 
 CREATE TABLE steps (
     job_id         INTEGER NOT NULL REFERENCES jobs (id) ON DELETE CASCADE,

@@ -1916,10 +1916,6 @@ msgctxt "errors.answer-too-large"
 msgid "The answer would be too large. Ask for less at once."
 msgstr ""
 
-msgctxt "errors.bad-job-report"
-msgid "This report of a job is not valid. Check the result, the outputs, the states of the steps and the number of lines."
-msgstr ""
-
 #. {name} is what the author of the workflow called it.
 msgctxt "errors.bad-run-input"
 msgid "The input {name} is missing, unknown, or has a value that it does not take."
@@ -1927,10 +1923,6 @@ msgstr ""
 
 msgctxt "errors.check-of-server"
 msgid "This check is reported by the server itself, so nobody else can report under its name."
-msgstr ""
-
-msgctxt "errors.job-done"
-msgid "This job is over already."
 msgstr ""
 
 msgctxt "errors.no-patch"

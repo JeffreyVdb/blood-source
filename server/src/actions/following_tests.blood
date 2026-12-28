@@ -98,3 +98,49 @@ test "a workflow can follow another one, but not what a stranger caused, and not
         }
     }
 }
+
+/// What somebody does while the follower reads what an event starts.
+@derive(Copy)
+priv enum Meanwhile { Nothing, Transferred, OffAndOn, Disabled, Demoted }
+
+priv fn happens(m: Meanwhile, c: Cast) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure, bs.accounts.Problem } {
+    match m {
+        .Nothing => (),
+        .Transferred => on_transferred(c.repository)?,
+        .OffAndOn => for on in [false, true] { switch(who(c.ann)?, c.repository, on)? },
+        .Disabled => { let _ = bs.work.run(sql"UPDATE accounts SET disabled_at = 1 WHERE id = ${c.bob}")? },
+        .Demoted => { let _ = bs.work.run(sql"DELETE FROM collaborators WHERE account_id = ${c.bob}")? },
+    }
+}
+
+test "what is decided while an event is read counts" {
+    for (m, want) in [(Meanwhile.Nothing, "waiting"), (.Transferred, ""), (.OffAndOn, ""), (.Disabled, ""), (.Demoted, "blocked")] {
+        provide { Props, csqlite.Open("", .{ access: .Memory }) } {
+            provide { Shelf(stock("on: issue_comment\njobs: {a: {runs-on: linux, steps: [{run: x}]}}\n")) } {
+                let c = furnish()?
+                let read = pulled(c, propose(c, 1, c.bob, c.repository, c.bob)?, .Some(c.bob), "issue_comment", "created")?
+                let e = bs.work.first<bs.events.Event>(sql"SELECT id, kind, repository_id, account_id, push_id, happened_at, detail FROM events ORDER BY id DESC LIMIT 1")? ?? fail bs.work.Failure.NotFound
+                assert is_heard(e)?
+                assert read.len() == 1 && read[0].is_approved
+                happens(m, c)?
+                begin_all(e, c.repository, read)?
+                assert lines_of(sql"SELECT state AS line FROM runs")? == want
+                assert bs.work.number(sql"SELECT position FROM event_consumers WHERE name = $CONSUMER")? == e.id
+            }
+        }
+    }
+}
+
+test "nothing starts after a transfer that was pushed before it" {
+    provide { Props, csqlite.Open("", .{ access: .Memory }) } {
+        provide { Shelf(stock(ALONE)), Untiring, Silent } {
+            let c = furnish()?
+            let _ = pushed(c.repository, .Some(c.ann), ONE)?
+            bs.work.write({ tx => provide { sql.InTx(tx) } { on_transferred(c.repository)? } })?
+            let stuck = Stuck { event: 0, since: 0 }
+            assert !follow(0, mut stuck)? && runs_in(c.repository)? == 0
+            let _ = pushed(c.repository, .Some(c.ann), ONE)?
+            assert !follow(0, mut stuck)? && runs_in(c.repository)? == 1
+        }
+    }
+}

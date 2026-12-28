@@ -13,18 +13,20 @@ priv fn machine_of(runner: i64) -> Machine needs { sql.Db } fails { bs.work.Fail
     found ?? fail bs.work.Failure.NotFound
 }
 
-/// The job that this runner would get: of the owner with the fewest running jobs, the oldest that it can do. Labels of a runner can say
-/// after a colon what they stand for, such as an image.
+/// The job that this runner would get: the oldest that it can do, of the owner with the fewest running jobs. Of several, it is the turn of the one who
+/// got a job the longest ago: with a single runner none is running when it asks. Labels of a runner can say after a colon what they stand for,
+/// such as an image.
 priv fn next_for(m: Machine) -> Option<i64> needs { sql.Db } fails { bs.work.Failure } {
     if !m.is_ready { return .None }
     let found = bs.work.ids(sql"WITH has (label) AS (SELECT lower(CASE instr(value, ':') WHEN 0 THEN value ELSE substr(value, 1, instr(value, ':') - 1) END) FROM json_each(${m.labels})),
             busy (owner_id, count) AS (SELECT owner_id, count(*) FROM jobs WHERE state = 'running' AND calls IS NULL GROUP BY owner_id)
         SELECT j.id FROM jobs j JOIN runs r ON r.id = j.run_id JOIN repositories p ON p.id = j.repository_id LEFT JOIN busy b ON b.owner_id = j.owner_id
+            LEFT JOIN action_turns t ON t.owner_id = j.owner_id
         WHERE j.state = 'waiting' AND r.approved_at IS NOT NULL AND r.state <> 'done' AND p.has_actions = 1 AND p.deleted_at IS NULL AND p.archived_at IS NULL
             AND (${m.takes_outside} OR r.is_outside = 0)
             AND (${m.account_id} IS NULL OR j.owner_id = ${m.account_id}) AND (${m.repository_id} IS NULL OR j.repository_id = ${m.repository_id})
             AND NOT EXISTS (SELECT 1 FROM json_each(j.labels) l WHERE l.value NOT IN (SELECT label FROM has))
-        ORDER BY COALESCE(b.count, 0), j.ready_at, j.id LIMIT 1")?
+        ORDER BY COALESCE(b.count, 0), COALESCE(t.last_at, 0), j.ready_at, j.id LIMIT 1")?
     if found.is_empty() { .None } else { .Some(found[0]) }
 }
 
@@ -61,6 +63,8 @@ priv fn take_job(runner: i64, claim: str, token_hash: Vec<u8>) -> Option<i64> ne
         let .Some(id) = next_for(machine_of(runner)?)? else { return .None }
         let _ = bs.work.run(sql"UPDATE jobs SET state = 'running', runner_id = $runner, claim = $claim, token_hash = $token_hash, claimed_at = $now, beat_at = $now
             WHERE id = $id AND state = 'waiting'")?
+        let _ = bs.work.run(sql"INSERT INTO action_turns (owner_id, last_at) SELECT owner_id, $now FROM jobs WHERE id = $id
+            ON CONFLICT (owner_id) DO UPDATE SET last_at = excluded.last_at")?
         let .Some(j) = load_job(id)? else { return .None }
         let .Some(r) = load_run(j.run_id)? else { return .None }
         if r.state == "waiting" {

@@ -82,7 +82,7 @@ test "running again makes new rows, and keeps what need not run" {
             assert shown(run)? == "build success, test (a) failure, Tidy 7 success, test (b) success"
             assert (try Actions.again(eve, c.repository, 1, .Failed)).err() == .Some(bs.work.Failure.Refused(.Permission))
 
-            Actions.again(bob, c.repository, 1, .Failed)?
+            let _ = Actions.again(bob, c.repository, 1, .Failed)?
             drive()?
             assert shown(run)? == "build success, test (a) waiting, test (b) success, tidy blocked"
             // The log of what did not run again is the old one, and so are its outputs.
@@ -92,17 +92,18 @@ test "running again makes new rows, and keeps what need not run" {
             assert state_of(run)? == "success"
             assert (try Actions.again(bob, c.repository, 1, .Failed)).err() == .Some(bs.work.Failure.Conflict(.RunDone))
 
-            Actions.again(bob, c.repository, 1, .One { place: 0 })?
+            let _ = Actions.again(bob, c.repository, 1, .One { place: 0 })?
             drive()?
             assert shown(run)? == "build waiting, test blocked, tidy blocked"
             assert (try Actions.delete(bob, c.repository, 1)).err() == .Some(bs.work.Failure.Conflict(.RunNotDone))
             Actions.cancel(bob, c.repository, 1)?
             drive()?
-            Actions.again(bob, c.repository, 1, .All)?
+            let _ = Actions.again(bob, c.repository, 1, .All)?
             drive()?
             assert shown(run)?.starts_with("build waiting") && Actions.run(bob, c.repository, 1)?.attempt == 4
             Actions.cancel(bob, c.repository, 1)?
             drive()?
+            hear()?
             assert Actions.delete(bob, c.repository, 1)?.len() > 8 && bs.work.number(sql"SELECT count(*) FROM jobs")? == 0
             assert (try Actions.run(bob, c.repository, 1)).err() == .Some(bs.work.Failure.NotFound)
         }
