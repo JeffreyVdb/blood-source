@@ -258,8 +258,7 @@ void bs_system_log_push(uint64_t handle, const uint8_t *data, size_t len, int32_
     }
 
     if (urgent != 0) {
-        int fits = (w->urgent.len == 0) ||
-                   (w->urgent.len <= w->max_urgent && len <= w->max_urgent - w->urgent.len);
+        int fits = (w->urgent.len <= w->max_urgent && len <= w->max_urgent - w->urgent.len);
         if (!fits || !buf_append(&w->urgent, data, len)) {
             w->dropped_urgent += 1;
         }
@@ -292,8 +291,7 @@ void bs_system_log_push(uint64_t handle, const uint8_t *data, size_t len, int32_
         return;
     }
 
-    int fits = (w->pending.len == 0) ||
-               (w->pending.len <= w->max_pending && len <= w->max_pending - w->pending.len);
+    int fits = (w->pending.len <= w->max_pending && len <= w->max_pending - w->pending.len);
     if (!fits || !buf_append(&w->pending, data, len)) {
         w->dropped_normal += 1;
     }
