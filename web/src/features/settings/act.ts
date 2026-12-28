@@ -28,6 +28,7 @@ export function createAct() {
       setError(inWords(error));
       return false;
     } finally {
+      if (error() === fields.changePending) setError(undefined);
       setDoing(undefined);
       flush();
       back();

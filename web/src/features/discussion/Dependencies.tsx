@@ -187,7 +187,11 @@ function Adder(props: {
             <datalist id={list}>
               <For each={found()}>{(one) => <option value={`#${one.number} ${one.title}`} />}</For>
             </datalist>
-            <p role="alert" class={wrong() || props.error ? 'error' : 'hint'} id={`${id()}-note`}>
+            <p
+              role={wrong() || props.error ? 'alert' : undefined}
+              class={wrong() || props.error ? 'error' : 'hint'}
+              id={`${id()}-note`}
+            >
               {wrong()
                 ? t.noNumber
                 : (props.error ?? t.whichOneHint({ code: (words) => <code>{words}</code> }))}

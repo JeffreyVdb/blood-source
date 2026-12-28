@@ -333,7 +333,7 @@ function Asking(props: {
               aria-describedby={`${props.id}-note`}
             />
             <p
-              role="alert"
+              role={wrong() || props.error ? 'alert' : undefined}
               class={wrong() || props.error ? 'error' : 'hint'}
               id={`${props.id}-note`}
             >
