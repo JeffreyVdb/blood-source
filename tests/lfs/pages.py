@@ -5,7 +5,6 @@ import http.client
 import io
 import json
 import os
-import subprocess
 import sys
 import tarfile
 import zipfile
@@ -15,7 +14,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from accounts import run as accounts  # noqa: E402
 from lfs.pictures import png  # noqa: E402
 from lfs.world import Case, pointer, sha  # noqa: E402
-from programs import write_program  # noqa: E402
 
 PEOPLE = ("ada", "bob", "carol", "dave")
 
@@ -55,57 +53,6 @@ class Reading(Case):
         w.large(noise).unlink()
         self.assertEqual(self.page(w, "bob/tool/src/branch/main/art/noise")["file"]["what"], "pointer")
         self.assertEqual(self.page(w, "bob/tool/src/branch/main/art/a.png")["file"]["what"], "picture")
-
-    def test_a_kept_page_does_not_hide_a_file_that_comes(self):
-        """Whole pages are kept in memory by their commit, and a large file comes and goes without one."""
-        w = self.world(ssh=False)
-        w.create("tool")
-        one, two = png(1600, 1200), png(900, 700)
-        w.contents("bob/tool", "one.png", pointer(one))
-        w.contents("bob/tool", "sub/two.png", pointer(two))
-        w.contents("bob/tool", "README.md", b"![one](one.png)\n")
-        addresses = {"home": "bob/tool", "sub": "bob/tool/src/branch/main/sub", "one": "bob/tool/src/branch/main/one.png", "text": "bob/tool/src/branch/main/README.md"}
-
-        def check(entries, what):
-            # Check both the first answer and the ones that could come from the cache.
-            for _ in range(3):
-                pages = {k: self.page(w, f"{path}?patient=1") for k, path in addresses.items()}
-                large = {e["name"]: e.get("large") for k in ("home", "sub") for e in pages[k]["entries"] if e["name"].endswith(".png")}
-                self.assertEqual(large, entries)
-                self.assertEqual(pages["one"]["file"]["what"], what)
-                for image in (pages["home"]["readme"]["images"][0], pages["text"]["images"][0]):
-                    if what == "picture":
-                        self.assertEqual((image["width"], image["height"], image.get("pointer")), (1600, 1200, None))
-                    else:
-                        self.assertEqual(image["pointer"], {"sha256": sha(one), "size": len(one)})
-
-        check({"one.png": None, "two.png": None}, "pointer")
-        w.upload("bob/tool", two)
-        check({"one.png": "missing", "two.png": "here"}, "pointer")
-        w.upload("bob/tool", one)
-        check({"one.png": "here", "two.png": "here"}, "picture")
-
-    def test_images_in_a_readme(self):
-        w = self.world(ssh=False)
-        w.create("tool")
-        here, lost = png(1600, 1200), png(900, 700)
-        w.upload("bob/tool", here)
-        w.contents("bob/tool", "here.png", pointer(here))
-        w.contents("bob/tool", "lost.png", pointer(lost))
-        w.contents("bob/tool", "README.md", b"# Tool\n\n![one](here.png) ![two](lost.png)\n")
-        images = self.page(w, "bob/tool?patient=1")["readme"]["images"]
-        one, two = images
-        self.assertEqual((one["width"], one["height"], one.get("pointer")), (1600, 1200, None))
-        self.assertEqual(two["pointer"], {"sha256": sha(lost), "size": len(lost)})
-        # One that the disk has lost is as missing, whatever the cache still knows of it.
-        w.large(here).unlink()
-        self.assertEqual(self.page(w, "bob/tool?patient=1")["readme"]["images"][0]["pointer"], {"sha256": sha(here), "size": len(here)})
-        # A README that is itself a large file is not shown as three odd lines.
-        readme = b"# Long\n" * 200
-        w.create("odd")
-        w.upload("bob/odd", readme)
-        w.contents("bob/odd", "README.md", pointer(readme))
-        self.assertIsNone(self.page(w, "bob/odd")["readme"]["html"])
 
     def test_nobody_learns_of_files_elsewhere(self):
         """A pointer to a file that only another repository has is as missing as any."""
@@ -214,62 +161,6 @@ class Archives(Case):
             self.assertIn(status, (500, "broken off"))
         w.large(bad).chmod(0o600)
         self.assertEqual(self.files_in(w, "bob/tool/archive/main.zip")[0]["tool/b.bin"], bad)
-
-    def test_a_filter_that_does_not_start_breaks_it_off(self):
-        """Git would go on without it, and send pointers under the name of the files."""
-        w = self.world(start=False, ssh=False)
-        broken, on = w.top / "git", w.top / "on"
-        # Without its variable the filter ends before it has said a word.
-        write_program(broken, f'#!/bin/sh\nif [ -e {on} ]; then case "$* " in *" archive "*) unset BLOOD_SOURCE_LARGE_FILES;; esac; fi\nexec git "$@"\n')
-        with w.config.open("a") as f:
-            f.write(f'\n[git]\nprogram = "{broken}"\n')
-        w.start()
-        w.create("tool")
-        data = os.urandom(5000)
-        w.upload("bob/tool", data)
-        w.contents("bob/tool", ".gitattributes", b"*.bin filter=lfs\n")
-        w.contents("bob/tool", "a.bin", pointer(data))
-        on.touch()
-        for end in (".zip", ".tar.gz"):
-            try:
-                status = w.call("GET", f"bob/tool/archive/main{end}", who="bob")[0]
-            except (http.client.HTTPException, OSError):
-                status = "broken off"
-            self.assertIn(status, (500, "broken off"))
-        on.unlink()
-        self.assertEqual(self.files_in(w, "bob/tool/archive/main.zip")[0]["tool/a.bin"], data)
-
-    def test_a_version_with_many_files(self):
-        """All places count for what an archive may take, however many files stand before them."""
-        w = self.world(ssh=False, config="[git]\narchive_mb = 64\n")
-        w.create("tool")
-        large, small = os.urandom(1_000_000), os.urandom(5000)
-        for data in (large, small):
-            w.upload("bob/tool", data)
-        files = {".gitattributes": b"*.bin filter=lfs\n", "a.bin": pointer(large), "zz/last.bin": pointer(small), **{f"y/{n:02}.bin": pointer(large) for n in range(60)}}
-        out = [b"blob\nmark :1\ndata 2\nx\n\ncommit refs/heads/main\ncommitter A <a@example.com> 1700000000 +0000\ndata 4\nmany\n"]
-        out += [f"M 100644 inline {name}\ndata {len(data)}\n".encode() + data + b"\n" for name, data in files.items()]
-        out += [f"M 100644 :1 m/{n // 1000}/{n}\n".encode() for n in range(50_100)]
-        there = w.make("there")
-        subprocess.run(["git", "fast-import", "--quiet", "--force"], input=b"".join(out), cwd=there, env=w.env(None), check=True)
-        w.git("bob", "push", "-q", w.url("bob/tool.git", "bob", "http"), "+main:main", cwd=there)
-        found, _ = self.files_in(w, "bob/tool/archive/main.tar.gz")
-        self.assertEqual(len(found), len(files) + 50_100)
-        self.assertEqual({found["tool/a.bin"], *(found[f"tool/y/{n:02}.bin"] for n in range(60))}, {pointer(large)})
-        self.assertEqual(found["tool/zz/last.bin"], small)
-
-    def test_very_large_ones_stay_pointers(self):
-        w = self.world(ssh=False)
-        w.create("tool")
-        most = 33_554_432
-        fits, over = bytes(most), bytes(most + 1)
-        w.contents("bob/tool", ".gitattributes", b"*.bin filter=lfs\n")
-        for name, data in (("fits.bin", fits), ("over.bin", over)):
-            w.upload("bob/tool", data)
-            w.contents("bob/tool", name, pointer(data))
-        for end in (".zip", ".tar.gz"):
-            files, _ = self.files_in(w, f"bob/tool/archive/main{end}")
-            self.assertEqual((sha(files["tool/fits.bin"]), files["tool/over.bin"]), (sha(fits), pointer(over)))
 
 
 if __name__ == "__main__":

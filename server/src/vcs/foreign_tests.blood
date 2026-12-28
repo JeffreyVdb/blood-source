@@ -3,7 +3,9 @@ namespace bs.vcs
 
 /// Runs a shell with the plain Git of the tests, and fails if that does.
 priv fn sh(script: str) needs { TestMachine, Engine } fails { Error } {
-    let done = capture(shell("set -e; export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@b GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@b; $script", 30_000)?, [], 100_000)?
+    let names = "GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@b GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@b"
+    let dates = "GIT_AUTHOR_DATE='1700000000 +0000' GIT_COMMITTER_DATE='1700000000 +0000'"
+    let done = capture(shell("set -e; export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null $names $dates; $script", 30_000)?, [], 100_000)?
     if done.code != 0 {
         std.sys.Stdio.eprintln("${std.text.from_utf8_lossy(done.output)}${std.text.from_utf8_lossy(done.errors)}")
         fail invalid("the shell failed")
@@ -75,13 +77,24 @@ chmod -R u+w $work
                 sh("rm $far; mv $work/moved $far")?
 
                 // One that is damaged, one with an object that has a fault, one that lacks a commit in between, another tip.
-                sh("cp $far/$pack.pack $work/whole; printf x | dd of=$far/$pack.pack bs=1 seek=40 conv=notrunc 2>/dev/null")?
-                assert refused(repo, from, tip, ROOMY)? != ""
+                let file = "$far/$pack.pack"
+                let whole = std.sys.Fs.read(file)?
+                let changed = whole.clone()
+                let at = 40u64
+                changed[at] = changed[at] ^ 255
+                std.sys.Fs.write(file, changed)?
+                let actual = std.sys.Fs.read(file)?
+                let damage = "${hash.name()} pack byte $at, before ${whole[at]}, after ${actual[at]}"
+                if actual == whole || actual[at] != changed[at] { std.sys.Stdio.eprintln(damage) }
+                assert actual != whole && actual[at] == changed[at]
+                let reason = refused(repo, from, tip, ROOMY)?
+                if reason == "" { std.sys.Stdio.eprintln(damage) }
+                assert reason != ""
                 sh("cp $work/bad-${words[5]}.pack $far/$pack.pack")?
                 assert refused(repo, from, must(ObjectId.parse(words[4]))?, ROOMY)? != ""
                 sh("cp $work/half-${words[2]}.pack $far/$pack.pack")?
                 assert refused(repo, from, tip, ROOMY)? != ""
-                sh("cp $work/whole $far/$pack.pack")?
+                std.sys.Fs.write(file, whole)?
                 assert refused(repo, from, must(ObjectId.parse(words[3]))?, ROOMY)? != ""
                 // Nothing of all that is in the repository.
                 assert names_of_packs(repo)? == before && !std.sys.Fs.list("${repo.dir}/objects")?.any({ e => e.name.starts_with("tmp_") })
@@ -92,14 +105,16 @@ chmod -R u+w $work
                 let theirs = std.sys.Fs.open("$far/$pack.pack", .ReadWriteNoFollow)?
                 defer std.sys.Fs.close_quiet(move theirs)
                 let .In { packs } = VersionControl.take_foreign(repo, from, [tip], ROOMY)? else { fail invalid("a good pack was refused") }
-                let _ = std.sys.Fs.write_at(theirs, 0, std.bytes.of_str("0".repeat(500)))?
+                assert std.sys.Fs.write_at(theirs, 0, std.bytes.of_str("0".repeat(500)))? == 500
+                assert std.sys.Fs.read(file)? != whole
                 VersionControl.change_refs(repo, [point(branch("new"), .Any, .Some(tip))], "")?
                 assert packs.len() == 1 && VersionControl.fsck(repo, .Full)?.is_empty()
                 assert VersionControl.count_commits(repo, tip, .None, .None, 99)?.number == 3
                 for name in packs { assert !std.sys.Fs.exists("${repo.dir}/objects/pack/$name.keep")? && !std.sys.Fs.exists("${repo.dir}/objects/pack/$name.bitmap")? }
                 assert !std.sys.Fs.exists("${repo.dir}/objects/pack/multi-pack-index")?
                 // Once more, as after a kill between this and the refs.
-                sh("cp $work/whole $work/again; mv $work/again $far/$pack.pack")?
+                std.sys.Fs.write("$work/again", whole)?
+                sh("mv $work/again $far/$pack.pack")?
                 assert VersionControl.take_foreign(repo, from, [tip], ROOMY)? == .In { packs }
                 assert VersionControl.fsck(repo, .Full)?.is_empty()
             }

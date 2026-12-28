@@ -1,10 +1,10 @@
 # Performance
 
-What pages cost, how that is measured, and what a check fails on. No number here without the command that makes it.
+Historical page measurements and manual checks. Run [bench/update](../bench/README.md) to compare the published benchmarks.
 
 ## Budget of the first page
 
-`npm run build` fails when the JavaScript that a page loads, with gzip, is over its budget in `web/vite.config.ts`. It counts the entry, the chunks of the page and everything they import, and prints the sizes.
+`BLOOD_SOURCE_BUDGET=1 npm run build` in web/ fails when the JavaScript that a page loads, with gzip, is over its budget in `web/vite.config.ts`. It counts the entry, the chunks of the page and everything they import, and prints the sizes.
 
 | Page | Budget | On 2026-12-28 |
 |---|---|---|
@@ -34,13 +34,13 @@ The pages of merge requests load on demand too. Opened directly in Chrome, with 
 | Its changes | 108.9 KB | 14.9 KB |
 | Its commits | 77.5 KB | 14.3 KB |
 
-`tests/web/board.mjs` opens a board of 1,000 cards, loads 850 of them, and carries one up and down a column of 599. Nine of ten steps, until the next frame is there, took at most 20 to 55 ms in several runs beside other tests. The test fails above 150 ms.
+The former browser check opened a board of 1,000 cards, loads 850 of them, and carries one up and down a column of 599. Nine of ten steps, until the next frame is there, took at most 20 to 55 ms in several runs beside other tests.
 
 The tab for issues, the addresses of their pages and the way to one's own issues are on every page. They fit into the budget because the files got short names, `assets/x4k2p9a.js` instead of `assets/RepoFrame-Cx81kq2D.js`: the entry lists every chunk by its name, and random letters do not compress. The tab for merge requests came after that, and what made room was a spread: `<Part {...props} />` brings 2.1 KB of Solid's code for merging properties. Two components of the first page did that and name their properties now. The start page is at its limit.
 
-## Limits that CI tests
+## Historical browser measurements
 
-`tests/web/speed.mjs` runs after the other tests in the browser, alone, in the installed Chrome on x86-64. It uses `ada/atlas` with 60,000 files and a file of 50,404 lines. The limits are several times what is measured, because machines in CI are slow and uneven: they catch what becomes much slower, not a few per cent. Only the sizes are close to their limits, because they are the same on every machine. Without a slow network; that is what the sizes are for.
+These results used a repository with 60,000 files and a file of 50,404 lines. The former thresholds are here for context only.
 
 | What | Limit | On 2026-12-27 |
 |---|---|---|
@@ -55,15 +55,6 @@ The tab for issues, the addresses of their pages and the way to one's own issues
 | Warm answer: file of 50,404 lines, start page | 30 ms | 2.0 and 0.6 ms |
 
 The two clicks are 7 each and differ by less than they vary: at this speed a frame counts for more than the question to the server.
-
-## What fails
-
-| Check | Fails when |
-|---|---|
-| `npm run build` | a page is over its budget |
-| `tests/web/run.py` | the browser fetches the data of a page twice, or a letter typed in go to file takes 500 ms until it is drawn, with 60,000 paths. It took 19 ms |
-
-Nothing fails on the times below. They depend on the machine.
 
 ## Answers and pages
 

@@ -26,7 +26,7 @@ priv fn has_all(job: i64, count: i64) -> bool needs { Logs } fails { Failure } {
 priv fn overwrite(path: str, at: u64, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
     let fd = std.sys.Fs.open(path, .ReadWriteNoFollow)?
     defer std.sys.Fs.close_quiet(move fd)
-    let _ = std.sys.Fs.write_at(fd, at, bytes)?
+    assert std.sys.Fs.write_at(fd, at, bytes)? == bytes.len()
 }
 
 priv fn cut(path: str, len: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
@@ -184,14 +184,14 @@ test "damage in the middle is reported and never cut" {
                 overwrite(path, at, [all[at]])?
             }
             // It goes on behind it.
-            overwrite(path, ends[1], [0])?
+            overwrite(path, ends[1], [all[ends[1]] ^ 1])?
             Memory.forget(4)
             assert Logs.append(4, 15, numbered(15, 1))? == 16
             let after = std.sys.Fs.read(path)?
             // slice: the file only got longer.
             assert after[ends[1] + 1..all.len()] == all[ends[1] + 1..all.len()]
             // Without its beginning nobody can say what is in it, so nothing is written there.
-            overwrite(path, 3, [0])?
+            overwrite(path, 3, [all[3] ^ 1])?
             Memory.forget(4)
             assert (try Logs.append(4, 16, numbered(16, 1))) is .Err(.Broken { .. })
             assert (try Logs.read(4, 0, 1, .None)) is .Err(.Broken { .. })
@@ -210,7 +210,8 @@ test "a line cannot pass for a batch" {
             let _ = Logs.append(5, 0, [Line { at: 1, step: 0, text: "$MARK$forged" }])?
             let end = std.sys.Fs.stat(l.log(5))?.len
             let _ = Logs.append(5, 1, [Line { at: 1, step: 0, text: "real" }])?
-            overwrite(l.log(5), TOP, [0])?
+            let first = std.sys.Fs.read(l.log(5))?[TOP]
+            overwrite(l.log(5), TOP, [first ^ 1])?
             Memory.forget(5)
             let p = Logs.read(5, 0, 10, .None)?
             assert p.lines.len() == 1 && p.lines[0].line.text == "real" && end > TOP
