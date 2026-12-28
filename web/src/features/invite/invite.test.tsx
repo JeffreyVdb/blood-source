@@ -1,6 +1,16 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { leaveTo } from '../../app/leave';
-import { control, field, open, problem, serve, shows, shut, text } from '../../app/testing';
+import {
+  control,
+  field,
+  open,
+  problem,
+  serve,
+  shows,
+  shut,
+  text,
+  waitFor,
+} from '../../app/testing';
 
 vi.mock('../../app/leave', () => ({ leaveTo: vi.fn() }));
 
@@ -23,8 +33,15 @@ const create = (name: string, password: string) => {
   control('Create account').click();
 };
 
-beforeEach(() => vi.mocked(leaveTo).mockReset());
-afterEach(shut);
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date('2026-12-28T12:00:00Z'));
+  vi.mocked(leaveTo).mockReset();
+});
+afterEach(() => {
+  vi.useRealTimers();
+  shut();
+});
 
 it('creates an account with a password', async () => {
   const sent = vi.fn();
@@ -41,7 +58,7 @@ it('creates an account with a password', async () => {
   expect(text()).toContain('2027');
   expect(field('Password').autocomplete).toBe('new-password');
   create('ada', 'correct horse battery');
-  await vi.waitFor(() => expect(leaveTo).toHaveBeenCalledWith('/'));
+  await waitFor(() => expect(leaveTo).toHaveBeenCalledWith('/'));
   expect(sent).toHaveBeenCalledWith({
     code: 's3cret',
     name: 'ada',
@@ -81,9 +98,7 @@ it('goes to the provider without the code in an address', async () => {
   open('/invite#s3cret');
   await shows('Or choose a password');
   control('Pocket ID').click();
-  await vi.waitFor(() =>
-    expect(leaveTo).toHaveBeenCalledWith('https://id.example.com/authorize?x'),
-  );
+  await waitFor(() => expect(leaveTo).toHaveBeenCalledWith('https://id.example.com/authorize?x'));
   expect(sent).toHaveBeenCalledWith({ invitation: 's3cret' });
 });
 

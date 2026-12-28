@@ -11789,6 +11789,10 @@ msgctxt "large-files.removalNothing"
 msgid "The search ended <time/>, and no file was removed: something in Git still needs them."
 msgstr ""
 
+msgctxt "large-files.removalClockAhead"
+msgid "The server clock was ahead when you asked. The removal did not run. Ask again to remove unused files."
+msgstr ""
+
 msgctxt "large-files.removalFailed"
 msgid "The search did not work, so nothing was removed. Try again later, or look into the log of the server."
 msgstr ""
@@ -12611,7 +12615,7 @@ msgstr ""
 
 #. Below the heading background-work.worker.
 msgctxt "background-work.workerAbout"
-msgid "A process of its own that packs repositories. As a service of its own, it goes on when the server restarts."
+msgid "A process of its own for work with what comes from other servers. The server packs repositories itself."
 msgstr ""
 
 #. State of the worker, with an icon: it is doing something now.
@@ -12629,12 +12633,7 @@ msgctxt "background-work.workerAway"
 msgid "Not running"
 msgstr ""
 
-#. After background-work.workerWorks. <repository/> is such as “ada/engine”, as a link, <time/> is such as “3 minutes ago”.
-msgctxt "background-work.workerPacks"
-msgid "Packing <repository/>, started <time/>"
-msgstr ""
-
-#. After background-work.workerWorks, when it cannot be said what it does. <time/> is such as “3 minutes ago”.
+#. After background-work.workerWorks. <time/> is such as “3 minutes ago”.
 msgctxt "background-work.workerBusy"
 msgid "Started <time/>"
 msgstr ""
@@ -12651,7 +12650,7 @@ msgstr ""
 
 #. There is no worker now, which is usual without a service for it.
 msgctxt "background-work.workerNone"
-msgid "The server starts one when there is work."
+msgid "Without a service for it, the server starts one when there is work."
 msgstr ""
 
 #. Heading above the list of what the server does again and again.

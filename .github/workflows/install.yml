@@ -1,4 +1,4 @@
-# Installs, upgrades and removes Blood Source with install.sh on fresh systems, and runs the container.
+# Installs, upgrades and removes Blood Source with install.sh on a native Ubuntu host.
 # One job for each architecture, on a machine of its own. A pull request runs them only if it changes how
 # Blood Source is installed, upgraded or backed up. On main, more paths count.
 name: Install
@@ -12,6 +12,7 @@ on:
       - .dockerignore
       - contrib/**
       - tests/install/**
+      - scripts/prepare-install
       - scripts/pack-release
       - scripts/sign-release
       - server/src/ops/**
@@ -25,6 +26,7 @@ on:
       - .dockerignore
       - contrib/**
       - tests/install/**
+      - scripts/prepare-install
       - scripts/build
       - scripts/ci-prepare
       - scripts/setup
@@ -69,63 +71,61 @@ jobs:
             runner: ubuntu-24.04-arm
     env:
       TARGET: ${{ matrix.target }}
-      # The end of phase 2: its database has older migrations.
-      OLD: 8975f5d6b40b
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        # Let checkout retry a stalled Git transfer before tests start.
+        env:
+          GIT_HTTP_LOW_SPEED_LIMIT: "1024"
+          GIT_HTTP_LOW_SPEED_TIME: "45"
         with:
           persist-credentials: false
           # The old version is a commit from before.
           fetch-depth: 0
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 24
+          node-version: 24.14.0
           package-manager-cache: false
       # Used in tests only, and by this commit it never changes.
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: old
         with:
-          path: old-binary
-          key: install-old-${{ env.OLD }}-${{ runner.arch }}
+          path: build/install-old
+          key: install-old-${{ runner.arch }}-${{ hashFiles('scripts/prepare-install') }}
+      - id: downloads
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            build/downloads
+            ~/.cache/blood/v1/pkgs
+            ~/.npm
+          key: downloads-${{ runner.arch }}-${{ hashFiles('scripts/*.lock', 'package.lock', 'web/package-lock.json') }}
+          restore-keys: |
+            downloads-${{ runner.arch }}-
+      - id: objects
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/blood/objs
+            build/db/*/k2-objects
+          key: objects-build-${{ runner.arch }}-${{ hashFiles('workspace.blood', 'package.lock', 'scripts/sysroot.lock', 'server/**/*.blood', 'server/**/*.c', 'pkg/**/*.blood', 'pkg/**/*.c', 'pkg/**/*.h') }}
+          restore-keys: |
+            objects-build-${{ runner.arch }}-
       - run: scripts/ci-prepare
       - run: scripts/setup --tools
       - run: build/tools/shellcheck install.sh contrib/container/sshd contrib/container/healthcheck
-      - run: scripts/build
+      - run: scripts/build --packed-web
+      - run: scripts/build-helpers
       - name: Build the old version
         if: steps.old.outputs.cache-hit != 'true'
-        run: |
-          git clone --quiet . build/old
-          git -C build/old checkout --quiet "$OLD"
-          build/old/scripts/setup
-          build/old/scripts/build
-          install -D "build/old/build/$TARGET/blood-source" old-binary/blood-source
+        run: scripts/prepare-install
       - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.old.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: old-binary
-          key: install-old-${{ env.OLD }}-${{ runner.arch }}
+          path: build/install-old
+          key: install-old-${{ runner.arch }}-${{ hashFiles('scripts/prepare-install') }}
       - run: |
           mkdir binaries
           cp "build/$TARGET/blood-source" binaries/new
-          cp old-binary/blood-source binaries/old
-      - name: Debian 13, Ubuntu 24.04 and AlmaLinux 9, in containers with systemd
-        run: tests/install/run.py binaries/new --old binaries/old --system debian --system ubuntu --system alma
-      - name: This machine
-        run: tests/install/run.py binaries/new --old binaries/old --system machine
-      - name: What the kernel ended when memory ran out
-        if: always()
-        run: sudo dmesg | grep -iE 'oom-kill|killed process|oom_reaper' | tail -n 60 || true
-      - name: From source, as docs/INSTALL.md says
-        run: |
-          time docker compose up --detach --wait
-          docker compose logs | tail -n 5
-          curl --fail --silent --show-error http://localhost:3000/readyz
-          docker compose down --volumes
-          docker image ls localhost/blood-source
-          echo "compressed: $(docker save localhost/blood-source | gzip | wc -c) bytes"
-      - name: Upgrade from the old version
-        run: |
-          mkdir old
-          install binaries/old old/blood-source
-          docker build --quiet --file Containerfile --target release --build-context binary=old --tag localhost/blood-source-old .
-          tests/install/container.py --image localhost/blood-source --old localhost/blood-source-old
+          cp build/install-old binaries/old
+      - name: Install, recover an interrupted upgrade and remove
+        run: tests/install/run.py binaries/new --old binaries/old

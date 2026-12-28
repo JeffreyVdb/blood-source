@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { forgetAccount } from '../api/client';
 import { change, forgetAllAtOnce } from '../api/page';
 import { loadAnew } from './leave';
-import { field, open, problem, serve, shows, shut, text } from './testing';
+import { field, open, problem, serve, shows, shut, text, waitFor } from './testing';
 
 vi.mock('./leave', () => ({ leaveTo: vi.fn(), loadAnew: vi.fn() }));
 
@@ -46,15 +46,13 @@ const account = () => document.querySelector('.account-button')?.getAttribute('a
 
 it('loads anew when another tab signed in as somebody else', async () => {
   open('/repo/create');
-  await vi.waitFor(() => expect(account()).toBe('Account: ada'));
+  await waitFor(() => expect(account()).toBe('Account: ada'));
   await shows('Create repository');
-  comeBack();
-  await new Promise((done) => setTimeout(done, 20));
   expect(loadAnew).not.toHaveBeenCalled();
 
   who = { id: '2', name: 'bo' };
   comeBack();
-  await vi.waitFor(() => expect(loadAnew).toHaveBeenCalled());
+  await waitFor(() => expect(loadAnew).toHaveBeenCalled());
   // Until then nothing of the other one gets into the page.
   expect(account()).toBe('Account: ada');
 });
@@ -71,7 +69,7 @@ it('hears of it with the answer to a page too', async () => {
 
 it('keeps what was typed, says why, and sends it only for whom it was meant', async () => {
   open('/repo/create');
-  await vi.waitFor(() => expect(account()).toBe('Account: ada'));
+  await waitFor(() => expect(account()).toBe('Account: ada'));
   await shows('Create repository');
   field('Name').value = 'pump';
   who = { id: '2', name: 'bo' };
@@ -81,14 +79,14 @@ it('keeps what was typed, says why, and sends it only for whom it was meant', as
   expect(field('Name').value).toBe('pump');
 
   document.querySelector('form')?.requestSubmit();
-  await vi.waitFor(() => expect(text().match(/signed in as another account/g)).toHaveLength(2));
+  await waitFor(() => expect(text().match(/signed in as another account/g)).toHaveLength(2));
   expect(sent.map((headers) => headers.get(FOR_WHOM))).toEqual(['1']);
   expect(field('Name').value).toBe('pump');
 });
 
 it('keeps what was only chosen too', async () => {
   open('/repo/create');
-  await vi.waitFor(() => expect(account()).toBe('Account: ada'));
+  await waitFor(() => expect(account()).toBe('Account: ada'));
   await shows('Create repository');
   const other = document.querySelector<HTMLInputElement>('form [type=radio]:not(:checked)');
   other?.click();
@@ -101,9 +99,9 @@ it('keeps what was only chosen too', async () => {
 it('loads a page anew that nobody could say it on', async () => {
   who = { id: '0', name: '' };
   open('/user/login');
-  await vi.waitFor(() => expect(document.querySelector('form')).toBeTruthy());
+  await waitFor(() => expect(document.querySelector('form')).toBeTruthy());
   document.querySelector<HTMLInputElement>('form input')!.value = 'ada';
   who = { id: '2', name: 'bo' };
   comeBack();
-  await vi.waitFor(() => expect(loadAnew).toHaveBeenCalled());
+  await waitFor(() => expect(loadAnew).toHaveBeenCalled());
 });

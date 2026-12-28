@@ -11,7 +11,6 @@ Nothing of what the servers answer is kept but names of fields, their types, sta
 
 import concurrent.futures
 import difflib
-import json
 import secrets
 import subprocess
 import sys
@@ -79,7 +78,6 @@ def driven(group, kind=None):
             server = Official(kind, proxy) if kind else clients.Ours(Path(where), proxy)
             proxy.target = server.address
             world = worlds.World(Path(where), proxy, {p: server.person(p, p == "ada") for p in worlds.PEOPLE}, clients.CLIENTS)
-            world.patience = 2 if kind else 0
             world.fill()
             wrong = []
 

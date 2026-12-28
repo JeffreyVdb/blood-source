@@ -1,0 +1,195 @@
+/// A program for `tests/worker` and `tests/install`: a worker that knows a kind of job for tests, and the side of the server
+/// that gives such orders. No other kind is needed to see what the frame around jobs does. It is not part of `blood-source`.
+///
+///     worker_trial --data DATA worker [--child]        the worker of `blood-source`, which can do these jobs too
+///     worker_trial order DATA USER KEY ASKED...        gives each order after the other, as a server does
+///
+/// `USER` is that of a worker that is a service of its own, or `-`. `KEY` is the storage key of a repository. After each order it
+/// prints a line with what came of it. `ASKED` is one of:
+///
+/// - `say TEXT`: answers that,
+/// - `look PATH...`: answers in lines what this process has: its user, the names of its variables, its open files, and
+///   whether it can read, write and connect to each path,
+/// - `git`: reads the repository with Git, and answers its refs,
+/// - `hold PATH`: starts a Git that waits, writes that it has begun to `PATH`, and waits until that is gone,
+/// - `die`: ends this process.
+namespace bs.testing.worker_trial
+
+pub layer Trial: bs.worker.Trade needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Process, std.os.Libc, bs.vcs.Sys } {
+    fn knows(kind: str) -> bool { kind == "trial" }
+    fn work(job: bs.worker.Job, given: str, place: str, claim: i32) -> str fails { bs.vcs.Error } {
+        let words = job.asked.split(" ")
+        match words[0] {
+            "say" => std.text.join(words.slice(1, words.len()), " "),
+            "look" => std.text.join(look(words[1..words.len()]), "\n"),
+            "git" => refs_of(place, job)?,
+            "hold" => { hold(words[1], claim)?; "held" },
+            "die" => { std.sys.Process.exit(3); "" },
+            other => fail bs.vcs.Error.NotFound,
+        }
+    }
+}
+
+/// What this process is and can reach.
+priv fn look(paths: [str]) -> Vec<str> needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.os.Libc } {
+    let out: Vec<str> = []
+    out.push("user ${std.os.current_euid() ?? 0}")
+    // A child has the same ones.
+    if (try std.sys.Process.run_status(std.sys.command("env"))) is .Ok(done) {
+        for line in done.stdout.lines() { out.push("variable ${line.split("=")[0]}") }
+    }
+    // One that is no file has no path.
+    for e in std.sys.Fs.list("/proc/self/fd") ?? [] { out.push("open ${e.name} ${std.sys.Fs.resolve("/proc/self/fd/${e.name}") ?? "-"}") }
+    for path in paths {
+        let can: Vec<str> = []
+        if can_read(path) { can.push("read") }
+        if can_write(path) { can.push("write") }
+        if can_connect(path) { can.push("connect") }
+        out.push("$path: ${std.text.join(can, " ")}")
+    }
+    out
+}
+
+priv fn can_read(path: str) -> bool needs { std.sys.Fs } {
+    if (try std.sys.Fs.list(path)).is_ok() { return true }
+    let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow) ?? return false
+    std.sys.Fs.close_quiet(move fd)
+    true
+}
+
+/// A file is opened and not changed. In a directory a file is made for a moment.
+priv fn can_write(path: str) -> bool needs { std.sys.Fs } {
+    let is_directory = if (try std.sys.Fs.stat(path)) is .Ok(st) { st.kind is .Dir } else { false }
+    if is_directory {
+        let probe = "$path/trial-of-the-worker"
+        let fd = std.sys.Fs.open(probe, .ReadWriteCreateNoFollow) ?? return false
+        std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.remove(probe) ?? ()
+        return true
+    }
+    let fd = std.sys.Fs.open(path, .ReadWriteNoFollow) ?? return false
+    std.sys.Fs.close_quiet(move fd)
+    true
+}
+
+priv fn can_connect(path: str) -> bool needs { std.sys.Net, std.os.Libc } {
+    let fd = std.os.unix_connect_nonblocking(path) ?? return false
+    std.sys.Net.close_quiet(move fd)
+    true
+}
+
+/// `work/results/<name>` is below the data directory, where the repositories are.
+priv fn refs_of(place: str, job: bs.worker.Job) -> str needs { std.sys.Process } fails { bs.vcs.Error } {
+    let root = place.split("/work/results/")[0].clone()
+    let command = std.sys.command("git")
+    command.args = ["-c", "safe.directory=*", "--git-dir=${bs.store.Layout.new(root).repository(job.storage_key)}", "for-each-ref", "--format=%(objectname) %(refname)"]
+    command.env = .Some(["PATH=/usr/bin:/bin", "HOME=/nonexistent"])
+    let done = std.sys.Process.run_status(command) catch { _ => fail bs.vcs.Error.NotFound }
+    "${done.stdout}${done.stderr}"
+}
+
+/// With a process that inherits the claim, as each Git of a job does.
+priv fn hold(path: str, claim: i32) needs { std.sys.Fs, bs.vcs.Sys, std.sys.Clock, std.os.Libc } fails { bs.vcs.Error } {
+    let ends: [i32; 4] = [-1; 4]
+    let pid = bs.vcs.Sys.spawn(b"/bin/sleep\x00300\x00", 2, 0, -1, claim, 0, 0, 0, 0, 0, mut ends)
+    if pid < 0 { fail bs.vcs.Error.NotFound }
+    for end in ends { if end >= 0 { std.sys.close_raw(end) } }
+    std.sys.Fs.write(path, std.bytes.of_str("$pid\n")) ?? ()
+    while std.sys.Fs.exists(path) ?? false { std.time.sleep(std.time.millis(20)) }
+    let _ = bs.vcs.Sys.end(pid.to_i32())
+}
+
+pub fn enter(args: Vec<str>) -> u8 needs { bs.cli.Machine } {
+    if args.is_empty() || args[0] != "order" { return bs.cli.trial_worker(args) }
+    if args.len() < 5 {
+        std.sys.Stdio.eprintln("usage: worker_trial order DATA USER KEY ASKED...")
+        return 2
+    }
+    let (data, user) = (args[1].clone(), if args[2] == "-" { Option<str>.None } else { Option<str>.Some(args[2].clone()) })
+    let l = bs.store.Layout.new(data)
+    let settings = bs.worker.Settings { git_program: "git", git_processes: 0, git_memory_mb: 0, log_level: "info", log_format: "json" }
+    let door = match try bs.cli.open_worker_door(l, user, settings) {
+        .Ok(door) => door,
+        .Err(p) => {
+            std.sys.Stdio.eprintln("${p.what} ${p.next}")
+            return 1
+        },
+    }
+    let git = bs.vcs.find_git(bs.vcs.EngineOptions {}) catch { e => { bs.link.Door.close(move door); std.sys.Stdio.eprintln(e.what()); return 1 } }
+    let starter = if user is .Some(_) { bs.worker.Starter { args: [] } } else { bs.worker.Starter.of(data) }
+    provide { bs.vcs.Engine.Of(git), bs.worker.Crew.Live, Rings } {
+        let doors = Vec.new_linear<bs.link.Door>()
+        doors.push_linear(move door)
+        let (stopper, finish) = (httpd.Stopper.new(), bs.link.Finish.new())
+        defer stopper.release()
+        defer finish.release()
+        let entry = bs.link.begin(move doors, "nobody", stopper, finish, bs.link.Limits { sessions: 1, drain_ms: 2000 })
+        scope {
+            let link = fork {
+                provide { NoKeys, NoSessions, NoHooks, NoAdmin, bs.worker.Desk(l, bs.build_info.VERSION, std.json.encode(settings)) } { bs.link.serve(entry) }
+            }
+            provide { bs.worker.Builder.ByWorker(starter) } {
+                for n in 4..args.len() { give(l, args[3], args[n], n) }
+                bs.store.Bell.ring(bs.store.STOPPING)
+            }
+            stopper.stop()
+            finish.tell()
+            std.tasks.Task.join_ok(move link)
+        }
+        bs.link.end(move entry)
+    }
+    0
+}
+
+/// What came of an order.
+@derive(std.Json)
+priv struct Line { job: str, ended: str, made: Option<str>, failed: Option<str> }
+
+priv fn give(l: bs.store.Layout, key: str, asked: str, n: u64) needs { bs.cli.Machine, bs.worker.Builder } {
+    let about = bs.worker.About { kind: "trial", repository: 1, storage_key: key.clone(), limit_s: 60, mark: "t$n" }
+    let job = bs.worker.make(l, about, { _ => .Ok(asked.clone()) }) catch {
+        std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("could not make the order: $path: ${kind.message()}"); return },
+        e => { std.sys.Stdio.eprintln("could not make the order"); return },
+    }
+    let line = Line { job: job.name.clone(), ended: "done", made: .None, failed: .None }
+    match bs.worker.Builder.finish(l, job.name) {
+        .Done => if bs.worker.read_outcome(l, job.name) is .Some(o) { line.made = .Some(o.made.clone()); line.failed = o.failed.clone() },
+        .Stopping => { line.ended = "stopping" },
+        .Nobody { reason } => { line.ended = reason.clone() },
+    }
+    bs.worker.discard(l, job.name)
+    let _ = (try std.sys.Stdio.write_out("${std.json.encode(line)}\n")).is_ok()
+}
+
+/// Bells for one process.
+priv struct Rung { priv counts: std.sync.Atomic<u64>, priv stopping: std.sync.Atomic<u64> }
+
+priv layer Rings: bs.store.Bell needs { std.sys.Clock } {
+    let rung: std.sync.Shared<Rung> = new_rung()
+    defer drop_rung(move rung)
+
+    fn ring(news: u32) {
+        rung.with { r =>
+            let _ = r.counts.fetch_add(1, .AcqRel)
+            if news & bs.store.STOPPING != 0 { r.stopping.store(1, .Release) }
+        }
+    }
+    fn heard(news: u32) -> u64 { rung.with { r => if news == bs.store.STOPPING { r.stopping.load(.Acquire) } else { r.counts.load(.Acquire) } } }
+    fn wait(news: u32, seen: u64, ms: i64) {
+        let left = ms
+        while left > 0 && rung.with({ r => r.counts.load(.Acquire) }) == seen { std.time.sleep(std.time.millis(10)); left -= 10 }
+    }
+}
+
+priv fn new_rung() -> std.sync.Shared<Rung> { std.sync.Shared.new(Rung { counts: std.sync.Atomic.new(0), stopping: std.sync.Atomic.new(0) }) }
+priv fn drop_rung(move r: std.sync.Shared<Rung>) { std.sync.Shared.release(move r) }
+
+priv layer NoKeys: bs.link.Keys {
+    fn find(kind: str, content: str) -> Option<i64> fails { bs.link.NotNow } { .None }
+    fn owner(key: i64) -> Option<i64> fails { bs.link.NotNow } { .None }
+}
+priv layer NoSessions: bs.link.Sessions { fn run(asked: bs.link.Session, stream: bs.link.Stream) -> u8 fails { bs.link.Lost } { 1 } }
+priv layer NoHooks: bs.link.Hooks {
+    fn pre_receive(hook: bs.link.Hook, changes: [bs.link.RefChange]) -> Option<str> fails { bs.link.NotAllowed } { fail bs.link.NotAllowed { message: "No." } }
+}
+priv layer NoAdmin: bs.link.Admin { fn answer(request: str) -> str fails { bs.link.NotNow } { request.clone() } }

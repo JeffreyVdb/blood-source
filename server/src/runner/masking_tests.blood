@@ -60,15 +60,13 @@ test "however many values there are, each is hidden" {
 test "values that do not fit are never left out silently" {
     let masks = Masks.new()
     assert masks.add("a-first-value")
-    assert !masks.add("z".repeat(40_000_000))
-    // What was there is still hidden, and there is room for more.
-    assert masks.hide_text("a-first-value") == "***" && masks.add("another-value") && masks.hide_text("another-value") == "***"
-    let other = Masks.new()
-    assert !other.know(["the-token", "z".repeat(90_000_000)])
-    let count: u64 = 0
-    while masks.add("value-number-$count") { count += 1 }
-    assert count > 10_000
-    assert masks.hide_text("value-number-${count - 1}") == "***"
+    // Put the counters just below each limit without allocating hundreds of MiB.
+    masks.added_bytes = MOST_ADDED_BYTES - 1
+    assert !masks.add("another-value")
+    masks.added_bytes = 0
+    masks.added = MOST_ADDED_FORMS - 1
+    assert !masks.add("another-value")
+    assert masks.hide_text("a-first-value another-value") == "*** another-value"
 }
 
 test "lines that are too short to be looked for" {

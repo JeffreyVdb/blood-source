@@ -115,10 +115,15 @@ test "a look that may have missed something changes nothing" {
         assert end_with(good, "b")? == .Some(0) && files_in(1)? == ["a upload unused", "b upload unused"]
         assert end_with(good)? == .Some(1) && files_in(1)? == ["b upload unused"]
         // Somebody asked for it: what was marked after that stays, and what went is written down.
-        let _ = bs.db.run(sql"INSERT INTO lfs_removals (repository_id, asked_at, problem) VALUES (1, 20, 'x')")?
         let marked = bs.db.number(sql"SELECT unused_since FROM lfs_files")?
-        assert end_with([], "b", Ending { before: marked, is_asked: true })? is .None && end_with(good, "b", Ending { before: marked - 1, is_asked: true })? == .Some(0)
+        let _ = bs.db.run(sql"INSERT INTO lfs_removals (repository_id, asked_at, problem) VALUES (1, $marked, 'x')")?
+        assert end_with([], "b", Ending { before: marked, is_asked: true })? is .None && end_with(good, "b", Ending { before: marked, is_asked: true })? == .Some(0)
         assert files_in(1)? == ["b upload unused"] && bs.db.number(sql"SELECT files + bytes FROM lfs_removals WHERE problem IS NULL")? == 0
+        // A mark never says less than the last look at the clock.
+        let _ = bs.db.run(sql"UPDATE clock SET seen_at = 9000000000000")?
+        let _ = bs.db.run(sql"UPDATE lfs_files SET unused_since = NULL")?
+        assert end_with(good, "")? == .Some(0) && bs.db.number(sql"SELECT unused_since FROM lfs_files")? == 9_000_000_000_000
+        let _ = bs.db.run(sql"UPDATE lfs_files SET unused_since = $marked - 1")?
         assert end_with(good, "b", Ending { before: marked, is_asked: true })? == .Some(1) && files_in(1)?.is_empty()
         assert bs.db.number(sql"SELECT files * 1000 + bytes FROM lfs_removals WHERE ended_at > 0")? == 1100
     }
@@ -154,11 +159,19 @@ test "a look does not judge what somebody saved since it began, whatever the clo
             let _ = bs.db.run(sql"UPDATE lfs_files SET added_at = 1 WHERE repository_id = $id")?
             let there = [l[0..1].clone() for l in files_in(id)?]
             assert there == (if id == 4 { ["a", "b", "d"] } else { ["a", "b", "c", "d"] })
-            assert conclude(id, look, Ending { before: 5, is_asked: true }, Map.new(), [d.repeat(64) for d in there])? == .Some(1)
+            assert conclude(id, look, Ending { before: 6, is_asked: true }, Map.new(), [d.repeat(64) for d in there])? == .Some(1)
             assert files_in(id)?.all({ l => !l.contains("unused") }) && files_in(id)?.len() == there.len() - 1
             // The next one decides anew.
-            assert conclude(id, begin_look(id)?, Ending { before: 5, is_asked: true }, Map.new(), [])? == .Some(0)
+            assert conclude(id, begin_look(id)?, Ending { before: 6, is_asked: true }, Map.new(), [])? == .Some(0)
             assert files_in(id)?.all({ l => l.contains("unused") })
         }
+    }
+}
+
+test "a clock that is back at the end of a long look is noticed, and one that is right again is not" {
+    let then = bs.db.Moment { wall: 1000 * bs.db.DAY, steady: 7 }
+    for (off, back) in [(-2 * 60 * bs.db.MINUTE, true), (-bs.db.DAY, true), (-bs.db.MINUTE, false), (0, false), (bs.db.DAY, false)] {
+        // Six hours later.
+        assert is_back(then, bs.db.Moment { wall: then.wall + bs.db.DAY / 4 + off, steady: then.steady + 21_600_000_000_000 }) == back
     }
 }

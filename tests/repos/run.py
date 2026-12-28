@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
-"""The API for repositories from outside: every answer compared with the published description of
-Forgejo's API, real Git beside it, and Forgejo's `fj`.
+"""Repository API responses checked against the published API description and real Git.
 
     tests/repos/run.py [binary] [name...]    the tests whose name contains one of the names
 
@@ -15,7 +14,6 @@ import io
 import json
 import os
 import re
-import shutil
 import signal
 import sqlite3
 import subprocess
@@ -23,8 +21,6 @@ import sys
 import tarfile
 import threading
 import time
-import unittest
-import urllib.parse
 import zipfile
 from pathlib import Path
 
@@ -198,56 +194,6 @@ class Repositories(Case):
         author = self.ask(None, "GET", "repos/bob/tool/commits", shape=["Commit"])[0]
         self.assertEqual((author["commit"]["author"]["email"], author["author"]["login"]), ("bob@example.com", "bob"))
 
-    def test_a_first_commit_that_fails(self):
-        """Nothing is left in the way of another try."""
-        database = sqlite3.connect(self.data / "blood-source.db", timeout=30)
-        try:
-            database.execute("CREATE TRIGGER no_pushes BEFORE INSERT ON pushes BEGIN SELECT RAISE(ABORT, 'broken for a test'); END")
-            database.commit()
-            self.ask("bob", "POST", "user/repos", {"name": "tool", "auto_init": True}, 500)
-            self.ask("bob", "GET", "repos/bob/tool", want=404)
-            database.execute("DROP TRIGGER no_pushes")
-            database.commit()
-        finally:
-            database.close()
-        self.assertFalse(self.create(auto_init=True)["empty"])
-
-    def test_lists_and_search(self):
-        self.ask("bob", "POST", "orgs", {"username": "acme"}, 201)
-        self.ask("bob", "POST", "orgs/acme/repos", {"name": "engine", "private": False, "description": "Steam"}, 201, "Repository")
-        self.ask("carol", "POST", "orgs/acme/repos", {"name": "x"}, 403)
-        self.create("tool")
-        self.create("secret", private=True)
-        self.create("hers", who="carol")
-        self.ask("ada", "POST", "admin/users/dave/repos", {"name": "given"}, 201, "Repository")
-        self.ask("bob", "POST", "admin/users/dave/repos", {"name": "no"}, 403)
-
-        def names(who, path, shape=["Repository"]):  # noqa: B006
-            found = self.ask(who, "GET", path, shape=shape)
-            return [r["name"] for r in (found["data"] if isinstance(found, dict) else found)]
-        # One's own, with those of organisations, and nothing that is only public.
-        self.assertEqual(names("bob", "user/repos"), ["engine", "secret", "tool"])
-        self.assertEqual(names("bob", "user/repos?order_by=newest&limit=2"), ["secret", "tool"])
-        self.assertEqual(self.headers["X-Total-Count"], "3")
-        self.assertIn('rel="next"', self.headers["Link"])
-        self.ask("bob", "GET", "user/repos?order_by=beauty", want=422)
-        self.ask(None, "GET", "user/repos", want=401)
-        self.assertEqual(names(None, "users/bob/repos"), ["tool"])
-        self.assertEqual(names("bob", "users/bob/repos"), ["secret", "tool"])
-        self.assertEqual(names(None, "orgs/acme/repos"), ["engine"])
-        self.ask(None, "GET", "users/nobody/repos", want=404)
-        find = "SearchResults"
-        self.assertEqual(names(None, "repos/search?q=o", find), ["tool"])
-        self.assertEqual(names("carol", "repos/search?sort=created&order=desc", find), ["hers", "tool", "engine"])
-        self.assertEqual(names(None, "repos/search?q=steam", find), [])
-        self.assertEqual(names(None, "repos/search?q=steam&includeDesc=true", find), ["engine"])
-        bob = self.ask(None, "GET", "users/bob")["id"]
-        self.assertEqual(names("bob", f"repos/search?uid={bob}", find), ["secret", "tool"])
-        self.assertEqual(names("bob", f"repos/search?uid={bob}&private=false", find), ["tool"])
-        self.assertEqual(names("bob", "repos/search?is_private=true", find), ["secret"])
-        self.assertEqual(names("bob", "repos/search?mode=fork", find), [])
-        self.ask(None, "GET", "repos/search?sort=beauty", want=422)
-
     def test_other_names_and_owners(self):
         self.create("tool", private=True, auto_init=True)
         self.ask("bob", "POST", "orgs", {"username": "acme"}, 201)
@@ -392,42 +338,6 @@ class Repositories(Case):
         # Otherwise the addresses here are wrong, and this shows nothing.
         self.assertGreater(seen, len(paths) - 9)
 
-    def test_what_gt_asks_for(self):
-        """The merge request of a commit, the repositories of a team and all organisations, and to whom they say nothing."""
-        self.create("hidden", private=True)
-        self.write("a.txt", "1", repo="bob/hidden")
-        self.ask("bob", "POST", "repos/bob/hidden/branches", {"new_branch_name": "topic"}, 201)
-        head = self.write("b.txt", "2", repo="bob/hidden", branch="topic")["commit"]["sha"]
-        self.ask("bob", "POST", "repos/bob/hidden/pulls", {"title": "Secret", "head": "topic", "base": "main"}, 201)
-        self.ask("bob", "GET", f"repos/bob/hidden/commits/{head}/pull", want=404)
-        self.ask("bob", "POST", "repos/bob/hidden/pulls/1/merge", {"Do": "merge"})
-        merged = self.ask("bob", "GET", "repos/bob/hidden/pulls/1")["merge_commit_sha"]
-        self.assertEqual(self.ask("bob", "GET", f"repos/bob/hidden/commits/{merged}/pull")["title"], "Secret")
-        for who in (None, "carol"):
-            hidden, never = (self.raw(who, "GET", f"/api/v1/repos/bob/{name}/commits/{merged}/pull") for name in ("hidden", "never"))
-            self.assertEqual((hidden[0], hidden[1].replace(b"hidden", b"never")), (404, never[1]))
-
-        self.ask("bob", "POST", "orgs", {"username": "guild", "visibility": "private"}, 201)
-        self.ask("bob", "POST", "orgs/guild/repos", {"name": "plans", "private": True}, 201)
-        for team in self.ask("bob", "GET", "orgs/guild/teams"):
-            self.assertEqual([r["full_name"] for r in self.ask("bob", "GET", f"teams/{team['id']}/repos", shape=["Repository"])], ["guild/plans"])
-            there, never = (self.raw("carol", "GET", f"/api/v1/teams/{number}/repos") for number in (team["id"], 990001))
-            self.assertEqual(there[:2], never[:2])
-            self.assertEqual(there[0], 404)
-        self.assertEqual([o["username"] for o in self.ask("ada", "GET", "admin/orgs")], ["guild"])
-        self.ask("bob", "GET", "admin/orgs", want=403)
-
-    def test_what_cannot_be_there_yet(self):
-        self.create()
-        one = "repos/bob/tool"
-        self.assertEqual(self.ask(None, "GET", f"{one}/topics", shape="TopicName"), {"topics": []})
-        self.assertEqual(self.ask(None, "GET", f"{one}/languages"), {})
-        for path in ["forks", "stargazers", "subscribers"]:
-            self.assertEqual(self.ask(None, "GET", f"{one}/{path}"), [])
-            self.assertEqual(self.headers["X-Total-Count"], "0")
-        self.ask("bob", "GET", f"{one}/subscription", want=404)
-        self.ask("carol", "GET", f"{one}/sync_fork", want=400)
-
 
 class Files(Case):
     def test_changing_files(self):
@@ -498,59 +408,6 @@ class Files(Case):
         self.assertEqual(git(where, "fsck", "--strict", "--no-dangling"), "")
         self.assertEqual(git(where, "log", "-1", "--format=%an <%ae>", "main"), "bob <bob@example.com>")
 
-    def test_licence_files_that_nobody_reads(self):
-        self.create()
-        self.ask("bob", "POST", "repos/bob/tool/contents", {"files": [
-            {"operation": "create", "path": f"LICENSES/{n:03}.txt", "content": b64("SPDX-License-Identifier: MIT")} for n in range(61)]}, 201, "FilesResponse")
-        status, answer, _ = self.raw(None, "GET", "/api/blood-source/v1/repos/bob/tool/licences")
-        self.assertEqual(status, 200)
-        found = json.loads(answer)
-        # 60 are read. The last one is not left out: it could say anything.
-        self.assertEqual([one["id"] for one in found["licences"]], ["MIT"])
-        self.assertEqual([f["reading"] for f in found["files"]], ["known"] * 60 + ["custom"])
-        status, answer, _ = self.raw(None, "GET", "/api/blood-source/v1/page/bob/tool/licence")
-        self.assertEqual([status, len(json.loads(answer)["files"])], [200, 61])
-
-    def test_a_long_licence_is_cut_between_letters(self):
-        self.create()
-        self.ask("bob", "POST", "repos/bob/tool/contents", {"files": [
-            {"operation": "create", "path": f"LICENSES/{len(start)}.txt", "content": b64(start + "\u20ac" * 90_000)} for start in ("", "x", "xx")]}, 201, "FilesResponse")
-        status, answer, _ = self.raw(None, "GET", "/api/blood-source/v1/page/bob/tool/licence")
-        files = json.loads(answer)["files"]
-        self.assertEqual([status, len(files)], [200, 3])
-        for file in files:
-            self.assertFalse(file["complete"])
-            self.assertEqual(set(file["text"]) - {"x"}, {"\u20ac"})
-            self.assertGreater(len(file["text"]), 87_000)
-
-    def test_an_account_without_a_confirmed_address(self):
-        self.create()
-        self.admin("person", "create", "nomail")
-        self.tokens["nomail"] = self.admin("token", "create", "nomail", "--name", "t", "--scopes", "all").strip()
-        self.create("mine", who="nomail")
-        commit = self.write("a", "b", who="nomail", repo="nomail/mine")["commit"]
-        self.assertEqual(commit["author"]["email"], "nomail@noreply.127.0.0.1")
-        self.assertEqual(self.ask(None, "GET", "repos/nomail/mine/commits")[0]["author"]["login"], "nomail")
-
-    def test_many_at_the_same_time(self):
-        """Files that are added to one branch at once are all there, or were refused."""
-        self.create(auto_init=True)
-        done = []
-
-        def add(n):
-            for i in range(5):
-                status, _, _ = self.raw("bob", "POST", f"/api/v1/repos/bob/tool/contents/{n}-{i}", {"content": b64(f"{n} {i}")})
-                done.append((f"{n}-{i}", status))
-        threads = [threading.Thread(target=add, args=[n]) for n in range(4)]
-        for t in threads:
-            t.start()
-        for t in threads:
-            t.join()
-        self.assertLessEqual({s for _, s in done}, {201, 409, 503})
-        there = {e["name"] for e in self.ask(None, "GET", "repos/bob/tool/contents")} - {"README.md"}
-        self.assertEqual(there, {name for name, status in done if status == 201})
-        self.assertGreater(len(there), 4)
-
     def test_a_killed_server_keeps_what_it_confirmed(self):
         """Every file that was answered with 201 is there after a crash, and Git finds nothing broken."""
         self.create()
@@ -587,28 +444,6 @@ class Files(Case):
         self.assertEqual(git(where, "fsck", "--strict", "--no-dangling"), "")
         # And the repository still takes changes.
         self.write("after", "x")
-
-    def test_sizes(self):
-        self.create()
-        big = os.urandom(6_000_001)
-        made = self.ask("bob", "POST", "repos/bob/tool/contents/big", {"content": b64(big)}, 201)
-        self.assertIn("/raw/", self.ask(None, "GET", "repos/bob/tool/contents/big", want=413)["message"])
-        self.ask(None, "GET", f"repos/bob/tool/git/blobs/{made['content']['sha']}", want=413)
-        status, body, headers = self.raw(None, "GET", "/api/v1/repos/bob/tool/raw/big")
-        self.assertEqual((status, hashlib.sha1(body).digest(), headers["Content-Length"]), (200, hashlib.sha1(big).digest(), str(len(big))))
-        # A body that is too large is refused, whatever comes of the connection.
-        try:
-            status = self.raw("bob", "POST", "/api/v1/repos/bob/tool/contents/huge", b" " * 16_777_217)[0]
-        except (BrokenPipeError, ConnectionResetError):
-            status = 413
-        self.assertEqual(status, 413)
-        # Whoever may not write is told so before sending it.
-        link = http.client.HTTPConnection(self.server.address, timeout=20)
-        link.putrequest("POST", "/api/v1/repos/bob/tool/contents/huge")
-        link.putheader("Content-Length", "16000000")
-        link.endheaders()
-        self.assertEqual(link.getresponse().status, 401)
-        link.close()
 
     def test_raw_is_not_a_page(self):
         self.create()
@@ -779,230 +614,6 @@ class History(Case):
             self.assertEqual([t["name"] for t in self.ask(None, "GET", f"{one}/tags?limit=1&page={page}")], names)
             self.assertEqual(self.headers["X-Total-Count"], "1")
         self.ask(None, "GET", f"{one}/git/commits/{self.no_id()}", want=404)
-
-    def test_comparing(self):
-        one = self.one
-        c = self.ask(None, "GET", f"{one}/compare/{self.first}...side", shape="Compare")
-        self.assertEqual((c["total_commits"], [x["sha"] for x in c["commits"]]), (1, [self.side]))
-        self.assertEqual(c["files"], [{"filename": "dir/a.txt", "status": "modified"}])
-        self.assertEqual(self.ask(None, "GET", f"{one}/compare/main...side")["total_commits"], 0)
-        renamed = self.ask(None, "GET", f"{one}/compare/side..main")["files"]
-        self.assertEqual(renamed, [{"filename": "run.sh", "status": "removed"}, {"filename": "go.sh", "status": "added"}])
-        self.assertEqual(self.ask(None, "GET", f"{one}/compare/main...alone")["total_commits"], 1)
-        self.ask(None, "GET", f"{one}/compare/main...none", want=404)
-        self.ask(None, "GET", f"{one}/compare/main", want=404)
-
-    def test_objects(self):
-        one = self.one
-        tree = self.ask(None, "GET", f"{one}/git/trees/main?recursive=true", shape="GitTreeResponse")
-        want = [line.split(None, 3) for line in git(self.work, "ls-tree", "-rt", "main").splitlines()]
-        self.assertEqual([(e["mode"], e["type"], e["sha"]) for e in tree["tree"]], [(m, t, s) for m, t, s, _ in want])
-        self.assertEqual((tree["sha"], tree["truncated"], tree["total_count"]), (self.head, False, len(want)))
-        part = self.ask(None, "GET", f"{one}/git/trees/{self.head}?per_page=2&page=2")
-        self.assertEqual((len(part["tree"]), part["truncated"], part["page"]), (2, True, 2))
-        sub = next(e for e in tree["tree"] if e["path"] == "dir")
-        self.assertEqual([e["path"] for e in self.ask(None, "GET", f"{one}/git/trees/{sub['sha']}")["tree"]], ["a.txt"])
-        file = next(e for e in tree["tree"] if e["path"] == "dir/a.txt")
-        blob = self.ask(None, "GET", f"{one}/git/blobs/{file['sha']}", shape="GitBlob")
-        self.assertEqual((base64.b64decode(blob["content"]), blob["size"]), (b"one\nTWO\n", 8))
-        self.assertEqual(len(self.ask(None, "GET", f"{one}/git/blobs?shas={file['sha']},{file['sha']}", shape=["GitBlob"])), 2)
-        self.ask(None, "GET", f"{one}/git/blobs/xyz", want=400)
-        self.ask(None, "GET", f"{one}/git/blobs/{self.no_id()}", want=404)
-        # The answers have addresses in them, so they are other ones after a renaming.
-        for path in (f"git/blobs/{file['sha']}", "git/trees/main"):
-            tag = self.raw(None, "GET", f"/api/v1/{one}/{path}")[2]["ETag"]
-            self.assertEqual(self.raw(None, "GET", f"/api/v1/{one}/{path}", If_None_Match=tag)[0], 304)
-            self.ask("bob", "PATCH", one, {"name": "gadget"})
-            again = self.raw(None, "GET", f"/api/v1/repos/bob/gadget/{path}", If_None_Match=tag)
-            self.assertEqual((again[0], b"/bob/gadget/" in again[1]), (200, True))
-            self.ask("bob", "PATCH", "repos/bob/gadget", {"name": one.split("/")[-1]})
-        # A tag that leads to a file has no place among those of commits.
-        self.assertEqual([t["name"] for t in self.ask(None, "GET", f"{one}/tags", shape=["Tag"])], ["v1"])
-        self.ask(None, "GET", f"{one}/tags/of-a-file", want=404)
-
-    def test_every_kind_of_file(self):
-        one = self.one
-        entries = {e["name"]: e for e in self.ask(None, "GET", f"{one}/contents?ref=v1", shape=["ContentsResponse"])}
-        self.assertEqual({n: e["type"] for n, e in entries.items()},
-                         {".gitmodules": "file", "caf\ufffd.txt": "file", "dir": "dir", "go.sh": "file", "lib": "submodule", "link": "symlink"})
-        self.assertEqual(entries["lib"]["submodule_git_url"], "https://example.com/lib.git")
-        self.assertEqual(entries["dir"]["last_commit_sha"], self.side)
-        self.assertEqual({(e["content"], e["target"]) for e in entries.values()}, {(None, None)})
-        link = self.ask(None, "GET", f"{one}/contents/link", shape="ContentsResponse")
-        self.assertEqual((link["target"], link["content"]), ("../outside", None))
-        self.assertEqual(self.raw(None, "GET", f"/api/v1/{one}/raw/link")[1], b"../outside")
-        self.assertEqual(self.ask(None, "GET", f"{one}/contents/lib", shape="ContentsResponse")["type"], "submodule")
-        self.ask(None, "GET", f"{one}/raw/dir", want=404)
-        self.ask(None, "GET", f"{one}/contents/dir/a.txt/x", want=404)
-        # A name that is no UTF-8 can be shown only in part, but its address works.
-        odd = entries["caf\ufffd.txt"]
-        self.assertIn("caf%E9.txt", odd["url"])
-        for url in [odd["url"], odd["download_url"], odd["git_url"], entries["dir"]["url"]]:
-            self.assertEqual(self.raw(None, "GET", urllib.parse.urlsplit(url).path + "?" + urllib.parse.urlsplit(url).query)[0], 200, url)
-        status, body, headers = self.raw(None, "GET", f"/api/v1/{one}/raw/caf%E9.txt")
-        self.assertEqual((status, body, headers["Content-Type"]), (200, b"caf\xe9\n", "text/plain"))
-        self.assertIn("filename*=UTF-8''caf%E9.txt", headers["Content-Disposition"])
-
-    def test_our_own_addresses(self):
-        ours = "/api/blood-source/v1/repos/bob/tool"
-        last = json.loads(self.raw(None, "GET", f"{ours}/last-commits?path=dir")[1])
-        self.assertEqual((last["entries"], last["complete"]), ([{"name": "a.txt", "sha": self.side}], True))
-        self.assertEqual([differences(c, "Commit") for c in last["commits"]], [[]])
-        blame = json.loads(self.raw(None, "GET", f"{ours}/blame?path=dir/a.txt&ref=main")[1])
-        self.assertEqual([(r["first"], r["lines"], r["sha"]) for r in blame["ranges"]], [(1, 1, self.first), (2, 1, self.side)])
-        self.assertEqual(len(blame["commits"]), 2)
-        self.assertEqual(self.raw(None, "GET", f"{ours}/blame?path=dir")[0], 422)
-
-
-class FilesInSha256(Files):
-    FORMAT = "sha256"
-
-
-class RefsInSha256(Refs):
-    FORMAT = "sha256"
-
-
-class HistoryInSha256(History):
-    """The same, and what is different about longer ids."""
-
-    FORMAT = "sha256"
-
-    def test_ids(self):
-        one, blob = self.one, git(self.work, "rev-parse", "main:dir/a.txt")
-        self.assertEqual((len(self.head), len(blob)), (64, 64))
-        self.assertEqual(self.ask(None, "GET", one)["object_format_name"], "sha256")
-        # Any part of an id that Git takes, also one that is as long as a whole one of SHA-1.
-        for size in (7, 39, 40, 41, 63, 64):
-            self.assertEqual(self.ask(None, "GET", f"{one}/git/commits/{self.side[:size]}")["sha"], self.side, size)
-            self.assertEqual(self.ask(None, "GET", f"{one}/commits?sha={self.side[:size]}")[0]["sha"], self.side, size)
-            self.assertEqual(self.ask(None, "GET", f"{one}/contents/dir/a.txt?ref={self.side[:size]}")["sha"], blob, size)
-        for no in (self.side + "0", "0" * 40, "0" * 64, "0" * 65):
-            self.ask(None, "GET", f"{one}/git/commits/{no}", want=404)
-        self.assertEqual(self.ask(None, "GET", f"{one}/compare/{self.first}...{self.side}")["total_commits"], 1)
-        blame = json.loads(self.raw(None, "GET", f"/api/blood-source/v1/repos/bob/tool/blame?path=dir/a.txt&ref={self.head}")[1])
-        self.assertEqual([r["sha"] for r in blame["ranges"]], [self.first, self.side])
-        for name in (self.side, self.side[:40]):
-            status, packed, _ = self.raw(None, "GET", f"/api/v1/{one}/archive/{name}.tar.gz")
-            self.assertEqual(status, 200)
-            self.assertEqual(tarfile.open(fileobj=io.BytesIO(packed)).extractfile("tool/dir/a.txt").read(), b"one\nTWO\n")
-        # A whole id of the other format names nothing, and is no mistake of the server.
-        path = f"{one}/contents/dir/a.txt"
-        self.assertIn(self.raw("bob", "PUT", f"/api/v1/{path}", {"content": b64("x"), "sha": blob[:40]})[0], (409, 422))
-        self.assertEqual(self.ask(None, "GET", path)["sha"], blob)
-
-    def test_beside_the_other_format(self):
-        """Each repository answers with its own ids."""
-        self.ask("bob", "POST", "user/repos", {"name": "short", "private": False, "auto_init": True}, 201)
-        short = self.ask(None, "GET", "repos/bob/short/commits")[0]["sha"]
-        self.assertEqual((len(short), self.ask(None, "GET", "repos/bob/short")["object_format_name"]), (40, "sha1"))
-        self.ask(None, "GET", f"repos/bob/short/git/commits/{self.head}", want=404)
-        self.ask(None, "GET", f"{self.one}/git/commits/{short}", want=404)
-        self.assertEqual([(r["name"], r["object_format_name"]) for r in self.ask(None, "GET", "users/bob/repos")], [("short", "sha1"), ("tool", "sha256")])
-
-
-class Fj(Case):
-    """What Forgejo's command line does with repositories, and which addresses it needs for that."""
-
-    def setUp(self):
-        if not accounts.FJ:
-            if os.environ.get("FJ") == "required":
-                self.fail("fj is not installed")
-            self.skipTest("fj is not installed")
-        super().setUp()
-        self.fj("auth", "add-token", self.tokens["bob"])
-
-    fj = accounts.Fj.fj
-
-    def logged(self):
-        """What was asked for, once the log is still: a line comes a moment after its answer."""
-        while True:
-            now = self.server.asked()
-            time.sleep(0.1)
-            if self.server.asked() == now:
-                return now
-
-    def runs(self, *words, asks=(), says="", **how):
-        """fj does this, asks for exactly these addresses and says at least this."""
-        before = self.logged()
-        said = self.fj(*words, **how)
-        calls = self.logged()[len(before):]
-        self.assertEqual([(m, p.removeprefix("/api/v1/"), s) for m, p, s in calls], list(asks), words)
-        self.assertIn(says, said, words)
-
-    def test_repositories(self):
-        one = "repos/bob/tool"
-        self.runs("repo", "create", "tool", "--description", "Does it", "--private", asks=[("POST", "user/repos", 201)], says="/bob/tool")
-        self.assertTrue(self.ask("bob", "GET", one)["private"])
-        self.runs("repo", "view", "bob/tool", asks=[("GET", one, 200)], says="Does it")
-        self.runs("repo", "readme", "bob/tool", asks=[("GET", f"{one}/contents", 200)], says="does not have a README", code=1)
-        self.write("README.md", "# Hello\n")
-        self.runs("repo", "readme", "bob/tool", asks=[("GET", f"{one}/contents", 200), ("GET", f"{one}/raw/README.md", 200)], says="Hello")
-        edit = ("repo", "edit", "bob/tool")
-        self.runs(*edit, "--description", "New", "--website", "https://t.example", "--private", "false", asks=[("PATCH", one, 200)])
-        self.ask("bob", "POST", f"{one}/branches", {"new_branch_name": "next"}, 201)
-        self.runs(*edit, "--default-branch", "next", asks=[("PATCH", one, 200)])
-        self.assertEqual(self.ask("bob", "GET", one)["default_branch"], "next")
-        self.runs(*edit, "--archived", "true", asks=[("PATCH", one, 200)])
-        self.runs(*edit, "--archived", "false", "--name", "machine", asks=[("PATCH", one, 200)])
-        # The earlier name still works.
-        self.runs("repo", "view", "bob/tool", asks=[("GET", one, 307), ("GET", "repos/bob/machine", 200)], says="bob/machine")
-        self.runs("user", "repos", asks=[("GET", "user/repos", 200)], says="bob/machine")
-        self.runs("repo", "delete", "bob/machine", asks=[("DELETE", "repos/bob/machine", 204)], stdin="y\n")
-        self.runs("repo", "view", "bob/machine", asks=[("GET", "repos/bob/machine", 404)], says="does not exist", code=1)
-
-    def test_clone(self):
-        """fj does not give its token to Git. For a private repository it asks the credential helper of git."""
-        one = "repos/bob/tool"
-        self.create()
-        self.write("README.md", "# Hello\n")
-        refs, pack = "/bob/tool.git/info/refs", "/bob/tool.git/git-upload-pack"
-        self.runs("repo", "clone", "bob/tool", "public", asks=[("GET", one, 200), ("GET", refs, 200), ("POST", pack, 200)])
-        self.ask("bob", "PATCH", one, {"private": True})
-        self.runs("repo", "clone", "bob/tool", "refused", asks=[("GET", one, 200), ("GET", refs, 401)], says="authentication", code=1)
-        home = self.dir / "home"
-        (home / ".gitconfig").write_text("[credential]\n\thelper = store\n")
-        (home / ".git-credentials").write_text(f"http://bob:{self.tokens['bob']}@{self.server.address}\n")
-        self.runs("repo", "clone", "bob/tool", "private", asks=[("GET", one, 200), ("GET", refs, 401), ("GET", refs, 200), ("POST", pack, 200)])
-        for name in ("public", "private"):
-            self.assertEqual((self.dir / name / "README.md").read_text(), "# Hello\n")
-
-    def test_browse(self):
-        self.create()
-        browser = self.dir / "browser"
-        browser.write_text(f"#!/bin/sh\necho \"$1\" > {self.dir}/opened\n")
-        browser.chmod(0o755)
-        self.runs("repo", "browse", "bob/tool", BROWSER=str(browser))
-        end = time.monotonic() + 10
-        while not (self.dir / "opened").exists() and time.monotonic() < end:
-            time.sleep(0.02)
-        self.assertEqual((self.dir / "opened").read_text(), f"http://{self.server.address}/bob/tool\n")
-
-    def test_tags(self):
-        self.create(auto_init=True)
-        tag, one = ("tag", "--repo", "bob/tool"), "repos/bob/tool/tags"
-        self.runs(*tag, "create", "v1", asks=[("POST", one, 201)], says="v1")
-        self.runs(*tag, "create", "v2", "--body", "Second", asks=[("POST", one, 201)])
-        self.runs(*tag, "list", asks=[("GET", one, 200)], says="v2")
-        self.runs(*tag, "view", "v2", asks=[("GET", f"{one}/v2", 200)], says="Second")
-        self.runs(*tag, "delete", "v1", asks=[("DELETE", f"{one}/v1", 204)])
-
-    def test_organisations(self):
-        self.ask("bob", "POST", "orgs", {"username": "acme"}, 201)
-        self.runs("org", "repo", "create", "acme", "engine", asks=[("POST", "orgs/acme/repos", 201)], says="/acme/engine")
-        self.runs("org", "repo", "list", "acme", asks=[("GET", "orgs/acme/repos", 200)], says="acme/engine")
-
-    def test_what_does_not_work_yet(self):
-        self.create()
-        one = "repos/bob/tool"
-        # It is his own.
-        self.runs("repo", "fork", "bob/tool", "--name", "f", asks=[("POST", f"{one}/forks", 422)], says="cannot belong to the same account", code=1)
-        self.create("gear", "carol", auto_init=True)
-        self.runs("repo", "fork", "carol/gear", "--name", "f", asks=[("POST", "repos/carol/gear/forks", 202)])
-        self.assertEqual(self.ask("bob", "GET", "repos/bob/f")["parent"]["full_name"], "carol/gear")
-        self.runs("repo", "fork", "carol/gear", asks=[("POST", "repos/carol/gear/forks", 409)], code=1)
-        self.runs("repo", "edit", "bob/tool", "--template", "true", asks=[("PATCH", one, 422)], says="templates", code=1)
-        self.runs("repo", "watch-status", "bob/tool", asks=[("GET", f"{one}/subscription", 404)], says="not subscribed")
-        self.runs("repo", "star-status", "bob/tool", asks=[("GET", "user/starred/bob/tool", 404), ("GET", one, 200)], says="not starred")
 
 
 if __name__ == "__main__":

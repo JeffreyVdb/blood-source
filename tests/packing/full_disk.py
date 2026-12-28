@@ -1,0 +1,142 @@
+#!/usr/bin/env python3
+"""Packing with a disk that is full, or nearly: tests/packing/full_disk.py [binary]
+
+`tests/packing/run.py` starts it, in a namespace in which it may mount. Before each round the disk gets a little more
+room than before, from almost none until packing works, so that it is full at another place each time: while the packs are
+made in `packing`, and while they are brought into the repository. That is once one disk and once two, for then the packs
+are copied. A round ends with everything that was confirmed, and with room again the next one packs.
+"""
+
+import collections
+import concurrent.futures
+import errno
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from accounts import run as accounts  # noqa: E402
+from packing.run import FORMATS, Shop, wait  # noqa: E402
+
+KB = 1024
+
+
+class Disk:
+    def __init__(self, path, size):
+        self.path, self.ballast = path, path / "ballast"
+        path.mkdir(mode=0o700, exist_ok=True)
+        subprocess.run(["mount", "-t", "tmpfs", "-o", f"size={size},mode=700", "tmpfs", path], check=True)
+
+    def leave(self, wanted):
+        while True:
+            self.free()
+            now = os.statvfs(self.path)
+            try:
+                with self.ballast.open("wb") as f:
+                    os.posix_fallocate(f.fileno(), 0, max(now.f_bavail * now.f_bsize - wanted, 1))
+                return
+            except OSError as e:
+                assert e.errno == errno.ENOSPC, e
+
+    def free(self):
+        self.ballast.unlink(missing_ok=True)
+
+    def close(self):
+        subprocess.run(["umount", "-l", self.path], check=True)
+
+
+def rounds(top, two_disks, stage, format):
+    """The disk gets full at the gate: before the packs are made, or when they are ready to come in."""
+    counts = collections.Counter()
+    top.mkdir()
+    data = Disk(top / "data", "400m")
+    disks = [data]
+    s = Shop(top, format=format)
+    try:
+        if two_disks:
+            assert s.server.stop() == 0
+            shutil.rmtree(s.data / "packing", ignore_errors=True)
+            disks.append(Disk(s.data / "packing", "400m"))
+            s.start()
+        # What a round makes: about 600 kB of packs, and indexes.
+        room = [0, 16, 512, 2500]
+        for n, kb in enumerate(room):
+            for _ in range(2):
+                s.commit(s.here, f"big {n} {_}", 300 * KB)
+                s.push(("main", "side")[_], force=True)
+            s.close_gate(stage, "before" if stage == "pack-objects" else "after")
+            order = s.order(*(["--full"] if n % 2 else []))
+            s.reached()
+            job = s.job()
+            full = disks[-1] if stage == "pack-objects" else data
+            full.leave(kb * KB)
+            s.open_gate()
+            said = s.result(order)
+            counts[f"{said['result']}"] += 1
+            assert s.server.process.poll() is None, "the server ended"
+            if said["result"] != "done":
+                s.check_refs()
+                counts["failed: " + said["reason"].split(":")[0].split(".")[0][:60]] += 1
+            full.free()
+            again = s.maintain(*(["--full"] if n % 2 else []))
+            assert again["result"] == "done", (kb, said, again)
+            wait(lambda: not job.exists() and not s.jobs(), why=s.state)
+            s.check_all()
+            # Half of a copy would be left here.
+            objects = s.directory(s.id) / "objects"
+            left = [p.name for p in (*objects.rglob("tmp_*"), *objects.glob("from-work"))]
+            assert not left, left
+        assert s.server.stop() == 0
+        return counts
+    except BaseException:
+        print(s.state(), flush=True)
+        raise
+    finally:
+        s.close()
+        for d in reversed(disks):
+            d.close()
+
+
+def enter_namespace():
+    """Starts again where mounting is allowed. Returns only if that is impossible."""
+    for prefix in (["unshare", "-Urm"], ["sudo", "-n", "unshare", "-m"]):
+        try:
+            if subprocess.run([*prefix, "true"], capture_output=True).returncode == 0:
+                sys.exit(subprocess.run([*prefix, sys.executable, os.path.abspath(__file__), str(accounts.BINARY), "inside"]).returncode)
+        except FileNotFoundError:
+            continue
+
+
+def main():
+    if len(sys.argv) > 1:
+        accounts.BINARY = Path(sys.argv[1]).resolve()
+    if not accounts.BINARY.is_file():
+        sys.exit(__doc__)
+    if sys.argv[2:] != ["inside"]:
+        enter_namespace()
+        if os.environ.get("CI"):
+            sys.exit("This test needs `unshare -Urm` or sudo without a password.")
+        print("SKIPPED the tests of a full disk: they need `unshare -Urm` or sudo without a password", flush=True)
+        return
+    top = Path(tempfile.mkdtemp(prefix="bs-packing-full-"))
+    cases = [(two, stage) for two in (False, True) for stage in ("pack-objects", "commit-graph")]
+    try:
+        with concurrent.futures.ThreadPoolExecutor(len(cases)) as pool:
+            jobs = [pool.submit(rounds, top / str(n), *case, FORMATS[n % 2]) for n, case in enumerate(cases)]
+            for (two, stage), job in zip(cases, jobs):
+                counts = job.result()
+                print(f"        {'two disks' if two else 'one disk'}, full {'while packs are made' if stage == 'pack-objects' else 'while they come in'}: "
+                      + ", ".join(f"{n} {what}" for what, n in sorted(counts.items())), flush=True)
+                assert counts["failed"], counts
+                if not two or stage == "pack-objects":
+                    assert counts["done"], counts
+    finally:
+        shutil.rmtree(top, ignore_errors=True)
+    print("ok      a full disk loses nothing, and the next round packs")
+
+
+if __name__ == "__main__":
+    main()

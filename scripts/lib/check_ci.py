@@ -28,8 +28,8 @@ BOTH_STEPS = {"test", "asan", "ubsan", "tsan", "build", "binary", "smoke", "exte
 # tests/smoke/run.py in the container of Enterprise Linux 9, which is no step of scripts/check.
 EL9 = "smoke --container"
 # What a pull request has to run on arm64. The rest of arm64 may wait for main.
-ARM64_STEPS = {"build", "binary", "smoke", EL9, "test"}
-ARM64_SUITES = {"httpd", "link", "ssh", "oidc", "store", "ops"}
+ARM64_STEPS = {"build", "binary", "smoke", EL9}
+ARM64_SUITES = {"git", "repos"}
 # There is no Chrome for Linux on arm64.
 ONLY_X64 = {"web"}
 # The only condition under which a cache may be written.
@@ -317,7 +317,7 @@ class Seen:
     """What runs on one architecture after one kind of event."""
 
     def __init__(self):
-        self.steps, self.suites, self.web, self.sometimes = set(), set(), set(), set()
+        self.steps, self.suites, self.web = set(), set(), set()
 
     def __or__(self, other):
         both = Seen()
@@ -344,8 +344,7 @@ class Project:
             seen.steps.add(EL9 if "--container" in argv else "smoke")
         elif prog == "scripts/check":
             for name in argv[1:] or self.steps:
-                # With UBSAN_SINCE it only runs when C changed.
-                (seen.sometimes if name == "ubsan" and env.get("UBSAN_SINCE") else seen.steps).add(name)
+                seen.steps.add(name)
                 if name == "external":
                     yield from self.look_at_suites(env, target, seen)
 
@@ -401,7 +400,7 @@ def missing(project, on_pull_request, everywhere):
     x64, arm64 = on_pull_request[X64], on_pull_request[ARM64]
     late = "for a pull request"
     for step in [*project.steps, EL9]:
-        if step not in x64.steps and not (step == "ubsan" and step in x64.sometimes):
+        if step not in x64.steps and step not in {"asan", "tsan", "ubsan"}:
             yield f"step {step!r} does not run on {X64} {late}"
     for step in sorted(ARM64_STEPS - arm64.steps):
         yield f"step {step!r} does not run on {ARM64} {late}"

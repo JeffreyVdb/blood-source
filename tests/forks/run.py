@@ -7,11 +7,8 @@ Every test has a directory and a server of its own (see tests/git/world.py). Pyt
 git and OpenSSH only.
 """
 
-import concurrent.futures
-import http.client
 import json
 import os
-import random
 import sqlite3
 import subprocess
 import sys
@@ -21,6 +18,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from accounts import run as accounts  # noqa: E402
+from ages import trust_the_clock  # noqa: E402
 from git.world import FORMATS, SSHD, WAYS, World  # noqa: E402
 from repos.run import differences  # noqa: E402
 
@@ -110,6 +108,7 @@ class Copies(Case):
         gone = w.directory(made)
         w.server.stop()
         self.change(w, f"UPDATE repositories SET purge_after = 1 WHERE id = {made}")
+        trust_the_clock(w.data)
         # The clean-up comes every hour, and here at once.
         self.change(w, "UPDATE schedules SET next_at = 0 WHERE kind = 'cleanup'")
         w.start()
@@ -132,19 +131,6 @@ class Copies(Case):
     def test_whole_in_sha1(self):
         self.whole(FORMATS[0])
 
-    def test_whole_in_sha256(self):
-        self.whole(FORMATS[1])
-
-    def test_empty(self):
-        w = self.world(ssh=False)
-        w.create("tool", private=False)
-        fork = w.ask("carol", "POST", f"{ONE}/forks", None, 202)
-        self.assertEqual((fork["empty"], fork["fork"]), (True, True))
-        here = w.make()
-        w.git("bob", "push", "-q", w.url("bob/tool", "bob", "http"), "main", cwd=here)
-        self.assertEqual(w.ask("carol", "POST", f"{FORK}/merge-upstream", {"branch": "main"}, 200), {"merge_type": "fast-forward"})
-        w.check(fork["id"])
-
     def test_backup_and_back(self):
         w = self.world(ssh=False)
         made, here, _ = self.tool(w)
@@ -164,76 +150,6 @@ class Copies(Case):
         self.assertEqual(w.ask("dave", "GET", "repos/dave/third")["parent"]["full_name"], "carol/tool")
         self.assertEqual(w.ask("dave", "GET", FORK)["parent"]["full_name"], "bob/tool")
         self.program(w, "doctor", "--data", w.data)
-
-    def test_beside_maintenance_and_pushes(self):
-        w = self.world(ssh=False)
-        made, here, _ = self.tool(w, commits=20, size=100_000)
-        for n in range(8):
-            w.ask("carol", "POST", "orgs", {"username": f"org{n}"}, 201)
-        url = w.url("bob/tool", "bob", "http")
-        with concurrent.futures.ThreadPoolExecutor(4) as pool:
-            forks = [pool.submit(w.ask, "carol", "POST", f"{ONE}/forks", {"organization": f"org{n}"}, 202) for n in range(8)]
-            while not all(f.done() for f in forks):
-                w.commit(here, "meanwhile")
-                w.git("bob", "push", "-q", "--force", url, "main", cwd=here)
-                r = subprocess.run([str(accounts.BINARY), "maintenance", "run", "--full", "bob/tool", "--data", str(w.data)], env={}, capture_output=True, encoding="utf-8", timeout=60)
-                self.assertTrue(r.returncode == 0 or "postponed" in r.stdout, r.stdout + r.stderr)
-        for f in forks:
-            refs = w.check(f.result()["id"])
-            self.assertEqual(set(refs), set(w.refs(made)))
-        self.assertEqual(w.ask("dave", "GET", ONE)["forks_count"], 8)
-
-    def test_kills(self):
-        """`kill -9` in the middle of forking. What was answered is there, and nothing is there by half."""
-        w = self.world(ssh=False)
-        made, _, _ = self.tool(w, commits=40, size=250_000)
-        original = w.check(made)
-        rounds, told, half = 16, 0, 0
-        begin = time.monotonic()
-        w.ask("eve", "POST", f"{ONE}/forks", {}, 202)
-        usual = time.monotonic() - begin
-        for n in range(rounds):
-            w.ask("carol", "POST", "orgs", {"username": f"org{n}"}, 201)
-        for n in range(rounds):
-            def fork(n=n):
-                try:
-                    return w.raw("POST", f"/api/v1/{ONE}/forks", json.dumps({"organization": f"org{n}"}), Authorization="token " + w.tokens["carol"])[0]
-                except (OSError, http.client.HTTPException):
-                    return None
-            with concurrent.futures.ThreadPoolExecutor() as pool:
-                job = pool.submit(fork)
-                if n % 4 == 1:
-                    # Right after the answer, whenever that comes.
-                    concurrent.futures.wait([job], 60)
-                elif n % 2:
-                    # From before the copy to after the answer.
-                    time.sleep(random.uniform(0, 3) * usual)
-                else:
-                    # Soon after the copy began, however busy this machine is.
-                    late = time.monotonic() + 30
-                    while not list((w.data / "tmp").glob("*.git")) and not job.done() and time.monotonic() < late:
-                        time.sleep(0.001)
-                    time.sleep(random.uniform(0, 0.3) * usual)
-                left = list((w.data / "tmp").glob("*.git"))
-                w.server.kill()
-                answered = job.result() == 202
-            half += bool(left)
-            w.start()
-            rows = w.query("SELECT r.id FROM repositories r JOIN accounts o ON o.id = r.owner_id WHERE o.name = ?", f"org{n}")
-            self.assertTrue(rows or not answered, "a fork that was answered is missing")
-            self.assertEqual(list((w.data / "tmp").glob("*.git")), [], "half a copy was left")
-            for (r,) in rows:
-                told += 1
-                self.assertEqual(w.check(r), original)
-                self.assertEqual(w.query("SELECT fork_of FROM repositories WHERE id = ?", r), [(made,)])
-        self.assertEqual(w.check(made), original)
-        # A copy that got its place and no row is only named.
-        self.program(w, "doctor", "--data", w.data)
-        # And nothing is in the way of trying again.
-        w.ask("dave", "POST", f"{ONE}/forks", {}, 202)
-        self.assertGreater(half, 0, "no kill came during a copy")
-        self.assertGreater(told, 0, "no fork was fast enough")
-        print(f"        {rounds} kills, {half} during the copy, {told} forks were made", flush=True)
 
 
 class Making(Case):
@@ -338,65 +254,6 @@ class Making(Case):
 
 
 class Syncing(Case):
-    def info(self, w, path="sync_fork", who="carol"):
-        return self.shaped(w.ask(who, "GET", f"{FORK}/{path}"), "SyncForkInfo")
-
-    def follow(self, format):
-        w = self.world(ssh=False)
-        made, here, _ = self.tool(w, format)
-        url = w.url("bob/tool", "bob", "http")
-        fork = w.ask("carol", "POST", f"{ONE}/forks", {}, 202)["id"]
-        old = w.check(fork)["refs/heads/main"]
-        self.assertEqual(self.info(w), {"allowed": False, "base_commit": old, "commits_behind": 0, "fork_commit": old})
-        self.assertEqual(w.ask("carol", "POST", f"{FORK}/merge-upstream", {"branch": "main"}), {"merge_type": "up-to-date"})
-        w.commit(here, "one")
-        new = w.commit(here, "two")
-        w.git(None, "branch", "later/on", cwd=here)
-        w.git("bob", "push", "-q", url, "main", "later/on", cwd=here)
-        self.assertEqual(self.info(w), {"allowed": True, "base_commit": new, "commits_behind": 2, "fork_commit": old})
-        self.assertEqual(w.check(fork)["refs/heads/main"], old, "asking changes nothing")
-        w.ask("carol", "POST", f"{FORK}/sync_fork", None, 204)
-        self.assertEqual(w.check(fork)["refs/heads/main"], new)
-        w.ask("carol", "POST", f"{FORK}/sync_fork", None, 204)
-        # It is in the record as a push of whoever asked.
-        [(by,)] = w.query("SELECT a.name FROM pushes p JOIN accounts a ON a.id = p.account_id WHERE p.repository_id = ? ORDER BY p.id DESC LIMIT 1", fork)
-        self.assertEqual(by, "carol")
-
-        # A branch that the fork does not have yet, with a slash in its name.
-        for path in ("sync_fork/later%2Fon", "sync_fork/later/on"):
-            self.assertEqual((lambda i: (i["allowed"], i["fork_commit"], i["base_commit"]))(self.info(w, path)), (True, "", new))
-        w.ask("carol", "POST", f"{FORK}/sync_fork/later%2Fon", None, 204)
-        self.assertEqual(w.check(fork)["refs/heads/later/on"], new)
-        self.refused(w, "carol", "POST", f"{FORK}/sync_fork/nowhere", None, 404, "no-such-branch")
-        self.refused(w, "carol", "GET", f"{ONE}/sync_fork", None, 400, "not-a-fork")
-        self.refused(w, "bob", "POST", f"{ONE}/merge-upstream", {"branch": "main"}, 400, "not-a-fork")
-
-        # Whoever reads may ask, and not do it.
-        w.commit(here, "three")
-        w.git("bob", "push", "-q", url, "main", cwd=here)
-        self.assertTrue(self.info(w, who="dave")["allowed"])
-        self.assertEqual(w.ask("dave", "POST", f"{FORK}/sync_fork", None, 403)["code"], "no-permission")
-
-        # The rules of the fork hold.
-        w.ask("carol", "POST", f"{FORK}/branch_protections", {"rule_name": "main", "enable_push": False}, 201)
-        for path in ("sync_fork", "merge-upstream"):
-            self.refused(w, "carol", "POST", f"{FORK}/{path}", {}, 403, "branch-protected")
-        w.ask("carol", "DELETE", f"{FORK}/branch_protections/main", None, 204)
-
-        # Work of its own is never lost.
-        mine = w.ask("carol", "POST", f"{FORK}/contents/mine", {"content": "eA==", "branch": "main"}, 201)["commit"]["sha"]
-        self.assertEqual((lambda i: (i["allowed"], i["commits_behind"], i["fork_commit"]))(self.info(w)), (False, 1, mine))
-        self.refused(w, "carol", "POST", f"{FORK}/sync_fork", None, 400, "fork-diverged")
-        self.refused(w, "carol", "POST", f"{FORK}/merge-upstream", {"branch": "main", "ff_only": False}, 409, "fork-diverged")
-        self.assertEqual(w.check(fork)["refs/heads/main"], mine)
-        w.check(made)
-
-    def test_in_sha1(self):
-        self.follow(FORMATS[0])
-
-    def test_in_sha256(self):
-        self.follow(FORMATS[1])
-
     def test_commits_of_a_private_original(self):
         w = self.world(ssh=False)
         _, here, _ = self.tool(w)

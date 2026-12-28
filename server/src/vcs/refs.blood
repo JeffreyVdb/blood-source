@@ -222,8 +222,8 @@ priv fn pair_in(text: [u8], b: u8) -> Option<AheadBehind> {
 
 /// All refs, also those of the server itself, as Git writes them into `packed-refs`: one per line, in
 /// the order of their names. Fails with `Damaged` if one of them cannot be read.
-priv fn list_packed_refs(repo: Repository) -> Vec<u8> needs { Machine } fails { Error } {
-    let cmd = Command { args: ["for-each-ref", "--format=%(objectname) %(refname)"], slot: .Long, limit_ms: LONG_MS }
+priv fn list_packed_refs(repo: Repository, until: Option<u64>) -> Vec<u8> needs { Machine } fails { Error } {
+    let cmd = Command { args: ["for-each-ref", "--format=%(objectname) %(refname)"], slot: .Long, limit_ms: LONG_MS, until }
     let done = read_steady(repo, cmd, MOST_REFS)?
     let Done { output, .. } = move done
     output
@@ -250,10 +250,13 @@ priv fn read_steady(repo: Repository, cmd: Command, most: u64) -> Done needs { M
 priv const MOST_REFS: u64 = 1_073_741_824
 
 /// What the refs lead to, each once.
-priv fn tips_of(repo: Repository) -> Vec<str> needs { Machine } fails { Error } {
+priv fn tips_of(repo: Repository) -> Vec<str> needs { Machine } fails { Error } { tips_until(repo, .None)? }
+
+/// The same, and `TooSlow` when that time has come on the clock of `now_ns`.
+priv fn tips_until(repo: Repository, until: Option<u64>) -> Vec<str> needs { Machine } fails { Error } {
     let seen: std.Set<str> = std.Set.new()
     let out: Vec<str> = []
-    for line in split_bytes(list_packed_refs(repo)?, '\n') {
+    for line in split_bytes(list_packed_refs(repo, until)?, '\n') {
         let id = id_of_digits(split_bytes(line, ' ')[0]) ?? continue
         if seen.insert(id.hex()) { out.push(id.hex()) }
     }

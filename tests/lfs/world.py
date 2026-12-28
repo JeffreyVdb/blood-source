@@ -14,8 +14,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from accounts import run as accounts  # noqa: E402
+from ages import trust_the_clock  # noqa: E402
 from git import world  # noqa: E402
-from programs import helper  # noqa: E402
+from programs import clock_environment  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 CLIENTS = Path(os.environ.get("BLOOD_SOURCE_TEST_CLIENTS", ROOT / "build" / "clients"))
@@ -26,7 +27,7 @@ PEOPLE = ("ada", "bob", "carol", "dave")
 
 def need_git_lfs():
     if not (CLIENTS / "git-lfs").exists():
-        subprocess.run([ROOT / "scripts" / "fetch-clients"], check=True, stdout=subprocess.DEVNULL)
+        sys.exit("Run scripts/fetch-clients to get git-lfs.")
     assert (CLIENTS / "git-lfs").exists(), f"no git-lfs for {platform.machine()}"
 
 
@@ -143,9 +144,10 @@ class World(world.World):
         return {oid for (oid,) in self.query("SELECT sha256 FROM lfs_files WHERE repository_id = ?", repository)}
 
     def change(self, text, *values):
-        """Changes the database of a server that is not running."""
+        """Changes the database of a server that is not running. What is made old here goes: see `ages`."""
         import sqlite3
         assert self.server is None or self.server.process.poll() is not None
+        trust_the_clock(self.data)
         db = sqlite3.connect(self.data / "blood-source.db", timeout=20)
         try:
             with db:
@@ -176,7 +178,10 @@ class World(world.World):
             self.first_look()
         before = runs()[0]
         self.start_task(kind)
-        until(lambda: runs()[0] > before, 60, runs)
+        def state():
+            rows = self.query("SELECT state, attempts, due_at, again_at, last_error FROM tasks WHERE kind = ?", kind)
+            return before, runs(), rows, self.server.process.poll()
+        until(lambda: runs()[0] > before, 60, state)
         assert result is None or runs()[1] == result, runs()
 
     def ask_site(self, method, path, body=None, who="ada"):
@@ -203,10 +208,11 @@ class Clocked(Case):
 
     def world(self, **more):
         self.addCleanup(setattr, accounts, "BINARY", accounts.BINARY)
-        w = super().world(start=False, people=PEOPLE, ssh=False, binary=Path(helper("test_server")), **more)
+        self.w = w = super().world(start=False, people=PEOPLE, ssh=False, **more)
         self.clock = w.top / "clock"
         self.ahead = 0
-        w.start(BS_TEST_CLOCK=str(self.clock))
+        self.settings = clock_environment(self.clock)
+        w.start(**self.settings)
         return w
 
     def pass_days(self, days):
@@ -214,3 +220,5 @@ class Clocked(Case):
         temporary = self.clock.with_suffix(".new")
         temporary.write_text(str(self.ahead))
         temporary.rename(self.clock)
+        # They pass one after the other, and not as a jump.
+        trust_the_clock(self.w.data, self.ahead)

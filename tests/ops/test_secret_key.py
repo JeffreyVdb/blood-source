@@ -13,16 +13,17 @@ import time
 import harness as h
 import ops
 from test_doctor import findings, problem
+from test_durability import build_shim
 
 LABEL = b"Blood Source: the name of a key\n"
 
 
 @contextlib.contextmanager
-def served(data):
+def served(data, **env):
     """The real server, from when it listens. Ends it in an orderly way, and gives its log."""
     log = open(data + ".log", "a+b")
     start = log.seek(0, os.SEEK_END)
-    process = subprocess.Popen(ops.command("serve", "--data", data, "--listen", "127.0.0.1:0"), stdout=log, stderr=log, env={"PATH": os.environ["PATH"]})
+    process = subprocess.Popen(ops.command("serve", "--data", data, "--listen", "127.0.0.1:0"), stdout=log, stderr=log, env={"PATH": os.environ["PATH"], **env})
     lines = []
 
     def read():
@@ -96,6 +97,32 @@ def made_once():
         with served(data):
             pass
         assert len(key_of(data)) == 32 and os.listdir(data + "/tmp") == []
+
+
+def the_key_must_survive_a_power_cut():
+    """The disk fills when the key has its name but the directory has yet to be synced."""
+    with h.scratch() as top:
+        data = top + "/data"
+        env = {"PATH": os.environ["PATH"], **build_shim(top), "SHIM_FAIL_DIR": data, "SHIM_FULL_IF": "secret-key"}
+        command = ops.command("serve", "--data", data, "--listen", "127.0.0.1:0")
+
+        def refused():
+            done = subprocess.run(command, env=env, capture_output=True, text=True, timeout=30)
+            assert done.returncode == 1 and "listening" not in done.stderr, done
+            return done.stderr
+
+        assert "secret-key" in refused()
+        key = key_of(data)
+        assert len(key) == 32
+        refused()
+        with open(top + "/log") as log:
+            assert log.read().splitlines().count("failed " + data) == 2
+        assert key_of(data) == key
+        # The shim and the server append to one log, so their lines give the order of the two events.
+        with served(data, LD_PRELOAD=env["LD_PRELOAD"], SHIM_LOG=data + ".log") as lines:
+            listening = next(i for i, line in enumerate(lines) if "listening" in line)
+            assert "synced " + data in lines[:listening], lines
+            assert key_of(data) == key
 
 
 def never_replaced():
@@ -183,4 +210,4 @@ def lost_before_the_backup():
 
 
 if __name__ == "__main__":
-    h.main([made_once, never_replaced, actions_need_it_too, in_every_backup, lost_before_the_backup])
+    h.main([made_once, the_key_must_survive_a_power_cut, never_replaced, actions_need_it_too, in_every_backup, lost_before_the_backup])
