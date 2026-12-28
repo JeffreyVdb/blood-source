@@ -174,8 +174,11 @@ priv fn delete_packs(repo: Repository, names: Vec<str>) needs { Machine } fails 
     }
 }
 
-/// Deletes the files of objects that are in packs as well.
-priv fn delete_packed_loose(repo: Repository) needs { Machine } fails { Error } { brief(repo, ["prune-packed", "-q"])? }
+/// Deletes the files of objects that are in packs as well. Others wait for it, and what is left after [[HELD_MS]] goes the next time.
+priv fn delete_packed_loose(repo: Repository) needs { Machine } fails { Error } {
+    let cmd = Command { args: ["prune-packed", "-q"], slot: .Long, limit_ms: HELD_MS, until: .Some(std.u64.saturating_add(now_ns(), ns_of(HELD_MS))), stoppable: true }
+    match try ask(repo, cmd, []) { .Ok(_) | .Err(.TooSlow) | .Err(.Busy) => (), .Err(e) => fail e }
+}
 
 /// The packs that can be used: those with an index.
 priv fn packs_in(repo: Repository) -> Vec<Pack> needs { std.sys.Fs } fails { Error } {

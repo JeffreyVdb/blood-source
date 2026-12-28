@@ -131,7 +131,7 @@ pub shareable service VersionControl {
     /// How many bytes the new objects of a push take, with [[Repository.incoming]].
     fn incoming_bytes(repo: Repository) -> u64 fails { Error };
     /// Those of `hashes` that no file has anywhere in it, of all files that Git keeps, whatever their size. It reads every
-    /// byte, and fails if it cannot read one. A hash has 64 hexadecimal digits in lower case. [[Engine.halt]] ends it.
+    /// byte, and fails if it cannot read one or can have missed one. A hash has 64 hexadecimal digits in lower case. [[Engine.halt]] ends it.
     fn look_through(repo: Repository, hashes: Vec<str>) -> Vec<str> fails { Error };
     /// Fails with `Damaged` if [[fsck]] finds that something is lost or cannot be trusted. [[Engine.halt]] ends it.
     fn refuse_damage(repo: Repository, kind: FsckKind) fails { Error };
@@ -244,7 +244,8 @@ pub shareable service VersionControl {
     fn begin_deleting(repo: Repository) -> bool;
     fn end_deleting(repo: Repository);
     /// Puts the index and the graph in place, and deletes the old packs and what is in packs as well. Not while a
-    /// backup reads them. `full` says whether something was left out.
+    /// backup reads them. `full` says whether something was left out. Changes nothing and fails with `Watched` while
+    /// somebody looks at all objects, see [[is_watched]].
     fn finish_packs(repo: Repository, made: Packed, full: bool) fails { Error };
     /// Removes what [[VersionControl.bring_packs]] took out of any place and did not use.
     fn drop_taken(repo: Repository) fails { Error };
