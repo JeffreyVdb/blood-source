@@ -44,7 +44,7 @@ pub fn settings() -> Vec<Setting> {
         Setting { key: "git.memory_mb", default: "0", about: "How many MiB of memory one Git may use for a clone, a push, maintenance or a backup, from 1024 to 1048576. 0 chooses by the memory of the machine." },
         Setting { key: "git.push_cpu_seconds", default: "10800", about: "How many seconds of processor time one push may take, up to 604800. 0 sets no limit." },
         Setting { key: "cache.memory_mb", default: "128", about: "How many MiB of memory may hold what pages of repositories show, up to 65536. 0 keeps nothing." },
-        Setting { key: "large_files.keep_free_mb", default: "1000", about: "How many MB of the disk stay free: uploads of large files that would take them are refused." },
+        Setting { key: "large_files.keep_free_mb", default: "1000", about: "Minimum free disk space in MB. An upload of a large file that would leave less is refused." },
         Setting { key: "large_files.uploads", default: "24", about: "How many large files arrive at the same time, from 1 to 1024." },
         Setting { key: "large_files.uploads_per_person", default: "8", about: "How many of those one person may send, with their agents, from 1 to 1024. git-lfs sends 8 at once." },
         Setting { key: "lfs.file_mb", default: "5000", about: "How many MB one file of Git LFS may have, from 1 to 1000000." },

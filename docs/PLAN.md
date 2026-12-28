@@ -177,15 +177,15 @@ How the parts work together is in [ISSUES-AND-MERGE-REQUESTS.md](ISSUES-AND-MERG
 *Large files, the server side.* [LARGE-FILES.md](LARGE-FILES.md) has all of it.
 - **The store knows nothing of Git LFS** (`bs.large`): files by their SHA-256, each once, and a list of the tables that refer to them. Attachments and packages can use it later.
 - **Two steps of 30 days** until an unused file is deleted: first the repository loses it, then the store. A new reference saves it at any time.
-- **What is in use is read from Git's objects**, all of them, once a day where something changed and once a week elsewhere. A push never waits for it.
+- **What is in use is read from Git's objects**, all of them, once a day where something changed and once a week elsewhere. A push never waits for it. Any small file with `sha256:` and the hash counts, not only pointers that we understand, and a look that may have missed something changes nothing.
 - **A repository has only the files that somebody brought to it.** That somebody else has a file is never told, and whoever uploads it sends all of it.
-- **Off means no uploads and no locks.** Downloads go on, or clones of older commits would break.
+- **Off stops new uploads and new locks.** Downloads go on, or clones of older commits would break.
 - **`raw/` and archives have the pointer, `media/` has the file**, as with Forgejo and Gitea.
 - **The credential from SSH is encrypted, not stored:** for one repository, one direction, one key, 30 minutes. Rights are asked anew each time.
 - **Uploads have places of their own in the web server**, not among those of `http.exchanges` as planned: they need no process of Git, and git-lfs opens eight at once, which is too many for the 16 places of a small machine. Eight for one person, 24 in all.
-- **A push without git-lfs goes through a lock.** git-lfs asks before it pushes, and the server only keeps the list.
+- **A push without git-lfs ignores locks.** git-lfs checks them before pushing, and the server only keeps the list.
 - **Taking away the lock of somebody else** needs the right to administer the repository.
-- **The limit of an owner** counts each file once, not what others bring with merge requests, and never refuses a fork.
+- **The limit of an owner** counts each file once, not what others bring with merge requests, and never refuses a fork. A file that counts already can always be uploaded again, by those who may read a repository that has it. Others are told what they would be told of a new file.
 - **Backups have format 4.** Older versions of Blood Source cannot restore them.
 
 ### Languages (from phase 3)
@@ -318,7 +318,7 @@ Measured on 2026-12-27 with Git 2.56.1 and git-lfs 3.8.1: 40 images of 1 MB that
 
 Only the last one needs nothing from whoever types `git clone`. So:
 
-- **LFS server.** Built, see [LARGE-FILES.md](LARGE-FILES.md). Batch API with basic transfers, verify and locks, over HTTP and with `git-lfs-authenticate` over SSH. Downloads can resume. Size and SHA-256 are checked and the file is durable before an upload is confirmed. Files are stored once under their hash; that somebody else already uploaded a file is never told to those who may not read it. Unused files are kept for 30 days. Backup, restore, `backup verify`, `doctor` and crash tests cover them from the first day.
+- **LFS server.** Built, see [LARGE-FILES.md](LARGE-FILES.md). Batch API with basic transfers, verify and locks, over HTTP and with `git-lfs-authenticate` over SSH. Downloads can resume. Size and SHA-256 are checked and the file is durable before an upload is confirmed. Files are stored once under their hash; that somebody else already uploaded a file is never told to those who may not read it. Unused files stay for 30 days in their repository, and then for 30 days in the store. Backup, restore, `backup verify`, `doctor` and crash tests cover them from the first day.
 - **Ready-made setup.** When creating a repository, and later in its settings: "Keep images and other large files out of clones". It commits `.gitattributes` and, if wanted, `.lfsconfig`, and says in plain words what changes. Off by default, because without git-lfs people get pointers instead of files.
 - **Help when it is too late.** A push with large binary files in ordinary commits gets a short hint with the command that fixes it. A repository can set a limit above which such a push is refused. The settings show the largest files in history. Rewriting history is explained, and never done by the server.
 - **For agents.** One request gets one image, or a small preview of it, without a clone. Lists give size and type, so that an agent can choose. Images can be attached to issues and merge requests, so that screenshots need no commit.
@@ -481,7 +481,7 @@ From phase 4b:
 
 *Large files*
 - The pages do not show large files yet, and there is no page for their settings, locks and sizes.
-- Which files of a repository are the largest in its history, the limit for files in ordinary commits, and the paths under which a large file is found, are not there yet.
+- Not there yet: a list of the largest files in a repository's history, a size limit for ordinary commits, and the paths where each large file is used.
 - An unused file can be downloaded, but not deleted by hand before its time is over.
 - Locks are kept when a file is renamed or its branch is deleted. Someone has to take them away.
 - The clean-up runs in the server itself, in the lane for heavy work. It is meant to move to `blood-source worker`.
