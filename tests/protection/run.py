@@ -8,11 +8,16 @@ git and OpenSSH only.
 """
 
 import concurrent.futures
+import os
+import select
+import signal
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import stops  # noqa: E402
 from accounts import run as accounts  # noqa: E402
 from git.world import SSHD, World  # noqa: E402
 from repos.run import differences  # noqa: E402
@@ -641,6 +646,59 @@ class Signing(Case):
         w.ask("bob", "POST", f"{ONE}/pulls/{n}/merge", {"Do": "merge", "force_merge": True}, 200)
         w.check(made)
 
+    def test_killed_while_making_the_signing_key(self):
+        with tempfile.TemporaryDirectory(prefix="bs-sign-") as top:
+            w = World(Path(top), people=("bob",), ssh=False)
+            library = stops.build(w.top)
+            if not library:
+                self.assertNotIn("CI", os.environ)
+                self.skipTest("no C compiler")
+            # No server has run here yet. Stop before each file change up to the commit of the signing key.
+            before = w.data.rename(w.top / "before")
+            self.assertFalse((before / "secret-key").exists())
+            here = w.make(commits=0)
+            made = b"made a key to sign commits with"
+            for n in range(1, 1000):
+                accounts.shutil.copytree(before, w.data)
+                env = {"PATH": os.environ["PATH"], **stops.at(library, w.program(), n)}
+                with subprocess.Popen(w.command(), env=env, stderr=subprocess.PIPE) as process:
+                    log = bytearray()
+                    try:
+                        while made not in log:
+                            self.assertNotIn(b'"msg":"listening"', log, n)
+                            self.assertTrue(select.select([process.stderr], [], [], 60)[0], n)
+                            part = os.read(process.stderr.fileno(), 8192)
+                            if not part:
+                                break
+                            log.extend(part)
+                    finally:
+                        process.kill()
+                        process.wait()
+                    self.assertEqual(process.returncode, -signal.SIGKILL, (n, log[-1000:]))
+                key = w.data / "secret-key"
+                previous = key.read_bytes() if key.exists() else None
+                committed = w.query("SELECT public FROM signing_keys")
+                try:
+                    w.start()
+                    self.assertEqual((key.stat().st_mode & 0o777, key.stat().st_size), (0o600, 32))
+                    if previous is not None:
+                        self.assertTrue(key.read_bytes() == previous, n)
+                    self.assertFalse((w.data / "tmp/secret-key").exists())
+                    keys = w.query("SELECT public FROM signing_keys")
+                    self.assertEqual(len(keys), 1)
+                    if committed:
+                        self.assertEqual(keys, committed)
+                    w.create("tool", auto_init=True)
+                    sha = w.ask("bob", "GET", f"{ONE}/commits?limit=1")[0]["sha"]
+                    self.assertEqual(self.by_git(w, here, sha).returncode, 0, n)
+                finally:
+                    w.close()
+                if made in log:
+                    self.assertTrue(committed)
+                    return
+                accounts.shutil.rmtree(w.data)
+            self.fail("the first start never finished making its key")
+
     def test_the_key_of_the_server(self):
         w = self.world(ssh=False)
         made, here = self.tool(w)
@@ -673,6 +731,19 @@ class Signing(Case):
         for id in (old, new):
             self.assertIs(self.verification(w, id)["verified"], True)
             self.assertEqual(self.by_git(w, here, id).returncode, 0)
+
+        # An existing key that cannot be read is not a missing key.
+        w.server.stop()
+        key = w.data / "secret-key"
+        previous = key.read_bytes()
+        key.chmod(0)
+        try:
+            w.start()
+            self.assertIn("commits that the server makes are not signed", [p["msg"] for p in w.server.problems()])
+            self.assertEqual(len(keys()), 2)
+        finally:
+            key.chmod(0o600)
+        self.assertTrue(key.read_bytes() == previous)
 
         # Damaged, it is not replaced. Then nothing is signed, the log says so, and a branch that asks for it stays as it is.
         w.server.stop()
