@@ -235,10 +235,10 @@ test "nothing that a removed runner says counts" {
             assert bs.work.write({ tx => provide { sql.InTx(tx) } { end_jobs_of(r)? } })? == [p.job]
             assert shown(run)? == "a failure: lost" && checks(ONE)?.ends_with(" failure")
             assert (try finish(p.job, .Success, "{}", [], 0)).err() == over && shown(run)? == "a failure: lost"
-            // A server that was killed before it closed the log does so a minute after its start.
+            // A server that was killed before it closed the log does so a minute after its start, however long it was away.
             let open = sql"SELECT count(*) FROM jobs WHERE id = ${p.job} AND log_lines IS NULL"
             assert bs.work.number(open)? == 1
-            later(60)?
+            later(3 * 86_400)?
             assert bs.work.number(open)? == 0
         }
     }

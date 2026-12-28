@@ -41,8 +41,8 @@ priv fn keep_deadlines() needs { sql.Db, std.sys.Clock, bs.vcs.Engine, bs.logs.L
         if bs.vcs.Engine.is_halted() { return }
         bs.work.write({ tx => provide { sql.InTx(tx) } { if load_run(id)? is .Some(r) && r.approved_at is .None { cancel_run(r, "not-approved")? } } })?
     }
-    // A server that was killed may not have come to these. One whose file is broken is left alone after a day.
-    close_logs(bs.work.ids(sql"SELECT id FROM jobs WHERE state = 'done' AND log_lines IS NULL AND log_gone_at IS NULL AND finished_at > ${now - 86_400_000}
+    // A server that was killed may not have come to these.
+    close_logs(bs.work.ids(sql"SELECT id FROM jobs WHERE state = 'done' AND log_lines IS NULL AND log_gone_at IS NULL
         AND runner_id IN (SELECT id FROM runners WHERE deleted_at IS NOT NULL) ORDER BY +id LIMIT $MOST_AT_ONCE")?)
     // Every step asks for the next one, so this finds only what a mistake left behind.
     bs.work.write({ tx => provide { sql.InTx(tx) } {

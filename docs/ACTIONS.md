@@ -235,7 +235,7 @@ What stays: somebody who breaks out of the container, through a hole in the kern
 
 **The file.** One for each job, only ever added to. It begins with 32 bytes that name the job and hold a random salt. Each batch has a head with the number of its first line, how many there are, its length, and a checksum over the salt, the head and the lines. A batch that a crash cut short is cut off when the file is next opened, and nobody was told that it is there. Damage before the last whole batch is never cut: the lines after it stay readable, and the text says which are missing.
 
-**Room.** Lines are refused with 507 `disk-full` once less than 200 MB of the disk are free, as artifacts are, so that a job never takes the room of the repositories. What is being written to all logs at the same time counts together, and artifacts look again before each piece. The runner keeps them and sends them again. The end of a log is written all the same.
+**Room.** Lines are refused with 507 `disk-full` once less than 200 MB of the disk are free, as artifacts are, so that a job never takes the room of the repositories. What is being written to all logs at the same time counts together, and artifacts look again before each piece. The 200 MB are a margin and no exact line: pieces of artifacts and lines that are written in the same moment can take some MB of it. The runner keeps them and sends them again. The end of a log is written all the same.
 
 **Text.** Lines are stored as they came. They leave the server only through `bs.logs.plain`, or `bs.logs.coloured` for the web interface: no control characters, no sequences for terminals except colours, no characters that change the order of the text.
 
