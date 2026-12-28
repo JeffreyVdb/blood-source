@@ -60,6 +60,11 @@ test "whoever is offered a private repository gets nothing of it before acceptin
         let _ = expect(t, t.bob, "POST", "$vault/transfer", r#"{"new_owner":"carol"}"#, 201)?
         assert expect(t, t.carol, "POST", "$vault/transfer/accept", "", 202)?.contains("\"full_name\":\"carol/vault\"")
         let _ = expect(t, t.bob, "GET", "/api/v1/repos/carol/vault", "", 404)?
+        // A site administrator can answer for an organisation without getting its offers in the list.
+        let give = "/api/v1/repos/carol/vault/transfer"
+        let _ = expect(t, t.carol, "POST", give, r#"{"new_owner":"acme"}"#, 201)?
+        assert expect(t, t.ada, "GET", "$own/transfers", "", 200)? == "[]"
+        assert expect(t, t.ada, "POST", "$give/accept", "", 202)?.contains("\"full_name\":\"acme/vault\"")
         // One that is given at once is answered with 202, and only to teams that are there.
         let _ = expect(t, t.bob, "POST", "/api/v1/repos/bob/square/transfer", r#"{"new_owner":"acme","team_ids":[70]}"#, 422)?
         let _ = expect(t, t.bob, "POST", "/api/v1/repos/bob/square/transfer", r#"{"new_owner":"carol","team_ids":[70]}"#, 422)?
