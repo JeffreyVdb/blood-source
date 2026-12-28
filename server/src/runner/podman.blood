@@ -104,6 +104,17 @@ pub fn Podman.clean(p: Podman, job: Option<u64>, alive: Vec<u64>) -> Vec<str> ne
                 continue
             },
         }
+        let shared = false
+        // Another job can still be using the same namespace after our helper has stopped.
+        if kind.list[0] == "network" && routers.is_empty() && found != "" {
+            let running = p.call("Podman could not list running containers", ["ps", "--filter=label=$LABEL_OWNER=${p.owner}", "--format={{.Names}}"], 60_000) catch {
+                e => {
+                    wrong.push(e.what)
+                    continue
+                },
+            }
+            shared = running.trim() != ""
+        }
         let remove = kind.remove.clone()
         let count: u64 = 0
         for line in found.split("\n") {
@@ -125,7 +136,7 @@ pub fn Podman.clean(p: Podman, job: Option<u64>, alive: Vec<u64>) -> Vec<str> ne
                     continue
                 }
                 // While it is still known to Podman we can find its chains again after a crash.
-                if !routers.is_empty() {
+                if !routers.is_empty() || shared {
                     if (try p.drop_rules(parts[1])) is .Err(e) {
                         wrong.push(e.what)
                         continue

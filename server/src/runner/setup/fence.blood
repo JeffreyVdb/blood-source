@@ -32,8 +32,8 @@ pub fn raise(n: Names) -> (str, Vec<str>) needs { Host, copenssl.Sys } fails { T
     let notes: Vec<str> = []
     let servers = server_places(w.server)
     if servers.is_empty() && w.server != "" { notes.push("The address of ${w.server} cannot be found. If it is in a private network, jobs and the runner cannot reach it until this unit is reloaded.") }
-    let four = call("The routes of this machine cannot be read", ["ip", "-json", "route", "show", "table", "all"]) ?? ""
-    let six = call("The routes of this machine cannot be read", ["ip", "-6", "-json", "route", "show", "table", "all"]) ?? ""
+    let four = call("The routes of this machine cannot be read", ["ip", "-json", "route", "show", "table", "all"])?
+    let six = call("The routes of this machine cannot be read", ["ip", "-6", "-json", "route", "show", "table", "all"])?
     let (routers, devices) = read_routes(four)
     let (more, others) = read_routes(six)
     for r in more { if !routers.contains(r) { routers.push(r.clone()) } }
@@ -60,6 +60,7 @@ priv fn load(f: Fence, takes_any: bool) -> str needs { bs.system.Programs } fail
     let had = table_text(f.table)
     if had != "" && !takes_any && !is_table_ours(had) { fail foreign("the table \"inet ${f.table}\" of nftables") }
     let text = rules(f, table_handle(had))
+    if text.len() >= 131_072 { fail Trouble { what: "There are too many routes or addresses to pass all firewall rules to nft" } }
     let _ = call("The rules of the firewall cannot be loaded", ["nft", text.clone()])?
     let now = table_text(f.table)
     // The table and its three chains.
