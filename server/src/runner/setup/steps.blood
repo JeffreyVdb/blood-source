@@ -114,8 +114,12 @@ pub fn build(n: Names, mut w: Wanted, exe: str, ca_file: Option<str>) needs { Ch
     make_root(n)?
     for m in n.mounts() {
         make_disk(m, if m.directory == n.state() { state_size(w) } else { w.disk }, m.directory == n.state(), account)?
-        mount_disk(n, mut w, m, account)?
+        // Nobody can write here while nothing is mounted.
+        if !is_mounted(m.directory) { make_directory(m.directory, 0)? }
+        place(n, mut w, m.file, mount_text(m), 420)?
     }
+    let _ = call("systemd cannot read its units again", ["systemctl", "daemon-reload"])?
+    for m in n.mounts() { mount_disk(m, account)? }
     make_places(n, account)?
 
     say("Configuration in ${n.etc()}")
@@ -134,7 +138,7 @@ pub fn build(n: Names, mut w: Wanted, exe: str, ca_file: Option<str>) needs { Ch
     copy_program(n, exe)?
     Progress.reached("program")
     let _ = call("systemd cannot read its units again", ["systemctl", "daemon-reload"])?
-    let _ = call("The service cannot be enabled", ["systemctl", "--quiet", "enable", n.unit()])?
+    let _ = call("The service cannot be enabled", ["systemctl", "--quiet", "--no-reload", "enable", n.unit()])?
     Progress.reached("enabled")
 }
 
@@ -322,12 +326,8 @@ priv fn is_mounted(directory: str) -> bool needs { std.sys.Fs } {
     false
 }
 
-priv fn mount_disk(n: Names, mut w: Wanted, m: Mount, a: Account) needs { Change } fails { Trouble } {
-    // Nobody can write here while nothing is mounted.
-    if !is_mounted(m.directory) { make_directory(m.directory, 0)? }
-    place(n, mut w, m.file, mount_text(m), 420)?
-    let _ = call("systemd cannot read its units again", ["systemctl", "daemon-reload"])?
-    let _ = call("The disk for jobs cannot be mounted", ["systemctl", "--quiet", "enable", "--now", m.unit.clone()])?
+priv fn mount_disk(m: Mount, a: Account) needs { Change } fails { Trouble } {
+    let _ = call("The disk for jobs cannot be mounted", ["systemctl", "--quiet", "--no-reload", "enable", "--now", m.unit.clone()])?
     if !is_mounted(m.directory) { fail Trouble { what: "The disk for jobs is not mounted at ${m.directory}", next: "See: systemctl status '${m.unit}'" } }
     give(m.directory, a.uid, a.gid, 448)?
     Progress.reached("mounted ${m.directory}")
@@ -617,7 +617,7 @@ pub fn unbuild(n: Names) -> Vec<str> needs { Change } fails { Trouble } {
     // What stands still hears no request to stop.
     if is_free(w, n.slice_file()) && text_of("${n.group()}/cgroup.freeze").trim() == "1" { let _ = try write_control("${n.group()}/cgroup.kill", "1") }
     if is_free(w, n.unit_file()) {
-        if is_there(n.unit_file()) { let _ = does(["systemctl", "--quiet", "disable", n.unit()]) }
+        if is_there(n.unit_file()) { let _ = does(["systemctl", "--quiet", "--no-reload", "disable", n.unit()]) }
         Progress.reached("disabled")
         let _ = does(["systemctl", "stop", n.unit()], 120_000)
         Progress.reached("stopped")
@@ -633,7 +633,7 @@ pub fn unbuild(n: Names) -> Vec<str> needs { Change } fails { Trouble } {
     for path in [n.unit_file(), n.fence_file(), n.jobs_file()] { drop_file(w, path)? }
     for m in n.mounts() {
         if !is_free(w, m.file) { continue }
-        if is_there(m.file) { let _ = does(["systemctl", "--quiet", "disable", m.unit.clone()]) }
+        if is_there(m.file) { let _ = does(["systemctl", "--quiet", "--no-reload", "disable", m.unit.clone()]) }
         if is_mounted(m.directory) { let _ = call("The disk for jobs cannot be unmounted", ["systemctl", "stop", m.unit.clone()], 120_000)? }
         if is_mounted(m.directory) { fail Trouble { what: "${m.directory} is still mounted", next: "Look who uses it: sudo fuser --verbose --mount ${m.directory}" } }
         Progress.reached("unmounted ${m.directory}")
