@@ -217,20 +217,21 @@ priv layer Withdrawn: sql.Db needs { sql.Db, Meddling } {
 }
 
 test "whoever sees a release sees the files that it had then, wherever they ask" {
-    for way in 0i64..5 {
-        // More questions than any of them takes.
-        for n in 1i64..12 {
-            provide {
-                std.sys.Host, std.os.Libc, csqlite.Sys, bs.ops.Disk, bs.ops.Spaces.Live, bs.repositories.TestSecrets,
-                csqlite.Open("", .{ access: .Memory }), Pretend.Live, Underway.Live, bs.repositories.Locks.Live, bs.large.Traffic.Live(bs.large.Limits { keep_free: 0 }),
-            } {
-                let _ = sql.migrate(bs.store.migrations())?
-                add_repositories()?
-                provide { PretendGit, Shelves, Pushes.Live, bs.releases.Releases.Live(bs.store.Layout.new("/none"), bs.attachments.AssetLimits {}) } { add_release()? }
-                let _ = add_picture(1)?
-                let _ = sql"UPDATE attachments SET is_asset = 1".exec()?
-                let _ = sql"INSERT INTO attachment_uses (attachment_id, release_id, place, added_at) VALUES (1, 1, 'listed', 1)".exec()?
-                let _ = sql"UPDATE repositories SET is_private = 0 WHERE id = 1".exec()?
+    provide {
+        std.sys.Host, std.os.Libc, csqlite.Sys, bs.ops.Disk, bs.ops.Spaces.Live, bs.repositories.TestSecrets,
+        csqlite.Open("", .{ access: .Memory }), Pretend.Live, Underway.Live, bs.repositories.Locks.Live, bs.large.Traffic.Live(bs.large.Limits { keep_free: 0 }),
+    } {
+        let _ = sql.migrate(bs.store.migrations())?
+        add_repositories()?
+        provide { PretendGit, Shelves, Pushes.Live, bs.releases.Releases.Live(bs.store.Layout.new("/none"), bs.attachments.AssetLimits {}) } { add_release()? }
+        let _ = add_picture(1)?
+        let _ = sql"UPDATE attachments SET is_asset = 1".exec()?
+        let _ = sql"INSERT INTO attachment_uses (attachment_id, release_id, place, added_at) VALUES (1, 1, 'listed', 1)".exec()?
+        let _ = sql"UPDATE repositories SET is_private = 0 WHERE id = 1".exec()?
+        for way in 0i64..5 {
+            // More questions than any of them takes.
+            for n in 1i64..12 {
+                sql.Db.exec_script("UPDATE releases SET is_draft = 0, published_at = 1, title = '' WHERE id = 1; UPDATE attachments SET name = 'p1' WHERE id = 1;")?
                 provide { Meddling.After(n) } { provide { Withdrawn } { provide { bs.releases.Releases.Live(bs.store.Layout.new("/none"), bs.attachments.AssetLimits {}) } {
                     let who = bs.access.Subject.Stranger
                     let found: Vec<bs.releases.Release> = match way {
