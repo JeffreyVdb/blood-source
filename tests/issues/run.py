@@ -271,13 +271,48 @@ class Issues(Case):
     def test_what_is_not_there_yet(self):
         self.open("one")
         c = self.ask("bob", "POST", f"{ONE}/issues/1/comments", {"body": "x"}, 201)["id"]
-        for path in [f"{ONE}/issues/1/{what}" for what in ("assets", "blocks", "dependencies", "subscriptions", "times")] + [f"{ONE}/issues/comments/{c}/assets", f"{ONE}/times"]:
+        for path in [f"{ONE}/issues/1/{what}" for what in ("assets", "subscriptions", "times")] + [f"{ONE}/issues/comments/{c}/assets", f"{ONE}/times"]:
             self.assertEqual(self.ask("bob", "GET", path), [])
         self.assertFalse(self.ask("bob", "GET", f"{ONE}/issues/1/subscriptions/check", shape="WatchInfo")["subscribed"])
         self.ask("bob", "GET", f"{ONE}/issues/1/assets/1", want=404)
-        for method, path, body in [("POST", "dependencies", {"index": 1}), ("POST", "stopwatch/start", None), ("POST", "times", {"time": 5}), ("PUT", "subscriptions/bob", None), ("POST", "assets", b"x")]:
+        for method, path, body in [("POST", "stopwatch/start", None), ("POST", "times", {"time": 5}), ("PUT", "subscriptions/bob", None), ("POST", "assets", b"x")]:
             self.assertEqual(self.ask("bob", method, f"{ONE}/issues/1/{path}", body, 422)["code"], "not-possible-yet")
         self.ask("bob", "GET", f"{ONE}/issues/9/assets", want=404)
+
+
+    def test_what_waits_for_what(self):
+        self.open("roof")
+        self.open("walls")
+        self.create("other")
+        self.open("ground", repo="repos/bob/other")
+        numbers = lambda path, who="bob": [(i["repository"]["full_name"], i["number"]) for i in self.ask(who, "GET", f"{ONE}/issues/{path}", shape=["Issue"])]
+        self.assertEqual(self.ask("bob", "POST", f"{ONE}/issues/1/dependencies", {"index": 2, "owner": "bob", "repo": "tool"}, 201, "Issue")["number"], 1)
+        self.ask("bob", "POST", f"{ONE}/issues/1/dependencies", {"index": 1, "owner": "bob", "repo": "other"}, 201)
+        self.assertEqual((numbers("1/dependencies"), numbers("2/blocks"), numbers("2/dependencies")), ([("bob/tool", 2), ("bob/other", 1)], [("bob/tool", 1)], []))
+        self.ask("bob", "GET", f"{ONE}/issues/1/dependencies?limit=1&page=2")
+        self.assertEqual(self.headers["X-Total-Count"], "2")
+        self.assertEqual(self.ask("bob", "POST", f"{ONE}/issues/1/blocks", {"index": 2}, 422)["code"], "dependency-circle")
+        self.assertEqual(self.ask("bob", "POST", f"{ONE}/issues/2/blocks", {"index": 1}, 409)["code"], "dependency-there")
+        for body in ({}, {"index": 9}, {"index": 1, "owner": "bob", "repo": "never"}):
+            self.ask("bob", "POST", f"{ONE}/issues/1/dependencies", body, 404 if body else 422)
+        events = self.ask(None, "GET", f"{ONE}/issues/1/timeline", shape=["TimelineComment"])
+        self.assertEqual([(e["type"], e["dependent_issue"]["title"], e["ref_issue"]) for e in events], [("add_dependency", "walls", None), ("add_dependency", "ground", None)])
+
+        no = self.ask("bob", "PATCH", f"{ONE}/issues/1", {"state": "closed"}, 412)
+        self.assertEqual((no["code"], no["values"]), ("dependencies-open", {"count": 2}))
+        self.ask("bob", "PATCH", f"{ONE}/issues/2", {"state": "closed"}, 201)
+        # What is made private from now on is not told of any more, and holds back only those who see it.
+        self.ask("bob", "PUT", f"{ONE}/collaborators/erin", {"permission": "write"}, 204)
+        self.ask("bob", "PATCH", "repos/bob/other", {"private": True})
+        self.assertEqual((numbers("1/dependencies", "erin"), len(self.ask("erin", "GET", f"{ONE}/issues/1/timeline"))), ([("bob/tool", 2)], 1))
+        self.assertEqual(self.ask("bob", "PATCH", f"{ONE}/issues/1", {"state": "closed"}, 412)["values"], {"count": 1})
+        self.ask("erin", "PATCH", f"{ONE}/issues/1", {"state": "closed"}, 201)
+
+        self.ask("bob", "DELETE", f"{ONE}/issues/1/dependencies", {"index": 2}, 201)
+        self.assertEqual(numbers("1/dependencies"), [("bob/other", 1)])
+        self.ask("bob", "PATCH", ONE, {"internal_tracker": {"enable_issue_dependencies": False}})
+        self.ask("bob", "GET", f"{ONE}/issues/1/dependencies", want=404)
+        self.assertFalse(self.ask("bob", "GET", ONE)["internal_tracker"]["enable_issue_dependencies"])
 
 
 class Settings(Case):
@@ -290,7 +325,8 @@ class Settings(Case):
         self.assertEqual([made[k] for k in ("default_merge_style", "default_update_style", "projects_mode", "issues_creation_restriction", "pull_requests_creation_restriction")],
                          ["merge", "merge", "repo", "reader", "reader"])
         self.assertEqual([made[k] for k in ("branch_count", "default_target_branch", "licenses", "squash_merge_commit_message", "mirror_last_sync_at")], [0, "", None, "", "0001-01-01T00:00:00Z"])
-        self.assertFalse(any(made["internal_tracker"][k] for k in ("enable_time_tracker", "enable_issue_dependencies", "allow_only_contributors_to_track_time")))
+        self.assertEqual({k: made["internal_tracker"][k] for k in ("enable_time_tracker", "enable_issue_dependencies", "allow_only_contributors_to_track_time")},
+                         {"enable_time_tracker": False, "enable_issue_dependencies": True, "allow_only_contributors_to_track_time": False})
 
         turn = {k: False for k in on if k not in ("allow_merge_update", "has_code", "allow_squash_merge", "has_issues")} | {k: True for k in off if "wiki" not in k}
         turn |= {"default_merge_style": "squash", "description": "new"}
@@ -303,7 +339,7 @@ class Settings(Case):
                            ({"default_update_style": "rebase"}, "update-method-off"), ({"default_update_style": "x"}, "bad-update-style"), ({"has_code": False}, "not-possible-yet"),
                            ({"allow_merge_update": False}, "not-possible-yet"), ({"projects_mode": "all"}, "not-possible-yet"), ({"squash_merge_commit_message": "x"}, "not-possible-yet"),
                            ({"pull_requests_creation_restriction": "writer"}, "not-possible-yet"), ({"internal_tracker": {"enable_time_tracker": True}}, "not-possible-yet"),
-                           ({"internal_tracker": {"enable_issue_dependencies": True}}, "not-possible-yet"), ({"external_tracker": {"external_tracker_url": "x"}}, "not-possible-yet"),
+                           ({"external_tracker": {"external_tracker_url": "x"}}, "not-possible-yet"),
                            ({"has_wiki": True}, "not-there-yet"), ({"globally_editable_wiki": True}, "not-there-yet"), ({"mirror_token": "x"}, "no-mirrors"), ({"has_packages": True}, "not-there-yet")]:
             self.assertEqual(self.ask("bob", "PATCH", ONE, {**body, "description": "lost", "has_projects": True}, 422)["code"], code, body)
         self.assertEqual(self.ask("bob", "GET", ONE), changed)

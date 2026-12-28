@@ -557,6 +557,37 @@ def closing_issues(w):
     p.check()
 
 
+def waiting_for_others(w):
+    """A merge request that depends on others is merged after them, and by itself as soon as the last one is closed."""
+    p = Place(w, "waits")
+    for branch in ("one", "two", "three"):
+        p.write(branch, {branch: "x\n"}, push=True)
+        p.open(branch)
+    issue = w.ask("bob", "POST", f"{p.path}/issues", {"title": "i"}, 201)["number"]
+    for number in (2, issue):
+        p.ask("POST", "issues/1/dependencies", {"index": number}, 201)
+    wait(lambda: w.query("SELECT count(*) FROM merge_requests WHERE checked_result = 'clean'") == [(3,)])
+    # Closing is no way around it, and merging waits like for a check.
+    assert p.ask("PATCH", "pulls/1", {"state": "closed"}, 412)["code"] == "dependencies-open"
+    no = p.merge(1, want=405)
+    assert no["code"] == "dependencies-open" and no["values"] == {"count": 2}, no
+    p.merge(1, "squash", want=201, merge_when_checks_succeed=True)
+    p.merge(2)
+    wait(lambda: followed(w))
+    assert not p.pull(1)["merged"]
+    p.ask("PATCH", f"issues/{issue}", {"state": "closed"}, 201)
+    wait(lambda: p.pull(1)["merged"])
+    # A text that closes an issue does not close one that still waits.
+    p.ask("PATCH", f"issues/{issue}", {"state": "open"}, 201)
+    other = w.ask("bob", "POST", f"{p.path}/issues", {"title": "o"}, 201)["number"]
+    p.ask("POST", f"issues/{issue}/dependencies", {"index": other}, 201)
+    p.ask("PATCH", "pulls/3", {"body": f"closes #{issue}"}, 201)
+    p.merge(3)
+    wait(lambda: followed(w))
+    assert w.ask("bob", "GET", f"{p.path}/issues/{issue}")["state"] == "open"
+    p.check()
+
+
 # Forks, and what others may know and do
 
 
@@ -1443,7 +1474,7 @@ def main():
     if not SSHD:
         sys.exit("This test needs sshd: install openssh-server.")
     tests = [*both_formats(every_method), *both_formats(what_git_refuses), *both_formats(blanks_can_be_ignored), *both_formats(races)]
-    tests += [(t.__name__, t) for t in (opening, lists_and_reading, following, branches, merged_by_hand, closing_issues, forks, blanks_change_during_a_look,
+    tests += [(t.__name__, t) for t in (opening, lists_and_reading, following, branches, merged_by_hand, closing_issues, waiting_for_others, forks, blanks_change_during_a_look,
                                         nobody_gives_away_what_is_not_theirs,
                                         strangers_learn_nothing, automatically, nothing_changes_during_a_merge, taken_back_in_time,
                                         earlier_heads_come_back, deleted_for_good, a_killed_server_still_merges_by_itself,

@@ -1,0 +1,117 @@
+/// What waits for what. An issue or merge request that depends on others is not done before they are closed.
+///
+/// What somebody may not read is not there for them: it is in no list, it is not counted, and it does not keep
+/// them from closing or merging. Anything else would tell them that there is something hidden.
+namespace bs.issues
+
+/// How many others one can wait for, and how many can wait for one, as far as whoever adds one sees them.
+pub const MOST_LINKS: u64 = 100
+
+/// Those of `ids` that `who` may read, seen from the repository of `p`.
+priv fn seen_from(p: Place, ids: Vec<i64>) -> Vec<i64> needs { sql.Db } fails { bs.work.Failure } {
+    if ids.is_empty() { return [] }
+    // The token of a job reads issues and merge requests of its own repository by different rights.
+    let here = bs.work.ids(sql"SELECT i.id FROM issues i WHERE i.id IN ${among(ids)} AND i.repository_id = ${p.repository.id} AND i.deleted_at IS NULL AND ${kinds(p)}")?
+    let elsewhere = visible_among(p.who, ids)?
+    [id for id in ids if here.contains(id) || elsewhere.contains(id)]
+}
+
+/// The numbers of the rows at the other end, whoever may read them.
+priv fn other_ends(issue: i64, way: Link) -> Vec<i64> needs { sql.Db } fails { bs.work.Failure } {
+    match way {
+        .WaitsFor => bs.work.ids(sql"SELECT blocker_id AS id FROM issue_dependencies WHERE issue_id = $issue ORDER BY created_at, blocker_id")?,
+        .Blocks => bs.work.ids(sql"SELECT issue_id AS id FROM issue_dependencies WHERE blocker_id = $issue ORDER BY created_at, issue_id")?,
+    }
+}
+
+priv fn list_linked(who: bs.access.Subject, repository: i64, number: i64, way: Link) -> Vec<Issue> needs { sql.Db } fails { bs.work.Failure } {
+    let p = enter(who, repository)?
+    let c = p.find(number, false)?
+    if !p.settings.has_dependencies { fail bs.work.Failure.NotFound }
+    load_many(seen_from(p, other_ends(c.id, way)?)?)?
+}
+
+/// The open ones that `who` has to wait for before this one is done. Empty if the repository has no dependencies.
+/// Asks for no other rights.
+pub fn open_blockers(who: bs.access.Subject, issue: i64) -> Vec<i64> needs { sql.Db } fails { bs.work.Failure } {
+    let open = bs.work.ids(sql"SELECT d.blocker_id AS id FROM issue_dependencies d JOIN issues b ON b.id = d.blocker_id
+        JOIN issues i ON i.id = d.issue_id LEFT JOIN repository_settings s ON s.repository_id = i.repository_id
+        WHERE d.issue_id = $issue AND b.closed_at IS NULL AND b.deleted_at IS NULL AND COALESCE(s.has_dependencies, 1) = 1")?
+    if open.is_empty() { return [] }
+    seen_from(enter(who, core(issue)?.repository_id)?, open)?
+}
+
+/// Fails if it cannot be closed as done yet.
+pub fn check_ready(who: bs.access.Subject, issue: i64) needs { sql.Db } fails { bs.work.Failure } {
+    let open = open_blockers(who, issue)?.len()
+    if open > 0 { fail bs.work.Failure.Conflict(.DependenciesOpen { count: open.to_i64() }) }
+}
+
+priv fn link_in(who: bs.access.Subject, repository: i64, number: i64, way: Link, other: Spotted, is_there: bool) -> Issue needs {
+    sql.Db, std.sys.Clock,
+} fails { bs.work.Failure } {
+    let p = enter(who, repository)?
+    let c = p.find(number, false)?
+    if !p.settings.has_dependencies { fail bs.work.Failure.NotFound }
+    let there = enter(who, other.repository)?
+    let o = there.find(other.number, false)?
+    let (waiting, blocker, home) = match way { .WaitsFor => (c.clone(), o, p), .Blocks => (o, c.clone(), there) }
+    if !home.settings.has_dependencies { fail bs.work.Failure.NotFound }
+    home.require_on(waiting.is_merge, .ManageIssues)?
+    let by = who.account_id()
+    let has = other_ends(waiting.id, .WaitsFor)?.contains(blocker.id)
+    if has == is_there { fail if is_there { bs.work.Failure.Conflict(.DependencyThere) } else { bs.work.Failure.NotFound } }
+    if is_there {
+        if waiting.id == blocker.id || leads_to(home, blocker.id, waiting.id)? { fail bs.work.Failure.Bad(.DependencyCircle) }
+        if seen_from(home, other_ends(waiting.id, .WaitsFor)?)?.len() >= MOST_LINKS || seen_from(home, other_ends(blocker.id, .Blocks)?)?.len() >= MOST_LINKS {
+            fail bs.work.Failure.Forbidden(.TooMany { what: .Dependencies, most: MOST_LINKS })
+        }
+        let _ = bs.work.run(sql"INSERT INTO issue_dependencies (issue_id, blocker_id, created_by, created_at) VALUES (${waiting.id}, ${blocker.id}, $by, ${bs.db.now()})")?
+    } else {
+        let _ = bs.work.run(sql"DELETE FROM issue_dependencies WHERE issue_id = ${waiting.id} AND blocker_id = ${blocker.id}")?
+    }
+    note_link(waiting, blocker, if is_there { "dependency-added" } else { "dependency-removed" }, by)?
+    note_link(blocker, waiting, if is_there { "blocks-added" } else { "blocks-removed" }, by)?
+    bs.merges.look_again(waiting.id)?
+    load(c.id)?
+}
+
+/// An entry in the timeline of `c` about the link to `other`. If that is in another repository, `c` does not count as
+/// changed: somebody who may not read the other one would see that something happened, and not what.
+priv fn note_link(c: Core, other: Core, kind: str, by: Option<i64>) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let detail = detail_of([("issue", std.json.Value.from_i64(other.id))])
+    if other.repository_id == c.repository_id { let _ = note(c.id, kind, by, detail)? } else {
+        let now = bs.db.now()
+        let _ = bs.work.run(sql"INSERT INTO timeline (issue_id, kind, actor_id, detail, created_at, updated_at) VALUES (${c.id}, $kind, $by, $detail, $now, $now)")?
+    }
+}
+
+/// Whether `from` waits for `to`, itself or through others that `p.who` may read. A chain through something hidden is
+/// not found: to refuse the link would tell that there is one. Whoever sees all of such a circle can open it.
+priv fn leads_to(p: Place, from: i64, to: i64) -> bool needs { sql.Db } fails { bs.work.Failure } {
+    let seen: Set<i64> = Set.new()
+    let _ = seen.insert(from)
+    let edge: Vec<i64> = [from]
+    while !edge.is_empty() {
+        let next = bs.work.ids(sql"SELECT DISTINCT blocker_id AS id FROM issue_dependencies WHERE issue_id IN ${among(edge)}")?
+        if next.contains(to) { return true }
+        // In portions, because a query takes only so many values.
+        let fresh = [id for id in next if seen.insert(id)]
+        edge = []
+        for i in 0..(fresh.len() + 499) / 500 {
+            // slice: the end is never more than there are.
+            for id in seen_from(p, fresh[i * 500..std.num.min((i + 1) * 500, fresh.len())].to_vec())? { edge.push(id) }
+        }
+        if edge.len() > 500 { fail bs.work.Failure.Forbidden(.TooMany { what: .Dependencies, most: MOST_LINKS }) }
+    }
+    false
+}
+
+/// The condition that an entry `t` of the timeline is not about a link to something that `who` may not read. `p` is where
+/// the issue is.
+priv fn is_link_seen(p: Place) -> sql.Query {
+    sql"(t.kind NOT IN ('dependency-added', 'dependency-removed', 'blocks-added', 'blocks-removed') OR EXISTS (
+        SELECT 1 FROM issues i JOIN repositories r ON r.id = i.repository_id LEFT JOIN repository_settings s ON s.repository_id = r.id
+        WHERE i.id = t.detail ->> 'issue' AND i.deleted_at IS NULL AND ((r.id = ${p.repository.id} AND ${kinds(p)})
+            OR (${kinds_anywhere()} AND ${bs.access.repositories_with_visible_issues(p.who)}))))"
+}

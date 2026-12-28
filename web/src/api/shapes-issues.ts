@@ -160,8 +160,16 @@ export interface TimelineData {
   parts: { part: number; items: TimelineEntry[] }[];
 }
 
+/** What this one waits for, and what waits for it. Only what whoever asks may read. */
+export interface Links {
+  waits_for: IssueLine[];
+  blocks: IssueLine[];
+}
+
 /** `/{owner}/{repo}/issues/{number}` */
 export interface IssueData extends OfRepo {
+  /** Nothing if the repository does without dependencies. */
+  links: Links | null;
   issue: IssueLine;
   text: Text;
   closed: { at: string; by: Someone; reason: CloseReason | null } | null;

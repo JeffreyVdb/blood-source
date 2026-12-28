@@ -15,6 +15,7 @@ import { TextShape } from '../../design/Shape';
 import { changeIn, forgejo, ours } from '../discussion/api';
 import { CommentForm, type Commenting } from '../discussion/CommentForm';
 import { lockReason } from '../discussion/EventLine';
+import { Dependencies } from '../discussion/Dependencies';
 import { Facts, type FactChange } from '../discussion/Facts';
 import type { Writing } from '../discussion/MarkdownEditor';
 import { TextCard } from '../discussion/TextCard';
@@ -135,6 +136,12 @@ function Merge(props: { data: MergeData }) {
             open={merge().state === 'open'}
             onChange={changeFact}
             list="pulls"
+          />
+          <Dependencies
+            repo={repo()}
+            number={merge().number}
+            links={props.data.links}
+            may={may().manage}
           />
         </aside>
         <div class="issue-main">

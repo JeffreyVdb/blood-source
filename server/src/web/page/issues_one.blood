@@ -161,7 +161,20 @@ priv struct IssuePage {
     page: str, repo: bs.web.page.RepoShape, issue: IssueLine, text: TextShape, closed: Option<ClosedShape>,
     /// Why nobody but writers can comment. Nothing if it is not locked.
     locked: Option<str>,
-    pinned: bool, may: MayWithOne, timeline: TimelineShape,
+    pinned: bool, may: MayWithOne, timeline: TimelineShape, links: Option<LinksShape>,
+}
+
+/// What this one waits for, and what waits for it, as far as whoever asks may read them. See [[bs.issues.Link]].
+@derive(std.Json)
+pub struct LinksShape { pub waits_for: Vec<IssueLine>, pub blocks: Vec<IssueLine> }
+
+/// Nothing if the repository does without dependencies.
+pub fn links_of(at: bs.web.At, i: bs.issues.Issue) -> Option<LinksShape> needs { bs.web.Services } fails { bs.web.Refusal } {
+    let found = try bs.issues.Issues.linked(at.who, at.it.id, i.number, .WaitsFor)
+    if found is .Err(.NotFound) { return .None }
+    let waits_for = bs.web.from_work(move found)?
+    let blocks = bs.web.from_work(try bs.issues.Issues.linked(at.who, at.it.id, i.number, .Blocks))?
+    .Some(LinksShape { waits_for: issue_lines(waits_for)?, blocks: issue_lines(blocks)? })
 }
 
 priv fn one_issue(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
@@ -181,7 +194,7 @@ priv fn one_issue(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.
     let lines = issue_lines([i.clone()])?
     bs.web.page.reply(mut call, IssuePage {
         page: "issue", repo: s.repo, issue: lines[0].clone(), text, closed, locked: if is_locked { .Some(i.lock_reason.clone()) } else { .None },
-        pinned: i.pinned is .Some(_), timeline,
+        pinned: i.pinned is .Some(_), timeline, links: links_of(s.at, i)?,
         may: MayWithOne {
             comment: may_discuss && (!is_locked || may_manage), react: may_discuss, change: may_manage || (may_discuss && s.at.who.account_id() == .Some(i.author)),
             manage: may_manage, delete: s.at.may(.AdminRepository),

@@ -78,6 +78,8 @@ A **`File`** says what it is in `what`. Only `text` and `pointer` have `code`. A
 | `/issues/...`, `/labels`, `/milestones` | `issues` and others | [Issues, labels and milestones](#issues-labels-and-milestones) |
 | `/settings/...` | `settings` | `section`, `sections`, and what the section shows: see [Settings](#settings-and-administration) |
 
+An issue and a merge request have `links: { waits_for: IssueLine[], blocks: IssueLine[] }`, or `null` if the repository does without dependencies. Only what whoever asks may read is in them.
+
 The pages outside repositories are [below](#people-organisations-and-exploring), and settings and administration have [their own part](#settings-and-administration).
 
 `repo.has` says which parts a repository has: `issues`, `merge_requests`, `board`. The tab of the board is there only with `board`, and the address answers 404 without it.

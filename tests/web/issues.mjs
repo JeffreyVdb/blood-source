@@ -335,6 +335,43 @@ describe("one issue", { concurrency: 4 }, () => {
   );
 
   inPage(
+    "waits for others, which are added and taken away",
+    { who: "ada" },
+    async (page) => {
+      const number = await open("ada", "Fill the tank");
+      const first = await open("ada", "Find the leak");
+      await visit(page, `${HOME}/issues/${number}`);
+      const facts = page.locator(".more-facts");
+      const add = button(page, "Add what this waits for");
+      const field = page.getByRole("combobox", {
+        name: "Number, title or address",
+      });
+      await add.click();
+      await field.fill("the leak");
+      await page.keyboard.press("Enter");
+      await says(page, /This is no number/);
+      await field.fill(`#${first} Find the leak`);
+      await page.keyboard.press("Enter");
+      await facts.getByRole("link", { name: /Find the leak/ }).waitFor();
+      await says(page, /made this wait for/);
+
+      // It cannot be closed as done now, and says why.
+      await button(page, "Close the issue").click();
+      await page.getByRole("button", { name: /^As done/ }).click();
+      await says(page, /This waits for 1 other that is open/);
+
+      await visit(page, `${HOME}/issues/${first}`);
+      await facts.getByRole("link", { name: /Fill the tank/ }).waitFor();
+      await button(page, "Remove “Fill the tank”").click();
+      await says(page, /no longer made/);
+      await until(
+        () => api("ada", "GET", `${API}/issues/${number}/dependencies`),
+        (all) => all.length === 0,
+      );
+    },
+  );
+
+  inPage(
     "has boxes that can be ticked, also by keyboard",
     { who: "bo" },
     async (page) => {

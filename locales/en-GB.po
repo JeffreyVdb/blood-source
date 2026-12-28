@@ -2252,6 +2252,28 @@ msgctxt "errors.merged-stays"
 msgid "This merge request was merged. It cannot be closed, opened again or deleted."
 msgstr ""
 
+#. An issue or merge request cannot be closed or merged yet. {count} is how many others it waits for.
+msgctxt "errors.dependencies-open"
+msgid "This waits for {count} other that is open. Close that first."
+msgid_plural "This waits for {count} others that are open. Close those first."
+msgstr[0] ""
+msgstr[1] ""
+
+#. One of two issues or merge requests was to wait for the other.
+msgctxt "errors.dependency-there"
+msgid "One of these waits for the other already."
+msgstr ""
+
+#. One of two issues or merge requests was to wait for the other.
+msgctxt "errors.dependency-circle"
+msgid "These would wait for each other, and nobody could close any of them."
+msgstr ""
+
+#. {most} is a number.
+msgctxt "errors.too-many.dependencies"
+msgid "One can wait for at most {most} others, and at most {most} can wait for one."
+msgstr ""
+
 msgctxt "errors.method-not-allowed"
 msgid "This HTTP method is not allowed for this address."
 msgstr ""
@@ -8174,6 +8196,26 @@ msgctxt "events.mentionedInIssue"
 msgid "<person/> mentioned this in <issue/> <time/>"
 msgstr ""
 
+#. In a timeline. <person/> did it, <time/> is how long ago. <issue/> is a link to an issue or merge request that has to be closed first.
+msgctxt "events.waitsFor"
+msgid "<person/> made this wait for <issue/> <time/>"
+msgstr ""
+
+#. In a timeline, as events.waitsFor.
+msgctxt "events.waitsNoMore"
+msgid "<person/> no longer made this wait for <issue/> <time/>"
+msgstr ""
+
+#. In a timeline, as events.waitsFor. <issue/> cannot be closed before this one.
+msgctxt "events.blocks"
+msgid "<person/> made <issue/> wait for this <time/>"
+msgstr ""
+
+#. In a timeline, as events.waitsFor.
+msgctxt "events.blocksNoMore"
+msgid "<person/> no longer made <issue/> wait for this <time/>"
+msgstr ""
+
 #. In the timeline of an issue or merge request. <person/> did it, <time/> is how long ago. <commit/> is a link to a commit.
 msgctxt "events.mentionedInCommit"
 msgid "<person/> mentioned this in the commit <commit/> <time/>"
@@ -8401,6 +8443,51 @@ msgstr ""
 #. In an empty list.
 msgctxt "facts.nobodyToAssign"
 msgid "Nobody can be assigned here."
+msgstr ""
+
+#. Heading above the issues and merge requests that have to be closed before this one.
+msgctxt "facts.waitsFor"
+msgid "Waits for"
+msgstr ""
+
+#. Heading above the issues and merge requests that cannot be closed before this one.
+msgctxt "facts.blocks"
+msgid "Blocks"
+msgstr ""
+
+#. On a button with an icon.
+msgctxt "facts.addWaitsFor"
+msgid "Add what this waits for"
+msgstr ""
+
+#. On a button with an icon.
+msgctxt "facts.addBlocks"
+msgid "Add what waits for this"
+msgstr ""
+
+#. Name of a field for an issue or merge request.
+msgctxt "facts.whichOne"
+msgid "Number, title or address"
+msgstr ""
+
+#. About facts.whichOne. The code is how people write the number of an issue in another repository.
+msgctxt "facts.whichOneHint"
+msgid "One in another repository is <code>owner/name#12</code>."
+msgstr ""
+
+#. Something in facts.whichOne that means no issue.
+msgctxt "facts.noNumber"
+msgid "This is no number of an issue or merge request, and no address of one."
+msgstr ""
+
+#. On a button.
+msgctxt "facts.add"
+msgid "Add"
+msgstr ""
+
+#. On a button with an icon beside an issue. {title} is its title.
+msgctxt "facts.removeLink"
+msgid "Remove “{title}”"
 msgstr ""
 
 #. Title of the page while it loads.
@@ -9425,6 +9512,16 @@ msgstr ""
 
 msgctxt "repository-settings.boardHint"
 msgid "Shows issues and merge requests in columns, by how far they are."
+msgstr ""
+
+#. A switch.
+msgctxt "repository-settings.dependencies"
+msgid "Dependencies"
+msgstr ""
+
+#. About repository-settings.dependencies.
+msgctxt "repository-settings.dependenciesHint"
+msgid "An issue or merge request can wait for others. It cannot be closed as done or merged before they are closed."
 msgstr ""
 
 msgctxt "repository-settings.savedParts"
@@ -11021,6 +11118,13 @@ msgstr ""
 msgctxt "merging.protectedFiles"
 msgid "It changes {count} file that nobody may change:"
 msgid_plural "It changes {count} files that nobody may change:"
+msgstr[0] ""
+msgstr[1] ""
+
+#. {count} is how many issues or merge requests have to be closed first.
+msgctxt "merging.waitsForOthers"
+msgid "It waits for {count} other that is open."
+msgid_plural "It waits for {count} others that are open."
 msgstr[0] ""
 msgstr[1] ""
 

@@ -68,6 +68,11 @@ class Briefs(Case):
         self.assertEqual((brief["title"], brief["state"], brief["author"]), ("It breaks", "open", "bob"))
         self.assertEqual((brief["open"]["tasks"], brief["open"]["tasks_done"]), (["mended"], 1))
         self.assertEqual([(m["number"], m["title"], m["closes"]) for m in brief["open"]["merge_requests"]], [(2, "Mend it", True)])
+        self.assertEqual(brief["open"]["waits_for"], [])
+        first = self.ask("bob", "POST", f"{path}/issues", {"title": "Find out why"}, 201)["number"]
+        self.ask("bob", "POST", f"{path}/issues/1/dependencies", {"index": first}, 201)
+        waits = self.own("dave", f"{path}/issues/1/brief")["open"]["waits_for"]
+        self.assertEqual([(w["number"], w["title"], w["merge_request"]) for w in waits], [(first, "Find out why", False)])
         # The last page is the one that is read first, and the answer says that there is more.
         talk = brief["comments"]
         self.assertEqual((talk["total"], talk["pages"]), (25, 2))

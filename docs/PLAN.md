@@ -174,6 +174,11 @@ How the parts work together is in [ISSUES-AND-MERGE-REQUESTS.md](ISSUES-AND-MERG
 
 ### Decided in phase 4b
 
+*Dependencies*, see [Issues and merge requests](ISSUES-AND-MERGE-REQUESTS.md#issues)
+
+- **What somebody may not read neither shows nor holds them back.** Forgejo and Gitea show a placeholder and refuse to close. That tells that something hidden is there. The price is that somebody can close what waits for something they do not know of.
+- **On for every repository, also for those that were there before,** as with both servers. Without a dependency it changes nothing.
+
 *The worker*, as planned in [Scheduled and background work](#scheduled-and-background-work). [BACKGROUND-WORK.md](BACKGROUND-WORK.md#the-worker) says how it works.
 
 - **A job is a directory, and its state is what is in it.** No table and no message carries it, so the server and the worker can end and begin again in any order, also with different versions.
@@ -487,7 +492,7 @@ From phase 4:
 - Searching the texts of 10,000 issues took 14 to 15 ms, and the goal was 10.
 - Two comments with the same headings on one page have the same ids for them, so a link to a heading finds the first.
 - A closing word in a merge request does nothing if nobody knows who merged, for example after a push with a deploy key.
-- Dependencies between issues, time tracking and an external tracker are for phase 4b.
+- Time tracking and an external tracker are for phase 4b.
 
 *Merge requests*
 - With "dismiss old approvals", an approval of an earlier commit stops to count, but it is not shown as dismissed.

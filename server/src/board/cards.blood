@@ -25,7 +25,10 @@ priv fn place_card(who: bs.access.Subject, repository: i64, which: Which, to: Mo
     let spot = spot_for(repository, column.id, issue.id, to, has)?
     put_card(issue.id, column.id, spot)?
     let closed = issue.is_closed
-    if column.is_done && !issue.is_closed && !issue.is_merge { closed = bs.issues.close(issue.id, .Some(bs.work.doer(who)?), .Done, .Hand)? }
+    if column.is_done && !issue.is_closed && !issue.is_merge {
+        bs.issues.check_ready(who, issue.id)?
+        closed = bs.issues.close(issue.id, .Some(bs.work.doer(who)?), .Done, .Hand)?
+    }
     let (after, before) = neighbours(issue.id, column.id, has)?
     Placed { number: issue.number, column: column.id, after, before, is_closed: closed }
 }

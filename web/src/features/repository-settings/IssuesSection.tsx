@@ -1,22 +1,26 @@
 import { Show } from 'solid-js';
 import * as t from '#texts/repository-settings';
 import * as settings from '#texts/settings';
-import type { OfRepo } from '../../api/shapes';
+import type { PartsData } from '../../api/shapes-settings';
 import { repoAddress } from '../../app/addresses';
 import { FormError, SendButton } from '../../design/Field';
 import { createSettingsForm } from '../settings/form';
 import { NotOffered, Part } from '../settings/parts';
 import { changeRepo } from './api';
+import { Tick } from './Tick';
 
 /** Whether a repository has issues, merge requests and a board. */
-export default function IssuesSection(props: { data: OfRepo }) {
+export default function IssuesSection(props: { data: PartsData }) {
   const repo = () => props.data.repo;
-  const { busy, at, submit, keep } = createSettingsForm<'issues' | 'merges' | 'board'>({
+  const { busy, at, submit, keep } = createSettingsForm<
+    'issues' | 'merges' | 'board' | 'dependencies'
+  >({
     send: (values) =>
       changeRepo(repo(), {
         has_issues: values.issues === 'on',
         has_pull_requests: values.merges === 'on',
         has_projects: values.board === 'on',
+        internal_tracker: { enable_issue_dependencies: values.dependencies === 'on' },
       }),
     saved: t.savedParts,
   });
@@ -47,6 +51,12 @@ export default function IssuesSection(props: { data: OfRepo }) {
                 <span class="hint">{t.boardHint}</span>
               </span>
             </label>
+            <Tick
+              name="dependencies"
+              on={props.data.dependencies}
+              words={t.dependencies}
+              hint={t.dependenciesHint}
+            />
             <SendButton busy={busy()}>{settings.save}</SendButton>
           </form>
         </Show>

@@ -33,6 +33,13 @@ priv const GET_COMMENT: u32 = 33
 priv const CHANGE_COMMENT: u32 = 34
 priv const DELETE_COMMENT: u32 = 35
 
+priv const DEPENDENCIES: u32 = 24
+priv const DEPEND: u32 = 25
+priv const UNDEPEND: u32 = 26
+priv const BLOCKED: u32 = 27
+priv const BLOCK: u32 = 28
+priv const UNBLOCK: u32 = 29
+
 priv const REACTIONS: u32 = 40
 priv const REACT: u32 = 41
 priv const UNREACT: u32 = 42
@@ -65,7 +72,6 @@ priv const NO_SUCH: u32 = 250
 priv const NO_WATCH: u32 = 300
 priv const NO_TIMES: u32 = 350
 priv const NO_ASSETS: u32 = 400
-priv const NO_DEPENDENCIES: u32 = 450
 priv const NO_TIME: u32 = 500
 priv const NO_SUBSCRIPTION: u32 = 550
 priv const KIND: u32 = 50
@@ -100,6 +106,13 @@ pub fn routes() -> Vec<bs.web.Route> {
         bs.web.Route { method: .Delete, path: "$one/assignees", id: UNASSIGN },
         bs.web.Route { method: .Get, path: "$one/assignees/{assignee}", id: MAY_ASSIGN },
         bs.web.Route { method: .Get, path: "$one/timeline", id: TIMELINE },
+
+        bs.web.Route { method: .Get, path: "$one/dependencies", id: DEPENDENCIES },
+        bs.web.Route { method: .Post, path: "$one/dependencies", id: DEPEND },
+        bs.web.Route { method: .Delete, path: "$one/dependencies", id: UNDEPEND },
+        bs.web.Route { method: .Get, path: "$one/blocks", id: BLOCKED },
+        bs.web.Route { method: .Post, path: "$one/blocks", id: BLOCK },
+        bs.web.Route { method: .Delete, path: "$one/blocks", id: UNBLOCK },
 
         bs.web.Route { method: .Get, path: "$one/comments", id: COMMENTS },
         bs.web.Route { method: .Post, path: "$one/comments", id: COMMENT, policy },
@@ -141,11 +154,7 @@ pub fn routes() -> Vec<bs.web.Route> {
         (.Delete, "$one/subscriptions/{user}", NO_SUBSCRIPTION), (.Post, "$one/stopwatch/start", NO_TIME), (.Post, "$one/stopwatch/stop", NO_TIME),
         (.Delete, "$one/stopwatch/delete", NO_TIME), (.Post, "$one/times", NO_TIME), (.Delete, "$one/times", NO_TIME), (.Delete, "$one/times/{id}", NO_TIME),
     ]
-    for what in ["assets", "blocks", "dependencies", "subscriptions", "times"] { missing.push((.Get, "$one/$what", EMPTY)) }
-    for what in ["blocks", "dependencies"] {
-        missing.push((.Post, "$one/$what", NO_DEPENDENCIES))
-        missing.push((.Delete, "$one/$what", NO_DEPENDENCIES))
-    }
+    for what in ["assets", "subscriptions", "times"] { missing.push((.Get, "$one/$what", EMPTY)) }
     missing.push((.Get, "$comment/assets", EMPTY))
     for place in [one, comment] {
         missing.push((.Post, "$place/assets", NO_ASSETS))
@@ -260,8 +269,36 @@ priv fn on_issues(mut call: httpd.Call, id: u32, at: bs.web.At) needs { bs.web.S
             bs.web.set_page_headers(mut call, page, found.total)
             bs.web.reply_json(mut call, 200, bs.web.timeline_shapes(found.items, at.it, i.number, i.is_merge, site)?)?
         },
+        DEPENDENCIES | BLOCKED => {
+            let page = bs.web.wanted_page(call)
+            let all = bs.web.from_work(try bs.issues.Issues.linked(who, repository, index(call)?, if id == DEPENDENCIES { .WaitsFor } else { .Blocks }))?
+            bs.web.set_page_headers(mut call, page, all.len().to_i64())
+            reply_issues(mut call, who, bs.web.on_page(all, page))?
+        },
+        DEPEND | UNDEPEND | BLOCK | UNBLOCK => {
+            let other = read_other(mut call, at)?
+            let is_there = id == DEPEND || id == BLOCK
+            let way: bs.issues.Link = if id < BLOCKED { .WaitsFor } else { .Blocks }
+            // Both servers describe 200 for taking one away, and answer 201.
+            reply_issue(mut call, who, 201, bs.web.from_work(try bs.issues.Issues.link(who, repository, index(call)?, way, other, is_there))?)?
+        },
         _ => (),
     }
+}
+
+/// `IssueMeta`. Without an owner and a name it is one of the same repository, which only we allow.
+@derive(std.Json)
+priv struct Meta { index: i64, owner: Option<str>, repo: Option<str> }
+
+/// The other end of a dependency. One in a repository that whoever asks may not read is not there.
+priv fn read_other(mut call: httpd.Call, at: bs.web.At) -> bs.issues.Spotted needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal } {
+    let m = bs.web.read_json<Meta>(mut call)?
+    let (owner, name) = ((m.owner ?? "").clone(), (m.repo ?? "").clone())
+    if owner == "" && name == "" { return bs.issues.Spotted { repository: at.it.id, number: m.index } }
+    if owner == "" { owner = at.it.owner.clone() }
+    if name == "" { name = at.it.name.clone() }
+    let there = bs.web.from_repositories(try bs.repositories.Repositories.find(at.who, owner, name, .ReadIssues))?
+    bs.issues.Spotted { repository: there.repository.id, number: m.index }
 }
 
 @derive(std.Json, Copy)
@@ -729,7 +766,7 @@ priv fn not_yet(mut call: httpd.Call, id: u32, at: bs.web.At) needs { bs.web.Ser
         _ => {
             let _ = bs.web.repository_at(call, .Discuss)?
             fail bs.web.refuse(422, .NotPossible {
-                what: match id { NO_ASSETS => .Attachments, NO_DEPENDENCIES => .Dependencies, NO_TIME => .TimeTracking, _ => .Subscriptions },
+                what: match id { NO_ASSETS => .Attachments, NO_TIME => .TimeTracking, _ => .Subscriptions },
             })
         },
     }

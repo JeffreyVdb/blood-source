@@ -138,6 +138,19 @@ pub struct Change {
     pub assignees: Option<Vec<str>> = .None,
 }
 
+/// Which end of a dependency an issue is.
+@derive(Copy, Eq, Show)
+pub enum Link {
+    /// It waits for the other one.
+    WaitsFor,
+    /// The other one waits for it.
+    Blocks,
+}
+
+/// An issue or merge request as an address names it.
+@derive(Copy, Eq, Show)
+pub struct Spotted { pub repository: i64, pub number: i64 }
+
 /// What to do with some of a list, such as labels.
 @derive(Copy, Eq, Show)
 pub enum Way { Add, Remove, Replace }
@@ -320,6 +333,10 @@ pub service Issues {
     fn react(who: bs.access.Subject, repository: i64, on: On, content: str) -> (Reaction, bool) fails { bs.work.Failure };
     /// Fine if there is none.
     fn unreact(who: bs.access.Subject, repository: i64, on: On, content: str) fails { bs.work.Failure };
+    /// What it waits for, or what waits for it: those that `who` may read, open or not, the oldest link first.
+    fn linked(who: bs.access.Subject, repository: i64, number: i64, way: Link) -> Vec<Issue> fails { bs.work.Failure };
+    /// Makes such a link or takes it away. `who` has to manage the one that waits, and to be able to read the other.
+    fn link(who: bs.access.Subject, repository: i64, number: i64, way: Link, other: Spotted, is_there: bool) -> Issue fails { bs.work.Failure };
     /// What everybody may see of these accounts. Those that were deleted are missing.
     fn people(ids: Vec<i64>) -> Vec<bs.accounts.Account> fails { bs.work.Failure };
 }
@@ -398,6 +415,10 @@ pub layer Issues.Live: Issues needs { sql.Db, std.sys.Clock } {
     }
     fn unreact(who: bs.access.Subject, repository: i64, on: On, content: str) fails { bs.work.Failure } {
         bs.work.write({ tx => provide { sql.InTx(tx) } { unreact_in(who, repository, on, content)? } })?
+    }
+    fn linked(who: bs.access.Subject, repository: i64, number: i64, way: Link) -> Vec<Issue> fails { bs.work.Failure } { list_linked(who, repository, number, way)? }
+    fn link(who: bs.access.Subject, repository: i64, number: i64, way: Link, other: Spotted, is_there: bool) -> Issue fails { bs.work.Failure } {
+        bs.work.write({ tx => provide { sql.InTx(tx) } { link_in(who, repository, number, way, other, is_there)? } })?
     }
     fn people(ids: Vec<i64>) -> Vec<bs.accounts.Account> fails { bs.work.Failure } { load_people(ids)? }
 }

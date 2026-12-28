@@ -92,7 +92,7 @@ priv struct ConversationPage {
     may: MayWithMerge, timeline: bs.web.page.issues.TimelineShape, talks: bs.web.reviews.TalksShape,
     /// Everybody whom `talks` names.
     people: Vec<bs.web.page.PersonShape>,
-    reviewers: Vec<ReviewerShape>, checks: ChecksShape, merging: MergingShape,
+    reviewers: Vec<ReviewerShape>, checks: ChecksShape, merging: MergingShape, links: Option<bs.web.page.issues.LinksShape>,
 }
 
 /// The merge request of the address, as it is now.
@@ -140,6 +140,7 @@ priv fn obstacle_shape(o: bs.protection.Obstacle) -> ObstacleShape {
         .ReviewsOpen => plain("reviews"),
         .Behind => plain("behind"),
         .Checks { missing } => ObstacleShape { kind: "checks", has: 0, needs: 0, names: missing.clone() },
+        .Dependencies { count } => ObstacleShape { kind: "dependencies", has: 0, needs: count, names: [] },
         .ProtectedFiles { paths } => ObstacleShape { kind: "files", has: 0, needs: 0, names: paths.clone() },
     }
 }
@@ -184,7 +185,7 @@ priv fn conversation(mut call: httpd.Call, move s: bs.web.page.Shown) needs { bs
     let (merge, may) = (merge_shape(s, i, m)?, may_with(s, i, m))
     bs.web.page.reply(mut call, ConversationPage {
         page: "merge-request", repo: s.repo, merge, text, closed, locked: if i.locked_at is .Some(_) { .Some(i.lock_reason.clone()) } else { .None }, may, timeline, talks,
-        people: crew.persons(names), reviewers, checks, merging,
+        people: crew.persons(names), reviewers, checks, merging, links: bs.web.page.issues.links_of(s.at, i)?,
     })?
 }
 

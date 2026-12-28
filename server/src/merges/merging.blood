@@ -31,7 +31,7 @@ priv fn merge_one(who: bs.access.Subject, repository: i64, number: i64, w: Wish)
 
 /// Whether this can go away without anybody changing the merge request.
 priv fn can_pass(c: bs.errors.Code) -> bool {
-    c is .ApprovalsMissing { .. } | .ChangesAsked | .ReviewsOpen | .MergeBehind | .ChecksMissing { .. } | .NoChecks
+    c is .ApprovalsMissing { .. } | .ChangesAsked | .ReviewsOpen | .MergeBehind | .ChecksMissing { .. } | .NoChecks | .DependenciesOpen { .. }
 }
 
 /// Writes down that it is to merge as soon as it can.
@@ -143,6 +143,7 @@ priv fn code_of(o: bs.protection.Obstacle) -> bs.errors.Code {
         .Behind => .MergeBehind,
         .Checks { missing } => if missing.is_empty() { .NoChecks } else { .ChecksMissing { count: missing.len().to_i64() } },
         .ProtectedFiles { paths } => .ProtectedFiles { count: paths.len().to_i64() },
+        .Dependencies { count } => .DependenciesOpen { count },
     }
 }
 

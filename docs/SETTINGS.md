@@ -16,7 +16,7 @@ Source: the API description that Forgejo 17.0.4 publishes under the MIT licence 
 | Webhooks | Forgejo, Gitea, Gogs, Slack, Discord, Telegram, Microsoft Teams, Matrix, DingTalk, Feishu, WeCom, Packagist, SourceHut; events, branch filter, secret, authorization header, active, test delivery, recent deliveries with redelivery; for a repository, an organisation and the server | 4: the first three, built, with pages for a repository, an organisation, an account and the server. Chat services 4b |
 | Deploy keys | Title, key, read only or with write access | 4b |
 | Mirrors | Push mirror: address, branch filter, sign-in by password, token or generated SSH key, interval, on every push, sync now, last error. Pull mirror: interval, prune, sync now, turn into a normal repository | 4b |
-| Issues | Built-in or external tracker with address and number format; dependencies; time tracking and who may; labels, milestones; templates, forms and `config.yaml`; pinned issues | 4, done; external tracker, dependencies, time tracking 4b |
+| Issues | Built-in or external tracker with address and number format; dependencies; time tracking and who may; labels, milestones; templates, forms and `config.yaml`; pinned issues | 4, done; dependencies 4b, done; external tracker, time tracking 4b |
 | Wiki | On, external address, editable by everyone, branch | 4b |
 | Releases | On; notes, assets, drafts, pre-releases | 4b |
 | Large files | LFS on or off, files and their size, unused files, locks, limit for files in ordinary commits | 4b: on or off, the list of files with sizes and since when they are unused, and locks are there by API ([LARGE-FILES.md](LARGE-FILES.md)). Pages, and the limit for ordinary commits, are open |

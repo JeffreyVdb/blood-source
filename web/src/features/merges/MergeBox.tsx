@@ -164,6 +164,13 @@ export function MergeBox(props: { data: MergeData }) {
               </Point>
             )}
           </For>
+          <For each={merging().obstacles.filter(({ kind }) => kind === 'dependencies')}>
+            {(obstacle) => (
+              <Point look="running">
+                <p>{t.waitsForOthers({ count: obstacle.needs })}</p>
+              </Point>
+            )}
+          </For>
           <Show when={props.data.may.merge && merging().obstacles.some(isNotAllowed)}>
             <Point look="failed">
               <p>{t.notAllowed({ base: () => <code>{merge().base}</code> })}</p>

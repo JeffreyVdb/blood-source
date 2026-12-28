@@ -551,6 +551,20 @@ button.reaction:hover {
   display: grid;
   gap: var(--s2);
 }
+.more-facts {
+  border-top: 1px solid var(--line);
+}
+.fact-links {
+  display: grid;
+  gap: 2px;
+}
+.fact-links > li {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: var(--s2);
+  align-items: center;
+  min-height: var(--control);
+}
 .fact-milestone {
   display: inline-flex;
   align-items: center;

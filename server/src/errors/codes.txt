@@ -124,6 +124,9 @@ database-not-ready {} The database is not ready. To see why, look at the server'
 date-too-early {} A date cannot be before 1970.
 default-branch-missing {} There is no such branch. Push it first.
 default-branch-stays {} The default branch cannot be deleted. Make another one the default first.
+dependencies-open {"count":2} This waits for others that are open. Number of them: 2. Close those first.
+dependency-circle {} These would wait for each other, and nobody could close any of them.
+dependency-there {} One of these waits for the other already.
 disk-full {} The disk of the server is full. Ask an administrator to make room, then try again.
 edited-too-often {"seconds":7} You have changed much text within an hour. Try again in 7 seconds.
 email-always-hidden {} Email addresses are always hidden from others here.
@@ -239,7 +242,6 @@ not-pinned {} This is not pinned.
 not-possible-yet {"what":"attachments"} Blood Source does not have attachments yet.
 not-possible-yet {"what":"code-off"} Blood Source does not have repositories without code yet.
 not-possible-yet {"what":"creation-limits"} Blood Source does not have limits on who may open issues and merge requests yet.
-not-possible-yet {"what":"dependencies"} Blood Source does not have dependencies between issues yet.
 not-possible-yet {"what":"issue-branches"} Blood Source does not have branches that belong to issues yet.
 not-possible-yet {"what":"merge-update-off"} Blood Source does not have a way to forbid updating by merge yet.
 not-possible-yet {"what":"other-trackers"} Blood Source does not have external trackers and wikis yet.
@@ -352,6 +354,7 @@ token-scope-missing {"scope":"write:repository"} The token needs the scope write
 token-scope-missing {"scope":"write:user"} The token needs the scope write:user.
 too-many {"what":"agents","most":50} There can be at most 50 agents.
 too-many {"what":"board-columns","most":50} There can be at most 50 columns.
+too-many {"what":"dependencies","most":50} There can be at most 50 dependencies of one issue.
 too-many {"what":"email-addresses","most":50} There can be at most 50 email addresses.
 too-many {"what":"labels","most":50} There can be at most 50 labels.
 too-many {"what":"pinned-issues","most":50} There can be at most 50 pinned issues.

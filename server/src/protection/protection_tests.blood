@@ -248,6 +248,7 @@ priv fn merging(who: bs.access.Subject, git: bs.vcs.Repository) -> str needs { s
         out.push(match o {
             .NotAllowed => "not allowed;", .Approvals { has, needs } => "$has of $needs;", .ChangesAsked => "changes;", .ReviewsOpen => "open;", .Behind => "behind;",
             .Checks { missing } => "checks ${std.text.join(missing, ",")};", .ProtectedFiles { paths } => "files ${std.text.join(paths, ",")};",
+            .Dependencies { count } => "waits for $count;",
         })
     }
     out

@@ -38,6 +38,14 @@ priv fn issue_decisions() -> Vec<(str, u16, u16, u16, u16)> {
         ("GET /issues/{index}/assignees/{assignee}", 401, 403, 204, 204),
         ("GET /issues/{index}/timeline", 200, 200, 200, 200),
 
+        // The second issue waits for the first one. That works only in one direction, and once.
+        ("GET /issues/{index}/dependencies", 200, 200, 200, 200),
+        ("POST /issues/{index}/dependencies", 401, 403, 422, 422),
+        ("DELETE /issues/{index}/dependencies", 401, 403, 404, 404),
+        ("GET /issues/{index}/blocks", 200, 200, 200, 200),
+        ("POST /issues/{index}/blocks", 401, 403, 409, 409),
+        ("DELETE /issues/{index}/blocks", 401, 403, 201, 201),
+
         ("GET /issues/{index}/comments", 200, 200, 200, 200),
         ("POST /issues/{index}/comments", 401, 201, 201, 201),
         ("PATCH /issues/{index}/comments/{id}", 401, 403, 200, 200),
@@ -90,12 +98,11 @@ priv fn issue_decisions() -> Vec<(str, u16, u16, u16, u16)> {
         ("GET /issues/comments/{id}/assets", 200, 200, 200, 200),
         ("GET /issues/comments/{id}/assets/{attachment_id}", 404, 404, 404, 404),
     ]
-    for what in ["assets", "blocks", "dependencies", "subscriptions", "times"] { all.push(("GET /issues/{index}/$what", 200, 200, 200, 200)) }
+    for what in ["assets", "subscriptions", "times"] { all.push(("GET /issues/{index}/$what", 200, 200, 200, 200)) }
     for what in [
         "PUT /issues/{index}/subscriptions/{user}", "DELETE /issues/{index}/subscriptions/{user}", "POST /issues/{index}/stopwatch/start",
         "POST /issues/{index}/stopwatch/stop", "DELETE /issues/{index}/stopwatch/delete", "POST /issues/{index}/times", "DELETE /issues/{index}/times",
-        "DELETE /issues/{index}/times/{id}", "POST /issues/{index}/blocks", "DELETE /issues/{index}/blocks", "POST /issues/{index}/dependencies",
-        "DELETE /issues/{index}/dependencies", "POST /issues/{index}/assets", "PATCH /issues/{index}/assets/{attachment_id}",
+        "DELETE /issues/{index}/times/{id}", "POST /issues/{index}/assets", "PATCH /issues/{index}/assets/{attachment_id}",
         "DELETE /issues/{index}/assets/{attachment_id}", "POST /issues/comments/{id}/assets", "PATCH /issues/comments/{id}/assets/{attachment_id}",
         "DELETE /issues/comments/{id}/assets/{attachment_id}",
     ] { all.push((what.clone(), 401, 422, 422, 422)) }
@@ -105,7 +112,7 @@ priv fn issue_decisions() -> Vec<(str, u16, u16, u16, u16)> {
 priv fn issue_body(r: Route) -> str {
     if line_of(r) == "POST /issues" { return r#"{"title":"Another one","body":"With a text."}"# }
     if r.path.ends_with("/tick") { return r#"{"task":0,"done":true,"content_version":1}"# }
-    r#"{"title":"Newer","body":"Newer text","content":"heart","name":"new","color":"abc","labels":["bug"],"assignees":["erin"],"due_date":"2030-01-02T00:00:00Z","reason":"x"}"#
+    r#"{"title":"Newer","body":"Newer text","content":"heart","name":"new","color":"abc","labels":["bug"],"assignees":["erin"],"due_date":"2030-01-02T00:00:00Z","reason":"x","index":2}"#
 }
 
 /// A repository of Bob with an issue, a comment, the label `bug` and the milestone `one`. It has no commits.
@@ -123,6 +130,8 @@ priv fn add_issue(t: Town, name: str) needs { Machine } fails { http.RouteConfli
     let _ = expect(t, t.bob, "POST", "$one/milestones", r#"{"title":"one"}"#, 201)?
     let _ = expect(t, t.bob, "POST", "$one/issues", r#"{"title":"The door squeaks","body":"Oil it."}"#, 201)?
     let _ = expect(t, t.bob, "POST", "$one/issues/1/comments", r#"{"body":"With what?"}"#, 201)?
+    let _ = expect(t, t.bob, "POST", "$one/issues", r#"{"title":"The house is loud"}"#, 201)?
+    let _ = expect(t, t.bob, "POST", "$one/issues/2/dependencies", r#"{"index":1}"#, 201)?
 }
 
 /// The address of `r` in the repository `bob/$name`. Where a number is needed, Bob looks it up.

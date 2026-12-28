@@ -52,6 +52,16 @@ Revisions are never deleted while their issue exists, so the only limit is how f
 
 **Closing** has a reason: `done`, `not-planned` or `duplicate`. An issue that is closed by a commit or merge request says by which.
 
+**Dependencies.** `issue_dependencies` says which issue or merge request waits for which other one, also in another repository. The API has them under `dependencies` and `blocks`, the pages in `links`.
+
+- Adding or removing one needs `ManageIssues` or `WriteRepository` where the one that waits is, and reading the other one. At most 100 on each side.
+- While one of them is open, an issue cannot be closed as `done`, nor can a merge request be closed: 412 with `dependencies-open`. The same holds on the board. `not-planned` and `duplicate` work all the same, because nobody is going to do it then. A commit or merge request that would close it leaves it open.
+- A merge request that waits is held back like by a rule of its branch: whoever may merge past the rule may merge past this too, and an order to merge automatically waits. Closing the last one tries that order again.
+- **What somebody may not read does not exist for them:** it is in no list, no count and no timeline, and it does not hold them back. For a link to another repository `updated_at` stays as it is, because it would tell that something happened.
+- Nothing can wait for itself in a circle, as far as whoever adds the link can see. A circle through something hidden is not refused, since the refusal would tell of it. Whoever sees all of it can remove a link.
+- `repository_settings.has_dependencies` turns it off for what waits in that repository. Then the addresses are 404, nothing is held back, and nothing is deleted.
+- There is no event and no webhook for it, because neither Forgejo nor Gitea has one.
+
 **Changing from another service.** Whoever has a transaction open calls the functions of `bs.issues` that are not in its service: `begin`, `edit`, `close`, `reopen`, `note`. They write the timeline and the event, move the card and read the references. They do not ask about rights, the caller does. Only `begin` asks whether somebody may set labels, assignees, a milestone or a date. Deleting a label or a milestone is noted in each issue that had it.
 
 **Timeline.** `timeline` has everything that happened to an issue or merge request, in order. `detail` is JSON:
@@ -76,6 +86,8 @@ Revisions are never deleted while their issue exists, so the only limit is how f
 | `review-dismissed`, `review-restored` | `{"review": id, "reason"}`, `{"review": id}` when a dismissal is undone |
 | `merged` | `{"method", "commit", "onto", "by_hand"}` |
 | `auto-merge`, `auto-merge-ended` | `{"method"}`, `{"reason"}` |
+| `dependency-added`, `dependency-removed` | `{"issue": id}`: this one waits for that one. Only for those who may read it |
+| `blocks-added`, `blocks-removed` | `{"issue": id}`: that one waits for this one. The same |
 
 References from elsewhere are not in the timeline: they are found in `issue_references` when somebody looks, because each person may see different ones.
 

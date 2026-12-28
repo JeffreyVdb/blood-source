@@ -97,6 +97,7 @@ Seen in the same way on 2026-12-27. `tests/issues/run.py` runs these commands.
 | `issue edit comment` | `GET R/issues/{n}/comments`, `PATCH R/issues/comments/{id}`. fj counts the comments from 0 | Yes |
 | `issue edit labels` | `GET R/labels`, `GET orgs/{owner}/labels`, `POST R/issues/{n}/labels`, `DELETE R/issues/{n}/labels/{name}` | Yes. For a person the second one is 404, and fj goes on |
 | `issue edit milestone` | `GET R/milestones`, `PATCH R/issues/{n}` | Yes |
+| `issue depend`, `issue block`: `add`, `list`, `remove` | `POST`, `GET` and `DELETE R/issues/{n}/dependencies` and `R/issues/{n}/blocks` | Yes. `remove` works and ends with 1 all the same, with Forgejo as with us: the answer is 201, and fj expects 200 |
 | `repo labels view`, `create`, `milestone search`, `create` | `R/labels`, `R/milestones` | Yes |
 
 fj shows our sentence for the statuses that the API description names for an address. For others it shows only the number.
@@ -125,7 +126,7 @@ fj shows our sentence for the statuses that the API description names for an add
 | `pr review request`, `list` | Yes |
 | `pr edit milestone` | Setting it, yes. `--unset` changes nothing, as at Forgejo: fj sends `milestone: 0` to the merge request, which means "unchanged" there |
 | `pr merge` with each method, a title and `--delete` | Yes |
-| `pr depend list`, `pr block list` | Empty, because there are no dependencies |
+| `pr depend list`, `pr block list` | Yes |
 
 ### What gt 2.3.0 does
 
@@ -139,7 +140,7 @@ fj shows our sentence for the statuses that the API description names for an add
 | `repo` | `view`, `list`, `create`, `clone`, `fork`, `sync`, `edit`, `archive`, `unarchive`, `rename`, `transfer`, `delete` | `list --starred`, `list --watched`, `edit --enable-wiki`, `edit --add-topic`, `activity`, `license`, `gitignore`, `deploy-key` |
 | `branch`, `commit`, `tag` | All, with `branch protect`, `commit status` and `commit pr` | `tag protect`, `tag protection` |
 | `label`, `milestone` | All, with cloning, exporting and importing labels | |
-| `issue` | All, with comments, timeline, locking and pinning. `attachment list` is empty | `edit --add-blocked-by`, `--remove-blocked-by` |
+| `issue` | All, with comments, timeline, locking and pinning. `attachment list` is empty | |
 | `pr` | `create`, `list`, `view`, `comment`, `edit`, `ready`, `diff`, `checks`, `status`, `review` with everything below it, `timeline`, `lock`, `pin`, `checkout`, `merge` with each method, `--auto` and `--disable-auto`, `update-branch`, `close`, `reopen`, `backport`. If a required check is missing, `merge` ends with the same exit code and our sentence | |
 | `project` | `list`, `view`, and `issue edit --add-project`: the one project "Board" of each repository | |
 | `search` | `repo`, `issue`, `pr` | `code` |
@@ -257,9 +258,9 @@ What is asked for and does not exist here is refused with 422 rather than ignore
 | Area | Difference |
 |---|---|
 | Parts | `has_issues`, `has_pull_requests` and `has_projects` can be turned off. Then the addresses of that part are 404 for everybody, and nothing is deleted |
-| What cannot be turned on | Tracking of time, dependencies and other trackers: 422 |
+| What cannot be turned on | Tracking of time and other trackers: 422 |
 | What cannot be set differently | `has_code: false`, `allow_merge_update: false`, `projects_mode` other than `repo`, `squash_merge_commit_message`, and limits on who may open issues or merge requests: 422 |
-| Fields that never change | `allow_merge_update` and `has_code` are true, `projects_mode` is `repo`, both `*_creation_restriction` are `reader`, `default_target_branch` and `squash_merge_commit_message` are empty, everything in `internal_tracker` is false, `external_tracker` is null, `mirror_last_sync_at` is the year 1, and the fields about the wiki are empty |
+| Fields that never change | `allow_merge_update` and `has_code` are true, `projects_mode` is `repo`, both `*_creation_restriction` are `reader`, `default_target_branch` and `squash_merge_commit_message` are empty, `enable_time_tracker` and `allow_only_contributors_to_track_time` are false, `external_tracker` is null, `mirror_last_sync_at` is the year 1, and the fields about the wiki are empty |
 | `licenses` | Null, which means that nobody looked: finding them needs Git. Our own address `licences` has them |
 
 ### Issues: where Blood Source differs
@@ -284,8 +285,9 @@ What is asked for and does not exist here is refused with 422 rather than ignore
 | Due dates | Kept to the day. After the year 2261 they are refused |
 | Timeline | `ref_comment` is always null. What Forgejo has no word for keeps ours in `type`: `draft`, `ready`, `head-restored`. References from other issues are not in it |
 | Accounts that are gone | Look like the user `Ghost` with the id -1 |
-| Files, dependencies, blocks, tracked times, subscriptions | Reading gives an empty list, and `subscriptions/check` says that you are not subscribed. Changing is refused with 422 |
-| Fields that never have anything | Issues: `assets`, `projects`, `ref`, `time_estimate`, `original_author`, `original_author_id`. Comments: `assets`, `original_author`, `original_author_id`. Timelines: `tracked_time`, `dependent_issue`, `assignee_team`, `resolve_doer` and the ids of projects |
+| Dependencies | `IssueMeta` without `owner` and `repo` means the same repository. One that is there already is 409, a circle 422, where the official servers answer 500. One that whoever asks may not read is left out, where Forgejo and Gitea put a placeholder with the number 0, and it does not keep them from closing. Closing as `not-planned` or `duplicate`, which only our own address has, works in spite of open ones |
+| Files, tracked times, subscriptions | Reading gives an empty list, and `subscriptions/check` says that you are not subscribed. Changing is refused with 422 |
+| Fields that never have anything | Issues: `assets`, `projects`, `ref`, `time_estimate`, `original_author`, `original_author_id`. Comments: `assets`, `original_author`, `original_author_id`. Timelines: `tracked_time`, `assignee_team`, `resolve_doer` and the ids of projects |
 ### Merge requests: what is the same, and what differs from Forgejo and Gitea
 
 `tests/merges/run.py` drives these addresses with real requests and the real git. The names and types of the fields come from the API descriptions of both servers, and some values from what a public Forgejo server answered. `fj`, `gt` and the requests of T3 Code run against them in `tests/clients`. `P` is `repos/{owner}/{repo}/pulls`.

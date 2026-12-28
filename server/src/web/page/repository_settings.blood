@@ -47,8 +47,7 @@ pub fn reply_section(mut call: httpd.Call, wanted: str) needs { bs.web.Services 
     let head = Head { section: section.clone(), sections, repo: shown.repo }
     match section {
         "general" => general(mut call, move head, r)?,
-        // What is turned on is in the head of every page already.
-        "issues" => bs.web.page.reply(mut call, Parts { page: PAGE, section: head.section, sections: head.sections, repo: head.repo })?,
+        "issues" => issues(mut call, move head, me, r)?,
         "merging" => merging(mut call, move head, me, r)?,
         "branches" => branches(mut call, move head, me, r)?,
         "people" => people(mut call, move head, me, r)?,
@@ -106,7 +105,17 @@ priv fn facts_of(r: bs.repositories.Repository) -> Facts needs { bs.oversight.Ov
 }
 
 @derive(std.Json)
-priv struct Parts { page: str, section: str, sections: Vec<str>, repo: bs.web.page.RepoShape }
+priv struct Parts {
+    page: str, section: str, sections: Vec<str>,
+    /// Which parts are turned on is in the head of every page.
+    repo: bs.web.page.RepoShape,
+    dependencies: bool,
+}
+
+priv fn issues(mut call: httpd.Call, move h: Head, me: bs.identify.Caller, r: bs.repositories.Repository) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let k = bs.web.from_work(try bs.settings.Settings.get(me.subject, r.id))?
+    bs.web.page.reply(mut call, Parts { page: PAGE, section: h.section, sections: h.sections, repo: h.repo, dependencies: k.has_dependencies })?
+}
 
 // Merging
 

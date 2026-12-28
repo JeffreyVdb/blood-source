@@ -204,6 +204,9 @@ priv fn drop_column(who: bs.access.Subject, repository: i64, column: i64, receiv
     let _ = bs.work.run(sql"DELETE FROM board_columns WHERE id = $id")?
     if !closing.is_empty() {
         let by = bs.work.doer(who)?
-        for issue in closing { let _ = bs.issues.close(issue, .Some(by), .Done, .Hand)? }
+        for issue in closing {
+            bs.issues.check_ready(who, issue)?
+            let _ = bs.issues.close(issue, .Some(by), .Done, .Hand)?
+        }
     }
 }

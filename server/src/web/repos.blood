@@ -360,7 +360,7 @@ priv fn read_settings(e: Edited) -> bs.settings.Change fails { bs.web.Refusal } 
     let t = e.internal_tracker.clone() ?? Tracker { enable_time_tracker: .None, allow_only_contributors_to_track_time: .None, enable_issue_dependencies: .None, creation_restriction: .None }
     for (is_wrong, what) in [
         (t.enable_time_tracker == .Some(true) || t.allow_only_contributors_to_track_time == .Some(true), bs.errors.Feature.TimeTracking),
-        (t.enable_issue_dependencies == .Some(true), .Dependencies), (is_there(e.external_tracker), .OtherTrackers),
+        (is_there(e.external_tracker), .OtherTrackers),
         (e.has_code == .Some(false), .CodeOff), (e.allow_merge_update == .Some(false), .MergeUpdateOff),
         (!is_usual(e.projects_mode, "repo"), .SeveralBoards), (or_usual(e.squash_merge_commit_message, "") != "", .SquashTexts),
         (!is_usual(e.pull_requests_creation_restriction, "reader") || !is_usual(e.issues_creation_restriction, "reader") || !is_usual(t.creation_restriction, "reader"), .CreationLimits),
@@ -379,6 +379,7 @@ priv fn read_settings(e: Edited) -> bs.settings.Change fails { bs.web.Refusal } 
         allow_fast_forward: e.allow_fast_forward_only_merge, allow_by_hand: e.allow_manual_merge, find_merged_by_hand: e.autodetect_manual_merge,
         default_method: method, default_update: update, allow_update_rebase: e.allow_rebase_update, delete_branch: e.default_delete_branch_after_merge,
         maintainers_may_edit: e.default_allow_maintainer_edit, ignore_blanks: e.ignore_whitespace_conflicts,
+        has_dependencies: t.enable_issue_dependencies,
     }
 }
 

@@ -350,6 +350,12 @@ export interface ServerData extends OfSite {
 export type Administration =
   PeopleData | PersonData | InvitationsData | RepositoriesData | TasksData | ServerData;
 
+/** `/{owner}/{repo}/settings/issues`. Which parts are turned on is in `repo`. */
+export interface PartsData extends OfRepo {
+  section: 'issues';
+  dependencies: boolean;
+}
+
 export type MergeMethod = 'merge' | 'rebase' | 'rebase-merge' | 'squash' | 'fast-forward-only';
 
 /** `/{owner}/{repo}/settings/merging`, with the names under which the API changes them. */

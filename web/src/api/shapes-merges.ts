@@ -1,5 +1,12 @@
 import type { CommitRow, Diff } from './shapes-history';
-import type { AllIssuesData, IssueFilter, IssueLine, Text, TimelineData } from './shapes-issues';
+import type {
+  AllIssuesData,
+  IssueFilter,
+  IssueLine,
+  Links,
+  Text,
+  TimelineData,
+} from './shapes-issues';
 import type { OfRepo, Someone } from './shapes';
 
 /** What the server says about merge requests. docs/WEB.md has the promise. */
@@ -203,7 +210,15 @@ export interface Talks {
 export type Method = 'merge' | 'rebase' | 'rebase-merge' | 'squash' | 'fast-forward-only';
 
 export interface Obstacle {
-  kind: 'not-allowed' | 'approvals' | 'changes' | 'reviews' | 'behind' | 'checks' | 'files';
+  kind:
+    | 'not-allowed'
+    | 'approvals'
+    | 'changes'
+    | 'reviews'
+    | 'behind'
+    | 'checks'
+    | 'files'
+    | 'dependencies';
   has: number;
   needs: number;
   /** Of checks or files. */
@@ -267,6 +282,7 @@ export interface MergeData extends OfMerge {
   /** Everybody whom `talks` names. */
   people: Someone[];
   reviewers: Reviewer[];
+  links: Links | null;
   checks: { state: CheckState | ''; items: Check[] };
   merging: Merging;
 }

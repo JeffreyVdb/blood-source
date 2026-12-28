@@ -70,7 +70,11 @@ priv fn close_issues(m: MergeRequest, merger: Option<bs.access.Subject>, by: Opt
     let is_default = bs.work.number(sql"SELECT count(*) FROM repositories WHERE id = ${m.repository_id} AND default_branch = ${m.base_branch}")? == 1
     if !is_default { return }
     let .Some(who) = merger else { return }
-    for issue in bs.references.to_close(who, m.id)? { let _ = bs.issues.close(issue, by, .Done, .Merge { issue: m.id })? }
+    for issue in bs.references.to_close(who, m.id)? {
+        // What waits for others stays open, as when somebody closes it by hand.
+        if !bs.issues.open_blockers(who, issue)?.is_empty() { continue }
+        let _ = bs.issues.close(issue, by, .Done, .Merge { issue: m.id })?
+    }
 }
 
 /// An account as if it asked in person, with the rights that it has at this moment. `None` if it may do

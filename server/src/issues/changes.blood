@@ -94,6 +94,8 @@ priv fn change_in(who: bs.access.Subject, repository: i64, number: i64, change: 
     let _ = edit(who, c.id, change.title, change.body, change.version)?
     if change.is_closed is .Some(yes) {
         if c.merged_at is .Some(_) && yes == (c.closed_at is .None) { fail bs.work.Failure.Conflict(.MergedStays) }
+        // What is not planned any more, or is there twice, has nothing to wait for.
+        if yes && c.closed_at is .None && (change.reason ?? .Done) == .Done { check_ready(who, c.id)? }
         let _ = if yes { close(c.id, by, change.reason ?? .Done, .Hand)? } else { reopen(c.id, by)? }
     }
     if change.milestone is .Some(m) { set_milestone(c, by, m)? }
@@ -173,6 +175,7 @@ pub fn close(issue: i64, by: Option<i64>, reason: Reason, cause: Cause) -> bool 
     let _ = note(issue, "closed", by, detail_of(more))?
     if c.is_merge { bs.merges.on_closed(issue, by)? }
     bs.board.follow_state(issue, true)?
+    for waiting in other_ends(issue, .Blocks)? { bs.merges.look_again(waiting)? }
     // `issue` is the closed one in an event, so what closed it has another name there.
     tell(c, "closed", by, [(if name == "issue" { "by_issue" } else { name.clone() }, value.clone()) for (name, value) in more])?
     true

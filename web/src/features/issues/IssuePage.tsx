@@ -13,6 +13,7 @@ import { SignInLink } from '../../app/Refused';
 import { changeIn, forgejo, ours } from '../discussion/api';
 import { CommentForm } from '../discussion/CommentForm';
 import { lockReason } from '../discussion/EventLine';
+import { Dependencies } from '../discussion/Dependencies';
 import { Facts, type FactChange } from '../discussion/Facts';
 import type { Writing } from '../discussion/MarkdownEditor';
 import { TextCard } from '../discussion/TextCard';
@@ -77,6 +78,12 @@ function Issue(props: { data: IssueData }) {
             may={may().manage}
             open={issue().state === 'open'}
             onChange={changeFact}
+          />
+          <Dependencies
+            repo={repo()}
+            number={issue().number}
+            links={props.data.links}
+            may={may().manage}
           />
         </aside>
         <div class="issue-main">

@@ -121,7 +121,7 @@ pub struct TimelineShape {
     pub assignee_team: Option<Never>,
     pub removed_assignee: bool,
     pub resolve_doer: Option<UserShape>,
-    pub dependent_issue: Option<Never>,
+    pub dependent_issue: Option<IssueShape>,
 }
 
 /// `Reaction`.
@@ -260,14 +260,15 @@ pub fn timeline_shapes(entries: Vec<bs.issues.Entry>, r: bs.repositories.Reposit
 priv fn timeline_shape(e: bs.issues.Entry, r: bs.repositories.Repository, number: i64, is_merge: bool, people: Persons, site: str) -> TimelineShape {
     let (issue_url, pull_request_url) = urls_of(page_url(site, r), number, is_merge)
     let d = e.detail.clone()
+    let is_link = timeline_type(e) is "add_dependency" | "remove_dependency"
     let out = TimelineShape {
         id: e.id, type: timeline_type(e), html_url: "$issue_url$pull_request_url#issuecomment-${e.id}", pull_request_url, issue_url,
         user: people.shape(e.actor), body: e.body.clone(), created_at: time_text(e.created_at), updated_at: time_text(e.updated_at), old_project_id: 0,
         project_id: 0, old_milestone: .None, milestone: .None, tracked_time: .None, old_title: "", new_title: "", old_ref: "", new_ref: "",
-        ref_issue: if e.issue is .Some(i) { .Some(issue_shape(i, people, site)) } else { .None }, ref_comment: .None, ref_action: "none",
+        ref_issue: if !is_link && e.issue is .Some(i) { .Some(issue_shape(i, people, site)) } else { .None }, ref_comment: .None, ref_action: "none",
         ref_commit_sha: if e.commit is .Some(c) { c.id.clone() } else { "" }, review_id: bs.issues.number_in(d, "review") ?? 0, label: .None,
         assignee: .None, assignee_team: .None, removed_assignee: e.kind == "unassigned" || e.kind == "review-unrequested", resolve_doer: .None,
-        dependent_issue: .None,
+        dependent_issue: if is_link && e.issue is .Some(i) { .Some(issue_shape(i, people, site)) } else { .None },
     }
     match e.kind {
         "labelled" | "unlabelled" => {
@@ -344,6 +345,8 @@ priv fn timeline_type(e: bs.issues.Entry) -> str {
         "merged" => "merge_pull",
         "auto-merge" => "pull_scheduled_merge",
         "auto-merge-ended" => "pull_cancel_scheduled_merge",
+        "dependency-added" | "blocks-added" => "add_dependency",
+        "dependency-removed" | "blocks-removed" => "remove_dependency",
         "referenced" => if e.commit is .Some(_) { "commit_ref" } else if bs.issues.number_in(e.detail, "comment") is .Some(_) { "comment_ref" } else if e.issue is .Some(i) && i.is_merge { "pull_ref" } else { "issue_ref" },
         _ => e.kind.clone(),
     }

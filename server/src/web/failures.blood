@@ -24,6 +24,8 @@ pub fn refusal_of_work(f: bs.work.Failure) -> Refusal {
         .NotFound => missing(),
         .Refused(reason) => refusal_of_reason(reason),
         .Bad(code) => refuse(422, code.clone()),
+        // What Forgejo and Gitea answer to this one.
+        .Conflict(.DependenciesOpen { count }) => refuse(412, .DependenciesOpen { count }),
         .Conflict(code) => refuse(409, code.clone()),
         .Forbidden(code) => refuse(403, code.clone()),
         .Busy => Refusal { status: 503, code: f.code(), wait: .Some(1) },
