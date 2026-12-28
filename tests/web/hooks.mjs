@@ -388,11 +388,11 @@ describe("changing webhooks", { concurrency: 4 }, () => {
     await page.getByLabel("Chat", { exact: true }).fill("news");
     await add.click();
     await errorAt(page, "hook-target")
-      .getByText("The chat is a number")
+      .getByText("Enter the number of the chat")
       .waitFor();
     await page.getByLabel("Chat", { exact: true }).fill("-1001234");
     await add.click();
-    await errorAt(page, "hook-secret").getByText("A token is needed").waitFor();
+    await errorAt(page, "hook-secret").getByText("Enter a token").waitFor();
     await page.getByLabel("Token", { exact: true }).fill("12:the-Token_1");
     await page
       .getByLabel("Address", { exact: true })
