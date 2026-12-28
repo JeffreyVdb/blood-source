@@ -82,7 +82,7 @@ pub fn read_large(file: bs.large.File, most: u64) -> Option<Content> needs { bs.
     defer bs.large.Store.close(move opened)
     let bytes = std.bytes.Bytes.new()
     let want = std.num.min(most, file.size)
-    while bytes.len() < want { if bs.large.Store.read(opened, bytes.len(), want - bytes.len(), mut bytes)? == 0 { break } }
+    while bytes.len() < want { if bs.large.Store.read(opened, bytes.len(), want - bytes.len(), mut bytes)? == 0 { return .None } }
     let all = bytes.into_vec()
     .Some(Content { size: file.size, is_binary: bs.vcs.is_binary(all), bytes: all, pointer: .None })
 }

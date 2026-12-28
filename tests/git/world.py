@@ -104,7 +104,7 @@ class World:
         self.home.mkdir()
         self.work.mkdir()
         run = self.top / "run"
-        run.mkdir()
+        run.mkdir(mode=0o700)  # The socket directory must be private even with a group-writable umask.
         self.server, self.sshd, self.tokens, self.passwords = None, None, {}, passwords
         self.config = self.top / "config.toml"
         port = 22

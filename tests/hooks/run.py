@@ -257,16 +257,30 @@ class Case(accounts.unittest.TestCase):
         # A faster producer can leave hundreds more deliveries. Bound the time without progress.
         best = None
         while True:
-            [left] = w.query("""
+            [(events, deliveries, tasks, due)] = w.query("""
                 SELECT (SELECT max(id) FROM events) - coalesce((SELECT position FROM event_consumers WHERE name = 'hooks'), 0),
                        (SELECT count(*) FROM webhook_deliveries WHERE state = 'waiting'),
-                       (SELECT count(*) FROM tasks WHERE kind = 'webhook.deliver')""")
+                       count(*), min(CASE WHEN state = 'waiting' THEN due_at ELSE 0 END)
+                FROM tasks WHERE kind = 'webhook.deliver'""")
+            left = events, deliveries, tasks
             if left == (0, 0, 0):
                 return
             if best is None or left < best:
                 best, until = left, time.monotonic() + 40
+                # A kill can fall between recording the answer and removing the task.
+                # After four cuts it rests for 64 seconds. When all remaining work
+                # is waiting, count the 40 seconds from the earliest due time.
+                # Only progress can move this deadline again.
+                if not events and due:
+                    delay = max(0, due - time.time_ns() // 1_000_000)
+                    if delay > 3_600_000:
+                        self.fail(f"webhook task resting for more than an hour: {delay} ms, {w.server.state()}")
+                    until += delay / 1000
             if time.monotonic() >= until:
-                self.fail(f"events, deliveries and tasks left: {left}, {w.server.state()}")
+                pending = w.query("""SELECT t.id, t.state, t.cut_short, t.due_at - ?, d.state, d.attempts
+                                     FROM tasks t LEFT JOIN webhook_deliveries d ON d.id = CAST(t.subject AS INTEGER)
+                                     WHERE t.kind = 'webhook.deliver' ORDER BY t.due_at LIMIT 10""", time.time_ns() // 1_000_000)
+                self.fail(f"events, deliveries and tasks left: {left}, task, state, cuts, ms until due, delivery, attempts: {pending}\n{w.server.state()}")
             time.sleep(0.05)
 
     def settled(self, w, hook, count=1, seconds=30):
@@ -1050,7 +1064,16 @@ class Safety(Case):
             killer.join()
             kills += 1
             w.server.process.wait()
+            recover = w.interrupted_twice("hooks")
             w.start(**w.pace)
+            # Four kills during preparation of the same event deliberately skip it.
+            # Let that event reach the delivery queue before the next random kill.
+            for (event,) in recover:
+                until = time.monotonic() + 40
+                while not w.query("SELECT 1 FROM event_consumers WHERE name = 'hooks' AND position >= ?", event):
+                    if time.monotonic() >= until:
+                        self.fail(f"hooks have not processed event {event}, {w.server.state()}")
+                    time.sleep(0.05)
         # Only the kills need a pause between receiving and answering. Otherwise the faster
         # pushes are, the longer the two slots for this host take to clear the backlog.
         r.open.set()
