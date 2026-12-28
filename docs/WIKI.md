@@ -102,6 +102,10 @@ The addresses and fields of both servers, below `/api/v1/repos/{owner}/{repo}/wi
 - Pages in directories are no pages, as at both servers.
 - Search does not look into wikis.
 
+## How fast it is
+
+Measured on 2026-12-28 on an Intel Core i9-14900KF with other work beside it, release build, a wiki of 400 pages with 2,000 changes: a page, the list of all pages and the history take the server 2 to 3 ms, and 16 to 25 ms the first time. The API needs 33 ms for a page, because it counts its commits. Saving a page takes 150 ms.
+
 ## What was tested
 
 `tests/wiki/run.py` drives the real server with git over HTTP and SSH and through the API. `tests/web/wiki.mjs` reads and writes pages in a real browser, two people at once included. `tests/wiki/kills.py` kills the server together with its Git before each change on the disk while a page is made, changed, renamed or deleted, and while a wiki is made, deleted and brought back. `tests/wiki/full_disk.py` does the same with a disk that gets full. Each page that was confirmed was there afterwards, any other was as before or as it was meant to be, and the webhook got each change once.
