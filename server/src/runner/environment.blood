@@ -22,11 +22,6 @@ pub fn Variables.set(mut v: Variables, name: str, value: str) {
     v.all.push((name.clone(), value.clone()))
 }
 
-pub fn Variables.get(v: Variables, name: str) -> Option<str> {
-    for pair in v.all { if pair.0 == name { return .Some(pair.1.clone()) } }
-    .None
-}
-
 /// Puts all of `more` over these.
 pub fn Variables.over(mut v: Variables, more: Variables) { for pair in more.all { v.set(pair.0, pair.1) } }
 
@@ -76,6 +71,7 @@ pub fn read_values(text: str) -> Vec<(str, str)> fails { Mistaken } {
         if begins == line.len() { fail Mistaken { what: "Line $at is neither name=value nor name<<END." } }
         // slice: around the two characters that were found.
         let name = line[0..begins].clone()
+        // slice: behind them.
         let end = line[begins + 2..line.len()].clone()
         if name.trim() == "" || end == "" { fail Mistaken { what: "Line $at needs a name before << and a word after it." } }
         let from = at

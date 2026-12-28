@@ -79,3 +79,6 @@ required file tests/clients/shapes.json
 required file scripts/clients.lock
 required file scripts/fetch-clients
 required file tests/whole/run.py
+required file tests/runner/run.py
+required file tests/runner/fake_server.py
+required file docs/RUNNERS.md

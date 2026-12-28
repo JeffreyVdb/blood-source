@@ -147,12 +147,13 @@ pub fn Unsent.batch(mut u: Unsent) -> (Batch, u64) needs { Host } fails { Troubl
 }
 
 /// The server has all lines before `next`. `at` is what [[Unsent.batch]] said, if `next` is the end of that batch.
-pub fn Unsent.sent(mut u: Unsent, next: u64, at: Option<u64>) needs { Host } {
+pub fn Unsent.sent(mut u: Unsent, next: u64, at: Option<u64>, may_delete: bool) needs { Host } {
     u.next = next
     if at is .Some(place) { u.at = place } else {
         u.piece = .None
         u.at = 0
     }
+    if !may_delete { return }
     // Pieces of which everything was sent. The last one is still being written.
     let all = pieces(u.directory) ?? []
     for i in 1..all.len() { if all[i] <= next { std.sys.Fs.remove("${u.directory}/${piece_name(all[i - 1])}") ?? () } }

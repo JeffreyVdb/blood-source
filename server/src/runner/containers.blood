@@ -24,6 +24,7 @@ pub fn Job.make_box(mut j: Job, workspace: str) needs { Host } fails { Trouble }
     while true {
         let got = Sys.helper(whole.len(), mut piece)
         if got == 0 { break }
+        // slice: never more than the size of the piece.
         whole.push_bytes(piece[0..std.num.min<u64>(got, 4096)])
     }
     write_new(box, "helper", whole, PROGRAM_FILE)?
@@ -126,6 +127,9 @@ priv fn Job.start_with(mut j: Job, image: str, more: Vec<str>, w: Wishes) needs 
     words.push(image.clone())
     words.push("init")
     let _ = j.podman.call("The container of the job could not be started", words, START_MS)?
+    if j.config.bounds.is_enforced && !j.podman.is_held(j.container, j.config.bounds)? {
+        fail Trouble { what: "This machine does not hold containers to their limits, so the runner does nothing in them. Its administrator finds help in docs/RUNNERS.md." }
+    }
     j.address = j.address_of(j.container)?
 }
 

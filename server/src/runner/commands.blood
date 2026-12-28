@@ -52,6 +52,7 @@ pub fn Reader.read(mut r: Reader, line: str) -> Asked {
     let end = text.find_from("::", 2) ?? return .Nothing
     // slice: between two places where `::` was found.
     let head = text[2..end].clone()
+    // slice: behind the second one.
     let message = unescaped(text[end + 2..text.len()].clone(), false)
     let blank = head.find(" ") ?? head.len()
     // slice: at a blank, or at the end.

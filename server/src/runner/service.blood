@@ -95,7 +95,9 @@ priv fn drop_unbegun(home: Home, podman: Podman, id: u64) needs { Host } fails {
 
 // Asking
 
-priv fn ask_for_jobs(c: Config, config: str, home: Home, podman: Podman, server: Server, desk: Desk, children: std.sync.Shared<std.sync.Mutex<Vec<Child>>>) needs { Host, copenssl.Sys, std.tasks.Tasks, std.Log } {
+priv fn ask_for_jobs(
+    c: Config, config: str, home: Home, podman: Podman, server: Server, desk: Desk, children: std.sync.Shared<std.sync.Mutex<Vec<Child>>>,
+) needs { Host, copenssl.Sys, std.tasks.Tasks, std.Log } {
     let patience = Patience.new()
     let last_word = ""
     while desk.ends.load(.SeqCst) == 0 {
@@ -124,7 +126,9 @@ priv fn ask_for_jobs(c: Config, config: str, home: Home, podman: Podman, server:
 }
 
 /// Asks for one job. `None` if there was one, otherwise how long the server wants to be left alone.
-priv fn ask_once(c: Config, config: str, home: Home, podman: Podman, server: Server, desk: Desk, children: std.sync.Shared<std.sync.Mutex<Vec<Child>>>, free: u64) -> Option<u64> needs { Host, copenssl.Sys, std.Log } fails { Trouble } {
+priv fn ask_once(
+    c: Config, config: str, home: Home, podman: Podman, server: Server, desk: Desk, children: std.sync.Shared<std.sync.Mutex<Vec<Child>>>, free: u64,
+) -> Option<u64> needs { Host, copenssl.Sys, std.Log } fails { Trouble } {
     let claim = current_claim(home)?
     let body = "{\"claim\":\"$claim\",\"free\":$free,\"wait\":$WAIT_S}"
     match server.post("claim", body, WAIT_MS) {
@@ -204,7 +208,9 @@ priv fn is_child(children: std.sync.Shared<std.sync.Mutex<Vec<Child>>>, id: u64)
 priv struct Tries { job: u64, count: u64, next_ms: u64 }
 
 /// Watches jobs until a signal comes. One without a process was cut short, and gets one that ends it.
-priv fn look_after(c: Config, config: str, home: Home, podman: Podman, desk: Desk, children: std.sync.Shared<std.sync.Mutex<Vec<Child>>>, signals: std.sys.SignalWatcher) needs { Host, std.tasks.Tasks, std.Log, std.sys.Signals, std.sys.Process } fails { Trouble } {
+priv fn look_after(
+    c: Config, config: str, home: Home, podman: Podman, desk: Desk, children: std.sync.Shared<std.sync.Mutex<Vec<Child>>>, signals: std.sys.SignalWatcher,
+) needs { Host, std.Log, std.sys.Signals } fails { Trouble } {
     let tries: Vec<Tries> = []
     let tidy_at: u64 = 0
     while true {

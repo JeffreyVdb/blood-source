@@ -25,7 +25,7 @@ test "every line comes out once and in order, across pieces" {
                     assert c.index(0)?.as_i64()? == 1 && c.index(1)?.as_u64()? == 2 && last_digits(c.index(2)?.as_str()?) == read
                     read += 1
                 }
-                if !b.lines.is_empty() { u.sent(read, .Some(at)) }
+                if !b.lines.is_empty() { u.sent(read, .Some(at), true) }
             }
         }
         while read < written {
@@ -33,7 +33,7 @@ test "every line comes out once and in order, across pieces" {
             assert !b.lines.is_empty()
             read += b.lines.len()
             // As if the server had said where to go on.
-            u.sent(read, .None)
+            u.sent(read, .None, true)
         }
         assert s.next() == written && end_of_lines(t.path(), 0)? == written
         assert std.sys.Fs.list(t.path())?.len() <= 2
@@ -62,13 +62,13 @@ test "the server can ask for lines again, and half a line is none" {
         assert end_of_lines(t.path(), 0)? == 3
         let u = Unsent.new(t.path(), 1)
         assert u.batch()?.0 == Batch { first: 1, lines: ["[1,1,\"b\\n\\\"\"]", "[1,1,\"c\"]"] }
-        u.sent(0, .None)
+        u.sent(0, .None, true)
         assert u.batch()?.0.lines.len() == 3
         // The next one writes on in a piece of its own.
         let more = Spool.open(t.path(), 3)?
         defer Spool.close(move more)
         more.add(2, 1, ["d"])?
-        u.sent(3, .None)
+        u.sent(3, .None, true)
         assert u.batch()?.0 == Batch { first: 3, lines: ["[2,1,\"d\"]"] }
     }
 }
@@ -117,16 +117,16 @@ test "lines that both sides lost leave a mark for each" {
         let u = Unsent.new(t.path(), 0)
         while u.next < 60 {
             let (b, at) = u.batch()?
-            u.sent(u.next + b.lines.len(), .Some(at))
+            u.sent(u.next + b.lines.len(), .Some(at), true)
         }
         // The server went back to line 3, and the first pieces are deleted.
-        u.sent(3, .None)
+        u.sent(3, .None, true)
         let (marks, whole) = (0u64, 0u64)
         while u.next < 60 {
             let (b, at) = u.batch()?
             assert b.first == u.next && !b.lines.is_empty()
             for line in b.lines { if line.len() < 1000 { marks += 1 } else { whole += 1 } }
-            u.sent(u.next + b.lines.len(), .Some(at))
+            u.sent(u.next + b.lines.len(), .Some(at), true)
         }
         assert marks > 0 && whole > 0 && marks + whole == 57
     }

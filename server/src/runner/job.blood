@@ -350,7 +350,8 @@ priv fn Job.signal(mut j: Job, r: Running, target: Target, pid: str, signal: i32
         .Inside { container } => {
             // Without a number the program inside has not begun.
             if pid == "" { return r.signal(signal) }
-            let _ = j.podman.ask(["exec", "--user=0", container.clone(), IN_HELPER, "kill", "$signal", pid.clone()], 10_000) catch { _ => return }
+            // If this fails, a stronger one comes in a moment.
+            let _ = try j.podman.ask(["exec", "--user=0", container.clone(), IN_HELPER, "kill", "$signal", pid.clone()], 10_000)
         },
     }
 }
@@ -367,15 +368,18 @@ pub fn Job.must(mut j: Job, signs: Signs, doing: str, p: Program, limit_ms: u64)
 
 pub fn Given.copy_of(g: Given) -> Given {
     Given {
-        id: g.id, token: g.token.clone(), name: g.name.clone(), key: g.key.clone(), labels: g.labels.clone(), timeout_ms: g.timeout_ms, body: g.body.clone(), env: g.env.clone(), shell: g.shell.clone(),
+        id: g.id, token: g.token.clone(), name: g.name.clone(), key: g.key.clone(), labels: g.labels.clone(),
+        timeout_ms: g.timeout_ms, body: g.body.clone(), env: g.env.clone(), shell: g.shell.clone(),
         directory: g.directory.clone(), contexts: g.contexts.clone(), secrets: g.secrets.clone(), outputs: g.outputs.clone(), cache: g.cache.clone(), results_url: g.results_url.clone(),
     }
 }
 
 pub fn Config.copy_of(c: Config) -> Config {
     Config {
-        name: c.name.clone(), server: c.server.clone(), secret_file: c.secret_file.clone(), directory: c.directory.clone(), ca_file: c.ca_file.clone(), slots: c.slots, labels: c.labels.clone(), bounds: c.bounds,
-        podman: c.podman.clone(), podman_root: c.podman_root.clone(), podman_runroot: c.podman_runroot.clone(), cgroup_manager: c.cgroup_manager.clone(), images_size: c.images_size, git: c.git.clone(),
+        name: c.name.clone(), server: c.server.clone(), secret_file: c.secret_file.clone(), directory: c.directory.clone(),
+        ca_file: c.ca_file.clone(), slots: c.slots, labels: c.labels.clone(), bounds: c.bounds,
+        podman: c.podman.clone(), podman_root: c.podman_root.clone(), podman_runroot: c.podman_runroot.clone(),
+        cgroup_manager: c.cgroup_manager.clone(), images_size: c.images_size, git: c.git.clone(),
         actions_url: c.actions_url.clone(), actions_size: c.actions_size, cache_size: c.cache_size, cache_repository_size: c.cache_repository_size,
     }
 }

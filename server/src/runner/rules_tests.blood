@@ -22,7 +22,6 @@ test "a later variable takes the place of an earlier one" {
     more.set("a", "4")
     v.over(more)
     assert v.all == [("A", "3"), ("B", "2"), ("a", "4")]
-    assert v.get("C") == .None
 }
 
 test "dangerous names are refused" {

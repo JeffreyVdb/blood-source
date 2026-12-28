@@ -455,7 +455,9 @@ priv fn Job.parts_of(mut j: Job, signs: Signs, a: workflow.Action, site: Place, 
     }
 }
 
-priv fn Job.do_composite(mut j: Job, signs: Signs, a: workflow.Action, steps: Vec<workflow.Step>, inputs: Vec<(str, str)>, inner: Frame, outer: Frame, key: str) -> Did needs { Host } fails { Trouble } {
+priv fn Job.do_composite(
+    mut j: Job, signs: Signs, a: workflow.Action, steps: Vec<workflow.Step>, inputs: Vec<(str, str)>, inner: Frame, outer: Frame, key: str,
+) -> Did needs { Host } fails { Trouble } {
     let f = inner.copy_of()
     f.inputs = map_of_texts(inputs)
     f.steps = []

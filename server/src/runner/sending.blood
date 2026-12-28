@@ -36,7 +36,10 @@ pub struct Sender {
 }
 
 pub fn Sender.new(server: Server, job: str, id: u64) -> Sender needs { std.sys.Fs } {
-    Sender { server: Server { site: server.site.clone(), ca_file: server.ca_file.clone(), token: server.token.clone() }, job: job.clone(), id, unsent: Unsent.new("$job/lines", read_sent(job)), patience: Patience.new() }
+    Sender {
+        server: Server { site: server.site.clone(), ca_file: server.ca_file.clone(), token: server.token.clone() },
+        job: job.clone(), id, unsent: Unsent.new("$job/lines", read_sent(job)), patience: Patience.new(),
+    }
 }
 
 @derive(Copy, Eq, Show)
@@ -84,13 +87,15 @@ pub fn Sender.lines(mut s: Sender, signs: Signs) -> Sent needs { Host, copenssl.
 }
 
 priv fn Sender.went(mut s: Sender, next: u64, at: Option<u64>) needs { Host } {
-    // First the note, then the deletion: after a crash in between, lines are sent twice and not missed.
+    // First the note, then the deletion: after a crash in between, lines are sent twice and not missed. Without the note, as
+    // on a full disk, nothing is deleted.
     let fresh = "${s.job}/sent.new"
-    try {
+    let is_noted = try {
         std.sys.write_text(fresh, "$next\n")?
         std.sys.Fs.rename(fresh, "${s.job}/sent")?
-    } catch { std.sys.IoError { .. } => () }
-    s.unsent.sent(next, at)
+        true
+    } catch { std.sys.IoError { .. } => false }
+    s.unsent.sent(next, at, is_noted)
 }
 
 priv fn Sender.good(mut s: Sender, body: str, signs: Signs) {

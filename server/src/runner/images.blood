@@ -73,7 +73,7 @@ priv fn Job.pull(mut j: Job, signs: Signs, name: str, auth: str) needs { Host } 
     j.must(signs, "Fetching the image $name", j.podman.program(words), PULL_MS)?
     let after = j.podman.ask(["image", "inspect", "--format={{.Id}}", name.clone()], 60_000)?
     // The one before has no name any more. If something still uses it, it stays.
-    if before.code == 0 && before.text() != after.text() { let _ = j.podman.ask(["image", "rm", before.text()], 120_000) catch { _ => return } }
+    if before.code == 0 && before.text() != after.text() { let _ = try j.podman.ask(["image", "rm", before.text()], 120_000) }
 }
 
 /// Removes images that were not used for the longest time, as long as all together take more than they may. Only those

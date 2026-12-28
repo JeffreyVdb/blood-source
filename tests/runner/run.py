@@ -30,6 +30,11 @@ BINARY = ROOT / "build" / "blood-source"
 PODMAN = shutil.which("podman") or ""
 NODE_IMAGE = "docker.io/library/node:24-bookworm"
 SMALL_IMAGE = "docker.io/library/alpine:3.22"
+# Of 2026-12-28, for all architectures.
+DIGESTS = {
+    NODE_IMAGE: "sha256:94e2ee3f505eff24c7ce2b866a6df9285f9652c42c9beefd1070ec3effc13e1f",
+    SMALL_IMAGE: "sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f",
+}
 # The real ones, by the hash of the commit, which Git checks: v6.1.0, v7.0.1, v7.0.2 and v8.0.2.
 ACTIONS = {
     "cache": "55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
@@ -70,8 +75,13 @@ class World:
         self.missing = [c for c in ("cpu", "memory", "pids") if c not in said["host"]["cgroupControllers"]]
         for image in (SMALL_IMAGE, NODE_IMAGE):
             if subprocess.run([PODMAN, *storage(), "image", "exists", image]).returncode:
-                podman("pull", "--quiet", "docker://" + image)
+                exact = f"{image.rsplit(':', 1)[0]}@{DIGESTS[image]}"
+                podman("pull", "--quiet", "docker://" + exact)
+                podman("tag", exact, image)
             podman("tag", image, "localhost/test-" + image.split("/")[-1].split(":")[0])
+        # What Podman says it can do is not always what then happens.
+        if not self.missing and podman("run", "--rm", "--memory=100m", "--entrypoint=cat", SMALL_IMAGE, "/sys/fs/cgroup/memory.max", check=False) != "104857600":
+            self.missing = ["everything"]
 
         self.actions = self.store / "actions"
         for name, commit in ACTIONS.items():
@@ -349,7 +359,7 @@ class Containers(Case):
     def test_own_container_with_options(self):
         job = self.do([step('echo "$WHO $OPT"; hostname; id -u; ls -d /cache; cat /sys/fs/cgroup/memory.max; touch f && echo wrote')], body={
             "container": {"image": "localhost/test-alpine", "env": {"WHO": "container"}, "volumes": ["kept:/cache"], "options": "--user 1234 --hostname tree -e OPT='with blank' --memory 200m"}})
-        for wanted in ("container with blank", "\ntree", "\n1234", "\n/cache", "\n209715200", "\nwrote"):
+        for wanted in ("container with blank", "\ntree", "\n1234", "\n/cache", "\nwrote", *([] if WORLD.missing else ["\n209715200"])):
             self.assertIn(wanted, job.text())
         self.assert_clean()
 
@@ -720,6 +730,35 @@ class Hostile(Case):
         self.assertIn("\nfailure", job.text())
 
 
+class Places(Case):
+    slots = 2
+
+    def test_no_more_jobs_at_once_than_there_are_places(self):
+        jobs = [self.server.add(given([step("echo now; sleep 2")])) for _ in range(5)]
+        most = 0
+        while any(j.end is None for j in jobs):
+            most = max(most, sum(j.starts and j.end is None for j in jobs))
+            self.assertTrue(self.server.wait(lambda: any(j.end is not None for j in jobs), 60))
+            time.sleep(0.05)
+        self.assertEqual(most, 2)
+        self.assertEqual([j.starts for j in jobs], [1] * 5)
+        self.assertEqual({j.end["result"] for j in jobs}, {"success"})
+
+
+class WithoutLimits(Case):
+    def test_the_runner_does_nothing_on_a_machine_that_has_no_limits(self):
+        # The settings of the tests let it work there. With those that everybody has, it must not.
+        if not WORLD.missing:
+            self.skipTest("this machine has limits")
+        self.runner.stop()
+        self.runner.config.write_text(self.runner.config.read_text().replace("enforce = false", "enforce = true"))
+        self.runner.start()
+        job = self.server.add(given([step("echo never")]))
+        self.server.wait(lambda: job.end is not None or self.runner.process.poll() is not None, 60)
+        self.assertNotIn("\nnever", job.text())
+        self.assertIn("limits", job.text() + self.runner.said())
+
+
 class Caches(Case):
     def cached(self, write, read, key="deps-1", restore="", **more):
         use = {"path": "stuff", "key": key}
@@ -750,11 +789,42 @@ class Caches(Case):
         self.assert_clean()
 
 
+class SmallCaches(Caches):
+    tables = '[caches]\nsize = "20m"\nrepository_size = "7m"\n'
+    test_between_jobs = None
+
+    def kept(self):
+        return sorted(json.loads(f.read_text())["key"] for f in (self.runner.data / "caches").rglob("*.json"))
+
+    def test_the_oldest_makes_room(self):
+        self.server.use_repository("actions/cache", WORLD.actions / "cache")
+        main = "refs/heads/main"
+        # Three million bytes each, that no archive makes smaller.
+        for key in ("one", "two"):
+            self.cached(main, [main], key=key)
+        self.assertEqual(self.kept(), ["one", "two"])
+        self.assertIn("hit=[true]", self.cached(main, [main], key="one").text())
+        self.cached(main, [main], key="three")
+        self.assertEqual(self.kept(), ["one", "three"])
+        # What does not fit at all is refused, and the job goes on. Nothing half is left behind.
+        job = self.do([
+            {"uses": f"actions/cache@{ACTIONS['cache']}", "with": {"path": "stuff", "key": "huge"}}, step("mkdir stuff; head -c 9000000 /dev/urandom > stuff/large"),
+        ], labels=("node",), cache={"repository": "12", "write": main, "read": [main]})
+        self.assertIn("larger than this runner allows", job.text())
+        self.assertEqual(self.kept(), ["one", "three"])
+        self.assertEqual([f.name for f in (self.runner.data / "caches").rglob("*.part")], [])
+
+
 class RealActions(Case):
     """The actions that nearly every workflow uses, from GitHub, and a real server for logs and artifacts."""
 
     def reach(self):
         """Lets containers reach the server. Answers its address for them."""
+        # Without any container in a network, Podman 4.9 takes its own away.
+        name = f"way-{self.server.port}"
+        podman("network", "create", name)
+        self.addCleanup(podman, "network", "rm", "--force", "--time=0", name)
+        podman("run", "--detach", f"--network={name}", f"--name={name}", "localhost/test-alpine", "sleep", "600")
         path = self.directory / "way"
         listener = bridge(path, self.server.port)
         self.addCleanup(listener.close)
@@ -850,7 +920,7 @@ def run_all(names):
         for name, result, seconds in pool.map(one, names):
             wrong = result.failures + result.errors
             failed += bool(wrong)
-            print(f"{'FAILED' if wrong else 'ok'}  {name.split('.', 1)[1]}  {seconds:.1f} s", flush=True)
+            print(f"{'FAILED' if wrong else 'skipped' if result.skipped else 'ok'}  {name.split('.', 1)[1]}  {seconds:.1f} s", flush=True)
             for _, why in wrong:
                 print(why)
     print(f"{len(names) - failed} of {len(names)} passed")

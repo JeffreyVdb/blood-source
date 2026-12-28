@@ -138,6 +138,33 @@ pub fn Podman.missing_limits(p: Podman) -> Vec<str> needs { Host } fails { Troub
     out
 }
 
+/// Whether the system really holds a container to its limits. Podman says nothing when it cannot set them, and `info` can name
+/// limits that then have no effect.
+pub fn Podman.is_held(p: Podman, container: str, b: Bounds) -> bool needs { Host } fails { Trouble } {
+    let pid = p.call("The container of the job cannot be looked at", ["inspect", "--type=container", "--format={{.State.Pid}}", container.clone()], 60_000)?.trim().clone()
+    let text: Option<str> = if only(pid, "") { try std.sys.Fs.read_text("/proc/$pid/cgroup") } else { .None }
+    let at = (text ?? "").trim().clone()
+    if !at.starts_with("0::/") { return false }
+    // slice: behind the four characters that are there.
+    let path = at[4..at.len()].clone()
+    for (file, most) in [("memory.max", b.memory), ("pids.max", b.processes)] { if !is_below(path, file, most) { return false } }
+    true
+}
+
+/// Whether the group, or one around it, has a limit in `file` that is at most `most`.
+priv fn is_below(path: str, file: str, most: u64) -> bool needs { Host } {
+    let group = path.clone()
+    while group != "" {
+        let text: Option<str> = try std.sys.Fs.read_text("/sys/fs/cgroup/$group/$file")
+        let limit: Option<u64> = try std.num.parse_u64((text ?? "").trim().clone())
+        if limit is .Some(n) && n <= most { return true }
+        let up = group.rfind("/") ?? 0
+        // slice: before a slash that was found.
+        group = group[0..up].clone()
+    }
+    false
+}
+
 /// What an image says about itself.
 @derive(Eq, Show)
 pub struct Image { pub entrypoint: Vec<str>, pub command: Vec<str>, pub has_health_check: bool, pub directory: str }

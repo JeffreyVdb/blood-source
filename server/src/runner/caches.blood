@@ -322,7 +322,10 @@ priv fn find_cache(mut call: httpd.Call) needs { httpd.Io, Shelves, Host } fails
     // The address that the client used itself: from the job, or from the container of an action beside it.
     let host = call.header("Host") ?? ""
     if !only(host, ".:") { return refuse(mut call, 400, "This is no host")? }
-    let found = Found { archiveLocation: "http://$host/${task.secret}/_apis/artifactcache/artifacts/${e.id}", cacheKey: e.key.clone(), scope: e.scope.clone(), creationTime: std.time.format_rfc3339(std.time.Timestamp { ns: std.num.clamp<i64>(e.made_at, 0, 9_000_000_000_000) * 1_000_000 }) }
+    let found = Found {
+        archiveLocation: "http://$host/${task.secret}/_apis/artifactcache/artifacts/${e.id}",
+        cacheKey: e.key.clone(), scope: e.scope.clone(), creationTime: std.time.format_rfc3339(std.time.Timestamp { ns: std.num.clamp<i64>(e.made_at, 0, 9_000_000_000_000) * 1_000_000 }),
+    }
     call.reply(json_reply(200, std.json.encode<Found>(found)))?
 }
 

@@ -95,12 +95,18 @@ The runner calls the server, over HTTPS, at `/api/blood-source/v1/runner/`. It n
 |---|---|---|
 | `POST join` | nothing, or a code | A machine asks to become a runner: name, system, processor, labels, version, and the hash of a secret that it made itself. With a valid code it is approved at once, otherwise it waits for an administrator |
 | `GET self` | runner | `waiting`, `approved`, `refused`, and its settings |
-| `POST claim` | runner | `{"claim": "<uuid>", "free": 2, "wait": 50}`. A job, or 204. Waits up to `wait` seconds |
+| `POST claim` | runner | `{"claim": "<uuid>", "free": 2, "wait": 50}`. A job, see [the answer to claim](#the-answer-to-claim), or 204, with `Retry-After` if it wants to be left alone. Waits up to `wait` seconds |
 | `POST jobs/{id}/start` | job | The machine begins now. Answers 409 if the job is over |
 | `POST jobs/{id}/lines` | job | `{"first": 120, "lines": [[time, step, "text"]]}`. Answers `{"next": 140, "cancel": false}` once it is on the disk |
-| `POST jobs/{id}/steps` | job | The state of its steps, each whole, so that it can be sent twice |
+| `POST jobs/{id}/steps` | job | `{"steps": […], "annotations": […]}`: the state of its steps, each whole, so that it can be sent twice. Answers `{"cancel": false}` |
 | `POST jobs/{id}/beat` | job | Still there. Answers `{"cancel": false}` |
 | `POST jobs/{id}/finish` | job | Result, outputs, steps, and how many lines there are |
+
+Every "no" has a `code` in its JSON, as everywhere in our API. The runner takes 400, 401, 403, 404, 409, 410, 413 and 422 for an answer only with it. Without one, something on the way answered in the server's place, and the runner tries again: a proxy whose server is being updated must not end a job.
+
+**A step** is `{"number": 1, "name": "Run make", "state": "running", "result": null, "started_at": 1767000000000, "finished_at": null, "first_line": 12, "lines": 40}`. States are `waiting`, `running` and `done`, results `success`, `failure`, `cancelled` and `skipped`. Number 0 is "Set up job". The last one is "Complete job", and in front of it come the ends of actions that have some, which are known only during the job. **An annotation** is `{"step": 1, "level": "error", "title": "", "message": "…", "path": "src/a.c", "line": 7}`, at most 100 for a job.
+
+**The body of `finish`** is `{"result": "failure", "reason": "too-long", "summary": "…", "lines": 1200, "outputs": {"name": "text"}, "steps": […], "annotations": […]}`. `reason` is empty, `too-long`, `lost`, or a sentence. `summary` is what the steps wrote to `GITHUB_STEP_SUMMARY`, at most 1 MiB.
 
 **No job runs twice.**
 - `claim` carries a number that the runner made and wrote to its disk before it asked. If the answer is lost, it asks again with the same number and gets the same job.
@@ -111,6 +117,26 @@ The runner calls the server, over HTTPS, at `/api/blood-source/v1/runner/`. It n
 - Lines are counted from 0. The runner writes them to its own disk first, and deletes them once the server has answered.
 - The server stores a batch, syncs, and answers with the number it expects next. What it has already is not stored again; a gap answers 409 with the number it wants.
 - `finish` is refused until all lines are there.
+
+### The answer to claim
+
+```json
+{
+  "id": 12, "token": "bs_job_…", "name": "build (linux)", "key": "build", "labels": ["ubuntu-latest"], "timeout_ms": 21600000,
+  "body": {"container": "node:24", "services": {}, "env": {}, "steps": [{"run": "make ${{ matrix.target }}"}]},
+  "env": {"COLOUR": "green"}, "defaults": {"shell": "", "directory": ""}, "outputs": {"version": "${{ steps.v.outputs.version }}"},
+  "github": {"repository": "erin/orchard", "sha": "…", "ref": "refs/heads/main", "run_id": "7", "server_url": "https://git.example.com", "event": {}},
+  "vars": {}, "inputs": {}, "needs": {}, "matrix": {"target": "linux"}, "strategy": {}, "secrets": {"KEY": "…"},
+  "cache": {"repository": "3", "write": "refs/heads/main", "read": ["refs/heads/main"]}, "results_url": ""
+}
+```
+
+- `body` is the job as it is written, with its expressions, for `workflow.read_steps`. `env` and `defaults` are those of the workflow around it.
+- `github` has everything of that context that does not depend on a step. From it come `GITHUB_…`, `FORGEJO_…` and `GITEA_…`. `event` becomes `event.json`. The runner adds `token`, `workspace`, `event_path`, `job_status` and what belongs to an action.
+- `run_id` is the number that the token for artifacts names. `retention_days` is the setting `actions.artifact_days`.
+- `cache` says what the job may read, the most important first, and for which ref it writes. Without it the job has no caches.
+- `results_url` is only for a server that containers reach under another address than the runner does.
+- Text that is missing is empty, and a context that is missing or `null` gives nothing in expressions.
 
 **The server is away.** A job goes on, and the runner keeps its lines. The time in which the server heard nothing counts from its start, so a restart never makes jobs lost. After 10 minutes without a sign, a job is lost. If the runner comes back later, it hears that and ends it.
 
@@ -132,14 +158,27 @@ What stays: somebody who breaks out of the container, through a hole in the kern
 
 ## Inside a job
 
-`blood-source runner` is a service that asks for jobs. Each job is a process of its own, `blood-source runner job`, which talks to the server itself with the token of the job. So the service can restart, or be upgraded, while jobs go on.
+`blood-source runner run` is a service that asks for jobs. Each job is a process of its own, `blood-source runner job`, which talks to the server itself with the token of the job. So the service can restart, or be upgraded, while jobs go on. [RUNNERS.md](RUNNERS.md) is for whoever sets one up.
 
-- **The container** is the image that the runner has for the label of `runs-on`, or the one of `container:`. The workspace, the actions and the files for `GITHUB_ENV`, `GITHUB_OUTPUT`, `GITHUB_PATH`, `GITHUB_STEP_SUMMARY` and `GITHUB_STATE` are mounted into it. Each step is a `podman exec` with an argument list and an environment, never a line for a shell on the machine.
-- **Services** are containers in a network that belongs to this job. The job reaches them by name.
-- **`uses:`** fetches an action with Git into a store by commit, which jobs only read. `owner/name@ref` comes from `actions.default_url`, `https://github.com` unless the settings say otherwise, because that is where nearly all of them are; Forgejo takes `https://data.forgejo.org`. A whole address works as well, and so does `./path` in the workspace.
-- **JavaScript actions** run with the Node.js of the image, or with one that the runner brings if the image has none that is new enough.
+- **What a process knows of another** is on the disk. The process of a job holds a lock on its directory as long as it lives. A directory with `job.json` was begun; if nobody holds the lock, the service starts a process that only reports the end. The description of the job, with its secrets, goes through a pipe and is never written down.
+- **The container** is the image that the runner has for the label of `runs-on`, or the one of `container:`. Each step is a `podman exec` of a small program of ours in the container (`helper.c`), which gets the arguments, the environment and the script through its input. So nothing of a step stands in an argument on the machine, where other accounts could read it. If the name of an image or an option has a secret in it, the job is refused for the same reason. Podman itself has a clean environment.
+- **Where things are:** the workspace is `/workspace/<owner>/<name>`, everything of the runner is below `/blood-source`. The files for `GITHUB_ENV` and the others are new for each step. They are read without following links, 1 MiB each, and only if they are plain files.
+- **Limits hold or nothing runs.** Podman says nothing if it cannot set a limit. So the runner looks at the control group of each job's container, and refuses the job if the limits are not there.
+- **Services** are containers in a network that belongs to this job. The job reaches them by name, and on its own `localhost` at the port that `ports:` names. No port of the machine is opened. The environment of a service goes through secrets of Podman, not through arguments. Those stay until the job is cleaned up.
+- **Images** that a workflow names are always asked for at the registry, with the workflow's credentials or none, also if they are here already: the copy could come from somebody else's private registry. Images for labels belong to the administrator. They are asked for every 12 hours, and an older copy is better than none.
+- **`uses:`** fetches an action with Git into a store that has each repository once. A job gets the files of one commit written out for itself, so no job can change what another one uses, and Git checks them against the commit each time. Git runs without configuration, hooks, submodules and filters. `owner/name@ref` comes from `actions.default_url`, `https://github.com` unless the settings say otherwise, because that is where nearly all of them are; Forgejo takes `https://data.forgejo.org`. A whole address works as well, and so does `./path` in the workspace. The token of the job is only sent to our own server.
+- **JavaScript actions** run with the Node.js of the image. If it has none that is new enough, that of the usual image is mounted beside it.
+- **Docker actions** are built or fetched and run in the network of the job. A Dockerfile cannot take an image from the disk of the machine (`dir:`, `oci-archive:` and so on).
+- **Cancelling** sends SIGINT, SIGTERM after 7.5 seconds, and SIGKILL after 2.5 more, to everything that the step started. Steps with `always()` or `cancelled()` then have 5 minutes.
 - **Artifacts** go from the container to the server, with the protocol that `actions/upload-artifact` 4 and later and `actions/download-artifact` speak (`ACTIONS_RESULTS_URL`). These actions refuse to work when `GITHUB_SERVER_URL` is neither github.com nor a name under `.localhost`. That is in their own source (MIT, `isGhes`), looked at on 2026-12-28 in versions 7.0.2 and 8.0.2. So the runner gives exactly these two actions another value there, and unchanged workflows work.
-- **Caches** are answered by the machine of the runner (`ACTIONS_CACHE_URL`, the first version of that protocol, which `actions/cache` 6.1.0 uses with every server that is not GitHub). The process of the job answers inside the network of the job, so no port of the machine is open to jobs.
+- **Caches** are answered by the machine of the runner (`ACTIONS_CACHE_URL`, the first version of that protocol, which `actions/cache` 6.1.0 uses with every server that is not GitHub). A process for each job listens on a socket on the disk, and our program in the container passes a port of the container on to it. So no port of the machine is open to jobs. The address has a secret of the job in it. An entry is there when all of it is there, or not at all.
+
+**Not as on GitHub**
+- `pre:` of an action that another action uses runs right before that action and not at the start of the job.
+- A composite action does not see `secrets`. It gets what `with:` gives it.
+- `shell: python` takes `python3` where there is no `python`.
+- `::set-output::` and `::save-state::` do nothing except warn, as `::set-env::` and `::add-path::`. GitHub's documentation has only the files.
+- Volumes are names, never directories of the machine, and last as long as the job.
 
 ## Logs
 
@@ -222,4 +261,6 @@ Actions are **off** in a repository until its owner turns them on. A repository 
 ## Built so far
 
 - **`bs.logs` and `bs.artifacts`**, with their addresses, backup, `doctor` and expiry. `tests/logs/run.py` kills the server while lines and artifacts arrive, makes a backup in between, and fills the disk. Until `bs.identify` knows the token of a job, `bs.web.job_of` looks it up.
+- **`bs.runner`**: `runner run` and the processes of jobs, with caches. `tests/runner/run.py` runs jobs in real containers against a server in Python that speaks this protocol, kills each process, cuts connections, and uses the real `actions/checkout` 7.0.1, `actions/cache` 6.1.0, `actions/upload-artifact` 7.0.2 and `actions/download-artifact` 8.0.2. For artifacts and lines it puts the real server behind that one. It was run with Podman 6.2.1, and with 4.9.3 of Ubuntu 24.04 in a container.
+- The runner has no command yet for joining a server and setting up its account, and no rule yet that keeps jobs away from the machine and private networks. Until then it is not for strangers' code.
 - Not there: one archive with all logs of a run (`/actions/runs/{run_id}/logs` in Forgejo's API), and `Range` for logs and artifacts.

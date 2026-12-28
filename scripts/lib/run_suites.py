@@ -26,6 +26,7 @@ ALONE = {
     "logs": "kills while lines and artifacts are synced without a pause, fills a disk, and counts what it got done",
     "merges": "kills hundreds of times, fills a disk, and counts what it got done",
     "ops": "kills and backs up without a pause, eight files at once, and counts what it got done",
+    "runner": "has four jobs in containers at a time, and limits on time",
     "store": "kills in the middle of commits and updates, and got to a fifth of that beside another suite",
     "web": "has a browser, and limits on time",
 }

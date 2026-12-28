@@ -41,6 +41,7 @@ pub fn Lines.take(mut l: Lines, piece: [u8], spare: u64) -> Vec<std.bytes.Bytes>
         let end = at
         while end < piece.len() && piece[end] != '\n' && piece[end] != '\r' { end += 1 }
         let room = std.u64.saturating_sub(most, l.held.len())
+        // slice: at most up to `end`.
         l.held.push_bytes(piece[at..at + std.num.min(end - at, room)])
         at = end
     }

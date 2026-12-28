@@ -45,7 +45,7 @@ priv fn with_lock(c: Config, config_path: str, name: str, home: Home, id: u64, p
     std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(home.jobs())) ?? ()
     std.sys.Fs.remove("${home.claims()}/${order.claim}") ?? ()
     let server = Server.new(c, given.token)?
-    if !say_start(server, id)? {
+    if !say_start(server, id) {
         std.Log.log(.Info, "runner", "The server does not want the job any more", [.Uint("job", id)])
         throw_away(home, podman, id)?
         return
@@ -56,7 +56,7 @@ priv fn with_lock(c: Config, config_path: str, name: str, home: Home, id: u64, p
 }
 
 /// Tells the server that the job begins. Answers whether it may.
-priv fn say_start(s: Server, id: u64) -> bool needs { Host, copenssl.Sys, std.tasks.Tasks } fails { Trouble } {
+priv fn say_start(s: Server, id: u64) -> bool needs { Host, copenssl.Sys, std.tasks.Tasks } {
     let p = Patience.new()
     // The server counts a job as lost after ten minutes without a sign.
     let until = now_ms() + 600_000
@@ -114,7 +114,9 @@ priv fn finish(home: Home, podman: Podman, place: str, id: u64, server: Server, 
 }
 
 /// Does what is in the job, while another thread sends.
-priv fn work(c: Config, config_path: str, name: str, home: Home, podman: Podman, place: str, given: Given, server: Server, signs: Signs) -> End needs { Host, copenssl.Sys, std.tasks.Tasks, std.Log } fails { Trouble } {
+priv fn work(
+    c: Config, config_path: str, name: str, home: Home, podman: Podman, place: str, given: Given, server: Server, signs: Signs,
+) -> End needs { Host, copenssl.Sys, std.tasks.Tasks, std.Log } fails { Trouble } {
     let id = given.id
     let masks = Masks.new()
     for (_, value) in given.secrets { masks.add(value) }
@@ -197,7 +199,7 @@ priv fn Job.do_all(mut j: Job, signs: Signs) -> End needs { Host, std.Log } fail
     j.reports.push(new_report(last, "Complete job"))
     j.begin_step(signs, last)?
     let outputs = j.outputs_of(f)?
-    if f.status is .Failure { for c in [one.copy_of() for one in j.companions] { j.show_log_of(c) catch { _ => () } } }
+    if f.status is .Failure { for c in [one.copy_of() for one in j.companions] { j.show_log_of(c) catch { e => j.warn(e.what)? } } }
     j.end_cache()
     for what in j.podman.clean(.Some(j.given.id), []) { j.warn(what)? }
     let is_cancelled = signs.cancel.load(.SeqCst) != 0 && j.reason != "too-long"
@@ -208,7 +210,7 @@ priv fn Job.do_all(mut j: Job, signs: Signs) -> End needs { Host, std.Log } fail
 }
 
 /// Everything before the first step. False if there is no point in going on.
-priv fn Job.set_up(mut j: Job, signs: Signs, mut steps: Vec<workflow.Step>, mut f: Frame) -> bool needs { Host, std.Log } fails { Trouble } {
+priv fn Job.set_up(mut j: Job, signs: Signs, mut steps: Vec<workflow.Step>, mut f: Frame) -> bool needs { Host } fails { Trouble } {
     j.say("Runner: ${j.runner_name}, Blood Source ${bs.build_info.VERSION}, ${j.architecture}")?
     let body = workflow.read_steps(j.given.body) catch { m => fail Trouble { what: "The job cannot be read: ${m.what}" } }
     steps = [s.clone() for s in body.steps]
