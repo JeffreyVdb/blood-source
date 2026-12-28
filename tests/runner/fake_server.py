@@ -320,7 +320,7 @@ class FakeServer:
                 return 204, None
             if claim in self.claims:
                 job = self.claims[claim]
-                if job.starts:
+                if job.starts or job.end is not None:
                     return self.no(409, "job-done")
                 # Another token, and the first one stops working.
                 job.token = job.given["token"] = new_token()

@@ -629,6 +629,30 @@ class Crashes(Ends):
         self.assertEqual(waiting.end["result"], "success")
         self.assert_clean()
 
+    def assert_lost(self, job):
+        self.assertEqual((job.end["result"], job.end["reason"]), ("failure", "lost"), job.text())
+        self.assertIn(job.starts, (0, 1))
+        if not job.starts:
+            # Only recovery can have written anything before the server heard "start".
+            self.assertEqual(job.steps, {})
+            self.assertTrue(job.lines)
+            for _, number, text in job.lines:
+                self.assertEqual(number, 0)
+                self.assertIn("The runner was interrupted", text)
+
+    def test_killed_before_the_server_hears_start(self):
+        # job.json commits the runner to this attempt. Keep the server from hearing "start" until the process dies.
+        self.server.trouble("/start$", "before", 1_000_000)
+        job = self.server.add(given([step("echo never")]))
+        saved = self.runner.data / "jobs" / str(job.id) / "job.json"
+        self.assertTrue(self.server.wait(saved.is_file, 60), self.runner.said())
+        os.kill(self.runner.job_processes()[job.id], signal.SIGKILL)
+        self.assertTrue(self.server.wait(lambda: job.end is not None, 90), self.runner.said())
+        self.assertEqual(job.starts, 0)
+        self.assert_lost(job)
+        self.assertEqual(self.server.wrong, [])
+        self.assert_clean()
+
     def test_killed_again_and_again(self):
         """Whenever it happens: every job begins once at most, ends once, and nothing is left."""
         import random
@@ -647,13 +671,12 @@ class Crashes(Ends):
                 self.runner.start()
         for job in jobs:
             self.assertTrue(self.server.wait(lambda job=job: job.end is not None, 90), self.runner.said())
-            self.assertEqual(job.starts, 1)
             counted = [line[2] for line in job.lines if line[2].startswith("count ")]
             self.assertEqual(counted, [f"count {i}" for i in range(1, len(counted) + 1)])
             if job.end["result"] == "success":
-                self.assertEqual(len(counted), 5)
+                self.assertEqual((job.starts, len(counted)), (1, 5))
             else:
-                self.assertEqual(job.end["reason"], "lost", job.text())
+                self.assert_lost(job)
         self.assertEqual(self.server.wrong, [])
         self.assert_clean()
 
