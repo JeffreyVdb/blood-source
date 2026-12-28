@@ -126,6 +126,8 @@ pub fn make(call: httpd.Call, at: bs.web.At, w: Wish) -> Made needs { bs.web.Ser
     let leave_out = w.leave_out ?? false
     if patterns.is_empty() && !leave_out { fail bs.web.refuse(422, .BadFileKinds) }
     let files = files_of(at)?
+    // Without a commit there is nothing to merge into. Asked now, so that no branch is made for nothing.
+    if files.tip is .None && w.propose == .Some(true) { fail bs.web.refuse(422, .NoBaseBranch) }
     let edits: Vec<bs.vcs.Edit> = []
     add_edit(mut edits, bs.lfs.ATTRIBUTES, files.attributes, bs.lfs.with_patterns(files.attributes.text, patterns))
     if leave_out { add_edit(mut edits, bs.lfs.CONFIG, files.config, bs.lfs.with_all_left_out(files.config.text)) }

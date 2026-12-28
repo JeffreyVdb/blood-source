@@ -18,8 +18,8 @@ priv const ON_COMMENT: u32 = 10
 pub fn routes() -> Vec<bs.web.Route> {
     let api = "/api/v1/repos/{owner}/{repo}/issues"
     let own = "/api/blood-source/v1/repos/{owner}/{repo}/attachments"
-    // How much may come depends on the settings, see [[upload]].
-    let any = http.RoutePolicy { max_body: .Some(std.u64.MAX) }
+    // The body goes to the disk as it comes. How much may come depends on the settings, see [[upload]].
+    let any = http.RoutePolicy { body_plan: .Pipe {} }
     let all: Vec<bs.web.Route> = [
         bs.web.Route { method: .Get, path: "/attachments/{uuid}", id: GET },
         bs.web.Route { method: .Get, path: "/{owner}/{repo}/attachments/{uuid}", id: GET_HERE },
@@ -116,18 +116,24 @@ priv fn upload(mut call: httpd.Call, at: bs.web.At, on: Option<bs.issues.On>) ne
     let form = bs.web.FormFile.new(call.header("Content-Type") ?? "", "attachment") catch { _ => fail bs.web.refuse(400, .BadUpload) }
     let most = bs.attachments.Attachments.limits().file
     if call.body_len() is .Some(n) && n > most + AROUND { fail refusal(.TooLarge { most }) }
+    let size: Option<u64> = if call.body_len() is .Some(n) { .Some(std.num.min(n, most)) } else { .None }
+    // Who they are, what they may and whether they have too many going: all before a byte is read, and before this takes a place
+    // from others. It is asked again when the name is known, and once more at the end.
+    bs.attachments.Attachments.check(at.who, bs.attachments.Upload { repository: at.it.id, on, name: "" }, size) catch { f => fail refusal(f) }
     call.limit_body(.Some(most + AROUND + 1))
     call.move_to(.Upload)?
     let piece = std.bytes.Bytes.with_capacity(PIECE)
     let out = std.bytes.Bytes.with_capacity(PIECE)
-    // The name comes before the file, and nothing begins without it.
+    // The name comes before the file, and nothing begins without it. What comes before the name is no file, so it is short.
+    let before: u64 = 0
     while form.name is .None {
         piece.clear()
-        if call.read(mut piece, PIECE)? == 0 { fail bs.web.refuse(400, .BadUpload) }
+        let n = call.read(mut piece, PIECE)?
+        if n == 0 || before > AROUND { fail bs.web.refuse(400, .BadUpload) }
+        before += n
         form.take(piece, mut out) catch { _ => fail bs.web.refuse(400, .BadUpload) }
     }
     let given = call.query("name") ?? ""
-    let size: Option<u64> = if call.body_len() is .Some(n) { .Some(std.num.min(n, most)) } else { .None }
     let new = bs.attachments.Upload { repository: at.it.id, on, name: if given != "" { given.clone() } else { (form.name ?? "").clone() } }
     let incoming = bs.attachments.Attachments.begin(at.who, new, size) catch { f => fail refusal(f) }
     let start = std.bytes.Bytes.new()

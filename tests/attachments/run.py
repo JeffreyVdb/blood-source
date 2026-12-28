@@ -9,9 +9,11 @@ import http.client
 import json
 import os
 import re
+import socket
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -19,6 +21,7 @@ from accounts import run as accounts  # noqa: E402
 from lfs import world as lfs  # noqa: E402
 from lfs.pictures import png, size_of  # noqa: E402
 from lfs.world import DAY, sha  # noqa: E402
+from limits.run import Watch  # noqa: E402
 from repos.run import differences  # noqa: E402
 
 PEOPLE = ("ada", "bob", "carol", "dave", "erin")
@@ -472,6 +475,161 @@ class Limits(Case):
         self.say("bob", "POST", f"{OWN}/attachments/{gone}/undelete")
 
 
+class Bodies(Case):
+    """What happens while a body arrives. Nobody but the disk ever has more than a piece of it."""
+    config = "[attachments]\nfile_mb = 60\n[large_files]\nuploads = 4\nuploads_per_person = 2\n"
+    # The parts of a repository that take a file: without a text, at an issue, and at a comment.
+    PLACES = ("{own}/attachments", "{api}/issues/1/assets", "{api}/issues/comments/1/assets")
+
+    def begin(self, path, who=None, length=None, kind="application/octet-stream", method="POST", source="127.0.0.1"):
+        """A request whose head is sent and whose body is not. Without a length it comes in chunks."""
+        link = socket.create_connection(self.w.server.address.split(":"), timeout=60, source_address=(source, 0))
+        self.addCleanup(link.close)
+        how = "Transfer-Encoding: chunked" if length is None else f"Content-Length: {length}"
+        proof = f"Authorization: Bearer {self.w.tokens[who]}\r\n" if who else ""
+        link.sendall(f"{method} /{path} HTTP/1.1\r\nHost: a\r\nContent-Type: {kind}\r\n{proof}{how}\r\n\r\n".encode())
+        return link
+
+    def answer(self, link):
+        """The status and the JSON of an answer. A server that refuses need not read the rest."""
+        got = http.client.HTTPResponse(link)
+        got.begin()
+        text = got.read()
+        return got.status, json.loads(text) if text else None
+
+    def chunks(self, link, data, end=True):
+        """Sends `data`, or as much as the server takes before it answers."""
+        try:
+            for at in range(0, len(data), 1 << 16):
+                piece = data[at:at + (1 << 16)]
+                link.sendall(b"%x\r\n" % len(piece) + piece + b"\r\n")
+            if end:
+                link.sendall(b"0\r\n\r\n")
+        except OSError:
+            pass
+
+    def places(self, repo="tool"):
+        return [p.format(own=f"api/blood-source/v1/repos/bob/{repo}", api=f"api/v1/repos/bob/{repo}") for p in self.PLACES]
+
+    def test_a_file_is_never_in_memory(self):
+        self.issue()
+        data = os.urandom(50_000_000)
+        with Watch(self.w) as watch:
+            before = watch.now()
+            self.loose("bob", data)
+            self.send("bob", data)
+            link = self.begin(self.places()[0] + "?name=a", "bob")
+            self.chunks(link, data)
+            status, made = self.answer(link)
+        self.assertEqual((status, made["size"]), (201, len(data)))
+        self.assertEqual(self.get("bob", made["uuid"])[1], data)
+        self.assertLess(watch.server - before, 25_000_000)
+
+    def test_many_strangers_take_no_memory(self):
+        """Also at addresses that take whole bodies: whoever may not send one hears it early."""
+        self.issue()
+        self.w.create("hidden")
+        data = bytes(30_000_000)
+        paths = [*self.places(), *self.places("hidden"), *self.places("nothing"),
+                 "api/v1/repos/bob/tool/contents/a", "api/v1/repos/bob/hidden/contents", "api/blood-source/v1/runner/jobs/1/steps",
+                 "api/blood-source/v1/runner/jobs/1/finish", "bob/tool.git/info/lfs/objects/batch"]
+        said = []
+
+        def one(path):
+            kind = "application/vnd.git-lfs+json" if path.endswith("batch") else "application/json"
+            link = self.begin(path, kind=kind)
+            self.chunks(link, data)
+            said.append((path, self.answer(link)[0]))
+        with Watch(self.w) as watch:
+            before = watch.now()
+            crowd = [threading.Thread(target=one, args=(p,)) for p in paths for _ in range(3)]
+            for t in crowd:
+                t.start()
+            for t in crowd:
+                t.join()
+        self.assertEqual(len(said), 3 * len(paths))
+        self.assertTrue({status for _, status in said} <= {401, 404, 413}, said)
+        # At most the first MiB of each, and what the server has in its hands beside that.
+        self.assertLess(watch.server - before, 100_000_000)
+
+    def test_strangers_hear_it_before_they_send(self):
+        self.issue()
+        self.comment("one")
+        self.w.create("hidden")
+        kind = "multipart/form-data; boundary=x"
+        for path in (*self.places(), *self.places("hidden"), *self.places("nothing")):
+            whole = self.w.call("POST", path, b"text", None, headers={"Content-Type": "application/octet-stream"})
+            for more in ({"length": 5_000_000}, {"length": 5_000_000, "kind": kind}, {"kind": kind}):
+                with self.subTest(path=path, **more):
+                    link = self.begin(path, **more)
+                    # Not a byte of the body is ever sent, or its beginning if nobody said how long it is. No file and no end of it.
+                    if "length" not in more:
+                        self.chunks(link, b"--x\r\n" + bytes(70_000), end=False)
+                    status, text = self.answer(link)
+                    self.assertEqual(status, 401 if "tool" in path else 404)
+                    self.assertEqual((status, text["code"], text["message"]), (whole[0], *(json.loads(whole[1])[k] for k in ("code", "message"))))
+        self.assertEqual(self.w.server.problems(), [])
+
+    def test_who_has_no_place_hears_it_before_they_send(self):
+        self.issue()
+        path = self.places()[0] + "?name=a"
+        size = 2_000_000
+        held = [self.begin(path, "bob", size) for _ in range(2)]
+        for link in held:
+            link.sendall(b"x" * 500_000)
+        temporary = self.w.data / "large-files" / "tmp"
+        lfs.until(lambda: len(list(temporary.iterdir())) == 2)
+        for who, want in (("bob", 429), ("erin", 201)):
+            link = self.begin(path, who, size)
+            if want == 201:
+                link.sendall(b"x" * size)
+            self.assertEqual(self.answer(link)[0], want, who)
+        lfs_path = f"bob/tool.git/info/lfs/objects/{'1' * 64}/{size}"
+        self.assertEqual(self.answer(self.begin(lfs_path, "bob", size, method="PUT"))[0], 429)
+        for link in held:
+            link.sendall(b"x" * (size - 500_000))
+            self.assertEqual(self.answer(link)[0], 201)
+
+    def test_one_that_does_not_move_gives_way(self):
+        """All places are taken, and still the next one gets through."""
+        self.issue()
+        path = self.places()[0] + "?name=a"
+        temporary = self.w.data / "large-files" / "tmp"
+        for n, who in enumerate(["bob", "bob", "erin", "erin"]):
+            self.begin(path, who, 2_000_000, source=f"127.0.0.{n // 2 + 2}").sendall(b"x" * 500_000)
+            lfs.until(lambda n=n: len(list(temporary.iterdir())) == n + 1)
+        link = self.begin(path, "carol", 100_000)
+        link.sendall(b"x" * 100_000)
+        self.assertEqual(self.answer(link)[0], 201)
+
+    def test_the_limit_holds_while_it_arrives(self):
+        """Nobody waits for the end of what is too long already."""
+        self.issue()
+        data = bytes(61_000_000)
+        link = self.begin(self.places()[0] + "?name=a", "bob")
+        self.chunks(link, data, end=False)
+        status, text = self.answer(link)
+        self.assertEqual((status, text["code"]), (413, "attachment-too-large"))
+        self.assertEqual(self.answer(self.begin(self.places()[0] + "?name=a", "bob", len(data)))[0], 413)
+        # What stands before the file in a form is not the file.
+        link = self.begin(self.places()[1], "bob", kind="multipart/form-data; boundary=x")
+        self.chunks(link, b'--x\r\nContent-Disposition: form-data; name="other"\r\n\r\n' + bytes(2_000_000), end=False)
+        self.assertEqual(self.answer(link)[0], 400)
+        lfs.until(lambda: list((self.w.data / "large-files" / "tmp").iterdir()) == [])
+        self.assertEqual(self.w.query("SELECT count(*) FROM large_files"), [(0,)])
+
+    def test_rights_that_go_while_it_arrives(self):
+        self.issue()
+        link = self.begin(self.places()[1], "erin", 1_000_000)
+        link.sendall(b"x" * 500_000)
+        lfs.until(lambda: list((self.w.data / "large-files" / "tmp").iterdir()))
+        self.w.ask("bob", "PATCH", ONE, {"private": True})
+        self.w.ask("bob", "DELETE", f"{ONE}/collaborators/erin", None, 204)
+        link.sendall(b"x" * 500_000)
+        self.assertEqual(self.answer(link)[0], 404)
+        self.assertEqual(self.w.query("SELECT count(*) FROM large_files"), [(0,)])
+
+
 class Cleaning(Case):
     def test_an_upload_that_nobody_uses(self):
         self.issue()
@@ -572,6 +730,16 @@ class Hostile(Case):
         for bad in ("a" * 256, "a\tb", "a\x7fb"):
             self.assertEqual(self.send("bob", b"x", bad, want=422), "bad-file-name")
 
+    def test_names_are_read_as_they_are_written(self):
+        """Nothing in a name turns the direction of the rest around, or drives a terminal."""
+        self.issue()
+        for given in ("a\u202egnp.exe", "\u2066a\u2069gnp.exe", "\u200fagnp.\u200eexe", "agnp\u061c.exe", "agnp.\u009bexe\u0085"):
+            a = self.send("bob", b"x", given)
+            self.assertEqual(a["name"], "agnp.exe")
+            self.assertIn('"agnp.exe"', self.get("bob", a)[2]["Content-Disposition"])
+            self.assertEqual(self.ask("bob", "PATCH", f"issues/1/assets/{a['id']}", {"name": given}, 201)["name"], "agnp.exe")
+        self.assertEqual(self.send("bob", b"x", "\u202e")["name"], "attachment")
+
     def test_addresses(self):
         for name in ("x", "0", "0A1B2C3D-0000-4000-8000-000000000000", "%00" * 36, "'" * 36, "\u00e9".encode().hex() * 9, "a" * 5000):
             status, text, _ = self.get("bob", name)
@@ -587,7 +755,7 @@ def main():
         accounts.BINARY = Path(sys.argv.pop(1)).resolve()
     if not accounts.BINARY.is_file():
         sys.exit(__doc__)
-    tests = [t for c in (Using, Privacy, Limits, Cleaning, Hostile) for t in accounts.unittest.defaultTestLoader.loadTestsFromTestCase(c)]
+    tests = [t for c in (Using, Privacy, Limits, Bodies, Cleaning, Hostile) for t in accounts.unittest.defaultTestLoader.loadTestsFromTestCase(c)]
     if sys.argv[1:]:
         tests = [t for t in tests if any(re.search(word, t.id()) for word in sys.argv[1:])]
     if not tests:
