@@ -243,6 +243,10 @@ It takes away from the server everything it does not need: it can write to its d
 
 ### The worker
 
+**In a container or with no separate worker user, a mirror runs with all the server's rights.** Anyone who takes over Git through a hostile remote then has everything the server has, including the database, private repositories and secret key. Use a separate worker service for isolation. To disable [mirrors](MIRRORS.md) for everyone, set `mirrors.per_owner = 0` and restart the server.
+
+All jobs of the worker service share one Linux user. A compromised worker can read the repositories opened for current jobs and request their sign-ins. The server hands out a sign-in only for an active, claimed order without a result. Closing access cannot take back an already open file or a sign-in already handed out. Use separate credentials limited to each remote repository. The service needs `memfd_create` to pass credentials to Git. Update both units with the program.
+
 `blood-source-worker.service` is for work with what comes from other servers, such as mirrors. The server packs repositories itself, and works without this service. [BACKGROUND-WORK.md](BACKGROUND-WORK.md#the-worker) says how the two work together. The page `/admin/tasks` and `blood-source tasks list` show whether it is there and what it does. Its log is `journalctl -u blood-source-worker`.
 
 - **It has a user of its own, `blood-source-worker`, because the server does not trust it.** [What that protects from](BACKGROUND-WORK.md#what-the-isolation-gives), and what not. The server is in the group of that user, so that it can let it read a repository for as long as a job is about it. Do not put `blood-source-worker` into the group `blood-source`, or into any other.

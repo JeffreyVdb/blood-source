@@ -15,7 +15,7 @@ Source: the API description that Forgejo 17.0.4 publishes under the MIT licence 
 | Tag protection | Pattern (name, glob or regular expression), allowed people and teams | 4b, done |
 | Webhooks | Forgejo, Gitea, Gogs, Slack, Discord, Telegram, Microsoft Teams, Matrix, DingTalk, Feishu, WeCom, Packagist, SourceHut; events, branch filter, secret, authorization header, active, test delivery, recent deliveries with redelivery; for a repository, an organisation and the server | 4, done, with pages for a repository, an organisation, an account and the server. The services since 4b; none was tried with the real one |
 | Deploy keys | Title, key, read only or with write access | 4b, done |
-| Mirrors | Push mirror: address, branch filter, sign-in by password, token or generated SSH key, interval, on every push, sync now, last error. Pull mirror: interval, prune, sync now, turn into a normal repository | 4b |
+| [Mirrors](MIRRORS.md) | Push mirror: address, branch filter, sign-in by password, token or generated SSH key, interval, on every push, sync now, last error. Pull mirror: interval, prune, sync now, turn into a normal repository | API done, pages in 4b |
 | Issues | Built-in or external tracker with address and number format; dependencies; time tracking and who may; labels, milestones; templates, forms and `config.yaml`; pinned issues | 4, done; dependencies, time tracking and an external tracker 4b, done |
 | Wiki | On, external address, editable by everyone, branch | 4b, done |
 | Releases | On; notes, assets, drafts, pre-releases | 4b, done ([RELEASES-AND-TOPICS.md](RELEASES-AND-TOPICS.md)) |

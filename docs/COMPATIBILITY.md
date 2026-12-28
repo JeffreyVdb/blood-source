@@ -72,7 +72,7 @@ Seen in the same way on 2026-12-27. `tests/repos/run.py` runs these commands, un
 | `repo create`, `org repo create` | `POST user/repos`, `POST orgs/{org}/repos` | Yes. Without `--private`, fj asks for a public one |
 | `repo view` | `GET R` | Yes, also with an earlier name |
 | `repo readme` | `GET R/contents`, `GET R/raw/{file}` | Yes |
-| `repo edit` | `PATCH R` | Name, description, website, default branch, private, archived. `--template` works. Mirrors are refused |
+| `repo edit` | `PATCH R` | Name, description, website, default branch, private, archived. `--template` works. See [mirrors](#mirrors-where-blood-source-differs) |
 | `repo delete` | `DELETE R` | Yes. It can be undone for 30 days |
 | `repo browse` | none | It opens `/{owner}/{repo}`, where the web interface has no page yet |
 | `repo clone` | `GET R`, then Git from `clone_url` | Over HTTP: public ones yes, private ones if git has the token in a credential helper, because fj does not pass its own on to Git. Not tried with `--ssh` |
@@ -226,7 +226,7 @@ What is asked for and does not exist here is refused with 422 rather than ignore
 |---|---|
 | Creating | Private unless `private: false` is sent. `gitignores`, `license` and `issue_labels` are refused with 422. `template: true` makes a template. `auto_init` makes a README |
 | Object format | `object_format_name` is `sha1`, as without it, or `sha256`; anything else is 422. Every id of a repository in SHA-256 has 64 digits, and 40 digits are only the beginning of one. The first push to an empty repository can change its format, see [Object formats](GIT-AND-ACCOUNTS.md#object-formats) |
-| Changing | `has_packages: true` and `mirror_interval` are refused, because there is none of that yet. The settings are in [a table of their own](#settings-of-a-repository-where-blood-source-differs) |
+| Changing | `has_packages: true` is refused. A pull mirror accepts `mirror_interval`. The settings are in [a table of their own](#settings-of-a-repository-where-blood-source-differs) |
 | What a repository has | `has_wiki_contents` says whether the reader can see a wiki with a page. `has_packages` is false. `has_releases` is true unless somebody switched them off, also for a fork, where both servers say false. `has_actions` is false until somebody switches Actions on, also for a new repository |
 | From a template | `POST repos/{owner}/{repo}/generate`, with 201. Private unless `private: false` is sent, where Forgejo and Gitea make a public one. `owner` can be left out and is then whoever asks. Webhooks and `protected_branch` need the right to administer the template; at both servers reading it was enough. A webhook that had a secret or an authorization header is switched off; both servers leave it on without them. `protected_branch` brings the rules for tags along. `git_hooks: true` is refused with 422, because there are none. `topics` and `avatar` are accepted but the new repository starts without them or a wiki. At least one of the others has to be true. A private template gives public repositories only for those who may write to it |
 | The file of a template | `.forgejo/template` or `.gitea/template`, the first that is there. Each of the two servers only reads its own, and copies the other. `[expand]` and `[exclude]` work as Gitea documents them; Forgejo 17.0.5 takes these lines for patterns. `$$REPO_NAME` keeps the text `$REPO_NAME`, as Gitea documents; both servers filled it in when we tried. `_CAMEL` and `_PASCAL` differ for names with several capitals or marks in a row: `HTTPServer` gives `httpServer`. A mistake in the file is refused with its line. [The rest](ISSUES-AND-MERGE-REQUESTS.md#templates) |
@@ -235,7 +235,7 @@ What is asked for and does not exist here is refused with 422 rather than ignore
 | Deleting | Hides it for 30 days, see below |
 | An earlier name | 307 to the same address with the new name, for all methods and only for those who may read it. Not 301, because another repository can take the name |
 | Archived | Changes are refused with 423 |
-| Search | `uid` finds only what the account owns. That somebody helps elsewhere is not told. Nothing is a mirror or starred. `template=true` finds templates, `template=false` everything else. `mode=fork` finds forks and `mode=source` everything else, as far as you may know that something is a fork |
+| Search | `uid` finds only what the account owns. That somebody helps elsewhere is not told. `mode=mirror` finds pull mirrors. Nothing is starred. `template=true` finds templates, `template=false` everything else. `mode=fork` finds forks and `mode=source` everything else, as far as you may know that something is a fork |
 | Collaborators | Only administrators of the repository see the list. Others can ask for their own `permission`. `permission` says `none` for a disabled account, and for an administrator of the server unless an administrator asks |
 | `assignees` | The people and agents who may write, for those who may write themselves |
 | `stargazers`, `subscribers`, `languages` | Empty. `languages` is an empty object, because nobody counts them yet |
@@ -300,9 +300,24 @@ What is asked for and does not exist here is refused with 422 rather than ignore
 | Parts | `has_issues`, `has_pull_requests`, `has_projects`, `has_releases` and `has_wiki` can be turned off. Then the addresses of that part are 404 for everybody, and nothing is deleted |
 | Another tracker | `external_tracker` works as with both: `has_issues` stays true, `internal_tracker` is null, and `issues` answers 404. An address for issues without `{index}` is 422, and so is a pattern that is empty, broken, longer than 255 bytes, or has lookaround or backreferences. A pattern without a group makes a link of all it finds |
 | What cannot be set differently | `has_code: false`, `allow_merge_update: false`, `projects_mode` other than `repo`, `squash_merge_commit_message`, and limits on who may open issues or merge requests: 422 |
-| Fields that never change | `allow_merge_update` is true, `has_code` is false only for whoever may not read the code, `projects_mode` is `repo`, both `*_creation_restriction` are `reader`, `default_target_branch` and `squash_merge_commit_message` are empty, `mirror_last_sync_at` is the year 1 |
+| Fields that never change | `allow_merge_update` is true, `has_code` is false only for whoever may not read the code, `projects_mode` is `repo`, both `*_creation_restriction` are `reader`, `default_target_branch` and `squash_merge_commit_message` are empty |
 | Wiki | `external_wiki` takes only `http` and `https`, without a name to sign in. `has_wiki: true` without `external_wiki` goes back to the wiki that is here |
 | `licenses` | Null, which means that nobody looked: finding them needs Git. Our own address `licences` has them |
+
+### Mirrors: where Blood Source differs
+
+For the routes below, `R` stands for `/api/v1/repos/{owner}/{repo}`. [Mirrors](MIRRORS.md) transfer branches and tags. They require repository administration. A successful request to sync queues work. It does not report that a transfer has succeeded.
+
+| Route | Behaviour |
+|---|---|
+| `POST /api/v1/repos/migrate` | `clone_addr`, `repo_name`, optional `repo_owner` or `uid`, `description`, `private` (defaults to true), `mirror` (defaults to a one-time copy), `mirror_interval`, `auth_username`, `auth_password` or `auth_token`. Returns the empty repository (201). Issues, labels, milestones, merge requests, wiki, releases and LFS import options are refused |
+| `PATCH R` | `mirror_interval`, `enable_prune`, `mirror_username`, `mirror_password`, `mirror_token` change a pull mirror in the same transaction as repository settings |
+| `POST R/mirror-sync`, `POST R/convert` | Queue a sync (200), or convert to an ordinary repository and return it (200) |
+| `GET R/push_mirrors`, `POST R/push_mirrors` | List or add. Supply `remote_address`, optional `remote_username`, `remote_password`, `use_ssh`, `interval`, `sync_on_commit`, `branch_filter`. A generated SSH key is returned in `public_key` |
+| `GET R/push_mirrors/{remote}`, `DELETE R/push_mirrors/{remote}` | Find or remove one by `remote_name` |
+| `POST R/push_mirrors-sync` | Queue active push mirrors that have no pending change of host key |
+
+The [additional API](MIRRORS.md#for-the-pages) uses numeric mirror ids for edits, status and host key confirmation. The other server in the integration suite is Blood Source. No external forge is required.
 
 ### Wikis: where Blood Source differs
 

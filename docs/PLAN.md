@@ -369,7 +369,7 @@ Asked for by the user on 2026-12-27: like the cron tasks of Forgejo, but quick, 
 |---|---|
 | Phase 3b | `OOMPolicy=continue` in the unit of `serve`. By default systemd stops the whole server when the kernel ends one Git for lack of memory |
 | Phase 4 | Low priority, fewer threads and a memory limit for the Git of maintenance. The two tables and the scheduler, with webhooks first, then the hourly clean-up. The bell in place of the two loops that look four and five times a second. `tasks`, `/admin/cron`, `doctor` |
-| Phase 4b, first job | Done: packing beside the repository, the worker with its unit, and before that a probe of a full repack, which leaves objects out while people push. Then packing back in `serve`, and a user of its own for the worker. Mirrors come next |
+| Phase 4b, first job | Done: packing beside the repository, the worker with its unit, and before that a probe of a full repack, which leaves objects out while people push. Then packing back in `serve`, and a user of its own for the worker. [Mirrors](MIRRORS.md) use the worker for fetches and pushes |
 | Phases 5 to 7b | Schedules and deadlines of workflows, expiry of logs and artifacts, search index, packages |
 
 Each step has tests with `kill -9` of `serve`, the worker and Git at every stage. If the probe shows no safe way for full repacks, those stay in `serve`.
