@@ -53,7 +53,7 @@ pub service Forks {
     fn sync(who: bs.access.Subject, fork: i64, branch: Option<str>) -> Standing fails { Failure };
 }
 
-priv bundle Parts = { sql.Db, bs.vcs.VersionControl, bs.repositories.Storage, bs.repositories.Copies, bs.pushes.Pushes, bs.secrets.Secrets, std.sys.Clock }
+priv bundle Parts = { sql.Db, bs.vcs.VersionControl, bs.repositories.Storage, bs.repositories.Copies, bs.repositories.Locks, bs.pushes.Pushes, bs.secrets.Secrets, std.sys.Clock }
 
 pub layer Forks.Live: Forks needs { Parts } {
     fn create(who: bs.access.Subject, original: i64, wish: bs.repositories.NewFork) -> bs.repositories.Repository fails { bs.repositories.Failure } {

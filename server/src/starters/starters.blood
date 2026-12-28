@@ -15,6 +15,8 @@ pub const MOST_PATTERNS: u64 = 100
 priv const MOST_IN_PATTERN: u64 = 255
 /// So many patterns can come out of one with `{a,b}` in it.
 priv const MOST_ALTERNATIVES: u64 = 32
+/// The most steps for comparing all paths with all patterns, see [[Matcher]].
+pub const MOST_STEPS: u64 = 1_000_000_000
 
 /// Which files the names are filled in, and which the new repository does not get.
 @derive(Eq, Show)
@@ -50,16 +52,6 @@ pub fn plan_of(text: str) -> Plan fails { BadPlan } {
         for p in found { if is_out { plan.leave_out.push(p.clone()) } else { plan.fill.push(p.clone()) } }
     }
     plan
-}
-
-pub fn Plan.fills(p: Plan, path: str) -> bool {
-    let text = letters(path)
-    p.fill.any({ one => one.fits(text) })
-}
-
-pub fn Plan.leaves_out(p: Plan, path: str) -> bool {
-    let text = letters(path)
-    p.leave_out.any({ one => one.fits(text) })
 }
 
 /// Whether there is nothing to do for any file.
@@ -181,17 +173,61 @@ priv fn pattern(text: [u32]) -> Option<Pattern> {
     if steps.is_empty() { .None } else { .Some(Pattern { steps }) }
 }
 
-/// Whether the whole text is as the pattern says. At most as many steps as both lengths multiplied.
-priv fn Pattern.fits(p: Pattern, text: [u32]) -> bool {
+/// What becomes of a file.
+@derive(Copy, Eq, Show)
+pub enum Fate { Stays, IsFilledIn, IsLeftOut }
+
+/// Why comparing ended before its end.
+@derive(Copy, Eq, Show)
+pub enum Stopped {
+    /// It needs more than [[MOST_STEPS]].
+    TooMuch,
+    TooLate,
+}
+
+/// Compares paths with all patterns of a plan, and counts the work, for all paths together.
+pub struct Matcher {
+    priv plan: Plan,
+    /// The steps that it may still take.
+    priv left: u64,
+    /// On the clock of `std.perf.now_ns`.
+    priv until: u64,
+    /// Where in the pattern one can be, before a letter and after it. Every place is `false` between two patterns.
+    priv places: Vec<bool>,
+}
+
+/// The places of the longest pattern, and one for its end.
+priv const PLACES: u64 = MOST_IN_PATTERN + 1
+
+pub fn Plan.matcher(p: Plan, until: u64, most: u64) -> Matcher { Matcher { plan: p.clone(), left: most, until, places: Vec.filled<bool>(2 * PLACES, false) } }
+
+/// Leaving out wins over filling in.
+pub fn Matcher.fate(mut m: Matcher, path: str) -> Fate fails { Stopped } {
+    let text = letters(path)
+    for i in 0..m.plan.leave_out.len() { if m.fits(m.plan.leave_out[i], text)? { return .IsLeftOut } }
+    for i in 0..m.plan.fill.len() { if m.fits(m.plan.fill[i], text)? { return .IsFilledIn } }
+    .Stays
+}
+
+/// Whether the whole text is as the pattern says. For each letter it looks at the places between the first and the last where
+/// one can be, and each of them is a step.
+priv fn Matcher.fits(mut m: Matcher, p: Pattern, text: [u32]) -> bool fails { Stopped } {
+    if std.perf.now_ns() >= m.until { fail .TooLate }
     let n = p.steps.len()
-    let now: Vec<bool> = Vec.filled<bool>(n + 1, false)
-    now[0] = true
-    p.pass_stars(mut now)
+    let (now, next) = (0u64, PLACES)
+    m.places[now] = true
+    let low: u64 = 0
+    let high = m.pass_stars(p, now, 0, 0)
+    let left = m.left
     for c in text {
-        let next: Vec<bool> = Vec.filled<bool>(n + 1, false)
-        let is_any = false
-        for i in 0..n {
-            if !now[i] { continue }
+        let width = high - low + 1
+        if left < width { fail .TooMuch }
+        left -= width
+        let (first, last) = (PLACES, 0u64)
+        for i in low..high + 1 {
+            if !m.places[now + i] { continue }
+            m.places[now + i] = false
+            if i == n { continue }
             let (goes_on, stays) = match p.steps[i] {
                 .Letter(l) => (l == c, false),
                 .One => (c != '/', false),
@@ -199,19 +235,37 @@ priv fn Pattern.fits(p: Pattern, text: [u32]) -> bool {
                 .All => (false, true),
                 .Of { ranges, is_not } => (c != '/' && ranges.any({ r => c >= r.0 && c <= r.1 }) != is_not, false),
             }
-            if goes_on { next[i + 1] = true; is_any = true }
-            if stays { next[i] = true; is_any = true }
+            if !goes_on && !stays { continue }
+            let to = if stays { i } else { i + 1 }
+            m.places[next + to] = true
+            first = std.num.min(first, to)
+            last = std.num.max(last, to)
         }
-        if !is_any { return false }
-        p.pass_stars(mut next)
-        now = next
+        std.mem.swap(mut now, mut next)
+        if first == PLACES {
+            m.left = std.u64.saturating_sub(left, 1)
+            return false
+        }
+        low = first
+        high = m.pass_stars(p, now, first, last)
     }
-    now[n]
+    let fits = m.places[now + n]
+    for i in low..high + 1 { m.places[now + i] = false }
+    m.left = std.u64.saturating_sub(left, 1)
+    fits
 }
 
-/// Stars can stand for nothing.
-priv fn Pattern.pass_stars(p: Pattern, mut at: Vec<bool>) {
-    for i in 0..p.steps.len() { if at[i] && p.steps[i] is .Some | .All { at[i + 1] = true } }
+/// Stars can stand for nothing. Answers the last place where one can be then.
+priv fn Matcher.pass_stars(mut m: Matcher, p: Pattern, now: u64, first: u64, last: u64) -> u64 {
+    let (i, end) = (first, last)
+    while i <= end && i < p.steps.len() {
+        if m.places[now + i] && p.steps[i] is .Some | .All {
+            m.places[now + i + 1] = true
+            end = std.num.max(end, i + 1)
+        }
+        i += 1
+    }
+    end
 }
 
 /// One of the two repositories, as the variables have it.

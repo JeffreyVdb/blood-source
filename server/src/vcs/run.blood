@@ -18,9 +18,17 @@ pub struct Repository {
     pub is_roomy: bool = false,
     /// An open file that every process inherits which works in it, with a number of 10 or more, or -1.
     pub claim: i32 = -1,
+    /// When every process that works in it has to be over, on the clock of [[Effort]]. For a piece of work of many steps.
+    pub until: Option<u64> = .None,
 }
 
 pub fn Repository.at(dir: str) -> Repository { Repository { dir: dir.clone() } }
+/// The same, for work that has to be over with `effort`.
+pub fn Repository.during(r: Repository, effort: Effort) -> Repository {
+    let out = r.clone()
+    out.until = .Some(effort.until)
+    out
+}
 
 /// One call of Git. What it is asked never comes from a shell, and every argument from outside is
 /// a checked type or stands behind `--` or `--end-of-options`.
@@ -147,7 +155,9 @@ priv fn start_git(repo: Option<Repository>, cmd: Command) -> Child needs { Machi
     let slot = slot_of(repo, cmd)
     let may = Engine.found().allowance(slot)
     may.seconds = cmd.cpu_s
-    take_slot(cmd, slot)?
+    let until = cmd.until
+    if repo is .Some(r) && r.until is .Some(end) { until = .Some(std.num.min(until ?? end, end)) }
+    take_slot(cmd, slot, until)?
     let changed: Option<str> = if repo is .Some(r) && is_change(cmd) { .Some(r.dir.clone()) } else { .None }
     if changed is .Some(dir) { Engine.begin_change(dir) }
     let child = start_child(words.bytes, args, words.count - args, cmd.limit_ms, slot, may, if repo is .Some(r) { r.claim } else { -1 }) catch {
@@ -157,7 +167,8 @@ priv fn start_git(repo: Option<Repository>, cmd: Command) -> Child needs { Machi
         },
     }
     child.quota = cmd.quota
-    if cmd.until is .Some(until) { child.until_ns = .Some(until) }
+    if cmd.until is .Some(end) { child.until_ns = .Some(end) }
+    if repo is .Some(r) && r.until is .Some(end) { child.until_ns = .Some(std.num.min(child.until_ns ?? end, end)) }
     child.is_change = changed is .Some(_)
     if repo is .Some(r) && (child.is_change || cmd.args[0] == "receive-pack") { child.locks_in = .Some(r.dir.clone()) }
     // If the system refuses, it only runs as any other.

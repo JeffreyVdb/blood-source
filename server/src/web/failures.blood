@@ -43,7 +43,7 @@ pub fn refusal_of_repository(f: bs.repositories.Failure) -> Refusal {
         .BadName(_) | .TooLong { .. } | .BadWebsite | .BadBranch | .NoSuchBranch | .TooManyOffers { .. } | .NoTeams | .NoSuchTeam | .BadCollaborator | .StaysPrivate | .OwnFork
         | .NotATemplate | .NothingToCopy | .Unusable(_) => refuse(422, code),
         .NameTaken | .AlreadyForked | .OfferedAlready => refuse(409, code),
-        .Busy => Refusal { status: 503, code, wait: .Some(5) },
+        .Busy | .TooSlow { .. } => Refusal { status: 503, code, wait: .Some(5) },
         .DiskFull => Refusal { status: 507, code, reason: .Some("there is no room on the disk for a copy of a repository") },
         .NoSuchAccount => refuse(404, code),
         .Storage { reason } => broken(reason),

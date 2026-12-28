@@ -82,7 +82,7 @@ priv fn write_commit(repo: Repository, new: NewCommit) -> Written needs { Machin
 priv fn write_beginning(from: Repository, commit: ObjectId, into: Repository, branch: RefName, new: NewCommit) -> ObjectId needs { Machine } fails { Error, EditProblem } {
     if new.parent is .Some(_) { fail invalid("The first commit has no parent.") }
     if has_byte(std.bytes.of_str(new.message), 0) { fail invalid("A message cannot hold a NUL.") }
-    let both = Repository { dir: into.dir.clone(), beside: .Some(from.dir.clone()) }
+    let both = Repository { dir: into.dir.clone(), beside: .Some(from.dir.clone()), until: into.until }
     let trees = Trees { repo: both.clone(), dirs: [], places: std.Map.new(), wrote: [] }
     let old = read_commits(from, [commit])?
     trees.open_top(old[0].tree)?

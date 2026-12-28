@@ -54,7 +54,7 @@ priv fn git(args: [str], input: str) -> str needs { std.sys.Process } fails { bs
 
 /// Git for the services. It does not sync: a kill does not lose what the system has.
 priv layer PlainGit: bs.repositories.Git, bs.pushes.Git needs { std.sys.Process } {
-    fn init(path: str, branch: str, format: bs.vcs.HashKind) fails { bs.repositories.StorageFailed } {
+    fn init(path: str, branch: str, format: bs.vcs.HashKind, effort: Option<bs.vcs.Effort>) fails { bs.repositories.StorageFailed } {
         stored(["init", "-q", "--bare", "--template=", "--object-format=${format.name()}", "-b", branch.clone(), path.clone()])?
     }
     fn set_head(path: str, branch: str) fails { bs.repositories.StorageFailed } { stored(["-C", path.clone(), "symbolic-ref", "HEAD", "refs/heads/$branch"])? }

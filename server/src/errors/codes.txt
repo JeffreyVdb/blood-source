@@ -384,6 +384,7 @@ team-right {} A team can give read or write for each part of a repository. Admin
 template-file-long {"path":"a/b","most":100} a/b has more than 100 bytes, and that is too long to fill in names.
 template-line {"line":3} Line 3 of .forgejo/template or .gitea/template is not a valid pattern for files.
 template-path {"path":"a/b"} With the names filled in, a/b is not a valid path, or there is a file already.
+template-too-slow {"seconds":60} Making a repository from this template took longer than 60 seconds, so nothing was made. Try again later, or make the template smaller.
 text-too-long {"field":"body","most":255} The text is longer than 255 bytes.
 text-too-long {"field":"description","most":255} The description is longer than 255 bytes.
 text-too-long {"field":"line-comment","most":255} The comment is longer than 255 bytes.
@@ -429,6 +430,7 @@ too-many {"what":"tag-rules","most":50} There can be at most 50 rules for tags i
 too-many {"what":"teams","most":50} There can be at most 50 teams.
 too-many {"what":"template-files","most":50} There can be at most 50 files in the template that have to be read or filled in.
 too-many {"what":"template-patterns","most":50} There can be at most 50 patterns in the file of the template.
+too-many {"what":"template-steps","most":50} There can be at most 50 steps to compare the files of the template with its patterns.
 too-many {"what":"times","most":50} There can be at most 50 entries of one account on one issue.
 too-many {"what":"variables","most":50} There can be at most 50 variables in one place.
 too-many {"what":"waiting-runners","most":50} There can be at most 50 machines that wait to become runners.

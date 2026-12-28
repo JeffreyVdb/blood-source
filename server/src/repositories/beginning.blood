@@ -13,8 +13,8 @@ pub struct Start {
     pub template: bs.starters.Names,
     /// Who makes it, now.
     pub author: bs.vcs.Person,
-    /// Whether the files of Git LFS that it needs are wanted.
-    pub has_large_files: bool,
+    /// When all of it has to be over.
+    pub effort: bs.vcs.Effort,
 }
 
 /// What came of it.
@@ -40,6 +40,8 @@ pub enum Unusable {
     TooLong { path: str, most: u64 },
     /// More files than one can look through, or fill in.
     TooManyFiles { most: u64 },
+    /// Comparing all paths with all patterns takes more steps than this.
+    TooManySteps { most: u64 },
     /// With the names filled in, this is no path, or there is something already.
     BadPath { path: str },
 }
@@ -50,6 +52,7 @@ pub fn Unusable.code(u: Unusable) -> bs.errors.Code {
         .TooManyPatterns => .TooMany { what: .TemplatePatterns, most: bs.starters.MOST_PATTERNS },
         .TooLong { path, most } => .TemplateFileLong { path: bs.system.shortened(path, 200), most },
         .TooManyFiles { most } => .TooMany { what: .TemplateFiles, most },
+        .TooManySteps { most } => .TooMany { what: .TemplateSteps, most },
         .BadPath { path } => .TemplatePath { path: bs.system.shortened(path, 200) },
     }
 }
@@ -63,34 +66,42 @@ pub const MOST_FILLED_IN: u64 = 1_048_576
 /// All of them together.
 priv const MOST_AT_ONCE: u64 = 67_108_864
 
+/// How long making a repository from a template may take, from the request to the answer.
+pub const MOST_MS: u64 = 60_000
+
+/// Between two steps without Git, which looks at the time by itself. [[create_from_template]] says that it was the time.
+priv fn in_time(e: bs.vcs.Effort) fails { CopyFailed } { if e.is_over() { fail CopyFailed.Busy } }
+
 priv fn begin_held(l: bs.store.Layout, from: str, key: str, format: bs.vcs.HashKind, s: Start) -> Begun
 needs { std.sys.Fs, std.sys.Clock, Git, bs.vcs.VersionControl, bs.ops.Disk } fails { CopyFailed, Unusable } {
-    let (source, target) = (there(l, from)?, there(l, key)?)
+    let (source, target) = (there(l, from)?.during(s.effort), there(l, key)?)
     let old = bs.vcs.RefName.branch(s.branch) ?? fail CopyFailed.Broken { reason: "${bs.system.quoted(s.branch)} cannot be a branch." }
     let new = bs.vcs.RefName.branch(s.new_branch) ?? fail CopyFailed.Broken { reason: "${bs.system.quoted(s.new_branch)} cannot be a branch." }
-    let held = hold_files(l)?
+    let held = hold_files(l, .Some(s.effort))?
     defer std.sys.Fs.close_quiet(move held)
     require_room(l, source)?
     let tip = bs.vcs.VersionControl.read_ref(source, old) catch { e => fail from_git(e) }
     let edits: Vec<bs.vcs.Edit> = if tip is .Some(r) { edits_for(source, r.target, s)? } else { [] }
     let fresh = std.path.join(l.tmp, "$key.git")
-    make_fresh(fresh, s.new_branch, format) catch { StorageFailed { reason } => fail CopyFailed.Broken { reason } }
+    make_fresh(fresh, s.new_branch, format, .Some(s.effort)) catch { StorageFailed { reason } => fail CopyFailed.Broken { reason } }
     // Nobody else knows of it. If the server dies, the next start clears `tmp`.
     errdefer discard(fresh)
+    let made_in = bs.vcs.Repository.at(fresh).during(s.effort)
     let begun = Begun { commit: .None, pointers: [] }
     if tip is .Some(r) {
         let first = bs.vcs.NewCommit { parent: .None, edits, author: s.author.clone(), committer: s.author.clone(), message: "Initial commit", signs: true }
-        let made = bs.vcs.VersionControl.begin_from(source, r.target, bs.vcs.Repository.at(fresh), new, first) catch {
+        let made = bs.vcs.VersionControl.begin_from(source, r.target, made_in, new, first) catch {
             bs.vcs.EditProblem.Exists { path } | bs.vcs.EditProblem.Missing { path } | bs.vcs.EditProblem.Changed { path }
             | bs.vcs.EditProblem.NotAFile { path } | bs.vcs.EditProblem.BadPath { path } => fail Unusable.BadPath { path: path.lossy() },
             bs.vcs.EditProblem.NothingChanged => fail CopyFailed.Broken { reason: "Git made no commit." },
             e => fail from_git(e),
         }
         begun.commit = .Some(made.hex())
-        begun.size = (bs.vcs.VersionControl.count_objects(bs.vcs.Repository.at(fresh)) catch { e => fail from_git(e) }).bytes.to_i64()
-        if s.has_large_files { begun.pointers = pointers_in(bs.vcs.Repository.at(fresh))? }
+        begun.size = (bs.vcs.VersionControl.count_objects(made_in) catch { e => fail from_git(e) }).bytes.to_i64()
+        // Also if the template had no large files a moment ago: somebody can have pushed the first one since then.
+        begun.pointers = pointers_in(made_in)?
     }
-    finish_copy(l, fresh, target.dir)?
+    finish_copy(l, fresh, target.dir, .Some(s.effort))?
     begun
 }
 
@@ -135,6 +146,7 @@ needs { bs.vcs.VersionControl, std.sys.Clock } fails { CopyFailed, Unusable } {
     // The files with patterns are in it already, and are not counted.
     let before = out.len()
     let skip: u64 = 0
+    let matcher = p.matcher(s.effort.until, bs.starters.MOST_STEPS)
     loop {
         let page = bs.vcs.VersionControl.list_tree(repo, commit, bs.vcs.TreeQuery { recursive: true, skip, limit: bs.vcs.MAX_IN_TREE }) catch { e => fail from_git(e) }
         if page.total > MOST_LOOKED_AT { fail Unusable.TooManyFiles { most: MOST_LOOKED_AT } }
@@ -144,7 +156,15 @@ needs { bs.vcs.VersionControl, std.sys.Clock } fails { CopyFailed, Unusable } {
             let name = item.path.lossy()
             if bs.starters.PLANS.any({ one => one == name }) { continue }
             let path = bs.vcs.TreePath.of(name) ?? continue
-            if p.leaves_out(name) { out.push(.Delete { path, before: .None }) } else if p.fills(name) { fill.push(Filled { path, kind: item.kind, id: item.id }) }
+            let fate = matcher.fate(name) catch {
+                bs.starters.Stopped.TooMuch => fail Unusable.TooManySteps { most: bs.starters.MOST_STEPS },
+                bs.starters.Stopped.TooLate => fail CopyFailed.Busy,
+            }
+            match fate {
+                .IsLeftOut => out.push(.Delete { path, before: .None }),
+                .IsFilledIn => fill.push(Filled { path, kind: item.kind, id: item.id }),
+                .Stays => (),
+            }
             if out.len() - before + fill.len() > MOST_CHANGED { fail Unusable.TooManyFiles { most: MOST_CHANGED } }
         }
         skip += page.items.len()
@@ -154,6 +174,7 @@ needs { bs.vcs.VersionControl, std.sys.Clock } fails { CopyFailed, Unusable } {
     let contents = bs.vcs.VersionControl.read_files(repo, [f.id for f in fill], MOST_FILLED_IN, MOST_AT_ONCE) catch { e => fail from_git(e) }
     let total: u64 = 0
     for i in 0..fill.len() {
+        in_time(s.effort)?
         let f = fill[i]
         let .Some(old) = contents[i] else { fail Unusable.TooLong { path: f.path.lossy(), most: MOST_FILLED_IN } }
         // Where a link leads to is no text to fill in, and neither is a picture.

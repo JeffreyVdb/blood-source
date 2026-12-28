@@ -313,7 +313,7 @@ A repository that is marked as a template can be the beginning of others. The ne
 
 | What | Who may take it | What happens to it |
 |---|---|---|
-| Files | Whoever may read the code | Those of the default branch, as one commit by whoever asks, signed by the server. Nothing of the history comes along, and nothing of what is left out: only the objects that the new commit needs are copied. Of Git LFS, the files that this commit names |
+| Files | Whoever may read the code | Those of the default branch, as one commit by whoever asks, signed by the server. Nothing of the history comes along, and nothing of what is left out: only the objects that the new commit needs are copied. Of Git LFS, the files that this commit names, also those that were pushed a moment before |
 | Labels | Whoever may read issues or merge requests | Those of the repository, not those of its organisation |
 | Rules for branches and tags | Its administrators | With the same owner, as they are. With another one, all lists of people and roles are empty, and that means nobody |
 | Webhooks | Its administrators, because an address can be a secret by itself | Without secret and authorization header. One that had any is switched off until somebody enters it again: the receiver would otherwise get calls that it cannot check |
@@ -323,6 +323,7 @@ Issues, merge requests, collaborators, teams, settings, deploy keys, the secrets
 - **Private stays private.** What comes from a private template can only be public if whoever asks may write to the template. For everybody else the new repository is private for ever, as a fork is (`stays_private`), and a template that has to stay private passes that on.
 - **All rights are asked twice:** before the work, and in the transaction that writes the rows. So are the name, and whether it is still a template.
 - **Nothing is there by half.** The files are written beside, synced and moved into place, and then everything goes into the database at once. A crash before that leaves a directory that nobody knows, and the next start removes it, as with a fork. It runs in the request, as forking does.
+- **It has 60 seconds** for everything together: waiting for its turn, comparing, filling in, Git, looking for large files, and the database. Once they are over, it stops at the step where it is, and deletes what it made. Each person makes one at a time, and their agents count as they do. The whole server makes two at once, and eight more people can wait.
 - An archived template can still be used.
 
 **Filling in names.** The file `.forgejo/template` or `.gitea/template` has one pattern in each line. The first of the two that is there counts, and the new repository gets neither. `*` and `?` stand for anything but `/`, `**` for anything, and `[a-z]`, `{a,b}` and `\` work as usual. `#` begins a comment. In files that fit a pattern, the variables below are filled in, and also in their paths. Files that fit no pattern stay as they are, byte for byte. After a line `[exclude]`, patterns name files that the new repository does not get. `[expand]` goes back to filling in.
@@ -338,7 +339,7 @@ Issues, merge requests, collaborators, teams, settings, deploy keys, the secrets
 
 Binary files and what a link points to are not filled in. Submodules stay as they are named.
 
-**Limits.** The file has at most 64 KiB, with 100 patterns of 255 bytes, each with up to 32 alternatives. At most 1,000 files are filled in or left out, of at most 1 MiB each and 64 MiB together after filling in, in a template of at most 100,000 files. Without the file, no such limit applies. The disk needs as much free space as the template has, and 100 MB more. What is wrong with a template is said with its line or file, and nothing is made.
+**Limits.** The file has at most 64 KiB, with 100 patterns of 255 bytes, each with up to 32 alternatives. At most 1,000 files are filled in or left out, of at most 1 MiB each and 64 MiB together after filling in, in a template of at most 100,000 files. Comparing all paths with all patterns may take 1,000,000,000 steps, which is counted before anything is written. A step is one letter of a path at one place of a pattern where it can be. A pattern that begins with other letters than the path costs one step, and only many patterns with several `**` come near the limit. Without the file, only the 60 seconds apply. The disk needs as much free space as the template has, and 100 MB more. What is wrong with a template is said with its line or file, and nothing is made.
 
 ## Webhooks
 

@@ -2678,6 +2678,10 @@ msgctxt "errors.too-many.template-patterns"
 msgid "The file of the template with the patterns can have at most {most} of them."
 msgstr ""
 
+msgctxt "errors.too-many.template-steps"
+msgid "Comparing the files of the template with its patterns can take at most {most} steps. Use fewer patterns, or fewer stars in them."
+msgstr ""
+
 msgctxt "errors.not-a-template"
 msgid "This repository is not a template. Somebody who administers it can make it one in its settings."
 msgstr ""
@@ -2698,6 +2702,11 @@ msgstr ""
 #. {path} is a file.
 msgctxt "errors.template-path"
 msgid "With the names filled in, {path} is not a valid path, or there is a file already."
+msgstr ""
+
+#. {seconds} is a number.
+msgctxt "errors.template-too-slow"
+msgid "Making a repository from this template took longer than {seconds} seconds, so nothing was made. Try again later, or make the template smaller."
 msgstr ""
 
 msgctxt "errors.method-not-allowed"

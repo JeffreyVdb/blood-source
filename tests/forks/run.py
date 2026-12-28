@@ -662,6 +662,27 @@ class Templates(Case):
         self.assertEqual(list((w.data / "tmp").glob("*.git")), [])
         self.program(w, "doctor", "--data", w.data)
 
+    def test_the_most_work(self):
+        """Close to every limit at once, and more than one of them allows."""
+        w = self.world(ssh=False)
+        # No path is ruled out before its end: every letter can be at every star.
+        line = "**a*" * 60 + "b"
+        deep = "/".join(["a" * 200] * 4)
+        files = {f"{deep}/{n}.md": "$YEAR " * 10_800 for n in range(995)}
+        self.template(w, name="most", plan="**.md\n" + "\n".join([line] * 99), files=files)
+        begin = time.monotonic()
+        made = self.generate(w, path="repos/bob/most/generate")
+        print(f"        {time.monotonic() - begin:.1f} s for the most that is filled in", flush=True)
+        self.assertEqual(sum(path.endswith(".md") for path in self.tree(w, made["id"])), 995)
+        # The patterns that fit come last, so each path is compared with all of them.
+        self.template(w, name="more", plan="\n".join([line] * 99) + "\n**.md", files=files)
+        begin = time.monotonic()
+        answer = self.generate(w, status=422, path="repos/bob/more/generate", name="more")
+        print(f"        {time.monotonic() - begin:.1f} s until more is refused", flush=True)
+        self.assertEqual((answer["code"], answer["values"]), ("too-many", {"what": "template-steps", "most": 1_000_000_000}), answer)
+        self.assertEqual(w.query("SELECT count(*) FROM repositories WHERE name = 'more' AND owner_id <> (SELECT id FROM accounts WHERE name = 'bob')"), [(0,)])
+        self.assertEqual(list((w.data / "tmp").glob("*.git")), [])
+
     def test_kills(self):
         """`kill -9` at any moment. What was answered is there with everything, and nothing is there by half."""
         w = self.world(ssh=False)

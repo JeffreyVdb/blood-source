@@ -14,6 +14,8 @@ pub shareable service VersionControl {
 
     /// Makes an empty repository in `dir`, which has to be missing or empty.
     fn create(dir: str, default_branch: RefName, hash: HashKind) -> Repository fails { Error };
+    /// As `create`, for a part of a longer piece of work.
+    fn create_in_time(dir: str, default_branch: RefName, hash: HashKind, effort: Effort) -> Repository fails { Error };
     /// The branch that a clone checks out. It does not need to exist. `None` if there is none.
     fn default_branch(repo: Repository) -> Option<RefName> fails { Error };
     fn set_default_branch(repo: Repository, branch: RefName) fails { Error };
@@ -277,7 +279,10 @@ priv fn require_held(repo: Repository) needs { Engine } fails { Error } {
 
 /// Does it with the program `git`.
 pub layer Git: VersionControl needs { Machine, std.sys.Clock } {
-    fn create(dir: str, default_branch: RefName, hash: HashKind) -> Repository fails { Error } { make_repository(dir, default_branch, hash)? }
+    fn create(dir: str, default_branch: RefName, hash: HashKind) -> Repository fails { Error } { make_repository(dir, default_branch, hash, .None)? }
+    fn create_in_time(dir: str, default_branch: RefName, hash: HashKind, effort: Effort) -> Repository fails { Error } {
+        make_repository(dir, default_branch, hash, .Some(effort.until))?
+    }
     fn default_branch(repo: Repository) -> Option<RefName> fails { Error } { read_default_branch(repo)? }
     fn tip(repo: Repository, effort: Effort) -> Option<ObjectId> fails { Error } { in_room(repo, { r => try tip_of_head(r, effort) })? }
     fn set_default_branch(repo: Repository, branch: RefName) fails { Error } { write_default_branch(repo, branch)? }

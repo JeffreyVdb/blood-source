@@ -184,6 +184,8 @@ pub enum Failure {
     NothingToCopy,
     /// The template has to be repaired first.
     Unusable(Unusable),
+    /// Making one from the template takes longer than this, or did now.
+    TooSlow { seconds: u64 },
     /// Too much is going on. Trying again helps.
     Busy,
     /// There is no room for a copy.
@@ -216,6 +218,7 @@ pub fn Failure.code(f: Failure) -> bs.errors.Code {
         .NotATemplate => .NotATemplate,
         .NothingToCopy => .NothingToCopy,
         .Unusable(u) => u.code(),
+        .TooSlow { seconds } => .TemplateTooSlow { seconds },
         .Busy => .Busy { with: .Requests },
         .DiskFull => .DiskFull,
         .Storage { .. } => .Failed,

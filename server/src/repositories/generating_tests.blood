@@ -1,0 +1,130 @@
+/// Making repositories from a template with the real Git: the time that it may take, and what happens meanwhile.
+namespace bs.repositories
+
+priv const POINTER: str = "version https://git-lfs.github.com/spec/v1\noid sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nsize 100\n"
+
+priv fn at_path(text: str) -> bs.vcs.TreePath fails { bs.vcs.Error } { bs.vcs.TreePath.of(text) ?? fail bs.vcs.Error.NotFound }
+
+/// Ann's template `tool`: names in a file and in a path, something to leave out, and a pointer to a large file.
+priv fn make_template(l: bs.store.Layout) needs { sql.Db, std.sys.Fs, Storage, bs.vcs.VersionControl }
+fails { sql.Error, std.sys.IoError, StorageFailed, bs.vcs.Error, bs.vcs.EditProblem, bs.vcs.RefProblem } {
+    prepare(l)?
+    add_accounts()?
+    let key = "${"0".repeat(31)}1"
+    Storage.create(key, "main", .Sha1)?
+    let _ = sql"INSERT INTO repositories (id, storage_key, owner_id, name, name_key, is_private, is_template, default_branch, created_at, updated_at)
+        VALUES (1, $key, 1, 'tool', 'tool', 0, 1, 'main', 1, 1)".exec()?
+    let repo = bs.vcs.Repository.at(l.repository(key))
+    let edits: Vec<bs.vcs.Edit> = []
+    for (name, text) in [(".forgejo/template", "docs/**\n[exclude]\n*.log"), (r"docs/$REPO_NAME.md", r"$REPO_NAME"), ("a.log", "x"), ("large", POINTER)] {
+        edits.push(.Create { path: at_path(name)?, content: std.bytes.of_str(text), kind: .File })
+    }
+    bs.vcs.VersionControl.hold(repo)
+    defer bs.vcs.VersionControl.release(repo)
+    let made = bs.vcs.VersionControl.commit(repo, bs.vcs.NewCommit { parent: .None, edits, author: eve(), committer: eve(), message: "m" })?.commit
+    let main = bs.vcs.RefName.branch("main") ?? fail bs.vcs.Error.NotFound
+    bs.vcs.VersionControl.change_refs(repo, [bs.vcs.RefChange { name: main, before: .Missing, after: .Some(made) }], "m")?
+}
+
+priv fn eve() -> bs.vcs.Person { bs.vcs.Person { name: bs.vcs.Text.of("Eve"), email: bs.vcs.Text.of("eve@example.org"), seconds: 1, zone: 0 } }
+
+priv fn wish(name: str, limit_ms: u64) -> FromTemplate {
+    FromTemplate { name: name.clone(), is_private: false, copied: Copied { files: true }, author: eve(), https_base: "https://example.org/", ssh_base: "ssh://git@example.org/", limit_ms }
+}
+
+/// Counts the processes of Git, and before the one with the number `late` it waits until the time is over.
+priv layer Waiting(count: std.sync.Shared<std.sync.Atomic<u64>>, late: std.sync.Shared<std.sync.Atomic<u64>>): bs.vcs.Engine needs { bs.vcs.Engine, std.sys.Clock } {
+    fn take(slot: bs.vcs.Slot, wait_ms: u64) -> bool {
+        let n = count.with { a => a.fetch_add(1, .Relaxed) } + 1
+        let is_it = late.with { a => a.load(.Relaxed) == n }
+        if is_it { std.time.sleep(std.time.millis(SHORT_MS.to_i64() + 10)) }
+        bs.vcs.Engine.take(slot, wait_ms)
+    }
+    ..
+}
+
+priv const SHORT_MS: u64 = 400
+
+/// Everything that is left of repositories, besides the template.
+priv fn left(l: bs.store.Layout) -> (i64, u64, u64) needs { sql.Db, std.sys.Fs } fails { sql.Error, std.sys.IoError } {
+    let directories: u64 = 0
+    for shelf in std.sys.Fs.list(l.repositories)? {
+        if shelf.kind is .Dir { directories += std.sys.Fs.list(std.path.join(l.repositories, shelf.name))?.len() }
+    }
+    let rows = sql"SELECT (SELECT count(*) FROM repositories WHERE id > 1) + (SELECT count(*) FROM refs) + (SELECT count(*) FROM purges)".scalar<i64>()?
+    (rows, directories - 1, std.sys.Fs.list(l.tmp)?.len())
+}
+
+test "whatever takes too long while a repository is made from a template, nothing of it stays" {
+    provide { std.sys.Host, std.os.Libc, csqlite.Sys, bs.vcs.Sys, csqlite.Open("", .{ access: .Memory }) } {
+        let tmp = std.r#test.TempDir.with_prefix("generating")?
+        defer { let _ = (try tmp.close()).is_ok() }
+        let l = bs.store.Layout.new(tmp.path())
+        let count = std.sync.Shared.new_atomic<u64>(0)
+        defer std.sync.Shared.release_atomic(move count)
+        let late = std.sync.Shared.new_atomic<u64>(0)
+        defer std.sync.Shared.release_atomic(move late)
+        provide { bs.vcs.Engine.Of(bs.vcs.find_git(bs.vcs.EngineOptions {})?), Waiting(count, late), bs.vcs.Git, bs.ops.Disk } {
+            provide { Git.Real, Storage.On(l), Locks.Live, bs.secrets.Secrets.Testing, Copies.On(l) } {
+                make_template(l)?
+                count.with { a => a.store(0, .Relaxed) }
+                let made = create_from_template(person(3), 1, wish("whole", MOST_MS))?
+                let all = count.with { a => a.load(.Relaxed) }
+                assert !made.is_empty && all > 8 && left(l)? == (2, 1, 0)
+                for n in 1..all + 1 {
+                    count.with { a => a.store(0, .Relaxed) }
+                    late.with { a => a.store(n, .Relaxed) }
+                    let refused = try create_from_template(person(3), 1, wish("late", SHORT_MS))
+                    assert refused.err() == .Some(Failure.TooSlow { seconds: 0 })
+                    assert left(l)? == (2, 1, 0)
+                }
+            }
+        }
+    }
+}
+
+/// Pushes the first large file of the template while its files are copied.
+priv layer Pushing: Git needs { Git, sql.Db } {
+    fn init(path: str, branch: str, format: bs.vcs.HashKind, effort: Option<bs.vcs.Effort>) fails { StorageFailed } {
+        let sha256 = "a".repeat(64)
+        for q in [
+            sql"INSERT INTO large_files (sha256, size, created_at) VALUES ($sha256, 100, 1)",
+            sql"INSERT INTO lfs_files (repository_id, sha256, came_by, added_by, added_at) VALUES (1, $sha256, 'upload', 1, 1)",
+        ] { let _ = q.exec() catch { e => fail StorageFailed { reason: "$e" } } }
+        Git.init(path, branch, format, effort)?
+    }
+    ..
+}
+
+test "the first large file of a template comes along, also if it is pushed meanwhile" {
+    provide { std.sys.Host, std.os.Libc, csqlite.Sys, bs.vcs.Sys, csqlite.Open("", .{ access: .Memory }) } {
+        let tmp = std.r#test.TempDir.with_prefix("generating")?
+        defer { let _ = (try tmp.close()).is_ok() }
+        let l = bs.store.Layout.new(tmp.path())
+        provide { bs.vcs.Engine.Of(bs.vcs.find_git(bs.vcs.EngineOptions {})?), bs.vcs.Git, bs.ops.Disk } {
+            provide { Git.Real, Storage.On(l), Locks.Live, bs.secrets.Secrets.Testing } {
+                make_template(l)?
+                provide { Pushing, Copies.On(l) } {
+                    let made = create_from_template(person(3), 1, wish("new", MOST_MS))?
+                    assert sql"SELECT sha256 FROM lfs_files WHERE repository_id = ${made.id}".scalar_opt<str>()? == .Some("a".repeat(64))
+                }
+            }
+        }
+    }
+}
+
+test "each person makes one from a template at a time, and few do at once" {
+    provide { std.sys.Host, std.os.Libc, csqlite.Sys } {
+        provide { Locks.Live } {
+            let soon = std.perf.now_ns()
+            assert Locks.begin_making(1, soon) && !Locks.begin_making(1, std.u64.MAX)
+            // Everybody else does not wait for a person, but for a place.
+            assert Locks.begin_making(2, soon) && !Locks.begin_making(3, soon + 50_000_000)
+            Locks.end_making(1)
+            assert Locks.begin_making(3, soon) && !Locks.begin_making(1, soon)
+            Locks.end_making(2)
+            Locks.end_making(3)
+            assert Locks.begin_making(1, soon) && Locks.begin_making(2, soon)
+        }
+    }
+}

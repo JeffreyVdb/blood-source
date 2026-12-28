@@ -44,13 +44,20 @@ test "names in each form" {
     for odd in ["-", "__", "a--b", "tool-", "_"] { let _ = (run_together(odd, false), title(odd), with_marks(odd, "_")) }
 }
 
+priv fn fate_of(p: Plan, path: str) -> Fate fails { Stopped } {
+    let m = p.matcher(std.u64.MAX, MOST_STEPS)
+    // The second time shows that nothing is left of the first.
+    assert m.fate(path)? == m.fate(path)?
+    m.fate(path)?
+}
+
 test "patterns for paths" {
     let p = plan_of(std.text.join(["# comment", "*.md", "sub/**", "", r"$REPO_NAME.txt", "[bB]ig.q", "{a,b{1,2}}.brace", "q?.x", "**/deep.txt", "[!a-c]no", "\\*star", "[exclude]", "**.log", "[expand]", "last"], "\n"))?
     for path in ["a.md", "sub/one", "sub/x/y.z", r"$REPO_NAME.txt", "big.q", "Big.q", "a.brace", "b1.brace", "b2.brace", "qé.x", "a/b/deep.txt", "dno", "*star", "last"] {
-        assert p.fills(path) && !p.leaves_out(path)
+        assert fate_of(p, path)? == .IsFilledIn
     }
-    for path in ["deep/b.md", "sub", "bigXq", "b.brace", "q/.x", "deep.txt", "bno", "/no", "xstar", "A.MD", "", "a.log", "[expand]"] { assert !p.fills(path) }
-    assert p.leaves_out("a.log") && p.leaves_out("x/y.log") && !p.leaves_out("a.log.txt")
+    for path in ["deep/b.md", "sub", "bigXq", "b.brace", "q/.x", "deep.txt", "bno", "/no", "xstar", "A.MD", "", "a.log", "[expand]"] { assert fate_of(p, path)? != .IsFilledIn }
+    assert fate_of(p, "a.log")? == .IsLeftOut && fate_of(p, "x/y.log")? == .IsLeftOut && fate_of(p, "a.log.txt")? == .Stays
     assert plan_of("\n# nothing\n")?.is_empty()
 }
 
@@ -61,5 +68,18 @@ test "a file that nobody can read is refused, and takes no time" {
     assert (try plan_of("a\n".repeat(101))).err() == .Some(BadPlan.TooManyPatterns)
     // What makes a careless reader of patterns try for ever.
     let p = plan_of("${"**a*".repeat(50)}b")?
-    assert !p.fills("a".repeat(4000))
+    assert fate_of(p, "a".repeat(4000))? == .Stays
+}
+
+test "comparing ends, however many patterns and paths there are" {
+    // One hundred patterns that each stand for 32, with as many places as fit, and paths for which none is ruled out before the end.
+    let line = "${"{a,b}".repeat(4)}{*,?}${"**a*".repeat(57)}b"
+    assert line.len() <= 255
+    let m = plan_of("$line\n".repeat(100))?.matcher(std.u64.MAX, 20_000_000)
+    let path = "a".repeat(4000)
+    let ended = loop { let _ = m.fate(path) catch { e => break e } }
+    assert ended == .TooMuch
+
+    let late = plan_of("*.md")?.matcher(std.perf.now_ns(), MOST_STEPS)
+    assert (try late.fate("a.md")).err() == .Some(Stopped.TooLate)
 }

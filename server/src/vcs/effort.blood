@@ -37,9 +37,9 @@ pub fn Effort.command(e: Effort, args: Vec<str>) -> Command {
 
 /// Waits for a slot, in short pieces if the command can be stopped or has a deadline. Whoever has little time
 /// does not spend more than that in the queue.
-priv fn take_slot(cmd: Command, slot: Slot) needs { Engine } fails { Error } {
+priv fn take_slot(cmd: Command, slot: Slot, until: Option<u64>) needs { Engine } fails { Error } {
     let patience_ms = if cmd.limit_ms == 0 { SLOT_WAIT_MS } else { std.num.min<u64>(cmd.limit_ms, SLOT_WAIT_MS) }
-    if !cmd.stoppable && cmd.until is .None {
+    if !cmd.stoppable && until is .None {
         if !Engine.take(slot, patience_ms) { fail .Busy }
         return
     }
@@ -47,14 +47,14 @@ priv fn take_slot(cmd: Command, slot: Slot) needs { Engine } fails { Error } {
     loop {
         if cmd.stoppable && Engine.is_halted() { fail .Halted }
         let now = now_ns()
-        if cmd.until is .Some(until) && now >= until { fail .TooSlow }
+        if until is .Some(end) && now >= end { fail .TooSlow }
         if now >= patience { fail .Busy }
-        let left = (std.num.min(cmd.until ?? patience, patience) - now) / 1_000_000 + 1
+        let left = (std.num.min(until ?? patience, patience) - now) / 1_000_000 + 1
         if Engine.take(slot, if slot.has_queue() { left } else { std.num.min<u64>(left, SLOT_LOOK_MS) }) { return }
         if !slot.has_queue() { continue }
         // The queue was full, or this waited for all the time that it has.
         if cmd.stoppable && Engine.is_halted() { fail .Halted }
-        if cmd.until is .Some(until) && now_ns() >= until { fail .TooSlow }
+        if until is .Some(end) && now_ns() >= end { fail .TooSlow }
         fail .Busy
     }
 }

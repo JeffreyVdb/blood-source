@@ -21,7 +21,7 @@ pub layer TestSecrets: bs.secrets.Secrets needs { std.sys.Random } {
 
 /// Writes only `HEAD`. A branch called "broken" fails.
 priv layer PlainGit: Git needs { std.sys.Fs } {
-    fn init(path: str, branch: str, format: bs.vcs.HashKind) fails { StorageFailed } {
+    fn init(path: str, branch: str, format: bs.vcs.HashKind, effort: Option<bs.vcs.Effort>) fails { StorageFailed } {
         set(path, branch)?
         std.sys.Fs.create_dir_mode(std.path.join(path, "refs"), 448) catch { _ => fail StorageFailed { reason: "refs" } }
     }
