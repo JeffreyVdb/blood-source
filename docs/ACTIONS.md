@@ -60,7 +60,7 @@ This is a plan until the part is built. "Built so far" at the end says what is.
 - Where a protected branch does not count the approval of whoever pushed last, and a job pushed last, one extra approval is needed: whoever let the job do that could be one of those who approve.
 - It cannot approve a merge request, approve, run again or delete a run, switch a workflow on or off, order an automatic merge, or report a check under a name that belongs to Actions (see below). A commit that it pushes closes no issue.
 - **It ends with the request to end the job**, not when the runner is done with it. That goes for cancelling, a repository that is transferred, archived, deleted or made private, Actions that are switched off, a runner that is removed, and a job that is over or lost. The runner still has 10 minutes to say how the job ended, at its own addresses, which take the token for nothing else.
-- **Somebody has to stand behind it.** Whoever caused the run, approved it or ran it again last must still have the right to do that: if they are disabled, deleted, removed or may only read, the token ends, the runner hears `cancel` with its next sign, and what waits is cancelled. After approval, the stranger who caused the run must still be able to read the repository. A run that a job or `workflow_run` started stands and falls with the one it came from. Nobody has to stand behind a schedule.
+- **Somebody has to stand behind it.** Whoever caused the run, approved it or ran it again last must still have the right to do that. For a push, a start by hand, an approval or a new attempt that is write access, and being trusted is not enough. If they are disabled, deleted, removed or may only read, the token ends, the runner hears `cancel` with its next sign, and what waits is cancelled. After approval, the stranger who caused the run must still be able to read the repository. A run that a job or `workflow_run` started stands and falls with the one it came from. Nobody has to stand behind a schedule.
 - All of this is looked up for each request as it is now, and once more in the transaction that changes something, so a request that began before does not slip through.
 - It works for the API, and for Git over HTTP as the password with any user name. Not for SSH, signing in, or making other tokens.
 - Addresses for artifacts take it too, and only for its own run.
@@ -75,7 +75,7 @@ This is a plan until the part is built. "Built so far" at the end says what is.
 - A value has at most 64 KiB, and a place at most 100 secrets and 100 variables.
 - If a secret of the repository cannot be read, the one of the owner does not take its place: a job would use the wrong one and not notice.
 - A reusable workflow gets what its caller gives it (`secrets:`), and all of them with `inherit`.
-- A call can give a reusable workflow at most 100 secrets and 1 MiB of them together, and all calls around one job share one limit for the work of their expressions. Otherwise the job fails and says why.
+- A call that lists secrets can give a reusable workflow at most 100 of them and 1 MiB together (`inherit` passes on what is there and nothing more), and all calls around one job share one limit for the work of their expressions. Otherwise the job fails and says why.
 - They stay with a repository that is transferred, and so do its runners.
 
 ## Who becomes a runner
