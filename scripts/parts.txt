@@ -112,3 +112,7 @@ required file tests/runner/run.py
 required file tests/runner/fake_server.py
 required file tests/runner_setup/run.py
 required file docs/RUNNERS.md
+required file tools/compare-import
+required file tests/compare_import/run.py
+required file tests/compare_import/observations.json
+required file tests/compare_import/new.sql

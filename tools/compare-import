@@ -1,0 +1,126 @@
+#!/usr/bin/env python3
+"""Compare stopped copies of Forgejo or Gitea and Blood Source. See docs/COMPARE-IMPORT.md."""
+
+import argparse
+import configparser
+import json
+import os
+from pathlib import Path
+import shutil
+import sqlite3
+import sys
+import tempfile
+from contextlib import ExitStack, closing
+
+sys.dont_write_bytecode = True
+from compare.audit import Audit, Installation, check_work, scan_credentials
+from compare.files import compare_git, compare_files
+from compare.records import people, repositories, discussions, settings
+
+
+def snapshot(stack, source, copy):
+    # Opening even a read-only WAL database in place can create or change the shm file.
+    for suffix in ("", "-wal", "-journal"):
+        path = source.with_name(source.name + suffix)
+        if path.is_symlink():
+            raise ValueError("linked database")
+        if not suffix or path.exists():
+            if not path.is_file():
+                raise ValueError("missing database")
+            shutil.copyfile(path, copy.with_name(copy.name + suffix))
+    db = stack.enter_context(closing(sqlite3.connect(copy)))
+    db.row_factory = sqlite3.Row
+    db.execute("pragma trusted_schema=off")
+    db.execute("pragma temp_store=file")
+    if db.execute("pragma integrity_check").fetchone()[0] != "ok":
+        raise ValueError("integrity check failed")
+    db.execute("pragma query_only=on")
+    return db
+
+
+def configuration(root, path):
+    config = configparser.ConfigParser(interpolation=None, strict=False, inline_comment_prefixes=(";", "#"))
+    if path is None:
+        path = next((root / p for p in ("app.ini", "custom/conf/app.ini", "conf/app.ini", "gitea/conf/app.ini")
+                     if (root / p).is_file()), None)
+    if path:
+        config.read_string("[DEFAULT]\n" + path.read_text(encoding="utf-8-sig"))
+    return {s.lower(): dict(config[s]) for s in config}
+
+
+def locate(root, configured, defaults):
+    # Absolute container paths are never used as host paths. Match their suffix inside the copy.
+    parts = Path(configured).parts
+    if ".." in parts:
+        raise ValueError("parent path")
+    for start in range(int(Path(configured).is_absolute()), len(parts)):
+        candidate = root.joinpath(*parts[start:])
+        if candidate.exists() and candidate.resolve() == candidate:
+            return candidate
+    found = {root / name for name in defaults if (root / name).exists()}
+    if len(found) != 1 or next(iter(found)).resolve() not in found:
+        raise ValueError("missing or ambiguous path")
+    return found.pop()
+
+
+def compare(args, stack, audit):
+    root, target = args.old.resolve(strict=True), args.new.resolve(strict=True)
+    config = configuration(root, args.config)
+    if not any(s in config for s in ("database", "service", "repository", "server")):
+        audit.unknown("visibility", "Missing app.ini. Sign-in policy is unknown.")
+    database = config.get("database", {})
+    if database.get("db_type", "sqlite3").lower() not in ("sqlite", "sqlite3"):
+        raise ValueError("database type")
+    db = locate(root, database.get("path", ""), (d + f + ".db" for d in ("", "data/", "gitea/")
+                                                for f in ("forgejo", "gitea")))
+    old = Installation(audit, snapshot(stack, db, audit.tmp / "old.db"), root, config)
+    new = Installation(audit, snapshot(stack, target / "blood-source.db", audit.tmp / "new.db"), target)
+    if new.one("pragma application_id") != 1114399827:
+        raise ValueError("application id")
+    if old.one("select version from version") not in (305, 358):
+        audit.unknown("layout", "Unrecognised database version.")
+    if new.one("pragma foreign_key_check") is not None:
+        audit.problem("links", "Blood Source", "broken foreign key")
+    for name, operation in (("accounts", people), ("repositories", repositories), ("issues", discussions),
+                            ("settings", settings), ("files", compare_files)):
+        for side in (old, new):
+            with audit.check(name, side):
+                operation(side)
+    with audit.check("Git", old):
+        compare_git(old, new)
+    with audit.check("background work", new):
+        check_work(new)
+    with audit.check("credentials", old):
+        scan_credentials(old, new)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--old", required=True, type=Path)
+    parser.add_argument("--config", type=Path)
+    parser.add_argument("--new", required=True, type=Path)
+    parser.add_argument("--choices", type=Path)
+    parser.add_argument("--json", action="store_true")
+    args = parser.parse_args()
+    os.umask(0o077)
+    try:
+        with ExitStack() as stack:
+            # Even with TMPDIR pointing into a copy, never create our files there.
+            base = Path(tempfile.gettempdir()).resolve()
+            if any(p.resolve() in (base, *base.parents) for p in (args.old, args.new)):
+                raise ValueError("temporary directory")
+            tmp = Path(stack.enter_context(tempfile.TemporaryDirectory(dir=base)))
+            os.environ["SQLITE_TMPDIR"] = str(tmp)
+            choices = json.loads(args.choices.read_text()) if args.choices else {}
+            audit = Audit(stack, tmp, choices)
+            compare(args, stack, audit)
+            return audit.report(args.json)
+    except (OSError, sqlite3.Error, ValueError, TypeError, configparser.Error, KeyError) as error:
+        # ConfigParser, SQLite and Git diagnostics can quote input, including credentials.
+        reason = f"Cannot compare inputs ({type(error).__name__}). Check directories, app.ini, choices and SQLite copies."
+        print(json.dumps({"status": "not compared", "reason": reason}) if args.json else reason)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

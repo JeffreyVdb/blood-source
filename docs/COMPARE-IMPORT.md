@@ -1,0 +1,57 @@
+# Checking an import into Blood Source
+
+Run this from a checkout with Python 3.11 or newer and Git. The program needs neither server. Use private, stopped copies on the same machine. Let no process change them during the comparison. The report names private repositories, people, refs and files. Keep it private too.
+
+```sh
+umask 077
+tools/compare-import --old old-data --config old-conf/app.ini --new new-data --choices choices.json --json > comparison.json
+```
+
+Leave out `--json` for text. Give the directory containing the old database, repositories, attachments and LFS files. For configuration the program looks for `app.ini`, `custom/conf/app.ini`, `conf/app.ini` or `gitea/conf/app.ini` there. Use `--config` for a separate file. Container paths are matched by suffix within the copy. Without the configuration the program cannot establish who had to sign in.
+
+The optional choices file is for the checker. For example, to confirm that the old person maple and the new person ash are the same person, and accept missing watches, use
+
+```json
+{"accounts": {"maple": "ash"}, "omit": ["watches"]}
+```
+
+Include unchanged names too. Email addresses never join accounts. An author recorded only by name cannot silently turn into an account. This check assumes a fresh destination. Pre-existing accounts, grants, tasks and deliveries may also be reported. Check each exception before accepting it.
+
+## Reading the result
+
+The program compares multisets, so that two identical comments still count twice. A changed record contributes one missing and one unexpected record. Each kind has counts and up to eight examples showing where to look and which fields changed. A repository's list includes features seen on either side. Read their results under the corresponding kinds.
+
+- **same** means the checked fields match.
+- **differs** means there was an unexpected record, a changed field or a failed check.
+- **not brought over** counts missing records, including kinds Blood Source has nowhere to store.
+- **not compared** gives a reason. An incomplete check always fails.
+
+Exit 0 means every check passed or the choices explicitly accept missing records of that kind. Exit 1 means differences or incomplete checks. Exit 2 means the inputs could not be opened or understood. An omission does not excuse changed or extra records, a copied credential or an incomplete check.
+
+## How it checks
+
+Both SQLite files and any journals are copied into a private temporary directory before SQLite opens them. Allow space for both databases, temporary indexes and the refs of the largest repository. Git reads the object files through a temporary bare repository with a fresh configuration. The program enumerates refs, HEAD, object format and reachable objects, adding the commits named by merge requests, reviews, line comments and push events. It runs Git's full fsck on each destination repository and wiki. It refuses shallow repositories, alternate object stores, grafts and reftable. Files are read in 1 MiB chunks.
+
+The database checks cover account profiles and email addresses, organisation roles, team membership and permissions per unit, collaborators, repository metadata and visibility, unit settings, authors, issue numbers and dates, discussions and their relationships, board positions, branch and tag rules, releases, topics, hooks and names of secrets. It compares attachment addresses, contents and their links to issues, comments or releases, and LFS hashes and repository membership. It checks for enabled automation, work records, deliveries, keys, credentials and unexpected grants. The installation's own housekeeping schedules and built-in Actions account are expected.
+
+A byte search checks regular files in the new directory for stored passwords, token hashes, key data, encrypted secrets, session data and configuration secrets. It neither decrypts values nor looks for transformed or compressed copies. It can flag coincidences. The check of background work covers persisted state. The database cannot show a message that was sent and then removed without a record. This version has no mail or notification history to compare. Permissions are compared as stored grants and visibility, without logging in as each user. Unknown comment types, team allowlists and custom unit permissions need inspection.
+
+The checker counts unsupported kinds such as mirrors, keys that must be issued again, project metadata, old notifications and runs, watches and packages. It cannot verify package files against Blood Source yet. It does not compare caches, activity feeds, search indexes, rendered pictures, generated previews, logs or storage usage.
+
+## Observations from stopped copies
+
+I made the data through two local servers. Both official rootless images were selected by digest.
+
+| Server | Image digest | SQLite version row |
+|---|---|---|
+| Forgejo 17.0.5 | `sha256:721c0b67b67233cb5055ecd9203867aeb96a55d6a40b9011636649ee709ca9c9` | 305 |
+| Gitea 28.5.0 | `sha256:90653821ae0010ec43d8cc186521dc4a967f24c48b28cece3200468e5409da06` | 358 |
+
+- Forgejo read its configuration in `custom/conf` under the data directory. Gitea used a separate configuration directory. Both put repositories under lower-case owner and repository names. A wiki sat beside its repository with the ending `.wiki.git`.
+- Both put LFS object `abcdef…` in `lfs/ab/cd/ef…`. Blood Source keeps the whole digest as the file name. Attachments used two directories of one character each, then the whole UUID. Assets of releases were attachments too.
+- The owner team had authority 4. A team's rights came from separate unit rows. Unit 2 held time and dependency settings, unit 3 merge methods. The two servers had different defaults for maintainer edits.
+- Both kept the high-water mark in `issue_index.max_index`, shared by issues and merge requests. A milestone without a deadline had 253402214400. An open merge request already had a merge timestamp. Use `has_merged` to decide whether it counts.
+- Comments included events. A close and reopen were types 2 and 1, an ordinary comment 0, a line comment 21 and the review event 22. Each side of a dependency got a row. A review had a commit even when it had no merge.
+- Gitea kept pins in a separate table and had more fields for branch rules. Forgejo kept the pin order on the issue. Server times in the columns ending in `_unix` were seconds. Blood Source uses milliseconds.
+
+The [single test](../tests/compare_import/run.py) rebuilds the old side from selected observations on the made-up Forgejo, with fixed dates, a generated commit and a marker made at run time. It creates the destination with Blood Source and fills it by hand. It checks the initial match, then changes one thing at a time.
