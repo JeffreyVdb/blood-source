@@ -173,13 +173,14 @@ class Copies(Case):
         self.program(w, "doctor", "--data", w.data)
 
     def test_beside_maintenance_and_pushes(self):
-        w = self.world(ssh=False)
+        people = [f"maker{n}" for n in range(8)]
+        w = self.world(people=["bob", "dave", *people], ssh=False)
         made, here, _ = self.tool(w, commits=20, size=100_000)
-        for n in range(8):
-            w.ask("carol", "POST", "orgs", {"username": f"org{n}"}, 201)
+        for n, who in enumerate(people):
+            w.ask(who, "POST", "orgs", {"username": f"org{n}"}, 201)
         url = w.url("bob/tool", "bob", "http")
         with concurrent.futures.ThreadPoolExecutor(4) as pool:
-            forks = [pool.submit(w.ask, "carol", "POST", f"{ONE}/forks", {"organization": f"org{n}"}, 202) for n in range(8)]
+            forks = [pool.submit(w.ask, who, "POST", f"{ONE}/forks", {"organization": f"org{n}"}, 202) for n, who in enumerate(people)]
             while not all(f.done() for f in forks):
                 w.commit(here, "meanwhile")
                 w.git("bob", "push", "-q", "--force", url, "main", cwd=here)
@@ -228,13 +229,13 @@ class Copies(Case):
             w.start()
             rows = w.query("SELECT r.id FROM repositories r JOIN accounts o ON o.id = r.owner_id WHERE o.name = ?", f"org{n}")
             self.assertTrue(rows or not answered, "a fork that was answered is missing")
+            self.assertEqual({d.stem for d in (w.data / "repositories").glob("*/*.git")}, {key for key, in w.query("SELECT storage_key FROM repositories")})
             self.assertEqual(list((w.data / "tmp").glob("*.git")), [], "half a copy was left")
             for (r,) in rows:
                 told += 1
                 self.assertEqual(w.check(r), original)
                 self.assertEqual(w.query("SELECT fork_of FROM repositories WHERE id = ?", r), [(made,)])
         self.assertEqual(w.check(made), original)
-        # A copy that got its place and no row is only named.
         self.program(w, "doctor", "--data", w.data)
         # And nothing is in the way of trying again.
         w.ask("dave", "POST", f"{ONE}/forks", {}, 202)

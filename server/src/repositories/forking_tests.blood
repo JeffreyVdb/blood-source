@@ -7,7 +7,7 @@ namespace bs.repositories
 priv enum Meanwhile { Nothing, Hidden, Private, Unmarked, Taken, Full, Stuck, Late }
 
 priv layer Copying(what: Meanwhile): Copies needs { sql.Db, std.sys.Clock } {
-    fn copy(from: str, key: str, branch: str, format: bs.vcs.HashKind) -> Map<str, str> fails { CopyFailed } { pretend(what)? }
+    fn copy(from: str, key: str, branch: str, format: bs.vcs.HashKind, effort: bs.vcs.Effort) -> Map<str, str> fails { CopyFailed } { pretend(what)? }
     fn begin(from: str, key: str, format: bs.vcs.HashKind, start: Start) -> Begun fails { CopyFailed, Unusable } {
         let refs = pretend(what)?
         // The files are there, but no time is left for the database.
