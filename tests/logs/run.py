@@ -12,7 +12,7 @@ that, or it sends the same again, sometimes twice at the same time. Others send 
 - `doctor --full` finds nothing, and nothing of unfinished uploads stays for ever.
 
 With a full disk a request fails, and nothing that was acknowledged before is lost. With room again the job goes on.
-Lines leave as much room to the repositories as artifacts do. Joining blocks holds up no page.
+Lines leave as much room to the repositories as artifacts do. Joining blocks holds up no page, and neither does a search in a log.
 It proves nothing about a power cut.
 
 BLOOD_SOURCE_TEST_SECONDS    how long the server is killed, 25 by default
@@ -27,6 +27,7 @@ import os
 import random
 import select
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -435,6 +436,61 @@ def join_beside_pages(top):
         world.close()
 
 
+def search_beside_pages(top):
+    """Searches in a log run where downloads do, and not on the threads that answer pages. One download has the only place there, so a search has to wait for it."""
+    top.mkdir()
+    world = Jobs(top, config="[http]\nworkers = 1\ndownloads = 1\n")
+    links = []
+    try:
+        [job] = world.furnish(1)
+        world.start()
+        batch = [[1, 0, "x" * 60_000]] * 50
+        for n in range(8):
+            status, answer = job.lines(n * len(batch), batch)
+            assert status == 200, answer
+        size = 8 * len(batch) * 60_000
+        logs = "/api/v1/repos/ada/r/actions/jobs/1/logs"
+        lines = "/api/blood-source/v1/repos/ada/r/actions/jobs/1/lines?q=nowhere"
+
+        def ask(path, room=None):
+            link = http.client.HTTPConnection(world.server.address, timeout=60)
+            links.append(link)
+            link.sock = socket.socket()
+            if room:
+                link.sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, room)
+            link.sock.settimeout(60)
+            host, port = world.server.address.rsplit(":", 1)
+            link.sock.connect((host, int(port)))
+            link.request("GET", path, headers={"Authorization": "token " + world.tokens["ada"]})
+            return link
+
+        # Its client takes little at a time, so most of the log stays with the server.
+        download = ask(logs, room=65_536).getresponse()
+        assert download.status == 200
+        read = len(download.read(131_072))
+        searches = [ask(lines), ask(lines + "&wait=20")]
+        for _ in range(20):
+            assert world.raw("GET", "/api/v1/repos/ada/r", Authorization="token " + world.tokens["ada"])[0] == 200
+            assert not select.select([s.sock for s in searches], [], [], 0.02)[0], "a search did not wait for a place"
+            # A client that moves nothing would lose its place.
+            read += len(download.read(131_072))
+        assert read < size / 2, "the download may have been over"
+        read += len(download.read())
+        assert read > size, (read, size)
+        for s in searches:
+            answer = s.getresponse()
+            assert (answer.status, json.loads(answer.read())["lines"]) == (200, [])
+        print("searches run beside the pages", flush=True)
+    except BaseException:
+        if world.server:
+            print(json.dumps(world.server.problems()[-5:], indent=1), flush=True)
+        raise
+    finally:
+        for link in links:
+            link.close()
+        world.close()
+
+
 def inside_namespace():
     """Runs [[fill_disk]] where mounting is allowed. Answers the process, or None if that is impossible."""
     for prefix in (["unshare", "-Urm"], ["sudo", "-n", "unshare", "-m"]):
@@ -462,6 +518,7 @@ def main():
         disk = inside_namespace()
         try:
             join_beside_pages(top / "lanes")
+            search_beside_pages(top / "searches")
             Torment(top).run()
         finally:
             status = disk.wait() if disk else 0
