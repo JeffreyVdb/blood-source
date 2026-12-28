@@ -26,13 +26,27 @@ test "the control group of a container, not that of its monitor" {
 fn pretender(root: str) -> Podman needs { Host } fails { Trouble } {
     let store = "$root/store"
     for dir in [store.clone(), "$store/overlay-containers"] { make_dir(dir, PRIVATE_DIRECTORY)? }
-    let script = "echo \"$$*\" >> '$root/words'\ncase \" $$* \" in *' rm --force --time=0 '*) echo '[]' > '$store/overlay-containers/containers.json';; esac\n"
+    let script = "echo \"$$*\" >> '$root/words'\ncase \" $$* \" in *' info '*) echo '$store';; *' rm --force --time=0 '*) echo '[]' > '$store/overlay-containers/containers.json';; esac\n"
     write_durable("$root/podman", script)?
     Podman { words: ["/bin/sh", "$root/podman", "--root=$store"], env: ["PATH=/usr/bin:/bin"], owner: "abcd1234" }
 }
 
 /// Without a disk for jobs, so that nothing is reserved.
 fn home_in(root: str) -> Home { Home { root: root.clone(), room: "$root/none" } }
+
+test "cleaning up reports failures to list or remove secrets and find build containers" {
+    provide { Real } {
+        let t = std.r#test.TempDir.with_prefix("runner")?
+        defer t.close() ?? ()
+        let root = t.path().clone()
+        let p = pretender(root)?
+        for (command, why) in [("ls", "list secrets"), ("rm", "remove a secret")] {
+            write_durable("$root/podman", "case \"$$2 $$3\" in 'secret $command') exit 1;; 'secret ls') echo bs-abcd1234-7-test;; 'info '*) exit 1;; esac\n")?
+            let wrong = p.clean(.Some(7), [])
+            assert wrong.len() == 2 && wrong[0].contains(why) && wrong[1].contains("where it keeps things")
+        }
+    }
+}
 
 test "cleaning up fails when a list of containers cannot be read" {
     provide { Real } {

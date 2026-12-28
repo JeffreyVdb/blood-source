@@ -116,11 +116,21 @@ pub fn Podman.clean(p: Podman, job: Option<u64>, alive: Vec<u64>) -> Vec<str> ne
         }
     }
     // Secrets have no filter for labels in every version, but the names are ours.
-    let secrets = p.call("Podman could not list secrets", ["secret", "ls", "--format={{.Name}}"], 60_000) ?? ""
+    let secrets = p.call("Podman could not list secrets", ["secret", "ls", "--format={{.Name}}"], 60_000) catch {
+        e => {
+            wrong.push(e.what)
+            ""
+        },
+    }
     for name in secrets.split("\n") {
         let one = name.trim()
         if !one.starts_with(begin) || keep.any({ prefix => one.starts_with(prefix) }) { continue }
-        let _ = p.call("Podman could not remove a secret", ["secret", "rm", one.clone()], 60_000) ?? ""
+        let _ = p.call("Podman could not remove a secret", ["secret", "rm", one.clone()], 60_000) catch {
+            e => {
+                wrong.push(e.what)
+                continue
+            },
+        }
     }
     for what in p.clean_builds(job, alive) { wrong.push(what.clone()) }
     wrong

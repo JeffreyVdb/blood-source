@@ -137,8 +137,8 @@ pub fn end_group(place: str, env: Vec<str>) needs { Host } {
     }
     if g.unit != "" {
         // systemd would remember for good that something in it was killed.
-        for (what, unit) in [("stop", g.unit.clone()), ("reset-failed", "${g.unit}.scope")] {
-            let _ = try run_program(Program { words: ["/usr/bin/systemctl", "--user", what.clone(), unit.clone()], env: env.clone() }, 30_000, 65_536)
+        for what in ["stop", "reset-failed"] {
+            let _ = try run_program(Program { words: ["/usr/bin/systemctl", "--user", what.clone(), g.unit.clone()], env: env.clone() }, 30_000, 65_536)
         }
     }
     std.sys.Fs.remove("$place/group") ?? ()
@@ -204,13 +204,14 @@ priv fn Podman.is_over(p: Podman, name: str, job: Option<u64>, alive: Vec<u64>) 
 pub fn Podman.clean_builds(p: Podman, job: Option<u64>, alive: Vec<u64>) -> Vec<str> needs { Host } {
     let wrong: Vec<str> = []
     p.end_builders(job, alive)
-    let old = p.build_containers(job, alive)
+    let old = p.build_containers(job, alive) catch { e => return [e.what] }
     if !old.is_empty() {
         let words: Vec<str> = ["rm", "--force", "--time=0"]
         for id in old { words.push(id.clone()) }
         let _ = p.call("Podman could not remove what a build left", words, 120_000) ?? ""
         // One can be gone already, and that is as good.
-        if !p.build_containers(job, alive).is_empty() { wrong.push("Podman could not remove the containers of a build") }
+        let left = p.build_containers(job, alive) catch { e => return [e.what] }
+        if !left.is_empty() { wrong.push("Podman could not remove the containers of a build") }
     }
     // An image that others are made from only goes after them.
     let last = std.u64.MAX
@@ -246,16 +247,17 @@ priv fn Podman.old_images(p: Podman, job: Option<u64>, alive: Vec<u64>) -> Vec<s
 }
 
 /// The containers of builds, which have no labels. Each has the options of its build in a file.
-priv fn Podman.build_containers(p: Podman, job: Option<u64>, alive: Vec<u64>) -> Vec<str> needs { Host } {
+priv fn Podman.build_containers(p: Podman, job: Option<u64>, alive: Vec<u64>) -> Vec<str> needs { Host } fails { Trouble } {
     let out: Vec<str> = []
-    let root = p.call("Podman does not say where it keeps things", ["info", "--format={{.Store.GraphRoot}}"], 60_000) ?? return out
-    let kinds: Vec<std.sys.DirEntry> = std.sys.Fs.list(root) ?? []
+    let root = p.call("Podman does not say where it keeps things", ["info", "--format={{.Store.GraphRoot}}"], 60_000)?
+    let why = "Podman's storage cannot be read"
+    let kinds = std.sys.Fs.list(root) catch { e => fail trouble_of(why, e) }
     for kind in kinds {
         if !kind.name.ends_with("-containers") { continue }
-        let all: Vec<std.sys.DirEntry> = std.sys.Fs.list("$root/${kind.name}") ?? []
+        let all = std.sys.Fs.list("$root/${kind.name}") catch { e => fail trouble_of(why, e) }
         for c in all {
-            let text: Option<str> = try std.sys.Fs.read_text("$root/${kind.name}/${c.name}/userdata/buildah.json")
-            let about = text ?? continue
+            if c.kind != .Dir { continue }
+            let about = list_at("$root/${kind.name}/${c.name}/userdata/buildah.json")?
             let at = about.find("\"bs-${p.owner}-") ?? continue
             // slice: behind a quote that was found.
             if p.is_over(about[at + 1..about.len()].clone(), job, alive) { out.push(c.name.clone()) }
