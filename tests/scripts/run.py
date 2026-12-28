@@ -152,6 +152,8 @@ store = pathlib.Path("test-store").resolve()
 store.mkdir()
 suite = pathlib.Path(os.environ["BLOOD_SOURCE_SUITE"])
 (suite / "store").symlink_to(store)
+(store / "short").mkdir()
+(suite / "runroot").symlink_to(store / "short")
 (store / "lock").write_text(suite.name)
 print("test_stuck", end="")
 pathlib.Path("leader").write_text(str(os.getpid()))
@@ -175,7 +177,7 @@ signal.pause()
         self.assertIn("1 suites, 1 failed: runner", r.stdout)
         store = self.dir / "test-store"
         self.assertEqual((self.dir / "removal").read_text().splitlines(),
-                         [f"--root={store}/root", f"--runroot={store}/run", "rm", "--all", "--force", "--time=0"])
+                         [f"--root={store}/images", f"--runroot={store}/short", "rm", "--all", "--force", "--time=0"])
 
     def test_all_of_the_blood_tests_run_when_one_fails(self):
         r = self.run_it("scripts/check", "test", "asan", "tsan")

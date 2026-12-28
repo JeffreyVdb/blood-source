@@ -61,8 +61,9 @@ def end_containers(suite, directory):
         # World records its own storage after locking it. A later suite may already have taken over.
         with (store / "lock").open() as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            if lock.read() == directory.name:
-                subprocess.run(["podman", f"--root={store.resolve()}/root", f"--runroot={store.resolve()}/run",
+            runroot = directory / "runroot"
+            if lock.read() == directory.name and runroot.is_dir():
+                subprocess.run(["podman", f"--root={store.resolve()}/images", f"--runroot={runroot.resolve()}",
                                 "rm", "--all", "--force", "--time=0"], timeout=20, check=True)
 
 

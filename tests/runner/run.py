@@ -10,6 +10,7 @@ Python's standard library only.
 
 import concurrent.futures
 import fcntl
+import hashlib
 import json
 import os
 import shutil
@@ -49,7 +50,7 @@ WORLD = None
 
 
 def storage():
-    out = [f"--root={WORLD.store / 'root'}", f"--runroot={WORLD.store / 'run'}"]
+    out = [f"--root={WORLD.store / 'images'}", f"--runroot={WORLD.runroot}"]
     return out + ["--cgroup-manager=cgroupfs"] if WORLD.cgroupfs else out
 
 
@@ -74,11 +75,22 @@ class World:
         except BlockingIOError:
             shutil.rmtree(self.temporary)
             sys.exit(f"{self.store} is in use by another run")
+        # Podman 4 limits the run root to 50 bytes. Its database remembers that path
+        # across preparation and both suites, even though its contents are temporary.
+        key = hashlib.sha256(os.fsencode(self.store.resolve())).hexdigest()[:20]
+        self.runroot = Path(f"/tmp/bs-pod-{os.getuid()}-{key}")
+        if len(os.fsencode(self.runroot)) > 50:
+            sys.exit(f"Podman needs a run root of at most 50 bytes: {self.runroot}")
+        self.runroot.mkdir(mode=0o700, exist_ok=True)
+        info = self.runroot.lstat()
+        if info.st_uid != os.getuid() or info.st_mode & 0o077 or self.runroot.is_symlink() or not self.runroot.is_dir():
+            sys.exit(f"Expected a private Podman directory at {self.runroot}")
         self.lock.truncate(0)
         if suite := os.environ.get("BLOOD_SOURCE_SUITE"):
             self.lock.write(Path(suite).name)
             self.lock.flush()
             (Path(suite) / "store").symlink_to(self.store.resolve())
+            (Path(suite) / "runroot").symlink_to(self.runroot)
         self.cgroupfs = False
         self.missing = []
 
@@ -115,6 +127,7 @@ class World:
         podman("rm", "--all", "--force", "--time=0", check=False)
         subprocess.run([PODMAN, *storage(), "unshare", "rm", "-rf", str(self.temporary)], capture_output=True)
         shutil.rmtree(self.temporary, ignore_errors=True)
+        shutil.rmtree(self.runroot)
 
 
 def step(run, **more):
@@ -160,8 +173,8 @@ memory = "1g"
 enforce = {"false" if WORLD.missing else "true"}
 [podman]
 program = "{PODMAN}"
-root = "{WORLD.store / 'root'}"
-runroot = "{WORLD.store / 'run'}"
+root = "{WORLD.store / 'images'}"
+runroot = "{WORLD.runroot}"
 {manager}[actions]
 default_url = "{settings.get("actions_url", server.url)}"
 {settings.get("tables", "")}''')
