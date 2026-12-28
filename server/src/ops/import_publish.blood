@@ -76,9 +76,11 @@ priv fn publish_import(source: str, r: OldRepository, ready: Ready) needs {
     let updated = creation(r.updated)?
     let archived: Option<i64> = if r.archived { .Some(creation(r.archived_at)?) } else { .None }
     let id = bs.db.insert(sql"INSERT INTO repositories(storage_key,owner_id,name,name_key,description,is_private,default_branch,
-        object_format,created_at,updated_at,archived_at,is_template,import_hold)
+        object_format,created_at,updated_at,archived_at,is_template,import_hold,stays_private,fork_of)
         VALUES($key,$owner,${r.target},${bs.names.key(r.target)},${r.description},${r.private},${r.branch},
-            ${r.format},$created,$updated,$archived,${r.template},1) RETURNING id", .NameTaken)?
+            ${r.format},$created,$updated,$archived,${r.template},1,${r.fork != 0},
+            (SELECT p.id FROM import_repositories m JOIN repositories p ON p.id=m.repository_id
+                WHERE m.source=$source AND m.old_id=${r.fork} AND p.deleted_at IS NULL AND p.object_format=${r.format})) RETURNING id", .NameTaken)?
     publish_refs(id, refs)?
     if r.wiki {
         let page = bs.db.insert(sql"INSERT INTO repositories(storage_key,owner_id,name,name_key,is_private,default_branch,
@@ -93,8 +95,8 @@ priv fn publish_import(source: str, r: OldRepository, ready: Ready) needs {
     let old = fingerprint(std.json.encode(r))
     let local = local_digest(id)?
     if local == "" { fail mismatch() }
-    let _ = bs.db.run(sql"INSERT INTO import_repositories(source,old_id,repository_id,source_digest,local_digest,published_at)
-        VALUES($source,${r.id},$id,$old,$local,$now)")?
+    let _ = bs.db.run(sql"INSERT INTO import_repositories(source,old_id,repository_id,source_digest,local_digest,published_at,old_parent)
+        VALUES($source,${r.id},$id,$old,$local,$now,${r.fork})")?
     let dropped = bs.db.run(sql"DELETE FROM import_staging WHERE storage_key IN ($key,$wiki)")?
     if dropped != (if r.wiki { 2 } else { 1 }) { fail mismatch() }
 }
@@ -124,7 +126,7 @@ priv struct StateLine { entry: str }
 priv fn local_digest(id: i64) -> str needs { sql.Db } fails { bs.accounts.Problem } {
     let digest = std.crypto.Sha256.new()
     let rows = bs.db.all<StateLine>(sql"SELECT json_array(id,storage_key,owner_id,name,description,is_private,default_branch,
-        object_format,archived_at,is_template,import_hold,has_lfs,wiki_of,updated_at) AS entry FROM repositories
+        object_format,archived_at,is_template,import_hold,has_lfs,wiki_of,stays_private,fork_of,updated_at) AS entry FROM repositories
         WHERE (id=$id OR wiki_of=$id) AND deleted_at IS NULL ORDER BY id LIMIT 3")?
     if rows.is_empty() || rows.len() > 2 { return "" }
     for row in rows { digest.update(std.bytes.of_str("${row.entry}\n")) }

@@ -225,6 +225,8 @@ def publication(top):
         assert result["copied"] == 4 and result["unchanged"] == 1, result
         assert rows("SELECT count(*) FROM large_files") == [(1,)]
         assert rows("SELECT count(*) FROM lfs_files") == [(2,)]
+        assert rows("""SELECT f.is_private, f.stays_private, p.name FROM repositories f
+                       JOIN repositories p ON p.id=f.fork_of""") == [(1, 1, "Red.Cell")]
         assert rows("SELECT count(*) FROM team_members") == [(2,)]
         assert rows("SELECT name FROM import_secret_names") == [("BUILD_KEY",)]
         assert rows("SELECT name FROM repositories WHERE is_private=0") == [("Stamp",)]

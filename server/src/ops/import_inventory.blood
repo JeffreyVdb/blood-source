@@ -141,7 +141,8 @@ priv fn inventory(root: i32, paths: OldPaths, mut plan: ImportPlan) needs { sql.
         CASE WHEN typeof(r.description)='text' AND length(cast(r.description AS blob))<=2000 THEN r.description ELSE '' END AS description,
         CASE WHEN typeof(r.is_archived)='integer' AND r.is_archived=0 THEN 0 ELSE 1 END AS archived,
         CASE WHEN typeof(r.is_template)='integer' AND r.is_template=1 THEN 1 ELSE 0 END AS template,
-        CASE WHEN typeof(r.fork_id)='integer' AND r.is_fork=0 AND r.fork_id=0 THEN 0 ELSE 1 END AS fork
+        CASE WHEN typeof(r.fork_id)='integer' AND typeof(r.is_fork)='integer' AND r.is_fork=0 AND r.fork_id=0 THEN 0
+            WHEN typeof(r.fork_id)='integer' AND r.is_fork=1 AND r.fork_id>0 THEN r.fork_id ELSE -1 END AS fork
         FROM repository r LEFT JOIN user u ON r.owner_id=u.id ORDER BY r.id LIMIT 10001".query_as<OldProject>()?
     if projects.len() > 10000 { fail sql.Error.Internal }
     let wikis: i64 = 0
