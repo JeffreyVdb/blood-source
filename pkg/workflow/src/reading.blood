@@ -1,0 +1,72 @@
+/// Reading workflows, and what one looks up in them.
+namespace workflow
+
+/// Reads the text of a workflow file. `path` gives it its name if it has none.
+pub fn parse(source: str, path: str) -> Workflow fails { Mistake } {
+    let _ = (source.len(), path.len())
+    fail Mistake { line: 0, what: "not written yet" }
+}
+
+/// Whether one of the triggers fits what happened. An event without `types` has the ones that are usual for it.
+pub fn is_wanted(w: Workflow, h: Happened) -> bool {
+    let _ = (w.on.len(), h.event.len())
+    false
+}
+
+/// The entries of a matrix whose expressions are evaluated already. One without values for a job without a matrix.
+pub fn combinations(matrix: Value) -> Vec<Combination> fails { Mistake } {
+    let _ = matrix
+    fail Mistake { line: 0, what: "not written yet" }
+}
+
+// Expressions
+
+/// Replaces every `${{ }}` in a text by its value as text.
+pub fn fill(text: str, s: Scope) -> str needs { Files } fails { Mistake } {
+    let _ = (text.len(), s.contexts.len())
+    fail Mistake { line: 0, what: "not written yet" }
+}
+
+/// Replaces every expression inside a value. A text that is one expression and nothing else becomes its value, whatever kind it has.
+pub fn fill_value(v: Value, s: Scope) -> Value needs { Files } fails { Mistake } {
+    let _ = (v.clone(), s.contexts.len())
+    fail Mistake { line: 0, what: "not written yet" }
+}
+
+/// Evaluates the `if` of a job or step, with or without `${{ }}`. Empty means `success()`, and so does a condition without a function for the status
+/// in front of it.
+pub fn is_met(condition: str, s: Scope) -> bool needs { Files } fails { Mistake } {
+    let _ = (condition.len(), s.contexts.len())
+    fail Mistake { line: 0, what: "not written yet" }
+}
+
+/// For the server, which has no files.
+pub layer Files.None: Files {
+    fn hash(patterns: Vec<str>) -> str fails { Mistake } {
+        let _ = patterns.len()
+        fail Mistake { line: 0, what: "hashFiles only works inside a job" }
+    }
+}
+
+// JSON
+
+pub fn to_json(v: Value) -> str { let _ = v; "null" }
+/// With the limits of docs/ACTIONS.md.
+pub fn from_json(text: str) -> Value fails { Mistake } {
+    let _ = text.len()
+    fail Mistake { line: 0, what: "not written yet" }
+}
+
+pub fn Value.get(v: Value, name: str) -> Option<Value> { let _ = (v.clone(), name.len()); .None }
+/// As `${{ }}` in a text shows it.
+pub fn Value.as_text(v: Value) -> str { let _ = v; "" }
+pub fn Value.is_true(v: Value) -> bool { let _ = v; false }
+
+// Schedules
+
+/// Why a rule with its zone cannot be used, or nothing.
+pub fn schedule_mistake(rule: str, zone: str) -> Option<str> { let _ = (rule.len(), zone.len()); .None }
+
+/// The next time after `after`, in milliseconds since 1970. `None` if there is none within five years.
+/// A time that a zone skips in spring moves to the first that exists. One that comes twice in autumn is the first of the two.
+pub fn next_time(rule: str, zone: str, after: i64) -> Option<i64> { let _ = (rule.len(), zone.len(), after); .None }

@@ -1,0 +1,144 @@
+/// Workflows as Forgejo Actions and GitHub Actions write them. The server uses this to decide what starts, and
+/// the runner to do what is inside a job. docs/ACTIONS.md says who evaluates what, and has the limits.
+///
+/// Everything here comes from strangers: texts, names, patterns and expressions. Nothing here may trap, run
+/// for long or need much memory, whatever it is given.
+///
+/// Written after the documentation of Forgejo, Gitea and GitHub, never after the source of Forgejo, Gitea or
+/// their runners.
+namespace workflow
+
+/// Why a workflow cannot be used. `line` is 0 if it is about no line in particular.
+@derive(Eq, Show)
+pub struct Mistake { pub line: u64, pub what: str }
+
+// Values
+
+/// A value of an expression, as JSON has them.
+@derive(Eq, Show)
+pub enum Value {
+    Null,
+    Bool(bool),
+    Number(f64),
+    Text(str),
+    List(Vec<Value>),
+    /// In the order they were written. Names are compared without regard to case.
+    Map(Vec<(str, Value)>),
+}
+
+/// What an expression can use besides operators and literals.
+pub struct Scope {
+    /// `github`, `env`, `needs` and so on, each a [[Value.Map]]. `forge`, `forgejo` and `gitea` are the same as `github`.
+    pub contexts: Vec<(str, Value)>,
+    /// For `success()`, `failure()`, `cancelled()` and `always()`.
+    pub status: Status = Status.Success,
+}
+
+@derive(Copy, Eq, Show)
+pub enum Status { Success, Failure, Cancelled }
+
+/// What `hashFiles` answers. Only the runner has files; elsewhere it is an error.
+pub service Files {
+    fn hash(patterns: Vec<str>) -> str fails { Mistake };
+}
+
+// A workflow
+
+pub struct Workflow {
+    pub name: str
+    pub run_name: str
+    pub on: Vec<Trigger>
+    pub env: Vec<(str, str)>
+    /// Shell and directory for `run`, for all jobs.
+    pub defaults: Defaults
+    pub concurrency: Option<Concurrency>
+    /// `None` when it does not say.
+    pub permissions: Option<Permissions>
+    pub jobs: Vec<Job>
+}
+
+/// One event in `on`, with its filters.
+pub struct Trigger {
+    /// Such as `push` or `pull_request`.
+    pub event: str
+    pub line: u64
+    pub types: Vec<str>
+    pub branches: Vec<str>
+    pub branches_ignore: Vec<str>
+    pub tags: Vec<str>
+    pub tags_ignore: Vec<str>
+    pub paths: Vec<str>
+    pub paths_ignore: Vec<str>
+    /// For `schedule`: the rule and its zone.
+    pub schedules: Vec<(str, str)>
+    /// For `workflow_dispatch` and `workflow_call`.
+    pub inputs: Vec<Input>
+    /// For `workflow_call`.
+    pub secrets: Vec<(str, bool)>
+    /// For `workflow_call`: name and expression.
+    pub outputs: Vec<(str, str)>
+    /// For `workflow_run`.
+    pub workflows: Vec<str>
+}
+
+pub struct Input {
+    pub name: str
+    pub description: str
+    pub is_required: bool
+    pub default: str
+    /// `string`, `boolean`, `choice`, `number` or `environment`.
+    pub kind: str
+    pub options: Vec<str>
+}
+
+pub struct Defaults { pub shell: str, pub directory: str }
+/// `cancel` can be an expression.
+pub struct Concurrency { pub group: str, pub cancel: str }
+
+/// What `permissions:` leaves. Everything that is not named is `None` there.
+pub enum Permissions { ReadAll, WriteAll, Only(Vec<(str, str)>) }
+
+pub struct Job {
+    pub id: str
+    pub line: u64
+    /// Can hold expressions, as everything below that is a `str`.
+    pub name: str
+    pub needs: Vec<str>
+    pub condition: str
+    pub runs_on: Value
+    pub strategy: Strategy
+    pub continue_on_error: str
+    pub timeout_minutes: str
+    pub concurrency: Option<Concurrency>
+    pub permissions: Option<Permissions>
+    pub outputs: Vec<(str, str)>
+    /// A reusable workflow, or empty.
+    pub uses: str
+    pub with: Value
+    /// `inherit`, or a map.
+    pub secrets: Value
+    /// The whole job as it was written, for the runner: `env`, `defaults`, `container`, `services`, `steps`.
+    /// [[read_steps]] reads it there.
+    pub body: Value
+}
+
+pub struct Strategy {
+    /// As written: a map, an expression, or null.
+    pub matrix: Value
+    pub fail_fast: str
+    pub max_parallel: str
+}
+
+/// What happened, for comparing it with triggers.
+pub struct Happened {
+    pub event: str
+    /// The `action` of the event, such as `opened`, or empty.
+    pub action: str = ""
+    /// Such as `refs/heads/main`. For merge requests the base branch.
+    pub ref: str = ""
+    /// The files that changed. `None` when nobody knows: then filters for paths let it through.
+    pub paths: Option<Vec<str>> = .None
+}
+
+/// One entry of a matrix, and the text for the name of its job, such as `(linux, 24)`.
+pub struct Combination { pub values: Value, pub label: str }

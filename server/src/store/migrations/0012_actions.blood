@@ -1,0 +1,244 @@
+/// Actions: what runs, on which machines, and with which secrets. docs/ACTIONS.md explains how they are used.
+namespace bs.store
+
+priv const M0012: str = r#"
+-- Off until the owner turns it on.
+ALTER TABLE repositories ADD COLUMN has_actions INTEGER NOT NULL DEFAULT 0 CHECK (has_actions IN (0, 1));
+
+-- The number of the last run of each repository. Never given twice.
+CREATE TABLE action_numbers (
+    repository_id  INTEGER PRIMARY KEY REFERENCES repositories (id) ON DELETE CASCADE,
+    last           INTEGER NOT NULL
+) STRICT;
+
+-- The workflows of the default branch, as last read, for lists, schedules and starting by hand.
+CREATE TABLE workflows (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    repository_id  INTEGER NOT NULL REFERENCES repositories (id) ON DELETE CASCADE,
+    -- The whole path, such as '.forgejo/workflows/test.yml'.
+    path           TEXT    NOT NULL,
+    name           TEXT    NOT NULL,
+    -- Why it cannot be used, or ''.
+    mistake        TEXT    NOT NULL DEFAULT '',
+    -- The commit it was read at, and its content.
+    commit_id      TEXT    NOT NULL,
+    content        TEXT    NOT NULL,
+    is_on          INTEGER NOT NULL DEFAULT 1 CHECK (is_on IN (0, 1)),
+    -- The file is gone from the default branch. Its runs are still there.
+    gone_at        INTEGER,
+    created_at     INTEGER NOT NULL,
+    updated_at     INTEGER NOT NULL,
+    UNIQUE (repository_id, path)
+) STRICT;
+
+CREATE TABLE action_schedules (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    workflow_id    INTEGER NOT NULL REFERENCES workflows (id) ON DELETE CASCADE,
+    rule           TEXT    NOT NULL,
+    zone           TEXT    NOT NULL DEFAULT 'UTC',
+    next_at        INTEGER,
+    last_at        INTEGER,
+    UNIQUE (workflow_id, rule, zone)
+) STRICT;
+CREATE INDEX action_schedules_next ON action_schedules (next_at) WHERE next_at IS NOT NULL;
+
+CREATE TABLE runs (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    repository_id  INTEGER NOT NULL REFERENCES repositories (id) ON DELETE CASCADE,
+    number         INTEGER NOT NULL,
+    -- Where the file is, also if the default branch never had it.
+    path           TEXT    NOT NULL,
+    name           TEXT    NOT NULL,
+    title          TEXT    NOT NULL,
+    -- As it was at `workflow_commit`. Nothing is read from the repository again.
+    content        TEXT    NOT NULL,
+    workflow_commit TEXT   NOT NULL,
+    -- As in `on`, with the action for those that have one, and what `github.event` holds.
+    event          TEXT    NOT NULL,
+    action         TEXT    NOT NULL DEFAULT '',
+    payload        TEXT    NOT NULL,
+    -- What `github.sha` and `github.ref` say.
+    commit_id      TEXT    NOT NULL,
+    ref            TEXT    NOT NULL,
+    -- For merge requests: the branches, and the number of the issue.
+    base_ref       TEXT    NOT NULL DEFAULT '',
+    head_ref       TEXT    NOT NULL DEFAULT '',
+    issue_id       INTEGER REFERENCES issues (id) ON DELETE SET NULL,
+    actor_id       INTEGER REFERENCES accounts (id),
+    -- 1 for what came from a fork: no secrets, and a token that only reads. Never changed.
+    is_outside     INTEGER NOT NULL CHECK (is_outside IN (0, 1)),
+    -- NULL while it waits for somebody with write access.
+    approved_at    INTEGER,
+    approved_by    INTEGER REFERENCES accounts (id),
+    -- The run whose job started this one, and how many there are in that chain.
+    caused_by      INTEGER,
+    depth          INTEGER NOT NULL DEFAULT 0,
+    attempt        INTEGER NOT NULL DEFAULT 1,
+    state          TEXT    NOT NULL CHECK (state IN ('blocked', 'waiting', 'running', 'done')),
+    result         TEXT    CHECK (result IN ('success', 'failure', 'cancelled', 'skipped')),
+    -- Why there are no jobs, or ''.
+    mistake        TEXT    NOT NULL DEFAULT '',
+    concurrency    TEXT    NOT NULL DEFAULT '',
+    cancels        INTEGER NOT NULL DEFAULT 0 CHECK (cancels IN (0, 1)),
+    created_at     INTEGER NOT NULL,
+    started_at     INTEGER,
+    finished_at    INTEGER,
+    UNIQUE (repository_id, number),
+    CHECK ((state = 'done') = (result IS NOT NULL))
+) STRICT;
+CREATE INDEX runs_by_repository ON runs (repository_id, id);
+CREATE INDEX runs_by_commit ON runs (repository_id, commit_id);
+CREATE INDEX runs_open ON runs (repository_id, id) WHERE state <> 'done';
+
+-- A machine that takes jobs. Of the whole server, of an account, or of one repository.
+CREATE TABLE runners (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    uuid           TEXT    NOT NULL UNIQUE,
+    account_id     INTEGER REFERENCES accounts (id),
+    repository_id  INTEGER REFERENCES repositories (id) ON DELETE CASCADE,
+    name           TEXT    NOT NULL,
+    description    TEXT    NOT NULL DEFAULT '',
+    secret_hash    BLOB    NOT NULL UNIQUE CHECK (length(secret_hash) = 32),
+    -- 'waiting' for an administrator. Only an approved one gets anything.
+    state          TEXT    NOT NULL CHECK (state IN ('waiting', 'approved', 'refused')),
+    is_paused      INTEGER NOT NULL DEFAULT 0 CHECK (is_paused IN (0, 1)),
+    -- 1: takes jobs of outside runs too, once they are approved.
+    takes_outside  INTEGER NOT NULL DEFAULT 1 CHECK (takes_outside IN (0, 1)),
+    -- A JSON array.
+    labels         TEXT    NOT NULL,
+    system         TEXT    NOT NULL DEFAULT '',
+    processor      TEXT    NOT NULL DEFAULT '',
+    version        TEXT    NOT NULL DEFAULT '',
+    -- What it says about itself, and what Tailscale confirmed.
+    address        TEXT    NOT NULL DEFAULT '',
+    tailnet_name   TEXT    NOT NULL DEFAULT '',
+    created_at     INTEGER NOT NULL,
+    approved_at    INTEGER,
+    approved_by    INTEGER REFERENCES accounts (id),
+    last_seen_at   INTEGER,
+    deleted_at     INTEGER,
+    CHECK (account_id IS NULL OR repository_id IS NULL)
+) STRICT;
+CREATE INDEX runners_by_account ON runners (account_id) WHERE account_id IS NOT NULL;
+CREATE INDEX runners_by_repository ON runners (repository_id) WHERE repository_id IS NOT NULL;
+
+-- Codes that let one machine in without waiting. Shown once, for an hour.
+CREATE TABLE runner_codes (
+    code_hash      BLOB    PRIMARY KEY CHECK (length(code_hash) = 32),
+    account_id     INTEGER REFERENCES accounts (id),
+    repository_id  INTEGER REFERENCES repositories (id) ON DELETE CASCADE,
+    created_by     INTEGER REFERENCES accounts (id),
+    created_at     INTEGER NOT NULL,
+    expires_at     INTEGER NOT NULL
+) STRICT, WITHOUT ROWID;
+
+CREATE TABLE jobs (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id         INTEGER NOT NULL REFERENCES runs (id) ON DELETE CASCADE,
+    -- Not a duplicate: who may take a job is asked for each claim.
+    repository_id  INTEGER NOT NULL REFERENCES repositories (id) ON DELETE CASCADE,
+    owner_id       INTEGER NOT NULL REFERENCES accounts (id),
+    attempt        INTEGER NOT NULL,
+    -- Its id in the workflow, with those of the callers in front for reusable workflows, and its place in the matrix.
+    key            TEXT    NOT NULL,
+    entry          INTEGER NOT NULL DEFAULT 0,
+    name           TEXT    NOT NULL,
+    -- JSON: the ids it needs, the labels of `runs-on`, and the values of the matrix.
+    needs          TEXT    NOT NULL DEFAULT '[]',
+    labels         TEXT    NOT NULL DEFAULT '[]',
+    matrix         TEXT    NOT NULL DEFAULT 'null',
+    -- 'blocked': its needs are not done, its matrix is not known yet, or the run is not approved.
+    state          TEXT    NOT NULL CHECK (state IN ('blocked', 'waiting', 'running', 'done')),
+    result         TEXT    CHECK (result IN ('success', 'failure', 'cancelled', 'skipped')),
+    -- A failure that `continue-on-error` forgives.
+    is_forgiven    INTEGER NOT NULL DEFAULT 0 CHECK (is_forgiven IN (0, 1)),
+    -- Why it failed, if no step says so: 'lost', 'too-long', 'no-runner' and so on.
+    reason         TEXT    NOT NULL DEFAULT '',
+    concurrency    TEXT    NOT NULL DEFAULT '',
+    -- The machine, the number it made for its claim, and the hash of the token of this job.
+    runner_id      INTEGER REFERENCES runners (id) ON DELETE SET NULL,
+    claim          TEXT    UNIQUE,
+    token_hash     BLOB    UNIQUE,
+    -- 1: may write to the repository. Decided when the run was made.
+    may_write      INTEGER NOT NULL DEFAULT 0 CHECK (may_write IN (0, 1)),
+    -- JSON: what `permissions:` leaves, or null.
+    permissions    TEXT    NOT NULL DEFAULT 'null',
+    timeout_ms     INTEGER NOT NULL,
+    cancel_at      INTEGER,
+    outputs        TEXT    NOT NULL DEFAULT '{}',
+    -- What its log has, once it is complete. When it was deleted.
+    log_lines      INTEGER,
+    log_gone_at    INTEGER,
+    -- When a runner could first take it.
+    ready_at       INTEGER,
+    claimed_at     INTEGER,
+    started_at     INTEGER,
+    beat_at        INTEGER,
+    finished_at    INTEGER,
+    UNIQUE (run_id, attempt, key, entry),
+    CHECK ((state = 'done') = (result IS NOT NULL)),
+    CHECK (state <> 'running' OR claim IS NOT NULL)
+) STRICT;
+CREATE INDEX jobs_waiting ON jobs (ready_at, id) WHERE state = 'waiting';
+CREATE INDEX jobs_running ON jobs (owner_id, id) WHERE state = 'running';
+CREATE INDEX jobs_by_runner ON jobs (runner_id, id) WHERE runner_id IS NOT NULL;
+CREATE INDEX jobs_by_repository ON jobs (repository_id, id);
+
+CREATE TABLE steps (
+    job_id         INTEGER NOT NULL REFERENCES jobs (id) ON DELETE CASCADE,
+    number         INTEGER NOT NULL,
+    name           TEXT    NOT NULL,
+    state          TEXT    NOT NULL CHECK (state IN ('waiting', 'running', 'done')),
+    result         TEXT    CHECK (result IN ('success', 'failure', 'cancelled', 'skipped')),
+    started_at     INTEGER,
+    finished_at    INTEGER,
+    -- Its lines in the log of the job.
+    first_line     INTEGER,
+    lines          INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (job_id, number)
+) STRICT, WITHOUT ROWID;
+
+-- What `::error::` and its relatives say.
+CREATE TABLE annotations (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    job_id         INTEGER NOT NULL REFERENCES jobs (id) ON DELETE CASCADE,
+    step           INTEGER NOT NULL,
+    level          TEXT    NOT NULL CHECK (level IN ('notice', 'warning', 'failure')),
+    title          TEXT    NOT NULL DEFAULT '',
+    message        TEXT    NOT NULL,
+    path           TEXT    NOT NULL DEFAULT '',
+    line           INTEGER
+) STRICT;
+CREATE INDEX annotations_by_job ON annotations (job_id, id);
+
+-- Secrets and variables, of an account or of a repository.
+CREATE TABLE action_values (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id     INTEGER REFERENCES accounts (id),
+    repository_id  INTEGER REFERENCES repositories (id) ON DELETE CASCADE,
+    kind           TEXT    NOT NULL CHECK (kind IN ('secret', 'variable')),
+    -- In capitals.
+    name           TEXT    NOT NULL,
+    description    TEXT    NOT NULL DEFAULT '',
+    -- A secret is encrypted with the key in <data>/secret-key. NULL if an import knew its name only.
+    sealed         BLOB,
+    value          TEXT,
+    created_by     INTEGER REFERENCES accounts (id),
+    created_at     INTEGER NOT NULL,
+    updated_at     INTEGER NOT NULL,
+    CHECK ((account_id IS NULL) <> (repository_id IS NULL)),
+    CHECK ((kind = 'variable') = (value IS NOT NULL)),
+    CHECK (kind = 'secret' OR sealed IS NULL)
+) STRICT;
+CREATE UNIQUE INDEX action_values_of_account ON action_values (account_id, kind, name) WHERE account_id IS NOT NULL;
+CREATE UNIQUE INDEX action_values_of_repository ON action_values (repository_id, kind, name) WHERE repository_id IS NOT NULL;
+
+-- People whose runs in a repository need no approval, although they may not write there.
+CREATE TABLE action_trust (
+    repository_id  INTEGER NOT NULL REFERENCES repositories (id) ON DELETE CASCADE,
+    account_id     INTEGER NOT NULL REFERENCES accounts (id),
+    trusted_by     INTEGER REFERENCES accounts (id),
+    created_at     INTEGER NOT NULL,
+    PRIMARY KEY (repository_id, account_id)
+) STRICT, WITHOUT ROWID;
+"#
