@@ -21,13 +21,19 @@ pub fn main() -> u8 {
                 provide { bs.pushes.Underway.Live, bs.repositories.Locks.Live } { bs.testing.repository_writer.enter(args) }
             },
             "test_server" => {
-                provide { httpd.Sys, httpd.Io.Live, bs.assets.Packed, bs.ops.Disk, bs.vcs.Sys, bs.system.Memory, bs.system.LogWriter, bs.worker.Rights } {
+                provide { httpd.Sys, httpd.Io.Live, bs.assets.Packed, bs.ops.Disk, bs.vcs.Sys, bs.system.Memory, bs.system.LogWriter, bs.worker.Rights, bs.worker.Trade.None } {
                     let clock = std.sys.Env.var("BLOOD_SOURCE_TEST_CLOCK") ?? ""
                     let times = std.num.parse_i64(std.sys.Env.var("BLOOD_SOURCE_TEST_PACE") ?? "") ?? 1
                     let more = (std.sys.Env.var("BLOOD_SOURCE_TEST_KINDS") ?? "") == "1"
                     provide { bs.testing.server.SetBy(clock), bs.testing.server.Faster(std.num.max(times, 1)), bs.testing.server.Kinds(more) } {
                         provide { bs.system.LogOutput(.Info, bs.system.log_shape(.Text)) } { bs.cli.run() }
                     }
+                }
+            },
+            "worker_trial" => {
+                provide { httpd.Sys, httpd.Io.Live, bs.assets.Packed, bs.ops.Disk, bs.vcs.Sys, bs.system.Memory, bs.system.LogWriter, bs.worker.Rights,
+                    bs.tasks.More.None, bs.hooks.Pace.Usual, bs.testing.worker_trial.Trial } {
+                    provide { bs.system.LogOutput(.Info, bs.system.log_shape(.Text)) } { bs.testing.worker_trial.enter(args) }
                 }
             },
             name => {

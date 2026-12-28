@@ -67,8 +67,9 @@ required file tests/merges/run.py
 required file tests/merges/torment.py
 required file tests/merges/full_disk.py
 required file tests/tasks/run.py
+required file tests/packing/run.py
+required file tests/packing/full_disk.py
 required file tests/worker/run.py
-required file tests/worker/full_disk.py
 required file tests/runs/run.py
 required file tests/hooks/run.py
 required file tests/limits/run.py

@@ -558,8 +558,8 @@ priv fn close_doors(move doors: Vec<bs.link.Door>) needs { Machine } {
     for d in move doors { bs.link.Door.close(move d) }
 }
 
-/// Why there is no socket. `other` is one more way out.
-priv fn open_worker_door(l: bs.store.Layout, user: Option<str>, settings: bs.worker.Settings) -> bs.link.Door needs { Machine } fails { Problem } {
+/// Prepares the directory for jobs, and makes the socket on which workers ask for them.
+pub fn open_worker_door(l: bs.store.Layout, user: Option<str>, settings: bs.worker.Settings) -> bs.link.Door needs { Machine } fails { Problem } {
     let ids = user_of_worker(user)
     let group: Option<u32> = if ids is .Some(i) { .Some(i.group) } else { .None }
     let made = try bs.worker.prepare(l, group)
@@ -599,6 +599,7 @@ priv fn user_of_worker(name: Option<str>) -> Option<bs.link.UserId> needs { bs.l
     }
 }
 
+/// Why there is no socket. `other` is one more way out.
 priv fn no_door(e: bs.link.DoorError, other: str) -> Problem {
     let (what, next): (str, str) = match e {
         .InUse { path } => ("Another server answers at the socket $path.", "Stop it first."),

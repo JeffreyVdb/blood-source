@@ -34,7 +34,7 @@ priv fn worker(globals: Globals, a: WorkerArguments) -> Exit needs { Machine } f
     }
     let level = read_flag(a.log_level ?? settings.log_level, "--log-level", bs.config.log_level)?
     let format = read_flag(a.log_format ?? settings.log_format, "--log-format", bs.config.log_format)?
-    provide { bs.system.LogOutput(level, bs.system.log_shape(format)), bs.worker.Trade.None } { run_worker(data, settings, a.child)? }
+    provide { bs.system.LogOutput(level, bs.system.log_shape(format)) } { run_worker(data, settings, a.child)? }
 }
 
 priv fn read_flag<T>(text: str, option: str, read: str -> Result<T, str>) -> T fails { Problem } {
@@ -44,7 +44,7 @@ priv fn read_flag<T>(text: str, option: str, read: str -> Result<T, str>) -> T f
     }
 }
 
-priv fn run_worker(data: str, settings: bs.worker.Settings, is_child: bool) -> Exit needs { Machine, bs.worker.Trade } fails { Problem } {
+priv fn run_worker(data: str, settings: bs.worker.Settings, is_child: bool) -> Exit needs { Machine } fails { Problem } {
     let options = bs.vcs.EngineOptions { program: settings.git_program.clone(), processes: settings.git_processes, memory_mb: settings.git_memory_mb }
     let git = bs.vcs.find_git(options) catch { e => fail Problem { what: e.what(), next: e.next() } }
     // Before there is a thread, so that they all leave SIGINT and SIGTERM to this one.
