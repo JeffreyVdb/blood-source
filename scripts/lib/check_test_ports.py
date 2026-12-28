@@ -1,6 +1,7 @@
 """Reject common timing, network and port mistakes in the local test suites."""
 
 import ast
+import re
 import sys
 import warnings
 from urllib.parse import urlsplit
@@ -14,6 +15,10 @@ def mistakes(tree):
     polling = {id(child) for loop in ast.walk(tree) if isinstance(loop, (ast.For, ast.While))
                for statement in loop.body for child in ast.walk(statement)}
     for node in ast.walk(tree):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            # Embedded shell programs also need a gate. Allow polling in "while ... do sleep ...".
+            if re.search(r"^[ \t]*sleep[ \t]+[0-9]", node.value, re.MULTILINE):
+                yield node, "wait for an event in the shell program"
         if isinstance(node, ast.Call) and node.args:
             name = getattr(node.func, "attr", None) or getattr(node.func, "id", None)
             address = node.args[0]

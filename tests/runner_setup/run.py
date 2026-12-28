@@ -343,6 +343,11 @@ class Machine(unittest.TestCase):
     @classmethod
     def use_small_image(cls):
         """Names a small image for the jobs, as an administrator would: in runner.toml."""
+        # An active systemd unit may still be opening its Podman store. Wait for
+        # the enrolled runner to ask for work before changing its configuration.
+        if not cls.server.wait(lambda: any(path == "claim" for path, _ in cls.server.asked)):
+            raise AssertionError(f"runner did not claim work after setup\n{cls.log()}")
+        sudo("systemctl", "stop", NAME, check=True)
         text = sudo("cat", f"{ETC}/runner.toml", check=True).stdout.replace("[limits]", f'[labels]\nsmall = "{IMAGE}"\n\n[limits]')
         text = text.replace("[actions]", f'[actions]\ndefault_url = "{cls.server.url}"')
         command(["sudo", "-n", "tee", f"{ETC}/runner.toml"], input=text, text=True, check=True, stdout=subprocess.DEVNULL)
@@ -359,7 +364,9 @@ class Machine(unittest.TestCase):
                 text=True, check=True, stdout=subprocess.DEVNULL)
         try:
             sudo("systemctl", "daemon-reload", check=True)
-            sudo("systemctl", "restart", NAME, check=True)
+            started = sudo("systemctl", "start", NAME)
+            if started.returncode:
+                raise AssertionError(f"runner with local image failed to start: {started.stderr}\n{cls.log()}")
         finally:
             sudo("rm", "-r", drop, check=True)
             sudo("systemctl", "daemon-reload", check=True)
