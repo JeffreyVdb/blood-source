@@ -103,12 +103,13 @@ class Sender(threading.Thread):
     def __init__(self, torment, job):
         super().__init__(daemon=True)
         self.t, self.job, self.rng = torment, job, random.Random(f"{SEED} sender {job.id}")
-        self.confirmed, self.deleted, self.again = {}, 0, 0
+        self.confirmed, self.deleted, self.again, self.cut = {}, 0, 0, 0
 
     def run(self):
         with self.t.catching():
             n = 0
-            while not self.t.is_over.is_set():
+            # A run remembers 1000, also deleted ones and those of tries that were cut.
+            while not self.t.is_over.is_set() and n + self.cut < 900 // SENDERS:
                 n += 1
                 name = f"artifact {self.job.id} {n}"
                 content = self.rng.randbytes(self.rng.choice((0, 1, 70_000, 3_000_000)))
@@ -129,6 +130,7 @@ class Sender(threading.Thread):
                 return True
             # It exists: from the last try, whole or not. The client of GitHub is told the same, and `overwrite` deletes it.
             assert status == 409, (name, status, answer)
+            self.cut += 1
             status, answer = self.job.ask("DeleteArtifact", name=name)
             assert status in (200, 404), (name, status, answer)
         except GONE:
@@ -205,7 +207,9 @@ class Torment:
             if self.failures:
                 raise self.failures[0]
             self.check(world, [(w, w.acknowledged, w.sent) for w in writers], [(s, s.confirmed) for s in senders])
-            assert not world.server.problems(), world.server.problems()[:5]
+            # The last kill can have come in the middle of some work.
+            problems = [p for p in world.server.problems() if not p["msg"].startswith("the last server ended during")]
+            assert not problems, problems[:5]
             self.examine(world.data)
             self.finish(world, writers)
 
