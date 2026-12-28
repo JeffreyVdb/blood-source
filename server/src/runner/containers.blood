@@ -227,7 +227,15 @@ priv fn Job.start_service(mut j: Job, signs: Signs, place: u64, id: str, c: work
     words.push(image.clone())
     for a in after { words.push(a.clone()) }
     let _ = j.podman.call("The service $id could not be started", words, START_MS)?
-    j.companions.push(Companion { id: id.clone(), container: name.clone(), address: j.address_of(name)?, ports })
+    let one = Companion { id: id.clone(), container: name.clone(), address: "", ports }
+    one.address = j.address_of(name) catch {
+        e => {
+            // One that ended at once has none, and what it printed says more.
+            if !j.is_alive(one)? { j.show_end_of(one)? }
+            fail e
+        },
+    }
+    j.companions.push(one)
     j.say("The service $id runs.")?
 }
 

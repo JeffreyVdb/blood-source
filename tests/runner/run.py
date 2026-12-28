@@ -610,11 +610,15 @@ class Crashes(Ends):
         self.assert_clean()
 
     def test_connections_that_are_cut(self):
+        self.survive("before", "after")
+
+    def test_answers_that_are_not_of_the_server(self):
+        self.survive("busy", "proxy")
+
+    def survive(self, *troubles):
         for path in ("claim", "start", "lines", "steps", "finish"):
-            self.server.trouble(path + "$", "before", 2)
-            self.server.trouble(path + "$", "after", 2)
-            self.server.trouble(path + "$", "busy", 1)
-            self.server.trouble(path + "$", "proxy", 1)
+            for how in troubles:
+                self.server.trouble(path + "$", how)
         job = self.server.add(given([step(self.COUNTING)]))
         self.assertTrue(self.server.wait(lambda: job.end is not None, 150), self.runner.said())
         self.assertEqual(job.end["result"], "success")
@@ -701,14 +705,14 @@ class Caches(Case):
             use["restore-keys"] = restore
         return self.do([
             {"uses": f"actions/cache@{ACTIONS['cache']}", "id": "c", "with": use},
-            step("echo "hit=[${{ steps.c.outputs.cache-hit }}] had=[$(cat stuff/file 2>/dev/null || true)]"; mkdir -p stuff; head -c 3000000 /dev/urandom > stuff/large; echo made by ${{ github.sha }} > stuff/file"),
+            step("echo 'hit=[${{ steps.c.outputs.cache-hit }}]' had=[$(cat stuff/file 2>/dev/null || true)]; mkdir -p stuff; head -c 3000000 /dev/urandom > stuff/large; echo made by ${{ github.sha }} > stuff/file"),
         ], labels=("node",), cache={"repository": more.pop("repository", "12"), "write": write, "read": read}, **more)
 
     def test_between_jobs(self):
         self.server.use_repository("actions/cache", WORLD.actions / "cache")
         main, feature, outside = "refs/heads/main", "refs/heads/feature", "refs/pull/3/merge"
         first = self.cached(main, [main])
-        self.assertIn("hit=[]", first.text().replace("hit=[false]", "hit=[]"))
+        self.assertIn("had=[]", first.text())
         self.assertNotRegex(first.text(), r"##\[(warning|error)\]")
         again = self.cached(main, [main])
         self.assertIn("hit=[true]", again.text())
