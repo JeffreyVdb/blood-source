@@ -492,15 +492,34 @@ class Jobs(Case):
         self.assertEqual(job("steps", {"steps": [step]})[0], 200)
         self.assertEqual(self.rows("SELECT count(*) FROM annotations"), [(50,)])
 
+        lines = {"first": 0, "lines": [[now, 0, "one"], [now, 0, "two"]]}
+        for _ in range(2):
+            self.assertEqual(job("lines", lines), (200, {"next": 2, "cancel": False}))
         self.assertEqual(job("beat"), (200, {"cancel": False}))
         self.ask("bob", "POST", f"{ONE}/actions/runs/{self.run_id}/cancel")
         self.assertEqual(job("beat"), (200, {"cancel": True}))
-        end = {"result": "cancelled", "reason": "", "summary": "", "annotations": [], "outputs": {"Version": "1.0", "empty": ""}, "steps": [{**step, "state": "done", "result": "cancelled", "finished_at": now}], "lines": 0}
+        end = {"result": "cancelled", "reason": "", "summary": "", "annotations": [], "outputs": {"Version": "1.0", "empty": ""}, "steps": [{**step, "state": "done", "result": "cancelled", "finished_at": now}], "lines": 2}
+        # Not before all lines are there.
+        status, said = job("finish", {**end, "lines": 3})
+        self.assertEqual((status, said["code"], said["values"]), (409, "log-gap", {"want": 2}))
+        self.assertEqual(job("beat")[0], 200)
         self.assertEqual(job("finish", end)[0], 200)
         self.assertEqual(json.loads(self.database().execute("SELECT outputs FROM jobs WHERE id = ?", (self.job,)).fetchone()[0]), {"Version": "1.0", "empty": ""})
         # The answer may have been lost. After that, only this address knows the token.
         self.assertEqual(job("finish", end)[0], 200)
         self.assertEqual((job("beat")[0], job("beat")[1]["code"]), (409, "job-done"))
+        self.assertEqual((job("lines", lines)[0], job("lines", lines)[1]["code"]), (409, "job-done"))
+        self.assertEqual(self.rows("SELECT log_lines FROM jobs WHERE id = ?", self.job), [(2,)])
+        shown = self.ours("bob", "GET", f"{ONE}/actions/jobs/{self.job}/lines")
+        self.assertEqual(([one["text"] for one in shown["lines"]], shown["is_complete"]), (["one", "two"], True))
+
+        # A job whose runner goes keeps the lines that it had.
+        gone = lambda what, body: self.machine.call("POST", f"jobs/{other}/{what}", body, second["token"])
+        self.assertEqual(gone("lines", lines)[0], 200)
+        [(two,)] = self.rows("SELECT id FROM runners WHERE name = 'two'")
+        self.ours("ada", "DELETE", f"admin/runners/{two}", want=204)
+        self.assertIn(gone("lines", lines)[0], (401, 409))
+        self.assertEqual(self.rows("SELECT state, reason, log_lines FROM jobs WHERE id = ?", other), [("done", "lost", 2)])
         self.assertEqual(self.as_job("GET", ONE), 401)
         run = self.ask("bob", "GET", f"{ONE}/actions/runs/{self.run_id}", shape="ActionRun")
         self.assertEqual((run["status"], run["conclusion"]), ("completed", "cancelled"))

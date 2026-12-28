@@ -309,7 +309,9 @@ priv fn serve_all(
         let desk = bs.tailnet.hand_over(searches)
         let found = bs.tailnet.Which { name: ssh_host(config), url: (config.public_url ?? "").clone(), version: bs.build_info.VERSION }
         let finding = fork {
-            provide { bs.tailnet.Tailscale.Named(config.runners.tailscale), bs.web.runner.FromTailnet(db, bs.store.Layout.new(config.data)) } { bs.tailnet.answer_searches(config.runners.discovery, found, desk) }
+            provide { bs.tailnet.Tailscale.Named(config.runners.tailscale), bs.web.runner.FromTailnet(db, bs.store.Layout.new(config.data)) } {
+                bs.tailnet.answer_searches(config.runners.discovery, found, desk)
+            }
         }
         let keepers = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
         for i in 0..bs.tasks.threads(bs.tasks.known_kinds()) { keepers.push_linear(fork { keep_until_halted(i, db, bs.store.Layout.new(config.data), setup, rules_of(config), started) }) }
