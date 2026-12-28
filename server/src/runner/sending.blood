@@ -159,8 +159,13 @@ pub fn send_along(server: Server, job: str, id: u64, signs: Signs) needs { Host,
         // A job that prints without a pause, or whose lines the server cannot take now, still has to say how its steps are, and
         // that it is there.
         if !(next is .Unwanted) {
-            let other = s.others(signs)
-            if other is .Unwanted || (next is .All && !(other is .All)) { next = other }
+            next = match (next, s.others(signs)) {
+                (_, .Unwanted) => Sent.Unwanted,
+                (_, .Later { ms }) => if next is .More { next } else { Sent.Later { ms } },
+                // Only the lines have to wait. The next sign of life does not.
+                (.Later { ms }, _) => Sent.Later { ms: std.num.min(ms, std.num.max((s.heard_at + BEAT_MS).saturating_sub(now_ms()), 100u64)) },
+                _ => next,
+            }
         }
         match next {
             .Unwanted => {
