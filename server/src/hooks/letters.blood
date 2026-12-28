@@ -79,7 +79,8 @@ priv fn service_posting(l: Letter, place: Place, secret: str, authorization: str
         "telegram" => {
             // The number that was read, and never the text: JSON has no numbers such as 007.
             let chat = if e.target.starts_with("@") { json(e.target) } else {
-                let number = std.num.parse_i64(e.target) catch { _ => return .Never("The number of the chat cannot be read.") }
+                let read: Option<i64> = try std.num.parse_i64(e.target)
+                let .Some(number) = read else { return .Never("The number of the chat cannot be read.") }
                 "$number"
             }
             out.target = "$base/bot$secret/sendMessage"
