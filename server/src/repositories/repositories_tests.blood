@@ -275,9 +275,9 @@ test "earlier names lead on, but only those who may read" {
             assert Repositories.rename(person(1), id, "One")?.name == "One"
             assert sql"SELECT count(*) FROM repository_redirects".scalar<i64>()? == 0
             assert Repositories.rename(person(1), id, "two")?.name == "two"
-            assert (try Repositories.transfer(person(1), id, "bob")).err() == .Some(Failure.BadReceiver)
+            assert (try Repositories.transfer(person(1), id, "nobody", [])).err() == .Some(Failure.NoSuchAccount)
             Repositories.set_collaborator(person(1), id, "eve", .Read)?
-            let r = Repositories.transfer(person(1), id, "acme")?
+            let r = Repositories.transfer(person(1), id, "acme", [])?.repository
             assert (r.owner.clone(), r.name.clone()) == ("Acme", "two")
             for old in ["one", "TWO"] {
                 assert Repositories.find(person(3), "ann", old, .ReadRepository)? == Found { repository: Repositories.get(person(3), id, .ReadRepository)?, moved: true }

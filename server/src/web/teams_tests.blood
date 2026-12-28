@@ -24,6 +24,7 @@ priv fn needed_at(line: str) -> str {
     // Number 1 is a merge request.
     if place.starts_with("/issues/{index}/assets") { return "merges" }
     if place == "/issues/{index}/mentions" { return "issues merges" }
+    // There is no offer.
     match if place == "" { "" } else { place.split("/")[1].clone() } {
         "" | "transfer" | "collaborators" | "assignees" | "topics" | "stargazers" | "subscribers" | "teams" => "",
         "issues" => "issues",

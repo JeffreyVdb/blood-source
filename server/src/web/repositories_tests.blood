@@ -72,6 +72,11 @@ priv fn repository_decisions() -> Vec<(str, u16, u16, u16, u16)> {
         ("PATCH ", 401, 403, 403, 200),
         ("DELETE ", 401, 403, 403, 204),
         ("POST /transfer", 401, 403, 403, 202),
+        // Nothing is offered. Who may answer an offer is in transfers_tests.blood.
+        ("POST /transfer/accept", 404, 404, 404, 404),
+        ("POST /transfer/reject", 404, 404, 404, 404),
+        ("GET /transfer", 401, 403, 403, 404),
+        ("DELETE /transfer", 401, 403, 403, 404),
 
         ("GET /collaborators", 401, 403, 403, 200),
         ("GET /collaborators/{collaborator}", 401, 403, 403, 204),
@@ -524,7 +529,9 @@ priv fn check_everybody(v: Village, table: Vec<(str, u16, u16, u16, u16)>, ours:
         }
         // Bob without the scope for repositories. He may know that it is refused, and nothing happens.
         let got = send(t, t.reader, method, place_of(t, "vault", r)?, body)?
-        if got.status != 403 { wrong.push("$name answers ${got.status} to a token without the scope: ${got.text()}") }
+        // An offer that is not there is missing for everybody.
+        let want: u16 = if name.starts_with("POST /transfer/") { 404 } else { 403 }
+        if got.status != want { wrong.push("$name answers ${got.status} to a token without the scope: ${got.text()}") }
 
         for (whose, who, repository, want) in [
             ("a stranger", stranger(), "square", for_stranger), ("a reader", v.dave.clone(), "vault", for_reader),

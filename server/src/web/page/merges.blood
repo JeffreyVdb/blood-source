@@ -183,6 +183,8 @@ priv struct IssuesWaiting { total: i64, items: Vec<bs.web.page.issues.IssueLine>
 @derive(std.Json)
 priv struct WaitingPage {
     page: str,
+    /// Repositories that somebody wants to give them, or an organisation where they may create repositories.
+    offers: Vec<bs.web.transfers.OfferShape>,
     /// Others want their review.
     reviews: MergesWaiting,
     /// Theirs, with a review that asks for changes.
@@ -204,6 +206,7 @@ priv fn waiting(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Er
     let issues = bs.web.from_work(try bs.issues.Issues.list(who, work))?
     bs.web.page.reply(mut call, WaitingPage {
         page: "waiting",
+        offers: [bs.web.transfers.shape_of(o) for o in bs.web.from_repositories(try bs.repositories.Repositories.offers(who))?],
         reviews: merges_waiting(who, bs.web.from_work(try bs.issues.Issues.list(who, wanted))?)?,
         changes: merges_waiting(who, bs.web.work.troubled(who, .ChangesAsked, page)?)?,
         checks: merges_waiting(who, bs.web.work.troubled(who, .ChecksFailed, page)?)?,

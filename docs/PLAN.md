@@ -208,6 +208,13 @@ How the parts work together is in [ISSUES-AND-MERGE-REQUESTS.md](ISSUES-AND-MERG
 - **A team never administers and creates no repositories.** Both would give the owner of a team a way to more rights than somebody meant to give.
 - **Parts that do not exist yet can be chosen already,** so that nobody has to go through all teams again when they come. The page says that they do nothing until then.
 
+*Transfers*, see [Git and accounts](GIT-AND-ACCOUNTS.md#who-may-do-what)
+
+- **An offer changes nothing,** also not who may read. Forgejo and Gitea give the receiver the right to read while they decide. Here somebody who types a wrong name has shown nothing but the name of the repository.
+- **It ends after 14 days.** An offer that nobody answers must not give the repository away a year later, when nobody thinks of it.
+- **Accepting asks again** whether the sender may still give it away, and whether the receiver may have one more. Between the two everything can have changed.
+- **Two answers of the API, as in Forgejo:** 202 if it happened, 201 if it waits.
+
 *The worker*, as planned in [Scheduled and background work](#scheduled-and-background-work). [BACKGROUND-WORK.md](BACKGROUND-WORK.md#the-worker) says how it works.
 
 - **A job is a directory, and its state is what is in it.** No table and no message carries it, so the server and the worker can end and begin again in any order, also with different versions.
@@ -471,7 +478,6 @@ From phase 2:
 - Administrators cannot set passwords or add keys for others through the API, and nobody can choose their main email address there.
 - `PATCH /api/v1/admin/users/{name}` makes its changes one after the other, so an error can leave the first ones in place.
 - A crash in the middle of creating a repository with `auto_init` can leave it empty, without the README.
-- Transfers happen at once, and only to oneself or to an organisation.
 - Topics, stars, watchers and languages are always empty. `editorconfig` has no address.
 - `fj repo clone --ssh` was not tested.
 
@@ -496,7 +502,6 @@ From phase 3:
 *People and settings*
 - The heat map of an organisation with very many repositories took 41 to 74 ms.
 - The lists in the administration were not timed with thousands of accounts.
-- A repository cannot be transferred to another person, because that person would have to accept it first.
 - If a provider does not say when somebody signed in, "Sign in again" before a dangerous step proves less.
 
 *Everywhere*
@@ -573,6 +578,9 @@ From phase 4b:
 - Rules for branches name people and the three roles, not teams.
 - The settings of a repository do not show which teams have it. The API does (`repos/{owner}/{repo}/teams`), and so does the page of the team.
 - Labels for a repository and milestones belong to issues and merge requests alike, so whoever may write to one of the two changes them for both.
+
+*Transfers*
+- Nobody is told of an offer. It waits at `/user/waiting` until there are notifications.
 
 *The worker*
 - After a restart of the machine, a packing that was not finished begins again. What the worker wrote until then was never synced.

@@ -378,6 +378,7 @@ priv fn delete_in(who: bs.access.Subject, id: i64) needs { sql.Db, std.sys.Clock
 
     let owned = bs.db.ids(sql"SELECT organisation_id AS id FROM organisation_members WHERE account_id = $id AND role = 'owner'")?
     end_sessions(id)?
+    let _ = bs.db.run(sql"DELETE FROM transfers WHERE receiver_id IN $theirs OR sender_id IN $theirs")?
     let now = bs.db.now()
     put_aside(id, theirs, who.account_id(), now)?
     for o in owned { bs.organisations.keep_an_owner(o)? }

@@ -2279,8 +2279,8 @@ msgctxt "errors.bad-pattern"
 msgid "This is neither the name of a branch nor a pattern for branches. * stands for anything but /, and ** for anything. Question marks, brackets, braces and backslashes are not possible."
 msgstr ""
 
-msgctxt "errors.bad-receiver"
-msgid "A repository can be transferred to yourself or to an organisation."
+msgctxt "errors.offered-already"
+msgid "The repository is offered to somebody already. Take that back first."
 msgstr ""
 
 msgctxt "errors.bad-ref-name"
@@ -7095,35 +7095,30 @@ msgid "Transfer"
 msgstr ""
 
 msgctxt "repository-settings.transferAbout"
-msgid "Gives the repository to an organisation where you can create repositories, or takes it to yourself. The old address goes on working."
+msgid "Gives the repository to somebody else. An organisation where you can create repositories gets it at once, and everybody else has to accept it. The old address goes on working."
 msgstr ""
 
 #. Error at a list of accounts.
-msgctxt "repository-settings.chooseReceiver"
-msgid "Choose who gets the repository."
+msgctxt "repository-settings.enterReceiver"
+msgid "Enter who gets the repository."
 msgstr ""
 
 msgctxt "repository-settings.onlyOwnerTransfers"
 msgid "Only an owner of the repository can transfer it."
 msgstr ""
 
-msgctxt "repository-settings.nobodyToTransfer"
-msgid "There is nobody it could go to: you can’t create repositories in another organisation. Giving it to another person is not possible yet, because they would have to accept it."
+msgctxt "repository-settings.receiverAccepts"
+msgid "The name of a person or an organisation."
+msgstr ""
+
+#. Below the field for the new owner. {names} is a list such as “acme and club”.
+msgctxt "repository-settings.receiversAtOnce"
+msgid "It goes to {names} at once."
 msgstr ""
 
 #. Label of a list of accounts.
 msgctxt "repository-settings.newOwner"
 msgid "New owner"
-msgstr ""
-
-#. First in a list of accounts, when none is chosen.
-msgctxt "repository-settings.chooseOne"
-msgid "Choose one"
-msgstr ""
-
-#. In a list of accounts: {name} is the account of whoever looks.
-msgctxt "repository-settings.nameOfYou"
-msgid "{name} (you)"
 msgstr ""
 
 #. On a button.
@@ -7134,6 +7129,45 @@ msgstr ""
 #. Title of a dialog. {name} is an account.
 msgctxt "repository-settings.transferTitle"
 msgid "Transfer this repository to {name}?"
+msgstr ""
+
+#. Title of a question. {name} is an account.
+msgctxt "repository-settings.offerTitle"
+msgid "Offer this repository to {name}?"
+msgstr ""
+
+#. A button.
+msgctxt "repository-settings.offerIt"
+msgid "Offer it"
+msgstr ""
+
+#. {name} is an account.
+msgctxt "repository-settings.offerQuestionAbout"
+msgid "Nothing changes until {name} accepts it. Until then they see its name and who offers it, and nothing that is in it. The offer ends after 14 days, and you can take it back."
+msgstr ""
+
+#. {name} is an account.
+msgctxt "repository-settings.isOffered"
+msgid "The repository is offered to {name}. It stays where it is until they accept it."
+msgstr ""
+
+#. {name} is the account that gets the repository, {person} the one who offers it.
+msgctxt "repository-settings.offeredTo"
+msgid "{person} offers this repository to {name}. Nothing changes until it is accepted."
+msgstr ""
+
+#. {day} is such as “11 January 2027”.
+msgctxt "repository-settings.offerUntil"
+msgid "The offer ends on {day}."
+msgstr ""
+
+#. A button.
+msgctxt "repository-settings.takeOfferBack"
+msgid "Take the offer back"
+msgstr ""
+
+msgctxt "repository-settings.offerTakenBack"
+msgid "The offer is taken back."
 msgstr ""
 
 #. In the dialog. {name} is an account.
@@ -13064,6 +13098,11 @@ msgctxt "errors.too-many.waiting-runners"
 msgid "{most} machines are waiting to become runners already. Approve or refuse some first, or use a code."
 msgstr ""
 
+#. {most} is a number.
+msgctxt "errors.too-many.offers"
+msgid "There can be at most {most} offers of repositories that wait for an answer. Take one back, or wait until somebody answers."
+msgstr ""
+
 msgctxt "errors.name-taken.variable"
 msgid "There is already a variable of this name. Choose another one."
 msgstr ""
@@ -13555,6 +13594,55 @@ msgctxt "waiting.title"
 msgid "Waiting for you"
 msgstr ""
 
+#. Title of a list.
+msgctxt "waiting.offers"
+msgid "Repositories offered to you"
+msgstr ""
+
+msgctxt "waiting.offersAbout"
+msgid "A repository that you accept is yours with everything in it, and whoever offers it gives up their rights to it."
+msgstr ""
+
+#. {person} and {name} are accounts.
+msgctxt "waiting.offeredBy"
+msgid "{person} offers it to {name}."
+msgstr ""
+
+#. {day} is such as “11 January 2027”.
+msgctxt "waiting.offerEnds"
+msgid "The offer ends on {day}."
+msgstr ""
+
+#. A button.
+msgctxt "waiting.accept"
+msgid "Accept"
+msgstr ""
+
+#. For screen readers. {repository} is such as “ada/engine”.
+msgctxt "waiting.acceptOne"
+msgid "Accept {repository}"
+msgstr ""
+
+#. A button.
+msgctxt "waiting.refuse"
+msgid "Refuse"
+msgstr ""
+
+#. For screen readers. {repository} is such as “ada/engine”.
+msgctxt "waiting.refuseOne"
+msgid "Refuse {repository}"
+msgstr ""
+
+#. {name} is an account.
+msgctxt "waiting.offerAccepted"
+msgid "The repository belongs to {name} now."
+msgstr ""
+
+#. {repository} is such as “ada/engine”.
+msgctxt "waiting.offerRefused"
+msgid "You refused {repository}. It stays with its owner."
+msgstr ""
+
 msgctxt "waiting.reviews"
 msgid "Give a review"
 msgstr ""
@@ -13597,7 +13685,7 @@ msgid "Nothing waits for you"
 msgstr ""
 
 msgctxt "waiting.nothingAbout"
-msgid "Reviews to give, work assigned to you and trouble with your own merge requests show up here."
+msgid "Repositories offered to you, reviews to give, work assigned to you and trouble with your own merge requests show up here."
 msgstr ""
 
 msgctxt "errors.webhook-nothing-to-test"

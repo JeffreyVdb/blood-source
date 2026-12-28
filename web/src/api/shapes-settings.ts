@@ -1,4 +1,4 @@
-import type { OfRepo } from './shapes';
+import type { Offer, OfRepo } from './shapes';
 
 /** What the server says about the pages of settings and administration. docs/WEB.md has them. */
 
@@ -40,8 +40,10 @@ export interface CollaboratorsData extends OfSettings {
 
 export interface DangerData extends OfSettings {
   section: 'danger';
-  /** Who the repository can go to. Empty for those who may not give it away. */
+  /** Who gets the repository at once. Everybody else has to accept it. Empty for those who may not give it away. */
   receivers: { name: string; organisation: boolean }[];
+  /** It waits until somebody accepts it. */
+  offer: Offer | null;
 }
 
 export type RepositorySettings = GeneralData | CollaboratorsData | DangerData;

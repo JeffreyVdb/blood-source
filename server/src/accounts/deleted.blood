@@ -109,7 +109,7 @@ priv fn staying() -> Vec<str> {
         // The agents, who are deleted themselves.
         "accounts.owner_id",
         // These end with the account and do not come back.
-        "sessions.account_id", "sign_ins.account_id",
+        "sessions.account_id", "sign_ins.account_id", "transfers.receiver_id", "transfers.sender_id",
         // An account that owns a repository cannot be deleted.
         "repositories.owner_id",
         // History, for which the row of the account stays.

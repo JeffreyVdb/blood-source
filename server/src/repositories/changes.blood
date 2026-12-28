@@ -239,24 +239,6 @@ priv fn rename_in(who: bs.access.Subject, id: i64, name: str) -> Repository need
     move_to(who, before, before.owner_id, name, "renamed")?
 }
 
-priv fn transfer_in(who: bs.access.Subject, id: i64, receiver: str) -> Repository needs { sql.Db, std.sys.Clock } fails { Failure } {
-    let before = allowed(who, id, .OwnRepository)?
-    let owner = find_owner(who, receiver)?
-    if owner.kind != "organisation" && doer(who) != .Some(owner.id) { fail Failure.BadReceiver }
-    require_creating(who, owner)?
-    if owner.id == before.owner_id { return before }
-    let to = owner.id
-    // Whoever owns it needs no permission besides.
-    let _ = run(sql"DELETE FROM collaborators WHERE repository_id = $id AND account_id = $to")?
-    let after = move_to(who, before, to, before.name, "transferred")?
-    look_after_hooks(who, .At(.Repository(id)))?
-    let _ = run(sql"DELETE FROM team_repositories WHERE repository_id = $id")?
-    for_owner(try bs.protection.forget_roles(id))?
-    for_owner(try bs.merges.on_transferred(id, doer(who)))?
-    for_owner(try bs.actions.on_transferred(id))?
-    after
-}
-
 /// What belongs to a repository besides its row fails in the words of `bs.work`. Only the database can fail here.
 priv fn for_owner(move r: Result<(), bs.work.Failure>) fails { Failure } {
     match move r {

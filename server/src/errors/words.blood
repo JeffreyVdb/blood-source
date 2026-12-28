@@ -24,7 +24,7 @@ pub fn Guarded.term(g: Guarded) -> Term {
 @derive(Copy, Eq, Show)
 pub enum Things {
     Agents, EmailAddresses, ReviewComments, BoardColumns, PinnedIssues, PinnedMergeRequests, Labels, Teams, Dependencies, Times, Webhooks, SshKeys,
-    Attachments, LooseAttachments, Secrets, Variables, Runners, WaitingRunners,
+    Attachments, LooseAttachments, Secrets, Variables, Runners, WaitingRunners, Offers,
 }
 
 pub fn Things.term(t: Things) -> Term {
@@ -49,6 +49,7 @@ pub fn Things.term(t: Things) -> Term {
         .Variables => term("variables", "variables in one place"),
         .Runners => term("runners", "runners in one place"),
         .WaitingRunners => term("waiting-runners", "machines that wait to become runners"),
+        .Offers => term("offers", "offered repositories that wait for an answer"),
     }
 }
 

@@ -187,14 +187,18 @@ priv fn find_owner(who: bs.access.Subject, name: str) -> Owner needs { sql.Db } 
 
 /// Fails unless `who` may create a repository for `owner`.
 priv fn require_creating(who: bs.access.Subject, owner: Owner) fails { Failure } {
-    let verdict = if owner.kind == "organisation" {
-        let facts = bs.access.Organisation { is_private: owner.is_private, role: role_of(owner.role), person_role: role_of(owner.person_role) }
-        bs.access.decide(who, .CreateInOrganisation, .Organisation(facts))
-    } else {
-        let own = bs.access.decide(who, .WriteOwnAccount, .Account { id: owner.id, belongs_to: owner.belongs_to })
-        // Administrators of the site own every repository anyway, so they may also make one.
-        if own != .Allow && bs.access.decide(who, .AdminSite, .Site) == .Allow { bs.access.Verdict.Allow } else { own }
-    }
+    let verdict = may_create(who, owner)
     if verdict == .Hide { fail Failure.NoSuchAccount }
     require(verdict)?
+}
+
+priv fn may_create(who: bs.access.Subject, owner: Owner) -> bs.access.Verdict {
+    if owner.kind == "organisation" { return bs.access.decide(who, .CreateInOrganisation, .Organisation(facts_of(owner))) }
+    let own = bs.access.decide(who, .WriteOwnAccount, .Account { id: owner.id, belongs_to: owner.belongs_to })
+    // Administrators of the site own every repository anyway, so they may also make one.
+    if own != .Allow && bs.access.decide(who, .AdminSite, .Site) == .Allow { .Allow } else { own }
+}
+
+priv fn facts_of(owner: Owner) -> bs.access.Organisation {
+    bs.access.Organisation { is_private: owner.is_private, role: role_of(owner.role), person_role: role_of(owner.person_role) }
 }

@@ -103,7 +103,13 @@ pub struct Summary {
     pub open_issues: i64,
     pub open_merge_requests: i64,
     pub branches: i64,
+    /// Whom it is offered to, for its owners.
+    pub offer: Option<Offered> = .None,
 }
+
+/// An offer that waits for an answer, as `bs.repositories.Offer` has it.
+@derive(Eq, Show, sql.Row)
+pub struct Offered { pub sender_id: i64, pub sender: str, pub receiver_id: i64, pub receiver: str }
 
 pub service Settings {
     /// For whoever may read the repository.
@@ -172,7 +178,7 @@ pub fn of(repository: i64) -> Kept needs { sql.Db } fails { bs.work.Failure } {
 }
 
 /// Asks for no rights.
-pub fn summary(id: i64) -> Summary needs { sql.Db } fails { bs.work.Failure } {
+pub fn summary(id: i64) -> Summary needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
     let settings = of(id)?
     let open = sql"SELECT count(*) FROM issues WHERE repository_id = $id AND deleted_at IS NULL AND closed_at IS NULL"
     Summary {
@@ -181,6 +187,8 @@ pub fn summary(id: i64) -> Summary needs { sql.Db } fails { bs.work.Failure } {
         open_merge_requests: if settings.has_merge_requests { bs.work.number(sql"$open AND is_merge = 1")? } else { 0 },
         // Names that begin with it, as a range, so that the index is enough.
         branches: bs.work.number(sql"SELECT count(*) FROM refs WHERE repository_id = $id AND name >= 'refs/heads/' AND name < 'refs/heads0'")?,
+        offer: bs.work.first<Offered>(sql"SELECT t.sender_id, s.name AS sender, t.receiver_id, a.name AS receiver FROM transfers t
+            JOIN accounts s ON s.id = t.sender_id JOIN accounts a ON a.id = t.receiver_id WHERE t.repository_id = $id AND t.ends_at > ${bs.db.now()}")?,
     }
 }
 

@@ -98,7 +98,7 @@ pub struct RepositoryShape {
     pub mirror_interval: str,
     pub object_format_name: str,
     pub mirror_updated: str,
-    pub repo_transfer: Option<Never>,
+    pub repo_transfer: Option<TransferShape>,
     pub topics: Vec<str>,
     // Gitea's
     pub allow_manual_merge: bool,
@@ -114,6 +114,10 @@ pub struct RepositoryShape {
     pub pull_requests_creation_restriction: str,
     pub squash_merge_commit_message: str,
 }
+
+/// `RepoTransfer`.
+@derive(std.Json)
+pub struct TransferShape { pub doer: UserShape, pub recipient: UserShape, pub teams: Vec<Never> }
 
 /// The page of a repository. Addresses of its parts begin with it.
 pub fn page_url(site: str, r: bs.repositories.Repository) -> str { "$site/${r.owner}/${r.name}" }
@@ -191,10 +195,23 @@ priv fn owner_shape(who: bs.access.Subject, r: bs.repositories.Repository, site:
             .Err(e) => fail e,
         }
     }
-    user_shape(bs.accounts.Account {
-        id: r.owner_id, kind: .Organisation, name: r.owner.clone(), full_name: "", description: "", website: "", location: "", owner_id: .None,
+    user_shape(hidden(r.owner_id, r.owner, .Organisation), "", site)
+}
+
+/// For whoever knows of the account already. A private organisation has nothing but its name for strangers.
+priv fn account_shape(id: i64, name: str, kind: bs.accounts.Kind, site: str) -> UserShape needs { bs.accounts.Accounts } fails { bs.accounts.Problem } {
+    match try bs.accounts.Accounts.get(.Stranger, id) {
+        .Ok(a) => user_shape(a, "", site),
+        .Err(.NotFound) | .Err(.Refused(_)) => user_shape(hidden(id, name, kind), "", site),
+        .Err(e) => fail e,
+    }
+}
+
+priv fn hidden(id: i64, name: str, kind: bs.accounts.Kind) -> bs.accounts.Account {
+    bs.accounts.Account {
+        id, kind, name: name.clone(), full_name: "", description: "", website: "", location: "", owner_id: .None,
         is_admin: false, is_private: true, created_at: 0, updated_at: 0, disabled_at: .None,
-    }, "", site)
+    }
 }
 
 pub fn show_repository(call: httpd.Call, who: bs.access.Subject, r: bs.repositories.Repository) -> RepositoryShape
@@ -245,6 +262,11 @@ mut owners: Map<i64, UserShape>, site: str) -> Option<RepositoryShape> needs { b
     if !owners.contains(r.owner_id) { owners.insert(r.owner_id, owner_shape(who, r, site)?) }
     let shape = repository_shape(as_seen(r), summary_for(summary, r.rights), owners.lookup(r.owner_id) ?? owner_shape(who, r, site)?, site)
     shape.has_code = r.rights.code.includes(.Read)
+    if r.permission is .Owner && summary.offer is .Some(o) {
+        shape.repo_transfer = .Some(TransferShape {
+            doer: account_shape(o.sender_id, o.sender, .Person, site)?, recipient: account_shape(o.receiver_id, o.receiver, .Organisation, site)?, teams: [],
+        })
+    }
     for f in families {
         if f.id != r.id { continue }
         shape.fork = f.parent is .Some(_)

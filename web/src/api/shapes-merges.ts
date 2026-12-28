@@ -8,7 +8,7 @@ import type {
   Text,
   TimelineData,
 } from './shapes-issues';
-import type { OfRepo, Someone } from './shapes';
+import type { Offer, OfRepo, Someone } from './shapes';
 
 /** What the server says about merge requests. docs/WEB.md has the promise. */
 
@@ -66,6 +66,8 @@ export interface Waiting<T extends IssueLine> {
 /** `/user/waiting`. One merge request can be in several of these. */
 export interface WaitingData {
   page: 'waiting';
+  /** For them, or for an organisation where they can create repositories. */
+  offers: Offer[];
   /** Others want their review. */
   reviews: Waiting<MergeLine>;
   /** Their own, with a review that asks for changes. */

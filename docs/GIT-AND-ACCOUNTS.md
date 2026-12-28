@@ -37,6 +37,14 @@ Everybody may ask what they may do themselves, and `Admin` may ask about others.
 
 `Admin` changes settings and collaborators. Only `Owner` renames, transfers, deletes, or makes a private repository public.
 
+**Nobody gets a repository without being asked.** Owners give it at once to themselves or to an organisation in which they may create repositories. To anybody else they offer it, and until the receiver accepts, nothing changes: the owner keeps it, and pushes go on.
+- The receiver finds offers at `/user/waiting` and accepts or refuses there. They see the name, whether it is private, who offers it and until when. They cannot read a private repository before it is theirs. For an organisation, whoever may create repositories in it answers.
+- An offer ends after 14 days, when an owner takes it back, when the repository or one of the two accounts is deleted, and when it is accepted or refused. When it is accepted, the right of whoever made it is asked again. If they lost it, the offer is not there any more for the receiver.
+- One person can have 20 offers waiting, and there can be 100 for one receiver. A repository is offered to one at a time.
+- If the receiver has a repository of that name already, accepting answers 409 and the offer stays.
+- Administrators of the site cannot push a repository on somebody through the API either. On the machine itself, whoever runs the server can.
+- [What a transfer ends](ISSUES-AND-MERGE-REQUESTS.md#forks) happens when it is accepted, not before.
+
 **Then it is limited:**
 - An agent has at most what the person it belongs to has. It gets nothing by itself: give it a role or make it a collaborator. It never administers the site.
 - A token has scopes, named as in Forgejo: `read:repository`, `write:repository`, `read:user`, `write:user`, `read:organization`, `write:organization`, `read:admin`, `write:admin`, `read:issue`, `write:issue`, `read:misc`, `all` and so on. A token may be limited to named repositories. Others then look to it as they look to a stranger: it reads what is public, and changes nothing there, not even by opening an issue or making a fork.

@@ -63,6 +63,8 @@ pub fn team_number(id: i64) -> i64 { id * 10 }
 /// The team with this number, if it is none of the roles.
 pub fn team_numbered(number: i64) -> Option<i64> { if which_of(number) is .Some(.Team(id)) { .Some(id) } else { .None } }
 
+pub fn is_role(number: i64) -> bool { which_of(number) is .Some(.Role(_)) }
+
 priv fn which_of(number: i64) -> Option<Which> {
     if number <= 0 { return .None }
     match number % 10 { 0 => .Some(.Team(number / 10)), 1 => .Some(.Role(.Owner)), 2 => .Some(.Role(.Writer)), 3 => .Some(.Role(.Reader)), _ => .None }

@@ -159,8 +159,13 @@ pub enum Failure {
     NoSuchBranch,
     /// There is no such account, or the subject may not know of it.
     NoSuchAccount,
-    /// A repository can go to oneself or to an organisation.
-    BadReceiver,
+    /// It is offered to somebody already.
+    OfferedAlready,
+    /// Too many offers of one account, or to one, wait for an answer.
+    TooManyOffers { most: u64 },
+    /// Only the owners of an organisation give a repository to its teams.
+    NoTeams,
+    NoSuchTeam,
     /// Organisations and the owner cannot be collaborators.
     BadCollaborator,
     /// It has commits of a private repository, so it can never be public.
@@ -190,7 +195,10 @@ pub fn Failure.code(f: Failure) -> bs.errors.Code {
         .BadBranch => .BadBranchName,
         .NoSuchBranch => .NoDefaultBranch,
         .NoSuchAccount => .NoSuchAccount,
-        .BadReceiver => .BadReceiver,
+        .OfferedAlready => .OfferedAlready,
+        .TooManyOffers { most } => .TooMany { what: .Offers, most },
+        .NoTeams => .NoTeamRepositories,
+        .NoSuchTeam => .NoSuchTeam,
         .BadCollaborator => .BadCollaborator,
         .StaysPrivate => .ForkStaysPrivate,
         .AlreadyForked => .AlreadyForked,
@@ -244,9 +252,19 @@ pub service Repositories {
     fn archive(who: bs.access.Subject, id: i64, archived: bool) -> Repository fails { Failure };
     /// The old name leads to the repository until another one takes it.
     fn rename(who: bs.access.Subject, id: i64, name: str) -> Repository fails { Failure };
-    /// Gives it to `receiver`, the name of the subject itself or of an organisation where the
-    /// subject may create repositories.
-    fn transfer(who: bs.access.Subject, id: i64, receiver: str) -> Repository fails { Failure };
+    /// Gives it to `receiver`, the name of an account: at once to the subject itself or to an organisation where the subject may
+    /// create repositories, and otherwise as an [[Offer]]. `teams` of the organisation get it too, if the subject is an owner there.
+    fn transfer(who: bs.access.Subject, id: i64, receiver: str, teams: Vec<i64>) -> Transferred fails { Failure };
+    /// The offer of a repository that the subject owns.
+    fn offer(who: bs.access.Subject, id: i64) -> Option<Offer> fails { Failure };
+    /// What waits for an answer of the subject, the oldest first.
+    fn offers(who: bs.access.Subject) -> Vec<Offer> fails { Failure };
+    /// The number of the repository that is offered under this name. It asks for no rights, so the number is only for `accept` and `refuse`.
+    fn offered(owner: str, name: str) -> Option<i64> fails { Failure };
+    fn accept(who: bs.access.Subject, id: i64) -> Repository fails { Failure };
+    fn refuse(who: bs.access.Subject, id: i64) fails { Failure };
+    /// Ends the offer of a repository that the subject owns.
+    fn take_back(who: bs.access.Subject, id: i64) fails { Failure };
 
     fn collaborators(who: bs.access.Subject, id: i64) -> Vec<Collaborator> fails { Failure };
     /// What the account called `account` may do. Everybody may ask about themselves, and whoever
@@ -298,8 +316,23 @@ pub layer Repositories.Live: Repositories needs { sql.Db, Storage, Locks, bs.sec
     fn rename(who: bs.access.Subject, id: i64, name: str) -> Repository fails { Failure } {
         write({ tx => provide { sql.InTx(tx) } { rename_in(who, id, name)? } })?
     }
-    fn transfer(who: bs.access.Subject, id: i64, receiver: str) -> Repository fails { Failure } {
-        write({ tx => provide { sql.InTx(tx) } { transfer_in(who, id, receiver)? } })?
+    fn transfer(who: bs.access.Subject, id: i64, receiver: str, teams: Vec<i64>) -> Transferred fails { Failure } {
+        write({ tx => provide { sql.InTx(tx) } { transfer_in(who, id, receiver, teams)? } })?
+    }
+    fn offer(who: bs.access.Subject, id: i64) -> Option<Offer> fails { Failure } {
+        let _ = allowed(who, id, .OwnRepository)?
+        offer_on(id)?
+    }
+    fn offers(who: bs.access.Subject) -> Vec<Offer> fails { Failure } { list_offers(who)? }
+    fn offered(owner: str, name: str) -> Option<i64> fails { Failure } { offered_as(owner, name)? }
+    fn accept(who: bs.access.Subject, id: i64) -> Repository fails { Failure } {
+        write({ tx => provide { sql.InTx(tx) } { accept_in(who, id)? } })?
+    }
+    fn refuse(who: bs.access.Subject, id: i64) fails { Failure } {
+        write({ tx => provide { sql.InTx(tx) } { refuse_in(who, id)? } })?
+    }
+    fn take_back(who: bs.access.Subject, id: i64) fails { Failure } {
+        write({ tx => provide { sql.InTx(tx) } { take_back_in(who, id)? } })?
     }
     fn collaborators(who: bs.access.Subject, id: i64) -> Vec<Collaborator> fails { Failure } { list_collaborators(who, id)? }
     fn standing(who: bs.access.Subject, id: i64, account: str) -> Standing fails { Failure } { find_standing(who, id, account)? }

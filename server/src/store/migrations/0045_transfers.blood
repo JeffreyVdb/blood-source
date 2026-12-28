@@ -1,0 +1,16 @@
+/// Repositories that are offered to somebody. docs/GIT-AND-ACCOUNTS.md explains them.
+namespace bs.store
+
+priv const M0045: str = r#"
+-- The repository stays with its owner until the receiver accepts. A row that has ended counts as none.
+CREATE TABLE transfers (
+    repository_id INTEGER PRIMARY KEY REFERENCES repositories (id) ON DELETE CASCADE,
+    receiver_id   INTEGER NOT NULL REFERENCES accounts (id),
+    -- Whose right to give it away is asked for again when it is accepted.
+    sender_id     INTEGER NOT NULL REFERENCES accounts (id),
+    created_at    INTEGER NOT NULL,
+    ends_at       INTEGER NOT NULL
+) STRICT;
+CREATE INDEX transfers_by_receiver ON transfers (receiver_id);
+CREATE INDEX transfers_by_sender ON transfers (sender_id);
+"#

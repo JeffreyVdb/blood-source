@@ -100,11 +100,11 @@ priv fn on_one(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { 
         },
         TRANSFER => {
             let receiver = bs.web.read_json<Receiver>(mut call)?
-            if receiver.team_ids is .Some(teams) && !teams.is_empty() {
-                fail bs.web.refuse(422, .NoTeamRepositories)
-            }
-            let r = bs.web.from_repositories(try bs.repositories.Repositories.transfer(at.who, at.it.id, receiver.new_owner))?
-            bs.web.reply_json(mut call, 202, bs.web.show_repository(call, at.who, r)?)?
+            // The roles of an organisation have all of its repositories anyway.
+            let teams: Vec<i64> = [bs.web.teams.team_numbered(n) ?? n for n in receiver.team_ids ?? [] if !bs.web.teams.is_role(n)]
+            let done = bs.web.from_repositories(try bs.repositories.Repositories.transfer(at.who, at.it.id, receiver.new_owner, teams))?
+            // Forgejo and Gitea answer 201 as long as the receiver has not accepted.
+            bs.web.reply_json(mut call, if done.is_offered { 201 } else { 202 }, bs.web.show_repository(call, at.who, done.repository)?)?
         },
         _ => (),
     }

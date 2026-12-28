@@ -1,0 +1,202 @@
+/// Offering a repository to somebody who has to accept it.
+namespace bs.repositories
+
+priv bundle Offering = { std.sys.Fs, csqlite.Sys, sql.Db, std.sys.Clock, Repositories }
+
+/// The row of the repository and how much there is besides, to see that nothing changed.
+priv fn all_about(id: i64) -> str needs { sql.Db } fails { sql.Error } {
+    let row = sql"SELECT json_array(owner_id, name, is_private, storage_key, updated_at) FROM repositories WHERE id = $id".scalar<str>()?
+    let more = sql"SELECT json_array((SELECT count(*) FROM collaborators), (SELECT count(*) FROM repository_redirects), (SELECT count(*) FROM team_repositories))".scalar<str>()?
+    "$row $more"
+}
+
+priv fn offered_to(who: bs.access.Subject) -> Vec<str> needs { Repositories } fails { Failure } { ["${o.owner}/${o.name}" for o in Repositories.offers(who)?] }
+
+/// A token of the account, for some repositories only or for all.
+priv fn token_of(id: i64, limited: bool, scopes: Vec<bs.access.Scope>) -> bs.access.Subject { account(id, false, .None, .Token { id: 1, limited, scopes: scopes.clone() }) }
+
+test "an offer changes nothing until the receiver accepts it" {
+    provide { std.sys.Host, std.os.Libc, csqlite.Sys, csqlite.Open("", .{ access: .Memory }) } {
+        let tmp = std.r#test.TempDir.with_prefix("repositories")?
+        defer { tmp.close()? }
+        let l = bs.store.Layout.new(tmp.path())
+        prepare(l)?
+        add_accounts()?
+        provide { PlainGit, Storage.On(l), Locks.Live, TestSecrets, Repositories.Live } {
+            let (ann, bob, eve, bot, root) = (person(1), person(2), person(3), account(4, false, .Some(1), .Person), account(6, true, .None, .Person))
+            let id = Repositories.create(ann, New { name: "one", is_private: true })?.id
+            Repositories.set_collaborator(ann, id, "eve", .Read)?
+            let before = all_about(id)?
+            // Who may not give it away offers nothing.
+            assert (try Repositories.transfer(bob, id, "bob", [])).err() == .Some(Failure.NotFound)
+            assert (try Repositories.transfer(eve, id, "eve", [])).err() == .Some(Failure.Refused(.Permission))
+            assert (try Repositories.transfer(ann, id, "bob", [7])).err() == .Some(Failure.NoTeams)
+
+            let done = Repositories.transfer(ann, id, "BOB", [])?
+            assert done.is_offered && done.repository.owner == "Ann" && all_about(id)? == before
+            let o = Repositories.offer(ann, id)? ?? fail Failure.NotFound
+            assert (o.owner.clone(), o.name.clone(), o.sender.clone(), o.receiver.clone()) == ("Ann", "one", "Ann", "bob") && o.ends_at - o.created_at == OFFER_DAYS * DAY_MS
+            // One at a time, wherever to.
+            for to in ["bob", "eve", "acme", "Ann"] { assert (try Repositories.transfer(ann, id, to, [])).err() == .Some(Failure.OfferedAlready) }
+
+            // The receiver knows of the offer, and of nothing else.
+            assert offered_to(bob)? == ["Ann/one"] && Repositories.offered("ann", "ONE")? == .Some(id)
+            for who in [ann.clone(), eve.clone(), bot.clone(), root.clone(), bs.access.Subject.Stranger] { assert offered_to(who)?.is_empty() }
+            for action in [bs.access.Action.SeeRepository, .ReadRepository, .ReadIssues] { assert (try Repositories.get(bob, id, action)).err() == .Some(Failure.NotFound) }
+            assert Repositories.list(bob, Filter {})?.total == 0 && (try Repositories.offer(bob, id)).err() == .Some(Failure.NotFound)
+
+            // Nobody else answers it. Who does not own the repository hears that there is no offer.
+            for who in [eve.clone(), bot.clone(), bs.access.Subject.Stranger] {
+                assert (try Repositories.accept(who, id)).err() == .Some(Failure.NotFound) && (try Repositories.refuse(who, id)).err() == .Some(Failure.NotFound)
+            }
+            for who in [ann.clone(), root.clone()] { assert (try Repositories.accept(who, id)).err() == .Some(Failure.Refused(.Permission)) }
+            assert (try Repositories.take_back(bob, id)).err() == .Some(Failure.NotFound) && (try Repositories.take_back(eve, id)).err() == .Some(Failure.Refused(.Permission))
+            let everything: Vec<bs.access.Scope> = []
+            for area in [bs.access.Area.User, .Repository, .Organization] { everything.push(bs.access.Scope { area, write: true }) }
+            // A token needs the scope that creating a repository needs, and one for some repositories gets no other.
+            assert (try Repositories.accept(token_of(2, true, everything), id)).err() == .Some(Failure.NotFound)
+            assert (try Repositories.accept(token_of(2, false, []), id)).err() is .Some(.Refused(.TokenScope { .. }))
+            assert all_about(id)? == before
+
+            Repositories.refuse(bob, id)?
+            assert offered_to(bob)?.is_empty() && (try Repositories.refuse(bob, id)).err() == .Some(Failure.NotFound) && all_about(id)? == before
+            let _ = Repositories.transfer(ann, id, "bob", [])?
+            Repositories.take_back(ann, id)?
+            assert (try Repositories.accept(bob, id)).err() == .Some(Failure.NotFound) && (try Repositories.take_back(ann, id)).err() == .Some(Failure.NotFound)
+
+            // Eve had a role in it. She owns it now, so that ends.
+            let _ = Repositories.transfer(ann, id, "eve", [])?
+            let mine = Repositories.accept(eve, id)?
+            assert mine.owner == "eve" && mine.is_private && Repositories.offers(eve)?.is_empty()
+            assert (try Repositories.get(ann, id, .SeeRepository)).err() == .Some(Failure.NotFound) && (try Repositories.accept(eve, id)).err() == .Some(Failure.NotFound)
+            assert sql"SELECT count(*) FROM collaborators".scalar<i64>()? == 0
+            assert Repositories.find(eve, "ann", "one", .ReadRepository)?.moved
+            assert events_of(id)? == [
+                "repository.created", "repository.collaborator", "repository.offered", "repository.refused", "repository.offered", "repository.offer-ended",
+                "repository.offered", "repository.transferred",
+            ]
+        }
+    }
+}
+
+test "what happens meanwhile ends an offer, or goes with it" {
+    provide { std.sys.Host, std.os.Libc, csqlite.Sys, csqlite.Open("", .{ access: .Memory }) } {
+        let tmp = std.r#test.TempDir.with_prefix("repositories")?
+        defer { tmp.close()? }
+        let l = bs.store.Layout.new(tmp.path())
+        prepare(l)?
+        add_accounts()?
+        provide { PlainGit, Storage.On(l), Locks.Live, TestSecrets, Repositories.Live } {
+            let (ann, bob, eve) = (person(1), person(2), person(3))
+            let id = Repositories.create(ann, New { name: "one", is_private: true })?.id
+            // Another name goes with it, and the old one is no address of an offer.
+            let _ = Repositories.transfer(ann, id, "bob", [])?
+            let _ = Repositories.rename(ann, id, "two")?
+            assert offered_to(bob)? == ["Ann/two"] && Repositories.offered("ann", "one")? is .None
+            // The name is taken at the receiver: nothing changes, and the offer waits.
+            let theirs = Repositories.create(bob, named("TWO"))?.id
+            assert (try Repositories.accept(bob, id)).err() == .Some(Failure.NameTaken)
+            assert Repositories.get(ann, id, .OwnRepository)?.owner == "Ann" && offered_to(bob)? == ["Ann/two"]
+            let _ = Repositories.rename(bob, theirs, "other")?
+            assert Repositories.accept(bob, id)?.owner == "bob"
+
+            // Deleting ends it, and it does not come back with the repository.
+            let _ = Repositories.transfer(bob, id, "eve", [])?
+            Repositories.delete(bob, id)?
+            assert offered_to(eve)?.is_empty() && (try Repositories.accept(eve, id)).err() == .Some(Failure.NotFound)
+            let _ = Repositories.undelete(bob, id, .None)?
+            assert offered_to(eve)?.is_empty() && Repositories.offer(bob, id)? is .None
+
+            // An archived one can be offered and taken too.
+            let _ = Repositories.archive(bob, id, true)?
+            let _ = Repositories.transfer(bob, id, "eve", [])?
+            // It ends by itself.
+            let _ = sql"UPDATE transfers SET ends_at = 1".exec()?
+            assert offered_to(eve)?.is_empty() && (try Repositories.accept(eve, id)).err() == .Some(Failure.NotFound) && Repositories.offered("bob", "two")? is .None
+            assert Repositories.transfer(bob, id, "eve", [])?.is_offered
+            let _ = sql"UPDATE transfers SET ends_at = 1".exec()?
+            let _ = Repositories.purge()?
+            assert sql"SELECT count(*) FROM transfers".scalar<i64>()? == 0
+
+            // An offer counts only while whoever made it may still make it.
+            let _ = Repositories.transfer(bob, id, "acme", [])?
+            let _ = sql"UPDATE organisation_members SET role = 'owner' WHERE account_id = 2".exec()?
+            assert Repositories.transfer(bob, id, "eve", [])?.is_offered && offered_to(eve)? == ["Acme/two"]
+            let _ = sql"UPDATE organisation_members SET role = 'writer' WHERE account_id = 2".exec()?
+            assert offered_to(eve)?.is_empty() && (try Repositories.accept(eve, id)).err() == .Some(Failure.NotFound)
+            assert Repositories.offer(ann, id)? is .Some(_)
+            let _ = sql"UPDATE organisation_members SET role = 'owner' WHERE account_id = 2".exec()?
+            let _ = sql"UPDATE accounts SET disabled_at = 1 WHERE id = 2".exec()?
+            assert offered_to(eve)?.is_empty() && (try Repositories.accept(eve, id)).err() == .Some(Failure.NotFound)
+            let _ = sql"UPDATE accounts SET disabled_at = NULL WHERE id = 2".exec()?
+            assert Repositories.accept(eve, id)?.owner == "eve"
+        }
+    }
+}
+
+test "an organisation takes what its owners and writers accept, and its owners give it to teams" {
+    provide { std.sys.Host, std.os.Libc, csqlite.Sys, csqlite.Open("", .{ access: .Memory }) } {
+        let tmp = std.r#test.TempDir.with_prefix("repositories")?
+        defer { tmp.close()? }
+        let l = bs.store.Layout.new(tmp.path())
+        prepare(l)?
+        add_accounts()?
+        provide { PlainGit, Storage.On(l), Locks.Live, TestSecrets, Repositories.Live } {
+            let (ann, bob, eve, root) = (person(1), person(2), person(3), account(6, true, .None, .Person))
+            let _ = sql"INSERT INTO teams (id, organisation_id, name, name_key, code, created_at) VALUES (9, 5, 'crew', 'crew', 1, 1)".exec()?
+            let id = Repositories.create(eve, named("one"))?.id
+            // Eve is not in it, and names no teams of others.
+            assert (try Repositories.transfer(eve, id, "acme", [9])).err() == .Some(Failure.NoTeams)
+            assert Repositories.transfer(eve, id, "acme", [])?.is_offered
+            for who in [ann.clone(), bob.clone(), root.clone()] { assert offered_to(who)?.len() == if who == root { 0u64 } else { 1u64 } }
+            // A reader of the organisation creates nothing there, so they answer nothing.
+            let _ = sql"UPDATE organisation_members SET role = 'reader' WHERE account_id = 2".exec()?
+            assert offered_to(bob)?.is_empty() && (try Repositories.accept(bob, id)).err() == .Some(Failure.NotFound)
+            let _ = sql"UPDATE organisation_members SET role = 'writer' WHERE account_id = 2".exec()?
+            assert Repositories.accept(bob, id)?.owner == "Acme"
+
+            // A private organisation is not there for whoever is not in it.
+            let _ = sql"UPDATE accounts SET is_private = 1 WHERE id = 5".exec()?
+            let other = Repositories.create(eve, named("other"))?.id
+            assert (try Repositories.transfer(eve, other, "acme", [])).err() == .Some(Failure.NoSuchAccount)
+
+            let own = Repositories.create(ann, named("own"))?.id
+            assert (try Repositories.transfer(ann, own, "acme", [8])).err() == .Some(Failure.NoSuchTeam) && (try Repositories.transfer(ann, own, "acme", [9, 9])).is_ok()
+            assert sql"SELECT repository_id FROM team_repositories WHERE team_id = 9".scalar<i64>()? == own
+            let from_bob = Repositories.create(bob, named("from-bob"))?.id
+            assert (try Repositories.transfer(bob, from_bob, "acme", [9])).err() == .Some(Failure.NoTeams)
+            // An administrator of the site gives nobody something without asking.
+            assert Repositories.transfer(root, from_bob, "eve", [])?.is_offered
+        }
+    }
+}
+
+test "nobody can offer without end" {
+    provide { std.sys.Host, std.os.Libc, csqlite.Sys, csqlite.Open("", .{ access: .Memory }) } {
+        let tmp = std.r#test.TempDir.with_prefix("repositories")?
+        defer { tmp.close()? }
+        let l = bs.store.Layout.new(tmp.path())
+        prepare(l)?
+        add_accounts()?
+        provide { PlainGit, Storage.On(l), Locks.Live, TestSecrets, Repositories.Live } {
+            let ann = person(1)
+            let first: i64 = 0
+            for n in 0..MOST_FROM_ONE + 1 {
+                let id = Repositories.create(ann, named("r$n"))?.id
+                if n == 0 { first = id }
+                let done = try Repositories.transfer(ann, id, "eve", [])
+                assert done.is_ok() == (n < MOST_FROM_ONE) && (n < MOST_FROM_ONE || done.err() == .Some(Failure.TooManyOffers { most: 20 }))
+            }
+            // Room again, but not at a receiver who has too many.
+            Repositories.take_back(ann, first)?
+            let _ = sql"UPDATE transfers SET sender_id = 6".exec()?
+            for n in 0..MOST_FOR_ONE - MOST_FROM_ONE + 1 {
+                let _ = sql"INSERT INTO repositories (id, owner_id, name, name_key, storage_key, is_private, default_branch, created_at, updated_at)
+                    VALUES (${1000 + n}, 6, ${"x$n"}, ${"x$n"}, printf('%032d', $n), 0, 'main', 1, 1)".exec()?
+                let _ = sql"INSERT INTO transfers (repository_id, receiver_id, sender_id, created_at, ends_at) VALUES (${1000 + n}, 3, 6, 1, ${std.i64.MAX})".exec()?
+            }
+            assert (try Repositories.transfer(ann, first, "eve", [])).err() == .Some(Failure.TooManyOffers { most: 100 })
+            assert Repositories.transfer(ann, first, "bob", [])?.is_offered
+        }
+    }
+}

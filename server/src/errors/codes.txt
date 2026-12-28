@@ -64,7 +64,6 @@ bad-path {} No file can have this path.
 bad-pattern {} This is neither the name of a branch nor a pattern for branches. * stands for anything but /, and ** for anything. The characters ? [ ] { } and \ are not allowed.
 bad-permission {} The permission can be read, write or admin.
 bad-reaction {} A reaction can be +1, -1, laugh, hooray, confused, heart, rocket or eyes.
-bad-receiver {} A repository can be transferred to yourself or to an organisation.
 bad-ref-kind {} The parameter kind can be branch or tag.
 bad-ref-name {} This cannot be the name of a branch or tag.
 bad-return-address {} The address to return to has to be a path on this server.
@@ -241,9 +240,10 @@ no-such-label {} There is no such label here.
 no-such-lock {} There is no such lock. Somebody may have removed it already.
 no-such-milestone {} There is no such milestone here.
 no-such-secret {} There is no such secret here.
+no-such-team {} The organisation has no team with this number.
 no-such-variable {} There is no such variable here.
 no-sudo {} Acting for others with sudo is not possible here. Use a token of that account.
-no-team-repositories {} A transfer cannot name teams. The owners of the organisation give them the repository afterwards.
+no-team-repositories {} Only the owners of an organisation can give a repository to its teams. Leave the teams out.
 no-team-reviewers {} Teams cannot be asked for a review here. Name the people instead.
 no-teams-here {} Only organisations have teams.
 no-template-repositories {} There are no template repositories. Leave template out.
@@ -285,6 +285,7 @@ nothing-to-merge {} The base branch has all of these changes already.
 nul-in-message {} A message cannot hold a NUL.
 nul-in-text {} A text cannot hold a NUL.
 object-format-undecided {} Another push to this empty repository is under way, in another object format. Try again when it is over.
+offered-already {} This repository is offered to somebody already. Take that back first.
 one-board {} A repository has exactly one board. It cannot be renamed, closed or deleted, and there cannot be a second one.
 original-private {} The original is private and this fork is public. Everybody would see the new commits, so nothing was copied.
 other-account {} This browser is now signed in as another account. Reload the page to go on as that one.
@@ -387,6 +388,7 @@ too-many {"what":"dependencies","most":50} There can be at most 50 dependencies 
 too-many {"what":"email-addresses","most":50} There can be at most 50 email addresses.
 too-many {"what":"labels","most":50} There can be at most 50 labels.
 too-many {"what":"loose-attachments","most":50} There can be at most 50 uploaded files that no text uses.
+too-many {"what":"offers","most":50} There can be at most 50 offered repositories that wait for an answer.
 too-many {"what":"pinned-issues","most":50} There can be at most 50 pinned issues.
 too-many {"what":"pinned-merge-requests","most":50} There can be at most 50 pinned merge requests.
 too-many {"what":"review-comments","most":50} There can be at most 50 comments in one request.

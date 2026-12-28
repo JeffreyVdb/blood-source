@@ -122,3 +122,16 @@ export interface FileData extends OfRepo {
   point: Point;
   path: string;
 }
+
+/** A repository that waits until its receiver accepts it. */
+export interface Offer {
+  /** The number of the repository. */
+  id: number;
+  owner: string;
+  name: string;
+  private: boolean;
+  sender: string;
+  receiver: string;
+  created_at: string;
+  ends_at: string;
+}

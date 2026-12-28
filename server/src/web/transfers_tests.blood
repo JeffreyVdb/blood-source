@@ -1,0 +1,66 @@
+/// Offering a repository through the API.
+namespace bs.web
+
+test "whoever is offered a private repository gets nothing of it before accepting" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("web")?
+        defer { tmp.close()? }
+        let store = bs.store.open(tmp.join("data")?, .{ readers: 1 })?
+        defer bs.store.Store.close(move store)
+        let v = settle_village(store.handle(), tmp.join("data")?)?
+        let t = v.town
+        let (vault, own) = ("/api/v1/repos/bob/vault", "/api/blood-source/v1")
+        let made = expect(t, t.bob, "POST", "$vault/transfer", r#"{"new_owner":"carol"}"#, 201)?
+        assert made.contains("\"repo_transfer\":{\"doer\":{") && made.contains("\"full_name\":\"bob/vault\"")
+        // Whoever only reads or writes does not hear of it.
+        for who in [v.dave.clone(), v.erin.clone()] { assert expect(t, who, "GET", vault, "", 200)?.contains("\"repo_transfer\":null") }
+        let _ = expect(t, t.bob, "POST", "$vault/transfer", r#"{"new_owner":"dave"}"#, 409)?
+
+        // Everything but the answers to the offer says to Carol that there is no such repository.
+        let wrong: Vec<str> = []
+        for r in all_routes() {
+            let name = line_of_any(r)
+            if !is_about_repository(r) || name == "POST /transfer/accept" || name == "POST /transfer/reject" { continue }
+            let method = http.method_name(r.method)
+            let got = send(t, t.carol, method, place_of(t, "vault", r)?, body_for(r))?
+            let never = send(t, t.carol, method, place_of(t, "never", r)?, body_for(r))?
+            if got.status != never.status || got.text() != never.text() { wrong.push("$name: ${got.status} ${bs.system.beginning(got.text(), 200)}") }
+        }
+        if !wrong.is_empty() { std.test.fail_msg(std.text.join(wrong, "\n")) }
+        assert wrong.is_empty()
+        let offers = expect(t, t.carol, "GET", "$own/transfers", "", 200)?
+        assert offers.contains("\"owner\":\"bob\",\"name\":\"vault\",\"private\":true,\"sender\":\"bob\",\"receiver\":\"carol\"") && !offers.contains("description")
+        assert expect(t, v.dave, "GET", "$own/transfers", "", 200)? == "[]"
+        let id = field(made, "id")
+
+        // For everybody else there is no offer, in the same words as for a repository that is not there.
+        for who in [v.dave.clone(), t.bot.clone(), v.narrow.clone(), stranger()] {
+            for (offer, nothing) in [("$vault/transfer/accept", "/api/v1/repos/bob/never/transfer/accept"), ("$own/transfers/$id/refuse", "$own/transfers/999999/refuse")] {
+                assert expect(t, who, "POST", offer, "", 404)? == expect(t, who, "POST", nothing, "", 404)?
+            }
+        }
+        let _ = expect(t, t.bob, "POST", "$vault/transfer/accept", "", 403)?
+        // One who may not read it gets no body, and Dave, who may, the repository.
+        assert expect(t, t.carol, "POST", "$vault/transfer/reject", "", 204)? == ""
+        let _ = expect(t, t.bob, "POST", "$vault/transfer", r#"{"new_owner":"dave"}"#, 201)?
+        assert expect(t, v.dave, "POST", "$vault/transfer/reject", "", 200)?.contains("\"full_name\":\"bob/vault\"")
+
+        let _ = expect(t, t.bob, "POST", "$vault/transfer", r#"{"new_owner":"carol"}"#, 201)?
+        assert field(expect(t, t.bob, "GET", "$own/repos/bob/vault/transfer", "", 200)?, "receiver") == "carol"
+        let _ = expect(t, t.bob, "DELETE", "$own/repos/bob/vault/transfer", "", 204)?
+        let _ = expect(t, t.bob, "GET", "$own/repos/bob/vault/transfer", "", 404)?
+        let _ = expect(t, t.carol, "POST", "$own/transfers/$id/accept", "", 404)?
+
+        let _ = expect(t, t.bob, "POST", "$vault/transfer", r#"{"new_owner":"carol"}"#, 201)?
+        assert expect(t, t.carol, "POST", "$vault/transfer/accept", "", 202)?.contains("\"full_name\":\"carol/vault\"")
+        let _ = expect(t, t.bob, "GET", "/api/v1/repos/carol/vault", "", 404)?
+        // One that is given at once is answered with 202, and only to teams that are there.
+        let _ = expect(t, t.bob, "POST", "/api/v1/repos/bob/square/transfer", r#"{"new_owner":"acme","team_ids":[70]}"#, 422)?
+        let _ = expect(t, t.bob, "POST", "/api/v1/repos/bob/square/transfer", r#"{"new_owner":"carol","team_ids":[70]}"#, 422)?
+        let crew = field(expect(t, t.bob, "POST", "/api/v1/orgs/acme/teams", r#"{"name":"crew","permission":"read"}"#, 201)?, "id")
+        let _ = expect(t, t.bob, "POST", "/api/v1/repos/bob/square/transfer", "{\"new_owner\":\"acme\",\"team_ids\":[$crew]}", 202)?
+        assert expect(t, t.bob, "GET", "/api/v1/repos/acme/square/teams", "", 200)?.contains("\"name\":\"crew\"")
+    }
+}
+
+priv fn line_of_any(r: Route) -> str { if is_about_repository(r) { line_of(r) } else { "" } }

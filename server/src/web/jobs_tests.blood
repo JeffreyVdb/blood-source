@@ -39,7 +39,7 @@ priv fn elsewhere() -> Vec<(str, u16)> {
         ("GET /api/v1/actions/run", 200),
         ("GET /api/v1/user/repos", 200), ("GET /api/blood-source/v1/deleted-repositories", 200),
         // Lists of what belongs to the account: they are empty.
-        ("GET /api/v1/user/projects", 200), ("GET /api/v1/user/times", 200), ("GET /api/v1/user/stopwatches", 200), ("GET /api/blood-source/v1/waiting", 200), ("GET /api/blood-source/v1/page/issues", 200),
+        ("GET /api/v1/user/projects", 200), ("GET /api/v1/user/times", 200), ("GET /api/v1/user/stopwatches", 200), ("GET /api/blood-source/v1/waiting", 200), ("GET /api/blood-source/v1/transfers", 200), ("GET /api/blood-source/v1/page/issues", 200),
         ("GET /api/blood-source/v1/page/pulls", 200), ("GET /api/blood-source/v1/page/user/waiting", 200),
         // A page with nothing in it but its name.
         ("GET /api/blood-source/v1/page/org/create", 200),

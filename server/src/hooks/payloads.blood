@@ -49,7 +49,7 @@ pub layer Payloads.On(db: bs.store.Handle, l: bs.store.Layout, setup: bs.web.Set
 /// There is no request here whose `Host` could say it.
 priv fn site_of(setup: bs.web.Setup) -> str { if setup.public_url is .Some(url) { url.clone() } else { "http://${setup.address}" } }
 
-priv bundle Sources = { bs.attachments.Lists, sql.Db, std.Log, bs.accounts.Accounts, bs.issues.Issues, bs.signing.Signatures, bs.vcs.VersionControl, bs.web.Front }
+priv bundle Sources = { bs.attachments.Lists, sql.Db, std.sys.Clock, std.Log, bs.accounts.Accounts, bs.issues.Issues, bs.signing.Signatures, bs.vcs.VersionControl, bs.web.Front }
 
 // JSON, put together from shapes.
 
@@ -180,7 +180,7 @@ priv fn person_json(site: str, id: Option<i64>) -> str needs { sql.Db, bs.accoun
 priv struct FamilyRow { is_fork: bool, forks: i64 }
 
 /// The repository for everybody, with nothing in it of forks and originals that not everybody may read.
-priv fn repository_shape(site: str, r: bs.repositories.Repository) -> bs.web.RepositoryShape needs { sql.Db, bs.accounts.Accounts, bs.web.Front } fails { bs.work.Failure } {
+priv fn repository_shape(site: str, r: bs.repositories.Repository) -> bs.web.RepositoryShape needs { sql.Db, std.sys.Clock, bs.accounts.Accounts, bs.web.Front } fails { bs.work.Failure } {
     let shape = bs.web.repository_shape(r, bs.settings.summary(r.id)?, person(site, .Some(r.owner_id))?, site)
     let id = r.id
     let row = bs.work.first<FamilyRow>(sql"SELECT
@@ -196,7 +196,7 @@ priv fn repository_shape(site: str, r: bs.repositories.Repository) -> bs.web.Rep
 
 /// Another repository than the one of the event, or `null` if not everybody may read it. The receiver may
 /// be somebody who cannot.
-priv fn repository_of_others(site: str, id: i64) -> Option<str> needs { sql.Db, bs.accounts.Accounts, bs.web.Front } fails { bs.work.Failure } {
+priv fn repository_of_others(site: str, id: i64) -> Option<str> needs { sql.Db, std.sys.Clock, bs.accounts.Accounts, bs.web.Front } fails { bs.work.Failure } {
     let known = bs.repositories.look_up(.Stranger, id) catch { f => fail bs.work.Failure.Database(f) }
     let .Some(k) = known else { return .None }
     if bs.access.decide(.Stranger, .ReadRepository, .Repository(k.facts)) != .Allow { return .None }
