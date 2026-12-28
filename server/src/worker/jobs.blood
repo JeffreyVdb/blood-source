@@ -228,6 +228,7 @@ priv fn text_of_worker(l: bs.store.Layout, name: str, file: str, most: u64) -> O
 
 /// What an order says, or `None` if this version does not know it. Only the server writes there.
 pub fn read_job(l: bs.store.Layout, name: str) -> Option<Job> needs { std.sys.Fs } {
+    if !is_ours(name) { return .None }
     let fd = std.sys.Fs.open("${order_of(l, name)}/$ORDER", .ReadNonBlockNoFollow) ?? return .None
     defer std.sys.Fs.close_quiet(move fd)
     let text = text_of(fd, MOST_TEXT)?

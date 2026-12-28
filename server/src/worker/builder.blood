@@ -62,7 +62,11 @@ priv const CALL_MS: u64 = 50_000
 
 /// Answers a worker that has nothing to do: when there is work, or after a while. One of another version than `version`, or
 /// one that knows other settings than `settings`, has to end.
-pub layer Desk(l: bs.store.Layout, version: str, settings: str): bs.link.Workers needs { Crew, bs.store.Bell, std.sys.Fs, std.sys.Clock, std.os.Libc, bs.vcs.Sys } {
+pub layer Desk(l: bs.store.Layout, version: str, settings: str): bs.link.Workers needs { Tickets, Crew, bs.store.Bell, std.sys.Fs, std.sys.Clock, std.os.Libc, bs.vcs.Sys } {
+    fn ticket(job: str) -> str {
+        if !is_name(job) || !is_claimed(l, job) || has_outcome(l, job) { return "" }
+        std.json.encode(Tickets.ticket(job))
+    }
     fn admits(uid: u32) -> bool { Crew.user() == .Some(uid.to_u64()) }
     fn call(asked: bs.link.WorkerCall) -> bs.link.WorkerAnswer {
         let number = Crew.call(asked.is_child)

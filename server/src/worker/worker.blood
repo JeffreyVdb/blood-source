@@ -228,7 +228,7 @@ priv fn work_at(l: bs.store.Layout, calls: std.sync.Channel<str>) needs { Shop }
         let fields: Vec<std.log.Field> = [.Str("kind", job.kind), .Int("repository", job.repository), .Uint("ms", (std.sys.Clock.now() - begin) / 1_000_000)]
         let is_bad = failed is .Some(_)
         let reason = failed ?? ""
-        if is_bad { fields.push(.Str("reason", reason)) }
+        if is_bad && job.kind != MIRROR { fields.push(.Str("reason", reason)) }
         std.Log.log(if is_bad { .Warn } else { .Info }, "worker", if is_bad { "a job failed" } else { "did a job" }, fields)
     }
 }

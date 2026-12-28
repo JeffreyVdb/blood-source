@@ -1,0 +1,155 @@
+/// Jobs for mirrors: talking to another server for hours, if need be.
+///
+/// The directory of the job has a repository that reads the objects of the real one, see `bs.vcs`. Where the other side
+/// is, whom to sign in as and with what is not in it: whoever does the job asks for that when it begins, and keeps it in
+/// memory. The server decides again then whether the mirror may still run.
+namespace bs.worker
+
+/// Fetches from another server, or pushes to one.
+pub const MIRROR: str = "mirror"
+
+pub const PULL: str = "pull"
+pub const PUSH: str = "push"
+
+/// What a mirror needs.
+@derive(Eq, Show, std.Json)
+pub struct Errand {
+    /// Its row in `mirrors`.
+    pub mirror: i64,
+    /// [[PULL]] or [[PUSH]].
+    pub direction: str,
+    /// For a push: which branches, see [[bs.mirrors.is_sent]]. Empty for everything, and then the other side gets nothing
+    /// else.
+    pub filter: str,
+    pub tips: Vec<bs.vcs.Tip>,
+    pub revision: i64,
+    pub alone: bool,
+}
+
+/// A ref that the other side did not change, and why.
+@derive(Eq, Show, std.Json)
+pub struct Refused { pub name: str, pub reason: str }
+
+/// What came of it. The keys of the host are there after a failure as well.
+@derive(Eq, Show, std.Json)
+pub struct Mirrored {
+    pub failed: Option<str> = .None,
+    pub memory_mb: u64 = 0,
+    pub fetched: Option<bs.vcs.Fetched> = .None,
+    /// How many refs of the other side were changed.
+    pub sent: u64 = 0,
+    pub refused: Vec<Refused> = [],
+    /// The SSH key that the host has.
+    pub host_key: Option<str> = .None,
+    /// Another one than it should have.
+    pub offered_key: Option<str> = .None,
+}
+
+/// What a job for a mirror gets when it begins.
+@derive(Eq, std.Json)
+pub struct Ticket {
+    /// Where to go, with the addresses that the server has checked.
+    pub remote: Option<bs.vcs.Remote> = .None,
+    /// Why there is none. For the people who set it up.
+    pub refused: str = "",
+    /// It is not refused: nobody can say now.
+    pub wait: bool = false,
+}
+
+/// Who gives tickets out.
+pub shareable service Tickets {
+    /// The one for the job with this name.
+    fn ticket(name: str) -> Ticket;
+}
+
+/// For a process that has no server: it does no such jobs.
+pub layer Tickets.None: Tickets {
+    fn ticket(name: str) -> Ticket { Ticket { wait: true } }
+}
+
+/// From the server, over its socket.
+pub layer Tickets.BySocket(socket: str): Tickets needs { bs.link.Caller } {
+    fn ticket(name: str) -> Ticket {
+        let said: Option<str> = try bs.link.ask_ticket(socket, name)
+        let .Some(text) = said else { return Ticket { wait: true } }
+        let read: Option<Ticket> = try std.json.decode<Ticket>(text)
+        read ?? Ticket { wait: true }
+    }
+}
+
+pub fn errand(job: Job) -> Option<Errand> {
+    if job.kind != MIRROR { return .None }
+    let decoded: Option<Errand> = try std.json.decode<Errand>(job.asked)
+    decoded
+}
+
+priv bundle Tools = { bs.vcs.Engine, bs.vcs.VersionControl, Tickets }
+
+/// An order contains the snapshot. Only the worker builds the temporary repository.
+pub layer Trade.Mirrors(l: bs.store.Layout, is_child: bool): Trade needs { Tools, Trade } {
+    fn knows(kind: str) -> bool { kind == MIRROR || Trade.knows(kind) }
+    fn work(job: Job, given: str, place: str, claim: i32) -> str fails { bs.vcs.Error } {
+        if job.kind != MIRROR { return Trade.work(job, given, place, claim)? }
+        let e = errand(job) ?? fail bs.vcs.Error.WrongKind
+        let parts = given.split("/")
+        let ticket = Tickets.ticket(parts[parts.len() - 1])
+        if ticket.wait { fail bs.vcs.Error.Halted }
+        let .Some(there) = ticket.remote else { return std.json.encode(Mirrored { failed: .Some(ticket.refused.clone()) }) }
+        there.order = given.clone()
+        // The service has a quarter of the machine. A child shares the server limit. Leave room for the worker and helpers.
+        let git = bs.vcs.Engine.found()
+        let budget = git.available / if is_child { 6 } else { 2 }
+        there.memory = std.num.min(git.large_room, if e.alone { budget } else { budget / JOB_THREADS })
+        let repo = bs.vcs.Repository { claim, ..bs.vcs.Repository.at(l.repository(job.storage_key)) }
+        bs.vcs.VersionControl.set_out(repo, place, e.tips)?
+        let made = try do_mirror(place, there, e, claim)
+        if made is .Err(.NoRoom) { return std.json.encode(Mirrored { memory_mb: std.num.max<u64>(1, there.memory / 1_048_576) }) }
+        std.json.encode(made?)
+    }
+}
+
+priv fn do_mirror(place: str, there: bs.vcs.Remote, e: Errand, claim: i32) -> Mirrored needs { Tools } fails { bs.vcs.Error } {
+    let out = Mirrored {}
+    let done = try { if e.direction == PULL { pull(place, there, claim, mut out)? } else { push(place, there, e.filter, claim, mut out)? } }
+    if there.scheme == "ssh" {
+        if done.is_ok() || there.host_key == "" { out.host_key = bs.vcs.VersionControl.host_key(place) }
+        if done is .Err(.Mirror { reason }) && reason.starts_with(bs.vcs.CHANGED_HOST) {
+            // The other side can write such words too, and then it is the same key.
+            let offered = bs.vcs.VersionControl.offered_host_key(place, there, claim)?
+            if offered != .Some(there.host_key.clone()) { out.offered_key = offered }
+        }
+    }
+    let why: Option<str> = match done {
+        .Ok(_) => .None,
+        .Err(.Mirror { reason }) => .Some(reason.clone()),
+        .Err(e) => fail e.clone(),
+    }
+    Mirrored { failed: why, ..out }
+}
+
+priv fn pull(place: str, there: bs.vcs.Remote, claim: i32, mut out: Mirrored) needs { Tools } fails { bs.vcs.Error } {
+    out.fetched = .Some(bs.vcs.VersionControl.fetch_remote(place, there, claim)?)
+}
+
+priv fn push(place: str, there: bs.vcs.Remote, filter: str, claim: i32, mut out: Mirrored) needs { Tools } fails { bs.vcs.Error } {
+    let mine = bs.vcs.VersionControl.list_place(place, claim)?
+    // An empty repository is one that was just made, or lost: nobody wants the other one emptied for that.
+    if mine.is_empty() { return }
+    let has: Map<str, str> = Map.new()
+    let theirs = bs.vcs.VersionControl.list_remote(place, there, claim)?
+    for t in theirs.tips { has.insert(t.name.clone(), t.id.clone()) }
+    if !theirs.tips.is_empty() && theirs.tips[0].id.len() != mine[0].id.len() {
+        fail bs.vcs.Error.Mirror { reason: "The two repositories have objects in different formats, SHA-1 and SHA-256. Git cannot bring them together." }
+    }
+    let changes: Vec<bs.vcs.Sending> = []
+    let kept: std.Set<str> = std.Set.new()
+    for t in mine { kept.insert(t.name.clone()) }
+    // First what goes: `a` has to be gone before there can be `a/b`.
+    for t in theirs.tips {
+        if !kept.contains(t.name) && (filter == "" || bs.mirrors.is_sent(filter, t.name)) { changes.push(bs.vcs.Sending { name: t.name.clone(), id: .None }) }
+    }
+    for t in mine { if (has.get(t.name) ?? "") != t.id { changes.push(bs.vcs.Sending { name: t.name.clone(), id: .Some(t.id.clone()) }) } }
+    let refused = bs.vcs.VersionControl.push_remote(place, there, changes, claim)?
+    out.sent = std.u64.saturating_sub(changes.len(), refused.len())
+    out.refused = [Refused { name: r.0.clone(), reason: r.1.clone() } for r in refused]
+}

@@ -111,6 +111,7 @@ pub shareable service Workers {
     fn admits(uid: u32) -> bool;
     /// Waits until there is work, for less than a minute.
     fn call(asked: WorkerCall) -> WorkerAnswer;
+    fn ticket(job: str) -> str;
 }
 
 /// Everybody who answers.
@@ -147,6 +148,9 @@ priv struct HookRequest {
     quarantine: str,
 }
 
+@derive(std.Json)
+priv struct TicketRequest { op: str, job: str }
+
 @derive(Copy, std.Json)
 priv struct KeysAnswer { key: Option<i64> }
 
@@ -165,6 +169,7 @@ priv enum Asked {
     Hook(HookRequest),
     Admin { text: str },
     Worker(WorkerCall),
+    Ticket(TicketRequest),
 }
 
 /// Reads the first frame. `None` if it is nothing that `purpose` answers.
@@ -177,6 +182,7 @@ priv fn read_request(purpose: Purpose, content: [u8]) -> Option<Asked> {
             (.Ssh, "session") => .Some(Asked.Session(std.json.decode<SessionRequest>(text)?)),
             (.Control, "hook") => .Some(Asked.Hook(std.json.decode<HookRequest>(text)?)),
             (.Control, "admin") => .Some(Asked.Admin { text }),
+            (.Worker, "ticket") => .Some(Asked.Ticket(std.json.decode<TicketRequest>(text)?)),
             (.Worker, "worker") => .Some(Asked.Worker(std.json.decode<WorkerCall>(text)?)),
             _ => .None,
         }

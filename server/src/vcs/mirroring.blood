@@ -1,0 +1,518 @@
+/// Fetching from repositories of other servers, and pushing to them.
+///
+/// All of it happens in a place of its own, as packing does: a directory `git` that reads the objects of the real
+/// repository and has its own refs, see [[link_out]]. Nothing here writes to a repository.
+///
+/// Who is on the other side was chosen by somebody who administers a repository, and what it says is hostile until
+/// proven otherwise. So whoever calls this has looked its name up and checked the addresses, and Git is told to go to
+/// those and nowhere else: no other protocol, no redirect, no list of alternates over HTTP, no address of packs.
+namespace bs.vcs
+
+/// The other side.
+@derive(Eq, std.Json)
+pub struct Remote {
+    /// `https`, `http` or `ssh`.
+    pub scheme: str,
+    /// A name or an address, without brackets.
+    pub host: str,
+    pub port: i64,
+    /// With its slash at the beginning.
+    pub path: str,
+    /// Where `host` leads. Git connects to one of these, whatever a second lookup would say.
+    pub addresses: Vec<str>,
+    /// Whom to sign in as. Empty for nobody.
+    pub login: str = "",
+    /// A password or token, for HTTP.
+    pub secret: str = "",
+    /// The key for SSH, as OpenSSH writes it into a file.
+    pub private_key: str = "",
+    /// The key that the host has to have, as `kind base64`. Empty for the first time: then it is learned.
+    pub host_key: str = "",
+    /// How many bytes may arrive.
+    pub most_bytes: u64,
+    /// So much has to stay free on the disk.
+    pub keep_free: u64,
+    /// How long all of it may take.
+    pub limit_ms: u64,
+    /// How long nothing at all may arrive.
+    pub silence_ms: u64,
+    pub memory: u64 = 0,
+    pub order: str = "",
+}
+
+/// A branch or tag and the object that it leads to.
+@derive(Eq, Show, std.Json)
+pub struct Tip { pub name: str, pub id: str }
+
+/// What a repository has, as far as mirrors care.
+@derive(Eq, Show, std.Json)
+pub struct Listing {
+    /// The full name of its default branch, or nothing.
+    pub head: str,
+    /// Its branches and tags, by name.
+    pub tips: Vec<Tip>,
+}
+
+/// What was fetched, see [[VersionControl.fetch_remote]].
+@derive(Eq, Show, std.Json)
+pub struct Fetched {
+    /// The format of its objects, see [[HashKind.name]].
+    pub format: str,
+    pub there: Listing,
+    /// The new packs in the place, without their endings. None if there was nothing new.
+    pub packs: Vec<str>,
+}
+
+/// Whether every name could be one that Git gave.
+pub fn Fetched.is_sound(f: Fetched) -> bool {
+    let format = hash_named(f.format) ?? return false
+    if f.packs.len() > 128 || f.packs.any({ n => !is_hash_in(n, "pack-", "") }) || f.there.tips.len() > MOST_TIPS { return false }
+    let names: std.Set<str> = std.Set.new()
+    for t in f.there.tips {
+        let name = RefName.parse(t.name) ?? return false
+        let id = ObjectId.parse(t.id) ?? return false
+        if name.kind() == .Other || id == zero_id(format) || id.hash() != format || names.contains(t.name) { return false }
+        names.insert(t.name.clone())
+    }
+    f.there.head == "" || (f.there.head.starts_with("refs/heads/") && names.contains(f.there.head))
+}
+
+/// What to do with one ref of the other side.
+@derive(Eq, Show)
+pub struct Sending {
+    pub name: str,
+    /// `None` deletes it.
+    pub id: Option<str>,
+}
+
+/// More branches and tags than this are not mirrored.
+pub const MOST_TIPS: u64 = 50_000
+/// So many refs go into one push.
+priv const TIPS_AT_ONCE: u64 = 500
+/// How often to look how much has arrived.
+priv const MEASURE_NS: u64 = 500_000_000
+/// For reaching the host.
+priv const CONNECT_S: u64 = 20
+
+/// Makes the directory `git` in the empty directory `place`: it has these refs and reads the objects of `repo`.
+priv fn link_out(repo: Repository, place: str, tips: Vec<Tip>) needs { Machine } fails { Error } {
+    if !place.starts_with("/") { fail invalid("The place for a mirror has to be absolute.") }
+    let hash = format_of(repo)?
+    let dir = inner(place).dir
+    std.sys.Fs.remove_tree(dir) catch { e => if !(e.kind is .NotFound) { fail system("clear the directory of a mirror", e) } }
+    let refs = std.bytes.Bytes.new()
+    for t in tips { refs.push_str("${t.id} ${t.name}\n") }
+    try {
+        for d in ["objects/pack", "objects/info", "refs"] { std.sys.Fs.make_dir_all("$dir/$d")? }
+        std.sys.Fs.write("$dir/HEAD", b"ref: refs/heads/main\n")?
+        std.sys.Fs.write("$dir/config", std.bytes.of_str(config_text(hash)))?
+        std.sys.Fs.write("$dir/objects/info/alternates", std.bytes.of_str("${repo.dir}/objects\n"))?
+        std.sys.Fs.write("$dir/packed-refs", refs.into_vec())?
+    } catch {
+        e => fail system("make a directory for a mirror", e),
+    }
+}
+
+/// The branches and tags in a place, by name.
+priv fn tips_in(place: str, under: str, claim: i32) -> Vec<Tip> needs { Machine } fails { Error } {
+    let cmd = Command { args: ["for-each-ref", "--format=%(objectname) %(refname)", "${under}heads/", "${under}tags/"], slot: .Long, limit_ms: LONG_MS, stoppable: true }
+    let out: Vec<Tip> = []
+    for line in split_bytes(ask(Repository { claim, ..inner(place) }, cmd, [])?, '\n') {
+        let at = std.bytes.find_byte(line, 0, line.len(), ' ')
+        if at == line.len() { continue }
+        let id = id_of_digits(line[0..at]) ?? continue
+        // Names that are no text cannot be in the record, so nobody gets them.
+        let name = std.bytes.to_str(line[at + 1..line.len()]) ?? continue
+        // slice: Git lists only what begins with `under`.
+        if RefName.parse("refs/${name[under.len()..name.len()]}") is .Some(known) { out.push(Tip { name: known.full(), id: id.hex() }) }
+    }
+    out
+}
+
+/// The annotated and plain tags that lead to commits which these commits contain.
+priv fn tags_behind(repo: Repository, commits: Vec<ObjectId>) -> Vec<Tip> needs { Machine } fails { Error } {
+    let found: Map<str, str> = Map.new()
+    let at: u64 = 0
+    while at < commits.len() {
+        let end = std.num.min(at + 200, commits.len())
+        let args: Vec<str> = ["for-each-ref", "--format=%(objectname) %(refname)"]
+        // slice: a list, and both ends are within it.
+        for c in commits[at..end] { args.push("--merged=${c.hex()}") }
+        args.push("refs/tags/")
+        for line in std.text.from_utf8_lossy(ask(repo, Command { args, slot: .Long, limit_ms: LONG_MS, stoppable: true }, [])?).lines() {
+            let words = line.split(" ")
+            if words.len() == 2 { found.insert(words[1].clone(), words[0].clone()) }
+        }
+        at = end
+    }
+    let out: Vec<Tip> = []
+    for (name, id) in found.entries() { out.push(Tip { name: name.clone(), id: id.clone() }) }
+    out
+}
+
+/// A word for the shell that Git starts ssh with.
+priv fn shell_word(text: str) -> str { "'${text.replace("'", "'\\''")}'" }
+
+/// A path in a setting of ssh, which reads `%` and blanks its own way.
+priv fn ssh_path(path: str) -> str fails { Error } {
+    if path.contains("\"") || path.contains("\\") || path.contains("\n") || path.contains("$$") { fail invalid("The data directory has a name that ssh cannot be told.") }
+    "\"${path.replace("%", "%%")}\""
+}
+
+/// What Git gets for one conversation with the other side.
+priv struct Way {
+    url: str,
+    settings: Vec<str>,
+    vars: Vec<str>,
+    /// The file with the key for SSH, which is closed at the end, or -1.
+    key: i32 = -1,
+}
+
+/// The name of the host in the file of known hosts, whatever its real one is.
+priv const THE_HOST: str = "mirror"
+priv const KNOWN_HOSTS: str = "known_hosts"
+priv const OFFERED_HOSTS: str = "offered_hosts"
+
+/// `is_stranger` only learns the key of the host, and signs in with nothing.
+priv fn way_to(place: str, r: Remote, is_stranger: bool) -> Way needs { Machine } fails { Error } {
+    let host = if r.host.contains(":") { "[${r.host}]" } else { r.host.clone() }
+    let settings: Vec<str> = [
+        // The rules for what arrives are those for pushes.
+        "fetch.fsckObjects=true", "transfer.fsckObjects=true", "fetch.unpackLimit=1", "transfer.unpackLimit=1",
+        // Nothing that the other side could name is followed: not redirects, and with them not its alternates.
+        "http.followRedirects=false", "transfer.bundleURI=false", "fetch.uriProtocols=", "promisor.acceptFromServer=none",
+        "http.proxy=", "http.sslVerify=true", "http.emptyAuth=false", "http.lowSpeedLimit=1", "http.lowSpeedTime=${std.num.max<u64>(r.silence_ms / 1000, 1)}",
+        "credential.helper=", "protocol.version=2", "push.negotiate=false", "push.recurseSubmodules=no", "fetch.recurseSubmodules=false",
+        // The place is thrown away, and what is kept of it is synced at the end.
+        "core.alternateRefsCommand=true", "pack.threads=1", "pack.windowMemory=16m", "core.fsync=none", "core.logAllRefUpdates=false",
+    ]
+    let vars: Vec<str> = ["GIT_ALLOW_PROTOCOL=${r.scheme}"]
+    if r.addresses.is_empty() { fail invalid("There is no address for the other side of a mirror.") }
+    if r.scheme != "ssh" {
+        let all = std.text.join([if ip.contains(":") { "[$ip]" } else { ip.clone() } for ip in r.addresses], ",")
+        if !r.host.contains(":") { settings.push("http.curloptResolve=${r.host}:${r.port}:$all") }
+        let key: i32 = -1
+        if r.secret != "" || r.login != "" {
+            // Git and its HTTP helper read the header from the same anonymous file.
+            key = Sys.secret_file(std.bytes.of_str("[http]\n extraHeader = Authorization: Basic ${basic_of(r)}\n"))
+            if key < 0 { fail system("keep a sign-in in memory", std.sys.io_of(0 - key, "")) }
+            settings.push("include.path=/proc/self/fd/5")
+        }
+        return Way { url: "${r.scheme}://$host:${r.port}${r.path}", settings, vars, key }
+    }
+    let known = "$place/${if is_stranger { OFFERED_HOSTS } else { KNOWN_HOSTS }}"
+    let is_known = !is_stranger && r.host_key != ""
+    if is_known || !(std.sys.Fs.exists(known) ?? false) { std.sys.Fs.write(known, std.bytes.of_str(if is_known { "$THE_HOST ${r.host_key}\n" } else { "" })) catch { e => fail system("write the key of a host", e) } }
+    let options: Vec<str> = [
+        "HostName=${r.addresses[0]}", "HostKeyAlias=$THE_HOST", "CheckHostIP=no", "UserKnownHostsFile=${ssh_path(known)?}", "GlobalKnownHostsFile=/dev/null",
+        "StrictHostKeyChecking=${if is_known { "yes" } else { "accept-new" }}", "HashKnownHosts=no", "UpdateHostKeys=no", "VerifyHostKeyDNS=no",
+        "BatchMode=yes", "IdentityAgent=none", "IdentitiesOnly=yes", "ControlMaster=no", "ControlPath=none", "ProxyCommand=none",
+        "ClearAllForwardings=yes", "PermitLocalCommand=no", "ConnectTimeout=$CONNECT_S", "ServerAliveInterval=30", "ServerAliveCountMax=4", "LogLevel=ERROR",
+    ]
+    let key: i32 = -1
+    if is_stranger {
+        options.push("PreferredAuthentications=none")
+        options.push("PubkeyAuthentication=no")
+        options.push("IdentityFile=none")
+    } else {
+        key = Sys.secret_file(std.bytes.of_str(r.private_key))
+        if key < 0 { fail system("keep a key in memory", std.sys.io_of(0 - key, "")) }
+        options.push("PreferredAuthentications=publickey")
+    }
+    // OpenSSH closes its own extra descriptors before opening the identity file. Git still has this one.
+    let identity = if is_stranger { "" } else { " -o IdentityFile=/proc/$$PPID/fd/5" }
+    vars.push("GIT_SSH_COMMAND=ssh -F none ${std.text.join(["-o ${shell_word(o)}" for o in options], " ")}$identity")
+    vars.push("GIT_SSH_VARIANT=ssh")
+    let who = if r.login == "" { "" } else { "${r.login}@" }
+    Way { url: "ssh://$who$host:${r.port}${r.path}", settings, vars, key }
+}
+
+priv fn basic_of(r: Remote) -> str { std.enc.base64_str(std.bytes.of_str("${r.login}:${r.secret}"), .Standard) }
+
+/// Whom a token belongs to when nobody says. Every server that takes tokens for Git accepts some name.
+pub const TOKEN_LOGIN: str = "x-access-token"
+
+/// Runs one command that talks to the other side, and answers how it ended, whatever that was. `args` come before the
+/// address, `after` behind it.
+priv fn converse(repo: Option<Repository>, place: str, r: Remote, args: Vec<str>, after: Vec<str>, is_stranger: bool, claim: i32) -> Done needs { Machine } fails { Error } {
+    if Engine.is_halted() { fail Error.Halted }
+    let way = way_to(place, r, is_stranger)?
+    defer if way.key >= 0 { std.sys.close_raw(way.key) }
+    let all = args.clone()
+    all.push("--end-of-options")
+    all.push(way.url.clone())
+    for a in after { all.push(a.clone()) }
+    let cmd = Command { args: all, settings: way.settings.clone(), vars: way.vars.clone(), limit_ms: r.limit_ms, slot: .Long, stoppable: true,
+        steps_back: true, claim, secret: way.key, memory: r.memory, most_file: r.most_bytes }
+    let child = start_git(repo, cmd)?
+    child.stoppable = true
+    let output = std.bytes.Bytes.new()
+    let done = try attend(mut child, mut output, place, r)
+    match done {
+        .Ok(_) => {
+            let end = Child.finish(move child)?
+            Done { code: end.code, output: output.into_vec(), errors: end.errors.clone(), cut: false }
+        },
+        .Err(e) => {
+            Child.kill(move child)
+            fail e
+        },
+    }
+}
+
+/// Moves what the process writes until it ends, and watches how much arrives.
+priv fn attend(mut child: Child, mut output: std.bytes.Bytes, place: str, r: Remote) needs { Machine } fails { Error } {
+    child.close_input()
+    let began = now_ns()
+    let looked = began
+    let last = began
+    let previous: u64 = 0
+    loop {
+        let ready = child.wait(Wants { input: false, output: true }) catch {
+            Error.TooSlow => fail Error.Mirror { reason: "It took longer than ${r.limit_ms / 1000} seconds, and was stopped." },
+            e => fail e,
+        }
+        if ready.output {
+            if child.read(mut output, PIPE_BYTES)? is .Some(0) { return }
+            last = now_ns()
+            if output.len() > MOST_OUTPUT { fail Error.Mirror { reason: "The other server sends too long a list of branches and tags." } }
+        } else if ready.ended { return }
+        let now = now_ns()
+        if now - looked < MEASURE_NS { continue }
+        looked = now
+        // The server has given it up.
+        if !(std.sys.Fs.exists(r.order) ?? true) { fail Error.Mirror { reason: "Nobody wants this any more." } }
+        let size = arrived(place)?
+        if size != previous { last = now; previous = size }
+        if size > r.most_bytes { fail Error.Mirror { reason: "The other server sends more than ${r.most_bytes / 1_000_000} MB, and mirrors.max_mb allows no more at once." } }
+        if size > 0 && Sys.free(std.bytes.of_str("$place\0")) < r.keep_free { fail Error.Mirror { reason: "This server has not enough space left on its disk." } }
+        if now > last && now - last > ns_of(r.silence_ms) { fail Error.Mirror { reason: "The other server did not answer for ${r.silence_ms / 1000} seconds." } }
+    }
+}
+
+/// How many bytes of objects are in a place. Whoever speaks the protocol of today sends packs. The old one, which only
+/// needs a web server with files, is not checked as pushes are, so it is not used.
+priv fn arrived(place: str) -> u64 needs { std.sys.Fs } fails { Error } {
+    let size: u64 = 0
+    let objects = "${inner(place).dir}/objects"
+    for e in std.sys.Fs.list(objects) ?? [] { if is_loose_directory(e) { fail Error.Mirror { reason: OLD_PROTOCOL.clone() } } }
+    for e in std.sys.Fs.list("$objects/pack") ?? [] {
+        // It can have been renamed by now.
+        size = std.u64.saturating_add(size, (std.sys.Fs.stat("$objects/pack/${e.name}") ?? continue).len)
+    }
+    size
+}
+
+priv const OLD_PROTOCOL: str = "The other server only offers files, and not Git's own protocol (\"smart HTTP\"). Mirrors need that."
+
+/// What the other side has.
+priv fn list_there(place: str, r: Remote, claim: i32) -> Listing needs { Machine } fails { Error } {
+    let done = converse(.None, place, r, ["ls-remote", "--symref"], [], false, claim)?
+    if done.code != 0 { fail why_not(place, r, done)? }
+    let out = Listing { head: "", tips: [] }
+    for line in split_bytes(done.output, '\n') {
+        let at = std.bytes.find_byte(line, 0, line.len(), '\t')
+        if at == line.len() { continue }
+        let name = std.bytes.to_str(line[at + 1..line.len()]) ?? continue
+        let first = std.text.from_utf8_lossy(line[0..at])
+        if first.starts_with("ref: ") {
+            // slice: it begins with these five.
+            if name == "HEAD" && RefName.parse(first[5..first.len()].clone()) is .Some(branch) && branch.kind() == .Branch { out.head = branch.full() }
+            continue
+        }
+        let .Some(known) = RefName.parse(name) else { continue }
+        if known.kind() == .Other { continue }
+        let id = ObjectId.parse(first) ?? fail Error.Mirror { reason: "The other server's list of branches makes no sense." }
+        if id == zero_id(id.hash()) { continue }
+        if out.tips.len() >= MOST_TIPS { fail Error.Mirror { reason: "The other repository has more than $MOST_TIPS branches and tags, too many for a mirror." } }
+        out.tips.push(Tip { name, id: id.hex() })
+    }
+    out.tips.sort_by({ a, b => a.name.cmp(b.name) })
+    out
+}
+
+/// Where what is fetched gets its names, so that it cannot be taken for what was there.
+priv const ARRIVED: str = "refs/new/"
+
+/// Fetches all branches and tags into the place, if anything is new.
+priv fn fetch_there(place: str, r: Remote, claim: i32) -> Fetched needs { Machine } fails { Error } {
+    let repo = Repository { claim, ..inner(place) }
+    // Whatever an earlier try left.
+    try {
+        for e in std.sys.Fs.list("${repo.dir}/objects/pack")? { std.sys.Fs.remove("${repo.dir}/objects/pack/${e.name}")? }
+        std.sys.Fs.remove_tree("${repo.dir}/refs/new")?
+    } catch { e => fail system("empty the directory of a mirror", e) }
+    let there = list_there(place, r, claim)?
+    let mine = tips_in(place, "refs/", claim)?
+    let format = format_of(repo)?
+    if there.tips.is_empty() || there.tips == mine { return Fetched { format: format.name(), there, packs: [] } }
+    let theirs = if there.tips[0].id.len() == 64 { HashKind.Sha256 } else { HashKind.Sha1 }
+    if theirs != format {
+        if !mine.is_empty() { fail other_format(format, theirs) }
+        format = theirs
+        try {
+            std.sys.Fs.write("${repo.dir}/config", std.bytes.of_str(config_text(format)))?
+            std.sys.Fs.write("${repo.dir}/objects/info/alternates", [])?
+        } catch { e => fail system("prepare the directory of a mirror", e) }
+    }
+    let args: Vec<str> = ["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", "--no-auto-maintenance", "--no-show-forced-updates"]
+    let done = converse(.Some(repo.clone()), place, r, args, ["+refs/heads/*:${ARRIVED}heads/*", "+refs/tags/*:${ARRIVED}tags/*"], false, claim)?
+    if done.code != 0 { fail why_not(place, r, done)? }
+    if arrived(place)? > r.most_bytes { fail Error.Mirror { reason: "The other server sent more than ${r.most_bytes / 1_000_000} MB, and mirrors.max_mb allows no more at once." } }
+    there.tips = tips_in(place, ARRIVED, claim)?
+    let packs: Vec<str> = []
+    try {
+        for e in std.sys.Fs.list("${repo.dir}/objects/pack")? {
+            // Git writes such a file to keep a pack while it needs it, and forgets it if somebody ends it.
+            if e.name.ends_with(".keep") { std.sys.Fs.remove("${repo.dir}/objects/pack/${e.name}")?; continue }
+            sync_file("${repo.dir}/objects/pack/${e.name}")?
+            // slice: it ends with ".idx".
+            if e.name.ends_with(".idx") { packs.push(e.name[0..e.name.len() - 4].clone()) }
+        }
+    } catch { e => fail system("sync what a mirror fetched", e) }
+    sync_objects(repo)?
+    if packs.any({ n => !is_pack(n) }) { fail Error.Git { command: "fetch", code: 0, detail: "it made a pack with an unusual name" } }
+    Fetched { format: format.name(), there, packs }
+}
+
+priv fn other_format(here: HashKind, there: HashKind) -> Error {
+    Error.Mirror { reason: "The repository here has objects in the format ${here.name()}, and the other one in ${there.name()}. Git cannot bring them together." }
+}
+
+/// Changes refs of the other side, and answers those that it refused, with its reasons.
+priv fn push_there(place: str, r: Remote, changes: Vec<Sending>, claim: i32) -> Vec<(str, str)> needs { Machine } fails { Error } {
+    let refused: Vec<(str, str)> = []
+    // All of them together have the time that there is.
+    let until = now_ns() + ns_of(r.limit_ms)
+    let left: Vec<Vec<Sending>> = []
+    let at: u64 = 0
+    while at < changes.len() {
+        let end = std.num.min(at + TIPS_AT_ONCE, changes.len())
+        // slice: a list, and both ends are within it.
+        left.push(changes[at..end].to_vec())
+        at = end
+    }
+    left.reverse()
+    let splits: u64 = 0
+    while !left.is_empty() {
+        let some = left.pop() ?? []
+        let ms = std.u64.saturating_sub(until, now_ns()) / 1_000_000
+        if ms == 0 { fail Error.Mirror { reason: "It took longer than ${r.limit_ms / 1000} seconds, and was stopped." } }
+        let not = push_some(place, Remote { limit_ms: ms, ..r.clone() }, some, claim)?
+        // Many servers take all of a push or nothing, so one ref that they do not want keeps the others out.
+        if some.len() > 1 && not.len() == some.len() && splits < MOST_SPLITS {
+            splits += 1
+            // slice: a list, and its middle is within it.
+            left.push(some[some.len() / 2..some.len()].to_vec())
+            // slice: the same.
+            left.push(some[0..some.len() / 2].to_vec())
+            continue
+        }
+        for one in not { refused.push(one.clone()) }
+    }
+    refused
+}
+
+/// So often a push that was refused as a whole is tried again in two halves. Enough to find some refs among very many.
+priv const MOST_SPLITS: u64 = 60
+
+/// One push. Answers what was refused.
+priv fn push_some(place: str, r: Remote, changes: Vec<Sending>, claim: i32) -> Vec<(str, str)> needs { Machine } fails { Error } {
+    let specs: Vec<str> = []
+    for c in changes {
+        let name = RefName.parse(c.name) ?? fail invalid("A ref for a mirror has no valid name.")
+        let from = if c.id is .Some(id) { (ObjectId.parse(id) ?? fail invalid("A ref for a mirror leads nowhere.")).hex() } else { "" }
+        specs.push("${if from == "" { "" } else { "+" }}$from:${name.full()}")
+    }
+    let done = converse(.Some(inner(place)), place, r, ["push", "--porcelain", "--no-verify", "--no-follow-tags"], specs, false, claim)?
+    // What the other server says to people is about this ref only if there is no other.
+    let words_there = if changes.len() == 1 { said_there(std.text.from_utf8_lossy(done.errors)) } else { "" }
+    let refused: Vec<(str, str)> = []
+    for line in split_bytes(done.output, '\n') {
+        let words = std.text.from_utf8_lossy(line).split("\t")
+        if words.len() < 3 || words[0] != "!" { continue }
+        let ends = words[1].split(":")
+        refused.push((ends[ends.len() - 1].clone(), told(r, if words_there == "" { words[2] } else { "${words[2]}: $words_there" })))
+    }
+    // One that was refused also makes Git fail, and says so there.
+    if done.code != 0 && refused.is_empty() { fail why_not(place, r, done)? }
+    refused
+}
+
+/// The lines that Git shows as those of the other side.
+priv fn said_there(errors: str) -> str {
+    let start = "remote:"
+    // slice: it begins with that.
+    std.text.join([l[start.len()..l.len()].trim().clone() for l in errors.lines() if l.starts_with(start) && l.trim().len() > start.len()], " ")
+}
+
+/// The key of the host that ssh wrote down, as `kind base64`. `None` if there is none.
+priv fn host_key_in(place: str, file: str) -> Option<str> needs { std.sys.Fs } {
+    let read: Option<str> = try std.sys.Fs.read_text("$place/$file")
+    for line in (read ?? "").lines() {
+        let words = line.trim().split(" ")
+        if words.len() == 3 && words[0] == THE_HOST && words[1].len() < 100 && words[2].len() < 10_000 { return .Some("${words[1]} ${words[2]}") }
+    }
+    .None
+}
+
+/// The key that another host has instead of the one that is known. Without signing in: it may be somebody else.
+priv fn offered_there(place: str, r: Remote, claim: i32) -> Option<str> needs { Machine } fails { Error } {
+    match try converse(.None, place, r, ["ls-remote"], [], true, claim) {
+        .Err(.Halted) => fail Error.Halted,
+        _ => (),
+    }
+    host_key_in(place, OFFERED_HOSTS)
+}
+
+/// What somebody on the other side said, for people: one line, not too long, and without our secrets, which it knows.
+priv fn told(r: Remote, text: str) -> str {
+    let out = text.clone()
+    if r.secret != "" { out = out.replace(basic_of(r), "***").replace(r.secret, "***") }
+    // A terminal, a log and a page each do something of their own with characters that control them.
+    let line = ""
+    for c in bs.system.without_hazards(out).chars() { line.push(if c < 32 || (c >= 127 && c < 160) { " " } else { std.text.from_scalar(c) }) }
+    bs.system.shortened(line.trim(), 500)
+}
+
+/// Words of Git, curl and ssh, and what they mean. The first that fits counts.
+priv const MEANINGS: [(str, str); 29] = [
+    ("cannot run ssh", "This server has no SSH client, which a mirror over SSH needs. Its administrator has to install the one of OpenSSH."),
+    ("Host key verification failed", CHANGED_HOST),
+    ("Authentication failed", NO_ENTRY), ("could not read Username", NO_ENTRY), ("could not read Password", NO_ENTRY), ("Permission denied (", NO_ENTRY),
+    ("returned error: 401", NO_ENTRY), ("returned error: 403", NO_ENTRY),
+    ("returned error: 404", "The other server has no such repository, or does not show it without a sign-in."),
+    ("epository not found", "The other server has no such repository, or does not show it without a sign-in."),
+    // Of an address over HTTP: `fatal: repository '...' not found`.
+    ("' not found", "The other server has no such repository, or does not show it without a sign-in."),
+    ("returned error: 30", "The other server answered with a redirect, and those are not followed. Enter the address where the repository is now."),
+    ("certificate", "The certificate of the other server is not one that this server trusts."),
+    ("SSL", "There is no secure connection to the other server."), ("TLS", "There is no secure connection to the other server."),
+    ("Operation too slow", "The other server stopped sending."),
+    ("Failed to connect", NO_ANSWER), ("Could not connect", NO_ANSWER), ("Couldn't connect", NO_ANSWER), ("onnection refused", NO_ANSWER), ("onnection timed out", NO_ANSWER),
+    ("onnection reset", NO_ANSWER), ("onnection closed", NO_ANSWER), ("Empty reply", NO_ANSWER), ("onnect to host", NO_ANSWER),
+    ("No space left", "This server has no space left on its disk."),
+    ("hash algorithm", "The two repositories have objects in different formats, SHA-1 and SHA-256. Git cannot bring them together."),
+    ("fsck error", "The other repository has objects that Git does not accept."), ("error in object", "The other repository has objects that Git does not accept."),
+]
+pub const CHANGED_HOST: str = "The other server has another SSH key than before. Somebody who knows the new one has to confirm it."
+priv const NO_ENTRY: str = "The other server refuses the sign-in, or does not let it use this repository."
+priv const NO_ANSWER: str = "The other server cannot be reached."
+
+/// Why a conversation failed. Fails itself if the fault is on this side.
+priv fn why_not(place: str, r: Remote, done: Done) -> Error needs { Machine } fails { Error } {
+    let said = told(r, detail_of(done.errors))
+    // Not in the short form, where the end can be missing.
+    let all = std.text.from_utf8_lossy(done.errors)
+    if is_out_of_memory(said) { fail Error.NoRoom }
+    // The dumb way: it goes for objects one by one, or finds nothing that it knows.
+    if (try arrived(place)) is .Err(.Mirror { .. }) || all.contains("Unable to find") || all.contains("Cannot obtain needed object") || all.contains("not valid: is this a git repository") {
+        return Error.Mirror { reason: OLD_PROTOCOL.clone() }
+    }
+    for (sign, meaning) in MEANINGS {
+        if !all.contains(sign) { continue }
+        // What ssh says about that is a page of warnings.
+        return Error.Mirror { reason: if said == "" || meaning == CHANGED_HOST { meaning.clone() } else { "$meaning Git says: $said" } }
+    }
+    Error.Mirror { reason: if said == "" { "Git ended with ${done.code} and said nothing." } else { "It did not work. Git says: $said" } }
+}

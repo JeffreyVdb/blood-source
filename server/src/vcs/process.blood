@@ -3,7 +3,9 @@ namespace bs.vcs
 
 /// The calls in spawn.c and leash.c.
 pub shareable extern service Sys {
-    fn spawn(words: [u8], args: u64, vars: u64, keep: i32, claim: i32, memory: u64, seconds: u64, file: u64, score: i32, mut ends: [i32]) -> i64 = "bs_vcs_spawn"
+    fn spawn(words: [u8], args: u64, vars: u64, keep: i32, claim: i32, secret: i32, memory: u64, seconds: u64, file: u64, score: i32, mut ends: [i32]) -> i64 = "bs_vcs_spawn"
+    fn secret_file(text: [u8]) -> i32 = "bs_vcs_secret_file"
+    fn free(path: [u8]) -> u64 = "bs_vcs_free"
     fn memory() -> u64 = "bs_vcs_memory"
     fn can_limit() -> i32 = "bs_vcs_can_limit"
     fn step_back(pid: i32) -> i32 = "bs_vcs_step_back"
@@ -130,6 +132,7 @@ pub struct Wants {
 /// What a process may use, and each one that it starts.
 @derive(Copy)
 pub struct Allowance {
+    priv secret: i32 = -1,
     /// Bytes of memory of its own. Files that it maps, such as packs, do not count. 0 for no limit.
     priv memory: u64,
     /// Seconds of the processor, of all its threads together. 0 for no limit.
@@ -159,7 +162,7 @@ priv fn start_child(words: [u8], args: u64, vars: u64, limit_ms: u64, slot: Slot
     let ends: [i32; 4] = [-1; 4]
     // One that makes a picture small has nothing to do with repositories, so the next server need not wait for it.
     let leash = if slot is .Picture { -1 } else { Engine.found().leash }
-    let pid = Sys.spawn(words, args, vars, leash, claim, may.memory, may.seconds, may.file, may.score, mut ends)
+    let pid = Sys.spawn(words, args, vars, leash, claim, may.secret, may.memory, may.seconds, may.file, may.score, mut ends)
     if pid <= 0 {
         std.sys.Poll.close(mut poller) ?? ()
         std.sys.SigpipeGuard.restore(move quiet)

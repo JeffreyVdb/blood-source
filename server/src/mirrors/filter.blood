@@ -1,0 +1,26 @@
+/// Which branches a push mirror sends.
+namespace bs.mirrors
+
+pub const MOST_FILTER: u64 = 1000
+
+/// Whether `filter`, such as `main, release/*`, is one. Empty is everything.
+priv fn is_filter(filter: str) -> bool {
+    if filter.len() > MOST_FILTER { return false }
+    for i in 0..filter.len() { if filter.byte(i) < ' ' || filter.byte(i) == 127 { return false } }
+    let parts = patterns(filter)
+    parts.len() <= 50 && parts.all({ p => !p.contains(" ") && bs.vcs.RefName.branch(p.replace("*", "x")) is .Some(_) })
+}
+
+priv fn patterns(filter: str) -> Vec<str> { [p.trim().clone() for p in filter.split(",") if p.trim() != ""] }
+
+/// Whether the filter lets the ref with this full name through. Of tags, only those that lead to a commit of such a branch
+/// are sent, and none is ever deleted on the other side.
+pub fn is_sent(filter: str, name: str) -> bool {
+    let all = patterns(filter)
+    if all.is_empty() { return true }
+    let start = "refs/heads/"
+    if !name.starts_with(start) { return false }
+    // slice: it begins with that.
+    let branch = name[start.len()..name.len()].clone()
+    all.any({ p => bs.protection.fits(p, branch) })
+}

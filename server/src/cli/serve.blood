@@ -355,7 +355,7 @@ priv fn serve_all(
         let link = fork {
             provide { bs.ops.Spaces.Live, bs.ssh.Keys.Real(db), bs.ssh.Sessions.Real(db, setup_ssh), bs.ssh.Hooks.Real(db, config.data),
                 bs.admin.ToServer(db, bs.store.Layout.new(config.data), config.public_url),
-                bs.worker.Desk(bs.store.Layout.new(config.data), bs.build_info.VERSION.clone(), std.json.encode(worker_settings)) } {
+                bs.worker.Tickets.None, bs.worker.Desk(bs.store.Layout.new(config.data), bs.build_info.VERSION.clone(), std.json.encode(worker_settings)) } {
                 bs.link.serve(entry)
             }
         }

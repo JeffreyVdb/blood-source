@@ -226,6 +226,7 @@ priv fn relay(mut child: std.sys.IoChild, stream: bs.link.Stream) needs { bs.lin
 
 /// There is never work for a worker.
 priv layer NoWork(data: str): bs.link.Workers needs { std.sys.Fs, std.sys.Clock } {
+    fn ticket(job: str) -> str { "" }
     fn admits(uid: u32) -> bool { false }
     fn call(asked: bs.link.WorkerCall) -> bs.link.WorkerAnswer {
         while std.sys.Fs.exists("$data/busy") ?? false { std.time.sleep(std.time.millis(10)) }

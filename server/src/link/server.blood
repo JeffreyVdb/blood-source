@@ -393,7 +393,7 @@ priv fn hand_over(move w: Waiting, move asked: Asked, hub: Hub, state: std.sync.
         let _ = state.with { st => st.others.fetch_add(1, .SeqCst) }
     }
     let Waiting { fd, decoder, .. } = move w
-    let to = match asked { .Session(_) => 0u8, .Keys(_) => 1, .Hook(_) | .Admin { .. } => 2, .Worker(_) => 3 }
+    let to = match asked { .Session(_) => 0u8, .Keys(_) => 1, .Hook(_) | .Admin { .. } => 2, .Worker(_) | .Ticket(_) => 3 }
     let job = Job { fd, decoder, asked, place }
     let sent = match to {
         0 => hub.sessions.send(move job),
@@ -480,6 +480,7 @@ priv fn answer(stream: Stream, asked: Asked, ssh_user: str) -> Option<u8> needs 
             .Ok(said) => if said.len() <= MOST { send_frame(stream, .Answer, std.bytes.of_str(said))? } else { refuse(stream, "The answer is too long.")? },
             .Err(e) => refuse(stream, e.message)?,
         },
+        .Ticket(t) => send_frame(stream, .Answer, std.bytes.of_str(Workers.ticket(t.job)))?,
         .Worker(w) => {
             let said = Workers.call(w)
             send_frame(stream, .Answer, std.bytes.of_str(std.json.encode(said)))?

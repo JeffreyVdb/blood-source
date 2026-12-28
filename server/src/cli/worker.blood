@@ -68,7 +68,7 @@ priv fn run_worker(data: str, settings: bs.worker.Settings, is_child: bool) -> E
     let file = post.file
     git.leash = post.leash_end()
     std.Log.log(.Info, "worker", "ready", [.Str("version", bs.build_info.VERSION), .Str("data", data), .Int("memory_mb", (git.large_room / 1_048_576).to_i64())])
-    provide { bs.vcs.Engine.Of(git), bs.vcs.Git } {
+    provide { bs.vcs.Engine.Of(git), bs.vcs.Git, bs.worker.Tickets.BySocket(bs.link.worker_socket(data)), bs.worker.Trade.Mirrors(l, is_child) } {
         scope {
             let work = fork {
                 bs.worker.work_until_told(l, file, bs.link.worker_socket(data), is_child, std.json.encode(settings))
