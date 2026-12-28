@@ -106,6 +106,8 @@ jobs:
           key: objects-build-${{ runner.arch }}-${{ hashFiles('workspace.blood', 'package.lock', 'scripts/sysroot.lock', 'server/**/*.blood', 'server/**/*.c', 'pkg/**/*.blood', 'pkg/**/*.c', 'pkg/**/*.h') }}
           restore-keys: |
             objects-build-${{ runner.arch }}-
+      - name: Measure a full Blood rebuild on this pull request
+        run: if [ -d build/db ]; then mv build/db build/restored-db; fi
       - run: scripts/ci-prepare
       - run: scripts/setup --tools
       - run: build/tools/shellcheck install.sh contrib/container/sshd contrib/container/healthcheck

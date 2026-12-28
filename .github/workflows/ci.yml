@@ -63,6 +63,8 @@ jobs:
           key: objects-build-${{ runner.arch }}-${{ hashFiles('workspace.blood', 'package.lock', 'scripts/sysroot.lock', 'server/**/*.blood', 'server/**/*.c', 'pkg/**/*.blood', 'pkg/**/*.c', 'pkg/**/*.h') }}
           restore-keys: |
             objects-build-${{ runner.arch }}-
+      - name: Measure a full Blood rebuild on this pull request
+        run: if [ -d build/db ]; then mv build/db build/restored-db; fi
       - run: scripts/ci-prepare
       - run: scripts/setup --tools --no-web
       - run: scripts/check parts format shell workflows vendor lock colors texts web notices build binary smoke
@@ -139,6 +141,8 @@ jobs:
           restore-keys: |
             objects-unit-${{ runner.arch }}-
             objects-asan-${{ runner.arch }}-
+      - name: Measure a full Blood rebuild on this pull request
+        run: if [ -d build/db ]; then mv build/db build/restored-db; fi
       - run: scripts/ci-prepare
       - run: scripts/setup
       - run: scripts/check check lint test external
@@ -184,6 +188,8 @@ jobs:
           restore-keys: |
             objects-unit-${{ runner.arch }}-
             objects-asan-${{ runner.arch }}-
+      - name: Measure a full Blood rebuild on this pull request
+        run: if [ -d build/db ]; then mv build/db build/restored-db; fi
       - run: scripts/ci-prepare
       - run: scripts/setup
       - run: scripts/check test
@@ -233,6 +239,8 @@ jobs:
           key: objects-build-${{ runner.arch }}-${{ hashFiles('workspace.blood', 'package.lock', 'scripts/sysroot.lock', 'server/**/*.blood', 'server/**/*.c', 'pkg/**/*.blood', 'pkg/**/*.c', 'pkg/**/*.h') }}
           restore-keys: |
             objects-build-${{ runner.arch }}-
+      - name: Measure a full Blood rebuild on this pull request
+        run: if [ -d build/db ]; then mv build/db build/restored-db; fi
       - run: scripts/ci-prepare
       - run: scripts/setup
       - run: scripts/build --release
