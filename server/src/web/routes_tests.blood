@@ -400,6 +400,9 @@ priv fn decisions() -> Vec<(str, u16, u16)> {
         ("GET /api/v1/actions/run", 401, 404),
         // For machines, which show a secret of their own. Asking to join is for everybody, and this body has no hash.
         ("POST /api/blood-source/v1/runner/join", 422, 422),
+        ("GET /api/blood-source/v1/runner/install.sh", 200, 200),
+        ("GET /api/blood-source/v1/runner/binary", 401, 401),
+        ("GET /api/blood-source/v1/runner/binary/{target}", 401, 401),
         ("GET /api/blood-source/v1/runner/self", 401, 401),
         ("POST /api/blood-source/v1/runner/leave", 401, 401),
         ("POST /api/blood-source/v1/runner/claim", 401, 401),
@@ -514,6 +517,7 @@ test "every address has a decision about strangers and unrelated people" {
             let id = if r.path.contains("/teams/") { "${hidden}1" } else { "999" }
             let path = r.path.replace("{owner}", "bob").replace("{repo}", "thing").replace("{username}", "bob").replace("{org}", "hidden").replace("{id}", id).replace("{uuid}", "0a1b2c3d-0000-4000-8000-000000000000").replace("{token}", "999")
                 .replace("{oid}", "0".repeat(64)).replace("{tag}", "v1").replace("*rest", "side/v1/a.zip").replace("{size}", "3").replace("{name}", "SOME_NAME").replace("{section}", "repos").replace("{kind}", "cleanup").replace("{task}", "git_gc_repos")
+                .replace("{target}", "linux-x64")
             let body = match r.method { .Get => "", _ => ANY_BODY.clone() }
             // Signed in anew for each, because some of them sign her out.
             let carol = provide { bs.store.Database(t.db) } { session_of((bs.accounts.load_named("carol")? ?? fail bs.accounts.Problem.NotFound).id)? }

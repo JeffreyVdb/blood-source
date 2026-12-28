@@ -23,7 +23,7 @@ One binary, one data directory, and one process that writes the database. A seco
 | `web/` | Web interface: SolidJS and Vite. Its build is packed into the binary. |
 | `ui/` | Design system and landing page: static, no build step. `web/` takes tokens, styles, fonts and icons from here. |
 | `tests/` | Tests from outside, in Python without dependencies: they start the real binary, kill it, fill its disk. |
-| `scripts/` | `setup`, `build`, `check`: the same commands on a laptop and in CI. [CI.md](CI.md) says what runs where. |
+| `scripts/` | `setup`, `build`, `check`, and the packers (`pack-web`, `pack-helper`, `pack-installer`): the same commands on a laptop and in CI. [CI.md](CI.md) says what runs where. |
 
 In `server/src/`, one directory per namespace:
 
@@ -77,6 +77,7 @@ In `server/src/`, one directory per namespace:
 | `bs.artifacts` | Files that jobs leave behind: uploads in blocks, addresses for them, limits, and when they go | 5 |
 | `bs.runner` | The program on the machine that does jobs, `blood-source runner`. It uses nothing of the server and no database, only `pkg/workflow`: [RUNNERS.md](RUNNERS.md) | 5 |
 | `bs.runner.setup` | Making a machine a runner and taking it back, its firewall rules, and the self-test. Each file has one part, and what computes is apart from what changes the machine | 5 |
+| `bs.update` | Self-update command (`blood-source update`) for standalone binaries and runners: checking, verifying and swapping the program | 5 |
 | `bs.tailnet` | Reading what the `tailscale` of this machine says, and the listener with which machines of a tailnet find the server | 5 |
 | `bs.licences` | Which licence a file is, and what that licence allows. Names and bytes in, an answer out: [LICENCES.md](LICENCES.md) | 3 |
 

@@ -1,0 +1,22 @@
+namespace bs.update
+
+test "an update keeps the runner secret at its server" {
+    assert same_server_url("https://Git.Example.com/", "https://git.example.com:443")
+    assert !same_server_url("https://git.example.com", "https://other.example.com")
+    assert !same_server_url("https://git.example.com", "http://git.example.com")
+    assert !same_server_url("https://git.example.com/a", "https://git.example.com/b")
+    assert !same_server_url("https://git.example.com:8443", "https://git.example.com")
+}
+
+test "a redirect cannot take a credential or downgrade HTTPS" {
+    let .Some(site) = parse_url("https://git.example.com") else { assert false; return }
+    let .Some(other) = parse_url("https://other.example.com") else { assert false; return }
+    let .Some(plain) = parse_url("http://git.example.com") else { assert false; return }
+    assert (try check_redirect_allowed(site, plain, true, [])).is_err()
+    assert (try check_redirect_allowed(site, other, false, [("Authorization", "Bearer secret")])).is_err()
+}
+
+test "a prerelease or a lower numbered version is older" {
+    assert compare_versions("0.1.0-rc.1", "0.1.0") == -1
+    assert compare_versions("0.2.0", "0.10.0") == -1
+}
