@@ -26,6 +26,9 @@ pub service Desk {
     fn claim(r: bs.runners.Runner, claim: str, question: u64) -> Option<str> fails { bs.work.Failure };
     /// The job with this token, as long as it is running and may do anything at all.
     fn holder(secret: str) -> Option<bs.artifacts.Job> fails { bs.work.Failure };
+    /// The job with this token, as long as it is not over. For what its machine says about it, which goes on after somebody asked for its end:
+    /// the last lines, how the steps went, the result.
+    fn told_by(secret: str) -> Option<i64> fails { bs.work.Failure };
     /// Whether `secret` is the token of this job, also when the job is over.
     fn is_token_of(secret: str, job: i64) -> bool fails { bs.work.Failure };
     /// The next three answer whether the job is to end, and fail with `Conflict` if it is over.
@@ -56,6 +59,10 @@ pub layer Desk.Live: Desk needs { Waiting, bs.actions.Engine, bs.store.Bell, bs.
     fn holder(secret: str) -> Option<bs.artifacts.Job> fails { bs.work.Failure } {
         let .Some(id) = bs.values.from_accounts(try bs.identify.running_job(secret))? else { return .None }
         bs.work.first<bs.artifacts.Job>(sql"SELECT id, run_id AS run, repository_id AS repository, attempt FROM jobs WHERE id = $id")?
+    }
+    fn told_by(secret: str) -> Option<i64> fails { bs.work.Failure } {
+        let .Some(t) = bs.values.from_accounts(try bs.identify.job_with(secret))? else { return .None }
+        if bs.work.number(sql"SELECT count(*) FROM jobs WHERE id = ${t.job} AND state = 'running'")? > 0 { .Some(t.job) } else { .None }
     }
     fn is_token_of(secret: str, job: i64) -> bool fails { bs.work.Failure } {
         let found = bs.values.from_accounts(try bs.identify.job_with(secret))?

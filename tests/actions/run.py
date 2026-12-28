@@ -642,7 +642,10 @@ class Jobs(Case):
                 self.assertEqual(self.rows("SELECT count(*) FROM refs WHERE repository_id = ? AND name LIKE '%late'", repository), [(0,)])
                 # What the machine says of the job still counts, and nothing else does.
                 self.assertEqual(self.machine.call("POST", f"jobs/{job}/beat", {}, self.token), (200, {"cancel": True}))
-                self.assertEqual(self.machine.call("POST", f"jobs/{job}/finish", {"result": "failure", "lines": 0}, self.token)[0], 200)
+                last = {"first": 0, "lines": [[int(time.time() * 1000), 0, "tidied up"]]}
+                self.assertEqual(self.machine.call("POST", f"jobs/{job}/lines", last, self.token), (200, {"next": 1, "cancel": True}))
+                self.assertEqual(self.machine.call("POST", f"jobs/{job}/finish", {"result": "failure", "lines": 1}, self.token)[0], 200)
+                self.assertEqual(self.machine.call("POST", f"jobs/{job}/lines", {**last, "first": 1}, self.token)[0], 409)
                 self.assertEqual(self.rows("SELECT state, result FROM jobs WHERE id = ?", job), [("done", "cancelled")])
 
     def test_what_is_not_there_yet(self):
