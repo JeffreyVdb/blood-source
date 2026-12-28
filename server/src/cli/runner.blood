@@ -125,8 +125,15 @@ priv fn sentence(text: str) -> str {
     "$out."
 }
 
+/// How somebody starts this program again: sudo looks neither into the directory of a person nor into this one.
+priv fn own_path() -> str needs { Machine } {
+    let path = std.sys.Fs.read_link("/proc/self/exe") ?? ""
+    let is_found = ["/usr/bin/blood-source", "/usr/local/bin/blood-source"].any({ p => p == path })
+    if is_found || path == "" || path.contains(" ") { "blood-source" } else { safe(path) }
+}
+
 priv fn require_root(command: str) needs { Machine } fails { Problem } {
-    if !bs.runner.setup.is_root() { fail Problem { what: "Only root can do this.", next: "Run: sudo blood-source runner $command", exit: .NotAllowed } }
+    if !bs.runner.setup.is_root() { fail Problem { what: "Only root can do this.", next: "Run: sudo ${own_path()} runner $command", exit: .NotAllowed } }
 }
 
 /// Asks a person. Without one there has to be `--yes`.
@@ -177,7 +184,7 @@ priv fn set_up_runner(a: RunnerSetup) -> Exit needs { Machine } fails { Problem 
 
     let done = try make_runner(n, mut w, server, a.ca_file, code)
     if done is .Err(t) {
-        if !is_new { fail Problem { what: sentence(t.what), details: t.details.clone(), next: "${t.next}\nWhat was there is not removed. Run this again, or: sudo blood-source runner remove".trim().clone() } }
+        if !is_new { fail Problem { what: sentence(t.what), details: t.details.clone(), next: "${t.next}\nWhat was there is not removed. Run this again, or: sudo ${n.program()} runner remove".trim().clone() } }
         std.sys.Stdio.eprintln("That did not work. Taking everything back:")
         let _ = try bs.runner.setup.leave(n, server)
         let back = try bs.runner.setup.unbuild(n)
@@ -185,7 +192,7 @@ priv fn set_up_runner(a: RunnerSetup) -> Exit needs { Machine } fails { Problem 
         let next = t.next.clone()
         if back is .Err(b) {
             details.push("Not everything could be taken back: ${safe(b.what)}.")
-            next = "Remove the rest: sudo blood-source runner remove"
+            next = "Remove the rest: sudo ${own_path()} runner remove"
         } else if next == "" { next = "Everything was taken back. docs/RUNNERS.md explains what a runner needs." }
         fail Problem { what: sentence(t.what), details, next }
     }
@@ -279,7 +286,7 @@ priv fn wanted_of(a: RunnerSetup, server: Option<str>, n: bs.runner.setup.Names,
     if a.disk is .Some(t) {
         if bs.runner.setup.read_bytes(t) is .Some(v) {
             let whole = v / 1_048_576 * 1_048_576
-            if has_disk && whole != w.disk { bad.push("The disk for jobs has ${bs.runner.setup.size_text(w.disk)}, and setup cannot change that. To make it again, first run: sudo blood-source runner remove") }
+            if has_disk && whole != w.disk { bad.push("The disk for jobs has ${bs.runner.setup.size_text(w.disk)}, and setup cannot change that. To make it again, first run: sudo ${n.program()} runner remove") }
             w.disk = whole
         } else { bad.push("--disk has to be a size such as 60g.") }
     }
@@ -295,7 +302,7 @@ priv fn wanted_of(a: RunnerSetup, server: Option<str>, n: bs.runner.setup.Names,
     if server is .Some(address) {
         let site = read_site(address) ?? fail Problem { what: "${bs.system.quoted(address)} is no address of a server.", next: "Write it like https://git.example.com.", exit: .Misused }
         // The new one would see the secret with which the old one knows this machine.
-        if w.uuid != "" && w.server != site.text() { fail Problem { what: "This machine is a runner of ${w.server}.", next: "To change the server: sudo blood-source runner remove, then set it up again.", exit: .Misused } }
+        if w.uuid != "" && w.server != site.text() { fail Problem { what: "This machine is a runner of ${w.server}.", next: "To change the server: sudo ${n.program()} runner remove, then set it up again.", exit: .Misused } }
         w.server = site.text()
     }
     if w.server == "" { fail Problem { what: "It is not said which server this is for.", next: "Name it with --server https://git.example.com.", exit: .Misused } }
@@ -332,7 +339,7 @@ priv fn plan_words(n: bs.runner.setup.Names, w: bs.runner.setup.Wanted, is_new: 
         "start the service ${n.unit()}, now and with the machine",
     ] { out.push("\n  - $line") }
     if is_open { out.push("\n\nThe address begins with http://. Everybody on the way can read and change jobs and their secrets. Use https:// if the server has it.") }
-    out.push("\n\"sudo blood-source runner remove\" takes all of it back.")
+    out.push("\n\"sudo ${n.program()} runner remove\" takes all of it back.")
     out
 }
 

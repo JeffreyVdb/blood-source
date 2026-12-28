@@ -171,7 +171,7 @@ class Words(unittest.TestCase):
         for words in (["setup", "--yes"], ["remove", "--yes"], ["check"]):
             said = self.ask(*words, "--as-name", NAME)
             self.assertEqual(said.returncode, 5, said.stderr)
-            self.assertIn(f"sudo blood-source runner {words[0]}", said.stderr)
+            self.assertIn(f"sudo {BINARY.resolve()} runner {words[0]}", said.stderr)
 
     def test_help_names_what_people_type(self):
         said = self.ask("--help").stdout
