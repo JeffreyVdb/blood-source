@@ -114,7 +114,10 @@ pub fn settle(repository: i64, push: i64, changes: [bs.pushes.Change]) needs { s
 /// The work of [[LOST]].
 pub fn report_lost(w: bs.tasks.Work) -> bs.tasks.Outcome needs { sql.Db, std.sys.Clock } {
     match try look_up(std.num.parse_i64(w.subject) ?? 0) {
-        .Ok(.Some(r)) if r.lost_files > 0 => .Failed { reason: "The notes of the release ${r.tag} in the repository ${r.repository_id} name ${r.lost_files} files that were deleted for good before its tag was made." },
+        .Ok(.Some(r)) if r.lost_files > 0 => {
+            let files = if r.lost_files == 1 { "1 file that was" } else { "${r.lost_files} files that were" }
+            .Failed { reason: "The notes of the release ${r.tag} in the repository ${r.repository_id} name $files deleted for good before its tag was made." }
+        },
         .Ok(_) => .Done,
         .Err(e) => .Again { at: bs.tasks.next_try(w, 10_000), reason: "$e" },
     }

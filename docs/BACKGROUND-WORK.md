@@ -151,7 +151,8 @@ Much is deleted 30 days after nobody needed it any more, so that people can have
 | Objects that no ref leads to, refs that keep what was replaced, entries in the logs of refs | 30 days |
 | Deleted repositories, and what was kept of deleted accounts | 30 days |
 | Deleted issues, comments, reviews and their versions, and line comments | 30 days |
-| Attachments that were deleted, and those that nothing names | 30 days, and 7 |
+| Deleted releases | 30 days |
+| Attachments (including release files) that were deleted, and those that nothing names | 30 days, and 7 |
 | Files of Git LFS that nothing in Git points to, and large files that no repository has any more | [30 days for each](LARGE-FILES.md#the-store) |
 | Sessions, invitations that ended, the log of webhooks | 30 days |
 | Wrong passwords, and runners that nobody approved | 1 day |

@@ -116,6 +116,14 @@ test "a tag is only made for the release as it was when somebody chose the tag" 
                 // Whoever looks again gets what is there now.
                 let again = plan(.Some(2), bs.releases.Wanted { is_draft: .Some(false) })?
                 assert (again.content.tag.clone(), again.content.target.clone()) == ("v3", "dev")
+                // A rule changed since the draft was read holds for its new tag.
+                provide { bs.protection.Protections.Live } {
+                    let owner = bs.repositories.person(1)
+                    let rule = bs.protection.Protections.protect_tags(owner, 1, bs.protection.TagWish { pattern: .Some("v3") })?
+                    assert (try Pushes.publish(bob, 1, v(3, "a"), again)).err() == .Some(Failure.TagProtected { tag: "v3", why: .Create })
+                    assert waiting()? == 0 && bs.releases.Releases.get(bob, 1, 2)?.is_draft
+                    bs.protection.Protections.release_tags(owner, 1, rule.id)?
+                }
                 assert Pushes.publish(bob, 1, v(3, "a"), again)?.changes == [v(3, "a")]
                 assert bs.releases.Releases.get(bob, 1, 2)?.tag_target == object("a")
             }
@@ -156,6 +164,7 @@ test "a picture in notes that wait for their tag is kept, and one that is gone a
                 Pretend.break_next(path, "change")
                 assert (try Pushes.publish(bob, 1, v(2, "a"), p)).is_err() && uses()?.is_empty()
                 // It takes weeks, and the clean-up comes by every hour.
+                let _ = sql"UPDATE clock SET seen_at = ${bs.db.now()}, settled_at = 0".exec()?
                 let b = begun(2)?
                 let running = Underway.find(b.push) ?? fail Failure.NotUnderWay
                 assert try_announce(running, b.path, .None, [v(2, "a")], .Release(p))? is .None
@@ -176,7 +185,7 @@ test "a picture in notes that wait for their tag is kept, and one that is gone a
                 assert bs.releases.Releases.get(bob, 1, 1)?.lost_files == 1
                 assert bs.db.number(sql"SELECT count(*) FROM tasks WHERE kind = ${bs.releases.LOST} AND subject = '1'")? == 1
                 let w = bs.tasks.Work { id: 1, kind: bs.releases.LOST.clone(), subject: "1", step: "", attempt: 1 }
-                assert bs.releases.report_lost(w) is .Failed { reason } && reason.contains("v2") && reason.contains("1 files")
+                assert bs.releases.report_lost(w) is .Failed { reason } && reason.contains("v2") && reason.contains("1 file that was")
                 // Whoever writes the notes again has seen it.
                 assert bs.releases.Releases.save(bob, 1, .Some(1), bs.releases.Wanted { body: .Some("/attachments/$one") })? is .Done(r) && r.lost_files == 0
                 assert bs.releases.report_lost(w) == .Done

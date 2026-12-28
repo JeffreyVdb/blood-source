@@ -175,7 +175,7 @@ pub layer Releases.Live(l: bs.store.Layout, limits: bs.attachments.AssetLimits):
     fn undelete(who: bs.access.Subject, repository: i64, id: i64) -> Release fails { bs.work.Failure } { undelete_one(who, repository, id)? }
     fn deleted(who: bs.access.Subject, repository: i64, tag: str, page: bs.db.Page) -> bs.db.Listed<Release> fails { bs.work.Failure } {
         let _ = change_here(who, repository)?
-        let which = sql"r.repository_id = $repository AND r.purge_after > ${bs.db.now()} AND ($tag = '' OR r.tag = $tag)"
+        let which = sql"r.repository_id = $repository AND r.purge_after > ${bs.work.aged(GRACE)?} AND ($tag = '' OR r.tag = $tag)"
         let items = some(which, sql"r.deleted_at DESC, r.id DESC", page)?
         bs.db.Listed { items, total: bs.work.number(sql"SELECT count(*) FROM releases r WHERE $which")? }
     }

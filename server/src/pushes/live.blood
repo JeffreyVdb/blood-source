@@ -252,7 +252,7 @@ priv fn try_announce(running: Running, path: str, quarantine: Option<str>, wante
 
 /// Git took a while to say whether the rules allow the merge, and who may do it, what the rules say, or who approved
 /// can be another thing now.
-priv fn still_allowed(who: bs.access.Subject, repository: i64, m: Merge, said: bs.protection.Ruling) needs { sql.Db, std.sys.Clock } fails { Failure } {
+priv fn still_allowed(who: bs.access.Subject, repository: i64, m: Merge, said: bs.protection.Ruling) needs { sql.Db } fails { Failure } {
     let r = owned(who, repository)?
     match try bs.protection.check_again(who, r, m.issue, said, m.by_force) {
         .Ok(.Same) => (),

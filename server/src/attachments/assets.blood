@@ -160,13 +160,15 @@ pub fn rename_asset(release: i64, id: i64, name: str) -> Attachment needs { sql.
 /// It can come back for 30 days.
 pub fn delete_asset(release: i64, id: i64, by: i64) needs { sql.Db, std.sys.Clock } fails { Failure } {
     let now = bs.db.now()
-    let n = run(sql"UPDATE attachments AS a SET deleted_at = $now, deleted_by = $by, purge_after = ${now + DELETED_GRACE} WHERE ${is_asset_of(release, id)} AND deleted_at IS NULL")?
+    let from = bs.work.waits_from() catch { e => fail Failure.Work(e) }
+    let n = run(sql"UPDATE attachments AS a SET deleted_at = $now, deleted_by = $by, purge_after = ${from + DELETED_GRACE} WHERE ${is_asset_of(release, id)} AND deleted_at IS NULL")?
     if n == 0 { fail Failure.Work(.NotFound) }
 }
 
 /// Fails with `AssetExists` if another one has its name now.
 pub fn undelete_asset(release: i64, id: i64) -> Attachment needs { sql.Db, std.sys.Clock } fails { Failure } {
-    let .Some(a) = first<Attachment>(sql"${select()} WHERE ${is_asset_of(release, id)} AND a.purge_after > ${bs.db.now()}")? else { fail Failure.Work(.NotFound) }
+    let over = bs.work.aged(DELETED_GRACE) catch { e => fail Failure.Work(e) }
+    let .Some(a) = first<Attachment>(sql"${select()} WHERE ${is_asset_of(release, id)} AND a.purge_after > $over")? else { fail Failure.Work(.NotFound) }
     require_place(release, a.name, id)?
     let _ = run(sql"UPDATE attachments SET deleted_at = NULL, deleted_by = NULL, purge_after = NULL WHERE id = $id")?
     a
@@ -174,7 +176,8 @@ pub fn undelete_asset(release: i64, id: i64) -> Attachment needs { sql.Db, std.s
 
 /// The assets that somebody deleted and that can come back, the last one first.
 pub fn deleted_assets(release: i64, page: bs.db.Page) -> bs.db.Listed<Attachment> needs { sql.Db, std.sys.Clock } fails { Failure } {
-    let which = sql"a.purge_after > ${bs.db.now()} AND EXISTS (SELECT 1 FROM attachment_uses u WHERE u.attachment_id = a.id AND u.release_id = $release AND u.place = 'listed')"
+    let over = bs.work.aged(DELETED_GRACE) catch { e => fail Failure.Work(e) }
+    let which = sql"a.purge_after > $over AND EXISTS (SELECT 1 FROM attachment_uses u WHERE u.attachment_id = a.id AND u.release_id = $release AND u.place = 'listed')"
     let items = all<Attachment>(sql"${select()} WHERE $which ORDER BY a.deleted_at DESC, a.id DESC LIMIT ${page.size()} OFFSET ${page.offset()}")?
     bs.db.Listed { items, total: number(sql"SELECT count(*) FROM attachments a WHERE $which")? }
 }

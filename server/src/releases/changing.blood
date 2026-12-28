@@ -187,7 +187,7 @@ priv fn delete_one(who: bs.access.Subject, repository: i64, id: i64) needs { sql
         let by = change_here(who, repository)?
         let r = to_change(repository, id, .None)?
         let now = bs.db.now()
-        let _ = bs.work.run(sql"UPDATE releases SET deleted_at = $now, deleted_by = $by, purge_after = ${now + GRACE}, version = version + 1, updated_at = max(updated_at + 1, $now) WHERE id = $id")?
+        let _ = bs.work.run(sql"UPDATE releases SET deleted_at = $now, deleted_by = $by, purge_after = ${bs.work.waits_from()? + GRACE}, version = version + 1, updated_at = max(updated_at + 1, $now) WHERE id = $id")?
         if !r.is_draft { tell("deleted", repository, .Some(by), id, r.tag)? }
     } })?
 }
@@ -196,7 +196,7 @@ priv fn undelete_one(who: bs.access.Subject, repository: i64, id: i64) -> Releas
     bs.work.write({ tx => provide { sql.InTx(tx) } {
         let by = change_here(who, repository)?
         let now = bs.db.now()
-        let was = bs.work.first<Release>(sql"${select()} WHERE r.id = $id AND r.repository_id = $repository AND r.purge_after > $now")?
+        let was = bs.work.first<Release>(sql"${select()} WHERE r.id = $id AND r.repository_id = $repository AND r.purge_after > ${bs.work.aged(GRACE)?}")?
         let .Some(r) = move was else { fail bs.work.Failure.NotFound }
         require_free(repository, r.tag, .Some(id))?
         let _ = bs.work.run(sql"UPDATE releases SET deleted_at = NULL, deleted_by = NULL, purge_after = NULL, version = version + 1, updated_at = max(updated_at + 1, $now) WHERE id = $id")?
@@ -208,9 +208,5 @@ priv fn undelete_one(who: bs.access.Subject, repository: i64, id: i64) -> Releas
 /// Deletes for good what was deleted long enough ago. Its uses of files go with it, and nothing else: `bs.attachments` deletes a file
 /// later, if nothing uses it by then. Answers how many went.
 pub fn purge_expired() -> i64 needs { sql.Db, std.sys.Clock } fails { bs.accounts.Problem } {
-    let now = bs.db.now()
-    bs.work.run(sql"DELETE FROM releases WHERE purge_after <= $now") catch {
-        bs.work.Failure.Database(e) => fail bs.accounts.Problem.Database(e),
-        _ => fail bs.accounts.Problem.NotFound,
-    }
+    bs.db.run(sql"DELETE FROM releases WHERE purge_after <= ${bs.db.aged(GRACE)?}")?
 }
