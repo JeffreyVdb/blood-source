@@ -545,7 +545,8 @@ class Installed(Machine):
         with self.running("""
             set -- $(stat -f -c '%a %S' .)
             fallocate -l $(($1 * $2 - 16777216)) /large
-            cat /dev/zero > /workspace/rest || echo full
+            # A larger write can get ENOSPC while smaller writes still fit.
+            dd if=/dev/zero bs="$2" of=/workspace/rest || echo full
             while [ -e /workspace/wait ]; do sleep 0.1; done""") as job:
             self.assertTrue(self.server.wait(lambda: job.end or "full" in job.text().splitlines(), 60), job.text())
             self.assertIn("No space left on device", job.text())

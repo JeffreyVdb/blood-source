@@ -24,6 +24,8 @@ AssertPathIsSymbolicLink=!/var/lib/NAME/state/shm
 StartLimitIntervalSec=0
 
 [Service]
+# A successful start means the mounts are in place and the runner program has been executed.
+Type=exec
 User=NAME
 Group=NAME
 # "+" means root: has the rules loaded that keep jobs away from this machine. No rules, no start. Such a step has the root
