@@ -519,7 +519,7 @@ class Limits(Case):
 
 class ClockGoesBack(lfs.Clocked):
     def test_what_is_deleted_then_waits_as_long(self):
-        """The clock is weeks back for some seconds, and right again before the server looks at it once more."""
+        """Even a server that starts with its clock weeks behind remembers when waits can begin."""
         w = self.world(config="")
         for name in ("tool", "gone"):
             w.create(name, private=False)
@@ -535,27 +535,36 @@ class ClockGoesBack(lfs.Clocked):
         text = json.dumps({"path": "b", "side": "new", "first": 1, "body": "Three"})
         self.assertEqual(w.call("POST", f"{OWN}/pulls/1/conversations", text, "bob", headers={"Content-Type": "application/json"})[0], 201)
         [(line,)] = w.query("SELECT id FROM line_comments")
-        # The next look is a minute after the start.
+
+        def kept():
+            repo = w.readable(w.ask("bob", "GET", ONE)["id"])
+            return set(w.git(None, f"--git-dir={repo}", "for-each-ref", "--format=%(refname)", "refs/blood-source/kept/").stdout.split())
+
+        before = kept()
         w.server.stop()
         w.change("DELETE FROM attachment_uses WHERE attachment_id = ?", files[1])
         w.change("UPDATE attachments SET created_at = 1 WHERE id = ?", files[1])
+        # Starting the server forces a look at the wrong time before the first deletion.
+        [(seen,)] = w.query("SELECT seen_at FROM clock")
+        self.clock.write_text(f"={seen - 40 * DAY}")
         w.start(BS_TEST_CLOCK=str(self.clock))
-        self.clock.write_text(str(-40 * DAY))
         for path in (f"{ONE}/issues/comments/{comment}", f"{ONE}/issues/2/assets/{files[0]}", f"{ONE}/issues/3", f"{ONE}/branches/lost", "repos/bob/gone"):
             w.ask("bob", "DELETE", path, None, 204)
         self.assertEqual(w.call("DELETE", f"{OWN}/pulls/1/line-comments/{line}", None, "bob")[0], 204)
         w.ask("ada", "DELETE", "admin/users/carol", None, 204)
         w.run_task("attachments")
-        self.clock.write_text("0")
-        self.assertEqual(w.query("SELECT settled_at FROM clock"), [(0,)], "the server looked at the clock meanwhile")
-        soon = (time.time() + 29 * 86_400) * 1000
+        w.server.kill()
+        self.clock.write_text(f"={seen}")
+        w.start(BS_TEST_CLOCK=str(self.clock))
+        w.run_task("cleanup")
+        w.run_task("attachments")
         for table in ("repositories", "issues", "timeline", "line_comments", "attachments", "deleted_accounts"):
             [(count, first)] = w.query(f"SELECT count(*), min(purge_after) FROM {table} WHERE purge_after IS NOT NULL")
-            self.assertTrue(count == 1 and first > soon, (table, count, first))
+            self.assertTrue(count == 1 and first == seen + 30 * DAY, (table, count, first))
         [(count, first)] = w.query("SELECT count(*), min(unused_since) FROM attachments WHERE unused_since IS NOT NULL")
-        self.assertTrue(count == 1 and first > soon - 30 * DAY, (count, first))
-        kept = w.git(None, f"--git-dir={w.readable(w.ask('bob', 'GET', ONE)['id'])}", "for-each-ref", "--format=%(refname)", "refs/blood-source/kept/").stdout.split()
-        self.assertTrue(kept and all(int(name.split("/")[-1].split("-")[0]) > soon - 30 * DAY for name in kept), kept)
+        self.assertTrue(count == 1 and first == seen, (count, first))
+        added = kept() - before
+        self.assertTrue(added and all(int(name.split("/")[-1].split("-")[0]) == seen for name in added), added)
 
 
 class Bodies(Case):

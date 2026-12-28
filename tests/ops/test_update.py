@@ -134,7 +134,7 @@ def deleting_waits_after_an_update_only_if_the_server_was_off():
                 kills += killed(["migrate", "--data", data], n * 0.004)
             ops.run("migrate", "--data", data)
             with h.copy_of(data) as db:
-                assert db.execute("SELECT * FROM clock").fetchall() == [(1, last or 0, 0)]
+                assert db.execute("SELECT * FROM clock").fetchall() == [(1, last or 0, 0, 0)]
             ops.run("maintenance", "run", "--data", data)
             with h.copy_of(data) as db:
                 [(seen, settled)] = db.execute("SELECT seen_at, settled_at FROM clock").fetchall()

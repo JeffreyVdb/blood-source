@@ -141,7 +141,7 @@ Much is deleted 30 days after nobody needed it any more, so that people can have
 - **If the clock goes back,** things only wait longer.
 - **A number in the table that is no time** ends no wait: everything begins to wait anew.
 - **A new installation begins with that wait.** So does an upgrade to this version, unless the schedules say that the server ran until less than a day before it. Then the clock counts as right.
-- **A wait begins at the last look at the clock if the clock says less than that** (`bs.db.waits_from`), so what is deleted while the clock is back waits as long as everything else. That holds for what people can have back, for refs that keep what was replaced, for files that nothing uses, and for artifacts and logs of jobs. The other rows of this table go by the date that was written down.
+- **A wait begins no earlier than the time last written down before the clock went back** (`bs.db.waits_from`). The server remembers that time across restarts, separately from the lower reading it needs to detect a jump back to the right time. If even the last jump is more than a day in the future, the server starts over. The hourly record can be up to an hour behind. That holds for what people can have back, for refs that keep what was replaced, for files that nothing uses, and for artifacts and logs of jobs. The other rows of this table go by the date that was written down.
 - Whatever waits can be brought back for as long as it is there, also after its date.
 
 | By this rule | Wait |

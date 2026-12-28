@@ -22,14 +22,14 @@ pub const JUMP: i64 = DAY
 priv const NOTED: i64 = 3_600_000
 
 @derive(Copy, Eq, Show, sql.Row)
-priv struct Seen { seen_at: i64, settled_at: i64 }
+priv struct Seen { seen_at: i64, settled_at: i64, wait_from: i64 = 0 }
 
 /// Whether a number can be a time that a clock said: from 1970 to the year 9999. Another one says nothing, and deletes nothing.
 priv fn is_a_time(at: i64) -> bool { at >= 0 && at < 253_402_300_800_000 }
 
 /// Since when the clock went on without a jump.
 priv fn settled(s: Seen, now: i64) -> i64 {
-    if !is_a_time(s.seen_at) || !is_a_time(s.settled_at) || s.settled_at > now || std.i64.saturating_sub(now, s.seen_at) > JUMP { now } else { s.settled_at }
+    if !is_a_time(s.seen_at) || !is_a_time(s.settled_at) || !is_a_time(s.wait_from) || s.settled_at > now || std.i64.saturating_sub(now, s.seen_at) > JUMP { now } else { s.settled_at }
 }
 
 /// Two clocks at one moment.
@@ -63,12 +63,12 @@ pub fn aged(grace: i64) -> i64 needs { sql.Db, std.sys.Clock } fails { bs.accoun
 /// As [[aged]], for services with failures of their own.
 pub fn aged_or_error(grace: i64) -> i64 needs { sql.Db, std.sys.Clock } fails { sql.Error } {
     let at = now()
-    let .Some(s) = sql"SELECT seen_at, settled_at FROM clock WHERE id = 1".query_opt<Seen>()? else { return 0 }
+    let .Some(s) = sql"SELECT seen_at, settled_at, wait_from FROM clock WHERE id = 1".query_opt<Seen>()? else { return 0 }
     aged_at(s, at, grace)
 }
 
-/// When a wait begins: now, or the last look at the clock if that was later. The clock can be back for less than the minute between
-/// two looks, and then no look sees a jump. A look is written down once an hour, so a wait can be shorter by that much.
+/// When a wait begins: now, or the latest time written down before the clock went back. It can come right between two looks
+/// or across a restart, without a detectable jump. A look is written down once an hour, so a wait can be shorter by that much.
 pub fn waits_from() -> i64 needs { sql.Db, std.sys.Clock } fails { bs.accounts.Problem } {
     waits_from_or_error() catch { e => fail bs.accounts.Problem.Database(e) }
 }
@@ -76,8 +76,12 @@ pub fn waits_from() -> i64 needs { sql.Db, std.sys.Clock } fails { bs.accounts.P
 /// As [[waits_from]], for services with failures of their own.
 pub fn waits_from_or_error() -> i64 needs { sql.Db, std.sys.Clock } fails { sql.Error } {
     let at = now()
-    let .Some(s) = sql"SELECT seen_at, settled_at FROM clock WHERE id = 1".query_opt<Seen>()? else { return at }
-    if is_a_time(s.seen_at) { std.num.max(at, s.seen_at) } else { at }
+    let .Some(s) = sql"SELECT seen_at, settled_at, wait_from FROM clock WHERE id = 1".query_opt<Seen>()? else { return at }
+    std.num.max(at, last_seen(s))
+}
+
+priv fn last_seen(s: Seen) -> i64 {
+    std.num.max(if is_a_time(s.seen_at) { s.seen_at } else { 0 }, if is_a_time(s.wait_from) { s.wait_from } else { 0 })
 }
 
 priv fn aged_at(s: Seen, now: i64, grace: i64) -> i64 { if std.i64.saturating_sub(now, settled(s, now)) >= grace { now } else { 0 } }
@@ -87,10 +91,15 @@ priv fn aged_at(s: Seen, now: i64, grace: i64) -> i64 { if std.i64.saturating_su
 /// the last jump, or 0 if nobody knows.
 pub fn look_at_clock(ahead: i64) -> Option<i64> needs { sql.Db, std.sys.Clock } fails { bs.accounts.Problem } {
     let at = now()
-    let .Some(s) = first<Seen>(sql"SELECT seen_at, settled_at FROM clock WHERE id = 1")? else { return .None }
+    let .Some(s) = first<Seen>(sql"SELECT seen_at, settled_at, wait_from FROM clock WHERE id = 1")? else { return .None }
     let since = if ahead > AHEAD { at } else { settled(s, at) }
     if since == s.settled_at && at >= s.seen_at && std.i64.saturating_sub(at, s.seen_at) < NOTED { return .None }
-    let _ = run(sql"UPDATE clock SET seen_at = $at, settled_at = $since WHERE id = 1")?
+    // Keep the earlier, higher reading for new waits. We still need the lower one to see a jump when the clock comes right.
+    let last = last_seen(s)
+    // If even the start of this period is more than a day in the future, begin again. Otherwise a single jump to the year
+    // 9999 would keep every new deletion until then. Returning there would itself be a jump, even across a restart.
+    let from = if last > at && std.i64.saturating_sub(s.settled_at, at) <= JUMP { last } else { 0 }
+    let _ = run(sql"UPDATE clock SET seen_at = $at, settled_at = $since, wait_from = $from WHERE id = 1")?
     // A new installation has nothing to compare with.
     let off = std.i64.saturating_sub(at, s.seen_at)
     if off > JUMP && s.seen_at > 0 { .Some(off) } else if ahead > AHEAD { .Some(ahead) } else { .None }
