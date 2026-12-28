@@ -198,27 +198,32 @@ class Avatars(lfs.Case):
         self.assertEqual(size_of(self.say(None, "GET", "avatars/carol")), ("png", 96, 96))
 
     def test_room_for_another_person(self):
-        # Both send enough to get an upload worker. One has to give way before either finishes.
+        # Four people are still sending. A second request by each has to give way, and a fifth person can finish.
+        self.w.add_person("erin")
         data = coded(png(200, 200)).encode() + b" " * 150_000
-        links = []
-        for _ in range(2):
-            link = socket.create_connection(self.w.server.address.split(":"), timeout=15)
-            self.addCleanup(link.close)
-            links.append(link)
-            head = (f"POST /{API}/user/avatar HTTP/1.1\r\nHost: a\r\nAuthorization: Bearer {self.w.tokens['bob']}\r\n"
-                    f"Content-Type: application/json\r\nContent-Length: {len(data)}\r\n\r\n")
-            link.sendall(head.encode() + data[:100_000])
-        ready, _, _ = select.select(links, [], [], 15)
-        self.assertEqual(len(ready), 1)
-        refused = http.client.HTTPResponse(ready[0])
-        refused.begin()
-        self.assertEqual(refused.status, 503)
-        self.put("carol", "user", png(300, 300))
-        links.remove(ready[0])
-        links[0].sendall(data[100_000:])
-        saved = http.client.HTTPResponse(links[0])
-        saved.begin()
-        self.assertEqual(saved.status, 204)
+        sending = []
+        for who in PEOPLE:
+            links = []
+            for _ in range(2):
+                link = socket.create_connection(self.w.server.address.split(":"), timeout=15)
+                self.addCleanup(link.close)
+                links.append(link)
+                head = (f"POST /{API}/user/avatar HTTP/1.1\r\nHost: a\r\nAuthorization: Bearer {self.w.tokens[who]}\r\n"
+                        f"Content-Type: application/json\r\nContent-Length: {len(data)}\r\n\r\n")
+                link.sendall(head.encode() + data[:100_000])
+            ready, _, _ = select.select(links, [], [], 15)
+            self.assertEqual(len(ready), 1)
+            refused = http.client.HTTPResponse(ready[0])
+            refused.begin()
+            self.assertEqual(refused.status, 503)
+            links.remove(ready[0])
+            sending.append(links[0])
+        self.put("erin", "user", png(300, 300))
+        for link in sending:
+            link.sendall(data[100_000:])
+            saved = http.client.HTTPResponse(link)
+            saved.begin()
+            self.assertEqual(saved.status, 204)
 
     def test_many_at_once(self):
         """Busy uploads can be tried again once a decoder is free."""

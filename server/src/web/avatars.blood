@@ -71,13 +71,13 @@ priv fn change(mut call: httpd.Call, who: bs.access.Subject, of: bs.avatars.Of, 
     bs.web.from_work(try bs.avatars.Avatars.check(who, of))?
     if sets {
         let account = who.account_id() ?? fail bs.web.missing()
-        // The first pass checks before waiting for a worker. The second holds the place until the picture is stored.
-        if !bs.avatars.Pictures.available(account) { fail busy() }
         call.limit_body(.Some(MOST_IN_REQUEST))
+        call.limit_body_time(bs.avatars.BODY_MS)?
+        let request = call.serial()
+        if !bs.avatars.Pictures.begin(account, request, std.sys.Clock.now()) { fail busy() }
         call.move_to(.Upload)?
-        if !bs.avatars.Pictures.begin(account) { fail busy() }
-        defer bs.avatars.Pictures.end(account)
-        let picture = made_of(mut call)?
+        defer bs.avatars.Pictures.end(request)
+        let picture = made_of(call.read_all(MOST_IN_REQUEST)?)?
         bs.web.from_work(try bs.avatars.Avatars.set(who, of, picture))?
     } else { bs.web.from_work(try bs.avatars.Avatars.remove(who, of))? }
     bs.web.reply_nothing(mut call)?
@@ -95,8 +95,10 @@ priv fn decoded(move sent: Sent) -> Vec<u8> fails { bs.web.Refusal } {
 }
 
 /// A picture of our own of what is in the body. That itself goes nowhere.
-priv fn made_of(mut call: httpd.Call) -> Vec<u8> needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal } {
-    let bytes = decoded(bs.web.read_large_json<Sent>(mut call, MOST_IN_REQUEST)?)?
+priv fn made_of(move body: std.bytes.Bytes) -> Vec<u8> needs { bs.web.Services } fails { bs.web.Refusal } {
+    if !bs.avatars.Pictures.enter_decoder() { fail busy() }
+    defer bs.avatars.Pictures.leave_decoder()
+    let bytes = decoded(bs.web.decode_json<Sent>(move body)?)?
     if bytes.len() > bs.avatars.MOST_UPLOAD { fail bs.web.refuse(413, .TooLargePicture { most: bs.avatars.MOST_UPLOAD }) }
     let picture = bs.browse.picture_of(bytes) ?? fail bs.web.refuse(422, .NotAPicture)
     if picture.format == "AVIF" { fail bs.web.refuse(422, .NotAPicture) }
@@ -137,7 +139,9 @@ priv fn send(mut call: httpd.Call, of: bs.avatars.Of, is_private: bool, cell: Op
     } else {
         let which = cell ?? fail bs.web.missing()
         if bs.web.is_known(mut call, "cell-1-$which")? { return }
-        bs.avatars.Pictures.fallback(which)
+        let made = bs.avatars.Pictures.fallback(which)
+        if made.is_empty() { fail busy() }
+        move made
     }
     let _ = call.set_header("Content-Security-Policy", bs.web.NOTHING_RUNS)
     let is_png = bytes.len() > 0 && bytes[0] == 0x89

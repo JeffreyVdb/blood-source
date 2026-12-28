@@ -446,6 +446,8 @@ pub layer Site(db: bs.store.Handle, setup: Setup): httpd.Site needs {
     }
 
     fn finished(call: httpd.Call, done: httpd.Done) {
+        // A picture upload can end before its second pass, while the poller waits for the body.
+        if call.method() == .Post && call.route_view().ends_with("/avatar") { bs.avatars.Pictures.end(call.serial()) }
         log_request(call, done)
         provide { bs.store.WriterOf(db) } {
             if bs.store.Writer.stopped() is .Some(reason) {
