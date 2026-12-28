@@ -1,0 +1,96 @@
+/// How pages are called, and the files they are in. docs/WIKI.md has the rules with examples.
+///
+/// The names of the files are those that Forgejo and Gitea write, found out with running servers, so that a clone of one of
+/// their wikis works here and the other way round.
+namespace bs.wiki
+
+/// What every page ends with. Other files are no pages: pictures, and what pages link to.
+pub const ENDING: str = ".md"
+/// Behind the name of a file whose `-` are meant as they are, and are no blanks.
+priv const AS_IT_IS: str = ".-"
+
+/// Beside the text of every page, and below it. Both can have pages of any kind.
+pub const SIDEBAR: str = "_Sidebar"
+pub const FOOTER: str = "_Footer"
+/// What `/{owner}/{repo}/wiki` shows.
+pub const HOME: str = "Home"
+
+/// The names that addresses of the interface need, also at Forgejo and Gitea.
+priv const RESERVED: [str; 3] = ["_pages", "_new", "raw"]
+
+/// The longest name of a file on every system that somebody could clone to.
+priv const MOST_FILE: u64 = 255
+
+/// What is wrong with a title.
+@derive(Copy, Eq, Show)
+pub enum BadTitle {
+    Empty,
+    TooLong,
+    /// Has characters that cannot be seen, or is made of dots only.
+    Odd,
+    Reserved,
+}
+
+/// The title without blanks at its ends.
+pub fn checked(title: str) -> str fails { BadTitle } {
+    let t = title.trim().clone()
+    if t == "" { fail BadTitle.Empty }
+    if RESERVED.any({ r => r == std.text.ascii_lower_str(t) }) { fail BadTitle.Reserved }
+    let has_letter = false
+    for c in std.text.chars(t) {
+        // Marks that turn the direction of a text around could make one title look like another.
+        if c < ' ' || c == 127 || (c >= 0x80 && c < 0xa0) || (c >= 0x202a && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069) || c == 0xfffd { fail BadTitle.Odd }
+        if c != '.' && c != ' ' && c != '/' { has_letter = true }
+    }
+    if !has_letter { fail BadTitle.Odd }
+    if file_of(t).len() > MOST_FILE { fail BadTitle.TooLong }
+    t
+}
+
+/// The name of the file of a page: `My Page` is in `My-Page.md`, `a-b` in `a-b.-.md`, and `sub/page` in `sub%2Fpage.md`.
+pub fn file_of(title: str) -> str { "${stem_of(title, true)}$ENDING" }
+
+/// How the address of a page calls it, without its percent signs. `sub/page` stays readable there.
+pub fn link_of(title: str) -> str { stem_of(title, false) }
+
+priv fn stem_of(title: str, is_file: bool) -> str {
+    // A `-` in a title would come back as a blank, and `.md` would be taken off. So such a title stays as it is.
+    let is_literal = title.contains("-") || title.ends_with(ENDING) || title.ends_with(AS_IT_IS)
+    let out = std.bytes.Bytes.new()
+    for i in 0..title.len() {
+        let c = title.byte(i)
+        if c == ' ' { out.push_byte(if is_literal { ' ' } else { '-' }) }
+        else if !is_file || std.text.is_ascii_alnum(c) || c == '-' || c == '_' || c == '.' || c == '~' { out.push_byte(c) }
+        else { out.push_byte('%'); out.push_hex(c.to_u64(), 2, .Upper) }
+    }
+    if is_literal { out.push_str(AS_IT_IS) }
+    out.into_str_lossy()
+}
+
+/// The title of the page in a file at the top of a wiki, or `None` if it is no page. Every file that ends with `.md` is
+/// one, whoever made it.
+pub fn title_of(file: str) -> Option<str> {
+    if file.len() <= ENDING.len() || !file.ends_with(ENDING) { return .None }
+    // slice: what goes are letters of ASCII, and so below.
+    .Some(title_in(file[0..file.len() - ENDING.len()]))
+}
+
+/// The title that a file without its ending has, or an address.
+pub fn title_in(stem: str) -> str {
+    let is_literal = stem.len() > AS_IT_IS.len() && stem.ends_with(AS_IT_IS)
+    // slice: see above.
+    let s = if is_literal { stem[0..stem.len() - AS_IT_IS.len()].clone() } else { stem.clone() }
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let i: u64 = 0
+    while i < s.len() {
+        let c = s.byte(i)
+        if c == '%' && i + 2 < s.len() && std.enc.hex_nibble(s.byte(i + 1)) is .Some(high) && std.enc.hex_nibble(s.byte(i + 2)) is .Some(low) {
+            out.push_byte(high * 16 + low)
+            i += 3
+            continue
+        }
+        out.push_byte(if c == '+' || (c == '-' && !is_literal) { ' ' } else { c })
+        i += 1
+    }
+    out.into_str_lossy()
+}

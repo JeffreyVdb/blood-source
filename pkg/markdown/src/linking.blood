@@ -117,6 +117,8 @@ pub fn boxes_of(source: str) -> Vec<bool> {
 priv struct Linking {
     /// Off for files, whose output has none of this.
     priv is_on: bool = false
+    /// The wiki that the text is in, if it is in one.
+    priv wiki: Option<Place> = .None
     priv site: str = ""
     priv targets: std.Map<str, Target> = std.Map.new()
     /// Text that was not written yet. `md` gives it in pieces, and a reference can lie across two.
@@ -131,7 +133,7 @@ priv struct Linking {
 
 /// Whether text at this place can have references: not in code, and not in a link.
 priv fn may_link(p: Page) -> bool {
-    if !p.linking.is_on || p.links > 0 { return false }
+    if (!p.linking.is_on && p.linking.wiki is .None) || p.links > 0 { return false }
     for o in p.open { if o.el is .Code | .Pre | .Kbd | .Samp | .Tt { return false } }
     true
 }
@@ -144,7 +146,22 @@ priv fn flush(mut p: Page) {
     p.linking.waiting.clear()
     let s = text.view_of()
     let done: u64 = 0
-    while next_token(s, done) is .Some(t) {
+    if p.linking.wiki.clone() is .Some(place) {
+        while next_wiki_link(s, done) is .Some((from, to)) {
+            put_references(mut p, s[done..from])
+            // slice: bytes, between the two brackets at each end.
+            if !put_wiki_link(mut p, place, s[from + 2..to - 2]) { put_references(mut p, s[from..to]) }
+            done = to
+        }
+    }
+    put_references(mut p, s[done..s.len])
+    p.linking.closing_at = if is_closing(s, s.len) { p.out.len() } else { 0 }
+    if p.out.len() > p.most { p.full = true }
+}
+
+priv fn put_references(mut p: Page, s: [u8]) {
+    let done: u64 = 0
+    while p.linking.is_on && next_token(s, done) is .Some(t) {
         put_escaped(s[done..t.from], mut p.out)
         let word = std.text.from_utf8_lossy(s[t.from..t.to])
         notice(mut p, t.kind, word, t.closes)
@@ -154,8 +171,6 @@ priv fn flush(mut p: Page) {
         done = t.to
     }
     put_escaped(s[done..s.len], mut p.out)
-    p.linking.closing_at = if is_closing(s, s.len) { p.out.len() } else { 0 }
-    if p.out.len() > p.most { p.full = true }
 }
 
 priv fn put_target(mut out: std.bytes.Bytes, kind: Kind, href: str, title: str, shown: str) {

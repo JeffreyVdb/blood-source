@@ -60,6 +60,7 @@ bad-merge-style {} The usual way to merge can be merge, rebase, rebase-merge, sq
 bad-object-format {} The object format can be sha1 or sha256.
 bad-operation {} An operation can be create, update or delete.
 bad-order {} This is not one of the documented orders, such as name, newest or recentupdate.
+bad-page-title {} A page needs a title of letters, digits or signs, on one line and without anything that nobody can see.
 bad-password {} A password needs at least 12 characters, and at most 1024 bytes.
 bad-path {} No file can have this path.
 bad-pattern {} This is neither the name of a branch nor a pattern for branches. * stands for anything but /, and ** for anything. The characters ? [ ] { } and \ are not allowed.
@@ -104,6 +105,7 @@ bad-webhook-secret {"most":1000} The secret of a webhook can have at most 1000 b
 bad-webhook-url {"most":2048} The address of a webhook has to begin with https:// or http://, with at most 2048 characters, only plain letters, digits and signs, and without a user name, a password or a #.
 bad-website {"of":"account"} The website has to begin with https:// or http://, with at most 255 characters and no spaces.
 bad-website {"of":"repository"} The website has to begin with http:// or https://.
+bad-wiki-address {"most":1024} The address of a wiki elsewhere has to begin with https:// or http://, with at most 1024 bytes, no spaces and no name before an @.
 bad-year {} The year has to be a number from 1970 to 2099.
 base-private {} The base is private, and more people can read the repository of the branch. They would see its commits, so nothing was copied.
 body-too-large {"most":65536} The request body is larger than the 65536-byte limit.
@@ -168,6 +170,7 @@ log-complete {} The log of this job is complete, so nothing can be added.
 log-full {} The log of this job has reached its largest size.
 log-gap {"want":120} Lines are missing before these. Continue with line 120.
 log-gone {} This log has expired and was deleted.
+long-page-title {} This title is too long for the name of a file. Shorten it. Letters outside a to z need more room.
 may-not-merge {} The rules of the base branch do not let you merge into it.
 merge-asked {} This merge request is set to merge by itself already.
 merge-behind {} The base branch has new commits. Update the branch of this merge request first.
@@ -230,6 +233,7 @@ no-such-file {} There is no such file.
 no-such-label {} There is no such label here.
 no-such-lock {} There is no such lock. Somebody may have removed it already.
 no-such-milestone {} There is no such milestone here.
+no-such-page {} This wiki has no such page.
 no-such-secret {} There is no such secret here.
 no-such-variable {} There is no such variable here.
 no-sudo {} Acting for others with sudo is not possible here. Use a token of that account.
@@ -256,7 +260,7 @@ not-possible-yet {"what":"creation-limits"} Blood Source does not have limits on
 not-possible-yet {"what":"dependencies"} Blood Source does not have dependencies between issues yet.
 not-possible-yet {"what":"issue-branches"} Blood Source does not have branches that belong to issues yet.
 not-possible-yet {"what":"merge-update-off"} Blood Source does not have a way to forbid updating by merge yet.
-not-possible-yet {"what":"other-trackers"} Blood Source does not have external trackers and wikis yet.
+not-possible-yet {"what":"other-trackers"} Blood Source does not have external trackers yet.
 not-possible-yet {"what":"own-times"} Blood Source does not have times that a client chooses yet.
 not-possible-yet {"what":"projects"} Blood Source does not have projects yet.
 not-possible-yet {"what":"several-boards"} Blood Source does not have more than one board for a repository yet.
@@ -288,6 +292,7 @@ outdated {"what":"file"} The file has changed: its sha is another one now. Look 
 outdated {"what":"line-comment"} Somebody changed the comment in the meantime. Look at it again and retry.
 outdated {"what":"merge-head"} Somebody pushed to the branch of this merge request. Look at it again and retry.
 outdated {"what":"merge-request"} The merge request has changed in the meantime. Look at it again and retry.
+outdated {"what":"page"} Somebody else has changed this page. Look at it again and retry.
 outdated {"what":"ref"} The branch or tag has changed in the meantime. Look at it again and retry.
 outdated {"what":"review"} Somebody changed the review in the meantime. Look at it again and retry.
 outdated {"what":"text"} Somebody else has changed the text. Look at it again and retry.
@@ -295,6 +300,8 @@ own-fetchexclude {"patterns":"a"} The file .lfsconfig already says what clones l
 own-fork {} A fork cannot belong to the same account as the original. To work on your own repository, make a branch.
 own-merge-request {} Nobody approves or asks for changes on their own merge request. An agent counts as the person it belongs to.
 owns-repositories {"count":3} The account still owns 3 repositories, counting deleted ones that can be restored. Transfer them first.
+page-exists {} A wiki page already exists with this title.
+page-too-large {"most":1048576} A page can have at most 1.0 MB here. Larger ones can be pushed with Git.
 path-missing {} The parameter path has to name a file.
 person-deleted {} The person this agent belongs to is deleted. Bring that person back first.
 primary-email {} This is the main address. Make another one the main address first.
@@ -313,6 +320,7 @@ repository-archived {} The repository is archived. Unarchive it first.
 repository-empty {} The repository is empty.
 repository-renamed {} The repository has another name now.
 request-too-slow {} The request took too long to arrive.
+reserved-page-title {} The wiki itself uses this name. Choose another title.
 review-empty {} Write something, or comment on a line. Only an approval can do without.
 review-stays {} A submitted review cannot be deleted. It can be dismissed.
 review-submitted {} This review was submitted already.
@@ -390,7 +398,7 @@ took-too-long {} This took too long. Ask for less at once, or try again.
 update-method-off {} Updating by rebase is not allowed here, so it cannot be offered first.
 usual-method-off {} The way to merge that is offered first has to be one that is allowed.
 values-full {"most":1048576} All secrets and variables here can have at most 1048576 bytes together. Delete or shorten one first.
-webhook-event-unknown {"event":"wiki"} Blood Source has no event wiki, so nothing was saved. Leave it out.
+webhook-event-unknown {"event":"release"} Blood Source has no event release, so nothing was saved. Leave it out.
 webhook-internal {"host":"localhost"} localhost leads to an internal address, and webhooks may not go there. An administrator can allow it with webhooks.allowed_hosts.
 webhook-kind-unknown {"kind":"telegram"} Blood Source has no webhooks of the type telegram. It has forgejo, gitea and gogs.
 webhook-nothing-to-test {} There is no repository yet that this webhook would hear of, so there is nothing to test it with.

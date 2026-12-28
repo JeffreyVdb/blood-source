@@ -21,7 +21,8 @@ priv fn openers() -> Vec<(str, Vec<str>)> {
             "POST /merge-upstream", "PAGE /pulls", "PAGE /pulls/{index}", "PAGE /pulls/{index}/commits", "PAGE /pulls/{index}/files", "GET /raw/{filepath}",
             "GET /raw/{kind}/{rest}", "GET /refs", "PAGE /src/{kind}/{rest}", "GET /stargazers", "GET /subscribers", "GET /subscription", "GET /sync_fork",
             "POST /sync_fork", "GET /sync_fork/{branch}", "POST /sync_fork/{branch}", "GET /tags", "PAGE /tags", "POST /tags", "DELETE /tags/{tag}",
-            "GET /tags/{tag}", "GET /topics",
+            "GET /tags/{tag}", "GET /topics", "PAGE /wiki", "PAGE /wiki/{rest}", "POST /wiki/new", "DELETE /wiki/page/{pageName}", "GET /wiki/page/{pageName}",
+            "PATCH /wiki/page/{pageName}", "GET /wiki/pages", "GET /wiki/raw/{filepath}", "POST /wiki/rendered", "GET /wiki/revisions/{pageName}",
         ]),
         // Checks.
         ("statuses", [
@@ -117,6 +118,7 @@ priv fn openers() -> Vec<(str, Vec<str>)> {
             "POST /large-files/setup", "DELETE /large-files/unused", "GET /runners", "POST /runners/codes", "DELETE /runners/{id}", "GET /runners/{id}",
             "PATCH /runners/{id}", "POST /runners/{id}/approve", "POST /runners/{id}/refuse", "PAGE /settings", "PAGE /settings/hooks/{id}",
             "PAGE /settings/hooks/{id}/deliveries/{uuid}", "PAGE /settings/{section}", "POST /transfer",
+            "DELETE /wiki", "GET /deleted-wikis", "POST /deleted-wikis/{id}/undelete",
         ]),
     ]
 }
@@ -159,7 +161,7 @@ priv fn check_words(t: Town, part: u64, of: u64) needs { Machine } fails { bs.ac
         if lines[0] == "" { continue }
         let mine = send(t, only, method, place, body)?
         if is_reading(r) && mine.status == 403 { wrong.push("$name does not open with ${std.json.encode(lines[0])}") }
-        if !is_reading(r) && mine.status < 400 && name != "POST /rendered" { wrong.push("$name answers ${mine.status} to a job that only reads") }
+        if !is_reading(r) && mine.status < 400 && !name.ends_with("/rendered") { wrong.push("$name answers ${mine.status} to a job that only reads") }
     }
     if !wrong.is_empty() { std.test.fail_msg(std.text.join(wrong, "\n")) }
     assert wrong.is_empty()

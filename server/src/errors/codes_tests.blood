@@ -24,6 +24,7 @@ priv fn samples() -> Vec<Code> {
         .BadYear, .NoSuchBranch, .NoDefaultBranch, .BadBranchName, .BadTagName, .BadRefName, .BranchExists, .TagExists,
         .NewBranchExists, .BranchInTheWay, .TagInTheWay, .DefaultBranchStays, .ReservedRef, .RefTwice, .RefBusy,
         .Undecided, .AmbiguousId, .Unrelated, .WrongKind, .NoAnnotatedTag, .NoMergePatch, .BadRefKind, .BadArchive,
+        .NoSuchPage, .PageExists, .BadPageTitle, .LongPageTitle, .ReservedPageTitle, .PageTooLarge { most: 1_048_576 }, .BadWikiAddress { most: 1024 },
         .NoSuchFile, .FileExists, .NotAFile, .BadPath, .NoPath, .NothingChanged, .BadOperation, .BadFileCount,
         .TooManyBlobs, .TooLargeForJson, .NoPreview, .TooLargeAttachment { most: 100_000_000 }, .AttachmentsFull { most: 5_000_000_000 },
         .TooLargeForCommit { most: 10_000_000 }, .LimitTooSmall { least: 100_000 },
@@ -89,7 +90,7 @@ priv fn samples() -> Vec<Code> {
     ] { all.push(code.clone()) }
     // Webhooks
     for code in [
-        Code.BadHookUrl { most: 2048 }, .HookInternal { host: "localhost" }, .HookKind { kind: "telegram" }, .HookEvent { event: "wiki" }, .NothingToTest, .BadHookMethod,
+        Code.BadHookUrl { most: 2048 }, .HookInternal { host: "localhost" }, .HookKind { kind: "telegram" }, .HookEvent { event: "release" }, .NothingToTest, .BadHookMethod,
         .BadHookContentType, .BadHookFilter, .BadHookHeader { most: 1000 }, .BadHookSecret { most: 1000 }, .BadHookName { most: 255 }, .NoSecretKey,
     ] { all.push(code.clone()) }
     // Actions: secrets, variables and runners
@@ -113,7 +114,7 @@ priv fn samples() -> Vec<Code> {
         .Webhooks, .SshKeys, .Attachments, .LooseAttachments, .Secrets, .Variables, .Runners, .WaitingRunners,
     ] { all.push(.TooMany { what, most: 50 }) }
     for what in [Feature.Issues, .Wiki, .MergeRequests, .Projects, .Releases, .Packages, .Actions, .Templates] { all.push(.NotYet { what }) }
-    for what in [Changed.Ref, .Branch, .File, .LineComment, .Review, .Board, .Text, .MergeRequest, .MergeHead] { all.push(.Outdated { what }) }
+    for what in [Changed.Ref, .Branch, .File, .LineComment, .Review, .Board, .Text, .MergeRequest, .MergeHead, .Page] { all.push(.Outdated { what }) }
     for what in [
         Feature.Projects, .Attachments, .Dependencies, .TimeTracking, .Subscriptions, .IssueBranches, .OwnTimes, .SeveralBoards, .CreationLimits, .CodeOff,
         .MergeUpdateOff, .SquashTexts, .OtherTrackers,

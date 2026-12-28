@@ -6,10 +6,12 @@
 Python's standard library, git and OpenSSH only.
 """
 
+import base64
 import http.server
 import json
 import os
 import re
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -20,7 +22,11 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from accounts import run as accounts  # noqa: E402
 from git.world import FORMATS, SSHD, WAYS, World  # noqa: E402
+from hooks.run import Receiver  # noqa: E402
 from lfs.world import World as LargeWorld, until  # noqa: E402
+
+ONE = "repos/bob/tool"
+PAGES = f"{ONE}/wiki"
 
 
 class Case(accounts.unittest.TestCase):
@@ -63,11 +69,256 @@ class Case(accounts.unittest.TestCase):
 
     def change(self, w, text, *values):
         """Changes the database behind the back of a server that is stopped."""
-        import sqlite3
         db = sqlite3.connect(w.data / "blood-source.db")
         with db:
             db.execute(text, values)
         db.close()
+
+
+def packed(text):
+    return base64.b64encode(text if isinstance(text, bytes) else text.encode()).decode()
+
+
+def text_of(page):
+    return base64.b64decode(page["content_base64"]).decode()
+
+
+class Pages(Case):
+    """Pages through the API of Forgejo and Gitea."""
+
+    def new(self, w, title, text="text", who="bob", want=201, **more):
+        return w.ask(who, "POST", f"{PAGES}/new", {"title": title, "content_base64": packed(text), **more}, want)
+
+    def save(self, w, name, text=None, who="bob", want=200, **more):
+        return w.ask(who, "PATCH", f"{PAGES}/page/{name}", {**({} if text is None else {"content_base64": packed(text)}), **more}, want)
+
+    def test_a_page_and_its_life(self):
+        for format in FORMATS:
+            with self.subTest(format=format):
+                w = self.world()
+                r = w.create("tool", object_format_name=format)["id"]
+                w.ask("bob", "GET", f"{PAGES}/pages", want=404)
+                self.assertIsNone(self.wiki(w, r))
+                made = self.new(w, "First steps", "# Hello\n", message="Begin")
+                self.assertEqual((made["title"], made["sub_url"], made["commit_count"], made["last_commit"]["message"].strip(), text_of(made)), ("First steps", "First-steps", 1, "Begin", "# Hello\n"))
+                wiki = self.wiki(w, r)
+                self.assertEqual(w.format(wiki), format)
+                self.new(w, "_Sidebar", "side")
+                self.new(w, "_Footer", "foot")
+                changed = self.save(w, "First-steps", "# Changed\n", sha=made["sha"])
+                self.assertEqual((changed["commit_count"], base64.b64decode(changed["sidebar"]), base64.b64decode(changed["footer"])), (2, b"side", b"foot"))
+                # Another name: the history of both is there, and only the new one is a page.
+                renamed = self.save(w, "First-steps", title="Zweite Seite: ä/b?")
+                self.assertEqual((text_of(renamed), renamed["title"]), ("# Changed\n", "Zweite Seite: ä/b?"))
+                w.ask("bob", "GET", f"{PAGES}/page/First-steps", want=404)
+                self.assertEqual(w.ask("bob", "GET", f"{PAGES}/page/{renamed['sub_url']}")["sha"], renamed["sha"])
+                self.assertEqual(sorted(p["title"] for p in w.ask("bob", "GET", f"{PAGES}/pages")), sorted(["_Sidebar", "_Footer", "Zweite Seite: ä/b?"]))
+                w.ask("bob", "DELETE", f"{PAGES}/page/{renamed['sub_url']}", want=204)
+                w.ask("bob", "DELETE", f"{PAGES}/page/{renamed['sub_url']}", want=404)
+                # Git has the same, with everything that was.
+                w.git("bob", "clone", "-q", w.url("bob/tool.wiki.git", "bob", "http"), "clone")
+                self.assertEqual(sorted(p.name for p in (w.work / "clone").iterdir()), [".git", "_Footer.md", "_Sidebar.md"])
+                self.assertEqual(w.git(None, "show", "HEAD~4:First-steps.md", cwd=w.work / "clone").stdout, "# Hello\n")
+                w.check(wiki)
+                self.assertEqual(w.server.problems(), [])
+
+    def test_names_of_files_that_others_made(self):
+        w = self.world()
+        w.create("tool")
+        here = self.pages(w, files={"Home.md": "h", "With Blank.md": "blank", "With-Dash.md": "dash", "a%2Fb.md": "slash", "notes.txt": "no page", "dir/Deep.md": "no page either"})
+        w.git("bob", "push", "-q", w.url("bob/tool.wiki", "bob", "http"), "main", cwd=here)
+        listed = {p["title"]: p["sub_url"] for p in w.ask("bob", "GET", f"{PAGES}/pages")}
+        self.assertEqual(set(listed), {"Home", "With Blank", "With Dash", "a/b"})
+        for title, text in (("With Blank", "blank"), ("With Dash", "dash"), ("a/b", "slash")):
+            self.assertEqual(text_of(w.ask("bob", "GET", f"{PAGES}/page/{listed[title]}")), text)
+        # The file keeps its name when its text changes.
+        self.save(w, listed["With Blank"], "new")
+        w.git("bob", "pull", "-q", w.url("bob/tool.wiki", "bob", "http"), "main", cwd=here)
+        self.assertEqual((here / "With Blank.md").read_text(), "new")
+
+    def test_what_is_refused(self):
+        w = self.world(people=("ada", "bob", "carol"))
+        w.create("tool", private=False)
+        self.new(w, "Home")
+        self.new(w, "Other")
+        for title in ("", "Home", "_pages", "_new", "raw"):
+            w.ask("bob", "POST", f"{PAGES}/new", {"title": title, "content_base64": ""}, 400)
+        self.new(w, "x" * 300, want=422)
+        self.new(w, "Big", "x" * (1 << 20) + "x", want=422)
+        w.ask("bob", "POST", f"{PAGES}/new", {"title": "Bad", "content_base64": "!"}, 400)
+        # A page never takes the place of another one.
+        self.assertEqual(self.save(w, "Home", title="Other", want=400)["code"], "page-exists")
+        self.assertEqual(self.save(w, "None", "x", want=404)["code"], "no-such-page")
+        self.new(w, "Mine", who="carol", want=403)
+        self.save(w, "Home", "x", who="carol", want=403)
+        w.ask("carol", "DELETE", f"{PAGES}/page/Home", want=403)
+        w.ask("bob", "PATCH", ONE, {"globally_editable_wiki": True}, 200)
+        self.new(w, "Hers", who="carol")
+        w.ask("carol", "DELETE", f"/{PAGES}".removeprefix("/"), want=404)
+        w.ask("bob", "PATCH", ONE, {"archived": True}, 200)
+        self.new(w, "Late", want=423)
+        self.assertEqual(text_of(w.ask("carol", "GET", f"{PAGES}/page/Home")), "text")
+        w.ask("bob", "PATCH", ONE, {"archived": False}, 200)
+        # Off, or somewhere else: there is nothing, and nothing is lost.
+        for off, on in (({"has_wiki": False}, {"has_wiki": True}), ({"external_wiki": {"external_wiki_url": "https://wiki.example/"}}, {"has_wiki": True})):
+            w.ask("bob", "PATCH", ONE, off, 200)
+            w.ask("bob", "GET", f"{PAGES}/page/Home", want=404)
+            self.new(w, "Off", want=404)
+            w.git("bob", "ls-remote", w.url("bob/tool.wiki", "bob", "http"), ok=False)
+            w.ask("bob", "PATCH", ONE, on, 200)
+            self.assertEqual(text_of(w.ask("bob", "GET", f"{PAGES}/page/Home")), "text")
+        for bad in ("javascript:alert(1)", "ftp://wiki.example", "https://a@wiki.example/"):
+            w.ask("bob", "PATCH", ONE, {"external_wiki": {"external_wiki_url": bad}}, 422)
+
+    def test_two_people_and_one_page(self):
+        w = self.world(people=("ada", "bob", "carol"))
+        r = w.create("tool", private=False)["id"]
+        w.ask("bob", "PUT", f"{ONE}/collaborators/carol", {"permission": "write"}, 204)
+        read = self.new(w, "Home", "one")["sha"]
+        first = self.save(w, "Home", "two", sha=read)
+        said = self.save(w, "Home", "three", who="carol", sha=read, want=409)
+        self.assertEqual(said["code"], "outdated")
+        w.ask("carol", "DELETE", f"{PAGES}/page/Home?sha={read}", want=409)
+        self.save(w, "Home", who="carol", title="House", sha=read, want=409)
+        self.assertEqual(text_of(w.ask("carol", "GET", f"{PAGES}/page/Home")), "two")
+        self.save(w, "Home", "three", who="carol", sha=first["sha"])
+        # All at once, on the same version: one is told yes, and the others know that they were late.
+        read = w.ask("bob", "GET", f"{PAGES}/page/Home")["sha"]
+        got = self.together([lambda i=i: w.raw("PATCH", f"/api/v1/{PAGES}/page/Home", json.dumps({"content_base64": packed(f"at once {i}"), "sha": read}),
+                                               Authorization="token " + w.tokens["bob" if i % 2 else "carol"], Content_Type="application/json")[0] for i in range(8)])
+        self.assertEqual(sorted(got), [200] + [409] * 7)
+        self.assertEqual(text_of(w.ask("bob", "GET", f"{PAGES}/page/Home")), f"at once {got.index(200)}")
+        w.check(self.wiki(w, r))
+
+    def together(self, jobs):
+        out, gate = [None] * len(jobs), threading.Barrier(len(jobs))
+
+        def run(i):
+            gate.wait()
+            out[i] = jobs[i]()
+        threads = [threading.Thread(target=run, args=(i,)) for i in range(len(jobs))]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        return out
+
+    def test_the_first_pages_at_once(self):
+        """Also those of a repository that has no wiki yet. Other pages do not get in each other's way."""
+        w = self.world()
+        r = w.create("tool")["id"]
+        ask = lambda title: w.raw("POST", f"/api/v1/{PAGES}/new", json.dumps({"title": title, "content_base64": packed(title)}),  # noqa: E731
+                                  Authorization="token " + w.tokens["bob"], Content_Type="application/json")[0]
+        got = self.together([lambda i=i: ask(f"Page {i}") for i in range(3)])
+        self.assertEqual(got, [201] * 3)
+        self.assertEqual(w.query("SELECT count(*) FROM repositories WHERE wiki_of = ?", r), [(1,)])
+        got = self.together([lambda: ask("Same") for _ in range(4)])
+        self.assertEqual((got.count(201), set(got) - {201}), (1, {400}))
+        self.assertEqual(len(w.ask("bob", "GET", f"{PAGES}/pages")), 4)
+        w.check(self.wiki(w, r))
+
+    def test_a_push_at_the_same_moment(self):
+        """Somebody saves a page while somebody else pushes. Nobody undoes anything, and whoever is late is told."""
+        w = self.world()
+        r = w.create("tool")["id"]
+        self.new(w, "Home", "0")
+        url = w.url("bob/tool.wiki", "bob", "http")
+        w.git("bob", "clone", "-q", url, "site")
+        here, saved, pushed, told = w.work / "site", [], [], {"late push": 0, "late page": 0}
+        for i in range(12):
+            w.git("bob", "pull", "-q", "--rebase", cwd=here)
+            read = w.ask("bob", "GET", f"{PAGES}/page/Home")["sha"]
+            # Half of the time it is the same page.
+            self.write(w, here, {"Home.md" if i % 2 else f"Git-{i}.md": f"git {i}"}, f"git {i}")
+
+            def save():
+                time.sleep(i % 4 * 0.01)  # So that each of them is first at some time.
+                return w.raw("PATCH", f"/api/v1/{PAGES}/page/Home", json.dumps({"content_base64": packed(f"web {i}"), "sha": read, "message": f"web {i}"}),
+                             Authorization="token " + w.tokens["bob"], Content_Type="application/json")[0]
+            status, push = self.together([save, lambda: w.git("bob", "push", "-q", cwd=here, ok=None)])
+            self.assertIn(status, (200, 409))
+            self.assertTrue(status == 200 or push.returncode == 0, "both were refused")
+            (saved.append(f"web {i}") if status == 200 else None)
+            told["late page"] += status == 409
+            if push.returncode == 0:
+                pushed.append(f"git {i}")
+            else:
+                told["late push"] += 1
+                w.git("bob", "fetch", "-q", cwd=here)
+                w.git(None, "reset", "-q", "--hard", "origin/main", cwd=here)
+        w.git("bob", "pull", "-q", "--rebase", cwd=here)
+        log = w.git(None, "log", "--format=%s", cwd=here).stdout.split("\n")
+        self.assertEqual(sorted(x for x in log if x[:4] in ("web ", "git ")), sorted(saved + pushed))
+        w.check(self.wiki(w, r))
+        print(f"        {len(saved)} pages saved, {len(pushed)} pushes, {told}", flush=True)
+
+    def test_who_may_and_who_learns_nothing(self):
+        w = self.world(people=("ada", "bob", "carol", "eve"))
+        w.create("tool")
+        w.create("bare")
+        self.new(w, "Home", "secret words")
+        w.ask("bob", "PUT", f"{ONE}/collaborators/carol", {"permission": "read"}, 204)
+        shown = [("GET", "/api/v1/repos/bob/{}/wiki/pages"), ("GET", "/api/v1/repos/bob/{}/wiki/page/Home"), ("GET", "/api/v1/repos/bob/{}/wiki/revisions/Home"),
+                 ("GET", "/bob/{}/wiki/raw/Home.md"), ("GET", "/bob/{}/wiki"), ("GET", "/bob/{}/wiki/Home"), ("GET", "/bob/{}/wiki/_pages"), ("GET", "/bob/{}.wiki"),
+                 ("POST", "/api/v1/repos/bob/{}/wiki/new"), ("PATCH", "/api/v1/repos/bob/{}/wiki/page/Home"), ("DELETE", "/api/v1/repos/bob/{}/wiki/page/Home"),
+                 ("DELETE", "/api/blood-source/v1/repos/bob/{}/wiki"), ("GET", "/api/blood-source/v1/repos/bob/{}/deleted-wikis")]
+        for who in ("eve", None):
+            for method, path in shown:
+                with self.subTest(who=who, method=method, path=path):
+                    answers = set()
+                    for name in ("tool", "bare", "none"):
+                        head = {"Authorization": "token " + w.tokens[who]} if who else {}
+                        status, body, _ = w.raw(method, path.format(name), None if method in ("GET", "DELETE") else json.dumps({"title": "x"}), Content_Type="application/json", **head)
+                        self.assertNotIn("secret words", str(body))
+                        answers.add((status, re.sub(rf"\b{name}\b", "NAME", body if isinstance(body, str) else body.decode())))
+                    self.assertEqual(len(answers), 1, answers)
+        self.assertEqual(text_of(w.ask("carol", "GET", f"{PAGES}/page/Home")), "secret words")
+        w.ask("carol", "DELETE", f"{PAGES}/page/Home", want=403)
+
+    def test_webhooks(self):
+        """`wiki` for each page that is saved, renamed or deleted here, with what the servers say. Not for a push."""
+        w, got = self.world(config='[webhooks]\nallowed_hosts = "127.0.0.1"\n'), Receiver()
+        self.addCleanup(got.close)
+        w.create("tool")
+        for where, events, path in ((f"{ONE}/hooks", ["wiki"], "/ok/tool"), ("user/hooks", ["wiki", "repository"], "/ok/bob"), (f"{ONE}/hooks", ["push", "create"], "/ok/not")):
+            w.ask("bob", "POST", where, {"type": "forgejo", "active": True, "events": events, "config": {"url": got.url(path), "content_type": "json"}}, 201)
+        self.new(w, "First steps", message="Begin")
+        w.git("bob", "clone", "-q", w.url("bob/tool.wiki", "bob", "http"), "site")
+        self.write(w, w.work / "site", {"Pushed.md": "x"})
+        w.git("bob", "push", "-q", cwd=w.work / "site")
+        self.save(w, "First-steps", "changed")
+        self.save(w, "First-steps", "changed")  # Nothing changes, so nobody hears of it.
+        self.save(w, "First-steps", title="Last steps")
+        w.ask("bob", "DELETE", f"{PAGES}/page/Last-steps", want=204)
+        sent = [g.json for g in got.wait(4, "/ok/tool")]
+        self.assertEqual([(s["action"], s["page"], s["comment"].strip()) for s in sent],
+                         [("created", "First-steps", "Begin"), ("edited", "First-steps", 'Update "First steps"'), ("edited", "Last-steps", 'Update "Last steps"'), ("deleted", "Last-steps", "")])
+        for s in sent:
+            self.assertEqual((set(s), s["repository"]["full_name"], s["sender"]["login"]), ({"action", "page", "comment", "repository", "sender"}, "bob/tool", "bob"))
+        self.assertEqual([g.json for g in got.wait(4, "/ok/bob")], sent)
+        self.assertEqual({(g.event, g.type) for g in got.at("/ok/tool")}, {("wiki", "wiki")})
+        self.assertEqual(got.at("/ok/not"), [])
+
+    def test_deleting_the_wiki_and_back(self):
+        w = self.world()
+        r, own = w.create("tool")["id"], "/api/blood-source/v1/repos/bob/tool"
+
+        def ours(method, path, want):
+            status, text, _ = w.raw(method, own + path, "{}" if method == "POST" else None, Authorization="token " + w.tokens["bob"], Content_Type="application/json")
+            self.assertEqual(status, want, text)
+            return json.loads(text) if text else None
+        ours("DELETE", "/wiki", 404)
+        self.new(w, "Home", "old")
+        first = self.wiki(w, r)
+        ours("DELETE", "/wiki", 204)
+        w.ask("bob", "GET", f"{PAGES}/page/Home", want=404)
+        self.assertEqual([d["id"] for d in ours("GET", "/deleted-wikis", 200)], [first])
+        self.new(w, "Home", "new")
+        ours("POST", f"/deleted-wikis/{first}/undelete", 204)
+        self.assertEqual(text_of(w.ask("bob", "GET", f"{PAGES}/page/Home")), "old")
+        [other] = ours("GET", "/deleted-wikis", 200)
+        ours("POST", f"/deleted-wikis/{other['id']}/undelete", 204)
+        self.assertEqual(text_of(w.ask("bob", "GET", f"{PAGES}/page/Home")), "new")
 
 
 class Git(Case):
@@ -288,4 +539,13 @@ class Git(Case):
 if __name__ == "__main__":
     if not SSHD:
         sys.exit("These tests need sshd: install openssh-server.")
-    accounts.main(__name__)
+    if sys.argv[2:]:
+        accounts.main(__name__)
+    try:
+        accounts.main(__name__)
+    except SystemExit as end:
+        if end.code:
+            raise
+    others = [subprocess.Popen([sys.executable, Path(__file__).with_name(name), accounts.BINARY]) for name in ("kills.py", "full_disk.py")]
+    if any([other.wait() for other in others]):
+        sys.exit("A kill or a full disk did harm, see above.")

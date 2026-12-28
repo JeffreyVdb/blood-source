@@ -24,7 +24,7 @@ pub struct Event {
 /// change itself, so that one is never there without the other.
 ///
 /// What happens to the wiki of a repository gets `wiki.` in front, such as `wiki.push`. So nobody who follows pushes takes one to
-/// a wiki for a push to a repository: it starts no workflow, closes no issue, and is no news for webhooks.
+/// a wiki for a push to a repository: it starts no workflow and closes no issue. Webhooks have an event of their own for it.
 pub fn record(kind: str, repository: Option<i64>, account: Option<i64>, push: Option<i64>, detail: str) -> i64 needs { sql.Db, std.sys.Clock } fails { sql.Error } {
     let now = std.sys.Clock.wall().ns / 1_000_000
     sql"INSERT INTO events (kind, repository_id, account_id, push_id, happened_at, detail)

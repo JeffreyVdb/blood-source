@@ -103,7 +103,7 @@ pub fn Feature.term(f: Feature) -> Term {
         .CodeOff => term("code-off", "repositories without code"),
         .MergeUpdateOff => term("merge-update-off", "a way to forbid updating by merge"),
         .SquashTexts => term("squash-texts", "a choice of messages for squashing"),
-        .OtherTrackers => term("other-trackers", "external trackers and wikis"),
+        .OtherTrackers => term("other-trackers", "external trackers"),
     }
 }
 
@@ -173,7 +173,7 @@ pub fn Needed.term(n: Needed) -> Term {
 
 /// What others changed in the meantime. The English is the start of the sentence.
 @derive(Copy, Eq, Show)
-pub enum Changed { Ref, Branch, File, LineComment, Review, Board, Text, MergeRequest, MergeHead }
+pub enum Changed { Ref, Branch, File, LineComment, Review, Board, Text, MergeRequest, MergeHead, Page }
 
 pub fn Changed.term(c: Changed) -> Term {
     match c {
@@ -188,5 +188,6 @@ pub fn Changed.term(c: Changed) -> Term {
         // Merge requests
         .MergeRequest => term("merge-request", "The merge request has changed in the meantime."),
         .MergeHead => term("merge-head", "Somebody pushed to the branch of this merge request."),
+        .Page => term("page", "Somebody else has changed this page."),
     }
 }

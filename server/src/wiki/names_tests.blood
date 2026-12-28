@@ -1,0 +1,30 @@
+/// The names of files, compared with what Forgejo 17.0.5 and Gitea 28.5.0 wrote for the same titles.
+namespace bs.wiki
+
+test "files are called as Forgejo and Gitea call them" {
+    for (title, file) in [
+        ("Home", "Home.md"), ("My Page", "My-Page.md"), ("a-b", "a-b.-.md"), ("a - b", "a - b.-.md"), ("Café & co", "Caf%C3%A9-%26-co.md"),
+        ("50% off", "50%25-off.md"), ("x?y#z", "x%3Fy%23z.md"), ("sub/page", "sub%2Fpage.md"), ("sub/deep/My Page", "sub%2Fdeep%2FMy-Page.md"),
+        ("note.md", "note.md.-.md"), ("file.txt", "file.txt.md"), ("_Sidebar", "_Sidebar.md"), ("a+b", "a%2Bb.md"), ("-lead", "-lead.-.md"),
+        (".hidden", ".hidden.md"), ("a//b", "a%2F%2Fb.md"), ("emoji 🎉", "emoji-%F0%9F%8E%89.md"), ("a%2Fb", "a%252Fb.md"), ("quote\"'<b>", "quote%22%27%3Cb%3E.md"),
+    ] {
+        assert file_of(title) == file
+        assert title_of(file) == .Some(title.clone())
+        assert title_in(link_of(title)) == title || title.contains("%") || title.contains("+")
+    }
+    // What people name themselves.
+    for (file, title) in [("Plain Name.md", "Plain Name"), ("a-b.md", "a b"), ("enc%20oded.md", "enc oded"), ("with+plus.md", "with plus"), ("50%.md", "50%")] {
+        assert title_of(file) == .Some(title.clone())
+    }
+    for file in ["readme.txt", "UPPER.MD", ".md", "x.org", "md", ""] { assert title_of(file) is .None }
+}
+
+test "titles that nobody can have" {
+    for (title, why) in [
+        ("", BadTitle.Empty), ("  ", .Empty), ("..", .Odd), (" . ", .Odd), ("/", .Odd), ("a\nb", .Odd), ("a\0b", .Odd), ("a\u{202e}b", .Odd), ("_pages", .Reserved),
+        ("_New", .Reserved), ("raw", .Reserved),
+    ] { assert (try checked(title)).err() == .Some(why) }
+    assert (try checked("é".repeat(43))).err() == .Some(BadTitle.TooLong)
+    assert checked("é".repeat(42))?.len() == 84
+    assert checked("  My Page ")? == "My Page"
+}

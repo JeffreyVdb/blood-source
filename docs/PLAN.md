@@ -228,6 +228,10 @@ How the parts work together is in [ISSUES-AND-MERGE-REQUESTS.md](ISSUES-AND-MERG
 - **A wiki is a row among the repositories**, with the number of the one that it belongs to. So backups, packing, checks, limits and deleting need not know of wikis, and the layout on the disk stays as it is.
 - **Triggers keep what the two have in common the same.** The alternative was to change both in every place that renames, transfers, hides or deletes, and to forget one some day.
 - **A push to a wiki does nothing but change the wiki.** Its events have names of their own, so no list of what reacts to a push has to leave wikis out.
+- **Whoever saves a page that somebody else changed meanwhile is told**, and both texts stay. Clients that do not send which version they read get what the other servers do: the later one wins, and the earlier is in the history.
+- **A page never replaces another one**, although both servers do that when a page gets the title of another.
+- **Files are named as Forgejo and Gitea name them**, so a wiki can move without a change to it.
+- **The webhook for a page comes from the record of the push**, not from the code that saves, so neither a crash nor a new way to save can make the two differ.
 
 ### Decided in phase 5
 
@@ -553,6 +557,10 @@ From phase 4b:
 - Files that change through `contents/`, what a runner says at the end of a job, and the lines of its log, come as JSON of up to 16 MiB and are collected in memory. Only those with the rights for it can send more than 1 MiB, and all bodies together have a limit, but what is read out of them comes on top of that.
 - Landlock is not used for the process that makes small pictures, because the filter already refuses to open anything.
 - `git-lfs-transfer`, which sends files over SSH alone, is not supported. HTTP has to be reachable for large files.
+
+*Wikis*
+- `#1` and `@name` are no links in a wiki, search does not look into wikis, and a page in Git LFS shows no text.
+- If the disk is full right after Git took a page, whoever saved gets an error although the page is there. The webhook hears of it at the next push to that wiki or the next start.
 
 From phase 5 (still being built):
 

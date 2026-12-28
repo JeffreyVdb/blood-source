@@ -234,6 +234,15 @@ pub enum Code {
     BadHookName { most: u64 },
     NoSecretKey,
 
+    // Wikis
+    NoSuchPage,
+    PageExists,
+    BadPageTitle,
+    LongPageTitle,
+    ReservedPageTitle,
+    PageTooLarge { most: u64 },
+    BadWikiAddress { most: u64 },
+
     // Files
     NoSuchFile,
     FileExists,
@@ -621,6 +630,15 @@ pub fn Code.said(c: Code) -> Said {
         .BadHookSecret { most } => said_with("bad-webhook-secret", [("most", .Count(most.to_i64()))], "The secret of a webhook can have at most $most bytes."),
         .BadHookName { most } => said_with("bad-webhook-name", [("most", .Count(most.to_i64()))], "The name of a webhook can have at most $most bytes, in one line."),
         .NoSecretKey => said("secret-key-unusable", "The server cannot keep secrets, because its key for them is missing or damaged. An administrator can find the reason with blood-source doctor."),
+
+        // Wikis
+        .NoSuchPage => said("no-such-page", "This wiki has no such page."),
+        .PageExists => said("page-exists", "A wiki page already exists with this title."),
+        .BadPageTitle => said("bad-page-title", "A page needs a title of letters, digits or signs, on one line and without anything that nobody can see."),
+        .LongPageTitle => said("long-page-title", "This title is too long for the name of a file. Shorten it. Letters outside a to z need more room."),
+        .ReservedPageTitle => said("reserved-page-title", "The wiki itself uses this name. Choose another title."),
+        .PageTooLarge { most } => said_with("page-too-large", [("most", .Count(most.to_i64()))], "A page can have at most ${bs.ops.size_text(most)} here. Larger ones can be pushed with Git."),
+        .BadWikiAddress { most } => said_with("bad-wiki-address", [("most", .Count(most.to_i64()))], "The address of a wiki elsewhere has to begin with https:// or http://, with at most $most bytes, no spaces and no name before an @."),
 
         // Files
         .NoSuchFile => said("no-such-file", "There is no such file."),

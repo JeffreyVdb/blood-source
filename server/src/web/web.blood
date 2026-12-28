@@ -47,6 +47,8 @@ priv const NAMES: u32 = 43
 priv const ACCOUNT: u32 = 44
 priv const SETUP: u32 = 45
 
+priv const WIKI: u32 = 46
+
 priv const ISSUES: u32 = 50
 priv const LABELS: u32 = 51
 priv const BOARD: u32 = 52
@@ -195,6 +197,7 @@ priv fn all_routes() -> Vec<Route> {
     add_subject(mut all, SOURCE, bs.web.source.routes())
     add_subject(mut all, NAMES, bs.web.accountnames.routes())
     add_subject(mut all, SETUP, bs.web.setup.routes())
+    add_subject(mut all, WIKI, bs.web.wiki.routes())
     add_subject(mut all, ISSUES, bs.web.issues.routes())
     add_subject(mut all, LABELS, bs.web.labels.routes())
     add_subject(mut all, BOARD, bs.web.board.routes())
@@ -273,6 +276,7 @@ priv fn dispatch(mut call: httpd.Call, subject: u32, id: u32) needs { Services }
         SOURCE => bs.web.source.handle(mut call, id)?,
         NAMES => bs.web.accountnames.handle(mut call, id)?,
         SETUP => bs.web.setup.handle(mut call, id)?,
+        WIKI => bs.web.wiki.handle(mut call, id)?,
         ISSUES => bs.web.issues.handle(mut call, id)?,
         LABELS => bs.web.labels.handle(mut call, id)?,
         BOARD => bs.web.board.handle(mut call, id)?,

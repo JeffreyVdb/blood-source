@@ -46,10 +46,13 @@ priv struct Listener { id: i64, events: str, branch_filter: str }
 
 priv fn listeners(e: bs.events.Event) -> Vec<Listener> needs { sql.Db } fails { bs.work.Failure } {
     let .Some(repository) = e.repository_id else { return [] }
+    // The rest of what happens to a wiki is no news, see [[of_wiki]].
+    if e.kind.starts_with("wiki.") && e.kind != "wiki.push" { return [] }
     let all = bs.work.all<Listener>(sql"SELECT id, events, branch_filter FROM webhooks WHERE is_active = 1 AND since_event < ${e.id} AND (
-            repository_id = $repository OR account_id = (SELECT owner_id FROM repositories WHERE id = $repository)
+            repository_id = (SELECT COALESCE(wiki_of, id) FROM repositories WHERE id = $repository) OR account_id = (SELECT owner_id FROM repositories WHERE id = $repository)
             OR (repository_id IS NULL AND account_id IS NULL)) ORDER BY id")?
     // Without a wish for them, Git is not asked what a push brought.
+    if e.kind == "wiki.push" { return [l.clone() for l in all if is_wanted(wanted_by(l), "wiki")] }
     if e.kind != "push" { return all }
     [l.clone() for l in all if ["push", "create", "delete"].any({ kind => is_wanted(wanted_by(l), kind) })]
 }

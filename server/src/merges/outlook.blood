@@ -40,7 +40,7 @@ priv fn look_ahead(who: bs.access.Subject, repository: i64, number: i64) -> Outl
     let m = numbered(repository, number)?
     let settings = bs.settings.of(repository)?
     let out = Outlook {
-        obstacles: [], is_override: false, ways: [], checks: bs.statuses.latest(repository, m.head_commit)?, verdicts: bs.reviews.verdicts(m.id)?, settings,
+        obstacles: [], is_override: false, ways: [], checks: bs.statuses.latest(repository, m.head_commit)?, verdicts: bs.reviews.verdicts(m.id)?, settings: settings.clone(),
         has_branch: head_tip(m)? is .Some(_), may_update: false, may_delete_branch: false, may_restore_branch: false, may_share_head: false, may_unshare_head: false,
         may_delete_after: false,
     }

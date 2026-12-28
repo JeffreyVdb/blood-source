@@ -63,7 +63,7 @@ pub struct RepositoryShape {
     pub external_tracker: Option<Never>,
     pub has_wiki: bool,
     pub has_wiki_contents: bool,
-    pub external_wiki: Option<Never>,
+    pub external_wiki: Option<ExternalWiki>,
     pub wiki_branch: str,
     pub wiki_ssh_url: str,
     pub wiki_clone_url: str,
@@ -106,6 +106,10 @@ pub struct RepositoryShape {
     pub squash_merge_commit_message: str,
 }
 
+/// `ExternalWiki`.
+@derive(std.Json)
+pub struct ExternalWiki { pub external_wiki_url: str }
+
 /// The page of a repository. Addresses of its parts begin with it.
 pub fn page_url(site: str, r: bs.repositories.Repository) -> str { "$site/${r.owner}/${r.name}" }
 pub fn api_url(site: str, r: bs.repositories.Repository) -> str { "$site/api/v1/repos/${r.owner}/${r.name}" }
@@ -131,7 +135,9 @@ pub fn repository_shape(r: bs.repositories.Repository, s: bs.settings.Summary, o
     let page = page_url(site, r)
     let api = api_url(site, r)
     let changed = std.num.max(r.updated_at, r.pushed_at ?? 0)
-    let k = s.settings
+    let k = s.settings.clone()
+    let has_wiki = k.has_wiki && k.wiki_address is .None
+    let wiki = bs.repositories.Repository { name: "${r.name}${bs.repositories.WIKI}", ..r.clone() }
     RepositoryShape {
         id: r.id, owner: owner.clone(), name: r.name.clone(), full_name: "${r.owner}/${r.name}", description: r.description.clone(), empty: r.is_empty,
         private: r.is_private, fork: false, template: false, parent: .None, mirror: false, size: (r.size + 1023) / 1024, language: "",
@@ -145,8 +151,10 @@ pub fn repository_shape(r: bs.repositories.Repository, s: bs.settings.Summary, o
         has_issues: k.has_issues,
         internal_tracker: if k.has_issues {
             .Some(InternalTracker { enable_time_tracker: false, allow_only_contributors_to_track_time: false, enable_issue_dependencies: false, creation_restriction: "reader" })
-        } else { .None }, external_tracker: .None, has_wiki: false, has_wiki_contents: false, external_wiki: .None,
-        wiki_branch: "", wiki_ssh_url: "", wiki_clone_url: "", globally_editable_wiki: false, has_pull_requests: k.has_merge_requests,
+        } else { .None }, external_tracker: .None, has_wiki: k.has_wiki, has_wiki_contents: has_wiki && s.wiki_branch is .Some(_),
+        external_wiki: if k.wiki_address is .Some(a) && k.has_wiki { .Some(ExternalWiki { external_wiki_url: a.clone() }) } else { .None },
+        wiki_branch: if has_wiki { s.wiki_branch.clone() ?? "main" } else { "" }, wiki_ssh_url: if has_wiki { ssh_url(site, wiki) } else { "" },
+        wiki_clone_url: if has_wiki { "$page.wiki.git" } else { "" }, globally_editable_wiki: has_wiki && k.wiki_is_open, has_pull_requests: k.has_merge_requests,
         has_projects: k.has_board,
         has_releases: false, has_packages: false, has_actions: s.has_actions, ignore_whitespace_conflicts: k.ignore_blanks,
         allow_merge_commits: k.allow_merge, allow_rebase: k.allow_rebase, allow_rebase_explicit: k.allow_rebase_merge, allow_squash_merge: k.allow_squash,
@@ -191,7 +199,7 @@ priv fn summaries_of(all: [bs.repositories.Repository]) -> Map<i64, bs.settings.
         _ => fail bs.accounts.Problem.NotFound,
     }
     let out: Map<i64, bs.settings.Summary> = Map.new()
-    for s in found { out.insert(s.repository, s) }
+    for s in found { out.insert(s.repository, s.clone()) }
     out
 }
 

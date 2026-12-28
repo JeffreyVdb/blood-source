@@ -61,6 +61,7 @@ In `server/src/`, one directory per namespace:
 | `bs.previews` | Small copies of pictures, made in a process of their own and kept in the cache | 4b |
 | `bs.sizes` | The limit for files in ordinary commits, and the largest files in the history of a repository | 4b |
 | `bs.lfs` | Git LFS: which repository has which file, locks, credentials from SSH, files that come with forks and merges, and finding out what is in use | 4b |
+| `bs.wiki` | Pages of a wiki: which file is which page, finding, reading and changing them. `bs.repositories` has the wiki itself and decides who may: [WIKI.md](WIKI.md) | 4b |
 | `bs.people` | What the pages about people ask beside accounts and repositories: the latest pushes one may see, whether a name can be had, and suggestions for an account | 3 |
 | `bs.oidc` | The conversation with an OpenID Connect provider. It keeps nothing about a sign-in and knows no accounts | 2 |
 | `bs.admin` | What the one who runs the server can do to accounts: one function, for the command and for the control socket | 2 |

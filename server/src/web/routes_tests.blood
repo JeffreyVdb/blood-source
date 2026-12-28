@@ -421,12 +421,16 @@ priv const MOST_COLLECTED: u64 = 1_048_576
 priv fn collecting() -> Vec<(str, u64, str)> {
     let files = "files come within JSON, which is only read whole. For those who may write to the repository"
     let job = "the JSON of a runner that has this job. Its files do not come this way"
+    let page = "one page of a wiki within JSON, at most a megabyte of text. For those who may write to the wiki"
     let lines = "ten thousand lines of a log at most, kept all or none of them. For the runner that has this job"
     [
         ("POST /api/v1/repos/{owner}/{repo}/contents", 16_777_216, files.clone()),
         ("POST /api/v1/repos/{owner}/{repo}/contents/{filepath}", 16_777_216, files.clone()),
         ("PUT /api/v1/repos/{owner}/{repo}/contents/{filepath}", 16_777_216, files.clone()),
         ("DELETE /api/v1/repos/{owner}/{repo}/contents/{filepath}", 16_777_216, files.clone()),
+        ("POST /api/v1/repos/{owner}/{repo}/wiki/new", 2_097_152, page.clone()),
+        ("PATCH /api/v1/repos/{owner}/{repo}/wiki/page/{pageName}", 2_097_152, page.clone()),
+        ("POST /api/blood-source/v1/repos/{owner}/{repo}/wiki/rendered", 2_097_152, page),
         ("POST /api/blood-source/v1/runner/jobs/{id}/steps", 8_388_608, job.clone()),
         ("POST /api/blood-source/v1/runner/jobs/{id}/finish", 16_777_216, job.clone()),
         ("POST /api/blood-source/v1/runner/jobs/{id}/lines", 4_194_304, lines),
@@ -444,7 +448,7 @@ test "large bodies are not collected in memory" {
         let most = r.policy.max_body ?? MOST_COLLECTED
         if most <= MOST_COLLECTED { continue }
         // Both ways to write a path in an address have one line.
-        let name = "${http.method_name(r.method)} ${r.path.replace("/*filepath", "/{filepath}")}"
+        let name = "${http.method_name(r.method)} ${r.path.replace("/*filepath", "/{filepath}").replace("/*pageName", "/{pageName}")}"
         seen.push(name.clone())
         let line = collecting().find({ c => c.0 == name })
         if line is .None { wrong.push("$name collects up to $most bytes. Let it stream, or say in `collecting` why it cannot") }

@@ -162,7 +162,7 @@ class Repositories(Case):
         changed = self.ask("bob", "PATCH", one, {"description": "Does it", "website": "https://t.example", "private": False}, 200, "Repository")
         self.assertEqual((changed["description"], changed["private"], changed["id"]), ("Does it", False, made["id"]))
         # Before the first push, any branch can become the default.
-        for body, want in [({"default_branch": "none"}, 200), ({"has_wiki": True}, 422), ({"mirror_interval": "8h"}, 422), ({"has_wiki": False}, 200)]:
+        for body, want in [({"default_branch": "none"}, 200), ({"has_packages": True}, 422), ({"has_wiki": True}, 200), ({"mirror_interval": "8h"}, 422), ({"has_wiki": False}, 200)]:
             self.ask("bob", "PATCH", one, body, want)
         # Everything or nothing.
         self.create("other")

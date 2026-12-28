@@ -87,6 +87,7 @@ priv struct Detail {
 }
 
 priv fn parcels(site: str, l: bs.store.Layout, e: bs.events.Event) -> Vec<Parcel> needs { Sources } fails { bs.work.Failure } {
+    if e.kind == "wiki.push" { return of_wiki(site, l, e)? }
     let .Some(id) = e.repository_id else { return [] }
     let known = bs.repositories.look_up(.Stranger, id) catch { f => fail bs.work.Failure.Database(f) }
     let .Some(k) = known else { return [] }

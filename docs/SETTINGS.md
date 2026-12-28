@@ -17,7 +17,7 @@ Source: the API description that Forgejo 17.0.4 publishes under the MIT licence 
 | Deploy keys | Title, key, read only or with write access | 4b |
 | Mirrors | Push mirror: address, branch filter, sign-in by password, token or generated SSH key, interval, on every push, sync now, last error. Pull mirror: interval, prune, sync now, turn into a normal repository | 4b |
 | Issues | Built-in or external tracker with address and number format; dependencies; time tracking and who may; labels, milestones; templates, forms and `config.yaml`; pinned issues | 4, done; external tracker, dependencies, time tracking 4b |
-| Wiki | On, external address, editable by everyone, branch | 4b |
+| Wiki | On, external address, editable by everyone, branch | 4b, done |
 | Releases | On; notes, assets, drafts, pre-releases | 4b |
 | Large files | LFS on or off, files and their size, unused files, locks, limit for files in ordinary commits | 4b, done. Also the largest files in history, and the setup that keeps large files out of clones ([LARGE-FILES.md](LARGE-FILES.md)) |
 | Repository kinds | Template and creating from it, fork and syncing it | Fork 4; template 4b |

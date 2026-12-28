@@ -24,7 +24,7 @@ Nothing about the directories or the format of a backup changed for this. The al
 
 ## Git
 
-`https://<server>/<owner>/<repo>.wiki.git`, and the same over SSH. Earlier names of the repository lead there too. It works as every repository does, with one difference: **a push to a wiki does nothing else.** It starts no workflow, closes no issue, links to none, calls no webhook and does not count as work of the person. In the record of events, everything about a wiki has `wiki.` before its kind, so whoever looks for `push` finds only those to repositories.
+`https://<server>/<owner>/<repo>.wiki.git`, and the same over SSH. Earlier names of the repository lead there too. It works as every repository does, with one difference: **a push to a wiki does nothing else.** It starts no workflow, closes no issue, links to none, calls no webhook, as at Forgejo and Gitea, and does not count as work of the person. In the record of events, everything about a wiki has `wiki.` before its kind, so whoever looks for `push` finds only those to repositories.
 
 ## Who may do what
 
@@ -42,3 +42,66 @@ An archived repository has a wiki that nobody writes to. **If the wiki is off, o
 ## Deleting
 
 Whoever administers the repository can delete the wiki alone. It can come back for 30 days, as a repository can. If there is a new one by then, the two change places, so nothing gets lost.
+
+## Pages
+
+**A page is a file at the top of the repository whose name ends with `.md`.** Everything else in there is a file that pages can show or link to. The names of files are those that Forgejo and Gitea write, so a wiki that comes from either keeps its titles and its addresses:
+
+| Title | File | In the address |
+|---|---|---|
+| `First steps` | `First-steps.md` | `First-steps` |
+| `a-b` | `a-b.-.md` | `a-b.-` |
+| `50% off?` | `50%25-off%3F.md` | `50%25-off%3F` |
+| `Notes/2026` | `Notes%2F2026.md` | `Notes%2F2026` |
+
+Files that somebody named differently, such as `First steps.md`, are pages too. They keep their file when their text changes, and get the usual name with a new title. An address finds a page by its file, with or without the ending, and then by its title. `_pages`, `_new` and `raw` are no titles, because they are addresses. A title has at most 255 bytes with its ending, after encoding.
+
+`Home` is what the wiki opens with. `_Sidebar` and `_Footer` are beside and below every page.
+
+**The text is Markdown** like everywhere else, with the same renderer and the same cleaning. More than that:
+
+- `[[First steps]]`, `[[Text|First steps]]` and `[[First steps#section]]` link to a page. What is before the line is the text, as at both servers.
+- `[[images/a.png|alt=Words]]` shows a picture from the wiki. `![Words](images/a.png)` does as well.
+- Links without a leading `/` lead to pages and files of the wiki.
+
+## Two people at once
+
+A page is read with the `sha` of its text, as files are. Whoever saves sends it back, and **if the page is another one by then, the answer is 409 and nothing changes**. The editor on the web always sends it. Without a `sha`, as fj and gt do, the later one wins, as at both servers, and the earlier text is in the history. A page never takes the place of another one, neither a new one nor one that gets a new title.
+
+Saving is a commit and a push like any other. If somebody else pushes at the same moment, the server makes the commit again on top of theirs, as long as it is not the same page. The answer comes after the commit is on the disk.
+
+## API
+
+The addresses and fields of both servers, below `/api/v1/repos/{owner}/{repo}/wiki`: `pages`, `new`, `page/{pageName}` and `revisions/{pageName}`. [COMPATIBILITY.md](COMPATIBILITY.md#wikis-where-blood-source-differs) has the differences. Below `/api/blood-source/v1/repos/{owner}/{repo}` there is also:
+
+| Request | What it does |
+|---|---|
+| `DELETE wiki` | Deletes the whole wiki, for 30 days |
+| `GET deleted-wikis` | `[{"id", "deleted_at", "purge_after"}]`, the latest first |
+| `POST deleted-wikis/{id}/undelete` | Brings one back |
+| `POST wiki/rendered` | `{"text"}` becomes `{"html"}`, as the page would show it |
+
+`/{owner}/{repo}/wiki/raw/{path}` has any file of the wiki as it is, with the same protection as files of a repository.
+
+**Webhooks** with the event `wiki` hear of each page that is saved, renamed or deleted here. It is read from the record of the push that saving makes. So a server that ends in between neither forgets one nor sends one for a page that was not saved.
+
+## Limits
+
+| What | How much |
+|---|---|
+| A page saved here | 1 MiB. A larger one can be pushed |
+| Pages that are looked at | The first 10,000 files at the top |
+| A commit | As the repository allows |
+| Commits counted for a page | 1,000 |
+| Address of an external wiki | 1,024 bytes, `http` or `https`, without a name to sign in |
+
+## Not there
+
+- `#1` and `@name` are no links in a wiki.
+- A page whose text is in Git LFS shows no text.
+- Pages in directories are no pages, as at both servers.
+- Search does not look into wikis.
+
+## What was tested
+
+`tests/wiki/run.py` drives the real server with git over HTTP and SSH and through the API. `tests/wiki/kills.py` kills the server together with its Git before each change on the disk while a page is made, changed, renamed or deleted, and while a wiki is made, deleted and brought back. `tests/wiki/full_disk.py` does the same with a disk that gets full. Each page that was confirmed was there afterwards, any other was as before or as it was meant to be, and the webhook got each change once.

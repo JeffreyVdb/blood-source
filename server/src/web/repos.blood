@@ -91,7 +91,7 @@ priv fn on_one(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { 
         GET => bs.web.reply_json(mut call, 200, bs.web.show_repository(call, at.who, at.it)?)?,
         CHANGE => {
             let e = bs.web.read_json<Edited>(mut call)?
-            let r = change(at, read_change(e)?, read_settings(e)?, e.has_actions)?
+            let r = change(at, read_change(e)?, read_settings(e)?, e.has_actions, or_usual(e.wiki_branch, ""))?
             bs.web.reply_json(mut call, 200, bs.web.show_repository(call, at.who, r)?)?
         },
         DELETE => {
@@ -308,7 +308,7 @@ priv struct Edited {
     mirror_token: Option<str>,
     wiki_branch: Option<str>,
     globally_editable_wiki: Option<bool>,
-    external_wiki: Option<std.json.Value>,
+    external_wiki: Option<Elsewhere>,
     external_tracker: Option<std.json.Value>,
     internal_tracker: Option<Tracker>,
     allow_merge_commits: Option<bool>,
@@ -332,6 +332,10 @@ priv struct Edited {
     squash_merge_commit_message: Option<str>,
 }
 
+/// `ExternalWiki`.
+@derive(std.Json)
+priv struct Elsewhere { external_wiki_url: Option<str> }
+
 @derive(std.Json)
 priv struct Tracker {
     enable_time_tracker: Option<bool>,
@@ -342,14 +346,20 @@ priv struct Tracker {
 
 /// Changes the repository and its settings. The settings are checked first, so that a request which makes no
 /// sense changes nothing, and an archived repository takes no changes, so archiving comes last.
-priv fn change(at: bs.web.At, c: bs.repositories.Change, s: bs.settings.Change, has_actions: Option<bool>) -> bs.repositories.Repository needs { bs.web.Services } fails { bs.web.Refusal } {
+priv fn change(at: bs.web.At, c: bs.repositories.Change, s: bs.settings.Change, has_actions: Option<bool>, wiki_branch: str) -> bs.repositories.Repository
+    needs { bs.web.Services } fails { bs.web.Refusal } {
     let (who, id) = (at.who.clone(), at.it.id)
-    if s == (bs.settings.Change {}) && has_actions is .None { return bs.web.from_repositories(try bs.repositories.Repositories.update(who, id, c))? }
+    if s == (bs.settings.Change {}) && has_actions is .None && wiki_branch == "" { return bs.web.from_repositories(try bs.repositories.Repositories.update(who, id, c))? }
     bs.web.from_work(try bs.settings.Settings.check(who, id, s))?
     let is_archiving = c.is_archived == .Some(true) && at.it.archived_at is .None
     let first = bs.repositories.Change { is_archived: if is_archiving { .None } else { c.is_archived }, ..c.clone() }
     let r = bs.web.from_repositories(try bs.repositories.Repositories.update(who, id, first))?
     let _ = bs.web.from_work(try bs.settings.Settings.change(who, id, s))?
+    if wiki_branch != "" {
+        // Only a change makes a wiki that is not there yet.
+        let now = bs.web.from_work(try bs.settings.Settings.summaries([id]))?
+        if now.is_empty() || (now[0].wiki_branch.clone() ?? "main") != wiki_branch { bs.web.from_repositories(try bs.repositories.Repositories.set_wiki_branch(who, id, wiki_branch))? }
+    }
     if has_actions is .Some(on) {
         bs.web.from_work(try bs.actions.Actions.set_on(who, id, on))?
         // That moved the time of the last change.
@@ -383,6 +393,9 @@ priv fn read_settings(e: Edited) -> bs.settings.Change fails { bs.web.Refusal } 
         allow_fast_forward: e.allow_fast_forward_only_merge, allow_by_hand: e.allow_manual_merge, find_merged_by_hand: e.autodetect_manual_merge,
         default_method: method, default_update: update, allow_update_rebase: e.allow_rebase_update, delete_branch: e.default_delete_branch_after_merge,
         maintainers_may_edit: e.default_allow_maintainer_edit, ignore_blanks: e.ignore_whitespace_conflicts,
+        has_wiki: e.has_wiki, wiki_is_open: e.globally_editable_wiki,
+        // As with both servers, a wiki that is turned on without an address is the one that is here.
+        wiki_address: if e.external_wiki is .Some(w) { .Some(w.external_wiki_url.clone() ?? "") } else if e.has_wiki == .Some(true) { .Some("") } else { .None },
     }
 }
 
@@ -392,15 +405,13 @@ priv fn is_there(v: Option<std.json.Value>) -> bool { if v is .Some(some) { !som
 
 priv fn read_change(e: Edited) -> bs.repositories.Change fails { bs.web.Refusal } {
     for (wanted, what) in [
-        (e.has_wiki, bs.errors.Feature.Wiki), (e.globally_editable_wiki, .Wiki), (.Some(is_there(e.external_wiki)), .Wiki), (e.has_releases, .Releases),
-        (e.has_packages, .Packages), (e.template, .Templates),
+        (e.has_releases, bs.errors.Feature.Releases), (e.has_packages, .Packages), (e.template, .Templates),
     ] {
         if wanted == .Some(true) { fail bs.web.refuse(422, .NotYet { what }) }
     }
     let is_mirror = e.enable_prune == .Some(true) || or_usual(e.mirror_interval, "") != ""
         || or_usual(e.mirror_username, "") != "" || or_usual(e.mirror_password, "") != "" || or_usual(e.mirror_token, "") != ""
     if is_mirror { fail bs.web.refuse(422, .NoMirrors) }
-    if or_usual(e.wiki_branch, "") != "" { fail bs.web.refuse(422, .NotYet { what: .Wiki }) }
     bs.repositories.Change {
         name: e.name.clone(), description: e.description.clone(), website: e.website.clone(), is_private: e.private,
         default_branch: e.default_branch.clone(), is_archived: e.archived,
