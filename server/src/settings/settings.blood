@@ -159,16 +159,21 @@ pub fn of(repository: i64) -> Kept needs { sql.Db } fails { bs.work.Failure } {
 pub fn summary(id: i64) -> Summary needs { sql.Db } fails { bs.work.Failure } {
     let settings = of(id)?
     let open = sql"SELECT count(*) FROM issues WHERE repository_id = $id AND deleted_at IS NULL AND closed_at IS NULL"
+    let repo = bs.work.first<Details>(sql"SELECT r.has_actions, a.version FROM repositories r LEFT JOIN avatars a ON a.repository_id = r.id WHERE r.id = $id")?
+        ?? fail bs.work.Failure.NotFound
     Summary {
-        repository: id, settings, has_actions: bs.work.number(sql"SELECT count(*) FROM repositories WHERE id = $id AND has_actions = 1")? > 0,
+        repository: id, settings, has_actions: repo.has_actions,
         open_issues: if settings.has_issues { bs.work.number(sql"$open AND is_merge = 0")? } else { 0 },
         open_merge_requests: if settings.has_merge_requests { bs.work.number(sql"$open AND is_merge = 1")? } else { 0 },
         // Names that begin with it, as a range, so that the index is enough.
         branches: bs.work.number(sql"SELECT count(*) FROM refs WHERE repository_id = $id AND name >= 'refs/heads/' AND name < 'refs/heads0'")?,
         wiki_branch: written_wiki(id)?,
-        picture: bs.avatars.version_of_repository(id)?,
+        picture: repo.version,
     }
 }
+
+@derive(sql.Row)
+priv struct Details { has_actions: bool, version: Option<str> }
 
 @derive(sql.Row)
 priv struct WikiBranch { default_branch: str }

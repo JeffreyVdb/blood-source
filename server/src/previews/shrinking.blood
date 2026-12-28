@@ -22,10 +22,16 @@ pub fn shrink(bytes: [u8], edge: u32, is_square: bool) -> Option<Vec<u8>> {
     let is_jpeg = bytes.len() > 2 && bytes[0] == 0xff && bytes[1] == 0xd8
     let caps = image.Caps { max_pixels: if is_jpeg { MOST_JPEG_PIXELS } else { MOST_PIXELS } }
     let header = image.probe(bytes, caps)?
-    let side = if is_square { std.num.min(header.w, header.h) } else { std.num.max(header.w, header.h) }
-    let whole = if header.format == .Jpeg { (try image.jpeg_decode_with(bytes, caps, image.JpegOptions { scale: eighths(side, edge) })).ok()? }
+    let long = std.num.max(header.w, header.h)
+    let side = if is_square { std.num.min(header.w, header.h) } else { long }
+    // A very narrow JPEG needs a reduction even when its short side is small. Bound the decoded raster as for PNG.
+    let scale = eighths(side, edge)
+    while scale > 1 && ((header.w.to_u64() * scale.to_u64() + 7) / 8) * ((header.h.to_u64() * scale.to_u64() + 7) / 8) > MOST_PIXELS {
+        scale /= 2
+    }
+    let whole = if header.format == .Jpeg { (try image.jpeg_decode_with(bytes, caps, image.JpegOptions { scale })).ok()? }
         else { (try image.decode(bytes, caps)).ok()? }
-    let decoded = if is_square && whole.w != whole.h { middle_of(whole) } else { move whole }
+    let decoded = if is_square && whole.w != whole.h { middle_of(move whole) } else { move whole }
     let (w, h) = fitting(decoded.w, decoded.h, edge)
     let small = if w == decoded.w && h == decoded.h { move decoded } else { (try image.resize_with_cap(decoded, w, h, MOST_PIXELS)).ok()? }
     let upright = if header.format == .Jpeg { turned(move small, orientation_of(bytes)) } else { move small }
@@ -52,16 +58,19 @@ priv fn fitting(w: u32, h: u32, edge: u32) -> (u32, u32) {
 priv fn scaled(n: u32, edge: u32, long: u32) -> u32 { std.num.max<u64>((n.to_u64() * edge.to_u64() + long.to_u64() / 2) / long.to_u64(), 1).to_u32() }
 
 /// The largest square around the middle.
-priv fn middle_of(i: image.Image) -> image.Image {
+priv fn middle_of(move i: image.Image) -> image.Image {
     let side = std.num.min(i.w, i.h)
     let (left, top) = (((i.w - side) / 2).to_u64(), ((i.h - side) / 2).to_u64())
     let row = side.to_u64() * 4
-    let out: Vec<u8> = Vec.with_capacity<u8>(row * side.to_u64())
+    // Each destination begins no later than its source. Overlap within a row is fine.
     for y in 0..side.to_u64() {
         let from = ((top + y) * i.w.to_u64() + left) * 4
-        out.push_bytes(i.pixels[from..from + row]) // slice: bytes, within a row of the picture.
+        i.pixels.copy_within(y * row, from, row)
     }
-    image.Image { w: side, h: side, pixels: out }
+    i.pixels.truncate(row * side.to_u64())
+    i.w = side
+    i.h = side
+    i
 }
 
 priv fn is_solid(i: image.Image) -> bool {

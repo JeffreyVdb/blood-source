@@ -64,6 +64,7 @@ def main():
                     w.server.kill()
                     disk.free()
                     w.start()
+                    assert there() in ((wanted,) if status == 204 else (now, wanted)), (pages, status, there())
                 disk.free()
                 assert w.server.process.poll() is None, "the server ended"
                 assert send(wanted) == 204, w.server.problems()[-3:]

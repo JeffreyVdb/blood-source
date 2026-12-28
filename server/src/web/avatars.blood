@@ -16,7 +16,7 @@ priv const REMOVE_REPOSITORY: u32 = 9
 priv const MOST_IN_REQUEST: u64 = 14_680_064
 
 pub fn routes() -> Vec<bs.web.Route> {
-    let long = http.RoutePolicy { max_body: .Some(MOST_IN_REQUEST) }
+    let long = http.RoutePolicy { body_plan: .Pipe {} }
     [
         bs.web.Route { method: .Get, path: "/avatars/{name}", id: OF_ACCOUNT },
         bs.web.Route { method: .Get, path: "/repo-avatars/{owner}/{repo}", id: OF_REPOSITORY },
@@ -36,8 +36,7 @@ pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { h
         OF_ACCOUNT => send_account(mut call)?,
         OF_REPOSITORY => {
             let at = bs.web.repository_at(call, .ReadRepository)?
-            let .Some(p) = bs.web.from_work(try bs.avatars.Avatars.find(.Repository(at.it.id)))? else { fail bs.web.missing() }
-            send(mut call, p.version, at.it.is_private, p.bytes)?
+            send(mut call, .Repository(at.it.id), at.it.is_private, .None)?
         },
         VERSIONS => {
             let who = bs.web.who_asks(call)?.subject()
@@ -71,49 +70,76 @@ priv fn change(mut call: httpd.Call, who: bs.access.Subject, of: bs.avatars.Of, 
     // Before the body is read.
     bs.web.from_work(try bs.avatars.Avatars.check(who, of))?
     if sets {
+        let account = who.account_id() ?? fail bs.web.missing()
+        // The first pass checks before waiting for a worker. The second holds the place until the picture is stored.
+        if !bs.avatars.Pictures.available(account) { fail busy() }
+        call.limit_body(.Some(MOST_IN_REQUEST))
+        call.move_to(.Upload)?
+        if !bs.avatars.Pictures.begin(account) { fail busy() }
+        defer bs.avatars.Pictures.end(account)
         let picture = made_of(mut call)?
         bs.web.from_work(try bs.avatars.Avatars.set(who, of, picture))?
     } else { bs.web.from_work(try bs.avatars.Avatars.remove(who, of))? }
     bs.web.reply_nothing(mut call)?
 }
 
+priv fn busy() -> bs.web.Refusal { bs.web.Refusal { status: 503, code: .Busy { with: .Requests }, wait: .Some(3) } }
+
+/// The common case borrows the string. Only wrapped Base64 needs a separate buffer.
+priv fn decoded(move sent: Sent) -> Vec<u8> fails { bs.web.Refusal } {
+    if !sent.image.contains("\n") && !sent.image.contains("\r") {
+        return std.enc.base64_decode_vec(std.bytes.of_str(sent.image), .Standard) ?? fail bs.web.refuse(400, .NotBase64)
+    }
+    let plain = [b for b in std.bytes.of_str(sent.image) if b != '\n' && b != '\r']
+    std.enc.base64_decode_vec(plain, .Standard) ?? fail bs.web.refuse(400, .NotBase64)
+}
+
 /// A picture of our own of what is in the body. That itself goes nowhere.
 priv fn made_of(mut call: httpd.Call) -> Vec<u8> needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal } {
-    // The body and the new picture both take a while, and the workers for pages have other things to do.
-    call.move_to(.Upload)?
-    let sent = bs.web.read_large_json<Sent>(mut call, MOST_IN_REQUEST)?
-    let plain = [b for b in std.bytes.of_str(sent.image) if b != '\n' && b != '\r']
-    let bytes = std.enc.base64_decode_vec(plain, .Standard) ?? fail bs.web.refuse(400, .NotBase64)
+    let bytes = decoded(bs.web.read_large_json<Sent>(mut call, MOST_IN_REQUEST)?)?
     if bytes.len() > bs.avatars.MOST_UPLOAD { fail bs.web.refuse(413, .TooLargePicture { most: bs.avatars.MOST_UPLOAD }) }
-    if bs.browse.picture_of(bytes) is .None { fail bs.web.refuse(422, .NotAPicture) }
-    let busy = bs.web.Refusal { status: 503, code: .Busy { with: .Requests }, wait: .Some(3) }
-    if !bs.previews.Previews.enter() { fail busy }
-    let made = bs.previews.Previews.square(bs.avatars.EDGE, bytes) catch {
+    let picture = bs.browse.picture_of(bytes) ?? fail bs.web.refuse(422, .NotAPicture)
+    if picture.format == "AVIF" { fail bs.web.refuse(422, .NotAPicture) }
+    let made = bs.previews.Previews.square(bs.avatars.EDGE, move bytes) catch {
         bs.previews.Broken { reason } => fail bs.web.broken(reason),
         e => fail bs.web.refusal_of_git(e),
     }
-    match made { .Small(b) => b.clone(), .Never => fail bs.web.refuse(422, .NotAPicture), .NotNow => fail busy }
+    match move made { .Small(b) => b, .Never => fail bs.web.refuse(422, .NotAPicture), .NotNow => fail busy() }
 }
 
 /// Everybody has one: who has set none has a cell. Everybody may know of people, so a token needs no right for them.
 priv fn send_account(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
     let a = try { bs.web.account_at(call, .Stranger, "name")? } catch {
-        bs.accounts.Problem.NotFound => bs.web.account_at(call, bs.web.who_asks(call)?.subject(), "name")?,
+        bs.accounts.Problem.NotFound => {
+            let who = bs.web.who_asks(call)?.subject()
+            bs.web.account_at(call, who, "name") catch {
+                bs.accounts.Problem.Refused(.TokenScope { .. }) => fail bs.web.missing(),
+                e => fail e,
+            }
+        },
         e => fail e,
     }
-    if bs.web.from_work(try bs.avatars.Avatars.find(.Account(a.id)))? is .Some(p) { return send(mut call, p.version, a.is_private, p.bytes)? }
-    let which = bs.avatars.cell_of(a.name)
-    let tag = "cell-1-$which"
-    if bs.web.is_known(mut call, tag)? { return }
-    send(mut call, tag, a.is_private, bs.avatars.cell(which))?
+    send(mut call, .Account(a.id), a.is_private, .Some(bs.avatars.cell_of(a.name)))?
 }
 
-/// `v` in the address is the version, and what has this version never changes. Then the browser need not ask again, unless
-/// only some people may see it: their rights can end.
-priv fn send(mut call: httpd.Call, version: str, is_private: bool, bytes: [u8]) needs { bs.web.Services } fails { httpd.Error } {
-    if bs.web.is_known(mut call, version)? { return }
-    if !is_private && call.query("v") == .Some(version.clone()) { let _ = call.set_header("Cache-Control", "private, max-age=31536000, immutable") }
+/// Only a stored picture has a permanent version. A cell can be replaced at the same address.
+priv fn send(mut call: httpd.Call, of: bs.avatars.Of, is_private: bool, cell: Option<u32>) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal } {
+    let stored = true
+    if call.header_list("If-None-Match") is .Some(_) {
+        if bs.web.from_work(try bs.avatars.Avatars.version(of))? is .Some(v) {
+            if bs.web.is_known(mut call, v)? { return }
+        } else { stored = false }
+    }
+    let bytes = if stored && bs.web.from_work(try bs.avatars.Avatars.find(of))? is .Some(p) {
+        if bs.web.is_known(mut call, p.version)? { return }
+        if !is_private && call.query("v") == .Some(p.version.clone()) { let _ = call.set_header("Cache-Control", "private, max-age=31536000, immutable") }
+        p.bytes.clone()
+    } else {
+        let which = cell ?? fail bs.web.missing()
+        if bs.web.is_known(mut call, "cell-1-$which")? { return }
+        bs.avatars.Pictures.fallback(which)
+    }
     let _ = call.set_header("Content-Security-Policy", bs.web.NOTHING_RUNS)
     let is_png = bytes.len() > 0 && bytes[0] == 0x89
-    call.reply(http.Response.bytes(200, bytes.to_vec()).with_content_type(if is_png { "image/png" } else { "image/jpeg" }))?
+    call.reply(http.Response.bytes(200, move bytes).with_content_type(if is_png { "image/png" } else { "image/jpeg" }))?
 }

@@ -148,6 +148,8 @@ pub shareable service Engine {
     fn found() -> Found;
     /// Waits for a free place, at most `wait_ms`, and answers whether it got one. Then it has to be given back.
     fn take(slot: Slot, wait_ms: u64) -> bool;
+    /// An uploaded picture never waits for a decoder or takes the last one if there is more than one.
+    fn try_square() -> bool;
     fn give_back(slot: Slot);
     /// Ends maintenance that is running, within a moment, and lets none begin. The server is stopping.
     fn halt();
@@ -211,6 +213,14 @@ pub layer Engine.Of(git: Found): Engine {
     fn found() -> Found { git.clone() }
     fn take(slot: Slot, wait_ms: u64) -> bool {
         slots.with { all => all.take(slot, std.num.min<u64>(wait_ms, SLOT_WAIT_MS)) }
+    }
+    fn try_square() -> bool {
+        slots.with { all =>
+            let need: u64 = if git.pictures() > 1 { 2 } else { 1 }
+            let got = all.pictures.acquire_timeout(need, std.time.millis(0))
+            if got && need > 1 { all.pictures.release(1) }
+            got
+        }
     }
     fn give_back(slot: Slot) { slots.with { all => all.of(slot).release(1) } }
     fn halt() { slots.with { all => all.halted.store(true, .Release) } }

@@ -36,6 +36,8 @@ pub service Avatars {
     fn remove(who: bs.access.Subject, of: Of) fails { bs.work.Failure };
     /// Asks for no rights: for an account or a repository that somebody was allowed to see a moment ago.
     fn find(of: Of) -> Option<Picture> fails { bs.work.Failure };
+    /// The same without reading the picture, for a conditional request.
+    fn version(of: Of) -> Option<str> fails { bs.work.Failure };
     /// Which accounts of these names have a picture, of those that `who` may see.
     fn versions(who: bs.access.Subject, names: Vec<str>) -> Vec<Version> fails { bs.work.Failure };
 }
@@ -66,6 +68,11 @@ pub layer Avatars.Live: Avatars needs { sql.Db, std.sys.Clock } {
         let (account, repository) = columns_of(of)
         let row = bs.work.first<Row>(sql"SELECT version, picture FROM avatars WHERE account_id = $account OR repository_id = $repository")?
         if row is .Some(r) { .Some(Picture { version: r.version.clone(), bytes: r.picture.clone() }) } else { .None }
+    }
+    fn version(of: Of) -> Option<str> fails { bs.work.Failure } {
+        let (account, repository) = columns_of(of)
+        let row = bs.work.first<Only>(sql"SELECT version FROM avatars WHERE account_id = $account OR repository_id = $repository")?
+        if row is .Some(r) { .Some(r.version.clone()) } else { .None }
     }
     fn versions(who: bs.access.Subject, names: Vec<str>) -> Vec<Version> fails { bs.work.Failure } {
         let keys = std.json.encode([bs.names.key(n) for n in names])
@@ -99,10 +106,5 @@ priv fn require(who: bs.access.Subject, of: Of) needs { sql.Db } fails { bs.work
     }
 }
 
-/// The version of a repository's picture, for whoever shows the repository.
-pub fn version_of_repository(id: i64) -> Option<str> needs { sql.Db } fails { bs.work.Failure } {
-    let row = bs.work.first<Only>(sql"SELECT version FROM avatars WHERE repository_id = $id")?
-    if row is .Some(r) { .Some(r.version.clone()) } else { .None }
-}
 @derive(sql.Row)
 priv struct Only { version: str }

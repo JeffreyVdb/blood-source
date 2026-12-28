@@ -7,8 +7,11 @@ step of the database leaves the old picture or the new one, and what was confirm
 
 import base64
 import concurrent.futures
+import http.client
 import json
 import os
+import select
+import socket
 import subprocess
 import sys
 import tempfile
@@ -118,6 +121,10 @@ class Avatars(lfs.Case):
             self.say("bob", "PUT", f"{OWN}/organisations/{name}/members/dave", '{"role": "writer"}', 200)
             self.put("bob", f"orgs/{name}", png(300, 300))
         missing = self.say("carol", "GET", "avatars/nobody", want=404)
+        token = self.w.admin("token", "create", "bob", "--name", "few", "--scopes", "read:user")
+        few = {"Authorization": "token " + token}
+        self.assertEqual(self.say(None, "GET", "avatars/hidden", want=404, headers=few), missing)
+        self.assertEqual(json.loads(self.say(None, "GET", f"{OWN}/avatars?names=hidden,nobody", headers=few)), {})
         for who, sees in ((None, False), ("carol", False), ("dave", True), ("bob", True), ("ada", True)):
             self.say(who, "GET", "avatars/open")
             text = self.say(who, "GET", "avatars/hidden", want=200 if sees else 404)
@@ -186,14 +193,44 @@ class Avatars(lfs.Case):
         self.say(None, "GET", "avatars/carol", want=404)
         self.assertEqual(self.versions("bob", "carol"), {})
         self.assertEqual(self.w.query("SELECT count(*) FROM avatars"), [(1,)])
+        self.w.admin("person", "create", "carol", "--email", "new@example.org")
+        self.assertEqual(self.versions(None, "carol"), {})
+        self.assertEqual(size_of(self.say(None, "GET", "avatars/carol")), ("png", 96, 96))
+
+    def test_room_for_another_person(self):
+        # Both send enough to get an upload worker. One has to give way before either finishes.
+        data = coded(png(200, 200)).encode() + b" " * 150_000
+        links = []
+        for _ in range(2):
+            link = socket.create_connection(self.w.server.address.split(":"), timeout=15)
+            self.addCleanup(link.close)
+            links.append(link)
+            head = (f"POST /{API}/user/avatar HTTP/1.1\r\nHost: a\r\nAuthorization: Bearer {self.w.tokens['bob']}\r\n"
+                    f"Content-Type: application/json\r\nContent-Length: {len(data)}\r\n\r\n")
+            link.sendall(head.encode() + data[:100_000])
+        ready, _, _ = select.select(links, [], [], 15)
+        self.assertEqual(len(ready), 1)
+        refused = http.client.HTTPResponse(ready[0])
+        refused.begin()
+        self.assertEqual(refused.status, 503)
+        self.put("carol", "user", png(300, 300))
+        links.remove(ready[0])
+        links[0].sendall(data[100_000:])
+        saved = http.client.HTTPResponse(links[0])
+        saved.begin()
+        self.assertEqual(saved.status, 204)
 
     def test_many_at_once(self):
-        """All of them are answered, as one after the other, and one of the pictures is there."""
+        """Busy uploads can be tried again once a decoder is free."""
         big = png(5000, 5000)
         with concurrent.futures.ThreadPoolExecutor(12) as pool:
             jobs = [pool.submit(self.w.call, "POST", f"{API}/user/avatar", coded(big), who, headers={"Content-Type": "application/json"}) for who in PEOPLE * 3]
             answers = [j.result()[0] for j in jobs]
-        self.assertTrue(set(answers) <= {204, 503} and answers.count(204) >= 4, answers)
+        self.assertTrue(set(answers) <= {204, 503} and 204 in answers, answers)
+        for who in PEOPLE:
+            if who not in self.versions(None, *PEOPLE):
+                self.put(who, "user", big)
+        self.assertEqual(set(self.versions(None, *PEOPLE)), set(PEOPLE))
         self.assertEqual(size_of(self.say(None, "GET", "avatars/bob")), ("jpeg", 320, 320))
 
     def test_kills(self):

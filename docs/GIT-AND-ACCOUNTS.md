@@ -58,6 +58,7 @@ People, organisations and repositories can have a picture. `bs.avatars` keeps it
 
 - **What somebody sends is never kept or served.** It comes within JSON, with at most 10 MB. `blood-source preview`, a process of its own with little memory and time ([LARGE-FILES.md](LARGE-FILES.md)), reads it and makes a new picture of the square in its middle, with sides of 320 pixels at most: JPEG, or PNG if something shows through. PNG, JPEG, GIF and WebP work. SVG is refused, because it is a program and not a picture.
 - **It is in the database**, in the row that says whose it is. It has some ten kilobytes, so it needs no place of its own on the disk: it is there with its row or not at all, and every backup has it.
+- One person can upload one picture at a time, and the server takes four at once. If there is more than one decoder, one stays free for previews. A busy server answers 503 so the upload can be tried again.
 - **Nobody else is ever asked.** Who has no picture gets a cell in the colour that belongs to the name. The web interface draws it with initials, and `/avatars/{name}` sends it as PNG without them, for other programs. There is no Gravatar and nothing like it.
 - **Who may see the account or the repository sees its picture**, and for everybody else it is missing like the rest. Whoever may change the profile or the settings may change it.
 - **Agents have none.** They have the sign of an agent everywhere, so that none of them passes for a person.
@@ -291,7 +292,7 @@ The smaller of physical memory and the limits of the enclosing control groups co
 
 Branches, tags and files that the API changes go through `Pushes.change_refs`, with the same checks and the same record as a push. `bs.edits` makes a commit first and then moves the branch from the commit it started on. If somebody was faster, it starts again on the new state, three times at most. That loses nothing, because an edit of an existing file names the version it means.
 
-Such a commit has the full name of the account, or its name, and its main email address if that is confirmed. Otherwise it is `<account>@noreply.<host>`, and the server recognises that address as the account's.
+Such a commit has the full name of the account, or its name, and its main email address if that is confirmed. Otherwise it is `<account>@noreply.<host>`, and the server recognises that address as the account's. Anyone can put that address in a commit. Neither the address nor the picture beside it proves who wrote it.
 
 ## Events
 

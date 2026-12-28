@@ -1,0 +1,41 @@
+/// Work shared by all requests for pictures.
+namespace bs.avatars
+
+/// An upload can hold a whole JSON request and a decoded file. Keep a bound even when there are many upload workers.
+priv const MOST_AT_ONCE: u64 = 4
+
+pub shareable service Pictures {
+    fn available(account: i64) -> bool;
+    fn begin(account: i64) -> bool;
+    fn end(account: i64);
+    /// At most thirty different cells, each drawn on first use.
+    fn fallback(which: u32) -> Vec<u8>;
+}
+
+pub layer Pictures.Live: Pictures {
+    let writing: std.sync.Shared<std.sync.Mutex<Vec<i64>>> = new_writing()
+    defer drop_writing(move writing)
+    let cells: std.sync.Shared<std.sync.Mutex<Cells>> = new_cells()
+    defer drop_cells(move cells)
+
+    fn available(account: i64) -> bool { writing.with_mutex({ mut ids => ids.len() < MOST_AT_ONCE && !ids.contains(account) }) }
+    fn begin(account: i64) -> bool {
+        writing.with_mutex({ mut ids =>
+            if ids.len() >= MOST_AT_ONCE || ids.contains(account) { false } else { ids.push(account); true }
+        })
+    }
+    fn end(account: i64) { writing.with_mutex({ mut ids => ids.retain({ id => id != account }) }) }
+    fn fallback(which: u32) -> Vec<u8> {
+        cells.with_mutex({ mut c =>
+            let n = which % 30
+            if !c.png.contains(n) { c.png.insert(n, cell(n)) }
+            c.png.get(n) ?? []
+        })
+    }
+}
+
+priv struct Cells { png: Map<u32, Vec<u8>> }
+priv fn new_cells() -> std.sync.Shared<std.sync.Mutex<Cells>> { std.sync.Shared.new_mutex<Cells>(Cells { png: Map.new() }) }
+priv fn drop_cells(move c: std.sync.Shared<std.sync.Mutex<Cells>>) { std.sync.Shared.release_mutex(move c) }
+priv fn new_writing() -> std.sync.Shared<std.sync.Mutex<Vec<i64>>> { std.sync.Shared.new_mutex<Vec<i64>>([]) }
+priv fn drop_writing(move w: std.sync.Shared<std.sync.Mutex<Vec<i64>>>) { std.sync.Shared.release_mutex(move w) }

@@ -162,8 +162,11 @@ priv fn put_aside(id: i64, theirs: sql.Query, by: Option<i64>, now: i64) needs {
 /// Deletes for good what was put aside of accounts whose time is over. Answers how many accounts.
 pub fn purge_deleted() -> i64 needs { sql.Db, std.sys.Clock } fails { Problem } {
     // Until then nobody sees it, because nobody sees the account.
-    let _ = bs.db.run(sql"DELETE FROM avatars WHERE account_id IN (SELECT account_id FROM deleted_accounts WHERE purge_after <= ${bs.db.now()})")?
-    bs.db.run(sql"DELETE FROM deleted_accounts WHERE purge_after <= ${bs.db.now()}")?
+    bs.db.write({ tx => provide { sql.InTx(tx) } {
+        let now = bs.db.now()
+        let _ = bs.db.run(sql"DELETE FROM avatars WHERE account_id IN (SELECT account_id FROM deleted_accounts WHERE purge_after <= $now)")?
+        bs.db.run(sql"DELETE FROM deleted_accounts WHERE purge_after <= $now")?
+    } })?
 }
 
 priv fn list_deleted(filter: DeletedFilter, page: bs.db.Page) -> bs.db.Listed<Deleted> needs { sql.Db, std.sys.Clock } fails { Problem } {
