@@ -221,7 +221,70 @@ step_ubsan() {
     fi
     UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 run_tests ubsan --ubsan
 }
-step_tsan() { run_tests tsan --tsan; }
+
+# blood test takes one package after the other and waits for the last test of each, so that most of the
+# time one or two processors work. How many tests run at once it decides when it begins, from what other
+# runs of it leave, and that can be a single one until the end. So where there are plenty of processors,
+# packages run in four shares, each with a store and a number of its own. That compiles more, which is
+# why machines with few processors do not do it.
+shares_fit() { # Whether there are processors and memory for that
+    local free most
+    free=$(awk '$1 == "MemAvailable:" { printf "%d", $2 / 1024 }' /proc/meminfo)
+    # The limit of a job on our own runner.
+    if { read -r most < /sys/fs/cgroup/memory.max; } 2>/dev/null && [ "$most" != max ]; then
+        most=$((most >> 20))
+        if [ "$most" -lt "$free" ]; then free=$most; fi
+    fi
+    # It took 6.5 GB when everything had to be compiled.
+    [ "$(processors)" -ge 8 ] && [ "$free" -ge 10000 ]
+}
+share_of() { # directory with tests
+    case $1 in
+        server/src/web | server/src/web/*) echo 2 ;; # Half of all the work.
+        pkg/* | server/src/vcs) echo 3 ;;
+        server/src/[a-q]*) echo 4 ;;
+        *) echo 1 ;;
+    esac
+}
+run_in_shares() { # name, options of blood test...
+    local name=$1 share dir bad='' db lanes
+    shift
+    local -A dirs=() jobs=()
+    while IFS= read -r dir; do
+        share=$(share_of "$dir")
+        dirs[$share]+="$dir "
+    done < <({ blood_tests server/src; blood_tests pkg; } | xargs -r -d '\n' -n1 dirname | sort -u)
+    [ "${#dirs[@]}" -gt 0 ] || die "there are no Blood tests"
+    need_blood
+    rm -f "$build_dir/$name-share-"*
+    for share in "${!dirs[@]}"; do
+        db=$name
+        [ "$share" = 1 ] || db=$name-$share
+        lanes=$(($(processors) / 4))
+        [ "$share" != 2 ] || lanes=$((lanes * 2))
+        (
+            local selected
+            export BLOOD_JOBSERVER=0 BLOOD_JOBS=$lanes
+            read -r -a selected <<< "${dirs[$share]}"
+            blood --frozen --db "$build_dir/db/$db" test --list "${selected[@]}" > "$build_dir/$name-share-$share.list"
+            run_tests "$db" "$@" "${selected[@]}"
+            say "$((SECONDS - begin)) s"
+        ) > "$build_dir/$name-share-$share.log" 2>&1 &
+        jobs[$share]=$!
+    done
+    for share in "${!dirs[@]}"; do
+        wait "${jobs[$share]}" || bad="$bad $share"
+        say "-- share $share: ${dirs[$share]}"
+        cat "$build_dir/$name-share-$share.log"
+    done
+    [ -z "$bad" ] || die "failed in share${bad}"
+    # Nothing may fall between the shares.
+    blood --frozen --db "$build_dir/db/$name" test --list > "$build_dir/$name-share-all"
+    python3 -I scripts/lib/check_shares.py "$build_dir/$name-share-all" "$build_dir/$name-share-"*.list
+}
+step_tsan() {
+    if shares_fit; then run_in_shares tsan --tsan; else run_tests tsan --tsan; fi
+}
 
 packed_web=
 # When web ran just before, its result is what gets packed.
@@ -308,7 +371,7 @@ run_step() { # name
 # processors for that, else two at a time.
 side_by_side() { # names
     local name bad='' most=4 running=0
-    if [ "$(nproc)" -lt 8 ]; then most=2; fi
+    if [ "$(processors)" -lt 8 ]; then most=2; fi
     for name in "$@"; do
         rm -f "$build_dir/check-$name.ok"
         if [ "$running" -ge "$most" ]; then

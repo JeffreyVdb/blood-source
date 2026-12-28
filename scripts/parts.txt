@@ -20,6 +20,7 @@ required file web/package.json
 required file web/package-lock.json
 required file scripts/build-helpers
 required file scripts/lib/check_ci.py
+required file scripts/lib/check_shares.py
 required file scripts/lib/run_suites.py
 required file scripts/check-commit-green
 required file .github/workflows/ci.yml

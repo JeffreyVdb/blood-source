@@ -67,11 +67,21 @@ def main():
             pool.submit(on_an_example, [[HOOKS]], None, None, hooks.Hooked),
         ]
         # Machines of CI have four cores. A browser and a server more would only make everything wait.
-        if (os.cpu_count() or 1) < 8:
+        if processors() < 8:
             wait(beside)
         big = 60_000 if not ONLY or set(ONLY) & {"pages.mjs", "speed.mjs"} else 0
         failed = on_an_example([TESTS, [SPEED]], None, lambda: [one.result() for one in beside], big=big)
         return int(failed or any(one.result() for one in beside))
+
+
+def processors():
+    """Those of the machine, or as many of them as the control group of a job on our own runner allows."""
+    here = os.cpu_count() or 1
+    try:
+        most, period = Path("/sys/fs/cgroup/cpu.max").read_text().split()
+        return here if most == "max" else min(here, -(-int(most) // int(period)))
+    except (OSError, ValueError):
+        return here
 
 
 def scratch_dir():

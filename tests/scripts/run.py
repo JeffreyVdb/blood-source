@@ -103,6 +103,39 @@ class Missing(Case):
         self.fails(self.check("external", BINARY=shutil.which("true")), "there are no external tests")
 
 
+class Processors(Case):
+    def test_the_limit_of_a_job_counts(self):
+        there = int(subprocess.run(["nproc"], capture_output=True, text=True, check=True).stdout)
+        for limit, want in [("max 100000", there), ("100000 100000", 1), ("150000 100000", min(2, there)), ("99900000 100000", there), (None, there)]:
+            if limit:
+                self.write("limit", limit + "\n")
+            else:
+                (self.dir / "limit").unlink()
+            r = self.run_it("bash", "-ec", ". scripts/lib/common.sh; processors limit")
+            self.assertEqual((r.stdout, r.stderr), (f"{want}\n", ""), limit)
+
+
+class Shares(Case):
+    """tsan runs in shares where there are enough processors: none may be left out."""
+
+    def lists(self, whole, *shares):
+        for name, tests in [("whole", whole), *((f"{i}.list", share) for i, share in enumerate(shares))]:
+            self.write(name, "query-v2 test scope=local\n" + "".join(f"{t} (depth 0, Direct) native\n" for t in tests) + f"ok listed={len(tests)} picked={len(tests)}\n")
+        return self.run_it("python3", "-I", "scripts/lib/check_shares.py", "whole", *(f"{i}.list" for i in range(len(shares))))
+
+    def test_every_test_is_in_a_share(self):
+        r = self.lists(["a.b c", "a.d (e)", "f.g"], ["a.b c", "f.g"], ["a.d (e)", "f.g"])
+        self.assertEqual((r.returncode, r.stdout), (0, "3 tests, all of them in a share\n"), r.stderr)
+        r = self.lists(["a.b c", "a.d (e)", "f.g"], ["a.b c"], ["f.g"])
+        self.fails(r, "1 tests did not run")
+        self.assertIn("in no share: a.d (e)", r.stdout)
+
+    def test_a_list_that_is_cut(self):
+        self.lists(["a.b"], ["a.b"])
+        self.write("whole", "a.b (depth 0, Direct) native\n")
+        self.fails(self.run_it("python3", "-I", "scripts/lib/check_shares.py", "whole", "0.list"), "not a complete list")
+
+
 class Commit(Case):
     def commit(self):
         r = self.run_it("bash", "-ec", ". scripts/lib/common.sh; write_build_info")
