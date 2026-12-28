@@ -59,6 +59,8 @@ pub fn Names.config(n: Names) -> str { "/etc/${n.name}/runner.toml" }
 pub fn Names.secret(n: Names) -> str { "/etc/${n.name}/secret" }
 pub fn Names.ca(n: Names) -> str { "/etc/${n.name}/ca.pem" }
 pub fn Names.containers(n: Names) -> str { "/etc/${n.name}/containers.conf" }
+/// What setup writes there besides the mark. Anything else belongs to somebody else.
+pub fn Names.own_files(n: Names) -> [str; 4] { [n.config(), n.secret(), n.ca(), n.containers()] }
 /// Belongs to root, with the program, and the disk in a file.
 pub fn Names.base(n: Names) -> str { "/var/lib/${n.name}" }
 pub fn Names.program(n: Names) -> str { "/var/lib/${n.name}/program/blood-source" }

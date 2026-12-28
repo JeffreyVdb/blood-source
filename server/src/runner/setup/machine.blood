@@ -159,7 +159,7 @@ pub fn missing() -> (Vec<str>, Vec<str>) needs { Host } {
         if major < 254 { out.push("systemd 254 or newer is needed, so that jobs go on when the service restarts. This is $major.") }
     }
     let most = text_of("/proc/sys/user/max_user_namespaces").trim().clone()
-    if most == "0" { out.push("User namespaces are switched off. Set user.max_user_namespaces with sysctl.") }
+    if most == "0" { out.push("User namespaces are switched off. Switch them on, for example: sudo sysctl -w user.max_user_namespaces=65536") }
     if text_of("/proc/sys/kernel/unprivileged_userns_clone").trim() == "0" { out.push("Only root may use user namespaces here. Set kernel.unprivileged_userns_clone=1 with sysctl.") }
     if !(std.sys.Fs.exists("/dev/net/tun") ?? false) { out.push("/dev/net/tun is missing, which containers need for the network. Load it with: sudo modprobe tun") }
     for line in text_of("/etc/nsswitch.conf").split("\n") {

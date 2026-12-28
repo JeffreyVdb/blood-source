@@ -651,8 +651,18 @@ jobs:
         # A second setup keeps its place, and no new machine joins.
         said = runner(*words)
         self.assertEqual((said.returncode, self.machines()), (0, [("shed", "approved")]), said.stderr)
+        # What somebody else put beside ours stays, and removal says so.
+        changes = f"/etc/systemd/system/{NAME}.service.d"
+        sudo("mkdir", changes)
+        for path in (f"{ETC}/notes", f"{changes}/mine.conf"):
+            sudo("cp", "/dev/null", path)
         said = runner("remove", "--yes")
-        self.assertEqual((said.returncode, left(), self.machines()), (0, [], []), said.stderr)
+        self.assertEqual((said.returncode, sorted(left()), self.machines()), (0, sorted([str(ETC), changes]), []), said.stderr)
+        self.assertIn("Not removed", said.stderr)
+        for path in (f"{ETC}/notes", f"{changes}/mine.conf"):
+            sudo("unlink", path)
+        sudo("rmdir", str(ETC), changes)
+        self.assertEqual(left(), [])
 
 
 class Killed(Machine):

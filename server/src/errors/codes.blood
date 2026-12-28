@@ -526,11 +526,11 @@ pub fn Code.said(c: Code) -> Said {
         .DefaultBranchStays => said("default-branch-stays", "The default branch cannot be deleted. Make another one the default first."),
         .ReservedRef => said("ref-reserved", "Only the server itself changes refs of this name."),
         .RefTwice => said("ref-changed-twice", "One ref cannot be changed twice at once."),
-        .LogGap { want } => said_with("log-gap", [("want", .Count(want))], "Lines are missing before these. Go on with line $want."),
+        .LogGap { want } => said_with("log-gap", [("want", .Count(want))], "Lines are missing before these. Continue with line $want."),
         .LogComplete => said("log-complete", "The log of this job is complete, so nothing can be added."),
-        .LogFull => said("log-full", "The log of this job has as much as a log may have."),
-        .LogGone => said("log-gone", "This log was deleted, because its time was over."),
-        .ArtifactGone => said("artifact-gone", "This artifact was deleted, because its time was over."),
+        .LogFull => said("log-full", "The log of this job has reached its largest size."),
+        .LogGone => said("log-gone", "This log has expired and was deleted."),
+        .ArtifactGone => said("artifact-gone", "This artifact has expired and was deleted."),
         .RefBusy => said("ref-busy", "Somebody else is changing this branch or tag. Try again in a moment."),
         .Outdated { what } => {
             let term = what.term()

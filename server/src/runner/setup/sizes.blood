@@ -61,7 +61,7 @@ pub fn mistakes(w: Wanted, room: Room, is_new: bool) -> Vec<str> {
     if w.memory > room.memory { out.push("--memory is more than this machine has: ${size_text(room.memory)}.") }
     if w.processors < 100 || w.processors > (room.processors.checked_mul(1000) ?? 0) { out.push("--cpus has to be from 0.1 to ${room.processors}.") }
     if w.jobs < 1 || w.jobs > 64 { out.push("--jobs has to be from 1 to 64.") }
-    if is_new && w.disk < LEAST_DISK { out.push("The disk for jobs would have ${size_text(w.disk)}, and needs ${size_text(LEAST_DISK)} at least. Make room in /var/lib.") }
+    if is_new && w.disk < LEAST_DISK { out.push("The disk for jobs would have ${size_text(w.disk)}, and needs at least ${size_text(LEAST_DISK)}. Give a larger --disk, or make room in /var/lib.") }
     if is_new && w.disk > room.free_disk { out.push("--disk is more than what is free in /var/lib: ${size_text(room.free_disk)}.") }
     for r in w.refuse { if bs.config.read_network(r) is .None { out.push("--refuse ${bs.system.quoted(r)} is no address and no network such as 203.0.113.0/24.") } }
     out

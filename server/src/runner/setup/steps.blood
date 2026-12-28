@@ -13,7 +13,7 @@ pub fn strangers(n: Names) -> Vec<str> needs { Host } {
     let out: Vec<str> = []
     if account_of(n) is .Some(_) { out.push("the account ${n.name}") }
     for path in [n.base(), n.unit_file(), n.jobs_file(), n.slice_file()] { if is_there(path) { out.push(path.clone()) } }
-    if (std.sys.Fs.list(n.etc()) ?? []).any({ e => e.name != "setup.json.new" }) { out.push(n.etc()) }
+    for path in n.own_files() { if is_there(path) { out.push(path.clone()) } }
     out
 }
 
@@ -28,7 +28,7 @@ pub fn build(n: Names, mut w: Wanted, exe: str, ca_file: Option<str>) needs { Ho
     make_account(n)?
     let account = account_of(n) ?? fail Trouble { what: "The account ${n.name} was made, but is not in /etc/passwd" }
 
-    say("Subordinate ids for the people inside of containers")
+    say("Subordinate ids for the users inside containers")
     make_range(n)?
 
     say("A disk of ${size_text(w.disk)} for jobs, in ${n.disk()}")
@@ -197,7 +197,7 @@ pub fn start(n: Names) needs { Host } fails { Trouble } {
 }
 
 priv fn not_safe(f: Found) -> Trouble {
-    Trouble { what: "This machine does not keep jobs away from the rest of it, so it cannot be a runner", details: ["${c.name}: ${c.what}" for c in f.checks if !c.good], next: "docs/RUNNERS.md explains each test." }
+    Trouble { what: "The isolation checks failed, so this machine cannot be a runner", details: ["${c.name}: ${c.what}" for c in f.checks if !c.good], next: "Repair what is named above, then run setup again. docs/RUNNERS.md explains each test." }
 }
 
 /// With the last lines of its log, which are gone from the eyes of whoever typed the command.
@@ -270,7 +270,6 @@ pub fn unbuild(n: Names) needs { Host, std.sys.Stdio } fails { Trouble } {
     for file in [n.unit_file(), n.jobs_file(), n.slice_file()] {
         let _ = try std.sys.Fs.remove(file)
         let _ = try std.sys.Fs.remove("$file.new")
-        if is_there("$file.d") { std.sys.Fs.remove_tree("$file.d") catch { e => fail trouble_of("The changes to the service cannot be removed", e) } }
     }
     for m in n.mounts() {
         if is_there(m.file) { let _ = does(["systemctl", "--quiet", "disable", m.unit.clone()]) }
@@ -296,10 +295,14 @@ pub fn unbuild(n: Names) needs { Host, std.sys.Stdio } fails { Trouble } {
     if text_of("/etc/group").split("\n").any({ l => l.starts_with("${n.name}:") }) { let _ = call("The group ${n.name} cannot be removed", ["groupdel", n.name.clone()])? }
     forget_ranges(n)?
 
-    say("Removing ${n.etc()}")
-    for e in std.sys.Fs.list(n.etc()) ?? [] {
-        if e.name != "setup.json" { std.sys.Fs.remove("${n.etc()}/${e.name}") catch { x => fail trouble_of("Configuration cannot be removed", x) } }
+    say("Removing the configuration in ${n.etc()}")
+    for file in n.own_files() {
+        for path in ["$file.new", file.clone()] { if is_there(path) { std.sys.Fs.remove(path) catch { x => fail trouble_of("Configuration cannot be removed", x) } } }
     }
+    let _ = try std.sys.Fs.remove("${n.mark()}.new")
     let _ = try std.sys.Fs.remove(n.mark())
-    if is_there(n.etc()) { std.sys.Fs.remove(n.etc()) catch { e => fail trouble_of("${n.etc()} cannot be removed", e) } }
+    // What an administrator put beside ours is theirs. Only an empty directory goes.
+    let _ = try std.sys.Fs.remove(n.etc())
+    let left = [path.clone() for path in [n.etc(), "${n.unit_file()}.d", "${n.jobs_file()}.d", "${n.slice_file()}.d"] if is_there(path)]
+    if !left.is_empty() { say("Not removed, because setup did not make what is in there: ${std.text.join(left, ", ")}") }
 }

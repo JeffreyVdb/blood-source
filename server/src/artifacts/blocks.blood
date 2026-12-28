@@ -51,7 +51,7 @@ priv fn begin_block(l: bs.store.Layout, rules: Rules, secret: str, artifact: i64
         let used = number(sql"SELECT COALESCE((SELECT sum(size) FROM artifacts WHERE repository_id = $repository AND state IN ('stored', 'ready')), 0)
             + COALESCE((SELECT sum(b.size) FROM artifact_blocks b JOIN artifacts a ON a.id = b.artifact_id WHERE a.repository_id = $repository), 0)")?
         if used > rules.total - size {
-            fail Failure.TooMuch { why: "The artifacts of a repository can have ${bs.ops.size_text(rules.total.to_u64())} together, and there is no room for this one. Delete old ones, or keep new ones for fewer days." }
+            fail Failure.TooMuch { why: "The artifacts of a repository can have ${bs.ops.size_text(rules.total.to_u64())} together, and this one does not fit. Delete old ones, or set a lower retention-days." }
         }
         require_room(l, size)?
         insert(sql"INSERT INTO artifact_blocks (artifact_id, name, size) VALUES ($artifact, $name, $size) RETURNING id")?

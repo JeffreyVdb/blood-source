@@ -31,7 +31,7 @@ pub struct Fetched {
 priv const GIT_MS: u64 = 600_000
 
 pub fn read_uses(text: str, actions_url: str, server: str) -> Used fails { Trouble } {
-    let wrong = Trouble { what: "${bs.system.quoted(text)} is no action. Write owner/name@v1, ./path or docker://image." }
+    let wrong = Trouble { what: "${bs.system.quoted(text)} is not a valid action. Write owner/name@ref, ./path or docker://image." }
     if text.starts_with("docker://") { return .Image { name: image_name(text) catch { m => fail Trouble { what: m.what } } } }
     if text == "." || text.starts_with("./") {
         let parts: Vec<str> = []

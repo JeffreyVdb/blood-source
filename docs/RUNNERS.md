@@ -10,7 +10,7 @@ On the machine, with the binary of Blood Source of the same version as the serve
 sudo ./blood-source runner setup --server https://git.example.com
 ```
 
-It first shows what it will do, and asks. It changes nothing if something is missing, and names the command that installs it. It then builds everything, tries to break out of a container, and only joins the server if that failed. What fails half way is taken back. Running it again repairs and upgrades: the program is copied again, your changes to `runner.toml` stay, and jobs go on.
+It first shows what it will do, and asks. It changes nothing if something is missing, and names the command that installs it. It then sets everything up, tries to break out of a container, and only joins the server if every attempt is blocked. If a step fails, the ones before it are undone. Running it again repairs and upgrades: the program is copied again, your changes to `runner.toml` stay, and jobs go on.
 
 An administrator then lets the machine in. On the server:
 
@@ -28,7 +28,7 @@ Or make a code there first with `blood-source admin runner code`, and give it to
 | `--disk SIZE` | a quarter of what is free, up to `60g` | For images, workspaces and caches. It cannot be changed later |
 | `--memory SIZE`, `--cpus N` | half of the machine | For all jobs together |
 | `--jobs N` | as many as have two processors and 4 GiB each | Jobs at once |
-| `--refuse NETWORK` | | Jobs shall not reach this either. Can be there several times |
+| `--refuse NETWORK` | | Keep jobs away from this network too. May be repeated |
 | `--ca-file FILE` | | Trust these authorities for the server |
 | `--yes`, `--no-wait` | | Do not ask, and do not wait for the administrator. The exit code is then 8 while the machine waits |
 
@@ -89,7 +89,7 @@ Jobs run in containers without rights, of an account without rights. These are t
 sudo blood-source runner remove
 ```
 
-It says how much still runs, asks, ends the jobs, tells the server, and removes units, rules, disks, account, ids, settings and program. If the server does not answer it says so, and the runner has to be removed there: `blood-source admin runner remove NUMBER`. It also cleans up after a setup or a removal that was cut short. What has the same name but was not made by setup stays, and stops it.
+It says how much still runs, asks, ends the jobs, tells the server, and removes units, rules, disks, account, ids, settings and program. If the server does not answer it says so, and the runner has to be removed there: `blood-source admin runner remove NUMBER`. It also cleans up after a setup or a removal that was cut short. What has the same name but was not made by setup stays, and stops it. Files that somebody else put beside those of the runner, in its directory in `/etc` or as changes to its units, stay too, and the command names them.
 
 ## Without setup
 
@@ -103,7 +103,7 @@ A TOML file, `/etc/blood-source-runner/runner.toml` after setup. `systemctl rest
 
 ```toml
 server = "https://git.example.com"
-secret_file = "/etc/blood-source/runner.secret"
+secret_file = "/etc/blood-source-runner/secret"
 slots = 2
 
 [labels]
@@ -174,9 +174,9 @@ Nothing here needs a backup. If the whole directory is lost, so are the caches, 
 |---|---|
 | `Podman cannot hold containers to their limits here` at the start, or `This machine does not hold containers to their limits` in a job | The control groups are not delegated. After setup, run it again. Otherwise use `Delegate=` as above, or for a session `loginctl enable-linger`. `podman info --format '{{.Host.CgroupControllers}}'` has to name `cpu memory pids`. If it does and jobs still fail, set `podman.cgroup_manager` to what your system uses |
 | `netavark: No such file or directory` | Netavark is there, but `iptables` or `nft` is not |
-| `This machine does not keep jobs away from the rest of it` | The self-test found something open and names it. `sudo blood-source runner setup` repairs what setup made |
+| `The isolation checks failed, so this machine cannot be a runner` | The self-test found something open and names it. `sudo blood-source runner setup` repairs what setup made |
 | `Another runner works in …` | Two services have the same `directory` |
-| `No jobs at the moment why=…` in the log | The server is away or refuses this runner. It asks again, more slowly each time, at least every 30 seconds |
+| `No jobs at the moment why=…` in the log | The server is away or refuses this runner. It asks again, more slowly each time, until it waits 30 seconds between two attempts |
 | A job ends with `The runner was interrupted while this job ran` | Its process was killed, or the machine went down. The job is not begun again by itself, because nobody can know what it did already. Run it again |
 
 ## Safety

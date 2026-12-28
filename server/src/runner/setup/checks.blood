@@ -119,7 +119,7 @@ pub fn examine(n: Names) -> Found needs { Host, copenssl.Sys } {
     if status_line("Groups").split(" ").any({ g => g.trim() != "" && g != "${account.gid}" }) { rights.push("The account is in other groups: ${status_line("Groups")}.") }
     for c in ["CapEff", "CapPrm", "CapAmb"] { if !only_zeros(status_line(c)) { rights.push("It has capabilities of root ($c).") } }
     for words in [["sudo", "-n", "true"], ["doas", "-n", "true"]] { if does([x.clone() for x in words], 20_000) { rights.push("${words[0]} lets it be root.") } }
-    out.push(one("rights", rights, "The account has none, and sudo refuses it."))
+    out.push(one("rights", rights, "The account has no other groups and no capabilities, and neither sudo nor doas lets it be root."))
 
     let private = private_places(text_of("/etc/passwd"), n.name)
     let seen = [p.clone() for p in private if Sys.reaches(c_text(p)) == 1]
@@ -145,12 +145,12 @@ pub fn examine(n: Names) -> Found needs { Host, copenssl.Sys } {
         for network in ["default", "bridge"] {
             for c in from_container(n, w, account, ids, network, private) { out.push(c.clone()) }
         }
-    } else { notes.push("The tests inside of containers were left out, because of what was found before them.") }
+    } else { notes.push("The tests inside containers were skipped, because the check of rights or of the disk failed.") }
 
     if (try copenssl.look_up((bs.cli.read_site(w.server) ?? bs.cli.Site { is_plain: false, host: "example.com", port: 443, path: "" }).host, 10_000)) is .Err(e) {
         notes.push("The name of the server cannot be looked up: ${e.why}.")
     } else {
-        for (address, port) in server_places(w.server) { if way_to(address, port.to_u32()) == .Refused && Sys.connect(c_text(address), port.to_u32(), 3000) != 0 { notes.push("The rules do not let the runner reach the server at $address port $port. Its address may have changed: systemctl reload ${n.unit()}") } }
+        for (address, port) in server_places(w.server) { if way_to(address, port.to_u32()) == .Refused && Sys.connect(c_text(address), port.to_u32(), 3000) != 0 { notes.push("The firewall rules keep the runner from the server at $address port $port. If the address of the server has changed, run: systemctl reload ${n.unit()}") } }
     }
     Found { good: !out.any({ c => !c.good }), at: (std.sys.Clock.now() / 1_000_000).to_i64(), checks: out, notes }
 }
@@ -248,7 +248,7 @@ priv fn from_container(n: Names, w: Wanted, a: Account, ids: Range, network: str
 }
 
 pub fn Found.words(f: Found) -> str {
-    let out = if f.good { "Jobs are kept away from this machine." } else { "Jobs are NOT kept away from this machine. The runner takes none." }
+    let out = if f.good { "Jobs are kept away from this machine." } else { "The isolation checks failed. The runner takes no jobs until this is repaired:" }
     for c in f.checks { out.push("\n  ${if c.good { "ok  " } else { "BAD " }} ${c.name}: ${bs.system.without_hazards(c.what)}") }
     for note in f.notes { out.push("\n  note: ${bs.system.without_hazards(note)}") }
     out

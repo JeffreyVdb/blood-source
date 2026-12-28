@@ -44,24 +44,27 @@ priv fn with_lock(c: Config, config_path: str, name: str, home: Home, id: u64, p
     std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(home.jobs())) ?? ()
     std.sys.Fs.remove("${home.claims()}/${order.claim}") ?? ()
     let server = Server.new(c, given.token)?
-    if !say_start(server, id) {
+    let signs = Signs.new()
+    if !say_start(server, id, signs) {
         std.Log.log(.Info, "runner", "The server does not want the job any more", [.Uint("job", id)])
         throw_away(home, podman, id)?
         return
     }
-    let signs = Signs.new()
     let end = work(c, config_path, name, home, podman, place, given, server, signs)?
     finish(home, podman, place, id, server, signs, end)?
 }
 
-/// Tells the server that the job begins. Answers whether it may.
-priv fn say_start(s: Server, id: u64) -> bool needs { Host, copenssl.Sys, std.tasks.Tasks } {
+/// Tells the server that the job begins. Answers whether it may. Somebody can have cancelled it already.
+priv fn say_start(s: Server, id: u64, signs: Signs) -> bool needs { Host, copenssl.Sys, std.tasks.Tasks } {
     let p = Patience.new()
     // The server counts a job as lost after ten minutes without a sign.
     let until = now_ms() + 600_000
     while now_ms() < until {
         match s.post("jobs/$id/start", "{}", 30_000) {
-            .Good { .. } => return true,
+            .Good { body, .. } => {
+                if yes_in(body, "cancel") { signs.cancel.store(CANCELLED, .SeqCst) }
+                return true
+            },
             .No { .. } => return false,
             .Away { wait_ms, .. } => std.tasks.sleep(std.time.millis(p.wait_ms(wait_ms, 10_000).to_i64())) ?? (),
         }

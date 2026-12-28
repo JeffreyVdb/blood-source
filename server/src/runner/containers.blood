@@ -128,7 +128,7 @@ priv fn Job.start_with(mut j: Job, image: str, more: Vec<str>, w: Wishes) needs 
     words.push("init")
     let _ = j.podman.call("The container of the job could not be started", words, START_MS)?
     if j.config.bounds.is_enforced && !j.podman.is_held(j.container, j.config.bounds)? {
-        fail Trouble { what: "This machine does not hold containers to their limits, so the runner does nothing in them. Its administrator finds help in docs/RUNNERS.md." }
+        fail Trouble { what: "This machine does not enforce the limits of containers, so this job does not run. The administrator of the runner finds help in docs/RUNNERS.md." }
     }
     j.address = j.address_of(j.container)?
 }

@@ -17,7 +17,7 @@ pub struct Offer {
 pub fn find_servers() -> Vec<Offer> needs { Tailscale, bs.system.Programs, bs.runner.setup.Sys, copenssl.Sys } {
     let all = [m.clone() for m in machines() if m.is_online]
     let places = ["${m.addresses[0]}@$PORT" for m in all]
-    let open = bs.runner.setup.answering(places)
+    let open = bs.runner.setup.answering(places) ?? []
     let out: Vec<Offer> = []
     for i in 0..all.len() {
         if !open.contains(places[i]) || out.len() >= 20 { continue }

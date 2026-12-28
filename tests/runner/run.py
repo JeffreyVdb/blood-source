@@ -651,9 +651,35 @@ class Crashes(Ends):
         self.assertEqual(job.end["lines"], len(job.lines))
         self.assert_clean()
 
+    def test_very_many_short_lines(self):
+        """More than the server takes at once, and more than one look into the spool shows."""
+        job = self.server.add(given([step("yes '' | head -n 60000; seq 1 90000")]))
+        self.assertTrue(self.server.wait(lambda: job.end is not None, 150), self.runner.said())
+        self.assertEqual(job.end["result"], "success")
+        said = [line[2] for line in job.lines]
+        self.assertEqual([word for word in said if word.isdigit()], [str(n) for n in range(1, 90001)])
+        self.assertGreaterEqual(said.count(""), 60000)
+        self.assertEqual(job.end["lines"], len(job.lines))
+        self.assertEqual(self.server.wrong, [])
+
+    def test_a_job_that_prints_without_a_pause_says_that_it_is_there(self):
+        """The server does not count lines as a sign of life."""
+        job = self.running([step("echo now; i=0; while [ $i -lt 1000 ]; do echo $i; i=$((i+1)); sleep 0.1; done")])
+        self.assertTrue(self.server.wait(lambda: job.beats > 0, 90), self.runner.said())
+        self.assertIsNone(job.end)
+        job.cancel = True
+        self.done(job)
+
+    def test_cancelled_before_it_began(self):
+        job = self.server.add(given([step("echo I ran")]))
+        job.cancel = True
+        self.done(job)
+        self.assertEqual(job.end["result"], "cancelled", job.text())
+        self.assertNotIn("\nI ran", job.text())
+
     def test_the_server_lost_lines(self):
         job = self.running([step(self.COUNTING), step("sleep 2; echo to the end")])
-        self.server.wait(lambda: len(job.lines) > 30, 60)
+        self.assertTrue(self.server.wait(lambda: len(job.lines) > 30, 60), self.runner.said())
         with self.server.lock:
             del job.lines[5:]
         self.done(job)
