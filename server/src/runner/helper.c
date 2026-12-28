@@ -7,7 +7,8 @@
  *                               nor the environment of podman ever hold what a workflow says: others could
  *                               see the first, and the second would change what podman itself does
  *   helper kill SIGNAL PID      signals a step with all that it started
- *   helper relay PORT SOCKET    passes connections to PORT on to a socket of the runner
+ *   helper relay PORT TARGET    passes connections to PORT on: to a socket of the runner, or to a service, such as
+ *                               10.89.0.3:5432
  *
  * The input of `exec`: four numbers of 32 bits, little endian: how many bytes follow, how many arguments,
  * variables and directories for PATH there are. Then the working directory, and all those, each ending
@@ -290,6 +291,7 @@ static void end(long signal, long pid) {
 /* relay */
 
 struct look { int fd; short events, happened; };
+struct place { u16 family; u8 port[2], address[4], rest[8]; };
 
 static void pass(int a, int b) {
     static char data[65536];
@@ -317,11 +319,38 @@ static void pass(int a, int b) {
     }
 }
 
-static void relay(long port, const char *socket) {
+/* Reads 10.89.0.3:5432. */
+static int read_target(const char *s, struct place *to) {
+    long parts[5] = {0};
+    int at = 0, digits = 0;
+    for (; *s; s++) {
+        if (*s == (at < 3 ? '.' : ':') && at < 4 && digits) {
+            at++;
+            digits = 0;
+        } else if (*s >= '0' && *s <= '9' && digits < 5) {
+            parts[at] = parts[at] * 10 + (*s - '0');
+            digits++;
+        } else {
+            return 0;
+        }
+    }
+    if (at != 4 || !digits || parts[4] < 1 || parts[4] > 65535) return 0;
+    for (int i = 0; i < 4; i++) {
+        if (parts[i] > 255) return 0;
+        to->address[i] = (u8)parts[i];
+    }
+    to->port[0] = (u8)(parts[4] >> 8);
+    to->port[1] = (u8)parts[4];
+    return 1;
+}
+
+static void relay(long port, const char *target) {
     struct { u16 family; char path[108]; } there = {1, {0}};
-    struct { u16 family; u8 port[2]; u32 address; u8 rest[8]; } here = {2, {(u8)(port >> 8), (u8)port}, 0, {0}};
-    if (port <= 0 || port > 65535 || length(socket) >= sizeof there.path) leave(2);
-    memcpy(there.path, socket, length(socket) + 1);
+    struct place far = {2, {0}, {0}, {0}};
+    int is_far = *target != '/';
+    struct place here = {2, {(u8)(port >> 8), (u8)port}, {0}, {0}};
+    if (port <= 0 || port > 65535 || length(target) >= sizeof there.path || (is_far && !read_target(target, &far))) leave(2);
+    if (!is_far) memcpy(there.path, target, length(target) + 1);
     long listener = CALL3(SYS_socket, 2, 1 | 02000000, 0);
     int yes = 1;
     CALL6(SYS_setsockopt, listener, 1, 2, &yes, sizeof yes, 0);
@@ -339,9 +368,10 @@ static void relay(long port, const char *socket) {
         }
         long child = CALL6(SYS_clone, SIGCHLD, 0, 0, 0, 0, 0);
         if (child == 0) {
-            long other = CALL3(SYS_socket, 1, 1 | 02000000, 0);
+            long other = CALL3(SYS_socket, is_far ? 2 : 1, 1 | 02000000, 0);
             CALL3(SYS_close, listener, 0, 0);
-            if (other >= 0 && CALL3(SYS_connect, other, &there, sizeof there) == 0) pass((int)one, (int)other);
+            long failed = is_far ? CALL3(SYS_connect, other, &far, sizeof far) : CALL3(SYS_connect, other, &there, sizeof there);
+            if (other >= 0 && failed == 0) pass((int)one, (int)other);
             leave(0);
         }
         CALL3(SYS_close, one, 0, 0);
