@@ -1,0 +1,22 @@
+namespace bs.runner
+
+test "what a container wrote is found in the lists of Podman" {
+    let id = "4f0c"
+    let text = r#"[{"id":"4f0c","names":["bs-abcd1234-7-job"],"image":"9a","layer":"77aa","metadata":"{\"x\":1}","created":"2026-01-01T00:00:00Z","flags":{"MountLabel":""}},
+        {"id":"../x","names":["bs-abcd1234-7-a"],"layer":"77ab"},{"id":"4f0d","names":["bs-abcd1234-7-b"],"layer":"../../x"},{"id":"4f0e","layer":""}]"#
+    assert stored_in(text) == [Stored { id, names: ["bs-abcd1234-7-job"], layer: "77aa" }]
+    for wrong in ["", "{}", "[1]", "[{\"id\":"] { assert stored_in(wrong).is_empty() }
+}
+
+test "only volumes of Podman are deleted, never another mount of a container" {
+    let text = r#"{"mounts":[{"destination":"/proc","source":"proc"},{"destination":"/a","source":"/s/volumes/0a1b/_data"},{"destination":"/b","source":"/s/volumes/../../etc/_data"},
+        {"destination":"/c","source":"/s/volumes/../_data"},{"destination":"/d","source":"/home/me/_data"},{"destination":"/e","source":"/s/volumes/x/_data/more"}]}"#
+    assert volumes_in(text, "/s") == ["/s/volumes/0a1b/_data"]
+    assert volumes_in("", "/s").is_empty()
+}
+
+test "the control group of a container, not that of its monitor" {
+    assert group_in("0::/a.slice/b.service/libpod-4f/container/x\n", ["4f"]) == .Some("/a.slice/b.service/libpod-4f")
+    assert group_in("0::/user.slice/libpod-4f.scope\n", ["4f"]) == .Some("/user.slice/libpod-4f.scope")
+    for other in ["0::/a/libpod-conmon-4f\n", "0::/a/libpod-4f0\n", "0::/\n", "1:x:/libpod-4f\n", ""] { assert group_in(other, ["4f"]) == .None }
+}

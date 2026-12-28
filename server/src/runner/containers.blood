@@ -87,7 +87,8 @@ pub fn Job.whole_image(j: Job, text: str) -> str fails { Trouble } {
 }
 
 pub fn Job.make_network(mut j: Job) needs { Host } fails { Trouble } {
-    let words: Vec<str> = ["network", "create"]
+    // Without this, containers of different jobs reach each other with some versions of Podman, such as 4.9.
+    let words: Vec<str> = ["network", "create", "--opt=isolate=true"]
     for l in j.podman.labels(j.given.id) { words.push(l.clone()) }
     words.push(j.network.clone())
     let _ = j.podman.call("The network of the job could not be made", words, START_MS)?
@@ -215,7 +216,7 @@ priv fn Job.start_service(mut j: Job, signs: Signs, place: u64, id: str, c: work
     let ports: Vec<Port> = []
     for text in c.ports { ports.push(read_port(text) catch { m => fail Trouble { what: m.what } }) }
     let name = j.podman.name(j.given.id, "s$place")
-    let words = Words.of(["run", "--detach", "--pull=never", "--name=$name", "--network=${j.network}", "--log-driver=k8s-file", "--log-opt=max-size=10mb"])
+    let words = Words.of(["run", "--detach", "--pull=never", "--name=$name", "--network=${j.network}", "--log-driver=k8s-file", "--log-opt=max-size=10mb", "--log-opt=path=${j.room}/$name.log"])
     words.own(j.podman.labels(j.given.id))
     words.and(options)
     words.theirs("the name of a service", "--network-alias=", std.text.ascii_lower_str(id))

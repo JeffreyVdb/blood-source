@@ -12,6 +12,7 @@
 #include <string.h>
 #include <sys/file.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -230,4 +231,11 @@ int64_t bs_runner_write_at(int32_t fd, const uint8_t *text, size_t len, uint64_t
     do n = pwrite(fd, text, len, (off_t)at);
     while (n < 0 && errno == EINTR);
     return n < 0 ? -errno : n;
+}
+
+/* The bytes that this user can still write on the file system of `path`, which ends with a 0. Without an answer: all. */
+uint64_t bs_runner_free(const uint8_t *path, size_t size) {
+    struct statvfs s;
+    if (size == 0 || path[size - 1] != 0 || statvfs((const char *)path, &s) != 0) return UINT64_MAX;
+    return s.f_frsize != 0 && s.f_bavail > UINT64_MAX / s.f_frsize ? UINT64_MAX : (uint64_t)s.f_bavail * s.f_frsize;
 }

@@ -868,6 +868,18 @@ class Crashes(Ends):
             self.assert_counted(job)
         self.assert_clean()
 
+    def test_jobs_do_not_reach_each_other(self):
+        # It hears itself at the address that the other job then tries.
+        hears = f"nc -lk -p 18888 -e echo heard & until nc -w2 $(hostname -i) 18888 </dev/null; do sleep 0.1; done; echo at $(hostname -i); echo now; {self.WAIT}"
+        one = self.running([step(hears)])
+        address = re.search(r"^at ([0-9.]+)$", one.text(), re.MULTILINE)[1]
+        other = self.do([step(f"nc -w3 {address} 18888 </dev/null || echo refused")])
+        self.let_go(one)
+        self.done(one)
+        self.assertIn("heard", one.text())
+        self.assertIn("\nrefused", other.text())
+        self.assertNotIn("\nheard", other.text())
+
     def test_service_stopped_and_job_goes_on_alone(self):
         job = self.running([step(self.WAIT_THEN_COUNT)])
         began = time.monotonic()

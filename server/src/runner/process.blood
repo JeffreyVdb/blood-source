@@ -18,6 +18,7 @@ pub shareable extern service Sys {
     fn write(fd: i32, text: [u8]) -> i64 = "bs_runner_write"
     fn close(fd: i32) -> i32 = "bs_runner_close"
     fn write_at(fd: i32, text: [u8], at: u64) -> i64 = "bs_runner_write_at"
+    fn free(path: [u8]) -> u64 = "bs_runner_free"
 }
 
 /// What this needs of the machine. `std.os.Libc` and `std.sys.Env` are not in it, because

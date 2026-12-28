@@ -48,6 +48,10 @@ It goes on until SIGTERM. Jobs that run then go on, and the next start finds the
     Fence {
         @cli.Command(value_name: "NAME", hidden: true, help: "Another installation, for tests")
         as_name: Option<str>,
+        @cli.Command(hidden: true, help: "Stay, and stop all jobs while a rule is missing")
+        watch: bool,
+        @cli.Command(hidden: true, help: "Only stop all jobs, because nobody watches the rules now")
+        hold: bool,
     },
     @cli.Command(hidden: true, help: "Try to break out of this container. \"runner check\" starts this, and nobody types it")
     Probe {
@@ -92,14 +96,18 @@ pub struct RunnerSetup {
 priv const APPROVAL_S: u64 = 900
 
 priv fn runner(globals: Globals, a: RunnerArguments) -> Exit needs { Machine } fails { Problem } {
+    // systemd sees to this for the service. Without it, or for a person, nobody else does.
+    bs.runner.setup.leave_no_cores()
     match a {
         .Setup(s) => set_up_runner(s)?,
         .Check { json, as_name, inside } => check_runner(names_of(as_name)?, json, inside)?,
         .Remove { yes, as_name } => remove_runner(names_of(as_name)?, yes)?,
         .Run {} | .Job { .. } | .Cache { .. } => run_runner(globals, a)?,
-        .Fence { as_name } => {
+        .Fence { as_name, watch, hold } => {
             let n = names_of(as_name)?
-            for note in bs.runner.setup.raise(n) catch { t => fail trouble_told(t) } { warn(note) }
+            if watch { bs.runner.setup.watch(n) catch { t => fail trouble_told(t) } } else if hold { bs.runner.setup.hold_unwatched(n) catch { t => fail trouble_told(t) } } else {
+                for note in (bs.runner.setup.raise(n) catch { t => fail trouble_told(t) }).1 { warn(note) }
+            }
             .Fine
         },
         .Probe { task } => {
@@ -154,9 +162,13 @@ priv fn said_to(question: str, otherwise: str) -> str needs { Machine } fails { 
 priv fn set_up_runner(a: RunnerSetup) -> Exit needs { Machine } fails { Problem } {
     let n = names_of(a.as_name)?
     require_root("setup")?
+    bs.runner.setup.be_alone() catch { t => fail trouble_told(t) }
     let strangers = bs.runner.setup.strangers(n)
     if !strangers.is_empty() {
-        fail Problem { what: "Something with the name ${n.name} is here already, and setup did not make it.", details: strangers, next: "Look what it is, and remove it if nobody needs it. Then run this again." }
+        let next = "Nothing was changed. Look what it is, and remove it if nobody needs it. Then run this again."
+        // Without its record, what says itself that it is from setup can still go.
+        if bs.runner.setup.read_mark(n) is .None && (bs.runner.setup.is_record_ours(n) || !bs.runner.setup.marked(n).parts.is_empty()) { next = "Nothing was changed. Some of this is from a setup whose record ${n.mark()} is missing or damaged. Remove that first: sudo ${own_path()} runner remove. Then look at what is left, and remove it if nobody needs it." }
+        fail Problem { what: "Something with the name ${n.name} is here already, and setup did not make it or cannot tell.", details: strangers, next }
     }
     let (missing, packages) = bs.runner.setup.missing()
     if !missing.is_empty() {
@@ -193,6 +205,8 @@ priv fn set_up_runner(a: RunnerSetup) -> Exit needs { Machine } fails { Problem 
         if back is .Err(b) {
             details.push("Not everything could be taken back: ${safe(b.what)}.")
             next = "Remove the rest: sudo ${own_path()} runner remove"
+        } else if back is .Ok(left) && !left.is_empty() {
+            details.push("What setup made was taken back. This stays, because setup did not make it: ${safe(std.text.join(left, ", "))}.")
         } else if next == "" { next = "Everything was taken back. docs/RUNNERS.md explains what a runner needs." }
         fail Problem { what: sentence(t.what), details, next }
     }
@@ -268,6 +282,8 @@ priv fn make_runner(n: bs.runner.setup.Names, mut w: bs.runner.setup.Wanted, ser
     bs.runner.setup.Progress.reached("setup start")
     // Known already, or not any more: an administrator may have removed it.
     let state = bs.runner.setup.state(n, server)?
+    // Again, since the start replaced the rules of an older version.
+    bs.runner.setup.finish(n, mut w)?
     if state == "" {
         let joined = bs.runner.setup.join(n, server, w.title, code)?
         w.uuid = joined.uuid.clone()
@@ -299,7 +315,7 @@ priv fn wanted_of(a: RunnerSetup, server: Option<str>, n: bs.runner.setup.Names,
     if a.name is .Some(t) { w.title = t.trim().clone() }
     if w.title == "" { w.title = (std.sys.Fs.read_text("/proc/sys/kernel/hostname") ?? "runner").trim().clone() }
     if w.title.len() > 100 || bs.system.without_hazards(w.title) != w.title || has_control(w.title) { bad.push("--name has to be at most 100 plain characters.") }
-    for m in bs.runner.setup.mistakes(w, room, !has_disk) { bad.push(m.clone()) }
+    for m in bs.runner.setup.mistakes(w, room, !has_disk, bs.runner.setup.state_room(n, w)) { bad.push(m.clone()) }
     if !bad.is_empty() { fail Problem { what: "Some of this does not fit.", details: bad, next: "Nothing was changed. \"blood-source runner setup --help\" explains the options.", exit: .Misused } }
 
     if server is .Some(address) {
@@ -335,9 +351,9 @@ priv fn plan_words(n: bs.runner.setup.Names, w: bs.runner.setup.Wanted, is_new: 
     let out = if is_new { "This makes this machine a runner of ${w.server}, called \"${w.title}\". It will:" } else { "This machine is a runner of ${w.server} already. This repairs and upgrades it. Jobs go on. It will:" }
     for line in [
         "keep the account ${n.name}, without a password, a shell or other groups, with 65,536 subordinate ids",
-        "keep a disk for jobs in ${n.disk()}: at most ${bs.runner.setup.size_text(w.disk)}, which takes up room only as it is used, and a small one beside it for logs that the server does not have yet",
+        "keep a disk for jobs in ${n.disk()}: at most ${bs.runner.setup.size_text(w.disk)}, which takes up room only as it is used, and one with ${bs.runner.setup.size_text(bs.runner.setup.state_size(w))} for logs that the server does not have yet, whose room is taken now",
         "give all jobs together ${bs.runner.setup.size_text(w.memory)} of memory and ${bs.runner.setup.parts_text(w.processors)} processors, and run ${w.jobs} at once",
-        "keep the table \"${n.table()}\" in nftables: jobs reach the internet, name servers and ${w.server}, but not this machine or private networks",
+        "keep the table \"${n.table()}\" in nftables: jobs reach the internet, name servers and ${w.server}, but not this machine or private networks. The service ${n.fence()} watches it, as root",
         "keep settings and a secret in ${n.etc()}, and a copy of this program in ${n.program()}",
         "start the service ${n.unit()}, now and with the machine",
     ] { out.push("\n  - $line") }
@@ -366,12 +382,17 @@ priv fn check_runner(n: bs.runner.setup.Names, json: bool, inside: bool) -> Exit
 
 priv fn remove_runner(n: bs.runner.setup.Names, yes: bool) -> Exit needs { Machine } fails { Problem } {
     require_root("remove")?
-    let strangers = bs.runner.setup.strangers(n)
-    if !strangers.is_empty() { fail Problem { what: "Something with the name ${n.name} is here, but setup did not make it.", details: strangers, next: "Nothing was changed. Look what it is." } }
+    bs.runner.setup.be_alone() catch { t => fail trouble_told(t) }
     let mark = bs.runner.setup.read_mark(n)
-    if mark is .None && !(std.sys.Fs.exists(n.etc()) ?? false) {
-        std.sys.Stdio.eprintln("This machine is no runner. There is nothing to remove.")
-        return .Fine
+    if mark is .None {
+        let had_leftover = bs.runner.setup.clear_leftover(n) catch { t => fail trouble_told(t) }
+        let strangers = bs.runner.setup.strangers(n)
+        if strangers.is_empty() {
+            std.sys.Stdio.eprintln(if had_leftover { "Nothing of the runner is left on this machine." } else { "This machine is no runner. There is nothing to remove." })
+            return .Fine
+        }
+        if bs.runner.setup.marked(n).parts.is_empty() && !bs.runner.setup.is_record_ours(n) { fail Problem { what: "Something with the name ${n.name} is here, but setup did not make it, or its record ${n.mark()} is missing or damaged.", details: strangers, next: "Nothing was changed. Look what it is, and remove it if nobody needs it." } }
+        warn("The record of setup, ${n.mark()}, is missing or damaged. Only what says itself that it is from setup is removed.")
     }
     let w = mark ?? bs.runner.setup.Wanted {}
     let jobs = bs.runner.setup.job_count(n)
@@ -383,8 +404,11 @@ priv fn remove_runner(n: bs.runner.setup.Names, yes: bool) -> Exit needs { Machi
     }
     let ca: Option<str> = if w.has_ca { .Some(n.ca()) } else { .None }
     let gone: Result<(), bs.runner.setup.Trouble> = if w.uuid != "" && bs.runner.setup.Server.new(w.server, ca) is .Some(s) { try bs.runner.setup.leave(n, s) } else { Result.Ok(()) }
-    let left = bs.runner.setup.unbuild(n) catch { t => fail Problem { what: sentence(t.what), next: "${t.next}\nThen run this again. It goes on where it stopped.".trim().clone() } }
+    let left = bs.runner.setup.unbuild(n) catch { t => fail Problem { what: sentence(t.what), details: [safe(d) for d in t.details], next: "${t.next}\nThen run this again. It goes on where it stopped.".trim().clone() } }
     if gone is .Err(t) { warn("The server was not told: ${safe(t.what)}. On the server, \"blood-source admin runner list\" shows the number of \"${safe(w.title)}\", ID ${safe(w.uuid)}. Then run: blood-source admin runner remove NUMBER") }
-    std.sys.Stdio.eprintln(if left.is_empty() { "Nothing of the runner is left on this machine." } else { "Everything that setup made is removed. These stay, because somebody else put files there: ${std.text.join(left, ", ")}" })
+    if mark is .None && !left.is_empty() {
+        fail Problem { what: "What says that it is from setup is removed. Nothing says so of the rest.", details: [safe(l) for l in left], next: "Look what it is, and remove it if nobody needs it." }
+    }
+    std.sys.Stdio.eprintln(if left.is_empty() { "Nothing of the runner is left on this machine." } else { "Everything that setup made is removed. These stay, because setup did not make them: ${safe(std.text.join(left, ", "))}" })
     .Fine
 }

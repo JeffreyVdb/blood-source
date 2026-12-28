@@ -10,6 +10,8 @@ priv const LOOK_UP_MS: u64 = 60_000
 /// How often room is made for images and actions.
 priv const TIDY_MS: u64 = 600_000
 priv const TIDY_AGAIN_MS: u64 = 15_000
+/// How often to look whether the reserve is there.
+priv const RESERVE_MS: u64 = 3_000
 
 /// What the thread that asks for jobs and the one that looks after them share.
 priv struct Desk {
@@ -48,6 +50,7 @@ priv fn with_home(c: Config, name: str, config: str, home: Home, secret: str) ne
     Host, bs.runner.setup.Sys, std.sys.Env, copenssl.Sys, std.tasks.Tasks, std.Log, std.sys.Signals, std.sys.Process,
 } fails { Trouble } {
     let podman = Podman.new(c, home.identity()?, "${home.room}/temporary")
+    free_for_start(home, podman)?
     let missing = podman.missing_limits()?
     if !missing.is_empty() {
         let what = "Podman cannot hold containers to their limits here: ${std.text.join(missing, ", ")}. docs/RUNNERS.md says how to delegate them"
@@ -58,8 +61,9 @@ priv fn with_home(c: Config, name: str, config: str, home: Home, secret: str) ne
     // clean up themselves when they are ended.
     let left = numbers_in(home.jobs())?
     for id in left { drop_unbegun(home, podman, id)? }
-    for what in podman.clean(.None, numbers_in(home.jobs())?) { std.Log.log(.Warn, "runner", "Something of an old job could not be removed", [.Str("why", what)]) }
+    for what in clean_up(home, podman, .None, numbers_in(home.jobs())?) { std.Log.log(.Warn, "runner", "Something of an old job could not be removed", [.Str("why", what)]) }
     drop_old_unfinished(home, numbers_in(home.jobs())?)
+    move_records(home, podman) catch { e => std.Log.log(.Warn, "runner", "A full disk for jobs can still stop Podman", [.Str("why", e.what)]) }
     empty_trash(home, podman)
     let server = Server.new(c, secret)?
     let desk = Desk { busy: std.sync.Atomic.new(numbers_in(home.jobs())?.len()), passing: std.sync.Atomic.new(0u64), ends: std.sync.Atomic.new(0u64), away: std.sync.Atomic.new(0u64) }
@@ -267,13 +271,16 @@ priv fn look_after(
 ) needs { Host, bs.runner.setup.Sys, copenssl.Sys, std.Log, std.sys.Signals } fails { Trouble } {
     let tries: Vec<Tries> = []
     let idle: Vec<Idle> = []
+    let reserve_at: u64 = 0
+    let no_reserve = ""
     let known = if group == "" { [] } else { bs.runner.setup.server_places(c.server) }
     let look_up_at = now_ms() + LOOK_UP_MS
     while true {
         if (std.sys.Signals.wait(signals, .Some(500_000_000)) ?? Option<std.sys.Signal>.None) is .Some(_) { return }
-        // The firewall of the machine may have been loaded again, which removes the rules of everybody else. Ending here makes
-        // systemd load them again. The same goes for a server that moved: the rules name its old address.
-        if group != "" && !bs.runner.setup.is_guarded(group) { fail Trouble { what: "The rules that keep jobs away from this machine are gone. Jobs are stopped until they are back" } }
+        // A unit of root watches the rules, and stops this process and all jobs when a part of them is missing. If this sees it all
+        // the same, ending here makes systemd load them again before the next start. The same goes for a server that moved: the
+        // rules name its old address.
+        if group != "" && !bs.runner.setup.is_fenced() { fail Trouble { what: "The rules that keep jobs away from this machine are gone" } }
         if group != "" && now_ms() >= look_up_at {
             look_up_at = now_ms() + LOOK_UP_MS
             if desk.away.load(.SeqCst) == 1 && bs.runner.setup.server_places(c.server).any({ p => !known.contains(p) }) { fail Trouble { what: "The server has another address now" } }
@@ -309,6 +316,13 @@ priv fn look_after(
         }
         tries.retain({ t: Tries => jobs.contains(t.job) })
         let _ = is_child(children, 0)
+        // Whoever cleaned up may not have got the room for it at once.
+        if now_ms() >= reserve_at {
+            reserve_at = now_ms() + RESERVE_MS
+            let why = keep_reserve(home)
+            if why != "" && why != no_reserve { std.Log.log(.Warn, "runner", "Room for cleaning up a full disk cannot be reserved", [.Str("why", why)]) }
+            no_reserve = why
+        }
     }
 }
 

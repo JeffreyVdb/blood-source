@@ -4,6 +4,7 @@
 /// <directory>/              mode 0700
 ///   lock                    held with flock by the service
 ///   identity                eight letters: the name of everything that this runner makes in Podman
+///   room.lock               held by whoever cleans up on a full disk, see room.blood
 ///   claims/<uuid>           a job was asked for under this number, and nobody began it yet
 ///   jobs/<id>/
 ///     lock                  held with flock by the process of the job. Free means that it does not live
@@ -20,6 +21,7 @@
 ///     work/                 what they see as /workspace
 ///   actions/                repositories of actions, see actions.blood
 ///   caches/                 see caches.blood
+///   reserve                 room for cleaning up on a full disk, see room.blood
 ///   trash/                  directories on their way out
 /// ```
 namespace bs.runner
@@ -169,20 +171,15 @@ pub fn throw_away(h: Home, p: Podman, id: u64) needs { Host } fails { Trouble } 
     empty_trash(h, p)
 }
 
-/// Takes away the places that a build which was killed left mounted, and deletes the rest.
-priv const DELETE: str = "for one in \"$$@\"; do for place in \"$$one\"/temporary/buildah*/overlay/*/merge; do [ -d \"$$place\" ] && umount -l \"$$place\" 2>/dev/null; done; done; rm -rf -- \"$$@\""
-
 /// Deletes what is in the trash. Users in containers have other numbers outside, and only Podman can be all of them.
 pub fn empty_trash(h: Home, p: Podman) needs { Host } {
-    empty_one(h.room_trash(), p)
-    if h.trash() != h.room_trash() { empty_one(h.trash(), p) }
+    empty_one(h, h.room_trash(), p)
+    if h.trash() != h.room_trash() { empty_one(h, h.trash(), p) }
 }
 
-priv fn empty_one(trash: str, p: Podman) needs { Host } {
+priv fn empty_one(h: Home, trash: str, p: Podman) needs { Host } {
     let left: Vec<std.sys.DirEntry> = std.sys.Fs.list(trash) ?? []
     if left.is_empty() { return }
-    let words: Vec<str> = ["unshare", "/bin/sh", "-c", DELETE.clone(), "sh"]
-    for e in left { words.push("$trash/${e.name}") }
     // What stays is tried again after the next job.
-    let _ = p.call("The directories of old jobs cannot be deleted", words, 600_000) ?? ""
+    erase(h, p, ["$trash/${e.name}" for e in left])
 }

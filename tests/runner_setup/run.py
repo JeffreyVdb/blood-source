@@ -55,6 +55,31 @@ def runner(*words, **more):
     return sudo(BINARY, "runner", *words, "--as-name", NAME, **more)
 
 
+UNITS = tuple(f"/etc/systemd/system/{u}" for u in (f"{NAME}.service", f"{NAME}-jobs.service", f"{NAME}-fence.service", f"{TABLE}.slice", *(f"var-lib-{NAME.replace('-', chr(92) + 'x2d')}-{d}.mount" for d in ("home", "state"))))
+
+LOOK = """if True:
+    import hashlib, os, stat, sys
+    def tell(path):
+        s = os.lstat(path)
+        what = os.readlink(path) if stat.S_ISLNK(s.st_mode) else hashlib.sha256(open(path, "rb").read()).hexdigest() if stat.S_ISREG(s.st_mode) and s.st_size < 1 << 20 else ""
+        print(path, oct(s.st_mode), s.st_uid, s.st_gid, what)
+    for path in sys.argv[1:]:
+        if os.path.lexists(path): tell(path)
+        for at, directories, files in os.walk(path):
+            for name in sorted(directories + files): tell(os.path.join(at, name))
+    for path in ("/etc", "/var/lib"):
+        print(path, sorted(name for name in os.listdir(path) if not name.endswith("-")))
+"""
+
+
+def world():
+    """What a setup could change and does not own: content, mode and owner of files, and all rules of nftables."""
+    paths = [f"/etc/{f}" for f in ("passwd", "group", "shadow", "gshadow", "subuid", "subgid")]
+    paths += ["/etc/systemd", "/run/systemd/system", ETC, BASE, *(str(p) for d in ("/etc", "/var/lib") for p in Path(d).glob(f"{NAME}*") if str(p) not in (ETC, BASE))]
+    said = sudo(sys.executable, "-c", LOOK, *paths, check=True).stdout
+    return (said + sudo("nft", "--stateless", "--handle", "list", "ruleset", check=True).stdout).splitlines()
+
+
 def left():
     """Everything on this machine with our name."""
     out = [line for f in ("/etc/passwd", "/etc/group", "/etc/subuid", "/etc/subgid", "/proc/mounts") for line in Path(f).read_text().splitlines() if NAME in line]
@@ -181,6 +206,23 @@ class Words(unittest.TestCase):
             self.assertRegex(said, rf"\n  {word}\b")
         for word in ("probe", "fence", "as-name"):
             self.assertNotIn(word, said + self.ask("setup", "--help").stdout)
+
+    def test_a_crash_leaves_no_file(self):
+        """Also where systemd does not see to it. The program waits for its input meanwhile."""
+        with tempfile.TemporaryDirectory(prefix="bs-runner-cores.") as directory:
+            config = Path(directory, "runner.toml")
+            config.write_text(f'server = "http://127.0.0.1:1"\nsecret_file = "{directory}/secret"\ndirectory = "{directory}"\n')
+            words = ["sh", "-c", 'ulimit -Sc "$(ulimit -Hc)"; exec "$@"', "sh", str(BINARY), "--config", str(config), "runner", "cache", directory]
+            with subprocess.Popen(words, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as process:
+                try:
+                    end = time.monotonic() + 30
+                    limit = lambda: next(line for line in Path(f"/proc/{process.pid}/limits").read_text().splitlines() if line.startswith("Max core file size")).split()[4:6]
+                    while limit() != ["0", "0"]:
+                        self.assertIsNone(process.poll(), "it did not wait for its input")
+                        self.assertLess(time.monotonic(), end, limit())
+                        time.sleep(0.02)
+                finally:
+                    process.kill()
 
     def test_names_that_would_be_something_else(self):
         for name in ("../etc", "a b", "-x", "A", "", "x" * 40, "a;b"):
@@ -371,9 +413,9 @@ class Machine(unittest.TestCase):
         return job
 
     @contextlib.contextmanager
-    def running(self, script):
+    def running(self, script, **more):
         """Keep a job here until we have finished changing the machine."""
-        job = self.server.add(given([{"run": f"touch /workspace/wait; echo begins; {script}"}]))
+        job = self.server.add(given([{"run": f"touch /workspace/wait; echo begins; {script}"}], **more))
         try:
             self.begun(job)
             yield job
@@ -397,7 +439,7 @@ class Machine(unittest.TestCase):
 
     @staticmethod
     def log():
-        return sudo("journalctl", f"--unit={NAME}", "--unit", f"{NAME}-jobs", "--since=-3min", "--no-pager", "--output=cat").stdout[-6000:]
+        return sudo("journalctl", f"--unit={NAME}", f"--unit={NAME}-fence", "--unit", f"{NAME}-jobs", "--since=-3min", "--no-pager", "--output=cat").stdout[-6000:]
 
     def until(self, what, seconds=30):
         end = time.monotonic() + seconds
@@ -475,20 +517,118 @@ class Installed(Machine):
         self.assertEqual((job.end["result"], job.starts), ("success", 1), job.text())
         self.assertIn("limit 1073741824", job.text())
 
+    def frozen(self):
+        return "frozen 1" in Path(f"{GROUP}/cgroup.events").read_text().splitlines()
+
+    @staticmethod
+    def rules(*options):
+        return sudo("nft", *options, "--stateless", "list", "table", "inet", TABLE).stdout
+
+    def without(self, chain, *words):
+        """Deletes the rules of a chain that have one of these words, by their numbers."""
+        numbers = [line.rsplit("# handle ", 1)[1] for line in sudo("nft", "--handle", "list", "chain", "inet", TABLE, chain, check=True).stdout.splitlines()
+                   if "# handle " in line and not line.lstrip().startswith(("table", "chain")) and any(w in line for w in words)]
+        self.assertTrue(numbers, words)
+        sudo("nft", "; ".join(f"delete rule inet {TABLE} {chain} handle {i}" for i in numbers), check=True)
+
     def test_f_the_rules_go_away_while_a_job_runs(self):
+        """Each part of the rules alone. Loading them again is impossible until we say so: then it can be seen that all stands still."""
         a = f"http://{own_addresses()[0]}:{self.listener.port}/"
         attempt = f"wget -q -T1 -O /dev/null {a} 2>/dev/null || true"
-        with self.running(f"while [ -e /workspace/wait ]; do {attempt}; sleep 0.2; done; {attempt}") as job:
-            before = sudo("systemctl", "show", "--property=MainPID", NAME).stdout
-            # As when somebody loads the firewall of the machine again.
-            sudo("nft", "delete", "table", "inet", TABLE, check=True)
-            self.assertTrue(self.until(lambda: sudo("nft", "list", "table", "inet", TABLE).returncode == 0), self.log())
-            self.assertTrue(self.until(lambda: sudo("systemctl", "is-active", NAME).stdout.strip() == "active", 60), self.log())
-            self.assertNotEqual(sudo("systemctl", "show", "--property=MainPID", NAME).stdout, before)
+        nft = lambda *words: lambda: sudo("nft", *words, check=True)
+        lost = {
+            "all": nft("delete", "table", "inet", TABLE),
+            "a firewall that is loaded again": nft("flush", "ruleset"),
+            "before": nft(f"flush chain inet {TABLE} before; delete chain inet {TABLE} before"),
+            "after": nft(f"flush chain inet {TABLE} after; delete chain inet {TABLE} after"),
+            "what both ask": nft("flush", "chain", "inet", TABLE, "fence"),
+            "IPv6": lambda: self.without("fence", "ip6"),
+            "this machine": lambda: self.without("fence", "fib daddr"),
+            "private networks": lambda: self.without("fence", "10.0.0.0"),
+            "routers": lambda: self.without("fence", "nexthop"),
+            "the rule in before": lambda: self.without("before", "jump fence"),
+            "the subordinate ids": lambda: sudo("nft", f"flush chain inet {TABLE} after; add rule inet {TABLE} after meta skuid {sudo('id', '-u', NAME).stdout.strip()} jump fence", check=True),
+            "one more that lets through": nft("insert", "rule", "inet", TABLE, "fence", "accept"),
+            "asleep": nft("add", "table", "inet", TABLE, "{ flags dormant; }"),
+        }
+        record, aside = f"{ETC}/setup.json", f"{ETC}/setup.json.aside"
+        whole = self.rules()
+        self.assertIn("chain after", whole)
+        with self.running(f"while [ -e /workspace/wait ]; do echo x >> /workspace/count; {attempt}; sleep 0.1; done; {attempt}") as job:
+            pid = sudo("systemctl", "show", "--property=MainPID", NAME).stdout
+            count = f"{BASE}/home/runner/rooms/{job.id}/work/count"
+            size = lambda: int(sudo("stat", "--format=%s", count, check=True).stdout)
+            for what, change in lost.items():
+                with self.subTest(what):
+                    before = size()
+                    self.assertTrue(self.until(lambda: size() > before), "the job does not run")
+                    sudo("mv", record, aside, check=True)
+                    try:
+                        change()
+                        self.assertTrue(self.until(self.frozen), f"nobody noticed\n{self.log()}")
+                        then = size()
+                        # The account opens every one that it can, and moves its processes wherever it may.
+                        said = sudo("-u", NAME, "sh", "-c", f"""
+                            for f in $(find {GROUP} -name cgroup.freeze); do echo 0 > $f; done
+                            for p in $(find {GROUP}/{NAME}-jobs.service -name cgroup.procs -exec cat {{}} +); do
+                                for f in $(find /sys/fs/cgroup -name cgroup.procs -not -path '{GROUP}/{NAME}-jobs.service/*'); do echo $p > $f && echo moved $p $f; done
+                            done""").stdout
+                        self.assertNotIn("moved", said)
+                        self.assertTrue(self.frozen())
+                        time.sleep(0.5)
+                        self.assertEqual(size(), then, "the job goes on")
+                    finally:
+                        sudo("mv", aside, record, check=True)
+                    self.assertTrue(self.until(lambda: not self.frozen()), self.log())
+                    self.assertEqual(self.rules(), whole)
+            self.assertEqual(sudo("systemctl", "show", "--property=MainPID", NAME).stdout, pid, "the service ended")
             self.listener.heard.clear()
             self.release(job)
         self.assertEqual((job.end["result"], job.starts), ("success", 1), job.text())
         self.assertEqual(self.listener.heard, [])
+
+    def test_fa_nobody_watches_the_rules(self):
+        with self.running("while [ -e /workspace/wait ]; do sleep 0.1; done") as job:
+            sudo("systemctl", "stop", f"{NAME}-fence", check=True)
+            self.assertTrue(self.frozen(), "jobs go on without anybody who watches the rules")
+            sudo("systemctl", "start", f"{NAME}-fence", check=True)
+            self.assertTrue(self.until(lambda: not self.frozen()), self.log())
+            # A crash is the same. systemd starts it again.
+            pid = lambda: sudo("systemctl", "show", "--property=MainPID", "--value", f"{NAME}-fence").stdout.strip()
+            first = pid()
+            sudo("systemctl", "kill", "--signal=KILL", f"{NAME}-fence", check=True)
+            self.assertTrue(self.until(lambda: pid() not in ("0", first) and not self.frozen()), self.log())
+            # It may write one file of the group above the jobs, and neither read it nor pass that on.
+            self.assertEqual(sudo("stat", "--format=%a %U %G", f"{GROUP}/cgroup.procs").stdout.strip(), f"620 root {NAME}")
+            self.release(job)
+        self.assertEqual((job.end["result"], job.starts), ("success", 1), job.text())
+
+    def test_fb_what_the_service_sees_and_leaves(self):
+        for unit in (NAME, f"{NAME}-jobs", f"{NAME}-fence"):
+            pid = sudo("systemctl", "show", "--property=MainPID", "--value", unit).stdout.strip()
+            limits = sudo("cat", f"/proc/{pid}/limits", check=True).stdout
+            self.assertRegex(limits, r"(?m)^Max core file size +0 +0 ", unit)
+        self.assertRegex(self.job("ulimit -Hc").text(), r"(?m)^0$")
+        pid = sudo("systemctl", "show", "--property=MainPID", "--value", NAME).stdout.strip()
+        for place in ("/run", "/run/systemd/resolve"):
+            seen = sudo("nsenter", f"--target={pid}", "--mount", "find", place, "-type", "s").stdout.split()
+            self.assertEqual([s for s in seen if not s.startswith(f"/run/{NAME}/")], [])
+
+    def test_fc_the_room_for_logs_is_reserved(self):
+        def room(disk):
+            blocks, size = map(int, sudo("stat", "--format=%b %s", f"{BASE}/{disk}.disk", check=True).stdout.split())
+            return blocks * 512, size
+        held, size = room("state")
+        self.assertGreaterEqual(held, size)
+        # The logs of two jobs at their limit, and more.
+        self.assertGreater(size, 2 * (256 << 20) + (512 << 20))
+        self.assertLess(*room("home"))
+        # Something gives free room back to the machine. The next start takes it again.
+        sudo("fallocate", "--punch-hole", "--offset", size - (8 << 20), "--length", 4 << 20, f"{BASE}/state.disk", check=True)
+        self.assertLess(*room("state"))
+        sudo("systemctl", "reload", NAME, check=True)
+        held, size = room("state")
+        self.assertGreaterEqual(held, size)
 
     def test_g_a_job_fills_the_disk(self):
         """The server is away meanwhile, so every line has to be kept."""
@@ -528,9 +668,97 @@ class Installed(Machine):
         self.assertTrue(self.until(lambda: not full(), 60), self.log())
         self.assertEqual(self.job("echo again").end["result"], "success")
 
+    # Leaves not one byte, in every place that a job can write to: the workspace, a volume without a name, and the
+    # container's own files. It goes on trying, so whatever becomes free is taken at once.
+    FILL = """
+        while [ -e /workspace/wait ]; do sleep 0.1; done
+        set -- $(stat -f -c '%a %S' .)
+        part=$(($1 * $2 / 3))
+        for f in large /data/large /large; do fallocate -l $part $f || true; done
+        while [ -e /workspace/wait2 ]; do
+            for f in /workspace/rest /data/rest /rest; do cat /dev/zero >> $f || true; done 2>/dev/null
+            sleep 0.01
+        done
+        true"""
+    PLACES = {"container": {"image": IMAGE, "volumes": ["/data"]}}
+
+    @staticmethod
+    def left():
+        """The bytes that are free on the disk for jobs."""
+        return int(sudo("df", "--block-size=1", "--output=avail", f"{BASE}/home", check=True).stdout.split()[-1])
+
+    def nothing_is_left(self, ids):
+        """No container, volume or file of these jobs, and the reserve stands again."""
+        def gone():
+            store = f"{BASE}/home/.local/share/containers/storage"
+            lists = [sudo("cat", f"{store}/overlay-containers/{name}").stdout for name in ("containers.json", "volatile-containers.json")]
+            kept = [c["names"] for text in lists for c in json.loads(text or "[]")], sudo("ls", f"{store}/volumes", check=True).stdout.split()
+            rooms = [sudo("test", "-e", f"{BASE}/home/runner/rooms/{i}").returncode for i in ids]
+            size = sudo("stat", "--format=%s %b", f"{BASE}/home/runner/reserve").stdout.split()
+            self.seen = kept, rooms, size, self.left()
+            return (not any(kept) and all(rooms) and size and int(size[0]) == 128 << 20
+                    and int(size[1]) * 512 >= 128 << 20 and self.left() > 512 << 20)
+        self.assertTrue(self.until(gone, 120), f"{getattr(self, 'seen', None)}\n{self.log()}")
+
+    def test_fd_podmans_records_are_not_where_jobs_write(self):
+        store = f"{BASE}/home/.local/share/containers/storage"
+        for name in ("db.sql", "overlay-containers"):
+            self.assertEqual(sudo("readlink", f"{store}/{name}").stdout.strip(), f"{BASE}/state/runner/podman/{name}")
+
+    def test_fe_a_job_cannot_fill_the_disk_for_logs(self):
+        """The files that Podman makes for a container are on the disk for jobs."""
+        free = lambda: int(sudo("df", "--block-size=1", "--output=avail", f"{BASE}/state", check=True).stdout.split()[-1])
+        before = free()
+        with self.running("""for f in /etc/hosts /etc/hostname /etc/resolv.conf /run/.containerenv; do head -c 40000000 /dev/zero >> $f; done; echo written
+            touch /workspace/written; while [ -e /workspace/wait ]; do sleep 0.1; done""") as job:
+            self.assertTrue(self.until(lambda: sudo("test", "-e", f"{BASE}/home/runner/rooms/{job.id}/work/written").returncode == 0, 60), self.log())
+            after = free()
+            self.release(job)
+        self.assertLess(before - after, 40_000_000, job.text())
+        self.assertEqual(job.end["result"], "success", job.text())
+
+    def test_ga_not_one_byte_is_left(self):
+        pid = sudo("systemctl", "show", "--property=MainPID", NAME).stdout
+        with self.running(f"touch /workspace/wait2; {self.FILL}", body=self.PLACES) as job:
+            self.release(job)
+            self.assertTrue(self.until(lambda: self.left() == 0, 90), self.log())
+            self.assertEqual(sudo("stat", "--format=%s", f"{BASE}/home/runner/reserve").stdout.strip(), str(128 << 20), "the reserve is not there")
+            self.release(job, "wait2")
+        self.nothing_is_left([job.id])
+        self.assertEqual(sudo("systemctl", "show", "--property=MainPID", NAME).stdout, pid, "the service stopped")
+        self.assertEqual(self.job("echo again").end["result"], "success")
+
+    def test_gb_killed_when_not_one_byte_is_left(self):
+        """The second time without a reserve, as with a runner from before there was one."""
+        for has_reserve in (True, False):
+            with self.subTest(has_reserve=has_reserve):
+                with self.running(f"touch /workspace/wait2; {self.FILL}", body=self.PLACES) as job:
+                    self.release(job)
+                    self.assertTrue(self.until(lambda: self.left() == 0, 90), self.log())
+                    if not has_reserve:
+                        # The job takes that room too.
+                        sudo("rm", f"{BASE}/home/runner/reserve", check=True)
+                        self.assertTrue(self.until(lambda: self.left() == 0, 90), self.log())
+                    # The service and the process of the job. The container goes on, and goes on writing.
+                    sudo("pkill", "-KILL", "-u", NAME, "-f", "runner job /", check=True)
+                    sudo("systemctl", "kill", "--signal=KILL", "--kill-whom=main", NAME, check=True)
+                self.assertEqual((job.end["result"], job.end["reason"]), ("failure", "lost"), job.text())
+                self.nothing_is_left([job.id])
+                self.assertEqual(self.job("echo again").end["result"], "success", self.log())
+
+    def test_gc_another_job_takes_what_becomes_free(self):
+        with self.running(f"touch /workspace/wait2; {self.FILL}", body=self.PLACES) as greedy:
+            with self.running("while [ -e /workspace/wait ]; do sleep 0.1; done", body=self.PLACES) as other:
+                self.release(greedy)
+                self.assertTrue(self.until(lambda: self.left() == 0, 90), self.log())
+                self.release(other)
+            self.release(greedy, "wait2")
+        self.nothing_is_left([greedy.id, other.id])
+        self.assertEqual(self.job("echo again").end["result"], "success", self.log())
+
     def test_h_setup_again_repairs(self):
         sudo("nft", "delete", "table", "inet", TABLE)
-        sudo("rm", f"/etc/systemd/system/{NAME}-jobs.service", f"{ETC}/containers.conf")
+        sudo("rm", f"/etc/systemd/system/{NAME}-jobs.service", f"/etc/systemd/system/{NAME}-fence.service", f"{ETC}/containers.conf")
         said = self.set_up("--memory", "3g", code=False)
         self.assertIn("already", said.stderr)
         self.assertEqual(sudo("nft", "list", "table", "inet", TABLE).returncode, 0)
@@ -605,6 +833,35 @@ class SecondMachine(Machine):
         sudo("ip", "link", "delete", cls.CABLE[0])
         sudo("ip", "netns", "delete", cls.FAR)
 
+    def test_addresses_that_lead_elsewhere(self):
+        """Behind a router: an address of IPv4 inside one of IPv6 (ISATAP). Nothing answers there, but what is refused is refused at once."""
+        here = self.CABLE[0]
+        sudo("ip", "-6", "route", "add", "2a10:99::/64", "via", "fe80::77", "dev", here, check=True)
+        send = """if True:
+            import socket, sys
+            for a in sys.argv[1:]:
+                try: socket.socket(socket.AF_INET6, socket.SOCK_DGRAM).sendto(b"x", (a, 9)); print("sent")
+                except OSError as e: print(e.errno)"""
+        said = sudo("-u", NAME, sys.executable, "-c", send, "2a10:99::1", "2a10:99::5efe:a00:1", "2a10:99::200:5efe:a00:1", "2a10:99::5efe:c0a8:101").stdout.split()
+        self.assertEqual(said, ["sent", "1", "1", "1"])
+
+    def test_the_other_end_of_an_interface_without_a_router(self):
+        """As with a VPN: the way to the internet names only the interface. Who is at its other end is still not on the internet."""
+        here = self.CABLE[0]
+        ways = (["-4", "route", "add", "0.0.0.0/1", "dev", here, "table", "200"], ["-6", "route", "add", "2000::/3", "dev", here, "table", "200"])
+        try:
+            for way in ways:
+                sudo("ip", *way, check=True)
+            sudo("systemctl", "reload", NAME, check=True)
+            self.assertIn(f'oifname "{here}" accept', sudo("nft", "list", "table", "inet", TABLE).stdout.replace("{ ", "").replace(" }", ""))
+            places = [far for _, far in self.PLACES]
+            said = sudo("-u", NAME, sys.executable, "-c", self.CONNECT, *places).stdout.splitlines()
+            self.assertEqual([line.split()[0] for line in said if line.split()[1] in ("1", "13", "111")], places, said)
+        finally:
+            for way in ways:
+                sudo("ip", *["delete" if w == "add" else w for w in way])
+            sudo("systemctl", "reload", NAME)
+
     def test_neither_the_account_nor_a_container_reaches_it(self):
         places = [far for _, far in self.PLACES]
         ask = [sys.executable, "-c", self.CONNECT, *places]
@@ -619,9 +876,11 @@ class SecondMachine(Machine):
         self.assertNotIn("open ", job.text().replace("echo open", ""))
         # The same without the rules, or this test would prove nothing.
         with self.running("while [ -e /workspace/wait ]; do sleep 0.1; done\n" + knock([(a, 7777) for a in places[:1]])) as job:
-            sudo("systemctl", "stop", NAME, check=True)
+            # Also whoever watches the rules, and what stands still because of that has to go on.
+            sudo("systemctl", "stop", NAME, f"{NAME}-fence", check=True)
             try:
                 sudo("nft", "delete", "table", "inet", TABLE, check=True)
+                subprocess.run(["sudo", "-n", "tee", f"{GROUP}/cgroup.freeze"], input="0", text=True, check=True, stdout=subprocess.DEVNULL)
                 self.assertEqual(sudo("-u", NAME, *ask).stdout.splitlines(), open_)
                 self.release(job)
                 self.finish(job)
@@ -710,44 +969,204 @@ jobs:
         self.assertEqual(left(), [])
 
 
+class Before(Machine):
+    """What was on the machine before stays as it was, whatever it is."""
+
+    def setUp(self):
+        # So that one test that fails does not take the others with it.
+        self.clear()
+
+    def there(self):
+        """Every kind of thing that setup would make, as somebody else would: how to make it, and how to take it away."""
+        def file(path, more="touch -d @1000000000"):
+            return f"mkdir -p '{os.path.dirname(path)}' && echo mine > '{path}' && chmod 640 '{path}' && chown 1:1 '{path}' && {more} '{path}'", f"rm '{path}'"
+        out = {
+            "group": (f"groupadd --system {NAME}", f"groupdel {NAME}"),
+            "account": (f"useradd --system --no-create-home {NAME}", f"userdel {NAME}"),
+            "subuid": (f"echo {NAME}:400000:65536 >> /etc/subuid", f"sed -i /^{NAME}:400000:65536$/d /etc/subuid"),
+            "subgid": (f"echo {NAME}:400000:65536 >> /etc/subgid", f"sed -i /^{NAME}:400000:65536$/d /etc/subgid"),
+            "table": (f"nft 'table inet {TABLE} {{ chain mine {{ tcp dport 1 accept; }}; }}'", f"nft delete table inet {TABLE}"),
+            "slice": (f"systemd-run --quiet --slice={TABLE}.slice --unit=bs-somebody sleep 600", f"systemctl stop bs-somebody {TABLE}.slice"),
+            "settings": (f"mkdir -m 700 {ETC} && echo mine > {ETC}/custom.conf", f"rm -r {ETC}"),
+            "empty settings": (f"mkdir -m 700 {ETC}", f"rmdir {ETC}"),
+            "a record of something else": (f"mkdir {ETC} && echo '{{\"version\":1}}' > {ETC}/setup.json", f"rm -r {ETC}"),
+            "state": (f"mkdir -m 750 {BASE} && chown 1:1 {BASE} && echo mine > {BASE}/home.disk", f"rm -r {BASE}"),
+            "a link": (f"ln -s /nowhere {BASE}", f"rm {BASE}"),
+            "a name that is only used for a moment": (f"mkdir {ETC}.blood-source-new && echo mine > {ETC}.blood-source-new/x", f"rm -r {ETC}.blood-source-new"),
+            "a masked unit": (f"ln -s /dev/null {UNITS[0]}", f"rm {UNITS[0]}"),
+            "a unit of this start": file(f"/run/systemd/system/{NAME}.service"),
+            "an enabled unit": (f"ln -s /nowhere /etc/systemd/system/multi-user.target.wants/{NAME}.service", f"rm /etc/systemd/system/multi-user.target.wants/{NAME}.service"),
+        }
+        for unit in UNITS:
+            out[unit] = file(unit)
+            make, _ = file(f"{unit}.d/mine.conf")
+            out[f"{unit}.d"] = make, f"rm -r '{unit}.d'"
+        return out
+
+    def test_setup_and_remove_refuse_it(self):
+        before = world()
+        for what, (make, away) in self.there().items():
+            with self.subTest(what):
+                sudo("sh", "-c", make, check=True)
+                try:
+                    theirs = world()
+                    self.assertTrue(theirs != before or what == "slice")
+                    for said in (self.set_up(check=False), runner("remove", "--yes")):
+                        self.assertEqual(said.returncode, 1, said.stderr)
+                        self.assertIn("did not make it", said.stderr)
+                        self.assertEqual(world(), theirs)
+                    if what == "slice":
+                        self.assertEqual(sudo("systemctl", "is-active", "bs-somebody").stdout.strip(), "active")
+                finally:
+                    sudo("sh", "-c", away, check=True)
+                self.assertEqual(world(), before)
+        self.assertEqual(self.server.runners, {})
+
+    def test_somebody_was_faster(self):
+        """Setup looked, wrote down its plan and was killed. Then somebody else makes each of the things."""
+        before = world()
+        names = ("group", "account", "subuid", "table", "state", UNITS[0], UNITS[4])
+        for what in names:
+            make, away = self.there()[what]
+            with self.subTest(what):
+                Killed.cut(self, "setup", hold="record")
+                sudo("sh", "-c", make, check=True)
+                try:
+                    theirs = [line for line in world() if ETC not in line]
+                    said = self.set_up(check=False)
+                    self.assertEqual(said.returncode, 1, said.stderr)
+                    self.assertIn("did not make", said.stderr)
+                    said = runner("remove", "--yes")
+                    self.assertEqual([line for line in theirs if not line.startswith("/etc [") and line not in world()], [], said.stderr)
+                finally:
+                    sudo("sh", "-c", away, check=True)
+                self.clear()
+                self.assertEqual(world(), before)
+
+    def test_a_record_that_is_lost(self):
+        before = world()
+        for how in ("cut short", "gone"):
+            with self.subTest(how):
+                Killed.cut(self, "setup", hold="enabled")
+                record = f"{ETC}/setup.json"
+                sudo(*(("truncate", "--size=100", record) if how == "cut short" else ("rm", record)), check=True)
+                then = world()
+                said = self.set_up(check=False)
+                self.assertEqual((said.returncode, world()), (1, then), said.stderr)
+                self.assertIn("runner remove", said.stderr)
+                # Nothing says whose the ids are, so a person has to.
+                said = runner("remove", "--yes")
+                self.assertEqual((said.returncode, world()), (1, then), said.stderr)
+                self.assertIn("Take these lines out", said.stderr)
+                sudo("sed", "--in-place", f"/^{NAME}:/d", "/etc/subuid", "/etc/subgid", check=True)
+                said = runner("remove", "--yes")
+                if how == "gone":
+                    self.assertEqual((said.returncode, left()), (1, [ETC]), said.stderr)
+                    self.assertIn(ETC, said.stderr)
+                    sudo("rmdir", ETC, check=True)
+                self.assertEqual((left(), world()), ([], before), said.stderr)
+
+    def test_ids_that_somebody_added_later(self):
+        Killed.cut(self, "setup", hold="enabled")
+        sudo("sh", "-c", f"echo {NAME}:3000000:5 >> /etc/subuid", check=True)
+        then = world()
+        said = runner("remove", "--yes")
+        self.assertEqual((said.returncode, world()), (1, then), said.stderr)
+        self.assertIn(f"{NAME}:3000000:5", said.stderr)
+        sudo("sed", "--in-place", f"/^{NAME}:3000000:5$/d", "/etc/subuid", check=True)
+        self.clear()
+        self.assertEqual(left(), [])
+
+    def test_an_installation_of_an_older_version(self):
+        """Its record names no parts, its account, table and directory do not say whose they are, and the service loads the rules."""
+        before = world()
+
+        def age():
+            sudo("systemctl", "stop", NAME, f"{NAME}-fence", check=True)
+            record = json.loads(sudo("cat", f"{ETC}/setup.json", check=True).stdout)
+            del record["made_by"], record["parts"]
+            record["version"] = 1
+            subprocess.run(["sudo", "-n", "tee", f"{ETC}/setup.json"], input=json.dumps(record, separators=(",", ":")), text=True, check=True, stdout=subprocess.DEVNULL)
+            unit = sudo("cat", UNITS[0], check=True).stdout.replace(f"systemctl reload {NAME}-fence.service", f"{BASE}/program/blood-source runner fence --as-name {NAME}")
+            unit = "\n".join(line for line in unit.splitlines() if not line.startswith("Wants=bs-")).replace(f" {NAME}-fence.service", "")
+            subprocess.run(["sudo", "-n", "tee", UNITS[0]], input=unit + "\n", text=True, check=True, stdout=subprocess.DEVNULL)
+            sudo("rm", f"{BASE}/made-by-blood-source-runner-setup", UNITS[2], check=True)
+            sudo("usermod", "--comment", "", NAME, check=True)
+            sudo("nft", f"delete table inet {TABLE}; table inet {TABLE} {{ chain fence {{ }}; }}", check=True)
+            sudo("systemctl", "daemon-reload", check=True)
+            sudo("chown", NAME, f"{GROUP}/cgroup.procs")
+
+        self.set_up()
+        secret = sudo("sha256sum", f"{ETC}/secret").stdout
+        age()
+        said = self.set_up(code=False)
+        self.assertIn("already", said.stderr)
+        self.assertEqual((sudo("sha256sum", f"{ETC}/secret").stdout, len(self.server.runners)), (secret, 1))
+        self.assertTrue(json.loads(runner("check", "--json").stdout)["good"])
+        self.assertIn("made by blood-source", sudo("nft", "list", "table", "inet", TABLE).stdout.lower())
+        age()
+        said = runner("remove", "--yes")
+        self.assertEqual((said.returncode, left(), self.server.runners), (0, [], {}), said.stderr)
+        self.assertEqual(world(), before)
+
+
 class Killed(Machine):
-    """Interrupt each change at a known point, including changes shorter than starting sudo."""
+    """Interrupt every change, including those that are shorter than starting sudo. The program counts its steps, so that no list
+    here can be incomplete."""
 
-    SETUP = ("directory", "account", "ids", "disk", "program", "configuration", "units", "checks", "join", "start")
-    REMOVE = ("service", "units", "rules", "disk", "account", "configuration")
-
-    @classmethod
-    def setUpClass(cls):
-        super().setUpClass()
-        cls.program = helper("test_server")
-
-    def cut(self, command, step):
-        where = f"{command} {step}"
+    def cut(self, command, step=0, hold=""):
+        """Kills it at a step, by number or by name. Whether there was such a step."""
         options = ["--server", self.server.url, *self.options, "--code", CODE, "--no-wait"] if command == "setup" else []
-        said = sudo("env", f"BS_TEST_HOLD={where}", self.program, "runner", command, *options, "--yes", "--as-name", NAME)
-        self.assertIn(f"Reached: {where}", said.stderr.splitlines(), said.stderr)
+        said = sudo("env", f"BS_TEST_STEP={step}", f"BS_TEST_HOLD={hold}", helper("test_server"), "runner", command, *options, "--yes", "--as-name", NAME)
+        if said.returncode == 0 and step:
+            return False
         self.assertEqual(said.returncode, -signal.SIGKILL, said.stderr)
+        self.assertRegex(said.stderr, r"(?m)^Reached: ")
+        return True
 
     def test_setup_and_then_remove(self):
-        for step in self.SETUP:
-            self.cut("setup", step)
+        before = world()
+        step = 1
+        while self.cut("setup", step):
             said = runner("remove", "--yes")
-            self.assertEqual((said.returncode, left(), self.server.runners), (0, [], {}), f"after {step}\n{said.stderr}")
+            self.assertEqual((said.returncode, left(), self.server.runners), (0, [], {}), f"after step {step}\n{said.stderr}")
+            self.assertEqual(world(), before, f"after step {step}")
+            step += 1
+        self.assertGreater(step, 30)
+        self.clear()
 
     def test_setup_and_then_setup_again(self):
-        for step in self.SETUP:
-            self.cut("setup", step)
-        self.set_up()
+        """Each one goes on from where the last one was killed."""
+        before = world()
+        step = 1
+        while self.cut("setup", step):
+            step += 1
+        # What is done already has no steps any more.
+        self.assertGreater(step, 20)
         self.assertEqual(json.loads(runner("check", "--json").stdout)["good"], True)
+        self.assertEqual(len(self.server.runners), 1)
+        self.clear()
+        self.assertEqual(world(), before)
+
+    def test_remove_and_then_setup_again(self):
+        before = world()
+        step = 1
+        self.cut("setup", hold="enabled")
+        while self.cut("remove", step):
+            self.cut("setup", hold="enabled")
+            step += 1
+        self.assertGreater(step, 25)
+        self.assertEqual((left(), world()), ([], before))
 
     def test_remove_and_then_remove_again(self):
-        """Resume from each interruption, then start again with the first half uninterrupted."""
-        for steps in (self.REMOVE, self.REMOVE[3:]):
-            self.set_up()
-            for step in steps:
-                self.cut("remove", step)
-            said = runner("remove", "--yes")
-            self.assertEqual((said.returncode, left(), self.server.runners), (0, [], {}), said.stderr)
+        """Of one that works, with a job. Each one goes on from where the last one was killed."""
+        before = world()
+        self.set_up()
+        step = 1
+        while self.cut("remove", step):
+            step += 1
+        self.assertGreater(step, 8)
+        self.assertEqual((left(), world(), self.server.runners), ([], before, {}))
 
 
 def main():
@@ -757,7 +1176,7 @@ def main():
         BINARY = Path(words.pop(0)).resolve()
     accounts.BINARY = BINARY
     loader = unittest.TestLoader()
-    every = [t for c in (Words, Tailnet, Installed, SecondMachine, Approval, RealServer, Killed) for t in loader.loadTestsFromTestCase(c)]
+    every = [t for c in (Words, Tailnet, Installed, SecondMachine, Approval, RealServer, Before, Killed) for t in loader.loadTestsFromTestCase(c)]
     chosen = [t for t in every if not words or any(w in t.id() for w in words)]
     if not CHANGES:
         print("What changes the machine is left out. BLOOD_SOURCE_TEST_ROOT=1 runs it, with sudo.")

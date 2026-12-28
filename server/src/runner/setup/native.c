@@ -7,6 +7,10 @@
 #include <fcntl.h>
 #include <ifaddrs.h>
 #include <linux/capability.h>
+#include <linux/fs.h>
+#include <linux/netfilter/nf_tables.h>
+#include <linux/netfilter/nfnetlink.h>
+#include <linux/netlink.h>
 #include <net/if.h>
 #include <netdb.h>
 #include <netinet/in.h>
@@ -14,11 +18,15 @@
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
 #include <sys/mman.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/un.h>
 #include <sys/wait.h>
 #include <sys/xattr.h>
@@ -285,4 +293,117 @@ int32_t bs_setup_allow(const char *path, uint32_t capability) {
     rights.magic_etc = htole32(VFS_CAP_REVISION_2 | VFS_CAP_FLAGS_EFFECTIVE);
     rights.data[0].permitted = htole32(1u << capability);
     return setxattr(path, "security.capability", &rights, sizeof rights, 0) ? -errno : 0;
+}
+
+/* Gives a finished file or directory its name, and waits until that is on the disk. Without `replace` it fails with
+ * EEXIST if there is anything with this name, also if that came a moment ago. 0, or an errno below zero. */
+int32_t bs_setup_publish(const char *from, const char *to, int32_t replace) {
+    if (syscall(SYS_renameat2, AT_FDCWD, from, AT_FDCWD, to, replace ? 0 : RENAME_NOREPLACE) != 0) {
+        struct stat st;
+        /* A file system that does not know the flag. A link does the same for files, and mkdir for directories. */
+        if (replace || errno != EINVAL || lstat(from, &st) != 0) return -errno;
+        if (S_ISDIR(st.st_mode)) {
+            /* rename() only ever replaces an empty directory, which is the one from the line above. */
+            if (mkdir(to, 0700) != 0 || rename(from, to) != 0) return -errno;
+        } else if (link(from, to) != 0 || unlink(from) != 0) return -errno;
+    }
+    char parent[4096];
+    const char *end = strrchr(to, '/');
+    size_t n = end ? (size_t)(end - to) : 0;
+    if (n == 0 || n >= sizeof parent) return -EINVAL;
+    memcpy(parent, to, n);
+    parent[n] = 0;
+    int fd = open(parent, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (fd < 0) return -errno;
+    int failed = fsync(fd) != 0 ? errno : 0;
+    close(fd);
+    return -failed;
+}
+
+/* Takes the lock of a directory until this process ends. 1 if it did, 0 if another process has it, or an errno
+ * below zero. It leaves nothing behind. */
+int32_t bs_setup_alone(const char *directory) {
+    int fd = open(directory, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (fd < 0) return -errno;
+    if (flock(fd, LOCK_EX | LOCK_NB) == 0) return 1;
+    int failed = errno;
+    close(fd);
+    return failed == EWOULDBLOCK ? 0 : -failed;
+}
+
+/* No file with the memory of this process, or of what it starts, when one of them crashes. */
+int32_t bs_setup_no_cores(void) {
+    struct rlimit none = {0, 0};
+    return setrlimit(RLIMIT_CORE, &none) ? -errno : 0;
+}
+
+/* Tells systemd how it goes: 0 that it is ready, 1 that it loads again. Does nothing without systemd. */
+int32_t bs_setup_notify(int32_t what) {
+    const char *path = getenv("NOTIFY_SOCKET");
+    struct sockaddr_un to;
+    struct timespec now;
+    char text[96];
+    if (!path || (path[0] != '/' && path[0] != '@') || strlen(path) >= sizeof to.sun_path) return 0;
+    memset(&to, 0, sizeof to);
+    to.sun_family = AF_UNIX;
+    memcpy(to.sun_path, path, strlen(path));
+    if (path[0] == '@') to.sun_path[0] = 0;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    int n = what == 0 ? snprintf(text, sizeof text, "READY=1") : snprintf(text, sizeof text, "RELOADING=1\nMONOTONIC_USEC=%lld", (long long)now.tv_sec * 1000000 + now.tv_nsec / 1000);
+    int fd = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+    if (fd < 0) return -errno;
+    ssize_t sent = sendto(fd, text, (size_t)n, MSG_NOSIGNAL, (struct sockaddr *)&to, (socklen_t)(offsetof(struct sockaddr_un, sun_path) + strlen(path)));
+    int failed = sent < 0 ? errno : 0;
+    close(fd);
+    return -failed;
+}
+
+/* The number that the kernel raises with every change to any rule of nftables, or an errno below zero. Asking costs one
+ * message, so the rules themselves are only read when somebody changed something. Only for root. */
+int64_t bs_setup_generation(void) {
+    struct {
+        struct nlmsghdr head;
+        struct nfgenmsg gen;
+    } ask;
+    union {
+        struct nlmsghdr head;
+        uint8_t bytes[4096];
+    } said;
+    struct timeval limit = {2, 0};
+    struct sockaddr_nl kernel;
+    int64_t out = -EPROTO;
+    memset(&ask, 0, sizeof ask);
+    memset(&kernel, 0, sizeof kernel);
+    kernel.nl_family = AF_NETLINK;
+    ask.head.nlmsg_len = sizeof ask;
+    ask.head.nlmsg_type = (NFNL_SUBSYS_NFTABLES << 8) | NFT_MSG_GETGEN;
+    ask.head.nlmsg_flags = NLM_F_REQUEST;
+    ask.gen.nfgen_family = AF_UNSPEC;
+    ask.gen.version = NFNETLINK_V0;
+    int fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_NETFILTER);
+    if (fd < 0) return -errno;
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &limit, sizeof limit);
+    ssize_t n = sendto(fd, &ask, sizeof ask, 0, (struct sockaddr *)&kernel, sizeof kernel);
+    if (n >= 0) n = recv(fd, &said, sizeof said, 0);
+    if (n < 0) out = -errno;
+    close(fd);
+    if (n < (ssize_t)sizeof(struct nlmsghdr) || said.head.nlmsg_len > (size_t)n) return out;
+    if (said.head.nlmsg_type == NLMSG_ERROR && said.head.nlmsg_len >= NLMSG_LENGTH(sizeof(struct nlmsgerr))) {
+        int32_t failed = ((struct nlmsgerr *)NLMSG_DATA(&said.head))->error;
+        return failed < 0 ? failed : -EPROTO;
+    }
+    if (said.head.nlmsg_type != ((NFNL_SUBSYS_NFTABLES << 8) | NFT_MSG_NEWGEN)) return -EPROTO;
+    size_t at = NLMSG_LENGTH(sizeof(struct nfgenmsg));
+    while (at + sizeof(struct nlattr) <= said.head.nlmsg_len) {
+        struct nlattr one;
+        uint32_t id;
+        memcpy(&one, said.bytes + at, sizeof one);
+        if (one.nla_len < sizeof one || at + one.nla_len > said.head.nlmsg_len) break;
+        if ((one.nla_type & NLA_TYPE_MASK) == NFTA_GEN_ID && one.nla_len >= sizeof one + sizeof id) {
+            memcpy(&id, said.bytes + at + sizeof one, sizeof id);
+            return (int64_t)be32toh(id);
+        }
+        at += NLA_ALIGN(one.nla_len);
+    }
+    return -EPROTO;
 }
