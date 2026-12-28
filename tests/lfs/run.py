@@ -1477,7 +1477,7 @@ class Unused(Clocked):
         self.addCleanup(setattr, accounts, "BINARY", accounts.BINARY)
         w = Case.world(self, start=False, people=("ada", "bob"), binary=Path(helper("test_server")))
         self.clock, self.ahead = w.top / "clock", 0
-        w.start(BLOOD_SOURCE_TEST_CLOCK=str(self.clock))
+        w.start(BS_TEST_CLOCK=str(self.clock))
         w.create("tool")
         up = w.pass_for("bob", "bob/tool", "upload")["header"]["Authorization"]
         self.assertEqual(w.put("bob/tool", b"x", None, auth=up)[0], 200)

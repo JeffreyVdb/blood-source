@@ -222,7 +222,7 @@ class Case(accounts.unittest.TestCase):
         temporary = tempfile.TemporaryDirectory(prefix="bs-hooks-", ignore_cleanup_errors=True)
         self.addCleanup(temporary.cleanup)
         w = World(Path(temporary.name).resolve(), people=people, config=config, ssh=False, **more)
-        w.pace = {"BLOOD_SOURCE_TEST_PACE": str(pace)}
+        w.pace = {"BS_TEST_PACE": str(pace)}
         self.addCleanup(w.close)
         if start:
             w.start(**w.pace)
@@ -274,7 +274,8 @@ class Case(accounts.unittest.TestCase):
                 return
             if best is None or left < best:
                 best, until = left, time.monotonic() + 40
-            self.assertLess(time.monotonic(), until, f"events, deliveries and tasks left: {left}")
+            if time.monotonic() >= until:
+                self.fail(f"events, deliveries and tasks left: {left}, {w.server.state()}")
             time.sleep(0.05)
 
     def settled(self, w, hook, count=1, seconds=30):
@@ -540,7 +541,7 @@ class Makers(Case):
         [d] = self.settled(w, hers)
         sent = len(r.at("/status/500/hers"))
         self.assertEqual((d["state"], self.off(w, hers)[:2]), ("failed", (False, "maker")))
-        time.sleep(1)
+        self.drained(w)
         self.assertEqual(len(r.at("/status/500/hers")), sent)
 
     def test_who_shows_commits_is_not_sent(self):
