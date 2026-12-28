@@ -8,26 +8,53 @@ pub shareable service Waiting {
     fn leave(runner: i64);
     /// Whether [[Waiting.enter]] would answer `true` now.
     fn has_place(runner: i64) -> bool;
+    /// Notes that this runner asks for a job, and answers the number of the question.
+    fn ask(runner: i64) -> u64;
+    /// Whether it has asked nothing since. A runner that began again asks once more while its old question may still wait here, and the same
+    /// claim gets another token each time: an old question that came last would take the token of the new one away.
+    fn is_last(runner: i64, question: u64) -> bool;
 }
 
 /// One for the whole server.
 pub layer Waiting.Live(most: u64): Waiting {
     let all: std.sync.Shared<std.sync.Mutex<Vec<i64>>> = new_places()
     defer drop_places(move all)
+    let asked: std.sync.Shared<std.sync.Mutex<Map<i64, u64>>> = new_questions()
+    defer drop_questions(move asked)
 
     fn enter(runner: i64) -> bool { all.with_mutex({ mut v => take_place(mut v, runner, most) }) }
     fn leave(runner: i64) { all.with_mutex({ mut v => v.retain({ r => r != runner }) }) }
     fn has_place(runner: i64) -> bool { all.with_mutex({ mut v => may_take(v, runner, most) }) }
+    fn ask(runner: i64) -> u64 {
+        asked.with_mutex({ mut m =>
+            let n = (m.get(runner) ?? 0) + 1
+            m.insert(runner, n)
+            n
+        })
+    }
+    fn is_last(runner: i64, question: u64) -> bool { asked.with_mutex({ mut m => (m.get(runner) ?? 0) == question }) }
 }
 
 priv fn new_places() -> std.sync.Shared<std.sync.Mutex<Vec<i64>>> { std.sync.Shared.new_mutex<Vec<i64>>([]) }
 priv fn drop_places(move l: std.sync.Shared<std.sync.Mutex<Vec<i64>>>) { std.sync.Shared.release_mutex(move l) }
+
+priv fn new_questions() -> std.sync.Shared<std.sync.Mutex<Map<i64, u64>>> { std.sync.Shared.new_mutex<Map<i64, u64>>(Map.new()) }
+priv fn drop_questions(move l: std.sync.Shared<std.sync.Mutex<Map<i64, u64>>>) { std.sync.Shared.release_mutex(move l) }
 
 priv fn may_take(v: Vec<i64>, runner: i64, most: u64) -> bool { v.len() < most && !v.contains(runner) }
 priv fn take_place(mut v: Vec<i64>, runner: i64, most: u64) -> bool {
     if !may_take(v, runner, most) { return false }
     v.push(runner)
     true
+}
+
+test "only the last question of a runner counts" {
+    provide { Waiting.Live(2) } {
+        let (first, other) = (Waiting.ask(1), Waiting.ask(2))
+        assert Waiting.is_last(1, first) && Waiting.is_last(2, other)
+        let second = Waiting.ask(1)
+        assert !Waiting.is_last(1, first) && Waiting.is_last(1, second) && Waiting.is_last(2, other)
+    }
 }
 
 test "few wait, and each runner once" {
