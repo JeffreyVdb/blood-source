@@ -13,6 +13,9 @@ pub shareable service Memory {
     fn hold(job: i64);
     fn release(job: i64);
     fn is_held(job: i64) -> bool;
+    /// Counts bytes that are about to be written, and answers how many that are with those of all others. Then call `written`, however it went.
+    fn announce(bytes: u64) -> u64;
+    fn written(bytes: u64);
 }
 
 /// So many logs are remembered. Each takes at most some 16 KB: see [[MARK_EVERY]].
@@ -25,6 +28,8 @@ priv struct Table {
     busy: Vec<i64> = [],
     /// A number for each reader.
     held: Vec<i64> = [],
+    /// Bytes on their way to the disk.
+    announced: u64 = 0,
     entries: Vec<Entry> = [],
     /// Goes up with every use, so the smallest number is the one that nobody used for longest.
     uses: u64 = 0,
@@ -44,6 +49,13 @@ pub layer Memory.Live: Memory needs { std.sys.Clock } {
     fn hold(job: i64) { table.with_mutex({ mut t => t.held.push(job) }) }
     fn release(job: i64) { table.with_mutex({ mut t => if t.held.find_index({ id => id == job }) is .Some(i) { let _ = (try t.held.remove(i)).is_ok() } }) }
     fn is_held(job: i64) -> bool { table.with_mutex({ mut t => t.held.contains(job) }) }
+    fn announce(bytes: u64) -> u64 {
+        table.with_mutex({ mut t =>
+            t.announced += bytes
+            t.announced
+        })
+    }
+    fn written(bytes: u64) { table.with_mutex({ mut t => { t.announced -= std.num.min(bytes, t.announced) } }) }
 }
 
 // A layer can only call plain functions for its own state, not generic ones.

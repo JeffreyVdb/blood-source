@@ -10,29 +10,35 @@ pub shareable service Watching {
     fn has_place(address: str) -> bool;
 }
 
-/// Each who waits keeps a thread of `httpd.Lane.Waiting`. One address has at most half of the places. `httpd` counts no addresses there.
+/// Each who waits keeps a thread of `httpd.Lane.Waiting`. One address, or one network with IPv6, has at most half of the places: see
+/// [[bs.signin.network]]. `httpd` counts no addresses there.
 pub layer Watching.Live(most: u64): Watching {
     let all: std.sync.Shared<std.sync.Mutex<Vec<str>>> = new_watching()
     defer drop_watching(move all)
 
     fn enter(address: str) -> bool {
+        let from = bs.signin.network(address)
         all.with_mutex({ mut v =>
-            let is_free = may_watch(v, address, most)
-            if is_free { v.push(address.clone()) }
+            let is_free = may_watch(v, from, most)
+            if is_free { v.push(from.clone()) }
             is_free
         })
     }
     fn leave(address: str) {
+        let from = bs.signin.network(address)
         all.with_mutex({ mut v =>
             for i in 0..v.len() {
-                if v[i] == address {
+                if v[i] == from {
                     let _ = try v.remove(i)
                     break
                 }
             }
         })
     }
-    fn has_place(address: str) -> bool { all.with_mutex({ mut v => may_watch(v, address, most) }) }
+    fn has_place(address: str) -> bool {
+        let from = bs.signin.network(address)
+        all.with_mutex({ mut v => may_watch(v, from, most) })
+    }
 }
 
 priv fn new_watching() -> std.sync.Shared<std.sync.Mutex<Vec<str>>> { std.sync.Shared.new_mutex<Vec<str>>([]) }
@@ -48,6 +54,13 @@ test "one address does not take all places of those who follow a log" {
         assert Watching.enter("b") && Watching.has_place("b") && Watching.enter("c") && !Watching.enter("d")
         Watching.leave("a")
         assert Watching.enter("d") && !Watching.enter("a")
+    }
+    // With IPv6 one customer has a whole network.
+    provide { Watching.Live(4) } {
+        assert Watching.enter("2001:db8::1") && Watching.enter("2001:db8::2") && !Watching.has_place("2001:db8::3") && !Watching.enter("2001:db8::3")
+        assert Watching.enter("2001:db8:0:1::1") && Watching.enter("192.0.2.1")
+        Watching.leave("2001:db8::2")
+        assert Watching.enter("2001:db8::4")
     }
     provide { Watching.Live(0) } { assert !Watching.enter("a") }
 }

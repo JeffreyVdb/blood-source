@@ -56,6 +56,8 @@ pub enum Failure {
     Full,
     /// Numbers that make no sense.
     Bad,
+    /// The disk has no more room than others need. Nothing was written.
+    DiskFull,
     /// The disk refused, or the file is not one of ours.
     Broken { reason: str },
 }
@@ -92,7 +94,7 @@ pub service Logs {
 }
 
 /// The files below `<data>/logs/`.
-pub layer Logs.On(layout: bs.store.Layout): Logs needs { std.sys.Fs, std.sys.Random, std.sys.Clock, Memory } {
+pub layer Logs.On(layout: bs.store.Layout): Logs needs { std.sys.Fs, std.sys.Random, std.sys.Clock, Memory, bs.ops.Spaces } {
     fn append(job: i64, first: i64, lines: Vec<Line>) -> i64 fails { Failure } { append_lines(layout, job, first, lines)? }
     fn read(job: i64, from: i64, most: u64, step: Option<i64>) -> Piece fails { Failure } { read_lines(layout, job, from, most, step)? }
     fn state(job: i64) -> Option<State> fails { Failure } {

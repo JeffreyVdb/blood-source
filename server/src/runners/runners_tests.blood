@@ -94,6 +94,11 @@ test "strangers fill neither the list nor the texts" {
         assert (try Runners.join(machine("m", "192.0.2.1", .None).1)) == .Err(full.clone())
         for i in 0..45u64 { let _ = Runners.join(machine("n$i", "198.51.100.$i", .None).1)? }
         assert (try Runners.join(machine("m", "192.0.2.9", .None).1)) == .Err(full.clone())
+        // With IPv6 one customer has a whole network, and gets no more places than others.
+        let _ = bs.db.run(sql"DELETE FROM runners WHERE address LIKE '198.51.100.%'")?
+        for i in 1..6u64 { let _ = Runners.join(machine("v$i", "2001:db8::$i", .None).1)? }
+        assert (try Runners.join(machine("v", "2001:db8::ffff:1", .None).1)) == .Err(full.clone())
+        assert Runners.join(machine("w", "2001:db8:0:1::1", .None).1)?.state == "waiting"
         // A code does not wait behind them.
         let code = Runners.make_code(me, .Server)?
         assert Runners.join(machine("mine", "192.0.2.1", .Some(code.code)).1)?.state == "approved"
@@ -114,6 +119,23 @@ test "strangers fill neither the list nor the texts" {
         let _ = Runners.join(odd)?
         let r = Runners.list(me, .Server, false, all())?.items[0].clone()
         assert r.system == "linux" && r.version == std.text.repeat("é", 100) && r.label_list() == ["a"]
+    }
+}
+
+test "approving a machine goes no further than a code" {
+    provide { bs.fixtures.Live, bs.fixtures.NoLogs, csqlite.Open("", .{ access: .Memory }), Runners.Live } {
+        bs.fixtures.prepare()?
+        let me = bs.fixtures.signed_in(bs.fixtures.administrator("root")?)?
+        let full = bs.work.Failure.Conflict(.TooMany { what: .Runners, most: 200 })
+        for i in 0..200u64 { let _ = Runners.make(me, .Server, "m$i", "")? }
+        let (secret, wish) = machine("box", "192.0.2.1", .None)
+        let _ = Runners.join(wish)?
+        let .Some(r) = Runners.find(secret)? else { fail bs.work.Failure.NotFound }
+        assert (try Runners.approve(me, .Server, r.id, .None)) == .Err(full)
+        assert Runners.find(secret)? is .Some(same) && same.state == "waiting"
+        let first = bs.db.number(sql"SELECT min(id) FROM runners")?
+        Runners.remove(me, .Server, first)?
+        assert Runners.approve(me, .Server, r.id, .None)?.home() == .Server
     }
 }
 

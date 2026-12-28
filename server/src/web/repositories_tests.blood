@@ -65,7 +65,7 @@ priv fn furnish_run(t: Town, name: str) needs { Machine } {
     let l = bs.store.Layout.new(t.data)
     let text = std.bytes.of_str("one")
     let hash = std.crypto.sha256(text)
-    let done: Option<()> = provide { bs.store.Database(t.db), bs.logs.Memory.Live, bs.logs.Logs.On(l) } {
+    let done: Option<()> = provide { bs.store.Database(t.db), bs.logs.Memory.Live, bs.ops.Spaces.Live, bs.logs.Logs.On(l) } {
         try {
             let _ = sql"INSERT INTO runs (id, repository_id, number, path, name, title, content, workflow_commit, event, payload, commit_id, ref, is_outside, state, created_at)
                 VALUES ($id, $id, 1, 'a.yml', 'a', 'a', '', '', 'push', '{}', '', '', 0, 'running', 1)".exec()?
