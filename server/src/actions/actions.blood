@@ -12,7 +12,7 @@
 /// | `planning`, `driving` | decides what each job does next, and writes it down |
 /// | `ending` | what follows when a job or a run is done or cancelled |
 /// | `claiming` | what runners ask for |
-/// | `asking`, `listing` | what people ask for |
+/// | `asking`, `listing`, `showing` | what people ask for |
 /// | `deadlines`, `schedules` | what time does |
 /// | `repository_changes` | what becomes of runs when a repository or an account changes |
 namespace bs.actions

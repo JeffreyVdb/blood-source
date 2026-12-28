@@ -69,7 +69,7 @@ pub const MOST_IN_BATCH: u64 = 10_000
 /// So much text comes out at once, more or less one line.
 pub const PIECE_BYTES: u64 = 1_048_576
 /// No log has more lines than this. JSON can say it.
-priv const MOST_LINES: i64 = 1_000_000_000_000
+pub const MOST_IN_LOG: i64 = 1_000_000_000_000
 
 /// All logs.
 pub service Logs {

@@ -61,6 +61,7 @@ priv const REFERENCES: u32 = 61
 priv const TEMPLATES: u32 = 60
 priv const ACTIONS: u32 = 62
 priv const RUNNER: u32 = 63
+priv const RUNS: u32 = 64
 
 priv const LOGS: u32 = 70
 priv const ARTIFACTS: u32 = 71
@@ -148,12 +149,15 @@ pub service Front {
     fn public_url() -> Option<str>;
     fn trusted_proxies() -> Vec<bs.config.Network>;
     fn ssh() -> SshAddress;
+    /// How many days artifacts and logs of jobs stay.
+    fn days() -> (i64, i64);
 }
 
 pub layer FrontOf(setup: Setup): Front {
     fn public_url() -> Option<str> { setup.public_url.clone() }
     fn trusted_proxies() -> Vec<bs.config.Network> { setup.trusted_proxies.clone() }
     fn ssh() -> SshAddress { setup.ssh.clone() }
+    fn days() -> (i64, i64) { (setup.rules.artifact_days, setup.rules.log_days) }
 }
 
 /// Every address, with its final id.
@@ -209,6 +213,7 @@ priv fn all_routes() -> Vec<Route> {
     add_subject(mut all, RESULTS, bs.web.results.routes())
     add_subject(mut all, ACTIONS, bs.web.actions.routes())
     add_subject(mut all, RUNNER, bs.web.runner.routes())
+    add_subject(mut all, RUNS, bs.web.runs.routes())
     all
 }
 
@@ -286,6 +291,7 @@ priv fn dispatch(mut call: httpd.Call, subject: u32, id: u32) needs { Services }
         RESULTS => bs.web.results.handle(mut call, id)?,
         ACTIONS => bs.web.actions.handle(mut call, id)?,
         RUNNER => bs.web.runner.handle(mut call, id)?,
+        RUNS => bs.web.runs.handle(mut call, id)?,
         _ => (),
     }
 }

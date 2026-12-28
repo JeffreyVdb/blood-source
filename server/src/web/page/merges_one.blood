@@ -39,10 +39,39 @@ priv struct MayWithMerge {
 }
 
 @derive(std.Json)
-priv struct CheckShape { context: str, state: str, description: str, url: str, at: str }
+pub struct CheckShape { context: str, state: str, description: str, url: str, at: str }
 /// `state` is empty without checks, or `success`, `warning`, `pending` or `failure`.
 @derive(std.Json)
-priv struct ChecksShape { state: str, items: Vec<CheckShape> }
+pub struct ChecksShape { state: str, items: Vec<CheckShape> }
+
+pub fn checks_shape(all: [bs.statuses.Status]) -> ChecksShape {
+    ChecksShape {
+        state: bs.statuses.together(all),
+        items: [CheckShape { context: c.context.clone(), state: c.state.clone(), description: c.description.clone(), url: c.target_url.clone(), at: bs.web.time_text(c.created_at) } for c in all],
+    }
+}
+
+/// The runs of this change that wait until somebody lets them begin, for whoever may do that.
+@derive(std.Json)
+priv struct HeldShape {
+    runs: Vec<bs.web.page.actions.RunLine>,
+    /// The workflows and actions that it changes. Null if Git could not say.
+    paths: Option<Vec<str>>,
+}
+
+priv fn held_of(s: bs.web.page.Shown, number: i64, head: str) -> Option<HeldShape> needs { bs.web.Services } fails { bs.web.Refusal } {
+    let (who, id) = (s.at.who.clone(), s.at.it.id)
+    if !s.at.may(.ApproveRuns) || !bs.web.from_work(try bs.actions.Actions.is_on(who, id))? { return .None }
+    let filter = bs.actions.Filter { state: "blocked", issue: .Some(number), commit: head.clone() }
+    let found = bs.web.from_work(try bs.actions.Actions.runs(who, id, filter, bs.db.Page { page: 1, limit: bs.db.MOST_ON_PAGE }))?
+    if found.items.is_empty() { return .None }
+    let changed: Option<Vec<str>> = .None
+    // Those of the base branch change nothing. One of the others says it for all.
+    for r in found.items {
+        if bs.web.from_work(try bs.actions.Actions.touched(who, id, r.number))? is .Some(t) { changed = .Some(t.paths.clone()); break }
+    }
+    .Some(HeldShape { runs: bs.web.page.actions.run_lines(found.items)?, paths: changed })
+}
 
 /// `state` is `waiting`, `approved` or `changes`.
 @derive(std.Json)
@@ -92,7 +121,7 @@ priv struct ConversationPage {
     may: MayWithMerge, timeline: bs.web.page.issues.TimelineShape, talks: bs.web.reviews.TalksShape,
     /// Everybody whom `talks` names.
     people: Vec<bs.web.page.PersonShape>,
-    reviewers: Vec<ReviewerShape>, checks: ChecksShape, merging: MergingShape,
+    reviewers: Vec<ReviewerShape>, checks: ChecksShape, held: Option<HeldShape>, merging: MergingShape,
 }
 
 /// The merge request of the address, as it is now.
@@ -177,14 +206,12 @@ priv fn conversation(mut call: httpd.Call, move s: bs.web.page.Shown) needs { bs
     let closed: Option<bs.web.page.issues.ClosedShape> = if i.closed_at is .Some(at) {
         .Some(bs.web.page.issues.ClosedShape { at: bs.web.time_text(at), by: crew.person(i.closed_by), reason: .None })
     } else { .None }
-    let checks = ChecksShape {
-        state: bs.statuses.together(o.checks),
-        items: [CheckShape { context: c.context.clone(), state: c.state.clone(), description: c.description.clone(), url: c.target_url.clone(), at: bs.web.time_text(c.created_at) } for c in o.checks],
-    }
+    let checks = checks_shape(o.checks)
+    let held = held_of(s, i.number, m.it.head_commit)?
     let (merge, may) = (merge_shape(s, i, m)?, may_with(s, i, m))
     bs.web.page.reply(mut call, ConversationPage {
         page: "merge-request", repo: s.repo, merge, text, closed, locked: if i.locked_at is .Some(_) { .Some(i.lock_reason.clone()) } else { .None }, may, timeline, talks,
-        people: crew.persons(names), reviewers, checks, merging,
+        people: crew.persons(names), reviewers, checks, held, merging,
     })?
 }
 

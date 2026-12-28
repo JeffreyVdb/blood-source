@@ -1,0 +1,408 @@
+/// The pages of Actions: the runs of a repository, its workflows, one run, and one job. docs/WEB.md says what each answer holds.
+///
+/// None of them is kept in the cache of pages: what they show changes without a push. Whoever has the same already is told so.
+namespace bs.web.page.actions
+
+priv const RUNS: u32 = 1
+priv const WORKFLOWS: u32 = 2
+priv const RUN: u32 = 3
+priv const JOB: u32 = 4
+
+/// How many runs are on a page, and how many annotations with a run.
+priv const ON_PAGE: u64 = 30
+priv const MOST_REMARKS: i64 = 100
+/// Of so many files the change is shown where somebody decides about a run. More are only named.
+priv const MOST_SHOWN: u64 = 20
+
+pub fn routes() -> Vec<bs.web.Route> {
+    [
+        bs.web.page.page_at("/{owner}/{repo}/actions", RUNS),
+        bs.web.page.page_at("/{owner}/{repo}/actions/workflows", WORKFLOWS),
+        bs.web.page.page_at("/{owner}/{repo}/actions/runs/{number}", RUN),
+        bs.web.page.page_at("/{owner}/{repo}/actions/runs/{number}/jobs/{place}", JOB),
+    ]
+}
+
+pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let s = bs.web.page.show(call, .ReadActions)?
+    let is_on = bs.web.from_work(try bs.actions.Actions.is_on(s.at.who, s.at.it.id))?
+    if !is_on {
+        // Whoever can switch them on learns here what they are. For everybody else there is nothing.
+        if id != RUNS || !s.at.may(.AdminRepository) { fail bs.web.missing() }
+        return bs.web.page.reply(mut call, Off { page: "actions", repo: s.repo, on: false })?
+    }
+    match id {
+        RUNS => runs(mut call, move s)?,
+        WORKFLOWS => workflows(mut call, move s)?,
+        RUN => run(mut call, move s)?,
+        _ => job(mut call, move s)?,
+    }
+}
+
+@derive(std.Json)
+priv struct Off { page: str, repo: bs.web.page.RepoShape, on: bool }
+
+/// What somebody may do with runs.
+@derive(std.Json, Copy)
+priv struct May {
+    /// Start and cancel.
+    write: bool,
+    /// Approve, run again, delete, and switch workflows.
+    decide: bool,
+    /// Settings, secrets and runners of the repository.
+    admin: bool,
+}
+
+priv fn may_here(s: bs.web.page.Shown) -> May needs { bs.repositories.Repositories } { May { write: s.at.may(.WriteActions), decide: s.at.may(.ApproveRuns), admin: s.at.may(.AdminRepository) } }
+
+/// A run in a list, and at the top of its own page.
+@derive(std.Json)
+pub struct RunLine {
+    /// For the API. Addresses of pages have `number`.
+    pub id: i64, pub number: i64,
+    pub title: str, pub workflow: str, pub path: str,
+    pub event: str, pub action: str,
+    pub commit: str,
+    /// A branch or a tag, whichever is not null. Of a merge request, the branch that is merged.
+    pub branch: Option<str>, pub tag: Option<str>,
+    pub issue: Option<i64>,
+    /// Null if the clock did it.
+    pub by: Option<bs.web.page.PersonShape>,
+    pub outside: bool,
+    /// `blocked` while it waits to be approved, `waiting`, `running` or `done`.
+    pub state: str, pub result: Option<str>,
+    pub attempt: i64,
+    /// Why there are no jobs, in words of the server.
+    pub mistake: str,
+    pub approved_by: Option<bs.web.page.PersonShape>,
+    pub created_at: str, pub started_at: Option<str>, pub finished_at: Option<str>,
+}
+
+priv fn behind(ref: str, prefix: str) -> Option<str> {
+    // slice: it begins with these ASCII characters.
+    if ref.starts_with(prefix) { .Some(ref[prefix.len()..ref.len()].clone()) } else { .None }
+}
+
+pub fn run_lines(all: [bs.actions.RunShown]) -> Vec<RunLine> needs { bs.issues.Issues } fails { bs.web.Refusal } {
+    let ids: Vec<i64> = []
+    for r in all { for one in [r.actor_id, r.approved_by] { if one is .Some(id) { ids.push(id) } } }
+    let crew = bs.web.page.issues.crew(ids)?
+    let out: Vec<RunLine> = []
+    for r in all {
+        let approver: Option<bs.web.page.PersonShape> = if r.approved_by is .Some(_) { .Some(crew.person(r.approved_by)) } else { .None }
+        let by: Option<bs.web.page.PersonShape> = if r.actor_id is .Some(_) { .Some(crew.person(r.actor_id)) } else { .None }
+        let branch: Option<str> = if r.head_ref != "" { .Some(r.head_ref.clone()) } else { behind(r.ref, "refs/heads/") }
+        out.push(RunLine {
+            id: r.id, number: r.number, title: r.title.clone(), workflow: r.name.clone(), path: r.path.clone(), event: r.event.clone(), action: r.action.clone(), commit: r.commit_id.clone(),
+            branch, tag: behind(r.ref, "refs/tags/"), issue: r.issue, by, outside: r.is_outside,
+            state: r.state.clone(), result: r.result.clone(), attempt: r.attempt, mistake: r.mistake.clone(), approved_by: approver, created_at: bs.web.time_text(r.created_at),
+            started_at: bs.web.time_or_none(r.started_at), finished_at: bs.web.time_or_none(r.finished_at),
+        })
+    }
+    out
+}
+
+// The list
+
+@derive(std.Json)
+priv struct FlowName { path: str, name: str }
+
+/// What was asked for, as the server understood it.
+@derive(std.Json)
+priv struct Asked { workflow: str, branch: str, event: str, state: str, by: str }
+
+@derive(std.Json)
+priv struct RunsPage {
+    page: str, repo: bs.web.page.RepoShape, on: bool, may: May,
+    asked: Asked,
+    /// Whether the person that was asked for does not exist.
+    nobody: bool,
+    workflows: Vec<FlowName>,
+    runs: Vec<RunLine>, total: i64, at: u64, size: u64,
+    /// How many wait to be approved, for whoever may do that.
+    unapproved: i64,
+    /// Whether any runner works for this repository.
+    runners: bool,
+}
+
+priv fn wanted(call: httpd.Call, name: str) -> str { bs.system.shortened(call.query(name) ?? "", 300) }
+
+priv fn runs(mut call: httpd.Call, move s: bs.web.page.Shown) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let (who, id) = (s.at.who.clone(), s.at.it.id)
+    let asked = Asked { workflow: wanted(call, "workflow"), branch: wanted(call, "branch"), event: wanted(call, "event"), state: wanted(call, "state"), by: wanted(call, "by") }
+    let unknown: Vec<str> = []
+    let person = bs.web.page.issues.person_named(call, "by", mut unknown)?
+    let page = bs.db.Page { page: std.num.min<u64>(bs.web.wanted_page(call).page, 1_000_000), limit: ON_PAGE }
+    let filter = bs.actions.Filter {
+        workflow: asked.workflow.clone(), event: asked.event.clone(), state: asked.state.clone(), branch: asked.branch.clone(), actor: if person is .Some(p) { .Some(p.id) } else { .None },
+    }
+    let found = if unknown.is_empty() { bs.web.from_work(try bs.actions.Actions.runs(who, id, filter, page))? } else { bs.db.Listed<bs.actions.RunShown> { items: [], total: 0 } }
+    let may = may_here(s)
+    let waiting = if may.decide { bs.web.from_work(try bs.actions.Actions.runs(who, id, bs.actions.Filter { state: "blocked" }, bs.db.Page { page: 1, limit: 1 }))?.total } else { 0 }
+    let flows = bs.web.from_work(try bs.actions.Actions.workflows(who, id))?
+    bs.web.page.reply(mut call, RunsPage {
+        page: "actions", repo: s.repo, on: true, may, asked, nobody: !unknown.is_empty(), workflows: [FlowName { path: f.path.clone(), name: f.name.clone() } for f in flows],
+        runs: run_lines(found.items)?, total: found.total, at: page.page, size: page.size(), unapproved: waiting,
+        runners: bs.web.from_work(try bs.actions.Actions.has_runner(who, id))?,
+    })?
+}
+
+// Workflows
+
+@derive(std.Json)
+pub struct ScheduleLine {
+    pub rule: str, pub zone: str,
+    /// Null while it is paused.
+    pub next_at: Option<str>, pub last_at: Option<str>,
+}
+
+@derive(std.Json)
+pub struct FlowLine {
+    pub path: str, pub name: str,
+    /// Why it cannot be used, in words of the server.
+    pub mistake: str,
+    pub on: bool,
+    /// The file is not in the default branch any more. Its runs are still there.
+    pub gone: bool,
+    /// Whether it can be started by hand, as far as a look at its text tells.
+    pub by_hand: bool,
+    pub schedules: Vec<ScheduleLine>,
+}
+
+/// All workflows with their schedules.
+pub fn flow_lines(who: bs.access.Subject, repository: i64) -> Vec<FlowLine> needs { bs.actions.Actions } fails { bs.web.Refusal } {
+    let schedules = bs.web.from_work(try bs.actions.Actions.schedules(who, repository))?
+    let out: Vec<FlowLine> = []
+    for f in bs.web.from_work(try bs.actions.Actions.workflows(who, repository))? {
+        let own = [
+            ScheduleLine { rule: t.rule.clone(), zone: t.zone.clone(), next_at: bs.web.time_or_none(t.next_at), last_at: bs.web.time_or_none(t.last_at) }
+            for t in schedules if t.workflow_id == f.id
+        ]
+        let is_gone = f.gone_at is .Some(_)
+        out.push(FlowLine { path: f.path.clone(), name: f.name.clone(), mistake: f.mistake.clone(), on: f.is_on, gone: is_gone, by_hand: f.is_by_hand && !is_gone && f.mistake == "", schedules: own })
+    }
+    out
+}
+
+@derive(std.Json)
+priv struct WorkflowsPage { page: str, repo: bs.web.page.RepoShape, may: May, workflows: Vec<FlowLine> }
+
+priv fn workflows(mut call: httpd.Call, move s: bs.web.page.Shown) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let all = flow_lines(s.at.who, s.at.it.id)?
+    let may = may_here(s)
+    bs.web.page.reply(mut call, WorkflowsPage { page: "workflows", repo: s.repo, may, workflows: all })?
+}
+
+// One run
+
+/// A job in the list of its run.
+@derive(std.Json)
+pub struct JobLine {
+    /// For the API. Addresses of pages have `place`.
+    pub id: i64, pub place: i64, pub name: str,
+    /// The places of the jobs that it needs, and of the one that calls the workflow in which it is.
+    pub needs: Vec<i64>, pub parent: Option<i64>,
+    /// It only calls another workflow, so it has no log.
+    pub calls: bool,
+    pub labels: Vec<str>,
+    pub state: str, pub result: Option<str>,
+    /// It failed, and the workflow says that this does not matter.
+    pub forgiven: bool,
+    /// Why it ended so, if no step says it: a word such as `lost`, or a sentence.
+    pub reason: str,
+    /// It is being cancelled.
+    pub ending: bool,
+    pub wait: Option<bs.actions.Wait>,
+    pub runner: Option<str>,
+    /// It did not run in this attempt, so what it shows is from an earlier one.
+    pub kept: bool,
+    pub started_at: Option<str>, pub finished_at: Option<str>,
+}
+
+pub fn job_lines(jobs: [bs.actions.JobShown], s: bs.actions.Setting) -> Vec<JobLine> {
+    let out: Vec<JobLine> = []
+    for j in jobs {
+        let tie = s.ties.find({ t => t.place == j.place })
+        let (needs, parent, wait): (Vec<i64>, Option<i64>, Option<bs.actions.Wait>) = if tie is .Some(t) { (t.needs.clone(), t.parent, t.wait.clone()) } else { ([], .None, .None) }
+        out.push(JobLine {
+            id: j.id, place: j.place, name: j.name.clone(), needs, parent, calls: j.is_call, labels: words(j.labels), state: j.state.clone(), result: j.result.clone(), forgiven: j.is_forgiven,
+            reason: j.reason.clone(), ending: j.is_cancelled && j.state != "done", wait, runner: j.runner.clone(), kept: j.log_of != j.id, started_at: bs.web.time_or_none(j.started_at),
+            finished_at: bs.web.time_or_none(j.finished_at),
+        })
+    }
+    out
+}
+
+priv fn words(json: str) -> Vec<str> { std.json.decode<Vec<str>>(json) catch { std.json.Bad { .. } => [] } }
+
+@derive(std.Json)
+pub struct AttemptLine { pub attempt: i64, pub result: str, pub started_at: Option<str>, pub finished_at: Option<str> }
+
+@derive(std.Json)
+pub struct RemarkLine { pub place: i64, pub step: i64, pub level: str, pub title: str, pub message: str, pub path: str, pub line: Option<i64> }
+
+@derive(std.Json)
+priv struct SummaryLine { place: i64, html: str }
+
+@derive(std.Json)
+priv struct ArtifactLine { id: i64, name: str, size: i64, created_at: str, expires_at: str, gone: bool }
+
+/// What a run from outside changes of what runs.
+@derive(std.Json)
+priv struct TouchedShape {
+    paths: Vec<str>,
+    /// `Diff` of docs/WEB.md, with those files only and without counts, or null.
+    @std.Json(raw)
+    diff: str,
+}
+
+@derive(std.Json)
+priv struct RunPage {
+    page: str, repo: bs.web.page.RepoShape, may: May, run: RunLine,
+    /// The attempt that is shown, and those before the last one.
+    attempt: i64, attempts: Vec<AttemptLine>,
+    wait: Option<bs.actions.Wait>,
+    jobs: Vec<JobLine>,
+    remarks: Vec<RemarkLine>,
+    summaries: Vec<SummaryLine>,
+    artifacts: Vec<ArtifactLine>, more_artifacts: bool,
+    /// Null unless it waits to be approved. Then `paths` is null if Git could not say what changed.
+    touched: Option<TouchedShape>,
+    log_days: i64,
+}
+
+/// The attempt that the address asks for. 0 is the last one.
+priv fn attempt_in(call: httpd.Call) -> i64 { std.num.clamp(std.num.parse_i64(call.query("attempt") ?? "") ?? 0, 0, 1_000_000_000) }
+
+/// The run of the address in the attempt that it asks for. An older attempt has its own end.
+priv fn run_at(call: httpd.Call, s: bs.web.page.Shown) -> (RunLine, i64, bs.actions.Setting) needs { bs.web.Services } fails { bs.web.Refusal } {
+    let (who, id, number, wanted) = (s.at.who.clone(), s.at.it.id, bs.web.number(call, "number")?, attempt_in(call))
+    let r = bs.web.from_work(try bs.actions.Actions.run(who, id, number))?
+    if wanted > r.attempt { fail bs.web.missing() }
+    let attempt = if wanted > 0 { wanted } else { r.attempt }
+    let setting = bs.web.from_work(try bs.actions.Actions.setting(who, id, number, attempt))?
+    let line = run_lines([r.clone()])?[0].clone()
+    if attempt != r.attempt {
+        let old = setting.attempts.find({ a => a.attempt == attempt }) ?? fail bs.web.missing()
+        line.state = "done"
+        line.result = .Some(old.result.clone())
+        line.mistake = old.mistake.clone()
+        line.started_at = bs.web.time_or_none(old.started_at)
+        line.finished_at = bs.web.time_or_none(old.finished_at)
+    }
+    (line, attempt, setting)
+}
+
+pub fn attempt_lines(s: bs.actions.Setting) -> Vec<AttemptLine> {
+    [AttemptLine { attempt: a.attempt, result: a.result.clone(), started_at: bs.web.time_or_none(a.started_at), finished_at: bs.web.time_or_none(a.finished_at) } for a in s.attempts]
+}
+
+pub fn remark_line(a: bs.actions.Remark) -> RemarkLine {
+    RemarkLine { place: a.place, step: a.step, level: a.level.clone(), title: a.title.clone(), message: a.message.clone(), path: a.path.clone(), line: a.line }
+}
+
+priv fn run(mut call: httpd.Call, move s: bs.web.page.Shown) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let (who, id) = (s.at.who.clone(), s.at.it.id)
+    let (line, attempt, setting) = run_at(call, s)?
+    let number = line.number
+    let jobs = bs.web.from_work(try bs.actions.Actions.jobs(who, id, number, attempt))?
+    let told = bs.web.from_work(try bs.actions.Actions.summaries(who, id, number, attempt))?
+    let html = bs.web.from_work(try bs.references.References.render_all(who, id, [t.content.clone() for t in told], bs.web.site_url(call)))?
+    let summaries: Vec<SummaryLine> = []
+    for i in 0..told.len() { summaries.push(SummaryLine { place: told[i].place, html: html[i].clone() }) }
+    let files = bs.web.artifacts.from_artifacts(try bs.artifacts.Artifacts.list(who, id, .Some(line.id), .None, bs.db.Page { page: 1, limit: bs.db.MOST_ON_PAGE }))?
+    let is_asked = if setting.wait is .Some(w) { w.why == "approval" } else { false }
+    let touched: Option<TouchedShape> = if is_asked { touched_in(s, number)? } else { .None }
+    let remarks = bs.web.from_work(try bs.actions.Actions.remarks(who, id, number, attempt, MOST_REMARKS))?
+    let (_, log_days) = bs.web.Front.days()
+    let may = may_here(s)
+    bs.web.page.reply(mut call, RunPage {
+        page: "run", repo: s.repo, may, run: line, attempt, attempts: attempt_lines(setting), wait: setting.wait.clone(), jobs: job_lines(jobs, setting),
+        remarks: [remark_line(a) for a in remarks], summaries,
+        artifacts: [
+            ArtifactLine { id: a.id, name: a.name.clone(), size: a.size, created_at: bs.web.time_text(a.finished_at), expires_at: bs.web.time_text(a.expires_at), gone: a.is_gone }
+            for a in files.items
+        ],
+        more_artifacts: files.total > files.items.len().to_i64(), touched, log_days,
+    })?
+}
+
+/// `None` if the run is about no change, or Git cannot say what it is.
+priv fn touched_in(s: bs.web.page.Shown, number: i64) -> Option<TouchedShape> needs { bs.web.Services } fails { bs.web.Refusal } {
+    let t = bs.web.from_work(try bs.actions.Actions.touched(s.at.who, s.at.it.id, number))? ?? return .None
+    let (.Some(base), .Some(head)) = (bs.vcs.ObjectId.parse(t.base), bs.vcs.ObjectId.parse(t.head)) else { return .None }
+    let out = TouchedShape { paths: t.paths.clone(), diff: "null" }
+    if t.paths.is_empty() { return .Some(out) }
+    let r = bs.web.from_git(try bs.browse.relation(s.place, base, head))?
+    let .Some(parted) = r.merge_base else { return .Some(out) }
+    let query = bs.browse.ChangeQuery { head, base: bs.vcs.ObjectId.parse(parted) }
+    let files: Vec<str> = []
+    for path in t.paths {
+        if files.len() >= MOST_SHOWN { break }
+        let .Some(place) = bs.vcs.TreePath.of(path) else { continue }
+        match try bs.browse.change_of(s.place, query, place, .None) {
+            .Ok(.Some(one)) => files.push(one.clone()),
+            .Ok(.None) | .Err(.TooSlow) | .Err(.Busy) | .Err(.TooLarge { .. }) => (),
+            .Err(e) => fail bs.web.refusal_of_git(e),
+        }
+    }
+    out.diff = "{\"base\":${std.json.encode(parted)},\"head\":${std.json.encode(t.head)},\"total\":${files.len()},\"additions\":0,\"deletions\":0,\"files\":[${std.text.join(files, ",")}]}"
+    .Some(out)
+}
+
+// One job
+
+@derive(std.Json)
+priv struct StepLine {
+    number: i64, name: str, state: str, result: Option<str>, started_at: Option<str>, finished_at: Option<str>,
+    /// Its lines in the log of the job. Null while it has none.
+    first: Option<i64>, lines: i64,
+}
+
+@derive(std.Json)
+priv struct LogShape {
+    /// The job whose log it is, for the addresses of the API.
+    job: i64,
+    /// How many lines it has, once it is complete.
+    lines: Option<i64>,
+    /// It was deleted, because its days were over.
+    gone_at: Option<str>,
+}
+
+@derive(std.Json)
+priv struct JobPage {
+    page: str, repo: bs.web.page.RepoShape, may: May, run: RunLine, attempt: i64, attempts: Vec<AttemptLine>, wait: Option<bs.actions.Wait>,
+    /// All jobs of the attempt, to go from one to the next.
+    jobs: Vec<JobLine>,
+    place: i64,
+    steps: Vec<StepLine>, remarks: Vec<RemarkLine>,
+    /// What its steps wrote for people, or empty.
+    summary: str,
+    log: LogShape,
+    log_days: i64,
+}
+
+priv fn job(mut call: httpd.Call, move s: bs.web.page.Shown) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let (who, id) = (s.at.who.clone(), s.at.it.id)
+    let (line, attempt, setting) = run_at(call, s)?
+    let (number, place) = (line.number, bs.web.number(call, "place")?)
+    let jobs = bs.web.from_work(try bs.actions.Actions.jobs(who, id, number, attempt))?
+    let j = jobs.find({ one => one.place == place }) ?? fail bs.web.missing()
+    let steps = bs.web.from_work(try bs.actions.Actions.steps(who, id, number, attempt, place))?
+    let remarks = bs.web.from_work(try bs.actions.Actions.annotations(who, id, number, attempt, place))?
+    let told = bs.web.from_work(try bs.actions.Actions.summary(who, id, number, attempt, place))?
+    let html = if told == "" { "" } else { bs.web.from_work(try bs.references.References.render_all(who, id, [told], bs.web.site_url(call)))?[0].clone() }
+    let (_, log_days) = bs.web.Front.days()
+    let may = may_here(s)
+    bs.web.page.reply(mut call, JobPage {
+        page: "job", repo: s.repo, may, run: line, attempt, attempts: attempt_lines(setting), wait: setting.wait.clone(), jobs: job_lines(jobs, setting), place,
+        steps: [
+            StepLine {
+                number: t.number, name: t.name.clone(), state: t.state.clone(), result: t.result.clone(), started_at: bs.web.time_or_none(t.started_at),
+                finished_at: bs.web.time_or_none(t.finished_at), first: t.first_line, lines: t.lines,
+            } for t in steps
+        ],
+        remarks: [RemarkLine { place, step: a.step, level: a.level.clone(), title: a.title.clone(), message: a.message.clone(), path: a.path.clone(), line: a.line } for a in remarks],
+        summary: html, log: LogShape { job: j.log_of, lines: j.log_lines, gone_at: bs.web.time_or_none(j.log_gone_at) }, log_days,
+    })?
+}

@@ -146,7 +146,7 @@ priv fn frame_at(mut w: Window, fd: std.os.Fd, salt: [u8], at: u64) -> Option<Fr
     // slice: all of these are inside the header.
     if h[0..4] != std.bytes.of_str(MARK) || sum_of(salt, h[0..SUMMED]) != h[SUMMED..HEAD] { return .None }
     let f = Frame { kind: u32_at(h, 4), first: u64_at(h, 8).to_i64(), count: u32_at(h, 16).to_u64(), length: u64_at(h, 20) }
-    if f.first < 0 || f.first > MOST_LINES || f.length > w.size - at - HEAD { return .None }
+    if f.first < 0 || f.first > MOST_IN_LOG || f.length > w.size - at - HEAD { return .None }
     .Some(f)
 }
 

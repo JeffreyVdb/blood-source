@@ -1,0 +1,112 @@
+/// The data of the pages of Actions, and our own addresses about runs, in memory on a real store. Whole runs with a runner are in
+/// tests/web/actions.mjs and tests/actions.
+namespace bs.web
+
+priv const OUR_ACTIONS: str = "/api/blood-source/v1/repos/bob/vault/actions"
+
+test "the pages of Actions say who may do what, and nothing to anybody else" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("web")?
+        defer { tmp.close()? }
+        let store = bs.store.open(tmp.join("data")?, .{ readers: 1 })?
+        defer bs.store.Store.close(move store)
+        let v = settle_village(store.handle(), tmp.join("data")?)?
+        let t = v.town.clone()
+        for who in [stranger(), t.carol.clone(), t.bot.clone(), v.narrow.clone()] {
+            for path in ["", "/workflows", "/runs/1", "/runs/1/jobs/0"] {
+                assert page_of(t, who, "/bob/vault/actions$path", 404)? == page_of(t, who, "/bob/nothing/actions$path", 404)?
+            }
+            assert send(t, who, "GET", "$OUR_ACTIONS/runs/1/brief", "")?.text() == send(t, who, "GET", "${OUR_ACTIONS.replace("vault", "nothing")}/runs/1/brief", "")?.text()
+        }
+        for path in ["/runs/2", "/runs/x", "/runs/1/jobs/7", "/runs/1?attempt=2", "/runs/99999999999999999999"] { let _ = page_of(t, t.bob, "/bob/vault/actions$path", 404)? }
+
+        let list = page_of(t, v.dave, "/bob/vault/actions", 200)?
+        assert list.contains(r#""may":{"write":false,"decide":false,"admin":false}"#) && list.contains(r#""state":"running""#) && field(list, "runners") == "false" && field(list, "total") == "1"
+        assert page_of(t, v.erin, "/bob/vault/actions", 200)?.contains(r#""may":{"write":true,"decide":true,"admin":false}"#)
+        for (query, total) in [("state=running", "1"), ("state=failure", "0"), ("event=push", "1"), ("workflow=a.yml", "1"), ("workflow=b.yml", "0"), ("branch=x", "0"), ("by=bob", "0"), ("by=nobody-at-all", "0")] {
+            assert "$query ${field(page_of(t, t.bob, "/bob/vault/actions?$query", 200)?, "total")}" == "$query $total"
+        }
+        assert page_of(t, t.bob, "/bob/vault/actions?by=nobody-at-all", 200)?.contains(r#""nobody":true"#)
+
+        let run = page_of(t, v.dave, "/bob/vault/actions/runs/1", 200)?
+        assert run.contains(r#""jobs":[{"id":"#) && run.contains(r#""artifacts":[{"id":"#) && run.contains(r#""name":"out","size":3"#) && run.contains(r#""touched":null"#)
+        let job = page_of(t, v.dave, "/bob/vault/actions/runs/1/jobs/0", 200)?
+        assert field(job, "page") == "job" && job.contains(r#""log":{"job":"#)
+
+        // Searching a log.
+        let (id, _) = ids_in(t, "vault")
+        let lines = "$OUR_ACTIONS/jobs/$id/lines"
+        assert expect(t, v.dave, "GET", "$lines?q=ON&qi=1", "", 200)? == r#"{"lines":[{"number":0,"time":1,"step":0,"text":"one"}],"next":1,"is_complete":false,"again_ms":0}"#
+        assert expect(t, v.dave, "GET", "$lines?q=two", "", 200)?.starts_with(r#"{"lines":[],"next":1,"#)
+
+        // Off: whoever could switch them on is told what they are, and there is nothing for others. Pages that are kept hear of it.
+        assert page_of(t, v.dave, "/bob/vault", 200)?.contains(r#""actions":true"#)
+        let _ = expect(t, t.bob, "PATCH", "/api/v1/repos/bob/vault", r#"{"has_actions":false}"#, 200)?
+        assert page_of(t, v.dave, "/bob/vault", 200)?.contains(r#""actions":false"#) && page_of(t, t.bob, "/bob/vault", 200)?.contains(r#""actions":true"#)
+        assert page_of(t, t.bob, "/bob/vault/actions", 200)?.contains(r#""on":false"#)
+        for (who, path) in [(v.dave.clone(), ""), (v.erin.clone(), ""), (t.bob.clone(), "/runs/1"), (t.bob.clone(), "/workflows")] { let _ = page_of(t, who, "/bob/vault/actions$path", 404)? }
+        let _ = expect(t, v.dave, "GET", "$OUR_ACTIONS/runs/1/brief", "", 404)?
+        assert page_of(t, t.bob, "/bob/vault/settings/actions", 200)?.contains(r#""on":false,"trusted":[],"artifact_days":90,"log_days":365"#)
+    }
+}
+
+test "a run in short, trust, and the settings of Actions" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("web")?
+        defer { tmp.close()? }
+        let store = bs.store.open(tmp.join("data")?, .{ readers: 1 })?
+        defer bs.store.Store.close(move store)
+        let v = settle_village(store.handle(), tmp.join("data")?)?
+        let t = v.town.clone()
+        let (id, _) = ids_in(t, "vault")
+        provide { bs.store.Database(t.db) } {
+            let _ = sql"INSERT INTO steps (job_id, number, name, state, result, first_line, lines) VALUES ($id, 0, 'Build', 'done', 'failure', 0, 1)".exec()?
+            let _ = sql"INSERT INTO annotations (job_id, step, level, message, path, line) VALUES ($id, 0, 'failure', 'No <b>', 'a.c', 3)".exec()?
+            let _ = sql"INSERT INTO summaries (job_id, content) VALUES ($id, '# Hi <script>alert(1)</script> #2')".exec()?
+            let _ = sql"UPDATE jobs SET state = 'done', result = 'failure' WHERE id = $id".exec()?
+            let _ = sql"UPDATE runs SET state = 'done', result = 'failure', approved_at = 1 WHERE id = $id".exec()?
+        }
+        let brief = expect(t, v.dave, "GET", "$OUR_ACTIONS/runs/1/brief", "", 200)?
+        assert brief.contains(r#""state":"failure""#) && brief.contains(r#""failed_step":{"number":0,"name":"Build","first_line":0,"log":"one"}"#)
+        assert brief.contains(r##""summary":"# Hi <script>alert(1)</script> #2""##) && brief.contains(r#""path":"a.c","line":3"#) && brief.contains(r#""artifacts":["out"]"#)
+        // On the page it is Markdown of a stranger.
+        let run = page_of(t, v.dave, "/bob/vault/actions/runs/1", 200)?
+        assert !run.contains("<script") && run.contains("/bob/vault/issues/2") && run.contains(r#""message":"No <b>""#)
+
+        assert expect(t, v.erin, "GET", "$OUR_ACTIONS/trusted", "", 200)? == "[]"
+        let _ = expect(t, v.erin, "PUT", "$OUR_ACTIONS/trusted/dave", "", 204)?
+        assert expect(t, v.erin, "GET", "$OUR_ACTIONS/trusted", "", 200)?.contains(r#""account":"dave""#) && page_of(t, t.bob, "/bob/vault/settings/actions", 200)?.contains(r#""account":"dave""#)
+        for name in ["acme", "nobody-at-all"] { let _ = expect(t, v.erin, "PUT", "$OUR_ACTIONS/trusted/$name", "", 404)? }
+        let _ = expect(t, v.erin, "DELETE", "$OUR_ACTIONS/trusted/dave", "", 204)?
+        let _ = expect(t, v.erin, "DELETE", "$OUR_ACTIONS/trusted/dave", "", 404)?
+        assert field(expect(t, v.erin, "POST", "$OUR_ACTIONS/runs/1/approve", r#"{"commit":"x"}"#, 409)?, "code") == "run-not-waiting"
+        assert field(expect(t, v.erin, "POST", "$OUR_ACTIONS/runs/1/jobs/0/cancel", "", 409)?, "code") == "job-done"
+
+        // A value is never shown again, and a variable is.
+        provide { bs.store.Database(t.db) } {
+            let _ = sql"INSERT INTO action_values (repository_id, kind, name, description, sealed, created_at, updated_at) VALUES ($id, 'secret', 'KEY', 'For it', X'766572792d736563726574', 1, 1)".exec()?
+        }
+        let _ = expect(t, t.bob, "POST", "/api/v1/repos/bob/vault/actions/variables/place", r#"{"value":"here"}"#, 201)?
+        let shelf = page_of(t, t.bob, "/bob/vault/settings/secrets", 200)?
+        assert shelf.contains(r#""name":"KEY","description":"For it""#) && !shelf.contains("very-secret") && shelf.contains(r#""set":true"#) && shelf.contains(r#""name":"PLACE","value":"here""#)
+        for path in ["/user/settings/secrets", "/user/settings/runners", "/org/acme/settings/secrets", "/org/acme/settings/runners", "/bob/vault/settings/runners"] { let _ = page_of(t, t.bob, path, 200)? }
+        let _ = page_of(t, v.erin, "/bob/vault/settings/secrets", 403)?
+        let _ = page_of(t, t.carol, "/admin/runners", 404)?
+
+        // A machine that asks to join is seen by administrators.
+        let hash = std.enc.hex_str(std.crypto.sha256(std.bytes.of_str("its secret")))
+        let _ = expect(t, stranger(), "POST", "/api/blood-source/v1/runner/join", "{\"secret_hash\":\"$hash\",\"name\":\"box\",\"labels\":[\"linux\"]}", 200)?
+        let all = page_of(t, t.ada, "/admin/runners", 200)?
+        assert all.contains(r#""name":"box""#) && all.contains(r#""state":"waiting""#) && all.contains(r#""queue":{"items":[]"#)
+        assert !page_of(t, t.bob, "/bob/vault/settings/runners", 200)?.contains("box")
+
+        // Checks of a commit are always those of now.
+        let head = field(expect(t, t.bob, "GET", "/api/v1/repos/bob/vault/branches/main", "", 200)?.split("\"commit\":")[1], "id")
+        assert page_of(t, v.dave, "/bob/vault/commit/$head", 200)?.contains(r#""checks":{"state":"","items":[]}"#)
+        for state in ["pending", "success"] {
+            let _ = expect(t, v.erin, "POST", "/api/v1/repos/bob/vault/statuses/$head", "{\"state\":\"$state\",\"context\":\"build\",\"target_url\":\"https://git.example/bob/vault/actions/runs/1/jobs/0\"}", 201)?
+            let page = page_of(t, v.dave, "/bob/vault/commit/$head", 200)?
+            assert page.contains("\"checks\":{\"state\":\"$state\",\"items\":[{\"context\":\"build\"") && page.contains("/actions/runs/1/jobs/0")
+        }
+    }
+}

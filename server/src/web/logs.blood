@@ -179,12 +179,13 @@ priv struct Lines {
 }
 
 /// Some lines, for following a log: ask again with `from` as the last answer said. `wait` holds the answer back until
-/// there is something, for so many seconds at most.
+/// there is something, for so many seconds at most. With `q` only lines that contain it come, and `next` says how far the search got.
 priv fn lines(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
     let wait = std.num.min(count_in(call, "wait") ?? 0, LONGEST_WAIT_S)
     if wait > 0 && bs.web.Watching.has_place(bs.web.client_of(call).address) { call.move_to(.Waiting)? }
     let owner = owner_of(call)?
     let w = wanted_lines(call, owner.job)?
+    if (call.query("q") ?? "") != "" { return search(mut call, owner, w)? }
     let most = std.num.clamp((count_in(call, "limit") ?? USUAL_LINES.to_i64()).to_u64(), 1, MOST_LINES)
     // Before looking at the log: then the end of the job is never seen without its last lines.
     let is_done = owner.is_done
@@ -199,4 +200,34 @@ priv fn lines(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Erro
     let out: Vec<OneLine> = []
     for n in piece.lines { out.push(OneLine { number: n.number, time: n.line.at, step: n.line.step, text: bs.logs.coloured(n.line.text) }) }
     bs.web.reply_json(mut call, 200, Lines { lines: out, next: piece.next, is_complete: piece.is_end && (piece.is_complete || is_done), again_ms })?
+}
+
+/// How many lines one request looks through, and how many of them it answers. A longer log needs several, so that none takes long.
+priv const LOOKED_THROUGH: u64 = 50_000
+priv const MOST_FOUND: u64 = 1000
+
+/// Lines in which somebody sees the text `q`. `qi` does not mind capitals of ASCII.
+priv fn search(mut call: httpd.Call, owner: bs.logs.Owner, w: Wanted) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal } {
+    let folds = bs.web.flag(call, "qi", false)
+    let find = bs.system.beginning(call.query("q") ?? "", 1000)
+    if folds { find = std.text.ascii_lower_str(find) }
+    let most = std.num.clamp((count_in(call, "limit") ?? MOST_FOUND.to_i64()).to_u64(), 1, MOST_FOUND)
+    let out: Vec<OneLine> = []
+    let (next, looked, is_end, is_closed): (i64, u64, bool, bool) = (w.from, 0, false, false)
+    while !is_end && looked < LOOKED_THROUGH && out.len() < most {
+        let piece = from_logs(try bs.logs.Logs.read(owner.job, next, bs.logs.MOST_IN_BATCH, w.step))?
+        is_end = piece.is_end
+        is_closed = piece.is_complete
+        for n in piece.lines {
+            if out.len() >= most { break }
+            next = n.number + 1
+            let text = bs.logs.plain(n.line.text)
+            if (if folds { std.text.ascii_lower_str(text) } else { text }).contains(find) { out.push(OneLine { number: n.number, time: n.line.at, step: n.line.step, text: bs.logs.coloured(n.line.text) }) }
+        }
+        if out.len() >= most { is_end = is_end && next >= piece.next; break }
+        looked += std.num.max(piece.lines.len(), 1)
+        // A piece can have fewer lines than it went through.
+        next = piece.next
+    }
+    bs.web.reply_json(mut call, 200, Lines { lines: out, next, is_complete: is_end && (is_closed || owner.is_done), again_ms: 0 })?
 }

@@ -78,7 +78,7 @@ priv fn write_frame(fd: std.os.Fd, job: i64, mut x: Extent, frame: Vec<u8>) need
 }
 
 priv fn append_lines(l: bs.store.Layout, job: i64, first: i64, lines: Vec<Line>) -> i64 needs { std.sys.Fs, std.sys.Random, Memory } fails { Failure } {
-    if job <= 0 || first < 0 || first > MOST_LINES || lines.len() > MOST_IN_BATCH { fail Failure.Bad }
+    if job <= 0 || first < 0 || first > MOST_IN_LOG || lines.len() > MOST_IN_BATCH { fail Failure.Bad }
     Memory.enter(job)
     defer Memory.leave(job)
     let path = l.log(job)

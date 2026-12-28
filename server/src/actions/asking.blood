@@ -39,6 +39,20 @@ pub service Actions {
     fn annotations(who: bs.access.Subject, repository: i64, number: i64, attempt: i64, place: i64) -> Vec<Annotation> fails { bs.work.Failure };
     /// What the steps wrote to `GITHUB_STEP_SUMMARY`: Markdown of whoever wrote the workflow, or "".
     fn summary(who: bs.access.Subject, repository: i64, number: i64, attempt: i64, place: i64) -> str fails { bs.work.Failure };
+    /// The annotations of all jobs of an attempt, at most so many: failures first.
+    fn remarks(who: bs.access.Subject, repository: i64, number: i64, attempt: i64, most: i64) -> Vec<Remark> fails { bs.work.Failure };
+    /// The summaries of all jobs of an attempt. What is too much together is missing.
+    fn summaries(who: bs.access.Subject, repository: i64, number: i64, attempt: i64) -> Vec<Told> fails { bs.work.Failure };
+    /// How its jobs stand to each other, what they wait for, and how earlier attempts ended.
+    fn setting(who: bs.access.Subject, repository: i64, number: i64, attempt: i64) -> Setting fails { bs.work.Failure };
+    /// What the merge request of a run changes of workflows and actions, for whoever has to let it begin.
+    fn touched(who: bs.access.Subject, repository: i64, number: i64) -> Option<Touched> fails { bs.work.Failure };
+    /// Whether any runner works for this repository, paused or not.
+    fn has_runner(who: bs.access.Subject, repository: i64) -> bool fails { bs.work.Failure };
+    /// The schedules of all workflows.
+    fn schedules(who: bs.access.Subject, repository: i64) -> Vec<Schedule> fails { bs.work.Failure };
+    /// What a workflow asks for when it is started by hand at `ref`. Empty is the default branch.
+    fn form(who: bs.access.Subject, repository: i64, name: str, ref: str) -> Form fails { bs.work.Failure };
     fn cancel(who: bs.access.Subject, repository: i64, number: i64) fails { bs.work.Failure };
     fn cancel_job(who: bs.access.Subject, repository: i64, number: i64, place: i64) fails { bs.work.Failure };
     /// Answers for [[Again.One]] the number of the new job in the place of the one that was chosen: for one in a workflow that is called, that of
@@ -108,6 +122,33 @@ pub layer Actions.Live: Actions needs { sql.Db, std.sys.Clock, std.Log, Language
         let j = job_placed(run_numbered(repository, number)?, attempt, place)?
         if bs.work.first<Summary>(sql"SELECT content FROM summaries WHERE job_id = ${j.log_of}")? is .Some(s) { s.content.clone() } else { "" }
     }
+    fn remarks(who: bs.access.Subject, repository: i64, number: i64, attempt: i64, most: i64) -> Vec<Remark> fails { bs.work.Failure } {
+        let _ = may_read(who, repository)?
+        let r = run_numbered(repository, number)?
+        remarks_of(r.id, if attempt > 0 { attempt } else { r.attempt }, most)?
+    }
+    fn summaries(who: bs.access.Subject, repository: i64, number: i64, attempt: i64) -> Vec<Told> fails { bs.work.Failure } {
+        let _ = may_read(who, repository)?
+        let r = run_numbered(repository, number)?
+        told_in(r.id, if attempt > 0 { attempt } else { r.attempt })?
+    }
+    fn setting(who: bs.access.Subject, repository: i64, number: i64, attempt: i64) -> Setting fails { bs.work.Failure } {
+        let _ = may_read(who, repository)?
+        setting_of(repository, number, attempt)?
+    }
+    fn touched(who: bs.access.Subject, repository: i64, number: i64) -> Option<Touched> fails { bs.work.Failure } {
+        let _ = may_read(who, repository)?
+        touched_by(repository, number)?
+    }
+    fn has_runner(who: bs.access.Subject, repository: i64) -> bool fails { bs.work.Failure } {
+        let _ = may_read(who, repository)?
+        !takers(repository)?.is_empty()
+    }
+    fn schedules(who: bs.access.Subject, repository: i64) -> Vec<Schedule> fails { bs.work.Failure } {
+        let _ = may_read(who, repository)?
+        schedules_of(repository)?
+    }
+    fn form(who: bs.access.Subject, repository: i64, name: str, ref: str) -> Form fails { bs.work.Failure } { form_of(who, repository, name, ref)? }
     fn cancel(who: bs.access.Subject, repository: i64, number: i64) fails { bs.work.Failure } {
         bs.work.write({ tx => provide { sql.InTx(tx) } {
             let _ = may_change(who, repository)?
