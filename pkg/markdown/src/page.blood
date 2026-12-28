@@ -40,6 +40,9 @@ priv struct Page {
     priv full: bool = false
     /// Links to references, for texts of people.
     priv linking: Linking = Linking {}
+    /// Nesting depth inside `<picture>` elements and the first matching light-mode `<source>` URL.
+    priv picture_depth: u64 = 0
+    priv picture_light: Option<str> = .None
 }
 
 priv fn page_new(room: u64, most: u64) -> Page {

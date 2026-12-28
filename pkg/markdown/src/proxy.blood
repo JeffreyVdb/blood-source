@@ -1,0 +1,99 @@
+/// Pure-Blood HMAC-SHA256 signing and verification for proxied external images.
+/// This module stays capability-free: no OpenSSL, no files, no network, no clock.
+namespace markdown
+
+/// Route prefix where the server serves signed external images.
+pub const IMAGE_PROXY_PREFIX: str = "/api/blood-source/v1/image/"
+
+/// Longest external image URL accepted by the proxy, in bytes.
+pub const MAX_PROXY_URL: u64 = 2048
+
+/// Longest base64url (no padding) encoding of a [[MAX_PROXY_URL]]-byte URL.
+priv const MAX_ENCODED_URL: u64 = 2732
+
+/// Domain separator for key derivation (RFC 2104 HMAC with the instance secret).
+priv const KEY_DOMAIN: [u8] = b"blood-source/image-proxy-key/v1"
+
+/// Domain separator for individual URL signatures, followed by a NUL byte and the URL.
+priv const SIG_DOMAIN: str = "blood-source-image-proxy-v1"
+
+/// Settings for rewriting external image URLs to signed proxy routes.
+pub struct ImageProxy {
+    /// Prefix before `<sig>/<base64url>`, such as [[IMAGE_PROXY_PREFIX]].
+    pub prefix: str
+    /// Key produced by [[derive_proxy_key]].
+    pub key: Vec<u8>
+}
+
+/// Computes HMAC-SHA256 (RFC 2104) over a 64-byte block size using `std.crypto.Sha256`.
+pub fn hmac_sha256(key: [u8], data: [u8]) -> [u8; 32] {
+    let block: [u8; 64] = [0; 64]
+    if key.len > 64 {
+        let hashed: [u8; 32] = [0; 32]
+        std.crypto.sha256_into(key, mut hashed)
+        for i in 0..32 { block[i] = hashed[i] }
+    } else {
+        for i in 0..key.len { block[i] = key[i] }
+    }
+    let ipad: [u8; 64] = [0; 64]
+    let opad: [u8; 64] = [0; 64]
+    for i in 0..64 {
+        ipad[i] = block[i] ^ 0x36
+        opad[i] = block[i] ^ 0x5c
+    }
+    let inner = std.crypto.Sha256.new()
+    inner.update(ipad)
+    inner.update(data)
+    let inner_sum = inner.finish()
+    let outer = std.crypto.Sha256.new()
+    outer.update(opad)
+    outer.update(inner_sum)
+    outer.finish()
+}
+
+/// Derives the image proxy signing key from the server secret.
+pub fn derive_proxy_key(secret: [u8]) -> Vec<u8> {
+    hmac_sha256(secret, KEY_DOMAIN).to_vec()
+}
+
+/// Derives a time-bucketed signing key from `key` so signed image URLs expire after their grace window.
+pub fn derive_epoch_key(key: [u8], epoch: u64) -> Vec<u8> {
+    if key.is_empty() { return [] }
+    hmac_sha256(key, std.bytes.of_str("blood-source-image-proxy-epoch-v1:$epoch")).to_vec()
+}
+
+/// Returns the 64-character lowercase hex HMAC-SHA256 signature for `url`.
+pub fn proxy_signature(key: [u8], url: [u8]) -> str {
+    let msg = std.bytes.Bytes.with_capacity(SIG_DOMAIN.len() + 1 + url.len)
+    msg.push_str(SIG_DOMAIN)
+    msg.push_byte(0)
+    msg.push_bytes(url)
+    std.enc.hex_str(hmac_sha256(key, msg.view_of()))
+}
+
+/// Builds a signed proxy URL for `url`, or `None` when the proxy is unconfigured or `url` exceeds [[MAX_PROXY_URL]].
+pub fn proxy_url(proxy: ImageProxy, url: [u8]) -> Option<str> {
+    if proxy.prefix == "" || proxy.key.is_empty() || url.len == 0 || url.len > MAX_PROXY_URL { return .None }
+    let sig = proxy_signature(proxy.key, url)
+    let encoded = std.enc.base64_str(url, .UrlNoPad)
+    .Some("${proxy.prefix}$sig/$encoded")
+}
+
+/// Verifies `<signature>/<encoded>` against `key` in constant time and returns the decoded target URL.
+pub fn verify_proxy_target(key: [u8], signature: str, encoded: str) -> Option<str> {
+    if key.is_empty() || signature.len() != 64 || encoded.len() == 0 || encoded.len() > MAX_ENCODED_URL { return .None }
+    let decoded = (try std.enc.base64_decode_vec(std.bytes.of_str(encoded), .UrlNoPad)).ok() ?? return .None
+    if decoded.len() == 0 || decoded.len() > MAX_PROXY_URL { return .None }
+    for b in decoded {
+        if b <= ' ' || b == 0x7f || b == '#' { return .None }
+    }
+    let url = (try std.text.from_utf8_slice(decoded.view_of())).ok() ?? return .None
+    let expected = proxy_signature(key, decoded)
+    let sig_bytes = std.bytes.of_str(signature)
+    let exp_bytes = std.bytes.of_str(expected)
+    if sig_bytes.len() != 64 || exp_bytes.len() != 64 { return .None }
+    let diff: u8 = 0
+    for i in 0..64 { diff = diff | (sig_bytes[i] ^ exp_bytes[i]) }
+    if diff != 0 { return .None }
+    .Some(url)
+}

@@ -8,7 +8,7 @@ priv const MOST_STEPS: u64 = 5
 
 /// What links and images of Markdown begin with, such as `/ada/engine/src/branch/main/`. They have the name
 /// of the repository in them, so they are a part of the key in the cache.
-pub struct Base { pub links: str, pub images: str }
+pub struct Base { pub links: str, pub images: str, pub proxy: Option<markdown.ImageProxy> = .None }
 
 @derive(std.Json)
 priv struct Html { html: str }
@@ -16,14 +16,24 @@ priv struct Html { html: str }
 /// The file `id`, which is Markdown in the directory `folder`, as HTML that is safe to put into our page.
 /// `None` if it is too large or no text.
 pub fn rendered(p: Place, base: Base, folder: bs.vcs.TreePath, id: bs.vcs.ObjectId, is_markdown: bool) -> Option<str> needs { Reading } fails { bs.vcs.Error } {
-    let key = "${key_of(p, if is_markdown { "markdown" } else { "plain" }, id.hex(), folder.bytes())} ${base.links}"
+    let proxy_mark = match base.proxy {
+        .Some(px) => {
+            let tag = std.enc.hex_str(markdown.hmac_sha256(px.key, std.bytes.of_str(px.prefix)))
+            // slice: 64-byte ASCII hex HMAC-SHA256 digest.
+            "p1:${tag[0..16]}"
+        },
+        .None => "p0",
+    }
+    let key = "${key_of(p, if is_markdown { "markdown" } else { "plain" }, id.hex(), folder.bytes())} ${base.links} $proxy_mark"
     if Cache.get(key) is .Some(bytes) { return .Some(std.text.from_utf8_lossy(bytes)) }
     let part = bs.files.read(p.git, id, MOST_README)?
     // The text of a pointer is not what anybody wrote.
     if part.size > MOST_README || part.pointer is .Some(_) { return .None }
     let bs.files.Content { bytes, .. } = move part
     let Decoded { text, .. } = decode(move bytes)?
-    let html = if is_markdown { markdown.render(text, markdown.Place { links: base.links.clone(), images: base.images.clone(), folder: folder.lossy() }) } else { markdown.plain_readme(text) }
+    let html = if is_markdown {
+        markdown.render(text, markdown.Place { links: base.links.clone(), images: base.images.clone(), folder: folder.lossy(), proxy: base.proxy.clone() })
+    } else { markdown.plain_readme(text) }
     Cache.put(key, std.bytes.of_str(html))
     .Some(html)
 }

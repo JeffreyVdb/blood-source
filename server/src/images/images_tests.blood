@@ -1,0 +1,534 @@
+namespace bs.images
+
+priv fn test_key() -> Vec<u8> {
+    markdown.derive_proxy_key(b"0123456789abcdef0123456789abcdef")
+}
+
+priv fn signed_now(url: str) -> (str, str) needs { ImageProxy } {
+    let encoded = std.enc.base64_str(std.bytes.of_str(url), .UrlNoPad)
+    let key = match ImageProxy.markdown_proxy() { .Some(p) => p.key, .None => [] }
+    let sig = markdown.proxy_signature(key, std.bytes.of_str(url))
+    (sig, encoded)
+}
+
+priv fn signed_raw(key: Vec<u8>, url: str) -> (str, str) {
+    let encoded = std.enc.base64_str(std.bytes.of_str(url), .UrlNoPad)
+    let sig = markdown.proxy_signature(key, std.bytes.of_str(url))
+    (sig, encoded)
+}
+
+priv fn tiny_png() -> Vec<u8> {
+    b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02\x00\x00\x00\x90wS\xde".to_vec()
+}
+
+priv fn tiny_svg() -> Vec<u8> {
+    b"<?xml version=\"1.0\"?><svg xmlns=\"http://www.w3.org/2000/svg\" width=\"10\" height=\"10\"></svg>".to_vec()
+}
+
+priv fn tiny_bmp() -> Vec<u8> {
+    let out = Vec.with_capacity(26)
+    out.push('B')
+    out.push('M')
+    for _ in 0..24 { out.push(0) }
+    out
+}
+
+priv fn tiny_ico() -> Vec<u8> {
+    b"\x00\x00\x01\x00\x01\x00\x00\x00".to_vec()
+}
+
+priv fn public_ip() -> std.sys.IpAddr {
+    .V4(std.sys.Ipv4Addr.from_octets([93, 184, 216, 34]))
+}
+
+priv layer FakeClock(now_ns: std.sync.Shared<std.sync.Atomic<u64>>): std.sys.Clock {
+    fn now() -> u64 { now_ns.with { a => a.load(.Acquire) } }
+    fn wall() -> std.time.Timestamp {
+        std.time.Timestamp { ns: (1_700_000_000_000_000_000u64 + now_ns.with { a => a.load(.Acquire) }).to_i64() }
+    }
+    fn zone_offset(_: std.time.Timestamp) -> i64 fails { std.sys.IoError } { 0 }
+    fn sleep(_: std.time.Duration) {}
+}
+
+priv struct ScriptReply {
+    status: u64,
+    headers: Vec<(str, str)>,
+    body: Vec<u8>,
+    fail_kind: Option<copenssl.Kind> = .None,
+}
+
+priv struct WireState {
+    dns: Vec<(str, Vec<std.sys.IpAddr>)>,
+    replies: Vec<(str, str, Vec<ScriptReply>)>,
+    lookups: Vec<(str, i64)>,
+    sends: Vec<(str, str, Option<std.sys.IpAddr>)>,
+}
+
+priv layer FakeWire(state: std.sync.Shared<std.sync.Mutex<WireState>>): bs.hooks.Wire {
+    fn allowed() -> bs.config.Hosts {
+        // Deliberately allow internal hosts to prove ImageProxy never consults Wire.allowed().
+        bs.config.Hosts {
+            names: ["internal.local", "localhost"],
+            networks: match bs.config.read_network("127.0.0.1/32") { .Some(n) => [n], .None => [] },
+        }
+    }
+    fn look_up(host: str, _limit_ms: u32, owner: i64) -> Vec<std.sys.IpAddr> fails { copenssl.Failure } {
+        let found = state.with_mutex({ mut st =>
+            st.lookups.push((host.clone(), owner))
+            for item in st.dns {
+                if item.0 == host { return Option<Vec<std.sys.IpAddr>>.Some(item.1.clone()) }
+            }
+            Option<Vec<std.sys.IpAddr>>.None
+        })
+        found ?? fail copenssl.Failure { kind: .Lookup, why: "no dns" }
+    }
+    fn send(req: copenssl.Request, _limits: copenssl.Limits) -> copenssl.Reply fails { copenssl.Failure } {
+        let got = state.with_mutex({ mut st =>
+            st.sends.push((req.host.clone(), req.target.clone(), req.address))
+            for i in 0..st.replies.len() {
+                if st.replies[i].0 == req.host && st.replies[i].1 == req.target {
+                    if st.replies[i].2.len() == 0 { return Option<ScriptReply>.None }
+                    if st.replies[i].2.len() == 1 { return Option<ScriptReply>.Some(st.replies[i].2[0].clone()) }
+                    return (try st.replies[i].2.remove(0)).ok()
+                }
+            }
+            Option<ScriptReply>.None
+        })
+        let r = got ?? fail copenssl.Failure { kind: .Connect, why: "unscripted" }
+        if r.fail_kind is .Some(kind) { fail copenssl.Failure { kind, why: "scripted failure" } }
+        let body = std.bytes.Bytes.new()
+        body.push_bytes(r.body)
+        copenssl.Reply { status: r.status, headers: r.headers, body }
+    }
+    fn enter(_host: str, _owner: i64, _now: i64, _hurry: bool) -> bool { true }
+    fn leave(_host: str, _owner: i64, _now: i64, _answered: bool, _is_quick: bool) { () }
+}
+
+priv fn new_state(dns: Vec<(str, Vec<std.sys.IpAddr>)>, replies: Vec<(str, str, Vec<ScriptReply>)>) -> std.sync.Shared<std.sync.Mutex<WireState>> {
+    std.sync.Shared.new_mutex<WireState>(WireState { dns: dns.clone(), replies: replies.clone(), lookups: [], sends: [] })
+}
+
+priv fn drop_state(move st: std.sync.Shared<std.sync.Mutex<WireState>>) {
+    std.sync.Shared.release_mutex(move st)
+}
+
+priv fn reply_ok(ct: str, cc: Option<str>, body: Vec<u8>) -> ScriptReply {
+    let headers: Vec<(str, str)> = [("content-type", ct.clone())]
+    if cc is .Some(v) { headers.push(("cache-control", v.clone())) }
+    ScriptReply { status: 200, headers, body: body.clone() }
+}
+
+priv fn reply_redir(status: u64, location: str) -> ScriptReply {
+    ScriptReply { status, headers: [("location", location.clone())], body: [] }
+}
+
+test "serves PNG, SVG, BMP, and ICO with clamped max-age and rejects invalid signature or disabled proxy" {
+    let key = test_key()
+    let now_ns = std.sync.Shared.new_atomic<u64>(1_000_000_000_000)
+    defer std.sync.Shared.release_atomic(move now_ns)
+    let st = new_state(
+        [("cdn.example.org", [public_ip()])],
+        [
+            ("cdn.example.org", "/a.png", [reply_ok("image/png", .None, tiny_png())]),
+            ("cdn.example.org", "/b.svg", [reply_ok("image/svg+xml; charset=utf-8", .Some("public, max-age=120"), tiny_svg())]),
+            ("cdn.example.org", "/long.bmp", [reply_ok("image/bmp", .Some("max-age=99999"), tiny_bmp())]),
+            ("cdn.example.org", "/zero.ico", [reply_ok("image/x-icon", .Some("max-age=0"), tiny_ico())]),
+            ("cdn.example.org", "/nostore.png", [reply_ok("application/octet-stream", .Some("no-store"), tiny_png())]),
+        ],
+    )
+    defer drop_state(move st)
+
+    provide { FakeClock(now_ns), FakeWire(st), bs.browse.Cache.Live(4 * 1024 * 1024) } {
+        provide { ImageProxy.Off } {
+            assert ImageProxy.markdown_proxy() is .None
+            let (sig, enc) = signed_raw(key, "https://cdn.example.org/a.png")
+            assert (try ImageProxy.fetch(sig, enc)) is .Err(.Disabled)
+        }
+        provide { ImageProxy.Live(false, key.clone(), []) } {
+            assert ImageProxy.markdown_proxy() is .None
+            let (sig, enc) = signed_raw(key, "https://cdn.example.org/a.png")
+            assert (try ImageProxy.fetch(sig, enc)) is .Err(.Disabled)
+        }
+        provide { ImageProxy.Live(true, [], []) } {
+            assert ImageProxy.markdown_proxy() is .None
+            let (sig, enc) = signed_raw(key, "https://cdn.example.org/a.png")
+            assert (try ImageProxy.fetch(sig, enc)) is .Err(.Disabled)
+        }
+        st.with_mutex({ mut s => assert s.lookups.is_empty() && s.sends.is_empty() })
+        provide { ImageProxy.Live(true, key.clone(), []) } {
+            assert ImageProxy.markdown_proxy() is .Some(_)
+            let (sig_a, enc_a) = signed_now("https://cdn.example.org/a.png")
+            let png = ImageProxy.fetch(sig_a, enc_a)?
+            assert png.content_type == "image/png" && !png.is_svg && png.etag.len() == 32 && png.max_age == DEFAULT_CACHE_SECONDS
+            assert png.body == tiny_png()
+
+            let (sig_b, enc_b) = signed_now("https://cdn.example.org/b.svg")
+            let svg = ImageProxy.fetch(sig_b, enc_b)?
+            assert svg.content_type == "image/svg+xml" && svg.is_svg && svg.max_age == 120
+
+            let (sig_l, enc_l) = signed_now("https://cdn.example.org/long.bmp")
+            let bmp = ImageProxy.fetch(sig_l, enc_l)?
+            assert bmp.content_type == "image/bmp" && !bmp.is_svg && bmp.max_age == MAX_CACHE_SECONDS
+
+            let (sig_z, enc_z) = signed_now("https://cdn.example.org/zero.ico")
+            let ico = ImageProxy.fetch(sig_z, enc_z)?
+            assert ico.content_type == "image/x-icon" && !ico.is_svg && ico.max_age == 60
+
+            let (sig_n, enc_n) = signed_now("https://cdn.example.org/nostore.png")
+            let ns = ImageProxy.fetch(sig_n, enc_n)?
+            assert ns.content_type == "image/png" && ns.max_age == 60
+
+            // Invalid signature, tampered target, and wrong key are rejected before DNS.
+            let (_, enc_other) = signed_now("https://cdn.example.org/other.png")
+            assert (try ImageProxy.fetch(sig_a, enc_other)) is .Err(.InvalidSignature)
+            assert (try ImageProxy.fetch("0".repeat(64), enc_a)) is .Err(.InvalidSignature)
+            let (wrong_sig, _) = signed_raw(b"wrong-key-bytes-0123456789abcdef".to_vec(), "https://cdn.example.org/a.png")
+            assert (try ImageProxy.fetch(wrong_sig, enc_a)) is .Err(.InvalidSignature)
+        }
+    }
+    st.with_mutex({ mut s =>
+        assert s.sends.len() == 5
+        assert s.sends[0].2 == .Some(public_ip())
+        for lu in s.lookups { assert lu.1 < 0 }
+    })
+}
+
+test "blocks internal IPs, non-default ports, and server own address even when Wire.allowed permits them" {
+    let key = test_key()
+    let now_ns = std.sync.Shared.new_atomic<u64>(1_000_000_000_000)
+    defer std.sync.Shared.release_atomic(move now_ns)
+    let own_public_ip: std.sys.IpAddr = .V4(std.sys.Ipv4Addr.from_octets([93, 184, 216, 40]))
+    let st = new_state(
+        [
+            ("internal.local", [.V4(std.sys.Ipv4Addr.from_octets([127, 0, 0, 1]))]),
+            ("ten.example.org", [.V4(std.sys.Ipv4Addr.from_octets([10, 0, 0, 1]))]),
+            ("tailscale.example.org", [.V4(std.sys.Ipv4Addr.from_octets([100, 64, 1, 2]))]),
+            ("meta.example.org", [.V4(std.sys.Ipv4Addr.from_octets([169, 254, 169, 254]))]),
+            ("v6loop.example.org", [std.sys.IpAddr.parse("::1")?]),
+            ("v4map.example.org", [std.sys.IpAddr.parse("::ffff:127.0.0.1")?]),
+            ("nat64.example.org", [std.sys.IpAddr.parse("64:ff9b::10.0.0.1")?]),
+            ("mixed.example.org", [public_ip(), .V4(std.sys.Ipv4Addr.from_octets([127, 0, 0, 1]))]),
+            ("git.self.example", [own_public_ip]),
+            ("alias-to-self.example", [own_public_ip]),
+            ("alias-to-self-v6.example", [std.sys.IpAddr.parse("::ffff:93.184.216.40")?]),
+            ("alias-to-self-nat64.example", [std.sys.IpAddr.parse("64:ff9b::93.184.216.40")?]),
+            ("cdn.example.org", [public_ip()]),
+        ],
+        [],
+    )
+    defer drop_state(move st)
+
+    let blocked_urls: Vec<str> = [
+        "https://internal.local/a.png",
+        "https://ten.example.org/a.png",
+        "https://tailscale.example.org/a.png",
+        "https://meta.example.org/latest/meta-data",
+        "https://v6loop.example.org/a.png",
+        "https://v4map.example.org/a.png",
+        "https://nat64.example.org/a.png",
+        "https://mixed.example.org/a.png",
+        "http://127.0.0.1/a.png",
+        "http://[::1]/a.png",
+        "http://[::ffff:127.0.0.1]/a.png",
+        "https://git.self.example/logo.png",
+        "https://alias-to-self.example/logo.png",
+        "https://alias-to-self-v6.example/logo.png",
+        "https://alias-to-self-nat64.example/logo.png",
+        "http://cdn.example.org:8080/a.png",
+        "https://cdn.example.org:8443/a.png",
+        "http://cdn.example.org:22/a.png",
+        "http://cdn.example.org:443/a.png",
+        "https://cdn.example.org:80/a.png",
+    ]
+    provide { FakeClock(now_ns), FakeWire(st), bs.browse.Cache.Live(4 * 1024 * 1024) } {
+        provide { ImageProxy.Live(true, key.clone(), ["git.self.example"]) } {
+            for url in blocked_urls {
+                let (sig, enc) = signed_now(url)
+                let got = try ImageProxy.fetch(sig, enc)
+                assert got is .Err(.Blocked)
+            }
+        }
+    }
+    st.with_mutex({ mut s => assert s.sends.is_empty() })
+}
+
+test "follows relative and absolute redirects, blocks internal/self/non-default-port redirects, and caps hops" {
+    let key = test_key()
+    let now_ns = std.sync.Shared.new_atomic<u64>(1_000_000_000_000)
+    defer std.sync.Shared.release_atomic(move now_ns)
+    let own_public_ip: std.sys.IpAddr = .V4(std.sys.Ipv4Addr.from_octets([93, 184, 216, 40]))
+    let st = new_state(
+        [
+            ("cdn1.example.org", [public_ip()]),
+            ("cdn2.example.org", [public_ip()]),
+            ("cdn3.example.org", [public_ip()]),
+            ("evil.example.org", [.V4(std.sys.Ipv4Addr.from_octets([10, 0, 0, 5]))]),
+            ("git.self.example", [own_public_ip]),
+            ("self-ip.example.org", [own_public_ip]),
+        ],
+        [
+            ("cdn1.example.org", "/a/b/start.png", [reply_redir(301, "../v2/mid.png#frag")]),
+            ("cdn1.example.org", "/a/v2/mid.png", [reply_redir(302, "/root.png")]),
+            ("cdn1.example.org", "/root.png", [reply_redir(307, "//cdn2.example.org/hop3.png")]),
+            ("cdn2.example.org", "/hop3.png", [reply_redir(308, "https://cdn3.example.org/end.png")]),
+            ("cdn3.example.org", "/end.png", [reply_ok("image/png", .None, tiny_png())]),
+            // 5 hops must fail.
+            ("cdn1.example.org", "/loop", [reply_redir(302, "/loop")]),
+            // Missing location must fail.
+            ("cdn1.example.org", "/noloc", [ScriptReply { status: 302, headers: [], body: [] }]),
+            // Redirect to internal host, server self host/IP, non-default port, or disallowed scheme must be blocked.
+            ("cdn1.example.org", "/to-evil", [reply_redir(302, "https://evil.example.org/x.png")]),
+            ("cdn1.example.org", "/to-self", [reply_redir(302, "https://git.self.example/x.png")]),
+            ("cdn1.example.org", "/to-self-ip", [reply_redir(302, "https://self-ip.example.org/x.png")]),
+            ("cdn1.example.org", "/to-port", [reply_redir(302, "https://cdn2.example.org:8443/x.png")]),
+            ("cdn1.example.org", "/to-file", [reply_redir(302, "file:///etc/passwd")]),
+        ],
+    )
+    defer drop_state(move st)
+
+    provide { FakeClock(now_ns), FakeWire(st), bs.browse.Cache.Live(4 * 1024 * 1024) } {
+        provide { ImageProxy.Live(true, key.clone(), ["git.self.example"]) } {
+            let (s1, e1) = signed_now("https://cdn1.example.org/a/b/start.png")
+            let ok = ImageProxy.fetch(s1, e1)?
+            assert ok.content_type == "image/png" && ok.body == tiny_png()
+
+            let (s2, e2) = signed_now("https://cdn1.example.org/loop")
+            assert (try ImageProxy.fetch(s2, e2)) is .Err(.UpstreamFailed)
+
+            let (s3, e3) = signed_now("https://cdn1.example.org/noloc")
+            assert (try ImageProxy.fetch(s3, e3)) is .Err(.UpstreamFailed)
+
+            for p in ["/to-evil", "/to-self", "/to-self-ip", "/to-port", "/to-file"] {
+                let (sb, eb) = signed_now("https://cdn1.example.org$p")
+                assert (try ImageProxy.fetch(sb, eb)) is .Err(.Blocked)
+            }
+        }
+    }
+}
+
+test "rejects empty, non-image, fake/polyglot SVG, compressed, and oversized responses" {
+    let key = test_key()
+    let now_ns = std.sync.Shared.new_atomic<u64>(1_000_000_000_000)
+    defer std.sync.Shared.release_atomic(move now_ns)
+    let st = new_state(
+        [("cdn.example.org", [public_ip()])],
+        [
+            ("cdn.example.org", "/empty", [reply_ok("image/png", .None, [])]),
+            ("cdn.example.org", "/html", [reply_ok("text/html", .None, b"<html>hi</html>".to_vec())]),
+            ("cdn.example.org", "/fake-doctype.svg", [reply_ok("image/svg+xml", .None, b"<!DOCTYPE html><html><svg></svg></html>".to_vec())]),
+            ("cdn.example.org", "/fake-html.svg", [reply_ok("image/svg+xml", .None, b"<HTML><svg></svg></HTML>".to_vec())]),
+            ("cdn.example.org", "/polyglot-json.svg", [reply_ok("image/svg+xml", .None, b"{\"x\":\"<svg></svg>\"}".to_vec())]),
+            ("cdn.example.org", "/script-before.svg", [reply_ok("image/svg+xml", .None, b"<script>x</script><svg/>".to_vec())]),
+            ("cdn.example.org", "/dtd-entity.svg", [reply_ok("image/svg+xml", .None, b"<!DOCTYPE svg [<!ENTITY a \"b\">]><svg/>".to_vec())]),
+            ("cdn.example.org", "/nul.svg", [reply_ok("image/svg+xml", .None, b"<svg>\x00</svg>".to_vec())]),
+            ("cdn.example.org", "/svg-as-text", [reply_ok("text/plain", .None, tiny_svg())]),
+            ("cdn.example.org", "/gzip.png", [ScriptReply { status: 200, headers: [("content-type", "image/png"), ("content-encoding", "gzip")], body: tiny_png() }]),
+            ("cdn.example.org", "/valid-prolog.svg", [reply_ok("image/svg+xml", .None, b"\xef\xbb\xbf<?xml version=\"1.0\"?>\n<!-- ok --><!DOCTYPE svg PUBLIC \"-//W3C//DTD SVG 1.1//EN\" \"http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd\">\n<svg xmlns=\"http://www.w3.org/2000/svg\"/>".to_vec())]),
+            ("cdn.example.org", "/big", [ScriptReply { status: 200, headers: [], body: [], fail_kind: .Some(.TooLarge) }]),
+        ],
+    )
+    defer drop_state(move st)
+
+    provide { FakeClock(now_ns), FakeWire(st), bs.browse.Cache.Live(4 * 1024 * 1024) } {
+        provide { ImageProxy.Live(true, key.clone(), []) } {
+            for path in ["/empty", "/html", "/fake-doctype.svg", "/fake-html.svg", "/polyglot-json.svg", "/script-before.svg", "/dtd-entity.svg", "/nul.svg", "/svg-as-text", "/gzip.png"] {
+                let (s, e) = signed_now("https://cdn.example.org$path")
+                assert (try ImageProxy.fetch(s, e)) is .Err(.UnsupportedType)
+            }
+            let (sv, ev) = signed_now("https://cdn.example.org/valid-prolog.svg")
+            assert ImageProxy.fetch(sv, ev)?.is_svg
+            let (sb, eb) = signed_now("https://cdn.example.org/big")
+            assert (try ImageProxy.fetch(sb, eb)) is .Err(.TooLarge)
+        }
+    }
+}
+
+test "caches positive and negative entries until expiry and rotates signatures across epochs" {
+    let key = test_key()
+    let now_ns = std.sync.Shared.new_atomic<u64>(1_000_000_000_000)
+    defer std.sync.Shared.release_atomic(move now_ns)
+    let st = new_state(
+        [("cdn.example.org", [public_ip()])],
+        [
+            ("cdn.example.org", "/badge.svg", [
+                reply_ok("image/svg+xml", .Some("max-age=120"), tiny_svg()),
+                reply_ok("image/png", .Some("max-age=600"), tiny_png()),
+            ]),
+            ("cdn.example.org", "/flaky.png", [
+                ScriptReply { status: 500, headers: [], body: [] },
+                reply_ok("image/png", .None, tiny_png()),
+            ]),
+            ("cdn.example.org", "/epoch.png", [reply_ok("image/png", .None, tiny_png())]),
+        ],
+    )
+    defer drop_state(move st)
+
+    provide { FakeClock(now_ns), FakeWire(st), bs.browse.Cache.Live(4 * 1024 * 1024) } {
+        provide { ImageProxy.Live(true, key.clone(), []) } {
+            let (s1, e1) = signed_now("https://cdn.example.org/badge.svg")
+            assert ImageProxy.fetch(s1, e1)?.content_type == "image/svg+xml"
+            let cached = ImageProxy.fetch(s1, e1)?
+            assert cached.content_type == "image/svg+xml" && cached.max_age == 120
+            st.with_mutex({ mut s => assert s.sends.len() == 1 })
+            // Advance 121 seconds so the positive entry expires.
+            let _ = now_ns.with { a => a.fetch_add(121 * 1_000_000_000, .Release) }
+            assert ImageProxy.fetch(s1, e1)?.content_type == "image/png"
+            st.with_mutex({ mut s => assert s.sends.len() == 2 })
+
+            let (s2, e2) = signed_now("https://cdn.example.org/flaky.png")
+            assert (try ImageProxy.fetch(s2, e2)) is .Err(.UpstreamFailed)
+            assert (try ImageProxy.fetch(s2, e2)) is .Err(.UpstreamFailed)
+            st.with_mutex({ mut s => assert s.sends.len() == 3 })
+            // Advance 31 seconds so the negative entry expires.
+            let _ = now_ns.with { a => a.fetch_add(31 * 1_000_000_000, .Release) }
+            assert ImageProxy.fetch(s2, e2)?.content_type == "image/png"
+            st.with_mutex({ mut s => assert s.sends.len() == 4 })
+
+            // Rotating epoch signatures: valid in current and previous epoch, rejected after 2 epochs.
+            let (se, ee) = signed_now("https://cdn.example.org/epoch.png")
+            assert ImageProxy.fetch(se, ee)?.content_type == "image/png"
+            let _ = now_ns.with { a => a.fetch_add(EPOCH_SECONDS * 1_000_000_000, .Release) }
+            assert ImageProxy.fetch(se, ee)?.content_type == "image/png"
+            let _ = now_ns.with { a => a.fetch_add(EPOCH_SECONDS * 1_000_000_000, .Release) }
+            assert (try ImageProxy.fetch(se, ee)) is .Err(.InvalidSignature)
+            // Fresh signature for the new epoch succeeds.
+            let (se_new, ee_new) = signed_now("https://cdn.example.org/epoch.png")
+            assert ImageProxy.fetch(se_new, ee_new)?.content_type == "image/png"
+        }
+    }
+}
+
+priv layer BlockingWire(entered: std.sync.Channel<u8>, gate: std.sync.Channel<u8>): bs.hooks.Wire {
+    fn allowed() -> bs.config.Hosts { bs.config.Hosts { names: [], networks: [] } }
+    fn look_up(_host: str, _limit_ms: u32, _owner: i64) -> Vec<std.sys.IpAddr> fails { copenssl.Failure } { [public_ip()] }
+    fn send(req: copenssl.Request, _limits: copenssl.Limits) -> copenssl.Reply fails { copenssl.Failure } {
+        if req.target.starts_with("/hold") {
+            let _ = entered.send(1u8)
+            let _ = try gate.recv()
+        }
+        let body = std.bytes.Bytes.new()
+        body.push_bytes(tiny_png())
+        copenssl.Reply { status: 200, headers: [("content-type", "image/png")], body }
+    }
+    fn enter(_host: str, _owner: i64, _now: i64, _hurry: bool) -> bool { true }
+    fn leave(_host: str, _owner: i64, _now: i64, _answered: bool, _is_quick: bool) { () }
+}
+
+test "enforces per-host concurrency cap and releases slots without negative caching TooBusy" {
+    provide { std.tasks.PoolTasks } {
+        let key = test_key()
+        let now_ns = std.sync.Shared.new_atomic<u64>(1_000_000_000_000)
+        defer std.sync.Shared.release_atomic(move now_ns)
+        let entered = std.sync.Channel.new<u8>(16)
+        let gate = std.sync.Channel.new<u8>(16)
+        defer std.sync.Channel.close_drain(move entered) { move _ => () }
+        defer std.sync.Channel.close_drain(move gate) { move _ => () }
+
+        provide { FakeClock(now_ns), BlockingWire(entered, gate), bs.browse.Cache.Live(4 * 1024 * 1024) } {
+            provide { LiveWithWait(true, key.clone(), 0) } {
+                scope {
+                    let holders = Vec.new_linear<std.tasks.Task<bool, std.tasks.NoError>>()
+                    for i in 0..MAX_CONCURRENT_PER_HOST {
+                        holders.push_linear(fork {
+                            let (sig, enc) = signed_now("https://busy.example.org/hold/$i")
+                            (try ImageProxy.fetch(sig, enc)) is .Ok(_)
+                        })
+                    }
+                    for _ in 0..MAX_CONCURRENT_PER_HOST { let _ = try entered.recv() }
+                    // Next concurrent request to the same host fails immediately when wait_ms == 0.
+                    let (sig_extra, enc_extra) = signed_now("https://busy.example.org/extra")
+                    assert (try ImageProxy.fetch(sig_extra, enc_extra)) is .Err(.TooBusy)
+                    for _ in 0..MAX_CONCURRENT_PER_HOST { let _ = gate.send(1u8) }
+                    for h in move holders { assert std.tasks.Task.join_ok(move h) }
+                }
+                // After release, the same URL succeeds immediately (TooBusy was not cached).
+                let (sig_extra, enc_extra) = signed_now("https://busy.example.org/extra")
+                assert ImageProxy.fetch(sig_extra, enc_extra)?.content_type == "image/png"
+            }
+        }
+    }
+}
+
+priv layer CountingBlockingWire(
+    entered: std.sync.Channel<u8>,
+    gate: std.sync.Channel<u8>,
+    sends: std.sync.Shared<std.sync.Atomic<u64>>,
+): bs.hooks.Wire {
+    fn allowed() -> bs.config.Hosts { bs.config.Hosts { names: [], networks: [] } }
+    fn look_up(_host: str, _limit_ms: u32, _owner: i64) -> Vec<std.sys.IpAddr> fails { copenssl.Failure } { [public_ip()] }
+    fn send(_req: copenssl.Request, _limits: copenssl.Limits) -> copenssl.Reply fails { copenssl.Failure } {
+        let _ = sends.with { a => a.fetch_add(1, .Release) }
+        let _ = entered.send(1u8)
+        let _ = try gate.recv()
+        let body = std.bytes.Bytes.new()
+        body.push_bytes(tiny_svg())
+        copenssl.Reply { status: 200, headers: [("content-type", "image/svg+xml")], body }
+    }
+    fn enter(_host: str, _owner: i64, _now: i64, _hurry: bool) -> bool { true }
+    fn leave(_host: str, _owner: i64, _now: i64, _answered: bool, _is_quick: bool) { () }
+}
+
+test "coalesces duplicate in-flight fetches into one upstream request" {
+    provide { std.tasks.PoolTasks } {
+        let key = test_key()
+        let now_ns = std.sync.Shared.new_atomic<u64>(1_000_000_000_000)
+        defer std.sync.Shared.release_atomic(move now_ns)
+        let entered = std.sync.Channel.new<u8>(4)
+        let waited = std.sync.Channel.new<u8>(4)
+        let gate = std.sync.Channel.new<u8>(4)
+        let sends = std.sync.Shared.new_atomic<u64>(0)
+        defer std.sync.Channel.close_drain(move entered) { move _ => () }
+        defer std.sync.Channel.close_drain(move waited) { move _ => () }
+        defer std.sync.Channel.close_drain(move gate) { move _ => () }
+        defer std.sync.Shared.release_atomic(move sends)
+
+        provide { FakeClock(now_ns), CountingBlockingWire(entered, gate, sends), bs.browse.Cache.Live(4 * 1024 * 1024) } {
+            provide { LiveSignaling(true, key.clone(), CONNECT_MS, waited) } {
+                scope {
+                    let first = fork {
+                        let (s, e) = signed_now("https://img.shields.io/badge/same-svg")
+                        (try ImageProxy.fetch(s, e)) is .Ok(_)
+                    }
+                    let _ = try entered.recv()
+                    let second = fork {
+                        let (s, e) = signed_now("https://img.shields.io/badge/same-svg")
+                        (try ImageProxy.fetch(s, e)) is .Ok(_)
+                    }
+                    let _ = try waited.recv()
+                    let _ = gate.send(1u8)
+                    assert std.tasks.Task.join_ok(move first)
+                    assert std.tasks.Task.join_ok(move second)
+                }
+                assert sends.with { a => a.load(.Acquire) } == 1
+            }
+        }
+    }
+}
+
+priv layer FallbackIpWire(v6: std.sys.IpAddr, v4: std.sys.IpAddr): bs.hooks.Wire {
+    fn allowed() -> bs.config.Hosts { bs.config.Hosts { names: [], networks: [] } }
+    fn look_up(_host: str, _limit_ms: u32, _owner: i64) -> Vec<std.sys.IpAddr> fails { copenssl.Failure } { [v6, v4] }
+    fn send(req: copenssl.Request, _limits: copenssl.Limits) -> copenssl.Reply fails { copenssl.Failure } {
+        if req.address == .Some(v6) { fail copenssl.Failure { kind: .Connect, why: "network unreachable" } }
+        let body = std.bytes.Bytes.new()
+        body.push_bytes(tiny_svg())
+        copenssl.Reply { status: 200, headers: [("content-type", "image/svg+xml")], body }
+    }
+    fn enter(_host: str, _owner: i64, _now: i64, _hurry: bool) -> bool { true }
+    fn leave(_host: str, _owner: i64, _now: i64, _answered: bool, _is_quick: bool) { () }
+}
+
+test "falls back to next validated IP address on connect error" {
+    let key = test_key()
+    let now_ns = std.sync.Shared.new_atomic<u64>(1_000_000_000_000)
+    defer std.sync.Shared.release_atomic(move now_ns)
+    let v6 = (try std.sys.IpAddr.parse("2606:4700::1")).ok() ?? public_ip()
+    let v4 = public_ip()
+    provide { FakeClock(now_ns), FallbackIpWire(v6, v4), bs.browse.Cache.Live(4 * 1024 * 1024) } {
+        provide { ImageProxy.Live(true, key.clone(), []) } {
+            let (sig, enc) = signed_now("https://img.shields.io/badge/License-MIT-crimson")
+            let got = ImageProxy.fetch(sig, enc)?
+            assert got.content_type == "image/svg+xml" && got.is_svg
+        }
+    }
+}

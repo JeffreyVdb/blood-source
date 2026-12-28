@@ -44,6 +44,7 @@ pub fn settings() -> Vec<Setting> {
         Setting { key: "git.memory_mb", default: "0", about: "How many MiB of memory one Git may use for a clone, a push, maintenance or a backup, from 1024 to 1048576. 0 chooses by the memory of the machine." },
         Setting { key: "git.push_cpu_seconds", default: "10800", about: "How many seconds of processor time one push may take, up to 604800. 0 sets no limit." },
         Setting { key: "cache.memory_mb", default: "128", about: "How many MiB of memory may hold what pages of repositories show, up to 65536. 0 keeps nothing." },
+        Setting { key: "markdown.image_proxy", default: "true", about: "Whether external images and badges in Markdown are fetched through this server's signed image proxy. Set to false on servers without internet access." },
         Setting { key: "large_files.keep_free_mb", default: "1000", about: "Minimum free disk space in MB. An upload of a large file that would leave less is refused." },
         Setting { key: "large_files.uploads", default: "24", about: "How many large files arrive at the same time, from 1 to 1024." },
         Setting { key: "large_files.uploads_per_person", default: "8", about: "How many of those one person may send, with their agents, from 1 to 1024. git-lfs sends 8 at once." },
@@ -77,6 +78,7 @@ pub struct Config {
     pub ssh: SshConfig,
     pub git: GitConfig,
     pub cache: CacheConfig,
+    pub markdown: MarkdownConfig,
     pub large_files: LargeFilesConfig,
     pub attachments: AttachmentsConfig,
     pub lfs: LfsConfig,
@@ -155,6 +157,12 @@ pub struct CacheConfig {
     pub memory_mb: u64,
 }
 
+@derive(Copy)
+pub struct MarkdownConfig {
+    /// Whether external images and badges in Markdown are loaded through the server's signed image proxy.
+    pub image_proxy: bool,
+}
+
 /// What workflows leave behind.
 @derive(Copy)
 pub struct ActionsConfig {
@@ -228,6 +236,9 @@ priv fn read_config(mut r: Reader) -> Config {
         },
         allowed_hosts: take(mut r, "webhooks.allowed_hosts", read_hosts) ?? Hosts {},
         cache: CacheConfig { memory_mb: take(mut r, "cache.memory_mb", { text => read_number(text, 0, 65_536) }) ?? 0 },
+        markdown: MarkdownConfig {
+            image_proxy: take(mut r, "markdown.image_proxy", read_bool) ?? true,
+        },
         actions: ActionsConfig {
             artifact_days: take(mut r, "actions.artifact_days", { text => read_number(text, 1, 3650) }) ?? 90,
             log_days: take(mut r, "actions.log_days", { text => read_number(text, 1, 3650) }) ?? 365,

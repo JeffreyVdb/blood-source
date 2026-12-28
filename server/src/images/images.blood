@@ -1,0 +1,901 @@
+/// Signed, SSRF-hardened proxy for external images and badges in Markdown.
+///
+/// External image URLs are signed with HMAC-SHA256 using a key derived from `<data>/secret-key`.
+/// On every request and redirect hop, DNS is resolved once, every returned address is checked
+/// against [[bs.hooks.is_internal]] (never consulting `Wire.allowed()`), and the upstream
+/// connection is pinned to the validated IP address.
+namespace bs.images
+
+/// Route prefix where the server serves signed external images.
+pub const PREFIX: str = markdown.IMAGE_PROXY_PREFIX
+/// Largest upstream response body accepted by the proxy (5 MiB).
+pub const MAX_BODY: u64 = 5 * 1024 * 1024
+/// Maximum number of HTTP redirects followed after the initial request.
+pub const MAX_REDIRECTS: u64 = 4
+/// Connection and DNS lookup timeout per hop, in milliseconds.
+pub const CONNECT_MS: u32 = 5_000
+/// Overall wall-clock deadline across all hops, in milliseconds.
+pub const TOTAL_MS: u32 = 10_000
+/// Nominal lower bound documented for cached images, in seconds.
+pub const MIN_CACHE_SECONDS: u64 = 300
+/// Floor when upstream explicitly sends a short `max-age`, `no-cache`, or `no-store`.
+priv const SHORT_CACHE_SECONDS: u64 = 60
+/// Default cache lifetime when upstream sends no usable `Cache-Control` directive.
+pub const DEFAULT_CACHE_SECONDS: u64 = 600
+/// Upper bound on cached positive responses, in seconds (1 hour).
+pub const MAX_CACHE_SECONDS: u64 = 3600
+/// Lifetime of cached upstream failures, in seconds.
+pub const NEGATIVE_CACHE_SECONDS: u64 = 30
+/// Signing key rotation window in seconds (24 hours; current and previous epoch accepted, 24-48h grace).
+pub const EPOCH_SECONDS: u64 = 86_400
+/// How long resolved IPs of the server's own public hostnames stay cached (5 minutes).
+priv const SELF_IP_TTL_NS: u64 = 300_000_000_000
+/// Retry interval when resolving a self-hostname fails transiently (15 seconds).
+priv const SELF_IP_RETRY_NS: u64 = 15_000_000_000
+/// Maximum concurrent upstream fetches across the whole server.
+pub const MAX_CONCURRENT_TOTAL: u64 = 32
+/// Maximum concurrent upstream fetches to one host.
+pub const MAX_CONCURRENT_PER_HOST: u64 = 8
+/// Maximum requests waiting for an upstream slot or an in-flight duplicate fetch.
+priv const MAX_WAITERS: u64 = 64
+/// Cooperative yield interval while waiting for a slot or in-flight duplicate fetch.
+priv const WAIT_STEP_MS: i64 = 10
+
+/// A validated image ready to be returned to the browser.
+pub struct Fetched {
+    pub content_type: str,
+    pub is_svg: bool,
+    pub etag: str,
+    pub max_age: u64,
+    pub body: Vec<u8>,
+}
+
+/// Why a proxied image request could not be served.
+@derive(Copy, Eq, Show)
+pub enum Problem {
+    Disabled,
+    InvalidSignature,
+    Blocked,
+    TooBusy,
+    TooLarge,
+    UnsupportedType,
+    UpstreamFailed,
+}
+
+/// Fetches signed external images for Markdown pages.
+pub shareable service ImageProxy {
+    /// Signing settings for [[markdown.Place.proxy]], or `None` when the proxy is disabled.
+    fn markdown_proxy() -> Option<markdown.ImageProxy>;
+    /// Verifies `signature` over `encoded`, checks the cache, and fetches the image safely.
+    fn fetch(signature: str, encoded: str) -> Fetched fails { Problem };
+}
+
+/// Disables the external image proxy.
+pub layer ImageProxy.Off: ImageProxy {
+    fn markdown_proxy() -> Option<markdown.ImageProxy> { .None }
+    fn fetch(_signature: str, _encoded: str) -> Fetched fails { Problem } { fail .Disabled }
+}
+
+priv struct Slots {
+    total: u64,
+    waiters: u64,
+    hosts: Vec<(str, u64)>,
+    in_flight: Vec<str>,
+    self_ips: Vec<std.sys.IpAddr>,
+    self_ips_until_ns: u64,
+}
+
+@derive(Copy, Eq)
+priv enum SlotTurn { Go, Wait, Full }
+
+priv struct PreparedFetch {
+    initial: bs.hooks.Place,
+    cache_key: str,
+}
+
+priv enum AcquireStep {
+    Hit(Result<Fetched, Problem>),
+    Go,
+    Wait,
+    TooBusy,
+}
+
+/// Live external image proxy backed by [[bs.hooks.Wire]], [[bs.browse.Cache]], and [[std.sys.Clock]].
+pub layer ImageProxy.Live(
+    enabled: bool,
+    key: Vec<u8>,
+    self_hosts: Vec<str>,
+): ImageProxy needs { bs.hooks.Wire, bs.browse.Cache, std.sys.Clock } {
+    let slots: std.sync.Shared<std.sync.Mutex<Slots>> = new_slots()
+    defer drop_slots(move slots)
+
+    fn markdown_proxy() -> Option<markdown.ImageProxy> {
+        current_markdown_proxy(enabled, key)
+    }
+
+    fn fetch(signature: str, encoded: str) -> Fetched fails { Problem } {
+        fetch_live(slots, enabled, key, self_hosts, signature, encoded, CONNECT_MS)?
+    }
+}
+
+/// Same as [[ImageProxy.Live]], with a configurable slot wait timeout for tests.
+priv layer LiveWithWait(
+    enabled: bool,
+    key: Vec<u8>,
+    wait_ms: u32,
+): ImageProxy needs { bs.hooks.Wire, bs.browse.Cache, std.sys.Clock } {
+    let slots: std.sync.Shared<std.sync.Mutex<Slots>> = new_slots()
+    defer drop_slots(move slots)
+
+    fn markdown_proxy() -> Option<markdown.ImageProxy> {
+        current_markdown_proxy(enabled, key)
+    }
+
+    fn fetch(signature: str, encoded: str) -> Fetched fails { Problem } {
+        fetch_live(slots, enabled, key, [], signature, encoded, wait_ms)?
+    }
+}
+
+/// Same as [[LiveWithWait]], signaling `waited` when a caller first enters the wait loop.
+priv layer LiveSignaling(
+    enabled: bool,
+    key: Vec<u8>,
+    wait_ms: u32,
+    waited: std.sync.Channel<u8>,
+): ImageProxy needs { bs.hooks.Wire, bs.browse.Cache, std.sys.Clock } {
+    let slots: std.sync.Shared<std.sync.Mutex<Slots>> = new_slots()
+    defer drop_slots(move slots)
+
+    fn markdown_proxy() -> Option<markdown.ImageProxy> {
+        current_markdown_proxy(enabled, key)
+    }
+
+    fn fetch(signature: str, encoded: str) -> Fetched fails { Problem } {
+        let prep = prepare_fetch(enabled, key, signature, encoded)?
+        let wait_deadline = std.u64.saturating_add(std.perf.now_ns(), wait_ms.to_u64() * 1_000_000)
+        let is_waiting = false
+        loop {
+            match step_acquire(slots, prep.cache_key, prep.initial.host, wait_deadline, is_waiting) {
+                .Hit(hit) => return hit?,
+                .Go => break,
+                .TooBusy => fail .TooBusy,
+                .Wait => {
+                    if !is_waiting {
+                        let _ = waited.send(1u8)
+                        is_waiting = true
+                    }
+                    std.time.sleep(std.time.millis(WAIT_STEP_MS))
+                },
+            }
+        }
+        finish_fetch(slots, [], prep)?
+    }
+}
+
+priv fn epoch_of(wall: std.time.Timestamp) -> u64 {
+    if wall.ns <= 0 { return 0 }
+    (wall.ns.to_u64() / 1_000_000_000) / EPOCH_SECONDS
+}
+
+priv fn current_markdown_proxy(enabled: bool, key: [u8]) -> Option<markdown.ImageProxy> needs { std.sys.Clock } {
+    if !enabled || key.is_empty() { return .None }
+    let epoch = epoch_of(std.sys.Clock.wall())
+    .Some(markdown.ImageProxy { prefix: PREFIX.clone(), key: markdown.derive_epoch_key(key, epoch) })
+}
+
+priv fn verify_for_now(key: [u8], signature: str, encoded: str, wall: std.time.Timestamp) -> Option<str> {
+    let epoch = epoch_of(wall)
+    let current = markdown.derive_epoch_key(key, epoch)
+    if markdown.verify_proxy_target(current, signature, encoded) is .Some(url) { return .Some(url) }
+    if epoch > 0 {
+        let prev = markdown.derive_epoch_key(key, epoch - 1)
+        if markdown.verify_proxy_target(prev, signature, encoded) is .Some(url) { return .Some(url) }
+    }
+    .None
+}
+
+priv fn allowed_port(place: bs.hooks.Place) -> bool {
+    if place.is_secure { place.port == 443 } else { place.port == 80 }
+}
+
+priv fn fetch_live(
+    slots: std.sync.Shared<std.sync.Mutex<Slots>>,
+    enabled: bool,
+    key: Vec<u8>,
+    self_hosts: Vec<str>,
+    signature: str,
+    encoded: str,
+    wait_ms: u32,
+) -> Fetched needs { bs.hooks.Wire, bs.browse.Cache, std.sys.Clock } fails { Problem } {
+    let prep = prepare_fetch(enabled, key, signature, encoded)?
+    let wait_deadline = std.u64.saturating_add(std.perf.now_ns(), wait_ms.to_u64() * 1_000_000)
+    let is_waiting = false
+    loop {
+        match step_acquire(slots, prep.cache_key, prep.initial.host, wait_deadline, is_waiting) {
+            .Hit(hit) => return hit?,
+            .Go => break,
+            .TooBusy => fail .TooBusy,
+            .Wait => {
+                is_waiting = true
+                std.time.sleep(std.time.millis(WAIT_STEP_MS))
+            },
+        }
+    }
+    finish_fetch(slots, self_hosts, prep)?
+}
+
+priv fn prepare_fetch(
+    enabled: bool,
+    key: Vec<u8>,
+    signature: str,
+    encoded: str,
+) -> PreparedFetch needs { std.sys.Clock } fails { Problem } {
+    if !enabled || key.is_empty() { fail .Disabled }
+    let url = verify_for_now(key, signature, encoded, std.sys.Clock.wall()) ?? fail .InvalidSignature
+    let initial = bs.hooks.read_url(url) ?? fail .Blocked
+    if !allowed_port(initial) { fail .Blocked }
+    let cache_key = "ext-img/${sha256_hex(std.bytes.of_str(url))}"
+    PreparedFetch { initial, cache_key }
+}
+
+priv fn step_acquire(
+    slots: std.sync.Shared<std.sync.Mutex<Slots>>,
+    cache_key: str,
+    host: str,
+    wait_deadline: u64,
+    is_waiting: bool,
+) -> AcquireStep needs { bs.browse.Cache, std.sys.Clock } {
+    if get_cached(cache_key, std.sys.Clock.now()) is .Some(hit) {
+        if is_waiting { stop_waiting(slots) }
+        return .Hit(hit)
+    }
+    match try_enter(slots, cache_key, host, is_waiting) {
+        .Go => .Go,
+        .Full => {
+            if is_waiting { stop_waiting(slots) }
+            .TooBusy
+        },
+        .Wait => {
+            if std.perf.now_ns() >= wait_deadline {
+                stop_waiting(slots)
+                return .TooBusy
+            }
+            .Wait
+        },
+    }
+}
+
+priv fn finish_fetch(
+    slots: std.sync.Shared<std.sync.Mutex<Slots>>,
+    self_hosts: Vec<str>,
+    prep: PreparedFetch,
+) -> Fetched needs { bs.hooks.Wire, bs.browse.Cache, std.sys.Clock } fails { Problem } {
+    let now = std.sys.Clock.now()
+    let deadline_ns = std.u64.saturating_add(now, TOTAL_MS.to_u64() * 1_000_000)
+    let active_host = prep.initial.host.clone()
+    let outcome = try do_hops(slots, self_hosts, prep.cache_key, prep.initial, deadline_ns, mut active_host)
+    leave_slot(slots, prep.cache_key, active_host)
+    outcome?
+}
+
+priv fn new_slots() -> std.sync.Shared<std.sync.Mutex<Slots>> {
+    std.sync.Shared.new_mutex<Slots>(Slots { total: 0, waiters: 0, hosts: [], in_flight: [], self_ips: [], self_ips_until_ns: 0 })
+}
+
+priv fn drop_slots(move slots: std.sync.Shared<std.sync.Mutex<Slots>>) {
+    std.sync.Shared.release_mutex(move slots)
+}
+
+priv fn try_enter(slots: std.sync.Shared<std.sync.Mutex<Slots>>, cache_key: str, host: str, is_waiting: bool) -> SlotTurn {
+    slots.with_mutex({ mut st =>
+        let duplicate = st.in_flight.any({ k => k == cache_key })
+        if duplicate {
+            if !is_waiting {
+                if st.waiters >= MAX_WAITERS { return .Full }
+                st.waiters += 1
+            }
+            return .Wait
+        }
+        let host_full = false
+        let host_idx: Option<u64> = .None
+        for i in 0..st.hosts.len() {
+            if st.hosts[i].0 == host {
+                host_idx = .Some(i)
+                if st.hosts[i].1 >= MAX_CONCURRENT_PER_HOST { host_full = true }
+                break
+            }
+        }
+        if st.total >= MAX_CONCURRENT_TOTAL || host_full {
+            if !is_waiting {
+                if st.waiters >= MAX_WAITERS { return .Full }
+                st.waiters += 1
+            }
+            return .Wait
+        }
+        if is_waiting && st.waiters > 0 { st.waiters -= 1 }
+        match host_idx {
+            .Some(idx) => st.hosts[idx].1 += 1,
+            .None => st.hosts.push((host.clone(), 1)),
+        }
+        st.total += 1
+        st.in_flight.push(cache_key.clone())
+        .Go
+    })
+}
+
+priv fn stop_waiting(slots: std.sync.Shared<std.sync.Mutex<Slots>>) {
+    slots.with_mutex({ mut st =>
+        if st.waiters > 0 { st.waiters -= 1 }
+    })
+}
+
+priv fn switch_host(slots: std.sync.Shared<std.sync.Mutex<Slots>>, old_host: str, new_host: str) -> bool {
+    if old_host == new_host { return true }
+    slots.with_mutex({ mut st =>
+        let new_idx: Option<u64> = .None
+        for i in 0..st.hosts.len() {
+            if st.hosts[i].0 == new_host {
+                if st.hosts[i].1 >= MAX_CONCURRENT_PER_HOST { return false }
+                new_idx = .Some(i)
+            }
+        }
+        decrement_host(mut st, old_host)
+        match new_idx {
+            .Some(_) => {
+                for i in 0..st.hosts.len() {
+                    if st.hosts[i].0 == new_host {
+                        st.hosts[i].1 += 1
+                        return true
+                    }
+                }
+                st.hosts.push((new_host.clone(), 1))
+            },
+            .None => st.hosts.push((new_host.clone(), 1)),
+        }
+        true
+    })
+}
+
+priv fn leave_slot(slots: std.sync.Shared<std.sync.Mutex<Slots>>, cache_key: str, host: str) {
+    slots.with_mutex({ mut st =>
+        if st.total > 0 { st.total -= 1 }
+        decrement_host(mut st, host)
+        for i in 0..st.in_flight.len() {
+            if st.in_flight[i] == cache_key {
+                let _ = (try st.in_flight.remove(i)).is_ok()
+                break
+            }
+        }
+    })
+}
+
+priv fn decrement_host(mut st: Slots, host: str) {
+    for i in 0..st.hosts.len() {
+        if st.hosts[i].0 == host {
+            if st.hosts[i].1 > 0 { st.hosts[i].1 -= 1 }
+            break
+        }
+    }
+    st.hosts.retain({ entry => entry.1 > 0 })
+}
+
+priv fn fail_cached(cache_key: str, p: Problem) -> Problem needs { bs.browse.Cache, std.sys.Clock } {
+    put_negative(cache_key, p, std.sys.Clock.now())
+    p
+}
+
+/// Negative per-host owner ID for untrusted DNS lookups (keeps OIDC's owner-0 pool isolated
+/// and never collides with positive repository/user IDs used by webhooks).
+priv fn lookup_owner(host: str) -> i64 {
+    let hash: [u8; 32] = [0; 32]
+    std.crypto.sha256_into(std.bytes.of_str(host), mut hash)
+    let bucket = (std.bytes.load_u64_be(hash, 0) % 1_000_000).to_i64()
+    0 - (bucket + 1)
+}
+
+priv fn normalize_host(host: str) -> str {
+    let low = std.text.ascii_lower_str(host.trim())
+    if low.ends_with(".") {
+        // slice: low ends with 1-byte ASCII '.'.
+        return low[0..low.len() - 1].clone()
+    }
+    low
+}
+
+priv fn is_self_host(self_hosts: Vec<str>, host: str) -> bool {
+    if self_hosts.is_empty() { return false }
+    let target = normalize_host(host)
+    for own in self_hosts {
+        if normalize_host(own) == target { return true }
+    }
+    false
+}
+
+/// Normalizes IPv4-mapped (`::ffff:a.b.c.d`) and well-known NAT64 (`64:ff9b::a.b.c.d`) addresses
+/// to their embedded IPv4 address so self-IP comparisons catch translated forms too.
+priv fn canonical_ip(ip: std.sys.IpAddr) -> std.sys.IpAddr {
+    let .V6(wide) = ip else { return ip }
+    let o = wide.octets()
+    let is_mapped = o[0] == 0 && o[1] == 0 && o[2] == 0 && o[3] == 0 && o[4] == 0 && o[5] == 0
+        && o[6] == 0 && o[7] == 0 && o[8] == 0 && o[9] == 0 && o[10] == 0xff && o[11] == 0xff
+    let is_nat64 = o[0] == 0 && o[1] == 0x64 && o[2] == 0xff && o[3] == 0x9b && o[4] == 0 && o[5] == 0
+        && o[6] == 0 && o[7] == 0 && o[8] == 0 && o[9] == 0 && o[10] == 0 && o[11] == 0
+    if is_mapped || is_nat64 {
+        return .V4(std.sys.Ipv4Addr.from_octets([o[12], o[13], o[14], o[15]]))
+    }
+    ip
+}
+
+priv fn matches_self_ip(self_ips: Vec<std.sys.IpAddr>, ip: std.sys.IpAddr) -> bool {
+    if self_ips.is_empty() { return false }
+    let target = canonical_ip(ip)
+    for own in self_ips {
+        if canonical_ip(own) == target { return true }
+    }
+    false
+}
+
+priv fn current_self_ips(
+    slots: std.sync.Shared<std.sync.Mutex<Slots>>,
+    self_hosts: Vec<str>,
+    now_ns: u64,
+    connect_ms: u32,
+) -> Vec<std.sys.IpAddr> needs { bs.hooks.Wire } {
+    if self_hosts.is_empty() { return [] }
+    let cached: Option<Vec<std.sys.IpAddr>> = slots.with_mutex({ st =>
+        if st.self_ips_until_ns > 0 && now_ns < st.self_ips_until_ns {
+            return Option<Vec<std.sys.IpAddr>>.Some(st.self_ips.clone())
+        }
+        Option<Vec<std.sys.IpAddr>>.None
+    })
+    if cached is .Some(ips) { return ips }
+    let resolved: Vec<std.sys.IpAddr> = []
+    let all_ok = true
+    let limit = std.num.min(connect_ms, 2_000)
+    for raw in self_hosts {
+        let host = normalize_host(raw)
+        if host == "" { continue }
+        if (try std.sys.IpAddr.parse(host)) is .Ok(ip) {
+            resolved.push(ip)
+            continue
+        }
+        match try bs.hooks.Wire.look_up(host, limit, 0) {
+            .Ok(ips) => for ip in ips { resolved.push(ip) },
+            .Err(_) => all_ok = false,
+        }
+    }
+    slots.with_mutex({ mut st =>
+        if all_ok {
+            st.self_ips = resolved.clone()
+            st.self_ips_until_ns = std.u64.saturating_add(now_ns, SELF_IP_TTL_NS)
+        } else {
+            if !resolved.is_empty() {
+                for ip in resolved {
+                    if !matches_self_ip(st.self_ips, ip) { st.self_ips.push(ip) }
+                }
+            }
+            st.self_ips_until_ns = std.u64.saturating_add(now_ns, SELF_IP_RETRY_NS)
+        }
+        st.self_ips.clone()
+    })
+}
+
+priv fn is_identity_encoding(header: Option<str>) -> bool {
+    let raw = header ?? return true
+    let trimmed = std.text.ascii_lower_str(raw.trim())
+    trimmed == "" || trimmed == "identity"
+}
+
+priv fn do_hops(
+    slots: std.sync.Shared<std.sync.Mutex<Slots>>,
+    self_hosts: Vec<str>,
+    cache_key: str,
+    initial: bs.hooks.Place,
+    deadline_ns: u64,
+    mut active_host: str,
+) -> Fetched needs { bs.hooks.Wire, bs.browse.Cache, std.sys.Clock } fails { Problem } {
+    let place = initial.clone()
+    for hop in 0..(MAX_REDIRECTS + 1) {
+        let now = std.sys.Clock.now()
+        if now >= deadline_ns { fail fail_cached(cache_key, .UpstreamFailed) }
+        let left_ms = (deadline_ns - now) / 1_000_000
+        if left_ms == 0 { fail fail_cached(cache_key, .UpstreamFailed) }
+        let remaining_ms = std.num.min(left_ms, TOTAL_MS.to_u64()).to_u32()
+        let connect_ms = std.num.min(CONNECT_MS, remaining_ms)
+        if !allowed_port(place) || is_self_host(self_hosts, place.host) {
+            fail fail_cached(cache_key, .Blocked)
+        }
+        if (try std.sys.IpAddr.parse(place.host)) is .Ok(ip) && bs.hooks.is_internal(ip) {
+            fail fail_cached(cache_key, .Blocked)
+        }
+        let self_ips = current_self_ips(slots, self_hosts, now, connect_ms)
+        let found = bs.hooks.Wire.look_up(place.host, connect_ms, lookup_owner(place.host)) catch {
+            copenssl.Failure { kind: .Busy, .. } => fail .TooBusy,
+            _ => fail fail_cached(cache_key, .UpstreamFailed),
+        }
+        if found.is_empty() { fail fail_cached(cache_key, .UpstreamFailed) }
+        if found.any({ ip => bs.hooks.is_internal(ip) || matches_self_ip(self_ips, ip) }) {
+            fail fail_cached(cache_key, .Blocked)
+        }
+        let reply = send_any(place, found, deadline_ns) catch {
+            copenssl.Failure { kind: .TooLarge, .. } => fail fail_cached(cache_key, .TooLarge),
+            _ => fail fail_cached(cache_key, .UpstreamFailed),
+        }
+        if reply.body.len() > MAX_BODY { fail fail_cached(cache_key, .TooLarge) }
+        if is_redirect(reply.status) {
+            if hop == MAX_REDIRECTS { fail fail_cached(cache_key, .UpstreamFailed) }
+            let location = reply.header("location") ?? ""
+            let resolved = resolve_location(place, location) ?? fail fail_cached(cache_key, .UpstreamFailed)
+            let next = bs.hooks.read_url(resolved) ?? fail fail_cached(cache_key, .Blocked)
+            if !allowed_port(next) || is_self_host(self_hosts, next.host) {
+                fail fail_cached(cache_key, .Blocked)
+            }
+            if !switch_host(slots, active_host, next.host) { fail .TooBusy }
+            active_host = next.host.clone()
+            place = next
+            continue
+        }
+        if reply.status != 200 { fail fail_cached(cache_key, .UpstreamFailed) }
+        if !is_identity_encoding(reply.header("content-encoding")) {
+            fail fail_cached(cache_key, .UnsupportedType)
+        }
+        let body = reply.body.view_of()
+        let (content_type, is_svg) = sniff_image(body, reply.header("content-type")) ?? fail fail_cached(cache_key, .UnsupportedType)
+        let full = sha256_hex(body)
+        // slice: 64-byte ASCII hex SHA-256 digest.
+        let etag = full[0..32].clone()
+        let max_age = parse_cache_max_age(reply.header("cache-control"))
+        let fetched = Fetched { content_type, is_svg, etag, max_age, body: body.to_vec() }
+        put_positive(cache_key, fetched, std.sys.Clock.now())
+        return fetched
+    }
+    fail fail_cached(cache_key, .UpstreamFailed)
+}
+
+/// Tries each validated IP address on connect failures (for example IPv6 on an IPv4-only host),
+/// stopping on the first reply or non-connect error so a request is never sent twice.
+priv fn send_any(
+    place: bs.hooks.Place,
+    addresses: Vec<std.sys.IpAddr>,
+    deadline_ns: u64,
+) -> copenssl.Reply needs { bs.hooks.Wire, std.sys.Clock } fails { copenssl.Failure } {
+    let last = copenssl.Failure { kind: .Timeout, why: "no address answered in time" }
+    for ip in addresses {
+        let now = std.sys.Clock.now()
+        if now >= deadline_ns { break }
+        let left_ms = (deadline_ns - now) / 1_000_000
+        if left_ms == 0 { break }
+        let remaining_ms = std.num.min(left_ms, TOTAL_MS.to_u64()).to_u32()
+        let connect_ms = std.num.min(CONNECT_MS, remaining_ms)
+        let req = copenssl.Request {
+            method: .Get,
+            secure: place.is_secure,
+            host: place.host.clone(),
+            address: .Some(ip),
+            port: place.port,
+            target: place.target.clone(),
+            headers: [
+                ("User-Agent", "Blood-Source-Image-Proxy/1"),
+                ("Accept", "image/avif,image/webp,image/png,image/jpeg,image/gif,image/svg+xml,image/*;q=0.8"),
+            ],
+        }
+        let limits = copenssl.Limits { time_ms: remaining_ms, connect_ms, max_body: MAX_BODY, any_body: false }
+        match try bs.hooks.Wire.send(req, limits) {
+            .Ok(reply) => return reply,
+            .Err(f) => {
+                last = f
+                if last.kind != .Connect { fail last }
+            },
+        }
+    }
+    fail last
+}
+
+priv fn is_redirect(status: u64) -> bool {
+    status == 301 || status == 302 || status == 303 || status == 307 || status == 308
+}
+
+priv fn origin_of(place: bs.hooks.Place) -> str {
+    let scheme = if place.is_secure { "https" } else { "http" }
+    let host = if place.host.contains(":") { "[${place.host}]" } else { place.host.clone() }
+    let default_port: u16 = if place.is_secure { 443 } else { 80 }
+    if place.port == default_port { "$scheme://$host" } else { "$scheme://$host:${place.port}" }
+}
+
+priv fn path_of_target(target: str) -> str {
+    let q = target.find("?") ?? target.len()
+    // slice: q is either the index of ASCII '?' or target.len().
+    target[0..q].clone()
+}
+
+priv fn has_scheme(text: str) -> bool {
+    if text.len() == 0 || !std.text.is_ascii_alpha(text.byte(0)) { return false }
+    for i in 1..text.len() {
+        let c = text.byte(i)
+        if c == ':' { return true }
+        if c == '/' || c == '?' { return false }
+        if !std.text.is_ascii_alnum(c) && c != '+' && c != '-' && c != '.' { return false }
+    }
+    false
+}
+
+priv fn normalize_path(raw: str) -> str {
+    let parts: Vec<str> = []
+    let trailing = raw == "" || raw.ends_with("/") || raw.ends_with("/.") || raw.ends_with("/..") || raw == "." || raw == ".."
+    for seg in raw.split("/") {
+        if seg == "" || seg == "." { continue }
+        if seg == ".." {
+            if !parts.is_empty() { let _ = parts.pop() ?? "" }
+            continue
+        }
+        parts.push(seg.clone())
+    }
+    if parts.is_empty() { return "/" }
+    let joined = std.text.join(parts, "/")
+    if trailing { "/$joined/" } else { "/$joined" }
+}
+
+priv fn resolve_location(place: bs.hooks.Place, raw: str) -> Option<str> {
+    let trimmed = raw.trim()
+    let hash = trimmed.find("#") ?? trimmed.len()
+    // slice: hash is either the index of ASCII '#' or trimmed.len().
+    let clean = trimmed[0..hash].trim()
+    if clean == "" { return .None }
+    let low = std.text.ascii_lower_str(clean)
+    if low.starts_with("http://") || low.starts_with("https://") { return .Some(clean.clone()) }
+    if clean.starts_with("//") {
+        let scheme = if place.is_secure { "https:" } else { "http:" }
+        return .Some("$scheme$clean")
+    }
+    if clean.starts_with("/") { return .Some("${origin_of(place)}$clean") }
+    if clean.starts_with("?") { return .Some("${origin_of(place)}${path_of_target(place.target)}$clean") }
+    if has_scheme(clean) { return .Some(clean.clone()) }
+    let q = clean.find("?") ?? clean.len()
+    // slice: q is either the index of ASCII '?' or clean.len().
+    let rel_path = clean[0..q].clone()
+    // slice: q <= clean.len() is an ASCII '?' boundary or end of str.
+    let rel_query = clean[q..clean.len()].clone()
+    let base_path = path_of_target(place.target)
+    let slash: u64 = 0
+    for i in 0..base_path.len() {
+        if base_path.byte(i) == '/' { slash = i }
+    }
+    // slice: slash is the index of an ASCII '/' byte in base_path (starts at '/').
+    let base_dir = base_path[0..std.num.min(slash + 1, base_path.len())].clone()
+    .Some("${origin_of(place)}${normalize_path("$base_dir$rel_path")}$rel_query")
+}
+
+priv fn media_type(header: Option<str>) -> str {
+    let raw = header ?? return ""
+    let semi = raw.find(";") ?? raw.len()
+    // slice: semi is either the index of ASCII ';' or raw.len().
+    std.text.ascii_lower_str(raw[0..semi].trim())
+}
+
+priv fn sniff_image(body: [u8], content_type: Option<str>) -> Option<(str, bool)> {
+    if body.len == 0 { return .None }
+    if bs.browse.picture_of(body) is .Some(pic) {
+        return .Some((pic.content_type(), false))
+    }
+    let media = media_type(content_type)
+    if media == "image/bmp" && body.len >= 26 && body[0] == 'B' && body[1] == 'M' {
+        return .Some(("image/bmp", false))
+    }
+    if (media == "image/x-icon" || media == "image/vnd.microsoft.icon")
+        && body.len >= 6 && body[0] == 0 && body[1] == 0 && body[2] == 1 && body[3] == 0 {
+        return .Some(("image/x-icon", false))
+    }
+    if media == "image/svg+xml" && looks_like_svg(body) {
+        return .Some(("image/svg+xml", true))
+    }
+    .None
+}
+
+priv fn ascii_lower_bytes(src: [u8]) -> Vec<u8> {
+    let out = Vec.with_capacity(src.len)
+    for b in src {
+        out.push(if b >= 'A' && b <= 'Z' { b + 32 } else { b })
+    }
+    out
+}
+
+priv fn is_xml_space(b: u8) -> bool {
+    b == ' ' || b == '\t' || b == '\r' || b == '\n'
+}
+
+priv fn starts_at(src: [u8], pos: u64, needle: [u8]) -> bool {
+    if pos + needle.len > src.len { return false }
+    for i in 0..needle.len {
+        if src[pos + i] != needle[i] { return false }
+    }
+    true
+}
+
+/// Checks that `body` begins with a valid XML prolog (optional UTF-8 BOM, whitespace, processing
+/// instructions, comments, and a simple `<!DOCTYPE svg ...>` without internal entity subsets)
+/// followed directly by an `<svg` root element.
+priv fn looks_like_svg(body: [u8]) -> bool {
+    let limit = std.num.min(body.len, 4096)
+    // slice: byte slice bounded by limit <= body.len.
+    let sample = body[0..limit]
+    if std.bytes.find_byte(sample, 0, sample.len, 0) < sample.len { return false }
+    let low = ascii_lower_bytes(sample)
+    let i: u64 = 0
+    if low.len() >= 3 && low[0] == 0xef && low[1] == 0xbb && low[2] == 0xbf { i = 3 }
+    let seen_doctype = false
+    loop {
+        while i < low.len() && is_xml_space(low[i]) { i += 1 }
+        if starts_at(low, i, b"<?") {
+            let close = std.bytes.find(low, i + 2, low.len(), b"?>")
+            if close >= low.len() { return false }
+            i = close + 2
+            continue
+        }
+        if starts_at(low, i, b"<!--") {
+            let close = std.bytes.find(low, i + 4, low.len(), b"-->")
+            if close >= low.len() { return false }
+            i = close + 3
+            continue
+        }
+        if !seen_doctype && starts_at(low, i, b"<!doctype") {
+            let after = i + 9
+            if after >= low.len() || !is_xml_space(low[after]) { return false }
+            let k = after
+            while k < low.len() && is_xml_space(low[k]) { k += 1 }
+            if !starts_at(low, k, b"svg") { return false }
+            let end_svg = k + 3
+            if end_svg < low.len() && !is_xml_space(low[end_svg]) && low[end_svg] != '>' { return false }
+            let close = std.bytes.find_byte(low, end_svg, low.len(), '>')
+            if close >= low.len() { return false }
+            // Reject DTD internal subsets (`<!DOCTYPE svg [<!ENTITY ...>]>`) for safety.
+            if std.bytes.find_byte(low, end_svg, close, '[') < close { return false }
+            seen_doctype = true
+            i = close + 1
+            continue
+        }
+        break
+    }
+    if !starts_at(low, i, b"<svg") { return false }
+    let next = i + 4
+    next < low.len() && (is_xml_space(low[next]) || low[next] == '>' || low[next] == '/')
+}
+
+priv fn parse_cache_max_age(header: Option<str>) -> u64 {
+    let raw = header ?? return DEFAULT_CACHE_SECONDS
+    let saw_no_cache = false
+    for part in raw.split(",") {
+        let low = std.text.ascii_lower_str(part.trim())
+        if low.starts_with("max-age=") {
+            // slice: low starts with 8-byte ASCII "max-age=".
+            let val = low[8..low.len()].trim()
+            let parsed: Option<u64> = try std.num.parse_u64(val)
+            if parsed is .Some(secs) {
+                return std.num.clamp<u64>(secs, SHORT_CACHE_SECONDS, MAX_CACHE_SECONDS)
+            }
+        } else if low == "no-store" || low == "no-cache" {
+            saw_no_cache = true
+        }
+    }
+    if saw_no_cache { SHORT_CACHE_SECONDS } else { DEFAULT_CACHE_SECONDS }
+}
+
+priv fn sha256_hex(bytes: [u8]) -> str {
+    let hash: [u8; 32] = [0; 32]
+    std.crypto.sha256_into(bytes, mut hash)
+    let out = std.bytes.Bytes.with_capacity(64)
+    out.push_hex(std.bytes.load_u64_be(hash, 0), 16, .Lower)
+    out.push_hex(std.bytes.load_u64_be(hash, 8), 16, .Lower)
+    out.push_hex(std.bytes.load_u64_be(hash, 16), 16, .Lower)
+    out.push_hex(std.bytes.load_u64_be(hash, 24), 16, .Lower)
+    std.bytes.Bytes.into_str(move out) ?? ""
+}
+
+// Compact binary cache entry format:
+//   [version: u8 = 1][expires_at_ns: u64 BE][kind: u8]
+// Negative entries stop here (kind: 1 = Blocked, 2 = TooLarge, 3 = UnsupportedType, 4 = UpstreamFailed).
+// Positive entries (kind = 0) continue with:
+//   [is_svg: u8][max_age: u64 BE][ct_len: u16 BE][content_type][etag: 32 bytes][body]
+priv const CACHE_VERSION: u8 = 1
+priv const CACHE_HEAD: u64 = 10
+priv const CACHE_OK_HEAD: u64 = 21
+priv const CACHE_OK: u8 = 0
+priv const CACHE_BLOCKED: u8 = 1
+priv const CACHE_TOO_LARGE: u8 = 2
+priv const CACHE_UNSUPPORTED: u8 = 3
+priv const CACHE_UPSTREAM: u8 = 4
+
+priv fn push_u64_be(mut buf: std.bytes.Bytes, v: u64) {
+    buf.push_byte(((v >> 56) & 0xff).to_u8())
+    buf.push_byte(((v >> 48) & 0xff).to_u8())
+    buf.push_byte(((v >> 40) & 0xff).to_u8())
+    buf.push_byte(((v >> 32) & 0xff).to_u8())
+    buf.push_byte(((v >> 24) & 0xff).to_u8())
+    buf.push_byte(((v >> 16) & 0xff).to_u8())
+    buf.push_byte(((v >> 8) & 0xff).to_u8())
+    buf.push_byte((v & 0xff).to_u8())
+}
+
+priv fn push_u16_be(mut buf: std.bytes.Bytes, v: u64) {
+    buf.push_byte(((v >> 8) & 0xff).to_u8())
+    buf.push_byte((v & 0xff).to_u8())
+}
+
+priv fn read_u64_be(b: [u8], at: u64) -> u64 {
+    (b[at].to_u64() << 56) | (b[at + 1].to_u64() << 48) | (b[at + 2].to_u64() << 40) | (b[at + 3].to_u64() << 32)
+        | (b[at + 4].to_u64() << 24) | (b[at + 5].to_u64() << 16) | (b[at + 6].to_u64() << 8) | b[at + 7].to_u64()
+}
+
+priv fn read_u16_be(b: [u8], at: u64) -> u64 {
+    (b[at].to_u64() << 8) | b[at + 1].to_u64()
+}
+
+priv fn put_negative(key: str, p: Problem, now: u64) needs { bs.browse.Cache } {
+    let kind: u8 = match p {
+        .Blocked => CACHE_BLOCKED,
+        .TooLarge => CACHE_TOO_LARGE,
+        .UnsupportedType => CACHE_UNSUPPORTED,
+        .UpstreamFailed => CACHE_UPSTREAM,
+        .Disabled | .InvalidSignature | .TooBusy => return,
+    }
+    let expires = std.u64.saturating_add(now, NEGATIVE_CACHE_SECONDS * 1_000_000_000)
+    let buf = std.bytes.Bytes.with_capacity(CACHE_HEAD)
+    buf.push_byte(CACHE_VERSION)
+    push_u64_be(mut buf, expires)
+    buf.push_byte(kind)
+    let shared = std.sync.Shared.new<Vec<u8>>(std.bytes.Bytes.into_vec(move buf))
+    bs.browse.Cache.put_shared(key, move shared)
+}
+
+priv fn put_positive(key: str, img: Fetched, now: u64) needs { bs.browse.Cache } {
+    if img.content_type.len() > 65_535 || img.etag.len() != 32 { return }
+    let expires = std.u64.saturating_add(now, img.max_age * 1_000_000_000)
+    let buf = std.bytes.Bytes.with_capacity(CACHE_OK_HEAD + img.content_type.len() + 32 + img.body.len())
+    buf.push_byte(CACHE_VERSION)
+    push_u64_be(mut buf, expires)
+    buf.push_byte(CACHE_OK)
+    buf.push_byte(if img.is_svg { 1u8 } else { 0u8 })
+    push_u64_be(mut buf, img.max_age)
+    push_u16_be(mut buf, img.content_type.len())
+    buf.push_str(img.content_type)
+    buf.push_str(img.etag)
+    buf.push_bytes(img.body)
+    let shared = std.sync.Shared.new<Vec<u8>>(std.bytes.Bytes.into_vec(move buf))
+    bs.browse.Cache.put_shared(key, move shared)
+}
+
+priv fn get_cached(key: str, now: u64) -> Option<Result<Fetched, Problem>> needs { bs.browse.Cache } {
+    let .Some(shared) = bs.browse.Cache.get_shared(key) else { return .None }
+    let decoded = shared.with { bytes => decode_cached(bytes, now) }
+    std.sync.Shared.release(move shared)
+    decoded
+}
+
+priv fn decode_cached(b: [u8], now: u64) -> Option<Result<Fetched, Problem>> {
+    if b.len < CACHE_HEAD || b[0] != CACHE_VERSION { return .None }
+    let expires = read_u64_be(b, 1)
+    if now >= expires { return .None }
+    match b[9] {
+        CACHE_OK => {
+            if b.len < CACHE_OK_HEAD { return .None }
+            let is_svg = b[10] != 0
+            let stored_max_age = read_u64_be(b, 11)
+            let ct_len = read_u16_be(b, 19)
+            if CACHE_OK_HEAD + ct_len + 32 > b.len { return .None }
+            let ct_end = CACHE_OK_HEAD + ct_len
+            let etag_end = ct_end + 32
+            // slice: bounded by CACHE_OK_HEAD <= ct_end <= etag_end <= b.len.
+            let content_type = (try std.text.from_utf8_slice(b[CACHE_OK_HEAD..ct_end])).ok() ?? return .None
+            // slice: bounded by ct_end <= etag_end <= b.len.
+            let etag = (try std.text.from_utf8_slice(b[ct_end..etag_end])).ok() ?? return .None
+            // slice: bounded by etag_end <= b.len.
+            let body = b[etag_end..b.len].to_vec()
+            let max_age = if stored_max_age == 0 { DEFAULT_CACHE_SECONDS } else { stored_max_age }
+            .Some(.Ok(Fetched { content_type, is_svg, etag, max_age, body }))
+        },
+        CACHE_BLOCKED => .Some(.Err(.Blocked)),
+        CACHE_TOO_LARGE => .Some(.Err(.TooLarge)),
+        CACHE_UNSUPPORTED => .Some(.Err(.UnsupportedType)),
+        CACHE_UPSTREAM => .Some(.Err(.UpstreamFailed)),
+        _ => .None,
+    }
+}

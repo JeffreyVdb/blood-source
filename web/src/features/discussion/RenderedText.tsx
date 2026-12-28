@@ -20,7 +20,11 @@ export function RenderedText(props: {
   let last: number | undefined;
   const [wrong, setWrong] = createSignal<string>();
 
-  const boxes = () => [...box.querySelectorAll<HTMLInputElement>('.task > input[data-task]')];
+  const boxes = () => [
+    ...box.querySelectorAll<HTMLInputElement>(
+      '.task > input[data-task], .task > p:first-child > input[data-task]',
+    ),
+  ];
   const tick = async (input: HTMLInputElement) => {
     const act = props.onTick;
     if (!act) return;

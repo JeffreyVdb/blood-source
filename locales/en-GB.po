@@ -3149,6 +3149,11 @@ msgctxt "source.readmeNotShown"
 msgid "It can’t be shown here. <link>Open the file</link>"
 msgstr ""
 
+#. On a button over a code block in rendered Markdown.
+msgctxt "source.copyCode"
+msgid "Copy code"
+msgstr ""
+
 #. Below the pictures of a directory. {count} is how many there are, and {shown} how many of them the page has.
 msgctxt "source-pictures.isCut"
 msgid "{shown} of {count} image."

@@ -28,7 +28,11 @@ priv fn put_html(mut p: Page, place: Place, s: [u8]) {
         } else if c == '/' && std.text.is_ascii_alpha(at(s, lt + 2)) {
             let end = name_end(s, lt + 2)
             // slice: `name_end` begins to look there.
-            if element_of(lower_of(s[lt + 2..end])) is .Some(el) { end_raw(mut p, el) }
+            let name = lower_of(s[lt + 2..end])
+            if name == "picture" {
+                if p.picture_depth > 0 { p.picture_depth -= 1 }
+                if p.picture_depth == 0 { p.picture_light = .None }
+            } else if element_of(name) is .Some(el) { end_raw(mut p, el) }
             i = std.bytes.find_byte(s, end, s.len, '>') + 1
         } else {
             put_text(mut p, s[lt..lt + 1])
@@ -113,8 +117,44 @@ priv fn start_tag(mut p: Page, place: Place, s: [u8], from: u64) -> u64 {
         p.searches += 1
         return i
     }
+    if name == "picture" {
+        p.picture_depth += 1
+        if p.picture_depth == 1 { p.picture_light = .None }
+        return i
+    }
+    if name == "source" {
+        if p.picture_depth > 0 && p.picture_light is .None && is_light_media(given_as(given, "media")) {
+            if first_srcset(given_as(given, "srcset")) is .Some(light_src) {
+                p.picture_light = .Some(light_src)
+            }
+        }
+        return i
+    }
     if element_of(name) is .Some(el) { start_element(mut p, place, el, given) }
     i
+}
+
+priv fn is_light_media(media: Option<[u8]>) -> bool {
+    let raw = media ?? return false
+    if raw.len > 1024 { return false }
+    let compact = std.bytes.Bytes.with_capacity(raw.len)
+    for c in raw {
+        if c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == 0x0c { continue }
+        compact.push_byte(if c >= 'A' && c <= 'Z' { c + 32 } else { c })
+    }
+    let s = compact.view_of()
+    find(s, b"prefers-color-scheme:light") is .Some(_) && find(s, b"dark") is .None
+}
+
+priv fn first_srcset(srcset: Option<[u8]>) -> Option<str> {
+    let raw = srcset ?? return .None
+    let start: u64 = 0
+    while start < raw.len && raw[start] <= ' ' { start += 1 }
+    let stop = start
+    while stop < raw.len && raw[stop] > ' ' && raw[stop] != ',' { stop += 1 }
+    if stop == start || stop - start > MOST_ADDRESS { return .None }
+    // slice: 0 <= start < stop <= raw.len.
+    .Some(std.text.from_utf8_lossy(raw[start..stop]).clone())
 }
 
 /// Behind `</name>`.
@@ -134,8 +174,8 @@ priv fn behind_end_tag(s: [u8], from: u64, name: str) -> Option<u64> {
 
 priv fn is_known_attr(name: str) -> bool {
     match name {
-        "align" | "alt" | "colspan" | "dir" | "height" | "href" | "id" | "name" | "open" | "rowspan" | "src" | "start"
-            | "title" | "valign" | "width" => true,
+        "align" | "alt" | "colspan" | "dir" | "height" | "href" | "id" | "media" | "name" | "open" | "rowspan"
+            | "src" | "srcset" | "start" | "title" | "valign" | "width" => true,
         _ => false,
     }
 }
@@ -149,7 +189,13 @@ priv fn start_element(mut p: Page, place: Place, el: El, given: Given) {
         put_size(mut attrs, "height", given)
         put_word(mut attrs, "align", given, ["left", "right", "center", "middle", "top", "bottom"])
         let nothing: [u8] = b""
-        put_image(mut p, place, given_as(given, "src") ?? nothing, given_as(given, "alt") ?? nothing, given_as(given, "title"), attrs.view_of())
+        let light: Option<str> = if p.picture_depth > 0 { p.picture_light.clone() } else { .None }
+        if light is .Some(light_src) {
+            let light_bytes: [u8] = light_src
+            put_image(mut p, place, light_bytes, given_as(given, "alt") ?? nothing, given_as(given, "title"), attrs.view_of())
+        } else {
+            put_image(mut p, place, given_as(given, "src") ?? nothing, given_as(given, "alt") ?? nothing, given_as(given, "title"), attrs.view_of())
+        }
         return
     }
     if el is .A {
@@ -167,7 +213,11 @@ priv fn start_element(mut p: Page, place: Place, el: El, given: Given) {
     put_word(mut attrs, "dir", given, ["ltr", "rtl", "auto"])
     match el {
         .Center => attrs.push_str(" align=\"center\""),
-        .Div | .P | .H1 | .H2 | .H3 | .H4 | .H5 | .H6 | .Table | .Tr => put_word(mut attrs, "align", given, ["left", "center", "right", "justify"]),
+        .Div | .P | .H1 | .H2 | .H3 | .H4 | .H5 | .H6 | .Tr => put_word(mut attrs, "align", given, ["left", "center", "right", "justify"]),
+        .Table => {
+            put_word(mut attrs, "align", given, ["left", "center", "right", "justify"])
+            put_size(mut attrs, "width", given)
+        }
         .Td | .Th => {
             put_word(mut attrs, "align", given, ["left", "center", "right", "justify"])
             put_word(mut attrs, "valign", given, ["top", "middle", "bottom", "baseline"])
@@ -197,11 +247,18 @@ priv fn put_number(mut attrs: std.bytes.Bytes, name: str, given: Given, most: u6
 
 /// Pixels or percent: `120`, `120px`, `50%`.
 priv fn put_size(mut attrs: std.bytes.Bytes, name: str, given: Given) {
-    let v = given_as(given, name) ?? return
+    let raw = given_as(given, name) ?? return
+    let from: u64 = 0
+    let to = raw.len
+    while from < to && (raw[from] == ' ' || raw[from] == '\t') { from += 1 }
+    while to > from && (raw[to - 1] == ' ' || raw[to - 1] == '\t') { to -= 1 }
+    // slice: 0 <= from <= to <= raw.len.
+    let v = raw[from..to]
     let n = digits_of(v)
     if n == 0 || n > 4 { return }
+    // slice: digits_of returns n <= v.len.
     let unit = v[n..v.len]
-    if unit.len == 0 || std.bytes.eq(unit, "px") { put_attr(mut attrs, name, v[0..n]) }
+    if unit.len == 0 || std.bytes.eq(lower_of(unit), "px") { put_attr(mut attrs, name, v[0..n]) }
     else if std.bytes.eq(unit, "%") { put_attr(mut attrs, name, v) }
 }
 

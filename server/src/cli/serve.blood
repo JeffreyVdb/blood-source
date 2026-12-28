@@ -130,6 +130,7 @@ priv fn run_server(config: bs.config.Config) -> Exit needs { Machine } fails { P
     git.leash = leash.end()
 
     keep_secret_key(store.handle(), layout)
+    let proxy_key = image_proxy_key(layout, config.markdown.image_proxy)
 
     let stopper = httpd.Stopper.new()
     let served = provide {
@@ -140,7 +141,9 @@ priv fn run_server(config: bs.config.Config) -> Exit needs { Machine } fails { P
         bs.runs.Waiting.Live(limits.waiting - limits.waiting / 4), bs.logs.Memory.Live, bs.artifacts.Turns.Live, bs.web.Watching.Live(limits.waiting / 4),
         bs.secrets.Vault.In(layout), bs.large.Traffic.Live(upload_limits(config)), bs.hooks.Wire.Real(config.allowed_hosts), bs.worker.Crew.Live,
     } {
-        try serve_all(move listener, move doors, store.handle(), address, stopper, limits, config, worker_settings)
+        provide { bs.images.ImageProxy.Live(config.markdown.image_proxy, proxy_key, self_hosts_of(config)) } {
+            try serve_all(move listener, move doors, store.handle(), address, stopper, limits, config, worker_settings)
+        }
     }
     stopper.release()
     leash.release()
@@ -251,6 +254,40 @@ priv fn keep_secret_key(db: bs.store.Handle, l: bs.store.Layout) needs { Machine
     }
     if bs.store.key_problem(l, names) is .Some(reason) {
         std.Log.log(.Error, "secrets", "webhooks with a secret are not sent", [.Str("reason", reason)])
+    }
+}
+
+/// Hostnames and public listen addresses of this server, which the image proxy must never fetch.
+priv fn self_hosts_of(config: bs.config.Config) -> Vec<str> {
+    let hosts: Vec<str> = []
+    if config.public_url is .Some(raw) {
+        if bs.hooks.read_url(raw) is .Some(place) && place.host != "" {
+            hosts.push(place.host)
+        }
+    }
+    let listen_ip = config.http.listen.ip()
+    if !bs.hooks.is_internal(listen_ip) {
+        let text = listen_ip.text()
+        if !hosts.any({ h => h == text }) { hosts.push(text) }
+    }
+    hosts
+}
+
+/// Derives the HMAC key for signed external image URLs from `<data>/secret-key`.
+priv fn image_proxy_key(layout: bs.store.Layout, enabled: bool) -> Vec<u8> needs { Machine, std.Log } {
+    if !enabled { return [] }
+    match try bs.store.read_secret_key(layout) {
+        .Ok(.Of { bytes }) => return markdown.derive_proxy_key(bytes),
+        .Ok(.Missing) => std.Log.log(.Warn, "images", "secret-key is missing; using a temporary image proxy key for this process", []),
+        .Ok(.Unusable) => std.Log.log(.Warn, "images", "secret-key is unusable; using a temporary image proxy key for this process", []),
+        .Err(e) => std.Log.log(.Warn, "images", "could not read secret-key; using a temporary image proxy key for this process", [.Str("reason", e.kind.message())]),
+    }
+    match try copenssl.random(bs.store.KEY_BYTES) {
+        .Ok(bytes) => markdown.derive_proxy_key(bytes),
+        .Err(e) => {
+            std.Log.log(.Warn, "images", "could not generate a temporary image proxy key; image proxy is disabled", [.Str("reason", e.why)])
+            []
+        },
     }
 }
 

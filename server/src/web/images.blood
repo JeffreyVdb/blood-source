@@ -1,0 +1,64 @@
+/// Signed proxy route for external images and badges in Markdown.
+namespace bs.web.images
+
+priv const IMAGE: u32 = 1
+
+pub fn routes() -> Vec<bs.web.Route> {
+    [bs.web.Route { method: .Get, path: "/api/blood-source/v1/image/{signature}/{target}", id: IMAGE }]
+}
+
+pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { httpd.Error } {
+    if id != IMAGE { return }
+    let signature = call.param(0) ?? ""
+    let target = call.param(1) ?? ""
+    let img = bs.images.ImageProxy.fetch(signature, target) catch {
+        p => {
+            let err_headers = http.HeaderBuf.new()
+            let _ = err_headers.set("Cache-Control", "no-store")
+            let _ = err_headers.set("X-Content-Type-Options", "nosniff")
+            let _ = err_headers.set("Referrer-Policy", "no-referrer")
+            call.start_sized(status_of(p), err_headers, 0)?
+            call.finish()?
+            return
+        },
+    }
+    let quoted = "\"${img.etag}\""
+    let headers = http.HeaderBuf.new()
+    let _ = headers.set("ETag", quoted)
+    let _ = headers.set("Cache-Control", "private, max-age=${img.max_age}")
+    let _ = headers.set("X-Content-Type-Options", "nosniff")
+    let _ = headers.set("Referrer-Policy", "no-referrer")
+    let _ = headers.set("Cross-Origin-Resource-Policy", "same-origin")
+    let _ = headers.set("Content-Disposition", "inline")
+    let _ = headers.set("Content-Security-Policy", if img.is_svg { bs.web.NOTHING_RUNS_IN_SVG } else { bs.web.NOTHING_RUNS })
+    if matches_etag(call.header_list("If-None-Match"), img.etag) {
+        call.start_sized(304, headers, 0)?
+        call.finish()?
+        return
+    }
+    let _ = headers.set("Content-Type", img.content_type)
+    call.reply_with_headers(200, headers, img.body)?
+}
+
+priv fn status_of(p: bs.images.Problem) -> u16 {
+    match p {
+        .Disabled => 404,
+        .InvalidSignature => 403,
+        .Blocked => 403,
+        .TooLarge => 413,
+        .UnsupportedType => 415,
+        .TooBusy => 503,
+        .UpstreamFailed => 404,
+    }
+}
+
+priv fn matches_etag(header: Option<str>, tag: str) -> bool {
+    let .Some(raw) = header else { return false }
+    let quoted = "\"$tag\""
+    let weak = "W/\"$tag\""
+    for part in raw.split(",") {
+        let item = part.trim()
+        if item == "*" || item == quoted || item == weak { return true }
+    }
+    false
+}
