@@ -12,22 +12,27 @@ Documentation=https://github.com/JeffreyVdb/blood-source/blob/main/docs/RUNNERS.
 Wants=network-online.target
 # The firewall first: loading it often removes the rules of everybody else.
 After=network-online.target nftables.service firewalld.service ufw.service
-ReloadPropagatedFrom=nftables.service firewalld.service ufw.service
 Requires=JOBS
-After=JOBS
-RequiresMountsFor=BASE/home BASE/state
+# FENCE loads the rules and watches them. Below, a start without it fails and is tried again.
+Wants=FENCE
+After=JOBS FENCE
+RequiresMountsFor=/var/lib/NAME/home /var/lib/NAME/state
+# Check the sources before systemd sets up the mounts, also on the first start after an upgrade.
+AssertPathIsSymbolicLink=!/var/lib/NAME/home/tmp
+AssertPathIsSymbolicLink=!/var/lib/NAME/state/run
+AssertPathIsSymbolicLink=!/var/lib/NAME/state/shm
 StartLimitIntervalSec=0
 
 [Service]
 User=NAME
 Group=NAME
-# "+" means root: loads the rules that keep jobs away from this machine. No rules, no start. Such a step has the root
+# "+" means root: has the rules loaded that keep jobs away from this machine. No rules, no start. Such a step has the root
 # below too, in older versions of systemd without /proc, so it goes back to the real one first.
-ExecStartPre=+/bin/sh -c '[ -e /proc/1/ns/mnt ] || mount -t proc proc /proc; exec nsenter --target 1 --mount BASE/program/blood-source runner fence --as-name NAME'
+ExecStartPre=+/bin/sh -c '[ -e /proc/1/ns/mnt ] || mount -t proc proc /proc; exec nsenter --target 1 --mount systemctl reload FENCE'
 # Tries to break out, from inside of containers. If it can, no start.
-ExecStartPre=BASE/program/blood-source runner check --as-name NAME --inside
-ExecStart=BASE/program/blood-source runner run --config /etc/NAME/runner.toml
-ExecReload=+/bin/sh -c '[ -e /proc/1/ns/mnt ] || mount -t proc proc /proc; exec nsenter --target 1 --mount BASE/program/blood-source runner fence --as-name NAME'
+ExecStartPre=/var/lib/NAME/program/blood-source runner check --as-name NAME --inside
+ExecStart=/var/lib/NAME/program/blood-source runner run --config /etc/NAME/runner.toml
+ExecReload=+/bin/sh -c '[ -e /proc/1/ns/mnt ] || mount -t proc proc /proc; exec nsenter --target 1 --mount systemctl reload FENCE'
 TimeoutStartSec=300
 Restart=always
 RestartSec=2
@@ -39,8 +44,10 @@ RestartPreventExitStatus=2
 KillMode=process
 Environment=BLOOD_SOURCE_JOB_GROUP=LAUNCH
 Environment=HOME=/srv/NAME XDG_RUNTIME_DIR=/run/NAME CONTAINERS_CONF=/etc/NAME/containers.conf
-Environment=PATH=BASE/program:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+Environment=PATH=/var/lib/NAME/program:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 UMask=0077
+# A crash leaves no file with the memory of a process, which can have secrets in it.
+LimitCORE=0
 
 # The limits are in SLICE. This process and its tests are not what the machine should miss first, but nearly.
 Slice=SLICE
@@ -49,15 +56,15 @@ OOMScoreAdjust=500
 
 # What the account sees of the machine: a root of its own with programs and configuration to read, and its disk to write.
 # Directories for temporary files are on its disks too, so that nobody can fill those of the machine.
-RootDirectory=BASE/root
+RootDirectory=/var/lib/NAME/root
 MountAPIVFS=yes
-BindReadOnlyPaths=/usr /etc BASE/program -/run/systemd/resolve -/run/NetworkManager/resolv.conf -/run/resolvconf
+BindReadOnlyPaths=/usr /etc /var/lib/NAME/program -/run/systemd/resolve/stub-resolv.conf -/run/systemd/resolve/resolv.conf -/run/NetworkManager/resolv.conf -/run/resolvconf
 # Podman 4 has a /var of its own while it makes networks, so what it needs then cannot be below /var.
-BindPaths=BASE/state/run:/run/NAME BASE/home:/srv/NAME BASE/home BASE/state
-BindPaths=BASE/home/tmp:/tmp BASE/home/tmp:/var/tmp BASE/state/shm:/dev/shm
+BindPaths=/var/lib/NAME/state/run:/run/NAME /var/lib/NAME/home:/srv/NAME /var/lib/NAME/home /var/lib/NAME/state
+BindPaths=/var/lib/NAME/home/tmp:/tmp /var/lib/NAME/home/tmp:/var/tmp /var/lib/NAME/state/shm:/dev/shm
 InaccessiblePaths=-/etc/sudoers -/etc/sudoers.d -/etc/doas.conf
 ProtectSystem=strict
-ReadWritePaths=/run/NAME /srv/NAME BASE/home BASE/state /tmp /var/tmp /dev/shm
+ReadWritePaths=/run/NAME /srv/NAME /var/lib/NAME/home /var/lib/NAME/state /tmp /var/tmp /dev/shm
 PrivateIPC=yes
 ProtectProc=invisible
 DevicePolicy=closed
@@ -77,13 +84,12 @@ KeyringMode=private
 
 [Install]
 WantedBy=multi-user.target
-"#.replace("NAME", n.name).replace("SLICE", n.slice()).replace("JOBS", n.jobs()).replace("LAUNCH", n.launch()).replace("BASE", n.base())
+"#.replace("NAME", n.name).replace("SLICE", n.slice()).replace("JOBS", n.jobs()).replace("LAUNCH", n.launch()).replace("FENCE", n.fence())
 }
 
 /// The limits of the runner and all jobs together.
 pub fn slice_text(n: Names, w: Wanted) -> str {
-    let memory = if w.memory_all { "infinity" } else { "${w.memory}" }
-    let cpu = if w.processors_all { "" } else { "CPUQuota=${std.num.max(w.processors / 10, 1)}%\n" }
+    let quota = std.num.max(w.processors / 10, 1)
     // Each job may have 2048 processes, its services too, and Podman needs some itself.
     let tasks = std.num.min(w.jobs * 4096 + 1024, 65_536)
     r#"# Written by "blood-source runner setup". All jobs together. Each one has limits of its own below these.
@@ -94,10 +100,11 @@ Description=Limits for jobs of Blood Source (NAME)
 [Slice]
 MemoryMax=MEMORY
 MemorySwapMax=0
-CPUQUOTACPUWeight=20
+CPUQuota=QUOTA%
+CPUWeight=20
 IOWeight=20
 TasksMax=TASKS
-"#.replace("NAME", n.name).replace("MEMORY", memory).replace("CPUQUOTA", cpu).replace("TASKS", "$tasks")
+"#.replace("NAME", n.name).replace("MEMORY", "${w.memory}").replace("QUOTA", "$quota").replace("TASKS", "$tasks")
 }
 
 /// Holds the groups of jobs, and nothing else. systemd cannot start a service again while groups below it hand on limits
@@ -107,6 +114,8 @@ pub fn jobs_text(n: Names) -> str {
 
 [Unit]
 Description=Processes of jobs of Blood Source (NAME)
+# When the machine goes down, jobs end before a firewall does.
+After=nftables.service firewalld.service ufw.service
 
 [Service]
 User=NAME
@@ -117,6 +126,7 @@ DelegateSubgroup=holder
 ExecStart=/bin/sh -c 'for c in cpu memory pids io; do echo +$$c > GROUP/cgroup.subtree_control; done; mkdir -p GROUP/launch && exec sleep infinity'
 OOMPolicy=continue
 TimeoutStopSec=20
+LimitCORE=0
 DevicePolicy=closed
 DeviceAllow=/dev/net/tun rw
 DeviceAllow=/dev/fuse rw
@@ -128,22 +138,60 @@ PrivateTmp=yes
 "#.replace("NAME", n.name).replace("SLICE", n.slice()).replace("GROUP", "${n.group()}/${n.jobs()}")
 }
 
-/// A disk from a file of fixed size.
-pub fn mount_text(m: Mount) -> str {
-    "# Written by \"blood-source runner setup\". All that jobs can write to, so that they cannot fill the disk of this machine.
+/// The rules, and whoever watches them. It belongs to root and is not in the slice, so it goes on when all of that stands still.
+/// `runner fence --watch` says to systemd when the rules are there, also after a reload.
+pub fn fence_unit_text(n: Names) -> str {
+    r#"# Written by "blood-source runner setup". Without this unit no job runs.
 
 [Unit]
-Description=Disk for Blood Source: ${m.directory}
+Description=Rules that keep jobs of Blood Source away from this machine (NAME)
+Documentation=https://github.com/JeffreyVdb/blood-source/blob/main/docs/RUNNERS.md
+Wants=network-online.target
+# The firewall first: loading it often removes the rules of everybody else.
+After=network-online.target nftables.service firewalld.service ufw.service JOBS
+ReloadPropagatedFrom=nftables.service firewalld.service ufw.service
+RequiresMountsFor=/var/lib/NAME/state
+StartLimitIntervalSec=0
+
+[Service]
+Type=notify-reload
+ExecStart=/var/lib/NAME/program/blood-source runner fence --watch --as-name NAME
+# Nobody looks any more, so nothing goes on until somebody does.
+ExecStopPost=/var/lib/NAME/program/blood-source runner fence --hold --as-name NAME
+TimeoutStartSec=120
+Restart=always
+RestartSec=1
+Slice=system.slice
+OOMScoreAdjust=-900
+
+# What it needs of root: rules, and files and groups of the runner. It asks for the address of the server, and answers nobody.
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_CHOWN CAP_FOWNER CAP_FSETID CAP_DAC_OVERRIDE CAP_SETFCAP
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/NAME
+ProtectHome=yes
+PrivateTmp=yes
+DevicePolicy=closed
+LimitCORE=0
+"#.replace("NAME", n.name).replace("JOBS", n.jobs())
+}
+
+/// A disk from a file of fixed size.
+pub fn mount_text(m: Mount) -> str {
+    r#"# Written by "blood-source runner setup". The runner writes here and nowhere else, so that it cannot fill the disk of this machine.
+
+[Unit]
+Description=Disk for Blood Source: DIRECTORY
 
 [Mount]
-What=${m.disk}
-Where=${m.directory}
+What=DISK
+Where=DIRECTORY
 Type=ext4
 Options=loop,nosuid,nodev,noatime
 
 [Install]
 WantedBy=multi-user.target
-"
+"#.replace("DISK", m.disk).replace("DIRECTORY", m.directory)
 }
 
 /// Podman, for this account only.
@@ -167,16 +215,24 @@ events_logger = "none"
 }
 
 /// The settings of the runner, as `bs.runner.read_config` reads them.
-pub fn config_text(n: Names, w: Wanted) -> str {
+/// `log` is what the lines of each job may take on their disk.
+pub fn config_text(n: Names, w: Wanted, log: u64) -> str {
     let share = std.num.max(w.memory / std.num.max(w.jobs, 1), 268_435_456)
     let part = std.num.max(w.processors / std.num.max(w.jobs, 1), 100)
-    let memory = if w.memory_all { "all" } else { mib_text(share) }
-    let processors = if w.processors_all { "\"all\"" } else { parts_text(part) }
-    let rest = r#"
+    r#"# The settings of this runner. docs/RUNNERS.md explains them. You may change this file: setup then leaves it as it is.
+# Afterwards: sudo systemctl restart NAME
+server = SERVER
+name = TITLE
+secret_file = "/etc/NAME/secret"
+CAFILEdirectory = "/var/lib/NAME/state/runner"
+workspaces = "/var/lib/NAME/home/runner"
+slots = SLOTS
+
 [limits]
 memory = "SHARE"
 processors = PART
 processes = 2048
+log = "LOG"
 
 [podman]
 cgroup_manager = "cgroupfs"
@@ -188,19 +244,10 @@ size = "ACTIONS"
 [caches]
 size = "CACHES"
 repository_size = "ONE"
-"#.replace("SHARE", memory).replace("PART", processors)
-        .replace("IMAGES", mib_text(w.disk / 10 * 4)).replace("ACTIONS", mib_text(w.disk / 20)).replace("CACHES", mib_text(w.disk / 5)).replace("ONE", mib_text(w.disk / 10))
-    let out = "# The settings of this runner. docs/RUNNERS.md explains them. You may change this file: setup then leaves it as it is."
-    out.push("\n# Afterwards: sudo systemctl restart ${n.name}")
-    out.push("\nserver = ${bs.system.quoted(w.server)}")
-    out.push("\nname = ${bs.system.quoted(w.title)}")
-    out.push("\nsecret_file = \"${n.secret()}\"")
-    if w.has_ca { out.push("\nca_file = \"${n.ca()}\"") }
-    out.push("\ndirectory = \"${n.state()}/runner\"")
-    out.push("\nworkspaces = \"${n.home()}/runner\"")
-    out.push("\nslots = ${w.jobs}\n")
-    out.push(rest)
-    out
+"#.replace("CAFILE", if w.has_ca { "ca_file = \"/etc/NAME/ca.pem\"\n" } else { "" }).replace("NAME", n.name).replace("SLOTS", "${w.jobs}").replace("SHARE", mib_text(share)).replace("PART", parts_text(part)).replace("LOG", mib_text(log))
+        .replace("IMAGES", mib_text(images_share(w.disk))).replace("ACTIONS", mib_text(w.disk / 20)).replace("CACHES", mib_text(w.disk / 5)).replace("ONE", mib_text(w.disk / 10))
+        // Last: what people chose must not be replaced in turn.
+        .replace("SERVER", bs.system.quoted(w.server)).replace("TITLE", bs.system.quoted(w.title))
 }
 
 priv fn mib_text(bytes: u64) -> str { "${bytes / 1_048_576}m" }

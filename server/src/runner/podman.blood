@@ -9,6 +9,8 @@ pub struct Podman {
     pub env: Vec<str>,
     /// In front of every name, and in a label of everything that this runner makes.
     pub owner: str,
+    /// Where images may come from: see policy.blood. Empty in the service, which takes none.
+    pub policy: str = "",
 }
 
 /// The labels by which things are found again.
@@ -37,7 +39,10 @@ pub fn own_environment(temporary: str) -> Vec<str> needs { std.sys.Env } {
 
 pub fn Podman.program(p: Podman, more: Vec<str>) -> Program {
     let words = p.words.clone()
-    for w in more { words.push(w.clone()) }
+    for i in 0..more.len() {
+        words.push(more[i].clone())
+        if i == 0 && p.policy != "" && (more[0] == "pull" || more[0] == "run" || more[0] == "build") { words.push("--signature-policy=${p.policy}") }
+    }
     Program { words, env: p.env.clone() }
 }
 
@@ -50,7 +55,7 @@ pub fn Podman.ask(p: Podman, more: Vec<str>, limit_ms: u64) -> Outcome needs { H
 pub fn Podman.call(p: Podman, doing: str, more: Vec<str>, limit_ms: u64) -> str needs { Host } fails { Trouble } {
     let o = p.ask(more, limit_ms)?
     if o.is_late { fail Trouble { what: "$doing: it took longer than ${limit_ms / 1000} s" } }
-    if o.code != 0 { fail Trouble { what: "$doing: ${bs.system.shortened(last_line(o.errors), 2000)}" } }
+    if o.code != 0 { fail Trouble { what: "$doing: ${last_line(o.errors)}" } }
     o.text()
 }
 
@@ -68,11 +73,13 @@ pub fn Podman.labels(p: Podman, job: u64) -> Vec<str> { ["--label=$LABEL_OWNER=$
 /// What the kind of a thing is called, how it is listed, and how it is removed.
 priv struct Kind { list: Vec<str>, remove: Vec<str> }
 
+priv fn remove_containers() -> Vec<str> { ["rm", "--force", "--volumes", "--time=0", "--ignore"] }
+
 priv fn kinds() -> Vec<Kind> {
     [
-        Kind { list: ["ps", "--all", "--format={{.Names}}"], remove: ["rm", "--force", "--volumes", "--time=0", "--ignore"] },
+        Kind { list: ["ps", "--all", "--no-trunc", "--format={{.Names}} {{.State}} {{.ID}}"], remove: remove_containers() },
         Kind { list: ["volume", "ls", "--format={{.Name}}"], remove: ["volume", "rm", "--force"] },
-        Kind { list: ["network", "ls", "--format={{.Name}}"], remove: ["network", "rm", "--force"] },
+        Kind { list: ["network", "ls", "--no-trunc", "--format={{.Name}} {{.ID}}"], remove: ["network", "rm", "--force"] },
     ]
 }
 
@@ -84,7 +91,10 @@ pub fn Podman.clean(p: Podman, job: Option<u64>, alive: Vec<u64>) -> Vec<str> ne
     // including the dash after the number so that job 1 does not keep what job 12 left.
     let begin = if job is .Some(id) { p.name(id, "") } else { "bs-${p.owner}-" }
     let keep = [p.name(id, "") for id in alive]
+    let routers: Vec<str> = []
     for kind in kinds() {
+        // Keep the rules in force if the containers could still be running.
+        if kind.list[0] == "network" && !wrong.is_empty() { continue }
         let words = kind.list.clone()
         words.push("--filter=label=$LABEL_OWNER=${p.owner}")
         if job is .Some(id) { words.push("--filter=label=$LABEL_JOB=$id") }
@@ -94,13 +104,60 @@ pub fn Podman.clean(p: Podman, job: Option<u64>, alive: Vec<u64>) -> Vec<str> ne
                 continue
             },
         }
+        let shared = false
+        // Another job can still be using the same namespace after our helper has stopped.
+        if kind.list[0] == "network" && routers.is_empty() && found != "" {
+            let running = p.call("Podman could not list running containers", ["ps", "--filter=label=$LABEL_OWNER=${p.owner}", "--format={{.Names}}"], 60_000) catch {
+                e => {
+                    wrong.push(e.what)
+                    continue
+                },
+            }
+            shared = running.trim() != ""
+        }
         let remove = kind.remove.clone()
         let count: u64 = 0
         for line in found.split("\n") {
             let name = line.trim()
             if !name.starts_with(begin) || keep.any({ prefix => name.starts_with(prefix) }) { continue }
-            remove.push(name.clone())
+            if kind.list[0] == "ps" {
+                let parts = name.split(" ")
+                // Keep the helper until the rules are gone. Unshare after the last container would create a
+                // new namespace, which Podman 4.9 cannot mount again when the service restarts.
+                if parts[0].ends_with("-router") && parts.len() == 3 && parts[1] == "running" {
+                    routers.push(parts[2].clone())
+                    continue
+                }
+                remove.push(parts[0].clone())
+            } else if kind.list[0] == "network" {
+                let parts = name.split(" ")
+                if parts.len() != 2 || !network_id(parts[1]) {
+                    wrong.push("Podman did not name the network to remove")
+                    continue
+                }
+                // While it is still known to Podman we can find its chains again after a crash.
+                if !routers.is_empty() || shared {
+                    if (try p.drop_rules(parts[1])) is .Err(e) {
+                        wrong.push(e.what)
+                        continue
+                    }
+                }
+                remove.push(parts[1].clone())
+            } else { remove.push(name.clone()) }
             count += 1
+        }
+        // Remove the helpers as containers too. On Podman 4.9 forcing the network away first can leave
+        // their storage behind and interrupt name service on the other networks.
+        if kind.list[0] == "network" && !routers.is_empty() {
+            if !wrong.is_empty() { continue }
+            let stop = remove_containers()
+            stop.append_cloned(routers)
+            let _ = p.call("Podman could not remove the network helpers", stop, 120_000) catch {
+                e => {
+                    wrong.push(e.what)
+                    continue
+                },
+            }
         }
         if count == 0 { continue }
         let _ = p.call("Podman could not remove what is left", remove, 120_000) catch {
@@ -111,16 +168,40 @@ pub fn Podman.clean(p: Podman, job: Option<u64>, alive: Vec<u64>) -> Vec<str> ne
         }
     }
     // Secrets have no filter for labels in every version, but the names are ours.
-    let secrets = p.call("Podman could not list secrets", ["secret", "ls", "--format={{.Name}}"], 60_000) ?? ""
+    let secrets = p.call("Podman could not list secrets", ["secret", "ls", "--format={{.Name}}"], 60_000) catch {
+        e => {
+            wrong.push(e.what)
+            ""
+        },
+    }
     for name in secrets.split("\n") {
         let one = name.trim()
         if !one.starts_with(begin) || keep.any({ prefix => one.starts_with(prefix) }) { continue }
-        let _ = p.call("Podman could not remove a secret", ["secret", "rm", one.clone()], 60_000) ?? ""
+        let _ = p.call("Podman could not remove a secret", ["secret", "rm", one.clone()], 60_000) catch {
+            e => {
+                wrong.push(e.what)
+                continue
+            },
+        }
     }
+    for what in p.clean_builds(job, alive) { wrong.push(what.clone()) }
     wrong
 }
 
-/// The arguments that hold a container to its limits. A bound of 0 leaves that resource uncapped unless the workflow asks for one.
+priv fn network_id(text: str) -> bool { text.len() == 64 && is_hex(text) }
+
+/// A job can have ended before it installed its rules.
+/// Add and delete together so either case is harmless, also on versions of nft without destroy.
+priv fn Podman.drop_rules(p: Podman, id: str) needs { Host } fails { Trouble } {
+    let rules: Vec<str> = ["add table inet blood_source_jobs"]
+    for prefix in ["net", "host"] {
+        let chain = "inet blood_source_jobs ${prefix}_$id"
+        rules.append_cloned(["add chain $chain", "flush chain $chain", "delete chain $chain"])
+    }
+    let _ = p.call("The rules of the network could not be removed", ["unshare", "--rootless-netns", "nft", std.text.join(rules, "\n")], 60_000)?
+}
+
+/// The arguments that hold a container to its limits.
 pub fn limits_of(b: Bounds, w: Wishes) -> Vec<str> {
     let out: Vec<str> = []
     let memory: Option<u64> = if b.memory > 0 { .Some(std.num.min(w.memory ?? b.memory, b.memory)) } else { w.memory }
@@ -140,25 +221,40 @@ pub fn limits_of(b: Bounds, w: Wishes) -> Vec<str> {
     out
 }
 
-/// Which limits this machine cannot hold a container to.
+/// Check the network backend and say which limits this machine cannot hold a container to.
 pub fn Podman.missing_limits(p: Podman) -> Vec<str> needs { Host } fails { Trouble } {
-    let found = p.call("Podman does not work", ["info", "--format={{json .Host.CgroupControllers}} {{.Host.CgroupsVersion}}"], 120_000)?
+    let found = p.call("Podman does not work", ["info", "--format={{.Host.Security.Rootless}} {{.Host.NetworkBackend}} {{json .Host.CgroupControllers}}"], 120_000)?
+    if !found.starts_with("true netavark ") { fail Trouble { what: "Keeping the networks of jobs apart needs rootless Podman with netavark." } }
     let out: Vec<str> = []
     for (controller, limit) in [("memory", "memory"), ("cpu", "processors"), ("pids", "processes")] { if !found.contains("\"$controller\"") { out.push(limit.clone()) } }
     out
 }
 
+/// The control group of a container that runs.
+pub fn Podman.group_of(p: Podman, container: str) -> Option<str> needs { Host } fails { Trouble } {
+    let pid = p.call("The container cannot be looked at", ["inspect", "--type=container", "--format={{.State.Pid}}", container.clone()], 60_000)?.trim().clone()
+    let text: Option<str> = if only(pid, "") && pid != "0" { try std.sys.Fs.read_text("/proc/$pid/cgroup") } else { .None }
+    let at = (text ?? return .None).trim().clone()
+    // slice: behind the three characters that are there.
+    if at.starts_with("0::/") { .Some(at[3..at.len()].clone()) } else { .Some("") }
+}
+
 /// Whether the system really holds a container to its limits. Podman says nothing when it cannot set them, and `info` can name
-/// limits that then have no effect.
-pub fn Podman.is_held(p: Podman, container: str, b: Bounds) -> bool needs { Host } fails { Trouble } {
-    let pid = p.call("The container of the job cannot be looked at", ["inspect", "--type=container", "--format={{.State.Pid}}", container.clone()], 60_000)?.trim().clone()
-    let text: Option<str> = if only(pid, "") { try std.sys.Fs.read_text("/proc/$pid/cgroup") } else { .None }
-    let at = (text ?? "").trim().clone()
-    if !at.starts_with("0::/") { return false }
-    // slice: behind the four characters that are there.
-    let path = at[4..at.len()].clone()
-    if b.memory > 0 && !is_below(path, "memory.max", b.memory) { return false }
-    is_below(path, "pids.max", b.processes)
+/// limits that then have no effect. `None` if the container does not run.
+pub fn Podman.is_held(p: Podman, container: str, b: Bounds) -> Option<bool> needs { Host } fails { Trouble } {
+    let path = p.group_of(container)? ?? return .None
+    for (file, most) in [("memory.max", b.memory), ("pids.max", b.processes), ("cpu.max", b.processors)] { if most > 0 && !is_below(path, file, most) { return .Some(false) } }
+    .Some(true)
+}
+
+/// What a file of a control group says. Of processors it is two numbers, a time and how long that is for, and here thousandths.
+pub fn limit_in(text: str) -> Option<u64> {
+    let parts = text.trim().split(" ")
+    let first: u64 = std.num.parse_u64(parts[0]) ?? return .None
+    if parts.len() < 2 { return .Some(first) }
+    let second: u64 = std.num.parse_u64(parts[1]) ?? return .None
+    if second == 0 { return .None }
+    .Some((first.checked_mul(1000) ?? return .None) / second)
 }
 
 /// Whether the group, or one around it, has a limit in `file` that is at most `most`.
@@ -166,7 +262,7 @@ priv fn is_below(path: str, file: str, most: u64) -> bool needs { Host } {
     let group = path.clone()
     while group != "" {
         let text: Option<str> = try std.sys.Fs.read_text("/sys/fs/cgroup/$group/$file")
-        let limit: Option<u64> = try std.num.parse_u64((text ?? "").trim().clone())
+        let limit = limit_in(text ?? "")
         if limit is .Some(n) && n <= most { return true }
         let up = group.rfind("/") ?? 0
         // slice: before a slash that was found.

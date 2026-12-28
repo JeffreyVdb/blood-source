@@ -12,6 +12,7 @@ import concurrent.futures
 import fcntl
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -25,7 +26,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(1, str(Path(__file__).resolve().parents[1]))
 import waiting  # noqa: E402
-from fake_server import FORWARD, SECRET, FakeServer, bridge  # noqa: E402
+from fake_server import FORWARD, SECRET, FakeServer, Registry, bridge  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 BINARY = ROOT / "build" / "blood-source"
@@ -50,8 +51,7 @@ WORLD = None
 
 
 def storage():
-    out = [f"--root={WORLD.store / 'root'}", f"--runroot={WORLD.store / 'run'}"]
-    return out + ["--cgroup-manager=cgroupfs"] if WORLD.cgroupfs else out
+    return [f"--root={WORLD.store / 'root'}", f"--runroot={WORLD.store / 'run'}"]
 
 
 def podman(*words, check=True, text=None):
@@ -67,6 +67,11 @@ class World:
     def __init__(self):
         self.temporary = Path(tempfile.mkdtemp(prefix="bs-runner."))
         self.store = Path(STORE) if STORE else self.temporary / "store"
+        # Concurrent jobs sync Podman's database many times before the first step. Put just the disposable
+        # store on the user's runtime filesystem when it has room for both images and their builds.
+        runtime = os.environ.get("XDG_RUNTIME_DIR")
+        if not STORE and runtime and os.access(runtime, os.W_OK) and shutil.disk_usage(runtime).free >= 3 * 2**30:
+            self.store = Path(tempfile.mkdtemp(prefix="bs-store.", dir=runtime))
         self.store.mkdir(exist_ok=True)
         # The end removes every container in it, also those of somebody who uses the same one.
         self.lock = open(self.store / "lock", "a")
@@ -80,7 +85,6 @@ class World:
             self.lock.write(Path(suite).name)
             self.lock.flush()
             (Path(suite) / "store").symlink_to(self.store.resolve())
-        self.cgroupfs = False
         self.missing = []
 
     def prepare(self):
@@ -97,6 +101,10 @@ class World:
         if not self.missing and podman("run", "--rm", "--memory=100m", "--entrypoint=cat", SMALL_IMAGE, "/sys/fs/cgroup/memory.max", check=False) != "104857600":
             self.missing = ["everything"]
 
+        # What a registry would have, for tests that fetch.
+        self.image = self.temporary / "image"
+        podman("save", "--format=oci-dir", f"--output={self.image}", "localhost/test-alpine")
+
         self.actions = self.store / "actions"
         for name, commit in ACTIONS.items():
             place = self.actions / name
@@ -106,8 +114,39 @@ class World:
 
     def end(self):
         podman("rm", "--all", "--force", "--time=0", check=False)
-        subprocess.run([PODMAN, *storage(), "unshare", "rm", "-rf", str(self.temporary)], capture_output=True)
-        shutil.rmtree(self.temporary, ignore_errors=True)
+        paths = [self.temporary]
+        if not STORE and self.store.parent != self.temporary:
+            paths.append(self.store)
+        subprocess.run([PODMAN, *storage(), "unshare", "rm", "-rf", *paths], capture_output=True)
+        for path in paths:
+            shutil.rmtree(path, ignore_errors=True)
+
+
+def read(path):
+    """What is in a file, or nothing if it went meanwhile."""
+    try:
+        return path.read_bytes().decode(errors="replace")
+    except OSError:
+        return ""
+
+
+def processes_with(word):
+    """The shells that have this in their words, in containers too."""
+    return [int(p.parent.name) for p in Path("/proc").glob("[0-9]*/cmdline") if (said := read(p)).startswith("/bin/sh\0") and word in said]
+
+
+def limits_of(pid):
+    """What holds a process: the smallest number that any of its control groups has."""
+    out = {}
+    place = Path("/sys/fs/cgroup" + read(Path(f"/proc/{pid}/cgroup")).strip()[3:])
+    while place != Path("/sys/fs/cgroup"):
+        for name in ("memory.max", "pids.max", "cpu.max"):
+            words = read(place / name).split()
+            if words and words[0] != "max":
+                number = int(words[0]) / int(words[1]) if name == "cpu.max" else int(words[0])
+                out[name] = min(number, out.get(name, number))
+        place = place.parent
+    return out
 
 
 def step(run, **more):
@@ -138,7 +177,17 @@ class Runner:
         self.data = self.directory / "data"
         self.config = self.directory / "runner.toml"
         (self.directory / "secret").write_text(settings.get("secret", SECRET) + "\n")
-        manager = 'cgroup_manager = "cgroupfs"\n' if WORLD.cgroupfs else ""
+        # Podman itself, which first writes down what it was called with.
+        program = self.directory / "podman"
+        registry = settings.get("registry")
+        (self.directory / "registries.conf").write_text(f'[[registry]]\nlocation = "{registry}"\ninsecure = true\n' if registry else "")
+        program.write_text(f"""#!/bin/sh
+printf '%s\\n' "$@" >> '{self.directory}/words'
+case " $* " in *' rm --force '*) if [ -e '{self.directory}/stuck' ]; then date +%s.%N >> '{self.directory}/refused'; echo 'it is stuck' >&2; exit 1; fi;; esac
+export CONTAINERS_REGISTRIES_CONF='{self.directory}/registries.conf'
+exec '{PODMAN}' "$@"
+""")
+        program.chmod(0o755)
         self.config.write_text(f'''name = "bench"
 server = "{server.url}"
 secret_file = "{self.directory}/secret"
@@ -150,12 +199,14 @@ small = "localhost/test-alpine"
 node = "localhost/test-node"
 [limits]
 memory = "1g"
+{settings.get("limits", "")}
 enforce = {"false" if WORLD.missing else "true"}
 [podman]
-program = "{PODMAN}"
+program = "{program}"
+{settings.get("podman", "")}
 root = "{WORLD.store / 'root'}"
 runroot = "{WORLD.store / 'run'}"
-{manager}[actions]
+[actions]
 default_url = "{settings.get("actions_url", server.url)}"
 {settings.get("tables", "")}''')
         self.log = open(self.directory / "log", "ab")
@@ -168,6 +219,10 @@ default_url = "{settings.get("actions_url", server.url)}"
 
     def said(self):
         return (self.directory / "log").read_text(errors="replace")
+
+    def words(self):
+        """Everything that Podman was called with, which others on the machine can see."""
+        return (self.directory / "words").read_text(errors="replace")
 
     def stop(self, how=signal.SIGTERM):
         if self.process.poll() is None:
@@ -191,7 +246,10 @@ default_url = "{settings.get("actions_url", server.url)}"
     def end(self):
         self.stop(signal.SIGKILL)
         for pid in self.job_processes().values():
-            os.kill(pid, signal.SIGKILL)
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass  # The job finished between reading /proc and sending the signal.
         self.log.close()
 
     def identity(self):
@@ -201,6 +259,9 @@ default_url = "{settings.get("actions_url", server.url)}"
         """Everything in Podman that belongs to this runner."""
         label = f"label=org.blood-source.runner={self.identity()}"
         found = [podman("ps", "--all", "--quiet", "--filter", label), podman("volume", "ls", "--quiet", "--filter", label), podman("network", "ls", "--quiet", "--filter", label)]
+        found.append(podman("images", "--all", "--quiet", "--filter", label))
+        # Containers of builds have no labels.
+        found += [str(f.parents[1].name) for f in (WORLD.store / "root").glob("*-containers/*/userdata/buildah.json") if f'"bs-{self.identity()}-' in read(f)]
         found += [s for s in podman("secret", "ls", "--format={{.Name}}").split() if s.startswith(f"bs-{self.identity()}-")]
         return [f for f in found if f]
 
@@ -214,14 +275,14 @@ default_url = "{settings.get("actions_url", server.url)}"
 
 
 class Case(unittest.TestCase):
-    slots, extra, tables = 2, "", ""
+    slots, extra, tables, settings = 2, "", "", {}
     WAIT = "while [ ! -f /workspace/go ]; do sleep 0.1; done"
 
     def setUp(self):
         self.directory = Path(tempfile.mkdtemp(dir=WORLD.temporary))
         self.server = FakeServer(self.directory / "git")
         self.addCleanup(self.server.close)
-        self.runner = Runner(self.server, self.directory / "runner", slots=self.slots, extra=self.extra, tables=self.tables)
+        self.runner = Runner(self.server, self.directory / "runner", slots=self.slots, extra=self.extra, tables=self.tables, **self.settings)
         self.addCleanup(self.runner.end)
 
     def running(self, steps, **more):
@@ -322,6 +383,40 @@ class Steps(Case):
         self.assertEqual(job.end["outputs"], {"fine": "yes"})
         self.assertNotIn(job.token, everything)
 
+    def test_secrets_with_short_lines(self):
+        """Lines of one or two characters are hidden where they stand alone, and as a whole. Elsewhere they are no secret."""
+        job = self.do([step('echo "$S"; echo "a7 is a word"; echo "it is $S"; printf %s "$S" | tr -d "\\n"; echo', env={"S": "${{ secrets.S }}"})], secrets={"S": "a7\nb8\nc9\nd0"})
+        lines = job.text().splitlines()
+        self.assertEqual([one for one in lines if one in ("a7", "b8", "c9", "d0")], [], job.text())
+        self.assertIn("a7 is a word", lines)
+        for whole in ("a7b8c9d0", "a7 b8 c9 d0"):
+            self.assertNotIn(whole, json.dumps([job.lines, job.steps, job.end]))
+
+    def test_more_secrets_than_can_be_hidden(self):
+        """The job does not begin, and says why. This is close to the most that a server gives a job."""
+        import hashlib
+        large = "\n".join(hashlib.sha256(str(i).encode()).hexdigest()[:11] for i in range(1_100_000))
+        job = self.do([step("echo never")], result="failure", secrets={"SMALL": "the-small-one", "LARGE": large})
+        self.assertIn("more secrets than the runner can hide", job.text())
+        self.assertIn("more secrets than the runner can hide", job.end["reason"])
+        self.assertNotIn("\nnever", job.text())
+        self.assertEqual([(s["name"], s["result"]) for _, s in sorted(job.steps.items())], [("Set up job", "failure"), ("Complete job", "success")])
+        everything = json.dumps([job.lines, job.steps, job.end])
+        for word in ("the-small-one", large[:11], job.token):
+            self.assertNotIn(word, everything)
+        self.assertNotIn("\nrun\n", self.runner.words())
+        self.assert_clean()
+
+    def test_more_masks_than_there_is_room_for(self):
+        """What a job wants hidden is hidden, or the job ends. Nothing later runs, whatever its condition is."""
+        job = self.do([step("seq 1 300000 | sed 's/^/::add-mask::own-word-/'; echo own-word-300000", **{"continue-on-error": True}),
+                       step("echo later", **{"if": "always()"})], result="failure", secrets={"S": "deep-secret"})
+        self.assertIn("::add-mask::", job.end["reason"] + job.text())
+        self.assertNotIn("own-word-", job.text().split("##[endgroup]", 1)[1])
+        self.assertNotIn("\nlater", job.text())
+        self.assertEqual(job.steps[2]["result"], "skipped")
+        self.assert_clean()
+
     def test_annotations_and_commands(self):
         job = self.do([step("""
             echo "::group::Things"; echo inside; echo "::endgroup::"
@@ -363,6 +458,16 @@ class Steps(Case):
         self.assertIn(f"hash={both} none=[]", job.text())
         self.assertIn("Prune the trees", job.text())
 
+    def test_hash_files_has_an_end(self):
+        """A file with holes is as long as it says, whatever room it takes."""
+        job = self.do([step("truncate -s 900G large.lock"), step("echo ${{ hashFiles('*.lock') }}"), step("echo never")], result="failure")
+        self.assertIn("hashFiles", job.text())
+        self.assertEqual([job.steps[i]["result"] for i in (2, 3)], ["failure", "skipped"])
+        # No machine reads this in the time of the step.
+        job = self.do([step("truncate -s 7G large.lock"), step("echo ${{ hashFiles('*.lock') }}", **{"timeout-minutes": "0.001"}), step("echo never")], result="failure")
+        self.assertIn("took longer than it may", job.text())
+        self.assert_clean()
+
     def test_mistakes_in_the_job_are_sentences(self):
         self.assertIn("nothere", self.do([step("echo ${{ nothere.x }}")], result="failure").text())
         self.assertIn("own/name@v1", self.do([{"uses": "nonsense"}], result="failure").text().replace("owner", "own"))
@@ -384,6 +489,19 @@ class Steps(Case):
         self.assertEqual([line[1] for line in job.lines[first:first + job.steps[1]["lines"]]], [1] * job.steps[1]["lines"])
 
 
+class SmallLogs(Case):
+    settings = {"limits": 'log = "300k"'}
+
+    def test_the_limit_is_what_is_written(self):
+        """A line of control characters takes six times as much on the disk as in the container."""
+        for sign in ("x", "\\001"):
+            job = self.do([step(f"head -c 700000 /dev/zero | tr '\\0' '{sign}' | fold -w 1000; echo never"), step("exit 0")])
+            written = sum(len(json.dumps(line, separators=(",", ":"))) for line in job.lines)
+            self.assertIn("The log has reached its largest size", job.text())
+            self.assertGreater(written, 250_000)
+            self.assertLess(written, 310_000)
+
+
 class Containers(Case):
     def test_own_container_with_options(self):
         job = self.do([step('echo "$WHO $OPT"; hostname; id -u; ls -d /cache; cat /sys/fs/cgroup/memory.max; touch f && echo wrote; stat -c "owner %u" . ..')], body={
@@ -401,6 +519,38 @@ class Containers(Case):
         self.assertIn("\n23\n23\n18080", job.text())
         self.assertNotIn("well-of-water", job.text())
         self.assert_clean()
+
+    def test_no_secret_in_the_words_of_podman(self):
+        """Everybody on the machine can read them. Each of these fails, and says where the secret belongs."""
+        secret = "deep-secret-word"
+        image = "localhost/test-alpine"
+        both = {"secrets": {"S": secret}, "result": "failure"}
+        said = [self.do([step("echo never")], body=body, **both).text() for body in (
+            {"services": {"db": {"image": image, "entrypoint": ["sh", "${{ secrets.S }}"]}}},
+            {"services": {"db": {"image": image, "entrypoint": ["sh"], "cmd": ["-c", "echo ${{ secrets.S }}"]}}},
+            {"services": {"db": {"image": image, "options": "--health-cmd 'test ${{ secrets.S }}'"}}},
+            {"services": {"db": {"image": "localhost/${{ secrets.S }}"}}},
+            {"services": {secret: {"image": image}}},
+            {"services": {"db": {"image": image, "env": {secret: "x"}}}},
+            {"container": {"image": image, "options": "--hostname ${{ secrets.S }}"}},
+            {"container": {"image": image, "volumes": ["${{ secrets.S }}:/x"]}},
+        )]
+        for i, text in enumerate(said):
+            with self.subTest(i):
+                self.assertIn("There is a secret in", text)
+                self.assertNotIn("\nnever", text)
+                self.assertNotRegex(text, "deep.secret.word")
+        # Everything of a step goes another way, so nothing is wrong with these.
+        self.do([step("echo done", env={secret: "x"}), {"uses": f"docker://{image}", "env": {secret: "x"}, "with": {"args": "echo ${{ secrets.S }}"}}], body={"container": {"image": image, "env": {secret: "x"}}}, secrets={"S": secret})
+        self.assertNotRegex(self.runner.words(), "deep.secret.word")
+        self.assert_clean()
+
+    def test_what_is_ours_is_not_covered(self):
+        """However many slashes a path has."""
+        for more in ({"options": "--tmpfs //blood-source/files"}, {"options": "--tmpfs ///blood-source//room"}, {"options": "--workdir //proc"}, {"volumes": ["kept://blood-source/room"]}):
+            job = self.do([step("echo never")], result="failure", body={"container": {"image": "localhost/test-alpine", **more}})
+            self.assertRegex(job.text(), "is no value for the option|is no volume")
+            self.assertNotIn("\nnever", job.text())
 
     def test_a_service_that_ends(self):
         job = self.do([step("echo never")], result="failure", body={"services": {"db": {"image": "localhost/test-alpine", "entrypoint": ["sh"], "cmd": ["-c", "echo no password set; exit 1"]}}})
@@ -486,7 +636,7 @@ runs:
         for path in ("/bin/busybox", loader):
             read = subprocess.run([PODMAN, *storage(), "run", "--rm", "localhost/test-alpine", "cat", path], capture_output=True, check=True)
             out["root" + path] = (read.stdout, 0o755)
-        for name in ("sh", "touch", "pwd", "echo"):
+        for name in ("sh", "touch", "pwd", "echo", "sleep", "cat"):
             out["root/bin/" + name] = ("busybox", "link")
         return out
 
@@ -499,6 +649,87 @@ runs:
                        {"uses": "docker://localhost/test-alpine", "with": {"entrypoint": "/bin/echo", "args": "straight 'from an' image"}}])
         for wanted in ("args 2 docker / two words / docker-env / docker", "\nmade\ndocker", "straight from an image"):
             self.assertIn(wanted, job.text())
+        self.assert_clean()
+
+    def box(self, name, dockerfile):
+        """An action with this Dockerfile, beside the files of a small system."""
+        self.server.add_repository(name, {
+            "action.yml": "runs: {using: docker, image: Dockerfile, entrypoint: /bin/echo, args: [it ran]}", **self.small_system(), "Dockerfile": dockerfile})
+        return {"uses": name + "@v1"}
+
+    # Two stages, so that one of them stays without a name, and a RUN that goes on until somebody ends it.
+    STAGES = "FROM scratch AS one\nCOPY root /\nRUN touch /one\nFROM scratch\nCOPY --from=one / /\n"
+    ENDLESS = STAGES + "RUN : %s; while true; do sleep 0.2; done\n"
+
+    def building(self, word):
+        """A job whose build is at a RUN that does not end, and the process of that."""
+        job = self.server.add(given([self.box("tools/" + word, self.ENDLESS % word), step("echo never")]))
+        if not self.server.wait(lambda: job.end is not None or processes_with(word), 90) or job.end:
+            self.fail(job.text() + self.runner.said())
+        return job, processes_with(word)[0]
+
+    def assert_nothing_built(self, word):
+        self.assert_clean()
+        self.assertEqual(processes_with(word), [])
+        units = subprocess.run(["systemctl", "--user", "list-units", "--all", "--plain", "--no-legend", f"bs_{self.runner.identity()}_*"], capture_output=True, text=True)
+        self.assertEqual(units.stdout, "")
+        self.assertEqual(list(Path("/sys/fs/cgroup").glob(f"**/bs-{self.runner.identity()}-*")), [])
+
+    def test_builds_that_end(self):
+        self.assertIn("it ran", self.do([self.box("tools/good", self.STAGES + "RUN touch /two\n")]).text())
+        self.assert_clean()
+        self.do([self.box("tools/bad", self.STAGES + "RUN echo it broke; exit 3\n")], result="failure")
+        self.assert_clean()
+
+    def test_a_build_that_is_cancelled(self):
+        word = f"cancelled{self.server.port}"
+        job, pid = self.building(word)
+        if not WORLD.missing:
+            self.assertEqual(limits_of(pid)["memory.max"], 1 << 30)
+            self.assertEqual(limits_of(pid)["pids.max"], 2048)
+            self.assertIn("cpu.max", limits_of(pid))
+        job.cancel = True
+        self.done(job)
+        self.assertEqual(job.end["result"], "cancelled")
+        self.assert_nothing_built(word)
+
+    def test_a_build_whose_job_is_killed(self):
+        word = f"killed{self.server.port}"
+        job, _ = self.building(word)
+        os.kill(self.runner.job_processes()[job.id], signal.SIGKILL)
+        self.done(job)
+        self.assertEqual(job.end["reason"], "lost")
+        self.assert_nothing_built(word)
+
+    def test_a_build_when_the_machine_goes_down(self):
+        word = f"down{self.server.port}"
+        job, _ = self.building(word)
+        self.runner.stop(signal.SIGKILL)
+        os.kill(self.runner.job_processes()[job.id], signal.SIGKILL)
+        self.runner.start()
+        self.done(job)
+        self.assertEqual(job.end["reason"], "lost")
+        self.assert_nothing_built(word)
+
+    def test_images_come_from_registries_only(self):
+        """Whatever way a Dockerfile takes to name something of the machine."""
+        archive = self.directory / "image.tar"
+        podman("save", "--format=oci-archive", f"--output={archive}", "localhost/test-alpine")
+        archive.chmod(0o644)
+        for i, dockerfile in enumerate((
+            f"ARG KIND=oci\nARG FULL=${{KIND}}-archive\nFROM ${{FULL}}:{archive}\n",
+            f"ARG KIND=oci\nFROM ${{KIND}}:{WORLD.image}\n",
+            f"FROM scratch\nARG KIND=oci\nCOPY --from=${{KIND}}-archive:{archive} / /\n",
+            f"FROM scratch\nCOPY root /\nARG KIND=oci\nRUN --mount=type=bind,from=${{KIND}}-archive:{archive},target=/mnt touch /x\n",
+            f"FROM oci-archive:{archive}\n",
+            "ARG WHERE=containers-storage\nFROM ${WHERE}:localhost/test-alpine\n",
+        )):
+            with self.subTest(i):
+                job = self.do([self.box(f"tools/local{i}", dockerfile), step("echo never")], result="failure")
+                self.assertNotIn("it ran", job.text())
+        for i, line in enumerate(("RUN --network=host touch /x", "RUN --mount=type=tmpfs,target=/x \\\n # a comment\n --network=host touch /x")):
+            job = self.do([self.box(f"tools/network{i}", self.STAGES + line + "\n")], result="failure")
+            self.assertIn("asks for another network", job.text())
         self.assert_clean()
 
     def test_action_in_the_workspace(self):
@@ -519,6 +750,108 @@ runs:
             "action.yml": ("/etc/hostname", "link"), ".gitattributes": "* filter=evil\n", ".gitmodules": '[submodule "x"]\npath = x\nurl = ext::sh -c touch% /tmp/bad\n', "link": ("/", "link")})
         job = self.do([{"uses": "tools/evil@v1"}], result="failure")
         self.assertIn("There is no action.yml", job.text())
+
+
+class BuildsInFiles(Actions):
+    """Podman can make control groups through systemd or by itself. A runner after `runner setup` does the second."""
+    settings = {"podman": 'cgroup_manager = "cgroupfs"'}
+
+
+for name in [n for n in dir(Actions) if n.startswith("test_") and "build" not in n]:
+    setattr(BuildsInFiles, name, None)
+
+
+class Room(Case):
+    """Images are fetched, and go when they are not needed: here always, since they may take nothing."""
+    settings = {"podman": 'images_size = "1"'}
+
+    def setUp(self):
+        self.registry = Registry(WORLD.image)
+        self.addCleanup(self.registry.close)
+        self.settings = {**self.settings, "registry": self.registry.address}
+        super().setUp()
+
+    def image(self, name):
+        return f"{self.registry.address}/fruit/{name}:1"
+
+    def has(self, name):
+        return subprocess.run([PODMAN, *storage(), "image", "exists", self.image(name)]).returncode == 0
+
+    def wait_until_gone(self, name):
+        self.assertTrue(self.server.wait(lambda: not self.has(name), 60), self.runner.said())
+
+    def test_room_is_made_while_a_job_runs(self):
+        self.do([step("echo done")], body={"container": {"image": self.image("old")}})
+        self.server.add_repository("tools/fruit", {
+            "action.yml": "runs: {using: docker, image: Dockerfile, args: [it ran]}",
+            "Dockerfile": f"ARG WHAT=base\nFROM {self.registry.address}/fruit/${{WHAT}}:1 AS one\nRUN touch /one\nFROM {self.image('second')}\nCOPY --from=one /one /one\nCOPY --from={self.image('third')} /etc/hostname /three\nENTRYPOINT [\"/bin/echo\"]\n"})
+        self.assertIn("it ran", self.do([{"uses": "tools/fruit@v1"}]).text())
+        old = ("old", "base", "second", "third")
+        self.assertEqual([self.has(name) for name in old], [True] * 4)
+        job = self.running([step(f"echo now; {self.WAIT}"), {"uses": f"docker://{self.image('needed')}", "with": {"args": "echo still here"}}], body={"container": {"image": self.image("needed")}})
+        # It looks right when it starts, and then from time to time.
+        self.runner.stop()
+        self.runner.start()
+        for name in old:
+            self.wait_until_gone(name)
+        self.assertTrue(self.has("needed"))
+        self.let_go(job)
+        self.assertEqual(self.done(job).end["result"], "success", job.text())
+        self.assertIn("still here", job.text())
+        self.runner.stop()
+        self.runner.start()
+        self.wait_until_gone("needed")
+        self.assert_clean()
+
+
+class CleaningUp(Case):
+    """What a job leaves when Podman cannot remove it, and the room that is kept for removing things."""
+    slots = 1
+
+    def test_a_job_keeps_its_place_until_all_of_it_is_gone(self):
+        job = self.running([step(f"echo now; {self.WAIT}")])
+        # From here on Podman removes nothing. The disk has room all the time.
+        stuck = self.runner.directory / "stuck"
+        stuck.touch()
+        later = self.server.add(given([step("echo later")]))
+        self.let_go(job)
+        self.assertEqual(self.done(job).end["result"], "success", job.text())
+        why = f"Job {job.id} is over and keeps its place"
+        self.assertTrue(self.server.wait(lambda: self.runner.said().count(why) >= 3, 180), self.runner.said())
+        self.assertIn("it is stuck", self.runner.said())
+        self.assertTrue((self.runner.data / "jobs" / str(job.id) / "job.json").exists())
+        self.assertNotEqual(self.runner.left(), [])
+        self.assertEqual(later.starts, 0, "it began although the only place is taken")
+        # The second try comes at once, the third after a rest that begins when the second is over.
+        times = [float(t) for t in (self.runner.directory / "refused").read_text().split()]
+        self.assertGreaterEqual(max(b - a for a, b in zip(times, times[1:])), 5)
+        stuck.unlink()
+        self.assertEqual(self.done(later).end["result"], "success", later.text())
+        self.assert_clean()
+
+    def test_a_reserve_that_holds_nothing_is_made_again(self):
+        reserve, size = self.runner.data / "reserve", 128 << 20
+
+        def holds():
+            try:
+                found = reserve.stat()
+            except FileNotFoundError:
+                return -1
+            return found.st_blocks * 512 if found.st_size == size else -1
+
+        self.assertTrue(self.server.wait(lambda: holds() >= size, 60), self.runner.said())
+        self.runner.stop()
+        for part in (0, size // 2):
+            with self.subTest(part=part):
+                reserve.unlink()
+                with open(reserve, "wb") as f:
+                    if part:
+                        os.posix_fallocate(f.fileno(), 0, part)
+                    f.truncate(size)
+                self.assertLess(holds(), size)
+                self.runner.start()
+                self.assertTrue(self.server.wait(lambda: holds() >= size, 60), f"{holds()} bytes\n{self.runner.said()}")
+                self.runner.stop()
 
 
 class Ends(Case):
@@ -590,15 +923,59 @@ class Crashes(Ends):
         owner = self.runner.identity()
         left = f"bs-{owner}-12-old"
         podman("volume", "create", f"--label=org.blood-source.runner={owner}", "--label=org.blood-source.job=12", left)
+        # An image without a name, as a build leaves it.
+        image = podman("build", "--quiet", f"--label=org.blood-source.runner={owner}", "--label=org.blood-source.job=12", "--file=-", text="FROM scratch\nENV WHO=left\n")
         self.runner.start()
         self.assertTrue(self.server.wait(lambda: self.runner.said().count("The runner is ready") == 2, 60), self.runner.said())
         self.assertNotIn(left, "\n".join(self.runner.left()).splitlines())
+        self.assertNotEqual(subprocess.run([PODMAN, *storage(), "image", "exists", image]).returncode, 0)
         for job in jobs:
             self.let_go(job)
         for job in jobs:
             self.done(job)
             self.assertEqual(job.end["result"], "success", job.text())
             self.assert_counted(job)
+        self.assert_clean()
+
+    def test_jobs_do_not_reach_each_other(self):
+        # One hears itself, the other hears its service by name. Each then tries the other's listener by address.
+        hears = f"nc -lk -p 18888 -e echo heard & until nc -w2 $(hostname -i) 18888 </dev/null; do sleep 0.1; done; echo at $(hostname -i); echo now; {self.WAIT}"
+        dns = 'nslookup -type=A peer "$dns" && echo udp-open; nc -w3 "$dns" 53 </dev/null && echo tcp-open; true'
+        one = self.running([step(hears + "; nc -w3 $(cat /workspace/peer) 18888 </dev/null || echo refused; dns=$(cat /workspace/dns); " + dns)])
+        address = re.search(r"^at ([0-9.]+)$", one.text(), re.MULTILINE)[1]
+        service = {"image": "localhost/test-alpine", "entrypoint": ["nc"], "cmd": ["-lk", "-p", "18888", "-e", "hostname", "-i"],
+                   "options": "--health-cmd 'nc -w2 localhost 18888 </dev/null'"}
+        resolver = """dns=$(awk '/^nameserver /{print $2; exit}' /etc/resolv.conf); echo dns "$dns" """
+        other = self.running([step(f"nc -w2 peer 18888 </dev/null; nc -w3 {address} 18888 </dev/null || echo refused; {resolver}; {dns}; echo now; {self.WAIT}")],
+                             body={"services": {"peer": service}})
+        peer = re.search(r"^([0-9.]+)$", other.text(), re.MULTILINE)[1]
+        # Netavark 1.4 removes a shared rule when the last container of a third network goes away.
+        third = f"third-{self.server.port}"
+        podman("network", "create", "--opt=isolate=true", third)
+        try:
+            podman("run", "--rm", f"--network={third}", "localhost/test-alpine", "true")
+        finally:
+            podman("network", "rm", third)
+        work = self.runner.data / "rooms" / str(one.id) / "work"
+        (work / "peer").write_text(peer)
+        gateway = re.search(r"^dns ([0-9.]+)$", other.text(), re.MULTILINE)[1]
+        (work / "dns").write_text(gateway)
+        # Older name servers listen on UDP only. Check every transport that is actually listening.
+        listeners = podman("unshare", "--rootless-netns", "ss", "-Hln", "-t", "sport = :53")
+        own = ["udp-open", "tcp-open"] if f"{gateway}:53" in listeners.split() else ["udp-open"]
+        self.let_go(one)
+        self.done(one)
+        self.let_go(other)
+        self.done(other)
+        for job in (one, other):
+            self.assertEqual(job.end["result"], "success", job.text())
+            self.assertIn("\nrefused", job.text())
+        for job, expected in ((other, own), (one, [])):
+            self.assertEqual([line for line in job.text().splitlines() if line.endswith("-open")], expected, job.text())
+        self.assertIn("no servers could be reached", one.text())
+        self.assertIn("\nheard", one.text())
+        self.assertNotIn(f"\n{peer}\n", one.text())
+        self.assertNotIn("\nheard", other.text())
         self.assert_clean()
 
     def test_service_stopped_and_job_goes_on_alone(self):
@@ -634,6 +1011,30 @@ class Crashes(Ends):
         self.assertEqual(waiting.end["result"], "success")
         self.assert_clean()
 
+    def assert_lost(self, job):
+        self.assertEqual((job.end["result"], job.end["reason"]), ("failure", "lost"), job.text())
+        self.assertIn(job.starts, (0, 1))
+        if not job.starts:
+            # Only recovery can have written anything before the server heard "start".
+            self.assertEqual(job.steps, {})
+            self.assertTrue(job.lines)
+            for _, number, text in job.lines:
+                self.assertEqual(number, 0)
+                self.assertIn("The runner was interrupted", text)
+
+    def test_killed_before_the_server_hears_start(self):
+        # job.json commits the runner to this attempt. Keep the server from hearing "start" until the process dies.
+        self.server.trouble("/start$", "before", 1_000_000)
+        job = self.server.add(given([step("echo never")]))
+        saved = self.runner.data / "jobs" / str(job.id) / "job.json"
+        self.assertTrue(self.server.wait(saved.is_file, 60), self.runner.said())
+        os.kill(self.runner.job_processes()[job.id], signal.SIGKILL)
+        self.assertTrue(self.server.wait(lambda: job.end is not None, 90), self.runner.said())
+        self.assertEqual(job.starts, 0)
+        self.assert_lost(job)
+        self.assertEqual(self.server.wrong, [])
+        self.assert_clean()
+
     def test_killed_again_and_again(self):
         """Whenever it happens: every job begins once at most, ends once, and nothing is left."""
         import random
@@ -652,13 +1053,12 @@ class Crashes(Ends):
                 self.runner.start()
         for job in jobs:
             self.assertTrue(self.server.wait(lambda job=job: job.end is not None, 90), self.runner.said())
-            self.assertEqual(job.starts, 1)
             counted = [line[2] for line in job.lines if line[2].startswith("count ")]
             self.assertEqual(counted, [f"count {i}" for i in range(1, len(counted) + 1)])
             if job.end["result"] == "success":
-                self.assertEqual(len(counted), 5)
+                self.assertEqual((job.starts, len(counted)), (1, 5))
             else:
-                self.assertEqual(job.end["reason"], "lost", job.text())
+                self.assert_lost(job)
         self.assertEqual(self.server.wrong, [])
         self.assert_clean()
 
@@ -898,6 +1298,73 @@ class SmallCaches(Caches):
         self.assertIn("larger than this runner allows", job.text())
         self.assertEqual(self.kept(), ["one", "three"])
         self.assertEqual([f.name for f in (self.runner.data / "caches").rglob("*.part")], [])
+
+
+class UnfinishedCaches(Case):
+    tables = '[caches]\nsize = "20m"\nrepository_size = "7m"\n'
+    MAIN = "refs/heads/main"
+    # Begins to save entries of so many bytes, says how that went, and does not finish.
+    SEND = """
+        const base = process.env.ACTIONS_CACHE_URL + '_apis/artifactcache/caches';
+        const send = async size => {
+            const json = {'Content-Type': 'application/json'};
+            const made = await (await fetch(base, {method: 'POST', headers: json, body: JSON.stringify({key: 'k' + Math.random(), version: 'v'})})).json();
+            const said = await fetch(base + '/' + made.cacheId, {method: 'PATCH', headers: {'Content-Range': `bytes 0-${size - 1}/*`, 'Content-Type': 'application/octet-stream'}, body: new Uint8Array(size)});
+            console.log('sent', said.status, size);
+            if (said.status === 507) console.log(await said.text());
+        };
+        (async () => { for (const size of [%s]) await send(size); console.log('now'); })();"""
+
+    def parts(self):
+        return [f.name for f in (self.runner.data / "caches").rglob("*.part")]
+
+    def sending(self, sizes, *more, repository="12"):
+        # Only actions are told where the caches are.
+        name = f"tools/send{repository}"
+        self.server.add_repository(name, {"action.yml": "runs: {using: node24, main: main.js}", "main.js": self.SEND % sizes})
+        return self.running([{"uses": name + "@v1"}, step(self.WAIT), *more], labels=("node",), cache={"repository": repository, "write": self.MAIN, "read": [self.MAIN]})
+
+    def test_they_go_with_their_job(self):
+        job = self.sending("3000000")
+        self.assertEqual(len(self.parts()), 1)
+        self.let_go(job)
+        self.done(job)
+        self.assertEqual(self.parts(), [])
+
+    def test_they_go_when_the_job_is_killed(self):
+        job = self.sending("3000000")
+        os.kill(self.runner.job_processes()[job.id], signal.SIGKILL)
+        self.done(job)
+        self.assert_clean()
+        self.assertEqual(self.parts(), [])
+
+    def test_they_go_when_the_runner_starts(self):
+        job = self.sending("3000000")
+        [part] = (self.runner.data / "caches").rglob("*.part")
+        self.runner.stop()
+        for name in ("999-5.part", "77.part"):
+            (part.parent / name).write_bytes(b"left")
+        self.runner.start()
+        self.assertTrue(self.server.wait(lambda: self.runner.said().count("The runner is ready") == 2, 60), self.runner.said())
+        # That of the job that goes on is needed.
+        self.assertEqual(self.parts(), [part.name])
+        self.let_go(job)
+        self.done(job)
+        self.assertEqual(self.parts(), [])
+
+    def test_all_together_have_a_limit(self):
+        first = self.sending("4000000, 4000000")
+        self.assertIn("sent 204 4000000\nsent 507 4000000", first.text())
+        self.assertIn("Too much is being saved at the same time", first.text())
+        # Those of other repositories count too.
+        second = self.sending("4000000, 2000000", repository="13")
+        self.assertIn("sent 507 4000000", second.text())
+        self.assertIn("sent 204 2000000", second.text())
+        for job in (first, second):
+            self.let_go(job)
+        for job in (first, second):
+            self.done(job)
+        self.assertEqual(self.parts(), [])
 
 
 def reach(test, port):

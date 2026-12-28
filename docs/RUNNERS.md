@@ -7,12 +7,12 @@ A runner is a machine that does the jobs of Actions. This page is for whoever se
 On the machine, with the binary of Blood Source of the same version as the server:
 
 ```sh
-sudo blood-source runner setup --server https://git.example.com
+sudo ./blood-source runner setup --server https://git.example.com
 ```
 
-It first shows what it will do, and asks. It changes nothing if something is missing, and names the command that installs it. It then sets everything up, tries to break out of a container, and only joins the server if every attempt is blocked. If a step fails, the ones before it are undone. Running it again repairs, upgrades, and updates limits in place: the program is copied again, your changes to `runner.toml` stay, and jobs go on. `--disk` and `--data-dir` cannot be changed without running `runner remove` first.
+It first shows what it will do, and asks. It changes nothing if something is missing, and names the command that installs it. It also changes nothing if anything with one of its names is there already: an account, a group, a line in `/etc/subuid` or `/etc/subgid`, a unit or changes to one, a directory, or a table of nftables. It names what it found, and a person decides. It then sets everything up, tries to break out of a container, and only joins the server if every attempt is blocked. If the first setup fails, its changes are undone. Once setup has finished, a later failure leaves the installation in place. Running it again repairs and upgrades: the program is copied again, your changes to `runner.toml` stay, and jobs go on.
 
-Setup keeps a copy of the program in `<data-dir>/program/` (by default `/var/lib/blood-source-runner/program/`). Where this page says `sudo blood-source runner …`, and `blood-source` is not in a directory of your `PATH`, write `sudo /var/lib/blood-source-runner/program/blood-source runner …`, or `sudo <data-dir>/program/blood-source runner …` if you set `--data-dir`.
+Setup keeps a copy of the program in `/var/lib/blood-source-runner/program/`. Where this page says `sudo blood-source runner …`, and `blood-source` is not in a directory of your `PATH`, write `sudo /var/lib/blood-source-runner/program/blood-source runner …`.
 
 An administrator then lets the machine in. On the server:
 
@@ -27,29 +27,26 @@ Or make a code there first with `blood-source admin runner code`, and give it to
 |---|---|---|
 | `--server URL` | looked for with Tailscale | The address of the server |
 | `--name NAME` | the host name | What the server calls this machine |
-| `--data-dir DIR` | `/var/lib/blood-source-runner` | Where runner disks, workspaces, images, caches, state and the program copy live. Give a new subdirectory on an existing parent or disk (such as `/data/blood-source-runner`). It cannot be moved later without running `runner remove` first |
-| `--disk SIZE` | a quarter of what is free, up to `60g` | For images, workspaces and caches. It cannot be changed without running `runner remove` first |
-| `--memory SIZE`, `--cpus N` | half of the machine | For all jobs together. Also accepts `all` (for example `--memory all --cpus all`) to let jobs use the entire machine without fixed caps, so adding RAM or upgrading CPUs takes effect automatically. On a shared PC or laptop, keeping a buffer is safer since swap is off (`MemorySwapMax=0`); `all` is ideal for a dedicated machine or VM |
+| `--disk SIZE` | a quarter of what is free, up to `60g` | For images, workspaces and caches. At least `3g`. It cannot be changed later. Logs get a disk beside it |
+| `--memory SIZE`, `--cpus N` | half of the machine | For all jobs together |
 | `--jobs N` | as many as have two processors and 4 GiB each | Jobs at once |
 | `--refuse NETWORK` | | Keep jobs away from this network too. May be repeated |
 | `--ca-file FILE` | | Trust these authorities for the server |
 | `--yes`, `--no-wait` | | Do not ask, and do not wait for the administrator. The exit code is then 8 while the machine waits |
 
-Re-running `sudo blood-source runner setup` updates limits such as `--memory`, `--cpus` and `--jobs` in place, keeping your changes to `runner.toml` intact and letting running jobs continue. `--disk` and `--data-dir` cannot be changed without running `sudo blood-source runner remove` first.
-
 **Everybody who sees a run sees the name of its runner**, in a public repository also strangers. So choose one with `--name` if the host name should stay private. The address of the machine is only shown to administrators.
 
 It needs systemd 254, Podman 4.9 and control groups version 2, or newer. It is tested on Ubuntu 24.04 (Podman 4.9.3, systemd 255) and on Arch Linux (Podman 6.2, systemd 262). It knows the names of packages on Fedora and its relatives, but nobody has tried it there, nor with SELinux.
 
-What is there afterwards, all with the name `blood-source-runner` (where `<data-dir>` defaults to `/var/lib/blood-source-runner`):
+What is there afterwards, all with the name `blood-source-runner`:
 
 | What | Where |
 |---|---|
 | Account and group without password, shell or other groups, and 65,536 subordinate ids | `/etc/passwd`, `/etc/subuid`, `/etc/subgid` |
-| Settings, and the secret that the machine made itself. They belong to root, and the account may read them | `/etc/blood-source-runner/` |
-| The program, and copies of `newuidmap` and `newgidmap` with one right each | `<data-dir>/program/` (default `/var/lib/blood-source-runner/program/`) |
-| Two disks in files of fixed size: `home` for what jobs can fill, `state` for the state and the lines that the server has not got yet | `<data-dir>/home.disk` and `state.disk` (default `/var/lib/blood-source-runner/`) |
-| `blood-source-runner.service`, the runner. `blood-source-runner-jobs.service`, which holds the processes of jobs. `blood_source_runner.slice` with the limits of both, and two units that mount the disks | `/etc/systemd/system/` |
+| `setup.json`, the record of what setup made. Settings, and the secret that the machine made itself. They belong to root, and the account may read them | `/etc/blood-source-runner/` |
+| The program, and copies of `newuidmap` and `newgidmap` with one right each | `/var/lib/blood-source-runner/program/` |
+| Two disks in files of fixed size: `home` for what jobs can fill, `state` for the state and the lines that the server has not got yet | `/var/lib/blood-source-runner/home.disk` and `state.disk` |
+| `blood-source-runner.service`, the runner. `blood-source-runner-jobs.service`, which holds the processes of jobs. `blood_source_runner.slice` with the limits of both. `blood-source-runner-fence.service`, which loads the rules and watches them, as root. Two units that mount the disks | `/etc/systemd/system/` |
 | The table `inet blood_source_runner` | nftables |
 
 ### Finding the server with Tailscale
@@ -70,24 +67,30 @@ Being in the tailnet gives no rights. Setup shows what it found and asks before 
 Jobs run in containers without rights, of an account without rights. These are the walls around that account, for the day when a job gets out of its container.
 
 - **The network.** Rules for the account and its subordinate ids refuse this machine at all its addresses, private, shared, link-local and multicast networks, their forms behind NAT64, and machines in the same network that have public addresses. Open are the internet, port 53 of the name servers in `/etc/resolv.conf`, and the address and port of the server. The rules are looked at before and after addresses are rewritten, so ports that Docker publishes are closed too. Images and actions are fetched by the same account, so `docker://10.0.0.1/x` is refused as well.
-- **No rules, no jobs.** Root loads them before the service starts. The runner looks every second whether they are there. If a reload of the firewall removed them, it freezes all jobs, and the service starts again with the rules before they go on.
-- **The files.** The service has a root directory of its own with `/usr` and `/etc` to read, and its two disks to write. `/home`, `/root`, `/run` with the sockets of Docker, Podman, D-Bus and Tailscale, and the rest of `/var` are not there. Processes of others cannot be seen.
-- **The disk.** Jobs fill `home` and nothing else. The lines of their logs are on `state`, so none is lost when `home` is full.
+- **No rules, no jobs.** `blood-source-runner-fence.service` loads them as root before the runner starts, reads them back, and stays. Five times a second it asks the kernel whether anything in nftables changed, and then compares its table with what it loaded. If any part is missing or different, the runner and all jobs stand still until the table is whole again, which usually takes less than a second. They are stopped at a control group that belongs to root, so the account cannot start them again. The same happens when this service stops or crashes: nobody watches, so nothing runs. `sudo systemctl start blood-source-runner-fence` lets the jobs go on.
+- **Between jobs.** Steps, services, builds and actions in containers share the network of their job. They reach services by name and can use the internet. Before any of them starts, the runner puts rules in the network namespace of rootless Podman that block traffic between bridges in both directions, for IPv4 and IPv6. If it cannot do that, the job fails.
+- **The files.** The service has a root directory of its own with `/usr` and `/etc` to read, and its two disks to write. `/home`, `/root`, `/run` with the sockets of Docker, Podman, D-Bus and Tailscale, and the rest of `/var` are not there. Of the resolver of systemd only the two files with name servers are. Processes of others cannot be seen.
+- **The disk.** Jobs fill `home` and nothing else. The lines of their logs are on `state`, so none is lost when `home` is full. `state` holds the logs of all jobs at their limit, and those of two jobs more. Its room is taken from the disk of the machine at setup and looked at again at every start, so a full machine does not lose logs. See [the disks](#the-disks).
+- **Crashes.** No process of the runner or of a job leaves a file with its memory (`LimitCORE=0`). A program of the machine that collects crashes, such as Apport or systemd-coredump, is still told about them by the kernel, and has to respect that limit itself.
 - **Limits** for all jobs together, on memory, processors and processes, and for each job inside of these. Processors and disk go to everybody else first.
 - **Rights.** The most that any program of the service can ever get is to change its user and group ids, which rootless Podman needs.
 
-`blood-source runner check` tries it all from inside of containers, with both kinds of networks. The service does the same at every start and takes no jobs if one test fails. Run it yourself with `sudo blood-source runner check`, or with `--json`. It exits with 3 if anything is open.
+`blood-source runner check` tests what a container can reach on the machine and in private networks, with both kinds of networks. The service does the same at every start and takes no jobs if one test fails. Run it yourself with `sudo blood-source runner check`, or with `--json`. It exits with 3 if anything is open. The rules between jobs are set up separately for each job.
+
+A note that a connection closed without a byte and did not open again means the container saw it open once. One possible cause is that the program connecting the container to the network accepted it while the machine refused it. The check names the address and port so you can look into it. If even one byte arrives, the connection stays open for a quarter of a second, or a second connection opens, the check fails and says which happened.
 
 ## What does not
 
 - **The kernel is shared.** A hole in it is a way out that none of this stops. For code of strangers take a machine that has nothing else on it.
-- **Everything behind the address and port of the server.** If a proxy serves other sites at the same address and port, jobs reach those too. Inside of a private network those may be sites that trust everybody who gets there.
+- **Every site at the server’s address and port.** Jobs can reach the server. If a reverse proxy serves other sites at that same address and port, jobs can reach all of them too, with the runner machine’s own source address. Give Blood Source an address or a port of its own, or have the proxy ask for sign-in on private sites instead of trusting an address or a network. Give the runner the server’s public address. A site may show more at an address in a private network such as Tailscale.
 - **Names of a private network can be looked up**, because the name servers are those of the machine. The addresses cannot be reached.
 - **Your own public addresses elsewhere.** Only what is reached without a router counts as near. Another part of your IPv6 network behind the router does not, nor does a NAT64 with a prefix of its own. Add them with `--refuse`.
+- **Abstract sockets of the machine**, which have a name and no file, can be reached by whoever gets out of a container, because the runner has to be in the network of the machine. Containers have a network of their own and do not see them. `ss --listening --family=unix` shows them with an `@`. Programs that use them have to look themselves at who calls.
 - **What everybody may read** in `/etc` and `/usr` can be read by whoever gets out of a container.
 - **NoNewPrivileges** is impossible, because `newuidmap` gets a right that its caller does not have. These options of systemd break rootless Podman and are left out: `PrivateDevices`, `ProtectKernelTunables`, `ProtectKernelLogs`, `ProtectHostname`, `ProtectControlGroups`, `ProcSubset=pid`, `RestrictSUIDSGID`. A filter of system calls is left out too: containers would inherit it.
-- **Up to a second** goes by between the loss of the rules and the freezing of jobs, if somebody removes them without a reload of the service of the firewall.
-- **If the address of the server changes**, it is out of reach until the runner notices, which it does within a minute, and starts again.
+- **About a fifth of a second** goes by between the loss of a rule and the moment in which jobs stand still.
+- **Other rules of the machine** are not watched, only the table of the runner. No rule elsewhere can open what it refuses.
+- **If the address of the server changes**, it is out of reach until the runner notices, which it does within a minute, and starts again. New name servers in `/etc/resolv.conf` need `sudo systemctl reload blood-source-runner`.
 - **Jobs of the same runner** share an account. Whoever gets out of one container reaches the other jobs and the secret of the runner.
 
 ## Removing
@@ -96,13 +99,58 @@ Jobs run in containers without rights, of an account without rights. These are t
 sudo blood-source runner remove
 ```
 
-It says how much still runs, asks, ends the jobs, tells the server, and removes units, rules, disks, account, ids, settings and program. If the server does not answer it says so, and the runner has to be removed there: `blood-source admin runner list` shows its number, and `blood-source admin runner remove NUMBER` removes it. It also cleans up after a setup or a removal that was cut short. What has the same name but was not made by setup stays, and stops it. Files that somebody else put beside those of the runner, in its directory in `/etc` or as changes to its units, stay too, and the command names them.
+It says how much still runs, asks, ends the jobs, tells the server, and removes units, rules, disks, account, ids, settings and program. What can stop a removal is looked at first, before the server hears of it, so a removal that is refused changes nothing and jobs go on. If the server does not answer it says so, and the runner has to be removed there: `blood-source admin runner list` shows its number, and `blood-source admin runner remove NUMBER` removes it. It also cleans up after a setup or a removal that was cut short, at any point.
+
+The server never takes the secret of a removed runner again. So the record says that a removal began before the server is told, and a setup after a removal that was cut short tells the server once more, makes a new secret and joins as a new runner. The same happens if an administrator removed the runner on the server and you run setup again. Both need a code or an approval, as the first time.
+
+Only what setup made goes. Setup writes its plan into `/etc/blood-source-runner/setup.json` before it makes anything, and then notes each thing as made. The thing itself has to show it too: units and `containers.conf` by their first line, the secret by how it begins, `ca.pem` by its hash in the record, the account by its number or its description, the table by its comment, the directory in `/var/lib` by a file in it, the group and the subordinate ids by the numbers in the plan. Only `runner.toml` may be changed as you like once setup has made it. Everything else with the same name stays, and the command names it. That includes files that somebody put beside those of the runner, and changes to its units. As long as they are there, a new setup refuses to begin.
+
+- **If a file that setup made was replaced or lost its first line**, setup changes nothing and names it. If somebody needs the file, move it away. If it is only damaged, delete it and run setup again, which writes a new one. `runner remove` leaves such a file where it is. To replace a changed `ca.pem`, move it aside and use `--ca-file`.
+- **If the directory in `/var/lib` lost the file `made-by-blood-source-runner-setup`**, setup says how to put it back. Without it, `runner remove` leaves the directory.
+- **If the unit for one of the disks was replaced while the disk is mounted**, the command changes nothing, and says what to unmount.
+- **If somebody gave the account more subordinate ids**, the command changes nothing and names the lines, because they would go with the account.
+- **If `setup.json` is missing or damaged**, setup changes nothing, and `runner remove` takes only what shows by itself that it is from setup. For the rest it names what a person has to look at: usually the lines in `/etc/subuid` and `/etc/subgid`, the group with the same name as the account, and an empty directory in `/etc`. If removal cannot tell who made that group, give it another name first. Otherwise `userdel` could remove it with the account.
+- **Installations of versions before this record** are repaired and removed in the same way. Those versions took over a group, subordinate ids or units for disks that had the same name. Nobody can tell that afterwards, so a group with the name and number of the account goes with it.
+
+## The disks
+
+Both are files of fixed size in `/var/lib/blood-source-runner`, with a file system in each. The roots of both, `home` and `state`, belong to root (0755). Only root can change which directories systemd mounts. Setup gives the runner its own directories inside them (0700), including `home/tmp` for temporary files, `state/shm` for shared memory and `state/run` for Podman. The self-test writes `state/runner/check.json` and keeps the boot ID in `state/runner/boot`.
+
+| | `home.disk` | `state.disk` |
+|---|---|---|
+| Size | `--disk` | 512 MiB plus 320 MiB per job, counting at least two jobs and adding two more |
+| Room on the machine | Only what is used | All of it, from the beginning |
+| Holds | Images, workspaces, caches | State, and lines that the server has not got yet |
+
+**When a job fills `home`.** Podman has to write down how a command in a container ended. Its database and its files about containers are therefore on `state`, in `runner/podman`, with links from where Podman looks for them. A step that filled `home` ends as it would otherwise. The few files of Podman that a container can write to, such as its `/etc/hosts`, are on `home`. The runner makes these links at a start when no job, container or volume is there.
+
+To remove a container, Podman also writes to `home`. So the runner keeps 128 MiB of `home` in the file `runner/reserve`, which no job can see. When less than 64 MiB are free and a job is over, the runner first ends the containers of that job and deletes what they wrote, both without Podman's database. Then it gives up the reserve, has Podman remove the rest, and makes the reserve again. The reserve counts only if the disk really holds that room for it, so one with holes is filled up. If there is none, the log says so with the reason, and says when it is there again. A start does the same for everything that jobs of before left, so a full `home` does not need a person.
+
+**When something of a job cannot be removed**, on a full disk or for any other reason, such as a list of containers in Podman's storage that cannot be read, the job keeps its place among those that run at the same time. The runner tries again until all of it is gone: at once, then after rests of 5 seconds, 10 seconds and so on up to 5 minutes, also after a new start. Each try that fails is in the log with the reason. With all places taken like that, no new job begins.
+
+`home` can take 60 GB, and mostly has much less in it, so its room is not reserved. If the disk of the machine gets full, jobs fail. Then make room and start the machine again. Nothing in it needs to be kept: if it does not work after that, `runner remove` and `runner setup` make a new one.
+
+`--jobs` can grow later. The disk has room for two more jobs than at the first setup, or four jobs if you began with one. Above that number, setup gives the log of each job less, so that all still fit. It writes that as `limits.log` into the settings, unless you changed them.
+
+On btrfs, a snapshot of `/var/lib` needs new room for what is written after it, also for `state.disk`.
+
+## Upgrading
+
+Copy the new program and run `sudo ./blood-source runner setup`. If the runner owns the roots of the disks, setup stops and disables the service that takes new jobs. Jobs already running go on in their own unit. Setup gives both roots to root, checks each directory, moves the boot ID so that running jobs keep their temporary files, then enables and starts the service. Workspaces, Podman storage and log lines waiting for the server stay in place.
+
+If interrupted, run the same command again. If it names a link or file where a directory should be, move it aside and restore the original directory before running setup again. Keep `state/runner` with its jobs and unsent logs. Leave the service stopped until setup finishes.
+
+### From a version without the rules' own service
+
+Setup also adds `blood-source-runner-fence.service`, completes the record, reserves the room of `state.disk`, and narrows what the account may do with control groups. If there is no room to reserve, it says so and goes on as before. The new limits of `blood-source-runner-jobs.service` count after the next start of the machine, because that unit is not restarted while jobs run.
+
+A runner that a full `home` has stopped (its log says "Podman does not work: … database or disk is full") goes on after that setup by itself: the new program frees the room when it starts. The reserve is made then too. Podman's records move at the first start of the service without a job, so run `sudo systemctl restart blood-source-runner` once when none runs.
 
 ## Without setup
 
 `blood-source runner run --config FILE` works without all of this, in a session or a unit of your own. Then nothing keeps a job away from the machine at `host.containers.internal` or from private networks, and only the limits of single jobs hold. Use it for jobs that you trust. A unit needs `KillMode=process` and `Delegate=cpu memory pids`.
 
-It needs Podman 4.9 or newer without root and with netavark, Git 2.32 or newer, and an account with subordinate ids. The usual image takes more than 1 GB, and images, actions and caches together up to 55 GB with the usual settings.
+It needs Podman 4.9 or newer without root and with netavark, `nft` (the package `nftables`) to keep jobs apart, Git 2.32 or newer, and an account with subordinate ids. The usual image takes more than 1 GB, and images, actions and caches together up to 55 GB with the usual settings.
 
 ## Settings
 
@@ -132,23 +180,23 @@ processors = 4
 | `ca_file` | that of the system | Certificates to trust for the server |
 | `slots` | 1 | How many jobs at once, up to 64 |
 | `[labels]` | `ubuntu-latest`, `ubuntu-24.04` and `docker`, all with `docker.io/library/node:24-bookworm` | Each label with its image. Whoever names one names all |
-| `limits.memory` | `"4g"` | For each job. Without swap. Also accepts `"all"` for no fixed per-job limit |
-| `limits.processors` | 2 | Also parts, such as 1.5. Also accepts `"all"` for no fixed per-job limit |
+| `limits.memory` | `"4g"` | For each job, and once more for its services and for an image that it builds. Without swap |
+| `limits.processors` | 2 | Also parts, such as 1.5 |
 | `limits.processes` | 2048 | |
 | `limits.minutes` | 360 | Longest time of a job. A workflow can only ask for less |
-| `limits.log` | `"256m"` | What a job may print. The rest is dropped, and the job goes on |
+| `limits.log` | `"256m"` | What a job may print, counted as it is written to the disk of the runner. There a line has about 20 bytes more, and a control character takes six. Setup writes less if the disk for logs is too small for that. The rest is dropped, and the job goes on. All that one job can put on the disk for the state is this and 64 MB more |
 | `limits.enforce` | true | Whether to refuse to work where limits do not hold |
 | `podman.program` | `/usr/bin/podman` | |
 | `podman.root`, `podman.runroot` | those of the account | Storage of its own |
 | `podman.cgroup_manager` | what Podman takes | `systemd` or `cgroupfs` |
-| `podman.images_size` | `"40g"` | Above this, images that nobody used for the longest time go. Only those that the runner fetched |
+| `podman.images_size` | `"40g"` | Above this, images that nobody used for the longest time go. Only those that the runner fetched, and none that a job needs now |
 | `actions.default_url` | `https://github.com` | Where `uses: owner/name@ref` is |
 | `actions.git` | `/usr/bin/git` | |
 | `actions.size` | `"5g"` | All repositories of actions |
 | `caches.size` | `"10g"` | All caches of all repositories |
-| `caches.repository_size` | `"5g"` | Those of one repository, and the most that one cache may have |
+| `caches.repository_size` | `"5g"` | Those of one repository, the most that one cache may have, and the most for all that are being saved at the same time |
 
-The sizes for images, actions and caches are looked at between jobs, so a job can go above them for a while. Nothing limits what one job writes into its workspace, except the disk that setup made for all of them.
+The sizes for images and actions are looked at when the service starts and every 10 minutes, also while jobs run, so they can be more for a while. Caches are looked at whenever one is saved: together with those that are being saved they take at most `caches.size` and `caches.repository_size` added up. A repository has at most 1,000 caches, and all together 10,000. Nothing limits what one job writes into its workspace, except the disk that setup made for all of them.
 
 ## Images for labels
 
@@ -157,7 +205,7 @@ The sizes for images, actions and caches are looked at between jobs, so a job ca
 - An image needs nothing special. For JavaScript actions it needs Node.js. If that is missing or too old, the runner mounts the one of the usual image beside it.
 - `actions/checkout` needs `git` in the image.
 - The registry is asked for a newer one every 12 hours. If it does not answer, the copy that is there is used.
-- For images from a private registry, Podman reads `.config/containers/auth.json` in the home of the account, which is `<data-dir>/home` (default `/var/lib/blood-source-runner/home`). Only images for labels use that. Workflows bring their own `credentials:`.
+- For images from a private registry, Podman reads `.config/containers/auth.json` in the home of the account, which is `/var/lib/blood-source-runner/home`. Only images for labels use that. Workflows bring their own `credentials:`.
 - An image called `localhost/…` is one that is built on the machine, and nobody asks a registry for it. That works for a runner without setup, whose account can run `podman build`. Every workflow can name such an image, so put no secrets into it.
 
 ## What a workflow can ask of a container
@@ -166,12 +214,19 @@ The sizes for images, actions and caches are looked at between jobs, so a job ca
 
 - **`options:`** only these: `--health-cmd`, `--health-interval`, `--health-timeout`, `--health-start-period`, `--health-retries`, `--no-healthcheck`, `--memory`, `--cpus`, `--pids-limit`, `--shm-size`, `--ulimit`, `--user`, `--hostname`, `--env`, `--workdir`, `--tmpfs`, `--add-host`, `--read-only`, `--init`. Everything else fails the job with a sentence that says why. No setting allows `--privileged`, devices, or directories of the machine.
 - **Limits** can only become smaller. All services of a job together have the limits of one job, next to those of the job itself.
+- **No secrets** in any of it, except in `env:`. Podman gets the rest as arguments, which everybody on the machine can read, so a job with a secret there fails and says where it is.
 - **`volumes:`** are names, and last as long as the job.
 - **`ports:`** are ports on the `localhost` of the job, never of the machine.
 
+**Images come from registries only.** Every `podman pull`, `run` and `build` for a job gets a policy that refuses files, directories and the storage of the machine, however a Dockerfile puts the name together. What the policy of the machine (`policy.json`) says about registries still counts, such as signatures that you ask for. A `RUN` with a network other than its own fails too. One that a base image brings with `ONBUILD` is not seen.
+
+**Building the image of an action** is held to the limits of the job, in a control group of its own beside the container of the job. If that cannot be made, the job fails, unless `limits.enforce` is false.
+
 ## What stays, and what goes
 
-After each job its containers, volumes, networks and directory go. What a crash left behind goes at the next start. Everything in Podman has the label `org.blood-source.runner`, and the runner removes only what has its own.
+After each job its containers, volumes, networks and directory go, and so do the images that it built, with every layer, and caches that it did not finish. The same goes for a job that was cancelled or killed. What a crash left behind goes at the next start. Images that were fetched, also those that a Dockerfile names, stay until the space is needed.
+
+A process that a step leaves behind can live until the job ends, also in a step that was cancelled or took too long: if it began a session of its own (`setsid`, or a daemon), the runner does not know which step it came from. It ends with the container of the job. Everything in Podman has the label `org.blood-source.runner`, and the runner removes only what has its own.
 
 Nothing here needs a backup. If the whole directory is lost, so are the caches, and jobs that ran are reported as lost by the server after 10 minutes.
 
@@ -181,14 +236,19 @@ Nothing here needs a backup. If the whole directory is lost, so are the caches, 
 |---|---|
 | `Podman cannot hold containers to their limits here` at the start, or `This machine does not enforce the limits of containers` in a job | The control groups are not delegated. After setup, run it again. Otherwise use `Delegate=` as above, or for a session `loginctl enable-linger`. `podman info --format '{{.Host.CgroupControllers}}'` has to name `cpu memory pids`. If it does and jobs still fail, set `podman.cgroup_manager` to what your system uses |
 | `netavark: No such file or directory` | Netavark is there, but `iptables` or `nft` is not |
+| `The network of the job cannot be kept apart from other jobs` | The runner needs `podman unshare --rootless-netns` and `nft` inside that namespace. The rest of the message says what failed. The rules go in `inet blood_source_jobs` there and disappear with the namespace |
 | `The isolation checks failed, so this machine cannot be a runner` | The self-test found something open and names it. `sudo blood-source runner setup` repairs what setup made |
 | `Another runner works in …` | Two services have the same `directory` |
 | `No jobs at the moment why=…` in the log | The server is away or refuses this runner. It asks again, more slowly each time, until it waits 30 seconds between two attempts |
+| `Job 7 is over and keeps its place, because not everything of it could be removed` in the log | What follows is the reason, mostly from Podman. The runner tries again by itself, at the latest after 5 minutes |
+| `There is no reserve for cleaning up a full disk why=…` in the log | The disk for jobs is nearly full, or its file system cannot reserve room. The runner looks again every 3 seconds. Without the reserve a full disk is still cleaned up, but Podman can fail until other jobs leave room |
 | A job ends with `The runner was interrupted while this job ran` | Its process was killed, or the machine went down. The job is not begun again by itself, because nobody can know what it did already. Run it again |
 
 ## Safety
 
 - A container is a wall with the kernel of the machine behind it. For code of strangers take a virtual machine that has nothing else on it.
 - Whoever can start a workflow can print the secrets that it gets. Masking is against accidents.
+- No secret is left out without a word. If a job has more than the runner can hide (4 million forms or 256 MiB, where each line of a secret has several), it fails before its first step. If it asks for too much with `::add-mask::` (200,000 forms or 32 MiB), it ends there.
+- A secret of one or two characters is not masked. A longer secret with several lines of only one or two characters each is hidden as a whole. Each such line is also hidden when it stands alone in the log, even with spaces around it.
 - Secrets reach a job through pipes. They stand in no argument and in no file, except the secrets that a workflow gives to a service: those are in the storage of Podman, which only the account can read, until the job is over.
 - The token of a job is in its directory until the server knows how the job ended. It works only for that job.

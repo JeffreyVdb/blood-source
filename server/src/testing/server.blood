@@ -8,6 +8,8 @@
 ///   one line for each step.
 /// - `BS_TEST_CLOCK` names a file of milliseconds. An offset advances wall time, =N fixes it at N since the epoch.
 /// - `BS_TEST_HOLD` holds a slow step or a mark for a kill.
+/// - `BS_TEST_STEP` kills a setup or removal of a runner at that step, counted from 1.
+/// - `BS_TEST_FULL` names a step from which on no file can grow. Whoever starts it has to ignore SIGXFSZ.
 /// - `BS_TEST_PACE` is how many times faster webhooks are tried again.
 namespace bs.testing.server
 
