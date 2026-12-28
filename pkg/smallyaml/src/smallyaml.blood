@@ -1,8 +1,11 @@
 /// The part of YAML that people write in settings by hand: maps, lists, text in every notation, and comments.
 ///
-/// The text comes from strangers, so there is nothing here that could make a small file large or slow. Anchors,
-/// aliases, tags, directives, several documents and keys that are no text are refused, and so is what is often a
-/// mistake: the same key twice, and tabs as indentation. A refusal says what is wrong and in which line.
+/// The text comes from strangers, so there is nothing here that could make a small file large or slow. Tags,
+/// directives, several documents and keys that are no text are refused, and so is what is often a mistake: the
+/// same key twice, and tabs as indentation. A refusal says what is wrong and in which line.
+///
+/// Anchors, aliases and merges (`&`, `*` and `<<`) are refused too unless [[Options]] allows them. What an alias
+/// stands for then counts each time it is used, so a small file still cannot become a large value.
 ///
 /// Written after the specification of YAML 1.2.2 (yaml.org/spec/1.2.2), which has no code.
 namespace smallyaml
@@ -34,11 +37,22 @@ pub struct Mistake { pub line: u64, pub what: str }
 pub const MOST_TEXT: u64 = 1_048_576
 /// Lists and maps inside each other.
 pub const MOST_DEPTH: u64 = 24
-/// Values in one text.
+/// Values in one text. Those behind an alias count each time.
 pub const MOST_VALUES: u64 = 20_000
+/// Bytes of text that all aliases together may repeat.
+pub const MOST_REPEATED: u64 = 1_048_576
 
-pub fn parse(source: str) -> Value fails { Mistake } {
+@derive(Copy)
+pub struct Options {
+    /// Reads `&name`, `*name` and `<<: *name`.
+    aliases: bool = false
+}
+
+pub fn parse(source: str) -> Value fails { Mistake } { parse_with(source, Options { aliases: false })? }
+
+pub fn parse_with(source: str, options: Options) -> Value fails { Mistake } {
     let s: [u8] = source
+    let k = Known { is_on: options.aliases, named: std.Map.new(), repeated: 0 }
     if s.len > MOST_TEXT { fail Mistake { line: 1, what: "the file is too large" } }
     let r = Reader { at: 0, line: 1, start: 0, values: 0 }
     if std.bytes.starts_with(s, b"\xef\xbb\xbf") { r.at = 3; r.start = 3 }
@@ -51,7 +65,7 @@ pub fn parse(source: str) -> Value fails { Mistake } {
         seek(s, mut r)?
     }
     if is_over(s, r) { return .Null }
-    let value = if r.line != marked { block(s, mut r, 0, 0)? } else { inline(s, mut r, 0, 0)? }
+    let value = if r.line != marked { block(s, mut r, mut k, 0, 0)? } else { inline(s, mut r, mut k, 0, 0)? }
     seek(s, mut r)?
     if is_mark(s, r, b"...") { r.at += 3; seek(s, mut r)? }
     if is_mark(s, r, b"---") { fail wrong(r, "there is a second document, and only one is read") }
@@ -92,6 +106,14 @@ priv struct Reader {
     line: u64
     start: u64
     values: u64
+}
+
+/// What has a name in this text.
+priv struct Known {
+    is_on: bool
+    named: std.Map<str, Value>
+    /// Bytes of text that aliases repeated so far.
+    repeated: u64
 }
 
 priv fn column(r: Reader) -> u64 { r.at - r.start }
@@ -143,24 +165,29 @@ priv fn count(mut r: Reader, depth: u64) fails { Mistake } {
 // Lists and maps by indentation
 
 /// The value at the reader, whose lines are at least `least` deep.
-priv fn block(s: [u8], mut r: Reader, least: u64, depth: u64) -> Value fails { Mistake } {
+priv fn block(s: [u8], mut r: Reader, mut k: Known, least: u64, depth: u64) -> Value fails { Mistake } {
     count(mut r, depth)?
     let here = column(r)
-    if is_dash(s, r.at) { return list(s, mut r, here, depth)? }
+    if is_dash(s, r.at) { return list(s, mut r, mut k, here, depth)? }
     if s[r.at] == '?' && is_gap(s, r.at + 1) { fail wrong(r, "a key has to be text in one line") }
-    if key_end(s, r) is .Some(_) { return map(s, mut r, here, depth)? }
-    inline(s, mut r, least, depth)?
+    if key_end(s, r) is .Some(_) { return map(s, mut r, mut k, here, depth)? }
+    inline(s, mut r, mut k, least, depth)?
 }
 
 priv fn is_dash(s: [u8], at: u64) -> bool { at < s.len && s[at] == '-' && is_gap(s, at + 1) }
 
-priv fn list(s: [u8], mut r: Reader, here: u64, depth: u64) -> Value fails { Mistake } {
+priv fn list(s: [u8], mut r: Reader, mut k: Known, here: u64, depth: u64) -> Value fails { Mistake } {
     let items: Vec<Value> = []
     while !is_over(s, r) && column(r) == here && is_dash(s, r.at) {
         r.at += 1
         let line = r.line
         seek(s, mut r)?
-        items.push(if !is_over(s, r) && (r.line == line || column(r) > here) { block(s, mut r, here + 1, depth + 1)? } else { .Null })
+        let name = if r.line == line { anchor(s, mut r, k)? } else { "" }
+        if name != "" { seek(s, mut r)? }
+        if name != "" && r.line == line { refuse_key(s, r)? }
+        let value: Value = if !is_over(s, r) && (r.line == line || column(r) > here) { block(s, mut r, mut k, here + 1, depth + 1)? } else { .Null }
+        if name != "" { k.named.insert(move name, value.clone()) }
+        items.push(move value)
         finish_if_inside(s, mut r)?
     }
     if !is_over(s, r) && column(r) > here { fail wrong(r, "this line is indented further than the list it belongs to") }
@@ -172,33 +199,40 @@ priv fn finish_if_inside(s: [u8], mut r: Reader) fails { Mistake } {
     if column(r) > 0 && !only_blanks(s[r.start..r.at]) { finish_line(s, mut r)? }
 }
 
-priv fn map(s: [u8], mut r: Reader, here: u64, depth: u64) -> Value fails { Mistake } {
+priv fn map(s: [u8], mut r: Reader, mut k: Known, here: u64, depth: u64) -> Value fails { Mistake } {
     let entries: Vec<Entry> = []
     // Finding a key twice must not take long either.
     let known: std.Map<str, bool> = std.Map.new()
+    // Where `<<` stands, if it does. It is there once at most, like every key.
+    let merged: Option<u64> = .None
     while !is_over(s, r) && column(r) == here && !is_dash(s, r.at) {
         let line = r.line
+        let is_plain = s[r.at] != '"' && s[r.at] != '\''
         let .Some(end) = key_end(s, r) else { fail wrong(r, "there should be a key and a colon with a blank behind it") }
-        let key = read_key(s, mut r, end)?
+        let key = read_key(s, mut r, k, end)?
         if known.contains(key) { fail wrong(r, "the key \"$key\" is there twice") }
         known.insert(key.clone(), true)
+        if k.is_on && is_plain && key == "<<" { merged = .Some(entries.len()) }
         r.at = end + 1
         while r.at < s.len && is_blank(s[r.at]) { r.at += 1 }
+        let name = anchor(s, mut r, k)?
         let value: Value = .Null
         if is_end(s, r.at) || s[r.at] == '#' {
             seek(s, mut r)?
             // A list may stand directly below its key.
-            if !is_over(s, r) && (column(r) > here || (column(r) == here && is_dash(s, r.at))) { value = block(s, mut r, here + 1, depth + 1)? }
+            if !is_over(s, r) && (column(r) > here || (column(r) == here && is_dash(s, r.at))) { value = block(s, mut r, mut k, here + 1, depth + 1)? }
             else { count(mut r, depth)? }
         } else {
             count(mut r, depth + 1)?
             if is_dash(s, r.at) { fail wrong(r, "a list begins in the line below its key") }
-            value = inline(s, mut r, here + 1, depth + 1)?
+            value = inline(s, mut r, mut k, here + 1, depth + 1)?
         }
         finish_if_inside(s, mut r)?
+        if name != "" { k.named.insert(move name, value.clone()) }
         entries.push(Entry { key, value, line })
     }
     if !is_over(s, r) && column(r) > here { fail wrong(r, "this line is indented further than the lines it belongs to") }
+    if merged is .Some(at) { return .Map(merge(move entries, at, mut known)?) }
     .Map(entries)
 }
 
@@ -230,9 +264,9 @@ priv fn key_end(s: [u8], r: Reader) -> Option<u64> {
     .None
 }
 
-priv fn read_key(s: [u8], mut r: Reader, end: u64) -> str fails { Mistake } {
+priv fn read_key(s: [u8], mut r: Reader, k: Known, end: u64) -> str fails { Mistake } {
     if s[r.at] == '"' || s[r.at] == '\'' { return quoted(s, mut r)? }
-    refuse_signs(s, r)?
+    refuse_signs(s, r, k)?
     let to = end
     while to > r.at && is_blank(s[to - 1]) { to -= 1 }
     if to == r.at { fail wrong(r, "a key is missing before the colon") }
@@ -244,8 +278,9 @@ priv fn read_key(s: [u8], mut r: Reader, end: u64) -> str fails { Mistake } {
 priv fn is_flow(c: u8) -> bool { c == '[' || c == ']' || c == '{' || c == '}' || c == ',' }
 
 /// What YAML can do and this cannot.
-priv fn refuse_signs(s: [u8], r: Reader) fails { Mistake } {
+priv fn refuse_signs(s: [u8], r: Reader, k: Known) fails { Mistake } {
     match s[r.at] {
+        '&' | '*' if k.is_on => fail wrong(r, "& and * name a whole value, and cannot stand here. Put the text into quotes if it begins like this"),
         '&' | '*' => fail wrong(r, "anchors and aliases (& and *) are not supported. Put the text into quotes if it begins like this"),
         '!' => fail wrong(r, "tags (!) are not supported. Put the text into quotes if it begins like this"),
         '%' | '@' | '`' | '#' => fail wrong(r, "text that begins with this sign has to be in quotes"),
@@ -255,13 +290,14 @@ priv fn refuse_signs(s: [u8], r: Reader) fails { Mistake } {
 }
 
 /// A value that begins in this line and is no list or map by indentation. Further lines are at least `least` deep.
-priv fn inline(s: [u8], mut r: Reader, least: u64, depth: u64) -> Value fails { Mistake } {
+priv fn inline(s: [u8], mut r: Reader, mut k: Known, least: u64, depth: u64) -> Value fails { Mistake } {
     match s[r.at] {
-        '[' | '{' => flow(s, mut r, depth)?,
+        '[' | '{' => flow(s, mut r, mut k, depth)?,
         '"' | '\'' => .Scalar(Text { text: quoted(s, mut r)?, is_plain: false }),
         '|' | '>' => .Scalar(Text { text: written(s, mut r, least)?, is_plain: false }),
+        '*' if k.is_on => alias(s, mut r, mut k, depth)?,
         _ => {
-            refuse_signs(s, r)?
+            refuse_signs(s, r, k)?
             if is_dash(s, r.at) { fail wrong(r, "a list has to begin in a line of its own") }
             if s[r.at] == '?' && is_gap(s, r.at + 1) { fail wrong(r, "a key has to be text in one line") }
             plain(s, mut r, least)?
@@ -452,21 +488,23 @@ priv fn seek_flow(s: [u8], mut r: Reader) fails { Mistake } {
     }
 }
 
-priv fn flow(s: [u8], mut r: Reader, depth: u64) -> Value fails { Mistake } {
+priv fn flow(s: [u8], mut r: Reader, mut k: Known, depth: u64) -> Value fails { Mistake } {
     if depth > MOST_DEPTH { fail wrong(r, "there are too many lists and maps inside each other") }
     let is_list = s[r.at] == '['
     let close: u8 = if is_list { ']' } else { '}' }
     let items: Vec<Value> = []
     let entries: Vec<Entry> = []
     let known: std.Map<str, bool> = std.Map.new()
+    let merged: Option<u64> = .None
     r.at += 1
     loop {
         seek_flow(s, mut r)?
         if s[r.at] == close { r.at += 1; break }
         count(mut r, depth)?
-        if is_list { items.push(flow_value(s, mut r, depth)?) } else {
+        if is_list { items.push(flow_value(s, mut r, mut k, depth)?) } else {
             let line = r.line
-            let .Some(key) = flow_value(s, mut r, depth)?.as_text() else { fail wrong(r, "a key has to be text") }
+            if k.is_on && s[r.at] == '<' { merged = if is_merge(s, r) { .Some(entries.len()) } else { merged } }
+            let .Some(key) = flow_value(s, mut r, mut k, depth)?.as_text() else { fail wrong(r, "a key has to be text") }
             if known.contains(key) { fail wrong(r, "the key \"$key\" is there twice") }
             known.insert(key.clone(), true)
             seek_flow(s, mut r)?
@@ -474,21 +512,31 @@ priv fn flow(s: [u8], mut r: Reader, depth: u64) -> Value fails { Mistake } {
             if s[r.at] == ':' {
                 r.at += 1
                 seek_flow(s, mut r)?
-                if s[r.at] != ',' && s[r.at] != close { value = flow_value(s, mut r, depth)? }
+                if s[r.at] != ',' && s[r.at] != close { value = flow_value(s, mut r, mut k, depth)? }
             }
             entries.push(Entry { key, value, line })
         }
         seek_flow(s, mut r)?
         if s[r.at] == ',' { r.at += 1 } else if s[r.at] != close { fail wrong(r, "between brackets, commas separate the values") }
     }
-    if is_list { .List(items) } else { .Map(entries) }
+    if is_list { return .List(items) }
+    if merged is .Some(at) { return .Map(merge(move entries, at, mut known)?) }
+    .Map(entries)
 }
 
-priv fn flow_value(s: [u8], mut r: Reader, depth: u64) -> Value fails { Mistake } {
+priv fn flow_value(s: [u8], mut r: Reader, mut k: Known, depth: u64) -> Value fails { Mistake } {
+    let name = anchor(s, mut r, k)?
+    if name != "" {
+        seek_flow(s, mut r)?
+        let value = flow_value(s, mut r, mut k, depth)?
+        k.named.insert(move name, value.clone())
+        return value
+    }
     match s[r.at] {
-        '[' | '{' => return flow(s, mut r, depth + 1)?,
+        '*' if k.is_on => return alias(s, mut r, mut k, depth + 1)?,
+        '[' | '{' => return flow(s, mut r, mut k, depth + 1)?,
         '"' | '\'' => return .Scalar(Text { text: quoted(s, mut r)?, is_plain: false }),
-        _ => refuse_signs(s, r)?,
+        _ => refuse_signs(s, r, k)?,
     }
     let from = r.at
     let i = from
@@ -501,4 +549,82 @@ priv fn flow_value(s: [u8], mut r: Reader, depth: u64) -> Value fails { Mistake 
     while i > from && is_blank(s[i - 1]) { i -= 1 }
     if i == from { fail wrong(r, "a value is missing between brackets") }
     of_plain(std.text.from_utf8_lossy(s[from..i]))
+}
+
+// Anchors and aliases
+
+/// Reads `&name` and the blanks behind it, if they are here and allowed. Answers nothing otherwise.
+priv fn anchor(s: [u8], mut r: Reader, k: Known) -> str fails { Mistake } {
+    if !k.is_on || r.at >= s.len || s[r.at] != '&' { return "" }
+    let name = read_name(s, mut r)?
+    while r.at < s.len && is_blank(s[r.at]) { r.at += 1 }
+    if r.at < s.len && (s[r.at] == '&' || s[r.at] == '*') { fail wrong(r, "one value has one name, so no other & or * can follow") }
+    name
+}
+
+/// The name behind `&` or `*`.
+priv fn read_name(s: [u8], mut r: Reader) -> str fails { Mistake } {
+    r.at += 1
+    let from = r.at
+    while !is_gap(s, r.at) && !is_flow(s[r.at]) { r.at += 1 }
+    if r.at == from { fail wrong(r, "a name is missing behind & or *") }
+    std.text.from_utf8_lossy(s[from..r.at])
+}
+
+/// Behind `- &name` in the same line, a key would have the name and not the map. Hardly anybody means that.
+priv fn refuse_key(s: [u8], r: Reader) fails { Mistake } {
+    if r.at < s.len && (key_end(s, r) is .Some(_) || is_dash(s, r.at)) { fail wrong(r, "a list or map begins in the line below its anchor") }
+}
+
+/// The value with this name. It has to stand further up, so that no value can hold itself.
+priv fn alias(s: [u8], mut r: Reader, mut k: Known, depth: u64) -> Value fails { Mistake } {
+    let name = read_name(s, mut r)?
+    let .Some(value) = k.named.get_view(name) else { fail wrong(r, "there is no anchor \"&$name\" above this line") }
+    let size = Size { values: 0, bytes: 0, depth: 0 }
+    measure(value, depth, mut size)
+    r.values += size.values
+    if r.values > MOST_VALUES { fail wrong(r, "there are too many values, with those that aliases repeat") }
+    if k.repeated + size.bytes > MOST_REPEATED { fail wrong(r, "the aliases repeat too much text") }
+    if size.depth > MOST_DEPTH { fail wrong(r, "there are too many lists and maps inside each other") }
+    let copy = value.to_owned()
+    k.repeated += size.bytes
+    copy
+}
+
+priv struct Size { values: u64, bytes: u64, depth: u64 }
+
+priv fn measure(v: Value, depth: u64, mut size: Size) {
+    size.values += 1
+    size.depth = std.num.max(size.depth, depth)
+    match v {
+        .Null => (),
+        .Scalar(t) => { size.bytes += t.text.len() },
+        .List(items) => for i in items { measure(i, depth + 1, mut size) },
+        .Map(entries) => for e in entries { size.bytes += e.key.len(); measure(e.value, depth + 1, mut size) },
+    }
+}
+
+/// Whether the key at the reader is `<<`, without quotes.
+priv fn is_merge(s: [u8], r: Reader) -> bool {
+    let end = r.at
+    while !is_gap(s, end) && !is_flow(s[end]) && s[end] != ':' { end += 1 }
+    std.bytes.eq(s[r.at..end], b"<<")
+}
+
+/// Puts what stands behind `<<` into its place. The map's own keys win, and then the maps that are named first.
+priv fn merge(move entries: Vec<Entry>, at: u64, mut known: std.Map<str, bool>) -> Vec<Entry> fails { Mistake } {
+    let out: Vec<Entry> = []
+    let i: u64 = 0
+    for e in move entries {
+        if i == at {
+            let Entry { value, line, .. } = move e
+            let sources: Vec<Value> = match move value { .List(items) => items, one => [one] }
+            for source in move sources {
+                let .Map(more) = move source else { fail Mistake { line, what: "behind << there should be a map, or a list of maps" } }
+                for m in move more { if !known.contains(m.key) { known.insert(m.key.clone(), true); out.push(move m) } }
+            }
+        } else { out.push(move e) }
+        i += 1
+    }
+    out
 }
