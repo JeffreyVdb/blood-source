@@ -3,7 +3,8 @@
 /// the text has characters times the parts of the expression, and says how many it took.
 ///
 /// It knows characters, `.`, `[...]`, `\d \w \s` and their opposites, groups, `|`, `* + ? {2} {2,} {2,5}`, `^` and `$`.
-/// What it does not know, such as `\b` or a look ahead, it refuses instead of reading it in another way.
+/// What it does not know, such as `\b` or a look ahead, it refuses instead of reading it in another way. So it also refuses
+/// what looks like a count and is text elsewhere: `a{02}`, `a{,3}`, `a{`.
 namespace bs.regex
 
 /// The parts that one expression can have after `{...}` is written out.
@@ -128,6 +129,8 @@ priv fn Reader.number(mut r: Reader) -> u64 fails { Unknown } {
         r.at += 1
     }
     if r.at == begin { fail Unknown.Syntax }
+    // Go reads `{02}` as text, and others as 2.
+    if r.chars[begin] == '0' && r.at > begin + 1 { fail Unknown.Syntax }
     out
 }
 

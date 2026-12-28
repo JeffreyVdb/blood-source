@@ -69,7 +69,7 @@ priv fn words(text: str) -> Piece { Piece { text: text.clone() } }
 @derive(std.Json, Eq)
 priv struct SaidPerson { login: str = "", name: str = "" }
 @derive(std.Json, Eq)
-priv struct SaidRepository { id: i64 = 0, name: str = "", full_name: str = "", html_url: str = "", clone_url: str = "", ssh_url: str = "" }
+priv struct SaidRepository { id: i64 = 0, name: str = "", full_name: str = "", html_url: str = "", clone_url: str = "", ssh_url: str = "", private: bool = false }
 @derive(std.Json, Eq)
 priv struct SaidCommit { id: str = "", message: str = "", url: str = "", author: Option<SaidPerson> = .None }
 @derive(std.Json, Eq)

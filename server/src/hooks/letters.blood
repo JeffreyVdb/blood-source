@@ -72,12 +72,19 @@ priv fn service_posting(l: Letter, place: Place, secret: str, authorization: str
         "discord" => {
             // Nobody is called, whatever the text says, and links get no preview (the flag 4).
             out.body = object([("content", json(fit(.Discord, news, 2000))), ("allowed_mentions", "{\"parse\":[]}"), ("flags", "4")])
+            // Only then does Discord answer with the message that it made. Otherwise it does not say whether it did.
+            add_query(mut out, "wait=true", "wait=true")
             if e.thread != "" { add_query(mut out, "thread_id=${e.thread}", "thread_id=${e.thread}") }
         },
         "telegram" => {
+            // The number that was read, and never the text: JSON has no numbers such as 007.
+            let chat = if e.target.starts_with("@") { json(e.target) } else {
+                let number = std.num.parse_i64(e.target) catch { _ => return .Never("The number of the chat cannot be read.") }
+                "$number"
+            }
             out.target = "$base/bot$secret/sendMessage"
             out.shown_url = "$top/bot$HIDDEN/sendMessage"
-            let fields: Vec<(str, str)> = [("chat_id", if e.target.starts_with("@") { json(e.target) } else { e.target.clone() })]
+            let fields: Vec<(str, str)> = [("chat_id", chat)]
             if e.thread != "" { fields.push(("message_thread_id", "${std.num.parse_i64(e.thread) ?? 0}")) }
             fields.push(("text", json(fit(.Html, news, 4096))))
             fields.push(("parse_mode", json("HTML")))
@@ -254,25 +261,54 @@ priv fn build_of(l: Letter, e: Extras) -> Result<str, Letterform> needs { bs.act
 
 /// The manifest as JSON, which is YAML too.
 priv fn manifest_of(v: smallyaml.Value, p: Payload, commit: str) -> str {
-    let here = "${p.repository.clone_url}#$commit"
+    let r = p.repository
+    let ours = [place_in(r.clone_url), place_in(r.ssh_url)]
     let sources: Vec<str> = []
     let is_there = false
     if v.get("sources") is .Some(.List(items)) {
         for item in items {
             let text = item.as_text() ?? ""
             let url = text.split("#")[0].clone()
-            let is_ours = url != "" && (url == p.repository.clone_url || url == p.repository.html_url || url == p.repository.ssh_url)
-            if is_ours && is_there { continue }
+            let place = place_in(url)
+            let is_ours = place is .Some(_) && ours.any({ o => o == place })
             if is_ours { is_there = true }
-            sources.push(if is_ours { json(here) } else { yaml_json(item) })
+            // The way to it stays as it is: a key for SSH is of no use over HTTPS.
+            sources.push(if is_ours { json("$url#$commit") } else { yaml_json(item) })
         }
     }
-    if !is_there { sources.push(json(here)) }
+    // Nobody can fetch a private repository over HTTPS without a password, but perhaps with a key.
+    if !is_there { sources.push(json("${if r.private && r.ssh_url != "" { r.ssh_url } else { r.clone_url }}#$commit")) }
     let environment: Vec<(str, str)> = []
     if v.get("environment") is .Some(.Map(entries)) { for x in entries { environment.push((x.key.clone(), yaml_json(x.value))) } }
     let fields: Vec<(str, str)> = []
     if v is .Map(entries) { for x in entries { fields.push((x.key.clone(), yaml_json(x.value))) } }
     object(all_of(fields, [("sources", "[${std.text.join(sources, ",")}]"), ("environment", object(all_of(environment, [("GIT_REF", json(p.ref))])))]))
+}
+
+/// The host and the path of a repository that Git fetches over HTTP or SSH, so that two ways to write the same are equal.
+/// Who signs in there does not matter.
+priv fn place_in(url: str) -> Option<(str, str)> {
+    let text = if url.starts_with("git+") { url[4..url.len()].clone() } else { url.clone() }
+    let (rest, usual): (str, str) = (text.clone(), ":22")
+    let is_short = true
+    for (scheme, port) in [("https://", ":443"), ("http://", ":80"), ("ssh://", ":22")] {
+        if !text.starts_with(scheme) { continue }
+        rest = text[scheme.len()..text.len()].clone() // slice: behind the scheme that it begins with.
+        usual = port.clone()
+        is_short = false
+    }
+    // `git@host:owner/name` has no scheme, and its path begins behind the colon.
+    let end = std.bytes.find_byte(rest, 0, rest.len(), if is_short { ':' } else { '/' })
+    if end == 0 || end + 1 >= rest.len() { return .None }
+    let (host, path): (str, str) = (rest[0..end].clone(), rest[end + 1..rest.len()].clone()) // slice: around a sign of ASCII that was found.
+    let name = std.bytes.find_byte(host, 0, host.len(), '@')
+    if name < host.len() { host = host[name + 1..host.len()].clone() } // slice: behind the sign that was found.
+    if host.ends_with(usual) { host = host[0..host.len() - usual.len()].clone() }
+    while path.starts_with("/") { path = path[1..path.len()].clone() }
+    while path.ends_with("/") { path = path[0..path.len() - 1].clone() }
+    if path.ends_with(".git") { path = path[0..path.len() - 4].clone() }
+    if host == "" || path == "" { return .None }
+    .Some((std.text.ascii_lower_str(host), std.text.ascii_lower_str(path)))
 }
 
 priv fn yaml_json(v: smallyaml.Value) -> str {
@@ -312,6 +348,25 @@ priv struct Verdict {
     status: Option<std.json.Value> = .None, message: str = "",
     errors: Option<Vec<SaidMistake>> = .None,
     event_id: Option<str> = .None,
+    /// Of the message that Discord made.
+    id: Option<std.json.Value> = .None,
+    /// Of programs that take the messages of Slack.
+    success: Option<bool> = .None,
+    data: Option<std.json.Value> = .None,
+}
+
+/// The number or the name that something new got.
+priv fn is_id(v: Option<std.json.Value>) -> bool {
+    let text = if v is .Some(value) { std.json.encode(value).replace("\"", "") } else { "" }
+    if text == "" || text.len() > 200 { return false }
+    for i in 0..text.len() { if !std.text.is_ascii_alnum(text.byte(i)) && text.byte(i) != '-' && text.byte(i) != '_' { return false } }
+    text != "null" && text != "true" && text != "false"
+}
+
+/// What is at `name` in `v`.
+priv fn within(v: Option<std.json.Value>, name: str) -> Option<std.json.Value> {
+    let .Some(value) = v else { return .None }
+    if (try value.get(name)) is .Ok(found) { .Some(found.clone()) } else { .None }
 }
 
 /// What `a` means if it came from a service of this kind: several of them answer 200 whatever happened. And what a
@@ -333,14 +388,20 @@ priv fn judged(kind: str, a: Answer) -> Answer {
         return out
     }
     let code: Option<i64> = if kind == "feishu" { v.code } else { v.errcode }
+    // Each has to say itself that it took the message. A page of a proxy or half an answer does not.
     let is_well = match kind {
+        "slack" => a.body.trim() == "ok" || v.ok == .Some(true) || v.success == .Some(true),
+        // Its message comes back too, and what we cut of it began as one.
+        "discord" => status == 204 || is_id(v.id) || (a.body.len() >= MOST_BODY && a.body.starts_with("{\"")),
+        // A workflow takes it and says no more. The connectors before them said 1.
+        "msteams" => status == 202 || a.body.trim() == "1",
         // The message comes back whole, and a long one is cut before its end.
         "telegram" => v.ok ?? a.body.starts_with("{\"ok\":true"),
         "dingtalk" | "wechatwork" | "feishu" => code == .Some(0),
-        "matrix" => v.event_id is .Some(_),
+        "matrix" => v.event_id is .Some(id) && id.starts_with("$$"),
         "packagist" => v.status is .Some(.Str { value }) && value == "success",
-        "sourcehut_builds" => a.body.trim().starts_with("{") && (v.errors ?? []).is_empty(),
-        _ => true,
+        "sourcehut_builds" => (v.errors ?? []).is_empty() && is_id(within(within(v.data, "submit"), "id")),
+        _ => false,
     }
     if is_well { return out }
     out.problem = .Some(if code is .Some(c) { "The service refused it with the code $c.$more" } else if why != "" { "The service refused it.$more" } else { "The answer does not say that it worked. Is this the address of the service?" })

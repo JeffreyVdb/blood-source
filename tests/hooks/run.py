@@ -1190,7 +1190,7 @@ NASTY = '@everyone <!channel> <@U1> [a](http://evil) **b** & <b>"c"</b>'
 JOINED = "\u2060"
 # What each service answers, by its documentation, when all is well.
 WELL = {
-    "slack": (200, "ok"), "discord": (204, ""), "telegram": (200, '{"ok":true,"result":{}}'), "msteams": (202, ""), "matrix": (200, '{"event_id":"$1"}'),
+    "slack": (200, "ok"), "discord": (200, '{"id":"1","content":"x"}'), "telegram": (200, '{"ok":true,"result":{}}'), "msteams": (202, ""), "matrix": (200, '{"event_id":"$1"}'),
     "dingtalk": (200, '{"errcode":0,"errmsg":"ok"}'), "feishu": (200, '{"code":0,"msg":"success","data":{}}'), "wechatwork": (200, '{"errcode":0,"errmsg":"ok"}'),
     "packagist": (202, '{"status":"success"}'), "sourcehut_builds": (200, '{"data":{"submit":{"id":7}}}'),
 }
@@ -1242,7 +1242,7 @@ class Services(Case):
         self.assertNotIn("<@U1", said["wechatwork"])
         self.assertIn("\\[a\\]\\(", json.loads(got["discord"][0].body)["content"])
         for g in got["discord"]:
-            self.assertEqual((g.target, json.loads(g.body)["allowed_mentions"]), ("/discord?thread_id=77", {"parse": []}))
+            self.assertEqual((g.target, json.loads(g.body)["allowed_mentions"]), ("/discord?wait=true&thread_id=77", {"parse": []}))
         for g in got["telegram"]:
             body = json.loads(g.body)
             self.assertEqual((g.target, body["chat_id"], body["message_thread_id"], body["parse_mode"]), ("/telegram/bot12:the-Token_1/sendMessage", -100, 7, "HTML"))

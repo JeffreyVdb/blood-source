@@ -68,7 +68,7 @@ test "text of people cannot call anybody, link or break out, in any service" {
 
         let d = posting(letter("discord", "issues", payload, Extras { thread: "77" }), "")?
         let discord = inside_of(d.body, "content")
-        assert inside_of(d.body, "allowed_mentions/parse") == "[]" && d.target == "/in?thread_id=77" && d.shown_url.ends_with("?thread_id=77")
+        assert inside_of(d.body, "allowed_mentions/parse") == "[]" && d.target == "/in?wait=true&thread_id=77" && d.shown_url.ends_with("?wait=true&thread_id=77")
         assert discord.contains("\\@\u{2060}everyone \\<\\!channel\\>") && discord.contains("\\[a\\]\\(http\\://evil\\) \\*\\*b\\*\\*") && !discord.contains("@everyone")
 
         let t = posting(letter("telegram", "issues", payload, Extras { target: "-100", thread: "7" }), "12:AB-c")?
@@ -76,6 +76,11 @@ test "text of people cannot call anybody, link or break out, in any service" {
         assert t.target == "/in/bot12:AB-c/sendMessage" && t.shown_url == "https://chat.example.org/in/bot(hidden)/sendMessage" && !t.shown_headers.contains("12:AB")
         assert t.body.starts_with("{\"chat_id\":-100,\"message_thread_id\":7,") && inside_of(t.body, "parse_mode") == "HTML"
         assert telegram.contains("&lt;b&gt;d&lt;/b&gt;") && !telegram.contains("<b>") && telegram.contains("&quot;c&quot;")
+
+        for (written, read) in [("007", "7"), ("-0100", "-100"), ("-0", "0"), ("-1001234567890", "-1001234567890")] {
+            let body = posting(letter("telegram", "issues", payload, Extras { target: written.clone(), thread: "0012" }), "12:AB-c")?.body
+            assert inside_of(body, "chat_id") == read && inside_of(body, "message_thread_id") == "12"
+        }
 
         let m = posting(letter("matrix", "issues", payload, Extras { target: "!r:example.org" }), "tok")?
         assert m.method is .Put && m.target == "/in/_matrix/client/v3/rooms/%21r%3Aexample.org/send/m.room.message/11111111-2222-4333-8444-555555555555"
@@ -176,6 +181,41 @@ test "Packagist and SourceHut hear what to fetch" {
     }
 }
 
+/// The sources that SourceHut gets for `lines` in the manifest, one after the other.
+priv fn sources_for(lines: str, payload: str) -> str needs { copenssl.Sys } fails { bs.work.Failure } {
+    provide { OneFile(".build.yml", "image: x\n$lines") } {
+        let s = posting(letter("sourcehut_builds", "push", payload, Extras { manifest: ".build.yml", visibility: "private" }), "tok")?
+        inside_of(inside_of(s.body, "variables/manifest"), "sources").replace("\"", "")
+    }
+}
+
+test "SourceHut fetches the repository in the way of the manifest, at the commit that was pushed" {
+    provide { copenssl.Sys } {
+        let commit = "1".repeat(40)
+        let push = pushed("refs/heads/main", "2".repeat(40), commit, 1, 1)
+        let at = "#ab0cdef0123456789"
+        let long = "ssh://git@git.example.org/bob/tool.git"
+        // The address over SSH as the payload has it, and the one in the manifest.
+        for (ours, url) in [
+            ("ssh://git@git.example.org/bob/tool.git", "ssh://git@git.example.org/bob/tool.git"), ("git@git.example.org:bob/tool.git", "git@git.example.org:bob/tool.git"),
+            ("ssh://git@git.example.org/bob/tool.git", "git@git.example.org:bob/tool"), ("git@git.example.org:bob/tool.git", "ssh://git@git.example.org:22/bob/tool.git"),
+            ("git@git.example.org:bob/tool.git", "git+ssh://git@git.example.org/bob/tool"), ("ssh://git@git.example.org:2222/bob/tool.git", "ssh://git@git.example.org:2222/bob/tool.git"),
+            ("", "https://git.example.org/bob/tool.git"), ("", "https://git.example.org/bob/tool"), ("", "https://Git.example.org/Bob/tool/"),
+        ] {
+            let payload = push.replace(long, ours)
+            assert sources_for("sources:\n  - $url\n", payload)? == "[$url$at]"
+            // Another place in it gives way to the commit.
+            assert sources_for("sources:\n  - $url#devel\n  - https://other.example.org/x#v1\n", payload)? == "[$url$at,https://other.example.org/x#v1]"
+        }
+        for other in ["git@other.example.org:bob/tool.git", "git@git.example.org:bob/tools.git", "ssh://git@git.example.org:2222/bob/tool.git", "https://git.example.org:8443/bob/tool"] {
+            assert sources_for("sources:\n  - $other\n", push)? == "[$other,https://git.example.org/bob/tool.git$at]"
+        }
+        // Without a source of its own, a private one is only reached with a key.
+        assert sources_for("", push)? == "[https://git.example.org/bob/tool.git$at]"
+        assert sources_for("", push.replace("\"name\":\"tool\"", "\"name\":\"tool\",\"private\":true"))? == "[$long$at]"
+    }
+}
+
 /// `ok`, or `again` or `never` with the reason.
 priv fn verdict(kind: str, status: i64, body: str) -> str {
     let a = judged(kind, Answer { status: .Some(status), body: body.clone(), problem: if status < 300 { .None } else { .Some("The answer had the status $status.") } })
@@ -184,10 +224,20 @@ priv fn verdict(kind: str, status: i64, body: str) -> str {
 
 test "an answer with 200 can still be a refusal, and what is refused for good is not tried again" {
     for (kind, body) in [
-        ("slack", "ok"), ("discord", ""), ("telegram", "{\"ok\":true,\"result\":{}}"), ("telegram", "{\"ok\":true,\"result\":{\"text\":\"cut"), ("msteams", ""), ("matrix", "{\"event_id\":\"$$1\"}"),
+        ("slack", "ok"), ("slack", "{\"success\":true}"), ("discord", "{\"id\":\"99\",\"content\":\"x\"}"), ("discord", "{\"content\":\"${"x".repeat(9000)}"), ("telegram", "{\"ok\":true,\"result\":{}}"), ("telegram", "{\"ok\":true,\"result\":{\"text\":\"cut"), ("msteams", "1"), ("matrix", "{\"event_id\":\"$$1\"}"),
         ("dingtalk", "{\"errcode\":0,\"errmsg\":\"ok\"}"), ("wechatwork", "{\"errcode\":0}"), ("feishu", "{\"code\":0,\"msg\":\"success\",\"data\":{}}"),
         ("packagist", "{\"status\":\"success\"}"), ("sourcehut_builds", "{\"data\":{\"submit\":{\"id\":1}}}"),
     ] { assert verdict(kind, 200, body) == "ok" }
+    assert verdict("msteams", 202, "") == "ok" && verdict("discord", 204, "") == "ok" && verdict("packagist", 202, "{\"status\":\"success\"}") == "ok"
+    // Nobody says that it arrived: a page of a proxy, nothing at all, or half an answer. It is not sent twice for that.
+    for kind in ["slack", "discord", "telegram", "msteams", "matrix", "dingtalk", "wechatwork", "feishu", "packagist", "sourcehut_builds"] {
+        for body in ["", "{}", "{", "[]", "null", "<html>Sign in</html>", "{\"data\":{\"submit\":{\"id\":7"] { assert verdict(kind, 200, body).starts_with("never: The answer does not say") }
+    }
+    for body in ["{\"data\":null}", "{\"data\":{\"submit\":null}}", "{\"data\":{\"submit\":{}}}", "{\"data\":{\"submit\":{\"id\":null}}}", "{\"data\":{\"submit\":{\"id\":\"\"}}}", "{\"data\":[]}"] {
+        assert verdict("sourcehut_builds", 200, body).starts_with("never: The answer does not say")
+    }
+    assert verdict("matrix", 200, "{\"event_id\":\"\"}").starts_with("never") && verdict("discord", 200, "{\"id\":null}").starts_with("never")
+    assert verdict("msteams", 200, "Webhook message delivery failed with error: Microsoft Teams endpoint returned HTTP error 429").starts_with("never")
     assert verdict("dingtalk", 200, "{\"errcode\":310000,\"errmsg\":\"sign not match\"}") == "again: The service refused it with the code 310000. It says: sign not match"
     assert verdict("feishu", 200, "{\"code\":19021,\"msg\":\"bad\"}").starts_with("again: ") && verdict("wechatwork", 200, "<html>").starts_with("never: The answer does not say")
     assert verdict("telegram", 400, "{\"ok\":false,\"description\":\"Bad Request: chat not found\"}") == "never: The answer had the status 400. It says: Bad Request: chat not found"

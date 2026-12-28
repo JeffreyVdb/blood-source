@@ -338,6 +338,9 @@ class ProtectedTags(Case):
         w = self.world(ssh=False)
         self.tool(w)
         tags = ["v1", "v1.2.3", "rel/1", "über", "a-b", "aab"]
+        for x in ("^a{02}$", "a{,3}", "a{", "a{1, 2}"):
+            # Text in Go, and a count elsewhere.
+            self.assertEqual(self.protect(w, f"/{x}/", status=422)["code"], "bad-tag-pattern")
         expressions = [r"^v\d+(\.\d+){1,2}$", "^(rel|x)/?", r"^[^\w]", "^(a|ab)*$", "[a-c]-|^ü"]
         for x in expressions:
             rule = self.protect(w, f"/{x}/")
@@ -349,7 +352,7 @@ class ProtectedTags(Case):
             w.ask("bob", "DELETE", f"{TAGS}/{rule['id']}", None, 204)
 
     def test_nobody_makes_the_rules_slow(self):
-        """The dearest expressions and very many tags: the push hears so, and the server goes on."""
+        """The most expensive expressions and very many tags: the push hears so, and the server goes on."""
         w = self.world(ssh=False)
         made, here = self.tool(w)
         for n in range(50):
