@@ -19,11 +19,11 @@ LABEL = b"Blood Source: the name of a key\n"
 
 
 @contextlib.contextmanager
-def served(data):
+def served(data, **env):
     """The real server, from when it listens. Ends it in an orderly way, and gives its log."""
     log = open(data + ".log", "a+b")
     start = log.seek(0, os.SEEK_END)
-    process = subprocess.Popen(ops.command("serve", "--data", data, "--listen", "127.0.0.1:0"), stdout=log, stderr=log, env={"PATH": os.environ["PATH"]})
+    process = subprocess.Popen(ops.command("serve", "--data", data, "--listen", "127.0.0.1:0"), stdout=log, stderr=log, env={"PATH": os.environ["PATH"], **env})
     lines = []
 
     def read():
@@ -118,7 +118,10 @@ def the_key_must_survive_a_power_cut():
         with open(top + "/log") as log:
             assert log.read().splitlines().count("failed " + data) == 2
         assert key_of(data) == key
-        with served(data):
+        # The shim and the server append to one log, so their lines give the order of the two events.
+        with served(data, LD_PRELOAD=env["LD_PRELOAD"], SHIM_LOG=data + ".log") as lines:
+            listening = next(i for i, line in enumerate(lines) if "listening" in line)
+            assert "synced " + data in lines[:listening], lines
             assert key_of(data) == key
 
 

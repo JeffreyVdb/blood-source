@@ -142,6 +142,8 @@ An upload, a batch request from git-lfs before a push, or a new commit with the 
 
 The settings show how many files nothing in Git points to, and whoever administers the repository can have them go without the first 30 days. Nothing is deleted at that moment, because the mark comes from the daily look, which does not read files over 4 KiB. The task `unused-files` does the thorough look first, as described above, and its end deletes what had a mark when somebody asked and what nothing names. If somebody pushes meanwhile, it begins again, up to five times. The settings show that it is searching, and then what went. It can have to [wait for another search](BACKGROUND-WORK.md#lanes), but not for packing. The store keeps the files for its own 30 days all the same, and uploading one again brings it back.
 
+Only marks strictly older than the request count. While a request can still run, even on a retry, a new mark in that repository gets at least the time of the request. So a file marked later stays even if the clock goes back and catches up while the request waits. Its own 30 days can start later. The waits of other repositories do not change.
+
 If the time of the request is in the future when the server starts or finishes looking, nothing is removed. The server cannot tell which files already had a mark when somebody asked. The settings say to ask again. In the API, `removal.failed` and `removal.clock_ahead` are true and `removal.message` says what to do. Otherwise `clock_ahead` is false and `message` is null. Only a new request can remove the files early, even after the clock catches up.
 
 ## Limits

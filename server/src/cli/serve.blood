@@ -233,7 +233,7 @@ priv fn start_with_git(layout: bs.store.Layout) -> bs.vcs.Leash needs { Machine,
 
 /// Makes the key for secrets at the first start. Never in place of one that is lost or damaged: then the
 /// server runs without it, and says so. For an existing key, opening the store already synced its
-/// directory in prepare_inside, even if a previous start stopped just after the rename.
+/// directory in sign_lock and prepare_inside, even if a previous start stopped just after the rename.
 priv fn keep_secret_key(db: bs.store.Handle, l: bs.store.Layout) needs { Machine, std.Log } fails { Problem } {
     let used = provide { bs.store.Database(db) } { try bs.store.keys_in_use() }
     let .Ok(names) = used else {

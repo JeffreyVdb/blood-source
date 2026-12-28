@@ -532,26 +532,36 @@ exec git "$@"
         w.run_task()
         self.assertEqual(self.marks(w, fork), {sha(x) for x in (uploaded, asked, shared, late, late[:-1])})
 
+    def set_clock(self, at):
+        temporary = self.clock.with_suffix(".new")
+        temporary.write_text(f"={at}")
+        temporary.rename(self.clock)
+
     def test_a_clock_that_goes_back_during_a_look(self):
         w, _, _, wait, seen = self.racing()
         old, new = b"old" * 1000, b"new" * 1000
         w.upload("bob/tool", old)
         w.contents("bob/tool", "a", b"a\n")
-        self.pass_days(1)
+        # Stay within a minute so that no second daily look is due.
+        now = int(time.time() * 1000) + 1000
+        self.set_clock(now)
         w.run_task()
         w.upload("bob/tool", new)
-        self.pass_days(1)
+        self.set_clock(now + 30_000)
         seen.unlink()
         wait.touch()
         self.own(w, "DELETE", "/unused", status=202)
         until(seen.exists, 60)
-        self.pass_days(-0.5)
+        self.set_clock(now + 10_000)
         wait.unlink()
 
-        def result():
-            return until(lambda: (r := self.own(w, "GET", "")["removal"]) and not r["looking"] and r, 60)
+        def failed_task():
+            return until(lambda: w.query("SELECT id FROM tasks WHERE kind = 'unused-files' AND state = 'failed'"), 60)
 
-        failed = result()
+        [(task,)] = failed_task()
+        failed = self.own(w, "GET", "")["removal"]
+        self.assertFalse(failed["looking"])
+        self.assertIn("Ask again", failed["message"])
         self.assertEqual((failed["failed"], failed["clock_ahead"], failed["ended_at"], failed["count"]), (True, True, None, 0))
         self.assertEqual(self.marks(w), {sha(old)})
         # A later mark now looks older than the request. Even after a restart and a retry of the task,
@@ -559,14 +569,38 @@ exec git "$@"
         w.contents("bob/tool", "b", b"b\n")
         w.run_task()
         self.assertEqual(self.marks(w), {sha(old), sha(new)})
-        [(task,)] = w.query("SELECT id FROM tasks WHERE kind = 'unused-files' AND state = 'failed'")
         w.server.kill()
-        self.pass_days(1)
+        self.set_clock(now + 40_000)
         w.start(BS_TEST_CLOCK=str(self.clock))
         w.ask_site("POST", f"api/blood-source/v1/admin/tasks/{task}/run")
-        self.assertEqual(result(), failed)
+        failed_task()
+        self.assertEqual(self.own(w, "GET", "")["removal"], failed)
         self.assertEqual(self.marks(w), {sha(old), sha(new)})
         self.assertEqual(self.remove(w), (2, len(old) + len(new)))
+
+    def test_the_clock_catches_up_before_removal(self):
+        """The daily search marks a file after the request, while the clock says it is earlier."""
+        w, r, _, wait, seen = self.racing()
+        data = b"new" * 1000
+        w.upload("bob/tool", data)
+        w.contents("bob/tool", "a", b"a\n")
+        now = int(time.time() * 1000) + 1000
+        self.set_clock(now)
+        wait.touch()
+        w.start_task()
+        until(seen.exists, 60)
+        # Both tasks have the same thread. A change of less than a minute leaves the due time alone.
+        self.set_clock(now + 30_000)
+        self.own(w, "DELETE", "/unused", status=202)
+        self.set_clock(now)
+        wait.unlink()
+        until(lambda: self.marks(w) == {sha(data)}, 60)
+        self.assertTrue(self.own(w, "GET", "")["removal"]["looking"])
+        self.set_clock(now + 40_000)
+        w.start_task("cleanup")
+        done = until(lambda: (x := self.own(w, "GET", "")["removal"]) and not x["looking"] and x, 60)
+        self.assertEqual((done["failed"], done["count"]), (False, 0))
+        self.assertEqual(w.has(r), {sha(data)})
 
     def test_a_clock_that_is_back_for_a_part_of_a_look(self):
         """It is right again when the look ends. Marks then begin no earlier than without that, and nothing goes before its time."""
