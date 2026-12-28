@@ -29,6 +29,9 @@ export type Following = 'off' | 'live' | 'lost' | 'over' | 'gone';
 const CHUNK = 500;
 /** So many lines stay in memory: 40,000. The rest is asked for again. */
 const MOST_CHUNKS = 80;
+/** So many beginnings and ends of groups are looked for, in so many requests for each of the two. The rest is not folded. */
+export const MOST_MARKS = 5000;
+export const MOST_LOOKS = 20;
 const WAIT_S = 25;
 const LONGEST_MS = 15_000;
 /** Of a server that answers at once with nothing. */
@@ -46,12 +49,15 @@ export class Log {
   readonly version: () => number;
   /** Where groups begin and end, in order. */
   readonly marks: () => readonly Mark[];
+  /** From this line on groups are not known, because there are too many before it. */
+  readonly groupsEnd: () => number | undefined;
   readonly following: () => Following;
   /** Lines that somebody looks at could not be loaded. */
   readonly trouble: () => ApiError | undefined;
   private readonly setTotal: (n: number) => void;
   private readonly touch: () => void;
   private readonly setMarks: (change: (marks: readonly Mark[]) => readonly Mark[]) => void;
+  private readonly setGroupsEnd: (line: number) => void;
   private readonly setFollowing: (now: Following) => void;
   private readonly setTrouble: (error: ApiError | undefined) => void;
 
@@ -64,6 +70,10 @@ export class Log {
   private readonly over = new AbortController();
   /** The number of lines without the signal, which tells its readers later. */
   private known: number;
+  /** As `groupsEnd`, without the signal. */
+  private groupsCut?: number;
+  /** All marks by their line, in order. */
+  private allMarks: readonly Mark[] = [];
   private wake?: () => void;
   /** Ends the request that waits for new lines. */
   private present = new AbortController();
@@ -77,16 +87,19 @@ export class Log {
     const [total, setTotal] = createSignal(lines);
     const [version, setVersion] = createSignal(0);
     const [marks, setMarks] = createSignal<readonly Mark[]>([]);
+    const [groupsEnd, setGroupsEnd] = createSignal<number>();
     const [following, setFollowing] = createSignal<Following>('off');
     const [trouble, setTrouble] = createSignal<ApiError>();
     this.total = total;
     this.version = version;
     this.marks = marks;
+    this.groupsEnd = groupsEnd;
     this.following = following;
     this.trouble = trouble;
     this.setTotal = (n) => setTotal(n);
     this.touch = () => setVersion((n) => n + 1);
     this.setMarks = (change) => setMarks(change);
+    this.setGroupsEnd = (line) => setGroupsEnd(line);
     this.setFollowing = (now) => setFollowing(now);
     this.setTrouble = (error) => setTrouble(() => error);
   }
@@ -194,28 +207,58 @@ export class Log {
   /** Finds the groups in what is there already. Those of new lines are seen as they come. */
   async findGroups(): Promise<void> {
     const marks: Mark[] = [];
+    /** Where the search for one of the two marks ended too early. */
+    const look = async (words: string) => {
+      let left = MOST_MARKS;
+      return this.lookThrough(
+        { q: words },
+        this.known,
+        this.over.signal,
+        (line) => {
+          const mark = markOf(line);
+          if (mark && left === 0) return false;
+          if (mark) marks.push(mark);
+          if (mark) left -= 1;
+          return true;
+        },
+        MOST_LOOKS,
+      );
+    };
     try {
-      await this.lookThrough('group]', 0, this.known, this.over.signal, (line) => {
-        const mark = markOf(line);
-        if (mark) marks.push(mark);
-        return true;
-      });
+      const ends = await Promise.all([look(GROUP), look(END_OF_GROUP)]);
+      this.addMarks(marks, Math.min(...ends.map((end) => end ?? Infinity)));
     } catch (error) {
       this.failed(error);
     }
-    if (marks.length === 0) return;
-    // One of them can have come in as a new line meanwhile.
-    this.setMarks((all) => [
-      ...marks,
-      ...all.filter(({ number }) => !marks.some((one) => one.number === number)),
-    ]);
+  }
+
+  /** Keeps marks in order and each once: one can come in as a new line while the log is searched. `end` is where they are not known any more. */
+  private addMarks(marks: readonly Mark[], end = Infinity) {
+    if (marks.length === 0 && end === Infinity) return;
+    let all: readonly Mark[] = this.allMarks;
+    const last = all.at(-1)?.number ?? -1;
+    if (marks.every(({ number }, at) => number > (marks[at - 1]?.number ?? last)))
+      all = [...all, ...marks];
+    else {
+      const byLine = new Map([...all, ...marks].map((mark) => [mark.number, mark]));
+      all = [...byLine.values()].sort((a, b) => a.number - b.number);
+    }
+    // Two of each group, from the search and from new lines together.
+    const cut = Math.min(end, this.groupsCut ?? Infinity, all[2 * MOST_MARKS]?.number ?? Infinity);
+    if (cut < Infinity) {
+      all = all.filter(({ number }) => number < cut);
+      this.groupsCut = cut;
+      this.setGroupsEnd(cut);
+    }
+    this.allMarks = all;
+    this.setMarks(() => all);
   }
 
   /** Lines with these words, in any case. At most `most`, and `more` says that there are others. */
   async search(words: string, most: number, signal: AbortSignal) {
     const found: number[] = [];
     let more = false;
-    await this.lookThrough(words, 0, this.known, signal, ({ number }) => {
+    await this.lookThrough({ q: words, qi: 'true' }, this.known, signal, ({ number }) => {
       if (found.length < most) found.push(number);
       else more = true;
       return !more;
@@ -223,20 +266,23 @@ export class Log {
     return { found, more };
   }
 
+  /** Gives every line before `to` that has the words, until `take` has enough. Answers the line where it ended before that, if it did. */
   private async lookThrough(
-    words: string,
-    from: number,
+    words: { q: string; qi?: 'true' },
     to: number,
     signal: AbortSignal,
     take: (line: LogLine) => boolean,
-  ) {
-    let next = from;
-    while (next < to) {
-      const answer = await this.ask({ from: next, q: words, qi: 'true' }, signal);
-      for (const line of answer.lines) if (!take(line)) return;
-      if (answer.is_complete || answer.next <= next) return;
+    most = Infinity,
+  ): Promise<number | undefined> {
+    let next = 0;
+    for (let looks = 0; next < to; looks += 1) {
+      if (looks >= most) return next;
+      const answer = await this.ask({ from: next, ...words }, signal);
+      for (const line of answer.lines) if (!take(line)) return line.number;
+      if (answer.is_complete || answer.next <= next) return undefined;
       next = answer.next;
     }
+    return undefined;
   }
 
   /** Waits for new lines until the job is over. */
@@ -290,7 +336,8 @@ export class Log {
       if (mark) marks.push(mark);
       if (!this.firsts.has(line.step)) this.firsts.set(line.step, line.number);
     }
-    if (marks.length > 0) this.setMarks((all) => [...all, ...marks]);
+    // Behind the end of the known groups this is over at once.
+    if (marks.length > 0 && this.groupsCut === undefined) this.addMarks(marks);
     this.known = Math.max(this.known, next);
     this.setTotal(this.known);
     this.touch();

@@ -87,7 +87,7 @@ pub struct Config {
     pub place_ms: u64 = 60_000,
     /// How far a client may be behind with its reply before a handler in [[Lane.Short]] has to wait.
     pub max_behind: u64 = 16_777_216,
-    /// How many bytes of bodies and replies may be kept in all for clients that are slow. Beyond that,
+    /// How many bytes of bodies and replies may be kept in all, for slow clients and for quick ones. Beyond that,
     /// whoever has the most loses the largest.
     pub max_held: u64 = 268_435_456,
     /// Open connections, idle ones included. At the limit, new ones wait in the kernel's queue.

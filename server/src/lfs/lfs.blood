@@ -107,6 +107,9 @@ pub service Lfs {
     fn find(who: bs.access.Subject, repository: i64, sha256: str) -> Option<bs.large.File> fails { Failure };
     /// What to do with each of `files`, which somebody wants to upload.
     fn offer(who: bs.access.Subject, repository: i64, files: Vec<bs.large.File>) -> Vec<Offer> fails { Failure };
+    /// Whether `who` may upload this file there now, and has not too many going. For before a byte of it is read: it keeps
+    /// nothing, and [[begin]] asks all of it again.
+    fn check(who: bs.access.Subject, repository: i64, file: bs.large.File) fails { Failure };
     /// Begins an upload. It ends with [[keep]], or with `give_up` of `bs.large`.
     fn begin(who: bs.access.Subject, repository: i64, file: bs.large.File) -> bs.large.Incoming fails { Failure };
     /// When this returns, the file is on the disk and the repository has it. Rights are asked again. `key` is the SSH
@@ -146,6 +149,7 @@ pub layer Lfs.Live(l: bs.store.Layout, limits: Limits): Lfs needs { Parts } {
         row_of(repository, sha256)?
     }
     fn offer(who: bs.access.Subject, repository: i64, files: Vec<bs.large.File>) -> Vec<Offer> fails { Failure } { offers(l, limits, who, repository, files)? }
+    fn check(who: bs.access.Subject, repository: i64, file: bs.large.File) fails { Failure } { let _ = check_upload(limits, who, repository, file)? }
     fn begin(who: bs.access.Subject, repository: i64, file: bs.large.File) -> bs.large.Incoming fails { Failure } { begin_upload(l, limits, who, repository, file)? }
     fn keep(who: bs.access.Subject, key: Option<i64>, repository: i64, sha256: str, move i: bs.large.Incoming) fails { Failure } { keep_upload(l, limits, who, key, repository, sha256, move i)? }
     fn locks(who: bs.access.Subject, repository: i64, filter: LockFilter) -> Locks fails { Failure } { list_locks(who, repository, filter)? }
@@ -201,6 +205,14 @@ priv fn write<T>(body: |u64| -> T from { body } fails E) -> T needs { sql.Db } f
 priv fn allowed(who: bs.access.Subject, id: i64, action: bs.access.Action) -> bs.repositories.Repository needs { sql.Db } fails { Failure } {
     let found = bs.repositories.look_up(who, id) catch { e => fail Failure.Database(.Database(e)) }
     let .Some(k) = found else { fail Failure.NotFound }
+    if who is .DeployKey { fingerprint } {
+        // Whoever answers for it can have lost the repository a moment ago.
+        let does_open = try {
+            let row = bs.deploykeys.in_repository(id, fingerprint)?
+            row is .Some(key) && bs.deploykeys.does_open(key)?
+        } catch { p => fail failed(p) }
+        if !does_open { fail Failure.NotFound }
+    }
     match bs.access.decide(who, action, .Repository(k.facts)) {
         .Allow => k.repository.clone(),
         .Hide => fail Failure.NotFound,
@@ -224,10 +236,23 @@ priv fn writing(who: bs.access.Subject, id: i64) -> bs.repositories.Repository n
 
 priv fn takes_files(id: i64) -> bool needs { sql.Db } fails { Failure } { number(sql"SELECT has_lfs FROM repositories WHERE id = $id")? == 1 }
 
-/// The account that did something. An agent counts for its person where places are given out.
-priv fn doer(who: bs.access.Subject) -> i64 fails { Failure } { bs.repositories.doer(who) ?? fail Failure.Refused(.SignIn) }
-priv fn person_of(who: bs.access.Subject) -> i64 fails { Failure } {
-    match who { .Known { account, .. } => account.belongs_to ?? account.id, .Stranger => fail Failure.Refused(.SignIn) }
+/// The account that did something. A deploy key has none, so it cannot have locks.
+priv fn doer(who: bs.access.Subject) -> i64 fails { Failure } {
+    if who is .DeployKey { .. } { fail Failure.Refused(.Permission) }
+    bs.repositories.doer(who) ?? fail Failure.Refused(.SignIn)
+}
+/// An agent counts for its person where places are given out, and a
+/// deploy key of the repository `id` for whoever answers for it.
+priv fn person_of(who: bs.access.Subject, id: i64) -> i64 needs { sql.Db } fails { Failure } {
+    match who {
+        .Known { account, .. } => account.belongs_to ?? account.id,
+        .DeployKey { fingerprint } => {
+            let found = bs.deploykeys.in_repository(id, fingerprint) catch { p => fail failed(p) }
+            let .Some(k) = found else { fail Failure.NotFound }
+            (bs.deploykeys.person_behind(k.number()) catch { p => fail failed(p) }) ?? fail Failure.NotFound
+        },
+        .Stranger => fail Failure.Refused(.SignIn),
+    }
 }
 
 priv fn turn_to(who: bs.access.Subject, id: i64, on: bool) needs { sql.Db } fails { Failure } {
@@ -343,11 +368,18 @@ priv fn sum_with(owner: i64, f: bs.large.File, going: [bs.large.File]) -> u64 ne
     sum
 }
 
-priv fn begin_upload(l: bs.store.Layout, limits: Limits, who: bs.access.Subject, id: i64, f: bs.large.File) -> bs.large.Incoming needs { Parts } fails { Failure } {
+/// The repository and the person who uploads. The limit of the owner is not looked at.
+priv fn check_upload(limits: Limits, who: bs.access.Subject, id: i64, f: bs.large.File) -> (bs.repositories.Repository, i64) needs { Parts } fails { Failure } {
     let r = writing(who, id)?
     if !takes_files(id)? { fail Failure.Off }
     if f.size > limits.file { fail Failure.TooLarge { most: limits.file } }
-    let person = person_of(who)?
+    let person = person_of(who, id)?
+    bs.large.Traffic.look(person) catch { e => fail Failure.File(e) }
+    (r, person)
+}
+
+priv fn begin_upload(l: bs.store.Layout, limits: Limits, who: bs.access.Subject, id: i64, f: bs.large.File) -> bs.large.Incoming needs { Parts } fails { Failure } {
+    let (r, person) = check_upload(limits, who, id, f)?
     // What the owner need not pay for takes no room away from the others that arrive for them. If that changes until the end,
     // [[keep_upload]] notices it.
     let is_free = limits.owner == 0 || is_paid(who, r.owner_id, id, f.sha256)?
@@ -363,7 +395,8 @@ priv fn keep_upload(l: bs.store.Layout, limits: Limits, who: bs.access.Subject, 
         let now = bs.identify.renewed(who, key) catch { p => fail failed(p) }
         let present = now ?? fail Failure.Refused(.SignIn)
         let _ = writing(present, id)?
-        (doer(who)?, present)
+        let by: Option<i64> = if who is .DeployKey { .. } { .None } else { .Some(doer(who)?) }
+        (by, present)
     }
     let (by, present) = match checked {
         .Ok(found) => found,

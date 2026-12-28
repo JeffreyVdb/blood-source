@@ -150,6 +150,8 @@ test "ascii fast path and unicode non-hazards preserve text cleanly" {
     assert bs.system.has_hazard("a\u{202e}b")
     assert bs.system.without_hazards("café 日本語") == "café 日本語"
     assert bs.system.without_hazards("a\u{9b}b\u{202e}c") == "a\u{fffd}b\u{fffd}c"
+    // Names and paths are compared with what this answers, so what shows nothing stays in them.
+    assert bs.system.without_hazards("a\u{200b}b\u{feff}") == "a\u{200b}b\u{feff}" && bs.system.without_unseen("a\u{200b}b\u{202e}") == "a\u{fffd}b\u{fffd}"
 }
 
 /// Opens a real Linux FIFO pipe inside `tmp` without shipping C test helpers in the binary.

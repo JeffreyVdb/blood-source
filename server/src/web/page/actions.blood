@@ -260,10 +260,18 @@ priv struct ArtifactLine { id: i64, name: str, size: i64, created_at: str, expir
 @derive(std.Json)
 priv struct TouchedShape {
     paths: Vec<str>,
-    /// `Diff` of docs/WEB.md, with those files only and without counts, or null.
+    /// So many more have no place in `paths`: see [[named]].
+    more: u64,
+    /// `Diff` of docs/WEB.md, with those files only and without counts, or null. Its `total` counts all of them, also those without a change here.
     @std.Json(raw)
     diff: str,
+    /// Those of `paths` whose change is not in `diff`.
+    hidden: Vec<HiddenShape>,
 }
+
+/// `why` is `many`, `slow`, `busy`, `large`, or `unknown` if Git finds no change where there should be one.
+@derive(std.Json)
+priv struct HiddenShape { path: str, why: str }
 
 @derive(std.Json)
 priv struct RunPage {
@@ -320,12 +328,13 @@ priv fn run(mut call: httpd.Call, move s: bs.web.page.Shown) needs { bs.web.Serv
     let number = line.number
     let jobs = bs.web.from_work(try bs.actions.Actions.jobs(who, id, number, attempt))?
     let told = bs.web.from_work(try bs.actions.Actions.summaries(who, id, number, attempt))?
-    let html = bs.web.from_work(try bs.references.References.render_all(who, id, [t.content.clone() for t in told], bs.web.site_url(call)))?
+    let html = bs.web.from_work(try bs.references.References.render_of_run(who, id, [t.content.clone() for t in told], bs.web.site_url(call)))?
     let summaries: Vec<SummaryLine> = []
     for i in 0..told.len() { summaries.push(SummaryLine { place: told[i].place, html: html[i].clone() }) }
     let files = bs.web.artifacts.from_artifacts(try bs.artifacts.Artifacts.list(who, id, .Some(line.id), .None, bs.db.Page { page: 1, limit: bs.db.MOST_ON_PAGE }))?
     let is_asked = if setting.wait is .Some(w) { w.why == "approval" } else { false }
-    let touched: Option<TouchedShape> = if is_asked { touched_in(s, number)? } else { .None }
+    // This is code. A job can have the right to read Actions without the one to read code.
+    let touched: Option<TouchedShape> = if is_asked && s.at.may(.ReadRepository) { touched_in(s, number)? } else { .None }
     let remarks = bs.web.from_work(try bs.actions.Actions.remarks(who, id, number, attempt, MOST_REMARKS))?
     let (_, log_days) = bs.web.Front.days()
     let may = may_here(s)
@@ -341,26 +350,73 @@ priv fn run(mut call: httpd.Call, move s: bs.web.page.Shown) needs { bs.web.Serv
 }
 
 /// `None` if the run is about no change, or Git cannot say what it is.
+/// A stranger decides how many files a change has, and each is a line on the page.
+priv const MOST_NAMED: u64 = 100
+
+/// The first so many of `paths`, and how many are left out.
+pub fn named(paths: Vec<str>) -> (Vec<str>, u64) {
+    let count = std.num.min(paths.len(), MOST_NAMED)
+    ([paths[i].clone() for i in 0..count], paths.len() - count)
+}
+
+test "a page names a hundred files, and counts the others" {
+    let many = ["$i" for i in 0..130]
+    let (few, more) = named(many)
+    assert few.len() == 100 && few[99] == "99" && more == 30
+    assert named([]) == ([], 0) && named(few) == (few, 0)
+}
+
 priv fn touched_in(s: bs.web.page.Shown, number: i64) -> Option<TouchedShape> needs { bs.web.Services } fails { bs.web.Refusal } {
     let t = bs.web.from_work(try bs.actions.Actions.touched(s.at.who, s.at.it.id, number))? ?? return .None
     let (.Some(base), .Some(head)) = (bs.vcs.ObjectId.parse(t.base), bs.vcs.ObjectId.parse(t.head)) else { return .None }
-    let out = TouchedShape { paths: t.paths.clone(), diff: "null" }
+    let (paths, more) = named(t.paths)
+    let out = TouchedShape { paths: paths.clone(), more, diff: "null", hidden: [] }
     if t.paths.is_empty() { return .Some(out) }
     let r = bs.web.from_git(try bs.browse.relation(s.place, base, head))?
-    let .Some(parted) = r.merge_base else { return .Some(out) }
+    let .Some(parted) = r.merge_base else {
+        out.hidden = [HiddenShape { path: p.clone(), why: "unknown" } for p in paths]
+        return .Some(out)
+    }
     let query = bs.browse.ChangeQuery { head, base: bs.vcs.ObjectId.parse(parted) }
     let files: Vec<str> = []
-    for path in t.paths {
-        if files.len() >= MOST_SHOWN { break }
-        let .Some(place) = bs.vcs.TreePath.of(path) else { continue }
-        match try bs.browse.change_of(s.place, query, place, .None) {
-            .Ok(.Some(one)) => files.push(one.clone()),
-            .Ok(.None) | .Err(.TooSlow) | .Err(.Busy) | .Err(.TooLarge { .. }) => (),
-            .Err(e) => fail bs.web.refusal_of_git(e),
+    for i in 0..paths.len() {
+        let path = paths[i]
+        // The first so many are looked at, whatever comes of it: each can take a while.
+        let change = if i >= MOST_SHOWN { Change.Hidden("many") } else {
+            match bs.vcs.TreePath.of(path) {
+                .Some(place) => change_shown(try bs.browse.change_of(s.place, query, place, .None))?,
+                .None => Change.Hidden("unknown"),
+            }
+        }
+        match change {
+            .Shown(one) => files.push(one.clone()),
+            .Hidden(why) => out.hidden.push(HiddenShape { path: path.clone(), why: why.clone() }),
         }
     }
-    out.diff = "{\"base\":${std.json.encode(parted)},\"head\":${std.json.encode(t.head)},\"total\":${files.len()},\"additions\":0,\"deletions\":0,\"files\":[${std.text.join(files, ",")}]}"
+    out.diff = "{\"base\":${std.json.encode(parted)},\"head\":${std.json.encode(t.head)},\"total\":${t.paths.len()},\"additions\":0,\"deletions\":0,\"files\":[${std.text.join(files, ",")}]}"
     .Some(out)
+}
+
+/// The change of one file for whoever approves it, or why it is not there.
+@derive(Eq, Show)
+priv enum Change { Shown(str), Hidden(str) }
+
+/// Whoever approves has to know what they do not see, so nothing is left out without a word.
+priv fn change_shown(move r: Result<Option<str>, bs.vcs.Error>) -> Change fails { bs.web.Refusal } {
+    match r {
+        .Ok(.Some(one)) => .Shown(one.clone()),
+        .Ok(.None) => .Hidden("unknown"),
+        .Err(.TooSlow) => .Hidden("slow"),
+        .Err(.Busy) => .Hidden("busy"),
+        .Err(.TooLarge { .. }) => .Hidden("large"),
+        .Err(e) => fail bs.web.refusal_of_git(e),
+    }
+}
+
+test "a change that cannot be shown says why" {
+    assert change_shown(.Ok(.Some("{}")))? == .Shown("{}") && change_shown(.Ok(.None))? == .Hidden("unknown")
+    assert change_shown(.Err(.TooSlow))? == .Hidden("slow") && change_shown(.Err(.Busy))? == .Hidden("busy") && change_shown(.Err(.TooLarge { max: 1 }))? == .Hidden("large")
+    assert (try change_shown(.Err(.NotFound))) is .Err(_)
 }
 
 // One job
@@ -404,7 +460,7 @@ priv fn job(mut call: httpd.Call, move s: bs.web.page.Shown) needs { bs.web.Serv
     let steps = bs.web.from_work(try bs.actions.Actions.steps(who, id, number, attempt, place))?
     let remarks = bs.web.from_work(try bs.actions.Actions.annotations(who, id, number, attempt, place))?
     let told = bs.web.from_work(try bs.actions.Actions.summary(who, id, number, attempt, place))?
-    let html = if told == "" { "" } else { bs.web.from_work(try bs.references.References.render_all(who, id, [told], bs.web.site_url(call)))?[0].clone() }
+    let html = if told == "" { "" } else { bs.web.from_work(try bs.references.References.render_of_run(who, id, [told], bs.web.site_url(call)))?[0].clone() }
     let (_, log_days) = bs.web.Front.days()
     let may = may_here(s)
     bs.web.page.reply(mut call, JobPage {

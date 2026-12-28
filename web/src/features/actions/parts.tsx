@@ -1,11 +1,13 @@
 import type { JSX } from '@solidjs/web';
-import { For, Show } from 'solid-js';
+import { createMemo, For, Show } from 'solid-js';
 import * as t from '#texts/actions-words';
 import type { Repo } from '../../api/shapes';
-import type { JobLine, RunLine, Wait } from '../../api/shapes-actions';
+import type { Hidden, JobLine, RunLine, Wait } from '../../api/shapes-actions';
 import { commitAddress, repoAddress, shortId } from '../../app/addresses';
 import { list } from '../../app/language';
 import { Icon, State } from '../../design/Icon';
+import { inText, Name, shown } from '../../design/Name';
+import { writePlace } from '../diff/place';
 import { runAddress, type Named } from './places';
 import { eventInWords, type Look } from './words';
 import './actions.css';
@@ -48,7 +50,7 @@ export function Waiting(props: {
 }) {
   const labels = () => ({
     count: props.wait.labels.length,
-    labels: () => <code>{list(props.wait.labels)}</code>,
+    labels: () => <code>{list(props.wait.labels.map(inText))}</code>,
   });
   /** With the labels, if there are some. */
   const labelled = (
@@ -77,7 +79,7 @@ export function Waiting(props: {
         const { places } = props.wait;
         const names = props.jobs
           .filter(({ place }) => places.includes(place))
-          .map(({ name }) => name);
+          .map(({ name }) => inText(name));
         return names.length > 0 ? t.waitsNeeds({ names: list(names) }) : t.waitsSoon;
       }
       case 'run-group':
@@ -133,8 +135,8 @@ export function Cause(props: { repo: Repo; run: RunLine }) {
         {(name) => (
           <span class="act-ref">
             <Icon name={run().branch ? 'branch' : 'tag'} />
-            <code class="cut" title={name()}>
-              {name()}
+            <code class="cut" title={shown(name())}>
+              <Name of={name()} />
             </code>
           </span>
         )}
@@ -150,16 +152,37 @@ export function Cause(props: { repo: Repo; run: RunLine }) {
   );
 }
 
-/** Paths of files, each on its line. */
-export function Paths(props: { paths: string[] }) {
+const HIDDEN: Record<Hidden['why'], string> = {
+  many: t.hiddenMany,
+  slow: t.hiddenSlow,
+  busy: t.hiddenBusy,
+  large: t.hiddenLarge,
+  unknown: t.hiddenUnknown,
+};
+
+/** Paths of files, each on its line. Those whose change is not on the page say why, and lead to it. */
+export function Paths(props: { paths: string[]; hidden?: Hidden[]; changes?: string }) {
+  const hidden = createMemo(() => new Map(props.hidden?.map(({ path, why }) => [path, why])));
+  const name = (path: string) => (
+    <code>
+      <Name of={path} />
+    </code>
+  );
   return (
     <ul class="act-paths">
       <For each={props.paths}>
         {(path) => (
           <li>
-            <code>
-              <bdi>{path}</bdi>
-            </code>
+            <Show when={hidden().get(path)} fallback={name(path)}>
+              {(why) => (
+                <>
+                  <Show when={props.changes} fallback={name(path)}>
+                    {(to) => <a href={to() + writePlace({ path })}>{name(path)}</a>}
+                  </Show>{' '}
+                  <span class="muted">{HIDDEN[why()] ?? HIDDEN.unknown}</span>
+                </>
+              )}
+            </Show>
           </li>
         )}
       </For>

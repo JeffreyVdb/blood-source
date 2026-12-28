@@ -75,11 +75,22 @@ pub fn from_logs<T>(move r: Result<T, bs.logs.Failure>) -> T fails { bs.web.Refu
 }
 
 /// The job of the address, for whoever may read what Actions do there. Its log may have been deleted, and that is said only here.
-priv fn owner_of(call: httpd.Call) -> bs.logs.Owner needs { bs.web.Services } fails { bs.web.Refusal, bs.accounts.Problem } {
+/// Nothing of it is remembered: asked again, it answers what holds then.
+priv fn owner_of(call: httpd.Call) -> bs.logs.Owner needs { bs.web.Services } fails { bs.web.Refusal, bs.accounts.Problem } { found(call)?.1.clone() }
+
+priv fn found(call: httpd.Call) -> (bs.web.At, bs.logs.Owner) needs { bs.web.Services } fails { bs.web.Refusal, bs.accounts.Problem } {
     let at = bs.web.repository_at(call, .ReadActions)?
     let owner = bs.web.from_work(try bs.logs.Records.owner(at.who, at.it.id, bs.web.number(call, "job")?, count_in(call, "attempt")))?
     if owner.is_gone { fail bs.web.refuse(410, .LogGone) }
-    owner
+    (at, owner)
+}
+
+/// Whether [[found]] would still find it. A password costs too much to be checked every second, so for one only the account and its rights are
+/// looked at.
+priv fn may_still_read(call: httpd.Call, at: bs.web.At, owner: bs.logs.Owner) -> bool needs { bs.web.Services } {
+    if at.caller is .Some(c) && c.via is .Password { return (try bs.logs.Records.may_still_read(at.who, at.it.id, owner.job)) == .Ok(true) }
+    let found: Option<bs.logs.Owner> = try owner_of(call)
+    found is .Some(_)
 }
 
 /// A number from 0 on in the query, if there is one.
@@ -87,6 +98,9 @@ priv fn count_in(call: httpd.Call, name: str) -> Option<i64> {
     let n = std.num.parse_i64(call.query(name) ?? "") ?? return .None
     if n >= 0 { .Some(n) } else { .None }
 }
+
+/// What to look for. Nobody types more than this, and each line is compared with all of it.
+priv fn words_in(call: httpd.Call) -> str { bs.system.beginning(call.query("q") ?? "", 1000) }
 
 /// Which lines somebody wants.
 @derive(Copy)
@@ -107,6 +121,9 @@ priv fn wanted_lines(call: httpd.Call, job: i64, takes_tail: bool) -> Wanted nee
 }
 
 /// The log as text, or as one JSON object for each line. With `q` only lines that contain it.
+///
+/// Who may read is decided when it begins, and it ends where the log ended then. So what is written later never goes to somebody whose right
+/// may be over.
 priv fn download(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
     call.move_to(.Download)?
     let job = owner_of(call)?.job
@@ -117,6 +134,7 @@ priv fn download(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.E
     let state = from_logs(try bs.logs.Logs.state(job))? ?? fail bs.web.missing()
     let is_json = (call.query("format") ?? "") == "ndjson"
     if finds { return download_found(mut call, job, w, state.lines, is_json)? }
+    w.end = .Some(std.num.min(w.end ?? state.lines, state.lines))
     // Before the reply begins, so that a log that cannot be read is an error and no empty file.
     let piece = from_logs(try bs.logs.Logs.read(job, w.from, bs.logs.MOST_IN_BATCH, w.step))?
     call.start(200, headers_of(job, is_json))?
@@ -249,13 +267,13 @@ priv fn find_last(job: i64, w: Wanted, end: i64, find: str, folds: bool, is_json
 /// for one answer, the text says so, and `Link` has the address that goes on.
 priv fn download_found(mut call: httpd.Call, job: i64, w: Wanted, lines: i64, is_json: bool) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal } {
     let folds = bs.web.flag(call, "qi", false)
-    let find = call.query("q") ?? ""
+    let find = words_in(call)
     if folds { find = std.text.ascii_lower_str(find) }
     let tail = count_in(call, "tail")
     let end = std.num.min(std.num.min(count_in(call, "before") ?? lines, w.end ?? lines), lines)
     let most = std.num.min(tail ?? 0, bs.logs.MOST_IN_LOG).to_u64()
     let found = from_logs(if tail is .Some(_) { try find_last(job, w, end, find, folds, is_json, most, MOST_READ) } else {
-        try find_first(job, Wanted { end: if end < lines { .Some(end) } else { .None }, ..w }, find, folds, is_json, MOST_READ)
+        try find_first(job, Wanted { end: .Some(end), ..w }, find, folds, is_json, MOST_READ)
     })?
     let headers = headers_of(job, is_json)
     let text = std.bytes.Bytes.new()
@@ -308,27 +326,35 @@ priv struct Lines {
 }
 
 /// Some lines, for following a log: ask again with `from` as the last answer said. `wait` holds the answer back until
-/// there is something, for so many seconds at most. With `q` only lines that contain it come, and `next` says how far the search got.
+/// there is something, for so many seconds at most, and ends early if whoever asks may not read it any more. With `q` only lines that contain
+/// it come, and `next` says how far the search got.
 priv fn lines(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
     let finds = (call.query("q") ?? "") != ""
     // A search goes through tens of megabytes. Pages must not wait for a thread because of it.
     if finds { call.move_to(.Download)? }
     let wait = if finds { 0 } else { std.num.min(count_in(call, "wait") ?? 0, LONGEST_WAIT_S) }
-    if wait > 0 && bs.web.Watching.has_place(bs.web.client_of(call).address) { call.move_to(.Waiting)? }
-    let owner = owner_of(call)?
+    let (at, owner) = found(call)?
+    let watcher = bs.web.Watcher { address: bs.web.client_of(call).address, is_known: at.caller is .Some(_) }
+    // Only for whoever may read the log, and has a reason to wait.
+    if wait > 0 && !owner.is_done && bs.web.Watching.has_place(watcher) { call.move_to(.Waiting)? }
     let w = wanted_lines(call, owner.job, true)?
     if finds { return search(mut call, owner, w)? }
     let most = std.num.clamp((count_in(call, "limit") ?? USUAL_LINES.to_i64()).to_u64(), 1, MOST_LINES)
     // Before looking at the log: then the end of the job is never seen without its last lines.
     let is_done = owner.is_done
     let again_ms: i64 = 0
-    if wait > 0 && !is_done {
-        match bs.web.wait_for_lines(owner.job, w.from, wait * 1000, mut call) {
+    let has_waited = wait > 0 && !is_done
+    if has_waited {
+        match bs.web.wait_for_lines(watcher, owner.job, w.from, wait * 1000, mut call, { c => may_still_read(c, at, owner) }) {
             .NoPlace => { again_ms = AGAIN_MS },
             _ => { is_done = bs.web.from_work(try bs.logs.Records.is_done(owner.job))? },
         }
     }
-    let piece = from_logs(try bs.logs.Logs.read(owner.job, w.from, most, w.step))?
+    let read = try bs.logs.Logs.read(owner.job, w.from, most, w.step)
+    // The right to read can have ended meanwhile, and then the answer is that of a new request. Asked after reading: whatever was read was
+    // there while they still had it.
+    if has_waited { let _ = owner_of(call)? }
+    let piece = from_logs(move read)?
     let out: Vec<OneLine> = []
     for n in piece.lines { out.push(OneLine { number: n.number, time: n.line.at, step: n.line.step, text: bs.logs.coloured(n.line.text) }) }
     bs.web.reply_json(mut call, 200, Lines { lines: out, next: piece.next, is_complete: piece.is_end && (piece.is_complete || is_done), again_ms })?
@@ -343,7 +369,7 @@ priv const MOST_FOUND_BYTES: u64 = 1_048_576
 /// Lines in which somebody sees the text `q`. `qi` does not mind capitals of ASCII.
 priv fn search(mut call: httpd.Call, owner: bs.logs.Owner, w: Wanted) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal } {
     let folds = bs.web.flag(call, "qi", false)
-    let find = bs.system.beginning(call.query("q") ?? "", 1000)
+    let find = words_in(call)
     if folds { find = std.text.ascii_lower_str(find) }
     let most = std.num.clamp((count_in(call, "limit") ?? MOST_FOUND.to_i64()).to_u64(), 1, MOST_FOUND)
     let out: Vec<OneLine> = []

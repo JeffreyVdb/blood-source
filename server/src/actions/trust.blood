@@ -100,7 +100,8 @@ priv fn may_change(who: bs.access.Subject, repository: i64) -> bs.repositories.R
 /// Approving, trusting and running again are for people: a job must not let itself have more.
 priv fn may_approve(who: bs.access.Subject, repository: i64) -> bs.repositories.Repository needs { sql.Db } fails { bs.work.Failure } { may(who, repository, .ApproveRuns)? }
 
-priv fn is_switched_on(repository: i64) -> bool needs { sql.Db } fails { bs.work.Failure } {
+/// Whether Actions are switched on there. Where they are not, nobody sees anything of them.
+pub fn is_switched_on(repository: i64) -> bool needs { sql.Db } fails { bs.work.Failure } {
     bs.work.number(sql"SELECT count(*) FROM repositories WHERE id = $repository AND has_actions = 1")? > 0
 }
 
@@ -119,16 +120,37 @@ pub fn has_actions(repository: i64) -> bool needs { sql.Db } fails { bs.work.Fai
 // Whether what was right when it began still is
 
 @derive(sql.Row)
-priv struct Backing { repository_id: i64, event: str, actor_id: Option<i64>, approved_by: Option<i64>, rerun_by: Option<i64>, caused_by: Option<i64>, is_outside: bool }
+priv struct Backing {
+    repository_id: i64, event: str, actor_id: Option<i64>, approved_by: Option<i64>, rerun_by: Option<i64>, caused_by: Option<i64>,
+    is_outside: bool, deploy_key_id: Option<i64>,
+}
+
+/// The deploy key that stands behind a push. `None` if an account does, or nobody, as for a schedule.
+priv fn key_behind(e: bs.events.Event) -> Option<i64> needs { sql.Db } fails { bs.work.Failure } {
+    let .Some(push) = e.push_id else { return .None }
+    if e.account_id is .Some(_) { return .None }
+    let found = bs.work.ids(sql"SELECT ssh_key_id - ${bs.deploykeys.FIRST} AS id FROM pushes WHERE id = $push AND ssh_key_id >= ${bs.deploykeys.FIRST}")?
+    if found.is_empty() { .None } else { .Some(found[0]) }
+}
+
+/// Whether the key still may push. One that was deleted, switched off, or left by whoever answers for it stands behind nothing.
+priv fn does_key_stand(key: Option<i64>, repository: i64) -> bool needs { sql.Db } fails { bs.work.Failure } {
+    let .Some(id) = key else { return true }
+    bs.deploykeys.may_push(id, repository) catch {
+        bs.accounts.Problem.Database(e) => fail bs.work.Failure.Database(e),
+        // It asks for nothing but rows, so nothing else can be the matter.
+        _ => fail bs.work.Failure.NotFound,
+    }
+}
 
 /// Whether somebody who may do so still stands behind a run, as things are now: whoever ran it again, or else whoever approved it, or else
-/// whoever caused it. What only somebody with write access can do needs that still ([[is_trust_enough]]).
+/// whoever caused it, which for a deploy key is the key itself. What only somebody with write access can do needs that still ([[is_trust_enough]]).
 /// A run that another one started stands and falls with that one. Nobody has to stand behind what the clock started.
 priv fn is_backed(run: i64) -> bool needs { sql.Db } fails { bs.work.Failure } {
     let at = run
     // As long as a chain can be, and one more for what began it.
     for _ in 0..MOST_DEPTH + MOST_FOLLOWING + 1 {
-        let found = bs.work.first<Backing>(sql"SELECT repository_id, event, actor_id, approved_by, rerun_by, caused_by, is_outside FROM runs WHERE id = $at")?
+        let found = bs.work.first<Backing>(sql"SELECT repository_id, event, actor_id, approved_by, rerun_by, caused_by, is_outside, deploy_key_id FROM runs WHERE id = $at")?
         let .Some(r) = found else { return false }
         if r.rerun_by is .Some(person) { return may_write_in(r.repository_id, person, false)? }
         if r.approved_by is .Some(person) { return may_write_in(r.repository_id, person, false)? && may_still_look(r.repository_id, r.actor_id)? }
@@ -137,7 +159,9 @@ priv fn is_backed(run: i64) -> bool needs { sql.Db } fails { bs.work.Failure } {
             at = r.caused_by ?? return false
             continue
         }
-        return if r.actor_id is .Some(person) { may_write_in(r.repository_id, person, is_trust_enough(r.event, r.is_outside))? } else { true }
+        return if r.actor_id is .Some(person) { may_write_in(r.repository_id, person, is_trust_enough(r.event, r.is_outside))? } else {
+            does_key_stand(r.deploy_key_id, r.repository_id)?
+        }
     }
     false
 }

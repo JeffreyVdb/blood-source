@@ -2,6 +2,7 @@ import { BASE, change } from '../../api/page';
 import { getJson } from '../../api/client';
 import type { Repo } from '../../api/shapes';
 import { encodePath, repoAddress } from '../../app/addresses';
+import { shown } from '../../design/Name';
 import type { Answer, Ask } from './log';
 
 /** Where Actions are: the addresses of their pages, and those that the server is asked at. */
@@ -20,9 +21,9 @@ export const fileAddress = (repo: Repo, path: string, commit?: string) =>
 
 /** `test.yml` of `.forgejo/workflows/test.yml`. */
 export const fileName = (path: string) => path.slice(path.lastIndexOf('/') + 1);
-/** What a workflow is called. The server gives the path of one that has no name of its own. */
+/** What a workflow is called on the screen. The server gives the path of one that has no name of its own. */
 export const flowName = (name: string, path: string) =>
-  name && name !== path ? name : fileName(path);
+  shown(name && name !== path ? name : fileName(path));
 
 /** The API of Forgejo and Gitea, which counts runs by `id`. */
 export const theirs = (repo: Named) => `/api/v1/repos${repoAddress(repo)}/actions`;

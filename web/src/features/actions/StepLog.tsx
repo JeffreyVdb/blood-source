@@ -4,6 +4,7 @@ import * as t from '#texts/actions-log';
 import { clockTime } from '../../app/language';
 import { Icon } from '../../design/Icon';
 import { LINE, type Range } from '../../design/lines';
+import { inText, Name } from '../../design/Name';
 import type { Log } from './log';
 import type { Shown } from './LogView';
 import { paint, type Kind, type Painted } from './paint';
@@ -56,8 +57,8 @@ export function StepLog(props: {
             <Icon name="down" />
           </span>
           <StateMark look={look()} hidden />
-          <span class="act-step-name" dir="auto">
-            {step().name}
+          <span class="act-step-name">
+            <Name of={step().name} />
           </span>
           <span class="num muted act-step-time">{tookInWords(step(), props.now)}</span>
         </button>
@@ -168,7 +169,7 @@ function Rows(props: Parameters<typeof StepLog>[0]) {
       data-step={props.shown.step.number}
       role="region"
       tabindex="0"
-      aria-label={t.linesOf({ step: props.shown.step.name })}
+      aria-label={t.linesOf({ step: inText(props.shown.step.name) })}
     >
       <div class="act-all" ref={(element) => (all = element)}>
         <div class="act-some" ref={(element) => (some = element)}>

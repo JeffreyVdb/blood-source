@@ -1,6 +1,16 @@
 import { expect, it } from 'vitest';
 import type { BranchRule } from '../../api/shapes-settings';
-import { canMove, doorBody, isTeam, linesOf, listedIn, moved, nameOfKey, whoOf } from './rules';
+import {
+  canMove,
+  doorBody,
+  isTeam,
+  keysIn,
+  linesOf,
+  listedIn,
+  moved,
+  nameOfKey,
+  whoOf,
+} from './rules';
 
 const rule = (fields: object) => fields as BranchRule;
 
@@ -16,13 +26,16 @@ it('reads who may do something', () => {
 });
 
 it('writes people and teams into their own fields, and reads them again', () => {
-  const body = doorBody('push', 'listed', ['bo', 'team:crew']);
+  const body = doorBody('push', 'listed', ['bo', 'team:crew'], true);
   expect(body).toEqual({
     enable_push: true,
     enable_push_whitelist: true,
     push_whitelist_usernames: ['bo'],
     push_whitelist_teams: ['crew'],
+    push_whitelist_deploy_keys: true,
   });
+  expect([keysIn(rule(body), 'push'), keysIn(rule(body), 'merge')]).toEqual([true, undefined]);
+  expect(doorBody('delete', 'listed', [], true)).not.toHaveProperty('push_whitelist_deploy_keys');
   expect(listedIn(rule(body), 'push')).toEqual(['bo', 'team:crew']);
   expect([isTeam('team:crew'), isTeam('team')]).toEqual([true, false]);
   expect([nameOfKey('team:crew'), nameOfKey('bo')]).toEqual(['crew', 'bo']);

@@ -29,11 +29,25 @@ pub layer Keys.Real(db: bs.store.Handle): bs.link.Keys needs { csqlite.Sys, std.
                     fail bs.link.NotNow { message: p.message() }
                 },
             }
-            if found is .Some(k) { .Some(k.id) } else { .None }
+            if found is .Some(k) { return .Some(k.id) }
+            bs.keys.Keys.deploy_key_for_sshd(kind, content) catch {
+                p => {
+                    log_failure("a deploy key could not be looked up", "$p")
+                    fail bs.link.NotNow { message: p.message() }
+                },
+            }
         }
     }
     fn owner(key: i64) -> Option<i64> fails { bs.link.NotNow } {
         provide { bs.store.Database(db) } {
+            if bs.deploykeys.is_number(key) {
+                return bs.deploykeys.person_behind(key) catch {
+                    p => {
+                        log_failure("a deploy key could not be looked up", "$p")
+                        fail bs.link.NotNow { message: p.message() }
+                    },
+                }
+            }
             let found = bs.db.first<Person>(sql"SELECT COALESCE(a.owner_id, a.id) AS id
                 FROM ssh_keys k JOIN accounts a ON a.id = k.account_id WHERE k.id = $key") catch {
                 p => {
@@ -87,9 +101,9 @@ priv fn log_failure(what: str, reason: str) needs { std.Log } {
 
 /// What a session works with.
 priv bundle Services = {
-    bs.link.Wire, std.Log, bs.identify.Identify, bs.repositories.Repositories, bs.repositories.Storage,
+    sql.Db, std.sys.Clock, bs.link.Wire, std.Log, bs.identify.Identify, bs.repositories.Repositories, bs.repositories.Storage,
     bs.vcs.VersionControl, bs.pushes.Pushes, bs.pushes.Underway, bs.pushes.HookPlace,
-    bs.secrets.Vault, std.sys.Clock,
+    bs.secrets.Vault,
 }
 
 /// As `git` itself ends when something is wrong before it begins.
@@ -119,7 +133,7 @@ priv fn answer(asked: bs.link.Session, stream: bs.link.Stream, setup: Setup) -> 
     let .Some(caller) = found else { fail no("This key belongs to nobody any more.") }
     match asked.command {
         .Hello => {
-            stream.say(greeting(caller.name, setup))?
+            stream.say(if caller.subject is .DeployKey { .. } { "Hello! Your deploy key works. It opens the repository that it was added to, and nothing else." } else { greeting(caller.name, setup) })?
             0
         },
         .Git { service, owner, name } => {
@@ -127,12 +141,16 @@ priv fn answer(asked: bs.link.Session, stream: bs.link.Stream, setup: Setup) -> 
             let action: bs.access.Action = if what is .Push { .WriteRepository } else { .ReadRepository }
             let place = find(caller.subject, owner, name, action)?
             let r = place.repository
+            let key = asked.key
+            if caller.subject is .DeployKey { fingerprint } { key = open_with(r, fingerprint)? }
             if place.moved { stream.say("This repository is now ${r.owner}/${r.name}. To change your copy: git remote set-url origin ${address(setup, r.owner, r.name)}")? }
-            if what is .Push { push(asked, caller.subject, r, stream)? } else { fetch(asked, what, r, stream)? }
+            if what is .Push { push(asked, key, caller.subject, r, stream)? } else { fetch(asked, what, r, stream)? }
         },
         .Files { is_upload, owner, name } => {
             let r = find(caller.subject, owner, name, if is_upload { .WriteRepository } else { .ReadRepository })?.repository
-            let pass = bs.lfs.Pass { repository: r.id, writes: is_upload, key: asked.key, ends_at: bs.db.now() + bs.lfs.PASS_SECONDS * 1000 }
+            let key = asked.key
+            if caller.subject is .DeployKey { fingerprint } { key = open_with(r, fingerprint)? }
+            let pass = bs.lfs.Pass { repository: r.id, writes: is_upload, key, ends_at: bs.db.now() + bs.lfs.PASS_SECONDS * 1000 }
             let text = bs.lfs.make_pass(pass) catch { bs.secrets.Sealed { reason } => fail failed("a credential for git-lfs could not be made", "The server cannot give git-lfs a credential. Its log says why.", reason) }
             // Without an address the client takes the host that it came to by SSH, and guesses https.
             let href: Option<str> = if setup.url is .Some(url) { .Some("$url/${r.owner}/${r.name}.git/info/lfs") } else { .None }
@@ -163,6 +181,22 @@ priv fn find(who: bs.access.Subject, owner: str, name: str, action: bs.access.Ac
         },
         bs.repositories.Failure.Refused(reason) => fail no(bs.repositories.explain(reason)),
         e => fail failed("a repository could not be looked up", e.message(), "$e"),
+    }
+}
+
+/// The number of a deploy key in the one repository that it opens here. Whoever answers for it is asked again.
+priv fn open_with(r: bs.repositories.Repository, fingerprint: str) -> i64 needs { sql.Db, std.sys.Clock, std.Log } fails { No } {
+    let found = try {
+        let row = bs.deploykeys.in_repository(r.id, fingerprint)?
+        if row is .Some(k) && bs.deploykeys.does_open(k)? {
+            bs.deploykeys.note_use(k)
+            k.number()
+        } else { 0 }
+    }
+    match found {
+        .Ok(0) => fail no(NO_REPOSITORY),
+        .Ok(number) => number,
+        .Err(p) => fail failed("a deploy key could not be looked up", p.message(), "$p"),
     }
 }
 
@@ -217,8 +251,8 @@ priv fn fetch(asked: bs.link.Session, what: bs.vcs.Exchange, r: bs.repositories.
 /// 256 and more is a signal.
 priv fn exit_code(code: u32) -> u8 { if code < 256 { code.to_u8() } else { FATAL } }
 
-priv fn push(asked: bs.link.Session, who: bs.access.Subject, r: bs.repositories.Repository, stream: bs.link.Stream) -> u8 needs { Services } fails { bs.link.Lost, No } {
-    let incoming = bs.pushes.Incoming { who: who.clone(), repository: r.id, via: .Ssh { key: asked.key }, protocol: .Some(asked.protocol.clone()), pump: options(stream) }
+priv fn push(asked: bs.link.Session, key: i64, who: bs.access.Subject, r: bs.repositories.Repository, stream: bs.link.Stream) -> u8 needs { Services } fails { bs.link.Lost, No } {
+    let incoming = bs.pushes.Incoming { who: who.clone(), repository: r.id, via: .Ssh { key }, protocol: .Some(asked.protocol.clone()), pump: options(stream) }
     let talk = Talking { is_push: true }
     let done = bs.pushes.receive(incoming, mut talk, { mut t, turn, mut bytes => t.act(stream, turn, mut bytes) }) catch {
         bs.pushes.Failure.NotFound => fail no(NO_REPOSITORY),

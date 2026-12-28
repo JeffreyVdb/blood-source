@@ -190,7 +190,7 @@ priv fn set_role_in(who: bs.access.Subject, organisation: i64, account: i64, rol
         .Reader => { let _ = bs.db.run(sql"UPDATE organisation_members SET role = 'reader' WHERE $mine")? },
     }
     if had == .Owner { keep_an_owner(organisation)? }
-    look_after_hooks(who, account)?
+    look_after_makers(who, account)?
     record("organisation.member_changed", who, organisation, account, role)?
 }
 
@@ -206,13 +206,13 @@ priv fn remove_in(who: bs.access.Subject, organisation: i64, account: i64) needs
     let _ = bs.db.run(sql"DELETE FROM organisation_members WHERE organisation_id = $organisation
         AND account_id IN (SELECT id FROM accounts WHERE id = $account OR owner_id = $account)")?
     if had == .Owner { keep_an_owner(organisation)? }
-    look_after_hooks(who, account)?
+    look_after_makers(who, account)?
     record("organisation.member_removed", who, organisation, account, had)?
 }
 
-/// Webhooks of the organisation and its repositories end with the role that they were set up with.
-priv fn look_after_hooks(who: bs.access.Subject, account: i64) needs { sql.Db, std.sys.Clock } fails { bs.accounts.Problem } {
-    bs.hooks.check_makers(.MadeBy(account), who.account_id()) catch { e => fail bs.accounts.Problem.Database(e) }
+/// Webhooks of the organisation and its repositories, and deploy keys, end with the role that they were set up with.
+priv fn look_after_makers(who: bs.access.Subject, account: i64) needs { sql.Db, std.sys.Clock } fails { bs.accounts.Problem } {
+    bs.makers.check(.MadeBy(account), who.account_id()) catch { e => fail bs.accounts.Problem.Database(e) }
 }
 
 priv fn set_public_in(who: bs.access.Subject, organisation: i64, account: i64, is_public: bool) needs { sql.Db } fails { bs.accounts.Problem } {

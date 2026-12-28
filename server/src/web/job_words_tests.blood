@@ -35,12 +35,8 @@ priv fn openers() -> Vec<(str, Vec<str>)> {
             "GET /actions/runs/{run}/attempts/{attempt}", "GET /actions/runs/{run}/attempts/{attempt}/jobs", "POST /actions/runs/{run}/cancel",
             "POST /actions/runs/{run}/force-cancel", "GET /actions/runs/{run}/jobs", "GET /actions/tasks", "GET /actions/workflows",
             "GET /actions/workflows/{workflow}", "POST /actions/workflows/{workflow}/dispatches", "GET /actions/workflows/{workflow}/runs",
-            "PAGE /actions", "PAGE /actions/workflows", "GET /actions/workflows/{workflow}/form", "GET /actions/runs/{number}/brief",
+            "PAGE /actions", "PAGE /actions/workflows", "PAGE /actions/runs/{number}", "GET /actions/workflows/{workflow}/form", "GET /actions/runs/{number}/brief",
             "PAGE /actions/runs/{number}/jobs/{place}", "GET /actions/runs/{number}/jobs/{place}", "POST /actions/runs/{number}/jobs/{place}/cancel",
-        ]),
-        // The page shows texts of the run with their references to issues.
-        ("actions issues pull-requests", [
-            "PAGE /actions/runs/{number}",
         ]),
         // Only issues.
         ("issues", [
@@ -105,9 +101,9 @@ priv fn openers() -> Vec<(str, Vec<str>)> {
         ("contents issues", [
             "PAGE /issues/new", "GET /templates", "POST /templates/filled",
         ]),
-        // Settings, secrets, people, runners, hooks, and whatever lets a run have more: no permission gives any of it.
+        // Settings, secrets, people, runners, hooks, deploy keys, rules for tags, and whatever lets a run have more: no permission gives any of it.
         ("", [
-            "POST /actions/runs/{number}/approve", "GET /actions/trusted", "PUT /actions/trusted/{username}", "DELETE /actions/trusted/{username}",
+            "POST /actions/runs/{number}/approve", "POST /actions/approvals", "GET /actions/trusted", "PUT /actions/trusted/{username}", "DELETE /actions/trusted/{username}",
             "DELETE ", "PATCH ", "POST /actions/jobs/{job}/rerun", "GET /actions/runners", "POST /actions/runners", "GET /actions/runners/jobs",
             "GET /actions/runners/registration-token", "POST /actions/runners/registration-token", "DELETE /actions/runners/{id}", "GET /actions/runners/{id}",
             "PATCH /actions/runners/{id}", "DELETE /actions/runs/{run}", "POST /actions/runs/{run}/approve", "POST /actions/runs/{run}/jobs/{job}/rerun",
@@ -120,10 +116,12 @@ priv fn openers() -> Vec<(str, Vec<str>)> {
             "GET /collaborators", "DELETE /collaborators/{collaborator}", "GET /collaborators/{collaborator}", "PUT /collaborators/{collaborator}",
             "GET /collaborators/{collaborator}/permission", "OUR GET /deleted-issues", "GET /hooks", "POST /hooks", "DELETE /hooks/{id}", "GET /hooks/{id}",
             "PATCH /hooks/{id}", "GET /hooks/{id}/deliveries", "GET /hooks/{id}/deliveries/{uuid}", "POST /hooks/{id}/deliveries/{uuid}/repeat",
-            "POST /hooks/{id}/tests", "PAGE /issues/deleted", "OUR POST /issues/{index}/undelete", "PUT /large-files", "POST /large-files/history",
+            "POST /hooks/{id}/tests", "PAGE /issues/deleted", "OUR POST /issues/{index}/undelete", "GET /keys", "POST /keys", "DELETE /keys/{id}", "GET /keys/{id}", "PATCH /keys/{id}",
+            "PUT /large-files", "POST /large-files/history",
             "POST /large-files/setup", "DELETE /large-files/unused", "GET /runners", "POST /runners/codes", "DELETE /runners/{id}", "GET /runners/{id}",
             "PATCH /runners/{id}", "POST /runners/{id}/approve", "POST /runners/{id}/refuse", "PAGE /settings", "PAGE /settings/hooks/{id}",
-            "PAGE /settings/hooks/{id}/deliveries/{uuid}", "PAGE /settings/{section}", "POST /transfer",
+            "PAGE /settings/hooks/{id}/deliveries/{uuid}", "PAGE /settings/{section}", "GET /tag_protections", "POST /tag_protections",
+            "DELETE /tag_protections/{id}", "GET /tag_protections/{id}", "PATCH /tag_protections/{id}", "POST /transfer",
         ]),
     ]
 }

@@ -55,8 +55,12 @@ pub fn checks_shape(all: [bs.statuses.Status]) -> ChecksShape {
 @derive(std.Json)
 priv struct HeldShape {
     runs: Vec<bs.web.page.actions.RunLine>,
-    /// The workflows and actions that it changes. Null if Git could not say.
+    /// The workflows and actions that it changes, as far as Git could say. Null if it could not for any of the runs.
     paths: Option<Vec<str>>,
+    /// So many more have no place in `paths`.
+    more: u64,
+    /// Git could not say it for at least one run from outside, whatever it said for the others.
+    unknown: bool,
 }
 
 priv fn held_of(s: bs.web.page.Shown, number: i64, head: str) -> Option<HeldShape> needs { bs.web.Services } fails { bs.web.Refusal } {
@@ -65,12 +69,19 @@ priv fn held_of(s: bs.web.page.Shown, number: i64, head: str) -> Option<HeldShap
     let filter = bs.actions.Filter { state: "approval", issue: .Some(number), commit: head.clone() }
     let found = bs.web.from_work(try bs.actions.Actions.runs(who, id, filter, bs.db.Page { page: 1, limit: bs.db.MOST_ON_PAGE }))?
     if found.items.is_empty() { return .None }
-    let changed: Option<Vec<str>> = .None
-    // Those of the base branch change nothing. One of the others says it for all.
-    for r in found.items {
-        if bs.web.from_work(try bs.actions.Actions.touched(who, id, r.number))? is .Some(t) { changed = .Some(t.paths.clone()); break }
+    // Those of the base branch change nothing. The others are mostly about one change, but their base can be another one.
+    let touched = bs.web.from_work(try bs.actions.Actions.touched_by_each(who, id, [r.number for r in found.items]))?
+    let (paths, seen): (Vec<str>, std.Set<str>) = ([], std.Set.new())
+    let (is_known, is_unknown) = (false, false)
+    for i in 0..touched.len() {
+        if touched[i] is .Some(t) {
+            is_known = true
+            for path in t.paths { if seen.insert(path.clone()) { paths.push(path.clone()) } }
+        } else if found.items[i].is_outside { is_unknown = true }
     }
-    .Some(HeldShape { runs: bs.web.page.actions.run_lines(found.items)?, paths: changed })
+    let (names, more) = bs.web.page.actions.named(paths)
+    let changed: Option<Vec<str>> = if is_known { .Some(names) } else { .None }
+    .Some(HeldShape { runs: bs.web.page.actions.run_lines(found.items)?, paths: changed, more, unknown: is_unknown })
 }
 
 /// `state` is `waiting`, `approved` or `changes`.

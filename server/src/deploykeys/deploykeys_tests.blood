@@ -1,0 +1,120 @@
+/// Deploy keys on a real database: who may have them, what they open, and when they stop.
+namespace bs.deploykeys
+
+priv const LINE: str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"
+
+/// Another key for each number.
+priv fn line(n: u64) -> str {
+    let blob = std.enc.base64_decode_vec(std.bytes.of_str("AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"), .Standard) ?? []
+    let last = blob.len() - 1
+    blob[last] = (n % 256).to_u8()
+    blob[last - 1] = (n / 256 % 256).to_u8()
+    "ssh-ed25519 ${std.enc.base64_str(blob, .Standard)}"
+}
+
+priv fn why<T>(move r: Result<T, bs.work.Failure>) -> Option<bs.work.Failure> { r.err() }
+
+/// Whether the key opens the repository, and how: "read", "write", "archived" or nothing.
+priv fn opens(repository: i64, fingerprint: str) -> str needs { sql.Db } fails { sql.Error } {
+    let who = bs.access.Subject.DeployKey { fingerprint: fingerprint.clone() }
+    let .Some(k) = bs.repositories.look_up(who, repository)? else { return "" }
+    if bs.access.decide(who, .ReadRepository, .Repository(k.facts)) != .Allow { return "" }
+    match bs.access.decide(who, .WriteRepository, .Repository(k.facts)) { .Allow => "write", .Refuse(.Archived) => "archived", _ => "read" }
+}
+
+test "a key opens the repositories that have it, each in its own way" {
+    provide { bs.fixtures.Live, csqlite.Open("", .{ access: .Memory }), DeployKeys.Live } {
+        bs.fixtures.prepare()?
+        let ada = bs.fixtures.person("ada")?
+        let me = bs.fixtures.signed_in(ada)?
+        let (one, two, open) = (bs.fixtures.repository(ada, "one", true)?, bs.fixtures.repository(ada, "two", true)?, bs.fixtures.repository(ada, "open", false)?)
+        let made = DeployKeys.add(me, one, New { line: "$LINE builder@example" })?
+        assert made.title == "builder@example" && !made.can_write && made.is_active && made.maker == .Some("ada") && made.fingerprint.starts_with("SHA256:")
+        assert opens(one, made.fingerprint)? == "read" && opens(two, made.fingerprint)? == ""
+        // Not even what everybody may read.
+        assert opens(open, made.fingerprint)? == ""
+        assert why(try DeployKeys.add(me, one, New { line: LINE })) == .Some(.Bad(.DeployKeyExists))
+        let other = DeployKeys.add(me, two, New { title: "Deploys", line: LINE, can_write: true })?
+        assert opens(one, made.fingerprint)? == "read" && opens(two, made.fingerprint)? == "write"
+        let _ = sql.exec("UPDATE repositories SET archived_at = 1 WHERE id = ${two}", [])?
+        assert opens(two, made.fingerprint)? == "archived" && DeployKeys.list(me, two, bs.db.Page {})?.total == 1
+        assert why(try DeployKeys.delete(me, two, other.id)) == .Some(.Refused(.Archived))
+        // sshd hears of it with a number that no key of an account has.
+        assert bs.keys.Keys.for_sshd(made.kind, made.content)? is .None
+        assert bs.keys.Keys.deploy_key_for_sshd(made.kind, made.content)? == .Some(made.number())
+        note_use(other)
+        assert bs.keys.Keys.deploy_key_for_sshd(made.kind, made.content)? == .Some(other.number())
+        assert bs.identify.Identify.caller(.SshKey { id: made.number() })? is .Some(c) && c.subject == .DeployKey { fingerprint: made.fingerprint.clone() } && c.subject.account_id() is .None
+        assert person_behind(made.number())? == .Some(ada)
+        DeployKeys.delete(me, one, made.id)?
+        assert opens(one, made.fingerprint)? == "" && bs.identify.Identify.caller(.SshKey { id: made.number() })? is .None
+        assert why(try DeployKeys.get(me, two, made.id)) == .Some(.NotFound)
+        let _ = sql.exec("UPDATE repositories SET deleted_at = 1, purge_after = 2 WHERE id = ${two}", [])?
+        assert opens(two, made.fingerprint)? == ""
+    }
+}
+
+test "no key is both of an account and of a repository" {
+    provide { bs.fixtures.Live, csqlite.Open("", .{ access: .Memory }), DeployKeys.Live } {
+        bs.fixtures.prepare()?
+        let (ada, bob) = (bs.fixtures.person("ada")?, bs.fixtures.person("bob")?)
+        let me = bs.fixtures.signed_in(ada)?
+        let one = bs.fixtures.repository(ada, "one", true)?
+        let theirs = bs.keys.Keys.add(bs.fixtures.signed_in(bob)?, bob, .None, LINE)?
+        assert why(try DeployKeys.add(me, one, New { line: LINE })) == .Some(.Bad(.DeployKeyTaken))
+        // Nor when its account comes back.
+        bs.accounts.Accounts.delete(bs.fixtures.operator(), bob)?
+        let mine = DeployKeys.add(me, one, New { line: LINE })?
+        assert (try bs.keys.Keys.add(me, ada, .None, LINE)).err() == .Some(bs.accounts.Problem.KeyTaken)
+        let back = bs.accounts.Accounts.restore(bs.fixtures.operator(), bob, .None)?
+        assert back.missing.any({ m => m.what == "key" }) && bs.keys.find(theirs.id)? is .None && opens(one, mine.fingerprint)? == "read"
+        for bad in ["", "ssh-ed25519", "ssh-dss AAAA", "command=\"id\" $LINE", "$LINE\n$LINE"] {
+            assert why(try DeployKeys.add(me, one, New { line: bad.clone() })) is .Some(.Bad(_))
+        }
+        assert why(try DeployKeys.add(me, one, New { title: "x".repeat(101), line: line(1) })) is .Some(.Bad(_))
+        for n in 1..MOST_KEYS { let _ = DeployKeys.add(me, one, New { line: line(n) })? }
+        assert why(try DeployKeys.add(me, one, New { line: line(5000) })) == .Some(.Conflict(.TooMany { what: .DeployKeys, most: MOST_KEYS }))
+    }
+}
+
+priv fn grant(repository: i64, account: i64, word: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"INSERT INTO collaborators (repository_id, account_id, permission, created_at) VALUES ($repository, $account, $word, 1)
+        ON CONFLICT DO UPDATE SET permission = excluded.permission".exec()?
+}
+
+test "only administrators have them, and a key ends with the rights of who answers for it" {
+    provide { bs.fixtures.Live, csqlite.Open("", .{ access: .Memory }), DeployKeys.Live } {
+        bs.fixtures.prepare()?
+        let (ada, bob) = (bs.fixtures.person("ada")?, bs.fixtures.person("bob")?)
+        let (me, him) = (bs.fixtures.signed_in(ada)?, bs.fixtures.signed_in(bob)?)
+        let one = bs.fixtures.repository(ada, "one", true)?
+        assert why(try DeployKeys.list(him, one, bs.db.Page {})) == .Some(.NotFound) && why(try DeployKeys.add(him, one, New { line: LINE })) == .Some(.NotFound)
+        grant(one, bob, "write")?
+        assert why(try DeployKeys.list(him, one, bs.db.Page {})) == .Some(.Refused(.Permission)) && why(try DeployKeys.add(him, one, New { line: LINE })) == .Some(.Refused(.Permission))
+        // A key cannot make another one.
+        let key = bs.access.Subject.DeployKey { fingerprint: "SHA256:x" }
+        assert why(try DeployKeys.list(key, one, bs.db.Page {})) == .Some(.NotFound)
+        grant(one, bob, "admin")?
+        let made = DeployKeys.add(him, one, New { line: LINE, can_write: true })?
+        let own = DeployKeys.add(me, one, New { line: line(1) })?
+        bs.makers.check(.MadeBy(bob), .None)?
+        assert opens(one, made.fingerprint)? == "write" && does_open(made)?
+        grant(one, bob, "write")?
+        // Even before anybody looked.
+        assert !does_open(made)?
+        bs.makers.check(.MadeBy(bob), .Some(ada))?
+        let off = DeployKeys.get(me, one, made.id)?
+        assert !off.is_active && off.off_because == .Some("maker") && opens(one, made.fingerprint)? == "" && opens(one, own.fingerprint)? == "read"
+        assert bs.identify.renewed(.DeployKey { fingerprint: made.fingerprint.clone() }, .Some(made.number()))? is .None
+        assert [k.clone() for k in bs.fixtures.events()? if k == "deploy-key.changed"].len() == 3
+        // Somebody else answers for it now.
+        let on = DeployKeys.switch(me, one, made.id, true)?
+        assert on.maker == .Some("ada") && on.off_because is .None && opens(one, made.fingerprint)? == "write"
+        let now = bs.access.Subject.DeployKey { fingerprint: made.fingerprint.clone() }
+        assert bs.identify.renewed(now, .Some(made.number()))? is .Some(_) && bs.identify.renewed(now, .Some(own.number()))? is .None && bs.identify.renewed(now, .None)? is .None
+        // The repository goes to somebody else.
+        let _ = sql"UPDATE repositories SET owner_id = $bob WHERE id = $one".exec()?
+        bs.makers.check(.At(.Repository(one)), .Some(ada))?
+        assert opens(one, made.fingerprint)? == "" && opens(one, own.fingerprint)? == ""
+    }
+}

@@ -96,6 +96,9 @@ pub layer Lists.Live: Lists needs { sql.Db } {
 
 pub service Attachments {
     fn limits() -> Limits;
+    /// Whether `who` may upload something there now, and has room left and not too many going. For before a byte of it is read: it
+    /// keeps nothing, and [[begin]] asks all of it again. The name need not be known yet.
+    fn check(who: bs.access.Subject, u: Upload, size: Option<u64>) fails { Failure };
     /// Begins an upload. It ends with [[keep]], or with `give_up` of `bs.large`. `size` is `None` if the client did not say it.
     fn begin(who: bs.access.Subject, u: Upload, size: Option<u64>) -> bs.large.Incoming fails { Failure };
     /// When this returns, the file is on the disk and there is an attachment. Rights are asked again. `picture` is what its
@@ -121,6 +124,7 @@ priv bundle Parts = { sql.Db, std.sys.Clock, bs.large.Disk, bs.secrets.Secrets }
 
 pub layer Attachments.Live(l: bs.store.Layout, limits: Limits): Attachments needs { Parts } {
     fn limits() -> Limits { limits }
+    fn check(who: bs.access.Subject, u: Upload, size: Option<u64>) fails { Failure } { check_upload(limits, who, u, size)? }
     fn begin(who: bs.access.Subject, u: Upload, size: Option<u64>) -> bs.large.Incoming fails { Failure } { begin_upload(l, limits, who, u, size)? }
     fn keep(who: bs.access.Subject, u: Upload, picture: Option<bs.browse.Picture>, move i: bs.large.Incoming) -> Attachment fails { Failure } { keep_upload(l, limits, who, u, picture, move i)? }
     fn find(who: bs.access.Subject, uuid: str, repository: Option<i64>) -> Attachment fails { Failure } { find_one(who, uuid, repository)? }
@@ -166,7 +170,7 @@ priv fn refuse_jobs(who: bs.access.Subject) fails { Failure } { if who.job() is 
 /// The person behind `who`, who adds or changes a file.
 priv fn person_of(who: bs.access.Subject) -> i64 fails { Failure } {
     refuse_jobs(who)?
-    match who { .Known { account, .. } => account.belongs_to ?? account.id, .Stranger => fail Failure.Work(.Refused(.SignIn)) }
+    match who { .Known { account, .. } => account.belongs_to ?? account.id, .Stranger => fail Failure.Work(.Refused(.SignIn)), .DeployKey { .. } => fail Failure.Work(.Refused(.InPerson)) }
 }
 priv fn doer(who: bs.access.Subject) -> i64 fails { Failure } {
     refuse_jobs(who)?
@@ -184,7 +188,7 @@ priv fn select() -> sql.Query {
 /// reviews the right for merge requests, issues and all comments the one for issues, and the text of a merge request either. All jobs share
 /// one account, so none of them has an upload of its own.
 priv fn is_visible(who: bs.access.Subject) -> sql.Query {
-    let (me, person) = match who { .Known { account, .. } => (account.id, account.belongs_to ?? account.id), .Stranger => (-1i64, -1i64) }
+    let (me, person) = match who { .Known { account, .. } => (account.id, account.belongs_to ?? account.id), .Stranger | .DeployKey { .. } => (-1i64, -1i64) }
     let (merges, talk) = (bs.access.repositories_with_visible_merges(who), bs.access.visible_conversations(who))
     let mine = if who.job() is .Some(_) { sql"(0 = 1)" } else { sql"(a.person_id = $person)" }
     let any = sql"($merges OR ${bs.access.repositories_with_visible_issues(who)})"
@@ -261,6 +265,14 @@ priv fn check_place(who: bs.access.Subject, u: Upload) -> Option<(i64, Option<i6
 /// The person has their own account in the traffic, so that no upload is missing from their sum. Owners of repositories have
 /// the numbers above 0 there.
 priv fn payer_of(person: i64) -> i64 { -person }
+
+priv fn check_upload(limits: Limits, who: bs.access.Subject, u: Upload, size: Option<u64>) needs { Parts } fails { Failure } {
+    let _ = check_place(who, u)?
+    let person = person_of(who)?
+    if size is .Some(n) && n > limits.file { fail Failure.TooLarge { most: limits.file } }
+    bs.large.Traffic.look(person) catch { e => fail Failure.File(e) }
+    if limits.person > 0 && std.u64.saturating_add(used_by_person(person)?, size ?? limits.file) > limits.person { fail Failure.Full { most: limits.person } }
+}
 
 priv fn begin_upload(l: bs.store.Layout, limits: Limits, who: bs.access.Subject, u: Upload, size: Option<u64>) -> bs.large.Incoming needs { Parts } fails { Failure } {
     let _ = check_place(who, u)?
@@ -350,7 +362,8 @@ priv fn new_uuid() -> str needs { bs.secrets.Secrets } {
 /// The name of a file without the directories that some clients send along. Never empty.
 priv fn file_name(text: str) -> str fails { Failure } {
     let parts = text.replace("\\", "/").split("/")
-    let name = parts[parts.len() - 1].trim().clone()
+    // Such characters can make a program look like a picture: a name is read in another order than it is written.
+    let name = bs.system.drop_hazards(parts[parts.len() - 1]).trim().clone()
     if name == "" || name == "." || name == ".." { return "attachment" }
     if name.len() > MOST_NAME { fail Failure.BadName }
     for c in name.chars() { if c < 32 || c == 127 { fail Failure.BadName } }

@@ -9,6 +9,7 @@ import { sizeInWords } from '../../app/size';
 import { usePage } from '../../app/use-page';
 import { FormError } from '../../design/Field';
 import { Icon } from '../../design/Icon';
+import { inText, Name } from '../../design/Name';
 import { Rendered } from '../../design/Rendered';
 import { RowsShape } from '../../design/Shape';
 import { Time } from '../../design/Time';
@@ -50,7 +51,10 @@ function Run(props: { data: RunData }) {
       : undefined;
 
   return (
-    <Page title={t.runTitle({ number: String(run().number), title: run().title })} heading="own">
+    <Page
+      title={t.runTitle({ number: String(run().number), title: inText(run().title) })}
+      heading="own"
+    >
       <RunHead data={props.data} now={now()} />
       <p class="sr" role="status">
         {lookOfRun(run()).word}
@@ -83,6 +87,9 @@ function Run(props: { data: RunData }) {
               repo={repo()}
               runs={[run()]}
               paths={props.data.touched?.paths ?? null}
+              more={props.data.touched?.more ?? 0}
+              hidden={props.data.touched?.hidden}
+              isUnknown={run().outside && !props.data.touched}
               diff={props.data.touched?.diff}
               may={props.data.may.decide}
               changes={merge()}
@@ -128,8 +135,8 @@ function Summaries(props: { of: RunData['summaries']; jobs: JobLine[] }) {
         {(one) => (
           <div class="panel act-summary">
             <Show when={props.of.length > 1}>
-              <h3 class="muted small" dir="auto">
-                {nameOf(one().place)}
+              <h3 class="muted small">
+                <Name of={nameOf(one().place)} />
               </h3>
             </Show>
             <Rendered html={one().html} />
@@ -162,13 +169,13 @@ function Artifacts(props: { data: RunData }) {
                 <Show
                   when={!one().gone}
                   fallback={
-                    <span class="muted" dir="auto">
-                      {one().name}
+                    <span class="muted">
+                      <Name of={one().name} />
                     </span>
                   }
                 >
-                  <a href={`${at(one())}/zip`} download dir="auto">
-                    {one().name}
+                  <a href={`${at(one())}/zip`} download>
+                    <Name of={one().name} />
                   </a>
                 </Show>
                 <span class="muted small act-about">
@@ -184,8 +191,8 @@ function Artifacts(props: { data: RunData }) {
                 <button
                   class="icon-button end"
                   type="button"
-                  aria-label={t.removeOne({ name: one().name })}
-                  title={t.removeOne({ name: one().name })}
+                  aria-label={t.removeOne({ name: inText(one().name) })}
+                  title={t.removeOne({ name: inText(one().name) })}
                   onClick={() => setDeleting(one())}
                 >
                   <Icon name="bin" />
@@ -206,7 +213,7 @@ function Artifacts(props: { data: RunData }) {
       <Show when={deleting()} keyed>
         {(one) => (
           <Confirm
-            title={t.removeOne({ name: one.name })}
+            title={t.removeOne({ name: inText(one.name) })}
             action={t.removeArtifact}
             act={() => changeRuns(props.data.repo, 'DELETE', at(one))}
             done={t.artifactRemoved}

@@ -34,6 +34,8 @@ Or make a code there first with `blood-source admin runner code`, and give it to
 | `--ca-file FILE` | | Trust these authorities for the server |
 | `--yes`, `--no-wait` | | Do not ask, and do not wait for the administrator. The exit code is then 8 while the machine waits |
 
+**Everybody who sees a run sees the name of its runner**, in a public repository also strangers. So choose one with `--name` if the host name should stay private. The address of the machine is only shown to administrators.
+
 It needs systemd 254, Podman 4.9 and control groups version 2, or newer. It is tested on Ubuntu 24.04 (Podman 4.9.3, systemd 255) and on Arch Linux (Podman 6.2, systemd 262). It knows the names of packages on Fedora and its relatives, but nobody has tried it there, nor with SELinux.
 
 What is there afterwards, all with the name `blood-source-runner`:
