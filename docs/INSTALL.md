@@ -240,7 +240,7 @@ It takes away from the server everything it does not need: it can write to its d
 
 `blood-source-worker.service` packs the repositories, beside the server and not in it. So restarting or upgrading the server does not lose an hour of packing, and if memory runs out, the kernel ends the packing and not the server. [BACKGROUND-WORK.md](BACKGROUND-WORK.md#the-worker) says how the two work together. The page `/admin/tasks` and `blood-source tasks list` show whether it is there and what it does. Its log is `journalctl -u blood-source-worker`.
 
-- It is locked in as the server is, and more: of the data it sees `work/`, where it writes, and the repositories, which it can only read. The database, `secret-key`, `snapshots/` and whatever else is or will be there do not exist for it. `systemd-analyze security` gave SCORE, "OK".
+- It is locked in as the server is, and more: of the data it sees `work/`, where it writes, and the repositories, which it can only read. The database, `secret-key`, `snapshots/` and whatever else is or will be there do not exist for it. `systemd-analyze security` gave 1.4, "OK".
 - The unit of the server makes `work/` and `repositories/` before the first start. If they are missing, the worker does not start, and systemd tries again every five seconds.
 - An upgrade does not stop it. If you restore a backup or move the data by hand, stop both services first: it keeps the directories open that were there when it started.
 - `MemoryMax=60%` is for the worker and its Git. It is a limit and not a reservation. Together with the 80% of the server that is more than there is. So `OOMScoreAdjust=300` makes the kernel end the work first when both need much. For very small machines, set less for both.

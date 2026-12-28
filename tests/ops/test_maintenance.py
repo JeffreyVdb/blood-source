@@ -1,5 +1,6 @@
 """Maintenance beside everything else that uses repositories, and what is left when it is cut short."""
 
+import json
 import os
 import random
 import shutil
@@ -294,15 +295,16 @@ def beside_backups():
                         r.push()
                     done = subprocess.run(ops.command("maintenance", "run", "--json", "--data", data, *(["--full"] if n % 2 else [])), capture_output=True, text=True)
                     assert done.returncode in (0, 3) and "failed" not in done.stdout, done
-                    results.append(done.returncode)
+                    results.extend((r["result"], r["reason"]) for r in json.loads(done.stdout)["repositories"])
             except Exception as e:
                 failed.append(e)
 
         t = threading.Thread(target=work)
         t.start()
         made, end = [], time.monotonic() + h.SECONDS
-        # On a busy machine every round may have to wait for a backup. Then it goes on until one did not.
-        while time.monotonic() < end or len(made) < 3 or (0 not in results and not failed and time.monotonic() < end + 60):
+        # A round looks at each repository once, and leaves one alone if a backup is running in that moment. There is little
+        # time between these backups, so on a busy machine it takes many rounds until one gets its turn.
+        while time.monotonic() < end or len(made) < 3 or (not any(r == "done" for r, _ in results) and not failed and time.monotonic() < end + 60):
             made.append(ops.answer("backup", top + "/b", "--data", data))
             assert not made[-1]["damaged"], made[-1]
         stop.set()
@@ -312,8 +314,8 @@ def beside_backups():
             assert ops.answer("backup", "verify", m["path"])["ok"]
         for r in there:
             repos.fsck(r.path)
-        assert 0 in results
-        return f"{len(made)} backups, {len(results)} rounds, {results.count(3)} of them postponed something"
+        assert any(r == "done" for r, _ in results), results
+        return f"{len(made)} backups, {len(results)} times a repository, {sum(r == 'postponed' for r, _ in results)} times postponed"
 
     return with_server(test, "one", "two")
 
