@@ -342,9 +342,9 @@ pub fn show(call: httpd.Call, action: bs.access.Action) -> Shown needs { bs.web.
 
 /// A text such as a title in pieces, if some of them lead to the external tracker of the repository.
 /// Never keep this with a page: the tracker can change at any time, and not everybody may know it.
-pub fn pieces_of(s: Shown, text: str) -> Option<Vec<bs.references.Piece>> needs { bs.references.References } fails { bs.web.Refusal } {
-    if s.repo.has.tracker is .None { return .None }
-    bs.web.from_work(try bs.references.References.outside(s.at.who, s.at.it.id, [text.clone()]))?[0].clone()
+pub fn pieces_of(s: Shown, texts: Vec<str>) -> Vec<Option<Vec<bs.references.Piece>>> needs { bs.references.References } fails { bs.web.Refusal } {
+    if s.repo.has.tracker is .None { return [Option<Vec<bs.references.Piece>>.None for _ in texts] }
+    bs.web.from_work(try bs.references.References.outside(s.at.who, s.at.it.id, texts))?
 }
 
 /// A token that may not read issues learns nothing about them.

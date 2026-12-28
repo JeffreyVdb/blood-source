@@ -6,7 +6,7 @@ priv const MOST_WORDS: u64 = 5000
 /// Commits that are looked for on one page. The others stay text.
 priv const MOST_COMMITS: u64 = 300
 
-priv fn render_texts(who: bs.access.Subject, repository: i64, texts: Vec<str>, site: str) -> Vec<str>
+priv fn render_texts(page: bs.settings.TrackerPage, who: bs.access.Subject, repository: i64, texts: Vec<str>, site: str) -> Vec<str>
     needs { sql.Db, std.sys.Clock, bs.repositories.Places, bs.vcs.VersionControl } fails { bs.work.Failure } {
     let it = bs.work.allowed(who, repository, .ReadIssues)?
     let all: std.Map<str, markdown.Candidate> = std.Map.new()
@@ -24,7 +24,7 @@ priv fn render_texts(who: bs.access.Subject, repository: i64, texts: Vec<str>, s
     let branch = path_text(it.default_branch)
     let base = "/${it.owner}/${it.name}"
     let place = markdown.Place { links: "$base/src/branch/$branch/", images: "$base/media/branch/$branch/", folder: "", attached: "/attachments/", site: site.clone() }
-    let finder = finder_of(who, it)?
+    let finder = finder_of(page, who, it)?
     let out: Vec<str> = []
     for i in 0..texts.len() {
         let here: std.Map<str, markdown.Target> = std.Map.new()
@@ -33,7 +33,8 @@ priv fn render_texts(who: bs.access.Subject, repository: i64, texts: Vec<str>, s
         }
         let outer: Vec<Vec<markdown.Outer>> = []
         if finder is .Some(f) {
-            for piece in markdown.stretches(texts[i]) { outer.push([markdown.Outer { from: o.from, to: o.to, href: o.href.clone() } for o in f.find(piece)]) }
+            let links = bs.settings.Links.new()
+            for piece in markdown.stretches(texts[i]) { outer.push([markdown.Outer { from: o.from, to: o.to, href: o.href.clone() } for o in f.find(piece, mut links)]) }
         }
         out.push(markdown.render_linked(texts[i], place, site, move here, move outer))
     }
@@ -41,18 +42,19 @@ priv fn render_texts(who: bs.access.Subject, repository: i64, texts: Vec<str>, s
 }
 
 /// What finds the issues of the external tracker of a repository, if it has one that `who` may know.
-priv fn finder_of(who: bs.access.Subject, it: bs.repositories.Repository) -> Option<bs.settings.Finder> needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+priv fn finder_of(page: bs.settings.TrackerPage, who: bs.access.Subject, it: bs.repositories.Repository) -> Option<bs.settings.Finder> needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
     // Where the issues are belongs to them. Whoever may only read merge requests does not learn it.
     if !bs.work.may_on(who, it.id, false, .ReadIssues)? { return .None }
-    if bs.settings.tracker_of(it.id)? is .Some(t) { .Some(bs.settings.finder(t, it.owner, it.name)) } else { .None }
+    if bs.settings.tracker_of(it.id)? is .Some(t) { .Some(bs.settings.finder(t, it.owner, it.name, page)) } else { .None }
 }
 
-priv fn outside_of(who: bs.access.Subject, repository: i64, texts: Vec<str>) -> Vec<Option<Vec<Piece>>> needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+priv fn outside_of(page: bs.settings.TrackerPage, who: bs.access.Subject, repository: i64, texts: Vec<str>) -> Vec<Option<Vec<Piece>>> needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
     let it = bs.work.allowed(who, repository, .SeeRepository)?
-    let .Some(f) = finder_of(who, it)? else { return [Option<Vec<Piece>>.None for _ in texts] }
+    let .Some(f) = finder_of(page, who, it)? else { return [Option<Vec<Piece>>.None for _ in texts] }
     let out: Vec<Option<Vec<Piece>>> = []
+    let links = bs.settings.Links.new()
     for text in texts {
-        let found = f.find(text)
+        let found = f.find(text, mut links)
         if found.is_empty() { out.push(.None); continue }
         let pieces: Vec<Piece> = []
         let done: u64 = 0

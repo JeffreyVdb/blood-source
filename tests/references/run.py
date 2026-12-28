@@ -252,6 +252,8 @@ class Texts(Case):
         self.assertEqual(tracker("numeric")["external_tracker"]["external_tracker_style"], "numeric")
         self.assertEqual(self.render("bob", "#1, !1 `#2` <b title='#3'>#4</b>").strip(),
                          f'<p>{link("#1", 1)}, <a class="reference" href="/bob/x/pulls/1" title="Work on #7">!1</a> <code>#2</code> <b title="#3">{link("#4", 4)}</b></p>')
+        # Emphasis splits one Markdown text into many stretches, all with one allowance of links.
+        self.assertEqual(self.render("bob", "#7 *#7* " * 300).count(link("#7", 7)), 500)
         piece = lambda text, index: {"text": text, "href": f"https://t.example/bob/x?i={index}&x"}
         for who in ("bob", None):
             commit = page(f"commit/{side}", who)["commit"]

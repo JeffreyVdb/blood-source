@@ -125,13 +125,13 @@ test "a number that means an issue somewhere else closes nothing here" {
         let _ = bs.settings.change_in(who, engine, bs.settings.Change { tracker: .Some(bs.settings.Tracker { style: .Alphanumeric, ..there }) })?
         scan(who, here, "closes #1")?
         assert said(merge)? == "+$waiting"
-        let pieces = outside_of(who, engine, ["Fix ABC-7, #1", "nothing"])?
+        let pieces = outside_of(bs.settings.tracker_page(), who, engine, ["Fix ABC-7, #1", "nothing"])?
         assert pieces == [.Some([Piece { text: "Fix ", href: .None }, Piece { text: "ABC-7", href: .Some("https://t.example/ABC-7") }, Piece { text: ", #1", href: .None }]), .None]
-        assert outside_of(who, other, ["ABC-7"])? == [Option<Vec<Piece>>.None]
+        assert outside_of(bs.settings.tracker_page(), who, other, ["ABC-7"])? == [Option<Vec<Piece>>.None]
         // Whoever may not know the issues of a repository learns nothing of where they are.
-        assert outside_of(bs.fixtures.with_token(ada, ["write:repository"])?, engine, ["ABC-7"])? == [Option<Vec<Piece>>.None]
+        assert outside_of(bs.settings.tracker_page(), bs.fixtures.with_token(ada, ["write:repository"])?, engine, ["ABC-7"])? == [Option<Vec<Piece>>.None]
         let secret = bs.fixtures.repository(ada, "secret", true)?
-        assert (try outside_of(.Stranger, secret, ["ABC-7"])).err() == .Some(bs.work.Failure.NotFound)
+        assert (try outside_of(bs.settings.tracker_page(), .Stranger, secret, ["ABC-7"])).err() == .Some(bs.work.Failure.NotFound)
     }
 }
 
@@ -157,7 +157,7 @@ test "the right for merge requests is none for issues" {
         let tracker = bs.settings.Tracker { url: "https://t.example", format: "https://t.example/{index}", style: .Alphanumeric, pattern: "" }
         let _ = bs.settings.change_in(as_ada, engine, bs.settings.Change { tracker: .Some(tracker) })?
         for (who, is_told) in [(as_ada, true), (as_cat, false)] {
-            assert finder_of(who, bs.work.allowed(who, engine, .ReadMerges)?)? is .Some(_) == is_told
+            assert finder_of(bs.settings.tracker_page(), who, bs.work.allowed(who, engine, .ReadMerges)?)? is .Some(_) == is_told
         }
     }
 }

@@ -3,10 +3,15 @@ namespace bs.settings
 
 priv fn numbered() -> Tracker { Tracker { url: "https://t.example/x", format: "https://t.example/{user}/{repo}/{index}", style: .Numeric, pattern: "" } }
 
+priv fn matches(f: Finder, text: str) -> Vec<Outside> needs { std.sys.Clock } {
+    let links = Links {}
+    f.find(text, mut links)
+}
+
 /// What was found, as `text>address`, without the beginning of the address.
 priv fn found(t: Tracker, text: str) -> str needs { std.sys.Clock } {
     // slice: what was found begins and ends between characters.
-    std.text.join(["${text[o.from..o.to]}>${o.href.replace("https://t.example/a/b/", "")}" for o in finder(t, "a", "b").find(text)], " ")
+    std.text.join(["${text[o.from..o.to]}>${o.href.replace("https://t.example/a/b/", "")}" for o in matches(finder(t, "a", "b", tracker_page()), text)], " ")
 }
 
 priv fn with_pattern(pattern: str) -> Tracker { Tracker { style: .Regexp, pattern: pattern.clone(), ..numbered() } }
@@ -35,9 +40,9 @@ test "what is an issue of the tracker" {
 test "a text has a limited number of links" {
     provide { std.sys.Clock.Test } {
         let text = std.text.join(["#$i" for i in 0..2_000], "\n")
-        assert finder(numbered(), "a", "b").find(text).len() == MOST_OUTSIDE
+        assert matches(finder(numbered(), "a", "b", tracker_page()), text).len() == MOST_OUTSIDE
         let all = Tracker { style: .Regexp, pattern: "\\d", ..numbered() }
-        assert finder(all, "a", "b").find(text).len() == MOST_OUTSIDE
+        assert matches(finder(all, "a", "b", tracker_page()), text).len() == MOST_OUTSIDE
         // A line that is too long is left out, the next one is not.
         assert found(all, "${"1".repeat(3_000)}\n7") == "7>7"
     }
@@ -45,10 +50,11 @@ test "a text has a limited number of links" {
 
 test "patterns have their time and no more" {
     provide { std.sys.Clock.Test } {
-        let f = finder(Tracker { style: .Regexp, pattern: "\\d", ..numbered() }, "a", "b")
-        assert f.find("1").len() == 1
+        let page = tracker_page()
+        let f = finder(with_pattern("\\d"), "a", "b", page)
+        assert matches(f, "1").len() == 1
         std.sys.Clock.TestControl.advance(std.time.seconds(1))
-        assert f.find("1").is_empty()
+        assert matches(f, "1").is_empty() && matches(finder(numbered(), "a", "b", page), "#1").is_empty()
     }
 }
 

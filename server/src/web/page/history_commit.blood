@@ -78,11 +78,11 @@ priv fn one_commit(mut call: httpd.Call, move s: bs.web.page.Shown) needs { bs.w
     let query = bs.browse.ChangeQuery { head: here.commit, base: if parents.is_empty() { .None } else { .Some(parents[0]) }, ignore_space: ignores_space }
     let line = c.line.clone()
     let verdicts = verdicts_of(s, [here.commit])?
-    let (subject_parts, body_parts) = (bs.web.page.pieces_of(s, line.subject)?, bs.web.page.pieces_of(s, body)?)
+    let pieces = bs.web.page.pieces_of(s, [line.subject.clone(), body.clone()])?
     bs.web.page.reply(mut call, CommitPage {
         page: "commit", repo: s.repo, point: here.point,
         commit: CommitShape {
-            id: line.id.clone(), subject: line.subject.clone(), body, subject_parts, body_parts, cut: c.is_cut, trailers,
+            id: line.id.clone(), subject: line.subject.clone(), body, subject_parts: pieces[0].clone(), body_parts: pieces[1].clone(), cut: c.is_cut, trailers,
             author: contact(line.author, mut faces)?, authored_at: bs.web.time_there(line.author.seconds, line.author.zone),
             committer: contact(line.committer, mut faces)?, committed_at: bs.web.time_there(line.committer.seconds, line.committer.zone),
             parents: [Parent { id: p.hex(), subject: if known.lookup(p.hex()) is .Some(l) { l.subject.clone() } else { "" } } for p in parents], signature: c.signature.clone(),
