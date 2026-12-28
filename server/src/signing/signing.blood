@@ -104,17 +104,46 @@ pub fn doubt_in(commits: [Signed]) -> Option<Doubt> needs { sql.Db } fails { bs.
 @derive(Eq, Show)
 pub struct Signed { pub commit: str, pub proof: bs.vcs.Proof }
 
-/// What came with `new` and is in none of `without`. `None` if that is more than [[MOST_CHECKED]].
+/// One push shares this across all protected branches. A commit counts when it first appears in a branch's range.
+pub struct Allowance {
+    priv seen: Set<str>,
+    pub effort: bs.vcs.Effort,
+}
+
+pub fn allowance() -> Allowance { Allowance { seen: Set.new(), effort: bs.vcs.Effort.awaited(30_000) } }
+
+/// The one range of a merge. As with a push, `None` means that the work exceeded a limit.
 pub fn signed_in(git: bs.vcs.Repository, new: bs.vcs.ObjectId, without: Vec<bs.vcs.ObjectId>) -> Option<Vec<Signed>> needs { bs.vcs.VersionControl } fails { bs.vcs.Error } {
-    let .Some(ids) = bs.vcs.VersionControl.only_in(git, new, without, MOST_CHECKED)? else { return .None }
+    let room = allowance()
+    new_signatures(mut room, git, new, without)?
+}
+
+/// Only the commits that no earlier branch of this push has had checked. Each range still excludes only its own old history.
+pub fn new_signatures(mut room: Allowance, repo: bs.vcs.Repository, new: bs.vcs.ObjectId, without: Vec<bs.vcs.ObjectId>)
+    -> Option<Vec<Signed>> needs { bs.vcs.VersionControl } fails { bs.vcs.Error } {
+    let git = repo.during(room.effort)
+    let listed = bs.vcs.VersionControl.only_in(git, new, without, MOST_CHECKED) catch {
+        bs.vcs.Error.TooSlow => return .None,
+        e => fail e,
+    }
+    let .Some(all) = listed else { return .None }
+    let ids: Vec<bs.vcs.ObjectId> = []
+    for id in all {
+        if !room.seen.insert(id.hex()) { continue }
+        if room.seen.len() > MOST_CHECKED { return .None }
+        ids.push(id)
+    }
     let out: Vec<Signed> = []
     let at: u64 = 0
     while at < ids.len() {
         // slice: a list, and never more than there are.
         let some = ids[at..std.num.min(at + bs.vcs.MAX_COMMITS, ids.len())].to_vec()
-        let proofs = bs.vcs.VersionControl.proofs(git, some.clone())?
+        let proofs = bs.vcs.VersionControl.proofs(git, some.clone()) catch {
+            bs.vcs.Error.TooSlow => return .None,
+            e => fail e,
+        }
         for i in 0..some.len() { out.push(Signed { commit: some[i].hex(), proof: proofs[i].clone() }) }
         at += some.len()
     }
-    .Some(out)
+    if room.effort.is_over() { .None } else { .Some(out) }
 }

@@ -13,13 +13,14 @@ pub fn check_push(who: bs.access.Subject, r: bs.repositories.Repository, git: bs
     if !changes.any({ c => c.name.starts_with(BRANCHES) }) { return }
     let rules = for_push(try rules_of(r.id))?
     if rules.is_empty() { return }
+    let allowance = bs.signing.allowance()
     for c in changes {
         if !c.name.starts_with(BRANCHES) { continue }
         let branch = c.name[BRANCHES.len()..c.name.len()].clone()
         let .Some(rule) = rule_for(rules, branch) else { continue }
         let refused = for_push(try refusal(who, r, git, rule, c))?
         if refused is .Some(why) { fail bs.pushes.Failure.Protected { branch, why } }
-        if rule.require_signed && c.new is .Some(new) && for_push(try signatures(r, git, c, new))? is .Some(why) { fail bs.pushes.Failure.Protected { branch, why } }
+        if rule.require_signed && c.new is .Some(new) && for_push(try signatures(mut allowance, r, git, c, new))? is .Some(why) { fail bs.pushes.Failure.Protected { branch, why } }
     }
 }
 
@@ -55,12 +56,15 @@ needs { sql.Db, bs.pushes.Git } fails { bs.work.Failure } {
 
 /// What is wrong with the signatures of the commits that a branch gets. For a new branch those are the ones that the default
 /// branch does not have, and in an empty repository all of them.
-priv fn signatures(r: bs.repositories.Repository, git: bs.vcs.Repository, c: bs.pushes.Change, new: str) -> Option<bs.pushes.Guard> needs { sql.Db, bs.pushes.Git } fails { bs.work.Failure } {
+priv fn signatures(mut allowance: bs.signing.Allowance, r: bs.repositories.Repository, git: bs.vcs.Repository, c: bs.pushes.Change, new: str)
+    -> Option<bs.pushes.Guard> needs { sql.Db, bs.pushes.Git } fails { bs.work.Failure } {
     let without: Vec<str> = []
     if c.old is .Some(old) { without.push(old.clone()) } else if target_of(r.id, r.default_branch)? is .Some(tip) { without.push(tip.clone()) }
-    let found = bs.pushes.Git.signed_in(git.dir, git.incoming, new, without) catch { bs.pushes.GitFailed { reason } => fail bs.work.Failure.Git { reason } }
+    let found = bs.pushes.Git.signed_in(mut allowance, git.dir, git.incoming, new, without) catch { bs.pushes.GitFailed { reason } => fail bs.work.Failure.Git { reason } }
     let .Some(commits) = found else { return .Some(.Commits) }
-    match bs.signing.doubt_in(commits)? { .Some(d) => .Some(.Unsigned { commit: d.commit.clone(), why: d.why.clone() }), .None => .None }
+    let doubt = bs.signing.doubt_in(commits)?
+    if allowance.effort.is_over() { return .Some(.Commits) }
+    match doubt { .Some(d) => .Some(.Unsigned { commit: d.commit.clone(), why: d.why.clone() }), .None => .None }
 }
 
 /// The files that differ between what a branch was and what it becomes. What was changed and changed

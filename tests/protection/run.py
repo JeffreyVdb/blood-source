@@ -428,10 +428,18 @@ class Signing(Case):
         made, here = self.tool(w)
         w.ask("bob", "POST", RULES, {"rule_name": "main", "enable_push": True, "require_signed_commits": True}, 201)
         base = w.git(None, "rev-parse", "HEAD", cwd=here).stdout.strip()
-        # 1,001 commits without a signature: one too many to look at them at all.
-        lines = [f"commit refs/heads/many\nmark :{n}\ncommitter bob <bob@example.org> 1700000000 +0000\ndata 1\nx{f'\nfrom {base}' if n == 1 else ''}\n\n" for n in range(1, 1002)]
+        # Two branches share a commit, then bring different ones. Only distinct commits count.
+        self.push(w, "bob", here, "main:also")
+        w.ask("bob", "POST", RULES, {"rule_name": "also", "enable_push": True, "require_signed_commits": True}, 201)
+        self.sign(w, here, "bob")
+        shared = self.commit(w, here, "shared")
+        other = self.commit(w, here, "other")
+        # 1,000 unsigned commits after the shared one.
+        lines = [f"commit refs/heads/many\nmark :{n}\ncommitter bob <bob@example.org> 1700000000 +0000\ndata 1\nx{f'\nfrom {shared}' if n == 1 else ''}\n\n" for n in range(1, 1001)]
         w.git(None, "fast-import", "--quiet", cwd=here, stdin="".join(lines))
-        self.push(w, "bob", here, "many:main", says="more than 1000, too many to check at once")
+        self.push(w, "bob", here, f"{shared}:refs/heads/also", "many~1:main", says="is not signed")
+        self.push(w, "bob", here, f"{other}:refs/heads/also", "many~1:main", says="exceed the limit")
+        self.push(w, "bob", here, "many:main", says="exceed the limit")
         self.push(w, "bob", here, "many~1:main", says="is not signed")
         self.assertEqual(w.check(made)["refs/heads/main"], base)
         self.push(w, "bob", here, "many")

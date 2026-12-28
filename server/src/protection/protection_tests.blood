@@ -57,7 +57,7 @@ priv layer Paper: bs.pushes.Git {
             _ => ["src/a.txt"],
         }
     }
-    fn signed_in(path: str, quarantine: Option<str>, new: str, without: Vec<str>) -> Option<Vec<bs.signing.Signed>> fails { bs.pushes.GitFailed } {
+    fn signed_in(mut allowance: bs.signing.Allowance, path: str, quarantine: Option<str>, new: str, without: Vec<str>) -> Option<Vec<bs.signing.Signed>> fails { bs.pushes.GitFailed } {
         // `5` brings one commit that is not signed, and `6` too many.
         if new.starts_with("6") { return .None }
         let proof = bs.vcs.Proof { kind: "", state: .Unsigned, key: "", email: "ada@example.org" }

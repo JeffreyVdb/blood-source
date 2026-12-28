@@ -102,7 +102,7 @@ priv layer PretendGit: Git needs { Pretend } {
         s.targets.len() > 0 || !Pretend.kept(path).is_empty()
     }
     fn changed_paths(path: str, quarantine: Option<str>, old: Option<str>, new: str) -> Vec<str> fails { GitFailed } { [] }
-    fn signed_in(path: str, quarantine: Option<str>, new: str, without: Vec<str>) -> Option<Vec<bs.signing.Signed>> fails { GitFailed } { .Some([]) }
+    fn signed_in(mut allowance: bs.signing.Allowance, path: str, quarantine: Option<str>, new: str, without: Vec<str>) -> Option<Vec<bs.signing.Signed>> fails { GitFailed } { .Some([]) }
     fn parting(path: str, quarantine: Option<str>, a: str, b: str) -> Option<str> fails { GitFailed } { .None }
     fn heavy(path: str, quarantine: str, news: [str], limit: Option<u64>) -> Vec<Heavy> fails { GitFailed } { [] }
     fn change(path: str, changes: [Change]) fails { GitFailed } {
