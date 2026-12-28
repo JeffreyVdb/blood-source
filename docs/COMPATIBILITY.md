@@ -260,6 +260,7 @@ What is asked for and does not exist here is refused with 422 rather than ignore
 |---|---|
 | A tag that a push deletes | The release stays public and its page says that the tag is gone. Both servers turn it into a draft |
 | Assets | A name is there once in a release: 409. Both servers take a second file of the same name. `external_url` is refused with 422. At most 200 files |
+| `target_commitish`, `published_at` | The first is empty if none was named, which stands for the default branch: both servers write its name there. A draft has the time when it was made as `published_at`, as at Forgejo. Gitea says null |
 | `archive_download_count` | Always 0, because nobody counts it |
 | Drafts | A token that may only read does not see them, whoever it belongs to |
 | `/releases/latest/download/{name}` | Works, beside `/releases/download/latest/{name}`, which is the only one at both servers |
