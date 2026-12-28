@@ -56,6 +56,7 @@ required file install.sh
 required file contrib/systemd/blood-source.service
 required file tests/setup/run.py
 required file tests/ages.py
+required file tests/stops.py
 required file tests/older.py
 required file tests/ports.py
 required file tests/waiting.py

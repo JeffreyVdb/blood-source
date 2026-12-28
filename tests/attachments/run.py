@@ -518,8 +518,18 @@ class Limits(Case):
 
 
 class ClockGoesBack(lfs.Clocked):
-    def test_what_is_deleted_then_waits_as_long(self):
-        """Even a server that starts with its clock weeks behind remembers when waits can begin."""
+    """What is deleted while the clock is back waits as long as everything else. The server remembers when waits can begin."""
+
+    def test_by_weeks_and_a_restart(self):
+        self.delete_while_it_is_back(40 * DAY, restarts=True)
+
+    def test_by_hours_and_a_restart(self):
+        self.delete_while_it_is_back(DAY // 2, restarts=True)
+
+    def test_by_hours_while_the_server_runs(self):
+        self.delete_while_it_is_back(DAY // 2, restarts=False)
+
+    def delete_while_it_is_back(self, by, restarts):
         w = self.world(config="")
         for name in ("tool", "gone"):
             w.create(name, private=False)
@@ -544,18 +554,26 @@ class ClockGoesBack(lfs.Clocked):
         w.server.stop()
         w.change("DELETE FROM attachment_uses WHERE attachment_id = ?", files[1])
         w.change("UPDATE attachments SET created_at = 1 WHERE id = ?", files[1])
-        # Starting the server forces a look at the wrong time before the first deletion.
         [(seen,)] = w.query("SELECT seen_at FROM clock")
-        self.clock.write_text(f"={seen - 40 * DAY}")
-        w.start(BS_TEST_CLOCK=str(self.clock))
+        if not restarts:
+            self.clock.write_text(f"={seen}")
+            w.start(BS_TEST_CLOCK=str(self.clock))
+        self.clock.write_text(f"={seen - by}")
+        if restarts:
+            w.start(BS_TEST_CLOCK=str(self.clock))
+        # The server looks at the wrong time before the first deletion.
+        w.run_task("cleanup")
+        lfs.until(lambda: w.query("SELECT seen_at, wait_from FROM clock") == [(seen - by, seen)], 90, lambda: w.query("SELECT * FROM clock"))
         for path in (f"{ONE}/issues/comments/{comment}", f"{ONE}/issues/2/assets/{files[0]}", f"{ONE}/issues/3", f"{ONE}/branches/lost", "repos/bob/gone"):
             w.ask("bob", "DELETE", path, None, 204)
         self.assertEqual(w.call("DELETE", f"{OWN}/pulls/1/line-comments/{line}", None, "bob")[0], 204)
         w.ask("ada", "DELETE", "admin/users/carol", None, 204)
         w.run_task("attachments")
-        w.server.kill()
+        if restarts:
+            w.server.kill()
         self.clock.write_text(f"={seen}")
-        w.start(BS_TEST_CLOCK=str(self.clock))
+        if restarts:
+            w.start(BS_TEST_CLOCK=str(self.clock))
         w.run_task("cleanup")
         w.run_task("attachments")
         for table in ("repositories", "issues", "timeline", "line_comments", "attachments", "deleted_accounts"):
