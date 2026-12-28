@@ -70,9 +70,9 @@ priv struct Kind { list: Vec<str>, remove: Vec<str> }
 
 priv fn kinds() -> Vec<Kind> {
     [
-        Kind { list: ["ps", "--all", "--quiet", "--no-trunc"], remove: ["rm", "--force", "--volumes", "--time=0", "--ignore"] },
-        Kind { list: ["volume", "ls", "--quiet"], remove: ["volume", "rm", "--force"] },
-        Kind { list: ["network", "ls", "--quiet"], remove: ["network", "rm", "--force"] },
+        Kind { list: ["ps", "--all", "--format={{.Names}}"], remove: ["rm", "--force", "--volumes", "--time=0", "--ignore"] },
+        Kind { list: ["volume", "ls", "--format={{.Name}}"], remove: ["volume", "rm", "--force"] },
+        Kind { list: ["network", "ls", "--format={{.Name}}"], remove: ["network", "rm", "--force"] },
     ]
 }
 
@@ -80,11 +80,14 @@ priv fn kinds() -> Vec<Kind> {
 /// Answers what could not be removed.
 pub fn Podman.clean(p: Podman, job: Option<u64>, alive: Vec<u64>) -> Vec<str> needs { Host } {
     let wrong: Vec<str> = []
+    // Podman 4.9 returns even live containers for two label!= filters. Check the names ourselves,
+    // including the dash after the number so that job 1 does not keep what job 12 left.
+    let begin = if job is .Some(id) { p.name(id, "") } else { "bs-${p.owner}-" }
+    let keep = [p.name(id, "") for id in alive]
     for kind in kinds() {
         let words = kind.list.clone()
         words.push("--filter=label=$LABEL_OWNER=${p.owner}")
         if job is .Some(id) { words.push("--filter=label=$LABEL_JOB=$id") }
-        for id in alive { words.push("--filter=label!=$LABEL_JOB=$id") }
         let found = p.call("Podman could not list what is left", words, 60_000) catch {
             e => {
                 wrong.push(e.what)
@@ -94,8 +97,9 @@ pub fn Podman.clean(p: Podman, job: Option<u64>, alive: Vec<u64>) -> Vec<str> ne
         let remove = kind.remove.clone()
         let count: u64 = 0
         for line in found.split("\n") {
-            if line.trim() == "" { continue }
-            remove.push(line.trim().clone())
+            let name = line.trim()
+            if !name.starts_with(begin) || keep.any({ prefix => name.starts_with(prefix) }) { continue }
+            remove.push(name.clone())
             count += 1
         }
         if count == 0 { continue }
@@ -107,14 +111,11 @@ pub fn Podman.clean(p: Podman, job: Option<u64>, alive: Vec<u64>) -> Vec<str> ne
         }
     }
     // Secrets have no filter for labels in every version, but the names are ours.
-    let begin = if job is .Some(id) { p.name(id, "") } else { "bs-${p.owner}-" }
     let secrets = p.call("Podman could not list secrets", ["secret", "ls", "--format={{.Name}}"], 60_000) ?? ""
     for name in secrets.split("\n") {
         let one = name.trim()
-        if !one.starts_with(begin) { continue }
-        let is_alive = false
-        for id in alive { if one.starts_with(p.name(id, "")) { is_alive = true } }
-        if !is_alive { let _ = p.call("Podman could not remove a secret", ["secret", "rm", one.clone()], 60_000) ?? "" }
+        if !one.starts_with(begin) || keep.any({ prefix => one.starts_with(prefix) }) { continue }
+        let _ = p.call("Podman could not remove a secret", ["secret", "rm", one.clone()], 60_000) ?? ""
     }
     wrong
 }

@@ -165,7 +165,8 @@ priv fn has_enough(mut c: Call) -> bool {
                 if used == 0 { return true }
                 c.gather.seen += used
                 c.gather.count += scratch.len()
-                if c.gather.count > limit { return true }
+                // Nobody knows how long this one gets, so its client too hears early whether it is wanted.
+                if c.gather.count > limit || (!c.tried && c.gather.count > EARLY_BYTES) { return true }
             }
             c.gather.decoder.is_done() || (c.is_pipe && c.gather.count >= FIRST_BYTES)
         },

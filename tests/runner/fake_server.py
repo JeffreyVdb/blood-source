@@ -55,6 +55,7 @@ class FakeServer:
     def __init__(self, git_root, port=0):
         self.lock = threading.Condition()
         self.jobs = {}
+        self.most_running = 0
         self.waiting = []
         self.claims = {}
         self.asked = []
@@ -338,6 +339,7 @@ class FakeServer:
 
     def do_start(self, job, _):
         job.starts += 1
+        self.most_running = max(self.most_running, sum(j.starts > 0 and j.end is None for j in self.jobs.values()))
         return 200, {"cancel": job.cancel}
 
     def do_lines(self, job, said):

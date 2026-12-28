@@ -58,10 +58,12 @@ class Writer(threading.Thread):
 
     def run(self):
         with self.t.catching():
-            while not self.t.is_over.is_set():
+            # Even with one frame per line these fit in the 256 MiB of a job.
+            while not self.t.is_over.is_set() and self.acknowledged < 500_000:
                 # Sometimes from before the last answer, as a runner does that lost it.
-                back = self.rng.choice((0, 0, 0, self.rng.randrange(1, 40)))
+                back = 1 if self.acknowledged and not self.repeated else self.rng.choice((0, 0, 0, self.rng.randrange(1, 40)))
                 first = max(self.acknowledged - back, 0)
+                repeated = first < self.acknowledged
                 count = self.rng.choice((1, 3, 50, 50, 400)) + self.acknowledged - first
                 batch = [line(self.job.id, n) for n in range(first, first + count)]
                 self.sent = max(self.sent, first + count)
@@ -76,7 +78,7 @@ class Writer(threading.Thread):
                     assert status == 200 and body["next"] >= first + count, (self.job.id, first, count, status, body)
                     self.acknowledged = max(self.acknowledged, body["next"])
                     self.answers += 1
-                self.repeated += bool(back)
+                self.repeated += bool(answers) and repeated
                 if not answers:
                     time.sleep(0.02)
 
@@ -103,16 +105,19 @@ class Sender(threading.Thread):
     def __init__(self, torment, job):
         super().__init__(daemon=True)
         self.t, self.job, self.rng = torment, job, random.Random(f"{SEED} sender {job.id}")
-        self.confirmed, self.deleted, self.again = {}, 0, 0
+        self.confirmed, self.deleted, self.again, self.cut = {}, 0, 0, 0
 
     def run(self):
         with self.t.catching():
             n = 0
-            while not self.t.is_over.is_set():
+            # A run remembers 1000 rows, including deleted artifacts. Each lost answer to
+            # FinalizeArtifact can cost another row even while we are still on the same name.
+            budget = 1000 // SENDERS
+            while not self.t.is_over.is_set() and n + self.cut < budget:
                 n += 1
                 name = f"artifact {self.job.id} {n}"
                 content = self.rng.randbytes(self.rng.choice((0, 1, 70_000, 3_000_000)))
-                while not self.t.is_over.is_set():
+                while not self.t.is_over.is_set() and n + self.cut <= budget:
                     if self.send(name, content):
                         break
                     self.again += 1
@@ -129,6 +134,7 @@ class Sender(threading.Thread):
                 return True
             # It exists: from the last try, whole or not. The client of GitHub is told the same, and `overwrite` deletes it.
             assert status == 409, (name, status, answer)
+            self.cut += 1
             status, answer = self.job.ask("DeleteArtifact", name=name)
             assert status in (200, 404), (name, status, answer)
         except GONE:
@@ -190,8 +196,11 @@ class Torment:
             world.start()
             for t in writers + senders:
                 t.start()
+            # Give every job something to lose before the first kill, even on a busy machine.
+            wait_until(lambda: self.is_over.is_set() or (all(w.answers >= 10 and w.repeated for w in writers)
+                                                         and all(len(s.confirmed) >= 2 for s in senders)))
             kills, backup, end = 0, None, time.monotonic() + SECONDS
-            while time.monotonic() < end and not self.is_over.is_set():
+            while (time.monotonic() < end or kills < 4 or backup is None) and not self.is_over.is_set():
                 time.sleep(rng.choice((0.05, 0.3, 0.6, 1.5)) * rng.random())
                 if backup is None and time.monotonic() > end - SECONDS / 2:
                     backup = self.back_up(world, writers, senders)
@@ -205,7 +214,9 @@ class Torment:
             if self.failures:
                 raise self.failures[0]
             self.check(world, [(w, w.acknowledged, w.sent) for w in writers], [(s, s.confirmed) for s in senders])
-            assert not world.server.problems(), world.server.problems()[:5]
+            # The last kill can have come in the middle of some work.
+            problems = [p for p in world.server.problems() if not p["msg"].startswith("the last server ended during")]
+            assert not problems, problems[:5]
             self.examine(world.data)
             self.finish(world, writers)
 

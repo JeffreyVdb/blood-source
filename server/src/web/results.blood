@@ -178,6 +178,8 @@ priv fn put(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Error,
     let artifact = bs.web.number(call, "id")?
     let secret = call.query("sig") ?? ""
     let what = call.query("comp") ?? ""
+    // Before the body, and before it takes a place: anybody can call this address.
+    if (try bs.artifacts.Artifacts.need_open(secret, artifact)) is .Err(e) { return answer_store(mut call, e)? }
     if what == "blocklist" {
         let list = call.read_all(MOST_LIST)?
         let done = try { bs.artifacts.Artifacts.join(secret, artifact, read_list(list)?)? }
