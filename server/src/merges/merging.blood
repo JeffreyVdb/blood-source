@@ -60,6 +60,7 @@ priv fn merge_now(who: bs.access.Subject, seen: MergeRequest, method: Method, w:
     let first = again(seen.id)?
     // From here on it is this head and no other, also if somebody pushes.
     let head = w.head ?? first.head_commit.clone()
+    bring_late_files(first)?
     let last = bs.work.Failure.Busy
     for _ in 0..TRIES {
         match try_merge_once(who, seen.id, method, w, head, s)? {

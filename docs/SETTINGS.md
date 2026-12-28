@@ -19,7 +19,7 @@ Source: the API description that Forgejo 17.0.4 publishes under the MIT licence 
 | Issues | Built-in or external tracker with address and number format; dependencies; time tracking and who may; labels, milestones; templates, forms and `config.yaml`; pinned issues | 4, done; external tracker, dependencies, time tracking 4b |
 | Wiki | On, external address, editable by everyone, branch | 4b |
 | Releases | On; notes, assets, drafts, pre-releases | 4b |
-| Large files | LFS on or off, files and their size, unused files, locks, limit for files in ordinary commits | 4b |
+| Large files | LFS on or off, files and their size, unused files, locks, limit for files in ordinary commits | 4b: on or off, the list of files with sizes and since when they are unused, and locks are there by API ([LARGE-FILES.md](LARGE-FILES.md)). Pages, and the limit for ordinary commits, are open |
 | Repository kinds | Template and creating from it, fork and syncing it | Fork 4; template 4b |
 | Following | Star, watch, notifications | 4b; one page with what waits for somebody in 4, done: `/user/waiting` |
 | Actions | On, secrets, variables, runners, approval for outside contributors | 5 |

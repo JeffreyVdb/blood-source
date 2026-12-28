@@ -19,8 +19,8 @@
 /// stays for a grace period much longer than a backup takes. Inside a repository the same thought
 /// applies: refs first, then the objects they point to.
 ///
-/// One thing does get removed: a repository whose grace period ends right after the database was copied.
-/// `hold_repositories` puts that off until the backup is made.
+/// Two things do get removed: a repository and a large file whose grace period ends right after the database was
+/// copied. `hold_repositories` puts that off until the backup is made.
 namespace bs.ops
 
 @derive(Copy, Eq, Show)
@@ -29,14 +29,16 @@ priv enum Part {
     /// The key for what is encrypted in the database. After it: the key is there before anything that needs it.
     Key,
     Repositories,
+    /// Last, because they take longest. Nothing in the repositories needs them.
+    LargeFiles,
 }
 
 /// Every part, in the order in which they are copied.
-priv fn parts() -> Vec<Part> { [.Database, .Key, .Repositories] }
+priv fn parts() -> Vec<Part> { [.Database, .Key, .Repositories, .LargeFiles] }
 
 /// The directory of the part in a backup.
 priv fn part_directory(p: Part) -> str {
-    match p { .Database => "database", .Key => "secrets", .Repositories => REPOSITORIES }
+    match p { .Database => "database", .Key => "secrets", .Repositories => REPOSITORIES, .LargeFiles => LARGE_FILES }
 }
 
 /// The part that the file at `path` belongs to.
@@ -53,6 +55,7 @@ priv fn copy_part(p: Part, from: bs.store.Layout, to: str, older: Option<Older>,
         .Database => Copied { files: copy_database(from, to)? },
         .Key => copy_key(from, to)?,
         .Repositories => copy_repositories(from, to, older, git)?,
+        .LargeFiles => copy_large_files(from, to, older)?,
     }
 }
 
@@ -63,6 +66,7 @@ priv fn check_part_list(p: Part, files: Vec<File>, mut problems: Vec<str>) {
         .Database => check_database_list(files, mut problems),
         .Key => check_key_list(files, mut problems),
         .Repositories => check_repository_list(files, mut problems),
+        .LargeFiles => check_large_list(files, mut problems),
     }
 }
 
@@ -73,6 +77,7 @@ priv fn restore_part(p: Part, from: str, files: Vec<File>, to: bs.store.Layout, 
         .Database => restore_database(from, files, to)?,
         .Key => restore_key(from, files, to)?,
         .Repositories => restore_repositories(from, files, to, purpose)?,
+        .LargeFiles => restore_large_files(from, files, to, purpose)?,
     }
 }
 
@@ -82,5 +87,6 @@ priv fn check_part(p: Part, m: Manifest, restored: bs.store.Layout, purpose: Pur
         .Database => check_database(m, restored),
         .Key => check_key(m, restored, purpose),
         .Repositories => check_repositories(m, restored, purpose, git),
+        .LargeFiles => check_large_files(m, restored),
     }
 }

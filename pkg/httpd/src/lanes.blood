@@ -32,10 +32,11 @@ priv struct Holder {
 }
 
 priv struct Lanes {
-    /// The first `exchanges` belong to that lane, the next up to `long` to the downloads, the others to the costly ones.
+    /// The first `exchanges` belong to that lane, the next up to `long` to the downloads, those up to `loads` to the uploads, the others to the costly ones.
     priv holders: Vec<Option<Holder>>,
     priv exchanges: u64,
     priv long: u64,
+    priv loads: u64,
     /// The slots of those who wait for a place.
     priv waiting: Vec<u64> = [],
     /// Somebody new waits, or a place is free.
@@ -45,14 +46,18 @@ priv struct Lanes {
 priv fn new_lanes(config: Config) -> Lanes {
     let holders: Vec<Option<Holder>> = []
     for _ in 0..places_of(config) { holders.push(.None) }
-    Lanes { holders, exchanges: config.exchanges, long: config.exchanges + config.downloads }
+    Lanes { holders, exchanges: config.exchanges, long: config.exchanges + config.downloads, loads: config.exchanges + config.downloads + config.uploads }
 }
 
 /// How many threads the lanes need besides the workers.
-priv fn places_of(config: Config) -> u64 { std.u64.saturating_add(std.u64.saturating_add(config.exchanges, config.downloads), config.costly) }
+priv fn places_of(config: Config) -> u64 {
+    let sum: u64 = 0
+    for n in [config.exchanges, config.downloads, config.uploads, config.costly] { sum = std.u64.saturating_add(sum, n) }
+    sum
+}
 
 priv fn lanes_range(l: Lanes, lane: Lane) -> (u64, u64) {
-    match lane { .Short => (0, 0), .Exchange => (0, l.exchanges), .Download => (l.exchanges, l.long), .Costly => (l.long, l.holders.len()) }
+    match lane { .Short => (0, 0), .Exchange => (0, l.exchanges), .Download => (l.exchanges, l.long), .Upload => (l.long, l.loads), .Costly => (l.loads, l.holders.len()) }
 }
 
 priv fn lanes_most_of_one(l: Lanes, lane: Lane) -> u64 {

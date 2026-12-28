@@ -1,0 +1,389 @@
+/// Git LFS: which large files a repository has, who may get and add them, and locks. `bs.large` keeps the files.
+/// docs/LARGE-FILES.md explains it, and `bs.web.lfs` speaks the protocol.
+///
+/// A repository has only files that somebody uploaded to it, or that came with a fork or a merge request. A
+/// pointer in a commit gives nobody a file, and nothing here says that a file exists elsewhere.
+///
+/// Every operation takes the [[bs.access.Subject]] and asks [[bs.access.decide]] itself.
+namespace bs.lfs
+
+/// What repositories may have. For the whole server.
+@derive(Copy, Eq, Show)
+pub struct Limits {
+    /// Bytes of one file.
+    pub file: u64 = 5_000_000_000,
+    /// Bytes of all files that the repositories of one owner got by uploads and forks, each counted once. 0 is no limit.
+    pub owner: u64 = 50_000_000_000,
+    /// Objects in one request.
+    pub batch: u64 = 1000,
+    /// Locks in one repository.
+    pub locks: u64 = 10_000,
+}
+
+@derive(Eq, Show)
+pub enum Failure {
+    /// There is no such repository, or the subject may not know of it.
+    NotFound,
+    Refused(bs.access.Reason),
+    /// It takes no new files.
+    Off,
+    /// Larger than a file may be.
+    TooLarge { most: u64 },
+    /// The repositories of the owner have as much as they may.
+    OwnerFull { most: u64 },
+    TooManyLocks { most: u64 },
+    /// Somebody has this lock.
+    Locked(Lock),
+    NoLock,
+    /// The lock is of somebody else.
+    NotYours,
+    BadPath,
+    File(bs.large.Failure),
+    Database(bs.accounts.Problem),
+}
+
+/// What an upload of one file needs.
+@derive(Eq, Show)
+pub enum Offer {
+    /// The repository has it.
+    Have,
+    Want,
+    No(Failure),
+}
+
+/// How a file came into a repository.
+@derive(Eq, Show, std.Json, sql.Row)
+pub struct Held {
+    pub sha256: str,
+    pub size: i64,
+    /// `upload`, `fork` or `merge`.
+    pub came_by: str,
+    pub added_at: i64,
+    /// Since when nothing in Git points to it.
+    pub unused_since: Option<i64>,
+}
+
+/// What a repository has altogether.
+@derive(Copy, Eq, Show, sql.Row)
+pub struct Total {
+    pub files: i64,
+    pub bytes: i64,
+}
+
+@derive(Eq, Show)
+pub struct Lock {
+    pub id: i64,
+    pub path: str,
+    pub locked_at: i64,
+    pub owner_id: i64,
+    /// The name of the owner, as it is now.
+    pub owner: str,
+}
+
+pub struct Locks {
+    pub items: Vec<Lock>,
+    /// Ask with this as `after` for the rest. `None` at the end.
+    pub next: Option<i64>,
+}
+
+/// Which locks somebody wants to see.
+@derive(Eq, Show)
+pub struct LockFilter {
+    pub path: Option<str> = .None,
+    pub id: Option<i64> = .None,
+    pub after: i64 = 0,
+    pub limit: u64 = 100,
+}
+
+pub service Lfs {
+    fn limits() -> Limits;
+    /// For each of `wanted` whether the repository has it, with this size. Why not, nobody learns.
+    fn has(who: bs.access.Subject, repository: i64, wanted: Vec<bs.large.File>) -> Vec<bool> fails { Failure };
+    /// Whether the repository has this file and it is on the disk, with this size. For whoever has just uploaded it.
+    fn is_kept(who: bs.access.Subject, repository: i64, file: bs.large.File) -> bool fails { Failure };
+    /// The file with this hash, if the repository has it.
+    fn find(who: bs.access.Subject, repository: i64, sha256: str) -> Option<bs.large.File> fails { Failure };
+    /// What to do with each of `files`, which somebody wants to upload.
+    fn offer(who: bs.access.Subject, repository: i64, files: Vec<bs.large.File>) -> Vec<Offer> fails { Failure };
+    /// Begins an upload. It ends with [[keep]], or with `give_up` of `bs.large`.
+    fn begin(who: bs.access.Subject, repository: i64, file: bs.large.File) -> bs.large.Incoming fails { Failure };
+    /// When this returns, the file is on the disk and the repository has it. Rights are asked again. `key` is the SSH
+    /// key that `who` came with, if they did.
+    fn keep(who: bs.access.Subject, key: Option<i64>, repository: i64, sha256: str, move i: bs.large.Incoming) fails { Failure };
+
+    fn locks(who: bs.access.Subject, repository: i64, filter: LockFilter) -> Locks fails { Failure };
+    fn lock(who: bs.access.Subject, repository: i64, path: str) -> Lock fails { Failure };
+    /// Answers what was unlocked. With `force` also the lock of somebody else, for those who administer the repository.
+    fn unlock(who: bs.access.Subject, repository: i64, id: i64, force: bool) -> Lock fails { Failure };
+
+    fn is_on(who: bs.access.Subject, repository: i64) -> bool fails { Failure };
+    fn turn(who: bs.access.Subject, repository: i64, on: bool) fails { Failure };
+    /// The files of a repository, the largest first.
+    fn files(who: bs.access.Subject, repository: i64, page: bs.db.Page) -> bs.db.Listed<Held> fails { Failure };
+    fn total(who: bs.access.Subject, repository: i64) -> Total fails { Failure };
+    /// Whether files are still to be looked for that belong to commits of merge requests, or that could not be done.
+    fn is_incomplete(who: bs.access.Subject, repository: i64) -> bool fails { Failure };
+}
+
+priv bundle Parts = { sql.Db, std.sys.Clock, bs.large.Disk, bs.pushes.Pushes }
+
+pub layer Lfs.Live(l: bs.store.Layout, limits: Limits): Lfs needs { Parts } {
+    fn limits() -> Limits { limits }
+    fn has(who: bs.access.Subject, repository: i64, wanted: Vec<bs.large.File>) -> Vec<bool> fails { Failure } { has_these(who, repository, wanted)? }
+    fn is_kept(who: bs.access.Subject, repository: i64, file: bs.large.File) -> bool fails { Failure } { has_these(who, repository, [file.clone()])?[0] && bs.large.is_there(l, file) }
+    fn find(who: bs.access.Subject, repository: i64, sha256: str) -> Option<bs.large.File> fails { Failure } {
+        let _ = reading(who, repository)?
+        row_of(repository, sha256)?
+    }
+    fn offer(who: bs.access.Subject, repository: i64, files: Vec<bs.large.File>) -> Vec<Offer> fails { Failure } { offers(l, limits, who, repository, files)? }
+    fn begin(who: bs.access.Subject, repository: i64, file: bs.large.File) -> bs.large.Incoming fails { Failure } { begin_upload(l, limits, who, repository, file)? }
+    fn keep(who: bs.access.Subject, key: Option<i64>, repository: i64, sha256: str, move i: bs.large.Incoming) fails { Failure } { keep_upload(l, limits, who, key, repository, sha256, move i)? }
+    fn locks(who: bs.access.Subject, repository: i64, filter: LockFilter) -> Locks fails { Failure } { list_locks(who, repository, filter)? }
+    fn lock(who: bs.access.Subject, repository: i64, path: str) -> Lock fails { Failure } { take_lock(limits, who, repository, path)? }
+    fn unlock(who: bs.access.Subject, repository: i64, id: i64, force: bool) -> Lock fails { Failure } { drop_lock(who, repository, id, force)? }
+    fn is_on(who: bs.access.Subject, repository: i64) -> bool fails { Failure } {
+        let _ = reading(who, repository)?
+        takes_files(repository)?
+    }
+    fn turn(who: bs.access.Subject, repository: i64, on: bool) fails { Failure } { turn_to(who, repository, on)? }
+    fn files(who: bs.access.Subject, repository: i64, page: bs.db.Page) -> bs.db.Listed<Held> fails { Failure } { list_files(who, repository, page)? }
+    fn total(who: bs.access.Subject, repository: i64) -> Total fails { Failure } {
+        let _ = reading(who, repository)?
+        total_of(repository)?
+    }
+    fn is_incomplete(who: bs.access.Subject, repository: i64) -> bool fails { Failure } {
+        let _ = reading(who, repository)?
+        bs.merges.is_missing_files(repository) catch { e => fail Failure.Database(.Database(e)) }
+    }
+}
+
+// Failures of the database, under one name.
+
+priv fn failed(p: bs.accounts.Problem) -> Failure { if p is .Refused(reason) { .Refused(reason) } else { .Database(p.clone()) } }
+priv fn first<T: sql.Row>(q: sql.Query) -> Option<T> needs { sql.Db } fails { Failure } { bs.db.first<T>(q) catch { p => fail failed(p) } }
+priv fn all<T: sql.Row>(q: sql.Query) -> Vec<T> needs { sql.Db } fails { Failure } { bs.db.all<T>(q) catch { p => fail failed(p) } }
+priv fn run(q: sql.Query) -> i64 needs { sql.Db } fails { Failure } { bs.db.run(q) catch { p => fail failed(p) } }
+priv fn number(q: sql.Query) -> i64 needs { sql.Db } fails { Failure } { bs.db.number(q) catch { p => fail failed(p) } }
+
+/// As [[bs.db.write]].
+priv fn write<T>(body: |u64| -> T from { body } fails E) -> T needs { sql.Db } fails { Failure, E } {
+    let tx = sql.Db.begin(.Immediate) catch { e => fail Failure.Database(.Database(e)) }
+    let done = false
+    defer { if !done { let _ = (try sql.Db.rollback(tx)).is_ok() } }
+    let out = body(tx)?
+    sql.Db.commit(tx) catch { e => fail Failure.Database(.Database(e)) }
+    done = true
+    out
+}
+
+// Who may do what
+
+/// The repository, if `who` may do `action` to it.
+priv fn allowed(who: bs.access.Subject, id: i64, action: bs.access.Action) -> bs.repositories.Repository needs { sql.Db } fails { Failure } {
+    let found = bs.repositories.look_up(who, id) catch { e => fail Failure.Database(.Database(e)) }
+    let .Some(k) = found else { fail Failure.NotFound }
+    match bs.access.decide(who, action, .Repository(k.facts)) {
+        .Allow => k.repository.clone(),
+        .Hide => fail Failure.NotFound,
+        .Refuse(reason) => fail Failure.Refused(reason),
+    }
+}
+
+priv fn reading(who: bs.access.Subject, id: i64) -> bs.repositories.Repository needs { sql.Db } fails { Failure } { allowed(who, id, .ReadRepository)? }
+
+/// The repository, if `who` may push to it. As with a push, those who may push only to the head of a merge request
+/// count too: whoever merges there may bring files along.
+priv fn writing(who: bs.access.Subject, id: i64) -> bs.repositories.Repository needs { sql.Db, bs.pushes.Pushes } fails { Failure } {
+    allowed(who, id, .WriteRepository) catch {
+        Failure.Refused(.Permission) => {
+            if (try bs.pushes.Pushes.undecided(who, id)).is_err() { fail Failure.Refused(.Permission) }
+            reading(who, id)?
+        },
+        e => fail e,
+    }
+}
+
+priv fn takes_files(id: i64) -> bool needs { sql.Db } fails { Failure } { number(sql"SELECT has_lfs FROM repositories WHERE id = $id")? == 1 }
+
+/// The account that did something. An agent counts for its person where places are given out.
+priv fn doer(who: bs.access.Subject) -> i64 fails { Failure } { bs.repositories.doer(who) ?? fail Failure.Refused(.SignIn) }
+priv fn person_of(who: bs.access.Subject) -> i64 fails { Failure } {
+    match who { .Known { account, .. } => account.belongs_to ?? account.id, .Stranger => fail Failure.Refused(.SignIn) }
+}
+
+priv fn turn_to(who: bs.access.Subject, id: i64, on: bool) needs { sql.Db } fails { Failure } {
+    write({ tx => provide { sql.InTx(tx) } {
+        let _ = allowed(who, id, .AdminRepository)?
+        let _ = run(sql"UPDATE repositories SET has_lfs = $on WHERE id = $id")?
+    } })?
+}
+
+// Files
+
+@derive(sql.Row)
+priv struct FileRow { sha256: str, size: i64, is_waiting: bool }
+
+priv fn look(id: i64, sha256: str) -> Option<FileRow> needs { sql.Db } fails { Failure } {
+    first<FileRow>(sql"SELECT x.sha256, f.size, x.unused_since IS NOT NULL AS is_waiting
+        FROM lfs_files x JOIN large_files f ON f.sha256 = x.sha256 WHERE x.repository_id = $id AND x.sha256 = $sha256")?
+}
+
+/// The file with this hash that the repository `id` has. For those who have checked that whoever asks may read it.
+priv fn row_of(id: i64, sha256: str) -> Option<bs.large.File> needs { sql.Db } fails { Failure } {
+    if look(id, sha256)? is .Some(r) { .Some(bs.large.File { sha256: r.sha256.clone(), size: r.size.to_u64() }) } else { .None }
+}
+
+priv fn has_these(who: bs.access.Subject, id: i64, wanted: [bs.large.File]) -> Vec<bool> needs { sql.Db } fails { Failure } {
+    let _ = reading(who, id)?
+    let out: Vec<bool> = []
+    for f in wanted { out.push(row_of(id, f.sha256)? is .Some(have) && have.size == f.size) }
+    out
+}
+
+priv fn offers(l: bs.store.Layout, limits: Limits, who: bs.access.Subject, id: i64, files: [bs.large.File]) -> Vec<Offer> needs { Parts } fails { Failure } {
+    let r = writing(who, id)?
+    let is_on = takes_files(id)?
+    let room = bs.large.room(l) catch { e => fail Failure.File(e) }
+    let on_disk: Vec<bool> = [bs.large.is_there(l, f) for f in files]
+    // In one transaction, so that no clean-up comes between looking and answering: whoever hears that a file is there
+    // does not send it, and pushes the pointer.
+    write({ tx => provide { sql.InTx(tx) } {
+        let used = if limits.owner > 0 { used_by(r.owner_id)? } else { 0 }
+        let wanted: Set<str> = Set.new()
+        let out: Vec<Offer> = []
+        for i in 0..files.len() {
+            let f = files[i]
+            if on_disk[i] && look(id, f.sha256)? is .Some(have) && have.size.to_u64() == f.size {
+                // A push with pointers to it follows. So it does not go in the next moment.
+                if !have.is_waiting || run(sql"UPDATE lfs_files SET unused_since = NULL WHERE repository_id = $id AND sha256 = ${f.sha256}")? > 0 {
+                    out.push(.Have)
+                    continue
+                }
+            }
+            if !is_on { out.push(.No(.Off)); continue }
+            if f.size > limits.file { out.push(.No(.TooLarge { most: limits.file })); continue }
+            if f.size > room { out.push(.No(.File(.NoRoom))); continue }
+            if limits.owner > 0 && !wanted.contains(f.sha256) && !is_paid(who, r.owner_id, id, f.sha256)? {
+                let after = std.u64.saturating_add(used, f.size)
+                if after > limits.owner { out.push(.No(.OwnerFull { most: limits.owner })); continue }
+                used = after
+            }
+            let _ = wanted.insert(f.sha256.clone())
+            room -= f.size
+            out.push(.Want)
+        }
+        out
+    } })?
+}
+
+/// What counts for the limit of an owner: what was uploaded to their repositories and what their forks have, also
+/// of deleted ones that can still come back, each file once. Not what others brought with merge requests.
+pub fn used_by(owner: i64) -> u64 needs { sql.Db } fails { Failure } {
+    number(sql"SELECT COALESCE(sum(size), 0) FROM large_files WHERE sha256 IN (SELECT x.sha256 FROM lfs_files x
+        JOIN repositories r ON r.id = x.repository_id WHERE r.owner_id = $owner AND x.came_by <> 'merge')")?.to_u64()
+}
+
+/// Whether this file is in [[used_by]].
+priv fn is_counted(owner: i64, sha256: str) -> bool needs { sql.Db } fails { Failure } {
+    number(sql"SELECT EXISTS (SELECT 1 FROM lfs_files x JOIN repositories r ON r.id = x.repository_id
+        WHERE x.sha256 = $sha256 AND r.owner_id = $owner AND x.came_by <> 'merge')")? == 1
+}
+
+@derive(Copy, sql.Row)
+priv struct Holder { id: i64 }
+
+/// Whether an upload takes none of the room of `owner`, because the repository `id` has the file, or it counts already for
+/// another one of theirs. Only for one that `who` may read, or bring back: at the limit, anybody else would learn from the
+/// answer that a private repository has this file. For them it counts as a new one.
+priv fn is_paid(who: bs.access.Subject, owner: i64, id: i64, sha256: str) -> bool needs { sql.Db } fails { Failure } {
+    if look(id, sha256)? is .Some(_) { return true }
+    for h in all<Holder>(sql"SELECT r.id FROM lfs_files x JOIN repositories r ON r.id = x.repository_id
+        WHERE x.sha256 = $sha256 AND r.owner_id = $owner AND x.came_by <> 'merge' ORDER BY r.id")? {
+        let found = bs.repositories.look_up(who, h.id) catch { e => fail Failure.Database(.Database(e)) }
+        let .Some(k) = found else { continue }
+        for action in [bs.access.Action.ReadRepository, .UndeleteRepository] { if bs.access.decide(who, action, .Repository(k.facts)) is .Allow { return true } }
+    }
+    false
+}
+
+/// Whether `owner` has room for `f` besides everything that they have and everything that arrives for them right now, each
+/// file once.
+priv fn has_room(limits: Limits, owner: i64, f: bs.large.File) -> bool needs { Parts } fails { Failure } {
+    // Those that are going on first, and then those that are done.
+    let going = bs.large.Traffic.promised(owner)
+    write({ tx => provide { sql.InTx(tx) } { sum_with(owner, f, going)? <= limits.owner } })?
+}
+
+priv fn sum_with(owner: i64, f: bs.large.File, going: [bs.large.File]) -> u64 needs { sql.Db } fails { Failure } {
+    let sum = std.u64.saturating_add(used_by(owner)?, f.size)
+    for g in going { if g.sha256 != f.sha256 && !is_counted(owner, g.sha256)? { sum = std.u64.saturating_add(sum, g.size) } }
+    sum
+}
+
+priv fn begin_upload(l: bs.store.Layout, limits: Limits, who: bs.access.Subject, id: i64, f: bs.large.File) -> bs.large.Incoming needs { Parts } fails { Failure } {
+    let r = writing(who, id)?
+    if !takes_files(id)? { fail Failure.Off }
+    if f.size > limits.file { fail Failure.TooLarge { most: limits.file } }
+    let person = person_of(who)?
+    // What the owner need not pay for takes no room away from the others that arrive for them. If that changes until the end,
+    // [[keep_upload]] notices it.
+    let is_free = limits.owner == 0 || is_paid(who, r.owner_id, id, f.sha256)?
+    let i = bs.large.begin(l, person, if is_free { .None } else { .Some(r.owner_id) }, f) catch { e => fail Failure.File(e) }
+    errdefer bs.large.Incoming.give_up(move i)
+    if !is_free && !has_room(limits, r.owner_id, f)? { fail Failure.OwnerFull { most: limits.owner } }
+    move i
+}
+
+priv fn keep_upload(l: bs.store.Layout, limits: Limits, who: bs.access.Subject, key: Option<i64>, id: i64, sha256: str, move i: bs.large.Incoming) needs { Parts } fails { Failure } {
+    // An upload can take hours. Somebody can have lost their rights meanwhile.
+    let checked = try {
+        let now = bs.identify.renewed(who, key) catch { p => fail failed(p) }
+        let _ = writing(now ?? fail Failure.Refused(.SignIn), id)?
+        doer(who)?
+    }
+    let by = match checked {
+        .Ok(by) => by,
+        .Err(e) => {
+            bs.large.Incoming.give_up(move i)
+            fail e
+        },
+    }
+    let now = bs.db.now()
+    bs.large.keep(l, move i, { tx => provide { sql.InTx(tx) } {
+        let costs_nothing = is_counted(number(sql"SELECT COALESCE((SELECT owner_id FROM repositories WHERE id = $id), 0)")?, sha256)? || look(id, sha256)? is .Some(_)
+        // It can have been deleted a moment ago, and then nothing is added to it.
+        let n = run(sql"INSERT INTO lfs_files (repository_id, sha256, came_by, added_by, added_at)
+            SELECT id, $sha256, 'upload', $by, $now FROM repositories WHERE id = $id AND deleted_at IS NULL AND archived_at IS NULL AND has_lfs = 1
+            ON CONFLICT (repository_id, sha256) DO UPDATE SET unused_since = NULL")?
+        if n == 0 { fail Failure.NotFound }
+        // Room was set aside for it at the beginning. But a fork can have taken that meanwhile, or the repository has another owner.
+        if limits.owner > 0 && !costs_nothing {
+            let owner = number(sql"SELECT owner_id FROM repositories WHERE id = $id")?
+            if used_by(owner)? > limits.owner { fail Failure.OwnerFull { most: limits.owner } }
+        }
+    } }) catch {
+        bs.large.Failure.WrongSize { came } => fail Failure.File(.WrongSize { came }),
+        bs.large.Failure.WrongHash => fail Failure.File(.WrongHash),
+        bs.large.Failure.NoRoom => fail Failure.File(.NoRoom),
+        bs.large.Failure.TooMany { most } => fail Failure.File(.TooMany { most }),
+        bs.large.Failure.Busy => fail Failure.File(.Busy),
+        bs.large.Failure.Broken { reason } => fail Failure.File(.Broken { reason }),
+        bs.accounts.Problem.Database(e) => fail Failure.Database(.Database(e)),
+        Failure.NotFound => fail Failure.NotFound,
+        Failure.OwnerFull { most } => fail Failure.OwnerFull { most },
+        Failure.Database(p) => fail Failure.Database(p),
+        _ => fail Failure.Database(.NotFound),
+    }
+}
+
+priv fn list_files(who: bs.access.Subject, id: i64, page: bs.db.Page) -> bs.db.Listed<Held> needs { sql.Db } fails { Failure } {
+    let _ = reading(who, id)?
+    let items = all<Held>(sql"SELECT x.sha256, f.size, x.came_by, x.added_at, x.unused_since FROM lfs_files x JOIN large_files f ON f.sha256 = x.sha256
+        WHERE x.repository_id = $id ORDER BY f.size DESC, x.sha256 LIMIT ${page.size()} OFFSET ${page.offset()}")?
+    bs.db.Listed { items, total: number(sql"SELECT count(*) FROM lfs_files WHERE repository_id = $id")? }
+}
+
+priv fn total_of(id: i64) -> Total needs { sql.Db } fails { Failure } {
+    first<Total>(sql"SELECT count(*) AS files, COALESCE(sum(f.size), 0) AS bytes FROM lfs_files x JOIN large_files f ON f.sha256 = x.sha256
+        WHERE x.repository_id = $id")? ?? Total { files: 0, bytes: 0 }
+}

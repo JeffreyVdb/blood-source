@@ -131,6 +131,18 @@ test "the commands of Git are understood" {
     assert parse_command("git-upload-archive 'ada/.profile'")? == git(.UploadArchive, "ada", ".profile")
 }
 
+test "git-lfs asks for a credential in several ways" {
+    for (text, is_upload) in [
+        ("git-lfs-authenticate ada/engine.git upload", true), ("git-lfs-authenticate '/ada/engine' download", false),
+        ("git-lfs-authenticate ada/engine.git download ${"0".repeat(64)}", false),
+    ] { assert parse_command(text)? == .Files { is_upload, owner: "ada", name: "engine" } }
+    for bad in [
+        "git-lfs-authenticate", "git-lfs-authenticate ", "git-lfs-authenticate ada/engine.git", "git-lfs-authenticate ada/engine.git both", "git-lfs-authenticate ada/engine.git upload a b",
+        "git-lfs-authenticate 'ada/engine upload", "git-lfs-authenticate ada/../engine upload", "git-lfs-authenticate ada/engine.git upload;ls x", "git-lfs-authenticate ada/en$(ls) upload",
+        "git-lfs-transfer ada/engine.git upload", "git lfs-authenticate ada/engine.git upload",
+    ] { assert (try parse_command(bad)).is_err() }
+}
+
 test "everything else is refused with a sentence" {
     for bad in [
         " ", "ls", "sh -c 'ls'", "git-upload-pack", "git-upload-pack ", "git-upload-pack ada/engine", "git-upload-pack 'ada/engine", "git-upload-pack ''",

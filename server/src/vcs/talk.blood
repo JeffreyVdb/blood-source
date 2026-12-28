@@ -116,6 +116,26 @@ pub fn Talk.exactly(mut t: Talk, count: u64) -> Vec<u8> needs { Machine } fails 
     piece
 }
 
+/// Some of the next `most` bytes, at least one if `most` is not 0. Fails at the end.
+pub fn Talk.piece(mut t: Talk, most: u64) -> Vec<u8> needs { Machine } fails { Error } {
+    while most > 0 && t.at >= t.got.len() { if !t.more()? { fail t.broken() } }
+    let n = std.num.min(most, t.got.len() - t.at)
+    let piece = t.got.view_range(t.at, t.at + n).to_vec()
+    t.at += n
+    piece
+}
+
+/// Leaves out the next `count` bytes, however many. Fails if there are fewer.
+pub fn Talk.skip(mut t: Talk, count: u64) needs { Machine } fails { Error } {
+    let left = count
+    while left > 0 {
+        if t.at >= t.got.len() && !t.more()? { fail t.broken() }
+        let n = std.num.min(left, t.got.len() - t.at)
+        t.at += n
+        left -= n
+    }
+}
+
 /// The next byte, which stays there. `None` at the end.
 pub fn Talk.peek(mut t: Talk) -> Option<u8> needs { Machine } fails { Error } {
     if t.at >= t.got.len() && !t.more()? { return .None }

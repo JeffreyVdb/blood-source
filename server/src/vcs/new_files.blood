@@ -1,0 +1,158 @@
+/// The beginnings of the files that commits bring: for finding the pointers to large files among them.
+namespace bs.vcs
+
+/// The beginnings of the files that some commits add or change, while they are read. It has to be closed with
+/// [[VersionControl.close_new]], at any time. Also files that Git had before: a commit can bring back an old one, or have
+/// it at another path.
+///
+/// First all small files, in the order of the commits, and then the larger ones, the smallest first.
+pub linear struct NewFiles {
+    /// Git writes the changes here, and at the end there is nothing.
+    priv changes: Option<Talk>,
+    /// And answers what is in the files here.
+    priv objects: Talk,
+    priv words: Vec<u8>,
+    priv seen: Set<str>,
+    priv later: Vec<Larger>,
+    priv is_sorted: bool,
+    priv at: u64,
+    /// How many bytes of larger files it may still read.
+    priv left: u64,
+}
+
+@derive(Copy)
+priv struct Larger { id: ObjectId, size: u64 }
+
+/// How much reading [[NewFiles]] may take.
+@derive(Copy, Eq, Show)
+pub struct Patience {
+    /// Then it fails with `TooSlow`.
+    pub ms: u64,
+    /// So many bytes of files that are not small. Git has to read all of a file for its beginning. Beyond that it fails
+    /// with `TooLarge`.
+    pub bytes: u64,
+    /// Nobody waits for it, and [[Engine.halt]] ends it.
+    pub is_later: bool = false,
+}
+
+/// So many bytes of each file are answered.
+pub const BEGINNING: u64 = 1024
+
+/// How many files are remembered, so that none is read twice. After that it forgets them, which only costs time.
+priv const MOST_SEEN: u64 = 200_000
+
+priv fn stream_new(repo: Repository, commit: ObjectId, without: ObjectId, words: str, p: Patience) -> NewFiles needs { Machine } fails { Error } {
+    let quiet = Command { args: [], slot: .Long, limit_ms: p.ms, stoppable: p.is_later, steps_back: p.is_later }
+    let ask = quiet.clone()
+    ask.args = ["cat-file", "--batch-command", "-Z", "--buffer"]
+    // Of a merge only what differs from all sides: the rest came with one of them.
+    quiet.args = ["log", "--format=", "--raw", "-r", "-c", "--root", "--no-renames", "--no-abbrev", "--no-ext-diff", "--no-show-signature", "-z", commit.hex(), "--not", without.hex()]
+    let objects = talk(repo, ask)?
+    errdefer Talk.stop(move objects)
+    let changes = talk_about(repo, quiet, [])?
+    NewFiles { changes: .Some(move changes), objects: move objects, words: std.bytes.of_str(words), seen: Set.new(), later: [], is_sorted: false, at: 0, left: p.bytes }
+}
+
+/// The next ones that have the words in their beginning. `None` is the end, and nothing was left out. There can be none in a
+/// piece.
+priv fn next_new(mut n: NewFiles) -> Option<Vec<Vec<u8>>> needs { Machine } fails { Error } {
+    if n.changes is .None { return next_larger(mut n)? }
+    let ids = next_changes(mut n)?
+    if ids.is_empty() { return .Some([]) }
+    // First how large they are: Git cannot be asked for a beginning alone.
+    for id in ids { ask_object(mut n.objects, true, std.bytes.of_str(id.hex())) }
+    flush_questions(mut n.objects)
+    let small: Vec<ObjectId> = []
+    for _ in ids {
+        let .Some(h) = read_head(mut n.objects)? else { continue }
+        if !(h.kind is .Blob) { continue }
+        if h.size <= SMALL_FILE { small.push(h.id) } else { n.later.push(Larger { id: h.id, size: h.size }) }
+    }
+    .Some(beginnings(mut n, small)?)
+}
+
+priv fn next_larger(mut n: NewFiles) -> Option<Vec<Vec<u8>>> needs { Machine } fails { Error } {
+    if !n.is_sorted {
+        n.later.sort_by({ (a: Larger, b: Larger) -> Ordering => a.size.cmp(b.size) })
+        n.is_sorted = true
+    }
+    if n.at >= n.later.len() { return .None }
+    let ids: Vec<ObjectId> = []
+    while n.at < n.later.len() && ids.len() < 100 {
+        let one = n.later[n.at]
+        if one.size > n.left {
+            // What fits is still answered.
+            if !ids.is_empty() { break }
+            fail Error.TooLarge { max: n.left }
+        }
+        n.left -= one.size
+        n.at += 1
+        ids.push(one.id)
+    }
+    .Some(beginnings(mut n, ids)?)
+}
+
+/// The files of the next changes, and none if there are no more.
+priv fn next_changes(mut n: NewFiles) -> Vec<ObjectId> needs { Machine } fails { Error } {
+    let ids: Vec<ObjectId> = []
+    let .Some(names) = std.mem.replace<Option<Talk>>(mut n.changes, .None) else { return ids }
+    let read = try read_changes(mut names, mut n.seen, mut ids)
+    match read {
+        .Ok(true) => if std.mem.replace<Option<Talk>>(mut n.changes, .Some(move names)) is .Some(old) { Talk.stop(move old) },
+        // It is over. Git may have failed on the way.
+        .Ok(false) => Talk.end(move names)?,
+        .Err(e) => {
+            Talk.stop(move names)
+            fail e.clone()
+        },
+    }
+    ids
+}
+
+/// Answers whether there may be more.
+priv fn read_changes(mut names: Talk, mut seen: Set<str>, mut ids: Vec<ObjectId>) -> bool needs { Machine } fails { Error } {
+    if seen.len() > MOST_SEEN { seen.clear() }
+    while ids.len() < SMALL_AT_ONCE {
+        let .Some(line) = names.until(0)? else { return false }
+        // The path.
+        let _ = names.until(0)? ?? fail names.broken()
+        let file = new_file_in(line) catch { Unclear {} => fail names.broken() }
+        if file is .Some(id) && seen.insert(id.hex()) { ids.push(id) }
+    }
+    true
+}
+
+priv fn beginnings(mut n: NewFiles, ids: [ObjectId]) -> Vec<Vec<u8>> needs { Machine } fails { Error } {
+    let out: Vec<Vec<u8>> = []
+    if ids.is_empty() { return out }
+    for id in ids { ask_object(mut n.objects, false, std.bytes.of_str(id.hex())) }
+    flush_questions(mut n.objects)
+    for _ in ids {
+        let .Some(head) = read_head(mut n.objects)? else { continue }
+        let bytes = n.objects.exactly(std.num.min(head.size, BEGINNING))?
+        n.objects.skip(head.size - bytes.len() + 1)?
+        if std.bytes.find(bytes, 0, bytes.len(), n.words) < bytes.len() { out.push(bytes) }
+    }
+    out
+}
+
+priv fn close_new_files(move n: NewFiles) needs { Machine } {
+    let NewFiles { changes, objects, .. } = move n
+    if move changes is .Some(names) { Talk.stop(move names) }
+    Talk.stop(move objects)
+}
+
+priv struct Unclear {}
+
+/// The file that a change leads to, in a record of `git log --raw`: a colon for each side, the modes of the sides and the new
+/// one, their ids and the new one, and what happened. `None` if it is deleted, or a submodule.
+priv fn new_file_in(record: [u8]) -> Option<ObjectId> fails { Unclear } {
+    let sides: u64 = 0
+    while sides < record.len() && record[sides] == ':' { sides += 1 }
+    // slice: behind the colons that were counted.
+    let words = split_bytes(record[sides..record.len()], ' ')
+    if sides == 0 || words.len() != 2 * sides + 3 { fail Unclear {} }
+    let mode = words[sides].view_of()
+    if mode == b"000000" || mode == b"160000" { return .None }
+    .Some(id_of_digits(words[2 * sides + 1]) ?? fail Unclear {})
+}

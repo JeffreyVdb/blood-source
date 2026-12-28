@@ -198,6 +198,10 @@ Never put a backup or a snapshot next to an old `-wal` file: the two do not belo
 - Indexes over the packs of repositories, and the logs of refs. The server makes the indexes again.
 - `installation`, a file with the id of the installation. The id is also in the database, and `restore` writes the file again.
 
+## Large files
+
+Files of [Git LFS](LARGE-FILES.md) are in the backup, below `large-files/`. The next backup in the same directory links those that are there already. If one is missing or damaged on the server, the backup says so, still includes everything else, and ends with exit code 3. `backup verify` compares each with its hash. New backups use format 4, which older versions of Blood Source do not read.
+
 ## Look for problems
 
 ```sh
@@ -206,7 +210,7 @@ blood-source doctor --backups /srv/backup
 
 It changes nothing and works while the server runs. It looks at the data directory, the free space, the database, the files `installation` and `secret-key`, the newest snapshot, files left in `tmp/`, the repositories, Git, and OpenSSL. With `--backups` it also looks for the newest backup and for unfinished ones. The exit code is 3 when it finds a problem.
 
-For repositories it looks for directories that are missing or that nobody uses, refs that differ from what the database says, locks that a crash left, wrong modes and owners, maintenance that fails, and commits that are not counted. It also names tasks of the server that failed for good, and those that are late: `blood-source tasks list` shows them, and `blood-source tasks run NUMBER` tries one again. `doctor --full` also lets Git read every object, which can take long.
+For repositories it looks for directories that are missing or that nobody uses, refs that differ from what the database says, locks that a crash left, wrong modes and owners, maintenance that fails, and commits that are not counted. It also names tasks of the server that failed for good, and those that are late: `blood-source tasks list` shows them, and `blood-source tasks run NUMBER` tries one again. `doctor --full` also lets Git read every object, which can take long, and compares every large file with its hash. Without it, `doctor` looks for large files that are missing, have the wrong size, or belong to nobody.
 
 It reads the whole database, so it takes a while on a big one.
 

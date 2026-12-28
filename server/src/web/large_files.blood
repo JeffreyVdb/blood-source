@@ -1,0 +1,112 @@
+/// Sending large files of `bs.large`, whole or in parts, so that a download which was cut can go on.
+namespace bs.web
+
+/// It is not on the disk, or not with its size.
+@derive(Copy, Eq, Show)
+pub struct NotThere {}
+
+/// The disk refused. For the log.
+@derive(Eq, Show)
+pub struct Unreadable { pub reason: str }
+
+/// The bytes from `from` up to but without `to`.
+@derive(Copy, Eq, Show)
+priv struct Part { from: u64, to: u64 }
+
+@derive(Copy, Eq, Show)
+priv enum Wanted {
+    Whole,
+    Some(Part),
+    /// The client asks for what is behind the end.
+    Outside,
+}
+
+/// Sends `file` to a client that may have it. Its hash is its name for caches, too.
+pub fn reply_large(mut call: httpd.Call, file: bs.large.File, how: Sent) needs { httpd.Io, bs.large.Store, std.Log } fails { httpd.Error, NotThere, Unreadable } {
+    if is_known(mut call, file.sha256)? { return }
+    leave_pages(mut call, .Some(std.num.min(file.size, bs.vcs.MOST_IN_ROOM)))?
+    let opened = bs.large.Store.open(file) catch { e => fail Unreadable { reason: "$e" } }
+    let content = move opened ?? fail NotThere {}
+    let sent = try send_large(mut call, content, file, how)
+    bs.large.Store.close(move content)
+    if sent is .Err(e) { fail e }
+}
+
+priv fn send_large(mut call: httpd.Call, content: bs.large.Reading, file: bs.large.File, how: Sent) needs { httpd.Io, bs.large.Store, std.Log } fails { httpd.Error } {
+    let headers = http.HeaderBuf.new()
+    let _ = headers.set("Content-Type", how.content_type)
+    let _ = headers.set("Content-Security-Policy", how.policy)
+    let _ = headers.set("Accept-Ranges", "bytes")
+    // For proxies such as nginx, which would otherwise write large files to their own disk first.
+    let _ = headers.set("X-Accel-Buffering", "no")
+    if how.disposition != "" { let _ = headers.set("Content-Disposition", how.disposition) }
+    let (status, part): (u16, Part) = match wanted_part(call, file) {
+        .Whole => (200, Part { from: 0, to: file.size }),
+        .Some(p) => {
+            let _ = headers.set("Content-Range", "bytes ${p.from}-${p.to - 1}/${file.size}")
+            (206, p)
+        },
+        .Outside => {
+            let _ = call.set_header("Content-Range", "bytes */${file.size}")
+            return call.reply(http.Response.empty(416))?
+        },
+    }
+    call.start_sized(status, headers, part.to - part.from)?
+    if call.method() is .Head { return }
+    let piece = std.bytes.Bytes.with_capacity(PIECE_BYTES)
+    let place = part.from
+    while place < part.to {
+        piece.clear()
+        let got = try bs.large.Store.read(content, place, std.num.min(PIECE_BYTES, part.to - place), mut piece)
+        let reason = "$got"
+        let n = got.ok() ?? 0
+        if n == 0 {
+            std.Log.log(.Error, "http", "a large file could not be sent whole", [.Str("reason", reason), .Str("file", file.sha256), .Str("request_id", call.reply_header(REQUEST_ID) ?? "")])
+            // The connection ends before the body is whole, so nobody takes a part for all of it.
+            fail httpd.Error.Misuse
+        }
+        call.write(piece)?
+        place += n
+    }
+}
+
+/// What `Range` asks for. Several parts at once, and what makes no sense, count as nothing: then the client gets
+/// everything, as RFC 9110 allows.
+priv fn wanted_part(call: httpd.Call, file: bs.large.File) -> Wanted {
+    let .Some(range) = call.header("Range") else { return .Whole }
+    if call.header("If-Range") is .Some(tag) && tag.trim() != "\"${file.sha256}\"" { return .Whole }
+    parse_range(range, file.size)
+}
+
+priv fn parse_range(text: str, size: u64) -> Wanted {
+    let parts = text.trim().split("=")
+    if parts.len() != 2 || std.text.ascii_lower_str(parts[0].trim()) != "bytes" { return .Whole }
+    let ends = parts[1].trim().split("-")
+    if ends.len() != 2 { return .Whole }
+    if ends[0] == "" {
+        // The last so many bytes.
+        let last = digits(ends[1]) ?? return .Whole
+        if last == 0 || size == 0 { return .Outside }
+        return .Some(Part { from: std.u64.saturating_sub(size, last), to: size })
+    }
+    let from = digits(ends[0]) ?? return .Whole
+    let last = if ends[1] == "" { std.u64.MAX - 1 } else { digits(ends[1]) ?? return .Whole }
+    if last < from { return .Whole }
+    if from >= size { return .Outside }
+    .Some(Part { from, to: std.num.min(size, std.u64.saturating_add(last, 1)) })
+}
+
+/// A number without a sign.
+priv fn digits(text: str) -> Option<u64> { if text.starts_with("+") { .None } else { try std.num.parse_u64(text) } }
+
+test "one part of a file, or all of it" {
+    assert parse_range("bytes=0-", 10) == .Some(Part { from: 0, to: 10 })
+    assert parse_range("bytes=3-5", 10) == .Some(Part { from: 3, to: 6 })
+    assert parse_range(" Bytes=9-99", 10) == .Some(Part { from: 9, to: 10 })
+    assert parse_range("bytes=-4", 10) == .Some(Part { from: 6, to: 10 }) && parse_range("bytes=-40", 10) == .Some(Part { from: 0, to: 10 })
+    for bad in ["bytes=", "bytes=-", "bytes=1", "bytes=5-3", "bytes=0-1,3-4", "lines=0-1", "bytes=a-b", "bytes=+1-2", "bytes=99999999999999999999-"] {
+        assert parse_range(bad, 10) == .Whole
+    }
+    assert parse_range("bytes=10-", 10) == .Outside && parse_range("bytes=0-0", 0) == .Outside && parse_range("bytes=-0", 10) == .Outside
+    assert parse_range("bytes=1-18446744073709551615", 10) == .Some(Part { from: 1, to: 10 })
+}

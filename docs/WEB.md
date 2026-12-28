@@ -29,7 +29,7 @@ interface Tree { entries: Entry[]; total: number; last: CommitLine|null; last_co
 interface Code { lines: string[]; marks: number[][] }
 interface Readme { name; link; html: string|null; images: Image[] }               // null: too large, or not text
 interface Image { src; width?; height?; pointer?: Pointer }                        // src as in the HTML
-interface Pointer { sha256; size: number }                                         // Git LFS has the file, we don't
+interface Pointer { sha256; size: number }                                         // of Git LFS
 interface File { kind: 'file'|'program'|'link'|'submodule'; mode; id; size; what: 'text'|'empty'|'picture'|'binary'|'large'|'pointer'|'link'|'submodule';
   language; encoding; crlf: boolean; lines: number; open_end: boolean; picture: { format; width: number|null; height: number|null }|null;
   target: { text; link: string|null; kind; outside: boolean }|null; pointer: Pointer|null; address: string|null; code?: Code }
@@ -54,7 +54,7 @@ A **`Tree`** has at most 10,000 entries, and `total` says how many there are. `e
 
 A **`File`** says what it is in `what`. Only `text` and `pointer` have `code`. A drawing (SVG) is `text` with a `picture`. Text is UTF-8, UTF-16 or Windows-1252, and `encoding` says which; anything else is `binary`. Files over 5,000,000 bytes or 200,000 lines are `large`. `link` beside a `path` is there only for a path that is not UTF-8, as for an entry. A link's `target.link` is null when it leads out of the repository (`outside`) or to nothing.
 
-**Contents are read with `bs.files.read` and `bs.files.open`**, never from `bs.vcs` directly, because phase 4b swaps pointers of Git LFS for their files there. Until then a pointer is shown as what it is, never as the image that its name promises.
+**Contents are read with `bs.files.read` and `bs.files.open`**, never from `bs.vcs` directly, because that is where pointers of Git LFS are recognised. `bs.files.behind` finds the file of a pointer, and so far only `media/` uses it. Pages show a pointer as what it is, never as the image that its name promises.
 
 **HTML** comes from the server in one place only: rendered Markdown, cleaned there. The interface puts it into the page through one component, `<Rendered>`, and nowhere else is `innerHTML` allowed (lint).
 

@@ -18,6 +18,8 @@ pub struct Layout {
     pub restoring: str,
     /// The Git repositories. See [[Layout.repository]].
     pub repositories: str,
+    /// Files by the SHA-256 of what is in them. See [[Layout.large_file]] and `bs.large`. It can be a mount of its own.
+    pub large_files: str,
     /// Every process of Git that the server starts holds a lock on it. See `bs.vcs.Leash`.
     pub leash: str,
     /// Copies of what can be computed again, see `bs.browse.Answers`. It is made when it is needed, and
@@ -38,6 +40,7 @@ pub fn Layout.new(dir: str) -> Layout {
         secret_key: std.path.join(dir, "secret-key"),
         restoring: std.path.join(dir, "restore-unfinished"),
         repositories: std.path.join(dir, "repositories"),
+        large_files: std.path.join(dir, "large-files"),
         leash: std.path.join(dir, "git.lock"),
         cache: std.path.join(dir, "cache"),
         work: std.path.join(dir, "work"),
@@ -55,12 +58,28 @@ pub fn Layout.repository(l: Layout, key: str) -> str requires is_storage_key(key
     std.path.join(std.path.join(l.repositories, key[0..2].clone()), "$key.git")
 }
 
+/// The large file with this SHA-256.
+pub fn Layout.large_file(l: Layout, sha256: str) -> str requires is_sha256(sha256) {
+    // slice: a hash has 64 digits, one byte each.
+    "${l.large_files}/${sha256[0..2]}/${sha256[2..4]}/$sha256"
+}
+
+/// Where large files are written before they have their name. On the same file system as those.
+pub fn Layout.new_large_files(l: Layout) -> str { std.path.join(l.large_files, "tmp") }
+
+/// Whether `text` is a SHA-256 as we write it: 64 hexadecimal digits in lower case. What is not one never
+/// becomes part of a path.
+pub fn is_sha256(text: str) -> bool { text.len() == 64 && is_hexadecimal(text) }
+
 /// Whether `key` is one of `repositories.storage_key`: 32 hexadecimal digits in lower case. What
 /// is not one never becomes part of a path.
 pub fn is_storage_key(key: str) -> bool {
-    if key.len() != 32 { return false }
-    for i in 0..key.len() {
-        let c = key.byte(i)
+    key.len() == 32 && is_hexadecimal(key)
+}
+
+priv fn is_hexadecimal(text: str) -> bool {
+    for i in 0..text.len() {
+        let c = text.byte(i)
         if !(c >= '0' && c <= '9') && !(c >= 'a' && c <= 'f') { return false }
     }
     true
@@ -160,7 +179,7 @@ pub fn check_inside(dir: str) needs { std.sys.Fs, std.os.Libc } fails { Error } 
         let fd = std.sys.Fs.open(l.root, .ReadNonBlock)?
         defer std.sys.Fs.close_quiet(move fd)
         let owner = owner_of(fd, l.root)?
-        for path in [l.tmp.clone(), l.snapshots.clone(), l.repositories.clone(), l.work.clone()] {
+        for path in [l.tmp.clone(), l.snapshots.clone(), l.repositories.clone(), l.large_files.clone(), l.work.clone(), l.new_large_files()] {
             if !std.sys.Fs.exists(path)? { continue }
             if !(std.sys.Fs.stat(path)?.kind is .Dir) { fail Error.NotADirectory { path: path.clone() } }
             refuse_unsafe(path, .Some(owner))?
@@ -238,6 +257,10 @@ pub fn is_temporary(name: str) -> bool {
 /// Whether a repository has this name in `tmp` until it is complete and gets a row.
 priv fn is_new_repository(name: str) -> bool { name.ends_with(".git") && is_storage_key(name[0..name.len() - 4]) }
 
+/// Whether a large file has this name until it is complete. The number is new for each.
+pub fn new_large_file(number: u64) -> str { "new-$number" }
+priv fn is_new_large_file(name: str) -> bool { name.starts_with("new-") && (std.num.parse_u64(name.strip_prefix("new-") ?? "") ?? std.u64.MAX) < std.u64.MAX }
+
 priv const NEW_DATABASE: str = "new.db"
 priv const NEW_SNAPSHOT: str = "snapshot.db"
 priv const NEW_IDENTITY: str = "installation"
@@ -262,9 +285,15 @@ pub fn remove_new_repositories(l: Layout) -> u64 needs { std.sys.Fs } fails { st
 /// holder of the lock, and only once the directory is known to be ours.
 priv fn prepare_inside(l: Layout) needs { std.sys.Fs } fails { Error } {
     try {
-        for path in [l.tmp.clone(), l.snapshots.clone(), l.repositories.clone(), l.work.clone()] {
+        for path in [l.tmp.clone(), l.snapshots.clone(), l.repositories.clone(), l.large_files.clone(), l.work.clone()] {
             if !std.sys.Fs.exists(path)? { std.sys.Fs.create_dir_mode(path, PRIVATE)? }
         }
+        let arriving = l.new_large_files()
+        if !std.sys.Fs.exists(arriving)? { std.sys.Fs.create_dir_mode(arriving, PRIVATE)? }
+        for entry in std.sys.Fs.list(arriving)? {
+            if entry.kind is .File && is_new_large_file(entry.name) { std.sys.Fs.remove(std.path.join(arriving, entry.name))? }
+        }
+        sync_dir(l.large_files)?
         let _ = remove_new_repositories(l)?
         for entry in std.sys.Fs.list(l.tmp)? {
             let path = std.path.join(l.tmp, entry.name)
@@ -304,6 +333,7 @@ priv fn find_trace(l: Layout, blank: bool) -> Option<str> needs { std.sys.Fs } f
     if std.sys.Fs.exists(l.identity)? { return .Some(l.identity.clone()) }
     if list_snapshots(l)?.len() > 0 { return .Some(l.snapshots.clone()) }
     if std.sys.Fs.exists(l.repositories)? && first_entry(l.repositories, { _ => true })? is .Some(_) { return .Some(l.repositories.clone()) }
+    if std.sys.Fs.exists(l.large_files)? && first_entry(l.large_files, { name => name != "tmp" && name != "lost+found" })? is .Some(_) { return .Some(l.large_files.clone()) }
     if blank { return .None }
     for trace in ["${l.database}-wal", "${l.database}-journal"] {
         if has_content(trace)? { return .Some(trace.clone()) }
@@ -320,7 +350,7 @@ priv fn refuse_strangers(l: Layout) needs { std.sys.Fs, std.os.Libc } fails { Er
 }
 
 priv fn find_stranger(l: Layout) -> Option<str> needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
-    let ours: Vec<str> = [l.tmp.clone(), l.snapshots.clone(), l.repositories.clone(), l.work.clone(), l.database.clone()]
+    let ours: Vec<str> = [l.tmp.clone(), l.snapshots.clone(), l.repositories.clone(), l.large_files.clone(), l.work.clone(), l.database.clone()]
     for end in BESIDE { ours.push("${l.database}$end") }
     let lock = lock_file(l)?
     if !(lock is .Foreign) { ours.push(l.lock.clone()) }
@@ -340,6 +370,12 @@ priv fn find_stranger(l: Layout) -> Option<str> needs { std.sys.Fs, std.os.Libc 
     if std.sys.Fs.exists(l.work)? {
         // A worker can already be waiting there.
         if first_entry(l.work, { name => name != WORKER_LOCK && name != WORKER_LEASH })? is .Some(name) { return .Some("work/$name") }
+    }
+    if std.sys.Fs.exists(l.large_files)? {
+        if first_entry(l.large_files, { name => name != "tmp" && name != "lost+found" })? is .Some(name) { return .Some("large-files/$name") }
+        // Nobody uploads to a server that has no database yet. So whatever is there is not ours, whoever signed the lock.
+        let arriving = l.new_large_files()
+        if std.sys.Fs.exists(arriving)? && first_entry(arriving, { _ => true })? is .Some(name) { return .Some("large-files/tmp/$name") }
     }
     .None
 }
