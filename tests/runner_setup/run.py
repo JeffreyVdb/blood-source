@@ -691,8 +691,12 @@ class Installed(Machine):
     def test_fa_nobody_watches_the_rules(self):
         with self.running("while [ -e /workspace/wait ]; do sleep 0.1; done") as job:
             sudo("systemctl", "stop", f"{NAME}-fence", check=True)
-            self.assertTrue(self.frozen(), "jobs go on without anybody who watches the rules")
-            sudo("systemctl", "start", f"{NAME}-fence", check=True)
+            try:
+                # The request is immediate. The kernel reports frozen once the last process has stopped.
+                self.assertEqual(Path(f"{GROUP}/cgroup.freeze").read_text().strip(), "1")
+                self.until(self.frozen)
+            finally:
+                sudo("systemctl", "start", f"{NAME}-fence", check=True)
             self.assertTrue(self.until(lambda: not self.frozen()), self.log())
             # A crash is the same. systemd starts it again.
             pid = lambda: sudo("systemctl", "show", "--property=MainPID", "--value", f"{NAME}-fence").stdout.strip()
