@@ -62,13 +62,30 @@ pub fn clean_up(h: Home, p: Podman, job: Option<u64>, alive: Vec<u64>) -> Vec<st
     let tries: u64 = 0
     while tries < CLEAN_TRIES {
         let was_short = is_short(h)
-        wrong = if was_short { clean_full(h, p, job, alive) } else { p.clean(job, alive) }
+        wrong = if was_short { clean_full(h, p, job, alive) } else { clean_both(p, job, alive) }
         if wrong.is_empty() { break }
         // One that failed on a full disk says nothing about the disk of now.
         if !was_short || is_short(h) { tries += 1 }
         pause(500)
     }
     let _ = keep_reserve(h)
+    wrong
+}
+
+/// [[Podman.clean]], and what only Podman's storage still knows: on a full disk a container can go from the database and stay
+/// there. Podman then does not list it any more, but removes it by its name.
+priv fn clean_both(p: Podman, job: Option<u64>, alive: Vec<u64>) -> Vec<str> needs { Host } {
+    let wrong = p.clean(job, alive)
+    let words: Vec<str> = ["rm", "--force", "--time=0"]
+    for c in stored_of(p, job, alive) { words.push(c.id.clone()) }
+    if words.len() == 3 { return wrong }
+    let _ = p.call("Podman could not remove a container from its storage", words, 120_000) catch {
+        e => {
+            wrong.push(e.what)
+            ""
+        },
+    }
+    if wrong.is_empty() && !stored_of(p, job, alive).is_empty() { wrong.push("Podman's storage still has a container of a job") }
     wrong
 }
 
@@ -79,7 +96,7 @@ priv fn clean_full(h: Home, p: Podman, job: Option<u64>, alive: Vec<u64>) -> Vec
         if move held is .Some(mine) {
             wipe(h, p, job, alive)
             std.sys.Fs.remove(h.reserve()) ?? ()
-            let wrong = p.clean(job, alive)
+            let wrong = clean_both(p, job, alive)
             let _ = make_reserve(h)
             Held.release(move mine)
             return wrong
@@ -175,24 +192,18 @@ priv fn is_unused(store: str) -> bool needs { Host } {
 /// the containers afterwards, and removes them when it can write again.
 priv fn wipe(h: Home, p: Podman, job: Option<u64>, alive: Vec<u64>) needs { Host } {
     let store = p.store()
-    let begin = if job is .Some(id) { p.name(id, "") } else { "bs-${p.owner}-" }
-    let keep = [p.name(id, "") for id in alive]
     let paths: Vec<str> = []
     let ids: Vec<str> = []
-    for file in ["containers.json", "volatile-containers.json"] {
-        let text = std.sys.Fs.read_text("$store/overlay-containers/$file") ?? continue
-        for c in stored_in(text) {
-            if !c.names.any({ n => is_wanted(n, begin, keep) }) { continue }
-            ids.push(c.id.clone())
-            paths.push("$store/overlay/${c.layer}/diff")
-            let settings = std.sys.Fs.read_text("$store/overlay-containers/${c.id}/userdata/config.json") ?? ""
-            for name in ["hosts", "hostname", "resolv.conf", ".containerenv"] { paths.push("${p.run_store()}/overlay-containers/${c.id}/userdata/$name") }
-            for v in volumes_in(settings, store) { paths.push(v.clone()) }
-        }
+    for c in stored_of(p, job, alive) {
+        ids.push(c.id.clone())
+        paths.push("$store/overlay/${c.layer}/diff")
+        let settings = std.sys.Fs.read_text("$store/overlay-containers/${c.id}/userdata/config.json") ?? ""
+        for name in ["hosts", "hostname", "resolv.conf", ".containerenv"] { paths.push("${p.run_store()}/overlay-containers/${c.id}/userdata/$name") }
+        for v in volumes_in(settings, store) { paths.push(v.clone()) }
     }
     end_containers(ids)
     let volumes: Vec<std.sys.DirEntry> = std.sys.Fs.list("$store/volumes") ?? []
-    for v in volumes { if is_wanted(v.name, begin, keep) { paths.push("$store/volumes/${v.name}/_data") } }
+    for v in volumes { if is_wanted(p, v.name, job, alive) { paths.push("$store/volumes/${v.name}/_data") } }
     if job is .Some(id) {
         for path in inside(h.room_of(id)) {
             // Podman is told to put its own files there.
@@ -203,7 +214,22 @@ priv fn wipe(h: Home, p: Podman, job: Option<u64>, alive: Vec<u64>) needs { Host
     erase(h, p, paths)
 }
 
-priv fn is_wanted(name: str, begin: str, keep: Vec<str>) -> bool { name.starts_with(begin) && !keep.any({ k => name.starts_with(k) }) }
+/// Whether something with this name belongs to the job, or to one that is not in `alive`.
+priv fn is_wanted(p: Podman, name: str, job: Option<u64>, alive: Vec<u64>) -> bool {
+    if job is .Some(id) { return name.starts_with(p.name(id, "")) }
+    name.starts_with("bs-${p.owner}-") && !alive.any({ id => name.starts_with(p.name(id, "")) })
+}
+
+/// The containers of the same jobs in the lists of Podman's storage.
+priv fn stored_of(p: Podman, job: Option<u64>, alive: Vec<u64>) -> Vec<Stored> needs { Host } {
+    let out: Vec<Stored> = []
+    for file in ["containers.json", "volatile-containers.json"] {
+        for c in stored_in(std.sys.Fs.read_text("${p.store()}/overlay-containers/$file") ?? "") {
+            if c.names.any({ n => is_wanted(p, n, job, alive) }) { out.push(c.clone()) }
+        }
+    }
+    out
+}
 
 priv fn inside(path: str) -> Vec<str> needs { Host } {
     let all: Vec<std.sys.DirEntry> = std.sys.Fs.list(path) ?? []
