@@ -129,7 +129,12 @@ pub fn end_group(place: str, env: Vec<str>) needs { Host } {
         }
         if g.unit == "" { remove_groups(g.path) }
     }
-    if g.unit != "" { let _ = try run_program(Program { words: ["/usr/bin/systemctl", "--user", "stop", g.unit.clone()], env: env.clone() }, 30_000, 65_536) }
+    if g.unit != "" {
+        // systemd would remember for good that something in it was killed.
+        for (what, unit) in [("stop", g.unit.clone()), ("reset-failed", "${g.unit}.scope")] {
+            let _ = try run_program(Program { words: ["/usr/bin/systemctl", "--user", what.clone(), unit.clone()], env: env.clone() }, 30_000, 65_536)
+        }
+    }
     std.sys.Fs.remove("$place/group") ?? ()
 }
 

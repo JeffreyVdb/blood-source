@@ -653,6 +653,9 @@ runs:
     def assert_nothing_built(self, word):
         self.assert_clean()
         self.assertEqual(processes_with(word), [])
+        units = subprocess.run(["systemctl", "--user", "list-units", "--all", "--plain", "--no-legend", f"bs_{self.runner.identity()}_*"], capture_output=True, text=True)
+        self.assertEqual(units.stdout, "")
+        self.assertEqual(list(Path("/sys/fs/cgroup").glob(f"**/bs-{self.runner.identity()}-*")), [])
 
     def test_builds_that_end(self):
         self.assertIn("it ran", self.do([self.box("tools/good", self.STAGES + "RUN touch /two\n")]).text())
