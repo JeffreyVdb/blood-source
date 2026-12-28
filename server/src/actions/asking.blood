@@ -198,14 +198,14 @@ priv fn approve_run(who: bs.access.Subject, repository: i64, number: i64, commit
 // Starting by hand
 
 @derive(sql.Row, Copy)
-priv struct Cause { run_id: i64, depth: i64 }
+priv struct Cause { run_id: i64, repository_id: i64, depth: i64 }
 
 priv fn start_by_hand(who: bs.access.Subject, repository: i64, s: Start) -> i64 needs { sql.Db, std.sys.Clock, std.Log, Language, Sources, bs.hooks.Payloads } fails { bs.work.Failure } {
     let place_ = may_change(who, repository)?
     let by = bs.work.doer(who)?
     let cause: Option<Cause> = .None
     if s.from_job is .Some(job) {
-        cause = bs.work.first<Cause>(sql"SELECT j.run_id, r.depth FROM jobs j JOIN runs r ON r.id = j.run_id WHERE j.id = $job AND j.repository_id = $repository AND j.state = 'running'")?
+        cause = bs.work.first<Cause>(sql"SELECT j.run_id, j.repository_id, r.depth FROM jobs j JOIN runs r ON r.id = j.run_id WHERE j.id = $job AND j.repository_id = $repository AND j.state = 'running'")?
         if cause is .None { fail bs.work.Failure.Refused(.Permission) }
     } else if by == bs.access.ACTIONS { fail bs.work.Failure.Refused(.Permission) }
     let depth = if cause is .Some(c) { c.depth + 1 } else { 0 }
@@ -237,15 +237,44 @@ priv fn start_by_hand(who: bs.access.Subject, repository: i64, s: Start) -> i64 
         // Reading took a while.
         if is_gone(by)? { fail bs.work.Failure.Refused(.Permission) }
         if is_off(repository, f.path)? { fail bs.work.Failure.Conflict(.WorkflowOff) }
+        if s.from_job is .Some(job) && !counts(job)? { fail bs.work.Failure.Refused(.Permission) }
+        if cause is .Some(c) && caused_together(repository, c.run_id)? >= MOST_CAUSED { fail bs.work.Failure.Forbidden(.TooManyFromJobs { most: MOST_CAUSED }) }
         let id = add_run(n)? ?? fail bs.work.Failure.Conflict(.TooManyRuns { most: MOST_OPEN })
         bs.work.number(sql"SELECT number FROM runs WHERE id = $id")?
     } })?
+}
+
+@derive(sql.Row, Copy)
+priv struct Family2 { id: i64, caused_by: Option<i64>, started_at: Option<i64>, created_at: i64 }
+
+/// How many runs go back to the one that no job started, from which `run` comes. If somebody ran that one again, those since then.
+priv fn caused_together(repository: i64, run: i64) -> i64 needs { sql.Db } fails { bs.work.Failure } {
+    let first: Option<Family2> = .None
+    let at = run
+    for _ in 0..MOST_DEPTH + MOST_FOLLOWING + 1 {
+        let .Some(r) = bs.work.first<Family2>(sql"SELECT id, caused_by, started_at, created_at FROM runs WHERE id = $at")? else { break }
+        first = .Some(r)
+        at = r.caused_by ?? break
+    }
+    let .Some(f) = first else { return 0 }
+    let since = f.started_at ?? f.created_at
+    let family: Map<i64, bool> = Map.new()
+    family.insert(f.id, true)
+    let count = 0i64
+    // A run is always newer than the one that caused it, so one look at each is enough.
+    for r in bs.work.all<Family2>(sql"SELECT id, caused_by, started_at, created_at FROM runs WHERE repository_id = $repository AND id > ${f.id} AND caused_by IS NOT NULL ORDER BY id")? {
+        if r.created_at < since || !(r.caused_by is .Some(from) && family.contains(from)) { continue }
+        family.insert(r.id, true)
+        count += 1
+    }
+    count
 }
 
 // Running again
 
 priv fn run_again(who: bs.access.Subject, repository: i64, number: i64, what: Again) -> Option<i64> needs { sql.Db, std.sys.Clock, Language } fails { bs.work.Failure } {
     let _ = may_approve(who, repository)?
+    let by = bs.work.doer(who)?
     let first = run_numbered(repository, number)?
     // Reading it takes time, so it is not done while others wait to write. It never changes.
     let seeds_: Vec<Seed> = match try Language.parse(first.content, first.path) {
@@ -264,7 +293,7 @@ priv fn run_again(who: bs.access.Subject, repository: i64, number: i64, what: Ag
         let _ = bs.work.run(sql"INSERT INTO run_attempts (run_id, attempt, result, mistake, started_at, finished_at)
             SELECT id, attempt, result, mistake, started_at, finished_at FROM runs WHERE id = ${r.id}")?
         let _ = bs.work.run(sql"UPDATE runs SET attempt = attempt + 1, state = 'waiting', result = NULL, mistake = '', started_at = NULL, finished_at = NULL, is_admitted = 0,
-            version = version + 1 WHERE id = ${r.id}")?
+            rerun_by = $by, version = version + 1 WHERE id = ${r.id}")?
         let now_ = load_run(r.id)? ?? fail bs.work.Failure.NotFound
         if old.is_empty() {
             // It never got as far as having jobs.

@@ -22,7 +22,8 @@ priv fn delete_if_unused(who: bs.access.Subject, id: i64) -> bool needs { sql.Db
 /// Deleted ones of one owner are few, so `decide` looks at each of them.
 priv fn list_deleted(who: bs.access.Subject, owner: str) -> Vec<Repository> needs { sql.Db } fails { Failure } {
     let key = bs.names.key(owner)
-    let rows = sql"${select(who)} WHERE o.name_key = $key AND o.deleted_at IS NULL AND r.deleted_at IS NOT NULL ORDER BY r.deleted_at DESC, r.id DESC"
+    let known = select(who) catch { e => fail Failure.Database(e) }
+    let rows = sql"$known WHERE o.name_key = $key AND o.deleted_at IS NULL AND r.deleted_at IS NOT NULL ORDER BY r.deleted_at DESC, r.id DESC"
         .query_as<Row>() catch { e => fail Failure.Database(e) }
     let out: Vec<Repository> = []
     for row in move rows {
@@ -42,7 +43,8 @@ priv fn list_all_deleted(who: bs.access.Subject, text: str, page: u64, most: u64
     }
     let limit = std.num.clamp(most, 1, MOST_ON_PAGE)
     let skip = (std.num.clamp(page, 1, 1_000_000_000) - 1) * limit
-    let rows = sql"${select(who)} WHERE $wanted ORDER BY r.deleted_at DESC, r.id DESC LIMIT $limit OFFSET $skip".query_as<Row>() catch {
+    let known = select(who) catch { e => fail Failure.Database(e) }
+    let rows = sql"$known WHERE $wanted ORDER BY r.deleted_at DESC, r.id DESC LIMIT $limit OFFSET $skip".query_as<Row>() catch {
         e => fail Failure.Database(e),
     }
     let items: Vec<Repository> = []

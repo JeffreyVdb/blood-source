@@ -32,6 +32,7 @@ const ONLY_PROGRAMS = new Set(
   object-format-undecided one-board other-object-format path-missing profile-always-public
   ref-changed-twice rule-not-enforced several-authorizations token-scope-missing too-many-checks
   webhook-event-unknown webhook-kind-unknown job-done bad-job-report no-ephemeral-runners runner-not-approved
+  too-many-runs-from-jobs
   `.match(/\S+/g),
 );
 

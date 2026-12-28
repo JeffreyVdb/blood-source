@@ -16,15 +16,18 @@ pub fn visible_repositories(who: Subject) -> sql.Query {
 /// repository, has it in its `WHERE`.
 pub fn repositories_with_visible_issues(who: Subject) -> sql.Query {
     if may_list_issues(who) != .Allow { return sql"(0 = 1)" }
-    if who is .Known { credential: .Job { repository, rights, .. }, .. } {
+    if who is .Known { credential: .Job { id, repository, rights }, .. } {
         // The list can have both kinds, so in a private repository it takes the right to read both.
-        return of_job(repository, rights.issues.includes(.Read) && rights.pulls.includes(.Read))
+        return of_job(id, repository, rights.issues.includes(.Read) && rights.pulls.includes(.Read))
     }
     readable(who)
 }
 
-/// What is public, and the repository of a job if it `may` read there.
-priv fn of_job(repository: i64, may: bool) -> sql.Query { sql"(r.deleted_at IS NULL AND (r.is_private = 0 OR ($may AND r.id = $repository)))" }
+/// What is public, and the repository of a job if it `may` read there and nobody has cancelled it since it asked.
+priv fn of_job(job: i64, repository: i64, may: bool) -> sql.Query {
+    sql"(r.deleted_at IS NULL AND (r.is_private = 0 OR ($may AND r.id = $repository
+        AND EXISTS (SELECT 1 FROM jobs ej WHERE ej.id = $job AND ej.state = 'running' AND ej.cancel_at IS NULL))))"
+}
 
 /// Whether `who` may read issues at all.
 pub fn may_list_issues(who: Subject) -> Verdict { decide(who, .ReadIssues, .Repository(Repository { is_private: false })) }
@@ -35,7 +38,7 @@ priv fn readable(who: Subject) -> sql.Query {
         .Stranger => return sql"(r.deleted_at IS NULL AND r.is_private = 0)",
         .Known { account, credential } => (account.clone(), credential.clone()),
     }
-    if credential is .Job { repository, rights, .. } { return of_job(repository, rights.contents.includes(.Read)) }
+    if credential is .Job { id, repository, rights } { return of_job(id, repository, rights.contents.includes(.Read)) }
     let tied = match account.belongs_to {
         .Some(person) => sql"(${has_tie(account.id)} AND (${has_tie(person)}
             OR EXISTS (SELECT 1 FROM accounts p WHERE p.id = $person AND p.is_admin = 1)))",

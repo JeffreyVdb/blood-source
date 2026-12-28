@@ -29,6 +29,7 @@ test "activity counts what decide allows, for everybody and everything" {
             provide { csqlite.Open("", .{ access: .Memory }), bs.accounts.Accounts.Live, bs.activity.Activity.Live } {
                 let _ = sql.migrate(bs.store.migrations())?
                 fill(mut rng)?
+                fill_jobs()?
                 fill_activity()?
                 for one in everybody()? {
                     // A key is for Git only.

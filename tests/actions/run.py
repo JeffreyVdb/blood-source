@@ -578,6 +578,53 @@ class Jobs(Case):
         self.assertEqual(self.as_job("GET", ONE), 401)
         self.ask("bob", "GET", f"{ONE}/actions/runs/{self.run_id}", want=404)
 
+    def test_the_token_ends_with_the_request_to_end_the_job(self):
+        """The runner has minutes to end a job. Its token has none: whoever holds it reads and writes nothing from the answer on."""
+        self.ask("bob", "POST", "orgs", {"username": "acme"}, 201)
+        at = lambda name: f"repos/bob/{name}"
+        events = {
+            "cancelled": lambda name, run: self.ask("bob", "POST", f"{at(name)}/actions/runs/{run}/cancel"),
+            "force-cancelled": lambda name, run: self.ask("bob", "POST", f"{at(name)}/actions/runs/{run}/force-cancel"),
+            "transferred": lambda name, run: self.ask("bob", "POST", f"{at(name)}/transfer", {"new_owner": "acme"}, 202),
+            "deleted": lambda name, run: self.ask("bob", "DELETE", at(name), want=204),
+            "archived": lambda name, run: self.ask("bob", "PATCH", at(name), {"archived": True}),
+            "made-private": lambda name, run: self.ask("bob", "PATCH", at(name), {"private": True}),
+            "switched-off": lambda name, run: self.ask("bob", "PATCH", at(name), {"has_actions": False}),
+            "read-only": lambda name, run: self.ask("bob", "PUT", f"{at(name)}/collaborators/carol", {"permission": "read"}, 204),
+            "removed": lambda name, run: self.ask("bob", "DELETE", f"{at(name)}/collaborators/carol", want=204),
+            # The last one, because carol does not come back.
+            "disabled": lambda name, run: self.admin("person", "disable", "carol"),
+        }
+        for name, happens in events.items():
+            with self.subTest(name):
+                repository = self.with_actions(name)
+                self.ask("bob", "PUT", f"{at(name)}/collaborators/carol", {"permission": "write"}, 204)
+                text = "on: workflow_dispatch\njobs: {build: {runs-on: ubuntu-latest, steps: [{run: make}]}}\n"
+                self.write(f"{self.PLACE}/ci.yml", text.encode(), repo=f"bob/{name}")
+                self.until(lambda: self.rows("SELECT 1 FROM workflows WHERE repository_id = ?", repository), "the workflow is not known")
+                run = self.ask("carol", "POST", f"{at(name)}/actions/workflows/ci.yml/dispatches?return_run_details=true", {"ref": "main"})["workflow_run_id"]
+                self.waiting_job(run)
+                given = self.machine.claim()
+                self.token, job = given["token"], given["id"]
+                self.private.append(self.token)
+                self.assertEqual(self.machine.call("POST", f"jobs/{job}/start", {}, self.token), (200, {"cancel": False}))
+                clone = self.dir / f"clone-{name}"
+                git = f"http://x:{self.token}@{self.server.address}/bob/{name}.git"
+                self.git("clone", "-q", git, clone)
+                self.assertEqual((self.as_job("GET", at(name)), self.as_job("POST", f"{at(name)}/issues", {"title": "x"})), (200, 201))
+                happens(name, run)
+                for where in (at(name), at(name).replace("bob", "acme")):
+                    for method, path, body in [("GET", "", None), ("POST", "/issues", {"title": "x"}), ("POST", "/contents/new", {"content": "eA=="}),
+                                               ("POST", "/actions/workflows/ci.yml/dispatches", {"ref": "main"}), ("POST", f"/statuses/{'1' * 40}", {"state": "success"})]:
+                        self.assertEqual(self.as_job(method, where + path, body), 401, f"{method} {path}")
+                self.assertEqual(self.as_job("GET", "user/repos"), 401)
+                self.git("-C", clone, "push", "-q", git, "HEAD:refs/heads/late", ok=False)
+                self.assertEqual(self.rows("SELECT count(*) FROM refs WHERE repository_id = ? AND name LIKE '%late'", repository), [(0,)])
+                # What the machine says of the job still counts, and nothing else does.
+                self.assertEqual(self.machine.call("POST", f"jobs/{job}/beat", {}, self.token), (200, {"cancel": True}))
+                self.assertEqual(self.machine.call("POST", f"jobs/{job}/finish", {"result": "failure", "lines": 0}, self.token)[0], 200)
+                self.assertEqual(self.rows("SELECT state, result FROM jobs WHERE id = ?", job), [("done", "cancelled")])
+
     def test_what_is_not_there_yet(self):
         for path in ("artifacts", f"runs/{self.add_run(self.repository)[0]}/logs", "artifacts/1/zip"):
             self.ask("bob", "GET", f"{ONE}/actions/{path}", want=404)
@@ -852,6 +899,58 @@ class Life(Case):
                 given = self.take()
                 self.assertEqual(self.rows("SELECT max(depth) FROM runs"), [(depth,)])
         self.assertEqual(json.loads(answer)["code"], "runs-too-deep")
+
+    def test_no_check_of_actions_without_its_run(self):
+        """A protected branch asks for a check of Actions. Only the run can give it, also where the run was never made."""
+        self.workflow(LIFE.replace("[push, pull_request]", "[push, pull_request]").replace("name: CI", "name: Checks").replace("needs: build\n", "needs: [build]\n"))
+        given = self.take()
+        self.ask("bob", "POST", f"{ONE}/branch_protections", {"rule_name": "main", "enable_status_check": True, "status_check_contexts": ["Checks / build (pull_request)", "Checks / *"]}, 201)
+        self.write("change", b"x", "bob", "bob/tool", new_branch="new", message="Change [skip ci]")
+        proposed = self.ask("bob", "POST", f"{ONE}/pulls", {"title": "Change", "head": "new", "base": "main"}, 201)
+        head = proposed["head"]["sha"]
+        names = ["Checks / build (pull_request)", "checks / Build (pull_request)", "Checks / build ( pull_request )", "Checks / other", "Other (push)"]
+        for who in (given["token"], "bob", "ada"):
+            for name in names:
+                status, text, _ = self.raw(who, "POST", f"/api/v1/{ONE}/statuses/{head}", {"state": "success", "context": name})
+                self.assertEqual((status, json.loads(text)["code"]), (403, "check-of-server"), f"{who} {name}")
+            for name in ["Checks\u200b / build (pull_request)", "Checks / build (pull_request)\ufe0f", "Checks\u00a0/ build", "a\u001bb", "a\u202eb"]:
+                self.assertEqual(self.raw(who, "POST", f"/api/v1/{ONE}/statuses/{head}", {"state": "success", "context": name})[0], 422, ascii(name))
+        # Checks of others have their own names.
+        self.ask("bob", "POST", f"{ONE}/statuses/{head}", {"state": "success", "context": "size"}, 201)
+        # As if somebody had reported it before the server kept these names.
+        self.database().execute("INSERT INTO commit_statuses (repository_id, commit_id, context, state, creator_id, created_at) SELECT ?, ?, ?, 'success', id, 1 FROM accounts WHERE name = 'bob'",
+                                (self.repository, head, names[0]))
+        self.assertEqual(self.raw("bob", "POST", f"/api/v1/{ONE}/pulls/{proposed['number']}/merge", {"Do": "merge"})[0], 405)
+        self.assertEqual(self.rows("SELECT count(*) FROM runs WHERE event = 'pull_request'"), [(0,)])
+
+    def test_one_owner_cannot_take_all_places_that_wait(self):
+        """The places for machines that wait: a quarter for one owner, however many machines and organisations."""
+        code = lambda home: self.ask("carol", "POST", f"{home}/actions/runners/registration-token")["token"]
+        homes = ["user"]
+        for n in range(3):
+            self.ask("carol", "POST", "orgs", {"username": f"of-carol-{n}"}, 201)
+            homes.append(f"orgs/of-carol-{n}")
+        machines = []
+        for n in range(20):
+            machines.append(Machine(self, f"m{n}", labels=("other",)))
+            machines[-1].join(code(homes[n % len(homes)]))
+        with concurrent.futures.ThreadPoolExecutor(20) as pool:
+            def waits(machine):
+                began = time.monotonic()
+                machine.claim(want=204, wait=6)
+                return time.monotonic() - began > 4
+            all_ = [pool.submit(waits, m) for m in machines]
+            time.sleep(2)
+            began = time.monotonic()
+            self.machine.claim(want=204, wait=2)
+            took = time.monotonic() - began
+            waited = sum(f.result(60) for f in all_)
+        # Of at most 32 places. A machine with fewer threads has fewer.
+        self.assertLessEqual(waited, 8)
+        self.assertGreaterEqual(waited, 1)
+        # Somebody else has a place at once: neither turned away nor in line behind them.
+        self.assertGreater(took, 1.5)
+        self.assertLess(took, 5)
 
     def test_no_job_is_done_twice_whenever_the_server_dies(self):
         """Machines work as the real one does: they write down what they are about to do, and ask again until they have an answer."""

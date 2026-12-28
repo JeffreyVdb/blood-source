@@ -23,10 +23,16 @@ priv fn close_log(_: i64, lines: Option<i64>) -> Option<i64> fails { bs.work.Fai
 
 /// Ends a job, if it is not over already, and answers whether it did. `outputs` is empty for none.
 priv fn end_job(r: Run, j: Row, result: Outcome, reason: str, outputs: str) -> bool needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    if outputs != "" {
+        let there = bs.work.number(sql"SELECT COALESCE(sum(octet_length(outputs)), 0) FROM jobs WHERE run_id = ${r.id} AND attempt = ${j.attempt} AND id <> ${j.id}")?
+        if there.to_u64() + outputs.len() > MOST_PASSED {
+            return if result is .Success { end_job(r, j, .Failure, "The outputs of this run are more than 4 MiB together.", "")? } else { end_job(r, j, result, reason, "")? }
+        }
+    }
     let is_forgiven = result is .Failure && j.may_fail
     // A job that ends before its matrix was known still has a check.
     let context = if j.context == "" && j.calls is .None { context_of(r.name, j.name, r.event) } else { j.context.clone() }
-    let n = bs.work.run(sql"UPDATE jobs SET state = 'done', result = ${result.word()}, reason = $reason, is_forgiven = $is_forgiven, context = $context,
+    let n = bs.work.run(sql"UPDATE jobs SET state = 'done', result = ${result.word()}, reason = ${bs.system.plain_line(reason)}, is_forgiven = $is_forgiven, context = $context,
         outputs = CASE $outputs WHEN '' THEN outputs ELSE $outputs END, finished_at = ${bs.db.now()} WHERE id = ${j.id} AND state <> 'done'")?
     if n == 0 { return false }
     tell_context(r, context)?
@@ -80,7 +86,7 @@ priv fn end_early(r: Run) -> bool needs { sql.Db, std.sys.Clock } fails { bs.wor
 }
 
 priv fn end_run(r: Run, result: Outcome, mistake: str) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
-    let n = bs.work.run(sql"UPDATE runs SET state = 'done', result = ${result.word()}, mistake = $mistake, finished_at = ${bs.db.now()}, version = version + 1
+    let n = bs.work.run(sql"UPDATE runs SET state = 'done', result = ${result.word()}, mistake = ${bs.system.plain_line(mistake)}, finished_at = ${bs.db.now()}, version = version + 1
         WHERE id = ${r.id} AND state <> 'done'")?
     if n == 0 { return }
     if bs.work.number(sql"SELECT count(*) FROM jobs WHERE run_id = ${r.id}")? == 0 { tell_run(r, "failure", in_words(mistake, "It could not begin"))? }
