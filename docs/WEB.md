@@ -17,7 +17,7 @@ These answers are for our own interface and can change with it. Programs use `/a
 An answer is an object with `page`, the name of its kind, and what that kind needs. Every page of a repository has `repo`. Times are RFC 3339, ids are complete (40 or 64 characters).
 
 ```ts
-interface Repo { id; owner; owner_kind: 'person'|'agent'|'organisation'; name; description; website; private; archived;
+interface Repo { id; owner; owner_kind: 'person'|'agent'|'organisation'; name; description; website; private; archived; template;
   empty; default_branch; object_format: 'sha1'|'sha256'; permission: 'read'|'write'|'admin'|'owner';
   clone_http; clone_ssh; branches: number; tags: number; pushed_at: string|null;
   has: { issues, merge_requests, board: boolean; tracker: string|null }; open: { issues, merge_requests: number } }
@@ -74,6 +74,7 @@ A **`File`** says what it is in `what`. Only `text` and `pointer` have `code`. A
 | `/commit/{id}` | `commit` | the same |
 | `/compare/{base}...{head}` | `compare` | the same |
 | `/branches`, `/tags` | `branches`, `tags` | the same |
+| `/generate` | `from-template` | For a template and whoever is signed in: `owners` and `owner` as at `/repo/create`, `may: { files, labels, administered }` for what they can take of it, `only_private` if the new one cannot be public. 404 if it is no template |
 | `/licence` | `licence` | `point` or null, `licences: Licence[]`, `files: { path, link, reading: 'known'\|'custom'\|'empty', licences, text, complete }[]` |
 | `/board` | `board` | `columns`, `unplaced`, `stored`, `editable`: see [The board](#the-board) |
 | `/projects`, `/projects/...` | none | 307 to `/board`, as Forgejo's addresses of projects |

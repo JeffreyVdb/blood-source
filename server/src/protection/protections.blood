@@ -257,6 +257,20 @@ priv fn change_rule(who: bs.access.Subject, repository: i64, pattern: str, wish:
     } })?
 }
 
+/// Gives the repository `to` the rules of `from`, in the transaction that makes it. Those who are listed in them come along
+/// only if both have the same owner: elsewhere they mean other people, or nobody. A right for which nobody is left is for nobody.
+pub fn copy_rules(who: bs.access.Subject, from: i64, to: i64, same_owner: bool) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    require_seeing(who, from)?
+    let at = now_ms()
+    for old in rules_of(from)? {
+        let rule = Rule { repository: to, created_at: at, updated_at: at, ..old.clone() }
+        if !same_owner { rule.lists = [Listing { right, people: [], roles: [] } for right in RIGHTS] }
+        rule.id = bs.work.insert(sql"INSERT INTO protected_branches (repository_id, pattern, priority, created_at, updated_at)
+            VALUES ($to, ${rule.pattern}, ${rule.priority}, $at, $at) RETURNING id")?
+        store_rule(rule)?
+    }
+}
+
 /// Writes everything of a rule that has a row.
 priv fn store_rule(r: Rule) needs { sql.Db } fails { bs.work.Failure } {
     let checks = std.json.encode(r.checks)

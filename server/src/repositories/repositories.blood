@@ -69,6 +69,7 @@ pub struct Filter {
     pub is_archived: Option<bool> = .None,
     /// Whether it is a fork, as far as the subject may know: only if they may read the original too.
     pub is_fork: Option<bool> = .None,
+    pub is_template: Option<bool> = .None,
     /// Only forks of the repository with this number.
     pub fork_of: Option<i64> = .None,
     pub sort: Sort = Sort.Name,
@@ -100,6 +101,8 @@ pub struct New {
     pub is_private: bool = true,
     pub default_branch: str = "main",
     pub object_format: bs.vcs.HashKind = bs.vcs.HashKind.Sha1,
+    /// Others can be made from it.
+    pub is_template: bool = false,
 }
 
 /// What to change. `None` leaves something as it is.
@@ -109,6 +112,7 @@ pub struct Change {
     pub website: Option<str> = .None,
     pub default_branch: Option<str> = .None,
     pub is_private: Option<bool> = .None,
+    pub is_template: Option<bool> = .None,
     /// Needs what `rename` needs.
     pub name: Option<str> = .None,
     /// Needs what `archive` needs. Unarchiving comes before all other changes, and archiving after them.
@@ -174,6 +178,12 @@ pub enum Failure {
     AlreadyForked,
     /// Nobody can have a fork of what they own.
     OwnFork,
+    /// Nobody said that others can be made from it.
+    NotATemplate,
+    /// Nothing of the template was asked for.
+    NothingToCopy,
+    /// The template has to be repaired first.
+    Unusable(Unusable),
     /// Too much is going on. Trying again helps.
     Busy,
     /// There is no room for a copy.
@@ -203,6 +213,9 @@ pub fn Failure.code(f: Failure) -> bs.errors.Code {
         .StaysPrivate => .ForkStaysPrivate,
         .AlreadyForked => .AlreadyForked,
         .OwnFork => .OwnFork,
+        .NotATemplate => .NotATemplate,
+        .NothingToCopy => .NothingToCopy,
+        .Unusable(u) => u.code(),
         .Busy => .Busy { with: .Requests },
         .DiskFull => .DiskFull,
         .Storage { .. } => .Failed,

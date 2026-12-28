@@ -224,6 +224,13 @@ priv fn create_label(who: bs.access.Subject, home: Home, new: LabelChange) -> La
     label_at(home, id)?
 }
 
+/// Gives the repository `to` the labels of `from`, but not those of its organisation. In the transaction that makes `to`.
+pub fn copy_labels(who: bs.access.Subject, from: i64, to: i64) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    reach(who, .Repository(from), false)?
+    let _ = bs.work.run(sql"INSERT INTO labels (repository_id, account_id, name, color, description, is_exclusive, archived_at, created_at)
+        SELECT $to, NULL, name, color, description, is_exclusive, archived_at, ${bs.db.now()} FROM labels WHERE repository_id = $from ORDER BY id")?
+}
+
 priv fn change_label(who: bs.access.Subject, home: Home, id: i64, change: LabelChange) -> Label needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
     reach(who, home, true)?
     let l = checked_label(label_at(home, id)?, change, home)?

@@ -16,7 +16,8 @@ Decided for phase 4 on 2026-12-27. [ARCHITECTURE.md](ARCHITECTURE.md) says where
 | `bs.reviews` | Reviews, requests for them, comments at lines |
 | `bs.protection` | Protected branches |
 | `bs.statuses` | What checks say about commits |
-| `bs.forks` | Forks |
+| `bs.forks` | Forks, and repositories made from a template |
+| `bs.starters` | Which files of a template are filled in, and with what. Text in, text out |
 | `bs.settings` | What a repository has and how it merges |
 | `bs.hooks` | Webhooks and what they sent |
 
@@ -294,6 +295,39 @@ If a password got in, change it.
 - While files are copied, `maintenance.lock` is held shared, as by a backup. So nobody deletes a pack or the original in the middle. Copying needs as much free space as the original has, and 100 MB more.
 - Whether the original can be read, and whether it is private, is asked again in the transaction that writes the row.
 
+## Templates
+
+A repository that is marked as a template can be the beginning of others. The new one gets what somebody chooses, and is on its own after that: it is no fork, and nothing leads back but an event in the log.
+
+| What | Who may take it | What happens to it |
+|---|---|---|
+| Files | Whoever may read the code | Those of the default branch, as one commit by whoever asks, signed by the server. Nothing of the history comes along, and nothing of what is left out: only the objects that the new commit needs are copied. Of Git LFS, the files that this commit names |
+| Labels | Whoever may read issues or merge requests | Those of the repository, not those of its organisation |
+| Rules for branches | Its administrators | With the same owner, as they are. With another one, all lists of people and roles are empty, and that means nobody |
+| Webhooks | Its administrators, because an address can be a secret by itself | Without secret and authorization header. One that had any is switched off until somebody enters it again: the receiver would otherwise get calls that it cannot check |
+
+Issues, merge requests, collaborators, teams, settings, deploy keys, the secrets, variables and runners of Actions, and everything else are never copied. Workflows do not run for the first commit.
+
+- **Private stays private.** What comes from a private template can only be public if whoever asks may write to the template. For everybody else the new repository is private for ever, as a fork is (`stays_private`), and a template that has to stay private passes that on.
+- **All rights are asked twice:** before the work, and in the transaction that writes the rows. So are the name, and whether it is still a template.
+- **Nothing is there by half.** The files are written beside, synced and moved into place, and then everything goes into the database at once. A crash before that leaves a directory that nobody knows, and the next start removes it, as with a fork. It runs in the request, as forking does.
+- An archived template can still be used.
+
+**Filling in names.** The file `.forgejo/template` or `.gitea/template` has one pattern in each line. The first of the two that is there counts, and the new repository gets neither. `*` and `?` stand for anything but `/`, `**` for anything, and `[a-z]`, `{a,b}` and `\` work as usual. `#` begins a comment. In files that fit a pattern, the variables below are filled in, and also in their paths. Files that fit no pattern stay as they are, byte for byte. After a line `[exclude]`, patterns name files that the new repository does not get. `[expand]` goes back to filling in.
+
+| Variable | Is |
+|---|---|
+| `REPO_NAME`, `REPO_OWNER` | The new repository and its owner |
+| `REPO_DESCRIPTION`, `REPO_LINK`, `REPO_HTTPS_URL`, `REPO_SSH_URL` | Its description, `/owner/name`, and the addresses for cloning |
+| `TEMPLATE_NAME` and so on | The same of the template |
+| `YEAR`, `MONTH`, `DAY`, `MONTH_ENGLISH` | The day in UTC: `2026`, `03`, `09`, `March` |
+
+`REPO_NAME`, `REPO_OWNER`, `TEMPLATE_NAME`, `TEMPLATE_OWNER` and `MONTH_ENGLISH` also have the endings `_SNAKE`, `_KEBAB`, `_CAMEL`, `_PASCAL`, `_LOWER`, `_UPPER` and `_TITLE`. A variable is written `$REPO_NAME` or `${REPO_NAME}`. `$$REPO_NAME` keeps `$REPO_NAME` as a text, and unknown ones stay as they are. What is filled in is not looked at again.
+
+Binary files and what a link points to are not filled in. Submodules stay as they are named.
+
+**Limits.** The file has at most 64 KiB, with 100 patterns of 255 bytes, each with up to 32 alternatives. At most 1,000 files are filled in or left out, of at most 1 MiB each and 64 MiB together after filling in, in a template of at most 100,000 files. Without the file, no such limit applies. The disk needs as much free space as the template has, and 100 MB more. What is wrong with a template is said with its line or file, and nothing is made.
+
 ## Webhooks
 
 `bs.hooks` reads the events, writes down what has to be sent, and sends it. `Hooks` is its service, for the API and for pages.
@@ -326,7 +360,7 @@ Whoever administers a repository sets up its webhooks, and sees their log also w
 
 Written in the transaction of the change, with the number of the issue row in `issue`, and `number`:
 
-`issue.opened`, `.edited`, `.closed`, `.reopened`, `.deleted`, `.labels`, `.assignees`, `.milestone`, `.undeleted`, `.commented` (`entry`), `.comment-edited`, `.comment-deleted`, `.comment-undeleted`, and the same for `merge.`, plus `merge.pushed` (`old`, `new`), `merge.merged`, `merge.review-requested` (`account`, `asked`: true or false), `merge.reviewed` (`review`), `merge.review-dismissed` (`review`, `dismissed`: true or false), `merge.conversation` (`line`, `resolved`), `merge.draft`, `merge.ready`, `merge.head-shared` (`shared`: true or false). Webhooks do not send the last one. Besides: `status.created` (`commit`, `context`, `state`), `repository.forked` (`fork`, which not everybody who reads the original may know of), `protection.changed`, `settings.changed` (`changed`), `webhook.changed`. Of Actions: `secret.changed`, `variable.changed` and `runner.changed`, which never have a value in them, `run.created` and `run.changed` (`run`, `number`, `state`, `result`), `job.changed` (`run`, `number`, `job`, `place`, `state`, `result`). Webhooks do not send those of runs and jobs yet. A comment at a line has `line` instead of `entry`, and the text of a review `review`. `merge.comment-restored` (`line`) says that one came back.
+`issue.opened`, `.edited`, `.closed`, `.reopened`, `.deleted`, `.labels`, `.assignees`, `.milestone`, `.undeleted`, `.commented` (`entry`), `.comment-edited`, `.comment-deleted`, `.comment-undeleted`, and the same for `merge.`, plus `merge.pushed` (`old`, `new`), `merge.merged`, `merge.review-requested` (`account`, `asked`: true or false), `merge.reviewed` (`review`), `merge.review-dismissed` (`review`, `dismissed`: true or false), `merge.conversation` (`line`, `resolved`), `merge.draft`, `merge.ready`, `merge.head-shared` (`shared`: true or false). Webhooks do not send the last one. Besides: `status.created` (`commit`, `context`, `state`), `repository.forked` (`fork`, which not everybody who reads the original may know of), `repository.made-from-template` (`template`, for the log only: webhooks do not send it), `protection.changed`, `settings.changed` (`changed`), `webhook.changed`. Of Actions: `secret.changed`, `variable.changed` and `runner.changed`, which never have a value in them, `run.created` and `run.changed` (`run`, `number`, `state`, `result`), `job.changed` (`run`, `number`, `job`, `place`, `state`, `result`). Webhooks do not send those of runs and jobs yet. A comment at a line has `line` instead of `entry`, and the text of a review `review`. `merge.comment-restored` (`line`) says that one came back.
 
 `.edited` has `from_title` or `from_body` if they changed, and for a merge request `from_base`. Labels, assignees and milestones have `added` and `removed`, as numbers. `.closed` has the `reason`, and `by_issue` if another issue or merge request closed it. `settings.changed` has `changed`, the names of the settings.
 

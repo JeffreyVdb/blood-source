@@ -1,0 +1,65 @@
+/// What a template says about itself, and what comes out of the variables.
+namespace bs.starters
+
+priv fn some_values() -> Values {
+    values(Names { owner: "eve", name: "My.new-repo_v1", description: r"costs $REPO_NAME", https_url: "https://git.example.org/eve/My.new-repo_v1.git", ssh_url: "git@example.org:eve/My.new-repo_v1.git" },
+        Names { owner: "bob", name: "go-sdk", description: "", https_url: "https://git.example.org/bob/go-sdk.git", ssh_url: "git@example.org:bob/go-sdk.git" }, 1_709_510_400_000)
+}
+
+priv fn filled(text: str) -> str { std.text.from_utf8_lossy(fill(std.bytes.of_str(text), some_values(), 10_000) ?? b"too long") }
+
+test "variables are filled in" {
+    for (text, want) in [
+        (r"$REPO_NAME ${REPO_NAME}x $REPO_NAME-y a$REPO_NAME.b", "My.new-repo_v1 My.new-repo_v1x My.new-repo_v1-y aMy.new-repo_v1.b"),
+        (r"$TEMPLATE_NAME_PASCAL ${TEMPLATE_NAME_SNAKE}", "GoSdk go_sdk"),
+        (r"$REPO_OWNER/$TEMPLATE_OWNER_UPPER $REPO_LINK $TEMPLATE_LINK", "eve/BOB /eve/My.new-repo_v1 /bob/go-sdk"),
+        (r"$REPO_HTTPS_URL $TEMPLATE_SSH_URL", "https://git.example.org/eve/My.new-repo_v1.git git@example.org:bob/go-sdk.git"),
+        (r"$YEAR-$MONTH-$DAY $MONTH_ENGLISH $MONTH_ENGLISH_UPPER", "2024-03-04 March MARCH"),
+        // What came out is not looked at again.
+        (r"$REPO_DESCRIPTION", r"costs $REPO_NAME"),
+        // None of these is a variable.
+        (r"$ $$ ${ ${} ${REPO_NAME $REPO_NAMEX $UNKNOWN ${UNKNOWN} $1 $repo_name ${YEAR_UPPER} end$", r"$ $$ ${ ${} ${REPO_NAME $REPO_NAMEX $UNKNOWN ${UNKNOWN} $1 $repo_name ${YEAR_UPPER} end$"),
+        // As documented, two of them mean that it stays.
+        (r"$$REPO_NAME $${REPO_NAME} $$$YEAR $$UNKNOWN", r"$REPO_NAME ${REPO_NAME} $$YEAR $$UNKNOWN"),
+        ("", ""),
+    ] { assert filled(text) == want }
+    let bytes: Vec<u8> = [0xff, '$', 'D', 'A', 'Y', 0, 0xc3]
+    assert fill(bytes, some_values(), 10) == .Some([0xffu8, '0', '4', 0, 0xc3])
+    // The end of the work comes with the limit, not after it.
+    assert fill(std.bytes.of_str(r"$REPO_NAME".repeat(1000)), some_values(), 100) is .None
+}
+
+test "names in each form" {
+    // From the documentation, and what Forgejo 17.0.5 and Gitea 28.5.0 answered.
+    for (name, forms) in [
+        ("go-sdk", ["go_sdk", "go-sdk", "goSdk", "GoSdk", "Go-Sdk"]), ("goTool", ["go_tool", "go-tool", "goTool", "GoTool", "Gotool"]),
+        ("x_1y", ["x_1y", "x-1y", "x1y", "X1y", "X_1y"]), ("ABC", ["abc", "abc", "abc", "Abc", "Abc"]),
+        ("foo1bar", ["foo_1bar", "foo-1bar", "foo1bar", "Foo1bar", "Foo1bar"]), ("v2Beta", ["v2_beta", "v2-beta", "v2Beta", "V2Beta", "V2beta"]),
+        ("a.b-c", ["a.b_c", "a.b-c", "a.bC", "A.bC", "A.b-C"]), ("Foo_Bar", ["foo_bar", "foo-bar", "fooBar", "FooBar", "Foo_bar"]),
+        ("FOO-BAR", ["foo_bar", "foo-bar", "fooBar", "FooBar", "Foo-Bar"]), ("myAPIKey", ["my_api_key", "my-api-key", "myAPIKey", "MyAPIKey", "Myapikey"]),
+        ("9lives", ["9lives", "9lives", "9lives", "9lives", "9Lives"]), ("My.new-repo_v1", ["my.new_repo_v1", "my.new-repo-v1", "my.newRepoV1", "My.newRepoV1", "My.new-Repo_v1"]),
+    ] { assert [with_marks(name, "_"), with_marks(name, "-"), run_together(name, false), run_together(name, true), title(name)] == forms }
+    // Ours alone: they write `httpserver`.
+    assert run_together("HTTPServer", false) == "httpServer" && run_together("HTTPServer", true) == "HTTPServer"
+    for odd in ["-", "__", "a--b", "tool-", "_"] { let _ = (run_together(odd, false), title(odd), with_marks(odd, "_")) }
+}
+
+test "patterns for paths" {
+    let p = plan_of(std.text.join(["# comment", "*.md", "sub/**", "", r"$REPO_NAME.txt", "[bB]ig.q", "{a,b{1,2}}.brace", "q?.x", "**/deep.txt", "[!a-c]no", "\\*star", "[exclude]", "**.log", "[expand]", "last"], "\n"))?
+    for path in ["a.md", "sub/one", "sub/x/y.z", r"$REPO_NAME.txt", "big.q", "Big.q", "a.brace", "b1.brace", "b2.brace", "qé.x", "a/b/deep.txt", "dno", "*star", "last"] {
+        assert p.fills(path) && !p.leaves_out(path)
+    }
+    for path in ["deep/b.md", "sub", "bigXq", "b.brace", "q/.x", "deep.txt", "bno", "/no", "xstar", "A.MD", "", "a.log", "[expand]"] { assert !p.fills(path) }
+    assert p.leaves_out("a.log") && p.leaves_out("x/y.log") && !p.leaves_out("a.log.txt")
+    assert plan_of("\n# nothing\n")?.is_empty()
+}
+
+test "a file that nobody can read is refused, and takes no time" {
+    for (text, line) in [("ok\n[a", 2u64), ("{a", 1), ("a}", 1), ("[]", 1), ("[z-a]", 1), ("a\\", 1), ("a".repeat(256), 1), ("{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}", 1)] {
+        assert (try plan_of(text)).err() == .Some(BadPlan.Line(line))
+    }
+    assert (try plan_of("a\n".repeat(101))).err() == .Some(BadPlan.TooManyPatterns)
+    // What makes a careless reader of patterns try for ever.
+    let p = plan_of("${"**a*".repeat(50)}b")?
+    assert !p.fills("a".repeat(4000))
+}

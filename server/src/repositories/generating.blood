@@ -1,0 +1,156 @@
+/// Making a repository from a template: everything in the database, around [[Copies.begin]].
+namespace bs.repositories
+
+/// What the new one gets of the template. Each needs the right to see it there.
+@derive(Copy, Eq, Show)
+pub struct Copied {
+    /// The files of the default branch, as one commit.
+    pub files: bool = false,
+    pub labels: bool = false,
+    /// Without what is secret in them. Only for whoever administers the template.
+    pub webhooks: bool = false,
+    /// The rules for branches. Only for whoever administers the template.
+    pub rules: bool = false,
+}
+
+/// A repository that somebody wants to make from a template.
+@derive(Eq, Show)
+pub struct FromTemplate {
+    /// The name of an account. `None` is the one who asks.
+    pub owner: Option<str> = .None,
+    pub name: str,
+    pub description: str = "",
+    pub is_private: bool = true,
+    /// `None` is that of the template.
+    pub default_branch: Option<str> = .None,
+    pub copied: Copied,
+    pub author: bs.vcs.Person,
+    /// What comes before `owner/name.git` in the addresses for cloning.
+    pub https_base: str,
+    pub ssh_base: str,
+}
+
+@derive(std.Json, Copy)
+priv struct Made { template: i64, files: bool, labels: bool, webhooks: bool, rules: bool }
+
+/// As [[create_fork]]: first the directory with all of its files, and then everything else in one transaction. Rights, the
+/// name, and whether it is a template are asked before the work and once more in the transaction.
+pub fn create_from_template(who: bs.access.Subject, template: i64, w: FromTemplate) -> Repository
+needs { sql.Db, Storage, Copies, bs.secrets.Secrets, std.sys.Clock } fails { Failure } {
+    let from = usable_template(who, template, w)?
+    let new = new_from(from, w)
+    bs.names.check_repository(new.name) catch { e => fail Failure.BadName(e) }
+    check_texts(new.description, "")?
+    if !is_branch_name(new.default_branch) { fail Failure.BadBranch }
+    let owner = room_for(who, new)?
+    let key = new_key()
+    let begun = Begun { commit: .None, pointers: [], size: 0 }
+    if w.copied.files {
+        let start = Start {
+            branch: from.default_branch.clone(), new_branch: new.default_branch.clone(), new: names_at(w, owner.name, new.name, new.description),
+            template: names_at(w, from.owner, from.name, from.description), author: w.author.clone(),
+            has_large_files: bs.lfs.can_bring(from.id, from.id) catch { e => fail Failure.Database(e) },
+        }
+        begun = Copies.begin(from.storage_key, key, from.object_format, start) catch {
+            CopyFailed.Busy => fail Failure.Busy,
+            CopyFailed.DiskFull => fail Failure.DiskFull,
+            CopyFailed.Gone => fail gone(who, from, w)?,
+            CopyFailed.Broken { reason } => {
+                let _ = gone(who, from, w)?
+                fail Failure.Storage { reason: "could not begin with a template: $reason" }
+            },
+            e => fail Failure.Unusable(e),
+        }
+    } else {
+        Storage.create(key, new.default_branch, new.object_format) catch { StorageFailed { reason } => fail Failure.Storage { reason } }
+    }
+    write({ tx => provide { sql.InTx(tx) } { insert_made(who, from, w, key, begun)? } }) catch {
+        e => {
+            give_up(key)
+            fail e
+        },
+    }
+}
+
+/// What to say when the files of the template could not be read. It may have been purged a moment ago.
+priv fn gone(who: bs.access.Subject, from: Repository, w: FromTemplate) -> Failure needs { sql.Db } fails { Failure } {
+    let _ = usable_template(who, from.id, w)?
+    Failure.Busy
+}
+
+priv fn names_at(w: FromTemplate, owner: str, name: str, description: str) -> bs.starters.Names {
+    let path = "$owner/$name.git"
+    bs.starters.Names { owner: owner.clone(), name: name.clone(), description: description.clone(), https_url: "${w.https_base}$path", ssh_url: "${w.ssh_base}$path" }
+}
+
+priv fn new_from(from: Repository, w: FromTemplate) -> New {
+    let branch = from.default_branch.clone()
+    if w.default_branch is .Some(name) && name != "" { branch = name.clone() }
+    New {
+        owner: w.owner.clone(), name: w.name.clone(), description: w.description.clone(), is_private: w.is_private,
+        default_branch: branch, object_format: from.object_format,
+    }
+}
+
+/// The template, if `who` may have all of it that they want.
+priv fn usable_template(who: bs.access.Subject, id: i64, w: FromTemplate) -> Repository needs { sql.Db } fails { Failure } {
+    let from = allowed(who, id, if w.copied.files { .ReadRepository } else { .SeeRepository })?
+    if who is .Stranger { fail Failure.Refused(.SignIn) }
+    let marked = sql"SELECT count(*) FROM repositories WHERE id = $id AND is_template = 1".scalar<i64>() catch { e => fail Failure.Database(e) }
+    if marked == 0 { fail Failure.NotATemplate }
+    if w.copied == (Copied {}) { fail Failure.NothingToCopy }
+    if w.copied.webhooks || w.copied.rules {
+        let _ = allowed(who, id, .AdminRepository) catch {
+            // An archived template is still one.
+            Failure.Refused(.Archived) => from.clone(),
+            e => fail e,
+        }
+    }
+    if !w.is_private && stays_with(who, from)? { fail Failure.StaysPrivate }
+    from
+}
+
+/// Whether what comes from the template can never be public: it is private, and `who` may not write to it. Whoever may write
+/// there decides about its content, as when commits go elsewhere in a merge request.
+priv fn stays_with(who: bs.access.Subject, from: Repository) -> bool needs { sql.Db } fails { Failure } {
+    if stays_private(from.id)? { return true }
+    if !from.is_private { return false }
+    let found = look_up(who, from.id) catch { e => fail Failure.Database(e) }
+    let .Some(k) = found else { fail Failure.NotFound }
+    !bs.access.permission(who, k.facts).includes(.Write)
+}
+
+priv fn insert_made(who: bs.access.Subject, copied: Repository, w: FromTemplate, key: str, begun: Begun) -> Repository needs { sql.Db, std.sys.Clock } fails { Failure } {
+    let from = usable_template(who, copied.id, w)?
+    if from.storage_key != copied.storage_key { fail Failure.Busy }
+    let stays = stays_with(who, from)?
+    // The branch and the format are those of the directory that is there already.
+    let made = insert(who, new_from(copied, w), key)?
+    let (id, at) = (made.id, now())
+    let _ = run(sql"UPDATE repositories SET stays_private = $stays, size = ${begun.size} WHERE id = $id")?
+    if begun.commit is .Some(commit) {
+        let name = "refs/heads/${made.default_branch}"
+        // As in a fork, the ref belongs to the event that made the repository.
+        let event = sql"SELECT max(id) FROM events WHERE repository_id = $id".scalar<i64>() catch { e => fail Failure.Database(e) }
+        let _ = run(sql"INSERT INTO ref_changes (event_id, name, old_target, new_target, is_forced) VALUES ($event, $name, NULL, $commit, 0)")?
+        let _ = run(sql"INSERT INTO refs (repository_id, name, target) VALUES ($id, $name, $commit)")?
+        let _ = run(sql"UPDATE repositories SET pushed_at = $at WHERE id = $id")?
+        let _ = run(sql"INSERT INTO maintenance (repository_id, pushes_since) VALUES ($id, 1)")?
+        bs.lfs.bring_files(from.id, id, begun.pointers) catch { e => fail Failure.Database(e) }
+    }
+    if w.copied.labels { for_copy(try bs.issues.copy_labels(who, from.id, id))? }
+    if w.copied.rules { for_copy(try bs.protection.copy_rules(who, from.id, id, from.owner_id == made.owner_id))? }
+    if w.copied.webhooks { for_copy(try bs.hooks.copy_webhooks(who, from.id, id))? }
+    note("made-from-template", id, who, std.json.encode(Made { template: from.id, files: w.copied.files, labels: w.copied.labels, webhooks: w.copied.webhooks, rules: w.copied.rules }))?
+    seen(who, id)?
+}
+
+/// Asked for by somebody who may lack the right, unlike [[for_owner]].
+priv fn for_copy(move r: Result<(), bs.work.Failure>) fails { Failure } {
+    match move r {
+        .Ok(_) => (),
+        .Err(.Refused(reason)) => fail Failure.Refused(reason),
+        .Err(.Database(e)) => fail Failure.Database(e),
+        .Err(_) => fail Failure.NotFound,
+    }
+}

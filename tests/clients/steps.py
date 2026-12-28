@@ -107,7 +107,7 @@ def fj_repositories(s):
     do("repo", "edit", "bob/lathe", "--description", "It turns round")
     do("repo", "edit", "bob/lathe", "--archived", "true")
     do("repo", "edit", "bob/lathe", "--archived", "false")
-    do("repo", "edit", "bob/lathe", "--template", "true", no=True)
+    do("repo", "edit", "bob/lathe", "--template", "true")
     do("repo", "edit", "bob/lathe", "--name", "drill")
     do("repo", "view", "bob/lathe")
     do("repo", "delete", "bob/drill", stdin="bob/drill\n")

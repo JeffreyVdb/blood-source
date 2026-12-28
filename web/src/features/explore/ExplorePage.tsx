@@ -80,6 +80,7 @@ function Repositories(props: { data: RepositoriesData }) {
       : []),
     { value: 'active', words: t.notArchived },
     { value: 'archived', words: t.archived },
+    { value: 'templates', words: t.templates },
   ];
   return (
     <>

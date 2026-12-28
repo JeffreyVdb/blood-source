@@ -142,7 +142,7 @@ priv fn search(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Err
     if team is .Some(id) && (try bs.organisations.Teams.get(who, id)) is .Err(_) { return bs.web.reply_json(mut call, 200, Results { ok: true, data: [] })? }
     let filter = bs.repositories.Filter {
         team, text: call.query("q") ?? "", in_description: bs.web.flag(call, "includeDesc", false), owner_id: read_owner(call),
-        is_private, is_archived: yes_or_no(call, "archived"), sort, descending,
+        is_private, is_archived: yes_or_no(call, "archived"), is_template: yes_or_no(call, "template"), sort, descending,
         is_fork: match call.query("mode") ?? "" { "fork" => .Some(true), "source" => .Some(false), _ => .None },
     }
     bs.web.reply_json(mut call, 200, Results { ok: true, data: find(mut call, who, filter)? })?
@@ -153,7 +153,7 @@ priv fn is_for_nothing(call: httpd.Call) -> bool {
     let mode = call.query("mode") ?? ""
     let teams = (number_of(call, "team_id") > 0 && bs.web.teams.team_numbered(number_of(call, "team_id")) is .None) || number_of(call, "starredBy") > 0
     let topic = bs.web.flag(call, "topic", false) && (call.query("q") ?? "") != ""
-    mode == "mirror" || mode == "collaborative" || teams || topic || bs.web.flag(call, "template", false)
+    mode == "mirror" || mode == "collaborative" || teams || topic
 }
 
 priv fn number_of(call: httpd.Call, name: str) -> i64 { std.num.parse_i64(call.query(name) ?? "") ?? 0 }
@@ -231,7 +231,7 @@ priv fn create(mut call: httpd.Call, me: bs.identify.Caller, owner: Option<str>)
         owner: owner.clone(), name: new.name.clone(), description: new.description.clone() ?? "",
         // Who does not say it may not know that it would be public.
         is_private: new.private ?? true,
-        default_branch: branch.clone(), object_format: format,
+        default_branch: branch.clone(), object_format: format, is_template: new.template ?? false,
     }))?
     if new.auto_init == .Some(true) {
         begin_with_readme(call, me, made)?
@@ -249,7 +249,6 @@ priv fn refuse_what_is_missing(new: New) fails { bs.web.Refusal } {
         fail bs.web.refuse(422, .NoLicenceTemplates)
     }
     if or_usual(new.issue_labels, "") != "" { fail bs.web.refuse(422, .NoLabels) }
-    if new.template == .Some(true) { fail bs.web.refuse(422, .NoTemplates) }
 }
 
 /// Whoever tries again after a failure finds the name free. What others pushed meanwhile stays, and an
@@ -413,7 +412,7 @@ priv fn is_there(v: Option<std.json.Value>) -> bool { if v is .Some(some) { !som
 priv fn read_change(e: Edited) -> bs.repositories.Change fails { bs.web.Refusal } {
     for (wanted, what) in [
         (e.has_wiki, bs.errors.Feature.Wiki), (e.globally_editable_wiki, .Wiki), (.Some(is_there(e.external_wiki)), .Wiki), (e.has_releases, .Releases),
-        (e.has_packages, .Packages), (e.template, .Templates),
+        (e.has_packages, .Packages),
     ] {
         if wanted == .Some(true) { fail bs.web.refuse(422, .NotYet { what }) }
     }
@@ -423,7 +422,7 @@ priv fn read_change(e: Edited) -> bs.repositories.Change fails { bs.web.Refusal 
     if or_usual(e.wiki_branch, "") != "" { fail bs.web.refuse(422, .NotYet { what: .Wiki }) }
     bs.repositories.Change {
         name: e.name.clone(), description: e.description.clone(), website: e.website.clone(), is_private: e.private,
-        default_branch: e.default_branch.clone(), is_archived: e.archived,
+        default_branch: e.default_branch.clone(), is_archived: e.archived, is_template: e.template,
     }
 }
 

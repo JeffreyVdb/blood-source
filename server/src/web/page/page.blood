@@ -261,6 +261,8 @@ pub struct RepoShape {
     pub website: str,
     pub private: bool,
     pub archived: bool,
+    /// Others can be made from it.
+    pub template: bool,
     pub empty: bool,
     pub default_branch: str,
     pub object_format: str,
@@ -325,13 +327,13 @@ pub struct Shown {
 pub fn show(call: httpd.Call, action: bs.access.Action) -> Shown needs { bs.web.Services } fails { bs.web.Refusal, bs.accounts.Problem } {
     let at = bs.web.repository_at(call, action)?
     let r = at.it.clone()
-    let (has, open) = parts_of(at)?
+    let (has, open, is_template) = parts_of(at)?
     let count = if has.code { bs.browse.Refs.count(r.id)? } else { bs.browse.RefCount { branches: 0, tags: 0 } }
     let site = bs.web.site_url(call)
     let pushed_at: Option<str> = if has.code && r.pushed_at is .Some(ms) { .Some(bs.web.time_text(ms)) } else { .None }
     let repo = RepoShape {
         id: r.id, owner: r.owner.clone(), owner_kind: owner_kind(at.who, r.owner_id)?, name: r.name.clone(), description: r.description.clone(),
-        website: r.website.clone(), private: r.is_private, archived: r.archived_at is .Some(_), empty: has.code && r.is_empty, default_branch: r.default_branch.clone(),
+        website: r.website.clone(), private: r.is_private, archived: r.archived_at is .Some(_), template: is_template, empty: has.code && r.is_empty, default_branch: r.default_branch.clone(),
         object_format: r.object_format.name(), permission: permission_word(r.permission), clone_http: "${bs.web.page_url(site, r)}.git", clone_ssh: bs.web.ssh_url(site, r),
         branches: count.branches, tags: count.tags, pushed_at, has, open,
     }
@@ -346,14 +348,14 @@ pub fn pieces_of(s: Shown, text: str) -> Option<Vec<bs.references.Piece>> needs 
 }
 
 /// A token that may not read issues learns nothing about them.
-priv fn parts_of(at: bs.web.At) -> (PartsShape, OpenShape) needs { bs.settings.Settings, bs.repositories.Repositories } fails { bs.web.Refusal } {
+priv fn parts_of(at: bs.web.At) -> (PartsShape, OpenShape, bool) needs { bs.settings.Settings, bs.repositories.Repositories } fails { bs.web.Refusal } {
     let found = bs.web.from_work(try bs.settings.Settings.summaries([at.it.id]))?
     let .Some(s) = found.get_view(0) else { fail bs.web.missing() }
     let (issues, merges) = (at.may_on(false, .ReadIssues), at.may_on(true, .ReadIssues))
     let board = s.settings.has_board && (issues || merges) && at.may(.ReadProjects)
     (PartsShape { code: at.may(.ReadRepository), issues: issues && s.settings.has_issues, merge_requests: merges && s.settings.has_merge_requests, board,
         tracker: if issues && s.tracker is .Some(t) { .Some(t.url.clone()) } else { .None } },
-        OpenShape { issues: if issues { s.open_issues } else { 0 }, merge_requests: if merges { s.open_merge_requests } else { 0 } })
+        OpenShape { issues: if issues { s.open_issues } else { 0 }, merge_requests: if merges { s.open_merge_requests } else { 0 } }, s.is_template)
 }
 
 /// Only an organisation can be hidden from somebody who sees a repository of it.

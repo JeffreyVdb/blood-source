@@ -24,7 +24,7 @@ pub fn Guarded.term(g: Guarded) -> Term {
 @derive(Copy, Eq, Show)
 pub enum Things {
     Agents, EmailAddresses, ReviewComments, BoardColumns, PinnedIssues, PinnedMergeRequests, Labels, Teams, Dependencies, Times, Webhooks, SshKeys,
-    Attachments, LooseAttachments, Secrets, Variables, Runners, WaitingRunners, Offers,
+    Attachments, LooseAttachments, Secrets, Variables, Runners, WaitingRunners, Offers, TemplatePatterns, TemplateFiles,
 }
 
 pub fn Things.term(t: Things) -> Term {
@@ -50,6 +50,8 @@ pub fn Things.term(t: Things) -> Term {
         .Runners => term("runners", "runners in one place"),
         .WaitingRunners => term("waiting-runners", "machines that wait to become runners"),
         .Offers => term("offers", "offered repositories that wait for an answer"),
+        .TemplatePatterns => term("template-patterns", "patterns in the file of the template"),
+        .TemplateFiles => term("template-files", "files to look through or to fill in in the template"),
     }
 }
 
@@ -84,7 +86,7 @@ pub fn Text.term(t: Text) -> Term {
 /// What Forgejo has and Blood Source does not have yet.
 @derive(Copy, Eq, Show)
 pub enum Feature {
-    Issues, Wiki, MergeRequests, Projects, Releases, Packages, Actions, Templates,
+    Issues, Wiki, MergeRequests, Projects, Releases, Packages, Actions,
     // Issues and the settings of a repository
     Attachments, Subscriptions, IssueBranches, OwnTimes, SeveralBoards, CreationLimits, CodeOff, MergeUpdateOff, SquashTexts, TeamsCreating,
 }
@@ -98,7 +100,6 @@ pub fn Feature.term(f: Feature) -> Term {
         .Releases => term("releases", "releases"),
         .Packages => term("packages", "packages"),
         .Actions => term("actions", "actions"),
-        .Templates => term("templates", "templates"),
         .Attachments => term("attachments", "attachments"),
         .Subscriptions => term("subscriptions", "subscriptions to issues"),
         .IssueBranches => term("issue-branches", "branches that belong to issues"),

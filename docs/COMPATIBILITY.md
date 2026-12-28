@@ -72,7 +72,7 @@ Seen in the same way on 2026-12-27. `tests/repos/run.py` runs these commands, un
 | `repo create`, `org repo create` | `POST user/repos`, `POST orgs/{org}/repos` | Yes. Without `--private`, fj asks for a public one |
 | `repo view` | `GET R` | Yes, also with an earlier name |
 | `repo readme` | `GET R/contents`, `GET R/raw/{file}` | Yes |
-| `repo edit` | `PATCH R` | Name, description, website, default branch, private, archived. `--template true` and mirrors are refused |
+| `repo edit` | `PATCH R` | Name, description, website, default branch, private, archived. `--template` works. Mirrors are refused |
 | `repo delete` | `DELETE R` | Yes. It can be undone for 30 days |
 | `repo browse` | none | It opens `/{owner}/{repo}`, where the web interface has no page yet |
 | `repo clone` | `GET R`, then Git from `clone_url` | Over HTTP: public ones yes, private ones if git has the token in a credential helper, because fj does not pass its own on to Git. Not tried with `--ssh` |
@@ -158,7 +158,7 @@ fj shows our sentence for the statuses that the API description names for an add
 ### What neither client gets here
 
 Not supported by us, and answered with 404, 405 or 422:
-- **fj:** `user repos --starred`, `user edit pronouns`, `activity` and `email --visibility`, `follow`, `unfollow`, `following`, `followers`, `block`, `unblock`, `user activity`, `user gpg`, `user key upload` with a token, `org activity`, `repo star`, `repo watch`, `repo edit --template`, `repo units` for the wiki, releases and packages, `depend` and `block` of issues and merge requests, `pr create --agit`, `release`, `wiki`.
+- **fj:** `user repos --starred`, `user edit pronouns`, `activity` and `email --visibility`, `follow`, `unfollow`, `following`, `followers`, `block`, `unblock`, `user activity`, `user gpg`, `user key upload` with a token, `org activity`, `repo star`, `repo watch`, `repo units` for the wiki, releases and packages, `depend` and `block` of issues and merge requests, `pr create --agit`, `release`, `wiki`.
 - **gt:** the last column above.
 
 ### Where our answers differ from both official servers
@@ -211,16 +211,18 @@ What is asked for and does not exist here is refused with 422 rather than ignore
 
 | Area | Difference |
 |---|---|
-| Creating | Private unless `private: false` is sent. `gitignores`, `license`, `issue_labels` and `template: true` are refused with 422. `auto_init` makes a README |
+| Creating | Private unless `private: false` is sent. `gitignores`, `license` and `issue_labels` are refused with 422. `template: true` makes a template. `auto_init` makes a README |
 | Object format | `object_format_name` is `sha1`, as without it, or `sha256`; anything else is 422. Every id of a repository in SHA-256 has 64 digits, and 40 digits are only the beginning of one. The first push to an empty repository can change its format, see [Object formats](GIT-AND-ACCOUNTS.md#object-formats) |
-| Changing | `has_wiki: true` and the like, `template: true` and `mirror_interval` are refused, because there is none of that yet. The settings are in [a table of their own](#settings-of-a-repository-where-blood-source-differs) |
+| Changing | `has_wiki: true` and the like and `mirror_interval` are refused, because there is none of that yet. The settings are in [a table of their own](#settings-of-a-repository-where-blood-source-differs) |
 | What a repository has | `has_wiki`, `has_releases` and `has_packages` are false until they exist. `has_actions` is false until somebody switches Actions on, also for a new repository |
+| From a template | `POST repos/{owner}/{repo}/generate`, with 201. Private unless `private: false` is sent, where Forgejo and Gitea make a public one. `owner` can be left out and is then whoever asks. Webhooks and `protected_branch` need the right to administer the template; at both servers reading it was enough. A webhook that had a secret or an authorization header is switched off; both servers leave it on without them. `git_hooks: true` is refused with 422, because there are none. `topics` and `avatar` are accepted, and a template has none to give yet. At least one of the others has to be true. A private template gives public repositories only for those who may write to it |
+| The file of a template | `.forgejo/template` or `.gitea/template`, the first that is there. Each of the two servers only reads its own, and copies the other. `[expand]` and `[exclude]` work as Gitea documents them; Forgejo 17.0.5 takes these lines for patterns. `$$REPO_NAME` keeps the text `$REPO_NAME`, as Gitea documents; both servers filled it in when we tried. `_CAMEL` and `_PASCAL` differ for names with several capitals or marks in a row: `HTTPServer` gives `httpServer`. A mistake in the file is refused with its line. [The rest](ISSUES-AND-MERGE-REQUESTS.md#templates) |
 | `size` | In KiB, as last measured |
 | Transferring | To yourself, or to an organisation in which you may create repositories: at once, with 202. To everybody else it is an offer, with 201, and nothing changes until they answer: `transfer/accept` (202) and `transfer/reject` (200, or 204 if the receiver may not read the repository). Offers end after 14 days, and with the right of whoever made them to give the repository away. Unlike in Forgejo and Gitea, an offer does not let the receiver read a private repository: they see its name, that it is private, and who offers it. A second offer beside one that waits is refused with 409. `repo_transfer` is filled for owners of the repository. `team_ids` counts only for owners of an organisation, in transfers that happen at once. Our own addresses: `GET /api/blood-source/v1/transfers` for what one is offered, `POST .../transfers/{id}/accept` and `/refuse`, `GET` and `DELETE /api/blood-source/v1/repos/{owner}/{repo}/transfer` to look at an offer and to take it back. Orders to merge automatically end, and roles go from the lists of protected branches |
 | Deleting | Hides it for 30 days, see below |
 | An earlier name | 307 to the same address with the new name, for all methods and only for those who may read it. Not 301, because another repository can take the name |
 | Archived | Changes are refused with 423 |
-| Search | `uid` finds only what the account owns. That somebody helps elsewhere is not told. Nothing is a mirror, template, starred, or has a topic. `mode=fork` finds forks and `mode=source` everything else, as far as you may know that something is a fork |
+| Search | `uid` finds only what the account owns. That somebody helps elsewhere is not told. Nothing is a mirror, starred, or has a topic. `template=true` finds templates, `template=false` everything else. `mode=fork` finds forks and `mode=source` everything else, as far as you may know that something is a fork |
 | Collaborators | Only administrators of the repository see the list. Others can ask for their own `permission`. `permission` says `none` for a disabled account, and for an administrator of the server unless an administrator asks |
 | `assignees` | The people and agents who may write, for those who may write themselves |
 | `stargazers`, `subscribers`, `topics`, `languages` | Empty. `languages` is an empty object, because nobody counts them yet |

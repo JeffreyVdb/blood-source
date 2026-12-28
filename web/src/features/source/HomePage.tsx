@@ -5,7 +5,7 @@ import { usePatience } from '../../api/patient';
 import type { EmptyData, WithoutCodeData } from '../../api/shapes';
 import type { HomeAnswer } from '../../api/shapes-source';
 import { Answered } from '../../app/Answered';
-import { pointAddress } from '../../app/addresses';
+import { pointAddress, repoAddress } from '../../app/addresses';
 import { Page } from '../../app/Page';
 import { usePage } from '../../app/use-page';
 import { Icon } from '../../design/Icon';
@@ -75,6 +75,17 @@ function Home(props: { data: HomeAnswer }) {
           </a>
         }
       >
+        <Show when={props.data.repo.template}>
+          <a
+            class="button quiet"
+            href={`${repoAddress(props.data.repo)}/generate`}
+            title={t.useTemplate}
+          >
+            <Icon name="copy" />
+            <span class="wide-words">{t.useTemplate}</span>
+            <span class="sr narrow-words">{t.useTemplate}</span>
+          </a>
+        </Show>
         <CloneMenu repo={props.data.repo} />
       </SourceTools>
       <Entries tree={props.data} path="" />

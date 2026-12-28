@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Forks: that they are whole, that they tell nothing, and bringing them up to date.
+"""Forks: that they are whole, that they tell nothing, and bringing them up to date. And repositories made from a template.
 
     tests/forks/run.py [binary] [name...]    the tests whose name contains one of the names
 
@@ -7,7 +7,9 @@ Every test has a directory and a server of its own (see tests/git/world.py). Pyt
 git and OpenSSH only.
 """
 
+import base64
 import concurrent.futures
+import hashlib
 import http.client
 import json
 import os
@@ -17,6 +19,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -412,6 +415,354 @@ class Syncing(Case):
         w.ask("carol", "POST", f"{FORK}/sync_fork", None, 204)
         self.assertEqual(w.check(fork)["refs/heads/main"], secret)
         self.refused(w, "carol", "PATCH", FORK, {"private": False}, 422, "fork-stays-private")
+
+
+PLAN = """# What is filled in
+*.md
+docs/**
+[mM]akefile
+run
+link-$REPO_NAME
+{one,two}/$REPO_NAME_SNAKE.txt
+[exclude]
+private/**
+**.log
+"""
+
+
+class Templates(Case):
+    """Making a repository from another one. The names are filled in as `$REPO_NAME` and so on."""
+
+    def template(self, w, format="sha1", private=False, plan=PLAN, name="tool", files=None, size=0):
+        made = w.create(name, private=private, object_format_name=format)["id"]
+        here = w.make(name, commits=5, size=size, format=format)
+        files = files or {
+            "README.md": "# $REPO_NAME\n\n${REPO_DESCRIPTION}, by $REPO_OWNER, from $TEMPLATE_OWNER/$TEMPLATE_NAME. $$REPO_NAME $PATH\n",
+            "docs/a/deep": "${REPO_NAME_PASCAL}", "Makefile": "$REPO_HTTPS_URL $TEMPLATE_HTTPS_URL $REPO_SSH_URL\r\n", "other": "$REPO_NAME", "sub/x.md": "$REPO_NAME",
+            "run": "#!/bin/sh\necho $REPO_NAME_UPPER\n", "docs/picture": b"\x89\0$REPO_NAME", "one/$REPO_NAME_SNAKE.txt": "1", "two/$REPO_NAME_SNAKE.txt": "$REPO_LINK",
+            "private/key": "SECRET-ONE", "a/b.log": "SECRET-TWO", "docs/latin": b"\xff $REPO_NAME", "big.png": bytes(range(256)) * 800,
+        }
+        for path, content in files.items():
+            (here / path).parent.mkdir(parents=True, exist_ok=True)
+            (here / path).write_bytes(content if isinstance(content, bytes) else content.encode())
+        if (here / "run").exists():
+            (here / "run").chmod(0o755)
+            (here / "link-$REPO_NAME").symlink_to("$REPO_NAME")
+        for where in (".gitea", ".forgejo"):
+            if plan is not None:
+                (here / where).mkdir(exist_ok=True)
+                # Only the first one counts.
+                (here / where / "template").write_text(plan if where == ".forgejo" else "**\n")
+        w.git(None, "add", "-A", cwd=here)
+        w.git(None, "commit", "-q", "-m", "SECRET-THREE", cwd=here)
+        w.git("bob", "push", "-q", w.url(f"bob/{name}", "bob", "http"), "main", cwd=here)
+        w.ask("bob", "PATCH", f"repos/bob/{name}", {"template": True})
+        return made, here
+
+    def generate(self, w, who="carol", status=201, path=f"{ONE}/generate", **body):
+        return w.ask(who, "POST", path, {"owner": who, "name": "My-app", "private": False, "git_content": True, **body}, status)
+
+    def tree(self, w, number, ref="main"):
+        """Path -> (mode, content)."""
+        where = f"--git-dir={w.directory(number)}"
+        out = {}
+        for line in w.git(None, where, "ls-tree", "-r", "-z", ref).stdout.split("\0"):
+            if line:
+                (mode, _, blob), path = line.split("\t")[0].split(" "), line.split("\t")[1]
+                out[path] = (mode, subprocess.run(["git", where, "cat-file", "blob", blob], capture_output=True, check=True).stdout if mode != "160000" else blob)
+        return out
+
+    def whole(self, format):
+        w = self.world(ssh=True)
+        made, here = self.template(w, format, size=20_000)
+        w.git(None, "update-index", "--add", "--cacheinfo", f"160000,{w.git(None, 'rev-parse', 'HEAD', cwd=here).stdout.strip()},docs/other-repository", cwd=here)
+        w.git(None, "commit", "-q", "-m", "a submodule", cwd=here)
+        w.git("bob", "push", "-q", w.url("bob/tool", "bob", "http"), "main", cwd=here)
+        before = w.check(made)
+        self.assertTrue(w.ask("carol", "GET", ONE)["template"])
+        r = self.shaped(self.generate(w, description="Does $REPO_OWNER things"), "Repository")
+        self.assertEqual((r["full_name"], r["template"], r["fork"], r["empty"], r["private"], r["default_branch"], r["object_format_name"], r["description"]),
+                         ("carol/My-app", False, False, False, False, "main", format, "Does $REPO_OWNER things"))
+        number = r["id"]
+        refs = w.check(number)
+        self.assertEqual(set(refs), {"refs/heads/main"})
+        old, new = self.tree(w, made), self.tree(w, number)
+        link, site = "link-$REPO_NAME", r["clone_url"].removesuffix("/carol/My-app.git")
+        want = {p: v for p, v in old.items() if p not in (".gitea/template", ".forgejo/template", "private/key", "a/b.log", link) and not p.endswith("_SNAKE.txt")}
+        want |= {
+            "README.md": ("100644", b"# My-app\n\nDoes $REPO_OWNER things, by carol, from bob/tool. $REPO_NAME $PATH\n"),
+            "docs/a/deep": ("100644", b"MyApp"), "run": ("100755", b"#!/bin/sh\necho MY-APP\n"), "one/my_app.txt": ("100644", b"1"), "two/my_app.txt": ("100644", b"/carol/My-app"),
+            "Makefile": ("100644", f"{site}/carol/My-app.git {site}/bob/tool.git {r['ssh_url']}\r\n".encode()), "link-My-app": ("120000", b"$REPO_NAME"),
+            "docs/latin": ("100644", b"\xff My-app"),
+        }
+        self.assertEqual(new, want)
+        self.assertEqual((new["other"][1], new["sub/x.md"][1], new["docs/picture"][1]), (b"$REPO_NAME", b"$REPO_NAME", b"\x89\0$REPO_NAME"))
+        # One commit of whoever asked, signed by the server, and nothing else from the template: not what was left out, and not its history.
+        [commit] = w.ask("carol", "GET", "repos/carol/My-app/commits")
+        self.assertEqual((commit["commit"]["message"].strip(), commit["parents"], commit["commit"]["author"]["email"], commit["author"]["login"]),
+                         ("Initial commit", [], "carol@example.org", "carol"))
+        self.assertTrue(commit["commit"]["verification"]["verified"], commit["commit"]["verification"])
+        where = w.directory(number)
+        everything = w.git(None, f"--git-dir={where}", "cat-file", "--batch-all-objects", "--batch", encoding="latin-1").stdout
+        for words in ("SECRET-ONE", "SECRET-TWO", "SECRET-THREE"):
+            self.assertNotIn(words, everything)
+        self.assertFalse((where / "objects/info/alternates").exists())
+        self.assertEqual([p for p in where.rglob("*") if p.is_file() and p.stat().st_nlink > 1], [])
+        kinds = [k for (k,) in w.query("SELECT kind FROM events WHERE repository_id = ? ORDER BY id", number)]
+        self.assertEqual(kinds, ["repository.created", "repository.made-from-template"])
+        self.assertEqual(w.check(made), before)
+        # It lives without the template, and goes on as any other.
+        w.ask("bob", "DELETE", ONE, None, 204)
+        for way in WAYS:
+            w.git("carol", "clone", "-q", w.url("carol/My-app", "carol", way), f"copy-{way}")
+            w.git(None, "fsck", "--full", "--strict", cwd=w.work / f"copy-{way}")
+        w.commit(w.work / "copy-http", "more")
+        w.git("carol", "push", "-q", w.url("carol/My-app", "carol", "ssh"), "main", cwd=w.work / "copy-http")
+        self.program(w, "maintenance", "run", "--full", "--data", w.data)
+        w.check(number)
+        self.program(w, "doctor", "--data", w.data)
+
+    def test_whole_in_sha1(self):
+        self.whole(FORMATS[0])
+
+    def test_whole_in_sha256(self):
+        self.whole(FORMATS[1])
+
+    def test_without_a_plan(self):
+        """Without the file, everything is copied as it is. An empty template gives an empty repository."""
+        w = self.world(ssh=False)
+        made, _ = self.template(w, plan=None)
+        r = self.generate(w, default_branch="trunk")
+        self.assertEqual((r["default_branch"], self.tree(w, r["id"], "trunk")), ("trunk", self.tree(w, made)))
+        w.check(r["id"])
+        w.create("nothing", private=False, template=True)
+        empty = self.generate(w, path="repos/bob/nothing/generate", name="blank")
+        self.assertEqual((empty["empty"], empty["template"]), (True, False))
+        w.check(empty["id"])
+        # What nobody says is private, as with every new repository.
+        self.assertTrue(w.ask("carol", "POST", f"{ONE}/generate", {"name": "quiet", "git_content": True}, 201)["private"])
+        self.assertEqual([r["full_name"] for r in w.ask("eve", "GET", "repos/search?template=true")["data"]], ["bob/nothing", "bob/tool"])
+
+    def test_what_else_is_copied(self):
+        w = self.world(ssh=False)
+        self.template(w)
+        w.ask("bob", "POST", f"{ONE}/labels", {"name": "kind/bug", "color": "#aa0000", "description": "Broken", "exclusive": True}, 201)
+        for name, more in (("plain", {}), ("signed", {"secret": "HOOK-SECRET"})):
+            w.ask("bob", "POST", f"{ONE}/hooks", {"type": "forgejo", "active": True, "events": ["push"], "config": {"url": f"https://example.org/{name}", "content_type": "json", **more}}, 201)
+        w.ask("bob", "POST", f"{ONE}/hooks", {"type": "forgejo", "active": True, "events": ["push"], "authorization_header": "Bearer HEADER-SECRET",
+                                              "config": {"url": "https://example.org/header", "content_type": "json"}}, 201)
+        w.ask("bob", "POST", f"{ONE}/branch_protections", {"rule_name": "main", "enable_push": True, "enable_push_whitelist": True, "push_whitelist_usernames": ["bob"],
+                                                           "required_approvals": 2, "require_signed_commits": True, "enable_status_check": True, "status_check_contexts": ["test/*"]}, 201)
+        w.ask("bob", "PUT", f"{ONE}/actions/secrets/DEPLOY", {"data": "ACTION-SECRET"}, 201)
+        w.ask("bob", "PUT", f"{ONE}/collaborators/dave", {"permission": "write"}, 204)
+
+        only = self.generate(w, labels=True, git_content=False)
+        self.assertTrue(only["empty"])
+        [label] = w.ask("carol", "GET", "repos/carol/My-app/labels")
+        self.assertEqual((label["name"], label["color"], label["description"], label["exclusive"]), ("kind/bug", "aa0000", "Broken", True))
+        self.assertEqual((w.ask("carol", "GET", "repos/carol/My-app/hooks"), w.ask("carol", "GET", "repos/carol/My-app/branch_protections")), ([], []))
+
+        # Webhooks and rules are for those who administer the template. The addresses alone can be secret.
+        for one in ("webhooks", "protected_branch"):
+            for who in ("carol", "dave"):
+                self.assertEqual(self.generate(w, who, 403, name="no", **{one: True})["code"], "no-permission")
+        r = self.generate(w, "bob", name="mine", labels=True, webhooks=True, protected_branch=True)
+        hooks = {h["config"]["url"].rsplit("/")[-1]: h for h in w.ask("bob", "GET", "repos/bob/mine/hooks")}
+        self.assertEqual({name: h["active"] for name, h in hooks.items()}, {"plain": True, "signed": False, "header": False})
+        self.assertEqual(w.query("SELECT count(*) FROM webhooks WHERE repository_id = ? AND (secret IS NOT NULL OR authorization IS NOT NULL)", r["id"]), [(0,)])
+        [rule] = w.ask("bob", "GET", "repos/bob/mine/branch_protections")
+        [first] = w.ask("bob", "GET", f"{ONE}/branch_protections")
+        for one in (rule, first):
+            for its_own in ("id", "created_at", "updated_at"):
+                one.pop(its_own)
+        self.assertEqual(rule, first)
+        for path in ("actions/secrets", "collaborators"):
+            self.assertEqual(w.ask("bob", "GET", f"repos/bob/mine/{path}"), [])
+        # Nobody who is listed for one owner has a place with another one.
+        w.ask("bob", "POST", "orgs", {"username": "acme"}, 201)
+        self.generate(w, "bob", owner="acme", protected_branch=True)
+        [there] = w.ask("bob", "GET", "repos/acme/My-app/branch_protections")
+        self.assertEqual((there["enable_push_whitelist"], there["push_whitelist_usernames"], there["required_approvals"]), (True, [], 2))
+
+    def test_who_and_where(self):
+        w = self.world(ssh=False, passwords=True)
+        made, here = self.template(w, private=True)
+        path = f"{ONE}/generate"
+        body = json.dumps({"name": "x", "git_content": True})
+        for who in ("dave", None):
+            headers = {"Authorization": "token " + w.tokens[who]} if who else {}
+            answers = [w.raw("POST", f"/api/v1/repos/bob/{name}/generate", body, **headers)[:2] for name in ("tool", "never")]
+            self.assertEqual(answers[0], answers[1])
+            self.assertEqual(answers[0][0], 404)
+        w.ask("bob", "PUT", f"{ONE}/collaborators/carol", {"permission": "read"}, 204)
+        # Whoever only reads a private template cannot publish what is in it, neither now nor later.
+        self.refused(w, "carol", "POST", path, {"name": "x", "private": False, "git_content": True}, 422, "fork-stays-private")
+        w.ask("carol", "POST", path, {"name": "x", "git_content": True}, 201)
+        self.refused(w, "carol", "PATCH", "repos/carol/x", {"private": False}, 422, "fork-stays-private")
+        w.ask("carol", "PATCH", "repos/carol/x", {"template": True})
+        self.refused(w, "carol", "POST", "repos/carol/x/generate", {"name": "y", "private": False, "git_content": True}, 422, "fork-stays-private")
+        # Whoever writes to it may.
+        self.assertFalse(w.ask("bob", "POST", path, {"name": "open", "private": False, "git_content": True}, 201)["private"])
+
+        for body, status, code in (
+            ({"name": "z"}, 422, "nothing-to-copy"), ({"name": "z", "topics": True}, 422, "nothing-to-copy"), ({"name": "z", "git_content": True, "git_hooks": True}, 422, "no-git-hooks"),
+            ({"name": "x", "git_content": True}, 409, "name-taken"), ({"name": "a/b", "git_content": True}, 422, "name-characters"),
+            ({"name": "z", "git_content": True, "default_branch": "a..b"}, 422, "bad-branch-name"), ({"name": "z", "git_content": True, "owner": "nobody"}, 404, "no-such-account"),
+            ({"name": "z", "git_content": True, "owner": "eve"}, 403, "no-permission"),
+        ):
+            self.refused(w, "carol", "POST", path, body, status, code)
+        # Only the parts of a template that one may read. Issues are not the code.
+        w.ask("bob", "PATCH", ONE, {"template": False})
+        self.refused(w, "carol", "POST", path, {"name": "z", "git_content": True}, 422, "not-a-template")
+        self.assertEqual(w.ask("carol", "PATCH", ONE, {"template": True}, 403)["code"], "no-permission")
+        # An archived one is still a template.
+        w.ask("bob", "PATCH", ONE, {"template": True})
+        w.ask("bob", "PATCH", ONE, {"archived": True})
+        w.ask("carol", "POST", path, {"name": "z", "git_content": True}, 201)
+        self.refused(w, "carol", "POST", path, {"name": "zz", "git_content": True, "webhooks": True}, 403, "no-permission")
+        w.ask("bob", "POST", path, {"name": "z", "git_content": True, "webhooks": True}, 201)
+        self.assertEqual(list((w.data / "tmp").glob("*.git")), [])
+
+    def test_templates_that_need_repair(self):
+        w = self.world(ssh=False)
+        many = {f"f/{n}.md": "$YEAR" for n in range(1001)}
+        for n, (plan, files, code, values) in enumerate((
+            ("a\n\n[b", {"a": "1"}, "template-line", {"line": 3}), ("a\n" * 101, {"a": "1"}, "too-many", {"what": "template-patterns", "most": 100}),
+            ("#" * 70_000, {"a": "1"}, "template-file-long", {"path": ".forgejo/template", "most": 65_536}),
+            ("*", {"a": "x" * 1_100_000}, "template-file-long", {"path": "a", "most": 1_048_576}), ("*", {"a": "$REPO_DESCRIPTION" * 1000}, "template-file-long", {"path": "a", "most": 1_048_576}),
+            ("**", many, "too-many", {"what": "template-files", "most": 1000}), ("[exclude]\n**", many, "too-many", {"what": "template-files", "most": 1000}),
+            ("**", {"x/$REPO_DESCRIPTION": "1"}, "template-path", {"path": "x/$REPO_DESCRIPTION"}), ("**", {"$REPO_NAME": "1", "My-app": "2"}, "template-path", {"path": "My-app"}),
+        )):
+            self.template(w, name=f"t{n}", plan=plan, files=files)
+            # A long description, and one that leads out of the repository.
+            answer = self.generate(w, status=422, path=f"repos/bob/t{n}/generate", description="d" * 1900 if n == 4 else "../../.git/hooks/pre-commit")
+            self.assertEqual((answer["code"], answer["values"]), (code, values), answer)
+        self.assertEqual(w.query("SELECT count(*) FROM repositories r JOIN accounts a ON a.id = r.owner_id WHERE a.name = 'carol'"), [(0,)])
+        self.assertEqual(list((w.data / "tmp").glob("*.git")), [])
+        self.program(w, "doctor", "--data", w.data)
+
+    def test_kills(self):
+        """`kill -9` at any moment. What was answered is there with everything, and nothing is there by half."""
+        w = self.world(ssh=False)
+        made, _ = self.template(w, size=200_000)
+        w.ask("bob", "POST", f"{ONE}/labels", {"name": "bug", "color": "#aa0000"}, 201)
+        before = w.check(made)
+        begin = time.monotonic()
+        first = self.generate(w, "bob", name="first", labels=True, protected_branch=True)
+        usual = time.monotonic() - begin
+        want = self.tree(w, first["id"])
+        rounds, told, half = 14, 0, 0
+        for n in range(rounds):
+            def make(n=n):
+                try:
+                    body = json.dumps({"name": f"n{n}", "git_content": True, "labels": True})
+                    return w.raw("POST", f"/api/v1/{ONE}/generate", body, Authorization="token " + w.tokens["bob"])[0]
+                except (OSError, http.client.HTTPException):
+                    return None
+            with concurrent.futures.ThreadPoolExecutor() as pool:
+                job = pool.submit(make)
+                if n % 4 == 1:
+                    concurrent.futures.wait([job], 60)
+                elif n % 2:
+                    time.sleep(random.uniform(0, 3) * usual)
+                else:
+                    late = time.monotonic() + 30
+                    while not list((w.data / "tmp").glob("*.git")) and not job.done() and time.monotonic() < late:
+                        time.sleep(0.001)
+                    time.sleep(random.uniform(0, 0.3) * usual)
+                left = list((w.data / "tmp").glob("*.git"))
+                w.server.kill()
+                answered = job.result() == 201
+            half += bool(left)
+            w.start()
+            rows = w.query("SELECT id FROM repositories WHERE name = ?", f"n{n}")
+            self.assertTrue(rows or not answered, "a repository that was answered is missing")
+            self.assertEqual(list((w.data / "tmp").glob("*.git")), [], "half a copy was left")
+            for (r,) in rows:
+                told += 1
+                self.assertEqual(set(w.check(r)), {"refs/heads/main"})
+                self.assertEqual({p: m for p, (m, _) in self.tree(w, r).items()}, {p.replace("first", f"n{n}"): m for p, (m, _) in want.items()})
+                self.assertEqual(w.query("SELECT count(*) FROM labels WHERE repository_id = ?", r), [(1,)])
+        self.assertEqual(w.check(made), before)
+        self.program(w, "doctor", "--data", w.data)
+        self.assertGreater(half, 0, "no kill came during a copy")
+        self.assertGreater(told, 0, "none was fast enough")
+        print(f"        {rounds} kills, {half} during the copy, {told} repositories were made", flush=True)
+
+    def test_a_full_disk(self):
+        """With a little more room each time, until it works. Each failure leaves nothing."""
+        w = self.world(ssh=False)
+        made, _ = self.template(w, size=300_000)
+        w.server.stop()
+        if subprocess.run(["unshare", "-rm", "true"], capture_output=True).returncode != 0:
+            self.assertFalse(os.environ.get("CI"), "user namespaces do not work here")
+            self.skipTest("user namespaces do not work here")
+        moved = w.top / "before"
+        w.data.rename(moved)
+        w.data.mkdir()
+        w.start("unshare", "-rm", "--propagation=private", "sh", "-c", f'mount -t tmpfs -o size=150m none {w.data} && cp -a {moved}/. {w.data}/ && exec "$@"', "sh")
+        w.data = Path(f"/proc/{w.server.process.pid}/root{w.data}")
+        before = w.check(made)
+        room = lambda: os.statvfs(w.data).f_bavail * os.statvfs(w.data).f_frsize  # noqa: E731
+        filler = w.data / "filler"
+        failed = 0
+        # The server wants 100 MB free besides. What takes them away meanwhile is somebody else.
+        with filler.open("wb", buffering=0) as f:
+            while room() > 60_000_000:
+                f.write(bytes(1_000_000))
+        self.refused(w, "carol", "POST", f"{ONE}/generate", {"name": "none", "git_content": True}, 507, "disk-full")
+        filler.unlink()
+        for n in range(12):
+            with concurrent.futures.ThreadPoolExecutor() as pool:
+                job = pool.submit(lambda n=n: w.raw("POST", f"/api/v1/{ONE}/generate", json.dumps({"name": f"d{n}", "git_content": True}), Authorization="token " + w.tokens["carol"])[0])
+                with filler.open("wb", buffering=0) as f:
+                    while not list((w.data / "tmp").glob("*.git")) and not job.done():
+                        time.sleep(0.0005)
+                    try:
+                        # All but a little, from nothing to more than it takes.
+                        os.posix_fallocate(f.fileno(), 0, max(4096, room() - n * 60_000))
+                    except OSError:
+                        pass
+                    status = job.result()
+            filler.unlink()
+            rows = w.query("SELECT id FROM repositories WHERE name = ?", f"d{n}")
+            self.assertEqual(bool(rows), status == 201, status)
+            failed += status != 201
+            for (r,) in rows:
+                self.assertEqual(set(w.check(r)), {"refs/heads/main"})
+            self.assertEqual(list((w.data / "tmp").glob("*.git")), [], "half a copy was left")
+        self.assertEqual(w.check(made), before)
+        w.ask("carol", "POST", f"{ONE}/generate", {"name": "last", "git_content": True}, 201)
+        self.assertGreater(failed, 0, "the disk was never full")
+        print(f"        {failed} of 12 failed", flush=True)
+
+    def test_large_files(self):
+        """Files in Git LFS come along if they are in the files, and only those."""
+        w = self.world(ssh=False)
+        made, here = self.template(w, plan="docs/*\n")
+        rows = {}
+        for name, content in (("in", b"the content"), ("old", b"only in history")):
+            sha = hashlib.sha256(content).hexdigest()
+            rows[name] = sha
+            basic = "Basic " + base64.b64encode(f"bob:{w.tokens['bob']}".encode()).decode()
+            batch = w.raw("POST", "/bob/tool.git/info/lfs/objects/batch", json.dumps({"operation": "upload", "transfers": ["basic"], "objects": [{"oid": sha, "size": len(content)}]}),
+                          Authorization=basic, Accept="application/vnd.git-lfs+json", Content_Type="application/vnd.git-lfs+json")
+            self.assertEqual(batch[0], 200, batch[1])
+            action = json.loads(batch[1])["objects"][0]["actions"]["upload"]
+            request = urllib.request.Request(action["href"], data=content, method="PUT", headers={"Content-Type": "application/octet-stream", "Authorization": basic, **action.get("header", {})})
+            self.assertEqual(urllib.request.urlopen(request, timeout=30).status, 200)
+            (here / "docs" / "large").write_text(f"version https://git-lfs.github.com/spec/v1\noid sha256:{sha}\nsize {len(content)}\n")
+            w.git(None, "add", "-A", cwd=here)
+            w.git(None, "commit", "-q", "-m", name, cwd=here)
+            if name == "in":
+                w.git(None, "mv", "docs/large", "kept", cwd=here)
+                w.git(None, "commit", "-q", "-m", "moved", cwd=here)
+        w.git(None, "rm", "-q", "docs/large", cwd=here)
+        w.git(None, "commit", "-q", "-m", "gone", cwd=here)
+        w.git("bob", "push", "-q", w.url("bob/tool", "bob", "http"), "main", cwd=here)
+        r = self.generate(w)["id"]
+        self.assertEqual(w.query("SELECT sha256 FROM lfs_files WHERE repository_id = ?", r), [(rows["in"],)])
+        self.assertEqual(w.raw("GET", "/api/v1/repos/carol/My-app/media/kept", None, Authorization="token " + w.tokens["carol"])[1], b"the content")
 
 
 if __name__ == "__main__":

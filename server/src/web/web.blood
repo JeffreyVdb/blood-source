@@ -30,6 +30,7 @@ priv const LFS: u32 = 15
 priv const LARGE_FILES: u32 = 16
 priv const ATTACHMENTS: u32 = 17
 priv const TRANSFERS: u32 = 18
+priv const GENERATING: u32 = 19
 
 priv const REPOS: u32 = 30
 priv const COLLABORATORS: u32 = 31
@@ -174,6 +175,7 @@ priv fn all_routes() -> Vec<Route> {
     add_subject(mut all, LARGE_FILES, bs.web.repository_files.routes())
     add_subject(mut all, ATTACHMENTS, bs.web.attachments.routes())
     add_subject(mut all, TRANSFERS, bs.web.transfers.routes())
+    add_subject(mut all, GENERATING, bs.web.generating.routes())
     add_subject(mut all, REPOS, bs.web.repos.routes())
     add_subject(mut all, COLLABORATORS, bs.web.collaborators.routes())
     add_subject(mut all, REFS, bs.web.refs.routes())
@@ -251,6 +253,7 @@ priv fn dispatch(mut call: httpd.Call, subject: u32, id: u32) needs { Services }
         LARGE_FILES => bs.web.repository_files.handle(mut call, id)?,
         ATTACHMENTS => bs.web.attachments.handle(mut call, id)?,
         TRANSFERS => bs.web.transfers.handle(mut call, id)?,
+        GENERATING => bs.web.generating.handle(mut call, id)?,
         REPOS => bs.web.repos.handle(mut call, id)?,
         COLLABORATORS => bs.web.collaborators.handle(mut call, id)?,
         REFS => bs.web.refs.handle(mut call, id)?,

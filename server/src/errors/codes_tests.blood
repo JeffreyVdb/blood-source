@@ -19,7 +19,7 @@ priv fn samples() -> Vec<Code> {
         .ProviderUntrusted, .ProviderSetup, .BadScope, .TokenNameTaken, .TokenForSome, .KeyFormat, .KeyType,
         .KeyDamaged, .KeyWeak, .KeyTaken, .NoReadOnlyKeys, .Archived, .RepositoryRenamed, .EmptyRepository,
         .OfferedAlready, .NoSuchTeam, .BadCollaborator, .BadPermission, .NoTeamRepositories, .BadDirection, .BadSort, .BadOrder,
-        .BadObjectFormat, .NoLicenceTemplates, .NoLabels, .NoTemplates, .NoMirrors, .YearOrDay, .BadDay,
+        .BadObjectFormat, .NoLicenceTemplates, .NoLabels, .NoMirrors, .YearOrDay, .BadDay,
         .BadYear, .NoSuchBranch, .NoDefaultBranch, .BadBranchName, .BadTagName, .BadRefName, .BranchExists, .TagExists,
         .NewBranchExists, .BranchInTheWay, .TagInTheWay, .DefaultBranchStays, .ReservedRef, .RefTwice, .RefBusy,
         .Undecided, .AmbiguousId, .Unrelated, .WrongKind, .NoAnnotatedTag, .NoMergePatch, .BadRefKind, .BadArchive,
@@ -82,6 +82,7 @@ priv fn samples() -> Vec<Code> {
     ]
     // Forks
     for code in [Code.ForkStaysPrivate, .AlreadyForked, .OwnFork, .DiskFull, .NotAFork, .ForkDiverged, .OriginalPrivate] { all.push(code.clone()) }
+    for code in [Code.NotATemplate, .NothingToCopy, .NoGitHooks, .TemplateLine { line: 3 }, .TemplateFileLong { path: "a/b", most: 100 }, .TemplatePath { path: "a/b" }] { all.push(code.clone()) }
     // Checks of commits
     for code in [Code.BadCheckState, .BadCheckName { most: 255 }, .BadCheckAddress { most: 2048 }, .TooManyChecks { most: 1000 }] { all.push(code.clone()) }
     // Actions
@@ -112,9 +113,9 @@ priv fn samples() -> Vec<Code> {
     for of in [Owner.Account, .Repository] { all.push(.BadWebsite { of }) }
     for what in [
         Things.Agents, .EmailAddresses, .ReviewComments, .BoardColumns, .PinnedIssues, .PinnedMergeRequests, .Labels, .Teams, .Dependencies, .Times,
-        .Webhooks, .SshKeys, .Attachments, .LooseAttachments, .Secrets, .Variables, .Runners, .WaitingRunners, .Offers,
+        .Webhooks, .SshKeys, .Attachments, .LooseAttachments, .Secrets, .Variables, .Runners, .WaitingRunners, .Offers, .TemplatePatterns, .TemplateFiles,
     ] { all.push(.TooMany { what, most: 50 }) }
-    for what in [Feature.Issues, .Wiki, .MergeRequests, .Projects, .Releases, .Packages, .Actions, .Templates] { all.push(.NotYet { what }) }
+    for what in [Feature.Issues, .Wiki, .MergeRequests, .Projects, .Releases, .Packages, .Actions] { all.push(.NotYet { what }) }
     for what in [Changed.Ref, .Branch, .File, .LineComment, .Review, .Board, .Text, .MergeRequest, .MergeHead] { all.push(.Outdated { what }) }
     for what in [
         Feature.Projects, .Attachments, .Subscriptions, .IssueBranches, .OwnTimes, .SeveralBoards, .CreationLimits, .CodeOff,

@@ -40,6 +40,7 @@ priv fn condition(who: bs.access.Subject, f: Filter) -> sql.Query {
     // In the inner query, `r` is the original.
     let original = sql"COALESCE(r.fork_of IN (SELECT r.id FROM repositories r WHERE ${bs.access.known_repositories(who)}), FALSE)"
     if f.is_fork is .Some(yes) { q = sql"$q AND $original = $yes" }
+    if f.is_template is .Some(yes) { q = sql"$q AND (r.is_template = 1) = $yes" }
     if f.fork_of is .Some(id) { q = sql"$q AND r.fork_of = $id" }
     q
 }

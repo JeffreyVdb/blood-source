@@ -1,0 +1,373 @@
+/// Repositories to begin others with: what the file `.forgejo/template` or `.gitea/template` says, and filling in the names
+/// of the new repository. Only text here, no Git and no database. It comes from whoever can push to the template, so every
+/// step is bounded.
+///
+/// The format is Gitea's, from its documentation, and what both servers make of names was tried out.
+namespace bs.starters
+
+/// Where the file can be. The first one that is there counts, and the new repository gets neither.
+pub const PLANS: [str; 2] = [".forgejo/template", ".gitea/template"]
+
+/// The most bytes in the file.
+pub const MOST_IN_PLAN: u64 = 65_536
+/// The most patterns in it, and the longest one.
+pub const MOST_PATTERNS: u64 = 100
+priv const MOST_IN_PATTERN: u64 = 255
+/// So many patterns can come out of one with `{a,b}` in it.
+priv const MOST_ALTERNATIVES: u64 = 32
+
+/// Which files the names are filled in, and which the new repository does not get.
+@derive(Eq, Show)
+pub struct Plan {
+    priv fill: Vec<Pattern>,
+    priv leave_out: Vec<Pattern>,
+}
+
+/// Why the file cannot be read. Nothing is guessed: files would keep their variables, and nobody would know why.
+@derive(Copy, Eq, Show)
+pub enum BadPlan {
+    /// The number of the line, from 1.
+    Line(u64),
+    TooManyPatterns,
+}
+
+/// Lines with patterns. Those before a heading, or after `[expand]`, are for filling in, and those after `[exclude]` for
+/// leaving out.
+pub fn plan_of(text: str) -> Plan fails { BadPlan } {
+    let plan = Plan { fill: [], leave_out: [] }
+    let is_out = false
+    let number: u64 = 0
+    let count: u64 = 0
+    for raw in text.lines() {
+        number += 1
+        let line = raw.trim()
+        if line == "" || line.starts_with("#") { continue }
+        if line == "[expand]" { is_out = false; continue }
+        if line == "[exclude]" { is_out = true; continue }
+        count += 1
+        if count > MOST_PATTERNS { fail .TooManyPatterns }
+        let found = patterns_of(line) ?? fail BadPlan.Line(number)
+        for p in found { if is_out { plan.leave_out.push(p.clone()) } else { plan.fill.push(p.clone()) } }
+    }
+    plan
+}
+
+pub fn Plan.fills(p: Plan, path: str) -> bool {
+    let text = letters(path)
+    p.fill.any({ one => one.fits(text) })
+}
+
+pub fn Plan.leaves_out(p: Plan, path: str) -> bool {
+    let text = letters(path)
+    p.leave_out.any({ one => one.fits(text) })
+}
+
+/// Whether there is nothing to do for any file.
+pub fn Plan.is_empty(p: Plan) -> bool { p.fill.is_empty() && p.leave_out.is_empty() }
+
+/// One step of a pattern.
+@derive(Eq, Show)
+priv enum Step {
+    Letter(u32),
+    /// `?`: any one, but no `/`.
+    One,
+    /// `*`: any number of them, but no `/`.
+    Some,
+    /// `**`: anything.
+    All,
+    /// `[a-z]` or `[!a-z]`: from and to.
+    Of { ranges: Vec<(u32, u32)>, is_not: bool },
+}
+
+@derive(Eq, Show)
+priv struct Pattern { steps: Vec<Step> }
+
+priv fn letters(text: str) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for c in text.chars() { out.push(c + 0) }
+    out
+}
+
+/// `None` if the line is no pattern. `{a,b}` becomes several.
+priv fn patterns_of(line: str) -> Option<Vec<Pattern>> {
+    if line.len() > MOST_IN_PATTERN { return .None }
+    let out: Vec<Pattern> = []
+    for one in alternatives(letters(line))? { out.push(pattern(one)?) }
+    .Some(out)
+}
+
+/// The texts that `{a,b}` stands for, from the inside out.
+priv fn alternatives(text: [u32]) -> Option<Vec<Vec<u32>>> {
+    let done: Vec<Vec<u32>> = []
+    let open: Vec<Vec<u32>> = [text.to_vec()]
+    while !open.is_empty() {
+        let now = open.pop() ?? []
+        if done.len() + open.len() >= MOST_ALTERNATIVES { return .None }
+        let .Some((from, to)) = inner_braces(now)? else { done.push(now); continue }
+        let start = from + 1
+        for i in from + 1..to + 1 {
+            if i < to && !(now[i] == ',' && !is_escaped(now, i)) { continue }
+            let next: Vec<u32> = []
+            for c in now[0..from] { next.push(c) }
+            for c in now[start..i] { next.push(c) }
+            for c in now[to + 1..now.len()] { next.push(c) }
+            open.push(next)
+            start = i + 1
+        }
+    }
+    .Some(done)
+}
+
+/// The first `}` and the last `{` before it. `None` around it if one of them is alone.
+priv fn inner_braces(text: [u32]) -> Option<Option<(u64, u64)>> {
+    let from: Option<u64> = .None
+    for i in 0..text.len() {
+        if is_escaped(text, i) { continue }
+        if text[i] == '{' { from = .Some(i) }
+        if text[i] == '}' { return .Some(.Some((from?, i))) }
+    }
+    if from is .Some(_) { .None } else { .Some(.None) }
+}
+
+/// Whether an odd number of `\` stands before it.
+priv fn is_escaped(text: [u32], at: u64) -> bool {
+    let i = at
+    while i > 0 && text[i - 1] == '\\' { i -= 1 }
+    (at - i) % 2 == 1
+}
+
+priv fn pattern(text: [u32]) -> Option<Pattern> {
+    let steps: Vec<Step> = []
+    let i: u64 = 0
+    while i < text.len() {
+        let c = text[i]
+        i += 1
+        if c == '\\' {
+            if i == text.len() { return .None }
+            steps.push(.Letter(text[i]))
+            i += 1
+        } else if c == '?' {
+            steps.push(.One)
+        } else if c == '*' {
+            let is_all = false
+            while i < text.len() && text[i] == '*' { is_all = true; i += 1 }
+            steps.push(if is_all { .All } else { .Some })
+        } else if c == '[' {
+            let ranges: Vec<(u32, u32)> = []
+            let is_not = i < text.len() && (text[i] == '!' || text[i] == '^')
+            if is_not { i += 1 }
+            loop {
+                if i >= text.len() { return .None }
+                let low = text[i]
+                i += 1
+                if low == ']' { break }
+                if low == '\\' {
+                    if i >= text.len() { return .None }
+                    low = text[i]
+                    i += 1
+                }
+                let high = low
+                if i + 1 < text.len() && text[i] == '-' && text[i + 1] != ']' {
+                    high = text[i + 1]
+                    i += 2
+                }
+                if high < low { return .None }
+                ranges.push((low, high))
+            }
+            if ranges.is_empty() { return .None }
+            steps.push(.Of { ranges, is_not })
+        } else { steps.push(.Letter(c)) }
+    }
+    if steps.is_empty() { .None } else { .Some(Pattern { steps }) }
+}
+
+/// Whether the whole text is as the pattern says. At most as many steps as both lengths multiplied.
+priv fn Pattern.fits(p: Pattern, text: [u32]) -> bool {
+    let n = p.steps.len()
+    let now: Vec<bool> = Vec.filled<bool>(n + 1, false)
+    now[0] = true
+    p.pass_stars(mut now)
+    for c in text {
+        let next: Vec<bool> = Vec.filled<bool>(n + 1, false)
+        let is_any = false
+        for i in 0..n {
+            if !now[i] { continue }
+            let (goes_on, stays) = match p.steps[i] {
+                .Letter(l) => (l == c, false),
+                .One => (c != '/', false),
+                .Some => (false, c != '/'),
+                .All => (false, true),
+                .Of { ranges, is_not } => (c != '/' && ranges.any({ r => c >= r.0 && c <= r.1 }) != is_not, false),
+            }
+            if goes_on { next[i + 1] = true; is_any = true }
+            if stays { next[i] = true; is_any = true }
+        }
+        if !is_any { return false }
+        p.pass_stars(mut next)
+        now = next
+    }
+    now[n]
+}
+
+/// Stars can stand for nothing.
+priv fn Pattern.pass_stars(p: Pattern, mut at: Vec<bool>) {
+    for i in 0..p.steps.len() { if at[i] && p.steps[i] is .Some | .All { at[i + 1] = true } }
+}
+
+/// One of the two repositories, as the variables have it.
+@derive(Eq, Show)
+pub struct Names {
+    pub owner: str,
+    pub name: str,
+    pub description: str,
+    /// Where it is cloned from.
+    pub https_url: str,
+    pub ssh_url: str,
+}
+
+/// What stands for each variable.
+pub struct Values { priv of: Map<str, str> }
+
+/// All variables, and with each ending that they can have. The day is that of `at`, in milliseconds since 1970, in UTC.
+pub fn values(new: Names, template: Names, at: i64) -> Values {
+    let v = Values { of: Map.new() }
+    let day = std.time.civil_from_days(at / 86_400_000)
+    v.of.insert("YEAR", "${day.year}")
+    v.of.insert("MONTH", two(day.month.to_i64()))
+    v.of.insert("DAY", two(day.day.to_i64()))
+    v.add_forms("MONTH_ENGLISH", MONTHS[(day.month.to_u64() + 11) % 12])
+    for (word, n) in [("REPO", new.clone()), ("TEMPLATE", template.clone())] {
+        v.add_forms("${word}_NAME", n.name)
+        v.add_forms("${word}_OWNER", n.owner)
+        v.of.insert("${word}_DESCRIPTION", n.description.clone())
+        v.of.insert("${word}_LINK", "/${n.owner}/${n.name}")
+        v.of.insert("${word}_HTTPS_URL", n.https_url.clone())
+        v.of.insert("${word}_SSH_URL", n.ssh_url.clone())
+    }
+    v
+}
+
+priv const MONTHS: [str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+
+priv fn two(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+priv fn Values.add_forms(mut v: Values, word: str, text: str) {
+    v.of.insert(word.clone(), text.clone())
+    v.of.insert("${word}_SNAKE", with_marks(text, "_"))
+    v.of.insert("${word}_KEBAB", with_marks(text, "-"))
+    v.of.insert("${word}_CAMEL", run_together(text, false))
+    v.of.insert("${word}_PASCAL", run_together(text, true))
+    v.of.insert("${word}_LOWER", std.text.ascii_lower_str(text))
+    v.of.insert("${word}_UPPER", std.text.ascii_upper_str(text))
+    v.of.insert("${word}_TITLE", title(text))
+}
+
+priv fn is_upper(c: u8) -> bool { c >= 'A' && c <= 'Z' }
+priv fn is_lower(c: u8) -> bool { c >= 'a' && c <= 'z' }
+priv fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+priv fn is_letter(c: u8) -> bool { is_upper(c) || is_lower(c) }
+
+/// Whether a new word begins at `i`, although no mark says so: `goTool`, `APIKey`, `v2Beta` and `foo1bar`.
+priv fn begins(t: str, i: u64) -> bool {
+    if i == 0 { return false }
+    let (before, c) = (t.byte(i - 1), t.byte(i))
+    let next: u8 = if i + 1 < t.len() { t.byte(i + 1) } else { 0 }
+    if is_upper(c) { return is_lower(before) || is_digit(before) || (is_upper(before) && is_lower(next)) }
+    is_digit(c) && is_letter(before) && is_lower(next)
+}
+
+/// `go_sdk`
+priv fn with_marks(text: str, mark: str) -> str {
+    let out = ""
+    let t = std.text.ascii_lower_str(text)
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if c == '-' || c == '_' || c == ' ' { out.push(mark); continue }
+        if begins(text, i) { out.push(mark) }
+        // slice: the names of accounts and repositories are ASCII, and months too
+        out.push(t[i..i + 1])
+    }
+    out
+}
+
+/// `goSdk`, and `GoSdk` if `is_pascal`. A word without small letters is written as a word, and what is a dot stays one.
+priv fn run_together(text: str, is_pascal: bool) -> str {
+    let out = ""
+    for part in text.replace("-", "_").replace(" ", "_").split("_") {
+        if part == "" { continue }
+        let word = part.clone()
+        let has_small = false
+        for i in 0..word.len() { if is_lower(word.byte(i)) { has_small = true } }
+        if !has_small { word = std.text.ascii_lower_str(word) }
+        if is_pascal || out != "" { out.push(with_first(word, 1, true)); continue }
+        // Of `HTTPServer` all but the last capital belong to the first word.
+        let capitals: u64 = 0
+        while capitals < word.len() && is_upper(word.byte(capitals)) { capitals += 1 }
+        out.push(with_first(word, if capitals > 1 { capitals - 1 } else { 1 }, false))
+    }
+    out
+}
+
+/// The word with its first `n` letters as capitals or as small ones.
+priv fn with_first(word: str, n: u64, is_upper: bool) -> str {
+    // slice: only called for ASCII, with at most its length
+    let (first, rest) = (word[0..n].clone(), word[n..word.len()].clone())
+    "${if is_upper { std.text.ascii_upper_str(first) } else { std.text.ascii_lower_str(first) }}$rest"
+}
+
+/// `Go-Sdk`
+priv fn title(text: str) -> str {
+    let out = ""
+    let is_first = true
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        // slice: only called for ASCII
+        let letter = text[i..i + 1].clone()
+        out.push(if is_first { std.text.ascii_upper_str(letter) } else { std.text.ascii_lower_str(letter) })
+        if is_letter(c) { is_first = false }
+        if c == '-' || c == ' ' { is_first = true }
+    }
+    out
+}
+
+/// The text with everything filled in. A name that is no variable stays as it is, and so does one after `$$`, without the
+/// first `$`. `None` if it would have more than `most` bytes.
+pub fn fill(text: [u8], v: Values, most: u64) -> Option<Vec<u8>> {
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < text.len() {
+        let next = std.bytes.find_byte(text, i, text.len(), '$')
+        out.push_bytes(text[i..next])
+        i = next
+        if i < text.len() {
+            // Behind another `$` it is meant as it stands.
+            let is_meant = i + 1 < text.len() && text[i + 1] == '$'
+            let from = if is_meant { i + 1 } else { i }
+            match variable_at(text, from, v) {
+                .Some((value, end)) => {
+                    if is_meant { out.push_bytes(text[from..end]) } else { out.push_str(value) }
+                    i = end
+                },
+                .None => {
+                    out.push_byte('$')
+                    i += 1
+                },
+            }
+        }
+        if out.len() > most { return .None }
+    }
+    .Some(out.into_vec())
+}
+
+/// The value of the variable whose `$` is at `at`, and where it ends.
+priv fn variable_at(text: [u8], at: u64, v: Values) -> Option<(str, u64)> {
+    let has_brace = at + 1 < text.len() && text[at + 1] == '{'
+    let from = if has_brace { at + 2 } else { at + 1 }
+    let end = from
+    // No name is longer.
+    while end < text.len() && end - from < 64 && (is_letter(text[end]) || is_digit(text[end]) || text[end] == '_') { end += 1 }
+    if end == from { return .None }
+    let value = v.of.lookup(std.text.from_utf8_lossy(text[from..end]))?
+    if !has_brace { return .Some((value.clone(), end)) }
+    if end < text.len() && text[end] == '}' { .Some((value.clone(), end + 1)) } else { .None }
+}

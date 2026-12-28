@@ -1117,6 +1117,11 @@ msgctxt "explore.archived"
 msgid "Archived"
 msgstr ""
 
+#. In the menu explore.show: repositories from which others can be made.
+msgctxt "explore.templates"
+msgid "Templates"
+msgstr ""
+
 #. In the menu explore.show: only people, no agents.
 msgctxt "explore.onlyPeople"
 msgid "People"
@@ -1544,6 +1549,59 @@ msgstr ""
 #. On the button that sends the form. A verb.
 msgctxt "new-repository.create"
 msgid "Create repository"
+msgstr ""
+
+#. Above the form. <template/> is a link to it.
+msgctxt "from-template.about"
+msgid "It begins with what is in the template <template/>, and is on its own after that."
+msgstr ""
+
+#. When nothing is ticked in from-template.whatToCopy.
+msgctxt "from-template.chooseSomething"
+msgid "Choose at least one thing to copy."
+msgstr ""
+
+#. Instead of the choice who can see it.
+msgctxt "from-template.onlyPrivate"
+msgid "It will be private, and stay so. The template is private, and you can’t write to it."
+msgstr ""
+
+#. Above the ticks for the parts of a template.
+msgctxt "from-template.whatToCopy"
+msgid "What to copy"
+msgstr ""
+
+msgctxt "from-template.files"
+msgid "Files"
+msgstr ""
+
+msgctxt "from-template.filesHint"
+msgid "Those of the default branch, as one new commit of yours. The history stays behind."
+msgstr ""
+
+msgctxt "from-template.labels"
+msgid "Labels"
+msgstr ""
+
+msgctxt "from-template.rules"
+msgid "Rules for branches"
+msgstr ""
+
+msgctxt "from-template.rulesHint"
+msgid "With another owner, nobody is listed in them, so those who may do more have to be added again."
+msgstr ""
+
+msgctxt "from-template.webhooks"
+msgid "Webhooks"
+msgstr ""
+
+msgctxt "from-template.webhooksHint"
+msgid "Without their secrets. Those that had one are switched off until you enter a new one."
+msgstr ""
+
+#. Below the ticks.
+msgctxt "from-template.never"
+msgid "Issues, collaborators, secrets, variables and other settings are never copied."
 msgstr ""
 
 msgctxt "new-organisation.lead"
@@ -2473,7 +2531,7 @@ msgid "This branch has commits that the original does not have, so it cannot be 
 msgstr ""
 
 msgctxt "errors.fork-stays-private"
-msgid "This repository has commits of a private one, so it can never be public."
+msgid "This repository has content of a private one, so it can never be public."
 msgstr ""
 
 msgctxt "errors.higher-role"
@@ -2606,6 +2664,36 @@ msgstr ""
 #. {most} is a number.
 msgctxt "errors.too-many.times"
 msgid "One account can have at most {most} entries of time on an issue."
+msgstr ""
+
+msgctxt "errors.too-many.template-files"
+msgid "The template fills in or leaves out more than {most} files, or has too many to look through."
+msgstr ""
+
+msgctxt "errors.too-many.template-patterns"
+msgid "The file of the template with the patterns can have at most {most} of them."
+msgstr ""
+
+msgctxt "errors.not-a-template"
+msgid "This repository is no template any more."
+msgstr ""
+
+msgctxt "errors.nothing-to-copy"
+msgid "Choose at least one thing to copy."
+msgstr ""
+
+msgctxt "errors.template-file-long"
+msgid "{path} in the template has more than {most} bytes, and that is too long to fill in names."
+msgstr ""
+
+#. {line} is a number.
+msgctxt "errors.template-line"
+msgid "Line {line} of the file .forgejo/template or .gitea/template is no pattern for files."
+msgstr ""
+
+#. {path} is a file.
+msgctxt "errors.template-path"
+msgid "With the names filled in, {path} is no possible path, or there is a file already."
 msgstr ""
 
 msgctxt "errors.method-not-allowed"
@@ -3126,6 +3214,11 @@ msgctxt "repository.archived"
 msgid "Archived: read only"
 msgstr ""
 
+#. A small label beside the name of a repository. Others can be made from it.
+msgctxt "repository.template"
+msgid "Template"
+msgstr ""
+
 #. On a button, in the list of commands, and the title of the search that it opens. “Go” is a verb: do it.
 msgctxt "repository.goToFile"
 msgid "Go to file"
@@ -3374,6 +3467,11 @@ msgstr[1] ""
 #. On the button that shows the address of a repository for Git. A verb, as in “git clone”.
 msgctxt "source.clone"
 msgid "Clone"
+msgstr ""
+
+#. A button that leads to a form. A verb.
+msgctxt "source.useTemplate"
+msgid "Use this template"
 msgstr ""
 
 #. The name of a link for screen readers. {names} is the identifier of a licence, such as MIT.
@@ -6773,6 +6871,30 @@ msgstr ""
 #. Below a list of branches.
 msgctxt "repository-settings.defaultBranchHint"
 msgid "What people see first, and what a clone checks out."
+msgstr ""
+
+#. Heading.
+msgctxt "repository-settings.template"
+msgid "Template"
+msgstr ""
+
+msgctxt "repository-settings.templateAbout"
+msgid "People who can read a template can make new repositories with what is in it."
+msgstr ""
+
+#. Instead of repository-settings.templateAbout when it is one. <link> goes to the form.
+msgctxt "repository-settings.templateIs"
+msgid "People who can read this template can make new repositories with what is in it. <link>Make one now</link>"
+msgstr ""
+
+#. Beside a tick.
+msgctxt "repository-settings.isTemplate"
+msgid "This repository is a template"
+msgstr ""
+
+#. <file/> is the name of a file.
+msgctxt "repository-settings.isTemplateHint"
+msgid "The file <file/> in it says in which files names such as $REPO_NAME are filled in."
 msgstr ""
 
 #. Heading above a field with the name of the repository.

@@ -190,6 +190,9 @@ function Name(props: { repo: Repo }) {
       <Show when={props.repo.private}>
         <span class="label">{t.isPrivate}</span>
       </Show>
+      <Show when={props.repo.template}>
+        <span class="label">{t.template}</span>
+      </Show>
       <Show when={props.repo.archived}>
         <span class="label">{t.archived}</span>
       </Show>

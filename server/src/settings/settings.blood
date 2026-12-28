@@ -100,6 +100,8 @@ pub struct Summary {
     pub tracker: Option<Tracker>,
     /// Whether workflows run. `bs.actions` turns that on and off, because more has to happen with it.
     pub has_actions: bool,
+    /// Whether others can be made from it.
+    pub is_template: bool = false,
     pub open_issues: i64,
     pub open_merge_requests: i64,
     pub branches: i64,
@@ -183,6 +185,7 @@ pub fn summary(id: i64) -> Summary needs { sql.Db, std.sys.Clock } fails { bs.wo
     let open = sql"SELECT count(*) FROM issues WHERE repository_id = $id AND deleted_at IS NULL AND closed_at IS NULL"
     Summary {
         repository: id, settings, tracker: tracker_of(id)?, has_actions: bs.work.number(sql"SELECT count(*) FROM repositories WHERE id = $id AND has_actions = 1")? > 0,
+        is_template: bs.work.number(sql"SELECT count(*) FROM repositories WHERE id = $id AND is_template = 1")? > 0,
         open_issues: if settings.has_issues { bs.work.number(sql"$open AND is_merge = 0")? } else { 0 },
         open_merge_requests: if settings.has_merge_requests { bs.work.number(sql"$open AND is_merge = 1")? } else { 0 },
         // Names that begin with it, as a range, so that the index is enough.

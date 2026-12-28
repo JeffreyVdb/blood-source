@@ -87,6 +87,9 @@ const EVERYWHERE = [
   [undefined, "/lighthouse"],
   ["finn", `/${LONG}`],
   ["finn", "/repo/create"],
+  ["finn", "/lighthouse/lamp/generate"],
+  ["gil", "/lighthouse/lamp/generate"],
+  [undefined, "/lighthouse/lamp/generate"],
   ["finn", "/org/create"],
   [undefined, "/repo/create"],
   ["finn", "/org/lighthouse/settings"],
@@ -374,6 +377,55 @@ describe("heat map", { concurrency: 4 }, () => {
 });
 
 describe("making", { concurrency: 4 }, () => {
+  inPage(
+    "makes one from a template, with what is chosen",
+    { who: "gil" },
+    async (page) => {
+      await visit(page, "/lighthouse/lamp");
+      await page.getByRole("link", { name: "Use this template" }).click();
+      await page.waitForURL("**/lighthouse/lamp/generate");
+      const make = page.getByRole("button", { name: "Create repository" });
+      await page.getByLabel("Name", { exact: true }).fill("lantern-copy");
+      await page.getByText("It will be gil/lantern-copy.").waitFor();
+      // Gil only reads the template, so what its administrators see is not offered.
+      assert.equal(await page.getByText("Webhooks").count(), 0);
+      await page.getByLabel("Files").uncheck();
+      await make.click();
+      await page.getByText("Choose at least one thing to copy.").waitFor();
+      await page.getByLabel("Files").check();
+      await page.getByLabel("Labels").check();
+      await checkAxe(page);
+      await make.click();
+      await page.waitForURL("**/gil/lantern-copy");
+      await page.getByText("Initial commit").first().waitFor();
+      const own = "/api/v1/repos/gil/lantern-copy";
+      const made = JSON.parse((await api(page, "gil", "GET", own)).text);
+      assert.deepEqual([made.private, made.template], [true, false]);
+      const labels = await api(page, "gil", "GET", `${own}/labels`);
+      assert.deepEqual(
+        JSON.parse(labels.text).map((label) => label.name),
+        ["bulb"],
+      );
+      // Now this one is a template too, until somebody says no.
+      await visit(page, "/gil/lantern-copy/settings");
+      const tick = page.getByLabel("This repository is a template");
+      const section = page.locator("form", { has: tick });
+      await tick.check();
+      await section.getByRole("button", { name: "Save" }).click();
+      await page.getByRole("link", { name: "Make one now" }).click();
+      await page.getByLabel("Rules for branches").waitFor();
+      await visit(page, "/explore/repos?show=templates");
+      await page.getByRole("link", { name: "gil/lantern-copy" }).waitFor();
+      await visit(page, "/gil/lantern-copy/settings");
+      await tick.uncheck();
+      await section.getByRole("button", { name: "Save" }).click();
+      await page
+        .getByRole("link", { name: "Make one now" })
+        .waitFor({ state: "detached" });
+      const again = JSON.parse((await api(page, "gil", "GET", own)).text);
+      assert.equal(again.template, false);
+    },
+  );
   inPage(
     "makes a repository, says first whether the name can be had, and sees the first push",
     { who: "finn" },

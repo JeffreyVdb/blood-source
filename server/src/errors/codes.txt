@@ -155,7 +155,7 @@ fields-contradict {"one":"apply_to_admins","other":"block_admin_merge_override"}
 file-exists {} There is a file of this name already. To change it, use PUT and send its sha.
 file-too-large {} The file is too large for JSON, where it can have at most 6,000,000 bytes. Get it from /raw/ instead of /contents/ or /git/blobs/.
 fork-diverged {} This branch has commits that the original does not have, so it cannot be fast-forwarded. Merge the two with Git and push.
-fork-stays-private {} This repository has commits of a private one, so it can never be public.
+fork-stays-private {} This repository has content of a private one, so it can never be public.
 head-not-followed {} The merge request does not follow its branch at the moment, because of who may read the two repositories.
 head-private {} The branch is in a private repository, and more people can read this one. Somebody who may write to the branch has to agree that they see its commits.
 head-stays-private {} The branch is in a fork of a private repository, so its commits cannot go to one that is public.
@@ -211,6 +211,7 @@ no-base-branch {} There is no such branch to merge into.
 no-checks {} Checks have to pass first, and there are none yet.
 no-common-history {} The two commits have no common history.
 no-ephemeral-runners {} Blood Source has no runners for one job only. Leave ephemeral out.
+no-git-hooks {} Git hooks run commands on the server, so they cannot be copied. Leave git_hooks out.
 no-head-branch {} There is no such branch to merge.
 no-labels {} There are no labels yet. Leave issue_labels out.
 no-licence-templates {} Blood Source has no templates for licences and .gitignore files. Leave them out and add the files afterwards.
@@ -246,11 +247,11 @@ no-sudo {} Acting for others with sudo is not possible here. Use a token of that
 no-team-repositories {} Only the owners of an organisation can give a repository to its teams. Leave the teams out.
 no-team-reviewers {} Teams cannot be asked for a review here. Name the people instead.
 no-teams-here {} Only organisations have teams.
-no-template-repositories {} There are no template repositories. Leave template out.
 no-workflow {} There is no such workflow at this place.
 not-a-file {} This is a directory or a submodule, or a part of the path is a file.
 not-a-fork {} This repository is not a fork, or you may not see the original.
 not-a-related-fork {} Only a branch of this repository or of a fork of it can be merged here.
+not-a-template {} This repository is no template. Somebody who administers it can make it one.
 not-assignable {} Only somebody who may write to the repository can be assigned.
 not-base64 {} The content has to be base64.
 not-by-hand {} This workflow cannot be started by hand, because it has no workflow_dispatch. Add that below "on" to allow it.
@@ -278,9 +279,9 @@ not-there-yet {"what":"merge-requests"} Blood Source does not have merge request
 not-there-yet {"what":"packages"} Blood Source does not have packages yet. Leave the field out.
 not-there-yet {"what":"projects"} Blood Source does not have projects yet. Leave the field out.
 not-there-yet {"what":"releases"} Blood Source does not have releases yet. Leave the field out.
-not-there-yet {"what":"templates"} Blood Source does not have templates yet. Leave the field out.
 not-there-yet {"what":"wiki"} Blood Source does not have a wiki yet. Leave the field out.
 nothing-changed {} The files are like this already, so there is nothing to commit.
+nothing-to-copy {} Say what to take from the template: its files, labels, webhooks or rules for branches.
 nothing-to-merge {} The base branch has all of these changes already.
 nul-in-message {} A message cannot hold a NUL.
 nul-in-text {} A text cannot hold a NUL.
@@ -355,6 +356,9 @@ tag-in-the-way {} Another tag is in the way. If one is called "fix", no other ca
 team-name-taken {} The organisation has a team with this name already.
 team-of-role {} Owners, writers and readers are roles of the organisation. Only who has them can be changed.
 team-right {} A team can give read or write for each part of a repository. Administration is for owners and for people invited to the repository.
+template-file-long {"path":"a/b","most":100} a/b has more than 100 bytes, and that is too long to fill in names.
+template-line {"line":3} Line 3 of the file .forgejo/template or .gitea/template is no pattern for files.
+template-path {"path":"a/b"} With the names filled in, a/b is no possible path, or there is a file already.
 text-too-long {"field":"body","most":255} The text is longer than 255 bytes.
 text-too-long {"field":"description","most":255} The description is longer than 255 bytes.
 text-too-long {"field":"line-comment","most":255} The comment is longer than 255 bytes.
@@ -396,6 +400,8 @@ too-many {"what":"runners","most":50} There can be at most 50 runners in one pla
 too-many {"what":"secrets","most":50} There can be at most 50 secrets in one place.
 too-many {"what":"ssh-keys","most":50} There can be at most 50 SSH keys.
 too-many {"what":"teams","most":50} There can be at most 50 teams.
+too-many {"what":"template-files","most":50} There can be at most 50 files to look through or to fill in in the template.
+too-many {"what":"template-patterns","most":50} There can be at most 50 patterns in the file of the template.
 too-many {"what":"times","most":50} There can be at most 50 entries of one account on one issue.
 too-many {"what":"variables","most":50} There can be at most 50 variables in one place.
 too-many {"what":"waiting-runners","most":50} There can be at most 50 machines that wait to become runners.

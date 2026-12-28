@@ -154,6 +154,9 @@ pub shareable service VersionControl {
     /// Copies all branches and tags into the empty repository `into`, which nobody uses yet, and answers
     /// them. The caller syncs all of it.
     fn copy_all(from: Repository, into: Repository) -> AllRefs fails { Error };
+    /// Makes the first commit of the empty repository `into`, which nobody uses yet: the files of `commit` in `from` with these
+    /// edits, and nothing of its history. `branch` leads to it. The caller syncs all of `into`.
+    fn begin_from(from: Repository, commit: ObjectId, into: Repository, branch: RefName, new: NewCommit) -> ObjectId fails { Error, EditProblem };
     /// Copies what `branch` leads to. Durable, but no ref leads to it. `NotFound` if `commit` is not in it.
     fn copy_branch(from: Repository, into: Repository, branch: RefName, commit: ObjectId) fails { Error };
     /// How many commits only `mine` has, and how many only `theirs`, which is in another repository.
@@ -372,6 +375,9 @@ pub layer Git: VersionControl needs { Machine, std.sys.Clock } {
     fn is_ancestor(repo: Repository, old: ObjectId, new: ObjectId) -> bool fails { Error } { in_room(repo, { r => try leads_to(r, old, new) })? }
     fn contains_commit(repo: Repository, new: ObjectId, old: ObjectId) -> bool fails { Error } { in_room(repo, { r => try both_lead_to(r, old, new) })? }
     fn copy_all(from: Repository, into: Repository) -> AllRefs fails { Error } { copy_everything(from, into)? }
+    fn begin_from(from: Repository, commit: ObjectId, into: Repository, branch: RefName, new: NewCommit) -> ObjectId fails { Error, EditProblem } {
+        write_beginning(from, commit, into, branch, new)?
+    }
     fn copy_branch(from: Repository, into: Repository, branch: RefName, commit: ObjectId) fails { Error } { require_held(into)?; copy_branch(from, into, branch, commit)? }
     fn distance(repo: Repository, mine: ObjectId, other: Repository, theirs: ObjectId) -> AheadBehind fails { Error } { in_room(repo, { r => try distance_between(r, mine, other, theirs) })? }
     fn changed_paths(repo: Repository, old: Option<ObjectId>, new: ObjectId) -> Vec<str> fails { Error } { in_room(repo, { r => try paths_between(r, old, new) })? }

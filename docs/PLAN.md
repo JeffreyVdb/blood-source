@@ -80,7 +80,7 @@ Every phase ends with a working program, its tests, and up-to-date documentation
    **3b. First impression.** Done on 2026-12-27; see [what it decided](#decided-in-phase-3b). The README as a shop window, installation in one step, and a fair benchmark against Forgejo and Gitea (see below). Runs beside phase 4, because it touches other files.
 4. **Issues and merge requests.** Done on 2026-12-27; see [what it decided](#decided-in-phase-4). Issues, labels, milestones, assignees, comments, Kanban board with drag and keyboard. Merge requests with reviews, line comments, merge methods, conflicts, checks and protected branches. The Forgejo API that T3 Code, `fj` and `gt` need, with tests that run the real command lines. Webhooks. Forks, and merge requests from them. The settings marked 4 in [SETTINGS.md](SETTINGS.md).
    **Then it is deployed, and the project moves onto itself.** GitHub becomes a mirror. Later phases are pushed to Blood Source. **Phases 4b and 5 then run side by side**, so that the project can soon run its own CI (asked for by the user on 2026-12-27).
-   **4b. Large files and full settings.** Git LFS and fast clones (see below). Everything in [SETTINGS.md](SETTINGS.md) that is marked 4b: deploy keys, mirrors, tag protection, releases with assets, wiki, templates, topics, stars and notifications, chat webhooks. It is built after the first deployment. Then `blood-source import` for [moving from Forgejo or Gitea](#moving-from-forgejo-or-gitea), which each later phase extends.
+   **4b. Large files and full settings.** Git LFS and fast clones (see below). Everything in [SETTINGS.md](SETTINGS.md) that is marked 4b: deploy keys, mirrors, tag protection, releases with assets, wiki, templates (done), topics, stars and notifications, chat webhooks. It is built after the first deployment. Then `blood-source import` for [moving from Forgejo or Gitea](#moving-from-forgejo-or-gitea), which each later phase extends.
 5. **Actions and runner.** Workflow parser, expressions, scheduler, runner in rootless containers, `uses:` actions, matrices, services, secrets, artifacts, caches, re-runs, cancelling, statuses as checks. Approval for outside contributors. Also the first part of easy runners: adding one with one command, and finding machines through Tailscale. **It ends with a live test:** a real machine beside the deployed server is found through Tailscale, becomes a runner, and runs this project's own workflow for x86-64.
    **5b. Speed and memory.** After 4b and 5, before 6 (asked for by the user on 2026-12-28). Everything in [BENCHMARK.md](BENCHMARK.md) where Blood Source is behind: the first visit in a browser, pages that nothing was kept for, memory under load and idle, pushes, and what travels. Goal: ahead of both others wherever that is possible without weakening durability, security or what a page shows; where it is not, say why with a measurement.
 6. **Logs, easy runners, agents.** Log store, live streaming, search in logs, failed-step summaries, `blood-source` commands made for agents, and whatever the live test of phase 5 showed to be missing for runners. The project's own CI moves over for good: a job leaves GitHub once it has passed on both for a while, and arm64 stays there until a runner with that architecture exists. From the [benchmark](BENCHMARK.md) of phase 3b, where we were behind: the API gives a part of a file and a whole comparison in one answer, so that agents read far fewer tokens.
@@ -246,6 +246,13 @@ How the parts work together is in [ISSUES-AND-MERGE-REQUESTS.md](ISSUES-AND-MERG
 - **Taking away the lock of somebody else** needs the right to administer the repository.
 - **The limit of an owner** counts each file once, not what others bring with merge requests, and never refuses a fork. A file that counts already can always be uploaded again, by those who may read a repository that has it. Others are told what they would be told of a new file.
 - **Backups have format 4.** Older versions of Blood Source cannot restore them.
+
+*Templates.*
+- **What is documented counts, where the two servers do something else:** `$$NAME` keeps the text. [COMPATIBILITY.md](COMPATIBILITY.md#repositories-where-blood-source-differs-from-forgejo) lists what else is different.
+- **Copying asks for the right to see each part.** Readers do not see the webhooks and rules of a repository, so a template does not give them away.
+- **A webhook without its secret is switched off** and not sent unsigned.
+- **A mistake in the file refuses,** instead of making a repository in which variables are left over.
+- **It is not a fork.** Nothing says later where it came from, so a private template tells nobody about itself.
 
 *Large files, the pages.*
 - **An attachment is seen by whoever may read a text that uses it.** Its address alone gives nobody the file, unlike at servers where knowing it is enough. [ISSUES-AND-MERGE-REQUESTS.md](ISSUES-AND-MERGE-REQUESTS.md#files-at-issues-and-comments) has the rules.
@@ -578,6 +585,10 @@ From phase 4b:
 - Rules for branches name people and the three roles, not teams.
 - The settings of a repository do not show which teams have it. The API does (`repos/{owner}/{repo}/teams`), and so does the page of the team.
 - Labels for a repository and milestones belong to issues and merge requests alike, so whoever may write to one of the two changes them for both.
+
+*Templates*
+- Making a repository from a template runs in the request, as forking does. A client that gives up does not stop it, and then finds the repository when it looks.
+- Topics and an avatar will be copied when repositories have them.
 
 *Transfers*
 - Nobody is told of an offer. It waits at `/user/waiting` until there are notifications.

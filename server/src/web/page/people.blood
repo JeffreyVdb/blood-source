@@ -13,6 +13,7 @@ priv const ORGANISATION_SECTION: u32 = 7
 priv const ORGANISATION_HOOK: u32 = 8
 priv const ORGANISATION_DELIVERY: u32 = 9
 priv const ORGANISATION_TEAM: u32 = 10
+priv const GENERATE: u32 = 11
 
 pub fn routes() -> Vec<bs.web.Route> {
     [
@@ -20,6 +21,7 @@ pub fn routes() -> Vec<bs.web.Route> {
         bs.web.page.page_at("/explore/{section}", EXPLORE),
         bs.web.page.page_at("/{owner}", ACCOUNT),
         bs.web.page.page_at("/repo/create", NEW_REPOSITORY),
+        bs.web.page.page_at("/{owner}/{repo}/generate", GENERATE),
         bs.web.page.page_at("/org/create", NEW_ORGANISATION),
         bs.web.page.page_at("/org/{org}/settings", ORGANISATION),
         bs.web.page.page_at("/org/{org}/settings/{section}", ORGANISATION_SECTION),
@@ -35,6 +37,7 @@ pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { h
         EXPLORE => explore(mut call)?,
         ACCOUNT => account(mut call)?,
         NEW_REPOSITORY => new_repository(mut call)?,
+        GENERATE => from_template(mut call)?,
         NEW_ORGANISATION => {
             let _ = bs.web.signed_in(call)?
             bs.web.page.reply(mut call, bs.web.page.Name { page: "new-organisation" })?
@@ -213,6 +216,7 @@ priv fn explore(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Er
             "private" => { filter.is_private = .Some(true); "private" },
             "active" => { filter.is_archived = .Some(false); "active" },
             "archived" => { filter.is_archived = .Some(true); "archived" },
+            "templates" => { filter.is_template = .Some(true); "templates" },
             _ => "all",
         }
         let repositories = list_repositories(call, who, q, filter)?

@@ -73,6 +73,8 @@ def add(w, example):
     with ThreadPoolExecutor(4) as pool:
         for job in [pool.submit(lambda r=r: push(w, example, r[0], r[1], r[2], r[3], history(example, *r[4]))) for r in repos]:
             job.result()
+    w.ask("finn", "POST", "repos/lighthouse/lamp/labels", {"name": "bulb", "color": "#c08000"}, 201)
+    w.ask("finn", "PATCH", "repos/lighthouse/lamp", {"template": True})
     # The first team of the server, so its number is 10. `bo` reads and writes the issues of `foghorn`, and nothing else of it.
     team = w.ask("finn", "POST", "orgs/lighthouse/teams", {"name": "Watch", "description": "Hears when something is wrong", "units_map": {"repo.issues": "write", "repo.projects": "read"}}, 201)
     assert team["id"] == 10, team

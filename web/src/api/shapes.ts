@@ -13,6 +13,8 @@ export interface Repo {
   website: string;
   private: boolean;
   archived: boolean;
+  /** Others can be made from it. */
+  template: boolean;
   /** Nothing was pushed yet. */
   empty: boolean;
   default_branch: string;

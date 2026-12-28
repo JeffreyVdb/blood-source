@@ -1,5 +1,6 @@
 /** The answers about people, organisations and exploring. docs/WEB.md has the promise. */
 
+import type { OfRepo } from './shapes';
 import type { HooksView } from './shapes-hooks';
 import type { LabelCount } from './shapes-issues';
 
@@ -166,6 +167,17 @@ export interface NewRepositoryData {
   page: 'new-repository';
   owners: { name: string; full_name: string; kind: AccountKind }[];
   owner: string;
+}
+
+/** Making a repository from a template, which is `repo`. */
+export interface FromTemplateData extends OfRepo {
+  page: 'from-template';
+  owners: NewRepositoryData['owners'];
+  owner: string;
+  /** What of it one may take: `administered` is what only its administrators see. */
+  may: { files: boolean; labels: boolean; administered: boolean };
+  /** What comes from it can't be public. */
+  only_private: boolean;
 }
 
 export interface DeletedRepository {

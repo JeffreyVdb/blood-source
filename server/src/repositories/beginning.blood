@@ -1,0 +1,172 @@
+/// Repositories that begin with the files of another one, a template. They have one commit, and nothing of the history.
+/// docs/ISSUES-AND-MERGE-REQUESTS.md says what is copied and what never is.
+namespace bs.repositories
+
+/// The first commit of such a repository.
+@derive(Eq, Show)
+pub struct Start {
+    /// The branch of the template with the files.
+    pub branch: str,
+    /// What the new repository calls its branch.
+    pub new_branch: str,
+    pub new: bs.starters.Names,
+    pub template: bs.starters.Names,
+    /// Who makes it, now.
+    pub author: bs.vcs.Person,
+    /// Whether the files of Git LFS that it needs are wanted.
+    pub has_large_files: bool,
+}
+
+/// What came of it.
+@derive(Eq, Show)
+pub struct Begun {
+    /// `None` if the template has no files.
+    pub commit: Option<str>,
+    /// Its small files that may stand for large ones.
+    pub pointers: Vec<Vec<u8>>,
+    /// Bytes on disk.
+    pub size: i64 = 0,
+}
+
+/// Why nobody can begin with this template, until whoever looks after it changes something. The paths are in it, and whoever
+/// asks may read it.
+@derive(Eq, Show)
+pub enum Unusable {
+    /// The line of its file with patterns that is none.
+    BadLine { line: u64 },
+    /// It has more than this many patterns.
+    TooManyPatterns,
+    /// The file with patterns is too long, or a file is in which something should be filled in.
+    TooLong { path: str, most: u64 },
+    /// More files than one can look through, or fill in.
+    TooManyFiles { most: u64 },
+    /// With the names filled in, this is no path, or there is something already.
+    BadPath { path: str },
+}
+
+pub fn Unusable.code(u: Unusable) -> bs.errors.Code {
+    match u {
+        .BadLine { line } => .TemplateLine { line },
+        .TooManyPatterns => .TooMany { what: .TemplatePatterns, most: bs.starters.MOST_PATTERNS },
+        .TooLong { path, most } => .TemplateFileLong { path: bs.system.shortened(path, 200), most },
+        .TooManyFiles { most } => .TooMany { what: .TemplateFiles, most },
+        .BadPath { path } => .TemplatePath { path: bs.system.shortened(path, 200) },
+    }
+}
+
+/// So many files and directories are compared with the patterns.
+pub const MOST_LOOKED_AT: u64 = 100_000
+/// So many files are filled in or left out. Each means a run of Git.
+pub const MOST_CHANGED: u64 = 1000
+/// The longest file in which something is filled in, before and after.
+pub const MOST_FILLED_IN: u64 = 1_048_576
+/// All of them together.
+priv const MOST_AT_ONCE: u64 = 67_108_864
+
+priv fn begin_held(l: bs.store.Layout, from: str, key: str, format: bs.vcs.HashKind, s: Start) -> Begun
+needs { std.sys.Fs, std.sys.Clock, Git, bs.vcs.VersionControl, bs.ops.Disk } fails { CopyFailed, Unusable } {
+    let (source, target) = (there(l, from)?, there(l, key)?)
+    let old = bs.vcs.RefName.branch(s.branch) ?? fail CopyFailed.Broken { reason: "${bs.system.quoted(s.branch)} cannot be a branch." }
+    let new = bs.vcs.RefName.branch(s.new_branch) ?? fail CopyFailed.Broken { reason: "${bs.system.quoted(s.new_branch)} cannot be a branch." }
+    let held = hold_files(l)?
+    defer std.sys.Fs.close_quiet(move held)
+    require_room(l, source)?
+    let tip = bs.vcs.VersionControl.read_ref(source, old) catch { e => fail from_git(e) }
+    let edits: Vec<bs.vcs.Edit> = if tip is .Some(r) { edits_for(source, r.target, s)? } else { [] }
+    let fresh = std.path.join(l.tmp, "$key.git")
+    make_fresh(fresh, s.new_branch, format) catch { StorageFailed { reason } => fail CopyFailed.Broken { reason } }
+    // Nobody else knows of it. If the server dies, the next start clears `tmp`.
+    errdefer discard(fresh)
+    let begun = Begun { commit: .None, pointers: [] }
+    if tip is .Some(r) {
+        let first = bs.vcs.NewCommit { parent: .None, edits, author: s.author.clone(), committer: s.author.clone(), message: "Initial commit", signs: true }
+        let made = bs.vcs.VersionControl.begin_from(source, r.target, bs.vcs.Repository.at(fresh), new, first) catch {
+            bs.vcs.EditProblem.Exists { path } | bs.vcs.EditProblem.Missing { path } | bs.vcs.EditProblem.Changed { path }
+            | bs.vcs.EditProblem.NotAFile { path } | bs.vcs.EditProblem.BadPath { path } => fail Unusable.BadPath { path: path.lossy() },
+            bs.vcs.EditProblem.NothingChanged => fail CopyFailed.Broken { reason: "Git made no commit." },
+            e => fail from_git(e),
+        }
+        begun.commit = .Some(made.hex())
+        begun.size = (bs.vcs.VersionControl.count_objects(bs.vcs.Repository.at(fresh)) catch { e => fail from_git(e) }).bytes.to_i64()
+        if s.has_large_files { begun.pointers = pointers_in(bs.vcs.Repository.at(fresh))? }
+    }
+    finish_copy(l, fresh, target.dir)?
+    begun
+}
+
+/// All that could stand for a file in Git LFS. The new repository has nothing but its one commit, so nothing is found that is not in it.
+priv fn pointers_in(repo: bs.vcs.Repository) -> Vec<Vec<u8>> needs { bs.vcs.VersionControl } fails { CopyFailed } {
+    let files = bs.vcs.VersionControl.open_small(repo, bs.files.BEFORE_HASH) catch { e => fail from_git(e) }
+    defer bs.vcs.VersionControl.close_small(move files)
+    let out: Vec<Vec<u8>> = []
+    loop {
+        let .Some(some) = bs.vcs.VersionControl.read_small(mut files) catch { e => fail from_git(e) } else { return out }
+        for one in some { out.push(one.clone()) }
+    }
+}
+
+/// What the file with patterns changes. That file itself goes.
+priv fn edits_for(repo: bs.vcs.Repository, commit: bs.vcs.ObjectId, s: Start) -> Vec<bs.vcs.Edit> needs { bs.vcs.VersionControl, std.sys.Clock } fails { CopyFailed, Unusable } {
+    let out: Vec<bs.vcs.Edit> = []
+    let plan: Option<bs.starters.Plan> = .None
+    for name in bs.starters.PLANS {
+        let path = bs.vcs.TreePath.of(name) ?? continue
+        let .Some(there) = bs.vcs.VersionControl.find(repo, commit, path) catch { e => fail from_git(e) } else { continue }
+        if !(there.kind is .File | .Program) { continue }
+        out.push(.Delete { path, before: .None })
+        if plan is .Some(_) { continue }
+        let part = bs.vcs.VersionControl.read_file(repo, there.id, 0, bs.starters.MOST_IN_PLAN + 1) catch { e => fail from_git(e) }
+        if part.size > bs.starters.MOST_IN_PLAN { fail Unusable.TooLong { path: name.clone(), most: bs.starters.MOST_IN_PLAN } }
+        plan = .Some(bs.starters.plan_of(std.text.from_utf8_lossy(part.bytes)) catch {
+            bs.starters.BadPlan.Line(line) => fail Unusable.BadLine { line },
+            bs.starters.BadPlan.TooManyPatterns => fail Unusable.TooManyPatterns,
+        })
+    }
+    if plan is .Some(p) && !p.is_empty() { change_files(repo, commit, s, p, mut out)? }
+    out
+}
+
+/// A file in which something may be filled in.
+priv struct Filled { path: bs.vcs.TreePath, kind: bs.vcs.EntryKind, id: bs.vcs.ObjectId }
+
+priv fn change_files(repo: bs.vcs.Repository, commit: bs.vcs.ObjectId, s: Start, p: bs.starters.Plan, mut out: Vec<bs.vcs.Edit>)
+needs { bs.vcs.VersionControl, std.sys.Clock } fails { CopyFailed, Unusable } {
+    let fill: Vec<Filled> = []
+    let skip: u64 = 0
+    loop {
+        let page = bs.vcs.VersionControl.list_tree(repo, commit, bs.vcs.TreeQuery { recursive: true, skip, limit: bs.vcs.MAX_IN_TREE }) catch { e => fail from_git(e) }
+        if page.total > MOST_LOOKED_AT { fail Unusable.TooManyFiles { most: MOST_LOOKED_AT } }
+        for item in page.items {
+            // Other repositories stay as they are named, and no pattern means a name that is no text.
+            if !item.kind.is_file() || std.bytes.of_str(item.path.lossy()) != item.path.bytes() { continue }
+            let name = item.path.lossy()
+            if bs.starters.PLANS.any({ one => one == name }) { continue }
+            let path = bs.vcs.TreePath.of(name) ?? continue
+            if p.leaves_out(name) { out.push(.Delete { path, before: .None }) } else if p.fills(name) { fill.push(Filled { path, kind: item.kind, id: item.id }) }
+            if out.len() + fill.len() > MOST_CHANGED { fail Unusable.TooManyFiles { most: MOST_CHANGED } }
+        }
+        skip += page.items.len()
+        if page.items.is_empty() || skip >= page.total { break }
+    }
+    let values = bs.starters.values(s.new, s.template, now())
+    let contents = bs.vcs.VersionControl.read_files(repo, [f.id for f in fill], MOST_FILLED_IN, MOST_AT_ONCE) catch { e => fail from_git(e) }
+    let total: u64 = 0
+    for i in 0..fill.len() {
+        let f = fill[i]
+        let .Some(old) = contents[i] else { fail Unusable.TooLong { path: f.path.lossy(), most: MOST_FILLED_IN } }
+        // Where a link leads to is no text to fill in, and neither is a picture.
+        let is_text = !(f.kind is .Link) && !bs.vcs.is_binary(old)
+        let content: Option<Vec<u8>> = .None
+        if is_text {
+            let new = bs.starters.fill(old, values, MOST_FILLED_IN) ?? fail Unusable.TooLong { path: f.path.lossy(), most: MOST_FILLED_IN }
+            total += new.len()
+            if total > MOST_AT_ONCE { fail Unusable.TooLong { path: f.path.lossy(), most: MOST_AT_ONCE } }
+            if new != old { content = .Some(new) }
+        }
+        let bad = Unusable.BadPath { path: f.path.lossy() }
+        let to = bs.vcs.TreePath.parse(bs.starters.fill(f.path.bytes(), values, bs.vcs.MAX_PATH) ?? fail bad) ?? fail bad
+        if to != f.path { out.push(.Move { from: f.path.clone(), to, content, before: .None }) } else if content is .Some(bytes) {
+            out.push(.Update { path: to, content: bytes.clone(), kind: .None, before: .None })
+        }
+    }
+}

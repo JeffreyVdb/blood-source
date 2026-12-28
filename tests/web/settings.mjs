@@ -209,7 +209,7 @@ describe("settings of a repository", { concurrency: 4 }, () => {
       await visit(page, "/dot/spare/settings");
       await field(page, "Description").fill("Parts in the <b>blue</b> box");
       await field(page, "Website").fill("not an address");
-      await button(page, "Save").click();
+      await button(part(page, "About this repository"), "Save").click();
       await says(page, "The website has to begin with http");
       assert.equal(await focusedField(page), "website");
       assert.equal(
@@ -217,7 +217,7 @@ describe("settings of a repository", { concurrency: 4 }, () => {
         "Parts in the <b>blue</b> box",
       );
       await field(page, "Website").fill("https://example.org/spare");
-      await button(page, "Save").click();
+      await button(part(page, "About this repository"), "Save").click();
       await says(page, "The settings are saved.");
 
       await field(page, "Name of the repository").fill("valves");
@@ -243,7 +243,7 @@ describe("settings of a repository", { concurrency: 4 }, () => {
     const branch = field(page, "Default branch");
     assert.equal(await branch.inputValue(), "main");
     await branch.selectOption("next/نص-🩸");
-    await button(page, "Save").click();
+    await button(part(page, "About this repository"), "Save").click();
     await says(page, "The settings are saved.");
     await page.reload();
     assert.equal(await branch.inputValue(), "next/نص-🩸");

@@ -304,6 +304,10 @@ priv fn repository_decisions() -> Vec<(str, u16, u16, u16, u16)> {
         // Forks. None of these is one.
         ("GET /forks", 200, 200, 200, 200),
         ("POST /forks", 401, 202, 202, 202),
+        // It is no template. What one gives to whom is in tests/forks.
+        ("POST /generate", 401, 422, 422, 422),
+        // None of these is a template.
+        ("PAGE /generate", 401, 404, 404, 404),
         ("GET /sync_fork", 400, 400, 400, 400),
         ("POST /sync_fork", 401, 403, 400, 400),
         ("GET /sync_fork/{branch}", 400, 400, 400, 400),

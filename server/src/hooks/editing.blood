@@ -119,6 +119,19 @@ priv fn create_hook(who: bs.access.Subject, home: Home, wish: Wish) -> Hook need
     } })?
 }
 
+/// Gives the repository `to` the webhooks of `from`, in the transaction that makes it. A secret or a header with a password
+/// never goes along, and a webhook that had one is off until somebody gives it another. `who` answers for all of them, so where
+/// one may lead is asked for them, with every delivery.
+pub fn copy_webhooks(who: bs.access.Subject, from: i64, to: i64) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    require_seeing(who, .Repository(from))?
+    let now = bs.db.now()
+    let _ = bs.work.run(sql"INSERT INTO webhooks (repository_id, account_id, name, kind, url, method, content_type, events, branch_filter, is_active,
+            since_event, created_by, created_at, updated_at)
+        SELECT $to, NULL, name, kind, url, method, content_type, events, branch_filter, is_active = 1 AND secret IS NULL AND authorization IS NULL,
+            (SELECT COALESCE(max(id), 0) FROM events), ${who.account_id()}, $now, $now
+        FROM webhooks WHERE repository_id = $from ORDER BY id")?
+}
+
 priv fn change_hook(who: bs.access.Subject, home: Home, id: i64, wish: Wish) -> Hook needs { sql.Db, std.sys.Clock, bs.secrets.Vault, Wire } fails { bs.work.Failure } {
     require_managing(who, home)?
     let seen = find_hook(home, id)?

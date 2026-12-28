@@ -77,6 +77,32 @@ priv fn write_commit(repo: Repository, new: NewCommit) -> Written needs { Machin
     Written { commit, tree }
 }
 
+/// Writes only what differs, while Git reads the rest in `from`. Then one pack brings all that the commit has, and the last
+/// question makes sure that nothing is left which only `from` has.
+priv fn write_beginning(from: Repository, commit: ObjectId, into: Repository, branch: RefName, new: NewCommit) -> ObjectId needs { Machine } fails { Error, EditProblem } {
+    if new.parent is .Some(_) { fail invalid("The first commit has no parent.") }
+    if has_byte(std.bytes.of_str(new.message), 0) { fail invalid("A message cannot hold a NUL.") }
+    let both = Repository { dir: into.dir.clone(), beside: .Some(from.dir.clone()) }
+    let trees = Trees { repo: both.clone(), dirs: [], places: std.Map.new(), wrote: [] }
+    let old = read_commits(from, [commit])?
+    trees.open_top(old[0].tree)?
+    for e in new.edits { trees.apply(e)? }
+    let made = write_commit_object(both, trees.write()?, new)?
+    let args: Vec<str> = ["pack-objects", "-q", "--non-empty", "--delta-base-offset", "--revs", "${into.dir}/objects/pack/pack"]
+    let _ = ask(both, Command { args, settings: pack_limits(), limit_ms: COPY_MS, slot: .Long }, std.bytes.of_str("${made.hex()}\n"))?
+    if !leads_to_all(into, [made])? { fail .Damaged { detail: "not every file of a template was copied" } }
+    update_refs(into, [RefChange { name: branch.clone(), before: .Missing, after: .Some(made) }], "created from a template") catch {
+        // Nobody else knows of the repository, so nobody else can have changed a ref in it.
+        RefProblem.Changed { .. } => fail invalid("The first branch of a new repository was changed."),
+        RefProblem.Exists { .. } => fail invalid("The new repository has a branch already."),
+        RefProblem.Conflict { reason, .. } => fail invalid(reason),
+        RefProblem.Locked { .. } => fail .Busy,
+        RefProblem.BadTarget { .. } => fail .Damaged { detail: "the first commit of a new repository is missing" },
+        e => fail e,
+    }
+    made
+}
+
 priv fn write_commit_object(repo: Repository, tree: ObjectId, new: NewCommit) -> ObjectId needs { Machine } fails { Error } {
     let parents: Vec<ObjectId> = if new.parent is .Some(id) { [id] } else { [] }
     commit_tree(repo, tree, parents, new.author, new.committer, new.message, new.signs)?

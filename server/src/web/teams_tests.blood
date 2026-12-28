@@ -26,7 +26,7 @@ priv fn needed_at(line: str) -> str {
     if place == "/issues/{index}/mentions" { return "issues merges" }
     // There is no offer.
     match if place == "" { "" } else { place.split("/")[1].clone() } {
-        "" | "transfer" | "collaborators" | "assignees" | "topics" | "stargazers" | "subscribers" | "teams" => "",
+        "" | "transfer" | "generate" | "collaborators" | "assignees" | "topics" | "stargazers" | "subscribers" | "teams" => "",
         "issues" => "issues",
         // They belong to issues and merge requests alike.
         "labels" | "milestones" | "attachments" | "rendered" => "issues merges",

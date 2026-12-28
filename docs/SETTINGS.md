@@ -20,7 +20,7 @@ Source: the API description that Forgejo 17.0.4 publishes under the MIT licence 
 | Wiki | On, external address, editable by everyone, branch | 4b |
 | Releases | On; notes, assets, drafts, pre-releases | 4b |
 | Large files | LFS on or off, files and their size, unused files, locks, limit for files in ordinary commits | 4b, done. Also the largest files in history, and the setup that keeps large files out of clones ([LARGE-FILES.md](LARGE-FILES.md)) |
-| Repository kinds | Template and creating from it, fork and syncing it | Fork 4; template 4b |
+| Repository kinds | Template and creating from it, fork and syncing it | Fork 4, done; template 4b, done: [how it works](ISSUES-AND-MERGE-REQUESTS.md#templates) |
 | Following | Star, watch, notifications | 4b; one page with what waits for somebody in 4, done: `/user/waiting` |
 | Actions | On, secrets, variables, runners, approval for outside contributors | 5: in the API and on the command line, pages follow. Secrets, variables and runners are also for an account and an organisation, runners also for the server. Off until somebody switches them on: [ACTIONS.md](ACTIONS.md#settings) |
 | Packages | On, linked packages | 7b |

@@ -12,6 +12,7 @@ import { Time } from '../../design/Time';
 import { createSettingsForm } from '../settings/form';
 import { NotOffered, Part } from '../settings/parts';
 import { belongsTo, dayInWords, measuredInWords } from '../settings/words';
+import { Tick } from './Tick';
 import { changeAndMove, changeRepo, isOwner } from './api';
 
 export default function GeneralSection(props: { data: GeneralData }) {
@@ -23,6 +24,7 @@ export default function GeneralSection(props: { data: GeneralData }) {
       </Show>
       <Show when={!repo().archived}>
         <About data={props.data} />
+        <Template data={props.data} />
         <Name data={props.data} />
       </Show>
       <Facts data={props.data} />
@@ -113,6 +115,43 @@ function About(props: { data: GeneralData }) {
           </Show>
         </Show>
         <SendButton busy={busy()}>{settings.save}</SendButton>
+      </form>
+    </Part>
+  );
+}
+
+/** The name of a file, and so the same in every language. */
+const PLAN = '.forgejo/template';
+
+function Template(props: { data: GeneralData }) {
+  const repo = () => props.data.repo;
+  const form = () => `${repoAddress(repo())}/generate`;
+  const { busy, at, submit, keep } = createSettingsForm<'template'>({
+    send: (values) => changeRepo(repo(), { template: values.template === 'on' }),
+    saved: t.saved,
+  });
+  return (
+    <Part
+      title={t.template}
+      about={
+        repo().template
+          ? t.templateIs({
+              link: (words) => <a href={form()}>{words}</a>,
+            })
+          : t.templateAbout
+      }
+    >
+      <form class="form" ref={keep} onSubmit={submit} novalidate>
+        <FormError text={at('form')} />
+        <Tick
+          name="template"
+          on={repo().template}
+          words={t.isTemplate}
+          hint={t.isTemplateHint({ file: () => <code>{PLAN}</code> })}
+        />
+        <SendButton busy={busy()} quiet>
+          {settings.save}
+        </SendButton>
       </form>
     </Part>
   );

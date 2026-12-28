@@ -53,9 +53,9 @@ priv fn insert(who: bs.access.Subject, new: New, key: str) -> Repository needs {
     let owner = room_for(who, new)?
     let (owner_id, name_key, by, at) = (owner.id, bs.names.key(new.name), doer(who), now())
     let row = sql"INSERT INTO repositories (storage_key, owner_id, name, name_key, description, website, is_private,
-            default_branch, object_format, created_by, created_at, updated_at)
+            default_branch, object_format, is_template, created_by, created_at, updated_at)
         VALUES ($key, $owner_id, ${new.name}, $name_key, ${new.description}, ${new.website}, ${new.is_private},
-            ${new.default_branch}, ${new.object_format.name()}, $by, $at, $at) RETURNING id".returning_one<Id>() catch {
+            ${new.default_branch}, ${new.object_format.name()}, ${new.is_template}, $by, $at, $at) RETURNING id".returning_one<Id>() catch {
         sql.Error.UniqueViolation => fail Failure.NameTaken,
         e => fail Failure.Database(e),
     }
@@ -131,7 +131,7 @@ priv fn change_settings(who: bs.access.Subject, id: i64, c: Change) -> Repositor
 priv fn change_in(who: bs.access.Subject, id: i64, c: Change) -> (Repository, Repository) needs { sql.Db, std.sys.Clock } fails { Failure } {
     if c.is_archived == .Some(false) { let _ = set_archived(who, id, false)? }
     // An archived one can be archived again, as long as nothing else is asked.
-    let is_more = c.description is .Some(_) || c.website is .Some(_) || c.default_branch is .Some(_) || c.is_private is .Some(_)
+    let is_more = c.description is .Some(_) || c.website is .Some(_) || c.default_branch is .Some(_) || c.is_private is .Some(_) || c.is_template is .Some(_)
     let (before, after) = if is_more || (c.name is .None && c.is_archived is .None) { settings_in(who, id, c)? } else {
         let now = allowed(who, id, .ReadRepository)?
         (now.clone(), now)
@@ -156,10 +156,13 @@ priv fn settings_in(who: bs.access.Subject, id: i64, c: Change) -> (Repository, 
         }
         changed.push("is_private")
     }
+    let was = sql"SELECT is_template FROM repositories WHERE id = $id".scalar<bool>() catch { e => fail Failure.Database(e) }
+    let is_template = c.is_template ?? was
+    if is_template != was { changed.push("is_template") }
     if changed.is_empty() { return (before.clone(), before) }
     let at = now()
     let _ = run(sql"UPDATE repositories SET description = $description, website = $website, default_branch = $branch,
-        is_private = $is_private, updated_at = $at WHERE id = $id")?
+        is_private = $is_private, is_template = $is_template, updated_at = $at WHERE id = $id")?
     // Whoever agreed to show its commits elsewhere agreed for a public repository, or before somebody thought better of it.
     if is_private && !before.is_private {
         let _ = run(sql"UPDATE merge_requests SET shared_by = NULL WHERE head_repository_id = $id AND merged_at IS NULL AND shared_by IS NOT NULL")?

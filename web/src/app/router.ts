@@ -43,6 +43,7 @@ const REPOSITORY = [
   page('/pulls/:number/files', () => import('../features/merges/MergeFilesPage')),
   page('/labels', () => import('../features/issues/LabelsPage')),
   page('/milestones', () => import('../features/issues/MilestonesPage')),
+  page('/generate', () => import('../features/new-repository/FromTemplatePage')),
   page('/licence', () => import('../features/licence/LicencePage')),
   page(
     '/settings/*section',

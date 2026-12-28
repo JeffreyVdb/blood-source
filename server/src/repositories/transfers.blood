@@ -129,9 +129,13 @@ priv fn to_answer(who: bs.access.Subject, id: i64) -> (Offer, Repository) needs 
 
 /// The repository, if whoever offered it may still do that.
 priv fn still_given(o: Offer) -> Option<Repository> needs { sql.Db } fails { Failure } {
-    let found = bs.accounts.subject_for(.None, o.sender_id) catch { bs.accounts.Problem.Database(e) => fail Failure.Database(e), _ => return .None }
+    let found = bs.accounts.subject_for(.None, o.sender_id) catch {
+        bs.accounts.Problem.Database(e) => fail Failure.Database(e),
+        // `subject_for` asks for nobody here, so nothing else comes. If it does, the offer waits.
+        e => fail Failure.Storage { reason: "could not ask for the sender of an offer: ${e.code()}" },
+    }
     let .Some(sender) = found else { return .None }
-    let r = allowed(sender, o.id, .OwnRepository) catch { Failure.Database(e) => fail Failure.Database(e), _ => return .None }
+    let r = allowed(sender, o.id, .OwnRepository) catch { Failure.Refused(_) | Failure.NotFound => return .None, e => fail e }
     .Some(r)
 }
 

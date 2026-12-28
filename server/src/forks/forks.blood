@@ -42,6 +42,8 @@ pub enum Failure {
 pub service Forks {
     /// Copies the repository. See [[bs.repositories.create_fork]].
     fn create(who: bs.access.Subject, original: i64, wish: bs.repositories.NewFork) -> bs.repositories.Repository fails { bs.repositories.Failure };
+    /// Makes a repository from a template. See [[bs.repositories.create_from_template]].
+    fn begin(who: bs.access.Subject, template: i64, wish: bs.repositories.FromTemplate) -> bs.repositories.Repository fails { bs.repositories.Failure };
     /// One for each of `ids`, in their order. The caller may read these.
     fn families(who: bs.access.Subject, ids: Vec<i64>) -> Vec<Family> fails { bs.repositories.Failure };
     /// `None` is the default branch of the fork.
@@ -56,6 +58,9 @@ priv bundle Parts = { sql.Db, bs.vcs.VersionControl, bs.repositories.Storage, bs
 pub layer Forks.Live: Forks needs { Parts } {
     fn create(who: bs.access.Subject, original: i64, wish: bs.repositories.NewFork) -> bs.repositories.Repository fails { bs.repositories.Failure } {
         bs.repositories.create_fork(who, original, wish)?
+    }
+    fn begin(who: bs.access.Subject, template: i64, wish: bs.repositories.FromTemplate) -> bs.repositories.Repository fails { bs.repositories.Failure } {
+        bs.repositories.create_from_template(who, template, wish)?
     }
     fn families(who: bs.access.Subject, ids: Vec<i64>) -> Vec<Family> fails { bs.repositories.Failure } {
         families_of(who, ids) catch { e => fail bs.repositories.Failure.Database(e) }
