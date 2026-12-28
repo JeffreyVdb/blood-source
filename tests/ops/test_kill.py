@@ -311,7 +311,8 @@ def at_every_step(fail):
                 kinds = []
                 while kinds[-8:] != [2] * 8:
                     kinds += pool.map(at, [what] * 8, range(len(kinds) + 1, len(kinds) + 9))
-                    assert len(kinds) < 1000, "it never ends"
+                    # Only against a loop without an end: each migration makes a first start longer, by some 50 calls.
+                    assert len(kinds) < 10_000, f"{what} never ends: {''.join(map(str, kinds[-100:]))}"
                 assert set(kinds) >= {0, 2}, kinds
                 notes.append(f"{what}: {''.join(map(str, kinds))}")
         return ", ".join(notes)
