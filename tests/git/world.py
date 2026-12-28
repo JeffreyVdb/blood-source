@@ -7,6 +7,7 @@ docs/SSH.md, which tests/ssh tests in a container.
 """
 
 import contextlib
+import fcntl
 import getpass
 import http.client
 import json
@@ -22,7 +23,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from accounts import run as accounts  # noqa: E402
-from ports import free_port  # noqa: E402
+from ports import reserve  # noqa: E402
+from programs import write_program  # noqa: E402
 
 ME = getpass.getuser()
 WAYS = ("http", "ssh")
@@ -49,10 +51,9 @@ class Sshd:
         self.dir.mkdir()
         subprocess.run(["ssh-keygen", "-q", "-N", "", "-t", "ed25519", "-f", self.dir / "host"], check=True)
         # Before OpenSSH 9.8 there are none, and not the setting either.
-        penalties = "PerSourcePenalties no"
-        # Somebody else can take a port between the look and sshd's start.
-        for _ in range(5):
-            self.port = free_port()
+        with reserve() as held:
+            self.port = held.getsockname()[1]
+            penalties = "PerSourcePenalties no"
             (self.dir / "config").write_text(f"""
 Port {self.port}
 ListenAddress 127.0.0.1
@@ -70,18 +71,22 @@ AcceptEnv GIT_PROTOCOL
 MaxStartups 500
 {penalties}
 """)
+            config = self.dir / "config"
+            check = subprocess.run([SSHD, "-t", "-f", config], capture_output=True, text=True)
+            if "Bad configuration option: PerSourcePenalties" in check.stderr:
+                config.write_text(config.read_text().replace(penalties, ""))
+            else:
+                assert check.returncode == 0, check.stderr
             self.log = self.dir / "log"
             with self.log.open("wb") as log:
-                self.process = subprocess.Popen([SSHD, "-D", "-e", "-f", self.dir / "config"], stdin=subprocess.DEVNULL, stdout=log, stderr=log)
-            end = time.monotonic() + 10
-            while time.monotonic() < end and self.process.poll() is None:
+                self.process = subprocess.Popen([SSHD, "-D", "-e", "-f", config], stdin=subprocess.DEVNULL, stdout=log, stderr=log)
+            end = time.monotonic() + 60
+            while self.process.poll() is None and time.monotonic() < end:
                 if "Server listening" in self.log.read_text():
                     return
-                time.sleep(0.02)
+                time.sleep(0.01)
             self.stop()
-            if "Bad configuration option: PerSourcePenalties" in self.log.read_text():
-                penalties = ""
-        raise AssertionError(f"sshd does not start: {self.log.read_text()}")
+            raise AssertionError(f"sshd does not start: {self.log.read_text()}")
 
     def stop(self):
         self.process.kill()
@@ -144,6 +149,35 @@ class World:
         """`before` is a program that runs the server, with its arguments."""
         self.server = Server(self, before, settings)
         return self.server
+
+    def kill_during_read(self, arguments, push):
+        """Hold the background reader of a push until the client has heard yes, then kill the server."""
+        assert self.server.stop() == 0
+        between, reached, gate = self.top / "git", self.top / "reading", self.top / "hold"
+        gate.touch()
+        write_program(between, f"""#!/bin/sh
+case " $* " in
+    *" {arguments} "*)
+        echo $$ > "{reached}"
+        while [ -e "{gate}" ]; do sleep 0.02; done
+        exit 1 ;;
+esac
+exec {shutil.which("git")} "$@"
+""")
+        self.start(BLOOD_SOURCE_GIT_PROGRAM=str(between))
+        try:
+            push()
+            end = time.monotonic() + 60
+            while not reached.exists():
+                assert self.server.process.poll() is None and time.monotonic() < end, (arguments, self.server.state())
+                time.sleep(0.01)
+            self.server.kill()
+        finally:
+            gate.unlink(missing_ok=True)
+
+    def interrupted_twice(self, name):
+        """After a kill, before starting again. Four cuts of the same step deliberately quarantine it."""
+        return self.query("SELECT subject FROM careful_steps WHERE name = ? AND cut_short + is_running >= 2", name)
 
     def command(self):
         """How to run the server, for Popen."""
@@ -295,12 +329,19 @@ class World:
             assert old in kept or not (forced or (old and not new)), f"{old} of {name} was not kept"
             now[name] = new
         assert {k: v for k, v in now.items() if v} == refs, "the history does not lead to the refs"
-        # The server can delete a pack that it replaced just when git opens it. What is really wrong stays wrong.
-        for last in (False, False, True):
+        # Take the same shared lock as a backup. A replacement pack cannot disappear under fsck.
+        path = self.data / "repositories/maintenance.lock"
+        with os.fdopen(os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600), "r+") as lock:
+            end = time.monotonic() + 60
+            while True:
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    assert time.monotonic() < end, (path, self.server.state() if self.server else "")
+                    time.sleep(0.02)
             where = self.readable(repository)
-            if self.git(None, f"--git-dir={where}", "fsck", "--full", "--strict", "--no-dangling", ok=True if last else None).returncode == 0:
-                break
-            time.sleep(0.5)
+            self.git(None, f"--git-dir={where}", "fsck", "--full", "--strict", "--no-dangling")
         # The server maintains repositories meanwhile, which takes locks too. Those go again.
         until = time.monotonic() + 20
         while left := [*where.rglob("*.lock"), *where.rglob("*.keep")]:
@@ -325,13 +366,14 @@ class Server(accounts.Server):
     """`blood-source serve` with the settings of the world."""
 
     def __init__(self, world, before, settings):
+        self.data = world.data
         self.lines, self.changed = [], threading.Condition()
         self.process = subprocess.Popen(
             [*before, *world.command()],
             env={"PATH": os.environ["PATH"], **settings}, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
             encoding="utf-8")
         threading.Thread(target=self._read, daemon=True).start()
-        self.address = self.wait_for("listening", 30)["fields"]["address"]
+        self.address = self.wait_for("listening")["fields"]["address"]
 
     def kill(self):
         self.stop(signal.SIGKILL)

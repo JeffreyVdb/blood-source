@@ -27,6 +27,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import older  # noqa: E402
 from accounts import run as accounts  # noqa: E402
 from git.world import World, processes  # noqa: E402
+from programs import helper  # noqa: E402
 
 SECONDS = float(os.environ.get("BLOOD_SOURCE_TEST_SECONDS", "25"))
 SEED = int(os.environ.get("BLOOD_SOURCE_TEST_SEED", random.randrange(1 << 32)))
@@ -90,7 +91,8 @@ class Case(accounts.Case):
         """Until everything is counted. Answers how long that took."""
         began = time.monotonic()
         while not all(self.right(r) for r in repositories):
-            self.assertLess(time.monotonic(), began + seconds, (f"seed {SEED}", self.w.server.problems()[-5:]))
+            if time.monotonic() >= began + seconds:
+                self.fail(f"seed {SEED}, waiting for {repositories}: {self.w.server.state()}")
             time.sleep(0.05)
         return time.monotonic() - began
 
@@ -117,7 +119,11 @@ class Case(accounts.Case):
 
 class Numbers(Case):
     def test_answers(self):
-        self.w.start()
+        # The default interval ends today. Keep the server at noon UTC even across midnight.
+        self.w.binary = Path(helper("test_server"))
+        clock = self.dir / "clock"
+        clock.write_text(f"={noon(TODAY) * 1000}")
+        self.w.start(BS_TEST_CLOCK=str(clock))
         r = self.w.create("site", who="ada", private=False)["id"]
         yesterday, old = TODAY - datetime.timedelta(1), datetime.date(2020, 2, 29)
         tip = self.commit(day=old)
@@ -269,7 +275,17 @@ class Killed(Case):
         rng, stop, died, failed = random.Random(SEED), threading.Event(), threading.Event(), []
         self.w.start()
         there = [self.w.create(name, who="ada")["id"] for name in ("one", "two")]
-        tips, lock, seen = {}, threading.Lock(), collections.Counter()
+        first = self.commit()
+        self.push("ada/one", first)
+        self.wait(there[0])
+        next_tip = self.commit(first)
+        self.w.kill_during_read("rev-list --no-commit-header", lambda: self.push("ada/one", next_tip))
+        self.assertEqual(self.w.query("SELECT counted_to FROM commit_tallies WHERE repository_id = ?", there[0]), [(first,)])
+        self.assertEqual(self.counted(there[0]), from_git(self.w, there[0], first))
+        self.assertFalse(self.right(there[0]))
+        self.w.start()
+        self.wait(there[0], seconds=90)
+        tips, lock, seen = {("one", "main"): next_tip}, threading.Lock(), collections.Counter(kills=1, behind=1, compared=1, pushes=2)
 
         def work(number):
             mine = random.Random(f"{SEED} {number}")
@@ -294,8 +310,7 @@ class Killed(Case):
                 failed.append(repr(e))
 
         end = time.monotonic() + SECONDS
-        # A busy machine may need longer until a kill comes between a push and its count.
-        while time.monotonic() < end or (not seen["behind"] and time.monotonic() < end + 120):
+        while time.monotonic() < end:
             stop.clear()
             died.clear()
             people = [threading.Thread(target=work, args=(n,)) for n in range(3)]
@@ -319,7 +334,10 @@ class Killed(Case):
                     self.assertEqual(self.counted(repository), from_git(self.w, repository, commit), f"seed {SEED}, {commit}")
                     seen["compared"] += 1
                     seen["behind"] += not self.right(repository)
+            recover = self.w.interrupted_twice("activity")
             self.w.start()
+            if recover:
+                self.wait(*there, seconds=120)
             seen["kills"] += 1
         # Work during which the server ended rests before it is tried again, longer each time.
         self.wait(*there, seconds=120)
@@ -332,8 +350,11 @@ class Killed(Case):
         end = time.monotonic() + 5
         [(last,)], position = self.w.query("SELECT MAX(id) FROM events"), None
         while position != last:
-            self.assertLess(time.monotonic(), end, f"the last event is {last}, and it stays at {position}")
+            if time.monotonic() >= end:
+                self.fail(f"the last event is {last}, and it stays at {position}: {self.w.server.state()}")
             [(position,)] = self.w.query("SELECT position FROM event_consumers WHERE name = 'activity'")
+            if position != last:
+                time.sleep(0.01)
         self.w.server.stop()
         self.assertGreater(seen["behind"], 0, f"no kill was between a push and its count: {dict(seen)}")
         print(f"        seed {SEED}: {dict(seen)}", flush=True)

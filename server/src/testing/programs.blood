@@ -22,10 +22,11 @@ pub fn main() -> u8 {
             },
             "test_server" => {
                 provide { httpd.Sys, httpd.Io.Live, bs.assets.Packed, bs.ops.Disk, bs.vcs.Sys, bs.system.Memory, bs.system.LogWriter, bs.system.Programs, bs.runner.setup.Sys } {
-                    let clock = std.sys.Env.var("BLOOD_SOURCE_TEST_CLOCK") ?? ""
-                    let times = std.num.parse_i64(std.sys.Env.var("BLOOD_SOURCE_TEST_PACE") ?? "") ?? 1
-                    let more = (std.sys.Env.var("BLOOD_SOURCE_TEST_KINDS") ?? "") == "1"
-                    provide { bs.testing.server.SetBy(clock), bs.testing.server.Faster(std.num.max(times, 1)), bs.testing.server.Kinds(more) } {
+                    let clock = std.sys.Env.var("BS_TEST_CLOCK") ?? ""
+                    let times = std.num.parse_i64(std.sys.Env.var("BS_TEST_PACE") ?? "") ?? 1
+                    let hold = std.sys.Env.var("BS_TEST_HOLD") ?? ""
+                    let more = (std.sys.Env.var("BS_TEST_KINDS") ?? "") == "1"
+                    provide { bs.testing.server.SetBy(clock), bs.testing.server.Faster(std.num.max(times, 1)), bs.testing.server.Kinds(more, hold) } {
                         provide { bs.system.LogOutput(.Info, bs.system.log_shape(.Text)) } { bs.cli.run() }
                     }
                 }

@@ -20,6 +20,7 @@ required file web/package.json
 required file web/package-lock.json
 required file scripts/build-helpers
 required file scripts/lib/check_ci.py
+required file scripts/lib/check_test_ports.py
 required file scripts/lib/run_suites.py
 required file scripts/check-commit-green
 required file .github/workflows/ci.yml
@@ -56,6 +57,7 @@ required file contrib/systemd/blood-source.service
 required file tests/setup/run.py
 required file tests/older.py
 required file tests/ports.py
+required file tests/waiting.py
 required file tests/reviews/run.py
 required file tests/reviews/shapes.json
 required file tests/protection/run.py
