@@ -1065,7 +1065,7 @@ describe("the pages of Actions", { concurrency: 4 }, () => {
     const command = await page.locator(".shown-once code").textContent();
     assert.match(
       command,
-      /^sudo \.\/blood-source runner setup --server http:\S+ --code bs_code_\S+$/,
+      /^sudo blood-source runner setup --server http:\S+ --code bs_code_\S+$/,
     );
     // The machines of the server are in the same list, and one of them is paused.
     const row = page
@@ -1084,6 +1084,162 @@ describe("the pages of Actions", { concurrency: 4 }, () => {
       .getByText("machines-machine", { exact: true })
       .waitFor({ state: "detached" });
   });
+
+  inPage(
+    "build the runner setup command with resource and advanced options",
+    {},
+    async (page) => {
+      await visit(page, "/ada/engine/settings/runners");
+      await page.getByRole("button", { name: "Show the command" }).click();
+      const commandBox = page.locator(".shown-once code");
+      const initial = (await commandBox.textContent()).trim();
+      assert.match(
+        initial,
+        /^sudo blood-source runner setup --server http:\S+ --code bs_code_\S+$/,
+      );
+      const code = initial.match(/bs_code_\S+/)[0];
+
+      await page.getByRole("radio", { name: /The whole machine/ }).check();
+      await until(
+        async () =>
+          ((await commandBox.textContent()) ?? "").includes(
+            "--memory all --cpus all",
+          ),
+        "whole machine flags are missing from the command",
+      );
+      assert.ok(
+        (await commandBox.textContent()).includes(`--code ${code}`),
+        "the join code changed when switching to the whole machine",
+      );
+
+      await page.getByLabel("Jobs at once").fill("6");
+      await until(
+        async () => ((await commandBox.textContent()) ?? "").includes("--jobs 6"),
+        "jobs flag is missing from the command",
+      );
+
+      await page.getByRole("radio", { name: /Custom limits/ }).check();
+      await page.getByLabel("Memory", { exact: true }).fill("16g");
+      await page.getByLabel("Processors", { exact: true }).fill("4");
+      await until(
+        async () =>
+          ((await commandBox.textContent()) ?? "").includes(
+            "--memory 16g --cpus 4 --jobs 6",
+          ),
+        "custom resource limits are missing from the command",
+      );
+      assert.ok(
+        (await commandBox.textContent()).includes(`--code ${code}`),
+        "the join code changed when switching to custom limits",
+      );
+
+      await page.locator("summary", { hasText: "Advanced options" }).click();
+      const dataDir = page.getByLabel("Data directory");
+      const disk = page.getByLabel("Disk size for jobs");
+      const name = page.getByLabel("Runner name");
+      const refuse = page.getByLabel("Extra blocked networks");
+      const caFile = page.getByLabel("CA certificate file");
+      const noAsk = page.getByLabel("Do not ask before making changes");
+      for (const field of [dataDir, disk, name, refuse, caFile, noAsk])
+        await field.waitFor({ state: "visible" });
+      await checkWidth(page);
+      await checkAxe(page);
+
+      await dataDir.fill("/data/blood-source-runner");
+      await disk.fill("120g");
+      await name.fill("Build box 1");
+      await refuse.fill("203.0.113.0/24, 198.51.100.1");
+      await caFile.fill("/etc/ssl/certs/local ca.pem");
+      await noAsk.check();
+      await until(async () => {
+        const text = (await commandBox.textContent()) ?? "";
+        return [
+          "--name 'Build box 1'",
+          "--disk 120g",
+          "--data-dir /data/blood-source-runner",
+          "--refuse 203.0.113.0/24 --refuse 198.51.100.1",
+          "--ca-file '/etc/ssl/certs/local ca.pem'",
+          "--yes",
+          `--code ${code}`,
+        ].every((part) => text.includes(part));
+      }, "advanced options are missing from the command");
+
+      await dataDir.fill("/etc/runner");
+      await page
+        .getByText(
+          "Enter an absolute path such as /data/blood-source-runner, outside system directories like /etc or /home.",
+        )
+        .waitFor();
+      await commandBox.waitFor({ state: "hidden" });
+      await page
+        .getByText("Fix the highlighted options before copying the command.")
+        .waitFor();
+
+      await dataDir.fill("/data/blood-source-runner");
+      await commandBox.waitFor({ state: "visible" });
+      await page
+        .getByText("Fix the highlighted options before copying the command.")
+        .waitFor({ state: "detached" });
+      const recovered = (await commandBox.textContent()) ?? "";
+      assert.ok(
+        recovered.includes(`--code ${code}`),
+        "the join code changed after fixing data directory",
+      );
+      assert.ok(
+        recovered.includes("--data-dir /data/blood-source-runner"),
+        "data directory flag is missing after recovery",
+      );
+      assert.ok(
+        recovered.includes("--ca-file '/etc/ssl/certs/local ca.pem'"),
+        "ca-file flag is missing after recovery",
+      );
+    },
+  );
+
+  inPage(
+    "show machine update command in change runner dialog",
+    {},
+    async (page) => {
+      await visit(page, "/ada/engine/settings/runners");
+      const row = page
+        .getByRole("listitem")
+        .filter({ has: page.getByText("engine-machine", { exact: true }) });
+      await row.getByRole("button", { name: "Change engine-machine" }).click();
+      const dialog = page.getByRole("dialog");
+      await dialog.getByText("Resources on the machine").click();
+      await dialog.getByRole("radio", { name: /The whole machine/ }).check();
+      await dialog.getByLabel("Jobs at once").fill("8");
+      const pre = dialog.locator("pre");
+      await until(
+        async () =>
+          ((await pre.textContent()) ?? "").trim() ===
+          "sudo blood-source runner setup --memory all --cpus all --jobs 8",
+        "the update command did not reflect the chosen machine limits",
+      );
+
+      // Invalid machine options hide the update command without blocking server-side saves.
+      await dialog.getByLabel("Jobs at once").fill("99");
+      await pre.waitFor({ state: "hidden" });
+      await dialog.getByText("Enter a whole number from 1 to 64.").waitFor();
+      await dialog
+        .getByText("Fix the highlighted options before copying the command.")
+        .waitFor();
+
+      const labels = dialog.getByLabel("Labels");
+      const original = await labels.inputValue();
+      await labels.fill(original ? `${original}, fast` : "fast");
+      await dialog.getByRole("button", { name: "Save" }).click();
+      await row.locator(".runner-labels").getByText("fast", { exact: true }).waitFor();
+
+      await row.getByRole("button", { name: "Change engine-machine" }).click();
+      await dialog.getByLabel("Labels").fill(original);
+      await dialog.getByRole("button", { name: "Save" }).click();
+      await row
+        .locator(".runner-labels")
+        .getByText("fast", { exact: true })
+        .waitFor({ state: "detached" });
+    },
+  );
 
   inPage("let a machine in, or refuse it", {}, async (page) => {
     await visit(page, "/admin/runners");

@@ -57,7 +57,7 @@ pub fn range_of(n: Names) -> Option<Range> needs { std.sys.Fs } {
     .None
 }
 
-pub fn room() -> Room needs { bs.system.Programs, std.sys.Fs } {
+pub fn room(disk_dir: str = "/var/lib") -> Room needs { bs.system.Programs, std.sys.Fs } {
     let memory: u64 = 0
     for line in text_of("/proc/meminfo").split("\n") {
         let words = std.text.split_whitespace(line)
@@ -66,7 +66,7 @@ pub fn room() -> Room needs { bs.system.Programs, std.sys.Fs } {
     let processors: u64 = 0
     for line in text_of("/proc/cpuinfo").split("\n") { if line.starts_with("processor") { processors += 1 } }
     let free: u64 = 0
-    if bs.system.run_program(["df", "--output=avail", "--block-size=1", "/var/lib"], 20_000, 4096) is .Some(said) {
+    if bs.system.run_program(["df", "--output=avail", "--block-size=1", disk_dir.clone()], 20_000, 4096) is .Some(said) {
         let lines = said.out.trim().split("\n")
         free = number_of(lines[lines.len() - 1].trim()) ?? 0
     }
@@ -189,3 +189,39 @@ pub fn read_mark(n: Names) -> Option<Wanted> needs { std.sys.Fs } {
     // One that was cut short says all the same that it is ours. It is written with a rename, so this does not happen.
     .Some((try std.json.decode<Wanted>(text)).ok() ?? Wanted {})
 }
+
+/// Reads and validates a mark file, failing closed if it exists and is not a valid regular JSON file.
+pub fn read_mark_file(path: str) -> Option<Wanted> needs { std.sys.Fs } fails { Trouble } {
+    let next = "Inspect $path before running setup or remove again."
+    let st = std.sys.Fs.lstat(path) catch {
+        e => {
+            if e.kind is .NotFound { return .None }
+            fail Trouble { what: "$path cannot be read or is not valid JSON", next }
+        },
+    }
+    if !(st.kind is .File) {
+        fail Trouble { what: "$path is not a regular file", next }
+    }
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, 65_536) catch {
+        _ => fail Trouble { what: "$path cannot be read or is not valid JSON", next },
+    }
+    let w = std.json.decode_bytes<Wanted>(bytes) catch {
+        _ => fail Trouble { what: "$path cannot be read or is not valid JSON", next },
+    }
+    if w.version != 1 {
+        fail Trouble { what: "$path has an unsupported version (${w.version})", next }
+    }
+    if w.server == "" || w.disk == 0 || w.jobs < 1 || (!w.memory_all && w.memory == 0) || (!w.processors_all && w.processors == 0) {
+        fail Trouble { what: "$path is incomplete", next }
+    }
+    if w.data_dir != "" {
+        match clean_data_dir(w.data_dir) {
+            .Ok(clean) => w.data_dir = clean,
+            .Err(why) => fail Trouble { what: "$path has an invalid data_dir", details: [why], next },
+        }
+    }
+    .Some(w)
+}
+
+/// Reads and validates [[Names.mark]], returning `.None` only when it does not exist.
+pub fn read_mark_checked(n: Names) -> Option<Wanted> needs { std.sys.Fs } fails { Trouble } { read_mark_file(n.mark())? }

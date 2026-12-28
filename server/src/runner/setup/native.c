@@ -6,6 +6,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <ifaddrs.h>
+#include <limits.h>
 #include <linux/capability.h>
 #include <net/if.h>
 #include <netdb.h>
@@ -285,4 +286,71 @@ int32_t bs_setup_allow(const char *path, uint32_t capability) {
     rights.magic_etc = htole32(VFS_CAP_REVISION_2 | VFS_CAP_FLAGS_EFFECTIVE);
     rights.data[0].permitted = htole32(1u << capability);
     return setxattr(path, "security.capability", &rights, sizeof rights, 0) ? -errno : 0;
+}
+
+/* Walks every component of an absolute directory path without following symlinks (O_NOFOLLOW | O_DIRECTORY).
+ * Returns 0 if every component is a real directory, not world-writable, not writable by a non-root group,
+ * and (when require_root != 0) owned by uid 0.
+ * Returns negative errno (-ELOOP for symlink, -ENOENT for missing, -ENOTDIR for non-dir, -EPERM for bad owner/perms). */
+int32_t bs_setup_check_dir(const char *path, int32_t require_root) {
+    if (!path || path[0] != '/') return -EINVAL;
+    int fd = open("/", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (fd < 0) return -errno;
+    struct stat st;
+    if (fstat(fd, &st) != 0) {
+        int err = errno;
+        close(fd);
+        return -err;
+    }
+    if (!S_ISDIR(st.st_mode)) {
+        close(fd);
+        return -ENOTDIR;
+    }
+    if ((require_root && st.st_uid != 0) || (st.st_mode & 0002) != 0 || ((st.st_mode & 0020) != 0 && st.st_gid != 0)) {
+        close(fd);
+        return -EPERM;
+    }
+    const char *p = path;
+    while (*p) {
+        while (*p == '/') p++;
+        if (!*p) break;
+        const char *end = p;
+        while (*end && *end != '/') end++;
+        size_t len = (size_t)(end - p);
+        char seg[NAME_MAX + 1];
+        if (len >= sizeof seg) {
+            close(fd);
+            return -ENAMETOOLONG;
+        }
+        memcpy(seg, p, len);
+        seg[len] = '\0';
+        int next = openat(fd, seg, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        if (next < 0) {
+            int err = errno;
+            if (err == ENOTDIR) {
+                struct stat lst;
+                if (fstatat(fd, seg, &lst, AT_SYMLINK_NOFOLLOW) == 0 && S_ISLNK(lst.st_mode)) err = ELOOP;
+            }
+            close(fd);
+            return -err;
+        }
+        close(fd);
+        fd = next;
+        if (fstat(fd, &st) != 0) {
+            int err = errno;
+            close(fd);
+            return -err;
+        }
+        if (!S_ISDIR(st.st_mode)) {
+            close(fd);
+            return -ENOTDIR;
+        }
+        if ((require_root && st.st_uid != 0) || (st.st_mode & 0002) != 0 || ((st.st_mode & 0020) != 0 && st.st_gid != 0)) {
+            close(fd);
+            return -EPERM;
+        }
+        p = end;
+    }
+    close(fd);
+    return 0;
 }

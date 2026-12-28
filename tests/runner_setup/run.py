@@ -42,6 +42,7 @@ CODE = "bs_code_" + "c" * 43
 IMAGE = "docker.io/library/alpine:3.22"
 CHANGES = "all" if os.environ.get("GITHUB_ACTIONS") == "true" else os.environ.get("BLOOD_SOURCE_TEST_ROOT", "")
 BINARY = ROOT / "build" / "blood-source"
+CUSTOM_BASES = set()
 
 
 @waiting.deadline("building the test server", 300)
@@ -67,13 +68,39 @@ def runner(*words, **more):
     return sudo(BINARY, "runner", *words, "--as-name", NAME, **more)
 
 
+def mount_unit(path):
+    return command(["systemd-escape", "--path", "--suffix=mount", str(path)], capture_output=True, text=True, check=True).stdout.strip()
+
+
+def custom_bases():
+    bases = set(CUSTOM_BASES)
+    if CHANGES and os.path.lexists(f"{ETC}/setup.json"):
+        said = sudo("cat", f"{ETC}/setup.json")
+        if said.returncode == 0:
+            with contextlib.suppress(ValueError, TypeError):
+                data_dir = json.loads(said.stdout).get("data_dir") or ""
+                if data_dir and data_dir != BASE:
+                    bases.add(data_dir)
+    return sorted(bases)
+
+
 def left():
-    """Everything on this machine with our name."""
-    out = [line for f in ("/etc/passwd", "/etc/group", "/etc/subuid", "/etc/subgid", "/proc/mounts") for line in Path(f).read_text().splitlines() if NAME in line]
-    out += [p for p in (BASE, ETC, GROUP) if os.path.lexists(p)]
-    out += [str(p) for p in Path("/etc/systemd/system").rglob("*") if NAME in p.name.replace("\\x2d", "-") or TABLE in p.name]
+    """Everything on this machine with our name, including custom data directories."""
+    bases = custom_bases()
+    mounts = Path("/proc/mounts").read_text().splitlines()
+    loops = sudo("losetup", "--all").stdout.splitlines()
+    units = list(Path("/etc/systemd/system").rglob("*"))
+    custom_units = set()
+    if bases and shutil.which("systemd-escape"):
+        for base in bases:
+            for sub in ("home", "state"):
+                custom_units.add(mount_unit(f"{base}/{sub}"))
+    out = [line for f in ("/etc/passwd", "/etc/group", "/etc/subuid", "/etc/subgid") for line in Path(f).read_text().splitlines() if NAME in line]
+    out += [line for line in mounts if NAME in line or any(base in line for base in bases)]
+    out += [p for p in (BASE, ETC, GROUP, *bases) if os.path.lexists(p)]
+    out += [str(p) for p in units if NAME in p.name.replace("\\x2d", "-") or TABLE in p.name or p.name in custom_units]
     out += [line for line in sudo("nft", "list", "tables").stdout.splitlines() if TABLE in line]
-    out += [line for line in sudo("losetup", "--all").stdout.splitlines() if NAME in line]
+    out += [line for line in loops if NAME in line or any(base in line for base in bases)]
     out += [line for line in command(["ps", "-eo", "user:32,args"], capture_output=True, text=True).stdout.splitlines() if line.startswith(NAME)]
     return out
 
@@ -193,10 +220,12 @@ class Words(unittest.TestCase):
 
     def test_help_names_what_people_type(self):
         said = self.ask("--help").stdout
+        setup_help = self.ask("setup", "--help").stdout
         for word in ("setup", "check", "remove", "run"):
             self.assertRegex(said, rf"\n  {word}\b")
+        self.assertIn("--data-dir", setup_help)
         for word in ("probe", "fence", "as-name"):
-            self.assertNotIn(word, said + self.ask("setup", "--help").stdout)
+            self.assertNotIn(word, said + setup_help)
 
     def test_names_that_would_be_something_else(self):
         for name in ("../etc", "a b", "-x", "A", "", "x" * 40, "a;b"):
@@ -787,6 +816,170 @@ class Killed(Machine):
             self.assertEqual((said.returncode, left(), self.server.runners), (0, [], {}), said.stderr)
 
 
+class AllResources(Machine):
+    """Using the whole machine with --memory all --cpus all, then switching back to bounded limits."""
+
+    def test_unlimited_then_bounded(self):
+        self.set_up("--memory", "all", "--cpus", "all", "--jobs", "2")
+        mark = json.loads(sudo("cat", f"{ETC}/setup.json", check=True).stdout)
+        self.assertIs(mark.get("memory_all"), True, mark)
+        self.assertIs(mark.get("processors_all"), True, mark)
+        slice_text = sudo("cat", f"/etc/systemd/system/{TABLE}.slice", check=True).stdout
+        self.assertRegex(slice_text, r"(?m)^MemoryMax=infinity$")
+        self.assertNotIn("CPUQuota=", slice_text)
+        config_text = sudo("cat", f"{ETC}/runner.toml", check=True).stdout
+        self.assertRegex(config_text, r'(?m)^memory\s*=\s*"all"$')
+        self.assertRegex(config_text, r'(?m)^processors\s*=\s*"all"$')
+        said = runner("check", "--json")
+        found = json.loads(said.stdout)
+        self.assertEqual((said.returncode, found["good"]), (0, True), said.stdout)
+        self.assertEqual(Path(f"{GROUP}/memory.max").read_text().strip(), "max")
+        self.assertTrue(Path(f"{GROUP}/cpu.max").read_text().strip().startswith("max"), Path(f"{GROUP}/cpu.max").read_text())
+        self.use_small_image()
+        job = self.job("echo unlimited")
+        self.assertEqual(job.end["result"], "success", job.text())
+        self.assertRegex(job.text(), r"(?m)^unlimited$")
+        # Switching back to bounded limits updates the slice while preserving runner.toml edits.
+        self.set_up("--memory", "2g", "--cpus", "1", code=False)
+        mark = json.loads(sudo("cat", f"{ETC}/setup.json", check=True).stdout)
+        self.assertFalse(mark.get("memory_all"), mark)
+        self.assertFalse(mark.get("processors_all"), mark)
+        self.assertEqual((mark.get("memory"), mark.get("processors")), (2 << 30, 1000), mark)
+        slice_text = sudo("cat", f"/etc/systemd/system/{TABLE}.slice", check=True).stdout
+        self.assertRegex(slice_text, rf"(?m)^MemoryMax={2 << 30}$")
+        self.assertRegex(slice_text, r"(?m)^CPUQuota=100%$")
+        self.assertEqual(Path(f"{GROUP}/memory.max").read_text().strip(), str(2 << 30))
+        self.assertFalse(Path(f"{GROUP}/cpu.max").read_text().strip().startswith("max"), Path(f"{GROUP}/cpu.max").read_text())
+        said = runner("check", "--json")
+        found = json.loads(said.stdout)
+        self.assertEqual((said.returncode, found["good"]), (0, True), said.stdout)
+        self.assertIn(IMAGE, sudo("cat", f"{ETC}/runner.toml", check=True).stdout)
+        self.assertEqual(self.job("echo bounded").end["result"], "success")
+        # Switching back to unlimited clears the live cgroup limits again.
+        self.set_up("--memory", "all", "--cpus", "all", code=False)
+        mark = json.loads(sudo("cat", f"{ETC}/setup.json", check=True).stdout)
+        self.assertIs(mark.get("memory_all"), True, mark)
+        self.assertIs(mark.get("processors_all"), True, mark)
+        slice_text = sudo("cat", f"/etc/systemd/system/{TABLE}.slice", check=True).stdout
+        self.assertRegex(slice_text, r"(?m)^MemoryMax=infinity$")
+        self.assertNotIn("CPUQuota=", slice_text)
+        self.assertEqual(Path(f"{GROUP}/memory.max").read_text().strip(), "max")
+        self.assertTrue(Path(f"{GROUP}/cpu.max").read_text().strip().startswith("max"), Path(f"{GROUP}/cpu.max").read_text())
+        said = runner("check", "--json")
+        found = json.loads(said.stdout)
+        self.assertEqual((said.returncode, found["good"]), (0, True), said.stdout)
+
+
+class CustomDataDir(Machine):
+    """Installing runner disks, root and program under a custom --data-dir, and rejecting bad paths."""
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.custom_parent = None
+        cls.custom_dir = None
+        if not CHANGES:
+            return
+        made = sudo("mktemp", "-d", "/var/lib/bs-runner-test-dir-XXXXXX", check=True).stdout.strip()
+        cls.custom_parent = Path(made)
+        sudo("chmod", "0755", str(cls.custom_parent), check=True)
+        cls.custom_dir = cls.custom_parent / "bs-runner-custom"
+        CUSTOM_BASES.add(str(cls.custom_dir))
+        cls.addClassCleanup(cls.cleanup_custom)
+
+    @classmethod
+    def cleanup_custom(cls):
+        """Force-unmount and clean any custom data directory even when a test failed early."""
+        reload_systemd = False
+        remove_error = None
+        try:
+            if left():
+                said = runner("remove", "--yes")
+                if said.returncode:
+                    remove_error = said.stderr
+            if cls.custom_dir is not None and shutil.which("systemd-escape"):
+                for sub in ("home", "state"):
+                    target = cls.custom_dir / sub
+                    unit = mount_unit(target)
+                    unit_file = Path("/etc/systemd/system") / unit
+                    wants_link = Path("/etc/systemd/system/multi-user.target.wants") / unit
+                    if unit_file.exists() or os.path.lexists(wants_link):
+                        sudo("systemctl", "disable", "--now", unit)
+                        sudo("rm", "-f", str(unit_file), str(wants_link))
+                        reload_systemd = True
+                    if any(str(target) in line for line in Path("/proc/mounts").read_text().splitlines()):
+                        sudo("umount", str(target))
+            if cls.custom_dir is not None and os.path.lexists(cls.custom_dir):
+                sudo("rm", "-rf", "--one-file-system", str(cls.custom_dir))
+            if reload_systemd:
+                sudo("systemctl", "daemon-reload")
+        finally:
+            if cls.custom_dir is not None:
+                CUSTOM_BASES.discard(str(cls.custom_dir))
+            if cls.custom_parent is not None and os.path.lexists(cls.custom_parent):
+                sudo("rm", "-rf", "--one-file-system", str(cls.custom_parent))
+        if remove_error:
+            raise AssertionError(remove_error)
+
+    def test_a_bad_data_dir(self):
+        symlink_parent = self.custom_parent / "symlink-parent"
+        sudo("ln", "-sfn", "/var/lib", str(symlink_parent), check=True)
+        self.addCleanup(sudo, "rm", "-f", str(symlink_parent))
+        existing = self.custom_parent / "existing-dir"
+        sentinel = existing / "keep-me"
+        sudo("install", "-d", "-m", "755", "-o", "0", "-g", "0", str(existing), check=True)
+        command(["sudo", "-n", "tee", str(sentinel)], input="keep\n", text=True, check=True, stdout=subprocess.DEVNULL)
+        self.addCleanup(sudo, "rm", "-rf", str(existing))
+        cases = [
+            ("/etc/runner", 2, r"--data-dir"),
+            ("/home/runner", 2, r"--data-dir"),
+            ("/tmp/runner", 2, r"--data-dir"),
+            ("/", 2, r"--data-dir"),
+            ("data/runner", 2, r"--data-dir"),
+            ("/nonexistent-parent-bs-test/runner", 2, r"--data-dir.*does not exist"),
+            (str(symlink_parent / "runner"), 2, r"--data-dir.*symbolic link"),
+            (str(existing), 1, r"did not make it"),
+        ]
+        for bad, code, pattern in cases:
+            said = runner("setup", "--server", self.server.url, "--disk", "3g", "--data-dir", bad, "--yes", "--no-wait")
+            self.assertEqual(said.returncode, code, f"{bad}: {said.stderr}")
+            self.assertRegex(said.stderr, pattern, f"{bad}: {said.stderr}")
+        self.assertEqual(sudo("cat", str(sentinel), check=True).stdout.strip(), "keep")
+        self.assertEqual(left(), [])
+
+    def test_b_custom_data_dir(self):
+        self.set_up("--data-dir", str(self.custom_dir))
+        mark = json.loads(sudo("cat", f"{ETC}/setup.json", check=True).stdout)
+        self.assertEqual(mark.get("data_dir"), str(self.custom_dir), mark)
+        for rel in ("home.disk", "state.disk", "root", "program/blood-source", ".blood-source-runner"):
+            self.assertEqual(sudo("test", "-e", str(self.custom_dir / rel)).returncode, 0, rel)
+        owner_mark = self.custom_dir / ".blood-source-runner"
+        self.assertEqual(sudo("stat", "--format=%a %U %G", str(owner_mark), check=True).stdout.strip(), "600 root root")
+        self.assertEqual(sudo("cat", str(owner_mark), check=True).stdout, f"{NAME}\n")
+        self.assertFalse(os.path.lexists(BASE))
+        mounts = Path("/proc/mounts").read_text().splitlines()
+        for sub in ("home", "state"):
+            target = str(self.custom_dir / sub)
+            unit = mount_unit(target)
+            self.assertTrue(Path("/etc/systemd/system", unit).exists(), unit)
+            self.assertEqual(sudo("systemctl", "is-active", unit).stdout.strip(), "active", unit)
+            self.assertTrue(any(line.split(" ")[1] == target for line in mounts), target)
+        self.assertIn(str(self.custom_dir), sudo("cat", f"{ETC}/runner.toml", check=True).stdout)
+        said = runner("check", "--json")
+        found = json.loads(said.stdout)
+        self.assertEqual((said.returncode, found["good"]), (0, True), said.stdout)
+        other = str(self.custom_parent / "other-dir")
+        said = runner("setup", "--server", self.server.url, "--data-dir", other, "--yes", "--no-wait")
+        self.assertEqual(said.returncode, 2, said.stderr)
+        self.assertRegex(said.stderr, r"data-dir|remove")
+        self.assertFalse(os.path.lexists(other))
+        self.assertEqual(sudo("test", "-e", str(self.custom_dir / "home.disk")).returncode, 0)
+        runner("remove", "--yes", check=True)
+        self.assertFalse(os.path.lexists(self.custom_dir))
+        self.assertTrue(self.custom_parent.is_dir())
+        self.assertEqual((left(), self.server.runners), ([], {}))
+
+
 def main():
     global BINARY
     words = sys.argv[1:]
@@ -794,7 +987,7 @@ def main():
         BINARY = Path(words.pop(0)).resolve()
     accounts.BINARY = BINARY
     loader = unittest.TestLoader()
-    every = [t for c in (Words, Tailnet, Installed, SecondMachine, Approval, RealServer, Killed) for t in loader.loadTestsFromTestCase(c)]
+    every = [t for c in (Words, Tailnet, Installed, SecondMachine, Approval, RealServer, Killed, AllResources, CustomDataDir) for t in loader.loadTestsFromTestCase(c)]
     chosen = [t for t in every if not words or any(w in t.id() for w in words)]
     if not CHANGES:
         print("What changes the machine is left out. BLOOD_SOURCE_TEST_ROOT=1 runs it, with sudo.")

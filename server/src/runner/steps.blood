@@ -360,7 +360,11 @@ priv fn Job.image_of(mut j: Job, signs: Signs, site: Place, dockerfile: str) -> 
     write_durable(auth, "{\"auths\":{}}")?
     defer std.sys.Fs.remove(auth) ?? ()
     let context = "${site.root}/${std.path.parent(dockerfile) ?? ""}"
-    let words: Vec<str> = ["build", "--file=-", "--tag=$image", "--pull=always", "--no-cache", "--force-rm", "--authfile=$auth", "--memory=${j.config.bounds.memory}", "--memory-swap=${j.config.bounds.memory}"]
+    let words: Vec<str> = ["build", "--file=-", "--tag=$image", "--pull=always", "--no-cache", "--force-rm", "--authfile=$auth"]
+    if j.config.bounds.memory > 0 {
+        words.push("--memory=${j.config.bounds.memory}")
+        words.push("--memory-swap=${j.config.bounds.memory}")
+    }
     for l in j.podman.labels(j.given.id) { words.push(l.clone()) }
     words.push(context)
     let p = j.podman.program(words)

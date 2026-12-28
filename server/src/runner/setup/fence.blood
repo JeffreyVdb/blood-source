@@ -10,7 +10,7 @@ pub fn server_places(server: str) -> Vec<(str, u64)> needs { copenssl.Sys } {
 
 /// Reads the state of the machine and replaces the table. Only for root. Answers what has to be said about it.
 pub fn raise(n: Names) -> Vec<str> needs { Host, copenssl.Sys } fails { Trouble } {
-    let w = read_mark(n) ?? fail Trouble { what: "${n.mark()} is missing, so there is no runner called ${n.name} here" }
+    let w = read_mark_checked(n)? ?? fail Trouble { what: "${n.mark()} is missing, so there is no runner called ${n.name} here" }
     let account = account_of(n) ?? fail Trouble { what: "There is no account ${n.name}" }
     let ids = range_of(n) ?? fail Trouble { what: "The account ${n.name} has no range of subordinate ids" }
     let notes: Vec<str> = []

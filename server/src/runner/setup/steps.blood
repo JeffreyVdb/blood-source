@@ -16,13 +16,23 @@ priv fn say(what: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("  $what
 
 priv fn write_mark(n: Names, w: Wanted) needs { Host } fails { Trouble } { write_file(n.mark(), "${std.json.encode(w)}\n", 420)? }
 
+/// File paths checked by [[strangers]] when no mark exists.
+pub fn stranger_files(n: Names) -> Vec<str> {
+    let out: Vec<str> = [n.base(), n.unit_file(), n.jobs_file(), n.slice_file()]
+    for m in n.mounts() {
+        out.push(m.file.clone())
+        out.push(staged_for(m.file))
+    }
+    for path in n.own_files() { out.push(path.clone()) }
+    out
+}
+
 /// What is there with this name although no mark says that it is ours.
 pub fn strangers(n: Names) -> Vec<str> needs { Host } {
-    if is_there(n.mark()) { return [] }
+    if (try read_mark_checked(n)) is .Ok(.Some(_)) { return [] }
     let out: Vec<str> = []
     if account_of(n) is .Some(_) { out.push("the account ${n.name}") }
-    for path in [n.base(), n.unit_file(), n.jobs_file(), n.slice_file()] { if is_there(path) { out.push(path.clone()) } }
-    for path in n.own_files() { if is_there(path) { out.push(path.clone()) } }
+    for path in stranger_files(n) { if is_there(path) { out.push(path.clone()) } }
     out
 }
 
@@ -44,7 +54,28 @@ pub fn build(n: Names, mut w: Wanted, exe: str, ca_file: Option<str>) needs { Ho
     Progress.reached("setup ids")
 
     say("A disk of ${size_text(w.disk)} for jobs, in ${n.disk()}, and one of ${size_text(state_size(w))} for logs on their way, in ${n.state_disk()}")
-    make_directory(n.base(), 493)?
+    check_safe_dir(parent_dir(n.base()), true)?
+    if !is_there(n.base()) {
+        std.sys.Fs.create_dir_mode(n.base(), 493) catch { e => fail trouble_of("${n.base()} cannot be made", e) }
+        give(n.base(), 0, 0, 493)?
+        write_file(n.owner_mark(), "${n.name}\n", 384)?
+        w.has_owner_mark = true
+        write_mark(n, w)?
+    } else {
+        check_safe_dir(n.base(), true)?
+        let is_legacy = !w.has_owner_mark && n.dir == "" && w.data_dir == "" && (is_there(n.disk()) || is_there(n.state_disk()) || is_there(n.program()))
+        if !is_owned_base(n) && !is_legacy {
+            fail Trouble {
+                what: "${n.base()} already exists and does not belong to ${n.name}",
+                next: "Inspect ${n.base()} and remove it if nobody needs it, or choose another --data-dir.",
+            }
+        }
+        if !is_owned_base(n) { write_file(n.owner_mark(), "${n.name}\n", 384)? }
+        if !w.has_owner_mark {
+            w.has_owner_mark = true
+            write_mark(n, w)?
+        }
+    }
     make_root(n)?
     for m in n.mounts() {
         make_disk(m, if m.directory == n.state() { state_size(w) } else { w.disk }, account)?
@@ -125,9 +156,18 @@ priv fn make_disk(m: Mount, size: u64, a: Account) needs { Host } fails { Troubl
 /// The empty directories that the service sees as its root.
 priv fn make_root(n: Names) needs { Host } fails { Trouble } {
     make_directory(n.root(), 493)?
-    for d in ["usr", "etc", "proc", "sys", "dev", "run", "run/${n.name}", "srv", "srv/${n.name}", "tmp", "var", "var/tmp", "var/lib", "var/lib/${n.name}", "var/lib/${n.name}/home", "var/lib/${n.name}/state", "var/lib/${n.name}/program"] {
+    for d in ["usr", "etc", "proc", "sys", "dev", "run", "run/${n.name}", "srv", "srv/${n.name}", "tmp", "var", "var/tmp"] {
         make_directory("${n.root()}/$d", 493)?
     }
+    let base = n.base()
+    let at = n.root()
+    // slice: behind the leading slash of a validated absolute path.
+    for part in base[1..base.len()].clone().split("/") {
+        if part == "" { continue }
+        at = "$at/$part"
+        make_directory(at, 493)?
+    }
+    for sub in ["home", "state", "program"] { make_directory("${n.root()}$base/$sub", 493)? }
     for l in ["bin", "sbin", "lib", "lib32", "lib64"] {
         let target = std.sys.Fs.read_link("/$l") ?? ""
         if target == "" || is_there("${n.root()}/$l") { continue }
@@ -239,7 +279,7 @@ pub fn finish(n: Names, mut w: Wanted) needs { Host } fails { Trouble } {
 
 /// Tests at once, in the running service or by starting it.
 pub fn check_now(n: Names) -> Found needs { Host } fails { Trouble } {
-    if read_mark(n) is .None { fail Trouble { what: "This machine is no runner", next: "docs/RUNNERS.md says how to make it one." } }
+    if (read_mark_checked(n)?) is .None { fail Trouble { what: "This machine is no runner", next: "docs/RUNNERS.md says how to make it one." } }
     let pid = (call("", ["systemctl", "show", "--property=MainPID", "--value", n.unit()]) ?? "").trim().clone()
     if pid == "" || pid == "0" || !does(["systemctl", "--quiet", "is-active", n.unit()]) {
         let _ = try start(n)
@@ -277,6 +317,7 @@ pub fn job_count(n: Names) -> u64 needs { std.sys.Fs } {
 
 /// Removes everything with this name, and answers which directories stay because of files that setup did not make. Only call it with a mark, or if [[strangers]] finds nothing.
 pub fn unbuild(n: Names) -> Vec<str> needs { Host, Progress, std.sys.Stdio } fails { Trouble } {
+    let mark = read_mark_checked(n)?
     say("Stopping the service and its jobs")
     if is_there(n.unit_file()) { let _ = does(["systemctl", "--quiet", "disable", n.unit()]) }
     Progress.reached("remove service")
@@ -307,7 +348,20 @@ pub fn unbuild(n: Names) -> Vec<str> needs { Host, Progress, std.sys.Stdio } fai
     Progress.reached("remove rules")
 
     say("Removing the disk with images, workspaces and caches")
-    if is_there(n.base()) { let _ = call("${n.base()} cannot be removed", ["rm", "--recursive", "--force", "--one-file-system", n.base()], 600_000)? }
+    let keep_base = false
+    if is_there(n.base()) {
+        check_safe_dir(parent_dir(n.base()), true)?
+        check_safe_dir(n.base(), true)?
+        let is_legacy = if mark is .Some(w) {
+            !w.has_owner_mark && n.dir == "" && w.data_dir == "" && (is_there(n.disk()) || is_there(n.state_disk()) || is_there(n.program()))
+        } else { false }
+        if is_owned_base(n) || is_legacy {
+            let _ = call("${n.base()} cannot be removed", ["rm", "--recursive", "--force", "--one-file-system", n.base()], 600_000)?
+        } else {
+            say("Keeping ${n.base()} because it does not belong to ${n.name}")
+            keep_base = true
+        }
+    }
     Progress.reached("remove disk")
 
     say("Removing the account ${n.name}")
@@ -318,7 +372,7 @@ pub fn unbuild(n: Names) -> Vec<str> needs { Host, Progress, std.sys.Stdio } fai
 
     say("Removing the configuration in ${n.etc()}")
     // Setup wrote down before it put a certificate there. Without that note it is somebody else's.
-    let has_ca = if read_mark(n) is .Some(w) { w.has_ca } else { false }
+    let has_ca = if mark is .Some(w) { w.has_ca } else { false }
     for file in n.own_files() {
         if file == n.ca() && !has_ca { continue }
         for path in [staged_for(file), file.clone()] { if is_there(path) { std.sys.Fs.remove(path) catch { x => fail trouble_of("Configuration cannot be removed", x) } } }
@@ -328,5 +382,7 @@ pub fn unbuild(n: Names) -> Vec<str> needs { Host, Progress, std.sys.Stdio } fai
     let _ = try std.sys.Fs.remove(n.mark())
     // What an administrator put beside ours is theirs. Only an empty directory goes.
     let _ = try std.sys.Fs.remove(n.etc())
-    [path.clone() for path in [n.etc(), "${n.unit_file()}.d", "${n.jobs_file()}.d", "${n.slice_file()}.d"] if is_there(path)]
+    let left = [path.clone() for path in [n.etc(), "${n.unit_file()}.d", "${n.jobs_file()}.d", "${n.slice_file()}.d"] if is_there(path)]
+    if keep_base { left.push(n.base()) }
+    left
 }

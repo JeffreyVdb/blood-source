@@ -120,15 +120,24 @@ pub fn Podman.clean(p: Podman, job: Option<u64>, alive: Vec<u64>) -> Vec<str> ne
     wrong
 }
 
-/// The arguments that hold a container to its limits.
+/// The arguments that hold a container to its limits. A bound of 0 leaves that resource uncapped unless the workflow asks for one.
 pub fn limits_of(b: Bounds, w: Wishes) -> Vec<str> {
-    let memory = std.num.min(w.memory ?? b.memory, b.memory)
-    let processors = std.num.min(w.processors ?? b.processors, b.processors)
+    let out: Vec<str> = []
+    let memory: Option<u64> = if b.memory > 0 { .Some(std.num.min(w.memory ?? b.memory, b.memory)) } else { w.memory }
+    if memory is .Some(m) {
+        // The same for both means no swap.
+        out.push("--memory=$m")
+        out.push("--memory-swap=$m")
+    }
+    let processors: Option<u64> = if b.processors > 0 { .Some(std.num.min(w.processors ?? b.processors, b.processors)) } else { w.processors }
+    if processors is .Some(p) {
+        let part = "${p % 1000 + 1000}"
+        // slice: four digits, of which the first is always 1.
+        out.push("--cpus=${p / 1000}.${part[1..4]}")
+    }
     let processes = std.num.min(w.processes ?? b.processes, b.processes)
-    let part = "${processors % 1000 + 1000}"
-    // The same for both means no swap.
-    // slice: four digits, of which the first is always 1.
-    ["--memory=$memory", "--memory-swap=$memory", "--cpus=${processors / 1000}.${part[1..4]}", "--pids-limit=$processes"]
+    out.push("--pids-limit=$processes")
+    out
 }
 
 /// Which limits this machine cannot hold a container to.
@@ -148,8 +157,8 @@ pub fn Podman.is_held(p: Podman, container: str, b: Bounds) -> bool needs { Host
     if !at.starts_with("0::/") { return false }
     // slice: behind the four characters that are there.
     let path = at[4..at.len()].clone()
-    for (file, most) in [("memory.max", b.memory), ("pids.max", b.processes)] { if !is_below(path, file, most) { return false } }
-    true
+    if b.memory > 0 && !is_below(path, "memory.max", b.memory) { return false }
+    is_below(path, "pids.max", b.processes)
 }
 
 /// Whether the group, or one around it, has a limit in `file` that is at most `most`.

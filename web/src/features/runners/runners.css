@@ -1,4 +1,4 @@
-/* Runners: how each stands, and what it takes. */
+/* Runners: how each stands, what it takes, and how to set one up. */
 .runner-state {
   display: flex;
   flex-wrap: wrap;
@@ -10,4 +10,112 @@
   flex-wrap: wrap;
   gap: var(--s1);
   margin-block-start: var(--s1);
+}
+.runner-add {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--s4);
+  justify-items: start;
+}
+.runner-add > * {
+  width: 100%;
+}
+.runner-add > .button {
+  width: auto;
+}
+.runner-add > [role='alert']:empty {
+  display: none;
+}
+.runner-hidden {
+  display: none;
+}
+.runner-setup {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--s4);
+  max-width: 560px;
+}
+.runner-setup .field,
+.runner-setup .choices-field {
+  max-width: none;
+}
+.runner-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--s3);
+}
+@media (max-width: 560px) {
+  .runner-pair {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.runner-jobs > .input {
+  max-width: 140px;
+}
+.runner-ltr {
+  direction: ltr;
+  text-align: start;
+}
+.runner-advanced > summary,
+.runner-machine-section > summary {
+  width: max-content;
+  min-height: 32px;
+  color: var(--act);
+  font-weight: 600;
+  cursor: pointer;
+}
+.runner-advanced[open] > summary,
+.runner-machine-section[open] > summary {
+  margin-block-end: var(--s3);
+}
+.runner-advanced-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--s3);
+  padding-block-start: var(--s1);
+}
+.runner-note {
+  max-width: 65ch;
+  font-size: var(--t-small);
+}
+.runner-machine-section {
+  margin-block-start: var(--s3);
+  padding-block-start: var(--s4);
+  border-block-start: 1px solid var(--line);
+}
+.runner-machine-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--s4);
+}
+.runner-command-group {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--s2);
+}
+.runner-command-label {
+  font-size: var(--t-small);
+  font-weight: 600;
+}
+.runner-command {
+  display: flex;
+  align-items: start;
+  gap: var(--s2);
+  padding-block: var(--s1);
+  padding-inline-end: var(--s1);
+  border: 1px solid var(--line);
+  border-radius: var(--r-control);
+  background: var(--paper);
+}
+.runner-command > pre {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  padding: var(--s2) var(--s3);
+  overflow-x: auto;
+  direction: ltr;
+  text-align: start;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: 0.875rem/1.6 var(--mono);
 }

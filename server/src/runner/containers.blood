@@ -201,7 +201,11 @@ priv fn Job.start_service(mut j: Job, signs: Signs, place: u64, id: str, c: work
     j.fetch_image(signs, image, c.username, c.password)?
     let name = j.podman.name(j.given.id, "s$place")
     let b = j.config.bounds
-    let part = Bounds { memory: b.memory / count, processors: std.num.max<u64>(b.processors / count, 100), processes: std.num.max<u64>(b.processes / count, 64) }
+    let part = Bounds {
+        memory: if b.memory == 0 { 0 } else { std.num.max<u64>(b.memory / count, 1) },
+        processors: if b.processors == 0 { 0 } else { std.num.max<u64>(b.processors / count, 100) },
+        processes: std.num.max<u64>(b.processes / count, 64),
+    }
     let words: Vec<str> = ["run", "--detach", "--pull=never", "--name=$name", "--network=${j.network}", "--network-alias=${std.text.ascii_lower_str(id)}", "--log-driver=k8s-file", "--log-opt=max-size=10mb"]
     if id != std.text.ascii_lower_str(id) { words.push("--network-alias=$id") }
     for list in [j.podman.labels(j.given.id), limits_of(part, w), w.arguments.clone(), j.volumes(c.volumes)?] { for a in list { words.push(a.clone()) } }

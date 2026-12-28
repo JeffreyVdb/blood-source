@@ -29,6 +29,14 @@ pub struct Wanted {
     pub config_hash: str = "",
     /// Who the server says that this is.
     pub uuid: str = "",
+    /// Whether jobs share all available memory without a limit.
+    pub memory_all: bool = false,
+    /// Whether jobs share all available processors without a limit.
+    pub processors_all: bool = false,
+    /// Custom base directory for runner files and disks. `""` means `/var/lib/<name>`.
+    pub data_dir: str = "",
+    /// Whether `n.owner_mark()` was written inside the base directory.
+    pub has_owner_mark: bool = false,
 }
 
 /// What there is.
@@ -55,14 +63,31 @@ pub fn state_size(w: Wanted) -> u64 { 536_870_912 + std.num.clamp(w.jobs, 2u64, 
 pub const LEAST_DISK: u64 = 2_147_483_648
 
 /// What is wrong with `w` on a machine with `room`.
-pub fn mistakes(w: Wanted, room: Room, is_new: bool) -> Vec<str> {
+pub fn mistakes(w: Wanted, room: Room, is_new: bool, free_place: str = "/var/lib", need_state: bool = true) -> Vec<str> {
     let out: Vec<str> = []
-    if w.memory < 536_870_912 { out.push("--memory has to be at least 512m.") }
-    if w.memory > room.memory { out.push("--memory is more than this machine has: ${size_text(room.memory)}.") }
-    if w.processors < 100 || w.processors > (room.processors.checked_mul(1000) ?? 0) { out.push("--cpus has to be from 0.1 to ${room.processors}.") }
+    if !w.memory_all {
+        if w.memory < 536_870_912 { out.push("--memory has to be at least 512m.") }
+        if w.memory > room.memory { out.push("--memory is more than this machine has: ${size_text(room.memory)}.") }
+    }
+    if !w.processors_all && (w.processors < 100 || w.processors > (room.processors.checked_mul(1000) ?? 0)) { out.push("--cpus has to be from 0.1 to ${room.processors}.") }
     if w.jobs < 1 || w.jobs > 64 { out.push("--jobs has to be from 1 to 64.") }
-    if is_new && w.disk < LEAST_DISK { out.push("The disk for jobs would have ${size_text(w.disk)}, and needs at least ${size_text(LEAST_DISK)}. Give a larger --disk, or make room in /var/lib.") }
-    if is_new && w.disk > room.free_disk { out.push("--disk is more than what is free in /var/lib: ${size_text(room.free_disk)}.") }
+    if is_new && w.disk < LEAST_DISK { out.push("The disk for jobs would have ${size_text(w.disk)}, and needs at least ${size_text(LEAST_DISK)}. Give a larger --disk, or make room in $free_place.") }
+    let home_need = if is_new { w.disk } else { 0u64 }
+    let state_need = if need_state { state_size(w) } else { 0u64 }
+    if home_need > 0 || state_need > 0 {
+        let total = try home_need.checked_add(state_need)
+        if total is .Err(_) {
+            out.push("The requested disk sizes are too large for $free_place: ${size_text(room.free_disk)} free.")
+        } else if total is .Ok(needed) && needed > room.free_disk {
+            if home_need > 0 && state_need > 0 {
+                out.push("--disk plus the log disk needs ${size_text(needed)}, which is more than what is free in $free_place: ${size_text(room.free_disk)}.")
+            } else if home_need > 0 {
+                out.push("--disk is more than what is free in $free_place: ${size_text(room.free_disk)}.")
+            } else {
+                out.push("The log disk needs ${size_text(needed)}, which is more than what is free in $free_place: ${size_text(room.free_disk)}.")
+            }
+        }
+    }
     for r in w.refuse { if bs.config.read_network(r) is .None { out.push("--refuse ${bs.system.quoted(r)} is no address and no network such as 203.0.113.0/24.") } }
     out
 }

@@ -8,7 +8,7 @@ pub enum RunnerArguments {
 
 Needs root. It first shows what it will do, and asks. Jobs get an account, a disk, limits and firewall rules
 of their own, so that they do not reach what else is on this machine. Run it again to repair or upgrade it,
-or to change an option other than --disk. What fails half way is taken back."#)
+or to change an option other than --disk or --data-dir. What fails half way is taken back."#)
     Setup(RunnerSetup),
     @cli.Command(help: r#"Test whether jobs are kept away from this machine, and report what is open
 
@@ -66,11 +66,13 @@ pub struct RunnerSetup {
     pub code_file: Option<str>,
     @cli.Command(value_name: "NAME", help: "What this machine is called on the server [default: its host name]")
     pub name: Option<str>,
+    @cli.Command(value_name: "DIR", help: "Directory for runner disks and files [default: /var/lib/blood-source-runner]")
+    pub data_dir: Option<str>,
     @cli.Command(value_name: "SIZE", help: "The disk for jobs, such as 60g [default: a quarter of what is free, up to 60g]")
     pub disk: Option<str>,
-    @cli.Command(value_name: "SIZE", help: "Memory for all jobs together, such as 8g [default: half]")
+    @cli.Command(value_name: "SIZE", help: "Memory for all jobs together, such as 8g, or all for no limit [default: half]")
     pub memory: Option<str>,
-    @cli.Command(value_name: "N", help: "Processors for all jobs together, such as 2 or 1.5 [default: half]")
+    @cli.Command(value_name: "N", help: "Processors for all jobs together, such as 2 or 1.5, or all for no limit [default: half]")
     pub cpus: Option<str>,
     @cli.Command(value_name: "N", help: "How many jobs at once [default: as many as have two processors and 4g each]")
     pub jobs: Option<u64>,
@@ -94,11 +96,11 @@ priv const APPROVAL_S: u64 = 900
 priv fn runner(globals: Globals, a: RunnerArguments) -> Exit needs { Machine } fails { Problem } {
     match a {
         .Setup(s) => set_up_runner(s)?,
-        .Check { json, as_name, inside } => check_runner(names_of(as_name)?, json, inside)?,
-        .Remove { yes, as_name } => remove_runner(names_of(as_name)?, yes)?,
+        .Check { json, as_name, inside } => check_runner(resolved_names(as_name)?, json, inside)?,
+        .Remove { yes, as_name } => remove_runner(resolved_names(as_name)?, yes)?,
         .Run {} | .Job { .. } | .Cache { .. } => run_runner(globals, a)?,
         .Fence { as_name } => {
-            let n = names_of(as_name)?
+            let n = resolved_names(as_name)?
             for note in bs.runner.setup.raise(n) catch { t => fail trouble_told(t) } { warn(note) }
             .Fine
         },
@@ -112,6 +114,73 @@ priv fn runner(globals: Globals, a: RunnerArguments) -> Exit needs { Machine } f
 
 priv fn names_of(name: Option<str>) -> bs.runner.setup.Names fails { Problem } {
     bs.runner.setup.Names.new(name ?? bs.runner.setup.USUAL_NAME) ?? fail Problem { what: "An installation cannot be called that.", next: "Use small letters, digits and -.", exit: .Misused }
+}
+
+priv fn resolved_names(as_name: Option<str>) -> bs.runner.setup.Names needs { Machine } fails { Problem } {
+    let n = names_of(as_name)?
+    let mark = bs.runner.setup.read_mark_checked(n) catch { t => fail trouble_told(t) }
+    if mark is .Some(w) && w.data_dir != "" {
+        match bs.runner.setup.clean_data_dir(w.data_dir) {
+            .Ok(clean) => return n.with_dir(clean),
+            .Err(why) => fail Problem { what: "${n.mark()} has an invalid data_dir.", details: [why], next: "Inspect ${n.mark()}." },
+        }
+    }
+    n
+}
+
+priv fn resolve_setup_names(base_n: bs.runner.setup.Names, requested: Option<str>, old: Option<bs.runner.setup.Wanted>) -> bs.runner.setup.Names needs { Machine } fails { Problem } {
+    let requested_clean: Option<str> = if requested is .Some(raw) {
+        match bs.runner.setup.clean_data_dir(raw) {
+            .Ok(clean) => .Some(clean),
+            .Err(why) => fail Problem { what: "--data-dir is not valid.", details: [why], next: "Nothing was changed. \"blood-source runner setup --help\" explains the options.", exit: .Misused },
+        }
+    } else { .None }
+    if old is .Some(o) {
+        let old_dir = if o.data_dir != "" {
+            match bs.runner.setup.clean_data_dir(o.data_dir) {
+                .Ok(clean) => clean,
+                .Err(why) => fail Problem { what: "${base_n.mark()} has an invalid data_dir.", details: [why], next: "Inspect ${base_n.mark()}." },
+            }
+        } else { "" }
+        let old_n = base_n.with_dir(old_dir)
+        let has_existing = old_dir != "" || o.is_done || (std.sys.Fs.exists(old_n.disk()) ?? false) || (std.sys.Fs.exists(old_n.base()) ?? false)
+        if has_existing {
+            if requested_clean is .Some(clean) && clean != old_n.base() {
+                fail Problem {
+                    what: "This runner keeps its files in ${old_n.base()}, and setup cannot move them to $clean.",
+                    next: "To use another directory, first run: sudo ${old_n.program()} runner remove",
+                    exit: .Misused,
+                }
+            }
+            return old_n
+        }
+    }
+    let dir = match requested_clean {
+        .Some(clean) => if clean == base_n.base() { "" } else { clean },
+        .None => "",
+    }
+    let n = base_n.with_dir(dir)
+    if n.dir != "" {
+        let parent = bs.runner.setup.parent_dir(n.base())
+        bs.runner.setup.check_safe_dir(parent, true) catch {
+            t => {
+                let what = "--data-dir is not valid: ${sentence(t.what)}"
+                let next = "${t.next} Nothing was changed.".trim().clone()
+                fail Problem { what, details: [safe(d) for d in t.details], next, exit: .Misused }
+            },
+        }
+        let passwd = std.sys.Fs.read_text("/etc/passwd") ?? ""
+        for place in bs.runner.setup.private_places(passwd, n.name) {
+            if n.base() == place || n.base().starts_with("$place/") || parent == place || parent.starts_with("$place/") {
+                fail Problem {
+                    what: "--data-dir cannot be inside $place.",
+                    next: "Choose a directory outside private system and home directories, such as /var/lib/${n.name} or /data/${n.name}.",
+                    exit: .Misused,
+                }
+            }
+        }
+    }
+    n
 }
 
 priv fn trouble_told(t: bs.runner.setup.Trouble) -> Problem {
@@ -152,11 +221,18 @@ priv fn said_to(question: str, otherwise: str) -> str needs { Machine } fails { 
 }
 
 priv fn set_up_runner(a: RunnerSetup) -> Exit needs { Machine } fails { Problem } {
-    let n = names_of(a.as_name)?
+    let base_n = names_of(a.as_name)?
     require_root("setup")?
+    let old = bs.runner.setup.read_mark_checked(base_n) catch { t => fail trouble_told(t) }
+    let n = resolve_setup_names(base_n, a.data_dir, old)?
     let strangers = bs.runner.setup.strangers(n)
     if !strangers.is_empty() {
-        fail Problem { what: "Something with the name ${n.name} is here already, and setup did not make it.", details: strangers, next: "Look what it is, and remove it if nobody needs it. Then run this again." }
+        let next = if strangers.contains(n.base()) {
+            "Look what it is, and remove it if nobody needs it, or choose a new directory that does not exist yet, such as ${n.base()}/${n.name}."
+        } else {
+            "Look what it is, and remove it if nobody needs it. Then run this again."
+        }
+        fail Problem { what: "Something with the name ${n.name} is here already, and setup did not make it.", details: strangers, next }
     }
     let (missing, packages) = bs.runner.setup.missing()
     if !missing.is_empty() {
@@ -164,7 +240,6 @@ priv fn set_up_runner(a: RunnerSetup) -> Exit needs { Machine } fails { Problem 
         fail Problem { what: "This machine cannot be a runner yet.", details: missing, next }
     }
 
-    let old = bs.runner.setup.read_mark(n)
     let is_known = if old is .Some(o) { o.server != "" } else { false }
     let found: Option<bs.tailnet.Offer> = if a.server is .None && !is_known { .Some(found_server(a)?) } else { .None }
     let address: Option<str> = if found is .Some(o) { .Some(o.which.url.clone()) } else { a.server.clone() }
@@ -279,13 +354,39 @@ priv fn make_runner(n: bs.runner.setup.Names, mut w: bs.runner.setup.Wanted, ser
 
 /// What the options, the last setup and this machine say together, and whether there was none that came to its end.
 priv fn wanted_of(a: RunnerSetup, server: Option<str>, n: bs.runner.setup.Names, old: Option<bs.runner.setup.Wanted>) -> (bs.runner.setup.Wanted, bool) needs { Machine } fails { Problem } {
-    let room = bs.runner.setup.room()
+    bs.runner.setup.check_safe_dir(bs.runner.setup.parent_dir(n.base()), true) catch {
+        t => fail Problem { what: sentence(t.what), details: [safe(d) for d in t.details], next: "${t.next} Nothing was changed.".trim().clone(), exit: .Misused },
+    }
+    let disk_probe_dir = if std.sys.Fs.exists(n.base()) ?? false { n.base() } else { bs.runner.setup.parent_dir(n.base()) }
+    let room = bs.runner.setup.room(disk_probe_dir)
     let is_new = if old is .Some(o) { !o.is_done } else { true }
     let has_disk = std.sys.Fs.exists(n.disk()) ?? false
-    let w = if old is .Some(o) && o.memory > 0 { o.clone() } else { bs.runner.setup.usual(room) }
+    let has_state_disk = std.sys.Fs.exists(n.state_disk()) ?? false
+    let w = if old is .Some(o) && (o.memory > 0 || o.memory_all || o.server != "") { o.clone() } else { bs.runner.setup.usual(room) }
+    w.data_dir = n.dir.clone()
     let bad: Vec<str> = []
-    if a.memory is .Some(t) { if bs.runner.setup.read_bytes(t) is .Some(v) { w.memory = v / 1_048_576 * 1_048_576 } else { bad.push("--memory has to be a size such as 8g.") } }
-    if a.cpus is .Some(t) { if bs.runner.setup.read_parts(t) is .Some(v) { w.processors = v } else { bad.push("--cpus has to be a number such as 2 or 1.5.") } }
+    if a.memory is .Some(t) {
+        if std.text.ascii_lower_str(t.trim()) == "all" {
+            w.memory_all = true
+            w.memory = 0
+        } else if bs.runner.setup.read_bytes(t) is .Some(v) {
+            w.memory_all = false
+            w.memory = v / 1_048_576 * 1_048_576
+        } else {
+            bad.push("--memory has to be a size such as 8g, or all.")
+        }
+    }
+    if a.cpus is .Some(t) {
+        if std.text.ascii_lower_str(t.trim()) == "all" {
+            w.processors_all = true
+            w.processors = 0
+        } else if bs.runner.setup.read_parts(t) is .Some(v) {
+            w.processors_all = false
+            w.processors = v
+        } else {
+            bad.push("--cpus has to be a number such as 2 or 1.5, or all.")
+        }
+    }
     if a.disk is .Some(t) {
         if bs.runner.setup.read_bytes(t) is .Some(v) {
             let whole = v / 1_048_576 * 1_048_576
@@ -293,13 +394,19 @@ priv fn wanted_of(a: RunnerSetup, server: Option<str>, n: bs.runner.setup.Names,
             w.disk = whole
         } else { bad.push("--disk has to be a size such as 60g.") }
     }
-    if a.jobs is .Some(v) { w.jobs = v } else if a.memory is .Some(_) || a.cpus is .Some(_) { w.jobs = bs.runner.setup.usual_jobs(w.memory, w.processors) }
+    if a.jobs is .Some(v) {
+        w.jobs = v
+    } else if a.memory is .Some(_) || a.cpus is .Some(_) {
+        let mem = if w.memory_all { room.memory } else { w.memory }
+        let cpus = if w.processors_all { room.processors.checked_mul(1000) ?? 0 } else { w.processors }
+        w.jobs = bs.runner.setup.usual_jobs(mem, cpus)
+    }
     if !a.refuse.is_empty() { w.refuse = a.refuse.clone() }
     if a.ca_file is .Some(_) { w.has_ca = true }
     if a.name is .Some(t) { w.title = t.trim().clone() }
     if w.title == "" { w.title = (std.sys.Fs.read_text("/proc/sys/kernel/hostname") ?? "runner").trim().clone() }
     if w.title.len() > 100 || bs.system.without_hazards(w.title) != w.title || has_control(w.title) { bad.push("--name has to be at most 100 plain characters.") }
-    for m in bs.runner.setup.mistakes(w, room, !has_disk) { bad.push(m.clone()) }
+    for m in bs.runner.setup.mistakes(w, room, !has_disk, disk_probe_dir, !has_state_disk) { bad.push(m.clone()) }
     if !bad.is_empty() { fail Problem { what: "Some of this does not fit.", details: bad, next: "Nothing was changed. \"blood-source runner setup --help\" explains the options.", exit: .Misused } }
 
     if server is .Some(address) {
@@ -332,11 +439,13 @@ priv fn code_of(a: RunnerSetup) -> Option<str> needs { Machine } fails { Problem
 }
 
 priv fn plan_words(n: bs.runner.setup.Names, w: bs.runner.setup.Wanted, is_new: bool, is_open: bool) -> str {
+    let mem_words = if w.memory_all { "all available memory (no limit)" } else { "${bs.runner.setup.size_text(w.memory)} of memory" }
+    let cpu_words = if w.processors_all { "all available processors (no limit)" } else { "${bs.runner.setup.parts_text(w.processors)} processors" }
     let out = if is_new { "This makes this machine a runner of ${w.server}, called \"${w.title}\". It will:" } else { "This machine is a runner of ${w.server} already. This repairs and upgrades it. Jobs go on. It will:" }
     for line in [
         "keep the account ${n.name}, without a password, a shell or other groups, with 65,536 subordinate ids",
         "keep a disk for jobs in ${n.disk()}: at most ${bs.runner.setup.size_text(w.disk)}, which takes up room only as it is used, and a small one beside it for logs that the server does not have yet",
-        "give all jobs together ${bs.runner.setup.size_text(w.memory)} of memory and ${bs.runner.setup.parts_text(w.processors)} processors, and run ${w.jobs} at once",
+        "give all jobs together $mem_words and $cpu_words, and run ${w.jobs} at once",
         "keep the table \"${n.table()}\" in nftables: jobs reach the internet, name servers and ${w.server}, but not this machine or private networks",
         "keep settings and a secret in ${n.etc()}, and a copy of this program in ${n.program()}",
         "start the service ${n.unit()}, now and with the machine",
@@ -355,7 +464,7 @@ priv fn check_runner(n: bs.runner.setup.Names, json: bool, inside: bool) -> Exit
         answer(f, Output { json })?
         if !f.good { return .Found }
         // Setup only wanted to know this. The server does not know the machine yet.
-        let is_known = if bs.runner.setup.read_mark(n) is .Some(w) { w.is_done } else { false }
+        let is_known = match try bs.runner.setup.read_mark_checked(n) { .Ok(.Some(w)) => w.is_done, _ => false }
         return if is_known { .Fine } else { .Waiting }
     }
     require_root("check")?
@@ -366,9 +475,9 @@ priv fn check_runner(n: bs.runner.setup.Names, json: bool, inside: bool) -> Exit
 
 priv fn remove_runner(n: bs.runner.setup.Names, yes: bool) -> Exit needs { Machine } fails { Problem } {
     require_root("remove")?
+    let mark = bs.runner.setup.read_mark_checked(n) catch { t => fail trouble_told(t) }
     let strangers = bs.runner.setup.strangers(n)
     if !strangers.is_empty() { fail Problem { what: "Something with the name ${n.name} is here, but setup did not make it.", details: strangers, next: "Nothing was changed. Look what it is." } }
-    let mark = bs.runner.setup.read_mark(n)
     if mark is .None && !(std.sys.Fs.exists(n.etc()) ?? false) {
         std.sys.Stdio.eprintln("This machine is no runner. There is nothing to remove.")
         return .Fine

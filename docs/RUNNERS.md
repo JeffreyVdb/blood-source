@@ -7,12 +7,12 @@ A runner is a machine that does the jobs of Actions. This page is for whoever se
 On the machine, with the binary of Blood Source of the same version as the server:
 
 ```sh
-sudo ./blood-source runner setup --server https://git.example.com
+sudo blood-source runner setup --server https://git.example.com
 ```
 
-It first shows what it will do, and asks. It changes nothing if something is missing, and names the command that installs it. It then sets everything up, tries to break out of a container, and only joins the server if every attempt is blocked. If a step fails, the ones before it are undone. Running it again repairs and upgrades: the program is copied again, your changes to `runner.toml` stay, and jobs go on.
+It first shows what it will do, and asks. It changes nothing if something is missing, and names the command that installs it. It then sets everything up, tries to break out of a container, and only joins the server if every attempt is blocked. If a step fails, the ones before it are undone. Running it again repairs, upgrades, and updates limits in place: the program is copied again, your changes to `runner.toml` stay, and jobs go on. `--disk` and `--data-dir` cannot be changed without running `runner remove` first.
 
-Setup keeps a copy of the program in `/var/lib/blood-source-runner/program/`. Where this page says `sudo blood-source runner …`, and `blood-source` is not in a directory of your `PATH`, write `sudo /var/lib/blood-source-runner/program/blood-source runner …`.
+Setup keeps a copy of the program in `<data-dir>/program/` (by default `/var/lib/blood-source-runner/program/`). Where this page says `sudo blood-source runner …`, and `blood-source` is not in a directory of your `PATH`, write `sudo /var/lib/blood-source-runner/program/blood-source runner …`, or `sudo <data-dir>/program/blood-source runner …` if you set `--data-dir`.
 
 An administrator then lets the machine in. On the server:
 
@@ -27,25 +27,28 @@ Or make a code there first with `blood-source admin runner code`, and give it to
 |---|---|---|
 | `--server URL` | looked for with Tailscale | The address of the server |
 | `--name NAME` | the host name | What the server calls this machine |
-| `--disk SIZE` | a quarter of what is free, up to `60g` | For images, workspaces and caches. It cannot be changed later |
-| `--memory SIZE`, `--cpus N` | half of the machine | For all jobs together |
+| `--data-dir DIR` | `/var/lib/blood-source-runner` | Where runner disks, workspaces, images, caches, state and the program copy live. Give a new subdirectory on an existing parent or disk (such as `/data/blood-source-runner`). It cannot be moved later without running `runner remove` first |
+| `--disk SIZE` | a quarter of what is free, up to `60g` | For images, workspaces and caches. It cannot be changed without running `runner remove` first |
+| `--memory SIZE`, `--cpus N` | half of the machine | For all jobs together. Also accepts `all` (for example `--memory all --cpus all`) to let jobs use the entire machine without fixed caps, so adding RAM or upgrading CPUs takes effect automatically. On a shared PC or laptop, keeping a buffer is safer since swap is off (`MemorySwapMax=0`); `all` is ideal for a dedicated machine or VM |
 | `--jobs N` | as many as have two processors and 4 GiB each | Jobs at once |
 | `--refuse NETWORK` | | Keep jobs away from this network too. May be repeated |
 | `--ca-file FILE` | | Trust these authorities for the server |
 | `--yes`, `--no-wait` | | Do not ask, and do not wait for the administrator. The exit code is then 8 while the machine waits |
 
+Re-running `sudo blood-source runner setup` updates limits such as `--memory`, `--cpus` and `--jobs` in place, keeping your changes to `runner.toml` intact and letting running jobs continue. `--disk` and `--data-dir` cannot be changed without running `sudo blood-source runner remove` first.
+
 **Everybody who sees a run sees the name of its runner**, in a public repository also strangers. So choose one with `--name` if the host name should stay private. The address of the machine is only shown to administrators.
 
 It needs systemd 254, Podman 4.9 and control groups version 2, or newer. It is tested on Ubuntu 24.04 (Podman 4.9.3, systemd 255) and on Arch Linux (Podman 6.2, systemd 262). It knows the names of packages on Fedora and its relatives, but nobody has tried it there, nor with SELinux.
 
-What is there afterwards, all with the name `blood-source-runner`:
+What is there afterwards, all with the name `blood-source-runner` (where `<data-dir>` defaults to `/var/lib/blood-source-runner`):
 
 | What | Where |
 |---|---|
 | Account and group without password, shell or other groups, and 65,536 subordinate ids | `/etc/passwd`, `/etc/subuid`, `/etc/subgid` |
 | Settings, and the secret that the machine made itself. They belong to root, and the account may read them | `/etc/blood-source-runner/` |
-| The program, and copies of `newuidmap` and `newgidmap` with one right each | `/var/lib/blood-source-runner/program/` |
-| Two disks in files of fixed size: `home` for what jobs can fill, `state` for the state and the lines that the server has not got yet | `/var/lib/blood-source-runner/home.disk` and `state.disk` |
+| The program, and copies of `newuidmap` and `newgidmap` with one right each | `<data-dir>/program/` (default `/var/lib/blood-source-runner/program/`) |
+| Two disks in files of fixed size: `home` for what jobs can fill, `state` for the state and the lines that the server has not got yet | `<data-dir>/home.disk` and `state.disk` (default `/var/lib/blood-source-runner/`) |
 | `blood-source-runner.service`, the runner. `blood-source-runner-jobs.service`, which holds the processes of jobs. `blood_source_runner.slice` with the limits of both, and two units that mount the disks | `/etc/systemd/system/` |
 | The table `inet blood_source_runner` | nftables |
 
@@ -129,8 +132,8 @@ processors = 4
 | `ca_file` | that of the system | Certificates to trust for the server |
 | `slots` | 1 | How many jobs at once, up to 64 |
 | `[labels]` | `ubuntu-latest`, `ubuntu-24.04` and `docker`, all with `docker.io/library/node:24-bookworm` | Each label with its image. Whoever names one names all |
-| `limits.memory` | `"4g"` | For each job. Without swap |
-| `limits.processors` | 2 | Also parts, such as 1.5 |
+| `limits.memory` | `"4g"` | For each job. Without swap. Also accepts `"all"` for no fixed per-job limit |
+| `limits.processors` | 2 | Also parts, such as 1.5. Also accepts `"all"` for no fixed per-job limit |
 | `limits.processes` | 2048 | |
 | `limits.minutes` | 360 | Longest time of a job. A workflow can only ask for less |
 | `limits.log` | `"256m"` | What a job may print. The rest is dropped, and the job goes on |
@@ -154,7 +157,7 @@ The sizes for images, actions and caches are looked at between jobs, so a job ca
 - An image needs nothing special. For JavaScript actions it needs Node.js. If that is missing or too old, the runner mounts the one of the usual image beside it.
 - `actions/checkout` needs `git` in the image.
 - The registry is asked for a newer one every 12 hours. If it does not answer, the copy that is there is used.
-- For images from a private registry, Podman reads `.config/containers/auth.json` in the home of the account, which is `/var/lib/blood-source-runner/home`. Only images for labels use that. Workflows bring their own `credentials:`.
+- For images from a private registry, Podman reads `.config/containers/auth.json` in the home of the account, which is `<data-dir>/home` (default `/var/lib/blood-source-runner/home`). Only images for labels use that. Workflows bring their own `credentials:`.
 - An image called `localhost/…` is one that is built on the machine, and nobody asks a registry for it. That works for a runner without setup, whose account can run `podman build`. Every workflow can name such an image, so put no secrets into it.
 
 ## What a workflow can ask of a container

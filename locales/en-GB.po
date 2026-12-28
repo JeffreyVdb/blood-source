@@ -15572,7 +15572,7 @@ msgstr ""
 
 #. Before a machine is removed. <command/> is a command.
 msgctxt "runners.removeAbout"
-msgid "The jobs that it does now fail, and its secret stops working. This can’t be undone. On the machine itself, <command/> takes everything away."
+msgid "The jobs that it does now fail, and its secret stops working. This can’t be undone. On the machine itself, <command/> takes everything away (or use /var/lib/blood-source-runner/program/blood-source, or your custom data directory’s program/blood-source, if blood-source is not on PATH)."
 msgstr ""
 
 #. Said for a moment. {name} is a machine.
@@ -15617,7 +15617,7 @@ msgstr ""
 
 #. Below “Add a runner”. blood-source is the name of a program, and Podman of another.
 msgctxt "runners.addAbout"
-msgid "This needs a Linux machine with Podman. Put the program blood-source of version {version} into a directory there, and run one command in that directory. It says what it is going to do, and asks first."
+msgid "This needs a Linux machine with Podman. Install blood-source of version {version} there, choose what this machine should offer, and run the command below. By default it says what it is going to do, and asks first."
 msgstr ""
 
 #. On a button: a command to paste on a machine appears.
@@ -15632,10 +15632,10 @@ msgstr ""
 
 #. The first words above a command.
 msgctxt "runners.pasteThis"
-msgid "Paste this on the machine, in the directory of the program."
+msgid "Paste this on the machine."
 msgstr ""
 
-#. After “Paste this on the machine, in the directory of the program.”
+#. After “Paste this on the machine.”
 msgctxt "runners.pasteAbout"
 msgid "It is for one machine, and works for one hour. Everybody who has it can add one, so keep it to yourself."
 msgstr ""
@@ -15643,6 +15643,261 @@ msgstr ""
 #. On a button.
 msgctxt "runners.copyCommand"
 msgid "Copy the command"
+msgstr ""
+
+#. The heading of the radio group that picks how much memory and how many processors a runner may use.
+msgctxt "runners.resources"
+msgid "Resources"
+msgstr ""
+
+#. A radio choice when adding a runner: use the default half of the machine.
+msgctxt "runners.resourcesDefault"
+msgid "Half of the machine"
+msgstr ""
+
+#. Below “Half of the machine”.
+msgctxt "runners.resourcesDefaultHint"
+msgid "Leaves half of memory and processors for everything else. Good for a shared computer."
+msgstr ""
+
+#. A radio choice when adding or updating a runner: use all memory and processors.
+msgctxt "runners.resourcesAll"
+msgid "The whole machine"
+msgstr ""
+
+#. Below “The whole machine”.
+msgctxt "runners.resourcesAllHint"
+msgid "Uses all memory and processors, including hardware upgrades later. Best for a dedicated machine or VM."
+msgstr ""
+
+#. A radio choice when adding or updating a runner: specify memory and processors manually.
+msgctxt "runners.resourcesCustom"
+msgid "Custom limits"
+msgstr ""
+
+#. Below “Custom limits”.
+msgctxt "runners.resourcesCustomHint"
+msgid "Choose exact memory and processor ceilings for all jobs together."
+msgstr ""
+
+#. A radio choice when updating an existing runner: leave memory and processors unchanged.
+msgctxt "runners.resourcesKeep"
+msgid "Keep current"
+msgstr ""
+
+#. Below “Keep current”.
+msgctxt "runners.resourcesKeepHint"
+msgid "Leaves memory and processors as they are on the machine."
+msgstr ""
+
+#. The label of a field for the memory ceiling of a runner.
+msgctxt "runners.memory"
+msgid "Memory"
+msgstr ""
+
+#. Below “Memory”. 8g, 512m and all are values typed on the command line and stay as they are.
+msgctxt "runners.memoryHint"
+msgid "Such as 8g or 512m, or all for the whole machine."
+msgstr ""
+
+#. Example value inside the empty “Memory” field.
+msgctxt "runners.memoryPlaceholder"
+msgid "16g"
+msgstr ""
+
+#. Error below the “Memory” field.
+msgctxt "runners.memoryBad"
+msgid "Enter a size such as 8g or 512m, or all."
+msgstr ""
+
+#. The label of a field for the processor ceiling of a runner.
+msgctxt "runners.cpus"
+msgid "Processors"
+msgstr ""
+
+#. Below “Processors”. 4, 1.5 and all are values typed on the command line and stay as they are.
+msgctxt "runners.cpusHint"
+msgid "Such as 4 or 1.5, or all for the whole machine."
+msgstr ""
+
+#. Example value inside the empty “Processors” field.
+msgctxt "runners.cpusPlaceholder"
+msgid "8"
+msgstr ""
+
+#. Error below the “Processors” field.
+msgctxt "runners.cpusBad"
+msgid "Enter a number such as 4 or 1.5, or all."
+msgstr ""
+
+#. The label of a field for how many jobs may run in parallel on a runner.
+msgctxt "runners.jobs"
+msgid "Jobs at once"
+msgstr ""
+
+#. Below “Jobs at once”.
+msgctxt "runners.jobsHint"
+msgid "Leave empty to choose from memory and processors, or enter 1 to 64."
+msgstr ""
+
+#. Below “Jobs at once” when updating an existing runner.
+msgctxt "runners.jobsHintEdit"
+msgid "Leave empty to keep the current count (or recalculate if you change memory or processors), or enter 1 to 64."
+msgstr ""
+
+#. Example value inside the empty “Jobs at once” field.
+msgctxt "runners.jobsPlaceholder"
+msgid "3"
+msgstr ""
+
+#. Error below the “Jobs at once” field.
+msgctxt "runners.jobsBad"
+msgid "Enter a whole number from 1 to 64."
+msgstr ""
+
+#. Toggle that reveals less commonly changed runner setup options.
+msgctxt "runners.advanced"
+msgid "Advanced options"
+msgstr ""
+
+#. The label of a field for where runner files and disks are stored on the machine.
+msgctxt "runners.dataDir"
+msgid "Data directory"
+msgstr ""
+
+#. Below “Data directory”. The paths stay as they are.
+msgctxt "runners.dataDirHint"
+msgid "Where runner disks and files live. Give a new subdirectory on another disk, such as /data/blood-source-runner. Defaults to /var/lib/blood-source-runner and can’t be moved later."
+msgstr ""
+
+#. Example path inside the empty “Data directory” field.
+msgctxt "runners.dataDirPlaceholder"
+msgid "/var/lib/blood-source-runner"
+msgstr ""
+
+#. Error below the “Data directory” field. The paths stay as they are.
+msgctxt "runners.dataDirBad"
+msgid "Enter an absolute path such as /data/blood-source-runner, outside system directories like /etc or /home."
+msgstr ""
+
+#. The label of a field for the runner disk image size.
+msgctxt "runners.disk"
+msgid "Disk size for jobs"
+msgstr ""
+
+#. Below “Disk size for jobs”. 100g and 60 GiB are sizes and stay as they are.
+msgctxt "runners.diskHint"
+msgid "Maximum size for workspaces, images and caches, such as 100g. Leave empty for a quarter of free space up to 60 GiB. Can’t be changed later."
+msgstr ""
+
+#. Example size inside the empty “Disk size for jobs” field.
+msgctxt "runners.diskPlaceholder"
+msgid "60g"
+msgstr ""
+
+#. Error below the “Disk size for jobs” field.
+msgctxt "runners.diskBad"
+msgid "Enter a size such as 60g or 100g, at least 2g."
+msgstr ""
+
+#. The label of a field for the name passed to --name when setting up a runner.
+msgctxt "runners.setupName"
+msgid "Runner name"
+msgstr ""
+
+#. Below “Runner name”.
+msgctxt "runners.setupNameHint"
+msgid "Shown on every run, including in public repositories. Leave empty to use the host name."
+msgstr ""
+
+#. Error below the “Runner name” field.
+msgctxt "runners.setupNameBad"
+msgid "Keep the name to at most 100 bytes of plain text."
+msgstr ""
+
+#. The label of a field for extra IP addresses or CIDR ranges blocked from jobs.
+msgctxt "runners.refuseNetworks"
+msgid "Extra blocked networks"
+msgstr ""
+
+#. Below “Extra blocked networks”. 203.0.113.0/24 is an example CIDR range and stays as it is.
+msgctxt "runners.refuseNetworksHint"
+msgid "Extra addresses or CIDR ranges jobs must not reach, such as 203.0.113.0/24. Put commas or new lines between them."
+msgstr ""
+
+#. Below “Extra blocked networks” when updating an existing runner.
+msgctxt "runners.refuseNetworksHintEdit"
+msgid "Replaces any blocked networks set earlier. Leave empty to keep what is there now. Put commas or new lines between them."
+msgstr ""
+
+#. Example CIDR range inside the empty “Extra blocked networks” field.
+msgctxt "runners.refuseNetworksPlaceholder"
+msgid "203.0.113.0/24"
+msgstr ""
+
+#. Error below the “Extra blocked networks” field.
+msgctxt "runners.refuseNetworksBad"
+msgid "Enter addresses or CIDR ranges without spaces, such as 203.0.113.0/24."
+msgstr ""
+
+#. The label of a field for a custom CA certificate path on the runner machine.
+msgctxt "runners.caFile"
+msgid "CA certificate file"
+msgstr ""
+
+#. Below “CA certificate file”.
+msgctxt "runners.caFileHint"
+msgid "Path on the machine to trust for HTTPS instead of the system store."
+msgstr ""
+
+#. Example path inside the empty “CA certificate file” field.
+msgctxt "runners.caFilePlaceholder"
+msgid "/etc/ssl/certs/local-ca.pem"
+msgstr ""
+
+#. Error below the “CA certificate file” field.
+msgctxt "runners.caFileBad"
+msgid "Enter a file path on the machine without line breaks or control characters."
+msgstr ""
+
+#. Label of a checkbox that adds --yes to the generated command.
+msgctxt "runners.yes"
+msgid "Do not ask before making changes"
+msgstr ""
+
+#. Below “Do not ask before making changes”. --yes is a command-line flag and stays as it is.
+msgctxt "runners.yesHint"
+msgid "Passes --yes so setup runs without prompting."
+msgstr ""
+
+#. Toggle in the edit runner dialog for generating a reconfiguration command.
+msgctxt "runners.machineSettings"
+msgid "Resources on the machine"
+msgstr ""
+
+#. Introduction inside “Resources on the machine”.
+msgctxt "runners.machineSettingsAbout"
+msgid "Memory, processors and concurrency live on the runner itself. Choose what to change and run this command on the machine — jobs that are running go on. If blood-source is not on PATH, use /var/lib/blood-source-runner/program/blood-source (or program/blood-source inside your custom data directory)."
+msgstr ""
+
+#. Label above the generated update command inside the edit runner dialog.
+msgctxt "runners.machineCommandLabel"
+msgid "Command to update this runner"
+msgstr ""
+
+#. Accessible label and tooltip on the copy button for the update command.
+msgctxt "runners.copyUpdateCommand"
+msgid "Copy the update command"
+msgstr ""
+
+#. Note shown inside advanced options when updating an existing runner.
+msgctxt "runners.diskCannotChange"
+msgid "Disk size and data directory can’t be changed in place. Remove the runner first to move or resize them."
+msgstr ""
+
+#. Form-level error shown when one or more setup options are invalid.
+msgctxt "runners.fixOptions"
+msgid "Fix the highlighted options before copying the command."
 msgstr ""
 
 #. In place of a button.

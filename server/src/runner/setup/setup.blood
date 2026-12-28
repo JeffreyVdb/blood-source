@@ -21,6 +21,7 @@ pub shareable extern service Sys {
     priv fn reaches(@ptr path: [u8]) -> i32 = "bs_setup_reaches"
     priv fn give(@ptr path: [u8], uid: u32, gid: u32, mode: u32) -> i32 = "bs_setup_give"
     priv fn allow(@ptr path: [u8], capability: u32) -> i32 = "bs_setup_allow"
+    priv fn check_dir(@ptr path: [u8], require_root: i32) -> i32 = "bs_setup_check_dir"
     priv fn eat(bytes: u64) -> i32 = "bs_setup_eat"
     priv fn breed(most: u32) -> u32 = "bs_setup_breed"
 }
@@ -32,6 +33,29 @@ priv fn c_text(text: str) -> Vec<u8> {
     out
 }
 
+/// Checks every component of an absolute directory path without following symlinks.
+pub fn check_safe_dir(path: str, require_root: bool = true) needs { Sys } fails { Trouble } {
+    let code = 0 - Sys.check_dir(c_text(path), if require_root { 1 } else { 0 })
+    if code == 0 { return }
+    let why = if code == std.os.ELOOP {
+        "$path contains a symbolic link"
+    } else if code == std.os.ENOENT {
+        "$path does not exist"
+    } else if code == std.os.ENOTDIR {
+        "$path is not a directory"
+    } else if code == std.os.EPERM || code == std.os.EACCES {
+        if require_root { "$path must be owned by root and not writable by others" } else { "$path must not be writable by others" }
+    } else {
+        "$path cannot be verified (${std.sys.io_of(code, path).kind.message()})"
+    }
+    let next = if require_root {
+        "Choose a real directory whose parent directories are owned by root and not writable by others."
+    } else {
+        "Choose a real directory whose parent directories are not writable by others."
+    }
+    fail Trouble { what: why, next }
+}
+
 /// What this needs of the machine.
 pub bundle Host = { Sys, bs.system.Programs, std.sys.Clock, std.sys.Fs, std.sys.Random }
 
@@ -39,7 +63,13 @@ pub bundle Host = { Sys, bs.system.Programs, std.sys.Clock, std.sys.Fs, std.sys.
 pub const USUAL_NAME: str = "blood-source-runner"
 
 /// Everything that belongs to one installation has its name, so that removing it needs to know nothing else.
-pub struct Names { pub name: str }
+pub struct Names { pub name: str, pub dir: str = "" }
+
+/// Reserved or conflicting system directories that `--data-dir` may never be or live inside.
+priv const RESERVED_DATA_DIRS: [str; 18] = [
+    "/bin", "/boot", "/dev", "/etc", "/home", "/lib", "/lib32", "/lib64", "/proc", "/root",
+    "/run", "/sbin", "/srv", "/sys", "/tmp", "/usr", "/var/tmp", "/var/run",
+]
 
 /// Names go into units, rules and file names as they are.
 pub fn Names.new(name: str) -> Option<Names> {
@@ -49,6 +79,57 @@ pub fn Names.new(name: str) -> Option<Names> {
         if !(c >= 'a' && c <= 'z') && !(c >= '0' && c <= '9') && c != '-' { return .None }
     }
     .Some(Names { name: name.clone() })
+}
+
+pub fn Names.with_dir(n: Names, dir: str) -> Names { Names { name: n.name.clone(), dir: dir.clone() } }
+
+/// Validates and normalizes `--data-dir`, rejecting relative paths, special characters, traversal,
+/// overly long systemd mount unit names, and reserved system directories.
+pub fn clean_data_dir(text: str) -> Result<str, str> {
+    if text == "" { return .Err("The path is empty.") }
+    if !text.starts_with("/") { return .Err("The path has to start with /.") }
+    let clean = if text.len() > 1 && text.ends_with("/") {
+        // slice: drops one trailing slash checked above.
+        text[0..text.len() - 1].clone()
+    } else {
+        text.clone()
+    }
+    if clean == "/" { return .Err("The path cannot be /.") }
+    if clean.len() > 180 { return .Err("The path is longer than 180 characters.") }
+    // slice: behind the leading slash checked above.
+    for part in clean[1..clean.len()].clone().split("/") {
+        if part == "" { return .Err("The path cannot contain empty segments (//).") }
+        if part == "." || part == ".." { return .Err("The path cannot contain . or .. segments.") }
+        if part.starts_with(".") || part.starts_with("-") { return .Err("No directory name in the path may start with . or -.") }
+        for i in 0..part.len() {
+            let b = part.byte(i)
+            let ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '.' || b == '_' || b == '-'
+            if !ok { return .Err("Use only ASCII letters, digits, ., _, - and / (no spaces or control characters).") }
+        }
+    }
+    // systemd unit file names (including `.mount`) and our atomic staging suffix (`.blood-source-new`)
+    // must fit within the 255-byte filename limit.
+    if escape_mount_path("$clean/state").len() + 23 > 255 {
+        return .Err("The escaped systemd mount unit name for this path is too long.")
+    }
+    for dir in RESERVED_DATA_DIRS {
+        if clean == dir || clean.starts_with("$dir/") {
+            return .Err("The path cannot be or lie inside $dir.")
+        }
+    }
+    .Ok(clean)
+}
+
+/// Escapes an absolute normalized path the same way as `systemd-escape --path` for paths accepted by [[clean_data_dir]].
+pub fn escape_mount_path(path: str) -> str {
+    let rest = if path.starts_with("/") { path[1..path.len()].clone() } else { path.clone() }
+    rest.replace("-", "\\x2d").replace("/", "-")
+}
+
+/// The parent directory of an absolute normalized path (`/data/runner` -> `/data`, `/runner` -> `/`).
+pub fn parent_dir(path: str) -> str {
+    let at = path.rfind("/") ?? 0
+    if at == 0 { "/" } else { path[0..at].clone() }
 }
 
 /// Configuration: belongs to root.
@@ -62,27 +143,35 @@ pub fn Names.containers(n: Names) -> str { "/etc/${n.name}/containers.conf" }
 /// What setup writes there besides the mark. Anything else belongs to somebody else.
 pub fn Names.own_files(n: Names) -> [str; 4] { [n.config(), n.secret(), n.ca(), n.containers()] }
 /// Belongs to root, with the program, and the disk in a file.
-pub fn Names.base(n: Names) -> str { "/var/lib/${n.name}" }
-pub fn Names.program(n: Names) -> str { "/var/lib/${n.name}/program/blood-source" }
+pub fn Names.base(n: Names) -> str { if n.dir != "" { n.dir.clone() } else { "/var/lib/${n.name}" } }
+/// Marks `n.base()` as created by setup for this installation name.
+pub fn Names.owner_mark(n: Names) -> str { "${n.base()}/.blood-source-runner" }
+/// Whether `n.base()` holds a regular ownership mark naming `n.name`.
+pub fn is_owned_base(n: Names) -> bool needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(n.owner_mark(), 128) ?? return false
+    std.text.from_utf8_lossy(bytes) == "${n.name}\n"
+}
+pub fn Names.program(n: Names) -> str { "${n.base()}/program/blood-source" }
 /// What jobs can fill: images, workspaces and caches.
-pub fn Names.home(n: Names) -> str { "/var/lib/${n.name}/home" }
+pub fn Names.home(n: Names) -> str { "${n.base()}/home" }
 /// What they cannot: which jobs there are, lines that the server does not have yet, and what Podman needs to clean up.
-pub fn Names.state(n: Names) -> str { "/var/lib/${n.name}/state" }
+pub fn Names.state(n: Names) -> str { "${n.base()}/state" }
 /// Each of the two is a disk in a file, mounted there.
 pub fn Names.disk(n: Names) -> str { "${n.home()}.disk" }
 pub fn Names.state_disk(n: Names) -> str { "${n.state()}.disk" }
 /// What the account sees as `/`: empty directories, into which the service puts what is needed.
-pub fn Names.root(n: Names) -> str { "/var/lib/${n.name}/root" }
+pub fn Names.root(n: Names) -> str { "${n.base()}/root" }
 /// What the last self-test found. The account writes it.
-pub fn Names.found(n: Names) -> str { "/var/lib/${n.name}/state/check.json" }
+pub fn Names.found(n: Names) -> str { "${n.state()}/check.json" }
 pub fn Names.unit(n: Names) -> str { "${n.name}.service" }
 pub fn Names.unit_file(n: Names) -> str { "/etc/systemd/system/${n.name}.service" }
 /// systemd wants a mount unit to be called like its directory, with `-` written as `\x2d`.
 pub fn Names.mounts(n: Names) -> [Mount; 2] {
-    let begin = "var-lib-${n.name.replace("-", "\\x2d")}"
+    let home_unit = "${escape_mount_path(n.home())}.mount"
+    let state_unit = "${escape_mount_path(n.state())}.mount"
     [
-        Mount { directory: n.home(), disk: n.disk(), unit: "$begin-home.mount", file: "/etc/systemd/system/$begin-home.mount" },
-        Mount { directory: n.state(), disk: n.state_disk(), unit: "$begin-state.mount", file: "/etc/systemd/system/$begin-state.mount" },
+        Mount { directory: n.home(), disk: n.disk(), unit: home_unit.clone(), file: "/etc/systemd/system/$home_unit" },
+        Mount { directory: n.state(), disk: n.state_disk(), unit: state_unit.clone(), file: "/etc/systemd/system/$state_unit" },
     ]
 }
 /// A disk in a file, and the unit that mounts it.

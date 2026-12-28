@@ -108,7 +108,19 @@ priv fn forget_old_run(n: Names) needs { Host } fails { Trouble } {
 pub fn examine(n: Names) -> Found needs { Host, copenssl.Sys } {
     let out: Vec<Check> = []
     let notes: Vec<str> = []
-    let w = read_mark(n) ?? Wanted {}
+    let mark_check: Vec<str> = []
+    let w = match try read_mark_checked(n) {
+        .Ok(.Some(w)) => w,
+        .Ok(.None) => {
+            mark_check.push("${n.mark()} is missing.")
+            Wanted {}
+        },
+        .Err(t) => {
+            mark_check.push("${t.what}.")
+            Wanted {}
+        },
+    }
+    if !mark_check.is_empty() { out.push(one("mark", mark_check, "")) }
     let account = account_of(n) ?? Account { uid: 0, gid: 0 }
     let ids = range_of(n) ?? Range { first: 0, count: 0 }
 
@@ -128,19 +140,38 @@ pub fn examine(n: Names) -> Found needs { Host, copenssl.Sys } {
     out.push(one("network", ["$h is open to it." for h in holes()], "The account reaches neither this machine nor a private address."))
 
     let limits: Vec<str> = []
-    for (file, what) in [("memory.max", "memory"), ("pids.max", "processes"), ("cpu.max", "processors")] {
-        let now = text_of("${n.group()}/$file").trim().clone()
-        if now == "" || now.starts_with("max") { limits.push("Nothing limits its $what.") }
+    let mem_now = text_of("${n.group()}/memory.max").trim().clone()
+    if !w.memory_all {
+        if mem_now == "" || mem_now.starts_with("max") { limits.push("Nothing limits its memory.") }
+    } else if mem_now != "max" {
+        limits.push("Memory is still limited ($mem_now) although all memory was requested.")
+    }
+    let pids_now = text_of("${n.group()}/pids.max").trim().clone()
+    if pids_now == "" || pids_now.starts_with("max") { limits.push("Nothing limits its processes.") }
+    let cpu_now = text_of("${n.group()}/cpu.max").trim().clone()
+    if !w.processors_all {
+        if cpu_now == "" || cpu_now.starts_with("max") { limits.push("Nothing limits its processors.") }
+    } else if !cpu_now.starts_with("max") {
+        limits.push("Processors are still limited ($cpu_now) although all processors were requested.")
     }
     if (try enter(n)) is .Err(t) { limits.push("${t.what}.") }
     let shared = std.text.split_whitespace(text_of("${n.group()}/${n.jobs()}/cgroup.subtree_control"))
     for c in ["cpu", "memory", "pids"] { if !shared.contains(c) { limits.push("Jobs cannot get a limit of their own ($c).") } }
-    out.push(one("limits", limits, "Memory, processors and processes of all jobs together are limited."))
+    let limits_ok = if !w.memory_all && !w.processors_all {
+        "Memory, processors and processes of all jobs together are limited."
+    } else if w.memory_all && w.processors_all {
+        "Processes of all jobs together are limited (memory and processors are unbounded)."
+    } else if w.memory_all {
+        "Processors and processes of all jobs together are limited (memory is unbounded)."
+    } else {
+        "Memory and processes of all jobs together are limited (processors are unbounded)."
+    }
+    out.push(one("limits", limits, limits_ok))
 
     out.push(one("disk", disk_faults(n, w), "Jobs have a disk of their own with ${size_text(w.disk)}."))
 
-    // They need the account and its disk. If anything else is wrong, it is good to know what a job could do with it.
-    if out.all({ c => c.good || (c.name != "rights" && c.name != "disk") }) {
+    // They need the account, its disk and a valid mark. If anything else is wrong, it is good to know what a job could do with it.
+    if out.all({ c => c.good || (c.name != "rights" && c.name != "disk" && c.name != "mark") }) {
         if (try forget_old_run(n)) is .Err(e) { notes.push(e.what) }
         for network in ["default", "bridge"] {
             for c in from_container(n, w, account, ids, network, private) { out.push(c.clone()) }

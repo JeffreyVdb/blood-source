@@ -15,7 +15,7 @@ After=network-online.target nftables.service firewalld.service ufw.service
 ReloadPropagatedFrom=nftables.service firewalld.service ufw.service
 Requires=JOBS
 After=JOBS
-RequiresMountsFor=/var/lib/NAME/home /var/lib/NAME/state
+RequiresMountsFor=BASE/home BASE/state
 StartLimitIntervalSec=0
 
 [Service]
@@ -23,11 +23,11 @@ User=NAME
 Group=NAME
 # "+" means root: loads the rules that keep jobs away from this machine. No rules, no start. Such a step has the root
 # below too, in older versions of systemd without /proc, so it goes back to the real one first.
-ExecStartPre=+/bin/sh -c '[ -e /proc/1/ns/mnt ] || mount -t proc proc /proc; exec nsenter --target 1 --mount /var/lib/NAME/program/blood-source runner fence --as-name NAME'
+ExecStartPre=+/bin/sh -c '[ -e /proc/1/ns/mnt ] || mount -t proc proc /proc; exec nsenter --target 1 --mount BASE/program/blood-source runner fence --as-name NAME'
 # Tries to break out, from inside of containers. If it can, no start.
-ExecStartPre=/var/lib/NAME/program/blood-source runner check --as-name NAME --inside
-ExecStart=/var/lib/NAME/program/blood-source runner run --config /etc/NAME/runner.toml
-ExecReload=+/bin/sh -c '[ -e /proc/1/ns/mnt ] || mount -t proc proc /proc; exec nsenter --target 1 --mount /var/lib/NAME/program/blood-source runner fence --as-name NAME'
+ExecStartPre=BASE/program/blood-source runner check --as-name NAME --inside
+ExecStart=BASE/program/blood-source runner run --config /etc/NAME/runner.toml
+ExecReload=+/bin/sh -c '[ -e /proc/1/ns/mnt ] || mount -t proc proc /proc; exec nsenter --target 1 --mount BASE/program/blood-source runner fence --as-name NAME'
 TimeoutStartSec=300
 Restart=always
 RestartSec=2
@@ -39,7 +39,7 @@ RestartPreventExitStatus=2
 KillMode=process
 Environment=BLOOD_SOURCE_JOB_GROUP=LAUNCH
 Environment=HOME=/srv/NAME XDG_RUNTIME_DIR=/run/NAME CONTAINERS_CONF=/etc/NAME/containers.conf
-Environment=PATH=/var/lib/NAME/program:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+Environment=PATH=BASE/program:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 UMask=0077
 
 # The limits are in SLICE. This process and its tests are not what the machine should miss first, but nearly.
@@ -49,15 +49,15 @@ OOMScoreAdjust=500
 
 # What the account sees of the machine: a root of its own with programs and configuration to read, and its disk to write.
 # Directories for temporary files are on its disks too, so that nobody can fill those of the machine.
-RootDirectory=/var/lib/NAME/root
+RootDirectory=BASE/root
 MountAPIVFS=yes
-BindReadOnlyPaths=/usr /etc /var/lib/NAME/program -/run/systemd/resolve -/run/NetworkManager/resolv.conf -/run/resolvconf
+BindReadOnlyPaths=/usr /etc BASE/program -/run/systemd/resolve -/run/NetworkManager/resolv.conf -/run/resolvconf
 # Podman 4 has a /var of its own while it makes networks, so what it needs then cannot be below /var.
-BindPaths=/var/lib/NAME/state/run:/run/NAME /var/lib/NAME/home:/srv/NAME /var/lib/NAME/home /var/lib/NAME/state
-BindPaths=/var/lib/NAME/home/tmp:/tmp /var/lib/NAME/home/tmp:/var/tmp /var/lib/NAME/state/shm:/dev/shm
+BindPaths=BASE/state/run:/run/NAME BASE/home:/srv/NAME BASE/home BASE/state
+BindPaths=BASE/home/tmp:/tmp BASE/home/tmp:/var/tmp BASE/state/shm:/dev/shm
 InaccessiblePaths=-/etc/sudoers -/etc/sudoers.d -/etc/doas.conf
 ProtectSystem=strict
-ReadWritePaths=/run/NAME /srv/NAME /var/lib/NAME/home /var/lib/NAME/state /tmp /var/tmp /dev/shm
+ReadWritePaths=/run/NAME /srv/NAME BASE/home BASE/state /tmp /var/tmp /dev/shm
 PrivateIPC=yes
 ProtectProc=invisible
 DevicePolicy=closed
@@ -77,12 +77,13 @@ KeyringMode=private
 
 [Install]
 WantedBy=multi-user.target
-"#.replace("NAME", n.name).replace("SLICE", n.slice()).replace("JOBS", n.jobs()).replace("LAUNCH", n.launch())
+"#.replace("NAME", n.name).replace("SLICE", n.slice()).replace("JOBS", n.jobs()).replace("LAUNCH", n.launch()).replace("BASE", n.base())
 }
 
 /// The limits of the runner and all jobs together.
 pub fn slice_text(n: Names, w: Wanted) -> str {
-    let quota = std.num.max(w.processors / 10, 1)
+    let memory = if w.memory_all { "infinity" } else { "${w.memory}" }
+    let cpu = if w.processors_all { "" } else { "CPUQuota=${std.num.max(w.processors / 10, 1)}%\n" }
     // Each job may have 2048 processes, its services too, and Podman needs some itself.
     let tasks = std.num.min(w.jobs * 4096 + 1024, 65_536)
     r#"# Written by "blood-source runner setup". All jobs together. Each one has limits of its own below these.
@@ -93,11 +94,10 @@ Description=Limits for jobs of Blood Source (NAME)
 [Slice]
 MemoryMax=MEMORY
 MemorySwapMax=0
-CPUQuota=QUOTA%
-CPUWeight=20
+CPUQUOTACPUWeight=20
 IOWeight=20
 TasksMax=TASKS
-"#.replace("NAME", n.name).replace("MEMORY", "${w.memory}").replace("QUOTA", "$quota").replace("TASKS", "$tasks")
+"#.replace("NAME", n.name).replace("MEMORY", memory).replace("CPUQUOTA", cpu).replace("TASKS", "$tasks")
 }
 
 /// Holds the groups of jobs, and nothing else. systemd cannot start a service again while groups below it hand on limits
@@ -130,20 +130,20 @@ PrivateTmp=yes
 
 /// A disk from a file of fixed size.
 pub fn mount_text(m: Mount) -> str {
-    r#"# Written by "blood-source runner setup". All that jobs can write to, so that they cannot fill the disk of this machine.
+    "# Written by \"blood-source runner setup\". All that jobs can write to, so that they cannot fill the disk of this machine.
 
 [Unit]
-Description=Disk for Blood Source: DIRECTORY
+Description=Disk for Blood Source: ${m.directory}
 
 [Mount]
-What=DISK
-Where=DIRECTORY
+What=${m.disk}
+Where=${m.directory}
 Type=ext4
 Options=loop,nosuid,nodev,noatime
 
 [Install]
 WantedBy=multi-user.target
-"#.replace("DISK", m.disk).replace("DIRECTORY", m.directory)
+"
 }
 
 /// Podman, for this account only.
@@ -170,15 +170,9 @@ events_logger = "none"
 pub fn config_text(n: Names, w: Wanted) -> str {
     let share = std.num.max(w.memory / std.num.max(w.jobs, 1), 268_435_456)
     let part = std.num.max(w.processors / std.num.max(w.jobs, 1), 100)
-    r#"# The settings of this runner. docs/RUNNERS.md explains them. You may change this file: setup then leaves it as it is.
-# Afterwards: sudo systemctl restart NAME
-server = SERVER
-name = TITLE
-secret_file = "/etc/NAME/secret"
-CAFILEdirectory = "/var/lib/NAME/state/runner"
-workspaces = "/var/lib/NAME/home/runner"
-slots = SLOTS
-
+    let memory = if w.memory_all { "all" } else { mib_text(share) }
+    let processors = if w.processors_all { "\"all\"" } else { parts_text(part) }
+    let rest = r#"
 [limits]
 memory = "SHARE"
 processors = PART
@@ -194,10 +188,19 @@ size = "ACTIONS"
 [caches]
 size = "CACHES"
 repository_size = "ONE"
-"#.replace("CAFILE", if w.has_ca { "ca_file = \"/etc/NAME/ca.pem\"\n" } else { "" }).replace("NAME", n.name).replace("SLOTS", "${w.jobs}").replace("SHARE", mib_text(share)).replace("PART", parts_text(part))
+"#.replace("SHARE", memory).replace("PART", processors)
         .replace("IMAGES", mib_text(w.disk / 10 * 4)).replace("ACTIONS", mib_text(w.disk / 20)).replace("CACHES", mib_text(w.disk / 5)).replace("ONE", mib_text(w.disk / 10))
-        // Last: what people chose must not be replaced in turn.
-        .replace("SERVER", bs.system.quoted(w.server)).replace("TITLE", bs.system.quoted(w.title))
+    let out = "# The settings of this runner. docs/RUNNERS.md explains them. You may change this file: setup then leaves it as it is."
+    out.push("\n# Afterwards: sudo systemctl restart ${n.name}")
+    out.push("\nserver = ${bs.system.quoted(w.server)}")
+    out.push("\nname = ${bs.system.quoted(w.title)}")
+    out.push("\nsecret_file = \"${n.secret()}\"")
+    if w.has_ca { out.push("\nca_file = \"${n.ca()}\"") }
+    out.push("\ndirectory = \"${n.state()}/runner\"")
+    out.push("\nworkspaces = \"${n.home()}/runner\"")
+    out.push("\nslots = ${w.jobs}\n")
+    out.push(rest)
+    out
 }
 
 priv fn mib_text(bytes: u64) -> str { "${bytes / 1_048_576}m" }

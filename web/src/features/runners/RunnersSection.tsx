@@ -13,7 +13,17 @@ import { jobAddress } from '../actions/places';
 import { placeOf, type Place } from '../actions/settings-place';
 import { createAct } from '../settings/act';
 import { ActButton, Confirm, NotOffered, Part, ShownOnce } from '../settings/parts';
+import {
+  buildAddCommand,
+  defaultSetupValues,
+  firstErrorField,
+  hasErrors,
+  isAdvancedField,
+  validateSetup,
+  type SetupValues,
+} from './command';
 import { ChangeRunner, LetIn } from './RunnerForms';
+import { SetupOptions } from './SetupOptions';
 import './runners.css';
 
 /** The machines that do the jobs of Actions: which there are, which ask to become one, and how to add one. */
@@ -314,43 +324,75 @@ function Stands(props: { of: Machine }) {
   );
 }
 
-/** Setup puts the program there, and nowhere in the PATH. */
-const REMOVE = 'sudo /var/lib/blood-source-runner/program/blood-source runner remove';
+/** Assumes blood-source is installed on PATH; standalone installs use <data-dir>/program/blood-source. */
+const REMOVE = 'sudo blood-source runner remove';
 
-/** Makes a code, and shows the one command with it. */
+/** Lets people pick resources, mints a one-time code, and shows the command live. */
 function Add(props: { place: Place; site: string }) {
   const { run, busy, error } = createAct();
+  const [values, setValues] = createSignal<SetupValues>(defaultSetupValues('add'));
+  const [advancedOpen, setAdvancedOpen] = createSignal(false);
+  const [showErrors, setShowErrors] = createSignal(false);
   const [code, setCode] = createSignal<string>();
+  let optionsRoot: HTMLDivElement | undefined;
+
+  const errors = () => validateSetup(values(), 'add');
+  const invalid = () => hasErrors(errors());
+  const site = () => props.site || window.location.origin;
+
   const make = () => {
+    const first = firstErrorField(errors());
+    if (first) {
+      setShowErrors(true);
+      if (isAdvancedField(first)) setAdvancedOpen(true);
+      queueMicrotask(() => {
+        optionsRoot?.querySelector<HTMLElement>(`[data-setup-field="${first}"]`)?.focus();
+      });
+      return;
+    }
+    setShowErrors(false);
     const { runners } = props.place;
     return run('code', async () => {
       const read = (json: unknown) => readText(json, 'token');
       setCode(await change('POST', `${runners}/codes`, undefined, { forget: [], read }));
     });
   };
-  const site = () => props.site || window.location.origin;
-  const command = (code: string) =>
-    `sudo ./blood-source runner setup --server ${site()} --code ${code}`;
+
+  const formError = () =>
+    error() || ((showErrors() || Boolean(code())) && invalid() ? t.fixOptions : undefined);
+
   return (
-    <>
+    <div class="runner-add">
+      <SetupOptions
+        mode="add"
+        values={values()}
+        errors={errors()}
+        onChange={setValues}
+        advancedOpen={advancedOpen()}
+        onAdvancedToggle={setAdvancedOpen}
+        refRoot={(element) => (optionsRoot = element)}
+      />
       <Show when={code()} keyed>
-        {(code) => (
-          <ShownOnce
-            title={t.pasteThis}
-            about={t.pasteAbout}
-            text={command(code)}
-            copy={t.copyCommand}
-          />
+        {(one) => (
+          // Keep mounted while invalid so typing past an intermediate value never steals focus.
+          <div class={{ 'runner-hidden': invalid() }}>
+            <ShownOnce
+              title={t.pasteThis}
+              about={t.pasteAbout}
+              text={buildAddCommand(site(), one, values())}
+              copy={t.copyCommand}
+            />
+          </div>
         )}
       </Show>
-      <FormError text={error()} />
+      <FormError text={formError()} />
       <ActButton busy={busy('code')} onClick={() => void make()}>
         <Show when={!busy('code')}>
           <Icon name="plus" />
         </Show>
         {code() ? t.anotherCommand : t.showCommand}
       </ActButton>
-    </>
+    </div>
   );
 }
 
