@@ -101,11 +101,15 @@ priv fn small_packs(sizes: Vec<u64>) -> u64 {
     at
 }
 
+/// A time for an option of Git, in seconds since 1970. Without the zone, Git takes a number below 100,000,000 for something
+/// else: `@0` is now, and everything would be old.
+priv fn git_time(seconds: i64) -> str { "@${std.num.max<i64>(seconds, 0)} +0000" }
+
 /// Puts everything into one pack, and what no ref leads to into another. Of that, objects from
 /// before `keep_since` (seconds since 1970) are left out. The logs of the refs hold them, so what is older
 /// has to be gone from there: see [[link_apart]].
 priv fn pack_all(repo: Repository, keep_since: i64, most_file: u64) -> Replaced needs { Machine } fails { Error } {
-    let since = "@${std.num.max<i64>(keep_since, 0)}"
+    let since = git_time(keep_since)
     clear_unfinished(repo)?
     let tips = tips_of(repo)?
     let before = packs_in(repo)?

@@ -96,7 +96,7 @@ priv fn link_apart(repo: Repository, place: str, full: bool, since: i64, needed:
     if !place.starts_with("/") { fail invalid("The place for new packs has to be absolute.") }
     if full {
         // The logs would hold what is older, so it goes from there first.
-        let until = "@${std.num.max<i64>(since, 0)}"
+        let until = git_time(since)
         brief(repo, ["reflog", "expire", "--expire=$until", "--expire-unreachable=$until", "--all"])?
     }
     // Where the refs are comes before the list of objects, so that all that they lead to is in it.

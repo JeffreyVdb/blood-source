@@ -101,6 +101,32 @@ test "packing keeps everything that a ref leads to, and drops the rest in time" 
     }
 }
 
+test "with a time of 0 nothing is old, however old it is" {
+    provide { TestMachine } {
+        provide { Engine.Of(test_git()?), Git } {
+            let tmp = std.r#test.TempDir.with_prefix("vcs")?
+            defer { tmp.close()? }
+            let repo = VersionControl.create(tmp.join("r.git")?, branch("main"), .Sha1)?
+            let tip = commit_on(repo, .None, 0, "a", [write_file(path("a"), "a")])?
+            VersionControl.change_refs(repo, [point(branch("main"), .Any, .Some(tip))], "")?
+            let lost = commit_on(repo, .Some(tip), 1, "b", [write_file(path("b"), "b")])?
+            // The files of all objects say that they are from the first second of 1970.
+            for dir in std.sys.Fs.list("${repo.dir}/objects")? {
+                for e in std.sys.Fs.list("${repo.dir}/objects/${dir.name}")? {
+                    let old = std.sys.FileTime.At(std.time.Timestamp { ns: 1_000_000_000 })
+                    std.sys.Fs.set_times("${repo.dir}/objects/${dir.name}/${e.name}", old, old)?
+                }
+            }
+            for since in [-5i64, 0, 0, 1] {
+                let _ = repack(repo, true, since)?
+                assert VersionControl.commits(repo, [lost])?.len() == 1
+            }
+            let _ = repack(repo, true, 2)?
+            assert (try VersionControl.commits(repo, [lost])) is .Err(.NotFound)
+        }
+    }
+}
+
 test "small packs become one, and large ones stay" {
     assert small_packs([]) == 0 && small_packs([5]) == 0 && small_packs([1, 2, 4, 8]) == 0
     assert small_packs([1, 1]) == 2 && small_packs([3, 3, 100]) == 2 && small_packs([3, 3, 10, 21, 100]) == 4
