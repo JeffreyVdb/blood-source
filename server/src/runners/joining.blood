@@ -28,7 +28,7 @@ priv fn join_in(w: Joining) -> Joined needs { sql.Db, std.sys.Clock, bs.secrets.
         note(scope.created_by, home_of(scope), id)?
         return Joined { uuid: uuid_of(id)?, state: "approved" }
     }
-    let _ = forget_old(now)?
+    let _ = forget_old()?
     // Refused ones do not count: otherwise a stranger could keep others out by being refused.
     let waiting = bs.work.number(sql"SELECT count(*) FROM runners WHERE state = 'waiting' AND deleted_at IS NULL")?
     let from_here = bs.work.number(sql"SELECT count(*) FROM runners WHERE state = 'waiting' AND deleted_at IS NULL AND address = ${w.address}")?
@@ -143,14 +143,15 @@ priv fn change_in(who: bs.access.Subject, home: Home, id: i64, change: Change) -
 }
 
 /// Forgets machines that nobody let in for a day.
-priv fn forget_old(now: i64) -> i64 needs { sql.Db } fails { bs.work.Failure } {
-    bs.work.run(sql"DELETE FROM runners WHERE state <> 'approved' AND created_at <= ${now - WAITING_MS}")?
+priv fn forget_old() -> i64 needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let over = bs.work.aged(WAITING_MS)?
+    bs.work.run(sql"DELETE FROM runners WHERE state <> 'approved' AND created_at <= ${over - WAITING_MS}")?
 }
 
 /// Deletes what is over: machines that nobody let in, old codes, and runners of accounts that are gone for good. Answers how many.
 pub fn clear() -> i64 needs { sql.Db, std.sys.Clock } fails { bs.accounts.Problem } {
     let now = bs.db.now()
-    let gone = bs.db.run(sql"DELETE FROM runners WHERE state <> 'approved' AND created_at <= ${now - WAITING_MS}")?
+    let gone = bs.db.run(sql"DELETE FROM runners WHERE state <> 'approved' AND created_at <= ${bs.db.aged(WAITING_MS)? - WAITING_MS}")?
     gone += bs.db.run(sql"DELETE FROM runner_codes WHERE expires_at <= $now")?
     let lost = sql"account_id IS NOT NULL AND EXISTS (SELECT 1 FROM accounts a WHERE a.id = account_id AND a.deleted_at IS NOT NULL)"
     gone += bs.db.run(sql"DELETE FROM runner_codes WHERE $lost")?

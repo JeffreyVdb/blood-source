@@ -156,15 +156,18 @@ priv fn put_aside(id: i64, theirs: sql.Query, by: Option<i64>, now: i64) needs {
     for o in all { let _ = bs.db.run(sql"DELETE FROM ${sql.ident(o.table)} WHERE ${sql.frag(o.account)} IN $theirs")? }
 }
 
+priv fn aged() -> i64 needs { sql.Db, std.sys.Clock } fails { Problem } { bs.db.aged(GRACE_DAYS * bs.db.DAY)? }
+
 /// Deletes for good what was put aside of accounts whose time is over. Answers how many accounts.
 pub fn purge_deleted() -> i64 needs { sql.Db, std.sys.Clock } fails { Problem } {
-    bs.db.run(sql"DELETE FROM deleted_accounts WHERE purge_after <= ${bs.db.now()}")?
+    bs.db.run(sql"DELETE FROM deleted_accounts WHERE purge_after <= ${aged()?}")?
 }
 
 priv fn list_deleted(filter: DeletedFilter, page: bs.db.Page) -> bs.db.Listed<Deleted> needs { sql.Db, std.sys.Clock } fails { Problem } {
     let key: Option<str> = if filter.name is .Some(n) { .Some(bs.names.key(n)) } else { .None }
+    let over = aged()?
     let wanted = sql"FROM deleted_accounts d JOIN accounts a ON a.id = d.account_id
-        WHERE d.purge_after > ${bs.db.now()} AND ($key IS NULL OR a.name_key = $key)
+        WHERE d.purge_after > $over AND ($key IS NULL OR a.name_key = $key)
             AND (${filter.id} IS NULL OR a.id = ${filter.id})"
     let total = bs.db.number(sql"SELECT count(*) $wanted")?
     let items = bs.db.all<Deleted>(sql"SELECT a.id, a.kind, a.name, (SELECT p.name FROM accounts p WHERE p.id = a.owner_id) AS person,
@@ -180,8 +183,9 @@ priv fn list_deleted(filter: DeletedFilter, page: bs.db.Page) -> bs.db.Listed<De
 priv struct Whoever { id: i64, name: str, kind: Kind, owner_id: Option<i64>, is_deleted: bool, can_return: bool }
 
 priv fn whoever(id: i64) -> Whoever needs { sql.Db, std.sys.Clock } fails { Problem } {
+    let over = aged()?
     let row = bs.db.first<Whoever>(sql"SELECT a.id, a.name, a.kind, a.owner_id, a.deleted_at IS NOT NULL AS is_deleted,
-        EXISTS (SELECT 1 FROM deleted_accounts d WHERE d.account_id = a.id AND d.purge_after > ${bs.db.now()}) AS can_return
+        EXISTS (SELECT 1 FROM deleted_accounts d WHERE d.account_id = a.id AND d.purge_after > $over) AS can_return
         FROM accounts a WHERE a.id = $id")?
     if move row is .Some(w) { w } else { fail Problem.NotFound }
 }

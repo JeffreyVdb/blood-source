@@ -114,7 +114,8 @@ pub fn mark(name: str, subject: i64) needs { sql.Db, std.sys.Clock } fails { sql
 
 /// Forgets what was left out for long. Another try cannot do much harm by then.
 pub fn clear_steps() -> i64 needs { sql.Db, std.sys.Clock } fails { sql.Error } {
-    sql"DELETE FROM careful_steps WHERE is_running = 0 AND at <= ${bs.db.now() - LEFT_OUT_MS}".exec()?
+    let before = bs.db.aged_or_error(LEFT_OUT_MS)? - LEFT_OUT_MS
+    sql"DELETE FROM careful_steps WHERE is_running = 0 AND at <= $before".exec()?
 }
 
 /// How it went with a step that comes in order, see [[enter_in_order]].

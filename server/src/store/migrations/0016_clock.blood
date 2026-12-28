@@ -1,0 +1,15 @@
+/// What the server has seen of the clock, so that nothing is deleted for its age because the clock is wrong.
+/// server/src/db/ages.blood explains it.
+namespace bs.store
+
+priv const M0016: str = r#"
+CREATE TABLE clock (
+    id         INTEGER PRIMARY KEY CHECK (id = 1),
+    -- The last time that the server looked, in milliseconds since 1970.
+    seen_at    INTEGER NOT NULL,
+    -- Since then the clock went on without a jump.
+    settled_at INTEGER NOT NULL
+) STRICT;
+-- A server that was running until just now has no reason to wait. Its schedules say when that was.
+INSERT INTO clock (id, seen_at, settled_at) SELECT 1, COALESCE(max(last_finished_at), 0), 0 FROM schedules;
+"#

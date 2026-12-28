@@ -95,6 +95,8 @@ priv fn maintain_without_server(config: bs.config.Config, name: Option<str>, ful
         bs.pushes.Underway.Live, bs.maintenance.Orders.Live, bs.browse.Cache.Live(0), bs.browse.Answers.On(l, bs.browse.AnswerLimits {}),
         bs.repositories.Git.Real, bs.repositories.Storage.On(l), bs.repositories.Repositories.Live,
     } {
+        // One that does not work is seen by the next statement.
+        let _ = (try bs.tasks.look_at_clock()).is_ok()
         try { bs.maintenance.maintain_here(l, bs.admin.to_maintain(name)?, full) }
     }
     leash.release()

@@ -12,6 +12,7 @@ import time
 import harness as h
 import ops
 import repos
+from ages import trust_the_clock
 
 
 class Server:
@@ -184,6 +185,7 @@ def the_server_does_it_by_itself():
         db.execute("UPDATE repositories SET deleted_at = 1, purge_after = 1 WHERE id = ?", (gone.id,))
         db.execute("INSERT INTO sessions (secret_hash, account_id, created_at, last_seen_at, expires_at) VALUES (zeroblob(32), 1, 1, 1, 1)")
         db.close()
+        trust_the_clock(data)
         repos.git("-C", quiet.path, "multi-pack-index", "write")
         before = (len(repos.packs(busy.path)), len(repos.packs(quiet.path)))
         assert before[0] > 20
@@ -225,6 +227,7 @@ def what_expired_goes_and_the_rest_stays(format):
         # Git takes the age of an object from its pack. This makes them all older than both.
         for n in os.listdir(r.path + "/objects/pack"):
             os.utime(f"{r.path}/objects/pack/{n}", (1_600_000_000, 1_600_000_000))
+        trust_the_clock(data)
         assert maintain(data, "ann/one", "--full")[0]["result"] == "done"
         kept = [n for n in repos.refs(r.path) if n.startswith("refs/blood-source/")]
         assert len(kept) == 1 and repos.refs(r.path)[kept[0]] == ids["young"], kept

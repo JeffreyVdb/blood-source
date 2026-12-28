@@ -206,8 +206,8 @@ priv fn drop_deleted(who: bs.access.Subject, m: Merge, review: i64) needs { sql.
     let _ = bs.work.run(sql"DELETE FROM line_comments WHERE review_id = $review AND deleted_at IS NOT NULL
         AND NOT EXISTS (SELECT 1 FROM line_comments a WHERE a.thread_id = line_comments.id AND a.deleted_at IS NULL)")?
     for id in bs.work.ids(gone)? { keep_files(who, m, review, .Some(id), "")? }
-    let now = bs.db.now()
-    let _ = bs.work.run(sql"UPDATE line_comments SET body = '', deleted_at = $now, purge_after = $now WHERE review_id = $review AND deleted_at IS NOT NULL")?
+    // 0 is over by any clock, see `bs.db.aged`.
+    let _ = bs.work.run(sql"UPDATE line_comments SET body = '', deleted_at = ${bs.db.now()}, purge_after = 0 WHERE review_id = $review AND deleted_at IS NOT NULL")?
 }
 
 /// Fails if the pending review is another one than was seen, or has changed since: its text or one of its comments.
@@ -484,7 +484,7 @@ priv fn restore_in(who: bs.access.Subject, of: Of, id: i64) needs { sql.Db, std.
     let me = bs.work.doer(who)?
     let c = own_comment(who, m, me, id)?
     if c.deleted_at is .None { return }
-    let changed = bs.work.run(sql"UPDATE line_comments SET deleted_at = NULL, deleted_by = NULL, purge_after = NULL WHERE id = $id AND purge_after > ${bs.db.now()}")?
+    let changed = bs.work.run(sql"UPDATE line_comments SET deleted_at = NULL, deleted_by = NULL, purge_after = NULL WHERE id = $id AND purge_after > ${over()?}")?
     if changed == 0 { fail bs.work.Failure.NotFound }
     if c.is_pending { return touch_pending(c.review_id)? }
     count_comments(m, 1)?
@@ -508,11 +508,16 @@ priv fn react_in(who: bs.access.Subject, of: Of, id: i64, content: str, is_there
     } else { sql"DELETE FROM reactions WHERE line_id = ${c.id} AND account_id = $me AND content = $content" })?
 }
 
+/// The time until which deleted comments are over.
+pub fn over() -> i64 needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    bs.work.aged(bs.issues.GRACE_DAYS * bs.db.DAY)?
+}
+
 /// Deletes for good what was deleted 30 days ago. The first comment of a conversation that goes on stays as an empty place,
 /// because it says where the conversation is. Answers how many rows went. For `bs.maintenance`.
 pub fn purge_deleted() -> i64 needs { sql.Db, std.sys.Clock } fails { bs.accounts.Problem } {
-    let now = bs.db.now()
-    let over = sql"purge_after <= $now"
+    let aged = bs.db.aged(bs.issues.GRACE_DAYS * bs.db.DAY)?
+    let over = sql"purge_after <= $aged"
     for table in [sql"DELETE FROM reactions", sql"DELETE FROM revisions"] {
         let _ = bs.db.run(sql"$table WHERE line_id IN (SELECT id FROM line_comments WHERE $over)")?
     }

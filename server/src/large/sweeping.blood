@@ -40,7 +40,7 @@ pub fn sweep(l: bs.store.Layout, is_over: || -> bool) -> Swept needs { std.sys.F
     let out = Swept {}
     out.unused = mark()?
     if is_over() { return out }
-    let before = bs.db.now() - GRACE
+    let before = bs.db.aged(GRACE)? - GRACE
     let last = ""
     loop {
         let due = bs.db.all<Row>(sql"SELECT sha256, size FROM large_files f WHERE unused_since <= $before AND sha256 > $last ORDER BY sha256 LIMIT $AT_ONCE")?
@@ -86,11 +86,10 @@ priv fn remove_unused(l: bs.store.Layout, sha256: str, before: i64) -> Removal n
     defer std.sys.Fs.close_quiet(move fd)
     Traffic.enter(sha256)
     defer Traffic.leave(sha256)
-    let now = bs.db.now()
     let is_gone = bs.db.write({ tx => provide { sql.InTx(tx) } {
         let gone = bs.db.run(sql"DELETE FROM large_files AS f WHERE sha256 = $sha256 AND unused_since <= $before AND NOT ${references()}")?
         if gone > 0 {
-            let _ = bs.db.run(sql"INSERT INTO large_file_removals (sha256, remove_at) VALUES ($sha256, $now)
+            let _ = bs.db.run(sql"INSERT INTO large_file_removals (sha256, remove_at) VALUES ($sha256, 0)
                 ON CONFLICT (sha256) DO UPDATE SET remove_at = excluded.remove_at")?
         }
         gone > 0
@@ -126,10 +125,11 @@ priv fn remove_listed(l: bs.store.Layout, sha256: str) needs { std.sys.Fs, sql.D
 
 /// Goes on with what a crash cut short, and with strangers whose time is over. Answers whether something waits.
 priv fn finish_removals(l: bs.store.Layout, is_over: || -> bool) -> bool needs { std.sys.Fs, sql.Db, std.sys.Clock, Traffic } fails { Failure, bs.accounts.Problem } {
-    let now = bs.db.now()
+    // Its row went in the same transaction, or it is a stranger that waits: then the time is not 0.
+    let over = bs.db.aged(GRACE)?
     let last = ""
     loop {
-        let due = bs.db.all<Hash>(sql"SELECT sha256 FROM large_file_removals WHERE remove_at <= $now AND sha256 > $last ORDER BY sha256 LIMIT $AT_ONCE")?
+        let due = bs.db.all<Hash>(sql"SELECT sha256 FROM large_file_removals WHERE remove_at <= $over AND sha256 > $last ORDER BY sha256 LIMIT $AT_ONCE")?
         if due.is_empty() { return false }
         for h in due {
             last = h.sha256.clone()

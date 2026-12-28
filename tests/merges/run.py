@@ -27,6 +27,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from accounts import run as accounts  # noqa: E402
+from ages import trust_the_clock  # noqa: E402
 from git.world import FORMATS, SSHD, WAYS, World  # noqa: E402
 
 SIDE_BY_SIDE = 4
@@ -1422,6 +1423,7 @@ def deleted_for_good(w):
     assert refs() == sorted([*left, "refs/blood-source/heads/1/1", "refs/pull/1/head"]), "it can still come back"
     w.server.stop()
     execute(w, "UPDATE issues SET purge_after = 1 WHERE number = 1 AND repository_id = ?", p.id)
+    trust_the_clock(w.data)
     execute(w, "UPDATE schedules SET next_at = 0 WHERE kind = 'cleanup'")
     w.start()
     wait(lambda: refs() == left)

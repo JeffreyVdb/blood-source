@@ -17,6 +17,8 @@ pub fn keep_house(l: bs.store.Layout) needs { House, bs.store.Bell } {
     let resting: std.Map<i64, u64> = std.Map.new()
     // The time of the push for which the pages of each repository are ready.
     let ready: std.Map<i64, i64> = std.Map.new()
+    // The number of the last turn of each owner. It outlives a round, so that an order in between changes nothing.
+    let turns: std.Map<str, u64> = std.Map.new()
     let look_at: u64 = 0
     let first = true
     clear_packing(l)
@@ -28,7 +30,7 @@ pub fn keep_house(l: bs.store.Layout) needs { House, bs.store.Bell } {
         }
         let now = std.sys.Clock.now()
         if now >= look_at {
-            let more = look(l, mut resting, mut ready, first)
+            let more = look(l, mut resting, mut ready, mut turns, first)
             first = first && more
             look_at = if more { 0 } else { std.sys.Clock.now() + LOOK_MS * 1_000_000 }
             continue
@@ -37,14 +39,31 @@ pub fn keep_house(l: bs.store.Layout) needs { House, bs.store.Bell } {
     }
 }
 
-/// Does what is due, until an order comes. Answers whether one did.
-priv fn look(l: bs.store.Layout, mut resting: std.Map<i64, u64>, mut ready: std.Map<i64, i64>, first: bool) -> bool needs { House } {
+/// Whose turn it is among `owners`: the first of those whose last turn is the longest ago. So somebody with a thousand repositories
+/// keeps others waiting for one of them, and not for all.
+priv fn next_of(owners: Vec<str>, turns: std.Map<str, u64>) -> u64 {
+    let (best, least) = (0u64, std.u64.MAX)
+    for i in 0..owners.len() {
+        let last = turns.lookup(owners[i]) ?? 0
+        if last < least {
+            best = i
+            least = last
+        }
+    }
+    best
+}
+
+/// Does what is due, until an order comes or a minute has passed. Answers whether there may be more to do now.
+priv fn look(l: bs.store.Layout, mut resting: std.Map<i64, u64>, mut ready: std.Map<i64, i64>, mut turns: std.Map<str, u64>, first: bool) -> bool needs { House } {
     let all = candidates(.None) catch {
         e => {
             std.Log.log(.Error, "maintenance", "could not look for repositories to maintain", [.Str("reason", bs.accounts.Problem.Database(e).message())])
             return false
         },
     }
+    let until = std.sys.Clock.now() + LOOK_MS * 1_000_000
+    let waiting: Vec<i64> = []
+    let owners: Vec<str> = []
     for c in all {
         if bs.vcs.Engine.is_halted() { return false }
         if Orders.next() is .Some(_) { return true }
@@ -52,19 +71,34 @@ priv fn look(l: bs.store.Layout, mut resting: std.Map<i64, u64>, mut ready: std.
             if std.sys.Clock.now() < until { continue }
             let _ = resting.remove(c.id)
         }
-        // What an earlier server made, or what could not be brought in yet.
-        let made = ready_for(l, c)
-        let kind = if made is .Some(r) { Option<Kind>.Some(if r.full { .Full } else { .Quick }) } else { kind_now(l, c, first) }
-        let .Some(kind) = kind else {
+        if kind_of(l, c, first) is .None {
             prepare_after_push(l, c, mut ready)
             continue
         }
+        waiting.push(c.id)
+        owners.push(c.owner.clone())
+    }
+    while !waiting.is_empty() {
+        if bs.vcs.Engine.is_halted() { return false }
+        // Whoever pushed meanwhile gets a turn too.
+        if Orders.next() is .Some(_) || std.sys.Clock.now() >= until { return true }
+        let i = next_of(owners, turns)
+        let .Ok(id) = try waiting.remove(i) else { return false }
+        let .Ok(owner) = try owners.remove(i) else { return false }
+        // Much can have happened while others had their turns.
+        let .Ok(found) = try candidates(.Some(id)) else { continue }
+        if found.is_empty() { continue }
+        let c = found[0].clone()
+        let .Some(kind) = kind_of(l, c, first) else { continue }
         match try bs.tasks.enter("maintenance", c.id) {
             .Ok(.Go) => (),
             .Ok(.Over) => { bs.tasks.log_left_out("maintenance", "repository", c.id); continue },
             // The database has to be repaired first, or the disk is full.
             .Ok(_) | .Err(_) => continue,
         }
+        let last: u64 = 0
+        for t in turns.values() { last = std.num.max(last, t) }
+        turns.insert(owner, last + 1)
         let done = maintain(l, c, kind, false)
         let _ = (try bs.tasks.leave("maintenance", c.id)).is_ok()
         let .Some(r) = done else { continue }
@@ -79,6 +113,12 @@ priv fn look(l: bs.store.Layout, mut resting: std.Map<i64, u64>, mut ready: std.
         }
     }
     false
+}
+
+/// What to do with a repository now, if anything. Packs that an earlier server made, or that could not be brought in yet, decide it.
+priv fn kind_of(l: bs.store.Layout, c: Candidate, first: bool) -> Option<Kind> needs { House } {
+    if ready_for(l, c) is .Some(r) { return .Some(if r.full { .Full } else { .Quick }) }
+    kind_now(l, c, first)
 }
 
 /// After a push, the pages that are kept for a repository are brought up to date, which takes some milliseconds.

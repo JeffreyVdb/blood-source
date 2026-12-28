@@ -19,9 +19,11 @@ pub fn tidy(w: bs.tasks.Work) -> bs.tasks.Outcome needs { sql.Db, std.sys.Clock,
 /// Answers how many attachments went.
 pub fn clear() -> i64 needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
     let now = bs.db.now()
+    let over = bs.work.aged(DELETED_GRACE)?
+    let loose = bs.work.aged(GRACE)?
     let is_used = sql"EXISTS (SELECT 1 FROM attachment_uses u WHERE u.attachment_id = a.id)"
     // A comment at a line can stay as an empty place, and has no files then.
-    let _ = bs.work.run(sql"DELETE FROM attachment_uses WHERE line_id IN (SELECT id FROM line_comments WHERE purge_after <= $now)")?
+    let _ = bs.work.run(sql"DELETE FROM attachment_uses WHERE line_id IN (SELECT id FROM line_comments WHERE purge_after <= $over)")?
     let _ = bs.work.run(sql"UPDATE attachments AS a SET unused_since = NULL WHERE unused_since IS NOT NULL AND $is_used")?
     let last: i64 = 0
     loop {
@@ -32,7 +34,7 @@ pub fn clear() -> i64 needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } 
         last = end
     }
     let gone: i64 = 0
-    for due in [sql"unused_since <= ${now - GRACE} AND NOT $is_used", sql"purge_after <= $now"] {
+    for due in [sql"unused_since <= ${loose - GRACE} AND NOT $is_used", sql"purge_after <= $over"] {
         loop {
             let n = bs.work.run(sql"DELETE FROM attachments AS a WHERE id IN (SELECT id FROM attachments a WHERE $due LIMIT $AT_ONCE)")?
             gone += n

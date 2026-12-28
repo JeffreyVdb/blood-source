@@ -1,0 +1,53 @@
+/// Clocks that are wrong.
+namespace bs.db
+
+test "nothing is old after a jump until a whole period has passed" {
+    let ok = Seen { seen_at: 100 * DAY, settled_at: 10 * DAY }
+    assert aged_at(ok, 100 * DAY + 5, 30 * DAY) == 100 * DAY + 5
+    assert aged_at(ok, 101 * DAY, 30 * DAY) == 101 * DAY && aged_at(ok, 101 * DAY, 92 * DAY) == 0
+    // Ahead by more than a day, or off for as long.
+    assert aged_at(ok, 101 * DAY + 1, 1) == 0 && settled(ok, 101 * DAY + 1) == 101 * DAY + 1
+    // Back, before the time at which it had settled: that starts again.
+    assert aged_at(ok, 9 * DAY, 1) == 0
+    // Numbers at the end of what there is.
+    assert aged_at(Seen { seen_at: 0, settled_at: 0 }, std.i64.MAX, 30 * DAY) == 0
+}
+
+test "the server sees a jump at its next look, and waits a whole period from then on" {
+    provide { bs.fixtures.Live, csqlite.Open("", .{ access: .Memory }) } {
+        let _ = sql.migrate(bs.store.migrations())?
+        std.sys.Clock.TestControl.advance(std.time.seconds(1_790_000_000))
+        // A new installation, or a database from a backup.
+        assert aged(DAY)? == 0 && look_at_clock()? is .None && look_at_clock()? is .None
+        for _ in 0..30 {
+            assert aged(30 * DAY)? == 0
+            std.sys.Clock.TestControl.advance(std.time.seconds(86_400))
+            assert look_at_clock()? is .None
+        }
+        assert aged(30 * DAY)? == now() && aged(31 * DAY)? == 0
+        // Off for weeks, or somebody set the clock. It counts at once, also before the next look, and after it.
+        std.sys.Clock.TestControl.advance(std.time.seconds(20 * 86_400))
+        assert aged(1)? == 0
+        assert look_at_clock()? == .Some(20 * DAY) && look_at_clock()? is .None
+        assert aged(1)? == 0 && aged(30 * DAY)? == 0
+        // The clock was years ahead and is right again: what it noted then does not count.
+        let _ = run(sql"UPDATE clock SET seen_at = seen_at + ${900 * DAY}, settled_at = settled_at + ${900 * DAY}")?
+        assert aged(1)? == 0 && look_at_clock()? is .None
+        std.sys.Clock.TestControl.advance(std.time.seconds(86_400))
+        assert aged(DAY)? == now() && aged(DAY + 1)? == 0
+        // Nothing to look at is no reason to delete.
+        let _ = run(sql"DELETE FROM clock")?
+        assert aged(1)? == 0 && look_at_clock()? is .None
+    }
+}
+
+test "an installation that ran until just now does not wait" {
+    provide { bs.fixtures.Live, csqlite.Open("", .{ access: .Memory }) } {
+        let all = bs.store.migrations()
+        let _ = sql.migrate(all.slice(0, 15))?
+        std.sys.Clock.TestControl.advance(std.time.seconds(1_790_000_000))
+        let _ = run(sql"INSERT INTO schedules (kind, rule, next_at, last_finished_at) VALUES ('maintenance', '', 0, ${now() - 3_600_000})")?
+        let _ = sql.migrate(all)?
+        assert aged(30 * DAY)? == now()
+    }
+}

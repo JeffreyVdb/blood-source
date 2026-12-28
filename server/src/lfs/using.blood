@@ -121,7 +121,9 @@ priv struct Look { number: i64, begun_at: i64, event_id: i64 }
 priv fn look_at(l: bs.store.Layout, r: Due, asked_at: Option<i64>) -> Option<i64> needs { Looking } fails { Trouble } {
     let look = begin_look(r.id) catch { p => fail Trouble.Database(p) }
     let git = bs.vcs.Repository.at(l.repository(r.storage_key))
-    let how = Ending { before: asked_at ?? (look.begun_at - bs.large.GRACE), is_asked: asked_at is .Some(_) }
+    let aged = bs.db.aged(bs.large.GRACE) catch { p => fail Trouble.Database(p) }
+    let over = std.num.min(aged, look.begun_at)
+    let how = Ending { before: asked_at ?? (over - bs.large.GRACE), is_asked: asked_at is .Some(_) }
     read_small_files(git, r.id, look)?
     let old = candidates(r.id, look, how.before) catch { p => fail Trouble.Database(p) }
     if !old.is_empty() {

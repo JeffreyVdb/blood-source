@@ -30,6 +30,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from accounts import run as accounts  # noqa: E402
+from ages import trust_the_clock  # noqa: E402
 from git.world import FORMATS, World, processes  # noqa: E402
 from programs import write_program  # noqa: E402
 
@@ -434,6 +435,7 @@ def changed_meanwhile():
         with contextlib.closing(sqlite3.connect(s.data / "blood-source.db", isolation_level=None)) as db:
             db.execute("UPDATE repositories SET purge_after = 1 WHERE id = ?", (s.id,))
             db.execute("UPDATE schedules SET next_at = 0 WHERE kind = 'cleanup'")
+        trust_the_clock(s.data)
         s.start()
         wait(lambda: not where.exists(), why=s.state)
         s.open_gate()
@@ -507,6 +509,7 @@ def lay_old(s, repository, source, commit):
     assert fresh, "it was there already"
     for p in fresh:
         os.utime(p, (time.time() - 40 * 86400,) * 2)
+    trust_the_clock(s.data)
     return next(p.stem for p in fresh if p.suffix == ".pack")
 
 
@@ -714,6 +717,7 @@ def named_by_the_database_only():
             at, rest = kept.rsplit("/", 1)[1].split("-", 1)
             s.git(None, f"--git-dir={where}", "update-ref", f"refs/blood-source/kept/{int(at) - 40 * 86400_000}-{rest}", head)
             s.git(None, f"--git-dir={where}", "update-ref", "-d", kept)
+            trust_the_clock(s.data)
             long_ago = (time.time() - 40 * 86400,) * 2
             for path in (where / "objects").rglob("*"):
                 if path.is_file():
@@ -752,6 +756,7 @@ def a_run_that_waits():
 
         def forty_days_go_by():
             s.server.stop()
+            trust_the_clock(s.data)
             for line in s.git(None, f"--git-dir={where}", "for-each-ref", "--format=%(objectname) %(refname)", "refs/blood-source/kept/").stdout.splitlines():
                 target, name = line.split(" ")
                 at, rest = name.rsplit("/", 1)[1].split("-", 1)
@@ -926,6 +931,7 @@ def a_damaged_result():
             s.old, _ = lay_new(s)
             early = change in (changed_tips, changed_refs)
             if change is changed_refs:
+                trust_the_clock(s.data)
                 # Young objects stay in any case.
                 for path in (s.directory(s.id) / "objects/pack").iterdir():
                     os.utime(path, (time.time() - 40 * 86400,) * 2)

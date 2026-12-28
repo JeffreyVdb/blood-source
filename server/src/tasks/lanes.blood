@@ -53,6 +53,7 @@ priv fn keep_schedule(started: (u64, i64)) needs { Keeping } {
             // The clock went back, compared with one that nobody can set.
             if now - before.1 < passed - 1000 { mend_times()? }
             before = (ran, now)
+            look_at_clock()?
             let next = make_due()?
             broken = false
             if next is .Some(at) { at - bs.db.now() } else { bs.store.LONGEST_MS }

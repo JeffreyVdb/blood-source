@@ -25,6 +25,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from accounts import run as accounts  # noqa: E402
+from ages import trust_the_clock  # noqa: E402
 from git.world import World  # noqa: E402
 
 SECONDS = float(os.environ.get("BLOOD_SOURCE_TEST_SECONDS", "12"))
@@ -193,6 +194,7 @@ class Tests(Case):
         with db:
             db.execute("UPDATE repositories SET purge_after = 1 WHERE deleted_at IS NOT NULL")
         db.close()
+        trust_the_clock(self.w.data)
         self.make_clean_up_due()
 
     def make_clean_up_due(self):

@@ -148,7 +148,15 @@ test "what a push replaced can be brought back for 30 days, and then goes" {
                 let full = must_have(maintain(l, c, .Full, false))?
                 assert full.result == .Done && has(repo, gone) && has(repo, never)
 
-                days.with({ d => d.store(31, .Release) })
+                // A clock that is suddenly 31 days ahead ends nothing. Once the 30 days have really passed, they are over.
+                bs.fixtures.running()?
+                days.with({ d => d.store(60, .Release) })
+                assert must_have(maintain(l, c, .Full, false))?.result == .Done && has(repo, gone) && has(repo, never)
+                bs.tasks.look_at_clock()?
+                days.with({ d => d.store(61, .Release) })
+                bs.tasks.look_at_clock()?
+                assert must_have(maintain(l, c, .Full, false))?.result == .Done && has(repo, gone) && has(repo, never)
+                bs.fixtures.running()?
                 // Another repository could need what nothing here leads to.
                 std.sys.Fs.make_dir_all("${l.repositories}/zz/zz.git/objects/info")?
                 std.sys.Fs.write("${l.repositories}/zz/zz.git/objects/info/alternates", b"/elsewhere\n")?
@@ -181,7 +189,10 @@ test "what a push replaced can be brought back for 30 days, and then goes" {
                 point(repo, "refs/heads/found", .Some(never))?
                 // Maintenance finds these packs, and gives them up.
                 let kept = must_have(maintain(l, c, .Full, false))?
-                assert kept.result == .Postponed && has(repo, never) && has(repo, gone) && !std.sys.Fs.exists(place)?
+                assert kept.result == .Postponed
+                assert has(repo, never)
+                assert has(repo, gone)
+                assert !std.sys.Fs.exists(place)?
                 // The next time sees that ref.
                 assert must_have(maintain(l, c, .Full, false))?.result == .Done
                 assert has(repo, never) && !has(repo, gone) && !has_old(repo.dir)
@@ -209,7 +220,8 @@ test "kept pages follow a push, without a whole maintenance" {
             let repo = set_up(l)?
             let resting: std.Map<i64, u64> = std.Map.new()
             let ready: std.Map<i64, i64> = std.Map.new()
-            let _ = look(l, mut resting, mut ready, false)
+            let turns: std.Map<str, u64> = std.Map.new()
+            let _ = look(l, mut resting, mut ready, mut turns, false)
             let names = bs.browse.Answers.names(KEY)
             assert names.len() == 1 && sql"SELECT pushes_since FROM maintenance".scalar<i64>()? == 0
             let first = bs.browse.Answers.read(KEY, names[0])
@@ -219,7 +231,7 @@ test "kept pages follow a push, without a whole maintenance" {
             point(repo, "refs/heads/main", .Some(two))?
             let _ = sql"UPDATE repositories SET pushed_at = pushed_at + 1".exec()?
             let _ = sql"UPDATE maintenance SET pushes_since = 1".exec()?
-            let _ = look(l, mut resting, mut ready, false)
+            let _ = look(l, mut resting, mut ready, mut turns, false)
             let second = bs.browse.Answers.read(KEY, names[0])
             assert second is .Some(_) && second != first && sql"SELECT pushes_since FROM maintenance".scalar<i64>()? == 1
             assert std.text.from_utf8_lossy(second ?? []).contains(two.hex())
@@ -235,7 +247,7 @@ test "kept pages follow a push, without a whole maintenance" {
             point(repo, "refs/heads/main", .Some(three))?
             let _ = sql"UPDATE repositories SET pushed_at = pushed_at + 1".exec()?
             for _ in 0..2 {
-                let _ = look(l, mut resting, mut ready, false)
+                let _ = look(l, mut resting, mut ready, mut turns, false)
                 assert bs.browse.Answers.read(KEY, names[0]) == second && bs.tasks.is_marked("pages", 1)?
             }
         }
@@ -278,6 +290,7 @@ test "a failure is written down once more each time, and forgotten when it works
 test "only what is over is deleted" {
     provide { TestMachine, csqlite.Open("", .{ access: .Memory }) } {
         let _ = sql.migrate(bs.store.migrations())?
+        bs.fixtures.running()?
         let now = bs.db.now()
         let _ = sql"INSERT INTO accounts (id, kind, name, name_key, created_at, updated_at) VALUES (1, 'person', 'ann', 'ann', 1, 1)".exec()?
         let (soon, before, idle, old) = (now + DAY, now - 1, now - bs.sessions.IDLE, now - 31 * DAY)
@@ -305,4 +318,20 @@ test "only what is over is deleted" {
         assert sql"SELECT count(*) FROM sign_ins".scalar<i64>()? == 1 && sql"SELECT last_at FROM sign_in_failures".scalar<i64>()? == now
         assert clear_rows()? == 0
     }
+}
+
+test "owners take turns, however many repositories one of them has" {
+    let turns: std.Map<str, u64> = std.Map.new()
+    let owners: Vec<str> = ["ann", "ann", "ann", "ann", "bob", "cyd", "bob"]
+    let order: Vec<str> = []
+    let turn: u64 = 0
+    while !owners.is_empty() {
+        let owner = owners.remove(next_of(owners, turns))?
+        turn += 1
+        turns.insert(owner.clone(), turn)
+        order.push(owner)
+        // An order from a person cut the round short, and a new one begins with more of hers.
+        if turn == 2 { owners.insert(0, "ann")? }
+    }
+    assert order == ["ann", "bob", "cyd", "ann", "bob", "ann", "ann", "ann"]
 }

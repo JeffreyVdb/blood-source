@@ -75,8 +75,9 @@ priv fn change_mind(l: bs.store.Layout, want: File, text: str) -> bool needs { D
 priv fn drop_from(id: i64) needs { sql.Db } fails { bs.accounts.Problem } { let _ = bs.db.run(sql"DELETE FROM lfs_files WHERE repository_id = $id")? }
 
 /// Makes everything look as if it had happened `days` earlier.
-priv fn pass_days(days: i64) needs { sql.Db } fails { bs.accounts.Problem } {
+priv fn pass_days(days: i64) needs { sql.Db, std.sys.Clock } fails { bs.accounts.Problem, sql.Error } {
     let ms = days * bs.db.DAY
+    bs.fixtures.running()?
     let _ = bs.db.run(sql"UPDATE large_files SET unused_since = unused_since - $ms")?
     let _ = bs.db.run(sql"UPDATE large_file_removals SET remove_at = remove_at - $ms")?
 }
@@ -287,7 +288,7 @@ test "what a crash left is finished, and what nobody knows is kept for a while" 
             // The row of one went, the server died before the file did. Of another, the row came back.
             drop_from(1)?
             let _ = bs.db.run(sql"DELETE FROM large_files WHERE sha256 IN (${cut.sha256}, ${strange.sha256})")?
-            let _ = bs.db.run(sql"INSERT INTO large_file_removals VALUES (${cut.sha256}, 1), (${back.sha256}, 1)")?
+            let _ = bs.db.run(sql"INSERT INTO large_file_removals VALUES (${cut.sha256}, 0), (${back.sha256}, 0)")?
             std.sys.write_text("${l.large_files}/README", "not ours")?
             assert sweep(l, || false)? == Swept { unused: 1, strange: 1 }
             assert !is_there(l, cut) && is_there(l, strange) && is_there(l, back)

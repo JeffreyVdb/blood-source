@@ -129,14 +129,17 @@ priv fn prepare(l: bs.store.Layout, repo: bs.vcs.Repository, c: Candidate, kind:
     let free = lock_files(l)? ?? fail Trouble.Later { reason: "A backup or a fork is copying repositories." }
     std.sys.Fs.close_quiet(move free)
     unlock(repo, c.id)?
-    for name in bs.vcs.VersionControl.remove_stale(repo, LEFTOVER_SECONDS)? {
-        std.Log.log(.Info, "maintenance", "removed what a crash had left", [.Str("repository", title_of(c)), .Str("file", name)])
+    // A push that is under way has files there, and would look old to a clock that jumped.
+    if aged(LEFTOVER_SECONDS.to_i64() * 1000)? > 0 {
+        for name in bs.vcs.VersionControl.remove_stale(repo, LEFTOVER_SECONDS)? {
+            std.Log.log(.Info, "maintenance", "removed what a crash had left", [.Str("repository", title_of(c)), .Str("file", name)])
+        }
     }
     // Nothing is ready, so nobody uses these.
     bs.vcs.VersionControl.drop_taken(repo)?
     discard(l, c.storage_key)
     let most_file = require_space(l, repo, kind)?
-    let since = bs.db.now() - KEEP_DAYS * bs.db.DAY
+    let since = std.num.max<i64>(aged(KEEP_DAYS * bs.db.DAY)? - KEEP_DAYS * bs.db.DAY, 0)
     let needed: Vec<str> = []
     if kind == .Full {
         require_no_borrower(l)?
@@ -144,6 +147,11 @@ priv fn prepare(l: bs.store.Layout, repo: bs.vcs.Repository, c: Candidate, kind:
         drop_kept(repo, since, needed)?
     }
     pack(l, repo, c, kind, since, needed, most_file)?
+}
+
+/// [[bs.db.aged]]. A database that cannot say it is no reason to delete anything.
+priv fn aged(grace: i64) -> i64 needs { sql.Db, std.sys.Clock } fails { Trouble } {
+    bs.db.aged(grace) catch { e => fail Trouble.Later { reason: "The database could not say what is old: ${e.message()}" } }
 }
 
 /// The commits that the database names, so that nothing of them is left out. Mostly refs lead to them as well. But a server

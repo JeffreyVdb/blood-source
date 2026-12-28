@@ -62,6 +62,8 @@ pub fn first<T: sql.Row>(q: sql.Query) -> Option<T> needs { sql.Db } fails { Fai
 pub fn changed<T: sql.Row>(q: sql.Query) -> Option<T> needs { sql.Db } fails { Failure } { q.returning_opt<T>() catch { e => fail Failure.Database(e) } }
 pub fn number(q: sql.Query) -> i64 needs { sql.Db } fails { Failure } { q.scalar<i64>() catch { e => fail Failure.Database(e) } }
 pub fn run(q: sql.Query) -> i64 needs { sql.Db } fails { Failure } { q.exec() catch { e => fail Failure.Database(e) } }
+/// As `bs.db.aged`: the time to compare with when something is deleted for its age.
+pub fn aged(grace: i64) -> i64 needs { sql.Db, std.sys.Clock } fails { Failure } { bs.db.aged_or_error(grace) catch { e => fail Failure.Database(e) } }
 pub fn run_unique(q: sql.Query, taken: Failure) -> i64 needs { sql.Db } fails { Failure } {
     q.exec() catch {
         sql.Error.UniqueViolation => fail taken.clone(),
