@@ -8,8 +8,8 @@ priv fn bad_input() -> bs.link.NotNow { decline("The import stream is incomplete
 
 priv fn note_from(s: bs.link.Stream, limit: u64) -> Option<str> needs { bs.link.Wire } fails { bs.link.NotNow } {
     let buf = std.bytes.Bytes.new()
-    while buf.len() <= limit {
-        let n = s.read(mut buf, IMPORT_CHUNK) catch { _ => fail bad_input() }
+    while buf.len() < limit {
+        let n = s.read(mut buf, std.num.min(limit - buf.len(), IMPORT_CHUNK)) catch { _ => fail bad_input() }
         if n == 0 && buf.len() == 0 { return .None }
         if n == 0 || buf.len() > limit { fail bad_input() }
         if buf.view_of()[buf.len() - 1] == '\n' {
@@ -83,16 +83,15 @@ pub fn receive_import(s: bs.link.Stream, l: bs.store.Layout) needs { Receiver, s
             acknowledge(s, "A large file did not match its SHA-256 or size. Left unchanged.")?
             continue
         }
-        let finished: Option<str> = try finish_git(repo.within(1800000), git, r.branch, hash, r.keep)
+        let refs = finish_git(repo.within(1800000), git, r.branch, hash, r.keep) catch {
+            bs.link.NotNow { message } => { acknowledge(s, message)?; continue },
+            _ => { acknowledge(s, "Could not verify Git objects, refs or commits. Left unchanged.")?; continue },
+        }
         let wiki_refs = ""
         if pages is .Some(w) && other is .Some(incoming) {
             wiki_refs = finish_git(w.within(1800000), incoming, r.wiki_branch, hash, []) catch {
                 _ => { acknowledge(s, "Could not verify the wiki. Left unchanged.")?; continue },
             }
-        }
-        let .Some(refs) = finished else {
-            acknowledge(s, "Could not verify Git objects, refs or commits. Left unchanged.")?
-            continue
         }
         bs.repositories.install_import(l, key) catch { _ => fail decline("Cannot sync the new repository. Check disk space.") }
         if r.wiki { bs.repositories.install_import(l, wiki) catch { _ => fail decline("Cannot sync the new wiki. Check disk space.") } }

@@ -127,9 +127,11 @@ priv fn finish_git(repo: bs.vcs.Repository, git: IncomingGit, branch: str, hash:
         }
         bs.vcs.import_index(repo, pack, most)?
     }
+    let seen: std.Set<str> = std.Set.new()
     let commits = ""
     for tip in keep {
         if !oid_for(tip.oid, hash) { fail bad_input() }
+        if !seen.insert(tip.oid.clone()) { continue }
         commits.push("${tip.oid}\n")
         let part = "refs/blood-source/import/${tip.oid}"
         import_parents(repo.dir, part)?

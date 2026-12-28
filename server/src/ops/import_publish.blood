@@ -58,7 +58,13 @@ priv fn prepare_repository(source: str, r: OldRepository) -> str needs { sql.Db 
         return "unchanged"
     }
     let id = local_owner(source, r.owner)?
-    if id == 0 { return "No active owner. Left unchanged." }
+    if id == 0 {
+        if bs.db.number(sql"SELECT count(*) FROM import_accounts m JOIN accounts a ON a.id=m.owner_id WHERE m.source=$source
+            AND m.old_id=${r.owner} AND a.kind='organisation' AND a.is_private=0 AND a.deleted_at IS NULL")? != 0 {
+            return "The organisation is public here now. Left unchanged."
+        }
+        return "No active owner. Left unchanged."
+    }
     let name = bs.names.key(r.target)
     if bs.db.number(sql"SELECT count(*) FROM repositories WHERE owner_id=$id AND name_key=$name AND deleted_at IS NULL")? > 0 {
         return "The name is taken. Left unchanged."
