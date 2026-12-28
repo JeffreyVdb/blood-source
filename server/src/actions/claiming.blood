@@ -129,8 +129,8 @@ pub struct Package {
     /// null for all that it may have, "read-all", or a map.
     pub permissions: str,
     pub timeout_ms: i64,
-    /// The address of this server.
-    pub site: str,
+    /// Where containers send artifacts. Empty if nobody chose an address for this server.
+    pub results_url: str,
     /// `env` and `defaults` of the workflow: names and texts with expressions.
     pub env: Vec<Pair>, pub shell: str, pub directory: str,
     /// The job as it was written.
@@ -183,7 +183,7 @@ priv fn package_of(job: i64) -> Result<Package, workflow.Mistake> needs { Engine
     .Ok(Package {
         job, run: r.id, number: r.number, attempt: j.attempt, place: j.place, repository: place.id, owner_id: place.owner_id, owner: place.owner.clone(), name: place.name.clone(),
         is_private: place.is_private, key: at.id.clone(), title: j.name.clone(), is_outside: r.is_outside, may_write: !r.is_outside, permissions: j.permissions.clone(),
-        timeout_ms: j.timeout_ms, site: Site.url(), env: [Pair { name: e.0.clone(), value: e.1.clone() } for e in w.env],
+        timeout_ms: j.timeout_ms, results_url: Site.chosen_url() ?? "", env: [Pair { name: e.0.clone(), value: e.1.clone() } for e in w.env],
         shell: w.defaults.shell.clone(), directory: w.defaults.directory.clone(), body: Language.to_json(at.body),
         contexts: as_texts(contexts_for(p, j)), passing,
     })

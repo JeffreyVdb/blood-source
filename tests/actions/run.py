@@ -113,7 +113,8 @@ class Case(repos.Case):
         """What `look` answers once that is something."""
         end = time.monotonic() + seconds
         while not (found := look()):
-            self.assertLess(time.monotonic(), end, why)
+            if time.monotonic() >= end:
+                self.fail(why() if callable(why) else why)
             time.sleep(0.02)
         return found
 
@@ -835,6 +836,7 @@ class Life(Case):
         self.assertNotIn("a secret of bob", json.dumps(given))
         self.assertEqual((given["vars"], given["github"]["sha"]), ({"V": "seen"}, head))
         self.assertTrue(given["cache"]["write"].startswith("outside/"), given["cache"])
+        self.assertEqual(given["results_url"], "")
         as_job = lambda method, path, body=None: self.raw(given["token"], method, f"/api/v1/{ONE}{path}", body)[0]
         self.assertEqual(as_job("GET", ""), 200)
         for path, body in [("/contents/new", {"content": "eA=="}), ("/issues", {"title": "x"}), ("/branches", {"new_branch_name": "x"}), (f"/statuses/{head}", {"state": "success", "context": "x"}),

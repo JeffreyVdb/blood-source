@@ -114,6 +114,7 @@ priv fn told(p: bs.actions.Package, token: str, c: Caches, v: bs.values.ForJob, 
         ("outputs", outputs_in(p.body)),
         ("secrets", object([(s.name.clone(), std.json.encode(s.value)) for s in secrets])), ("unreadable", std.json.encode(unreadable)),
         ("cache", object([("repository", "\"${p.repository}\""), ("write", std.json.encode(c.write)), ("read", std.json.encode(c.read))])),
+        ("results_url", std.json.encode(p.results_url)),
     ]
     let has_variables = false
     for one in p.contexts {

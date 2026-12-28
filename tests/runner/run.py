@@ -9,6 +9,7 @@ Python's standard library only.
 """
 
 import concurrent.futures
+import fcntl
 import json
 import os
 import shutil
@@ -66,6 +67,13 @@ class World:
         self.temporary = Path(tempfile.mkdtemp(prefix="bs-runner."))
         self.store = Path(STORE) if STORE else self.temporary / "store"
         self.store.mkdir(exist_ok=True)
+        # The end removes every container in it, also those of somebody who uses the same one.
+        self.lock = open(self.store / "lock", "w")
+        try:
+            fcntl.flock(self.lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            shutil.rmtree(self.temporary)
+            sys.exit(f"{self.store} is in use by another run")
         self.cgroupfs = False
         self.missing = []
 
@@ -123,7 +131,7 @@ class Runner:
         self.directory.mkdir(exist_ok=True)
         self.data = self.directory / "data"
         self.config = self.directory / "runner.toml"
-        (self.directory / "secret").write_text(SECRET + "\n")
+        (self.directory / "secret").write_text(settings.get("secret", SECRET) + "\n")
         manager = 'cgroup_manager = "cgroupfs"\n' if WORLD.cgroupfs else ""
         self.config.write_text(f'''name = "bench"
 server = "{server.url}"
@@ -142,7 +150,7 @@ program = "{PODMAN}"
 root = "{WORLD.store / 'root'}"
 runroot = "{WORLD.store / 'run'}"
 {manager}[actions]
-default_url = "{server.url}"
+default_url = "{settings.get("actions_url", server.url)}"
 {settings.get("tables", "")}''')
         self.log = open(self.directory / "log", "ab")
         self.process = None
@@ -190,6 +198,14 @@ default_url = "{server.url}"
         found += [s for s in podman("secret", "ls", "--format={{.Name}}").split() if s.startswith(f"bs-{self.identity()}-")]
         return [f for f in found if f]
 
+    def assert_clean(self, test):
+        """Nothing of any job is left, in Podman or on the disk."""
+        end = time.monotonic() + 30
+        while time.monotonic() < end and (any((self.data / "jobs").iterdir()) or self.left()):
+            time.sleep(0.1)
+        test.assertEqual([p.name for p in (self.data / "jobs").iterdir()], [])
+        test.assertEqual(self.left(), [])
+
 
 class Case(unittest.TestCase):
     slots, extra, tables = 2, "", ""
@@ -214,12 +230,7 @@ class Case(unittest.TestCase):
         return job
 
     def assert_clean(self):
-        """Nothing of any job is left, in Podman or on the disk."""
-        end = time.monotonic() + 30
-        while time.monotonic() < end and (any((self.runner.data / "jobs").iterdir()) or self.runner.left()):
-            time.sleep(0.1)
-        self.assertEqual([p.name for p in (self.runner.data / "jobs").iterdir()], [])
-        self.assertEqual(self.runner.left(), [])
+        self.runner.assert_clean(self)
 
 
 class Steps(Case):
@@ -855,24 +866,25 @@ class SmallCaches(Caches):
         self.assertEqual([f.name for f in (self.runner.data / "caches").rglob("*.part")], [])
 
 
+def reach(test, port):
+    """Lets containers reach what listens at this port of the machine, until the test is over. Answers its address for them."""
+    # Without any container in a network, Podman 4.9 takes its own away.
+    name = f"way-{port}"
+    podman("network", "create", name)
+    test.addCleanup(podman, "network", "rm", "--force", "--time=0", name)
+    podman("run", "--detach", f"--network={name}", f"--name={name}", "localhost/test-alpine", "sleep", "1800")
+    path = Path(tempfile.mkdtemp(dir=WORLD.temporary)) / "way"
+    listener = bridge(path, port)
+    test.addCleanup(listener.close)
+    words = [PODMAN, *storage(), "unshare", "--rootless-netns", sys.executable, str(Path(__file__).with_name("fake_server.py")), str(path), str(port)]
+    there = subprocess.Popen(words, stdout=subprocess.PIPE, stdin=subprocess.PIPE)
+    test.addCleanup(there.communicate)
+    test.assertEqual(there.stdout.readline(), b"ready\n")
+    return f"http://{FORWARD}:{port}"
+
+
 class RealActions(Case):
     """The actions that nearly every workflow uses, from GitHub, and a real server for logs and artifacts."""
-
-    def reach(self):
-        """Lets containers reach the server. Answers its address for them."""
-        # Without any container in a network, Podman 4.9 takes its own away.
-        name = f"way-{self.server.port}"
-        podman("network", "create", name)
-        self.addCleanup(podman, "network", "rm", "--force", "--time=0", name)
-        podman("run", "--detach", f"--network={name}", f"--name={name}", "localhost/test-alpine", "sleep", "600")
-        path = self.directory / "way"
-        listener = bridge(path, self.server.port)
-        self.addCleanup(listener.close)
-        words = [PODMAN, *storage(), "unshare", "--rootless-netns", sys.executable, str(Path(__file__).with_name("fake_server.py")), str(path), str(self.server.port)]
-        there = subprocess.Popen(words, stdout=subprocess.PIPE, stdin=subprocess.PIPE)
-        self.addCleanup(there.communicate)
-        self.assertEqual(there.stdout.readline(), b"ready\n")
-        return f"http://{FORWARD}:{self.server.port}"
 
     def test_checkout_and_artifacts(self):
         from accounts import run as accounts
@@ -884,7 +896,7 @@ class RealActions(Case):
         tokens = [job.token for job in real.furnish(2)]
         real.start()
         self.server.behind = real.server.address
-        address = self.reach()
+        address = reach(self, self.server.port)
         for name in ("checkout", "upload-artifact", "download-artifact"):
             self.server.use_repository(f"actions/{name}", WORLD.actions / name)
         commit = self.server.add_repository("erin/orchard", {"trees.txt": "apple\n", "deep/er.txt": "pear\n"}, private=True)

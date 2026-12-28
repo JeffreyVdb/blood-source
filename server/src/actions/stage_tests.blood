@@ -45,6 +45,7 @@ priv layer Sent: bs.hooks.Payloads {
 
 priv layer At_: Site {
     fn url() -> str { "https://git.example.org" }
+    fn chosen_url() -> Option<str> { .Some("https://git.example.org") }
     fn artifact_days() -> i64 { 90 }
 }
 

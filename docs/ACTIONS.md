@@ -153,6 +153,7 @@ One JSON object. It is the only answer of the server that has secrets in it, and
 | `secrets` | Names and values. `GITHUB_TOKEN`, `FORGEJO_TOKEN` and `GITEA_TOKEN` are always there, with the token of the job |
 | `unreadable` | Names of secrets that should be there and are not: the key is lost, only the name was imported, or a workflow that is called requires one that its caller did not give |
 | `cache` | `repository`, the one scope to `write` for, and those to `read`, the most important first. A run from outside writes only to `outside/...` |
+| `results_url` | Where artifacts go. See below |
 
 **No job runs twice.**
 - `claim` carries a number that the runner made and wrote to its disk before it asked. If the answer is lost, it asks again with the same number and gets the same job.
@@ -176,7 +177,7 @@ Every "no" has a `code` in its JSON, as everywhere in our API. The runner takes 
 
 **The body of `finish`** is `{"result": "failure", "reason": "too-long", "summary": "…", "lines": 1200, "outputs": {"name": "text"}, "steps": […], "annotations": […]}`. `reason` is empty, `too-long`, `lost`, or a sentence. `summary` is what the steps wrote to `GITHUB_STEP_SUMMARY`, at most 1 MiB.
 
-`retention_days` in `github` is the setting `actions.artifact_days`. A server that containers reach under another address than the runner does can add `results_url` to the answer to `claim`: then artifacts go there.
+`retention_days` in `github` is the setting `actions.artifact_days`. `results_url` is the setting `public_url`, and empty without one. Artifacts go there, as `github.server_url` is where checkouts go: containers may not reach the server at the address that the runner uses.
 
 ## The runner's machine
 
@@ -306,5 +307,6 @@ Actions are **off** in a repository until its owner turns them on. A repository 
 - `tests/actions/run.py` plays a machine against the real server, from a push to the last check with a kill between all steps, a stranger's merge request, and three machines that work while the server dies again and again: no job is done twice. Also who becomes a runner, what the token of a job may do, that no secret is in an answer, a log, an error or a file in clear, and that a kill loses none.
 - **`bs.logs` and `bs.artifacts`**, with their addresses, backup, `doctor` and expiry. `tests/logs/run.py` kills the server while lines and artifacts arrive, makes a backup in between, and fills the disk.
 - **`bs.runner`**: `runner run` and the processes of jobs, with caches. `tests/runner/run.py` runs jobs in real containers against a server in Python that speaks this protocol, kills each process, cuts connections, and uses the real `actions/checkout` 7.0.1, `actions/cache` 6.1.0, `actions/upload-artifact` 7.0.2 and `actions/download-artifact` 8.0.2. For artifacts and lines it puts the real server behind that one. It was run with Podman 6.2.1, and with 4.9.3 of Ubuntu 24.04 in a container.
+- **Both together:** `tests/actions_whole/run.py` has the real server and the real runner with rootless Podman, from a push to the last check: jobs that need others, outputs, a matrix, masked secrets, variables, a service, an action of the repository itself, artifacts, a cache, a workflow that is called, running again, cancelling, and a stranger's merge request. Then it kills server, runner and jobs and cuts connections at random. Jobs also tell somebody outside of both where they are, so that a job which ran twice cannot hide. Every line that the server acknowledged is noted on the way and compared with the log.
 - **`bs.runner.setup` and `bs.tailnet`**: `runner setup`, `check` and `remove`, the self-test, and finding the server with Tailscale. `tests/runner_setup/run.py` makes a real installation, tries to reach the machine and a second one from inside of containers, takes the rules away while a job runs, fills the disk while the server is away, and kills setup and removal after each step.
 - **Not there yet:** the events `release` (there are no releases) and `repository_dispatch`; `environment`; webhooks for runs and jobs; one archive with all logs of a run (`/actions/runs/{run_id}/logs` in Forgejo's API); `Range` for logs and artifacts.
