@@ -75,9 +75,9 @@ priv struct Kind { list: Vec<str>, remove: Vec<str> }
 
 priv fn kinds() -> Vec<Kind> {
     [
-        Kind { list: ["ps", "--all", "--format={{.Names}}"], remove: ["rm", "--force", "--volumes", "--time=0", "--ignore"] },
+        Kind { list: ["ps", "--all", "--format={{.Names}} {{.State}}"], remove: ["rm", "--force", "--volumes", "--time=0", "--ignore"] },
         Kind { list: ["volume", "ls", "--format={{.Name}}"], remove: ["volume", "rm", "--force"] },
-        Kind { list: ["network", "ls", "--no-trunc", "--format={{.Name}} {{.ID}}"], remove: ["network", "rm", "--force"] },
+        Kind { list: ["network", "ls", "--no-trunc", "--format={{.Name}} {{.ID}}"], remove: ["network", "rm", "--force", "--time=0"] },
     ]
 }
 
@@ -89,6 +89,7 @@ pub fn Podman.clean(p: Podman, job: Option<u64>, alive: Vec<u64>) -> Vec<str> ne
     // including the dash after the number so that job 1 does not keep what job 12 left.
     let begin = if job is .Some(id) { p.name(id, "") } else { "bs-${p.owner}-" }
     let keep = [p.name(id, "") for id in alive]
+    let has_router = false
     for kind in kinds() {
         // Keep the rules in force if the containers could still be running.
         if kind.list[0] == "network" && !wrong.is_empty() { continue }
@@ -106,16 +107,27 @@ pub fn Podman.clean(p: Podman, job: Option<u64>, alive: Vec<u64>) -> Vec<str> ne
         for line in found.split("\n") {
             let name = line.trim()
             if !name.starts_with(begin) || keep.any({ prefix => name.starts_with(prefix) }) { continue }
-            if kind.list[0] == "network" {
+            if kind.list[0] == "ps" {
+                let parts = name.split(" ")
+                // Let network rm take the helper with it. Unshare after the last container would create a
+                // new namespace, which Podman 4.9 cannot mount again when the service restarts.
+                if parts[0].ends_with("-router") && parts.len() == 2 && parts[1] == "running" {
+                    has_router = true
+                    continue
+                }
+                remove.push(parts[0].clone())
+            } else if kind.list[0] == "network" {
                 let parts = name.split(" ")
                 if parts.len() != 2 || !network_id(parts[1]) {
                     wrong.push("Podman did not name the network to remove")
                     continue
                 }
                 // While it is still known to Podman we can find its chains again after a crash.
-                if (try p.drop_rules(parts[1])) is .Err(e) {
-                    wrong.push(e.what)
-                    continue
+                if has_router {
+                    if (try p.drop_rules(parts[1])) is .Err(e) {
+                        wrong.push(e.what)
+                        continue
+                    }
                 }
                 remove.push(parts[1].clone())
             } else { remove.push(name.clone()) }
@@ -152,7 +164,7 @@ pub fn Podman.clean(p: Podman, job: Option<u64>, alive: Vec<u64>) -> Vec<str> ne
 
 priv fn network_id(text: str) -> bool { text.len() == 64 && is_hex(text) }
 
-/// A job can have ended before it installed its rules, or the whole namespace can have gone with its last container.
+/// A job can have ended before it installed its rules.
 /// Add and delete together so either case is harmless, also on versions of nft without destroy.
 priv fn Podman.drop_rules(p: Podman, id: str) needs { Host } fails { Trouble } {
     let rules: Vec<str> = ["add table inet blood_source_jobs"]
