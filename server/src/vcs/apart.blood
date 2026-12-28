@@ -94,7 +94,8 @@ priv fn inner(place: str) -> Repository { Repository.at("$place/git") }
 /// Fills the empty directory `place`. Not durable: after the end of the server, nobody may use it.
 priv fn link_apart(repo: Repository, place: str, full: bool, since: i64, needed: Vec<str>) -> Apart needs { Machine } fails { Error } {
     if !place.starts_with("/") { fail invalid("The place for new packs has to be absolute.") }
-    if full {
+    // With 0 nothing may go, and Git would still drop entries from the first second of 1970.
+    if full && since > 0 {
         // The logs would hold what is older, so it goes from there first.
         let until = git_time(since)
         brief(repo, ["reflog", "expire", "--expire=$until", "--expire-unreachable=$until", "--all"])?
@@ -224,9 +225,9 @@ priv fn read_logs(dir: str, mut ids: std.Set<str>) needs { std.sys.Fs } fails { 
     }
 }
 
-/// Makes the new packs. All that it writes has no more than `most` bytes, unless that is 0.
-priv fn work_apart(place: str, a: Apart, most: u64) -> Packed needs { Machine } fails { Error } {
-    let repo = inner(place)
+/// Makes the new packs. All that it writes has no more than `most` bytes, unless that is 0. For `until` see [[Repository.until]].
+priv fn work_apart(place: str, a: Apart, most: u64, until: Option<u64>) -> Packed needs { Machine } fails { Error } {
+    let repo = Repository { until, ..inner(place) }
     let r = if a.full { pack_all(repo, a.since, most)? } else { pack_new(repo, most)? }
     // Anew after a full one, because the old graph can name commits that go.
     let chain = "${repo.dir}/objects/info/commit-graphs/$CHAIN"

@@ -13,31 +13,66 @@ test "nothing is old after a jump until a whole period has passed" {
     assert aged_at(Seen { seen_at: 0, settled_at: 0 }, std.i64.MAX, 30 * DAY) == 0
 }
 
+test "a number in the database that is no time ends no wait, and does not stop the server" {
+    let (today, bad) = (20_000 * DAY, [std.i64.MIN, -1, 253_402_300_800_000, std.i64.MAX])
+    for x in bad {
+        for s in [Seen { seen_at: x, settled_at: 0 }, Seen { seen_at: today, settled_at: x }, Seen { seen_at: x, settled_at: x }] {
+            for at in [std.i64.MIN, 0, today, std.i64.MAX] { assert settled(s, at) == at && aged_at(s, at, 1) == 0 }
+        }
+    }
+    provide { bs.fixtures.Live, csqlite.Open("", .{ access: .Memory }) } {
+        let _ = sql.migrate(bs.store.migrations())?
+        std.sys.Clock.TestControl.advance(std.time.seconds(1_790_000_000))
+        for x in bad {
+            let _ = run(sql"UPDATE clock SET seen_at = $x, settled_at = 0")?
+            assert aged(1)? == 0 && waits_from()? == now()
+            let _ = look_at_clock(0)?
+            assert first<Seen>(sql"SELECT seen_at, settled_at FROM clock")? == .Some(Seen { seen_at: now(), settled_at: now() })
+        }
+    }
+}
+
+test "small steps of the clock add up while the server runs" {
+    let minute: u64 = 60_000_000_000
+    let then = Moment { wall: 100 * DAY, steady: 7 }
+    assert ahead_by(then, Moment { wall: 100 * DAY + 60 * MINUTE, steady: 7 + 60 * minute }) == 0
+    assert ahead_by(then, Moment { wall: 100 * DAY + 66 * MINUTE, steady: 7 + 60 * minute }) == 6 * MINUTE
+    assert ahead_by(then, Moment { wall: 99 * DAY, steady: 7 }) == -DAY
+    let _ = ahead_by(Moment { wall: std.i64.MIN, steady: 9 }, Moment { wall: std.i64.MAX, steady: 0 })
+    provide { bs.fixtures.Live, csqlite.Open("", .{ access: .Memory }) } {
+        let _ = sql.migrate(bs.store.migrations())?
+        std.sys.Clock.TestControl.advance(std.time.seconds(1_790_000_000))
+        let _ = run(sql"UPDATE clock SET seen_at = ${now()}, settled_at = 1")?
+        assert look_at_clock(AHEAD)? is .None && aged(30 * DAY)? == now()
+        assert look_at_clock(AHEAD + 1)? == .Some(AHEAD + 1) && aged(1)? == 0
+    }
+}
+
 test "the server sees a jump at its next look, and waits a whole period from then on" {
     provide { bs.fixtures.Live, csqlite.Open("", .{ access: .Memory }) } {
         let _ = sql.migrate(bs.store.migrations())?
         std.sys.Clock.TestControl.advance(std.time.seconds(1_790_000_000))
         // A new installation, or a database from a backup.
-        assert aged(DAY)? == 0 && look_at_clock()? is .None && look_at_clock()? is .None
+        assert aged(DAY)? == 0 && look_at_clock(0)? is .None && look_at_clock(0)? is .None
         for _ in 0..30 {
             assert aged(30 * DAY)? == 0
             std.sys.Clock.TestControl.advance(std.time.seconds(86_400))
-            assert look_at_clock()? is .None
+            assert look_at_clock(0)? is .None
         }
         assert aged(30 * DAY)? == now() && aged(31 * DAY)? == 0
         // Off for weeks, or somebody set the clock. It counts at once, also before the next look, and after it.
         std.sys.Clock.TestControl.advance(std.time.seconds(20 * 86_400))
         assert aged(1)? == 0
-        assert look_at_clock()? == .Some(20 * DAY) && look_at_clock()? is .None
+        assert look_at_clock(0)? == .Some(20 * DAY) && look_at_clock(0)? is .None
         assert aged(1)? == 0 && aged(30 * DAY)? == 0
         // The clock was years ahead and is right again: what it noted then does not count.
         let _ = run(sql"UPDATE clock SET seen_at = seen_at + ${900 * DAY}, settled_at = settled_at + ${900 * DAY}")?
-        assert aged(1)? == 0 && look_at_clock()? is .None
+        assert aged(1)? == 0 && look_at_clock(0)? is .None
         std.sys.Clock.TestControl.advance(std.time.seconds(86_400))
         assert aged(DAY)? == now() && aged(DAY + 1)? == 0
         // Nothing to look at is no reason to delete.
         let _ = run(sql"DELETE FROM clock")?
-        assert aged(1)? == 0 && look_at_clock()? is .None
+        assert aged(1)? == 0 && look_at_clock(0)? is .None
     }
 }
 

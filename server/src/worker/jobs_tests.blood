@@ -207,6 +207,8 @@ test "a worker of another user reads a repository only while there is a job abou
         assert mode_of(dir)? == 448 && mode_of(other)? == 448
         let (one, two) = (order(l, "a", "a1")?, order(l, "b", "a2")?)
         assert mode_of(dir)? & 40 == 40 && mode_of("$dir/refs/heads")? == 488 && mode_of("$dir/HEAD")? == 416 && mode_of(l.repositories)? == 456
+        // `doctor` finds nothing wrong with what the server opened.
+        assert group_there(l, l.repositories) is .Some(_) && group_there(l, dir) is .Some(_) && group_there(l, other) is .None
         assert mode_of("${order_of(l, one)}/order.json")? & 32 == 32 && mode_of(order_of(l, one))? & 40 == 40
         assert mode_of(other)? == 448
         // Git makes a file that only the server can read, and then the maintenance says that the repository changed.

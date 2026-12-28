@@ -135,7 +135,7 @@ priv const CUT_SHORT: str = "The server ended while it did this."
 /// Puts right what an earlier server left. Call it before any thread takes a task: only one server can
 /// hold the data directory, so whatever is running now belongs to one that is gone.
 pub fn begin(kinds: [Kind]) needs { sql.Db, std.sys.Clock, std.Log } fails { bs.accounts.Problem } {
-    look_at_clock()?
+    look_at_clock(0)?
     for w in bs.db.all<Work>(sql"SELECT id, kind, subject, step, attempts AS attempt FROM tasks WHERE state = 'running' ORDER BY id")? {
         let most = USUAL_ATTEMPTS
         for k in kinds { if k.name == w.kind { most = k.attempts } }
@@ -149,10 +149,10 @@ pub fn begin(kinds: [Kind]) needs { sql.Db, std.sys.Clock, std.Log } fails { bs.
     mend_times()?
 }
 
-/// See `bs.db.aged`.
-pub fn look_at_clock() needs { sql.Db, std.sys.Clock, std.Log } fails { bs.accounts.Problem } {
-    if bs.db.look_at_clock()? is .Some(ahead) {
-        std.Log.log(.Warn, "tasks", "the clock went ahead by more than a day, or the server was off for as long. Nothing is deleted for its age until its whole time has passed again", [.Int("hours", ahead / 3_600_000)])
+/// See `bs.db.look_at_clock`.
+pub fn look_at_clock(ahead: i64) needs { sql.Db, std.sys.Clock, std.Log } fails { bs.accounts.Problem } {
+    if bs.db.look_at_clock(ahead)? is .Some(by) {
+        std.Log.log(.Warn, "tasks", "the clock went ahead, or the server was off for more than a day. Nothing is deleted for its age until its whole time has passed again", [.Int("minutes", by / bs.db.MINUTE)])
     }
 }
 

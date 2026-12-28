@@ -215,6 +215,19 @@ def a_job_sees_one_repository(world):
     assert not [line for line in lines if line.startswith("variable BLOOD_SOURCE")], lines
     assert refs["made"].split() == run("runuser", "-u", "blood-source", "--", "git", f"--git-dir={named}", "for-each-ref", "--format=%(objectname) %(refname)", cwd="/").stdout.split()
     assert not dead["made"] and "was ended" in dead["failed"] and after["made"] == "here", (dead, after)
+    # The kernel ends the worker in the middle of a job. The next one does it from the start, and then what comes after it.
+    gate = DATA / "work/results/gate"
+    order = subprocess.Popen(["runuser", "-u", "blood-source", "--", trial, "order", DATA, WORKER, named.name[:-4], f"hold {gate}", "say after"],
+                             cwd="/", stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+    wait_until(gate.exists, 60)
+    before = unit("MainPID", WORKER)
+    os.kill(int(before), signal.SIGKILL)
+    wait_until(lambda: unit("MainPID", WORKER) not in ("0", before), 60)
+    gate.unlink()
+    wait_until(gate.exists, 60)
+    gate.unlink()
+    said = [json.loads(line) for line in order.communicate(timeout=120)[0].splitlines()]
+    assert [s["made"] for s in said] == ["held", "after"], said
     # After the last job, nobody but the server can enter it.
     assert named.stat().st_mode & 0o077 == 0
     for one in held:
@@ -1395,6 +1408,32 @@ def the_server_outlives_a_child_without_memory():
     world.check()
 
 
+def each_of_them_stops_and_starts_alone():
+    """The other one goes on, nothing has to be killed, and `doctor` finds nothing in the way they stand beside each other."""
+    names = ("blood-source", WORKER)
+    for name, other in (names, names[::-1]):
+        goes_on = unit("MainPID", other)
+        run("systemctl", "restart", name)
+        wait_until(lambda: served()[0] == 200)
+        the_worker_works()
+        run("systemctl", "stop", name)
+        assert [unit(what, name) for what in ("ActiveState", "Result", "ExecMainCode", "ExecMainStatus")] == ["inactive", "success", "1", "0"], run("systemctl", "status", name, ok=None).stdout
+        assert unit("MainPID", other) == goes_on, f"{other} did not go on"
+        run("systemctl", "start", name)
+        wait_until(lambda: served()[0] == 200)
+        the_worker_works()
+    server = (DATA / "work/server.sock").stat()
+    who = pwd.getpwnam(WORKER)
+    assert (server.st_uid, server.st_gid, server.st_mode & 0o777) == (pwd.getpwnam("blood-source").pw_uid, who.pw_gid, 0o660)
+    # Somebody who is neither of them.
+    run("runuser", "-u", "nobody", "--", "python3", "-c", CONNECT, DATA / "work/server.sock", ok=False, cwd="/")
+    # The server has opened these to the worker for a job, and that is how it should be.
+    [run("chgrp", WORKER, path) and path.chmod(0o710) for path in (DATA / "repositories", *DATA.glob("repositories/*"))]
+    found = json.loads(owner(PROGRAM, "doctor", "--full", "--json").stdout)["findings"]
+    bad = [f for f in found if f["level"] != "ok" and f["check"] != "backups"]
+    assert not bad, bad
+
+
 def the_worker_comes_and_goes_with_the_server():
     """The version that brings it: added, stopped and started with the server, and removed."""
     old = OldState()
@@ -1422,6 +1461,7 @@ def the_worker_comes_and_goes_with_the_server():
     wait_until(lambda: served()[0] == 200)
     assert is_new() and states() == ["active", "active"] and states("is-enabled") == ["enabled", "enabled"]
     the_worker_works()
+    each_of_them_stops_and_starts_alone()
     install("fixed")
     assert states() == ["active", "active"]
     for pid in pids():

@@ -191,7 +191,7 @@ How the parts work together is in [ISSUES-AND-MERGE-REQUESTS.md](ISSUES-AND-MERG
 - **The old packs go only if they were read,** and new ones that would lose something that is needed now are not brought in at all.
 - **Whoever makes objects outside of a push holds the repository** until a ref leads to them, and a full pack deletes only while nobody does. The alternative was to check everything again under the lock before each ref and to fail if something was gone. Waiting is simpler, and nobody gets an error for it.
 - **Owners take turns with packing,** so that somebody with a thousand repositories does not hold up everybody else.
-- **One rule for everything that is deleted for its age** ([the list](BACKGROUND-WORK.md#what-is-deleted-for-its-age)): after a jump of the clock by more than a day, nothing is old until the whole wait has passed. A clock that counts only while the machine runs was considered, but it begins again with each start. So the server writes down now and then what the clock says.
+- **One rule for everything that is deleted for its age** ([the list](BACKGROUND-WORK.md#what-is-deleted-for-its-age)): after a jump of the clock by more than a day, nothing is old until the whole wait has passed. A clock that counts only while the machine runs was considered, but it begins again with each start. So the server writes down now and then what the clock says, and while it runs it adds up small steps, too. A step of less than a day across a restart cannot be told from a server that was off, so many of those still add up.
 - **A worker that hears nothing for five minutes begins again,** so that it never stays with a data directory that was moved away.
 
 *Large files, the server side.* [LARGE-FILES.md](LARGE-FILES.md) has all of it.

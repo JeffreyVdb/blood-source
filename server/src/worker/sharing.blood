@@ -86,6 +86,12 @@ priv fn worker_group(l: bs.store.Layout) -> Option<u32> needs { Rights } {
 /// Whether the worker is another user, whose files the server must not trust, nor walk through to delete them.
 priv fn is_apart(l: bs.store.Layout) -> bool needs { Rights } { worker_group(l) is .Some(_) }
 
+/// The group of the worker if the server opened this directory to it, for `doctor`. Such a directory is as it should be.
+pub fn group_there(l: bs.store.Layout, path: str) -> Option<u32> needs { Rights } {
+    let .Some(group) = worker_group(l) else { return .None }
+    if Rights.group_of(c_path(path)) == group.to_i64() { .Some(group) } else { .None }
+}
+
 /// Lets the worker read this repository. Takes as long as looking at each of its files. What Git makes there afterwards
 /// cannot be read, so call it again when something was packed: see [[open_again]].
 priv fn open_repository(l: bs.store.Layout, key: str) needs { Rights } fails { std.sys.IoError } {

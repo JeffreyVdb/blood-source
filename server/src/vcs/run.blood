@@ -17,9 +17,14 @@ pub struct Repository {
     pub is_roomy: bool = false,
     /// An open file that every process inherits which works in it, with a number of 10 or more, or -1.
     pub claim: i32 = -1,
+    /// When every command of Git in it has to be over, however long each may take. [[Repository.within]] sets it.
+    pub until: Option<u64> = .None,
 }
 
 pub fn Repository.at(dir: str) -> Repository { Repository { dir: dir.clone() } }
+
+/// The same repository, for work that may take so long in all. After that every command fails with [[Error.TooSlow]].
+pub fn Repository.within(r: Repository, ms: u64) -> Repository { Repository { until: .Some(std.u64.saturating_add(now_ns(), ns_of(ms))), ..r.clone() } }
 
 /// One call of Git. What it is asked never comes from a shell, and every argument from outside is
 /// a checked type or stands behind `--` or `--end-of-options`.
@@ -119,7 +124,8 @@ priv fn own_program() -> i32 needs { Machine } fails { Error } {
 }
 
 /// Starts Git. The child holds a slot until it is ended.
-priv fn start_git(repo: Option<Repository>, cmd: Command) -> Child needs { Machine } fails { Error } {
+priv fn start_git(repo: Option<Repository>, asked: Command) -> Child needs { Machine } fails { Error } {
+    let cmd = if repo is .Some(r) && r.until is .Some(last) { Command { until: .Some(std.num.min(last, asked.until ?? last)), ..asked.clone() } } else { asked.clone() }
     let words = Words {}
     words.add(Engine.found().program)
     if repo is .Some(r) {

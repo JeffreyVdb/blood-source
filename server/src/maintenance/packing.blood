@@ -65,7 +65,7 @@ priv fn pack(l: bs.store.Layout, repo: bs.vcs.Repository, c: Candidate, kind: Ki
     // If the disk is full, this is what makes room again.
     errdefer discard(l, c.storage_key)
     let what = bs.vcs.VersionControl.set_apart(repo, place, kind == .Full, since / 1000, needed)?
-    let packed = match try bs.vcs.VersionControl.pack_apart(place, what, most) {
+    let packed = match try bs.vcs.VersionControl.pack_apart(place, what, most, repo.until) {
         .Ok(p) => p.clone(),
         .Err(e) => {
             // If somebody else packed the repository, what the links led to is gone.

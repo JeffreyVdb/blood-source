@@ -46,6 +46,10 @@ priv fn from_system(doing: str, e: std.sys.IoError) -> Trouble { .Broken { reaso
 /// What only a crash can have left there: longer than anything may run.
 priv const LEFTOVER_SECONDS: u64 = 172_800
 
+/// How long Git may take in all to pack a repository and to look at the new packs. After that the old ones stay, others have their turn,
+/// and it is tried again as after any failure.
+priv const ROUND_MS: u64 = 14_400_000
+
 /// How long to wait for a moment in which old packs can go.
 priv const MOMENT_MS: u64 = 60_000
 priv const PAUSE_MS: i64 = 100
@@ -106,10 +110,11 @@ priv fn work(l: bs.store.Layout, repo: bs.vcs.Repository, c: Candidate, mut read
         note_size(mut report, before)
         report.bytes_before = before.bytes
         report.packs_before = before.packs
-        if ready is .None { ready = .Some(prepare(l, repo, c, kind)?) }
+        let round = repo.within(ROUND_MS)
+        if ready is .None { ready = .Some(prepare(l, round, c, kind)?) }
         let .Some(r) = ready else { return }
         report.kind = if r.full { .Full } else { .Quick }
-        bring_in(l, repo, c.id, c.storage_key, place_of(l, c.storage_key), r.packed, r.full)?
+        bring_in(l, round, c.id, c.storage_key, place_of(l, c.storage_key), r.packed, r.full)?
         let after = bs.vcs.VersionControl.count_objects(repo)?
         note_size(mut report, after)
         // These are all there now, so any other pack or file came after the new ones were begun.
@@ -365,16 +370,23 @@ priv fn require_room(repo: bs.vcs.Repository, place: str, made: bs.vcs.Packed) n
     let (from, to) = ("$place/git/objects/pack", "${repo.dir}/objects/pack")
     try {
         if !std.sys.Fs.exists(from)? || std.sys.Fs.stat(from)?.dev == std.sys.Fs.stat(to)?.dev { return }
-        let need: u64 = 0
-        let files = [("$from/$n") for n in made.index]
-        for name in made.new { for ending in ["pack", "idx", "rev", "mtimes"] { files.push("$from/$name.$ending") } }
-        for name in made.graph { files.push("$place/git/objects/info/commit-graphs/$name") }
-        for path in files { if std.sys.Fs.exists(path)? { need = std.u64.saturating_add(need, std.sys.Fs.stat(path)?.len) } }
+        let need = bytes_of(place, made)?
         if need > 0 { let _ = require_free(to, need)? }
     } catch {
         std.sys.IoError { kind: why, path } => fail from_system("look at the new packs in $from", std.sys.io(why, path)),
         e => fail e,
     }
+}
+
+/// What all files take that would be copied.
+priv fn bytes_of(place: str, made: bs.vcs.Packed) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    let from = "$place/git/objects"
+    let files = [("$from/pack/$n") for n in made.index]
+    for name in made.new { for ending in ["pack", "idx", "rev", "mtimes"] { files.push("$from/pack/$name.$ending") } }
+    for name in made.graph { files.push("$from/info/commit-graphs/$name") }
+    let sum: u64 = 0
+    for path in files { if std.sys.Fs.exists(path)? { sum = std.u64.saturating_add(sum, std.sys.Fs.stat(path)?.len) } }
+    sum
 }
 
 /// Writes down what was done. `false` if the repository is gone.

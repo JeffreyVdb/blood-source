@@ -100,6 +100,17 @@ def what_is_wrong(format):
         os.chmod(two.path, 0o770)
         problem(all(), "repositories", "could change")
         os.chmod(two.path, 0o700)
+        # With a user for the worker, the server opens some of them to that group, and doctor does not say to close these.
+        orders, shard = data + "/work/orders", os.path.dirname(two.path)
+        os.makedirs(orders, exist_ok=True)
+        os.chmod(orders, 0o750)
+        os.chmod(shard, 0o710)
+        os.chmod(two.path, 0o750)
+        assert "chmod" not in str(said(data)), said(data)
+        os.chmod(shard, 0o711)
+        assert "find " in str(said(data)) and "chmod -R go=" not in str(said(data)), said(data)
+        for path in (orders, shard, two.path):
+            os.chmod(path, 0o700)
         # Damage that only --full finds, and damage that nobody can miss.
         pack = f"{one.path}/objects/pack/{repos.packs(one.path)[0]}"
         os.chmod(pack, 0o600)

@@ -72,7 +72,7 @@ priv const SETTLE_MS: i64 = 1500
 
 priv const REPOSITORY_CHECK: str = "repositories"
 
-priv fn check_all_repositories(p: Patient, l: bs.store.Layout, running: bool, git: Option<bs.vcs.Found>) -> Vec<Finding> needs { Machine } {
+priv fn check_all_repositories(p: Patient, l: bs.store.Layout, running: bool, git: Option<bs.vcs.Found>) -> Vec<Finding> needs { Machine, bs.worker.Rights } {
     let name = REPOSITORY_CHECK
     // If the database cannot be read, `check_open_database` has said so.
     if (try bs.store.check_database_files(l.root)).is_err() || !((try std.sys.Fs.exists(l.database)) is .Ok(true)) { return [] }
@@ -195,7 +195,7 @@ priv fn tell_misplaced(m: Misplaced, running: bool) -> Vec<Finding> {
 }
 
 /// Whether others can look into the repositories or change them.
-priv fn check_modes(l: bs.store.Layout, known: Known) -> Vec<Finding> needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+priv fn check_modes(l: bs.store.Layout, known: Known) -> Vec<Finding> needs { std.sys.Fs, std.os.Libc, bs.worker.Rights } fails { std.sys.IoError } {
     let name = REPOSITORY_CHECK
     let (open, foreign): (Vec<str>, Vec<str>) = ([], [])
     let writable = false
@@ -206,6 +206,8 @@ priv fn check_modes(l: bs.store.Layout, known: Known) -> Vec<Finding> needs { st
         for path in [std.path.parent(top) ?? l.root, top.clone(), "$top/refs", "$top/objects", "$top/objects/pack"] {
             let there = owner_and_mode(path, .ReadNonBlockNoFollow) catch { std.sys.IoError { kind: .NotFound, .. } => continue, e => fail e }
             if there.0 != owner.0 && !foreign.contains(path) { foreign.push(path.clone()) }
+            // The server opens some to the group of the worker: for reading, and for nobody else.
+            if there.1 & 23 == 0 && bs.worker.group_there(l, path) is .Some(_) { continue }
             if there.1 & 63 != 0 && !open.contains(path) { open.push(path.clone()) }
             if there.1 & 18 != 0 { writable = true }
         }
@@ -215,7 +217,11 @@ priv fn check_modes(l: bs.store.Layout, known: Known) -> Vec<Finding> needs { st
         let what = if writable { "change" } else { "look into" }
         // The data directory itself keeps others out, unless somebody opened it.
         let closed = owner.1 & 63 == 0
-        let next = "Run: chmod -R go= ${l.repositories}"
+        // What the server opened to the worker stays: a job can need it now.
+        let next = match bs.worker.group_there(l, "${l.work}/orders") {
+            .Some(g) => "Run: chmod -R o=,g-w ${l.repositories} && find ${l.repositories} ! -group $g -exec chmod g= {} +",
+            .None => "Run: chmod -R go= ${l.repositories}",
+        }
         let text = "By their modes, other users could $what these directories: ${some_of(open)}."
         if writable || !closed { out.push(problem(name, text, next)) } else { out.push(note(name, "$text The mode of ${l.root} keeps them out.", next)) }
     }

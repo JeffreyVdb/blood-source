@@ -132,7 +132,7 @@ int32_t bs_worker_open_socket(const uint8_t *path, size_t len, uint32_t group) {
     if (lstat(name, &st) != 0) return errno;
     if (!S_ISSOCK(st.st_mode)) return ENOTSOCK;
     if (lchown(name, (uid_t)-1, group) != 0) return errno;
-    return chmod(name, 0660) != 0 ? errno : 0;
+    return fchmodat(AT_FDCWD, name, 0660, AT_SYMLINK_NOFOLLOW) != 0 ? errno : 0;
 }
 
 /* From now on nothing that this process makes has these rights, whoever started it. Those that were taken away already stay so. */

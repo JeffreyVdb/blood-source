@@ -110,7 +110,7 @@ priv fn copy_foreign(from: Foreign, name: str, to: str, most: u64) -> u64 needs 
     loop {
         if Engine.is_halted() { fail Error.Halted }
         chunk.clear()
-        let n = std.sys.Fs.read_at(source, at, std.num.min(COPY_BYTES, most - at + 1), mut chunk)?
+        let n = std.sys.Fs.read_at(source, at, std.num.min(COPY_BYTES, std.u64.saturating_add(most - at, 1)), mut chunk)?
         if n == 0 { break }
         at += n
         // It has grown since.

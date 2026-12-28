@@ -59,7 +59,33 @@ test "what is due follows the pushes and the days" {
     assert due(Candidate { last_full_at: later, ..ahead.clone() }, 7 * DAY) == .Work(.Full)
     assert due(Candidate { failures: 9, last_error_at: later, ..ahead.clone() }, 2 * DAY) == .Work(.Quick)
     assert due(Candidate { created_at: 5000 * DAY, last_full_at: .None, ..ahead }, 7 * DAY) == .Work(.Full)
+    // Any number that a database can hold.
+    for x in [std.i64.MIN, -1, 0, std.i64.MAX] {
+        for now in [std.i64.MIN, 0, 7 * DAY, std.i64.MAX] {
+            let _ = due(Candidate { created_at: x, pushed_at: .Some(x), pushes_since: x, last_repack_at: .Some(x), last_full_at: .Some(x), last_error_at: .Some(x), failures: x, ..row() }, now)
+            let _ = due(Candidate { created_at: x, pushed_at: .Some(x), pushes_since: 1, last_repack_at: .Some(x), ..row() }, now)
+        }
+    }
     assert distance(2) == 2 * RETRY_MS && distance(5) == 16 * RETRY_MS && distance(6) == DAY && distance(99) == DAY
+}
+
+test "a copy of new packs needs room for each of their files" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("maintenance")?
+        defer { tmp.close()? }
+        let place = tmp.path()
+        for d in ["pack", "info/commit-graphs"] { std.sys.Fs.make_dir_all("$place/git/objects/$d")? }
+        let made = bs.vcs.Packed { old: ["pack-o"], new: ["pack-n"], stay: ["pack-s"], index: ["multi-pack-index-1.bitmap", "multi-pack-index"], graph: ["graph-1.graph", "commit-graph-chain"] }
+        let n: u64 = 1
+        for name in ["pack/pack-n.pack", "pack/pack-n.idx", "pack/pack-n.rev", "pack/pack-n.mtimes", "pack/multi-pack-index-1.bitmap", "pack/multi-pack-index",
+            "info/commit-graphs/graph-1.graph", "info/commit-graphs/commit-graph-chain", "pack/pack-o.pack", "pack/pack-s.pack"] {
+            std.sys.Fs.write("$place/git/objects/$name", std.bytes.of_str("x".repeat(n)))?
+            n *= 2
+        }
+        assert bytes_of(place, made)? == 255
+        // The room for pushes is never part of it.
+        assert (try require_left(SPARE + 254, 255)) is .Err(.Broken { .. }) && require_left(SPARE + 255, 255)? == 255
+    }
 }
 
 test "the name of a kept ref says when it was made" {
@@ -159,9 +185,9 @@ test "what a push replaced can be brought back for 30 days, and then goes" {
                 bs.fixtures.running()?
                 days.with({ d => d.store(60, .Release) })
                 assert must_have(maintain(l, c, .Full, false))?.result == .Done && has(repo, gone) && has(repo, never)
-                bs.tasks.look_at_clock()?
+                bs.tasks.look_at_clock(0)?
                 days.with({ d => d.store(61, .Release) })
-                bs.tasks.look_at_clock()?
+                bs.tasks.look_at_clock(0)?
                 assert must_have(maintain(l, c, .Full, false))?.result == .Done && has(repo, gone) && has(repo, never)
                 bs.fixtures.running()?
                 // Another repository could need what nothing here leads to.

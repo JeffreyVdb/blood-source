@@ -34,7 +34,7 @@ test "packing keeps everything that a ref leads to, and drops the rest in time" 
                 std.sys.Fs.make_dir_all(place)?
                 let what = VersionControl.set_apart(repo, place, true, 9_000_000_000, [])?
                 assert what.seen == kept.new
-                let less = VersionControl.pack_apart(place, what, 0)?
+                let less = VersionControl.pack_apart(place, what, 0, .None)?
                 assert less.old == kept.new
                 // Packs that are gone, or names that could lead elsewhere.
                 let digits = "1".repeat(if hash is .Sha256 { 64 } else { 40 })
@@ -56,12 +56,12 @@ test "packing keeps everything that a ref leads to, and drops the rest in time" 
                 let whole = VersionControl.set_apart(repo, small, true, 0, [])?
                 // As much as is there already, what goes beside the pack, and too little for the pack.
                 let most = own_bytes("$small/git/objects")? + 64 * VersionControl.count_objects(repo)?.packed + 100
-                let cut = try VersionControl.pack_apart(small, whole, most)
+                let cut = try VersionControl.pack_apart(small, whole, most, .None)
                 assert cut is .Err(.Git { detail, .. }) && detail.contains("larger than it may")
                 // It does not begin when there is no room for the files beside the pack.
                 std.sys.Fs.remove_tree(small)?
                 std.sys.Fs.make_dir_all(small)?
-                let none = try VersionControl.pack_apart(small, VersionControl.set_apart(repo, small, true, 0, [])?, 100)
+                let none = try VersionControl.pack_apart(small, VersionControl.set_apart(repo, small, true, 0, [])?, 100, .None)
                 assert none is .Err(.Git { detail, .. }) && detail.contains("more of the disk than they may")
                 // What the database names is as good as a ref, and the new packs do not have it.
                 assert VersionControl.bring_packs(repo, place, less, true, [lost.hex()])? == .Unfit { fit: .Needed }
@@ -105,6 +105,48 @@ test "packing keeps everything that a ref leads to, and drops the rest in time" 
                 assert std.sys.Fs.list("${repo.dir}/objects/pack")?.is_empty()
                 assert VersionControl.fsck(repo, .Full)?.is_empty()
             }
+        }
+    }
+}
+
+test "packing ends with the time that a round has in all, and the old packs stay" {
+    provide { TestMachine } {
+        provide { Engine.Of(test_git()?), Git } {
+            let tmp = std.r#test.TempDir.with_prefix("vcs")?
+            defer { tmp.close()? }
+            let repo = VersionControl.create(tmp.join("r.git")?, branch("main"), .Sha1)?
+            let tip = commit_on(repo, .None, 0, "a", [write_file(path("a"), "a")])?
+            VersionControl.change_refs(repo, [point(branch("main"), .Any, .Some(tip))], "")?
+            let first = repack(repo, false, 0)?
+            let place = tmp.join("place")?
+            std.sys.Fs.make_dir_all(place)?
+            let over = repo.within(0)
+            assert (try VersionControl.set_apart(over, place, true, 0, [])) is .Err(.TooSlow)
+            std.sys.Fs.remove_tree(place)?
+            std.sys.Fs.make_dir_all(place)?
+            let what = VersionControl.set_apart(repo.within(60_000), place, true, 0, [])?
+            assert (try VersionControl.pack_apart(place, what, 0, over.until)) is .Err(.TooSlow)
+            let made = VersionControl.pack_apart(place, what, 0, repo.within(60_000).until)?
+            assert (try VersionControl.bring_packs(over, place, made, true, [])) is .Err(.TooSlow)
+            assert std.sys.Fs.exists("${repo.dir}/objects/pack/${first.new[0]}.pack")? && VersionControl.fsck(repo, .Full)?.is_empty()
+        }
+    }
+}
+
+test "with a time of 0 the logs of the refs stay as they are" {
+    provide { TestMachine } {
+        provide { Engine.Of(test_git()?), Git } {
+            let tmp = std.r#test.TempDir.with_prefix("vcs")?
+            defer { tmp.close()? }
+            let repo = VersionControl.create(tmp.join("r.git")?, branch("main"), .Sha1)?
+            let tip = commit_on(repo, .None, 0, "a", [write_file(path("a"), "a")])?
+            VersionControl.change_refs(repo, [point(branch("main"), .Any, .Some(tip))], "")?
+            let log = "${repo.dir}/logs/refs/heads/main"
+            let line = std.bytes.of_str("${"0".repeat(40)} ${tip.hex()} A <a@example.org> 0 +0000\tpush\n")
+            std.sys.Fs.make_dir_all(std.path.parent(log) ?? "")?
+            std.sys.Fs.write(log, line)?
+            let _ = repack(repo, true, 0)?
+            assert std.sys.Fs.read(log)?.view_of() == line
         }
     }
 }
@@ -159,7 +201,7 @@ test "all files of a round together stay within what it may take" {
             for (most, fits) in [(3_000_000u64, false), (5_000_000, true)] {
                 std.sys.Fs.remove_tree(place)?
                 std.sys.Fs.make_dir_all(place)?
-                let made = try VersionControl.pack_apart(place, VersionControl.set_apart(repo, place, true, 0, [])?, most)
+                let made = try VersionControl.pack_apart(place, VersionControl.set_apart(repo, place, true, 0, [])?, most, .None)
                 assert made.is_ok() == fits && own_bytes("$place/git/objects")? <= most
             }
         }
