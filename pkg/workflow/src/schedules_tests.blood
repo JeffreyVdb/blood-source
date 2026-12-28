@@ -1,0 +1,155 @@
+namespace workflow
+
+/// A file as `zic` writes it: nothing in the first part, then the changes, then the rule.
+priv fn zone_file(offsets: Vec<i64>, changes: Vec<(i64, u8)>, rule: str) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    for part in 0..2u64 {
+        let is_first = part == 0
+        out.push_str("TZif2")
+        for _ in 0..15 { out.push_byte(0) }
+        let times: u32 = if is_first { 0 } else { changes.len().to_u32() }
+        let types: u32 = if is_first { 1 } else { offsets.len().to_u32() }
+        for n in [0u32, 0, 0, times, types, 4] { out.push_u32_be(n) }
+        if !is_first {
+            for (time, _) in changes { out.push_u64_be(time.to_u64()) }
+            for (_, kind) in changes { out.push_byte(kind) }
+        }
+        for i in 0..types.to_u64() {
+            out.push_u32_be(offsets[i].to_u32())
+            out.push_byte(0)
+            out.push_byte(0)
+        }
+        out.push_str("ABC\0")
+    }
+    out.push_str("\n$rule\n")
+    out.into_vec()
+}
+
+/// The three with rules only, as files that go far into the past have them for the future, and Brussels with written changes too.
+pub layer Zones.Test: Zones {
+    fn data(name: str) -> Option<Vec<u8>> {
+        match name {
+            "Europe/Brussels" => .Some(zone_file([3600, 7200], [(1743296400, 1), (1761440400, 0), (1774746000, 1), (1792890000, 0)], "CET-1CEST,M3.5.0,M10.5.0/3")),
+            "America/New_York" => .Some(zone_file([-18000], [], "EST5EDT,M3.2.0,M11.1.0")),
+            "Australia/Lord_Howe" => .Some(zone_file([37800], [], "<+1030>-10:30<+11>-11,M10.1.0,M4.1.0")),
+            "Asia/Kolkata" => .Some(zone_file([21208, 19800], [(-1167642000, 1)], "IST-5:30")),
+            // Left out a whole day, 30 December 2011.
+            "Pacific/Apia" => .Some(zone_file([-36000, 50400], [(1325239200, 1)], "<+14>-14")),
+            "Bad/Data" => .Some([1, 2, 3]),
+            _ => .None,
+        }
+    }
+}
+
+/// Milliseconds of a time in UTC, such as `2026-03-29 02:30`.
+priv fn at_utc(text: str) -> i64 {
+    let t = std.time.parse_rfc3339("${text.replace(" ", "T")}:00Z") ?? std.time.Timestamp { ns: 0 }
+    t.ns / 1_000_000
+}
+
+priv fn next_text(rule: str, zone: str, after: str) -> str needs { Zones } {
+    let .Some(time) = next_time(rule, zone, at_utc(after)) else { return "none" }
+    let text = std.time.format_rfc3339(std.time.Timestamp { ns: time * 1_000_000 })
+    text.replace("T", " ").replace(":00Z", "")
+}
+
+test "schedules in UTC" {
+    // Without any data.
+    provide { Zones.None } {
+        for (rule, after, want) in [
+            ("* * * * *", "2026-01-01 00:00", "2026-01-01 00:01"), ("15 * * * *", "2026-01-01 00:15", "2026-01-01 01:15"), ("2,10 4,5 * * *", "2026-01-01 04:05", "2026-01-01 04:10"),
+            ("30 4-6 * * *", "2026-01-01 06:30", "2026-01-02 04:30"), ("20/15 * * * *", "2026-01-01 00:36", "2026-01-01 00:50"), ("20/15 * * * *", "2026-01-01 00:50", "2026-01-01 01:20"),
+            ("*/20 * * * *", "2026-01-01 23:45", "2026-01-02 00:00"), ("30 5 * * 1,3", "2026-01-01 00:00", "2026-01-05 05:30"), ("30 5,17 * * 2,4", "2026-01-01 05:30", "2026-01-01 17:30"),
+            ("0 0 * JAN,jul SUN", "2026-01-31 00:00", "2026-07-05 00:00"), ("0 0 * * MON-FRI", "2026-01-02 00:00", "2026-01-05 00:00"), ("0 0 * * 7", "2026-01-01 00:00", "2026-01-04 00:00"),
+            ("0 0 * * 0", "2026-01-01 00:00", "2026-01-04 00:00"), ("0 0 * * 5-7", "2026-01-03 00:00", "2026-01-04 00:00"), ("0 0 * * FRI-SUN", "2026-01-04 00:00", "2026-01-09 00:00"),
+            ("0 0 1-31/10 * *", "2026-01-02 00:00", "2026-01-11 00:00"), ("0 0 31 * *", "2026-01-31 00:00", "2026-03-31 00:00"), ("0 0 29 2 *", "2026-01-01 00:00", "2028-02-29 00:00"),
+            ("0 0 29 2 *", "2096-03-01 00:00", "none"), ("59 23 31 12 *", "2026-12-31 23:58", "2026-12-31 23:59"), ("59 23 31 12 *", "2026-12-31 23:59", "2027-12-31 23:59"),
+            // Both days are named, so either is enough. With a star only the other counts.
+            ("0 0 13 * 5", "2026-01-01 00:00", "2026-01-02 00:00"), ("0 0 13 * 5", "2026-01-09 00:00", "2026-01-13 00:00"), ("0 0 */2 * 5", "2026-01-03 00:00", "2026-01-09 00:00"),
+            ("0 0 30 2 1", "2026-01-31 00:00", "2026-02-02 00:00"),
+            ("@yearly", "2026-01-01 00:00", "2027-01-01 00:00"), ("@monthly", "2026-01-01 00:00", "2026-02-01 00:00"), ("@weekly", "2026-01-01 00:00", "2026-01-04 00:00"),
+            ("@daily", "2026-01-01 00:00", "2026-01-02 00:00"), ("@hourly", "2026-01-01 00:00", "2026-01-01 01:00"), (" 0  0\t* * * ", "2026-01-01 00:00", "2026-01-02 00:00"), ("0 0 1 1 *", "1960-05-01 00:00", "1961-01-01 00:00"),
+        ] { same("$rule: ${next_text(rule, "", after)}", "$rule: $want") }
+        assert next_time("* * * * *", "UTC", 1) == .Some(60_000) && next_time("* * * * *", "Etc/UTC", -1) == .Some(0) && next_time("* * * * *", "Europe/Brussels", 0) is .None
+        for after in [std.i64.MIN, std.i64.MAX, -62_000_000_000_001] { assert next_time("* * * * *", "", after) is .None }
+    }
+}
+
+test "every name of a month and a day" {
+    let n: u64 = 1
+    for name in ["jan", "Feb", "MAR", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"] { assert read_cron("0 0 1 $name *")?.months == 1u64 << n; n += 1 }
+    n = 0
+    for name in ["sun", "mon", "TUE", "wed", "thu", "fri", "sat"] { assert read_cron("0 0 * * $name")?.weekdays == 1u64 << n; n += 1 }
+}
+
+// The wanted times come from the IANA database as another program (Python's zoneinfo) reads it.
+test "schedules with a zone" {
+    provide { Zones.Test } {
+        let cases: Vec<(str, str, str, i64)> = [
+            ("30 1 29 3 *", "Europe/Brussels", "2026-03-01 00:00", 1774744200000), ("30 2 29 3 *", "Europe/Brussels", "2026-03-01 00:00", 1774746000000), ("30 3 29 3 *", "Europe/Brussels", "2026-03-01 00:00", 1774747800000),
+            ("30 2 25 10 *", "Europe/Brussels", "2026-10-01 00:00", 1792888200000), ("0 3 25 10 *", "Europe/Brussels", "2026-10-01 00:00", 1792893600000), ("0 12 1 7 *", "Europe/Brussels", "2026-03-01 00:00", 1782900000000),
+            ("30 2 25 3 *", "Europe/Brussels", "2040-01-01 00:00", 2216250000000), ("0 12 1 7 *", "Europe/Brussels", "2040-01-01 00:00", 2224749600000),
+            ("30 2 8 3 *", "America/New_York", "2026-03-01 00:00", 1772953200000), ("30 1 1 11 *", "America/New_York", "2026-10-30 00:00", 1793511000000), ("0 2 1 11 *", "America/New_York", "2026-10-30 00:00", 1793516400000),
+            ("30 5 1 7 *", "America/New_York", "2026-05-01 00:00", 1782898200000), ("30 5 1 7 *", "America/New_York", "2039-05-01 00:00", 2193125400000), ("30 5 1 12 *", "America/New_York", "2039-08-01 00:00", 2206348200000),
+            ("45 1 5 4 *", "Australia/Lord_Howe", "2026-04-01 00:00", 1775313900000), ("0 2 5 4 *", "Australia/Lord_Howe", "2026-04-01 00:00", 1775316600000), ("15 2 4 10 *", "Australia/Lord_Howe", "2026-10-01 00:00", 1791041400000),
+            ("30 2 4 10 *", "Australia/Lord_Howe", "2026-10-01 00:00", 1791041400000), ("0 0 1 1 *", "Australia/Lord_Howe", "2025-12-01 00:00", 1767186000000), ("0 0 1 7 *", "Australia/Lord_Howe", "2026-05-01 00:00", 1782826200000),
+            ("0 0 1 1 *", "Australia/Lord_Howe", "2040-12-01 00:00", 2240571600000),
+        ]
+        assert next_time("30 1 29 3 *", "Europe/Brussels", at_utc("2026-03-01 00:00")) == .Some(1774744200000)
+        for (rule, zone, after, want) in cases { if next_time(rule, zone, at_utc(after)) != .Some(want) { std.test.fail_msg("$rule in $zone: got ${next_text(rule, zone, after)}, want $want") } }
+
+        for (rule, zone, after, want) in [
+            // All minutes that are skipped come once together, and what follows is as usual.
+            ("*/15 * * * *", "Europe/Brussels", "2026-03-29 00:45", "2026-03-29 01:00"), ("*/15 * * * *", "Europe/Brussels", "2026-03-29 01:00", "2026-03-29 01:15"),
+            // The second time 02:30 comes in autumn, nothing happens.
+            ("30 2 * * *", "Europe/Brussels", "2026-10-25 00:30", "2026-10-26 01:30"), ("30 2 * * *", "Europe/Brussels", "2026-10-25 01:10", "2026-10-26 01:30"),
+            ("30 5 * * 1-5", "America/New_York", "2026-06-05 12:00", "2026-06-08 09:30"), ("0 0 * * *", "Asia/Kolkata", "2026-01-01 00:00", "2026-01-01 18:30"),
+            ("0 12 30 12 *", "Pacific/Apia", "2011-12-29 23:00", "2011-12-30 10:00"), ("TZ=Europe/Brussels 0 12 * * *", "", "2026-07-01 00:00", "2026-07-01 10:00"), ("CRON_TZ=Asia/Kolkata 0 12 * * *", "UTC", "2026-07-01 00:00", "2026-07-01 12:00"),
+        ] { same("$rule $after: ${next_text(rule, zone, after)}", "$rule $after: $want") }
+    }
+}
+
+test "why a schedule cannot be used" {
+    provide { Zones.Test } {
+        for (rule, zone) in [("0 0 * * *", ""), ("@daily", "Europe/Brussels"), ("TZ=Europe/Brussels @daily", ""), ("*/59 * * * *", "UTC")] { assert schedule_mistake(rule, zone) is .None }
+        let cases: Vec<(str, str, str)> = [
+            ("", "", "five fields"), ("* * * *", "", "five fields"), ("* * * * * *", "", "five fields"), ("@reboot", "", "five fields"), ("60 * * * *", "", "between 0 and 59"), ("* 24 * * *", "", "between 0 and 23"),
+            ("* * 0 * *", "", "between 1 and 31"), ("* * 32 * *", "", "between 1 and 31"), ("* * * 13 *", "", "between 1 and 12"), ("* * * * 8", "", "between 0 and 7"), ("5-1 * * * *", "", "before it begins"),
+            ("*/0 * * * *", "", "step"), ("*/60 * * * *", "", "step"), ("*/x * * * *", "", "step"), ("a * * * *", "", "cannot be read"), ("1-2-3 * * * *", "", "cannot be read"), ("-1 * * * *", "", "cannot be read"), ("1, * * * *", "", "cannot be read"),
+            ("* * * jam *", "", "cannot be read"), ("* * * * funday", "", "cannot be read"), ("* * L * *", "", "cannot be read"), ("0 0 30 2 *", "", "no month has"), ("0 0 31 4,6,9,11 *", "", "no month has"), ("99999999999999999999 * * * *", "", "cannot be read"),
+            ("@daily", "Europe/Nowhere", "no time zone"), ("@daily", "Bad/Data", "no time zone"), ("@daily", "../etc/passwd", "no time zone"),
+        ]
+        for (rule, zone, part) in cases { let got = schedule_mistake(rule, zone) ?? "nothing"; if !got.contains(part) { std.test.fail_msg("$rule $zone: $got") } }
+        for (rule, zone, _) in cases { assert next_time(rule, zone, 0) is .None }
+    }
+}
+
+test "names of zones lead nowhere else" {
+    for name in ["Europe/Brussels", "America/Argentina/Buenos_Aires", "Etc/GMT+5", "America/Port-au-Prince", "EST5EDT", "UTC"] { assert is_zone_name(name) }
+    for name in ["", "/etc/passwd", "../x", "Europe/", "Europe//x", "Europe/../x", ".", "a b", "a\0", "Europe/_x", "é", std.text.repeat("a", 65)] { assert !is_zone_name(name) }
+}
+
+test "days and dates agree with the library" {
+    let day: i64 = -800_000
+    while day < 3_000_000 {
+        let d = std.time.civil_from_days(day)
+        assert date_of(day) == (d.year.to_i64(), d.month.to_i64(), d.day.to_i64())
+        day += 97
+    }
+    assert weekday(0) == 4 && weekday(-5) == 6 && weekday(3) == 0
+}
+
+test "damaged files of zones" {
+    let whole_file = zone_file([3600, 7200], [(1743296400, 1), (1761440400, 0)], "CET-1CEST,M3.5.0,M10.5.0/3")
+    assert read_zone(whole_file) is .Some(_)
+    for cut in 0..whole_file.len() { assert read_zone(whole_file.view_of()[0..cut]) is .None }
+    for at in 0..whole_file.len() { for sign in [0u8, 1, 127, 128, 255, '9', ','] {
+        let other = whole_file.clone()
+        other[at] = sign
+        if read_zone(other) is .Some(z) { let _ = begins_at(z, 1_800_000_000); let _ = offset_at(z, -1_800_000_000) }
+    } }
+    for rule in ["CET", "CET-", "CET-1CEST", "CET-1CEST,M3", "CET-1CEST,M13.5.0,M10.5.0", "CET-1CEST,M3.6.0,M10.5.0", "CET-1CEST,J0,J5", "CET-1CEST,366,1", "CET-999", "<CET-1", "CET-1:60", "CET-1CEST,M3.5.0,M10.5.0,", "-1"] {
+        assert read_yearly(rule) is .None
+    }
+    for rule in ["UTC0", "<-03>3", "CET-1CEST,J60,J300/-2:30", "CET-1CEST,59/24,300", "XXX3EDT4,0/0,J365/23"] { assert read_yearly(rule) is .Some(_) }
+}
