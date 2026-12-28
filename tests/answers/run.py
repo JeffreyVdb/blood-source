@@ -125,7 +125,8 @@ class Tests(Case):
         shutil.rmtree(self.answers.parent)
         self.answers.parent.write_text("not a directory")
         self.right(forced)
-        self.assertEqual(self.w.server.problems(), [])
+        # The one that was killed may have been counting commits.
+        self.assertEqual([line for line in self.w.server.problems() if not line["msg"].startswith("the last server ended during")], [])
 
     def test_a_stranger_cannot_fill_the_disk(self):
         """Thousands of directories, each with a name so long that the files are large, and old commits."""

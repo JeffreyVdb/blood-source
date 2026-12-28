@@ -741,8 +741,9 @@ start() {
     at started
     if wait_until_ready; then
         # The server does everything without the others, too, so they are no reason to say that this failed.
-        start_installed && are_running ||
+        if ! start_installed || ! are_running; then
             warn "The server is ready, but $(unit_names "${UNITS[@]:1}") does not run, so the server starts a worker of its own. Look at: journalctl -u $(unit_names "${UNITS[@]:1}")"
+        fi
         return
     fi
     printf 'error: Version %s is installed, but it is not ready after %s seconds.\n' "$VERSION" "$WAIT" >&2
