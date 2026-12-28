@@ -39,11 +39,14 @@ def make(root, binary):
     refs = ("refs/heads/main", "refs/heads/shade", "refs/pull/3/head", "refs/tags/v1")
     for ref in refs:
         git("update-ref", ref, commit)
+    retained = git("commit-tree", git("mktree"), "-p", commit, "-m", "Former head")
     shutil.copytree(repo, repo.with_name("sap.wiki.git"))
     dest = new / "repositories/aa" / ("a" * 32 + ".git")
     wiki = new / "repositories/bb" / ("b" * 32 + ".git")
     shutil.copytree(repo, dest)
     shutil.copytree(repo, wiki)
+    write(dest / "refs/blood-source/import" / retained, (retained + "\n").encode())
+    write(dest / "refs/blood-source/heads/3/1", (commit + "\n").encode())
     (old / "app.ini").write_text("[server]\nLFS_START_SERVER=true\n[service]\nREQUIRE_SIGNIN_VIEW=true\n")
     data = json.loads((HERE / "observations.json").read_text().replace("COMMIT", commit))
     src = sqlite3.connect(old / "forgejo.db")
@@ -60,10 +63,15 @@ def make(root, binary):
     marker = secrets.token_hex(32)
     src.execute("update user set passwd=? where id=1", (marker,))
     dst = sqlite3.connect(new / "blood-source.db")
+    # The base release predates the historical flag on reviews and statuses.
+    for table in ("reviews", "commit_statuses"):
+        if "historical" not in {r[1] for r in dst.execute(f"pragma table_info({table})")}:
+            dst.execute(f"alter table {table} add column historical integer default 0")
     dst.executescript((HERE / "new.sql").read_text().replace("COMMIT", commit))
     for rid in (1, 2):
         dst.executemany("insert into refs values(?,?,?)", [(rid, ref, commit) for ref in refs if "pull/" not in ref])
     files = {"Git": dest / "HEAD", "wiki": wiki / "HEAD", "Git refs": dest / refs[2],
+             "retention": dest / "refs/blood-source/import" / git("mktree"),
              "Git objects": dest / "objects" / commit[:2] / commit[2:]}
     for i, (kind, body) in enumerate([("LFS", b"big leaf"), ("attachments", b"leaf for the issue"),
                                       ("release files", b"leaf for the release")]):
@@ -110,9 +118,13 @@ CHANGES = {
     "times": "update spent_times set seconds=149",
     "reactions": "update reactions set account_id=2",
     "comments": "update timeline set actor_id=1 where kind='comment'",
+    "revisions": "update revisions set body='New text'",
     "events": "delete from timeline where kind='closed'",
     "board": "insert into board_columns(repository_id,name,place,created_at) values(1,'Done',1,1)",
     "merge requests": "update merge_requests set head_branch='gone'",
+    "commit statuses": "update commit_statuses set state='failure'",
+    "live status": "update commit_statuses set historical=0",
+    "live approval": "update reviews set historical=0",
     "reviews": "update reviews set state='changes'",
     "line comments": "update line_comments set path='sun'",
     "releases": "update releases set is_prerelease=1",
@@ -148,6 +160,8 @@ def test(root, binary):
                 change.chmod(0o600)
             if kind in ("LFS", "attachments", "release files"):
                 change.write_bytes(b"!" + before[1:])
+            elif kind == "retention":
+                change.write_text(change.name + "\n")
             else:
                 change.write_bytes(marker.encode() if not before else b"ref: refs/heads/shade\n")
             assert change.read_bytes() != before
@@ -157,7 +171,10 @@ def test(root, binary):
         assert run.returncode == int(bool(kind)), (kind, run.stdout, run.stderr)
         results = json.loads(run.stdout)["kinds"]
         if kind:
-            assert not results["Git" if kind == "Git objects" else kind]["accepted"], kind
+            expected = {"Git objects": "Git", "retention": "Git refs", "live status": "work", "live approval": "work"}
+            assert not results[expected.get(kind, kind)]["accepted"], kind
+        else:
+            assert results["Git refs"]["verified_retention_refs"] == 2
         if isinstance(change, str):
             db.write_bytes(original)
         elif change:

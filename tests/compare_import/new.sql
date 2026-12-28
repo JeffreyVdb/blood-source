@@ -43,3 +43,7 @@ INSERT INTO protected_tag_lists(protection_id,account_id) VALUES (1,2);
 INSERT INTO webhooks(repository_id,kind,url,events,is_active,created_at,updated_at)
   VALUES (1,'gitea','https://example.invalid/','["push"]',0,1,1);
 INSERT INTO action_values(repository_id,kind,name,created_at,updated_at) VALUES (1,'secret','LEAF',1,1);
+UPDATE reviews SET historical=1;
+INSERT INTO revisions(issue_id,title,body,edited_by,edited_at) VALUES (3,'Add shade','Shade',1,100000);
+INSERT INTO commit_statuses(repository_id,commit_id,context,state,description,creator_id,created_at,historical)
+  VALUES (1,'COMMIT','green','success','ok',2,100000,1);

@@ -135,6 +135,8 @@ class Audit:
                 chosen = " (by choice)" if item["accepted"] and item["missing"] else ""
                 print(f"{kind}: {item['status']}{chosen} ({item['old']} old, {item['new']} new,"
                       f" {item['missing']} missing, {item['extra']} unexpected, {item['problems']} problems)")
+                if "verified_retention_refs" in item:
+                    print(f"  Verified {item['verified_retention_refs']} additional refs against old commits.")
                 if "stored_forms_checked" in item:
                     print(f"  Searched for {item['stored_forms_checked']} stored forms.")
                 for detail in item["reasons"] + item["examples"]:
@@ -184,6 +186,29 @@ class Installation:
             return f"unknown #{ident}"
         return self.audit.accounts.get(name, name) if self.old else name
 
+    @lru_cache(1024)
+    def attribution(self, ident):
+        """A historical name cannot supply a login, even when the spelling matches."""
+        if not ident:
+            return None
+        if self.old:
+            name = self.one("select name from user where id=?", ident)
+            if name and name not in self.audit.accounts:
+                return ["name", name]
+        elif "import_accounts" in self.tables:
+            history = self.rows("""select i.name,a.disabled_at,a.deleted_at,a.name_key,a.is_admin
+                                   from import_accounts i left join accounts a on a.id=i.history_id
+                                   where i.history_id=?""", (ident,)).fetchall()
+            if history:
+                name, disabled, deleted, key, admin = history[0]
+                if len(history) != 1 or disabled is None or deleted is None or key or admin:
+                    self.problem("authors", "", name, "historical identity is ambiguous or can sign in")
+                return ["name", name]
+        name = self.person(ident)
+        if not self.old and name not in self.audit.joined:
+            self.problem("authors", "", name, "author joined without an explicit choice")
+        return name
+
     @lru_cache(512)
     def repo(self, ident):
         if not ident:
@@ -206,16 +231,7 @@ class Installation:
     def author(self, row, column):
         if self.old and row["original_author"]:
             return ["name", row["original_author"]]
-        name = self.person(row[column])
-        if self.old and name and not self.joined_author(row[column]):
-            return ["name", name]
-        if not self.old and name and name not in self.audit.joined:
-            self.problem("authors", "", name, "author joined without an explicit choice")
-        return name
-
-    @lru_cache(1024)
-    def joined_author(self, ident):
-        return self.one("select name from user where id=?", ident) in self.audit.accounts
+        return self.attribution(row[column])
 
     def comment(self, ident, table="comment"):
         if not ident:

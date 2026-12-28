@@ -1,6 +1,7 @@
 """Inspect Git through a private bare directory. Read file payloads in fixed-size chunks."""
 
 import hashlib
+from itertools import groupby
 import os
 from pathlib import Path
 import re
@@ -88,13 +89,13 @@ def compare_files(s):
             else:
                 sha = content(s, kind, repo, r["sha256"], r["size"])
                 uses = s.rows("select * from attachment_uses where attachment_id=?", (r["id"],))
-            s.add(kind, repo, uuid, hash=sha, size=r["size"], name=r["name"], uploader=s.person(r["uploader_id"]),
+            s.add(kind, repo, uuid, hash=sha, size=r["size"], name=r["name"], uploader=s.attribution(r["uploader_id"]),
                   downloads=r["download_count" if s.old else "downloads"],
                   created=millis(r["created_unix"]) if s.old else r["created_at"])
             for use in uses:
                 target = attachment_target(s, use)
                 if target:
-                    s.add("attachment links", repo, uuid, target=target)
+                    s.add("release file links" if kind == "release files" else "attachment links", repo, uuid, target=target)
 
 
 def git_environment():
@@ -144,6 +145,48 @@ def lines(tmp, *args, stdin=subprocess.DEVNULL):
             raise Unavailable("git " + args[0] + " failed")
 
 
+def retained(s, repo, ref, oid, symbolic):
+    # Existing refs, including ones under this prefix, still have to match exactly.
+    db = s.audit.db
+    if not ref.startswith("refs/blood-source/"):
+        return False
+    if s.old:
+        db.execute("insert into reserved values (?,?)", (repo, ref))
+        return False
+    if symbolic or db.execute("select 1 from reserved where repo=? and name=?", (repo, ref)).fetchone():
+        return False
+    head = re.fullmatch(r"refs/blood-source/heads/([1-9][0-9]*)/1", ref)
+    if head:
+        # Blood Source also keeps the first head of each imported merge request.
+        row = db.execute("select oid from pull_heads where repo=? and number=?", (repo, head[1])).fetchone()
+        if not row or row[0] != oid:
+            return False
+    elif ref != "refs/blood-source/import/" + oid:
+        return False
+    db.execute("insert into retained values(?,?,?)", (repo, ref, oid))
+    return True
+
+
+def verify_retained(old, repo, tmp):
+    db = old.audit.db
+    rows = "select name,oid from retained where repo=? order by name"
+    if not db.execute("select 1 from retained where repo=?", (repo,)).fetchone():
+        return
+    with tempfile.TemporaryFile(dir=tmp) as requests:
+        for _, oid in db.execute(rows, (repo,)):
+            requests.write(oid.encode() + b"\n")
+        requests.seek(0)
+        answers = lines(tmp, "cat-file", "--batch-check=%(objectname) %(objecttype)", stdin=requests)
+        for (ref, oid), result in zip(db.execute(rows, (repo,)), answers, strict=True):
+            if result.strip() != oid.encode() + b" commit":
+                old.problem("Git refs", repo, ref, "retention target is not an old commit")
+            else:
+                # Count the ancestry on both sides even if no public ref reaches it.
+                old.commit(repo, oid)
+                item = old.audit.kind("Git refs", repo)
+                item["verified_retention_refs"] = item.get("verified_retention_refs", 0) + 1
+
+
 def inspect(s, repo, path, wiki, rid, tmp):
     kind = "wiki" if wiki else "Git"
     fmt = shadow(path, tmp)
@@ -152,9 +195,12 @@ def inspect(s, repo, path, wiki, rid, tmp):
     public_count = 0
     for line in lines(tmp, "for-each-ref", "--format=%(refname)%00%(objectname)%00%(symref)"):
         ref, oid, symbolic = line.rstrip(b"\n").decode("utf-8", "surrogateescape").split("\0")
+        if not wiki and retained(s, repo, ref, oid, symbolic):
+            continue
         s.add(kind + " refs", repo, ref, target=oid, symbolic=symbolic)
-        if s.old and not wiki and ref.startswith("refs/pull/") and ref.endswith("/head"):
+        if s.old and not wiki and re.fullmatch(r"refs/pull/[1-9][0-9]*/head", ref):
             s.add("merge heads", repo, ref, target=oid)
+            s.audit.db.execute("insert into pull_heads values(?,?,?)", (repo, ref.split("/")[2], oid))
         if not s.old and ref.startswith(("refs/heads/", "refs/tags/")):
             public_count += 1
             if s.one("select target from refs where repository_id=? and name=?", rid, ref) != oid:
@@ -168,6 +214,10 @@ def inspect(s, repo, path, wiki, rid, tmp):
                 pass
         except Unavailable:
             s.problem(kind, repo, "objects", "git fsck failed")
+    return fmt
+
+
+def objects(s, repo, wiki, tmp, fmt):
     with tempfile.TemporaryFile(dir=tmp) as roots:
         if not wiki:
             for oid, in s.audit.db.execute("select oid from roots where repo=?", (repo,)):
@@ -176,13 +226,16 @@ def inspect(s, repo, path, wiki, rid, tmp):
                 roots.write(oid.encode() + b"\n")
         roots.seek(0)
         for line in lines(tmp, "rev-list", "--all", "--objects", "--no-object-names", "--stdin", stdin=roots):
-            s.add(kind + " objects", repo, line.strip().decode())
+            s.add("wiki objects" if wiki else "Git objects", repo, line.strip().decode())
 
 
 def compare_git(old, new):
     # Keep paths on disk too. A missing repository must not prevent inspection of later ones.
     db = old.audit.db
     db.execute("create table locations(repo, wiki, side, rid, path, primary key(repo,wiki,side))")
+    db.execute("create table reserved(repo, name, primary key(repo,name))")
+    db.execute("create table pull_heads(repo, number, oid, primary key(repo,number))")
+    db.execute("create table retained(repo, name, oid, primary key(repo,name))")
     for rid, owner, name in old.rows("select id,owner_id,lower_name from repository"):
         repo = old.repo(rid)
         with old.audit.check("Git", old, repo):
@@ -199,10 +252,24 @@ def compare_git(old, new):
             new.problem("visibility", repo, "wiki", "visibility differs from parent")
         path = new.path("repositories", key[:2], key + ".git")
         db.execute("insert into locations values(?,?,1,?,?)", (repo, int(bool(parent)), rid, str(path)))
-    for repo, wiki, side, rid, path in db.execute("select * from locations order by repo,wiki,side"):
-        s, kind = (new if side else old), ("wiki" if wiki else "Git")
-        with s.audit.check(kind, s, repo), tempfile.TemporaryDirectory(dir=s.audit.tmp) as tmp:
-            inspect(s, repo, Path(path), wiki, rid, Path(tmp))
+    locations = db.execute("select * from locations order by repo,wiki,side")
+    for (repo, wiki), group in groupby(locations, key=lambda row: row[:2]):
+        kind = "wiki" if wiki else "Git"
+        with tempfile.TemporaryDirectory(dir=old.audit.tmp) as tmp:
+            copies = []
+            for _, _, side, rid, path in group:
+                s = new if side else old
+                directory = Path(tmp) / s.name
+                directory.mkdir()
+                with s.audit.check(kind, s, repo):
+                    fmt = inspect(s, repo, Path(path), wiki, rid, directory)
+                    copies.append((s, directory, fmt))
+            if not wiki:
+                with old.audit.check("Git refs", old, repo):
+                    verify_retained(old, repo, Path(tmp) / "old")
+            for s, directory, fmt in copies:
+                with old.audit.check(kind + " objects", s, repo):
+                    objects(s, repo, wiki, directory, fmt)
     for rid, number, oid in new.rows("""select i.repository_id,i.number,m.head_commit from merge_requests m
                                        join issues i on i.id=m.issue_id where i.deleted_at is null"""):
         repo = new.repo(rid)

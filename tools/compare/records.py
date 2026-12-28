@@ -214,6 +214,12 @@ def repositories(s):
 
 
 def discussions(s):
+    if s.old and "issue_user" in s.tables:
+        for issue, uid, read, mentioned in s.rows("select issue_id,uid,is_read,is_mentioned from issue_user"):
+            if read:
+                s.add("read markers", *s.issue(issue), person=s.attribution(uid))
+            if mentioned:
+                s.add("mentions", *s.issue(issue), person=s.attribution(uid))
     for r in pair(s, "issues", "select * from issue", "select * from issues where deleted_at is null"):
         repo, number = s.repo(r["repo_id" if s.old else "repository_id"]), r["index" if s.old else "number"]
         if s.old:
@@ -249,18 +255,18 @@ def discussions(s):
         s.add("issue labels", *s.issue(issue), label=name, org=s.person(org))
     for issue, uid in pair(s, "assignees", "select issue_id,assignee_id from issue_assignees",
                            "select issue_id,account_id from issue_assignees"):
-        s.add("assignees", *s.issue(issue), assigned=s.person(uid))
+        s.add("assignees", *s.issue(issue), assigned=s.attribution(uid))
     for issue, other, uid, date in pair(s, "dependencies",
             "select issue_id,dependency_id,user_id,created_unix*1000 from issue_dependency",
             "select issue_id,blocker_id,created_by,created_at from issue_dependencies"):
-        s.add("dependencies", *s.issue(issue), blocker=s.issue(other), by=s.person(uid), created=date)
+        s.add("dependencies", *s.issue(issue), blocker=s.issue(other), by=s.attribution(uid), created=date)
     for issue, uid, date, seconds in pair(s, "times",
             "select issue_id,user_id,created_unix*1000,time from tracked_time where not deleted",
             "select issue_id,account_id,spent_at,seconds from spent_times"):
-        s.add("times", *s.issue(issue), person=s.person(uid), spent=date, seconds=seconds)
+        s.add("times", *s.issue(issue), person=s.attribution(uid), spent=date, seconds=seconds)
     for issue, uid, date in pair(s, "stopwatches", "select issue_id,user_id,created_unix*1000 from stopwatch",
                                  "select issue_id,account_id,started_at from stopwatches"):
-        s.add("stopwatches", *s.issue(issue), person=s.person(uid), started=date)
+        s.add("stopwatches", *s.issue(issue), person=s.attribution(uid), started=date)
     for r in pair(s, "reactions", "select * from reaction", "select * from reactions"):
         if s.old:
             comment = s.comment(r["comment_id"])
@@ -269,9 +275,21 @@ def discussions(s):
         s.add("reactions", *s.issue(r["issue_id"]), text=comment, reaction=r["type" if s.old else "content"],
               author=s.author(r, "user_id" if s.old else "account_id"),
               created=millis(r["created_unix"]) if s.old else r["created_at"])
-    for operation in (merges, comments, board):
+    for operation in (merges, comments, board, statuses):
         with s.audit.check(operation.__name__, s):
             operation(s)
+
+
+def statuses(s):
+    for row in pair(s, "commit statuses", "select * from commit_status", "select * from commit_statuses"):
+        repo = s.repo(row["repo_id" if s.old else "repository_id"])
+        oid = s.commit(repo, row["sha" if s.old else "commit_id"])
+        s.add("commit statuses", repo, [oid, row["context"]], state=row["state"],
+              description=row["description"] or "", target=row["target_url"] or "",
+              creator=s.attribution(row["creator_id"]),
+              created=millis(row["created_unix"]) if s.old else row["created_at"])
+        if not s.old and not dict(row).get("historical"):
+            s.problem("work", repo, oid, "commit status can count for a new check")
 
 
 def merges(s):
@@ -287,7 +305,7 @@ def merges(s):
               source=s.repo(r["head_repo_id" if s.old else "head_repository_id"]),
               base_commit=s.commit(repo, r["merge_base"]), edit=r["allow_maintainer_edit" if s.old else "maintainers_may_edit"],
               merged=(millis(r["merged_unix"]) if s.old else r["merged_at"]) if merged else None,
-              by=s.person(r["merger_id" if s.old else "merged_by"]),
+              by=s.attribution(r["merger_id" if s.old else "merged_by"]),
               commit=s.commit(repo, r["merged_commit_id" if s.old else "merge_commit"] or None))
         if not s.old:
             s.commit(repo, r["head_commit"])
@@ -298,10 +316,12 @@ def merges(s):
             if not state or r["reviewer_team_id"]:
                 s.audit.unknown("reviews", "Unknown review type or team request.", repo)
             if state == "request":
-                s.add("review requests", repo, number, reviewer=s.person(r["reviewer_id"]))
+                s.add("review requests", repo, number, reviewer=s.attribution(r["reviewer_id"]))
                 continue
         else:
             state = r["state"]
+            if state == "approve" and not dict(r).get("historical"):
+                s.problem("work", repo, number, "approval can count for a new rule")
         s.add("reviews", repo, number, author=s.author(r, "reviewer_id" if s.old else "author_id"),
               commit=s.commit(repo, r["commit_id"]), body=r["content" if s.old else "body"], state=state,
               stale=r["stale" if s.old else "is_stale"], dismissed=r["dismissed"] if s.old else int(bool(r["dismissed_at"])),
@@ -309,7 +329,7 @@ def merges(s):
               updated=millis(r["updated_unix"]) if s.old else r["updated_at"])
     if not s.old:
         for issue, uid in s.rows("select issue_id,account_id from review_requests"):
-            s.add("review requests", *s.issue(issue), reviewer=s.person(uid))
+            s.add("review requests", *s.issue(issue), reviewer=s.attribution(uid))
     for r in pair(s, "line comments", "select * from comment where type=21",
                   "select * from line_comments where deleted_at is null"):
         repo, number = s.issue(r["issue_id"])
@@ -321,9 +341,9 @@ def merges(s):
             last, first, side = r["last_line"], r["first_line"], r["side"]
             reviewer = s.one("select author_id from reviews where id=?", r["review_id"])
         s.add("line comments", repo, number, author=s.author(r, "poster_id" if s.old else "author_id"),
-              reviewer=s.person(reviewer), body=r["content" if s.old else "body"], path=r["tree_path" if s.old else "path"],
+              reviewer=s.attribution(reviewer), body=r["content" if s.old else "body"], path=r["tree_path" if s.old else "path"],
               commit=s.commit(repo, r["commit_sha" if s.old else "head_commit"]), side=side, lines=[first, last],
-              patch=r["patch" if s.old else "hunk"], resolved=s.person(r["resolve_doer_id" if s.old else "resolved_by"]),
+              patch=r["patch" if s.old else "hunk"], resolved=s.attribution(r["resolve_doer_id" if s.old else "resolved_by"]),
               created=millis(r["created_unix"]) if s.old else r["created_at"],
               updated=millis(r["updated_unix"]) if s.old else r["updated_at"])
         if not s.old:
@@ -334,6 +354,9 @@ def old_event(s, r, repo):
     kind = r["type"]
     if kind in (1, 2):
         return ("reopened" if kind == 1 else "closed"), None
+    if kind in (30, 31):
+        metadata = json.loads(dict(r).get("comment_meta_data") or "{}")
+        return ("project" if kind == 30 else "column"), [r["project_id"], metadata]
     if kind == 7:
         return ("labelled" if r["content"] == "1" else "unlabelled"), s.one(
             "select name from label where id=?", r["label_id"])
@@ -341,7 +364,7 @@ def old_event(s, r, repo):
         return "milestone", [s.one("select name from milestone where id=?", r[k])
                              for k in ("old_milestone_id", "milestone_id")]
     if kind == 9:
-        return ("unassigned" if r["removed_assignee"] else "assigned"), s.person(r["assignee_id"])
+        return ("unassigned" if r["removed_assignee"] else "assigned"), s.attribution(r["assignee_id"])
     if kind == 10:
         return "renamed", [r["old_title"], r["new_title"]]
     if kind == 14:
@@ -366,13 +389,20 @@ def old_event(s, r, repo):
 def new_event(s, r, repo):
     kind, d = r["kind"], json.loads(r["detail"])
     if kind in ("assigned", "unassigned"):
-        return kind, s.person(d["account"])
+        return kind, s.attribution(d["account"])
     if kind in ("labelled", "unlabelled"):
         return kind, d["name"]
     if kind == "milestone":
-        return kind, [d.get("from_title") or None, d.get("to_title") or None]
+        return kind, [d.get("from_title") or None, d.get("to_title", d.get("title")) or None]
     if kind == "renamed":
         return kind, [d["from"], d["to"]]
+    if kind == "dependency":
+        issue, other = r["issue_id"], d["issue"]
+        if s.one("select 1 from issue_dependencies where issue_id=? and blocker_id=?", issue, other):
+            kind = "dependency-added"
+        elif s.one("select 1 from issue_dependencies where issue_id=? and blocker_id=?", other, issue):
+            kind = "blocks-added"
+        return kind, s.issue(other)
     if kind.startswith(("blocks-", "dependency-")):
         return kind, s.issue(d["issue"])
     if kind == "time-added":
@@ -392,18 +422,34 @@ def comments(s):
         author = s.author(r, "poster_id" if s.old else "actor_id")
         created = millis(r["created_unix"]) if s.old else r["created_at"]
         updated = millis(r["updated_unix"]) if s.old else r["updated_at"]
-        if (r["type"] == 0 if s.old else r["kind"] == "comment"):
+        if s.old and r["type"] in (3, 5, 6):
+            s.add("issue references", repo, number, source=s.issue(r["ref_issue_id"]),
+                  comment=s.comment(r["ref_comment_id"]), closes=r["ref_action"] == 1, actor=author, created=created)
+        elif (r["type"] == 0 if s.old else r["kind"] == "comment"):
             s.add("comments", repo, number, author=author, created=created, updated=updated,
                   body=r["content" if s.old else "body"])
         else:
             with s.audit.check("events", s, repo):
                 kind, detail = (old_event if s.old else new_event)(s, r, repo)
+                if kind in ("pushed", "imported-push"):
+                    if detail is not None:
+                        s.add("push details", repo, number, created=created, detail=detail)
+                    kind, detail = "pushed", None
                 s.add("events", repo, [number, kind], author=author, created=created, updated=updated, detail=detail)
-    for issue, text, author, date, comment in pair(s, "revisions",
-            """select issue_id,content_text,poster_id,edited_unix*1000,comment_id from issue_content_history
-               where not is_deleted and not is_first_created""",
-            "select issue_id,body,edited_by,edited_at,coalesce(timeline_id,line_id) from revisions"):
-        s.add("revisions", *s.issue(issue), text=text, editor=s.person(author), edited=date, comment=bool(comment))
+    if not s.old:
+        for r in s.rows("select * from issue_references"):
+            source = s.issue(r["from_issue_id"]) if r["from_issue_id"] else r["commit_id"]
+            s.add("issue references", *s.issue(r["target_id"]), source=source,
+                  comment=s.comment(r["from_timeline_id"], "timeline"), closes=bool(r["closes"]),
+                  actor=s.attribution(r["actor_id"]), created=r["created_at"])
+    # The old history records the text after each edit. Blood Source saves the previous text.
+    for issue, text, author, date, comment, line in pair(s, "revisions",
+            """select issue_id,prior,poster_id,edited_unix*1000,comment_id,null from (
+                select *,lag(content_text) over (partition by issue_id,comment_id order by id) prior
+                from issue_content_history where not is_deleted) where not is_first_created""",
+            "select issue_id,body,edited_by,edited_at,timeline_id,line_id from revisions"):
+        target = s.comment(line, "line_comments") if line else s.comment(comment, "timeline")
+        s.add("revisions", *s.issue(issue), text=text, editor=s.attribution(author), edited=date, comment=target)
 
 
 def board(s):
