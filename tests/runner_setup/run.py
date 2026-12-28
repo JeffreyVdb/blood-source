@@ -79,14 +79,15 @@ LOOK = """if True:
         if os.path.lexists(path): tell(path)
         for at, directories, files in os.walk(path):
             for name in sorted(directories + files): tell(os.path.join(at, name))
-    for path in ("/etc", "/var/lib"):
-        print(path, sorted(name for name in os.listdir(path) if not name.endswith("-")))
 """
 
 
 def world(*, running=False):
     """What a setup could change and does not own: content, mode and owner of files, and all rules of nftables."""
     paths = [f"/etc/{f}" for f in ("passwd", "group", "shadow", "gshadow", "subuid", "subgid")]
+    # Other services make directories of their own in /etc and /var/lib while the tests run.
+    for file in ("/etc/subuid", "/etc/subgid"):
+        paths += [f"{file}.lock", f"{file}.blood-source-new", f"{file}.lock.blood-source-new"]
     if not running:
         paths.append(BASE)
     paths += ["/etc/systemd", "/run/systemd/system", ETC, *(str(p) for d in ("/etc", "/var/lib") for p in Path(d).glob(f"{NAME}*") if str(p) not in (ETC, BASE))]
@@ -1213,7 +1214,7 @@ class Before(Machine):
                     self.assertIn("did not make", said.stderr)
                     said = runner("remove", "--yes")
                     after = set(world())
-                    self.assertEqual([line for line in theirs if not line.startswith("/etc [") and line not in after], [], said.stderr)
+                    self.assertEqual([line for line in theirs if line not in after], [], said.stderr)
                 finally:
                     sudo("sh", "-c", away, check=True)
                 self.clear()
