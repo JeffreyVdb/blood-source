@@ -1,0 +1,91 @@
+/// What follows when a job or a run is done or cancelled. Everything here belongs into the transaction of whoever calls it.
+namespace bs.actions
+
+@derive(std.Json)
+priv struct ToldRun { run: i64, number: i64, state: str, result: str }
+@derive(std.Json)
+priv struct ToldJob { run: i64, number: i64, job: i64, place: i64, state: str, result: str }
+
+priv fn tell_of_run(kind: str, r: Run, state: str, result: str) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    bs.work.tell(kind, r.repository_id, .None, std.json.encode(ToldRun { run: r.id, number: r.number, state: state.clone(), result: result.clone() }))?
+}
+
+priv fn tell_of_job(r: Run, j: Row, state: str, result: str) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    bs.work.tell("job.changed", r.repository_id, .None,
+        std.json.encode(ToldJob { run: r.id, number: r.number, job: j.id, place: j.place, state: state.clone(), result: result.clone() }))?
+}
+
+/// THE PLACE FOR THE LOG: `bs.logs.Logs.complete(job, lines)` belongs here, and only here. It is called before the transaction that ends a
+/// job that was running, and answers how many lines there are. `lines` is what the runner says that it sent: if some are missing this has to
+/// fail, and then the job is not over. `None` is for a job that was lost, and takes what there is. It can be called twice for the same job.
+priv fn close_log(_: i64, lines: Option<i64>) -> Option<i64> fails { bs.work.Failure } { lines }
+
+/// Ends a job, if it is not over already, and answers whether it did. `outputs` is empty for none.
+priv fn end_job(r: Run, j: Row, result: Outcome, reason: str, outputs: str) -> bool needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let is_forgiven = result is .Failure && j.may_fail
+    // A job that ends before its matrix was known still has a check.
+    let context = if j.context == "" && j.calls is .None { context_of(r.name, j.name, r.event) } else { j.context.clone() }
+    let n = bs.work.run(sql"UPDATE jobs SET state = 'done', result = ${result.word()}, reason = $reason, is_forgiven = $is_forgiven, context = $context,
+        outputs = CASE $outputs WHEN '' THEN outputs ELSE $outputs END, finished_at = ${bs.db.now()} WHERE id = ${j.id} AND state <> 'done'")?
+    if n == 0 { return false }
+    tell_context(r, context)?
+    tell_of_job(r, j, "done", result.word())?
+    touch(r.id)?
+    ask_to_advance(r.id)?
+    if j.concurrency != "" { wake_jobs(r.repository_id, j.concurrency)? }
+    if result is .Failure && !is_forgiven && j.fail_fast && (j.entries ?? 1) > 1 {
+        for o in rows_where(sql"run_id = ${r.id} AND attempt = ${j.attempt} AND key = ${j.key} AND state <> 'done'")? { cancel_job(r, o, "fail-fast")? }
+    }
+    true
+}
+
+/// What no runner has is over at once. A runner hears of it with its next sign, and then says that it is over.
+priv fn cancel_job(r: Run, j: Row, reason: str) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    if is_over(j) { return }
+    if j.state != "running" {
+        let _ = end_job(r, j, .Cancelled, reason, "")?
+        return
+    }
+    if j.calls is .Some(_) {
+        for child_ in rows_where(sql"parent = ${j.id} AND state <> 'done'")? { cancel_job(r, child_, reason)? }
+        return
+    }
+    let n = bs.work.run(sql"UPDATE jobs SET cancel_at = ${bs.db.now()}, reason = $reason WHERE id = ${j.id} AND state = 'running' AND cancel_at IS NULL")?
+    if n > 0 { tell_of_job(r, j, "running", "")? }
+}
+
+/// Cancels whatever of a run is not over. One without jobs ends at once.
+priv fn cancel_run(r: Run, reason: str) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    if r.state == "done" { return }
+    let jobs = load_jobs(r.id, r.attempt)?
+    if jobs.is_empty() {
+        end_run(r, .Cancelled, reason)?
+        // Nobody ever agreed to keep what a stranger sent.
+        if r.approved_at is .None { let _ = bs.work.run(sql"UPDATE runs SET content = '', payload = 'null' WHERE id = ${r.id}")? }
+        return
+    }
+    for j in jobs { cancel_job(r, j, reason)? }
+    touch(r.id)?
+    ask_to_advance(r.id)?
+}
+
+priv fn end_run(r: Run, result: Outcome, mistake: str) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let n = bs.work.run(sql"UPDATE runs SET state = 'done', result = ${result.word()}, mistake = $mistake, finished_at = ${bs.db.now()}, version = version + 1
+        WHERE id = ${r.id} AND state <> 'done'")?
+    if n == 0 { return }
+    if bs.work.number(sql"SELECT count(*) FROM jobs WHERE run_id = ${r.id}")? == 0 { tell_run(r, "failure", in_words(mistake, "It could not begin"))? }
+    tell_of_run("run.changed", r, "done", result.word())?
+    if r.concurrency != "" { wake_run(r.repository_id, r.concurrency)? }
+}
+
+/// The next run of a group, if this one kept it waiting.
+priv fn wake_run(repository: i64, group: str) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    for id in bs.work.ids(sql"SELECT id FROM runs WHERE repository_id = $repository AND concurrency = $group AND state <> 'done' AND is_admitted = 0 ORDER BY id LIMIT 1")? {
+        ask_to_advance(id)?
+    }
+}
+
+priv fn wake_jobs(repository: i64, group: str) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    for id in bs.work.ids(sql"SELECT run_id AS id FROM jobs WHERE repository_id = $repository AND concurrency = $group AND state = 'blocked' AND is_met = 1
+        ORDER BY id LIMIT 1")? { ask_to_advance(id)? }
+}

@@ -1,0 +1,27 @@
+/// What becomes of runs when the repository or an account changes. Always the safe way: what is open ends. Everything here belongs into the
+/// transaction of the change.
+namespace bs.actions
+
+/// Cancels all that is open in a repository: it was archived, deleted, or its Actions were switched off.
+pub fn stop_all(repository: i64, reason: str) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    for id in bs.work.ids(sql"SELECT id FROM runs WHERE repository_id = $repository AND state <> 'done' ORDER BY id")? { if load_run(id)? is .Some(r) { cancel_run(r, reason)? } }
+}
+
+/// The new owner has agreed to nothing yet: neither to what runs, nor to whom the old one trusted. Runners and secrets of the old owner are not
+/// for it any more either.
+pub fn on_transferred(repository: i64) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    stop_all(repository, "The repository went to another owner.")?
+    let _ = bs.work.run(sql"DELETE FROM action_trust WHERE repository_id = $repository")?
+    let _ = bs.work.run(sql"UPDATE jobs SET owner_id = (SELECT owner_id FROM repositories WHERE id = $repository) WHERE repository_id = $repository")?
+}
+
+/// An account was disabled or deleted. What it or its agents started ends, wherever that is, and everything in their
+/// repositories, see `has_actions`. No machine joins with its codes. Its runners get no jobs, see
+/// `machine_of`, and it is trusted nowhere while it may not come in, see `is_known_in`.
+pub fn on_account_gone(account: i64) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let these = sql"(SELECT id FROM accounts WHERE id = $account OR owner_id = $account)"
+    for id in bs.work.ids(sql"SELECT id FROM runs WHERE state <> 'done' AND (actor_id IN $these OR repository_id IN (SELECT id FROM repositories WHERE owner_id IN $these)) ORDER BY id")? {
+        if load_run(id)? is .Some(r) { cancel_run(r, "The account that started it, or that it belongs to, was disabled or deleted.")? }
+    }
+    let _ = bs.work.run(sql"DELETE FROM runner_codes WHERE account_id IN $these OR created_by IN $these")?
+}

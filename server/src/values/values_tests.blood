@@ -170,9 +170,13 @@ test "the secrets of an account wait with it, and end with it" {
         let ada = bs.fixtures.person("ada")?
         let _ = Values.set_secret(bs.fixtures.signed_in(ada)?, .Account(ada), "KEY", "value", .None)?
         bs.accounts.Accounts.delete(bs.fixtures.operator(), ada)?
-        assert clear()? == 0
+        assert bs.db.number(sql"SELECT count(*) FROM action_values")? == 0 && bs.store.keys_in_use()?.len() == 1
+        let _ = bs.accounts.Accounts.restore(bs.fixtures.operator(), ada, .None)?
+        let home = bs.fixtures.repository(ada, "tool", true)?
+        assert written(Values.for_job(home, false)?.secrets) == ["KEY=value"]
+        let _ = bs.db.run(sql"DELETE FROM repositories")?
+        bs.accounts.Accounts.delete(bs.fixtures.operator(), ada)?
         bs.fixtures.pass(31 * 86_400)
-        let _ = bs.accounts.purge_deleted()?
-        assert clear()? == 1 && bs.db.number(sql"SELECT count(*) FROM action_values")? == 0
+        assert bs.accounts.purge_deleted()? == 1 && bs.store.keys_in_use()?.is_empty()
     }
 }

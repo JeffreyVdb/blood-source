@@ -1,0 +1,139 @@
+/// What the tests of the engine share: real workflows on a real database, with a clock that the test moves. Only Git and webhooks are
+/// pretended.
+namespace bs.actions
+
+/// What Git has: files by commit, and where refs lead.
+priv struct Stock { files: Vec<(str, str, str)>, refs: Vec<(str, str)> = [], messages: Vec<(str, str)> = [], changed: Option<Vec<str>> = .None }
+
+priv const MAIN: str = "refs/heads/main"
+priv const ONE: str = "1111111111111111111111111111111111111111"
+priv const TWO: str = "2222222222222222222222222222222222222222"
+priv const FORK: str = "ffffffffffffffffffffffffffffffffffffffff"
+priv const FILE: str = ".forgejo/workflows/ci.yml"
+
+priv layer Shelf(s: Stock): Sources {
+    fn workflows(_: i64, commit: str) -> Vec<Found> fails { bs.work.Failure } { [Found { path: f.1.clone(), content: f.2.clone() } for f in s.files if f.0 == commit && f.1.starts_with(".forgejo/")] }
+    fn file(repository: i64, commit: str, path: str) -> Option<Found> fails { bs.work.Failure } {
+        for f in s.files { if (f.0 == commit || f.0 == "$repository:$commit") && f.1 == path { return .Some(Found { path: path.clone(), content: f.2.clone() }) } }
+        .None
+    }
+    fn resolve(_: i64, ref: str) -> Option<At> fails { bs.work.Failure } {
+        for r in s.refs { if r.0 == ref || r.0 == "refs/heads/$ref" || r.0 == "refs/tags/$ref" { return .Some(At { commit: r.1.clone(), ref: r.0.clone() }) } }
+        .None
+    }
+    fn commit_of(_: i64, id: str) -> Option<str> fails { bs.work.Failure } { .Some(id.clone()) }
+    fn message(_: i64, commit: str) -> str fails { bs.work.Failure } {
+        for m in s.messages { if m.0 == commit { return m.1.clone() } }
+        "A change"
+    }
+    fn changed(_: i64, _: str, _: str, _: bool) -> Option<Vec<str>> fails { bs.work.Failure } { s.changed.clone() }
+}
+
+/// One workflow on `main`.
+priv fn stock(content: str) -> Stock { Stock { files: [(ONE.clone(), FILE.clone(), content.clone())], refs: [(MAIN.clone(), ONE.clone())] } }
+
+/// The detail of the event is what is sent, with the name of the webhook's event in front: `push {...}`.
+priv layer Sent: bs.hooks.Payloads {
+    fn of_event(e: bs.events.Event) -> Vec<bs.hooks.Parcel> fails { bs.work.Failure } {
+        let parts = std.text.splitn(e.detail, "\u{1f}", 3)
+        if parts.len() == 3 { [bs.hooks.Parcel { event: parts[0].clone(), ref: .None, payload: parts[1].clone() }] } else { [] }
+    }
+    fn of_test(_: i64, _: Option<i64>, _: str) -> bs.hooks.Parcel fails { bs.work.Failure } {
+        bs.hooks.Parcel { event: "push", ref: .None, payload: "{\"repository\":{\"full_name\":\"ann/thing\"},\"sender\":{\"login\":\"ann\"}}" }
+    }
+}
+
+priv layer At_: Site { fn url() -> str { "https://git.example.org" } }
+
+/// To provide together with `csqlite.Open("", .{ access: .Memory })` and a [[Shelf]].
+priv bundle Props = { std.sys.MemFs, bs.fixtures.Live, std.Log.Null, Language.Real, At_, Sent }
+priv bundle Scene = { bs.fixtures.World, std.Log, Language, Site, bs.hooks.Payloads, Sources }
+
+/// The people of every scene: who owns the repository, who may write to it, and who may only read it.
+@derive(Copy)
+priv struct Cast { ann: i64, bob: i64, eve: i64, repository: i64 }
+
+priv fn who(id: i64) -> bs.access.Subject needs { sql.Db } fails { bs.accounts.Problem } { bs.accounts.subject_of(id)? ?? bs.access.Subject.Stranger }
+
+priv fn furnish() -> Cast needs { bs.fixtures.World } fails { bs.accounts.Problem } {
+    bs.fixtures.prepare() catch { e => fail bs.accounts.Problem.Database(e) }
+    let ann = bs.fixtures.person("ann")?
+    let bob = bs.fixtures.person("bob")?
+    let eve = bs.fixtures.person("eve")?
+    let repository = bs.fixtures.repository(ann, "thing", false)?
+    let _ = bs.db.run(sql"UPDATE repositories SET has_actions = 1 WHERE id = $repository")?
+    let _ = bs.db.run(sql"INSERT INTO collaborators (repository_id, account_id, permission, created_at) VALUES ($repository, $bob, 'write', 1)")?
+    Cast { ann, bob, eve, repository }
+}
+
+/// A push to `main` as webhooks tell of it.
+priv fn pushed(repository: i64, by: Option<i64>, commit: str) -> bs.events.Event needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    happened("push", repository, by, "push", "{\"ref\":\"$MAIN\",\"before\":\"${"0".repeat(40)}\",\"after\":\"$commit\"}", "{}")?
+}
+
+/// Records an event. The pretended webhooks send `payload` as `sent`.
+priv fn happened(kind: str, repository: i64, by: Option<i64>, sent: str, payload: str, _: str) -> bs.events.Event needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let detail = "$sent\u{1f}$payload\u{1f}"
+    let id = bs.events.record(kind, .Some(repository), by, .None, detail) catch { e => fail bs.work.Failure.Database(e) }
+    bs.events.Event { id, kind: kind.clone(), repository_id: .Some(repository), account_id: by, push_id: .None, happened_at: bs.db.now(), detail }
+}
+
+/// Does every task that waits to take a run further, as the lanes would.
+priv fn drive() needs { Scene } fails { bs.work.Failure } {
+    loop {
+        let runs = bs.work.ids(sql"SELECT CAST(subject AS INTEGER) AS id FROM tasks WHERE kind = $ADVANCE ORDER BY id")?
+        if runs.is_empty() { return }
+        for r in runs {
+            let _ = bs.work.run(sql"DELETE FROM tasks WHERE kind = $ADVANCE AND subject = CAST($r AS TEXT)")?
+            let _ = advance(r, || false)?
+        }
+    }
+}
+
+/// Starts a run of the workflow of `main`, and takes it as far as it can go. Answers its row.
+priv fn begun(c: Cast) -> i64 needs { Scene } fails { bs.work.Failure } {
+    take_event(pushed(c.repository, .Some(c.ann), ONE)?)?
+    drive()?
+    bs.work.number(sql"SELECT max(id) FROM runs")?
+}
+
+@derive(sql.Row)
+priv struct Line { line: str }
+
+priv fn lines_of(q: sql.Query) -> str needs { sql.Db } fails { bs.work.Failure } { std.text.join([l.line.clone() for l in bs.work.all<Line>(q)?], ", ") }
+
+/// The jobs of the last attempt: name, state and result.
+priv fn shown(run: i64) -> str needs { sql.Db } fails { bs.work.Failure } {
+    lines_of(sql"SELECT j.name || ' ' || COALESCE(j.result, j.state) || CASE j.reason WHEN '' THEN '' ELSE ': ' || j.reason END AS line
+        FROM jobs j JOIN runs r ON r.id = j.run_id WHERE r.id = $run AND j.attempt = r.attempt ORDER BY j.place")?
+}
+
+priv fn state_of(run: i64) -> str needs { sql.Db } fails { bs.work.Failure } {
+    lines_of(sql"SELECT COALESCE(result, state) || CASE mistake WHEN '' THEN '' ELSE ': ' || mistake END AS line FROM runs WHERE id = $run")?
+}
+
+/// The last word of each check of a commit.
+priv fn checks(commit: str) -> str needs { sql.Db } fails { bs.work.Failure } {
+    lines_of(sql"SELECT context || ' ' || state AS line FROM commit_statuses s WHERE commit_id = $commit
+        AND id = (SELECT max(id) FROM commit_statuses n WHERE n.commit_id = s.commit_id AND n.context = s.context) ORDER BY context")?
+}
+
+priv fn add_runner(scope: str, id: i64, labels: str) -> i64 needs { sql.Db, bs.secrets.Secrets } fails { bs.work.Failure } {
+    let (account, repository): (Option<i64>, Option<i64>) = (if scope == "account" { .Some(id) } else { .None }, if scope == "repository" { .Some(id) } else { .None })
+    let hash = bs.secrets.Secrets.random(32).view_of().to_vec()
+    bs.work.insert(sql"INSERT INTO runners (uuid, account_id, repository_id, name, secret_hash, state, labels, created_at)
+        VALUES (${std.enc.hex_str(hash)}, $account, $repository, 'r', $hash, 'approved', $labels, 1) RETURNING id")?
+}
+
+priv fn claimed(runner: i64, number: str) -> Option<Package> needs { Scene } fails { bs.work.Failure } {
+    claim(runner, "claim-of-a-runner-$number", bs.secrets.Secrets.random(32).view_of().to_vec())?
+}
+
+/// A runner does the job that is next, and says how it ended.
+priv fn work_off(runner: i64, number: str, result: Outcome, outputs: str) -> str needs { Scene } fails { bs.work.Failure } {
+    let .Some(p) = claimed(runner, number)? else { return "" }
+    let _ = start(p.job)?
+    finish(p.job, result, outputs, [], 0)?
+    drive()?
+    p.title.clone()
+}

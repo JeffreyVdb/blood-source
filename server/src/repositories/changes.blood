@@ -225,6 +225,7 @@ priv fn set_archived(who: bs.access.Subject, id: i64, archived: bool) -> Reposit
     let at = now()
     let when: Option<i64> = if archived { .Some(at) } else { .None }
     let _ = run(sql"UPDATE repositories SET archived_at = $when, updated_at = $at WHERE id = $id")?
+    if archived { for_owner(try bs.actions.stop_all(id, "The repository was archived."))? }
     note(if archived { "archived" } else { "unarchived" }, id, who, "{}")?
     seen(who, id)?
 }
@@ -249,6 +250,7 @@ priv fn transfer_in(who: bs.access.Subject, id: i64, receiver: str) -> Repositor
     look_after_hooks(who, .At(.Repository(id)))?
     for_owner(try bs.protection.forget_roles(id))?
     for_owner(try bs.merges.on_transferred(id, doer(who)))?
+    for_owner(try bs.actions.on_transferred(id))?
     after
 }
 

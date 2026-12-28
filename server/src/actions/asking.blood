@@ -1,0 +1,328 @@
+/// What people ask for. Every operation asks for the right itself, in the transaction that does the work.
+namespace bs.actions
+
+/// What to run again.
+@derive(Eq, Show, Copy)
+pub enum Again {
+    All,
+    /// Those that failed or were cancelled, and those that need them.
+    Failed,
+    /// The one at this place, and those that need it.
+    One { place: i64 },
+}
+
+pub struct Start {
+    /// The path of the workflow, the name of its file, or its number in [[Flow]].
+    pub workflow: str,
+    /// A branch or a tag. Empty is the default branch.
+    pub ref: str = "",
+    pub inputs: Vec<(str, str)> = [],
+    /// The job whose token asks, if one does.
+    pub from_job: Option<i64> = .None,
+}
+
+/// Numbers of runs are those of the repository, as in its addresses. `attempt` 0 is the last one.
+pub service Actions {
+    /// Turns Actions on or off. What was pushed before starts nothing, and what is open when they are turned off is cancelled.
+    fn set_on(who: bs.access.Subject, repository: i64, on: bool) fails { bs.work.Failure };
+    fn is_on(who: bs.access.Subject, repository: i64) -> bool fails { bs.work.Failure };
+    fn workflows(who: bs.access.Subject, repository: i64) -> Vec<Flow> fails { bs.work.Failure };
+    fn workflow(who: bs.access.Subject, repository: i64, name: str) -> Flow fails { bs.work.Failure };
+    fn set_workflow_on(who: bs.access.Subject, repository: i64, name: str, on: bool) fails { bs.work.Failure };
+    /// Starts one by hand. Answers the number of the run.
+    fn start(who: bs.access.Subject, repository: i64, s: Start) -> i64 fails { bs.work.Failure };
+    fn runs(who: bs.access.Subject, repository: i64, f: Filter, page: bs.db.Page) -> bs.db.Listed<RunShown> fails { bs.work.Failure };
+    fn run(who: bs.access.Subject, repository: i64, number: i64) -> RunShown fails { bs.work.Failure };
+    fn jobs(who: bs.access.Subject, repository: i64, number: i64, attempt: i64) -> Vec<JobShown> fails { bs.work.Failure };
+    fn job(who: bs.access.Subject, repository: i64, number: i64, attempt: i64, place: i64) -> JobShown fails { bs.work.Failure };
+    fn steps(who: bs.access.Subject, repository: i64, number: i64, attempt: i64, place: i64) -> Vec<Step> fails { bs.work.Failure };
+    fn annotations(who: bs.access.Subject, repository: i64, number: i64, attempt: i64, place: i64) -> Vec<Annotation> fails { bs.work.Failure };
+    fn cancel(who: bs.access.Subject, repository: i64, number: i64) fails { bs.work.Failure };
+    fn cancel_job(who: bs.access.Subject, repository: i64, number: i64, place: i64) fails { bs.work.Failure };
+    fn again(who: bs.access.Subject, repository: i64, number: i64, what: Again) fails { bs.work.Failure };
+    /// Lets a run begin that waits for it. `commit` is the one that was looked at. `trust` also lets the person who caused it start others from now on.
+    fn approve(who: bs.access.Subject, repository: i64, number: i64, commit: str, trust: bool) fails { bs.work.Failure };
+    fn trusted(who: bs.access.Subject, repository: i64) -> Vec<i64> fails { bs.work.Failure };
+    fn set_trust(who: bs.access.Subject, repository: i64, account: i64, on: bool) fails { bs.work.Failure };
+    /// Deletes a run that is done, with its jobs. Answers their numbers, for the logs.
+    fn delete(who: bs.access.Subject, repository: i64, number: i64) -> Vec<i64> fails { bs.work.Failure };
+}
+
+pub layer Actions.Live: Actions needs { sql.Db, std.sys.Clock, std.Log, Language, Sources, bs.hooks.Payloads } {
+    fn set_on(who: bs.access.Subject, repository: i64, on: bool) fails { bs.work.Failure } { switch(who, repository, on)? }
+    fn is_on(who: bs.access.Subject, repository: i64) -> bool fails { bs.work.Failure } {
+        let _ = bs.work.allowed(who, repository, .ReadActions)?
+        is_switched_on(repository)?
+    }
+    fn workflows(who: bs.access.Subject, repository: i64) -> Vec<Flow> fails { bs.work.Failure } {
+        let _ = may_read(who, repository)?
+        flows_shown(sql"w.repository_id = $repository AND (w.gone_at IS NULL OR EXISTS (SELECT 1 FROM runs r WHERE r.repository_id = $repository AND r.path = w.path))")?
+    }
+    fn workflow(who: bs.access.Subject, repository: i64, name: str) -> Flow fails { bs.work.Failure } {
+        let _ = may_read(who, repository)?
+        flow_named(repository, name)?
+    }
+    fn set_workflow_on(who: bs.access.Subject, repository: i64, name: str, on: bool) fails { bs.work.Failure } {
+        bs.work.write({ tx => provide { sql.InTx(tx) } {
+            let _ = may_approve(who, repository)?
+            let f = flow_named(repository, name)?
+            let _ = bs.work.run(sql"UPDATE workflows SET is_on = $on, updated_at = ${bs.db.now()} WHERE id = ${f.id} AND is_on <> $on")?
+        } })?
+    }
+    fn start(who: bs.access.Subject, repository: i64, s: Start) -> i64 fails { bs.work.Failure } { start_by_hand(who, repository, s)? }
+    fn runs(who: bs.access.Subject, repository: i64, f: Filter, page: bs.db.Page) -> bs.db.Listed<RunShown> fails { bs.work.Failure } {
+        let _ = may_read(who, repository)?
+        list_runs(repository, f, page)?
+    }
+    fn run(who: bs.access.Subject, repository: i64, number: i64) -> RunShown fails { bs.work.Failure } {
+        let _ = may_read(who, repository)?
+        let found = shown_where(sql"repository_id = $repository AND number = $number", 1, 0)?
+        if found.is_empty() { fail bs.work.Failure.NotFound }
+        found[0].clone()
+    }
+    fn jobs(who: bs.access.Subject, repository: i64, number: i64, attempt: i64) -> Vec<JobShown> fails { bs.work.Failure } {
+        let _ = may_read(who, repository)?
+        let r = run_numbered(repository, number)?
+        jobs_shown(sql"j.run_id = ${r.id} AND j.attempt = ${if attempt > 0 { attempt } else { r.attempt }}")?
+    }
+    fn job(who: bs.access.Subject, repository: i64, number: i64, attempt: i64, place: i64) -> JobShown fails { bs.work.Failure } {
+        let _ = may_read(who, repository)?
+        job_placed(run_numbered(repository, number)?, attempt, place)?
+    }
+    fn steps(who: bs.access.Subject, repository: i64, number: i64, attempt: i64, place: i64) -> Vec<Step> fails { bs.work.Failure } {
+        let _ = may_read(who, repository)?
+        let j = job_placed(run_numbered(repository, number)?, attempt, place)?
+        bs.work.all<Step>(sql"SELECT number, name, state, result, started_at, finished_at, first_line, lines FROM steps WHERE job_id = ${j.log_of} ORDER BY number")?
+    }
+    fn annotations(who: bs.access.Subject, repository: i64, number: i64, attempt: i64, place: i64) -> Vec<Annotation> fails { bs.work.Failure } {
+        let _ = may_read(who, repository)?
+        let j = job_placed(run_numbered(repository, number)?, attempt, place)?
+        bs.work.all<Annotation>(sql"SELECT step, level, title, message, path, line FROM annotations WHERE job_id = ${j.log_of} ORDER BY id")?
+    }
+    fn cancel(who: bs.access.Subject, repository: i64, number: i64) fails { bs.work.Failure } {
+        bs.work.write({ tx => provide { sql.InTx(tx) } {
+            let _ = may_change(who, repository)?
+            let r = run_numbered(repository, number)?
+            if r.state == "done" { fail bs.work.Failure.Conflict(.RunDone) }
+            cancel_run(r, "")?
+        } })?
+    }
+    fn cancel_job(who: bs.access.Subject, repository: i64, number: i64, place: i64) fails { bs.work.Failure } {
+        bs.work.write({ tx => provide { sql.InTx(tx) } {
+            let _ = may_change(who, repository)?
+            let r = run_numbered(repository, number)?
+            let j = load_job(job_placed(r, 0, place)?.id)? ?? fail bs.work.Failure.NotFound
+            if is_over(j) { fail bs.work.Failure.Conflict(.JobDone) }
+            cancel_job(r, j, "")?
+        } })?
+    }
+    fn again(who: bs.access.Subject, repository: i64, number: i64, what: Again) fails { bs.work.Failure } { run_again(who, repository, number, what)? }
+    fn approve(who: bs.access.Subject, repository: i64, number: i64, commit: str, trust: bool) fails { bs.work.Failure } { approve_run(who, repository, number, commit, trust)? }
+    fn trusted(who: bs.access.Subject, repository: i64) -> Vec<i64> fails { bs.work.Failure } {
+        let _ = may_approve(who, repository)?
+        bs.work.ids(sql"SELECT account_id AS id FROM action_trust WHERE repository_id = $repository ORDER BY created_at, account_id")?
+    }
+    fn set_trust(who: bs.access.Subject, repository: i64, account: i64, on: bool) fails { bs.work.Failure } {
+        bs.work.write({ tx => provide { sql.InTx(tx) } {
+            let _ = may_approve(who, repository)?
+            if on { give_trust(repository, account, bs.work.doer(who)?)? } else {
+                let _ = bs.work.run(sql"DELETE FROM action_trust WHERE repository_id = $repository AND account_id = $account")?
+            }
+        } })?
+    }
+    fn delete(who: bs.access.Subject, repository: i64, number: i64) -> Vec<i64> fails { bs.work.Failure } {
+        bs.work.write({ tx => provide { sql.InTx(tx) } {
+            let _ = may_approve(who, repository)?
+            let r = run_numbered(repository, number)?
+            if r.state != "done" { fail bs.work.Failure.Conflict(.RunNotDone) }
+            let jobs = bs.work.ids(sql"SELECT id FROM jobs WHERE run_id = ${r.id} ORDER BY id")?
+            let _ = bs.work.run(sql"DELETE FROM runs WHERE id = ${r.id}")?
+            bs.work.tell("run.deleted", repository, who.account_id(), std.json.encode(ToldRun { run: r.id, number, state: "deleted", result: "" }))?
+            jobs
+        } })?
+    }
+}
+
+@derive(std.Json)
+priv struct Switched { changed: Vec<str>, has_actions: bool }
+
+priv fn switch(who: bs.access.Subject, repository: i64, on: bool) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    bs.work.write({ tx => provide { sql.InTx(tx) } {
+        let _ = bs.work.allowed(who, repository, .AdminRepository)?
+        if is_switched_on(repository)? == on { return }
+        let last = bs.events.newest() catch { e => fail bs.work.Failure.Database(e) }
+        let _ = bs.work.run(sql"UPDATE repositories SET has_actions = $on, actions_since = CASE WHEN $on THEN $last ELSE actions_since END, updated_at = ${bs.db.now()} WHERE id = $repository")?
+        if !on {
+            stop_all(repository, "switched-off")?
+            let _ = bs.work.run(sql"UPDATE action_schedules SET next_at = NULL WHERE workflow_id IN (SELECT id FROM workflows WHERE repository_id = $repository)")?
+        }
+        // The follower reads the workflows of the default branch when it hears of this.
+        bs.work.tell("settings.changed", repository, who.account_id(), std.json.encode(Switched { changed: ["has_actions"], has_actions: on }))?
+    } })?
+}
+
+priv fn give_trust(repository: i64, account: i64, by: i64) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    if account == bs.access.ACTIONS || bs.work.number(sql"SELECT count(*) FROM accounts WHERE id = $account AND deleted_at IS NULL")? == 0 { fail bs.work.Failure.NotFound }
+    let _ = bs.work.run(sql"INSERT INTO action_trust (repository_id, account_id, trusted_by, created_at) VALUES ($repository, $account, $by, ${bs.db.now()})
+        ON CONFLICT (repository_id, account_id) DO NOTHING")?
+}
+
+priv fn approve_run(who: bs.access.Subject, repository: i64, number: i64, commit: str, trust: bool) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    bs.work.write({ tx => provide { sql.InTx(tx) } {
+        let _ = may_approve(who, repository)?
+        let by = bs.work.doer(who)?
+        let r = run_numbered(repository, number)?
+        if r.state == "done" || r.approved_at is .Some(_) { fail bs.work.Failure.Conflict(.RunNotWaiting) }
+        if r.commit_id != commit { fail bs.work.Failure.Conflict(.RunOtherCommit) }
+        if is_full(repository, true)? { fail bs.work.Failure.Conflict(.TooManyRuns { most: MOST_OPEN }) }
+        if trust && r.actor_id is .Some(actor) { give_trust(repository, actor, by)? }
+        let _ = bs.work.run(sql"UPDATE runs SET approved_at = ${bs.db.now()}, approved_by = $by, state = 'waiting', version = version + 1 WHERE id = ${r.id}")?
+        tell_of_run("run.changed", r, "waiting", "")?
+        ask_to_advance(r.id)?
+    } })?
+}
+
+// Starting by hand
+
+@derive(sql.Row, Copy)
+priv struct Cause { run_id: i64, depth: i64 }
+
+priv fn start_by_hand(who: bs.access.Subject, repository: i64, s: Start) -> i64 needs { sql.Db, std.sys.Clock, std.Log, Language, Sources, bs.hooks.Payloads } fails { bs.work.Failure } {
+    let place_ = may_change(who, repository)?
+    let by = bs.work.doer(who)?
+    let cause: Option<Cause> = .None
+    if s.from_job is .Some(job) {
+        cause = bs.work.first<Cause>(sql"SELECT j.run_id, r.depth FROM jobs j JOIN runs r ON r.id = j.run_id WHERE j.id = $job AND j.repository_id = $repository AND j.state = 'running'")?
+        if cause is .None { fail bs.work.Failure.Refused(.Permission) }
+    } else if by == bs.access.ACTIONS { fail bs.work.Failure.Refused(.Permission) }
+    let depth = if cause is .Some(c) { c.depth + 1 } else { 0 }
+    if depth > MOST_DEPTH { fail bs.work.Failure.Forbidden(.RunsTooDeep { most: MOST_DEPTH }) }
+    let f = flow_named(repository, s.workflow)?
+    if !f.is_on { fail bs.work.Failure.Conflict(.WorkflowOff) }
+    let at = Sources.resolve(repository, if s.ref == "" { "refs/heads/${place_.default_branch}" } else { s.ref })? ?? fail bs.work.Failure.Bad(.NoRunPlace)
+    if at.ref == "" { fail bs.work.Failure.Bad(.NoRunPlace) }
+    let found = Sources.file(repository, at.commit, f.path)? ?? fail bs.work.Failure.Conflict(.NoWorkflow)
+    let w = parsed(found) catch { m => fail bs.work.Failure.Bad(.WorkflowBroken { reason: bs.system.shortened(in_line(m), 500) }) }
+    let t = trigger_of(w, "workflow_dispatch") ?? fail bs.work.Failure.Bad(.NotByHand)
+    let size: u64 = 0
+    for i in s.inputs { size += i.0.len() + i.1.len() }
+    if size > MOST_INPUTS { fail bs.work.Failure.Bad(.BadRunInput { name: "" }) }
+    let given: workflow.Value = .Map([(i.0.clone(), text(i.1)) for i in s.inputs])
+    let inputs = inputs_of(t.inputs, given) catch { e => fail bs.work.Failure.Bad(.BadRunInput { name: bs.system.shortened(e.name, 100) }) }
+    // `github.event.inputs` has texts only, and `inputs` the kinds that were declared.
+    let words: Vec<(str, workflow.Value)> = []
+    if inputs is .Map(fields) { for i in fields { words.push((i.0.clone(), text(plain(i.1)))) } }
+    let fields: Vec<(str, workflow.Value)> = [("inputs", .Map(words)), ("ref", text(at.ref)), ("workflow", text(f.path))]
+    for a in surroundings(repository, .Some(by))? { fields.push(a.clone()) }
+    let n = NewRun {
+        repository, path: f.path.clone(), name: if w.name.trim() == "" { f.path.clone() } else { w.name.clone() }, title: "", content: found.content.clone(), workflow_commit: at.commit.clone(),
+        event: "workflow_dispatch", payload: Language.to_json(.Map(fields)), inputs: Language.to_json(inputs), commit: at.commit.clone(), ref: at.ref.clone(),
+        status_commit: at.commit.clone(), actor: .Some(by), caused_by: if cause is .Some(c) { .Some(c.run_id) } else { .None }, depth,
+    }
+    bs.work.write({ tx => provide { sql.InTx(tx) } {
+        let _ = may_change(who, repository)?
+        let id = add_run(n)? ?? fail bs.work.Failure.Conflict(.TooManyRuns { most: MOST_OPEN })
+        bs.work.number(sql"SELECT number FROM runs WHERE id = $id")?
+    } })?
+}
+
+// Running again
+
+priv fn run_again(who: bs.access.Subject, repository: i64, number: i64, what: Again) needs { sql.Db, std.sys.Clock, Language } fails { bs.work.Failure } {
+    let _ = may_approve(who, repository)?
+    let first = run_numbered(repository, number)?
+    // Reading it takes time, so it is not done while others wait to write. It never changes.
+    let seeds_: Vec<Seed> = match try Language.parse(first.content, first.path) {
+        .Ok(w) => seeds(first, w, family_of(.None)),
+        .Err(_) => [],
+    }
+    bs.work.write({ tx => provide { sql.InTx(tx) } {
+        let _ = may_approve(who, repository)?
+        let r = run_numbered(repository, number)?
+        if r.state != "done" { fail bs.work.Failure.Conflict(.RunNotDone) }
+        // One that nobody ever let begin has nothing to do again.
+        if r.approved_at is .None { fail bs.work.Failure.Conflict(.RunNotWaiting) }
+        if is_full(repository, true)? { fail bs.work.Failure.Conflict(.TooManyRuns { most: MOST_OPEN }) }
+        let old = load_jobs(r.id, r.attempt)?
+        let _ = bs.work.run(sql"UPDATE runs SET attempt = attempt + 1, state = 'waiting', result = NULL, mistake = '', started_at = NULL, finished_at = NULL, is_admitted = 0,
+            version = version + 1 WHERE id = ${r.id}")?
+        let now_ = load_run(r.id)? ?? fail bs.work.Failure.NotFound
+        if old.is_empty() {
+            // It never got as far as having jobs.
+            let _ = bs.work.run(sql"DELETE FROM run_files WHERE run_id = ${r.id}")?
+            let _ = bs.work.run(sql"UPDATE runs SET is_prepared = 0, concurrency = '' WHERE id = ${r.id}")?
+        } else {
+            let (keep, partly) = kept_of(old, what)?
+            for s in seeds_ {
+                let rows = [j.clone() for j in old if j.parent is .None && j.key == s.key]
+                if keep.contains(s.key) { for j in rows { copy_row(now_, j, .None)? } } else if partly.contains(s.key) {
+                    for j in rows { if outcome_of(j) is .Success && !(what is .One { place } && place == j.place) { copy_row(now_, j, .None)? } else { renew(now_, j)? } }
+                } else if !sow(now_, [s.clone()], .None)? { fail bs.work.Failure.Conflict(.Failed) }
+            }
+        }
+        for c in bs.work.all<Context>(sql"SELECT DISTINCT context FROM jobs WHERE run_id = ${r.id} AND context <> ''")? { tell_context(now_, c.context)? }
+        tell_of_run("run.changed", r, "waiting", "")?
+        ask_to_advance(r.id)?
+    } })?
+}
+
+@derive(sql.Row)
+priv struct Context { context: str }
+
+/// The keys that stay as they are, and those of which only some entries of the matrix are run again.
+priv fn kept_of(old: [Row], what: Again) -> (Vec<str>, Vec<str>) fails { bs.work.Failure } {
+    let top = [j.clone() for j in old if j.parent is .None]
+    if what is .All { return ([], []) }
+    let chosen: Vec<str> = []
+    if what is .One { place } {
+        let .Some(j) = first_where(old, { o => o.place == place }) else { fail bs.work.Failure.NotFound }
+        while j.parent is .Some(id) { j = first_where(old, { o => o.id == id }) ?? break }
+        chosen.push(j.key.clone())
+    } else {
+        for j in top { if (j.result == .Some("failure") || j.result == .Some("cancelled")) && !chosen.contains(j.key) { chosen.push(j.key.clone()) } }
+        if chosen.is_empty() { fail bs.work.Failure.Conflict(.RunDone) }
+    }
+    let whole_: Vec<str> = []
+    loop {
+        let before = whole_.len()
+        for j in top {
+            if whole_.contains(j.key) { continue }
+            let needs_ = std.json.decode<Vec<str>>(j.needs) catch { std.json.Bad { .. } => [] }
+            if needs_.any({ n => chosen.contains(n) || whole_.contains(n) }) { whole_.push(j.key.clone()) }
+        }
+        if whole_.len() == before { break }
+    }
+    let (keep, partly): (Vec<str>, Vec<str>) = ([], [])
+    for j in top {
+        if whole_.contains(j.key) || keep.contains(j.key) || partly.contains(j.key) { continue }
+        if !chosen.contains(j.key) { keep.push(j.key.clone()) } else if (j.entries ?? 1) > 1 && j.calls is .None { partly.push(j.key.clone()) }
+    }
+    (keep, partly)
+}
+
+priv fn first_where(all: [Row], is_it: |Row| -> bool from { is_it }) -> Option<Row> {
+    for j in all { if is_it(j) { return .Some(j.clone()) } }
+    .None
+}
+
+priv fn next_place(r: Run) -> i64 needs { sql.Db } fails { bs.work.Failure } {
+    bs.work.number(sql"SELECT COALESCE(max(place), -1) + 1 FROM jobs WHERE run_id = ${r.id} AND attempt = ${r.attempt}")?
+}
+
+/// A job that is not run again, with everything below it. It keeps its result, and its log is that of the old row.
+priv fn copy_row(r: Run, j: Row, parent: Option<i64>) needs { sql.Db } fails { bs.work.Failure } {
+    let id = bs.work.insert(sql"INSERT INTO jobs (run_id, repository_id, owner_id, attempt, place, key, entry, entries, parent, calls, inputs, same_as, name, needs, labels, matrix, state, result,
+            is_met, may_fail, fail_fast, max_parallel, is_forgiven, reason, context, may_write, permissions, timeout_ms, outputs, ready_at, claimed_at, started_at, finished_at)
+        SELECT run_id, repository_id, owner_id, ${r.attempt}, ${next_place(r)?}, key, entry, entries, $parent, calls, inputs, COALESCE(same_as, id), name, needs, labels, matrix, state, result,
+            is_met, may_fail, fail_fast, max_parallel, is_forgiven, reason, context, may_write, permissions, timeout_ms, outputs, ready_at, claimed_at, started_at, finished_at
+        FROM jobs WHERE id = ${j.id} RETURNING id")?
+    for child_ in rows_where(sql"parent = ${j.id}")? { copy_row(r, child_, .Some(id))? }
+}
+
+/// One entry of a matrix that runs again. What it needs is as it was, so everything about it is known.
+priv fn renew(r: Run, j: Row) needs { sql.Db } fails { bs.work.Failure } {
+    let _ = bs.work.run(sql"INSERT INTO jobs (run_id, repository_id, owner_id, attempt, place, key, entry, entries, name, needs, labels, matrix, state, is_met, may_fail, fail_fast, max_parallel,
+            concurrency, cancels, context, may_write, permissions, timeout_ms)
+        SELECT run_id, repository_id, owner_id, ${r.attempt}, ${next_place(r)?}, key, entry, entries, name, needs, labels, matrix, 'blocked', 1, may_fail, fail_fast, max_parallel,
+            concurrency, cancels, context, may_write, permissions, timeout_ms FROM jobs WHERE id = ${j.id}")?
+}

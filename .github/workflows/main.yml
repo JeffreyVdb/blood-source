@@ -111,7 +111,7 @@ jobs:
     env:
       BLOOD_SOURCE_TEST_PROGRAMS: ${{ github.workspace }}/build/helpers/test_programs
       EXTERNAL_SUITES: >-
-        git crash merges limits
+        git crash merges limits runs
         hooks tasks repositories whole
         board activity issues references clients signin forks accounts server protection repos scripts reviews agents actions templates cli answers setup install
     steps:

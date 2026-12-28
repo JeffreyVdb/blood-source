@@ -64,8 +64,8 @@ pub fn job(repository: i64, may_write: bool, permissions: str) -> (i64, str) nee
     let run = bs.db.insert(sql"INSERT INTO runs(repository_id, number, path, name, title, content, workflow_commit, event, payload, commit_id, ref, is_outside, state, created_at)
         SELECT $repository, 1 + (SELECT count(*) FROM runs WHERE repository_id = $repository), 'w.yml', 'w', 't', '', '', 'push', '{}', '', 'refs/heads/main', 0, 'running', $now
         RETURNING id", .NameTaken)?
-    let id = bs.db.insert(sql"INSERT INTO jobs(run_id, repository_id, owner_id, attempt, key, name, state, claim, token_hash, may_write, permissions, timeout_ms)
-        SELECT $run, id, owner_id, 1, 'build', 'build', 'running', ${"claim-$run"}, ${bs.secrets.stored(secret)}, $may_write, $permissions, 1000
+    let id = bs.db.insert(sql"INSERT INTO jobs(run_id, repository_id, owner_id, attempt, place, key, name, state, claim, token_hash, may_write, permissions, timeout_ms)
+        SELECT $run, id, owner_id, 1, 0, 'build', 'build', 'running', ${"claim-$run"}, ${bs.secrets.stored(secret)}, $may_write, $permissions, 1000
         FROM repositories WHERE id = $repository RETURNING id", .NameTaken)?
     (id, secret)
 }

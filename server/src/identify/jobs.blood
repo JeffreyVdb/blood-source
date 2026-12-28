@@ -24,12 +24,13 @@ pub fn job_with(secret: str) -> Option<JobToken> needs { sql.Db, bs.secrets.Secr
     if row is .Some(j) { .Some(JobToken { job: j.id, repository: j.repository_id }) } else { .None }
 }
 
-/// What the job may do now. `None` unless it is running, and its repository is there and has Actions. A run that came
+/// What the job may do now. `None` unless it is running on a runner that was not removed, and its repository is there and has Actions. A run that came
 /// from outside never writes, whatever the row of the job says.
 priv fn running(which: sql.Query) -> Option<bs.access.Credential> needs { sql.Db } fails { bs.accounts.Problem } {
     let row = bs.db.first<RightsRow>(sql"SELECT j.id, j.repository_id, (j.may_write = 1 AND n.is_outside = 0) AS may_write, j.permissions
         FROM jobs j JOIN runs n ON n.id = j.run_id JOIN repositories r ON r.id = j.repository_id
-        WHERE $which AND j.state = 'running' AND r.deleted_at IS NULL AND r.has_actions = 1")?
+        WHERE $which AND j.state = 'running' AND r.deleted_at IS NULL AND r.has_actions = 1
+            AND NOT EXISTS (SELECT 1 FROM runners m WHERE m.id = j.runner_id AND m.deleted_at IS NOT NULL)")?
     let .Some(j) = row else { return .None }
     .Some(.Job { id: j.id, repository: j.repository_id, rights: bs.access.job_rights(j.may_write, j.permissions) })
 }

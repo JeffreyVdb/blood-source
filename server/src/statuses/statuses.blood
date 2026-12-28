@@ -78,10 +78,6 @@ priv fn is_web_address(url: str) -> bool {
     url.byte(start) != '/'
 }
 
-/// Whether a check is called as the server calls those of its own runs: `<workflow> / <job> (<event>)`. A job reports
-/// under another name, so that none can say of another one that it passed.
-priv fn is_of_run(context: str) -> bool { context.ends_with(")") && context.contains(" / ") && context.contains(" (") }
-
 priv fn has_control(text: str) -> bool {
     for i in 0..text.len() { if text.byte(i) < ' ' || text.byte(i) == 127 { return true } }
     false
@@ -95,12 +91,12 @@ priv fn add_status(who: bs.access.Subject, repository: i64, commit: str, new: Ne
         let _ = bs.work.allowed(who, repository, .WriteStatuses)?
         let by = bs.work.doer(who)?
         let context = if new.context.trim() == "" { NO_CONTEXT.clone() } else { new.context.trim().clone() }
-        if who.job() is .Some(_) && is_of_run(context) { fail bs.work.Failure.Refused(.Permission) }
         if !is_state(new.state) { fail bs.work.Failure.Bad(.BadCheckState) }
         if context.len() > MOST_CONTEXT || has_control(context) { fail bs.work.Failure.Bad(.BadCheckName { most: MOST_CONTEXT }) }
         if new.description.len() > MOST_DESCRIPTION { fail bs.work.Failure.Bad(.LongText { field: .Description, most: MOST_DESCRIPTION }) }
         if new.target_url != "" && !is_web_address(new.target_url) { fail bs.work.Failure.Bad(.BadCheckAddress { most: MOST_URL }) }
         let own = bs.work.number(sql"SELECT count(*) FROM commit_statuses WHERE repository_id = $repository AND commit_id = $commit AND context = $context")?
+        if is_of_server(repository, commit, context)? { fail bs.work.Failure.Forbidden(.CheckOfServer) }
         if own == 0 {
             let others = bs.work.number(sql"SELECT count(DISTINCT context) FROM commit_statuses WHERE repository_id = $repository AND commit_id = $commit")?
             if others >= MOST_CONTEXTS { fail bs.work.Failure.Bad(.TooManyChecks { most: MOST_CONTEXTS.to_u64() }) }
@@ -108,17 +104,41 @@ priv fn add_status(who: bs.access.Subject, repository: i64, commit: str, new: Ne
         let at = std.sys.Clock.wall().ns / 1_000_000
         let id = bs.work.insert(sql"INSERT INTO commit_statuses (repository_id, commit_id, context, state, description, target_url, creator_id, created_at)
             VALUES ($repository, $commit, $context, ${new.state}, ${new.description}, ${new.target_url}, $by, $at) RETURNING id")?
-        if own >= KEPT {
-            let _ = bs.work.run(sql"DELETE FROM commit_statuses WHERE repository_id = $repository AND commit_id = $commit AND context = $context
-                AND id <= (SELECT id FROM commit_statuses WHERE repository_id = $repository AND commit_id = $commit AND context = $context
-                    ORDER BY id DESC LIMIT 1 OFFSET $KEPT)")?
-        }
+        if own >= KEPT { drop_old(repository, commit, context)? }
         bs.work.tell("status.created", repository, .Some(by), std.json.encode(Told { commit: commit.clone(), context: context.clone(), state: new.state.clone() }))?
         Status {
             id, context, state: new.state.clone(), description: new.description.clone(), target_url: new.target_url.clone(),
             creator_id: .Some(by), created_at: at,
         }
     } })?
+}
+
+priv fn drop_old(repository: i64, commit: str, context: str) needs { sql.Db } fails { bs.work.Failure } {
+    let _ = bs.work.run(sql"DELETE FROM commit_statuses WHERE repository_id = $repository AND commit_id = $commit AND context = $context
+        AND id <= (SELECT id FROM commit_statuses WHERE repository_id = $repository AND commit_id = $commit AND context = $context
+            ORDER BY id DESC LIMIT 1 OFFSET $KEPT)")?
+}
+
+/// Whether this server reported it itself, about one of its own runs. Then nobody else may: a job could say of another one
+/// that it passed. An account that is deleted keeps its row, so only the server has none, and only
+/// it can name a path instead of a whole address.
+priv fn is_of_server(repository: i64, commit: str, context: str) -> bool needs { sql.Db } fails { bs.work.Failure } {
+    bs.work.number(sql"SELECT EXISTS (SELECT 1 FROM commit_statuses WHERE repository_id = $repository AND commit_id = $commit AND context = $context
+        AND creator_id IS NULL AND target_url LIKE '/%')")? > 0
+}
+
+/// Reports in the name of the server, in the transaction of the change that it is about. Nobody is asked for a right, and what
+/// was said already is not said again. `target_url` can be a path of this server. The caller sees to the lengths.
+pub fn report(repository: i64, commit: str, new: New) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let context = new.context.clone()
+    let same = bs.work.number(sql"SELECT count(*) FROM (SELECT * FROM commit_statuses WHERE repository_id = $repository AND commit_id = $commit
+        AND context = $context ORDER BY id DESC LIMIT 1) WHERE creator_id IS NULL AND state = ${new.state} AND description = ${new.description}
+        AND target_url = ${new.target_url}")?
+    if same > 0 { return }
+    let _ = bs.work.run(sql"INSERT INTO commit_statuses (repository_id, commit_id, context, state, description, target_url, creator_id, created_at)
+        VALUES ($repository, $commit, $context, ${new.state}, ${new.description}, ${new.target_url}, NULL, ${bs.db.now()})")?
+    drop_old(repository, commit, context)?
+    bs.work.tell("status.created", repository, .None, std.json.encode(Told { commit: commit.clone(), context, state: new.state.clone() }))?
 }
 
 priv fn list_statuses(who: bs.access.Subject, repository: i64, commit: str, state: str, order: Order, page: bs.db.Page) -> bs.db.Listed<Status> needs { sql.Db } fails { bs.work.Failure } {

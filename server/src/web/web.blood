@@ -96,11 +96,11 @@ pub bundle Services = {
     // Merge requests
     bs.merges.Merges,
     // Actions
-    bs.values.Values, bs.runners.Runners, bs.actions.Actions, bs.runs.Runs, bs.runs.Desk,
+    bs.values.Values, bs.runners.Runners, bs.actions.Actions, bs.runs.Runs, bs.runs.Desk, bs.runs.Waiting,
 }
 
 /// What exists once for the whole server, because all its threads and ways in have to share it.
-pub bundle Shared = { std.sys.Fs, bs.vcs.VersionControl, bs.repositories.Locks, bs.pushes.Underway, bs.browse.Cache, bs.browse.Answers, Large, bs.setup.Door }
+pub bundle Shared = { std.sys.Fs, bs.vcs.VersionControl, bs.repositories.Locks, bs.pushes.Underway, bs.browse.Cache, bs.browse.Answers, Large, bs.setup.Door, bs.runs.Waiting }
 
 /// What the web server has to know of the settings.
 pub struct Setup {
@@ -285,7 +285,7 @@ priv fn is_api(path: str) -> bool { path == "/api" || path.starts_with("/api/") 
 /// gives handlers their services.
 pub layer Site(db: bs.store.Handle, setup: Setup): httpd.Site needs {
     httpd.Io, csqlite.Sys, bs.assets.Packed, std.Log, std.sys.Random, std.sys.Clock, bs.secrets.Secrets, bs.oidc.Provider, Shared, bs.ops.Disk,
-    bs.secrets.Vault, bs.hooks.Wire, bs.hooks.Payloads,
+    bs.secrets.Vault, bs.hooks.Wire, bs.hooks.Payloads, bs.vcs.Engine, bs.store.Bell,
 } {
     let stop_told: std.sync.Shared<std.sync.Atomic<u32>> = new_flag()
     let url_told: std.sync.Shared<std.sync.Atomic<u32>> = new_flag()
@@ -326,7 +326,8 @@ pub layer Site(db: bs.store.Handle, setup: Setup): httpd.Site needs {
             // Merge requests
             bs.merges.Merges.Live,
             // Actions
-            bs.values.Values.Live, bs.runners.Runners.Live, bs.actions.Actions.Live, bs.runs.Runs.Live, bs.runs.Desk.Live,
+            bs.values.Values.Live, bs.runners.Runners.Live, bs.actions.Language.Real, bs.actions.Sources.InGit(db, bs.store.Layout.new(setup.data)), bs.actions.Site.Of(setup),
+            bs.actions.Actions.Live, bs.runs.Runs.Live, bs.runs.Desk.Live,
         } {
             let failed = try answer(mut call)
             if failed is .Err(e) { reply_failure(mut call, e)? }

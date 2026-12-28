@@ -1,0 +1,82 @@
+/// What nobody can have more of.
+namespace bs.actions
+
+/// `n` jobs with a matrix of 200 each.
+priv fn wide(n: i64) -> str {
+    let numbers = std.text.join(["$i" for i in 0..200], ",")
+    let out = "on: push\njobs:\n"
+    for i in 0..n { out.push("  j$i:\n    runs-on: linux\n    strategy: {matrix: {x: [$numbers]}}\n    steps: [{run: x}]\n") }
+    out
+}
+
+test "a run has at most 512 jobs, also when they come one matrix after the other" {
+    provide { Props, csqlite.Open("", .{ access: .Memory }) } {
+        provide { Shelf(stock(wide(3))) } {
+            let run = begun(furnish()?)?
+            assert bs.work.number(sql"SELECT count(*) FROM jobs WHERE run_id = $run")? == 401
+            assert bs.work.number(sql"SELECT count(*) FROM jobs WHERE run_id = $run AND result = 'failure' AND reason LIKE '%more than 512 jobs%'")? == 1
+        }
+    }
+}
+
+/// A workflow that calls `next`.
+priv fn calling(next: str) -> str { "on: [push, workflow_call]\njobs: {j: {uses: ./.forgejo/workflows/$next.yml}}\n" }
+
+test "workflows call each other at most four deep" {
+    provide { Props, csqlite.Open("", .{ access: .Memory }) } {
+        let s = stock(calling("w1"))
+        for i in 1..6 { s.files.push((ONE.clone(), ".forgejo/workflows/w$i.yml", calling("w${i + 1}").replace("[push, workflow_call]", "workflow_call"))) }
+        // One that calls itself ends in the same way.
+        s.files.push((TWO.clone(), FILE.clone(), calling("ci")))
+        provide { Shelf(s) } {
+            let c = furnish()?
+            for commit in [ONE, TWO] {
+                take_event(pushed(c.repository, .Some(c.ann), commit)?)?
+                drive()?
+                let run = bs.work.number(sql"SELECT max(id) FROM runs")?
+                assert state_of(run)? == "failure" && shown(run)?.contains("at most 4 deep")
+                assert bs.work.number(sql"SELECT count(*) FROM run_files WHERE run_id = $run")? == 5
+            }
+        }
+    }
+}
+
+test "strangers fill only their own places, and a merge waits for runs that nobody approved" {
+    provide { Props, csqlite.Open("", .{ access: .Memory }) } {
+        provide { Shelf(stock(ALONE)), Untiring, Silent } {
+            let c = furnish()?
+            let one = NewRun {
+                repository: c.repository, path: FILE.clone(), name: "CI", title: "", content: ALONE.clone(), workflow_commit: ONE.clone(), event: "issues", commit: ONE.clone(),
+                ref: MAIN.clone(), status_commit: ONE.clone(), actor: .Some(c.eve), is_approved: false,
+            }
+            let _ = add_run(one)?
+            drive()?
+            assert open_runs(c.repository, ONE)? == 1 && open_runs(c.repository, TWO)? == 0
+            // It has no job before somebody agrees.
+            let r = add_runner("", 0, "[\"linux\"]")?
+            assert claimed(r, "1")? is .None && !wait_for_job(r, 0)?
+            provide { Actions.Live } { Actions.approve(who(c.bob)?, c.repository, 1, ONE, false)? }
+            drive()?
+            assert wait_for_job(r, 60_000)? && work_off(r, "2", .Success, "{}")? == "a" && open_runs(c.repository, ONE)? == 0
+            // Nothing is said twice.
+            let n = bs.work.number(sql"SELECT count(*) FROM commit_statuses")?
+            let last = bs.statuses.New { context: "CI / a (issues)", state: "pending", description: "x", target_url: "/y" }
+            for _ in 0..3 { bs.statuses.report(c.repository, ONE, last)? }
+            assert bs.work.number(sql"SELECT count(*) FROM commit_statuses")? == n + 1
+        }
+    }
+}
+
+test "jobs of one group take turns, also over two runs" {
+    provide { Props, csqlite.Open("", .{ access: .Memory }) } {
+        provide { Shelf(stock("on: workflow_dispatch\njobs:\n  a:\n    runs-on: linux\n    concurrency: {group: one, cancel-in-progress: false}\n    steps: [{run: x}]\n")), Actions.Live } {
+            let c = furnish()?
+            refresh(c.repository)?
+            for _ in 0..2 { let _ = Actions.start(who(c.bob)?, c.repository, Start { workflow: "ci.yml" })? }
+            drive()?
+            assert shown(1)? == "a waiting" && shown(2)? == "a blocked"
+            let r = add_runner("", 0, "[\"linux\"]")?
+            assert work_off(r, "1", .Failure, "{}")? == "a" && state_of(1)? == "failure" && shown(2)? == "a waiting"
+        }
+    }
+}

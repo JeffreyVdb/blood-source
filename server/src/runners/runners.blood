@@ -179,9 +179,9 @@ pub layer Runners.Live: Runners needs { sql.Db, std.sys.Clock, bs.secrets.Secret
             require_managing(who, home)?
             let r = load(home, id)?
             let _ = bs.work.run(sql"UPDATE runners SET deleted_at = ${bs.db.now()} WHERE id = ${r.id}")?
-            bs.actions.runner_gone(r.id)?
             tell(who, home, r.id)?
         } })?
+        bs.actions.runner_gone(id)?
     }
     fn make_code(who: bs.access.Subject, home: Home) -> NewCode fails { bs.work.Failure } {
         bs.work.write({ tx => provide { sql.InTx(tx) } { make_code_in(who, home)? } })?

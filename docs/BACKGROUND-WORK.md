@@ -63,7 +63,7 @@ bs.tasks.add(bs.tasks.WEBHOOK, "$delivery", bs.db.now())?
 
 ## The bell
 
-`bs.store.Bell` wakes threads that wait for work. Nobody has to remember to ring it: the one connection that writes notices which tables a transaction changes (`tasks`, `events`, `commit_count_work`), and rings after the commit, when it holds no lock any more. What was rolled back is no news. Whoever waits asks `heard` before looking for work, so that nothing slips through between looking and sleeping. A new table is a line in `server/src/store/bell.blood`.
+`bs.store.Bell` wakes threads that wait for work. Nobody has to remember to ring it: the one connection that writes notices which tables a transaction changes (`tasks`, `events`, `commit_count_work`, `job_news`), and rings after the commit, when it holds no lock any more. What was rolled back is no news. Whoever waits asks `heard` before looking for work, so that nothing slips through between looking and sleeping. A new table is a line in `server/src/store/bell.blood`.
 
 ## Lanes
 
@@ -83,6 +83,7 @@ A change that needs work adds the task itself. Where that would tie the code of 
 
 - `bs.hooks.follow_events` makes deliveries of events.
 - `bs.merges.follow_events` asks for `merge.follow` when something happens in a repository with merge requests. That brings them up to date, and asks for `merge.auto` for those that are to merge by themselves. Each merge also asks for `merge.follow` a quarter of a minute later, in the transaction that announces it, so one that a full disk cut short gets finished. `merge.hold` comes after each start, and `merge.sweep` every five minutes looks for what was missed.
+- `bs.actions.follow_events` starts workflows: it writes the runs itself, and `actions.advance` for each takes it further. `actions.due` starts one whose schedule says so. `actions.deadlines` looks every minute for jobs whose runner is silent or that take too long, for what waited more than seven days, and for steps that got lost. An event that fails for five minutes is left out, with an error in the log, so that one damaged repository does not stop all others.
 - `bs.references.follow_pushes` reads commits, and `bs.activity.follow_repositories` counts them. Both write in the transaction that moves their place, and need no tasks.
 
 ## Schedules

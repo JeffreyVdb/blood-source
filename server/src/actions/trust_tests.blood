@@ -1,0 +1,162 @@
+/// Who may start what, on a real database.
+namespace bs.actions
+
+priv const PULL: str = "name: CI
+on: [pull_request, pull_request_target, issue_comment]
+jobs:
+  a:
+    runs-on: linux
+    steps: [{run: x}]
+"
+
+/// A merge request by `author` from the repository `head`, whose newest version `pusher` pushed.
+priv fn propose(c: Cast, number: i64, author: i64, head: i64, pusher: i64) -> i64 needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let now = bs.db.now()
+    let issue = bs.work.insert(sql"INSERT INTO issues (repository_id, number, is_merge, title, author_id, created_at, updated_at)
+        VALUES (${c.repository}, $number, 1, 'Better', $author, $now, $now) RETURNING id")?
+    let _ = bs.work.run(sql"INSERT INTO merge_requests (issue_id, base_branch, head_repository_id, head_branch, merge_base, head_commit, head_version)
+        VALUES ($issue, 'main', $head, 'better', $ONE, $FORK, 2)")?
+    let _ = bs.work.run(sql"INSERT INTO timeline (issue_id, kind, actor_id, created_at, updated_at) VALUES ($issue, 'pushed', $pusher, $now, $now)")?
+    issue
+}
+
+/// What happens to a merge request, with the issue in the detail as `bs.issues` writes it.
+priv fn pulled(c: Cast, issue: i64, by: Option<i64>, sent: str, action: str) -> Vec<NewRun> needs { Scene } fails { bs.work.Failure } {
+    let detail = "{\"issue\":$issue}"
+    let id = bs.events.record("merge.opened", .Some(c.repository), by, .None, detail) catch { e => fail bs.work.Failure.Database(e) }
+    let e = bs.events.Event { id, kind: "merge.opened", repository_id: .Some(c.repository), account_id: by, push_id: .None, happened_at: bs.db.now(), detail }
+    let place = place_of(c.repository)? ?? fail bs.work.Failure.NotFound
+    let out: Vec<NewRun> = []
+    let read: Vec<(str, Vec<Read>)> = []
+    for o in occasions_of(e, [bs.hooks.Parcel { event: sent.clone(), ref: .None, payload: "{\"action\":\"$action\"}" }])? { for n in runs_of(e, place, o, mut read)? { out.push(n.clone()) } }
+    out
+}
+
+priv fn in_short(all: [NewRun]) -> str {
+    std.text.join(["${n.event} ${if n.is_outside { "outside" } else { "inside" }} ${if n.is_approved { "free" } else { "waits" }} ${n.commit.clone()[0..1]}${if n.status_commit == "" { "" } else { n.status_commit[0..1] }}" for n in all], ", ")
+}
+
+priv fn with_fork(content: str) -> Stock {
+    let s = stock(content)
+    s.files.push((FORK.clone(), FILE.clone(), content.clone()))
+    s
+}
+
+test "a fork is outside, and waits unless everybody who had a hand in it may write" {
+    provide { Props, csqlite.Open("", .{ access: .Memory }) } {
+        provide { Shelf(with_fork(PULL)) } {
+            let c = furnish()?
+            let fork_ = bs.fixtures.repository(c.eve, "thing", false)?
+            let own = bs.fixtures.repository(c.ann, "copy", false)?
+            // The workflow of the base branch runs for a stranger too, once somebody agreed.
+            assert in_short(pulled(c, propose(c, 1, c.eve, fork_, c.eve)?, .Some(c.eve), "pull_request", "opened")?) == "pull_request outside waits ff, pull_request_target inside waits 1f"
+            // Somebody with the right to write puts a label on it. That is no approval of its code.
+            assert in_short(pulled(c, propose(c, 2, c.eve, fork_, c.eve)?, .Some(c.bob), "pull_request", "opened")?) == "pull_request outside waits ff, pull_request_target inside free 1f"
+            // Proposed by ann, but the last push was that of a stranger.
+            assert in_short(pulled(c, propose(c, 3, c.ann, own, c.eve)?, .Some(c.ann), "pull_request", "opened")?).starts_with("pull_request outside waits")
+            // A fork of the owner is outside too, but nobody has to approve it.
+            assert in_short(pulled(c, propose(c, 4, c.ann, own, c.ann)?, .Some(c.ann), "pull_request", "opened")?).starts_with("pull_request outside free")
+            assert in_short(pulled(c, propose(c, 5, c.bob, c.repository, c.bob)?, .Some(c.bob), "pull_request", "opened")?).starts_with("pull_request inside free")
+            // Comments run what is in the default branch.
+            assert in_short(pulled(c, 1, .Some(c.eve), "pull_request_comment", "created")?) == "issue_comment inside waits 1"
+            // Trusted, and disabled later.
+            let _ = bs.work.run(sql"INSERT INTO action_trust (repository_id, account_id, created_at) VALUES (${c.repository}, ${c.eve}, 1)")?
+            assert in_short(pulled(c, 1, .Some(c.eve), "pull_request", "opened")?).starts_with("pull_request outside free")
+            let _ = bs.work.run(sql"UPDATE accounts SET disabled_at = 1 WHERE id = ${c.eve}")?
+            assert in_short(pulled(c, 1, .Some(c.eve), "pull_request", "opened")?).starts_with("pull_request outside waits")
+        }
+    }
+}
+
+test "what a job does starts nothing" {
+    provide { Props, csqlite.Open("", .{ access: .Memory }) } {
+        provide { Shelf(stock(CHAIN)) } {
+            let c = furnish()?
+            assert runs_for(pushed(c.repository, .Some(bs.access.ACTIONS), ONE)?, c.repository)?.is_empty()
+            assert runs_for(pushed(c.repository, .Some(c.ann), ONE)?, c.repository)?.len() == 1
+            assert !is_known_in(c.repository, bs.access.ACTIONS)?
+        }
+    }
+}
+
+test "words in a commit skip its runs, and filters for paths look at what changed" {
+    provide { Props, csqlite.Open("", .{ access: .Memory }) } {
+        let c = furnish()?
+        let s = stock(CHAIN)
+        s.messages = [(ONE.clone(), "Fix\n\n[skip ci]")]
+        provide { Shelf(s) } { assert runs_for(pushed(c.repository, .Some(c.ann), ONE)?, c.repository)?.is_empty() }
+        let narrow = stock("on: {push: {paths: ['src/**']}}\njobs: {a: {runs-on: x, steps: [{run: x}]}}\n")
+        let e = happened("push", c.repository, .Some(c.ann), "push", "{\"ref\":\"$MAIN\",\"before\":\"$TWO\",\"after\":\"$ONE\"}", "")?
+        for (changed, starts) in [("docs/a", false), ("src/a", true)] {
+            let want: u64 = if starts { 1 } else { 0 }
+            let t = narrow.clone()
+            t.changed = .Some([changed.clone()])
+            provide { Shelf(t) } { assert runs_for(e, c.repository)?.len() == want }
+        }
+        // Nobody knows what changed: better one run too many.
+        provide { Shelf(narrow) } { assert runs_for(e, c.repository)?.len() == 1 }
+    }
+}
+
+/// Adds a run of a stranger that waits. Answers its number.
+priv fn strange(c: Cast, issue: i64) -> i64 needs { Scene } fails { bs.work.Failure } {
+    let all = [n.clone() for n in pulled(c, issue, .Some(c.eve), "pull_request", "opened")? if n.event == "pull_request"]
+    let id = bs.work.write({ tx => provide { sql.InTx(tx) } { add_run(all[0])? } })? ?? fail bs.work.Failure.NotFound
+    bs.work.number(sql"SELECT number FROM runs WHERE id = $id")?
+}
+
+test "a run waits for somebody who may write, and for the commit that they saw" {
+    provide { Props, csqlite.Open("", .{ access: .Memory }) } {
+        provide { Shelf(with_fork(PULL)), Actions.Live } {
+            let c = furnish()?
+            let (bob, eve) = (who(c.bob)?, who(c.eve)?)
+            let fork_ = bs.fixtures.repository(c.eve, "thing", false)?
+            let issue = propose(c, 1, c.eve, fork_, c.eve)?
+            let first = strange(c, issue)?
+            let r = add_runner("", 0, "[\"linux\"]")?
+            drive()?
+            // Nothing is read, nothing waits for a runner, and no merge happens by itself.
+            assert shown(1)? == "" && state_of(1)? == "blocked" && claimed(r, "1")? is .None && open_runs(c.repository, FORK)? == 1
+            assert checks(FORK)? == "CI (pull_request) pending"
+            // The next push is another run and asks again. The first is not there to approve any more.
+            let second = strange(c, issue)?
+            assert state_of(1)? == "cancelled: replaced" && lines_of(sql"SELECT content || payload AS line FROM runs WHERE id = 1")? == "null"
+            assert (try Actions.approve(bob, c.repository, first, FORK, false)).err() == .Some(bs.work.Failure.Conflict(.RunNotWaiting))
+            assert (try Actions.approve(bob, c.repository, second, ONE, false)).err() == .Some(bs.work.Failure.Conflict(.RunOtherCommit))
+            assert (try Actions.approve(eve, c.repository, second, FORK, false)).err() == .Some(bs.work.Failure.Refused(.Permission))
+            assert (try Actions.again(bob, c.repository, first, .All)).err() == .Some(bs.work.Failure.Conflict(.RunNotWaiting))
+            Actions.approve(bob, c.repository, second, FORK, true)?
+            assert Actions.trusted(bob, c.repository)? == [c.eve]
+            drive()?
+            assert shown(2)? == "a waiting" && checks(FORK)? == "CI (pull_request) success, CI / a (pull_request) pending"
+            // Some machines are not for strangers.
+            let _ = bs.work.run(sql"UPDATE runners SET takes_outside = 0 WHERE id = $r")?
+            assert claimed(r, "1")? is .None
+            let _ = bs.work.run(sql"UPDATE runners SET takes_outside = 1 WHERE id = $r")?
+            let p = claimed(r, "1")? ?? fail bs.work.Failure.NotFound
+            assert p.is_outside && !p.may_write && Actions.run(bob, c.repository, second)?.approved_by == .Some(c.bob)
+        }
+    }
+}
+
+test "strangers can fill only their own places" {
+    provide { Props, csqlite.Open("", .{ access: .Memory }) } {
+        provide { Shelf(with_fork(PULL)) } {
+            let c = furnish()?
+            let one = NewRun {
+                repository: c.repository, path: FILE.clone(), name: "CI", title: "", content: PULL.clone(), workflow_commit: ONE.clone(),
+                event: "issue_comment", commit: ONE.clone(), ref: MAIN.clone(), actor: .Some(c.eve), is_approved: false,
+            }
+            bs.work.write({ tx => provide { sql.InTx(tx) } {
+                for _ in 0..MOST_UNAPPROVED { assert add_run(one)? is .Some(_) }
+                assert add_run(one)? is .None
+                let free = one.clone()
+                free.is_approved = true
+                free.status_commit = TWO.clone()
+                for _ in 0..MOST_OPEN { assert add_run(free)? is .Some(_) }
+                assert add_run(free)? is .None
+            } })?
+            assert checks(TWO)? == "CI (issue_comment) failure"
+        }
+    }
+}

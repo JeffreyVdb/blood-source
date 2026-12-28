@@ -23,9 +23,12 @@ This is a plan until the part is built. "Built so far" at the end says what is.
 - A thread follows `events`, as webhooks do. Its place moves in the transaction that writes the runs, so none is missed and none is there twice.
 - A run has attempts. Running it again makes new rows of jobs and keeps the old ones with their logs.
 - **States of a job:** `blocked` (its `needs` are not done, or the run waits for approval), `waiting` (a runner may take it), `running`, `done`. A job that is done has a result: `success`, `failure`, `cancelled` or `skipped`. The state of a run follows from its jobs.
-- **Checks:** each job reports a status to the commit with the context `<workflow> / <job> (<event>)`, so that protected branches and merge requests work with them. The server writes it itself, in the transaction that changes the job.
-- **`concurrency`** is honoured for workflows and jobs. Groups belong to one repository.
-- **Schedules** are read from the default branch whenever it changes. UTC unless a zone is named (`timezone:` beside `cron:`). A time that is skipped in spring moves forward to the first that exists, and one that comes twice in autumn runs once. A schedule that was missed runs once. After 60 days without any change in the repository its schedules pause, and the page says so.
+- **The state machine** is `bs.actions.advance(run)`. It looks at a run, decides without side effects what can happen next (`planning.blood`), and writes that in one transaction, only if the run is still as it was. Whoever changes something asks for it with the task `actions.advance` in the same transaction, so the server can end anywhere.
+- **Checks:** each job reports a status to the commit with the context `<workflow> / <job> (<event>)`, so that protected branches and merge requests work with them. The server writes it itself, in the transaction that changes the job. A job of a matrix and one that calls a workflow report once their entries are known. A job that was skipped because of its `if` passes; one that was skipped because a job before it failed counts as failed. A run that waits for approval reports `<workflow> (<event>)` as pending. Automatic merging also waits for every run of the commit that is not done, and for events that nobody has looked at yet.
+- **`concurrency`** is honoured for workflows and jobs. Groups belong to one repository, those of workflows and of jobs apart, and those of outside runs apart for each merge request. Without a group, a new push replaces the run of the one before, and so does a new version of a merge request. What waits for a group goes in order.
+- **Schedules** are read from the default branch whenever it changes. UTC unless a zone is named (`timezone:` beside `cron:`). A time that is skipped in spring moves forward to the first that exists, and one that comes twice in autumn runs once. A schedule that was missed runs once. After 60 days without any change in the repository its schedules pause, and the page says so. The rules of the zones are those of the machine, in `/usr/share/zoneinfo`; without the package `tzdata` only UTC works, and a workflow that names another zone says so.
+- **`[skip ci]`**, `[ci skip]`, `[no ci]`, `[skip actions]` and `[actions skip]` in the message of the newest commit start nothing for a push or a merge request.
+- **What changes around it:** archiving or deleting a repository, switching Actions off, and disabling or deleting its owner cancel what is open there, and nothing new begins. The same goes for what a person or agent who was disabled or deleted has started elsewhere. A transfer does too, and ends approvals and trust, because other people decide now. A new name changes nothing.
 
 ## Who may start what
 
@@ -44,7 +47,7 @@ This is a plan until the part is built. "Built so far" at the end says what is.
 
 **A changed workflow gets no more rights.** What a run may have is decided from where its event came from, before the workflow is read. `permissions:` can only take away.
 
-**Jobs cannot start endless runs.** What a job does with its token makes no new runs, except `workflow_dispatch`, and that at most 8 deep. A run knows which one caused it.
+**Jobs cannot start endless runs.** What a job does with its token makes no new runs, except `workflow_dispatch`, and that at most 8 deep. A run knows which one caused it. `workflow_run` follows at most 3 runs in a row, and never one that nobody approved.
 
 ## The token of a job
 
@@ -98,7 +101,7 @@ All of them are for input from strangers. A workflow that breaks one makes a run
 | Jobs of a run | 512 |
 | Steps of a job | 1,000 |
 | Reusable workflows inside each other | 4, and 20 files for a run |
-| Runs that are not done | 500 for a repository. More are refused and noted |
+| Runs that are not done | 500 for a repository, and 100 more that wait for approval, so that strangers fill only their own places. More are refused and noted |
 | Outputs of a job | 1 MiB |
 | Lines of a log | 65,536 bytes each, the rest is cut; 256 MiB for a job |
 | Artifacts | 2 GiB each, 100 for a run, and a limit for each repository |
@@ -204,8 +207,11 @@ Actions are **off** in a repository until its owner turns them on. A repository 
 
 ## Built so far
 
+- **`pkg/workflow`**: all of it.
+- **`bs.actions`**: from an event to a finished run, with everything in "Runs, jobs and steps", "Who may start what" and "Taking turns". `Actions` is the service for people. `claim`, `wait_for_job`, `start`, `beat`, `report_steps` and `finish` are for the addresses of runners. Tested on a database in memory with a clock that the test moves, on real Git, and in `tests/runs` with a server that is killed at random.
 - **Who jobs and runners are:** the account of jobs and their tokens (`bs.access`, `bs.identify`), `bs.values`, `bs.runners`, and in `bs.runs` the lists of runs and jobs for the API and the answer to `claim`.
 - **The addresses** for people and clients (`bs.web.actions`) and for runners (`bs.web.runner`), without those for logs and artifacts. The commands `admin runner`, `secret` and `variable`.
 - `tests/actions/run.py` plays a machine against the real server: who becomes a runner, what the token of a job may do, that no secret is in an answer, a log, an error or a file in clear, and that a kill loses none.
+- **Not there yet:** logs, for which `close_log` in `ending.blood` is the one place that ends them; the events `release` (there are no releases) and `repository_dispatch`; `environment`; webhooks for runs and jobs. A context of a job has no `secrets`: whoever gives a job to a runner adds them, with `Package.passing` for workflows that are called.
 
 Not there: `claim` answers at once and does not wait, because there is no lane for it yet. The server takes `reason`, `annotations` and `summary` from a runner and does not keep them.

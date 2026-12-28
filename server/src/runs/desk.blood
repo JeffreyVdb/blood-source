@@ -15,6 +15,8 @@ pub struct End {
 }
 
 pub service Desk {
+    /// Sleeps until there is a job for this runner, for at most `ms`, and answers whether there is one. Ask [[Waiting]] first.
+    fn wait(r: bs.runners.Runner, ms: i64) -> bool fails { bs.work.Failure };
     /// A job for the runner, or none. The answer is JSON, as docs/ACTIONS.md says under "The answer to claim", with the token and the secrets
     /// in it. The same `claim` gets the same job, until that has begun, and another token.
     fn claim(r: bs.runners.Runner, claim: str) -> Option<str> fails { bs.work.Failure };
@@ -28,7 +30,8 @@ pub service Desk {
     fn finish(job: i64, end: End) fails { bs.work.Failure };
 }
 
-pub layer Desk.Live: Desk needs { sql.Db, std.sys.Clock, bs.secrets.Secrets, bs.values.Values } {
+pub layer Desk.Live: Desk needs { bs.actions.Engine, bs.store.Bell, bs.vcs.Engine, bs.secrets.Secrets, bs.values.Values } {
+    fn wait(r: bs.runners.Runner, ms: i64) -> bool fails { bs.work.Failure } { bs.actions.wait_for_job(r.id, ms)? }
     fn claim(r: bs.runners.Runner, claim: str) -> Option<str> fails { bs.work.Failure } {
         let token = "${bs.identify.JOB_PREFIX}${bs.secrets.new_text()}"
         let .Some(p) = bs.actions.claim(r.id, claim, bs.secrets.stored(token))? else { return .None }

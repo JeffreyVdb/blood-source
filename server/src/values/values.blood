@@ -319,9 +319,3 @@ priv fn opened(row: Row) -> Option<str> needs { bs.secrets.Vault } {
     }
     (try bs.secrets.Vault.unseal(bytes, place_of(row.id))).ok()
 }
-
-/// Deletes those of accounts that are gone for good. Answers how many.
-pub fn clear() -> i64 needs { sql.Db } fails { bs.accounts.Problem } {
-    bs.db.run(sql"DELETE FROM action_values WHERE account_id IS NOT NULL AND EXISTS (SELECT 1 FROM accounts a WHERE a.id = account_id AND a.deleted_at IS NOT NULL)
-        AND NOT EXISTS (SELECT 1 FROM deleted_accounts d WHERE d.account_id = action_values.account_id)")?
-}

@@ -79,6 +79,11 @@ priv fn samples() -> Vec<Code> {
     for code in [Code.ForkStaysPrivate, .AlreadyForked, .OwnFork, .DiskFull, .NotAFork, .ForkDiverged, .OriginalPrivate] { all.push(code.clone()) }
     // Checks of commits
     for code in [Code.BadCheckState, .BadCheckName { most: 255 }, .BadCheckAddress { most: 2048 }, .TooManyChecks { most: 1000 }] { all.push(code.clone()) }
+    // Actions
+    for code in [
+        Code.CheckOfServer, .RunNotDone, .RunDone, .JobDone, .RunNotWaiting, .RunOtherCommit, .TooManyRuns { most: 500 },
+        .RunsTooDeep { most: 500 }, .NoWorkflow, .WorkflowBroken { reason: "line 3: no such key" }, .WorkflowOff, .NotByHand, .BadRunInput { name: "version" }, .NoRunPlace, .BadJobReport,
+    ] { all.push(code.clone()) }
     // Webhooks
     for code in [
         Code.BadHookUrl { most: 2048 }, .HookInternal { host: "localhost" }, .HookKind { kind: "telegram" }, .HookEvent { event: "wiki" }, .NothingToTest, .BadHookMethod,
@@ -87,7 +92,7 @@ priv fn samples() -> Vec<Code> {
     // Actions: secrets, variables and runners
     for code in [
         Code.BadValueName { most: 255 }, .BadValue { most: 65_536 }, .EmptySecret, .ValuesFull { most: 1_048_576 }, .BadRunnerLabels { most: 20 }, .BadRunnerCode,
-        .RunnerNotApproved, .RunnerNotWaiting, .RunNotDone, .RunDone, .JobDone, .RunNotWaiting, .RunOtherCommit, .NoWorkflow, .BadJobReport, .NoShortRunners, .NoSuchSecret, .NoSuchVariable,
+        .RunnerNotApproved, .RunnerNotWaiting, .NoShortRunners, .NoSuchSecret, .NoSuchVariable,
     ] { all.push(code.clone()) }
     // Protected branches
     for code in [Code.RuleExists, .BadPattern, .BadFilePatterns, .BadChecks, .NoRolesHere, .BadRuleOrder] { all.push(code.clone()) }

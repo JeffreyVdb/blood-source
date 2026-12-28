@@ -1,0 +1,162 @@
+/// What people ask for, and what changes around a run.
+namespace bs.actions
+
+priv const HAND: str = "name: Ship
+on:
+  workflow_dispatch:
+    inputs:
+      version: {type: string, required: true}
+      dry: {type: boolean, default: 'true'}
+      where: {type: choice, options: [here, there], default: here}
+run-name: Ship $${{inputs.version }} $${{inputs.dry && 'dry' || 'wet' }}
+jobs:
+  a: {runs-on: linux, steps: [{run: x}]}
+"
+
+priv fn refusal(move r: Result<i64, bs.work.Failure>) -> str { match move r { .Ok(_) => "", .Err(f) => f.code().said().code.clone() } }
+
+test "starting by hand checks the person, the place and the inputs" {
+    provide { Props, csqlite.Open("", .{ access: .Memory }) } {
+        let s = stock(HAND)
+        s.refs.push(("refs/tags/v1", TWO.clone()))
+        s.files.push((TWO.clone(), FILE.clone(), "on: push\njobs: {a: {runs-on: x, steps: [{run: x}]}}\n"))
+        provide { Shelf(s), Actions.Live } {
+            let c = furnish()?
+            refresh(c.repository)?
+            let (bob, eve) = (who(c.bob)?, who(c.eve)?)
+            let start_ = Start { workflow: "ci.yml", inputs: [("version", "3"), ("DRY", "false")] }
+            assert Actions.start(bob, c.repository, start_)? == 1
+            drive()?
+            assert Actions.run(eve, c.repository, 1)?.title == "Ship 3 wet"
+            for (what, want) in [
+                (Start { workflow: "ci.yml" }, "bad-run-input"), (Start { workflow: "ci.yml", inputs: [("version", "1"), ("x", "1")] }, "bad-run-input"),
+                (Start { workflow: "ci.yml", inputs: [("version", "1"), ("dry", "maybe")] }, "bad-run-input"),
+                (Start { workflow: "ci.yml", inputs: [("version", "1"), ("where", "nowhere")] }, "bad-run-input"), (Start { workflow: "no.yml" }, "no-workflow"),
+                (Start { workflow: "ci.yml", ref: "gone" }, "no-run-place"), (Start { workflow: "ci.yml", ref: "v1" }, "not-by-hand"),
+                (Start { workflow: "ci.yml", inputs: [("version", "x".repeat(70_000))] }, "bad-run-input"),
+            ] { assert refusal(try Actions.start(bob, c.repository, what)) == want }
+            assert refusal(try Actions.start(eve, c.repository, start_)) == "no-permission"
+            Actions.set_workflow_on(bob, c.repository, "ci.yml", false)?
+            assert refusal(try Actions.start(bob, c.repository, start_)) == "workflow-off"
+            assert !Actions.workflows(eve, c.repository)?[0].is_on
+        }
+    }
+}
+
+test "jobs start each other at most eight deep, and only while they run" {
+    provide { Props, csqlite.Open("", .{ access: .Memory }) } {
+        provide { Shelf(stock("on: workflow_dispatch\njobs: {a: {runs-on: linux, steps: [{run: x}]}}\n")), Actions.Live } {
+            let c = furnish()?
+            refresh(c.repository)?
+            let bob = who(c.bob)?
+            let r = add_runner("", 0, "[\"linux\"]")?
+            let _ = Actions.start(bob, c.repository, Start { workflow: "ci.yml" })?
+            for n in 0..9 {
+                drive()?
+                let p = claimed(r, "$n")? ?? fail bs.work.Failure.NotFound
+                let next = try Actions.start(bob, c.repository, Start { workflow: "ci.yml", from_job: .Some(p.job) })
+                assert refusal(move next) == if n < 8 { "" } else { "runs-too-deep" }
+                finish(p.job, .Success, "", [], 0)?
+                assert refusal(try Actions.start(bob, c.repository, Start { workflow: "ci.yml", from_job: .Some(p.job) })) == "no-permission"
+            }
+            assert bs.work.number(sql"SELECT max(depth) FROM runs")? == 8
+        }
+    }
+}
+
+test "running again makes new rows, and keeps what need not run" {
+    provide { Props, csqlite.Open("", .{ access: .Memory }) } {
+        provide { Shelf(stock(CHAIN)), Actions.Live } {
+            let c = furnish()?
+            let (bob, eve) = (who(c.bob)?, who(c.eve)?)
+            let run = begun(c)?
+            assert (try Actions.again(bob, c.repository, 1, .All)).err() == .Some(bs.work.Failure.Conflict(.RunNotDone))
+            let r = add_runner("", 0, "[\"linux\"]")?
+            let _ = work_off(r, "1", .Success, "{\"version\":\"7\"}")?
+            // Both entries are taken, so that the second one can pass although the first failed.
+            let (a, b) = (claimed(r, "2")? ?? fail bs.work.Failure.NotFound, claimed(r, "3")? ?? fail bs.work.Failure.NotFound)
+            finish(b.job, .Success, "", [], 5)?
+            finish(a.job, .Failure, "", [], 5)?
+            drive()?
+            let _ = work_off(r, "4", .Success, "")?
+            assert shown(run)? == "build success, test (a) failure, Tidy 7 success, test (b) success"
+            assert (try Actions.again(eve, c.repository, 1, .Failed)).err() == .Some(bs.work.Failure.Refused(.Permission))
+
+            Actions.again(bob, c.repository, 1, .Failed)?
+            drive()?
+            assert shown(run)? == "build success, test (a) waiting, test (b) success, tidy blocked"
+            // The log of what did not run again is the old one, and so are its outputs.
+            assert Actions.job(eve, c.repository, 1, 0, 2)?.log_of == b.job && Actions.job(eve, c.repository, 1, 0, 2)?.log_lines == .Some(5)
+            assert Actions.jobs(eve, c.repository, 1, 1)?.len() == 4
+            assert work_off(r, "5", .Success, "")? == "test (a)" && work_off(r, "6", .Success, "")? == "Tidy 7"
+            assert state_of(run)? == "success"
+            assert (try Actions.again(bob, c.repository, 1, .Failed)).err() == .Some(bs.work.Failure.Conflict(.RunDone))
+
+            Actions.again(bob, c.repository, 1, .One { place: 0 })?
+            drive()?
+            assert shown(run)? == "build waiting, test blocked, tidy blocked"
+            assert (try Actions.delete(bob, c.repository, 1)).err() == .Some(bs.work.Failure.Conflict(.RunNotDone))
+            Actions.cancel(bob, c.repository, 1)?
+            drive()?
+            Actions.again(bob, c.repository, 1, .All)?
+            drive()?
+            assert shown(run)?.starts_with("build waiting") && Actions.run(bob, c.repository, 1)?.attempt == 4
+            Actions.cancel(bob, c.repository, 1)?
+            drive()?
+            assert Actions.delete(bob, c.repository, 1)?.len() > 8 && bs.work.number(sql"SELECT count(*) FROM jobs")? == 0
+            assert (try Actions.run(bob, c.repository, 1)).err() == .Some(bs.work.Failure.NotFound)
+        }
+    }
+}
+
+test "what ends when the repository or an account changes" {
+    provide { Props, csqlite.Open("", .{ access: .Memory }) } {
+        provide { Shelf(stock(CHAIN)), Actions.Live } {
+            let c = furnish()?
+            let ann = who(c.ann)?
+            assert (try Actions.set_on(who(c.bob)?, c.repository, false)).err() == .Some(bs.work.Failure.Refused(.Permission))
+            let first = begun(c)?
+            Actions.set_on(ann, c.repository, false)?
+            drive()?
+            assert state_of(first)? == "cancelled" && (try Actions.runs(ann, c.repository, Filter {}, bs.db.Page { page: 1, limit: 10 })).err() == .Some(bs.work.Failure.NotFound)
+            // What was pushed in the meantime starts nothing, neither now nor when they are on again.
+            let missed = pushed(c.repository, .Some(c.ann), ONE)?
+            Actions.set_on(ann, c.repository, true)?
+            assert !is_heard(missed)? && is_heard(pushed(c.repository, .Some(c.ann), ONE)?)?
+
+            let second = begun(c)?
+            let _ = bs.work.run(sql"INSERT INTO action_trust (repository_id, account_id, created_at) VALUES (${c.repository}, ${c.eve}, 1)")?
+            bs.work.write({ tx => provide { sql.InTx(tx) } { on_transferred(c.repository)? } })?
+            drive()?
+            assert state_of(second)? == "cancelled" && Actions.trusted(ann, c.repository)?.is_empty()
+
+            let third = begun(c)?
+            bs.accounts.Accounts.disable(bs.fixtures.operator(), c.ann)?
+            drive()?
+            assert state_of(third)? == "cancelled"
+            // Nothing begins in their repositories, whoever causes it, until they are back.
+            assert !is_heard(pushed(c.repository, .Some(c.bob), ONE)?)?
+            bs.accounts.Accounts.enable(bs.fixtures.operator(), c.ann)?
+            let last = begun(c)?
+            assert last > third && state_of(last)? == "waiting"
+            let _ = bs.work.run(sql"UPDATE runs SET actor_id = ${c.bob} WHERE id = $last")?
+            bs.accounts.Accounts.disable(bs.fixtures.operator(), c.ann)?
+            drive()?
+            assert state_of(last)? == "cancelled"
+        }
+    }
+}
+
+test "nobody else reports under the name of a run" {
+    provide { Props, csqlite.Open("", .{ access: .Memory }) } {
+        provide { Shelf(stock(CHAIN)), bs.statuses.Statuses.Live } {
+            let c = furnish()?
+            let _ = begun(c)?
+            let bob = who(c.bob)?
+            let said_ = bs.statuses.New { state: "success", context: "CI / build (push)" }
+            assert (try bs.statuses.Statuses.add(bob, c.repository, ONE, said_)).err() == .Some(bs.work.Failure.Forbidden(.CheckOfServer))
+            let _ = bs.statuses.Statuses.add(bob, c.repository, ONE, bs.statuses.New { state: "success", context: "mine" })?
+            assert checks(ONE)? == "CI / build (push) pending, mine success"
+        }
+    }
+}

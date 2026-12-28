@@ -20,6 +20,8 @@ priv const MOST_END: u64 = 12_582_912
 
 /// When a runner that got no job asks again, in seconds.
 priv const ASK_AGAIN: i64 = 5
+/// How long it may wait, in seconds. Many proxies give up after a minute.
+priv const MOST_WAIT: i64 = 50
 
 pub fn routes() -> Vec<bs.web.Route> {
     let base = "/api/blood-source/v1/runner"
@@ -97,8 +99,7 @@ priv fn bytes_of(hex: str) -> Vec<u8> {
     out
 }
 
-/// `wait` is how long the runner would wait for a job, in seconds. Nobody waits here yet: a request that waits would keep one of the threads
-/// that answer pages. It comes with the lane for that.
+/// `wait` is how long the runner would wait for a job, in seconds.
 @derive(std.Json)
 priv struct ClaimBody { claim: Option<str>, free: Option<i64>, wait: Option<i64> }
 
@@ -111,11 +112,25 @@ priv fn claim(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Erro
     bs.runners.Runners.note_seen(r)
     // It may hold secrets.
     let _ = call.set_header("Cache-Control", "no-store")
-    if (b.free ?? 1) >= 1 && bs.web.from_work(try bs.runs.Desk.claim(r, number))? is .Some(given) {
-        return bs.web.reply_bytes(mut call, 200, std.bytes.of_str(given), false)?
+    if (b.free ?? 1) >= 1 {
+        let given = bs.web.from_work(try bs.runs.Desk.claim(r, number))?
+        if given is .None && wait_for_job(mut call, r, b.wait ?? 0)? { given = bs.web.from_work(try bs.runs.Desk.claim(r, number))? }
+        if given is .Some(job_) { return bs.web.reply_bytes(mut call, 200, std.bytes.of_str(job_), false)? }
     }
     let _ = call.set_header("Retry-After", "$ASK_AGAIN")
     bs.web.reply_nothing(mut call)?
+}
+
+/// Answers whether there is a job now. It looks up every second, because neither a client that leaves nor a server that stops rings the bell.
+priv fn wait_for_job(mut call: httpd.Call, r: bs.runners.Runner, seconds: i64) -> bool needs { bs.web.Services } fails { bs.web.Refusal } {
+    if seconds <= 0 || !bs.runs.Waiting.enter(r.id) { return false }
+    defer bs.runs.Waiting.leave(r.id)
+    let end = bs.db.now() + std.num.min<i64>(seconds, MOST_WAIT) * 1000
+    loop {
+        let left = std.num.min<i64>(end - bs.db.now(), 1000)
+        if left <= 0 || call.is_stopping() || call.is_client_gone() { return false }
+        if bs.web.from_work(try bs.runs.Desk.wait(r, left))? { return true }
+    }
 }
 
 /// A UUID, or anything of its kind.

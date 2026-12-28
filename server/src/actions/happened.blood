@@ -1,0 +1,141 @@
+/// What an event means for workflows. `github.event` is what webhooks send, and the words for actions are those of GitHub, which
+/// Forgejo documents too.
+namespace bs.actions
+
+/// Something for which workflows can start.
+@derive(Eq, Show)
+priv struct Occasion {
+    event: str,
+    action: str = "",
+    payload: str = "null",
+    /// What `github.sha` is: an object of the repository, or "" for the tip of the default branch. The workflow comes from there too.
+    object: str = "",
+    /// What `github.ref` is, or "" for the default branch.
+    ref: str = "",
+    /// What filters for branches and tags look at.
+    filter: str = "",
+    /// Where the push began, or "".
+    before: str = "",
+    /// Whether checks belong to `object`. For the others they are at `status`.
+    status: str = "",
+    issue: Option<i64> = .None,
+}
+
+@derive(std.Json)
+priv struct Pushed { ref: str = "", before: str = "", after: str = "", sha: str = "" }
+@derive(std.Json)
+priv struct Acted { action: str = "" }
+@derive(std.Json)
+priv struct Detail { issue: Option<i64> = .None, new: Option<str> = .None, added: Option<Vec<i64>> = .None, removed: Option<Vec<i64>> = .None, run: Option<i64> = .None, result: Option<str> = .None }
+
+@derive(sql.Row, Eq, Show)
+priv struct Proposal { number: i64, author_id: i64, title: str, base_branch: str, head_branch: str, head_commit: str, head_version: i64, head_repository_id: Option<i64> }
+
+priv fn proposal_of(issue: i64) -> Option<Proposal> needs { sql.Db } fails { bs.work.Failure } {
+    bs.work.first<Proposal>(sql"SELECT i.number, i.author_id, i.title, m.base_branch, m.head_branch, m.head_commit, m.head_version, m.head_repository_id
+        FROM merge_requests m JOIN issues i ON i.id = m.issue_id WHERE i.id = $issue")?
+}
+
+/// Whoever pushed the version that is there now. `None` if nobody knows.
+priv fn pusher_of(issue: i64, m: Proposal) -> Option<i64> needs { sql.Db } fails { bs.work.Failure } {
+    let q = if m.head_version > 1 { sql"SELECT actor_id AS id FROM timeline WHERE issue_id = $issue AND kind = 'pushed' AND actor_id IS NOT NULL
+            AND id = (SELECT max(id) FROM timeline WHERE issue_id = $issue AND kind = 'pushed')" } else {
+        sql"SELECT e.account_id AS id FROM ref_changes c JOIN events e ON e.id = c.event_id WHERE e.repository_id = ${m.head_repository_id}
+            AND c.name = ${"refs/heads/${m.head_branch}"} AND c.new_target = ${m.head_commit} AND e.account_id IS NOT NULL ORDER BY e.id DESC LIMIT 1"
+    }
+    let found = bs.work.ids(q)?
+    if found.is_empty() { .None } else { .Some(found[0]) }
+}
+
+priv fn pull(action: str) -> Vec<(str, str)> { [("pull_request", action.clone()), ("pull_request_target", action.clone())] }
+
+/// The names that an event of a webhook has for workflows, with its action.
+priv fn names_for(sent: str, action: str, has_added: bool, has_removed: bool) -> Vec<(str, str)> {
+    let labels: Vec<str> = []
+    if has_added { labels.push("labeled") }
+    if has_removed { labels.push("unlabeled") }
+    match sent {
+        "issues" | "issue_assign" | "issue_milestone" => [("issues", action.clone())],
+        "issue_label" => [("issues", a.clone()) for a in labels],
+        "issue_comment" => if is_comment(action) { [("issue_comment", action.clone())] } else { [] },
+        // At GitHub, a comment on a merge request is one on an issue.
+        "pull_request_comment" => if is_comment(action) { [("issue_comment", action.clone()), ("pull_request_comment", action.clone())] } else { [] },
+        "pull_request" => if action == "deleted" { [] } else { pull(action) },
+        "pull_request_sync" => pull("synchronize"),
+        "pull_request_label" => {
+            let out: Vec<(str, str)> = []
+            for a in labels { for one in pull(a) { out.push(one.clone()) } }
+            out
+        },
+        "pull_request_assign" | "pull_request_milestone" | "pull_request_review_request" => pull(action),
+        "pull_request_review_approved" | "pull_request_review_rejected" | "pull_request_review_comment" => match action {
+            "reviewed" => [("pull_request_review", "submitted")],
+            "dismissed" => [("pull_request_review", "dismissed")],
+            _ => [],
+        },
+        _ => [],
+    }
+}
+
+priv fn is_comment(action: str) -> bool { action == "created" || action == "edited" || action == "deleted" }
+
+priv fn is_nothing(id: str) -> bool { id == "0".repeat(id.len()) }
+
+priv fn occasions_of(e: bs.events.Event, sent: [bs.hooks.Parcel]) -> Vec<Occasion> needs { sql.Db } fails { bs.work.Failure } {
+    let detail = std.json.decode<Detail>(e.detail) catch { std.json.Bad { .. } => Detail {} }
+    let out: Vec<Occasion> = []
+    for p in sent {
+        let (event, payload) = (p.event.clone(), p.payload.clone())
+        if event == "push" || event == "create" {
+            let d = std.json.decode<Pushed>(payload) catch { std.json.Bad { .. } => continue }
+            let object = if event == "push" { d.after.clone() } else { d.sha.clone() }
+            // A push that leaves nothing has no workflows.
+            if is_nothing(object) { continue }
+            out.push(Occasion {
+                event, payload, object: object.clone(), ref: d.ref.clone(), filter: d.ref.clone(), before: if is_nothing(d.before) { "" } else { d.before.clone() }, status: object,
+            })
+            continue
+        }
+        if event == "delete" || event == "fork" {
+            out.push(Occasion { event, payload })
+            continue
+        }
+        let .Some(issue) = detail.issue else { continue }
+        let d = std.json.decode<Acted>(payload) catch { std.json.Bad { .. } => continue }
+        let proposal = proposal_of(issue)?
+        for name in names_for(event, d.action, !(detail.added ?? []).is_empty(), !(detail.removed ?? []).is_empty()) {
+            let o = Occasion { event: name.0.clone(), action: name.1.clone(), payload: payload.clone(), issue: .Some(issue) }
+            if proposal is .Some(m) && name.0 != "issue_comment" && name.0 != "issues" {
+                let head = if e.kind == "merge.pushed" { (detail.new ?? m.head_commit.clone()).clone() } else { m.head_commit.clone() }
+                o.filter = "refs/heads/${m.base_branch}"
+                o.status = head.clone()
+                // Only what runs the proposal's own workflow is at its commit.
+                if runs_proposed(name.0) {
+                    o.object = head
+                    o.ref = "refs/pull/${m.number}/head"
+                }
+            }
+            out.push(o)
+        }
+    }
+    out
+}
+
+/// Whether the message of a commit asks for no runs.
+priv fn skips(message: str) -> bool {
+    let low = std.text.ascii_lower_str(message)
+    if ["[skip ci]", "[ci skip]", "[no ci]", "[skip actions]", "[actions skip]"].any({ w => low.contains(w) }) { return true }
+    low.lines().any({ l => l.trim() == "skip-checks: true" || l.trim() == "skip-checks:true" })
+}
+
+test "words that skip" {
+    for m in ["fix [skip ci]", "x\n\n[CI SKIP]", "a\n\nskip-checks: true", "[No CI] y"] { assert skips(m) }
+    for m in ["skip ci", "", "a skip-checks: true b"] { assert !skips(m) }
+}
+
+test "what webhooks and workflows call it" {
+    assert names_for("pull_request_sync", "synchronized", false, false) == [("pull_request", "synchronize"), ("pull_request_target", "synchronize")]
+    assert names_for("issue_label", "label_updated", true, true) == [("issues", "labeled"), ("issues", "unlabeled")]
+    assert names_for("pull_request_comment", "created", false, false) == [("issue_comment", "created"), ("pull_request_comment", "created")]
+    assert names_for("pull_request", "deleted", false, false).is_empty() && names_for("status", "", false, false).is_empty()
+}
