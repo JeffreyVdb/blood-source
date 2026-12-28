@@ -309,7 +309,7 @@ Mask the whole value of `ACTIONS_RUNTIME_TOKEN` and the token in it.
 
 ## Settings
 
-Actions are **off** in a repository until its owner turns them on. A repository that already has workflows would otherwise start them all on the day of the upgrade, and its merge requests would wait for checks that no machine can run. The page of the repository says that there are workflows and offers the switch.
+Actions are **off** in a repository until its owner turns them on. A repository that already has workflows would otherwise start them all on the day of the upgrade, and its merge requests would wait for checks that no machine can run. The switch is in the settings of the repository. Switching off code has the same effect as switching off Actions and keeps the saved choice. Only future schedules run when both are on again.
 
 ## Built so far
 

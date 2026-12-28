@@ -124,7 +124,7 @@ priv struct Named { name: str }
 pub fn is_of_actions(repository: i64, context: str) -> bool needs { sql.Db } fails { bs.work.Failure } {
     let name = folded(context)
     if ends_with_event(name) { return true }
-    for w in bs.work.all<Named>(sql"SELECT w.name FROM workflows w JOIN repositories r ON r.id = w.repository_id WHERE w.repository_id = $repository AND w.gone_at IS NULL AND r.has_actions = 1")? {
+    for w in bs.work.all<Named>(sql"SELECT w.name FROM workflows w JOIN repositories r ON r.id = w.repository_id WHERE w.repository_id = $repository AND w.gone_at IS NULL AND r.has_actions = 1 AND r.has_code = 1")? {
         let own = folded(w.name)
         if own != "" && name.starts_with("$own /") { return true }
     }

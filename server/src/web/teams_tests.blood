@@ -206,3 +206,42 @@ test "the teams of the API can be made, changed and given repositories, and noth
         let _ = expect(t, t.bob, "GET", crew, "", 404)?
     }
 }
+
+test "the owner gets no address of a part that is off and the same data comes back" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("web")?
+        defer { tmp.close()? }
+        let store = bs.store.open(tmp.join("data")?, .{ readers: 1 })?
+        defer bs.store.Store.close(move store)
+        let v = settle_village(store.handle(), tmp.join("data")?)?
+        let t = v.town
+        let one = "/api/v1/repos/bob/vault"
+        let off = r#"{"has_code":false,"has_issues":false,"has_wiki":false,"has_projects":false}"#
+        let before = expect(t, t.bob, "GET", "$one/branches/main", "", 200)?
+        let alone = expect(t, t.bob, "PATCH", one, r#"{"has_code":false}"#, 200)?
+        for key in ["has_code", "has_pull_requests", "has_actions", "has_releases"] { assert alone.contains("\"$key\":false") }
+        let _ = expect(t, t.bob, "GET", "$one/issues/2", "", 200)?
+        let _ = expect(t, t.bob, "GET", "$one/pulls/1", "", 404)?
+        let _ = expect(t, v.erin, "PATCH", one, off, 403)?
+        let _ = expect(t, t.bob, "PATCH", one, off, 200)?
+        let wrong: Vec<str> = []
+        for r in all_routes() {
+            if !is_about_repository(r) { continue }
+            let name = line_of(r)
+            let path = place_of(t, "vault", r)?
+            if path.contains("/settings") || path.contains("/hooks") { continue }
+            if !is_about_issues(r) && !path.contains("/large-files") && needed_at(name) == "" { continue }
+            let method = http.method_name(r.method)
+            let got = send(t, t.bob, method, path, body_for(r))?
+            let never = send(t, t.bob, method, path.replace("/bob/vault", "/bob/never"), body_for(r))?
+            if got.status != never.status || got.text() != never.text() { wrong.push("$name: ${got.status} ${bs.system.beginning(got.text(), 80)}") }
+        }
+        let _ = page_of(t, t.bob, "/bob/vault/settings/issues", 200)?
+        let _ = expect(t, t.bob, "PATCH", one, off.replace("false", "true"), 200)?
+        assert expect(t, t.bob, "GET", "$one/branches/main", "", 200)? == before
+        let _ = expect(t, t.bob, "GET", "$one/pulls/1", "", 200)?
+        let _ = expect(t, t.bob, "GET", "$one/issues/2", "", 200)?
+        if !wrong.is_empty() { std.test.fail_msg(std.text.join(wrong, "\n")) }
+        assert wrong.is_empty()
+    }
+}

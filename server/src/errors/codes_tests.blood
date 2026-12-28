@@ -129,7 +129,7 @@ priv fn samples() -> Vec<Code> {
     for what in [Feature.Issues, .Wiki, .MergeRequests, .Projects, .Releases, .Packages, .Actions] { all.push(.NotYet { what }) }
     for what in [Changed.Ref, .Branch, .File, .LineComment, .Review, .Board, .Text, .Stopwatch, .MergeRequest, .MergeHead, .Release, .Page] { all.push(.Outdated { what }) }
     for what in [
-        Feature.Projects, .Attachments, .Subscriptions, .IssueBranches, .OwnTimes, .SeveralBoards, .CreationLimits, .CodeOff,
+        Feature.Projects, .Attachments, .Subscriptions, .IssueBranches, .OwnTimes, .SeveralBoards, .CreationLimits,
         .MergeUpdateOff, .SquashTexts, .TeamsCreating,
     ] { all.push(.NotPossible { what }) }
     for of in [IdAt.Object, .Target, .Sha, .Commit, .Head, .Base, .Blob] { all.push(.BadId { of }) }

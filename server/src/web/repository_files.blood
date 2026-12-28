@@ -78,6 +78,7 @@ pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { h
         },
         CHANGE => {
             let at = bs.web.repository_at(call, .AdminRepository)?
+            if !at.it.rights.code.includes(.Read) { fail bs.web.missing() }
             let w = bs.web.read_json<Wish>(mut call)?
             if w.on is .None && w.most_in_commit is .None { fail bs.web.refuse(422, .BadField { field: "on" }) }
             if w.most_in_commit is .Some(n) { bs.web.from_work(try bs.sizes.Sizes.set_limit(at.who, at.it.id, if n == 0 { .None } else { .Some(n) }))? }
@@ -86,6 +87,7 @@ pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { h
         },
         FORGET => {
             let at = bs.web.repository_at(call, .AdminRepository)?
+            if !at.it.rights.code.includes(.Read) { fail bs.web.missing() }
             from_lfs(try bs.lfs.Lfs.forget_unused(at.who, at.it.id))?
             let removal = from_lfs(try bs.lfs.Lfs.removal(at.who, at.it.id))?
             bs.web.reply_json(mut call, 202, removal_shape(removal))?
@@ -107,6 +109,7 @@ pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { h
         },
         LOOK => {
             let at = bs.web.repository_at(call, .AdminRepository)?
+            if !at.it.rights.code.includes(.Read) { fail bs.web.missing() }
             bs.web.from_work(try bs.sizes.Sizes.look(at.who, at.it.id))?
             bs.web.reply_json(mut call, 202, history_of(at)?)?
         },

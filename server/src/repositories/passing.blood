@@ -32,7 +32,7 @@ pub enum Stopped { Barred(Barrier), Database(sql.Error) }
 priv struct Sight { is_private: bool, stays_private: bool, fork_of: Option<i64>, is_there: bool }
 
 priv fn sight(id: i64) -> Option<Sight> needs { sql.Db } fails { sql.Error } {
-    sql"SELECT is_private, stays_private, fork_of, deleted_at IS NULL AS is_there FROM repositories WHERE id = $id".query_opt<Sight>()?
+    sql"SELECT is_private, stays_private, fork_of, deleted_at IS NULL AND has_code = 1 AS is_there FROM repositories WHERE id = $id".query_opt<Sight>()?
 }
 
 /// What stands in the way now, without changing anything: for showing it. To copy, call [[pass]].

@@ -16,9 +16,17 @@ priv const SEARCH_MS: u64 = 5_000
 ///
 /// Not in a transaction, and not with the lock of a repository held.
 pub fn catch_up(issue: i64) needs { Parts } fails { bs.work.Failure } {
+    if !following(issue)? { return }
     end_expired(issue)?
     for _ in 0..TURNS { if !follow_once(issue)? { return } }
     fail bs.work.Failure.Busy
+}
+
+/// Keep both branches as they were while either is hidden. Recovery still finishes a recorded merge intent.
+priv fn following(issue: i64) -> bool needs { sql.Db } fails { bs.work.Failure } {
+    bs.work.number(sql"SELECT EXISTS (SELECT 1 FROM issues i JOIN repositories r ON r.id = i.repository_id
+        JOIN merge_requests m ON m.issue_id = i.id WHERE i.id = $issue AND ${bs.access.conversation_on(true)}
+        AND NOT EXISTS (SELECT 1 FROM repositories h WHERE h.id = m.head_repository_id AND h.has_code = 0))")? > 0
 }
 
 /// Answers whether to look again, because something moved.

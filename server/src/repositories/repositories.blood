@@ -126,6 +126,7 @@ pub struct Change {
     pub is_archived: Option<bool> = .None,
     pub settings: bs.settings.Change = bs.settings.Change {},
     pub has_actions: Option<bool> = .None,
+    pub has_code: Option<bool> = .None,
     pub wiki_branch: str = "",
 }
 

@@ -159,7 +159,7 @@ priv fn select_jobs() -> sql.Query {
 /// Where Actions are off, there is nothing to see.
 priv fn see(who: bs.access.Subject, repository: i64) needs { sql.Db } fails { bs.work.Failure } {
     let _ = bs.work.allowed(who, repository, .ReadActions)?
-    if bs.work.number(sql"SELECT count(*) FROM repositories WHERE id = $repository AND has_actions = 1")? == 0 { fail bs.work.Failure.NotFound }
+    if bs.work.number(sql"SELECT count(*) FROM repositories WHERE id = $repository AND has_actions = 1 AND has_code = 1")? == 0 { fail bs.work.Failure.NotFound }
 }
 
 /// The condition for what `who` may see of `home`.
@@ -171,11 +171,11 @@ priv fn reach(who: bs.access.Subject, home: bs.runners.Home) -> sql.Query needs 
         },
         .Account(id) => {
             bs.values.require_owner(who, id)?
-            sql"r.repository_id IN (SELECT o.id FROM repositories o WHERE o.owner_id = $id AND o.deleted_at IS NULL AND o.has_actions = 1)"
+            sql"r.repository_id IN (SELECT o.id FROM repositories o WHERE o.owner_id = $id AND o.deleted_at IS NULL AND o.has_actions = 1 AND o.has_code = 1)"
         },
         .Server => {
             bs.work.require(bs.access.decide(who, .AdminSite, .Site))?
-            sql"r.repository_id IN (SELECT o.id FROM repositories o WHERE o.deleted_at IS NULL AND o.has_actions = 1)"
+            sql"r.repository_id IN (SELECT o.id FROM repositories o WHERE o.deleted_at IS NULL AND o.has_actions = 1 AND o.has_code = 1)"
         },
     }
 }

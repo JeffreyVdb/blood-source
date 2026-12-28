@@ -105,7 +105,7 @@ pub layer Templates.Live: Templates needs { sql.Db, bs.repositories.Places, bs.v
             bs.work.Failure.NotFound => return Found { issues: [], merge: .None, config: Config { allows_blank: true, links: [] }, broken: [], is_config_broken: false },
             e => fail e,
         }
-        let found = look(it)?
+        let found = available(it)?
         if (try bs.work.allowed(who, repository, .WriteRepository)) is .Err(_) { found.broken = [] }
         found
     }
@@ -122,7 +122,7 @@ pub layer Templates.Live: Templates needs { sql.Db, bs.repositories.Places, bs.v
     fn fill(who: bs.access.Subject, repository: i64, file: str, answers: Vec<Answer>) -> str fails { bs.work.Failure } {
         let it = bs.work.allowed(who, repository, .Discuss)?
         let _ = bs.work.allowed(who, repository, .ReadRepository)?
-        let found = look(it)?
+        let found = available(it)?
         if found.merge is .Some(m) { found.issues.push(m) }
         for t in found.issues { if t.file == file && !t.fields.is_empty() { return filled(t.fields, answers)? } }
         fail bs.work.Failure.NotFound
@@ -146,6 +146,23 @@ priv const MOST_BYTES: u64 = 2_097_152
 priv struct File { path: str, id: bs.vcs.ObjectId }
 
 priv struct Files { issues: Vec<File>, merge: Option<File>, config: Option<File> }
+
+/// The files remain in Git. Offer only the forms for conversations which are still open here.
+priv fn available(it: bs.repositories.Repository) -> Found needs { sql.Db, bs.repositories.Places, bs.vcs.VersionControl } fails { bs.work.Failure } {
+    let found = look(it)?
+    let local = bs.settings.of(it.id)?.has_issues
+    if !local || !it.rights.issues.includes(.Read) {
+        found.issues = []
+        found.config = usual()
+        found.is_config_broken = false
+        found.broken = []
+    }
+    if !it.rights.merges.includes(.Read) {
+        found.merge = .None
+        found.broken = []
+    }
+    found
+}
 
 priv fn look(it: bs.repositories.Repository) -> Found needs { bs.repositories.Places, bs.vcs.VersionControl } fails { bs.work.Failure } {
     let git = bs.repositories.Places.of(it) catch { _ => fail bs.work.Failure.Git { reason: "the directory of a repository has no place" } }

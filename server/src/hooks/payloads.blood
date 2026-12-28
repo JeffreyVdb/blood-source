@@ -108,7 +108,7 @@ priv fn parcels(site: str, l: bs.store.Layout, e: bs.events.Event) -> Vec<Parcel
     let dir = directory_of(l, r)?
     if e.kind == "push" || e.kind == "repository.created" {
         let out: Vec<Parcel> = if e.kind == "push" { [] } else { [of_repository(c, "created", [])?] }
-        add_refs(mut out, c, dir)?
+        if k.facts.parts.code { add_refs(mut out, c, dir)? }
         return out
     }
     if e.kind == "repository.deleted" { return [of_repository(c, "deleted", [])?] }
@@ -187,9 +187,9 @@ priv fn repository_shape(site: str, r: bs.repositories.Repository) -> bs.web.Rep
     let shape = bs.web.repository_shape(r, bs.settings.summary(r.id)?, person(site, .Some(r.owner_id))?, site)
     let id = r.id
     let row = bs.work.first<FamilyRow>(sql"SELECT
-            EXISTS (SELECT 1 FROM repositories o WHERE o.id = r.fork_of AND o.is_private = 0 AND o.deleted_at IS NULL) AS is_fork,
-            (SELECT count(*) FROM repositories f WHERE f.fork_of = r.id AND f.is_private = 0 AND f.deleted_at IS NULL) AS forks
-        FROM repositories r WHERE r.id = $id")?
+            EXISTS (SELECT 1 FROM repositories o WHERE o.id = r.fork_of AND o.has_code = 1 AND o.is_private = 0 AND o.deleted_at IS NULL) AS is_fork,
+            (SELECT count(*) FROM repositories f WHERE f.fork_of = r.id AND f.has_code = 1 AND f.is_private = 0 AND f.deleted_at IS NULL) AS forks
+        FROM repositories r WHERE r.id = $id AND r.has_code = 1")?
     if row is .Some(f) {
         shape.fork = f.is_fork
         shape.forks_count = f.forks
@@ -392,6 +392,7 @@ priv fn side_path(side: Option<bs.vcs.Side>) -> str { match side { .Some(s) => s
 priv fn test_push(site: str, l: bs.store.Layout, repository: i64, by: Option<i64>, ref: str) -> Parcel needs { Sources } fails { bs.work.Failure } {
     let known = bs.repositories.look_up(.Stranger, repository) catch { f => fail bs.work.Failure.Database(f) }
     let .Some(k) = known else { fail bs.work.Failure.NotFound }
+    if !k.facts.parts.code { fail bs.work.Failure.NotFound }
     let r = k.repository.clone()
     let event = bs.events.Event { id: 0, kind: "push", repository_id: .Some(repository), account_id: by, push_id: .None, happened_at: 0, detail: "{}" }
     let place = repository_shape(site, r)?

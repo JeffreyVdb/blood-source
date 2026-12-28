@@ -22,7 +22,7 @@ priv fn next_for(m: Machine) -> Option<i64> needs { sql.Db } fails { bs.work.Fai
             busy (owner_id, count) AS (SELECT owner_id, count(*) FROM jobs WHERE state = 'running' AND calls IS NULL GROUP BY owner_id)
         SELECT j.id FROM jobs j JOIN runs r ON r.id = j.run_id JOIN repositories p ON p.id = j.repository_id LEFT JOIN busy b ON b.owner_id = j.owner_id
             LEFT JOIN action_turns t ON t.owner_id = j.owner_id
-        WHERE j.state = 'waiting' AND r.approved_at IS NOT NULL AND r.state <> 'done' AND p.has_actions = 1 AND p.deleted_at IS NULL AND p.archived_at IS NULL
+        WHERE j.state = 'waiting' AND r.approved_at IS NOT NULL AND r.state <> 'done' AND p.has_actions = 1 AND p.has_code = 1 AND p.deleted_at IS NULL AND p.archived_at IS NULL
             AND (${m.takes_outside} OR r.is_outside = 0)
             AND (${m.account_id} IS NULL OR j.owner_id = ${m.account_id}) AND (${m.repository_id} IS NULL OR j.repository_id = ${m.repository_id})
             AND NOT EXISTS (SELECT 1 FROM json_each(j.labels) l WHERE l.value NOT IN (SELECT label FROM has))

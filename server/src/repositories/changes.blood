@@ -155,7 +155,7 @@ priv fn change_in(who: bs.access.Subject, id: i64, c: Change, key: Option<str>) 
     // An archived one can be archived again, as long as nothing else is asked.
     let is_more = c.description is .Some(_) || c.website is .Some(_) || c.default_branch is .Some(_) || c.is_private is .Some(_) || c.is_template is .Some(_)
     let (before, after) = if is_more || (c.name is .None && c.is_archived is .None) { settings_in(who, id, c)? } else {
-        let now = allowed(who, id, .ReadRepository)?
+        let now = allowed(who, id, .SeeRepository)?
         (now.clone(), now)
     }
     if c.name is .Some(name) { after = rename_in(who, id, name)? }
@@ -167,10 +167,10 @@ priv fn change_in(who: bs.access.Subject, id: i64, c: Change, key: Option<str>) 
             wiki = branch_in(who, id, c.wiki_branch, key)?
         }
     }
-    if c.has_actions is .Some(on) {
-        bs.actions.switch_in(who, id, on) catch { e => fail setting_failure(e) }
-        after = seen(who, id)?
+    if c.has_code is .Some(_) || c.has_actions is .Some(_) {
+        bs.actions.switch_parts(who, id, c.has_code, c.has_actions) catch { e => fail setting_failure(e) }
     }
+    if c.has_code is .Some(_) || c.has_actions is .Some(_) || c.settings != (bs.settings.Change {}) { after = seen(who, id)? }
     if c.is_archived == .Some(true) { after = set_archived(who, id, true)? }
     (before, after, wiki)
 }
@@ -180,6 +180,7 @@ priv fn settings_in(who: bs.access.Subject, id: i64, c: Change) -> (Repository, 
     let changed: Vec<str> = []
     let description = pick(c.description, before.description, "description", mut changed)
     let website = pick(c.website, before.website, "website", mut changed)
+    if c.default_branch is .Some(_) && !before.rights.code.includes(.Read) { fail Failure.NotFound }
     let branch = pick(c.default_branch, before.default_branch, "default_branch", mut changed)
     if branch != before.default_branch { require_branch(id, branch)? }
     let is_private = c.is_private ?? before.is_private
@@ -303,7 +304,7 @@ priv struct CollaboratorRow { account_id: i64, name: str, permission: str }
 /// Whoever may administer the repository sees them, also while it is archived.
 priv fn list_collaborators(who: bs.access.Subject, id: i64) -> Vec<Collaborator> needs { sql.Db } fails { Failure } {
     let _ = allowed(who, id, .AdminRepository) catch {
-        Failure.Refused(.Archived) => allowed(who, id, .ReadRepository)?,
+        Failure.Refused(.Archived) => allowed(who, id, .SeeRepository)?,
         e => fail e,
     }
     let rows = sql"SELECT c.account_id, a.name, c.permission FROM collaborators c JOIN accounts a ON a.id = c.account_id
@@ -350,7 +351,7 @@ priv fn find_standing(who: bs.access.Subject, id: i64, account: str) -> Standing
     let is_self = found is .Some(them) && doer(who) == .Some(them)
     if !is_self {
         let _ = allowed(who, id, .AdminRepository) catch {
-            Failure.Refused(.Archived) => allowed(who, id, .ReadRepository)?,
+            Failure.Refused(.Archived) => allowed(who, id, .SeeRepository)?,
             e => fail e,
         }
     }

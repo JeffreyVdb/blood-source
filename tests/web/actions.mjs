@@ -182,7 +182,7 @@ describe("the pages of Actions", { concurrency: 4 }, () => {
           "/ada/careful/actions/runs/2",
           "/ada/careful/pulls/1",
           "/ada/bare/actions",
-          "/ada/off/actions",
+          "/ada/off/settings/actions",
           "/ada/nobody/actions/runs/1",
           "/ada/engine/settings/actions",
           "/ada/engine/settings/secrets",
@@ -979,12 +979,10 @@ describe("the pages of Actions", { concurrency: 4 }, () => {
     await page
       .getByText("Where to go from here")
       .waitFor({ state: "detached" });
-    await page
-      .getByRole("link", { name: "Actions", exact: true })
-      .first()
-      .click();
-    await page.getByRole("heading", { name: "Actions are off" }).waitFor();
-    await page.getByRole("button", { name: "Switch on" }).click();
+    await page.getByRole("checkbox", { name: "Actions" }).check();
+    await page.getByRole("button", { name: "Save" }).click();
+    await page.getByText("Where to go from here").waitFor();
+    await visit(page, "/ada/switch/actions");
     await page.getByRole("list", { name: "Runs" }).waitFor();
     await page.getByRole("link", { name: "Workflows" }).click();
     await page.getByRole("button", { name: "Switch off Deploy" }).click();

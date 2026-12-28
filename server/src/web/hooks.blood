@@ -113,7 +113,8 @@ priv fn home_at(call: httpd.Call, of: u32, what: u32) -> (bs.access.Subject, bs.
             (who, .Server)
         },
         _ => {
-            let at = bs.web.repository_at(call, .ReadRepository)?
+            let at = bs.web.repository_at(call, .SeeRepository)?
+            if !at.it.rights.code.includes(.Read) && !at.it.permission.includes(.Admin) { fail bs.web.missing() }
             let looks = what == LIST || what == GET || what == DELIVERIES || what == DELIVERY
             if !looks { let _ = bs.web.repository_at(call, .AdminRepository)? }
             (at.who.clone(), .Repository(at.it.id))
