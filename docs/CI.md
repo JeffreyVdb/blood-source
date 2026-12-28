@@ -36,6 +36,15 @@ scripts/check-commit-green "$(git rev-parse origin/main)"
 
 which fails unless every workflow that has to run on main was green for exactly that commit.
 
+**The program for a deployment** comes from the same run. On main, the jobs for x64 and arm64 of `ci.yml` keep the release build that they made and tested on a machine of that architecture, with `SHA256SUMS` beside it, as `blood-source-linux-x64` and `blood-source-linux-arm64` for 30 days. The one for arm64 is there only if its tests passed. The one for x64 is uploaded before the other jobs test it, so ask `scripts/check-commit-green` first:
+
+```sh
+gh run list --workflow ci.yml --branch main --commit "$commit" --json databaseId
+gh run download "$run" --name blood-source-linux-arm64 --dir program && (cd program && sha256sum --check SHA256SUMS)
+```
+
+A download makes no file executable: `chmod +x program/blood-source`. It is no release: it is not signed.
+
 ## Rules
 
 `scripts/check workflows` checks them with [`scripts/lib/check_ci.py`](../scripts/lib/check_ci.py), and `tests/scripts` has a test for each.

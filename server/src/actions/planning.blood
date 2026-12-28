@@ -321,7 +321,7 @@ priv fn inputs_of(declared: [workflow.Input], given: workflow.Value) -> workflow
 priv fn same_name(a: str, b: str) -> bool { std.text.ascii_lower_str(a) == std.text.ascii_lower_str(b) }
 
 priv fn call_inputs(inner: workflow.Workflow, given: workflow.Value, line: u64) -> workflow.Value fails { workflow.Mistake } {
-    let .Some(t) = trigger_of(inner, "workflow_call") else { fail wrong(line, "the workflow that it calls has no workflow_call") }
+    let .Some(t) = trigger_of(inner, "workflow_call") else { fail wrong(line, "the workflow that it calls has no workflow_call below \"on\"") }
     inputs_of(t.inputs, given) catch { e => fail wrong(line, "the input ${e.name} is missing, unknown, or has a value that it does not take") }
 }
 

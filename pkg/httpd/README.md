@@ -89,7 +89,7 @@ Header names and values are checked in `call.set_header`, `http.HeaderBuf` and `
 
 ## Limits
 
-All in `httpd.Config`. `workers`, `exchanges`, `downloads` and `costly` are the threads of the four lanes. When all workers are busy, requests wait in a queue; when that is full or they waited too long, they get 503 with `Retry-After`. At `max_connections` new ones wait in the kernel. A client must move `min_progress` bytes in each `body_ms` or `write_ms` of waiting; `call.limit_wait` changes that for one request and `call.limit_body` its largest body.
+All in `httpd.Config`. `workers`, `exchanges`, `downloads`, `costly` and `waiting` are the maximum threads of the five lanes. For `Lane.Short`, a hot primary pool sized to the available CPUs (`clamp(width * 4, 4, 32)`, capped by `workers`) handles fast bursts without excessive contention, while overflow workers up to `workers` and placed-lane workers (`exchanges`, `downloads`, `costly`, `waiting`) spawn lazily on demand when blocking work arrives. When all workers are busy, requests wait in a queue; when that is full or they waited too long, they get 503 with `Retry-After`. At `max_connections` new ones wait in the kernel. A client must move `min_progress` bytes in each `body_ms` or `write_ms` of waiting; `call.limit_wait` changes that for one request and `call.limit_body` its largest body.
 
 A client can be `max_behind` bytes behind with its reply before the handler has to wait for it, and `max_held` is the most that is kept for all of them together. Beyond that, whoever has the most loses the largest.
 

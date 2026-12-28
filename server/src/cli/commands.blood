@@ -112,7 +112,7 @@ The server is found as for "issue"."#)
     Secret(SecretArguments),
     @cli.Command(help: r#"Set the variables that workflows on a server use
 
-Like "secret", for what everybody who may see the repository's settings can read."#)
+Like "secret", for values that are no secret: whoever sees the settings reads them."#)
     Variable(VariableArguments),
     @cli.Command(help: r#"Show what waits for you on a server
 
@@ -145,7 +145,7 @@ a server for jobs and runs them in containers with Podman. docs/RUNNERS.md expla
 pub bundle Machine = {
     std.Log, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random,
     std.sys.Signals, std.sys.Stdio, std.os.Libc, std.tasks.Tasks, copenssl.Sys, csqlite.Sys, httpd.Io, httpd.Sys,
-    bs.assets.Packed, bs.ops.Disk, bs.link.Users, std.sys.Unix, bs.vcs.Sys, bs.system.Memory, bs.tasks.More,
+    bs.assets.Packed, bs.ops.Disk, bs.link.Users, std.sys.Unix, bs.vcs.Sys, bs.system.Memory, bs.system.LogWriter, bs.tasks.More,
     bs.hooks.Pace, bs.system.Programs, bs.runner.setup.Sys, bs.runner.Sys,
 }
 

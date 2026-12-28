@@ -61,10 +61,12 @@ pub enum Lane {
     Download,
     /// A long reply of which the program can afford only a few at once, for the memory that they take.
     Costly,
+    /// Requests that wait for something to happen, and not for their client.
+    Waiting,
 }
 
 /// Those with places.
-priv const PLACED: [Lane; 3] = [.Exchange, .Download, .Costly]
+priv const PLACED: [Lane; 4] = [.Exchange, .Download, .Costly, .Waiting]
 
 /// The limits of a server. Times are in milliseconds.
 pub struct Config {
@@ -76,6 +78,8 @@ pub struct Config {
     pub exchanges: u64 = 32,
     pub downloads: u64 = 16,
     pub costly: u64 = 4,
+    /// This one can be 0. Then nothing may go to [[Lane.Waiting]], because it would never get a place.
+    pub waiting: u64 = 8,
     /// A request that waited longer than this for a place in a lane is answered with 503.
     pub place_ms: u64 = 60_000,
     /// How far a client may be behind with its reply before a handler in [[Lane.Short]] has to wait.

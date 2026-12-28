@@ -180,7 +180,7 @@ How it works, and what is built, is in [ACTIONS.md](ACTIONS.md).
 - **The server decides about jobs, the runner about steps.** Both use `pkg/workflow`, which only computes.
 - **A job that got lost fails.** It is never given to a second machine, because nobody knows what it did before. People can run it again.
 - **What a run may do** follows from where its event came from, before the workflow is read. Runs from forks get no secrets and a token that only reads, whoever opened them, and wait for approval. `permissions:` only takes away.
-- **Where a protected branch does not count the approval of whoever pushed last**, and a job pushed last, one approval more is needed: whoever let the job push may be among those who approve.
+- **Where a protected branch does not count the approval of whoever pushed last**, and a job pushed last, one extra approval is needed: whoever let the job push may be among those who approve.
 - **Without a `concurrency` group**, a new push ends the run of the one before.
 - **`uses:`** without an address means github.com, as in most workflows.
 - **Artifacts are kept on the server, caches on the runner's machine.** Losing a cache only costs time.

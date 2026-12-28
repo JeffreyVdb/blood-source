@@ -12,9 +12,13 @@ namespace bs.browse
 /// taken out because it is wrong, and rights are not in here: they are asked for before the cache is.
 pub shareable service Cache {
     fn get(key: str) -> Option<Vec<u8>>;
+    /// Zero-copy shared view of a cached value. Callers release it with `std.sync.Shared.release`.
+    fn get_shared(key: str) -> Option<std.sync.Shared<Vec<u8>>>;
     /// Keeps `value`, and forgets what was used longest ago if there is no room. What is larger
     /// than an eighth of the whole is not kept.
     fn put(key: str, value: [u8]);
+    /// Keeps a pre-wrapped shared value without copying it under the cache lock.
+    fn put_shared(key: str, move value: std.sync.Shared<Vec<u8>>);
     fn state() -> CacheState;
 }
 
@@ -36,32 +40,58 @@ pub layer Cache.Live(limit: u64): Cache {
     let shelf: std.sync.Shared<std.sync.Mutex<Shelf>> = new_shelf(limit)
     defer drop_shelf(move shelf)
 
-    fn get(key: str) -> Option<Vec<u8>> { shelf.with_mutex({ mut s => s.get(key) }) }
-    fn put(key: str, value: [u8]) { shelf.with_mutex({ mut s => s.put(key, value) }) }
+    fn get(key: str) -> Option<Vec<u8>> {
+        let got = shelf.with_mutex({ mut s => s.get_shared(key) })
+        let .Some(val) = move got else { return .None }
+        let out = val.with { b => b.clone() }
+        std.sync.Shared.release(move val)
+        .Some(out)
+    }
+    fn get_shared(key: str) -> Option<std.sync.Shared<Vec<u8>>> {
+        shelf.with_mutex({ mut s => s.get_shared(key) })
+    }
+    fn put(key: str, value: [u8]) {
+        if weight_len(key.len(), value.len()) > limit / 8 { return }
+        let wrapped = std.sync.Shared.new<Vec<u8>>(value.to_vec())
+        shelf.with_mutex({ mut s => s.put_shared(key, move wrapped) })
+    }
+    fn put_shared(key: str, move value: std.sync.Shared<Vec<u8>>) {
+        let len = value.with { b => b.len() }
+        if weight_len(key.len(), len) > limit / 8 {
+            std.sync.Shared.release(move value)
+            return
+        }
+        shelf.with_mutex({ mut s => s.put_shared(key, move value) })
+    }
     fn state() -> CacheState { shelf.with_mutex({ mut s => s.state }) }
 }
 
 // A layer can only call plain functions for its own state, not generic ones.
 priv fn new_shelf(limit: u64) -> std.sync.Shared<std.sync.Mutex<Shelf>> { std.sync.Shared.new_mutex<Shelf>(Shelf.new(limit)) }
-priv fn drop_shelf(move shelf: std.sync.Shared<std.sync.Mutex<Shelf>>) { std.sync.Shared.release_mutex(move shelf) }
+priv fn drop_shelf(move shelf: std.sync.Shared<std.sync.Mutex<Shelf>>) {
+    std.sync.Shared.release_mutex_with(move shelf) { move s => clear_shelf(move s) }
+}
+
+priv fn clear_shelf(move s: Shelf) {
+    let Shelf { values, .. } = move s
+    for val in move values {
+        if move val is .Some(v) { std.sync.Shared.release(move v) }
+    }
+}
 
 /// No slot.
 priv const NONE: u64 = 0xffff_ffff
 /// About what an entry takes besides its key and value.
 priv const BESIDE: u64 = 160
 
-priv struct Slot {
-    priv key: str,
-    priv value: Vec<u8>,
-    /// The slots used right after and right before this one.
-    priv newer: u64,
-    priv older: u64,
-}
-
-/// The entries in the order in which they were last used, as a chain through `slots`.
-priv struct Shelf {
+/// The entries in the order in which they were last used, as parallel arrays indexed by slot.
+priv linear struct Shelf {
     priv places: std.Map<str, u64>,
-    priv slots: Vec<Slot>,
+    priv keys: Vec<str>,
+    priv values: Vec<Option<std.sync.Shared<Vec<u8>>>>,
+    priv lens: Vec<u64>,
+    priv newer: Vec<u64>,
+    priv older: Vec<u64>,
     /// Slots that nothing is in.
     priv empty: Vec<u64>,
     priv newest: u64,
@@ -70,37 +100,56 @@ priv struct Shelf {
 }
 
 priv fn Shelf.new(limit: u64) -> Shelf {
-    Shelf { places: std.Map.new(), slots: [], empty: [], newest: NONE, oldest: NONE, state: CacheState { limit } }
+    Shelf {
+        places: std.Map.new(), keys: [], values: Vec.new_linear<Option<std.sync.Shared<Vec<u8>>>>(),
+        lens: [], newer: [], older: [], empty: [], newest: NONE, oldest: NONE, state: CacheState { limit },
+    }
 }
 
-priv fn weight(key: str, value: [u8]) -> u64 { std.u64.saturating_add(std.u64.saturating_add(key.len() * 2, value.len()), BESIDE) }
+priv fn weight_len(key_len: u64, value_len: u64) -> u64 { std.u64.saturating_add(std.u64.saturating_add(key_len * 2, value_len), BESIDE) }
+priv fn weight(key: str, value: [u8]) -> u64 { weight_len(key.len(), value.len()) }
 
-priv fn Shelf.get(mut s: Shelf, key: str) -> Option<Vec<u8>> {
+priv fn Shelf.get_shared(mut s: Shelf, key: str) -> Option<std.sync.Shared<Vec<u8>>> {
     let .Some(at) = s.places.lookup_str(key) else {
         s.state.misses += 1
         return .None
     }
     s.state.hits += 1
-    s.unlink(at)
-    s.link(at)
-    .Some(s.slots[at].value.clone())
+    if s.newest != at {
+        s.unlink(at)
+        s.link(at)
+    }
+    if s.values[at] is .Some(val) { .Some(val.share()) } else { .None }
 }
 
-priv fn Shelf.put(mut s: Shelf, key: str, value: [u8]) {
-    let need = weight(key, value)
-    if need > s.state.limit / 8 { return }
+priv fn Shelf.put_shared(mut s: Shelf, key: str, move value: std.sync.Shared<Vec<u8>>) {
+    let value_len = value.with { b => b.len() }
+    let need = weight_len(key.len(), value_len)
+    if need > s.state.limit / 8 {
+        std.sync.Shared.release(move value)
+        return
+    }
     if s.places.lookup_str(key) is .Some(before) { s.drop(before) }
     while s.state.bytes + need > s.state.limit && s.oldest != NONE {
         s.drop(s.oldest)
         s.state.dropped += 1
     }
-    let slot = Slot { key: key.clone(), value: value.to_vec(), newer: NONE, older: NONE }
     let at = if (try s.empty.pop()) is .Ok(free) {
-        s.slots[free] = slot
+        s.keys[free] = key.clone()
+        s.lens[free] = value_len
+        s.newer[free] = NONE
+        s.older[free] = NONE
+        if std.mem.replace(mut s.values[free], Option<std.sync.Shared<Vec<u8>>>.Some(move value)) is .Some(old) {
+            std.sync.Shared.release(move old)
+        }
         free
     } else {
-        s.slots.push(slot)
-        s.slots.len() - 1
+        s.keys.push(key.clone())
+        s.lens.push(value_len)
+        s.newer.push(NONE)
+        s.older.push(NONE)
+        s.values.push_linear(Option<std.sync.Shared<Vec<u8>>>.Some(move value))
+        s.values.len_linear() - 1
     }
     s.places.insert(key.clone(), at)
     s.link(at)
@@ -111,26 +160,33 @@ priv fn Shelf.put(mut s: Shelf, key: str, value: [u8]) {
 /// Forgets what is in a slot.
 priv fn Shelf.drop(mut s: Shelf, at: u64) {
     s.unlink(at)
-    let key = s.slots[at].key.clone()
-    s.state.bytes = std.u64.saturating_sub(s.state.bytes, weight(key, s.slots[at].value))
+    let key = s.keys[at].clone()
+    let len = s.lens[at]
+    s.state.bytes = std.u64.saturating_sub(s.state.bytes, weight_len(key.len(), len))
     s.state.entries -= 1
     s.places.remove(key)
-    s.slots[at] = Slot { key: "", value: [], newer: NONE, older: NONE }
+    s.keys[at] = ""
+    s.lens[at] = 0
+    s.newer[at] = NONE
+    s.older[at] = NONE
+    if std.mem.replace(mut s.values[at], Option<std.sync.Shared<Vec<u8>>>.None) is .Some(val) {
+        std.sync.Shared.release(move val)
+    }
     s.empty.push(at)
 }
 
 /// Takes the slot out of the chain.
 priv fn Shelf.unlink(mut s: Shelf, at: u64) {
-    let (newer, older) = (s.slots[at].newer, s.slots[at].older)
-    if newer == NONE { s.newest = older } else { s.slots[newer].older = older }
-    if older == NONE { s.oldest = newer } else { s.slots[older].newer = newer }
+    let (newer, older) = (s.newer[at], s.older[at])
+    if newer == NONE { s.newest = older } else { s.older[newer] = older }
+    if older == NONE { s.oldest = newer } else { s.newer[older] = newer }
 }
 
 /// Puts the slot at the new end of the chain.
 priv fn Shelf.link(mut s: Shelf, at: u64) {
-    s.slots[at].newer = NONE
-    s.slots[at].older = s.newest
-    if s.newest != NONE { s.slots[s.newest].newer = at }
+    s.newer[at] = NONE
+    s.older[at] = s.newest
+    if s.newest != NONE { s.newer[s.newest] = at }
     s.newest = at
     if s.oldest == NONE { s.oldest = at }
 }
@@ -138,7 +194,11 @@ priv fn Shelf.link(mut s: Shelf, at: u64) {
 /// What `make` answers as JSON, from the cache if it is there. A value that cannot be read, as
 /// after a change of its form, cannot happen: the cache does not outlive the process.
 pub fn kept<T: std.Json>(key: str, make: () -> T from { make } fails E) -> T needs { Cache } fails E {
-    if Cache.get(key) is .Some(bytes) && (try std.json.decode_bytes<T>(bytes)) is .Ok(value) { return value }
+    if Cache.get_shared(key) is .Some(shared) {
+        let decoded = shared.with { bytes => try std.json.decode_bytes<T>(bytes) }
+        std.sync.Shared.release(move shared)
+        if decoded is .Ok(value) { return value }
+    }
     let value = make()?
     Cache.put(key, std.bytes.of_str(std.json.encode(value)))
     value

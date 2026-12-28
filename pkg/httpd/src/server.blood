@@ -78,18 +78,54 @@ priv linear struct Parked {
     priv since_ns: u64,
 }
 
+/// Which channel a worker thread serves. Primary short workers stay hot for fast bursts while
+/// overflow short workers and placed-lane workers spawn lazily on demand.
+@derive(Copy, Eq, Show)
+priv enum WorkerKind {
+    ShortPrimary,
+    ShortOverflow,
+    Exchange,
+    Download,
+    Costly,
+    Waiting,
+}
+
+priv fn worker_lane(kind: WorkerKind) -> Lane {
+    match kind {
+        .ShortPrimary | .ShortOverflow => .Short,
+        .Exchange => .Exchange,
+        .Download => .Download,
+        .Costly => .Costly,
+        .Waiting => .Waiting,
+    }
+}
+
 /// What the poller and the workers both hold: connections that have something to do, for each lane, and
 /// those that come back.
 priv struct Hub {
     priv short: std.sync.Channel<Call>,
+    priv short_overflow: std.sync.Channel<Call>,
     priv exchanges: std.sync.Channel<Call>,
     priv downloads: std.sync.Channel<Call>,
     priv costly: std.sync.Channel<Call>,
+    priv waiting: std.sync.Channel<Call>,
     priv returned: std.sync.Channel<Parked>,
+    priv spawn_req: std.sync.Channel<WorkerKind>,
+}
+
+priv fn worker_channel(hub: Hub, kind: WorkerKind) -> view std.sync.Channel<Call> from { hub } {
+    match kind {
+        .ShortPrimary => hub.short,
+        .ShortOverflow => hub.short_overflow,
+        .Exchange => hub.exchanges,
+        .Download => hub.downloads,
+        .Costly => hub.costly,
+        .Waiting => hub.waiting,
+    }
 }
 
 priv fn lane_channel(hub: Hub, lane: Lane) -> view std.sync.Channel<Call> from { hub } {
-    match lane { .Short => hub.short, .Exchange => hub.exchanges, .Download => hub.downloads, .Costly => hub.costly }
+    match lane { .Short => hub.short, .Exchange => hub.exchanges, .Download => hub.downloads, .Costly => hub.costly, .Waiting => hub.waiting }
 }
 
 /// Tells a server to stop, from any thread, as the first SIGTERM does.
@@ -118,7 +154,7 @@ pub fn Stopper.wake_at_stop(s: Stopper, waker: std.sys.Waker) {
 
 /// Whether the server was told to stop, by a signal or by [[Stopper.stop]]. For other parts of the
 /// program that end with it.
-pub fn Stopper.is_stopping(s: Stopper) -> bool { stage_of(s.control) != RUNNING }
+pub fn Stopper.is_stopping(s: Stopper) -> bool { stage_of_sc(s.control) != RUNNING }
 
 /// The most threads that this process can have for [[Config.workers]] and the lanes together. A quarter of its threads stays free for
 /// what handlers start themselves.
@@ -160,38 +196,62 @@ pub fn serve(move listener: Listener, stopper: Stopper, config: Config = Config 
     let waker = try { std.sys.Poller.waker(mut poll, std.sys.WAKE_TOKEN)? } catch { std.sys.IoError { kind, .. } => fail .System { kind } }
     defer waker.release()
 
+    let soft = primary_workers(config)
+    let max_overflow = std.u64.saturating_sub(config.workers, soft)
     let hub = Hub {
-        short: std.sync.Channel.unbounded<Call>(),
-        exchanges: std.sync.Channel.unbounded<Call>(),
-        downloads: std.sync.Channel.unbounded<Call>(),
-        costly: std.sync.Channel.unbounded<Call>(),
-        returned: std.sync.Channel.unbounded<Parked>(),
+        short: std.sync.Channel.new<Call>(ring_cap(std.num.max<u64>(soft * 4, 256), 1024)),
+        short_overflow: std.sync.Channel.new<Call>(ring_cap(std.num.max<u64>(max_overflow, 16), 256)),
+        // `places_of(config) <= MOST_PLACES (1024)`, so every placed channel fits its entire lane.
+        exchanges: std.sync.Channel.new<Call>(ring_cap(config.exchanges, 1024)),
+        downloads: std.sync.Channel.new<Call>(ring_cap(config.downloads, 1024)),
+        costly: std.sync.Channel.new<Call>(ring_cap(config.costly, 1024)),
+        waiting: std.sync.Channel.new<Call>(ring_cap(std.num.max<u64>(config.waiting, 1), 1024)),
+        // At most `count` workers can return a connection before the poller drains again.
+        returned: std.sync.Channel.new<Parked>(ring_cap(std.num.max<u64>(count, 128), 4096)),
+        spawn_req: std.sync.Channel.unbounded<WorkerKind>(),
     }
     let control = stopper.control
     stopper.wake_at_stop(waker)
     Site.started()
     scope {
+        let spawner = fork { run_spawner(hub, waker, control, router, config) }
         let workers = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
-        for i in 0..count {
-            let t = fork { work(lane_of(i, config), hub, waker, control, router, config) }
+        for _ in 0..soft {
+            let t = fork { work(.ShortPrimary, hub, waker, control, router, config) }
             workers.push_linear(move t)
         }
-        watch(mut poll, mut port, signals, hub, control, config)
+        watch(mut poll, mut port, signals, hub, control, config, soft)
         hub.short.close()
+        hub.short_overflow.close()
         hub.exchanges.close()
         hub.downloads.close()
         hub.costly.close()
+        hub.waiting.close()
+        hub.spawn_req.close()
         for t in move workers { std.tasks.Task.join_ok(move t) }
+        std.tasks.Task.join_ok(move spawner)
     }
-    let Hub { short, exchanges, downloads, costly, returned } = move hub
+    let Hub { short, short_overflow, exchanges, downloads, costly, waiting, returned, spawn_req } = move hub
     std.sync.Channel.close_drain(move short) { move c => close_call(move c) }
+    std.sync.Channel.close_drain(move short_overflow) { move c => close_call(move c) }
     std.sync.Channel.close_drain(move exchanges) { move c => close_call(move c) }
     std.sync.Channel.close_drain(move downloads) { move c => close_call(move c) }
     std.sync.Channel.close_drain(move costly) { move c => close_call(move c) }
+    std.sync.Channel.close_drain(move waiting) { move c => close_call(move c) }
     std.sync.Channel.close_drain(move returned) { move p =>
         let Parked { call, .. } = move p
         close_call(move call)
     }
+    std.sync.Channel.close_drain(move spawn_req) { move _ => () }
+}
+
+/// Hot primary short-lane workers scaled to available CPUs (4 on 1c, 8 on 2c, 16 on 4c, 32 on
+/// 8c+), capped by `config.workers`. Keeps fast/SQLite bursts off large thread convoys while
+/// overflow workers spawn lazily up to `config.workers` whenever primary workers stall on blocking
+/// work.
+priv fn primary_workers(config: Config) -> u64 needs { std.tasks.Tasks } {
+    let target = std.num.clamp<u64>(std.tasks.Tasks.width() * 4, 4, 32)
+    std.num.min<u64>(config.workers, target)
 }
 
 priv fn close_port(move port: Option<std.os.Fd>) needs { std.sys.Net } {
@@ -213,9 +273,16 @@ priv fn close_call(move c: Call) needs { std.sys.Net, std.sys.Poll } {
     if move fd is .Some(f) { std.sys.Net.close_quiet(move f) }
 }
 
+/// Power-of-two capacity in `[16, max_cap]` so `std.sync.Channel` uses its lock-free Vyukov ring.
+priv fn ring_cap(want: u64, max_cap: u64) -> u64 {
+    let cap: u64 = 16
+    while cap < want && cap < max_cap { cap = cap * 2 }
+    cap
+}
+
 /// The conversation on a new connection.
 priv fn new_call(move fd: std.os.Fd, peer: Option<std.sys.SocketAddr>, control: std.sync.Shared<Control>, config: Config) -> Call {
-    let c = Call {
+    Call {
         link: Link {
             fd: .Some(move fd),
             poll: .None,
@@ -229,8 +296,6 @@ priv fn new_call(move fd: std.os.Fd, peer: Option<std.sys.SocketAddr>, control: 
         rest: std.bytes.Bytes.new(),
         req: blank_request(),
     }
-    c.who = peer_text(c)
-    c
 }
 
 priv fn limits_of(config: Config) -> CallLimits {
@@ -242,15 +307,138 @@ priv fn limits_of(config: Config) -> CallLimits {
 
 // Workers
 
+/// Bounded buffers and 1 Hz caches kept warm per worker across connections so idle connections
+/// hold zero buffers while hot requests avoid per-request allocations.
+priv struct WorkerScratch {
+    priv out: std.bytes.Bytes = std.bytes.Bytes.new(),
+    priv unframed: std.bytes.Bytes = std.bytes.Bytes.new(),
+    priv rest: std.bytes.Bytes = std.bytes.Bytes.new(),
+    priv rx: std.bytes.Bytes = std.bytes.Bytes.new(),
+    priv pattern: str = "",
+    priv common: http.HeaderBuf = http.HeaderBuf.new(),
+    priv events: Vec<std.sys.PollEvent> = [],
+    priv date_cache: http.DateCache = http.DateCache.new(),
+    priv serial_next: u64 = 0,
+    priv serial_end: u64 = 0,
+}
+
+priv fn lend_scratch(mut c: Call, mut s: WorkerScratch) {
+    c.link.events = std.mem.replace(mut s.events, [])
+    c.link.date_cache = s.date_cache
+    c.link.serial_next = s.serial_next
+    c.link.serial_end = s.serial_end
+    if c.out.len() == 0 && c.out.cap() == 0 { c.out = std.mem.replace(mut s.out, std.bytes.Bytes.new()) }
+    if c.unframed.len() == 0 && c.unframed.cap() == 0 { c.unframed = std.mem.replace(mut s.unframed, std.bytes.Bytes.new()) }
+    if c.rest.len() == 0 && c.rest.cap() == 0 { c.rest = std.mem.replace(mut s.rest, std.bytes.Bytes.new()) }
+    if c.req.rx.len() == 0 && c.req.rx.cap() == 0 { c.req.rx = std.mem.replace(mut s.rx, std.bytes.Bytes.new()) }
+    if c.req.pattern.len() == 0 { c.req.pattern = std.mem.replace(mut s.pattern, "") }
+    if c.common.as_str().len() == 0 && c.common.content_type() is .None {
+        c.common = std.mem.replace(mut s.common, http.HeaderBuf.new())
+    }
+}
+
+priv fn recycle_bytes(mut slot: std.bytes.Bytes, move buf: std.bytes.Bytes) {
+    if buf.cap() > 0 && buf.cap() <= MAX_SCRATCH_CAP {
+        buf.clear()
+        slot = move buf
+    }
+}
+
+priv fn reclaim_scratch(mut c: Call, next: Next, mut s: WorkerScratch) {
+    s.events = std.mem.replace(mut c.link.events, [])
+    s.events.clear()
+    s.date_cache = c.link.date_cache
+    // Transfer the unused serial range exclusively back to the worker so a parked connection
+    // never shares serial numbers with the poller on later refusals.
+    s.serial_next = std.mem.replace(mut c.link.serial_next, 0)
+    s.serial_end = std.mem.replace(mut c.link.serial_end, 0)
+    if c.unframed.len() == 0 { recycle_bytes(mut s.unframed, std.mem.replace(mut c.unframed, std.bytes.Bytes.new())) }
+    if c.out.len() == 0 { recycle_bytes(mut s.out, std.mem.replace(mut c.out, std.bytes.Bytes.new())) }
+    if next is .Idle | .Close | .Linger | .Head {
+        let common = std.mem.replace(mut c.common, http.HeaderBuf.new())
+        clear_common(mut common)
+        if common.as_str().len() == 0 { s.common = move common }
+    }
+    if next is .Idle | .Close | .Linger {
+        // An idle or closing connection keeps no buffers.
+        recycle_bytes(mut s.rest, std.mem.replace(mut c.rest, std.bytes.Bytes.new()))
+        c.at = 0
+        recycle_bytes(mut s.rx, std.mem.replace(mut c.req.rx, std.bytes.Bytes.new()))
+        let pattern = std.mem.replace(mut c.req.pattern, "")
+        if pattern.len() <= MAX_PATTERN_LEN {
+            if pattern.len() > 0 { std.text.clear(mut pattern) }
+            s.pattern = move pattern
+        }
+        c.req = blank_request()
+    } else if next is .Head {
+        recycle_bytes(mut s.rx, std.mem.replace(mut c.req.rx, std.bytes.Bytes.new()))
+        let pattern = std.mem.replace(mut c.req.pattern, "")
+        if pattern.len() <= MAX_PATTERN_LEN {
+            if pattern.len() > 0 { std.text.clear(mut pattern) }
+            s.pattern = move pattern
+        }
+        c.req = blank_request()
+    }
+}
+
+priv fn kind_code(kind: WorkerKind) -> u64 {
+    match kind {
+        .ShortPrimary => 0,
+        .ShortOverflow => 1,
+        .Exchange => 2,
+        .Download => 3,
+        .Costly => 4,
+        .Waiting => 5,
+    }
+}
+
+priv fn kind_from_code(code: u64) -> WorkerKind {
+    match code {
+        1 => .ShortOverflow,
+        2 => .Exchange,
+        3 => .Download,
+        4 => .Costly,
+        5 => .Waiting,
+        _ => .ShortPrimary,
+    }
+}
+
+/// Spawns lazy overflow and placed-lane workers on demand until `spawn_req` closes on shutdown.
+priv fn run_spawner(hub: Hub, waker: std.sys.Waker, control: std.sync.Shared<Control>, router: http.Router, config: Config) needs {
+    Site, Io, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks,
+} {
+    scope {
+        let extra = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        let codes: Vec<u64> = []
+        loop {
+            let kind = try { hub.spawn_req.recv()? } catch { std.sync.ChannelClosed {} => break }
+            let idx = codes.len()
+            codes.push(kind_code(kind))
+            let code = codes[idx]
+            let t = fork { work(kind_from_code(code), hub, waker, control, router, config) }
+            extra.push_linear(move t)
+        }
+        for t in move extra { std.tasks.Task.join_ok(move t) }
+    }
+}
+
 /// One worker: takes connections of its lane that can go on until the server ends.
-priv fn work(lane: Lane, hub: Hub, waker: std.sys.Waker, control: std.sync.Shared<Control>, router: http.Router, config: Config) needs {
+priv fn work(kind: WorkerKind, hub: Hub, waker: std.sys.Waker, control: std.sync.Shared<Control>, router: http.Router, config: Config) needs {
     Site, Io, std.sys.Net, std.sys.Poll, std.sys.Clock,
 } {
+    let lane = worker_lane(kind)
     // Its own readiness queue, opened the first time it has to wait. Connections only borrow it.
     let poll: Option<std.sys.Poller> = .None
+    let scratch = WorkerScratch {}
     loop {
-        let c = try { lane_channel(hub, lane).recv()? } catch { std.sync.ChannelClosed {} => break }
+        let c = try { worker_channel(hub, kind).recv()? } catch { std.sync.ChannelClosed {} => break }
+        if kind is .ShortPrimary {
+            let _ = control.with { ctl => ctl.short_dequeued.value.fetch_add(1, .Release) }
+        }
+        // Note: for `.ShortOverflow`, `overflow_busy` is reserved by the poller before enqueueing
+        // and released here after `give_back`, so dequeuing never opens a spawn-accounting race.
         c.link.poll = std.mem.replace(mut poll, Option<std.sys.Poller>.None)
+        lend_scratch(mut c, mut scratch)
         let waited = std.u64.saturating_sub(std.sys.Clock.now(), c.queued_ns)
         let is_new = c.stage is .Head | .Body | .Ready
         // The poller refuses what waits when the server begins to stop. This one was quicker.
@@ -262,11 +450,18 @@ priv fn work(lane: Lane, hub: Hub, waker: std.sys.Waker, control: std.sync.Share
         } else {
             converse(mut c, lane, router, config)
         }
+        reclaim_scratch(mut c, next, mut scratch)
         poll = std.mem.replace(mut c.link.poll, Option<std.sys.Poller>.None)
         give_back(move c, next, hub, waker, control, config)
+        if kind is .ShortOverflow {
+            let _ = control.with { ctl => ctl.overflow_busy.value.fetch_sub(1, .Release) }
+            if hub.short.len() > 0 || control.with({ ctl => ctl.short_overflowed.value.load(.Acquire) != 0 }) {
+                notify_poller(waker, control)
+            }
+        }
         // After giving it back, so that the poller never sees a server without work too early.
-        let _ = control.with { ctl => ctl.active.fetch_sub(1, .SeqCst) }
-        if stage_of(control) != RUNNING { waker.wake() }
+        let _ = control.with { ctl => ctl.active.value.fetch_sub(1, .AcqRel) }
+        if stage_of(control) != RUNNING { notify_poller(waker, control) }
     }
     close_poll(move poll)
 }
@@ -275,27 +470,35 @@ priv fn give_back(move c: Call, next: Next, hub: Hub, waker: std.sys.Waker, cont
     // One with a place goes to the poller in any case, which gives the place to somebody else.
     if next is .Close && c.link.place is .None {
         close_call(move c)
-        let before = control.with { ctl => ctl.open.fetch_sub(1, .SeqCst) }
-        // The poller stopped accepting at the limit and waits to hear of room.
-        if before >= config.max_connections { waker.wake() }
+        let before = control.with { ctl => ctl.open.value.fetch_sub(1, .AcqRel) }
+        // The poller stopped accepting at the limit or has queued short overflow waiting for room.
+        if before >= config.max_connections || control.with({ ctl => ctl.short_overflowed.value.load(.Acquire) != 0 }) {
+            notify_poller(waker, control)
+        }
         return
     }
     let how = if next is .Close { Next.Linger } else { next }
     if how is .Linger && c.link.fd is .Some(fd) { std.sys.Net.shutdown_write(fd) ?? () }
-    if how is .Idle {
-        // An idle connection keeps no buffers.
-        c.req = blank_request()
-        c.rest = std.bytes.Bytes.new()
-    }
-    // The channel has no limit and closes only after the workers have ended.
-    match hub.returned.send(parked(move c, how, std.sys.Clock.now(), config)) {
+    let item = parked(move c, how, std.sys.Clock.now(), config)
+    match hub.returned.try_send(move item) {
         .Ok(_) => (),
-        .Err(.Full { item }) | .Err(.Closed { item }) => {
-            let Parked { call, .. } = move item
+        .Err(.Full { item: back }) => {
+            // Wake the poller before blocking on `returned.send` so it drains the ring.
+            notify_poller(waker, control)
+            match hub.returned.send(move back) {
+                .Ok(_) => (),
+                .Err(.Full { item: gone }) | .Err(.Closed { item: gone }) => {
+                    let Parked { call, .. } = move gone
+                    close_call(move call)
+                },
+            }
+        },
+        .Err(.Closed { item: gone }) => {
+            let Parked { call, .. } = move gone
             close_call(move call)
         },
     }
-    waker.wake()
+    notify_poller(waker, control)
 }
 
 /// How long a closed conversation waits for the client to close its side, so that it can read the

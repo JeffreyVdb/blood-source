@@ -60,7 +60,7 @@ pub struct ValueNameArguments {
 
 @derive(cli.Command)
 pub struct ValueSetArguments {
-    @cli.Command(positional: true, value_name: "NAME", help: "Its name: letters, digits and _")
+    @cli.Command(positional: true, value_name: "NAME", help: "Its name: the letters A to Z, digits and _. It is kept in capitals")
     pub name: str,
     @cli.Command(value_name: "FILE", help: "Read the value from FILE [default: standard input]")
     pub file: Option<str>,

@@ -110,7 +110,7 @@ priv fn locate(r: Run, repository: i64, commit: str, uses: str, mut c: Called) -
     if c.mistake != "" { return .None }
     match try Language.parse(f.content, f.path) {
         .Ok(w) => {
-            if mistake_in(w) is .Some(m) { c.mistake = in_line(m) } else if trigger_of(w, "workflow_call") is .None { c.mistake = "it has no workflow_call" }
+            if mistake_in(w) is .Some(m) { c.mistake = in_line(m) } else if trigger_of(w, "workflow_call") is .None { c.mistake = "it has no workflow_call below \"on\"" }
             if c.mistake != "" { return .None }
             c.content = f.content.clone()
             .Some(w.clone())

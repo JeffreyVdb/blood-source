@@ -19,12 +19,16 @@ priv const API_HELP: str = "https://github.com/JeffreyVdb/blood-source/blob/main
 /// Smaller answers are sent as they are: they fit into one packet either way.
 pub const PACK_FROM: u64 = 1024
 
+/// Pre-baked JSON body for `/healthz` and healthy `/readyz`.
+pub const HEALTHY_JSON: str = "{\"status\":\"ok\"}"
+
 /// Answers with `value` as JSON, compressed if that is worth it and the client takes it.
 pub fn reply_json<T: std.Json>(mut call: httpd.Call, status: u16, value: T) needs { httpd.Io } fails { httpd.Error } {
-    let body = std.bytes.of_str(std.json.encode(value))
-    if body.len() < PACK_FROM { return reply_bytes(mut call, status, body, false)? }
-    if !takes_gzip(mut call) { return reply_bytes(mut call, status, body, false)? }
-    reply_bytes(mut call, status, std.compress.gzip.compress_level(body, bs.browse.PACK_LEVEL), true)?
+    let text = std.json.encode(value)
+    if text.len() < PACK_FROM { return call.reply_bytes(status, "application/json", text)? }
+    if !takes_gzip(mut call) { return call.reply_bytes(status, "application/json", text)? }
+    let packed = std.compress.gzip.compress_level(std.bytes.of_str(text), bs.browse.PACK_LEVEL)
+    reply_bytes(mut call, status, move packed, true)?
 }
 
 /// Whether the answer may be compressed. Says also that it depends on that.
@@ -36,7 +40,20 @@ pub fn takes_gzip(mut call: httpd.Call) -> bool {
 /// Answers with JSON that is written already. `is_packed` says that gzip packed it.
 pub fn reply_bytes(mut call: httpd.Call, status: u16, move body: Vec<u8>, is_packed: bool) needs { httpd.Io } fails { httpd.Error } {
     if is_packed { let _ = call.set_header("Content-Encoding", "gzip") }
-    call.reply(http.Response.bytes(status, move body).with_content_type("application/json"))?
+    call.reply_bytes(status, "application/json", body)?
+}
+
+/// Answers with a borrowed slice of a shared cached JSON buffer (`body[from..]`) without cloning
+/// the buffer, releasing the shared reference on every exit path.
+pub fn reply_shared_bytes(mut call: httpd.Call, status: u16, move body: std.sync.Shared<Vec<u8>>, from: u64, is_packed: bool) needs { httpd.Io } fails { httpd.Error } {
+    if is_packed { let _ = call.set_header("Content-Encoding", "gzip") }
+    let res = body.with { bytes =>
+        let start = std.num.min(from, bytes.len())
+        // slice: byte slice bounded by `start <= bytes.len()`.
+        try call.reply_bytes(status, "application/json", bytes[start..bytes.len()])
+    }
+    std.sync.Shared.release(move body)
+    res?
 }
 
 /// Answers with an error.

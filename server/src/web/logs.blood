@@ -182,7 +182,7 @@ priv struct Lines {
 /// there is something, for so many seconds at most.
 priv fn lines(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
     let wait = std.num.min(count_in(call, "wait") ?? 0, LONGEST_WAIT_S)
-    if wait > 0 { call.move_to(.Download)? }
+    if wait > 0 && bs.web.Watching.has_place(bs.web.client_of(call).address) { call.move_to(.Waiting)? }
     let owner = owner_of(call)?
     let w = wanted_lines(call, owner.job)?
     let most = std.num.clamp((count_in(call, "limit") ?? USUAL_LINES.to_i64()).to_u64(), 1, MOST_LINES)

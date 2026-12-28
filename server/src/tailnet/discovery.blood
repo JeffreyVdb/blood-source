@@ -101,7 +101,7 @@ pub fn answer_searches(where: Listening, which: Which, desk: std.sync.Channel<ht
                     std.Log.log(.Info, "tailnet", "machines of the private network can find this server", [.Str("address", listener.address().text())])
                     // Few: whoever asks waits for a program.
                     let few = httpd.Config {
-                        workers: 2, exchanges: 1, downloads: 1, costly: 1, max_connections: 64, max_queue: 32, max_body: MOST_JOIN, max_held: 1_048_576,
+                        workers: 2, exchanges: 1, downloads: 1, costly: 1, waiting: 0, max_connections: 64, max_queue: 32, max_body: MOST_JOIN, max_held: 1_048_576,
                         idle_ms: 5_000, drain_ms: 5_000, signals: false,
                     }
                     match try { provide { Desk(which) } { httpd.serve(move listener, stopper, few)? } } {
