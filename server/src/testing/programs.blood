@@ -22,7 +22,8 @@ pub fn main() -> u8 {
             },
             // Setup installs itself as blood-source. The self-test mounts that file as /probe.
             "test_server" | "blood-source" | "probe" => {
-                provide { httpd.Sys, httpd.Io.Live, bs.assets.Packed, bs.ops.Disk, bs.vcs.Sys, bs.system.Memory, bs.system.LogWriter, bs.system.Programs, bs.runner.setup.Sys, bs.worker.Rights, bs.worker.Trade.None } {
+                provide { httpd.Sys, httpd.Io.Live, bs.assets.Packed, bs.ops.Disk, bs.vcs.Sys, bs.system.Memory, bs.system.LogWriter, bs.system.Programs, bs.runner.setup.Sys,
+                    bs.worker.Rights, bs.worker.Trade.None } {
                     let clock = std.sys.Env.var("BS_TEST_CLOCK") ?? ""
                     let times = std.num.parse_i64(std.sys.Env.var("BS_TEST_PACE") ?? "") ?? 1
                     let hold = std.sys.Env.var("BS_TEST_HOLD") ?? ""
