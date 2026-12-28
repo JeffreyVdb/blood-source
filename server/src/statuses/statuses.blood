@@ -120,10 +120,11 @@ priv fn drop_old(repository: i64, commit: str, context: str) needs { sql.Db } fa
 }
 
 /// Whether this server reported it itself, about one of its own runs. Then nobody else may: a job could say of another one
-/// that it passed. An account that is deleted keeps its row, so only the server has none.
+/// that it passed. An account that is deleted keeps its row, so only the server has none, and only
+/// it can name a path instead of a whole address.
 priv fn is_of_server(repository: i64, commit: str, context: str) -> bool needs { sql.Db } fails { bs.work.Failure } {
     bs.work.number(sql"SELECT EXISTS (SELECT 1 FROM commit_statuses WHERE repository_id = $repository AND commit_id = $commit AND context = $context
-        AND creator_id IS NULL)")? > 0
+        AND creator_id IS NULL AND target_url LIKE '/%')")? > 0
 }
 
 /// Reports in the name of the server, in the transaction of the change that it is about. Nobody is asked for a right, and what
