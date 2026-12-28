@@ -200,7 +200,9 @@ class Previews(Case):
         os.kill(child, signal.SIGKILL)
         asking.join()
         self.assertEqual((got, self.kept(w)), ([500], []))
-        self.assertIn("ended with signal 9", str(w.server.problems()))
+        error = w.server.wait_for("a request failed inside")
+        self.assertEqual(error["level"], "error")
+        self.assertIn("ended with signal 9", error["fields"]["reason"])
         self.assertEqual(size_of(self.media(w, "a.png")[1]), ("jpeg", 320, 320))
         # What the process says itself: one code for the picture, and others for what it could not read or write.
         ask = lambda **more: subprocess.run([accounts.BINARY, "preview", "--edge", "320"], stderr=subprocess.DEVNULL, **more).returncode  # noqa: E731
@@ -222,12 +224,21 @@ class Previews(Case):
         """Stops a process that makes a picture small, so that it goes on only when it is told to. Its number, or `None` if none was caught."""
         for pid in self.at_work(w):
             try:
-                os.kill(pid, signal.SIGSTOP)
+                process = os.pidfd_open(pid)
+            except ProcessLookupError:
+                continue
+            try:
+                # The number may belong to somebody else by now, but the open process stays the same.
+                if pid not in self.at_work(w):
+                    continue
+                signal.pidfd_send_signal(process, signal.SIGSTOP)
                 until(lambda pid=pid: self.is_stopped(pid) or not self.is_running(pid), 10)
                 if self.is_stopped(pid):
                     return pid
             except ProcessLookupError:
                 pass
+            finally:
+                os.close(process)
         return None
 
     def is_stopped(self, pid):
