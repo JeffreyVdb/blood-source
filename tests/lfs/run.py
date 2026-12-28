@@ -117,7 +117,8 @@ class Exchange(Case):
             w.add_key(name, known=False)
             made[name] = w.ask("carol", "POST", "repos/bob/tool/keys", {"key": Path(f"{w.key(name)}.pub").read_text(), "read_only": reads}, 201)["id"]
         proof = {who: f"Bearer {w.tokens[who]}" for who in ("bob", "carol", "dave")}
-        for name, what in (("writer", "upload"), ("reader", "download")):
+        # A credential from SSH is for one repository and one way only. Dave's is one of a person who may only read.
+        for name, what in (("writer", "upload"), ("reader", "download"), ("dave", "download")):
             proof[name] = w.pass_for(name, "bob/tool", what)["header"]["Authorization"]
 
         def begin(who, data, repo="tool", sent=0):
@@ -135,9 +136,9 @@ class Exchange(Case):
         # Nothing of the body is sent here, and the answer comes all the same.
         file = os.urandom(300_000)
         self.assertEqual(answer(begin("reader", file)), answer(begin("dave", file)))
-        self.assertEqual(answer(begin("reader", file))[0], 403)
+        self.assertEqual(answer(begin("reader", file))[0], 401)
         self.assertEqual(answer(begin("writer", file, "other")), answer(begin("writer", file, "nothing")))
-        self.assertEqual(answer(begin("writer", file, "other"))[0], 404)
+        self.assertEqual(answer(begin("writer", file, "other"))[0], 401)
         w.ask_site("PUT", "api/blood-source/v1/repos/bob/tool/large-files", {"on": False}, "bob")
         off = answer(begin("writer", file))
         self.assertEqual(off, answer(begin("bob", file)))
