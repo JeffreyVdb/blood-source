@@ -694,6 +694,12 @@ button.reaction:hover {
     padding-inline: var(--s2);
   }
 }
+/* Ten buttons do not fit in one row any more, and smaller ones are hard to hit. */
+@media (max-width: 340px) {
+  .writing-buttons {
+    flex-wrap: wrap;
+  }
+}
 @media (forced-colors: active) {
   .reaction[aria-pressed='true'],
   .versions-list button[aria-pressed='true'],

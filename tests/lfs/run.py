@@ -689,7 +689,8 @@ class Between(Case):
         self.assertEqual(media()[1], pointer(data))
         w.upload("bob/tool", data)
         self.assertEqual(media()[1], data)
-        self.assertEqual(w.call("GET", page)[1], shown[0][1])
+        after = [json.loads(w.call("GET", page)[1])["file"] for _ in range(2)]
+        self.assertEqual([(f["what"], f["size"]) for f in after], [("text", len(data))] * 2, "the page shows the file as soon as it is there")
         w.ask("bob", "PATCH", "repos/bob/tool", {"private": True}, 200)
         self.assertEqual([w.call("GET", page)[0], media()[0], media("carol")[0], w.get("bob/tool", data, "carol")[0]], [404] * 4)
         self.assertEqual(media("bob")[1], data)
