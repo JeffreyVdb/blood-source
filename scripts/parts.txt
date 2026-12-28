@@ -86,6 +86,9 @@ required file tests/attachments/run.py
 required file tests/actions/run.py
 required file tests/actions_whole/run.py
 required file tests/lfs/run.py
+required file tests/releases/run.py
+required file tests/releases/kills.py
+required file tests/releases/full_disk.py
 required file tests/lfs/world.py
 required file tests/lfs/kills.py
 required file tests/lfs/full_disk.py

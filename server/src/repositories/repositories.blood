@@ -65,6 +65,10 @@ pub struct Filter {
     pub text: str = "",
     /// Whether `text` may also be a part of the description.
     pub in_description: bool = false,
+    /// Whether `text` may also be one of its topics.
+    pub in_topics: bool = false,
+    /// Only those with this topic.
+    pub topic: Option<str> = .None,
     pub is_private: Option<bool> = .None,
     pub is_archived: Option<bool> = .None,
     /// Whether it is a fork, as far as the subject may know: only if they may read the original too.

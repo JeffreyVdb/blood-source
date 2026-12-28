@@ -44,6 +44,9 @@ export const dateAndMinute = moment({ dateStyle: 'long', timeStyle: 'short' });
 /** 'Sunday, 1 March 2026 at 13:05:00 CET' */
 export const fullTime = moment({ dateStyle: 'full', timeStyle: 'long' });
 
+/** '13:05:09' */
+export const clockTime = moment({ timeStyle: 'medium' });
+
 /** For days that have no time, and are counted in UTC. */
 export const calendar = {
   /** 'Sunday, 1 March 2026' */

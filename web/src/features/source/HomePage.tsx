@@ -19,6 +19,8 @@ import './source.css';
 
 const WithoutCode = lazy(() => import('./WithoutCode'));
 const EmptyRepository = lazy(() => import('./EmptyRepository'));
+const LatestRelease = lazy(() => import('./LatestRelease'));
+const Topics = lazy(() => import('./Topics'));
 
 /** The first page of a repository: what it is, and its files at the default branch. */
 export default function HomePage() {
@@ -111,11 +113,17 @@ function About(props: { data: HomeAnswer }) {
           </a>
         )}
       </Show>
+      <Show when={props.data.release}>
+        {(release) => <LatestRelease repo={props.data.repo} release={release()} />}
+      </Show>
       <LicenceLinks
         repo={props.data.repo}
         point={props.data.point}
         licences={props.data.licences}
       />
+      <Show when={props.data.repo.topics.length > 0}>
+        <Topics of={props.data.repo.topics} />
+      </Show>
     </div>
   );
 }

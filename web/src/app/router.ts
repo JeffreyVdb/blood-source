@@ -15,6 +15,10 @@ const loadAdministration = () => import('../features/administration/Administrati
 const loadSource = () => import('../features/source/SourcePage');
 const loadBoard = () => import('../features/board/BoardPage');
 const loadIssues = () => import('../features/issues/IssuesPage');
+const releasePage = (name: keyof typeof import('../features/releases/pages')) => () =>
+  import('../features/releases/pages').then((pages) => pages[name]());
+const actionsPage = (name: keyof typeof import('../features/actions/pages')) => () =>
+  import('../features/actions/pages').then((pages) => pages[name]());
 const loadCommits = () => import('../features/commits/CommitsPage');
 const NotFound = lazy(() => import('../features/not-found/NotFoundPage'));
 
@@ -32,6 +36,11 @@ const REPOSITORY = [
   // Forgejo's address of the board. The server leads from there to ours.
   page('/projects/*rest', loadBoard),
   page('/tags', () => import('../features/tags/TagsPage')),
+  page('/releases', releasePage('list')),
+  page('/releases/new', releasePage('write')),
+  page('/releases/deleted', releasePage('deleted')),
+  page('/releases/tag/*tag', releasePage('show')),
+  page('/releases/edit/*tag', releasePage('write')),
   page('/issues', loadIssues),
   page('/issues/new', () => import('../features/issues/NewIssuePage')),
   page('/issues/deleted', () => import('../features/issues/DeletedIssuesPage')),
@@ -41,6 +50,10 @@ const REPOSITORY = [
   page('/pulls/:number', () => import('../features/merges/MergePage')),
   page('/pulls/:number/commits', () => import('../features/merges/MergeCommitsPage')),
   page('/pulls/:number/files', () => import('../features/merges/MergeFilesPage')),
+  page('/actions', actionsPage('actions')),
+  page('/actions/workflows', actionsPage('workflows')),
+  page('/actions/runs/:number', actionsPage('run')),
+  page('/actions/runs/:number/jobs/:place', actionsPage('job')),
   page('/labels', () => import('../features/issues/LabelsPage')),
   page('/milestones', () => import('../features/issues/MilestonesPage')),
   page('/generate', () => import('../features/new-repository/FromTemplatePage')),

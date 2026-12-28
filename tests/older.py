@@ -30,10 +30,18 @@ def go_back(db, version):
     then = sqlite3.connect(":memory:")
     apply_through(then, version)
     names, columns = _shape(then)
+    # Migration 21 changes the columns of an index and keeps its name. Restore the earlier
+    # definition before dropping a column that the new one still needs.
+    indexes = "SELECT name, sql FROM sqlite_master WHERE type = 'index' AND sql IS NOT NULL"
+    previous = dict(then.execute(indexes))
     then.close()
     have, there = _shape(db)
     ours = {name for (name,) in db.execute("SELECT name FROM sqlite_master WHERE name = 'schema_migrations'")}
     db.execute("PRAGMA foreign_keys = OFF")
+    for name, sql in dict(db.execute(indexes)).items():
+        if name in previous and previous[name] != sql:
+            db.execute(f'DROP INDEX "{name}"')
+            db.execute(previous[name])
     for kind in ("trigger", "view", "index", "table"):
         for what, name in sorted(have - names):
             if what == kind and name not in ours:

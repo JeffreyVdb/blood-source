@@ -42,6 +42,7 @@ export default function IssuesSection(props: { data: PartsData }) {
     | 'tracker-pattern'
     | 'merges'
     | 'board'
+    | 'releases'
     | 'dependencies'
     | 'time'
     | 'time-by-writers'
@@ -59,6 +60,7 @@ export default function IssuesSection(props: { data: PartsData }) {
               }
             : undefined,
         has_pull_requests: values.merges === 'on',
+        has_releases: values.releases === 'on',
         has_projects: values.board === 'on',
         internal_tracker: {
           enable_issue_dependencies: values.dependencies === 'on',
@@ -163,6 +165,13 @@ export default function IssuesSection(props: { data: PartsData }) {
               words={t.timeByWriters}
               hint={t.timeByWritersHint}
             />
+            <label class="choice">
+              <input type="checkbox" name="releases" checked={repo().has.releases} />
+              <span>
+                <strong>{t.releases}</strong>
+                <span class="hint">{t.releasesHint}</span>
+              </span>
+            </label>
             <SendButton busy={busy()}>{settings.save}</SendButton>
           </form>
         </Show>

@@ -135,31 +135,6 @@
   background: var(--ground);
   font: 400 var(--t-code) / 1.6 var(--mono);
 }
-.merge-checks {
-  display: grid;
-  gap: var(--s2);
-}
-.merge-checks > li {
-  display: grid;
-  grid-template-columns: 104px minmax(0, 1fr);
-  gap: 0 var(--s3);
-  align-items: baseline;
-}
-.merge-checks .state {
-  align-self: start;
-  font-size: var(--t-small);
-}
-.merge-checks .state svg {
-  width: 18px;
-  height: 18px;
-}
-.check-name {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 0 var(--s3);
-  overflow-wrap: anywhere;
-}
 .merge-act {
   display: grid;
   gap: var(--s3);
@@ -387,9 +362,6 @@
   }
   .merge-point-end {
     grid-column: 2;
-  }
-  .merge-checks > li {
-    grid-template-columns: minmax(0, 1fr);
   }
   .review-bar {
     gap: var(--s2);

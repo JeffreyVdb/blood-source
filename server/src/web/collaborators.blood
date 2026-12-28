@@ -1,5 +1,5 @@
 /// Who has access to a repository, and the lists that clients of Forgejo ask for although nothing can
-/// be in them yet: topics, languages, stars and watchers.
+/// be in them yet: languages, stars and watchers.
 namespace bs.web.collaborators
 
 priv const LIST: u32 = 1
@@ -8,7 +8,6 @@ priv const ADD: u32 = 3
 priv const REMOVE: u32 = 4
 priv const PERMISSION: u32 = 5
 priv const ASSIGNEES: u32 = 6
-priv const TOPICS: u32 = 10
 priv const LANGUAGES: u32 = 11
 priv const SUBSCRIPTION: u32 = 14
 priv const STARGAZERS: u32 = 15
@@ -22,7 +21,6 @@ pub fn routes() -> Vec<bs.web.Route> {
         bs.web.Route { method: .Delete, path: "/api/v1/repos/{owner}/{repo}/collaborators/{collaborator}", id: REMOVE },
         bs.web.Route { method: .Get, path: "/api/v1/repos/{owner}/{repo}/collaborators/{collaborator}/permission", id: PERMISSION },
         bs.web.Route { method: .Get, path: "/api/v1/repos/{owner}/{repo}/assignees", id: ASSIGNEES },
-        bs.web.Route { method: .Get, path: "/api/v1/repos/{owner}/{repo}/topics", id: TOPICS },
         bs.web.Route { method: .Get, path: "/api/v1/repos/{owner}/{repo}/languages", id: LANGUAGES },
         bs.web.Route { method: .Get, path: "/api/v1/repos/{owner}/{repo}/subscription", id: SUBSCRIPTION },
         bs.web.Route { method: .Get, path: "/api/v1/repos/{owner}/{repo}/stargazers", id: STARGAZERS },
@@ -108,9 +106,6 @@ priv fn permission(mut call: httpd.Call, at: bs.web.At) needs { bs.web.Services 
     bs.web.reply_json(mut call, 200, Standing { permission: word.clone(), role_name: word, user })?
 }
 
-@derive(std.Json)
-priv struct Topics { topics: Vec<str> }
-
 priv fn nothing_yet(mut call: httpd.Call, id: u32, at: bs.web.At) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
     match id {
         LANGUAGES => bs.web.reply_json(mut call, 200, bs.web.Never {})?,
@@ -121,7 +116,7 @@ priv fn nothing_yet(mut call: httpd.Call, id: u32, at: bs.web.At) needs { bs.web
         },
         _ => {
             bs.web.set_page_headers(mut call, bs.web.wanted_page(call), 0)
-            if id == TOPICS { bs.web.reply_json(mut call, 200, Topics { topics: [] })? } else { bs.web.reply_json(mut call, 200, Vec<bs.web.Never>.new())? }
+            bs.web.reply_json(mut call, 200, Vec<bs.web.Never>.new())?
         },
     }
 }

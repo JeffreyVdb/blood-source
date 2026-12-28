@@ -3,6 +3,7 @@ import { useActions } from '../../app/actions';
 import { Answered } from '../../app/Answered';
 import { Page } from '../../app/Page';
 import { usePage } from '../../app/use-page';
+import { ahead } from '../../design/ahead';
 import { TextShape } from '../../design/Shape';
 import type { Tab } from '../../design/Tabs';
 import { Sections } from './parts';
@@ -58,7 +59,7 @@ export function SettingsPage(props: {
 
   // The sections are small, and one goes from one to the next. Nobody should wait for their code.
   onSettled(() => {
-    for (const section of props.sections) void section.component.preload?.();
+    for (const section of props.sections) ahead(() => section.component.preload?.());
   });
 
   // Every section is a command of the palette, on each page of these settings.

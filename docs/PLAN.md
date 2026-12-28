@@ -275,7 +275,7 @@ How the parts work together is in [ISSUES-AND-MERGE-REQUESTS.md](ISSUES-AND-MERG
 *Large files, the pages.*
 - **An attachment is seen by whoever may read a text that uses it.** Its address alone gives nobody the file, unlike at servers where knowing it is enough. [ISSUES-AND-MERGE-REQUESTS.md](ISSUES-AND-MERGE-REQUESTS.md#files-at-issues-and-comments) has the rules.
 - **Earlier versions of a text keep their files.** Everybody can read those versions, and a file that went with an edit would be lost without a warning.
-- **One table says what uses an attachment.** Releases will get a column there and nothing else of their own.
+- **One table says what uses an attachment.** The files of releases have a column there.
 - **The setup is a commit like any other**, made by whoever asked and with the rules for pushes. So it can be read, changed and taken back, and nothing is hidden in the database.
 - **`fetchexclude = *`, not a list.** Whoever wants large files out of clones wants all of them out, and a list would have to follow every new pattern.
 - **A hint counts binary files only.** Texts get much smaller in Git, and a dump or a generated file is rarely meant for Git LFS. The limit counts every file, because whoever sets it wants a certain end.
@@ -288,6 +288,18 @@ How the parts work together is in [ISSUES-AND-MERGE-REQUESTS.md](ISSUES-AND-MERG
 - **An archive that cannot be whole breaks off.** It never has the `ETag` of a whole one, and never ends as if nothing were missing.
 - **What somebody chose in `.lfsconfig` stays.** The setup only adds what is not there.
 - **Small pictures are made in a process of their own** with little memory and time, because the picture can come from anybody. Blood's package `image` reads them. It is under the MIT licence, and its notices are in [THIRD-PARTY-NOTICES.md](../THIRD-PARTY-NOTICES.md).
+
+*Releases and topics.* How they work is in [RELEASES-AND-TOPICS.md](RELEASES-AND-TOPICS.md).
+- **A release is public only once its tag exists.** The transaction that records the push of the tag publishes it, with everything that was changed at the same time, so there is no state in between, also after a crash. If the tag cannot be made, nothing has changed.
+- **Making a tag is a push**, with its checks, its record and the hold of the repository. Rules for tags need no second place.
+- **A push never hides a release.** If its tag is moved or deleted, it says so and stays. A release that disappears because of `git push --delete` would be a loss that nobody asked for.
+- **Deleting a release leaves the tag.** The dialog says so, and where the tag can be deleted.
+- **A file in the list of a release belongs to that release alone.** A text that names its address elsewhere is a link and no use. Otherwise an issue could open the file of a draft to everybody, or keep somebody from deleting it. The notes have ordinary attachments.
+- **A transfer may bring an owner over the limit for files of releases.** Refusing it would be an error that whoever transfers cannot mend. New uploads are refused until there is room.
+- **A name is there once in a release.** Two files with the same name have the same address, and nobody could tell which one they get. That is why `gt release upload --clobber` does not work.
+- **The owner of the repository pays for the files**, with a limit of its own. Jobs upload most of them, and a job has no account to pay with.
+- **No history of the notes.** A change says what it began with, so nobody overwrites another by accident.
+- **Topics of a private repository are nowhere for others**, also not in the number beside a suggestion.
 
 ### Decided in phase 5
 
@@ -506,7 +518,7 @@ From phase 2:
 - Administrators cannot set passwords or add keys for others through the API, and nobody can choose their main email address there.
 - `PATCH /api/v1/admin/users/{name}` makes its changes one after the other, so an error can leave the first ones in place.
 - A crash in the middle of creating a repository with `auto_init` can leave it empty, without the README.
-- Topics, stars, watchers and languages are always empty. `editorconfig` has no address.
+- Stars, watchers and languages are always empty. `editorconfig` has no address.
 - `fj repo clone --ssh` was not tested.
 
 From phase 3:
@@ -626,6 +638,14 @@ From phase 4b:
 - The two services were tested in containers, not on a small machine that is short of memory for both.
 - The system writes no core dump of the server, which makes a crash harder to look into.
 
+*Releases*
+- There are no feeds of releases.
+- The notes have no earlier versions.
+- `gt release upload --clobber` is refused, because the new file comes before the old one is gone.
+- `blood-source release upload` and `download` hold a file in memory, up to 256 MiB. The API and the pages take larger ones.
+- How often a source archive was fetched is not counted.
+- Rows in lists of repositories do not show topics.
+
 *Large files*
 - Blame is not offered for a text in Git LFS: Git knows only the lines of its pointer.
 - The lines of a text in Git LFS are not compared in a diff. Its pointer is, on request. Images are shown before and after.
@@ -642,14 +662,14 @@ From phase 4b:
 From phase 5 (still being built):
 
 *Workflows*
-- The events `release` and `repository_dispatch`, and `environment`, are not there. There are no webhooks for runs and jobs.
+- The event `repository_dispatch`, and `environment`, are not there. There are no webhooks for runs and jobs.
 - `gt workflow run` finds only workflows in `.gitea/workflows` and `.github/workflows`, not those in `.forgejo/workflows`.
-- Runs, runners and secrets have no pages yet. The API and the commands `admin runner`, `secret` and `variable` can do all of it.
 - Two jobs that wait for each other's `concurrency` group wait until somebody cancels one.
 
 *The runner*
 - `Range` does not work for logs and artifacts, and there is no archive with all logs of a run.
 - **Open:** artifacts have a limit for each repository, and logs one for each job, but there is none for each owner. Somebody with many repositories can use the disk up to the 200 MB that stay free. What a good limit is, and where an owner sees it, is to be decided before people sign up by themselves.
+- **Open:** a job whose runner was killed before the job began fails as `lost`, like every other. Nothing of it ran, so it could wait for a runner again.
 - There are no groups of runners. A runner is for the whole server, for an account or for one repository.
 - Nobody has tried it with SELinux, on Fedora and its relatives, or on arm64 outside of CI.
 - Jobs reach all that is behind the address and port of the server. [RUNNERS.md](RUNNERS.md#what-does-not) has what else is not held back.

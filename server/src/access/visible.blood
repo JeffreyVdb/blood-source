@@ -19,6 +19,12 @@ pub fn known_repositories(who: Subject) -> sql.Query {
     readable(who, .Any)
 }
 
+/// Published releases of `r`, including their files. Jobs use the contents permission.
+pub fn visible_releases(who: Subject) -> sql.Query {
+    if decide(who, .ReadReleases, .Repository(Repository { is_private: false })) != .Allow { return sql"(0 = 1)" }
+    readable(who, .Releases)
+}
+
 /// The condition that `who` may read issues of the repository `r`, but not which of them. Where there is an issue, ask
 /// with [[visible_conversations]].
 pub fn repositories_with_visible_issues(who: Subject) -> sql.Query {
@@ -58,6 +64,7 @@ pub fn may_list_issues(who: Subject) -> Verdict { decide(who, .ReadIssues, .Repo
 @derive(Copy, Eq)
 priv enum Wanted {
     Code,
+    Releases,
     Issues,
     Merges,
     /// The right for the kind of `i`.
@@ -71,6 +78,7 @@ priv fn given_by_team(w: Wanted) -> sql.Query {
         // [[has_tie]] asks for these in more than one team.
         .Merges | .OfIssue => sql"(0 = 1)",
         .Code => sql"t.code > 0",
+        .Releases => sql"t.releases > 0",
         .Issues => sql"t.issues > 0",
         // Merge requests are nothing without the code, and that is here.
         .Any => sql"t.code + t.issues + t.releases + t.wiki + t.projects + t.packages + t.actions > 0",

@@ -146,6 +146,8 @@ pub enum Action {
     ReadRepository,
     /// Push, and change branches, tags and files.
     WriteRepository,
+    /// See releases that are not published yet. For those who may write, also while the repository is archived.
+    ReadDrafts,
     /// Settings, collaborators.
     AdminRepository,
     /// Archive and unarchive.
@@ -333,7 +335,7 @@ priv fn on_repository(who: Subject, action: Action, r: Repository) -> Verdict {
     }
     let scoped = with_scope(who, area, !reads)
     if scoped != .Allow { return scoped }
-    if r.is_archived && !reads && action != .ArchiveRepository && action != .OwnRepository { return .Refuse(.Archived) }
+    if r.is_archived && !reads && action != .ArchiveRepository && action != .OwnRepository && action != .ReadDrafts { return .Refuse(.Archived) }
     .Allow
 }
 

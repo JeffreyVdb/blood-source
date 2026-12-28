@@ -612,7 +612,7 @@ describe("branches and tags", () => {
     await page.getByRole("button", { name: "Download v1.0" }).click();
     assert.equal(
       await page.getByRole("link", { name: "As .tar.gz" }).getAttribute("href"),
-      "/ada/pictures/archive/v1.0.tar.gz",
+      "/ada/pictures/archive/refs/tags/v1.0.tar.gz",
     );
     await page.keyboard.press("Escape");
     await page.getByRole("button", { name: "Delete v1.0" }).click();

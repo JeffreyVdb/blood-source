@@ -141,7 +141,8 @@ priv fn archive(mut call: httpd.Call, at: bs.web.At) needs { bs.web.Services } f
     if bs.web.is_known(mut call, "${point.commit.hex()}-${at.it.name}$state$end")? { return }
     bs.web.leave_pages(mut call, .None)?
     let content = bs.web.opened(try bs.vcs.VersionControl.open_archive(at.git, point.commit, format, at.it.name, .Some(large)))?
-    let file = "${at.it.name}-${ref.replace("/", "-")}$end"
+    let called = if ref.starts_with("refs/tags/") { ref[10..ref.len()].clone() } else if ref.starts_with("refs/heads/") { ref[11..ref.len()].clone() } else { ref }
+    let file = "${at.it.name}-${called.replace("/", "-")}$end"
     bs.web.reply_stream(mut call, move content, bs.web.Sent { content_type, disposition: bs.web.disposition("attachment", std.bytes.of_str(file)) })?
 }
 

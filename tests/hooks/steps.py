@@ -10,7 +10,7 @@ import contextlib
 EVENTS = [
     "push", "create", "delete", "fork", "repository", "status", "issues", "issue_assign", "issue_label", "issue_milestone", "issue_comment",
     "pull_request", "pull_request_assign", "pull_request_label", "pull_request_milestone", "pull_request_sync", "pull_request_comment",
-    "pull_request_review_approved", "pull_request_review_rejected", "pull_request_review_comment", "pull_request_review_request",
+    "pull_request_review_approved", "pull_request_review_rejected", "pull_request_review_comment", "pull_request_review_request", "release",
 ]
 TOOL = "repos/bob/tool"
 TEXT = "".join(f"line {i}\n" for i in range(1, 21))
@@ -84,6 +84,27 @@ class Play:
             self.push("v1")
         with self.step("tag deleted"):
             self.push(":v1")
+        self.releases()
+
+    def releases(self):
+        """After this there are neither releases nor their tags."""
+        place = f"{TOOL}/releases"
+        with self.step("release drafted"):
+            draft = self.ask("bob", "POST", place, {"tag_name": "v2", "target_commitish": "main", "name": "Two", "body": "Secret", "draft": True})["id"]
+        with self.step("release draft edited"):
+            self.ask("bob", "PATCH", f"{place}/{draft}", {"body": "News"})
+        with self.step("release published"):
+            self.ask("bob", "PATCH", f"{place}/{draft}", {"draft": False})
+        with self.step("release edited"):
+            self.ask("bob", "PATCH", f"{place}/{draft}", {"name": "Two!"})
+        with self.step("release withdrawn"):
+            self.ask("bob", "PATCH", f"{place}/{draft}", {"draft": True})
+        with self.step("release published again"):
+            self.ask("bob", "PATCH", f"{place}/{draft}", {"draft": False})
+        with self.step("release deleted"):
+            self.ask("bob", "DELETE", f"{place}/{draft}")
+        with self.step("tag of a release deleted"):
+            self.push(":v2")
 
     def about(self, start, number):
         """What issues and merge requests have in common."""

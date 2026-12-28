@@ -106,7 +106,7 @@ priv fn need_of(action: Action, about: About) -> Option<(Part, Level)> {
         .ReadActions => .Some((.Actions, .Read)),
         .WriteActions | .ApproveRuns => .Some((.Actions, .Write)),
         .ReadReleases => .Some((.Releases, .Read)),
-        .WriteReleases => .Some((.Releases, .Write)),
+        .WriteReleases | .ReadDrafts => .Some((.Releases, .Write)),
         .ReadWiki => .Some((.Wiki, .Read)),
         .WriteWiki => .Some((.Wiki, .Write)),
         .ReadPackages => .Some((.Packages, .Read)),

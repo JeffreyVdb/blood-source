@@ -33,6 +33,7 @@ priv fn needed_at(line: str) -> str {
         // Cards are issues.
         "board" | "projects" => "issues+projects",
         "actions" => "actions",
+        "releases" => "releases",
         _ => "code",
     }
 }

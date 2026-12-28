@@ -24,6 +24,9 @@ pub fn all_sections() -> Vec<Section> {
         Section { name: "keys", needs: .Admin },
         Section { name: "large-files", needs: .Admin },
         Section { name: "hooks", needs: .Admin },
+        Section { name: "actions", needs: .Admin },
+        Section { name: "secrets", needs: .Admin },
+        Section { name: "runners", needs: .Admin },
         Section { name: "danger", needs: .Admin },
     ]
 }
@@ -68,6 +71,15 @@ pub fn reply_section(mut call: httpd.Call, wanted: str) needs { bs.web.Services 
         "hooks" => {
             let (at, view) = bs.web.page.hooks.look(call, me.subject, .Repository(r.id))?
             bs.web.page.reply(mut call, Hooks { page: PAGE, section: at, sections: head.sections, repo: head.repo, hooks: view })?
+        },
+        "actions" => actions(mut call, move head, me, r)?,
+        "secrets" => {
+            let shelf = bs.web.page.shelves.shelf(me.subject, .Repository(r.id))?
+            bs.web.page.reply(mut call, Secrets { page: PAGE, section: head.section, sections: head.sections, repo: head.repo, shelf })?
+        },
+        "runners" => {
+            let machines = bs.web.page.shelves.machines(call, me.subject, .Repository(r.id))?
+            bs.web.page.reply(mut call, Runners { page: PAGE, section: head.section, sections: head.sections, repo: head.repo, machines })?
         },
         "danger" => danger(mut call, move head, me, r)?,
         _ => fail bs.web.missing(),
@@ -213,6 +225,32 @@ priv fn large_files(mut call: httpd.Call, move h: Head, at: bs.web.At) needs { b
 
 @derive(std.Json)
 priv struct Hooks { page: str, section: str, sections: Vec<str>, repo: bs.web.page.RepoShape, hooks: bs.web.page.hooks.View }
+
+// Actions
+
+@derive(std.Json)
+priv struct Secrets { page: str, section: str, sections: Vec<str>, repo: bs.web.page.RepoShape, shelf: bs.web.page.shelves.Shelf }
+
+@derive(std.Json)
+priv struct Runners { page: str, section: str, sections: Vec<str>, repo: bs.web.page.RepoShape, machines: bs.web.page.shelves.Machines }
+
+@derive(std.Json)
+priv struct ActionsShape {
+    page: str, section: str, sections: Vec<str>, repo: bs.web.page.RepoShape,
+    on: bool,
+    /// People whose runs need no approval. Empty while Actions are off.
+    trusted: Vec<bs.web.page.PersonShape>,
+    /// How many days they stay, which the settings of the server say.
+    artifact_days: i64, log_days: i64,
+}
+
+priv fn actions(mut call: httpd.Call, move h: Head, me: bs.identify.Caller, r: bs.repositories.Repository) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let on = bs.web.from_work(try bs.actions.Actions.is_on(me.subject, r.id))?
+    // In one that is archived nobody approves anything, so there is nobody to show either.
+    let trusted = if on && r.archived_at is .None { bs.web.runs.trusted(me.subject, r.id)? } else { [] }
+    let (artifact_days, log_days) = bs.web.Front.days()
+    bs.web.page.reply(mut call, ActionsShape { page: PAGE, section: h.section, sections: h.sections, repo: h.repo, on, trusted, artifact_days, log_days })?
+}
 
 // People
 

@@ -576,6 +576,8 @@ test "the filter for lists says the same as decide, for everybody and everything
                         assert (seed, who.clone(), id, with_issues) == (
                             seed, who.clone(), id, bs.access.decide(who, .ReadIssues, .Repository(bs.access.Repository { about: .Issue, ..k.facts })) == .Allow,
                         )
+                        let releases = sql"SELECT r.id FROM repositories r WHERE r.id = $id AND ${bs.access.visible_releases(who)}".query_as<Id>()?
+                        assert (seed, who.clone(), id, releases.len() == 1) == (seed, who.clone(), id, bs.access.decide(who, .ReadReleases, .Repository(k.facts)) == .Allow)
                         // The same for merge requests, and for what is said at one of the two.
                         let one = sql"SELECT r.id FROM repositories r WHERE r.id = $id AND ${bs.access.repositories_with_visible_merges(who)}".query_as<Id>()?
                         assert (seed, who.clone(), id, one.len() == 1) == (seed, who.clone(), id, bs.access.decide(who, .ReadMerges, .Repository(k.facts)) == .Allow)

@@ -21,6 +21,10 @@ pub struct Start {
     pub from_job: Option<i64> = .None,
 }
 
+/// A run that somebody looked at, and the commit that they saw.
+@derive(Eq, Show)
+pub struct Looked { pub number: i64, pub commit: str }
+
 /// Numbers of runs are those of the repository, as in its addresses. `attempt` 0 is the last one.
 pub service Actions {
     /// Turns Actions on or off. What was pushed before starts nothing, and what is open when they are turned off is cancelled.
@@ -39,6 +43,28 @@ pub service Actions {
     fn annotations(who: bs.access.Subject, repository: i64, number: i64, attempt: i64, place: i64) -> Vec<Annotation> fails { bs.work.Failure };
     /// What the steps wrote to `GITHUB_STEP_SUMMARY`: Markdown of whoever wrote the workflow, or "".
     fn summary(who: bs.access.Subject, repository: i64, number: i64, attempt: i64, place: i64) -> str fails { bs.work.Failure };
+    /// The annotations of all jobs of an attempt, at most so many: failures first.
+    fn remarks(who: bs.access.Subject, repository: i64, number: i64, attempt: i64, most: i64) -> Vec<Remark> fails { bs.work.Failure };
+    /// The summaries of all jobs of an attempt. What is too much together is missing.
+    fn summaries(who: bs.access.Subject, repository: i64, number: i64, attempt: i64) -> Vec<Told> fails { bs.work.Failure };
+    /// How its jobs stand to each other, and what they wait for.
+    fn setting(who: bs.access.Subject, repository: i64, number: i64, attempt: i64) -> Setting fails { bs.work.Failure };
+    /// How each attempt before the last one ended.
+    fn attempts(who: bs.access.Subject, repository: i64, number: i64) -> Vec<Attempt> fails { bs.work.Failure };
+    /// How one of them ended. The last one is no earlier one, and not found.
+    fn attempt(who: bs.access.Subject, repository: i64, number: i64, attempt: i64) -> Attempt fails { bs.work.Failure };
+    /// What the merge request of a run changes of workflows and actions, for whoever has to let it begin.
+    fn touched(who: bs.access.Subject, repository: i64, number: i64) -> Option<Touched> fails { bs.work.Failure };
+    /// The same for several runs, in their order. Git is asked once for those that are about the same change.
+    fn touched_by_each(who: bs.access.Subject, repository: i64, numbers: Vec<i64>) -> Vec<Option<Touched>> fails { bs.work.Failure };
+    /// Whether any runner works for this repository, paused or not.
+    fn has_runner(who: bs.access.Subject, repository: i64) -> bool fails { bs.work.Failure };
+    /// The branches, events and people of the newest runs.
+    fn having(who: bs.access.Subject, repository: i64) -> Having fails { bs.work.Failure };
+    /// The schedules of all workflows.
+    fn schedules(who: bs.access.Subject, repository: i64) -> Vec<Schedule> fails { bs.work.Failure };
+    /// What a workflow asks for when it is started by hand at `ref`. Empty is the default branch.
+    fn form(who: bs.access.Subject, repository: i64, name: str, ref: str) -> Form fails { bs.work.Failure };
     fn cancel(who: bs.access.Subject, repository: i64, number: i64) fails { bs.work.Failure };
     fn cancel_job(who: bs.access.Subject, repository: i64, number: i64, place: i64) fails { bs.work.Failure };
     /// Answers for [[Again.One]] the number of the new job in the place of the one that was chosen: for one in a workflow that is called, that of
@@ -46,6 +72,8 @@ pub service Actions {
     fn again(who: bs.access.Subject, repository: i64, number: i64, what: Again) -> Option<i64> fails { bs.work.Failure };
     /// Lets a run begin that waits for it. `commit` is the one that was looked at. `trust` also lets the person who caused it start others from now on.
     fn approve(who: bs.access.Subject, repository: i64, number: i64, commit: str, trust: bool) fails { bs.work.Failure };
+    /// Lets several begin together, each as [[approve]] does: all of them, or none if one cannot be approved. `trust` is for whoever caused the first.
+    fn approve_all(who: bs.access.Subject, repository: i64, runs: Vec<Looked>, trust: bool) fails { bs.work.Failure };
     fn trusted(who: bs.access.Subject, repository: i64) -> Vec<i64> fails { bs.work.Failure };
     fn set_trust(who: bs.access.Subject, repository: i64, account: i64, on: bool) fails { bs.work.Failure };
     /// Deletes a run that is done, with its jobs. Answers their numbers, for the logs. `Busy` for the moment until its end was read by whoever follows it.
@@ -108,6 +136,49 @@ pub layer Actions.Live: Actions needs { sql.Db, std.sys.Clock, std.Log, Language
         let j = job_placed(run_numbered(repository, number)?, attempt, place)?
         if bs.work.first<Summary>(sql"SELECT content FROM summaries WHERE job_id = ${j.log_of}")? is .Some(s) { s.content.clone() } else { "" }
     }
+    fn remarks(who: bs.access.Subject, repository: i64, number: i64, attempt: i64, most: i64) -> Vec<Remark> fails { bs.work.Failure } {
+        let _ = may_read(who, repository)?
+        let r = run_numbered(repository, number)?
+        remarks_of(r.id, if attempt > 0 { attempt } else { r.attempt }, most)?
+    }
+    fn summaries(who: bs.access.Subject, repository: i64, number: i64, attempt: i64) -> Vec<Told> fails { bs.work.Failure } {
+        let _ = may_read(who, repository)?
+        let r = run_numbered(repository, number)?
+        told_in(r.id, if attempt > 0 { attempt } else { r.attempt })?
+    }
+    fn setting(who: bs.access.Subject, repository: i64, number: i64, attempt: i64) -> Setting fails { bs.work.Failure } {
+        let _ = may_read(who, repository)?
+        setting_of(repository, number, attempt)?
+    }
+    fn attempts(who: bs.access.Subject, repository: i64, number: i64) -> Vec<Attempt> fails { bs.work.Failure } {
+        let _ = may_read(who, repository)?
+        attempts_of(run_numbered(repository, number)?.id)?
+    }
+    fn attempt(who: bs.access.Subject, repository: i64, number: i64, attempt: i64) -> Attempt fails { bs.work.Failure } {
+        let _ = may_read(who, repository)?
+        attempt_of(run_numbered(repository, number)?.id, attempt)?
+    }
+    fn touched(who: bs.access.Subject, repository: i64, number: i64) -> Option<Touched> fails { bs.work.Failure } {
+        let _ = may_read(who, repository)?
+        touched_by(repository, [number])?[0].clone()
+    }
+    fn touched_by_each(who: bs.access.Subject, repository: i64, numbers: Vec<i64>) -> Vec<Option<Touched>> fails { bs.work.Failure } {
+        let _ = may_read(who, repository)?
+        touched_by(repository, numbers)?
+    }
+    fn has_runner(who: bs.access.Subject, repository: i64) -> bool fails { bs.work.Failure } {
+        let _ = may_read(who, repository)?
+        !takers(repository)?.is_empty()
+    }
+    fn having(who: bs.access.Subject, repository: i64) -> Having fails { bs.work.Failure } {
+        let _ = may_read(who, repository)?
+        having_in(repository)?
+    }
+    fn schedules(who: bs.access.Subject, repository: i64) -> Vec<Schedule> fails { bs.work.Failure } {
+        let _ = may_read(who, repository)?
+        schedules_of(repository)?
+    }
+    fn form(who: bs.access.Subject, repository: i64, name: str, ref: str) -> Form fails { bs.work.Failure } { form_of(who, repository, name, ref)? }
     fn cancel(who: bs.access.Subject, repository: i64, number: i64) fails { bs.work.Failure } {
         bs.work.write({ tx => provide { sql.InTx(tx) } {
             let _ = may_change(who, repository)?
@@ -126,7 +197,10 @@ pub layer Actions.Live: Actions needs { sql.Db, std.sys.Clock, std.Log, Language
         } })?
     }
     fn again(who: bs.access.Subject, repository: i64, number: i64, what: Again) -> Option<i64> fails { bs.work.Failure } { run_again(who, repository, number, what)? }
-    fn approve(who: bs.access.Subject, repository: i64, number: i64, commit: str, trust: bool) fails { bs.work.Failure } { approve_run(who, repository, number, commit, trust)? }
+    fn approve(who: bs.access.Subject, repository: i64, number: i64, commit: str, trust: bool) fails { bs.work.Failure } {
+        approve_runs(who, repository, [Looked { number, commit: commit.clone() }], trust)?
+    }
+    fn approve_all(who: bs.access.Subject, repository: i64, runs: Vec<Looked>, trust: bool) fails { bs.work.Failure } { approve_runs(who, repository, runs, trust)? }
     fn trusted(who: bs.access.Subject, repository: i64) -> Vec<i64> fails { bs.work.Failure } {
         let _ = may_approve(who, repository)?
         bs.work.ids(sql"SELECT account_id AS id FROM action_trust WHERE repository_id = $repository ORDER BY created_at, account_id")?
@@ -180,18 +254,36 @@ priv fn give_trust(repository: i64, account: i64, by: i64) needs { sql.Db, std.s
         ON CONFLICT (repository_id, account_id) DO NOTHING")?
 }
 
-priv fn approve_run(who: bs.access.Subject, repository: i64, number: i64, commit: str, trust: bool) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+@derive(sql.Row)
+priv struct Proposed { head_commit: str, is_open: bool }
+
+/// Fails if the merge request of a run does not propose any more what this run is for. After a push the old run stays for a moment, until the
+/// new one takes its place. Once it is closed nobody looks at it, except by a workflow for the closing itself.
+priv fn need_proposed(r: Run) needs { sql.Db } fails { bs.work.Failure } {
+    if !r.event.starts_with("pull_request") { return }
+    let found = bs.work.first<Proposed>(sql"SELECT m.head_commit, i.closed_at IS NULL AND m.merged_at IS NULL AS is_open
+        FROM merge_requests m JOIN issues i ON i.id = m.issue_id WHERE i.id = ${r.issue_id} AND i.deleted_at IS NULL")?
+    let .Some(m) = found else { fail bs.work.Failure.Conflict(.RunMergeClosed) }
+    if !m.is_open && r.action != "closed" { fail bs.work.Failure.Conflict(.RunMergeClosed) }
+    if m.head_commit != r.status_commit { fail bs.work.Failure.Conflict(.RunOtherCommit) }
+}
+
+/// All in one transaction: if one of them cannot be approved, none is, and nobody is trusted.
+priv fn approve_runs(who: bs.access.Subject, repository: i64, runs: Vec<Looked>, trust: bool) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
     bs.work.write({ tx => provide { sql.InTx(tx) } {
         let _ = may_approve(who, repository)?
         let by = bs.work.doer(who)?
-        let r = run_numbered(repository, number)?
-        if r.state == "done" || r.approved_at is .Some(_) { fail bs.work.Failure.Conflict(.RunNotWaiting) }
-        if r.commit_id != commit { fail bs.work.Failure.Conflict(.RunOtherCommit) }
-        if is_full(repository, true)? { fail bs.work.Failure.Conflict(.TooManyRuns { most: MOST_OPEN }) }
-        if trust && r.actor_id is .Some(actor) { give_trust(repository, actor, by)? }
-        let _ = bs.work.run(sql"UPDATE runs SET approved_at = ${bs.db.now()}, approved_by = $by, state = 'waiting', version = version + 1 WHERE id = ${r.id}")?
-        tell_of_run("run.changed", r, "waiting", "")?
-        ask_to_advance(r.id)?
+        for i in 0..runs.len() {
+            let r = run_numbered(repository, runs[i].number)?
+            if r.state == "done" || r.approved_at is .Some(_) { fail bs.work.Failure.Conflict(.RunNotWaiting) }
+            if r.commit_id != runs[i].commit { fail bs.work.Failure.Conflict(.RunOtherCommit) }
+            need_proposed(r)?
+            if is_full(repository, true)? { fail bs.work.Failure.Conflict(.TooManyRuns { most: MOST_OPEN }) }
+            if trust && i == 0 && r.actor_id is .Some(actor) { give_trust(repository, actor, by)? }
+            let _ = bs.work.run(sql"UPDATE runs SET approved_at = ${bs.db.now()}, approved_by = $by, state = 'waiting', version = version + 1 WHERE id = ${r.id}")?
+            tell_of_run("run.changed", r, "waiting", "")?
+            ask_to_advance(r.id)?
+        }
     } })?
 }
 
@@ -261,6 +353,7 @@ priv fn run_again(who: bs.access.Subject, repository: i64, number: i64, what: Ag
         if r.state != "done" { fail bs.work.Failure.Conflict(.RunNotDone) }
         // One that nobody ever let begin has nothing to do again.
         if r.approved_at is .None { fail bs.work.Failure.Conflict(.RunNotWaiting) }
+        if r.attempt > MOST_AGAIN { fail bs.work.Failure.Conflict(.RunAgainTooOften { most: MOST_AGAIN }) }
         if is_full(repository, true)? { fail bs.work.Failure.Conflict(.TooManyRuns { most: MOST_OPEN }) }
         let old = load_jobs(r.id, r.attempt)?
         let one: Option<Row> = if what is .One { job } { .Some(outermost(old, job)?) } else { .None }

@@ -207,7 +207,27 @@ priv fn ask_git(words: Vec<str>) -> Option<str> needs { std.sys.Process } {
 }
 
 /// What a server answered with success.
-pub struct Reply { pub body: str, pub total: i64 }
+pub struct Reply {
+    pub body: str,
+    pub total: i64,
+    /// The query that goes on where this answer stopped.
+    pub next: Option<str>,
+}
+
+/// The query of the address that comes next, as `Link` has it. Only that: the rest of the address could lead to another server.
+priv fn next_in(link: str) -> Option<str> {
+    for one in link.split(",") {
+        if !one.contains("rel=\"next\"") { continue }
+        let inside = one.split(">")[0].split("?")
+        if inside.len() == 2 { return .Some(inside[1].clone()) }
+    }
+    .None
+}
+
+test "what comes next is only a query" {
+    assert next_in("<https://a/b?q=1&page=2>; rel=\"next\",<https://a/b?page=9>; rel=\"last\"") == .Some("q=1&page=2")
+    assert next_in("<https://a/b?page=9>; rel=\"last\"") is .None && next_in("") is .None && next_in("rel=\"next\"") is .None
+}
 
 /// The shape of every error of the API.
 @derive(std.Json)
@@ -220,7 +240,7 @@ pub fn Forge.ask(f: Forge, method: copenssl.Method, target: str, body: str) -> R
 
 priv fn send_to(f: Forge, method: copenssl.Method, target: str, body: str, most: u64) -> Reply needs { Machine } fails { Problem } {
     let reply = exchange(f, method, target, body, [], most)?
-    Reply { body: std.text.from_utf8_lossy(reply.body), total: std.num.parse_i64(reply.header("x-total-count") ?? "") ?? 0 }
+    Reply { body: std.text.from_utf8_lossy(reply.body), total: std.num.parse_i64(reply.header("x-total-count") ?? "") ?? 0, next: next_in(reply.header("link") ?? "") }
 }
 
 /// The answer as it came, if it is one of success. `file` is a body that is no text, instead of `body`.
@@ -268,7 +288,7 @@ priv fn refusal(f: Forge, status: u64, code: str, message: Option<str>) -> Probl
         429 | 503 | 504 => (.Unreachable, "Try again in a moment."),
         _ => (.Failed, "Look into the log of the server."),
     }
-    Problem { what, next, exit }
+    Problem { what, next, exit, code: code.clone() }
 }
 
 /// Decodes what the server sent.

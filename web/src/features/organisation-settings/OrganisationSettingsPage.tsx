@@ -1,6 +1,8 @@
 import { lazy, Match, Switch } from 'solid-js';
 import * as common from '#texts/common';
 import * as hooks from '#texts/hooks';
+import * as runners from '#texts/runners';
+import * as secrets from '#texts/secrets';
 import * as t from '#texts/organisation-settings';
 import * as teams from '#texts/teams';
 import type { OrganisationSettingsData } from '../../api/shapes-people';
@@ -10,6 +12,7 @@ import { Page } from '../../app/Page';
 import { usePage } from '../../app/use-page';
 import { TextShape } from '../../design/Shape';
 import { Tabs } from '../../design/Tabs';
+import { RUNNER_SECTIONS, VALUE_SECTIONS } from '../actions/sections';
 import { HOOK_SECTIONS } from '../hooks/sections';
 import { AskBeforeLeaving } from '../settings/parts';
 import { Danger } from './Danger';
@@ -26,14 +29,18 @@ const SECTIONS = [
   { section: 'members', words: t.members, to: '/members' },
   { section: 'teams', words: teams.teams, to: '/teams' },
   { section: 'labels', words: t.labels, to: '/labels' },
+  { section: 'secrets', words: secrets.title, to: '/secrets' },
+  { section: 'runners', words: runners.title, to: '/runners' },
   { section: 'hooks', words: hooks.webhooks, to: '/hooks' },
   { section: 'deleted', words: t.deleted, to: '/deleted' },
   { section: 'danger', words: t.danger, to: '/danger' },
 ] as const;
 
-/** The page of webhooks that the answer is about, if it is about them. */
-const hookSection = (data: OrganisationSettingsData) =>
-  HOOK_SECTIONS.find(({ name }) => name === data.section);
+/** The page that other settings have too, if the answer is about one: webhooks, secrets and runners. */
+const sharedSection = (data: OrganisationSettingsData) =>
+  [...VALUE_SECTIONS, ...RUNNER_SECTIONS, ...HOOK_SECTIONS].find(
+    ({ name }) => name === data.section,
+  );
 
 /** `/org/{org}/settings` and what is below it, for owners. */
 export default function OrganisationSettingsPage() {
@@ -55,7 +62,7 @@ export default function OrganisationSettingsPage() {
               words,
               to: `/org/${encodeURIComponent(data().account.name)}/settings${to}`,
               current:
-                (data().teams ? 'teams' : (hookSection(data())?.below ?? data().section)) ===
+                (data().teams ? 'teams' : (sharedSection(data())?.below ?? data().section)) ===
                 section,
             }))}
           />
@@ -72,7 +79,7 @@ export default function OrganisationSettingsPage() {
             <Match when={data().labels}>
               {(labels) => <Labels organisation={data().account.name} labels={labels()} />}
             </Match>
-            <Match when={hookSection(data())} keyed>
+            <Match when={sharedSection(data())} keyed>
               {(section) => <section.component data={data() as never} />}
             </Match>
             <Match when={data().deleted}>

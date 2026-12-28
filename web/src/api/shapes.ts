@@ -24,6 +24,10 @@ export interface Repo {
   clone_ssh: string;
   branches: number;
   tags: number;
+  /** Those that are published. */
+  releases: number;
+  may_write_releases: boolean;
+  topics: string[];
   pushed_at: string | null;
   /** Which parts it has. There is no link to one that is switched off. */
   has: {
@@ -32,6 +36,8 @@ export interface Repo {
     issues: boolean;
     merge_requests: boolean;
     board: boolean;
+    releases: boolean;
+    actions: boolean;
     /** Where the issues are, if they are in another tracker. */
     tracker: string | null;
   };

@@ -1,0 +1,199 @@
+/// What a page says about runs beside the rows themselves: which job needs which, why one waits, how earlier attempts ended, what a workflow
+/// asks for when somebody starts it, and which workflows a proposed change touches.
+namespace bs.actions
+
+/// Why something does not go on. `why` is one of
+///
+/// | Word | The run or job waits |
+/// |---|---|
+/// | `approval` | until somebody with write access lets the run begin |
+/// | `run-group` | for the run in `runs`, which has the same concurrency group |
+/// | `needs` | for the jobs at `places` |
+/// | `group` | for a job of the run in `runs`, which has the same concurrency group |
+/// | `matrix` | because only so many entries of its matrix run at once |
+/// | `no-runner` | and there is no runner that works for this repository |
+/// | `no-labels` | and none of those has the labels in `labels` |
+/// | `no-outside` | and those with these labels take no runs from outside |
+/// | `paused` | and those that could take it are paused |
+/// | `offline` | and those that could take it have not called for some minutes |
+/// | `turn` | until one of them has a place |
+/// | `soon` | for the server itself, for a moment |
+@derive(Eq, Show, std.Json)
+pub struct Wait { pub why: str, pub places: Vec<i64>, pub runs: Vec<i64>, pub labels: Vec<str> }
+
+/// How one job stands to the others of its attempt.
+@derive(Eq, Show)
+pub struct Tie {
+    pub place: i64,
+    /// The places of the jobs that it needs, and of the one that calls the workflow in which it is.
+    pub needs: Vec<i64>, pub parent: Option<i64>,
+    pub wait: Option<Wait>,
+}
+
+/// An attempt before the last one.
+@derive(sql.Row, Eq, Show)
+pub struct Attempt { pub attempt: i64, pub result: str, pub mistake: str, pub started_at: Option<i64>, pub finished_at: Option<i64> }
+
+/// What stands around a run.
+@derive(Eq, Show)
+pub struct Setting { pub ties: Vec<Tie>, pub wait: Option<Wait> }
+
+/// What somebody has to say to start a workflow by hand.
+pub struct Form {
+    pub path: str,
+    /// The branch or tag that it was read from.
+    pub ref: str,
+    pub inputs: Vec<workflow.Input>,
+}
+
+@derive(sql.Row, Eq, Show)
+pub struct Schedule {
+    pub workflow_id: i64, pub rule: str, pub zone: str,
+    /// `None` if it is paused, because nobody changed anything for 60 days.
+    pub next_at: Option<i64>, pub last_at: Option<i64>,
+}
+
+/// The workflows and actions that a proposed change touches.
+@derive(Eq, Show)
+pub struct Touched {
+    /// Where the change begins, and its last commit.
+    pub base: str, pub head: str,
+    pub paths: Vec<str>,
+}
+
+priv fn waits(why: str) -> Option<Wait> { .Some(Wait { why: why.clone(), places: [], runs: [], labels: [] }) }
+
+priv fn setting_of(repository: i64, number: i64, attempt: i64) -> Setting needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let r = run_numbered(repository, number)?
+    let n = if attempt > 0 { attempt } else { r.attempt }
+    let rows = load_jobs(r.id, n)?
+    let of_run: Option<Wait> = if n == r.attempt { run_wait(r)? } else { .None }
+    let machines: Option<Vec<Taker>> = .None
+    let ties: Vec<Tie> = []
+    for j in rows {
+        let above: Option<Row> = if j.parent is .Some(id) { first_where(rows, { o => o.id == id }) } else { .None }
+        let prefix = family_of(above.clone()).prefix
+        let ids = std.json.decode<Vec<str>>(j.needs) catch { std.json.Bad { .. } => [] }
+        let needed = [o.clone() for o in rows if o.parent == j.parent && ids.any({ id => o.key == "$prefix$id" })]
+        let wait: Option<Wait> = .None
+        // Why the run waits is said once, and not for each of its jobs.
+        if n == r.attempt && of_run is .None && r.state != "done" {
+            if j.state == "blocked" { wait = blocked_wait(r, j, [o.place for o in needed if !is_over(o)])? } else if j.state == "waiting" {
+                if machines is .None { machines = .Some(takers(repository)?) }
+                wait = .Some(runner_wait(j, r.is_outside, machines ?? [], bs.db.now()))
+            }
+        }
+        ties.push(Tie { place: j.place, needs: [o.place for o in needed], parent: if above is .Some(a) { .Some(a.place) } else { .None }, wait })
+    }
+    Setting { ties, wait: of_run }
+}
+
+/// The attempts before the last one, in order. There are no more than [[MOST_AGAIN]].
+priv fn attempts_of(run: i64) -> Vec<Attempt> needs { sql.Db } fails { bs.work.Failure } {
+    bs.work.all<Attempt>(sql"SELECT attempt, result, mistake, started_at, finished_at FROM run_attempts WHERE run_id = $run ORDER BY attempt LIMIT $MOST_AGAIN")?
+}
+
+priv fn attempt_of(run: i64, attempt: i64) -> Attempt needs { sql.Db } fails { bs.work.Failure } {
+    bs.work.first<Attempt>(sql"SELECT attempt, result, mistake, started_at, finished_at FROM run_attempts WHERE run_id = $run AND attempt = $attempt")? ?? fail bs.work.Failure.NotFound
+}
+
+priv fn run_wait(r: Run) -> Option<Wait> needs { sql.Db } fails { bs.work.Failure } {
+    if r.state == "done" { return .None }
+    if r.approved_at is .None { return waits("approval") }
+    if r.is_admitted { return .None }
+    // Until its files are read, nobody knows its group.
+    if r.concurrency == "" { return waits("soon") }
+    let before = bs.work.ids(sql"SELECT number AS id FROM runs WHERE repository_id = ${r.repository_id} AND concurrency = ${r.concurrency} AND concurrency <> '' AND id <> ${r.id}
+        AND state <> 'done' AND (id < ${r.id} OR is_admitted = 1) ORDER BY is_admitted DESC, id LIMIT 1")?
+    if before.is_empty() { waits("soon") } else { .Some(Wait { why: "run-group", places: [], runs: before, labels: [] }) }
+}
+
+priv fn blocked_wait(r: Run, j: Row, open: Vec<i64>) -> Option<Wait> needs { sql.Db } fails { bs.work.Failure } {
+    if !open.is_empty() { return .Some(Wait { why: "needs", places: open.clone(), runs: [], labels: [] }) }
+    if !j.is_met { return waits("soon") }
+    if j.concurrency != "" {
+        let before = bs.work.ids(sql"SELECT (SELECT number FROM runs WHERE runs.id = jobs.run_id) AS id FROM jobs WHERE repository_id = ${r.repository_id} AND concurrency = ${j.concurrency}
+            AND concurrency <> '' AND state <> 'done' AND id <> ${j.id} AND (state <> 'blocked' OR id < ${j.id}) ORDER BY state = 'blocked', id LIMIT 1")?
+        if !before.is_empty() { return .Some(Wait { why: "group", places: [], runs: before, labels: [] }) }
+    }
+    waits(if j.max_parallel > 0 { "matrix" } else { "soon" })
+}
+
+/// A runner that works for the repository, as far as it matters who can take a job.
+@derive(sql.Row)
+priv struct Taker { labels: str, is_paused: bool, takes_outside: bool, last_seen_at: Option<i64> }
+
+priv fn takers(repository: i64) -> Vec<Taker> needs { sql.Db } fails { bs.work.Failure } {
+    bs.work.all<Taker>(sql"SELECT labels, is_paused, takes_outside, last_seen_at FROM runners WHERE state = 'approved' AND deleted_at IS NULL
+        AND (repository_id = $repository OR (repository_id IS NULL AND (account_id IS NULL OR account_id = (SELECT owner_id FROM repositories WHERE id = $repository))))
+        AND NOT EXISTS (SELECT 1 FROM accounts a WHERE a.id = account_id AND (a.disabled_at IS NOT NULL OR a.deleted_at IS NOT NULL))")?
+}
+
+/// The first thing that is in the way, in the order in which somebody would mend it. The labels are compared as [[next_for]] does.
+priv fn runner_wait(j: Row, is_outside: bool, all: [Taker], now: i64) -> Wait {
+    let wanted = std.json.decode<Vec<str>>(j.labels) catch { std.json.Bad { .. } => [] }
+    let out = Wait { why: "no-runner", places: [], runs: [], labels: wanted.clone() }
+    if all.is_empty() { return out }
+    let left = [t.clone() for t in all if has_labels(t.labels, wanted)]
+    out.why = "no-labels"
+    if left.is_empty() { return out }
+    if is_outside { left.retain({ t => t.takes_outside }) }
+    out.why = "no-outside"
+    if left.is_empty() { return out }
+    left.retain({ t => !t.is_paused })
+    out.why = "paused"
+    if left.is_empty() { return out }
+    left.retain({ t => t.last_seen_at is .Some(at) && now - at < bs.runners.ONLINE_MS })
+    out.why = if left.is_empty() { "offline" } else { "turn" }
+    out
+}
+
+priv fn has_labels(labels: str, wanted: [str]) -> bool {
+    let has: Vec<str> = []
+    for l in std.json.decode<Vec<str>>(labels) catch { std.json.Bad { .. } => [] } { has.push(std.text.ascii_lower_str(l.split(":")[0])) }
+    wanted.all({ w => has.contains(w) })
+}
+
+priv fn schedules_of(repository: i64) -> Vec<Schedule> needs { sql.Db } fails { bs.work.Failure } {
+    bs.work.all<Schedule>(sql"SELECT s.workflow_id, s.rule, s.zone, s.next_at, s.last_at FROM workflows w JOIN action_schedules s ON s.workflow_id = w.id
+        WHERE w.repository_id = $repository AND w.gone_at IS NULL ORDER BY s.workflow_id, s.id")?
+}
+
+/// The workflow as it is at `ref`, or at the default branch, for whoever may start it.
+priv fn form_of(who: bs.access.Subject, repository: i64, name: str, ref: str) -> Form needs { sql.Db, Language, Sources } fails { bs.work.Failure } {
+    let place = may_change(who, repository)?
+    let f = flow_named(repository, name)?
+    let at = Sources.resolve(repository, if ref == "" { "refs/heads/${place.default_branch}" } else { ref })? ?? fail bs.work.Failure.Bad(.NoRunPlace)
+    if at.ref == "" { fail bs.work.Failure.Bad(.NoRunPlace) }
+    let found = Sources.file(repository, at.commit, f.path)? ?? fail bs.work.Failure.Conflict(.NoWorkflow)
+    let w = parsed(found) catch { m => fail bs.work.Failure.Bad(.WorkflowBroken { reason: bs.system.shortened(in_line(m), 500) }) }
+    let t = trigger_of(w, "workflow_dispatch") ?? fail bs.work.Failure.Bad(.NotByHand)
+    Form { path: f.path.clone(), ref: at.ref.clone(), inputs: t.inputs.clone() }
+}
+
+/// What each of these runs changes of workflows and actions, if it comes from a merge request. `None` if it is about no change, or Git cannot say.
+priv fn touched_by(repository: i64, numbers: Vec<i64>) -> Vec<Option<Touched>> needs { sql.Db, Sources } fails { bs.work.Failure } {
+    // Most runs that wait together are about one change.
+    let known: Vec<(str, str, Option<Touched>)> = []
+    let out: Vec<Option<Touched>> = []
+    for number in numbers {
+        let r = run_numbered(repository, number)?
+        if !runs_proposed(r.event) || r.base_ref == "" { out.push(.None); continue }
+        if known.find({ k => k.0 == r.base_ref && k.1 == r.commit_id }) is .Some(k) { out.push(k.2.clone()); continue }
+        let one = touched_between(repository, r.base_ref, r.commit_id)?
+        known.push((r.base_ref.clone(), r.commit_id.clone(), one.clone()))
+        out.push(one)
+    }
+    out
+}
+
+priv fn touched_between(repository: i64, base_ref: str, commit: str) -> Option<Touched> needs { Sources } fails { bs.work.Failure } {
+    let base = Sources.resolve(repository, "refs/heads/$base_ref")? ?? return .None
+    let all = Sources.changed(repository, base.commit, commit, true)? ?? return .None
+    .Some(Touched { base: base.commit.clone(), head: commit.clone(), paths: [p.clone() for p in all if is_of_actions(p)] })
+}
+
+priv fn is_of_actions(path: str) -> bool {
+    if PLACES.any({ p => path.starts_with("$p/") }) { return true }
+    ["action.yml", "action.yaml"].any({ n => path == n || path.ends_with("/$n") })
+}

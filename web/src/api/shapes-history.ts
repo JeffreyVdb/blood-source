@@ -1,3 +1,4 @@
+import type { Check, CheckState } from './shapes-merges';
 import type { Code, CommitLine, OfRepo, Point, PointKind, Someone } from './shapes';
 
 /** The answers about commits, comparisons, branches and tags. docs/WEB.md has the promise. */
@@ -109,6 +110,8 @@ export interface CommitData extends OfRepo {
   ignores_space: boolean;
   /** Null when finding it took too long for the page. */
   diff: Diff | null;
+  /** What machines said about it. `state` is empty without any. */
+  checks: { state: CheckState | ''; items: Check[] };
 }
 
 export interface Diff {
@@ -247,6 +250,8 @@ export interface TagLine {
     tagger: Someone | null;
     tagged_at: string | null;
   } | null;
+  /** The release on it, if there is one that whoever asks may see. */
+  release: { name: string; draft: boolean; prerelease: boolean } | null;
 }
 
 export interface TagsData extends OfRepo {

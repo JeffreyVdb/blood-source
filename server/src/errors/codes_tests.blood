@@ -27,6 +27,7 @@ priv fn samples() -> Vec<Code> {
         .NoSuchFile, .FileExists, .NotAFile, .BadPath, .NoPath, .NothingChanged, .BadOperation, .BadFileCount,
         .TooManyBlobs, .TooLargeForJson, .NoPreview, .TooLargeAttachment { most: 100_000_000 }, .AttachmentsFull { most: 5_000_000_000 },
         .TooLargeForCommit { most: 10_000_000 }, .LimitTooSmall { least: 100_000 },
+        .ReleaseExists, .TagHasRelease, .AssetExists, .AssetsFull { most: 50_000_000_000 }, .NoLinkedAssets, .FormIsNoFile, .BadTopics { names: "a" },
         .AttachmentInText, .OwnLeftOut { patterns: "a" }, .NoSuchLock, .BadFileKinds, .BadUpload, .BadFileName, .NotBase64, .NulInMessage, .BadDate, .EarlyDate,
         // Issues, labels, milestones and the settings of a repository
         .NoTitle, .NulInText, .BadLabelColor, .LabelScope, .LabelArchived, .NoSuchLabel, .NoSuchMilestone, .NotAssignable,
@@ -91,8 +92,9 @@ priv fn samples() -> Vec<Code> {
     for code in [Code.BadCheckState, .BadCheckName { most: 255 }, .BadCheckAddress { most: 2048 }, .TooManyChecks { most: 1000 }] { all.push(code.clone()) }
     // Actions
     for code in [
-        Code.CheckOfServer, .RunNotDone, .RunDone, .JobDone, .RunNotWaiting, .RunOtherCommit, .TooManyRuns { most: 500 },
-        .RunsTooDeep { most: 500 }, .TooManyFromJobs { most: 50 }, .NoWorkflow, .WorkflowBroken { reason: "line 3: no such key" }, .WorkflowOff, .NotByHand, .BadRunInput { name: "version" }, .NoRunPlace, .BadJobReport,
+        Code.CheckOfServer, .RunNotDone, .RunDone, .JobDone, .RunNotWaiting, .RunOtherCommit, .RunMergeClosed, .TooManyRuns { most: 500 },
+        .RunAgainTooOften { most: 50 }, .RunsTooDeep { most: 500 }, .TooManyFromJobs { most: 50 }, .NoWorkflow,
+        .WorkflowBroken { reason: "line 3: no such key" }, .WorkflowOff, .NotByHand, .BadRunInput { name: "version" }, .NoRunPlace, .BadJobReport,
     ] { all.push(code.clone()) }
     // Webhooks
     for code in [
@@ -119,11 +121,11 @@ priv fn samples() -> Vec<Code> {
     for of in [Owner.Account, .Repository] { all.push(.BadWebsite { of }) }
     for what in [
         Things.Agents, .EmailAddresses, .ReviewComments, .BoardColumns, .PinnedIssues, .PinnedMergeRequests, .Labels, .Teams, .Dependencies, .Times,
-        .Webhooks, .SshKeys, .DeployKeys, .TagRules, .Attachments, .LooseAttachments, .Secrets, .Variables, .Runners, .WaitingRunners, .Offers,
+        .Webhooks, .SshKeys, .DeployKeys, .TagRules, .Attachments, .LooseAttachments, .Assets, .Topics, .Secrets, .Variables, .Runners, .WaitingRunners, .Offers,
         .TemplatePatterns, .TemplateFiles, .TemplatePointers, .TemplateSteps,
     ] { all.push(.TooMany { what, most: 50 }) }
     for what in [Feature.Issues, .Wiki, .MergeRequests, .Projects, .Releases, .Packages, .Actions] { all.push(.NotYet { what }) }
-    for what in [Changed.Ref, .Branch, .File, .LineComment, .Review, .Board, .Text, .Stopwatch, .MergeRequest, .MergeHead] { all.push(.Outdated { what }) }
+    for what in [Changed.Ref, .Branch, .File, .LineComment, .Review, .Board, .Text, .Stopwatch, .MergeRequest, .MergeHead, .Release] { all.push(.Outdated { what }) }
     for what in [
         Feature.Projects, .Attachments, .Subscriptions, .IssueBranches, .OwnTimes, .SeveralBoards, .CreationLimits, .CodeOff,
         .MergeUpdateOff, .SquashTexts, .TeamsCreating,

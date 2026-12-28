@@ -88,6 +88,16 @@ export default function RepoFrame(props: RouteSectionProps) {
         },
       );
     }
+    if (now.has.releases && (now.releases > 0 || now.may_write_releases)) {
+      list.push({
+        words: t.releases,
+        icon: 'download',
+        to: `${at}/releases`,
+        count: now.releases,
+        current: /^\/releases(\/|$)/.test(rest),
+        keys: 'g l',
+      });
+    }
     if (now.has.issues) {
       list.push({
         words: t.issues,
@@ -124,6 +134,15 @@ export default function RepoFrame(props: RouteSectionProps) {
         to: `${at}/board`,
         current: /^\/(board|projects)(\/|$)/.test(rest),
         keys: 'g o',
+      });
+    }
+    if (now.has.actions) {
+      list.push({
+        words: t.actions,
+        icon: 'run',
+        to: `${at}/actions`,
+        current: /^\/actions(\/|$)/.test(rest),
+        keys: 'g a',
       });
     }
     if (now.permission === 'admin' || now.permission === 'owner') {

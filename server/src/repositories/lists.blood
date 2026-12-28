@@ -33,8 +33,10 @@ priv fn condition(who: bs.access.Subject, f: Filter) -> sql.Query {
     if !f.text.is_empty() {
         let pattern = pattern_for(f.text)
         let also = if f.in_description { sql" OR r.description LIKE $pattern ESCAPE '!'" } else { sql"" }
-        q = sql"$q AND (r.name_key LIKE $pattern ESCAPE '!'$also)"
+        let named = if f.in_topics { sql" OR ${has_topic(f.text)}" } else { sql"" }
+        q = sql"$q AND (r.name_key LIKE $pattern ESCAPE '!'$also$named)"
     }
+    if f.topic is .Some(topic) { q = sql"$q AND ${has_topic(topic)}" }
     if f.is_private is .Some(yes) { q = sql"$q AND (r.is_private = 1) = $yes" }
     if f.is_archived is .Some(yes) { q = sql"$q AND (r.archived_at IS NOT NULL) = $yes" }
     // In the inner query, `r` is the original.
@@ -43,6 +45,10 @@ priv fn condition(who: bs.access.Subject, f: Filter) -> sql.Query {
     if f.is_template is .Some(yes) { q = sql"$q AND (r.is_template = 1) = $yes" }
     if f.fork_of is .Some(id) { q = sql"$q AND r.fork_of = $id" }
     q
+}
+
+priv fn has_topic(topic: str) -> sql.Query {
+    sql"(EXISTS (SELECT 1 FROM repository_topics p WHERE p.repository_id = r.id AND p.topic = ${bs.topics.key(topic)}))"
 }
 
 /// For `LIKE` with `ESCAPE '!'`: names that have `text` in them.

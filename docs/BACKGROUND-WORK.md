@@ -152,7 +152,8 @@ Much is deleted 30 days after nobody needed it any more, so that people can have
 | Offers of a repository | 14 days. The server removes the offer when it checks the clock or before an answer. Setting the clock back cannot bring it back. |
 | Deleted repositories, and what was kept of deleted accounts | 30 days |
 | Deleted issues, comments, reviews and their versions, and line comments | 30 days |
-| Attachments that were deleted, and those that nothing names | 30 days, and 7 |
+| Deleted releases | 30 days |
+| Attachments (including release files) that were deleted, and those that nothing names | 30 days, and 7 |
 | Files of Git LFS that nothing in Git points to, and large files that no repository has any more | [30 days for each](LARGE-FILES.md#the-store) |
 | Sessions, invitations that ended, the log of webhooks | 30 days |
 | Wrong passwords, and runners that nobody approved | 1 day |
@@ -236,6 +237,7 @@ A change that needs work adds the task itself. Where that would tie the code of 
 - `bs.hooks.follow_events` makes deliveries of events.
 - `bs.merges.follow_events` asks for `merge.follow` when something happens in a repository with merge requests. That brings them up to date, and asks for `merge.auto` for those that are to merge by themselves. Each merge also asks for `merge.follow` a quarter of a minute later, in the transaction that announces it, so one that a full disk cut short gets finished. `merge.hold` comes after each start, and `merge.sweep` every five minutes looks for what was missed. `merge.files` is asked for by whatever brings commits from one repository into another, if [looking for their large files](LARGE-FILES.md#the-store) took too long.
 - `bs.actions.follow_events` starts workflows: it writes the runs itself, and `actions.advance` for each takes it further. `actions.due` starts one whose schedule says so. `actions.deadlines` looks every minute for jobs whose runner is silent or that take too long, for what waited more than seven days, and for steps that got lost. An event that fails for five minutes is left out, with an error in the log, so that one damaged repository does not stop all others.
+- `bs.releases` asks for `release.finish` in the transaction that announces a new tag for a release. It finds out what became of the tag if [publishing](RELEASES-AND-TOPICS.md#the-tag) was cut short, and comes back while a push for one is still going on. `release.lost` does nothing but fail, to say that a release was published without files that its notes name.
 - `bs.references.follow_pushes` reads commits, and `bs.activity.follow_repositories` counts them. Both write in the transaction that moves their place, and need no tasks.
 
 ## Schedules

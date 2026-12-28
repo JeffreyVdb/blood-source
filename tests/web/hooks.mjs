@@ -474,7 +474,7 @@ describe("changing webhooks", { concurrency: 4 }, () => {
       [hook.is_active, hook.has_secret, hook.has_authorization],
       [false, true, false],
     );
-    assert.equal(hook.events.length, 8);
+    assert.equal(hook.events.length, 9);
     await page
       .getByRole("checkbox", { name: "Send without a secret from now on" })
       .check();

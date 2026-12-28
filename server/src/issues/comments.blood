@@ -55,7 +55,7 @@ priv fn comment_in(who: bs.access.Subject, repository: i64, number: i64, body: s
     let id = bs.work.insert(sql"INSERT INTO timeline (issue_id, kind, actor_id, body, created_at, updated_at) VALUES (${c.id}, 'comment', $by, $body, $now, $now) RETURNING id")?
     let _ = bs.work.run(sql"UPDATE issues SET comments = comments + 1, updated_at = $now WHERE id = ${c.id}")?
     bs.references.scan(who, bs.references.Source { repository, issue: c.id, entry: .Some(id) }, body)?
-    bs.attachments.note(who, bs.attachments.Text { repository, issue: c.id, entry: .Some(id) }, body)?
+    bs.attachments.note(who, bs.attachments.Text { repository, issue: .Some(c.id), entry: .Some(id) }, body)?
     tell(c, "commented", .Some(by), [("entry", std.json.Value.from_i64(id))])?
     find_comment(p, id, false)?
 }
@@ -72,7 +72,7 @@ priv fn change_comment_in(who: bs.access.Subject, repository: i64, id: i64, body
     let _ = bs.work.run(sql"UPDATE timeline SET body = $body, version = version + 1, edited_at = $now, updated_at = $now WHERE id = $id")?
     let _ = bs.work.run(sql"UPDATE issues SET updated_at = $now WHERE id = ${was.issue_id}")?
     bs.references.scan(who, bs.references.Source { repository, issue: was.issue_id, entry: .Some(id) }, body)?
-    bs.attachments.note(who, bs.attachments.Text { repository, issue: was.issue_id, entry: .Some(id) }, body)?
+    bs.attachments.note(who, bs.attachments.Text { repository, issue: .Some(was.issue_id), entry: .Some(id) }, body)?
     tell(core(was.issue_id)?, "comment-edited", by, [("entry", std.json.Value.from_i64(id)), ("from_body", text_value(was.body))])?
     find_comment(p, id, false)?
 }

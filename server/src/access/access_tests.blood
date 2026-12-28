@@ -286,7 +286,7 @@ test "an action on the wrong kind of target is never allowed" {
     let all: Vec<Action> = [
         .ReadRepository, .WriteRepository, .AdminRepository, .ArchiveRepository, .OwnRepository, .UndeleteRepository,
         .ReadIssues, .Discuss, .ManageIssues, .Propose, .ReadMerges, .ManageMerges, .ReadStatuses, .WriteStatuses,
-        .ReadActions, .WriteActions, .ApproveRuns, .SeeRepository, .ReadProjects, .WriteProjects,
+        .ReadDrafts, .ReadActions, .WriteActions, .ApproveRuns, .SeeRepository, .ReadProjects, .WriteProjects,
         .ReadReleases, .WriteReleases, .ReadWiki, .WriteWiki, .ReadPackages, .WritePackages,
         .ReadOrganisation, .ReadMembers, .CreateInOrganisation, .AdminOrganisation,
         .ReadAccount, .ReadOwnAccount, .WriteOwnAccount, .ManageCredentials,
@@ -301,7 +301,7 @@ test "an action on the wrong kind of target is never allowed" {
         for a in all { if decide(who, a, t) == .Allow { n += 1 } }
         allowed.push(n)
     }
-    assert allowed == [25, 4, 5, 2]
+    assert allowed == [26, 4, 5, 2]
 }
 
 test "a deploy key reads and writes one repository, and is nobody elsewhere" {

@@ -15,6 +15,8 @@ answer-too-large {} The answer would be too large. Ask for less at once.
 approvals-missing {"has":1,"needs":2} It has 1 of the 2 approvals that it needs.
 artifact-gone {} This artifact has expired and was deleted.
 asked-too-often {"seconds":7} You have asked for many names. Try again in 7 seconds.
+asset-exists {} The release has a file of this name already.
+assets-full {"most":50000000000} All releases in this owner's repositories can hold at most 50.0 GB of files together, and there is no room left. Deleted files still count for 30 days, so ask an administrator to raise the limit.
 attachment-in-text {} The text names this file. Take its address out of the text instead.
 attachment-too-large {"most":100000000} The file is too large: at most 100.0 MB can be attached here.
 attachments-full {"most":5000000000} You have attached as much as one person may here, which is 5.0 GB. Delete files that nobody needs, or ask an administrator.
@@ -92,6 +94,7 @@ bad-text {"what":"team-name","most":100} The name of a team has more than 100 ch
 bad-text {"what":"title","most":100} The title has more than 100 characters, or characters that cannot be shown.
 bad-text {"what":"token-name","most":100} The name of a token has more than 100 characters, or characters that cannot be shown.
 bad-time {"most":31622400} A time is a whole number of seconds from 1 to 31622400 (366 days).
+bad-topics {"names":"a"} Cannot be used as topics: a. A topic has at most 35 characters (a–z, 0–9, dots and hyphens) and begins with a letter or digit.
 bad-tracker-format {} The address of an issue has to begin with https:// or http:// and a host, and have {index} behind that.
 bad-tracker-pattern {"most":255} The pattern has to be a valid regular expression of 1 to 255 bytes, without lookaround or backreferences.
 bad-tracker-style {} The style of an external tracker can be numeric, alphanumeric or regexp.
@@ -173,6 +176,7 @@ file-exists {} There is a file of this name already. To change it, use PUT and s
 file-too-large {} The file is too large for JSON, where it can have at most 6,000,000 bytes. Get it from /raw/ instead of /contents/ or /git/blobs/.
 fork-diverged {} This branch has commits that the original does not have, so it cannot be fast-forwarded. Merge the two with Git and push.
 fork-stays-private {} This repository has content of a private one, so it can never be public.
+form-is-no-file {} A body of the type application/x-www-form-urlencoded is a form, and no file. Send the file with the header "Content-Type: application/octet-stream", or in the field "attachment" of a form of the type multipart/form-data. curl uses the first type for --data-binary unless -H names another.
 head-not-followed {} The merge request does not follow its branch at the moment, because of who may read the two repositories.
 head-private {} The branch is in a private repository, and more people can read this one. Somebody who may write to the branch has to agree that they see its commits.
 head-stays-private {} The branch is in a fork of a private repository, so its commits cannot go to one that is public.
@@ -238,6 +242,7 @@ no-labels {} There are no labels yet. Leave issue_labels out.
 no-licence-templates {} Blood Source has no templates for licences and .gitignore files. Leave them out and add the files afterwards.
 no-limited-token-here {} Create a token that is limited to some repositories at /api/blood-source/v1/accounts/{username}/tokens.
 no-line-comments-here {} Lines of this file cannot be commented on, because it is binary or too large.
+no-linked-assets {} A release can only hold files uploaded to this server, not links to external addresses.
 no-merge-method {} At least one way to merge has to be allowed.
 no-merge-patch {} A merge commit has no patch. Ask for .diff to see what it changed against its first parent.
 no-mirrors {} There are no mirrors yet. Leave mirror_interval out.
@@ -322,6 +327,7 @@ outdated {"what":"line-comment"} Somebody changed the comment in the meantime. L
 outdated {"what":"merge-head"} Somebody pushed to the branch of this merge request. Look at it again and retry.
 outdated {"what":"merge-request"} The merge request has changed in the meantime. Look at it again and retry.
 outdated {"what":"ref"} The branch or tag has changed in the meantime. Look at it again and retry.
+outdated {"what":"release"} The release has changed in the meantime. Look at it again and retry.
 outdated {"what":"review"} Somebody changed the review in the meantime. Look at it again and retry.
 outdated {"what":"stopwatch"} This stopwatch was stopped, and another one is running now. Look at it again and retry.
 outdated {"what":"text"} Somebody else has changed the text. Look at it again and retry.
@@ -343,6 +349,7 @@ rebase-too-long {"most":500} The branch has more than 500 commits, too many to r
 ref-busy {} Somebody else is changing this branch or tag. Try again in a moment.
 ref-changed-twice {} One ref cannot be changed twice at once.
 ref-reserved {} Only the server itself changes refs of this name.
+release-exists {} There is a release or a draft for this tag already.
 repository-archived {} The repository is archived. Unarchive it first.
 repository-empty {} The repository is empty.
 repository-renamed {} The repository has another name now.
@@ -354,7 +361,9 @@ review-without-verdict {} Only a submitted review that approves or asks for chan
 reviews-open {} Somebody who was asked for a review has not given one yet.
 rule-exists {} There is a rule for this name or pattern already. Change that one.
 rule-not-enforced {"field":"require_signed_commits"} Blood Source cannot enforce require_signed_commits yet, so nothing was saved. Switch it off or leave it out.
+run-again-too-often {"most":50} This run was run again 50 times, and that is the most. Start a new one.
 run-done {} This run is done already.
+run-merge-closed {} The merge request of this run is closed or deleted, so the run can no longer be approved. Cancel the run, or open the merge request again.
 run-not-done {} This run is not done yet. Cancel it first.
 run-not-waiting {} This run does not wait for approval.
 run-other-commit {} This run is for a different commit than the one you looked at. Look at the new one and try again.
@@ -375,6 +384,7 @@ sign-in-first {} Sign in first.
 stopwatch-elsewhere {} Your stopwatch is running somewhere that this token is not good for. Stop it there first.
 stopwatch-runs {} Your stopwatch is running here already.
 tag-exists {} There is a tag of this name already.
+tag-has-release {} A release or draft uses this tag. Delete it first.
 tag-in-the-way {} Another tag is in the way. If one is called "fix", no other can begin with "fix/".
 tag-protected {"from":"create"} A rule protects tags of this name, and you may not create one. Choose another name, or ask an administrator of the repository to add you to the rule.
 tag-protected {"from":"delete"} This tag is protected, and you may not delete it. Ask an administrator of the repository to add you to the rule.
@@ -414,6 +424,7 @@ token-scope-missing {"scope":"write:repository"} The token needs the scope write
 token-scope-missing {"scope":"write:user"} The token needs the scope write:user.
 too-large-for-commit {"most":10000000} This repository takes files of at most 10.0 MB in ordinary commits. Larger ones need Git LFS, if it is on here.
 too-many {"what":"agents","most":50} There can be at most 50 agents.
+too-many {"what":"assets","most":50} There can be at most 50 files in one release.
 too-many {"what":"attachments","most":50} There can be at most 50 files at one text.
 too-many {"what":"board-columns","most":50} There can be at most 50 columns.
 too-many {"what":"dependencies","most":50} There can be at most 50 dependencies of one issue.
@@ -435,6 +446,7 @@ too-many {"what":"template-patterns","most":50} There can be at most 50 patterns
 too-many {"what":"template-pointers","most":50} There can be at most 50 distinct Git LFS pointers in a template.
 too-many {"what":"template-steps","most":50} There can be at most 50 steps to compare the files of the template with its patterns.
 too-many {"what":"times","most":50} There can be at most 50 entries of one account on one issue.
+too-many {"what":"topics","most":50} There can be at most 50 topics in one repository.
 too-many {"what":"variables","most":50} There can be at most 50 variables in one place.
 too-many {"what":"waiting-runners","most":50} There can be at most 50 machines that wait to become runners.
 too-many {"what":"webhooks","most":50} There can be at most 50 webhooks in one place.

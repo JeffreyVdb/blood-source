@@ -31,6 +31,7 @@ pub fn migrations() -> Vec<sql.Migration> {
         sql.Migration { version: 18, name: "protected_tags", up: M0018 },
         sql.Migration { version: 19, name: "chats", up: M0019 },
         sql.Migration { version: 20, name: "clock", up: M0020 },
+        sql.Migration { version: 21, name: "releases", up: M0021 },
         sql.Migration { version: 22, name: "dependencies", up: M0022 },
         sql.Migration { version: 23, name: "times", up: M0023 },
         sql.Migration { version: 24, name: "trackers", up: M0024 },

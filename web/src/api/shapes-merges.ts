@@ -9,6 +9,7 @@ import type {
   TimelineData,
 } from './shapes-issues';
 import type { Offer, OfRepo, Someone } from './shapes';
+import type { Held } from './shapes-actions';
 
 /** What the server says about merge requests. docs/WEB.md has the promise. */
 
@@ -292,6 +293,8 @@ export interface MergeData extends OfMerge {
   links: Links | null;
   time: SpentTime | null;
   checks: { state: CheckState | ''; items: Check[] };
+  /** Runs from outside that wait for an approval. Only for those who may give it. */
+  held: Held | null;
   merging: Merging;
 }
 

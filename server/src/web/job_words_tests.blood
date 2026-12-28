@@ -21,7 +21,13 @@ priv fn openers() -> Vec<(str, Vec<str>)> {
             "POST /merge-upstream", "PAGE /pulls", "PAGE /pulls/{index}", "PAGE /pulls/{index}/commits", "PAGE /pulls/{index}/files", "GET /raw/{filepath}",
             "GET /raw/{kind}/{rest}", "GET /refs", "PAGE /src/{kind}/{rest}", "GET /stargazers", "GET /subscribers", "GET /subscription", "GET /sync_fork",
             "POST /sync_fork", "GET /sync_fork/{branch}", "POST /sync_fork/{branch}", "GET /tags", "PAGE /tags", "POST /tags", "DELETE /tags/{tag}",
-            "GET /tags/{tag}", "GET /topics", "PAGE /generate",
+            "GET /tags/{tag}", "GET /topics", "GET /releases", "PAGE /releases", "POST /releases", "GET /releases/deleted", "PAGE /releases/deleted",
+            "PAGE /releases/edit/{tag}", "GET /releases/latest", "PAGE /releases/new", "PAGE /releases/tag/{tag}", "DELETE /releases/tags/{tag}",
+            "GET /releases/tags/{tag}", "DELETE /releases/{id}", "GET /releases/{id}", "PATCH /releases/{id}", "GET /releases/{id}/assets",
+            "POST /releases/{id}/assets", "DELETE /releases/{id}/assets/{attachment_id}", "GET /releases/{id}/assets/{attachment_id}",
+            "PATCH /releases/{id}/assets/{attachment_id}", "POST /releases/{id}/assets/{attachment_id}/undelete", "GET /releases/{id}/deleted-assets",
+            "POST /releases/{id}/undelete",
+            "PAGE /generate",
         ]),
         // Checks.
         ("statuses", [
@@ -35,6 +41,8 @@ priv fn openers() -> Vec<(str, Vec<str>)> {
             "GET /actions/runs/{run}/attempts/{attempt}", "GET /actions/runs/{run}/attempts/{attempt}/jobs", "POST /actions/runs/{run}/cancel",
             "POST /actions/runs/{run}/force-cancel", "GET /actions/runs/{run}/jobs", "GET /actions/tasks", "GET /actions/workflows",
             "GET /actions/workflows/{workflow}", "POST /actions/workflows/{workflow}/dispatches", "GET /actions/workflows/{workflow}/runs",
+            "PAGE /actions", "PAGE /actions/workflows", "PAGE /actions/runs/{number}", "GET /actions/workflows/{workflow}/form", "GET /actions/runs/{number}/brief",
+            "PAGE /actions/runs/{number}/jobs/{place}", "GET /actions/runs/{number}/jobs/{place}", "POST /actions/runs/{number}/jobs/{place}/cancel",
         ]),
         // Only issues.
         ("issues", [
@@ -101,6 +109,7 @@ priv fn openers() -> Vec<(str, Vec<str>)> {
         ]),
         // Settings, secrets, people, runners, hooks, deploy keys, rules for tags, and whatever lets a run have more: no permission gives any of it.
         ("", [
+            "POST /actions/runs/{number}/approve", "POST /actions/approvals", "GET /actions/trusted", "PUT /actions/trusted/{username}", "DELETE /actions/trusted/{username}",
             "DELETE ", "PATCH ", "POST /actions/jobs/{job}/rerun", "GET /actions/runners", "POST /actions/runners", "GET /actions/runners/jobs",
             "GET /actions/runners/registration-token", "POST /actions/runners/registration-token", "DELETE /actions/runners/{id}", "GET /actions/runners/{id}",
             "PATCH /actions/runners/{id}", "DELETE /actions/runs/{run}", "POST /actions/runs/{run}/approve", "POST /actions/runs/{run}/jobs/{job}/rerun",
@@ -121,12 +130,17 @@ priv fn openers() -> Vec<(str, Vec<str>)> {
             "DELETE /tag_protections/{id}", "GET /tag_protections/{id}", "PATCH /tag_protections/{id}", "POST /transfer",
             "GET /transfer", "DELETE /transfer", "POST /transfer/accept", "POST /transfer/reject", "GET /teams", "GET /teams/{team}", "PUT /teams/{team}",
             "DELETE /teams/{team}", "POST /generate",
+            "PUT /topics", "DELETE /topics/{topic}", "PUT /topics/{topic}",
         ]),
     ]
 }
 
-/// Where reading takes the right to write, because it names people or is a form.
-priv const FOR_WRITERS: [str; 5] = ["PAGE /issues/new", "PAGE /pulls/new", "GET /assignees", "GET /issues/{index}/assignees/{assignee}", "GET /reviewers"]
+/// Where reading takes the right to write, because it names people, is a form, or shows what is not published.
+priv const FOR_WRITERS: [str; 11] = [
+    "GET /actions/workflows/{workflow}/form",
+    "PAGE /issues/new", "PAGE /pulls/new", "GET /assignees", "GET /issues/{index}/assignees/{assignee}", "GET /reviewers", "PAGE /releases/new",
+    "PAGE /releases/edit/{tag}", "PAGE /releases/deleted", "GET /releases/deleted", "GET /releases/{id}/deleted-assets",
+]
 priv const WORDS: [str; 5] = ["contents", "issues", "pull-requests", "statuses", "actions"]
 
 /// Asks as jobs that may do everything but what an address needs, and as jobs that have nothing else. This is part `part`, from 0, of `of`.

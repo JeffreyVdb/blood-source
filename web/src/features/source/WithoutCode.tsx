@@ -15,6 +15,12 @@ export default function WithoutCode(props: { repo: Repo }) {
       ...(has.issues
         ? [{ icon: 'issue' as const, words: repository.issues, to: `${at}/issues` }]
         : []),
+      ...(has.releases && (props.repo.releases > 0 || props.repo.may_write_releases)
+        ? [{ icon: 'download' as const, words: repository.releases, to: `${at}/releases` }]
+        : []),
+      ...(has.actions
+        ? [{ icon: 'play' as const, words: repository.actions, to: `${at}/actions` }]
+        : []),
       ...(has.board
         ? [{ icon: 'board' as const, words: repository.board, to: `${at}/board` }]
         : []),

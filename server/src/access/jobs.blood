@@ -28,7 +28,7 @@ pub struct JobRights {
 
 /// The same by the part of a repository. What `permissions:` has no word for is not there.
 priv fn of_a_job(j: JobRights, part: Part) -> Level {
-    match part { .Code => j.contents, .Issues => j.issues, .Merges => j.pulls, .Actions => j.actions, .Packages => j.packages, _ => .None }
+    match part { .Code | .Releases => j.contents, .Issues => j.issues, .Merges => j.pulls, .Actions => j.actions, .Packages => j.packages, _ => .None }
 }
 
 priv fn all_of(l: Level) -> JobRights { JobRights { contents: l, issues: l, pulls: l, statuses: l, actions: l, packages: l } }
@@ -74,13 +74,13 @@ priv fn job_on(j: JobRights, action: Action, r: Repository) -> Verdict {
         return if is_reading(action) { .Allow } else { .Refuse(.Permission) }
     }
     let (has, needs): (Level, Level) = match action {
-        .SeeRepository | .ReadRepository => (j.contents, .Read),
+        .SeeRepository | .ReadRepository | .ReadReleases => (j.contents, .Read),
         // The board has no word of its own: it is about issues.
         .ReadIssues | .ReadProjects => (on_issues(j, r.about), .Read),
         .ReadMerges => (j.pulls, .Read),
         .ReadStatuses => (j.statuses, .Read),
         .ReadActions => (j.actions, .Read),
-        .WriteRepository => (j.contents, .Write),
+        .WriteRepository | .ReadDrafts | .WriteReleases => (j.contents, .Write),
         .ReadPackages => (j.packages, .Read),
         .WritePackages => (j.packages, .Write),
         .Discuss | .ManageIssues | .WriteProjects => (on_issues(j, r.about), .Write),
@@ -92,7 +92,7 @@ priv fn job_on(j: JobRights, action: Action, r: Repository) -> Verdict {
     }
     if is_reading(action) { return if !r.is_private || has.includes(needs) { .Allow } else { .Refuse(.Permission) } }
     if !has.includes(needs) { return .Refuse(.Permission) }
-    if r.is_archived { .Refuse(.Archived) } else { .Allow }
+    if r.is_archived && action != .ReadDrafts { .Refuse(.Archived) } else { .Allow }
 }
 
 /// Whether it changes nothing, and is open to all in a public repository.

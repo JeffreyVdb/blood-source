@@ -79,6 +79,11 @@ A **`File`** says what it is in `what`. Only `text` and `pointer` have `code`. A
 | `/board` | `board` | `columns`, `unplaced`, `stored`, `editable`: see [The board](#the-board) |
 | `/projects`, `/projects/...` | none | 307 to `/board`, as Forgejo's addresses of projects |
 | `/issues/...`, `/labels`, `/milestones` | `issues` and others | [Issues, labels and milestones](#issues-labels-and-milestones) |
+| `/releases` | `releases` | `items` with their notes, 10 to a page, the last published first, drafts by when they were made, `latest`, `may_write` |
+| `/releases/tag/{tag}` | `release` | `release`, `is_latest`, `may_write` |
+| `/releases/new?tag=`, `/releases/edit/{tag}` | `new-release`, `edit-release` | `release` as it is typed, with its `version`, `assets`, the first 30 `deleted_assets` and `deleted_total`. For those who may write |
+| `/releases/deleted?page=` | `deleted-releases` | `items` of the last 30 days, 30 to a page. For those who may write |
+| `/actions/...` | `actions`, `workflows`, `run`, `job` | [Actions](#actions) |
 | `/settings/...` | `settings` | `section`, `sections`, and what the section shows: see [Settings](#settings-and-administration) |
 
 An issue and a merge request have `links: { waits_for: IssueLine[], blocks: IssueLine[] }`, or `null` if the repository does without dependencies. Only what whoever asks may read is in them.
@@ -87,9 +92,9 @@ Both also have `time`, or `null` if the repository does not write down time: `ma
 
 The pages outside repositories are [below](#people-organisations-and-exploring), and settings and administration have [their own part](#settings-and-administration).
 
-`repo.has` says which parts a repository has: `issues`, `merge_requests`, `board`. `tracker` is the address of another tracker that has the issues, for whoever may read issues: the tab "Issues" leads there then. The tab of the board is there only with `board`, and the address answers 404 without it.
+`repo.has` says which parts a repository has: `code`, `issues`, `merge_requests`, `board`, `releases`, `actions`. `tracker` is the address of another tracker that has the issues, for whoever may read issues: the tab "Issues" leads there then. The tab of the board is there only with `board`, and its address answers 404 without it. The tab of Actions is there with `actions`, and otherwise only for those who can switch them on. The tab and addresses of releases work the same way with `releases`, except that readers see the tab only once a release is published. [`shapes-releases.ts`](../web/src/api/shapes-releases.ts) has the shapes, and `tag_state` says whether the tag of a release was moved or is gone.
 
-`/actions` and `/releases` belong to later work. Nothing links there yet.
+The pages of releases are never kept, because they show drafts to those who may write. The first page of a repository names the latest release, which is in its key.
 
 ### Commits, diffs, branches and tags
 
@@ -100,6 +105,7 @@ The shapes are in [`shapes-history.ts`](../web/src/api/shapes-history.ts), each 
 - With `graph: true` no parent comes before its child, whatever the dates say. `parents`, `refs` and `trunk`, the place of the default branch, are what the interface needs to draw. The server knows no lanes. `/graph` takes the 1,000 branches that changed last, and `branches` says how many it took.
 - The history of a path has no graph and is in the order of dates. That of a file follows its renames: `path` in a commit is what it was called then.
 - **`commit`**: everything of the message that is longer than 64 KB is cut, and `cut` says so. `subject_parts` and `body_parts` are there if something in them is an issue of another tracker: `{ text, href? }[]`, together the whole text. `title_parts` of a merge request is the same. They are found for each answer and never kept with a page. `signature` names the kind of a signature, and `signed` says what it is worth: `{ state, account? }`. In lists, `signed` is only there if it is certain. A page always says whose signature it is and never only "verified", because somebody else can be the author. Which key made a signature is kept, but whose key that is, is asked for each answer.
+- **`checks`** of a commit is what ran for it, as at a merge request. The page asks again while something is still running.
 - **`diff`** has the first 1,000 changed files of `total`. The `state` of each is `here` if its `hunks` are complete, `large` or `later` if they have to be asked for, `cut` if it is too large to be shown at all. A merge is compared with its first parent. `too_large: true` stands for more changes than anybody can compare here: then `files` is empty and no number means anything. `left_out` counts files whose paths are too long to be shown. `?w=1` ignores blanks.
 - `hunks` have `signs`, `lines`, `marks` as in `Code`, and `words`, the changed parts of each line as start and length. Colours come from the whole file, so a comment that began far above is right.
 - A file in Git LFS has `lfs: true` and the size of the real file. Its pointer is an ordinary file with hunks.
@@ -126,7 +132,7 @@ The shapes are in [`shapes-board.ts`](../web/src/api/shapes-board.ts). A page ha
 | `/pulls` | `all-merge-requests` | Merge requests of all repositories, for people who are signed in. `type` is `created_by`, `assigned` or `review_requested`; also `q`, `state`, `sort`, `page` |
 | `/{owner}/{repo}/pulls` | `merge-requests` | `list`, the numbers of `open` and `closed` ones, and `filter` as for issues. `closed` counts merged ones too. `?asked=` is one more filter: whose review is waited for. Each line has its branches, `checks`, `review` and `conflict` |
 | `.../pulls/new?base=&head=` | `new-merge-request` | Where it can go and come from (`into`, `from`), what it would bring (`commits`, `diff`), a `title` and `body` made of the commits, `problem` with the code of what is against it, `needs_sharing` if whoever opens it has to agree that others see the commits, and `existing`, the number of one that is open already. 401 for strangers |
-| `.../pulls/{n}` | `merge-request` | `merge`, `text`, `timeline`, `talks`, `reviewers`, `checks`, `merging`, `may`. The number of an issue answers 307 to `/issues/{n}` |
+| `.../pulls/{n}` | `merge-request` | `merge`, `text`, `timeline`, `talks`, `reviewers`, `checks`, `held`, `merging`, `may`. The number of an issue answers 307 to `/issues/{n}` |
 | `.../pulls/{n}/commits` | `merge-request-commits` | `commits`. `complete` is `false` if finding them took too long |
 | `.../pulls/{n}/files` | `merge-request-files` | `diff` as for a commit, and `talks`. `diff` is `null` if it is not there in time |
 
@@ -134,8 +140,31 @@ The shapes are in [`shapes-board.ts`](../web/src/api/shapes-board.ts). A page ha
 - **`merging`** says all that the box at the end shows: whether it fits (`fit`, with the files of `conflicts`), which `obstacles` there are with their numbers and names, which `ways` whoever asks can use, with the title and message that the server would write, and what they may do with the branch. The page decides nothing about rights. `ways` is empty for those who may not merge.
 - **`merge.head.paused`** has the code of why the merge request does not follow its branch at the moment, or is empty. `merging.may_share_head` and `may_unshare_head` say whether whoever asks can agree to go on, or take that back. [Commits between repositories](ISSUES-AND-MERGE-REQUESTS.md#commits-between-repositories) has the rules.
 - **`may_delete_after`** is false where the branch would stay anyway: it is the default one, another merge request needs it, or whoever merges may not write to the fork. A rule for that branch can still keep it.
+- **`held`** is a change from outside whose runs wait for somebody to approve them: which workflow files it changes, and the runs. `paths` is what Git could say, or `null`: the first 100, and `more` counts the others. `unknown` is true as soon as Git could not say it for one of the runs from outside. It is `null` for everybody who may not approve.
 - **`talks`** has the reviews that were sent, all conversations at lines, and `pending_review`, which only its author gets. A conversation has the lines as they were (`hunk`), and in `now` where they are in the present diff. That is `null` once they changed. Accounts are names, and `people` has the rest of them.
 - With the merge requests of a repository switched off, all of these are 404, also for its owner.
+
+### Actions
+
+`server/src/web/page/actions.blood` answers these, and [`shapes-actions.ts`](../web/src/api/shapes-actions.ts) has every field. Runs, jobs, logs and who may do what are in [ACTIONS.md](ACTIONS.md).
+
+| Address below `/{owner}/{repo}` | `page` | What is in it |
+|---|---|---|
+| `/actions` | `actions` | 30 runs to a page, the newest first. `?workflow=`, `?branch=`, `?event=`, `?state=`, `?by=` and `?page=` choose among them. Also what one can choose from, and how many runs wait for approval |
+| `/actions/workflows` | `workflows` | Each workflow: whether it is on, still there and free of mistakes, whether it can be started by hand, and its schedules with their last and next time. A schedule without a next time is paused |
+| `/actions/runs/{n}` | `run` | The run, all its `attempts`, why it waits, its jobs with what each one needs, annotations, summaries, artifacts. For a run that waits for approval also what the change does to workflows (`touched`): the first 100 `paths` and how many `more` there are, a `diff` of the first 20 whose `total` counts all, and `hidden` with each of `paths` that is not in it and why (`many`, `slow`, `busy`, `large`, `unknown`). `?attempt=` shows an earlier attempt |
+| `/actions/runs/{n}/jobs/{place}` | `job` | The same run and jobs, but not the other attempts, the steps of one of them, and where its log is. `#L12` and `#L12-L20` lead to lines |
+
+- **Lines of a log that are damaged** say so in their place, `[lines 5 to 9 are damaged]`, with the numbers of the page. The text of the log has the same words. Nobody asks for them a second time.
+- **Where Actions are off** these are 404, except for those who can switch them on. They get `on: false`, and the page offers the switch.
+- **None of these answers is kept** in the cache of rendered pages, and neither are the pages of commits and merge requests: states change without a push, so the key of the cache would not change. An unchanged answer is still a 304.
+- **A summary** is Markdown that a job wrote. `pkg/markdown` renders it on the server like every other text of strangers. Annotations and lines are text and nothing else.
+- **States are asked for again** every few seconds while something runs and the page can be seen (`look-again.ts`). A tab in the background asks nothing.
+- **The log** (`features/actions/log.ts`) comes from `actions/jobs/{id}/lines`, 500 lines at a time, and only for what is in sight. The page never holds more than some 100 rows, whatever the length of the log. `rows.ts` computes which. While a job runs, one request waits for new lines, only as long as the page can be seen. If the server has no place for it, it answers at once with `again_ms`, and the page asks again after that time. After a lost connection it goes on at the line it had.
+- **Colours** are read in `ansi.ts` into names of classes. Nothing from a log becomes markup, a style or an address. A line has at most some 100 pieces with a colour and some 100 marks of a search. The rest of it is there as plain text, so copying it gives all of it, and the search counts lines, not marks.
+- **Groups** are looked for by their exact marks, up to 5,000 beginnings and 5,000 ends in 20 requests for each. Behind that nothing is folded, and the page says from which line on.
+- **Names that others chose** (branches, workflows, jobs, steps, runners) go through `design/Name.tsx`, which replaces what would turn the text around them, as the server does in logs.
+- **The search** asks the server (`q`), so it finds lines that the page never loaded.
 
 ### Addresses beside the pages
 
@@ -314,11 +343,12 @@ To add an error, write a variant and its arm in `server/src/errors/codes.blood`,
 
 | Address | `page` | Sections |
 |---|---|---|
-| `/{owner}/{repo}/settings` | `settings` | `general` (`facts`, `branches`), `issues` (issues, board and merge requests on or off), `merging` (`merging`), `branches` (`rules`, and the names of `checks` that were reported), `people` (`collaborators`), `large-files` (`large_files`, `locks`, `history`, `setup`, as [the API](LARGE-FILES.md) has them), `hooks` ([below](#webhooks)), `danger` (`receivers`: who the repository can go to, for its owner). `sections` names those that this person may see |
-| `/user/settings` | `account-settings` | `profile`, `emails`, `sign-in` (provider, password, sessions), `tokens`, `keys`, `agents`, `hooks`, `deleted`. `/agents/{name}` is `agent` |
-| `/admin` | `admin` | `people` (`?q=`, `?state=administrators`, `disabled` or `agents`), `invitations`, `repositories` (`?q=`, `?state=deleted`), `hooks`, `tasks` (`?state=failed`, `running` or `waiting`), `server`. `/people/{name}` is `person` |
+| `/{owner}/{repo}/settings` | `settings` | `general` (`facts`, `branches`), `issues` (issues, board and merge requests on or off), `merging` (`merging`), `branches` (`rules`, and the names of `checks` that were reported), `people` (`collaborators`), `large-files` (`large_files`, `locks`, `history`, `setup`, as [the API](LARGE-FILES.md) has them), `hooks` ([below](#webhooks)), `actions` (`on`, `trusted` people, and how long artifacts and logs stay, which only the configuration of the server can change), `secrets` (`shelf`), `runners` (`machines`), `danger` (`receivers`: who the repository can go to, for its owner). `sections` names those that this person may see |
+| `/user/settings` | `account-settings` | `profile`, `emails`, `sign-in` (provider, password, sessions), `tokens`, `keys`, `agents`, `secrets`, `runners`, `hooks`, `deleted`. `/agents/{name}` is `agent` |
+| `/admin` | `admin` | `people` (`?q=`, `?state=administrators`, `disabled` or `agents`), `invitations`, `repositories` (`?q=`, `?state=deleted`), `runners` (`machines`, and `queue`, the jobs that wait for one), `hooks`, `tasks` (`?state=failed`, `running` or `waiting`), `server`. `/people/{name}` is `person` |
 
 - The settings of a repository are for `Admin` and `Owner`, and stay readable while it is archived, because that is where one unarchives it. Renaming, transferring, archiving, deleting and making public need `Owner`. The page says so instead of leaving them out.
+- `secrets` and `runners` are the same for a repository, an organisation (`/org/{name}/settings/secrets` and `/runners`) and an account. `server/src/web/page/shelves.blood` answers for all, and `web/src/features/secrets/` and `runners/` show them. The value of a secret is in no answer.
 - `/admin` answers 404 to everybody who is not an administrator, in the HTML and in the data.
 - `tasks` has `schedules`, `tasks`, `counts` and `worker` as [`/admin/tasks`](BACKGROUND-WORK.md#for-people-and-agents) answers them. `places` says which repository or merge request a task is about, and never where a webhook leads. The page asks again every 20 seconds, and every 2 seconds while something runs or is due, as long as it can be seen.
 - Sessions, tokens, keys and what else lets somebody in are shown to a person with a session, or as far as `bs.access.decide` allows it to a token. A token never changes them.

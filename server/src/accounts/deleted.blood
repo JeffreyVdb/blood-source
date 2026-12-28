@@ -120,7 +120,7 @@ priv fn staying() -> Vec<str> {
         "issue_references.actor_id", "issue_dependencies.created_by", "spent_times.account_id", "reactions.account_id", "merge_requests.merged_by", "merge_requests.shared_by", "reviews.author_id", "reviews.dismissed_by",
         "review_requests.requested_by", "line_comments.author_id", "line_comments.resolved_by", "line_comments.deleted_by",
         "commit_statuses.creator_id", "webhooks.created_by", "deploy_keys.created_by", "lfs_files.added_by",
-        "attachments.uploader_id", "attachments.person_id", "attachments.deleted_by",
+        "releases.author_id", "releases.deleted_by", "attachments.uploader_id", "attachments.person_id", "attachments.deleted_by",
         // Nobody sees it while the account is gone.
         "stopwatches.account_id",
         // Whoever administers the repository can take a lock away.

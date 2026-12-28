@@ -1,6 +1,7 @@
 /** The answers about people, organisations and exploring. docs/WEB.md has the promise. */
 
 import type { OfRepo } from './shapes';
+import type { Machines, Shelf } from './shapes-actions';
 import type { HooksView } from './shapes-hooks';
 import type { LabelCount } from './shapes-issues';
 
@@ -98,6 +99,8 @@ interface Explored {
 }
 export interface RepositoriesData extends Explored {
   section: 'repos';
+  /** `q` is a topic, and only repositories with it are here. */
+  topic: boolean;
   repositories: ListOf<RepoLine>;
 }
 export interface AccountsData extends Explored {
@@ -232,6 +235,8 @@ export interface OrganisationSettingsData {
     | 'team-new'
     | 'team'
     | 'labels'
+    | 'secrets'
+    | 'runners'
     | 'hooks'
     | 'hook-new'
     | 'hook'
@@ -244,6 +249,8 @@ export interface OrganisationSettingsData {
   teams: TeamsView | null;
   labels: LabelCount[] | null;
   hooks: HooksView | null;
+  shelf: Shelf | null;
+  machines: Machines | null;
   deleted: DeletedRepository[] | null;
   /** How many keep the organisation from being deleted, and how many of those are deleted. */
   repositories: number;

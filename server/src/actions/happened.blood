@@ -47,6 +47,10 @@ priv fn pusher_of(issue: i64, m: Proposal) -> Option<i64> needs { sql.Db } fails
     if found.is_empty() { .None } else { .Some(found[0]) }
 }
 
+/// The detail of an event about a release.
+@derive(std.Json)
+priv struct Published { tag: str, target: Option<str> }
+
 priv fn pull(action: str) -> Vec<(str, str)> { [("pull_request", action.clone()), ("pull_request_target", action.clone())] }
 
 /// The names that an event of a webhook has for workflows, with its action.
@@ -98,6 +102,15 @@ priv fn occasions_of(e: bs.events.Event, sent: [bs.hooks.Parcel]) -> Vec<Occasio
         }
         if event == "delete" || event == "fork" {
             out.push(Occasion { event, payload })
+            continue
+        }
+        if event == "release" {
+            let d = std.json.decode<Published>(e.detail) catch { std.json.Bad { .. } => continue }
+            // The words that GitHub has for it. A release that is gone starts nothing, and neither does one whose tag is gone.
+            let action = match e.kind { "release.published" | "release.restored" => "published", "release.edited" => "edited", _ => continue }
+            let .Some(object) = d.target else { continue }
+            let ref = "refs/tags/${d.tag}"
+            out.push(Occasion { event, action, payload, object: object.clone(), ref: ref.clone(), filter: ref })
             continue
         }
         let .Some(issue) = detail.issue else { continue }

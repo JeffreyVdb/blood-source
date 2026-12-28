@@ -1,7 +1,8 @@
 import * as t from '#texts/commit';
 import * as commits from '#texts/commits';
 import * as changes from '#texts/diff';
-import { createMemo, For, Show } from 'solid-js';
+import { useLocation } from '@solidjs/router';
+import { createMemo, For, lazy, Loading, Show } from 'solid-js';
 import { usePatience, type Later } from '../../api/patient';
 import type { Repo } from '../../api/shapes';
 import type { CommitData, Names, Signed, Signer } from '../../api/shapes-history';
@@ -24,12 +25,16 @@ import { Menu } from '../../design/Menu';
 import { Pieces } from '../../design/Pieces';
 import { CodeShape } from '../../design/Shape';
 import { Time } from '../../design/Time';
+import { useLookingAgain } from '../actions/look-again';
 import { named, RefLabel } from '../commits/CommitRow';
 import { Diff } from '../diff/Diff';
 import { whyEmpty } from '../diff/empty';
+import { isChecking } from '../merges/standing';
 import { linkedPieces } from './links';
 import '../commits/history.css';
 import './commit.css';
+
+const Checks = lazy(() => import('../merges/Checks'));
 
 /** `/{owner}/{repo}/commit/{id}` */
 export default function CommitPage() {
@@ -46,6 +51,11 @@ function Commit(props: { data: CommitData }) {
   const later = usePatience(
     () => props.data,
     ({ diff, branches, tags }) => !diff || !branches || !tags,
+  );
+  const location = useLocation();
+  useLookingAgain(
+    () => location.pathname,
+    () => (isChecking(props.data.checks) ? 8000 : undefined),
   );
   const files = () => pointAddress(props.data.repo, { kind: 'commit', name: commit().id });
   const plain = (end: string) => `${commitAddress(props.data.repo, commit().id)}${end}`;
@@ -162,6 +172,16 @@ function Commit(props: { data: CommitData }) {
               </For>
             </dd>
           </div>
+          <Show when={props.data.checks.state}>
+            <div>
+              <dt>{t.checks}</dt>
+              <dd>
+                <Loading fallback={null}>
+                  <Checks of={props.data.checks} />
+                </Loading>
+              </dd>
+            </div>
+          </Show>
           <Holders repo={props.data.repo} kind="branch" of={props.data.branches} later={later} />
           <Holders repo={props.data.repo} kind="tag" of={props.data.tags} later={later} />
           <Show when={commit().signed}>

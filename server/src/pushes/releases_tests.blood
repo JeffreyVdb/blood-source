@@ -1,0 +1,260 @@
+/// A release on the way of the push that makes its tag.
+namespace bs.pushes
+
+@derive(sql.Row, Eq, Show)
+priv struct Shown { tag: str, title: str, body: str, is_draft: bool, version: i64, tag_target: Option<str> }
+
+/// Everything that is written about release 1.
+priv fn shown() -> Shown needs { sql.Db } fails { sql.Error } {
+    sql"SELECT tag, title, body, is_draft, version, tag_target FROM releases WHERE id = 1".query_opt<Shown>()? ?? Shown { tag: "", title: "", body: "", is_draft: true, version: 0, tag_target: .None }
+}
+
+priv fn told() -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    [e.kind.clone() for e in sql"SELECT id, kind, repository_id, account_id, push_id, happened_at, detail FROM events WHERE kind LIKE 'release.%' ORDER BY id".query_as<bs.events.Event>()?]
+}
+
+priv fn waiting() -> i64 needs { sql.Db } fails { sql.Error } { sql"SELECT count(*) FROM release_intents".scalar<i64>()? }
+
+priv fn plan(id: Option<i64>, w: bs.releases.Wanted) -> bs.releases.Publish needs { bs.releases.Releases } fails { bs.work.Failure } {
+    match bs.releases.Releases.save(bs.repositories.person(2), 1, id, w)? { .NeedsTag(p) => p.clone(), .Done(_) => fail bs.work.Failure.NotFound }
+}
+
+priv fn v(n: u64, to: str) -> Change { Change { name: "refs/tags/v$n", old: .None, new: object(to) } }
+
+/// Repository 1 with a branch, and in it release 1, which bob published on the new tag `v1`.
+priv fn add_release() needs { sql.Db, Pushes, bs.releases.Releases } fails { sql.Error, Failure, bs.work.Failure } {
+    let _ = Pushes.change_refs(bs.repositories.person(1), 1, [to(MAIN, "", "a")])?
+    let first = plan(.None, bs.releases.Wanted { tag: .Some("v1"), body: .Some("Before") })?
+    let _ = Pushes.publish(bs.repositories.person(2), 1, v(1, "a"), first)?
+    assert shown()? == Shown { tag: "v1", title: "", body: "Before", is_draft: false, version: 2, tag_target: object("a") }
+    assert told()? == ["release.published"]
+}
+
+test "a release changes all at once with its new tag, or not at all" {
+    provide {
+        std.sys.Host, std.os.Libc, csqlite.Sys, bs.ops.Disk, bs.ops.Spaces.Live, bs.repositories.TestSecrets,
+        csqlite.Open("", .{ access: .Memory }), Pretend.Live, Underway.Live, bs.repositories.Locks.Live,
+    } {
+        let _ = sql.migrate(bs.store.migrations())?
+        add_repositories()?
+        provide { bs.large.Traffic.Live(bs.large.Limits { keep_free: 0 }) } {
+            provide { PretendGit, Shelves, Pushes.Live, bs.releases.Releases.Live(bs.store.Layout.new("/none"), bs.attachments.AssetLimits {}) } {
+                add_release()?
+                let (bob, before, path) = (bs.repositories.person(2), shown()?, std.text.join(["0000000000000000000000000000000", "1"], ""))
+                let wanted = bs.releases.Wanted { tag: .Some("v2"), title: .Some("New"), body: .Some("After") }
+                // Git fails.
+                let p = plan(.Some(1), wanted)?
+                Pretend.break_next(path, "change")
+                assert (try Pushes.publish(bob, 1, v(2, "a"), p)).err() == .Some(Failure.Git { reason: "change" })
+                assert shown()? == before && told()? == ["release.published"] && waiting()? == 0
+                // While it is on its way, nobody sees anything of it, and nobody can change the release.
+                let b = begun(2)?
+                let running = Underway.find(b.push) ?? fail Failure.NotUnderWay
+                assert try_announce(running, b.path, .None, [v(2, "a")], .Release(p))? is .None
+                assert shown()? == before && told()? == ["release.published"] && waiting()? == 1
+                assert (try bs.releases.Releases.save(bob, 1, .Some(1), bs.releases.Wanted { body: .Some("Other") })).err() == .Some(bs.work.Failure.Conflict(.Outdated { what: .Release }))
+                // The task that looks after it comes back as long as the push goes on.
+                let w = bs.tasks.Work { id: 1, kind: bs.releases.FINISH.clone(), subject: "1", step: "", attempt: 1 }
+                assert bs.releases.finish(w) is .Later { .. }
+                assert waiting()? == 1
+                assert Pretend.change(path, b.push, v(2, "a"))
+                assert Pushes.finish(b.push)?.changes == [v(2, "a")]
+                assert shown()? == Shown { tag: "v2", title: "New", body: "After", is_draft: false, version: before.version + 1, tag_target: object("a") }
+                assert told()? == ["release.published", "release.edited"] && waiting()? == 0
+                assert bs.releases.finish(w) == .Done
+            }
+        }
+    }
+}
+
+test "a new release whose tag could not be made takes nothing of others with it" {
+    provide {
+        std.sys.Host, std.os.Libc, csqlite.Sys, bs.ops.Disk, bs.ops.Spaces.Live, bs.repositories.TestSecrets,
+        csqlite.Open("", .{ access: .Memory }), Pretend.Live, Underway.Live, bs.repositories.Locks.Live,
+    } {
+        let _ = sql.migrate(bs.store.migrations())?
+        add_repositories()?
+        provide { bs.large.Traffic.Live(bs.large.Limits { keep_free: 0 }) } {
+            provide { PretendGit, Shelves, Pushes.Live, bs.releases.Releases.Live(bs.store.Layout.new("/none"), bs.attachments.AssetLimits {}) } {
+                add_release()?
+                // A picture of bob, which an issue shows.
+                let (hash, uuid) = (std.text.join([id("a"), id("a")[0..24].clone()], ""), "00000000-0000-4000-8000-000000000001")
+                let _ = sql"INSERT INTO large_files (sha256, size, created_at) VALUES ($hash, 5, 1)".exec()?
+                let _ = sql"INSERT INTO attachments (id, uuid, repository_id, sha256, name, uploader_id, person_id, created_at) VALUES (1, $uuid, 1, $hash, 'a', 2, 2, 1)".exec()?
+                let _ = sql.exec("INSERT INTO issues (id, repository_id, number, is_merge, title, body, author_id, created_at, updated_at) VALUES (1, 1, 1, 0, 'i', '', 2, 1, 1)", [])?
+                let _ = sql.exec("INSERT INTO attachment_uses (attachment_id, issue_id, place, added_at) VALUES (1, 1, 'text', 1)", [])?
+                Pretend.break_next(std.text.join(["0000000000000000000000000000000", "1"], ""), "change")
+                let p = plan(.None, bs.releases.Wanted { tag: .Some("v2"), body: .Some("/attachments/$uuid") })?
+                assert (try Pushes.publish(bs.repositories.person(2), 1, v(2, "a"), p)).err() == .Some(Failure.Git { reason: "change" })
+                assert bs.db.number(sql"SELECT count(*) FROM releases")? == 1 && waiting()? == 0
+                assert bs.db.number(sql"SELECT count(*) FROM attachment_uses WHERE issue_id = 1 AND release_id IS NULL")? == 1
+                assert Pushes.publish(bs.repositories.person(2), 1, v(2, "a"), p)?.changes == [v(2, "a")]
+                assert bs.db.number(sql"SELECT count(*) FROM attachment_uses")? == 2
+            }
+        }
+    }
+}
+
+test "a tag is only made for the release as it was when somebody chose the tag" {
+    provide {
+        std.sys.Host, std.os.Libc, csqlite.Sys, bs.ops.Disk, bs.ops.Spaces.Live, bs.repositories.TestSecrets,
+        csqlite.Open("", .{ access: .Memory }), Pretend.Live, Underway.Live, bs.repositories.Locks.Live,
+    } {
+        let _ = sql.migrate(bs.store.migrations())?
+        add_repositories()?
+        provide { bs.large.Traffic.Live(bs.large.Limits { keep_free: 0 }) } {
+            provide { PretendGit, Shelves, Pushes.Live, bs.releases.Releases.Live(bs.store.Layout.new("/none"), bs.attachments.AssetLimits {}) } {
+                add_release()?
+                let bob = bs.repositories.person(2)
+                assert bs.releases.Releases.save(bob, 1, .None, bs.releases.Wanted { tag: .Some("v2"), target: .Some("main"), is_draft: .Some(true) })? is .Done(_)
+                let p = plan(.Some(2), bs.releases.Wanted { is_draft: .Some(false) })?
+                assert (p.content.tag.clone(), p.content.target.clone()) == ("v2", "main")
+                // Somebody chooses another tag and another place for it in between.
+                assert bs.releases.Releases.save(bs.repositories.person(1), 1, .Some(2), bs.releases.Wanted { tag: .Some("v3"), target: .Some("dev") })? is .Done(_)
+                assert (try Pushes.publish(bob, 1, v(2, "a"), p)).err() == .Some(Failure.Release(.Conflict(.Outdated { what: .Release })))
+                assert waiting()? == 0 && recorded(1)?.len() == 2 && told()? == ["release.published"]
+                // Whoever looks again gets what is there now.
+                let again = plan(.Some(2), bs.releases.Wanted { is_draft: .Some(false) })?
+                assert (again.content.tag.clone(), again.content.target.clone()) == ("v3", "dev")
+                // A rule changed since the draft was read holds for its new tag.
+                provide { bs.protection.Protections.Live } {
+                    let owner = bs.repositories.person(1)
+                    let rule = bs.protection.Protections.protect_tags(owner, 1, bs.protection.TagWish { pattern: .Some("v3") })?
+                    assert (try Pushes.publish(bob, 1, v(3, "a"), again)).err() == .Some(Failure.TagProtected { tag: "v3", why: .Create })
+                    assert waiting()? == 0 && bs.releases.Releases.get(bob, 1, 2)?.is_draft
+                    bs.protection.Protections.release_tags(owner, 1, rule.id)?
+                }
+                assert Pushes.publish(bob, 1, v(3, "a"), again)?.changes == [v(3, "a")]
+                assert bs.releases.Releases.get(bob, 1, 2)?.tag_target == object("a")
+            }
+        }
+    }
+}
+
+/// Bob's picture with this number, which no text uses, and which he uploaded long ago.
+priv fn add_picture(id: i64) -> str needs { sql.Db } fails { sql.Error } {
+    let (hash, uuid) = ("$id".repeat(64), "00000000-0000-4000-8000-00000000000$id")
+    let _ = sql"INSERT INTO large_files (sha256, size, created_at) VALUES ($hash, 5, 1)".exec()?
+    let _ = sql"INSERT INTO attachments (id, uuid, repository_id, sha256, name, uploader_id, person_id, created_at) VALUES ($id, $uuid, 1, $hash, ${"p$id"}, 2, 2, 1)".exec()?
+    uuid
+}
+
+priv fn uses() -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    [u.word.clone() for u in sql"SELECT attachment_id || ' ' || place AS word FROM attachment_uses ORDER BY attachment_id".query_as<Use>()?]
+}
+
+@derive(sql.Row)
+priv struct Use { word: str }
+
+test "a picture in notes that wait for their tag is kept, and one that is gone all the same is told" {
+    provide {
+        std.sys.Host, std.os.Libc, csqlite.Sys, bs.ops.Disk, bs.ops.Spaces.Live, bs.repositories.TestSecrets,
+        csqlite.Open("", .{ access: .Memory }), Pretend.Live, Underway.Live, bs.repositories.Locks.Live,
+    } {
+        let _ = sql.migrate(bs.store.migrations())?
+        add_repositories()?
+        provide { bs.large.Traffic.Live(bs.large.Limits { keep_free: 0 }) } {
+            let l = bs.store.Layout.new("/none")
+            provide { PretendGit, Shelves, Pushes.Live, bs.releases.Releases.Live(l, bs.attachments.AssetLimits {}), bs.attachments.Attachments.Live(l, bs.attachments.Limits {}) } {
+                add_release()?
+                let (bob, path) = (bs.repositories.person(2), std.text.join(["0000000000000000000000000000000", "1"], ""))
+                let (one, two) = (add_picture(1)?, add_picture(2)?)
+                let p = plan(.Some(1), bs.releases.Wanted { tag: .Some("v2"), body: .Some("/attachments/$one /attachments/$two") })?
+                // It fails, and nothing of it is left.
+                Pretend.break_next(path, "change")
+                assert (try Pushes.publish(bob, 1, v(2, "a"), p)).is_err() && uses()?.is_empty()
+                // It takes weeks, and the clean-up comes by every hour.
+                let _ = sql"UPDATE clock SET seen_at = ${bs.db.now()}, settled_at = 0".exec()?
+                let b = begun(2)?
+                let running = Underway.find(b.push) ?? fail Failure.NotUnderWay
+                assert try_announce(running, b.path, .None, [v(2, "a")], .Release(p))? is .None
+                for _ in 0..3 {
+                    let _ = bs.attachments.clear()?
+                    let _ = sql"UPDATE attachments SET unused_since = 1 WHERE unused_since IS NOT NULL".exec()?
+                }
+                assert bs.db.number(sql"SELECT count(*) FROM attachments")? == 2 && uses()? == ["1 earlier", "2 earlier"]
+                // Until then it is what it was: bob's alone, who can use it in other texts too, and nobody else sees it because of a release that is public.
+                assert bs.attachments.Attachments.find(bob, one, .None)?.id == 1
+                assert (try bs.attachments.Attachments.find(bs.repositories.person(1), one, .None)).is_err()
+                // Somebody deleted the second one long ago, in the end for good.
+                let _ = sql"DELETE FROM attachments WHERE id = 2".exec()?
+                assert Pretend.change(path, b.push, v(2, "a"))
+                assert Pushes.finish(b.push)?.changes == [v(2, "a")]
+                assert uses()? == ["1 text"] && shown()?.tag == "v2"
+                assert bs.attachments.Attachments.find(bs.repositories.person(1), one, .None)?.id == 1
+                assert bs.releases.Releases.get(bob, 1, 1)?.lost_files == 1
+                assert bs.db.number(sql"SELECT count(*) FROM tasks WHERE kind = ${bs.releases.LOST} AND subject = '1'")? == 1
+                let w = bs.tasks.Work { id: 1, kind: bs.releases.LOST.clone(), subject: "1", step: "", attempt: 1 }
+                assert bs.releases.report_lost(w) is .Failed { reason } && reason.contains("v2") && reason.contains("1 file that was")
+                // Whoever writes the notes again has seen it.
+                assert bs.releases.Releases.save(bob, 1, .Some(1), bs.releases.Wanted { body: .Some("/attachments/$one") })? is .Done(r) && r.lost_files == 0
+                assert bs.releases.report_lost(w) == .Done
+            }
+        }
+    }
+}
+
+/// Counts what is asked, and does something to the release after the question with this number.
+priv service Meddling { fn is_now() -> bool; }
+
+priv fn new_count(n: i64) -> std.sync.Shared<std.sync.Mutex<i64>> { std.sync.Shared.new_mutex<i64>(n) }
+
+priv fn drop_count(move c: std.sync.Shared<std.sync.Mutex<i64>>) { std.sync.Shared.release_mutex(move c) }
+
+priv layer Meddling.After(n: i64): Meddling {
+    let left: std.sync.Shared<std.sync.Mutex<i64>> = new_count(n)
+    defer drop_count(move left)
+
+    fn is_now() -> bool { left.with_mutex({ mut m => { m -= 1; m == 0 } }) }
+}
+
+/// A database in which somebody withdraws release 1 between two questions, and adds a file that nobody is to see.
+priv layer Withdrawn: sql.Db needs { sql.Db, Meddling } {
+    fn dialect() -> sql.Dialect { .Sqlite }
+    fn run(tx: sql.TxScope, kind: sql.BatchKind, s: str, params: [sql.Val], stmt_id: u64) -> sql.BatchOut fails { sql.Error } {
+        let out = sql.Db.run(tx, kind, s, params, stmt_id)?
+        if Meddling.is_now() {
+            sql.Db.exec_script("UPDATE releases SET is_draft = 1, published_at = NULL, title = 'Secret' WHERE id = 1; UPDATE attachments SET name = 'secret' WHERE id = 1;")?
+        }
+        out
+    }
+    fn run_batch(tx: sql.TxScope, ops: [sql.BatchOp]) -> Vec<sql.BatchOut> fails { sql.Error } { sql.Db.run_batch(tx, ops)? }
+    fn exec_script(s: str) fails { sql.Error } { sql.Db.exec_script(s)? }
+    fn begin(mode: sql.TxMode) -> u64 fails { sql.Error } { sql.Db.begin(mode)? }
+    fn commit(tx_id: u64) fails { sql.Error } { sql.Db.commit(tx_id)? }
+    fn rollback(tx_id: u64) fails { sql.Error } { sql.Db.rollback(tx_id)? }
+}
+
+test "whoever sees a release sees the files that it had then, wherever they ask" {
+    provide {
+        std.sys.Host, std.os.Libc, csqlite.Sys, bs.ops.Disk, bs.ops.Spaces.Live, bs.repositories.TestSecrets,
+        csqlite.Open("", .{ access: .Memory }), Pretend.Live, Underway.Live, bs.repositories.Locks.Live, bs.large.Traffic.Live(bs.large.Limits { keep_free: 0 }),
+    } {
+        let _ = sql.migrate(bs.store.migrations())?
+        add_repositories()?
+        provide { PretendGit, Shelves, Pushes.Live, bs.releases.Releases.Live(bs.store.Layout.new("/none"), bs.attachments.AssetLimits {}) } { add_release()? }
+        let _ = add_picture(1)?
+        let _ = sql"UPDATE attachments SET is_asset = 1".exec()?
+        let _ = sql"INSERT INTO attachment_uses (attachment_id, release_id, place, added_at) VALUES (1, 1, 'listed', 1)".exec()?
+        let _ = sql"UPDATE repositories SET is_private = 0 WHERE id = 1".exec()?
+        for way in 0i64..5 {
+            // More questions than any of them takes.
+            for n in 1i64..12 {
+                sql.Db.exec_script("UPDATE releases SET is_draft = 0, published_at = 1, title = '' WHERE id = 1; UPDATE attachments SET name = 'p1' WHERE id = 1;")?
+                provide { Meddling.After(n) } { provide { Withdrawn } { provide { bs.releases.Releases.Live(bs.store.Layout.new("/none"), bs.attachments.AssetLimits {}) } {
+                    let who = bs.access.Subject.Stranger
+                    let found: Vec<bs.releases.Release> = match way {
+                        0 => match try bs.releases.Releases.get(who, 1, 1) { .Ok(r) => [r.clone()], .Err(_) => [] },
+                        1 => match try bs.releases.Releases.by_tag(who, 1, "v1") { .Ok(r) => [r.clone()], .Err(_) => [] },
+                        2 => match try bs.releases.Releases.latest(who, 1) { .Ok(.Some(r)) => [r.clone()], _ => [] },
+                        3 => bs.releases.Releases.list(who, 1, bs.releases.Filter {})?.items,
+                        // As webhooks do it, which leave out what is a draft by then.
+                        _ => match try bs.releases.look_up(1) { .Ok(.Some(r)) if !r.is_draft => [r.clone()], _ => [] },
+                    }
+                    if n == 11 { assert found.len() == 1 }
+                    for r in found { assert (r.title.clone(), [f.name.clone() for f in r.files.all]) == ("", ["p1"]) }
+                } } }
+            }
+        }
+    }
+}
