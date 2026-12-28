@@ -36,7 +36,7 @@ Or make a code there first with `blood-source admin runner code`, and give it to
 
 **Everybody who sees a run sees the name of its runner**, in a public repository also strangers. So choose one with `--name` if the host name should stay private. The address of the machine is only shown to administrators.
 
-It needs systemd 254, Podman 4.9 and control groups version 2, or newer. It is tested on Ubuntu 24.04 (Podman 4.9.3, systemd 255) and on Arch Linux (Podman 6.2, systemd 262). It knows the names of packages on Fedora and its relatives, but nobody has tried it there, nor with SELinux.
+It needs systemd 254, Podman 4.9 and control groups version 2, or newer. Setup was tested on Ubuntu 24.04 (Podman 4.9.3, systemd 255) and on Arch Linux (Podman 6.2.1, systemd 263, Linux 7.3.11-arch1-2). The Arch guest used Netavark and aardvark-dns 2.1.0, passt 2026_12_23.4f22a85, crun 1.32 and nftables 1.1.7.
 
 What is there afterwards, all with the name `blood-source-runner`:
 
