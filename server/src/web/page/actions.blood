@@ -260,10 +260,16 @@ priv struct ArtifactLine { id: i64, name: str, size: i64, created_at: str, expir
 @derive(std.Json)
 priv struct TouchedShape {
     paths: Vec<str>,
-    /// `Diff` of docs/WEB.md, with those files only and without counts, or null.
+    /// `Diff` of docs/WEB.md, with those files only and without counts, or null. Its `total` is the number of `paths`, also if some have no change here.
     @std.Json(raw)
     diff: str,
+    /// Those of `paths` whose change is not in `diff`.
+    hidden: Vec<HiddenShape>,
 }
+
+/// `why` is `many`, `slow`, `busy`, `large`, or `unknown` if Git finds no change where there should be one.
+@derive(std.Json)
+priv struct HiddenShape { path: str, why: str }
 
 @derive(std.Json)
 priv struct RunPage {
@@ -344,23 +350,53 @@ priv fn run(mut call: httpd.Call, move s: bs.web.page.Shown) needs { bs.web.Serv
 priv fn touched_in(s: bs.web.page.Shown, number: i64) -> Option<TouchedShape> needs { bs.web.Services } fails { bs.web.Refusal } {
     let t = bs.web.from_work(try bs.actions.Actions.touched(s.at.who, s.at.it.id, number))? ?? return .None
     let (.Some(base), .Some(head)) = (bs.vcs.ObjectId.parse(t.base), bs.vcs.ObjectId.parse(t.head)) else { return .None }
-    let out = TouchedShape { paths: t.paths.clone(), diff: "null" }
+    let out = TouchedShape { paths: t.paths.clone(), diff: "null", hidden: [] }
     if t.paths.is_empty() { return .Some(out) }
     let r = bs.web.from_git(try bs.browse.relation(s.place, base, head))?
-    let .Some(parted) = r.merge_base else { return .Some(out) }
+    let .Some(parted) = r.merge_base else {
+        out.hidden = [HiddenShape { path: p.clone(), why: "unknown" } for p in t.paths]
+        return .Some(out)
+    }
     let query = bs.browse.ChangeQuery { head, base: bs.vcs.ObjectId.parse(parted) }
     let files: Vec<str> = []
-    for path in t.paths {
-        if files.len() >= MOST_SHOWN { break }
-        let .Some(place) = bs.vcs.TreePath.of(path) else { continue }
-        match try bs.browse.change_of(s.place, query, place, .None) {
-            .Ok(.Some(one)) => files.push(one.clone()),
-            .Ok(.None) | .Err(.TooSlow) | .Err(.Busy) | .Err(.TooLarge { .. }) => (),
-            .Err(e) => fail bs.web.refusal_of_git(e),
+    for i in 0..t.paths.len() {
+        let path = t.paths[i]
+        // The first so many are looked at, whatever comes of it: each can take a while.
+        let change = if i >= MOST_SHOWN { Change.Hidden("many") } else {
+            match bs.vcs.TreePath.of(path) {
+                .Some(place) => change_shown(try bs.browse.change_of(s.place, query, place, .None))?,
+                .None => Change.Hidden("unknown"),
+            }
+        }
+        match change {
+            .Shown(one) => files.push(one.clone()),
+            .Hidden(why) => out.hidden.push(HiddenShape { path: path.clone(), why: why.clone() }),
         }
     }
-    out.diff = "{\"base\":${std.json.encode(parted)},\"head\":${std.json.encode(t.head)},\"total\":${files.len()},\"additions\":0,\"deletions\":0,\"files\":[${std.text.join(files, ",")}]}"
+    out.diff = "{\"base\":${std.json.encode(parted)},\"head\":${std.json.encode(t.head)},\"total\":${t.paths.len()},\"additions\":0,\"deletions\":0,\"files\":[${std.text.join(files, ",")}]}"
     .Some(out)
+}
+
+/// The change of one file for whoever approves it, or why it is not there.
+@derive(Eq, Show)
+priv enum Change { Shown(str), Hidden(str) }
+
+/// Whoever approves has to know what they do not see, so nothing is left out without a word.
+priv fn change_shown(move r: Result<Option<str>, bs.vcs.Error>) -> Change fails { bs.web.Refusal } {
+    match r {
+        .Ok(.Some(one)) => .Shown(one.clone()),
+        .Ok(.None) => .Hidden("unknown"),
+        .Err(.TooSlow) => .Hidden("slow"),
+        .Err(.Busy) => .Hidden("busy"),
+        .Err(.TooLarge { .. }) => .Hidden("large"),
+        .Err(e) => fail bs.web.refusal_of_git(e),
+    }
+}
+
+test "a change that cannot be shown says why" {
+    assert change_shown(.Ok(.Some("{}")))? == .Shown("{}") && change_shown(.Ok(.None))? == .Hidden("unknown")
+    assert change_shown(.Err(.TooSlow))? == .Hidden("slow") && change_shown(.Err(.Busy))? == .Hidden("busy") && change_shown(.Err(.TooLarge { max: 1 }))? == .Hidden("large")
+    assert (try change_shown(.Err(.NotFound))) is .Err(_)
 }
 
 // One job
