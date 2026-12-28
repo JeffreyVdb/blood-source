@@ -152,7 +152,9 @@ The shapes are in [`shapes-board.ts`](../web/src/api/shapes-board.ts). A page ha
 - **A summary** is Markdown that a job wrote. `pkg/markdown` renders it on the server like every other text of strangers. Annotations and lines are text and nothing else.
 - **States are asked for again** every few seconds while something runs and the page can be seen (`look-again.ts`). A tab in the background asks nothing.
 - **The log** (`features/actions/log.ts`) comes from `actions/jobs/{id}/lines`, 500 lines at a time, and only for what is in sight. The page never holds more than some 100 rows, whatever the length of the log. `rows.ts` computes which. While a job runs, one request waits for new lines, only as long as the page can be seen. If the server has no place for it, it answers at once with `again_ms`, and the page asks again after that time. After a lost connection it goes on at the line it had.
-- **Colours** are read in `ansi.ts` into names of classes. Nothing from a log becomes markup, a style or an address.
+- **Colours** are read in `ansi.ts` into names of classes. Nothing from a log becomes markup, a style or an address. A line has at most some 100 pieces with a colour and some 100 marks of a search. The rest of it is there as plain text, so copying it gives all of it, and the search counts lines, not marks.
+- **Groups** are looked for by their exact marks, up to 5,000 beginnings and 5,000 ends in 20 requests for each. Behind that nothing is folded, and the page says from which line on.
+- **Names that others chose** (branches, workflows, jobs, steps, runners) go through `design/Name.tsx`, which replaces what would turn the text around them, as the server does in logs.
 - **The search** asks the server (`q`), so it finds lines that the page never loaded.
 
 ### Addresses beside the pages
