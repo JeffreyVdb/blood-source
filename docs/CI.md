@@ -58,6 +58,8 @@ A download makes no file executable: `chmod +x program/blood-source`. It is no r
 
 ## Tests that run together
 
+`scripts/check external` gives each suite 12 minutes. On timeout it prints the unbuffered output so far, ends the suite, its descendants and its test containers, counts a failure and continues with the other suites.
+
 - Use a directory per test. Count only your own processes, files and messages. Give concurrent builds their own database.
 - Bind to port zero and ask the listener for its address. If a program needs the address first, keep the socket from [`reserve()`](../tests/ports.py) until it listens. `scripts/check format` rejects fixed loopback listeners in Python.
 - Wait for a line, a saved step, a request or an answer. Use one monotonic deadline for a hang and show the last state with [`waiting.state`](../tests/waiting.py). Keep time limits that measure the product.

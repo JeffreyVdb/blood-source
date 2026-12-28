@@ -296,6 +296,78 @@ sys.exit({code})
             # The output of a suite is in one piece, between its name and how it ended.
             self.assertRegex(r.stdout, rf"--- tests/{name}/run.py\nbeside[a-z ]*\n    {name}: {how} in \d+ s\n")
 
+    def test_timeout_keeps_output_and_ends_the_whole_suite(self):
+        # Fire the alarm once the detached grandchild is there, however long Python took to start.
+        self.write("tests/runner/run.py", """import os, pathlib, signal
+watcher = os.getppid()
+store = pathlib.Path("test-store").resolve()
+store.mkdir()
+suite = pathlib.Path(os.environ["BLOOD_SOURCE_SUITE"])
+(suite / "store").symlink_to(store)
+(store / "lock").write_text(suite.name)
+print("test_stuck", end="")
+pathlib.Path("leader").write_text(str(os.getpid()))
+if not os.fork():
+    os.setpgid(0, 0)
+    pathlib.Path("group").write_text(str(os.getpid()))
+    if not os.fork():
+        os.setsid()
+        pathlib.Path("grandchild").write_text(str(os.getpid()))
+        os.kill(watcher, signal.SIGALRM)
+signal.alarm(60)
+signal.pause()
+""")
+        self.write("tools/podman", '#!/bin/sh\nprintf "%s\\n" "$@" > removal\n')
+        (self.dir / "tools/podman").chmod(0o755)
+        self.write("tests/git/run.py", """from pathlib import Path
+for name in ("leader", "group", "grandchild"):
+    assert not (Path("/proc") / Path(name).read_text()).exists(), name
+print("ran afterwards")
+""")
+        r = self.check("external", BINARY=shutil.which("true"), EXTERNAL_SUITES="runner git", PATH=f"{self.dir}/tools:{os.environ['PATH']}")
+        self.fails(r, "FAILED: scripts/check external")
+        self.assertIn("--- tests/runner/run.py\ntest_stuck\nrunner timed out", r.stdout)
+        self.assertIn("ran afterwards\n    git: ok", r.stdout)
+        self.assertIn("2 suites, 1 failed: runner", r.stdout)
+        store = self.dir / "test-store"
+        self.assertEqual((self.dir / "removal").read_text().splitlines(),
+                         [f"--root={store}/root", f"--runroot={store}/run", "rm", "--all", "--force", "--time=0"])
+
+    def test_failure_is_reported_even_when_a_child_keeps_stderr(self):
+        self.write("tests/git/run.py", """import os, pathlib, signal, sys
+pid = os.fork()
+if not pid:
+    os.setsid()
+    signal.signal(signal.SIGALRM, lambda *_: sys.exit("listener timed out"))
+    signal.alarm(60)
+    signal.pause()
+pathlib.Path("listener").write_text(str(pid))
+print("setup failed", file=sys.stderr)
+sys.exit(3)
+""")
+        r = self.check("external", BINARY=shutil.which("true"), EXTERNAL_SUITES="git")
+        self.fails(r, "FAILED: scripts/check external")
+        self.assertIn("setup failed\n    git: FAILED with exit code 3", r.stdout)
+        self.assertNotIn("listener timed out", r.stdout)
+        self.assertFalse((Path("/proc") / (self.dir / "listener").read_text()).exists())
+
+    def test_timeout_spares_storage_taken_over_by_another_run(self):
+        self.write("tests/actions_whole/run.py", """import os, pathlib, signal
+store = pathlib.Path("test-store").resolve()
+store.mkdir()
+(store / "lock").write_text("another run")
+(pathlib.Path(os.environ["BLOOD_SOURCE_SUITE"]) / "store").symlink_to(store)
+os.kill(os.getppid(), signal.SIGALRM)
+signal.alarm(60)
+signal.pause()
+""")
+        self.write("tools/podman", "#!/bin/sh\ntouch removal\n")
+        (self.dir / "tools/podman").chmod(0o755)
+        r = self.check("external", BINARY=shutil.which("true"), EXTERNAL_SUITES="actions_whole", PATH=f"{self.dir}/tools:{os.environ['PATH']}")
+        self.fails(r, "FAILED: scripts/check external")
+        self.assertIn("actions_whole timed out", r.stdout)
+        self.assertFalse((self.dir / "removal").exists())
+
     def test_two_at_a_time_and_some_alone(self):
         r = self.suites({"board": 0, "crash": 0, "issues": 0, "git": 0, "cli": 0, "merges": 0, "forks": 0})
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
