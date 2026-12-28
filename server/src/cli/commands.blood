@@ -152,6 +152,12 @@ Nobody types this command. Git runs it while the server handles a push."#)
 "runner check" looks whether jobs are kept away from everything else on it. It asks
 a server for jobs and runs them in containers with Podman. docs/RUNNERS.md explains it."#)
     Runner(RunnerArguments),
+    @cli.Command(help: r#"Check for and install a newer version of blood-source
+
+Works for standalone binaries and runners, verifying signed releases or a Blood
+Source server's own binary before replacing the program. A server installed with
+systemd is upgraded with install.sh instead, so backups are taken first."#)
+    Update(UpdateArguments),
     @cli.Command(help: r#"Shrink a picture, for the server
 
 Nobody types this command. The server runs it with little memory, because the
@@ -207,6 +213,7 @@ priv fn dispatch(globals: Globals, command: Command) -> Exit needs { Machine } f
         .LfsFilter(a) => lfs_filter(a)?,
         .Hook(a) => hook(a)?,
         .Runner(a) => runner(globals, a)?,
+        .Update(a) => update(a)?,
         .Version(a) => version(a)?,
         .Licences(_) => licences()?,
         .Help(a) => help(a)?,

@@ -4,7 +4,27 @@ A runner is a machine that does the jobs of Actions. This page is for whoever se
 
 ## Setting up
 
-On the machine, with the binary of Blood Source of the same version as the server:
+Only use a server you trust with root access. The server supplies the script and, for a direct download, both the program and its checksum. HTTPS authenticates the server. An unencrypted connection lets others read the code and replace the program and checksum.
+
+In a directory only you can write to, download the installer and read it. Run it with `--runner` and paste the code at the prompt so it stays out of the shell history and process list.
+
+```sh
+curl -qfsS --proto '=https' https://git.example.com/api/blood-source/v1/runner/install.sh -o install.sh
+less install.sh
+sudo bash install.sh --runner --server https://git.example.com --code-file -
+```
+
+`install.sh --runner` needs a Linux machine and gets `blood-source` in one of three ways:
+
+- from a signed release matching the server's version, once releases are published (there is no published signed release yet),
+- from `--from DIR` on a machine without internet, checking `SHA256SUMS` and `SHA256SUMS.sig`, or
+- directly from the Blood Source server (`--from-server`, also used automatically when no release is published yet), over HTTPS (or loopback HTTP for local testing) with SHA-256 verification when the server has the same architecture.
+
+Downloading directly from the server requires `--code`, `--code-file FILE`, `--code-file -`, or an existing runner secret for that server. With a signed release or `--from DIR`, omitting the code lets the runner wait for an administrator to approve it. Use `--version VERSION` to explicitly select an older version. The script passes the setup options below to `blood-source runner setup`.
+
+### With the binary directly
+
+If you already have the binary of Blood Source of the same version as the server:
 
 ```sh
 sudo ./blood-source runner setup --server https://git.example.com
@@ -93,10 +113,26 @@ A note that a connection closed without a byte and did not open again means the 
 - **If the address of the server changes**, it is out of reach until the runner notices, which it does within a minute, and starts again. New name servers in `/etc/resolv.conf` need `sudo systemctl reload blood-source-runner`.
 - **Jobs of the same runner** share an account. Whoever gets out of one container reaches the other jobs and the secret of the runner.
 
+## Updating
+
+```sh
+sudo /var/lib/blood-source-runner/program/blood-source update
+```
+
+Use `--check` to see whether another version is available without changing anything, `--from-server URL` to fetch from a specific Blood Source server, or `--from DIR` on a machine without internet. When no published signed release key is compiled in yet, running `update` on an installed runner automatically fetches from the server recorded by setup in `/etc/blood-source-runner/setup.json` using `/etc/blood-source-runner/secret` (when the server has the same architecture).
+
+Running jobs keep going while the runner service updates and restarts. See [INSTALL.md](INSTALL.md#updating) for all options and verification rules.
+
 ## Removing
 
 ```sh
-sudo blood-source runner remove
+sudo bash install.sh --runner --uninstall
+```
+
+Or run the installed program directly:
+
+```sh
+sudo /var/lib/blood-source-runner/program/blood-source runner remove
 ```
 
 It says how much still runs, asks, ends the jobs, tells the server, and removes units, rules, disks, account, ids, settings and program. What can stop a removal is looked at first, before the server hears of it, so a removal that is refused changes nothing and jobs go on. If the server does not answer it says so, and the runner has to be removed there: `blood-source admin runner list` shows its number, and `blood-source admin runner remove NUMBER` removes it. It also cleans up after a setup or a removal that was cut short, at any point.

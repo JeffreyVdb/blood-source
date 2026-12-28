@@ -137,6 +137,9 @@ The runner calls the server, over HTTPS, at `/api/blood-source/v1/runner/`. It n
 | `POST jobs/{id}/steps` | job | The state of its steps, each whole, so that it can be sent twice, and all `annotations` so far |
 | `POST jobs/{id}/beat` | job | Still there. Answers `{"cancel": false}` |
 | `POST jobs/{id}/finish` | job | Result, outputs as an object of names and texts, steps, and how many lines there are. A `reason` if no step says why, `annotations`, and the `summary`. The same again is no mistake |
+| `GET install.sh` | nothing | The installer script `install.sh` of this server |
+| `GET binary` | runner or code | Version, commit, and available targets with SHA-256 and size (does not consume the code) |
+| `GET binary/{target}` | runner or code | The `blood-source` binary for `linux-x64` or `linux-arm64`, with `X-Blood-Source-Sha256` and `X-Blood-Source-Version` |
 
 A job that is over answers 409 `job-done`, and only to its own token. Every other secret gets 401, also for a job that does not exist.
 

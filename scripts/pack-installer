@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# Packs install.sh into C that is compiled into the binary for runner bootstrapping.
+#
+# It writes server/generated/installer.inc, for server/src/assets/embedded.c. The same input gives the same output.
+set -euo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
+
+source=$root/install.sh
+target=$root/server/generated/installer.inc
+if [ "$target" -nt "$source" ] && [ "$target" -nt "${BASH_SOURCE[0]}" ]; then exit 0; fi
+mkdir -p "$root/server/generated"
+work=$(mktemp -d "$build_dir/installer-XXXXXX")
+trap 'rm -rf "$work"' EXIT
+
+python3 - "$source" "$work/installer.inc" <<'EOF'
+import sys
+
+src, dst = sys.argv[1], sys.argv[2]
+with open(src, "rb") as f:
+    data = f.read()
+
+octal = [f"\\{b:03o}" for b in range(256)]
+lines = [
+    '"' + "".join(octal[b] for b in data[at : at + 64]) + '"'
+    for at in range(0, len(data), 64)
+]
+literal = "\n".join(lines) if lines else '""'
+
+with open(dst, "w", encoding="utf-8", newline="\n") as f:
+    f.write("/* Written by scripts/pack-installer, do not edit. */\n")
+    f.write(f"static const unsigned char installer_bytes[] =\n{literal};\n")
+    f.write(f"static const uint64_t installer_len = {len(data)};\n")
+EOF
+
+# A rename, so that a compiler that runs at the same time never reads half a file.
+mv "$work/installer.inc" "$target"
