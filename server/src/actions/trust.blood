@@ -103,9 +103,10 @@ priv fn is_switched_on(repository: i64) -> bool needs { sql.Db } fails { bs.work
     bs.work.number(sql"SELECT count(*) FROM repositories WHERE id = $repository AND has_actions = 1")? > 0
 }
 
-/// Whether anything may begin there. In one that is archived nothing does.
+/// Whether anything may begin there. In one that is archived nothing does, nor in one of a person who was disabled, or of their agent.
 priv fn has_actions(repository: i64) -> bool needs { sql.Db } fails { bs.work.Failure } {
-    bs.work.number(sql"SELECT count(*) FROM repositories WHERE id = $repository AND has_actions = 1 AND deleted_at IS NULL AND archived_at IS NULL")? > 0
+    bs.work.number(sql"SELECT count(*) FROM repositories WHERE id = $repository AND has_actions = 1 AND deleted_at IS NULL AND archived_at IS NULL
+        AND NOT EXISTS (SELECT 1 FROM accounts o WHERE (o.id = repositories.owner_id OR o.id = (SELECT owner_id FROM accounts WHERE id = repositories.owner_id)) AND o.disabled_at IS NOT NULL)")? > 0
 }
 
 test "a fork is outside, whoever it belongs to" {

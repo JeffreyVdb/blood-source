@@ -134,6 +134,15 @@ test "what ends when the repository or an account changes" {
             bs.accounts.Accounts.disable(bs.fixtures.operator(), c.ann)?
             drive()?
             assert state_of(third)? == "cancelled"
+            // Nothing begins in their repositories, whoever causes it, until they are back.
+            assert !is_heard(pushed(c.repository, .Some(c.bob), ONE)?)?
+            bs.accounts.Accounts.enable(bs.fixtures.operator(), c.ann)?
+            let last = begun(c)?
+            assert last > third && state_of(last)? == "waiting"
+            let _ = bs.work.run(sql"UPDATE runs SET actor_id = ${c.bob} WHERE id = $last")?
+            bs.accounts.Accounts.disable(bs.fixtures.operator(), c.ann)?
+            drive()?
+            assert state_of(last)? == "cancelled"
         }
     }
 }
