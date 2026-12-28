@@ -200,6 +200,7 @@ priv fn remove_log(l: bs.store.Layout, job: i64) -> bs.repositories.Removal need
     let path = l.log(job)
     Memory.enter(job)
     defer Memory.leave(job)
+    if Memory.is_held(job) { return .InUse }
     try {
         let fd = bs.repositories.open_maintenance_lock(l)?
         // Closing it gives the lock back.

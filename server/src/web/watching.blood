@@ -1,0 +1,50 @@
+/// Waiting for the next line of a log.
+namespace bs.web
+
+/// The places for whoever waits. One set for the whole server.
+pub shareable service Watching {
+    /// Whether there was a place. Then it has to be given back.
+    fn enter() -> bool;
+    fn leave();
+}
+
+/// Each keeps a thread of the downloads, of which there are 16 unless the settings say otherwise.
+priv const MOST_WATCHING: u64 = 6
+
+pub layer Watching.Live: Watching {
+    let places: std.sync.Shared<std.sync.Semaphore> = new_watching()
+    defer release_places(move places)
+
+    fn enter() -> bool { places.with { p => p.try_acquire(1) } }
+    fn leave() { places.with { p => p.release(1) } }
+}
+
+priv fn new_watching() -> std.sync.Shared<std.sync.Semaphore> { std.sync.Shared.new(std.sync.Semaphore.new(MOST_WATCHING)) }
+
+pub enum Waited { Something, Nothing, NoPlace }
+
+/// The bell can be missed by a hair, and a job can end without a line. So nobody sleeps longer than this at once.
+priv const LOOK_MS: i64 = 5000
+
+/// Waits until the log of `job` has a line with the number `from`, or is complete, for `ms` at most.
+pub fn wait_for_lines(job: i64, from: i64, ms: i64, mut call: httpd.Call) -> Waited needs {
+    httpd.Io, Watching, bs.store.Bell, bs.logs.Logs, bs.logs.Records, std.sys.Clock,
+} {
+    if !Watching.enter() { return .NoPlace }
+    defer Watching.leave()
+    let end = std.sys.Clock.now() + std.num.clamp(ms, 0, 60_000).to_u64() * 1_000_000
+    loop {
+        // Before looking: what comes while this looks rings the bell again.
+        let seen = bs.store.Bell.heard(bs.store.NEW_LINES)
+        match try bs.logs.Logs.state(job) {
+            .Ok(.Some(s)) => if s.lines > from || s.is_complete { return .Something },
+            .Ok(.None) => (),
+            // Whoever asked hears of it when they read.
+            .Err(_) => return .Something,
+        }
+        if (try bs.logs.Records.is_done(job)) is .Ok(false) {} else { return .Something }
+        let now = std.sys.Clock.now()
+        if now >= end || call.is_stopping() || call.is_client_gone() { return .Nothing }
+        bs.store.Bell.wait(bs.store.NEW_LINES, seen, std.num.min(((end - now) / 1_000_000).to_i64() + 1, LOOK_MS))
+    }
+}

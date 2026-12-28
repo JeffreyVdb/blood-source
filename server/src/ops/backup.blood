@@ -9,6 +9,7 @@
 ///   database/blood-source.db   the first part, see `parts`
 ///   secrets/secret-key         the second, if there is one
 ///   repositories/…             the third
+///   logs/…, artifacts/…        what jobs left behind
 /// ```
 namespace bs.ops
 
@@ -114,8 +115,8 @@ pub fn backup(data: str, directory: str, keep: Option<u64>, git: bs.vcs.EngineOp
     }
 }
 
-/// Copies every part and answers what the copied database says about itself. No file of a repository is
-/// deleted meanwhile.
+/// Copies every part and answers what the copied database says about itself. No file of a repository or
+/// of a job is deleted meanwhile.
 priv fn copy_all(from: bs.store.Layout, target: str, partial: str, before: Vec<str>, git: bs.vcs.EngineOptions, mut all: Copied) -> Contents needs { Machine } fails { Error } {
     let nothing = "No backup was made."
     let held = hold_repositories(from, nothing)?

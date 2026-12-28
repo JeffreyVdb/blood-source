@@ -84,8 +84,11 @@ pub service Logs {
     /// Nothing can be added after this. Fails with `Gap` if there are not `lines` lines. `None` takes what there is,
     /// for a job that was lost. Answers how many there are. Doing it twice does no harm.
     fn complete(job: i64, lines: Option<i64>) -> i64 fails { Failure };
-    /// Deletes the log, if there is one, unless a backup holds it. Who reads it at this moment can go on.
+    /// Deletes the log, if there is one, unless a backup or a reader holds it.
     fn remove(job: i64) -> bs.repositories.Removal fails { Failure };
+    /// Keeps the log for somebody who reads it piece by piece, until [[Logs.release]].
+    fn hold(job: i64);
+    fn release(job: i64);
 }
 
 /// The files below `<data>/logs/`.
@@ -98,6 +101,8 @@ pub layer Logs.On(layout: bs.store.Layout): Logs needs { std.sys.Fs, std.sys.Ran
     }
     fn complete(job: i64, lines: Option<i64>) -> i64 fails { Failure } { complete_log(layout, job, lines)? }
     fn remove(job: i64) -> bs.repositories.Removal fails { Failure } { remove_log(layout, job)? }
+    fn hold(job: i64) { Memory.hold(job) }
+    fn release(job: i64) { Memory.release(job) }
 }
 
 /// The last `most` lines.

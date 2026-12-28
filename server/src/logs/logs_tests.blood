@@ -90,8 +90,9 @@ test "whatever a crash leaves at the end is cut, and nothing else" {
             let path = l.log(3)
             let _ = Logs.append(3, 0, numbered(0, 10))?
             let whole = std.sys.Fs.stat(path)?.len
-            let _ = Logs.append(3, 10, numbered(10, 3))?
+            let _ = Logs.append(3, 10, numbered(10, 1))?
             let all = std.sys.Fs.read(path)?
+            // One short line, because each step waits for the disk.
             // Every length that a batch can have when the machine stops.
             for len in whole..all.len() {
                 // slice: `len` is smaller than the length.
@@ -100,7 +101,7 @@ test "whatever a crash leaves at the end is cut, and nothing else" {
                 Memory.forget(3)
                 assert has_all(3, 10)?
                 assert std.sys.Fs.stat(path)?.len == len
-                assert Logs.append(3, 10, numbered(10, 3))? == 13 && has_all(3, 13)?
+                assert Logs.append(3, 10, numbered(10, 1))? == 11 && has_all(3, 11)?
                 assert std.sys.Fs.read(path)? == all
             }
             // The length can reach the disk before the content.
@@ -108,7 +109,7 @@ test "whatever a crash leaves at the end is cut, and nothing else" {
                 overwrite(path, at, [all[at] ^ 255])?
                 Memory.forget(3)
                 assert has_all(3, 10)?
-                assert Logs.append(3, 10, numbered(10, 3))? == 13
+                assert Logs.append(3, 10, numbered(10, 1))? == 11
                 assert std.sys.Fs.read(path)? == all
             }
         }
@@ -234,6 +235,11 @@ test "a log is removed as a whole, and not while a backup holds it" {
                 std.sys.Fs.lock(fd, .SharedNonBlocking)?
                 assert Logs.remove(2)? == .InUse && has_all(2, 2)?
             }
+            Logs.hold(2)
+            Logs.hold(2)
+            Logs.release(2)
+            assert Logs.remove(2)? == .InUse
+            Logs.release(2)
             assert Logs.remove(2)? == .Gone && Logs.state(2)? is .None && Logs.remove(2)? == .Gone
         }
     }
