@@ -3,10 +3,10 @@
 /// nothing of this: it is only for archives.
 ///
 /// The program gets the hashes that it may send from the server, which knows what the repository has. A pointer proves nothing:
-/// whoever may push can write any. For every other file it says that it can do nothing, and Git takes the file as it is.
+/// whoever may push can write any. Every other file it hands back as it came.
 ///
-/// A file that it was told to send has to come. If it cannot, it says so with [[bs.vcs.LOST_LARGE_FILE]], and the server ends the
-/// archive before it is whole: its name for caches says that the file is in it.
+/// A file that it was told to send has to come. If it cannot, it answers with an error, and Git needs this filter (`required`) and gives
+/// up. It also says so with [[bs.vcs.LOST_LARGE_FILE]]. So the server ends the archive before it is whole: its name for caches says that the file is in it.
 namespace bs.files
 
 /// Larger files stay pointers in archives. Git holds each file whole in memory while it writes, and for a ZIP nearly twice.
@@ -38,11 +38,11 @@ priv fn answer_all(l: bs.store.Layout, allowed: Map<str, u64>, most: u64) needs 
     say(["capability=smudge"])?
     while has_more(mut i)? {
         let _ = lines(mut i)?
-        let (start, size) = beginning(mut i)?
+        let came = content(mut i)?
         // Longer ones stay too, because the server has not counted them.
-        let pointer = if size <= POINTER_READS { pointer_in(start) } else { Option<Pointer>.None }
-        let .Some(p) = pointer else { say(["status=error"])?; continue }
-        if allowed.lookup(p.sha256) != .Some(p.size) { say(["status=error"])?; continue }
+        let pointer = if came.size <= POINTER_READS { pointer_in(came.start()) } else { Option<Pointer>.None }
+        let .Some(p) = pointer else { hand_back(came)?; continue }
+        if allowed.lookup(p.sha256) != .Some(p.size) { hand_back(came)?; continue }
         if p.size > left {
             lose(p, "it is one more than the server has counted")
             say(["status=error"])?
@@ -76,7 +76,7 @@ priv fn send(l: bs.store.Layout, p: Pointer) -> bool needs { std.sys.Stdio, std.
     while at < p.size {
         let part = std.bytes.Bytes.new()
         let n = (try r.read(at, std.num.min(MOST_IN_PACKET, p.size - at), mut part)).ok() ?? 0
-        // What was sent does not count if this comes behind it. Git takes the pointer then.
+        // What was sent does not count if this comes behind it.
         if n == 0 {
             lose(p, "it cannot be read")
             put(b"0000")?
@@ -106,14 +106,33 @@ priv fn lines(mut i: Incoming) -> Vec<str> needs { std.sys.Stdio } fails { Broke
     out
 }
 
-/// Reads a whole file, and keeps as much of it as says whether it is a pointer. Also answers its size.
-priv fn beginning(mut i: Incoming) -> (Vec<u8>, u64) needs { std.sys.Stdio } fails { Broken } {
-    let (out, size): (Vec<u8>, u64) = ([], 0)
+/// A file as Git sent it, in its packets.
+priv struct Came { priv packets: Vec<Vec<u8>>, priv size: u64 }
+
+/// Reads a whole file. Git listens only once it has sent all of it, so nothing can go back before. It holds the file itself too, and larger
+/// ones than `core.bigFileThreshold` do not come here, except those with `export-subst`.
+priv fn content(mut i: Incoming) -> Came needs { std.sys.Stdio } fails { Broken } {
+    let out = Came { packets: [], size: 0 }
     while packet(mut i)? is .Some(p) {
-        size += p.len()
-        if out.len() < POINTER_READS { out.append_cloned(p) }
+        out.size += p.len()
+        out.packets.push(move p)
     }
-    (out, size)
+    out
+}
+
+/// All of a small one.
+priv fn Came.start(c: Came) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for p in c.packets { out.append_cloned(p) }
+    out
+}
+
+/// Answers with the same bytes.
+priv fn hand_back(c: Came) needs { std.sys.Stdio } fails { Broken } {
+    say(["status=success"])?
+    for p in c.packets { put_packet(p)? }
+    // As in [[send]].
+    put(b"00000000")?
 }
 
 priv fn has_more(mut i: Incoming) -> bool needs { std.sys.Stdio } fails { Broken } {

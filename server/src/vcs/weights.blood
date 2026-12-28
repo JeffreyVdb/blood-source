@@ -35,17 +35,13 @@ priv fn find_all_from(repo: Repository, least: u64, effort: Effort) -> Vec<Weigh
     out
 }
 
-/// Gives `body` every version of every file.
+/// Gives `body` every version of every file. Fails if one of the objects cannot be read, because nobody knows how large that is.
 @inline
 priv fn each_file(repo: Repository, effort: Effort, body: |Weighed| -> ()) needs { Machine } fails { Error } {
     let cmd = effort.command(["cat-file", "--batch-all-objects", "--unordered", "--buffer", "--batch-check=%(objecttype) %(objectsize) %(objectname)"])
     cmd.only_new = repo.incoming is .Some(_)
     each_line(repo, cmd, { line =>
-        // Most lines are of directories and commits.
-        if line.len() > 5 && line[0] == 'b' {
-            let words = split_bytes(line, ' ')
-            if words.len() == 3 && words[0].view_of() == b"blob" && number_in(words[1]) is .Some(size) && id_of_digits(words[2]) is .Some(id) { body(Weighed { id, size }) }
-        }
+        if weighed_in(line)? is .Some(w) { body(w) }
         true
     })?
 }
@@ -77,9 +73,9 @@ priv fn find_paths(repo: Repository, files: [ObjectId], news: [ObjectId], effort
     out
 }
 
-/// Gives `body` one line of the output after the other, without its end, until it answers `false`.
+/// Gives `body` one line of the output after the other, without its end, until it answers `false`. Fails if the last one is cut short.
 @inline
-priv fn each_line(repo: Repository, cmd: Command, body: |[u8]| -> bool) needs { Machine } fails { Error } {
+priv fn each_line(repo: Repository, cmd: Command, body: |[u8]| -> bool from { body } fails E) needs { Machine } fails { Error, E } {
     let s = open_stream(repo, cmd.clone(), cmd.slot)?
     defer close_stream(move s)
     let held = std.bytes.Bytes.new()
@@ -87,14 +83,17 @@ priv fn each_line(repo: Repository, cmd: Command, body: |[u8]| -> bool) needs { 
     loop {
         let end = std.bytes.find_byte(held.view_of(), at, held.len(), '\n')
         if end < held.len() {
-            if !body(held.view_range(at, end)) { return }
+            if !body(held.view_range(at, end))? { return }
             at = end + 1
             continue
         }
         held.consume(at)
         at = 0
         if held.len() > LONGEST_LINE { fail Error.Damaged { detail: "a line of ${cmd.args[0]} is too long" } }
-        if read_stream(mut s, mut held, PIPE_BYTES)? == 0 { return }
+        if read_stream(mut s, mut held, PIPE_BYTES)? == 0 {
+            if held.len() > 0 { fail Error.Damaged { detail: "the output of ${cmd.args[0]} is cut short" } }
+            return
+        }
     }
 }
 

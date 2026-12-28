@@ -197,6 +197,31 @@ class Using(Case):
             self.sees(a, "erin")
             self.assertEqual(self.uses(a), [])
 
+    def test_an_empty_place_stays_empty(self):
+        """A comment that was deleted in a draft and has an answer there says where the conversation is, and nothing else."""
+        self.ask("bob", "POST", "contents/a", {"content": "", "branch": "main", "message": "a"}, 201)
+        self.ask("bob", "POST", "contents/b", {"content": "YQo=", "branch": "main", "new_branch": "more", "message": "b"}, 201)
+        self.ask("bob", "POST", "pulls", {"title": "Two", "head": "more", "base": "main"}, 201)
+        pull = f"{OWN}/pulls/1"
+        a = self.loose("erin", b"by mistake")
+        self.say("erin", "POST", f"{pull}/conversations", {"path": "b", "side": "new", "first": 1, "body": f"Taken back /attachments/{a['uuid']}", "pending": True}, 201)
+        [(at,)] = self.w.query("SELECT id FROM line_comments")
+        self.say("erin", "POST", f"{pull}/conversations/{at}/replies", {"body": "Stays", "pending": True}, 201)
+        # Until it is submitted, its author can change their mind.
+        for _ in range(2):
+            self.say("erin", "DELETE", f"{pull}/line-comments/{at}", None, 204)
+            self.say("erin", "POST", f"{pull}/line-comments/{at}/restore")
+        self.sees(a, "erin")
+        self.say("erin", "DELETE", f"{pull}/line-comments/{at}", None, 204)
+        self.say("erin", "POST", f"{pull}/pending-review", {"verdict": "comment"})
+        for who in ("bob", "ada", "erin"):
+            self.say(who, "POST", f"{pull}/line-comments/{at}/restore", None, 404)
+            [talk] = self.say(who, "GET", f"{pull}/conversations")["conversations"]
+            self.assertEqual([(c["body"], c["can_restore"]) for c in talk["comments"]], [("", False), ("Stays", False)])
+        self.assertEqual(self.w.query("SELECT body FROM line_comments ORDER BY id"), [("",), ("Stays",)])
+        self.assertEqual(self.uses(a), [])
+        self.sees(a, "erin")
+
     def test_how_it_is_served(self):
         self.issue()
         for data, kind, shown in ((png(30, 20), "image/png", True), (PAGE, "text/plain; charset=utf-8", True), (b"\0\1\2", "application/octet-stream", False),
@@ -252,6 +277,39 @@ class Privacy(Case):
                 for path in (f"api/v1/{ONE}/issues/1/assets", f"{OWN}/attachments?name=x"):
                     self.assertEqual(self.w.call("POST", path, body, "few", headers=headers)[0], writes, path)
 
+    def test_each_text_needs_its_own_right(self):
+        """Reviews belong to the repository, comments to its issues, and both show the text of a merge request."""
+        self.issue()
+        self.ask("bob", "POST", "contents/a", {"content": "", "branch": "main", "message": "a"}, 201)
+        self.ask("bob", "POST", "contents/b", {"content": "YQo=", "branch": "main", "new_branch": "more", "message": "b"}, 201)
+        files = {name: self.loose("bob", png(700 + n, 400)) for n, name in enumerate(("merge", "review", "line", "comment", "both", "loose"))}
+        text = {name: f"![x](/attachments/{a['uuid']})" for name, a in files.items()}
+        self.ask("bob", "POST", "pulls", {"title": "Two", "body": text["merge"], "head": "more", "base": "main"}, 201)
+        self.ask("bob", "POST", "pulls/2/reviews", {"event": "COMMENT", "body": text["review"] + text["both"], "comments": [{"path": "b", "new_position": 1, "body": text["line"]}]}, 200)
+        self.comment(text["comment"] + text["both"], number=2)
+        files["issue"] = self.send("bob", png(800, 400))
+        self.w.ask("bob", "PATCH", ONE, {"private": True}, 200)
+        for scopes, seen in (("read:repository", {"merge", "review", "line", "both", "loose"}), ("read:issue", {"merge", "comment", "both", "issue", "loose"}),
+                             ("read:repository,read:issue", set(files)), ("read:user", set())):
+            self.w.tokens["few"] = self.w.admin("token", "create", "bob", "--name", scopes, "--scopes", scopes)
+            for name, a in files.items():
+                with self.subTest(scopes=scopes, name=name):
+                    want = 200 if name in seen else 404
+                    for path in (f"attachments/{a['uuid']}", f"attachments/{a['uuid']}?preview=320"):
+                        self.assertEqual(self.w.call("GET", path, None, "few")[0], want, path)
+                    if seen:
+                        for path in (f"bob/tool/attachments/{a['uuid']}", f"bob/tool/attachments/{a['uuid']}?preview=320", f"{OWN}/attachments/{a['uuid']}"):
+                            self.assertEqual(self.w.call("GET", path, None, "few")[0], want, path)
+        # Lists have the files of texts that belong to issues, for a token that reads those.
+        self.w.tokens["few"] = self.w.admin("token", "create", "bob", "--name", "lists", "--scopes", "write:issue")
+        self.assertEqual([x["id"] for x in self.ask("few", "GET", "issues/1/assets")], [files["issue"]["id"]])
+        # Such a token cannot bring what it does not see to people either.
+        self.ask("few", "POST", "issues/1/comments", {"body": text["review"] + text["merge"]}, 201)
+        self.assertEqual(self.uses(files["review"]), [(2, "text")])
+        self.assertEqual(self.uses(files["merge"]), [(1, "text"), (2, "text")])
+        self.w.tokens["few"] = self.w.admin("token", "create", "bob", "--name", "code", "--scopes", "read:repository")
+        self.assertNotEqual(self.w.call("GET", f"api/v1/{ONE}/issues/1/assets", None, "few")[0], 200)
+
     def test_who_may_attach_and_delete(self):
         self.issue(who="dave")
         c = self.comment("mine", "dave")
@@ -280,13 +338,13 @@ class Privacy(Case):
         self.sees(a, *PEOPLE, None)
 
     def test_a_file_that_somebody_else_listed(self):
-        """Its place can be older than the text: one that is written while the file is deleted does not change it."""
         self.issue(who="carol")
         never, named = self.send("erin", b"never in the text"), self.send("erin", b"in it for a while")
         self.ask("erin", "DELETE", f"issues/1/assets/{named['id']}", None, 204)
         self.ask("carol", "PATCH", "issues/1", {"body": f"See /attachments/{named['uuid']}"}, 201)
         self.say("erin", "POST", f"{OWN}/attachments/{named['uuid']}/undelete")
-        self.assertEqual(self.uses(named), [(1, "listed")])
+        # The text named it while it was deleted.
+        self.assertEqual(self.uses(named), [(1, "text")])
         self.assertEqual(self.ask("carol", "DELETE", f"issues/1/assets/{named['id']}", None, 422), "attachment-in-text")
         # Now only an earlier version has it, and whoever reads that sees it.
         self.stopped(("UPDATE issues SET body = 'without'",), ("INSERT INTO revisions (issue_id, body, edited_at) SELECT id, 'See /attachments/' || ?, 1 FROM issues", named["uuid"]))
@@ -297,6 +355,26 @@ class Privacy(Case):
         self.ask("carol", "DELETE", f"issues/1/assets/{never['id']}", None, 204)
         self.assertEqual(self.uses(never), [])
         self.sees(never, "erin")
+
+    def test_a_text_that_changes_while_its_file_is_deleted(self):
+        self.ask("bob", "POST", "contents/a", {"content": "", "branch": "main", "message": "a"}, 201)
+        self.ask("bob", "POST", "contents/b", {"content": "YQo=", "branch": "main", "new_branch": "more", "message": "b"}, 201)
+        self.ask("bob", "POST", "pulls", {"title": "Two", "head": "more", "base": "main"}, 201)
+        stays, leaves, draft = (self.loose("erin", data) for data in (b"stays", b"leaves", b"draft"))
+        text = lambda *all: " ".join(f"/attachments/{a['uuid']}" for a in all)  # noqa: E731
+        c = self.comment(text(stays, leaves), "erin")
+        r = self.ask("erin", "POST", "pulls/1/reviews", {"body": text(draft)}, 200)
+        # Only the text of an issue lists files that can be deleted here.
+        i = self.issue(text(stays, leaves, draft), "erin")["number"]
+        for a in (stays, leaves, draft):
+            self.ask("erin", "DELETE", f"issues/{i}/assets/{a['id']}", None, 204)
+        self.ask("erin", "PATCH", f"issues/comments/{c['id']}", {"body": "Still " + text(stays)})
+        self.say("erin", "PATCH", f"{OWN}/pulls/1/reviews/{r['id']}", {"body": "Still " + text(draft)})
+        for a in (stays, leaves, draft):
+            self.say("erin", "POST", f"{OWN}/attachments/{a['uuid']}/undelete")
+        self.assertEqual(self.uses(stays), [(1, "text"), (i, "text")])
+        self.assertEqual(self.uses(leaves), [(1, "earlier"), (i, "text")])
+        self.assertEqual(self.uses(draft), [(1, "text"), (i, "text")])
 
     def test_deleted_and_back(self):
         self.issue()

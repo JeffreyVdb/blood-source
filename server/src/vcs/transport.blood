@@ -133,7 +133,7 @@ pub struct LargeFiles {
 pub struct LargeFile { pub sha256: str, pub size: u64 }
 
 /// How `blood-source lfs-filter` begins what it says of a file that it was to send and cannot. An archive with that is not whole, whatever
-/// Git says about it: whoever gets it was told that it has the file.
+/// Git says about it: whoever gets it was told that it has the file. Git gives up for it anyway, and the log gets the reason.
 pub const LOST_LARGE_FILE: str = "blood-source lfs-filter: lost"
 
 /// The variable with [[LargeFiles.root]]. The files are in this name with a number behind it, and [[LargeFiles.bytes]] with `_BYTES`.
@@ -199,8 +199,9 @@ priv fn stream_archive(repo: Repository, commit: ObjectId, format: ArchiveFormat
     let (settings, vars): (Vec<str>, Vec<str>) = (["tar.umask=0022", BIG_IN_PIECES], [])
     let is_with_files = large is .Some(f) && !f.files.is_empty()
     if large is .Some(f) && is_with_files {
-        // This very program, also right after an update has put another one in its place. Without `required`, a file that it
-        // cannot give stays as it is in Git.
+        // This very program, also right after an update has put another one in its place. With `required`, Git gives up if it
+        // does not start or fails for a file. Otherwise the archive would have pointers under the name of the files.
+        settings.push("filter.lfs.required=true")
         settings.push("filter.lfs.process=/proc/${std.sys.Process.pid()}/exe lfs-filter")
         vars = large_variables(f)
     }

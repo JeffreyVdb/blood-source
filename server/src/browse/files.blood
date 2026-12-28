@@ -118,6 +118,8 @@ priv fn read_content(p: Place, name: bs.vcs.Text, e: Entry) -> Vec<u8> needs { R
 
 /// The same for the file of Git LFS that stands behind `e`. `None` if the disk does not have it.
 pub fn large_file(p: Place, path: bs.vcs.TreePath, e: Entry, file: bs.large.File) -> Option<Vec<u8>> needs { Reading, bs.large.Store } fails { bs.large.Failure } {
+    // What the cache has does not hide that the file is gone.
+    if !bs.large.Store.is_there(file) { return .None }
     let name = last_name(path)
     let key = "${key_of(p, "large", file.sha256, name.bytes())}/${e.id}/${e.kind}"
     if Cache.get(key) is .Some(bytes) { return .Some(bytes) }

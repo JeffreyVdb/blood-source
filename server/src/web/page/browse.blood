@@ -162,7 +162,7 @@ priv fn images_checked(s: bs.web.page.Shown, here: bs.web.page.Here, html: str) 
         has_large = true
         let found = bs.lfs.Lfs.find(s.at.who, s.at.it.id, p.sha256) catch { e => fail bs.web.broken("$e") }
         let .Some(file) = found else { continue }
-        if file.size != p.size { continue }
+        if file.size != p.size || !bs.large.Store.is_there(file) { continue }
         all[i].pointer = .None
         if std.sys.Clock.now() > until { continue }
         let picture = bs.browse.large_picture(s.place, file) catch { e => fail bs.web.broken("$e") }

@@ -46,11 +46,11 @@ What only reads is for whoever may read the repository. Changing the settings, r
 - a pointer with more than 1024 bytes, because nothing has counted its file,
 - the largest ones, if all of them together would take more than a quarter of `git.archive_mb` (2 GiB unless it was changed) or are more than 20,000.
 
-The server looks through the whole version for this (one with more than 1,000,000 files and directories has no archive at all), and the filter counts once more what it writes. If a file cannot be read after all while the archive is made, the download breaks off. It never ends as if it were whole.
+The server looks through the whole version for this (one with more than 1,000,000 files and directories has no archive at all), and the filter counts once more what it writes. If a file cannot be read after all while the archive is made, or the filter does not start or fails, the download breaks off. It never ends as if it were whole.
 
 The archive of a commit changes when one of its large files comes later or is lost, and so does its `ETag`. Whoever needs the same bytes each time takes the archive of a commit whose files are all there. `git archive --remote` over SSH always has the pointers.
 
-`git archive` does the work, and the server gives it a filter: `blood-source lfs-filter`, which Git starts once for each archive. It gets the hashes of the files that the repository has, and gives no other.
+`git archive` does the work, and the server gives it a filter: `blood-source lfs-filter`, which Git starts once for each archive. It gets the hashes of the files that the repository has, and gives no other. What else comes to it, it hands back unchanged, because Git must not go on without an answer (`filter.lfs.required`).
 
 ## Keeping large files out of clones
 
@@ -68,7 +68,7 @@ The settings of a repository, and the page that creates one, can write the setup
 A file in an ordinary commit is in every clone, for good, also after it was deleted.
 
 - **A hint.** If a push brings binary files of 1 MB and more in ordinary commits, 5 MB of them together, its output says so and names the command that helps. Pushes of less than 2 MB are not looked into. The whole search may take 3 seconds, and then there is no hint.
-- **A limit.** Whoever administers a repository can set the most bytes that one file in an ordinary commit may have. A push with a larger one is refused before anything is accepted, and the answer has the `git lfs migrate` command that moves it into Git LFS. Every new file counts, whatever is in it and however many there are. If the server cannot look at all of them within a minute, the push is refused too, and can be tried again. The API and the pages that change files keep to it too. Files that the repository had before the limit stay. A merge request from a fork can still bring one: only pushes to the repository itself are looked into.
+- **A limit.** Whoever administers a repository can set the most bytes that one file in an ordinary commit may have. A push with a larger one is refused before anything is accepted, and the answer has the `git lfs migrate` command that moves it into Git LFS. Every new file counts, whatever is in it and however many there are. If the server cannot look at all of them within a minute, or Git cannot read one of them, the push is refused too, and can be tried again. The API and the pages that change files keep to it too. Files that the repository had before the limit stay. A merge request from a fork can still bring one: only pushes to the repository itself are looked into.
 - **The largest files in history.** The settings show the 50 largest files in all versions, with one path of each. Reading them can take minutes in a large repository, so it happens in the background when somebody asks for it.
 - **Taking them out of history** changes the id of every commit since then, so the server never does it. Everybody who works with the repository has to agree, and to clone again afterwards:
 

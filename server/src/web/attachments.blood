@@ -39,7 +39,10 @@ pub fn routes() -> Vec<bs.web.Route> {
 
 pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
     if id == GET { return send(mut call, bs.web.who_asks(call)?.subject(), .None)? }
-    let at = bs.web.repository_at(call, .ReadIssues)?
+    // A file of a review needs another right than one of an issue, and `bs.attachments` knows which it is.
+    let is_file = id == GET_HERE || id == ABOUT
+    let reads_code = is_file && bs.access.may_list_issues(bs.web.who_asks(call)?.subject()) != .Allow
+    let at = bs.web.repository_at(call, if reads_code { .ReadRepository } else { .ReadIssues })?
     let site = bs.web.site_url(call)
     match id {
         GET_HERE => return send(mut call, at.who, .Some(at.it.id))?,

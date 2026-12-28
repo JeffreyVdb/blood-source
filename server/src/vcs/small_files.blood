@@ -79,15 +79,21 @@ priv fn refuse_findings(repo: Repository, kind: FsckKind) needs { Machine } fail
     for f in findings_of(repo, kind, true)? { if f.is_error { fail Error.Damaged { detail: f.detail.clone() } } }
 }
 
-/// The id in a line of the list, if it is a file of at most `most` bytes. For an object that cannot be read the line is
-/// `<id> missing`, and Git goes on.
+/// The id in a line of the list, if it is a file of at most `most` bytes.
 priv fn file_in(line: [u8], most: u64) -> Option<ObjectId> fails { Error } {
+    if weighed_in(line)? is .Some(w) && w.size <= most { .Some(w.id) } else { .None }
+}
+
+/// The file in a line of the list, or `None` for a directory, a commit or a tag. For an object that cannot be read the line is
+/// `<id> missing`, and Git goes on and ends well. So this fails for every line that is not `<kind> <size> <id>`.
+priv fn weighed_in(line: [u8]) -> Option<Weighed> fails { Error } {
     let words = split_bytes(line, ' ')
     let unread = Error.Damaged { detail: "an object cannot be read: ${bs.system.without_hazards(std.text.from_utf8_lossy(line))}" }
     if words.len() != 3 { fail unread }
-    let (kind, size, id) = (kind_of(words[0]), number_in(words[1]), id_of_digits(words[2]))
-    if kind is .None || size is .None || id is .None { fail unread }
-    if kind is .Some(.Blob) && size is .Some(n) && n <= most { id } else { .None }
+    let kind = kind_of(words[0]) ?? fail unread
+    let size = number_in(words[1]) ?? fail unread
+    let id = id_of_digits(words[2]) ?? fail unread
+    if kind is .Blob { .Some(Weighed { id, size }) } else { .None }
 }
 
 /// The content of those of `ids` that are small files and have `words` in them. If one is not there, it fails with `all`,

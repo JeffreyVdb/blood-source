@@ -173,14 +173,18 @@ priv fn select() -> sql.Query {
         FROM attachments a JOIN large_files f ON f.sha256 = a.sha256"
 }
 
-/// The condition that `who` may see the attachment `a`, once they may read the issues of its repository.
+/// The condition that `who` may see the attachment `a`. One text that they may read is enough, and each needs what reading it needs:
+/// reviews the right for the repository, issues and all comments the one for issues, and the text of a merge request either.
 priv fn is_visible(who: bs.access.Subject) -> sql.Query {
     let (me, person) = match who { .Known { account, .. } => (account.id, account.belongs_to ?? account.id), .Stranger => (-1i64, -1i64) }
-    sql"(EXISTS (SELECT 1 FROM attachment_uses u JOIN issues i ON i.id = u.issue_id LEFT JOIN timeline t ON t.id = u.timeline_id
+    let (code, talk) = (bs.access.visible_repositories(who), bs.access.repositories_with_visible_issues(who))
+    sql"(EXISTS (SELECT 1 FROM attachment_uses u JOIN issues i ON i.id = u.issue_id JOIN repositories r ON r.id = i.repository_id LEFT JOIN timeline t ON t.id = u.timeline_id
             LEFT JOIN reviews v ON v.id = u.review_id LEFT JOIN line_comments c ON c.id = u.line_id
             WHERE u.attachment_id = a.id AND ${bs.references.is_there()} AND t.deleted_at IS NULL AND c.deleted_at IS NULL
-                AND (v.id IS NULL OR v.state <> 'pending' OR v.author_id = $me))
-        OR (a.person_id = $person AND NOT EXISTS (SELECT 1 FROM attachment_uses u WHERE u.attachment_id = a.id)))"
+                AND (v.id IS NULL OR v.state <> 'pending' OR v.author_id = $me)
+                AND CASE WHEN u.review_id IS NOT NULL THEN $code WHEN i.is_merge = 1 AND u.timeline_id IS NULL THEN ($code OR $talk) ELSE $talk END)
+        OR (a.person_id = $person AND NOT EXISTS (SELECT 1 FROM attachment_uses u WHERE u.attachment_id = a.id)
+            AND EXISTS (SELECT 1 FROM repositories r WHERE r.id = a.repository_id AND ($code OR $talk))))"
 }
 
 /// Everything that cannot be seen is missing in the same way, also for a token without the right.
@@ -189,7 +193,6 @@ priv fn find_one(who: bs.access.Subject, uuid: str, repository: Option<i64>) -> 
     let found = first<Attachment>(sql"${select()} WHERE a.uuid = $name AND a.deleted_at IS NULL AND ${is_visible(who)}")?
     let .Some(a) = move found else { fail Failure.Work(.NotFound) }
     if repository is .Some(id) && id != a.repository_id { fail Failure.Work(.NotFound) }
-    if (try bs.work.allowed(who, a.repository_id, .ReadIssues)) is .Err(e) { fail Failure.Work(if e is .Database(_) { e.clone() } else { .NotFound }) }
     a
 }
 
@@ -373,7 +376,7 @@ priv fn delete_one(who: bs.access.Subject, repository: i64, on: bs.issues.On, id
         } else {
             // Somebody else's file. If this was its only text, it would be lost to everybody.
             let here = sql"u.attachment_id = $id AND ${is_of(issue, entry)}"
-            // The texts themselves are asked, not only `place`: one that was written while the file was deleted did not change that.
+            // The texts themselves are asked, not only `place`: whoever wrote one may not have seen the file.
             let address = "$BEFORE${a.uuid}"
             let now_there = if entry is .Some(id) { sql"SELECT body FROM timeline WHERE id = $id" } else { sql"SELECT body FROM issues WHERE id = $issue" }
             if number(sql"SELECT instr(lower(coalesce(($now_there), '')), $address)")? > 0 { fail Failure.InText }

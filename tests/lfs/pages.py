@@ -15,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from accounts import run as accounts  # noqa: E402
 from lfs.pictures import png  # noqa: E402
 from lfs.world import Case, pointer, sha  # noqa: E402
+from programs import write_program  # noqa: E402
 
 PEOPLE = ("ada", "bob", "carol", "dave")
 
@@ -52,6 +53,7 @@ class Reading(Case):
         w.upload("bob/tool", lost)
         self.assertEqual(self.page(w, "bob/tool/src/branch/main/art/lost.png")["file"]["what"], "picture")
         w.large(noise).unlink()
+        self.assertEqual(self.page(w, "bob/tool/src/branch/main/art/noise")["file"]["what"], "pointer")
         self.assertEqual(self.page(w, "bob/tool/src/branch/main/art/a.png")["file"]["what"], "picture")
 
     def test_a_kept_page_does_not_hide_a_file_that_comes(self):
@@ -89,6 +91,9 @@ class Reading(Case):
         one, two = images
         self.assertEqual((one["width"], one["height"], one.get("pointer")), (1600, 1200, None))
         self.assertEqual(two["pointer"], {"sha256": sha(lost), "size": len(lost)})
+        # One that the disk has lost is as missing, whatever the cache still knows of it.
+        w.large(here).unlink()
+        self.assertEqual(self.page(w, "bob/tool")["readme"]["images"][0]["pointer"], {"sha256": sha(here), "size": len(here)})
         # A README that is itself a large file is not shown as three odd lines.
         readme = b"# Long\n" * 200
         w.create("odd")
@@ -131,19 +136,23 @@ class Archives(Case):
         w.create("tool")
         small, wide, empty_ish, lost = os.urandom(200_000), os.urandom(65_516 * 3), b"x", os.urandom(5000)
         ordinary = b"words\n" * 40_000
+        long_pointer = pointer(small) + b"x-more " + b"1" * 1100 + b"\n"
         w.contents("bob/tool", ".gitattributes", b"*.bin filter=lfs diff=lfs merge=lfs -text\n")
         for name, data in (("a.bin", small), ("deep/er/w.bin", wide), ("again.bin", small), ("one.bin", empty_ish), ("lost.bin", lost)):
             w.contents("bob/tool", name, pointer(data))
         # An ordinary file in the way of git-lfs, and a pointer that no attribute names: both stay as they are, as in a clone.
         w.contents("bob/tool", "plain.bin", ordinary)
         w.contents("bob/tool", "pointer.txt", pointer(small))
+        # Git needs an answer for each of these too.
+        w.contents("bob/tool", "empty.bin", b"")
+        w.contents("bob/tool", "long.bin", long_pointer)
         ends = (".zip", ".tar.gz")
         before = {end: self.files_in(w, f"bob/tool/archive/main{end}") for end in ends}
         for files, _ in before.values():
             self.assertEqual(files["tool/a.bin"], pointer(small))
         for data in (small, wide, empty_ish):
             w.upload("bob/tool", data)
-        want = {"a.bin": small, "deep/er/w.bin": wide, "again.bin": small, "one.bin": empty_ish, "lost.bin": pointer(lost), "plain.bin": ordinary, "pointer.txt": pointer(small)}
+        want = {"a.bin": small, "deep/er/w.bin": wide, "again.bin": small, "one.bin": empty_ish, "lost.bin": pointer(lost), "plain.bin": ordinary, "pointer.txt": pointer(small), "empty.bin": b"", "long.bin": long_pointer}
         for end in ends:
             files, tag = self.files_in(w, f"bob/tool/archive/main{end}")
             files.pop("tool/.gitattributes")
@@ -199,6 +208,30 @@ class Archives(Case):
             self.assertIn(status, (500, "broken off"))
         w.large(bad).chmod(0o600)
         self.assertEqual(self.files_in(w, "bob/tool/archive/main.zip")[0]["tool/b.bin"], bad)
+
+    def test_a_filter_that_does_not_start_breaks_it_off(self):
+        """Git would go on without it, and send pointers under the name of the files."""
+        w = self.world(start=False, ssh=False)
+        broken, on = w.top / "git", w.top / "on"
+        # Without its variable the filter ends before it has said a word.
+        write_program(broken, f'#!/bin/sh\nif [ -e {on} ]; then case "$* " in *" archive "*) unset BLOOD_SOURCE_LARGE_FILES;; esac; fi\nexec git "$@"\n')
+        with w.config.open("a") as f:
+            f.write(f'\n[git]\nprogram = "{broken}"\n')
+        w.start()
+        w.create("tool")
+        data = os.urandom(5000)
+        w.upload("bob/tool", data)
+        w.contents("bob/tool", ".gitattributes", b"*.bin filter=lfs\n")
+        w.contents("bob/tool", "a.bin", pointer(data))
+        on.touch()
+        for end in (".zip", ".tar.gz"):
+            try:
+                status = w.call("GET", f"bob/tool/archive/main{end}", who="bob")[0]
+            except (http.client.HTTPException, OSError):
+                status = "broken off"
+            self.assertIn(status, (500, "broken off"))
+        on.unlink()
+        self.assertEqual(self.files_in(w, "bob/tool/archive/main.zip")[0]["tool/a.bin"], data)
 
     def test_a_version_with_many_files(self):
         """All places count for what an archive may take, however many files stand before them."""

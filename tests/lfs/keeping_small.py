@@ -165,6 +165,33 @@ class Pushes(Keeping):
                     self.assertTrue(seen.exists(), "that was never asked")
                     self.assertNotIn("Every clone gets them", said)
 
+    def test_a_look_that_is_not_complete(self):
+        """Git ends well when it cannot read an object, and only says so in its line. Nobody knows how large that one is."""
+        ways = {"missing": "sed 's/^blob [0-9]* \\(.*\\)$/\\1 missing/'", "cut short": "head -c -1", "garbled": "sed 's/^blob /blob x/'"}
+        for limit in (None, 9 * MB):
+            for name, change in ways.items():
+                with self.subTest(limit=limit, name=name):
+                    w = self.world(start=False, ssh=False)
+                    program, on, seen = w.top / "git", w.top / "on", w.top / "seen"
+                    write_program(program, f'#!/bin/sh\nif [ -e {on} ]; then case "$* " in *"cat-file --batch-all-objects "*) echo "$*" >> {seen}; git "$@" | {change}; exit;; esac; fi\nexec git "$@"\n')
+                    with w.config.open("a") as f:
+                        f.write(f'\n[git]\nprogram = "{program}"\n')
+                    w.start()
+                    r = w.create("tool")["id"]
+                    here = w.make("here")
+                    if limit:
+                        self.own(w, "PUT", "", {"most_in_commit": limit}, status=204)
+                    w.lfs_commit(here, {"one.png": noise(3 * MB), "two.png": noise(3 * MB)})
+                    on.touch()
+                    before = w.refs(r)
+                    said = self.push(w, here, ok=not limit)
+                    self.assertTrue(seen.exists(), "that was never asked")
+                    self.assertNotIn("Every clone gets them", said)
+                    on.unlink()
+                    if limit:
+                        self.assertEqual(w.refs(r), before)
+                        self.push(w, here)
+
 
 class Settings(Keeping):
     def test_where_files_are_used(self):

@@ -191,17 +191,21 @@ priv fn submit_in(who: bs.access.Subject, of: Of, id: i64, state: State, body: O
     let _ = bs.work.run(sql"UPDATE reviews SET body = $text, commit_id = $head,
         is_stale = ($head <> ${m.head_commit} OR base_branch <> ${m.base_branch}) WHERE id = $id")?
     keep_files(who, m, id, .None, text)?
-    drop_deleted(id)?
+    drop_deleted(who, m, id)?
     publish(who, m, me, id, state)?
 }
 
 /// Others never learn that there was a comment which its author deleted before submitting it. One that has an answer
-/// of the same review stays as an empty place, because it says where the conversation is.
-priv fn drop_deleted(review: i64) needs { sql.Db } fails { bs.work.Failure } {
+/// of the same review stays as an empty place, because it says where the conversation is. Its words and files go now, and
+/// nobody brings it back: restoring it would show what its author took out.
+priv fn drop_deleted(who: bs.access.Subject, m: Merge, review: i64) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
     let gone = sql"SELECT c.id FROM line_comments c WHERE c.review_id = $review AND c.deleted_at IS NOT NULL"
     for table in [sql"DELETE FROM reactions", sql"DELETE FROM revisions"] { let _ = bs.work.run(sql"$table WHERE line_id IN ($gone)")? }
     let _ = bs.work.run(sql"DELETE FROM line_comments WHERE review_id = $review AND deleted_at IS NOT NULL
         AND NOT EXISTS (SELECT 1 FROM line_comments a WHERE a.thread_id = line_comments.id AND a.deleted_at IS NULL)")?
+    for id in bs.work.ids(gone)? { keep_files(who, m, review, .Some(id), "")? }
+    let now = bs.db.now()
+    let _ = bs.work.run(sql"UPDATE line_comments SET body = '', deleted_at = $now, purge_after = $now WHERE review_id = $review AND deleted_at IS NOT NULL")?
 }
 
 /// Fails if the pending review is another one than was seen, or has changed since: its text or one of its comments.
