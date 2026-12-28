@@ -18,6 +18,7 @@ Python's standard library, git and a C compiler.
 import collections
 import concurrent.futures
 import contextlib
+import ctypes
 import http.client
 import json
 import mmap
@@ -52,6 +53,10 @@ SHIM = r"""
 /* Shared with the test: how many steps are left, the name of the one before which the server died, and the server.
    SHIM_PART is the directory that counts. A Git with SHIM_CHILD counts too, and its steps kill it with the server. */
 static struct { atomic_int left; char name[200]; atomic_int written; atomic_int server; } *state;
+/* Called by the test. The counter is the first word of the shared page. */
+int change_count(atomic_int *left, int count) {
+    return atomic_exchange(left, count);
+}
 static pid_t self;
 static int git_child;
 static const char *place;
@@ -76,7 +81,11 @@ static void step(const char *what, const char *path) {
     if (!part && !log) return;
     /* Of the writes to the log between two syncs only the first counts: a transaction that is cut short anywhere in between never was. */
     if (!part && atomic_exchange(&state->written, *what == 'w') && *what == 'w') return;
-    if (atomic_fetch_sub(&state->left, 1) != 1) return;
+    int left = atomic_load(&state->left);
+    do {
+        if (left <= 0) return;
+    } while (!atomic_compare_exchange_weak(&state->left, &left, left - 1));
+    if (left != 1) return;
     snprintf(state->name, sizeof state->name, "%s %s", what, part ? part : log);
     kill(server, SIGKILL);
     kill(self, SIGKILL);
@@ -155,14 +164,16 @@ class Killed:
             self.w.change("DELETE FROM tasks WHERE kind = 'large-files'")
         self.w.start(LD_PRELOAD=str(self.shim), SHIM_STATE=str(self.state))
 
+    def change_count(self, n):
+        return ctypes.CDLL(str(self.shim)).change_count(ctypes.byref(ctypes.c_int.from_buffer(self.shared)), n)
+
     def arm(self, n):
         # An earlier sample may have stopped between the WAL write and its sync.
-        self.shared[0:4] = bytes(4)
         self.shared[4:208] = bytes(204)
         # Only the test knows which process it started and will wait for. Publish that PID before arming.
         if n:
             struct.pack_into("i", self.shared, 208, self.w.server.process.pid)
-        self.shared[0:4] = struct.pack("i", n)
+        self.change_count(n)
 
     def died(self):
         """The step before which the server died, or None."""
@@ -203,9 +214,15 @@ class Killed:
             given = prepare(n)
             self.arm(n)
             ended = act(given)
-            self.arm(0) if not (name := self.died()) else None
-            if name:
-                assert self.w.server.process.returncode == -9, self.w.server.process.returncode
+            # A background write can reach zero just as act returns. If the
+            # shim won, wait until it has written the name and killed the
+            # server before reading the name or clearing the shared page.
+            name = None
+            if self.change_count(0) == 0:
+                stopped = self.w.server.process.wait(timeout=20)
+                assert stopped == -9, stopped
+                name = self.died()
+                assert name, "the interruption has no name"
                 self.start()
             self.check()
             check(given, ended, name)
