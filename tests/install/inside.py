@@ -117,6 +117,35 @@ def the_worker_works(data=DATA, repositories=True):
     wait_until(lambda: worked() > before)
 
 
+def the_worker_is_locked_in(data=DATA, first=False):
+    """It reads the repositories, writes into work, and sees nothing else of the data. Not only what was there when it
+    started: what appears later is out of its reach as well. `first` says that no other worker ran here before it."""
+    wait_until(lambda: states()[1] == "active" and unit("MainPID", WORKER) != "0")
+    if first:
+        assert unit("NRestarts", WORKER) == "0" and run("journalctl", "-u", WORKER, "--no-pager", "-o", "cat").stdout.count(" ready ") == 1
+    # Root is not stopped by the mode of a file, so this asks as the user of the service.
+    user = pwd.getpwnam("blood-source").pw_uid
+    inside = ("nsenter", "--target", unit("MainPID", WORKER), "--mount", "--setuid", user, "--setgid", user, "--")
+    late = [data / name for name in ("blood-source.db-late", "late-key", "snapshots/late")]
+    owner("mkdir", "-p", data / "snapshots", data / "repositories/zz")
+    for path in late:
+        owner("touch", path)
+    try:
+        assert run(*inside, "ls", "-A", data).stdout.split() == ["repositories", "work"]
+        for path in (data / "blood-source.db", data / "secret-key", data / "control.sock", *late):
+            assert path.exists(), path
+            run(*inside, "stat", path, ok=False)
+        run(*inside, "ls", data / "repositories/zz")
+        run(*inside, "touch", data / "work/x")
+        run(*inside, "rm", data / "work/x")
+        for path in (data / "x", data / "repositories/x", data / "repositories/zz/x", *(r / "x" for r in data.glob("repositories/*/*.git"))):
+            run(*inside, "touch", path, ok=False)
+    finally:
+        for path in late:
+            path.unlink()
+        (data / "repositories/zz").rmdir()
+
+
 def commit_of(program=PROGRAM):
     return json.loads(run(program, "version", "--json").stdout)["commit"]
 
@@ -482,6 +511,7 @@ def a_fresh_install():
     memory = int(next(line.split()[1] for line in Path("/proc/meminfo").read_text().splitlines() if line.startswith("MemTotal"))) * 1024
     assert unit("OOMPolicy") == "continue" and 0 < int(unit("MemoryMax")) < memory, (unit("OOMPolicy"), unit("MemoryMax"), memory)
     assert states() == ["active", "active"] and states("is-enabled") == ["enabled", "enabled"]
+    the_worker_is_locked_in(first=True)
     assert unit("OOMPolicy", WORKER) == "continue" and 0 < int(unit("MemoryMax", WORKER)) < int(unit("MemoryMax"))
     assert not list(Path("/usr/bin").glob(".blood*")) and not list(Path("/tmp").glob("blood-source-install*")) and not OWN.exists()
     # The link in the answer creates the first administrator, once.
@@ -512,7 +542,7 @@ def installing_twice_changes_nothing():
 def packing_steps_back(world):
     """Observe the actual Git that the worker starts, with its system call filter."""
     probe = Path("/usr/local/bin/measure-git")
-    result = DATA / "priority"
+    result = DATA / "work/priority"
     probe.write_text("""#!/usr/bin/python3
 import ctypes
 import os
@@ -524,7 +554,7 @@ if "pack-objects" in sys.argv:
     assert select.select([0], [], [], 30)[0]
     get_io = {"x86_64": 252, "aarch64": 31}[os.uname().machine]
     priority = ctypes.CDLL(None).syscall(get_io, 1, 0)
-    with open("/var/lib/blood-source/priority", "a") as out:
+    with open("/var/lib/blood-source/work/priority", "a") as out:
         print(os.getpriority(os.PRIO_PROCESS, 0), priority >> 13, resource.getrlimit(resource.RLIMIT_DATA)[0], file=out)
 os.execv("/usr/bin/git", ["git", *sys.argv[1:]])
 """)
@@ -580,20 +610,7 @@ def the_service_does_all_its_work():
             run("nsenter", "--target", pid, "--mount", "--", "touch", path, ok=False)
         status = Path(f"/proc/{pid}/status").read_text()
         assert "CapBnd:\t0000000000000000" in status and "NoNewPrivs:\t1" in status and "Seccomp:\t2" in status
-    # The worker reads the repositories, and what is secret or belongs to the database it cannot even read. Root is not
-    # stopped by the mode of a file, so this asks as the user of the service.
-    user = pwd.getpwnam("blood-source").pw_uid
-    inside = ("nsenter", "--target", unit("MainPID", WORKER), "--mount", "--setuid", user, "--setgid", user, "--")
-    run("systemctl", "restart", WORKER)  # so that all of it was there when it started
-    wait_until(lambda: states()[1] == "active" and unit("MainPID", WORKER) != inside[2])
-    inside = (*inside[:2], unit("MainPID", WORKER), *inside[3:])
-    repository = next(DATA.glob("repositories/*/*.git"))
-    run(*inside, "cat", repository / "HEAD")
-    run(*inside, "touch", DATA / "work/x")
-    run(*inside, "rm", DATA / "work/x")
-    run(*inside, "touch", repository / "x", ok=False)
-    for path in ("blood-source.db", "secret-key"):
-        run(*inside, "cat", DATA / path, ok=False)
+    the_worker_is_locked_in()
     return world
 
 
@@ -1270,11 +1287,7 @@ def the_worker_comes_and_goes_with_the_server():
     wait_until(lambda: served()[0] == 200)
     assert is_new() and states() == ["active", "active"] and states("is-enabled") == ["enabled", "enabled"]
     the_worker_works()
-    # An upgrade that is cut short when both of them are stopped.
-    paused = Paused("stopped", "fixed")
-    assert states() == ["inactive", "inactive"]
-    paused.kill()
-    install("fixed")
+    an_upgrade_does_not_stop_the_work("fixed")
     assert states() == ["active", "active"]
     for pid in pids():
         # The process is there a moment before it becomes this program. The old one would end in " (deleted)".
@@ -1296,7 +1309,7 @@ def the_worker_comes_and_goes_with_the_server():
     run("systemctl", "daemon-reload")
     run("systemctl", "stop", WORKER)
     said = install("fixed")
-    assert "The server is ready, but blood-source-worker does not run" in said and served()[0] == 200, said
+    assert "The server is ready, but blood-source-worker is not running, so the server will start its own worker when there is work" in said and served()[0] == 200, said
     owner(PROGRAM, "maintenance", "run", "--full")
     assert json.loads((DATA / "work/worker.lock").read_text())["is_child"]
     old.world.check()
@@ -1305,6 +1318,43 @@ def the_worker_comes_and_goes_with_the_server():
     said = run("bash", INSTALL, "--uninstall").stdout
     assert states() == ["inactive", "inactive"] and not WORKER_UNIT.exists(), said
     assert not list(Path("/etc/systemd/system/multi-user.target.wants").glob("blood-source*"))
+
+
+def an_upgrade_does_not_stop_the_work(release):
+    """A pack is held in its middle while the program is replaced, also by a script that is cut short. The same worker
+    ends it, the new server uses it, and then the new worker takes over."""
+    gate, program, text = CONFIG.parent / "gate", Path("/usr/local/bin/held-git"), CONFIG.read_text()
+    program.write_text(f"""#!/bin/sh
+case "$*" in *"--git-dir={DATA}/work/"*" pack-objects "*) while [ -e {gate} ]; do sleep 0.1; done ;; esac
+exec {shutil.which("git")} "$@"
+""")
+    program.chmod(0o755)
+    CONFIG.write_text(text + f'\n[git]\nprogram = "{program}"\n')
+    run("systemctl", "restart", "blood-source", WORKER)
+    wait_until(lambda: served()[0] == 200)
+    the_worker_works()
+    gate.touch()
+    before, pid = worked(), unit("MainPID", WORKER)
+    # Its answer is lost when the server stops, and the work is not.
+    order = subprocess.Popen(["runuser", "-u", "blood-source", "--", PROGRAM, "maintenance", "run", "--full"], cwd="/", stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    wait_until(lambda: list(DATA.glob("work/*/begun")))
+    job = next(DATA.glob("work/*/begun"))
+    paused = Paused("stopped", release)
+    assert states() == ["inactive", "active"] and unit("MainPID", WORKER) == pid
+    paused.kill()
+    order.wait(60)
+    install(release)
+    assert states() == ["active", "active"] and unit("MainPID", WORKER) == pid, "the worker was stopped"
+    assert job.read_text().count("\n") == 1 and worked() == before, "the work began again"
+    assert json.loads((DATA / "work/worker.lock").read_text())["version"] != json.loads(run(PROGRAM, "version", "--json").stdout)["version"]
+    gate.unlink()
+    wait_until(lambda: not job.exists() and unit("MainPID", WORKER) not in ("0", pid), 60)
+    log = run("journalctl", "-u", WORKER, f"_PID={pid}", "--no-pager", "-o", "cat").stdout
+    assert log.count("did a job") >= 1 and "stopped, because it is not needed here any more" in log, log
+    CONFIG.write_text(text)
+    run("systemctl", "restart", "blood-source", WORKER)
+    wait_until(lambda: served()[0] == 200)
+    program.unlink()
 
 
 def git_over_ssh():
@@ -1396,6 +1446,7 @@ def settings_that_the_script_cannot_see_stop_it():
     said = install()
     assert "/var/backups/blood-source/blood-source-" in said and served()[0] == 200 and is_new(), said
     the_worker_works(Path("/srv/blood-source"), repositories=False)
+    the_worker_is_locked_in(Path("/srv/blood-source"))
     shutil.rmtree(drop)
     shutil.rmtree("/srv/blood-source")
     wipe()

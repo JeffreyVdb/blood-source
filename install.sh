@@ -140,6 +140,11 @@ are_running() {
     local name
     for name in "${UNITS[@]}"; do systemctl is-active --quiet "$name" || return 1; done
 }
+# Only the server. A worker goes on with what it does, for a server that comes soon.
+stop_server() {
+    systemctl stop "${UNITS[0]}"
+    ! is_running
+}
 stop_all() {
     local at name
     for ((at = ${#UNITS[@]} - 1; at >= 0; at--)); do
@@ -632,19 +637,24 @@ make_config() {
     sync -- /etc/blood-source
 }
 
-# The unit of the worker names the places below the data directory. If that is another one, it needs them as well.
+# The unit of the worker names the data directory and two places in it. If that is another one, it needs them as well.
 name_places_for_worker() {
-    local place=$DATA name=$WORKER
+    local place=$DATA name=$WORKER quote='"' whole
     if [ "$place" = /var/lib/blood-source ] || [ ! -f "$FILES/$name" ]; then return; fi
-    place=${place//\\/\\\\} place=${place//\"/\\\"} place=${place//%/%%}
+    # systemd takes the quotes off, and then reads a path that ends at a colon.
+    place=${place//\\/\\\\} place=${place//:/\\:} place=${place//%/%%}
+    if [[ $place == *\"* ]]; then quote=\' place=${place//\"/\\\"}; fi
+    # The first line loses a backslash more.
+    whole=${place//\\\\/\\\\\\\\}
     cp -- "$FILES/$name" "$WORK/$name"
     {
         echo
         echo "# From install.sh, for \"data\" in $CONFIG. Every run of it writes these lines again."
         echo "[Service]"
-        printf 'ReadWritePaths="%s"\n' "$place"
-        printf 'ReadOnlyPaths="-%s/repositories"\n' "$place"
-        printf 'InaccessiblePaths="-%s"\n' "$place/blood-source.db" "$place/secret-key" "$place/snapshots"
+        # The empty ones take away those for /var/lib/blood-source. The second does so for both kinds.
+        printf 'TemporaryFileSystem=\nTemporaryFileSystem=%s\n' "$quote$whole:ro$quote"
+        printf 'BindPaths=\nBindPaths=%s\n' "$quote$place/work$quote"
+        printf 'BindReadOnlyPaths=%s\n' "$quote$place/repositories$quote"
     } >> "$WORK/$name"
     mv -fT -- "$WORK/$name" "$FILES/$name"
 }
@@ -683,6 +693,8 @@ check_again() {
     local name
     if settings_are_the_same; then return 0; fi
     BRING_BACK=no
+    # Also the worker: it could be the wrong data for it, too.
+    stop_all || warn "The worker did not stop."
     if [ -n "$PREVIOUS" ]; then
         for name in "${UNITS[@]}"; do
             # One that the version before did not have goes away again.
@@ -741,8 +753,9 @@ start() {
     at started
     if wait_until_ready; then
         # The server does everything without the others, too, so they are no reason to say that this failed.
-        if ! start_installed || ! are_running; then
-            warn "The server is ready, but $(unit_names "${UNITS[@]:1}") does not run, so the server starts a worker of its own. Look at: journalctl -u $(unit_names "${UNITS[@]:1}")"
+        # A worker of the version before can end in just this moment.
+        if ! { start_installed && are_running; } && ! { sleep 1; start_installed && are_running; }; then
+            warn "The server is ready, but $(unit_names "${UNITS[@]:1}") is not running, so the server will start its own worker when there is work. Check: journalctl -u $(unit_names "${UNITS[@]:1}")"
         fi
         return
     fi
@@ -858,6 +871,7 @@ same_version() {
         # A process whose file is gone was started from the program before this one.
         if [ "$UNITS_CHANGED" = yes ] || [[ $(readlink "/proc/$(unit_value MainPID)/exe") == *' (deleted)' ]]; then
             step "Stopping the server, because its unit or program changed"
+            # A worker of the same version would go on with its old unit.
             stop_all || die "The server did not stop."
         elif is_ready && are_running; then
             return
@@ -905,7 +919,14 @@ upgrade() {
     step "Stopping the server"
     if [ -n "$(unit_value FragmentPath)" ]; then
         BRING_BACK=yes
-        stop_all || die "The server did not stop."
+        if [ -z "$OLD_VERSION" ] || [ "$OLD_VERSION" = "$VERSION" ]; then
+            # The new server could not tell the old worker from its own.
+            stop_all || die "The server did not stop."
+        else
+            # Packing can take hours. The new server uses what the old worker has done by then, and tells it to end after
+            # its job. systemd then starts the new one.
+            stop_server || die "The server did not stop."
+        fi
     fi
     at stopped
     if [ "$HAS_DATA" = yes ]; then
@@ -1145,6 +1166,7 @@ finish() {
             step "Starting the old version again"
             start_installed || warn "It does not start. Look at: journalctl -u blood-source"
         else
+            stop_all
             warn "The settings changed while this ran. $REASON $ADVICE The server is stopped, because with these settings it could start with the wrong data. Correct them, then run this script again."
         fi
     fi

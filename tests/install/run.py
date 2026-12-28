@@ -174,13 +174,21 @@ def repacked(top, source, name, change):
 
 
 def without_the_worker(top):
-    """The old version as it was: with one service, and with a script that knows of one."""
+    """The old version as it was: with one service, which makes no directories for a second one, and with a script that
+    knows of one."""
+    def change(files):
+        (files / "blood-source-worker.service").unlink()
+        unit = files / "blood-source.service"
+        both = "StateDirectory=blood-source blood-source/work blood-source/repositories\n"
+        assert unit.read_text().count(both) == 1
+        unit.write_text(unit.read_text().replace(both, "StateDirectory=blood-source\n"))
+
     text = (ROOT / "install.sh").read_text()
     both = "UNITS=(blood-source.service blood-source-worker.service)\n"
     assert text.count(both) == 1
     (top / "install-old.sh").write_text(text.replace(both, "UNITS=(blood-source.service)\n"))
     (top / "old").rename(top / "old-with-worker")
-    repacked(top, "old-with-worker", "old", lambda files: (files / "blood-source-worker.service").unlink())
+    repacked(top, "old-with-worker", "old", change)
     shutil.rmtree(top / "old-with-worker")
 
 

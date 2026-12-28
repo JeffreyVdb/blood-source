@@ -44,25 +44,28 @@ IOWeight=20
 Nice=19
 IOSchedulingClass=idle
 
-# /var/lib/blood-source, for this user only.
-StateDirectory=blood-source
-StateDirectoryMode=0700
-
 # First the worker is told to stop and ends its Git. What it was doing begins again next time. This has to be longer
 # than the 30 seconds that it waits for that.
 KillMode=mixed
 TimeoutStopSec=45
 
-# It writes into /var/lib/blood-source/work and nowhere else. It reads the repositories. The database, its copies
-# and the key for secrets are none of its business. A "-" in front means: if it is there.
+# It writes into /var/lib/blood-source/work and nowhere else, and reads the repositories. In the place of everything
+# else there it sees an empty directory: the database, its copies, the key for secrets, and whatever else will be
+# there one day are none of its business. The unit of the server makes the two directories. As long as they are
+# missing this does not start, and systemd tries again.
 # If "data" is another directory, install.sh adds these lines for that one at the end of this file. If you do it
-# by hand, "systemctl edit blood-source-worker" and put them there:
+# by hand, "systemctl edit blood-source-worker" and put them there. The empty ones take away those for /var/lib,
+# and the second does so for both kinds:
 # [Service]
-# ReadWritePaths=/srv/blood-source
-# ReadOnlyPaths=-/srv/blood-source/repositories
+# TemporaryFileSystem=
+# TemporaryFileSystem=/srv/blood-source:ro
+# BindPaths=
+# BindPaths=/srv/blood-source/work
+# BindReadOnlyPaths=/srv/blood-source/repositories
 ProtectSystem=strict
-ReadOnlyPaths=-/var/lib/blood-source/repositories
-InaccessiblePaths=-/var/lib/blood-source/blood-source.db -/var/lib/blood-source/secret-key -/var/lib/blood-source/snapshots
+TemporaryFileSystem=/var/lib/blood-source:ro
+BindPaths=/var/lib/blood-source/work
+BindReadOnlyPaths=/var/lib/blood-source/repositories
 ProtectHome=yes
 PrivateTmp=yes
 PrivateDevices=yes
