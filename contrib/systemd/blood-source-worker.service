@@ -105,6 +105,8 @@ SystemCallFilter=@system-service
 SystemCallFilter=~@privileged @resources
 # Every Git gets the lowest priority, and limits of its own.
 SystemCallFilter=setpriority ioprio_set prlimit64
+# A mirror passes its sign-in to Git in an anonymous file.
+SystemCallFilter=memfd_create
 SystemCallErrorNumber=EPERM
 
 [Install]

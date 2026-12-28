@@ -31,6 +31,7 @@ def healthy():
         ops.filled(data)
         before = ops.state(data)
         found = findings(data)
+        assert [level for level, _ in found.pop("mirrors")] == ["note"]
         assert {level for all in found.values() for level, _ in all} == {"ok"}, found
         assert {"configuration", "data directory", "disk", "server", "database", "installation", "snapshots"} <= set(found)
         assert "No problems found." in ops.run("doctor", "--data", data)
