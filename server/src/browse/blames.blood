@@ -28,7 +28,7 @@ pub struct Blame {
 /// How long a page waits for it.
 pub const BLAME_MS: u64 = 100
 
-/// `None` if `limit_ms` was not enough. What a patient caller found is kept, also if it is cut.
+/// `None` if the first page ran out of time. A patient caller can see a partial answer.
 pub fn blame(p: Place, commit: bs.vcs.ObjectId, path: bs.vcs.TreePath, limit_ms: u64) -> Option<Blame> needs { Reading } fails { bs.vcs.Error } {
     let key = key_of(p, "blame", commit.hex(), path.bytes())
     if Cache.get(key) is .Some(bytes) {
@@ -46,6 +46,6 @@ pub fn blame(p: Place, commit: bs.vcs.ObjectId, path: bs.vcs.TreePath, limit_ms:
         ranges.push(BlameRange { first: r.first, lines: r.lines, commit: r.commit.hex(), original: r.original_first, before })
     }
     let out = Blame { ranges, is_cut: found.is_cut }
-    Cache.put(key, std.bytes.of_str(std.json.encode(out)))
+    if !out.is_cut { Cache.put(key, std.bytes.of_str(std.json.encode(out))) }
     .Some(out)
 }
