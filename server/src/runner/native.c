@@ -239,3 +239,10 @@ uint64_t bs_runner_free(const uint8_t *path, size_t size) {
     if (size == 0 || path[size - 1] != 0 || statvfs((const char *)path, &s) != 0) return UINT64_MAX;
     return s.f_frsize != 0 && s.f_bavail > UINT64_MAX / s.f_frsize ? UINT64_MAX : (uint64_t)s.f_bavail * s.f_frsize;
 }
+
+/* The bytes that the file at `path`, which ends with a 0, takes on its disk. A hole in it takes none. Without an answer: none. */
+uint64_t bs_runner_allocated(const uint8_t *path, size_t size) {
+    struct stat s;
+    if (size == 0 || path[size - 1] != 0 || lstat((const char *)path, &s) != 0 || s.st_blocks < 0) return 0;
+    return (uint64_t)s.st_blocks * 512;
+}

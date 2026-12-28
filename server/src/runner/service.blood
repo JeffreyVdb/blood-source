@@ -256,7 +256,17 @@ priv fn is_child(children: std.sync.Shared<std.sync.Mutex<Vec<Child>>>, id: u64)
 
 // Looking after
 
-priv struct Tries { job: u64, count: u64, next_ms: u64 }
+priv struct Tries {
+    job: u64,
+    count: u64,
+    next_ms: u64,
+    /// Its process was still there at the last look.
+    runs: bool,
+}
+
+/// How long to leave a job alone after so many processes that did not bring it to its end. Counted from the end of the last one,
+/// because cleaning up can take longer than the rest itself.
+priv fn rest_after(count: u64) -> u64 { std.num.min<u64>(std.u64.saturating_mul(count, 5000), 300_000) }
 
 /// A directory of a job that has not begun, and since when.
 priv struct Idle { job: u64, since_ms: u64 }
@@ -272,7 +282,7 @@ priv fn look_after(
     let tries: Vec<Tries> = []
     let idle: Vec<Idle> = []
     let reserve_at: u64 = 0
-    let no_reserve = ""
+    let reserve = Reserve.Stands
     let known = if group == "" { [] } else { bs.runner.setup.server_places(c.server) }
     let look_up_at = now_ms() + LOOK_UP_MS
     while true {
@@ -307,10 +317,14 @@ priv fn look_after(
             let now = now_ms()
             let place = tries.len()
             for i in 0..tries.len() { if tries[i].job == id { place = i } }
-            if place == tries.len() { tries.push(Tries { job: id, count: 0, next_ms: 0 }) }
+            if place == tries.len() { tries.push(Tries { job: id, count: 0, next_ms: 0, runs: false }) }
+            if tries[place].runs {
+                tries[place].runs = false
+                tries[place].next_ms = now + rest_after(tries[place].count)
+            }
             if now < tries[place].next_ms { continue }
             tries[place].count += 1
-            tries[place].next_ms = now + std.num.min<u64>(tries[place].count * 5000, 300_000)
+            tries[place].runs = true
             let pid = start_apart(own_words("job", home.job(id), config), podman.env, "")?
             children.with_mutex({ mut all => all.push(Child { pid, job: id }) })
         }
@@ -319,9 +333,13 @@ priv fn look_after(
         // Whoever cleaned up may not have got the room for it at once.
         if now_ms() >= reserve_at {
             reserve_at = now_ms() + RESERVE_MS
-            let why = keep_reserve(home)
-            if why != "" && why != no_reserve { std.Log.log(.Warn, "runner", "Room for cleaning up a full disk cannot be reserved", [.Str("why", why)]) }
-            no_reserve = why
+            let stands = keep_reserve(home)
+            if stands is .InUse || stands == reserve { continue }
+            match stands {
+                .Missing { why } => std.Log.log(.Warn, "runner", "There is no reserve for cleaning up a full disk", [.Str("why", why)]),
+                _ => std.Log.log(.Info, "runner", "The reserve for cleaning up a full disk is there again", []),
+            }
+            reserve = stands
         }
     }
 }

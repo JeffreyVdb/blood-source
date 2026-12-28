@@ -174,6 +174,7 @@ class Runner:
         (self.directory / "registries.conf").write_text(f'[[registry]]\nlocation = "{registry}"\ninsecure = true\n' if registry else "")
         program.write_text(f"""#!/bin/sh
 printf '%s\\n' "$@" >> '{self.directory}/words'
+case " $* " in *' rm --force '*) if [ -e '{self.directory}/stuck' ]; then date +%s.%N >> '{self.directory}/refused'; echo 'it is stuck' >&2; exit 1; fi;; esac
 export CONTAINERS_REGISTRIES_CONF='{self.directory}/registries.conf'
 exec '{PODMAN}' "$@"
 """)
@@ -789,6 +790,56 @@ class Room(Case):
         self.runner.start()
         self.wait_until_gone("needed")
         self.assert_clean()
+
+
+class CleaningUp(Case):
+    """What a job leaves when Podman cannot remove it, and the room that is kept for removing things."""
+    slots = 1
+
+    def test_a_job_keeps_its_place_until_all_of_it_is_gone(self):
+        job = self.running([step(f"echo now; {self.WAIT}")])
+        # From here on Podman removes nothing. The disk has room all the time.
+        stuck = self.runner.directory / "stuck"
+        stuck.touch()
+        later = self.server.add(given([step("echo later")]))
+        self.let_go(job)
+        self.assertEqual(self.done(job).end["result"], "success", job.text())
+        why = f"Job {job.id} is over and keeps its place"
+        self.assertTrue(self.server.wait(lambda: self.runner.said().count(why) >= 3, 180), self.runner.said())
+        self.assertIn("it is stuck", self.runner.said())
+        self.assertTrue((self.runner.data / "jobs" / str(job.id) / "job.json").exists())
+        self.assertNotEqual(self.runner.left(), [])
+        self.assertEqual(later.starts, 0, "it began although the only place is taken")
+        # The second try comes at once, the third after a rest that begins when the second is over.
+        times = [float(t) for t in (self.runner.directory / "refused").read_text().split()]
+        self.assertGreaterEqual(max(b - a for a, b in zip(times, times[1:])), 5)
+        stuck.unlink()
+        self.assertEqual(self.done(later).end["result"], "success", later.text())
+        self.assert_clean()
+
+    def test_a_reserve_that_holds_nothing_is_made_again(self):
+        reserve, size = self.runner.data / "reserve", 128 << 20
+
+        def holds():
+            try:
+                found = reserve.stat()
+            except FileNotFoundError:
+                return -1
+            return found.st_blocks * 512 if found.st_size == size else -1
+
+        self.assertTrue(self.server.wait(lambda: holds() >= size, 60), self.runner.said())
+        self.runner.stop()
+        for part in (0, size // 2):
+            with self.subTest(part=part):
+                reserve.unlink()
+                with open(reserve, "wb") as f:
+                    if part:
+                        os.posix_fallocate(f.fileno(), 0, part)
+                    f.truncate(size)
+                self.assertLess(holds(), size)
+                self.runner.start()
+                self.assertTrue(self.server.wait(lambda: holds() >= size, 60), f"{holds()} bytes\n{self.runner.said()}")
+                self.runner.stop()
 
 
 class Ends(Case):

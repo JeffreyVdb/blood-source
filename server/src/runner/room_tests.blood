@@ -4,8 +4,9 @@ test "what a container wrote is found in the lists of Podman" {
     let id = "4f0c"
     let text = r#"[{"id":"4f0c","names":["bs-abcd1234-7-job"],"image":"9a","layer":"77aa","metadata":"{\"x\":1}","created":"2026-01-01T00:00:00Z","flags":{"MountLabel":""}},
         {"id":"../x","names":["bs-abcd1234-7-a"],"layer":"77ab"},{"id":"4f0d","names":["bs-abcd1234-7-b"],"layer":"../../x"},{"id":"4f0e","layer":""}]"#
-    assert stored_in(text) == [Stored { id, names: ["bs-abcd1234-7-job"], layer: "77aa" }]
-    for wrong in ["", "{}", "[1]", "[{\"id\":"] { assert stored_in(wrong).is_empty() }
+    assert [c.clone() for c in stored_in(text)? if is_usable(c)] == [Stored { id, names: ["bs-abcd1234-7-job"], layer: "77aa" }]
+    for none in ["", "null", "[]"] { assert stored_in(none)?.is_empty() }
+    for wrong in ["{}", "[1]", "[{\"id\":", " ", "[] []"] { assert (try stored_in(wrong)).is_err() }
 }
 
 test "only volumes of Podman are deleted, never another mount of a container" {
@@ -19,4 +20,118 @@ test "the control group of a container, not that of its monitor" {
     assert group_in("0::/a.slice/b.service/libpod-4f/container/x\n", ["4f"]) == .Some("/a.slice/b.service/libpod-4f")
     assert group_in("0::/user.slice/libpod-4f.scope\n", ["4f"]) == .Some("/user.slice/libpod-4f.scope")
     for other in ["0::/a/libpod-conmon-4f\n", "0::/a/libpod-4f0\n", "0::/\n", "1:x:/libpod-4f\n", ""] { assert group_in(other, ["4f"]) == .None }
+}
+
+/// A Podman that finds nothing itself, writes down its words, and removes from the list what it is told to by number.
+fn pretender(root: str) -> Podman needs { Host } fails { Trouble } {
+    let store = "$root/store"
+    for dir in [store.clone(), "$store/overlay-containers"] { make_dir(dir, PRIVATE_DIRECTORY)? }
+    let script = "echo \"$$*\" >> '$root/words'\ncase \" $$* \" in *' rm --force --time=0 '*) echo '[]' > '$store/overlay-containers/containers.json';; esac\n"
+    write_durable("$root/podman", script)?
+    Podman { words: ["/bin/sh", "$root/podman", "--root=$store"], env: ["PATH=/usr/bin:/bin"], owner: "abcd1234" }
+}
+
+/// Without a disk for jobs, so that nothing is reserved.
+fn home_in(root: str) -> Home { Home { root: root.clone(), room: "$root/none" } }
+
+test "cleaning up fails when a list of containers cannot be read" {
+    provide { Real } {
+        for file in ["containers.json", "volatile-containers.json"] {
+            for text in ["[{", "{}", "[1]", "[{\"id\":\"../x\",\"names\":[\"bs-abcd1234-7-job\"],\"layer\":\"77aa\"}]"] {
+                let t = std.r#test.TempDir.with_prefix("runner")?
+                defer t.close() ?? ()
+                let root = t.path().clone()
+                let p = pretender(root)?
+                write_durable("$root/store/overlay-containers/$file", text)?
+                if clean_up(home_in(root), p, .Some(7), []).is_empty() { std.test.fail_msg("$file with $text counts as an empty list") }
+            }
+        }
+    }
+}
+
+test "cleaning up fails when a list of containers is no file, or too large" {
+    provide { Real } {
+        let t = std.r#test.TempDir.with_prefix("runner")?
+        defer t.close() ?? ()
+        let root = t.path().clone()
+        let p = pretender(root)?
+        let list = "$root/store/overlay-containers/containers.json"
+        make_dir(list, PRIVATE_DIRECTORY)?
+        assert !clean_up(home_in(root), p, .Some(7), []).is_empty()
+        std.sys.Fs.remove_tree(list)?
+        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(list), .ReadWriteCreate, PRIVATE_FILE)?
+        assert Sys.grow(fd.borrow().raw_fd(), 1_099_511_627_776) == 0
+        std.sys.Fs.close_quiet(move fd)
+        assert !clean_up(home_in(root), p, .Some(7), []).is_empty()
+    }
+}
+
+test "a missing list of containers is an empty one, and so is what Podman takes for one" {
+    provide { Real } {
+        let t = std.r#test.TempDir.with_prefix("runner")?
+        defer t.close() ?? ()
+        let root = t.path().clone()
+        let p = pretender(root)?
+        assert clean_up(home_in(root), p, .Some(7), []).is_empty()
+        for text in ["", "[]", "null", "[]\n"] {
+            write_durable("$root/store/overlay-containers/containers.json", text)?
+            assert clean_up(home_in(root), p, .Some(7), []).is_empty()
+        }
+    }
+}
+
+test "a container is found and removed in a list of several MiB" {
+    provide { Real } {
+        let t = std.r#test.TempDir.with_prefix("runner")?
+        defer t.close() ?? ()
+        let root = t.path().clone()
+        let p = pretender(root)?
+        let other = "{\"id\":\"1a\",\"names\":[\"somebody\"],\"layer\":\"1b\",\"metadata\":\"${"x".repeat(2000)}\"},"
+        write_durable("$root/store/overlay-containers/containers.json", "[${other.repeat(2000)}{\"id\":\"4f0c\",\"names\":[\"bs-abcd1234-7-job\"],\"layer\":\"77aa\"}]")?
+        assert clean_up(home_in(root), p, .Some(7), []).is_empty()
+        assert std.sys.Fs.read_text("$root/words")?.contains(" rm --force --time=0 4f0c\n")
+    }
+}
+
+test "a reserve counts by the room that it takes, not by its length" {
+    provide { Real } {
+        let t = std.r#test.TempDir.with_prefix("runner")?
+        defer t.close() ?? ()
+        let root = t.path().clone()
+        let h = Home { root: root.clone(), room: root.clone() }
+        let size: u64 = 1_048_576
+        let first = make_reserve(h, size)
+        if first != .Stands { std.test.fail_msg("${first is .Stands} ${allocated_at(h.reserve())} ${free_in(h.room)} ${std.text.show(first)}") }
+        assert make_reserve(h, size) == .Stands && allocated_at(h.reserve()) >= size
+        // Nothing but a hole, also longer than it should be.
+        for length in [size, 3 * size] {
+            std.sys.Fs.remove(h.reserve())?
+            let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(h.reserve()), .ReadWriteCreate, PRIVATE_FILE)?
+            assert Sys.grow(fd.borrow().raw_fd(), length) == 0
+            std.sys.Fs.close_quiet(move fd)
+            assert allocated_at(h.reserve()) < size
+            assert make_reserve(h, size) == .Stands && allocated_at(h.reserve()) >= size && std.sys.Fs.lstat(h.reserve())?.len == size
+        }
+    }
+}
+
+test "a reserve that is not there is not one that stands" {
+    provide { Real } {
+        let t = std.r#test.TempDir.with_prefix("runner")?
+        defer t.close() ?? ()
+        let root = t.path().clone()
+        let h = Home { root: root.clone(), room: root.clone() }
+        // No disk has so much.
+        assert make_reserve(h, 1_152_921_504_606_846_976) is .Missing { .. }
+        // No file can be made there.
+        assert make_reserve(Home { root: root.clone(), room: "$root/none" }, 1_048_576) is .Missing { .. }
+        let held = take_lock("$root/room.lock")? ?? fail Trouble { what: "the lock is taken" }
+        let while_held = keep_reserve(h)
+        Held.release(move held)
+        assert while_held == .InUse
+    }
+}
+
+test "a job that cannot be brought to its end is left alone for longer each time" {
+    assert [rest_after(n) for n in [1u64, 2, 59, 60, 61, 18_446_744_073_709_551_615]] == [5000, 10_000, 295_000, 300_000, 300_000, 300_000]
 }

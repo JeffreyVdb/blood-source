@@ -23,36 +23,55 @@ priv fn free_in(path: str) -> u64 needs { Host } {
     Sys.free(name.view_of())
 }
 
-/// Makes the file again if it is not there and there is room. Not while somebody cleans up with what it held. Answers why the
-/// system refused it, or `""`.
-pub fn keep_reserve(h: Home) -> str needs { Host } {
-    let held = take_lock("${h.root}/room.lock") ?? Option<Held>.None
-    let why = ""
-    if move held is .Some(mine) {
-        why = make_reserve(h)
-        Held.release(move mine)
-    }
-    why
+/// How it stands with the file that [[Home.reserve]] names.
+@derive(Eq, Show)
+pub enum Reserve {
+    /// It is there, and its room is really taken.
+    Stands,
+    Missing { why: str },
+    /// Somebody cleans up at this moment with what it held.
+    InUse,
 }
 
-priv fn make_reserve(h: Home) -> str needs { Host } {
+/// Makes the file again if it is not there, or holds less than it should, and there is room.
+pub fn keep_reserve(h: Home) -> Reserve needs { Host } {
+    let held = take_lock("${h.root}/room.lock") catch { e => return .Missing { why: e.what } }
+    let out = Reserve.InUse
+    if move held is .Some(mine) {
+        out = make_reserve(h, ROOM_KEPT)
+        Held.release(move mine)
+    }
+    out
+}
+
+/// The bytes that a file takes on its disk, which are fewer than its length if it has holes.
+priv fn allocated_at(path: str) -> u64 needs { Host } {
+    let name = std.bytes.of_str(path)
+    name.push_byte(0)
+    Sys.allocated(name.view_of())
+}
+
+priv fn make_reserve(h: Home, size: u64) -> Reserve needs { Host } {
     let path = h.reserve()
     let had: Option<std.sys.Stat> = try std.sys.Fs.lstat(path)
+    let has: u64 = 0
     if had is .Some(st) {
-        if st.len == ROOM_KEPT { return "" }
-        // Somebody ended while it was made.
-        std.sys.Fs.remove(path) ?? ()
+        // One with holes, or whose maker ended half way, is filled up.
+        if st.kind == .File && st.len <= size { has = allocated_at(path) } else { std.sys.Fs.remove(path) ?? () }
+        if st.len == size && has >= size { return .Stands }
     }
-    if free_in(h.room) < ROOM_KEPT + ROOM_LEFT { return "" }
-    let words: Vec<str> = ["fallocate", "--length=$ROOM_KEPT", path.clone()]
+    // No number here: the service shows a reason once, and each number would be a new one.
+    if free_in(h.room) < size.saturating_sub(has).saturating_add(ROOM_LEFT) { return .Missing { why: "The disk for jobs has not enough free room for it" } }
+    let words: Vec<str> = ["fallocate", "--length=$size", path.clone()]
     let went = try run_program(Program { words, env: ["PATH=/usr/local/bin:/usr/bin:/bin", "LANG=C.UTF-8"] }, 120_000, 65_536)
     let why = match went {
-        .Ok(o) => if o.code == 0 { "" } else { "fallocate ended with ${o.code}: ${bs.system.shortened(o.errors, 500)}" },
+        .Ok(o) => if o.code != 0 { "fallocate ended with ${o.code}: ${bs.system.shortened(o.errors, 500)}" } else if allocated_at(path) < size { "The file system says that it made the file, and took less room for it" } else { "" },
         .Err(e) => e.what.clone(),
     }
+    if why == "" { return .Stands }
     // A file system that cannot do this has no reserve. What a job wrote is then still deleted without Podman's database.
-    if why != "" { std.sys.Fs.remove(path) ?? () }
-    why
+    std.sys.Fs.remove(path) ?? ()
+    .Missing { why }
 }
 
 /// [[Podman.clean]], also on a full disk. Answers what could not be removed.
@@ -73,19 +92,24 @@ pub fn clean_up(h: Home, p: Podman, job: Option<u64>, alive: Vec<u64>) -> Vec<st
 }
 
 /// [[Podman.clean]], and what only Podman's storage still knows: on a full disk a container can go from the database and stay
-/// there. Podman then does not list it any more, but removes it by its name.
+/// there. Podman then does not list it any more, but removes it by its name. If a list of the storage cannot be read, nobody
+/// knows whether something is left, so this fails.
 priv fn clean_both(p: Podman, job: Option<u64>, alive: Vec<u64>) -> Vec<str> needs { Host } {
     let wrong = p.clean(job, alive)
-    let words: Vec<str> = ["rm", "--force", "--time=0"]
-    for c in stored_of(p, job, alive) { words.push(c.id.clone()) }
-    if words.len() == 3 { return wrong }
-    let _ = p.call("Podman could not remove a container from its storage", words, 120_000) catch {
-        e => {
-            wrong.push(e.what)
-            ""
-        },
+    let known = stored_of(p, job, alive)
+    if !known.all.is_empty() {
+        let words: Vec<str> = ["rm", "--force", "--time=0"]
+        for c in known.all { words.push(c.id.clone()) }
+        let _ = p.call("Podman could not remove a container from its storage", words, 120_000) catch {
+            e => {
+                wrong.push(e.what)
+                ""
+            },
+        }
+        known = stored_of(p, job, alive)
     }
-    if wrong.is_empty() && !stored_of(p, job, alive).is_empty() { wrong.push("Podman's storage still has a container of a job") }
+    for what in known.wrong { wrong.push(what.clone()) }
+    if wrong.is_empty() && !known.all.is_empty() { wrong.push("Podman's storage still has a container of a job") }
     wrong
 }
 
@@ -97,7 +121,7 @@ priv fn clean_full(h: Home, p: Podman, job: Option<u64>, alive: Vec<u64>) -> Vec
             wipe(h, p, job, alive)
             std.sys.Fs.remove(h.reserve()) ?? ()
             let wrong = clean_both(p, job, alive)
-            let _ = make_reserve(h)
+            let _ = make_reserve(h, ROOM_KEPT)
             Held.release(move mine)
             return wrong
         }
@@ -194,7 +218,8 @@ priv fn wipe(h: Home, p: Podman, job: Option<u64>, alive: Vec<u64>) needs { Host
     let store = p.store()
     let paths: Vec<str> = []
     let ids: Vec<str> = []
-    for c in stored_of(p, job, alive) {
+    // What cannot be read is reported by the clean-up that comes after this.
+    for c in stored_of(p, job, alive).all {
         ids.push(c.id.clone())
         paths.push("$store/overlay/${c.layer}/diff")
         let settings = std.sys.Fs.read_text("$store/overlay-containers/${c.id}/userdata/config.json") ?? ""
@@ -220,15 +245,45 @@ priv fn is_wanted(p: Podman, name: str, job: Option<u64>, alive: Vec<u64>) -> bo
     name.starts_with("bs-${p.owner}-") && !alive.any({ id => name.starts_with(p.name(id, "")) })
 }
 
+/// The containers of jobs that Podman's storage has, and what of its lists cannot be used.
+priv struct Known { all: Vec<Stored>, wrong: Vec<str> }
+
 /// The containers of the same jobs in the lists of Podman's storage.
-priv fn stored_of(p: Podman, job: Option<u64>, alive: Vec<u64>) -> Vec<Stored> needs { Host } {
-    let out: Vec<Stored> = []
+priv fn stored_of(p: Podman, job: Option<u64>, alive: Vec<u64>) -> Known needs { Host } {
+    let out = Known { all: [], wrong: [] }
     for file in ["containers.json", "volatile-containers.json"] {
-        for c in stored_in(std.sys.Fs.read_text("${p.store()}/overlay-containers/$file") ?? "") {
-            if c.names.any({ n => is_wanted(p, n, job, alive) }) { out.push(c.clone()) }
+        let path = "${p.store()}/overlay-containers/$file"
+        let all: Result<Vec<Stored>, Trouble> = try { stored_in(list_at(path)?)? }
+        match all {
+            .Ok(found) => for c in found {
+                if !c.names.any({ n => is_wanted(p, n, job, alive) }) { continue }
+                if is_usable(c) { out.all.push(c.clone()) } else { out.wrong.push("Podman's list $path has a container of a job without a proper number") }
+            },
+            .Err(e) => out.wrong.push("Podman's list $path cannot be read, so containers may be left: ${e.what}"),
         }
     }
     out
+}
+
+/// The most bytes of a list of containers. Each takes about one KiB, and the reader of JSON stops after 100,000 values,
+/// which some thousand containers have.
+priv const MOST_LIST: u64 = 16_777_216
+
+/// The text of a list of containers, or `""` if there is none: Podman makes it with the first container.
+priv fn list_at(path: str) -> str needs { Host } fails { Trouble } {
+    let fd = std.sys.Fs.open(path, .ReadNonBlock) catch {
+        e => {
+            if e.kind == .NotFound { return "" }
+            fail Trouble { what: e.kind.message() }
+        },
+    }
+    defer std.sys.Fs.close_quiet(move fd)
+    let out = std.bytes.Bytes.new()
+    while out.len() <= MOST_LIST {
+        let got = std.sys.Fs.read_some_max(fd, mut out, 65_536) catch { e => fail Trouble { what: e.kind.message() } }
+        if got == 0 { return out.to_str() catch { _ => fail Trouble { what: "it is no text" } } }
+    }
+    fail Trouble { what: "it is larger than $MOST_LIST bytes" }
 }
 
 priv fn inside(path: str) -> Vec<str> needs { Host } {
@@ -240,17 +295,25 @@ priv fn inside(path: str) -> Vec<str> needs { Host } {
 @derive(Eq, Show)
 priv struct Stored { id: str, names: Vec<str>, layer: str }
 
-priv fn stored_in(text: str) -> Vec<Stored> {
-    let out: Vec<Stored> = []
-    let read = try workflow.from_json(text)
-    if read is .Ok(.List(all)) {
-        for one in all {
-            let c = Stored { id: text_in(one, "id"), names: texts_in(one, "names"), layer: text_in(one, "layer") }
-            // They become paths.
-            if c.id != "" && c.layer != "" && only(c.id, "") && only(c.layer, "") { out.push(c) }
-        }
+/// They become paths and arguments.
+priv fn is_usable(c: Stored) -> bool { c.id != "" && c.layer != "" && only(c.id, "") && only(c.layer, "") }
+
+priv fn stored_in(text: str) -> Vec<Stored> fails { Trouble } {
+    // Podman itself takes an empty file for an empty list, and can leave it like that for as long as it works.
+    if text == "" { return [] }
+    let read = workflow.from_large_json(text, MOST_LIST) catch { m => fail Trouble { what: m.what } }
+    match read {
+        .Null => [],
+        .List(all) => {
+            let out: Vec<Stored> = []
+            for one in all {
+                if !(one is .Map(_)) { fail Trouble { what: "something in it is no container" } }
+                out.push(Stored { id: text_in(one, "id"), names: texts_in(one, "names"), layer: text_in(one, "layer") })
+            }
+            out
+        },
+        _ => fail Trouble { what: "it is no list" },
     }
-    out
 }
 
 /// The directories of the volumes that the settings of a container name, also of those that have no name of ours.
