@@ -74,9 +74,9 @@ test "a wiki follows its repository, and comes and goes with it" {
             assert Repositories.deleted_wikis(ann, r.id)?[0].id == second.id
             assert (try Repositories.restore_wiki(ann, r.id, w.id)).err() == .Some(Failure.NotFound)
 
-            // With its repository, only the one that was there comes back.
-            let _ = sql"UPDATE repositories SET deleted_at = deleted_at - 1000 WHERE id = ${second.id}".exec()?
+            // Only the wiki that went with its repository comes back, even when both were deleted in the same millisecond.
             Repositories.delete(ann, r.id)?
+            let _ = sql"UPDATE repositories SET deleted_at = (SELECT deleted_at FROM repositories WHERE id = ${r.id}) WHERE id = ${second.id}".exec()?
             assert row_of(w.id)? is .Some(gone) && gone.deleted
             assert Repositories.deleted(ann, "acme")?.len() == 1 && Repositories.all_deleted(account(6, true, .None, .Person), "", 1, 50)?.total == 1
             let _ = Repositories.undelete(ann, r.id, .Some("again"))?

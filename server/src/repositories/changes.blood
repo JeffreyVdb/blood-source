@@ -143,7 +143,7 @@ priv fn change_locked(who: bs.access.Subject, id: i64, c: Change) -> (Repository
 priv fn setting_failure(e: bs.work.Failure) -> Failure {
     match e {
         .Bad(code) => .BadSetting(code.clone()),
-        .Database(error) => .Database(error.clone()),
+        .Database(error) => .Database(error),
         .Refused(reason) => .Refused(reason),
         _ => .NotFound,
     }
