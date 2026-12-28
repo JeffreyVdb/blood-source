@@ -107,6 +107,9 @@ pub service Lfs {
     fn find(who: bs.access.Subject, repository: i64, sha256: str) -> Option<bs.large.File> fails { Failure };
     /// What to do with each of `files`, which somebody wants to upload.
     fn offer(who: bs.access.Subject, repository: i64, files: Vec<bs.large.File>) -> Vec<Offer> fails { Failure };
+    /// Whether `who` may upload this file there now, and has not too many going. For before a byte of it is read: it keeps
+    /// nothing, and [[begin]] asks all of it again.
+    fn check(who: bs.access.Subject, repository: i64, file: bs.large.File) fails { Failure };
     /// Begins an upload. It ends with [[keep]], or with `give_up` of `bs.large`.
     fn begin(who: bs.access.Subject, repository: i64, file: bs.large.File) -> bs.large.Incoming fails { Failure };
     /// When this returns, the file is on the disk and the repository has it. Rights are asked again. `key` is the SSH
@@ -146,6 +149,7 @@ pub layer Lfs.Live(l: bs.store.Layout, limits: Limits): Lfs needs { Parts } {
         row_of(repository, sha256)?
     }
     fn offer(who: bs.access.Subject, repository: i64, files: Vec<bs.large.File>) -> Vec<Offer> fails { Failure } { offers(l, limits, who, repository, files)? }
+    fn check(who: bs.access.Subject, repository: i64, file: bs.large.File) fails { Failure } { let _ = check_upload(limits, who, repository, file)? }
     fn begin(who: bs.access.Subject, repository: i64, file: bs.large.File) -> bs.large.Incoming fails { Failure } { begin_upload(l, limits, who, repository, file)? }
     fn keep(who: bs.access.Subject, key: Option<i64>, repository: i64, sha256: str, move i: bs.large.Incoming) fails { Failure } { keep_upload(l, limits, who, key, repository, sha256, move i)? }
     fn locks(who: bs.access.Subject, repository: i64, filter: LockFilter) -> Locks fails { Failure } { list_locks(who, repository, filter)? }
@@ -364,11 +368,18 @@ priv fn sum_with(owner: i64, f: bs.large.File, going: [bs.large.File]) -> u64 ne
     sum
 }
 
-priv fn begin_upload(l: bs.store.Layout, limits: Limits, who: bs.access.Subject, id: i64, f: bs.large.File) -> bs.large.Incoming needs { Parts } fails { Failure } {
+/// The repository and the person who uploads. The limit of the owner is not looked at.
+priv fn check_upload(limits: Limits, who: bs.access.Subject, id: i64, f: bs.large.File) -> (bs.repositories.Repository, i64) needs { Parts } fails { Failure } {
     let r = writing(who, id)?
     if !takes_files(id)? { fail Failure.Off }
     if f.size > limits.file { fail Failure.TooLarge { most: limits.file } }
     let person = person_of(who, id)?
+    bs.large.Traffic.look(person) catch { e => fail Failure.File(e) }
+    (r, person)
+}
+
+priv fn begin_upload(l: bs.store.Layout, limits: Limits, who: bs.access.Subject, id: i64, f: bs.large.File) -> bs.large.Incoming needs { Parts } fails { Failure } {
+    let (r, person) = check_upload(limits, who, id, f)?
     // What the owner need not pay for takes no room away from the others that arrive for them. If that changes until the end,
     // [[keep_upload]] notices it.
     let is_free = limits.owner == 0 || is_paid(who, r.owner_id, id, f.sha256)?

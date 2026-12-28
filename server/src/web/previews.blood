@@ -2,12 +2,6 @@
 /// without having all of it in their context. `bs.previews` makes them.
 namespace bs.web
 
-/// Where the picture is.
-pub enum PictureIn {
-    Git { repository: bs.vcs.Repository, id: bs.vcs.ObjectId },
-    Large(bs.large.File),
-}
-
 /// A picture that somebody wants small.
 pub struct PreviewOf {
     /// The storage key of the repository.
@@ -16,7 +10,7 @@ pub struct PreviewOf {
     pub id: str,
     pub size: u64,
     pub name: Vec<u8>,
-    pub from: PictureIn,
+    pub from: bs.previews.PictureIn,
 }
 
 /// The longest side that the client asks for with `preview`, or `None` if it wants the file itself.
@@ -46,7 +40,7 @@ pub fn reply_preview(mut call: httpd.Call, p: PreviewOf, edge: u32, start: bs.fi
         .Unknown => (),
     }
     // Making one takes a while, and the workers for pages have other things to do.
-    if !(call.method() is .Head) { call.move_to(.Download)? }
+    call.move_to(.Download)?
     if !bs.previews.Previews.enter() { fail Refusal { status: 503, code: .Busy { with: .Requests }, wait: .Some(3) } }
     // Somebody else may have made it while this one waited.
     let found = bs.previews.Previews.find(p.key, name)
@@ -54,29 +48,14 @@ pub fn reply_preview(mut call: httpd.Call, p: PreviewOf, edge: u32, start: bs.fi
         bs.previews.Previews.leave()
         return if found is .Picture { bytes } { send_preview(mut call, p, name, bytes)? } else { no_preview(instead)? }
     }
-    let source = match try read_picture(p) {
-        .Ok(bytes) => bytes,
-        .Err(e) => {
-            bs.previews.Previews.leave()
-            fail e
-        },
+    let made = bs.previews.Previews.make(p.key, name, edge, p.from) catch {
+        bs.previews.Broken { reason } => fail broken(reason),
+        e => fail refusal_of_git(e),
     }
-    let made = bs.previews.Previews.make(p.key, name, edge, source) catch { e => fail broken(e.reason) }
     if made is .Some(bytes) { send_preview(mut call, p, name, bytes)? } else { no_preview(instead)? }
 }
 
 priv fn no_preview(instead: bool) -> bool fails { Refusal } { if instead { false } else { fail refuse(404, .NoPreview) } }
-
-priv fn read_picture(p: PreviewOf) -> Vec<u8> needs { Services } fails { Refusal } {
-    let bytes = match p.from {
-        .Git { repository, id } => from_git(try bs.files.read(repository, id, p.size))?.bytes.clone(),
-        .Large(file) => {
-            let all = bs.files.read_large(file, p.size) catch { e => fail broken("$e") }
-            (all ?? fail broken("a large file is missing or has another size: ${file.sha256}")).bytes.clone()
-        },
-    }
-    if bytes.len() == p.size { bytes } else { fail broken("a picture was not read whole") }
-}
 
 priv fn send_preview(mut call: httpd.Call, p: PreviewOf, tag: str, bytes: [u8]) -> bool needs { httpd.Io } fails { httpd.Error } {
     if is_known(mut call, tag)? { return true }

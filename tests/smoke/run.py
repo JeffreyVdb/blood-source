@@ -25,8 +25,11 @@ import time
 import urllib.error
 import urllib.request
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+from lfs import pictures  # noqa: E402
+
 # The parts that have to be there.
-EXPECTED = {"start", "server"}
+EXPECTED = {"start", "server", "pictures"}
 
 arguments = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 arguments.add_argument("--container", metavar="IMAGE")
@@ -126,6 +129,45 @@ def try_server(data):
             server.wait()
 
 
+def makes_pictures(data):
+    """The process that makes pictures small, shut in as it always is. What its filter has to let through differs between machines and
+    systems, so each architecture tries every format. The server would take a call that is missing for a fault of its own, not of the picture."""
+    size = (1600, 1200)
+    whole = {"PNG": pictures.png(*size), "clear PNG": pictures.png(*size, alpha=100), "GIF": pictures.gif(*size), "WebP": pictures.webp(*size), "BMP": pictures.bmp(*size)}
+    whole["JPEG"] = small_picture(data, "PNG", whole["PNG"], 1280)
+    for name, picture in whole.items():
+        small = small_picture(data, name, picture, 320)
+        if pictures.size_of(small) != ("png" if name == "clear PNG" else "jpeg", 320, 240):
+            fail(f"a small picture of a {name} is {pictures.size_of(small)}")
+    print(f"ok  small pictures of {', '.join(whole)}")
+
+
+def small_picture(data, name, picture, edge):
+    words = command(data, {}, "preview", "--edge", str(edge))
+    if options.container:
+        words.insert(2, "--interactive")
+    process = subprocess.Popen(words, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    try:
+        if not options.container and not options.under:
+            # It waits for its input behind its filter, which comes on top of those that are around this test.
+            limit = time.monotonic() + 30
+            while filters(process.pid) <= filters("self"):
+                if time.monotonic() > limit or process.poll() is not None:
+                    fail(f"the process for a {name} has no filter of its own, and ended with {process.poll()}")
+                time.sleep(.01)
+        small, errors = process.communicate(picture, timeout=120)
+    finally:
+        process.kill()
+        process.wait()
+    if process.returncode != 0:
+        fail(f"no small picture of a {name}, but code {process.returncode}:\n{errors.decode(errors='replace')}")
+    return small
+
+
+def filters(pid):
+    return int(re.search(r"^Seccomp_filters:\s+(\d+)", pathlib.Path(f"/proc/{pid}/status").read_text(), re.MULTILINE)[1])
+
+
 found = set()
 with tempfile.TemporaryDirectory(prefix="blood-source-smoke-") as data:
     code, text = run(data, "--version")
@@ -133,6 +175,8 @@ with tempfile.TemporaryDirectory(prefix="blood-source-smoke-") as data:
         fail(f"blood-source --version ended with {code} and said:\n{text}")
     print(f"ok  starts: {text.strip()}")
     found.add("start")
+    makes_pictures(data)
+    found.add("pictures")
 
     code, text = run(data, "--help")
     if re.search(r"^\s+(blood-source )?serve\b", text, re.MULTILINE):

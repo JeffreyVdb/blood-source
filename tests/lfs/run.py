@@ -105,6 +105,63 @@ class Exchange(Case):
         self.assertEqual(w.raw("GET", path, **found["header"])[0], 401)
         self.assertEqual(w.server.problems(), [])
 
+    def test_a_deploy_key_hears_what_everybody_hears(self):
+        """Before the first byte of an upload, with the same answers as people, and again at its end."""
+        w = self.world(people=PEOPLE, config="[large_files]\nuploads = 8\nuploads_per_person = 2\n")
+        r = w.create("tool")["id"]
+        w.create("other")
+        w.ask("bob", "PUT", "repos/bob/tool/collaborators/carol", {"permission": "admin"}, 204)
+        w.ask("bob", "PUT", "repos/bob/tool/collaborators/dave", {"permission": "read"}, 204)
+        made = {}
+        for name, reads in (("writer", False), ("reader", True)):
+            w.add_key(name, known=False)
+            made[name] = w.ask("carol", "POST", "repos/bob/tool/keys", {"key": Path(f"{w.key(name)}.pub").read_text(), "read_only": reads}, 201)["id"]
+        proof = {who: f"Bearer {w.tokens[who]}" for who in ("bob", "carol", "dave")}
+        for name, what in (("writer", "upload"), ("reader", "download")):
+            proof[name] = w.pass_for(name, "bob/tool", what)["header"]["Authorization"]
+
+        def begin(who, data, repo="tool", sent=0):
+            s = socket.create_connection(w.server.address.split(":"), timeout=15)
+            self.addCleanup(s.close)
+            s.sendall(f"PUT /bob/{repo}.git/info/lfs/objects/{sha(data)}/{len(data)} HTTP/1.1\r\nHost: x\r\nAuthorization: {proof[who]}\r\nContent-Length: {len(data)}\r\n\r\n".encode() + data[:sent])
+            return s
+
+        def answer(s):
+            got = http.client.HTTPResponse(s)
+            got.begin()
+            text = got.read()
+            return got.status, json.loads(text)["message"] if text else ""
+
+        # Nothing of the body is sent here, and the answer comes all the same.
+        file = os.urandom(300_000)
+        self.assertEqual(answer(begin("reader", file)), answer(begin("dave", file)))
+        self.assertEqual(answer(begin("reader", file))[0], 403)
+        self.assertEqual(answer(begin("writer", file, "other")), answer(begin("writer", file, "nothing")))
+        self.assertEqual(answer(begin("writer", file, "other"))[0], 404)
+        w.ask_site("PUT", "api/blood-source/v1/repos/bob/tool/large-files", {"on": False}, "bob")
+        off = answer(begin("writer", file))
+        self.assertEqual(off, answer(begin("bob", file)))
+        self.assertGreaterEqual(off[0], 400)
+        w.ask_site("PUT", "api/blood-source/v1/repos/bob/tool/large-files", {"on": True}, "bob")
+        # The places are those of whoever answers for the key.
+        going = [os.urandom(300_000) for _ in range(2)]
+        links = []
+        for n, data in enumerate(going):
+            links.append(begin("writer", data, sent=len(data) - 1))
+            until(lambda n=n: len(list((w.data / "large-files" / "tmp").iterdir())) == n + 1)
+        self.assertEqual(answer(begin("writer", file)), answer(begin("carol", file)))
+        self.assertEqual(answer(begin("carol", file))[0], 429)
+        # One ends well. Then the key goes, and the other one is refused at its end.
+        links[0].sendall(going[0][-1:])
+        self.assertEqual(answer(links[0])[0], 200)
+        w.ask("carol", "DELETE", f"repos/bob/tool/keys/{made['writer']}", None, 204)
+        links[1].sendall(going[1][-1:])
+        self.assertEqual(answer(links[1])[0], 401)
+        self.assertEqual(w.has(r), {sha(going[0])})
+        until(lambda: not list((w.data / "large-files" / "tmp").iterdir()))
+        self.assertEqual(answer(begin("writer", file))[0], 401)
+        self.assertEqual(w.server.problems(), [])
+
     def test_ssh_without_an_address(self):
         """Without public_url the server cannot say where its HTTP is. git-lfs guesses, and people can name it."""
         w = self.world(public=False)

@@ -5,8 +5,9 @@
 /// that somebody else has the same picture. Everything in there can be made again, so nothing is synced, nothing is backed
 /// up, and it can go at any time.
 ///
-/// Reading a picture is the work of a process of its own, `blood-source preview`, with little memory and time. A picture
-/// that ends it has no preview, and that is remembered too, so that nobody can have it tried again and again.
+/// Reading a picture is the work of a process of its own, `blood-source preview`, with little memory and time. A picture that it
+/// cannot read, or that needs more than that, has no preview, and that is remembered too, so that nobody can have it tried again and again.
+/// Every other end of the process says nothing about the picture: see [[judge]].
 namespace bs.previews
 
 /// A larger file is not read for a preview.
@@ -22,14 +23,21 @@ pub enum Found {
     Unknown,
 }
 
+/// Where the picture is. The process that reads it gets it from there: this one never has it in memory.
+pub enum PictureIn {
+    Git { repository: bs.vcs.Repository, id: bs.vcs.ObjectId },
+    Large(bs.large.File),
+}
+
 pub shareable service Previews {
     /// `key` is the storage key of the repository, and `name` comes from [[name_of]].
     fn find(key: str, name: str) -> Found;
     /// Waits for a place to make one, and answers whether there was one. Then it has to be given back, or used with `make`.
     fn enter() -> bool;
     fn leave();
-    /// Makes the preview, keeps it, and gives the place back. `None` if there can be none.
-    fn make(key: str, name: str, edge: u32, picture: Vec<u8>) -> Option<Vec<u8>> fails { Broken };
+    /// Makes the preview, keeps it, and gives the place back. `None` if there can be none, or if the machine was too busy to make it in
+    /// time. Only the first is remembered. Fails with what Git says if it cannot read the picture.
+    fn make(key: str, name: str, edge: u32, from: PictureIn) -> Option<Vec<u8>> fails { Broken, bs.vcs.Error };
     /// Removes those of repositories that are gone.
     fn tidy();
 }
@@ -56,11 +64,11 @@ pub layer Previews.On(l: bs.store.Layout, most: u64): Previews needs { bs.vcs.Ma
     fn find(key: str, name: str) -> Found { read_kept(l, key, name) }
     fn enter() -> bool { bs.vcs.Engine.take(.Picture, WAIT_MS) }
     fn leave() { bs.vcs.Engine.give_back(.Picture) }
-    fn make(key: str, name: str, edge: u32, picture: Vec<u8>) -> Option<Vec<u8>> fails { Broken } {
-        let made = shrink_apart(edge, picture)?
-        let bytes: Vec<u8> = if made is .Some(b) { b.clone() } else { [] }
+    fn make(key: str, name: str, edge: u32, from: PictureIn) -> Option<Vec<u8>> fails { Broken, bs.vcs.Error } {
+        let made = shrink_apart(l, edge, from)?
+        let bytes: Vec<u8> = match made { .Small(b) => b.clone(), .Never => [], .NotNow => return .None }
         writing.with_mutex({ mut total => if (try keep(l, most, key, name, bytes, mut total)) is .Err(_) { total.bytes = .None } })
-        made
+        if made is .Small(b) { .Some(b.clone()) } else { .None }
     }
     fn tidy() { writing.with_mutex({ mut total => total.bytes = .None; let _ = (try tidy_kept(l)).is_ok() }) }
 }
@@ -70,7 +78,7 @@ pub layer Previews.Nowhere: Previews {
     fn find(_key: str, _name: str) -> Found { .None }
     fn enter() -> bool { true }
     fn leave() {}
-    fn make(_key: str, _name: str, _edge: u32, _picture: Vec<u8>) -> Option<Vec<u8>> fails { Broken } { .None }
+    fn make(_key: str, _name: str, _edge: u32, _from: PictureIn) -> Option<Vec<u8>> fails { Broken, bs.vcs.Error } { .None }
     fn tidy() {}
 }
 
@@ -81,14 +89,79 @@ priv const LIMIT_CPU_S: u64 = 10
 /// More than any preview has.
 priv const MOST_MADE: u64 = 16_777_216
 
+priv enum Made {
+    Small(Vec<u8>),
+    /// The picture is to blame.
+    Never,
+    /// It took too long by the clock, which says something about the machine only.
+    NotNow,
+}
+
 /// Runs `blood-source preview` for one picture. The place for it is given back.
-priv fn shrink_apart(edge: u32, picture: Vec<u8>) -> Option<Vec<u8>> needs { bs.vcs.Machine } fails { Broken } {
-    let done = bs.vcs.run_own(["preview", "--edge", "$edge"], picture, bs.vcs.OwnLimits { slot: .Picture, ms: LIMIT_MS, cpu_s: LIMIT_CPU_S, output: MOST_MADE }) catch {
-        bs.vcs.Error.TooSlow => return .None,
-        e => fail Broken { reason: "$e" },
+priv fn shrink_apart(l: bs.store.Layout, edge: u32, from: PictureIn) -> Made needs { bs.vcs.Machine } fails { Broken, bs.vcs.Error } {
+    let limits = bs.vcs.OwnLimits { slot: .Picture, ms: LIMIT_MS, cpu_s: LIMIT_CPU_S, output: MOST_MADE }
+    let args: Vec<str> = ["preview", "--edge", "$edge"]
+    let done = match from {
+        .Large(file) => {
+            let opened = try bs.large.open(l, file)
+            match move opened {
+                .Ok(.Some(r)) => {
+                    let done = try bs.vcs.run_own(args, .Open(r.descriptor()), limits)
+                    bs.large.Reading.close(move r)
+                    move done
+                },
+                .Ok(.None) => {
+                    bs.vcs.Engine.give_back(.Picture)
+                    fail Broken { reason: "a large file is missing or has another size: ${file.sha256}" }
+                },
+                .Err(e) => {
+                    bs.vcs.Engine.give_back(.Picture)
+                    fail Broken { reason: "$e" }
+                },
+            }
+        },
+        .Git { repository, id } => try bs.vcs.run_own(args, .Git { repository: repository.clone(), id }, limits),
     }
-    // Whatever else ended it, a signal or a lack of memory, the picture did.
-    if done.code != 0 || done.output.is_empty() { .None } else { .Some(done.output.clone()) }
+    match move done {
+        .Ok(d) => judge(d)?,
+        .Err(.TooSlow) => .NotNow,
+        .Err(e) => fail e,
+    }
+}
+
+/// The exit code of `blood-source preview` when the picture could be read, and nothing small can be made of it.
+pub const NO_PICTURE: u32 = 3
+/// That of every program in Blood that stops itself.
+priv const TRAPPED: u32 = 101
+
+/// What the end of the process says. Only its own word about the picture counts against that, and the limits of its memory and of its time on the
+/// processor. Anything else can be a fault of this program or of the machine, such as a call that its filter does not know. It is not
+/// remembered, and the log has it.
+priv fn judge(d: bs.vcs.OwnDone) -> Made fails { Broken } {
+    if d.code == 0 && !d.output.is_empty() { return .Small(d.output.clone()) }
+    let said = std.text.from_utf8_lossy(d.errors).split("\n")[0].clone()
+    let is_full = d.code == TRAPPED && said.starts_with("blood trap: ") && said.contains("out_of_memory")
+    if d.code == NO_PICTURE || d.code == bs.vcs.OUT_OF_TIME || is_full { return .Never }
+    let how = if d.code >= 256 { "signal ${d.code - 256}" } else { "code ${d.code}" }
+    fail Broken { reason: "the process for small pictures ended with $how: ${bs.system.shortened(bs.system.without_hazards(said), 300)}" }
+}
+
+priv fn ended(code: u32, errors: str) -> bs.vcs.OwnDone {
+    let said: Vec<u8> = []
+    said.push_bytes(std.bytes.of_str(errors))
+    bs.vcs.OwnDone { code, output: [], errors: said }
+}
+
+test "only the picture itself is remembered as one without a preview" {
+    for d in [ended(NO_PICTURE, ""), ended(bs.vcs.OUT_OF_TIME, ""), ended(101, "blood trap: arena_out_of_memory in std.Vec\nbacktrace:\n")] {
+        assert (try judge(d)) is .Ok(.Never)
+    }
+    // It could not read or write, has a fault, was refused a call, or was ended by somebody else or for the memory of the machine.
+    for d in [ended(0, ""), ended(1, "error: The picture could not be read."), ended(2, ""), ended(101, "blood trap: out_of_bounds in a\nout_of_memory"),
+        ended(256 + 31, ""), ended(256 + 9, ""), ended(256 + 11, "")] {
+        assert (try judge(d)) is .Err(_)
+    }
+    assert (try judge(bs.vcs.OwnDone { code: 0, output: [1], errors: [] })) is .Ok(.Small(_))
 }
 
 /// What all of them take, or `None` if they have to be counted again.
