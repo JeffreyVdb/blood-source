@@ -23,6 +23,7 @@ test "an offer changes nothing until the receiver accepts it" {
         prepare(l)?
         add_accounts()?
         provide { PlainGit, Storage.On(l), Locks.Live, TestSecrets, Repositories.Live } {
+            let _ = bs.db.look_at_clock(0)?
             let (ann, bob, eve, bot, root) = (person(1), person(2), person(3), account(4, false, .Some(1), .Person), account(6, true, .None, .Person))
             let id = Repositories.create(ann, New { name: "one", is_private: true })?.id
             Repositories.set_collaborator(ann, id, "eve", .Read)?
@@ -90,6 +91,7 @@ test "what happens meanwhile ends an offer, or goes with it" {
         add_accounts()?
         provide { std.sys.Clock.Test, std.Log.Null, PlainGit, Storage.On(l), Locks.Live, TestSecrets, Repositories.Live } {
             bs.fixtures.pass(1_790_000_000)
+            bs.tasks.look_at_clock(0)?
             let (ann, bob, eve) = (person(1), person(2), person(3))
             let id = Repositories.create(ann, New { name: "one", is_private: true })?.id
             // Another name goes with it, and the old one is no address of an offer.
@@ -116,8 +118,13 @@ test "what happens meanwhile ends an offer, or goes with it" {
             let _ = Repositories.archive(bob, id, true)?
             let _ = Repositories.transfer(bob, id, "eve", [])?
             let expired = Repositories.offered("bob", "two")? ?? fail Failure.NotFound
-            // A jump ends nothing. Only after 14 days without another jump is the offer gone for good.
+            let uncertain = Repositories.create(bob, named("waiting"))?.id
+            let _ = Repositories.transfer(bob, uncertain, "eve", [])?
+            let attempt = Repositories.offered("bob", "waiting")? ?? fail Failure.NotFound
+            // A jump cannot move the repository. Other offers can still be refused for 14 reliable days.
             std.sys.Clock.TestControl.advance(std.time.seconds(20 * 86_400))
+            assert (try Repositories.accept(eve, attempt)).err() == .Some(Failure.NotFound)
+            assert Repositories.get(bob, uncertain, .OwnRepository)?.owner == "bob" && Repositories.offer(bob, uncertain)? is .None
             let _ = Repositories.purge()?
             bs.tasks.look_at_clock(0)?
             for _ in 0..14 {
@@ -137,6 +144,8 @@ test "what happens meanwhile ends an offer, or goes with it" {
             let _ = Repositories.purge()?
             assert sql"SELECT count(*) FROM transfers".scalar<i64>()? == 0
 
+            std.sys.Clock.TestControl.advance(std.time.seconds(86_400))
+            bs.tasks.look_at_clock(0)?
             // An offer counts only while whoever made it may still make it.
             let _ = Repositories.transfer(bob, id, "acme", [])?
             let _ = sql"UPDATE organisation_members SET role = 'owner' WHERE account_id = 2".exec()?
@@ -163,6 +172,7 @@ test "an organisation takes what its owners and writers accept, and its owners g
         add_accounts()?
         provide { PlainGit, Storage.On(l), Locks.Live, TestSecrets, Repositories.Live } {
             let (ann, bob, eve, root) = (person(1), person(2), person(3), account(6, true, .None, .Person))
+            let _ = bs.db.look_at_clock(0)?
             let _ = sql"INSERT INTO teams (id, organisation_id, name, name_key, code, created_at) VALUES (9, 5, 'crew', 'crew', 1, 1)".exec()?
             let id = Repositories.create(eve, named("one"))?.id
             // Eve is not in it, and names no teams of others.

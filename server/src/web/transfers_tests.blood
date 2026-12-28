@@ -7,6 +7,7 @@ test "whoever is offered a private repository gets nothing of it before acceptin
         defer { tmp.close()? }
         let store = bs.store.open(tmp.join("data")?, .{ readers: 1 })?
         defer bs.store.Store.close(move store)
+        provide { bs.store.Database(store.handle()) } { let _ = bs.db.look_at_clock(0)? }
         let v = settle_village(store.handle(), tmp.join("data")?)?
         let t = v.town
         let (vault, own) = ("/api/v1/repos/bob/vault", "/api/blood-source/v1")

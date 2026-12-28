@@ -149,7 +149,7 @@ Much is deleted 30 days after nobody needed it any more, so that people can have
 | By this rule | Wait |
 |---|---|
 | Objects that no ref leads to, refs that keep what was replaced, entries in the logs of refs | 30 days |
-| Offers of a repository | 14 days. The server removes the offer when it checks the clock or before an answer. Setting the clock back cannot bring it back. |
+| Offers of a repository | 14 days. The server removes the offer when it checks the clock or before an answer. After a clock jump, the receiver can still refuse. An attempt to accept with an uncertain clock or outside the stated dates ends the offer and leaves ownership unchanged. Setting the clock back cannot revive an ended offer. |
 | Deleted repositories, and what was kept of deleted accounts | 30 days |
 | Deleted issues, comments, reviews and their versions, and line comments | 30 days |
 | Deleted releases | 30 days |

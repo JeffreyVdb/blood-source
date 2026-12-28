@@ -348,7 +348,7 @@ pub layer Repositories.Live: Repositories needs { sql.Db, Storage, Locks, bs.sec
     fn offered(owner: str, name: str) -> Option<i64> fails { Failure } { offered_as(owner, name)? }
     fn accept(who: bs.access.Subject, id: i64) -> Repository fails { Failure } {
         expire_offers() catch { e => fail Failure.Database(e) }
-        write({ tx => provide { sql.InTx(tx) } { accept_in(who, id)? } })?
+        write({ tx => provide { sql.InTx(tx) } { accept_in(who, id)? } })? ?? fail Failure.NotFound
     }
     fn refuse(who: bs.access.Subject, id: i64) -> i64 fails { Failure } {
         expire_offers() catch { e => fail Failure.Database(e) }

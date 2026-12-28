@@ -149,9 +149,16 @@ priv fn still_given(o: Offer) -> Option<Repository> needs { sql.Db } fails { Fai
     .Some(r)
 }
 
-priv fn accept_in(who: bs.access.Subject, id: i64) -> Repository needs { sql.Db, std.sys.Clock } fails { Failure } {
+priv fn accept_in(who: bs.access.Subject, id: i64) -> Option<Repository> needs { sql.Db, std.sys.Clock } fails { Failure } {
     let (o, before) = to_answer(who, id)?
-    hand_over(who, before, o.receiver_id, [])?
+    // Refusal and withdrawal stay possible while the clock is in doubt. An attempt to accept then
+    // ends the offer for good. Report it as gone only after the transaction has committed.
+    let valid = bs.db.within_offer(o.created_at, o.ends_at) catch { e => fail Failure.Database(e) }
+    if !valid {
+        end_offer(who, o, "offer-ended")?
+        return .None
+    }
+    .Some(hand_over(who, before, o.receiver_id, [])?)
 }
 
 priv fn refuse_in(who: bs.access.Subject, id: i64) -> i64 needs { sql.Db, std.sys.Clock } fails { Failure } {
