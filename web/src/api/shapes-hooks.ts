@@ -59,8 +59,15 @@ export interface Delivery extends DeliveryFacts {
   repeats: string | null;
   finished_at: string | null;
   request: { url: string; http_method: string; headers: Record<string, string>; body: string };
-  /** Everything in it is what another server wrote. */
-  response: { status: number; headers: Record<string, string>; body: string } | null;
+  /** Everything in it is what another server wrote. If `is_hidden`, the request had something secret in it, and only the
+   * status and the size of the body are kept. */
+  response: {
+    status: number;
+    headers: Record<string, string>;
+    body: string;
+    size: number;
+    is_hidden: boolean;
+  } | null;
 }
 
 /** The section says which of these are there: the rest is `null`. */

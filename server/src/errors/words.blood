@@ -33,14 +33,15 @@ pub fn TagGuarded.term(g: TagGuarded) -> Term {
 
 /// What is wrong with a webhook for a service that is no program such as Forgejo. The English is the whole sentence.
 @derive(Copy, Eq, Show)
-pub enum HookPart { Chat, Room, Thread, Token, Login, Package, Manifest, Visibility, NoSecret, Events, Format, Address }
+pub enum HookPart { Chat, Room, Thread, Token, BotToken, Login, Package, Manifest, Visibility, NoSecret, Events, Format, Address }
 
 pub fn HookPart.term(p: HookPart) -> Term {
     match p {
         .Chat => term("chat", "Enter the number of the chat, such as -1001234567890, or @ and the name of a public channel."),
         .Room => term("room", "Enter the id of the room, which begins with !. The settings of the room show it."),
         .Thread => term("thread", "Enter the number of the thread or topic, with digits only."),
-        .Token => term("token", "Enter a token. It is needed again after the address or the service was changed. A token of Telegram looks like 123456:ABC."),
+        .Token => term("token", "Enter the token that the service gave you, without spaces. It is needed again after the address or the service was changed."),
+        .BotToken => term("bot-token", "Enter the token of the bot, which looks like 123456:ABC. It is needed again after the address or the service was changed."),
         .Login => term("login", "Enter the name of the account that the token belongs to."),
         .Package => term("package", "Enter an address of the package that begins with https:// or http://."),
         .Manifest => term("manifest", "Enter the path of a file in the repository, such as .build.yml."),
