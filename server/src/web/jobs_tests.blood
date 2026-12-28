@@ -27,6 +27,14 @@ priv fn differs() -> Vec<(str, u16)> {
         ("POST /attachments/{uuid}/undelete", 403),
         ("POST /issues/{index}/assets", 403),
         ("POST /large-files/setup", 403),
+        // No word of `permissions:` is about teams, answers to offers, or making repositories.
+        ("GET /teams", 403),
+        ("GET /teams/{team}", 403),
+        ("PUT /teams/{team}", 403),
+        ("DELETE /teams/{team}", 403),
+        ("POST /transfer/accept", 403),
+        ("POST /transfer/reject", 403),
+        ("POST /generate", 403),
     ]
 }
 
