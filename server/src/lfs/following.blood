@@ -17,7 +17,7 @@ pub fn can_bring(from: i64, to: i64) -> bool needs { sql.Db } fails { sql.Error 
 }
 
 /// Gives the repository `to` those of the files behind `pointers` that `from` has. `pointers` are the small files that
-/// the commits change that went there, see [[bs.vcs.VersionControl.new_small]]. What neither has stays a pointer without a file.
+/// the commits change that went there, see [[bs.vcs.VersionControl.open_new]]. What neither has stays a pointer without a file.
 /// In a transaction.
 pub fn bring_files(from: i64, to: i64, pointers: [Vec<u8>]) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
     let now = bs.db.now()

@@ -37,6 +37,7 @@ priv fn own_kinds() -> Vec<Kind> {
         Kind { name: bs.merges.HOLD.clone(), lane: .Data, start: .Asked, attempts: MERGE_TRIES },
         Kind { name: bs.merges.FOLLOW.clone(), lane: .Data, start: .Asked, attempts: MERGE_TRIES },
         Kind { name: bs.merges.AUTO.clone(), lane: .Data, start: .Asked, attempts: MERGE_TRIES },
+        Kind { name: bs.merges.FILES.clone(), lane: .Heavy, start: .Asked, attempts: MERGE_TRIES },
         Kind { name: bs.merges.SWEEP.clone(), lane: .Data, start: .Every("@every 5m") },
     ]
 }

@@ -243,7 +243,7 @@ priv fn begin_upload(l: bs.store.Layout, limits: Limits, who: bs.access.Subject,
     let _ = file_name(u.name)?
     let person = person_of(who)?
     if size is .Some(n) && n > limits.file { fail Failure.TooLarge { most: limits.file } }
-    let i = bs.large.begin_unnamed(l, person, payer_of(person), std.num.min(size ?? limits.file, limits.file)) catch { e => fail Failure.File(e) }
+    let i = bs.large.begin_unnamed(l, person, .Some(payer_of(person)), std.num.min(size ?? limits.file, limits.file)) catch { e => fail Failure.File(e) }
     errdefer bs.large.Incoming.give_up(move i)
     if limits.person > 0 {
         // Those that are going on first, this one among them, and then those that are done.

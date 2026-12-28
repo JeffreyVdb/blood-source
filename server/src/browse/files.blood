@@ -325,13 +325,13 @@ pub fn pointers(p: Place, commit: bs.vcs.ObjectId, path: bs.vcs.TreePath, dir: D
         let ids: Vec<bs.vcs.ObjectId> = []
         for e in dir.entries {
             let size = e.size ?? 0u64
-            if (e.kind != "file" && e.kind != "program") || size < LEAST_POINTER || size > bs.files.MOST_POINTER || ids.len() >= MOST_POINTERS { continue }
+            if (e.kind != "file" && e.kind != "program") || size < LEAST_POINTER || size > bs.files.POINTER_READS || ids.len() >= MOST_POINTERS { continue }
             some.push(e.clone())
             ids.push(id_in(e)?)
         }
         let all: Vec<PointerAt> = []
         if !ids.is_empty() {
-            let texts = bs.files.read_all(p.git, ids, bs.files.MOST_POINTER, MOST_POINTERS * bs.files.MOST_POINTER)?
+            let texts = bs.files.read_all(p.git, ids, bs.files.POINTER_READS, MOST_POINTERS * bs.files.POINTER_READS)?
             for i in 0..some.len() { if texts[i] is .Some(c) && c.pointer is .Some(file) { all.push(PointerAt { key: some[i].key(), file: file.clone() }) } }
         }
         Pointers { all }

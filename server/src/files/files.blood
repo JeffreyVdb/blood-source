@@ -27,7 +27,7 @@ pub struct Content {
 /// At most `most` bytes from the start of the file with this id.
 pub fn read(repo: bs.vcs.Repository, file: bs.vcs.ObjectId, most: u64) -> Content needs { bs.vcs.VersionControl } fails { bs.vcs.Error } {
     let part = bs.vcs.VersionControl.read_file(repo, file, 0, most)?
-    let pointer: Option<Pointer> = if part.size <= MOST_POINTER && part.bytes.len() == part.size { pointer_in(part.bytes) } else { .None }
+    let pointer: Option<Pointer> = if part.bytes.len() >= std.num.min(part.size, POINTER_READS) { pointer_in(part.bytes) } else { .None }
     Content { size: part.size, is_binary: part.is_binary, bytes: part.bytes.clone(), pointer }
 }
 
@@ -41,6 +41,27 @@ pub fn read_all(repo: bs.vcs.Repository, files: Vec<bs.vcs.ObjectId>, each: u64,
     }
     out
 }
+
+/// The pointers among these files, and `None` for all others. `sizes` are theirs. A longer file is looked at up to
+/// [[LONGEST_LOOKED_AT]]: Git has to read all of one, and this is for pages, where many files are asked about at once.
+pub fn pointers_of(repo: bs.vcs.Repository, files: [bs.vcs.ObjectId], sizes: [Option<u64>]) -> Vec<Option<Pointer>> needs { bs.vcs.VersionControl } fails { bs.vcs.Error } {
+    let out: Vec<Option<Pointer>> = Vec.filled<Option<Pointer>>(files.len(), .None)
+    // The short ones by themselves, so that the others cannot use up what may be read.
+    for (from, most, total) in [(0u64, POINTER_READS, files.len() * POINTER_READS), (POINTER_READS + 1, LONGEST_LOOKED_AT, LOOKED_AT_IN_ALL)] {
+        let places: Vec<u64> = []
+        for i in 0..files.len() {
+            let size = sizes[i] ?? continue
+            if size >= from && size <= most { places.push(i) }
+        }
+        if places.is_empty() { continue }
+        let found = read_all(repo, [files[i] for i in places], most, total)?
+        for i in 0..places.len() { if found[i] is .Some(c) { out[places[i]] = c.pointer.clone() } }
+    }
+    out
+}
+
+priv const LONGEST_LOOKED_AT: u64 = 65_536
+priv const LOOKED_AT_IN_ALL: u64 = 33_554_432
 
 /// The whole file, whatever its size.
 pub fn open(repo: bs.vcs.Repository, file: bs.vcs.ObjectId) -> bs.vcs.Stream needs { bs.vcs.VersionControl } fails { bs.vcs.Error } {
@@ -66,21 +87,24 @@ pub fn read_large(file: bs.large.File, most: u64) -> Option<Content> needs { bs.
     .Some(Content { size: file.size, is_binary: bs.vcs.is_binary(all), bytes: all, pointer: .None })
 }
 
-/// A pointer is smaller than this, says the specification of Git LFS.
-pub const MOST_POINTER: u64 = 1023
+/// So many bytes of a file decide whether it is a pointer. The specification says that a pointer has less than this. But
+/// git-lfs 3.8.1 checks out the large file for any file whose first 1024 bytes are a pointer, whatever its size is and whatever
+/// comes behind them, and `git lfs pointer --check` agrees. Only `git lfs fetch` and `ls-files` leave longer ones out.
+pub const POINTER_READS: u64 = 1024
 
 /// How a pointer begins: today, and before Git LFS had its name. git-lfs reads all of these.
 priv const VERSIONS: [str; 3] = ["version https://git-lfs.github.com/spec/v1", "version https://hawser.github.com/spec/v1", "version http://git-media.io/v/2"]
 
 /// Reads a pointer: lines of a key and a value, `version` first, with `oid` and `size` once each. As git-lfs does, it
-/// takes other ends of lines, empty lines, and blanks around the whole. Anything else is an ordinary file. Also for the text of a diff.
+/// takes other ends of lines, empty lines, and blanks around the whole. Anything else is an ordinary file. Also for the text of
+/// a diff. `bytes` are the file, or its first [[POINTER_READS]] bytes or more. This is the only place that decides it.
 pub fn pointer_in(bytes: [u8]) -> Option<Pointer> {
-    if bytes.len() > MOST_POINTER { return .None }
-    let .Ok(text) = try std.text.from_utf8_slice(bytes) else { return .None }
+    // slice: never beyond the end.
+    let .Ok(text) = try std.text.from_utf8_slice(bytes[0..std.num.min(bytes.len(), POINTER_READS)]) else { return .None }
     let sha256: Option<str> = .None
     let size: Option<u64> = .None
     let begun = false
-    for raw in text.trim().split("\n") {
+    for raw in without_blanks(text).split("\n") {
         let line = (raw.strip_suffix("\r") ?? raw).clone()
         if !begun {
             if !VERSIONS.any({ v => v == line }) { return .None }
@@ -98,6 +122,24 @@ pub fn pointer_in(bytes: [u8]) -> Option<Pointer> {
         } else if !line.is_empty() && !line.starts_with("ext-") { return .None }
     }
     .Some(Pointer { sha256: sha256 ?? return .None, size: size ?? return .None })
+}
+
+/// The blanks of Unicode that `trim` leaves. git-lfs takes them off as well.
+priv const BLANKS: [str; 21] = [
+    "\u{b}", "\u{c}", "\u{85}", "\u{a0}", "\u{1680}", "\u{2000}", "\u{2001}", "\u{2002}", "\u{2003}", "\u{2004}", "\u{2005}", "\u{2006}",
+    "\u{2007}", "\u{2008}", "\u{2009}", "\u{200a}", "\u{2028}", "\u{2029}", "\u{202f}", "\u{205f}", "\u{3000}",
+]
+
+priv fn without_blanks(text: str) -> str {
+    let rest = text.trim()
+    loop {
+        let before = rest.len()
+        for b in BLANKS {
+            if rest.starts_with(b) { rest = (rest.strip_prefix(b) ?? rest).trim() }
+            if rest.ends_with(b) { rest = (rest.strip_suffix(b) ?? rest).trim() }
+        }
+        if rest.len() == before { return rest }
+    }
 }
 
 /// What stands before each hash in a pointer.

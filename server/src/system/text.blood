@@ -12,8 +12,22 @@ priv fn is_hazard(c: u32) -> bool {
         || (c >= 0x2066 && c <= 0x2069)
 }
 
+/// Whether `text` contains any Unicode character that [[without_hazards]] must replace.
+pub fn has_hazard(text: str) -> bool {
+    let bytes: [u8] = text
+    let ascii = for i in 0..bytes.len() {
+        if bytes[i] >= 0x80 { break false }
+    } else { true }
+    if ascii { return false }
+    for c in text.chars() {
+        if is_hazard(c) { return true }
+    }
+    false
+}
+
 /// `text` with every character that `is_hazard` names replaced by U+FFFD.
 pub fn without_hazards(text: str) -> str {
+    if !has_hazard(text) { return text.clone() }
     let out: str = ""
     for c in text.chars() {
         out.push(std.text.from_scalar(if is_hazard(c) { 0xfffd } else { c }))

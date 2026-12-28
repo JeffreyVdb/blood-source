@@ -80,7 +80,7 @@ pub fn state(at: bs.web.At) -> State needs { bs.web.Services } fails { bs.web.Re
     if files.tip is .Some(tip) {
         // The first ones are enough to say that there are some.
         items = [i.clone() for i in bs.web.from_git(try bs.vcs.VersionControl.list_tree(at.git, tip, bs.vcs.TreeQuery { recursive: true, limit: bs.vcs.MAX_IN_TREE }))?.items
-            if (i.size ?? 0u64) > bs.files.MOST_POINTER && i.kind is .File | .Program]
+            if (i.size ?? 0u64) > bs.files.POINTER_READS && i.kind is .File | .Program]
     }
     let known: Set<str> = Set.new()
     let kinds: Vec<KindShape> = []

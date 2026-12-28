@@ -73,7 +73,7 @@ Each lane has threads of its own, so that a slow one holds up nothing else:
 |---|---|
 | network, 6 threads | Requests to other servers: webhooks. The threads only wait. One host gets two of them at most, and one that did not answer gets one, with rests in between. One owner gets three. Hosts still proving themselves get five in all, the fifth for an owner without a turn. The sixth is for a host known to answer quickly. Three consecutive answers in under three seconds each qualify a host. One slow or missing answer starts the count over |
 | data, 2 threads | Short work with the database and small changes of refs: following branches, merging automatically, clean-up. SQLite lets one write at a time, so more would not be quicker, but nothing waits for a long clean-up |
-| heavy, 1 thread | Long Git work, one at a time: packing, and looking for [large files](LARGE-FILES.md#the-store) that nobody needs. Git uses several cores by itself, and two at once would need the memory twice. It keeps apart from the scheduler's own code, because it moves to `blood-source worker` in phase 4b |
+| heavy, 1 thread | Long Git work, one at a time: packing, looking for [large files](LARGE-FILES.md#the-store) that nobody needs, and for those that commits of a merge request need if nobody could wait for that (`merge.files`). Git uses several cores by itself, and two at once would need the memory twice. It keeps apart from the scheduler's own code, because it moves to `blood-source worker` in phase 4b |
 
 A lane without kinds has no threads. One more thread looks after the schedules.
 
@@ -82,7 +82,7 @@ A lane without kinds has no threads. One more thread looks after the schedules.
 A change that needs work adds the task itself. Where that would tie the code of pushes to everything that follows from one, a thread reads the events and asks instead. Its place in the events moves in the same transaction as the tasks, so nothing is left out:
 
 - `bs.hooks.follow_events` makes deliveries of events.
-- `bs.merges.follow_events` asks for `merge.follow` when something happens in a repository with merge requests. That brings them up to date, and asks for `merge.auto` for those that are to merge by themselves. Each merge also asks for `merge.follow` a quarter of a minute later, in the transaction that announces it, so one that a full disk cut short gets finished. `merge.hold` comes after each start, and `merge.sweep` every five minutes looks for what was missed.
+- `bs.merges.follow_events` asks for `merge.follow` when something happens in a repository with merge requests. That brings them up to date, and asks for `merge.auto` for those that are to merge by themselves. Each merge also asks for `merge.follow` a quarter of a minute later, in the transaction that announces it, so one that a full disk cut short gets finished. `merge.hold` comes after each start, and `merge.sweep` every five minutes looks for what was missed. `merge.files` is asked for by whatever brings commits from one repository into another, if [looking for their large files](LARGE-FILES.md#the-store) took too long.
 - `bs.references.follow_pushes` reads commits, and `bs.activity.follow_repositories` counts them. Both write in the transaction that moves their place, and need no tasks.
 
 ## Schedules

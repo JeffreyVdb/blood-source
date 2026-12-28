@@ -178,6 +178,9 @@ How the parts work together is in [ISSUES-AND-MERGE-REQUESTS.md](ISSUES-AND-MERG
 - **The store knows nothing of Git LFS** (`bs.large`): files by their SHA-256, each once, and a list of the tables that refer to them. Attachments and packages can use it later.
 - **Two steps of 30 days** until an unused file is deleted: first the repository loses it, then the store. A new reference saves it at any time.
 - **What is in use is read from Git's objects**, all of them, once a day where something changed and once a week elsewhere. A push never waits for it. Any small file with `sha256:` and the hash counts, not only pointers that we understand, and a look that may have missed something changes nothing.
+- **This look only marks. Before a repository loses a file, everything is read:** all bytes of all files are searched for its hash, and Git compares every object with its id. That is rare, because it happens once for all files whose 30 days are over.
+- **A pointer is what git-lfs takes for one:** the first 1024 bytes decide, whatever comes after them. One function says so for transfers, pages and `media/`.
+- **Large files never hold up a merge request.** If looking for them takes too long while somebody waits, a task does it, and until then the repository says that files may be missing.
 - **A repository has only the files that somebody brought to it.** That somebody else has a file is never told, and whoever uploads it sends all of it.
 - **Off stops new uploads and new locks.** Downloads go on, or clones of older commits would break.
 - **`raw/` and archives have the pointer, `media/` has the file**, as with Forgejo and Gitea.

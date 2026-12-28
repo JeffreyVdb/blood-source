@@ -138,11 +138,11 @@ priv fn name_large(at: bs.web.At, mut all: Vec<Contents>) needs { bs.web.Service
     let ids: Vec<bs.vcs.ObjectId> = []
     for i in 0..all.len() {
         let size = all[i].size
-        if all[i].type != "file" || size < 100 || size > bs.files.MOST_POINTER || ids.len() >= MOST_POINTERS { continue }
+        if all[i].type != "file" || size < 100 || size > bs.files.POINTER_READS || ids.len() >= MOST_POINTERS { continue }
         if bs.vcs.ObjectId.parse(all[i].sha) is .Some(id) { places.push(i); ids.push(id) }
     }
     if ids.is_empty() { return }
-    let texts = bs.web.from_git(try bs.files.read_all(at.git, ids, bs.files.MOST_POINTER, MOST_POINTERS * bs.files.MOST_POINTER))?
+    let texts = bs.web.from_git(try bs.files.read_all(at.git, ids, bs.files.POINTER_READS, MOST_POINTERS * bs.files.POINTER_READS))?
     for i in 0..places.len() {
         let .Some(text) = texts[i] else { continue }
         if text.pointer is .Some(p) {

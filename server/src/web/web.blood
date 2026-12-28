@@ -116,6 +116,10 @@ pub struct Setup {
     pub ssh: SshAddress = SshAddress {},
     pub lfs: bs.lfs.Limits = bs.lfs.Limits {},
     pub attachments: bs.attachments.Limits = bs.attachments.Limits {},
+    /// Pre-bake immutable `/assets/*` headers on startup. Always true in production; tests that
+    /// create a fresh `Site` per request can disable it to avoid rebuilding the asset table on
+    /// every call.
+    pub prebake_assets: bool = true,
 }
 
 @derive(Eq, Show)
@@ -286,16 +290,41 @@ priv fn answer_unknown(mut call: httpd.Call) needs { Services } fails { httpd.Er
 
 priv fn is_api(path: str) -> bool { path == "/api" || path.starts_with("/api/") }
 
+/// Fast-path for immutable embedded `/assets/*` files without building per-request service layers.
+priv fn try_reply_immutable_asset(mut call: httpd.Call, state: std.sync.Shared<SiteState>) -> bool needs { httpd.Io, bs.assets.Packed } fails { httpd.Error } {
+    let method = call.method()
+    if !(method is .Get | .Head) { return false }
+    let path = call.raw_path()
+    if !path.starts_with("/assets/") { return false }
+    let accept_encoding = call.header_list("Accept-Encoding")
+    let if_none_match = call.header_list("If-None-Match")
+    let res: Result<bool, httpd.Error> = state.with { st =>
+        try st.prebaked.serve(path, accept_encoding, if_none_match) { id, form, status, len, headers =>
+            call.start_sized(status, headers, len)?
+            if status == 200 && !(method is .Head) {
+                bs.assets.each_packed_part(id, form, len) { part => call.write(part)? }?
+            }
+        }
+    }
+    res?
+}
+
+/// Shared read-only and atomic state initialized once when [[Site]] starts.
+priv struct SiteState {
+    priv stop_told: std.sync.Atomic<u32>,
+    priv url_told: std.sync.Atomic<u32>,
+    priv prebaked: bs.assets.PrebakedTable,
+    priv layout: bs.store.Layout,
+}
+
 /// Everything that Blood Source answers over HTTP, on an open store. This is the one place that
 /// gives handlers their services.
 pub layer Site(db: bs.store.Handle, setup: Setup): httpd.Site needs {
     httpd.Io, csqlite.Sys, bs.assets.Packed, std.Log, std.sys.Random, std.sys.Clock, bs.secrets.Secrets, bs.oidc.Provider, Shared, bs.ops.Disk,
     bs.secrets.Vault, bs.hooks.Wire, bs.hooks.Payloads,
 } {
-    let stop_told: std.sync.Shared<std.sync.Atomic<u32>> = new_flag()
-    let url_told: std.sync.Shared<std.sync.Atomic<u32>> = new_flag()
-    defer release_flag(move url_told)
-    defer release_flag(move stop_told)
+    let state: std.sync.Shared<SiteState> = new_site_state(setup)
+    defer release_site_state(move state)
 
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         for r in all_routes() { b.add(r.method, r.path, r.id, r.policy)? }
@@ -304,24 +333,51 @@ pub layer Site(db: bs.store.Handle, setup: Setup): httpd.Site needs {
     fn started() {
         if setup.public_url is .None && (try std.sys.SocketAddr.parse(setup.address)) is .Ok(address) {
             let ip = bs.config.plain_address(address.ip())
-            if !ip.starts_with("127.") && ip != "::1" { warn_url(url_told) }
+            if !ip.starts_with("127.") && ip != "::1" { warn_url(state) }
         }
         std.Log.log(.Info, "serve", "listening", [.Str("address", setup.address)])
     }
 
     fn handle(mut call: httpd.Call) fails { httpd.Error } {
+        let id = call.route_id()
+        // Pre-baked /healthz: zero DB, zero layers, zero JSON encoding.
+        if id == SERVER * IDS + bs.web.server.HEALTH {
+            call.reply_bytes(200, "application/json", HEALTHY_JSON)?
+            return
+        }
+        // /readyz and /status only need the database and system layer, plus atomic drain check.
+        if id == SERVER * IDS + bs.web.server.READY {
+            if call.is_stopping() {
+                reply_error(mut call, 503, .Stopping)?
+                return
+            }
+            provide { bs.store.Database(db), bs.store.WriterOf(db), bs.system.System.Live } {
+                bs.web.server.reply_ready(mut call)?
+            }
+            return
+        }
+        if id == SERVER * IDS + bs.web.server.STATUS {
+            provide { bs.store.Database(db), bs.store.WriterOf(db), bs.system.System.Live } {
+                reply_json(mut call, 200, bs.system.System.status())?
+            }
+            return
+        }
+        // Immutable embedded /assets/* served directly from pre-baked headers + Packed .rodata.
+        if id == http.NO_ROUTE && try_reply_immutable_asset(mut call, state)? { return }
+
+        let layout = state.with { st => st.layout.clone() }
         provide {
             bs.store.Database(db), bs.store.WriterOf(db), bs.system.System.Live, bs.assets.Embedded, FrontOf(setup),
             bs.accounts.Accounts.Live, bs.organisations.Organisations.Live, bs.sessions.Sessions.Live, bs.tokens.Tokens.Live,
             bs.keys.Keys.Live, bs.invitations.Invitations.Live, bs.signin.SignIn.Live, bs.identify.Identify.Live,
-            bs.repositories.Git.Real, bs.repositories.Storage.On(bs.store.Layout.new(setup.data)), bs.repositories.Repositories.Live, bs.repositories.Places.Live, bs.browse.Refs.Live,
+            bs.repositories.Git.Real, bs.repositories.Storage.On(layout), bs.repositories.Repositories.Live, bs.repositories.Places.Live, bs.browse.Refs.Live,
             bs.pushes.Git.Real, bs.pushes.Pushes.Live, bs.pushes.HookPlace.In(setup.data), bs.activity.Activity.Live,
             bs.people.People.Live,
             bs.oversight.Oversight.Live, bs.setup.Setup.Live, bs.tasks.Tasks.Live,
             // Reviews.
             bs.reviews.Reviews.Live,
             bs.protection.Protections.Live, bs.statuses.Statuses.Live,
-            bs.repositories.Copies.On(bs.store.Layout.new(setup.data)), bs.forks.Forks.Live, bs.hooks.Hooks.Live,
+            bs.repositories.Copies.On(layout), bs.forks.Forks.Live, bs.hooks.Hooks.Live,
             // The board, references and templates.
             bs.board.Board.Live,
             bs.references.References.Live,
@@ -342,32 +398,48 @@ pub layer Site(db: bs.store.Handle, setup: Setup): httpd.Site needs {
     fn begin(mut call: httpd.Call) { set_common_headers(mut call) }
 
     fn who(call: httpd.Call) -> str {
-        // Loopback proxies are trusted by default. Warn only when one actually forwards a request.
-        if setup.public_url is .None && call.peer() is .Some(peer) && setup.trusted_proxies.any({ n => n.contains(peer.ip()) }) && call.header_count("X-Forwarded-For") > 0 {
-            warn_url(url_told)
-        }
-        provide { FrontOf(setup) } { bs.signin.network(client_of(call).address) }
+        check_forwarded_url(call, setup, state)
+        bs.signin.network(client_address_for(call, setup.trusted_proxies))
     }
 
     fn finished(call: httpd.Call, done: httpd.Done) {
         log_request(call, done)
         provide { bs.store.WriterOf(db) } {
             if bs.store.Writer.stopped() is .Some(reason) {
-                let before = stop_told.with { told => told.swap(1, .AcqRel) }
+                let before = state.with { st => st.stop_told.swap(1, .AcqRel) }
                 if before == 0 { log_stop(reason) }
             }
         }
     }
 }
 
-priv fn warn_url(told: std.sync.Shared<std.sync.Atomic<u32>>) needs { std.Log } {
-    let before = told.with { flag => flag.swap(1, .AcqRel) }
+/// Loopback proxies are trusted by default. Warn once when one actually forwards a request without
+/// `public_url` configured.
+priv fn check_forwarded_url(call: httpd.Call, setup: Setup, state: std.sync.Shared<SiteState>) needs { std.Log } {
+    if setup.public_url is .Some(_) { return }
+    if state.with({ st => st.url_told.load(.Relaxed) }) != 0 { return }
+    if call.peer() is .Some(peer) && setup.trusted_proxies.any({ n => n.contains(peer.ip()) }) && call.header_count("X-Forwarded-For") > 0 {
+        warn_url(state)
+    }
+}
+
+priv fn warn_url(state: std.sync.Shared<SiteState>) needs { std.Log } {
+    let before = state.with { st => st.url_told.swap(1, .AcqRel) }
     if before == 0 { std.Log.log(.Warn, "serve", "set public_url to the address in the browser so the server can check where requests come from", []) }
 }
 
 // A layer can only call plain functions for its own state, not generic ones.
-priv fn new_flag() -> std.sync.Shared<std.sync.Atomic<u32>> { std.sync.Shared.new_atomic<u32>(0) }
-priv fn release_flag(move flag: std.sync.Shared<std.sync.Atomic<u32>>) { std.sync.Shared.release_atomic(move flag) }
+priv fn new_site_state(setup: Setup) -> std.sync.Shared<SiteState> needs { bs.assets.Packed } {
+    std.sync.Shared.new<SiteState>(SiteState {
+        stop_told: std.sync.Atomic.new<u32>(0),
+        url_told: std.sync.Atomic.new<u32>(0),
+        prebaked: if setup.prebake_assets { bs.assets.prebake_immutable() } else { bs.assets.empty_prebaked() },
+        layout: bs.store.Layout.new(setup.data),
+    })
+}
+priv fn release_site_state(move state: std.sync.Shared<SiteState>) {
+    std.sync.Shared.release(move state)
+}
 
 /// Said once, because it does not go away before a restart.
 priv fn log_stop(reason: str) needs { std.Log } {

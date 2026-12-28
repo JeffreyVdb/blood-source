@@ -1,8 +1,12 @@
 #!/usr/bin/env python3
 """What the pages say about large files: tests/lfs/pages.py [binary] [name...]. run.py runs them too."""
 
+import io
 import json
+import os
 import sys
+import tarfile
+import zipfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -47,6 +51,29 @@ class Reading(Case):
         self.assertEqual(self.page(w, "bob/tool/src/branch/main/art/lost.png")["file"]["what"], "picture")
         w.large(noise).unlink()
         self.assertEqual(self.page(w, "bob/tool/src/branch/main/art/a.png")["file"]["what"], "picture")
+
+    def test_a_kept_page_does_not_hide_a_file_that_comes(self):
+        """Whole pages are kept in memory by their commit, and a large file comes and goes without one."""
+        w = self.world(ssh=False)
+        w.create("tool")
+        one, two = png(1600, 1200), png(900, 700)
+        w.contents("bob/tool", "one.png", pointer(one))
+        w.contents("bob/tool", "sub/two.png", pointer(two))
+        w.contents("bob/tool", "README.md", b"![one](one.png)\n")
+        addresses = {"home": "bob/tool", "sub": "bob/tool/src/branch/main/sub", "one": "bob/tool/src/branch/main/one.png", "text": "bob/tool/src/branch/main/README.md"}
+
+        def seen():
+            # Twice, with all the time it needs: a page is only kept if nothing is left out.
+            pages = [{k: self.page(w, f"{path}?patient=1") for k, path in addresses.items()} for _ in range(3)][-1]
+            large = {e["name"]: e.get("large") for k in ("home", "sub") for e in pages[k]["entries"] if e["name"].endswith(".png")}
+            images = [pages["home"]["readme"]["images"][0].get("pointer") is None, pages["text"]["images"][0].get("pointer") is None]
+            return large, images, pages["one"]["file"]["what"]
+
+        self.assertEqual(seen(), ({"one.png": None, "two.png": None}, [False, False], "pointer"))
+        w.upload("bob/tool", two)
+        self.assertEqual(seen(), ({"one.png": "missing", "two.png": "here"}, [False, False], "pointer"))
+        w.upload("bob/tool", one)
+        self.assertEqual(seen(), ({"one.png": "here", "two.png": "here"}, [True, True], "picture"))
 
     def test_images_in_a_readme(self):
         w = self.world(ssh=False)

@@ -12056,6 +12056,16 @@ msgid "Brings the merge requests of a repository up to date after something was 
 msgstr ""
 
 #. What the server does, as the name of a task. A verb.
+msgctxt "background-work.files"
+msgid "Bring large files along"
+msgstr ""
+
+#. Below background-work.files: what that does and why.
+msgctxt "background-work.filesAbout"
+msgid "Looks for the large files that the commits of a merge request need, if that took too long while somebody waited. Until it is done, some files can be missing."
+msgstr ""
+
+#. What the server does, as the name of a task. A verb.
 msgctxt "background-work.auto"
 msgid "Merge when ready"
 msgstr ""

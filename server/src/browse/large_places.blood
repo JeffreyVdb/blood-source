@@ -5,6 +5,7 @@ namespace bs.browse
 @derive(std.Json)
 pub struct LargePlace {
     pub sha256: str,
+    pub size: u64,
     /// The first ones. `count` says how many there are.
     pub paths: Vec<str>,
     pub count: u64,
@@ -29,14 +30,16 @@ pub fn large_places(p: Place, commit: bs.vcs.ObjectId) -> LargePlaces needs { Re
         let skip: u64 = 0
         loop {
             let page = bs.vcs.VersionControl.list_tree(p.git, commit, bs.vcs.TreeQuery { recursive: true, skip, limit: bs.vcs.MAX_IN_TREE })?
-            let small = [i.clone() for i in page.items if (i.size ?? 0u64) >= LEAST_POINTER && (i.size ?? 0u64) <= bs.files.MOST_POINTER]
-            let texts = bs.files.read_all(p.git, [i.id for i in small], bs.files.MOST_POINTER, bs.vcs.MAX_IN_TREE * bs.files.MOST_POINTER)?
+            let small = [i.clone() for i in page.items if (i.size ?? 0u64) >= LEAST_POINTER && (i.size ?? 0u64) <= bs.files.POINTER_READS]
+            let texts = bs.files.read_all(p.git, [i.id for i in small], bs.files.POINTER_READS, bs.vcs.MAX_IN_TREE * bs.files.POINTER_READS)?
             for i in 0..small.len() {
                 if texts[i] is .Some(c) && c.pointer is .Some(file) {
-                    let at = places.lookup(file.sha256) ?? out.items.len()
+                    // Anybody can write a pointer with a wrong size. It is another file, and hides nothing.
+                    let key = "${file.sha256}/${file.size}"
+                    let at = places.lookup(key) ?? out.items.len()
                     if at == out.items.len() {
-                        places.insert(file.sha256.clone(), at)
-                        out.items.push(LargePlace { sha256: file.sha256.clone(), paths: [], count: 0 })
+                        places.insert(key, at)
+                        out.items.push(LargePlace { sha256: file.sha256.clone(), size: file.size, paths: [], count: 0 })
                     }
                     out.items[at].count += 1
                     if out.items[at].paths.len() < PATHS_SHOWN { out.items[at].paths.push(small[i].path.lossy()) }

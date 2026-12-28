@@ -28,10 +28,11 @@ pub fn routes() -> Vec<bs.web.Route> {
 @derive(std.Json)
 pub struct FileShape { pub sha256: str, pub size: i64, pub came_by: str, pub added_at: str, pub unused_since: Option<str>, pub paths: Vec<str>, pub places: u64 }
 
-/// `on` says whether new files are taken, and `count` and `bytes` are about all files, not only this page. `most_in_commit` is the most bytes of a
+/// `on` says whether new files are taken, and `count` and `bytes` are about all files, not only this page. With `incomplete`, the server still looks
+/// for files that belong to commits of merge requests, or could not find out which. `most_in_commit` is the most bytes of a
 /// file in an ordinary commit, or null.
 @derive(std.Json)
-pub struct Page { pub on: bool, pub most_in_commit: Option<i64>, pub count: i64, pub bytes: i64, pub unused: i64, pub unused_bytes: i64, pub files: Vec<FileShape> }
+pub struct Page { pub on: bool, pub incomplete: bool, pub most_in_commit: Option<i64>, pub count: i64, pub bytes: i64, pub unused: i64, pub unused_bytes: i64, pub files: Vec<FileShape> }
 
 /// What to change. 0 for `most_in_commit` takes the limit away.
 @derive(std.Json)
@@ -115,20 +116,21 @@ pub fn page_of(at: bs.web.At, page: bs.db.Page) -> Page needs { bs.web.Services 
     let total = from_lfs(try bs.lfs.Lfs.total(at.who, at.it.id))?
     let unused = from_lfs(try bs.lfs.Lfs.unused(at.who, at.it.id))?
     let found = from_lfs(try bs.lfs.Lfs.files(at.who, at.it.id, page))?
+    let incomplete = from_lfs(try bs.lfs.Lfs.is_incomplete(at.who, at.it.id))?
     let most = bs.web.from_work(try bs.sizes.Sizes.limit(at.who, at.it.id))?
     let used: Map<str, u64> = Map.new()
     let places: Vec<bs.browse.LargePlace> = []
     if !found.items.is_empty() {
         places = places_in(at)?
-        for i in 0..places.len() { used.insert(places[i].sha256.clone(), i) }
+        for i in 0..places.len() { used.insert("${places[i].sha256}/${places[i].size}", i) }
     }
     let files: Vec<FileShape> = []
     for f in found.items {
-        let (paths, count): (Vec<str>, u64) = if used.lookup(f.sha256) is .Some(i) { (places[i].paths.clone(), places[i].count) } else { ([], 0) }
+        let (paths, count): (Vec<str>, u64) = if used.lookup("${f.sha256}/${f.size}") is .Some(i) { (places[i].paths.clone(), places[i].count) } else { ([], 0) }
         let (added_at, unused_since) = (bs.web.time_text(f.added_at), bs.web.time_or_none(f.unused_since))
         files.push(FileShape { sha256: f.sha256.clone(), size: f.size, came_by: f.came_by.clone(), added_at, unused_since, paths, places: count })
     }
-    Page { on, most_in_commit: most, count: total.files, bytes: total.bytes, unused: unused.files, unused_bytes: unused.bytes, files }
+    Page { on, incomplete, most_in_commit: most, count: total.files, bytes: total.bytes, unused: unused.files, unused_bytes: unused.bytes, files }
 }
 
 priv fn places_in(at: bs.web.At) -> Vec<bs.browse.LargePlace> needs { bs.web.Services } fails { bs.web.Refusal } {

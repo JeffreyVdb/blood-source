@@ -56,14 +56,6 @@ priv fn places_of(config: Config) -> u64 {
     sum
 }
 
-/// The lane of the thread with this number.
-priv fn lane_of(thread: u64, config: Config) -> Lane {
-    if thread < config.workers { return .Short }
-    let place = thread - config.workers
-    let long = config.exchanges + config.downloads
-    if place < config.exchanges { .Exchange } else if place < long { .Download } else if place < long + config.uploads { .Upload } else { .Costly }
-}
-
 priv fn lanes_range(l: Lanes, lane: Lane) -> (u64, u64) {
     match lane { .Short => (0, 0), .Exchange => (0, l.exchanges), .Download => (l.exchanges, l.long), .Upload => (l.long, l.loads), .Costly => (l.loads, l.holders.len()) }
 }
@@ -95,6 +87,13 @@ priv fn lanes_places_of(l: Lanes, lane: Lane, who: str) -> u64 {
     let (from, to) = lanes_range(l, lane)
     let n: u64 = 0
     for i in from..to { if l.holders[i] is .Some(h) && h.who == who { n += 1 } }
+    n
+}
+
+priv fn lanes_active_count(l: Lanes, lane: Lane) -> u64 {
+    let (from, to) = lanes_range(l, lane)
+    let n: u64 = 0
+    for i in from..to { if l.holders[i] is .Some(_) { n += 1 } }
     n
 }
 

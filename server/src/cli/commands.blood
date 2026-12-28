@@ -134,7 +134,7 @@ picture can come from anybody. It reads the picture and writes the small one."#)
 pub bundle Machine = {
     std.Log, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random,
     std.sys.Signals, std.sys.Stdio, std.os.Libc, std.tasks.Tasks, copenssl.Sys, csqlite.Sys, httpd.Io, httpd.Sys,
-    bs.assets.Packed, bs.ops.Disk, bs.link.Users, std.sys.Unix, bs.vcs.Sys, bs.system.Memory, bs.tasks.More,
+    bs.assets.Packed, bs.ops.Disk, bs.link.Users, std.sys.Unix, bs.vcs.Sys, bs.system.Memory, bs.system.LogWriter, bs.tasks.More,
     bs.hooks.Pace,
 }
 

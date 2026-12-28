@@ -18,12 +18,13 @@ import subprocess
 import sys
 import threading
 import time
+import zlib
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from accounts import run as accounts  # noqa: E402
 from git.world import FORMATS, SSHD, WAYS  # noqa: E402
-from lfs.world import DAY, KIND, PEOPLE, Case, Clocked, pointer, sha, until  # noqa: E402
+from lfs.world import CLIENTS, DAY, KIND, PEOPLE, Case, Clocked, pointer, sha, until  # noqa: E402
 from programs import helper  # noqa: E402
 
 
@@ -646,24 +647,163 @@ class Between(Case):
         """The base has the pointer in its history, but never got the file."""
         w = self.world()
         tool, fork, old = self.shared(w)
-        known, elsewhere = b"known" * 1000, b"elsewhere" * 1000
+        known = b"known" * 1000
         w.contents("bob/tool", "known.bin", pointer(known))
         w.ask("carol", "POST", "repos/carol/tool/sync_fork")
         w.upload("carol/tool", known, "carol")
         w.contents("carol/tool", "again.bin", pointer(known), who="carol")
         number = w.ask("carol", "POST", "repos/bob/tool/pulls", {"title": "t", "head": "carol:main", "base": "main"}, 201)["number"]
-        w.ask("bob", "POST", f"repos/bob/tool/pulls/{number}/merge", {"Do": "merge"}, 200)
         self.assertEqual(w.has(tool), {sha(old), sha(known)})
         self.assertEqual(w.get("bob/tool", known)[1], known)
-        # Another branch of the base has the commit itself, also without the file.
-        w.contents("carol/tool", "elsewhere.bin", pointer(elsewhere), who="carol")
-        here = w.work / "both"
-        w.git("bob", "clone", "-q", w.url("carol/tool.git", "bob", "http"), here, GIT_LFS_SKIP_SMUDGE="1")
-        w.git("bob", "push", "-q", "--no-verify", w.url("bob/tool.git", "bob", "http"), "HEAD:refs/heads/copy", cwd=here)
-        w.upload("carol/tool", elsewhere, "carol")
+        w.ask("bob", "POST", f"repos/bob/tool/pulls/{number}/merge", {"Do": "merge"}, 200)
+
+    def on_other_branches(self):
+        """bob/tool, and a merge request from carol/tool to it."""
+        w = self.world()
+        tool, fork, old = self.shared(w)
+        w.contents("carol/tool", "readme", b"x", who="carol")
         number = w.ask("carol", "POST", "repos/bob/tool/pulls", {"title": "t", "head": "carol:main", "base": "main"}, 201)["number"]
-        w.ask("bob", "POST", f"repos/bob/tool/pulls/{number}/merge", {"Do": "squash"}, 200)
-        self.assertEqual(w.has(tool), {sha(old), sha(known), sha(elsewhere)})
+        return w, tool, fork, number
+
+    def test_opening_with_commits_that_another_branch_has(self):
+        w = self.world()
+        tool, fork, old = self.shared(w)
+        new = b"new" * 1000
+        self.on_another_branch(w, "new", new)
+        w.upload("carol/tool", new, "carol")
+        w.ask("carol", "POST", "repos/bob/tool/pulls", {"title": "t", "head": "carol:main", "base": "main"}, 201)
+        self.assertEqual(w.get("bob/tool", new)[1], new)
+
+    def test_pages_are_kept_and_files_are_not(self):
+        """The server keeps finished pages in memory. What it says about a file has to be true at every moment all the same."""
+        w = self.world()
+        w.create("tool", private=False, auto_init=True)
+        data = b"data" * 1000
+        w.contents("bob/tool", "a.bin", pointer(data))
+        page = "api/blood-source/v1/page/bob/tool/src/branch/main/a.bin?patient=1"
+        shown = [w.call("GET", page) for _ in range(2)]
+        self.assertEqual([s for s, _, _ in shown], [200, 200])
+        self.assertEqual(json.loads(shown[0][1])["file"]["pointer"], {"sha256": sha(data), "size": len(data)}, shown[0][1])
+        media = lambda who=None: w.call("GET", "bob/tool/media/branch/main/a.bin", headers={"Authorization": "token " + w.tokens[who]} if who else {})  # noqa: E731
+        self.assertEqual(media()[1], pointer(data))
+        w.upload("bob/tool", data)
+        self.assertEqual(media()[1], data)
+        self.assertEqual(w.call("GET", page)[1], shown[0][1])
+        w.ask("bob", "PATCH", "repos/bob/tool", {"private": True}, 200)
+        self.assertEqual([w.call("GET", page)[0], media()[0], media("carol")[0], w.get("bob/tool", data, "carol")[0]], [404] * 4)
+        self.assertEqual(media("bob")[1], data)
+
+    def test_a_push_of_commits_that_another_branch_has(self):
+        w, tool, fork, number = self.on_other_branches()
+        new = b"new" * 1000
+        w.upload("carol/tool", new, "carol")
+        self.on_another_branch(w, "new", new)
+        self.follows(w, fork)
+        self.assertEqual(w.get("bob/tool", new)[1], new)
+
+    def test_another_base_that_lacks_a_file(self):
+        """The merge request is to go into another branch, after the file came."""
+        w, tool, fork, number = self.on_other_branches()
+        new = b"new" * 1000
+        w.ask("bob", "POST", "repos/bob/tool/branches", {"new_branch_name": "other", "old_branch_name": "main"}, 201)
+        self.on_another_branch(w, "new", new)
+        self.follows(w, fork)
+        self.assertNotIn(sha(new), w.has(tool))
+        w.upload("carol/tool", new, "carol")
+        w.ask("bob", "PATCH", f"repos/bob/tool/pulls/{number}", {"base": "other"}, 201)
+        self.assertEqual(w.get("bob/tool", new)[1], new)
+
+    def follows(self, w, fork):
+        """Waits until the merge request has the last commit of the fork."""
+        head = w.query("SELECT target FROM refs WHERE repository_id = ? AND name = 'refs/heads/main'", fork)[0][0]
+        until(lambda: w.query("SELECT head_commit FROM merge_requests") == [(head,)])
+
+    def on_another_branch(self, w, name, data):
+        """Carol's next commit has a pointer. Before her main leads to it, a branch of bob/tool does that is not the base."""
+        here = w.work / name
+        w.git("bob", "clone", "-q", w.url("carol/tool.git", "bob", "http"), here, GIT_LFS_SKIP_SMUDGE="1")
+        (here / f"{name}.bin").write_bytes(pointer(data))
+        w.commit(here, name)
+        w.git("bob", "push", "-q", "--no-verify", w.url("bob/tool.git", "bob", "http"), f"HEAD:refs/heads/copy-{name}", cwd=here)
+        w.git("carol", "push", "-q", "--no-verify", w.url("carol/tool.git", "carol", "http"), "HEAD:refs/heads/main", cwd=here)
+
+    def test_an_update_from_a_base_that_another_branch_has(self):
+        """The fork has the commits of the base on another branch, but not the file."""
+        w = self.world()
+        tool, fork, old = self.shared(w)
+        w.contents("carol/tool", "readme", b"x", who="carol")
+        number = w.ask("carol", "POST", "repos/bob/tool/pulls", {"title": "t", "head": "carol:main", "base": "main"}, 201)["number"]
+        new = b"new" * 1000
+        w.contents("bob/tool", "new.bin", pointer(new))
+        here = w.work / "copy"
+        w.git("carol", "clone", "-q", w.url("bob/tool.git", "carol", "http"), here, GIT_LFS_SKIP_SMUDGE="1")
+        w.git("carol", "push", "-q", "--no-verify", w.url("carol/tool.git", "carol", "http"), "HEAD:refs/heads/copy", cwd=here)
+        w.upload("bob/tool", new)
+        self.assertNotIn(sha(new), w.has(fork))
+        w.ask("carol", "POST", f"repos/bob/tool/pulls/{number}/update")
+        self.assertEqual(w.get("carol/tool", new)[1], new)
+
+    def bring(self, w, files):
+        """Pushes `files` to carol/tool as they are, and opens a merge request with them."""
+        here = w.work / "given"
+        w.git("carol", "clone", "-q", w.url("carol/tool.git", "carol", "http"), here, GIT_LFS_SKIP_SMUDGE="1")
+        for name, data in files.items():
+            (here / name).write_bytes(data)
+        w.commit(here, "given")
+        w.git("carol", "push", "-q", "--no-verify", w.url("carol/tool.git", "carol", "http"), "HEAD:refs/heads/main", cwd=here)
+        return w.ask("carol", "POST", "repos/bob/tool/pulls", {"title": "t", "head": "carol:main", "base": "main"}, 201)["number"]
+
+    def test_pointers_with_much_behind_them(self):
+        """git-lfs reads 1024 bytes of a file and no more, so these are pointers. They come along, and are shown so."""
+        w = self.world()
+        tool, fork, old = self.shared(w)
+        files = {"lines": (b"lines" * 1000, b"\n" * 2000), "more": (b"more" * 1000, b"\n" * 5000), "text": (b"text" * 1000, b"\n" * 1000 + b"text" * 50_000)}
+        for data, _ in files.values():
+            w.upload("carol/tool", data, "carol")
+        number = self.bring(w, {name: pointer(data) + behind for name, (data, behind) in files.items()})
+        self.assertEqual(w.has(tool), {sha(old), *(sha(data) for data, _ in files.values())})
+        w.ask("bob", "POST", f"repos/bob/tool/pulls/{number}/merge", {"Do": "merge"}, 200)
+        there = w.work / "there"
+        w.git("bob", "clone", "-q", w.url("bob/tool.git", "bob", "http"), there, GIT_LFS_SKIP_SMUDGE="1")
+        for name, (data, behind) in files.items():
+            self.assertEqual(w.call("GET", f"bob/tool/media/branch/main/{name}")[1], data, name)
+            # The program says the same.
+            r = subprocess.run([CLIENTS / "git-lfs", "pointer", "--check", "--file", there / name], cwd=there, env=w.env("bob"), capture_output=True)
+            self.assertEqual(r.returncode, 0, name)
+
+    def test_many_files_that_are_no_pointers(self):
+        """More than anybody would keep in memory. The merge request takes them, and the one pointer among them brings its file."""
+        w = self.world()
+        tool, fork, old = self.shared(w)
+        new = b"new" * 1000
+        w.upload("carol/tool", new, "carol")
+        files = {f"{n}.txt": (b"%d sha256: " % n).ljust(4096, b"x") for n in range(4097)}
+        number = self.bring(w, {**files, "zzz": pointer(new)})
+        self.assertEqual(w.has(tool), {sha(old), sha(new)})
+        self.assertFalse(w.ask_site("GET", "api/blood-source/v1/repos/bob/tool/large-files", who="bob")["incomplete"])
+        w.ask("bob", "POST", f"repos/bob/tool/pulls/{number}/merge", {"Do": "merge"}, 200)
+
+    def test_what_takes_too_long_comes_later(self):
+        """A file that nobody can wait for does not hold up the merge request. A task looks at it, and until then that is said."""
+        w = self.world()
+        tool, fork, old = self.shared(w)
+        new, late = b"new" * 1000, b"late" * 1000
+        for data in (new, late):
+            w.upload("carol/tool", data, "carol")
+        self.bring(w, {"new": pointer(new), "late": pointer(late) + b"\n" * 150_000_000})
+        self.assertIn(sha(new), w.has(tool))
+        until(lambda: "large files of a merge request come later" in "".join(p["msg"] for p in w.server.problems()))
+        until(lambda: sha(late) in w.has(tool), 60)
+        until(lambda: w.query("SELECT count(*) FROM tasks WHERE kind = 'merge.files'") == [(0,)])
+        self.assertEqual(w.get("bob/tool", late)[1], late)
+        state = lambda: w.ask_site("GET", "api/blood-source/v1/repos/bob/tool/large-files", who="bob")["incomplete"]  # noqa: E731
+        self.assertFalse(state())
+        # As long as the task is there, also after it failed.
+        w.server.stop()
+        w.change("INSERT INTO tasks (kind, subject, state, due_at, created_at, failed_at, attempts, last_error) VALUES ('merge.files', ?, 'failed', 1, 1, 1, 1, 'x')", f"{tool} a b 1 0")
+        w.start()
+        self.assertTrue(state())
+        self.assertFalse(w.ask_site("GET", "api/blood-source/v1/repos/carol/tool/large-files", who="bob")["incomplete"])
 
     def test_a_fork_that_is_level_gets_late_files(self):
         w = self.world()
@@ -865,6 +1005,26 @@ class Limits(Case):
         self.assertEqual(w.put("bob/again", new, "bob")[0], 507)
         w.upload("bob/again", data)
 
+    def test_healing_takes_no_room_from_others(self):
+        """A file that a merge brought is not for its owner to pay, also not while somebody uploads it again."""
+        w = self.world(people=PEOPLE, ssh=False, config="[lfs]\nowner_mb = 1\n")
+        tool = w.create("tool", private=False, auto_init=True)["id"]
+        given, own = os.urandom(900_000), os.urandom(900_000)
+        fork = w.ask("carol", "POST", "repos/bob/tool/forks", {}, 202)["id"]
+        until(lambda: w.query("SELECT count(*) FROM refs WHERE repository_id = ?", fork)[0][0])
+        w.upload("carol/tool", given, "carol")
+        w.contents("carol/tool", "a.bin", pointer(given), who="carol")
+        w.ask("carol", "POST", "repos/bob/tool/pulls", {"title": "t", "head": "carol:main", "base": "main"}, 201)
+        self.assertEqual(w.query("SELECT came_by FROM lfs_files WHERE repository_id = ?", tool), [("merge",)])
+        w.large(given).write_bytes(b"damaged")
+        healing = self.begin(w, "bob", "bob/tool", given)
+        until(lambda: list((w.data / "large-files" / "tmp").iterdir()))
+        w.upload("bob/tool", own)
+        healing.sendall(given[-1:])
+        self.assertRegex(healing.recv(100), rb"^HTTP/1.1 200")
+        self.assertEqual(w.large(given).read_bytes(), given)
+        self.assertEqual(w.put("bob/tool", os.urandom(900_000), "bob")[0], 507)
+
 
 class Unused(Clocked):
     """Files go 30 days after the last pointer to them, and never earlier. The clock of the server is set."""
@@ -886,8 +1046,8 @@ class Unused(Clocked):
         w.contents("bob/tool", "used.bin", pointer(used))
         w.ask("bob", "POST", "repos/bob/tool/branches", {"new_branch_name": "topic"}, 201)
         w.contents("bob/tool", "dropped.bin", pointer(dropped), branch="topic")
-        # Also a file of which no line of history tells: a small file that is no pointer, and one that nearly is.
-        w.contents("bob/tool", "near.bin", pointer(never).replace(b"sha256:", b"sha256 "))
+        # Nearly the hash is not the hash.
+        w.contents("bob/tool", "near.bin", pointer(never).replace(sha(never).encode(), sha(never)[:63].encode() + b"g"))
         self.pass_days(1)
         w.run_task()
         self.assertEqual(self.marks(w, r), {sha(used): 0, sha(dropped): 0, sha(never): 1})
@@ -952,6 +1112,7 @@ class Unused(Clocked):
             "extended": now + "ext-0-foo sha256:" + "a" * 64 + "\noid sha256:{}\nsize 1000\n",
             "windows": now.replace("\n", "\r\n") + "oid sha256:{}\r\nsize 1000\r\n",
             "padded": now + "oid sha256:{}\nsize 1000\n" + "\n" * 2000,
+            "colonless": now + "oid sha256 {}\nsize 1000\n",
             "future": "version https://git-lfs.github.com/spec/v9\nmore 1\noid sha256:{}\n",
             "conflict": "<<<<<<< ours\noid sha256:{}\n=======\n",
         }
@@ -962,10 +1123,13 @@ class Unused(Clocked):
         for days in (1, 31, 31, 1):
             self.pass_days(days)
             w.run_task()
-        self.assertEqual(self.marks(w, r), {sha(data): 0 for data in files.values()})
+        marks = self.marks(w, r)
+        # Only the search of everything finds this one, so the look after it marks it again.
+        self.assertEqual(marks.pop(sha(files["colonless"])), 1)
+        self.assertEqual(marks, {sha(data): 0 for name, data in files.items() if name != "colonless"})
         self.assertEqual([name for name, data in files.items() if not w.large(data).exists()], [])
         # Those that git-lfs understands are shown with their file as well.
-        for name in ("hawser", "media", "extended", "windows"):
+        for name in ("hawser", "media", "extended", "windows", "padded"):
             self.assertEqual(w.call("GET", f"bob/tool/media/branch/main/{name}", headers={"Authorization": "token " + w.tokens["bob"]})[1], files[name], name)
 
     def test_damaged_objects(self):
@@ -998,6 +1162,73 @@ class Unused(Clocked):
             file.write_bytes(whole)
         w.run_task()
         self.assertEqual([self.marks(w, r) for r in places], [{sha(used): 0, sha(never): 1}] * len(places))
+
+    def loose(self, w, repository, of):
+        """The file of an object, and what Git calls it."""
+        place = w.directory(repository)
+        oid = subprocess.run(["git", "-C", place, "rev-parse", of], capture_output=True, encoding="ascii", check=True).stdout.strip()
+        return place / "objects" / oid[:2] / oid[2:]
+
+    def test_a_large_file_that_names_one_keeps_it(self):
+        """The regular look reads small files only. Before anything goes, all of every file is searched."""
+        w = self.world()
+        r = w.create("tool", auto_init=True)["id"]
+        files = {name: name.encode() * 500 for name in ("lines", "deep", "never")}
+        for data in files.values():
+            w.upload("bob/tool", data)
+        w.contents("bob/tool", "lines", pointer(files["lines"]) + b"\n" * 5000)
+        w.contents("bob/tool", "deep", b"x" * 3_000_000 + sha(files["deep"]).upper().encode() + b"y" * 1_000_000)
+        for days in (1, 31, 31, 31, 1):
+            self.pass_days(days)
+            w.run_task()
+        self.assertEqual({name: sha(data) in w.has(r) for name, data in files.items()}, {"lines": True, "deep": True, "never": False})
+        self.assertEqual({name: w.large(data).exists() for name, data in files.items()}, {"lines": True, "deep": True, "never": False})
+        self.assertEqual(w.get("bob/tool", files["lines"], "bob")[1], files["lines"])
+
+    def test_an_object_that_is_another_one(self):
+        """The pointer's object has the content of another file, whole and well compressed. Only comparing it with its id shows that."""
+        w = self.world()
+        r = w.create("tool", auto_init=True)["id"]
+        used = b"used" * 500
+        w.upload("bob/tool", used)
+        w.contents("bob/tool", "a.bin", pointer(used))
+        file = self.loose(w, r, "main:a.bin")
+        whole = file.read_bytes()
+        file.unlink()
+        file.write_bytes(zlib.compress(b"blob 5\0other"))
+        self.pass_days(1)
+        w.run_task()
+        for days in (31, 31):
+            self.pass_days(days)
+            w.run_task(result="failed")
+        self.assertEqual((w.has(r), w.large(used).exists()), ({sha(used)}, True))
+        file.unlink()
+        file.write_bytes(whole)
+        w.run_task()
+        self.assertEqual(self.marks(w, r), {sha(used): 0})
+
+    def test_a_look_that_finds_everything_is_short(self):
+        """Following all refs takes long in a large repository. If nothing would get a mark, that is left out."""
+        w = self.world()
+        r = w.create("tool", auto_init=True)["id"]
+        used, never = b"used" * 500, b"never" * 500
+        w.upload("bob/tool", used)
+        w.contents("bob/tool", "a.bin", pointer(used))
+        w.contents("bob/tool", "b", b"b")
+        # Only following the refs shows that this is missing.
+        file = self.loose(w, r, "main:b")
+        whole = file.read_bytes()
+        file.unlink()
+        self.pass_days(1)
+        w.run_task()
+        self.assertEqual(self.marks(w, r), {sha(used): 0})
+        w.upload("bob/tool", never)
+        self.pass_days(1)
+        w.run_task(result="failed")
+        self.assertEqual(self.marks(w, r), {sha(used): 0, sha(never): 0})
+        file.write_bytes(whole)
+        w.run_task()
+        self.assertEqual(self.marks(w, r), {sha(used): 0, sha(never): 1})
 
     def test_a_deleted_repository_keeps_its_files(self):
         w = self.world()
