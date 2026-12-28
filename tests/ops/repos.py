@@ -5,7 +5,6 @@ behind. `push` does what the server does, in the same order: first Git, then the
 
 import os
 import random
-import shutil
 import sqlite3
 import subprocess
 import time

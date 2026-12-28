@@ -85,7 +85,7 @@ priv fn drop_line(n: Names, file: str, line: str) needs { Change } fails { Troub
 }
 
 priv fn take_dead(lock: str, staged: str) -> bool needs { Host } fails { Trouble } {
-    let fd = std.sys.Fs.open(lock, .ReadNonBlockNoFollow) catch { _ => return false }
+    let fd = std.sys.Fs.open(lock, .ReadNonBlockNoFollow) ?? return false
     defer std.sys.Fs.close_quiet(move fd)
     let bytes = std.bytes.Bytes.new()
     let got = std.sys.Fs.read_some_max(fd, mut bytes, 32) ?? return false

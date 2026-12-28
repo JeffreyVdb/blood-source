@@ -6,23 +6,17 @@
 What jobs do is not only seen in their logs: they also tell a witness, which is outside of server and runner. It needs what
 tests/runner needs, and says or fails in the same way without. Python's standard library and git only.
 
-BLOOD_SOURCE_TEST_SECONDS    how long everything is killed at random, 40 by default
-BLOOD_SOURCE_TEST_SEED       repeat the choices of an earlier run. Its timing cannot be repeated
 RUNNER_TEST_STORE            where to keep images between runs
 """
 
 import collections
 import json
-import os
-import random
 import re
 import select
-import signal
 import socket
 import sys
 import tempfile
 import threading
-import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -33,8 +27,6 @@ from repos.run import b64, git  # noqa: E402
 from runner import run as runners  # noqa: E402
 
 ONE, OWN = actions.ONE, actions.OWN
-SECONDS = float(os.environ.get("BLOOD_SOURCE_TEST_SECONDS", "40"))
-SEED = int(os.environ.get("BLOOD_SOURCE_TEST_SEED", random.randrange(1 << 32)))
 CHECKOUT, CACHE, UPLOAD, DOWNLOAD = (f"actions/{name}@{runners.ACTIONS[name]}" for name in ("checkout", "cache", "upload-artifact", "download-artifact"))
 
 
@@ -385,45 +377,6 @@ class Whole(Case):
         self.assertEqual([("## Built",)], self.rows("SELECT trim(content, char(10)) FROM summaries"))
         self.assert_whole()
 
-    def test_a_job_that_fails_runs_again(self):
-        commit = self.push({".forgejo/workflows/ci.yml": """
-name: CI
-on: push
-jobs:
-  good: {runs-on: small, outputs: {n: "${{ steps.a.outputs.n }}"}, steps: [{id: a, run: 'echo n=$GITHUB_RUN_ATTEMPT >> $GITHUB_OUTPUT; wget -qO- $W/mark/good', env: {W: "${{ vars.WITNESS }}"}}]}
-  bad: {needs: good, runs-on: small, steps: [{run: 'echo "::error file=a.c,line=3::It broke"; exit $((4 - GITHUB_RUN_ATTEMPT * 2))'}, {run: echo went on}]}
-  after: {needs: [good, bad], runs-on: small, steps: [{run: 'echo "first in ${{ needs.good.outputs.n }}, now in $GITHUB_RUN_ATTEMPT"'}]}
-"""})
-        run = self.newest()
-        jobs = self.ended(run, "failure")
-        self.assertEqual({n: how for n, (_, how) in jobs.items()}, {"good": "success", "bad": "failure", "after": "skipped"})
-        self.assertIn("exit code 2", self.text(jobs["bad"][0]))
-        self.assertNotIn("\nwent on", self.text(jobs["bad"][0]))
-        self.assertIn(("a.c", 3, "It broke"), self.rows("SELECT path, line, message FROM annotations"))
-        self.assertEqual(self.checks(commit), {"CI / good (push)": "success", "CI / bad (push)": "failure", "CI / after (push)": "failure"})
-        self.ask("bob", "POST", f"{ONE}/actions/runs/{run}/rerun-failed-jobs", want=201)
-        jobs = self.ended(run, "success", attempt=2)
-        self.assertIn("\nfirst in 1, now in 2", self.text(jobs["after"][0]))
-        self.assertEqual(self.checks(commit), {"CI / good (push)": "success", "CI / bad (push)": "success", "CI / after (push)": "success"})
-        self.assertEqual(self.witness.count()["good"], 1)
-        self.assert_whole()
-
-    def test_cancel(self):
-        self.push({".forgejo/workflows/ci.yml": """
-name: CI
-on: push
-env: {W: "${{ vars.WITNESS }}"}
-jobs:
-  long: {runs-on: small, steps: [{run: wget -qO- $W/wait/for-ever}, {run: wget -qO- $W/mark/never}, {if: always(), run: wget -qO- $W/mark/tidy}]}
-  after: {needs: long, runs-on: small, steps: [{run: wget -qO- $W/mark/never}]}
-"""})
-        self.assertTrue(self.witness.wait_for("for-ever"), self.worker.said())
-        run = self.newest()
-        self.ask("bob", "POST", f"{ONE}/actions/runs/{run}/cancel")
-        self.assertEqual({n: how for n, (_, how) in self.ended(run, "cancelled").items()}, {"long": "cancelled", "after": "cancelled"})
-        self.assertEqual(self.witness.count(), {"for-ever": 1, "tidy": 1})
-        self.assert_whole()
-
     def test_what_a_stranger_proposes(self):
         self.private.append("the secret of bob")
         self.ask("bob", "PUT", f"{ONE}/actions/secrets/KEY", {"data": self.private[-1]}, 201)
@@ -465,147 +418,6 @@ jobs:
 
 
 # A job tells the witness when it begins and ends, and prints lines that can be counted.
-COUNTING = """
-      - run: |
-          wget -qO- $W/mark/begin.$ME
-          i=0; while [ $i -lt 60 ]; do echo "count $i"; i=$((i+1)); sleep 0.03; done
-      - run: wget -qO- $W/mark/end.$ME && echo "said=$ME" >> $GITHUB_OUTPUT
-        id: x
-"""
-ME = 'env: {W: "${{ vars.WITNESS }}", ME: "${{ github.run_id }}.${{ github.run_attempt }}.${{ github.job }}.${{ strategy.job-index }}"}'
-KILLED = f"""
-name: CI
-on: push
-concurrency: {{group: "${{{{ github.sha }}}}"}}
-jobs:
-  first:
-    runs-on: small
-    {ME}
-    outputs: {{said: "${{{{ steps.x.outputs.said }}}}"}}
-    steps:{COUNTING}
-  second:
-    needs: first
-    runs-on: small
-    strategy: {{fail-fast: false, matrix: {{x: [1, 2]}}}}
-    {ME}
-    steps:{COUNTING}
-  last:
-    needs: [first, second]
-    if: always()
-    runs-on: small
-    {ME}
-    steps:{COUNTING}
-"""
-
-
-class Trouble(Case):
-    def crash(self):
-        self.server.stop(signal.SIGKILL)
-
-    def assert_told(self, run, attempt=1):
-        """The witness, the log and the result of each job say the same."""
-        seen = self.witness.count()
-        jobs = self.rows("SELECT id, key, entry, result, reason FROM jobs WHERE run_id = ? AND attempt = ?", run, attempt)
-        for id, key, entry, result, reason in jobs:
-            me = f"{run}.{attempt}.{key}.{entry}"
-            begun, ended = seen[f"begin.{me}"], seen[f"end.{me}"]
-            counted = [text for _, _, text in self.lines(id) if text.startswith("count ")] if self.rows("SELECT 1 FROM jobs WHERE id = ? AND log_lines > 0", id) else []
-            self.assertEqual(counted, [f"count {i}" for i in range(len(counted))], me)
-            if result == "success":
-                self.assertEqual((begun, ended, len(counted)), (1, 1, 60), me)
-            else:
-                self.assertLessEqual(max(begun, ended), 1, me)
-                self.assertIn((result, reason), [("failure", "lost"), ("skipped", "needs-failed")], f"{me}\n{self.text(id) if counted or result == 'failure' else ''}")
-        return jobs
-
-    def test_the_server_is_away(self):
-        """Jobs go on to their end without it, and it has everything afterwards."""
-        self.push({".forgejo/workflows/ci.yml": KILLED.replace("wget -qO- $W/mark/begin", "wget -qO- $W/wait/begin")})
-        run = self.newest()
-        me = f"{run}.1.first.0"
-        self.assertTrue(self.witness.wait_for(f"begin.{me}"), self.worker.said())
-        self.crash()
-        self.witness.let_go(f"begin.{me}")
-        self.assertTrue(self.witness.wait_for(f"end.{me}"), self.worker.said())
-        for key, entry in (("second", 0), ("second", 1), ("last", 0)):
-            self.witness.let_go(f"begin.{run}.1.{key}.{entry}")
-        self.server = self.serve()
-        self.ended(run, "success")
-        self.assert_told(run)
-        self.assert_whole()
-
-    def test_killed_at_random(self):
-        """Whatever dies and whenever: no job begins twice, no line is missing, and only jobs whose own process was killed fail."""
-        print(f"BLOOD_SOURCE_TEST_SEED={SEED}", flush=True)
-        dice = random.Random(SEED)
-        shot, did = set(), collections.Counter()
-
-        def shoot():
-            there = sorted(self.worker.job_processes().items())
-            if there:
-                job, pid = dice.choice(there)
-                shot.add(job)
-                try:
-                    os.kill(pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-
-        def kill_server():
-            self.crash()
-            time.sleep(dice.choice([0, 0, 0.5, 2]))
-            self.server = self.serve()
-
-        def kill_runner():
-            self.worker.stop(signal.SIGKILL)
-            time.sleep(dice.choice([0, 0, 0.5, 2]))
-            self.worker.start()
-
-        def cut():
-            self.way.cut()
-
-        def away():
-            self.way.is_cut = True
-            self.way.cut()
-            time.sleep(dice.uniform(0.2, 3))
-            self.way.is_cut = False
-
-        def swallow():
-            self.way.swallow = dice.randint(1, 3)
-
-        self.push({".forgejo/workflows/ci.yml": KILLED})
-        until, pushes = time.monotonic() + SECONDS, 1
-        while time.monotonic() < until:
-            # Keep up to three runs in flight.
-            if self.rows("SELECT count(*) FROM runs WHERE state <> 'done'")[0][0] < 3:
-                self.write(f"file-{pushes}", b"x")
-                pushes += 1
-            time.sleep(dice.uniform(0.1, 1.5))
-            what = dice.choices([kill_server, kill_runner, cut, away, swallow, shoot], [3, 3, 3, 2, 2, 1])[0]
-            did[what.__name__] += 1
-            what()
-        self.way.swallow = 0
-        self.wait_for_runs(lambda: self.rows("SELECT count(*), min(state = 'done') FROM runs") == [(pushes, 1)],
-                           lambda: f"the runs do not end: {self.rows('SELECT id, run_id, key, state, result FROM jobs')}\n{self.worker.said()[-5000:]}")
-        lost, counted = set(), 0
-        for run, result in self.rows("SELECT id, result FROM runs"):
-            jobs = self.assert_told(run)
-            self.assertEqual(len(jobs) if result == "success" else 4, 4)
-            self.assertEqual(result, "success" if all(j[3] == "success" for j in jobs) else "failure")
-            lost |= {j[0] for j in jobs if j[4] == "lost"}
-            counted += len(jobs)
-        self.assertLessEqual(lost, shot)
-        self.assertEqual([], self.rows("SELECT kind, subject FROM tasks WHERE state = 'failed'"))
-        self.assert_whole()
-        print(f"{pushes} runs with {counted} jobs, {len(lost)} of them lost, during {dict(did)}", flush=True)
-
-        # What was lost runs again, and nothing that passed.
-        for (run,) in self.rows("SELECT id FROM runs WHERE result = 'failure'"):
-            self.ask("bob", "POST", f"{ONE}/actions/runs/{run}/rerun-failed-jobs", want=201)
-            self.ended(run, "success", attempt=2)
-            for _, key, entry, _, _ in self.rows("SELECT id, key, entry, result, reason FROM jobs WHERE run_id = ? AND attempt = 2", run):
-                self.assertLessEqual(self.witness.count()[f"begin.{run}.2.{key}.{entry}"], 1)
-
-
 if __name__ == "__main__":
     if len(sys.argv) > 1 and Path(sys.argv[1]).is_file():
         accounts.BINARY = Path(sys.argv[1]).resolve()

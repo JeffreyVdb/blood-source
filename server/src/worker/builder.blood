@@ -7,7 +7,7 @@ pub enum Ended {
     Done,
     /// This process has to stop. The job stays, and somebody can still do it.
     Stopping,
-    /// Nobody does it.
+    /// Nobody does it, or whoever does it does not come to an end.
     Nobody { reason: str },
 }
 
@@ -18,37 +18,7 @@ pub service Builder {
     fn look_after();
 }
 
-/// In this process, for a command without a server and for tests. A worker that is there already may do it as well.
-pub layer Builder.Here: Builder needs { Hands } {
-    fn finish(l: bs.store.Layout, name: str) -> Ended {
-        loop { if step_here(l, name) is .Some(e) { return e } }
-    }
-    fn look_after() {}
-}
-
 priv const LOOK_MS: i64 = 200
-
-/// One try in this process, or a moment of waiting.
-priv fn step_here(l: bs.store.Layout, name: str) -> Option<Ended> needs { Hands } {
-    if bs.vcs.Engine.is_halted() { return .Some(.Stopping) }
-    match do_job(l, name) {
-        .Done => .Some(.Done),
-        .Stopping => .Some(.Stopping),
-        .Left => .Some(.Nobody { reason: "The work cannot be done here: its directory in work is damaged, or there is no space for a result." }),
-        .Taken => { end_left(l); std.time.sleep(std.time.millis(LOOK_MS)); .None },
-        .Wait(_) => { std.time.sleep(std.time.millis(LOOK_MS)); .None },
-    }
-}
-
-/// If a job is taken and there is no worker, it is the Git of one that was killed. Ends that, as the next worker would.
-priv fn end_left(l: bs.store.Layout) needs { Hands } {
-    if present(l) is .Some(_) { return }
-    match move try take_post(l) {
-        .Ok(post) => post.leave(),
-        // A worker has just come, and that one does it.
-        .Err(_) => (),
-    }
-}
 
 /// What the threads of a server know together about workers.
 pub shareable service Crew {
@@ -83,14 +53,14 @@ priv fn drop_calls(move c: std.sync.Shared<Calls>) { std.sync.Shared.release(mov
 /// How long a worker waits for an answer when there is nothing to do.
 priv const CALL_MS: u64 = 50_000
 
-/// Answers a worker that has nothing to do: when there is work, or after a while. One of another version than `version`
-/// has to end.
-pub layer Desk(l: bs.store.Layout, version: str): bs.link.Workers needs { Crew, bs.store.Bell, std.sys.Fs, std.sys.Clock } {
+/// Answers a worker that has nothing to do: when there is work, or after a while. One of another version than `version`, or
+/// one that knows other settings than `settings`, has to end.
+pub layer Desk(l: bs.store.Layout, version: str, settings: str): bs.link.Workers needs { Crew, bs.store.Bell, std.sys.Fs, std.sys.Clock, std.os.Libc, bs.vcs.Sys } {
     fn call(asked: bs.link.WorkerCall) -> bs.link.WorkerAnswer {
         let number = Crew.call(asked.is_child)
         // It may have finished something. This also wakes a thread that still waits for an earlier worker.
         bs.store.Bell.ring(bs.store.NEW_RESULTS | bs.store.NEW_WORK)
-        if asked.version != version { return bs.link.WorkerAnswer { leave: true } }
+        if asked.version != version || asked.settings != .Some(settings.clone()) { return bs.link.WorkerAnswer { leave: true } }
         let until = std.sys.Clock.now() + CALL_MS * 1_000_000
         loop {
             let seen = bs.store.Bell.heard(bs.store.NEW_WORK)
@@ -106,32 +76,44 @@ pub layer Desk(l: bs.store.Layout, version: str): bs.link.Workers needs { Crew, 
 /// How a server starts a worker, if there is no service that does it.
 @derive(Eq, Show)
 pub struct Starter {
-    /// Its arguments, without the path of the program.
+    /// Its arguments, without the path of the program. Empty if it may not start one: where the worker is to be another user,
+    /// one of our own would have all the rights that this is to keep from it.
     pub args: Vec<str>,
 }
+
+/// For a data directory whose path is absolute.
+pub fn Starter.of(data: str) -> Starter { Starter { args: ["--data", data.clone(), "worker", "--child"] } }
 
 /// The worker that this server started.
 priv struct Own {
     priv pid: i32 = 0,
     /// Not before this, on the clock of the machine.
     priv next_at: u64 = 0,
-    /// How often in a row one ended without having begun with a job.
+    /// How often in a row one was cut short without having begun with a job.
     priv idle_ends: u64 = 0,
     /// The tries of the job when it was started.
     priv tries: u64 = 0,
+    /// The last one did not end by itself.
+    priv was_cut: bool = false,
 }
 
 /// How long a server waits for a worker that is a service of its own, after its start and after that one was there.
 priv const PATIENCE_MS: u64 = 5000
-/// After so many that ended at once, the server does the work itself.
+/// After so many that ended at once, the server gives up the job. The next one gets one more try.
 priv const MOST_IDLE_ENDS: u64 = 3
 /// How often to look at a job that somebody is doing. When it is done, the worker says so.
 priv const GLANCE_MS: i64 = 2000
+/// No job may take longer than this, whatever it says.
+priv const MOST_LIMIT_S: i64 = 604_800
 /// If there is a worker, and it does not begin for so long, nobody will.
 priv const NOBODY_MS: u64 = 600_000
 
-/// By a worker: one that is a service of its own, or else one that the server starts when there is work.
-pub layer Builder.ByWorker(starter: Starter): Builder needs { Hands, Crew, bs.store.Bell, bs.vcs.Sys, std.sys.Process, std.Log } {
+/// How long a job waits for a service that has to be there.
+priv const SERVICE_MS: u64 = 60_000
+
+/// By a worker: one that is a service of its own, or else one that the server starts when there is work. What a worker says
+/// about its progress is only believed for so long.
+pub layer Builder.ByWorker(starter: Starter): Builder needs { std.sys.Fs, std.sys.Clock, std.os.Libc, bs.vcs.Engine, Crew, bs.store.Bell, bs.vcs.Sys, std.sys.Process, std.sys.Env, std.Log } {
     let began: u64 = now_ns()
     let own: std.sync.Shared<std.sync.Mutex<Own>> = new_own()
     defer drop_own(move own)
@@ -139,25 +121,30 @@ pub layer Builder.ByWorker(starter: Starter): Builder needs { Hands, Crew, bs.st
 
     fn finish(l: bs.store.Layout, name: str) -> Ended {
         bs.store.Bell.ring(bs.store.NEW_WORK)
-        let claimed_at = std.sys.Clock.now()
+        let asked_at = std.sys.Clock.now()
+        let claimed_at = asked_at
+        let first_at: Option<u64> = .None
+        let limit_s = if read_job(l, name) is .Some(j) { std.num.clamp<i64>(j.limit_s, 1, MOST_LIMIT_S).to_u64() } else { return .Nobody { reason: "Somebody has deleted the order." } }
         loop {
             let seen = bs.store.Bell.heard(bs.store.NEW_RESULTS)
             if has_outcome(l, name) { return .Done }
             if bs.vcs.Engine.is_halted() { return .Stopping }
-            if !(std.sys.Fs.exists(place_of(l, name)) ?? true) { return .Nobody { reason: "Somebody has deleted the directory of the work." } }
+            if !(std.sys.Fs.exists(order_of(l, name)) ?? true) { return .Nobody { reason: "Somebody has deleted the order." } }
             let now = std.sys.Clock.now()
             let worker = present(l)
             // Without a worker, it is the Git of one that was killed. The next one ends that.
             if worker is .Some(_) && is_claimed(l, name) {
                 claimed_at = now
+                let first = first_at ?? now
+                first_at = .Some(first)
+                if now > first + limit_s * 1_000_000_000 { return .Nobody { reason: "The worker did not come to an end within the $limit_s seconds that this may take." } }
             } else if worker is .Some(_) {
                 if now > claimed_at + NOBODY_MS * 1_000_000 { return .Nobody { reason: "There is a worker, and it does not begin. See its log." } }
+            } else if starter.args.is_empty() {
+                if now > std.num.max(asked_at, claimed_at) + SERVICE_MS * 1_000_000 { return .Nobody { reason: "The worker is not running. It is the service blood-source-worker: see \"systemctl status blood-source-worker\"." } }
             } else if now > std.num.max(began, Crew.service_at()) + PATIENCE_MS * 1_000_000 {
-                let tries = tries_of(place_of(l, name))
-                if !own.with_mutex({ mut o => start_own(mut o, starter, tries, now) }) {
-                    if step_here(l, name) is .Some(e) { return e }
-                    continue
-                }
+                let tries = tries_of(l, name)
+                if !own.with_mutex({ mut o => start_own(mut o, starter, tries, now) }) { return .Nobody { reason: "A worker that the server starts ends at once, again and again. The log says why." } }
             }
             bs.store.Bell.wait(bs.store.NEW_RESULTS, seen, if claimed_at == now { GLANCE_MS } else { LOOK_MS })
         }
@@ -171,31 +158,34 @@ priv fn drop_own(move o: std.sync.Shared<std.sync.Mutex<Own>>) { std.sync.Shared
 
 priv fn stop_shared(own: std.sync.Shared<std.sync.Mutex<Own>>) needs { bs.vcs.Sys, std.sys.Clock } { own.with_mutex({ mut o => stop_own(mut o) }) }
 
-/// Forgets a child that has ended.
+/// Forgets a child that has ended. One that ended by itself, with nothing to do, has done nothing wrong.
 priv fn bury(mut o: Own) needs { bs.vcs.Sys } {
-    if o.pid > 0 && bs.vcs.Sys.has_ended(o.pid) != 0 {
-        let _ = bs.vcs.Sys.end(o.pid)
-        o.pid = 0
-    }
+    if o.pid <= 0 || bs.vcs.Sys.has_ended(o.pid) == 0 { return }
+    o.was_cut = bs.vcs.Sys.end(o.pid) != 0
+    o.pid = 0
+    if !o.was_cut { o.idle_ends = 0; o.next_at = 0 }
 }
 
 /// Starts a worker if none of ours is there. `false` if that does not work, again and again.
-priv fn start_own(mut o: Own, starter: Starter, tries: u64, now: u64) -> bool needs { bs.vcs.Sys, std.sys.Fs, std.sys.Process, std.Log } {
-    let had = o.pid > 0
+priv fn start_own(mut o: Own, starter: Starter, tries: u64, now: u64) -> bool needs { bs.vcs.Sys, std.sys.Fs, std.sys.Process, std.sys.Env, std.Log } {
     bury(mut o)
     if o.pid > 0 { return true }
-    if had {
+    if o.was_cut {
+        o.was_cut = false
         o.idle_ends = if tries == o.tries { o.idle_ends + 1 } else { 0 }
         o.next_at = now + (1u64 << std.num.min<u64>(o.idle_ends, 5)) * 1_000_000_000
     }
-    if o.idle_ends >= MOST_IDLE_ENDS { return false }
+    if o.idle_ends >= MOST_IDLE_ENDS {
+        o.idle_ends = MOST_IDLE_ENDS - 1
+        return false
+    }
     if now < o.next_at { return true }
     // An upgrade can have put another program there. The system still knows the one that runs.
     let same = "/proc/self/exe"
     let path = std.sys.Process.self_path() ?? same.clone()
     let (a, b): (Option<std.sys.Stat>, Option<std.sys.Stat>) = (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)), try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(same)))
     let is_same = a is .Some(x) && b is .Some(y) && x.file_id() == y.file_id()
-    let pid = bs.vcs.start_beside(if is_same { path } else { same }, starter.args, environment())
+    let pid = bs.vcs.start_beside(if is_same { path } else { same }, starter.args, environment(), true)
     if pid <= 0 {
         o.idle_ends += 1
         std.Log.log(.Error, "worker", "could not start a worker", [.Str("reason", std.sys.io_of((0 - pid).to_i32(), path).kind.message())])
@@ -207,16 +197,16 @@ priv fn start_own(mut o: Own, starter: Starter, tries: u64, now: u64) -> bool ne
     true
 }
 
-/// What this process was started with.
-priv fn environment() -> Vec<Vec<u8>> needs { std.sys.Fs } {
-    let all = std.sys.Fs.read("/proc/self/environ") ?? Vec<u8>.new()
+/// What a worker gets of the environment of the server. The rest can have secrets in it, or change what programs do.
+pub const PASSED_ON: [str; 7] = ["PATH", "LANG", "LC_ALL", "TZ", "TMPDIR", "NO_COLOR", "TERM"]
+
+priv fn environment() -> Vec<Vec<u8>> needs { std.sys.Env } {
     let out: Vec<Vec<u8>> = []
-    let at: u64 = 0
-    while at < all.len() {
-        let end = std.bytes.find_byte(all, at, all.len(), 0)
-        if end > at { out.push(all[at..end].to_vec()) }
-        at = end + 1
-    }
+    for name in PASSED_ON { if std.sys.Env.var(name) is .Some(value) {
+        let b = std.bytes.Bytes.new()
+        b.push_str("$name=$value")
+        out.push(b.into_vec())
+    } }
     out
 }
 

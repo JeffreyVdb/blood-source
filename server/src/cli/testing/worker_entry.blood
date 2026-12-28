@@ -1,0 +1,16 @@
+/// Only worker_trial calls this. Use the same worker as the command line without linking every other command into the test helper.
+namespace bs.cli
+
+pub fn trial_worker(args: Vec<str>) -> u8 needs { Machine } {
+    if args.len() < 3 || args[0] != "--data" || args[2] != "worker" { return 2 }
+    let globals = Globals { config: .None, data: .Some(args[1].clone()) }
+    let child = args.len() == 4 && args[3] == "--child"
+    let format = if args.len() == 5 && args[3] == "--log-format" { Option<str>.Some(args[4].clone()) } else { Option<str>.None }
+    let command = WorkerArguments { child, log_level: .None, log_format: format }
+    try { worker(globals, command)?.code() } catch {
+        problem => {
+            print_problem(problem)
+            problem.exit.code()
+        },
+    }
+}

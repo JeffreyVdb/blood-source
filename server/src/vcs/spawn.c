@@ -9,7 +9,9 @@
 #include <fcntl.h>
 #include <inttypes.h>
 #include <pthread.h>
+#include <sched.h>
 #include <signal.h>
+#include <stdatomic.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -19,6 +21,7 @@
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 static void close_pair(int pair[2]) {
@@ -33,9 +36,13 @@ struct plan {
     /* The most memory of its own and the most seconds of the processor, for it and for each process
      * that it starts. 0 for no limit. */
     uint64_t memory, seconds;
+    /* The most bytes of one file that it writes. 0 for no limit. */
+    uint64_t file;
     /* For /proc/self/oom_score_adj. */
     char score[16];
     size_t score_len;
+    /* Our own helpers that hide their memory adjust themselves first. */
+    int scores_itself;
 };
 
 /* Lowers a limit, never raises one that somebody else set. */
@@ -83,7 +90,8 @@ static int become(const struct plan *p) {
     /* Its number is 10 or more, so nothing was copied over it. */
     if (p->claim >= 0 && (failed = place(p->claim, 4))) return failed;
     if (chdir("/") != 0) return errno;
-    /* When memory runs out, the kernel ends this before the server. Without /proc it is as before. */
+    /* When memory runs out, the kernel ends this before the server. Without /proc it is as before. A server that hides
+     * from others of its user (see bs_worker_hide) may not do it here, and does it in start. */
     int score = open("/proc/self/oom_score_adj", O_WRONLY | O_CLOEXEC);
     if (score >= 0) {
         ssize_t wrote = write(score, p->score, p->score_len);
@@ -96,11 +104,53 @@ static int become(const struct plan *p) {
     if (p->memory && (failed = lower(RLIMIT_DATA, p->memory, p->memory))) return failed;
     /* The first signal can be told apart from others, the second one cannot be ignored. */
     if (p->seconds && (failed = lower(RLIMIT_CPU, p->seconds, p->seconds + 10))) return failed;
+    if (p->file && (failed = lower(RLIMIT_FSIZE, p->file, p->file))) return failed;
     (void)lower(RLIMIT_CORE, 0, 0);
     sigemptyset(&none);
     if (sigprocmask(SIG_SETMASK, &none, NULL) != 0) return errno;
     execve(p->argv[0], p->argv, p->envp);
     return errno;
+}
+
+static int adjust_score(const char *path, const struct plan *p) {
+    char now[16];
+    int fd = open(path, O_RDWR | O_CLOEXEC);
+    if (fd < 0) return errno;
+    int error = 0;
+    ssize_t had = read(fd, now, sizeof now);
+    if (had != (ssize_t)p->score_len + 1 || memcmp(now, p->score, p->score_len) != 0) {
+        ssize_t wrote = pwrite(fd, p->score, p->score_len, 0);
+        if (wrote != (ssize_t)p->score_len) error = wrote < 0 ? errno : EIO;
+    }
+    close(fd);
+    return error;
+}
+
+int32_t bs_vcs_has_ended(int32_t pid);
+
+/* A child of a hidden server cannot set its score while it shares the server's memory.
+ * vfork can wake the parent during execve, before /proc gives the child's files back
+ * to its user. Try again on that refusal, for at most 100 ms. */
+static void set_score_of(pid_t child, const struct plan *p) {
+    char path[48];
+    snprintf(path, sizeof path, "/proc/%d/oom_score_adj", (int)child);
+    int error = adjust_score(path, p);
+    struct timespec began, now;
+    if ((error == EACCES || error == EPERM) && clock_gettime(CLOCK_MONOTONIC, &began) == 0) {
+        for (unsigned tries = 0; error == EACCES || error == EPERM; ++tries) {
+            /* A child that hid itself and exited can keep a root-owned entry until reaped. */
+            if (bs_vcs_has_ended(child)) return;
+            if (tries == 1) sched_yield();
+            if (tries > 1) nanosleep(&(struct timespec){.tv_nsec = 50000}, NULL);
+            if (clock_gettime(CLOCK_MONOTONIC, &now) != 0 ||
+                (now.tv_sec - began.tv_sec) * 1000000000LL + now.tv_nsec - began.tv_nsec >= 100000000) break;
+            error = adjust_score(path, p);
+        }
+    }
+    if (!error || error == ESRCH || error == ENOENT) return;
+    static atomic_flag warned = ATOMIC_FLAG_INIT;
+    if (!atomic_flag_test_and_set(&warned))
+        fprintf(stderr, "blood-source: could not set the memory pressure score of a child (errno %d). The server may be killed first.\n", error);
 }
 
 /* Starts the program of a plan. The limits are set in the child, before its first instruction: set from
@@ -118,6 +168,7 @@ static int start(pid_t *pid, const struct plan *p) {
         _exit(127);
     }
     if (child < 0) failed = errno;
+    if (child > 0 && !failed && !p->scores_itself) set_score_of(child, p);
     /* The child did that before it went on, and then this is refused. But under a sanitizer vfork is fork, and
      * nobody may signal the group before it is there. */
     if (child > 0) (void)setpgid(child, child);
@@ -141,6 +192,14 @@ static void set_score(struct plan *p, int32_t wanted) {
     int score = wanted > own ? wanted : own;
     if (score > 1000) score = 1000;
     p->score_len = (size_t)snprintf(p->score, sizeof p->score, "%d", score);
+}
+
+/* Raise the score before hiding our memory. After that even our parent cannot write it. */
+void bs_vcs_raise_score(int32_t wanted) {
+    struct plan p = {0};
+    set_score(&p, wanted);
+    int error = adjust_score("/proc/self/oom_score_adj", &p);
+    if (error) fprintf(stderr, "blood-source: could not set my memory pressure score (errno %d).\n", error);
 }
 
 /* Makes every descriptor of the server one that a new program does not get. All are opened that way
@@ -191,11 +250,11 @@ static int split(const uint8_t *words, size_t len, uint64_t args, uint64_t vars,
  * the path of the program, and then `vars` variables, each ending with NUL. `ends` gets our side of
  * its input, output and errors, none of which blocks, and a descriptor that can be read once it has
  * ended, or -1 where the system has none. `keep` is above 2 and becomes descriptor 3 of the child and
- * of all that it starts, unless it is -1. So does `claim`, which is above 9 and becomes 4. `memory` is in bytes and `seconds` of the processor, each for
- * one process and 0 for no limit, and `score` goes to oom_score_adj. Returns its id, or an errno below
+ * of all that it starts, unless it is -1. So does `claim`, which is above 9 and becomes 4. `memory` is in bytes, `seconds` are
+ * of the processor and `file` is the most bytes of one file, each for one process and 0 for no limit, and `score` goes to oom_score_adj. Returns its id, or an errno below
  * zero. */
 int64_t bs_vcs_spawn(const uint8_t *words, size_t len, uint64_t args, uint64_t vars, int32_t keep, int32_t claim, uint64_t memory,
-                     uint64_t seconds, int32_t score, int32_t *ends, size_t count) {
+                     uint64_t seconds, uint64_t file, int32_t score, int32_t scores_itself, int32_t *ends, size_t count) {
     if (count != 4) return -EINVAL;
     if (claim >= 0 && claim < 10) return -EINVAL;
     char **list = NULL;
@@ -213,7 +272,7 @@ int64_t bs_vcs_spawn(const uint8_t *words, size_t len, uint64_t args, uint64_t v
     keep_descriptors_here();
     if (!failed) {
         struct plan plan = {.argv = list, .envp = list + args + 1, .in = in[0], .out = out[1], .err = err[1],
-                            .keep = keep, .claim = claim, .memory = memory, .seconds = seconds};
+                            .keep = keep, .claim = claim, .memory = memory, .seconds = seconds, .file = file, .scores_itself = scores_itself};
         set_score(&plan, score);
         failed = start(&pid, &plan);
     }
@@ -238,7 +297,7 @@ int64_t bs_vcs_spawn(const uint8_t *words, size_t len, uint64_t args, uint64_t v
 /* Starts a program that works beside the server: another process of ours, which writes to the same errors and output,
  * reads nothing, and lives on when the server is killed. `words` are as above. Returns its id, or an errno below
  * zero. */
-int64_t bs_vcs_spawn_beside(const uint8_t *words, size_t len, uint64_t args, uint64_t vars) {
+int64_t bs_vcs_spawn_beside(const uint8_t *words, size_t len, uint64_t args, uint64_t vars, int32_t worker) {
     char **list = NULL;
     int failed = split(words, len, args, vars, &list);
     if (failed) return -failed;
@@ -248,7 +307,7 @@ int64_t bs_vcs_spawn_beside(const uint8_t *words, size_t len, uint64_t args, uin
     if (in < 0) failed = errno;
     keep_descriptors_here();
     if (!failed) {
-        struct plan plan = {.argv = list, .envp = list + args + 1, .in = in, .out = 1, .err = 2, .keep = -1};
+        struct plan plan = {.argv = list, .envp = list + args + 1, .in = in, .out = 1, .err = 2, .keep = -1, .claim = -1, .scores_itself = worker};
         /* A server that is under pressure can do without it. */
         set_score(&plan, 200);
         failed = start(&pid, &plan);
@@ -383,32 +442,9 @@ static int open_below(const char *base, const char *below) {
     return dir;
 }
 
-/* Moves a file out of a directory that somebody else can write to: `words` are a directory, a path below it, the name of
- * the file and its new path, each ending with NUL. It has to be a file with no other name, since whoever has one can go on
- * writing to it. Returns 0, or an errno: ELOOP if it is no file, has several names or a link leads there, and EXDEV
- * if the new path is on another file system. */
-int32_t bs_vcs_take(const uint8_t *words, size_t len) {
-    size_t at = 0;
-    const char *base = next_word(words, len, &at), *below = next_word(words, len, &at), *name = next_word(words, len, &at), *to = next_word(words, len, &at);
-    if (!to || !*name || strchr(name, '/')) return EINVAL;
-    int dir = open_below(base, below);
-    if (dir < 0) return errno == ENOTDIR ? ELOOP : errno;
-    struct stat st;
-    int why = 0;
-    if (fstatat(dir, name, &st, AT_SYMLINK_NOFOLLOW) != 0) why = errno;
-    else if (!S_ISREG(st.st_mode)) why = ELOOP;
-    else if (st.st_nlink != 1) why = ELOOP;
-    else if (renameat(dir, name, AT_FDCWD, to) != 0) why = errno;
-    /* It can have been exchanged in between. What it is now, nobody else can change. */
-    else if (lstat(to, &st) != 0) why = errno;
-    else if (!S_ISREG(st.st_mode)) why = ELOOP;
-    else if (st.st_nlink != 1) why = ELOOP;
-    close(dir);
-    return why;
-}
-
-/* Opens such a file to read it, for a copy. `words` are the first three of bs_vcs_take. Returns the descriptor, or an
- * errno below zero. */
+/* Opens a file in a directory that somebody else can write to, to read it. `words` are a directory, a path below it and
+ * the name of the file, each ending with NUL. Returns the descriptor, or an errno below zero: ELOOP if it is no file, or if
+ * a link leads there. */
 int32_t bs_vcs_open_below(const uint8_t *words, size_t len) {
     size_t at = 0;
     const char *base = next_word(words, len, &at), *below = next_word(words, len, &at), *name = next_word(words, len, &at);

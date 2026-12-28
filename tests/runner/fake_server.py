@@ -320,7 +320,7 @@ class FakeServer:
                 return 204, None
             if claim in self.claims:
                 job = self.claims[claim]
-                if job.starts or job.end is not None:
+                if job.starts:
                     return self.no(409, "job-done")
                 # Another token, and the first one stops working.
                 job.token = job.given["token"] = new_token()
@@ -383,50 +383,6 @@ class FakeServer:
 # So a program in the network of rootless Podman passes connections on, through a socket on the disk.
 
 FORWARD = "10.213.77.1"
-
-
-class Registry:
-    """Images as a registry has them: those in the directory of an OCI image, under every name that somebody asks for."""
-
-    def __init__(self, image):
-        blobs = Path(image) / "blobs"
-        first = json.loads((Path(image) / "index.json").read_text())["manifests"][0]
-        self.asked = []
-        owner = self
-
-        class Handler(BaseHTTPRequestHandler):
-            protocol_version = "HTTP/1.1"
-
-            def log_message(self, *_):
-                pass
-
-            def do_GET(self):
-                owner.asked.append(self.path)
-                parts = self.path.split("/")
-                kind, wanted = parts[-2], parts[-1]
-                is_manifest = kind == "manifests"
-                digest = first["digest"] if is_manifest and ":" not in wanted else wanted
-                file = blobs / digest.replace(":", "/")
-                known = kind in ("manifests", "blobs") and re.fullmatch(r"sha256:[0-9a-f]{64}", digest) and file.is_file()
-                body = file.read_bytes() if known else b"{}"
-                self.send_response(200 if known or self.path == "/v2/" else 404)
-                self.send_header("Content-Type", first["mediaType"] if is_manifest else "application/octet-stream")
-                self.send_header("Content-Length", str(len(body)))
-                if known:
-                    self.send_header("Docker-Content-Digest", digest)
-                self.end_headers()
-                if self.command == "GET":
-                    self.wfile.write(body)
-
-            do_HEAD = do_GET
-
-        self.http = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        self.address = f"127.0.0.1:{self.http.server_port}"
-        threading.Thread(target=self.http.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
-
-    def close(self):
-        self.http.shutdown()
-        self.http.server_close()
 
 
 def pipe(one, other):

@@ -202,7 +202,6 @@ priv fn talk_shapes(call: httpd.Call, at: bs.web.At, t: bs.reviews.Talks, mut na
         if !there { all.push(Reactions { content: r.content.clone(), accounts: [name] }) }
         reactions.insert(r.line_id, all)
     }
-    let now = bs.db.now()
     // Nobody can answer or resolve what is only there to be brought back.
     let living = [c.thread for c in t.comments if c.deleted_at is .None]
     let out: Vec<Talk> = []
@@ -226,7 +225,7 @@ priv fn talk_shapes(call: httpd.Call, at: bs.web.At, t: bs.reviews.Talks, mut na
         let last = out.len() - 1
         out[last].comments.push(Said {
             id: c.id, review: c.review_id, author, body: c.body.clone(), html: html[i].clone(), version: c.version, created_at: bs.web.time_text(c.created_at),
-            edited_at: bs.web.time_or_none(c.edited_at), deleted, pending: c.is_pending, can_edit: mine && !deleted, can_delete: mine && !deleted, can_restore: mine && c.can_return(now),
+            edited_at: bs.web.time_or_none(c.edited_at), deleted, pending: c.is_pending, can_edit: mine && !deleted, can_delete: mine && !deleted, can_restore: mine && c.can_return(t.over),
             reactions: reactions.lookup(c.id) ?? [],
         })
     }

@@ -13,6 +13,4 @@ cp /tmp/phase1-data/blood-source.db /tmp/phase1-data/installation tests/ops/phas
 
 Nobody ever used this installation, so its id says nothing. Never make these files again with a newer program: they are worth something only because the old one wrote them. `tests/ops/test_update.py` fills a copy of them before it updates it.
 
-Set `BLOOD_SOURCE_PHASE1` to that program, and the test also shows that it refuses the updated database.
-
 `backup/` is a backup of these files that the same program made, with `backup DIR --data` on a copy of them. `tests/ops/test_repositories.py` verifies and restores it, because the format has a higher number since phase 2.

@@ -361,7 +361,7 @@ priv fn repository_decisions() -> Vec<(str, u16, u16, u16, u16)> {
         ("GET /pulls/{index}/brief", 200, 200, 200, 200),
         ("POST /rendered", 401, 200, 200, 200),
         ("GET /templates", 200, 200, 200, 200),
-        // The file is no form. What it answers with one is in tests/templates/run.py.
+        // The file is no form.
         ("POST /templates/filled", 401, 404, 404, 404),
         ("GET /issue_templates", 200, 200, 200, 200),
         ("GET /issue_config", 200, 200, 200, 200),

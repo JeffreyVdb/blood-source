@@ -1,9 +1,9 @@
-# The worker of Blood Source: packing repositories, and whatever else takes long, beside the server and not in it.
+# The worker of Blood Source: jobs that work with what comes from other servers, beside the server and not in it.
 # install.sh puts it into /usr/lib/systemd/system and replaces it on every upgrade. Do not change it there:
 # "systemctl edit blood-source-worker" keeps your own lines in a file beside it. docs/INSTALL.md says what each
 # part is for, and docs/BACKGROUND-WORK.md what the worker does.
 #
-# The server works without this service, too: then it starts a worker of its own, which ends with it.
+# It has a user of its own, and the server trusts nothing that it says. The server works without this service, too.
 
 [Unit]
 Description=Worker of Blood Source
@@ -17,9 +17,10 @@ StartLimitIntervalSec=0
 [Service]
 # "systemctl start" says so if the program could not even begin.
 Type=exec
-User=blood-source
-Group=blood-source
-ExecStart=/usr/bin/blood-source worker
+User=blood-source-worker
+Group=blood-source-worker
+# With --data it does not need the file with the settings, which it may not read. The rest comes from the server.
+ExecStart=/usr/bin/blood-source --data /var/lib/blood-source worker
 # It also ends by itself, without a mistake: if the program of the server is another version than its own, and if
 # it has not heard of a server for some minutes. Then it has to begin again, with the program that is there now.
 Restart=always
@@ -31,7 +32,7 @@ RestartPreventExitStatus=2
 # that the job failed, and tries again later.
 OOMPolicy=continue
 # The worker and its Gits together, of the memory of this machine. Git gets its limit from this number.
-MemoryMax=60%
+MemoryMax=25%
 # If the machine runs out of memory, the kernel ends the work before the server, whose number is 0. A Git of the
 # worker has a higher one still.
 OOMScoreAdjust=300
@@ -49,27 +50,32 @@ IOSchedulingClass=idle
 KillMode=mixed
 TimeoutStopSec=45
 
-# It writes into /var/lib/blood-source/work and nowhere else, and reads the repositories. In the place of everything
-# else there it sees an empty directory: the database, its copies, the key for secrets, and whatever else will be
-# there one day are none of its business. The unit of the server makes the two directories. As long as they are
-# missing this does not start, and systemd tries again.
+# It writes into /var/lib/blood-source/work/results and nowhere else. It reads its orders and settings in work/, and
+# those repositories that a job is about: the rights of the files say which. In the place of everything else there it sees an
+# empty directory: the database, its copies, the key for secrets, and whatever else will be there one day are none of its
+# business. The server makes these directories. As long as they are missing this does not start, and systemd tries again.
 # If "data" is another directory, install.sh adds these lines for that one at the end of this file. If you do it
 # by hand, "systemctl edit blood-source-worker" and put them there. The empty ones take away those for /var/lib,
 # and the second does so for both kinds:
 # [Service]
+# ExecStart=
+# ExecStart=/usr/bin/blood-source --data /srv/blood-source worker
 # TemporaryFileSystem=
 # TemporaryFileSystem=/srv/blood-source:ro
 # BindPaths=
-# BindPaths=/srv/blood-source/work
-# BindReadOnlyPaths=/srv/blood-source/repositories
+# BindPaths=/srv/blood-source/work/results
+# BindReadOnlyPaths=/srv/blood-source/work /srv/blood-source/repositories
 ProtectSystem=strict
 TemporaryFileSystem=/var/lib/blood-source:ro
-BindPaths=/var/lib/blood-source/work
-BindReadOnlyPaths=/var/lib/blood-source/repositories
+BindPaths=/var/lib/blood-source/work/results
+BindReadOnlyPaths=/var/lib/blood-source/work /var/lib/blood-source/repositories
+# The socket for sshd.
+InaccessiblePaths=-/run/blood-source
 ProtectHome=yes
 PrivateTmp=yes
 PrivateDevices=yes
-UMask=0077
+# What it makes can be read, and deleted, by the server, which is in its group.
+UMask=0007
 
 # It gets no rights that an ordinary user does not have, and no program it starts can get any.
 NoNewPrivileges=yes

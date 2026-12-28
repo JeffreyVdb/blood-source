@@ -10,8 +10,8 @@
 #   2. downloads a release and checks its signature and its SHA-256
 #   3. for an upgrade: makes a backup with the old program and checks it, stops the server, makes a
 #      second backup of the last changes, and keeps the old program
-#   4. installs /usr/bin/blood-source, the user blood-source, a service of systemd, and
-#      /etc/blood-source/config.toml if there is none
+#   4. installs /usr/bin/blood-source, the users blood-source and blood-source-worker, a service of
+#      systemd for each, and /etc/blood-source/config.toml if there is none
 #   5. starts the server, waits until it is ready, and says what to do next
 #
 # It never deletes data. You can run it again at any time, also after it was cut short.
@@ -33,6 +33,8 @@ SIGNED_FOR=blood-source-release
 REPOSITORY=https://github.com/JeffreyVdb/blood-source
 SOURCE=$REPOSITORY
 OWNER=blood-source
+# The user of the worker, whom the server does not trust.
+WORKER_OWNER=blood-source-worker
 PROGRAM=/usr/bin/blood-source
 STAGED=/usr/bin/.blood-source.new
 UNIT_DIR=/usr/lib/systemd/system
@@ -139,11 +141,6 @@ is_running() { systemctl is-active --quiet "${UNITS[0]}"; }
 are_running() {
     local name
     for name in "${UNITS[@]}"; do systemctl is-active --quiet "$name" || return 1; done
-}
-# Only the server. A worker goes on with what it does, for a server that comes soon.
-stop_server() {
-    systemctl stop "${UNITS[0]}"
-    ! is_running
 }
 stop_all() {
     local at name
@@ -617,11 +614,19 @@ how_to_go_back() {
 
 # --- Putting things in place ---
 
-make_user() {
-    getent passwd "$OWNER" > /dev/null && return
-    step "Creating the user $OWNER"
-    useradd --system --user-group --home-dir /var/lib/blood-source --no-create-home \
-        --shell "$(command -v nologin || echo /sbin/nologin)" "$OWNER"
+make_users() {
+    local shell
+    shell=$(command -v nologin || echo /sbin/nologin)
+    if ! getent passwd "$OWNER" > /dev/null; then
+        step "Creating the user $OWNER"
+        useradd --system --user-group --home-dir /var/lib/blood-source --no-create-home --shell "$shell" "$OWNER"
+    fi
+    if ! getent passwd "$WORKER_OWNER" > /dev/null; then
+        step "Creating the user $WORKER_OWNER"
+        useradd --system --user-group --home-dir / --no-create-home --shell "$shell" "$WORKER_OWNER"
+    fi
+    # The server gives files to the group of the worker, which only a member of it can.
+    if [[ " $(id -nG "$OWNER") " != *" $(id -gn "$WORKER_OWNER") "* ]]; then usermod -aG "$(id -gn "$WORKER_OWNER")" "$OWNER"; fi
 }
 
 make_config() {
@@ -640,10 +645,12 @@ make_config() {
     sync -- /etc/blood-source
 }
 
-# The unit of the worker names the data directory and two places in it. If that is another one, it needs them as well.
+# The unit of the worker names the data directory and places in it. If that is another one, it needs them as well.
 name_places_for_worker() {
-    local place=$DATA name=$WORKER quote='"' whole
+    local place=$DATA name=$WORKER quote='"' whole word
     if [ "$place" = /var/lib/blood-source ] || [ ! -f "$FILES/$name" ]; then return; fi
+    # In a command, a dollar begins a variable, and a colon is nothing.
+    word=${place//\\/\\\\} word=${word//%/%%} word=${word//\"/\\\"} word=${word//\$/\$\$}
     # systemd takes the quotes off, and then reads a path that ends at a colon.
     place=${place//\\/\\\\} place=${place//:/\\:} place=${place//%/%%}
     if [[ $place == *\"* ]]; then quote=\' place=${place//\"/\\\"}; fi
@@ -655,9 +662,10 @@ name_places_for_worker() {
         echo "# From install.sh, for \"data\" in $CONFIG. Every run of it writes these lines again."
         echo "[Service]"
         # The empty ones take away those for /var/lib/blood-source. The second does so for both kinds.
+        printf 'ExecStart=\nExecStart=%s --data %s worker\n' "$PROGRAM" "\"$word\""
         printf 'TemporaryFileSystem=\nTemporaryFileSystem=%s\n' "$quote$whole:ro$quote"
-        printf 'BindPaths=\nBindPaths=%s\n' "$quote$place/work$quote"
-        printf 'BindReadOnlyPaths=%s\n' "$quote$place/repositories$quote"
+        printf 'BindPaths=\nBindPaths=%s\n' "$quote$place/work/results$quote"
+        printf 'BindReadOnlyPaths=%s\n' "$quote$place/work$quote" "$quote$place/repositories$quote"
     } >> "$WORK/$name"
     mv -fT -- "$WORK/$name" "$FILES/$name"
 }
@@ -756,9 +764,9 @@ start() {
     at started
     if wait_until_ready; then
         # The server does everything without the others, too, so they are no reason to say that this failed.
-        # A worker of the version before can end in just this moment.
+        # A worker that systemd starts just now can still be waiting for its directories.
         if ! { start_installed && are_running; } && ! { sleep 1; start_installed && are_running; }; then
-            warn "The server is ready, but $(unit_names "${UNITS[@]:1}") is not running, so the server will start its own worker when there is work. Check: journalctl -u $(unit_names "${UNITS[@]:1}")"
+            warn "The server is ready, but $(unit_names "${UNITS[@]:1}") is not running. What it is for has to wait until it does. Check: journalctl -u $(unit_names "${UNITS[@]:1}")"
         fi
         return
     fi
@@ -844,7 +852,7 @@ install_or_upgrade() {
         upgrade
     else
         FRESH=yes
-        make_user
+        make_users
         at user
         make_config
         at config
@@ -867,7 +875,7 @@ install_or_upgrade() {
 # Finishes whatever an earlier run did not, and restarts only if there is a reason.
 same_version() {
     [ "$HAS_DATA" = yes ] || FRESH=yes
-    make_user
+    make_users
     make_config
     put_units
     if is_running; then
@@ -892,7 +900,7 @@ upgrade() {
         earlier=$(noted earlier)
         if [ -n "$earlier" ]; then EARLIER=$earlier; fi
     fi
-    make_user
+    make_users
     make_config
     if [ -n "$OLD_SHA" ]; then
         step "Upgrading version $OLD_VERSION to $VERSION"
@@ -922,14 +930,8 @@ upgrade() {
     step "Stopping the server"
     if [ -n "$(unit_value FragmentPath)" ]; then
         BRING_BACK=yes
-        if [ -z "$OLD_VERSION" ] || [ "$OLD_VERSION" = "$VERSION" ]; then
-            # The new server could not tell the old worker from its own.
-            stop_all || die "The server did not stop."
-        else
-            # Packing can take hours. The new server uses what the old worker has done by then, and tells it to end after
-            # its job. systemd then starts the new one.
-            stop_server || die "The server did not stop."
-        fi
+        # Also the worker: until now it may have been the same user as the server. What it was doing begins again.
+        stop_all || die "The server did not stop."
     fi
     at stopped
     if [ "$HAS_DATA" = yes ]; then
@@ -1143,7 +1145,7 @@ uninstall() {
     if [ -d "$OWN" ]; then say "  other      $OWN, with files that this script did not make"; fi
     if [ -d /etc/blood-source ]; then say "  settings   /etc/blood-source"; fi
     if [ -e /etc/systemd/system/blood-source.service ]; then say "  your unit  /etc/systemd/system/blood-source.service"; fi
-    say "  users      $OWNER, who owns the data$(! getent passwd git > /dev/null || echo ", and git")"
+    say "  users      $OWNER, who owns the data$(! getent passwd "$WORKER_OWNER" > /dev/null || echo ", $WORKER_OWNER")$(! getent passwd git > /dev/null || echo ", git")"
     say ""
     say "Installing it again finds all of that. No option of this script deletes it. If you are sure that nobody"
     say "needs it any more, look at each of these places, then delete them and the users yourself with rm and userdel."

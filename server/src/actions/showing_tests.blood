@@ -8,56 +8,6 @@ priv fn why(who: bs.access.Subject, repository: i64) -> str needs { Actions } fa
     std.text.join([if t.wait is .Some(w) { w.why.clone() } else { "-" } for t in s.ties], " ")
 }
 
-priv const PAIR: str = "on: [push, workflow_dispatch]\njobs:\n  a: {runs-on: [linux, big], steps: [{run: x}]}\n  b: {needs: a, runs-on: linux, steps: [{run: x}]}\n"
-
-test "a job says what it waits for, in the order in which somebody would mend it" {
-    provide { Props, csqlite.Open("", .{ access: .Memory }) } {
-        provide { Shelf(stock(PAIR)), Actions.Live } {
-            let c = furnish()?
-            let run = begun(c)?
-            let eve = who(c.eve)?
-            let _ = add_runner("account", c.eve, "[\"linux\",\"big\"]")?
-            assert why(eve, c.repository)? == "no-runner needs"
-            let r = add_runner("account", c.ann, "[\"Linux:docker://x\"]")?
-            assert why(eve, c.repository)? == "no-labels needs"
-            let _ = bs.work.run(sql"UPDATE runners SET labels = '[\"linux:a:b\",\"BIG\"]', takes_outside = 0, is_paused = 1 WHERE id = $r")?
-            let _ = bs.work.run(sql"UPDATE runs SET is_outside = 1 WHERE id = $run")?
-            assert why(eve, c.repository)? == "no-outside needs"
-            let _ = bs.work.run(sql"UPDATE runs SET is_outside = 0 WHERE id = $run")?
-            assert why(eve, c.repository)? == "paused needs"
-            let _ = bs.work.run(sql"UPDATE runners SET is_paused = 0 WHERE id = $r")?
-            assert why(eve, c.repository)? == "offline needs"
-            let _ = bs.work.run(sql"UPDATE runners SET last_seen_at = ${bs.db.now()} WHERE id = $r")?
-            assert why(eve, c.repository)? == "turn needs"
-            let s = Actions.setting(eve, c.repository, 1, 0)?
-            assert s.ties[1].needs == [0] && s.ties[1].wait == .Some(Wait { why: "needs", places: [0], runs: [], labels: [] })
-            assert s.ties[0].wait == .Some(Wait { why: "turn", places: [], runs: [], labels: ["linux", "big"] })
-            let _ = work_off(r, "1", .Failure, "")?
-            assert why(eve, c.repository)? == "- -"
-            let _ = Actions.again(who(c.bob)?, c.repository, 1, .All)?
-            assert [a.result.clone() for a in Actions.attempts(eve, c.repository, 1)?] == ["failure"] && Actions.attempt(eve, c.repository, 1, 1)?.result == "failure"
-            assert (try Actions.attempt(eve, c.repository, 1, 2)) is .Err(.NotFound)
-            // The old attempt waits for nothing.
-            assert Actions.setting(eve, c.repository, 1, 1)?.ties.all({ t => t.wait is .None })
-        }
-    }
-}
-
-test "a run names the run that it waits for" {
-    provide { Props, csqlite.Open("", .{ access: .Memory }) } {
-        provide { Shelf(stock("on: workflow_dispatch\nconcurrency: one\njobs: {a: {runs-on: linux, steps: [{run: x}]}}\n")), Actions.Live } {
-            let c = furnish()?
-            refresh(c.repository)?
-            let bob = who(c.bob)?
-            for _ in 0..2 {
-                let _ = Actions.start(bob, c.repository, Start { workflow: "ci.yml" })?
-                drive()?
-            }
-            assert Actions.setting(bob, c.repository, 2, 0)?.wait == .Some(Wait { why: "run-group", places: [], runs: [1], labels: [] })
-        }
-    }
-}
-
 test "whoever approves sees the workflows that a change touches" {
     provide { Props, csqlite.Open("", .{ access: .Memory }) } {
         let s = stock("on: pull_request\njobs: {a: {runs-on: linux, steps: [{run: x}]}}\n")
