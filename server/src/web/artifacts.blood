@@ -21,7 +21,7 @@ pub fn routes() -> Vec<bs.web.Route> {
 }
 
 pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
-    let at = bs.web.repository_at(call, if id == DELETE { .WriteRepository } else { .ReadRepository })?
+    let at = bs.web.repository_at(call, if id == DELETE { .WriteActions } else { .ReadActions })?
     match id {
         LIST => list(mut call, at, .None)?,
         OF_RUN => list(mut call, at, .Some(bs.web.number(call, "run")?))?,

@@ -22,6 +22,8 @@ priv fn close_log(job: i64, lines: i64) -> i64 needs { bs.logs.Logs } fails { bs
     bs.logs.Logs.complete(job, .Some(lines)) catch {
         bs.logs.Failure.Gap { want } => fail bs.work.Failure.Conflict(.LogGap { want }),
         bs.logs.Failure.Broken { reason } => fail bs.work.Failure.Git { reason },
+        // The runner tries again.
+        bs.logs.Failure.DiskFull => fail bs.work.Failure.Git { reason: "There is no room on the disk for the end of a log." },
         _ => fail bs.work.Failure.Bad(.BadJobReport),
     }
 }

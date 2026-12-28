@@ -475,7 +475,7 @@ def main(module=__name__, first=()):
     with concurrent.futures.ThreadPoolExecutor(min(len(tests), 8)) as pool:
         for job in concurrent.futures.as_completed([pool.submit(one, test) for test in tests]):
             test, result, seconds = job.result()
-            problems = [text for _, text in result.errors + result.failures]
+            problems = [text if case is test else f"{case.id()}\n{text}" for case, text in result.errors + result.failures]
             failed += bool(problems)
             word = "FAILED " if problems else "skipped" if result.skipped else "ok     "
             print(f"{word} {test.id().split('.', 1)[1]} ({seconds:.1f} s)", flush=True)

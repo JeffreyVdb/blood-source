@@ -218,9 +218,41 @@ class Exchange(Case):
                             self.assertTrue((there / "file").exists())
                     # Those that nobody uses and that cost much are refused.
                     for n, filter in enumerate(("tree:1", "tree:3", "object:type=blob", "sparse:oid=main:file", "combine:blob:none+tree:3")):
-                        said = w.git("bob", *v, "clone", "-q", f"--filter={filter}", "--no-checkout", url, w.work / f"refused-{way}{version}-{n}", ok=False).stderr
-                        self.assertIn("not supported" if "tree" not in filter or "combine" in filter else "tree filter allows max depth 0", said, filter)
+                        refused = w.git("bob", *v, "clone", "-q", f"--filter={filter}", "--no-checkout", url, w.work / f"refused-{way}{version}-{n}", ok=False)
+                        reason = "not supported" if "tree" not in filter or "combine" in filter else "tree filter allows max depth 0"
+                        self.assertGreater(refused.returncode, 0, (filter, refused.stderr))
+                        self.assertIn(reason, refused.stderr, (filter, refused.returncode))
         w.check(r)
+
+    def test_filter_refused_before_done(self):
+        """In protocol 0 Git writes 'done' separately, before it reads the answer to 'want'."""
+        w = self.world()
+        r = w.create("deep", object_format_name="sha256")["id"]
+        w.git("bob", "push", "-q", w.url("bob/deep", "bob", "http"), "main", cwd=w.make(format="sha256"))
+        head = w.refs(r)["refs/heads/main"]
+        [(key,)] = w.query("SELECT id FROM ssh_keys WHERE account_id = (SELECT id FROM accounts WHERE name = 'bob')")
+        # Take sshd's place so we can see exactly when the forced command closes each pipe.
+        command = [w.program(), "ssh", "session", "--socket", w.top / "run/ssh.sock", "--key", str(key)]
+        env = w.env("bob", SSH_ORIGINAL_COMMAND="git-upload-pack 'bob/deep'")
+        # Keep a copy of the read end so that we can check what the helper left unread.
+        reader, writer = os.pipe()
+        with (
+            os.fdopen(reader, "rb") as remaining,
+            os.fdopen(writer, "wb", buffering=0) as client,
+            subprocess.Popen(command, env=env, stdin=remaining, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as session,
+        ):
+            client.write(pkt(f"want {head} filter\n") + pkt("filter tree:3") + b"0000")
+            # Leave the whole answer in the pipe until the last write, even if Git has already exited.
+            poll = select.poll()
+            poll.register(session.stdout, select.POLLHUP)
+            if not poll.poll(30_000):
+                session.kill()
+                self.fail("no end of the answer to the filter request")
+            client.write(pkt("done\n"))
+            client.close()
+            self.assertIn(b"ERR tree filter allows max depth 0", session.stdout.read())
+            self.assertEqual(session.wait(10), 128)
+            self.assertEqual(remaining.read(), b"", "closing the input before done would kill Git with SIGPIPE")
 
     def test_submodules_with_relative_addresses(self):
         w = self.world()

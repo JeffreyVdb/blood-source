@@ -12,7 +12,7 @@ priv fn furnish(dir: str) -> bs.store.Layout needs { TestMachine } fails { bs.st
     for d in ["refs", "objects/pack"] { std.sys.Fs.make_dir_all("$bare/$d")? }
     std.sys.Fs.write("$bare/HEAD", std.bytes.of_str("ref: refs/heads/main\n"))?
     std.sys.Fs.write("$bare/config", std.bytes.of_str(bs.vcs.config_text(.Sha1)))?
-    provide { bs.store.Database(store.handle()), bs.logs.Memory.Live, bs.logs.Logs.On(l) } {
+    provide { bs.store.Database(store.handle()), bs.logs.Memory.Live, bs.ops.Spaces.Live, bs.logs.Logs.On(l) } {
         bs.repositories.add_accounts()?
         let _ = sql"INSERT INTO repositories (id, storage_key, owner_id, name, name_key, is_private, default_branch, created_at, updated_at) VALUES (1, $key, 1, 'r', 'r', 1, 'main', 1, 1)".exec()?
         let _ = sql"INSERT INTO runs (id, repository_id, number, path, name, title, content, workflow_commit, event, payload, commit_id, ref, is_outside, state, created_at)
