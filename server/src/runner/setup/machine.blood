@@ -1,0 +1,191 @@
+/// Looking at this machine, and calling its programs.
+namespace bs.runner.setup
+
+/// Runs a program that has to work, and answers what it printed.
+priv fn call(doing: str, words: Vec<str>, limit_ms: u32 = 60_000) -> str needs { bs.system.Programs } fails { Trouble } {
+    let said = bs.system.run_program(words, limit_ms, 1_048_576) ?? fail Trouble { what: "$doing: the program ${words[0]} cannot be started" }
+    if said.code != 0 { fail Trouble { what: "$doing: ${said.why()}" } }
+    said.out
+}
+
+/// Whether a program ends well. What it says does not matter.
+priv fn does(words: Vec<str>, limit_ms: u32 = 60_000) -> bool needs { bs.system.Programs } {
+    let said = bs.system.run_program(words, limit_ms, 1_048_576)
+    said is .Some(s) && s.code == 0
+}
+
+priv fn text_of(path: str) -> str needs { std.sys.Fs } { std.sys.Fs.read_text(path) ?? "" }
+priv fn is_there(path: str) -> bool needs { std.sys.Fs } { (try std.sys.Fs.lstat(path)) is .Ok(_) }
+
+priv fn trouble_of(doing: str, e: std.sys.IoError) -> Trouble {
+    Trouble { what: if e.path == "" { "$doing: ${e.kind.message()}" } else { "$doing: ${e.kind.message()} (${e.path})" } }
+}
+
+/// A line of /proc/self/status, without its name.
+priv fn status_line(name: str) -> str needs { std.sys.Fs } {
+    for line in text_of("/proc/self/status").split("\n") {
+        // slice: behind the name and the colon that it begins with.
+        if line.starts_with("$name:") { return line[name.len() + 1..line.len()].trim().clone() }
+    }
+    ""
+}
+
+pub fn is_root() -> bool needs { std.sys.Fs } {
+    let ids = std.text.split_whitespace(status_line("Uid"))
+    ids.len() == 4 && ids[1] == "0"
+}
+
+/// The number of an account and of its group, from the file: ours is always made on this machine.
+@derive(Copy, Eq, Show)
+pub struct Account { pub uid: u64, pub gid: u64 }
+
+pub fn read_account(passwd: str, name: str) -> Option<Account> {
+    for line in passwd.split("\n") {
+        let parts = line.split(":")
+        if parts.len() == 7 && parts[0] == name { return .Some(Account { uid: number_of(parts[2])?, gid: number_of(parts[3])? }) }
+    }
+    .None
+}
+
+pub fn account_of(n: Names) -> Option<Account> needs { std.sys.Fs } { read_account(text_of("/etc/passwd"), n.name) }
+
+/// The range that both files give to the account.
+pub fn range_of(n: Names) -> Option<Range> needs { std.sys.Fs } {
+    let users = [r.1 for r in read_ranges(text_of("/etc/subuid")) if r.0 == n.name]
+    let groups = [r.1 for r in read_ranges(text_of("/etc/subgid")) if r.0 == n.name]
+    for u in users { if u.count >= RANGE && groups.contains(u) { return .Some(u) } }
+    .None
+}
+
+pub fn room() -> Room needs { bs.system.Programs, std.sys.Fs } {
+    let memory: u64 = 0
+    for line in text_of("/proc/meminfo").split("\n") {
+        let words = std.text.split_whitespace(line)
+        if words.len() == 3 && words[0] == "MemTotal:" { memory = (number_of(words[1]) ?? 0) * 1024 }
+    }
+    let processors: u64 = 0
+    for line in text_of("/proc/cpuinfo").split("\n") { if line.starts_with("processor") { processors += 1 } }
+    let free: u64 = 0
+    if bs.system.run_program(["df", "--output=avail", "--block-size=1", "/var/lib"], 20_000, 4096) is .Some(said) {
+        let lines = said.out.trim().split("\n")
+        free = number_of(lines[lines.len() - 1].trim()) ?? 0
+    }
+    Room { memory, processors, free_disk: free }
+}
+
+/// A family of distributions, by how it installs packages.
+@derive(Copy, Eq, Show)
+pub enum Family { Debian, Fedora, Arch, Other }
+
+pub fn read_family(os_release: str) -> Family {
+    let words = ""
+    for line in os_release.split("\n") { if line.starts_with("ID=") || line.starts_with("ID_LIKE=") { words.push(" ${line.replace("\"", " ").replace("=", " ")} ") } }
+    if words.contains(" debian ") || words.contains(" ubuntu ") { return .Debian }
+    if words.contains(" fedora ") || words.contains(" rhel ") { return .Fedora }
+    if words.contains(" arch ") { return .Arch }
+    .Other
+}
+
+/// A program that has to be there, with the packages that bring it: Debian, Fedora, Arch.
+priv const PROGRAMS: [(str, str, str, str); 13] = [
+    ("podman", "podman", "podman", "podman"), ("nft", "nftables", "nftables", "nftables"), ("newuidmap", "uidmap", "shadow-utils", "shadow"),
+    ("newgidmap", "uidmap", "shadow-utils", "shadow"), ("useradd", "passwd", "shadow-utils", "shadow"), ("mkfs.ext4", "e2fsprogs", "e2fsprogs", "e2fsprogs"),
+    ("mount", "mount", "util-linux", "util-linux"), ("losetup", "mount", "util-linux", "util-linux"), ("nsenter", "util-linux", "util-linux", "util-linux"),
+    ("setpriv", "util-linux", "util-linux", "util-linux"), ("ip", "iproute2", "iproute", "iproute2"), ("git", "git", "git", "git"), ("systemctl", "systemd", "systemd", "systemd"),
+]
+
+/// The command that installs packages, or a sentence if we do not know this system.
+pub fn install_line(family: Family, packages: Vec<str>) -> str {
+    let all = std.text.join(packages, " ")
+    match family {
+        .Debian => "sudo apt install $all",
+        .Fedora => "sudo dnf install $all",
+        .Arch => "sudo pacman -S $all",
+        .Other => "Install these with the tools of your system: $all",
+    }
+}
+
+/// The first two numbers in a text such as `podman version 4.9.3` or `systemd 255 (255.4)`.
+pub fn read_version(text: str) -> (u64, u64) {
+    let at: u64 = 0
+    while at < text.len() && !std.text.is_ascii_digit(text.byte(at)) { at += 1 }
+    let out: [u64; 2] = [0; 2]
+    for i in 0..2u64 {
+        while at < text.len() && std.text.is_ascii_digit(text.byte(at)) && out[i] < 100_000 {
+            out[i] = out[i] * 10 + (text.byte(at) - '0').to_u64()
+            at += 1
+        }
+        if at >= text.len() || text.byte(at) != '.' { break }
+        at += 1
+    }
+    (out[0], out[1])
+}
+
+priv fn has_program(name: str) -> bool needs { std.sys.Fs } {
+    for d in ["/usr/local/sbin", "/usr/local/bin", "/usr/sbin", "/usr/bin", "/sbin", "/bin"] { if std.sys.Fs.exists("$d/$name") ?? false { return true } }
+    false
+}
+
+pub fn has_pasta() -> bool needs { std.sys.Fs } { has_program("pasta") }
+
+/// What is missing on this machine, as sentences, and the packages for it. Changes nothing.
+pub fn missing() -> (Vec<str>, Vec<str>) needs { Host } {
+    let out: Vec<str> = []
+    let packages: Vec<str> = []
+    let family = read_family(text_of("/etc/os-release"))
+    if !(std.sys.Fs.exists("/run/systemd/system") ?? false) { out.push("systemd does not run here. The runner is a service of systemd.") }
+    if !(std.sys.Fs.exists("/sys/fs/cgroup/cgroup.controllers") ?? false) { out.push("There is no cgroup v2, with which jobs are held to their limits. Start the kernel with systemd.unified_cgroup_hierarchy=1.") }
+    for (program, debian, fedora, arch) in PROGRAMS {
+        if has_program(program) { continue }
+        out.push("The program $program is missing.")
+        let p = match family { .Debian | .Other => debian, .Fedora => fedora, .Arch => arch }
+        if !packages.contains(p) { packages.push(p.clone()) }
+    }
+    if !has_pasta() && !has_program("slirp4netns") {
+        out.push("The program pasta is missing, which connects containers to the network.")
+        packages.push("passt")
+    }
+    if has_program("podman") {
+        let (major, minor) = read_version(call("Podman", ["podman", "--version"]) ?? "")
+        if major < 4 || (major == 4 && minor < 9) { out.push("Podman 4.9 or newer is needed. This is $major.$minor.") }
+        // Newer ones can do networks of containers with nftables.
+        if major < 5 && !has_program("iptables") {
+            out.push("The program iptables is missing, which Podman $major needs for the networks of containers.")
+            packages.push("iptables")
+        }
+    }
+    if has_program("systemctl") {
+        let (major, _) = read_version(call("systemd", ["systemctl", "--version"]) ?? "")
+        if major < 254 { out.push("systemd 254 or newer is needed, so that jobs go on when the service restarts. This is $major.") }
+    }
+    let most = text_of("/proc/sys/user/max_user_namespaces").trim().clone()
+    if most == "0" { out.push("User namespaces are switched off. Write user.max_user_namespaces=65536 into /etc/sysctl.d/60-containers.conf, then run: sudo sysctl --system") }
+    if text_of("/proc/sys/kernel/unprivileged_userns_clone").trim() == "0" { out.push("Only root may use user namespaces here. Write kernel.unprivileged_userns_clone=1 into /etc/sysctl.d/60-containers.conf, then run: sudo sysctl --system") }
+    if !(std.sys.Fs.exists("/dev/net/tun") ?? false) { out.push("/dev/net/tun is missing, which containers need for the network. Load it with: sudo modprobe tun") }
+    for line in text_of("/etc/nsswitch.conf").split("\n") {
+        let words = std.text.split_whitespace(line)
+        if words.len() > 1 && words[0] == "subid:" && words[1] != "files" { out.push("Subordinate ids come from a directory service here (subid: in /etc/nsswitch.conf). Setup can only use /etc/subuid and /etc/subgid.") }
+    }
+    (out, packages)
+}
+
+pub fn family() -> Family needs { std.sys.Fs } { read_family(text_of("/etc/os-release")) }
+
+/// The addresses of this machine with their interfaces, those of link-local IPv6 with a zone.
+pub fn own_addresses() -> Vec<(str, str)> needs { Sys } {
+    let raw = std.bytes.Bytes.zeroed(65_536)
+    let n = std.num.min<u64>(Sys.addresses(mut raw.slice_mut(0, 65_536)), 65_536)
+    let out: Vec<(str, str)> = []
+    for line in std.text.from_utf8_lossy(raw.view_range(0, n)).split("\n") {
+        let words = line.split(" ")
+        if words.len() == 2 { out.push((words[0].clone(), words[1].clone())) }
+    }
+    out
+}
+
+/// Reads what setup remembered. `None` if there is nothing of ours.
+pub fn read_mark(n: Names) -> Option<Wanted> needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(n.mark()) ?? return .None
+    // One that was cut short says all the same that it is ours. It is written with a rename, so this does not happen.
+    .Some((try std.json.decode<Wanted>(text)).ok() ?? Wanted {})
+}

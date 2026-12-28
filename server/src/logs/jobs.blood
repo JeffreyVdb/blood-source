@@ -1,0 +1,40 @@
+/// Which job a log belongs to, and who may read it.
+namespace bs.logs
+
+@derive(Eq, Show, sql.Row)
+pub struct Owner {
+    pub job: i64,
+    pub name: str,
+    pub attempt: i64,
+    pub is_done: bool,
+    /// Its time was over, or somebody deleted it.
+    pub is_gone: bool,
+}
+
+/// The lines of a step, as the runner reported them.
+@derive(Copy, Eq, Show, sql.Row)
+pub struct Span { pub first: i64, pub lines: i64, pub is_done: bool }
+
+/// The rows about logs.
+pub service Records {
+    /// The job, if it is one of this repository. `attempt` asks for the same job in another attempt of its run.
+    fn owner(who: bs.access.Subject, repository: i64, job: i64, attempt: Option<i64>) -> Owner fails { bs.work.Failure };
+    fn step(job: i64, number: i64) -> Option<Span> fails { bs.work.Failure };
+    /// Whether the runner has to stop this job.
+    fn is_cancelled(job: i64) -> bool fails { bs.work.Failure };
+    fn is_done(job: i64) -> bool fails { bs.work.Failure };
+}
+
+pub layer Records.Live: Records needs { sql.Db } {
+    fn owner(who: bs.access.Subject, repository: i64, job: i64, attempt: Option<i64>) -> Owner fails { bs.work.Failure } {
+        let _ = bs.work.allowed(who, repository, .ReadActions)?
+        bs.work.first<Owner>(sql"SELECT j.id AS job, j.name, j.attempt, j.state = 'done' AS is_done, j.log_gone_at IS NOT NULL AS is_gone
+            FROM jobs o JOIN jobs j ON j.run_id = o.run_id AND j.key = o.key AND j.entry = o.entry AND j.attempt = COALESCE($attempt, o.attempt)
+            WHERE o.id = $job AND o.repository_id = $repository")? ?? fail bs.work.Failure.NotFound
+    }
+    fn step(job: i64, number: i64) -> Option<Span> fails { bs.work.Failure } {
+        bs.work.first<Span>(sql"SELECT first_line AS first, lines, state = 'done' AS is_done FROM steps WHERE job_id = $job AND number = $number AND first_line IS NOT NULL")?
+    }
+    fn is_cancelled(job: i64) -> bool fails { bs.work.Failure } { bs.work.number(sql"SELECT count(*) FROM jobs WHERE id = $job AND cancel_at IS NOT NULL")? > 0 }
+    fn is_done(job: i64) -> bool fails { bs.work.Failure } { bs.work.number(sql"SELECT count(*) FROM jobs WHERE id = $job AND state = 'done'")? > 0 }
+}

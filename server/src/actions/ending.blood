@@ -16,10 +16,18 @@ priv fn tell_of_job(r: Run, j: Row, state: str, result: str) needs { sql.Db, std
         std.json.encode(ToldJob { run: r.id, number: r.number, job: j.id, place: j.place, state: state.clone(), result: result.clone() }))?
 }
 
-/// THE PLACE FOR THE LOG: `bs.logs.Logs.complete(job, lines)` belongs here, and only here. It is called before the transaction that ends a
-/// job that was running, and answers how many lines there are. `lines` is what the runner says that it sent: if some are missing this has to
-/// fail, and then the job is not over. `None` is for a job that was lost, and takes what there is. It can be called twice for the same job.
-priv fn close_log(_: i64, lines: Option<i64>) -> Option<i64> fails { bs.work.Failure } { lines }
+/// Closes the log of a job that is about to end, before the transaction that ends it, and answers how many lines there are. `lines` is what
+/// the runner says that it sent: if some are missing this fails, and then the job is not over. It can be done twice for the same job.
+priv fn close_log(job: i64, lines: i64) -> i64 needs { bs.logs.Logs } fails { bs.work.Failure } {
+    bs.logs.Logs.complete(job, .Some(lines)) catch {
+        bs.logs.Failure.Gap { want } => fail bs.work.Failure.Conflict(.LogGap { want }),
+        bs.logs.Failure.Broken { reason } => fail bs.work.Failure.Git { reason },
+        _ => fail bs.work.Failure.Bad(.BadJobReport),
+    }
+}
+
+/// Closes the log of a job that was lost, with the lines that it has. A log that cannot be read must not keep the job running for ever.
+priv fn close_what_is_there(job: i64) -> Option<i64> needs { bs.logs.Logs } { (try bs.logs.Logs.complete(job, .None)).ok() }
 
 priv const TOO_MUCH_GIVEN: str = "The outputs of this run are more than 4 MiB together."
 

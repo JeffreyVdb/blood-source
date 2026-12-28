@@ -1,0 +1,43 @@
+/// Where the files of jobs are: under numbers of the database, never under a name from outside.
+namespace bs.store
+
+/// So many files at most are in one directory.
+priv const SHELF: i64 = 1000
+
+/// The log of a job.
+pub fn Layout.log(l: Layout, job: i64) -> str requires job > 0 { "${l.logs}/${job / SHELF}/$job.log" }
+
+/// An artifact that is whole.
+pub fn Layout.artifact(l: Layout, id: i64) -> str requires id > 0 { "${l.artifacts}/${id / SHELF}/$id" }
+
+/// What came of an artifact so far. No backup has it.
+pub fn Layout.unfinished(l: Layout, id: i64) -> str requires id > 0 { "${l.artifacts}/$UNFINISHED/$id" }
+
+/// The directory for artifacts that are being sent. No shelf has this name.
+pub const UNFINISHED: str = "unfinished"
+
+/// The number that a file on a shelf has: `<number>` and `ending`, on the shelf where it belongs.
+pub fn number_on_shelf(shelf: str, name: str, ending: str) -> Option<i64> {
+    if !name.ends_with(ending) { return .None }
+    // slice: it ends with that.
+    let text = name[0..name.len() - ending.len()]
+    let id = std.num.parse_i64(text) ?? return .None
+    if id > 0 && "$id" == text && "${id / SHELF}" == shelf { .Some(id) } else { .None }
+}
+
+/// Makes the directory `path` below `top` if it is missing, with those in between. Everything about them is on
+/// disk afterwards, also if somebody else made them a moment ago and has not come to that yet. `top` exists.
+pub fn need_shelf(top: str, path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if path == top { return }
+    let above = std.path.parent(path) ?? top
+    need_shelf(top, above)?
+    match try std.sys.Fs.create_dir_mode(path, PRIVATE) {
+        .Ok(_) => (),
+        .Err(e) => if !(e.kind is .Exists) { fail e },
+    }
+    if !(std.sys.Fs.stat(path)?.kind is .Dir) { fail std.sys.io(.NotDir, path) }
+    sync_dir(above)?
+}
+
+/// Brings the entries of a directory to the disk.
+pub fn sync_shelf(path: str) needs { std.sys.Fs } fails { std.sys.IoError } { sync_dir(path)? }

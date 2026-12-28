@@ -1,0 +1,93 @@
+/// What is over: artifacts, logs, and files that no row needs any more.
+namespace bs.artifacts
+
+/// An artifact that is not ready after this long never will be: no job runs so long.
+priv const UNFINISHED_MS: i64 = bs.db.DAY
+/// So many at once, so that nobody else waits long for the database.
+priv const AT_ONCE: i64 = 500
+
+@derive(sql.Row)
+priv struct Doomed { kind: str, subject: i64 }
+
+priv fn clean_all(l: bs.store.Layout, rules: Rules) -> Cleaned needs { sql.Db, std.sys.Fs, std.sys.Clock, Turns, bs.logs.Logs } fails { Failure } {
+    let out = Cleaned {}
+    let now = bs.db.now()
+    let _ = run(sql"DELETE FROM artifact_addresses WHERE expires_at <= $now")?
+    // Triggers write down whose files have to go.
+    let begun = now - UNFINISHED_MS
+    let _ = all_of({ most => run(sql"DELETE FROM artifacts WHERE id IN (SELECT a.id FROM artifacts a JOIN jobs j ON j.id = a.job_id
+        WHERE a.state IN ('open', 'stored') AND a.created_at <= $begun AND j.state <> 'running' LIMIT $most)")? })?
+    out.artifacts = all_of({ most => run(sql"UPDATE artifacts SET state = 'gone', gone_at = $now WHERE id IN (SELECT id FROM artifacts WHERE state = 'ready' AND expires_at <= $now LIMIT $most)")? })?
+    let old = now - std.num.clamp(rules.log_days, 1, 36_500) * bs.db.DAY
+    out.logs = all_of({ most => run(sql"UPDATE jobs SET log_gone_at = $now WHERE id IN (SELECT id FROM jobs WHERE state = 'done' AND finished_at <= $old AND log_gone_at IS NULL LIMIT $most)")? })?
+    for d in rows<Doomed>(sql"SELECT kind, subject FROM job_file_removals ORDER BY created_at, kind, subject")? {
+        match try remove_files(l, d) {
+            .Ok(.Gone) => (),
+            .Ok(.InUse) => { out.waiting += 1 },
+            .Err(.Broken { reason }) => if out.problems.len() < 10 { out.problems.push(reason.clone()) },
+            .Err(e) => fail e,
+        }
+    }
+    clear_unfinished(l) catch {
+        Failure.Broken { reason } => { out.problems.push(reason.clone()) },
+        e => fail e,
+    }
+    out
+}
+
+/// Deletes the blocks of artifacts that are joined or given up: a server that was killed could not do it. No backup has these.
+priv fn clear_unfinished(l: bs.store.Layout) needs { sql.Db, std.sys.Fs, Turns } fails { Failure } {
+    let top = "${l.artifacts}/${bs.store.UNFINISHED}"
+    let there = std.sys.Fs.exists(top) catch { e => fail from_disk("look for unfinished artifacts", e) }
+    if !there { return }
+    let found = std.sys.Fs.list(top) catch { e => fail from_disk("look for unfinished artifacts", e) }
+    for entry in found {
+        let id = std.num.parse_i64(entry.name) ?? continue
+        if id <= 0 || "$id" != entry.name { continue }
+        Turns.enter(id)
+        defer Turns.leave(id)
+        if number(sql"SELECT count(*) FROM artifacts WHERE id = $id AND state = 'open'")? > 0 { continue }
+        std.sys.Fs.remove_tree(l.unfinished(id)) catch { e => fail from_disk("delete the blocks of an artifact", e) }
+    }
+}
+
+priv fn all_of(step: i64 -> i64 fails E) -> i64 fails { E } {
+    let sum: i64 = 0
+    loop {
+        let n = step(AT_ONCE)?
+        sum += n
+        if n < AT_ONCE { return sum }
+    }
+}
+
+/// Deletes the files that a row of removals names, and then that row.
+priv fn remove_files(l: bs.store.Layout, d: Doomed) -> bs.repositories.Removal needs { sql.Db, std.sys.Fs, Turns, bs.logs.Logs } fails { Failure } {
+    let id = d.subject
+    // Never what a row still needs, whatever the table says.
+    let needed = if d.kind == "log" { sql"SELECT count(*) FROM jobs WHERE id = $id AND log_gone_at IS NULL" } else { sql"SELECT count(*) FROM artifacts WHERE id = $id AND state <> 'gone'" }
+    if id <= 0 || number(needed)? > 0 { fail Failure.Broken { reason: "The table of removals names the ${d.kind} $id, which is still needed." } }
+    let done = if d.kind == "log" {
+        bs.logs.Logs.remove(id) catch { e => fail Failure.Broken { reason: "Could not delete the log of job $id: $e." } }
+    } else {
+        Turns.enter(id)
+        defer Turns.leave(id)
+        remove_artifact(l, id) catch { e => fail Failure.Broken { reason: "Could not delete the artifact $id: ${e.kind.message()} (${e.path})." } }
+    }
+    if done == .Gone { let _ = run(sql"DELETE FROM job_file_removals WHERE kind = ${d.kind} AND subject = $id")? }
+    done
+}
+
+priv fn remove_artifact(l: bs.store.Layout, id: i64) -> bs.repositories.Removal needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = bs.repositories.open_maintenance_lock(l)?
+    // Closing it gives the lock back.
+    defer std.sys.Fs.close_quiet(move fd)
+    match try std.sys.Fs.lock(fd, .ExclusiveNonBlocking) {
+        .Ok(_) => (),
+        .Err(e) => if e.kind is .WouldBlock { return .InUse } else { fail e },
+    }
+    let path = l.artifact(id)
+    match try std.sys.Fs.remove(path) { .Ok(_) => (), .Err(e) => if !(e.kind is .NotFound) { fail e } }
+    std.sys.Fs.remove_tree(l.unfinished(id))?
+    for dir in [std.path.parent(path) ?? l.artifacts, "${l.artifacts}/${bs.store.UNFINISHED}"] { if std.sys.Fs.exists(dir)? { bs.store.sync_shelf(dir)? } }
+    .Gone
+}

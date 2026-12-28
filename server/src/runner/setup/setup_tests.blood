@@ -1,0 +1,138 @@
+namespace bs.runner.setup
+
+fn names() -> Names { Names { name: "some-runner" } }
+
+test "names that are safe in paths, units and rules" {
+    for good in ["blood-source-runner", "bs-runner-test", "a1"] { assert Names.new(good) is .Some(_) }
+    for bad in ["", "A", "a b", "../x", "-a", "a/b", "a;b", "é", "a\n", "a".repeat(40)] { assert Names.new(bad) is .None }
+}
+
+test "ranges of subordinate ids are read, and bad lines left out" {
+    let text = "ann:100000:65536\n\nben:1:0\ncy:x:5\nof:18446744073709551615:2\n0:200000:10\nfoo:1:2:3"
+    assert read_ranges(text) == [("ann", Range { first: 100_000, count: 65_536 }), ("0", Range { first: 200_000, count: 10 })]
+    assert read_numbers("root:x:0:0::/:/bin/sh\nx\nann:x:1000:1000") == [0, 1000]
+}
+
+test "a free range touches nobody else's" {
+    assert free_range([], []) == .Some(Range { first: 100_000, count: RANGE })
+    assert free_range([Range { first: 100_000, count: 65_536 }], []) == .Some(Range { first: 165_536, count: RANGE })
+    // One that begins before, one that is inside, and an account.
+    assert free_range([Range { first: 0, count: 100_001 }, Range { first: 120_000, count: 1 }], [130_000]) == .Some(Range { first: 130_001, count: RANGE })
+    // All places below are taken: above what systemd uses.
+    assert free_range([Range { first: 0, count: 600_000 }], []) == .Some(Range { first: 1_879_048_192, count: RANGE })
+    assert free_range([Range { first: 1, count: 18_446_744_073_709_551_614 }], []) == .None
+}
+
+test "sizes and numbers of processors" {
+    assert [read_bytes(t) for t in ["512m", "4g", "1.5G", " 1024 ", "2t"]] == [.Some(536_870_912), .Some(4_294_967_296), .Some(1_610_612_736), .Some(1024), .Some(2_199_023_255_552)]
+    for bad in ["", "g", "-1g", "1.g", "0", "1e3", "99999999999999999999g", "1.2345g", "1..5g"] { assert read_bytes(bad) is .None }
+    assert read_parts("1.5") == .Some(1500) && read_parts("2") == .Some(2000) && read_parts("18446744073709551615") is .None
+    assert [size_text(n) for n in [536_870_912u64, 1_610_612_736, 4_294_967_296]] == ["512 MiB", "1.5 GiB", "4 GiB"]
+    assert [parts_text(n) for n in [500u64, 1000, 1250, 12_050]] == ["0.5", "1", "1.25", "12.05"]
+}
+
+test "what is usual leaves half of the machine" {
+    let room = Room { memory: 34_359_738_368, processors: 16, free_disk: 1_099_511_627_776 }
+    let w = usual(room)
+    assert (w.memory, w.processors, w.jobs, w.disk) == (17_179_869_184, 8000, 4, 64_424_509_440)
+    let small = usual(Room { memory: 4_294_967_296, processors: 2, free_disk: 20_000_000_000 })
+    assert (small.jobs, small.processors) == (1, 1000) && small.disk <= 5_000_000_000
+    assert mistakes(w, room, true).is_empty()
+    w.refuse = ["203.0.113.0/24", "2001:db8::1"]
+    assert mistakes(w, room, true).is_empty()
+    w.refuse = ["10.0.0.0/8 accept"]
+    w.memory = 68_719_476_736
+    w.processors = 0
+    w.jobs = 0
+    w.disk = 1
+    assert mistakes(w, room, true).len() == 5
+}
+
+fn fence() -> Fence { Fence { table: "some_runner", uid: 950, ids: Range { first: 100_000, count: 65_536 }, servers: [("203.0.113.5", 443), ("2a10::5", 443)] } }
+
+test "IPv4 behind NAT64, as every version of nft reads it" {
+    assert [translated(n) for n in ["10.0.0.0/8", "169.254.0.0/16", "192.168.0.0/16", "0.0.0.0/8", "203.0.113.7"]]
+        == ["64:ff9b::a00:0/104", "64:ff9b::a9fe:0/112", "64:ff9b::c0a8:0/112", "64:ff9b::0:0/104", "64:ff9b::cb00:7107/128"]
+    // What is no address must not make a rule that refuses less.
+    assert translated("1.2.3") == "64:ff9b::/96" && translated("300.1.1.1") == "64:ff9b::/96"
+}
+
+test "rules replace the table, and refuse everything but the server and name servers" {
+    let f = fence()
+    f.resolvers = ["127.0.0.53"]
+    f.refuse = ["198.41.0.0/24"]
+    let text = rules(f)
+    assert text.starts_with("table inet some_runner\ndelete table inet some_runner\ntable inet some_runner {\n")
+    let who = "meta skuid { 950, 100000-165535 }"
+    for line in [
+        "$who ip daddr 203.0.113.5 tcp dport 443 accept", "$who ip6 daddr 2a10::5 tcp dport 443 accept", "$who jump fence",
+        "ip daddr 127.0.0.53 meta l4proto { tcp, udp } th dport 53 accept", "fib daddr type { local, broadcast, anycast, multicast } reject",
+        "ip daddr 198.41.0.0/24 reject", "ip6 daddr 64:ff9b::c629:0/120 reject", "ip6 daddr != { 2000::/3, 64:ff9b::/96 } reject",
+    ] { assert text.contains("        $line\n") }
+    for n in CLOSED { assert text.contains(n) }
+    // Name resolution comes before what refuses this machine, and nothing accepts more than a port.
+    let first = text.split("fib daddr type")[0].clone()
+    assert first.contains("127.0.0.53")
+    for line in text.split("\n") { if line.ends_with(" accept") { assert line.contains("dport 53") || line.contains("dport 443") || line.contains("proto-dst 443") } }
+    assert !text.contains("oifname")
+    f.devices = ["wg0"]
+    f.routers = ["198.51.100.1", "2a10::1"]
+    let more = rules(f)
+    assert more.contains("oifname { \"wg0\" } accept") && more.contains("ip daddr 198.51.100.1 reject") && more.contains("fe80::/10, 2a10::1 }")
+}
+
+test "name servers are read without what rules cannot have" {
+    let text = "# nameserver 9.9.9.9\nnameserver 127.0.0.53\nnameserver  fe80::1%eth0 \nnameserver 127.0.0.53\nnameserver evil accept\nnameserver\noptions edns0"
+    assert read_resolvers(text) == ["127.0.0.53", "fe80::1"]
+    assert read_resolvers("nameserver 1.1.1.1\n${"nameserver 10.0.0.1\n".repeat(50)}").len() == 2
+}
+
+test "routers with public addresses, and ways that have none" {
+    let text = r#"[{"dst":"default","gateway":"192.168.1.1","dev":"eth0"},{"dst":"default","gateway":"198.41.0.1","dev":"eth1"},{"dst":"10.0.0.0/8","dev":"eth0"},
+        {"dst":"0.0.0.0/1","dev":"wg0"},{"dst":"default","dev":"bad\" } accept"},{"dst":"default","dev":"lo"},{"type":"unreachable","dst":"default","dev":"eth9"},
+        {"dst":"default","nexthops":[{"gateway":"198.41.0.2","dev":"a"},{"gateway":"nonsense","dev":"b"}]}]"#
+    assert read_routes(text) == (["198.41.0.1", "198.41.0.2"], ["wg0"])
+    for bad in ["", "{}", "[1, null, []]", "[".repeat(5000)] { assert read_routes(bad) == ([], []) }
+}
+
+test "units name what belongs to this installation only" {
+    let n = names()
+    let w = Wanted { server: "https://git.example.com", title: "a \"b\" NAME", memory: 4_294_967_296, processors: 2000, jobs: 2, disk: 6_442_450_944 }
+    let unit = unit_text(n)
+    for left in ["NAME", "SLICE", "JOBS", "LAUNCH", "GROUP=", "blood-source-runner"] { assert !unit.contains(left) || left == "GROUP=" }
+    for line in ["User=some-runner", "KillMode=process", "Slice=some_runner.slice", "Requires=some-runner-jobs.service", "CapabilityBoundingSet=CAP_SETUID CAP_SETGID", "ProtectSystem=strict", "ProtectProc=invisible", "RootDirectory=/var/lib/some-runner/root"] {
+        assert unit.contains("\n$line\n")
+    }
+    let slice = slice_text(n, w)
+    for line in ["MemoryMax=4294967296", "MemorySwapMax=0", "CPUQuota=200%", "TasksMax=9216"] { assert slice.contains("\n$line\n") }
+    assert jobs_text(n).contains("Delegate=yes") && jobs_text(n).contains("/sys/fs/cgroup/some_runner.slice/some-runner-jobs.service/launch")
+    for m in n.mounts() { assert mount_text(m).contains("Options=loop,nosuid,nodev,noatime") && mount_text(m).contains("Where=${m.directory}\n") }
+    assert containers_text(true).contains("pasta") && !containers_text(false).contains("pasta")
+}
+
+test "the settings that setup writes are those that the runner reads" {
+    let w = Wanted { server: "https://git.example.com", title: "a \"b\" NAME SLOTS", memory: 4_294_967_296, processors: 3000, jobs: 2, disk: 6_442_450_944, has_ca: true }
+    let c = bs.runner.read_config(config_text(names(), w))?
+    assert c.name == w.title && c.server == w.server && c.slots == 2 && c.directory == "/var/lib/some-runner/state/runner" && c.workspaces == "/var/lib/some-runner/home/runner"
+    assert c.ca_file == .Some("/etc/some-runner/ca.pem")
+}
+
+test "accounts, systems and versions" {
+    let passwd = "root:x:0:0:root:/root:/bin/sh\nsome-runner:x:950:940::/x:/bin/false\nann:x:1000:1000::/srv/ann:/bin/sh\nben:x:1001:1001::/:/bin/sh\nshort:x:1"
+    assert read_account(passwd, "some-runner") == .Some(Account { uid: 950, gid: 940 }) && read_account(passwd, "some") is .None && read_account(passwd, "short") is .None
+    let private = private_places(passwd, "some-runner")
+    assert private.contains("/srv/ann") && private.contains("/run/user/1000") && private.contains("/run/docker.sock") && !private.contains("/") && !private.contains("/x")
+    assert read_family("ID=ubuntu\nID_LIKE=debian\n") == .Debian && read_family("ID=\"rocky\"\nID_LIKE=\"rhel centos fedora\"") == .Fedora && read_family("ID=omarchy\nID_LIKE=arch") == .Arch && read_family("NAME=debian") == .Other
+    assert read_version("podman version 4.9.3") == (4, 9) && read_version("systemd 255 (255.4-1ubuntu8)") == (255, 0) && read_version("") == (0, 0) && read_version("9999999999999999999999") == (999_999, 0)
+}
+
+test "ports where somebody listens" {
+    let text = "  sl  local_address rem_address   st\n   0: 0100007F:1F90 00000000:0000 0A 0\n   1: 0100007F:0016 0100007F:9999 01 0\n   2: 00000000000000000000000001000000:0016 0:0 0A\n   3: x:zzzz 0:0 0A\n   4: 1:0000 0:0 0A"
+    assert read_listening(text) == [8080, 22]
+}
+
+test "accounts of the machine that a container would have" {
+    let t = Task { places: [], own: [], port: 0, sign: "", paths: [], uid: 950, first: 100_000, count: 65_536, processes: 1, memory: 1 }
+    assert foreign_ids("  0 950 1\n 1 100000 65536\n", t).is_empty()
+    for bad in ["", "0 0 4294967295", "0 0 1", "0 950 2", "0 99999 5", "0 100000 65537", "0 165535 2", "0 1000 1", "0 18446744073709551615 5", "x y z"] { assert !foreign_ids(bad, t).is_empty() }
+}

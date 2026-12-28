@@ -104,12 +104,24 @@ def basic(name, password=PASSWORD):
     return "Basic " + base64.b64encode(f"{name}:{password}".encode()).decode()
 
 
+def remove(temporary):
+    """Removes the directory of a test. A Git of a server that was just killed can still write there for a moment."""
+    end = time.monotonic() + 20
+    while True:
+        try:
+            return temporary.cleanup()
+        except OSError:
+            if time.monotonic() > end:
+                raise
+            time.sleep(0.1)
+
+
 class Case(unittest.TestCase):
     maxDiff = None
 
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(prefix="blood-source-accounts-")
-        self.addCleanup(temporary.cleanup)
+        self.addCleanup(remove, temporary)
         self.dir = Path(temporary.name).resolve()
         self.data = self.dir / "data"
 

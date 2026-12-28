@@ -1,0 +1,289 @@
+/// What a workflow may ask of a container: which image, and which of the many options of Docker.
+///
+/// Only what is named here is passed on, written anew. So an option that Podman learns tomorrow, or one that
+/// is written in an unusual way, is refused and not let through.
+namespace bs.runner
+
+/// What a workflow asked for, checked. `arguments` are complete words for Podman.
+@derive(Eq, Show)
+pub struct Wishes {
+    pub arguments: Vec<str> = [],
+    /// Variables from `--env`. They are not in `arguments`, where others on the machine could read them.
+    pub variables: Vec<(str, str)> = [],
+    /// In bytes, and in thousandths of a processor.
+    pub memory: Option<u64> = .None,
+    pub processors: Option<u64> = .None,
+    pub processes: Option<u64> = .None,
+    pub has_health_check: bool = false,
+}
+
+/// Splits a line of options as a shell does, without anything else that a shell does.
+pub fn words_of(text: str) -> Vec<str> fails { Mistaken } {
+    let out: Vec<str> = []
+    let word = std.bytes.Bytes.new()
+    let has_word = false
+    let quote: u8 = 0
+    let at: u64 = 0
+    while at < text.len() {
+        let b = text.byte(at)
+        at += 1
+        if quote == '\'' {
+            if b == '\'' { quote = 0 } else { word.push_bytes([b]) }
+        } else if b == '\\' && at < text.len() {
+            word.push_bytes([text.byte(at)])
+            has_word = true
+            at += 1
+        } else if quote == '"' {
+            if b == '"' { quote = 0 } else { word.push_bytes([b]) }
+        } else if b == '\'' || b == '"' {
+            quote = b
+            has_word = true
+        } else if b == ' ' || b == '\t' || b == '\n' || b == '\r' {
+            if has_word { out.push(std.text.from_utf8_lossy(word)) }
+            word.clear()
+            has_word = false
+        } else {
+            word.push_bytes([b])
+            has_word = true
+        }
+    }
+    if quote != 0 { fail Mistaken { what: "A quote in the options is not closed." } }
+    if has_word { out.push(std.text.from_utf8_lossy(word)) }
+    out
+}
+
+/// Short options, and those that take no value.
+priv const SHORT: [(str, str); 5] = [("-m", "--memory"), ("-u", "--user"), ("-h", "--hostname"), ("-e", "--env"), ("-w", "--workdir")]
+
+/// Checks the `options:` of a container.
+pub fn read_options(text: str) -> Wishes fails { Mistaken } {
+    let out = Wishes {}
+    let words = words_of(text)?
+    let at: u64 = 0
+    while at < words.len() {
+        let word = words[at].clone()
+        at += 1
+        let equals = word.find("=") ?? word.len()
+        // slice: at an equals sign, or at the end.
+        let name = word[0..equals].clone()
+        for (short, long) in SHORT { if name == short { name = long.clone() } }
+        if name == "--init" || name == "--read-only" || name == "--no-healthcheck" {
+            if equals < word.len() { fail Mistaken { what: "The option $name takes no value." } }
+            out.arguments.push(name.clone())
+            continue
+        }
+        if !is_known(name) { fail refused_option(name) }
+        let value = if equals < word.len() {
+            word[equals + 1..word.len()].clone()
+        } else {
+            let next = words.get_cloned(at) ?? fail Mistaken { what: "The option $name needs a value." }
+            at += 1
+            next
+        }
+        if value == "" || value.contains("\u{0}") { fail Mistaken { what: "The option $name needs a value." } }
+        add_option(mut out, name, value)?
+    }
+    out
+}
+
+priv fn is_known(name: str) -> bool {
+    let all: Vec<str> = ["--health-cmd", "--health-interval", "--health-timeout", "--health-start-period", "--health-retries", "--memory", "--cpus",
+        "--pids-limit", "--shm-size", "--ulimit", "--user", "--hostname", "--env", "--workdir", "--tmpfs", "--add-host"]
+    all.contains(name)
+}
+
+/// Why an option is not passed on, for those that people often have in their workflows.
+priv fn refused_option(name: str) -> Mistaken {
+    let why = match name {
+        "--privileged" | "--cap-add" | "--cap-drop" | "--security-opt" | "--userns" | "--pid" | "--ipc" | "--uts" | "--cgroupns" | "--cgroup-parent" | "--device" | "--gpus" =>
+            "it would give the job more of the machine than its own container",
+        "--volume" | "-v" | "--mount" | "--volumes-from" => "directories of the machine are not for jobs. Name a volume under \"volumes:\"",
+        "--network" | "--net" | "--network-alias" => "each job has a network of its own, and services are found under their name",
+        "--publish" | "-p" | "--publish-all" | "-P" | "--expose" => "name ports under \"ports:\"",
+        "--name" => "the runner names its containers itself. Services are found under the name they have in the workflow",
+        "--entrypoint" | "--restart" | "--rm" | "--detach" | "-d" => "the runner decides when a container starts and ends",
+        _ => "it is not one of those that are allowed",
+    }
+    Mistaken { what: "The option ${bs.system.quoted(name)} cannot be used: $why. docs/RUNNERS.md lists what can." }
+}
+
+priv fn add_option(mut out: Wishes, name: str, value: str) fails { Mistaken } {
+    let wrong = Mistaken { what: "${bs.system.quoted(value)} is no value for the option $name." }
+    match name {
+        "--memory" => { out.memory = .Some(read_size(value) ?? fail wrong) },
+        "--cpus" => { out.processors = .Some(read_thousandths(value) ?? fail wrong) },
+        "--pids-limit" => {
+            let n = std.num.parse_u64(value) ?? fail wrong
+            if n == 0 { fail wrong }
+            out.processes = .Some(n)
+        },
+        "--shm-size" => out.arguments.push("$name=${read_size(value) ?? fail wrong}"),
+        "--env" => {
+            let equals = value.find("=") ?? fail Mistaken { what: "The option --env needs a name and a value, such as --env NAME=value." }
+            // slice: around an equals sign that was found.
+            out.variables.push((value[0..equals].clone(), value[equals + 1..value.len()].clone()))
+        },
+        "--health-cmd" => {
+            out.has_health_check = true
+            out.arguments.push("$name=$value")
+        },
+        "--health-interval" | "--health-timeout" | "--health-start-period" => {
+            if !is_duration(value) { fail wrong }
+            out.arguments.push("$name=$value")
+        },
+        "--health-retries" => out.arguments.push("$name=${std.num.parse_u64(value) ?? fail wrong}"),
+        "--user" => {
+            if !only(value, ":._-") { fail wrong }
+            out.arguments.push("$name=$value")
+        },
+        "--hostname" => {
+            if !only(value, ".-") || value.len() > 63 { fail wrong }
+            out.arguments.push("$name=$value")
+        },
+        "--ulimit" => {
+            if !only(value, "=:") || !value.contains("=") { fail wrong }
+            out.arguments.push("$name=$value")
+        },
+        "--workdir" => {
+            if !is_inside_path(value) { fail wrong }
+            out.arguments.push("$name=$value")
+        },
+        "--tmpfs" => {
+            let colon = value.find(":") ?? value.len()
+            // slice: at a colon, or at the end.
+            if !is_inside_path(value[0..colon].clone()) || !only(value[colon..value.len()].clone(), ":,=") { fail wrong }
+            out.arguments.push("$name=$value")
+        },
+        "--add-host" => {
+            // host-gateway would be the machine itself.
+            let colon = value.find(":") ?? fail wrong
+            if !only(value, ":.-") || std.text.ascii_lower_str(value).contains("host-gateway") || colon == 0 { fail wrong }
+            out.arguments.push("$name=$value")
+        },
+        _ => fail refused_option(name),
+    }
+}
+
+/// Whether `text` has only letters, digits and what is in `more`, and does not begin like an option.
+priv fn only(text: str, more: str) -> bool {
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if !std.text.is_ascii_alnum(b) && std.bytes.find_byte(more, 0, more.len(), b) == more.len() { return false }
+    }
+    !text.starts_with("-")
+}
+
+/// An absolute path in a container, which cannot be read as anything else and leads to nothing of the runner.
+pub fn is_inside_path(path: str) -> bool {
+    if !path.starts_with("/") || path == "/" || !only(path, "/._-+@") { return false }
+    for part in path.split("/") { if part == ".." || part == "." { return false } }
+    for ours in [IN_WORK, IN_RUNNER, "/proc", "/sys", "/dev"] { if path == ours || path.starts_with("$ours/") { return false } }
+    true
+}
+
+/// `10s`, `1m30s`, `500ms`.
+priv fn is_duration(text: str) -> bool {
+    let digits = false
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if b >= '0' && b <= '9' { digits = true } else if b != 'h' && b != 'm' && b != 's' || i == 0 { return false }
+    }
+    digits && !(text.ends_with("0") && text.len() > 12)
+}
+
+/// A size as Docker writes it, in bytes: `512m`, `2g`, `1.5gb`, `1048576`.
+pub fn read_size(text: str) -> Option<u64> {
+    let low = std.text.ascii_lower_str(text.trim())
+    if low.ends_with("ib") { low = low[0..low.len() - 2].clone() } else if low.ends_with("b") { low = low[0..low.len() - 1].clone() }
+    let factor: u64 = if low.ends_with("k") { 1024 } else if low.ends_with("m") { 1_048_576 } else if low.ends_with("g") { 1_073_741_824 } else if low.ends_with("t") { 1_099_511_627_776 } else { 1 }
+    if factor > 1 { low = low[0..low.len() - 1].clone() }
+    let thousandths = read_thousandths(low) ?? return .None
+    let bytes = (thousandths.checked_mul(factor) ?? return .None) / 1000
+    if bytes == 0 { .None } else { .Some(bytes) }
+}
+
+/// A number with up to three places after the point, times 1000.
+priv fn read_thousandths(text: str) -> Option<u64> {
+    let point = text.find(".") ?? text.len()
+    // slice: at a point, or at the end.
+    let (whole, part) = (text[0..point].clone(), if point < text.len() { text[point + 1..text.len()].clone() } else { "" })
+    if whole == "" || whole.len() > 15 || part.len() > 3 || (point < text.len() && part == "") { return .None }
+    while part.len() < 3 { part.push("0") }
+    for i in 0..whole.len() { if whole.byte(i) < '0' || whole.byte(i) > '9' { return .None } }
+    for i in 0..part.len() { if part.byte(i) < '0' || part.byte(i) > '9' { return .None } }
+    // Fifteen digits times 1000 fit.
+    let n = (std.num.parse_u64(whole) ?? return .None) * 1000 + (std.num.parse_u64(part) ?? return .None)
+    if n == 0 { .None } else { .Some(n) }
+}
+
+/// The full name of an image, as Docker completes it: `postgres:16` is `docker.io/library/postgres:16`.
+///
+/// Podman would also take `dir:/etc`, `oci-archive:/a/file` and others, which read the disk of the machine. So
+/// whatever this answers is a name in a registry, and `docker://` goes in front of it when it is fetched.
+pub fn image_name(text: str) -> str fails { Mistaken } {
+    let name = text.trim().clone()
+    if name.starts_with("docker://") { name = name[9..name.len()].clone() }
+    let wrong = Mistaken { what: "${bs.system.quoted(text)} is not the name of an image, such as node:24 or registry.example.com/tools/build:1." }
+    if name == "" || name.len() > 512 || name.contains("//") || name.ends_with("/") || name.ends_with(":") || !only(name, "._-/:@") { fail wrong }
+    let slash = name.find("/") ?? name.len()
+    // slice: at a slash, or at the end.
+    let first = name[0..slash].clone()
+    let has_registry = slash < name.len() && (first.contains(".") || first.contains(":") || first == "localhost")
+    let path = if has_registry { name[slash + 1..name.len()].clone() } else { name.clone() }
+    let registry = if has_registry { std.text.ascii_lower_str(first) } else { "docker.io" }
+    // `dir:/etc` looks like a registry until one looks at its port.
+    let colon = registry.find(":") ?? registry.len()
+    if colon == 0 || registry.starts_with(".") || registry.contains("@") { fail wrong }
+    // slice: behind a colon that was found.
+    if colon < registry.len() && port_number(registry[colon + 1..registry.len()].clone()) is .None { fail wrong }
+    let full = if !path.contains("/") && (registry == "docker.io" || registry == "index.docker.io") { "docker.io/library/$path" } else { "$registry/$path" }
+    // The path is in small letters. A tag need not be.
+    let end = std.num.min(path.find(":") ?? path.len(), path.find("@") ?? path.len())
+    if path[0..end] != std.text.ascii_lower_str(path[0..end].clone()) { fail Mistaken { what: "The name of the image ${bs.system.quoted(text)} may not have capitals." } }
+    // Without this, `a:b` in the first part could still be read as a way to get an image.
+    for part in path[0..end].clone().split("/") { if part == "" || part.starts_with(".") || part.starts_with("-") { fail wrong } }
+    if end == path.len() { "$full:latest" } else { full }
+}
+
+/// One of `volumes:`: a name of the workflow, or none, and where it goes in the container.
+@derive(Eq, Show)
+pub struct Volume { pub name: str, pub path: str, pub read_only: bool }
+
+pub fn read_volume(text: str) -> Volume fails { Mistaken } {
+    let parts = text.trim().split(":")
+    let (name, path, mode): (str, str, str) = match parts.len() {
+        1 => ("", parts[0].clone(), ""),
+        2 => (parts[0].clone(), parts[1].clone(), ""),
+        3 => (parts[0].clone(), parts[1].clone(), parts[2].clone()),
+        _ => fail Mistaken { what: "${bs.system.quoted(text)} is no volume. Write name:/path." },
+    }
+    if name.contains("/") || name.starts_with(".") || name.starts_with("~") {
+        fail Mistaken { what: "The volume ${bs.system.quoted(text)} is a directory of the machine, which jobs cannot have. Write a name instead: name:/path." }
+    }
+    if name.len() > 64 || !only(name, "._-") || !is_inside_path(path) || (mode != "" && mode != "ro" && mode != "rw") {
+        fail Mistaken { what: "${bs.system.quoted(text)} is no volume. Write name:/path." }
+    }
+    Volume { name, path, read_only: mode == "ro" }
+}
+
+/// One of `ports:`: where the job finds it on its own `localhost`, and the port of the service.
+@derive(Eq, Show)
+pub struct Port { pub here: u16, pub there: u16, pub is_udp: bool = false }
+
+pub fn read_port(text: str) -> Port fails { Mistaken } {
+    let wrong = Mistaken { what: "${bs.system.quoted(text)} is no port. Write 5432, or 15432:5432." }
+    let slash = text.find("/") ?? text.len()
+    // slice: at a slash, or at the end.
+    let (numbers, kind) = (text[0..slash].trim().split(":"), text[slash..text.len()].trim().clone())
+    if kind != "" && kind != "/tcp" && kind != "/udp" { fail wrong }
+    // An address in front is about the machine, whose ports nobody gets.
+    if numbers.is_empty() || numbers.len() > 3 { fail wrong }
+    let there = port_number(numbers[numbers.len() - 1]) ?? fail wrong
+    let here = if numbers.len() > 1 && numbers[numbers.len() - 2] != "" { port_number(numbers[numbers.len() - 2]) ?? fail wrong } else { there }
+    Port { here, there, is_udp: kind == "/udp" }
+}
+
+priv fn port_number(text: str) -> Option<u16> {
+    let n = std.num.parse_u64(text) ?? return .None
+    if n == 0 || n > 65_535 { .None } else { .Some(n.to_u16()) }
+}

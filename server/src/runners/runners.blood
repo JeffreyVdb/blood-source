@@ -133,13 +133,15 @@ pub service Runners {
     fn change(who: bs.access.Subject, home: Home, id: i64, change: Change) -> Runner fails { bs.work.Failure };
     /// Its secret is worth nothing from then on, and its jobs are lost.
     fn remove(who: bs.access.Subject, home: Home, id: i64) fails { bs.work.Failure };
+    /// The machine itself says that it is no runner any more. Otherwise as [[remove]].
+    fn leave(r: Runner) fails { bs.work.Failure };
     /// A code with which one machine joins `home` without waiting.
     fn make_code(who: bs.access.Subject, home: Home) -> NewCode fails { bs.work.Failure };
     /// A runner that is approved before its machine called for the first time.
     fn make(who: bs.access.Subject, home: Home, name: str, description: str) -> Made fails { bs.work.Failure };
 }
 
-pub layer Runners.Live: Runners needs { sql.Db, std.sys.Clock, bs.secrets.Secrets } {
+pub layer Runners.Live: Runners needs { sql.Db, std.sys.Clock, bs.secrets.Secrets, bs.logs.Logs } {
     fn join(wish: Joining) -> Joined fails { bs.work.Failure } {
         let w = checked(wish)?
         bs.work.write({ tx => provide { sql.InTx(tx) } { join_in(w)? } })?
@@ -182,6 +184,13 @@ pub layer Runners.Live: Runners needs { sql.Db, std.sys.Clock, bs.secrets.Secret
             tell(who, home, r.id)?
         } })?
         bs.actions.runner_gone(id)?
+    }
+    fn leave(r: Runner) fails { bs.work.Failure } {
+        bs.work.write({ tx => provide { sql.InTx(tx) } {
+            let _ = bs.work.run(sql"UPDATE runners SET deleted_at = ${bs.db.now()} WHERE id = ${r.id} AND deleted_at IS NULL")?
+            note(.None, r.home(), r.id)?
+        } })?
+        bs.actions.runner_gone(r.id)?
     }
     fn make_code(who: bs.access.Subject, home: Home) -> NewCode fails { bs.work.Failure } {
         bs.work.write({ tx => provide { sql.InTx(tx) } { make_code_in(who, home)? } })?

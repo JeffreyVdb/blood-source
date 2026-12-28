@@ -66,6 +66,9 @@ priv fn error_reply(c: bs.errors.Code) -> ErrorReply {
     ErrorReply { message, url: API_HELP, code, values }
 }
 
+/// The body of an error, for who answers without [[Services]].
+pub fn error_text(c: bs.errors.Code) -> str { std.json.encode(error_reply(c)) }
+
 /// Answers for a handler that failed, or passes the failure on when it is too late for that.
 priv fn reply_failure(mut call: httpd.Call, e: httpd.Error) needs { httpd.Io } fails { httpd.Error } {
     if call.has_reply() { fail e }

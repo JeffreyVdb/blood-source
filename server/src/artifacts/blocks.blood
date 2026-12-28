@@ -1,0 +1,266 @@
+/// The files: blocks as they arrive, and the one that is made of them.
+namespace bs.artifacts
+
+priv const PRIVATE_FILE: u32 = 384 // 0600
+priv const PIECE: u64 = 1_048_576
+/// The file that the blocks are joined into, beside them. No block has this name.
+priv const WHOLE: str = "whole"
+/// Names of blocks are base64 of at most 64 bytes.
+priv const LONGEST_BLOCK_NAME: u64 = 88
+
+priv fn from_disk(doing: str, e: std.sys.IoError) -> Failure {
+    if is_full(e) { return .DiskFull }
+    .Broken { reason: "Could not $doing: ${e.kind.message()} (${e.path})." }
+}
+
+priv fn is_full(e: std.sys.IoError) -> bool {
+    match e.kind { .Other { code } => code == std.os.ENOSPC, _ => false }
+}
+
+priv fn forget_begun() needs { sql.Db } fails { Failure } {
+    write_rows<()>({ tx => provide { sql.InTx(tx) } {
+        // The files stay until the artifact is joined or given up.
+        let _ = run(sql"DELETE FROM artifact_blocks WHERE is_written = 0")?
+        let _ = run(sql"UPDATE artifacts SET reserved = 0 WHERE reserved <> 0")?
+    } })?
+}
+
+/// Fails unless the disk has room for `more` bytes, besides everything that others have begun to write. Only
+/// one transaction writes at a time, so two cannot count on the same room.
+priv fn require_room(l: bs.store.Layout, more: i64) needs { sql.Db, bs.ops.Disk } fails { Failure } {
+    let begun = number(sql"SELECT COALESCE((SELECT sum(size) FROM artifact_blocks WHERE is_written = 0), 0) + COALESCE((SELECT sum(reserved) FROM artifacts WHERE reserved > 0), 0)")?
+    let free = bs.ops.free_space(l.artifacts) catch { e => fail from_disk("look for free space", e) }
+    if free < SPARE + std.num.max(begun, 0).to_u64() + more.to_u64() { fail Failure.DiskFull }
+}
+
+@derive(sql.Row, Copy)
+priv struct Sums { repository: i64, blocks: i64, bytes: i64 }
+
+priv fn begin_block(l: bs.store.Layout, rules: Rules, secret: str, artifact: i64, name: str, size: i64) -> Upload needs {
+    sql.Db, std.sys.Fs, std.sys.Clock, bs.secrets.Secrets, bs.ops.Disk,
+} fails { Failure } {
+    if name.len() > LONGEST_BLOCK_NAME { fail Failure.Bad { why: "The name of a block is too long." } }
+    if size < 0 || size > LARGEST { fail too_large() }
+    let block = write_rows<i64>({ tx => provide { sql.InTx(tx) } {
+        if !is_open_for(secret, artifact, .Write)? { fail Failure.Closed }
+        let .Some(have) = row<Sums>(sql"SELECT repository_id AS repository, (SELECT count(*) FROM artifact_blocks WHERE artifact_id = a.id) AS blocks,
+            COALESCE((SELECT sum(size) FROM artifact_blocks WHERE artifact_id = a.id), 0) AS bytes FROM artifacts a WHERE a.id = $artifact AND a.state = 'open'")? else { fail Failure.Closed }
+        if have.blocks >= MOST_BLOCKS { fail Failure.TooMuch { why: "An artifact can have $MOST_BLOCKS blocks." } }
+        if have.bytes + size > LARGEST { fail too_large() }
+        let repository = have.repository
+        let used = number(sql"SELECT COALESCE((SELECT sum(size) FROM artifacts WHERE repository_id = $repository AND state IN ('stored', 'ready')), 0)
+            + COALESCE((SELECT sum(b.size) FROM artifact_blocks b JOIN artifacts a ON a.id = b.artifact_id WHERE a.repository_id = $repository), 0)")?
+        if used > rules.total - size {
+            fail Failure.TooMuch { why: "The artifacts of a repository can have ${bs.ops.size_text(rules.total.to_u64())} together, and this one does not fit. Delete old ones, or ask an administrator to raise actions.artifacts_mb. With a lower retention-days new ones go earlier." }
+        }
+        require_room(l, size)?
+        insert(sql"INSERT INTO artifact_blocks (artifact_id, name, size) VALUES ($artifact, $name, $size) RETURNING id")?
+    } })?
+    let dir = l.unfinished(artifact)
+    let made = move try {
+        bs.store.need_shelf(l.root, dir)?
+        std.sys.Fs.open_mode_os(std.path.OsPath.from_str("$dir/$block"), .CreateNew, PRIVATE_FILE)?
+    }
+    match move made {
+        .Ok(fd) => Upload { fd: move fd, artifact, block, size, written: 0 },
+        .Err(e) => {
+            forget_block(l, artifact, block)
+            fail from_disk("write a block of an artifact", e)
+        },
+    }
+}
+
+priv fn too_large() -> Failure { .TooMuch { why: "An artifact can have ${bs.ops.size_text(LARGEST.to_u64())} at most." } }
+
+priv fn write_piece(mut u: Upload, bytes: [u8]) needs { std.sys.Fs } fails { Failure } {
+    // More than was reserved is never written.
+    if bytes.len.to_i64() > u.size - u.written { fail Failure.Bad { why: "The block is longer than its request said." } }
+    std.sys.Fs.write_all(u.fd, bytes) catch { e => fail from_disk("write a block of an artifact", e) }
+    u.written += bytes.len.to_i64()
+}
+
+priv fn abandon_block(l: bs.store.Layout, move u: Upload) needs { sql.Db, std.sys.Fs } {
+    let Upload { fd, artifact, block, size: _, written: _ } = move u
+    std.sys.Fs.close_quiet(move fd)
+    forget_block(l, artifact, block)
+}
+
+/// Gives its room back. If this fails, the next start does it.
+priv fn forget_block(l: bs.store.Layout, artifact: i64, block: i64) needs { sql.Db, std.sys.Fs } {
+    let _ = (try std.sys.Fs.remove("${l.unfinished(artifact)}/$block")).is_ok()
+    let _ = (try run(sql"DELETE FROM artifact_blocks WHERE id = $block")).is_ok()
+}
+
+@derive(sql.Row, Copy)
+priv struct Id { id: i64 }
+
+priv fn finish_block(l: bs.store.Layout, move u: Upload) needs { sql.Db, std.sys.Fs } fails { Failure } {
+    let Upload { fd, artifact, block, size, written } = move u
+    let synced = try std.sys.Fs.sync(fd, .Stable)
+    std.sys.Fs.close_quiet(move fd)
+    let dir = l.unfinished(artifact)
+    try {
+        if written != size { fail Failure.Bad { why: "The block is shorter than its request said." } }
+        if synced is .Err(e) { fail from_disk("write a block of an artifact", e) }
+        bs.store.sync_shelf(dir) catch { e => fail from_disk("write a block of an artifact", e) }
+        let older = write_rows<Vec<Id>>({ tx => provide { sql.InTx(tx) } {
+            // It may have been given up or joined meanwhile, and then nobody wants this any more.
+            let done = run(sql"UPDATE artifact_blocks SET is_written = 1 WHERE id = $block AND EXISTS (SELECT 1 FROM artifacts a WHERE a.id = artifact_id AND a.state = 'open')")?
+            if done == 0 { fail Failure.Closed }
+            let older = rows<Id>(sql"SELECT o.id FROM artifact_blocks o JOIN artifact_blocks n ON n.id = $block WHERE o.artifact_id = n.artifact_id AND o.name = n.name AND o.is_written = 1 AND o.id <> n.id")?
+            for o in older { let _ = run(sql"DELETE FROM artifact_blocks WHERE id = ${o.id}")? }
+            older
+        } })?
+        for o in older { let _ = (try std.sys.Fs.remove("$dir/${o.id}")).is_ok() }
+    } catch {
+        e => {
+            forget_block(l, artifact, block)
+            fail e
+        },
+    }
+}
+
+@derive(sql.Row)
+priv struct Block { id: i64, name: str, size: i64 }
+
+priv fn join_blocks(l: bs.store.Layout, secret: str, artifact: i64, names: Vec<str>) needs {
+    sql.Db, std.sys.Fs, std.sys.Clock, bs.secrets.Secrets, bs.ops.Disk, Turns,
+} fails { Failure } {
+    if artifact <= 0 { fail Failure.Closed }
+    Turns.enter(artifact)
+    defer Turns.leave(artifact)
+    let wanted: Vec<Block> = []
+    let size: i64 = 0
+    // It reads and reserves in one step, so that a block that goes meanwhile is noticed.
+    let is_done = write_rows<bool>({ tx => provide { sql.InTx(tx) } {
+        if !is_open_for(secret, artifact, .Write)? { fail Failure.Closed }
+        let state = row<Sent>(sql"SELECT id, state, size, sha256 FROM artifacts WHERE id = $artifact AND state <> 'gone'")? ?? fail Failure.Closed
+        // The client did not hear the answer. Whether it is the right content, the job says at the end.
+        if state.state != "open" { return true }
+        let there: std.Map<str, u64> = std.Map.new()
+        let blocks = rows<Block>(sql"SELECT id, name, size FROM artifact_blocks WHERE artifact_id = $artifact AND is_written = 1")?
+        for i in 0..blocks.len() { there.insert(blocks[i].name.clone(), i) }
+        for name in names {
+            // Each only once, or a short list could make a file of any size.
+            let .Some(i) = there.remove(name) else { fail Failure.Bad { why: "The list names a block that is not there, or one twice." } }
+            wanted.push(blocks[i].clone())
+            size += blocks[i].size
+        }
+        // A single one gets another name, and takes no more room.
+        if wanted.len() != 1 {
+            require_room(l, size)?
+            let _ = run(sql"UPDATE artifacts SET reserved = $size WHERE id = $artifact")?
+        }
+        false
+    } })?
+    if is_done { return }
+    match try make_whole(l, artifact, [w.id for w in wanted]) {
+        .Ok(hash) => put_down(l, artifact, size, hash)?,
+        .Err(e) => {
+            let _ = (try run(sql"UPDATE artifacts SET reserved = 0 WHERE id = $artifact")).is_ok()
+            let _ = (try std.sys.Fs.remove("${l.unfinished(artifact)}/$WHOLE")).is_ok()
+            fail from_disk("join the blocks of an artifact", e)
+        },
+    }
+}
+
+/// Makes one file of the blocks in its final place, on the disk, and answers its hash.
+priv fn make_whole(l: bs.store.Layout, artifact: i64, blocks: Vec<i64>) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let dir = l.unfinished(artifact)
+    let whole = "$dir/$WHOLE"
+    // A crash may have left one.
+    match try std.sys.Fs.remove(whole) { .Ok(_) => (), .Err(e) => if !(e.kind is .NotFound) { fail e } }
+    bs.store.need_shelf(l.root, dir)?
+    let hash = std.crypto.Sha256.new()
+    if blocks.len() == 1 {
+        // It was synced when it came. The block itself stays until the row says that this is done.
+        std.sys.Fs.link_os(std.path.OsPath.from_str("$dir/${blocks[0]}"), std.path.OsPath.from_str(whole))?
+        pour(whole, mut hash, .None)?
+    } else {
+        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(whole), .CreateNew, PRIVATE_FILE)?
+        defer std.sys.Fs.close_quiet(move fd)
+        for b in blocks { pour("$dir/$b", mut hash, .Some(whole.clone()))? }
+        std.sys.Fs.sync(fd, .Stable)?
+    }
+    let place = l.artifact(artifact)
+    let shelf = std.path.parent(place) ?? l.artifacts
+    bs.store.need_shelf(l.root, shelf)?
+    std.sys.Fs.rename(whole, place)?
+    bs.store.sync_shelf(shelf)?
+    let sum = hash.finish()
+    // slice: a hash has 32 bytes.
+    sum[0..32].to_vec()
+}
+
+/// Reads a file through `hash`, and adds it to the end of `to`.
+priv fn pour(path: str, mut hash: std.crypto.Sha256, to: Option<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let piece = std.bytes.Bytes.with_capacity(PIECE)
+    let at: u64 = 0
+    if to is .Some(target) {
+        let out = std.sys.Fs.open(target, .Append)?
+        defer std.sys.Fs.close_quiet(move out)
+        loop {
+            piece.clear()
+            let n = std.sys.Fs.read_at(fd, at, PIECE, mut piece)?
+            if n == 0 { return }
+            hash.update(piece)
+            std.sys.Fs.write_all(out, piece)?
+            at += n
+        }
+    }
+    loop {
+        piece.clear()
+        let n = std.sys.Fs.read_at(fd, at, PIECE, mut piece)?
+        if n == 0 { return }
+        hash.update(piece)
+        at += n
+    }
+}
+
+/// The file is in its place. Now the row says so.
+priv fn put_down(l: bs.store.Layout, artifact: i64, size: i64, hash: Vec<u8>) needs { sql.Db, std.sys.Fs, std.sys.Clock } fails { Failure } {
+    let now = bs.db.now()
+    let is_wanted = write_rows<bool>({ tx => provide { sql.InTx(tx) } {
+        let done = run(sql"UPDATE artifacts SET state = 'stored', size = $size, sha256 = $hash, reserved = 0, finished_at = $now WHERE id = $artifact AND state = 'open'")?
+        // Somebody gave it up, and its files may have been removed before this one came.
+        if done == 0 { let _ = run(sql"INSERT OR IGNORE INTO job_file_removals (kind, subject, created_at) VALUES ('artifact', $artifact, $now)")? }
+        let _ = run(sql"DELETE FROM artifact_blocks WHERE artifact_id = $artifact")?
+        done > 0
+    } })?
+    if !is_wanted { fail Failure.Closed }
+    // What stays here goes with the next clean-up.
+    let _ = (try std.sys.Fs.remove_tree(l.unfinished(artifact))).is_ok()
+}
+
+// Reading
+
+priv fn open_file(l: bs.store.Layout, a: Artifact) -> Reading needs { std.sys.Fs } fails { Failure } {
+    if a.is_gone || a.id <= 0 { fail Failure.NotFound }
+    let path = l.artifact(a.id)
+    let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow) catch { e => fail from_disk("open an artifact", e) }
+    errdefer std.sys.Fs.close_quiet(move fd)
+    let size = std.sys.Fs.size(fd) catch { e => fail from_disk("open an artifact", e) }
+    if size != std.num.max(a.size, 0).to_u64() { fail Failure.Broken { reason: "$path has $size bytes, and it had ${a.size}." } }
+    Reading { fd: move fd, artifact: a.id, size, at: 0, hash: std.crypto.Sha256.new(), sha256: a.sha256.clone() }
+}
+
+priv fn read_piece(l: bs.store.Layout, mut r: Reading, mut into: std.bytes.Bytes, most: u64) -> u64 needs { std.sys.Fs } fails { Failure } {
+    if r.at >= r.size { return 0 }
+    let had = into.len()
+    let n = std.sys.Fs.read_at(r.fd, r.at, std.num.min(most, r.size - r.at), mut into) catch { e => fail from_disk("read an artifact", e) }
+    if n == 0 { fail Failure.Broken { reason: "${l.artifact(r.artifact)} got shorter while it was read." } }
+    r.hash.update(into.view_range(had, into.len()))
+    r.at += n
+    if r.at == r.size && std.enc.hex_str(r.hash.finish()) != std.enc.hex_str(r.sha256) {
+        into.truncate(had)
+        fail Failure.Broken { reason: "${l.artifact(r.artifact)} is damaged: its SHA-256 is not the one of the row." }
+    }
+    n
+}
+
+priv fn close_file(move r: Reading) needs { std.sys.Fs } {
+    let Reading { fd, artifact: _, size: _, at: _, hash: _, sha256: _ } = move r
+    std.sys.Fs.close_quiet(move fd)
+}

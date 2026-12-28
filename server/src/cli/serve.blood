@@ -134,7 +134,8 @@ priv fn run_server(config: bs.config.Config, starter: bs.worker.Starter) -> Exit
         bs.secrets.Secrets.Live, bs.oidc.Provider.Live(config.oidc),
         bs.vcs.Engine.Of(git), bs.vcs.Engine.Signing(signing), bs.vcs.Git, bs.repositories.Locks.Live, bs.pushes.Underway.Live, bs.maintenance.Orders.Live,
         bs.store.BellOf(store.handle()), bs.maintenance.Orders.Ringing, bs.browse.Cache.Live(config.cache.memory_mb * 1_048_576),
-        bs.browse.Answers.On(layout, bs.browse.AnswerLimits {}), bs.previews.Previews.On(layout, PREVIEWS_ON_DISK), bs.web.Large.Live, bs.setup.Door.Live, bs.runs.Waiting.Live(limits.waiting),
+        bs.browse.Answers.On(layout, bs.browse.AnswerLimits {}), bs.previews.Previews.On(layout, PREVIEWS_ON_DISK), bs.web.Large.Live, bs.setup.Door.Live,
+        bs.runs.Waiting.Live(limits.waiting - limits.waiting / 4), bs.logs.Memory.Live, bs.artifacts.Turns.Live, bs.web.Watching.Live(limits.waiting / 4),
         bs.secrets.Vault.In(layout), bs.large.Traffic.Live(upload_limits(config)), bs.hooks.Wire.Real(config.allowed_hosts), bs.worker.Crew.Live,
     } {
         try serve_all(move listener, move doors, store.handle(), address, stopper, limits, config, starter)
@@ -167,7 +168,7 @@ priv fn worker_of(loaded: bs.config.Loaded, a: ServeArguments) -> bs.worker.Star
 priv const MOST_FILES: u64 = 65_536
 priv const MOST_CONNECTIONS: u64 = 8_192
 
-/// The most requests that wait for something to happen: runners for a job.
+/// The most requests that wait for something to happen: three quarters for runners that wait for a job, and a quarter for people who follow a log.
 priv const MOST_WAITING: u64 = 32
 
 /// How the web server shares itself out. docs/ARCHITECTURE.md says why.
@@ -177,7 +178,7 @@ priv fn http_limits(config: bs.config.Config) -> httpd.Config needs { bs.link.Us
     // The other half is for repositories, pipes to Git and the database.
     let connections = std.num.clamp<u64>(bs.link.open_files(MOST_FILES) / 2, 64, MOST_CONNECTIONS)
     let costly = bs.vcs.most_streams()
-    // Runners that wait for a job get what the settings leave free, so that no setting that worked before is too high now.
+    // Whoever waits gets what the settings leave free, so that no setting that worked before is too high now.
     let taken = config.http.workers + exchanges + config.http.downloads + config.large_files.uploads + costly
     let room = std.num.min<u64>(std.u64.saturating_sub(httpd.most_workers(), taken), std.u64.saturating_sub(std.tasks.Tasks.carrier_limit(), taken + other_threads(config)))
     httpd.Config {
@@ -335,6 +336,7 @@ priv fn serve_all(
     let setup = bs.web.Setup {
         address: address.clone(), public_url: config.public_url.clone(), trusted_proxies: config.http.trusted_proxies.clone(),
         data: config.data.clone(), ssh: bs.web.SshAddress { user: config.ssh.user.clone(), host: config.ssh.host.clone(), port: config.ssh.port },
+        rules: rules_of(config),
         lfs: lfs_limits(config), attachments: attachment_limits(config),
     }
     let setup_ssh = bs.ssh.Setup { user: config.ssh.user.clone(), host: ssh_host(config), port: config.ssh.port, data: config.data.clone(), url: config.public_url.clone() }
@@ -343,7 +345,7 @@ priv fn serve_all(
     let comparing_ends = stop.token()
     let served = scope {
         let link = fork {
-            provide { bs.ssh.Keys.Real(db), bs.ssh.Sessions.Real(db, setup_ssh), bs.ssh.Hooks.Real(db, config.data), bs.admin.ToServer(db, config.public_url),
+            provide { bs.ssh.Keys.Real(db), bs.ssh.Sessions.Real(db, setup_ssh), bs.ssh.Hooks.Real(db, config.data), bs.admin.ToServer(db, bs.store.Layout.new(config.data), config.public_url),
                 bs.worker.Desk(bs.store.Layout.new(config.data), bs.build_info.VERSION.clone()) } {
                 bs.link.serve(entry)
             }
@@ -357,10 +359,20 @@ priv fn serve_all(
         let reader = fork { refer_until_halted(db, bs.store.Layout.new(config.data), config.public_url ?? "") }
         let merging = fork { merge_until_halted(db) }
         let starting = fork { start_until_halted(db, bs.store.Layout.new(config.data), setup) }
+        let searches = httpd.Stopper.new()
+        defer searches.release()
+        let desk = bs.tailnet.hand_over(searches)
+        let found = bs.tailnet.Which { name: ssh_host(config), url: (config.public_url ?? "").clone(), version: bs.build_info.VERSION }
+        let finding = fork {
+            provide { bs.tailnet.Tailscale.Named(config.runners.tailscale), bs.web.runner.FromTailnet(db, bs.store.Layout.new(config.data)) } {
+                bs.tailnet.answer_searches(config.runners.discovery, found, desk)
+            }
+        }
         let keepers = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
-        for i in 0..bs.tasks.threads(bs.tasks.known_kinds()) { keepers.push_linear(fork { keep_until_halted(i, db, bs.store.Layout.new(config.data), setup, started) }) }
+        for i in 0..bs.tasks.threads(bs.tasks.known_kinds()) { keepers.push_linear(fork { keep_until_halted(i, db, bs.store.Layout.new(config.data), setup, rules_of(config), started) }) }
         let served = provide { bs.hooks.Payloads.On(db, bs.store.Layout.new(config.data), setup), bs.web.Site(db, setup) } { try httpd.serve(move listener, stopper, limits) }
         stopper.stop()
+        searches.stop()
         stop.cancel()
         // It can go on where it was at the next start, so nobody waits for it.
         bs.vcs.Engine.halt()
@@ -378,6 +390,8 @@ priv fn serve_all(
         std.tasks.Task.join_ok(move merging)
         std.tasks.Task.join_ok(move hooks)
         std.tasks.Task.join_ok(move starting)
+        std.tasks.Task.join_ok(move finding)
+        bs.tailnet.drop_desk(move desk)
         for t in move keepers { std.tasks.Task.join_ok(move t) }
         served
     }
@@ -400,7 +414,11 @@ priv fn ssh_host(config: bs.config.Config) -> str {
 priv fn repair(db: bs.store.Handle, data: str) needs { Machine, bs.secrets.Secrets, bs.web.Shared } fails { Problem } {
     let done = provide {
         bs.store.Database(db), bs.repositories.Git.Real, bs.repositories.Storage.On(bs.store.Layout.new(data)), bs.pushes.Git.Real, bs.pushes.Pushes.Live,
+        bs.logs.Logs.On(bs.store.Layout.new(data)), bs.artifacts.Artifacts.On(bs.store.Layout.new(data), bs.artifacts.Rules {}),
     } {
+        bs.artifacts.Artifacts.recover() catch {
+            e => fail Problem { what: "What was left of artifacts that were being sent could not be cleared. ${e.message()}", next: "Correct this, then start the server again." },
+        }
         bs.tasks.begin_steps() catch {
             e => fail Problem { what: "What the last server was doing could not be looked up. ${bs.accounts.Problem.Database(e).message()}", next: "Correct this, then start the server again." },
         }
@@ -448,14 +466,20 @@ priv fn maintain_until_halted(db: bs.store.Handle, l: bs.store.Layout, starter: 
 /// What the work of tasks needs, in one place for [[begin_tasks]] and the threads.
 priv bundle TaskMachine = {
     csqlite.Sys, std.sys.Clock, std.sys.Random, std.sys.Fs, std.Log, bs.secrets.Secrets, bs.web.Shared, bs.vcs.Engine, bs.maintenance.Orders, bs.store.Bell, bs.tasks.More,
-    copenssl.Sys, bs.secrets.Vault, bs.hooks.Wire, bs.hooks.Pace, bs.large.Traffic,
+    copenssl.Sys, bs.secrets.Vault, bs.hooks.Wire, bs.hooks.Pace, bs.ops.Disk, bs.large.Traffic,
+}
+
+/// What the settings say about artifacts and logs.
+priv fn rules_of(config: bs.config.Config) -> bs.artifacts.Rules {
+    let a = config.actions
+    bs.artifacts.Rules { artifact_days: a.artifact_days.to_i64(), log_days: a.log_days.to_i64(), total: a.artifacts_mb.to_i64() * 1_048_576 }
 }
 
 /// One of the threads that do tasks.
-priv fn keep_until_halted(thread: u64, db: bs.store.Handle, l: bs.store.Layout, setup: bs.web.Setup, started: (u64, i64)) needs { TaskMachine } {
+priv fn keep_until_halted(thread: u64, db: bs.store.Handle, l: bs.store.Layout, setup: bs.web.Setup, rules: bs.artifacts.Rules, started: (u64, i64)) needs { TaskMachine } {
     provide {
         bs.store.Database(db), bs.repositories.Git.Real, bs.repositories.Storage.On(l), bs.repositories.Repositories.Live,
-        bs.pushes.Git.Real, bs.pushes.Pushes.Live, bs.accounts.Accounts.Live, bs.merges.Host.Of(setup.public_url),
+        bs.pushes.Git.Real, bs.pushes.Pushes.Live, bs.accounts.Accounts.Live, bs.merges.Host.Of(setup.public_url), bs.logs.Logs.On(l), bs.artifacts.Artifacts.On(l, rules),
         bs.hooks.Payloads.On(db, l, setup), bs.actions.Language.Real, bs.actions.Sources.InGit(db, l), bs.actions.Site.Of(setup), bs.tasks.Kinds.Live(db, l),
     } { bs.tasks.keep(thread, started) }
 }
@@ -510,10 +534,14 @@ priv fn start_until_halted(db: bs.store.Handle, l: bs.store.Layout, setup: bs.we
 /// merge requests, for starting workflows, those that do tasks, and those of the sockets.
 priv fn other_threads(config: bs.config.Config) -> u64 needs { bs.tasks.More } {
     bs.link.threads(config.ssh.sessions, config.ssh.socket is .Some(_)) + 6 + bs.tasks.threads(bs.tasks.known_kinds())
+        + if config.runners.discovery is .Off { 0 } else { DISCOVERY_THREADS }
 }
 
 /// The socket for sshd, if there is to be one. Before the store, as the port, so that a mistake in the
 /// settings does not update the database.
+/// One that waits for an address, and and the five of its web server.
+priv const DISCOVERY_THREADS: u64 = 6
+
 priv fn open_ssh(config: bs.config.Config, http_threads: u64) -> Vec<bs.link.Door> needs { Machine } fails { Problem } {
     let doors = Vec.new_linear<bs.link.Door>()
     let need = http_threads + other_threads(config)

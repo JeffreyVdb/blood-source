@@ -1,0 +1,339 @@
+/// Artifacts on a real database and a real disk.
+namespace bs.artifacts
+
+bundle TestMachine = { std.sys.Host, std.os.Libc, csqlite.Sys, bs.secrets.Secrets.Testing, bs.ops.Disk, bs.logs.Memory.Live, Turns.Live }
+
+priv const DAY: i64 = bs.db.DAY
+
+/// A clock that can be moved ahead.
+priv layer Ahead(ms: std.sync.Shared<std.sync.Atomic<u64>>): std.sys.Clock needs { std.sys.Clock } {
+    fn wall() -> std.time.Timestamp {
+        let t = std.sys.Clock.wall()
+        std.time.Timestamp { ns: t.ns + ms.with({ d => d.load(.Acquire) }).to_i64() * 1_000_000 }
+    }
+    ..
+}
+
+/// Two repositories with a run each: jobs 1 and 2 belong to the first run, 3 to the second. Job 4 is another attempt of 1.
+priv fn furnish(dir: str) -> bs.store.Layout needs { sql.Db, std.sys.Fs } fails { sql.Error, std.sys.IoError } {
+    let l = bs.store.Layout.new(dir)
+    for path in [l.root.clone(), l.tmp.clone(), l.repositories.clone(), l.logs.clone(), l.artifacts.clone()] { std.sys.Fs.make_dir_all(path)? }
+    let _ = sql.migrate(bs.store.migrations())?
+    bs.repositories.add_accounts()?
+    for r in [1i64, 2] {
+        let _ = sql"INSERT INTO repositories (id, storage_key, owner_id, name, name_key, is_private, has_actions, default_branch, created_at, updated_at)
+            VALUES ($r, '0000000000000000000000000000000' || $r, 1, 'r' || $r, 'r' || $r, 1, 1, 'main', 1, 1)".exec()?
+        let _ = sql"INSERT INTO runs (id, repository_id, number, path, name, title, content, workflow_commit, event, payload, commit_id, ref, is_outside, attempt, state, created_at)
+            VALUES ($r, $r, 7, 'a.yml', 'a', 'a', '', '', 'push', '{}', '', '', 0, 1, 'running', 1)".exec()?
+    }
+    for (id, r, attempt) in [(1i64, 1i64, 1i64), (2, 1, 1), (3, 2, 1), (4, 1, 2)] {
+        let _ = sql"INSERT INTO jobs (id, run_id, repository_id, owner_id, attempt, place, key, name, state, claim, timeout_ms)
+            VALUES ($id, $r, $r, 1, $attempt, 0, 'job' || $id, 'job', 'running', 'c' || $id, 1)".exec()?
+    }
+    l
+}
+
+priv fn job(id: i64) -> Job { Job { id, run: if id == 3 { 2 } else { 1 }, repository: if id == 3 { 2 } else { 1 }, attempt: if id == 4 { 2 } else { 1 } } }
+
+priv fn put_block(a: Address, name: str, content: str) needs { Artifacts } fails { Failure } {
+    let u = Artifacts.begin(a.secret, a.artifact, name, content.len().to_i64())?
+    let written = try Artifacts.write(mut u, std.bytes.of_str(content))
+    if written is .Err(e) {
+        Artifacts.abandon(move u)
+        fail e
+    }
+    Artifacts.finish(move u)?
+}
+
+priv fn sum(content: str) -> str { std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(content))) }
+
+/// Sends `content` as the client does, in two blocks.
+priv fn send(by: Job, name: str, content: str) -> i64 needs { Artifacts } fails { Failure } {
+    let a = Artifacts.create(by, name, ZIP, .None)?
+    let half = content.len() / 2
+    put_block(a, "AAA=", content[0..half].clone())?
+    put_block(a, "AAB=", content[half..content.len()].clone())?
+    Artifacts.join(a.secret, a.artifact, ["AAA=", "AAB="])?
+    Artifacts.finalize(by, name, content.len().to_i64(), .Some(sum(content)))?
+}
+
+priv fn content_of(a: Artifact) -> str needs { Artifacts } fails { Failure } {
+    let r = Artifacts.open(a)?
+    let out = std.bytes.Bytes.new()
+    let done: Option<Failure> = .None
+    loop {
+        match try Artifacts.read(mut r, mut out, 5) {
+            .Ok(n) => if n == 0 { break },
+            .Err(e) => { done = .Some(e); break },
+        }
+    }
+    Artifacts.close(move r)
+    if done is .Some(e) { fail e }
+    out.into_str_lossy()
+}
+
+priv fn why<T>(move r: Result<T, Failure>) -> str {
+    match move r {
+        .Ok(_) => "fine",
+        .Err(.TooMuch { .. }) => "too much",
+        .Err(.Bad { .. }) => "bad",
+        .Err(.NotFound) => "missing",
+        .Err(.Closed) => "closed",
+        .Err(.Exists) => "exists",
+        .Err(e) => "$e",
+    }
+}
+
+test "an artifact arrives in blocks, and is there once the job says so" {
+    provide { TestMachine, csqlite.Open("", .{ access: .Memory }) } {
+        let tmp = std.r#test.TempDir.with_prefix("artifacts")?
+        defer { tmp.close()? }
+        let l = furnish(tmp.join("data")?)?
+        provide { bs.logs.Logs.On(l), Artifacts.On(l, Rules {}) } {
+            let bob = bs.repositories.person(1)
+            let a = Artifacts.create(job(1), "out", ZIP, .None)?
+            // The answer was lost, and the client asks again.
+            assert Artifacts.create(job(1), "out", ZIP, .None)?.artifact == a.artifact
+            assert why(try Artifacts.create(job(2), "out", ZIP, .None)) == "exists"
+            put_block(a, "Mg==", "world")?
+            put_block(a, "MQ==", "wrong")?
+            put_block(a, "MQ==", "hello ")?
+            put_block(a, "Mw==", "never named")?
+            assert why(try Artifacts.create(job(2), "out", ZIP, .None)) == "exists"
+            assert why(try Artifacts.finalize(job(1), "out", 11, .None)) == "bad"
+            assert why(try Artifacts.join(a.secret, a.artifact, ["MQ==", "MQ=="])) == "bad" && why(try Artifacts.join(a.secret, a.artifact, ["MQ==", "NA=="])) == "bad"
+            assert Artifacts.of_run(job(2), .None, .None)?.is_empty() && Artifacts.list(bob, 1, .None, .None, bs.db.Page {})?.total == 0
+            Artifacts.join(a.secret, a.artifact, ["MQ==", "Mg=="])?
+            Artifacts.join(a.secret, a.artifact, ["MQ==", "Mg=="])?
+            assert why(try put_block(a, "MQ==", "late")) == "closed"
+            assert why(try Artifacts.finalize(job(1), "out", 10, .None)) == "bad"
+            assert why(try Artifacts.finalize(job(1), "out", 11, .Some(sum("other")))) == "bad"
+            assert Artifacts.of_run(job(2), .None, .None)?.is_empty()
+            assert Artifacts.finalize(job(1), "out", 11, .Some(sum("hello world")))? == a.artifact
+            assert Artifacts.finalize(job(1), "out", 11, .Some(sum("hello world")))? == a.artifact
+
+            let found = Artifacts.of_run(job(2), .Some("out"), .None)?
+            assert found.len() == 1 && content_of(found[0])? == "hello world"
+            assert Artifacts.named(bob, 1, 7, "out")?.id == a.artifact && found[0].file_name() == "out.zip"
+            assert std.sys.Fs.stat(l.artifact(a.artifact))?.mode.to_u32() & 63 == 0
+            // Nothing of the blocks stays, also if the server was killed before it could delete them.
+            std.sys.Fs.make_dir_all(l.unfinished(a.artifact))?
+            let _ = Artifacts.clean()?
+            assert std.sys.Fs.list("${l.artifacts}/${bs.store.UNFINISHED}")?.is_empty() && number(sql"SELECT count(*) FROM artifact_blocks")? == 0
+            assert why(try Artifacts.create(job(1), "out", ZIP, .None)) == "exists"
+            // One that was cut short is no obstacle: for the same job at once, and for others when that job is over.
+            let cut = Artifacts.create(job(1), "again", ZIP, .None)?
+            put_block(cut, "MQ==", "x")?
+            let new = Artifacts.create(job(1), "again", ZIP, .None)?
+            assert new.artifact != cut.artifact && why(try put_block(cut, "MQ==", "x")) == "closed"
+            put_block(new, "MQ==", "x")?
+            assert why(try Artifacts.create(job(2), "again", ZIP, .None)) == "exists"
+            // Without any content.
+            let empty = Artifacts.create(job(1), "empty", "text/plain", .None)?
+            Artifacts.join(empty.secret, empty.artifact, [])?
+            let _ = Artifacts.finalize(job(1), "empty", 0, .Some(sum("")))?
+            assert content_of(Artifacts.get(bob, 1, empty.artifact)?)? == ""
+        }
+    }
+}
+
+test "a job that was cancelled writes nothing any more, also at an address from before" {
+    provide { TestMachine, csqlite.Open("", .{ access: .Memory }) } {
+        let tmp = std.r#test.TempDir.with_prefix("artifacts")?
+        defer { tmp.close()? }
+        let l = furnish(tmp.join("data")?)?
+        provide { bs.logs.Logs.On(l), Artifacts.On(l, Rules {}) } {
+            let done = send(job(1), "done", "x")?
+            let sent = Artifacts.create(job(1), "sent", ZIP, .None)?
+            put_block(sent, "MQ==", "x")?
+            Artifacts.join(sent.secret, sent.artifact, ["MQ=="])?
+            let open = Artifacts.create(job(1), "open", ZIP, .None)?
+            put_block(open, "MQ==", "x")?
+            let _ = run(sql"UPDATE jobs SET cancel_at = 1 WHERE id = 1")?
+            assert why(try put_block(open, "Mg==", "y")) == "closed" && why(try Artifacts.join(open.secret, open.artifact, ["MQ=="])) == "closed"
+            assert why(try Artifacts.create(job(1), "new", ZIP, .None)) == "closed" && why(try Artifacts.finalize(job(1), "sent", 1, .None)) == "closed"
+            assert why(try Artifacts.delete_own(job(1), "done")) == "closed"
+            assert [a.id for a in Artifacts.of_run(job(2), .None, .None)?] == [done]
+        }
+    }
+}
+
+test "a job sees its own run only, and an address opens one thing" {
+    provide { TestMachine, csqlite.Open("", .{ access: .Memory }) } {
+        let tmp = std.r#test.TempDir.with_prefix("artifacts")?
+        defer { tmp.close()? }
+        let l = furnish(tmp.join("data")?)?
+        let ms = std.sync.Shared.new_atomic<u64>(0)
+        defer std.sync.Shared.release_atomic(move ms)
+        provide { Ahead(ms), bs.logs.Logs.On(l), Artifacts.On(l, Rules {}) } {
+            let first = send(job(1), "out", "first")?
+            let other = send(job(3), "out", "other")?
+            assert [a.id for a in Artifacts.of_run(job(3), .None, .None)?] == [other]
+            assert Artifacts.of_run(job(3), .None, .Some(first))?.is_empty()
+            assert why(try Artifacts.address(job(3), "missing")) == "missing"
+            // Another attempt sees what the first one left, and its own instead once there is one.
+            assert [a.id for a in Artifacts.of_run(job(4), .None, .None)?] == [first]
+            let second = send(job(4), "out", "second")?
+            assert [a.id for a in Artifacts.of_run(job(2), .None, .None)?] == [second]
+
+            let read = Artifacts.address(job(2), "out")?
+            assert read.artifact == second && content_of(Artifacts.addressed(read.secret, second)?)? == "second"
+            for (secret, id) in [(read.secret.clone(), first), (read.secret.clone(), other), ("", second), ("x".repeat(43), second)] {
+                assert why(try Artifacts.addressed(secret, id)) == "closed"
+            }
+            assert why(try begin_and_leave(read.secret, second)) == "closed"
+            let write = Artifacts.create(job(1), "more", ZIP, .None)?
+            assert why(try Artifacts.addressed(write.secret, write.artifact)) == "closed"
+            let _ = ms.with({ m => m.store(READ_MS.to_u64() + 1, .Release) })
+            assert why(try Artifacts.addressed(read.secret, second)) == "closed"
+            put_block(write, "", "x")?
+            let _ = sql"UPDATE jobs SET state = 'done', result = 'success' WHERE id = 1".exec()?
+            assert why(try put_block(write, "", "y")) == "closed" && why(try Artifacts.join(write.secret, write.artifact, [""])) == "closed"
+            assert why(try Artifacts.create(job(1), "late", ZIP, .None)) == "closed"
+
+            // People: Bob may read the first repository, and Eve may not know of it.
+            let _ = sql.exec("INSERT INTO collaborators (repository_id, account_id, permission, created_at) VALUES (1, 2, 'read', 1)", [])?
+            let (bob, eve) = (bs.repositories.person(2), bs.repositories.person(3))
+            assert Artifacts.get(bob, 1, second)?.name == "out" && why(try Artifacts.get(bob, 1, other)) == "missing"
+            assert why(try Artifacts.get(eve, 1, second)) == "missing" && why(try Artifacts.delete(eve, 1, second)) == "missing"
+            assert (try Artifacts.delete(bob, 1, second)) is .Err(.Work(.Refused(_)))
+        }
+    }
+}
+
+test "room is reserved before anything is written" {
+    provide { TestMachine, csqlite.Open("", .{ access: .Memory }) } {
+        let tmp = std.r#test.TempDir.with_prefix("artifacts")?
+        defer { tmp.close()? }
+        let l = furnish(tmp.join("data")?)?
+        provide { bs.logs.Logs.On(l), Artifacts.On(l, Rules { total: 100 }) } {
+            let _ = send(job(1), "a", "x".repeat(40))?
+            let b = Artifacts.create(job(1), "b", ZIP, .None)?
+            let half = Artifacts.begin(b.secret, b.artifact, "MQ==", 50)?
+            // Nothing of the 50 is there, and they count.
+            assert why(try begin_and_leave(b.secret, b.artifact)) == "too much"
+            Artifacts.abandon(move half)
+            put_block(b, "MQ==", "y".repeat(50))?
+            assert why(try write_too_much(b.secret, b.artifact)) == "bad"
+            // Too short.
+            let short = Artifacts.begin(b.secret, b.artifact, "Mg==", 5)?
+            assert why(try Artifacts.finish(move short)) == "bad"
+            assert number(sql"SELECT sum(size) FROM artifact_blocks")? == 50
+            // The other repository has room of its own.
+            let _ = send(job(3), "a", "x".repeat(100))?
+            // What a killed server had begun counts no more after its next start.
+            let _ = sql"INSERT INTO artifact_blocks (artifact_id, name, size) VALUES (${b.artifact}, 'x', 10)".exec()?
+            assert why(try put_block(b, "Mg==", "z".repeat(5))) == "too much"
+            Artifacts.recover()?
+            put_block(b, "Mg==", "z".repeat(5))?
+            // Deleting makes room at once.
+            let _ = Artifacts.delete_own(job(1), "a")?
+            put_block(b, "Mw==", "z".repeat(40))?
+        }
+        provide { bs.logs.Logs.On(l), Artifacts.On(l, Rules {}) } {
+            let c = Artifacts.create(job(1), "c", ZIP, .None)?
+            assert why(try begin_and_leave_size(c.secret, c.artifact, LARGEST + 1)) == "too much"
+            assert why(try begin_and_leave_size(c.secret, c.artifact, -1)) == "too much"
+            for i in 0..MOST_IN_RUN - 2 { let _ = Artifacts.create(job(1), "n$i", ZIP, .None)? }
+            assert why(try Artifacts.create(job(1), "one more", ZIP, .None)) == "too much"
+        }
+    }
+}
+
+/// Begins a block of 11 bytes that nobody needs.
+priv fn begin_and_leave(secret: str, id: i64) needs { Artifacts } fails { Failure } { begin_and_leave_size(secret, id, 11)? }
+priv fn begin_and_leave_size(secret: str, id: i64, size: i64) needs { Artifacts } fails { Failure } { Artifacts.abandon(move Artifacts.begin(secret, id, "Mg==", size)?) }
+priv fn write_too_much(secret: str, id: i64) needs { Artifacts } fails { Failure } {
+    let u = Artifacts.begin(secret, id, "Mg==", 2)?
+    let written = try Artifacts.write(mut u, b"abc")
+    Artifacts.abandon(move u)
+    written?
+}
+
+test "names of artifacts are checked" {
+    for good in ["a", "my artifact (1).tar.gz", "é", "a'b", "..a"] { check_name(good)? }
+    for bad in ["", ".", "..", "a/b", "a\\b", "a:b", "a\nb", "a\u{202e}b", "a\u{7f}", "a*", "x".repeat(256)] {
+        if (try check_name(bad)).is_ok() { std.test.fail_msg("${std.json.encode(bad)} is taken") }
+    }
+    for (text, want) in [("application/zip", "application/zip"), ("Text/HTML", "text/html"), ("text/html; charset=x", "application/octet-stream"), ("a/b/c", "application/octet-stream"),
+        ("text/html\r\nX: y", "application/octet-stream"), ("", "application/octet-stream")] { assert media_type_of(text) == want }
+}
+
+test "a damaged file is never sent whole" {
+    provide { TestMachine, csqlite.Open("", .{ access: .Memory }) } {
+        let tmp = std.r#test.TempDir.with_prefix("artifacts")?
+        defer { tmp.close()? }
+        let l = furnish(tmp.join("data")?)?
+        provide { bs.logs.Logs.On(l), Artifacts.On(l, Rules {}) } {
+            let id = send(job(1), "out", "some content")?
+            let a = Artifacts.of_run(job(1), .None, .None)?[0]
+            std.sys.Fs.write(l.artifact(id), std.bytes.of_str("some contenT"))?
+            assert (try content_of(a)) is .Err(.Broken { .. })
+            std.sys.Fs.write(l.artifact(id), std.bytes.of_str("some"))?
+            assert (try content_of(a)) is .Err(.Broken { .. })
+            std.sys.Fs.remove(l.artifact(id))?
+            assert (try content_of(a)) is .Err(.Broken { .. })
+        }
+    }
+}
+
+test "what is over goes, and not while a backup or a reader has it" {
+    provide { TestMachine, csqlite.Open("", .{ access: .Memory }) } {
+        let tmp = std.r#test.TempDir.with_prefix("artifacts")?
+        defer { tmp.close()? }
+        let l = furnish(tmp.join("data")?)?
+        let ms = std.sync.Shared.new_atomic<u64>(0)
+        defer std.sync.Shared.release_atomic(move ms)
+        provide { Ahead(ms), bs.logs.Logs.On(l), Artifacts.On(l, Rules { artifact_days: 10, log_days: 20 }) } {
+            let bob = bs.repositories.person(1)
+            let now = bs.db.now()
+            let long = send(job(1), "long", "long")?
+            for (asked, days) in [(now + 3 * DAY, 3i64), (now + 99 * DAY, 10), (now, 1), (std.i64.MIN, 1), (std.i64.MAX, 10)] {
+                let a = Artifacts.create(job(2), "asked $asked", ZIP, .Some(asked))?
+                let end = number(sql"SELECT expires_at FROM artifacts WHERE id = ${a.artifact}")?
+                assert end >= now + days * DAY - 1000 && end < now + days * DAY + 600_000
+            }
+            let begun = Artifacts.create(job(2), "begun", ZIP, .None)?
+            put_block(begun, "MQ==", "x")?
+            for id in [1i64, 2, 3] { let _ = bs.logs.Logs.append(id, 0, [bs.logs.Line { at: 1, step: 0, text: "hello" }]) ?? 0 }
+            let _ = sql"UPDATE jobs SET state = 'done', result = 'success', finished_at = $now WHERE id IN (1, 2)".exec()?
+            let first = Artifacts.clean()?
+            assert first == Cleaned {}
+
+            // After a day what never became one goes, with its row.
+            let _ = ms.with({ m => m.store((DAY + 1000).to_u64(), .Release) })
+            assert Artifacts.clean()?.waiting == 0
+            assert number(sql"SELECT count(*) FROM artifacts")? == 1 && std.sys.Fs.list("${l.artifacts}/${bs.store.UNFINISHED}")?.is_empty()
+
+            let _ = ms.with({ m => m.store((21 * DAY).to_u64(), .Release) })
+            let a = Artifacts.get(bob, 1, long)?
+            let r = Artifacts.open(a)?
+            defer Artifacts.close(move r)
+            bs.logs.Logs.hold(2)
+            {
+                let fd = bs.repositories.open_maintenance_lock(l)?
+                defer std.sys.Fs.close_quiet(move fd)
+                std.sys.Fs.lock(fd, .SharedNonBlocking)?
+                let c = Artifacts.clean()?
+                assert c.artifacts == 1 && c.logs == 2 && c.waiting == 3 && c.problems.is_empty()
+                assert std.sys.Fs.exists(l.artifact(long))? && std.sys.Fs.exists(l.log(1))?
+            }
+            assert Artifacts.clean()?.waiting == 1
+            assert !std.sys.Fs.exists(l.artifact(long))? && !std.sys.Fs.exists(l.log(1))? && std.sys.Fs.exists(l.log(2))? && std.sys.Fs.exists(l.log(3))?
+            bs.logs.Logs.release(2)
+            assert Artifacts.clean()? == Cleaned {} && !std.sys.Fs.exists(l.log(2))?
+            // Who had begun to read it gets all of it.
+            let got = std.bytes.Bytes.new()
+            let n = Artifacts.read(mut r, mut got, 100) ?? 0
+            assert n == 4
+            // People still see that there was one.
+            assert Artifacts.get(bob, 1, long)?.is_gone && why(try content_of(Artifacts.get(bob, 1, long)?)) == "missing"
+
+            // A repository that goes takes everything along.
+            let other = send(job(3), "other", "other")?
+            let _ = sql"DELETE FROM repositories WHERE id = 2".exec()?
+            assert Artifacts.clean()? == Cleaned {}
+            assert !std.sys.Fs.exists(l.artifact(other))? && !std.sys.Fs.exists(l.log(3))? && number(sql"SELECT count(*) FROM job_file_removals")? == 0
+        }
+    }
+}

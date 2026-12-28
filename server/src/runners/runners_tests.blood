@@ -14,7 +14,7 @@ priv fn machine(name: str, address: str, code: Option<str>) -> (str, Joining) ne
 }
 
 test "a machine waits until an administrator lets it in" {
-    provide { bs.fixtures.Live, csqlite.Open("", .{ access: .Memory }), Runners.Live } {
+    provide { bs.fixtures.Live, bs.fixtures.NoLogs, csqlite.Open("", .{ access: .Memory }), Runners.Live } {
         bs.fixtures.prepare()?
         let (root, ada) = (bs.fixtures.administrator("root")?, bs.fixtures.person("ada")?)
         let me = bs.fixtures.signed_in(root)?
@@ -42,7 +42,7 @@ test "a machine waits until an administrator lets it in" {
 }
 
 test "a refused machine hears so, and can be let in after all" {
-    provide { bs.fixtures.Live, csqlite.Open("", .{ access: .Memory }), Runners.Live } {
+    provide { bs.fixtures.Live, bs.fixtures.NoLogs, csqlite.Open("", .{ access: .Memory }), Runners.Live } {
         bs.fixtures.prepare()?
         let me = bs.fixtures.signed_in(bs.fixtures.administrator("root")?)?
         let (secret, wish) = machine("box", "192.0.2.1", .None)
@@ -54,7 +54,7 @@ test "a refused machine hears so, and can be let in after all" {
 }
 
 test "a code lets in one machine, for an hour, where its maker may" {
-    provide { bs.fixtures.Live, csqlite.Open("", .{ access: .Memory }), Runners.Live } {
+    provide { bs.fixtures.Live, bs.fixtures.NoLogs, csqlite.Open("", .{ access: .Memory }), Runners.Live } {
         bs.fixtures.prepare()?
         let (ada, bob) = (bs.fixtures.person("ada")?, bs.fixtures.person("bob")?)
         let acme = bs.fixtures.organisation(ada, "acme", true)?
@@ -86,7 +86,7 @@ test "a code lets in one machine, for an hour, where its maker may" {
 }
 
 test "strangers fill neither the list nor the texts" {
-    provide { bs.fixtures.Live, csqlite.Open("", .{ access: .Memory }), Runners.Live } {
+    provide { bs.fixtures.Live, bs.fixtures.NoLogs, csqlite.Open("", .{ access: .Memory }), Runners.Live } {
         bs.fixtures.prepare()?
         let me = bs.fixtures.signed_in(bs.fixtures.administrator("root")?)?
         let full = bs.work.Failure.Conflict(.TooMany { what: .WaitingRunners, most: 50 })
@@ -118,7 +118,7 @@ test "strangers fill neither the list nor the texts" {
 }
 
 test "each looks after their own runners, and sees which others work for them" {
-    provide { bs.fixtures.Live, csqlite.Open("", .{ access: .Memory }), Runners.Live } {
+    provide { bs.fixtures.Live, bs.fixtures.NoLogs, csqlite.Open("", .{ access: .Memory }), Runners.Live } {
         bs.fixtures.prepare()?
         let (root, ada, bob) = (bs.fixtures.administrator("root")?, bs.fixtures.person("ada")?, bs.fixtures.person("bob")?)
         let repository = bs.fixtures.repository(ada, "home", true)?
@@ -159,7 +159,7 @@ test "each looks after their own runners, and sees which others work for them" {
 }
 
 test "a runner that somebody made says who it is once" {
-    provide { bs.fixtures.Live, csqlite.Open("", .{ access: .Memory }), Runners.Live } {
+    provide { bs.fixtures.Live, bs.fixtures.NoLogs, csqlite.Open("", .{ access: .Memory }), Runners.Live } {
         bs.fixtures.prepare()?
         let ada = bs.fixtures.person("ada")?
         let me = bs.fixtures.signed_in(ada)?
@@ -176,7 +176,7 @@ test "a runner that somebody made says who it is once" {
 }
 
 test "that a runner called is written once a minute" {
-    provide { bs.fixtures.Live, csqlite.Open("", .{ access: .Memory }), Runners.Live } {
+    provide { bs.fixtures.Live, bs.fixtures.NoLogs, csqlite.Open("", .{ access: .Memory }), Runners.Live } {
         bs.fixtures.prepare()?
         let ada = bs.fixtures.person("ada")?
         let secret = Runners.make(bs.fixtures.signed_in(ada)?, .Account(ada), "box", "")?.secret.clone()
@@ -193,8 +193,29 @@ test "that a runner called is written once a minute" {
     }
 }
 
+test "a machine takes itself away, whatever it was" {
+    provide { bs.fixtures.Live, bs.fixtures.NoLogs, csqlite.Open("", .{ access: .Memory }), Runners.Live } {
+        bs.fixtures.prepare()?
+        let ada = bs.fixtures.person("ada")?
+        let repository = bs.fixtures.repository(ada, "home", true)?
+        let made = Runners.make(bs.fixtures.signed_in(ada)?, .Repository(repository), "box", "")?
+        let (id, _) = bs.fixtures.job(repository, true, "null")?
+        let _ = bs.db.run(sql"UPDATE jobs SET runner_id = ${made.id} WHERE id = $id")?
+        let (waits, wish) = machine("shed", "203.0.113.1", .None)
+        let _ = Runners.join(wish)?
+        for secret in [made.secret.clone(), waits] {
+            let .Some(r) = Runners.find(secret)? else { fail sql.Error.NotFound }
+            Runners.leave(r)?
+            assert Runners.find(secret)? is .None
+            // An answer that was lost: nothing is left to say again.
+            Runners.leave(r)?
+        }
+        assert bs.db.number(sql"SELECT count(*) FROM jobs WHERE id = $id AND reason = 'lost'")? == 1
+    }
+}
+
 test "the jobs of a runner that is removed are lost" {
-    provide { bs.fixtures.Live, csqlite.Open("", .{ access: .Memory }), Runners.Live } {
+    provide { bs.fixtures.Live, bs.fixtures.NoLogs, csqlite.Open("", .{ access: .Memory }), Runners.Live } {
         bs.fixtures.prepare()?
         let ada = bs.fixtures.person("ada")?
         let me = bs.fixtures.signed_in(ada)?
