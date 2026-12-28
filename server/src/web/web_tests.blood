@@ -609,7 +609,7 @@ test "cached pages never leak after private, access loss, rename, transfer, or d
             bs.browse.Cache.Live(8_388_608), bs.browse.Answers.Nowhere, Large.Live, bs.setup.Door.Live, NoVault, NoWire, NoPayloads,
         } {
             provide { CountingPageCache(page_hits), Site(db, setup) } {
-                let initial = site_send(stranger(), "GET", "/api/blood-source/v1/page/bob/square", "")?
+                let initial = site_send(stranger(), "GET", "/api/blood-source/v1/page/bob/square?patient=1", "")?
                 assert initial.status == 200
                 let commit = std.json.Cursor.new(initial.body).field("point")?.field("commit")?.as_str()?
                 let paths: Vec<str> = [
@@ -620,12 +620,14 @@ test "cached pages never leak after private, access loss, rename, transfer, or d
                     "/api/blood-source/v1/page/bob/square/licence",
                     "/api/blood-source/v1/repos/bob/square/diff?head=$commit",
                 ]
-                // 1. Warm the shared rendered page cache for stranger, Carol, and Dave, then assert
-                // hits specifically on rendered `page-raw/` entries (not lower-level git keys).
+                // 1. Warm the shared rendered page cache with `patient=1` so Git lookups never hit
+                // the short 200 ms page deadline on a slow machine under TSan, then assert hits
+                // specifically on rendered `page-raw/` entries for normal requests.
                 for p in paths {
-                    assert site_send(stranger(), "GET", p, "")?.status == 200
-                    assert site_send(v.town.carol, "GET", p, "")?.status == 200
-                    assert site_send(v.dave, "GET", p, "")?.status == 200
+                    let warm_p = if p.contains("?") { "$p&patient=1" } else { "$p?patient=1" }
+                    assert site_send(stranger(), "GET", warm_p, "")?.status == 200
+                    assert site_send(v.town.carol, "GET", warm_p, "")?.status == 200
+                    assert site_send(v.dave, "GET", warm_p, "")?.status == 200
                 }
                 let hits_before = page_hits.with { a => a.load(.Relaxed) }
                 for p in paths { assert site_send(stranger(), "GET", p, "")?.status == 200 }
