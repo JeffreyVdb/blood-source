@@ -16,6 +16,9 @@ pub linear struct SmallFiles {
 
 /// The objects that Git keeps, in no particular order.
 priv linear struct Objects {
+    priv repo: Repository,
+    /// What had the objects when the list began.
+    priv before: Vec<str>,
     /// A line for each: `<kind> <size> <id>`.
     priv lines: Stream,
     priv held: std.bytes.Bytes = std.bytes.Bytes.new(),
@@ -37,9 +40,39 @@ priv fn stream_small(repo: Repository, words: str) -> SmallFiles needs { Machine
     SmallFiles { list: move list, talk: move talk, words: std.bytes.of_str(words) }
 }
 
+/// Git reads which packs there are, and then walks the loose objects. What moves from one to the other meanwhile is in neither,
+/// and Git ends well all the same. So nothing is taken away until the list is closed: [[bring_rest]] waits. And if something
+/// went after all, because somebody ran Git by hand, the end of the list fails with `Busy`.
 priv fn list_objects(repo: Repository) -> Objects needs { Machine } fails { Error } {
+    let files = files_of(repo)
+    Engine.hold(files)
+    errdefer Engine.let_go(files)
+    let before = holders_in(repo)?
     let lines = open_stream(repo, slow(["cat-file", "--batch-all-objects", "--unordered", "--buffer", "--batch-check=%(objecttype) %(objectsize) %(objectname)"]), .Long)?
-    Objects { lines: move lines }
+    Objects { repo: repo.clone(), before, lines: move lines }
+}
+
+/// What is held in [[Engine]] by whoever needs that no pack and no loose object goes. Apart from the repository itself, which those
+/// hold who are about to make a ref: packing that drops nothing does not wait for them.
+priv fn files_of(repo: Repository) -> str { "${repo.dir}/objects" }
+
+/// The files that have objects: the loose ones first, because what leaves them is in a pack by then.
+priv fn holders_in(repo: Repository) -> Vec<str> needs { std.sys.Fs } fails { Error } {
+    let out: Vec<str> = []
+    try {
+        for d in std.sys.Fs.list("${repo.dir}/objects")? {
+            if is_loose_directory(d) { for name in list_if_there("${repo.dir}/objects/${d.name}")? { if is_hex(name) { out.push("${d.name}/$name") } } }
+        }
+        for name in list_if_there("${repo.dir}/objects/pack")? { if name.ends_with(".pack") || name.ends_with(".idx") { out.push(name.clone()) } }
+    } catch { e => fail system("look at the objects of a repository", e) }
+    out
+}
+
+/// Fails with `Busy` if one of these files went.
+priv fn refuse_loss(repo: Repository, before: [str]) needs { std.sys.Fs } fails { Error } {
+    let there: Set<str> = Set.new()
+    for name in holders_in(repo)? { let _ = there.insert(name.clone()) }
+    if before.any({ name => !there.contains(name) }) { fail Error.Busy }
 }
 
 /// The next ones. `None` is the end, and everything was fine. There can be none in a piece.
@@ -64,19 +97,30 @@ priv fn next_files(mut o: Objects, most: u64) -> Vec<ObjectId> needs { Machine }
         if o.held.len() > LONGEST_LINE { fail Error.Damaged { detail: "the list of objects cannot be read" } }
         if read_stream(mut o.lines, mut o.held, PIPE_BYTES)? == 0 { o.ended = true }
     }
-    if o.ended && o.held.len() > o.at { fail Error.Damaged { detail: "the list of objects is cut short" } }
+    if o.ended {
+        if o.held.len() > o.at { fail Error.Damaged { detail: "the list of objects is cut short" } }
+        refuse_loss(o.repo, o.before)?
+    }
     ids
 }
 
 priv fn close_objects(move o: Objects) needs { Machine } {
-    let Objects { lines, .. } = move o
+    let Objects { repo, lines, .. } = move o
     close_stream(move lines)
+    Engine.let_go(files_of(repo))
 }
 
 /// Fails if something is missing that the refs lead to, or cannot be read. With `Full` also if any object is not what its id
-/// says. A blemish that harms nothing is no damage, see [[Finding]]. For work that nobody waits for.
+/// says. A blemish that harms nothing is no damage, see [[Finding]]. For work that nobody waits for. As with [[list_objects]],
+/// nothing goes meanwhile.
 priv fn refuse_findings(repo: Repository, kind: FsckKind) needs { Machine } fails { Error } {
-    for f in findings_of(repo, kind, true)? { if f.is_error { fail Error.Damaged { detail: f.detail.clone() } } }
+    let files = files_of(repo)
+    Engine.hold(files)
+    defer Engine.let_go(files)
+    let before = holders_in(repo)?
+    let findings = findings_of(repo, kind, true)?
+    refuse_loss(repo, before)?
+    for f in findings { if f.is_error { fail Error.Damaged { detail: f.detail.clone() } } }
 }
 
 /// The id in a line of the list, if it is a file of at most `most` bytes.

@@ -311,8 +311,12 @@ priv fn fits(repo: Repository, p: Packed, full: bool, known: Vec<str>, needed: V
 
 /// The rest: the index over all packs and the graph of the commits, and then the old packs go. Every step can be
 /// the last one, and all of them can be done again. Only while nobody copies the files of repositories, and
-/// with `full` while no push is under way and [[VersionControl.can_bring_in]] has just said so.
+/// with `full` while no push is under way and [[VersionControl.can_bring_in]] has just said so. Fails with `Busy` while somebody
+/// lists the objects, see [[list_objects]].
 priv fn bring_rest(repo: Repository, p: Packed) needs { Machine } fails { Error } {
+    let files = files_of(repo)
+    if !Engine.begin_deleting(files) { fail Error.Busy }
+    defer Engine.end_deleting(files)
     let mine = taken_to(repo)
     let packs = "${repo.dir}/objects/pack"
     let graphs = "${repo.dir}/objects/info/commit-graphs"

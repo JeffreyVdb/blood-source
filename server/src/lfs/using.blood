@@ -64,6 +64,12 @@ priv fn look_and_sweep(l: bs.store.Layout) -> bs.tasks.Outcome needs { Looking }
                 std.Log.log(.Info, "large files", "a repository no longer has files that it did not use", [.Int("repository", r.id), .Int("files", gone)])
             },
             .Err(.Git(.Halted)) => return .Later { at: bs.db.now() },
+            // Git was at work in the repository, so this look says nothing. The repository is still due.
+            .Err(.Git(.Busy)) => {
+                let at = bs.db.now() + 10 * bs.db.MINUTE
+                next = .Some(std.num.min(at, next ?? at))
+                std.Log.log(.Info, "large files", "packs of a repository went while its files were looked for, so it keeps all of them until the next look", [.Int("repository", r.id)])
+            },
             .Err(e) => {
                 broken += 1
                 let reason = match e { .Git(g) => "$g", .Database(d) => d.message() }
@@ -304,6 +310,11 @@ pub fn forget_asked(l: bs.store.Layout, w: bs.tasks.Work) -> bs.tasks.Outcome ne
             .Again { at: bs.tasks.next_try(w, bs.db.MINUTE), reason }
         },
         .Err(.Git(.Halted)) => .Later { at: bs.db.now() },
+        .Err(.Git(.Busy)) => {
+            let reason = "Packs of the repository went meanwhile. Nothing was removed."
+            note_problem(id, reason)
+            .Again { at: bs.tasks.next_try(w, bs.db.MINUTE), reason }
+        },
         .Err(e) => {
             let reason = bs.system.without_hazards(match e { .Git(g) => "$g", .Database(d) => d.message() })
             note_problem(id, reason)

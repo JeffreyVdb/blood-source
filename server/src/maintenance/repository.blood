@@ -302,7 +302,7 @@ priv fn bring_in(l: bs.store.Layout, repo: bs.vcs.Repository, id: i64, place: st
         if try_finish(l, repo, id, made, full, known)? { return }
         if bs.vcs.Engine.is_halted() { fail Trouble.Stopping }
         if std.sys.Clock.now() > until {
-            fail Trouble.Waiting { reason: "There was no moment without a push, a merge or a backup. The old packs stay beside the new ones until the next time." }
+            fail Trouble.Waiting { reason: "There was no moment without a push, a merge, a backup or a search for large files. The old packs stay beside the new ones until the next time." }
         }
         std.time.sleep(std.time.millis(PAUSE_MS))
     }
@@ -326,7 +326,8 @@ priv fn try_finish(l: bs.store.Layout, repo: bs.vcs.Repository, id: i64, made: b
         needed = needed_in(id)?
     }
     require_fit(bs.vcs.VersionControl.can_bring_in(repo, made, full, known, needed)?)?
-    bs.vcs.VersionControl.finish_packs(repo, made, full)?
+    // Somebody lists the objects, to find the large files that are in use.
+    bs.vcs.VersionControl.finish_packs(repo, made, full) catch { bs.vcs.Error.Busy => return false, e => fail e }
     true
 }
 

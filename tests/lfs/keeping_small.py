@@ -313,6 +313,104 @@ class Unused(Clocked, Keeping):
         w.upload("bob/tool", other)
         self.assertEqual(w.get("bob/tool", other, "bob")[1], other)
 
+    def racing(self):
+        """A server with a Git that can be told what it does while it lists all objects, and a file that only a long text names. `lost` is what
+        Git answers when packs change at the wrong moment: objects are missing in its list, and it ends well. `wait` lists nothing until the
+        file is gone."""
+        w = self.world()
+        r = w.create("tool")["id"]
+        program, lost, wait, seen = (w.top / name for name in ("git", "lost", "wait", "seen"))
+        write_program(program, f"""#!/bin/sh
+case "$* " in *"cat-file --batch-all-objects "*)
+    if [ -e {lost} ]; then
+        echo lost >> {seen}
+        git --git-dir={w.directory(r)} repack -d -q
+        git "$@" | grep "^commit "
+        exit
+    fi
+    if [ -e {wait} ]; then
+        echo wait >> {seen}
+        while [ -e {wait} ]; do sleep 0.05; done
+    fi;;
+esac
+exec git "$@"
+""")
+        w.server.stop()
+        with w.config.open("a") as f:
+            f.write(f'\n[git]\nprogram = "{program}"\n')
+        w.start(BS_TEST_CLOCK=str(self.clock))
+        return w, r, lost, wait, seen
+
+    def loose(self, w, r):
+        return {p.name for p in w.directory(r).glob("objects/??/*")}
+
+    def test_packs_that_change_while_objects_are_listed(self):
+        """What Git leaves out of its list because packs changed is not unused: neither for the daily look nor for whoever does not want to wait."""
+        w, r, lost, _, seen = self.racing()
+        named, hidden = b"named" * 1000, b"hidden" * 1000
+        for data in (named, hidden):
+            w.upload("bob/tool", data)
+        w.contents("bob/tool", "a", pointer(named))
+        w.contents("bob/tool", "log.txt", b"words\n" * 2000 + pointer(hidden))
+        self.pass_days(1)
+        lost.touch()
+        w.start_task("large-files")
+        def marks():
+            return w.query("SELECT sha256 FROM lfs_files WHERE unused_since IS NOT NULL")
+        until(lambda: marks() or any("until the next look" in line["msg"] for line in list(w.server.lines) if line), 60)
+        self.assertEqual(marks(), [])
+        self.assertEqual(w.query("SELECT ended_at FROM lfs_looks"), [(None,)])
+        lost.unlink()
+        w.run_task(result=None)
+        self.assertEqual(marks(), [(sha(hidden),)])
+        # Now the one that is marked by mistake, and somebody who does not want to wait.
+        w.contents("bob/tool", "b", b"new\n")
+        self.assertTrue(self.loose(w, r))
+        seen.unlink()
+        lost.touch()
+        self.own(w, "DELETE", "/unused", status=202)
+        until(lambda: w.query("SELECT 1 FROM lfs_removals WHERE problem IS NOT NULL"), 60)
+        self.assertTrue(seen.exists())
+        lost.unlink()
+        self.assertEqual(w.query("SELECT ended_at, files FROM lfs_removals"), [(None, 0)])
+        self.assertEqual(self.remove(w), (0, 0))
+        for data in (named, hidden):
+            self.assertEqual(w.get("bob/tool", data, "bob")[:2], (200, data))
+
+    def test_packing_waits_while_objects_are_listed(self):
+        w, r, _, wait, seen = self.racing()
+        named = b"named" * 1000
+        w.upload("bob/tool", named)
+        w.contents("bob/tool", "log.txt", b"words\n" * 2000 + pointer(named))
+        for full in (False, True):
+            with self.subTest(full=full):
+                self.pass_days(1)
+                w.contents("bob/tool", f"new-{full}", b"new\n")
+                here = self.loose(w, r)
+                self.assertTrue(here)
+                seen.unlink(missing_ok=True)
+                wait.touch()
+                self.own(w, "DELETE", "/unused", status=202)
+                w.start_task("large-files")
+                until(seen.exists, 60)
+                packs = set(w.directory(r).glob("objects/pack/*.idx"))
+                with subprocess.Popen([str(accounts.BINARY), "maintenance", "run", *(["--full"] if full else []), "--data", str(w.data)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as packing:
+                    # The new packs are there, and the old copies stay beside them.
+                    until(lambda: set(w.directory(r).glob("objects/pack/*.idx")) - packs or packing.poll() is not None, 60)
+                    # Deleting them would be the next step, and takes no time.
+                    end = time.monotonic() + 3
+                    while time.monotonic() < end:
+                        self.assertIsNone(packing.poll())
+                        self.assertEqual(self.loose(w, r), here)
+                        self.assertTrue(packs <= set(w.directory(r).glob("objects/pack/*.idx")))
+                        time.sleep(0.05)
+                    wait.unlink()
+                    said = packing.communicate(timeout=60)[0]
+                    self.assertEqual(packing.returncode, 0, said)
+                self.assertEqual(self.loose(w, r), set())
+                until(lambda: not self.own(w, "GET", "")["removal"]["looking"], 60)
+                self.assertEqual(w.get("bob/tool", named, "bob")[:2], (200, named))
+
     def test_when_git_is_damaged(self):
         """Nothing goes, and the settings say that it did not work."""
         w = self.world()
