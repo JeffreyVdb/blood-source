@@ -21,7 +21,12 @@ priv fn openers() -> Vec<(str, Vec<str>)> {
             "POST /merge-upstream", "PAGE /pulls", "PAGE /pulls/{index}", "PAGE /pulls/{index}/commits", "PAGE /pulls/{index}/files", "GET /raw/{filepath}",
             "GET /raw/{kind}/{rest}", "GET /refs", "PAGE /src/{kind}/{rest}", "GET /stargazers", "GET /subscribers", "GET /subscription", "GET /sync_fork",
             "POST /sync_fork", "GET /sync_fork/{branch}", "POST /sync_fork/{branch}", "GET /tags", "PAGE /tags", "POST /tags", "DELETE /tags/{tag}",
-            "GET /tags/{tag}", "GET /topics",
+            "GET /tags/{tag}", "GET /topics", "GET /releases", "PAGE /releases", "POST /releases", "GET /releases/deleted", "PAGE /releases/deleted",
+            "PAGE /releases/edit/{tag}", "GET /releases/latest", "PAGE /releases/new", "PAGE /releases/tag/{tag}", "DELETE /releases/tags/{tag}",
+            "GET /releases/tags/{tag}", "DELETE /releases/{id}", "GET /releases/{id}", "PATCH /releases/{id}", "GET /releases/{id}/assets",
+            "POST /releases/{id}/assets", "DELETE /releases/{id}/assets/{attachment_id}", "GET /releases/{id}/assets/{attachment_id}",
+            "PATCH /releases/{id}/assets/{attachment_id}", "POST /releases/{id}/assets/{attachment_id}/undelete", "GET /releases/{id}/deleted-assets",
+            "POST /releases/{id}/undelete",
         ]),
         // Checks.
         ("statuses", [
@@ -117,12 +122,16 @@ priv fn openers() -> Vec<(str, Vec<str>)> {
             "POST /large-files/setup", "DELETE /large-files/unused", "GET /runners", "POST /runners/codes", "DELETE /runners/{id}", "GET /runners/{id}",
             "PATCH /runners/{id}", "POST /runners/{id}/approve", "POST /runners/{id}/refuse", "PAGE /settings", "PAGE /settings/hooks/{id}",
             "PAGE /settings/hooks/{id}/deliveries/{uuid}", "PAGE /settings/{section}", "POST /transfer",
+            "PUT /topics", "DELETE /topics/{topic}", "PUT /topics/{topic}",
         ]),
     ]
 }
 
-/// Where reading takes the right to write, because it names people or is a form.
-priv const FOR_WRITERS: [str; 5] = ["PAGE /issues/new", "PAGE /pulls/new", "GET /assignees", "GET /issues/{index}/assignees/{assignee}", "GET /reviewers"]
+/// Where reading takes the right to write, because it names people, is a form, or shows what is not published.
+priv const FOR_WRITERS: [str; 10] = [
+    "PAGE /issues/new", "PAGE /pulls/new", "GET /assignees", "GET /issues/{index}/assignees/{assignee}", "GET /reviewers", "PAGE /releases/new",
+    "PAGE /releases/edit/{tag}", "PAGE /releases/deleted", "GET /releases/deleted", "GET /releases/{id}/deleted-assets",
+]
 priv const WORDS: [str; 5] = ["contents", "issues", "pull-requests", "statuses", "actions"]
 
 /// Asks as jobs that may do everything but what an address needs, and as jobs that have nothing else. This is part `part`, from 0, of `of`.

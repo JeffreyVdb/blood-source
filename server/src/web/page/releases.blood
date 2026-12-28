@@ -74,7 +74,7 @@ priv fn commit_of(s: bs.web.page.Shown, r: bs.releases.Release) -> Option<str> n
 priv fn views(call: httpd.Call, s: bs.web.page.Shown, all: [bs.releases.Release]) -> Vec<ReleaseView> needs { bs.web.Services } fails { bs.web.Refusal, bs.accounts.Problem } {
     let files = bs.web.attachments.from(try bs.releases.Releases.assets([r.id for r in all]))?
     let people = bs.web.page.issues.crew([r.author_id ?? -1 for r in all])?
-    let html = bs.web.from_work(try bs.references.References.render_all(s.at.who, s.at.it.id, [r.body.clone() for r in all], bs.web.site_url(call)))?
+    let html = bs.web.from_work(try bs.references.References.render_notes(s.at.who, s.at.it.id, [r.body.clone() for r in all], bs.web.site_url(call)))?
     let out: Vec<ReleaseView> = []
     for i in 0..all.len() {
         let r = all[i]
