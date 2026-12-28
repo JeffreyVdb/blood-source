@@ -11,6 +11,10 @@ export function repoAddress(repo: Pick<Repo, 'owner' | 'name'>): string {
   return `/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.name)}`;
 }
 
+/** The address of its picture, if it has one. */
+export const repoPicture = (repo: Repo) =>
+  repo.picture && `/repo-avatars${repoAddress(repo)}?v=${repo.picture}`;
+
 /** The pages that show a place in the history, and the files as they are. */
 export type View = 'src' | 'commits' | 'blame' | 'raw' | 'media';
 

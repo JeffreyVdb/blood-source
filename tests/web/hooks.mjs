@@ -300,7 +300,7 @@ describe("changing webhooks", { concurrency: 4 }, () => {
     await errorAt(page, "hook-branches").waitFor();
     await page.getByLabel("Branches and tags").fill("main");
     await page.getByRole("radio", { name: "What I pick" }).check();
-    await page.getByRole("checkbox", { name: "Pushes" }).uncheck();
+    await page.getByRole("checkbox", { name: /^Pushes/ }).uncheck();
     await add.click();
     await errorAt(page, "hook-events").getByText("Pick at least one").waitFor();
     // What comes along with something else is ticked with it, and cannot be taken out alone.
@@ -474,7 +474,7 @@ describe("changing webhooks", { concurrency: 4 }, () => {
       [hook.is_active, hook.has_secret, hook.has_authorization],
       [false, true, false],
     );
-    assert.equal(hook.events.length, 9);
+    assert.equal(hook.events.length, 10);
     await page
       .getByRole("checkbox", { name: "Send without a secret from now on" })
       .check();

@@ -15,6 +15,8 @@ The first budget was 40 KB, before there was a shell. The router, the cache of p
 
 Moving all 1,389 texts into a catalogue took the start page from 50.3 to 51.2 KB and the first page of a repository from 58.3 to 58.7 KB, with the texts of errors in a file that loads only with an error. A page in the made-up language of the tests, 40% longer and full of accents, may have 2 KB more.
 
+Recent pushes load with the list beside the repositories. The command palette starts loading when the pointer reaches the search button, the button gets focus or somebody presses Ctrl or Cmd. A visit that uses none of these saves the download.
+
 The first page of a repository had 60 KB until phase 4. The tabs, addresses and icons of issues, the board and merge requests are on every page of a repository, and so its budget is 62 KB. What those parts do loads with their own pages.
 
 Noticing that the browser is signed in as somebody else now, so that nothing is changed in the name of another account, is needed on every page and took 0.5 KB. The budget of the start page went from 52 to 53 KB for it.
@@ -44,9 +46,9 @@ The tab for issues, the addresses of their pages and the way to one's own issues
 
 | What | Limit | On 2026-12-27 |
 |---|---|---|
-| Start page of a stranger, all that travels, with fonts and pictures | 274 KB | 270 KB |
-| First page of a repository, the same | 206 KB | 204.4 KB, on 2026-12-28 |
-| File of 50,404 lines, the same | 290 KB | 283 KB |
+| Start page of a stranger, all that travels, with fonts and pictures | 274 KB | 266.0 KB on 2026-12-28 |
+| First page of a repository, the same | 208 KB | 203.0 KB on 2026-12-28 |
+| File of 50,404 lines, the same | 290 KB | 283.1 KB on 2026-12-28 |
 | First visit until the files are drawn | 500 ms | 59 ms |
 | A click on a file, not fetched before | 200 ms | 20 ms |
 | The same after the pointer rested on it | 100 ms | 15 ms |

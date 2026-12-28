@@ -25,7 +25,7 @@ priv fn needed_at(line: str) -> str {
     if place.starts_with("/issues/{index}/assets") || place == "/issues/{index}/mentions" { return "merges" }
     // There is no offer.
     match if place == "" { "" } else { place.split("/")[1].clone() } {
-        "" | "transfer" | "generate" | "collaborators" | "assignees" | "topics" | "stargazers" | "subscribers" | "teams" => "",
+        "" | "avatar" | "transfer" | "generate" | "collaborators" | "assignees" | "topics" | "stargazers" | "subscribers" | "teams" => "",
         "issues" => "issues",
         // They belong to issues and merge requests alike.
         "labels" | "milestones" | "attachments" | "rendered" => "issues merges",
@@ -34,6 +34,7 @@ priv fn needed_at(line: str) -> str {
         "board" | "projects" => "issues+projects",
         "actions" => "actions",
         "releases" => "releases",
+        "wiki" | "deleted-wikis" => "wiki",
         _ => "code",
     }
 }
@@ -51,6 +52,7 @@ priv fn all_with(t: Town, team: str, units: str, given: Vec<str>) -> Vec<str> ne
     let wrong: Vec<str> = []
     let _ = expect(t, t.bob, "PATCH", "/api/v1/teams/$team", "{\"units_map\":{$units}}", 200)?
     let table = repository_decisions()
+    for line in wiki_decisions() { table.push(line.clone()) }
     for r in all_routes() {
         if !is_about_repository(r) || is_about_issues(r) { continue }
         let name = line_of(r)

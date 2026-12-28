@@ -73,6 +73,19 @@ test "permissions only take away" {
     assert line(job(job_rights(true, "{}")), Repository { is_private: false, in_job: true }) == "+-+--+--+-+-------"
 }
 
+test "the wiki counts as contents" {
+    let home = Repository { is_private: true, in_job: true }
+    for r in [home, Repository { is_wiki: true, ..home }] {
+        assert decide(job(job_rights(true, "{\"contents\":\"write\"}")), .WriteWiki, .Repository(r)) == .Allow
+        assert decide(job(job_rights(false, "null")), .ReadWiki, .Repository(r)) == .Allow
+        // Also where everybody may write: a job is not everybody.
+        for few in [job(job_rights(false, "null")), job(job_rights(true, "{\"issues\":\"write\"}"))] {
+            assert decide(few, .WriteWiki, .Repository(Repository { is_open_wiki: true, ..r })) == .Refuse(.Permission)
+        }
+        assert decide(job(job_rights(true, "null")), .ReadWiki, .Repository(Repository { in_job: false, ..r })) == .Hide
+    }
+}
+
 test "issues and merge requests have a word each" {
     let home = Repository { is_private: true, in_job: true }
     let (issue, merge) = (Repository { about: .Issue, ..home }, Repository { about: .Merge, ..home })

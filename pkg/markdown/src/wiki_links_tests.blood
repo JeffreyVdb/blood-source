@@ -1,0 +1,45 @@
+namespace markdown
+
+priv fn wiki(text: str) -> str { render(text, Place { links: "/o/r/wiki/", images: "/o/r/wiki/raw/", folder: "", is_wiki: true }) }
+priv fn line(text: str) -> str { std.text.trim(wiki(text)).replace("<p>", "").replace("</p>", "").clone() }
+
+
+test "double brackets are links in a wiki" {
+    same(line("See [[My Page]]."), "See <a href=\"/o/r/wiki/My-Page\">My Page</a>.")
+    same(line("[[Text|My Page]] [[ a-b c ]]"), "<a href=\"/o/r/wiki/My-Page\">Text</a> <a href=\"/o/r/wiki/a-b%20c\">a-b c</a>")
+    same(line("[[Setup#First Steps]]"), "<a href=\"/o/r/wiki/Setup#user-content-first-steps\">Setup#First Steps</a>")
+    same(line("[[C#]] [[C# notes]]"), "<a href=\"/o/r/wiki/C%23\">C#</a> <a href=\"/o/r/wiki/C%23-notes\">C# notes</a>")
+    same(line("[[sub/page]] [[50%?]] [[é]]"), "<a href=\"/o/r/wiki/sub/page\">sub/page</a> <a href=\"/o/r/wiki/50%25%3F\">50%?</a> <a href=\"/o/r/wiki/%C3%A9\">é</a>")
+    same(line("[[Site|https://e.org/a]]"), "<a href=\"https://e.org/a\" rel=\"nofollow noopener noreferrer\">Site</a>")
+    same(line("[[[A]]] [[a]b]]"), "[<a href=\"/o/r/wiki/A\">A</a>] [[a]b]]")
+    same(line("**[[A]]**"), "<strong><a href=\"/o/r/wiki/A\">A</a></strong>")
+    assert wiki("| a |\n|---|\n| [[T\\|A]] |").contains("<td><a href=\"/o/r/wiki/A\">T</a></td>")
+}
+
+test "double brackets can be pictures of the wiki" {
+    same(line("[[images/a b.png]]"), "<img src=\"/o/r/wiki/raw/images/a%20b.png\" alt=\"\" loading=\"lazy\">")
+    same(line("[[/a.png|alt=A \"b\"]]"), "<img src=\"/o/r/wiki/raw/a.png\" alt=\"A &quot;b&quot;\" loading=\"lazy\">")
+    same(line("[[Text|a.png]]"), "<a href=\"/o/r/wiki/a.png\">Text</a>")
+    assert !wiki("[[https://e.org/a.png]]").contains("<img")  // Nothing is loaded from elsewhere.
+    same(line("[[https://e.org/a.png]]"), "<a href=\"https://e.org/a.png\" rel=\"nofollow noopener noreferrer\">https://e.org/a.png</a>")
+}
+
+test "double brackets stay text where they mean nothing" {
+    for text in ["[[]]", "[[ ]]", "[[a|]]", "[[|a]]", "[[a", "a]]", "[[a\nb]]"] { same(line(text), text) }
+    same(line("[[x|javascript://alert(1)]]"), "[[x|javascript://alert(1)]]")
+    same(line("`[[A]]`"), "<code>[[A]]</code>")
+    assert wiki("```\n[[A]]\n```").contains("[[A]]")
+    same(line("[a [[A]] b](/x)"), "<a href=\"/o/r/wiki/x\">a [[A]] b</a>")
+    same(line("[[../../../x/..|../../../../-/admin]]"), "<a href=\"/o/r/wiki/..%2F..%2F..%2F..%2F-%2Fadmin\">../../../x/..</a>")
+    // Long rows of brackets cost no more than other text.
+    let many = std.bytes.Bytes.new()
+    for _ in 0..200_000 { many.push_str("[[a") }
+    assert wiki(many.into_str_lossy()).len() > 600_000
+    assert !render("[[A]]", Place { links: "/l/", images: "/i/", folder: "" }).contains("<a")
+}
+
+test "ordinary links in a wiki lead to its pages" {
+    same(line("[x](My-Page#Part) ![y](images/a.png)"), "<a href=\"/o/r/wiki/My-Page#user-content-Part\">x</a> <img src=\"/o/r/wiki/raw/images/a.png\" alt=\"y\" loading=\"lazy\">")
+    // No boxes that could be ticked, and no references.
+    assert !wiki("- [ ] a\n\n#4 @ada").contains("data-task")
+}

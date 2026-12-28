@@ -115,20 +115,42 @@ priv fn check_texts(description: str, website: str) fails { Failure } {
 
 /// The database first, then `HEAD` in Git. The database is right: if a crash comes in between, the
 /// next comparison of the repository in `bs.pushes` sets `HEAD` again.
-priv fn change_settings(who: bs.access.Subject, id: i64, c: Change) -> Repository needs { sql.Db, Storage, Locks, std.sys.Clock } fails { Failure } {
+priv fn change_settings(who: bs.access.Subject, id: i64, c: Change) -> Repository needs { sql.Db, Storage, Locks, bs.secrets.Secrets, std.sys.Clock } fails { Failure } {
     check_texts(c.description ?? "", c.website ?? "")?
     if c.default_branch is .Some(branch) && !is_branch_name(branch) { fail Failure.BadBranch }
-    Locks.enter(id)
-    defer Locks.leave(id)
-    let (before, after) = write({ tx => provide { sql.InTx(tx) } { change_in(who, id, c)? } })?
-    if after.default_branch != before.default_branch {
-        Storage.set_head(after.storage_key, after.default_branch) catch { StorageFailed { reason } => fail Failure.Storage { reason } }
-    }
+    let (after, wiki) = change_locked(who, id, c)?
+    if wiki is .Some(w) { follow_branch(w)? }
     after
 }
 
+priv fn change_locked(who: bs.access.Subject, id: i64, c: Change) -> (Repository, Option<i64>)
+    needs { sql.Db, Storage, Locks, bs.secrets.Secrets, std.sys.Clock } fails { Failure } {
+    Locks.enter(id)
+    defer Locks.leave(id)
+    let key = prepare_wiki(who, id, c)?
+    let (before, after, wiki) = write({ tx => provide { sql.InTx(tx) } { change_in(who, id, c, key)? } }) catch {
+        e => {
+            if key is .Some(unused) { give_up(unused) }
+            fail e
+        },
+    }
+    if after.default_branch != before.default_branch {
+        Storage.set_head(after.storage_key, after.default_branch) catch { StorageFailed { reason } => fail Failure.Storage { reason } }
+    }
+    (after, wiki)
+}
+
+priv fn setting_failure(e: bs.work.Failure) -> Failure {
+    match e {
+        .Bad(code) => .BadSetting(code.clone()),
+        .Database(error) => .Database(error),
+        .Refused(reason) => .Refused(reason),
+        _ => .NotFound,
+    }
+}
+
 /// The repository before and after all of `c`.
-priv fn change_in(who: bs.access.Subject, id: i64, c: Change) -> (Repository, Repository) needs { sql.Db, std.sys.Clock } fails { Failure } {
+priv fn change_in(who: bs.access.Subject, id: i64, c: Change, key: Option<str>) -> (Repository, Repository, Option<i64>) needs { sql.Db, std.sys.Clock } fails { Failure } {
     if c.is_archived == .Some(false) { let _ = set_archived(who, id, false)? }
     // An archived one can be archived again, as long as nothing else is asked.
     let is_more = c.description is .Some(_) || c.website is .Some(_) || c.default_branch is .Some(_) || c.is_private is .Some(_) || c.is_template is .Some(_)
@@ -137,8 +159,20 @@ priv fn change_in(who: bs.access.Subject, id: i64, c: Change) -> (Repository, Re
         (now.clone(), now)
     }
     if c.name is .Some(name) { after = rename_in(who, id, name)? }
+    let wiki: Option<i64> = .None
+    if c.settings != (bs.settings.Change {}) || c.wiki_branch != "" {
+        let k = bs.settings.change_in(who, id, c.settings) catch { e => fail setting_failure(e) }
+        if c.wiki_branch != "" {
+            require_local(k)?
+            wiki = branch_in(who, id, c.wiki_branch, key)?
+        }
+    }
+    if c.has_actions is .Some(on) {
+        bs.actions.switch_in(who, id, on) catch { e => fail setting_failure(e) }
+        after = seen(who, id)?
+    }
     if c.is_archived == .Some(true) { after = set_archived(who, id, true)? }
-    (before, after)
+    (before, after, wiki)
 }
 
 priv fn settings_in(who: bs.access.Subject, id: i64, c: Change) -> (Repository, Repository) needs { sql.Db, std.sys.Clock } fails { Failure } {

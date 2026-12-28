@@ -6,6 +6,7 @@ priv const ALONE: str = "on: push\njobs: {a: {runs-on: linux, timeout-minutes: 3
 priv layer Untiring: bs.vcs.Engine {
     fn found() -> bs.vcs.Found { bs.vcs.Found { program: "", version: bs.vcs.Version { major: 2, minor: 50 }, short: 1, long: 1 } }
     fn take(_: bs.vcs.Slot, _: u64) -> bool { true }
+    fn try_square() -> bool { true }
     fn give_back(_: bs.vcs.Slot) { () }
     fn sign(_: [u8]) -> Option<str> { .None }
     fn is_signed(_: bs.vcs.SshSignature, _: [u8]) -> bs.vcs.Checked { .Unable }

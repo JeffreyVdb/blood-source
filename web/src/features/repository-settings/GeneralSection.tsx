@@ -6,12 +6,14 @@ import * as fields from '#texts/fields';
 import { badText } from '../../api/client';
 import { change, forgetOnLeaving } from '../../api/page';
 import type { GeneralData } from '../../api/shapes-settings';
-import { repoAddress } from '../../app/addresses';
+import { repoAddress, repoPicture } from '../../app/addresses';
 import { FormError, SelectField, SendButton, TextArea, TextField } from '../../design/Field';
+import { Icon } from '../../design/Icon';
 import { Time } from '../../design/Time';
 import { createSettingsForm } from '../settings/form';
 import { NotOffered, Part } from '../settings/parts';
 import { belongsTo, dayInWords, measuredInWords } from '../settings/words';
+import { PictureForm } from '../settings/PictureForm';
 import { Tick } from './Tick';
 import { changeAndMove, changeRepo, isOwner, repoApi } from './api';
 
@@ -24,6 +26,25 @@ export default function GeneralSection(props: { data: GeneralData }) {
       </Show>
       <Show when={!repo().archived}>
         <About data={props.data} />
+        <Part title={settings.picture} about={t.pictureAbout}>
+          <PictureForm
+            api={repoApi(repo())}
+            has={repo().picture !== undefined}
+            forget={['']}
+            changed={() => Promise.resolve()}
+          >
+            <Show
+              when={repoPicture(repo())}
+              fallback={
+                <span class="cell large ink-4" aria-hidden="true">
+                  <Icon name="repo" />
+                </span>
+              }
+            >
+              {(address) => <img class="repo-picture large" src={address()} alt="" />}
+            </Show>
+          </PictureForm>
+        </Part>
         <Template data={props.data} />
         <Topics data={props.data} />
         <Name data={props.data} />

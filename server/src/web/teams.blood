@@ -85,7 +85,7 @@ pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { h
     let o = bs.accounts.Accounts.get(who, number / 10)?
     if o.kind != .Organisation { fail bs.web.missing() }
     match id {
-        GET => bs.web.reply_json(mut call, 200, shape_of_role(o, role))?,
+        GET => bs.web.reply_json(mut call, 200, shape_of_role(o, bs.web.site_url(call), role))?,
         MEMBERS => {
             let page = bs.web.wanted_page(call)
             let found = bs.organisations.Organisations.members(who, o.id, bs.organisations.MemberFilter { role: .Some(role) }, page)?
@@ -155,11 +155,11 @@ priv fn at_organisation(mut call: httpd.Call, id: u32, who: bs.access.Subject) n
         }
         refuse_creating(sent)?
         let made = bs.organisations.Teams.create(who, o.id, new)?
-        return bs.web.reply_json(mut call, 201, shape_of(o, made))?
+        return bs.web.reply_json(mut call, 201, shape_of(o, bs.web.site_url(call), made))?
     }
     let wanted = if id == SEARCH { bs.names.key((call.query("q") ?? "").trim()) } else { "" }
-    let all = [t.clone() for t in roles_of(o) if bs.names.key(t.name).contains(wanted)]
-    for t in teams_in(who, .Of(o.id), wanted)? { all.push(shape_of(o, t)) }
+    let all = [t.clone() for t in roles_of(o, bs.web.site_url(call)) if bs.names.key(t.name).contains(wanted)]
+    for t in teams_in(who, .Of(o.id), wanted)? { all.push(shape_of(o, bs.web.site_url(call), t)) }
     let page = bs.web.wanted_page(call)
     bs.web.set_page_headers(mut call, page, all.len().to_i64())
     let shown = bs.web.on_page(all, page)
@@ -187,8 +187,8 @@ priv fn mine(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Error
     let all: Vec<Team> = []
     for m in bs.web.page.organisations_of(me)? {
         let o = bs.accounts.Accounts.get(me.subject, m.id)?
-        if m.role != .Member { all.push(shape_of_role(o, m.role)) }
-        for t in teams { if t.organisation_id == o.id { all.push(shape_of(o, t)) } }
+        if m.role != .Member { all.push(shape_of_role(o, bs.web.site_url(call), m.role)) }
+        for t in teams { if t.organisation_id == o.id { all.push(shape_of(o, bs.web.site_url(call), t)) } }
     }
     let page = bs.web.wanted_page(call)
     bs.web.set_page_headers(mut call, page, all.len().to_i64())
@@ -198,14 +198,14 @@ priv fn mine(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Error
 priv fn on_team(mut call: httpd.Call, id: u32, who: bs.access.Subject, t: bs.organisations.Team) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
     let o = bs.accounts.Accounts.get(who, t.organisation_id)?
     match id {
-        GET => return bs.web.reply_json(mut call, 200, shape_of(o, t))?,
+        GET => return bs.web.reply_json(mut call, 200, shape_of(o, bs.web.site_url(call), t))?,
         CHANGE => {
             let sent = bs.web.read_json<Sent>(mut call)?
             refuse_creating(sent)?
             let change = bs.organisations.TeamChange {
                 name: sent.name.clone(), description: sent.description.clone(), all_repositories: sent.includes_all_repositories, rights: rights_sent(sent, .Some(t.rights))?,
             }
-            return bs.web.reply_json(mut call, 200, shape_of(o, bs.organisations.Teams.change(who, t.id, change)?))?
+            return bs.web.reply_json(mut call, 200, shape_of(o, bs.web.site_url(call), bs.organisations.Teams.change(who, t.id, change)?))?
         },
         MEMBERS => {
             let page = bs.web.wanted_page(call)
@@ -240,8 +240,8 @@ priv fn at_repository(mut call: httpd.Call, id: u32) needs { bs.web.Services } f
     let _ = bs.web.signed_in(call)?
     let o = bs.accounts.Accounts.get(at.who, at.it.owner_id) catch { bs.accounts.Problem.NotFound => fail bs.web.missing(), e => fail e }
     if o.kind != .Organisation { fail bs.web.refuse(405, .NoTeamsHere) }
-    let all: Vec<Team> = roles_of(o)
-    for t in teams_in(at.who, .For { organisation: o.id, repository: at.it.id }, "")? { all.push(shape_of(o, t)) }
+    let all: Vec<Team> = roles_of(o, bs.web.site_url(call))
+    for t in teams_in(at.who, .For { organisation: o.id, repository: at.it.id }, "")? { all.push(shape_of(o, bs.web.site_url(call), t)) }
     if id == OF_REPOSITORY { return bs.web.reply_json(mut call, 200, all)? }
     let key = bs.names.key(bs.web.word(call, "team")?)
     if id == IS_OF_REPOSITORY {
@@ -336,9 +336,9 @@ priv struct Team {
     visibility: str,
 }
 
-priv fn roles_of(o: bs.accounts.Account) -> Vec<Team> { [shape_of_role(o, .Owner), shape_of_role(o, .Writer), shape_of_role(o, .Reader)] }
+priv fn roles_of(o: bs.accounts.Account, site: str) -> Vec<Team> { [shape_of_role(o, site, .Owner), shape_of_role(o, site, .Writer), shape_of_role(o, site, .Reader)] }
 
-priv fn shape_of_role(o: bs.accounts.Account, role: bs.access.Role) -> Team {
+priv fn shape_of_role(o: bs.accounts.Account, site: str, role: bs.access.Role) -> Team {
     let (name, description, word): (str, str, str) = match role {
         .Owner => ("Owners", "Members with the role owner: they can do everything.", "owner"),
         .Writer => ("Writers", "Members with the role writer: they can push and create repositories.", "write"),
@@ -347,18 +347,18 @@ priv fn shape_of_role(o: bs.accounts.Account, role: bs.access.Role) -> Team {
     let units_map = std.Map.new<str, str>()
     for part in bs.access.all_parts() { units_map.insert(part_name(part), word.clone()) }
     Team {
-        id: role_number(o.id, role), name, description, organization: bs.web.organisation_shape(o), permission: word,
+        id: role_number(o.id, role), name, description, organization: bs.web.organisation_shape(o, site), permission: word,
         units: [part_name(p) for p in bs.access.all_parts()], units_map, includes_all_repositories: true, can_create_org_repo: role.creates(), visibility: "public",
     }
 }
 
-priv fn shape_of(o: bs.accounts.Account, t: bs.organisations.Team) -> Team {
+priv fn shape_of(o: bs.accounts.Account, site: str, t: bs.organisations.Team) -> Team {
     let units_map = std.Map.new<str, str>()
     for part in bs.access.all_parts() { units_map.insert(part_name(part), level_word(t.rights.of(part))) }
     let first = t.rights.code
     let is_even = bs.access.all_parts().all({ p => t.rights.of(p) == first })
     Team {
-        id: team_number(t.id), name: t.name.clone(), description: t.description.clone(), organization: bs.web.organisation_shape(o),
+        id: team_number(t.id), name: t.name.clone(), description: t.description.clone(), organization: bs.web.organisation_shape(o, site),
         // One word for all of them only if there is one.
         permission: if is_even { level_word(first) } else { "none" }, units: [part_name(p) for p in bs.access.all_parts() if t.rights.of(p).includes(.Read)],
         units_map, includes_all_repositories: t.all_repositories, can_create_org_repo: false, visibility: "private",

@@ -4,6 +4,7 @@
 `no` marks what we do not have or refuse; docs/COMPATIBILITY.md says why.
 """
 
+import base64
 import time
 
 BODY = "The first line\n\n- [x] done\n- [ ] open\n"
@@ -125,7 +126,7 @@ def fj_repositories(s):
     do("repo", "units", "bob/tool", "prs", "--allow-rebase", "true", "--default-merge-style", "squash")
     do("repo", "units", "bob/tool", "issues", "--enable", "true")
     do("repo", "units", "bob/tool", "projects", "--enable", "true")
-    do("repo", "units", "bob/tool", "wiki", "--enable", "true", no=True)
+    do("repo", "units", "bob/tool", "wiki", "--enable", "true")
     do("repo", "units", "bob/tool", "releases", "--enable", "true")
     do("repo", "units", "bob/tool", "actions", "--enable", "true")
     do("repo", "units", "bob/tool", "packages", "--enable", "true", no=True)
@@ -138,7 +139,25 @@ def fj_repositories(s):
     do("milestone", "view", "2.0")
     do("milestone", "edit", "2.0", "--new-title", "2.1", "--state", "closed")
     do("milestone", "delete", "2.1")
-    do("wiki", "contents", no=True)
+    fj_wiki(s)
+
+
+def page(w, title, text="# A title\n\nWords\n"):
+    w.api("bob", "POST", "repos/bob/tool/wiki/new", {"title": title, "content_base64": base64.b64encode(text.encode()).decode()})
+
+
+def fj_wiki(s):
+    """fj has no command that writes a page."""
+    w, do = s.world, s.do
+    do("wiki", "contents", code=1, name="wiki contents WITHOUT ONE")
+    page(w, "Home")
+    page(w, "First steps", "Begin here\n")
+    do("wiki", "contents", says="First steps")
+    do("wiki", "view", "Home", says="Words")
+    do("wiki", "view", "First-steps", says="Begin here")
+    do("wiki", "view", "Nothing", code=1)
+    do("wiki", "browse", "Home")
+    do("wiki", "clone", "--repo", "bob/tool", "--path", "wiki", where=w.dir)
 
 
 def fj_releases(s):
@@ -331,7 +350,7 @@ def gt_repositories(s):
     do("repo", "edit", "--description", "Does it well", "--website", "https://tool.example")
     do("repo", "edit", "--allow-squash=true", "--delete-branch-on-merge", "--default-merge-style", "squash")
     do("repo", "edit", "--enable-projects", "--enable-issues", "--enable-pull-requests")
-    do("repo", "edit", "--enable-wiki", no=True)
+    do("repo", "edit", "--enable-wiki")
     do("repo", "edit", "--add-topic", "tools")
     do("repo", "edit", "bob/lathe", "--visibility", "private", "--yes")
     do("repo", "archive", "bob/lathe", "--yes")
@@ -392,7 +411,18 @@ def gt_repositories(s):
     do("project", "list", says="Board")
     do("search", "repo", "gear", says="carol/gear")
     do("search", "code", "line", no=True)
-    do("wiki", "list", no=True)
+    do("wiki", "list", name="wiki list WITHOUT ONE")
+    do("wiki", "create", "Home", "--body", "# A title\n\nWords", "--message", "Begin")
+    do("wiki", "create", "First steps", "--body-file", "-", stdin="Begin here\n")
+    do("wiki", "create", "Home", "--body", "x", code=1, name="wiki create THE SAME")
+    do("wiki", "list", says="First steps")
+    do("wiki", "list", "--limit", 1, "--page", 2, name="wiki list THE SECOND PAGE")
+    do("wiki", "view", "First steps", says="Begin here")
+    do("wiki", "edit", "First steps", "--body", "Better", "--message", "Say more")
+    do("wiki", "edit", "First steps", "--title", "Later steps", name="wiki edit THE TITLE")
+    do("wiki", "revisions", "Home", says="Begin")
+    do("wiki", "delete", "Later steps", "--yes")
+    do("wiki", "view", "Later steps", code=1, name="wiki view DELETED")
     do("package", "list", no=True)
 
 
@@ -615,7 +645,8 @@ def gt_webhooks(s):
        "pull_request_only,pull_request_assign,pull_request_label,pull_request_milestone,pull_request_comment,pull_request_review,pull_request_sync,"
        "pull_request_review_request,repository,status,release", name="webhook create EVERYTHING")
     do("webhook", "create", "http://hooks.example/groups", "--events", "issues_only,pull_request", name="webhook create GROUPS")
-    for event in ["wiki", "package", "workflow_run", "workflow_job"]:
+    do("webhook", "create", "http://hooks.example/wiki", "--events", "wiki", name="webhook create wiki")
+    for event in ["package", "workflow_run", "workflow_job"]:
         do("webhook", "create", "http://hooks.example/later", "--events", event, name=f"webhook create {event}", no=True)
     for kind, more in [("slack", ["--config", "channel=#builds"]), ("discord", []), ("dingtalk", []), ("msteams", []), ("feishu", []), ("wechatwork", [])]:
         do("webhook", "create", f"http://hooks.example/{kind}", "--type", kind, *more, name=f"webhook create {kind}")

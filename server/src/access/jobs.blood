@@ -28,7 +28,7 @@ pub struct JobRights {
 
 /// The same by the part of a repository. What `permissions:` has no word for is not there.
 priv fn of_a_job(j: JobRights, part: Part) -> Level {
-    match part { .Code | .Releases => j.contents, .Issues => j.issues, .Merges => j.pulls, .Actions => j.actions, .Packages => j.packages, _ => .None }
+    match part { .Code | .Releases | .Wiki => j.contents, .Issues => j.issues, .Merges => j.pulls, .Actions => j.actions, .Packages => j.packages, _ => .None }
 }
 
 priv fn all_of(l: Level) -> JobRights { JobRights { contents: l, issues: l, pulls: l, statuses: l, actions: l, packages: l } }
@@ -74,13 +74,13 @@ priv fn job_on(j: JobRights, action: Action, r: Repository) -> Verdict {
         return if is_reading(action) { .Allow } else { .Refuse(.Permission) }
     }
     let (has, needs): (Level, Level) = match action {
-        .SeeRepository | .ReadRepository | .ReadReleases => (j.contents, .Read),
+        .SeeRepository | .ReadRepository | .ReadReleases | .ReadWiki => (j.contents, .Read),
         // The board has no word of its own: it is about issues.
         .ReadIssues | .ReadProjects => (on_issues(j, r.about), .Read),
         .ReadMerges => (j.pulls, .Read),
         .ReadStatuses => (j.statuses, .Read),
         .ReadActions => (j.actions, .Read),
-        .WriteRepository | .ReadDrafts | .WriteReleases => (j.contents, .Write),
+        .WriteRepository | .ReadDrafts | .WriteReleases | .WriteWiki => (j.contents, .Write),
         .ReadPackages => (j.packages, .Read),
         .WritePackages => (j.packages, .Write),
         .Discuss | .ManageIssues | .WriteProjects => (on_issues(j, r.about), .Write),

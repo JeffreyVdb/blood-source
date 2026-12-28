@@ -17,6 +17,7 @@ import { ahead } from '../design/ahead';
 import { Toasts } from '../design/toast';
 import { AccountMenu, CreateMenu } from './AccountMenu';
 import { keyCaps, listenForKeys, useActions, type Action } from './actions';
+import { checkPictures } from './avatars';
 import { overlay, setOverlay } from './overlay';
 import { navigated, PRODUCT } from './Page';
 import { PageError } from './PageError';
@@ -42,6 +43,7 @@ export function Frame(props: ParentProps) {
     (now, before) => {
       if (!before) return;
       navigated();
+      checkPictures();
       // Whoever goes through a tree of files goes on there. It says itself which file it is at.
       const inTree = document.activeElement?.closest('[role=tree]');
       if (now.path !== before.path && !inTree) {
@@ -56,12 +58,15 @@ export function Frame(props: ParentProps) {
   onSettled(() => {
     const stop = listenForKeys(perform);
     window.addEventListener('online', askAgain);
-    // The palette is there when somebody presses its keys, and what they type goes into it.
-    const idle = window.requestIdleCallback?.(() => ahead(loadPalette));
+    // Start fetching the palette with the first half of its shortcut.
+    const prepare = (event: KeyboardEvent) => {
+      if (event.key === 'Control' || event.key === 'Meta') ahead(loadPalette);
+    };
+    window.addEventListener('keydown', prepare);
     return () => {
       stop();
       window.removeEventListener('online', askAgain);
-      if (idle) window.cancelIdleCallback(idle);
+      window.removeEventListener('keydown', prepare);
     };
   });
   useActions(() => [
@@ -104,6 +109,8 @@ export function Frame(props: ParentProps) {
           class="bar-search"
           type="button"
           aria-keyshortcuts="Control+K Meta+K"
+          onPointerEnter={() => ahead(loadPalette)}
+          onFocus={() => ahead(loadPalette)}
           onClick={() => setOverlay('palette')}
         >
           <Icon name="search" />

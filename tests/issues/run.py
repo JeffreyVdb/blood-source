@@ -401,8 +401,8 @@ class Settings(Case):
     def test_settings_are_in_the_repository(self):
         made = self.create()
         on = ["has_issues", "has_pull_requests", "has_projects", "allow_merge_commits", "allow_rebase", "allow_rebase_explicit", "allow_squash_merge", "allow_fast_forward_only_merge",
-              "allow_rebase_update", "allow_merge_update", "has_code", "default_allow_maintainer_edit"]
-        off = ["allow_manual_merge", "autodetect_manual_merge", "default_delete_branch_after_merge", "ignore_whitespace_conflicts", "has_wiki", "has_wiki_contents", "globally_editable_wiki", "has_actions"]
+              "allow_rebase_update", "allow_merge_update", "has_code", "default_allow_maintainer_edit", "has_wiki"]
+        off = ["allow_manual_merge", "autodetect_manual_merge", "default_delete_branch_after_merge", "ignore_whitespace_conflicts", "has_wiki_contents", "globally_editable_wiki", "has_actions"]
         self.assertEqual(([made[k] for k in on], [made[k] for k in off]), ([True] * len(on), [False] * len(off)))
         self.assertEqual([made[k] for k in ("default_merge_style", "default_update_style", "projects_mode", "issues_creation_restriction", "pull_requests_creation_restriction")],
                          ["merge", "merge", "repo", "reader", "reader"])
@@ -410,7 +410,7 @@ class Settings(Case):
         self.assertEqual({k: made["internal_tracker"][k] for k in ("enable_time_tracker", "enable_issue_dependencies", "allow_only_contributors_to_track_time")},
                          {"enable_time_tracker": True, "enable_issue_dependencies": True, "allow_only_contributors_to_track_time": True})
 
-        turn = {k: False for k in on if k not in ("allow_merge_update", "has_code", "allow_squash_merge", "has_issues")} | {k: True for k in off if "wiki" not in k}
+        turn = {k: False for k in on if k not in ("allow_merge_update", "has_code", "allow_squash_merge", "has_issues", "has_wiki")} | {k: True for k in off if "wiki" not in k}
         turn |= {"default_merge_style": "squash", "description": "new"}
         changed = self.ask("bob", "PATCH", ONE, turn, 200, "Repository")
         self.assertEqual({k: changed[k] for k in turn}, turn)
@@ -425,10 +425,10 @@ class Settings(Case):
                            ({"external_tracker": {**TRACKER, "external_tracker_format": "javascript:{index}"}}, "bad-tracker-format"),
                            ({"external_tracker": {**TRACKER, "external_tracker_style": "x"}}, "bad-tracker-style"),
                            ({"external_tracker": {**TRACKER, "external_tracker_style": "regexp", "external_tracker_regexp_pattern": "("}}, "bad-tracker-pattern"),
-                           ({"has_wiki": True}, "not-there-yet"), ({"globally_editable_wiki": True}, "not-there-yet"), ({"mirror_token": "x"}, "no-mirrors"), ({"has_packages": True}, "not-there-yet")]:
+                           ({"external_wiki": {"external_wiki_url": "ftp://x.example"}}, "bad-wiki-address"), ({"mirror_token": "x"}, "no-mirrors"), ({"has_packages": True}, "not-there-yet")]:
             self.assertEqual(self.ask("bob", "PATCH", ONE, {**body, "description": "lost", "has_projects": True}, 422)["code"], code, body)
         self.assertEqual(self.ask("bob", "GET", ONE), changed)
-        self.ask("bob", "PATCH", ONE, {"has_wiki": False, "projects_mode": "repo", "external_wiki": None})
+        self.ask("bob", "PATCH", ONE, {"has_wiki": True, "projects_mode": "repo", "external_wiki": None})
 
         # Archiving is the last thing that happens, and bringing it back the first.
         archived = self.ask("bob", "PATCH", ONE, {"archived": True, "has_projects": True}, 200)

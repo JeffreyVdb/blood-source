@@ -133,6 +133,8 @@ pub fn boxes_of(source: str) -> Vec<bool> {
 priv struct Linking {
     /// Off for files, whose output has none of this.
     priv is_on: bool = false
+    /// The wiki that the text is in, if it is in one.
+    priv wiki: Option<Place> = .None
     priv site: str = ""
     priv targets: std.Map<str, Target> = std.Map.new()
     /// Text that was not written yet. `md` gives it in pieces, and a reference can lie across two.
@@ -153,7 +155,7 @@ priv struct Linking {
 
 /// Whether text at this place can have references: not in code, and not in a link.
 priv fn may_link(p: Page) -> bool {
-    if !p.linking.is_on || p.links > 0 { return false }
+    if (!p.linking.is_on && p.linking.wiki is .None) || p.links > 0 { return false }
     for o in p.open { if o.el is .Code | .Pre | .Kbd | .Samp | .Tt { return false } }
     true
 }
@@ -165,6 +167,17 @@ priv fn flush(mut p: Page) {
     text.push_bytes(p.linking.waiting.view_of())
     p.linking.waiting.clear()
     let s = text.view_of()
+    if p.linking.wiki.clone() is .Some(place) {
+        let done: u64 = 0
+        while next_wiki_link(s, done) is .Some((from, to)) {
+            put_references(mut p, s, done, from)
+            // slice: bytes, between the two brackets at each end.
+            if !put_wiki_link(mut p, place, s[from + 2..to - 2]) { put_references(mut p, s, from, to) }
+            done = to
+        }
+        put_references(mut p, s, done, s.len)
+        return
+    }
     if p.linking.keeps { p.linking.pieces.push(std.text.from_utf8_lossy(s)) }
     let which = p.linking.piece
     p.linking.piece += 1
@@ -191,7 +204,7 @@ priv fn flush(mut p: Page) {
 /// Writes `s` from `from` to `to`, with links for the references in it.
 priv fn put_references(mut p: Page, s: [u8], from: u64, to: u64) {
     let done = from
-    while next_token(s[0..to], done) is .Some(t) {
+    while p.linking.is_on && next_token(s[0..to], done) is .Some(t) {
         put_escaped(s[done..t.from], mut p.out)
         let word = std.text.from_utf8_lossy(s[t.from..t.to])
         notice(mut p, t.kind, word, t.closes)

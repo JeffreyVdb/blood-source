@@ -84,23 +84,28 @@ priv fn file(mut call: httpd.Call, at: bs.web.At, is_media: bool) needs { bs.web
 priv fn page_file(mut call: httpd.Call, is_media: bool) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
     let s = bs.web.page.show(call, .ReadRepository)?
     let here = bs.web.page.point_in(call, s)?
-    let entry = bs.web.from_git(try bs.browse.entry(s.place, here.commit, here.path))? ?? fail bs.web.missing()
+    reply_file(mut call, s.at, here.commit, here.path, is_media)?
+}
+
+/// The file at `path` for a browser. With `is_media`, a large one instead of its pointer.
+pub fn reply_file(mut call: httpd.Call, at: bs.web.At, commit: bs.vcs.ObjectId, path: bs.vcs.TreePath, is_media: bool) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal } {
+    let entry = bs.web.from_git(try bs.browse.entry(at.place(), commit, path))? ?? fail bs.web.missing()
     if entry.kind == "dir" || entry.kind == "submodule" { fail bs.web.missing() }
     let id = bs.vcs.ObjectId.parse(entry.id) ?? fail bs.web.missing()
     if !is_media && bs.web.is_known(mut call, entry.id)? { return }
-    let name = bs.browse.last_name(here.path)
-    let start = bs.web.from_git(try bs.files.read(s.at.git, id, LOOK_BYTES))?
+    let name = bs.browse.last_name(path)
+    let start = bs.web.from_git(try bs.files.read(at.git, id, LOOK_BYTES))?
     if is_media {
-        if large(s.at, start)? is .Some((big, first)) {
-            if small(mut call, s.at, .Large(big.clone()), first, name.bytes())? { return }
+        if large(at, start)? is .Some((big, first)) {
+            if small(mut call, at, .Large(big.clone()), first, name.bytes())? { return }
             return send(mut call, big, shown(first, name))?
         }
-        if small(mut call, s.at, .Git { repository: s.at.git.clone(), id }, start, name.bytes())? { return }
+        if small(mut call, at, .Git { repository: at.git.clone(), id }, start, name.bytes())? { return }
         if bs.web.is_known(mut call, entry.id)? { return }
     }
     let sent = shown(start, name)
     bs.web.leave_pages(mut call, .Some(start.size))?
-    let content = bs.web.opened(try bs.files.open(s.at.git, id))?
+    let content = bs.web.opened(try bs.files.open(at.git, id))?
     bs.web.reply_stream(mut call, move content, sent)?
 }
 

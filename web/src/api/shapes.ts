@@ -37,10 +37,15 @@ export interface Repo {
     merge_requests: boolean;
     board: boolean;
     releases: boolean;
+    wiki: boolean;
     actions: boolean;
     /** Where the issues are, if they are in another tracker. */
     tracker: string | null;
   };
+  /** Where its wiki is, if that is not here. */
+  wiki_address?: string;
+  /** The version of its picture, if it has one. */
+  picture?: string;
   /** How many are open. */
   open: { issues: number; merge_requests: number };
 }

@@ -4,6 +4,7 @@ import * as hooks from '#texts/hooks';
 import * as runners from '#texts/runners';
 import * as secrets from '#texts/secrets';
 import * as t from '#texts/organisation-settings';
+import * as settingsTexts from '#texts/settings';
 import * as teams from '#texts/teams';
 import type { OrganisationSettingsData } from '../../api/shapes-people';
 import { accountAddress } from '../../app/addresses';
@@ -14,7 +15,8 @@ import { TextShape } from '../../design/Shape';
 import { Tabs } from '../../design/Tabs';
 import { RUNNER_SECTIONS, VALUE_SECTIONS } from '../actions/sections';
 import { HOOK_SECTIONS } from '../hooks/sections';
-import { AskBeforeLeaving } from '../settings/parts';
+import { AccountPicture } from '../settings/AccountPicture';
+import { AskBeforeLeaving, Part } from '../settings/parts';
 import { Danger } from './Danger';
 import { Deleted } from './Deleted';
 import { MembersSettings } from './MembersSettings';
@@ -69,6 +71,13 @@ export default function OrganisationSettingsPage() {
           <Switch>
             <Match when={data().section === 'profile'}>
               <Profile account={data().account} />
+              <Part title={settingsTexts.picture} about={t.pictureAbout}>
+                <AccountPicture
+                  account={data().account.name}
+                  name={data().account.full_name}
+                  api={`/api/v1/orgs/${encodeURIComponent(data().account.name)}`}
+                />
+              </Part>
             </Match>
             <Match when={data().members}>
               {(members) => <MembersSettings data={data()} members={members()} />}

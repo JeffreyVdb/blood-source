@@ -133,6 +133,8 @@ describe("fast", { concurrency: 4 }, () => {
       // Chrome complains about something fetched in vain only after some seconds.
       await page.waitForTimeout(4000);
       assert.deepEqual(asked.sort(), [
+        // Who of the people on it has a picture: once, after the page is there.
+        `${API}/avatars?names=ada,cleo`,
         `${API}/page/ada/engine/src/branch/main/src`,
         `${API}/session`,
       ]);
@@ -144,6 +146,7 @@ describe("fast", { concurrency: 4 }, () => {
     await visit(page, "/ada/engine");
     await page.waitForTimeout(4000);
     assert.deepEqual(asked.sort(), [
+      `${API}/avatars?names=bo`,
       `${API}/page/ada/engine`,
       `${API}/session`,
     ]);

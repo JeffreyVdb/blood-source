@@ -139,7 +139,7 @@ priv fn can_read(person: i64, id: i64) -> bool needs { sql.Db } fails { bs.accou
         FROM repositories r JOIN accounts o ON o.id = r.owner_id
         LEFT JOIN organisation_members m ON m.organisation_id = r.owner_id AND m.account_id = $person
         LEFT JOIN collaborators c ON c.repository_id = r.id AND c.account_id = $person
-        WHERE r.id = $id AND r.deleted_at IS NULL")?
+        WHERE r.id = $id AND r.wiki_of IS NULL AND r.deleted_at IS NULL")?
     let .Some(f) = found else { return false }
     // Every kind of collaborator may read.
     let given: bs.access.Permission = if f.given.is_some() { .Read } else { .None }

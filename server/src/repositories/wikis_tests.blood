@@ -1,0 +1,102 @@
+/// Wikis: whose they are, and what happens to them with their repository.
+namespace bs.repositories
+
+@derive(sql.Row, Eq, Show)
+priv struct WikiRow { owner_id: i64, name: str, name_key: str, is_private: bool, archived: bool, deleted: bool }
+
+priv fn row_of(id: i64) -> Option<WikiRow> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT owner_id, name, name_key, is_private, archived_at IS NOT NULL AS archived, deleted_at IS NOT NULL AS deleted FROM repositories WHERE id = $id".query_opt<WikiRow>()?
+}
+
+test "the name of a wiki" {
+    assert name_of_wiki("site.wiki") == .Some("site") && name_of_wiki("Site.WIKI") == .Some("Site")
+    for name in ["site", ".wiki", "wiki", "", "sité", "éwiki"] { assert name_of_wiki(name) is .None }
+}
+
+test "a wiki follows its repository, and comes and goes with it" {
+    provide { std.sys.Host, std.os.Libc, csqlite.Sys, csqlite.Open("", .{ access: .Memory }) } {
+        let tmp = std.r#test.TempDir.with_prefix("wikis")?
+        defer { tmp.close()? }
+        let l = bs.store.Layout.new(tmp.path())
+        prepare(l)?
+        add_accounts()?
+        provide { PlainGit, Storage.On(l), Locks.Live, TestSecrets, Repositories.Live } {
+            let (ann, eve) = (person(1), person(3))
+            let r = Repositories.create(ann, named("Site"))?
+            // Reading makes none, and nobody else learns that there could be one.
+            assert (try Repositories.for_git(ann, "ann", "site.wiki", false)).err() == .Some(Failure.NotFound)
+            assert (try Repositories.for_git(eve, "ann", "site.wiki", true)).err() == .Some(Failure.NotFound)
+            assert Repositories.wiki(ann, r.id, false)? is .None
+            let w = Repositories.for_git(ann, "ann", "site.WIKI", true)?.repository
+            assert w.name == "Site.wiki" && w.is_private && w.id != r.id && w.storage_key != r.storage_key
+            assert Repositories.for_git(ann, "ann", "Site.wiki", true)?.repository.id == w.id && Repositories.wiki_for_writing(ann, r.id)?.id == w.id
+            // It is no repository for anybody who asks for one.
+            assert (try Repositories.find(ann, "ann", "site.wiki", .ReadRepository)).err() == .Some(Failure.NotFound)
+            assert (try Repositories.get(ann, w.id, .ReadRepository)).err() == .Some(Failure.NotFound)
+            assert (try Repositories.delete(ann, w.id)).err() == .Some(Failure.NotFound)
+            assert Repositories.list(ann, Filter {})?.total == 1 && Repositories.list(account(6, true, .None, .Person), Filter {})?.total == 1
+            // Its collaborators are those of the repository.
+            assert (try Repositories.for_git(eve, "ann", "site.wiki", false)).err() == .Some(Failure.NotFound)
+            Repositories.set_collaborator(ann, r.id, "eve", .Read)?
+            assert Repositories.for_git(eve, "ann", "site.wiki", false)?.repository.id == w.id
+            assert (try Repositories.for_git(eve, "ann", "site.wiki", true)).err() == .Some(Failure.Refused(.Permission))
+            let _ = sql"INSERT INTO repository_settings (repository_id, wiki_is_open) VALUES (${r.id}, 1)".exec()?
+            assert Repositories.for_git(eve, "ann", "site.wiki", true)?.repository.id == w.id
+            // Off, or elsewhere, it is not there, not even for its owner.
+            for off in [sql"UPDATE repository_settings SET has_wiki = 0", sql"UPDATE repository_settings SET has_wiki = 1, wiki_address = 'https://example.org'"] {
+                let _ = off.exec()?
+                for writes in [false, true] { assert (try Repositories.for_git(ann, "ann", "site.wiki", writes)).err() == .Some(Failure.NotFound) }
+            }
+            let _ = sql"UPDATE repository_settings SET wiki_address = NULL, wiki_is_open = 0".exec()?
+
+            // Public, renamed, transferred, archived.
+            let _ = Repositories.update(ann, r.id, Change { is_private: .Some(false) })?
+            assert Repositories.for_git(.Stranger, "ann", "site.wiki", false)?.repository.id == w.id
+            assert (try Repositories.for_git(.Stranger, "ann", "site.wiki", true)).err() == .Some(Failure.Refused(.SignIn))
+            let long = std.text.repeat("x", 100)
+            let _ = Repositories.rename(ann, r.id, long)?
+            let led = Repositories.for_git(ann, "ann", "site.wiki", false)?
+            assert (led.moved, led.repository.name.clone(), led.repository.id) == (true, "$long.wiki", w.id)
+            let _ = Repositories.rename(ann, r.id, "Pages")?
+            let _ = Repositories.transfer(ann, r.id, "acme", [])?
+            let _ = Repositories.archive(ann, r.id, true)?
+            assert row_of(w.id)? == .Some(WikiRow { owner_id: 5, name: "Pages.wiki", name_key: "pages.wiki", is_private: false, archived: true, deleted: false })
+            assert (try Repositories.for_git(ann, "acme", "pages.wiki", true)).err() == .Some(Failure.Refused(.Archived))
+            let _ = Repositories.archive(ann, r.id, false)?
+
+            // Deleted by itself, and a new one in its place.
+            Repositories.delete_wiki(ann, r.id)?
+            assert (try Repositories.delete_wiki(ann, r.id)).err() == .Some(Failure.NotFound)
+            let second = Repositories.wiki_for_writing(ann, r.id)?
+            assert second.id != w.id && Repositories.deleted_wikis(ann, r.id)?.len() == 1
+            Repositories.restore_wiki(ann, r.id, w.id)?
+            assert Repositories.wiki(ann, r.id, false)? is .Some(back) && back.id == w.id
+            assert Repositories.deleted_wikis(ann, r.id)?[0].id == second.id
+            assert (try Repositories.restore_wiki(ann, r.id, w.id)).err() == .Some(Failure.NotFound)
+
+            // Only the wiki that went with its repository comes back, even when both were deleted in the same millisecond.
+            Repositories.delete(ann, r.id)?
+            let _ = sql"UPDATE repositories SET deleted_at = (SELECT deleted_at FROM repositories WHERE id = ${r.id}) WHERE id = ${second.id}".exec()?
+            assert row_of(w.id)? is .Some(gone) && gone.deleted
+            assert Repositories.deleted(ann, "acme")?.len() == 1 && Repositories.all_deleted(account(6, true, .None, .Person), "", 1, 50)?.total == 1
+            let _ = Repositories.undelete(ann, r.id, .Some("again"))?
+            assert row_of(w.id)? is .Some(back) && !back.deleted && back.name == "again.wiki"
+            assert row_of(second.id)? is .Some(still) && still.deleted
+
+            // What is over goes for good, the wiki alone too.
+            let _ = sql"UPDATE repositories SET purge_after = 1 WHERE id = ${second.id}".exec()?
+            assert Repositories.purge()?.gone == 0 && Repositories.deleted_wikis(ann, r.id)?.len() == 1
+            bs.fixtures.running()?
+            assert Repositories.deleted_wikis(ann, r.id)?.is_empty()
+            assert (try Repositories.restore_wiki(ann, r.id, second.id)).err() == .Some(Failure.NotFound)
+            assert Repositories.purge()?.gone == 1 && !std.sys.Fs.exists(l.repository(second.storage_key))? && std.sys.Fs.exists(l.repository(w.storage_key))?
+            Repositories.delete(ann, r.id)?
+            let _ = sql"UPDATE repositories SET purge_after = 1 WHERE id = ${r.id}".exec()?
+            // The wiki is still to stay, so its repository does too.
+            assert Repositories.purge()?.gone == 0
+            let _ = sql"UPDATE repositories SET purge_after = 1".exec()?
+            assert Repositories.purge()?.gone == 2 && !std.sys.Fs.exists(l.repository(w.storage_key))?
+            assert sql"SELECT count(*) FROM repositories".scalar<i64>()? == 0
+        }
+    }
+}

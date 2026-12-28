@@ -219,7 +219,7 @@ class Columns(Case):
         address = "/api/blood-source/v1/page/bob/x"
         page = self.call("bob", "GET", f"{address}/board")
         self.assertEqual((page["page"], page["repo"]["name"], page["unplaced"], page["stored"], page["editable"]), ("board", "x", 39, False, True))
-        self.assertEqual(page["repo"]["has"], {"code": True, "issues": True, "merge_requests": True, "board": True, "releases": True, "actions": True, "tracker": None})
+        self.assertEqual(page["repo"]["has"], {"code": True, "issues": True, "merge_requests": True, "board": True, "releases": True, "wiki": True, "actions": True, "tracker": None})
         for n in range(1, 36):
             self.call("bob", "PUT", f"{OURS}bob/x/board/cards/{n}", {"column": -1})
         first = self.call("bob", "GET", f"{address}/board")["columns"][0]
@@ -244,7 +244,7 @@ class Columns(Case):
         self.sql(("INSERT INTO repository_settings (repository_id, has_board) VALUES (?, 0)", r))
         for path in ("board", "projects"):
             self.call("bob", "GET", f"{address}/{path}", None, 404)
-        self.assertEqual(self.call("bob", "GET", f"{address}/branches")["repo"]["has"], {"code": True, "issues": True, "merge_requests": True, "board": False, "releases": True, "actions": True, "tracker": None})
+        self.assertEqual(self.call("bob", "GET", f"{address}/branches")["repo"]["has"], {"code": True, "issues": True, "merge_requests": True, "board": False, "releases": True, "wiki": True, "actions": True, "tracker": None})
 
     def test_many_issues(self):
         r = self.w.create("x")["id"]

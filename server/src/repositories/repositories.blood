@@ -71,6 +71,9 @@ pub struct Filter {
     pub topic: Option<str> = .None,
     pub is_private: Option<bool> = .None,
     pub is_archived: Option<bool> = .None,
+    pub settings: bs.settings.Change = bs.settings.Change {},
+    pub has_actions: Option<bool> = .None,
+    pub wiki_branch: str = "",
     /// Whether it is a fork, as far as the subject may know: only if they may read the original too.
     pub is_fork: Option<bool> = .None,
     pub is_template: Option<bool> = .None,
@@ -121,6 +124,9 @@ pub struct Change {
     pub name: Option<str> = .None,
     /// Needs what `archive` needs. Unarchiving comes before all other changes, and archiving after them.
     pub is_archived: Option<bool> = .None,
+    pub settings: bs.settings.Change = bs.settings.Change {},
+    pub has_actions: Option<bool> = .None,
+    pub wiki_branch: str = "",
 }
 
 /// What somebody can be given. Owning is not among it: for that, transfer the repository.
@@ -162,6 +168,7 @@ pub enum Failure {
     NameTaken,
     TooLong { field: bs.errors.Text, most: u64 },
     BadWebsite,
+    BadSetting(bs.errors.Code),
     BadBranch,
     /// The default branch has to exist, unless the repository is empty.
     NoSuchBranch,
@@ -207,6 +214,7 @@ pub fn Failure.code(f: Failure) -> bs.errors.Code {
         .BadName(bad) => bad.code(),
         .NameTaken => .NameTaken { by: .Repository },
         .TooLong { field, most } => .LongText { field, most },
+        .BadSetting(code) => code.clone(),
         .BadWebsite => .BadWebsite { of: .Repository },
         .BadBranch => .BadBranchName,
         .NoSuchBranch => .NoDefaultBranch,
@@ -261,6 +269,18 @@ pub service Repositories {
     fn find(who: bs.access.Subject, owner: str, name: str, action: bs.access.Action) -> Found fails { Failure };
     /// As `find`, by its number.
     fn get(who: bs.access.Subject, id: i64, action: bs.access.Action) -> Repository fails { Failure };
+    /// What an address of Git means: `name` is that of a repository, or that of its wiki, with `.wiki` behind it.
+    /// Who `writes` to a wiki that is not there yet gets a new one.
+    fn for_git(who: bs.access.Subject, owner: str, name: str, writes: bool) -> Found fails { Failure };
+    /// The wiki of the repository `id`, or `None` if nobody has written in it yet.
+    fn wiki(who: bs.access.Subject, id: i64, writes: bool) -> Option<Repository> fails { Failure };
+    /// As `wiki`, for writing, and makes one if there is none.
+    fn wiki_for_writing(who: bs.access.Subject, id: i64) -> Repository fails { Failure };
+    /// Deletes the wiki alone. It can come back as a repository can.
+    fn delete_wiki(who: bs.access.Subject, id: i64) fails { Failure };
+    fn deleted_wikis(who: bs.access.Subject, id: i64) -> Vec<DeletedWiki> fails { Failure };
+    /// `wiki` is one of `deleted_wikis`. The one that is there now is deleted instead.
+    fn restore_wiki(who: bs.access.Subject, id: i64, wiki: i64) fails { Failure };
     /// Whether `who` may do `action`, for showing it. `about` says whether an issue or a merge request is meant.
     fn may(who: bs.access.Subject, id: i64, action: bs.access.Action, about: bs.access.About) -> bool fails { Failure };
     /// Those that `who` may know of. An unknown owner has none.
@@ -323,6 +343,16 @@ priv const DAY_MS: i64 = 86_400_000
 pub layer Repositories.Live: Repositories needs { sql.Db, Storage, Locks, bs.secrets.Secrets, std.sys.Clock } {
     fn find(who: bs.access.Subject, owner: str, name: str, action: bs.access.Action) -> Found fails { Failure } { find_by_name(who, owner, name, action)? }
     fn get(who: bs.access.Subject, id: i64, action: bs.access.Action) -> Repository fails { Failure } { allowed(who, id, action)? }
+    fn for_git(who: bs.access.Subject, owner: str, name: str, writes: bool) -> Found fails { Failure } { find_for_git(who, owner, name, writes)? }
+    fn wiki(who: bs.access.Subject, id: i64, writes: bool) -> Option<Repository> fails { Failure } { wiki_of(who, id, writes)? }
+    fn wiki_for_writing(who: bs.access.Subject, id: i64) -> Repository fails { Failure } { make_wiki(who, allowed(who, id, .WriteWiki)?)? }
+    fn delete_wiki(who: bs.access.Subject, id: i64) fails { Failure } {
+        write({ tx => provide { sql.InTx(tx) } { delete_wiki_in(who, id)? } })?
+    }
+    fn deleted_wikis(who: bs.access.Subject, id: i64) -> Vec<DeletedWiki> fails { Failure } { list_deleted_wikis(who, id)? }
+    fn restore_wiki(who: bs.access.Subject, id: i64, wiki: i64) fails { Failure } {
+        write({ tx => provide { sql.InTx(tx) } { restore_wiki_in(who, id, wiki)? } })?
+    }
     fn may(who: bs.access.Subject, id: i64, action: bs.access.Action, about: bs.access.About) -> bool fails { Failure } {
         let .Some(k) = look_up(who, id) catch { e => fail Failure.Database(e) } else { return false }
         bs.access.decide(who, action, .Repository(bs.access.Repository { about, ..k.facts })) == .Allow

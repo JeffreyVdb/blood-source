@@ -849,6 +849,7 @@ class Events(Case):
             "merged by itself": [("status", ""), ("push", ""), ("pull_request", "closed")], "forked": [("fork", "")],
             "merge opened from a fork": [("pull_request", "opened")], "merge edited from a private fork": [("pull_request", "edited")],
             "file written on the server": [("push", "")], "transferred": [("repository", "transferred")], "renamed": [("repository", "renamed")],
+            "page made": [("wiki", "created")], "page edited": [("wiki", "edited")], "page renamed": [("wiki", "edited")], "page deleted": [("wiki", "deleted")],
             "repository deleted": [("repository", "deleted")], "repository restored": [("repository", "restored")],
         }
         for start, event, part, comment in (("issue", "issues", "issue", "issue_comment"), ("merge", "pull_request", "pull_request", "pull_request_comment")):
@@ -870,7 +871,7 @@ class Events(Case):
             p = got.json
             self.assertEqual(differences(p["repository"], "Repository"), [])
             for name, shape in (("issue", "Issue"), ("comment", "Comment"), ("review_comment", "PullReviewComment"), ("dismissed_review", "PullReview"), ("release", "Release")):
-                if p.get(name):
+                if p.get(name) and got.type != "wiki":  # Its comment is a text.
                     self.assertEqual(differences(p[name], shape), [], (got.type, name))
 
     def check_words(self, play, one):
@@ -956,13 +957,13 @@ class Rules(Case):
         good = {"type": "gitea", "config": {"url": r.url(), "content_type": "json"}}
         self.assertEqual(w.ask("bob", "POST", HOOKS, good, 201)["active"], False)
         for change, code in (
-            ({"type": "irc"}, "webhook-kind-unknown"), ({"type": "wechat"}, "webhook-kind-unknown"), ({"events": ["push", "wiki"]}, "webhook-event-unknown"),
+            ({"type": "irc"}, "webhook-kind-unknown"), ({"type": "wechat"}, "webhook-kind-unknown"), ({"events": ["push", "package"]}, "webhook-event-unknown"),
             ({"branch_filter": "a["}, "bad-webhook-filter"), ({"authorization_header": "a\r\nX: y"}, "bad-webhook-header"), ({"name": "x" * 300}, "bad-webhook-name"), ({"name": "a\u202eb"}, "bad-webhook-name"),
             ({"config": {"url": r.url(), "content_type": "xml"}}, "bad-webhook-content-type"), ({"config": {"url": r.url(), "content_type": "json", "http_method": "PUT"}}, "bad-webhook-method"),
             ({"config": {"url": r.url(), "content_type": "json", "secret": "x" * 1001}}, "bad-webhook-secret"), ({"config": None}, "bad-field"), ({"type": None}, "bad-field"),
         ):
             said = self.refused(w, "bob", "POST", HOOKS, {**good, **change}, 422, code)
-            for word in ("irc", "wechat", "wiki"):
+            for word in ("irc", "wechat", "release"):
                 if word in json.dumps(change):
                     self.assertIn(word, said)
         self.assertEqual(len(w.ask("bob", "GET", HOOKS)), 1)

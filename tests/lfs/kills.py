@@ -50,25 +50,36 @@ SHIM = r"""
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <unistd.h>
-/* Shared with the test: how many steps are left, and the name of the one before which the server died. */
-static struct { atomic_int left; char name[200]; atomic_int written; } *state;
+/* Shared with the test: how many steps are left, the name of the one before which the server died, and the server.
+   SHIM_PART is the directory that counts. A Git with SHIM_CHILD counts too, and its steps kill it with the server. */
+static struct { atomic_int left; char name[200]; atomic_int written; atomic_int server; } *state;
 static pid_t self;
+static int git_child;
+static const char *place;
 __attribute__((constructor)) static void begin(void) {
     const char *path = getenv("SHIM_STATE");
     int fd = path ? open(path, O_RDWR) : -1;
     if (fd < 0) return;
     void *at = mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
     close(fd);
-    if (at != MAP_FAILED) { state = at; self = getpid(); }
+    if (at == MAP_FAILED) return;
+    place = getenv("SHIM_PART") ? getenv("SHIM_PART") : "/large-files";
+    state = at;
+    self = getpid();
+    git_child = getenv("SHIM_CHILD") != NULL;
 }
 static void step(const char *what, const char *path) {
     if (!state || getpid() != self || atomic_load(&state->left) <= 0) return;
-    const char *part = strstr(path, "/large-files"), *log = strstr(path, ".db-wal");
+    /* A maintenance worker inherits LD_PRELOAD too. Only the server and the Git under test count. */
+    pid_t server = atomic_load(&state->server);
+    if (server <= 1 || (self != server && !git_child)) return;
+    const char *part = strstr(path, place), *log = strstr(path, ".db-wal");
     if (!part && !log) return;
     /* Of the writes to the log between two syncs only the first counts: a transaction that is cut short anywhere in between never was. */
     if (!part && atomic_exchange(&state->written, *what == 'w') && *what == 'w') return;
     if (atomic_fetch_sub(&state->left, 1) != 1) return;
     snprintf(state->name, sizeof state->name, "%s %s", what, part ? part : log);
+    kill(server, SIGKILL);
     kill(self, SIGKILL);
     for (;;) pause();
 }
@@ -95,6 +106,7 @@ int fdatasync(int fd) { step_fd("fdatasync", fd); return REAL(fdatasync)(fd); }
 ssize_t write(int fd, const void *p, size_t n) { step_fd("write", fd); return REAL(write)(fd, p, n); }
 ssize_t pwrite(int fd, const void *p, size_t n, off_t at) { step_fd("write", fd); return REAL(pwrite)(fd, p, n, at); }
 ssize_t pwrite64(int fd, const void *p, size_t n, off64_t at) { step_fd("write", fd); return REAL(pwrite64)(fd, p, n, at); }
+int link(const char *a, const char *b) { step("link", b); return REAL(link)(a, b); }
 int mkdir(const char *path, mode_t mode) { step("mkdir", path); return REAL(mkdir)(path, mode); }
 int mkdirat(int d, const char *path, mode_t mode) { step_at("mkdir", d, path); return REAL(mkdirat)(d, path, mode); }
 int rename(const char *a, const char *b) { step("rename", b); return REAL(rename)(a, b); }
@@ -145,6 +157,9 @@ class Killed:
         # An earlier sample may have stopped between the WAL write and its sync.
         self.shared[0:4] = bytes(4)
         self.shared[4:208] = bytes(204)
+        # Only the test knows which process it started and will wait for. Publish that PID before arming.
+        if n:
+            struct.pack_into("i", self.shared, 208, self.w.server.process.pid)
         self.shared[0:4] = struct.pack("i", n)
 
     def died(self):

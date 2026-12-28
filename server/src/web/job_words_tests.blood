@@ -28,6 +28,8 @@ priv fn openers() -> Vec<(str, Vec<str>)> {
             "PATCH /releases/{id}/assets/{attachment_id}", "POST /releases/{id}/assets/{attachment_id}/undelete", "GET /releases/{id}/deleted-assets",
             "POST /releases/{id}/undelete",
             "PAGE /generate",
+            "PAGE /wiki", "PAGE /wiki/{rest}", "POST /wiki/new", "DELETE /wiki/page/{pageName}", "GET /wiki/page/{pageName}",
+            "PATCH /wiki/page/{pageName}", "GET /wiki/pages", "GET /wiki/raw/{filepath}", "POST /wiki/rendered", "GET /wiki/revisions/{pageName}",
         ]),
         // Checks.
         ("statuses", [
@@ -110,7 +112,7 @@ priv fn openers() -> Vec<(str, Vec<str>)> {
         // Settings, secrets, people, runners, hooks, deploy keys, rules for tags, and whatever lets a run have more: no permission gives any of it.
         ("", [
             "POST /actions/runs/{number}/approve", "POST /actions/approvals", "GET /actions/trusted", "PUT /actions/trusted/{username}", "DELETE /actions/trusted/{username}",
-            "DELETE ", "PATCH ", "POST /actions/jobs/{job}/rerun", "GET /actions/runners", "POST /actions/runners", "GET /actions/runners/jobs",
+            "DELETE ", "PATCH ", "POST /avatar", "DELETE /avatar", "POST /actions/jobs/{job}/rerun", "GET /actions/runners", "POST /actions/runners", "GET /actions/runners/jobs",
             "GET /actions/runners/registration-token", "POST /actions/runners/registration-token", "DELETE /actions/runners/{id}", "GET /actions/runners/{id}",
             "PATCH /actions/runners/{id}", "DELETE /actions/runs/{run}", "POST /actions/runs/{run}/approve", "POST /actions/runs/{run}/jobs/{job}/rerun",
             "POST /actions/runs/{run}/rerun", "POST /actions/runs/{run}/rerun-failed-jobs", "GET /actions/secrets", "DELETE /actions/secrets/{name}",
@@ -128,6 +130,7 @@ priv fn openers() -> Vec<(str, Vec<str>)> {
             "PATCH /runners/{id}", "POST /runners/{id}/approve", "POST /runners/{id}/refuse", "PAGE /settings", "PAGE /settings/hooks/{id}",
             "PAGE /settings/hooks/{id}/deliveries/{uuid}", "PAGE /settings/{section}", "GET /tag_protections", "POST /tag_protections",
             "DELETE /tag_protections/{id}", "GET /tag_protections/{id}", "PATCH /tag_protections/{id}", "POST /transfer",
+            "DELETE /wiki", "GET /deleted-wikis", "POST /deleted-wikis/{id}/undelete",
             "GET /transfer", "DELETE /transfer", "POST /transfer/accept", "POST /transfer/reject", "GET /teams", "GET /teams/{team}", "PUT /teams/{team}",
             "DELETE /teams/{team}", "POST /generate",
             "PUT /topics", "DELETE /topics/{topic}", "PUT /topics/{topic}",
@@ -177,7 +180,7 @@ priv fn check_words(t: Town, part: u64, of: u64) needs { Machine } fails { bs.ac
         if lines[0] == "" { continue }
         let mine = send(t, only, method, place, body)?
         if is_reading(r) && mine.status == 403 { wrong.push("$name does not open with ${std.json.encode(lines[0])}") }
-        if !is_reading(r) && mine.status < 400 && name != "POST /rendered" { wrong.push("$name answers ${mine.status} to a job that only reads") }
+        if !is_reading(r) && mine.status < 400 && !name.ends_with("/rendered") { wrong.push("$name answers ${mine.status} to a job that only reads") }
     }
     if !wrong.is_empty() { std.test.fail_msg(std.text.join(wrong, "\n")) }
     assert wrong.is_empty()

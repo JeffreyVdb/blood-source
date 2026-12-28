@@ -21,6 +21,7 @@ pub fn all_sections() -> Vec<Section> {
         Section { name: "branches", needs: .Admin },
         Section { name: "tags", needs: .Admin },
         Section { name: "people", needs: .Admin },
+        Section { name: "wiki", needs: .Admin },
         Section { name: "keys", needs: .Admin },
         Section { name: "large-files", needs: .Admin },
         Section { name: "hooks", needs: .Admin },
@@ -67,6 +68,7 @@ pub fn reply_section(mut call: httpd.Call, wanted: str) needs { bs.web.Services 
             bs.web.page.reply(mut call, Keys { page: PAGE, section: head.section, sections: head.sections, repo: head.repo, keys })?
         },
         "people" => people(mut call, move head, me, r)?,
+        "wiki" => wiki(mut call, move head, me, r)?,
         "large-files" => large_files(mut call, move head, shown.at)?,
         "hooks" => {
             let (at, view) = bs.web.page.hooks.look(call, me.subject, .Repository(r.id))?
@@ -193,6 +195,35 @@ priv fn branches(mut call: httpd.Call, move h: Head, me: bs.identify.Caller, r: 
     let rules = [bs.web.protection.shape_of(one) for one in bs.web.from_work(try bs.protection.Protections.list(me.subject, r.id))?]
     let checks = bs.web.from_work(try bs.statuses.Statuses.contexts(me.subject, r.id))?
     bs.web.page.reply(mut call, Protected { page: PAGE, section: h.section, sections: h.sections, repo: h.repo, rules, checks })?
+}
+
+// The wiki
+
+/// The API changes all of it under other names.
+@derive(std.Json)
+priv struct WikiShape {
+    on: bool,
+    /// Where it is, if not here.
+    address: str,
+    /// Whether everybody who is signed in and may read it may write it.
+    open: bool,
+    /// The branch with its pages, if somebody has written any.
+    branch: Option<str>,
+    /// Those that can still come back.
+    deleted: Vec<bs.web.wiki.Deleted>,
+}
+
+@derive(std.Json)
+priv struct WikiSettings { page: str, section: str, sections: Vec<str>, repo: bs.web.page.RepoShape, wiki: WikiShape }
+
+priv fn wiki(mut call: httpd.Call, move h: Head, me: bs.identify.Caller, r: bs.repositories.Repository) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let found = bs.web.from_work(try bs.settings.Settings.summaries([r.id]))?
+    let .Some(s) = found.get_view(0) else { fail bs.web.missing() }
+    let k = s.settings.clone()
+    let wiki = WikiShape {
+        on: k.has_wiki, address: k.wiki_address.clone() ?? "", open: k.wiki_is_open, branch: s.wiki_branch.clone(), deleted: bs.web.wiki.deleted_of(me.subject, r.id)?,
+    }
+    bs.web.page.reply(mut call, WikiSettings { page: PAGE, section: h.section, sections: h.sections, repo: h.repo, wiki })?
 }
 
 // Protected tags and deploy keys

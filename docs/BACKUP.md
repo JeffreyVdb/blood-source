@@ -21,7 +21,7 @@ This makes a new directory, named after the time in UTC:
   manifest.sha256            the hash of manifest.json
   database/blood-source.db   the database
   secrets/secret-key         the key for what is encrypted in the database: secrets of webhooks and Actions, and the key that signs commits
-  repositories/ab/ab….git/   every repository, also deleted ones that can still be brought back
+  repositories/ab/ab….git/   every repository and wiki, also deleted ones that can still be brought back
   logs/0/12.log              what job 12 printed
   artifacts/0/34             artifact 34 of a job
 ```

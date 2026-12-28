@@ -3,7 +3,7 @@
 ///
 /// These files share the addresses: [[browse]] for files, [[history]] for commits, branches and tags,
 /// [[people]] for everything outside repositories, [[settings]], [[issues]], [[board]], [[releases]], [[merges]] for
-/// merge requests, and [[actions]] for runs and workflows. Each has `routes` with ids below
+/// merge requests, [[actions]] for runs and workflows, and [[wiki]]. Each has `routes` with ids below
 /// 100 and `handle`, like a subject of `bs.web`. This file has what they share: a page of a
 /// repository begins with [[show]], finds its commit with [[point_in]], and ends with [[reply]].
 namespace bs.web.page
@@ -18,6 +18,7 @@ priv const BOARD: u32 = 6
 priv const MERGES: u32 = 7
 priv const ACTIONS: u32 = 8
 priv const RELEASES: u32 = 9
+priv const WIKI: u32 = 0
 priv const IDS: u32 = 100
 
 /// What all addresses here begin with.
@@ -34,6 +35,7 @@ pub fn routes() -> Vec<bs.web.Route> {
     add(mut all, MERGES, bs.web.page.merges.routes())
     add(mut all, ACTIONS, bs.web.page.actions.routes())
     add(mut all, RELEASES, bs.web.page.releases.routes())
+    add(mut all, WIKI, bs.web.page.wiki.routes())
     all
 }
 
@@ -60,6 +62,7 @@ pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { h
         MERGES => bs.web.page.merges.handle(mut call, id % IDS)?,
         ACTIONS => bs.web.page.actions.handle(mut call, id % IDS)?,
         RELEASES => bs.web.page.releases.handle(mut call, id % IDS)?,
+        WIKI => bs.web.page.wiki.handle(mut call, id % IDS)?,
         _ => (),
     }
 }
@@ -284,6 +287,12 @@ pub struct RepoShape {
     pub pushed_at: Option<str>,
     /// Which parts are turned on.
     pub has: PartsShape,
+    /// Where its wiki is, if that is not here.
+    @std.Json(omit_empty)
+    pub wiki_address: Option<str>,
+    /// The version of its picture, if it has one.
+    @std.Json(omit_empty)
+    pub picture: Option<str>,
     /// How many are open, for the navigation.
     pub open: OpenShape,
 }
@@ -292,7 +301,7 @@ pub struct RepoShape {
 pub struct PartsShape {
     /// Whether they may read the code. The others are off for everybody, or for whoever asks.
     pub code: bool,
-    pub issues: bool, pub merge_requests: bool, pub board: bool, pub releases: bool,
+    pub issues: bool, pub merge_requests: bool, pub board: bool, pub releases: bool, pub wiki: bool,
     /// Whether the page of Actions has something for this reader: they are on, or the reader can switch them on.
     pub actions: bool,
     /// Where the issues are, if that is not here.
@@ -350,7 +359,8 @@ pub fn show(call: httpd.Call, action: bs.access.Action) -> Shown needs { bs.web.
         object_format: r.object_format.name(), permission: permission_word(r.permission), clone_http: "${bs.web.page_url(site, r)}.git", clone_ssh: bs.web.ssh_url(site, r),
         branches: count.branches, tags: count.tags, releases: if has.releases { summary.releases } else { 0 }, topics: summary.topics.clone(),
         may_write_releases: has.releases && at.may(.WriteReleases),
-        pushed_at, has, open,
+        pushed_at, has, open, picture: summary.picture.clone(),
+        wiki_address: if has.wiki { summary.settings.wiki_address.clone() } else { .None },
     }
     Shown { place: at.place(), repo, at }
 }
@@ -374,7 +384,7 @@ priv fn parts_of(at: bs.web.At, s: bs.settings.Summary) -> (PartsShape, OpenShap
     let (issues, merges) = (at.may_on(false, .ReadIssues), at.may_on(true, .ReadIssues))
     let board = s.settings.has_board && (issues || merges) && at.may(.ReadProjects)
     (PartsShape { code: at.may(.ReadRepository), issues: issues && s.settings.has_issues, merge_requests: merges && s.settings.has_merge_requests, board,
-        releases: at.may(.ReadReleases) && s.settings.has_releases, actions,
+        releases: at.may(.ReadReleases) && s.settings.has_releases, wiki: s.settings.has_wiki && at.it.rights.wiki.includes(.Read), actions,
         tracker: if issues && s.tracker is .Some(t) { .Some(t.url.clone()) } else { .None } },
         OpenShape { issues: if issues { s.open_issues } else { 0 }, merge_requests: if merges { s.open_merge_requests } else { 0 } })
 }

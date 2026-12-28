@@ -59,7 +59,7 @@ pub fn HookPart.term(p: HookPart) -> Term {
 @derive(Copy, Eq, Show)
 pub enum Things {
     Agents, EmailAddresses, ReviewComments, BoardColumns, PinnedIssues, PinnedMergeRequests, Labels, Teams, Dependencies, Times, Webhooks, SshKeys, DeployKeys, TagRules,
-    Attachments, LooseAttachments, Assets, Topics, Secrets, Variables, Runners, WaitingRunners, Offers, TemplatePatterns, TemplateFiles, TemplatePointers, TemplateSteps,
+    Attachments, LooseAttachments, Names, Assets, Topics, Secrets, Variables, Runners, WaitingRunners, Offers, TemplatePatterns, TemplateFiles, TemplatePointers, TemplateSteps,
 }
 
 pub fn Things.term(t: Things) -> Term {
@@ -81,6 +81,7 @@ pub fn Things.term(t: Things) -> Term {
         .TagRules => term("tag-rules", "rules for tags in one repository"),
         .Attachments => term("attachments", "files at one text"),
         .LooseAttachments => term("loose-attachments", "uploaded files that no text uses"),
+        .Names => term("names", "names"),
         .Assets => term("assets", "files in one release"),
         .Topics => term("topics", "topics in one repository"),
         // Actions
@@ -220,7 +221,7 @@ pub fn Needed.term(n: Needed) -> Term {
 
 /// What others changed in the meantime. The English is the start of the sentence.
 @derive(Copy, Eq, Show)
-pub enum Changed { Ref, Branch, File, LineComment, Review, Board, Text, Stopwatch, MergeRequest, MergeHead, Release }
+pub enum Changed { Ref, Branch, File, LineComment, Review, Board, Text, Stopwatch, MergeRequest, MergeHead, Release, Page }
 
 pub fn Changed.term(c: Changed) -> Term {
     match c {
@@ -237,5 +238,6 @@ pub fn Changed.term(c: Changed) -> Term {
         .MergeRequest => term("merge-request", "The merge request has changed in the meantime."),
         .Release => term("release", "The release has changed in the meantime."),
         .MergeHead => term("merge-head", "Somebody pushed to the branch of this merge request."),
+        .Page => term("page", "Somebody else has changed this page."),
     }
 }

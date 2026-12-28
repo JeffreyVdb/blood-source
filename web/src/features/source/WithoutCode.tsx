@@ -18,6 +18,15 @@ export default function WithoutCode(props: { repo: Repo }) {
       ...(has.releases && (props.repo.releases > 0 || props.repo.may_write_releases)
         ? [{ icon: 'download' as const, words: repository.releases, to: `${at}/releases` }]
         : []),
+      ...(has.wiki
+        ? [
+            {
+              icon: 'wiki' as const,
+              words: repository.wiki,
+              to: props.repo.wiki_address ?? `${at}/wiki`,
+            },
+          ]
+        : []),
       ...(has.actions
         ? [{ icon: 'play' as const, words: repository.actions, to: `${at}/actions` }]
         : []),
@@ -41,7 +50,15 @@ export default function WithoutCode(props: { repo: Repo }) {
         <div class="choices">
           <For each={parts()}>
             {(part) => (
-              <a class="button quiet" href={part.to}>
+              <a
+                class="button quiet"
+                href={part.to}
+                rel={
+                  part.to === props.repo.wiki_address
+                    ? 'nofollow noopener noreferrer external'
+                    : undefined
+                }
+              >
                 <Icon name={part.icon} />
                 {part.words}
               </a>

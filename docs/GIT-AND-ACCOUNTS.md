@@ -74,6 +74,21 @@ The services around accounts take the `Subject` of who asks and call `bs.access.
 - **Email addresses** count as confirmed only if the identity provider or an administrator says so. One account can have a confirmed address.
 - **Agents in organisations** are there only with their person, with the same role or a lower one. If the person gets a lower role or leaves, so do they.
 
+## Pictures
+
+People, organisations and repositories can have a picture. `bs.avatars` keeps it.
+
+- **What somebody sends is never kept or served.** It comes within JSON, with at most 10 MB. `blood-source preview`, a process of its own with little memory and time ([LARGE-FILES.md](LARGE-FILES.md)), reads it and makes a new picture of the square in its middle, with sides of 320 pixels at most: JPEG, or PNG if something shows through. PNG, JPEG, GIF and WebP work. SVG is refused, because it is a program and not a picture.
+- **It is in the database**, in the row that says whose it is. It has some ten kilobytes, so it needs no place of its own on the disk: it is there with its row or not at all, and every backup has it.
+- One person can upload one picture at a time. The server takes at most eight requests, each with a minute to send at most 14 MiB of JSON (112 MiB of body data in all). Only after the body arrives does it take one of four places for decoding. If there is more than one decoder, one stays free for previews. A busy server answers 503 so the upload can be tried again.
+- **Nobody else is ever asked.** Who has no picture gets a cell in the colour that belongs to the name. The web interface draws it with initials, and `/avatars/{name}` sends it as PNG without them, for other programs. There is no Gravatar and nothing like it.
+- **Who may see the account or the repository sees its picture**, and for everybody else it is missing like the rest. Whoever may change the profile or the settings may change it.
+- **Agents have none.** They have the sign of an agent everywhere, so that none of them passes for a person.
+- **A picture belongs to an account, not to a name in a commit.** An author whose email address belongs to nobody here has initials, also if somebody else has that name.
+- Another picture takes the place of the old one, which is gone. Those of a deleted account are gone after 30 days, with the rest of it, and those of a repository when it is deleted for good.
+
+Addresses are `/avatars/{name}` and `/repo-avatars/{owner}/{repo}`. With `?v=` and the version, a browser keeps a public one for good. All others it has to ask for each time, because rights can end.
+
 ## Signing in
 
 There is no open registration. An unknown identity becomes an account with an invitation only.
@@ -300,7 +315,7 @@ The smaller of physical memory and the limits of the enclosing control groups co
 
 Branches, tags and files that the API changes go through `Pushes.change_refs`, with the same checks and the same record as a push. `bs.edits` makes a commit first and then moves the branch from the commit it started on. If somebody was faster, it starts again on the new state, three times at most. That loses nothing, because an edit of an existing file names the version it means.
 
-Such a commit has the full name of the account, or its name, and its main email address if that is confirmed. Otherwise it is `<account>@noreply.<host>`, and the server recognises that address as the account's.
+Such a commit has the full name of the account, or its name, and its main email address if that is confirmed. Otherwise it is `<account>@noreply.<host>`, and the server recognises that address as the account's. Anyone can put that address in a commit. Neither the address nor the picture beside it proves who wrote it.
 
 The server signs such a commit if the committer is who is signed in, see [Signed commits](#signed-commits).
 
@@ -329,6 +344,7 @@ Protected branches can [take signed commits only](ISSUES-AND-MERGE-REQUESTS.md#p
 
 - **Fork:** as creating, with the branches and tags of the original fetched in `tmp`, while `maintenance.lock` is held shared. The refs and the event are in the same transaction as the row. See [Forks](ISSUES-AND-MERGE-REQUESTS.md#forks).
 - **Create:** make it in `<data>/tmp`, sync, move it to its place, then commit the row. A crash leaves a directory in `tmp`, which the next start deletes, or one in its place that nobody refers to; `doctor` names that one. If the row is refused, the directory goes the way of a purge.
+- **Wiki:** a row and a directory like those of a repository, with `wiki_of` set: [WIKI.md](WIKI.md).
 - **Redirects:** earlier names of owners and repositories lead to the present ones, for those who may read the repository. For others there is nothing. Whatever takes a name ends its redirect.
 - **Delete:** sets `deleted_at` and `purge_after` (30 days). Undelete clears them. Purging commits a row in `purges` together with the deletion of the repository's row, then removes the directory, then the row in `purges`. If a backup holds `maintenance.lock`, the directory waits for the next time.
 - Git's configuration of each repository comes from the server with every command (`-c`), not from files that a push could change. `core.fsync=all`, `core.fsyncMethod=fsync`, `receive.fsckObjects=true`, `transfer.hideRefs=refs/blood-source/`, `receive.unpackLimit=1`, `gc.auto=0`, `maintenance.auto=false`, `receive.autogc=false`, `core.logAllRefUpdates=always`, `uploadpack.allowFilter=true`, `core.hooksPath` (ours for a push, `/dev/null` for everything else). The whole list with everything else that a call gets is in `server/src/vcs/run.blood`.

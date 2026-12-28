@@ -1,0 +1,63 @@
+/// The event `wiki`: somebody saved, renamed or deleted a page here. As with Forgejo and Gitea, a push with Git to a wiki is no news.
+///
+/// It is read from the event of the push that saving makes, so there is none without a page that was saved, and none is lost when
+/// the server ends in between.
+namespace bs.hooks
+
+@derive(sql.Row)
+priv struct WikiRow { wiki_of: i64, storage_key: str, is_ours: bool }
+
+/// A page of the wiki of `e` that was saved here, or nothing.
+priv fn of_wiki(site: str, l: bs.store.Layout, e: bs.events.Event) -> Vec<Parcel> needs { Sources } fails { bs.work.Failure } {
+    let wiki = e.repository_id ?? return []
+    let row = bs.work.first<WikiRow>(sql"SELECT w.wiki_of, w.storage_key,
+            EXISTS (SELECT 1 FROM pushes p WHERE p.id = ${e.push_id} AND p.via = 'api') AS is_ours
+        FROM repositories w JOIN repositories r ON r.id = w.wiki_of AND r.deleted_at IS NULL WHERE w.id = $wiki")?
+    let .Some(w) = row else { return [] }
+    if !w.is_ours { return [] }
+    // A save here moves one branch. The default may have changed since then.
+    let moved = bs.work.first<RefRow>(sql"SELECT name, old_target, new_target FROM ref_changes WHERE event_id = ${e.id} AND name GLOB 'refs/heads/*'")?
+    let .Some(m) = moved else { return [] }
+    let new = bs.vcs.ObjectId.parse(m.new_target ?? "") ?? return []
+    let known = bs.repositories.look_up(.Stranger, w.wiki_of) catch { f => fail bs.work.Failure.Database(f) }
+    let .Some(k) = known else { return [] }
+    if !bs.store.is_storage_key(w.storage_key) { fail bs.work.Failure.Git { reason: "the database names a directory that cannot be one of ours" } }
+    let git = bs.vcs.Repository.at(l.repository(w.storage_key))
+    let .Some((action, file)) = what_changed(git, e, new)? else { return [] }
+    let comment = if action == "deleted" { "" } else { only(git, new)?.message.lossy() }
+    let place = repository_shape(site, k.repository)?
+    let page = bs.wiki.Page { title: bs.wiki.title_of(file) ?? return [], file, id: new, size: 0 }
+    [Parcel { event: "wiki", ref: .None, payload: object([
+        ("action", json(action)), ("repository", std.json.encode(place)), ("sender", person_json(site, e.account_id)?), ("page", json(bs.web.wiki.sub_url(page))),
+        ("comment", json(comment)),
+    ]) }]
+}
+
+/// What the commit did, and to which page. A page that got another title is a changed one, with the new title.
+priv fn what_changed(git: bs.vcs.Repository, e: bs.events.Event, commit: bs.vcs.ObjectId) -> Option<(str, str)> needs { Sources } fails { bs.work.Failure } {
+    let limits = bs.vcs.DiffLimits { files: MOST_FILES, file_lines: 0, lines: 0, bytes: 0 }
+    let found = bs.vcs.VersionControl.diff(git, bs.vcs.DiffQuery { head: commit, context: 0, limits, limit_ms: DIFF_MS }) catch {
+        bs.vcs.Error.Busy => fail bs.work.Failure.Busy,
+        // Git can have lost the commit, or the disk is broken. The webhook gets nothing, and the log says why.
+        other => {
+            std.Log.log(.Error, "hooks", "could not read what happened to a wiki", [.Int("event", e.id), .Str("reason", bs.system.without_hazards("$other"))])
+            return .None
+        },
+    }
+    let (now, was): (Option<str>, Option<str>) = (.None, .None)
+    let is_new = false
+    for f in found.files {
+        let (before, after) = (side_path(f.old), side_path(f.new))
+        if f.kind is .Deleted {
+            if bs.wiki.title_of(before) is .Some(_) { was = .Some(before) }
+            continue
+        }
+        if bs.wiki.title_of(after) is .Some(_) {
+            now = .Some(after)
+            if f.kind is .Added { is_new = true }
+        }
+    }
+    if now is .Some(file) { return .Some((if is_new && was is .None { "created" } else { "edited" }, file.clone())) }
+    if was is .Some(file) { return .Some(("deleted", file.clone())) }
+    .None
+}

@@ -51,7 +51,7 @@ export default defineConfig({
       '/user/oauth2': server,
       '/licences.txt': server,
       // Files as they are.
-      '^/[^/]+/[^/]+/(raw|media|archive)/': server,
+      '^/[^/]+/[^/]+/(raw|media|archive|wiki/raw)/': server,
     },
     // The design system lives beside this directory, in ui/.
     fs: { allow: ['..'] },

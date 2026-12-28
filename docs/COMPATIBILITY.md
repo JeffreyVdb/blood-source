@@ -80,7 +80,8 @@ Seen in the same way on 2026-12-27. `tests/repos/run.py` runs these commands, un
 | `repo watch-status`, `watch` | `GET R/subscription`, `PUT` | It says that you are not subscribed. Watching fails with 405 |
 | `repo star-status`, `star` | `GET user/starred/{owner}/{repo}`, `GET R`, `PUT` | It says that you have not starred it. Starring fails with 404 |
 | `repo migrate` | `POST repos/migrate` | No: 404. Seen once by hand |
-| `repo units` | `PATCH R` | Issues, merge requests, projects, releases and actions. The wiki and packages are refused |
+| `repo units` | `PATCH R` | Issues, merge requests, projects, releases, the wiki and actions. Packages are refused |
+| `wiki contents`, `view`, `browse`, `clone` | `GET R/wiki/pages`, `GET R/wiki/page/{page}`, `GET R`, then Git | Yes |
 | `tag create`, `list`, `view`, `delete` | `POST R/tags`, `GET R/tags`, `GET R/tags/{tag}`, `DELETE R/tags/{tag}` | Yes |
 | `release create`, `list`, `view`, `edit`, `delete`, `asset create`, `download` and `delete` | `R/releases` and what is below it, `GET R/releases/tags/{tag}`, and the address of a file for `asset download` | Yes, with `--create-tag`, `--draft`, `--prerelease` and `--attach` |
 | `org repo list`, `user repos [NAME]` | `GET orgs/{org}/repos`, `GET user/repos`, `GET users/{name}/repos` | Yes |
@@ -140,7 +141,7 @@ fj shows our sentence for the statuses that the API description names for an add
 | `auth status`, `status`, `api`, `doctor`, `schema`, `version`, `browse` | Yes | `activity` |
 | `org`, `org member`, `team` | List, view, create, edit, delete; members, also public ones; teams with members and repositories, also creating them. `Owners`, `Writers` and `Readers` are roles | |
 | `ssh-key`, `admin` | `ssh-key list`, `admin user list`, `view`, `edit`, `admin org list`, `admin cron list` and `run`, with the one task `git_gc_repos` | `admin user create --password`, `admin email`, the other tasks of cron |
-| `repo` | `view`, `list`, `create`, `clone`, `fork`, `sync`, `edit`, `archive`, `unarchive`, `rename`, `transfer`, `delete`, `edit --add-topic` and `--remove-topic`, `deploy-key list` | `list --starred`, `list --watched`, `edit --enable-wiki`, `activity`, `license`, `gitignore` |
+| `repo` | `view`, `list`, `create`, `clone`, `fork`, `sync`, `edit`, `archive`, `unarchive`, `rename`, `transfer`, `delete`, `edit --enable-wiki`, `edit --add-topic` and `--remove-topic`, `deploy-key list` | `list --starred`, `list --watched`, `activity`, `license`, `gitignore` |
 | `branch`, `commit`, `tag` | All, with `branch protect`, `tag protect`, `tag protection list`, `commit status` and `commit pr` | |
 | `time` | All | |
 | `label`, `milestone` | All, with cloning, exporting and importing labels | |
@@ -148,19 +149,20 @@ fj shows our sentence for the statuses that the API description names for an add
 | `pr` | `create`, `list`, `view`, `comment`, `edit`, `ready`, `diff`, `checks`, `status`, `review` with everything below it, `timeline`, `lock`, `pin`, `checkout`, `merge` with each method, `--auto` and `--disable-auto`, `update-branch`, `close`, `reopen`, `backport`. If a required check is missing, `merge` ends with the same exit code and our sentence | |
 | `project` | `list`, `view`, and `issue edit --add-project`: the one project "Board" of each repository | |
 | `search` | `repo`, `issue`, `pr` | `code` |
-| `webhook` | `list`, `create`, `view`, `edit`, `delete`, for a repository, `--org`, `--account` and `--global`; `test` for a repository; the types of chat services too, `telegram` with an address that has the token and the chat in it. None of the chat services was tried with the real one | The events `wiki`, `package`, `workflow_run` and `workflow_job`: refused with a sentence |
+| `webhook` | `list`, `create`, `view`, `edit`, `delete`, for a repository, `--org`, `--account` and `--global`; `test` for a repository; the types of chat services too, `telegram` with an address that has the token and the chat in it. None of the chat services was tried with the real one | The events `package`, `workflow_run` and `workflow_job`: refused with a sentence |
 | `secret`, `variable` | All, for a repository, `--org` and `--account`. gt itself refuses `secret list --account`, because Gitea cannot do it | `variable --global`, which wants Gitea 29 |
 | `runner` | `list`, `view`, `enable`, `disable`, `delete`, `token` | `group` |
 | `run`, `workflow` | `run list`, `view`, `jobs`, `watch`, `cancel`, `delete`; `workflow list`, `view`, `run`, `enable` and `disable`; `run rerun` | `run logs`, `artifact` and `download`, `workflow source`. `workflow run` finds only workflows in `.gitea/workflows` and `.github/workflows`, because gt looks for the file itself before it asks |
 | `release` | `create`, `list`, `view`, `edit`, `publish`, `upload`, `download`, `delete` with `--delete-tag`, `delete-asset`, and `asset` | `upload --clobber`: gt uploads the new file before it deletes the old one, and a name is there only once here. Delete the old one first |
-| Others | | `wiki`, `package` |
+| `wiki` | `list`, `view`, `create`, `edit`, `delete`, `revisions` | |
+| Others | | `package` |
 
 `gt search code`, `pr review edit`, `pr queue`, `project workflow` and `webhook delivery` want Gitea 29, and gt itself refuses them for the version that we answer.
 
 ### What neither client gets here
 
 Not supported by us, and answered with 404, 405 or 422:
-- **fj:** `user repos --starred`, `user edit pronouns`, `activity` and `email --visibility`, `follow`, `unfollow`, `following`, `followers`, `block`, `unblock`, `user activity`, `user gpg`, `user key upload` with a token, `org activity`, `repo star`, `repo watch`, `repo units` for the wiki and packages, `pr create --agit`, `wiki`.
+- **fj:** `user repos --starred`, `user edit pronouns`, `activity` and `email --visibility`, `follow`, `unfollow`, `following`, `followers`, `block`, `unblock`, `user activity`, `user gpg`, `user key upload` with a token, `org activity`, `repo star`, `repo watch`, `repo units` for packages, `pr create --agit`.
 - **gt:** the last column above.
 
 ### Where our answers differ from both official servers
@@ -207,6 +209,15 @@ What is asked for and does not exist here is refused with 422 rather than ignore
 | An earlier name | 307 to the same address with the new name |
 | `users/{username}/heatmap` | Counts commits on default branches and nothing else, one entry for each day at noon in UTC, for the last 53 weeks. Private work only for those who may see it. A token also needs `read:repository`. Organisations have one too |
 
+### Pictures: where Blood Source differs
+
+`POST` and `DELETE` of `/user/avatar`, `/orgs/{org}/avatar` and `/repos/{owner}/{repo}/avatar` work as in both servers, and so do `avatar_url` and the addresses `/avatars/…` and `/repo-avatars/…`.
+
+- What is no picture, SVG and a picture with too many pixels are 422 with a sentence. Both servers answer 500.
+- The largest file is 10 MB. The picture is cut to the square in its middle, and is JPEG if nothing shows through it.
+- An agent has no picture of its own: 422.
+- The address has the name of the account or repository in it, not a hash. Whoever may not see a private organisation or repository gets 404 there.
+
 ### Repositories: where Blood Source differs from Forgejo
 
 `tests/repos/shapes.json` has the names and types of the fields from the API description, and `tests/repos/run.py` compares our answers with them. What the values mean comes from the documentation and from what a public server answered. Whether every client gets along with the values has only been tried with fj.
@@ -215,9 +226,9 @@ What is asked for and does not exist here is refused with 422 rather than ignore
 |---|---|
 | Creating | Private unless `private: false` is sent. `gitignores`, `license` and `issue_labels` are refused with 422. `template: true` makes a template. `auto_init` makes a README |
 | Object format | `object_format_name` is `sha1`, as without it, or `sha256`; anything else is 422. Every id of a repository in SHA-256 has 64 digits, and 40 digits are only the beginning of one. The first push to an empty repository can change its format, see [Object formats](GIT-AND-ACCOUNTS.md#object-formats) |
-| Changing | `has_wiki: true` and the like and `mirror_interval` are refused, because there is none of that yet. The settings are in [a table of their own](#settings-of-a-repository-where-blood-source-differs) |
-| What a repository has | `has_wiki` and `has_packages` are false until they exist. `has_releases` is true unless somebody switched them off, also for a fork, where both servers say false. `has_actions` is false until somebody switches Actions on, also for a new repository |
-| From a template | `POST repos/{owner}/{repo}/generate`, with 201. Private unless `private: false` is sent, where Forgejo and Gitea make a public one. `owner` can be left out and is then whoever asks. Webhooks and `protected_branch` need the right to administer the template; at both servers reading it was enough. A webhook that had a secret or an authorization header is switched off; both servers leave it on without them. `protected_branch` brings the rules for tags along. `git_hooks: true` is refused with 422, because there are none. `topics` and `avatar` are accepted, and a template has none to give yet. At least one of the others has to be true. A private template gives public repositories only for those who may write to it |
+| Changing | `has_packages: true` and `mirror_interval` are refused, because there is none of that yet. The settings are in [a table of their own](#settings-of-a-repository-where-blood-source-differs) |
+| What a repository has | `has_wiki_contents` says whether the reader can see a wiki with a page. `has_packages` is false. `has_releases` is true unless somebody switched them off, also for a fork, where both servers say false. `has_actions` is false until somebody switches Actions on, also for a new repository |
+| From a template | `POST repos/{owner}/{repo}/generate`, with 201. Private unless `private: false` is sent, where Forgejo and Gitea make a public one. `owner` can be left out and is then whoever asks. Webhooks and `protected_branch` need the right to administer the template; at both servers reading it was enough. A webhook that had a secret or an authorization header is switched off; both servers leave it on without them. `protected_branch` brings the rules for tags along. `git_hooks: true` is refused with 422, because there are none. `topics` and `avatar` are accepted but the new repository starts without them or a wiki. At least one of the others has to be true. A private template gives public repositories only for those who may write to it |
 | The file of a template | `.forgejo/template` or `.gitea/template`, the first that is there. Each of the two servers only reads its own, and copies the other. `[expand]` and `[exclude]` work as Gitea documents them; Forgejo 17.0.5 takes these lines for patterns. `$$REPO_NAME` keeps the text `$REPO_NAME`, as Gitea documents; both servers filled it in when we tried. `_CAMEL` and `_PASCAL` differ for names with several capitals or marks in a row: `HTTPServer` gives `httpServer`. A mistake in the file is refused with its line. [The rest](ISSUES-AND-MERGE-REQUESTS.md#templates) |
 | `size` | In KiB, as last measured |
 | Transferring | To yourself, or to an organisation in which you may create repositories: at once, with 202. To everybody else it is an offer, with 201, and nothing changes until they answer: `transfer/accept` (202) and `transfer/reject` (200, or 204 if the receiver may not read the repository). The two addresses with owner and repository name answer the current offer. Offers end after 14 days, and with the right of whoever made them to give the repository away. Unlike in Forgejo and Gitea, an offer does not let the receiver read a private repository: they see its name, that it is private, and who offers it. A second offer beside one that waits is refused with 409. `repo_transfer` is filled for owners of the repository. `team_ids` counts only for owners of an organisation, in transfers that happen at once. Our own addresses: `GET /api/blood-source/v1/transfers` for what one is offered, `POST .../transfers/{id}/accept` and `/refuse`, `GET` and `DELETE /api/blood-source/v1/repos/{owner}/{repo}/transfer` to look at an offer and to take it back. Each offer has its own `id` beside `repository_id`. DELETE needs `?id=` with the offer number. A number that has ended or cannot be answered gives 404 with `offer-over`. Orders to merge automatically end, and roles go from the lists of protected branches and tags, and deploy keys are switched off unless whoever answers for them administers the repository in its new place too |
@@ -286,11 +297,26 @@ What is asked for and does not exist here is refused with 422 rather than ignore
 
 | Area | Difference |
 |---|---|
-| Parts | `has_issues`, `has_pull_requests` and `has_projects` can be turned off. Then the addresses of that part are 404 for everybody, and nothing is deleted |
+| Parts | `has_issues`, `has_pull_requests`, `has_projects`, `has_releases` and `has_wiki` can be turned off. Then the addresses of that part are 404 for everybody, and nothing is deleted |
 | Another tracker | `external_tracker` works as with both: `has_issues` stays true, `internal_tracker` is null, and `issues` answers 404. An address for issues without `{index}` is 422, and so is a pattern that is empty, broken, longer than 255 bytes, or has lookaround or backreferences. A pattern without a group makes a link of all it finds |
 | What cannot be set differently | `has_code: false`, `allow_merge_update: false`, `projects_mode` other than `repo`, `squash_merge_commit_message`, and limits on who may open issues or merge requests: 422 |
-| Fields that never change | `allow_merge_update` is true, `has_code` is false only for whoever may not read the code, `projects_mode` is `repo`, both `*_creation_restriction` are `reader`, `default_target_branch` and `squash_merge_commit_message` are empty, `mirror_last_sync_at` is the year 1, and the fields about the wiki are empty |
+| Fields that never change | `allow_merge_update` is true, `has_code` is false only for whoever may not read the code, `projects_mode` is `repo`, both `*_creation_restriction` are `reader`, `default_target_branch` and `squash_merge_commit_message` are empty, `mirror_last_sync_at` is the year 1 |
+| Wiki | `external_wiki` takes only `http` and `https`, without a name to sign in. `has_wiki: true` without `external_wiki` goes back to the wiki that is here |
 | `licenses` | Null, which means that nobody looked: finding them needs Git. Our own address `licences` has them |
+
+### Wikis: where Blood Source differs
+
+Compared with Forgejo 17.0.5 and Gitea 28.5.0. [WIKI.md](WIKI.md) describes wikis.
+
+| Area | Difference |
+|---|---|
+| `sha` | Pages have the `sha` of their text. `PATCH` takes it in the body and `DELETE` as `?sha=`, and answers 409 if the page is another one by then. Without it the later one wins, as at both |
+| `PATCH` | Without `title` the page keeps its title, and without `content_base64` its text. The title of another page is refused with 400, where both servers replace that page |
+| Limits | A page above 1 MiB and a title that is too long for a file: 422 |
+| `sub_url` | A blank in the file's own name is `%20`, not `+`. Both are understood by all three |
+| Off, or somewhere else | Every address is 404, as for a repository without a wiki, also for its owner |
+| Unknown page on the web | A page that says so and offers to write it, not a redirect to the list |
+| Webhook `wiki` | The same fields and actions |
 
 ### Issues: where Blood Source differs
 
@@ -433,7 +459,7 @@ Every operation on `/hooks` of both descriptions exists: for repositories, organ
 | `type` | `forgejo`, `gitea` and `gogs`, which send the same. Others, such as `irc`, are refused with 422 by their name |
 | `type` of a service | `slack`, `discord`, `telegram`, `msteams`, `matrix`, `dingtalk`, `feishu`, `wechatwork`, `packagist` and `sourcehut_builds` send [messages of our own](ISSUES-AND-MERGE-REQUESTS.md#chats-packagist-and-sourcehut), with other words and looks than those of Forgejo and Gitea. None was tried with the real service. Always as JSON and with `POST`, or `PUT` for Matrix. What is missing is 422 (`bad-webhook-part`) |
 | `config` of a service | The descriptions name no keys for them, so these are ours: `token` (or `secret`), `chat_id`, `thread_id`, `room_id`, `package_url`, `username`, `manifest_path`, `visibility`, and `secrets` with `true` or `false`. Addresses that hold the token and the chat of Telegram, or the room of Matrix, are taken apart. Answers have none of these keys: our own addresses show them, but for the token |
-| `events` | Those that exist here: `push`, `create`, `delete`, `fork`, `repository`, `status`, `issues`, `issue_assign`, `issue_label`, `issue_milestone`, `issue_comment`, `release`, `pull_request` and its relatives. Others, such as `wiki` and `package`, are refused with 422 by their name, where both servers drop a word they do not know in silence. Without any it is `push`. As at both, `issues` brings everything about issues with their comments, `pull_request` everything about merge requests with comments and reviews, and `issues_only` and `pull_request_only` are one event alone. Answers list each event by itself. For reviews they have `pull_request_review` of Gitea and the three names of Forgejo |
+| `events` | Those that exist here: `push`, `create`, `delete`, `fork`, `repository`, `status`, `issues`, `issue_assign`, `issue_label`, `issue_milestone`, `issue_comment`, `release`, `wiki`, `pull_request` and its relatives. Others, such as `package`, are refused with 422 by their name, where both servers drop a word they do not know in silence. Without any it is `push`. As at both, `issues` brings everything about issues with their comments, `pull_request` everything about merge requests with comments and reviews, and `issues_only` and `pull_request_only` are one event alone. Answers list each event by itself. For reviews they have `pull_request_review` of Gitea and the three names of Forgejo |
 | `PATCH` without `events` | Keeps them. Forgejo and Gitea go back to `push`. gt always sends them |
 | `active` | False when it is missing in `POST`, as the descriptions say |
 | `config` | `url`, `content_type`, `http_method` and `secret`. The answer has the first three. Other keys are ignored. Without `content_type` it is `json`, where both answer 422. `http_method` is `POST` or `GET`, and `PUT`, which both take, is 422. A `url` with a user name is refused |

@@ -36,6 +36,10 @@ pub layer Pushes.Live: Pushes needs { Parts, bs.secrets.Secrets } {
         change_ourselves(who, repository, [change.clone()], .Release(release.clone()))?
     }
     fn reconcile(repository: i64) -> u64 fails { Failure } { compare_alone(repository)? }
+    fn reconcile_open(repository: i64) fails { Failure } {
+        let open = sql"SELECT EXISTS (SELECT 1 FROM pushes WHERE repository_id = $repository AND state = 'open')".scalar<bool>() catch { e => fail database(e) }
+        if open { let _ = compare_alone(repository)? }
+    }
     fn repair_open() -> Repaired fails { Failure } { repair_all_open()? }
     fn reconcile_next(after: i64) -> Option<Compared> fails { Failure } { compare_next(after)? }
 }

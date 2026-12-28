@@ -72,7 +72,7 @@ pub struct RepositoryShape {
     pub external_tracker: Option<ExternalTracker>,
     pub has_wiki: bool,
     pub has_wiki_contents: bool,
-    pub external_wiki: Option<Never>,
+    pub external_wiki: Option<ExternalWiki>,
     pub wiki_branch: str,
     pub wiki_ssh_url: str,
     pub wiki_clone_url: str,
@@ -115,6 +115,9 @@ pub struct RepositoryShape {
     pub squash_merge_commit_message: str,
 }
 
+/// `ExternalWiki`.
+@derive(std.Json)
+pub struct ExternalWiki { pub external_wiki_url: str }
 /// `RepoTransfer`.
 @derive(std.Json)
 pub struct TransferShape { pub doer: UserShape, pub recipient: UserShape, pub teams: Vec<Never> }
@@ -144,7 +147,9 @@ pub fn repository_shape(r: bs.repositories.Repository, s: bs.settings.Summary, o
     let page = page_url(site, r)
     let api = api_url(site, r)
     let changed = std.num.max(r.updated_at, r.pushed_at ?? 0)
-    let k = s.settings
+    let k = s.settings.clone()
+    let has_wiki = k.has_wiki && k.wiki_address is .None
+    let wiki = bs.repositories.Repository { name: "${r.name}${bs.repositories.WIKI}", ..r.clone() }
     RepositoryShape {
         id: r.id, owner: owner.clone(), name: r.name.clone(), full_name: "${r.owner}/${r.name}", description: r.description.clone(), empty: r.is_empty,
         private: r.is_private, fork: false, template: s.is_template, parent: .None, mirror: false, size: (r.size + 1023) / 1024, language: "",
@@ -162,14 +167,17 @@ pub fn repository_shape(r: bs.repositories.Repository, s: bs.settings.Summary, o
                 enable_time_tracker: k.tracks_time, allow_only_contributors_to_track_time: k.only_writers_track, enable_issue_dependencies: k.has_dependencies,
                 creation_restriction: "reader",
             })
-        } else { .None }, external_tracker: if s.tracker is .Some(t) { .Some(external_tracker(t)) } else { .None }, has_wiki: false, has_wiki_contents: false, external_wiki: .None,
-        wiki_branch: "", wiki_ssh_url: "", wiki_clone_url: "", globally_editable_wiki: false, has_pull_requests: k.has_merge_requests,
+        } else { .None }, external_tracker: if s.tracker is .Some(t) { .Some(external_tracker(t)) } else { .None },
+        has_wiki: k.has_wiki, has_wiki_contents: has_wiki && s.wiki_branch is .Some(_),
+        external_wiki: if k.wiki_address is .Some(a) && k.has_wiki { .Some(ExternalWiki { external_wiki_url: a.clone() }) } else { .None },
+        wiki_branch: if has_wiki { s.wiki_branch.clone() ?? "main" } else { "" }, wiki_ssh_url: if has_wiki { ssh_url(site, wiki) } else { "" },
+        wiki_clone_url: if has_wiki { "$page.wiki.git" } else { "" }, globally_editable_wiki: has_wiki && k.wiki_is_open, has_pull_requests: k.has_merge_requests,
         has_projects: k.has_board,
         has_releases: k.has_releases, has_packages: false, has_actions: s.has_actions, ignore_whitespace_conflicts: k.ignore_blanks,
         allow_merge_commits: k.allow_merge, allow_rebase: k.allow_rebase, allow_rebase_explicit: k.allow_rebase_merge, allow_squash_merge: k.allow_squash,
         allow_fast_forward_only_merge: k.allow_fast_forward, allow_rebase_update: k.allow_update_rebase, default_delete_branch_after_merge: k.delete_branch,
         default_merge_style: k.default_method.word(), default_allow_maintainer_edit: k.maintainers_may_edit, default_update_style: k.default_update.word(),
-        avatar_url: "", internal: false, mirror_interval: "", object_format_name: r.object_format.name(),
+        avatar_url: if s.picture is .Some(_) { "$site/repo-avatars/${r.owner}/${r.name}" } else { "" }, internal: false, mirror_interval: "", object_format_name: r.object_format.name(),
         mirror_updated: NEVER.clone(), repo_transfer: .None, topics: s.topics.clone(), allow_manual_merge: k.allow_by_hand, allow_merge_update: true,
         autodetect_manual_merge: k.find_merged_by_hand, branch_count: s.branches, default_target_branch: "", has_code: true,
         // Whoever may read a repository may write issues, so there is no smaller circle.
@@ -283,11 +291,11 @@ priv fn as_seen(r: bs.repositories.Repository) -> bs.repositories.Repository {
 /// A part that somebody may not read looks as if it were off.
 priv fn summary_for(s: bs.settings.Summary, rights: bs.access.Rights) -> bs.settings.Summary {
     let (issues, merges) = (rights.issues.includes(.Read), rights.merges.includes(.Read))
-    let k = s.settings
+    let k = s.settings.clone()
     bs.settings.Summary {
         settings: bs.settings.Kept {
             has_issues: k.has_issues && issues, has_merge_requests: k.has_merge_requests && merges,
-            has_releases: k.has_releases && rights.releases.includes(.Read),
+            has_releases: k.has_releases && rights.releases.includes(.Read), has_wiki: k.has_wiki && rights.wiki.includes(.Read),
             has_board: k.has_board && rights.projects.includes(.Read) && (issues || merges), ..k
         },
         open_issues: if issues { s.open_issues } else { 0 }, open_merge_requests: if merges { s.open_merge_requests } else { 0 },

@@ -111,6 +111,8 @@ priv fn staying() -> Vec<str> {
         "accounts.owner_id",
         // These end with the account and do not come back.
         "sessions.account_id", "sign_ins.account_id", "transfers.receiver_id", "transfers.sender_id",
+        // Nobody sees it while the account is gone, and [[purge_deleted]] deletes it.
+        "avatars.account_id",
         // An account that owns a repository cannot be deleted.
         "repositories.owner_id",
         // History, for which the row of the account stays.
@@ -166,7 +168,12 @@ priv fn aged() -> i64 needs { sql.Db, std.sys.Clock } fails { Problem } { bs.db.
 
 /// Deletes for good what was put aside of accounts whose time is over. Answers how many accounts.
 pub fn purge_deleted() -> i64 needs { sql.Db, std.sys.Clock } fails { Problem } {
-    bs.db.run(sql"DELETE FROM deleted_accounts WHERE purge_after <= ${aged()?}")?
+    // Until then nobody sees it, because nobody sees the account.
+    bs.db.write({ tx => provide { sql.InTx(tx) } {
+        let over = aged()?
+        let _ = bs.db.run(sql"DELETE FROM avatars WHERE account_id IN (SELECT account_id FROM deleted_accounts WHERE purge_after <= $over)")?
+        bs.db.run(sql"DELETE FROM deleted_accounts WHERE purge_after <= $over")?
+    } })?
 }
 
 priv fn list_deleted(filter: DeletedFilter, page: bs.db.Page) -> bs.db.Listed<Deleted> needs { sql.Db, std.sys.Clock } fails { Problem } {

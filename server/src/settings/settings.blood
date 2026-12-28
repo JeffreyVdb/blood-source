@@ -26,7 +26,7 @@ pub fn Update.word(u: Update) -> str { match u { .Merge => "merge", .Rebase => "
 pub fn update_named(word: str) -> Option<Update> { match word { "merge" => .Some(.Merge), "rebase" => .Some(.Rebase), _ => .None } }
 
 /// The settings of one repository.
-@derive(Copy, Eq, Show)
+@derive(Eq, Show)
 pub struct Kept {
     pub has_issues: bool = true,
     pub has_merge_requests: bool = true,
@@ -48,6 +48,11 @@ pub struct Kept {
     pub delete_branch: bool = false,
     pub maintainers_may_edit: bool = true,
     pub ignore_blanks: bool = false,
+    pub has_wiki: bool = true,
+    /// Where the wiki is, if it is not here.
+    pub wiki_address: Option<str> = .None,
+    /// Whether everybody who is signed in and may read the wiki may write it.
+    pub wiki_is_open: bool = false,
     /// Whether issues and merge requests can wait for others.
     pub has_dependencies: bool = true,
     /// Whether people write down how long they spent on something, and whether only those who may write do.
@@ -85,6 +90,10 @@ pub struct Change {
     pub delete_branch: Option<bool> = .None,
     pub maintainers_may_edit: Option<bool> = .None,
     pub ignore_blanks: Option<bool> = .None,
+    pub has_wiki: Option<bool> = .None,
+    /// Empty for the wiki that is here.
+    pub wiki_address: Option<str> = .None,
+    pub wiki_is_open: Option<bool> = .None,
     pub has_dependencies: Option<bool> = .None,
     pub tracks_time: Option<bool> = .None,
     pub only_writers_track: Option<bool> = .None,
@@ -107,6 +116,10 @@ pub struct Summary {
     pub open_issues: i64,
     pub open_merge_requests: i64,
     pub branches: i64,
+    /// The branch of its wiki, if somebody has written in it.
+    pub wiki_branch: Option<str>,
+    /// The version of its picture, if it has one.
+    pub picture: Option<str>,
     /// Whom it is offered to, for its owners.
     pub offer: Option<Offered> = .None,
     /// Published ones. Nobody learns from it that there are drafts.
@@ -126,9 +139,6 @@ pub service Settings {
     fn summaries(repositories: Vec<i64>) -> Vec<Summary> fails { bs.work.Failure };
     /// All of the changes or none. For whoever may administer the repository.
     fn change(who: bs.access.Subject, repository: i64, change: Change) -> Kept fails { bs.work.Failure };
-    /// Fails as `change` would, and changes nothing. That the repository is archived does not count, because the
-    /// request that asks may be about to change that.
-    fn check(who: bs.access.Subject, repository: i64, change: Change) fails { bs.work.Failure };
 }
 
 pub layer Settings.Live: Settings needs { sql.Db, std.sys.Clock } {
@@ -148,13 +158,6 @@ pub layer Settings.Live: Settings needs { sql.Db, std.sys.Clock } {
     fn change(who: bs.access.Subject, repository: i64, change: Change) -> Kept fails { bs.work.Failure } {
         bs.work.write({ tx => provide { sql.InTx(tx) } { change_in(who, repository, change)? } })?
     }
-    fn check(who: bs.access.Subject, repository: i64, change: Change) fails { bs.work.Failure } {
-        let _ = bs.work.allowed(who, repository, .AdminRepository) catch {
-            bs.work.Failure.Refused(.Archived) => bs.work.allowed(who, repository, .ReadRepository)?,
-            e => fail e,
-        }
-        let _ = merged(of(repository)?, tracker_of(repository)?, change)?
-    }
 }
 
 @derive(sql.Row)
@@ -163,13 +166,14 @@ priv struct Row {
     allow_squash: bool, allow_fast_forward: bool, allow_by_hand: bool, find_merged_by_hand: bool, default_method: str, default_update: str,
     allow_update_rebase: bool, delete_branch: bool, maintainers_may_edit: bool, ignore_blanks: bool, has_releases: bool,
     has_dependencies: bool, tracks_time: bool, only_writers_track: bool,
+    has_wiki: bool, wiki_address: Option<str>, wiki_is_open: bool,
 }
 
 /// The settings of a repository. Asks for no rights: for services that did.
 pub fn of(repository: i64) -> Kept needs { sql.Db } fails { bs.work.Failure } {
     let row = bs.work.first<Row>(sql"SELECT has_issues, has_merge_requests, has_board, allow_merge, allow_rebase, allow_rebase_merge, allow_squash,
             allow_fast_forward, allow_by_hand, find_merged_by_hand, default_method, default_update, allow_update_rebase, delete_branch,
-            maintainers_may_edit, ignore_blanks, has_releases, has_dependencies, tracks_time, only_writers_track
+            maintainers_may_edit, ignore_blanks, has_releases, has_dependencies, tracks_time, only_writers_track, has_wiki, wiki_address, wiki_is_open
         FROM repository_settings WHERE repository_id = $repository")?
     let .Some(r) = row else { return Kept {} }
     Kept {
@@ -181,6 +185,7 @@ pub fn of(repository: i64) -> Kept needs { sql.Db } fails { bs.work.Failure } {
         allow_update_rebase: r.allow_update_rebase, delete_branch: r.delete_branch, maintainers_may_edit: r.maintainers_may_edit,
         ignore_blanks: r.ignore_blanks, has_releases: r.has_releases, has_dependencies: r.has_dependencies,
         tracks_time: r.tracks_time, only_writers_track: r.only_writers_track,
+        has_wiki: r.has_wiki, wiki_address: r.wiki_address.clone(), wiki_is_open: r.wiki_is_open,
     }
 }
 
@@ -188,9 +193,10 @@ pub fn of(repository: i64) -> Kept needs { sql.Db } fails { bs.work.Failure } {
 pub fn summary(id: i64) -> Summary needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
     let settings = of(id)?
     let open = sql"SELECT count(*) FROM issues WHERE repository_id = $id AND deleted_at IS NULL AND closed_at IS NULL"
+    let repo = bs.work.first<Details>(sql"SELECT r.has_actions, r.is_template, a.version FROM repositories r LEFT JOIN avatars a ON a.repository_id = r.id WHERE r.id = $id")?
+        ?? fail bs.work.Failure.NotFound
     Summary {
-        repository: id, settings, tracker: tracker_of(id)?, has_actions: bs.work.number(sql"SELECT count(*) FROM repositories WHERE id = $id AND has_actions = 1")? > 0,
-        is_template: bs.work.number(sql"SELECT count(*) FROM repositories WHERE id = $id AND is_template = 1")? > 0,
+        repository: id, settings, tracker: tracker_of(id)?, has_actions: repo.has_actions, is_template: repo.is_template,
         open_issues: if settings.has_issues { bs.work.number(sql"$open AND is_merge = 0")? } else { 0 },
         open_merge_requests: if settings.has_merge_requests { bs.work.number(sql"$open AND is_merge = 1")? } else { 0 },
         // Names that begin with it, as a range, so that the index is enough.
@@ -198,12 +204,50 @@ pub fn summary(id: i64) -> Summary needs { sql.Db, std.sys.Clock } fails { bs.wo
         offer: bs.work.first<Offered>(sql"SELECT t.sender_id, s.name AS sender, t.receiver_id, a.name AS receiver FROM transfers t
             JOIN accounts s ON s.id = t.sender_id JOIN accounts a ON a.id = t.receiver_id WHERE t.repository_id = $id")?,
         releases: if settings.has_releases { bs.releases.count(id)? } else { 0 }, topics: bs.topics.of(id)?,
+        wiki_branch: written_wiki(id)?,
+        picture: repo.version,
     }
 }
 
+@derive(sql.Row)
+priv struct Details { has_actions: bool, is_template: bool, version: Option<str> }
+
+@derive(sql.Row)
+priv struct WikiBranch { default_branch: str }
+
+priv fn written_wiki(id: i64) -> Option<str> needs { sql.Db } fails { bs.work.Failure } {
+    let found = bs.work.first<WikiBranch>(sql"SELECT w.default_branch FROM repositories w WHERE w.wiki_of = $id AND w.deleted_at IS NULL
+        AND EXISTS (SELECT 1 FROM refs WHERE refs.repository_id = w.id AND refs.name = 'refs/heads/' || w.default_branch)")?
+    if found is .Some(w) { .Some(w.default_branch.clone()) } else { .None }
+}
+
+/// The address of a wiki elsewhere, or `None` for an empty one. Everybody who reads the repository can follow it, so it leads to a
+/// website and nowhere else.
+priv fn wiki_address(text: str) -> Option<str> fails { bs.work.Failure } {
+    let address = text.trim()
+    if address == "" { return .None }
+    let low = std.text.ascii_lower_str(address)
+    let start: u64 = if low.starts_with("https://") { 8 } else if low.starts_with("http://") { 7 } else { fail bs.work.Failure.Bad(.BadWikiAddress { most: MOST_ADDRESS }) }
+    let is_plain = true
+    for i in 0..address.len() {
+        let c = address.byte(i)
+        if c <= ' ' || c == 127 || c == '"' || c == '<' || c == '>' || c == '\\' { is_plain = false }
+    }
+    // A name before an @ would make the address look like another one.
+    // slice: it begins with that many letters of ASCII.
+    let rest = address[start..address.len()].clone()
+    // slice: up to an ASCII character, or to the end.
+    let host = rest[0..std.bytes.find_byte(rest, 0, rest.len(), '/')].clone()
+    let has_host = host != "" && (std.text.is_ascii_alnum(host.byte(0)) || host.byte(0) == '[')
+    if !is_plain || address.len() > MOST_ADDRESS || !has_host || host.contains("@") { fail bs.work.Failure.Bad(.BadWikiAddress { most: MOST_ADDRESS }) }
+    .Some(address.clone())
+}
+
+priv const MOST_ADDRESS: u64 = 1024
+
 /// `now` with `c`, and the tracker that there is then. Something that can merge has to be left, and the usual way has
 /// to be one of those.
-priv fn merged(now: Kept, had: Option<Tracker>, c: Change) -> (Kept, Option<Tracker>) fails { bs.work.Failure } {
+pub fn merged(now: Kept, had: Option<Tracker>, c: Change) -> (Kept, Option<Tracker>) fails { bs.work.Failure } {
     if c.tracker is .Some(t) { check_tracker(t)? }
     // Issues are switched on or off as a whole, wherever they are.
     let tracker = if c.has_issues == .Some(false) || c.is_built_in { Option<Tracker>.None } else { if c.tracker is .Some(_) { c.tracker.clone() } else { had.clone() } }
@@ -218,6 +262,8 @@ priv fn merged(now: Kept, had: Option<Tracker>, c: Change) -> (Kept, Option<Trac
         ignore_blanks: c.ignore_blanks ?? now.ignore_blanks, has_dependencies: c.has_dependencies ?? now.has_dependencies,
         tracks_time: c.tracks_time ?? now.tracks_time, only_writers_track: c.only_writers_track ?? now.only_writers_track,
         has_releases: c.has_releases ?? now.has_releases,
+        has_wiki: c.has_wiki ?? now.has_wiki,
+        wiki_address: if c.wiki_address is .Some(a) { wiki_address(a)? } else { now.wiki_address.clone() }, wiki_is_open: c.wiki_is_open ?? now.wiki_is_open,
     }
     if !k.allows(k.default_method) {
         if c.default_method is .Some(_) { fail bs.work.Failure.Bad(.MethodOff) }
@@ -247,6 +293,8 @@ priv fn differences(a: Kept, b: Kept) -> Vec<str> {
         ("ignore_blanks", a.ignore_blanks == b.ignore_blanks), ("has_dependencies", a.has_dependencies == b.has_dependencies),
         ("tracks_time", a.tracks_time == b.tracks_time), ("only_writers_track", a.only_writers_track == b.only_writers_track),
         ("has_releases", a.has_releases == b.has_releases),
+        ("has_wiki", a.has_wiki == b.has_wiki), ("wiki_address", a.wiki_address == b.wiki_address),
+        ("wiki_is_open", a.wiki_is_open == b.wiki_is_open),
     ] { if !is_same { out.push(name.clone()) } }
     out
 }
@@ -265,16 +313,18 @@ pub fn change_in(who: bs.access.Subject, repository: i64, c: Change) -> Kept nee
     if changed.is_empty() { return k }
     let _ = bs.work.run(sql"INSERT INTO repository_settings (repository_id, has_issues, has_merge_requests, has_board, allow_merge, allow_rebase,
             allow_rebase_merge, allow_squash, allow_fast_forward, allow_by_hand, find_merged_by_hand, default_method, default_update,
-            allow_update_rebase, delete_branch, maintainers_may_edit, ignore_blanks, has_releases, has_dependencies, tracks_time, only_writers_track)
+            allow_update_rebase, delete_branch, maintainers_may_edit, ignore_blanks, has_releases, has_dependencies, tracks_time, only_writers_track, has_wiki, wiki_address, wiki_is_open)
         VALUES ($repository, ${k.has_issues}, ${k.has_merge_requests}, ${k.has_board}, ${k.allow_merge}, ${k.allow_rebase},
             ${k.allow_rebase_merge}, ${k.allow_squash}, ${k.allow_fast_forward}, ${k.allow_by_hand}, ${k.find_merged_by_hand}, ${k.default_method.word()}, ${k.default_update.word()},
-            ${k.allow_update_rebase}, ${k.delete_branch}, ${k.maintainers_may_edit}, ${k.ignore_blanks}, ${k.has_releases}, ${k.has_dependencies}, ${k.tracks_time}, ${k.only_writers_track})
+            ${k.allow_update_rebase}, ${k.delete_branch}, ${k.maintainers_may_edit}, ${k.ignore_blanks}, ${k.has_releases}, ${k.has_dependencies}, ${k.tracks_time}, ${k.only_writers_track},
+            ${k.has_wiki}, ${k.wiki_address}, ${k.wiki_is_open})
         ON CONFLICT (repository_id) DO UPDATE SET has_issues = excluded.has_issues, has_merge_requests = excluded.has_merge_requests,
             has_board = excluded.has_board, allow_merge = excluded.allow_merge, allow_rebase = excluded.allow_rebase,
             allow_rebase_merge = excluded.allow_rebase_merge, allow_squash = excluded.allow_squash, allow_fast_forward = excluded.allow_fast_forward,
             allow_by_hand = excluded.allow_by_hand, find_merged_by_hand = excluded.find_merged_by_hand, default_method = excluded.default_method,
             default_update = excluded.default_update, allow_update_rebase = excluded.allow_update_rebase, delete_branch = excluded.delete_branch,
             maintainers_may_edit = excluded.maintainers_may_edit, ignore_blanks = excluded.ignore_blanks,
+            has_wiki = excluded.has_wiki, wiki_address = excluded.wiki_address, wiki_is_open = excluded.wiki_is_open,
             has_releases = excluded.has_releases,
             has_dependencies = excluded.has_dependencies, tracks_time = excluded.tracks_time,
             only_writers_track = excluded.only_writers_track")?

@@ -350,6 +350,12 @@ pub fn Call.body_len(c: Call) -> Option<u64> {
 /// Replaces the limit on this request's body. `None` accepts any length.
 pub fn Call.limit_body(mut c: Call, max: Option<u64>) { c.max_body = max }
 
+/// A deadline for the body, measured from the beginning of the request. Neither progress nor a change of lane renews it.
+pub fn Call.limit_body_time(mut c: Call, ms: u64) needs { Io } fails { Error } {
+    c.link.reading.until_ns = std.u64.saturating_add(c.began_ns, ms_to_ns(ms))
+    if Io.now_ns(c.link) >= c.link.reading.until_ns { fail .TooSlow }
+}
+
 /// Replaces [[Config.body_ms]] and [[Config.write_ms]] for this request, for clients that are
 /// silent for good reasons.
 pub fn Call.limit_wait(mut c: Call, ms: u64) {

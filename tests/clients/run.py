@@ -105,7 +105,7 @@ def official():
 FIELDS = [
     r"\.errors is missing",
     # Parts of a repository that we do not have.
-    r"units_map\.repo\.(actions|ext_issues|ext_wiki|packages|wiki) is missing",
+    r"units_map\.repo\.(actions|ext_issues|ext_wiki|packages) is missing",
 ]
 # Requests that the clients make on the official servers only, because of an earlier answer.
 ONLY_THERE = [

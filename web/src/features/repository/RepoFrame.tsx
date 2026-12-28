@@ -4,7 +4,7 @@ import { createEffect, createMemo, createSignal, lazy, Loading, Show } from 'sol
 import { fetchPage } from '../../api/page';
 import type { OfRepo, Point, Repo } from '../../api/shapes';
 import { useActions, type Action } from '../../app/actions';
-import { accountAddress, pointAddress, repoAddress } from '../../app/addresses';
+import { accountAddress, pointAddress, repoAddress, repoPicture } from '../../app/addresses';
 import { RepoContext } from '../../app/repo';
 import { usePage } from '../../app/use-page';
 import { Icon } from '../../design/Icon';
@@ -136,6 +136,17 @@ export default function RepoFrame(props: RouteSectionProps) {
         keys: 'g o',
       });
     }
+    if (now.has.wiki) {
+      const elsewhere = now.wiki_address;
+      list.push({
+        words: t.wiki,
+        icon: 'wiki',
+        to: elsewhere ?? `${at}/wiki`,
+        isOutside: elsewhere !== undefined,
+        current: !elsewhere && /^\/wiki(\/|$)/.test(rest),
+        keys: 'g w',
+      });
+    }
     if (now.has.actions) {
       list.push({
         words: t.actions,
@@ -195,10 +206,22 @@ export default function RepoFrame(props: RouteSectionProps) {
   );
 }
 
+/** Its picture, or the sign of a repository. The label beside the name says that it is private. */
+function RepoPicture(props: { repo: Repo }) {
+  return (
+    <Show
+      when={repoPicture(props.repo)}
+      fallback={<Icon name={props.repo.private ? 'lock' : 'repo'} />}
+    >
+      {(address) => <img class="repo-picture" src={address()} alt="" width="28" height="28" />}
+    </Show>
+  );
+}
+
 function Name(props: { repo: Repo }) {
   return (
     <div class="repo-name">
-      <Icon name={props.repo.private ? 'lock' : 'repo'} />
+      <RepoPicture repo={props.repo} />
       <p>
         <a href={accountAddress(props.repo.owner)}>{props.repo.owner}</a>
         <span class="repo-slash"> / </span>
