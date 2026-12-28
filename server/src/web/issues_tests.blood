@@ -5,7 +5,7 @@ namespace bs.web
 /// Whether the address is about issues, labels or milestones of one repository.
 priv fn is_about_issues(r: Route) -> bool {
     let subject = r.id / IDS
-    is_about_repository(r) && (subject == ISSUES || subject == LABELS)
+    is_about_repository(r) && (subject == ISSUES || subject == LABELS || subject == TIMES)
 }
 
 /// As [[repository_decisions]], for issue 1 of Bob with a comment, a label and a milestone.
@@ -45,6 +45,17 @@ priv fn issue_decisions() -> Vec<(str, u16, u16, u16, u16)> {
         ("GET /issues/{index}/blocks", 200, 200, 200, 200),
         ("POST /issues/{index}/blocks", 401, 403, 409, 409),
         ("DELETE /issues/{index}/blocks", 401, 403, 201, 201),
+
+        // Bob wrote down a minute, and so did the administrator of the site. Nobody has a stopwatch running.
+        ("GET /times", 200, 200, 200, 200),
+        ("GET /times/{user}", 200, 200, 200, 200),
+        ("GET /issues/{index}/times", 200, 200, 200, 200),
+        ("POST /issues/{index}/times", 401, 403, 200, 200),
+        ("DELETE /issues/{index}/times", 401, 403, 404, 204),
+        ("DELETE /issues/{index}/times/{id}", 401, 403, 403, 204),
+        ("POST /issues/{index}/stopwatch/start", 401, 403, 201, 201),
+        ("POST /issues/{index}/stopwatch/stop", 401, 403, 409, 409),
+        ("DELETE /issues/{index}/stopwatch/delete", 401, 403, 409, 409),
 
         ("GET /issues/{index}/comments", 200, 200, 200, 200),
         ("POST /issues/{index}/comments", 401, 201, 201, 201),
@@ -92,17 +103,14 @@ priv fn issue_decisions() -> Vec<(str, u16, u16, u16, u16)> {
         ("DELETE /milestones/{id}", 401, 403, 204, 204),
 
         // What does not work yet.
-        ("GET /times", 200, 200, 200, 200),
         ("GET /issues/{index}/subscriptions/check", 401, 200, 200, 200),
         ("GET /issues/{index}/assets/{attachment_id}", 404, 404, 404, 404),
         ("GET /issues/comments/{id}/assets", 200, 200, 200, 200),
         ("GET /issues/comments/{id}/assets/{attachment_id}", 404, 404, 404, 404),
     ]
-    for what in ["assets", "subscriptions", "times"] { all.push(("GET /issues/{index}/$what", 200, 200, 200, 200)) }
+    for what in ["assets", "subscriptions"] { all.push(("GET /issues/{index}/$what", 200, 200, 200, 200)) }
     for what in [
-        "PUT /issues/{index}/subscriptions/{user}", "DELETE /issues/{index}/subscriptions/{user}", "POST /issues/{index}/stopwatch/start",
-        "POST /issues/{index}/stopwatch/stop", "DELETE /issues/{index}/stopwatch/delete", "POST /issues/{index}/times", "DELETE /issues/{index}/times",
-        "DELETE /issues/{index}/times/{id}", "POST /issues/{index}/assets", "PATCH /issues/{index}/assets/{attachment_id}",
+        "PUT /issues/{index}/subscriptions/{user}", "DELETE /issues/{index}/subscriptions/{user}", "POST /issues/{index}/assets", "PATCH /issues/{index}/assets/{attachment_id}",
         "DELETE /issues/{index}/assets/{attachment_id}", "POST /issues/comments/{id}/assets", "PATCH /issues/comments/{id}/assets/{attachment_id}",
         "DELETE /issues/comments/{id}/assets/{attachment_id}",
     ] { all.push((what.clone(), 401, 422, 422, 422)) }
@@ -112,7 +120,7 @@ priv fn issue_decisions() -> Vec<(str, u16, u16, u16, u16)> {
 priv fn issue_body(r: Route) -> str {
     if line_of(r) == "POST /issues" { return r#"{"title":"Another one","body":"With a text."}"# }
     if r.path.ends_with("/tick") { return r#"{"task":0,"done":true,"content_version":1}"# }
-    r#"{"title":"Newer","body":"Newer text","content":"heart","name":"new","color":"abc","labels":["bug"],"assignees":["erin"],"due_date":"2030-01-02T00:00:00Z","reason":"x","index":2}"#
+    r#"{"title":"Newer","body":"Newer text","content":"heart","name":"new","color":"abc","labels":["bug"],"assignees":["erin"],"due_date":"2030-01-02T00:00:00Z","reason":"x","index":2,"time":5}"#
 }
 
 /// A repository of Bob with an issue, a comment, the label `bug` and the milestone `one`. It has no commits.
@@ -132,12 +140,13 @@ priv fn add_issue(t: Town, name: str) needs { Machine } fails { http.RouteConfli
     let _ = expect(t, t.bob, "POST", "$one/issues/1/comments", r#"{"body":"With what?"}"#, 201)?
     let _ = expect(t, t.bob, "POST", "$one/issues", r#"{"title":"The house is loud"}"#, 201)?
     let _ = expect(t, t.bob, "POST", "$one/issues/2/dependencies", r#"{"index":1}"#, 201)?
+    for who in [t.bob.clone(), t.ada.clone()] { let _ = expect(t, who, "POST", "$one/issues/1/times", r#"{"time":60}"#, 200)? }
 }
 
 /// The address of `r` in the repository `bob/$name`. Where a number is needed, Bob looks it up.
 priv fn issue_address(t: Town, name: str, r: Route) -> str needs { Machine } fails { http.RouteConflict } {
     let one = "/api/v1/repos/bob/$name"
-    let list = if r.path.contains("/comments/{id}") { "$one/issues/comments" } else if r.path.contains("/labels/{id}") { "$one/labels" } else { "" }
+    let list = if r.path.contains("/comments/{id}") { "$one/issues/comments" } else if r.path.contains("/labels/{id}") { "$one/labels" } else if r.path.contains("/times/{id}") { "$one/times" } else { "" }
     let id = "1"
     if name != "never" && list != "" {
         let text = send(t, t.bob, "GET", list, "")?.text()

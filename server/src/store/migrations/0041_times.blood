@@ -1,0 +1,30 @@
+/// The time that people spend on issues. docs/ISSUES-AND-MERGE-REQUESTS.md explains it.
+namespace bs.store
+
+priv const M0041: str = r#"
+-- `spent_at` is when it was spent, `created_at` when somebody wrote it down.
+CREATE TABLE spent_times (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    issue_id      INTEGER NOT NULL REFERENCES issues (id) ON DELETE CASCADE,
+    account_id    INTEGER NOT NULL REFERENCES accounts (id),
+    seconds       INTEGER NOT NULL CHECK (seconds BETWEEN 1 AND 31622400),
+    spent_at      INTEGER NOT NULL,
+    created_at    INTEGER NOT NULL
+) STRICT;
+CREATE INDEX spent_times_by_issue ON spent_times (issue_id, account_id);
+CREATE INDEX spent_times_by_account ON spent_times (account_id);
+
+-- Everybody has one at most.
+CREATE TABLE stopwatches (
+    account_id    INTEGER PRIMARY KEY REFERENCES accounts (id),
+    issue_id      INTEGER NOT NULL REFERENCES issues (id) ON DELETE CASCADE,
+    started_at    INTEGER NOT NULL
+) STRICT;
+CREATE INDEX stopwatches_by_issue ON stopwatches (issue_id);
+
+-- Seconds. 0 if nobody said how long it will take.
+ALTER TABLE issues ADD COLUMN estimate INTEGER NOT NULL DEFAULT 0 CHECK (estimate BETWEEN 0 AND 31622400);
+
+ALTER TABLE repository_settings ADD COLUMN tracks_time INTEGER NOT NULL DEFAULT 1 CHECK (tracks_time IN (0, 1));
+ALTER TABLE repository_settings ADD COLUMN only_writers_track INTEGER NOT NULL DEFAULT 1 CHECK (only_writers_track IN (0, 1));
+"#

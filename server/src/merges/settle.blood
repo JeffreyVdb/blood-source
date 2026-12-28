@@ -59,6 +59,7 @@ priv fn mark_merged(m: MergeRequest, d: Merged) needs { sql.Db, std.sys.Clock } 
     let _ = bs.work.run(sql"DELETE FROM auto_merges WHERE issue_id = $id")?
     let what = "\"method\":${json(d.method)},\"commit\":${json(d.commit)},\"onto\":${json_or_null(d.onto)},\"by_hand\":${d.by_hand}"
     let _ = bs.issues.note(id, "merged", d.by, "{$what}")?
+    bs.issues.stop_on_close(id, d.by)?
     bs.board.follow_state(id, true)?
     bs.work.tell("merge.merged", m.repository_id, d.by, "{${about(m)},$what}")?
     close_issues(m, d.who, d.by)?

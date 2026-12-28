@@ -70,9 +70,7 @@ priv const NOT_YET: u32 = 200
 priv const EMPTY: u32 = 200
 priv const NO_SUCH: u32 = 250
 priv const NO_WATCH: u32 = 300
-priv const NO_TIMES: u32 = 350
 priv const NO_ASSETS: u32 = 400
-priv const NO_TIME: u32 = 500
 priv const NO_SUBSCRIPTION: u32 = 550
 priv const KIND: u32 = 50
 
@@ -150,11 +148,10 @@ pub fn routes() -> Vec<bs.web.Route> {
     ]
     let comment = "$api/issues/comments/{id}"
     let missing: Vec<(http.Method, str, u32)> = [
-        (.Get, "$api/times", NO_TIMES), (.Get, "$one/subscriptions/check", NO_WATCH), (.Put, "$one/subscriptions/{user}", NO_SUBSCRIPTION),
-        (.Delete, "$one/subscriptions/{user}", NO_SUBSCRIPTION), (.Post, "$one/stopwatch/start", NO_TIME), (.Post, "$one/stopwatch/stop", NO_TIME),
-        (.Delete, "$one/stopwatch/delete", NO_TIME), (.Post, "$one/times", NO_TIME), (.Delete, "$one/times", NO_TIME), (.Delete, "$one/times/{id}", NO_TIME),
+        (.Get, "$one/subscriptions/check", NO_WATCH), (.Put, "$one/subscriptions/{user}", NO_SUBSCRIPTION),
+        (.Delete, "$one/subscriptions/{user}", NO_SUBSCRIPTION),
     ]
-    for what in ["assets", "subscriptions", "times"] { missing.push((.Get, "$one/$what", EMPTY)) }
+    for what in ["assets", "subscriptions"] { missing.push((.Get, "$one/$what", EMPTY)) }
     missing.push((.Get, "$comment/assets", EMPTY))
     for place in [one, comment] {
         missing.push((.Post, "$place/assets", NO_ASSETS))
@@ -406,6 +403,8 @@ priv struct Edited {
     title: Option<str>, body: Option<str>, assignee: Option<str>, assignees: Option<Vec<str>>, state: Option<str>, due_date: Option<str>,
     unset_due_date: Option<bool>, milestone: Option<i64>, projects: Option<Vec<i64>>, ref: Option<str>, updated_at: Option<str>,
     content_version: Option<i64>, close_reason: Option<str>,
+    /// In seconds, as the issue has it. 0 takes it away.
+    time_estimate: Option<i64>,
 }
 
 priv fn read_change(e: Edited) -> bs.issues.Change fails { bs.web.Refusal } {
@@ -417,6 +416,7 @@ priv fn read_change(e: Edited) -> bs.issues.Change fails { bs.web.Refusal } {
     bs.issues.Change {
         // gt sends an empty one when it changes something else.
         title: if e.title == .Some("") { .None } else { e.title.clone() }, body: e.body.clone(), version: e.content_version, is_closed: bs.web.read_is_closed(e.state)?, reason, milestone, due_at: due,
+        estimate: e.time_estimate,
         // An empty name takes everybody away, as it does in Forgejo and Gitea.
         assignees: read_names(e.assignee, if e.assignee == .Some("") && e.assignees is .None { .Some([]) } else { e.assignees.clone() }),
     }
@@ -747,13 +747,11 @@ priv struct Watch { subscribed: bool, ignored: bool, reason: Option<str>, create
 /// Clients read these lists, so they get empty ones, and whoever wants to change something hears that it
 /// does not work yet. Both only if the issue is there and they may do the like.
 priv fn not_yet(mut call: httpd.Call, id: u32, at: bs.web.At) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
-    if id != NO_TIMES {
-        if (call.param_named("index") ?? "") != "" { let _ = bs.web.from_work(try bs.issues.Issues.get(at.who, at.it.id, index(call)?))? } else {
-            let _ = bs.web.from_work(try bs.issues.Issues.read_comment(at.who, at.it.id, bs.web.number(call, "id")?))?
-        }
+    if (call.param_named("index") ?? "") != "" { let _ = bs.web.from_work(try bs.issues.Issues.get(at.who, at.it.id, index(call)?))? } else {
+        let _ = bs.web.from_work(try bs.issues.Issues.read_comment(at.who, at.it.id, bs.web.number(call, "id")?))?
     }
     match id {
-        EMPTY | NO_TIMES => {
+        EMPTY => {
             bs.web.set_page_headers(mut call, bs.web.wanted_page(call), 0)
             bs.web.reply_json(mut call, 200, Vec<bs.web.Never>.new())?
         },
@@ -766,7 +764,7 @@ priv fn not_yet(mut call: httpd.Call, id: u32, at: bs.web.At) needs { bs.web.Ser
         _ => {
             let _ = bs.web.repository_at(call, .Discuss)?
             fail bs.web.refuse(422, .NotPossible {
-                what: match id { NO_ASSETS => .Attachments, NO_TIME => .TimeTracking, _ => .Subscriptions },
+                what: if id == NO_ASSETS { .Attachments } else { .Subscriptions },
             })
         },
     }

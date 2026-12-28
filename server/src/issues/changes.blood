@@ -88,7 +88,7 @@ priv fn change_in(who: bs.access.Subject, repository: i64, number: i64, change: 
     let p = enter(who, repository)?
     let c = p.find(number, false)?
     p.require_author(c.is_merge, .Some(c.author_id))?
-    if change.milestone is .Some(_) || change.due_at is .Some(_) || change.assignees is .Some(_) { p.require_on(c.is_merge, .ManageIssues)? }
+    if change.milestone is .Some(_) || change.due_at is .Some(_) || change.assignees is .Some(_) || change.estimate is .Some(_) { p.require_on(c.is_merge, .ManageIssues)? }
     let by = who.account_id()
     if change.version is .Some(v) && v != c.version { fail bs.work.Failure.Conflict(.Outdated { what: .Text }) }
     let _ = edit(who, c.id, change.title, change.body, change.version)?
@@ -101,6 +101,10 @@ priv fn change_in(who: bs.access.Subject, repository: i64, number: i64, change: 
     if change.milestone is .Some(m) { set_milestone(c, by, m)? }
     if change.due_at is .Some(at) { set_due(c, by, at)? }
     if change.assignees is .Some(names) { set_assignees(c, by, .Replace, names)? }
+    if change.estimate is .Some(to) {
+        if !p.settings.tracks_time { fail bs.work.Failure.NotFound }
+        set_estimate(c, by, to)?
+    }
     load(c.id)?
 }
 
@@ -173,6 +177,7 @@ pub fn close(issue: i64, by: Option<i64>, reason: Reason, cause: Cause) -> bool 
         .Merge { issue: from } => more.push(("issue", std.json.Value.from_i64(from))),
     }
     let _ = note(issue, "closed", by, detail_of(more))?
+    stop_on_close(issue, by)?
     if c.is_merge { bs.merges.on_closed(issue, by)? }
     bs.board.follow_state(issue, true)?
     for waiting in other_ends(issue, .Blocks)? { bs.merges.look_again(waiting)? }

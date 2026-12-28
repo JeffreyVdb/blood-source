@@ -271,14 +271,67 @@ class Issues(Case):
     def test_what_is_not_there_yet(self):
         self.open("one")
         c = self.ask("bob", "POST", f"{ONE}/issues/1/comments", {"body": "x"}, 201)["id"]
-        for path in [f"{ONE}/issues/1/{what}" for what in ("assets", "subscriptions", "times")] + [f"{ONE}/issues/comments/{c}/assets", f"{ONE}/times"]:
+        for path in [f"{ONE}/issues/1/{what}" for what in ("assets", "subscriptions")] + [f"{ONE}/issues/comments/{c}/assets"]:
             self.assertEqual(self.ask("bob", "GET", path), [])
         self.assertFalse(self.ask("bob", "GET", f"{ONE}/issues/1/subscriptions/check", shape="WatchInfo")["subscribed"])
         self.ask("bob", "GET", f"{ONE}/issues/1/assets/1", want=404)
-        for method, path, body in [("POST", "stopwatch/start", None), ("POST", "times", {"time": 5}), ("PUT", "subscriptions/bob", None), ("POST", "assets", b"x")]:
+        for method, path, body in [("PUT", "subscriptions/bob", None), ("POST", "assets", b"x")]:
             self.assertEqual(self.ask("bob", method, f"{ONE}/issues/1/{path}", body, 422)["code"], "not-possible-yet")
         self.ask("bob", "GET", f"{ONE}/issues/9/assets", want=404)
 
+    def test_time_that_was_spent(self):
+        self.open("roof")
+        self.open("walls")
+        self.ask("bob", "PUT", f"{ONE}/collaborators/erin", {"permission": "write"}, 204)
+        one = f"{ONE}/issues/1"
+        first = self.ask("bob", "POST", f"{one}/times", {"time": 3665, "created": "2020-01-02T03:04:05Z"}, 200, "TrackedTime")
+        self.assertEqual((first["time"], first["created"], first["user_name"], first["issue"]["number"]), (3665, "2020-01-02T03:04:05Z", "bob", 1))
+        self.assertEqual(self.ask("bob", "POST", f"{one}/times", {"time": 7, "user_name": "erin"}, shape="TrackedTime")["user_name"], "erin")
+        self.ask("erin", "POST", f"{one}/times", {"time": 7, "user_name": "bob"}, 403)
+        # gt sends that for no date at all.
+        now = self.ask("bob", "POST", f"{ONE}/issues/2/times", {"time": 7, "created": "0001-01-01T00:00:00Z"})
+        self.assertGreater(now["created"], "2026")
+        self.ask("bob", "DELETE", f"{ONE}/issues/2/times/{now['id']}", want=204)
+        for body, code in [({}, "bad-time"), ({"time": 0}, "bad-time"), ({"time": -5}, "bad-time"), ({"time": 2**63 - 1}, "bad-time"), ({"time": 5, "created": "2999-01-01T00:00:00Z"}, "bad-date"),
+                           ({"time": 5, "user_name": "nobody"}, "no-such-account")]:
+            self.assertEqual(self.ask("bob", "POST", f"{one}/times", body, 422)["code"], code, body)
+        spent = lambda path, who=None: [(x["user_name"], x["time"]) for x in self.ask(who, "GET", path, shape=["TrackedTime"])]
+        both = [("bob", 3665), ("erin", 7)]
+        self.assertEqual((spent(f"{one}/times"), spent(f"{ONE}/times"), spent(f"{ONE}/times/erin"), spent(f"{ONE}/issues/2/times")), (both, both, both[1:], []))
+        self.assertEqual((spent(f"{one}/times?user=bob"), spent(f"{one}/times?before=2020-02-01T00:00:00Z"), spent(f"{one}/times?limit=1&page=2")), (both[:1], both[:1], both[1:]))
+        self.assertEqual(self.headers["X-Total-Count"], "2")
+        self.assertEqual(spent("user/times", "erin"), both[1:])
+
+        self.assertEqual(self.ask("erin", "GET", "user/stopwatches"), [])
+        self.assertEqual(self.ask("erin", "POST", f"{one}/stopwatch/stop", want=409)["code"], "no-stopwatch")
+        self.ask("erin", "POST", f"{one}/stopwatch/start", want=201)
+        self.assertEqual(self.ask("erin", "POST", f"{one}/stopwatch/start", want=409)["code"], "stopwatch-runs")
+        [watch] = self.ask("erin", "GET", "user/stopwatches", shape=["StopWatch"])
+        self.assertEqual((watch["issue_index"], watch["issue_title"], watch["repo_owner_name"], watch["repo_name"]), (1, "roof", "bob", "tool"))
+        self.ask("erin", "POST", f"{ONE}/issues/2/stopwatch/start", want=201)
+        self.assertEqual(len(spent(f"{one}/times?user=erin")), 2)
+        self.ask("erin", "DELETE", f"{ONE}/issues/2/stopwatch/delete", want=204)
+        self.assertEqual((spent(f"{ONE}/issues/2/times"), self.ask("erin", "GET", "user/stopwatches")), ([], []))
+
+        self.assertEqual(self.ask("bob", "PATCH", one, {"time_estimate": 5400}, 201)["time_estimate"], 5400)
+        self.ask("erin", "DELETE", f"{one}/times/{first['id']}", want=403)
+        self.ask("erin", "DELETE", f"{one}/times", want=204)
+        self.ask("erin", "DELETE", f"{one}/times", want=404)
+        self.ask("bob", "DELETE", f"{one}/times/{first['id']}", want=204)
+        self.assertEqual(spent(f"{one}/times"), [])
+        events = self.ask(None, "GET", f"{one}/timeline", shape=["TimelineComment"])
+        self.assertEqual([e["type"] for e in events], ["add_time_manual", "add_time_manual", "stop_tracking", "change_time_estimate", "delete_time_manual", "delete_time_manual"])
+        self.assertEqual((events[0]["body"], events[0]["tracked_time"]["time"], events[3]["body"]), ("1 hour 1 minute 5 seconds", 3665, "1 hour 30 minutes"))
+
+        self.ask("carol", "POST", f"{one}/times", {"time": 5}, 403)
+        self.ask("bob", "PATCH", ONE, {"internal_tracker": {"allow_only_contributors_to_track_time": False}})
+        self.ask("carol", "POST", f"{one}/times", {"time": 5})
+        self.ask("bob", "PATCH", ONE, {"internal_tracker": {"enable_time_tracker": False}})
+        for method, path in [("GET", f"{one}/times"), ("POST", f"{one}/times"), ("GET", f"{ONE}/times"), ("POST", f"{one}/stopwatch/start")]:
+            self.ask("bob", method, path, {"time": 5} if method == "POST" and path.endswith("times") else None, 404)
+        self.assertEqual(self.ask("carol", "GET", "user/times"), [])
+        self.ask("bob", "PATCH", ONE, {"internal_tracker": {"enable_time_tracker": True}})
+        self.assertEqual(spent("user/times", "carol"), [("carol", 5)])
 
     def test_what_waits_for_what(self):
         self.open("roof")
@@ -326,7 +379,7 @@ class Settings(Case):
                          ["merge", "merge", "repo", "reader", "reader"])
         self.assertEqual([made[k] for k in ("branch_count", "default_target_branch", "licenses", "squash_merge_commit_message", "mirror_last_sync_at")], [0, "", None, "", "0001-01-01T00:00:00Z"])
         self.assertEqual({k: made["internal_tracker"][k] for k in ("enable_time_tracker", "enable_issue_dependencies", "allow_only_contributors_to_track_time")},
-                         {"enable_time_tracker": False, "enable_issue_dependencies": True, "allow_only_contributors_to_track_time": False})
+                         {"enable_time_tracker": True, "enable_issue_dependencies": True, "allow_only_contributors_to_track_time": True})
 
         turn = {k: False for k in on if k not in ("allow_merge_update", "has_code", "allow_squash_merge", "has_issues")} | {k: True for k in off if "wiki" not in k}
         turn |= {"default_merge_style": "squash", "description": "new"}
@@ -338,12 +391,12 @@ class Settings(Case):
         for body, code in [({"allow_squash_merge": False}, "no-merge-method"), ({"default_merge_style": "rebase"}, "usual-method-off"), ({"default_merge_style": "octopus"}, "bad-merge-style"),
                            ({"default_update_style": "rebase"}, "update-method-off"), ({"default_update_style": "x"}, "bad-update-style"), ({"has_code": False}, "not-possible-yet"),
                            ({"allow_merge_update": False}, "not-possible-yet"), ({"projects_mode": "all"}, "not-possible-yet"), ({"squash_merge_commit_message": "x"}, "not-possible-yet"),
-                           ({"pull_requests_creation_restriction": "writer"}, "not-possible-yet"), ({"internal_tracker": {"enable_time_tracker": True}}, "not-possible-yet"),
+                           ({"pull_requests_creation_restriction": "writer"}, "not-possible-yet"),
                            ({"external_tracker": {"external_tracker_url": "x"}}, "not-possible-yet"),
                            ({"has_wiki": True}, "not-there-yet"), ({"globally_editable_wiki": True}, "not-there-yet"), ({"mirror_token": "x"}, "no-mirrors"), ({"has_packages": True}, "not-there-yet")]:
             self.assertEqual(self.ask("bob", "PATCH", ONE, {**body, "description": "lost", "has_projects": True}, 422)["code"], code, body)
         self.assertEqual(self.ask("bob", "GET", ONE), changed)
-        self.ask("bob", "PATCH", ONE, {"internal_tracker": {"enable_time_tracker": False}, "has_wiki": False, "projects_mode": "repo", "external_wiki": None})
+        self.ask("bob", "PATCH", ONE, {"has_wiki": False, "projects_mode": "repo", "external_wiki": None})
 
         # Archiving is the last thing that happens, and bringing it back the first.
         archived = self.ask("bob", "PATCH", ONE, {"archived": True, "has_projects": True}, 200)
@@ -394,7 +447,7 @@ class Private(Case):
         paths += ["repos/bob/open/issues/1", "repos/bob/open/issues/1/timeline", "repos/bob/open/issues/1/timeline?limit=1", "repos/bob/open/labels", "repos/bob/open", "repos/search", "users/bob/repos"]
         # As if there were none, for each address of the hidden one.
         inside = ["issues", "issues/1", "issues/99", "issues/1/comments", "issues/comments", "issues/1/timeline", "issues/1/reactions", "issues/pinned", "new_pin_allowed", "labels", "milestones",
-                  "issues/1/labels", "issues/1/assets", "issues/1/assignees/bob", "times", "issues?created_by=bob"]
+                  "issues/1/labels", "issues/1/assets", "issues/1/assignees/bob", "times", "issues/1/times", "times/bob", "issues?created_by=bob"]
         others = [None, "carol"]
         before = {(who, p): answer(who, p) for who in others for p in paths}
 
@@ -404,6 +457,8 @@ class Private(Case):
         mile = self.ask("bob", "POST", f"{hidden}/milestones", {"title": "secret"}, 201)["id"]
         self.open("Secret and public", repo=hidden, body="for @carol", labels=[label], milestone=mile)
         said = self.ask("bob", "POST", f"{hidden}/issues/1/comments", {"body": "secret @carol, bob/open#1"}, 201)["id"]
+        self.ask("bob", "POST", f"{hidden}/issues/1/times", {"time": 60})
+        self.ask("bob", "POST", f"{hidden}/issues/1/stopwatch/start", want=201)
         # The comment refers to it already. The same from an issue and a commit, as `bs.references` writes them.
         db = self.database()
         target, source = [db.execute("SELECT i.id, i.repository_id FROM issues i JOIN repositories r ON r.id = i.repository_id WHERE r.name = ?", (n,)).fetchone()

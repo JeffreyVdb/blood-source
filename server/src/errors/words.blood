@@ -20,7 +20,7 @@ pub fn Guarded.term(g: Guarded) -> Term {
 
 /// What there can be too many of.
 @derive(Copy, Eq, Show)
-pub enum Things { Agents, EmailAddresses, ReviewComments, BoardColumns, PinnedIssues, PinnedMergeRequests, Labels, Dependencies, Webhooks, SshKeys, Secrets, Variables, Runners, WaitingRunners }
+pub enum Things { Agents, EmailAddresses, ReviewComments, BoardColumns, PinnedIssues, PinnedMergeRequests, Labels, Dependencies, Times, Webhooks, SshKeys, Secrets, Variables, Runners, WaitingRunners }
 
 pub fn Things.term(t: Things) -> Term {
     match t {
@@ -33,6 +33,7 @@ pub fn Things.term(t: Things) -> Term {
         .PinnedMergeRequests => term("pinned-merge-requests", "pinned merge requests"),
         .Labels => term("labels", "labels"),
         .Dependencies => term("dependencies", "dependencies of one issue"),
+        .Times => term("times", "entries of one account on one issue"),
         .Webhooks => term("webhooks", "webhooks in one place"),
         .SshKeys => term("ssh-keys", "SSH keys"),
         // Actions
@@ -75,7 +76,7 @@ pub fn Text.term(t: Text) -> Term {
 pub enum Feature {
     Issues, Wiki, MergeRequests, Projects, Releases, Packages, Actions, Templates,
     // Issues and the settings of a repository
-    Attachments, TimeTracking, Subscriptions, IssueBranches, OwnTimes, SeveralBoards, CreationLimits, CodeOff, MergeUpdateOff, SquashTexts, OtherTrackers,
+    Attachments, Subscriptions, IssueBranches, OwnTimes, SeveralBoards, CreationLimits, CodeOff, MergeUpdateOff, SquashTexts, OtherTrackers,
 }
 
 pub fn Feature.term(f: Feature) -> Term {
@@ -89,7 +90,6 @@ pub fn Feature.term(f: Feature) -> Term {
         .Actions => term("actions", "actions"),
         .Templates => term("templates", "templates"),
         .Attachments => term("attachments", "attachments"),
-        .TimeTracking => term("time-tracking", "time tracking"),
         .Subscriptions => term("subscriptions", "subscriptions to issues"),
         .IssueBranches => term("issue-branches", "branches that belong to issues"),
         .OwnTimes => term("own-times", "times that a client chooses"),

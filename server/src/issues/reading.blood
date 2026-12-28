@@ -38,12 +38,12 @@ pub fn Place.has(p: Place, is_merge: bool) -> bool {
 pub struct Core {
     id: i64, repository_id: i64, number: i64, is_merge: bool, title: str, body: str, version: i64, author_id: i64,
     milestone_id: Option<i64>, due_at: Option<i64>, closed_at: Option<i64>, locked_at: Option<i64>, pinned: Option<i64>,
-    deleted_at: Option<i64>, merged_at: Option<i64>,
+    deleted_at: Option<i64>, merged_at: Option<i64>, estimate: i64,
 }
 
 priv fn cores() -> sql.Query {
     sql"SELECT i.id, i.repository_id, i.number, i.is_merge, i.title, i.body, i.version, i.author_id, i.milestone_id, i.due_at, i.closed_at, i.locked_at,
-        i.pinned, i.deleted_at, (SELECT m.merged_at FROM merge_requests m WHERE m.issue_id = i.id) AS merged_at FROM issues i"
+        i.pinned, i.deleted_at, i.estimate, (SELECT m.merged_at FROM merge_requests m WHERE m.issue_id = i.id) AS merged_at FROM issues i"
 }
 
 /// The issue with this number, deleted or not as `is_deleted` says.
@@ -67,7 +67,7 @@ priv struct Row {
     id: i64, repository_id: i64, owner: str, repository: str, number: i64, is_merge: bool, title: str, body: str, version: i64, author_id: i64,
     milestone_id: Option<i64>, due_at: Option<i64>, created_at: i64, updated_at: i64, edited_at: Option<i64>, closed_at: Option<i64>,
     closed_by: Option<i64>, close_reason: Option<str>, locked_at: Option<i64>, lock_reason: str, pinned: Option<i64>, comments: i64,
-    deleted_at: Option<i64>, purge_after: Option<i64>, merged_at: Option<i64>, is_draft: bool,
+    deleted_at: Option<i64>, purge_after: Option<i64>, merged_at: Option<i64>, is_draft: bool, estimate: i64,
 }
 
 @derive(sql.Row)
@@ -85,7 +85,7 @@ pub fn load_many(ids: Vec<i64>) -> Vec<Issue> needs { sql.Db } fails { bs.work.F
     if ids.is_empty() { return [] }
     let rows = bs.work.all<Row>(sql"SELECT i.id, i.repository_id, o.name AS owner, r.name AS repository, i.number, i.is_merge, i.title, i.body, i.version,
             i.author_id, i.milestone_id, i.due_at, i.created_at, i.updated_at, i.edited_at, i.closed_at, i.closed_by, i.close_reason, i.locked_at,
-            i.lock_reason, i.pinned, i.comments, i.deleted_at, i.purge_after, m.merged_at, COALESCE(m.is_draft, 0) AS is_draft
+            i.lock_reason, i.pinned, i.comments, i.deleted_at, i.purge_after, i.estimate, m.merged_at, COALESCE(m.is_draft, 0) AS is_draft
         FROM issues i JOIN repositories r ON r.id = i.repository_id JOIN accounts o ON o.id = r.owner_id
         LEFT JOIN merge_requests m ON m.issue_id = i.id WHERE i.id IN ${among(ids)}")?
     let labels: Map<i64, Vec<Label>> = Map.new()
@@ -120,7 +120,7 @@ pub fn load_many(ids: Vec<i64>) -> Vec<Issue> needs { sql.Db } fails { bs.work.F
             close_reason: reason_named(r.close_reason ?? ""), locked_at: r.locked_at, lock_reason: r.lock_reason.clone(), pinned: r.pinned,
             comments: r.comments, labels: labels.lookup(r.id) ?? [], assignees: assignees.lookup(r.id) ?? [],
             merge: if r.is_merge { .Some(Merge { merged_at: r.merged_at, is_draft: r.is_draft }) } else { .None },
-            deleted_at: r.deleted_at, purge_after: r.purge_after,
+            deleted_at: r.deleted_at, purge_after: r.purge_after, estimate: r.estimate,
         })
     }
     [i for id in ids if known.lookup(id) is .Some(i)]

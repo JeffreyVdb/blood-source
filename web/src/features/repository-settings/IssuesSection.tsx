@@ -13,14 +13,18 @@ import { Tick } from './Tick';
 export default function IssuesSection(props: { data: PartsData }) {
   const repo = () => props.data.repo;
   const { busy, at, submit, keep } = createSettingsForm<
-    'issues' | 'merges' | 'board' | 'dependencies'
+    'issues' | 'merges' | 'board' | 'dependencies' | 'time' | 'time-by-writers'
   >({
     send: (values) =>
       changeRepo(repo(), {
         has_issues: values.issues === 'on',
         has_pull_requests: values.merges === 'on',
         has_projects: values.board === 'on',
-        internal_tracker: { enable_issue_dependencies: values.dependencies === 'on' },
+        internal_tracker: {
+          enable_issue_dependencies: values.dependencies === 'on',
+          enable_time_tracker: values.time === 'on',
+          allow_only_contributors_to_track_time: values['time-by-writers'] === 'on',
+        },
       }),
     saved: t.savedParts,
   });
@@ -56,6 +60,13 @@ export default function IssuesSection(props: { data: PartsData }) {
               on={props.data.dependencies}
               words={t.dependencies}
               hint={t.dependenciesHint}
+            />
+            <Tick name="time" on={props.data.time} words={t.time} hint={t.timeHint} />
+            <Tick
+              name="time-by-writers"
+              on={props.data.time_by_writers}
+              words={t.timeByWriters}
+              hint={t.timeByWritersHint}
             />
             <SendButton busy={busy()}>{settings.save}</SendButton>
           </form>

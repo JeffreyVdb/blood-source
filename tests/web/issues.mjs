@@ -315,7 +315,7 @@ describe("one issue", { concurrency: 4 }, () => {
       await page.getByRole("radio", { name: /The large circuit/ }).click();
       await link(page, "The large circuit").first().waitFor();
       await edit(3).click();
-      await page.locator("input[type=date]").fill("2031-02-03");
+      await page.getByRole("textbox", { name: "Due date" }).fill("2031-02-03");
       await page.keyboard.press("Enter");
       await facts.getByText("3 February 2031").waitFor();
       const now = await until(
@@ -331,6 +331,47 @@ describe("one issue", { concurrency: 4 }, () => {
         ["The large circuit", "ada", "2031-02-03"],
       );
       await says(page, /set the due date to/);
+    },
+  );
+
+  inPage(
+    "has the time that people spent on it",
+    { who: "ada" },
+    async (page) => {
+      const number = await open("ada", "Paint the boiler");
+      const second = await open("ada", "Dry the paint");
+      await visit(page, `${HOME}/issues/${number}`);
+      const facts = page.locator(".more-facts");
+      await button(page, "Add time").click();
+      const field = page.getByRole("textbox", { name: "Time spent" });
+      await field.fill("90");
+      await page.keyboard.press("Enter");
+      await says(page, /Write hours and minutes/);
+      await field.fill("1h 30m");
+      await page.keyboard.press("Enter");
+      await says(page, /spent 1 hr 30 mins on this/);
+      await button(page, "Change the estimate").click();
+      await page.getByRole("textbox", { name: "How long it will take" }).fill("4h");
+      await page.keyboard.press("Enter");
+      await says(page, /estimated 4 hrs for this/);
+
+      await button(page, "Start stopwatch").click();
+      await says(page, /Your stopwatch started/);
+      await visit(page, `${HOME}/issues/${second}`);
+      await says(page, /Your stopwatch runs on Paint the boiler/);
+      await button(page, "Start stopwatch").click();
+      await says(page, /Your stopwatch started/);
+      await button(page, "Discard").click();
+      await button(page, "Start stopwatch").waitFor();
+
+      await visit(page, `${HOME}/issues/${number}`);
+      await facts.getByRole("button", { name: /show each entry$/ }).click();
+      await button(page, /^Remove 1 hr 30 mins/).click();
+      await says(page, /removed 1 hr 30 mins of their time/);
+      await until(
+        () => api("ada", "GET", `${API}/issues/${number}/times`),
+        (all) => all.length === 1 && all[0].time < 60,
+      );
     },
   );
 

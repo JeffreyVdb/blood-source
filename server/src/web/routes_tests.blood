@@ -132,6 +132,8 @@ priv fn decisions() -> Vec<(str, u16, u16)> {
         // Gitea's projects of organisations and accounts. There are none.
         ("GET /api/v1/orgs/{org}/projects", 404, 404),
         ("GET /api/v1/user/projects", 401, 200),
+        ("GET /api/v1/user/times", 401, 200),
+        ("GET /api/v1/user/stopwatches", 401, 200),
         ("GET /api/v1/users/{username}/projects", 200, 200),
         // Webhooks. There is none.
         ("GET /api/v1/orgs/{org}/hooks", 404, 404),

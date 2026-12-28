@@ -109,12 +109,16 @@ priv struct Parts {
     page: str, section: str, sections: Vec<str>,
     /// Which parts are turned on is in the head of every page.
     repo: bs.web.page.RepoShape,
-    dependencies: bool,
+    dependencies: bool, time: bool,
+    /// Whether only writers may write down time.
+    time_by_writers: bool,
 }
 
 priv fn issues(mut call: httpd.Call, move h: Head, me: bs.identify.Caller, r: bs.repositories.Repository) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
     let k = bs.web.from_work(try bs.settings.Settings.get(me.subject, r.id))?
-    bs.web.page.reply(mut call, Parts { page: PAGE, section: h.section, sections: h.sections, repo: h.repo, dependencies: k.has_dependencies })?
+    bs.web.page.reply(mut call, Parts {
+        page: PAGE, section: h.section, sections: h.sections, repo: h.repo, dependencies: k.has_dependencies, time: k.tracks_time, time_by_writers: k.only_writers_track,
+    })?
 }
 
 // Merging

@@ -2269,9 +2269,32 @@ msgctxt "errors.dependency-circle"
 msgid "These would wait for each other, and nobody could close any of them."
 msgstr ""
 
+#. {most} is a number of seconds, 366 days.
+msgctxt "errors.bad-time"
+msgid "This has to be between 1 second and {most} seconds."
+msgstr ""
+
+msgctxt "errors.stopwatch-runs"
+msgid "Your stopwatch runs here already."
+msgstr ""
+
+#. A program asked, with a token that is not good for the other repository.
+msgctxt "errors.stopwatch-elsewhere"
+msgid "Your stopwatch runs in a repository that this token cannot change. Stop it there first."
+msgstr ""
+
+msgctxt "errors.no-stopwatch"
+msgid "You have no stopwatch running here."
+msgstr ""
+
 #. {most} is a number.
 msgctxt "errors.too-many.dependencies"
 msgid "One can wait for at most {most} others, and at most {most} can wait for one."
+msgstr ""
+
+#. {most} is a number.
+msgctxt "errors.too-many.times"
+msgid "One account can have at most {most} entries of time on an issue."
 msgstr ""
 
 msgctxt "errors.method-not-allowed"
@@ -8216,6 +8239,36 @@ msgctxt "events.blocksNoMore"
 msgid "<person/> no longer made <issue/> wait for this <time/>"
 msgstr ""
 
+#. In a timeline. {length} is such as “1 hr 5 mins”.
+msgctxt "events.timeAdded"
+msgid "<person/> spent {length} on this <time/>"
+msgstr ""
+
+#. In a timeline. <person/> wrote it down, <other/> did it.
+msgctxt "events.timeAddedFor"
+msgid "<person/> added {length} that <other/> spent on this <time/>"
+msgstr ""
+
+#. In a timeline. It was their own.
+msgctxt "events.timeRemoved"
+msgid "<person/> removed {length} of their time <time/>"
+msgstr ""
+
+#. In a timeline. <other/> had spent it.
+msgctxt "events.timeRemovedOf"
+msgid "<person/> removed {length} of <other/> <time/>"
+msgstr ""
+
+#. In a timeline.
+msgctxt "events.estimated"
+msgid "<person/> estimated {length} for this <time/>"
+msgstr ""
+
+#. In a timeline.
+msgctxt "events.estimateRemoved"
+msgid "<person/> removed the estimate <time/>"
+msgstr ""
+
 #. In the timeline of an issue or merge request. <person/> did it, <time/> is how long ago. <commit/> is a link to a commit.
 msgctxt "events.mentionedInCommit"
 msgid "<person/> mentioned this in the commit <commit/> <time/>"
@@ -8488,6 +8541,105 @@ msgstr ""
 #. On a button with an icon beside an issue. {title} is its title.
 msgctxt "facts.removeLink"
 msgid "Remove “{title}”"
+msgstr ""
+
+#. Heading above how long people worked on an issue or merge request.
+msgctxt "time-spent.spent"
+msgid "Time spent"
+msgstr ""
+
+#. Heading above how long it should take.
+msgctxt "time-spent.estimate"
+msgid "Estimate"
+msgstr ""
+
+#. Nobody spent time on it, or nobody estimated how long it will take.
+msgctxt "time-spent.none"
+msgid "None"
+msgstr ""
+
+#. On a button with an icon.
+msgctxt "time-spent.addTime"
+msgid "Add time"
+msgstr ""
+
+#. On a button with an icon.
+msgctxt "time-spent.changeEstimate"
+msgid "Change the estimate"
+msgstr ""
+
+#. On a button that shows {time}, the sum. It opens a list of who spent how much time, and when.
+msgctxt "time-spent.showEntries"
+msgid "{time}, show each entry"
+msgstr ""
+
+#. Below a list.
+msgctxt "time-spent.onlyLast"
+msgid "Only the last 50 entries are here."
+msgstr ""
+
+#. Name of a field.
+msgctxt "time-spent.howLong"
+msgid "Time spent"
+msgstr ""
+
+#. Name of a field.
+msgctxt "time-spent.howLongWill"
+msgid "How long it will take"
+msgstr ""
+
+#. About time-spent.howLong and howLongWill. The letters are for hours and minutes, and are the same in every language.
+msgctxt "time-spent.howLongHint"
+msgid "Such as <code>1h 30m</code>, <code>45m</code> or <code>1:30</code>."
+msgstr ""
+
+msgctxt "time-spent.notATime"
+msgid "Write hours and minutes, such as 1h 30m. The most is 366 days."
+msgstr ""
+
+#. Name of a field for a date.
+msgctxt "time-spent.day"
+msgid "Day"
+msgstr ""
+
+#. On a button.
+msgctxt "time-spent.add"
+msgid "Add"
+msgstr ""
+
+#. On a button.
+msgctxt "time-spent.noEstimate"
+msgid "No estimate"
+msgstr ""
+
+#. On a button.
+msgctxt "time-spent.start"
+msgid "Start stopwatch"
+msgstr ""
+
+#. On a button. The time that the stopwatch shows is written down.
+msgctxt "time-spent.stop"
+msgid "Stop and add"
+msgstr ""
+
+#. On a button. The time that the stopwatch shows is forgotten.
+msgctxt "time-spent.discard"
+msgid "Discard"
+msgstr ""
+
+#. <time/> is such as “3 minutes ago”.
+msgctxt "time-spent.runs"
+msgid "Your stopwatch started <time/>."
+msgstr ""
+
+#. <issue/> is a link to another issue or merge request.
+msgctxt "time-spent.runsElsewhere"
+msgid "Your stopwatch runs on <issue/>. Starting it here stops it there and adds its time."
+msgstr ""
+
+#. On a button with an icon. {time} is such as “1 hr 5 mins”, {name} a person.
+msgctxt "time-spent.remove"
+msgid "Remove {time} of {name}"
 msgstr ""
 
 #. Title of the page while it loads.
@@ -9522,6 +9674,26 @@ msgstr ""
 #. About repository-settings.dependencies.
 msgctxt "repository-settings.dependenciesHint"
 msgid "An issue or merge request can wait for others. It cannot be closed as done or merged before they are closed."
+msgstr ""
+
+#. A switch.
+msgctxt "repository-settings.time"
+msgid "Time tracking"
+msgstr ""
+
+#. About repository-settings.time.
+msgctxt "repository-settings.timeHint"
+msgid "People can write down how long they worked on an issue or merge request. What is written down stays when this is turned off."
+msgstr ""
+
+#. A switch, below repository-settings.time.
+msgctxt "repository-settings.timeByWriters"
+msgid "Only writers add time"
+msgstr ""
+
+#. About repository-settings.timeByWriters.
+msgctxt "repository-settings.timeByWritersHint"
+msgid "Otherwise everybody can who may comment."
 msgstr ""
 
 msgctxt "repository-settings.savedParts"

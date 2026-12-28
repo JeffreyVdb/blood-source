@@ -28,7 +28,8 @@ priv fn samples() -> Vec<Code> {
         // Issues, labels, milestones and the settings of a repository
         .NoTitle, .NulInText, .BadLabelColor, .LabelScope, .LabelArchived, .NoSuchLabel, .NoSuchMilestone, .NotAssignable,
         .BadReaction, .ConversationLocked, .AlreadyLocked, .NotLocked, .NotPinned, .MergedStays,
-        .DependenciesOpen { count: 2 }, .DependencyThere, .DependencyCircle, .BadIssueState, .BadCloseReason, .BadIssueSort,
+        .DependenciesOpen { count: 2 }, .DependencyThere, .DependencyCircle, .BadTime { most: 31_622_400 }, .StopwatchRuns, .StopwatchElsewhere,
+        .NoStopwatch, .BadIssueState, .BadCloseReason, .BadIssueSort,
         .BadIssueType, .BadMergeStyle, .BadUpdateStyle, .NoMergeMethod, .MethodOff, .UpdateOff,
         .TooLargeBody { most: 65_536 }, .BadField { field: "name" }, .LongName { most: 39 }, .OwnsRepositories { count: 3 },
         .BadExpiry { most: 30 }, .Throttled { seconds: 7 }, .AskedTooOften { seconds: 7 }, .EditedTooOften { seconds: 7 }, .OtherFormat { is: .Sha1, sent: .Sha256 },
@@ -107,13 +108,13 @@ priv fn samples() -> Vec<Code> {
     for field in [Text.Description, .Website, .LineComment, .Review, .Body] { all.push(.LongText { field, most: 255 }) }
     for of in [Owner.Account, .Repository] { all.push(.BadWebsite { of }) }
     for what in [
-        Things.Agents, .EmailAddresses, .ReviewComments, .BoardColumns, .PinnedIssues, .PinnedMergeRequests, .Labels, .Dependencies,
+        Things.Agents, .EmailAddresses, .ReviewComments, .BoardColumns, .PinnedIssues, .PinnedMergeRequests, .Labels, .Dependencies, .Times,
         .Webhooks, .SshKeys, .Secrets, .Variables, .Runners, .WaitingRunners,
     ] { all.push(.TooMany { what, most: 50 }) }
     for what in [Feature.Issues, .Wiki, .MergeRequests, .Projects, .Releases, .Packages, .Actions, .Templates] { all.push(.NotYet { what }) }
     for what in [Changed.Ref, .Branch, .File, .LineComment, .Review, .Board, .Text, .MergeRequest, .MergeHead] { all.push(.Outdated { what }) }
     for what in [
-        Feature.Projects, .Attachments, .TimeTracking, .Subscriptions, .IssueBranches, .OwnTimes, .SeveralBoards, .CreationLimits, .CodeOff,
+        Feature.Projects, .Attachments, .Subscriptions, .IssueBranches, .OwnTimes, .SeveralBoards, .CreationLimits, .CodeOff,
         .MergeUpdateOff, .SquashTexts, .OtherTrackers,
     ] { all.push(.NotPossible { what }) }
     for of in [IdAt.Object, .Target, .Sha, .Commit, .Head, .Base, .Blob] { all.push(.BadId { of }) }

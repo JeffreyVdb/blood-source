@@ -161,7 +161,7 @@ priv struct IssuePage {
     page: str, repo: bs.web.page.RepoShape, issue: IssueLine, text: TextShape, closed: Option<ClosedShape>,
     /// Why nobody but writers can comment. Nothing if it is not locked.
     locked: Option<str>,
-    pinned: bool, may: MayWithOne, timeline: TimelineShape, links: Option<LinksShape>,
+    pinned: bool, may: MayWithOne, timeline: TimelineShape, links: Option<LinksShape>, time: Option<SpentShape>,
 }
 
 /// What this one waits for, and what waits for it, as far as whoever asks may read them. See [[bs.issues.Link]].
@@ -175,6 +175,66 @@ pub fn links_of(at: bs.web.At, i: bs.issues.Issue) -> Option<LinksShape> needs {
     let waits_for = bs.web.from_work(move found)?
     let blocks = bs.web.from_work(try bs.issues.Issues.linked(at.who, at.it.id, i.number, .Blocks))?
     .Some(LinksShape { waits_for: issue_lines(waits_for)?, blocks: issue_lines(blocks)? })
+}
+
+/// The time that people spent on one, for its page.
+@derive(std.Json)
+pub struct SpentShape {
+    /// Whether whoever asks may write down time.
+    pub may: bool,
+    /// All of it, and the estimate, in seconds. An estimate of 0 is none.
+    pub total: i64, pub estimate: i64,
+    /// Whoever spent most comes first.
+    pub shares: Vec<ShareShape>,
+    /// The last [[MOST_SPENT]], the newest first.
+    pub entries: Vec<SpentLine>,
+    /// The stopwatch of whoever asks, wherever it runs.
+    pub stopwatch: Option<StopwatchShape>,
+}
+
+@derive(std.Json)
+pub struct ShareShape { pub person: bs.web.page.PersonShape, pub seconds: i64 }
+
+@derive(std.Json)
+pub struct SpentLine { pub id: i64, pub person: bs.web.page.PersonShape, pub seconds: i64, pub at: str, pub may_remove: bool }
+
+/// `elsewhere` is what it runs on, if that is not the issue of this page.
+@derive(std.Json)
+pub struct StopwatchShape { pub started_at: str, pub elsewhere: Option<IssueLine> }
+
+priv const MOST_SPENT: u64 = 50
+
+/// Nothing if the repository does not write down time.
+pub fn time_of(at: bs.web.At, i: bs.issues.Issue) -> Option<SpentShape> needs { bs.web.Services } fails { bs.web.Refusal } {
+    let found = try bs.issues.Issues.time_sums(at.who, at.it.id, i.number)
+    if found is .Err(.NotFound) { return .None }
+    let sums = bs.web.from_work(move found)?
+    let may = bs.web.from_work(try bs.issues.Issues.may_track(at.who, i.id))?
+    let (me, is_admin) = (at.who.account_id(), at.may(.AdminRepository))
+    let last: Vec<bs.issues.Spent> = []
+    if !sums.is_empty() {
+        let f = bs.issues.TimeFilter { repository: .Some(at.it.id), number: .Some(i.number), is_newest_first: true }
+        last = bs.web.from_work(try bs.issues.Issues.times(at.who, f, bs.db.Page { page: 1, limit: MOST_SPENT }))?.items
+    }
+    let stopwatch: Option<StopwatchShape> = .None
+    if me is .Some(_) && bs.web.from_work(try bs.issues.Issues.stopwatch(at.who))? is .Some(w) {
+        let elsewhere: Option<IssueLine> = .None
+        if w.issue_id != i.id { for one in issue_lines(bs.web.from_work(try bs.issues.Issues.several(at.who, [w.issue_id]))?)? { elsewhere = .Some(one.clone()) } }
+        stopwatch = .Some(StopwatchShape { started_at: bs.web.time_text(w.started_at), elsewhere })
+    }
+    let ids = [s.account_id for s in sums]
+    for t in last { ids.push(t.account_id) }
+    let people = crew(ids)?
+    let total: i64 = 0
+    for s in sums { total += s.seconds }
+    .Some(SpentShape {
+        may, total, estimate: i.estimate, stopwatch,
+        shares: [ShareShape { person: people.person(.Some(s.account_id)), seconds: s.seconds } for s in sums],
+        entries: [SpentLine {
+            id: t.id, person: people.person(.Some(t.account_id)), seconds: t.seconds, at: bs.web.time_text(t.spent_at),
+            may_remove: is_admin || (may && me == .Some(t.account_id)),
+        } for t in last],
+    })
 }
 
 priv fn one_issue(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
@@ -194,7 +254,7 @@ priv fn one_issue(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.
     let lines = issue_lines([i.clone()])?
     bs.web.page.reply(mut call, IssuePage {
         page: "issue", repo: s.repo, issue: lines[0].clone(), text, closed, locked: if is_locked { .Some(i.lock_reason.clone()) } else { .None },
-        pinned: i.pinned is .Some(_), timeline, links: links_of(s.at, i)?,
+        pinned: i.pinned is .Some(_), timeline, links: links_of(s.at, i)?, time: time_of(s.at, i)?,
         may: MayWithOne {
             comment: may_discuss && (!is_locked || may_manage), react: may_discuss, change: may_manage || (may_discuss && s.at.who.account_id() == .Some(i.author)),
             manage: may_manage, delete: s.at.may(.AdminRepository),

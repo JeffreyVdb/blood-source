@@ -4,6 +4,7 @@ import type {
   IssueFilter,
   IssueLine,
   Links,
+  SpentTime,
   Text,
   TimelineData,
 } from './shapes-issues';
@@ -283,6 +284,7 @@ export interface MergeData extends OfMerge {
   people: Someone[];
   reviewers: Reviewer[];
   links: Links | null;
+  time: SpentTime | null;
   checks: { state: CheckState | ''; items: Check[] };
   merging: Merging;
 }

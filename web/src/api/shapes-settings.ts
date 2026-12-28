@@ -354,6 +354,9 @@ export type Administration =
 export interface PartsData extends OfRepo {
   section: 'issues';
   dependencies: boolean;
+  /** Whether time is written down, and whether only by writers. */
+  time: boolean;
+  time_by_writers: boolean;
 }
 
 export type MergeMethod = 'merge' | 'rebase' | 'rebase-merge' | 'squash' | 'fast-forward-only';

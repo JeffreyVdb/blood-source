@@ -5,6 +5,7 @@ import * as t from '#texts/events';
 import type { Repo } from '../../api/shapes';
 import type { TimelineEntry } from '../../api/shapes-issues';
 import { accountAddress, commitAddress, repoAddress, shortId } from '../../app/addresses';
+import { duration } from '../../app/language';
 import { Icon, type IconName } from '../../design/Icon';
 import { Time } from '../../design/Time';
 import { nameOf } from './AvatarRow';
@@ -44,6 +45,9 @@ const ICONS: Record<string, IconName> = {
   'dependency-removed': 'link',
   'blocks-added': 'link',
   'blocks-removed': 'link',
+  'time-added': 'history',
+  'time-removed': 'history',
+  estimate: 'history',
   reopened: 'issue',
   pushed: 'commit',
   'head-deleted': 'branch',
@@ -197,6 +201,19 @@ function sentence(group: TimelineEntry[], repo: Repo, merge: boolean): JSX.Eleme
       if (entry.kind === 'dependency-added') return t.waitsFor(there);
       if (entry.kind === 'dependency-removed') return t.waitsNoMore(there);
       return entry.kind === 'blocks-added' ? t.blocks(there) : t.blocksNoMore(there);
+    }
+    case 'time-added':
+    case 'time-removed': {
+      const { person } = entry;
+      const there = { ...by, length: duration(Number(detail.seconds) || 0) };
+      const own = !person?.account || person.account === entry.actor.account;
+      const whose = { ...there, other: () => <Person of={person ?? entry.actor} cell /> };
+      if (entry.kind === 'time-added') return own ? t.timeAdded(there) : t.timeAddedFor(whose);
+      return own ? t.timeRemoved(there) : t.timeRemovedOf(whose);
+    }
+    case 'estimate': {
+      const length = Number(detail.to) || 0;
+      return length > 0 ? t.estimated({ ...by, length: duration(length) }) : t.estimateRemoved(by);
     }
     case 'pushed': {
       const count = Number(detail.commits) || 0;

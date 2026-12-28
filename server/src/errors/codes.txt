@@ -83,6 +83,7 @@ bad-text {"what":"lock-reason","most":100} The reason for locking has more than 
 bad-text {"what":"runner-name","most":100} The name of a runner has more than 100 characters, or characters that cannot be shown.
 bad-text {"what":"title","most":100} The title has more than 100 characters, or characters that cannot be shown.
 bad-text {"what":"token-name","most":100} The name of a token has more than 100 characters, or characters that cannot be shown.
+bad-time {"most":31622400} A time is a whole number of seconds from 1 to 31622400.
 bad-update-style {} The usual way to update can be merge or rebase.
 bad-value {"most":65536} A value can have at most 65536 bytes, and no NUL character.
 bad-value-name {"most":255} The name can have at most 255 characters: the letters A to Z, digits and _. It cannot begin with a digit, or with GITHUB_, GITEA_, FORGEJO_ or BLOOD_.
@@ -213,6 +214,7 @@ no-read-only-keys {} Keys that can only read are not supported. Use a token with
 no-restricted-accounts {} Accounts cannot be restricted here. They can be disabled.
 no-roles-here {} Only the repository of an organisation can have teams in a rule: Owners, Writers or Readers.
 no-run-place {} There is no such branch or tag.
+no-stopwatch {} Your stopwatch is not running here.
 no-such-account {} There is no such account.
 no-such-address {} There is nothing at this address.
 no-such-branch {} There is no such branch.
@@ -250,7 +252,6 @@ not-possible-yet {"what":"projects"} Blood Source does not have projects yet.
 not-possible-yet {"what":"several-boards"} Blood Source does not have more than one board for a repository yet.
 not-possible-yet {"what":"squash-texts"} Blood Source does not have a choice of messages for squashing yet.
 not-possible-yet {"what":"subscriptions"} Blood Source does not have subscriptions to issues yet.
-not-possible-yet {"what":"time-tracking"} Blood Source does not have time tracking yet.
 not-there-yet {"what":"actions"} Blood Source does not have actions yet. Leave the field out.
 not-there-yet {"what":"issues"} Blood Source does not have issues yet. Leave the field out.
 not-there-yet {"what":"merge-requests"} Blood Source does not have merge requests yet. Leave the field out.
@@ -325,6 +326,8 @@ setup-closed {} This server is already set up.
 several-authorizations {} The request has more than one Authorization header.
 sign-in-again {} You signed in a while ago. Sign in again, then you can do this.
 sign-in-first {} Sign in first.
+stopwatch-elsewhere {} Your stopwatch is running somewhere that this token is not good for. Stop it there first.
+stopwatch-runs {} Your stopwatch is running here already.
 tag-exists {} There is a tag of this name already.
 tag-in-the-way {} Another tag is in the way. If one is called "fix", no other can begin with "fix/".
 text-too-long {"field":"body","most":255} The text is longer than 255 bytes.
@@ -363,6 +366,7 @@ too-many {"what":"review-comments","most":50} There can be at most 50 comments i
 too-many {"what":"runners","most":50} There can be at most 50 runners in one place.
 too-many {"what":"secrets","most":50} There can be at most 50 secrets in one place.
 too-many {"what":"ssh-keys","most":50} There can be at most 50 SSH keys.
+too-many {"what":"times","most":50} There can be at most 50 entries of one account on one issue.
 too-many {"what":"variables","most":50} There can be at most 50 variables in one place.
 too-many {"what":"waiting-runners","most":50} There can be at most 50 machines that wait to become runners.
 too-many {"what":"webhooks","most":50} There can be at most 50 webhooks in one place.

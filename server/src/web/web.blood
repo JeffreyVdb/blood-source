@@ -61,6 +61,7 @@ priv const REFERENCES: u32 = 61
 priv const TEMPLATES: u32 = 60
 priv const ACTIONS: u32 = 62
 priv const RUNNER: u32 = 63
+priv const TIMES: u32 = 64
 
 /// How many ids a subject has. Its own ids are smaller than this.
 priv const IDS: u32 = 1000
@@ -195,6 +196,7 @@ priv fn all_routes() -> Vec<Route> {
     add_subject(mut all, FORKS, bs.web.forks.routes())
     add_subject(mut all, ACTIONS, bs.web.actions.routes())
     add_subject(mut all, RUNNER, bs.web.runner.routes())
+    add_subject(mut all, TIMES, bs.web.times.routes())
     all
 }
 
@@ -269,6 +271,7 @@ priv fn dispatch(mut call: httpd.Call, subject: u32, id: u32) needs { Services }
         FORKS => bs.web.forks.handle(mut call, id)?,
         ACTIONS => bs.web.actions.handle(mut call, id)?,
         RUNNER => bs.web.runner.handle(mut call, id)?,
+        TIMES => bs.web.times.handle(mut call, id)?,
         _ => (),
     }
 }

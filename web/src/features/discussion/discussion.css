@@ -554,6 +554,31 @@ button.reaction:hover {
 .more-facts {
   border-top: 1px solid var(--line);
 }
+.stopwatch {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s2);
+  align-items: center;
+  margin-top: var(--s2);
+}
+.stopwatch > p {
+  flex-basis: 100%;
+}
+.time-shares > li,
+.time-entries > li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--s2);
+  align-items: center;
+  min-height: var(--control);
+}
+.time-entries {
+  max-height: 60vh;
+  overflow-y: auto;
+}
+.time-entries > li {
+  grid-template-columns: minmax(6rem, 1fr) auto auto var(--control);
+}
 .fact-links {
   display: grid;
   gap: 2px;

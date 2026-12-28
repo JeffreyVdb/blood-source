@@ -93,6 +93,7 @@ priv struct ConversationPage {
     /// Everybody whom `talks` names.
     people: Vec<bs.web.page.PersonShape>,
     reviewers: Vec<ReviewerShape>, checks: ChecksShape, merging: MergingShape, links: Option<bs.web.page.issues.LinksShape>,
+    time: Option<bs.web.page.issues.SpentShape>,
 }
 
 /// The merge request of the address, as it is now.
@@ -186,6 +187,7 @@ priv fn conversation(mut call: httpd.Call, move s: bs.web.page.Shown) needs { bs
     bs.web.page.reply(mut call, ConversationPage {
         page: "merge-request", repo: s.repo, merge, text, closed, locked: if i.locked_at is .Some(_) { .Some(i.lock_reason.clone()) } else { .None }, may, timeline, talks,
         people: crew.persons(names), reviewers, checks, merging, links: bs.web.page.issues.links_of(s.at, i)?,
+        time: bs.web.page.issues.time_of(s.at, i)?,
     })?
 }
 

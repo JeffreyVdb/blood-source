@@ -62,6 +62,17 @@ Revisions are never deleted while their issue exists, so the only limit is how f
 - `repository_settings.has_dependencies` turns it off for what waits in that repository. Then the addresses are 404, nothing is held back, and nothing is deleted.
 - There is no event and no webhook for it, because neither Forgejo nor Gitea has one.
 
+**Time.** `spent_times` has entries: who, on what, how long, and when. `stopwatches` has at most one row for each account, `issues.estimate` how long it should take. All in seconds.
+
+- Adding needs `ManageIssues` or `WriteRepository` in that repository, or only `Discuss` if `only_writers_track` is off. Whoever administers the repository can add for somebody else who may write there. The estimate needs what a due date needs.
+- Whoever may read an issue sees all of its times, since the timeline tells of them anyway.
+- An entry has 1 second to 366 days, and one account at most 1,000 entries on one issue. So no sum can overflow.
+- People remove their own entries, and whoever administers the repository any. The timeline keeps how long they were.
+- Starting the stopwatch somewhere else stops it and adds its time there. A token that is not good for the other place gets 409 with `stopwatch-elsewhere`, so that nobody loses time by it. If the person themselves may no longer add time there, the stopwatch is dropped.
+- Whoever closes or merges stops their own stopwatch there, and its time is added. If they have 1,000 entries already, it goes on.
+- `repository_settings.tracks_time` turns it off. Then the addresses are 404, and what was written down stays.
+- There is no event and no webhook for it, because neither Forgejo nor Gitea has one.
+
 **Changing from another service.** Whoever has a transaction open calls the functions of `bs.issues` that are not in its service: `begin`, `edit`, `close`, `reopen`, `note`. They write the timeline and the event, move the card and read the references. They do not ask about rights, the caller does. Only `begin` asks whether somebody may set labels, assignees, a milestone or a date. Deleting a label or a milestone is noted in each issue that had it.
 
 **Timeline.** `timeline` has everything that happened to an issue or merge request, in order. `detail` is JSON:
@@ -88,6 +99,9 @@ Revisions are never deleted while their issue exists, so the only limit is how f
 | `auto-merge`, `auto-merge-ended` | `{"method"}`, `{"reason"}` |
 | `dependency-added`, `dependency-removed` | `{"issue": id}`: this one waits for that one. Only for those who may read it |
 | `blocks-added`, `blocks-removed` | `{"issue": id}`: that one waits for this one. The same |
+| `time-added` | `{"time": id, "account", "seconds", "at", "stopwatch": whether it comes from one}` |
+| `time-removed` | `{"account", "seconds"}` |
+| `estimate` | `{"from", "to"}`, 0 for none |
 
 References from elsewhere are not in the timeline: they are found in `issue_references` when somebody looks, because each person may see different ones.
 

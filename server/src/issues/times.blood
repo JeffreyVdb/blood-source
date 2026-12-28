@@ -1,0 +1,229 @@
+/// The time that people spend on issues and merge requests: entries, stopwatches and estimates.
+///
+/// Whoever may read an issue may read who spent how much on it, as its timeline says so too. A repository that
+/// does without this has none of the addresses, and what was written down stays.
+namespace bs.issues
+
+/// The longest that one entry can be, and an estimate: a leap year, in seconds. With [[MOST_ENTRIES]] for each
+/// account no sum comes near the end of a number.
+pub const MOST_SECONDS: i64 = 31_622_400
+/// How many entries one account can have on one issue.
+pub const MOST_ENTRIES: u64 = 1_000
+
+/// Time that somebody spent on an issue.
+@derive(sql.Row, Copy, Eq, Show)
+pub struct Spent { pub id: i64, pub issue_id: i64, pub account_id: i64, pub seconds: i64, pub spent_at: i64 }
+
+/// What one account spent on an issue in all.
+@derive(sql.Row, Copy, Eq, Show)
+pub struct Share { pub account_id: i64, pub seconds: i64 }
+
+/// The stopwatch of an account. It has only one.
+@derive(sql.Row, Copy, Eq, Show)
+pub struct Watch { pub account_id: i64, pub issue_id: i64, pub started_at: i64 }
+
+/// Which entries are asked for.
+pub struct TimeFilter {
+    /// Without one, those of all repositories that can be read.
+    pub repository: Option<i64> = .None,
+    pub number: Option<i64> = .None,
+    pub account: Option<i64> = .None,
+    /// Milliseconds since 1970, both included.
+    pub since: Option<i64> = .None,
+    pub before: Option<i64> = .None,
+    pub is_newest_first: bool = false,
+}
+
+/// What a stopwatch is told.
+@derive(Copy, Eq, Show)
+pub enum Turn { Start, Stop, Cancel }
+
+/// The issue, if time is written down where it is.
+priv fn timed(p: Place, number: i64) -> Core needs { sql.Db } fails { bs.work.Failure } {
+    let c = p.find(number, false)?
+    if !p.settings.tracks_time { fail bs.work.Failure.NotFound }
+    c
+}
+
+/// Whether `p.who` may write down time there.
+priv fn Place.may_track(p: Place, is_merge: bool) -> bool {
+    p.settings.tracks_time && p.has(is_merge) && p.may_on(is_merge, if p.settings.only_writers_track { .ManageIssues } else { .Discuss })
+}
+
+priv fn Place.require_tracking(p: Place, is_merge: bool) fails { bs.work.Failure } { p.require_on(is_merge, if p.settings.only_writers_track { .ManageIssues } else { .Discuss })? }
+
+/// That the repository `r` with the settings `s` writes down time, and `who` may read the issue `i`.
+priv fn is_timed(who: bs.access.Subject) -> sql.Query {
+    sql"(i.deleted_at IS NULL AND COALESCE(s.tracks_time, 1) = 1 AND ${kinds_anywhere()} AND ${bs.access.repositories_with_visible_issues(who)})"
+}
+
+priv fn list_times(who: bs.access.Subject, f: TimeFilter, page: bs.db.Page) -> bs.db.Listed<Spent> needs { sql.Db } fails { bs.work.Failure } {
+    let tests: Vec<sql.Query> = []
+    if f.repository is .Some(repository) {
+        let p = enter(who, repository)?
+        if !p.settings.tracks_time { fail bs.work.Failure.NotFound }
+        if f.number is .Some(number) { tests.push(sql"i.id = ${timed(p, number)?.id}") } else {
+            tests.push(sql"i.repository_id = $repository AND i.deleted_at IS NULL AND ${kinds(p)}")
+        }
+    } else { tests.push(is_timed(who)) }
+    if f.account is .Some(account) { tests.push(sql"t.account_id = $account") }
+    if f.since is .Some(at) { tests.push(sql"t.spent_at >= $at") }
+    if f.before is .Some(at) { tests.push(sql"t.spent_at <= $at") }
+    let found = sql"FROM spent_times t JOIN issues i ON i.id = t.issue_id JOIN repositories r ON r.id = i.repository_id
+        LEFT JOIN repository_settings s ON s.repository_id = r.id WHERE ${sql.join_queries(tests, " AND ")}"
+    let total = bs.work.number(sql"SELECT count(*) $found")?
+    let order = if f.is_newest_first { sql"t.id DESC" } else { sql"t.id" }
+    let items = bs.work.all<Spent>(sql"SELECT t.id, t.issue_id, t.account_id, t.seconds, t.spent_at $found ORDER BY $order LIMIT ${page.size()} OFFSET ${page.offset()}")?
+    bs.db.Listed { items, total }
+}
+
+priv fn sum_times(who: bs.access.Subject, repository: i64, number: i64) -> Vec<Share> needs { sql.Db } fails { bs.work.Failure } {
+    let c = timed(enter(who, repository)?, number)?
+    bs.work.all<Share>(sql"SELECT account_id, sum(seconds) AS seconds FROM spent_times WHERE issue_id = ${c.id} GROUP BY account_id ORDER BY sum(seconds) DESC, account_id")?
+}
+
+priv fn is_full(issue: i64, account: i64) -> bool needs { sql.Db } fails { bs.work.Failure } {
+    bs.work.number(sql"SELECT count(*) FROM spent_times WHERE issue_id = $issue AND account_id = $account")? >= MOST_ENTRIES.to_i64()
+}
+
+/// Writes an entry down. Asks for no rights.
+priv fn insert_time(issue: i64, by: Option<i64>, account: i64, seconds: i64, at: i64, by_watch: bool) -> Spent needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    if is_full(issue, account)? { fail bs.work.Failure.Forbidden(.TooMany { what: .Times, most: MOST_ENTRIES }) }
+    let id = bs.work.insert(sql"INSERT INTO spent_times (issue_id, account_id, seconds, spent_at, created_at) VALUES ($issue, $account, $seconds, $at, ${bs.db.now()}) RETURNING id")?
+    let _ = note(issue, "time-added", by, detail_of([
+        ("time", std.json.Value.from_i64(id)), ("account", std.json.Value.from_i64(account)), ("seconds", std.json.Value.from_i64(seconds)),
+        ("at", std.json.Value.from_i64(at)), ("stopwatch", std.json.Value.Bool { value: by_watch }),
+    ]))?
+    Spent { id, issue_id: issue, account_id: account, seconds, spent_at: at }
+}
+
+/// `name` is for whom it is. Only who administers the repository can write down what somebody else did.
+priv fn add_time_in(who: bs.access.Subject, repository: i64, number: i64, seconds: i64, at: Option<i64>, name: Option<str>) -> Spent needs {
+    sql.Db, std.sys.Clock,
+} fails { bs.work.Failure } {
+    let p = enter(who, repository)?
+    let c = timed(p, number)?
+    p.require_tracking(c.is_merge)?
+    let by = bs.work.doer(who)?
+    let account = by
+    if name is .Some(text) && text != "" {
+        let named = account_named(text)?
+        if named != .Some(by) {
+            p.require(.AdminRepository)?
+            account = named ?? fail bs.work.Failure.Bad(.NoSuchAccount)
+            if !is_writer(.Some(by), account, repository)? { fail bs.work.Failure.Bad(.NotAssignable) }
+        }
+    }
+    if seconds < 1 || seconds > MOST_SECONDS { fail bs.work.Failure.Bad(.BadTime { most: MOST_SECONDS }) }
+    let now = bs.db.now()
+    let when = at ?? now
+    // Somewhere it is tomorrow already.
+    if when < 0 || when > now + bs.db.DAY { fail bs.work.Failure.Bad(.BadDate) }
+    insert_time(c.id, .Some(by), account, seconds, when, false)?
+}
+
+priv fn note_removed(issue: i64, by: i64, account: i64, seconds: i64) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let _ = note(issue, "time-removed", .Some(by), detail_of([("account", std.json.Value.from_i64(account)), ("seconds", std.json.Value.from_i64(seconds))]))?
+}
+
+/// One's own, or any as who administers the repository. The timeline keeps how long it was.
+priv fn remove_time_in(who: bs.access.Subject, repository: i64, number: i64, id: i64) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let p = enter(who, repository)?
+    let c = timed(p, number)?
+    p.require_on(c.is_merge, .Discuss)?
+    let by = bs.work.doer(who)?
+    let found = bs.work.first<Spent>(sql"SELECT id, issue_id, account_id, seconds, spent_at FROM spent_times WHERE id = $id AND issue_id = ${c.id}")?
+    let .Some(t) = found else { fail bs.work.Failure.NotFound }
+    if t.account_id == by { p.require_tracking(c.is_merge)? } else { p.require(.AdminRepository)? }
+    let _ = bs.work.run(sql"DELETE FROM spent_times WHERE id = $id")?
+    note_removed(c.id, by, t.account_id, t.seconds)?
+}
+
+/// All of one's own on one issue.
+priv fn remove_own_in(who: bs.access.Subject, repository: i64, number: i64) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let p = enter(who, repository)?
+    let c = timed(p, number)?
+    p.require_tracking(c.is_merge)?
+    let by = bs.work.doer(who)?
+    let sum = bs.work.number(sql"SELECT COALESCE(sum(seconds), 0) FROM spent_times WHERE issue_id = ${c.id} AND account_id = $by")?
+    if sum == 0 { fail bs.work.Failure.NotFound }
+    let _ = bs.work.run(sql"DELETE FROM spent_times WHERE issue_id = ${c.id} AND account_id = $by")?
+    note_removed(c.id, by, by, sum)?
+}
+
+priv fn watch_of(account: i64) -> Option<Watch> needs { sql.Db } fails { bs.work.Failure } {
+    bs.work.first<Watch>(sql"SELECT account_id, issue_id, started_at FROM stopwatches WHERE account_id = $account")?
+}
+
+/// The stopwatch that `who` has running, unless they may not read that issue any more.
+priv fn seen_watch(who: bs.access.Subject) -> Option<Watch> needs { sql.Db } fails { bs.work.Failure } {
+    let .Some(me) = who.account_id() else { return .None }
+    bs.work.first<Watch>(sql"SELECT w.account_id, w.issue_id, w.started_at FROM stopwatches w JOIN issues i ON i.id = w.issue_id
+        JOIN repositories r ON r.id = i.repository_id LEFT JOIN repository_settings s ON s.repository_id = r.id WHERE w.account_id = $me AND ${is_timed(who)}")?
+}
+
+/// Ends the stopwatch `w`, and writes down what it shows if `is_kept`. It shows at least a second, and at most as
+/// much as an entry can have.
+priv fn end_watch(w: Watch, is_kept: bool) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let _ = bs.work.run(sql"DELETE FROM stopwatches WHERE account_id = ${w.account_id}")?
+    if !is_kept { return }
+    let now = bs.db.now()
+    let seconds = std.num.min(std.num.max((now - w.started_at) / 1000, 1), MOST_SECONDS)
+    let _ = insert_time(w.issue_id, .Some(w.account_id), w.account_id, seconds, now, true)?
+}
+
+/// Whether the account may still write down time on that issue, asked as if it came in person.
+priv fn may_still_track(account: i64, issue: i64) -> bool needs { sql.Db } fails { bs.work.Failure } {
+    let found = try bs.accounts.subject_of(account)
+    let .Ok(.Some(person)) = found else { return false }
+    may_track_on(person, issue)?
+}
+
+priv fn may_track_on(who: bs.access.Subject, issue: i64) -> bool needs { sql.Db } fails { bs.work.Failure } {
+    let c = core(issue)?
+    if c.deleted_at is .Some(_) { return false }
+    let p = try enter(who, c.repository_id)
+    if p is .Err(.NotFound) { return false }
+    p?.may_track(c.is_merge)
+}
+
+/// Starting one stops the one that runs elsewhere and writes its time down there, as both official servers do.
+priv fn turn_in(who: bs.access.Subject, repository: i64, number: i64, turn: Turn) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let p = enter(who, repository)?
+    let c = timed(p, number)?
+    p.require_tracking(c.is_merge)?
+    let me = bs.work.doer(who)?
+    let running = watch_of(me)?
+    let here = running is .Some(w) && w.issue_id == c.id
+    if turn != .Start {
+        if !here { fail bs.work.Failure.Conflict(.NoStopwatch) }
+        end_watch(running ?? fail bs.work.Failure.NotFound, turn == .Stop)?
+        return
+    }
+    if here { fail bs.work.Failure.Conflict(.StopwatchRuns) }
+    if running is .Some(w) {
+        let is_kept = may_track_on(who, w.issue_id)?
+        // A token that is not good for the other place would lose the time that its owner spent there.
+        if !is_kept && may_still_track(me, w.issue_id)? { fail bs.work.Failure.Conflict(.StopwatchElsewhere) }
+        end_watch(w, is_kept)?
+    }
+    let _ = bs.work.run(sql"INSERT INTO stopwatches (account_id, issue_id, started_at) VALUES ($me, ${c.id}, ${bs.db.now()})")?
+}
+
+/// Whoever closes an issue is done with it, and so is their stopwatch there. One that has no room for its entry goes
+/// on, so that nothing is lost and the issue is closed all the same.
+pub fn stop_on_close(issue: i64, by: Option<i64>) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let .Some(account) = by else { return }
+    if watch_of(account)? is .Some(w) && w.issue_id == issue {
+        let is_kept = may_still_track(account, issue)?
+        if !is_kept || !is_full(issue, account)? { end_watch(w, is_kept)? }
+    }
+}
+
+/// How long it will take, in seconds, and 0 for nobody knows.
+priv fn set_estimate(c: Core, by: Option<i64>, to: i64) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    if to < 0 || to > MOST_SECONDS { fail bs.work.Failure.Bad(.BadTime { most: MOST_SECONDS }) }
+    if c.estimate == to { return }
+    let _ = bs.work.run(sql"UPDATE issues SET estimate = $to WHERE id = ${c.id}")?
+    let _ = note(c.id, "estimate", by, detail_of([("from", std.json.Value.from_i64(c.estimate)), ("to", std.json.Value.from_i64(to))]))?
+}

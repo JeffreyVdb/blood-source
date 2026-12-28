@@ -726,7 +726,7 @@ describe("merging", { concurrency: 4 }, () => {
     await visit(page, at("squash-it"));
     await button(page, "Merge…").click();
     await page
-      .getByLabel("How")
+      .getByLabel("How", { exact: true })
       .selectOption({ label: "Squashed into one commit" });
     await page.getByLabel("Title of the commit").fill("");
     await button(page, "Merge now").click();

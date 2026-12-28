@@ -10,7 +10,7 @@ pub struct PermissionShape { pub admin: bool, pub push: bool, pub pull: bool }
 @derive(std.Json, Copy)
 pub struct Never {}
 
-/// `InternalTracker`. The time that people spend is not there yet.
+/// `InternalTracker`.
 @derive(std.Json)
 pub struct InternalTracker {
     pub enable_time_tracker: bool,
@@ -144,7 +144,10 @@ pub fn repository_shape(r: bs.repositories.Repository, s: bs.settings.Summary, o
         },
         has_issues: k.has_issues,
         internal_tracker: if k.has_issues {
-            .Some(InternalTracker { enable_time_tracker: false, allow_only_contributors_to_track_time: false, enable_issue_dependencies: k.has_dependencies, creation_restriction: "reader" })
+            .Some(InternalTracker {
+                enable_time_tracker: k.tracks_time, allow_only_contributors_to_track_time: k.only_writers_track, enable_issue_dependencies: k.has_dependencies,
+                creation_restriction: "reader",
+            })
         } else { .None }, external_tracker: .None, has_wiki: false, has_wiki_contents: false, external_wiki: .None,
         wiki_branch: "", wiki_ssh_url: "", wiki_clone_url: "", globally_editable_wiki: false, has_pull_requests: k.has_merge_requests,
         has_projects: k.has_board,

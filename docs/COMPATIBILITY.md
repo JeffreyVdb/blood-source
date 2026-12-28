@@ -139,6 +139,7 @@ fj shows our sentence for the statuses that the API description names for an add
 | `ssh-key`, `admin` | `ssh-key list`, `admin user list`, `view`, `edit`, `admin org list`, `admin cron list` and `run`, with the one task `git_gc_repos` | `admin user create --password`, `admin email`, the other tasks of cron |
 | `repo` | `view`, `list`, `create`, `clone`, `fork`, `sync`, `edit`, `archive`, `unarchive`, `rename`, `transfer`, `delete` | `list --starred`, `list --watched`, `edit --enable-wiki`, `edit --add-topic`, `activity`, `license`, `gitignore`, `deploy-key` |
 | `branch`, `commit`, `tag` | All, with `branch protect`, `commit status` and `commit pr` | `tag protect`, `tag protection` |
+| `time` | All | |
 | `label`, `milestone` | All, with cloning, exporting and importing labels | |
 | `issue` | All, with comments, timeline, locking and pinning. `attachment list` is empty | |
 | `pr` | `create`, `list`, `view`, `comment`, `edit`, `ready`, `diff`, `checks`, `status`, `review` with everything below it, `timeline`, `lock`, `pin`, `checkout`, `merge` with each method, `--auto` and `--disable-auto`, `update-branch`, `close`, `reopen`, `backport`. If a required check is missing, `merge` ends with the same exit code and our sentence | |
@@ -258,9 +259,9 @@ What is asked for and does not exist here is refused with 422 rather than ignore
 | Area | Difference |
 |---|---|
 | Parts | `has_issues`, `has_pull_requests` and `has_projects` can be turned off. Then the addresses of that part are 404 for everybody, and nothing is deleted |
-| What cannot be turned on | Tracking of time and other trackers: 422 |
+| What cannot be turned on | Other trackers: 422 |
 | What cannot be set differently | `has_code: false`, `allow_merge_update: false`, `projects_mode` other than `repo`, `squash_merge_commit_message`, and limits on who may open issues or merge requests: 422 |
-| Fields that never change | `allow_merge_update` and `has_code` are true, `projects_mode` is `repo`, both `*_creation_restriction` are `reader`, `default_target_branch` and `squash_merge_commit_message` are empty, `enable_time_tracker` and `allow_only_contributors_to_track_time` are false, `external_tracker` is null, `mirror_last_sync_at` is the year 1, and the fields about the wiki are empty |
+| Fields that never change | `allow_merge_update` and `has_code` are true, `projects_mode` is `repo`, both `*_creation_restriction` are `reader`, `default_target_branch` and `squash_merge_commit_message` are empty, `external_tracker` is null, `mirror_last_sync_at` is the year 1, and the fields about the wiki are empty |
 | `licenses` | Null, which means that nobody looked: finding them needs Git. Our own address `licences` has them |
 
 ### Issues: where Blood Source differs
@@ -283,11 +284,14 @@ What is asked for and does not exist here is refused with 422 rather than ignore
 | Taking back a reaction | 200 without a body, as Forgejo describes it. Gitea describes 204 |
 | Locking | The reason may be called `lock_reason` or `reason` |
 | Due dates | Kept to the day. After the year 2261 they are refused |
-| Timeline | `ref_comment` is always null. What Forgejo has no word for keeps ours in `type`: `draft`, `ready`, `head-restored`. References from other issues are not in it |
+| Timeline | `ref_comment` is always null. What Forgejo has no word for keeps ours in `type`: `draft`, `ready`, `head-restored`. Starting and cancelling a stopwatch is not in it. In `tracked_time`, `issue` is null and `issue_id` 0. References from other issues are not in it |
 | Accounts that are gone | Look like the user `Ghost` with the id -1 |
 | Dependencies | `IssueMeta` without `owner` and `repo` means the same repository. One that is there already is 409, a circle 422, where the official servers answer 500. One that whoever asks may not read is left out, where Forgejo and Gitea put a placeholder with the number 0, and it does not keep them from closing. Closing as `not-planned` or `duplicate`, which only our own address has, works in spite of open ones |
-| Files, tracked times, subscriptions | Reading gives an empty list, and `subscriptions/check` says that you are not subscribed. Changing is refused with 422 |
-| Fields that never have anything | Issues: `assets`, `projects`, `ref`, `time_estimate`, `original_author`, `original_author_id`. Comments: `assets`, `original_author`, `original_author_id`. Timelines: `tracked_time`, `assignee_team`, `resolve_doer` and the ids of projects |
+| Tracked times | `time` has 1 to 31,622,400 seconds, where both servers take any number. `created` is between 1970 and a day from now, and the year 1 means now, because gt sends it. `user_name` for somebody else needs administration of the repository, otherwise 403, where both servers take the caller instead. Whoever may read an issue sees all of its times, where both show readers only their own. `times/{user}` is open to them too, and comes in pages. In a repository without time tracking all of these are 404 |
+| Stopwatches | Starting one stops the one that runs elsewhere and adds its time, as at both. One of less than a second counts as one second. If the token may not write in the other repository, the answer is 409 |
+| `time_estimate` | Can be set with `PATCH R/issues/{n}`, in seconds, 0 for none. Neither server describes a way to set it |
+| Files, subscriptions | Reading gives an empty list, and `subscriptions/check` says that you are not subscribed. Changing is refused with 422 |
+| Fields that never have anything | Issues: `assets`, `projects`, `ref`, `original_author`, `original_author_id`. Comments: `assets`, `original_author`, `original_author_id`. Timelines: `assignee_team`, `resolve_doer` and the ids of projects |
 ### Merge requests: what is the same, and what differs from Forgejo and Gitea
 
 `tests/merges/run.py` drives these addresses with real requests and the real git. The names and types of the fields come from the API descriptions of both servers, and some values from what a public Forgejo server answered. `fj`, `gt` and the requests of T3 Code run against them in `tests/clients`. `P` is `repos/{owner}/{repo}/pulls`.
