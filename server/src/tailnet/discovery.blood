@@ -1,0 +1,50 @@
+/// The listener of a server for machines of its private network that look for it. It answers two things: which server this is,
+/// and a request to join. Only to those whom Tailscale knows. docs/RUNNERS.md says how to switch it on.
+namespace bs.tailnet
+
+priv const WHICH: u32 = 1
+priv const JOIN: u32 = 2
+pub const WHICH_PATH: str = "/api/blood-source/v1/discovery"
+pub const JOIN_PATH: str = "/api/blood-source/v1/runner/join"
+priv const MOST_JOIN: u64 = 16_384
+/// How long to wait before looking again for an address that is not there yet.
+priv const AGAIN_S: u64 = 30
+
+/// Where to listen: `runners.discovery`.
+@derive(Eq, Show)
+pub enum Listening { Off, Tailscale, At(std.sys.SocketAddr) }
+
+/// Which server this is.
+@derive(std.Json, Eq, Show)
+pub struct Which { pub name: str, pub url: str, pub version: str }
+
+/// Takes the wish of a machine to join: the body as it came, its address, and who Tailscale says that it is. Answers a status
+/// and a body.
+pub shareable service Joining {
+    fn join(body: str, address: str, tailnet_name: str) -> (u16, str)
+}
+
+/// This server for one that looks for it. Everything else, and everybody else, gets nothing.
+pub layer Desk(which: Which): httpd.Site needs { httpd.Io, Tailscale, bs.system.Programs, Joining } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, WHICH_PATH, WHICH, http.RoutePolicy {})?
+        b.add(.Post, JOIN_PATH, JOIN, http.RoutePolicy { max_body: .Some(MOST_JOIN) })?
+    }
+
+    fn handle(mut call: httpd.Call) fails { httpd.Error } {
+        // No page of a browser asks here. One could be made to, by a site that its user looks at.
+        if call.route_id() == http.NO_ROUTE || call.header("Origin") is .Some(_) || call.header("Sec-Fetch-Site") is .Some(_) { return reply(mut call, 404, "{}")? }
+        let peer: Option<Peer> = if call.peer() is .Some(p) { who_is(p) } else { .None }
+        let .Some(p) = peer else { return reply(mut call, 403, "{\"code\":\"not-allowed\",\"message\":\"Tailscale does not know this machine.\"}")? }
+        if call.route_id() == WHICH { return reply(mut call, 200, std.json.encode(which))? }
+        let body = std.text.from_utf8_lossy(call.read_all(MOST_JOIN)?.view_of())
+        let address = if call.peer() is .Some(a) { bs.config.plain_address(a.ip()) } else { "" }
+        let (status, text) = Joining.join(body, address, p.text())
+        reply(mut call, status, text)?
+    }
+}
+
+priv fn reply(mut call: httpd.Call, status: u16, body: str) needs { httpd.Io } fails { httpd.Error } {
+    let _ = call.set_header("Cache-Control", "no-store")
+    call.reply(http.Response.bytes(status, std.bytes.of_str(body)).with_content_type("application/json"))?
+}

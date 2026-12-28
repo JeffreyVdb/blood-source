@@ -30,7 +30,7 @@ priv fn several(all: Vec<str>) -> str {
 }
 
 /// Which of these places, `address@port`, take a connection.
-priv fn answering(places: Vec<str>) -> Vec<str> needs { Sys } {
+pub fn answering(places: Vec<str>) -> Vec<str> needs { Sys } {
     let all = std.bytes.Bytes.new()
     for p in places {
         all.push_str(p)
