@@ -528,11 +528,10 @@ class Containers(Case):
 
     def test_what_is_ours_is_not_covered(self):
         """However many slashes a path has."""
-        for options in ("--tmpfs //blood-source/files", "--tmpfs /./blood-source", "-v kept:///blood-source//room"):
-            job = self.do([step("echo never")], result="failure", body={"container": {"image": "localhost/test-alpine", "options": options}})
+        for more in ({"options": "--tmpfs //blood-source/files"}, {"options": "--tmpfs ///blood-source//room"}, {"options": "--workdir //proc"}, {"volumes": ["kept://blood-source/room"]}):
+            job = self.do([step("echo never")], result="failure", body={"container": {"image": "localhost/test-alpine", **more}})
+            self.assertRegex(job.text(), "is no value for the option|is no volume")
             self.assertNotIn("\nnever", job.text())
-        job = self.do([step("echo never")], result="failure", body={"container": {"image": "localhost/test-alpine", "volumes": ["kept://workspace"]}})
-        self.assertNotIn("\nnever", job.text())
 
     def test_a_service_that_ends(self):
         job = self.do([step("echo never")], result="failure", body={"services": {"db": {"image": "localhost/test-alpine", "entrypoint": ["sh"], "cmd": ["-c", "echo no password set; exit 1"]}}})
