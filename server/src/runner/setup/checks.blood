@@ -105,7 +105,7 @@ priv fn forget_old_run(n: Names) needs { Host } fails { Trouble } {
 
 /// Everything. Has to run as the account and with what the service sees. It goes to the group for jobs, because Podman puts
 /// containers beside whoever starts them.
-pub fn examine(n: Names) -> Found needs { Host, copenssl.Sys } {
+pub fn examine(n: Names) -> Found needs { Host, copenssl.Sys, std.tasks.Tasks } {
     let out: Vec<Check> = []
     let notes: Vec<str> = []
     let w = read_mark(n) ?? Wanted {}
@@ -146,8 +146,21 @@ pub fn examine(n: Names) -> Found needs { Host, copenssl.Sys } {
     // They need the account and its disk. If anything else is wrong, it is good to know what a job could do with it.
     if out.all({ c => c.good || (c.name != "rights" && c.name != "disk") }) {
         if (try forget_old_run(n)) is .Err(e) { notes.push(e.what) }
-        for network in ["default", "bridge"] {
-            for c in from_container(n, w, account, ids, network, private, mut notes) { out.push(c.clone()) }
+        // Each waits for the same closed ports. Use separate roots and stores, and run them together where there is room.
+        if w.memory >= 1_073_741_824 && w.jobs >= 2 {
+            scope {
+                let other = fork {
+                    let extra: Vec<str> = []
+                    let checks = from_container(n, w, account, ids, "bridge", private, mut extra)
+                    Probed { checks, notes: extra }
+                }
+                out.append_cloned(from_container(n, w, account, ids, "default", private, mut notes))
+                let bridge = other.join_ok()
+                out.append_cloned(bridge.checks)
+                notes.append_cloned(bridge.notes)
+            }
+        } else {
+            for network in ["default", "bridge"] { out.append_cloned(from_container(n, w, account, ids, network, private, mut notes)) }
         }
     } else { notes.push("The tests inside containers were skipped, because the check of rights or of the disk failed.") }
 
@@ -206,7 +219,8 @@ priv fn add_place(mut out: Vec<str>, allowed: Vec<str>, place: str) { if !allowe
 priv fn no_container(network: str, what: str) -> Vec<Check> { [Check { name: "container ($network)", good: false, what: what.clone() }] }
 
 priv fn from_container(n: Names, w: Wanted, a: Account, ids: Range, network: str, private: Vec<str>, mut notes: Vec<str>) -> Vec<Check> needs { Host, copenssl.Sys } {
-    let root = "${n.state()}/probe"
+    let which = if network == "default" { "probe" } else { "probe-bridge" }
+    let root = "${n.state()}/$which"
     let made = does(["mkdir", "--parents", "$root/usr", "$root/proc", "$root/sys", "$root/dev", "$root/tmp", "$root/etc", "$root/run"])
     for l in ["bin", "sbin", "lib", "lib32", "lib64"] { if (std.sys.Fs.read_link("/$l") ?? "") != "" { let _ = does(["ln", "--symbolic", "--force", "--no-dereference", "usr/$l", "$root/$l"]) } }
     if !made { return no_container(network, "The directory for the container of the test cannot be made.") }
@@ -224,7 +238,7 @@ priv fn from_container(n: Names, w: Wanted, a: Account, ids: Range, network: str
     let words = podman_words(n)
     // Storage of its own, so that this also works when jobs have filled their disk.
     words.append_cloned([
-        "--root=$root-storage", "--runroot=/run/${n.name}/probe", "run", "--rm", "--pull=never", "--log-driver=none", "--memory=$TEST_MEMORY", "--memory-swap=$TEST_MEMORY", "--cpus=1", "--pids-limit=$TEST_PROCESSES", "--volume=/usr:/usr:ro",
+        "--root=$root-storage", "--runroot=/run/${n.name}/$which", "run", "--rm", "--pull=never", "--log-driver=none", "--memory=$TEST_MEMORY", "--memory-swap=$TEST_MEMORY", "--cpus=1", "--pids-limit=$TEST_PROCESSES", "--volume=/usr:/usr:ro",
         "--volume=${n.program()}:/probe:ro",
     ])
     if network != "default" { words.push("--network=$network") }
