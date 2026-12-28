@@ -149,7 +149,9 @@ priv struct WritePage {
     file_most: u64, files_most: u64,
 }
 
-priv fn reply_form(mut call: httpd.Call, s: bs.web.page.Shown, move release: Fields, move assets: Vec<AssetLine>, move deleted_assets: Vec<AssetLine>, deleted_total: i64) needs { bs.web.Services } fails { httpd.Error } {
+priv fn reply_form(
+    mut call: httpd.Call, s: bs.web.page.Shown, move release: Fields, move assets: Vec<AssetLine>, move deleted_assets: Vec<AssetLine>, deleted_total: i64,
+) needs { bs.web.Services } fails { httpd.Error } {
     let page = if release.id == 0 { "new-release" } else { "edit-release" }
     bs.web.page.reply(mut call, WritePage {
         page, repo: s.repo.clone(), release, assets, deleted_assets, deleted_total, file_most: bs.releases.Releases.asset_limits().file, files_most: bs.attachments.MOST_ASSETS,

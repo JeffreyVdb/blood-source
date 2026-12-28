@@ -424,9 +424,9 @@ pub layer Site(db: bs.store.Handle, setup: Setup): httpd.Site needs {
             bs.values.Values.Live, bs.runners.Runners.Live, bs.actions.Language.Real, bs.actions.Sources.InGit(db, bs.store.Layout.new(setup.data)), bs.actions.Site.Of(setup),
             bs.actions.Actions.Live, bs.runs.Runs.Live, bs.runs.Desk.Live,
             // What jobs print and leave behind
-            bs.logs.Logs.On(bs.store.Layout.new(setup.data)), bs.logs.Records.Live, bs.artifacts.Artifacts.On(bs.store.Layout.new(setup.data), setup.rules),
+            bs.ops.Spaces.Live, bs.logs.Logs.On(bs.store.Layout.new(setup.data)), bs.logs.Records.Live, bs.artifacts.Artifacts.On(bs.store.Layout.new(setup.data), setup.rules),
             // Large files
-            bs.ops.Spaces.Live, bs.large.Store.On(bs.store.Layout.new(setup.data)), bs.lfs.Lfs.Live(bs.store.Layout.new(setup.data), setup.lfs),
+            bs.large.Store.On(bs.store.Layout.new(setup.data)), bs.lfs.Lfs.Live(bs.store.Layout.new(setup.data), setup.lfs),
             bs.attachments.Attachments.Live(bs.store.Layout.new(setup.data), setup.attachments), bs.attachments.Lists.Live, bs.sizes.Sizes.Live,
             // Releases and topics
             bs.releases.Releases.Live(bs.store.Layout.new(setup.data), setup.releases), bs.topics.Topics.Live,

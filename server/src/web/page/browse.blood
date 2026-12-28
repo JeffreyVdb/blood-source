@@ -142,18 +142,18 @@ priv fn base_of(s: bs.web.page.Shown, point: bs.web.page.PointShape) -> bs.brows
     bs.browse.Base { links: "$home/src/$at", images: "$home/media/$at" }
 }
 
-priv fn readme(s: bs.web.page.Shown, here: bs.web.page.Here, dir: bs.browse.Directory) -> (Option<ReadmeShape>, bool) needs { bs.web.Services } fails { bs.web.Refusal } {
+priv fn readme(call: httpd.Call, s: bs.web.page.Shown, here: bs.web.page.Here, dir: bs.browse.Directory) -> (Option<ReadmeShape>, bool) needs { bs.web.Services } fails { bs.web.Refusal } {
     let found = bs.web.from_git(try bs.browse.readme(s.place, base_of(s, here.point), here.commit, here.path, dir))?
     let .Some(r) = found else { return (.None, true) }
-    let (imgs, complete) = images_checked(s, here, r.html ?? "")?
+    let (imgs, complete) = images_checked(call, s, here, r.html ?? "")?
     (.Some(ReadmeShape { name: r.name.clone(), link: r.link.clone(), html: r.html.clone(), images: imgs }), complete)
 }
 
 /// The images in Markdown, as many as can be looked at while a page waits, and whether the page may be kept: the scan
 /// finished before the deadline, and none is in Git LFS.
-priv fn images_checked(s: bs.web.page.Shown, here: bs.web.page.Here, html: str) -> (Vec<bs.browse.Image>, bool) needs { bs.web.Services } fails { bs.web.Refusal } {
+priv fn images_checked(call: httpd.Call, s: bs.web.page.Shown, here: bs.web.page.Here, html: str) -> (Vec<bs.browse.Image>, bool) needs { bs.web.Services } fails { bs.web.Refusal } {
     if html == "" { return ([], true) }
-    let until = std.sys.Clock.now() + bs.browse.PAGE_MS * 1_000_000
+    let until = std.sys.Clock.now() + bs.web.page.time_for(call) * 1_000_000
     let all = bs.web.from_git(try bs.browse.images_in(s.place, here.commit, base_of(s, here.point), html, { => std.sys.Clock.now() < until }))?
     // Those in Git LFS get the size of the picture, and stay pointers only if the server does not have it.
     let has_large = false
@@ -163,13 +163,13 @@ priv fn images_checked(s: bs.web.page.Shown, here: bs.web.page.Here, html: str) 
         let found = bs.lfs.Lfs.find(s.at.who, s.at.it.id, p.sha256) catch { e => fail bs.web.broken("$e") }
         let .Some(file) = found else { continue }
         if file.size != p.size || !bs.large.Store.is_there(file) { continue }
-        all[i].pointer = .None
-        if std.sys.Clock.now() > until { continue }
-        let picture = bs.browse.large_picture(s.place, file) catch { e => fail bs.web.broken("$e") }
-        if picture is .Some(one) {
+        if std.sys.Clock.now() < until {
+            let picture = bs.browse.large_image(s.place, file) catch { e => fail bs.web.broken("$e") }
+            let .Some(one) = picture else { continue }
             all[i].width = one.width
             all[i].height = one.height
         }
+        all[i].pointer = .None
     }
     (all, !has_large && std.sys.Clock.now() < until)
 }
@@ -244,7 +244,7 @@ priv fn home(mut call: httpd.Call, move s: bs.web.page.Shown) needs { bs.web.Ser
     let commits = bs.web.from_git(try bs.browse.count_commits(s.place, here.commit, bs.web.page.time_for(call)))?
     let found = bs.web.from_git(try bs.browse.licences(s.place, here.commit, .Some(dir.clone())))?
     let licences = LicenceNames { known: [l.id.clone() for l in found.licences], custom: [CustomLicence { path: f.path.clone(), link: f.link.clone() } for f in found.files if f.reading == "custom"] }
-    let (readme, imgs_ok) = readme(s, here, dir)?
+    let (readme, imgs_ok) = readme(call, s, here, dir)?
     let lc_ok = if last_commits is .Some(lc) { lc.complete } else { false }
     let complete = last_ok && lc_ok && commits is .Some(_) && imgs_ok && !has_large
     let cache_key: Option<str> = if complete {
@@ -290,7 +290,7 @@ priv fn source(mut call: httpd.Call, move s: bs.web.page.Shown) needs { bs.web.S
     let dir = bs.web.from_git(found)?
     let faces = bs.web.page.Faces.new(call)
     let Listed { entries, total, last, last_ok, has_large, last_commits } = list(call, s, here, dir, mut faces)?
-    let (readme, imgs_ok) = readme(s, here, dir)?
+    let (readme, imgs_ok) = readme(call, s, here, dir)?
     let lc_ok = if last_commits is .Some(lc) { lc.complete } else { false }
     let complete = last_ok && lc_ok && imgs_ok && !has_large
     let cache_key: Option<str> = if complete {
@@ -340,7 +340,7 @@ priv fn file(mut call: httpd.Call, move s: bs.web.page.Shown, move here: bs.web.
     }
     let faces = bs.web.page.Faces.new(call)
     let last = last_of(call, s, here, mut faces)?
-    let (images, imgs_ok) = images_checked(s, here, html ?? "")?
+    let (images, imgs_ok) = images_checked(call, s, here, html ?? "")?
     let complete = last is .Some(_) && imgs_ok && !is_large
     let cache_key: Option<str> = if complete {
         let seen = faces.snapshot()

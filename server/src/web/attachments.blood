@@ -107,8 +107,8 @@ priv fn refusal(f: bs.attachments.Failure) -> bs.web.Refusal {
 /// How much of a file says what it is.
 priv const LOOK_BYTES: u64 = 8000
 priv const PIECE: u64 = 262_144
-/// What a form may have beside its file.
-priv const AROUND: u64 = 65_536
+/// What a form may have beside its file: before it, and behind it.
+priv const AROUND: u64 = bs.web.MOST_BEFORE_FILE + 8192
 
 /// Where an uploaded file goes.
 pub enum Aim {
@@ -125,7 +125,8 @@ pub fn upload(mut call: httpd.Call, at: bs.web.At, aim: Aim) needs { bs.web.Serv
     if call.header("Content-Encoding") is .Some(coding) && coding != "identity" { fail bs.web.refuse(415, .BadUpload) }
     let form = bs.web.FormFile.new(call.header("Content-Type") ?? "", "attachment") catch { _ => fail bs.web.refuse(400, .BadUpload) }
     let most = if aim is .Release(_) { bs.releases.Releases.asset_limits().file } else { bs.attachments.Attachments.limits().file }
-    if call.body_len() is .Some(n) && n > most + AROUND { fail refusal(.TooLarge { most }) }
+    let around: u64 = if form.is_form() { AROUND } else { 0 }
+    if call.body_len() is .Some(n) && n > most + around { fail refusal(.TooLarge { most }) }
     let size: Option<u64> = if call.body_len() is .Some(n) { .Some(std.num.min(n, most)) } else { .None }
     // Who they are, what they may and whether they have too many going: all before a byte is read, and before this takes a place
     // from others. It is asked again when the name is known, and once more at the end.
@@ -136,22 +137,19 @@ pub fn upload(mut call: httpd.Call, at: bs.web.At, aim: Aim) needs { bs.web.Serv
     let new = bs.attachments.Upload { repository: at.it.id, on: if aim is .Text(on) { .Some(on) } else { .None }, name: given.clone() }
     let asset = bs.attachments.NewAsset { repository: at.it.id, release: if aim is .Release(id) { id } else { 0 }, name: given.clone() }
     // Of a form, this much can be what stands around the file. Nobody pays for that.
-    let around: u64 = if form.is_form() { AROUND } else { 0 }
     let least: Option<u64> = if size is .Some(n) { .Some(std.u64.saturating_sub(n, around)) } else { .None }
     if is_asset { bs.releases.Releases.check_asset(at.who, asset, least) catch { f => fail refusal(f) } }
         else { bs.attachments.Attachments.check(at.who, new, size) catch { f => fail refusal(f) } }
-    call.limit_body(.Some(most + AROUND + 1))
+    call.limit_body(.Some(most + around))
     call.move_to(.Upload)?
     let piece = std.bytes.Bytes.with_capacity(PIECE)
     let out = std.bytes.Bytes.with_capacity(PIECE)
-    // The name comes before the file, and nothing begins without it. What comes before the name is no file, so it is short.
-    let before: u64 = 0
+    // The name comes before the file, and nothing begins without it.
     while form.name is .None {
         piece.clear()
-        let n = call.read(mut piece, PIECE)?
+        let n = call.read(mut piece, PIECE) catch { e => match e { .BodyTooLarge { .. } => fail refusal(.TooLarge { most }), _ => fail e } }
         if is_asset && form.has_link { fail bs.web.refuse(422, .NoLinkedAssets) }
-        if n == 0 || before > AROUND { fail bs.web.refuse(400, .BadUpload) }
-        before += n
+        if n == 0 { fail bs.web.refuse(400, .BadUpload) }
         form.take(piece, mut out) catch { _ => fail bs.web.refuse(400, .BadUpload) }
     }
     let name: str = if given != "" { given.clone() } else { (form.name ?? "").clone() }
@@ -170,8 +168,8 @@ pub fn upload(mut call: httpd.Call, at: bs.web.At, aim: Aim) needs { bs.web.Serv
         .Err(e) => {
             bs.large.Store.give_up(move incoming)
             match e {
+                .Client(.BodyTooLarge { .. }) | .Store(.WrongSize { .. }) | .Over => fail refusal(.TooLarge { most }),
                 .Client(why) => fail why,
-                .Store(.WrongSize { .. }) | .Over => fail refusal(.TooLarge { most }),
                 .Store(why) => fail refusal(.File(why)),
                 .Form => fail bs.web.refuse(400, .BadUpload),
             }

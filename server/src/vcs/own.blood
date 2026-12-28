@@ -15,6 +15,8 @@ pub struct OwnDone {
     /// Its exit code, or 256 and more if a signal ended it.
     pub code: u32,
     pub output: Vec<u8>,
+    /// The end of what it wrote to its errors.
+    pub errors: Vec<u8>,
 }
 
 /// What the child reads. This process does not hold it as a whole.
@@ -24,6 +26,9 @@ pub enum OwnInput {
     /// A file in a repository, which Git writes to the input of the child.
     Git { repository: Repository, id: ObjectId },
 }
+
+/// The [[OwnDone.code]] of one that used more of the processor than it may.
+pub const OUT_OF_TIME: u32 = 256 + SIGNAL_CPU
 
 /// The number that an open file has in the child: see [[start_child]].
 pub const GIVEN: i32 = 4
@@ -73,7 +78,7 @@ pub fn run_own(args: Vec<str>, input: OwnInput, limits: OwnLimits) -> OwnDone ne
         },
     }
     if done.cut { fail .TooLarge { max: limits.output } }
-    OwnDone { code: done.code, output: done.output.clone() }
+    OwnDone { code: done.code, output: done.output.clone(), errors: done.errors.clone() }
 }
 
 /// As [[capture]], with an input that comes piece by piece.

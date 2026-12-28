@@ -15,6 +15,7 @@ import sys
 import tempfile
 import threading
 import time
+import zlib
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -341,8 +342,8 @@ class Locks(Case):
         here = self.repository(w)
         before = w.check(1)
         lock = w.directory(1) / "refs" / "heads" / "main.lock"
-        # A push of which only the first bytes arrive. It has to be over 1 MiB: the server collects a smaller one
-        # before it starts Git.
+        # A push of which only the beginning arrives: the server starts Git once it has 64 KiB of one. The pack has one
+        # file of 1.9 MB, so Git waits for the rest of it.
         head = self.head(w, here)
         line = f"{head} {'1' * 40} refs/heads/main\0 report-status object-format=sha1".encode()
         link = http.client.HTTPConnection(w.server.address, timeout=30)
@@ -351,7 +352,10 @@ class Locks(Case):
         for name, value in {"Authorization": accounts.basic("x", w.tokens["ada"]), "Content-Type": "application/x-git-receive-pack-request", "Content-Length": "2000000"}.items():
             link.putheader(name, value)
         link.endheaders()
-        link.send(b"%04x" % (len(line) + 4) + line + b"0000PACK")
+        size = 1_900_000
+        kind = bytes([0xB0 | size & 15, 0x80 | size >> 4 & 127, 0x80 | size >> 11 & 127, size >> 18])
+        pack = b"PACK" + (2).to_bytes(4, "big") + (1).to_bytes(4, "big") + kind + zlib.compress(os.urandom(size))
+        link.send(b"%04x" % (len(line) + 4) + line + b"0000" + pack[:100_000])
         until = time.monotonic() + 20
         while not (running := [p for p in processes(w) if b"receive-pack" in Path(f"/proc/{p}/cmdline").read_bytes()]):
             self.assertLess(time.monotonic(), until, "Git did not start")

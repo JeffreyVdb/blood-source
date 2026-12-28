@@ -687,12 +687,16 @@ class Limits(Case):
         r = self.release()
         big = os.urandom(1_000_000)
         self.send(r, big, "0")
+        # One byte more is too much and gets one answer, as a form or not, with a length or in pieces.
         self.assertEqual(self.send(r, big + b"1", "1", want=413), "attachment-too-large")
-        body, headers = form(big + b"1", "1")
-        link = http.client.HTTPConnection(self.w.server.address, timeout=30)
-        self.addCleanup(link.close)
-        link.request("POST", f"/{API}/releases/{r['id']}/assets", iter([body[:500_000], body[500_000:]]), {**headers, "Authorization": "Bearer " + self.w.tokens["bob"]}, encode_chunked=True)
-        self.assertEqual(link.getresponse().status, 413)
+        place = f"{API}/releases/{r['id']}/assets"
+        self.assertEqual(self.say("bob", "POST", f"{place}?name=1", big + b"1", 413, RAW), "attachment-too-large")
+        for query, (body, headers) in (("", form(big + b"1", "1")), ("?name=1", (big + b"1", RAW))):
+            link = http.client.HTTPConnection(self.w.server.address, timeout=30)
+            self.addCleanup(link.close)
+            link.request("POST", f"/{place}{query}", iter([body[:500_000], body[500_000:]]), {**headers, "Authorization": "Bearer " + self.w.tokens["bob"]}, encode_chunked=True)
+            answer = link.getresponse()
+            self.assertEqual((answer.status, json.loads(answer.read())["code"]), (413, "attachment-too-large"))
         # The owner of the repository pays, whoever uploads it, and a deleted one counts until it is gone.
         a = self.send(r, big, "2", who="erin")
         self.send(r, os.urandom(900_000), "3")

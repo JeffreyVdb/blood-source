@@ -231,7 +231,7 @@ Beside the pages, below `/repos/{owner}/{repo}`:
   | Blame | 100 ms | 30 s |
   | Commits of a list | 150 ms for the graph, then 150 ms by date if there is nothing yet | 20 s for the graph, then 20 s by date |
   | Diff of a commit or a comparison | 200 ms, see [PERFORMANCE.md](PERFORMANCE.md#commits-diffs-branches-and-tags) | 20 s |
-  | Sizes of images in Markdown | 40 ms for all, and those not reached have none | the same |
+  | Sizes of images in Markdown, including Git LFS | 40 ms for all, and those not reached have none | 20 s for all |
 
 - That something took too long is remembered while there is room, so the next page does not wait for it either.
 - How far the two sides of a comparison are apart has no such limit: the page is nothing without it.

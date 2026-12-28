@@ -31,7 +31,10 @@ priv fn add_release() needs { sql.Db, Pushes, bs.releases.Releases } fails { sql
 }
 
 test "a release changes all at once with its new tag, or not at all" {
-    provide { std.sys.Host, std.os.Libc, csqlite.Sys, bs.ops.Disk, bs.ops.Spaces.Live, bs.repositories.TestSecrets, csqlite.Open("", .{ access: .Memory }), Pretend.Live, Underway.Live, bs.repositories.Locks.Live } {
+    provide {
+        std.sys.Host, std.os.Libc, csqlite.Sys, bs.ops.Disk, bs.ops.Spaces.Live, bs.repositories.TestSecrets,
+        csqlite.Open("", .{ access: .Memory }), Pretend.Live, Underway.Live, bs.repositories.Locks.Live,
+    } {
         let _ = sql.migrate(bs.store.migrations())?
         add_repositories()?
         provide { bs.large.Traffic.Live(bs.large.Limits { keep_free: 0 }) } {
@@ -65,7 +68,10 @@ test "a release changes all at once with its new tag, or not at all" {
 }
 
 test "a new release whose tag could not be made takes nothing of others with it" {
-    provide { std.sys.Host, std.os.Libc, csqlite.Sys, bs.ops.Disk, bs.ops.Spaces.Live, bs.repositories.TestSecrets, csqlite.Open("", .{ access: .Memory }), Pretend.Live, Underway.Live, bs.repositories.Locks.Live } {
+    provide {
+        std.sys.Host, std.os.Libc, csqlite.Sys, bs.ops.Disk, bs.ops.Spaces.Live, bs.repositories.TestSecrets,
+        csqlite.Open("", .{ access: .Memory }), Pretend.Live, Underway.Live, bs.repositories.Locks.Live,
+    } {
         let _ = sql.migrate(bs.store.migrations())?
         add_repositories()?
         provide { bs.large.Traffic.Live(bs.large.Limits { keep_free: 0 }) } {
@@ -90,7 +96,10 @@ test "a new release whose tag could not be made takes nothing of others with it"
 }
 
 test "a tag is only made for the release as it was when somebody chose the tag" {
-    provide { std.sys.Host, std.os.Libc, csqlite.Sys, bs.ops.Disk, bs.ops.Spaces.Live, bs.repositories.TestSecrets, csqlite.Open("", .{ access: .Memory }), Pretend.Live, Underway.Live, bs.repositories.Locks.Live } {
+    provide {
+        std.sys.Host, std.os.Libc, csqlite.Sys, bs.ops.Disk, bs.ops.Spaces.Live, bs.repositories.TestSecrets,
+        csqlite.Open("", .{ access: .Memory }), Pretend.Live, Underway.Live, bs.repositories.Locks.Live,
+    } {
         let _ = sql.migrate(bs.store.migrations())?
         add_repositories()?
         provide { bs.large.Traffic.Live(bs.large.Limits { keep_free: 0 }) } {

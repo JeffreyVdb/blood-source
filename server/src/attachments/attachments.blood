@@ -449,7 +449,8 @@ priv fn undelete_one(who: bs.access.Subject, repository: i64, uuid: str) -> Atta
         // Others may have come to its texts meanwhile.
         let fullest = number(sql"SELECT coalesce(max((SELECT count(*) FROM attachment_uses u JOIN attachments a ON a.id = u.attachment_id
             WHERE u.issue_id IS mine.issue_id AND u.timeline_id IS mine.timeline_id AND u.review_id IS mine.review_id AND u.line_id IS mine.line_id
-            AND u.release_id IS mine.release_id AND u.place <> 'earlier' AND a.is_asset = 0 AND a.deleted_at IS NULL)), 0) FROM attachment_uses mine WHERE mine.attachment_id = ${a.id} AND mine.place <> 'earlier'")?
+            AND u.release_id IS mine.release_id AND u.place <> 'earlier' AND a.is_asset = 0 AND a.deleted_at IS NULL)), 0)
+            FROM attachment_uses mine WHERE mine.attachment_id = ${a.id} AND mine.place <> 'earlier'")?
         if fullest.to_u64() > MOST_ON_ONE { fail Failure.TooMany }
         a
     } })?

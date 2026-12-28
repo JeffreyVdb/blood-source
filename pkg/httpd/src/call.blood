@@ -383,10 +383,21 @@ pub fn Call.read(mut c: Call, mut into: std.bytes.Bytes, max: u64) -> u64 needs 
 }
 
 /// Whether the body is still to come and no worker should wait for it.
-priv fn Call.may_begin_again(c: Call) -> bool {
-    if c.tried || c.is_pipe || c.received > 0 || c.reply != .None || c.link.fd is .None || c.has_whole_body() { return false }
+priv fn Call.may_begin_again(mut c: Call) -> bool {
+    if c.tried || c.received > 0 || c.reply != .None || c.link.fd is .None || c.has_whole_body() { return false }
+    if c.is_pipe { return c.lane is .Short && !is_there(mut c) }
     // What is too long is refused now.
     if c.body is .Length { left } { left <= (c.max_body ?? std.u64.MAX) } else { c.body is .Chunked { .. } }
+}
+
+/// For a route that takes a body of any length: without its beginning, the handler ends here and begins again once that is there, or all of a
+/// short one. Call it with `?`. It is for handlers that look at the body to choose their lane. One that a client only announced with `Expect` is
+/// not waited for, because nothing comes before the handler has said yes.
+pub fn Call.wait_for_beginning(mut c: Call) fails { Error } {
+    if !c.is_pipe || c.expects || !c.may_begin_again() { return }
+    c.tried = true
+    c.moving = true
+    fail .Elsewhere
 }
 
 /// The whole body, at most `max` bytes of it: a longer one fails with `BodyTooLarge`.
@@ -402,16 +413,19 @@ pub fn Call.read_all(mut c: Call, max: u64) -> std.bytes.Bytes needs { Io } fail
     all
 }
 
-/// A large body that is there as a whole, without a copy of it.
+/// A large body that is there as a whole, without a copy of it. What came behind it stays.
 priv fn Call.take_whole(mut c: Call) -> Option<std.bytes.Bytes> {
     let .Length { left } = c.body else { return .None }
-    if left <= IN_BYTES || c.received > 0 || left > (c.max_body ?? std.u64.MAX) || c.rest.len() - c.at != left { return .None }
+    if left <= IN_BYTES || c.received > 0 || left > (c.max_body ?? std.u64.MAX) || c.rest.len() - c.at < left { return .None }
+    let behind = std.bytes.Bytes.new()
+    behind.push_bytes(c.rest.view_range(c.at + left, c.rest.len()))
+    c.rest.truncate(c.at + left)
     c.rest.consume(c.at)
     c.at = 0
     c.received = left
     c.body = .Read
     c.expects = false
-    .Some(std.mem.replace(mut c.rest, std.bytes.Bytes.new()))
+    .Some(std.mem.replace(mut c.rest, move behind))
 }
 
 priv fn Call.read_some(mut c: Call, mut into: std.bytes.Bytes, max: u64) -> u64 needs { Io } fails { Error } {

@@ -380,8 +380,10 @@ priv fn upload(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Err
         .Err(e) => {
             bs.large.Store.give_up(move incoming)
             match e {
+                // Whoever notices it first, here or there, it is the same mistake.
+                .Client(.BodyTooLarge { .. }) => fail refused(call, .File(.WrongSize { came: file.size + 1 })),
                 .Client(why) => fail why,
-                .Store(f) => fail refused(call, .File(f)),
+                .Store(f) => fail refused(call, .File(f.clone())),
             }
         },
     }

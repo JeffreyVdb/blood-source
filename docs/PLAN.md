@@ -565,8 +565,8 @@ From phase 4b:
 - The paths where a large file is used are those of the default branch, in its first 50,000 entries.
 - Locks are kept when a file is renamed or its branch is deleted. Someone has to take them away.
 - The clean-up runs in the server itself, in the lane for reading. It is meant to move to `blood-source worker`.
-- Files that change through `contents/`, and what a runner says at the end of a job, come as JSON of up to 16 MiB and are collected in memory. Only those with the rights for it can send more than 1 MiB, and all bodies together have a limit, but what is read out of them comes on top of that.
-- The process that makes small pictures was shut in and tried on x86-64. On arm64 only the tests that run on main do so. Landlock is not used, because the filter already refuses to open anything.
+- Files that change through `contents/`, what a runner says at the end of a job, and the lines of its log, come as JSON of up to 16 MiB and are collected in memory. Only those with the rights for it can send more than 1 MiB, and all bodies together have a limit, but what is read out of them comes on top of that.
+- Landlock is not used for the process that makes small pictures, because the filter already refuses to open anything.
 - `git-lfs-transfer`, which sends files over SSH alone, is not supported. HTTP has to be reachable for large files.
 
 From phase 5 (still being built):
@@ -579,6 +579,7 @@ From phase 5 (still being built):
 
 *The runner*
 - `Range` does not work for logs and artifacts, and there is no archive with all logs of a run.
+- **Open:** artifacts have a limit for each repository, and logs one for each job, but there is none for each owner. Somebody with many repositories can use the disk up to the 200 MB that stay free. What a good limit is, and where an owner sees it, is to be decided before people sign up by themselves.
 - There are no groups of runners. A runner is for the whole server, for an account or for one repository.
 - Nobody has tried it with SELinux, on Fedora and its relatives, or on arm64 outside of CI.
 - Jobs reach all that is behind the address and port of the server. [RUNNERS.md](RUNNERS.md#what-does-not) has what else is not held back.

@@ -11,6 +11,8 @@ pub struct FormFile {
     priv field: str,
     priv held: Vec<u8> = [],
     priv at: FormAt = .Before,
+    /// How much of the body came.
+    priv came: u64 = 0,
     /// The name of the file, once its part began.
     pub name: Option<str> = .None,
     /// Whether a field [[LINK]] came that is not empty, before the file or behind it.
@@ -23,6 +25,9 @@ pub struct BadForm {}
 
 /// The field of Forgejo's API for an asset of a release that is somewhere else.
 pub const LINK: str = "external_url"
+
+/// How much of a form can stand before its file.
+pub const MOST_BEFORE_FILE: u64 = 65_536
 
 /// The longest head of one part.
 priv const MOST_HEAD: u64 = 8192
@@ -71,13 +76,15 @@ priv fn parameter(header: str, name: str) -> Option<str> {
 /// Whether the body is a form, and not the file itself.
 pub fn FormFile.is_form(f: FormFile) -> bool { !f.mark.is_empty() }
 
-/// Reads the next bytes of the body, and adds those of the file to `out`.
+/// Reads the next bytes of the body, and adds those of the file to `out`. Fails if the file begins behind [[MOST_BEFORE_FILE]] bytes, however
+/// the pieces are cut.
 pub fn FormFile.take(mut f: FormFile, bytes: [u8], mut out: std.bytes.Bytes) fails { BadForm } {
     if f.mark.is_empty() {
         out.push_bytes(bytes)
         return
     }
     f.held.push_bytes(bytes)
+    f.came += bytes.len()
     let field = f.field.clone()
     let from: u64 = 0
     loop {
@@ -115,6 +122,7 @@ pub fn FormFile.take(mut f: FormFile, bytes: [u8], mut out: std.bytes.Bytes) fai
                     if f.name is .None && parameter(line, "name") == .Some(field.clone()) {
                         f.name = .Some((parameter(line, "filename") ?? "").replace("%22", "\""))
                         f.at = .File
+                        if f.came - (f.held.len() - (end + 4)) > MOST_BEFORE_FILE { fail BadForm {} }
                     }
                     f.in_link = parameter(line, "name") == .Some(LINK)
                 }
@@ -123,6 +131,8 @@ pub fn FormFile.take(mut f: FormFile, bytes: [u8], mut out: std.bytes.Bytes) fai
             .End => { from = f.held.len(); break },
         }
     }
+    // The file begins behind all of this, if it begins at all.
+    if f.name is .None && f.came >= MOST_BEFORE_FILE { fail BadForm {} }
     // slice: bytes, and `from` is never behind the end.
     f.held = f.held[from..f.held.len()].to_vec()
 }
@@ -184,6 +194,21 @@ test "an address beside a file, before it or behind it" {
             assert f.has_link == has
         }
     }
+}
+
+test "what stands before the file has one limit, however it is cut" {
+    let kind = "multipart/form-data; boundary=q"
+    let (start, head) = ("--q\r\nContent-Disposition: form-data; name=\"other\"\r\n\r\n", "\r\n--q\r\nContent-Disposition: form-data; name=\"attachment\"; filename=\"a\"\r\n\r\n")
+    let room = MOST_BEFORE_FILE - start.len() - head.len()
+    for (much, fits) in [(room, true), (room + 1, false)] {
+        let body = "$start${"a".repeat(much)}${head}file\r\n--q--"
+        for piece in [1000u64, 65_535, 65_536, 65_537, 262_144] { assert (read_form(kind, body, piece) is .Some(_)) == fits }
+    }
+    // Without a file, nobody waits for more.
+    let f = FormFile.new(kind, "attachment")?
+    let out = std.bytes.Bytes.new()
+    assert (try f.take(std.bytes.of_str("$start${"a".repeat(MOST_BEFORE_FILE - start.len() - 1)}"), mut out)).is_ok()
+    assert (try f.take(b"a", mut out)).is_err()
 }
 
 test "a form that is cut or no form" {
