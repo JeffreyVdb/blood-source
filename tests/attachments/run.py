@@ -5,6 +5,9 @@ docs/ISSUES-AND-MERGE-REQUESTS.md says how it should be. That a kill or a full d
 and tests/lfs/full_disk.py, because the store of files is the same. Python's standard library and git.
 """
 
+import concurrent.futures
+import contextlib
+import fcntl
 import http.client
 import json
 import os
@@ -12,6 +15,7 @@ import re
 import socket
 import subprocess
 import sys
+import termios
 import threading
 import time
 from pathlib import Path
@@ -422,6 +426,44 @@ class Limits(Case):
         self.assertEqual(self.send("bob", big, want=507), "attachments-full")
         self.send("erin", b"others can", at="issues/1/assets")
 
+    def test_too_large_is_one_answer(self):
+        """However the bytes come: in pieces of any size, as a form or not, with a length or without. For Git LFS too."""
+        self.issue()
+
+        def one(given):
+            path, method, data, kind, piece, counted = given
+            link = socket.create_connection(self.w.server.address.split(":"), timeout=30)
+            with contextlib.closing(link):
+                how = f"Content-Length: {len(data)}" if counted else "Transfer-Encoding: chunked"
+                link.sendall(f"{method} /{path} HTTP/1.1\r\nHost: a\r\nAuthorization: Bearer {self.w.tokens['bob']}\r\nContent-Type: {kind}\r\n{how}\r\n\r\n".encode())
+                # A server that has refused need not take the rest.
+                with contextlib.suppress(OSError):
+                    for at in range(0, len(data), piece):
+                        part = data[at:at + piece]
+                        link.sendall(part if counted else b"%x\r\n" % len(part) + part + b"\r\n")
+                    if not counted:
+                        link.sendall(b"0\r\n\r\n")
+                answer = http.client.HTTPResponse(link)
+                answer.begin()
+                text = json.loads(answer.read())
+                return answer.status, text.get("code", text["message"])
+        asked = []
+        for more in (1, 1000, 80_000, 400_000):
+            data = bytes(1_000_000 + more)
+            body, headers = form(data)
+            for piece in (997, 8191, 65_535, 65_536, 65_537, 100_000, 262_144, 262_145, 1_000_000, 1_000_001, 2_000_000):
+                for counted in (True, False):
+                    asked.append((f"{OWN}/attachments?name=a", "POST", data, "application/octet-stream", piece, counted))
+                    asked.append((f"{OWN}/attachments", "POST", body, headers["Content-Type"], piece, counted))
+                    asked.append((f"bob/tool.git/info/lfs/objects/{sha(data[:1_000_000])}/1000000", "PUT", data, "application/octet-stream", piece, counted))
+        # Two at once, as many as one person may have.
+        with concurrent.futures.ThreadPoolExecutor(2) as two:
+            said = list(two.map(one, asked))
+        for given, got in zip(asked, said, strict=True):
+            want = (422, "The file does not have the size that was announced. Nothing was stored.") if "/lfs/" in given[0] else (413, "attachment-too-large")
+            self.assertEqual(got, want, (given[0], len(given[2]), *given[3:]))
+        self.assertEqual(self.w.query("SELECT count(*) FROM large_files"), [(0,)])
+
     def test_an_agent_counts_as_its_person(self):
         self.issue()
         # Erin, who may write here, becomes an agent of Bob.
@@ -481,12 +523,15 @@ class Bodies(Case):
     # The parts of a repository that take a file: without a text, at an issue, and at a comment.
     PLACES = ("{own}/attachments", "{api}/issues/1/assets", "{api}/issues/comments/1/assets")
 
-    def begin(self, path, who=None, length=None, kind="application/octet-stream", method="POST", source="127.0.0.1"):
-        """A request whose head is sent and whose body is not. Without a length it comes in chunks."""
-        link = socket.create_connection(self.w.server.address.split(":"), timeout=60, source_address=(source, 0))
+    def begin(self, path, who=None, length=None, kind="application/octet-stream", method="POST", source="127.0.0.1", expect=False, seconds=15):
+        """A request whose head is sent and whose body is not. Without a length it comes in chunks. An answer has to come long before the
+        server gives up on a client that is silent, which is after half a minute."""
+        link = socket.create_connection(self.w.server.address.split(":"), timeout=seconds, source_address=(source, 0))
         self.addCleanup(link.close)
         how = "Transfer-Encoding: chunked" if length is None else f"Content-Length: {length}"
         proof = f"Authorization: Bearer {self.w.tokens[who]}\r\n" if who else ""
+        if expect:
+            how += "\r\nExpect: 100-continue"
         link.sendall(f"{method} /{path} HTTP/1.1\r\nHost: a\r\nContent-Type: {kind}\r\n{proof}{how}\r\n\r\n".encode())
         return link
 
@@ -525,30 +570,35 @@ class Bodies(Case):
         self.assertEqual(self.get("bob", made["uuid"])[1], data)
         self.assertLess(watch.server - before, 25_000_000)
 
+    def strangers(self):
+        """The addresses that take more than a page of text, each with its method and what a stranger hears there. A repository that is
+        private is as missing as one that is not there."""
+        out = []
+        for repo, here in (("tool", 401), ("hidden", 404), ("nothing", 404)):
+            out += [("POST", path, here) for path in self.places(repo)]
+            out += [(method, f"api/v1/repos/bob/{repo}/contents{file}", here) for method, file in (("POST", "/a"), ("PUT", "/a"), ("DELETE", "/a"), ("POST", ""))]
+            out.append(("PUT", f"bob/{repo}.git/info/lfs/objects/{'1' * 64}/5000000", 401))
+        return out + [("POST", f"api/blood-source/v1/runner/jobs/1/{step}", 401) for step in ("steps", "finish", "lines")]
+
     def test_many_strangers_take_no_memory(self):
-        """Also at addresses that take whole bodies: whoever may not send one hears it early."""
+        """Also at addresses that take whole bodies: whoever may not send one hears it early, and need not come to an end."""
         self.issue()
+        self.comment("one")
         self.w.create("hidden")
         data = bytes(30_000_000)
-        paths = [*self.places(), *self.places("hidden"), *self.places("nothing"),
-                 "api/v1/repos/bob/tool/contents/a", "api/v1/repos/bob/hidden/contents", "api/blood-source/v1/runner/jobs/1/steps",
-                 "api/blood-source/v1/runner/jobs/1/finish", "bob/tool.git/info/lfs/objects/batch"]
-        said = []
 
-        def one(path):
-            kind = "application/vnd.git-lfs+json" if path.endswith("batch") else "application/json"
-            link = self.begin(path, kind=kind)
-            self.chunks(link, data)
-            said.append((path, self.answer(link)[0]))
+        def one(given):
+            method, path, _ = given
+            link = self.begin(path, kind="application/json", method=method, seconds=25)
+            self.chunks(link, data, end=False)
+            return self.answer(link)[0]
+        asked = self.strangers() * 2
         with Watch(self.w) as watch:
             before = watch.now()
-            crowd = [threading.Thread(target=one, args=(p,)) for p in paths for _ in range(3)]
-            for t in crowd:
-                t.start()
-            for t in crowd:
-                t.join()
-        self.assertEqual(len(said), 3 * len(paths))
-        self.assertTrue({status for _, status in said} <= {401, 404, 413}, said)
+            with concurrent.futures.ThreadPoolExecutor(len(asked)) as crowd:
+                said = list(crowd.map(one, asked))
+        for given, status in zip(asked, said, strict=True):
+            self.assertEqual(status, given[2], given)
         # At most the first MiB of each, and what the server has in its hands beside that.
         self.assertLess(watch.server - before, 100_000_000)
 
@@ -556,18 +606,21 @@ class Bodies(Case):
         self.issue()
         self.comment("one")
         self.w.create("hidden")
-        kind = "multipart/form-data; boundary=x"
-        for path in (*self.places(), *self.places("hidden"), *self.places("nothing")):
-            whole = self.w.call("POST", path, b"text", None, headers={"Content-Type": "application/octet-stream"})
-            for more in ({"length": 5_000_000}, {"length": 5_000_000, "kind": kind}, {"kind": kind}):
-                with self.subTest(path=path, **more):
-                    link = self.begin(path, **more)
-                    # Not a byte of the body is ever sent, or its beginning if nobody said how long it is. No file and no end of it.
-                    if "length" not in more:
-                        self.chunks(link, b"--x\r\n" + bytes(70_000), end=False)
-                    status, text = self.answer(link)
-                    self.assertEqual(status, 401 if "tool" in path else 404)
-                    self.assertEqual((status, text["code"], text["message"]), (whole[0], *(json.loads(whole[1])[k] for k in ("code", "message"))))
+        for method, path, want in self.strangers():
+            is_stream = "contents" not in path and "runner" not in path
+            whole = self.w.call(method, path, b"{}", None, headers={"Content-Type": "application/json", **({"Content-Length": "2"} if method == "DELETE" else {})}) if not is_stream else None
+            for expect in (False, True):
+                for length in (5_000_000, None):
+                    for kind in ("application/json", "multipart/form-data; boundary=x"):
+                        with self.subTest(method=method, path=path, length=length, kind=kind, expect=expect):
+                            link = self.begin(path, length=length, kind=kind, method=method, expect=expect)
+                            # Not a byte of the body is sent. Only where nobody said that it is long, a route that collects it has to see that.
+                            if length is None and not is_stream and not expect:
+                                self.chunks(link, bytes(1_200_000), end=False)
+                            status, text = self.answer(link)
+                            self.assertEqual(status, want)
+                            if whole:
+                                self.assertEqual((status, text["message"]), (whole[0], json.loads(whole[1])["message"]))
         self.assertEqual(self.w.server.problems(), [])
 
     def test_who_has_no_place_hears_it_before_they_send(self):
@@ -598,7 +651,8 @@ class Bodies(Case):
         for n, who in enumerate(["bob", "bob", "erin", "erin"]):
             self.begin(path, who, 2_000_000, source=f"127.0.0.{n // 2 + 2}").sendall(b"x" * 500_000)
             lfs.until(lambda n=n: len(list(temporary.iterdir())) == n + 1)
-        link = self.begin(path, "carol", 100_000)
+        # A place is free once somebody was silent for long enough.
+        link = self.begin(path, "carol", 100_000, seconds=90)
         link.sendall(b"x" * 100_000)
         self.assertEqual(self.answer(link)[0], 201)
 
@@ -611,12 +665,43 @@ class Bodies(Case):
         status, text = self.answer(link)
         self.assertEqual((status, text["code"]), (413, "attachment-too-large"))
         self.assertEqual(self.answer(self.begin(self.places()[0] + "?name=a", "bob", len(data)))[0], 413)
+        # A file has no more room than that, to the byte. Only what stands around it in a form does not count.
+        most = 60_000_000
+        self.assertEqual(self.answer(self.begin(self.places()[0] + "?name=a", "bob", most + 1))[1]["code"], "attachment-too-large")
+        link = self.begin(self.places()[0] + "?name=a", "bob")
+        self.chunks(link, bytes(most + 1), end=False)
+        status, text = self.answer(link)
+        self.assertEqual((status, text["code"]), (413, "attachment-too-large"))
+        for size, want in ((most, 201), (most + 1, 413)):
+            body, head = form(bytes(size))
+            link = self.begin(self.places()[0], "bob", len(body), kind=head["Content-Type"])
+            with contextlib.suppress(OSError):
+                link.sendall(body)
+            self.assertEqual(self.answer(link)[0], want)
         # What stands before the file in a form is not the file.
         link = self.begin(self.places()[1], "bob", kind="multipart/form-data; boundary=x")
         self.chunks(link, b'--x\r\nContent-Disposition: form-data; name="other"\r\n\r\n' + bytes(2_000_000), end=False)
         self.assertEqual(self.answer(link)[0], 400)
         lfs.until(lambda: list((self.w.data / "large-files" / "tmp").iterdir()) == [])
-        self.assertEqual(self.w.query("SELECT count(*) FROM large_files"), [(0,)])
+        self.assertEqual(self.w.query("SELECT count(*) FROM large_files"), [(1,)])
+
+    def test_what_stands_before_a_file_has_one_limit(self):
+        """However it arrives: in one piece, or in two with a wait between them."""
+        self.issue()
+        head = b'--x\r\nContent-Disposition: form-data; name="other"\r\n\r\n'
+        file = b'\r\n--x\r\nContent-Disposition: form-data; name="attachment"; filename="a"\r\n\r\n'
+        for before, want in ((65_536, 201), (65_537, 400)):
+            body = head + b"o" * (before - len(head) - len(file)) + file + b"x" * 200_000 + b"\r\n--x--\r\n"
+            for cut in (0, 65_536, 65_537):
+                with self.subTest(before=before, cut=cut):
+                    link = self.begin(self.places()[0], "bob", len(body), kind="multipart/form-data; boundary=x")
+                    link.sendall(body[:cut])
+                    if cut:
+                        # Until the server has read it. Then the rest is another piece.
+                        lfs.until(lambda link=link: fcntl.ioctl(link, termios.TIOCOUTQ, b"\0" * 4) == b"\0" * 4)
+                    with contextlib.suppress(OSError):
+                        link.sendall(body[cut:])
+                    self.assertEqual(self.answer(link)[0], want)
 
     def test_rights_that_go_while_it_arrives(self):
         self.issue()

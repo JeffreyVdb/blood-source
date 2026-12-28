@@ -420,7 +420,8 @@ priv const MOST_COLLECTED: u64 = 1_048_576
 /// A new route streams, with `body_plan: .Pipe {}`. If it cannot, it needs a line here.
 priv fn collecting() -> Vec<(str, u64, str)> {
     let files = "files come within JSON, which is only read whole. For those who may write to the repository"
-    let job = "the JSON of a runner that has this job. Its lines and files do not come this way"
+    let job = "the JSON of a runner that has this job. Its files do not come this way"
+    let lines = "ten thousand lines of a log at most, kept all or none of them. For the runner that has this job"
     [
         ("POST /api/v1/repos/{owner}/{repo}/contents", 16_777_216, files.clone()),
         ("POST /api/v1/repos/{owner}/{repo}/contents/{filepath}", 16_777_216, files.clone()),
@@ -428,6 +429,7 @@ priv fn collecting() -> Vec<(str, u64, str)> {
         ("DELETE /api/v1/repos/{owner}/{repo}/contents/{filepath}", 16_777_216, files.clone()),
         ("POST /api/blood-source/v1/runner/jobs/{id}/steps", 8_388_608, job.clone()),
         ("POST /api/blood-source/v1/runner/jobs/{id}/finish", 16_777_216, job.clone()),
+        ("POST /api/blood-source/v1/runner/jobs/{id}/lines", 4_194_304, lines),
     ]
 }
 
