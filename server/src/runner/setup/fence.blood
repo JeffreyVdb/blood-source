@@ -1,4 +1,4 @@
-/// Loading the rules, and seeing whether they are there.
+/// Loading the rules, and watching that they stay.
 namespace bs.runner.setup
 
 /// The addresses of the server at the moment.
@@ -8,24 +8,64 @@ pub fn server_places(server: str) -> Vec<(str, u64)> needs { copenssl.Sys } {
     [(ip.text(), site.port.to_u64()) for ip in found]
 }
 
-/// Reads the state of the machine and replaces the table. Only for root. Answers what has to be said about it.
-pub fn raise(n: Names) -> Vec<str> needs { Host, copenssl.Sys } fails { Trouble } {
-    let w = read_mark(n) ?? fail Trouble { what: "${n.mark()} is missing, so there is no runner called ${n.name} here" }
+/// The table as nft lists it, with the number that each part of it has. `""` if there is none.
+priv fn table_text(table: str) -> str needs { bs.system.Programs } { call("", ["nft", "--handle", "--numeric", "--stateless", "list", "table", "inet", table.clone()]) ?? "" }
+
+/// Whether the text of a table says that setup made it.
+pub fn is_table_ours(text: str) -> bool { text.split("\n").any({ l => l.trim() == "comment \"$COMMENT\"" }) }
+
+/// Its number, from the first line: `table inet name { # handle 7`. 0 if there is none.
+pub fn table_handle(text: str) -> u64 {
+    let parts = text.split("\n")[0].split("# handle ")
+    if parts.len() == 2 { number_of(parts[1].trim()) ?? 0 } else { 0 }
+}
+
+/// How many numbers there are in it: one for the table, one for each chain and one for each rule.
+priv fn count_handles(text: str) -> u64 { text.split("# handle ").len() - 1 }
+
+/// Reads the state of the machine and replaces the table, then lets jobs go on. Only for root. Answers the table as it is now,
+/// and what has to be said about it.
+pub fn raise(n: Names) -> (str, Vec<str>) needs { Host, copenssl.Sys } fails { Trouble } {
+    let w = read_mark(n) ?? fail Trouble { what: "${n.mark()} is missing or cannot be read, so there is no runner called ${n.name} here" }
     let account = account_of(n) ?? fail Trouble { what: "There is no account ${n.name}" }
     let ids = range_of(n) ?? fail Trouble { what: "The account ${n.name} has no range of subordinate ids" }
     let notes: Vec<str> = []
     let servers = server_places(w.server)
     if servers.is_empty() && w.server != "" { notes.push("The address of ${w.server} cannot be found. If it is in a private network, jobs and the runner cannot reach it until this unit is reloaded.") }
-    let (routers, devices) = read_routes(call("The routes of this machine cannot be read", ["ip", "-json", "route", "show", "table", "all"]) ?? "")
-    let (more, others) = read_routes(call("The routes of this machine cannot be read", ["ip", "-6", "-json", "route", "show", "table", "all"]) ?? "")
+    let four = call("The routes of this machine cannot be read", ["ip", "-json", "route", "show", "table", "all"])?
+    let six = call("The routes of this machine cannot be read", ["ip", "-6", "-json", "route", "show", "table", "all"])?
+    let (routers, devices) = read_routes(four)
+    let (more, others) = read_routes(six)
     for r in more { if !routers.contains(r) { routers.push(r.clone()) } }
     for d in others { if !devices.contains(d) { devices.push(d.clone()) } }
-    let f = Fence { table: n.table(), uid: account.uid, ids, servers, resolvers: read_resolvers(text_of("/etc/resolv.conf")), routers, devices, refuse: w.refuse.clone() }
-    let _ = call("The rules of the firewall cannot be loaded", ["nft", rules(f)])?
+    let near = read_near(four, devices)
+    near.append_cloned(read_near(six, devices))
+    let f = Fence { table: n.table(), uid: account.uid, ids, servers, resolvers: read_resolvers(text_of("/etc/resolv.conf")), routers, devices, near, refuse: w.refuse.clone() }
+    let now = load(f, is_old_table(w))?
     place_helpers(n, account)?
     open_way(n, account)?
-    hold_jobs(n.group(), n.jobs(), false)
-    notes
+    if is_there(n.state_disk()) && !reserve(n.state_disk()) { notes.push("The room for ${n.state_disk()} cannot be reserved. If the disk of this machine gets full, logs can be lost.") }
+    hold(n, false)?
+    (now, notes)
+}
+
+/// Whether the table is the one of a version whose tables did not say whose they are.
+priv fn is_old_table(w: Wanted) -> bool {
+    if w.version < VERSION { return true }
+    w.parts.any({ p => p.kind == "table" && p.is_made })
+}
+
+/// Loads the rules, and reads back that all of them are there.
+priv fn load(f: Fence, takes_any: bool) -> str needs { bs.system.Programs } fails { Trouble } {
+    let had = table_text(f.table)
+    if had != "" && !takes_any && !is_table_ours(had) { fail foreign("the table \"inet ${f.table}\" of nftables") }
+    let text = rules(f, table_handle(had))
+    if text.len() >= 131_072 { fail Trouble { what: "There are too many routes or addresses to pass all firewall rules to nft" } }
+    let _ = call("The rules of the firewall cannot be loaded", ["nft", text.clone()])?
+    let now = table_text(f.table)
+    // The table and its three chains.
+    if count_handles(now) != count_rules(text) + 4 { fail Trouble { what: "The rules of the firewall are not all there after loading them" } }
+    now
 }
 
 /// Copies the two programs that give people inside of containers their ids, each with the one right that it needs. Done at every
@@ -45,34 +85,101 @@ priv fn place_helpers(n: Names, a: Account) needs { Host } fails { Trouble } {
     }
 }
 
-/// Lets the account move its own processes from the runner to the jobs. The kernel asks for that right on the group above both.
+/// Lets the account move its own processes from the runner to the jobs. The kernel asks for the right to write this one file of
+/// the group above both. The file stays with root, so the account can neither read it nor give the right to others, and it can
+/// move nothing to a place outside of the group of the jobs, because those files are not open to it.
 priv fn open_way(n: Names, a: Account) needs { Host } fails { Trouble } {
-    if !is_there(n.group()) { return }
+    let jobs = "${n.group()}/${n.jobs()}"
+    if !is_there(jobs) { return }
     // The holder of the jobs has just been started.
     for _ in 0..100u64 { if is_there(n.launch()) { break } else { std.sys.Clock.sleep(std.time.millis(100)) } }
     if !is_there(n.launch()) { fail Trouble { what: "The group for jobs is not there: ${n.launch()}", next: "See: systemctl status ${n.jobs()}" } }
     // The unit of the jobs did this when it started, but systemd takes it back when somebody changes that unit. If it does not
     // work, the self-test says so.
-    for c in ["cpu", "memory", "pids", "io"] { let _ = try write_control("${n.group()}/${n.jobs()}/cgroup.subtree_control", "+$c") }
-    give("${n.group()}/cgroup.procs", a.uid, a.gid, 420)?
+    for c in ["cpu", "memory", "pids", "io"] { let _ = try write_control("$jobs/cgroup.subtree_control", "+$c") }
+    // rw--w----
+    give("${n.group()}/cgroup.procs", 0, a.gid, 400)?
 }
 
-/// Stops all jobs where they are, or lets them go on. The runner does the first when its rules are gone, and [[raise]] the second.
-/// `group` is the slice, `unit` the one that holds the jobs.
-priv fn hold_jobs(group: str, unit: str, stop: bool) needs { std.sys.Fs } {
-    for e in std.sys.Fs.list("$group/$unit") ?? [] {
-        // Not the holder: it does nothing. The files here are not directories, and have no such file in them.
-        if e.name != "holder" { let _ = try write_control("$group/$unit/${e.name}/cgroup.freeze", if stop { "1" } else { "0" }) }
+/// Stops the runner and all its jobs where they are, or lets them go on. This is done at the slice, which belongs to root: what
+/// stands still there cannot be started again from any group below it, and the account cannot leave the slice.
+priv fn hold(n: Names, stop: bool) needs { std.sys.Fs } fails { Trouble } {
+    if !is_there(n.group()) { return }
+    // Older versions stopped the groups below.
+    if !stop {
+        for e in std.sys.Fs.list("${n.group()}/${n.jobs()}") ?? [] { if e.name != "holder" { let _ = try write_control("${n.group()}/${n.jobs()}/${e.name}/cgroup.freeze", "0") } }
+    }
+    write_control("${n.group()}/cgroup.freeze", if stop { "1" } else { "0" }) catch { e => fail trouble_of("The jobs cannot be ${if stop { "stopped" } else { "started again" }}", e) }
+}
+
+/// What the unit of the rules does when it ends for whatever reason: nobody watches them now, so nothing goes on. Not when the
+/// machine goes down, where jobs shall hear that they have to end.
+pub fn hold_unwatched(n: Names) needs { Host } fails { Trouble } {
+    if (bs.system.run_program(["systemctl", "is-system-running"], 10_000, 4096) ?? bs.system.Said { code: 1, out: "", errors: "" }).out.trim() == "stopping" { return }
+    hold(n, true)?
+}
+
+/// How often to look whether somebody changed rules, and how long to wait after a failure.
+priv const LOOK_NS: u64 = 200_000_000
+priv const AGAIN_NS: u64 = 1_000_000_000
+
+/// Loads the rules and stays, as a unit of root. Whenever the table is not exactly what was loaded, the jobs stand still until it
+/// is again. `SIGHUP` loads the rules anew, for example after the server moved.
+pub fn watch(n: Names) needs { Host, copenssl.Sys, std.Log, std.sys.Signals } fails { Trouble } {
+    let signals = std.sys.Signals.open([.Int, .Term, .Hup]) catch { _ => fail Trouble { what: "Signals cannot be received" } }
+    let out = try watch_until(n, signals)
+    std.sys.Signals.close(move signals) ?? ()
+    match out { .Ok(_) => (), .Err(e) => fail e }
+}
+
+priv fn watch_until(n: Names, signals: std.sys.SignalWatcher) needs { Host, copenssl.Sys, std.Log, std.sys.Signals } fails { Trouble } {
+    let known = raise_told(n)?
+    // Before the table is looked at: a change after this has another number.
+    let seen: i64 = -1
+    let is_lost = false
+    let is_asked = false
+    let _ = Sys.notify(0)
+    while true {
+        match std.sys.Signals.wait(signals, .Some(if is_lost { AGAIN_NS } else { LOOK_NS })) ?? Option<std.sys.Signal>.None {
+            .Some(.Hup) => {
+                let _ = Sys.notify(1)
+                is_asked = true
+            },
+            .Some(_) => return,
+            .None => (),
+        }
+        let now = Sys.generation()
+        if !is_lost && !is_asked && now == seen && now >= 0 { continue }
+        if !is_lost && table_text(n.table()) != known {
+            is_lost = true
+            if (try hold(n, true)) is .Err(e) { std.Log.log(.Error, "runner", e.what, []) }
+            std.Log.log(.Warn, "runner", "Rules that keep jobs away from this machine are missing or changed. Jobs stand still until they are back", [])
+        }
+        seen = now
+        if !is_lost && !is_asked { continue }
+        match try raise_told(n) {
+            .Ok(text) => {
+                if is_lost { std.Log.log(.Info, "runner", "The rules are back, and jobs go on", []) }
+                known = text
+                is_lost = false
+            },
+            .Err(e) => {
+                std.Log.log(.Error, "runner", "The rules cannot be loaded. Jobs stand still, and it is tried again", [.Str("why", e.what)])
+                is_lost = true
+                if (try hold(n, true)) is .Err(h) { std.Log.log(.Error, "runner", h.what, []) }
+            },
+        }
+        if is_asked && !is_lost {
+            is_asked = false
+            let _ = Sys.notify(0)
+        }
     }
 }
 
-/// For the runner: whether its rules are still there. If not, it stops all jobs before they can use that. `launch` is
-/// [[Names.launch]], which the service has in a variable.
-pub fn is_guarded(launch: str) -> bool needs { Sys, std.sys.Fs } {
-    if is_fenced() { return true }
-    let parts = launch.split("/")
-    if parts.len() > 2 { hold_jobs(std.text.join([parts[i].clone() for i in 0..parts.len() - 2], "/"), parts[parts.len() - 2], true) }
-    false
+priv fn raise_told(n: Names) -> str needs { Host, copenssl.Sys, std.Log } fails { Trouble } {
+    let (text, notes) = raise(n)?
+    for note in notes { std.Log.log(.Warn, "runner", note, []) }
+    text
 }
 
 /// Moves this process to the jobs. What it starts goes with it.
@@ -101,14 +208,16 @@ pub fn way_to(address: str, port: u32 = 9) -> Way needs { Sys } {
 }
 
 /// One address of each kind that jobs must not reach.
-priv const SAMPLES: [str; 14] = [
+priv const SAMPLES: [str; 15] = [
     "127.0.0.1", "10.0.0.1", "100.64.0.1", "100.100.100.100", "169.254.169.254", "172.16.0.1", "192.168.0.1", "224.0.0.1",
-    "::1", "fd00::1", "fd7a:115c:a1e0::53", "::ffff:127.0.0.1", "64:ff9b::a00:1", "2002:a00:1::1",
+    "::1", "fd00::1", "fd7a:115c:a1e0::53", "::ffff:127.0.0.1", "64:ff9b::a00:1", "2002:a00:1::1", "2a10::5efe:a00:1",
 ]
 
-/// Whether this process, which has to be one of the account, is kept in. It costs a few calls of the system, and the runner
-/// asks before every job and every second: a firewall that is loaded again removes the rules of others.
-pub fn is_fenced() -> bool needs { Sys } { way_to("127.0.0.1") == .Refused && way_to("169.254.169.254") != .Open && way_to("10.0.0.1") != .Open }
+/// Whether this process, which has to be one of the account, is kept in, as far as it can see that itself. The unit that watches
+/// the rules sees every missing part, and stops this process too. This is the second look, for a few calls of the system.
+pub fn is_fenced() -> bool needs { Sys } {
+    way_to("127.0.0.1") == .Refused && ["169.254.169.254", "10.0.0.1", "::1", "fd00::1"].all({ a => way_to(a) != .Open })
+}
 
 /// What of the network is open to this process and must not be.
 pub fn holes() -> Vec<str> needs { Host } {

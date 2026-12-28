@@ -58,8 +58,12 @@ pub fn greet(s: Server) needs { copenssl.Sys } fails { Trouble } {
 
 priv fn secret_of(n: Names) -> str needs { std.sys.Fs } { text_of(n.secret()).trim().clone() }
 
-/// Makes this machine known to the server. Doing it again changes nothing there: the secret is the same.
-pub fn join(n: Names, s: Server, title: str, code: Option<str>) -> Joined needs { Host, copenssl.Sys } fails { Trouble } {
+/// How the server answered the wish to join.
+priv enum Answered { Joined(Joined), Gone }
+
+/// Makes this machine known to the server. Doing it again changes nothing there: the secret is the same. `Gone` if a runner with
+/// this secret was removed there: then the server never takes it again.
+priv fn join(n: Names, s: Server, title: str, code: Option<str>) -> Answered needs { Host, copenssl.Sys } fails { Trouble } {
     let hash = hash_of(secret_of(n))
     if hash == "" { fail Trouble { what: "OpenSSL cannot make the hash of the secret" } }
     let processor = (call("", ["uname", "--machine"]) ?? "").trim().clone()
@@ -69,8 +73,16 @@ pub fn join(n: Names, s: Server, title: str, code: Option<str>) -> Joined needs 
     let near: Option<bs.cli.Site> = if s.via != "" { bs.cli.read_site("http://${if s.via.contains(":") { "[${s.via}]" } else { s.via }}:${bs.tailnet.PORT}") } else { .None }
     let door = if near is .Some(site) { Server { site } } else { Server { site: s.site.clone(), ca_file: s.ca_file.clone() } }
     let (status, text) = ask(door, .Post, "join", "", body)?
+    if status == 403 && code_in(text) == "no-permission" { return .Gone }
     if status < 200 || status > 299 { fail refused(s, status, text) }
-    (try std.json.decode<Joined>(text)).ok() ?? fail Trouble { what: "${s.site.text()} answered something that this program does not understand", next: "Check that both have the same version." }
+    let joined = (try std.json.decode<Joined>(text)).ok() ?? fail Trouble { what: "${s.site.text()} answered something that this program does not understand", next: "Check that both have the same version." }
+    .Joined(joined)
+}
+
+/// Our own word for why the server refused something, or `""`.
+priv fn code_in(text: str) -> str {
+    let said = (try std.json.decode<Refused>(text)).ok() ?? return ""
+    said.code ?? ""
 }
 
 /// What the server thinks of this runner: `approved`, `waiting`, `refused`, or `""` if it does not know it.
@@ -83,9 +95,11 @@ pub fn state(n: Names, s: Server) -> str needs { std.sys.Fs, copenssl.Sys } fail
 }
 
 /// Tells the server that this runner is gone. One that the server does not know is gone already.
-pub fn leave(n: Names, s: Server) needs { std.sys.Fs, copenssl.Sys } fails { Trouble } {
+pub fn leave(n: Names, s: Server) needs { Host, copenssl.Sys } fails { Trouble } {
+    // Only what setup made is a secret for the server.
+    let own = Part { kind: "file", name: n.secret() }
+    if !own.is_marked() { return }
     let secret = secret_of(n)
-    if secret == "" { return }
     let (status, text) = ask(s, .Post, "leave", secret, "{}")?
     if status != 401 && (status < 200 || status > 299) { fail refused(s, status, text) }
 }

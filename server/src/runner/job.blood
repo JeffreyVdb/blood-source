@@ -71,6 +71,13 @@ pub linear struct Job {
     /// The step that prints now, as its place in `reports`.
     pub now: u64,
     pub log_left: u64,
+    pub notes_left: u64 = MOST_NOTE_BYTES,
+    /// Not everything that has to be hidden can be. From then on nothing of the workflow is printed, passed on or begun.
+    pub is_unmasked: bool = false,
+    /// What the address of the caches is made of.
+    pub cache_secret: str,
+    /// When the step has to be over that is prepared now.
+    pub step_until_ms: u64 = std.u64.MAX,
     pub is_debug: bool,
     /// For every `run` that does not say otherwise.
     pub shell_for_all: str,
@@ -93,6 +100,8 @@ pub linear struct Job {
     pub fetched: Vec<(str, Fetched)>,
     /// Images that were made from the Dockerfile of an action.
     pub built: Vec<(str, str)>,
+    /// Images that nobody may remove before the job is over.
+    pub held: Vec<str> = [],
     /// What actions kept for their later parts, by their place in the job.
     pub states: Vec<(str, Vec<(str, str)>)>,
     pub summary: str,
@@ -117,13 +126,14 @@ priv const GRACE_MS: u64 = 300_000
 /// The most annotations of a job and of a step, as many as the server takes.
 priv const MOST_NOTES: u64 = 1000
 priv const MOST_NOTES_OF_STEP: u64 = 50
-/// Every line costs the server a little more than its text.
-priv const LINE_COST: u64 = 32
+/// The most bytes that all annotations of a job take as JSON. They are written anew with every step.
+priv const MOST_NOTE_BYTES: u64 = 4_194_304
 
 /// Writes lines of the runner itself.
 pub fn Job.say(mut j: Job, text: str) needs { Host } fails { Trouble } {
     let out: Vec<str> = []
-    for line in text.split("\n") { out.push(shown(std.bytes.of_str(line), j.masks)) }
+    // Before it is split: a secret can have several lines, and some can be too short to be hidden by themselves.
+    for line in j.masks.hide_text(text).split("\n") { out.push(shown(std.bytes.of_str(line), j.masks)) }
     j.write(out)?
 }
 
@@ -139,8 +149,9 @@ pub fn Job.warn(mut j: Job, text: str) needs { Host } fails { Trouble } {
 priv fn Job.write(mut j: Job, lines: Vec<str>) needs { Host } fails { Trouble } {
     if j.log_left == 0 { return }
     let out: Vec<str> = []
+    let (time, step) = (time_ms(), j.reports[j.now].number)
     for line in lines {
-        let cost = line.len() + LINE_COST
+        let cost = row_of(time, step, line).len()
         if cost > j.log_left {
             j.log_left = 0
             out.push("##[error]The log has reached its largest size. The step continues, but further output is not kept.")
@@ -152,17 +163,21 @@ priv fn Job.write(mut j: Job, lines: Vec<str>) needs { Host } fails { Trouble } 
     let first = j.spool.next()
     if j.reports[j.now].first_line is .None { j.reports[j.now].first_line = .Some(first) }
     j.reports[j.now].lines += out.len()
-    j.spool.add(time_ms(), j.reports[j.now].number, out)?
+    j.spool.add(time, step, out)?
 }
 
 priv fn Job.annotate(mut j: Job, a: Annotation) {
     let step = j.reports[j.now].number
     if j.notes.len() >= MOST_NOTES || j.notes.count({ n => n.step == step }) >= MOST_NOTES_OF_STEP { return }
     let level = match a.level { .Notice => "notice", .Warning => "warning", .Failure => "failure" }
-    j.notes.push(Note {
+    let note = Note {
         step, level, title: bs.system.shortened(j.masks.hide_text(a.title), 1000), message: bs.system.shortened(j.masks.hide_text(a.message), 4000),
         path: bs.system.shortened(j.masks.hide_text(a.path), 1000), line: a.line,
-    })
+    }
+    let cost = std.json.encode<Note>(note).len()
+    if cost > j.notes_left { return }
+    j.notes_left -= cost
+    j.notes.push(note)
 }
 
 /// Takes what a step printed. Commands in it are done and hidden, unless it is `quiet`: what the runner starts for
@@ -177,8 +192,10 @@ pub fn Job.hear_rest(mut j: Job, quiet: bool) needs { Host } fails { Trouble } {
 }
 
 priv fn Job.hear_lines(mut j: Job, lines: Vec<std.bytes.Bytes>, quiet: bool) needs { Host } fails { Trouble } {
+    if j.is_unmasked { return }
     let out: Vec<str> = []
     for line in lines {
+        if j.is_unmasked { break }
         let raw = std.text.from_utf8_lossy(line)
         let asked = if quiet { Asked.Nothing } else { j.reader.read(raw) }
         match asked {
@@ -188,19 +205,23 @@ priv fn Job.hear_lines(mut j: Job, lines: Vec<std.bytes.Bytes>, quiet: bool) nee
             .Annotate(a) => {
                 j.annotate(a)
                 let mark = match a.level { .Notice => "notice", .Warning => "warning", .Failure => "error" }
-                for (i, part) in numbered(a.message.split("\n")) { out.push(one_line(j.masks, if i == 0 { "##[$mark]$part" } else { part })) }
+                for (i, part) in numbered(j.masks.hide_text(a.message).split("\n")) { out.push(one_line(j.masks, if i == 0 { "##[$mark]$part" } else { part })) }
             },
             .Debug { text } => if j.is_debug { out.push(one_line(j.masks, "##[debug]$text")) },
-            .Mask { value } => j.masks.add(value),
+            .Mask { value } => if !j.masks.add(value) { j.is_unmasked = true },
             .Refused { name } => out.push("##[warning]The workflow command ::$name:: is ignored. ${instead_of(name)}"),
             .Stop { .. } | .Ignored => (),
         }
     }
     if !out.is_empty() { j.write(out)? }
+    if j.is_unmasked { j.complain(TOO_MANY_MASKS)? }
 }
 
+priv const TOO_MANY_MASKS: str = "The job asked with ::add-mask:: for more to be hidden than this runner can hide. It ends here, because what it prints could show some of it."
+
 priv fn numbered(all: Vec<str>) -> Vec<(u64, str)> { [(i, all[i].clone()) for i in 0..all.len()] }
-priv fn one_line(masks: Masks, text: str) -> str { shown(std.bytes.of_str(text.replace("\n", " ")), masks) }
+/// Hidden first: joined with blanks, the lines of a secret are something else.
+priv fn one_line(masks: Masks, text: str) -> str { shown(std.bytes.of_str(masks.hide_text(text).replace("\n", " ")), masks) }
 
 priv fn instead_of(command: str) -> str {
     match command {
@@ -263,10 +284,29 @@ pub fn Job.look(mut j: Job, signs: Signs) -> bool {
 pub fn Job.is_cancelled(j: Job) -> bool { j.grace_ms is .Some(_) }
 
 /// Until when something may run that starts now.
-priv fn Job.last_moment(j: Job, signs: Signs) -> u64 {
+pub fn Job.last_moment(j: Job, signs: Signs) -> u64 {
     // Nobody waits for the end of a job that the server does not want.
     if signs.cancel.load(.SeqCst) == UNWANTED { return 0 }
     j.grace_ms ?? j.until_ms
+}
+
+/// How long something may go on that the runner does itself between two programs.
+pub struct Time { priv until_ms: u64, priv was_cancelled: bool }
+
+pub fn Job.time(j: Job, signs: Signs) -> Time { Time { until_ms: std.num.min(j.last_moment(signs), j.step_until_ms), was_cancelled: j.is_cancelled() } }
+
+/// Why it has to stop now, if it has to. What begins after a job was cancelled may use the time that is left then.
+pub fn Time.why_over(t: Time, signs: Signs) -> Option<str> {
+    let how = signs.cancel.load(.SeqCst)
+    if how == UNWANTED || how != 0 && !t.was_cancelled { return .Some("the job was cancelled") }
+    if now_ms() >= t.until_ms { .Some("it took longer than it may") } else { .None }
+}
+
+/// Fails if the job is not to go on.
+pub fn Job.go_on(mut j: Job, signs: Signs, doing: str) fails { Trouble } {
+    let why = j.time(signs).why_over(signs) ?? return
+    let _ = j.look(signs)
+    fail Trouble { what: "$doing: $why" }
 }
 
 // Programs
@@ -280,7 +320,7 @@ pub enum Target {
 }
 
 @derive(Copy, Eq, Show)
-pub enum How { Ended { code: u32 }, TooLong, Cancelled }
+pub enum How { Ended { code: u32 }, TooLong, Cancelled, Unmasked }
 
 priv const PATIENCE_INT_MS: u64 = 7500
 priv const PATIENCE_TERM_MS: u64 = 2500
@@ -332,7 +372,7 @@ priv fn Job.attend(mut j: Job, signs: Signs, mut r: Running, target: Target, unt
         if why is .None {
             let _ = j.look(signs)
             let is_new = j.is_cancelled() && !was_cancelled
-            if is_new || now >= j.last_moment(signs) { why = .Some(How.Cancelled) } else if now >= until { why = .Some(How.TooLong) }
+            if j.is_unmasked { why = .Some(How.Unmasked) } else if is_new || now >= j.last_moment(signs) { why = .Some(How.Cancelled) } else if now >= until { why = .Some(How.TooLong) }
             if why is .None { continue }
             next_ms = now
         }
@@ -366,7 +406,7 @@ pub fn Job.must(mut j: Job, signs: Signs, doing: str, p: Program, limit_ms: u64)
     match j.run(signs, one, .Program, .Some(limit_ms), true)? {
         .Ended { code } => if code != 0 { fail Trouble { what: "$doing failed. The lines above say why." } },
         .TooLong => fail Trouble { what: "$doing took longer than ${limit_ms / 60_000} minutes." },
-        .Cancelled => fail Trouble { what: "$doing was cancelled." },
+        .Cancelled | .Unmasked => fail Trouble { what: "$doing was cancelled." },
     }
 }
 
@@ -381,11 +421,11 @@ pub fn Given.copy_of(g: Given) -> Given {
 
 pub fn Config.copy_of(c: Config) -> Config {
     Config {
-        name: c.name.clone(), server: c.server.clone(), secret_file: c.secret_file.clone(), directory: c.directory.clone(),
+        name: c.name.clone(), server: c.server.clone(), secret_file: c.secret_file.clone(), directory: c.directory.clone(), workspaces: c.workspaces.clone(),
         ca_file: c.ca_file.clone(), slots: c.slots, labels: c.labels.clone(), bounds: c.bounds,
         podman: c.podman.clone(), podman_root: c.podman_root.clone(), podman_runroot: c.podman_runroot.clone(),
         cgroup_manager: c.cgroup_manager.clone(), images_size: c.images_size, git: c.git.clone(),
         actions_url: c.actions_url.clone(), actions_size: c.actions_size, cache_size: c.cache_size, cache_repository_size: c.cache_repository_size,
     }
 }
-pub fn Podman.copy_of(p: Podman) -> Podman { Podman { words: p.words.clone(), env: p.env.clone(), owner: p.owner.clone() } }
+pub fn Podman.copy_of(p: Podman) -> Podman { Podman { words: p.words.clone(), env: p.env.clone(), owner: p.owner.clone(), policy: p.policy.clone() } }

@@ -12,6 +12,7 @@
 #include <string.h>
 #include <sys/file.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -122,6 +123,16 @@ int32_t bs_runner_watch(int32_t pid) {
 /* Signals the session of a child that has not been reaped. */
 int32_t bs_runner_signal(int32_t pid, int32_t signal) { return pid > 1 && kill(-pid, signal) == 0 ? 0 : -1; }
 
+/* Makes a file at least this long. What is not written yet takes no room. */
+int32_t bs_runner_grow(int32_t fd, uint64_t size) {
+    struct stat s;
+    if (fstat(fd, &s) != 0) return -1;
+    return (uint64_t)s.st_size >= size || ftruncate(fd, (off_t)size) == 0 ? 0 : -1;
+}
+
+/* For one that this process did not start. */
+int32_t bs_runner_signal_one(int32_t pid, int32_t signal) { return pid > 1 && kill(pid, signal) == 0 ? 0 : -1; }
+
 /* The status of a child that has ended: its code, or 256 and the signal. -1 while it runs, unless it is to
  * `wait` for it. */
 int32_t bs_runner_reap(int32_t pid, int32_t wait) {
@@ -220,4 +231,18 @@ int64_t bs_runner_write_at(int32_t fd, const uint8_t *text, size_t len, uint64_t
     do n = pwrite(fd, text, len, (off_t)at);
     while (n < 0 && errno == EINTR);
     return n < 0 ? -errno : n;
+}
+
+/* The bytes that this user can still write on the file system of `path`, which ends with a 0. Without an answer: all. */
+uint64_t bs_runner_free(const uint8_t *path, size_t size) {
+    struct statvfs s;
+    if (size == 0 || path[size - 1] != 0 || statvfs((const char *)path, &s) != 0) return UINT64_MAX;
+    return s.f_frsize != 0 && s.f_bavail > UINT64_MAX / s.f_frsize ? UINT64_MAX : (uint64_t)s.f_bavail * s.f_frsize;
+}
+
+/* The bytes that the file at `path`, which ends with a 0, takes on its disk. A hole in it takes none. Without an answer: none. */
+uint64_t bs_runner_allocated(const uint8_t *path, size_t size) {
+    struct stat s;
+    if (size == 0 || path[size - 1] != 0 || lstat((const char *)path, &s) != 0 || s.st_blocks < 0) return 0;
+    return (uint64_t)s.st_blocks * 512;
 }
