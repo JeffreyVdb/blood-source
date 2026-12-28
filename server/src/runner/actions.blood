@@ -125,13 +125,13 @@ pub fn Job.fetch_action(mut j: Job, signs: Signs, uses: str) -> Fetched needs { 
     Held.release(move held)
     match done { .Ok(_) => (), .Err(e) => fail e }
     let place = j.fetched.len()
-    let to = "${j.place}/box/actions/$place"
+    let to = "${j.room}/box/actions/$place"
     make_dir(to, OPEN_DIRECTORY)?
     let index = j.git(["--git-dir=$store", "--work-tree=$to", "read-tree", commit.clone()], url, "")
     let files = j.git(["--git-dir=$store", "--work-tree=$to", "checkout-index", "--all", "--force", "--quiet"], url, "")
     for p in [move index, move files] {
         let env = p.env.clone()
-        env.push("GIT_INDEX_FILE=${j.place}/temporary/index-$place")
+        env.push("GIT_INDEX_FILE=${j.room}/temporary/index-$place")
         let o = run_program(Program { words: p.words.clone(), env }, GIT_MS, 1_048_576)?
         if o.code != 0 { fail Trouble { what: "The files of the action $uses cannot be written: ${last_line(o.errors)}" } }
     }

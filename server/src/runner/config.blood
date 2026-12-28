@@ -22,8 +22,10 @@ pub struct Config {
     /// Such as `https://git.example.com`.
     pub server: str,
     pub secret_file: str,
-    /// Where jobs, actions and caches are.
+    /// Where the runner keeps what it has to know, and lines that the server does not have yet.
     pub directory: str,
+    /// Where jobs work, and actions and caches are. The same if it is `""`.
+    pub workspaces: str = "",
     pub ca_file: Option<str> = .None,
     pub slots: u64 = 1,
     /// Each label with the full name of its image.
@@ -63,6 +65,7 @@ pub fn read_config(text: str) -> Config fails { Mistakes } {
             "name" => take_text(e.key, e.value, mut c.name, mut wrong),
             "secret_file" => take_text(e.key, e.value, mut c.secret_file, mut wrong),
             "directory" => take_text(e.key, e.value, mut c.directory, mut wrong),
+            "workspaces" => take_text(e.key, e.value, mut c.workspaces, mut wrong),
             "ca_file" => {
                 let path = ""
                 take_text(e.key, e.value, mut path, mut wrong)

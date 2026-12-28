@@ -56,6 +56,8 @@ Blood Source takes each setting from the first place that has it:
 | `actions.artifact_days` | `BLOOD_SOURCE_ACTIONS_ARTIFACT_DAYS` | none | `90` | How many days artifacts of jobs are kept, 1 to 3650. A workflow can ask for fewer with `retention-days`, never for more |
 | `actions.log_days` | `BLOOD_SOURCE_ACTIONS_LOG_DAYS` | none | `365` | How many days after its end the log of a job is kept, 1 to 3650 |
 | `actions.artifacts_mb` | `BLOOD_SOURCE_ACTIONS_ARTIFACTS_MB` | none | `10240` | How many MiB all artifacts of one repository may have together, up to 104857600. More are refused until old ones are deleted or their time is over. `0` takes none |
+| `runners.discovery` | `BLOOD_SOURCE_RUNNERS_DISCOVERY` | none | `off` | Where machines of your Tailscale network find this server when they become runners: `off`, `tailscale` for port 3417 of this machine's own address there, or an address and port of Tailscale. It answers only which server this is and a request to join, and only to machines that Tailscale knows. [RUNNERS.md](RUNNERS.md#finding-the-server-with-tailscale) |
+| `runners.tailscale` | `BLOOD_SOURCE_RUNNERS_TAILSCALE` | none | `tailscale` | The program of Tailscale: a name to look for in the directories of the system, or an absolute path |
 | `log.level` | `BLOOD_SOURCE_LOG_LEVEL` | `--log-level` | `info` | The lowest log level to write: `trace`, `debug`, `info`, `warn` or `error` |
 | `log.format` | `BLOOD_SOURCE_LOG_FORMAT` | `--log-format` | `text` | `text` for people, `json` for machines |
 

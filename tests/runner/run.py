@@ -43,7 +43,7 @@ ACTIONS = {
     "download-artifact": "9000827ccba6bdab643e8b6fd33ac0654aef8333",
 }
 # Kept between runs if somebody names a place, because fetching images takes longest.
-STORE = Path(os.environ.get("RUNNER_TEST_STORE") or "/nonexistent")
+STORE = os.environ.get("RUNNER_TEST_STORE")
 WORLD = None
 
 
@@ -64,7 +64,7 @@ class World:
 
     def __init__(self):
         self.temporary = Path(tempfile.mkdtemp(prefix="bs-runner."))
-        self.store = STORE if STORE.parent.is_dir() else self.temporary / "store"
+        self.store = Path(STORE) if STORE else self.temporary / "store"
         self.store.mkdir(exist_ok=True)
         self.cgroupfs = False
         self.missing = []

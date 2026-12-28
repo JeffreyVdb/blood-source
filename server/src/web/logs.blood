@@ -16,11 +16,11 @@ priv const LONGEST_WAIT_S: i64 = 25
 priv const AGAIN_MS: i64 = 3000
 
 pub fn routes() -> Vec<bs.web.Route> {
-    let one = "/api/v1/repos/{owner}/{repo}/actions/jobs/{job_id}/logs"
+    let one = "/api/v1/repos/{owner}/{repo}/actions/jobs/{job}/logs"
     [
         bs.web.Route { method: .Post, path: "/api/blood-source/v1/runner/jobs/{id}/lines", id: APPEND, policy: http.RoutePolicy { max_body: .Some(MOST_SENT) } },
         bs.web.Route { method: .Get, path: one, id: DOWNLOAD },
-        bs.web.Route { method: .Get, path: "/api/blood-source/v1/repos/{owner}/{repo}/actions/jobs/{job_id}/lines", id: LINES },
+        bs.web.Route { method: .Get, path: "/api/blood-source/v1/repos/{owner}/{repo}/actions/jobs/{job}/lines", id: LINES },
     ]
 }
 
@@ -76,7 +76,7 @@ pub fn from_logs<T>(move r: Result<T, bs.logs.Failure>) -> T fails { bs.web.Refu
 /// The job of the address, for whoever may read the repository. Its log may have been deleted, and that is said only here.
 priv fn owner_of(call: httpd.Call) -> bs.logs.Owner needs { bs.web.Services } fails { bs.web.Refusal, bs.accounts.Problem } {
     let at = bs.web.repository_at(call, .ReadRepository)?
-    let owner = bs.web.from_work(try bs.logs.Records.owner(at.who, at.it.id, bs.web.number(call, "job_id")?, count_in(call, "attempt")))?
+    let owner = bs.web.from_work(try bs.logs.Records.owner(at.who, at.it.id, bs.web.number(call, "job")?, count_in(call, "attempt")))?
     if owner.is_gone { fail bs.web.refuse(410, .LogGone) }
     owner
 }

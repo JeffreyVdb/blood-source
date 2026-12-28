@@ -11,6 +11,7 @@ priv const START: u32 = 4
 priv const STEPS: u32 = 5
 priv const BEAT: u32 = 6
 priv const FINISH: u32 = 7
+priv const LEAVE: u32 = 8
 
 /// The largest bodies. All steps of a job are at most a thousand, as its annotations, and outputs and summary 1 MiB each, in which every byte
 /// may be escaped.
@@ -28,7 +29,7 @@ pub fn routes() -> Vec<bs.web.Route> {
     let base = "/api/blood-source/v1/runner"
     let out: Vec<bs.web.Route> = [bs.web.Route { method: .Get, path: "$base/self", id: SELF }]
     for (path, id, most) in [
-        ("join", JOIN, MOST_JOIN), ("claim", CLAIM, MOST_CLAIM), ("jobs/{id}/start", START, MOST_CLAIM), ("jobs/{id}/steps", STEPS, MOST_STEPS),
+        ("join", JOIN, MOST_JOIN), ("claim", CLAIM, MOST_CLAIM), ("leave", LEAVE, MOST_CLAIM), ("jobs/{id}/start", START, MOST_CLAIM), ("jobs/{id}/steps", STEPS, MOST_STEPS),
         ("jobs/{id}/beat", BEAT, MOST_CLAIM), ("jobs/{id}/finish", FINISH, MOST_END),
     ] { out.push(bs.web.Route { method: .Post, path: "$base/$path", id, policy: http.RoutePolicy { max_body: .Some(most) } }) }
     out
@@ -45,6 +46,10 @@ pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { h
             })?
         },
         CLAIM => claim(mut call)?,
+        LEAVE => {
+            bs.web.from_work(try bs.runners.Runners.leave(runner_of(call)?))?
+            bs.web.reply_json(mut call, 200, Left {})?
+        },
         _ => job(mut call, id)?,
     }
 }
@@ -73,21 +78,45 @@ priv struct JoinBody {
 }
 
 @derive(std.Json)
+priv struct Left {}
+
+@derive(std.Json)
 priv struct JoinedShape { uuid: str, state: str }
 
 /// For machines that nobody knows. A browser is no machine: a page of another site must not fill the places of those that wait.
 priv fn join(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
     if call.header("Origin") is .Some(_) || call.header("Sec-Fetch-Site") is .Some(_) { bs.web.require_this_site(call)? }
     let b = bs.web.read_large_json<JoinBody>(mut call, MOST_JOIN)?
+    let done = join_with(move b, bs.web.client_of(call).address, "")?
+    bs.web.reply_json(mut call, 200, done)?
+}
+
+priv fn join_with(move b: JoinBody, address: str, tailnet_name: str) -> JoinedShape needs { bs.runners.Runners } fails { bs.web.Refusal } {
     let hash = bytes_of(b.secret_hash ?? "")
     if hash.len() != 32 { fail bs.web.refuse(422, .BadField { field: "secret_hash" }) }
     let code: Option<str> = if b.code is .Some(c) && c != "" { .Some(c.clone()) } else { .None }
     let done = bs.web.from_work(try bs.runners.Runners.join(bs.runners.Joining {
-        secret_hash: hash, name: b.name ?? "", labels: b.labels.clone() ?? [], system: b.system ?? "", processor: b.processor ?? "", version: b.version ?? "", code,
-        address: bs.web.client_of(call).address,
+        secret_hash: hash, name: (b.name ?? "").clone(), labels: b.labels.clone() ?? [], system: (b.system ?? "").clone(),
+        processor: (b.processor ?? "").clone(), version: (b.version ?? "").clone(), code,
+        address: address.clone(), tailnet_name: tailnet_name.clone(),
     }))?
-    bs.web.reply_json(mut call, 200, JoinedShape { uuid: done.uuid.clone(), state: done.state.clone() })?
+    JoinedShape { uuid: done.uuid.clone(), state: done.state.clone() }
 }
+
+/// Joining for machines that found this server in its private network: the same, with the name that Tailscale confirmed.
+pub layer FromTailnet(db: bs.store.Handle, l: bs.store.Layout): bs.tailnet.Joining needs { csqlite.Sys, std.sys.Clock, bs.secrets.Secrets, std.sys.Fs, std.sys.Random, bs.logs.Memory } {
+    fn join(body: str, address: str, tailnet_name: str) -> (u16, str) {
+        let b = std.json.decode<JoinBody>(body) catch { std.json.Bad { .. } => return said_no(422, .BadBody) }
+        provide { bs.store.Database(db), bs.logs.Logs.On(l), bs.runners.Runners.Live } {
+            match try join_with(move b, address, tailnet_name) {
+                .Ok(done) => (200, std.json.encode(done)),
+                .Err(r) => said_no(r.status, r.code),
+            }
+        }
+    }
+}
+
+priv fn said_no(status: u16, code: bs.errors.Code) -> (u16, str) { (status, bs.web.error_text(code)) }
 
 /// What hexadecimal digits say, or nothing if there is anything else.
 priv fn bytes_of(hex: str) -> Vec<u8> {

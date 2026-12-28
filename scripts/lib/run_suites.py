@@ -27,6 +27,7 @@ ALONE = {
     "merges": "kills hundreds of times, fills a disk, and counts what it got done",
     "ops": "kills and backs up without a pause, eight files at once, and counts what it got done",
     "runner": "has four jobs in containers at a time, and limits on time",
+    "runner_setup": "changes the firewall and units of the machine, fills a disk, and measures what containers reach",
     "store": "kills in the middle of commits and updates, and got to a fifth of that beside another suite",
     "web": "has a browser, and limits on time",
 }

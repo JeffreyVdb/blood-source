@@ -59,7 +59,7 @@ priv fn furnish(t: Town, name: str, is_private: bool) needs { Machine } fails { 
     furnish_run(t, name)
 }
 
-/// The run 2 with a job, a log of one line and an artifact. In the database all of them have the number of the repository.
+/// The run 1 with a job, a log of one line and an artifact. In the database all of them have the number of the repository.
 priv fn furnish_run(t: Town, name: str) needs { Machine } {
     let (id, _) = ids_in(t, name)
     let l = bs.store.Layout.new(t.data)
@@ -68,9 +68,9 @@ priv fn furnish_run(t: Town, name: str) needs { Machine } {
     let done: Option<()> = provide { bs.store.Database(t.db), bs.logs.Memory.Live, bs.logs.Logs.On(l) } {
         try {
             let _ = sql"INSERT INTO runs (id, repository_id, number, path, name, title, content, workflow_commit, event, payload, commit_id, ref, is_outside, state, created_at)
-                VALUES ($id, $id, 2, 'a.yml', 'a', 'a', '', '', 'push', '{}', '', '', 0, 'running', 1)".exec()?
-            let _ = sql"INSERT INTO jobs (id, run_id, repository_id, owner_id, attempt, key, name, state, claim, timeout_ms)
-                SELECT id, id, id, owner_id, 1, 'a', 'a', 'running', 'claim ' || id, 1 FROM repositories WHERE id = $id".exec()?
+                VALUES ($id, $id, 1, 'a.yml', 'a', 'a', '', '', 'push', '{}', '', '', 0, 'running', 1)".exec()?
+            let _ = sql"INSERT INTO jobs (id, run_id, repository_id, owner_id, attempt, place, key, name, state, claim, timeout_ms)
+                SELECT id, id, id, owner_id, 1, 0, 'a', 'a', 'running', 'claim ' || id, 1 FROM repositories WHERE id = $id".exec()?
             let _ = sql"INSERT INTO artifacts (id, repository_id, run_id, job_id, attempt, name, media_type, state, size, sha256, created_at, finished_at, expires_at)
                 VALUES ($id, $id, $id, $id, 1, 'out', 'application/zip', 'ready', 3, ${hash[0..32].to_vec()}, 1, 1, 9000000000000)".exec()?
             std.sys.Fs.make_dir_all(std.path.parent(l.artifact(id)) ?? l.artifacts)?
@@ -342,13 +342,13 @@ priv fn repository_decisions() -> Vec<(str, u16, u16, u16, u16)> {
         ("DELETE /projects/{id}/workflows/{workflow_id}", 401, 403, 409, 409),
 
         // Logs and artifacts. Following a log waits only if asked to.
-        ("GET /actions/jobs/{job_id}/logs", 200, 200, 200, 200),
-        ("GET /actions/jobs/{job_id}/lines", 200, 200, 200, 200),
+        ("GET /actions/jobs/{job}/logs", 200, 200, 200, 200),
+        ("GET /actions/jobs/{job}/lines", 200, 200, 200, 200),
         ("GET /actions/artifacts", 200, 200, 200, 200),
         ("GET /actions/artifacts/{artifact_id}", 200, 200, 200, 200),
         ("DELETE /actions/artifacts/{artifact_id}", 401, 403, 204, 204),
         ("GET /actions/artifacts/{artifact_id}/zip", 200, 200, 200, 200),
-        ("GET /actions/runs/{run_id}/artifacts", 200, 200, 200, 200),
+        ("GET /actions/runs/{run}/artifacts", 200, 200, 200, 200),
         ("GET /actions/runs/{number}/artifacts/{artifact}", 200, 200, 200, 200),
 
         // Pages of the interface.
@@ -439,11 +439,13 @@ priv fn address_in(t: Town, name: str, r: Route) -> str needs { csqlite.Sys, std
         .replace("{index}", number).replace("/{id}", "/1000000000001").replace("{uuid}", "0a1b2c3d-0000-4000-8000-000000000000").replace("{ref}", "side%2Fx")
         // There is no such run. What those that are there answer is in tests/actions.
         .replace("{run}", "999999").replace("{job}", "999999").replace("{attempt}", "1").replace("{workflow}", "none.yml")
-    // The board. The numbers below 0 are the columns that every board begins with.
+    // Except for what jobs print and leave behind: the one that is there has some.
     let (its_id, issue) = ids_in(t, name)
+    if ["/logs", "/lines", "/artifacts"].any({ e => r.path.ends_with(e) }) { path = path.replace("999999", "$its_id") }
+    // The board. The numbers below 0 are the columns that every board begins with.
     let column = if r.path.contains("/issues/") { "-1" } else { "-2" }
-    path = path.replace("{column_id}", column).replace("{column}", column).replace("{number}", "2").replace("{issue_id}", "$issue").replace("{workflow_id}", "1")
-        .replace("{job_id}", "$its_id").replace("{run_id}", "$its_id").replace("{artifact_id}", "$its_id")
+    path = path.replace("/runs/{number}", "/runs/1").replace("{column_id}", column).replace("{column}", column).replace("{number}", "2").replace("{issue_id}", "$issue").replace("{workflow_id}", "1")
+        .replace("{artifact_id}", "$its_id")
     if r.path.contains("/projects/") { path = path.replace("/projects/$FILE", "/projects/$its_id").replace("/projects/1000000000001", "/projects/$its_id").replace("{id}", "$its_id") }
     if last == "blobs" { "$path?shas=$FILE" } else if last == "blame" { "$path?path=dir/a.txt" } else { path }
 }

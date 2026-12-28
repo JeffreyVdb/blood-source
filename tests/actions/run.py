@@ -577,7 +577,7 @@ class Jobs(Case):
         self.ask("bob", "GET", f"{ONE}/actions/runs/{self.run_id}", want=404)
 
     def test_what_is_not_there_yet(self):
-        for path in ("artifacts", f"runs/{self.add_run(self.repository)[0]}/logs", "artifacts/1/zip"):
+        for path in (f"runs/{self.add_run(self.repository)[0]}/logs", "artifacts/1", "artifacts/1/zip"):
             self.ask("bob", "GET", f"{ONE}/actions/{path}", want=404)
 
 

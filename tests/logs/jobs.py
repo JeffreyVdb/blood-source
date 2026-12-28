@@ -30,13 +30,14 @@ class Jobs(World):
         self.server.stop()
         [(repository, owner)] = self.query("SELECT id, owner_id FROM repositories")
         with self.write() as db:
-            db.execute("""INSERT INTO runs (id, repository_id, number, path, name, title, content, workflow_commit, event, payload, commit_id, ref, is_outside, state, created_at)
-                          VALUES (1, ?, 7, 'a.yml', 'a', 'a', '', '', 'push', '{}', '', '', 0, 'running', 1)""", (repository,))
+            db.execute("""INSERT INTO runs (id, repository_id, number, path, name, title, content, workflow_commit, event, payload, commit_id, ref, is_outside, state, approved_at, created_at)
+                          VALUES (1, ?2, 7, 'a.yml', 'a', 'a', '', '', 'push', '{}', '', '', 0, 'running', ?1, ?1)""", (int(time.time() * 1000), repository))
+            db.execute("UPDATE repositories SET has_actions = 1 WHERE id = ?", (repository,))
             made = [Job(self, n + 1) for n in range(jobs)]
             for job in made:
-                db.execute("""INSERT INTO jobs (id, run_id, repository_id, owner_id, attempt, key, name, state, claim, token_hash, timeout_ms)
-                              VALUES (?, 1, ?, ?, 1, ?, 'j', 'running', ?, ?, 1)""",
-                           (job.id, repository, owner, f"j{job.id}", f"c{job.id}", hashlib.sha256(job.token.encode()).digest()))
+                db.execute("""INSERT INTO jobs (id, run_id, repository_id, owner_id, attempt, place, key, name, state, claim, token_hash, timeout_ms)
+                              VALUES (?, 1, ?, ?, 1, ?, ?, 'j', 'running', ?, ?, 21600000)""",
+                           (job.id, repository, owner, job.id, f"j{job.id}", f"c{job.id}", hashlib.sha256(job.token.encode()).digest()))
         db.close()
         return made
 

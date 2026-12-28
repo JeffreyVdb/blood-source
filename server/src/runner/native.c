@@ -7,6 +7,7 @@
 #include <signal.h>
 #include <spawn.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/file.h>
@@ -46,19 +47,33 @@ int32_t bs_runner_pipe(int32_t ours, int32_t *ends, size_t count) {
 
 /* Starts a program in a session of its own, so that no signal for the runner reaches it. `words` holds `args`
  * arguments, the first being the path of the program, and `vars` variables, each ending with NUL. -1 for an end
- * means /dev/null. It gets no other descriptor. Answers its number, or an errno below zero. */
+ * means /dev/null. It gets no other descriptor. Answers its number, or an errno below zero.
+ *
+ * "runner setup" gives the service the variable BLOOD_SOURCE_JOB_GROUP: the control group for jobs, in which the service
+ * itself is not. Then a shell goes there first and becomes the program, so no child is outside of it for a moment. What
+ * those start stays there: they do not get the variable. */
 int64_t bs_runner_spawn(const uint8_t *words, size_t len, uint64_t args, uint64_t vars, int32_t in, int32_t out, int32_t err) {
     if (!args || args > len || vars > len || !len || words[len - 1]) return -EINVAL;
-    char **list = calloc(args + vars + 2, sizeof *list);
+    static char into[] = "echo 0 > \"$0/cgroup.procs\" && exec \"$@\"", shell[] = "/bin/sh", flag[] = "-c";
+    char itself[32], *group = getenv("BLOOD_SOURCE_JOB_GROUP");
+    const size_t extra = group && *group ? 4 : 0;
+    char **list = calloc(extra + args + vars + 2, sizeof *list);
     if (!list) return -ENOMEM;
+    if (extra) list[0] = shell, list[1] = flag, list[2] = into, list[3] = group;
+    char **own = list + extra;
     size_t at = 0;
     for (uint64_t i = 0; i < args + vars; i++) {
         if (at >= len) {
             free(list);
             return -EINVAL;
         }
-        list[i < args ? i : i + 1] = (char *)(uintptr_t)(words + at);
+        own[i < args ? i : i + 1] = (char *)(uintptr_t)(words + at);
         at += strlen((const char *)words + at) + 1;
+    }
+    if (extra && !strcmp(own[0], "/proc/self/exe")) {
+        /* For the shell, that would be the shell. */
+        snprintf(itself, sizeof itself, "/proc/%d/exe", (int)getpid());
+        own[0] = itself;
     }
     /* Everything is opened that way already. This is for a descriptor that somebody forgot, and for the lock of a
      * job above all: a child that held it would make the job look alive. */
@@ -91,7 +106,7 @@ int64_t bs_runner_spawn(const uint8_t *words, size_t len, uint64_t args, uint64_
     if (!failed) failed = posix_spawnattr_setsigmask(&how, &none);
     if (!failed) failed = posix_spawnattr_setsigdefault(&how, &all);
     if (!failed) failed = posix_spawnattr_setflags(&how, POSIX_SPAWN_SETSID | POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF);
-    if (!failed) failed = posix_spawn(&pid, list[0], &actions, &how, list, list + args + 1);
+    if (!failed) failed = posix_spawn(&pid, list[0], &actions, &how, list, own + args + 1);
     posix_spawnattr_destroy(&how);
     posix_spawn_file_actions_destroy(&actions);
     free(list);

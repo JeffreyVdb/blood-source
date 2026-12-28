@@ -1,7 +1,7 @@
 /// What `actions/cache` keeps from one job to the next.
 ///
 /// The protocol is the first version of GitHub's, which that action uses with every server that is not GitHub. A process
-/// for each job answers it, `blood-source runner cache`, on a socket in the directory of the job. The container of the job
+/// for each job answers it, `blood-source runner cache`, on a socket in the workspace of the job. The container of the job
 /// passes a port of its own on to that. So no port of the machine is open to jobs, and this process knows which job asks.
 ///
 /// ```
@@ -38,7 +38,7 @@ pub fn Job.start_cache(mut j: Job) needs { Host } fails { Trouble } {
     let task = Task { secret: secret.clone(), repository: scope.repository.clone(), write: scope.write.clone(), read: scope.read.clone() }
     j.cache_pid = start_apart(own_words("cache", j.place, j.config_path), j.podman.env, std.json.encode<Task>(task))?
     let until = now_ms() + 20_000
-    while !(std.sys.Fs.exists("${j.place}/box/room/$SOCKET") ?? false) {
+    while !(std.sys.Fs.exists("${j.room}/box/room/$SOCKET") ?? false) {
         if now_ms() > until || is_over(j.cache_pid) { fail Trouble { what: "the process for them did not start" } }
         pause(20)
     }
@@ -245,11 +245,11 @@ pub fn serve_cache(c: Config, directory: str, input: str) needs {
 } fails { Trouble } {
     let task = std.json.decode<Task>(input) catch { _ => fail Trouble { what: "It was not said whose caches these are" } }
     if task.secret.len() < 20 || task.repository == "" { fail Trouble { what: "It was not said whose caches these are" } }
-    let home = Home { root: c.directory.clone() }
+    let home = Home.of(c)
     let place = "${home.caches()}/${hash_of(task.repository)}"
     make_dir(place, PRIVATE_DIRECTORY)?
     // The whole path can be longer than a socket may have.
-    let room = std.sys.Fs.open("$directory/box/room", .ReadNonBlock) catch { e => fail trouble_of("The directory of the job cannot be opened", e) }
+    let room = std.sys.Fs.open("${home.rooms()}/${std.path.file_name(directory) ?? ""}/box/room", .ReadNonBlock) catch { e => fail trouble_of("The directory of the job cannot be opened", e) }
     let made = try std.sys.Unix.listen_with_mode("/proc/self/fd/${room.borrow().raw_fd()}/$SOCKET", 128, OPEN_FILE)
     std.sys.Fs.close_quiet(move room)
     let socket = match move made { .Ok(fd) => fd, .Err(e) => fail trouble_of("The socket cannot be made", e) }

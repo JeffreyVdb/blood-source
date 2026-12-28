@@ -77,7 +77,7 @@ pub fn Job.new_mailbox(mut j: Job) -> Mailbox needs { Host } fails { Trouble } {
     let m = Mailbox {
         env: "env-${random_name(16)?}", output: "output-${random_name(16)?}", path: "path-${random_name(16)?}", state: "state-${random_name(16)?}", summary: "summary-${random_name(16)?}",
     }
-    for name in [m.env.clone(), m.output.clone(), m.path.clone(), m.state.clone(), m.summary.clone()] { write_new("${j.place}/box/files", name, [], OPEN_FILE)? }
+    for name in [m.env.clone(), m.output.clone(), m.path.clone(), m.state.clone(), m.summary.clone()] { write_new("${j.room}/box/files", name, [], OPEN_FILE)? }
     m
 }
 

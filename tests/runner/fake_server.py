@@ -313,7 +313,11 @@ class FakeServer:
         claim = said["claim"]
         end = time.monotonic() + min(said.get("wait", 0), 50)
         http = self.http
+        has_waited = False
         while True:
+            if claim in self.claims and has_waited:
+                # The same runner asked again meanwhile, after a restart, and has the job. Another token would take it away.
+                return 204, None
             if claim in self.claims:
                 job = self.claims[claim]
                 if job.starts:
@@ -330,6 +334,7 @@ class FakeServer:
             if left <= 0 or http is not self.http:
                 return 204, None
             self.lock.wait(min(left, 0.5))
+            has_waited = True
 
     def do_start(self, job, _):
         job.starts += 1

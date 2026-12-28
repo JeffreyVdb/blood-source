@@ -12,29 +12,38 @@
 ///     sent                  how many lines the server has
 ///     steps.json            the state of its steps
 ///     end.json              how it ended. From here on only the server has to hear of it
+///   images/                 when an image was fetched, and when it was used
+///   trash/                  directories on their way out
+/// <workspaces>/             the same directory, unless the settings name another: this is what jobs can fill
+///   rooms/<id>/
 ///     box/                  what containers see as /blood-source
 ///     work/                 what they see as /workspace
 ///   actions/                repositories of actions, see actions.blood
-///   images/                 when an image was fetched, and when it was used
 ///   caches/                 see caches.blood
 ///   trash/                  directories on their way out
 /// ```
 namespace bs.runner
 
-/// Where everything of a runner is.
-pub struct Home { pub root: str }
+/// Where everything of a runner is. `room` can be on a disk of its own: when jobs fill that, `root` still takes what they
+/// said and how they ended.
+pub struct Home { pub root: str, pub room: str }
+
+pub fn Home.of(c: Config) -> Home { Home { root: c.directory.clone(), room: if c.workspaces == "" { c.directory.clone() } else { c.workspaces.clone() } } }
+pub fn Home.rooms(h: Home) -> str { "${h.room}/rooms" }
+pub fn Home.room_of(h: Home, id: u64) -> str { "${h.room}/rooms/$id" }
 
 pub fn Home.jobs(h: Home) -> str { "${h.root}/jobs" }
 pub fn Home.job(h: Home, id: u64) -> str { "${h.root}/jobs/$id" }
 pub fn Home.claims(h: Home) -> str { "${h.root}/claims" }
-pub fn Home.actions(h: Home) -> str { "${h.root}/actions" }
+pub fn Home.actions(h: Home) -> str { "${h.room}/actions" }
 pub fn Home.images(h: Home) -> str { "${h.root}/images" }
-pub fn Home.caches(h: Home) -> str { "${h.root}/caches" }
+pub fn Home.caches(h: Home) -> str { "${h.room}/caches" }
 pub fn Home.trash(h: Home) -> str { "${h.root}/trash" }
+pub fn Home.room_trash(h: Home) -> str { "${h.room}/trash" }
 
 /// Makes what is missing.
 pub fn Home.prepare(h: Home) needs { Host } fails { Trouble } {
-    for dir in [h.root.clone(), h.jobs(), h.claims(), h.actions(), h.images(), h.caches(), h.trash()] { make_dir(dir, PRIVATE_DIRECTORY)? }
+    for dir in [h.root.clone(), h.room.clone(), h.rooms(), h.room_trash(), h.jobs(), h.claims(), h.actions(), h.images(), h.caches(), h.trash()] { make_dir(dir, PRIVATE_DIRECTORY)? }
 }
 
 /// The name of this runner in Podman. Made once.
@@ -142,7 +151,12 @@ pub fn read_sent(job: str) -> u64 needs { std.sys.Fs } {
 /// Removes the directory of a job, whoever its files belong to. The rename comes first: from then on there is no such
 /// job, and what a crash leaves goes at the next start.
 pub fn throw_away(h: Home, p: Podman, id: u64) needs { Host } fails { Trouble } {
-    let place = "${h.trash()}/$id-${random_name(8)?}"
+    let name = "$id-${random_name(8)?}"
+    // First what is large, so that nothing large is ever without a job.
+    if std.sys.Fs.exists(h.room_of(id)) ?? true {
+        std.sys.Fs.rename(h.room_of(id), "${h.room_trash()}/$name-room") catch { e => fail trouble_of("The workspace of the job cannot be moved away", e) }
+    }
+    let place = "${h.trash()}/$name"
     std.sys.Fs.rename(h.job(id), place) catch { e => fail trouble_of("The directory of the job cannot be moved away", e) }
     std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(h.jobs())) ?? ()
     empty_trash(h, p)
@@ -150,10 +164,15 @@ pub fn throw_away(h: Home, p: Podman, id: u64) needs { Host } fails { Trouble } 
 
 /// Deletes what is in the trash. Users in containers have other numbers outside, and only Podman can be all of them.
 pub fn empty_trash(h: Home, p: Podman) needs { Host } {
-    let left: Vec<std.sys.DirEntry> = std.sys.Fs.list(h.trash()) ?? []
+    empty_one(h.room_trash(), p)
+    if h.trash() != h.room_trash() { empty_one(h.trash(), p) }
+}
+
+priv fn empty_one(trash: str, p: Podman) needs { Host } {
+    let left: Vec<std.sys.DirEntry> = std.sys.Fs.list(trash) ?? []
     if left.is_empty() { return }
     let words: Vec<str> = ["unshare", "rm", "-rf", "--"]
-    for e in left { words.push("${h.trash()}/${e.name}") }
+    for e in left { words.push("$trash/${e.name}") }
     // What stays is tried again after the next job.
     let _ = p.call("The directories of old jobs cannot be deleted", words, 600_000) ?? ""
 }

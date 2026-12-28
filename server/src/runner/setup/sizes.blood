@@ -1,0 +1,105 @@
+/// How much of the machine jobs may use.
+namespace bs.runner.setup
+
+priv const GIB: u64 = 1_073_741_824
+
+/// What setup was asked for, and what it remembers in [[Names.mark]].
+@derive(std.Json, Eq, Show)
+pub struct Wanted {
+    /// Changes when the files of an installation have to be read differently.
+    pub version: i64 = 1,
+    /// Such as `https://git.example.com`. `""` until it is known.
+    pub server: str = "",
+    /// What the machine is called on the server.
+    pub title: str = "",
+    /// Bytes for the service with all jobs.
+    pub memory: u64 = 0,
+    /// Thousandths of a processor.
+    pub processors: u64 = 0,
+    pub jobs: u64 = 1,
+    /// The size of the disk in a file.
+    pub disk: u64 = 0,
+    /// Networks and addresses that jobs shall not reach, beside those that they never do.
+    pub refuse: Vec<str> = [],
+    /// Whether the server has a certificate by an authority of its own, which is in [[Names.ca]].
+    pub has_ca: bool = false,
+    /// Whether the last setup came to its end.
+    pub is_done: bool = false,
+    /// The SHA-256 of runner.toml as setup wrote it. If it is another one, somebody changed it, and it stays.
+    pub config_hash: str = "",
+    /// Who the server says that this is.
+    pub uuid: str = "",
+}
+
+/// What there is.
+@derive(Copy, Eq, Show)
+pub struct Room { pub memory: u64, pub processors: u64, pub free_disk: u64 }
+
+/// Half of the memory and of the processors, and a quarter of the free disk up to 60 GiB. As many jobs as have two
+/// processors and 4 GiB each.
+pub fn usual(room: Room) -> Wanted {
+    let memory = std.num.max(room.memory / 2, GIB)
+    let processors = std.num.max(room.processors * 500, 1000)
+    let jobs = usual_jobs(memory, processors)
+    // A whole number of MiB, which every file system can be.
+    Wanted { memory: memory / 1_048_576 * 1_048_576, processors, jobs, disk: std.num.min(60 * GIB, room.free_disk / 4) / 1_048_576 * 1_048_576 }
+}
+
+pub fn usual_jobs(memory: u64, processors: u64) -> u64 { std.num.clamp(std.num.min(memory / (4 * GIB), processors / 2000), 1u64, 16u64) }
+
+/// The disk for what jobs must not fill: up to 256 MiB of log for each job while the server is away, with room to spare. It is
+/// made once, so for a few jobs more than there are now.
+pub fn state_size(w: Wanted) -> u64 { 536_870_912 + std.num.clamp(w.jobs, 2u64, 8u64) * 536_870_912 }
+
+/// The least disk with which the usual image and a job fit.
+pub const LEAST_DISK: u64 = 2_147_483_648
+
+/// What is wrong with `w` on a machine with `room`.
+pub fn mistakes(w: Wanted, room: Room, is_new: bool) -> Vec<str> {
+    let out: Vec<str> = []
+    if w.memory < 536_870_912 { out.push("--memory has to be at least 512m.") }
+    if w.memory > room.memory { out.push("--memory is more than this machine has: ${size_text(room.memory)}.") }
+    if w.processors < 100 || w.processors > (room.processors.checked_mul(1000) ?? 0) { out.push("--cpus has to be from 0.1 to ${room.processors}.") }
+    if w.jobs < 1 || w.jobs > 64 { out.push("--jobs has to be from 1 to 64.") }
+    if is_new && w.disk < LEAST_DISK { out.push("The disk for jobs would have ${size_text(w.disk)}, and needs ${size_text(LEAST_DISK)} at least. Make room in /var/lib.") }
+    if is_new && w.disk > room.free_disk { out.push("--disk is more than what is free in /var/lib: ${size_text(room.free_disk)}.") }
+    for r in w.refuse { if bs.config.read_network(r) is .None { out.push("--refuse ${bs.system.quoted(r)} is no address and no network such as 203.0.113.0/24.") } }
+    out
+}
+
+/// Reads `512m`, `4g`, `1.5g` or a number of bytes.
+pub fn read_bytes(text: str) -> Option<u64> {
+    let low = std.text.ascii_lower_str(text.trim())
+    let factor: u64 = if low.ends_with("k") { 1024 } else if low.ends_with("m") { 1_048_576 } else if low.ends_with("g") { GIB } else if low.ends_with("t") { 1024 * GIB } else { 1 }
+    if factor > 1 { low = low[0..low.len() - 1].clone() }
+    let n = (try read_parts(low)?.checked_mul(factor)).ok()? / 1000
+    if n == 0 { .None } else { .Some(n) }
+}
+
+/// `2` or `1.5`, as thousandths.
+pub fn read_parts(text: str) -> Option<u64> {
+    let parts = text.split(".")
+    if parts.len() > 2 || parts[0] == "" { return .None }
+    let whole = (try number_of(parts[0])?.checked_mul(1000)).ok()?
+    if parts.len() == 1 { return .Some(whole) }
+    let rest = parts[1].clone()
+    if rest == "" || rest.len() > 3 { return .None }
+    while rest.len() < 3 { rest.push("0") }
+    (try whole.checked_add(number_of(rest)?)).ok()
+}
+
+/// `4 GiB`, `1.5 GiB` or `512 MiB`.
+pub fn size_text(bytes: u64) -> str {
+    let (unit, name) = if bytes >= GIB { (GIB, "GiB") } else { (1_048_576u64, "MiB") }
+    let tenths = bytes / unit * 10 + bytes % unit * 10 / unit
+    if tenths % 10 == 0 { "${tenths / 10} $name" } else { "${tenths / 10}.${tenths % 10} $name" }
+}
+
+/// Thousandths as `1.5` or `2`.
+pub fn parts_text(n: u64) -> str {
+    let part = "${n % 1000 + 1000}"
+    // slice: four digits.
+    let rest = part[1..4].clone()
+    while rest.ends_with("0") { rest = rest[0..rest.len() - 1].clone() }
+    if rest == "" { "${n / 1000}" } else { "${n / 1000}.$rest" }
+}

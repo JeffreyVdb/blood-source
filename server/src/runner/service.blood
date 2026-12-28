@@ -5,6 +5,8 @@ namespace bs.runner
 /// How long the server may keep a request for a job.
 priv const WAIT_S: u64 = 50
 priv const WAIT_MS: u32 = 75_000
+/// How often to look whether a server that does not answer has another address.
+priv const LOOK_UP_MS: u64 = 60_000
 /// How often room is made for images and actions.
 priv const TIDY_MS: u64 = 600_000
 
@@ -16,6 +18,8 @@ priv struct Desk {
     passing: std.sync.Atomic<u64>,
     /// 1 when no more jobs are to be taken.
     ends: std.sync.Atomic<u64>,
+    /// 1 while the server does not answer.
+    away: std.sync.Atomic<u64>,
 }
 
 /// A process that this one started.
@@ -25,20 +29,24 @@ priv struct Child { pid: i32, job: u64 }
 pub fn own_words(kind: str, what: str, config: str) -> Vec<str> { ["/proc/self/exe", "runner", kind.clone(), what.clone(), "--config", config.clone()] }
 
 /// Does the work of a runner until a signal ends it. `config` is the path of the file that `c` comes from.
-pub fn serve(c: Config, name: str, config: str) needs { Host, std.sys.Env, copenssl.Sys, std.tasks.Tasks, std.Log, std.sys.Signals, std.sys.Process } fails { Trouble } {
+pub fn serve(c: Config, name: str, config: str) needs {
+    Host, bs.runner.setup.Sys, std.sys.Env, copenssl.Sys, std.tasks.Tasks, std.Log, std.sys.Signals, std.sys.Process,
+} fails { Trouble } {
     let secret = std.sys.Fs.read_text(c.secret_file) catch { _ => fail Trouble { what: "The file with the secret, ${c.secret_file}, cannot be read" } }
     if secret.trim() == "" { fail Trouble { what: "The file with the secret, ${c.secret_file}, is empty" } }
-    let home = Home { root: c.directory.clone() }
+    let home = Home.of(c)
     home.prepare()?
-    make_dir("${home.root}/temporary", PRIVATE_DIRECTORY)?
+    make_dir("${home.room}/temporary", PRIVATE_DIRECTORY)?
     let held = take_lock("${home.root}/lock")? ?? fail Trouble { what: "Another runner works in ${home.root}" }
     let out = try with_home(c, name, config, home, secret.trim())
     Held.release(move held)
     match out { .Ok(_) => (), .Err(e) => fail e }
 }
 
-priv fn with_home(c: Config, name: str, config: str, home: Home, secret: str) needs { Host, std.sys.Env, copenssl.Sys, std.tasks.Tasks, std.Log, std.sys.Signals, std.sys.Process } fails { Trouble } {
-    let podman = Podman.new(c, home.identity()?, "${home.root}/temporary")
+priv fn with_home(c: Config, name: str, config: str, home: Home, secret: str) needs {
+    Host, bs.runner.setup.Sys, std.sys.Env, copenssl.Sys, std.tasks.Tasks, std.Log, std.sys.Signals, std.sys.Process,
+} fails { Trouble } {
+    let podman = Podman.new(c, home.identity()?, "${home.room}/temporary")
     let missing = podman.missing_limits()?
     if !missing.is_empty() {
         let what = "Podman cannot hold containers to their limits here: ${std.text.join(missing, ", ")}. docs/RUNNERS.md says how to delegate them"
@@ -52,13 +60,13 @@ priv fn with_home(c: Config, name: str, config: str, home: Home, secret: str) ne
     for what in podman.clean(.None, numbers_in(home.jobs())?) { std.Log.log(.Warn, "runner", "Something of an old job could not be removed", [.Str("why", what)]) }
     empty_trash(home, podman)
     let server = Server.new(c, secret)?
-    let desk = Desk { busy: std.sync.Atomic.new(numbers_in(home.jobs())?.len()), passing: std.sync.Atomic.new(0u64), ends: std.sync.Atomic.new(0u64) }
+    let desk = Desk { busy: std.sync.Atomic.new(numbers_in(home.jobs())?.len()), passing: std.sync.Atomic.new(0u64), ends: std.sync.Atomic.new(0u64), away: std.sync.Atomic.new(0u64) }
     let signals = std.sys.Signals.open([.Int, .Term]) catch { _ => fail Trouble { what: "Signals cannot be received" } }
     let children = std.sync.Shared.new_mutex<Vec<Child>>([])
     std.Log.log(.Info, "runner", "The runner is ready", [.Str("name", name), .Str("server", c.server), .Uint("slots", c.slots), .Uint("jobs", desk.busy.load(.SeqCst))])
     let out = scope {
         let asking = fork { ask_for_jobs(c, config, home, podman, server, desk, children) }
-        let out = try look_after(c, config, home, podman, desk, children, signals)
+        let out = try look_after(c, config, home, podman, desk, children, signals, std.sys.Env.var(GROUP_VARIABLE) ?? "")
         desk.ends.store(1, .SeqCst)
         // A request may still wait for its answer for a minute. Its number is on the disk, so the next start gets that job.
         let until = now_ms() + 5000
@@ -115,6 +123,7 @@ priv fn ask_for_jobs(
         if word != last_word {
             if word != "" { std.Log.log(.Warn, "runner", "No jobs at the moment", [.Str("why", word)]) } else { std.Log.log(.Info, "runner", "The server answers again", []) }
             last_word = word.clone()
+            desk.away.store(if word == "" { 0 } else { 1 }, .SeqCst)
         }
         if wait is .Some(ms) && word != "" { std.tasks.sleep(std.time.millis(patience.wait_ms(ms, 30_000).to_i64())) ?? () } else {
             patience.reset()
@@ -231,11 +240,21 @@ priv struct Tries { job: u64, count: u64, next_ms: u64 }
 /// Watches jobs until a signal comes. One without a process was cut short, and gets one that ends it.
 priv fn look_after(
     c: Config, config: str, home: Home, podman: Podman, desk: Desk, children: std.sync.Shared<std.sync.Mutex<Vec<Child>>>, signals: std.sys.SignalWatcher,
-) needs { Host, std.Log, std.sys.Signals } fails { Trouble } {
+    group: str,
+) needs { Host, bs.runner.setup.Sys, copenssl.Sys, std.Log, std.sys.Signals } fails { Trouble } {
     let tries: Vec<Tries> = []
     let tidy_at: u64 = 0
+    let known = if group == "" { [] } else { bs.runner.setup.server_places(c.server) }
+    let look_up_at = now_ms() + LOOK_UP_MS
     while true {
         if (std.sys.Signals.wait(signals, .Some(500_000_000)) ?? Option<std.sys.Signal>.None) is .Some(_) { return }
+        // The firewall of the machine may have been loaded again, which removes the rules of everybody else. Ending here makes
+        // systemd load them again. The same goes for a server that moved: the rules name its old address.
+        if group != "" && !bs.runner.setup.is_guarded(group) { fail Trouble { what: "The rules that keep jobs away from this machine are gone. Jobs are stopped until they are back" } }
+        if group != "" && now_ms() >= look_up_at {
+            look_up_at = now_ms() + LOOK_UP_MS
+            if desk.away.load(.SeqCst) == 1 && bs.runner.setup.server_places(c.server).any({ p => !known.contains(p) }) { fail Trouble { what: "The server has another address now" } }
+        }
         let jobs = numbers_in(home.jobs())?
         desk.busy.store(jobs.len(), .SeqCst)
         for id in jobs {

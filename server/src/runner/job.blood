@@ -60,6 +60,8 @@ pub linear struct Job {
     pub podman: Podman,
     /// Its directory on the machine.
     pub place: str,
+    /// Its large one, with everything that containers see. See [[Home]].
+    pub room: str,
     pub masks: Masks,
     pub spool: Spool,
     pub lines: Lines,

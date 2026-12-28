@@ -20,7 +20,7 @@ pub fn Job.filled(j: Job, text: str, s: workflow.Scope) -> str needs { Host } fa
 pub fn Job.files_root(j: Job) -> str {
     let w = workspace_of(j.given)
     // slice: behind the directory that it begins with.
-    "${j.place}/work${w[IN_WORK.len()..w.len()]}"
+    "${j.room}/work${w[IN_WORK.len()..w.len()]}"
 }
 
 /// How a step is called if it does not say.
@@ -142,7 +142,7 @@ priv fn Job.run_script(mut j: Job, signs: Signs, s: workflow.Step, f: Frame, sco
     }
     j.say("##[endgroup]")?
     if ending == "ps1" { script = "$$ErrorActionPreference = 'stop'\n$script\nif ((Test-Path -LiteralPath variable:\\LASTEXITCODE)) { exit $$LASTEXITCODE }\n" }
-    write_new("${j.place}/box/files", name, script, PROGRAM_FILE)?
+    write_new("${j.room}/box/files", name, script, PROGRAM_FILE)?
     let argv = [w.replace("{0}", "$IN_FILES/$name") for w in words]
     j.launch(signs, j.container.clone(), argv, f, Variables.new(), directory_of(workspace_of(j.given), j.filled(directory, scope)?.trim()), "", false)?
 }
@@ -204,7 +204,7 @@ priv fn Job.read_mailbox(mut j: Job, m: Mailbox, key: str) -> (bool, Vec<(str, s
         all.push((key.clone(), kept.all.clone()))
         j.states = all
     }
-    let box = "${j.place}/box/files"
+    let box = "${j.room}/box/files"
     let paths = read_paths(read_below(box, m.path, MOST_FILE, false) catch {
         e => {
             j.complain("GITHUB_PATH cannot be used: ${e.what}")?
@@ -231,7 +231,7 @@ priv fn Job.read_mailbox(mut j: Job, m: Mailbox, key: str) -> (bool, Vec<(str, s
 }
 
 priv fn Job.read_letter(mut j: Job, name: str, what: str, mut is_fine: bool) -> Vec<(str, str)> needs { Host } fails { Trouble } {
-    let text = read_below("${j.place}/box/files", name, MOST_FILE, false) catch {
+    let text = read_below("${j.room}/box/files", name, MOST_FILE, false) catch {
         e => {
             j.complain("$what cannot be used: ${e.what}")?
             is_fine = false
@@ -270,7 +270,7 @@ priv fn Job.site_of(mut j: Job, signs: Signs, uses: str) -> Place needs { Host }
         .Here { path } => Place { root: j.files_root(), path: path.clone(), inside: joined(workspace_of(j.given), path), name: "", ref: "" },
         .Remote { .. } => {
             let a = j.fetch_action(signs, uses)?
-            Place { root: "${j.place}/box/actions/${a.place}", path: a.path.clone(), inside: joined("$IN_ACTIONS/${a.place}", a.path), name: a.name, ref: a.ref }
+            Place { root: "${j.room}/box/actions/${a.place}", path: a.path.clone(), inside: joined("$IN_ACTIONS/${a.place}", a.path), name: a.name, ref: a.ref }
         },
         .Image { .. } => fail Trouble { what: "$uses has no files." },
     }

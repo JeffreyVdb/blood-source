@@ -10,7 +10,7 @@ pub fn order_of(claim: str, given: str) -> str { std.json.encode<Order>(Order { 
 
 /// Does a job, or ends one that was begun and whose process is gone. `input` is an [[order_of]], or nothing.
 pub fn do_job(c: Config, config_path: str, name: str, directory: str, input: str) needs { Host, std.sys.Env, copenssl.Sys, std.tasks.Tasks, std.Log } fails { Trouble } {
-    let home = Home { root: c.directory.clone() }
+    let home = Home.of(c)
     let number: Option<u64> = try std.num.parse_u64(std.path.file_name(directory) ?? "")
     let id = number ?? fail Trouble { what: "$directory is not the directory of a job" }
     let place = home.job(id)
@@ -23,8 +23,7 @@ pub fn do_job(c: Config, config_path: str, name: str, directory: str, input: str
 }
 
 priv fn with_lock(c: Config, config_path: str, name: str, home: Home, id: u64, place: str, input: str) needs { Host, std.sys.Env, copenssl.Sys, std.tasks.Tasks, std.Log } fails { Trouble } {
-    make_dir("$place/temporary", PRIVATE_DIRECTORY)?
-    let podman = Podman.new(c, home.identity()?, "$place/temporary")
+    let podman = Podman.new(c, home.identity()?, "${home.room_of(id)}/temporary")
     let old: Option<Begun> = read_json<Begun>("$place/job.json")
     if old is .Some(b) {
         // It was begun. Whatever stands in the input, it is not begun again.
@@ -39,7 +38,7 @@ priv fn with_lock(c: Config, config_path: str, name: str, home: Home, id: u64, p
     let order = std.json.decode<Order>(input) catch { _ => fail Trouble { what: "The job was not passed on whole." } }
     let given = read_given(order.given)?
     if given.id != id { fail Trouble { what: "The job was passed on into the wrong directory." } }
-    make_dir("$place/lines", PRIVATE_DIRECTORY)?
+    for dir in [home.room_of(id), "${home.room_of(id)}/temporary", "$place/lines"] { make_dir(dir, PRIVATE_DIRECTORY)? }
     // From here on it counts as begun, whatever happens to this machine.
     write_durable("$place/job.json", std.json.encode<Begun>(Begun { id, claim: order.claim.clone(), token: given.token.clone(), name: given.name.clone(), begun_at: time_ms() }))?
     std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(home.jobs())) ?? ()
@@ -126,7 +125,8 @@ priv fn work(
     let is_debug = text_in(given.contexts[1].1, "ACTIONS_STEP_DEBUG") == "true" || value_in(given.secrets, "ACTIONS_STEP_DEBUG") == "true"
     let spool = Spool.open("$place/lines", 0)?
     let j = Job {
-        given: given.copy_of(), config: c.copy_of(), home: Home { root: home.root.clone() }, podman: podman.copy_of(), place: place.clone(), masks, spool, lines: Lines.new(), reader: Reader.new(),
+        given: given.copy_of(), config: c.copy_of(), home: Home { root: home.root.clone(), room: home.room.clone() }, podman: podman.copy_of(),
+        place: place.clone(), room: home.room_of(given.id), masks, spool, lines: Lines.new(), reader: Reader.new(),
         reports: [new_report(0, "Set up job")], notes: [], now: 0, log_left: c.bounds.log, is_debug, runner_name: name.clone(), architecture: architecture(), shell_for_all: "", directory_for_all: "",
         env: Variables.new(), added: Variables.new(), paths: [], container_env: Variables.new(), container: podman.name(id, "job"), address: "", network: podman.name(id, "net"),
         companions: [], has_bash: false, node: [], later: [], fetched: [], built: [], states: [], summary: "", cache_url: "", cache_far_url: "",

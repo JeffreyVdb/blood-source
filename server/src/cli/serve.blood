@@ -304,10 +304,18 @@ priv fn serve_all(
         let reader = fork { refer_until_halted(db, bs.store.Layout.new(config.data), config.public_url ?? "") }
         let merging = fork { merge_until_halted(db) }
         let starting = fork { start_until_halted(db, bs.store.Layout.new(config.data), setup) }
+        let searches = httpd.Stopper.new()
+        defer searches.release()
+        let desk = bs.tailnet.hand_over(searches)
+        let found = bs.tailnet.Which { name: ssh_host(config), url: (config.public_url ?? "").clone(), version: bs.build_info.VERSION }
+        let finding = fork {
+            provide { bs.tailnet.Tailscale.Named(config.runners.tailscale), bs.web.runner.FromTailnet(db, bs.store.Layout.new(config.data)) } { bs.tailnet.answer_searches(config.runners.discovery, found, desk) }
+        }
         let keepers = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
         for i in 0..bs.tasks.threads(bs.tasks.known_kinds()) { keepers.push_linear(fork { keep_until_halted(i, db, bs.store.Layout.new(config.data), setup, rules_of(config), started) }) }
         let served = provide { bs.hooks.Payloads.On(db, bs.store.Layout.new(config.data), setup), bs.web.Site(db, setup) } { try httpd.serve(move listener, stopper, limits) }
         stopper.stop()
+        searches.stop()
         stop.cancel()
         // It can go on where it was at the next start, so nobody waits for it.
         bs.vcs.Engine.halt()
@@ -325,6 +333,8 @@ priv fn serve_all(
         std.tasks.Task.join_ok(move merging)
         std.tasks.Task.join_ok(move hooks)
         std.tasks.Task.join_ok(move starting)
+        std.tasks.Task.join_ok(move finding)
+        bs.tailnet.drop_desk(move desk)
         for t in move keepers { std.tasks.Task.join_ok(move t) }
         served
     }
@@ -465,11 +475,15 @@ priv fn start_until_halted(db: bs.store.Handle, l: bs.store.Layout, setup: bs.we
 
 /// The socket for sshd, if there is to be one. Before the store, as the port, so that a mistake in the
 /// settings does not update the database.
+/// One that waits for an address, and and the five of its web server.
+priv const DISCOVERY_THREADS: u64 = 6
+
 priv fn open_ssh(config: bs.config.Config, http_threads: u64) -> Vec<bs.link.Door> needs { Machine } fails { Problem } {
     let doors = Vec.new_linear<bs.link.Door>()
     // For maintenance, for counting commits, for webhooks, for reading what commits speak of, for listening for merge
     // requests, for starting workflows, and those that do tasks.
     let need = http_threads + bs.link.threads(config.ssh.sessions, config.ssh.socket is .Some(_)) + 6 + bs.tasks.threads(bs.tasks.known_kinds())
+        + if config.runners.discovery is .Off { 0 } else { DISCOVERY_THREADS }
     let most = std.tasks.Tasks.carrier_limit()
     if need > most {
         close_doors(move doors)

@@ -364,6 +364,7 @@ priv fn decisions() -> Vec<(str, u16, u16)> {
         // For machines, which show a secret of their own. Asking to join is for everybody, and this body has no hash.
         ("POST /api/blood-source/v1/runner/join", 422, 422),
         ("GET /api/blood-source/v1/runner/self", 401, 401),
+        ("POST /api/blood-source/v1/runner/leave", 401, 401),
         ("POST /api/blood-source/v1/runner/claim", 401, 401),
         ("POST /api/blood-source/v1/runner/jobs/{id}/start", 401, 401),
         ("POST /api/blood-source/v1/runner/jobs/{id}/steps", 401, 401),

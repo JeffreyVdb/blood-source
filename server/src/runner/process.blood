@@ -21,6 +21,9 @@ pub shareable extern service Sys {
 /// threads cannot share them.
 pub bundle Host = { Sys, std.sys.Clock, std.sys.Fs, std.sys.Poll, std.sys.Random }
 
+/// `runner setup` gives this to the service: the control group for jobs. See bs_runner_spawn in native.c.
+pub const GROUP_VARIABLE: str = "BLOOD_SOURCE_JOB_GROUP"
+
 pub const INTERRUPT: i32 = 2
 pub const KILL: i32 = 9
 pub const TERMINATE: i32 = 15

@@ -16,7 +16,7 @@ pub fn architecture() -> str needs { Sys } {
 
 /// Makes what the containers see of the runner, before the first one starts.
 pub fn Job.make_box(mut j: Job, workspace: str) needs { Host } fails { Trouble } {
-    let box = "${j.place}/box"
+    let box = "${j.room}/box"
     make_dir(box, PROGRAM_FILE)?
     for (name, mode) in [("files", OPEN_DIRECTORY), ("temp", OPEN_DIRECTORY), ("actions", OPEN_DIRECTORY), ("room", PROGRAM_FILE), ("node", PROGRAM_FILE)] { make_dir("$box/$name", mode)? }
     let whole = std.bytes.Bytes.new()
@@ -30,8 +30,8 @@ pub fn Job.make_box(mut j: Job, workspace: str) needs { Host } fails { Trouble }
     write_new(box, "helper", whole, PROGRAM_FILE)?
     let event = j.given.contexts[0].1.get("event") ?? workflow.Value.Map([])
     write_new(box, "room/event.json", workflow.to_json(event), READABLE_FILE)?
-    make_dir("${j.place}/work", OPEN_DIRECTORY)?
-    let at = "${j.place}/work"
+    make_dir("${j.room}/work", OPEN_DIRECTORY)?
+    let at = "${j.room}/work"
     // slice: behind the directory that it begins with.
     for part in workspace[IN_WORK.len() + 1..workspace.len()].clone().split("/") {
         at = "$at/$part"
@@ -41,8 +41,8 @@ pub fn Job.make_box(mut j: Job, workspace: str) needs { Host } fails { Trouble }
 
 /// What every container of the job sees of the machine.
 pub fn Job.mounts(j: Job) -> Vec<str> {
-    let box = "${j.place}/box"
-    ["--volume=$box:$IN_RUNNER:ro,z", "--volume=$box/files:$IN_FILES:rw,z", "--volume=$box/temp:$IN_TEMP:rw,z", "--volume=$box/actions:$IN_ACTIONS:rw,z", "--volume=${j.place}/work:$IN_WORK:rw,z"]
+    let box = "${j.room}/box"
+    ["--volume=$box:$IN_RUNNER:ro,z", "--volume=$box/files:$IN_FILES:rw,z", "--volume=$box/temp:$IN_TEMP:rw,z", "--volume=$box/actions:$IN_ACTIONS:rw,z", "--volume=${j.room}/work:$IN_WORK:rw,z"]
 }
 
 /// Makes the volumes that containers name, and answers the arguments that mount them. The same name is the same volume in

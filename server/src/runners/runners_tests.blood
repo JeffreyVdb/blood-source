@@ -193,6 +193,27 @@ test "that a runner called is written once a minute" {
     }
 }
 
+test "a machine takes itself away, whatever it was" {
+    provide { bs.fixtures.Live, bs.fixtures.NoLogs, csqlite.Open("", .{ access: .Memory }), Runners.Live } {
+        bs.fixtures.prepare()?
+        let ada = bs.fixtures.person("ada")?
+        let repository = bs.fixtures.repository(ada, "home", true)?
+        let made = Runners.make(bs.fixtures.signed_in(ada)?, .Repository(repository), "box", "")?
+        let (id, _) = bs.fixtures.job(repository, true, "null")?
+        let _ = bs.db.run(sql"UPDATE jobs SET runner_id = ${made.id} WHERE id = $id")?
+        let (waits, wish) = machine("shed", "203.0.113.1", .None)
+        let _ = Runners.join(wish)?
+        for secret in [made.secret.clone(), waits] {
+            let .Some(r) = Runners.find(secret)? else { fail sql.Error.NotFound }
+            Runners.leave(r)?
+            assert Runners.find(secret)? is .None
+            // An answer that was lost: nothing is left to say again.
+            Runners.leave(r)?
+        }
+        assert bs.db.number(sql"SELECT count(*) FROM jobs WHERE id = $id AND reason = 'lost'")? == 1
+    }
+}
+
 test "the jobs of a runner that is removed are lost" {
     provide { bs.fixtures.Live, bs.fixtures.NoLogs, csqlite.Open("", .{ access: .Memory }), Runners.Live } {
         bs.fixtures.prepare()?

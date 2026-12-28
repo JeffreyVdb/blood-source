@@ -15,7 +15,7 @@ pub fn routes() -> Vec<bs.web.Route> {
         bs.web.Route { method: .Get, path: "$all/artifacts/{artifact_id}", id: GET },
         bs.web.Route { method: .Delete, path: "$all/artifacts/{artifact_id}", id: DELETE },
         bs.web.Route { method: .Get, path: "$all/artifacts/{artifact_id}/zip", id: ZIP },
-        bs.web.Route { method: .Get, path: "$all/runs/{run_id}/artifacts", id: OF_RUN },
+        bs.web.Route { method: .Get, path: "$all/runs/{run}/artifacts", id: OF_RUN },
         bs.web.Route { method: .Get, path: "/{owner}/{repo}/actions/runs/{number}/artifacts/{artifact}", id: BY_NAME },
     ]
 }
@@ -24,7 +24,7 @@ pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { h
     let at = bs.web.repository_at(call, if id == DELETE { .WriteRepository } else { .ReadRepository })?
     match id {
         LIST => list(mut call, at, .None)?,
-        OF_RUN => list(mut call, at, .Some(bs.web.number(call, "run_id")?))?,
+        OF_RUN => list(mut call, at, .Some(bs.web.number(call, "run")?))?,
         GET => bs.web.reply_json(mut call, 200, describe(call, at, one(call, at)?))?,
         DELETE => {
             from_artifacts(try bs.artifacts.Artifacts.delete(at.who, at.it.id, bs.web.number(call, "artifact_id")?))?

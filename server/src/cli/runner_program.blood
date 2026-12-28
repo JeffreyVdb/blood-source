@@ -1,26 +1,9 @@
+/// `blood-source runner run` and the processes that it starts. The work is in `bs.runner`.
 namespace bs.cli
-
-@derive(cli.Command)
-pub enum RunnerArguments {
-    @cli.Command(help: r#"Ask the server for jobs, and do them
-
-It goes on until SIGTERM. Jobs that run then go on, and the next start finds them."#)
-    Run {},
-    @cli.Command(help: "Do one job. \"runner run\" starts this, and nobody types it")
-    Job {
-        @cli.Command(positional: true, value_name: "DIRECTORY", help: "The directory of the job")
-        directory: str,
-    },
-    @cli.Command(help: "Answer for the caches of one job. \"runner job\" starts this, and nobody types it")
-    Cache {
-        @cli.Command(positional: true, value_name: "DIRECTORY", help: "The directory of the job")
-        directory: str,
-    },
-}
 
 priv const RUNNER_FILE: str = "/etc/blood-source/runner.toml"
 
-priv fn runner(globals: Globals, a: RunnerArguments) -> Exit needs { Machine } fails { Problem } {
+priv fn run_runner(globals: Globals, a: RunnerArguments) -> Exit needs { Machine } fails { Problem } {
     let path = globals.config ?? RUNNER_FILE
     // The processes of jobs run elsewhere.
     if !path.starts_with("/") { path = "${std.sys.Env.var("PWD") ?? ""}/$path" }
@@ -33,6 +16,7 @@ priv fn runner(globals: Globals, a: RunnerArguments) -> Exit needs { Machine } f
         .Run {} => try bs.runner.serve(c, name, path),
         .Job { directory } => try bs.runner.do_job(c, path, name, directory, input_of_this()?),
         .Cache { directory } => try bs.runner.serve_cache(c, directory, input_of_this()?),
+        _ => return .Misused,
     }
     if done is .Err(e) { fail Problem { what: e.what.clone(), next: "docs/RUNNERS.md explains how a runner is set up." } }
     .Fine
