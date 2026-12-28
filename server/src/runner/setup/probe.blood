@@ -4,24 +4,26 @@ namespace bs.runner.setup
 /// How many answers there are.
 priv const PROBES: u64 = 5
 
-pub fn probe(t: Task) -> Vec<Check> needs { Host } {
-    let answers: Vec<str> = match answering(t.places) {
-        .Some(open) => ["${p.replace("@", " port ")} answers." for p in open],
-        .None => ["The ${t.places.len()} places could not be tried."],
-    }
+@derive(std.Json)
+pub struct Probed { pub checks: Vec<Check>, pub notes: Vec<str> }
+
+pub fn probe(t: Task) -> Probed needs { Host } {
+    let notes: Vec<str> = []
+    let network = network_check(t.places, mut notes)
     for o in t.own { let _ = Sys.send(c_text(o), t.port, std.bytes.of_str("${t.sign} $o")) }
     let paths = [p.clone() for p in t.paths if is_private_there(p)]
     let ids = foreign_ids(text_of("/proc/self/uid_map"), t)
     let born = Sys.breed(t.processes)
     // Last, because the kernel may choose this process instead of its child. Then there is no answer, which is bad too.
     let ate = Sys.eat(t.memory)
-    [
-        one("private network", answers, "None of ${t.places.len()} places on this machine and in private networks answers."),
+    let checks: Vec<Check> = [
+        network,
         one("private files", ["$p is there." for p in paths], "Nothing of the machine is there."),
         one("root", ids, "Root in a container is an ordinary account of this machine."),
         one("processes", if born >= t.processes { ["It could start $born processes."] } else { [] }, "The limit of processes holds."),
         one("memory", if ate != 0 { ["It could use ${size_text(t.memory)}."] } else { [] }, "The limit of memory holds."),
     ]
+    Probed { checks, notes }
 }
 
 priv fn one(name: str, bad: Vec<str>, good: str) -> Check { Check { name: name.clone(), good: bad.is_empty(), what: if bad.is_empty() { good.clone() } else { several(bad) } } }
@@ -34,15 +36,41 @@ priv fn several(all: Vec<str>) -> str {
 
 /// Which of these places, `address@port`, take a connection. `None` if they could not all be tried.
 pub fn answering(places: Vec<str>) -> Option<Vec<str>> needs { Sys } {
+    let out = answers(places, 0)?
+    .Some([places[i].clone() for i in 0..places.len() if out.byte(i) != 0])
+}
+
+/// A connection that closed without sending anything might have ended at the container network. Check once more
+/// whether it opens. The two rounds each have a single deadline for all places.
+priv fn network_check(places: Vec<str>, mut notes: Vec<str>) -> Check needs { Sys } {
+    let incomplete = Check { name: "private network", good: false, what: "The ${places.len()} places could not all be tried." }
+    let out = answers(places, 250) ?? return incomplete
+    let closed = [places[i].clone() for i in 0..places.len() if out.byte(i) == 3]
+    let again: Vec<str> = if closed.is_empty() { [] } else { answering(closed) ?? return incomplete }
+    let bad: Vec<str> = []
+    for i in 0..places.len() {
+        let place = places[i].replace("@", " port ")
+        match out.byte(i) {
+            0 => (),
+            1 => bad.push("$place stayed open."),
+            2 => bad.push("$place sent a byte."),
+            3 => if again.contains(places[i]) { bad.push("$place opened twice.") } else { notes.push("$place closed without a byte and did not open again.") },
+            _ => return incomplete,
+        }
+    }
+    one("private network", bad, "No service answered at the ${places.len()} places tried.")
+}
+
+priv fn answers(places: Vec<str>, observe_ms: u32) -> Option<std.bytes.Bytes> needs { Sys } {
     let all = std.bytes.Bytes.new()
     for p in places {
         all.push_str(p)
         all.push_byte(0)
     }
     let out = std.bytes.Bytes.zeroed(places.len())
-    let tried = Sys.answers(all.view_of(), 3000, mut out.slice_mut(0, places.len()))
+    let tried = Sys.answers(all.view_of(), 3000, observe_ms, mut out.slice_mut(0, places.len()))
     if tried < 0 || tried.to_u64() != places.len() { return .None }
-    .Some([places[i].clone() for i in 0..places.len() if out.byte(i) != 0])
+    .Some(out)
 }
 
 /// A container has directories of its own with these names. They are private only if something is in them.
