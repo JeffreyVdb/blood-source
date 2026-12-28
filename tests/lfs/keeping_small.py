@@ -547,17 +547,26 @@ exec git "$@"
         until(seen.exists, 60)
         self.pass_days(-0.5)
         wait.unlink()
-        problem = until(lambda: (found := w.query("SELECT problem, ended_at FROM lfs_removals WHERE problem IS NOT NULL OR ended_at IS NOT NULL")) and found[0], 60)
-        self.assertEqual(problem[1], None)
-        self.assertIn("the clock went back", problem[0])
+
+        def result():
+            return until(lambda: (r := self.own(w, "GET", "")["removal"]) and not r["looking"] and r, 60)
+
+        failed = result()
+        self.assertEqual((failed["failed"], failed["clock_ahead"], failed["ended_at"], failed["count"]), (True, True, None, 0))
         self.assertEqual(self.marks(w), {sha(old)})
+        # A later mark now looks older than the request. Even after a restart and a retry of the task,
+        # only a new request can take either file.
+        w.contents("bob/tool", "b", b"b\n")
+        w.run_task()
+        self.assertEqual(self.marks(w), {sha(old), sha(new)})
+        [(task,)] = w.query("SELECT id FROM tasks WHERE kind = 'unused-files' AND state = 'failed'")
+        w.server.kill()
         self.pass_days(1)
-        # It tries again by itself, and takes what had a mark when somebody asked. Asking once more here could come after that, and then the
-        # new one has a mark as well. The daily look only wakes the thread that does both.
-        w.start_task("large-files")
-        until(lambda: w.query("SELECT ended_at FROM lfs_removals")[0][0], 90, lambda: w.query("SELECT * FROM lfs_removals"))
-        until(lambda: self.marks(w), 60)
-        self.assertEqual(w.query("SELECT sha256, unused_since IS NULL FROM lfs_files"), [(sha(new), 0)])
+        w.start(BS_TEST_CLOCK=str(self.clock))
+        w.ask_site("POST", f"api/blood-source/v1/admin/tasks/{task}/run")
+        self.assertEqual(result(), failed)
+        self.assertEqual(self.marks(w), {sha(old), sha(new)})
+        self.assertEqual(self.remove(w), (2, len(old) + len(new)))
 
     def test_a_clock_that_is_back_for_a_part_of_a_look(self):
         """It is right again when the look ends. Marks then begin no earlier than without that, and nothing goes before its time."""
