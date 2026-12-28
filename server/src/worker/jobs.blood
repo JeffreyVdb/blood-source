@@ -76,7 +76,7 @@ priv fn this_boot() -> str needs { std.sys.Fs } {
 pub fn is_from_now(j: Job) -> bool needs { std.sys.Fs } { j.boot == this_boot() }
 
 /// Whether a directory in `work` is one that is being made or deleted.
-priv fn is_halfway(name: str) -> bool { name.ends_with(NEW) || name.ends_with(GONE) }
+pub fn is_halfway(name: str) -> bool { name.ends_with(NEW) || name.ends_with(GONE) }
 priv const NEW: str = ".new"
 priv const GONE: str = ".gone"
 

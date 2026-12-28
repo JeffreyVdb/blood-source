@@ -11864,6 +11864,56 @@ msgctxt "background-work.begins"
 msgid "It begins as soon as it is its turn."
 msgstr ""
 
+#. Heading at the end of the page about background work: the process that does what takes long.
+msgctxt "background-work.worker"
+msgid "Worker"
+msgstr ""
+
+#. Below the heading background-work.worker.
+msgctxt "background-work.workerAbout"
+msgid "A process of its own that packs repositories. As a service of its own, it goes on when the server restarts."
+msgstr ""
+
+#. State of the worker, with an icon: it is doing something now.
+msgctxt "background-work.workerWorks"
+msgid "Working"
+msgstr ""
+
+#. State of the worker, with an icon: it is there and has nothing to do.
+msgctxt "background-work.workerReady"
+msgid "Ready"
+msgstr ""
+
+#. State of the worker, with an icon: there is none now.
+msgctxt "background-work.workerAway"
+msgid "Not running"
+msgstr ""
+
+#. After background-work.workerWorks. <repository/> is such as “ada/engine”, as a link, <time/> is such as “3 minutes ago”.
+msgctxt "background-work.workerPacks"
+msgid "Packs <repository/>, started <time/>"
+msgstr ""
+
+#. After background-work.workerWorks, when it cannot be said what it does. <time/> is such as “3 minutes ago”.
+msgctxt "background-work.workerBusy"
+msgid "Started <time/>"
+msgstr ""
+
+#. Whose worker it is.
+msgctxt "background-work.workerService"
+msgid "It is a service of its own."
+msgstr ""
+
+#. Whose worker it is. There is no service for it, so the server has started one.
+msgctxt "background-work.workerServer"
+msgid "The server started it, because there is no service for it."
+msgstr ""
+
+#. There is no worker now, which is usual without a service for it.
+msgctxt "background-work.workerNone"
+msgid "The server starts one when there is work."
+msgstr ""
+
 #. Heading above the list of what the server does again and again.
 msgctxt "background-work.repeats"
 msgid "Scheduled tasks"

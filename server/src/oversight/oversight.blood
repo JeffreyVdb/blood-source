@@ -58,6 +58,10 @@ pub struct Place {
     pub number: Option<i64>,
 }
 
+/// A repository by its name.
+@derive(sql.Row, Eq, Show, std.Json)
+pub struct Named { pub owner: str, pub name: str }
+
 pub const MOST_TROUBLES: u64 = 20
 
 pub service Oversight {
@@ -66,6 +70,8 @@ pub service Oversight {
     /// Where these tasks belong, for administrators. Those that belong to no repository, or to one that is
     /// deleted, are left out.
     fn places(who: bs.access.Subject, tasks: [i64]) -> Vec<Place> fails { bs.accounts.Problem };
+    /// What a repository is called, for administrators. `None` if it was purged, or is deleted.
+    fn named(who: bs.access.Subject, repository: i64) -> Option<Named> fails { bs.accounts.Problem };
     /// For whoever administers the repository. The caller has found it for them, so this asks only for the
     /// number. `None` if nothing was done yet.
     fn upkeep(repository: i64) -> Option<Upkeep> fails { bs.accounts.Problem };
@@ -79,6 +85,10 @@ pub layer Oversight.Live: Oversight needs { sql.Db } {
     fn places(who: bs.access.Subject, tasks: [i64]) -> Vec<Place> fails { bs.accounts.Problem } {
         bs.accounts.require(who, .AdminSite, .Site)?
         find_places(tasks)?
+    }
+    fn named(who: bs.access.Subject, repository: i64) -> Option<Named> fails { bs.accounts.Problem } {
+        bs.accounts.require(who, .AdminSite, .Site)?
+        bs.db.first<Named>(sql"SELECT a.name AS owner, r.name FROM repositories r JOIN accounts a ON a.id = r.owner_id WHERE r.id = $repository AND r.deleted_at IS NULL")?
     }
     fn upkeep(repository: i64) -> Option<Upkeep> fails { bs.accounts.Problem } {
         bs.db.first<Upkeep>(sql"SELECT last_repack_at, last_full_at, last_error_at FROM maintenance WHERE repository_id = $repository")?

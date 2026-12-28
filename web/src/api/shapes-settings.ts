@@ -300,6 +300,22 @@ export interface TasksData extends Listed {
   places: TaskPlace[];
   /** Of all tasks, whatever `state` says. */
   counts: Record<TaskState, number>;
+  worker: Worker;
+}
+
+/** The process that does what takes long, such as packing. */
+export interface Worker {
+  /** A service of its own, started by the server, or not there. */
+  whose: 'service' | 'server' | 'none';
+  version: string | null;
+  since: string | null;
+  doing: {
+    kind: string;
+    since: string;
+    /** `null` if it was deleted meanwhile. */
+    repository: { owner: string; name: string } | null;
+  } | null;
+  waiting: number;
 }
 
 export interface ServerData extends OfSite {

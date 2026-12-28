@@ -44,7 +44,15 @@ pub struct TasksRunArguments {
 
 /// For scripts. Times are texts, as in the API.
 @derive(std.Json)
-priv struct TasksAnswer { schedules: Vec<ScheduleLine>, tasks: Vec<TaskLine>, total: i64 }
+priv struct TasksAnswer { schedules: Vec<ScheduleLine>, tasks: Vec<TaskLine>, total: i64, worker: WorkerLine }
+
+/// The process that does what takes long. `whose` is `service`, `server` or `none`.
+@derive(std.Json)
+priv struct WorkerLine { whose: str, version: Option<str>, since: Option<str>, doing: Option<DoingLine>, waiting: u64 }
+
+/// `repository` is its number.
+@derive(std.Json)
+priv struct DoingLine { kind: str, repository: i64, since: str }
 
 @derive(std.Json)
 priv struct ScheduleLine {
@@ -73,6 +81,24 @@ priv fn task_line(t: bs.tasks.TaskState) -> TaskLine {
     }
 }
 
+priv fn worker_line(w: bs.worker.Workshop) -> WorkerLine {
+    let doing: Option<DoingLine> = if w.doing is .Some(d) { .Some(DoingLine { kind: d.kind.clone(), repository: d.repository, since: bs.web.time_text(d.since) }) } else { .None }
+    WorkerLine { whose: w.whose.word(), version: w.version.clone(), since: moment(w.since), doing, waiting: w.waiting }
+}
+
+/// Such as "Worker: a service of its own, 0.1.0. It does pack for repository 7 since ...".
+priv fn worker_words(w: WorkerLine) -> str {
+    let version = if w.version is .Some(v) { ", version ${bs.system.without_hazards(v)}" } else { "" }
+    let who = match w.whose {
+        "service" => "a service of its own$version",
+        "server" => "started by the server$version",
+        _ => "none now. The server starts one when there is work",
+    }
+    let what = if w.doing is .Some(d) { " Doing now: ${d.kind} for repository ${d.repository}, since ${d.since}." } else { "" }
+    let rest = if w.waiting > 0 { " Waiting: ${w.waiting}." } else { "" }
+    "Worker: $who.$what$rest"
+}
+
 priv fn moment(ms: Option<i64>) -> Option<str> { bs.web.time_or_none(ms) }
 priv fn unless_empty(text: str) -> Option<str> { if text == "" { .None } else { .Some(text.clone()) } }
 
@@ -89,6 +115,7 @@ impl Answer for TasksAnswer {
             }
             out.push("${columns(rows)}\n")
         }
+        out.push("\n${worker_words(a.worker)}\n")
         if a.tasks.is_empty() {
             out.push("\nNo tasks to show.")
             return out
@@ -137,7 +164,7 @@ priv fn tasks(globals: Globals, asked: TasksArguments) -> Exit needs { Machine }
         .List(a) => {
             let state: Option<bs.tasks.State> = if a.failed { .Some(.Failed) } else { .None }
             let .Tasks { schedules, tasks: found, total } = ask_or_do(config, .ListTasks { state, page: a.page })? else { fail no_sense() }
-            answer(TasksAnswer { schedules: [schedule_line(s) for s in schedules], tasks: [task_line(t) for t in found], total }, a.output)?
+            answer(TasksAnswer { schedules: [schedule_line(s) for s in schedules], tasks: [task_line(t) for t in found], total, worker: worker_line(bs.worker.look(bs.store.Layout.new(config.data))) }, a.output)?
         },
         .Show(a) => show_one(config, .ShowTask { id: a.number }, false, a.output)?,
         .Run(a) => {

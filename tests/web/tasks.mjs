@@ -189,6 +189,48 @@ describe("the page about background work", { concurrency: 4 }, () => {
     },
   );
 
+  inPage("says what the worker does", { size: PHONE }, async (page) => {
+    const minute = new Date(Date.now() - 180_000).toISOString();
+    const states = [
+      [{ whose: "none" }, "Not running", "The server starts one"],
+      [{ whose: "service" }, "Ready", "It is a service of its own."],
+      [{ whose: "server", waiting: 1 }, "Waiting", "The server started it"],
+      [
+        {
+          whose: "service",
+          doing: {
+            kind: "pack",
+            since: minute,
+            repository: { owner: "ada", name: "engine" },
+          },
+        },
+        "Working",
+        "Packs ada/engine, started 3 minutes ago",
+      ],
+      [
+        {
+          whose: "service",
+          doing: { kind: "new", since: minute, repository: null },
+        },
+        "Working",
+        "Started 3 minutes ago",
+      ],
+    ];
+    let now;
+    await pretend(page, (json) => {
+      json.worker = { version: "1", since: null, doing: null, waiting: 0 };
+      Object.assign(json.worker, now);
+    });
+    for (const [worker, state, words] of states) {
+      now = worker;
+      await visit(page, HERE);
+      const here = rows(page, "Worker");
+      await here.getByText(state, { exact: true }).waitFor();
+      await here.getByText(words).waitFor();
+    }
+    await checkAxe(page);
+  });
+
   inPage("says when a task could not be started", {}, async (page) => {
     await page.route("**/admin/tasks/*/run", (route) =>
       route.fulfill({ status: 404, json: { message: "gone" } }),

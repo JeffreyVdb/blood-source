@@ -206,6 +206,22 @@ class Shop(World):
             assert refs[name] == target, (name, refs[name], target)
         self.git(None, f"--git-dir={self.directory(self.id)}", "fsck", "--full", "--strict", "--no-dangling")
 
+    def check_words(self, whose, packs=None):
+        """What administrators see, in each of the places. `packs` is the repository that is being packed."""
+        said = json.loads(self.raw("GET", "/api/blood-source/v1/admin/tasks", Authorization="token " + self.tokens["bob"])[1])["worker"]
+        assert said["whose"] == whose and (said["version"] is None) == (whose == "none"), said
+        assert (said["doing"] and "{owner}/{name}".format(**said["doing"]["repository"])) == packs, said
+        page = json.loads(self.raw("GET", "/api/blood-source/v1/page/admin/tasks", Authorization="token " + self.tokens["bob"])[1])
+        assert page["worker"] == said, page
+        tool = [str(self.program()), "tasks", "list", "--data", str(self.data)]
+        words = subprocess.run(tool, capture_output=True, encoding="utf-8", check=True).stdout
+        assert {"none": "none now", "server": "started by the server", "service": "a service of its own"}[whose] in words, words
+        listed = json.loads(subprocess.run([*tool, "--json"], capture_output=True, check=True).stdout)["worker"]
+        assert listed["whose"] == whose and (listed["doing"] is not None) == (packs is not None), listed
+        doctor = json.loads(subprocess.run([str(self.program()), "doctor", "--json", "--data", str(self.data)], capture_output=True).stdout)["findings"]
+        found = [f for f in doctor if f["check"] == "worker"]
+        assert all(f["level"] == "ok" for f in found) and (found or whose == "none"), found
+
     # Processes
 
     def serve_worker(self, **more):
@@ -252,9 +268,11 @@ def the_server_starts_one_and_ends_it():
     with shop() as s:
         s.pushes()
         assert not s.server_said("started a worker"), "nobody needs one yet"
+        s.check_words("none")
         assert s.maintain()["result"] == "done"
         child = s.server_said("started a worker")[0]["fields"]["pid"]
         assert s.present()["pid"] == child and s.present()["is_child"]
+        s.check_words("server")
         s.pushes()
         assert s.maintain("--full")["result"] == "done"
         assert len(s.server_said("started a worker")) == 1, "it did not use the one that was there"
@@ -292,7 +310,8 @@ def only_one_works():
         s.close_gate("pack-objects")
         order = s.order()
         at_gate = s.reached()
-        assert s.present()["pid"] == first.process.pid and s.present()["task"]["kind"] == "pack"
+        assert s.present()["pid"] == first.process.pid
+        s.check_words("service", "bob/tool")
         # The Git of the first one goes on, until the second one ends it: nobody would use what it makes.
         first.kill()
         second.wait_for("ready")

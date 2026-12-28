@@ -154,7 +154,14 @@ priv fn fill(l: bs.store.Layout, order: (i64, Vec<i64>, bool)) needs { House } {
         // It may have been deleted since the order was given.
         if found.is_empty() { continue }
         // Somebody asked for it, so it is done at once, also if it ended the server before.
-        let done = maintain(l, found[0], if full { .Full } else { .Quick })
+        let kind: Kind = if full { .Full } else { .Quick }
+        let begun = job_of(l, found[0])
+        let done = maintain(l, found[0], kind)
+        // Work from before the order does not have what was pushed since, and whoever asks now means that too.
+        if begun is .Some(j) && j.job.pushes < found[0].pushes_since && done is .Some(r) && r.result == .Done {
+            let now = candidates(.Some(id)) ?? found.clone()
+            if !now.is_empty() { done = maintain(l, now[0], kind) }
+        }
         let _ = (try bs.tasks.leave("maintenance", id)).is_ok()
         if done is .Some(r) {
             if r.result == .Done { log_done(r) }
