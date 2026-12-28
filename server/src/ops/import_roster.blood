@@ -25,6 +25,7 @@ priv fn review_roster(mut plan: ImportPlan) -> std.Set<i64> {
     let next: std.Map<str, i64> = std.Map.new()
     for i in 0..plan.roster.teams.len() {
         let t = plan.roster.teams[i].clone()
+        if t.owners { continue }
         let org = names.lookup(t.org) ?? "organisation ${t.org}"
         let label = "$org/${bs.system.visible_line(t.name)} (team ${t.id})"
         teams.insert(t.id, t.org)
@@ -53,9 +54,17 @@ priv fn review_roster(mut plan: ImportPlan) -> std.Set<i64> {
         t.name = name
         plan.roster.teams[i] = t
     }
+    let owners: std.Set<i64> = std.Set.new()
+    for t in plan.roster.teams { if t.owners { owners.insert(t.id) } }
     let members: std.Set<str> = std.Set.new()
     let accepted: Vec<OldMember> = []
     for m in plan.roster.members {
+        if owners.contains(m.team) {
+            let person = names.lookup(m.person) ?? "person ${m.person}"
+            let org = names.lookup(m.org) ?? "organisation ${m.org}"
+            plan.losses.push("$org: former owner $person. Only the named owner will own the organisation.")
+            continue
+        }
         let key = "${m.org}/${m.person}"
         if m.team == 0 { members.insert(key.clone()) }
         else if !members.contains(key) || teams.lookup(m.team) != .Some(m.org) {

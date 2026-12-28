@@ -3,6 +3,7 @@
 
 import contextlib
 import hashlib
+import http.client
 import json
 import os
 import signal
@@ -33,9 +34,11 @@ def example(old):
     db = sqlite3.connect(old / "data/gitea.db")
     db.execute("PRAGMA journal_mode=WAL")
     for table, columns in sample["columns"].items():
-        fields = columns.split()
+        fields = [f'"{f}"' for f in columns.split()]
         db.execute(f'CREATE TABLE "{table}" ({",".join(fields)})')
         db.executemany(f'INSERT INTO "{table}" VALUES ({",".join("?" for _ in fields)})', sample["rows"][table])
+    # The fixture excludes URLs. Model the empty links used by the filler.
+    db.execute("ALTER TABLE commit_status ADD COLUMN target_url TEXT DEFAULT ''")
     for table, count in sample["counts"].items():
         db.execute(f'CREATE TABLE "{table}" (id INTEGER PRIMARY KEY)')
         db.executemany(f'INSERT INTO "{table}" VALUES (?)', [(i,) for i in range(count)])
@@ -51,7 +54,7 @@ def example(old):
     for _, owner, name, *_ in sample["rows"]["repository"]:
         bare(f"{users[owner]}/{name}.git".lower())
     bare("ada/red.cell.wiki.git")
-    for _, _, _, uuid, size in sample["rows"]["attachment"]:
+    for _, _, _, uuid, size, *_ in sample["rows"]["attachment"]:
         file = old / "data/attachments" / uuid[0] / uuid[1] / uuid
         file.parent.mkdir(parents=True, exist_ok=True)
         file.write_bytes(b"x" * size)
@@ -163,11 +166,23 @@ def history(old, db):
         head = git("commit-tree", tree, "-m", "First")
         git("update-ref", "refs/heads/main", head)
         if name == "red.cell":
-            git("update-ref", "refs/pull/9/head", head)
+            other = git("mktree", data=f"100644 blob {blob}\tSecond.md\n".encode())
+            change = git("commit-tree", other, "-p", head, "-m", "New page")
+            git("update-ref", "refs/heads/work/open", change)
+            for n in (4, 5, 6, 9):
+                git("update-ref", f"refs/pull/{n}/head", change if n == 4 else head)
             git("repack", "-adq")
             git("pack-refs", "--all")
             hidden = git("commit-tree", tree, "-m", "Reviewed")
+            db.execute("UPDATE comment SET commit_sha=? WHERE type=21", (hidden,))
+            db.execute("UPDATE comment SET commit_sha=? WHERE type=4", (head,))
+            db.execute("UPDATE commit_status SET sha=?", (head,))
             db.execute("UPDATE review SET commit_id=?", (hidden,))
+            db.execute("UPDATE review SET commit_id=? WHERE issue_id=4", (change,))
+            db.execute("UPDATE comment SET poster_id=3 WHERE id=7")
+            db.execute("UPDATE issue SET content='Closes #3 and mentions @bob' WHERE id=4")
+            db.execute("UPDATE issue SET content='[notes](https://old.invalid/attachments/' || "
+                       "(SELECT uuid FROM attachment WHERE id=2) || ')' WHERE id=2")
             db.execute("UPDATE pull_request SET merge_base=?, merged_commit_id=?", (head, head))
             db.commit()
     return hidden
@@ -224,11 +239,25 @@ def publication(top):
         plan.write_bytes(call(*make, "--owner", "Vessel=alice", "--public", "Ada/Stamp"))
         result = json.loads(call(*apply))
         assert result["copied"] == 4 and result["unchanged"] == 1, result
-        assert rows("SELECT count(*) FROM large_files") == [(1,)]
+        assert rows("SELECT count(*) FROM large_files") == [(2,)]
         assert rows("SELECT count(*) FROM lfs_files") == [(2,)]
         assert rows("""SELECT f.is_private, f.stays_private, p.name FROM repositories f
                        JOIN repositories p ON p.id=f.fork_of""") == [(1, 1, "Red.Cell")]
-        assert rows("SELECT count(*) FROM team_members") == [(2,)]
+        assert not rows("SELECT 1 FROM import_rows")
+        assert rows("SELECT count(*) FROM team_members") == [(1,)]
+        assert rows("SELECT count(*) FROM teams") == [(1,)]
+        assert rows("""SELECT r.name,a.name,c.permission FROM collaborators c JOIN accounts a ON a.id=c.account_id
+                       JOIN repositories r ON r.id=c.repository_id""") == [("Red.Cell", "bob", "write")]
+        assert rows("""SELECT r.name,a.name,t.code,t.issues,t.merges,t.releases,t.wiki,t.projects,t.packages,t.actions
+                       FROM teams t JOIN team_repositories tr ON tr.team_id=t.id JOIN team_members m ON m.team_id=t.id
+                       JOIN accounts a ON a.id=m.account_id JOIN repositories r ON r.id=tr.repository_id""") == [
+                           ("Archive", "bob", 1, 1, 0, 0, 0, 0, 0, 0)]
+        assert rows("SELECT count(*) FROM reviews WHERE historical=1") == [(3,)]
+        assert rows("SELECT count(*) FROM commit_statuses WHERE historical=1") == [(3,)]
+        assert rows("SELECT count(*) FROM line_comments") == [(3,)]
+        assert rows("SELECT sum(maintainers_may_edit) FROM merge_requests") == [(0,)]
+        assert rows("SELECT count(*) FROM attachment_uses") == [(2,)]
+        assert rows("SELECT count(*) FROM revisions") == [(3,)]
         assert rows("SELECT name FROM import_secret_names") == [("BUILD_KEY",)]
         assert rows("SELECT name FROM repositories WHERE is_private=0") == [("Stamp",)]
         assert server.ask("GET", "/api/v1/repos/alice/Red.Cell")[0] == 404
@@ -251,9 +280,12 @@ def publication(top):
                               WHERE r.name='Red.Cell' AND f.name='refs/heads/' || r.default_branch"""):
                 time.sleep(0.025)
         with contextlib.closing(sqlite3.connect(new / "blood-source.db")) as store:
-            # Startup maintenance records each step while it is running.
+            # A scheduled task can advance while we compare. Still check
+            # that the replay has not added or replaced a task.
             def snapshot():
-                return [line for line in store.iterdump() if not line.startswith('INSERT INTO "careful_steps"')]
+                rows = [line for line in store.iterdump()
+                        if not line.startswith(('INSERT INTO "careful_steps"', 'INSERT INTO "tasks"'))]
+                return rows + [str(row) for row in store.execute("SELECT id,kind,subject FROM tasks ORDER BY id")]
 
             original = snapshot()
             again = json.loads(call(*apply))
@@ -263,8 +295,53 @@ def publication(top):
         call("import", "resolve", "--source", result["source"], "--old-id", "3", "--free")
         call("admin", "person", "create", "cy")
         assert rows("SELECT account_id FROM import_accounts WHERE old_id=3") == [(None,)]
+        token = call("admin", "token", "create", "alice", "--name", "test", "--scopes", "all").decode().strip().splitlines()[-1]
+        auth = {"Authorization": "token " + token}
+        base = "/api/v1/repos/alice/Red.Cell/"
+        reply, comments, _ = server.ask("GET", base + "issues/3/comments", **auth)
+        assert reply == 200 and comments[0]["user"]["login"] == "" and comments[0]["user"]["full_name"] == "Cy", comments
+        link = rows("SELECT body FROM issues WHERE number=2")[0][0]
+        assert link.startswith("[notes](/attachments/")
+        for headers, expected in (({}, 404), (auth, 200)):
+            with contextlib.closing(http.client.HTTPConnection(server.address, timeout=20)) as client:
+                client.request("GET", link[8:-1], headers=headers)
+                file = client.getresponse()
+                assert file.status == expected, file.status
+                if expected == 200:
+                    assert file.read() == b"xxxxx"
+        rule = {"rule_name": "main", "enable_push": True, "required_approvals": 1}
+        assert server.ask("POST", base + "branch_protections", rule, **auth)[0] == 201
+        status, result, _ = server.ask("POST", base + "pulls/4/merge", {"Do": "merge"}, **auth)
+        assert status == 405 and result["code"] == "approvals-missing", (status, result)
+        change = {"body": "Closes #3 and mentions @bob again"}
+        status, reply, _ = server.ask("PATCH", base + "pulls/4", change, **auth)
+        assert status == 201, (status, reply)
+        assert not rows("SELECT 1 FROM issue_references")
+        assert rows("SELECT changed FROM import_repositories WHERE old_id=4") == [(1,)]
         assert contents(old) == before
         assert json.loads(call("doctor", "--json"))["ok"]
+    finally:
+        server.stop()
+    server = accounts.Server(new, **os.environ)
+    try:
+        for table in ("runs", "jobs", "webhook_deliveries", "action_schedules", "pushes", "issue_references"):
+            assert not rows(f"SELECT 1 FROM {table}"), table
+        assert rows("SELECT closed_at FROM issues WHERE number=3") == [(None,)]
+        assert not rows("SELECT 1 FROM tasks WHERE kind IN ('merge.hold','merge.follow','merge.auto') AND subject!=''")
+    finally:
+        server.stop()
+
+    new = top / "without-rights"
+    call("admin", "person", "create", "alice", "--admin")
+    call("admin", "person", "create", "bob")
+    make.remove("--with-rights")
+    plan.write_bytes(call(*make, "--owner", "Vessel=alice"))
+    server = accounts.Server(new, **os.environ)
+    try:
+        result = json.loads(call(*apply))
+        assert result["copied"] == 5 and any("grants omitted" in s for s in result["losses"]), result
+        for table in ("collaborators", "team_members", "team_repositories"):
+            assert not rows(f"SELECT 1 FROM {table}"), table
     finally:
         server.stop()
     print("Import publication passed with Git, wiki, LFS, rights, restart, interrupted transfers, full disk and replay.")

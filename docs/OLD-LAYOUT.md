@@ -24,8 +24,9 @@ see also [Forgejo's settings](https://forgejo.org/docs/latest/admin/config-cheat
 
 `--save` refreshes four small JSON files next to the script. They contain selected
 values and counts for these examples, under the MIT licence of Blood Source.
-The selection excludes credentials, hashes of passwords, addresses, settings,
-contents of Git and every value of a secret. The UUIDs of our uploads change on
+They include synthetic discussion texts, short patch excerpts and commit
+ids. The selection excludes credentials, hashes of passwords, email addresses,
+settings, Git objects and every value of a secret. The UUIDs of our uploads change on
 each run. Background work can change such counts as watches and schedules.
 These examples are observations, insufficient to reconstruct a server.
 
@@ -195,7 +196,7 @@ attachment.PATH used `D/data/attachments` instead. Check the effective setting.
   separately. A request to hide mail did not always result in the same flag.
   There can be addresses in `email_address` as well. A deleted poster left a
   positive number with no user row. Never use the next owner of a name instead.
-* Membership is in `org_user`. The built-in owners and our Writers both had
+* Membership is in `org_user`. The built-in owners and our Readers both had
   entries in `team`. Look at `team_user`, `team_repo`, `team_unit` and whether
   the team includes all repositories. A direct grant is in `collaboration`.
   Inspect `repo_unit` for the parts that exist and their options. A role alone
@@ -256,6 +257,31 @@ attachment.PATH used `D/data/attachments` instead. Check the effective setting.
   `issue_dependency` and `tracked_time`. Pins appear as `issue.pin_order`
   on Forgejo 17 and in `issue_pin` on Gitea 28. Boards have `project`,
   `project_board` and `project_issue`.
+* I gave the second user read, write and administrator access in turn
+  through the collaborators API on Forgejo 17 and Gitea 28. After each
+  change I read just that user's collaboration row. The mode was 1, 2
+  and 3 respectively. An extra unjoined user got read. I repeated the
+  experiment with a team, enabling one part at a time. In `team_unit`,
+  types 1, 2, 3, 4, 5, 8, 9 and 10 were code, issues, pull requests,
+  releases, wiki, projects, packages and Actions. Read was access_mode 1.
+  The final team had read on code and issues alone. `team_repo` included
+  both the owners team and this team for the organisation repository.
+  The owners team had authorize 4. Check includes_all_repositories too.
+* I also submitted separate approval, comment and change requests on
+  the two newer images and asked for a review. The review type was
+  1, 2, 3 and 4 respectively. Type 4 had no commit. The type 27 comment
+  recorded who asked and whom they asked. The pull row recorded
+  allow_maintainer_edit as zero in the four examples. The head tip was
+  in `refs/pull/<index>/head`, even after merging.
+* In the examples, `issue_index.group_id` matched the repository number
+  and max_index was the last ticket number. The first ticket was deleted.
+  A second edit added a version in `issue_content_history`, including
+  the current text. The next editor and date tell who replaced a version
+  and when. A label colour started with #. The timeline also had types 7
+  for a label, 8 for a milestone, 9 for an assignment, 28 for merging,
+  29 for a branch update and 36 for pinning. In the later Forgejo samples
+  a merge produced a type 4 link with commit_sha and rendered HTML.
+  The presence of that message varied with when the server stopped.
 * A tag alone can produce a `release` row with `is_tag` set. The actual
   releases had it clear. Check tag_name, title, note, publisher, target,
   commit, is_draft and is_prerelease. Our v2 was a draft and a pre-release.

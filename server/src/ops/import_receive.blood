@@ -55,6 +55,7 @@ pub fn receive_import(s: bs.link.Stream, l: bs.store.Layout) needs { Receiver, s
     acknowledge(s, std.json.encode(Registered { source: source.clone(), skipped }))?
     let public: std.Set<str> = std.Set.new()
     for name in begin.public { public.insert(name.clone()) }
+    let rights = approved_rights(begin)?
     let seen: std.Set<i64> = std.Set.new()
     while note_from(s, IMPORT_MESSAGE)? is .Some(text) {
         let r = std.json.decode<OldRepository>(text) catch { _ => fail bad_input() }
@@ -82,6 +83,10 @@ pub fn receive_import(s: bs.link.Stream, l: bs.store.Layout) needs { Receiver, s
         for f in r.files {
             if !receive_large(s, l, key, f, valid)? { valid = false }
         }
+        receive_discussion(s, key, r)?
+        for upload in r.discussion.uploads {
+            if !receive_large(s, l, key, upload.file, valid)? { valid = false }
+        }
         if (note_from(s, 32)? ?? "") != "publish" { fail bad_input() }
         if !valid {
             acknowledge(s, "A large file did not match its SHA-256 or size. Left unchanged.")?
@@ -98,14 +103,18 @@ pub fn receive_import(s: bs.link.Stream, l: bs.store.Layout) needs { Receiver, s
                 _ => { acknowledge(s, "Could not verify the wiki. Left unchanged.")?; continue },
             }
         }
+        let heads = keep_heads(repo, key, refs, hash) catch {
+            _ => { acknowledge(s, "Cannot verify the merge request heads. Left unchanged.")?; continue },
+        }
         bs.repositories.install_import(l, key) catch { _ => fail decline("Cannot sync the new repository. Check disk space.") }
         if r.wiki { bs.repositories.install_import(l, wiki) catch { _ => fail decline("Cannot sync the new wiki. Check disk space.") } }
-        let ready = Ready { key: key.clone(), refs: refs.clone(), wiki: wiki.clone(), pages: wiki_refs.clone() }
+        let ready = Ready { key: key.clone(), refs: heads.clone(), wiki: wiki.clone(), pages: wiki_refs.clone() }
         let links = incoming_links(ready, r.files)?
         let saved: Option<()> = try bs.db.write({ tx => provide { sql.InTx(tx) } {
-            publish_import(source, r, ready, old, links)?
+            publish_import(source, r, ready, old, links, rights)?
         } })
         if saved is .None { acknowledge(s, "Cannot publish. Check the owner, name and available space.")?; continue }
+        give_back(l, key) catch { _ => fail decline("Published. Restart to finish clearing the staging area.") }
         applied = true
         acknowledge(s, if absent.is_empty() { "copied" } else { "copied ${std.text.join(absent, " ")}" })?
     }

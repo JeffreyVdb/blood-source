@@ -186,8 +186,8 @@ pub fn verdicts(issue: i64) -> Vec<Verdict> needs { sql.Db } fails { bs.work.Fai
     let last = bs.work.all<Last>(sql"SELECT r.author_id, r.state, r.is_stale,
             r.base_branch <> m.base_branch AS is_elsewhere, r.dismissed_at
         FROM reviews r JOIN merge_requests m ON m.issue_id = r.issue_id
-        WHERE r.issue_id = $issue AND r.state IN ('approve', 'changes') AND NOT EXISTS (SELECT 1 FROM reviews n
-            WHERE n.issue_id = r.issue_id AND n.author_id = r.author_id AND n.state IN ('approve', 'changes')
+        WHERE r.issue_id = $issue AND r.historical=0 AND r.state IN ('approve', 'changes') AND NOT EXISTS (SELECT 1 FROM reviews n
+            WHERE n.issue_id = r.issue_id AND n.historical=0 AND n.author_id = r.author_id AND n.state IN ('approve', 'changes')
                 AND (n.submitted_at > r.submitted_at OR (n.submitted_at = r.submitted_at AND n.id > r.id)))
         ORDER BY r.submitted_at, r.id")?
     [Verdict { account: r.author_id, approves: r.state == .Approve, is_stale: r.is_stale, is_elsewhere: r.is_elsewhere } for r in last if r.dismissed_at is .None]

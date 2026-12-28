@@ -1,0 +1,184 @@
+/// Only the command sees the source tables. Both ends check the resulting
+/// records in parent order. See docs/OLD-LAYOUT.md for the observations.
+namespace bs.ops
+
+@derive(std.Json)
+pub struct Discussion {
+    pub digest: str = "",
+    pub count: u64 = 0,
+    pub last: i64 = 0,
+    pub uploads: Vec<OldUpload> = [],
+    pub losses: Vec<str> = [],
+    pub notes: Vec<str> = [],
+}
+
+@derive(std.Json)
+pub struct OldUpload { pub old_id: i64, pub uuid: str, pub file: OldLarge }
+
+/// A sparse record. Absent fields are zero or empty, never local identities.
+/// peer names the other end of a link in its own table.
+@derive(std.Json)
+priv struct OldEntry {
+    kind: str, id: i64,
+    issue: i64 = 0, actor: i64 = 0, peer: i64 = 0, number: i64 = 0, code: i64 = 0,
+    created: i64 = 0, updated: i64 = 0, closed: i64 = 0, due: i64 = 0,
+    title: str = "", body: str = "", original: str = "", color: str = "",
+    edit: i64 = 0, locked: i64 = 0, pin: i64 = 0, estimate: i64 = 0, done: i64 = 0,
+    branch: str = "", commit: str = "", base: str = "", merged: str = "",
+    stale: i64 = 0, dismissed: i64 = 0, resolver: i64 = 0, patch: str = "",
+    uuid: str = "", size: i64 = 0, downloads: i64 = 0,
+}
+
+@derive(sql.Row)
+priv struct OldLine { cursor: i64, old_id: i64, entry: str }
+
+/// Each list is an allowlist, including the text fields. Nothing in the
+/// source chooses a column, an expression or a table. Guard before JSON
+/// construction so that even a large blob cannot fill the command's heap.
+priv fn old_lines(table: str, fields: str, scope: sql.Query) -> sql.Query {
+    let values: Vec<sql.Query> = [sql"'kind',$table"]
+    let guards: Vec<sql.Query> = []
+    for field in fields.split(" ") {
+        let pair = field.split("=")
+        let key = pair[0]
+        let column = if pair.len() == 2 { pair[1].clone() } else { key.clone() }
+        let value = sql"x.${sql.ident(column)}"
+        values.push(sql"$key,$value")
+        let texts: Vec<str> = ["title", "body", "original", "color", "branch", "commit", "base", "merged", "patch", "uuid"]
+        if texts.contains(key) {
+            let maximum: i64 = if key == "body" || key == "patch" { 65536 } else { 1024 }
+            guards.push(sql"typeof($value)='text' AND length(cast($value AS blob))<=$maximum AND instr($value,char(0))=0")
+        } else { guards.push(sql"typeof($value)='integer'") }
+    }
+    let id = if table == "issue_index" { sql"x.group_id" } else { sql"x.id" }
+    sql"SELECT x.rowid AS cursor,CASE WHEN typeof($id)='integer' THEN $id ELSE 0 END AS old_id,
+        CASE WHEN ${sql.join_queries(guards, " AND ")} THEN json_object(${sql.join_queries(values, ",")}) ELSE '' END AS entry
+        FROM ${sql.ident(table)} x WHERE ($scope)"
+}
+
+priv fn discussion_queries(r: OldRepository, forgejo: bool) -> Vec<(str, sql.Query)> {
+    let id = r.id
+    let here = sql"x.repo_id=$id"
+    let on_issue = sql"x.issue_id IN (SELECT id FROM issue WHERE repo_id=$id)"
+    let project = sql"x.project_id IN (SELECT id FROM project WHERE repo_id=$id)"
+    let entries: Vec<(str, sql.Query)> = []
+    let extras = if forgejo { "pin=pin_order" } else { "estimate=time_estimate" }
+    let issue = "id number=index actor=poster_id title=name body=content original=original_author peer=milestone_id code=is_pull done=is_closed"
+    let times = "created=created_unix updated=updated_unix"
+    let note = "id issue=issue_id actor=poster_id code=type original=original_author body=content"
+    let lines = "peer=review_id title=tree_path number=line patch commit=commit_sha resolver=resolve_doer_id stale=invalidated"
+    let events = "commit=commit_sha peer=review_id number=label_id pin=milestone_id resolver=assignee_id estimate=dependent_issue_id"
+    for (table, fields, scope) in [
+        ("issue_index", "id=group_id number=max_index", sql"x.group_id=$id"),
+        ("milestone", "id title=name body=content done=is_closed $times due=deadline_unix closed=closed_date_unix", here.clone()),
+        ("label", "id peer=org_id title=name body=description code=exclusive color created=created_unix closed=archived_unix",
+            sql"$here OR (x.org_id=${r.owner} AND x.repo_id=0)"),
+        ("project", "id title body=description done=is_closed", here.clone()),
+        ("project_board", "id peer=project_id title color number=sorting created=created_unix", project.clone()),
+        ("pull_request", "id issue=issue_id peer=head_repo_id branch=head_branch title=base_branch base=merge_base done=has_merged merged=merged_commit_id actor=merger_id closed=merged_unix edit=allow_maintainer_edit",
+            sql"x.base_repo_id=$id AND $on_issue"),
+        ("issue", "$issue $times due=deadline_unix closed=closed_unix locked=is_locked $extras", here.clone()),
+        ("review", "id issue=issue_id actor=reviewer_id peer=reviewer_team_id code=type original=original_author body=content commit=commit_id stale dismissed $times", on_issue.clone()),
+        ("comment", "$note $times $events", sql"$on_issue AND x.type IS NOT 21"),
+        ("comment", "$note $times $lines", sql"$on_issue AND x.type IS 21"),
+        ("issue_label", "id issue=issue_id peer=label_id", on_issue.clone()),
+        ("issue_assignees", "id issue=issue_id actor=assignee_id", on_issue.clone()),
+        ("reaction", "id issue=issue_id peer=comment_id actor=user_id original=original_author title=type created=created_unix", on_issue.clone()),
+        ("issue_dependency", "id issue=issue_id peer=dependency_id actor=user_id created=created_unix", on_issue.clone()),
+        ("tracked_time", "id issue=issue_id actor=user_id number=time created=created_unix code=deleted", on_issue.clone()),
+        ("project_issue", "id issue=issue_id peer=project_board_id number=sorting", on_issue.clone()),
+        ("issue_content_history", "id issue=issue_id peer=comment_id actor=poster_id created=edited_unix body=content_text code=is_deleted", on_issue.clone()),
+        ("commit_status", "id title=context body=description color=state commit=sha actor=creator_id created=created_unix", here.clone()),
+        ("attachment", "id issue=issue_id peer=comment_id actor=uploader_id title=name uuid size downloads=download_count created=created_unix", sql"$here AND x.release_id=0"),
+    ] { entries.push((table.clone(), old_lines(table, fields, scope))) }
+    if !forgejo { entries.push(("issue_pin", old_lines("issue_pin", "id issue=issue_id pin=pin_order", here))) }
+    entries
+}
+
+priv const DISCUSSION_ROWS: u64 = 200000
+priv const DISCUSSION_BYTES: u64 = 134217728
+
+priv fn upload_digest(root: i32, paths: OldPaths, row: OldEntry) -> OldUpload needs { Disk, std.sys.Fs } fails { Error } {
+    let path = old_file_path(row.uuid, false) ?? fail cannot_send()
+    let hash = std.crypto.Sha256.new()
+    let header = true
+    let n = read_old(root, "${paths.attachments}/$path", row.uuid, { part =>
+        if header { header = false } else { hash.update(part) }
+    })?
+    if n != row.size.to_u64() { fail cannot_send() }
+    OldUpload { old_id: row.id, uuid: row.uuid.clone(), file: OldLarge { oid: std.enc.hex_str(hash.finish()), size: row.size } }
+}
+
+priv fn read_discussion(root: i32, paths: OldPaths, r: OldRepository, forgejo: bool, send: |str| -> () from { send } fails E) -> Discussion needs {
+    sql.Db, Disk, std.sys.Fs,
+} fails { Error, E } {
+    let result = Discussion {}
+    let valid = history()
+    let hash = std.crypto.Sha256.new()
+    let limit = import_error("Discussion too large to import safely. Check the per-repository limits.")
+    let scanned: u64 = 0
+    let activity: u64 = 0
+    let size: u64 = 0
+    for (kind, query) in discussion_queries(r, forgejo) {
+        let cursor: i64 = 0
+        let first = true
+        loop {
+            let after = if first { sql"1" } else { sql"x.rowid>$cursor" }
+            let rows = sql"$query AND $after ORDER BY x.rowid LIMIT 128".query_as<OldLine>() catch {
+                _ => fail import_error("Cannot read $kind in ${r.name}. Check its fields and sizes."),
+            }
+            scanned += rows.len()
+            if scanned > DISCUSSION_ROWS { fail limit }
+            let batch = ""
+            for line in rows {
+                if !first && line.cursor <= cursor { fail cannot_send() }
+                first = false
+                cursor = line.cursor
+                let reason = "invalid fields"
+                if (try std.json.decode<OldEntry>(line.entry)) is .Ok(row) {
+                    if (kind == "issue" || kind == "issue_index") && row.number > result.last && row.number < 2147483647 {
+                        result.last = row.number
+                    }
+                    reason = check_entry(mut valid, row, r)
+                    if reason == "" && kind == "comment" && (row.code == 4 || row.code == 29) { activity += 1 }
+                    if reason == "" && kind == "project" {
+                        result.notes.push("Board ${row.id}: no separate project name or description here.")
+                    }
+                    if reason == "" && kind == "pull_request" && row.peer != r.id {
+                        result.notes.push("Merge request for issue ${row.issue}: detached head from repository ${row.peer}.")
+                    }
+                    if reason == "" && kind == "attachment" {
+                        if result.uploads.len() >= 10000 { fail limit }
+                        match try upload_digest(root, paths, row) {
+                            .Ok(u) => result.uploads.push(u.clone()),
+                            .Err(_) => reason = "missing, unsafe or wrong-sized attachment",
+                        }
+                    }
+                }
+                if reason != "" {
+                    if result.losses.len() >= 10000 { fail limit }
+                    result.losses.push("$kind ${line.old_id} (row $cursor): $reason")
+                    continue
+                }
+                if batch.len() + line.entry.len() >= IMPORT_MESSAGE - 4 { fail limit }
+                if batch != "" { batch.push(",") }
+                batch.push(line.entry)
+                result.count += 1
+            }
+            if batch != "" {
+                batch = "[$batch]"
+                size += batch.len()
+                if size > DISCUSSION_BYTES { fail limit }
+                hash.update(std.bytes.of_str(batch))
+                send(batch)?
+            }
+            if rows.len() < 128 { break }
+        }
+    }
+    let id = r.id
+    let links = sql"SELECT count(*) FROM commit_status WHERE repo_id=$id AND target_url!=''".scalar<i64>() catch { _ => fail cannot_send() }
+    if activity > 0 { result.notes.push("$activity commit or push entries kept without old HTML or push payloads.") }
+    if links != 0 { result.notes.push("$links historical status links left out.") }
+    result.digest = std.enc.hex_str(hash.finish())
+    result
+}

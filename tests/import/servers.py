@@ -188,7 +188,7 @@ def fill(s):
         {"username": "Di", "email": "di@example.invalid", "password": s.password, "must_change_password": False},
     )
     api("/orgs", {"username": "Vessel", "visibility": "private"})
-    team = api("/orgs/Vessel/teams", {"name": "Writers", "permission": "write", "units": ["repo.code", "repo.issues"]})
+    team = api("/orgs/Vessel/teams", {"name": "Readers", "permission": "read", "units": ["repo.code", "repo.issues"]})
     api(f"/teams/{team['id']}/members/Bo", method="PUT")
     api("/orgs/Vessel/repos", {"name": "Archive", "private": True})
     api(f"/teams/{team['id']}/repos/Vessel/Archive", method="PUT")
@@ -206,6 +206,7 @@ def fill(s):
         method="PATCH",
     )
     at("/collaborators/Bo", {"permission": "write"}, method="PUT")
+    at("/collaborators/Cy", {"permission": "read"}, method="PUT")
     git("init", "-q", "-b", "main")
     git("config", "user.name", "An old contributor")
     git("config", "user.email", "old@example.invalid")
@@ -339,27 +340,41 @@ def fill(s):
 
 # Keep only made-up facts. Never dump a database or keep the settings of a server.
 COLUMNS = {
+    "issue": "id repo_id is_pull is_closed poster_id index name content milestone_id deadline_unix created_unix updated_unix closed_unix is_locked original_author",
+    "issue_index": "group_id max_index",
+    "pull_request": "id issue_id has_merged merge_base merged_commit_id head_repo_id base_repo_id head_branch base_branch merger_id merged_unix allow_maintainer_edit",
+    "comment": "id issue_id type poster_id content created_unix updated_unix review_id tree_path line patch commit_sha resolve_doer_id invalidated label_id milestone_id assignee_id dependent_issue_id original_author",
+    "attachment": "id repo_id release_id uuid size issue_id comment_id uploader_id name created_unix download_count",
+    "review": "id issue_id commit_id type reviewer_id reviewer_team_id content stale dismissed created_unix updated_unix original_author",
+    "label": "id repo_id org_id name exclusive description color created_unix archived_unix",
+    "milestone": "id repo_id name content is_closed created_unix updated_unix deadline_unix closed_date_unix",
+    "project": "id repo_id title description is_closed",
+    "project_board": "id project_id title color sorting created_unix",
+    "project_issue": "id issue_id project_id project_board_id sorting",
+    "issue_assignees": "id issue_id assignee_id",
+    "issue_label": "id issue_id label_id",
+    "issue_dependency": "id issue_id dependency_id user_id created_unix",
+    "issue_content_history": "id issue_id comment_id poster_id edited_unix content_text is_deleted",
+    "tracked_time": "id issue_id user_id time deleted created_unix",
+    "reaction": "id issue_id comment_id user_id type created_unix original_author",
+    "commit_status": "id repo_id state sha context description creator_id created_unix",
     "version": "id version",
     "user": "id name type visibility is_restricted is_admin is_active prohibit_login created_unix updated_unix full_name description",
     "user_redirect": "lower_name redirect_user_id",
     "repo_redirect": "owner_id lower_name redirect_repo_id",
     "repository": "id owner_id name object_format_name is_private is_empty is_archived is_fork is_template is_mirror default_branch description created_unix updated_unix archived_unix fork_id",
-    "issue": "id repo_id is_pull is_closed poster_id",
-    "pull_request": "id issue_id has_merged merge_base merged_commit_id",
-    "comment": "id issue_id type poster_id",
-    "attachment": "id repo_id release_id uuid size",
     "lfs_meta_object": "repository_id oid size",
     "release": "id repo_id is_tag is_draft is_prerelease",
     "protected_branch": "repo_id require_signed_commits",
     "secret": "name owner_id repo_id",
-    "team": "id org_id name description",
+    "team": "id org_id name description authorize includes_all_repositories",
+    "team_repo": "id org_id team_id repo_id",
+    "team_unit": "id org_id team_id type access_mode",
+    "collaboration": "id repo_id user_id mode",
     "team_user": "id org_id team_id uid",
     "org_user": "id org_id uid",
-    "review": "id issue_id commit_id",
 }
 COUNTS = [
-    "team_repo",
-    "collaboration",
     "star",
     "watch",
     "repo_topic",
@@ -369,17 +384,6 @@ COUNTS = [
     "push_mirror",
     "webhook",
     "protected_tag",
-    "project",
-    "project_issue",
-    "label",
-    "milestone",
-    "reaction",
-    "issue_label",
-    "issue_content_history",
-    "issue_dependency",
-    "issue_assignees",
-    "tracked_time",
-    "commit_status",
     "lfs_lock",
     "action_run",
     "action_schedule",
@@ -398,12 +402,19 @@ def facts(server):
         columns = COLUMNS.copy()
         if server.program == "forgejo":
             columns.update(forgejo_version="id version", forgejo_sem_ver="version", forgejo_migration="id")
+            columns["issue"] += " pin_order"
+        else:
+            columns["issue"] += " time_estimate"
+            columns["issue_pin"] = "id issue_id repo_id pin_order"
         columns["repo_unit"] = "id repo_id type " + (
             "default_permissions" if server.program == "forgejo" else "anonymous_access_mode everyone_access_mode"
         )
+        def names(cols):
+            return ",".join(f'"{c}"' for c in cols.split())
+
         records = {
             t: db.execute(
-                f'SELECT {cols.replace(" ", ",")} FROM "{t}" ORDER BY 1,2'
+                f'SELECT {names(cols)} FROM "{t}" ORDER BY 1,2'
                 if " " in cols
                 else f'SELECT {cols} FROM "{t}" ORDER BY 1'
             ).fetchall()
@@ -414,9 +425,9 @@ def facts(server):
         assert db.execute("SELECT count(*) FROM user").fetchone()[0] == 4
         assert records["secret"] == [("BUILD_KEY", 0, 4)]
         assert len(records["attachment"]) == len(records["pull_request"]) == len(records["review"]) == 3
-        assert counts["tracked_time"] and counts["issue_dependency"] and counts["team_repo"]
+        assert records["tracked_time"] and records["issue_dependency"] and records["team_repo"]
         assert any(r[3] == "sha256" for r in records["repository"])
-        for _, _, _, uuid, size in records["attachment"]:
+        for _, _, _, uuid, size, *_ in records["attachment"]:
             assert (data / "data/attachments" / uuid[0] / uuid[1] / uuid).stat().st_size == size
         for _, oid, size in records["lfs_meta_object"]:
             file = data / "git/lfs" / oid[:2] / oid[2:4] / oid[4:]

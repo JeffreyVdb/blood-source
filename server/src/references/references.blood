@@ -77,6 +77,12 @@ priv struct Row { id: i64, target_id: i64, closes: bool }
 /// For a merge request, give title and body: what it closes is said in either.
 pub fn scan(who: bs.access.Subject, from: Source, text: str) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
     let wanted = wanted_in(markdown.candidates(text, from.site), from.site)
+    let baseline = sql"SELECT original FROM import_texts WHERE issue_id=${from.issue} AND entry=coalesce(${from.entry},0)"
+    let old = baseline.scalar_opt<str>() catch { e => fail bs.work.Failure.Database(e) }
+    if old is .Some(original) {
+        let earlier = wanted_in(markdown.candidates(original, from.site), from.site)
+        wanted.retain({ w => !earlier.any({ was => was.text == w.text && was.closes == w.closes }) })
+    }
     // What each text means, whether `who` may know or not. Nobody is told.
     let closes: std.Map<i64, bool> = std.Map.new()
     let by_word: std.Map<str, bool> = std.Map.new()

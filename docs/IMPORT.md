@@ -3,8 +3,8 @@
 `import plan` reads a local installation or a mounted backup.
 It does not contact a server, change either installation or reserve a name.
 [`import apply`](#reviewing-and-applying) copies people, organisations,
-teams, repositories, Git history, wikis and LFS to a running Blood Source.
-Discussions, attachments, releases and most settings are counted only.
+teams, repositories, Git history, wikis, LFS, discussions and their files
+to a running Blood Source. Releases and most settings are counted only.
 
 ```sh
 blood-source import plan --from /mnt/old --config /mnt/settings/app.ini --data /srv/new --work /srv/plan
@@ -192,13 +192,19 @@ Options that name people or repositories can be repeated.
   environment overrides and all the old permissions before using it. Forks
   must stay private. Each records its old parent and links it here if
   already imported and present. A wiki shares access with its repository.
-* Organisations start private. Their teams have no grants. `--with-rights`
-  adds only explicitly joined people to the recorded memberships, with
-  the basic member role. The named owner is the only owner. Names of teams
-  that coincide with built-in roles get the prefix `Imported `. Repeated
-  names get a number. The report names conflicting redirects and team
-  entries without organisation membership that will be left out. No one
-  becomes an administrator. A later run does not restore revoked memberships.
+* Organisations start private. The named owner is the only owner. The old
+  owners team stays out and the report lists its members. Other team names
+  that coincide with built-in roles get the prefix `Imported `. Repeated names
+  get a number. Conflicting redirects are reported.
+* Without `--with-rights`, no old memberships or repository grants arrive.
+  With it, only explicitly joined people get the basic member role, team
+  memberships and direct collaborator grants (read, write or repository
+  admin). Nobody becomes a site administrator. A team gets only the linked
+  repositories as each is published. Permissions for code, issues, merge
+  requests, releases, wiki, projects, packages and Actions are separate.
+  Team admin falls back to write. A grant for all future repositories
+  stays out. Check the report for reduced or omitted rights. Local changes
+  to a team stop further grants. Replay never restores revoked access.
 * Review `losses` before using `--accept-losses`. An unsupported title or
   description leaves the affected organisation or repository out by
   default. With consent, the text is left empty and the rest is copied.
@@ -235,6 +241,55 @@ blood-source import resolve --data /srv/new --source "$SOURCE" --old-id 7 --free
 blood-source import resolve --data /srv/new --source "$SOURCE" --old-id 12 --free --repository
 ```
 
+Each unmatched author has one permanently deleted, disabled account number
+to satisfy the same foreign keys as a local author. Its name key is empty,
+with no credentials or undelete record. A missing poster gets a label
+containing the old number. The discussion pages show a name without a
+profile link. In the API, full_name has the label, login and URLs are
+empty and the account is inactive. Text remains searchable. A search by
+a registered account matches only its own issues and those explicitly
+joined to it. A later join changes the displayed identity through the
+mapping. It gives no ownership of historical rows or new rights.
+
+### Discussions
+
+Issue and merge request numbers share one counter. It starts at the
+greater of the old high-water mark and the observed numbers. Deleted
+numbers stay used. The command reads milestones, labels, one board,
+issues, merge requests, reviews, timeline entries and their links in
+parent order. The server independently checks identifiers, references,
+dates, text, branches, flags and object names. It assigns local ids while
+preserving the order of the old rows. It copies prior text versions
+where present. Old versions lack a separate title history. The old
+timestamps for the last update stand in for unknown lock and resolution
+times. Line comments on the same commit, path and signed line form a thread.
+
+An invalid entry appears by table, number and reason. By default the
+repository stays out. With `--accept-losses`, the command skips the
+reported entries and checks their dependants too. Review the report for
+external dependencies, unrepresentable boards, unused uploads, extra
+project details, detached heads, omitted status links and unknown
+timeline kinds. A missing required Git head, a failed verification or
+a database constraint can still stop the entire repository. Imported
+branch activity and commit references stay historical. The importer
+does not render old server HTML or execute its links.
+
+Reviews and commit statuses are historical. Neither satisfies a rule or
+blocks a merge. Automatic merge instructions stay out. Open requests
+retain the old maintainer-edit choice and use the local rules on merge.
+A branch missing at publication is recorded as already gone. Startup
+does not follow untouched imported heads. A local push, merge or request
+to merge brings them into normal processing. An edit does not activate
+issue references already present in the imported text. Only new references
+can cause local work.
+
+Issue and comment files use the shared store. The command hashes their
+contents, then the server verifies the transfer. Each keeps its UUID,
+name, date and association with the private or public text. For a known
+UUID in this repository an absolute HTTP or HTTPS attachment address
+becomes a local `/attachments/<uuid>` address. A collision stops publication.
+The old address alone never confers access.
+
 ### Data flow and limits
 
 Only the command reads the old installation. It takes no lock there. Only
@@ -259,7 +314,13 @@ verification before cutover.
 The plan and each metadata message are limited to 8 MiB. The transfer uses
 64 KiB pieces. Each Git tree allows 100,000 files, 8 MiB of names, 8 MiB of
 packed refs, 8 MiB of expanded refs and 1 TiB of content. Each repository
-allows 10,000 retained commits and 10,000 LFS links totalling up to 1 TiB.
+allows 10,000 retained commits, 10,000 merge heads, 10,000 grants, 10,000
+LFS links and 10,000 discussion files. LFS and attachments together may
+reach 1 TiB. Each repository allows 200,000 discussion rows and 128 MiB
+of encoded batches. A body or patch is at most 64 KiB before encoding.
+The sender reads 128 rows per page. The receiver flushes staged rows
+after a page reaches 2,048 rows or 1 MiB of input. The reviewed plan
+also bounds the number of uploads and reported losses.
 Plan limits still apply during reinspection. The socket idle limit is two
 minutes. The command waits up to 30 minutes per reply. Git verification
 uses the server's process and memory limits and a 30 minute budget per
@@ -273,7 +334,11 @@ HEAD must agree with the default branch. The internal namespace
 `refs/blood-source/` is reserved. The server rebuilds pack indexes, checks
 object format, runs strict full Git verification and checks the types of
 commits recorded by reviews and merge requests. It keeps those commits
-under its own permanent refs. A recorded commit already missing on the
+under permanent `refs/blood-source/import/<oid>` refs. These extra refs are
+intentional. In a local HTTP test, Git omitted them from the advertisement
+and refused to fetch one by name. This does not make an object secret.
+Each imported merge request also keeps its first head under
+`refs/blood-source/heads/<number>/1`. A recorded commit already missing on the
 old side is reported by id. It cannot be kept. A missing object needed
 by a ref still fails verification. Pull refs retain their old names. Both sets
 are recorded separately from ordinary refs so startup comparison sees no
@@ -293,8 +358,10 @@ Staging keys are recorded before receiving files. Each LFS upload goes
 through the shared store with a temporary database reference that prevents
 collection. The server syncs each Git tree, moves it into place and syncs
 the parent directories. One transaction publishes the repository, wiki,
-refs, LFS links, hold and source mapping and drops the staging references.
-Only then does it acknowledge the copy. A backup sees either the published
+refs, discussion rows, grants, file links, hold and source mapping and
+drops the temporary file references. It clears private scratch rows in
+batches of 2,048 after commit. A restart can finish this without removing
+the published directory. Only then does the server acknowledge the copy. A backup sees either the published
 group or no group. A backup with staging rows can be restored. Startup
 releases abandoned holds and queues the unpublished keys for normal
 deletion. Doctor recognises those keys during a transfer. Existing backups
@@ -304,7 +371,10 @@ Restart with the same plan. At most the interrupted repository, including
 its wiki and LFS objects, needs to be transferred again. The command still
 rechecks the source. The server compares the source digest and local
 metadata, ordinary and retained refs and LFS links against the publication
-record. A match needs no write. A changed or deleted repository is reported
+record. The digest includes the validated discussion batches, grants and
+file hashes. Local changes to the corresponding rows invalidate the
+receipt in the same transaction. Team membership, grants and permissions
+are also checked against the last published team digest. A match needs no write. A changed or deleted repository is reported
 and left alone. There is no update or deletion from a later source yet.
 Repacking on the old side can change the file digest even with equal refs.
 
@@ -333,12 +403,8 @@ Git children and filesystem cache are separate.
 
 ## Work still to do
 
-* Discussions and attachments need original ids, dates, number high-water
-  marks including gaps, deleted authors, revisions, historical reviews and
-  commit links. Store historical timeline entries separately from live
-  events, approvals and automatic merges. Retain every revision's files.
-  Resolve cross-repository links only after checking both mappings and both
-  sets of rights. A missing author stays a historical number.
+* Resolve cross-repository links only after checking both mappings and
+  both sets of rights. Keep historical files with each revision.
 * Releases, settings, pictures, inherited rights and integration details
   need separate validation. Existing avatars and credentials stay local.
 * Catch-up needs generation history and detection of rollback and reused

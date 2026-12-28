@@ -1,0 +1,198 @@
+/// One writer allocates disjoint ranges above the AUTOINCREMENT counters.
+/// Never use an old number as a local primary key or a grant of rights.
+namespace bs.ops
+
+priv fn sequence(table: str) -> i64 needs { sql.Db } fails { bs.accounts.Problem } {
+    bs.db.number(sql"SELECT coalesce(max(seq),0) FROM sqlite_sequence WHERE name=$table")?
+}
+
+/// One historical identity across all tables. A later explicit join changes
+/// the display through import_accounts, never the authority of existing rows.
+priv fn historical_people(source: str, key: str, now: i64) needs { sql.Db } fails { bs.accounts.Problem, bs.link.NotNow } {
+    let absent = bs.db.all<Number>(sql"SELECT id FROM (
+        SELECT actor AS id FROM import_rows WHERE storage_key=$key
+        UNION SELECT detail->>'resolver' FROM import_rows WHERE storage_key=$key AND kind='comment' AND code=21)
+        WHERE id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM import_accounts p WHERE p.source=$source AND p.old_id=id
+            AND coalesce(p.account_id,p.history_id) IS NOT NULL) LIMIT 10001")?
+    if absent.len() > 10000 { fail bad_input() }
+    for n in absent {
+        let old = n.id
+        let label = if old == 0 { "Unknown author" } else { "Deleted author $old" }
+        let id = bs.db.insert(sql"INSERT INTO accounts(kind,name,name_key,is_private,disabled_at,deleted_at,created_at,updated_at)
+            VALUES('person','(history)','',1,$now,$now,$now,$now) RETURNING id", .NameTaken)?
+        let _ = bs.db.run(sql"INSERT INTO import_accounts(source,old_id,kind,name,history_id,digest)
+            VALUES($source,$old,'person',$label,$id,'') ON CONFLICT(source,old_id) DO UPDATE SET history_id=$id")?
+    }
+}
+
+priv fn publish_discussion(source: str, r: OldRepository, key: str, id: i64) needs { sql.Db } fails { bs.accounts.Problem, bs.link.NotNow } {
+    if r.discussion.last > 0 {
+        let _ = bs.db.run(sql"INSERT INTO issue_numbers(repository_id,last) VALUES($id,${r.discussion.last})")?
+    }
+    if r.discussion.count == 0 { return }
+    historical_people(source, key, r.created*1000)?
+    let label = sequence("labels")?
+    let mile = sequence("milestones")?
+    let issue = sequence("issues")?
+    let entry = sequence("timeline")?
+    let review = sequence("reviews")?
+    let line = sequence("line_comments")?
+    let owner = local_owner(source, r.owner)?
+    let _ = bs.db.run(sql"INSERT INTO milestones(id,repository_id,title,description,due_at,created_at,updated_at,closed_at)
+        SELECT $mile+ordinal,$id,title,body,CASE WHEN detail->>'due' BETWEEN 1 AND 253402214399 THEN (detail->>'due')*1000 END,
+            created,updated,CASE WHEN detail->>'done'=1 THEN (detail->>'closed')*1000 END
+        FROM import_rows WHERE storage_key=$key AND kind='milestone'")?
+    if bs.db.number(sql"SELECT count(*) FROM import_rows WHERE storage_key=$key AND kind='label' AND peer!=0
+        AND NOT EXISTS(SELECT 1 FROM accounts WHERE id=$owner AND kind='organisation')")? != 0 { fail mismatch() }
+    let _ = bs.db.run(sql"INSERT INTO labels(id,repository_id,account_id,name,color,description,is_exclusive,archived_at,created_at)
+        SELECT $label+d.ordinal,CASE WHEN d.peer=0 THEN $id END,CASE WHEN d.peer!=0 THEN $owner END,d.title,
+            lower(substr(d.detail->>'color',2)),d.body,d.code,nullif(d.detail->>'closed',0)*1000,d.created FROM import_rows d
+        WHERE d.storage_key=$key AND d.kind='label' AND NOT EXISTS(SELECT 1 FROM import_labels WHERE source=$source AND old_id=d.old_id)")?
+    let _ = bs.db.run(sql"INSERT INTO import_labels(source,old_id,label_id)
+        SELECT $source,old_id,$label+ordinal FROM import_rows WHERE storage_key=$key AND kind='label' ON CONFLICT DO NOTHING")?
+    let actor = sql"JOIN import_accounts a ON a.source=$source AND a.old_id=d.actor"
+    let by = sql"coalesce(a.account_id,a.history_id)"
+    let _ = bs.db.run(sql"INSERT INTO issues(id,repository_id,number,is_merge,title,body,author_id,milestone_id,due_at,created_at,updated_at,
+            closed_at,close_reason,locked_at,pinned,estimate)
+        SELECT $issue+d.ordinal,$id,d.number,d.code,d.title,d.body,$by,$mile+m.ordinal,nullif(d.detail->>'due',0)*1000,d.created,d.updated,
+            CASE WHEN d.detail->>'done'=1 THEN (d.detail->>'closed')*1000 END,
+            CASE WHEN d.detail->>'done'=1 AND d.code=0 THEN 'done' END,CASE WHEN d.detail->>'locked'=1 THEN d.updated END,
+            coalesce(p.number,nullif(d.detail->>'pin',0)),d.detail->>'estimate'
+        FROM import_rows d $actor
+        LEFT JOIN import_rows m ON m.storage_key=$key AND m.kind='milestone' AND m.old_id=d.peer
+        LEFT JOIN (SELECT issue,detail->>'pin' AS number FROM import_rows WHERE storage_key=$key AND kind='issue_pin') p ON p.issue=d.old_id
+        WHERE d.storage_key=$key AND d.kind='issue'")?
+    let on_issue = sql"JOIN import_rows i ON i.storage_key=$key AND i.kind='issue' AND i.old_id=d.issue"
+    let _ = bs.db.run(sql"INSERT INTO merge_requests(issue_id,base_branch,head_repository_id,head_branch,merge_base,head_commit,
+            merged_at,merged_by,merge_commit,maintainers_may_edit,head_gone_at)
+        SELECT $issue+i.ordinal,d.title,CASE WHEN d.peer=${r.id} THEN $id END,d.detail->>'branch',d.detail->>'base',f.target,
+            CASE WHEN d.detail->>'done'=1 THEN (d.detail->>'closed')*1000 END,CASE WHEN d.detail->>'done'=1 THEN $by END,
+            CASE WHEN d.detail->>'done'=1 THEN d.detail->>'merged' END,d.detail->>'edit',
+            CASE WHEN d.peer!=${r.id} OR NOT EXISTS(SELECT 1 FROM refs WHERE repository_id=$id AND name='refs/heads/'||(d.detail->>'branch'))
+                THEN i.updated END
+        FROM import_rows d $on_issue $actor JOIN import_refs f ON f.repository_id=$id AND f.name='refs/pull/'||i.number||'/head'
+        WHERE d.storage_key=$key AND d.kind='pull_request' AND i.code=1")?
+    let _ = bs.db.run(sql"INSERT INTO timeline(id,issue_id,kind,actor_id,body,detail,created_at,updated_at)
+        SELECT $entry+d.ordinal,$issue+i.ordinal,'comment',$by,d.body,'{}',d.created,d.updated
+        FROM import_rows d $on_issue $actor WHERE d.storage_key=$key AND d.kind='comment' AND d.code=0")?
+    let _ = bs.db.run(sql"INSERT INTO timeline(id,issue_id,kind,actor_id,body,detail,created_at,updated_at)
+        SELECT $entry+d.ordinal,$issue+i.ordinal,
+            CASE d.code WHEN 1 THEN 'reopened' WHEN 2 THEN 'closed' WHEN 4 THEN 'imported-reference' WHEN 7 THEN 'labelled' WHEN 8 THEN 'milestone'
+                WHEN 9 THEN 'assigned' WHEN 14 THEN 'time-added' WHEN 19 THEN 'dependency' WHEN 22 THEN 'review' WHEN 27 THEN 'review-requested'
+                WHEN 28 THEN 'merged' WHEN 29 THEN 'imported-push' WHEN 36 THEN 'pinned' END,
+            $by,'',
+            CASE d.code WHEN 22 THEN json_object('review',$review+v.ordinal)
+                WHEN 4 THEN json_object('commit',d.detail->>'commit')
+                WHEN 7 THEN json_object('label',l.id,'name',l.name,'color',l.color)
+                WHEN 8 THEN json_object('milestone',$mile+m.ordinal,'title',m.title)
+                WHEN 9 THEN json_object('account',coalesce(u.account_id,u.history_id))
+                WHEN 27 THEN json_object('account',coalesce(u.account_id,u.history_id))
+                WHEN 19 THEN json_object('issue',$issue+b.ordinal)
+                WHEN 14 THEN json_object('seconds',cast(substr(d.body,2) AS integer)) ELSE '{}' END,d.created,d.updated
+        FROM import_rows d $on_issue $actor
+        LEFT JOIN import_rows v ON v.storage_key=$key AND v.kind='review' AND v.old_id=d.peer
+        LEFT JOIN import_labels h ON h.source=$source AND h.old_id=d.number LEFT JOIN labels l ON l.id=h.label_id
+        LEFT JOIN import_rows m ON m.storage_key=$key AND m.kind='milestone' AND m.old_id=d.detail->>'pin'
+        LEFT JOIN import_rows b ON b.storage_key=$key AND b.kind='issue' AND b.old_id=d.detail->>'estimate'
+        LEFT JOIN import_accounts u ON u.source=$source AND u.old_id=d.detail->>'resolver'
+        WHERE d.storage_key=$key AND d.kind='comment' AND d.code NOT IN (0,21)")?
+    let _ = bs.db.run(sql"WITH totals AS (SELECT issue,count(*) AS n FROM import_rows WHERE storage_key=$key AND kind='comment' AND code IN (0,21) GROUP BY issue)
+        UPDATE issues SET comments=t.n FROM totals t JOIN import_rows i ON i.storage_key=$key AND i.kind='issue' AND i.old_id=t.issue WHERE issues.id=$issue+i.ordinal")?
+    let _ = bs.db.run(sql"INSERT INTO import_texts(issue_id,entry,original)
+        SELECT id,0,title||char(10,10)||body FROM issues WHERE repository_id=$id AND (instr(title||body,'#') OR instr(title||body,'/'))
+        UNION ALL SELECT t.issue_id,t.id,t.body FROM timeline t JOIN issues i ON i.id=t.issue_id
+            WHERE i.repository_id=$id AND t.kind='comment' AND (instr(t.body,'#') OR instr(t.body,'/'))")?
+    publish_reviews(source, key, id, issue, entry, review, line)?
+    publish_links(source, key, id, issue, entry, line)?
+    publish_uploads(source, r, key, id, issue, entry, review, line)?
+}
+
+priv fn publish_reviews(source: str, key: str, id: i64, issue: i64, entry: i64, review: i64, line: i64) needs { sql.Db } fails { bs.accounts.Problem } {
+    let actor = sql"JOIN import_accounts a ON a.source=$source AND a.old_id=d.actor"
+    let by = sql"coalesce(a.account_id,a.history_id)"
+    let on_issue = sql"JOIN import_rows i ON i.storage_key=$key AND i.kind='issue' AND i.old_id=d.issue"
+    let _ = bs.db.run(sql"INSERT INTO reviews(id,issue_id,author_id,state,body,commit_id,created_at,updated_at,submitted_at,is_stale,
+            dismissed_at,timeline_id,base_branch,historical)
+        SELECT $review+d.ordinal,$issue+i.ordinal,$by,CASE d.code WHEN 1 THEN 'approve' WHEN 2 THEN 'comment' WHEN 3 THEN 'changes' END,
+            d.body,d.detail->>'commit',d.created,d.updated,d.created,d.detail->>'stale',CASE WHEN d.detail->>'dismissed'=1 THEN d.updated END,
+            $entry+c.ordinal,m.base_branch,1 FROM import_rows d $on_issue $actor JOIN merge_requests m ON m.issue_id=$issue+i.ordinal
+        LEFT JOIN import_rows c ON c.storage_key=$key AND c.kind='comment' AND c.issue=d.issue AND c.peer=d.old_id AND c.code=22
+        WHERE d.storage_key=$key AND d.kind='review' AND d.code!=4")?
+    let _ = bs.db.run(sql"INSERT INTO review_requests(issue_id,account_id,requested_by,requested_at)
+        SELECT $issue+i.ordinal,$by,coalesce(u.account_id,u.history_id),d.created FROM import_rows d $on_issue $actor
+        LEFT JOIN import_rows c ON c.storage_key=$key AND c.kind='comment' AND c.issue=d.issue AND c.peer=d.old_id AND c.code=27
+        LEFT JOIN import_accounts u ON u.source=$source AND u.old_id=c.actor
+        WHERE d.storage_key=$key AND d.kind='review' AND d.code=4")?
+    let _ = bs.db.run(sql"INSERT INTO line_comments(id,review_id,issue_id,author_id,thread_id,body,path,side,base_commit,head_commit,
+            first_line,last_line,hunk,now_path,now_first,now_last,placed_at,placed_base,created_at,updated_at,resolved_at,resolved_by)
+        SELECT $line+d.ordinal,$review+v.ordinal,$issue+i.ordinal,$by,
+            $line+nullif(min(d.ordinal) OVER (PARTITION BY d.issue,d.title,d.number,d.detail->>'commit'),d.ordinal),
+            d.body,d.title,CASE WHEN d.number<0 THEN 'old' ELSE 'new' END,m.merge_base,d.detail->>'commit',abs(d.number),abs(d.number),d.detail->>'patch',
+            CASE WHEN d.detail->>'stale'=0 THEN d.title END,CASE WHEN d.detail->>'stale'=0 THEN abs(d.number) END,
+            CASE WHEN d.detail->>'stale'=0 THEN abs(d.number) END,1,m.merge_base,d.created,d.updated,
+            CASE WHEN d.detail->>'resolver'>0 THEN d.updated END,coalesce(u.account_id,u.history_id)
+        FROM import_rows d $on_issue $actor JOIN merge_requests m ON m.issue_id=$issue+i.ordinal
+        JOIN import_rows v ON v.storage_key=$key AND v.kind='review' AND v.old_id=d.peer
+        LEFT JOIN import_accounts u ON u.source=$source AND u.old_id=nullif(d.detail->>'resolver',0)
+        WHERE d.storage_key=$key AND d.kind='comment' AND d.code=21 ORDER BY d.ordinal")?
+    let _ = bs.db.run(sql"INSERT INTO commit_statuses(repository_id,commit_id,context,state,description,creator_id,created_at,historical)
+        SELECT $id,d.detail->>'commit',d.title,d.detail->>'color',d.body,$by,d.created,1 FROM import_rows d $actor
+        WHERE d.storage_key=$key AND d.kind='commit_status' ORDER BY d.created,d.old_id")?
+}
+
+priv fn publish_links(source: str, key: str, id: i64, issue: i64, entry: i64, line: i64) needs { sql.Db } fails { bs.accounts.Problem } {
+    let actor = sql"JOIN import_accounts a ON a.source=$source AND a.old_id=d.actor"
+    let by = sql"coalesce(a.account_id,a.history_id)"
+    let on_issue = sql"JOIN import_rows i ON i.storage_key=$key AND i.kind='issue' AND i.old_id=d.issue"
+    let comment = sql"LEFT JOIN import_rows c ON c.storage_key=$key AND c.kind='comment' AND c.old_id=d.peer AND c.issue=d.issue"
+    let _ = bs.db.run(sql"INSERT INTO issue_labels(issue_id,label_id)
+        SELECT $issue+i.ordinal,l.id FROM import_rows d $on_issue JOIN import_labels h ON h.source=$source AND h.old_id=d.peer
+        JOIN labels l ON l.id=h.label_id WHERE d.storage_key=$key AND d.kind='issue_label'")?
+    let _ = bs.db.run(sql"INSERT INTO issue_assignees(issue_id,account_id,assigned_at)
+        SELECT $issue+i.ordinal,$by,i.created FROM import_rows d $on_issue $actor WHERE d.storage_key=$key AND d.kind='issue_assignees'")?
+    let _ = bs.db.run(sql"INSERT INTO issue_dependencies(issue_id,blocker_id,created_by,created_at)
+        SELECT $issue+i.ordinal,$issue+b.ordinal,$by,d.created FROM import_rows d $on_issue $actor
+        JOIN import_rows b ON b.storage_key=$key AND b.kind='issue' AND b.old_id=d.peer WHERE d.storage_key=$key AND d.kind='issue_dependency'")?
+    let _ = bs.db.run(sql"INSERT INTO spent_times(issue_id,account_id,seconds,spent_at,created_at)
+        SELECT $issue+i.ordinal,$by,d.number,d.created,d.created FROM import_rows d $on_issue $actor WHERE d.storage_key=$key AND d.kind='tracked_time'")?
+    let _ = bs.db.run(sql"INSERT INTO reactions(issue_id,timeline_id,line_id,account_id,content,created_at)
+        SELECT $issue+i.ordinal,CASE WHEN c.code!=21 THEN $entry+c.ordinal END,CASE WHEN c.code=21 THEN $line+c.ordinal END,$by,d.title,d.created
+        FROM import_rows d $on_issue $actor $comment WHERE d.storage_key=$key AND d.kind='reaction' ORDER BY d.old_id")?
+    // The old record says who wrote the version. Ours says who replaced it.
+    let _ = bs.db.run(sql"WITH history AS (SELECT d.*,lead(d.actor) OVER versions AS editor,lead(d.created) OVER versions AS edited
+        FROM import_rows d WHERE d.storage_key=$key AND d.kind='issue_content_history' WINDOW versions AS (PARTITION BY d.issue,d.peer ORDER BY d.old_id))
+        INSERT INTO revisions(issue_id,timeline_id,line_id,title,body,edited_by,edited_at)
+        SELECT $issue+i.ordinal,CASE WHEN c.code!=21 THEN $entry+c.ordinal END,CASE WHEN c.code=21 THEN $line+c.ordinal END,
+            CASE WHEN d.peer=0 THEN i.title ELSE '' END,d.body,$by,d.edited FROM history d $on_issue $comment
+        JOIN import_accounts a ON a.source=$source AND a.old_id=d.editor ORDER BY d.old_id")?
+    let col = sequence("board_columns")?
+    let _ = bs.db.run(sql"INSERT INTO board_columns(id,repository_id,name,color,place,created_at)
+        SELECT $col+ordinal,$id,title,lower(substr(detail->>'color',2)),row_number() OVER (ORDER BY number,old_id),created
+        FROM import_rows WHERE storage_key=$key AND kind='project_board'")?
+    let _ = bs.db.run(sql"INSERT INTO board_cards(issue_id,column_id,place,moved_at)
+        SELECT $issue+i.ordinal,$col+b.ordinal,1024*row_number() OVER (PARTITION BY d.peer ORDER BY d.number,d.old_id),i.updated
+        FROM import_rows d $on_issue JOIN import_rows b ON b.storage_key=$key AND b.kind='project_board' AND b.old_id=d.peer
+        WHERE d.storage_key=$key AND d.kind='project_issue'")?
+}
+
+priv fn publish_uploads(source: str, r: OldRepository, key: str, id: i64, issue: i64, entry: i64, review: i64, line: i64) needs {
+    sql.Db,
+} fails { bs.accounts.Problem, bs.link.NotNow } {
+    for u in r.discussion.uploads {
+        let n = bs.db.run(sql"INSERT INTO attachments(uuid,repository_id,sha256,name,uploader_id,created_at,downloads)
+            SELECT ${u.uuid},$id,f.sha256,d.title,coalesce(a.account_id,a.history_id),d.created,d.detail->>'downloads'
+            FROM import_rows d JOIN import_accounts a ON a.source=$source AND a.old_id=d.actor
+            JOIN import_files f ON f.storage_key=$key AND f.sha256=${u.file.oid}
+            WHERE d.storage_key=$key AND d.kind='attachment' AND d.old_id=${u.old_id} AND d.detail->>'uuid'=${u.uuid}")?
+        if n != 1 { fail mismatch() }
+    }
+    let linked = bs.db.run(sql"INSERT INTO attachment_uses(attachment_id,issue_id,timeline_id,review_id,line_id,place,added_at)
+        SELECT a.id,$issue+i.ordinal,CASE WHEN c.code=0 THEN $entry+c.ordinal END,$review+v.ordinal,
+            CASE WHEN c.code=21 THEN $line+c.ordinal END,'listed',d.created
+        FROM import_rows d JOIN attachments a ON a.uuid=d.detail->>'uuid' AND a.repository_id=$id
+        JOIN import_rows i ON i.storage_key=$key AND i.kind='issue' AND i.old_id=d.issue
+        LEFT JOIN import_rows c ON c.storage_key=$key AND c.kind='comment' AND c.old_id=d.peer AND c.issue=d.issue
+        LEFT JOIN import_rows v ON v.storage_key=$key AND v.kind='review' AND v.old_id=c.peer AND c.code IN (21,22)
+        WHERE d.storage_key=$key AND d.kind='attachment'")?
+    if linked != r.discussion.uploads.len().to_i64() { fail mismatch() }
+}

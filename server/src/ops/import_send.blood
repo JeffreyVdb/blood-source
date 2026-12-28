@@ -99,7 +99,7 @@ priv fn read_review(file: str) -> ImportPlan needs { Disk } fails { Error } {
     let plan = std.json.decode_bytes<ImportPlan>(buf.view_range(0, n.to_u64())) catch { _ => fail import_error("Cannot read this version of the plan.") }
     let seal = plan.seal.clone()
     plan.seal = ""
-    if plan.protocol != 1 || seal != fingerprint(std.json.encode(plan)) || !plan.checked_destination || plan.destination == "" {
+    if plan.protocol != 2 || seal != fingerprint(std.json.encode(plan)) || !plan.checked_destination || plan.destination == "" {
         fail import_error("Use an unchanged plan made for this Blood Source installation.")
     }
     plan
@@ -129,6 +129,25 @@ pub fn import_apply(file: str, data: str, work: Option<str>) -> Applied needs { 
     defer Disk.import_close(old)
     let paths = located(old_paths(old, plan.config, plan.choices.anonymous)?, plan.source)
     if Disk.import_stage(old, -1, paths.database, mut state, 1) != 0 { fail cannot_send() }
+    let target = Disk.import_root(data)
+    if target < 0 { fail cannot_send() }
+    defer Disk.import_close(target)
+    let uid = std.os.current_euid() ?? fail cannot_send()
+    let temp = Disk.import_work(old, target, work ?? "/tmp/blood-source-import-$uid", data)
+    if temp < 0 { fail cannot_send() }
+    defer leave_import(temp)
+    let dir = "/proc/self/fd/$temp"
+    let original = state
+    let scratch = ImportPlan {}
+    if !snapshot(old, temp, dir, paths.database, mut state, mut scratch)? || state != original { fail cannot_send() }
+    let pool = csqlite.Pool.open("$dir/copy", .{ access: .Inspect, readers: 1 }) catch { _ => fail cannot_send() }
+    defer csqlite.Pool.close(move pool)
+    provide { csqlite.On(pool.handle()) } { send_groups(plan, data, old, paths, mut state)? }
+}
+
+priv fn send_groups(plan: ImportPlan, data: str, old: i32, paths: OldPaths, mut state: [u64; 15]) -> Applied needs {
+    Machine, bs.link.Caller, sql.Db,
+} fails { Error } {
     let fd = bs.link.start_import(bs.link.control_socket(data)) catch { e => fail import_error(e.message()) }
     defer std.sys.Net.close_quiet(move fd)
     let begin = Introduction { protocol: plan.protocol, destination: plan.destination.clone(), accounts: plan.accounts.clone(),
@@ -142,6 +161,7 @@ pub fn import_apply(file: str, data: str, work: Option<str>) -> Applied needs { 
         if !result.losses.contains(loss) { result.losses.push(loss) }
     }
     for r in plan.repositories {
+        for loss in r.discussion.losses { result.losses.push("${r.name}: $loss") }
         if !r.selected {
             result.skipped += 1
             if !r.decision.starts_with("Skip") { result.problems.push("${r.name}: ${r.decision}.") }
@@ -163,6 +183,14 @@ pub fn import_apply(file: str, data: str, work: Option<str>) -> Applied needs { 
             let below = old_file_path(f.oid, true) ?? fail cannot_send()
             let size = read_old(old, "${paths.lfs}/$below", f.oid, { bytes => send_bytes(fd, bytes)? })?
             if f.size < 0 || size != f.size.to_u64() { fail cannot_send() }
+        }
+        let rows = read_discussion(old, paths, r, plan.source.starts_with("Forgejo"), { batch => send_note(fd, batch)? })?
+        if std.json.encode(rows) != std.json.encode(r.discussion) { fail cannot_send() }
+        send_note(fd, "")?
+        for upload in rows.uploads {
+            let below = old_file_path(upload.uuid, false) ?? fail cannot_send()
+            let size = read_old(old, "${paths.attachments}/$below", upload.file.oid, { bytes => send_bytes(fd, bytes)? })?
+            if size != upload.file.size.to_u64() { fail cannot_send() }
         }
         if Disk.import_stage(old, -1, paths.database, mut state, 1) != 0 || located(old_paths(old, plan.config, plan.choices.anonymous)?, plan.source) != paths
             || git_files(old, paths, r.name, r.format, { _ => () })? != r.git

@@ -15,6 +15,12 @@ priv fn give_back(l: bs.store.Layout, key: str) needs { std.sys.Fs, sql.Db } fai
     if !bs.store.is_storage_key(key) { return }
     let tmp = std.path.join(l.tmp, "$key.git")
     if std.sys.Fs.exists(tmp)? { std.sys.Fs.remove_tree(tmp)? }
+    // Bound the writer hold even when recovering a large interrupted transfer.
+    loop {
+        let n = bs.db.run(sql"DELETE FROM import_rows WHERE storage_key=$key AND (kind,old_id) IN
+            (SELECT kind,old_id FROM import_rows WHERE storage_key=$key ORDER BY kind,old_id LIMIT 2048)")?
+        if n < 2048 { break }
+    }
     bs.db.write({ tx => provide { sql.InTx(tx) } {
         let _ = bs.db.run(sql"INSERT INTO purges(storage_key,created_at) SELECT storage_key,created_at FROM import_staging
             WHERE storage_key=$key AND NOT EXISTS(SELECT 1 FROM repositories WHERE storage_key=$key)")?
@@ -59,10 +65,17 @@ priv fn prepare_repository(source: str, r: OldRepository, digest: str) -> str ne
         if f.size < 0 || !bs.store.is_sha256(f.oid) || f.size.to_u64() > IMPORT_MAX - total { return "Invalid large file. Left unchanged." }
         total += f.size.to_u64()
     }
+    if !bs.store.is_sha256(r.discussion.digest) || r.discussion.uploads.len() > 10000 { return "Invalid discussion. Left unchanged." }
+    for u in r.discussion.uploads {
+        if old_file_path(u.uuid, false) is .None || !bs.store.is_sha256(u.file.oid) || u.file.size < 0 || u.file.size.to_u64() > IMPORT_MAX - total {
+            return "Invalid attachment. Left unchanged."
+        }
+        total += u.file.size.to_u64()
+    }
     if bs.db.first<Published>(sql"SELECT repository_id,source_digest,local_digest FROM import_repositories
         WHERE source=$source AND old_id=${r.id}")? is .Some(saved) {
         if saved.source_digest != digest { return "The source or the choices changed. Left unchanged." }
-        if local_digest(saved.repository_id, live_links(saved.repository_id)?)? != saved.local_digest { return "Changed or deleted here. Left unchanged." }
+        if local_digest(saved.repository_id, live_links(saved.repository_id)?, digest)? != saved.local_digest { return "Changed or deleted here. Left unchanged." }
         return "unchanged"
     }
     let id = local_owner(source, r.owner)?
@@ -90,7 +103,7 @@ priv fn local_owner(source: str, old: i64) -> i64 needs { sql.Db } fails { bs.ac
 
 priv struct Ready { key: str, refs: str, wiki: str, pages: str }
 
-priv fn publish_import(source: str, r: OldRepository, ready: Ready, old: str, links: str) needs {
+priv fn publish_import(source: str, r: OldRepository, ready: Ready, old: str, links: str, rights: Grants) needs {
     sql.Db, std.sys.Clock,
 } fails { bs.accounts.Problem, bs.link.NotNow } {
     let Ready { key, refs, wiki, pages } = ready
@@ -116,14 +129,21 @@ priv fn publish_import(source: str, r: OldRepository, ready: Ready, old: str, li
         publish_refs(page, pages)?
     }
     let now = bs.db.now()
-    let _ = bs.db.run(sql"INSERT INTO lfs_files(repository_id,sha256,came_by,added_at)
-        SELECT $id,sha256,'upload',$now FROM import_files WHERE storage_key=$key")?
-    let local = local_digest(id, links)?
+    for file in r.files {
+        let added = bs.db.run(sql"INSERT INTO lfs_files(repository_id,sha256,came_by,added_at)
+            SELECT $id,sha256,'upload',$now FROM import_files WHERE storage_key=$key AND sha256=${file.oid} ON CONFLICT DO NOTHING")?
+        if added != 1 { fail mismatch() }
+    }
+    publish_rights(source, r, id, owner, rights, now)?
+    publish_discussion(source, r, key, id)?
+    let local = local_digest(id, links, old)?
     if local == "" { fail mismatch() }
     let _ = bs.db.run(sql"INSERT INTO import_repositories(source,old_id,repository_id,source_digest,local_digest,published_at,old_parent)
         VALUES($source,${r.id},$id,$old,$local,$now,${r.fork})")?
-    let dropped = bs.db.run(sql"DELETE FROM import_staging WHERE storage_key IN ($key,$wiki)")?
-    if dropped != (if r.wiki { 2 } else { 1 }) { fail mismatch() }
+    // Leave only private scratch rows to reclaim after the commit. Recovery
+    // distinguishes these from failed transfers by the installed storage key.
+    let _ = bs.db.run(sql"DELETE FROM import_files WHERE storage_key=$key")?
+    if r.wiki { let _ = bs.db.run(sql"DELETE FROM import_staging WHERE storage_key=$wiki")? }
 }
 
 priv fn publish_refs(id: i64, refs: str) needs { sql.Db } fails { bs.accounts.Problem, bs.link.NotNow } {
@@ -148,14 +168,19 @@ priv struct StateLine { entry: str }
 
 /// Compare what we actually published. Omit maintenance counters, packing
 /// and access times. Restarting an import never grants access a second time.
-priv fn local_digest(id: i64, links: str) -> str needs { sql.Db } fails { bs.accounts.Problem } {
-    if links == "" { return "" }
+priv fn local_digest(id: i64, links: str, original: str) -> str needs { sql.Db } fails { bs.accounts.Problem } {
+    if links == "" || bs.db.number(sql"SELECT count(*) FROM import_repositories WHERE repository_id=$id AND changed=1")? != 0 { return "" }
+    let teams = bs.db.all<SavedTeam>(sql"SELECT t.team_id AS id,m.digest FROM team_repositories t JOIN import_teams m ON m.team_id=t.team_id
+        WHERE t.repository_id=$id LIMIT 10001")?
+    if teams.len() > 10000 { return "" }
+    for t in teams { if team_state(t.id)? != t.digest { return "" } }
     let digest = std.crypto.Sha256.new()
     let rows = bs.db.all<StateLine>(sql"SELECT json_array(id,storage_key,owner_id,name,description,is_private,default_branch,
         object_format,archived_at,is_template,import_hold,has_lfs,wiki_of,stays_private,fork_of,updated_at) AS entry FROM repositories
         WHERE (id=$id OR wiki_of=$id) AND deleted_at IS NULL ORDER BY id LIMIT 3")?
     if rows.is_empty() || rows.len() > 2 { return "" }
     for row in rows { digest.update(std.bytes.of_str("${row.entry}\n")) }
+    digest.update(std.bytes.of_str(original))
     digest.update(std.bytes.of_str(links))
     std.enc.hex_str(digest.finish())
 }

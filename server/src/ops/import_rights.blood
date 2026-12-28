@@ -1,0 +1,101 @@
+/// Only explicit grants to explicitly joined people, and team links to
+/// individual repositories. An old blanket grant cannot cover future work.
+namespace bs.ops
+
+priv fn choose_rights(mut plan: ImportPlan) {
+    let people: std.Set<i64> = std.Set.new()
+    let teams: std.Map<i64, i64> = std.Map.new()
+    let names: std.Map<i64, str> = std.Map.new()
+    for a in plan.accounts {
+        if a.join != "" { people.insert(a.id) }
+        names.insert(a.id, a.name.clone())
+    }
+    for t in plan.roster.teams {
+        if t.owners { continue }
+        teams.insert(t.id, t.org)
+        if t.covers_all && plan.choices.with_rights { plan.losses.push("Team ${t.name}: only existing repository links are copied.") }
+    }
+    for u in plan.roster.units {
+        if !plan.choices.with_rights || !teams.contains(u.team) { continue }
+        if u.part<1 || u.part>10 || u.part==6 || u.part==7 || u.level<0 || u.level>3 {
+            plan.losses.push("Team ${u.team}, unit ${u.part}: unsupported right, no grant.")
+        } else if u.level == 3 { plan.losses.push("Team ${u.team}, unit ${u.part}: using write for admin.") }
+    }
+    for i in 0..plan.repositories.len() {
+        let r = plan.repositories[i].clone()
+        let grants: Vec<OldGrant> = []
+        let skipped: u64 = 0
+        for g in r.grants {
+            if g.team != 0 && teams.lookup(g.team) != .Some(r.owner) { continue }
+            if !plan.choices.with_rights { skipped += 1; continue }
+            if g.team == 0 && (!people.contains(g.person) || g.level < 1 || g.level > 3) {
+                let name = names.lookup(g.person) ?? "person ${g.person}"
+                plan.losses.push("${r.name}: collaborator $name is not joined or has an unsupported permission.")
+                continue
+            }
+            grants.push(g)
+        }
+        if skipped > 0 { plan.losses.push("${r.name}: $skipped repository grants omitted without --with-rights.") }
+        plan.repositories[i].grants = grants
+    }
+}
+
+priv struct Grants { people: std.Map<i64, i64>, teams: std.Map<i64, i64>, levels: std.Map<i64, Vec<i64>> }
+
+priv fn approved_rights(begin: Introduction) -> Grants fails { bs.link.NotNow } {
+    let grants = Grants { people: std.Map.new(), teams: std.Map.new(), levels: std.Map.new() }
+    if !begin.rights { return grants }
+    for a in begin.accounts {
+        if a.kind == "person" && a.joined_id > 0 { grants.people.insert(a.id, a.joined_id) }
+    }
+    for t in begin.roster.teams {
+        if !t.owners { grants.teams.insert(t.id, t.org) }
+    }
+    let seen: std.Set<str> = std.Set.new()
+    for u in begin.roster.units {
+        if grants.teams.lookup(u.team) != .Some(u.org) || u.part < 1 || u.part > 10 { continue }
+        if !seen.insert("${u.team}/${u.part}") { fail bad_input() }
+        let levels: Vec<i64> = grants.levels.lookup(u.team) ?? [0,0,0,0,0,0,0,0,0,0,0]
+        if u.level >= 1 && u.level <= 3 { levels[u.part.to_u64()] = std.num.min(u.level, 2) }
+        grants.levels.insert(u.team, levels)
+    }
+    grants
+}
+
+@derive(sql.Row)
+priv struct SavedTeam { id: i64, digest: str }
+
+priv fn team_state(team: i64) -> str needs { sql.Db } fails { bs.accounts.Problem } {
+    let .Some(s) = bs.db.first<StateLine>(sql"SELECT json_array(t.name,t.description,t.all_repositories,t.code,t.issues,t.merges,t.releases,
+        t.wiki,t.projects,t.packages,t.actions,(SELECT json_group_array(account_id ORDER BY account_id) FROM team_members WHERE team_id=t.id),
+        (SELECT json_group_array(repository_id ORDER BY repository_id) FROM team_repositories WHERE team_id=t.id)) AS entry FROM teams t WHERE t.id=$team")?
+        else { return "" }
+    fingerprint(s.entry)
+}
+
+priv fn publish_rights(source: str, r: OldRepository, id: i64, owner: i64, rights: Grants, now: i64) needs {
+    sql.Db,
+} fails { bs.accounts.Problem, bs.link.NotNow } {
+    if r.grants.len()>10000 { fail bad_input() }
+    for grant in r.grants {
+        if grant.team == 0 {
+            let person = rights.people.lookup(grant.person) ?? fail bad_input()
+            let role = match grant.level { 1 => "read", 2 => "write", 3 => "admin", _ => fail bad_input() }
+            let n = bs.db.run(sql"INSERT INTO collaborators(repository_id,account_id,permission,created_at)
+                SELECT $id,id,$role,$now FROM accounts WHERE id=$person AND deleted_at IS NULL AND disabled_at IS NULL AND kind='person'")?
+            if n != 1 { fail mismatch() }
+            continue
+        }
+        if rights.teams.lookup(grant.team) != .Some(r.owner) { fail bad_input() }
+        let .Some(saved) = bs.db.first<SavedTeam>(sql"SELECT m.team_id AS id,m.digest FROM import_teams m JOIN teams t ON t.id=m.team_id
+            WHERE m.source=$source AND m.old_id=${grant.team} AND t.organisation_id=$owner")? else { fail mismatch() }
+        let team = saved.id
+        if saved.digest != team_state(team)? { fail mismatch() }
+        let p: Vec<i64> = rights.levels.lookup(grant.team) ?? [0,0,0,0,0,0,0,0,0,0,0]
+        let _ = bs.db.run(sql"UPDATE teams SET code=${p[1]},issues=${p[2]},merges=${p[3]},releases=${p[4]},wiki=${p[5]},
+            projects=${p[8]},packages=${p[9]},actions=${p[10]} WHERE id=$team")?
+        let _ = bs.db.run(sql"INSERT INTO team_repositories(team_id,repository_id,created_at) VALUES($team,$id,$now)")?
+        let state = team_state(team)?
+        let _ = bs.db.run(sql"UPDATE import_teams SET digest=$state WHERE team_id=$team")?
+    }
+}

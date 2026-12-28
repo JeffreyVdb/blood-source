@@ -19,6 +19,12 @@ priv fn missing_fields() -> str needs { sql.Db } fails { sql.Error } {
     let forgejo = sql"SELECT count(*) FROM sqlite_schema WHERE name='forgejo_version'".scalar<i64>()? > 0
     let access = missing_in("repo_unit", if forgejo { "default_permissions" } else { "anonymous_access_mode everyone_access_mode" })?
     if access != "" { return access }
+    let pins = if forgejo { missing_in("issue", "pin_order")? } else { missing_in("issue_pin", "id issue_id repo_id pin_order")? }
+    if pins != "" { return pins }
+    if !forgejo {
+        let estimate = missing_in("issue", "time_estimate")?
+        if estimate != "" { return estimate }
+    }
     for (_, table) in count_tables() {
         let missing = missing_in(table, "")?
         if missing != "" { return missing }
@@ -26,12 +32,31 @@ priv fn missing_fields() -> str needs { sql.Db } fails { sql.Error } {
     for (table, fields) in [
         ("user", "id name type visibility is_restricted is_admin is_active prohibit_login created_unix updated_unix full_name description"),
         ("user_redirect", "lower_name redirect_user_id"), ("repo_redirect", "owner_id lower_name redirect_repo_id"),
-        ("team", "id org_id name description"), ("team_user", "org_id team_id uid"), ("org_user", "org_id uid"),
-        ("secret", "repo_id owner_id name"), ("review", "issue_id commit_id"), ("repo_unit", "repo_id type"),
+        ("team", "id org_id name description authorize includes_all_repositories"),
+        ("team_repo", "org_id team_id repo_id"), ("team_unit", "org_id team_id type access_mode"), ("collaboration", "repo_id user_id mode"),
+        ("team_user", "org_id team_id uid"), ("org_user", "org_id uid"),
+        ("secret", "repo_id owner_id name"), ("repo_unit", "repo_id type"),
         ("repository", "id owner_id name object_format_name is_private is_empty is_archived is_fork is_template default_branch description created_unix updated_unix archived_unix fork_id"),
-        ("issue", "id repo_id is_pull poster_id"), ("pull_request", "issue_id has_merged merge_base merged_commit_id"), ("comment", "type poster_id"),
+        ("issue", "id repo_id is_pull is_closed poster_id index name content milestone_id deadline_unix created_unix updated_unix closed_unix is_locked original_author"),
+        ("issue_index", "group_id max_index"),
+        ("pull_request", "id issue_id has_merged merge_base merged_commit_id head_repo_id base_repo_id head_branch base_branch merger_id merged_unix allow_maintainer_edit"),
+        ("comment", "id issue_id type poster_id content created_unix updated_unix review_id tree_path line patch commit_sha resolve_doer_id invalidated label_id milestone_id assignee_id dependent_issue_id original_author"),
+        ("attachment", "id repo_id release_id uuid size issue_id comment_id uploader_id name created_unix download_count"),
+        ("review", "id issue_id commit_id type reviewer_id reviewer_team_id content stale dismissed created_unix updated_unix original_author"),
+        ("label", "id repo_id org_id name exclusive description color created_unix archived_unix"),
+        ("milestone", "id repo_id name content is_closed created_unix updated_unix deadline_unix closed_date_unix"),
+        ("project", "id repo_id title description is_closed"),
+        ("project_board", "id project_id title color sorting created_unix"),
+        ("project_issue", "id issue_id project_id project_board_id sorting"),
+        ("issue_assignees", "id issue_id assignee_id"),
+        ("issue_label", "id issue_id label_id"),
+        ("issue_dependency", "id issue_id dependency_id user_id created_unix"),
+        ("issue_content_history", "id issue_id comment_id poster_id edited_unix content_text is_deleted"),
+        ("tracked_time", "id issue_id user_id time deleted created_unix"),
+        ("reaction", "id issue_id comment_id user_id type created_unix original_author"),
+        ("commit_status", "id repo_id state sha context description creator_id created_unix target_url"),
         ("release", "is_tag is_draft"), ("protected_branch", "require_signed_commits"),
-        ("attachment", "repo_id release_id uuid size"), ("lfs_meta_object", "repository_id oid size"),
+        ("lfs_meta_object", "repository_id oid size"),
     ] {
         let missing = missing_in(table, fields)?
         if missing != "" { return missing }

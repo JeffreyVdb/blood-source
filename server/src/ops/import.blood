@@ -4,7 +4,7 @@ namespace bs.ops
 @derive(std.Json)
 pub struct ImportPlan {
     pub source: str = "",
-    pub protocol: i64 = 1,
+    pub protocol: i64 = 2,
     pub directory: str = "",
     pub config: Option<str> = .None,
     pub choices: ImportChoices = ImportChoices {},
@@ -73,6 +73,8 @@ pub struct OldRepository {
     pub wiki_branch: str = "",
     pub keep: Vec<OldTip> = [],
     pub files: Vec<OldLarge> = [],
+    pub discussion: Discussion = Discussion {},
+    pub grants: Vec<OldGrant> = [],
 }
 
 priv fn import_problem(mut plan: ImportPlan, message: str) {
@@ -142,7 +144,7 @@ priv fn make_plan(from: str, config: Option<str>, data: str, scratch: Option<str
     }
     if Disk.import_clean(work) != 0 { fail import_error("Could not remove the private snapshot.") }
     plan.limits = [
-        "Only a plan. Apply verifies Git and large files before publication. Pictures and discussions are left for later.",
+        "Only a plan. Apply verifies Git and large files before publication. Pictures and release assets are left for later.",
         "Public access requires --public for each eligible repository. Name an owner with --owner OLD=NEW.",
         "Check access to code, issues, merge requests, wikis and other repository parts separately (repo_unit).",
         "Confirm the sign-in policy. Environment overrides are invisible to this command.",
@@ -295,7 +297,7 @@ priv fn verified_copy(path: str) -> bool needs { csqlite.Sys } fails { Error } {
     }
 }
 
-priv fn read_source(path: str, old: i32, paths: OldPaths, mut plan: ImportPlan) needs { csqlite.Sys, Disk } fails { Error } {
+priv fn read_source(path: str, old: i32, paths: OldPaths, mut plan: ImportPlan) needs { csqlite.Sys, Disk, std.sys.Fs } fails { Error } {
     let pool = csqlite.Pool.open(path, .{ access: .Inspect, readers: 1 }) catch { e => fail database_problem(e, "Cannot read the snapshot.") }
     defer csqlite.Pool.close(move pool)
     provide { csqlite.On(pool.handle()) } {
@@ -306,6 +308,16 @@ priv fn read_source(path: str, old: i32, paths: OldPaths, mut plan: ImportPlan) 
         let found = located(paths, plan.source)
         inventory(old, found, mut plan) catch {
             _ => fail database_problem(csqlite.Control.last_failure(), "The source has damaged or unsupported records, or exceeds the inventory limits."),
+        }
+        let total: u64 = 0
+        for i in 0..plan.repositories.len() {
+            if plan.repositories[i].decision != "Copy" { continue }
+            let r = plan.repositories[i].clone()
+            let discussion = read_discussion(old, found, r, plan.source.starts_with("Forgejo"), { _ => () })?
+            total += discussion.losses.len() + discussion.notes.len() + discussion.uploads.len()
+            if total > 50000 { fail import_error("Too many attachments or losses for one reviewed plan.") }
+            for note in discussion.notes { plan.losses.push("${r.name}: $note") }
+            plan.repositories[i].discussion = discussion
         }
     }
 }

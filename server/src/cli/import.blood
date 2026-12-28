@@ -42,7 +42,7 @@ pub struct PlanArguments {
     pub skip: Vec<str>,
     @cli.Command(value_name: "OWNER/REPO", help: "Permit public access if the old rights allow it. May be repeated")
     pub public: Vec<str>,
-    @cli.Command(help: "Restore memberships for explicitly joined people")
+    @cli.Command(help: "Restore memberships, team access and joined collaborators")
     pub with_rights: bool,
     @cli.Command(help: "Copy the rest even when the reported texts or entries cannot be stored")
     pub accept_losses: bool,
@@ -58,6 +58,7 @@ impl Answer for bs.ops.ImportPlan {
         for r in a.repositories {
             let visibility = if r.private { "private" } else { "public by request" }
             out.push("\n${r.name}  ${r.format}  $visibility  ${r.bytes} bytes  ${r.decision}")
+            for loss in r.discussion.losses { out.push("\n    $loss") }
         }
         out.push("\n")
         for c in a.counts { out.push("\n${c.kind}  ${c.count}") }

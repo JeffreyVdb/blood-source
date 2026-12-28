@@ -15,7 +15,13 @@ pub struct ImportChoices {
 }
 
 @derive(std.Json, sql.Row)
-pub struct OldTeam { pub id: i64, pub org: i64, pub name: str, pub description: str }
+pub struct OldTeam { pub id: i64, pub org: i64, pub name: str, pub description: str, pub owners: bool, pub covers_all: bool }
+
+@derive(Copy, std.Json, sql.Row)
+pub struct OldUnit { pub org: i64, pub team: i64, pub part: i64, pub level: i64 }
+
+@derive(Copy, std.Json, sql.Row)
+pub struct OldGrant { pub team: i64, pub person: i64, pub level: i64 }
 
 @derive(Copy, std.Json, sql.Row)
 pub struct OldMember { pub org: i64, pub team: i64, pub person: i64 }
@@ -37,6 +43,7 @@ pub struct Roster {
     pub marks: str = "",
     pub teams: Vec<OldTeam> = [],
     pub members: Vec<OldMember> = [],
+    pub units: Vec<OldUnit> = [],
     pub redirects: Vec<OldAlias> = [],
     pub secrets: Vec<OldSecret> = [],
 }
@@ -70,7 +77,10 @@ priv fn source_details(mut plan: ImportPlan) needs { sql.Db } fails { sql.Error 
         }
     }
     roster.teams = sql"SELECT id, org_id AS org, substr(name,1,101) AS name, coalesce(substr(description,1,2001),'') AS description
+        ,CASE WHEN authorize=4 OR lower(name)='owners' THEN 1 ELSE 0 END AS owners,includes_all_repositories AS covers_all
         FROM team ORDER BY id LIMIT 10001".query_as<OldTeam>()?
+    roster.units = sql"SELECT org_id AS org,team_id AS team,type AS part,access_mode AS level FROM team_unit ORDER BY 1,2,3,4 LIMIT 40001".query_as<OldUnit>()?
+    if roster.units.len() > 40000 { fail sql.Error.Internal }
     roster.members = sql"SELECT org_id AS org, 0 AS team, uid AS person FROM org_user
         UNION ALL SELECT org_id,team_id,uid FROM team_user ORDER BY 1,2,3 LIMIT 20001".query_as<OldMember>()?
     roster.redirects = sql"SELECT 0 AS owner,substr(lower_name,1,101) AS name,redirect_user_id AS target FROM user_redirect
@@ -87,16 +97,26 @@ priv fn source_details(mut plan: ImportPlan) needs { sql.Db } fails { sql.Error 
         let id = plan.repositories[i].id
         let code = sql"SELECT count(*) FROM repo_unit WHERE repo_id=$id AND type=1 AND ${rights}".scalar<i64>()?
         let wiki = sql"SELECT count(*) FROM repo_unit WHERE repo_id=$id AND type=5 AND ${rights}".scalar<i64>()?
-        if code != 1 || (plan.repositories[i].wiki && wiki != 1) { plan.repositories[i].allowed_public = false }
-        let tips = sql"SELECT substr(v.commit_id,1,65) AS oid FROM review v JOIN issue i ON v.issue_id=i.id WHERE i.repo_id=$id AND v.commit_id!=''
-            UNION SELECT substr(p.merge_base,1,65) FROM pull_request p JOIN issue i ON p.issue_id=i.id WHERE i.repo_id=$id AND p.merge_base!=''
-            UNION SELECT substr(p.merged_commit_id,1,65) FROM pull_request p JOIN issue i ON p.issue_id=i.id WHERE i.repo_id=$id AND p.merged_commit_id!=''
+        let visible = sql"SELECT count(DISTINCT type) FROM repo_unit WHERE repo_id=$id AND type IN (2,3) AND ${rights}".scalar<i64>()?
+        if visible != 2 || code != 1 || (plan.repositories[i].wiki && wiki != 1) { plan.repositories[i].allowed_public = false }
+        let tips = sql"SELECT CASE WHEN typeof(v.commit_id)='text' THEN substr(v.commit_id,1,65) ELSE '' END AS oid
+                FROM review v JOIN issue i ON v.issue_id=i.id WHERE i.repo_id=$id AND v.commit_id!=''
+            UNION SELECT CASE WHEN typeof(p.merge_base)='text' THEN substr(p.merge_base,1,65) ELSE '' END
+                FROM pull_request p JOIN issue i ON p.issue_id=i.id WHERE i.repo_id=$id AND p.merge_base!=''
+            UNION SELECT CASE WHEN typeof(p.merged_commit_id)='text' THEN substr(p.merged_commit_id,1,65) ELSE '' END
+                FROM pull_request p JOIN issue i ON p.issue_id=i.id WHERE i.repo_id=$id AND p.merged_commit_id!=''
             ORDER BY 1 LIMIT 10001".query_as<OldTip>()?
         let files = sql"SELECT CASE WHEN typeof(oid)='text' AND length(cast(oid AS blob))=64 AND instr(oid,char(0))=0
             AND oid NOT GLOB '*[^0-9a-f]*' THEN oid ELSE '' END AS oid, CASE WHEN typeof(size)='integer' THEN size ELSE -1 END AS size
             FROM lfs_meta_object WHERE repository_id=$id ORDER BY oid,size LIMIT 10001".query_as<OldLarge>()?
-        total += tips.len() + files.len()
+        let grants = sql"SELECT 0 AS team,user_id AS person,mode AS level FROM collaboration WHERE repo_id=$id
+            UNION SELECT team_id,0,0 FROM team_repo WHERE repo_id=$id AND org_id=${plan.repositories[i].owner} ORDER BY 1,2,3 LIMIT 10001".query_as<OldGrant>()?
+        if grants.len()>10000 { fail sql.Error.Internal }
+        total += tips.len() + files.len() + grants.len()
+        plan.repositories[i].grants = grants
         if total > 100000 || tips.len() > 10000 || files.len() > 10000 { fail sql.Error.Internal }
+        let hash = bs.vcs.hash_named(plan.repositories[i].format) ?? fail sql.Error.Internal
+        tips.retain({ t => oid_for(t.oid, hash) })
         plan.repositories[i].keep = tips
         plan.repositories[i].files = files
     }
@@ -177,12 +197,16 @@ priv fn choose(mut plan: ImportPlan) fails { Error } {
         if plan.choices.skip.contains(r.name) || (!plan.choices.only.is_empty() && !plan.choices.only.contains(r.name)) {
             r.decision = "Skip by request"
         } else if r.decision == "Copy" {
-            if !assigned.contains(r.owner) { r.decision = "Leave out until --owner or --join is given" }
+            if !plan.choices.accept_losses && !r.discussion.losses.is_empty() {
+                r.decision = "Review the losses or use --accept-losses"
+                import_problem(mut plan, "${r.name}: ${r.discussion.losses.len()} discussion entries need attention.")
+            } else if !assigned.contains(r.owner) { r.decision = "Leave out until --owner or --join is given" }
             else { r.selected = true }
         }
         plan.repositories[i] = r
     }
     filter_redirects(mut plan)
+    choose_rights(mut plan)
 }
 
 priv fn destination_names(mut plan: ImportPlan) needs { sql.Db } fails { sql.Error } {

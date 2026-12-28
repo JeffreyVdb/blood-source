@@ -50,7 +50,9 @@ priv fn matching(who: bs.access.Subject, f: Filter) -> (sql.Query, Vec<sql.Query
     all.push(sql"i.deleted_at IS NULL")
     if f.since is .Some(at) { all.push(sql"i.updated_at >= $at") }
     if f.before is .Some(at) { all.push(sql"i.updated_at <= $at") }
-    if f.author is .Some(id) { all.push(sql"i.author_id = $id") }
+    if f.author is .Some(id) {
+        all.push(sql"(i.author_id = $id OR i.author_id IN (SELECT history_id FROM import_accounts WHERE account_id=$id AND history_id IS NOT NULL))")
+    }
     if f.assignee is .Some(id) { all.push(sql"i.id IN (SELECT a.issue_id FROM issue_assignees a WHERE a.account_id = $id)") }
     if f.asked is .Some(id) { all.push(sql"i.id IN (SELECT q.issue_id FROM review_requests q WHERE q.account_id = $id)") }
     if f.reviewer is .Some(id) {

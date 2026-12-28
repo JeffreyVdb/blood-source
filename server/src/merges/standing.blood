@@ -74,12 +74,12 @@ priv fn troubled(who: bs.access.Subject, trouble: Trouble, page: bs.db.Page) -> 
     let me = bs.work.doer(who)?
     let has = match trouble {
         // As `bs.reviews.verdicts`: the last verdict of each counts, unless it was dismissed.
-        .ChangesAsked => sql"EXISTS (SELECT 1 FROM reviews v WHERE v.issue_id = i.id AND v.state = 'changes' AND v.dismissed_at IS NULL
-            AND NOT EXISTS (SELECT 1 FROM reviews n WHERE n.issue_id = v.issue_id AND n.author_id = v.author_id AND n.state IN ('approve', 'changes')
+        .ChangesAsked => sql"EXISTS (SELECT 1 FROM reviews v WHERE v.historical=0 AND v.issue_id = i.id AND v.state = 'changes' AND v.dismissed_at IS NULL
+            AND NOT EXISTS (SELECT 1 FROM reviews n WHERE n.historical=0 AND n.issue_id = v.issue_id AND n.author_id = v.author_id AND n.state IN ('approve', 'changes')
                 AND (n.submitted_at > v.submitted_at OR (n.submitted_at = v.submitted_at AND n.id > v.id))))",
         // As `bs.statuses.latest`: the last word of each check counts.
-        .ChecksFailed => sql"EXISTS (SELECT 1 FROM commit_statuses c WHERE c.repository_id = i.repository_id AND c.commit_id = m.head_commit
-            AND c.state IN ('error', 'failure') AND NOT EXISTS (SELECT 1 FROM commit_statuses n WHERE n.repository_id = c.repository_id
+        .ChecksFailed => sql"EXISTS (SELECT 1 FROM commit_statuses c WHERE c.historical=0 AND c.repository_id = i.repository_id AND c.commit_id = m.head_commit
+            AND c.state IN ('error', 'failure') AND NOT EXISTS (SELECT 1 FROM commit_statuses n WHERE n.historical=0 AND n.repository_id = c.repository_id
                 AND n.commit_id = c.commit_id AND n.context = c.context AND n.id > c.id))",
     }
     let rest = sql"FROM issues i JOIN merge_requests m ON m.issue_id = i.id JOIN repositories r ON r.id = i.repository_id
