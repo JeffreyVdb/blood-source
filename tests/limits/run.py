@@ -188,7 +188,9 @@ class Size(Case):
                 self.get(w, f"{OWN}/page/ada/odd/commit/{commit}?patient=1")
             self.get(w, f"{OWN}/repos/ada/odd/blame?ref={large}&path=lines", 413)
             self.get(w, f"/ada/odd/commit/{larger}.diff", 413)
-        self.assertLess(seen.git, 100 * MIB)
+        # That of Ubuntu 24.04 loads a file before it says that it is binary. Then it is one of the few that may use much.
+        is_old = w.git(None, "version", cwd=here).stdout.startswith("git version 2.43.")
+        self.assertLess(seen.git, (500 if is_old else 100) * MIB)
 
     def test_many_large_answers(self):
         w = self.world()
