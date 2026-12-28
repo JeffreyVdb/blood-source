@@ -1504,6 +1504,27 @@ def the_worker_comes_and_goes_with_the_server():
     wait_until(lambda: served()[0] == 200)
     the_worker_works()
     assert unit("MainPID", WORKER) == before, "it did not go on without the server"
+    # The real units, a private repository and the sign-in handed over the socket.
+    override = Path("/run/systemd/system/blood-source.service.d/mirror.conf")
+    override.parent.mkdir(exist_ok=True, parents=True)
+    override.write_text("[Service]\nEnvironment=BLOOD_SOURCE_MIRRORS_ALLOW_HTTP=yes BLOOD_SOURCE_WEBHOOKS_ALLOWED_HOSTS=127.0.0.1\n")
+    run("systemctl", "daemon-reload")
+    restart()
+    wait_until(lambda: served()[0] == 200)
+    the_worker_works()
+    token = old.world.tokens["ada"]
+    status, text = served("/api/v1/repos/migrate", token, {
+        "clone_addr": WEB + "/ada/engine", "repo_name": "copy", "mirror": True, "mirror_interval": "0", "auth_token": token,
+    })
+    assert status == 201, (status, text)
+    wait_until(lambda: json.loads(served("/api/blood-source/v1/repos/ada/copy/mirrors", token)[1])[0]["synced_at"], 90)
+    for name in ("engine", "copy"):
+        refs = old.world.git("ls-remote", "--heads", old.world.url(name)).stdout.splitlines()
+        assert dict(reversed(line.split()) for line in refs) == old.world.acknowledged["engine"]
+    override.unlink()
+    run("systemctl", "daemon-reload")
+    restart()
+    wait_until(lambda: served()[0] == 200)
     # Without it, everything else goes on, and the script only says so.
     drop = Path(f"/etc/systemd/system/{WORKER}.service.d")
     drop.mkdir()
