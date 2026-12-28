@@ -17,6 +17,27 @@ test "a session gives way only when a place is wanted and little has moved" {
     assert still_for(places, 1, 2 * WORK_NS) > 0 && places.cut[1].load(.Relaxed) == 0
 }
 
+test "two people together cannot take all places" {
+    let places = new_places(8)
+    for _ in 0..6 { assert take_place(places, 1, 8, 0) is .Some(_) }
+    assert take_place(places, 1, 8, 0) is .None
+    // Each may look busy for as long as it likes.
+    assert take_place(places, 2, 8, 0) is .Some(_) && take_place(places, 2, 8, 0) is .None
+    assert take_place(places, 3, 8, 0) is .Some(_) && take_place(places, 4, 8, 0) is .None
+}
+
+test "a push that has arrived whole is up to Git" {
+    let places = new_places(2)
+    assert take_place(places, 1, 2, 0) == .Some(0)
+    note_moved(places, 0, 100, true, 1)
+    assert still_for(places, 0, PACE_NS) > 0
+    note_arrived(places, 0)
+    note_moved(places, 0, ANSWER_BYTES, false, 1)
+    assert still_for(places, 0, PACE_NS + 1) == 0 && still_for(places, 0, WORK_NS + 1) > 0
+    free_place(places, 0)
+    assert take_place(places, 1, 2, 0) == .Some(0) && still_for(places, 0, PACE_NS) > 0
+}
+
 test "an SSH key counts for the person, even when it belongs to an agent" {
     provide { std.sys.Host, std.os.Libc, csqlite.Sys, std.Log.Null, bs.secrets.Secrets.Testing } {
         let tmp = std.r#test.TempDir.with_prefix("places")?

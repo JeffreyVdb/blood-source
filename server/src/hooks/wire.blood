@@ -36,6 +36,8 @@ priv const QUICK_IN_A_ROW: u64 = 3
 /// For all hosts still proving themselves. One thread is always there for those
 /// that are known to answer.
 priv const AT_ONCE_UNPROVEN: u64 = 5
+/// All together, one for each thread of [[bs.tasks.Lane.Network]].
+priv const AT_ONCE_ALL: u64 = 6
 /// How many hosts are remembered.
 priv const MOST_KNOWN: u64 = 1000
 /// How long a host that did not answer is left alone. Many deliveries to it would otherwise keep a thread
@@ -65,14 +67,18 @@ pub layer Wire.Real(hosts: bs.config.Hosts): Wire needs { copenssl.Sys, Pace } {
 }
 
 priv fn take_turn(mut all: Turns, host: str, owner: i64, now: i64, hurry: bool, rest: i64) -> bool {
-    let (unproven, at): (u64, Option<u64>) = (0, .None)
+    let (busy, unproven, at): (u64, u64, Option<u64>) = (0, 0, .None)
     for i in 0..all.hosts.len() {
+        busy += all.hosts[i].busy
         unproven += all.hosts[i].unproven
         if all.hosts[i].host == host { at = .Some(i) }
     }
     let mine: Option<u64> = .None
     for i in 0..all.owners.len() { if all.owners[i].0 == owner { mine = .Some(i) } }
     if mine is .Some(i) && all.owners[i].1 >= AT_ONCE_OF_ONE { return false }
+    // The last of all is for someone without a turn too, however quick a host was before: a host can be
+    // quick three times and then slow.
+    if busy >= AT_ONCE_ALL - 1 && mine is .Some(_) { return false }
     let is_proven = at is .Some(i) && all.hosts[i].quick == QUICK_IN_A_ROW
     if !is_proven {
         if unproven >= AT_ONCE_UNPROVEN { return false }

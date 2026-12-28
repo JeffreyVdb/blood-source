@@ -953,6 +953,35 @@ def orders_end_with_the_words(w):
     p.check()
 
 
+def orders_end_with_another_token(w):
+    """A token that may do little must not choose what a merge does with the rights of another token or of the person."""
+    p = Place(w, "tokens")
+    small, _ = make_token(w, "bob", only=[p.id])
+    large, _ = make_token(w, "bob")
+    # Who orders, who changes the text or pushes afterwards, and whether the order stays.
+    cases = [(None, small, False), (None, None, True), (large, small, False), (small, small, True), (small, None, True)]
+    for by, then, stays in cases:
+        for change in ("text", "push") if then else ("push",):
+            branch = f"b{w.query('SELECT count(*) FROM issues')[0][0]}"
+            head = p.write(branch, {branch: "1\n"}, push=True)
+            n = p.open(branch)["number"]
+            p.ask("POST", f"statuses/{head}", {"context": "test", "state": "pending"}, 201)
+            with_token(w, by or w.tokens["bob"], "POST", f"{p.path}/pulls/{n}/merge", {"Do": "merge", "merge_when_checks_succeed": True}, 201)
+            if not by:
+                execute(w, "UPDATE auto_merges SET token_id = NULL")  # as if in person
+            if change == "text":
+                with_token(w, then, "PATCH", f"{p.path}/pulls/{n}", {"title": "Other"}, 201)
+            else:
+                p.write(branch, {branch: "2\n"}, start=None)
+                url = f"http://x:{then}@{w.server.address}/bob/tokens" if then else p.url(way="ssh")
+                w.git("bob", "push", "-q", url, branch, cwd=p.here)
+                wait(lambda: p.pull(n)["head"]["sha"] != head)
+            reason = [{"reason": "edited" if change == "text" else "pushed"}]
+            ended = [detail for kind, _, detail in p.timeline(n) if kind == "auto-merge-ended"]
+            assert ended == ([] if stays else reason), (cases.index((by, then, stays)), change, p.timeline(n))
+    p.check()
+
+
 def add_issue(w, repository, number, who="bob"):
     execute(w, "INSERT INTO issues (repository_id, number, is_merge, title, body, author_id, created_at, updated_at) VALUES (?, ?, 0, 'i', '', (SELECT id FROM accounts WHERE name = ?), 1, 1)",
             repository, number, who)
@@ -1411,7 +1440,7 @@ def main():
                                         strangers_learn_nothing, automatically, nothing_changes_during_a_merge, taken_back_in_time,
                                         earlier_heads_come_back, deleted_for_good, a_killed_server_still_merges_by_itself,
                                         private_commits_stay_private, made_private, without_the_author, secret_from_one_moment_on, orders_end_with_their_token,
-                                        orders_end_with_the_words, tokens_close_what_they_may, nobody_closes_what_they_cannot_see, handed_over,
+                                        orders_end_with_the_words, orders_end_with_another_token, tokens_close_what_they_may, nobody_closes_what_they_cannot_see, handed_over,
                                         merged_by_hand_by_the_rules, nothing_is_kept_in_vain, rights_survive_kills, copying_goes_one_way)]
     tests = [(name, test) for name, test in tests if not words or any(word in name for word in words)]
     top = Path(tempfile.mkdtemp(prefix="bs-merges-"))

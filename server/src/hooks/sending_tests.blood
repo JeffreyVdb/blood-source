@@ -162,6 +162,20 @@ test "neither one owner nor slow hosts get all turns" {
     }
 }
 
+test "two owners of hosts that were quick leave a turn for a third" {
+    assert bs.tasks.Lane.Network.threads() == AT_ONCE_ALL
+    let all = Turns { hosts: [], owners: [] }
+    for name in ["a", "b", "c", "d"] {
+        for _ in 0..QUICK_IN_A_ROW {
+            assert turn(mut all, name, 0, false)
+            give_back(mut all, name, 1, 1, true, true)
+        }
+    }
+    assert turn(mut all, "a", 2, false) && turn(mut all, "a", 2, false) && turn(mut all, "b", 2, false)
+    assert take_turn(mut all, "c", 2, 2, false, 100) && take_turn(mut all, "c", 2, 2, false, 100) && !take_turn(mut all, "d", 2, 2, true, 100)
+    assert take_turn(mut all, "new", 3, 2, false, 100)
+}
+
 test "no more hosts are remembered than there is room for" {
     let all = Turns { hosts: [], owners: [] }
     assert take_turn(mut all, "busy", 1, 0, false, 100)

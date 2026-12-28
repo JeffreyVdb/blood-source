@@ -1,6 +1,7 @@
 /// The places of sessions, and who has to give one up.
 ///
 /// - One person has at most three quarters of them, with all keys and agents together.
+/// - The last quarter is for people who have none, so that two or three together cannot take all.
 /// - When a place is wanted and none is free, sessions that stand still have at most half of them, and half of
 ///   what one account may have. The one that stands still for longest ends. So whoever only holds places keeps
 ///   nobody out, and a slow line is left alone as long as there are not many of them.
@@ -20,6 +21,8 @@ priv struct Places {
     priv received: Vec<std.sync.Atomic<u64>>,
     /// How much Git said since the client sent a full block.
     priv said: Vec<std.sync.Atomic<u64>>,
+    /// 1 for a push that has arrived whole. The rest is up to Git.
+    priv arrived: Vec<std.sync.Atomic<u64>>,
     /// 1 for a session that has to end.
     priv cut: Vec<std.sync.Atomic<u64>>,
 }
@@ -38,7 +41,8 @@ priv fn new_places(sessions: u64) -> Places {
     let n = sessions * 2
     Places {
         owner: Vec.zeroed_atomic_u64(n), mark_ns: Vec.zeroed_atomic_u64(n), moved: Vec.zeroed_atomic_u64(n),
-        received: Vec.zeroed_atomic_u64(n), said: Vec.zeroed_atomic_u64(n), cut: Vec.zeroed_atomic_u64(n),
+        received: Vec.zeroed_atomic_u64(n), said: Vec.zeroed_atomic_u64(n),
+        arrived: Vec.zeroed_atomic_u64(n), cut: Vec.zeroed_atomic_u64(n),
     }
 }
 
@@ -55,17 +59,22 @@ priv fn note_moved(p: Places, place: u64, bytes: u64, is_input: bool, now: u64) 
     }
 }
 
+/// For a push whose client has nothing left to send. What Git says about its progress is no question then.
+priv fn note_arrived(p: Places, place: u64) { p.arrived[place].store(1, .Relaxed) }
+
 /// How long a session has stood still, or 0 if it does not. At the beginning it is the client's turn.
 priv fn still_for(p: Places, place: u64, now: u64) -> u64 {
     let since = std.u64.saturating_sub(now, p.mark_ns[place].load(.Relaxed))
-    let is_clients_turn = p.said[place].load(.Relaxed) >= ANSWER_BYTES
+    let is_clients_turn = p.arrived[place].load(.Relaxed) == 0 && p.said[place].load(.Relaxed) >= ANSWER_BYTES
     if since >= WORK_NS || (is_clients_turn && since >= PACE_NS) { since } else { 0 }
 }
 
 /// A place for a session of `owner`, or `None` if there is none for it now.
 priv fn take_place(p: Places, owner: u64, most: u64, now: u64) -> Option<u64> {
     let most_of_one = std.num.max<u64>(1, most * 3 / 4)
+    let has_one = count_of(p, .Some(owner)) > 0
     if count_of(p, .Some(owner)) >= most_of_one && !put_one_out(p, .Some(owner), most_of_one / 2, now) { return .None }
+    if has_one && count_of(p, .None) >= most_of_one && !put_one_out(p, .None, most / 2, now) { return .None }
     if count_of(p, .None) >= most && !put_one_out(p, .None, most / 2, now) { return .None }
     for i in 0..p.owner.len() {
         if p.owner[i].load(.Acquire) != 0 { continue }
@@ -73,6 +82,7 @@ priv fn take_place(p: Places, owner: u64, most: u64, now: u64) -> Option<u64> {
         p.moved[i].store(0, .Relaxed)
         p.received[i].store(0, .Relaxed)
         p.said[i].store(ANSWER_BYTES, .Relaxed)
+        p.arrived[i].store(0, .Relaxed)
         p.cut[i].store(0, .Relaxed)
         p.owner[i].store(owner, .Release)
         return .Some(i)
