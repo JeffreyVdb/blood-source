@@ -49,6 +49,8 @@ priv struct Command {
     priv is_fsck: bool = false,
     /// What it may take while somebody waits for its answer, if a repository decides how much that is.
     priv quota: Option<Quota> = .None,
+    /// With these words among its errors a stream was not whole, also if Git was content.
+    priv broken_by: Option<str> = .None,
 }
 
 /// How long a question may take, and how large its answer may be, if nothing else is said.

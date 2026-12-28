@@ -19,6 +19,8 @@ export interface SetUp {
   commit: string;
   branch: string;
   merge_request: number | null;
+  /** What clones go on leaving out, although everything was asked for. */
+  kept: string | null;
 }
 
 type Named = Pick<Repo, 'owner' | 'name'>;

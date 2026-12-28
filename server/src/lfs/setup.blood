@@ -49,22 +49,52 @@ pub fn with_patterns(attributes: str, patterns: [str]) -> str {
     out
 }
 
-/// Whether a `.lfsconfig` leaves files out when somebody clones.
-pub fn leaves_out(config: str) -> bool {
-    let in_lfs = false
-    for raw in config.split("\n") {
-        let line = std.text.ascii_lower_str(raw.trim())
-        if line.starts_with("[") { in_lfs = line.starts_with("[lfs]") }
-        // The key can stand behind the section, in the same line.
-        let rest = if line.starts_with("[lfs]") { line.strip_prefix("[lfs]") ?? "" } else { line.clone() }
-        if in_lfs && rest.trim().starts_with("fetchexclude") { return true }
-    }
-    false
+/// What a `.lfsconfig` leaves out when somebody clones.
+@derive(Eq, Show)
+pub enum LeftOut {
+    Nothing,
+    All,
+    /// Some files, by the patterns that somebody chose.
+    Own(str),
 }
 
-/// `config` with the setting that leaves all files out. Whoever wants some asks for them.
+/// As Git reads it, the last value counts.
+pub fn left_out_in(config: str) -> LeftOut {
+    let (in_lfs, found) = (false, "")
+    for raw in config.split("\n") {
+        let line = raw.trim().clone()
+        if line.starts_with("[") {
+            let end = std.bytes.find_byte(line, 0, line.len(), ']')
+            if end == line.len() { continue }
+            // slice: around a bracket that was found.
+            in_lfs = std.text.ascii_lower_str(line[0..end].clone()) == "[lfs"
+            // The key can stand behind the section, in the same line.
+            line = line[end + 1..line.len()].trim().clone()
+        }
+        let sign = std.bytes.find_byte(line, 0, line.len(), '=')
+        if !in_lfs || sign == line.len() { continue }
+        // slice: around a sign that was found.
+        if std.text.ascii_lower_str(line[0..sign].trim()) == "fetchexclude" { found = value_in(line[sign + 1..line.len()].clone()) }
+    }
+    let parts = [p.trim().clone() for p in found.split(",") if p.trim() != ""]
+    if parts.is_empty() { .Nothing } else if parts.any({ p => p == "*" || p == "**" }) { .All } else { .Own(std.text.join(parts, ",")) }
+}
+
+/// A value without its quotes and the comment behind it.
+priv fn value_in(text: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let is_quoted = false
+    for b in std.bytes.of_str(text.trim()) {
+        if b == '"' { is_quoted = !is_quoted; continue }
+        if !is_quoted && (b == '#' || b == ';') { break }
+        out.push_byte(b)
+    }
+    (out.to_str() ?? "").trim().clone()
+}
+
+/// `config` with the setting that leaves all files out. Whoever wants some asks for them. What somebody chose to leave out stays as it is.
 pub fn with_all_left_out(config: str) -> str {
-    if leaves_out(config) { return config.clone() }
+    if !(left_out_in(config) is .Nothing) { return config.clone() }
     let end = if config == "" || config.ends_with("\n") { "" } else { "\n" }
     "$config$end[lfs]\n\tfetchexclude = *\n"
 }

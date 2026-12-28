@@ -147,7 +147,7 @@ priv fn repository_decisions() -> Vec<(str, u16, u16, u16, u16)> {
         ("GET /licences", 200, 200, 200, 200),
         ("GET /large-files", 200, 200, 200, 200),
         ("PUT /large-files", 401, 403, 403, 204),
-        ("DELETE /large-files/unused", 401, 403, 403, 409),
+        ("DELETE /large-files/unused", 401, 403, 403, 202),
         ("GET /large-files/locks", 200, 200, 200, 200),
         ("DELETE /large-files/locks/{id}", 401, 403, 404, 404),
         ("GET /large-files/history", 200, 200, 200, 200),

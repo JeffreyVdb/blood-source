@@ -35,7 +35,7 @@ pub service Git {
     // For large files.
     /// The files of at least `least` bytes that a push brings, the largest first and at most a few hundred. Without `is_strict` it looks
     /// only at pushes that are worth a hint, and fails sooner.
-    fn heavy(path: str, quarantine: str, news: [str], least: u64, is_strict: bool) -> Vec<Heavy> fails { GitFailed };
+    fn heavy(path: str, quarantine: str, news: [str], limit: Option<u64>) -> Vec<Heavy> fails { GitFailed };
     /// Changes all of these refs or none, and only from `old` to `new`. Runs no hooks.
     fn change(path: str, changes: [Change]) fails { GitFailed };
     /// What [[bs.protection.check_merge]] says about merging the merge request `issue`. It stands here

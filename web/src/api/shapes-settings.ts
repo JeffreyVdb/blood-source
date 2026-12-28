@@ -389,6 +389,8 @@ export interface LargeSetup {
   kinds: { name: FileKind; patterns: string[]; on: boolean; ordinary: number; bytes: number }[];
   others: string[];
   left_out: boolean;
+  /** What clones leave out instead, because somebody chose it in `.lfsconfig`. */
+  own_left_out: string | null;
   may_push: boolean;
   empty: boolean;
 }
@@ -404,6 +406,14 @@ export interface LargeFilesData extends OfRepo {
     bytes: number;
     unused: number;
     unused_bytes: number;
+    /** The last time that somebody asked for the unused ones to go. */
+    removal: {
+      looking: boolean;
+      failed: boolean;
+      ended_at: string | null;
+      count: number;
+      bytes: number;
+    } | null;
     files: LargeFile[];
   };
   locks: Locks;

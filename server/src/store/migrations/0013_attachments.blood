@@ -60,6 +60,18 @@ CREATE INDEX attachment_uses_by_line ON attachment_uses (line_id) WHERE line_id 
 -- A push with a larger file than this in an ordinary commit is refused. NULL is no limit.
 ALTER TABLE repositories ADD COLUMN most_in_commit INTEGER CHECK (most_in_commit > 0);
 
+-- The last time that somebody asked for the unused files of a repository to go at once, and what went.
+CREATE TABLE lfs_removals (
+    repository_id INTEGER PRIMARY KEY REFERENCES repositories (id) ON DELETE CASCADE,
+    asked_at      INTEGER NOT NULL,
+    -- NULL until the first one is done.
+    ended_at      INTEGER,
+    files         INTEGER NOT NULL DEFAULT 0,
+    bytes         INTEGER NOT NULL DEFAULT 0,
+    -- Why the last one did not work.
+    problem       TEXT
+) STRICT;
+
 -- The largest files in the history of a repository, as they were when somebody last asked for them.
 CREATE TABLE history_looks (
     repository_id INTEGER PRIMARY KEY REFERENCES repositories (id) ON DELETE CASCADE,

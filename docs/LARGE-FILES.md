@@ -17,7 +17,7 @@ In Git there is then a *pointer* instead of the file, a text of about 130 bytes 
 | `raw/…` on the web and `raw` in the API | The pointer, as it is in Git |
 | `media/…` on the web and `media` in the API | The file. If the repository does not have it, the pointer |
 | `contents/{path}` in the API | The pointer, and `lfs_oid` and `lfs_size` of the file, also in the list of a directory |
-| Pages | The file. If the repository does not have it, they say so and show the pointer |
+| Pages | The file. If the repository does not have it, they say so and show the pointer. A README that is itself in Git LFS is only linked: nobody waits for a large file on the first page of a repository |
 | Archives | The file up to 32 MiB, [see below](#archives) |
 
 For `raw`, `media` and the API that is what Forgejo 17.0.5 and Gitea 28.5.0 returned on 2026-12-27 (only Gitea returned `lfs_oid` and `lfs_size`). Their archives had the pointers.
@@ -26,9 +26,9 @@ Our own addresses, with `/api/blood-source/v1` in front:
 
 | Request | What it does |
 |---|---|
-| `GET /repos/{owner}/{repo}/large-files?page=&limit=` | Whether the repository takes files, how many it has, their bytes, and the files, the largest first: `{on, most_in_commit, count, bytes, unused, unused_bytes, files: [{sha256, size, came_by, added_at, unused_since, paths, places}]}`. `came_by` is `upload`, `fork` or `merge`. `paths` are the first three places in the default branch where it is used, of `places` |
+| `GET /repos/{owner}/{repo}/large-files?page=&limit=` | Whether the repository takes files, how many it has, their bytes, and the files, the largest first: `{on, most_in_commit, count, bytes, unused, unused_bytes, removal, files: [{sha256, size, came_by, added_at, unused_since, paths, places}]}`. `came_by` is `upload`, `fork` or `merge`. `paths` are the first three places in the default branch where it is used, of `places`. Only the first 50,000 files and directories of the branch are looked through for them. `removal` is what became of the last [request to remove the unused files](#unused-files): `{looking, failed, ended_at, count, bytes}`, or null |
 | `PUT /repos/{owner}/{repo}/large-files` with `{"on": false}` or `{"most_in_commit": 10000000}` | Turns Git LFS off or on, and sets [the limit for ordinary commits](#large-files-in-ordinary-commits). `0` takes it away |
-| `DELETE /repos/{owner}/{repo}/large-files/unused` | Takes the unused files from the repository [without the wait](#unused-files). 409 with the code `still-looking` while that is not safe |
+| `DELETE /repos/{owner}/{repo}/large-files/unused` | Asks for the unused files to go [without the wait](#unused-files). The answer is 202 with `removal` as above, because the server searches first |
 | `GET /repos/{owner}/{repo}/large-files/locks?after=`, `DELETE …/locks/{id}` | The locks, and taking one away: one's own, or anybody's for whoever administers the repository |
 | `GET /repos/{owner}/{repo}/large-files/history`, `POST` to look again | [The largest files in history](#large-files-in-ordinary-commits), as they were at the last look |
 | `GET /repos/{owner}/{repo}/large-files/setup`, `POST` to set it up | [The ready-made setup](#keeping-large-files-out-of-clones) |
@@ -43,9 +43,12 @@ What only reads is for whoever may read the repository. Changing the settings, r
 
 - a file that the repository does not have,
 - a file over 32 MiB, because Git holds each file whole in memory while it writes an archive,
+- a pointer with more than 1024 bytes, because nothing has counted its file,
 - the largest ones, if all of them together would take more than a quarter of `git.archive_mb` (2 GiB unless it was changed) or are more than 20,000.
 
-The archive of a commit changes when one of its large files comes later, and so does its `ETag`. Whoever needs the same bytes each time takes the archive of a commit whose files are all there. `git archive --remote` over SSH always has the pointers.
+The server looks through the whole version for this, whatever its size up to 1,000,000 files and directories, and the filter counts once more what it writes. If a file cannot be read after all while the archive is made, the download breaks off. It never ends as if it were whole.
+
+The archive of a commit changes when one of its large files comes later or is lost, and so does its `ETag`. Whoever needs the same bytes each time takes the archive of a commit whose files are all there. `git archive --remote` over SSH always has the pointers.
 
 `git archive` does the work, and the server gives it a filter: `blood-source lfs-filter`, which Git starts once for each archive. It gets the hashes of the files that the repository has, and gives no other.
 
@@ -54,18 +57,18 @@ The archive of a commit changes when one of its large files comes later, and so 
 The settings of a repository, and the page that creates one, can write the setup: which kinds of files go into Git LFS, and whether a clone leaves them out. It is off unless somebody asks for it. It makes one commit, as if whoever asked had pushed it, so all rules for pushes count. On a protected branch it goes to a branch of its own, `large-files`, with a merge request.
 
 - **`.gitattributes`** gets a line for each pattern, as `git lfs track` writes it. What is there stays as it is. If the file is no text, or has more than 256 KB, nothing is changed.
-- **`.lfsconfig`** gets `fetchexclude = *`, if wanted. A clone then has small pointers in place of the large files, whatever their number. `git lfs pull --include='art/*' --exclude=''` gets those that somebody needs.
+- **`.lfsconfig`** gets `fetchexclude = *`, if wanted. If somebody has chosen there what to leave out, such as `raw/**`, that stays, and the answer and the settings say so (`kept`, `own_left_out`). A clone then has small pointers in place of the large files, whatever their number. `git lfs pull --include='art/*' --exclude=''` gets those that somebody needs.
 - **Whoever has no git-lfs** sees pointers, small texts, in place of the files, with or without this setting. If they change such a file and commit it, it goes into an ordinary commit.
 - **Files that are in ordinary commits already** stay there. git-lfs shows them as changed in a fresh clone until somebody converts them: `git add --renormalize . && git commit`. The setup says how many there are.
 
-`POST …/large-files/setup` takes `{kinds, patterns, leave_out, propose}`. `kinds` are `images`, `design`, `video`, `audio`, `documents` and `archives`, and `GET` says which patterns each has. `patterns` are one's own, such as `*.blob`, with letters, digits and `. - _ * /`. `propose` makes the merge request. The answer is `{commit, branch, merge_request}`.
+`POST …/large-files/setup` takes `{kinds, patterns, leave_out, propose}`. `kinds` are `images`, `design`, `video`, `audio`, `documents` and `archives`, and `GET` says which patterns each has. `patterns` are one's own, such as `*.blob`, with letters, digits and `. - _ * /`. `propose` makes the merge request. The answer is `{commit, branch, merge_request, kept}`.
 
 ## Large files in ordinary commits
 
 A file in an ordinary commit is in every clone, for good, also after it was deleted.
 
-- **A hint.** If a push brings binary files of 1 MB and more in ordinary commits, 5 MB of them together, its output says so and names the command that helps. Pushes of less than 2 MB are not looked into. The search may take 3 seconds, and then there is no hint.
-- **A limit.** Whoever administers a repository can set the most bytes that one file in an ordinary commit may have. A push with a larger one is refused before anything is accepted, and the answer has the `git lfs migrate` command that moves it into Git LFS. Every new file counts, whatever is in it. The API and the pages that change files keep to it too. Files that the repository had before the limit stay. A merge request from a fork can still bring one: only pushes to the repository itself are looked into.
+- **A hint.** If a push brings binary files of 1 MB and more in ordinary commits, 5 MB of them together, its output says so and names the command that helps. Pushes of less than 2 MB are not looked into. The whole search may take 3 seconds, and then there is no hint.
+- **A limit.** Whoever administers a repository can set the most bytes that one file in an ordinary commit may have. A push with a larger one is refused before anything is accepted, and the answer has the `git lfs migrate` command that moves it into Git LFS. Every new file counts, whatever is in it and however many there are. If the server cannot look at all of them within a minute, the push is refused too, and can be tried again. The API and the pages that change files keep to it too. Files that the repository had before the limit stay. A merge request from a fork can still bring one: only pushes to the repository itself are looked into.
 - **The largest files in history.** The settings show the 50 largest files in all versions, with one path of each. Reading them can take minutes in a large repository, so it happens in the background when somebody asks for it.
 - **Taking them out of history** changes the id of every commit since then, so the server never does it. Everybody who works with the repository has to agree, and to clone again afterwards:
 
@@ -130,7 +133,7 @@ An upload, a batch request from git-lfs before a push, or a new commit with the 
 
 ### Unused files
 
-The settings show how many files nothing in Git points to, and whoever administers the repository can take them away at once, without the first 30 days. That is as careful as the end of a look: the last look has to be over, nothing may have been pushed since it began, and no push may be open. Otherwise the answer is that nothing was removed. The store keeps the files for its own 30 days all the same, and uploading one again brings it back.
+The settings show how many files nothing in Git points to, and whoever administers the repository can have them go without the first 30 days. Nothing is deleted at that moment, because the mark comes from the daily look, which does not read files over 4 KiB. The task `unused-files` does the thorough look first, as described above, and its end deletes what had a mark when somebody asked and what nothing names. If somebody pushes meanwhile, it begins again, up to five times. The settings show that it is searching, and then what went. The store keeps the files for its own 30 days all the same, and uploading one again brings it back.
 
 ## Limits
 

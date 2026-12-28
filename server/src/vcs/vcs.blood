@@ -93,6 +93,14 @@ pub shareable service VersionControl {
     fn read_files(repo: Repository, ids: Vec<ObjectId>, each: u64, total: u64) -> Vec<Option<Vec<u8>>> fails { Error };
     /// The sizes of these files, `None` for what is no file.
     fn sizes(repo: Repository, ids: Vec<ObjectId>) -> Vec<Option<u64>> fails { Error };
+    /// As `sizes`, for a part of a longer piece of work.
+    fn sizes_in_time(repo: Repository, ids: Vec<ObjectId>, effort: Effort) -> Vec<Option<u64>> fails { Error };
+    /// At most `most` bytes from the start of a file, for a part of a longer piece of work.
+    fn read_start(repo: Repository, file: ObjectId, most: u64, effort: Effort) -> FilePart fails { Error };
+    /// The files of `least` to `most` bytes in a commit, each content once. It looks at the first `entries` files.
+    fn sized(repo: Repository, commit: ObjectId, least: u64, most: u64, entries: u64) -> Sized fails { Error };
+    /// Where in the first `entries` files of a commit each of `files` is, in the same order, with at most `shown` paths of each.
+    fn places(repo: Repository, commit: ObjectId, files: Vec<ObjectId>, shown: u64, entries: u64) -> Vec<Whereabouts> fails { Error };
     /// How many commits led to `from`, itself included, without those that led to `without`.
     /// With a path, only those that changed it. Stops counting at `most`.
     fn count_commits(repo: Repository, from: ObjectId, without: Option<ObjectId>, path: Option<TreePath>, most: u64) -> Count fails { Error };
@@ -113,8 +121,10 @@ pub shareable service VersionControl {
     fn read_small(mut s: SmallFiles) -> Option<Vec<Vec<u8>>> fails { Error };
     fn close_small(move s: SmallFiles);
     /// The files of at least `least` bytes in all versions that Git keeps, the largest `most` of them. With [[Repository.incoming]]
-    /// only those that are new.
+    /// only those that came with the push, and the repository can have some of these already.
     fn largest(repo: Repository, least: u64, most: u64, effort: Effort) -> Weights fails { Error };
+    /// All files of at least `least` bytes that came with a push, the largest first. As with `largest`, some can be there already.
+    fn all_from(repo: Repository, least: u64, effort: Effort) -> Vec<Weighed> fails { Error };
     /// One path of each of these files, by the id in hexadecimal: in the commits that `news` lead to and no ref does, or without
     /// `news` in all that a ref leads to. What is in none of them is left out.
     fn paths_of(repo: Repository, files: Vec<ObjectId>, news: Vec<ObjectId>, effort: Effort) -> Map<str, Text> fails { Error };
@@ -269,7 +279,7 @@ pub layer Git: VersionControl needs { Machine, std.sys.Clock } {
     fn last_change(repo: Repository, commit: ObjectId, path: TreePath, limit_ms: u64) -> Option<ObjectId> fails { Error } {
         in_room(repo, { r => try find_last_change(r, commit, path, limit_ms) })?
     }
-    fn read_file(repo: Repository, file: ObjectId, from: u64, most: u64) -> FilePart fails { Error } { in_room(repo, { r => try read_file_part(r, file, from, most) })? }
+    fn read_file(repo: Repository, file: ObjectId, from: u64, most: u64) -> FilePart fails { Error } { in_room(repo, { r => try read_file_part(r, file, from, most, Command { args: [] }) })? }
     fn open_file(repo: Repository, file: ObjectId) -> Stream fails { Error } { stream_file(repo, file)? }
     fn archive_room() -> u64 { Engine.found().archives.bytes }
     fn open_archive(repo: Repository, commit: ObjectId, format: ArchiveFormat, folder: str, large: Option<LargeFiles>) -> Stream fails { Error } {
@@ -291,7 +301,15 @@ pub layer Git: VersionControl needs { Machine, std.sys.Clock } {
     fn read_files(repo: Repository, ids: Vec<ObjectId>, each: u64, total: u64) -> Vec<Option<Vec<u8>>> fails { Error } {
         in_room(repo, { r => try read_blobs(r, ids, each, total) })?
     }
-    fn sizes(repo: Repository, ids: Vec<ObjectId>) -> Vec<Option<u64>> fails { Error } { in_room(repo, { r => try read_sizes(r, ids) })? }
+    fn sizes(repo: Repository, ids: Vec<ObjectId>) -> Vec<Option<u64>> fails { Error } { in_room(repo, { r => try read_sizes(r, ids, .None) })? }
+    fn sizes_in_time(repo: Repository, ids: Vec<ObjectId>, effort: Effort) -> Vec<Option<u64>> fails { Error } { in_room(repo, { r => try read_sizes(r, ids, .Some(effort)) })? }
+    fn read_start(repo: Repository, file: ObjectId, most: u64, effort: Effort) -> FilePart fails { Error } {
+        in_room(repo, { r => try read_file_part(r, file, 0, most, effort.command([])) })?
+    }
+    fn sized(repo: Repository, commit: ObjectId, least: u64, most: u64, entries: u64) -> Sized fails { Error } { in_room(repo, { r => try find_sized(r, commit, least, most, entries) })? }
+    fn places(repo: Repository, commit: ObjectId, files: Vec<ObjectId>, shown: u64, entries: u64) -> Vec<Whereabouts> fails { Error } {
+        in_room(repo, { r => try find_places(r, commit, files, shown, entries) })?
+    }
     fn find_commits(repo: Repository, words: Vec<str>) -> Vec<Option<ObjectId>> fails { Error } { in_room(repo, { r => try look_for_commits(r, words) })? }
     fn count_commits(repo: Repository, from: ObjectId, without: Option<ObjectId>, path: Option<TreePath>, most: u64) -> Count fails { Error } {
         in_room(repo, { r => try count_history(r, from, without, path, most) })?
@@ -305,6 +323,7 @@ pub layer Git: VersionControl needs { Machine, std.sys.Clock } {
     fn read_small(mut s: SmallFiles) -> Option<Vec<Vec<u8>>> fails { Error } { next_small(mut s)? }
     fn close_small(move s: SmallFiles) { close_small_files(move s) }
     fn largest(repo: Repository, least: u64, most: u64, effort: Effort) -> Weights fails { Error } { in_room(repo, { r => try find_largest(r, least, most, effort) })? }
+    fn all_from(repo: Repository, least: u64, effort: Effort) -> Vec<Weighed> fails { Error } { in_room(repo, { r => try find_all_from(r, least, effort) })? }
     fn paths_of(repo: Repository, files: Vec<ObjectId>, news: Vec<ObjectId>, effort: Effort) -> Map<str, Text> fails { Error } { in_room(repo, { r => try find_paths(r, files, news, effort) })? }
     fn incoming_bytes(repo: Repository) -> u64 fails { Error } { size_of_incoming(repo)? }
     fn look_through(repo: Repository, hashes: Vec<str>) -> Vec<str> fails { Error } { search_all(repo, hashes)? }

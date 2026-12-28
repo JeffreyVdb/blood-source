@@ -24,7 +24,8 @@ export function LargeSetupForm(props: { repo: Repo; setup: LargeSetup }) {
       const kind = now().kinds.find((one) => one.name === name);
       return kind ? [{ ...kind, words }] : [];
     });
-  const isDone = () => now().left_out && now().kinds.every(({ on }) => on);
+  const isDone = () =>
+    (now().left_out || now().own_left_out !== null) && now().kinds.every(({ on }) => on);
   const { busy, at, submit, keep } = createSettingsForm<string>({
     check: (values) =>
       kinds().some(({ name, on }) => !on && values[name] === 'on') ||
@@ -114,8 +115,15 @@ export function LargeSetupForm(props: { repo: Repo; setup: LargeSetup }) {
           <Show when={now().others.length > 0}>
             <p class="muted small">{t.othersOn({ patterns: now().others.join(', ') })}</p>
           </Show>
-          <Show when={!now().left_out} fallback={<p class="muted">{t.leftOutAlready}</p>}>
-            <Tick name="leave_out" on={false} words={t.leaveOut} hint={t.leaveOutHint} />
+          <Show
+            when={now().own_left_out}
+            fallback={
+              <Show when={!now().left_out} fallback={<p class="muted">{t.leftOutAlready}</p>}>
+                <Tick name="leave_out" on={false} words={t.leaveOut} hint={t.leaveOutHint} />
+              </Show>
+            }
+          >
+            {(patterns) => <p class="muted">{t.ownLeftOut({ patterns: patterns() })}</p>}
           </Show>
           <Show when={!now().empty} fallback={<p>{t.isFirst({ branch: now().branch })}</p>}>
             <Show when={now().may_push} fallback={<p>{t.onlyPropose({ branch: now().branch })}</p>}>

@@ -4,6 +4,9 @@
 ///
 /// The program gets the hashes that it may send from the server, which knows what the repository has. A pointer proves nothing:
 /// whoever may push can write any. For every other file it says that it can do nothing, and Git takes the file as it is.
+///
+/// A file that it was told to send has to come. If it cannot, it says so with [[bs.vcs.LOST_LARGE_FILE]], and the server ends the
+/// archive before it is whole: its name for caches says that the file is in it.
 namespace bs.files
 
 /// Larger files stay pointers in archives. Git holds each file whole in memory while it writes, and for a ZIP nearly twice.
@@ -20,12 +23,14 @@ priv enum Broken { Pipe(std.sys.IoError), Protocol }
 /// What came and is not looked at yet.
 priv struct Incoming { priv bytes: std.bytes.Bytes, priv at: u64 }
 
-/// Answers Git until it hangs up. Fails if that is not Git.
-pub fn filter(l: bs.store.Layout, allowed: Set<str>) -> bool needs { std.sys.Stdio, std.sys.Fs } {
-    (try answer_all(l, allowed)) is .Ok(_)
+/// Answers Git until it hangs up. Fails if that is not Git. `allowed` are the files with their sizes, and `most` the bytes that all of them may have
+/// together, each as often as it is sent.
+pub fn filter(l: bs.store.Layout, allowed: Map<str, u64>, most: u64) -> bool needs { std.sys.Stdio, std.sys.Fs } {
+    (try answer_all(l, allowed, most)) is .Ok(_)
 }
 
-priv fn answer_all(l: bs.store.Layout, allowed: Set<str>) needs { std.sys.Stdio, std.sys.Fs } fails { Broken } {
+priv fn answer_all(l: bs.store.Layout, allowed: Map<str, u64>, most: u64) needs { std.sys.Stdio, std.sys.Fs } fails { Broken } {
+    let left = most
     let i = Incoming { bytes: std.bytes.Bytes.new(), at: 0 }
     if !lines(mut i)?.any({ x => x == "version=2" }) { fail Broken.Protocol }
     say(["git-filter-server", "version=2"])?
@@ -33,17 +38,38 @@ priv fn answer_all(l: bs.store.Layout, allowed: Set<str>) needs { std.sys.Stdio,
     say(["capability=smudge"])?
     while has_more(mut i)? {
         let _ = lines(mut i)?
-        let start = beginning(mut i)?
-        let pointer = pointer_in(start)
-        let is_sent = if pointer is .Some(p) && p.size <= MOST_IN_ARCHIVE && allowed.contains(p.sha256) { send(l, p)? } else { false }
-        if !is_sent { say(["status=error"])? }
+        let (start, size) = beginning(mut i)?
+        // Longer ones stay too, because the server has not counted them.
+        let pointer = if size <= POINTER_READS { pointer_in(start) } else { Option<Pointer>.None }
+        let .Some(p) = pointer else { say(["status=error"])?; continue }
+        if allowed.lookup(p.sha256) != .Some(p.size) { say(["status=error"])?; continue }
+        if p.size > left {
+            lose(p, "it is one more than the server has counted")
+            say(["status=error"])?
+            continue
+        }
+        left -= p.size
+        if !send(l, p)? { say(["status=error"])? }
     }
 }
 
-/// Sends the file, or answers `false` before it has sent a byte of it.
+/// Tells the server.
+priv fn lose(p: Pointer, reason: str) needs { std.sys.Stdio } {
+    let _ = try std.sys.Stdio.write_err_bytes(std.bytes.of_str("${bs.vcs.LOST_LARGE_FILE} ${p.sha256}: ${bs.system.without_hazards(reason)}\n"))
+}
+
+/// Sends the file, or answers `false` before it has sent a byte of it. If not all of it comes, it says so.
 priv fn send(l: bs.store.Layout, p: Pointer) -> bool needs { std.sys.Stdio, std.sys.Fs } fails { Broken } {
-    let .Ok(opened) = try bs.large.open(l, bs.large.File { sha256: p.sha256.clone(), size: p.size }) else { return false }
-    let r = move opened ?? return false
+    let opened = bs.large.open(l, bs.large.File { sha256: p.sha256.clone(), size: p.size }) catch {
+        e => {
+            lose(p, "$e")
+            return false
+        },
+    }
+    let .Some(r) = move opened else {
+        lose(p, "it is missing or has another size")
+        return false
+    }
     defer r.close()
     say(["status=success"])?
     let at: u64 = 0
@@ -51,7 +77,12 @@ priv fn send(l: bs.store.Layout, p: Pointer) -> bool needs { std.sys.Stdio, std.
         let part = std.bytes.Bytes.new()
         let n = (try r.read(at, std.num.min(MOST_IN_PACKET, p.size - at), mut part)).ok() ?? 0
         // What was sent does not count if this comes behind it. Git takes the pointer then.
-        if n == 0 { put(b"0000")?; say(["status=error"])?; return true }
+        if n == 0 {
+            lose(p, "it cannot be read")
+            put(b"0000")?
+            say(["status=error"])?
+            return true
+        }
         put_packet(part)?
         at += n
     }
@@ -75,11 +106,14 @@ priv fn lines(mut i: Incoming) -> Vec<str> needs { std.sys.Stdio } fails { Broke
     out
 }
 
-/// Reads a whole file, and keeps as much of it as says whether it is a pointer.
-priv fn beginning(mut i: Incoming) -> Vec<u8> needs { std.sys.Stdio } fails { Broken } {
-    let out: Vec<u8> = []
-    while packet(mut i)? is .Some(p) { if out.len() < POINTER_READS { out.append_cloned(p) } }
-    out
+/// Reads a whole file, and keeps as much of it as says whether it is a pointer. Also answers its size.
+priv fn beginning(mut i: Incoming) -> (Vec<u8>, u64) needs { std.sys.Stdio } fails { Broken } {
+    let (out, size): (Vec<u8>, u64) = ([], 0)
+    while packet(mut i)? is .Some(p) {
+        size += p.len()
+        if out.len() < POINTER_READS { out.append_cloned(p) }
+    }
+    (out, size)
 }
 
 priv fn has_more(mut i: Incoming) -> bool needs { std.sys.Stdio } fails { Broken } {

@@ -162,15 +162,15 @@ priv fn archive_failure(repo: Repository, commit: ObjectId) -> Option<Error> nee
 }
 
 test "the hashes for an archive come through the environment" {
-    let hashes: Vec<str> = [std.enc.hex_str(std.crypto.sha256(std.bytes.of_str("$n"))) for n in 0..6000]
-    let f = LargeFiles { root: "/data", hashes: hashes.clone() }
+    let files: Vec<LargeFile> = [LargeFile { sha256: std.enc.hex_str(std.crypto.sha256(std.bytes.of_str("$n"))), size: n * 700_001 } for n in 0u64..6000]
+    let f = LargeFiles { root: "/data", files: files.clone(), bytes: 77 }
     let vars = large_variables(f)
-    assert vars.len() == 4 && vars[0] == "BLOOD_SOURCE_LARGE_FILES=/data"
+    assert vars.len() == 5 && vars[0] == "BLOOD_SOURCE_LARGE_FILES=/data" && vars[1] == "BLOOD_SOURCE_LARGE_FILES_BYTES=77"
     // Linux refuses more in one, with its name.
     for v in vars { assert v.len() < 131_072 }
     let found = LargeFiles.of_environment({ name => read_from(vars, name) })
     assert found.len() == 6000
-    for h in hashes { assert found.contains(h) }
+    for one in files { assert found.lookup(one.sha256) == .Some(one.size) }
 }
 
 priv fn read_from(vars: [str], name: str) -> Option<str> {

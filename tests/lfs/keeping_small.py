@@ -6,11 +6,13 @@ import json
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from accounts import run as accounts  # noqa: E402
 from git.world import WAYS  # noqa: E402
+from programs import write_program  # noqa: E402
 from lfs.world import PEOPLE, Case, Clocked, pointer, sha, until  # noqa: E402
 
 MB = 1_000_000
@@ -87,7 +89,7 @@ class Pushes(Keeping):
         w.lfs_commit(here, {"later.txt": b"more\n"}, "later")
         for way in WAYS:
             said = self.push(w, here, way, ok=False)
-            self.assertIn('"art/zeros.raw" is too large: it has 4.0 MB, and this repository takes 2.0 MB for a file in an ordinary commit. 1 more is too large as well.', said)
+            self.assertIn('"art/zeros.raw" is too large: it is 4.0 MB, and a file in an ordinary commit can be at most 2.0 MB here. 1 more is too large as well.', said)
             self.assertIn("Nothing was pushed.", said)
             self.assertIn('git lfs migrate import --include="*.raw,*.psd"', said)
         self.assertEqual(w.refs(r), before)
@@ -119,6 +121,49 @@ class Pushes(Keeping):
         self.push(w, here)
         w.lfs_commit(here, {"old.bin": old + b"one more byte"}, "changed")
         self.assertIn('"old.bin" is too large', self.push(w, here, ok=False))
+
+
+    def test_a_new_file_among_many_old_ones(self):
+        """Git adds the old versions, as what new ones are a difference to. They are larger, and more than a message names."""
+        w = self.world(ssh=False)
+        w.create("tool")
+        here = w.make("here")
+        # Git looks for a base among names that are alike, and tells these apart, so it finds the old version of each.
+        old = {"old/" + "x".join(f"{n:03}"): noise(110_000) for n in range(260)}
+        w.lfs_commit(here, old)
+        self.push(w, here)
+        self.own(w, "PUT", "", {"most_in_commit": 100_000}, status=204)
+        w.lfs_commit(here, {**{name: data[:50_000] for name, data in old.items()}, "new.bin": noise(100_001)}, "smaller")
+        self.assertIn('"new.bin" is too large', self.push(w, here, ok=False))
+        w.git(None, "rm", "-q", "--cached", "new.bin", cwd=here)
+        w.git(None, "commit", "-q", "--amend", "-m", "without", cwd=here)
+        self.push(w, here)
+
+    def test_a_slow_git_does_not_hold_up_a_push(self):
+        """A hint gives up. A limit cannot, so the push is refused."""
+        for limit in (None, MB):
+            # All that came, what was there before, and the beginning of a file. That one is only for the words, not for the limit.
+            for asked in ("--batch-all-objects *", "--batch-command *", "--batch -Z *"):
+                with self.subTest(limit=limit, asked=asked):
+                    w = self.world(start=False, ssh=False)
+                    slow, on, seen = w.top / "git", w.top / "on", w.top / "seen"
+                    # With a limit it fails at once, because the test cannot wait for the minute that it has.
+                    act = "sleep 60" if limit is None else "exit 1"
+                    write_program(slow, f'#!/bin/sh\nif [ -e {on} ]; then case "$* " in *"cat-file {asked[:-1]}"*) echo "$*" >> {seen}; {act};; esac; fi\nexec git "$@"\n')
+                    with w.config.open("a") as f:
+                        f.write(f'\n[git]\nprogram = "{slow}"\n')
+                    w.start()
+                    w.create("tool")
+                    here = w.make("here")
+                    if limit:
+                        self.own(w, "PUT", "", {"most_in_commit": 9 * MB}, status=204)
+                    w.lfs_commit(here, {"one.png": noise(3 * MB), "two.png": noise(3 * MB)})
+                    on.touch()
+                    began = time.monotonic()
+                    said = self.push(w, here, ok=not limit or asked.startswith("--batch -Z"))
+                    self.assertLess(time.monotonic() - began, 30)
+                    self.assertTrue(seen.exists(), "that was never asked")
+                    self.assertNotIn("Every clone gets them", said)
 
 
 class Settings(Keeping):
@@ -203,38 +248,59 @@ class History(Keeping):
 
 
 class Unused(Clocked, Keeping):
+    def remove(self, w):
+        """Asks for the unused files to go, and answers what became of that."""
+        asked = self.own(w, "DELETE", "/unused", status=202)
+        self.assertEqual((asked["looking"], asked["failed"]), (True, False))
+        done = until(lambda: (r := self.own(w, "GET", "")["removal"]) and not r["looking"] and r, 60)
+        self.assertFalse(done["failed"])
+        self.assertIsNotNone(done["ended_at"])
+        return done["count"], done["bytes"]
+
     def test_by_hand(self):
         w = self.world()
         w.create("tool")
-        used, unused, other = b"used" * 1000, b"unused" * 1000, b"other" * 1000
-        for data in (used, unused, other):
+        used, pushed, hidden, wanted, other = (word * 1000 for word in (b"used", b"pushed", b"hidden", b"wanted", b"other"))
+        for data in (used, pushed, hidden, wanted, other):
             w.upload("bob/tool", data)
         w.contents("bob/tool", "a", pointer(used))
-        # Nobody has looked yet, so nothing is certain.
-        self.own(w, "DELETE", "/unused", status=409)
+        # The daily look does not read files over 4 KiB, so it marks a file that only such a one names.
+        w.contents("bob/tool", "log.txt", b"words\n" * 2000 + pointer(hidden) + b"words\n" * 2000)
+        self.assertIsNone(self.own(w, "GET", "")["removal"])
+        self.assertEqual(self.remove(w), (0, 0))
         self.pass_days(1)
         w.run_task()
-        self.assertEqual(self.own(w, "GET", "")["unused"], 2)
+        self.assertEqual(self.own(w, "GET", "")["unused"], 4)
         self.own(w, "DELETE", "/unused", who="dave", status=404)
-        # A push since then can have brought a pointer to it.
-        w.contents("bob/tool", "b", pointer(unused))
-        self.own(w, "DELETE", "/unused", status=409)
-        self.assertEqual(self.own(w, "GET", "")["count"], 3)
-        w.run_task()
-        self.assertEqual(self.own(w, "GET", "")["unused_bytes"], len(other))
-        # An upload says that somebody needs it.
-        w.upload("bob/tool", other)
-        self.assertEqual(self.own(w, "DELETE", "/unused"), {"count": 0, "bytes": 0})
-        self.pass_days(1)
-        w.contents("bob/tool", "c", b"c")
-        w.run_task()
-        self.assertEqual(self.own(w, "GET", "")["unused"], 1)
-        self.assertEqual(self.own(w, "DELETE", "/unused"), {"count": 1, "bytes": len(other)})
+        # A push since then brought a pointer to one, and an upload says that somebody needs another.
+        w.contents("bob/tool", "b", pointer(pushed))
+        w.upload("bob/tool", wanted)
+        self.assertEqual(self.remove(w), (1, len(other)))
+        for data in (used, pushed, hidden, wanted):
+            self.assertEqual(w.get("bob/tool", data, "bob")[1], data)
         self.assertEqual(w.get("bob/tool", other, "bob")[0], 404)
+        page = w.ask_site("GET", "api/blood-source/v1/page/bob/tool/settings/large-files", who="bob")
+        self.assertEqual((page["large_files"]["removal"]["count"], page["large_files"]["count"]), (1, 4))
         # The disk keeps it for another 30 days, and an upload brings it back.
         self.assertTrue(w.large(other).exists())
         w.upload("bob/tool", other)
         self.assertEqual(w.get("bob/tool", other, "bob")[1], other)
+
+    def test_when_git_is_damaged(self):
+        """Nothing goes, and the settings say that it did not work."""
+        w = self.world()
+        r = w.create("tool")["id"]
+        w.upload("bob/tool", b"unused" * 1000)
+        w.contents("bob/tool", "a", b"a\n" * 50)
+        self.pass_days(1)
+        w.run_task()
+        name = subprocess.run(["git", "rev-parse", "main:a"], cwd=w.directory(r), env=w.env(None), capture_output=True, encoding="ascii", check=True).stdout.strip()
+        one = w.directory(r) / "objects" / name[:2] / name[2:]
+        one.chmod(0o600)
+        one.write_bytes(b"damaged")
+        self.own(w, "DELETE", "/unused", status=202)
+        found = until(lambda: (p := self.own(w, "GET", ""))["removal"]["failed"] and p, 60)
+        self.assertEqual((found["count"], found["removal"]["count"], found["removal"]["ended_at"]), (1, 0, None))
 
 
 class Setup(Keeping):
@@ -268,6 +334,18 @@ class Setup(Keeping):
         self.assertEqual(w.git("bob", "status", "--porcelain", cwd=w.work / "two").stdout.replace(" M old.jpg\n", ""), "")
         w.git("bob", "lfs", "pull", "--include=art/*", "--exclude=", cwd=w.work / "two")
         self.assertEqual((w.work / "two/art/new.png").read_bytes(), picture)
+
+    def test_what_somebody_leaves_out_already(self):
+        w = self.world(ssh=False)
+        w.create("tool", auto_init=True)
+        own = b'[lfs]\n\tfetchexclude = "raw/**, *.mov"  # too large\n'
+        w.contents("bob/tool", ".lfsconfig", own)
+        state = self.own(w, "GET", "/setup")
+        self.assertEqual((state["left_out"], state["own_left_out"]), (False, "raw/**,*.mov"))
+        self.assertIn("raw/**", self.own(w, "POST", "/setup", {"leave_out": True}, status=422)["message"])
+        made = self.own(w, "POST", "/setup", {"kinds": ["images"], "leave_out": True}, status=201)
+        self.assertEqual(made["kept"], "raw/**,*.mov")
+        self.assertEqual(w.call("GET", "bob/tool/raw/branch/main/.lfsconfig", who="bob")[1], own)
 
     def test_an_empty_repository(self):
         w = self.world(ssh=False)

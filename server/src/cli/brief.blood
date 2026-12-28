@@ -65,7 +65,7 @@ priv fn file_words(files: Option<Vec<SeenFile>>) -> str {
     let out: str = ""
     for f in files ?? [] {
         let picture = if f.type is .Some(kind) && f.width is .Some(w) && f.height is .Some(h) { ", $kind, $w x $h" } else { "" }
-        out.push("\nFile: ${f.name.replace("\n", " ")} (${f.size} bytes$picture) ${f.url}")
+        out.push("\nFile: ${f.name.replace("\n", " ")} (${if f.size == 1 { "1 byte" } else { "${f.size} bytes" }}$picture) ${f.url}")
     }
     out
 }

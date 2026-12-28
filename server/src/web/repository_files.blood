@@ -30,16 +30,28 @@ pub struct FileShape { pub sha256: str, pub size: i64, pub came_by: str, pub add
 
 /// `on` says whether new files are taken, and `count` and `bytes` are about all files, not only this page. With `incomplete`, the server still looks
 /// for files that belong to commits of merge requests, or could not find out which. `most_in_commit` is the most bytes of a
-/// file in an ordinary commit, or null.
+/// file in an ordinary commit, or null. `removal` is null until somebody asks for the unused files to go.
 @derive(std.Json)
-pub struct Page { pub on: bool, pub incomplete: bool, pub most_in_commit: Option<i64>, pub count: i64, pub bytes: i64, pub unused: i64, pub unused_bytes: i64, pub files: Vec<FileShape> }
+pub struct Page {
+    pub on: bool,
+    pub incomplete: bool,
+    pub most_in_commit: Option<i64>,
+    pub count: i64,
+    pub bytes: i64,
+    pub unused: i64,
+    pub unused_bytes: i64,
+    pub removal: Option<RemovalShape>,
+    pub files: Vec<FileShape>,
+}
 
 /// What to change. 0 for `most_in_commit` takes the limit away.
 @derive(std.Json)
 priv struct Wish { on: Option<bool>, most_in_commit: Option<i64> }
 
+/// The last time that somebody asked for the unused files to go: whether the server is still searching, or could not finish, and what went when it was
+/// done.
 @derive(std.Json)
-priv struct Gone { count: i64, bytes: i64 }
+pub struct RemovalShape { pub looking: bool, pub failed: bool, pub ended_at: Option<str>, pub count: i64, pub bytes: i64 }
 
 @derive(std.Json)
 pub struct LockShape { pub id: i64, pub path: str, pub owner: str, pub locked_at: str }
@@ -74,8 +86,8 @@ pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { h
         },
         FORGET => {
             let at = bs.web.repository_at(call, .AdminRepository)?
-            let gone = from_lfs(try bs.lfs.Lfs.forget_unused(at.who, at.it.id))?
-            bs.web.reply_json(mut call, 200, Gone { count: gone.files, bytes: gone.bytes })?
+            from_lfs(try bs.lfs.Lfs.forget_unused(at.who, at.it.id))?
+            bs.web.reply_json(mut call, 202, removal_in(at)?)?
         },
         LOCKS => {
             let at = bs.web.repository_at(call, .ReadRepository)?
@@ -130,13 +142,18 @@ pub fn page_of(at: bs.web.At, page: bs.db.Page) -> Page needs { bs.web.Services 
         let (added_at, unused_since) = (bs.web.time_text(f.added_at), bs.web.time_or_none(f.unused_since))
         files.push(FileShape { sha256: f.sha256.clone(), size: f.size, came_by: f.came_by.clone(), added_at, unused_since, paths, places: count })
     }
-    Page { on, incomplete, most_in_commit: most, count: total.files, bytes: total.bytes, unused: unused.files, unused_bytes: unused.bytes, files }
+    Page { on, incomplete, most_in_commit: most, count: total.files, bytes: total.bytes, unused: unused.files, unused_bytes: unused.bytes, removal: removal_in(at)?, files }
+}
+
+priv fn removal_in(at: bs.web.At) -> Option<RemovalShape> needs { bs.web.Services } fails { bs.web.Refusal, bs.accounts.Problem } {
+    let .Some(r) = from_lfs(try bs.lfs.Lfs.removal(at.who, at.it.id))? else { return .None }
+    .Some(RemovalShape { looking: r.is_looking, failed: r.has_failed && !r.is_looking, ended_at: bs.web.time_or_none(r.ended_at), count: r.files, bytes: r.bytes })
 }
 
 priv fn places_in(at: bs.web.At) -> Vec<bs.browse.LargePlace> needs { bs.web.Services } fails { bs.web.Refusal } {
     let name = bs.vcs.RefName.branch(at.it.default_branch) ?? return []
     let .Some(r) = bs.web.from_git(try bs.vcs.VersionControl.read_ref(at.git, name))? else { return [] }
-    bs.web.from_git(try bs.browse.large_places(at.place(), r.target))?.items.clone()
+    bs.web.from_git(try bs.browse.large_places(at.place(), r.target, bs.browse.FILES_FOR_A_PAGE))?.items.clone()
 }
 
 pub fn locks_of(at: bs.web.At, after: i64) -> LocksShape needs { bs.web.Services } fails { bs.accounts.Problem, bs.web.Refusal } {
@@ -159,7 +176,6 @@ priv fn from_lfs<T>(move r: Result<T, bs.lfs.Failure>) -> T fails { bs.web.Refus
         .Ok(value) => value,
         .Err(.Refused(reason)) => fail bs.accounts.Problem.Refused(reason),
         .Err(.Database(p)) => fail p.clone(),
-        .Err(.StillLooking) => fail bs.web.refuse(409, .StillLooking),
         .Err(.NoLock) => fail bs.web.refuse(404, .NoSuchLock),
         .Err(_) => fail bs.accounts.Problem.NotFound,
     }

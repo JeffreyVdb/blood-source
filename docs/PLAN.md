@@ -203,7 +203,9 @@ How the parts work together is in [ISSUES-AND-MERGE-REQUESTS.md](ISSUES-AND-MERG
 - **A picture in a text keeps the place where somebody put it**, while they go on typing. The text cannot be sent before its files are there, because a text that names a missing file is worse than a short wait.
 - **Files that a program attached can be deleted without a question**, because the same place offers to bring them back.
 - **The largest files in history are looked for on request.** It reads the directories of all commits, which nobody should wait for, and most repositories never need it.
-- **Unused files can go by hand before their 30 days**, but only if the last look is as new as the last push.
+- **Unused files can go before their 30 days**, but never without the thorough look. The button asks for it, and the same step deletes as always, so there is one place where a repository loses a file.
+- **An archive that cannot be whole breaks off.** It never has the `ETag` of a whole one, and never ends as if nothing were missing.
+- **What somebody chose in `.lfsconfig` stays.** The setup only adds what is not there.
 - **Small pictures are made in a process of their own** with little memory and time, because the picture can come from anybody. Blood's package `image` reads them. It is under the MIT licence, and its notices are in [THIRD-PARTY-NOTICES.md](../THIRD-PARTY-NOTICES.md).
 
 ### Languages (from phase 3)

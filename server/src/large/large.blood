@@ -49,6 +49,8 @@ pub service Store {
     fn root() -> str;
     fn add(mut i: Incoming, bytes: [u8]) fails { Failure };
     fn give_up(move i: Incoming);
+    /// Whether it is on the disk with its size.
+    fn is_there(want: File) -> bool;
     fn open(want: File) -> Option<Reading> fails { Failure };
     fn read(r: Reading, at: u64, most: u64, mut into: std.bytes.Bytes) -> u64 fails { Failure };
     fn close(move r: Reading);
@@ -58,6 +60,7 @@ pub layer Store.On(l: bs.store.Layout): Store needs { Disk } {
     fn root() -> str { l.root.clone() }
     fn add(mut i: Incoming, bytes: [u8]) fails { Failure } { i.add(l, bytes)? }
     fn give_up(move i: Incoming) { Incoming.give_up(move i) }
+    fn is_there(want: File) -> bool { is_there(l, want) }
     fn open(want: File) -> Option<Reading> fails { Failure } { open(l, want)? }
     fn read(r: Reading, at: u64, most: u64, mut into: std.bytes.Bytes) -> u64 fails { Failure } { r.read(at, most, mut into)? }
     fn close(move r: Reading) { Reading.close(move r) }

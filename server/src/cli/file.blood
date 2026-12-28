@@ -11,7 +11,7 @@ In one step: "issue comment", "mr comment" and the like take --attach FILE."#)
     @cli.Command(help: r#"Get a file
 
 WHAT is the address of an attached file, such as /attachments/0a1b..., or a path in the repository, such as docs/plan.png.
-Of a file in Git LFS it gets the file, and not the pointer."#)
+Of a file in Git LFS it gets the file, or the pointer if the server does not have the file."#)
     Get(FileGetArguments),
 }
 
@@ -118,7 +118,7 @@ priv fn read_whole(path: str) -> Vec<u8> needs { Machine } fails { Problem } {
     } catch {
         std.sys.IoError { kind, .. } => fail Problem { what: "${bs.system.quoted(path)} could not be read: ${kind.message()}.", next: "Check the name and the rights of the file.", exit: .Misused },
     }
-    if bytes.len() > MOST_FILE { fail Problem { what: "${bs.system.quoted(path)} is larger than ${MOST_FILE / 1_048_576} MiB.", next: "Put it into the repository with Git LFS.", exit: .Misused } }
+    if bytes.len() > MOST_FILE { fail Problem { what: "${bs.system.quoted(path)} is larger than ${MOST_FILE / 1_048_576} MiB.", next: "These commands send no larger files. Attach a smaller one.", exit: .Misused } }
     bytes.into_vec()
 }
 
@@ -137,7 +137,7 @@ priv fn attachment_in(site: Site, text: str) -> Option<str> {
 }
 
 priv fn get_file(g: FileGetArguments) needs { Machine } fails { Problem } {
-    if g.preview is .Some(n) && n == 0 { fail Problem { what: "--preview is a number of pixels.", next: "Use 160, 320, 640 or 1280.", exit: .Misused } }
+    if g.preview is .Some(n) && n == 0 { fail Problem { what: "--preview must be greater than 0.", next: "Use 160, 320, 640 or 1280.", exit: .Misused } }
     if g.to == .Some("-") && g.output.json { fail Problem { what: "--json and --to - cannot go together.", next: "Name a file with --to.", exit: .Misused } }
     let small = if g.preview is .Some(n) { "preview=$n" } else { "" }
     let forge = reach(g.far)?

@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """What the pages say about large files: tests/lfs/pages.py [binary] [name...]. run.py runs them too."""
 
+import http.client
 import io
 import json
 import os
+import subprocess
 import sys
 import tarfile
 import zipfile
@@ -153,7 +155,11 @@ class Archives(Case):
         # One that the disk has lost, or that is damaged in its length, is a pointer again and breaks nothing.
         w.large(wide).unlink()
         w.large(empty_ish).write_bytes(b"xy")
-        files, _ = self.files_in(w, "bob/tool/archive/main.zip")
+        last = tag
+        files, tag = self.files_in(w, "bob/tool/archive/main.tar.gz")
+        # So it is not what somebody has who got the whole one.
+        self.assertNotEqual(tag, last)
+        self.assertEqual(w.call("GET", "bob/tool/archive/main.tar.gz", who="bob", headers={"If-None-Match": last})[0], 200)
         self.assertEqual((files["tool/deep/er/w.bin"], files["tool/one.bin"], files["tool/a.bin"]), (pointer(wide), pointer(empty_ish), small))
 
     def test_an_archive_gives_nothing_from_elsewhere(self):
@@ -173,6 +179,45 @@ class Archives(Case):
             files, _ = self.files_in(w, "carol/open/archive/main.zip", who)
             self.assertEqual((files["open/secret.bin"], files["open/own.bin"]), (pointer(secret), own))
             self.assertIn(b"size 2999", files["open/lie.bin"])
+
+    @accounts.unittest.skipIf(os.geteuid() == 0, "root can read everything")
+    def test_a_file_that_cannot_be_read_breaks_it_off(self):
+        """It is there when the server looks, so the archive may not end as if it were whole."""
+        w = self.world(ssh=False)
+        w.create("tool")
+        good, bad = os.urandom(3_000_000), os.urandom(5000)
+        w.contents("bob/tool", ".gitattributes", b"*.bin filter=lfs\n")
+        for name, data in (("a.bin", good), ("b.bin", bad)):
+            w.upload("bob/tool", data)
+            w.contents("bob/tool", name, pointer(data))
+        w.large(bad).chmod(0)
+        for end in (".zip", ".tar.gz"):
+            try:
+                status = w.call("GET", f"bob/tool/archive/main{end}", who="bob")[0]
+            except (http.client.HTTPException, OSError):
+                status = "broken off"
+            self.assertIn(status, (500, "broken off"))
+        w.large(bad).chmod(0o600)
+        self.assertEqual(self.files_in(w, "bob/tool/archive/main.zip")[0]["tool/b.bin"], bad)
+
+    def test_a_version_with_many_files(self):
+        """All places count for what an archive may take, however many files stand before them."""
+        w = self.world(ssh=False, config="[git]\narchive_mb = 64\n")
+        w.create("tool")
+        large, small = os.urandom(1_000_000), os.urandom(5000)
+        for data in (large, small):
+            w.upload("bob/tool", data)
+        files = {".gitattributes": b"*.bin filter=lfs\n", "a.bin": pointer(large), "zz/last.bin": pointer(small), **{f"y/{n:02}.bin": pointer(large) for n in range(60)}}
+        out = [b"blob\nmark :1\ndata 2\nx\n\ncommit refs/heads/main\ncommitter A <a@example.com> 1700000000 +0000\ndata 4\nmany\n"]
+        out += [f"M 100644 inline {name}\ndata {len(data)}\n".encode() + data + b"\n" for name, data in files.items()]
+        out += [f"M 100644 :1 m/{n // 1000}/{n}\n".encode() for n in range(50_100)]
+        there = w.make("there")
+        subprocess.run(["git", "fast-import", "--quiet", "--force"], input=b"".join(out), cwd=there, env=w.env(None), check=True)
+        w.git("bob", "push", "-q", w.url("bob/tool.git", "bob", "http"), "+main:main", cwd=there)
+        found, _ = self.files_in(w, "bob/tool/archive/main.tar.gz")
+        self.assertEqual(len(found), len(files) + 50_100)
+        self.assertEqual({found["tool/a.bin"], *(found[f"tool/y/{n:02}.bin"] for n in range(60))}, {pointer(large)})
+        self.assertEqual(found["tool/zz/last.bin"], small)
 
     def test_very_large_ones_stay_pointers(self):
         w = self.world(ssh=False)

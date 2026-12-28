@@ -7,7 +7,7 @@
 /// There are two ways to look, and both are a task, never a part of a push:
 /// - The regular look reads all small files of a repository and notes the hashes behind `sha256:`. A file that it does not
 ///   find is unused from then on. That only marks it: it can be wrong, and the next look or an upload corrects it.
-/// - Before the repository loses a file that was unused for [[bs.large.GRACE]], a thorough look. Every byte of every
+/// - Before the repository loses a file that was unused for [[bs.large.GRACE]], or at once if somebody asks for it, a thorough look. Every byte of every
 ///   file is searched for the hashes of all such files, and Git compares every object with its id. That is rare, and takes
 ///   as long as it takes.
 ///
@@ -57,10 +57,10 @@ priv fn look_and_sweep(l: bs.store.Layout) -> bs.tasks.Outcome needs { Looking }
                 continue
             },
         }
-        let looked = try look_at(l, r)
+        let looked = try look_at(l, r, .None)
         bs.tasks.leave(TIDY, r.id) catch { e => fail stuck(e) }
         match looked {
-            .Ok(gone) => if gone > 0 {
+            .Ok(found) => if found is .Some(gone) && gone > 0 {
                 std.Log.log(.Info, "large files", "a repository no longer has files that it did not use", [.Int("repository", r.id), .Int("files", gone)])
             },
             .Err(.Git(.Halted)) => return .Later { at: bs.db.now() },
@@ -116,20 +116,26 @@ priv enum Trouble { Git(bs.vcs.Error), Database(bs.accounts.Problem) }
 @derive(Copy, sql.Row)
 priv struct Look { number: i64, begun_at: i64, event_id: i64 }
 
-/// Looks for the files that a repository uses, and answers how many it lost.
-priv fn look_at(l: bs.store.Layout, r: Due) -> i64 needs { Looking } fails { Trouble } {
+/// Looks for the files that a repository uses, and answers how many it lost, or `None` if nothing is certain now. `asked_at` is when somebody
+/// asked for it who does not want to wait: then those go too that had a mark at that moment.
+priv fn look_at(l: bs.store.Layout, r: Due, asked_at: Option<i64>) -> Option<i64> needs { Looking } fails { Trouble } {
     let look = begin_look(r.id) catch { p => fail Trouble.Database(p) }
     let git = bs.vcs.Repository.at(l.repository(r.storage_key))
+    let how = Ending { before: asked_at ?? (look.begun_at - bs.large.GRACE), is_asked: asked_at is .Some(_) }
     read_small_files(git, r.id, look)?
-    let old = candidates(r.id, look) catch { p => fail Trouble.Database(p) }
+    let old = candidates(r.id, look, how.before) catch { p => fail Trouble.Database(p) }
     if !old.is_empty() {
         let lost = search_thoroughly(git, r.id, look, old)?
-        return end_look(git, r.id, look, lost)?
+        return end_look(git, r.id, look, how, lost)?
     }
     // What has a mark already gets no new one, and then the refs need not be followed.
     if has_news(r.id, look) catch { p => fail Trouble.Database(p) } { bs.vcs.VersionControl.refuse_damage(git, .Connectivity) catch { e => fail Trouble.Git(e) } }
-    end_look(git, r.id, look, [])?
+    end_look(git, r.id, look, how, [])?
 }
+
+/// Which files go at the end of a look: those with a mark from before this time.
+@derive(Copy)
+priv struct Ending { before: i64, is_asked: bool }
 
 priv fn read_small_files(git: bs.vcs.Repository, id: i64, look: Look) needs { Looking } fails { Trouble } {
     let s = bs.vcs.VersionControl.open_small(git, bs.files.BEFORE_HASH) catch { e => fail Trouble.Git(e) }
@@ -147,8 +153,7 @@ priv fn read_small_files(git: bs.vcs.Repository, id: i64, look: Look) needs { Lo
 priv struct Unseen { sha256: str }
 
 /// The files that this look did not find and that were unused for long enough before it.
-priv fn candidates(id: i64, look: Look) -> Vec<str> needs { sql.Db } fails { bs.accounts.Problem } {
-    let before = look.begun_at - bs.large.GRACE
+priv fn candidates(id: i64, look: Look, before: i64) -> Vec<str> needs { sql.Db } fails { bs.accounts.Problem } {
     [u.sha256.clone() for u in bs.db.all<Unseen>(sql"SELECT sha256 FROM lfs_files WHERE repository_id = $id AND seen_in < ${look.number}
         AND added_at < ${look.begun_at} AND unused_since <= $before ORDER BY sha256")?]
 }
@@ -192,12 +197,12 @@ priv fn note_found(id: i64, look: Look, found: [str]) needs { sql.Db } fails { b
 
 /// Marks what was not found, and forgets those of `lost`, which the thorough look did not find either. If something may have
 /// been missed, it does neither, and the next look decides.
-priv fn end_look(git: bs.vcs.Repository, id: i64, look: Look, lost: [str]) -> i64 needs { Looking } fails { Trouble } {
+priv fn end_look(git: bs.vcs.Repository, id: i64, look: Look, how: Ending, lost: [str]) -> Option<i64> needs { Looking } fails { Trouble } {
     // Nobody announces or changes refs meanwhile.
     bs.repositories.Locks.enter(id)
     defer bs.repositories.Locks.leave(id)
     let there = bs.vcs.VersionControl.all_refs(git) catch { e => fail Trouble.Git(e) }
-    let ended = try bs.db.write({ tx => provide { sql.InTx(tx) } { conclude(id, look, there.targets, lost)? } })
+    let ended = try bs.db.write({ tx => provide { sql.InTx(tx) } { conclude(id, look, how, there.targets, lost)? } })
     match ended { .Ok(gone) => gone, .Err(p) => fail Trouble.Database(p) }
 }
 
@@ -208,25 +213,31 @@ priv struct Recorded { name: str, target: str }
 @derive(Copy, sql.Row)
 priv struct State { is_deleted: bool, is_pushing: bool, event_id: i64 }
 
-/// In a transaction, and with the lock of the repository.
-priv fn conclude(id: i64, look: Look, refs: Map<str, str>, lost: [str]) -> i64 needs { sql.Db, std.sys.Clock } fails { bs.accounts.Problem } {
+/// In a transaction, and with the lock of the repository. The only place where a repository loses a file, apart from those that go as a whole.
+priv fn conclude(id: i64, look: Look, how: Ending, refs: Map<str, str>, lost: [str]) -> Option<i64> needs { sql.Db, std.sys.Clock } fails { bs.accounts.Problem } {
     let now = bs.db.now()
     let state = bs.db.first<State>(sql"SELECT r.deleted_at IS NOT NULL AS is_deleted,
             EXISTS (SELECT 1 FROM pushes p WHERE p.repository_id = r.id AND p.state = 'open') AS is_pushing,
             (SELECT COALESCE(max(e.id), 0) FROM events e WHERE e.repository_id = r.id) AS event_id
-        FROM repositories r WHERE r.id = $id")? ?? return 0
+        FROM repositories r WHERE r.id = $id")? ?? return .None
     // The look stays without an end, so the next pass looks again.
-    if state.is_deleted || state.is_pushing || state.event_id != look.event_id { return 0 }
+    if state.is_deleted || state.is_pushing || state.event_id != look.event_id { return .None }
     // What Git has and the record does not, or the other way round, waits for the comparison: after damage, or a change by hand.
     let recorded = bs.db.all<Recorded>(sql"SELECT name, target FROM refs WHERE repository_id = $id")?
-    if recorded.len() != refs.len() || recorded.any({ r => (refs.get(r.name) ?? "") != r.target }) { return 0 }
+    if recorded.len() != refs.len() || recorded.any({ r => (refs.get(r.name) ?? "") != r.target }) { return .None }
     let _ = bs.db.run(sql"UPDATE lfs_looks SET ended_at = $now WHERE repository_id = $id")?
     let _ = bs.db.run(sql"UPDATE lfs_files SET unused_since = $now WHERE repository_id = $id AND seen_in < ${look.number} AND added_at < ${look.begun_at} AND unused_since IS NULL")?
-    let before = look.begun_at - bs.large.GRACE
-    let gone: i64 = 0
+    let gone = Total { files: 0, bytes: 0 }
     // Asked again: an upload or a question of git-lfs can have saved it meanwhile.
-    for sha256 in lost { gone += bs.db.run(sql"DELETE FROM lfs_files WHERE repository_id = $id AND sha256 = $sha256 AND seen_in < ${look.number} AND unused_since <= $before")? }
-    gone
+    for sha256 in lost {
+        if bs.db.run(sql"DELETE FROM lfs_files WHERE repository_id = $id AND sha256 = $sha256 AND seen_in < ${look.number} AND unused_since <= ${how.before}")? == 0 { continue }
+        gone.files += 1
+        gone.bytes += bs.db.number(sql"SELECT size FROM large_files WHERE sha256 = $sha256")?
+    }
+    if how.is_asked {
+        let _ = bs.db.run(sql"UPDATE lfs_removals SET ended_at = $now, files = ${gone.files}, bytes = ${gone.bytes}, problem = NULL WHERE repository_id = $id")?
+    }
+    .Some(gone.files)
 }
 
 priv fn unused_of(id: i64) -> Total needs { sql.Db } fails { Failure } {
@@ -234,19 +245,71 @@ priv fn unused_of(id: i64) -> Total needs { sql.Db } fails { Failure } {
         WHERE x.repository_id = $id AND x.unused_since IS NOT NULL")? ?? Total { files: 0, bytes: 0 }
 }
 
-/// Forgets at once what the last look did not find. Whoever asks for it knows of nothing that is on its way.
-///
-/// It is as careful as the end of a look: that one has to be over, nothing may have been pushed since it began, and no push may be open.
-/// An upload, or a question of git-lfs before one, takes the mark away. The files themselves stay for another [[bs.large.GRACE]].
-priv fn forget_now(who: bs.access.Subject, id: i64) -> Total needs { sql.Db } fails { Failure } {
+/// The task that somebody asks for who does not want to wait 30 days. Its subject is the number of a repository.
+pub const FORGET: str = "unused-files"
+
+/// A pass that somebody asked for, and what it did.
+@derive(Copy, Eq, Show, sql.Row)
+pub struct Removal {
+    pub asked_at: i64,
+    /// `None` until the first one is done.
+    pub ended_at: Option<i64>,
+    /// What went.
+    pub files: i64,
+    pub bytes: i64,
+    /// Whether the last one could not be done.
+    pub has_failed: bool,
+    /// Whether one is waiting or going on.
+    pub is_looking: bool,
+}
+
+priv fn removal_of(id: i64) -> Option<Removal> needs { sql.Db } fails { Failure } {
+    first<Removal>(sql"SELECT asked_at, ended_at, files, bytes, problem IS NOT NULL AS has_failed,
+        EXISTS (SELECT 1 FROM tasks WHERE kind = $FORGET AND subject = CAST(repository_id AS TEXT) AND state IN ('waiting', 'running')) AS is_looking
+        FROM lfs_removals WHERE repository_id = $id")?
+}
+
+/// Asks for a look that takes the unused files away without the wait. Nothing goes here: a mark comes from the regular look, which leaves
+/// out files over [[bs.vcs.SMALL_FILE]] and so can be wrong.
+priv fn ask_to_forget(who: bs.access.Subject, id: i64) needs { sql.Db, std.sys.Clock } fails { Failure } {
+    let now = bs.db.now()
     write({ tx => provide { sql.InTx(tx) } {
         let _ = allowed(who, id, .AdminRepository)?
-        let is_sure = number(sql"SELECT EXISTS (SELECT 1 FROM lfs_looks k WHERE k.repository_id = $id AND k.ended_at IS NOT NULL
-            AND k.event_id = (SELECT COALESCE(max(e.id), 0) FROM events e WHERE e.repository_id = $id))
-            AND NOT EXISTS (SELECT 1 FROM pushes p WHERE p.repository_id = $id AND p.state = 'open')")? == 1
-        if !is_sure { fail Failure.StillLooking }
-        let gone = unused_of(id)?
-        let _ = run(sql"DELETE FROM lfs_files WHERE repository_id = $id AND unused_since IS NOT NULL")?
-        gone
+        let _ = run(sql"INSERT INTO lfs_removals (repository_id, asked_at) VALUES ($id, $now) ON CONFLICT (repository_id) DO UPDATE SET asked_at = excluded.asked_at")?
+        bs.tasks.add(FORGET, "$id", now) catch { e => fail Failure.Database(.Database(e)) }
     } })?
 }
+
+@derive(sql.Row)
+priv struct Asked { storage_key: str, asked_at: i64 }
+
+/// The look that [[ask_to_forget]] asks for. It takes away what was marked when somebody asked, after the thorough search and with everything that
+/// [[conclude]] checks.
+pub fn forget_asked(l: bs.store.Layout, w: bs.tasks.Work) -> bs.tasks.Outcome needs { Looking } {
+    let id = std.num.parse_i64(w.subject) ?? return .Failed { reason: "\"${w.subject}\" is not the number of a repository." }
+    let done = try {
+        let row = bs.db.first<Asked>(sql"SELECT r.storage_key, k.asked_at FROM lfs_removals k JOIN repositories r ON r.id = k.repository_id
+            WHERE r.id = $id AND r.deleted_at IS NULL") catch { p => fail Trouble.Database(p) }
+        let .Some(a) = row else { return .Done }
+        look_at(l, Due { id, storage_key: a.storage_key.clone() }, .Some(a.asked_at))?
+    }
+    match done {
+        .Ok(.Some(gone)) => {
+            std.Log.log(.Info, "large files", "took unused files from a repository, because somebody asked for it", [.Int("repository", id), .Int("files", gone)])
+            .Done
+        },
+        .Ok(.None) => {
+            let reason = "Something was pushed meanwhile, or Git and the record differ. Nothing was removed."
+            note_problem(id, reason)
+            .Again { at: bs.tasks.next_try(w, bs.db.MINUTE), reason }
+        },
+        .Err(.Git(.Halted)) => .Later { at: bs.db.now() },
+        .Err(e) => {
+            let reason = bs.system.without_hazards(match e { .Git(g) => "$g", .Database(d) => d.message() })
+            note_problem(id, reason)
+            .Failed { reason }
+        },
+    }
+}
+
+priv fn note_problem(id: i64, reason: str) needs { sql.Db } { let _ = (try bs.db.run(sql"UPDATE lfs_removals SET problem = $reason WHERE repository_id = $id")).is_ok() }

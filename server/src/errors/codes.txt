@@ -14,6 +14,7 @@ answer-not-offered {"question":2} The form does not offer this answer to questio
 answer-too-large {} The answer would be too large. Ask for less at once.
 approvals-missing {"has":1,"needs":2} It has 1 of the 2 approvals that it needs.
 asked-too-often {"seconds":7} You have asked for many names. Try again in 7 seconds.
+attachment-in-text {} The text names this file. Take its address out of the text instead.
 attachment-too-large {"most":100000000} The file is too large: at most 100.0 MB can be attached here.
 attachments-full {"most":5000000000} You have attached as much as one person may here, which is 5.0 GB. Delete files that nobody needs, or ask an administrator.
 author-as-reviewer {} The author of a merge request cannot be asked to review it. An agent counts as the person it belongs to.
@@ -37,8 +38,8 @@ bad-email {} This is not an email address that can be used here.
 bad-expiry {"most":30} It can be valid for 1 to 30 days.
 bad-field {"field":"name"} The field name is missing or has the wrong type.
 bad-file-count {} One request can change 1 to 1000 files.
-bad-file-kinds {} Choose at least one kind of files. A pattern of your own can have letters, digits and . - _ * /, such as *.blend.
-bad-file-name {} This cannot be the name of a file. It can have 255 bytes, and no control characters.
+bad-file-kinds {} Choose a kind of files, give a pattern, or leave files out of clones. A pattern has at most 100 letters, digits and . - _ * /, such as *.blend, and takes none of the files that Git reads.
+bad-file-name {} This cannot be the name of a file. It can have at most 255 bytes, and no control characters. Rename the file.
 bad-file-patterns {} The patterns of files have to be separated by ;, at most 50 of them with 4096 bytes together. * stands for anything but /, and ** for anything. The characters ? [ ] { } and \ are not allowed.
 bad-id {"of":"base"} The parameter base has to be the full id of a commit.
 bad-id {"of":"blob"} The parameter blob has to be the full id of a file.
@@ -269,6 +270,7 @@ outdated {"what":"merge-request"} The merge request has changed in the meantime.
 outdated {"what":"ref"} The branch or tag has changed in the meantime. Look at it again and retry.
 outdated {"what":"review"} Somebody changed the review in the meantime. Look at it again and retry.
 outdated {"what":"text"} Somebody else has changed the text. Look at it again and retry.
+own-fetchexclude {"patterns":"a"} The file .lfsconfig already says what clones leave out: a. The setup does not change that. Edit the file to leave out everything.
 own-fork {} A fork cannot belong to the same account as the original. To work on your own repository, make a branch.
 own-merge-request {} Nobody approves or asks for changes on their own merge request. An agent counts as the person it belongs to.
 owns-repositories {"count":3} The account still owns 3 repositories, counting deleted ones that can be restored. Transfer them first.
@@ -307,7 +309,6 @@ setup-closed {} This server is already set up.
 several-authorizations {} The request has more than one Authorization header.
 sign-in-again {} You signed in a while ago. Sign in again, then you can do this.
 sign-in-first {} Sign in first.
-still-looking {} Something was pushed after the server last looked for unused files, or it is looking right now. Nothing was removed. Try again after the next look.
 tag-exists {} There is a tag of this name already.
 tag-in-the-way {} Another tag is in the way. If one is called "fix", no other can begin with "fix/".
 text-too-long {"field":"body","most":255} The text is longer than 255 bytes.
@@ -335,11 +336,13 @@ token-scope-missing {"scope":"write:organization"} The token needs the scope wri
 token-scope-missing {"scope":"write:package"} The token needs the scope write:package.
 token-scope-missing {"scope":"write:repository"} The token needs the scope write:repository.
 token-scope-missing {"scope":"write:user"} The token needs the scope write:user.
-too-large-for-commit {"most":10000000} This repository takes files of at most 10.0 MB in ordinary commits. Put larger ones into Git LFS.
+too-large-for-commit {"most":10000000} This repository takes files of at most 10.0 MB in ordinary commits. Larger ones need Git LFS, if it is on here.
 too-many {"what":"agents","most":50} There can be at most 50 agents.
+too-many {"what":"attachments","most":50} There can be at most 50 files at one text.
 too-many {"what":"board-columns","most":50} There can be at most 50 columns.
 too-many {"what":"email-addresses","most":50} There can be at most 50 email addresses.
 too-many {"what":"labels","most":50} There can be at most 50 labels.
+too-many {"what":"loose-attachments","most":50} There can be at most 50 uploaded files that no text uses.
 too-many {"what":"pinned-issues","most":50} There can be at most 50 pinned issues.
 too-many {"what":"pinned-merge-requests","most":50} There can be at most 50 pinned merge requests.
 too-many {"what":"review-comments","most":50} There can be at most 50 comments in one request.

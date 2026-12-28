@@ -188,7 +188,7 @@ describe("the setup", { concurrency: 4 }, () => {
       const setup = part(page, "Keep large files out of clones");
       await setup.getByText("1 file is in ordinary commits").waitFor();
       await button(setup, "Set up").click();
-      await says(setup, "Choose at least one kind of files.");
+      await says(setup, "Choose a kind of files, enter a pattern");
       await box(setup, /^Images/).check();
       await box(setup, /^Leave the files out/).check();
       await setup.getByLabel("Other files").fill("*.step  maps/**");
@@ -206,7 +206,7 @@ describe("the setup", { concurrency: 4 }, () => {
       assert.match(config.text, /fetchexclude = \*/);
       await setup.getByLabel("Other files").fill("$(rm)");
       await button(setup, "Set up").click();
-      await says(setup, "A pattern of your own can have");
+      await says(setup, "A pattern has at most 100");
       page.problems = page.problems.filter((it) => !/422/.test(it));
       await checkAxe(page);
     },
@@ -245,7 +245,7 @@ describe("the setup", { concurrency: 4 }, () => {
       for (const kind of ["Images", "Design files", "Video", "Audio"])
         await box(page, kind).uncheck();
       await button(page, "Create repository").click();
-      await says(page, "Choose at least one kind of files.");
+      await says(page, "Choose a kind of files, enter a pattern");
       await box(page, "Audio").check();
       await checkAxe(page);
       await button(page, "Create repository").click();
@@ -314,6 +314,8 @@ describe("the settings", { concurrency: 4 }, () => {
       const dialog = page.getByRole("dialog");
       await checkAxe(page);
       await button(dialog, "Remove unused files").click();
+      // The server searches first, and the page says what went without a visit.
+      await says(files, "1 unused file was removed");
       await says(files, "18 files");
       assert.equal(await button(files, "Remove unused files").count(), 0);
 

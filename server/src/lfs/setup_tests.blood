@@ -14,9 +14,14 @@ test "patterns are added to what is there, once" {
 
 test "files are left out once" {
     let once = with_all_left_out("")
-    assert once == "[lfs]\n\tfetchexclude = *\n" && with_all_left_out(once) == once && leaves_out(once)
+    assert once == "[lfs]\n\tfetchexclude = *\n" && with_all_left_out(once) == once && left_out_in(once) == .All
     assert with_all_left_out("[lfs]\n\turl = https://example.org") == "[lfs]\n\turl = https://example.org\n[lfs]\n\tfetchexclude = *\n"
-    assert leaves_out("[LFS] fetchExclude = a") && !leaves_out("[other]\nfetchexclude = a\n") && !leaves_out("[lfs]\n")
+    assert left_out_in("[LFS] fetchExclude = *") == .All && left_out_in("[other]\nfetchexclude = a\n") == .Nothing && left_out_in("[lfs]\n") == .Nothing
+    assert left_out_in("[lfs]\nfetchexclude = \"a, *\" # why\n") == .All && left_out_in("[lfs]\nfetchexclude =\n") == .Nothing
+    assert left_out_in("[lfs]\nfetchexclude = *\nfetchexclude = b ; not *\n") == .Own("b") && left_out_in("[lfs]\nfetchexcludes = a\n[lfs \"x\"]\nfetchexclude = *\n") == .Nothing
+    // Somebody's own choice is not ours to change.
+    let own = "[lfs]\n\tfetchexclude = raw/**, *.mov\n"
+    assert left_out_in(own) == .Own("raw/**,*.mov") && with_all_left_out(own) == own
 }
 
 test "a pattern takes no file that Git reads" {

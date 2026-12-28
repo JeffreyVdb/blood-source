@@ -18,22 +18,36 @@ pub struct Weights {
 /// The files of at least `least` bytes, the largest `most` of them. If `repo` has [[Repository.incoming]], only what is new there: that is
 /// a pack of its own, so this takes no longer in a large repository.
 priv fn find_largest(repo: Repository, least: u64, most: u64, effort: Effort) -> Weights needs { Machine } fails { Error } {
+    let out = Weights { files: 0, bytes: 0, largest: [] }
+    each_file(repo, effort, { w =>
+        out.files += 1
+        out.bytes = std.u64.saturating_add(out.bytes, w.size)
+        if w.size >= least { out.largest.insert_top_k(w, most, { a, b => a.size > b.size }) }
+    })?
+    out
+}
+
+/// All files of at least `least` bytes, the largest first, for whoever may leave none out.
+priv fn find_all_from(repo: Repository, least: u64, effort: Effort) -> Vec<Weighed> needs { Machine } fails { Error } {
+    let out: Vec<Weighed> = []
+    each_file(repo, effort, { w => if w.size >= least { out.push(w) } })?
+    out.sort_by({ a, b => b.size.cmp(a.size) })
+    out
+}
+
+/// Gives `body` every version of every file.
+@inline
+priv fn each_file(repo: Repository, effort: Effort, body: |Weighed| -> ()) needs { Machine } fails { Error } {
     let cmd = effort.command(["cat-file", "--batch-all-objects", "--unordered", "--buffer", "--batch-check=%(objecttype) %(objectsize) %(objectname)"])
     cmd.only_new = repo.incoming is .Some(_)
-    let out = Weights { files: 0, bytes: 0, largest: [] }
     each_line(repo, cmd, { line =>
         // Most lines are of directories and commits.
         if line.len() > 5 && line[0] == 'b' {
             let words = split_bytes(line, ' ')
-            if words.len() == 3 && words[0].view_of() == b"blob" && number_in(words[1]) is .Some(size) {
-                out.files += 1
-                out.bytes = std.u64.saturating_add(out.bytes, size)
-                if size >= least && id_of_digits(words[2]) is .Some(id) { out.largest.insert_top_k(Weighed { id, size }, most, { a, b => a.size > b.size }) }
-            }
+            if words.len() == 3 && words[0].view_of() == b"blob" && number_in(words[1]) is .Some(size) && id_of_digits(words[2]) is .Some(id) { body(Weighed { id, size }) }
         }
         true
     })?
-    out
 }
 
 /// One path of each of these files, by the id in hexadecimal: where they are in the commits that `news` lead to and no ref does, or

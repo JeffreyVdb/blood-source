@@ -38,8 +38,6 @@ pub enum Failure {
     /// The lock is of somebody else.
     NotYours,
     BadPath,
-    /// It is not certain now which files are unused.
-    StillLooking,
     File(bs.large.Failure),
     Database(bs.accounts.Problem),
 }
@@ -127,9 +125,11 @@ pub service Lfs {
     fn total(who: bs.access.Subject, repository: i64) -> Total fails { Failure };
     /// Those that nothing in Git points to.
     fn unused(who: bs.access.Subject, repository: i64) -> Total fails { Failure };
-    /// Takes the unused files from the repository now, without the wait, and answers what went. Fails with `StillLooking` unless the last look for
-    /// them is as new as the last push. For whoever administers it.
-    fn forget_unused(who: bs.access.Subject, repository: i64) -> Total fails { Failure };
+    /// Asks for a thorough search for the files that are marked as unused, after which those go that nothing names, without the wait. It goes on in the
+    /// background, and `removal` has what it did. For whoever administers the repository.
+    fn forget_unused(who: bs.access.Subject, repository: i64) fails { Failure };
+    /// The last one that somebody asked for.
+    fn removal(who: bs.access.Subject, repository: i64) -> Option<Removal> fails { Failure };
     /// Whether files are still to be looked for that belong to commits of merge requests, or that could not be done.
     fn is_incomplete(who: bs.access.Subject, repository: i64) -> bool fails { Failure };
 }
@@ -165,7 +165,11 @@ pub layer Lfs.Live(l: bs.store.Layout, limits: Limits): Lfs needs { Parts } {
         let _ = reading(who, repository)?
         unused_of(repository)?
     }
-    fn forget_unused(who: bs.access.Subject, repository: i64) -> Total fails { Failure } { forget_now(who, repository)? }
+    fn forget_unused(who: bs.access.Subject, repository: i64) fails { Failure } { ask_to_forget(who, repository)? }
+    fn removal(who: bs.access.Subject, repository: i64) -> Option<Removal> fails { Failure } {
+        let _ = reading(who, repository)?
+        removal_of(repository)?
+    }
     fn is_incomplete(who: bs.access.Subject, repository: i64) -> bool fails { Failure } {
         let _ = reading(who, repository)?
         bs.merges.is_missing_files(repository) catch { e => fail Failure.Database(.Database(e)) }

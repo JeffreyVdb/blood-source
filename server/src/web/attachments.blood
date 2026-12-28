@@ -89,6 +89,8 @@ priv fn refusal(f: bs.attachments.Failure) -> bs.web.Refusal {
         .TooLarge { most } => bs.web.refuse(413, .TooLargeAttachment { most }),
         .Full { most } => bs.web.refuse(507, .AttachmentsFull { most }),
         .TooMany => bs.web.refuse(422, .TooMany { what: .Attachments, most: bs.attachments.MOST_ON_ONE }),
+        .TooManyLoose => bs.web.refuse(422, .TooMany { what: .LooseAttachments, most: bs.attachments.MOST_LOOSE }),
+        .InText => bs.web.refuse(422, .AttachmentInText),
         .BadName => bs.web.refuse(422, .BadFileName),
         .File(.WrongSize { .. }) => bs.web.refuse(413, .BadUpload),
         .File(.NoRoom) => bs.web.Refusal { status: 507, code: .DiskFull, reason: .Some("there is no room on the disk for an attachment") },

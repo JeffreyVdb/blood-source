@@ -58,6 +58,7 @@ class Case(lfs.Case):
         status, text, self.headers = self.w.call(method, path, body, who, headers=headers or {})
         self.assertEqual(status, want, (method, path, text[:300], self.w.server.problems()[-3:]))
         found = json.loads(text) if text else None
+        self.said = found["message"] if status >= 400 else ""
         if status == 201 and isinstance(found, dict) and "browser_download_url" in found:
             self.assertEqual(differences(found, "Attachment"), [])
         return found["code"] if status >= 400 else found
@@ -91,6 +92,9 @@ class Case(lfs.Case):
         for change in changes:
             self.w.change(*change)
         self.w.start()
+
+    def uses(self, a):
+        return self.w.query("SELECT i.number, u.place FROM attachment_uses u JOIN issues i ON i.id = u.issue_id JOIN attachments a ON a.id = u.attachment_id WHERE a.uuid = ? ORDER BY i.number", a["uuid"])
 
     def tidy(self):
         self.w.run_task("attachments")
@@ -176,6 +180,23 @@ class Using(Case):
         self.sees(one, *PEOPLE, None)
         self.sees(two, *PEOPLE, None)
 
+    def test_what_was_taken_out_of_a_draft(self):
+        """Nobody but its author ever saw it there, and sending the review must not show it."""
+        self.w.ask("bob", "POST", f"{ONE}/contents/a", {"content": "", "branch": "main", "message": "a"}, 201)
+        self.w.ask("bob", "POST", f"{ONE}/contents/b", {"content": "YQo=", "branch": "main", "new_branch": "more", "message": "b"}, 201)
+        self.ask("bob", "POST", "pulls", {"title": "Two", "head": "more", "base": "main"}, 201)
+        said, line, kept = (self.loose("erin", data) for data in (b"by mistake", b"at a line", b"meant"))
+        text = lambda a: f"/attachments/{a['uuid']}"  # noqa: E731
+        r = self.ask("erin", "POST", "pulls/1/reviews", {"body": text(said), "comments": [{"path": "b", "new_position": 1, "body": f"{text(line)} {text(kept)}"}]}, 200)
+        self.sees(line, "erin")
+        [(at,)] = self.w.query("SELECT id FROM line_comments")
+        self.say("erin", "PATCH", f"{OWN}/pulls/1/line-comments/{at}", {"body": f"Only {text(kept)}"})
+        self.ask("erin", "POST", f"pulls/1/reviews/{r['id']}", {"event": "COMMENT", "body": "Nothing"})
+        self.sees(kept, *PEOPLE, None)
+        for a in (said, line):
+            self.sees(a, "erin")
+            self.assertEqual(self.uses(a), [])
+
     def test_how_it_is_served(self):
         self.issue()
         for data, kind, shown in ((png(30, 20), "image/png", True), (PAGE, "text/plain; charset=utf-8", True), (b"\0\1\2", "application/octet-stream", False),
@@ -243,7 +264,12 @@ class Privacy(Case):
         # Whoever writes the text may take a file of somebody else out of it, but not from other texts.
         self.ask("carol", "POST", "issues", {"title": "x", "body": f"/attachments/{a['uuid']}"}, 201)
         self.ask("carol", "PATCH", f"issues/2/assets/{a['id']}", {"name": "x"}, 403)
-        self.ask("carol", "DELETE", f"issues/2/assets/{a['id']}", None, 204)
+        # As long as the text names it, the text has to change, and its earlier version keeps the file.
+        self.assertEqual(self.ask("carol", "DELETE", f"issues/2/assets/{a['id']}", None, 422), "attachment-in-text")
+        self.assertEqual([x["id"] for x in self.ask("carol", "GET", "issues/2/assets")], [a["id"]])
+        self.ask("carol", "PATCH", "issues/2", {"body": "without"}, 201)
+        self.ask("carol", "DELETE", f"issues/2/assets/{a['id']}", None, 404)
+        self.assertEqual(self.uses(a), [(1, "listed"), (2, "earlier")])
         self.assertEqual(self.ask("dave", "GET", "issues/1/assets")[0]["id"], a["id"])
         self.sees(a, *PEOPLE, None)
         # Who manages the issues may delete everything, and only they bring that back.
@@ -252,6 +278,25 @@ class Privacy(Case):
         for who, want in ((None, 401), ("carol", 404), ("dave", 404), ("erin", 200)):
             self.say(who, "POST", f"{OWN}/attachments/{a['uuid']}/undelete", None, want)
         self.sees(a, *PEOPLE, None)
+
+    def test_a_file_that_somebody_else_listed(self):
+        """Its place can be older than the text: one that is written while the file is deleted does not change it."""
+        self.issue(who="carol")
+        never, named = self.send("erin", b"never in the text"), self.send("erin", b"in it for a while")
+        self.ask("erin", "DELETE", f"issues/1/assets/{named['id']}", None, 204)
+        self.ask("carol", "PATCH", "issues/1", {"body": f"See /attachments/{named['uuid']}"}, 201)
+        self.say("erin", "POST", f"{OWN}/attachments/{named['uuid']}/undelete")
+        self.assertEqual(self.uses(named), [(1, "listed")])
+        self.assertEqual(self.ask("carol", "DELETE", f"issues/1/assets/{named['id']}", None, 422), "attachment-in-text")
+        # Now only an earlier version has it, and whoever reads that sees it.
+        self.stopped(("UPDATE issues SET body = 'without'",), ("INSERT INTO revisions (issue_id, body, edited_at) SELECT id, 'See /attachments/' || ?, 1 FROM issues", named["uuid"]))
+        self.ask("carol", "DELETE", f"issues/1/assets/{named['id']}", None, 204)
+        self.assertEqual(self.uses(named), [(1, "earlier")])
+        self.sees(named, *PEOPLE, None)
+        # One that no version has goes from the text, and is its author's alone again.
+        self.ask("carol", "DELETE", f"issues/1/assets/{never['id']}", None, 204)
+        self.assertEqual(self.uses(never), [])
+        self.sees(never, "erin")
 
     def test_deleted_and_back(self):
         self.issue()
@@ -328,12 +373,25 @@ class Limits(Case):
         count = "WITH RECURSIVE n (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 199) "
         self.stopped((count + copy,))
         self.assertEqual(self.loose("bob", b"x", want=422), "too-many")
+        self.assertIn("200", self.said)
         names = [u for (u,) in self.w.query("SELECT uuid FROM attachments")]
         text = " ".join(f"/attachments/{u}" for u in names[:51])
         self.assertEqual(self.ask("bob", "POST", "issues/1/comments", {"body": text}, 422), "too-many")
         self.ask("bob", "PATCH", "issues/1", {"body": " ".join(f"/attachments/{u}" for u in names[:50])}, 201)
         self.assertEqual(self.send("bob", want=422), "too-many")
         self.assertIn(one["uuid"], names)
+        # Those that stand beside the text count too, whichever way they come.
+        c = self.comment("text")["id"]
+        ids = [self.send("bob", b"x", at=f"issues/comments/{c}/assets")["id"] for _ in range(3)]
+        change = lambda n, want: self.ask("bob", "PATCH", f"issues/comments/{c}", {"body": " ".join(f"/attachments/{u}" for u in names[50:50 + n])}, want)  # noqa: E731
+        self.assertEqual(change(48, 422), "too-many")
+        change(47, 200)
+        gone = self.w.query("SELECT uuid FROM attachments WHERE id = ?", ids[0])[0][0]
+        self.ask("bob", "DELETE", f"issues/comments/{c}/assets/{ids[0]}", None, 204)
+        change(48, 200)
+        self.assertEqual(self.say("bob", "POST", f"{OWN}/attachments/{gone}/undelete", None, 422), "too-many")
+        change(47, 200)
+        self.say("bob", "POST", f"{OWN}/attachments/{gone}/undelete")
 
 
 class Cleaning(Case):

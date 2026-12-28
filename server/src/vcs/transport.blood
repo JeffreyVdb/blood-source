@@ -122,42 +122,63 @@ priv const LAST_IN_ARCHIVE: i64 = 4_291_747_199
 pub struct LargeFiles {
     /// The data directory, where `bs.large` keeps them.
     pub root: str,
-    /// The SHA-256 of each that may be sent. Everything else stays a pointer.
-    pub hashes: Vec<str>,
+    /// Those that are sent. Everything else stays a pointer.
+    pub files: Vec<LargeFile>,
+    /// How many bytes they have together, each as often as the commit has it.
+    pub bytes: u64,
 }
 
-/// The variable with [[LargeFiles.root]]. The hashes are in this name with a number behind it.
+/// One of them, by its SHA-256 and its size.
+@derive(Eq, Show)
+pub struct LargeFile { pub sha256: str, pub size: u64 }
+
+/// How `blood-source lfs-filter` begins what it says of a file that it was to send and cannot. An archive with that is not whole, whatever
+/// Git says about it: whoever gets it was told that it has the file.
+pub const LOST_LARGE_FILE: str = "blood-source lfs-filter: lost"
+
+/// The variable with [[LargeFiles.root]]. The files are in this name with a number behind it, and [[LargeFiles.bytes]] with `_BYTES`.
 pub const LARGE_ROOT: str = "BLOOD_SOURCE_LARGE_FILES"
-/// Linux takes 128 KiB in one variable. A hash has 43 letters in base64.
-priv const HASHES_IN_ONE: u64 = 2_900
-priv const HASH_LETTERS: u64 = 43
+/// Linux takes 128 KiB in one variable. A hash and four bytes of the size have 48 letters in base64.
+priv const FILES_IN_ONE: u64 = 2_600
+priv const FILE_LETTERS: u64 = 48
 
 /// For the environment of Git, which hands it on to [[LargeFiles.of_environment]] in `blood-source lfs-filter`.
 priv fn large_variables(f: LargeFiles) -> Vec<str> {
-    let out: Vec<str> = ["$LARGE_ROOT=${f.root}"]
+    let out: Vec<str> = ["$LARGE_ROOT=${f.root}", "${LARGE_ROOT}_BYTES=${f.bytes}"]
     let at: u64 = 0
-    while at < f.hashes.len() {
-        let end = std.num.min(at + HASHES_IN_ONE, f.hashes.len())
+    while at < f.files.len() {
+        let end = std.num.min(at + FILES_IN_ONE, f.files.len())
         let text = std.bytes.Bytes.new()
         // slice: `end` is at most the length.
-        for h in f.hashes[at..end] { if (try std.enc.hex_decode_vec(h)) is .Ok(raw) && raw.len() == 32 { text.push_str(std.enc.base64_str(raw, .UrlNoPad)) } }
-        out.push("${LARGE_ROOT}_${at / HASHES_IN_ONE}=${text.into_str() ?? ""}")
+        for one in f.files[at..end] {
+            let .Ok(raw) = try std.enc.hex_decode_vec(one.sha256) else { continue }
+            if raw.len() != 32 || one.size >= 1u64 << 32 { continue }
+            for shift in [24u64, 16, 8, 0] { raw.push(((one.size >> shift) % 256).to_u8()) }
+            text.push_str(std.enc.base64_str(raw, .UrlNoPad))
+        }
+        out.push("${LARGE_ROOT}_${at / FILES_IN_ONE}=${text.into_str() ?? ""}")
         at = end
     }
     out
 }
 
-/// The hashes in these variables.
-pub fn LargeFiles.of_environment(read: |str| -> Option<str> from { read }) -> Set<str> {
-    let out: Set<str> = Set.new()
+/// The files in these variables, by hash and with their size.
+pub fn LargeFiles.of_environment(read: |str| -> Option<str> from { read }) -> Map<str, u64> {
+    let out: Map<str, u64> = Map.new()
     let number: u64 = 0
     while read("${LARGE_ROOT}_$number") is .Some(text) {
         let letters = std.bytes.of_str(text)
         let at: u64 = 0
-        while at + HASH_LETTERS <= letters.len() {
+        while at + FILE_LETTERS <= letters.len() {
             // slice: checked right above.
-            if (try std.enc.base64_decode_vec(letters[at..at + HASH_LETTERS], .UrlNoPad)) is .Ok(raw) { let _ = out.insert(std.enc.hex_str(raw)) }
-            at += HASH_LETTERS
+            if (try std.enc.base64_decode_vec(letters[at..at + FILE_LETTERS], .UrlNoPad)) is .Ok(raw) && raw.len() == 36 {
+                let size: u64 = 0
+                // slice: it has 36 bytes.
+                for b in raw[32..36] { size = size * 256 + b.to_u64() }
+                // slice: as before.
+                out.insert(std.enc.hex_str(raw[0..32]), size)
+            }
+            at += FILE_LETTERS
         }
         number += 1
     }
@@ -176,13 +197,14 @@ priv fn stream_archive(repo: Repository, commit: ObjectId, format: ArchiveFormat
     check_extent(repo, .None, commit, [], MOST_ARCHIVED)?
     // A large file goes through in pieces, where it is not stored as a difference.
     let (settings, vars): (Vec<str>, Vec<str>) = (["tar.umask=0022", BIG_IN_PIECES], [])
-    if large is .Some(f) && !f.hashes.is_empty() {
+    let is_with_files = large is .Some(f) && !f.files.is_empty()
+    if large is .Some(f) && is_with_files {
         // This very program, also right after an update has put another one in its place. Without `required`, a file that it
         // cannot give stays as it is in Git.
         settings.push("filter.lfs.process=/proc/${std.sys.Process.pid()}/exe lfs-filter")
         vars = large_variables(f)
     }
-    open_stream(repo, Command { args, settings, vars, quota: .Some(archive_quota()) }, .Stream)?
+    open_stream(repo, Command { args, settings, vars, quota: .Some(archive_quota()), broken_by: if is_with_files { .Some(LOST_LARGE_FILE) } else { .None } }, .Stream)?
 }
 
 priv fn archive_quota() -> Quota needs { Engine } {

@@ -22,6 +22,7 @@ const MB = 1_000_000;
 /** So many of a list are shown at first. */
 const FIRST = 10;
 const AGAIN_MS = 3000;
+const FORCE = 'git push --force --all';
 
 /** Files in Git LFS, those in ordinary commits, and how the one becomes the other. */
 export default function LargeFilesSection(props: { data: LargeFilesData }) {
@@ -97,8 +98,20 @@ function Shortened<T>(props: {
   );
 }
 
+/** Asks for the settings again while the server is still working on something that they show. */
+function createPolling(isWorking: () => boolean, repo: () => Repo) {
+  createEffect(isWorking, (isGoing) => {
+    if (!isGoing) return;
+    const address = `${repoAddress(untrack(repo))}/settings`;
+    const timer = setInterval(() => void forget(address), AGAIN_MS);
+    return () => clearInterval(timer);
+  });
+}
+
 function Files(props: { data: LargeFilesData }) {
   const now = () => props.data.large_files;
+  const isLooking = () => now().removal?.looking ?? false;
+  createPolling(isLooking, () => props.data.repo);
   const [isRemoving, setRemoving] = createSignal(false);
   return (
     <Part title={t.files}>
@@ -115,16 +128,21 @@ function Files(props: { data: LargeFilesData }) {
         </Show>
         <Show when={now().unused > 0}>
           <p>{t.unusedTotal({ count: now().unused, size: sizeInWords(now().unused_bytes) })}</p>
-          <button class="button quiet" type="button" onClick={() => setRemoving(true)}>
-            {t.removeUnused}
-          </button>
+          <Show when={!isLooking()}>
+            <button class="button quiet" type="button" onClick={() => setRemoving(true)}>
+              {t.removeUnused}
+            </button>
+          </Show>
         </Show>
       </Show>
+      <div role="status">
+        <Show when={now().removal}>{(removal) => <Removal removal={removal()} />}</Show>
+      </div>
       <Show when={isRemoving()}>
         <Confirm
           title={t.removeUnused}
           action={t.removeUnused}
-          done={t.unusedRemoved}
+          done={t.removalAsked}
           act={() => changeHere(props.data.repo, 'DELETE', '/unused')}
           onClose={() => setRemoving(false)}
         >
@@ -132,6 +150,28 @@ function Files(props: { data: LargeFilesData }) {
         </Confirm>
       </Show>
     </Part>
+  );
+}
+
+/** What became of the unused files that somebody wanted to go. */
+function Removal(props: { removal: NonNullable<LargeFilesData['large_files']['removal']> }) {
+  const time = () => <Time at={props.removal.ended_at!} />;
+  return (
+    <Show when={!props.removal.looking} fallback={<p class="notice wait">{t.removalLooking}</p>}>
+      <Show when={!props.removal.failed} fallback={<p>{t.removalFailed}</p>}>
+        <Show when={props.removal.ended_at}>
+          <p class="muted">
+            {props.removal.count > 0
+              ? t.removalDone({
+                  count: props.removal.count,
+                  size: sizeInWords(props.removal.bytes),
+                  time,
+                })
+              : t.removalNothing({ time })}
+          </p>
+        </Show>
+      </Show>
+    </Show>
   );
 }
 
@@ -245,14 +285,9 @@ function LockList(props: { repo: Repo; first: Locks }) {
 function History(props: { data: LargeFilesData }) {
   const now = () => props.data.history;
   const act = createAct();
-  createEffect(
+  createPolling(
     () => now().looking,
-    (isLooking) => {
-      if (!isLooking) return;
-      const { repo } = untrack(() => props.data);
-      const timer = setInterval(() => void forget(`${repoAddress(repo)}/settings`), AGAIN_MS);
-      return () => clearInterval(timer);
-    },
+    () => props.data.repo,
   );
   const look = () => {
     const { repo } = props.data;
@@ -326,7 +361,7 @@ function Rewriting(props: { data: LargeFilesData }) {
       `cd ${repo.name}.git`,
       `git lfs migrate import --everything --include='${pattern()}'`,
       'git lfs push --all origin',
-      'git push --force --all',
+      FORCE,
       'git push --force --tags',
     ].join('\n');
   };
@@ -337,7 +372,7 @@ function Rewriting(props: { data: LargeFilesData }) {
         <p>{t.rewriteAbout}</p>
         <p>{t.rewriteHow({ pattern: () => <code>{pattern()}</code> })}</p>
         <Command text={commands()} />
-        <p>{t.rewriteAfter}</p>
+        <p>{t.rewriteAfter({ command: () => <code>{FORCE}</code> })}</p>
       </div>
     </details>
   );

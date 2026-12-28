@@ -11,7 +11,8 @@ pub struct Text {
 }
 
 /// Notes which attachments a text uses from now on, in the transaction that writes it. One that `who` may not see stays an address that leads
-/// nowhere. One that is not in the text any more still belongs to it, because its earlier versions are kept.
+/// nowhere. One that is not in the text any more still belongs to it, because its earlier versions are kept. Those of a review that is not
+/// submitted are not: what its author took out of it, nobody else ever sees.
 pub fn note(who: bs.access.Subject, t: Text, text: str) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
     let found = uuids_in(text)
     if found.len() > MOST_ON_ONE { fail bs.work.Failure.Bad(.TooMany { what: .Attachments, most: MOST_ON_ONE }) }
@@ -25,6 +26,11 @@ pub fn note(who: bs.access.Subject, t: Text, text: str) needs { sql.Db, std.sys.
             ON CONFLICT DO UPDATE SET place = 'text'")?
         if added > 0 { let _ = bs.work.run(sql"UPDATE attachments SET unused_since = NULL WHERE uuid = $uuid AND unused_since IS NOT NULL")? }
     }
+    if t.review is .Some(review) {
+        let _ = bs.work.run(sql"DELETE FROM attachment_uses WHERE $here AND place = 'earlier' AND EXISTS (SELECT 1 FROM reviews WHERE id = $review AND state = 'pending')")?
+    }
+    // With those that stand beside it.
+    if bs.work.number(count_of(here))?.to_u64() > MOST_ON_ONE { fail bs.work.Failure.Bad(.TooMany { what: .Attachments, most: MOST_ON_ONE }) }
 }
 
 priv const BEFORE: str = "/attachments/"

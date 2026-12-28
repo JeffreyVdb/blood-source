@@ -22,6 +22,8 @@ pub struct State {
     pub others: Vec<str>,
     /// Whether clones get only the pointers, until somebody asks for the files.
     pub left_out: bool,
+    /// What clones leave out instead, if somebody chose that in `.lfsconfig`. The setup never changes it.
+    pub own_left_out: Option<str>,
     /// Whether whoever asks may push to the default branch, so that no merge request is needed.
     pub may_push: bool,
     /// The branch has nothing yet, and the setup would be its first commit.
@@ -45,6 +47,8 @@ pub struct Made {
     pub branch: str,
     /// The number of the merge request, if there is one.
     pub merge_request: Option<i64>,
+    /// What clones leave out as before, although everything was asked for: somebody chose it in `.lfsconfig`.
+    pub kept: Option<str>,
 }
 
 /// What the default branch has in the two files.
@@ -96,11 +100,12 @@ pub fn state(at: bs.web.At) -> State needs { bs.web.Services } fails { bs.web.Re
         }
         kinds.push(one)
     }
+    let left_out = bs.lfs.left_out_in(files.config.text)
     let others: Vec<str> = []
     for p in there.items_view() { if !known.contains(p) { others.push(p.clone()) } }
     others.sort()
     let rules = bs.web.from_work(try bs.protection.Protections.standings(at.who, at.it.id, [at.it.default_branch.clone()]))?
-    State { branch: at.it.default_branch.clone(), kinds, others, left_out: bs.lfs.leaves_out(files.config.text), may_push: rules[0].may_push, empty: files.tip is .None }
+    State { branch: at.it.default_branch.clone(), kinds, others, left_out: left_out == .All, own_left_out: own_in(left_out), may_push: rules[0].may_push, empty: files.tip is .None }
 }
 
 /// Makes the commit as if whoever asks had pushed it, so all rules for pushes count.
@@ -122,6 +127,8 @@ pub fn make(call: httpd.Call, at: bs.web.At, w: Wish) -> Made needs { bs.web.Ser
     let edits: Vec<bs.vcs.Edit> = []
     add_edit(mut edits, bs.lfs.ATTRIBUTES, files.attributes, bs.lfs.with_patterns(files.attributes.text, patterns))
     if leave_out { add_edit(mut edits, bs.lfs.CONFIG, files.config, bs.lfs.with_all_left_out(files.config.text)) }
+    let kept: Option<str> = if leave_out { own_in(bs.lfs.left_out_in(files.config.text)) } else { .None }
+    if edits.is_empty() && kept is .Some(p) { fail bs.web.refuse(422, .OwnLeftOut { patterns: p.clone() }) }
     if edits.is_empty() { fail bs.web.refuse(422, .NothingChanged) }
     let person = bs.web.signature_of(me, bs.web.site_url(call))?
     let new_branch: Option<str> = if w.propose == .Some(true) { .Some(free_name(at)?) } else { .None }
@@ -133,8 +140,10 @@ pub fn make(call: httpd.Call, at: bs.web.At, w: Wish) -> Made needs { bs.web.Ser
         let new = bs.merges.New { base: at.it.default_branch.clone(), head: bs.merges.Head.parse(head), title }
         number = .Some(bs.web.from_work(try bs.merges.Merges.open(at.who, at.it.id, new))?)
     }
-    Made { commit: done.commit.hex(), branch: done.branch.clone(), merge_request: number }
+    Made { commit: done.commit.hex(), branch: done.branch.clone(), merge_request: number, kept }
 }
+
+priv fn own_in(l: bs.lfs.LeftOut) -> Option<str> { if l is .Own(patterns) { .Some(bs.system.shortened(patterns, 200)) } else { .None } }
 
 priv fn add_edit(mut edits: Vec<bs.vcs.Edit>, name: str, was: Found, text: str) {
     let .Some(path) = bs.vcs.TreePath.of(name) else { return }

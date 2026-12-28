@@ -317,6 +317,54 @@ def deleting(k):
     return k.every_step(lambda n: unused(k), lambda given: clean_up(k, given), again)
 
 
+def asked_for(k):
+    """Somebody wants the unused files to go at once. Only a pointer in a long text names the second one, so its mark is wrong."""
+    from lfs.world import pointer
+    named = b"named" * 4000
+    k.w.upload("bob/tool", named)
+    k.w.contents("bob/tool", "kept.bin", pointer(k.kept))
+    k.w.contents("bob/tool", "long.txt", b"words\n" * 2000 + pointer(named))
+
+    def prepare(n):
+        gone = os.urandom(20_000)
+        assert k.w.put("bob/tool", gone, "bob")[0] == 200
+        k.w.server.stop()
+        k.w.change("UPDATE lfs_files SET unused_since = ? WHERE sha256 IN (?, ?)", OLD, sha(gone), sha(named))
+        k.w.change("DELETE FROM tasks WHERE kind = 'unused-files'")
+        k.w.change("DELETE FROM lfs_removals")
+        k.start()
+        return gone
+
+    def ask():
+        with contextlib.suppress(OSError, http.client.HTTPException):
+            return k.w.call("DELETE", "api/blood-source/v1/repos/bob/tool/large-files/unused", None, "bob")[0] == 202
+        return False
+
+    def is_over():
+        return k.w.server.process.poll() is not None or not k.w.query("SELECT 1 FROM tasks WHERE kind = 'unused-files' AND state IN ('waiting', 'running')")
+
+    def act(gone):
+        said = ask()
+        until(is_over, 60)
+        return said
+
+    def again(gone, ended, name):
+        assert ended or name, "the server refused it without a reason"
+        there, told = sha(gone) in k.w.has(k.ids["bob"]), k.w.query("SELECT files, bytes FROM lfs_removals WHERE ended_at IS NOT NULL")
+        assert told == ([] if there else [(1, len(gone))]), (there, told)
+        # What was asked for and answered is not forgotten.
+        assert not ended or not there or k.w.query("SELECT 1 FROM tasks WHERE kind = 'unused-files' AND state IN ('waiting', 'running')")
+        if there:
+            # What was cut short goes on after a minute. Here somebody asks again.
+            k.w.server.stop()
+            k.w.change("DELETE FROM tasks WHERE kind = 'unused-files'")
+            k.start()
+            assert act(gone)
+        assert sha(gone) not in k.w.has(k.ids["bob"]) and k.w.large(gone).exists(), "a file went without its month in the store"
+        assert k.w.get("bob/tool", named, "bob")[1] == named, "a file went that something names"
+    return k.every_step(prepare, act, again)
+
+
 def deleting_and_uploading(k):
     """Somebody uploads a file again while it is deleted, and the server dies in between."""
     def act(given):
@@ -372,7 +420,7 @@ def main():
         sys.exit(__doc__)
     top = Path(tempfile.mkdtemp(prefix="bs-kills-")).resolve()
     shim = build_shim(top)
-    jobs = [j for j in (new_files, files_of_others, attachments, attachments_that_go, deleting, deleting_and_uploading, at_any_moment) if not sys.argv[2:] or j.__name__ in sys.argv[2:]]
+    jobs = [j for j in (new_files, files_of_others, attachments, attachments_that_go, deleting, asked_for, deleting_and_uploading, at_any_moment) if not sys.argv[2:] or j.__name__ in sys.argv[2:]]
 
     def run(job):
         k = Killed(top / job.__name__, shim)
