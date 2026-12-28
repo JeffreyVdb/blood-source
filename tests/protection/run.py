@@ -9,6 +9,7 @@ git and OpenSSH only.
 
 import concurrent.futures
 import sys
+import threading
 import tempfile
 from pathlib import Path
 
@@ -281,8 +282,8 @@ class Tightening(Case):
         w.commit(here, "topic")
         w.git("carol", "push", "-q", w.url("bob/tool", "carol", "http"), "topic", cwd=here)
         n = w.ask("carol", "POST", f"{ONE}/pulls", {"title": "t", "base": "main", "head": "topic"}, 201)["number"]
-        tags = lambda pattern: lambda: w.ask("bob", "POST", f"{ONE}/tag_protections", {"name_pattern": pattern}, 201)  # noqa: E731
-        branches = lambda name: lambda: w.ask("bob", "POST", RULES, {"rule_name": name}, 201)  # noqa: E731
+        tags = lambda pattern: lambda sent: w.ask("bob", "POST", f"{ONE}/tag_protections", {"name_pattern": pattern}, 201, sent=sent)  # noqa: E731
+        branches = lambda name: lambda sent: w.ask("bob", "POST", RULES, {"rule_name": name}, 201, sent=sent)  # noqa: E731
 
         tag = lambda name: ("POST", f"{ONE}/tags", {"tag_name": name, "target": "main"})  # noqa: E731
         _, refs = self.held(w, gate, made, lambda: w.ask("carol", *tag("v1"), 201), tags("v*"))
@@ -295,7 +296,7 @@ class Tightening(Case):
 
         # A rule that is there and gets stricter, with a merge and then with a file.
         w.ask("bob", "POST", RULES, {"rule_name": "main", "enable_push": True}, 201)
-        stricter = lambda wish: lambda: w.ask("bob", "PATCH", f"{RULES}/main", wish, 200)  # noqa: E731
+        stricter = lambda wish: lambda sent: w.ask("bob", "PATCH", f"{RULES}/main", wish, 200, sent=sent)  # noqa: E731
         self.held(w, gate, made, lambda: w.ask("carol", "POST", f"{ONE}/pulls/{n}/merge", {"Do": "merge"}, 200), stricter({"required_approvals": 1}))
         file = lambda name: ("POST", f"{ONE}/contents/{name}", {"content": "eA==", "branch": "main"})  # noqa: E731
         self.held(w, gate, made, lambda: w.ask("carol", *file("one"), 201), stricter({"enable_push": False}))
@@ -310,8 +311,9 @@ class Tightening(Case):
             try:
                 first = pool.submit(w.ask, "carol", *asked[0])
                 gate.until_reached(first.done)
-                second = pool.submit(w.ask, "bob", *asked[1])
-                concurrent.futures.wait([second], timeout=0.5)
+                sent = threading.Event()
+                second = pool.submit(w.ask, "bob", *asked[1], sent=sent)
+                self.assertTrue(sent.wait(60), "the protection request was not sent")
                 self.assertFalse(second.done())
                 w.server.kill()
                 for one in (first, second):
@@ -351,11 +353,11 @@ class Tightening(Case):
         gate.after_the_hook()
         made, here = self.tool(w)
         push = lambda ref, ok=True: lambda: w.git("carol", "push", w.url("bob/tool", "carol", way), f"main:{ref}", cwd=here, ok=ok)  # noqa: E731
-        _, refs = self.held(w, gate, made, push("refs/tags/v1"), lambda: w.ask("bob", "POST", f"{ONE}/tag_protections", {"name_pattern": "v*"}, 201))
+        _, refs = self.held(w, gate, made, push("refs/tags/v1"), lambda sent: w.ask("bob", "POST", f"{ONE}/tag_protections", {"name_pattern": "v*"}, 201, sent=sent))
         self.assertIn("refs/tags/v1", refs)
         self.assertIn("may not", push("refs/tags/v2", ok=False)().stderr)
         w.commit(here, "more")
-        _, refs = self.held(w, gate, made, push("main"), lambda: w.ask("bob", "POST", RULES, {"rule_name": "main", "enable_push": False}, 201))
+        _, refs = self.held(w, gate, made, push("main"), lambda sent: w.ask("bob", "POST", RULES, {"rule_name": "main", "enable_push": False}, 201, sent=sent))
         w.commit(here, "even more")
         self.assertIn("may not push to it", push("main", ok=False)().stderr)
         self.assertEqual(w.check(made), refs)

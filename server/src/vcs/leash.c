@@ -155,10 +155,13 @@ static int set_limit(int what, rlim_t most) {
     return setrlimit(what, &now) != 0;
 }
 
+void bs_vcs_raise_score(int32_t wanted);
+
 /* Shuts this process in, for good: it cannot get more rights, leaves no picture of its memory, writes no file, opens
  * and starts nothing, and can make only the calls above. What the system does not have or forbids is left out: the
  * others hold without it. Returns what that was, added up: 1 for rights, 2 for the memory, 4 for the limits, 8 for the calls. */
 int32_t bs_vcs_confine(void) {
+    bs_vcs_raise_score(1000);
     int32_t missing = 0;
     if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0) missing |= 1;
     if (prctl(PR_SET_DUMPABLE, 0, 0, 0, 0) != 0 || set_limit(RLIMIT_CORE, 0)) missing |= 2;

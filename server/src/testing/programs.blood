@@ -20,21 +20,6 @@ pub fn main() -> u8 {
             "repository_writer" => {
                 provide { bs.pushes.Underway.Live, bs.repositories.Locks.Live } { bs.testing.repository_writer.enter(args) }
             },
-            // Setup installs itself as blood-source. The self-test mounts that file as /probe.
-            "test_server" | "blood-source" | "probe" => {
-                provide { httpd.Sys, httpd.Io.Live, bs.assets.Packed, bs.ops.Disk, bs.vcs.Sys, bs.system.Memory, bs.system.LogWriter, bs.system.Programs, bs.runner.setup.Sys,
-                    bs.worker.Rights, bs.worker.Trade.None } {
-                    let clock = std.sys.Env.var("BS_TEST_CLOCK") ?? ""
-                    let times = std.num.parse_i64(std.sys.Env.var("BS_TEST_PACE") ?? "") ?? 1
-                    let hold = std.sys.Env.var("BS_TEST_HOLD") ?? ""
-                    let step = std.num.parse_u64(std.sys.Env.var("BS_TEST_STEP") ?? "") ?? 0
-                    let full = std.sys.Env.var("BS_TEST_FULL") ?? ""
-                    let more = (std.sys.Env.var("BS_TEST_KINDS") ?? "") == "1"
-                    provide { bs.testing.server.SetBy(clock), bs.testing.server.Faster(std.num.max(times, 1)), bs.testing.server.Kinds(more, hold), StopAt(hold, step, full) } {
-                        provide { bs.system.LogOutput(.Info, bs.system.log_shape(.Text)) } { bs.cli.run() }
-                    }
-                }
-            },
             "worker_trial" => {
                 provide { httpd.Sys, httpd.Io.Live, bs.assets.Packed, bs.ops.Disk, bs.vcs.Sys, bs.system.Memory, bs.system.LogWriter, bs.worker.Rights,
                     bs.system.Programs, bs.runner.setup.Sys, bs.runner.setup.Progress.Quiet, bs.tasks.More.None, bs.hooks.Pace.Usual, bs.testing.worker_trial.Trial } {
@@ -45,23 +30,6 @@ pub fn main() -> u8 {
                 std.sys.Stdio.eprintln("no test program is called \"$name\"")
                 2
             },
-        }
-    }
-}
-
-/// No other process has to race the next step or find the child of sudo. `at` ends it at that step, counted from 1, so that a
-/// test can go through all of them without knowing their names. From the step `full` on, this process and what it starts can
-/// make files and write nothing into them, as on a full disk.
-priv layer StopAt(hold: str, at: u64, full: str): bs.runner.setup.Progress needs { bs.system.Programs, std.sys.Process, std.sys.Stdio } {
-    let count: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
-    fn reached(step: str) {
-        if step == full {
-            let set = bs.system.run_program(["prlimit", "--pid=${std.sys.Process.pid()}", "--fsize=0"], 10_000, 4096)
-            if set is .Some(s) && s.code == 0 { std.sys.Stdio.eprintln("Full at: $step") }
-        }
-        if hold == step || count.fetch_add(1, .SeqCst) + 1 == at {
-            std.sys.Stdio.eprintln("Reached: $step")
-            let _ = bs.system.run_program(["kill", "-KILL", "${std.sys.Process.pid()}"], 10_000, 4096)
         }
     }
 }

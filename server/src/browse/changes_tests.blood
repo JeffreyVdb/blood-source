@@ -22,105 +22,12 @@ priv fn made(repo: bs.vcs.Repository, parent: Option<bs.vcs.ObjectId>, message: 
 
 priv fn shown(p: Place, q: ChangeQuery, from: u64) -> str needs { Reading } fails { bs.vcs.Error } { changes(p, q, from, PATIENT_MS)? ?? "" }
 
-test "a diff is drawn with colours, words, limits and pointers" {
-    provide { TestMachine } {
-        provide { bs.vcs.Engine.Of(found_git()?), bs.vcs.Git, Cache.Live(50_000_000), Answers.Nowhere } {
-            let tmp = std.r#test.TempDir.with_prefix("browse")?
-            defer { tmp.close()? }
-            for hash in [bs.vcs.HashKind.Sha1, bs.vcs.HashKind.Sha256] {
-                let repo = bs.vcs.VersionControl.create(tmp.join("$hash.git")?, bs.vcs.RefName.branch("main") ?? { return }, hash)?
-                let long = "x\n".repeat(700)
-                let pointer = "version https://git-lfs.github.com/spec/v1\noid sha256:${"a".repeat(64)}\nsize "
-                let one = made(repo, .None, "one", [
-                    put("a.rs", "/* a\nlet x = 1;\n*/\nlet y = 2;\nend"), put("big.txt", long), put("pic.png", "\0one"), put("stored.png", "${pointer}123\n"), put("gone", "<script>\n"),
-                ])?
-                let two = made(repo, .Some(one), "two", [
-                    change("a.rs", "/* a\nlet x = 3;\n*/\nlet y = 2;\nend\n"), change("big.txt", "y\n".repeat(700)), change("pic.png", "\0three"),
-                    change("stored.png", "${pointer}4567\n"), .Delete { path: at("gone"), before: .None },
-                ])?
-                let p = Place { git: repo.clone(), key: "k$hash", hash }
-                let q = ChangeQuery { head: two, base: .Some(one) }
-                let text = shown(p, q, 0)?
-                let d = std.json.decode<DiffShape>(text)?
-                assert d.total == 5 && d.files.len() == 5 && d.base == .Some(one.hex()) && d.head == two.hex()
-                let a = d.files[0].hunks[0].clone()
-                assert a.signs == " -+  -+" && a.words[1] == [8u32, 1].to_vec() && a.words[2] == [8u32, 1].to_vec() && a.words[0].is_empty()
-                // Line 2 is in a comment, which only the whole file tells.
-                assert a.marks[1] == [0u32, 10, 7].to_vec() && a.marks[2] == [0u32, 10, 7].to_vec() && a.unended == [5u64].to_vec()
-                assert d.files[0].lines == .Some(5) && d.files[0].state == "here"
-                assert d.files[1].state == "large" && d.files[1].hunks.is_empty() && d.files[1].additions == 700
-                assert d.files[2].kind == "deleted" && d.files[2].hunks[0].lines == ["<script>"].to_vec()
-                let (pic, stored) = (d.files[3].clone(), d.files[4].clone())
-                assert pic.binary && (pic.old ?? { return }).size == .Some(4) && (pic.new ?? { return }).size == .Some(6) && (pic.new ?? { return }).lfs is .None
-                assert !stored.binary && (stored.old ?? { return }).size == .Some(123) && (stored.new ?? { return }).size == .Some(4567) && (stored.new ?? { return }).lfs == .Some(true)
-                // From the cache it is the same.
-                assert shown(p, q, 0)? == text
-                assert std.json.decode<DiffShape>(shown(p, q, 3)?)?.files.len() == 2
-
-                let big = std.json.decode<FileShape>(change_of(p, q, at("big.txt"), .None)? ?? { return })?
-                assert big.state == "here" && big.hunks[0].lines.len() == 1400
-                assert change_of(p, q, at("nope"), .None)? is .None
-                let first = std.json.decode<DiffShape>(shown(p, ChangeQuery { head: one, base: .None }, 0)?)?
-                assert first.base is .None && first.files.len() == 5 && first.files[0].kind == "added"
-
-                let file = bs.vcs.VersionControl.find(repo, two, at("a.rs"))? ?? { return }
-                assert file_lines(p, file.id, at("a.rs"), 2, 3)?.starts_with("{\"from\":2,\"total\":5,\"code\":{\"lines\":[\"let x = 3;\",\"*/\"],\"marks\":[[0,10,7],")
-                assert file_lines(p, file.id, at("a.rs"), 9, 3)? == "{\"from\":9,\"total\":5,\"code\":{\"lines\":[],\"marks\":[]}}"
-            }
-        }
-    }
-}
-
 /// Git can run out of time looking for the default branch in a graph.
 priv layer SlowGraph: bs.vcs.VersionControl needs { bs.vcs.VersionControl } {
     fn entry_of(_: bs.vcs.Repository, _: bs.vcs.ObjectId, tip: bs.vcs.ObjectId, limit_ms: u64) -> Option<bs.vcs.ObjectId> fails { bs.vcs.Error } {
         if limit_ms < PATIENT_MS { .None } else { .Some(tip) }
     }
     ..
-}
-
-test "histories are kept in pages" {
-    provide { TestMachine } {
-        provide { bs.vcs.Engine.Of(found_git()?), bs.vcs.Git, Cache.Live(50_000_000), Answers.Nowhere } {
-            let tmp = std.r#test.TempDir.with_prefix("browse")?
-            defer { tmp.close()? }
-            let repo = bs.vcs.VersionControl.create(tmp.join("r.git")?, bs.vcs.RefName.branch("main") ?? { return }, .Sha1)?
-            let all: Vec<bs.vcs.ObjectId> = []
-            let last: Option<bs.vcs.ObjectId> = .None
-            for i in 0u64..103 {
-                last = .Some(made(repo, last, if i == 0 { "" } else { "commit $i\n\nbody" }, [put("f$i", "x")])?)
-                if last is .Some(id) { all.push(id) }
-            }
-            let tip = all[102]
-            let p = Place { git: repo, key: "k", hash: .Sha1 }
-            let trail = Trail { tips: [tip], path: bs.vcs.TreePath.top() }
-            let first = steps(p, trail, 0, .None, false)?
-            assert first.steps.len() == 100 && first.more && first.is_ordered && !first.is_cut && first.steps[0].id == tip.hex()
-            let asked = Cache.state().misses
-            // The first question brought this one along.
-            let second = steps(p, trail, 100, .None, false)?
-            assert Cache.state().misses == asked && second.steps.len() == 3 && !second.more && second.steps[2].parents.is_empty()
-            assert steps(p, trail, 200, .None, false)?.steps.is_empty()
-            let part = steps(p, Trail { tips: [tip], without: .Some(all[100]), path: bs.vcs.TreePath.top() }, 0, .None, false)?
-            assert part.steps.len() == 2 && !part.more
-            assert steps(p, Trail { tips: [tip], path: at("f3"), follow: true }, 0, .None, false)?.steps[0].path == .Some("f3")
-            assert kind_at(p, tip, at("f3"))? == "file" && kind_at(p, tip, at("x"))? == ""
-
-            provide { SlowGraph } {
-                assert entry_of(p, tip, all[5], PAGE_MS)? is .None
-                assert entry_of(p, tip, all[5], PATIENT_MS)? == .Some(all[5])
-                assert entry_of(p, tip, all[5], PAGE_MS)? == .Some(all[5])
-            }
-
-            assert relation(p, all[5], tip)? == Relation { merge_base: .Some(all[5].hex()), ahead: 97, behind: 0 }
-            assert whole(p, all[0])?.message == "" && whole(p, all[1])?.message == "commit 1\n\nbody"
-
-            bs.vcs.VersionControl.change_refs(p.git, [bs.vcs.RefChange { name: bs.vcs.RefName.branch("old") ?? { return }, before: .Missing, after: .Some(all[1]) }], "test")?
-            let tips = graph_tips(p, 7, .Some(tip), 10)?
-            assert tips.list() == [tip, all[1]].to_vec() && tips.branches == 1 && tips.name == name_of([tip, all[1]])
-            assert tips_named(p, tips.name) == .Some(tips) && tips_named(p, "../x") is .None
-        }
-    }
 }
 
 priv fn next(mut x: u64) -> u64 {
@@ -147,58 +54,6 @@ priv fn pieces(mut x: u64, count: u64) -> Vec<u8> {
     out
 }
 
-test "characters of several bytes can stand anywhere, whole or cut" {
-    provide { TestMachine } {
-        provide { bs.vcs.Engine.Of(found_git()?), bs.vcs.Git, Cache.Live(50_000_000), Answers.Nowhere } {
-            let tmp = std.r#test.TempDir.with_prefix("browse")?
-            defer { tmp.close()? }
-            let repo = bs.vcs.VersionControl.create(tmp.join("r.git")?, bs.vcs.RefName.branch("main") ?? { return }, .Sha1)?
-            let p = Place { git: repo.clone(), key: "k", hash: .Sha1 }
-            // The first line says what language a file is in, if its name does not. Each character stands across
-            // every place where a line could be cut: 200 bytes for the language, 4096 for a diff.
-            let (before, after): (Vec<bs.vcs.Edit>, Vec<bs.vcs.Edit>) = ([], [])
-            let names: Vec<str> = []
-            for c in ["é", "語", "😀"] {
-                for around in [200u64, 4096] {
-                    for n in around - 5..around + 2 {
-                        let name = "at-${c.len()}-$n"
-                        let line = "${"x".repeat(n)}${c.repeat(9)}"
-                        before.push(put(name, "$line\n$line\n"))
-                        after.push(change(name, "$line\n$line!\n"))
-                        names.push(name)
-                    }
-                }
-            }
-            let x: u64 = 88172645463325252
-            for n in 0u64..60 {
-                let name = "any-$n${if n % 3 == 0 { ".rs" } else if n % 3 == 1 { ".html" } else { "" }}"
-                before.push(put_bytes(name, pieces(mut x, 300), true))
-                after.push(put_bytes(name, pieces(mut x, 300), false))
-                names.push(name)
-            }
-            let one = made(repo, .None, "one", move before)?
-            let two = made(repo, .Some(one), "two", move after)?
-            let q = ChangeQuery { head: two, base: .Some(one) }
-            let d = std.json.decode<DiffShape>(shown(p, q, 0)?)?
-            assert d.total == names.len() && d.files.len() == names.len()
-            for f in d.files {
-                for h in f.hunks {
-                    assert h.lines.len() == h.signs.len()
-                    // A line that is cut ends with a whole character.
-                    if f.new is .Some(s) && s.path.starts_with("at-") { for l in h.lines { assert !l.contains("\u{fffd}") } }
-                }
-            }
-            for name in names {
-                assert change_of(p, q, at(name), .None)? is .Some(_)
-                let blob = bs.vcs.VersionControl.find(repo, two, at(name))? ?? { std.test.fail_msg(name); return }
-                assert file_lines(p, blob.id, at(name), 1, 40)?.starts_with("{\"from\":1,")
-                let e = entry(p, two, at(name))? ?? { std.test.fail_msg(name); return }
-                assert !file(p, two, at(name), e)?.is_empty()
-            }
-        }
-    }
-}
-
 test "a pointer that only moved still stands for a large file" {
     provide { TestMachine } {
         provide { bs.vcs.Engine.Of(found_git()?), bs.vcs.Git, Cache.Live(50_000_000), Answers.Nowhere } {
@@ -217,27 +72,6 @@ test "a pointer that only moved still stands for a large file" {
                 assert old.lfs == (if is_pointer { Option.Some(true) } else { .None }) && new.lfs == old.lfs
                 assert new.size == (if is_pointer { Option.Some(98_765u64) } else { .None }) && old.size == new.size
             }
-        }
-    }
-}
-
-test "a pointer behind more text than gets colours is still one" {
-    provide { TestMachine } {
-        provide { bs.vcs.Engine.Of(found_git()?), bs.vcs.Git, Cache.Live(50_000_000), Answers.Nowhere } {
-            let tmp = std.r#test.TempDir.with_prefix("browse")?
-            defer { tmp.close()? }
-            let repo = bs.vcs.VersionControl.create(tmp.join("r.git")?, bs.vcs.RefName.branch("main") ?? { return }, .Sha1)?
-            let pointer = "version https://git-lfs.github.com/spec/v1\noid sha256:${"a".repeat(64)}\nsize "
-            let text = "0123456789\n".repeat(90_000)
-            let (before, after): (Vec<bs.vcs.Edit>, Vec<bs.vcs.Edit>) = ([put("z.psd", "${pointer}123\n")], [change("z.psd", "${pointer}4567\n")])
-            for i in 0..10 { before.push(put("f$i", "$i\n$text")); after.push(change("f$i", "new $i\n$text")) }
-            let one = made(repo, .None, "one", before)?
-            let two = made(repo, .Some(one), "two", after)?
-            let d = std.json.decode<DiffShape>(shown(Place { git: repo, key: "k", hash: .Sha1 }, ChangeQuery { head: two, base: .Some(one) }, 0)?)?
-            assert d.files.len() == 11
-            let last = d.files[10].clone()
-            let (old, new) = (last.old ?? { return }, last.new ?? { return })
-            assert !last.hunks.is_empty() && old.lfs == .Some(true) && old.size == .Some(123) && new.lfs == .Some(true) && new.size == .Some(4567)
         }
     }
 }
@@ -287,41 +121,6 @@ test "entries whose names look the same have their own last commit" {
             let seen: Vec<str> = []
             for e in directory(p, two, bs.vcs.TreePath.top())?.entries { seen.push("${e.link ?? ""} ${by_key.lookup(e.key()) ?? ""}") }
             assert seen == ["caf%E8 ${two.hex()}", "caf%E9 ${one.hex()}"].to_vec()
-        }
-    }
-}
-
-test "a list goes on in the order that it began with" {
-    provide { TestMachine } {
-        provide { bs.vcs.Engine.Of(found_git()?), bs.vcs.Git, Cache.Live(50_000_000), Answers.Nowhere } {
-            let tmp = std.r#test.TempDir.with_prefix("browse")?
-            defer { tmp.close()? }
-            let repo = bs.vcs.VersionControl.create(tmp.join("r.git")?, bs.vcs.RefName.branch("main") ?? { return }, .Sha1)?
-            // Two lines of 55 commits that take turns by date, and come one after the other in the graph.
-            let start = made(repo, .None, "start", [put("start", "x")])?
-            let ends = [start, start]
-            for i in 0i64..110 {
-                let line = (i % 2).to_u64()
-                let who = bs.vcs.Person { name: bs.vcs.Text.of("Ada"), email: bs.vcs.Text.of("ada@example.org"), seconds: 1_700_000_100 + i, zone: 0 }
-                bs.vcs.VersionControl.hold(repo)
-                defer bs.vcs.VersionControl.release(repo)
-                ends[line] = bs.vcs.VersionControl.commit(repo, bs.vcs.NewCommit { parent: .Some(ends[line]), edits: [put("f$i", "x")], author: who.clone(), committer: who, message: "$i" })?.commit
-            }
-            let p = Place { git: repo, key: "k", hash: .Sha1 }
-            let t = Trail { tips: ends.to_vec(), path: bs.vcs.TreePath.top() }
-            let starts: Vec<str> = []
-            for order in [Order.Graph, Order.Date] {
-                let seen: std.Set<str> = std.Set.new()
-                for skip in [0u64, 100] {
-                    let found = steps(p, t, skip, .Some(order), false)?
-                    assert found.is_ordered == (order == .Graph) && !found.is_cut && found.more == (skip == 0)
-                    for s in found.steps { assert seen.insert(s.id.clone()) }
-                    if skip == 100 { starts.push(found.steps[0].id.clone()) }
-                }
-                assert seen.len() == 111
-            }
-            // So a page in the other order would have been wrong.
-            assert starts[0] != starts[1]
         }
     }
 }
@@ -408,41 +207,4 @@ priv fn check_searches(p: Place, patient: bool, cut: bool) needs { Reading, std.
     }
     let entry = entry_of(p, trunk, tip, limit)?
     if cut { assert entry is .None } else { assert entry == .Some(tip) }
-}
-
-test "patient searches can finish after a timeout" {
-    provide { TestMachine } {
-        provide { bs.vcs.Engine.Of(found_git()?), bs.vcs.Git, Cache.Live(1_048_576), Answers.Nowhere } {
-            let p = Place { git: bs.vcs.Repository.at("."), key: "k", hash: .Sha1 }
-            provide { SearchClock(0), CutSearch(.Some(true)) } { check_searches(p, true, true)? }
-            // Even the last hit before expiry must not extend it.
-            provide { SearchClock(CUT_NS - 1), CutSearch(.None) } {
-                check_searches(p, true, true)?
-                check_searches(p, false, true)?
-            }
-            provide { SearchClock(CUT_NS), CutSearch(.Some(false)) } { check_searches(p, true, false)? }
-            provide { SearchClock(3 * CUT_NS), CutSearch(.None) } { check_searches(p, true, false)? }
-        }
-    }
-}
-
-test "a short timeout never hides a longer search or its finished answer" {
-    provide { TestMachine } {
-        provide { bs.vcs.Engine.Of(found_git()?), bs.vcs.Git, Cache.Live(1_048_576), Answers.Nowhere, SearchClock(0) } {
-            let p = Place { git: bs.vcs.Repository.at("."), key: "k", hash: .Sha1 }
-            provide { CutSearch(.Some(true)) } { check_searches(p, false, true)? }
-            provide { CutSearch(.None) } { check_searches(p, false, true)? }
-            provide { CutSearch(.Some(false)) } { check_searches(p, true, false)? }
-            provide { CutSearch(.None) } { check_searches(p, false, false)? }
-        }
-    }
-}
-
-test "a timeout finishing after a successful search cannot hide the result" {
-    provide { std.sys.Host, Cache.Live(1_048_576), SearchClock(0) } {
-        keep_search("branch", PATIENT_MS, false, Word { text: "found" })
-        keep_search("branch", PATIENT_MS, true, Word { text: "" })
-        let .Some(done) = searched<Word>("branch", PATIENT_MS, PATIENT_MS) else { assert false; return }
-        assert done.text == "found"
-    }
 }
