@@ -5,6 +5,8 @@ priv fn commit(path: str, parent: Option<bs.vcs.ObjectId>, message: str) -> bs.v
     let ada = bs.vcs.Person { name: bs.vcs.Text.of("Ada"), email: bs.vcs.Text.of("ada@example.org"), seconds: 1_700_000_000, zone: 0 }
     let edit = bs.vcs.Edit.Create { path: bs.vcs.TreePath.of(message) ?? fail bs.vcs.Error.NotFound, content: [], kind: .File }
     let new = bs.vcs.NewCommit { parent, edits: [edit], author: ada.clone(), committer: ada, message: message.clone() }
+    bs.vcs.VersionControl.hold(bs.vcs.Repository.at(path))
+    defer bs.vcs.VersionControl.release(bs.vcs.Repository.at(path))
     bs.vcs.VersionControl.commit(bs.vcs.Repository.at(path), new)?.commit
 }
 

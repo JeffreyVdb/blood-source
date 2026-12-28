@@ -93,6 +93,8 @@ priv fn open_new(who: bs.access.Subject, repository: i64, n: New) -> i64 needs {
     } })
     if !is_possible && tried is .Err(e) { fail e.clone() }
 
+    bs.vcs.VersionControl.hold(git)
+    defer bs.vcs.VersionControl.release(git)
     let base = id_of(tip_of(r.id, n.base)? ?? row.merge_base)?
     let is_whole = match carry(row.way, git, p.head, base)? { .Barred(b) => fail kept_out(b), .There { is_whole } => is_whole }
     let kept = keep(git, p.head)?

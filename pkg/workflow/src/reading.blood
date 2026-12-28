@@ -115,7 +115,7 @@ priv fn read_triggers(on: smallyaml.Entry) -> Vec<Trigger> fails { Mistake } {
 }
 
 /// Those of GitHub's documentation. Forgejo has a part of them.
-priv fn is_event(name: str) -> bool {
+pub fn is_event(name: str) -> bool {
     match name {
         "branch_protection_rule" | "check_run" | "check_suite" | "create" | "delete" | "deployment" | "deployment_status" | "discussion" | "discussion_comment"
             | "fork" | "gollum" | "image_version" | "issue_comment" | "issues" | "label" | "merge_group" | "milestone" | "page_build" | "public" | "pull_request"

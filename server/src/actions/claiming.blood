@@ -31,7 +31,7 @@ priv fn next_for(m: Machine) -> Option<i64> needs { sql.Db } fails { bs.work.Fai
 }
 
 @derive(sql.Row)
-priv struct Claimed { id: i64, runner_id: Option<i64>, state: str, started_at: Option<i64> }
+priv struct Claimed { id: i64, run_id: i64, runner_id: Option<i64>, state: str, started_at: Option<i64>, cancel_at: Option<i64> }
 
 /// Gives the runner a job, or none. `claim` is a number that it made and keeps: asking again with it answers the same job, until that has
 /// begun. `token_hash` is that of a token which the caller made for the job. `is_current` is asked while nobody else can write: an old request
@@ -42,27 +42,37 @@ pub fn claim(runner: i64, claim: str, token_hash: Vec<u8>, is_current: || -> boo
     match package_of(job)? {
         .Ok(p) => .Some(p.clone()),
         .Err(m) => {
-            // It was planned with this workflow, so this is rare. The claim is used up, and the runner asks again with another one.
-            bs.work.write({ tx => provide { sql.InTx(tx) } {
-                if load_job(job)? is .Some(j) && load_run(j.run_id)? is .Some(r) { let _ = end_job(r, j, .Failure, in_line(m), "")? }
-            } })?
+            // It was planned with this workflow, so this is rare.
+            give_up(job, in_line(m))?
             .None
         },
     }
+}
+
+/// Ends a job that a runner has taken and cannot begin, and says why. The claim is used up, and the runner asks again with another one.
+pub fn give_up(job: i64, reason: str) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    bs.work.write({ tx => provide { sql.InTx(tx) } {
+        if load_job(job)? is .Some(j) && load_run(j.run_id)? is .Some(r) { let _ = end_job(r, j, .Failure, reason, "")? }
+    } })?
 }
 
 priv fn take_job(runner: i64, claim: str, token_hash: Vec<u8>, is_current: || -> bool from { is_current }) -> Option<i64> needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
     bs.work.write({ tx => provide { sql.InTx(tx) } {
         if !is_current() { return .None }
         let now = bs.db.now()
-        if bs.work.first<Claimed>(sql"SELECT id, runner_id, state, started_at FROM jobs WHERE claim = $claim")? is .Some(old) {
+        if bs.work.first<Claimed>(sql"SELECT id, run_id, runner_id, state, started_at, cancel_at FROM jobs WHERE claim = $claim")? is .Some(old) {
             if old.runner_id != .Some(runner) { fail bs.work.Failure.NotFound }
             if old.state != "running" || old.started_at is .Some(_) { fail bs.work.Failure.Conflict(.JobDone) }
+            if old.cancel_at is .Some(_) || !is_backed(old.run_id)? {
+                // It was cancelled before it began. Nobody gets its secrets any more, and there is nothing to wait for.
+                if load_job(old.id)? is .Some(j) && load_run(old.run_id)? is .Some(r) { let _ = end_job(r, j, .Cancelled, j.reason, "")? }
+                return .None
+            }
             // The answer with the first token was lost.
             let _ = bs.work.run(sql"UPDATE jobs SET token_hash = $token_hash, beat_at = $now WHERE id = ${old.id}")?
             return .Some(old.id)
         }
-        let .Some(id) = next_for(machine_of(runner)?)? else { return .None }
+        let .Some(id) = next_backed(machine_of(runner)?)? else { return .None }
         let _ = bs.work.run(sql"UPDATE jobs SET state = 'running', runner_id = $runner, claim = $claim, token_hash = $token_hash, claimed_at = $now, beat_at = $now
             WHERE id = $id AND state = 'waiting'")?
         let _ = bs.work.run(sql"INSERT INTO action_turns (owner_id, last_at) SELECT owner_id, $now FROM jobs WHERE id = $id
@@ -78,6 +88,20 @@ priv fn take_job(runner: i64, claim: str, token_hash: Vec<u8>, is_current: || ->
         .Some(id)
     } })?
 }
+
+/// As [[next_for]]. Runs behind which nobody stands any more are cancelled on the way.
+priv fn next_backed(m: Machine) -> Option<i64> needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    // Each time a run is cancelled. If there are more of them, the runner asks again.
+    for _ in 0..20 {
+        let .Some(id) = next_for(m)? else { return .None }
+        let .Some(j) = load_job(id)? else { return .None }
+        if is_backed(j.run_id)? { return .Some(id) }
+        if load_run(j.run_id)? is .Some(r) { cancel_run(r, NOT_BACKED)? }
+    }
+    .None
+}
+
+priv const NOT_BACKED: str = "Whoever started it may no longer do that."
 
 /// Sleeps until there is a job for this runner, for at most `ms`, or until the server stops. Answers whether there is one: then [[claim]] may
 /// still find that another runner was quicker.
@@ -105,8 +129,8 @@ pub struct Package {
     /// null for all that it may have, "read-all", or a map.
     pub permissions: str,
     pub timeout_ms: i64,
-    /// The address of this server.
-    pub site: str,
+    /// Where containers send artifacts. Empty if nobody chose an address for this server.
+    pub results_url: str,
     /// `env` and `defaults` of the workflow: names and texts with expressions.
     pub env: Vec<Pair>, pub shell: str, pub directory: str,
     /// The job as it was written.
@@ -149,7 +173,8 @@ priv fn package_of(job: i64) -> Result<Package, workflow.Mistake> needs { Engine
             if flow_of(p, call.calls ?? 0) is .Some(inner) && trigger_of(inner, "workflow_call") is .Some(t) {
                 for d in t.secrets { declared.push(Declared { name: d.0.clone(), is_required: d.1 }) }
             }
-            inwards.push(Passing { secrets: Language.to_json(outer.secrets), contexts: as_texts(contexts_for(p, call)), declared })
+            // Only expressions look at the contexts.
+            inwards.push(Passing { secrets: Language.to_json(outer.secrets), contexts: if outer.secrets is .Map(_) { as_texts(contexts_for(p, call)) } else { [] }, declared })
         }
         below = call
     }
@@ -158,7 +183,7 @@ priv fn package_of(job: i64) -> Result<Package, workflow.Mistake> needs { Engine
     .Ok(Package {
         job, run: r.id, number: r.number, attempt: j.attempt, place: j.place, repository: place.id, owner_id: place.owner_id, owner: place.owner.clone(), name: place.name.clone(),
         is_private: place.is_private, key: at.id.clone(), title: j.name.clone(), is_outside: r.is_outside, may_write: !r.is_outside, permissions: j.permissions.clone(),
-        timeout_ms: j.timeout_ms, site: Site.url(), env: [Pair { name: e.0.clone(), value: e.1.clone() } for e in w.env],
+        timeout_ms: j.timeout_ms, results_url: Site.chosen_url() ?? "", env: [Pair { name: e.0.clone(), value: e.1.clone() } for e in w.env],
         shell: w.defaults.shell.clone(), directory: w.defaults.directory.clone(), body: Language.to_json(at.body),
         contexts: as_texts(contexts_for(p, j)), passing,
     })
@@ -219,9 +244,10 @@ priv fn running(job: i64) -> Row needs { sql.Db } fails { bs.work.Failure } {
 @derive(sql.Row, Copy)
 priv struct Asked { cancel_at: Option<i64> }
 
-/// In a transaction.
+/// In a transaction. A run behind which nobody stands any more is cancelled here.
 priv fn sign(job: i64) -> bool needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
-    let _ = running(job)?
+    let j = running(job)?
+    if !is_backed(j.run_id)? && load_run(j.run_id)? is .Some(r) { cancel_run(r, NOT_BACKED)? }
     let a = bs.work.changed<Asked>(sql"UPDATE jobs SET beat_at = ${bs.db.now()} WHERE id = $job RETURNING cancel_at")?
     a is .Some(one) && one.cancel_at is .Some(_)
 }
@@ -289,7 +315,9 @@ pub fn finish(job: i64, result: Outcome, outputs: str, steps: [Step], lines: i64
         let e = bs.work.first<Ending>(sql"SELECT state, result, cancel_at, log_lines, reason FROM jobs WHERE id = $job AND calls IS NULL")? ?? fail bs.work.Failure.NotFound
         // A job that was stopped says that it failed, because its steps did.
         let end = if e.cancel_at is .Some(_) && result is .Failure { Outcome.Cancelled } else { result }
-        if e.state == "done" && e.result == .Some(end.word()) && e.log_lines == .Some(lines) { return }
+        // The server can have made a failure of a success, and the machine did not hear the answer.
+        let is_same = e.result == .Some(end.word()) || (end is .Success && e.reason == TOO_MUCH_GIVEN)
+        if e.state == "done" && is_same && e.log_lines == .Some(lines) { return }
         let j = running(job)?
         let r = load_run(j.run_id)? ?? fail bs.work.Failure.NotFound
         keep_steps(job, steps)?
@@ -301,7 +329,7 @@ pub fn finish(job: i64, result: Outcome, outputs: str, steps: [Step], lines: i64
         for a in more.annotations { annotations.push(a.clone()) }
         if !annotations.is_empty() { keep_annotations(job, annotations)? }
         if more.summary != "" {
-            let _ = bs.work.run(sql"INSERT INTO summaries (job_id, content) VALUES ($job, ${bs.system.shortened(more.summary, MOST_SUMMARY)})")?
+            let _ = bs.work.run(sql"INSERT INTO summaries (job_id, content) VALUES ($job, ${bs.system.shortened(bs.system.plain_text(more.summary), MOST_SUMMARY)})")?
         }
         let reason = if end is .Cancelled { e.reason.clone() } else if end is .Failure && is_word { more.reason.clone() } else { "" }
         let _ = end_job(r, j, end, reason, clean)?
@@ -320,7 +348,7 @@ priv fn keep_annotations(job: i64, all: [Annotation]) needs { sql.Db } fails { b
         let count = [k.step for k in kept if k.step == a.step].len()
         if a.step < 0 || a.step >= MOST_STEPS.to_i64() || count >= MOST_OF_STEP { continue }
         kept.push(Annotation {
-            step: a.step, level, title: one_line(a.title), message: bs.system.shortened(bs.system.without_hazards(a.message), MOST_REMARK),
+            step: a.step, level, title: one_line(a.title), message: bs.system.shortened(bs.system.plain_text(a.message), MOST_REMARK),
             path: if is_inside(a.path) { a.path.clone() } else { "" }, line: if a.line is .Some(n) && n > 0 { .Some(n) } else { .None },
         })
     }
@@ -335,11 +363,11 @@ priv fn keep_annotations(job: i64, all: [Annotation]) needs { sql.Db } fails { b
 
 /// Whether it can be the path of a file in a repository.
 priv fn is_inside(path: str) -> bool {
-    path.len() <= MOST_PATH && bs.system.without_hazards(path) == path && !path.contains("\n") && !path.contains("\\")
+    path.len() <= MOST_PATH && bs.system.plain_line(path) == path && !path.contains("\\")
         && !path.split("/").any({ p => p == "" || p == "." || p == ".." })
 }
 
 test "paths of annotations stay inside the repository" {
     for p in ["a.c", "src/é/a b.c", "..a/b.."] { assert is_inside(p) }
-    for p in ["", "/etc/passwd", "../a", "a/../b", "a//b", "a/", "./a", "a\nb", "a\\b", "x".repeat(1025)] { assert !is_inside(p) }
+    for p in ["", "/etc/passwd", "../a", "a/../b", "a//b", "a/", "./a", "a\nb", "a\\b", "a\u{1b}[31m", "a\rb", "a\tb", "a\u{7f}", "a\u{7}", "x".repeat(1025)] { assert !is_inside(p) }
 }

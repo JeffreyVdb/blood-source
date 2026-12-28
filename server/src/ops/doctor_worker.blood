@@ -1,0 +1,81 @@
+/// What `doctor` says about the worker and the jobs in `work`, see `bs.worker`.
+namespace bs.ops
+
+priv const WORKER_CHECK: str = "worker"
+
+/// Longer than this, something is in the way: a server looks at its jobs at every start and every minute.
+priv const JOB_LATE_MS: i64 = 3_600_000
+
+priv fn check_worker(l: bs.store.Layout, running: bool) -> Vec<Finding> needs { std.sys.Fs, std.sys.Clock } {
+    let name = WORKER_CHECK
+    try {
+        if !std.sys.Fs.exists(l.work)? { return [] }
+        let out: Vec<Finding> = []
+        let known = bs.worker.open_jobs(l)
+        let (cut, strange): (Vec<str>, Vec<str>) = ([], [])
+        for e in std.sys.Fs.list(l.work)? {
+            let is_part = e.name == bs.store.WORKER_LOCK || e.name == bs.store.WORKER_LEASH || e.name == bs.link.WORKER_SOCKET
+            if is_part || known.any({ j => j.name == e.name }) { continue }
+            if !(e.kind is .Dir) || !bs.worker.is_ours(e.name) { strange.push(bs.system.quoted(e.name)); continue }
+            // A running server makes and deletes them in this moment.
+            if !running || !bs.worker.is_halfway(e.name) { cut.push(bs.system.quoted(e.name)) }
+        }
+        if !cut.is_empty() {
+            out.push(note(name, "${l.work} holds jobs that this version cannot use: ${some_of(cut)}.", "You do not have to do anything. The server deletes them when it starts."))
+        }
+        if !strange.is_empty() {
+            out.push(note(name, "${l.work} holds something that Blood Source did not put there: ${some_of(strange)}.", "The server leaves it alone. It is not part of a backup."))
+        }
+        let now = std.sys.Clock.wall().ns / 1_000_000
+        let w = bs.worker.look(l)
+        let late = known.filter({ j => now - j.job.made_at > JOB_LATE_MS && !bs.worker.has_outcome(l, j.name) && !bs.worker.is_claimed(l, j.name) })
+        // One after the other, so a long one keeps the next waiting.
+        if !late.is_empty() && w.doing is .None {
+            let which = some_of([j.name.clone() for j in late])
+            if running {
+                out.push(problem(name, "No worker is handling ${count_of(late.len(), "job", "jobs")} in ${l.work}: $which.",
+                    if w.whose is .Nobody { "The log of the server says why it could not start a worker." } else { "The log of the worker says why. If it says nothing, restart it." }))
+            } else {
+                out.push(note(name, "${count_of(late.len(), "job is", "jobs are")} waiting in ${l.work}: $which.", "Start the server. It goes on with what can still be used, and deletes the rest."))
+            }
+        }
+        if out.is_empty() {
+            let there = match w.whose {
+                .Service => "A worker is running as its own service.",
+                .Server => "A worker is running. The server started it.",
+                .Nobody => if running { "No worker is running now. The server starts one when there is work." } else { "No worker is running." },
+            }
+            out.push(ok(name, "$there${if w.doing is .Some(d) { " It works on repository ${d.repository}." } else { "" }}"))
+        }
+        if w.version is .Some(v) && v != bs.build_info.VERSION {
+            out.push(note(name, "The worker has version ${bs.system.without_hazards(v)}, and this program is ${bs.build_info.VERSION}.", "It ends by itself when a server of another version runs. If it stays, restart it."))
+        }
+        out
+    } catch {
+        e => [unreadable(name, e)],
+    }
+}
+
+test "doctor names jobs that nobody can or will do" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("doctor")?
+        defer { tmp.close()? }
+        let l = bs.store.Layout.new(tmp.path())
+        assert check_worker(l, true).is_empty()
+        bs.worker.need_directory(l)?
+        assert check_worker(l, true)[0].level is .Ok
+        std.sys.Fs.make_dir_all("${l.work}/lost+found")?
+        assert check_worker(l, true).len() == 1 && check_worker(l, true)[0].what.contains("did not put there: \"lost+found\"")
+        std.sys.Fs.remove_tree("${l.work}/lost+found")?
+        std.sys.Fs.make_dir_all("${l.work}/1-7")?
+        assert check_worker(l, false)[0].what.contains("1-7") && !(check_worker(l, true)[0].level is .Problem)
+        let job = bs.worker.Job {
+            format: bs.worker.FORMAT, kind: bs.worker.PACK.clone(), made_by: "x", boot: "x", made_at: 1, repository: 7, storage_key: "a".repeat(32), pushes: 0,
+            pack: .Some(bs.vcs.Apart { full: true, since: 0, seen: [] }),
+        }
+        std.sys.Fs.write("${l.work}/1-7/job.json", std.bytes.of_str(std.json.encode(job)))?
+        let told = check_worker(l, true)
+        assert told.len() == 1 && told[0].level is .Problem && told[0].what.starts_with("No worker is handling 1 job")
+        assert check_worker(l, false).all({ f => f.level is .Note })
+    }
+}

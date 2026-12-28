@@ -1,7 +1,7 @@
 /// What jobs leave behind: artifacts, and which files of jobs still have to go. docs/ACTIONS.md explains them.
 namespace bs.store
 
-priv const M0014: str = r#"
+priv const M0015: str = r#"
 CREATE TABLE artifacts (
     -- Also the name of its file. Never given twice.
     id             INTEGER PRIMARY KEY AUTOINCREMENT,

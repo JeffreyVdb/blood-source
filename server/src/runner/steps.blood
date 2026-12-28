@@ -339,7 +339,7 @@ priv fn Job.call_container(mut j: Job, signs: Signs, image: str, entrypoint: Vec
     let name = j.podman.name(j.given.id, "a${j.count}")
     // It waits, and what it is there for is started in it as steps are. So nothing of the workflow is an argument.
     let words: Vec<str> = ["run", "--detach", "--pull=never", "--name=$name", "--network=${j.network}", "--log-driver=none", "--entrypoint=$IN_HELPER"]
-    for part in [j.podman.labels(j.given.id), limits_of(j.config.bounds, Wishes {}), j.mounts()] { for a in part { words.push(a.clone()) } }
+    for part in [j.podman.labels(j.given.id), limits_of(j.config.bounds, Wishes {}), j.mounts(false)] { for a in part { words.push(a.clone()) } }
     words.push(image.clone())
     words.push("init")
     let _ = j.podman.call("The container of the action could not be started", words, START_MS)?

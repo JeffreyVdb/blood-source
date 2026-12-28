@@ -61,10 +61,10 @@ priv fn media_type_of(text: str) -> str {
     std.text.ascii_lower_str(text)
 }
 
-/// The job may have ended while its request was on the way.
-priv fn require_running(job: Job) needs { sql.Db } fails { Failure } {
-    if number(sql"SELECT count(*) FROM jobs WHERE id = ${job.id} AND state = 'running'")? == 0 { fail Failure.Closed }
-}
+/// The job may have ended while its request was on the way, or somebody asked for its end. See [[bs.actions.counts]].
+priv fn require_running(job: Job) needs { sql.Db } fails { Failure } { if !counts(job.id)? { fail Failure.Closed } }
+
+priv fn counts(job: i64) -> bool needs { sql.Db } fails { Failure } { bs.actions.counts(job) catch { e => fail Failure.Work(e) } }
 
 @derive(Copy, sql.Row)
 priv struct Same { id: i64, is_ready: bool, is_mine: bool, is_over: bool, is_new: bool }
@@ -115,11 +115,11 @@ priv fn is_open_for(secret: str, artifact: i64, how: Use) -> bool needs { sql.Db
     if !bs.secrets.is_text(secret) { return false }
     let hash = bs.secrets.stored(secret)
     let now = bs.db.now()
-    number(match how {
-        .Read => sql"SELECT count(*) FROM artifact_addresses WHERE secret_hash = $hash AND artifact_id = $artifact AND action = 'read' AND expires_at > $now",
-        .Write => sql"SELECT count(*) FROM artifact_addresses d JOIN artifacts a ON a.id = d.artifact_id JOIN jobs j ON j.id = a.job_id
-            WHERE d.secret_hash = $hash AND d.artifact_id = $artifact AND d.action = 'write' AND d.expires_at > $now AND j.state = 'running'",
-    })? > 0
+    let action = match how { .Read => "read", .Write => "write" }
+    if number(sql"SELECT count(*) FROM artifact_addresses WHERE secret_hash = $hash AND artifact_id = $artifact AND action = $action AND expires_at > $now")? == 0 { return false }
+    if how is .Read { return true }
+    // Whoever writes has to be a job that still counts.
+    counts(number(sql"SELECT job_id FROM artifacts WHERE id = $artifact")?)?
 }
 
 priv fn readable_at(secret: str, artifact: i64) -> Artifact needs { sql.Db, std.sys.Clock, bs.secrets.Secrets } fails { Failure } {

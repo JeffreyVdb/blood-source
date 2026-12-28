@@ -48,6 +48,8 @@ priv const TRIES: u64 = 3
 pub fn make(who: bs.access.Subject, id: i64, repo: bs.vcs.Repository, w: Wanted) -> Done needs { bs.vcs.VersionControl, bs.pushes.Pushes } fails { Problem } {
     let from = bs.vcs.RefName.branch(w.branch) ?? fail Problem.BadBranch
     let to = if w.new_branch is .Some(name) { bs.vcs.RefName.branch(name) ?? fail Problem.BadBranch } else { from.clone() }
+    bs.vcs.VersionControl.hold(repo)
+    defer bs.vcs.VersionControl.release(repo)
     for _ in 0..TRIES {
         let parent = tip(repo, from)?
         if parent is .None && !(git(try bs.vcs.VersionControl.is_empty(repo))?) { fail Problem.NoBranch }

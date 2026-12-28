@@ -12,9 +12,9 @@ priv const MOST_PARTS_TOGETHER: u64 = 100_000 * PARTS
 /// Bytes that all expressions in one value may put into it.
 priv const MOST_FILLED: u64 = 8_388_608
 
-/// What is left of the work that may be done.
+/// What is left of the work that may be done. One for each call, unless several belong together: see [[fill_with]].
 @derive(Copy)
-priv struct Meter {
+pub struct Meter {
     parts: u64
     together: u64
     filled: u64
@@ -22,7 +22,12 @@ priv struct Meter {
 
 priv fn new_meter() -> Meter { Meter { parts: 0, together: MOST_PARTS_TOGETHER, filled: MOST_FILLED } }
 
+pub fn Meter.full() -> Meter { new_meter() }
+/// Whether something failed because of what others had used before it.
+pub fn Meter.is_used_up(m: Meter) -> bool { m.together == 0 || m.filled == 0 }
+
 priv fn spend(mut m: Meter, parts: u64) fails { Mistake } {
+    if parts > m.together { m.together = 0 }
     if parts > m.parts || parts > m.together { fail bad("an expression takes too long") }
     m.parts -= parts
     m.together -= parts
@@ -33,6 +38,9 @@ pub fn fill(text: str, s: Scope) -> str needs { Files } fails { Mistake } {
     let m = new_meter()
     fill_text(text, s, mut m)?
 }
+
+/// As [[fill]], for many texts that may only cost as much together as one alone.
+pub fn fill_with(text: str, s: Scope, mut m: Meter) -> str needs { Files } fails { Mistake } { fill_text(text, s, mut m)? }
 
 /// Replaces every expression inside a value. A text that is one expression and nothing else becomes its value, whatever kind it has.
 pub fn fill_value(v: Value, s: Scope) -> Value needs { Files } fails { Mistake } {
@@ -127,7 +135,10 @@ priv fn evaluate_text(text: str, s: Scope, mut m: Meter) -> Value needs { Files 
     let tree = read_expression(text)?
     let value = evaluate_tree(tree, s, mut m) catch { Mistake { what, .. } => fail bad("the expression \"${shortened(text.trim())}\" failed: $what") }
     let size = weight(value, m.filled + 1)
-    if size > m.filled { fail bad("the expressions make too much text together") }
+    if size > m.filled {
+        m.filled = 0
+        fail bad("the expressions make too much text together")
+    }
     m.filled -= size
     value
 }

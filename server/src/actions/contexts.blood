@@ -56,7 +56,7 @@ priv fn github_of(r: Run, p: Place) -> workflow.Value needs { sql.Db, Language, 
         ("run_attempt", number_text(r.attempt)),
         ("actor", text(actor)),
         ("actor_id", text(if r.actor_id is .Some(id) { "$id" } else { "" })),
-        ("triggering_actor", text(actor)),
+        ("triggering_actor", text(if r.rerun_by is .Some(_) { name_of(r.rerun_by)? } else { actor })),
         ("retention_days", number_text(Site.artifact_days())),
         ("server_url", text(site)),
         ("api_url", text("$site/api/v1")),
@@ -91,17 +91,25 @@ priv fn scope_of(s: Seen, more: Vec<(str, workflow.Value)>, status: workflow.Sta
 /// The longest name of a check that `bs.statuses` takes.
 priv const MOST_CONTEXT: u64 = 255
 
-/// One line that everything takes: no control characters, and not too long. What is cut ends with a part of its hash, so that two
-/// long names stay two.
-priv fn one_line(t: str) -> str {
-    let clean = bs.system.without_hazards(t.replace("\r", " ").replace("\n", " ").replace("\t", " ")).trim().clone()
-    if clean.len() <= MOST_CONTEXT { return clean }
-    let sum = std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(clean)))
-    "${bs.system.beginning(clean, MOST_CONTEXT - 10)} ${bs.system.beginning(sum, 8)}"
+/// One line that everything takes: no control characters, and not too long.
+priv fn one_line(t: str) -> str { fitting(bs.system.plain_line(t).trim(), MOST_CONTEXT) }
+
+/// What is cut ends with a part of its hash, so that two long names stay two.
+priv fn fitting(t: str, most: u64) -> str {
+    if t.len() <= most { return t.clone() }
+    let sum = std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(t)))
+    "${bs.system.beginning(t, most - 10)} ${bs.system.beginning(sum, 8)}"
 }
 
-priv fn context_of(run: str, job: str, event: str) -> str { one_line("$run / $job ($event)") }
-priv fn context_of_run(run: str, event: str) -> str { one_line("$run ($event)") }
+/// The names of checks. Each ends with its event, also one that is cut: `bs.statuses.is_of_actions` knows them by that, and keeps them for the
+/// server. They have nothing in them that nobody sees, because nobody could choose them for a protected branch.
+priv fn context_of(run: str, job: str, event: str) -> str { check_name("$run / $job", event) }
+priv fn context_of_run(run: str, event: str) -> str { check_name(run, event) }
+priv fn check_name(name: str, event: str) -> str {
+    let end = " ($event)"
+    // The longest event has 27 letters.
+    "${fitting(bs.system.visible_line(name).trim(), MOST_CONTEXT - std.num.min<u64>(end.len(), 100))}$end"
+}
 
 @derive(sql.Row)
 priv struct Said { state: str, result: Option<str>, is_forgiven: bool, reason: str, place: i64, number: i64 }
@@ -131,7 +139,7 @@ priv fn in_words(reason: str, otherwise: str) -> str {
         "not-approved" => "Nobody approved it in 7 days",
         "fail-fast" => "Cancelled, because another job of its matrix failed",
         "switched-off" => "Actions were switched off",
-        _ => bs.system.shortened(bs.system.without_hazards(reason), 500),
+        _ => bs.system.shortened(bs.system.plain_line(reason), 500),
     }
 }
 
@@ -166,7 +174,7 @@ priv fn tell_run(r: Run, state: str, words: str) needs { sql.Db, std.sys.Clock }
         AND context = $context AND creator_id IS NULL")? == 0 { return }
     let .Some(p) = place_of(r.repository_id)? else { return }
     bs.statuses.report(r.repository_id, r.status_commit, bs.statuses.New {
-        state: state.clone(), context, description: bs.system.shortened(bs.system.without_hazards(words), 500), target_url: "/${p.owner}/${p.name}/actions/runs/${r.number}",
+        state: state.clone(), context, description: bs.system.shortened(bs.system.plain_line(words), 500), target_url: "/${p.owner}/${p.name}/actions/runs/${r.number}",
     })?
 }
 
@@ -174,7 +182,8 @@ test "names of checks fit on a line" {
     assert context_of("CI", "build (linux)", "push") == "CI / build (linux) (push)"
     let long = context_of("CI", "é".repeat(200), "push")
     assert long.len() <= 255 && long != context_of("CI", "${"é".repeat(200)}x", "push")
-    assert !context_of("a\nb", "c", "push").contains("\n")
+    assert long.ends_with(" (push)") && context_of("é".repeat(200), "x", "pull_request_review_comment").len() <= 255
+    assert context_of("a\nb\u{1b}[31m", "c\u{200b}\u{fe0f}\u{a0}d", "push") == "a b\u{fffd}[31m / c d (push)"
 }
 
 test "short names of refs" {

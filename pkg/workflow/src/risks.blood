@@ -73,9 +73,12 @@ priv fn is_strange(t: Tree, links: Vec<Link>) -> bool {
     // Whoever owns the repository names it.
     match names[1] { "repository" | "organization" | "inputs" | "schedule" => return false, _ => () }
     match last {
-        "body" | "default_branch" | "email" | "head_ref" | "label" | "message" | "name" | "page_name" | "ref" | "title" | "?" => true,
+        "body" | "default_branch" | "description" | "diff_hunk" | "display_title" | "email" | "from" | "head_ref" | "label" | "message" | "name" | "page_name" | "path"
+            | "ref" | "tag_name" | "target_commitish" | "title" | "?" => true,
+        // Names of files, in a commit.
+        "added" | "modified" | "removed" => true,
         "issue" | "pull_request" | "comment" | "review" | "review_comment" | "discussion" | "pages" | "commits" | "head_commit" | "head" | "author" | "committer"
-            | "workflow_run" | "head_branch" | "labels" | "milestone" | "release" => true,
+            | "workflow_run" | "workflow" | "changes" | "head_branch" | "labels" | "milestone" | "release" => true,
         _ => false,
     }
 }

@@ -304,6 +304,17 @@ runs:
     }
 }
 
+/// Everything that `workflow_run` hands on from a run that a stranger may have caused.
+test "a run of a stranger can have strange words too" {
+    for (field, is_risky_) in [
+        ("display_title", true), ("name", true), ("head_branch", true), ("path", true), ("id", false), ("run_number", false), ("run_attempt", false), ("event", false), ("head_sha", false),
+        ("status", false), ("conclusion", false), ("html_url", false),
+    ] {
+        let w = parse("on: {workflow_run: {workflows: [CI]}}\njobs: {a: {runs-on: x, steps: [{run: \"echo $${{ github.event.workflow_run.$field }}\"}]}}\n", "a.yml")?
+        assert (field.clone(), risky_expressions(w).is_empty()) == (field.clone(), !is_risky_)
+    }
+}
+
 test "text of strangers in scripts" {
     let w = parse(r##"on: issues
 jobs:

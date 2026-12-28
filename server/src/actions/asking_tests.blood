@@ -64,6 +64,44 @@ test "jobs start each other at most eight deep, and only while they run" {
     }
 }
 
+priv fn started_by(job: i64, c: Cast) -> str needs { Scene, Actions } fails { bs.work.Failure, bs.accounts.Problem } {
+    refusal(try Actions.start(who(c.bob)?, c.repository, Start { workflow: "ci.yml", from_job: .Some(job) }))
+}
+
+test "runs that start several others come to an end" {
+    provide { Props, csqlite.Open("", .{ access: .Memory }) } {
+        provide { Shelf(stock("on: workflow_dispatch\njobs: {a: {runs-on: linux, steps: [{run: x}]}}\n")), Actions.Live } {
+            let c = furnish()?
+            refresh(c.repository)?
+            let bob = who(c.bob)?
+            let r = add_runner("", 0, "[\"linux\"]")?
+            let first = Actions.start(bob, c.repository, Start { workflow: "ci.yml" })?
+            drive()?
+            let p = claimed(r, "0")? ?? fail bs.work.Failure.NotFound
+            for _ in 0..40 { assert started_by(p.job, c)? == "" }
+            drive()?
+            // They count together, whoever of them starts it.
+            let q = claimed(r, "1")? ?? fail bs.work.Failure.NotFound
+            for _ in 0..10 { assert started_by(q.job, c)? == "" }
+            assert started_by(q.job, c)? == "too-many-runs-from-jobs" && started_by(p.job, c)? == "too-many-runs-from-jobs"
+            assert bs.work.number(sql"SELECT count(*) FROM runs")? == 51
+            // People go on.
+            assert Actions.start(bob, c.repository, Start { workflow: "ci.yml" })? == first + 51
+            // Somebody wants it again, so it begins again.
+            finish(p.job, .Success, "", [], 0)?
+            drive()?
+            bs.fixtures.pass(5)
+            let _ = Actions.again(bob, c.repository, first, .All)?
+            let _ = bs.work.run(sql"UPDATE jobs SET state = 'done', result = 'success' WHERE state = 'waiting'")?
+            drive()?
+            let s = claimed(r, "2")? ?? fail bs.work.Failure.NotFound
+            assert s.number == first && started_by(s.job, c)? == ""
+            // What still runs from the time before is counted with that time.
+            assert started_by(q.job, c)? == "too-many-runs-from-jobs"
+        }
+    }
+}
+
 test "running again makes new rows, and keeps what need not run" {
     provide { Props, csqlite.Open("", .{ access: .Memory }) } {
         provide { Shelf(stock(CHAIN)), Actions.Live } {

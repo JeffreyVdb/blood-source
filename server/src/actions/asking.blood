@@ -272,14 +272,14 @@ priv fn approve_run(who: bs.access.Subject, repository: i64, number: i64, commit
 // Starting by hand
 
 @derive(sql.Row, Copy)
-priv struct Cause { run_id: i64, depth: i64 }
+priv struct Cause { run_id: i64, repository_id: i64, depth: i64 }
 
 priv fn start_by_hand(who: bs.access.Subject, repository: i64, s: Start) -> i64 needs { sql.Db, std.sys.Clock, std.Log, Language, Sources, bs.hooks.Payloads } fails { bs.work.Failure } {
     let place_ = may_change(who, repository)?
     let by = bs.work.doer(who)?
     let cause: Option<Cause> = .None
     if s.from_job is .Some(job) {
-        cause = bs.work.first<Cause>(sql"SELECT j.run_id, r.depth FROM jobs j JOIN runs r ON r.id = j.run_id WHERE j.id = $job AND j.repository_id = $repository AND j.state = 'running'")?
+        cause = bs.work.first<Cause>(sql"SELECT j.run_id, j.repository_id, r.depth FROM jobs j JOIN runs r ON r.id = j.run_id WHERE j.id = $job AND j.repository_id = $repository AND j.state = 'running'")?
         if cause is .None { fail bs.work.Failure.Refused(.Permission) }
     } else if by == bs.access.ACTIONS { fail bs.work.Failure.Refused(.Permission) }
     let depth = if cause is .Some(c) { c.depth + 1 } else { 0 }
@@ -311,6 +311,8 @@ priv fn start_by_hand(who: bs.access.Subject, repository: i64, s: Start) -> i64 
         // Reading took a while.
         if is_gone(by)? { fail bs.work.Failure.Refused(.Permission) }
         if is_off(repository, f.path)? { fail bs.work.Failure.Conflict(.WorkflowOff) }
+        if s.from_job is .Some(job) && !counts(job)? { fail bs.work.Failure.Refused(.Permission) }
+        if cause is .Some(c) && caused_together(c.run_id)? >= MOST_CAUSED { fail bs.work.Failure.Forbidden(.TooManyFromJobs { most: MOST_CAUSED }) }
         let id = add_run(n)? ?? fail bs.work.Failure.Conflict(.TooManyRuns { most: MOST_OPEN })
         bs.work.number(sql"SELECT number FROM runs WHERE id = $id")?
     } })?
@@ -320,6 +322,7 @@ priv fn start_by_hand(who: bs.access.Subject, repository: i64, s: Start) -> i64 
 
 priv fn run_again(who: bs.access.Subject, repository: i64, number: i64, what: Again) -> Option<i64> needs { sql.Db, std.sys.Clock, Language } fails { bs.work.Failure } {
     let _ = may_approve(who, repository)?
+    let by = bs.work.doer(who)?
     let first = run_numbered(repository, number)?
     // Reading it takes time, so it is not done while others wait to write. It never changes.
     let seeds_: Vec<Seed> = match try Language.parse(first.content, first.path) {
@@ -339,7 +342,7 @@ priv fn run_again(who: bs.access.Subject, repository: i64, number: i64, what: Ag
         let _ = bs.work.run(sql"INSERT INTO run_attempts (run_id, attempt, result, mistake, started_at, finished_at)
             SELECT id, attempt, result, mistake, started_at, finished_at FROM runs WHERE id = ${r.id}")?
         let _ = bs.work.run(sql"UPDATE runs SET attempt = attempt + 1, state = 'waiting', result = NULL, mistake = '', started_at = NULL, finished_at = NULL, is_admitted = 0,
-            version = version + 1 WHERE id = ${r.id}")?
+            rerun_by = $by, version = version + 1 WHERE id = ${r.id}")?
         let now_ = load_run(r.id)? ?? fail bs.work.Failure.NotFound
         if old.is_empty() {
             // It never got as far as having jobs.

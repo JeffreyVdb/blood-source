@@ -185,6 +185,7 @@ priv struct Tasks {
     places: Vec<bs.oversight.Place>,
     /// Of all tasks, whatever was asked for.
     counts: bs.tasks.Totals,
+    worker: bs.web.tasks.Worker,
     total: i64, at: u64, size: u64,
 }
 
@@ -197,6 +198,7 @@ priv fn tasks(mut call: httpd.Call, me: bs.identify.Caller) needs { bs.web.Servi
         page: PAGE, section: "tasks", state: if state is .Some(s) { s.name() } else { "" },
         schedules: [bs.web.tasks.show_schedule(s) for s in bs.tasks.Tasks.schedules(me.subject)?], tasks: [bs.web.tasks.show_task(t) for t in found.items],
         places: bs.oversight.Oversight.places(me.subject, [t.id for t in found.items])?, counts: bs.tasks.Tasks.totals(me.subject)?,
+        worker: bs.web.tasks.show_worker(me.subject)?,
         total: found.total, at: page.page, size: page.size(),
     })?
 }

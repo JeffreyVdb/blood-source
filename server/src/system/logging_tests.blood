@@ -21,6 +21,15 @@ priv fn logged(format: bs.system.LogFormat, path: str) -> str needs { Captured }
     line
 }
 
+test "text without what drives a terminal, and names without what nobody sees" {
+    assert bs.system.plain_text("a\u{1b}[1m\r\n\tb\rc\u{7f}é") == "a\u{fffd}[1m\n\tb\u{fffd}c\u{fffd}é" && bs.system.plain_line("a\r\nb\tc\u{0}") == "a b c\u{fffd}"
+    for hidden in ["\u{200b}", "\u{ad}", "\u{2060}", "\u{feff}", "\u{fe0f}", "\u{3164}", "\u{e0041}", "\u{180e}", "\u{34f}"] {
+        assert bs.system.has_invisible("a${hidden}b") && bs.system.visible_line("a${hidden}b") == "ab"
+    }
+    for space in ["\u{a0}", "\u{2003}", "\u{3000}", "\t"] { assert bs.system.has_invisible("a${space}b") && bs.system.visible_line("a${space}b") == "a b" }
+    for fine in ["CI / build (1, é) 日本語 ✔ 🚀", ""] { assert !bs.system.has_invisible(fine) && bs.system.visible_line(fine) == fine }
+}
+
 test "an access line for people" {
     provide { std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Fixed } {
         assert logged(.Text, "/ada")? == "1970-01-01T00:00:00Z INFO  http: request method=GET path=/ada route=/{owner} status=200 bytes=12 ms=3 peer=127.0.0.1:9 request_id=r1\n"

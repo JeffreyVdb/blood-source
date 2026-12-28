@@ -22,9 +22,10 @@ pub struct Limits {
     pub idle_ms: u64 = 1_800_000,
 }
 
-/// Threads for `keys`, and for hooks and `admin`. Each is busy for milliseconds.
+/// Threads for `keys`, and for hooks and `admin`. Each is busy for milliseconds. A worker that waits for something to
+/// do keeps one of the second kind.
 priv const KEY_THREADS: u64 = 4
-priv const CONTROL_THREADS: u64 = 8
+priv const CONTROL_THREADS: u64 = 9
 
 /// The longest first frame from sshd. A key is the longest thing in one.
 priv const MOST_ASKED: u64 = 65_536
@@ -187,7 +188,7 @@ priv const QUIET_NS: u64 = 60_000_000_000
 priv const ACCEPT_TURN: u64 = 64
 
 /// The number under which a door is watched. Its place in the list changes when another door closes.
-priv fn Purpose.token(p: Purpose) -> std.sys.Token { std.sys.Token { raw: match p { .Control => 0, .Ssh => 1 } } }
+priv fn Purpose.token(p: Purpose) -> std.sys.Token { std.sys.Token { raw: match p { .Control => 0, .Ssh => 1, .Worker => 2 } } }
 
 priv fn attend(move doors: Vec<Door>, hub: Hub, state: std.sync.Shared<State>, stopper: httpd.Stopper, finish: Finish, limits: Limits) needs { Keys, Host } {
     let poll = std.sys.Poll.open() catch {
@@ -383,7 +384,7 @@ priv fn hand_over(move w: Waiting, move asked: Asked, hub: Hub, state: std.sync.
         let _ = state.with { st => st.others.fetch_add(1, .SeqCst) }
     }
     let Waiting { fd, decoder, .. } = move w
-    let to = match asked { .Session(_) => 0u8, .Keys(_) => 1, .Hook(_) | .Admin { .. } => 2 }
+    let to = match asked { .Session(_) => 0u8, .Keys(_) => 1, .Hook(_) | .Admin { .. } | .Worker(_) => 2 }
     let job = Job { fd, decoder, asked, place }
     let sent = match to {
         0 => hub.sessions.send(move job),
@@ -464,6 +465,10 @@ priv fn answer(stream: Stream, asked: Asked, ssh_user: str) -> Option<u8> needs 
         .Admin { text } => match try Admin.answer(text) {
             .Ok(said) => if said.len() <= MOST { send_frame(stream, .Answer, std.bytes.of_str(said))? } else { refuse(stream, "The answer is too long.")? },
             .Err(e) => refuse(stream, e.message)?,
+        },
+        .Worker(w) => {
+            let said = Workers.call(w)
+            send_frame(stream, .Answer, std.bytes.of_str(std.json.encode(said)))?
         },
     }
     .None

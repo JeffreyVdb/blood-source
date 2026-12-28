@@ -55,6 +55,7 @@ required file install.sh
 required file contrib/systemd/blood-source.service
 required file tests/setup/run.py
 required file tests/older.py
+required file tests/ports.py
 required file tests/reviews/run.py
 required file tests/reviews/shapes.json
 required file tests/protection/run.py
@@ -69,11 +70,14 @@ required file tests/merges/full_disk.py
 required file tests/logs/run.py
 required file tests/logs/jobs.py
 required file tests/tasks/run.py
+required file tests/worker/run.py
+required file tests/worker/full_disk.py
 required file tests/runs/run.py
 required file tests/hooks/run.py
 required file tests/limits/run.py
 required file tests/agents/run.py
 required file tests/actions/run.py
+required file tests/actions_whole/run.py
 required file tests/lfs/run.py
 required file tests/lfs/world.py
 required file tests/lfs/kills.py

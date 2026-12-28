@@ -154,3 +154,13 @@ priv fn flow_named(repository: i64, name: str) -> Flow needs { sql.Db } fails { 
     for f in flows_shown(sql"w.repository_id = $repository")? { if f.id == own || f.path == name || f.path.ends_with("/$name") { return f.clone() } }
     fail bs.work.Failure.Conflict(.NoWorkflow)
 }
+
+@derive(sql.Row)
+priv struct Needed { id: str }
+
+/// The commits that runs of `repository` still need: a runner fetches one, and workflows that a run calls are read at it. The
+/// branch can have moved on long ago. A run that is done keeps its text, its checks and its log, but not its commit.
+pub fn needed_commits(repository: i64) -> Vec<str> needs { sql.Db } fails { bs.accounts.Problem } {
+    [n.id.clone() for n in bs.db.all<Needed>(sql"SELECT commit_id AS id FROM runs WHERE repository_id = $repository AND state <> 'done'
+        UNION SELECT workflow_commit FROM runs WHERE repository_id = $repository AND state <> 'done'")?]
+}

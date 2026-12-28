@@ -1922,7 +1922,7 @@ msgid "The input {name} is missing, unknown, or has a value that it does not tak
 msgstr ""
 
 msgctxt "errors.check-of-server"
-msgid "This check is reported by the server itself, so nobody else can report under its name."
+msgid "This name belongs to Actions: it ends with an event, such as (push), or begins with the name of a workflow. Only the server reports such checks."
 msgstr ""
 
 msgctxt "errors.no-patch"
@@ -11999,6 +11999,56 @@ msgstr ""
 #. Said for a moment after background-work.runNow or runAgain was pressed.
 msgctxt "background-work.begins"
 msgid "It begins as soon as it is its turn."
+msgstr ""
+
+#. Heading at the end of the page about background work: the process that does what takes long.
+msgctxt "background-work.worker"
+msgid "Worker"
+msgstr ""
+
+#. Below the heading background-work.worker.
+msgctxt "background-work.workerAbout"
+msgid "A process of its own that packs repositories. As a service of its own, it goes on when the server restarts."
+msgstr ""
+
+#. State of the worker, with an icon: it is doing something now.
+msgctxt "background-work.workerWorks"
+msgid "Working"
+msgstr ""
+
+#. State of the worker, with an icon: it is there and has nothing to do.
+msgctxt "background-work.workerReady"
+msgid "Ready"
+msgstr ""
+
+#. State of the worker, with an icon: there is none now.
+msgctxt "background-work.workerAway"
+msgid "Not running"
+msgstr ""
+
+#. After background-work.workerWorks. <repository/> is such as “ada/engine”, as a link, <time/> is such as “3 minutes ago”.
+msgctxt "background-work.workerPacks"
+msgid "Packing <repository/>, started <time/>"
+msgstr ""
+
+#. After background-work.workerWorks, when it cannot be said what it does. <time/> is such as “3 minutes ago”.
+msgctxt "background-work.workerBusy"
+msgid "Started <time/>"
+msgstr ""
+
+#. Whose worker it is.
+msgctxt "background-work.workerService"
+msgid "It is a service of its own."
+msgstr ""
+
+#. Whose worker it is. There is no service for it, so the server has started one.
+msgctxt "background-work.workerServer"
+msgid "Started by the server because the worker service is not running."
+msgstr ""
+
+#. There is no worker now, which is usual without a service for it.
+msgctxt "background-work.workerNone"
+msgid "The server starts one when there is work."
 msgstr ""
 
 #. Heading above the list of what the server does again and again.

@@ -137,7 +137,10 @@ priv fn claim(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Erro
     let r = runner_of(call)?
     if r.state != "approved" { fail bs.web.refuse(403, .RunnerNotApproved) }
     // Before the body is read, so also for one that will not wait. Without a place it is answered at once, by the threads that answer pages.
-    if bs.runs.Waiting.has_place(r.id) { call.move_to(.Waiting)? }
+    // There are as many places as threads, and it has its place before it goes there, so nobody stands in line for a thread.
+    let has_place = bs.runs.Waiting.enter(bs.web.from_work(try bs.runs.Desk.behind(r))?)
+    defer if has_place { bs.runs.Waiting.leave(r.id) }
+    if has_place { call.move_to(.Waiting)? }
     let b = bs.web.read_large_json<ClaimBody>(mut call, MOST_CLAIM)?
     let number = b.claim ?? ""
     if !is_claim(number) { fail bs.web.refuse(422, .BadField { field: "claim" }) }
@@ -147,7 +150,7 @@ priv fn claim(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Erro
     if (b.free ?? 1) >= 1 {
         let question = bs.runs.Waiting.ask(r.id)
         let given = bs.web.from_work(try bs.runs.Desk.claim(r, number, question))?
-        if given is .None && wait_for_job(mut call, r, b.wait ?? 0)? { given = bs.web.from_work(try bs.runs.Desk.claim(r, number, question))? }
+        if given is .None && has_place && wait_for_job(mut call, r, b.wait ?? 0)? { given = bs.web.from_work(try bs.runs.Desk.claim(r, number, question))? }
         if given is .Some(job_) { return bs.web.reply_bytes(mut call, 200, std.bytes.of_str(job_), false)? }
     }
     let _ = call.set_header("Retry-After", "$ASK_AGAIN")
@@ -156,9 +159,7 @@ priv fn claim(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Erro
 
 /// Answers whether there is a job now. It looks up every second, because neither a client that leaves nor a server that stops rings the bell.
 priv fn wait_for_job(mut call: httpd.Call, r: bs.runners.Runner, seconds: i64) -> bool needs { bs.web.Services } fails { bs.web.Refusal } {
-    if seconds <= 0 || !bs.runs.Waiting.enter(r.id) { return false }
-    defer bs.runs.Waiting.leave(r.id)
-    let end = bs.db.now() + std.num.min<i64>(seconds, MOST_WAIT) * 1000
+    let end = bs.db.now() + std.num.clamp<i64>(seconds, 0, MOST_WAIT) * 1000
     loop {
         let left = std.num.min<i64>(end - bs.db.now(), 1000)
         if left <= 0 || call.is_stopping() || call.is_client_gone() { return false }

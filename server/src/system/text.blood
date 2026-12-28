@@ -35,6 +35,62 @@ pub fn without_hazards(text: str) -> str {
     out
 }
 
+/// Text of somebody else that is stored and shown as text, such as a message over several lines. As [[without_hazards]], and without the
+/// control characters that a terminal obeys: only line feeds and tabs stay.
+pub fn plain_text(text: str) -> str {
+    let clean = without_hazards(text)
+    if !has_control(clean) { return clean }
+    let out = std.bytes.Bytes.with_capacity(clean.len() + 8)
+    for i in 0..clean.len() {
+        let c = clean.byte(i)
+        if is_control(c) && c != '\n' && c != '\t' {
+            // A line that ends as on Windows is no attack.
+            if c == '\r' && i + 1 < clean.len() && clean.byte(i + 1) == '\n' { continue }
+            out.push_str("\u{fffd}")
+        } else { out.push_byte(c) }
+    }
+    out.into_str_lossy()
+}
+
+/// The same on one line, for titles and names.
+pub fn plain_line(text: str) -> str { plain_text(text.replace("\r\n", " ").replace("\r", " ")).replace("\n", " ").replace("\t", " ") }
+
+priv fn is_control(c: u8) -> bool { c < ' ' || c == 127 }
+priv fn has_control(text: str) -> bool {
+    for i in 0..text.len() { if is_control(text.byte(i)) { return true } }
+    false
+}
+
+/// Whether `text` has something in it that nobody sees, or that looks like an ordinary space and is none. Two names that differ only by that
+/// look the same. Joiners and variation selectors of emoji are among them.
+pub fn has_invisible(text: str) -> bool {
+    if has_control(text) || has_hazard(text) { return true }
+    for c in text.chars() { if is_invisible(c) { return true } }
+    false
+}
+
+/// `text` without all that, on one line.
+pub fn visible_line(text: str) -> str {
+    let line = plain_line(text)
+    if !has_invisible(line) { return line }
+    let out: str = ""
+    for c in line.chars() {
+        if is_space(c) { out.push(" ") } else if !is_invisible(c) { out.push(std.text.from_scalar(c)) }
+    }
+    out
+}
+
+/// The spaces of Unicode besides U+0020.
+priv fn is_space(c: u32) -> bool { c == 0xa0 || c == 0x1680 || (c >= 0x2000 && c <= 0x200a) || c == 0x202f || c == 0x205f || c == 0x3000 || c == 0x2800 }
+
+/// What Unicode calls ignorable by default, the fillers of Hangul, and other spaces.
+priv fn is_invisible(c: u32) -> bool {
+    if c < 0xa0 { return false }
+    is_space(c) || c == 0xad || c == 0x34f || c == 0x61c || c == 0x115f || c == 0x1160 || c == 0x17b4 || c == 0x17b5 || (c >= 0x180b && c <= 0x180f)
+        || (c >= 0x200b && c <= 0x200f) || (c >= 0x2028 && c <= 0x202e) || (c >= 0x2060 && c <= 0x206f) || c == 0x3164 || (c >= 0xfe00 && c <= 0xfe0f)
+        || c == 0xfeff || c == 0xffa0 || (c >= 0xfff0 && c <= 0xfffb) || (c >= 0x1bca0 && c <= 0x1bca3) || (c >= 0x1d173 && c <= 0x1d17a) || (c >= 0xe0000 && c <= 0xe0fff)
+}
+
 /// The beginning of `text`, at most `most` bytes, without a character that would be cut in two. Use it for all
 /// text that is shortened: `text[0..most]` ends the server if somebody sends the right character.
 pub fn beginning(text: str, most: u64) -> str { text[0..text.floor_char_boundary(most)].clone() }
