@@ -117,6 +117,11 @@ Nobody types these commands. sshd runs them, as docs/SSH.md sets it up."#)
 
 Nobody types this command. Git runs it while the server handles a push."#)
     Hook(HookArguments),
+    @cli.Command(help: r#"Shrink a picture, for the server
+
+Nobody types this command. The server runs it with little memory, because the
+picture can come from anybody. It reads the picture and writes the small one."#)
+    Preview(PreviewArguments),
     @cli.Command(help: "Show the version")
     Version(VersionArguments),
     @cli.Command(help: "Print the licences of the software and fonts in this program")
@@ -148,6 +153,7 @@ priv fn dispatch(globals: Globals, command: Command) -> Exit needs { Machine } f
         .Mr(a) => merge_request(a)?,
         .Waiting(a) => waiting(a)?,
         .Ssh(a) => ssh(a)?,
+        .Preview(a) => preview(a)?,
         .Hook(a) => hook(a)?,
         .Version(a) => version(a)?,
         .Licences(_) => licences()?,

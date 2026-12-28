@@ -23,7 +23,7 @@ priv fn ask(r: httpd.Request, db: bs.store.Handle) -> httpd.Reply needs { Around
     let setup = bs.web.Setup { public_url: .Some(HERE) }
     provide {
         Pretend, bs.vcs.Engine.Of(bs.web.usual_git()), bs.vcs.Git, bs.repositories.Locks.Live, bs.pushes.Underway.Live, bs.browse.Cache.Live(8_388_608), bs.browse.Answers.Nowhere,
-        bs.web.Large.Live, bs.setup.Door.Live, bs.large.Traffic.Live(bs.large.Limits {}),
+        bs.previews.Previews.Nowhere, bs.web.Large.Live, bs.setup.Door.Live, bs.large.Traffic.Live(bs.large.Limits {}),
         bs.web.NoVault, bs.web.NoWire, bs.web.NoPayloads, bs.web.Site(db, setup)
     } { r.send()? }
 }

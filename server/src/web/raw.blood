@@ -37,6 +37,13 @@ priv fn large(at: bs.web.At, start: bs.files.Content) -> Option<(bs.large.File, 
     .Some((file, first ?? fail lost(file)))
 }
 
+/// Answers with a small picture if the client asks for one and there is one.
+priv fn small(mut call: httpd.Call, at: bs.web.At, move from: bs.web.PictureIn, start: bs.files.Content, name: [u8]) -> bool needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal } {
+    let .Some(edge) = bs.web.preview_wanted(call) else { return false }
+    let id = match from { .Git { id, .. } => id.hex(), .Large(f) => f.sha256.clone() }
+    bs.web.reply_preview(mut call, bs.web.PreviewOf { key: at.it.storage_key.clone(), id, size: start.size, name: name.to_vec(), from }, edge, start)?
+}
+
 priv fn lost(f: bs.large.File) -> bs.web.Refusal { bs.web.broken("a large file is missing or has another size: ${f.sha256}") }
 
 priv fn send(mut call: httpd.Call, file: bs.large.File, how: bs.web.Sent) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal } {
@@ -57,8 +64,10 @@ priv fn file(mut call: httpd.Call, at: bs.web.At, is_media: bool) needs { bs.web
     let start = bs.web.from_git(try bs.files.read(at.git, entry.id, LOOK_BYTES))?
     if is_media {
         if large(at, start)? is .Some((big, first)) {
+            if small(mut call, at, .Large(big.clone()), first, entry.name.bytes())? { return }
             return send(mut call, big, bs.web.Sent { content_type: type_of(first), disposition: bs.web.disposition("inline", entry.name.bytes()) })?
         }
+        if small(mut call, at, .Git { repository: at.git.clone(), id: entry.id }, start, entry.name.bytes())? { return }
         // Only now: somebody can have uploaded the file since the client got the pointer.
         if bs.web.is_known(mut call, entry.id.hex())? { return }
     }
@@ -82,7 +91,11 @@ priv fn page_file(mut call: httpd.Call, is_media: bool) needs { bs.web.Services 
     let name = bs.browse.last_name(here.path)
     let start = bs.web.from_git(try bs.files.read(s.at.git, id, LOOK_BYTES))?
     if is_media {
-        if large(s.at, start)? is .Some((big, first)) { return send(mut call, big, shown(first, name))? }
+        if large(s.at, start)? is .Some((big, first)) {
+            if small(mut call, s.at, .Large(big.clone()), first, name.bytes())? { return }
+            return send(mut call, big, shown(first, name))?
+        }
+        if small(mut call, s.at, .Git { repository: s.at.git.clone(), id }, start, name.bytes())? { return }
         if bs.web.is_known(mut call, entry.id)? { return }
     }
     let sent = shown(start, name)

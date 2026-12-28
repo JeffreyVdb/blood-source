@@ -2,7 +2,7 @@
 """Git LFS with the real git and git-lfs, over HTTP and over SSH: tests/lfs/run.py [binary] [name...]
 
 docs/LARGE-FILES.md says how it should be. Every test has a directory, a server and an sshd of its own.
-Without a name also kills.py, which kills the server before each step, and full_disk.py, which fills a disk.
+Without a name also kills.py, which kills the server before each step, full_disk.py, which fills a disk, and previews.py.
 Python's standard library, git, OpenSSH, and git-lfs from scripts/fetch-clients.
 """
 
@@ -1095,7 +1095,7 @@ if __name__ == "__main__":
     others = []
     if not sys.argv[2:]:
         # They mostly wait for starts of the server, so they fit beside the tests here.
-        others = [subprocess.Popen([sys.executable, Path(__file__).with_name(name), *sys.argv[1:]], stdout=subprocess.PIPE, stderr=subprocess.STDOUT) for name in ("kills.py", "full_disk.py")]
+        others = [subprocess.Popen([sys.executable, Path(__file__).with_name(name), *sys.argv[1:]], stdout=subprocess.PIPE, stderr=subprocess.STDOUT) for name in ("kills.py", "full_disk.py", "previews.py")]
     failed = 0
     try:
         accounts.main(__name__)

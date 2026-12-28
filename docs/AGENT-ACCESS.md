@@ -25,6 +25,8 @@ Addresses under `/api/blood-source/v1`. `server/src/web/work.blood` answers them
 - **`cut`** has a sentence for everything that was left out. If it is empty, the answer is complete.
 - **Rights** are those of the services behind it. What somebody may not see is not there, neither as a title nor in a count, and a hidden repository answers like one that does not exist. Whoever may not merge learns that and not what the rules are.
 
+**A picture** comes with one request, too: `GET /api/v1/repos/{owner}/{repo}/media/{path}?preview=640` is a small copy of it, without a clone, also of a file in Git LFS. [LARGE-FILES.md](LARGE-FILES.md#small-pictures) says which there are.
+
 ## On the command line
 
 `blood-source` is also the client. `issue list`, `show`, `open`, `comment`, `close`, `reopen`, and `mr list`, `show`, `open`, `comment`, `review`, `merge`, `checks`, `diff`, and `waiting` talk to a server over HTTP. They print short text, or with `--json` what the server answered.

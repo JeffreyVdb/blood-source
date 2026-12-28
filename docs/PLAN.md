@@ -188,6 +188,9 @@ How the parts work together is in [ISSUES-AND-MERGE-REQUESTS.md](ISSUES-AND-MERG
 - **The limit of an owner** counts each file once, not what others bring with merge requests, and never refuses a fork.
 - **Backups have format 4.** Older versions of Blood Source cannot restore them.
 
+*Large files, the pages.*
+- **Small pictures are made in a process of their own** with little memory and time, because the picture can come from anybody. Blood's package `image` reads them. It is under the MIT licence, and its notices are in [THIRD-PARTY-NOTICES.md](../THIRD-PARTY-NOTICES.md).
+
 ### Languages (from phase 3)
 
 The interface is built for many languages and ships in English (`en-GB`) only. Adding one later means adding a file, not changing code.

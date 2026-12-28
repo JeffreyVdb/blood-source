@@ -1,0 +1,17 @@
+/// `blood-source preview`, which the server runs for one picture. `bs.previews` says why.
+namespace bs.cli
+
+@derive(cli.Command)
+pub struct PreviewArguments {
+    @cli.Command(value_name: "PIXELS", help: "The longest side that the small picture may have")
+    pub edge: u64,
+}
+
+priv fn preview(a: PreviewArguments) -> Exit needs { Machine } fails { Problem } {
+    let picture = std.sys.Stdio.read_all_bytes(bs.previews.MOST_SOURCE) catch {
+        _ => fail Problem { what: "The picture could not be read.", next: "Give one of at most ${bs.previews.MOST_SOURCE / 1_000_000} MB on the standard input." },
+    }
+    let small = bs.previews.shrink(picture, bs.previews.edge_for(a.edge)) ?? return .Found
+    std.sys.Stdio.write_out(small) catch { _ => return .Failed }
+    .Fine
+}

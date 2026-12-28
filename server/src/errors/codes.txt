@@ -126,6 +126,7 @@ field-missing {"field":"files"} The field files is missing.
 field-missing {"field":"sha"} The field sha is missing. Send the sha that the file had when you read it.
 fields-contradict {"one":"apply_to_admins","other":"block_admin_merge_override"} The fields apply_to_admins and block_admin_merge_override mean the same, so they cannot have different values.
 file-exists {} There is a file of this name already. To change it, use PUT and send its sha.
+no-preview {} No small picture can be made of this file. Leave out "preview" to get the file itself.
 file-too-large {} The file is too large for JSON, where it can have at most 6,000,000 bytes. Get it from /raw/ instead of /contents/ or /git/blobs/.
 fork-diverged {} This branch has commits that the original does not have, so it cannot be fast-forwarded. Merge the two with Git and push.
 fork-stays-private {} This repository has commits of a private one, so it can never be public.

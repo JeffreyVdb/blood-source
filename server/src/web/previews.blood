@@ -1,0 +1,90 @@
+/// Small pictures in place of large ones: `?preview=320` on an address that sends a file. For grids of pictures, and for agents that want to look at one
+/// without having all of it in their context. `bs.previews` makes them.
+namespace bs.web
+
+/// Where the picture is.
+pub enum PictureIn {
+    Git { repository: bs.vcs.Repository, id: bs.vcs.ObjectId },
+    Large(bs.large.File),
+}
+
+/// A picture that somebody wants small.
+pub struct PreviewOf {
+    /// The storage key of the repository.
+    pub key: str,
+    /// What its content is called, for the name of the preview.
+    pub id: str,
+    pub size: u64,
+    pub name: Vec<u8>,
+    pub from: PictureIn,
+}
+
+/// The longest side that the client asks for with `preview`, or `None` if it wants the file itself.
+pub fn preview_wanted(call: httpd.Call) -> Option<u32> {
+    let text = call.query("preview")?
+    .Some(bs.previews.edge_for((try std.num.parse_u64(text)).ok() ?? USUAL_EDGE))
+}
+priv const USUAL_EDGE: u64 = 640
+
+/// A file without a preview is sent in its place up to this size. Whoever asks for a preview does not expect more.
+priv const MOST_INSTEAD: u64 = 3_000_000
+/// A picture that is small already needs none.
+priv const SMALL: u64 = 100_000
+
+/// Answers with a small picture. `false` if the file itself has to be sent: it is a small one, or it is a small file that nothing small
+/// can be made of. `start` is the beginning of the file.
+pub fn reply_preview(mut call: httpd.Call, p: PreviewOf, edge: u32, start: bs.files.Content) -> bool needs { Services } fails { httpd.Error, Refusal } {
+    let instead = p.size <= MOST_INSTEAD
+    let .Some(picture) = bs.browse.picture_of(start.bytes) else { return no_preview(instead)? }
+    let long = std.num.max(picture.width ?? std.u64.MAX, picture.height ?? std.u64.MAX)
+    if p.size <= SMALL && long <= edge.to_u64() { return false }
+    if p.size > bs.previews.MOST_SOURCE { return no_preview(instead)? }
+    let name = bs.previews.name_of(p.id, edge)
+    match bs.previews.Previews.find(p.key, name) {
+        .Picture { bytes } => return send_preview(mut call, p, name, bytes)?,
+        .None => return no_preview(instead)?,
+        .Unknown => (),
+    }
+    // Making one takes a while, and the workers for pages have other things to do.
+    if !(call.method() is .Head) { call.move_to(.Download)? }
+    if !bs.previews.Previews.enter() { fail Refusal { status: 503, code: .Busy { with: .Requests }, wait: .Some(3) } }
+    // Somebody else may have made it while this one waited.
+    let found = bs.previews.Previews.find(p.key, name)
+    if !(found is .Unknown) {
+        bs.previews.Previews.leave()
+        return if found is .Picture { bytes } { send_preview(mut call, p, name, bytes)? } else { no_preview(instead)? }
+    }
+    let source = match try read_picture(p) {
+        .Ok(bytes) => bytes,
+        .Err(e) => {
+            bs.previews.Previews.leave()
+            fail e
+        },
+    }
+    let made = bs.previews.Previews.make(p.key, name, edge, source) catch { e => fail broken(e.reason) }
+    if made is .Some(bytes) { send_preview(mut call, p, name, bytes)? } else { no_preview(instead)? }
+}
+
+priv fn no_preview(instead: bool) -> bool fails { Refusal } { if instead { false } else { fail refuse(404, .NoPreview) } }
+
+priv fn read_picture(p: PreviewOf) -> Vec<u8> needs { Services } fails { Refusal } {
+    let bytes = match p.from {
+        .Git { repository, id } => from_git(try bs.files.read(repository, id, p.size))?.bytes.clone(),
+        .Large(file) => {
+            let all = bs.files.read_large(file, p.size) catch { e => fail broken("$e") }
+            (all ?? fail broken("a large file is missing or has another size: ${file.sha256}")).bytes.clone()
+        },
+    }
+    if bytes.len() == p.size { bytes } else { fail broken("a picture was not read whole") }
+}
+
+priv fn send_preview(mut call: httpd.Call, p: PreviewOf, tag: str, bytes: [u8]) -> bool needs { httpd.Io } fails { httpd.Error } {
+    if is_known(mut call, tag)? { return true }
+    let is_png = bytes.len() > 0 && bytes[0] == 0x89
+    let _ = call.set_header("Content-Security-Policy", NOTHING_RUNS)
+    let name = p.name.clone()
+    name.push_bytes(std.bytes.of_str(if is_png { ".png" } else { ".jpg" }))
+    let _ = call.set_header("Content-Disposition", disposition("inline", name))
+    call.reply(http.Response.bytes(200, bytes.to_vec()).with_content_type(if is_png { "image/png" } else { "image/jpeg" }))?
+    true
+}

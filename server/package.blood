@@ -16,6 +16,8 @@ Package {
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "log", source: .Blood, caps: [.Clock, .Env, .Fs, .Stdio] }
         Dep { name: "toml", source: .Blood, caps: [] }
+        // Decodes and shrinks pictures, only in the process of its own that bs.previews starts.
+        Dep { name: "image", source: .Blood, caps: [] }
     ]
     // Also for std.os.Libc: bs.store asks who owns the data directory. bs.ops asks for free space.
     // bs.link asks for the number of a user.

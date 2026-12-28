@@ -32,6 +32,15 @@ Our own addresses, with `/api/blood-source/v1` in front:
 
 **Off** ends uploads and locks. What is there can still be downloaded, or clones of older commits would break. Files that belong to commits of a merge or a fork still come along.
 
+## Small pictures
+
+`?preview=320` on a `media/` address, on the web and in the API, answers with a small copy of a picture: its longest side has at most 160, 320, 640 or 1280 pixels, whichever is the next one up. So a grid of pictures loads quickly, and an agent can look at one without a clone and without much text in its context.
+
+- PNG, JPEG, GIF, WebP and BMP, up to 40 MB and 40 million pixels, a JPEG up to 200 million. Of a GIF it is the first picture. A JPEG comes back as a JPEG that stands upright, a picture with transparent parts as a PNG.
+- A picture that is small already comes as it is. So does a file of up to 3 MB that no small one can be made of, such as an SVG. For a larger one the answer is 404 with the code `no-preview`.
+- **A picture can come from anybody.** So reading it is the work of a process of its own, `blood-source preview`, with at most 512 MB of memory, 10 seconds of processor time, and one to four of them at once. One that ends the process has no preview, and that is remembered.
+- They are kept in `<data>/cache/previews`, up to 256 MB, and the oldest go first. Each repository has its own, so that the time of an answer tells nobody that somebody else has the same picture. They are not in a backup, and can be deleted at any time.
+
 ## The protocol
 
 At `<address of the repository>/info/lfs`, with and without `.git`, as git-lfs finds it: `objects/batch` with the transfer `basic`, `objects/verify`, and `locks`. The [description of git-lfs](https://github.com/git-lfs/git-lfs/tree/main/docs/api) says what these do. Repositories with SHA-1 and with SHA-256 work the same. Files always have SHA-256.
@@ -98,6 +107,8 @@ On 2026-12-28, with the release build, git-lfs 3.8.1 and Git 2.56, client and se
 | Clone it | 1.8 s | 37 MiB |
 | Ask for 1,000 files in one batch | 10 ms or less | 39 MiB |
 | Push 200 images of 1 MB | 2.5 s | 52 MiB |
+
+Making a small picture of a PNG, with the development build: 0.04 s and 21 MiB for 1600 × 1200, 0.33 s and 59 MiB for 4000 × 3000, 1.2 s and 166 MiB for 7000 × 5700. After that it comes from the cache.
 
 A repository with 40 images of 1 MB in 5 versions, over HTTP: a clone downloads 40 MB into `.git`, and with a committed `.lfsconfig` that has `fetchexclude = *` it is 0.2 MB. `git lfs pull --include 7.png --exclude ""` then gets one image.
 
