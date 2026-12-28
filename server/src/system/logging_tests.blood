@@ -118,7 +118,7 @@ test "cached rfc3339 timestamps match std.time.format_rfc3339 across whole and f
             -1_000_000_000,
             -500_000_000,
         ]
-        provide { bs.system.LogOutputFast(.Info, .Plain) } {
+        provide { bs.system.LogOutput(.Info, .Plain) } {
             for ns in samples {
                 ts.with { a => a.store(ns, .Relaxed) }
                 std.Log.log(.Info, "http", "tick", [.Int("n", ns)])
@@ -143,28 +143,51 @@ test "ascii fast path and unicode non-hazards preserve text cleanly" {
     assert bs.system.without_hazards("a\u{9b}b\u{202e}c") == "a\u{fffd}b\u{fffd}c"
 }
 
-test "saturated log buffer sheds info records with warning but delivers critical errors intact" {
-    provide { std.sys.Stdio.Capture } {
-        let sink = new_log_sink()
-        let write_lock = new_write_lock()
-        let at = std.time.Timestamp { ns: 1_798_000_000_000_000_000 }
-        // Simulate an active flusher blocked in stderr write so records accumulate in `sink`.
-        sink.with_mutex { mut s => s.writing = true }
-        let payload = "x".repeat(2048)
-        for i in 0..700i64 {
-            emit_to(sink, write_lock, .Json, true, at, .Info, "http", "request", [.Int("n", i), .Str("body", payload)])
+priv fn drain_pipe_text(read_fd: i32) -> str needs { LogWriter } {
+    let all = std.bytes.Bytes.new()
+    let chunk: [u8; 4096] = [0u8; 4096]
+    loop {
+        let n = LogWriter.read(read_fd, mut chunk)
+        if n <= 0 { break }
+        // slice: `0 < n <= 4096`, bounded by `chunk.len()`.
+        all.push_bytes(chunk[0..n.to_u64()])
+    }
+    all.to_str() ?? ""
+}
+
+test "paused pipe never blocks ordinary logs, counts drops, and flushes urgent errors on resume" {
+    provide { std.sys.Clock.Fixed, std.tasks.PoolTasks, LogWriter } {
+        let fds: [i32; 2] = [-1i32, -1i32]
+        assert LogWriter.pipe(mut fds, 4096) == 0
+        let (rfd, wfd) = (fds[0], fds[1])
+        let output = ""
+        scope {
+            let start_read = std.sync.Channel.new<u8>(1)
+            let reader = fork {
+                let _ = try start_read.recv()
+                drain_pipe_text(rfd)
+            }
+            provide { LogOutputToFd(wfd, .Info, .Json, 16_384, 65_536, 30) } {
+                // Pipe reader is paused with a 4 KiB pipe; 200 x 1 KiB info records (~220 KiB)
+                // must never block the caller thread and must shed excess records.
+                let payload = "x".repeat(1024)
+                for i in 0..200i64 {
+                    std.Log.log(.Info, "http", "request", [.Int("n", i), .Str("body", payload)])
+                }
+                // One-time database-stop `.Error` fits in the dedicated urgent reserve and returns
+                // within the bounded urgent timeout even while the pipe reader is still paused.
+                std.Log.log(.Error, "store", "database stopped", [.Str("reason", "disk full")])
+                // Resume the reader before graceful layer exit drains the writer thread.
+                let _ = start_read.send(1u8)
+            }
+            LogWriter.close_fd(wfd)
+            output = std.tasks.Task.join_ok(move reader)
+            std.sync.Channel.close_drain(move start_read) { move _ => () }
         }
-        // Under full pending saturation, the one-time database-stop `.Error` must still be kept.
-        emit_to(sink, write_lock, .Json, true, at, .Error, "store", "database stopped", [.Str("reason", "disk full")])
-        let (pending_len, dropped, urgent_len) = sink.with_mutex { s => (s.pending.len(), s.dropped, s.urgent.len()) }
-        assert pending_len <= MAX_PENDING_LOG
-        assert dropped > 0
-        assert urgent_len > 0
-        // Shutdown flush drains urgent, dropped notice, and pending cleanly.
-        drop_log_output(move sink, move write_lock, .Json, true)
-        let lines = std.text.lines(std.sys.Stdio.Capture.stderr_text()?)
+        LogWriter.close_fd(rfd)
+        let lines = std.text.lines(output)
         let saw_error = false
-        let saw_dropped = false
+        let dropped_total: u64 = 0
         let info_count: u64 = 0
         for line in lines {
             let c = std.json.Cursor.new(std.bytes.of_str(line))
@@ -172,60 +195,115 @@ test "saturated log buffer sheds info records with warning but delivers critical
             let lvl = c.field("level")?.as_str()?
             if lvl == "error" && msg == "database stopped" { saw_error = true }
             if lvl == "warn" && msg == "dropped log records" {
-                assert c.field("fields")?.field("count")?.as_u64()? == dropped
-                saw_dropped = true
+                dropped_total += c.field("fields")?.field("count")?.as_u64()?
             }
             if lvl == "info" { info_count += 1 }
         }
-        assert saw_error && saw_dropped
-        assert info_count + dropped == 700
-        std.sys.Stdio.Capture.clear_stderr()
+        assert saw_error
+        assert dropped_total > 0
+        assert info_count + dropped_total == 200
     }
 }
 
-test "single oversized record into empty buffer remains complete valid JSONL" {
-    provide { std.sys.Stdio.Capture } {
-        let sink = new_log_sink()
-        let write_lock = new_write_lock()
-        let at = std.time.Timestamp { ns: 1_798_000_000_000_000_000 }
-        let huge = "a".repeat(MAX_PENDING_LOG + 1024)
-        emit_to(sink, write_lock, .Json, true, at, .Info, "http", "huge", [.Str("blob", huge)])
-        drop_log_output(move sink, move write_lock, .Json, true)
-        let lines = std.text.lines(std.sys.Stdio.Capture.stderr_text()?)
-        assert lines.len() == 1
-        let c = std.json.Cursor.new(std.bytes.of_str(lines[0]))
-        assert c.field("msg")?.as_str()? == "huge"
-        assert c.field("fields")?.field("blob")?.as_str()?.len() == MAX_PENDING_LOG + 1024
-        std.sys.Stdio.Capture.clear_stderr()
-    }
-}
-
-test "heavily escaped strings respect pending cap and drop notices drain pending together" {
-    provide { std.sys.Stdio.Capture } {
-        let sink = new_log_sink()
-        let write_lock = new_write_lock()
-        let at = std.time.Timestamp { ns: 1_798_000_000_000_000_000 }
-        sink.with_mutex { mut s => s.writing = true }
-        // First record seeds pending so subsequent records must respect MAX_PENDING_LOG strictly.
-        emit_to(sink, write_lock, .Json, true, at, .Info, "http", "seed", [])
-        // Each `\u{0001}` expands 6x (`\u0001`) in JSON: 200_000 bytes -> ~1.2 MiB > MAX_PENDING_LOG.
-        let escaped = "\u{0001}".repeat(200_000)
-        emit_to(sink, write_lock, .Json, true, at, .Info, "http", "expanded", [.Str("s", escaped)])
-        let (pending_len, dropped) = sink.with_mutex { s => (s.pending.len(), s.dropped) }
-        assert pending_len <= MAX_PENDING_LOG && dropped == 1
-        // Draining the next batch must empty `pending` AND emit the dropped warning together so
-        // sustained saturation cannot starve pending logs behind repeated drop notices.
-        let batch = sink.with_mutex { mut s => take_next_batch(mut s, .Json, std.bytes.Bytes.new()) }
-        assert batch is .Some(b) && b.len() > 0
-        let (after_pending, after_dropped) = sink.with_mutex { s => (s.pending.len(), s.dropped) }
-        assert after_pending == 0 && after_dropped == 0
-        if move batch is .Some(b) {
-            let lines = std.text.lines(b.to_str() ?? "")
-            assert lines.len() == 2
-            assert lines[0].contains("\"msg\":\"seed\"")
-            assert lines[1].contains("\"msg\":\"dropped log records\"")
+test "warnings and errors reach the fd before log returns when reader is active" {
+    provide { std.sys.Clock.Fixed, LogWriter } {
+        let fds: [i32; 2] = [-1i32, -1i32]
+        assert LogWriter.pipe(mut fds, 65_536) == 0
+        let (rfd, wfd) = (fds[0], fds[1])
+        provide { LogOutputToFd(wfd, .Info, .Json, 65_536, 65_536, 200) } {
+            std.Log.log(.Error, "store", "immediate diagnostic", [.Str("kind", "urgent")])
+            // Before the layer exits (simulating an abrupt kill right after the request), the
+            // error record must already be readable from the pipe.
+            let chunk: [u8; 4096] = [0u8; 4096]
+            let n = LogWriter.read(rfd, mut chunk)
+            assert n > 0
+            // slice: `0 < n <= 4096`, bounded by `chunk.len()`.
+            let text = std.text.from_utf8_slice(chunk[0..n.to_u64()]) ?? ""
+            assert text.contains("\"msg\":\"immediate diagnostic\"")
         }
-        drop_log_output(move sink, move write_lock, .Json, true)
-        std.sys.Stdio.Capture.clear_stderr()
+        LogWriter.close_fd(wfd)
+        LogWriter.close_fd(rfd)
+    }
+}
+
+test "overflowing urgent buffer counts dropped warnings and reports them on resume" {
+    provide { std.sys.Clock.Fixed, std.tasks.PoolTasks, LogWriter } {
+        let fds: [i32; 2] = [-1i32, -1i32]
+        assert LogWriter.pipe(mut fds, 4096) == 0
+        let (rfd, wfd) = (fds[0], fds[1])
+        let output = ""
+        scope {
+            let start_read = std.sync.Channel.new<u8>(1)
+            let reader = fork {
+                let _ = try start_read.recv()
+                drain_pipe_text(rfd)
+            }
+            provide { LogOutputToFd(wfd, .Info, .Json, 4096, 4096, 20) } {
+                // Fill the 4 KiB pipe first, then overflow the 4 KiB urgent reserve with warnings.
+                let pad = "w".repeat(1024)
+                for i in 0..80i64 {
+                    std.Log.log(.Warn, "http", "warn-burst", [.Int("n", i), .Str("pad", pad)])
+                }
+                let _ = start_read.send(1u8)
+            }
+            LogWriter.close_fd(wfd)
+            output = std.tasks.Task.join_ok(move reader)
+            std.sync.Channel.close_drain(move start_read) { move _ => () }
+        }
+        LogWriter.close_fd(rfd)
+        let lines = std.text.lines(output)
+        let kept_warns: u64 = 0
+        let dropped_urgent: u64 = 0
+        for line in lines {
+            let c = std.json.Cursor.new(std.bytes.of_str(line))
+            let msg = c.field("msg")?.as_str()?
+            let lvl = c.field("level")?.as_str()?
+            if lvl == "warn" && msg == "warn-burst" { kept_warns += 1 }
+            if lvl == "error" && msg == "dropped warning or error log records" {
+                dropped_urgent += c.field("fields")?.field("count")?.as_u64()?
+            }
+        }
+        assert dropped_urgent > 0
+        assert kept_warns + dropped_urgent == 80
+    }
+}
+
+test "heavily escaped strings respect strict pending byte cap without overshoot" {
+    provide { std.sys.Clock.Fixed, std.tasks.PoolTasks, LogWriter } {
+        let fds: [i32; 2] = [-1i32, -1i32]
+        assert LogWriter.pipe(mut fds, 4096) == 0
+        let (rfd, wfd) = (fds[0], fds[1])
+        let output = ""
+        scope {
+            let start_read = std.sync.Channel.new<u8>(1)
+            let reader = fork {
+                let _ = try start_read.recv()
+                drain_pipe_text(rfd)
+            }
+            provide { LogOutputToFd(wfd, .Info, .Json, 8192, 65_536, 20) } {
+                // Fill the 4 KiB pipe so the writer blocks, then send a seed plus a heavily
+                // escaped 2000-byte string (~12 KiB in JSON > 8192 cap).
+                let pad = "p".repeat(1024)
+                for i in 0..20i64 {
+                    std.Log.log(.Info, "http", "pad", [.Int("n", i), .Str("p", pad)])
+                }
+                let escaped = "\u{0001}".repeat(2000)
+                std.Log.log(.Info, "http", "expanded", [.Str("s", escaped)])
+                let _ = start_read.send(1u8)
+            }
+            LogWriter.close_fd(wfd)
+            output = std.tasks.Task.join_ok(move reader)
+            std.sync.Channel.close_drain(move start_read) { move _ => () }
+        }
+        LogWriter.close_fd(rfd)
+        let lines = std.text.lines(output)
+        let saw_dropped = false
+        for line in lines {
+            let c = std.json.Cursor.new(std.bytes.of_str(line))
+            let msg = c.field("msg")?.as_str()?
+            assert msg != "expanded"
+            if msg == "dropped log records" { saw_dropped = true }
+        }
+        assert saw_dropped
     }
 }

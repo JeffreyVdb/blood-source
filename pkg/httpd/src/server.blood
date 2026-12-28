@@ -421,7 +421,7 @@ priv fn work(kind: WorkerKind, hub: Hub, waker: std.sys.Waker, control: std.sync
     loop {
         let c = try { worker_channel(hub, kind).recv()? } catch { std.sync.ChannelClosed {} => break }
         if kind is .ShortPrimary {
-            let _ = control.with { ctl => ctl.primary_busy.value.fetch_add(1, .Relaxed) }
+            let _ = control.with { ctl => ctl.short_dequeued.value.fetch_add(1, .Release) }
         }
         // Note: for `.ShortOverflow`, `overflow_busy` is reserved by the poller before enqueueing
         // and released here after `give_back`, so dequeuing never opens a spawn-accounting race.
@@ -441,13 +441,11 @@ priv fn work(kind: WorkerKind, hub: Hub, waker: std.sys.Waker, control: std.sync
         reclaim_scratch(mut c, next, mut scratch)
         poll = std.mem.replace(mut c.link.poll, Option<std.sys.Poller>.None)
         give_back(move c, next, hub, waker, control, config)
-        if kind is .ShortPrimary {
-            control.with { ctl =>
-                let _ = ctl.primary_done.value.fetch_add(1, .Relaxed)
-                let _ = ctl.primary_busy.value.fetch_sub(1, .Release)
-            }
-        } else if kind is .ShortOverflow {
+        if kind is .ShortOverflow {
             let _ = control.with { ctl => ctl.overflow_busy.value.fetch_sub(1, .Release) }
+            if hub.short.len() > 0 || control.with({ ctl => ctl.short_overflowed.value.load(.Acquire) != 0 }) {
+                notify_poller(waker, control)
+            }
         }
         // After giving it back, so that the poller never sees a server without work too early.
         let _ = control.with { ctl => ctl.active.value.fetch_sub(1, .AcqRel) }

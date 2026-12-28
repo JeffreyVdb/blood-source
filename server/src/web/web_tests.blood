@@ -232,47 +232,6 @@ test "readyz returns 503 while stopping and healthz stays 200" {
     }
 }
 
-priv layer GatedSite(gates: std.sync.Shared<RouteGates>): httpd.Site needs { httpd.Io } {
-    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
-        b.add(.Get, "/limited", 1)?
-        b.add(.Get, "/fail", 2)?
-    }
-    fn handle(mut call: httpd.Call) fails { httpd.Error } {
-        let id = call.route_id()
-        let .Some(slot) = accept_route_gate(gates.with({ g => gates_try_enter(g, id) }), mut call)? else { return }
-        defer { if slot is .Some(s) { gates.with { g => gates_leave(g, s) } } }
-        if id == 2 { fail httpd.Error.ClientGone }
-        call.reply_bytes(200, "application/json", HEALTHY_JSON)?
-    }
-}
-
-test "per-route max_running enforces limit, returns 503 Retry-After 1, and releases on error" {
-    let gates = std.sync.Shared.new<RouteGates>(build_gates([
-        Route { method: .Get, path: "/limited", id: 1, max_running: 2 },
-        Route { method: .Get, path: "/fail", id: 2, max_running: 1 },
-    ]))
-    defer std.sync.Shared.release(move gates)
-    // Manually hold both slots for route 1.
-    let s1 = gates.with { g => gates_try_enter(g, 1) }
-    let s2 = gates.with { g => gates_try_enter(g, 1) }
-    assert s1 is .Acquired { .. } && s2 is .Acquired { .. }
-    assert gates.with { g => gates_try_enter(g, 1) } == .Full
-    provide { httpd.Io.Memory, GatedSite(gates) } {
-        let busy = httpd.Request.get("/limited").send()?
-        assert busy.status == 503 && busy.header("Retry-After") == Option.Some("1")
-        let err = std.json.decode<ErrorReply>(busy.text())?
-        assert err.code == "busy" && err.url == API_HELP
-        // Releasing one slot allows the next request through and releases on return.
-        if s1 is .Acquired { slot } { gates.with { g => gates_leave(g, slot) } }
-        assert httpd.Request.get("/limited").send()?.status == 200
-        assert httpd.Request.get("/limited").send()?.status == 200
-        if s2 is .Acquired { slot } { gates.with { g => gates_leave(g, slot) } }
-        // A failing handler still releases its slot via defer.
-        assert httpd.Request.get("/fail").send()?.status == 0
-        assert gates.with { g => gates_try_enter(g, 2) } is .Acquired { .. }
-    }
-}
-
 priv layer PageCacheSite: httpd.Site needs { httpd.Io, bs.browse.Cache } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add(.Get, "/page", 1)?
@@ -433,81 +392,72 @@ test "readyz returns 503 when draining begins during System.status" {
     }
 }
 
-priv layer LaneGateSite(
-    gates: std.sync.Shared<RouteGates>,
-    entered: std.sync.Channel<u8>,
-    release: std.sync.Channel<u8>,
-): httpd.Site needs { httpd.Io } {
+/// Wraps `bs.browse.Cache` and counts hits specifically on rendered page keys (`page-raw/` and
+/// `page-gz/`), independent of lower-level git/listing cache hits.
+priv layer CountingPageCache(page_hits: std.sync.Shared<std.sync.Atomic<u64>>): bs.browse.Cache needs { bs.browse.Cache } {
+    fn get(key: str) -> Option<Vec<u8>> { bs.browse.Cache.get(key) }
+    fn get_shared(key: str) -> Option<std.sync.Shared<Vec<u8>>> {
+        let got = bs.browse.Cache.get_shared(key)
+        if got is .Some(_) && (key.starts_with("page-raw/") || key.starts_with("page-gz/")) {
+            let _ = page_hits.with { a => a.fetch_add(1, .Relaxed) }
+        }
+        got
+    }
+    fn put(key: str, value: [u8]) { bs.browse.Cache.put(key, value) }
+    fn put_shared(key: str, move value: std.sync.Shared<Vec<u8>>) { bs.browse.Cache.put_shared(key, move value) }
+    fn state() -> bs.browse.CacheState { bs.browse.Cache.state() }
+}
+
+priv layer RenameMidRenderSite(
+    db: bs.store.Handle,
+    ada_id: i64,
+    rename_once: std.sync.Shared<std.sync.Atomic<u32>>,
+): httpd.Site needs { httpd.Io, csqlite.Sys, bs.browse.Cache, std.sys.Clock, std.sys.Random, bs.secrets.Secrets } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
-        b.add(.Get, "/archive", 1)?
+        b.add(.Get, "/author-page", 1)?
     }
     fn handle(mut call: httpd.Call) fails { httpd.Error } {
-        let .Some(slot) = accept_route_gate(gates.with({ g => gates_try_enter(g, 1) }), mut call)? else { return }
-        defer { if slot is .Some(s) { gates.with { g => gates_leave(g, s) } } }
-        call.move_to(.Download)?
-        let _ = entered.send(1u8)
-        let _ = try release.recv()
-        call.reply_bytes(200, "application/json", HEALTHY_JSON)?
-    }
-}
-
-test "per-route max_running survives real Call.move_to lane transition" {
-    provide { std.sys.Host, std.tasks.PoolTasks, httpd.Sys, httpd.Io.Live } {
-        let gates = std.sync.Shared.new<RouteGates>(build_gates([
-            Route { method: .Get, path: "/archive", id: 1, max_running: 1 },
-        ]))
-        defer std.sync.Shared.release(move gates)
-        let entered = std.sync.Channel.new<u8>(4)
-        defer std.sync.Channel.close_drain(move entered) { move _ => () }
-        let release = std.sync.Channel.new<u8>(4)
-        defer std.sync.Channel.close_drain(move release) { move _ => () }
-        let listener = httpd.bind("127.0.0.1:0")?
-        let addr = listener.address()
-        let stopper = httpd.Stopper.new()
-        defer stopper.release()
-        let lch = std.sync.Channel.new<httpd.Listener>(1)
-        defer std.sync.Channel.close_drain(move lch) { move l => httpd.Listener.close(move l) }
-        let sch = std.sync.Channel.new<httpd.Stopper>(1)
-        defer std.sync.Channel.close_drain(move sch) { move s => s.release() }
-        send_listener(lch, move listener)
-        send_stopper(sch, stopper.share())
-        let r1 = ""
-        let r2 = ""
-        let r3 = ""
-        scope {
-            let srv = fork {
-                match try lch.recv() {
-                    .Ok(l) => match try sch.recv() {
-                        .Ok(s) => {
-                            provide { LaneGateSite(gates, entered, release) } {
-                                let _ = try httpd.serve(move l, s, httpd.Config { workers: 4, exchanges: 1, downloads: 2, costly: 1, signals: false })
-                            }
-                            s.release()
-                        },
-                        .Err(_) => httpd.Listener.close(move l),
-                    },
-                    .Err(_) => (),
-                }
-            }
-            let c1 = fork { raw_http_get(addr, "/archive") ?? "" }
-            // Wait until request 1 has completed Call.move_to(.Download) and reacquired the gate.
-            let _ = try entered.recv()
-            r2 = raw_http_get(addr, "/archive") ?? ""
-            let _ = release.send(1u8)
-            r1 = std.tasks.Task.join_ok(move c1)
-            // After request 1 finishes, the gate is released and request 3 succeeds.
-            let _ = release.send(1u8)
-            r3 = raw_http_get(addr, "/archive") ?? ""
-            stopper.stop()
-            std.tasks.Task.join_ok(move srv)
+        let packs = takes_gzip(mut call)
+        let place = bs.browse.Place { git: bs.vcs.Repository { dir: "/tmp/x" }, key: "1/k", hash: .Sha1 }
+        let repo = bs.web.page.RepoShape {
+            id: 1, owner: "ada", owner_kind: "person", name: "r", description: "", website: "", private: false, archived: false, empty: false,
+            default_branch: "main", object_format: "sha1", permission: "read", clone_http: "", clone_ssh: "", branches: 1, tags: 0, pushed_at: .None,
+            has: bs.web.page.PartsShape { issues: true, merge_requests: true, board: true },
+            open: bs.web.page.OpenShape { issues: 0, merge_requests: 0 },
         }
-        assert r1.starts_with("HTTP/1.1 200")
-        assert r2.starts_with("HTTP/1.1 503") && r2.contains("Retry-After: 1\r\n") && r2.contains("\"code\":\"busy\"")
-        assert r3.starts_with("HTTP/1.1 200")
+        provide { bs.store.Database(db), TownServices } {
+            // Lookup phase uses live account state, matching production `browse.blood`.
+            let lookup_authors = Authors.new("https://git.example")
+            let live_acc = (try lookup_authors.account("ada@example.com")).ok() ?? .None
+            let live_mapped: Option<(str, bool)> = if live_acc is .Some(a) { .Some((a.name.clone(), a.kind is .Agent)) } else { .None }
+            let lookup_key = bs.web.page.page_cache_key_from(
+                place, "home", repo, "branch/main/abc", "",
+                [AuthorSeen { email: "ada@example.com", account: live_mapped }],
+            )
+            if bs.web.page.try_reply_cached(mut call, lookup_key, packs)? { return }
+
+            // Render phase resolves attribution into `Authors` and builds the JSON body.
+            let render_authors = Authors.new("https://git.example")
+            let rendered_name = match (try render_authors.account("ada@example.com")).ok() ?? .None {
+                .Some(a) => a.name.clone(),
+                .None => "missing",
+            }
+            let snap = render_authors.snapshot()
+            let body = "{\"author\":\"$rendered_name\",\"pad\":\"${"z".repeat(1200)}\"}"
+
+            // Rename the account BETWEEN rendering and storing on the first request.
+            if rename_once.with({ a => a.swap(1, .AcqRel) }) == 0 {
+                let _ = try bs.accounts.Accounts.rename(bs.access.Operator.subject(), ada_id, "ada-renamed")
+            }
+
+            // Insertion key must derive from the rendered `snap`, not the renamed live DB state.
+            let store_key = bs.web.page.page_cache_key_from(place, "home", repo, "branch/main/abc", "", snap)
+            bs.web.page.reply_encoded_cached(mut call, .Some(store_key), packs, std.bytes.of_str(body))?
+        }
     }
 }
 
-test "page cache key derives from rendered Faces snapshot and invalidates on rename" {
+test "renaming author between rendering and storing never serves stale body or ETag" {
     provide { TestMachine } {
         let tmp = std.r#test.TempDir.with_prefix("web-faces")?
         defer { tmp.close()? }
@@ -517,28 +467,35 @@ test "page cache key derives from rendered Faces snapshot and invalidates on ren
         let ada_id = provide { bs.store.Database(db), TownServices } {
             bs.accounts.Accounts.create_person(bs.access.Operator.subject(), bs.accounts.NewPerson { name: "ada", is_admin: true, email: .Some("ada@example.com") })?.id
         }
-        provide { bs.store.Database(db), TownServices } {
-            let authors = Authors.new("https://git.example")
-            let first = authors.account("ada@example.com")?
-            assert first is .Some(a) && a.name == "ada"
-            let snap_before = authors.snapshot()
-            // Rename account after rendering.
-            let _ = bs.accounts.Accounts.rename(bs.access.Operator.subject(), ada_id, "ada-renamed")?
-            // Snapshot still hashes the rendered account (`ada`), while a fresh lookup hashes `ada-renamed`.
-            let after = Authors.new("https://git.example")
-            let second = after.account("ada@example.com")?
-            assert second is .Some(a) && a.name == "ada-renamed"
-            let snap_after = after.snapshot()
-            let place = bs.browse.Place { git: bs.vcs.Repository { dir: "/tmp/x" }, key: "1/k", hash: .Sha1 }
-            let repo = bs.web.page.RepoShape {
-                id: 1, owner: "ada", owner_kind: "person", name: "r", description: "", website: "", private: false, archived: false, empty: false,
-                default_branch: "main", object_format: "sha1", permission: "read", clone_http: "", clone_ssh: "", branches: 1, tags: 0, pushed_at: .None,
-                has: bs.web.page.PartsShape { issues: true, merge_requests: true, board: true },
-                open: bs.web.page.OpenShape { issues: 0, merge_requests: 0 },
+        let page_hits = std.sync.Shared.new_atomic<u64>(0)
+        defer std.sync.Shared.release_atomic(move page_hits)
+        let rename_once = std.sync.Shared.new_atomic<u32>(0)
+        defer std.sync.Shared.release_atomic(move rename_once)
+        provide { bs.browse.Cache.Live(1_048_576) } {
+            provide { CountingPageCache(page_hits), RenameMidRenderSite(db, ada_id, rename_once) } {
+                // Request 1 renders `ada`, renames `ada` -> `ada-renamed` mid-flight, and stores
+                // under the rendered snapshot key.
+                let r1 = httpd.Request.get("/author-page").send()?
+                assert r1.status == 200 && r1.text().contains("\"author\":\"ada\"")
+                let etag1 = r1.header("ETag") ?? ""
+                assert etag1 != "" && page_hits.with({ a => a.load(.Relaxed) }) == 0
+
+                // Request 2 must NOT hit the stale `ada` cache entry; it must render `ada-renamed`
+                // with a new ETag.
+                let r2 = httpd.Request.get("/author-page").send()?
+                assert r2.status == 200 && r2.text().contains("\"author\":\"ada-renamed\"")
+                assert !r2.text().contains("\"author\":\"ada\"")
+                let etag2 = r2.header("ETag") ?? ""
+                assert etag2 != "" && etag2 != etag1
+                assert page_hits.with({ a => a.load(.Relaxed) }) == 0
+
+                // Request 3 hits the fresh rendered page entry directly, and 304 matches `etag2`.
+                let r3 = httpd.Request.get("/author-page").send()?
+                assert r3.status == 200 && r3.text() == r2.text() && r3.header("ETag") == .Some(etag2.clone())
+                assert page_hits.with({ a => a.load(.Relaxed) }) == 1
+                let r4 = httpd.Request.get("/author-page").with_header("If-None-Match", etag2).send()?
+                assert r4.status == 304 && page_hits.with({ a => a.load(.Relaxed) }) == 2
             }
-            let k_before = bs.web.page.page_cache_key_from(place, "home", repo, "branch/main/abc", "", snap_before)
-            let k_after = bs.web.page.page_cache_key_from(place, "home", repo, "branch/main/abc", "", snap_after)
-            assert k_before != k_after
         }
     }
 }
@@ -609,82 +566,92 @@ test "cached pages never leak after private, access loss, rename, transfer, or d
         defer bs.store.Store.close(move store)
         let db = store.handle()
         let v = settle_village(db, data)?
-        let setup = Setup { data: data.clone() }
+        let setup = Setup { data: data.clone(), prebake_assets: false }
+        let page_hits = std.sync.Shared.new_atomic<u64>(0)
+        defer std.sync.Shared.release_atomic(move page_hits)
         provide {
             NoProvider, bs.vcs.Engine.Of(usual_git()), bs.vcs.Git, bs.repositories.Locks.Live, bs.pushes.Underway.Live,
             bs.browse.Cache.Live(8_388_608), bs.browse.Answers.Nowhere, Large.Live, bs.setup.Door.Live, NoVault, NoWire, NoPayloads,
-            Site(db, setup),
         } {
-            let initial = site_send(stranger(), "GET", "/api/blood-source/v1/page/bob/square", "")?
-            assert initial.status == 200
-            let commit = std.json.Cursor.new(initial.body).field("point")?.field("commit")?.as_str()?
-            let paths: Vec<str> = [
-                "/api/blood-source/v1/page/bob/square",
-                "/api/blood-source/v1/page/bob/square/src/branch/main/dir",
-                "/api/blood-source/v1/page/bob/square/src/branch/main/dir/a.txt",
-                "/api/blood-source/v1/page/bob/square/blame/branch/main/dir/a.txt",
-                "/api/blood-source/v1/page/bob/square/licence",
-                "/api/blood-source/v1/repos/bob/square/diff?head=$commit",
-            ]
-            // 1. Warm the shared page cache for stranger, Carol, and Dave, and confirm hits.
-            for p in paths {
-                assert site_send(stranger(), "GET", p, "")?.status == 200
-                assert site_send(v.town.carol, "GET", p, "")?.status == 200
-                assert site_send(v.dave, "GET", p, "")?.status == 200
-            }
-            let hits_before = bs.browse.Cache.state().hits
-            for p in paths { assert site_send(stranger(), "GET", p, "")?.status == 200 }
-            assert bs.browse.Cache.state().hits > hits_before
+            provide { CountingPageCache(page_hits), Site(db, setup) } {
+                let initial = site_send(stranger(), "GET", "/api/blood-source/v1/page/bob/square", "")?
+                assert initial.status == 200
+                let commit = std.json.Cursor.new(initial.body).field("point")?.field("commit")?.as_str()?
+                let paths: Vec<str> = [
+                    "/api/blood-source/v1/page/bob/square",
+                    "/api/blood-source/v1/page/bob/square/src/branch/main/dir",
+                    "/api/blood-source/v1/page/bob/square/src/branch/main/dir/a.txt",
+                    "/api/blood-source/v1/page/bob/square/blame/branch/main/dir/a.txt",
+                    "/api/blood-source/v1/page/bob/square/licence",
+                    "/api/blood-source/v1/repos/bob/square/diff?head=$commit",
+                ]
+                // 1. Warm the shared rendered page cache for stranger, Carol, and Dave, then assert
+                // hits specifically on rendered `page-raw/` entries (not lower-level git keys).
+                for p in paths {
+                    assert site_send(stranger(), "GET", p, "")?.status == 200
+                    assert site_send(v.town.carol, "GET", p, "")?.status == 200
+                    assert site_send(v.dave, "GET", p, "")?.status == 200
+                }
+                let hits_before = page_hits.with { a => a.load(.Relaxed) }
+                for p in paths { assert site_send(stranger(), "GET", p, "")?.status == 200 }
+                let hits_after = page_hits.with { a => a.load(.Relaxed) }
+                assert hits_after == hits_before + paths.len()
 
-            // 2. Make repository private: stranger and Carol must get 404, never cached 200.
-            assert site_send(v.town.bob, "PATCH", "/api/v1/repos/bob/square", r#"{"private":true}"#)?.status == 200
-            for p in paths {
-                assert site_send(stranger(), "GET", p, "")?.status == 404
-                assert site_send(v.town.carol, "GET", p, "")?.status == 404
-                assert site_send(v.dave, "GET", p, "")?.status == 200
-            }
+                // 2. Make repository private: stranger and Carol must get 404, never cached 200.
+                assert site_send(v.town.bob, "PATCH", "/api/v1/repos/bob/square", r#"{"private":true}"#)?.status == 200
+                for p in paths {
+                    assert site_send(stranger(), "GET", p, "")?.status == 404
+                    assert site_send(v.town.carol, "GET", p, "")?.status == 404
+                    assert site_send(v.dave, "GET", p, "")?.status == 200
+                }
 
-            // 3. Revoke collaborator Dave's access: Dave must immediately get 404.
-            assert site_send(v.town.bob, "DELETE", "/api/v1/repos/bob/square/collaborators/dave", "")?.status == 204
-            for p in paths {
-                assert site_send(v.dave, "GET", p, "")?.status == 404
-            }
+                // 3. Revoke collaborator Dave's access: Dave must immediately get 404.
+                assert site_send(v.town.bob, "DELETE", "/api/v1/repos/bob/square/collaborators/dave", "")?.status == 204
+                for p in paths {
+                    assert site_send(v.dave, "GET", p, "")?.status == 404
+                }
 
-            // 4. Rename `bob/square` -> `bob/square2`: authorized user gets 307 redirect (never
-            // cached 200), unauthorized users still get 404, and new path shows updated name.
-            assert site_send(v.town.bob, "PATCH", "/api/v1/repos/bob/square", r#"{"name":"square2"}"#)?.status == 200
-            for p in paths {
-                let moved = site_send(v.town.bob, "GET", p, "")?
-                assert moved.status == 307 && (moved.header("Location") ?? "").contains("/bob/square2")
-                assert site_send(stranger(), "GET", p, "")?.status == 404
-                assert site_send(v.dave, "GET", p, "")?.status == 404
-            }
-            let renamed = site_send(v.town.bob, "GET", "/api/blood-source/v1/page/bob/square2", "")?
-            assert renamed.status == 200 && std.json.Cursor.new(renamed.body).field("repo")?.field("name")?.as_str()? == "square2"
+                // 4. Rename `bob/square` -> `bob/square2`: authorized user gets 307 redirect (never
+                // cached 200), unauthorized users still get 404, and new path shows updated name
+                // and a new ETag.
+                let before_rename = site_send(v.town.bob, "GET", "/api/blood-source/v1/page/bob/square", "")?
+                assert before_rename.status == 200
+                let etag_before = before_rename.header("ETag") ?? ""
+                assert site_send(v.town.bob, "PATCH", "/api/v1/repos/bob/square", r#"{"name":"square2"}"#)?.status == 200
+                for p in paths {
+                    let moved = site_send(v.town.bob, "GET", p, "")?
+                    assert moved.status == 307 && (moved.header("Location") ?? "").contains("/bob/square2")
+                    assert site_send(stranger(), "GET", p, "")?.status == 404
+                    assert site_send(v.dave, "GET", p, "")?.status == 404
+                }
+                let renamed = site_send(v.town.bob, "GET", "/api/blood-source/v1/page/bob/square2", "")?
+                assert renamed.status == 200 && std.json.Cursor.new(renamed.body).field("repo")?.field("name")?.as_str()? == "square2"
+                assert (renamed.header("ETag") ?? "") != etag_before
 
-            // 5. Transfer `bob/square2` -> `acme/square2`: old owner path redirects authorized user
-            // (never cached 200) and 404s unauthorized users; new path shows `acme`.
-            assert site_send(v.town.bob, "POST", "/api/v1/repos/bob/square2/transfer", r#"{"new_owner":"acme"}"#)?.status == 202
-            let old_owner = site_send(v.town.bob, "GET", "/api/blood-source/v1/page/bob/square2", "")?
-            assert old_owner.status == 307 && (old_owner.header("Location") ?? "").contains("/acme/square2")
-            assert site_send(stranger(), "GET", "/api/blood-source/v1/page/bob/square2", "")?.status == 404
-            let transferred = site_send(v.town.bob, "GET", "/api/blood-source/v1/page/acme/square2", "")?
-            assert transferred.status == 200 && std.json.Cursor.new(transferred.body).field("repo")?.field("owner")?.as_str()? == "acme"
+                // 5. Transfer `bob/square2` -> `acme/square2`: old owner path redirects authorized
+                // user (never cached 200) and 404s unauthorized users; new path shows `acme`.
+                assert site_send(v.town.bob, "POST", "/api/v1/repos/bob/square2/transfer", r#"{"new_owner":"acme"}"#)?.status == 202
+                let old_owner = site_send(v.town.bob, "GET", "/api/blood-source/v1/page/bob/square2", "")?
+                assert old_owner.status == 307 && (old_owner.header("Location") ?? "").contains("/acme/square2")
+                assert site_send(stranger(), "GET", "/api/blood-source/v1/page/bob/square2", "")?.status == 404
+                let transferred = site_send(v.town.bob, "GET", "/api/blood-source/v1/page/acme/square2", "")?
+                assert transferred.status == 200 && std.json.Cursor.new(transferred.body).field("repo")?.field("owner")?.as_str()? == "acme"
 
-            // 6. Delete `acme/square2`: even owner and site admin must get 404, never cached 200.
-            let acme_paths: Vec<str> = [
-                "/api/blood-source/v1/page/acme/square2",
-                "/api/blood-source/v1/page/acme/square2/src/branch/main/dir",
-                "/api/blood-source/v1/page/acme/square2/src/branch/main/dir/a.txt",
-                "/api/blood-source/v1/page/acme/square2/blame/branch/main/dir/a.txt",
-                "/api/blood-source/v1/page/acme/square2/licence",
-                "/api/blood-source/v1/repos/acme/square2/diff?head=$commit",
-            ]
-            for p in acme_paths { assert site_send(v.town.bob, "GET", p, "")?.status == 200 }
-            assert site_send(v.town.bob, "DELETE", "/api/v1/repos/acme/square2", "")?.status == 204
-            for p in acme_paths {
-                assert site_send(v.town.bob, "GET", p, "")?.status == 404
-                assert site_send(v.town.ada, "GET", p, "")?.status == 404
+                // 6. Delete `acme/square2`: even owner and site admin must get 404, never cached 200.
+                let acme_paths: Vec<str> = [
+                    "/api/blood-source/v1/page/acme/square2",
+                    "/api/blood-source/v1/page/acme/square2/src/branch/main/dir",
+                    "/api/blood-source/v1/page/acme/square2/src/branch/main/dir/a.txt",
+                    "/api/blood-source/v1/page/acme/square2/blame/branch/main/dir/a.txt",
+                    "/api/blood-source/v1/page/acme/square2/licence",
+                    "/api/blood-source/v1/repos/acme/square2/diff?head=$commit",
+                ]
+                for p in acme_paths { assert site_send(v.town.bob, "GET", p, "")?.status == 200 }
+                assert site_send(v.town.bob, "DELETE", "/api/v1/repos/acme/square2", "")?.status == 204
+                for p in acme_paths {
+                    assert site_send(v.town.bob, "GET", p, "")?.status == 404
+                    assert site_send(v.town.ada, "GET", p, "")?.status == 404
+                }
             }
         }
     }

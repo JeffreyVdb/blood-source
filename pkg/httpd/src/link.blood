@@ -54,10 +54,9 @@ priv struct Control {
     priv wake_seq: std.sync.CachePadded<std.sync.Atomic<u64>>,
     /// 1 while the poller holds overflow items waiting for room in `hub.short`.
     priv short_overflowed: std.sync.CachePadded<std.sync.Atomic<u32>>,
-    /// Primary short-lane workers currently running a connection, and total completed turns.
-    priv primary_busy: std.sync.CachePadded<std.sync.Atomic<u64>>,
-    priv primary_done: std.sync.CachePadded<std.sync.Atomic<u64>>,
-    /// Overflow short-lane workers currently running a connection.
+    /// Total calls dequeued from `hub.short` (by primary workers, overflow spill, or shutdown drain).
+    priv short_dequeued: std.sync.CachePadded<std.sync.Atomic<u64>>,
+    /// Overflow short-lane workers currently running or queued a connection.
     priv overflow_busy: std.sync.CachePadded<std.sync.Atomic<u64>>,
     /// One for each place in the lanes that have places.
     priv meters: Meters,
@@ -92,8 +91,7 @@ priv fn new_control(places: u64) -> Control {
         poller_sleeping: std.sync.CachePadded { value: std.sync.Atomic.new<u32>(0) },
         wake_seq: std.sync.CachePadded { value: std.sync.Atomic.new<u64>(0) },
         short_overflowed: std.sync.CachePadded { value: std.sync.Atomic.new<u32>(0) },
-        primary_busy: std.sync.CachePadded { value: std.sync.Atomic.new<u64>(0) },
-        primary_done: std.sync.CachePadded { value: std.sync.Atomic.new<u64>(0) },
+        short_dequeued: std.sync.CachePadded { value: std.sync.Atomic.new<u64>(0) },
         overflow_busy: std.sync.CachePadded { value: std.sync.Atomic.new<u64>(0) },
         sleepers: std.sync.Channel.unbounded<std.sys.Waker>(),
     }

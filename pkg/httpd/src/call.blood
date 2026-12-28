@@ -68,10 +68,9 @@ pub linear struct Call {
     priv head_ns: Option<u64> = .None,
     /// The one empty line that may come before a request line has been skipped.
     priv skipped: bool = false,
-    /// Whom it counts for when places are given out, from [[Site.who]]. Empty until populated.
+    /// Whom it counts for when places are given out, from [[Site.who]]. Until the first request, the
+    /// address that is connected.
     priv who: str = "",
-    /// Whether `who` was computed from the current request's headers.
-    priv who_fresh: bool = false,
     /// When the poller queued it for a worker.
     priv queued_ns: u64 = 0,
     priv stage: Stage = Stage.Head,

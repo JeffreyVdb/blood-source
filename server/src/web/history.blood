@@ -10,7 +10,7 @@ priv const COMMIT: u32 = 4
 pub fn routes() -> Vec<bs.web.Route> {
     [
         // `head` and `base` are full ids. Without `base` it is what a first commit brought. `w=1` ignores blanks.
-        bs.web.Route { method: .Get, path: "/api/blood-source/v1/repos/{owner}/{repo}/diff", id: FILES, max_running: 24 },
+        bs.web.Route { method: .Get, path: "/api/blood-source/v1/repos/{owner}/{repo}/diff", id: FILES },
         // `path` is the new one, `old` the one before if that was another.
         bs.web.Route { method: .Get, path: "/api/blood-source/v1/repos/{owner}/{repo}/diff-file", id: FILE },
         // `blob` is the id of a file. `path` says its language.

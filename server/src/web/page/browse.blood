@@ -10,7 +10,7 @@ pub fn routes() -> Vec<bs.web.Route> {
     [
         bs.web.page.page_at("/{owner}/{repo}", HOME),
         bs.web.page.page_at("/{owner}/{repo}/src/{kind}/*rest", SOURCE),
-        bs.web.page.limited_page_at("/{owner}/{repo}/blame/{kind}/*rest", BLAME, 16),
+        bs.web.page.page_at("/{owner}/{repo}/blame/{kind}/*rest", BLAME),
         bs.web.page.page_at("/{owner}/{repo}/licence", LICENCE),
     ]
 }

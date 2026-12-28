@@ -15,7 +15,7 @@ pub fn routes() -> Vec<bs.web.Route> {
         bs.web.page.page_at("/{owner}/{repo}/commits/{kind}/*rest", COMMITS),
         bs.web.page.page_at("/{owner}/{repo}/graph", GRAPH),
         bs.web.page.page_at("/{owner}/{repo}/commit/{id}", COMMIT),
-        bs.web.page.limited_page_at("/{owner}/{repo}/compare/*range", COMPARE, 16),
+        bs.web.page.page_at("/{owner}/{repo}/compare/*range", COMPARE),
         bs.web.page.page_at("/{owner}/{repo}/branches", BRANCHES),
         bs.web.page.page_at("/{owner}/{repo}/tags", TAGS),
     ]

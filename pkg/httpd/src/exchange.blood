@@ -36,29 +36,19 @@ priv fn converse(mut c: Call, here: Lane, router: http.Router, config: Config) -
         match c.stage {
             .Head => if read_head(mut c, router, config) is .Some(next) { break next },
             .Body => {
-                if !gather(mut c) {
-                    refresh_who(mut c)
-                    break .Body
-                }
+                if !gather(mut c) { break .Body }
                 c.stage = .Ready
             },
             .Ready => {
-                if c.lane != here {
-                    refresh_who(mut c)
-                    break .Enter
-                }
+                if c.lane != here { break .Enter }
                 run(mut c)
                 if c.stage is .Reply && !(here is .Short) {
                     let _ = hand_out(mut c)
-                    refresh_who(mut c)
                     break .Reply
                 }
             },
             .Reply => {
-                if !hand_out(mut c) {
-                    refresh_who(mut c)
-                    break .Reply
-                }
+                if !hand_out(mut c) { break .Reply }
                 if !c.keep { break end_of(c) }
                 c.stage = .Drain
                 c.link.reading = Patience { ms: DRAIN_MS, min_bytes: std.u64.MAX }
@@ -72,15 +62,6 @@ priv fn converse(mut c: Call, here: Lane, router: http.Router, config: Config) -
                 .Some(false) => break .Close,
             },
         }
-    }
-}
-
-/// Ensures `c.who` reflects the current request before returning a connection to the poller where
-/// lane fairness or held-byte limits may inspect it.
-priv fn refresh_who(mut c: Call) needs { Site } {
-    if !c.who_fresh {
-        c.who = Site.who(c)
-        c.who_fresh = true
     }
 }
 
@@ -108,10 +89,12 @@ priv fn read_head(mut c: Call, router: http.Router, config: Config) -> Option<Ne
                     return .None
                 },
                 .Refused { status, .. } => {
+                    c.who = ""
                     refuse(mut c, status, .None)
                     return .Some(.Linger)
                 },
                 .More => if has_bare_lf(c.rest.view_range(c.at, c.rest.len())) {
+                    c.who = ""
                     refuse(mut c, 400, .None)
                     return .Some(.Linger)
                 },
@@ -127,7 +110,14 @@ priv fn read_head(mut c: Call, router: http.Router, config: Config) -> Option<Ne
         }
         let got = Io.try_recv(mut c.link, mut c.rest, 16_384) ?? Option<u64>.Some(0)
         match got {
-            .None => return .Some(if link_is_stopping(c.link) { .Close } else if c.head_ns is .None { .Idle } else { .Head }),
+            .None => {
+                if link_is_stopping(c.link) { return .Some(.Close) }
+                if c.head_ns is .None { return .Some(.Idle) }
+                // A partial new head has not identified its client yet; never credit it to an
+                // earlier client on a pooled proxy connection.
+                c.who = ""
+                return .Some(.Head)
+            },
             .Some(n) => if n == 0 { return .Some(.Close) },
         }
     }
@@ -211,7 +201,6 @@ priv fn renew_head(mut c: Call, head: http.RequestHead, move rx: std.bytes.Bytes
     c.head_ns = .None
     c.scan = 0
     c.skipped = false
-    c.who_fresh = false
     c.stage = .Body
     c.lane = .Short
     c.gather = Gather {}
@@ -273,12 +262,9 @@ priv fn begin(mut c: Call, head: http.RequestHead, end: u64, router: http.Router
         }
         c.is_pipe = policy.body_plan is .Pipe
     }
-    // Populate once per connection on its first request; subsequent requests refresh only when
-    // parking with held bytes or entering a placed lane (`refresh_who`).
-    if c.who.len() == 0 {
-        c.who = Site.who(c)
-        c.who_fresh = true
-    }
+    // Always refresh `who` for every request so keep-alive connections shared by a reverse proxy
+    // count toward the current client in idle eviction, held-byte trimming, and lane fairness.
+    c.who = Site.who(c)
 }
 
 /// Runs the handler of a request whose body was gathered.

@@ -68,6 +68,11 @@ priv fn CallQueue.pop(mut q: CallQueue) -> Option<Call> {
     taken
 }
 
+priv fn CallQueue.front_queued_ns(q: CallQueue) -> Option<u64> {
+    if q.count == 0 { return .None }
+    if q.items[q.head] is .Some(c) { .Some(c.queued_ns) } else { .None }
+}
+
 priv fn CallQueue.reset(mut q: CallQueue) {
     while (try q.items.pop_linear()) is .Ok(slot) {
         if move slot is .Some(c) { unreachable_call(move c) }
@@ -89,6 +94,18 @@ priv fn drop_call_queue(move q: CallQueue) needs { std.sys.Net, std.sys.Poll } {
     }
 }
 
+/// Power-of-two timestamp ring for `hub.short` (cap <= 1024, plus at most 32 primary workers
+/// between `recv` and `short_dequeued.fetch_add`), tracking the exact `queued_ns` of the oldest
+/// waiting request without mutating the channel.
+priv const SHORT_TIMES_CAP: u64 = 2048
+priv const SHORT_TIMES_MASK: u64 = 2047
+
+priv fn new_short_times() -> Vec<u64> {
+    let times: Vec<u64> = Vec.with_capacity(SHORT_TIMES_CAP)
+    for _ in 0..SHORT_TIMES_CAP { times.push(0u64) }
+    times
+}
+
 /// The connections that nobody works on, by the number the poller's queue knows them by.
 priv linear struct Lot {
     priv slots: Vec<Option<Parked>>,
@@ -106,12 +123,21 @@ priv linear struct Lot {
     priv spawned_exchanges: u64 = 0,
     priv spawned_downloads: u64 = 0,
     priv spawned_costly: u64 = 0,
-    priv last_primary_done: u64 = 0,
-    priv stalled_since_ns: u64 = 0,
+    priv short_times: Vec<u64>,
+    priv short_enqueued: u64 = 0,
 }
 
-/// How long all primary short-lane workers must stay busy without completing a turn before
-/// overflow short workers are spawned/woken. Fast bursts never trip this; blocking work does.
+priv fn new_lot(config: Config, soft_workers: u64) -> Lot {
+    Lot {
+        slots: Vec.new_linear<Option<Parked>>(), free: [], lanes: new_lanes(config),
+        overflow_short: new_call_queue(), soft_workers, max_overflow: std.u64.saturating_sub(config.workers, soft_workers),
+        short_times: new_short_times(),
+    }
+}
+
+/// How old the oldest queued primary short-lane request must be before overflow short workers are
+/// spawned/woken. Fast bursts drain in sub-millisecond queue wait times; blocking bursts exceed it
+/// even when primary workers keep completing short blocking calls.
 priv const OVERFLOW_STALL_NS: u64 = 5_000_000
 
 /// How often the poller looks at deadlines while it has any.
@@ -134,10 +160,7 @@ priv fn watch(mut poll: std.sys.Poller, mut port: Option<std.os.Fd>, signals: st
     if std.sys.Signals.poll_fd(signals) is .Some(fd) {
         std.sys.Poll.register_fd(mut poll, fd, std.sys.Token { raw: SIGNAL_TOKEN }, readable) ?? ()
     }
-    let lot = Lot {
-        slots: Vec.new_linear<Option<Parked>>(), free: [], lanes: new_lanes(config),
-        overflow_short: new_call_queue(), soft_workers, max_overflow: std.u64.saturating_sub(config.workers, soft_workers),
-    }
+    let lot = new_lot(config, soft_workers)
     let events: Vec<std.sys.PollEvent> = []
     let listening = false
     let accept_from: u64 = 0
@@ -161,7 +184,6 @@ priv fn watch(mut poll: std.sys.Poller, mut port: Option<std.os.Fd>, signals: st
             take_back(mut poll, mut lot, move p, stopping, now, control, config)
         }
         if !stopping {
-            refresh_stall(mut lot, hub, control, now)
             spill_stalled_short(mut lot, hub, control, now)
             flush_short_overflow(mut lot, hub, control, now)
         }
@@ -202,12 +224,19 @@ priv fn watch(mut poll: std.sys.Poller, mut port: Option<std.os.Fd>, signals: st
             if port is .Some(fd) { listening = listen_to(mut poll, fd, room) }
         }
         let short_queued = hub.short.len() + lot.overflow_short.count
-        if !stopping { refresh_stall(mut lot, hub, control, now) }
-        // Bound sleep to `OVERFLOW_STALL_NS` whenever queued short work exists and overflow
-        // workers remain available, even before primary workers have incremented `primary_busy`.
-        let waiting_stall = lot.max_overflow > 0 && short_queued > 0 && stage_of(control) == RUNNING
+        let oldest_ns: Option<u64> = if lot.max_overflow > 0 && stage_of(control) == RUNNING {
+            oldest_short_queued_ns(lot, hub, control)
+        } else {
+            .None
+        }
         let is_quiet = listening && lot.free.len() == lot.slots.len_linear() && stage_of(control) == RUNNING && short_queued == 0
-        let timeout_ns = if waiting_stall { OVERFLOW_STALL_NS } else if is_quiet { QUIET_NS } else { TICK_NS }
+        let timeout_ns = match oldest_ns {
+            .Some(ts) => {
+                let age = std.u64.saturating_sub(now, ts)
+                if age >= OVERFLOW_STALL_NS { OVERFLOW_STALL_NS } else { std.num.max<u64>(1_000_000, OVERFLOW_STALL_NS - age) }
+            },
+            .None => if is_quiet { QUIET_NS } else { TICK_NS },
+        }
         // Dekker handshake: every connection returned up to `last_seq` is already registered in
         // `poll`. Advertise sleeping BEFORE re-checking `wake_seq`; if a worker published state
         // since `last_seq` (or stopping started), harvest ready sockets non-blockingly and loop.
@@ -393,28 +422,32 @@ priv fn take_back(mut poll: std.sys.Poller, mut lot: Lot, move p: Parked, stoppi
     }
 }
 
-/// Tracks how long queued primary short-lane work has gone without any primary worker completing
-/// a turn. Starting the window as soon as work is queued avoids waiting a full `TICK_NS` if
-/// primary workers have not yet bumped `primary_busy` when the burst is queued.
-priv fn refresh_stall(mut lot: Lot, hub: Hub, control: std.sync.Shared<Control>, now: u64) {
-    if lot.max_overflow == 0 { return }
-    let done = control.with { c => c.primary_done.value.load(.Relaxed) }
-    if hub.short.len() + lot.overflow_short.count == 0 {
-        lot.last_primary_done = done
-        lot.stalled_since_ns = 0
-    } else if done != lot.last_primary_done {
-        lot.last_primary_done = done
-        lot.stalled_since_ns = now
-    } else if lot.stalled_since_ns == 0 {
-        lot.last_primary_done = done
-        lot.stalled_since_ns = now
+/// Pushes `c` into `hub.short` and records its `queued_ns` in the poller-owned timestamp ring.
+priv fn push_short_ring(mut lot: Lot, move c: Call, hub: Hub) -> Result<(), std.sync.SendError<Call>> {
+    let ts = c.queued_ns
+    let res = hub.short.try_send(move c)
+    if res.is_ok() {
+        lot.short_times[lot.short_enqueued & SHORT_TIMES_MASK] = ts
+        lot.short_enqueued += 1
     }
+    res
 }
 
-priv fn is_primary_stalled(lot: Lot, control: std.sync.Shared<Control>, now: u64) -> bool {
-    if lot.max_overflow == 0 || lot.stalled_since_ns == 0 { return false }
-    if std.u64.saturating_sub(now, lot.stalled_since_ns) < OVERFLOW_STALL_NS { return false }
-    control.with { c => c.primary_busy.value.load(.Acquire) >= lot.soft_workers }
+/// Returns the `queued_ns` of the oldest un-dequeued request waiting for a primary short worker.
+priv fn oldest_short_queued_ns(lot: Lot, hub: Hub, control: std.sync.Shared<Control>) -> Option<u64> {
+    let deq = control.with { c => c.short_dequeued.value.load(.Acquire) }
+    if deq < lot.short_enqueued && hub.short.len() > 0 {
+        return .Some(lot.short_times[deq & SHORT_TIMES_MASK])
+    }
+    lot.overflow_short.front_queued_ns()
+}
+
+/// True when overflow short workers exist and the oldest queued short request has waited at least
+/// `OVERFLOW_STALL_NS`, regardless of whether primary workers keep completing other short calls.
+priv fn is_primary_stalled(lot: Lot, hub: Hub, control: std.sync.Shared<Control>, now: u64) -> bool {
+    if lot.max_overflow == 0 { return false }
+    let .Some(oldest) = oldest_short_queued_ns(lot, hub, control) else { return false }
+    std.u64.saturating_sub(now, oldest) >= OVERFLOW_STALL_NS
 }
 
 /// Ensures enough overflow short workers are spawned for `need` concurrent overflow calls.
@@ -446,41 +479,41 @@ priv fn try_send_overflow(mut lot: Lot, move c: Call, hub: Hub, control: std.syn
     }
 }
 
-/// When primary short workers have stalled for `OVERFLOW_STALL_NS`, spills queued calls from
-/// `hub.short` into `hub.short_overflow` so blocking handlers cannot starve fast requests.
-priv fn spill_stalled_short(mut lot: Lot, hub: Hub, control: std.sync.Shared<Control>, now: u64) needs { std.sys.Net, std.sys.Poll } {
-    if !is_primary_stalled(lot, control, now) { return }
+/// When the oldest queued primary short request has waited at least `OVERFLOW_STALL_NS`, spills
+/// queued calls in FIFO order from `hub.short` into `hub.short_overflow` so blocking handlers
+/// cannot starve waiting requests even when primary workers keep turning over short blockers.
+priv fn spill_stalled_short(mut lot: Lot, hub: Hub, control: std.sync.Shared<Control>, now: u64) {
     let moved: u64 = 0
-    while moved < lot.max_overflow {
+    while moved < lot.max_overflow && is_primary_stalled(lot, hub, control, now) {
         let inflight = control.with { ctl => ctl.overflow_busy.value.load(.Acquire) }
         if inflight >= lot.max_overflow { break }
         let c = match hub.short.try_recv() {
-            .Ok(item) => item,
+            .Ok(item) => {
+                let _ = control.with { ctl => ctl.short_dequeued.value.fetch_add(1, .Release) }
+                item
+            },
             .Err(_) => break,
         }
         if try_send_overflow(mut lot, move c, hub, control) is .Some(back) {
-            match hub.short.try_send(move back) {
-                .Ok(_) => (),
-                .Err(.Full { item }) => lot.overflow_short.push_front(move item),
-                .Err(.Closed { item }) => {
-                    close_call(move item)
-                    let _ = control.with { ctl => ctl.active.value.fetch_sub(1, .AcqRel) }
-                    let _ = control.with { ctl => ctl.open.value.fetch_sub(1, .AcqRel) }
-                },
-            }
+            lot.overflow_short.push_front(move back)
+            control.with { ctl => ctl.short_overflowed.value.store(1, .Release) }
             break
         }
         moved += 1
     }
 }
 
-/// Moves queued short-lane overflow calls into `hub.short` (or `hub.short_overflow` when stalled).
+/// Moves queued short-lane overflow calls into `hub.short` (or `hub.short_overflow` when aged).
 priv fn flush_short_overflow(mut lot: Lot, hub: Hub, control: std.sync.Shared<Control>, now: u64) needs { std.sys.Net, std.sys.Poll } {
     while lot.overflow_short.count > 0 {
         let .Some(c) = lot.overflow_short.pop() else { break }
-        let rem = if is_primary_stalled(lot, control, now) { try_send_overflow(mut lot, move c, hub, control) } else { Option<Call>.Some(move c) }
+        let rem = if is_primary_stalled(lot, hub, control, now) || (lot.max_overflow > 0 && std.u64.saturating_sub(now, c.queued_ns) >= OVERFLOW_STALL_NS) {
+            try_send_overflow(mut lot, move c, hub, control)
+        } else {
+            Option<Call>.Some(move c)
+        }
         let .Some(next) = move rem else { continue }
-        match hub.short.try_send(move next) {
+        match push_short_ring(mut lot, move next, hub) {
             .Ok(_) => (),
             .Err(.Full { item }) => {
                 lot.overflow_short.push_front(move item)
@@ -505,25 +538,27 @@ priv fn hand_over(mut lot: Lot, move c: Call, lane: Lane, now: u64, hub: Hub, co
     if c.stage is .Reply { c.link.writing.spent_ns = std.u64.saturating_add(c.link.writing.spent_ns, passed) }
     let _ = control.with { ctl => ctl.active.value.fetch_add(1, .Relaxed) }
     if lane is .Short {
-        let rem = if is_primary_stalled(lot, control, now) { try_send_overflow(mut lot, move c, hub, control) } else { Option<Call>.Some(move c) }
-        let .Some(next) = move rem else { return }
         if lot.overflow_short.count > 0 {
-            lot.overflow_short.push(move next)
+            lot.overflow_short.push(move c)
             control.with { ctl => ctl.short_overflowed.value.store(1, .Release) }
-            return
+        } else {
+            match push_short_ring(mut lot, move c, hub) {
+                .Ok(_) => (),
+                .Err(.Full { item }) => {
+                    lot.overflow_short.push(move item)
+                    control.with { ctl => ctl.short_overflowed.value.store(1, .Release) }
+                },
+                .Err(.Closed { item }) => {
+                    close_call(move item)
+                    let _ = control.with { ctl => ctl.active.value.fetch_sub(1, .AcqRel) }
+                    let _ = control.with { ctl => ctl.open.value.fetch_sub(1, .AcqRel) }
+                    return
+                },
+            }
         }
-        match hub.short.try_send(move next) {
-            .Ok(_) => (),
-            .Err(.Full { item }) => {
-                lot.overflow_short.push(move item)
-                control.with { ctl => ctl.short_overflowed.value.store(1, .Release) }
-            },
-            .Err(.Closed { item }) => {
-                close_call(move item)
-                let _ = control.with { ctl => ctl.active.value.fetch_sub(1, .AcqRel) }
-                let _ = control.with { ctl => ctl.open.value.fetch_sub(1, .AcqRel) }
-            },
-        }
+        // Spill oldest queued calls first so FIFO order is preserved when overflow wakes up.
+        spill_stalled_short(mut lot, hub, control, now)
+        if lot.overflow_short.count > 0 { flush_short_overflow(mut lot, hub, control, now) }
         return
     }
     // Placed lanes are sized for the full configured lane (`<= MOST_PLACES`); release any reserved
@@ -573,7 +608,10 @@ priv fn stir(mut poll: std.sys.Poller, mut lot: Lot, slot: u64, has_left: bool, 
 /// queued items were removed from `active`.
 priv fn refuse_waiting(mut poll: std.sys.Poller, mut lot: Lot, now: u64, hub: Hub, control: std.sync.Shared<Control>, config: Config) -> u64 needs { Site, Io, std.sys.Net, std.sys.Poll } {
     let waiting = Vec.new_linear<Call>()
-    let _ = hub.short.drain(mut waiting)
+    let short_drained = hub.short.drain(mut waiting)
+    if short_drained > 0 {
+        let _ = control.with { ctl => ctl.short_dequeued.value.fetch_add(short_drained, .Release) }
+    }
     let ov_drained = hub.short_overflow.drain(mut waiting)
     if ov_drained > 0 {
         let _ = control.with { ctl => ctl.overflow_busy.value.fetch_sub(ov_drained, .Release) }

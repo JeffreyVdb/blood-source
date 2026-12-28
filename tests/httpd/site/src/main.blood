@@ -220,6 +220,11 @@ priv layer Checks: httpd.Site needs { httpd.Io, std.sys.Clock, std.sys.Stdio } {
         let _ = call.set_header("X-Content-Type-Options", "nosniff")
     }
 
+    fn who(call: httpd.Call) -> str {
+        if call.header("X-Forwarded-For") is .Some(forwarded) { return forwarded }
+        if call.peer() is .Some(p) { "${p.ip()}" } else { "" }
+    }
+
     fn finished(call: httpd.Call, done: httpd.Done) {
         let error = if done.error is .Some(e) { "$e" } else { "-" }
         std.sys.Stdio.eprintln("log ${call.method()} [${call.raw_path()}] [${call.route()}] ${done.status} ${done.sent} ${done.received} ${done.duration_ns / 1_000_000}ms $error")

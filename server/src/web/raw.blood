@@ -13,19 +13,11 @@ priv const PAGE_ARCHIVE: u32 = 6
 pub fn routes() -> Vec<bs.web.Route> {
     let all: Vec<bs.web.Route> = []
     for (place, name, id) in [("raw", "filepath", RAW), ("media", "filepath", MEDIA), ("archive", "archive", ARCHIVE)] {
-        for r in bs.web.wide_routes(.Get, "/api/v1/repos/{owner}/{repo}/$place", name, id, .None) {
-            let one = r.clone()
-            if id == ARCHIVE { one.max_running = 16 }
-            all.push(move one)
-        }
+        for r in bs.web.wide_routes(.Get, "/api/v1/repos/{owner}/{repo}/$place", name, id, .None) { all.push(r.clone()) }
     }
     all.push(bs.web.Route { method: .Get, path: "/{owner}/{repo}/raw/{kind}/*rest", id: PAGE_FILE })
     all.push(bs.web.Route { method: .Get, path: "/{owner}/{repo}/media/{kind}/*rest", id: PAGE_MEDIA })
-    for r in bs.web.wide_routes(.Get, "/{owner}/{repo}/archive", "archive", PAGE_ARCHIVE, .None) {
-        let one = r.clone()
-        one.max_running = 16
-        all.push(move one)
-    }
+    for r in bs.web.wide_routes(.Get, "/{owner}/{repo}/archive", "archive", PAGE_ARCHIVE, .None) { all.push(r.clone()) }
     all
 }
 

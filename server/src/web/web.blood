@@ -70,8 +70,6 @@ pub struct Route {
     pub id: u32,
     /// The largest body, and how it is read.
     pub policy: http.RoutePolicy = http.RoutePolicy {},
-    /// Maximum concurrent active calls for this route; `0` means unlimited.
-    pub max_running: u64 = 0,
 }
 
 /// What a handler may use. To add a service, name it here and provide its layer in [[Site]].
@@ -260,8 +258,8 @@ priv fn dispatch(mut call: httpd.Call, subject: u32, id: u32) needs { Services }
 
 priv fn add_subject(mut all: Vec<Route>, subject: u32, move routes: Vec<Route>) {
     for r in move routes {
-        let Route { method, path, id, policy, max_running } = move r
-        all.push(Route { method, path, id: subject * IDS + id, policy, max_running })
+        let Route { method, path, id, policy } = move r
+        all.push(Route { method, path, id: subject * IDS + id, policy })
     }
 }
 
@@ -278,71 +276,6 @@ priv fn answer_unknown(mut call: httpd.Call) needs { Services } fails { httpd.Er
 }
 
 priv fn is_api(path: str) -> bool { path == "/api" || path.starts_with("/api/") }
-
-/// Per-route atomic concurrency limit entry.
-@derive(Copy)
-priv struct GateRule {
-    priv route_id: u32,
-    priv limit: u64,
-}
-
-/// Lock-free per-route concurrency gates built once from `routes` at server startup.
-priv struct RouteGates {
-    priv rules: Vec<GateRule>,
-    priv running: Vec<std.sync.Atomic<u64>>,
-}
-
-@derive(Copy, Eq)
-priv enum GateOutcome {
-    Unlimited,
-    Acquired { slot: u64 },
-    Full,
-}
-
-priv fn build_gates(routes: [Route]) -> RouteGates {
-    let rules: Vec<GateRule> = []
-    for r in routes {
-        if r.max_running > 0 { rules.push(GateRule { route_id: r.id, limit: r.max_running }) }
-    }
-    RouteGates { running: Vec.zeroed_atomic_u64(rules.len()), rules }
-}
-
-priv fn gates_try_enter(g: RouteGates, route_id: u32) -> GateOutcome {
-    for i in 0..g.rules.len() {
-        let rule = g.rules[i]
-        if rule.route_id != route_id { continue }
-        loop {
-            let cur = g.running[i].load(.Acquire)
-            if cur >= rule.limit { return .Full }
-            let (_, won) = g.running[i].compare_exchange(cur, cur + 1, .AcqRel, .Acquire)
-            if won { return .Acquired { slot: i } }
-        }
-    }
-    .Unlimited
-}
-
-priv fn gates_leave(g: RouteGates, slot: u64) {
-    if slot < g.running.len() { let _ = g.running[slot].fetch_sub(1, .Release) }
-}
-
-/// Replies with 503 + `Retry-After: 1` when a route's `max_running` gate is full.
-priv fn reply_route_busy(mut call: httpd.Call) needs { httpd.Io } fails { httpd.Error } {
-    let _ = call.set_header("Retry-After", "1")
-    reply_error(mut call, 503, .Busy { with: .Requests })?
-}
-
-/// Turns a `GateOutcome` into `.Some(.Some(slot))` if acquired, `.Some(.None)` if unlimited, or
-/// `.None` after replying `503` + `Retry-After: 1` when saturated.
-priv fn accept_route_gate(outcome: GateOutcome, mut call: httpd.Call) -> Option<Option<u64>> needs { httpd.Io } fails { httpd.Error } {
-    match outcome {
-        .Unlimited => .Some(.None),
-        .Acquired { slot } => .Some(.Some(slot)),
-        .Full => {
-            reply_route_busy(mut call)?
-            .None
-        },
-    }
-}
 
 /// Fast-path for immutable embedded `/assets/*` files without building per-request service layers.
 priv fn try_reply_immutable_asset(mut call: httpd.Call, state: std.sync.Shared<SiteState>) -> bool needs { httpd.Io, bs.assets.Packed } fails { httpd.Error } {
@@ -368,7 +301,6 @@ priv struct SiteState {
     priv stop_told: std.sync.Atomic<u32>,
     priv url_told: std.sync.Atomic<u32>,
     priv prebaked: bs.assets.PrebakedTable,
-    priv gates: RouteGates,
     priv layout: bs.store.Layout,
 }
 
@@ -420,10 +352,6 @@ pub layer Site(db: bs.store.Handle, setup: Setup): httpd.Site needs {
         // Immutable embedded /assets/* served directly from pre-baked headers + Packed .rodata.
         if id == http.NO_ROUTE && try_reply_immutable_asset(mut call, state)? { return }
 
-        // Per-route concurrency limit; `defer` guarantees release across returns, errors, and lane moves.
-        let .Some(gate_slot) = accept_route_gate(state.with({ st => gates_try_enter(st.gates, id) }), mut call)? else { return }
-        defer { if gate_slot is .Some(slot) { state.with { st => gates_leave(st.gates, slot) } } }
-
         let layout = state.with { st => st.layout.clone() }
         provide {
             bs.store.Database(db), bs.store.WriterOf(db), bs.system.System.Live, bs.assets.Embedded, FrontOf(setup),
@@ -451,10 +379,7 @@ pub layer Site(db: bs.store.Handle, setup: Setup): httpd.Site needs {
         }
     }
 
-    fn begin(mut call: httpd.Call) {
-        check_forwarded_url(call, setup, state)
-        set_common_headers(mut call)
-    }
+    fn begin(mut call: httpd.Call) { set_common_headers(mut call) }
 
     fn who(call: httpd.Call) -> str {
         check_forwarded_url(call, setup, state)
@@ -493,7 +418,6 @@ priv fn new_site_state(setup: Setup) -> std.sync.Shared<SiteState> needs { bs.as
         stop_told: std.sync.Atomic.new<u32>(0),
         url_told: std.sync.Atomic.new<u32>(0),
         prebaked: if setup.prebake_assets { bs.assets.prebake_immutable() } else { bs.assets.empty_prebaked() },
-        gates: build_gates(all_routes()),
         layout: bs.store.Layout.new(setup.data),
     })
 }

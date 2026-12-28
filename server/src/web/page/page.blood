@@ -36,18 +36,13 @@ pub fn routes() -> Vec<bs.web.Route> {
 /// A page has a small id of its file, and only the address behind [[BASE]].
 priv fn add(mut all: Vec<bs.web.Route>, file: u32, move routes: Vec<bs.web.Route>) {
     for r in move routes {
-        let bs.web.Route { method, path, id, policy, max_running } = move r
-        all.push(bs.web.Route { method, path: "$BASE$path", id: file * IDS + id, policy, max_running })
+        let bs.web.Route { method, path, id, policy } = move r
+        all.push(bs.web.Route { method, path: "$BASE$path", id: file * IDS + id, policy })
     }
 }
 
 /// The page at `path`, such as `/{owner}/{repo}/branches`.
 pub fn page_at(path: str, id: u32) -> bs.web.Route { bs.web.Route { method: .Get, path: path.clone(), id } }
-
-/// As [[page_at]], with a per-route concurrency limit.
-pub fn limited_page_at(path: str, id: u32, max_running: u64) -> bs.web.Route {
-    bs.web.Route { method: .Get, path: path.clone(), id, max_running }
-}
 
 pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
     bs.web.say_for_whom(mut call)
@@ -131,7 +126,7 @@ pub fn try_reply_cached(mut call: httpd.Call, key: str, packs: bool) -> bool nee
         std.sync.Shared.release(move shared)
         return false
     }
-    let known = try bs.web.is_known(mut call, if packs { "$tag-gz" } else { tag })
+    let known = try bs.web.is_known(mut call, if is_packed { "$tag-gz" } else { tag })
     match known {
         .Ok(true) => {
             std.sync.Shared.release(move shared)
@@ -156,8 +151,8 @@ pub fn reply_encoded_cached(mut call: httpd.Call, cache_key: Option<str>, packs:
     let full = sha256_hex(body)
     // slice: 64-byte ASCII hex SHA-256 digest.
     let tag = full[0..32].clone()
-    if bs.web.is_known(mut call, if packs { "$tag-gz" } else { tag })? { return }
     let is_packed = packs && body.len() >= bs.web.PACK_FROM
+    if bs.web.is_known(mut call, if is_packed { "$tag-gz" } else { tag })? { return }
     let payload: Vec<u8> = if is_packed {
         std.compress.gzip.compress_level(body, bs.browse.PACK_LEVEL)
     } else {
@@ -210,14 +205,19 @@ pub fn page_cache_key_from(
     buf.push_byte(0)
     buf.push_str(std.json.encode(repo))
     buf.push_byte(0)
+    buf.push_u64(seen.len())
+    buf.push_byte(0)
     for item in seen {
+        buf.push_u64(item.email.len())
+        buf.push_byte(':')
         buf.push_str(item.email)
-        buf.push_byte(1)
         if item.account is .Some((name, is_agent)) {
+            buf.push_byte(if is_agent { 'A' } else { 'P' })
+            buf.push_u64(name.len())
+            buf.push_byte(':')
             buf.push_str(name)
-            buf.push_byte(if is_agent { 2u8 } else { 3u8 })
         } else {
-            buf.push_byte(4u8)
+            buf.push_byte('N')
         }
     }
     sha256_hex(buf.view_of())
