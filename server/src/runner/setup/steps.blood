@@ -233,10 +233,11 @@ pub fn check_now(n: Names) -> Found needs { Host } fails { Trouble } {
     let _ = try std.sys.Fs.remove(n.found())
     // This process joins the jobs, so that the test has their limits. What it starts inherits that.
     enter(n)?
-    let _ = call("The self-test did not end", [
+    // Whatever comes of it, what it found is in its file, or nothing is.
+    let _ = try call("The self-test did not end", [
         "nsenter", "--target=$pid", "--mount", "--ipc", "setpriv", "--reuid=${a.uid}", "--regid=${a.gid}", "--clear-groups", "--inh-caps=-all", "--ambient-caps=-all",
         "--bounding-set=-all,+setuid,+setgid", n.program(), "runner", "check", "--as-name", n.name.clone(), "--inside",
-    ], 300_000) catch { _ => "" }
+    ], 300_000)
     last_found(n) ?? fail no_answer(n)
 }
 

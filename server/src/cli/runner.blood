@@ -103,8 +103,8 @@ priv fn runner(globals: Globals, a: RunnerArguments) -> Exit needs { Machine } f
             .Fine
         },
         .Probe { task } => {
-            let t = std.json.decode<bs.runner.setup.Task>(task) catch { _ => fail Problem { what: "This is no task for a test.", next: "Use \"runner check\".", exit: .Misused } }
-            std.sys.Stdio.write_out(std.bytes.of_str(std.json.encode(bs.runner.setup.probe(t))).view_of()) catch { _ => return .Failed }
+            let t = std.json.decode<bs.runner.setup.Task>(task) catch { std.json.Bad { .. } => fail Problem { what: "This is no task for a test.", next: "Use \"runner check\".", exit: .Misused } }
+            std.sys.Stdio.write_out(std.bytes.of_str(std.json.encode(bs.runner.setup.probe(t))).view_of()) catch { std.sys.IoError { .. } => return .Failed }
             .Fine
         },
     }
