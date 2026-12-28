@@ -343,6 +343,7 @@ priv fn disable_in(who: bs.access.Subject, id: i64) -> Account needs { sql.Db, s
     look_after_hooks(who, id)?
     // Nothing merges in the name of somebody who may not come in.
     bs.merges.end_orders_of(id, who.account_id()) catch { e => fail of_work(e) }
+    bs.actions.on_account_gone(id) catch { e => fail of_work(e) }
     record("account.disabled", who.account_id(), id)?
     load(id)?
 }
@@ -382,5 +383,6 @@ priv fn delete_in(who: bs.access.Subject, id: i64) needs { sql.Db, std.sys.Clock
     if a.is_admin { keep_an_administrator()? }
     look_after_hooks(who, id)?
     bs.merges.end_orders_of(id, who.account_id()) catch { e => fail of_work(e) }
+    bs.actions.on_account_gone(id) catch { e => fail of_work(e) }
     for g in gone { record("account.deleted", who.account_id(), g)? }
 }

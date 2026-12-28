@@ -93,7 +93,7 @@ priv const MOST_CONTEXT: u64 = 255
 /// One line that everything takes: no control characters, and not too long. What is cut ends with a part of its hash, so that two
 /// long names stay two.
 priv fn one_line(t: str) -> str {
-    let clean = bs.system.without_hazards(t).trim().clone()
+    let clean = bs.system.without_hazards(t.replace("\r", " ").replace("\n", " ").replace("\t", " ")).trim().clone()
     if clean.len() <= MOST_CONTEXT { return clean }
     let sum = std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(clean)))
     "${bs.system.beginning(clean, MOST_CONTEXT - 10)} ${bs.system.beginning(sum, 8)}"

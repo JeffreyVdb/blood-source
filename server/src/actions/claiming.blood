@@ -7,7 +7,8 @@ namespace bs.actions
 priv struct Machine { id: i64, account_id: Option<i64>, repository_id: Option<i64>, is_ready: bool, takes_outside: bool, labels: str }
 
 priv fn machine_of(runner: i64) -> Machine needs { sql.Db } fails { bs.work.Failure } {
-    let found = bs.work.first<Machine>(sql"SELECT id, account_id, repository_id, (state = 'approved' AND is_paused = 0) AS is_ready, takes_outside, labels
+    let found = bs.work.first<Machine>(sql"SELECT id, account_id, repository_id, (state = 'approved' AND is_paused = 0 AND NOT EXISTS
+            (SELECT 1 FROM accounts a WHERE a.id = account_id AND (a.disabled_at IS NOT NULL OR a.deleted_at IS NOT NULL))) AS is_ready, takes_outside, labels
         FROM runners WHERE id = $runner AND deleted_at IS NULL")?
     found ?? fail bs.work.Failure.NotFound
 }

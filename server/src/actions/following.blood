@@ -6,7 +6,9 @@ pub const CONSUMER: str = "actions"
 priv const MOST_EVENTS: u64 = 100
 priv const BROKEN_MS: i64 = 10_000
 
-pub bundle Following = { sql.Db, std.sys.Clock, std.Log, bs.vcs.Engine, bs.store.Bell, bs.hooks.Payloads, Language, Sources, Site }
+/// What it takes to find out what an event starts.
+pub bundle Reading = { sql.Db, std.sys.Clock, std.Log, bs.hooks.Payloads, Language, Sources, Site }
+pub bundle Following = { Reading, bs.vcs.Engine, bs.store.Bell }
 
 /// Turns events into runs until [[bs.vcs.Engine.halt]].
 ///
@@ -70,7 +72,7 @@ priv fn follow(old: i64) -> bool needs { Following } fails { bs.work.Failure } {
 }
 
 /// Starts what one event asks for, and notes that it is done with.
-priv fn take_event(e: bs.events.Event) needs { Following } fails { bs.work.Failure } {
+priv fn take_event(e: bs.events.Event) needs { Reading } fails { bs.work.Failure } {
     let repository = e.repository_id ?? 0
     if changes_workflows(e, repository)? { refresh(repository)? }
     let all = runs_for(e, repository)?
@@ -163,7 +165,7 @@ priv fn write_known(repository: i64, commit: str, all: [Known]) needs { sql.Db, 
 // Runs
 
 /// The runs that an event starts. Reads with Git, so outside of any transaction.
-priv fn runs_for(e: bs.events.Event, repository: i64) -> Vec<NewRun> needs { Following } fails { bs.work.Failure } {
+priv fn runs_for(e: bs.events.Event, repository: i64) -> Vec<NewRun> needs { Reading } fails { bs.work.Failure } {
     // A job starts nothing with what it does. Starting by hand is no event.
     if e.account_id == .Some(bs.runners.account()) { return [] }
     if e.kind == "run.created" || e.kind == "run.changed" { return runs_after(e, repository)? }
@@ -197,7 +199,7 @@ priv fn read_at(repository: i64, commit: str, mut read: Vec<(str, Vec<Read>)>) -
 /// Whether a workflow that nobody can read shows up as a run that failed. Not for every event, or each comment would make one.
 priv fn shows_mistakes(o: Occasion) -> bool { o.event == "push" || (o.event == "pull_request" && ["opened", "reopened", "synchronize"].any({ a => a == o.action })) }
 
-priv fn runs_of(e: bs.events.Event, place: Place, o: Occasion, mut read: Vec<(str, Vec<Read>)>) -> Vec<NewRun> needs { Following } fails { bs.work.Failure } {
+priv fn runs_of(e: bs.events.Event, place: Place, o: Occasion, mut read: Vec<(str, Vec<Read>)>) -> Vec<NewRun> needs { Reading } fails { bs.work.Failure } {
     let out: Vec<NewRun> = []
     let repository = place.id
     let ref = if o.object == "" { "refs/heads/${place.default_branch}" } else { o.ref.clone() }
@@ -265,7 +267,7 @@ priv fn small(payload: str) -> str needs { Language } {
 priv struct Ended { state: str, result: Option<str>, is_outside: bool }
 
 /// The runs that other runs start. Each knows which one caused it, and the chain has an end.
-priv fn runs_after(e: bs.events.Event, repository: i64) -> Vec<NewRun> needs { Following } fails { bs.work.Failure } {
+priv fn runs_after(e: bs.events.Event, repository: i64) -> Vec<NewRun> needs { Reading } fails { bs.work.Failure } {
     // Most repositories have no such workflow, and runs change often.
     if bs.work.number(sql"SELECT count(*) FROM workflows WHERE repository_id = $repository AND gone_at IS NULL AND is_on = 1 AND instr(content, 'workflow_run') > 0")? == 0 { return [] }
     let detail = std.json.decode<Detail>(e.detail) catch { std.json.Bad { .. } => return [] }
@@ -281,11 +283,9 @@ priv fn runs_after(e: bs.events.Event, repository: i64) -> Vec<NewRun> needs { F
     let out: Vec<NewRun> = []
     for f in read_at(repository, at.commit, mut known)? {
         let .Some(w) = f.flow else { continue }
-        let .Some(t) = trigger_of(w, "workflow_run") else { continue }
-        if !t.workflows.any({ name => name == r.name || name == r.path }) { continue }
         if bs.work.number(sql"SELECT count(*) FROM workflows WHERE repository_id = $repository AND path = ${f.found.path} AND is_on = 0")? > 0 { continue }
         let branch = if r.head_ref == "" { short_ref(r.ref) } else { r.head_ref.clone() }
-        if !Language.is_wanted(w, workflow.Happened { event: "workflow_run", action: action.clone(), ref: "refs/heads/$branch" }) { continue }
+        if !Language.is_wanted(w, workflow.Happened { event: "workflow_run", action: action.clone(), ref: "refs/heads/$branch", workflow: r.name.clone() }) { continue }
         out.push(NewRun {
             repository, path: f.found.path.clone(), name: if w.name.trim() == "" { f.found.path.clone() } else { w.name.clone() }, title: r.title.clone(), content: f.found.content.clone(),
             workflow_commit: at.commit.clone(), event: "workflow_run", action: action.clone(), payload: payload_after(r, place, action, told, branch)?,
@@ -295,7 +295,7 @@ priv fn runs_after(e: bs.events.Event, repository: i64) -> Vec<NewRun> needs { F
     out
 }
 
-priv fn payload_after(r: Run, place: Place, action: str, told: ToldRun, branch: str) -> str needs { Following } fails { bs.work.Failure } {
+priv fn payload_after(r: Run, place: Place, action: str, told: ToldRun, branch: str) -> str needs { Reading } fails { bs.work.Failure } {
     let page = "${Site.url()}/${place.owner}/${place.name}/actions/runs/${r.number}"
     let run: workflow.Value = .Map([
         ("id", .Number(r.id.to_f64())), ("run_number", .Number(r.number.to_f64())), ("run_attempt", .Number(r.attempt.to_f64())), ("name", text(r.name)),

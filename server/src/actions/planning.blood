@@ -174,7 +174,11 @@ priv fn step_of(p: Picture, f: Family, w: workflow.Workflow, rows: [Row], row: R
     let made = try {
         match decide(job.condition, before, failed_before(w, rows, f.prefix, job), seen, contexts)? {
             .Skip { reason } => Move.End { job: row.id, result: .Skipped, reason },
-            .Go => Move.Expand { job: row.clone(), entries: entries_of(p, f, w, job, seen, contexts)? },
+            .Go => {
+                let entries = entries_of(p, f, w, job, seen, contexts)?
+                // `exclude` can take everything away.
+                if entries.is_empty() { Move.End { job: row.id, result: .Skipped, reason: "" } } else { Move.Expand { job: row.clone(), entries } }
+            },
         }
     } catch { m => Move.End { job: row.id, result: .Failure, reason: in_line(m) } }
     .Some(made)
@@ -187,10 +191,9 @@ priv fn wrong(line: u64, what: str) -> workflow.Mistake { workflow.Mistake { lin
 priv fn entries_of(p: Picture, f: Family, w: workflow.Workflow, job: workflow.Job, seen: Seen, contexts: Vec<(str, workflow.Value)>) -> Vec<Entry> needs { Language } fails { workflow.Mistake } {
     let base = scope_of(seen, contexts, .Success)
     let combos = Language.combinations(Language.fill_value(job.strategy.matrix, base)?)?
-    if combos.is_empty() { fail wrong(job.line, "the matrix has no entries") }
     if combos.len() > MOST_ENTRIES { fail wrong(job.line, "the matrix has more than $MOST_ENTRIES entries") }
     let has_matrix = !(job.strategy.matrix is .Null)
-    let fail_fast = Language.fill(job.strategy.fail_fast, base)?.trim() != "false"
+    let fail_fast = Language.is_yes(job.strategy.fail_fast, true, base)?
     let most = Language.fill(job.strategy.max_parallel, base)?.trim().clone()
     let max_parallel: i64 = 0
     if most != "" { max_parallel = whole(most) ?? fail wrong(job.line, "max-parallel is not a number") }
@@ -217,12 +220,12 @@ priv fn entries_of(p: Picture, f: Family, w: workflow.Workflow, job: workflow.Jo
         let name = "${f.name}${bs.system.beginning(bs.system.without_hazards(called), MOST_CONTEXT)}"
         let e = Entry {
             name, context: context_of(p.run.name, name, p.run.event), matrix: if has_matrix { Language.to_json(c.values) } else { "null" }, fail_fast, max_parallel,
-            may_fail: is_yes(Language.fill(job.continue_on_error, scope)?), timeout_ms: time_of(Language.fill(job.timeout_minutes, scope)?, job.line)?,
+            may_fail: Language.is_yes(job.continue_on_error, false, scope)?, timeout_ms: time_of(Language.fill(job.timeout_minutes, scope)?, job.line)?,
             permissions: Language.to_json(narrowed(if f.parent is .Some(c2) { value_of(c2.permissions) } else { narrowed(.Null, w.permissions) }, job.permissions)),
         }
         if job.concurrency is .Some(g) {
             e.group = group_of("j", p.run, Language.fill(g.group, scope)?)
-            e.cancels = e.group != "" && is_yes(Language.fill(g.cancel, scope)?)
+            e.cancels = e.group != "" && Language.is_yes(g.cancel, false, scope)?
         }
         if calls is .Some(file) {
             let .Some(inner) = file.flow else { fail wrong(job.line, "${job.uses}: it cannot be read") }
@@ -237,7 +240,6 @@ priv fn entries_of(p: Picture, f: Family, w: workflow.Workflow, job: workflow.Jo
     out
 }
 
-priv fn is_yes(word: str) -> bool { word.trim() == "true" }
 priv fn whole(t: str) -> Option<i64> { (try std.num.parse_i64(if t.ends_with(".0") { bs.system.beginning(t, t.len() - 2) } else { t.clone() })).ok() }
 
 /// Six hours unless it says less.
