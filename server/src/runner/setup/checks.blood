@@ -41,10 +41,10 @@ priv const TEST_PROCESSES: u64 = 40
 priv const STAND_INS: [str; 3] = ["169.254.1.1", "169.254.1.2", "10.0.2.2"]
 
 /// Sockets of services that would give the machine to whoever may talk to them.
-priv const SOCKETS: [str; 13] = [
+priv const SOCKETS: [str; 15] = [
     "/run/docker.sock", "/var/run/docker.sock", "/run/podman/podman.sock", "/run/containerd/containerd.sock", "/run/crio/crio.sock", "/run/dbus/system_bus_socket",
     "/run/systemd/private", "/run/systemd/io.systemd.Manager", "/run/libvirt/libvirt-sock", "/run/libvirt/virtqemud-sock", "/run/tailscale/tailscaled.sock", "/run/snapd.socket",
-    "/var/lib/incus/unix.socket",
+    "/var/lib/incus/unix.socket", "/run/systemd/resolve/io.systemd.Resolve", "/run/systemd/resolve/io.systemd.Resolve.Monitor",
 ]
 
 /// Where people keep what is theirs, from the text of /etc/passwd, and what of the system nobody else may read.
@@ -119,13 +119,17 @@ pub fn examine(n: Names) -> Found needs { Host, copenssl.Sys } {
     if status_line("Groups").split(" ").any({ g => g.trim() != "" && g != "${account.gid}" }) { rights.push("The account is in other groups: ${status_line("Groups")}.") }
     for c in ["CapEff", "CapPrm", "CapAmb"] { if !only_zeros(status_line(c)) { rights.push("It has capabilities of root ($c).") } }
     for words in [["sudo", "-n", "true"], ["doas", "-n", "true"]] { if does([x.clone() for x in words], 20_000) { rights.push("${words[0]} lets it be root.") } }
+    // What stops jobs when the rules are gone. Writing 0 changes nothing now.
+    for path in ["${n.group()}/cgroup.freeze", "${n.group()}/${n.jobs()}/cgroup.freeze"] { if (try write_control(path, "0")) is .Ok(_) { rights.push("It can start jobs again that were stopped ($path).") } }
     out.push(one("rights", rights, "The account has no other groups and no capabilities, and neither sudo nor doas lets it be root."))
 
     let private = private_places(text_of("/etc/passwd"), n.name)
     let seen = [p.clone() for p in private if Sys.reaches(c_text(p)) == 1]
     out.push(one("files", ["$p can be reached." for p in seen], "No home directory, no socket and no secret of the system can be reached."))
 
-    out.push(one("network", ["$h is open to it." for h in holes()], "The account reaches neither this machine nor a private address."))
+    let network = ["$h is open to it." for h in holes()]
+    if text_of("/sys/fs/cgroup/system.slice/${n.fence()}/cgroup.procs").trim() == "" { network.push("Nobody watches the rules: ${n.fence()} does not run.") }
+    out.push(one("network", network, "The account reaches neither this machine nor a private address."))
 
     let limits: Vec<str> = []
     for (file, what) in [("memory.max", "memory"), ("pids.max", "processes"), ("cpu.max", "processors")] {

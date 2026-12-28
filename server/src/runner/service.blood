@@ -268,9 +268,10 @@ priv fn look_after(
     let look_up_at = now_ms() + LOOK_UP_MS
     while true {
         if (std.sys.Signals.wait(signals, .Some(500_000_000)) ?? Option<std.sys.Signal>.None) is .Some(_) { return }
-        // The firewall of the machine may have been loaded again, which removes the rules of everybody else. Ending here makes
-        // systemd load them again. The same goes for a server that moved: the rules name its old address.
-        if group != "" && !bs.runner.setup.is_guarded(group) { fail Trouble { what: "The rules that keep jobs away from this machine are gone. Jobs are stopped until they are back" } }
+        // A unit of root watches the rules, and stops this process and all jobs when a part of them is missing. If this sees it all
+        // the same, ending here makes systemd load them again before the next start. The same goes for a server that moved: the
+        // rules name its old address.
+        if group != "" && !bs.runner.setup.is_fenced() { fail Trouble { what: "The rules that keep jobs away from this machine are gone" } }
         if group != "" && now_ms() >= look_up_at {
             look_up_at = now_ms() + LOOK_UP_MS
             if desk.away.load(.SeqCst) == 1 && bs.runner.setup.server_places(c.server).any({ p => !known.contains(p) }) { fail Trouble { what: "The server has another address now" } }

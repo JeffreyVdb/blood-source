@@ -61,7 +61,7 @@ A download makes no file executable: `chmod +x program/blood-source`. It is no r
 - Use a directory per test. Count only your own processes, files and messages. Give concurrent builds their own database.
 - Bind to port zero and ask the listener for its address. If a program needs the address first, keep the socket from [`reserve()`](../tests/ports.py) until it listens. `scripts/check format` rejects fixed loopback listeners in Python.
 - Wait for a line, a saved step, a request or an answer. Use one monotonic deadline for a hang and show the last state with [`waiting.state`](../tests/waiting.py). Keep time limits that measure the product.
-- Set the test clock for calendar boundaries. Hold work at the step you want to kill, then also kill at random. Check every acknowledged change after recovery.
+- Set the test clock for calendar boundaries. Hold work at the step you want to kill, then also kill at random. If a command counts its steps, kill it at each number until it ends by itself, as `BS_TEST_STEP` in `tests/runner_setup` does. Check every acknowledged change after recovery.
 - Run `scripts/build-helpers` before using a prebuilt helper. Repeat with another suite on two cores and a memory limit. A second try cannot turn a failure green.
 
 ## Adding a suite

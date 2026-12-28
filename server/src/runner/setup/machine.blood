@@ -87,11 +87,11 @@ pub fn read_family(os_release: str) -> Family {
 }
 
 /// A program that has to be there, with the packages that bring it: Debian, Fedora, Arch.
-priv const PROGRAMS: [(str, str, str, str); 13] = [
+priv const PROGRAMS: [(str, str, str, str); 14] = [
     ("podman", "podman", "podman", "podman"), ("nft", "nftables", "nftables", "nftables"), ("newuidmap", "uidmap", "shadow-utils", "shadow"),
     ("newgidmap", "uidmap", "shadow-utils", "shadow"), ("useradd", "passwd", "shadow-utils", "shadow"), ("mkfs.ext4", "e2fsprogs", "e2fsprogs", "e2fsprogs"),
     ("mount", "mount", "util-linux", "util-linux"), ("losetup", "mount", "util-linux", "util-linux"), ("nsenter", "util-linux", "util-linux", "util-linux"),
-    ("setpriv", "util-linux", "util-linux", "util-linux"), ("ip", "iproute2", "iproute", "iproute2"), ("git", "git", "git", "git"), ("systemctl", "systemd", "systemd", "systemd"),
+    ("setpriv", "util-linux", "util-linux", "util-linux"), ("fallocate", "util-linux", "util-linux", "util-linux"), ("ip", "iproute2", "iproute", "iproute2"), ("git", "git", "git", "git"), ("systemctl", "systemd", "systemd", "systemd"),
 ]
 
 /// The command that installs packages, or a sentence if we do not know this system.
@@ -181,11 +181,4 @@ pub fn own_addresses() -> Vec<(str, str)> needs { Sys } {
         if words.len() == 2 { out.push((words[0].clone(), words[1].clone())) }
     }
     out
-}
-
-/// Reads what setup remembered. `None` if there is nothing of ours.
-pub fn read_mark(n: Names) -> Option<Wanted> needs { std.sys.Fs } {
-    let text = std.sys.Fs.read_text(n.mark()) ?? return .None
-    // One that was cut short says all the same that it is ours. It is written with a rename, so this does not happen.
-    .Some((try std.json.decode<Wanted>(text)).ok() ?? Wanted {})
 }
