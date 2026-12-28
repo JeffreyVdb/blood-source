@@ -330,6 +330,13 @@ export class Board {
   /** What the server said with one's own changes, but without what is still in somebody's hand. */
   private settled(): readonly List[] {
     const { off } = this;
+    const columns = compose(this.page.columns, this.loaded);
+    // The columns and the unplaced cards arrive separately. A move can already be in the
+    // columns while the old list still has the card. Give it one place before replaying moves.
+    const placed = new Set<number>();
+    if (off.open && off.cards.length) {
+      for (const column of columns) for (const card of column.cards) placed.add(card.number);
+    }
     const offList: List = {
       id: OFF,
       name: t.off,
@@ -337,10 +344,10 @@ export class Board {
       done: false,
       limit: null,
       count: this.page.unplaced,
-      cards: off.open ? off.cards : [],
+      cards: off.open ? off.cards.filter((card) => !placed.has(card.number)) : [],
       more: off.cards.length < off.total,
     };
-    let lists: readonly List[] = [offList, ...compose(this.page.columns, this.loaded)];
+    let lists: readonly List[] = [offList, ...columns];
     for (const one of this.pending) {
       lists = 'move' in one ? this.place(lists, one.move) : this.sort(lists, one.order);
     }
