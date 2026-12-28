@@ -1,11 +1,13 @@
 # Install, upgrade, remove
 
-**There is no release yet.** The first one comes after an independent security review. Until then `install.sh` says so and changes nothing, and what works today is [a container built from source](#in-a-container), or [building it yourself](../CONTRIBUTING.md#set-up).
+**There is no release yet.** The first one comes after an independent security review. Until then, installing the server with `install.sh` says so and changes nothing, and what works today is [a container built from source](#in-a-container), or [building it yourself](../CONTRIBUTING.md#set-up). For the command line only or a runner, `install.sh --binary` and `install.sh --runner` can fetch the program from a running server or from `--from DIR`.
 
 | | Good for |
 |---|---|
 | [A container](#in-a-container) | Trying it out, or if you run other things in containers. Nothing but Docker or Podman is needed |
 | [The script](#with-the-script) | A Linux server with systemd. One program, two services, Git over SSH on port 22 |
+| [Command line only](#command-line-only) | Just the `blood-source` program for a user or script, without systemd or root |
+| [Runners](#runners) | A Linux machine with Podman that runs Actions jobs |
 
 Whichever you choose, the first start ends with a link that [creates the first administrator](SIGN-IN.md#the-first-administrator). Then set up [HTTPS](#https-with-a-proxy) and [backups](BACKUP.md). Keep backups as private as the server: they hold everything, also `secret-key`, which protects the secrets of webhooks and Actions.
 
@@ -272,3 +274,40 @@ journalctl -u blood-source
 ```
 
 To upgrade: `backup` and `backup verify` with the old program, stop both services, `backup` once more, replace the program and both units, start them. If the user `blood-source-worker` is not there yet, create it first with the second and third line above. The script does that by itself. For data in another directory, the unit of the server needs `ReadWritePaths=`; what the worker needs is in its unit. Keep the old program for going back.
+
+## Command line only
+
+To install only the `blood-source` program, without systemd or root:
+
+```sh
+curl -fsSLO https://git.example.com/api/blood-source/v1/runner/install.sh
+less install.sh
+bash install.sh --binary --from-server --server https://git.example.com --code CODE
+```
+
+It installs into `~/.local/bin`, or `/usr/local/bin` when run as root, or `--dir DIR`.
+
+- `--from-server` (with `--server URL` and `--code CODE` or `--code-file FILE`) downloads the program from a Blood Source server over HTTPS (or loopback HTTP; `--allow-http` allows other plain HTTP hosts) and checks its SHA-256 when the server has the same architecture.
+- `--from DIR` installs from release files on disk (`SHA256SUMS`, `SHA256SUMS.sig` and the archive), checking the signature and SHA-256.
+- `--version VERSION` chooses a release version once releases are published (there is no published signed release yet).
+- `--binary --uninstall` removes the program from that directory. Both `--binary` and `--binary --uninstall` refuse to modify `/usr/bin/blood-source` when `blood-source.service` is installed.
+
+## Runners
+
+Use `install.sh --runner` to set up a machine that runs Actions jobs. [RUNNERS.md](RUNNERS.md#setting-up) has the command, its options, updating and removal.
+
+## Updating
+
+`blood-source update` updates a standalone command-line binary or a runner:
+
+```sh
+blood-source update --check
+blood-source update
+```
+
+Options: `--check`, `--version VERSION`, `--from DIR`, `--from-server URL`, `--code CODE`, `--code-file FILE`, `--ca-file FILE`, `--runner`, `--yes`, `--force` and `--json`.
+
+- For releases (and `--from DIR`), it verifies the OpenSSH Ed25519 signature (`SHA256SUMS.sig`) and the SHA-256 before replacing anything. There is no published signed release yet.
+- For `--from-server URL`, it downloads over HTTPS (or loopback HTTP for local testing) and verifies the SHA-256.
+- It swaps the program atomically.
+- It **refuses** to overwrite a systemd-managed server (`/usr/bin/blood-source` with `blood-source.service`), because upgrading the server needs the two-backup procedure in `install.sh`. Use [Upgrade with the script](#upgrade-with-the-script) for the server.

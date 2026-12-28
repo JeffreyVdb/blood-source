@@ -14,6 +14,8 @@ scripts/setup
 
 It names each program that is missing and how to install it. It downloads the pinned Blood compiler into `~/.blood/toolchains`, fetches the packages and writes the files that are generated. Run it again whenever you like.
 
+For a command-line or runner binary without Node.js or the web interface, run `scripts/setup --no-web && scripts/build --no-web`.
+
 ## Check
 
 ```sh
@@ -22,7 +24,7 @@ scripts/check
 
 This runs what CI runs. `scripts/check --list` shows the steps, and `scripts/check lint test` runs only those two. `scripts/setup --tools` fetches the checkers for shell scripts and workflows. Without them those steps are skipped on your machine, but not in CI. [docs/CI.md](docs/CI.md) says what CI runs where, and where a new test goes.
 
-`scripts/build` makes the binary, `build/linux-x64/blood-source` or `build/linux-arm64/blood-source`. `--target` builds for the other architecture, for trying things out: CI builds and tests each architecture on a machine of its own, and so must every workflow that is added. `--dev` builds without optimisation.
+`scripts/build` makes the binary, `build/linux-x64/blood-source` or `build/linux-arm64/blood-source`. `--target` builds for the other architecture, for trying things out: CI builds and tests each architecture on a machine of its own, and so must every workflow that is added. `--dev` builds without optimisation, and `--no-web` skips building the web interface.
 
 `server/src/generated/` is not in Git. If `blood check` cannot find `bs.build_info`, run `scripts/setup`.
 

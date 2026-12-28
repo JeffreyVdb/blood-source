@@ -330,7 +330,7 @@ function Add(props: { place: Place; site: string }) {
   };
   const site = () => props.site || window.location.origin;
   const command = (code: string) =>
-    `sudo ./blood-source runner setup --server ${site()} --code ${code}`;
+    `curl -fsSLO ${site()}/api/blood-source/v1/runner/install.sh && sudo bash install.sh --runner --server ${site()} --code ${code}`;
   return (
     <>
       <Show when={code()} keyed>

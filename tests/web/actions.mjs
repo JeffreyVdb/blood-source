@@ -1065,7 +1065,7 @@ describe("the pages of Actions", { concurrency: 4 }, () => {
     const command = await page.locator(".shown-once code").textContent();
     assert.match(
       command,
-      /^sudo \.\/blood-source runner setup --server http:\S+ --code bs_code_\S+$/,
+      /^curl -fsSLO (http:\S+)\/api\/blood-source\/v1\/runner\/install\.sh && sudo bash install\.sh --runner --server \1 --code bs_code_\S+$/,
     );
     // The machines of the server are in the same list, and one of them is paused.
     const row = page
