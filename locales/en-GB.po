@@ -11687,6 +11687,71 @@ msgctxt "errors.bad-webhook-name"
 msgid "The name can have at most {most} bytes, in one line."
 msgstr ""
 
+#. {most} is a number.
+msgctxt "errors.bad-text.runner-name"
+msgid "The name of a runner has more than {most} characters, or characters that cannot be shown."
+msgstr ""
+
+#. {most} is a number.
+msgctxt "errors.too-many.secrets"
+msgid "There can be at most {most} secrets here."
+msgstr ""
+
+#. {most} is a number.
+msgctxt "errors.too-many.variables"
+msgid "There can be at most {most} variables here."
+msgstr ""
+
+#. {most} is a number.
+msgctxt "errors.too-many.waiting-runners"
+msgid "{most} machines are waiting to become runners already. Approve or refuse some first, or use a code."
+msgstr ""
+
+msgctxt "errors.name-taken.variable"
+msgid "There is already a variable of this name. Choose another one."
+msgstr ""
+
+#. {most} is a number.
+msgctxt "errors.bad-value-name"
+msgid "The name can have at most {most} letters, digits and _. It cannot begin with a digit, or with GITHUB_, GITEA_, FORGEJO_ or BLOOD_."
+msgstr ""
+
+#. {most} is a number.
+msgctxt "errors.bad-value"
+msgid "The value can have at most {most} bytes, and no NUL character."
+msgstr ""
+
+msgctxt "errors.secret-empty"
+msgid "A secret cannot be empty. Delete it instead."
+msgstr ""
+
+#. {most} is a number.
+msgctxt "errors.values-full"
+msgid "All values here can have at most {most} bytes together."
+msgstr ""
+
+#. {most} is a number.
+msgctxt "errors.bad-runner-labels"
+msgid "A runner can have at most {most} labels, each with at most 100 letters, digits and the signs . _ : / @ + and -."
+msgstr ""
+
+msgctxt "errors.bad-runner-code"
+msgid "This code is wrong, was used already, or is older than an hour."
+msgstr ""
+
+msgctxt "errors.runner-not-waiting"
+msgid "Somebody decided about this runner already."
+msgstr ""
+
+#. {most} is a number.
+msgctxt "errors.too-many.runners"
+msgid "There can be at most {most} runners here."
+msgstr ""
+
+msgctxt "errors.run-not-done"
+msgid "This run is not done yet. Cancel it first."
+msgstr ""
+
 msgctxt "errors.secret-key-unusable"
 msgid "The server cannot keep secrets, because its key for them is missing or damaged. An administrator can find the reason with blood-source doctor."
 msgstr ""

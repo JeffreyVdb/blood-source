@@ -84,6 +84,11 @@ priv fn samples() -> Vec<Code> {
         Code.BadHookUrl { most: 2048 }, .HookInternal { host: "localhost" }, .HookKind { kind: "telegram" }, .HookEvent { event: "wiki" }, .NothingToTest, .BadHookMethod,
         .BadHookContentType, .BadHookFilter, .BadHookHeader { most: 1000 }, .BadHookSecret { most: 1000 }, .BadHookName { most: 255 }, .NoSecretKey,
     ] { all.push(code.clone()) }
+    // Actions: secrets, variables and runners
+    for code in [
+        Code.BadValueName { most: 255 }, .BadValue { most: 65_536 }, .EmptySecret, .ValuesFull { most: 1_048_576 }, .BadRunnerLabels { most: 20 }, .BadRunnerCode,
+        .RunnerNotApproved, .RunnerNotWaiting, .JobOver, .RunNotDone, .NoShortRunners,
+    ] { all.push(code.clone()) }
     // Protected branches
     for code in [Code.RuleExists, .BadPattern, .BadFilePatterns, .BadChecks, .NoRolesHere, .BadRuleOrder] { all.push(code.clone()) }
     all.push(.NotEnforced { field: "require_signed_commits" })
@@ -91,11 +96,11 @@ priv fn samples() -> Vec<Code> {
     for from in [Guarded.Push, .Create, .Force, .Delete, .Files] { all.push(.BranchProtected { from }) }
     for field in [Needed.Content, .Files, .Sha] { all.push(.Missing { field }) }
     for with in [Work.Anything, .Requests, .Pushes] { all.push(.Busy { with }) }
-    for by in [Taken.Name, .Repository, .Label] { all.push(.NameTaken { by }) }
-    for what in [Text.FullName, .Description, .Location, .KeyTitle, .TokenName, .ColumnName, .LabelName, .LockReason] { all.push(.BadText { what, most: 100 }) }
+    for by in [Taken.Name, .Repository, .Label, .Variable] { all.push(.NameTaken { by }) }
+    for what in [Text.FullName, .Description, .Location, .KeyTitle, .TokenName, .ColumnName, .LabelName, .LockReason, .RunnerName] { all.push(.BadText { what, most: 100 }) }
     for field in [Text.Description, .Website, .LineComment, .Review, .Body] { all.push(.LongText { field, most: 255 }) }
     for of in [Owner.Account, .Repository] { all.push(.BadWebsite { of }) }
-    for what in [Things.Agents, .EmailAddresses, .ReviewComments, .BoardColumns, .PinnedIssues, .PinnedMergeRequests, .Labels, .Webhooks, .SshKeys] { all.push(.TooMany { what, most: 50 }) }
+    for what in [Things.Agents, .EmailAddresses, .ReviewComments, .BoardColumns, .PinnedIssues, .PinnedMergeRequests, .Labels, .Webhooks, .SshKeys, .Secrets, .Variables, .Runners, .WaitingRunners] { all.push(.TooMany { what, most: 50 }) }
     for what in [Feature.Issues, .Wiki, .MergeRequests, .Projects, .Releases, .Packages, .Actions, .Templates] { all.push(.NotYet { what }) }
     for what in [Changed.Ref, .Branch, .File, .LineComment, .Review, .Board, .Text, .MergeRequest, .MergeHead] { all.push(.Outdated { what }) }
     for what in [

@@ -317,6 +317,18 @@ pub enum Code {
     ChecksMissing { count: i64 },
     NoChecks,
     ProtectedFiles { count: i64 },
+    // Actions: secrets, variables and runners
+    BadValueName { most: u64 },
+    BadValue { most: u64 },
+    EmptySecret,
+    ValuesFull { most: u64 },
+    BadRunnerLabels { most: u64 },
+    BadRunnerCode,
+    RunnerNotApproved,
+    RunnerNotWaiting,
+    JobOver,
+    RunNotDone,
+    NoShortRunners,
 }
 
 /// The code, the facts and the sentence. A code never says more than its sentence.
@@ -657,6 +669,18 @@ pub fn Code.said(c: Code) -> Said {
         .ChecksMissing { count } => said_with("checks-missing", [("count", .Count(count))], "$count checks have not passed yet."),
         .NoChecks => said("no-checks", "Checks have to pass first, and there are none yet."),
         .ProtectedFiles { count } => said_with("protected-files", [("count", .Count(count))], "This changes $count protected files. Take those changes out first."),
+        // Actions: secrets, variables and runners
+        .BadValueName { most } => said_with("bad-value-name", [("most", .Count(most.to_i64()))], "A name can have at most $most letters, digits and _. It cannot begin with a digit, or with GITHUB_, GITEA_, FORGEJO_ or BLOOD_."),
+        .BadValue { most } => said_with("bad-value", [("most", .Count(most.to_i64()))], "A value can have at most $most bytes, and no NUL character."),
+        .EmptySecret => said("secret-empty", "A secret cannot be empty. Delete it instead."),
+        .ValuesFull { most } => said_with("values-full", [("most", .Count(most.to_i64()))], "All values here can have at most $most bytes together."),
+        .BadRunnerLabels { most } => said_with("bad-runner-labels", [("most", .Count(most.to_i64()))], "A runner can have at most $most labels, each with at most 100 letters, digits and the signs . _ : / @ + and -."),
+        .BadRunnerCode => said("bad-runner-code", "This code is wrong, was used already, or is older than an hour."),
+        .RunnerNotApproved => said("runner-not-approved", "This runner is not approved, so it gets no jobs."),
+        .RunnerNotWaiting => said("runner-not-waiting", "Somebody decided about this runner already."),
+        .JobOver => said("job-over", "This job is over."),
+        .RunNotDone => said("run-not-done", "This run is not done yet. Cancel it first."),
+        .NoShortRunners => said("no-ephemeral-runners", "Blood Source has no runners for one job only. Leave ephemeral out."),
     }
 }
 

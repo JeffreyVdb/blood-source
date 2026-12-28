@@ -1,0 +1,398 @@
+/// A stand-in for the engine of Actions, so that the addresses and `bs.runners` can be built and tested without it. The engine
+/// replaces this file whole. What it has to keep is the interface: the types, the service [[Actions]] and [[runner_gone]].
+///
+/// Reading asks the real tables. What changes something does the least that makes sense, without `needs`, `concurrency`, checks
+/// at commits or outputs, and starting a workflow is refused.
+namespace bs.actions
+
+/// A run with its present attempt, without what the workflow is and what `github.event` holds: those are large.
+@derive(sql.Row, Eq, Show)
+pub struct Run {
+    pub id: i64,
+    pub repository_id: i64,
+    pub number: i64,
+    /// Such as `.forgejo/workflows/test.yml`.
+    pub path: str,
+    pub name: str,
+    pub title: str,
+    /// Such as `push`, and what of it, such as `opened`, or ``.
+    pub event: str,
+    pub action: str,
+    pub commit_id: str,
+    pub ref: str,
+    pub head_ref: str,
+    pub actor_id: Option<i64>,
+    pub is_outside: bool,
+    pub approved_at: Option<i64>,
+    pub approved_by: Option<i64>,
+    pub attempt: i64,
+    /// `blocked`, `waiting`, `running` or `done`, and if it is done, `success`, `failure`, `cancelled` or `skipped`.
+    pub state: str,
+    pub result: Option<str>,
+    pub mistake: str,
+    pub created_at: i64,
+    pub started_at: Option<i64>,
+    pub finished_at: Option<i64>,
+}
+
+@derive(sql.Row, Eq, Show)
+pub struct Job {
+    pub id: i64,
+    pub run_id: i64,
+    pub repository_id: i64,
+    pub owner_id: i64,
+    pub attempt: i64,
+    pub key: str,
+    pub name: str,
+    /// JSON arrays of words.
+    pub needs: str,
+    pub labels: str,
+    /// As those of a run.
+    pub state: str,
+    pub result: Option<str>,
+    pub reason: str,
+    pub runner_id: Option<i64>,
+    pub runner_name: Option<str>,
+    /// Of its run.
+    pub commit_id: str,
+    pub ref: str,
+    pub ready_at: Option<i64>,
+    pub created_at: i64,
+    pub started_at: Option<i64>,
+    pub finished_at: Option<i64>,
+}
+
+@derive(sql.Row, Eq, Show)
+pub struct Step {
+    pub number: i64,
+    pub name: str,
+    /// `waiting`, `running` or `done`.
+    pub state: str,
+    pub result: Option<str>,
+    pub started_at: Option<i64>,
+    pub finished_at: Option<i64>,
+}
+
+@derive(sql.Row, Eq, Show)
+pub struct Workflow {
+    pub id: i64,
+    pub path: str,
+    pub name: str,
+    pub mistake: str,
+    pub is_on: bool,
+    pub gone_at: Option<i64>,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+/// Which runs or jobs a list has. A state is one of the four, or a result.
+@derive(Eq, Show)
+pub struct Filter {
+    pub states: Vec<str> = [],
+    pub event: Option<str> = .None,
+    /// A full name such as `refs/heads/main`.
+    pub ref: Option<str> = .None,
+    pub commit: Option<str> = .None,
+    pub number: Option<i64> = .None,
+    /// The name of an account.
+    pub actor: Option<str> = .None,
+    /// The file of a workflow, with or without its directory.
+    pub workflow: Option<str> = .None,
+    pub is_oldest_first: bool = false,
+}
+
+/// What is run again.
+@derive(Copy, Eq, Show)
+pub enum Again { All, Failed, Job(i64) }
+
+/// A job that a runner got. `token` is there once, so this has no `Show`.
+pub struct Claimed {
+    pub job: Job,
+    pub run: Run,
+    /// The token of the job.
+    pub token: str,
+    /// The text of the workflow, what `github.event` holds, the matrix and `permissions`, the last three in JSON.
+    pub content: str,
+    pub payload: str,
+    pub matrix: str,
+    pub permissions: str,
+    /// Its place in the matrix.
+    pub entry: i64,
+    /// What the jobs before it gave, in JSON: `{"build": {"result": "success", "outputs": {}}}`.
+    pub needs: str,
+    pub timeout_ms: i64,
+}
+
+/// What a runner says of a step. Each time all of it, so that it can be said twice.
+@derive(Eq, Show)
+pub struct StepReport {
+    pub number: i64,
+    pub name: str,
+    pub state: str,
+    pub result: Option<str> = .None,
+    pub started_at: Option<i64> = .None,
+    pub finished_at: Option<i64> = .None,
+}
+
+@derive(Eq, Show)
+pub struct Finish {
+    pub result: str,
+    /// A JSON object of texts.
+    pub outputs: str = "{}",
+    pub steps: Vec<StepReport> = [],
+    /// How many lines the runner sent.
+    pub lines: i64 = 0,
+}
+
+pub service Actions {
+    /// The newest first. `home` is a repository, everything of an account, or all of the server.
+    fn runs(who: bs.access.Subject, home: bs.runners.Home, filter: Filter, page: bs.db.Page) -> bs.db.Listed<Run> fails { bs.work.Failure };
+    fn run(who: bs.access.Subject, repository: i64, id: i64) -> Run fails { bs.work.Failure };
+    /// What `github.event` holds, in JSON.
+    fn payload(who: bs.access.Subject, repository: i64, run: i64) -> str fails { bs.work.Failure };
+    fn jobs(who: bs.access.Subject, home: bs.runners.Home, filter: Filter, page: bs.db.Page) -> bs.db.Listed<Job> fails { bs.work.Failure };
+    /// The jobs of one attempt, the last one if it is not said.
+    fn jobs_of(who: bs.access.Subject, repository: i64, run: i64, attempt: Option<i64>, filter: Filter, page: bs.db.Page) -> bs.db.Listed<Job> fails { bs.work.Failure };
+    fn job(who: bs.access.Subject, repository: i64, id: i64) -> Job fails { bs.work.Failure };
+    fn steps(who: bs.access.Subject, repository: i64, job: i64) -> Vec<Step> fails { bs.work.Failure };
+    /// Those of the default branch, and those that were there.
+    fn workflows(who: bs.access.Subject, repository: i64) -> Vec<Workflow> fails { bs.work.Failure };
+    /// `file` is `test.yml` or the whole path.
+    fn workflow(who: bs.access.Subject, repository: i64, file: str) -> Workflow fails { bs.work.Failure };
+    fn turn(who: bs.access.Subject, repository: i64, file: str, is_on: bool) fails { bs.work.Failure };
+    /// `workflow_dispatch`. `inputs` is a JSON object. Asked for with the token of a job, the run is caused by that job.
+    fn dispatch(who: bs.access.Subject, repository: i64, file: str, ref: str, inputs: str) -> Run fails { bs.work.Failure };
+    /// Lets a run of somebody without write access begin. `commit` is what was shown to whoever approves, if they said so.
+    fn approve(who: bs.access.Subject, repository: i64, run: i64, commit: Option<str>) -> Run fails { bs.work.Failure };
+    fn cancel(who: bs.access.Subject, repository: i64, run: i64) -> Run fails { bs.work.Failure };
+    fn rerun(who: bs.access.Subject, repository: i64, run: i64, what: Again) -> Run fails { bs.work.Failure };
+    /// Only one that is done.
+    fn delete(who: bs.access.Subject, repository: i64, run: i64) fails { bs.work.Failure };
+
+    // For runners. Whether the runner may, or whose token it was, is asked before: bs.web.runner does it.
+
+    /// A job for the approved runner `r`, which has room for `free` more. Waits up to `wait_ms`. The same `claim` gets the same job.
+    fn claim(r: bs.runners.Runner, claim: str, free: i64, wait_ms: i64) -> Option<Claimed> fails { bs.work.Failure };
+    /// The four fail with `Conflict(JobOver)` if the job is not running any more.
+    fn start(job: i64) fails { bs.work.Failure };
+    fn report(job: i64, steps: Vec<StepReport>) fails { bs.work.Failure };
+    /// Whether the job is to end.
+    fn beat(job: i64) -> bool fails { bs.work.Failure };
+    fn finish(job: i64, end: Finish) fails { bs.work.Failure };
+}
+
+/// Ends the jobs of a runner that was removed. Called in the transaction that removes it.
+pub fn runner_gone(runner: i64) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let _ = bs.work.run(sql"UPDATE jobs SET state = 'done', result = 'failure', reason = 'lost', finished_at = ${bs.db.now()} WHERE runner_id = $runner AND state = 'running'")?
+}
+
+pub layer Actions.Stub: Actions needs { sql.Db, std.sys.Clock, bs.secrets.Secrets } {
+    fn runs(who: bs.access.Subject, home: bs.runners.Home, filter: Filter, page: bs.db.Page) -> bs.db.Listed<Run> fails { bs.work.Failure } {
+        let state = in_state("r", filter)
+        let wanted = sql"${reach(who, home)?} AND ${fits(filter)} AND $state"
+        let total = bs.work.number(sql"SELECT count(*) FROM runs r WHERE $wanted")?
+        bs.db.Listed { items: bs.work.all<Run>(sql"${select_runs()} WHERE $wanted ORDER BY r.id DESC LIMIT ${page.size()} OFFSET ${page.offset()}")?, total }
+    }
+    fn run(who: bs.access.Subject, repository: i64, id: i64) -> Run fails { bs.work.Failure } { one_run(who, repository, id, .ReadActions)? }
+    fn payload(who: bs.access.Subject, repository: i64, run: i64) -> str fails { bs.work.Failure } {
+        let r = one_run(who, repository, run, .ReadActions)?
+        sql"SELECT payload FROM runs WHERE id = ${r.id}".scalar<str>() catch { e => fail bs.work.Failure.Database(e) }
+    }
+    fn jobs(who: bs.access.Subject, home: bs.runners.Home, filter: Filter, page: bs.db.Page) -> bs.db.Listed<Job> fails { bs.work.Failure } {
+        list_jobs(sql"${reach(who, home)?} AND j.attempt = r.attempt", filter, page)?
+    }
+    fn jobs_of(who: bs.access.Subject, repository: i64, run: i64, attempt: Option<i64>, filter: Filter, page: bs.db.Page) -> bs.db.Listed<Job> fails { bs.work.Failure } {
+        let r = one_run(who, repository, run, .ReadActions)?
+        let which = attempt ?? r.attempt
+        if which < 1 || which > r.attempt { fail bs.work.Failure.NotFound }
+        list_jobs(sql"r.id = ${r.id} AND j.attempt = $which", Filter { is_oldest_first: true, ..filter.clone() }, page)?
+    }
+    fn job(who: bs.access.Subject, repository: i64, id: i64) -> Job fails { bs.work.Failure } { one_job(who, repository, id)? }
+    fn steps(who: bs.access.Subject, repository: i64, job: i64) -> Vec<Step> fails { bs.work.Failure } {
+        let j = one_job(who, repository, job)?
+        bs.work.all<Step>(sql"SELECT number, name, state, result, started_at, finished_at FROM steps WHERE job_id = ${j.id} ORDER BY number")?
+    }
+    fn workflows(who: bs.access.Subject, repository: i64) -> Vec<Workflow> fails { bs.work.Failure } {
+        let _ = bs.work.allowed(who, repository, .ReadActions)?
+        bs.work.all<Workflow>(sql"${select_workflows()} WHERE w.repository_id = $repository ORDER BY w.path")?
+    }
+    fn workflow(who: bs.access.Subject, repository: i64, file: str) -> Workflow fails { bs.work.Failure } {
+        let _ = bs.work.allowed(who, repository, .ReadActions)?
+        find_workflow(repository, file)?
+    }
+    fn turn(who: bs.access.Subject, repository: i64, file: str, is_on: bool) fails { bs.work.Failure } {
+        let _ = bs.work.allowed(who, repository, .WriteActions)?
+        let _ = bs.work.run(sql"UPDATE workflows SET is_on = $is_on, updated_at = ${bs.db.now()} WHERE id = ${find_workflow(repository, file)?.id}")?
+    }
+    fn dispatch(who: bs.access.Subject, repository: i64, file: str, _ref: str, _inputs: str) -> Run fails { bs.work.Failure } {
+        let _ = bs.work.allowed(who, repository, .WriteActions)?
+        let _ = find_workflow(repository, file)?
+        fail bs.work.Failure.Bad(.NotYet { what: .Actions })
+    }
+    fn approve(who: bs.access.Subject, repository: i64, run: i64, commit: Option<str>) -> Run fails { bs.work.Failure } {
+        let r = one_run(who, repository, run, .ApproveRuns)?
+        if commit is .Some(id) && id != r.commit_id { fail bs.work.Failure.Conflict(.Outdated { what: .MergeHead }) }
+        let _ = bs.work.run(sql"UPDATE runs SET approved_at = ${bs.db.now()}, approved_by = ${who.account_id()}, state = 'waiting' WHERE id = ${r.id} AND state = 'blocked'")?
+        let _ = bs.work.run(sql"UPDATE jobs SET state = 'waiting', ready_at = ${bs.db.now()} WHERE run_id = ${r.id} AND state = 'blocked' AND needs = '[]'")?
+        one_run(who, repository, run, .ReadActions)?
+    }
+    fn cancel(who: bs.access.Subject, repository: i64, run: i64) -> Run fails { bs.work.Failure } {
+        let r = one_run(who, repository, run, .WriteActions)?
+        let now = bs.db.now()
+        let _ = bs.work.run(sql"UPDATE jobs SET cancel_at = $now WHERE run_id = ${r.id} AND state = 'running'")?
+        let _ = bs.work.run(sql"UPDATE jobs SET state = 'done', result = 'cancelled', finished_at = $now WHERE run_id = ${r.id} AND state IN ('blocked', 'waiting')")?
+        settle(r.id)?
+        one_run(who, repository, run, .ReadActions)?
+    }
+    fn rerun(who: bs.access.Subject, repository: i64, run: i64, what: Again) -> Run fails { bs.work.Failure } {
+        if what is .Job(id) { let _ = one_job(who, repository, id)? }
+        let _ = one_run(who, repository, run, .WriteActions)?
+        fail bs.work.Failure.Bad(.NotYet { what: .Actions })
+    }
+    fn delete(who: bs.access.Subject, repository: i64, run: i64) fails { bs.work.Failure } {
+        let r = one_run(who, repository, run, .WriteActions)?
+        if r.state != "done" { fail bs.work.Failure.Conflict(.RunNotDone) }
+        let _ = bs.work.run(sql"DELETE FROM runs WHERE id = ${r.id}")?
+    }
+
+    fn claim(r: bs.runners.Runner, claim: str, free: i64, _wait_ms: i64) -> Option<Claimed> fails { bs.work.Failure } {
+        bs.work.write({ tx => provide { sql.InTx(tx) } { claim_in(r, claim, free)? } })?
+    }
+    fn start(job: i64) fails { bs.work.Failure } { touch(job, sql"started_at = COALESCE(started_at, ${bs.db.now()})")? }
+    fn report(job: i64, steps: Vec<StepReport>) fails { bs.work.Failure } {
+        bs.work.write({ tx => provide { sql.InTx(tx) } {
+            touch(job, sql"attempt = attempt")?
+            keep_steps(job, steps)?
+        } })?
+    }
+    fn beat(job: i64) -> bool fails { bs.work.Failure } {
+        touch(job, sql"attempt = attempt")?
+        bs.work.number(sql"SELECT cancel_at IS NOT NULL FROM jobs WHERE id = $job")? == 1
+    }
+    fn finish(job: i64, end: Finish) fails { bs.work.Failure } {
+        bs.work.write({ tx => provide { sql.InTx(tx) } {
+            keep_steps(job, end.steps)?
+            touch(job, sql"state = 'done', result = ${end.result}, outputs = ${end.outputs}, finished_at = ${bs.db.now()}")?
+            settle(bs.work.number(sql"SELECT run_id FROM jobs WHERE id = $job")?)?
+        } })?
+    }
+}
+
+priv fn select_runs() -> sql.Query {
+    sql"SELECT r.id, r.repository_id, r.number, r.path, r.name, r.title, r.event, r.action, r.commit_id, r.ref, r.head_ref, r.actor_id, r.is_outside, r.approved_at,
+        r.approved_by, r.attempt, r.state, r.result, r.mistake, r.created_at, r.started_at, r.finished_at FROM runs r"
+}
+
+priv fn select_jobs() -> sql.Query {
+    sql"SELECT j.id, j.run_id, j.repository_id, j.owner_id, j.attempt, j.key, j.name, j.needs, j.labels, j.state, j.result, j.reason, j.runner_id,
+        (SELECT n.name FROM runners n WHERE n.id = j.runner_id) AS runner_name, r.commit_id, r.ref, j.ready_at, r.created_at, j.started_at, j.finished_at
+        FROM jobs j JOIN runs r ON r.id = j.run_id"
+}
+
+priv fn select_workflows() -> sql.Query { sql"SELECT w.id, w.path, w.name, w.mistake, w.is_on, w.gone_at, w.created_at, w.updated_at FROM workflows w" }
+
+/// The condition for what `who` may see of `home`.
+priv fn reach(who: bs.access.Subject, home: bs.runners.Home) -> sql.Query needs { sql.Db } fails { bs.work.Failure } {
+    match home {
+        .Repository(id) => {
+            let _ = bs.work.allowed(who, id, .ReadActions)?
+            sql"r.repository_id = $id"
+        },
+        .Account(id) => {
+            bs.values.require_owner(who, id)?
+            sql"r.repository_id IN (SELECT o.id FROM repositories o WHERE o.owner_id = $id AND o.deleted_at IS NULL)"
+        },
+        .Server => {
+            bs.work.require(bs.access.decide(who, .AdminSite, .Site))?
+            sql"r.repository_id IN (SELECT o.id FROM repositories o WHERE o.deleted_at IS NULL)"
+        },
+    }
+}
+
+priv fn fits(f: Filter) -> sql.Query {
+    sql"(${f.event} IS NULL OR r.event = ${f.event}) AND (${f.ref} IS NULL OR r.ref = ${f.ref}) AND (${f.commit} IS NULL OR r.commit_id = ${f.commit})
+        AND (${f.number} IS NULL OR r.number = ${f.number}) AND (${f.workflow} IS NULL OR r.path = ${f.workflow} OR r.path LIKE '%/' || ${f.workflow})
+        AND (${f.actor} IS NULL OR r.actor_id = (SELECT a.id FROM accounts a WHERE a.name_key = lower(${f.actor}) AND a.deleted_at IS NULL))"
+}
+
+priv fn in_state(table: str, f: Filter) -> sql.Query {
+    if f.states.is_empty() { return sql"1 = 1" }
+    let all = std.json.encode(f.states)
+    let of = sql.ident(table)
+    sql"($of.state IN (SELECT value FROM json_each($all)) OR $of.result IN (SELECT value FROM json_each($all)))"
+}
+
+priv fn list_jobs(which: sql.Query, filter: Filter, page: bs.db.Page) -> bs.db.Listed<Job> needs { sql.Db } fails { bs.work.Failure } {
+    let state = in_state("j", filter)
+    let wanted = sql"$which AND $state"
+    let total = bs.work.number(sql"SELECT count(*) FROM jobs j JOIN runs r ON r.id = j.run_id WHERE $wanted")?
+    let order = if filter.is_oldest_first { sql"j.id" } else { sql"j.id DESC" }
+    bs.db.Listed { items: bs.work.all<Job>(sql"${select_jobs()} WHERE $wanted ORDER BY $order LIMIT ${page.size()} OFFSET ${page.offset()}")?, total }
+}
+
+priv fn one_run(who: bs.access.Subject, repository: i64, id: i64, action: bs.access.Action) -> Run needs { sql.Db } fails { bs.work.Failure } {
+    let _ = bs.work.allowed(who, repository, action)?
+    bs.work.first<Run>(sql"${select_runs()} WHERE r.id = $id AND r.repository_id = $repository")? ?? fail bs.work.Failure.NotFound
+}
+
+priv fn one_job(who: bs.access.Subject, repository: i64, id: i64) -> Job needs { sql.Db } fails { bs.work.Failure } {
+    let _ = bs.work.allowed(who, repository, .ReadActions)?
+    bs.work.first<Job>(sql"${select_jobs()} WHERE j.id = $id AND j.repository_id = $repository")? ?? fail bs.work.Failure.NotFound
+}
+
+priv fn find_workflow(repository: i64, file: str) -> Workflow needs { sql.Db } fails { bs.work.Failure } {
+    bs.work.first<Workflow>(sql"${select_workflows()} WHERE w.repository_id = $repository AND (w.path = $file OR w.path IN ('.forgejo/workflows/' || $file,
+        '.gitea/workflows/' || $file, '.github/workflows/' || $file)) ORDER BY w.path LIMIT 1")? ?? fail bs.work.Failure.NotFound
+}
+
+/// Changes a job that is running.
+priv fn touch(job: i64, change: sql.Query) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let changed = bs.work.run(sql"UPDATE jobs SET beat_at = ${bs.db.now()}, $change WHERE id = $job AND state = 'running'")?
+    if changed == 0 { fail bs.work.Failure.Conflict(.JobOver) }
+}
+
+priv fn keep_steps(job: i64, steps: Vec<StepReport>) needs { sql.Db } fails { bs.work.Failure } {
+    for s in steps {
+        let _ = bs.work.run(sql"INSERT INTO steps (job_id, number, name, state, result, started_at, finished_at)
+            VALUES ($job, ${s.number}, ${s.name}, ${s.state}, ${s.result}, ${s.started_at}, ${s.finished_at})
+            ON CONFLICT (job_id, number) DO UPDATE SET name = excluded.name, state = excluded.state, result = excluded.result, started_at = excluded.started_at,
+                finished_at = excluded.finished_at")?
+    }
+}
+
+/// Ends a run whose jobs are all done.
+priv fn settle(run: i64) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let _ = bs.work.run(sql"UPDATE runs SET state = 'done', finished_at = ${bs.db.now()},
+        result = COALESCE((SELECT j.result FROM jobs j WHERE j.run_id = $run AND j.result IN ('failure', 'cancelled') ORDER BY j.result DESC LIMIT 1), 'success')
+        WHERE id = $run AND state <> 'done' AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.run_id = $run AND j.state <> 'done')")?
+}
+
+@derive(sql.Row)
+priv struct Rest { content: str, payload: str, matrix: str, permissions: str, entry: i64, timeout_ms: i64 }
+
+priv fn claim_in(r: bs.runners.Runner, claim: str, free: i64) -> Option<Claimed> needs { sql.Db, std.sys.Clock, bs.secrets.Secrets } fails { bs.work.Failure } {
+    let now = bs.db.now()
+    let mine = bs.work.ids(sql"SELECT id FROM jobs WHERE claim = $claim AND runner_id = ${r.id} AND state = 'running'")?
+    if mine.is_empty() {
+        if free < 1 || r.is_paused { return .None }
+        mine = bs.work.ids(sql"SELECT j.id FROM jobs j JOIN runs n ON n.id = j.run_id JOIN repositories o ON o.id = j.repository_id
+            WHERE j.state = 'waiting' AND o.has_actions = 1 AND o.deleted_at IS NULL AND (n.is_outside = 0 OR ${r.takes_outside})
+                AND (${r.repository_id} IS NULL OR j.repository_id = ${r.repository_id}) AND (${r.account_id} IS NULL OR j.owner_id = ${r.account_id})
+                AND NOT EXISTS (SELECT 1 FROM json_each(j.labels) l WHERE l.value NOT IN (SELECT value FROM json_each(${r.labels})))
+            ORDER BY j.ready_at, j.id LIMIT 1")?
+    }
+    let .Some(id) = mine.get_view(0) else { return .None }
+    // The secret is not kept, so asking again gives another one, and the one that was lost on the way is worth nothing.
+    let token = "${bs.identify.JOB_PREFIX}${bs.secrets.new_text()}"
+    let _ = bs.work.run(sql"UPDATE jobs SET state = 'running', claim = $claim, runner_id = ${r.id}, token_hash = ${bs.secrets.stored(token)}, claimed_at = $now, beat_at = $now
+        WHERE id = $id")?
+    let job = bs.work.first<Job>(sql"${select_jobs()} WHERE j.id = $id")? ?? fail bs.work.Failure.NotFound
+    let _ = bs.work.run(sql"UPDATE runs SET state = 'running', started_at = COALESCE(started_at, $now) WHERE id = ${job.run_id}")?
+    let run = bs.work.first<Run>(sql"${select_runs()} WHERE r.id = ${job.run_id}")? ?? fail bs.work.Failure.NotFound
+    let rest = bs.work.first<Rest>(sql"SELECT r.content, r.payload, j.matrix, j.permissions, j.entry, j.timeout_ms FROM jobs j JOIN runs r ON r.id = j.run_id WHERE j.id = $id")?
+        ?? fail bs.work.Failure.NotFound
+    .Some(Claimed {
+        job, run, token, content: rest.content.clone(), payload: rest.payload.clone(), matrix: rest.matrix.clone(), permissions: rest.permissions.clone(),
+        entry: rest.entry, needs: "{}", timeout_ms: rest.timeout_ms,
+    })
+}

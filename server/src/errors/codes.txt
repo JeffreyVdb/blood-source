@@ -65,6 +65,8 @@ bad-return-address {} The address to return to has to be a path on this server.
 bad-reviewer {} There is no such account, or it cannot read this repository.
 bad-role {} The role can be owner, writer or reader.
 bad-rule-order {} The order has to name rules of this repository, each once.
+bad-runner-code {} This code is wrong, was used already, or is older than an hour.
+bad-runner-labels {"most":20} A runner can have at most 20 labels, each with at most 100 letters, digits and the signs . _ : / @ + and -.
 bad-scope {} The token needs at least one scope, and only scopes that exist.
 bad-setup-code {} This is not the setup code. The log of the server has it, and every start of the server makes a new one.
 bad-sign-in {} This sign-in is no longer valid. Start again.
@@ -76,9 +78,12 @@ bad-text {"what":"full-name","most":100} The full name has more than 100 charact
 bad-text {"what":"label-name","most":100} The name of a label has more than 100 characters, or characters that cannot be shown.
 bad-text {"what":"location","most":100} The location has more than 100 characters, or characters that cannot be shown.
 bad-text {"what":"lock-reason","most":100} The reason for locking has more than 100 characters, or characters that cannot be shown.
+bad-text {"what":"runner-name","most":100} The name of a runner has more than 100 characters, or characters that cannot be shown.
 bad-text {"what":"title","most":100} The title has more than 100 characters, or characters that cannot be shown.
 bad-text {"what":"token-name","most":100} The name of a token has more than 100 characters, or characters that cannot be shown.
 bad-update-style {} The usual way to update can be merge or rebase.
+bad-value {"most":65536} A value can have at most 65536 bytes, and no NUL character.
+bad-value-name {"most":255} A name can have at most 255 letters, digits and _. It cannot begin with a digit, or with GITHUB_, GITEA_, FORGEJO_ or BLOOD_.
 bad-verdict {} A review can be a comment, an approval or a request for changes.
 bad-visibility {} The visibility can be public or private.
 bad-webhook-content-type {} The content type of a webhook is json or form.
@@ -136,6 +141,7 @@ head-unreadable {} Whoever opened the merge request may not read its branch any 
 higher-role {} The account has a higher role in this organisation already. Remove it from that team first.
 identity-taken {} This identity belongs to another account.
 invitation-for-email {} This invitation is for one email address. Sign in through the identity provider with that address.
+job-over {} This job is over.
 key-damaged {} The key is damaged. Copy the whole line of the .pub file again.
 key-format {} This is not a public key. Paste the one line of a .pub file.
 key-taken {} This key is already in use. A key can belong to one account only.
@@ -172,6 +178,7 @@ name-reserved {} This name is reserved. Choose another one.
 name-taken {"by":"label"} There is already a label of this name. Choose another one.
 name-taken {"by":"name"} This name is taken. Choose another one.
 name-taken {"by":"repository"} There is already a repository of this name. Choose another one.
+name-taken {"by":"variable"} There is already a variable of this name. Choose another one. Choose another one.
 name-too-long {"most":39} The name is longer than 39 characters.
 needs-invitation {} There is no account for this sign-in. You need an invitation to create one.
 new-branch-exists {} The new branch exists already. Choose another name, or set force_overwrite_new_branch.
@@ -180,6 +187,7 @@ no-annotated-tag {} This is no annotated tag. A tag without a message of its own
 no-base-branch {} There is no such branch to merge into.
 no-checks {} Checks have to pass first, and there are none yet.
 no-common-history {} The two commits have no common history.
+no-ephemeral-runners {} Blood Source has no runners for one job only. Leave ephemeral out.
 no-head-branch {} There is no such branch to merge.
 no-labels {} There are no labels yet. Leave issue_labels out.
 no-licence-templates {} Blood Source has no templates for licences and .gitignore files. Leave them out and add the files afterwards.
@@ -289,7 +297,11 @@ review-without-verdict {} Only a submitted review that approves or asks for chan
 reviews-open {} Somebody who was asked for a review has not given one yet.
 rule-exists {} There is a rule for this name or pattern already. Change that one.
 rule-not-enforced {"field":"require_signed_commits"} Blood Source cannot enforce require_signed_commits yet, so nothing was saved. Switch it off or leave it out.
+run-not-done {} This run is not done yet. Cancel it first.
+runner-not-approved {} This runner is not approved, so it gets no jobs.
+runner-not-waiting {} Somebody decided about this runner already.
 same-branches {} A merge request needs two different branches.
+secret-empty {} A secret cannot be empty. Delete it instead.
 secret-key-unusable {} The server cannot keep secrets, because its key for them is missing or damaged. An administrator can find the reason with blood-source doctor.
 server-failed {} The server could not do this. Its log says why.
 server-mistake {} The server made a mistake.
@@ -333,7 +345,11 @@ too-many {"what":"labels","most":50} There can be at most 50 labels.
 too-many {"what":"pinned-issues","most":50} There can be at most 50 pinned issues.
 too-many {"what":"pinned-merge-requests","most":50} There can be at most 50 pinned merge requests.
 too-many {"what":"review-comments","most":50} There can be at most 50 comments in one request.
+too-many {"what":"runners","most":50} There can be at most 50 runners in one place.
+too-many {"what":"secrets","most":50} There can be at most 50 secrets in one place.
 too-many {"what":"ssh-keys","most":50} There can be at most 50 SSH keys.
+too-many {"what":"variables","most":50} There can be at most 50 variables in one place.
+too-many {"what":"waiting-runners","most":50} There can be at most 50 machines that wait to become runners.
 too-many {"what":"webhooks","most":50} There can be at most 50 webhooks in one place.
 too-many-attempts {"seconds":7} Too many failed attempts. Try again in 7 seconds.
 too-many-checks {"most":1000} One commit can have at most 1000 different contexts.
@@ -341,6 +357,7 @@ too-many-files {} At most 50 files can be asked for at once.
 took-too-long {} This took too long. Ask for less at once, or try again.
 update-method-off {} Updating by rebase is not allowed here, so it cannot be offered first.
 usual-method-off {} The way to merge that is offered first has to be one that is allowed.
+values-full {"most":1048576} All values here can have at most 1048576 bytes together.
 webhook-event-unknown {"event":"wiki"} Blood Source has no event wiki, so nothing was saved. Leave it out.
 webhook-internal {"host":"localhost"} localhost leads to an internal address, and webhooks may not go there. An administrator can allow it with webhooks.allowed_hosts.
 webhook-kind-unknown {"kind":"telegram"} Blood Source has no webhooks of the type telegram. It has forgejo, gitea and gogs.
