@@ -160,7 +160,12 @@ pub fn import_apply(file: str, data: str, work: Option<str>) -> Applied needs { 
             || (r.wiki && git_files(old, paths, "${r.name}.wiki", r.format, { _ => () })? != r.wiki_git) { fail cannot_send() }
         send_note(fd, "publish")?
         let done = reply(fd, false)?
-        if done == "copied" { result.copied += 1 } else { result.problems.push("${r.name}: $done") }
+        if done == "copied" || done.starts_with("copied ") {
+            result.copied += 1
+            for oid in done.split(" ") {
+                if oid != "copied" { result.losses.push("${r.name}: recorded commit $oid was absent.") }
+            }
+        } else { result.problems.push("${r.name}: $done") }
     }
     std.sys.Net.send(fd, bs.link.encode(.InputEnd, [])) catch { _ => fail cannot_send() }
     let _ = reply(fd, true)?

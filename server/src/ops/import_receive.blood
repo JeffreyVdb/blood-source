@@ -86,13 +86,14 @@ pub fn receive_import(s: bs.link.Stream, l: bs.store.Layout) needs { Receiver, s
             acknowledge(s, "A large file did not match its SHA-256 or size. Left unchanged.")?
             continue
         }
-        let refs = finish_git(repo.within(1800000), git, r.branch, hash, r.keep) catch {
+        let absent: Vec<str> = []
+        let refs = finish_git(repo.within(1800000), git, r.branch, hash, r.keep, mut absent) catch {
             bs.link.NotNow { message } => { acknowledge(s, message)?; continue },
             _ => { acknowledge(s, "Could not verify Git objects, refs or commits. Left unchanged.")?; continue },
         }
         let wiki_refs = ""
         if pages is .Some(w) && other is .Some(incoming) {
-            wiki_refs = finish_git(w.within(1800000), incoming, r.wiki_branch, hash, []) catch {
+            wiki_refs = finish_git(w.within(1800000), incoming, r.wiki_branch, hash, [], mut absent) catch {
                 _ => { acknowledge(s, "Could not verify the wiki. Left unchanged.")?; continue },
             }
         }
@@ -105,7 +106,7 @@ pub fn receive_import(s: bs.link.Stream, l: bs.store.Layout) needs { Receiver, s
         } })
         if saved is .None { acknowledge(s, "Cannot publish. Check the owner, name and available space.")?; continue }
         applied = true
-        acknowledge(s, "copied")?
+        acknowledge(s, if absent.is_empty() { "copied" } else { "copied ${std.text.join(absent, " ")}" })?
     }
 }
 

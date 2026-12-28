@@ -92,6 +92,7 @@ priv fn import_command(globals: Globals, args: ImportArguments) -> Exit needs { 
 impl Answer for bs.ops.Applied {
     fn words(a: Self) -> str {
         let out = "Source ${a.source}. Copied ${a.copied}, already imported ${a.unchanged}, left out ${a.skipped}."
+        for loss in a.losses { out.push("\nLeft out  $loss") }
         for problem in a.problems { out.push("\n$problem") }
         out
     }

@@ -95,7 +95,7 @@ priv struct OldPerson { id: i64, name: str, kind: i64, created: i64, updated: i6
 @derive(sql.Row)
 priv struct OldProject {
     id: i64, owner: str, name: str, format: str, hidden: bool, owner_id: i64, created: i64, updated: i64, archived_at: i64,
-    branch: str, description: str, archived: bool, template: bool, fork: i64,
+    branch: str, description: str, archived: bool, bad_archive: bool, template: bool, fork: i64,
 }
 
 priv fn inventory(root: i32, paths: OldPaths, mut plan: ImportPlan) needs { sql.Db, Disk } fails { sql.Error } {
@@ -136,7 +136,8 @@ priv fn inventory(root: i32, paths: OldPaths, mut plan: ImportPlan) needs { sql.
         CASE WHEN typeof(r.owner_id)='integer' THEN r.owner_id ELSE 0 END AS owner_id,
         CASE WHEN typeof(r.created_unix)='integer' THEN r.created_unix ELSE 0 END AS created,
         CASE WHEN typeof(r.updated_unix)='integer' THEN r.updated_unix ELSE 0 END AS updated,
-        CASE WHEN typeof(r.archived_unix)='integer' THEN r.archived_unix ELSE 0 END AS archived_at,
+        CASE WHEN typeof(r.archived_unix)='integer' THEN r.archived_unix ELSE -1 END AS archived_at,
+        CASE WHEN typeof(r.is_archived)='integer' AND r.is_archived IN (0,1) THEN 0 ELSE 1 END AS bad_archive,
         CASE WHEN typeof(r.default_branch)='text' AND length(cast(r.default_branch AS blob))<=1024 THEN r.default_branch ELSE '' END AS branch,
         CASE WHEN typeof(r.description)='text' AND length(cast(r.description AS blob))<=2000 THEN r.description ELSE '' END AS description,
         CASE WHEN typeof(r.is_archived)='integer' AND r.is_archived=0 THEN 0 ELSE 1 END AS archived,
@@ -158,6 +159,8 @@ priv fn inventory(root: i32, paths: OldPaths, mut plan: ImportPlan) needs { sql.
         if p.id <= 0 || (try bs.names.check_account(p.owner)).is_err() || (try bs.names.check_repository(p.name)).is_err() || p.format == "?" {
             repo.private = true
             repo.decision = "Review the owner, name or object format"
+        } else if p.bad_archive || !valid_dates(repo) {
+            repo.decision = "Check the archive flag and repository dates"
         } else {
             let path = "${paths.repositories}/${bs.names.key(name)}"
             let bytes = Disk.import_tree(root, "$path.git")

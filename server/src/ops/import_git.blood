@@ -90,7 +90,7 @@ priv fn receive_git(s: bs.link.Stream, l: bs.store.Layout, repo: bs.vcs.Reposito
     incoming
 }
 
-priv fn finish_git(repo: bs.vcs.Repository, git: IncomingGit, branch: str, hash: bs.vcs.HashKind, keep: Vec<OldTip>) -> str needs {
+priv fn finish_git(repo: bs.vcs.Repository, git: IncomingGit, branch: str, hash: bs.vcs.HashKind, keep: Vec<OldTip>, mut absent: Vec<str>) -> str needs {
     Receiver,
 } fails { bs.link.NotNow, bs.vcs.Error, std.sys.IoError, std.Malformed } {
     if git.head.trim() != "ref: refs/heads/$branch" { fail bad_input() }
@@ -128,14 +128,17 @@ priv fn finish_git(repo: bs.vcs.Repository, git: IncomingGit, branch: str, hash:
         bs.vcs.import_index(repo, pack, most)?
     }
     let seen: std.Set<str> = std.Set.new()
-    let commits = ""
+    let commits: Vec<str> = []
     for tip in keep {
         if !oid_for(tip.oid, hash) { fail bad_input() }
-        if !seen.insert(tip.oid.clone()) { continue }
-        commits.push("${tip.oid}\n")
-        let part = "refs/blood-source/import/${tip.oid}"
-        import_parents(repo.dir, part)?
-        write_file("${repo.dir}/$part", "${tip.oid}\n")?
+        if seen.insert(tip.oid.clone()) { commits.push(tip.oid.clone()) }
     }
-    bs.vcs.import_check(repo, commits)?
+    let found = bs.vcs.recorded_commits(repo, commits)?
+    for oid in commits {
+        if !found.contains(oid) { absent.push(oid.clone()); continue }
+        let part = "refs/blood-source/import/$oid"
+        import_parents(repo.dir, part)?
+        write_file("${repo.dir}/$part", "$oid\n")?
+    }
+    bs.vcs.import_check(repo)?
 }

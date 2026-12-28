@@ -37,13 +37,22 @@ pub fn abandon_imports(l: bs.store.Layout) needs { sql.Db, std.sys.Fs } fails { 
     for row in bs.db.all<Key>(sql"SELECT storage_key FROM import_staging")? { give_back(l, row.storage_key)? }
 }
 
+priv fn valid_dates(r: OldRepository) -> bool {
+    r.created > 0 && r.created <= 253402300799 && r.updated > 0 && r.updated <= 253402300799
+        && r.archived_at >= 0 && r.archived_at <= 253402300799 && (!r.archived || r.archived_at > 0)
+}
+
 priv fn prepare_repository(source: str, r: OldRepository, digest: str) -> str needs { sql.Db } fails { bs.accounts.Problem } {
     if r.id <= 0 || r.owner <= 0 || !r.selected || !bs.store.is_sha256(r.git) || bs.vcs.hash_named(r.format) is .None
         || bs.vcs.RefName.branch(r.branch) is .None || (try bs.names.check_repository(r.target)).is_err()
         || r.wiki != (r.wiki_git != "") || (r.wiki && (bs.vcs.RefName.branch(r.wiki_branch) is .None || !bs.store.is_sha256(r.wiki_git)))
         || (!r.private && (!r.allowed_public || r.fork != 0)) || r.files.len() > 10000 || r.keep.len() > 10000
-        || r.created < 1 || r.created > 253402300799 || (try bs.accounts.check_text(.Description, r.description, 2000)).is_err() {
+        || !valid_dates(r) || (try bs.accounts.check_text(.Description, r.description, 2000)).is_err() {
         return "Invalid repository details. Left unchanged."
+    }
+    let .Some(hash) = bs.vcs.hash_named(r.format) else { return "Invalid object format. Left unchanged." }
+    for tip in r.keep {
+        if !oid_for(tip.oid, hash) { return "Invalid recorded commit id. Left unchanged." }
     }
     let total: u64 = 0
     for f in r.files {

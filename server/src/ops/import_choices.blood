@@ -46,6 +46,7 @@ pub struct Applied {
     pub copied: u64 = 0,
     pub unchanged: u64 = 0,
     pub skipped: u64 = 0,
+    pub losses: Vec<str> = [],
     pub problems: Vec<str> = [],
 }
 
