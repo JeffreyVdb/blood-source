@@ -61,7 +61,9 @@ test "packing that was cut short leaves everything as it was, and does not hold 
             let _ = VersionControl.create(repo.dir, branch("main"), .Sha1)?
             let last: Option<ObjectId> = .None
             for i in 0u64..3 {
-                last = .Some(commit_on(repo, last, 0, "$i", [write_file(path("f$i"), "$i")])?)
+                // The loose object to pack must itself exceed the limit, even with one packing thread.
+                let text = if i == 2 { "x".repeat(8 * MIB) } else { "$i" }
+                last = .Some(commit_on(repo, last, 0, "$i", [write_file(path("f$i"), text)])?)
                 VersionControl.change_refs(repo, [point(branch("main"), .Any, last)], "")?
                 if i == 1 { let _ = repack(repo, false, 0)? }
             }
