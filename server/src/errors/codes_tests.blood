@@ -87,7 +87,7 @@ priv fn samples() -> Vec<Code> {
     // Actions: secrets, variables and runners
     for code in [
         Code.BadValueName { most: 255 }, .BadValue { most: 65_536 }, .EmptySecret, .ValuesFull { most: 1_048_576 }, .BadRunnerLabels { most: 20 }, .BadRunnerCode,
-        .RunnerNotApproved, .RunnerNotWaiting, .RunNotDone, .RunDone, .JobDone, .RunNotWaiting, .RunOtherCommit, .NoWorkflow, .BadJobReport, .NoShortRunners,
+        .RunnerNotApproved, .RunnerNotWaiting, .RunNotDone, .RunDone, .JobDone, .RunNotWaiting, .RunOtherCommit, .NoWorkflow, .BadJobReport, .NoShortRunners, .NoSuchSecret, .NoSuchVariable,
     ] { all.push(code.clone()) }
     // Protected branches
     for code in [Code.RuleExists, .BadPattern, .BadFilePatterns, .BadChecks, .NoRolesHere, .BadRuleOrder] { all.push(code.clone()) }

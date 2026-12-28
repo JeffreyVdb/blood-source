@@ -109,7 +109,7 @@ priv fn claim(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Erro
     let number = b.claim ?? ""
     if !is_claim(number) { fail bs.web.refuse(422, .BadField { field: "claim" }) }
     bs.runners.Runners.note_seen(r)
-    // Whoever has no room may still ask for the job that it was given already.
+    // It may hold secrets.
     let _ = call.set_header("Cache-Control", "no-store")
     if (b.free ?? 1) >= 1 && bs.web.from_work(try bs.runs.Desk.claim(r, number))? is .Some(given) {
         return bs.web.reply_bytes(mut call, 200, std.bytes.of_str(given), false)?

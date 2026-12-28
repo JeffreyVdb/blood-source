@@ -209,32 +209,43 @@ priv fn values(mut call: httpd.Call, at: At, what: u32) needs { bs.web.Services 
         SET_SECRET => {
             let b = bs.web.read_large_json<SecretBody>(mut call, MOST_VALUE_JSON)?
             let .Some(value) = b.data else { fail bs.web.refuse(422, .BadField { field: "data" }) }
-            let saved = bs.web.from_work(try bs.values.Values.set_secret(who, home, name, value, b.description))?
+            let saved = of_value(what, try bs.values.Values.set_secret(who, home, name, value, b.description))?
             // Clients show nothing of it, but somebody who looks does.
             if saved.is_short { let _ = call.set_header("Warning", "199 - \"This secret is too short to be hidden in logs.\"") }
             reply_status(mut call, if saved.is_new { 201 } else { 204 })?
         },
         DELETE_SECRET => {
-            bs.web.from_work(try bs.values.Values.delete_secret(who, home, name))?
+            of_value(what, try bs.values.Values.delete_secret(who, home, name))?
             bs.web.reply_nothing(mut call)?
         },
-        VARIABLE => bs.web.reply_json(mut call, 200, variable_shape(home, bs.web.from_work(try bs.values.Values.variable(who, home, name))?))?,
+        VARIABLE => bs.web.reply_json(mut call, 200, variable_shape(home, of_value(what, try bs.values.Values.variable(who, home, name))?))?,
         CREATE_VARIABLE => {
             let b = bs.web.read_large_json<VariableBody>(mut call, MOST_VALUE_JSON)?
             let .Some(value) = b.value else { fail bs.web.refuse(422, .BadField { field: "value" }) }
-            bs.web.from_work(try bs.values.Values.create_variable(who, home, name, value, b.description ?? ""))?
+            of_value(what, try bs.values.Values.create_variable(who, home, name, value, b.description ?? ""))?
             reply_status(mut call, 201)?
         },
         CHANGE_VARIABLE => {
             let b = bs.web.read_large_json<VariableBody>(mut call, MOST_VALUE_JSON)?
             let renamed: Option<str> = if b.name is .Some(n) && n != "" { .Some(n.clone()) } else { .None }
-            bs.web.from_work(try bs.values.Values.change_variable(who, home, name, bs.values.Change { name: renamed, value: b.value.clone(), description: b.description.clone() }))?
+            of_value(what, try bs.values.Values.change_variable(who, home, name, bs.values.Change { name: renamed, value: b.value.clone(), description: b.description.clone() }))?
             bs.web.reply_nothing(mut call)?
         },
         _ => {
-            bs.web.from_work(try bs.values.Values.delete_variable(who, home, name))?
+            of_value(what, try bs.values.Values.delete_variable(who, home, name))?
             bs.web.reply_nothing(mut call)?
         },
+    }
+}
+
+/// Whoever comes this far may set things here, so `NotFound` is about the secret or the variable. Clients take another answer for a repository
+/// that is missing. Both APIs say 400 for a name or a value that is refused.
+priv fn of_value<T>(what: u32, move r: Result<T, bs.work.Failure>) -> T fails { bs.web.Refusal } {
+    match move r {
+        .Ok(value) => value,
+        .Err(.NotFound) => fail bs.web.refuse(404, if what == SET_SECRET || what == DELETE_SECRET { .NoSuchSecret } else { .NoSuchVariable }),
+        .Err(.Bad(code)) => fail bs.web.refuse(400, code),
+        .Err(f) => fail bs.web.refusal_of_work(f),
     }
 }
 
@@ -470,8 +481,10 @@ priv fn given(call: httpd.Call, name: str) -> Option<str> { if call.query(name) 
 /// `ActionRun` of Forgejo and `ActionWorkflowRun` of Gitea.
 @derive(std.Json)
 priv struct RunShape {
-    id: i64, repository_id: i64, repository: Option<bs.web.RepositoryShape>, head_repository: Option<bs.web.Never>,
-    run_number: i64, index_in_repo: i64, run_attempt: i64, title: str, display_title: str, name: str, path: str, workflow_id: str,
+    /// Of Forgejo: which schedule began it.
+    ScheduleID: i64,
+    id: i64, repository_id: i64, repository: Option<bs.web.RepositoryShape>, head_repository: Option<bs.web.RepositoryShape>,
+    run_number: i64, index_in_repo: i64, run_attempt: i64, title: str, display_title: str, path: str, workflow_id: str,
     event: str, trigger_event: str, event_payload: str, status: str, conclusion: Option<str>,
     head_branch: str, prettyref: str, head_sha: str, commit_sha: str, is_ref_deleted: bool, is_fork_pull_request: bool, need_approval: bool, approved_by: i64,
     actor: Option<bs.web.UserShape>, trigger_actor: Option<bs.web.UserShape>, trigger_user: Option<bs.web.UserShape>, pull_requests: Vec<bs.web.Never>,
@@ -587,8 +600,10 @@ priv fn Around.run_shape(mut a: Around, call: httpd.Call, r: bs.runs.Run) -> Opt
     let took: i64 = if r.started_at is .Some(from) && r.finished_at is .Some(to) { std.num.clamp<i64>(to - from, 0, 9_000_000_000_000) * 1_000_000 } else { 0 }
     let earlier: Option<str> = if r.attempt > 1 { .Some("$url/attempts/${r.attempt - 1}") } else { .None }
     .Some(RunShape {
-        id: r.id, repository_id: place.id, repository: a.shapes.lookup(place.id), head_repository: .None, run_number: r.number, index_in_repo: r.number, run_attempt: r.attempt,
-        title: r.title.clone(), display_title: r.title.clone(), name: r.name.clone(), path: "${r.path}@${r.ref}", workflow_id: file_of(r.path), event: r.event.clone(),
+        ScheduleID: 0, id: r.id, repository_id: place.id, repository: a.shapes.lookup(place.id),
+        // Where the head of an outside run is may be private.
+        head_repository: if r.is_outside { .None } else { a.shapes.lookup(place.id) }, run_number: r.number, index_in_repo: r.number, run_attempt: r.attempt,
+        title: r.title.clone(), display_title: r.title.clone(), path: "${r.path}@${r.ref}", workflow_id: file_of(r.path), event: r.event.clone(),
         trigger_event: r.event.clone(), event_payload: "", status, conclusion, head_branch: branch_of(r), prettyref: branch_of(r), head_sha: r.commit_id.clone(),
         commit_sha: r.commit_id.clone(), is_ref_deleted: false, is_fork_pull_request: r.is_outside, need_approval: r.approved_at is .None && r.state != "done",
         approved_by: r.approved_by ?? 0, actor: person.clone(), trigger_actor: person.clone(), trigger_user: person.clone(), pull_requests: [],

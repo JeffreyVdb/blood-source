@@ -334,6 +334,8 @@ pub enum Code {
     NoWorkflow,
     BadJobReport,
     NoShortRunners,
+    NoSuchSecret,
+    NoSuchVariable,
 }
 
 /// The code, the facts and the sentence. A code never says more than its sentence.
@@ -691,6 +693,9 @@ pub fn Code.said(c: Code) -> Said {
         .NoWorkflow => said("no-workflow", "There is no such workflow at this place."),
         .BadJobReport => said("bad-job-report", "This is not what a job can report."),
         .NoShortRunners => said("no-ephemeral-runners", "Blood Source has no runners for one job only. Leave ephemeral out."),
+        // gt takes a 404 without the words "secret" or "variable" for a missing repository.
+        .NoSuchSecret => said("no-such-secret", "There is no such secret here."),
+        .NoSuchVariable => said("no-such-variable", "There is no such variable here."),
     }
 }
 

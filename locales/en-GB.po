@@ -2352,6 +2352,14 @@ msgctxt "errors.not-assignable"
 msgid "Only somebody who may write to the repository can be assigned."
 msgstr ""
 
+msgctxt "errors.no-such-secret"
+msgid "There is no such secret here."
+msgstr ""
+
+msgctxt "errors.no-such-variable"
+msgid "There is no such variable here."
+msgstr ""
+
 msgctxt "errors.not-found"
 msgid "This does not exist, or you do not have permission to see it."
 msgstr ""

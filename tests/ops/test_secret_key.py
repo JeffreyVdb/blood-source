@@ -1,4 +1,4 @@
-"""The key for secrets of webhooks: made once, never replaced, and in every backup."""
+"""The key for secrets of webhooks and Actions: made once, never replaced, and in every backup."""
 
 import contextlib
 import hashlib
@@ -62,6 +62,16 @@ def webhook_with_secret(data, key):
         db.execute("INSERT INTO webhooks (kind, url, secret, events, created_at, updated_at) VALUES ('gitea', 'https://example.com/', ?, '[\"push\"]', 1, 1)", (sealed,))
 
 
+def secret_of_actions(data, key):
+    with contextlib.closing(sqlite3.connect(h.database(data))) as db, db:
+        sealed = b"\1" + hashlib.sha256(LABEL + key).digest()[:8] + bytes(12 + 16 + 5)
+        db.execute("INSERT INTO accounts (kind, name, created_at, updated_at) VALUES ('person', 'ann', 1, 1)")
+        db.execute(
+            "INSERT INTO action_values (account_id, kind, name, sealed, created_at, updated_at) SELECT id, 'secret', 'NAME', ?, 1, 1 FROM accounts WHERE name = 'ann'",
+            (sealed,),
+        )
+
+
 def made_once():
     with h.scratch() as top:
         data = top + "/data"
@@ -112,6 +122,23 @@ def never_replaced():
         problem(findings(data, code=3), "secret key", "chmod 600")
 
 
+def actions_need_it_too():
+    with h.scratch() as top:
+        data = top + "/data"
+        with served(data):
+            pass
+        key = key_of(data)
+        secret_of_actions(data, key)
+        assert findings(data)["secret key"][0][0] == "ok"
+        write_key(data, bytes(range(32)))
+        problem(findings(data, code=3), "secret key", "another key")
+        os.remove(data + "/secret-key")
+        problem(findings(data, code=3), "secret key", "is missing")
+        with served(data):
+            pass
+        assert not os.path.exists(data + "/secret-key")
+
+
 def in_every_backup():
     with h.scratch() as top:
         data, there = top + "/data", top + "/b"
@@ -156,4 +183,4 @@ def lost_before_the_backup():
 
 
 if __name__ == "__main__":
-    h.main([made_once, never_replaced, in_every_backup, lost_before_the_backup])
+    h.main([made_once, never_replaced, actions_need_it_too, in_every_backup, lost_before_the_backup])

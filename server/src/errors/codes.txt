@@ -213,6 +213,8 @@ no-such-branch {} There is no such branch.
 no-such-file {} There is no such file.
 no-such-label {} There is no such label here.
 no-such-milestone {} There is no such milestone here.
+no-such-secret {} There is no such secret here.
+no-such-variable {} There is no such variable here.
 no-sudo {} Acting for others with sudo is not possible here. Use a token of that account.
 no-team-repositories {} Teams cannot be given a repository here. Everybody in the organisation has the rights of their role.
 no-team-reviewers {} Teams cannot be asked for a review here. Name the people instead.
