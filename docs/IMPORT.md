@@ -13,7 +13,8 @@ Use the directory corresponding to `/var/lib/gitea` in the rootless images.
 layouts have been tried. Give the old app.ini with `--config`. Without it the
 command looks for `custom/conf/app.ini` below the old directory. Without either
 it uses `data/gitea.db`, `git/repositories`, `git/lfs` and `data/attachments`
-and assumes everything is private. Simple local paths only. Absolute paths in
+and assumes everything is private. With APP_DATA_PATH set and no explicit
+attachment path, it looks in `attachments` under that directory. Simple local paths only. Absolute paths in
 the file must be under the old APP_DATA_PATH. Use a single local filesystem
 for the tree. Other databases and remote stores are outside this first version.
 

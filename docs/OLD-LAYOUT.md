@@ -1,7 +1,7 @@
 # What local Forgejo and Gitea installations stored
 
 Observations on 2026-12-28 from the rootless images of Forgejo 17.0.5 and 16.0.7,
-Gitea 28.5.0 and 1.27.3, with smaller trials on 17 other releases. All used
+Gitea 28.5.0 and 1.27.3, with smaller trials and upgrades from earlier releases. All used
 SQLite and local storage. This describes
 the old side alone. There is no assumption here about the program that will read it.
 
@@ -62,7 +62,11 @@ the sequence of column names by cid from pragma_table_xinfo for each, the
 numeric version rows and the entire sorted list of migration ids where present.
 I counted columns across those tables. I did not compare types, indexes,
 constraints or migration timestamps. These are fresh installations. An older
-installation upgraded in place can differ.
+installation upgraded in place can differ, as described below.
+
+For 17.0.1, 17.0.2 and 17.0.4 I ran a shorter check. All three returned the
+same numeric rows (305 and 44) and the same 45 migration ids as 17.0.5. I
+did not compare every column on these three releases.
 
 | Releases actually run | Tables | Columns | version.version | forgejo_version.version | Migration ids |
 |---|---:|---:|---:|---:|---:|
@@ -98,6 +102,55 @@ and checked each published .sha256 file. The script checks the pinned SHA-256
 again, then mounts that binary read-only in the pinned 16.0.7 rootless image.
 All other trials use the rootless image for the release itself. The script
 compares the observations in memory. Only the four full examples have fixtures.
+
+## Installations that had been upgraded
+
+I used the official rootless images, a single local SQLite file and a separate
+app.ini. I created an administrator with the administration command, then used
+the API to make Small (public and initialised), Vault (private and empty), an
+issue, a comment and an upload on the issue. I kept copies of the stopped
+installation, including Git, the configuration and all data. For each step I
+started the next release over a copy, let it do its migrations and checked the
+actual version, the issue and comment through the API, the issue page and the
+commit list. I flushed Forgejo queues before shutdown. The same examples made
+on fresh final releases provided controls.
+
+The steps follow the [Forgejo upgrade guide](https://forgejo.org/docs/latest/admin/upgrade/),
+the [Gitea upgrade guide](https://docs.gitea.com/installation/upgrade-from-gitea/)
+and the [documented switch from Gitea](https://forgejo.org/docs/v15.0/admin/upgrade/from-gitea/).
+
+* Forgejo 1.20.1-0, 1.20.6-1, 1.21.11-2, 7.0.16, 8.0.3, 9.0.3, 10.0.3,
+  11.0.16, 12.0.4, 13.0.5, 14.0.5, 15.0.15, 16.0.7 and 17.0.5.
+* Gitea 1.20.0, 1.20.6, 1.21.11, 1.22.6, 1.23.8, 1.24.7, 1.25.5,
+  1.26.4, 1.27.3, then 28.0.0 through 28.5.0 in order.
+* A second copy of Gitea 1.22.6 from that sequence, started with Forgejo
+  10.0.3, then the remaining steps of the Forgejo sequence.
+
+For these comparisons I also compared declared types, defaults, NOT NULL,
+primary key positions and hidden flags by column name. I matched the numeric
+markers and migration ids separately. These trials test a few paths through
+the releases. They cannot establish that every older installation will be alike.
+
+| Final release and starting point | Tables | Columns | Tables with reordered columns | Extra tables compared with fresh |
+|---|---:|---:|---:|---|
+| Forgejo 17.0.5 from Forgejo 1.20 | 135 | 1133 | 28 | auth_token, auto_merge, user_blocking |
+| Forgejo 17.0.5 from Gitea 1.20 via 1.22.6 | 134 | 1131 | 28 | auth_token, user_blocking |
+| Gitea 28.5.0 from Gitea 1.20 | 118 | 1103 | 25 | none |
+
+Every final database had the same markers as its fresh control, including
+the full 45 migration ids on both Forgejo paths. No table or column of
+the control was missing. No shared table had extra columns. The declared
+types, nullability, primary key positions and hidden flags agreed. On both
+Forgejo paths repository.topics retained the default `'[]'` where the
+fresh control had no default. Gitea defaults agreed throughout. Column
+order changed in repository, issue, comment and protected_branch on all
+three paths, and also in user and attachment on both Forgejo paths. Use
+named fields even when the version matches. Both original repositories
+ended up with object_format_name `sha1`, including the empty one.
+
+In these examples I set APP_DATA_PATH to D and left attachment.PATH unset.
+The upload went to `D/attachments`. The images with their own explicit
+attachment.PATH used `D/data/attachments` instead. Check the effective setting.
 
 ## People, ownership and Git
 

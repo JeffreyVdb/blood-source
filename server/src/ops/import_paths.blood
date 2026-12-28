@@ -58,7 +58,12 @@ priv fn old_paths(root: i32, config: Option<str>) -> OldPaths needs { Disk } fai
             settings.insert(key, value.clone())
         }
     }
-    if settings.lookup("server.app_data_path") is .Some(v) { base = v.clone() }
+    if settings.lookup("server.app_data_path") is .Some(v) {
+        base = v.clone()
+        // The rootless images set attachment.PATH explicitly. Older configurations
+        // can leave it out and store uploads directly under APP_DATA_PATH.
+        paths.attachments = "attachments"
+    }
     if settings.lookup("database.path") is .Some(v) { paths.database = local_path(v, base)? }
     if settings.lookup("repository.root") is .Some(v) { paths.repositories = local_path(v, base)? }
     if settings.lookup("lfs.path") is .Some(v) { paths.lfs = local_path(v, base)? }

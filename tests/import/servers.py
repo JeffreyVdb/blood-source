@@ -24,7 +24,10 @@ IMAGES = {
 # missing manifests. Run those official x86-64 releases in the 16.0.7 image.
 OTHER_IMAGES = {
     "17.0.0": "codeberg.org/forgejo/forgejo@sha256:6554520f7574602100b7d6620c6ac5b18cec30325f823777497eac36234f5cf8",
+    "17.0.1": "codeberg.org/forgejo/forgejo@sha256:5ef02fbcf22beef56b8c844952ffad58cfe177b6f98e46e6abb5df90b88dc8d3",
+    "17.0.2": "codeberg.org/forgejo/forgejo@sha256:39362ab93a94c0c9b8b330d2a877ddbb3f02fa8c0cba1b8d686d437b39f36a04",
     "17.0.3": "codeberg.org/forgejo/forgejo@sha256:e35dcbe7539384afe5e90c42bb2a59c03763cfd971c0e4c46691638fc9415bcd",
+    "17.0.4": "codeberg.org/forgejo/forgejo@sha256:c983feb402213102f5e07dc75df515722ec6f43dc4bef2416cee34d49a699cf7",
     "28.0.0": "docker.gitea.com/gitea@sha256:c168e7ccb767164793a67e1e874639488260795567337452b06292d1515bea12",
     "28.3.0": "docker.gitea.com/gitea@sha256:40c5a68a0463c0940e1ae32626c8300dd0572f3558e390073ad8379ca67c0e1d",
     "1.27.0": "docker.gitea.com/gitea@sha256:414ba5b2b1163480e9ed4213a989cd798579cfa88582a2359303273009b2b852",
