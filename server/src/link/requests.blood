@@ -107,6 +107,8 @@ pub struct WorkerAnswer {
 
 /// The process that does long work, see `bs.worker`.
 pub shareable service Workers {
+    /// A worker account that became available after the socket was made.
+    fn admits(uid: u32) -> bool;
     /// Waits until there is work, for less than a minute.
     fn call(asked: WorkerCall) -> WorkerAnswer;
 }

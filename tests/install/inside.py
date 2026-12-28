@@ -1435,6 +1435,23 @@ def each_of_them_stops_and_starts_alone():
     server = (DATA / "work/server.sock").stat()
     who = pwd.getpwnam(WORKER)
     assert (server.st_uid, server.st_gid, server.st_mode & 0o777) == (pwd.getpwnam("blood-source").pw_uid, who.pw_gid, 0o660)
+    # The user appears only after the server has begun. No restart is needed to open the worker socket.
+    override = Path("/run/systemd/system/blood-source.service.d/late-worker.conf")
+    override.parent.mkdir(exist_ok=True, parents=True)
+    override.write_text("[Service]\nEnvironment=BLOOD_SOURCE_WORKER_USER=bs-late-worker\n")
+    run("systemctl", "daemon-reload")
+    restart()
+    wait_until(lambda: served()[0] == 200)
+    pid = unit("MainPID")
+    assert (DATA / "work/server.sock").stat().st_mode & 0o777 == 0o600
+    run("useradd", "-M", "-g", WORKER, "bs-late-worker")
+    wait_until(lambda: (DATA / "work/server.sock").stat().st_mode & 0o777 == 0o660, 45)
+    assert unit("MainPID") == pid
+    run("userdel", "bs-late-worker")
+    override.unlink()
+    run("systemctl", "daemon-reload")
+    restart()
+    wait_until(lambda: served()[0] == 200)
     # Somebody who is neither of them.
     run("runuser", "-u", "nobody", "--", "python3", "-c", CONNECT, DATA / "work/server.sock", ok=False, cwd="/")
     # The server has opened these to the worker for a job, and that is how it should be.

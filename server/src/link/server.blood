@@ -197,7 +197,7 @@ priv const ACCEPT_TURN: u64 = 64
 /// The number under which a door is watched. Its place in the list changes when another door closes.
 priv fn Purpose.token(p: Purpose) -> std.sys.Token { std.sys.Token { raw: match p { .Control => 0, .Ssh => 1, .Worker => 2 } } }
 
-priv fn attend(move doors: Vec<Door>, hub: Hub, state: std.sync.Shared<State>, stopper: httpd.Stopper, finish: Finish, limits: Limits) needs { Keys, Host } {
+priv fn attend(move doors: Vec<Door>, hub: Hub, state: std.sync.Shared<State>, stopper: httpd.Stopper, finish: Finish, limits: Limits) needs { Keys, Workers, Host } {
     let poll = std.sys.Poll.open() catch {
         e => {
             std.Log.log(.Error, "link", "the local sockets cannot be watched, so Git over SSH and hooks do not work", [.Str("reason", e.kind.message())])
@@ -279,7 +279,7 @@ priv fn close_ssh(mut poll: std.sys.Poller, move doors: Vec<Door>) -> Vec<Door> 
     left
 }
 
-priv fn accept_some(mut poll: std.sys.Poller, mut slots: Vec<Option<Waiting>>, door: Door, now: u64, limits: Limits, state: std.sync.Shared<State>) needs { Wire, std.os.Libc, std.Log } {
+priv fn accept_some(mut poll: std.sys.Poller, mut slots: Vec<Option<Waiting>>, door: Door, now: u64, limits: Limits, state: std.sync.Shared<State>) needs { Wire, Workers, std.os.Libc, std.Log } {
     for _ in 0..ACCEPT_TURN {
         let fd = try { std.sys.Net.accept_nonblocking(door.fd)? } catch {
             std.sys.IoError { kind, .. } => {
@@ -308,10 +308,11 @@ priv fn accept_some(mut poll: std.sys.Poller, mut slots: Vec<Option<Waiting>>, d
 }
 
 /// Whether the system says that the other end is root, our own user or one of the others allowed.
-priv fn may_enter(door: Door, fd: std.os.Fd, state: std.sync.Shared<State>) -> bool needs { std.os.Libc, std.Log, std.sys.Clock } {
+priv fn may_enter(door: Door, fd: std.os.Fd, state: std.sync.Shared<State>) -> bool needs { Workers, std.os.Libc, std.Log, std.sys.Clock } {
     let peer = std.os.unix_peer(fd) catch { std.os.Errno { .. } => return false }
     let uid = peer.uid()
     if uid == 0 || uid == (std.os.current_euid() ?? 0) || door.others.contains(uid) { return true }
+    if door.purpose is .Worker && Workers.admits(uid) { return true }
     if turn_to_log(state, .User) is .Some(more) {
         std.Log.log(.Warn, "link", "refused a user", [.Str("socket", door.path), .Uint("uid", uid.to_u64()), .Uint("not_logged", more)])
     }

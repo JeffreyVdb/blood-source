@@ -22,6 +22,8 @@ priv const LOOK_MS: i64 = 200
 
 /// What the threads of a server know together about workers.
 pub shareable service Crew {
+    fn allow(uid: u32);
+    fn user() -> Option<u64>;
     /// Notes that a worker asks for work, and answers how often that has happened.
     fn call(is_child: bool) -> u64;
     /// Whether nobody has asked since that call.
@@ -30,12 +32,17 @@ pub shareable service Crew {
     fn service_at() -> u64;
 }
 
-priv struct Calls { priv count: std.sync.Atomic<u64>, priv service_at: std.sync.Atomic<u64> }
+priv struct Calls { priv uid: std.sync.Atomic<u64>, priv count: std.sync.Atomic<u64>, priv service_at: std.sync.Atomic<u64> }
 
 pub layer Crew.Live: Crew needs { std.sys.Clock } {
     let calls: std.sync.Shared<Calls> = new_calls()
     defer drop_calls(move calls)
 
+    fn allow(uid: u32) { calls.with { c => c.uid.store(uid.to_u64(), .Release) } }
+    fn user() -> Option<u64> {
+        let uid = calls.with { c => c.uid.load(.Acquire) }
+        if uid == std.u64.MAX { .None } else { .Some(uid) }
+    }
     fn call(is_child: bool) -> u64 {
         let now = std.sys.Clock.now()
         calls.with { c =>
@@ -47,7 +54,7 @@ pub layer Crew.Live: Crew needs { std.sys.Clock } {
     fn service_at() -> u64 { calls.with { c => c.service_at.load(.Acquire) } }
 }
 
-priv fn new_calls() -> std.sync.Shared<Calls> { std.sync.Shared.new(Calls { count: std.sync.Atomic.new(0), service_at: std.sync.Atomic.new(0) }) }
+priv fn new_calls() -> std.sync.Shared<Calls> { std.sync.Shared.new(Calls { uid: std.sync.Atomic.new(std.u64.MAX), count: std.sync.Atomic.new(0), service_at: std.sync.Atomic.new(0) }) }
 priv fn drop_calls(move c: std.sync.Shared<Calls>) { std.sync.Shared.release(move c) }
 
 /// How long a worker waits for an answer when there is nothing to do.
@@ -56,6 +63,7 @@ priv const CALL_MS: u64 = 50_000
 /// Answers a worker that has nothing to do: when there is work, or after a while. One of another version than `version`, or
 /// one that knows other settings than `settings`, has to end.
 pub layer Desk(l: bs.store.Layout, version: str, settings: str): bs.link.Workers needs { Crew, bs.store.Bell, std.sys.Fs, std.sys.Clock, std.os.Libc, bs.vcs.Sys } {
+    fn admits(uid: u32) -> bool { Crew.user() == .Some(uid.to_u64()) }
     fn call(asked: bs.link.WorkerCall) -> bs.link.WorkerAnswer {
         let number = Crew.call(asked.is_child)
         // It may have finished something. This also wakes a thread that still waits for an earlier worker.
