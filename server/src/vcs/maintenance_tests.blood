@@ -129,6 +129,18 @@ test "packing ends with the time that a round has in all, and the old packs stay
             let made = VersionControl.pack_apart(place, what, 0, repo.within(60_000).until)?
             assert (try VersionControl.bring_packs(over, place, made, true, [])) is .Err(.TooSlow)
             assert std.sys.Fs.exists("${repo.dir}/objects/pack/${first.new[0]}.pack")? && VersionControl.fsck(repo, .Full)?.is_empty()
+            // The time does not cut the last step, not even its command of Git.
+            let more = commit_on(repo, .Some(tip), 1, "b", [write_file(path("b"), "b")])?
+            VersionControl.change_refs(repo, [point(branch("main"), .Any, .Some(more))], "")?
+            assert VersionControl.count_objects(repo)?.loose > 0
+            std.sys.Fs.remove_tree(place)?
+            std.sys.Fs.make_dir_all(place)?
+            let all = VersionControl.pack_apart(place, VersionControl.set_apart(repo, place, true, 0, [])?, 0, .None)?
+            let .Sound { known } = VersionControl.bring_packs(repo, place, all, true, [])? else { return }
+            assert (try VersionControl.can_bring_in(over, all, true, known, [])) is .Err(.TooSlow)
+            VersionControl.finish_packs(over, all, true)?
+            assert VersionControl.count_objects(repo)?.loose == 0 && !std.sys.Fs.exists("${repo.dir}/objects/pack/${first.new[0]}.pack")?
+            assert VersionControl.fsck(repo, .Full)?.is_empty()
         }
     }
 }

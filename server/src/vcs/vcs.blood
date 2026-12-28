@@ -244,7 +244,8 @@ pub shareable service VersionControl {
     fn begin_deleting(repo: Repository) -> bool;
     fn end_deleting(repo: Repository);
     /// Puts the index and the graph in place, and deletes the old packs and what is in packs as well. Not while a
-    /// backup reads them. `full` says whether something was left out.
+    /// backup reads them. `full` says whether something was left out. The time from [[Repository.within]] does not end
+    /// it: what takes long is over, and each command here has a short limit of its own.
     fn finish_packs(repo: Repository, made: Packed, full: bool) fails { Error };
     /// Removes what [[VersionControl.bring_packs]] took out of any place and did not use.
     fn drop_taken(repo: Repository) fails { Error };
@@ -412,7 +413,7 @@ pub layer Git: VersionControl needs { Machine, std.sys.Clock } {
     fn drop_taken(repo: Repository) fails { Error } { drop_taken(repo)? }
     fn finish_packs(repo: Repository, made: Packed, full: bool) fails { Error } {
         if full && Engine.is_held(repo.dir) { fail invalid("Objects can only be deleted while nobody holds the repository.") }
-        bring_rest(repo, made)?
+        bring_rest(Repository { until: .None, ..repo.clone() }, made)?
     }
     fn count_objects(repo: Repository) -> ObjectCount fails { Error } { measure_objects(repo)? }
     fn remove_stale(repo: Repository, older_than_s: u64) -> Vec<str> fails { Error } { remove_leftovers(repo, older_than_s)? }

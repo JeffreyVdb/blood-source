@@ -33,6 +33,7 @@ from accounts import run as accounts  # noqa: E402
 from ages import trust_the_clock  # noqa: E402
 from git.world import FORMATS, World, processes  # noqa: E402
 from programs import write_program  # noqa: E402
+import stops  # noqa: E402
 
 SECONDS = float(os.environ.get("BLOOD_SOURCE_TEST_SECONDS", "20"))
 SEED = int(os.environ.get("BLOOD_SOURCE_TEST_SEED", random.randrange(1 << 32)))
@@ -1236,6 +1237,66 @@ def killed_while_it_comes_in():
         return f"{kills} kills in {rounds} rounds"
 
 
+def killed_at_every_step_of_bringing_in():
+    """The new packs are ready. Whoever brings them in is killed before each of its calls that change a file, one after another."""
+    with shop(format=random.choice(FORMATS)) as s:
+        library = stops.build(s.top)
+        if not library:
+            assert not CI, "no C compiler"
+            return "skipped, there is no C compiler"
+        settle(s)
+        for _ in range(2):
+            s.pushes(4)
+            assert s.maintain()["result"] == "done"
+        s.pushes(4)
+        s.close_gate("commit-graph", "after")
+        order = s.order("--full")
+        s.reached()
+        s.ready(order)
+        old = set(s.packs())
+        below = s.directory(s.id).relative_to(s.data)
+        # The sockets of the server that was killed cannot be copied.
+        for path in s.data.rglob("*.sock"):
+            path.unlink()
+
+        def at(n):
+            """Answers what the kill before call `n` left, or `None` if there was none."""
+            data = s.top / f"step-{n}"
+            shutil.copytree(s.data, data, symlinks=True)
+            repository = data / below
+            words = [str(s.program()), "maintenance", "run", "bob/tool", "--full", "--json", "--data", str(data), "--config", str(s.config)]
+
+            def whole():
+                refs = dict(reversed(line.split()) for line in s.git(None, f"--git-dir={repository}", "for-each-ref", "--format=%(objectname) %(refname)").stdout.splitlines())
+                for name, target in s.confirmed.items():
+                    assert refs.get(name) == target, (n, name, refs.get(name), target)
+                done = s.git(None, f"--git-dir={repository}", "fsck", "--full", "--strict", "--no-dangling", ok=None)
+                assert done.returncode == 0, (n, done.stdout[-800:], done.stderr[-800:])
+
+            done = subprocess.run(words, env={"PATH": os.environ["PATH"], **stops.at(library, s.program(), n)}, stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8", timeout=120)
+            assert done.returncode in (0, -signal.SIGKILL), (n, done)
+            whole()
+            there = {p.stem for p in (repository / "objects/pack").glob("pack-*.pack")}
+            left = None if done.returncode == 0 else (len(old & there), len(there - old))
+            done = subprocess.run(words, env={"PATH": os.environ["PATH"]}, stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8", timeout=120)
+            assert done.returncode == 0 and json.loads(done.stdout)["repositories"][0]["result"] == "done", (n, done)
+            whole()
+            assert len(list((repository / "objects/pack").glob("*.pack"))) == 1, (n, sorted((repository / "objects/pack").iterdir()))
+            assert not (repository / "objects/from-work").exists() and not any(p.is_dir() for p in (data / "packing").iterdir()), n
+            shutil.rmtree(data)
+            return left
+
+        left = []
+        with concurrent.futures.ThreadPoolExecutor(8) as pool:
+            while not left or left[-1] is not None:
+                assert len(left) < 5000, "it never ends"
+                left += pool.map(at, range(len(left) + 1, len(left) + 17))
+        kills = [x for x in left if x]
+        # Before the new packs came, beside the old ones, while those went, and after it.
+        assert {(len(old), 0), (len(old), 1), (0, 1)} <= set(kills) and any(0 < a < len(old) for a, _ in kills), collections.Counter(kills)
+        return f"{len(kills)} kills, {len(old)} old packs"
+
+
 def nothing_is_for_others():
     """Whoever starts the server may have set that others can write what it makes. Then they cannot, whether it or Git made it."""
     with shop() as s:
@@ -1288,7 +1349,7 @@ def a_full_disk():
 TESTS = [the_end_of_the_server_ends_it, packing_everything_holds_up_no_search, a_restart_repeats_nothing, killed_at_each_stage,
          other_versions, changed_meanwhile, nothing_goes_under_an_operation, named_by_the_database_only, a_run_that_waits, a_question_that_takes_long,
          an_old_result, a_damaged_result, no_way_into_the_repository, not_while_it_may_not, brought_in_twice, not_ours,
-         hammered, killed_while_it_comes_in, nothing_is_for_others, without_a_server, a_full_disk]
+         hammered, killed_while_it_comes_in, killed_at_every_step_of_bringing_in, nothing_is_for_others, without_a_server, a_full_disk]
 
 
 def run(test):
