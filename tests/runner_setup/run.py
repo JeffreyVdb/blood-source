@@ -10,6 +10,7 @@ that on a machine of CI, which is thrown away, or if BLOOD_SOURCE_TEST_ROOT says
 Jobs come from tests/runner/fake_server.py and in one test from the real server, and run in real containers. Python's standard library only.
 """
 
+import contextlib
 import hashlib
 import json
 import os
@@ -449,41 +450,77 @@ class Installed(Machine):
             self.assertEqual(job.end["result"], "failure", f"{body} {steps}\n{job.text()}")
         self.assertEqual(self.listener.heard, [])
 
+    @contextlib.contextmanager
+    def running(self, script):
+        """Keep a job here until we have finished changing the machine."""
+        job = self.server.add(given([{"run": f"touch /workspace/wait; echo begins; {script}"}]))
+        try:
+            self.begun(job)
+            yield job
+        except BaseException:
+            job.cancel = True
+            raise
+        finally:
+            self.finish(job, 120)
+
+    def release(self, job, name="wait"):
+        sudo("-u", NAME, "rm", f"{BASE}/home/runner/rooms/{job.id}/work/{name}", check=True)
+
     def test_e_a_job_goes_on_when_the_service_restarts(self):
-        job = self.server.add(given([{"run": "echo begins; sleep 25; echo limit $(cat /sys/fs/cgroup/memory.max)"}]))
-        self.begun(job)
-        for how in ("restart", "reload", "restart"):
-            sudo("systemctl", how, NAME, check=True)
-        self.finish(job)
+        with self.running("while [ -e /workspace/wait ]; do sleep 0.1; done; echo limit $(cat /sys/fs/cgroup/memory.max)") as job:
+            for how in ("restart", "reload", "restart"):
+                sudo("systemctl", how, NAME, check=True)
+            self.release(job)
         self.assertEqual((job.end["result"], job.starts), ("success", 1), job.text())
         self.assertIn("limit 1073741824", job.text())
 
     def test_f_the_rules_go_away_while_a_job_runs(self):
         a = f"http://{own_addresses()[0]}:{self.listener.port}/"
-        job = self.server.add(given([{"run": f"echo begins; for i in $(seq 25); do wget -q -T1 -O /dev/null {a} 2>/dev/null || true; echo $i; sleep 0.2; done"}]))
-        self.begun(job)
-        before = sudo("systemctl", "show", "--property=MainPID", NAME).stdout
-        # As when somebody loads the firewall of the machine again.
-        sudo("nft", "delete", "table", "inet", TABLE, check=True)
-        self.assertTrue(self.until(lambda: sudo("nft", "list", "table", "inet", TABLE).returncode == 0), self.log())
-        self.assertTrue(self.until(lambda: sudo("systemctl", "is-active", NAME).stdout.strip() == "active", 60), self.log())
-        self.assertNotEqual(sudo("systemctl", "show", "--property=MainPID", NAME).stdout, before)
-        self.listener.heard.clear()
-        self.finish(job, 120)
+        attempt = f"wget -q -T1 -O /dev/null {a} 2>/dev/null || true"
+        with self.running(f"while [ -e /workspace/wait ]; do {attempt}; sleep 0.2; done; {attempt}") as job:
+            before = sudo("systemctl", "show", "--property=MainPID", NAME).stdout
+            # As when somebody loads the firewall of the machine again.
+            sudo("nft", "delete", "table", "inet", TABLE, check=True)
+            self.assertTrue(self.until(lambda: sudo("nft", "list", "table", "inet", TABLE).returncode == 0), self.log())
+            self.assertTrue(self.until(lambda: sudo("systemctl", "is-active", NAME).stdout.strip() == "active", 60), self.log())
+            self.assertNotEqual(sudo("systemctl", "show", "--property=MainPID", NAME).stdout, before)
+            self.listener.heard.clear()
+            self.release(job)
         self.assertEqual((job.end["result"], job.starts), ("success", 1), job.text())
         self.assertEqual(self.listener.heard, [])
 
     def test_g_a_job_fills_the_disk(self):
         """The server is away meanwhile, so every line has to be kept."""
-        job = self.server.add(given([{"run": "echo begins; sleep 3; dd if=/dev/zero of=large bs=1M 2>&1 | tail -1; for i in $(seq 5000); do echo line $i; done; df . | tail -1; sleep 5"}]))
-        self.begun(job)
-        pid = sudo("systemctl", "show", "--property=MainPID", NAME).stdout
-        self.server.down()
-        full = lambda: int(sudo("df", "--output=avail", f"{BASE}/home").stdout.split()[-1]) < 8192
-        self.assertTrue(self.until(full, 90), "the disk is not full")
-        time.sleep(4)
-        self.server.up()
-        self.finish(job, 120)
+        # Reserve the blocks on ext4. Only the last 16 MiB have to pass through the
+        # job's memory and the disk of the machine, and dd must still hit ENOSPC.
+        with self.running("""
+            while [ -e /workspace/wait ]; do sleep 0.1; done
+            touch /workspace/hold
+            set -- $(stat -f -c '%a %S' .)
+            fallocate -l $(($1 * $2 - 16 * 1024 * 1024)) large
+            if dd if=/dev/zero of=rest bs=1M count=32 2>&1; then exit 1; fi
+            for i in $(seq 5000); do echo line $i; done
+            df . | tail -1
+            while [ -e /workspace/hold ]; do sleep 0.1; done
+        """) as job:
+            end = f"{BASE}/state/runner/jobs/{job.id}/end.json"
+            finished = lambda: sudo("-u", NAME, "test", "-f", end).returncode == 0
+            full = lambda: int(sudo("df", "-k", "--output=avail", f"{BASE}/home", check=True).stdout.split()[-1]) < 8192
+            pid = sudo("systemctl", "show", "--property=MainPID", NAME).stdout
+            self.server.down()
+            try:
+                self.release(job)
+                self.assertTrue(self.until(lambda: full() or finished(), 90), self.log())
+                was_full = full()
+                if not finished():
+                    self.release(job, "hold")
+                # The job has saved its end and all its lines on the other disk.
+                self.assertTrue(self.until(finished, 90), self.log())
+            finally:
+                self.server.up()
+        self.assertTrue(was_full, job.text())
+        self.assertIn("No space left on device", job.text())
+        self.assertEqual(job.end["result"], "success", job.text())
         lines = [line[2] for line in job.lines]
         self.assertEqual([line for line in lines if re.fullmatch(r"line \d+", line)], [f"line {i}" for i in range(1, 5001)])
         self.assertEqual(sudo("systemctl", "show", "--property=MainPID", NAME).stdout, pid, "the service stopped")

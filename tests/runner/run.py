@@ -209,6 +209,7 @@ default_url = "{settings.get("actions_url", server.url)}"
 
 class Case(unittest.TestCase):
     slots, extra, tables = 2, "", ""
+    WAIT = "while [ ! -f /workspace/go ]; do sleep 0.1; done"
 
     def setUp(self):
         self.directory = Path(tempfile.mkdtemp(dir=WORLD.temporary))
@@ -216,6 +217,16 @@ class Case(unittest.TestCase):
         self.addCleanup(self.server.down)
         self.runner = Runner(self.server, self.directory / "runner", slots=self.slots, extra=self.extra, tables=self.tables)
         self.addCleanup(self.runner.end)
+
+    def running(self, steps, **more):
+        """A job that has printed `now`."""
+        job = self.server.add(given(steps, **more))
+        self.assertTrue(self.server.wait(lambda: any(line[2] == "now" for line in job.lines), 60), self.runner.said() + job.text())
+        return job
+
+    def let_go(self, job):
+        """Release a step that is waiting in its workspace."""
+        (self.runner.data / "rooms" / str(job.id) / "work" / "go").touch()
 
     def done(self, job, seconds=120):
         if not self.server.wait(lambda: job.end is not None, seconds):
@@ -507,12 +518,6 @@ runs:
 class Ends(Case):
     """How a job ends that does not go to its last step."""
 
-    def running(self, steps, **more):
-        """A job that has printed `now`."""
-        job = self.server.add(given(steps, **more))
-        self.assertTrue(self.server.wait(lambda: any(line[2] == "now" for line in job.lines), 60), self.runner.said() + job.text())
-        return job
-
     def test_cancel(self):
         began = time.monotonic()
         job = self.running([
@@ -562,26 +567,40 @@ class Crashes(Ends):
     test_cancel = test_cancel_what_does_not_listen = test_time_of_a_step_and_of_a_job = None
     test_what_a_step_left_running = test_the_server_does_not_want_it_any_more = None
 
-    COUNTING = "echo now; i=0; while [ $i -lt 60 ]; do echo count $i; i=$((i+1)); sleep 0.05; done"
+    COUNT = "i=0; while [ $i -lt 60 ]; do echo count $i; i=$((i+1)); sleep 0.05; done"
+    COUNTING = f"echo now; {COUNT}"
+    WAIT_THEN_COUNT = f"echo now; {Case.WAIT}; {COUNT}"
 
     def assert_counted(self, job):
         self.assertEqual([line[2] for line in job.lines if line[2].startswith("count ")], [f"count {i}" for i in range(60)])
 
-    def test_service_killed_while_a_job_runs(self):
-        job = self.running([step(self.COUNTING), step("echo to the end")])
+    def test_service_killed_while_two_jobs_run(self):
+        # Keep both jobs inside their containers until the new service has cleaned up.
+        container = {"image": "localhost/test-alpine", "volumes": ["kept:/cache"]}
+        wait = f"touch /cache/kept; echo now; {self.WAIT}"
+        jobs = [self.running([step(wait), step("test -f /cache/kept"), step(self.COUNT), step("echo to the end")],
+                             body={"container": container}) for _ in range(2)]
         self.runner.stop(signal.SIGKILL)
-        time.sleep(0.5)
+        owner = self.runner.identity()
+        left = f"bs-{owner}-12-old"
+        podman("volume", "create", f"--label=org.blood-source.runner={owner}", "--label=org.blood-source.job=12", left)
         self.runner.start()
-        self.done(job)
-        self.assertEqual(job.end["result"], "success", job.text())
-        self.assert_counted(job)
+        self.assertTrue(self.server.wait(lambda: self.runner.said().count("The runner is ready") == 2, 60), self.runner.said())
+        self.assertNotIn(left, "\n".join(self.runner.left()).splitlines())
+        for job in jobs:
+            self.let_go(job)
+        for job in jobs:
+            self.done(job)
+            self.assertEqual(job.end["result"], "success", job.text())
+            self.assert_counted(job)
         self.assert_clean()
 
     def test_service_stopped_and_job_goes_on_alone(self):
-        job = self.running([step(self.COUNTING)])
+        job = self.running([step(self.WAIT_THEN_COUNT)])
         began = time.monotonic()
         self.assertEqual(self.runner.stop(signal.SIGTERM), 0)
         self.assertLess(time.monotonic() - began, 8)
+        self.let_go(job)
         self.done(job)
         self.assert_counted(job)
         self.assertEqual(job.end["result"], "success")
@@ -655,8 +674,9 @@ class Crashes(Ends):
         self.assert_clean()
 
     def test_the_log_is_full(self):
-        job = self.running([step(self.COUNTING), step("echo to the end")])
+        job = self.running([step(self.WAIT_THEN_COUNT), step("echo to the end")])
         job.is_full = True
+        self.let_go(job)
         self.done(job)
         self.assertEqual(job.end["result"], "success")
         self.assertEqual(job.end["lines"], len(job.lines))
@@ -694,24 +714,27 @@ class Crashes(Ends):
 
     def test_cancelled_before_it_began(self):
         service = {"image": "localhost/test-alpine", "entrypoint": ["sh"], "cmd": ["-c", "echo the service ran; exit 1"]}
-        job = self.server.add(given([step("echo I ran")], body={"services": {"db": service}}))
-        job.cancel = True
+        with self.server.lock:
+            job = self.server.add(given([step("echo I ran")], body={"services": {"db": service}}))
+            job.cancel = True
         self.done(job)
         self.assertNotIn("service", job.text())
         self.assertEqual(job.end["result"], "cancelled", job.text())
         self.assertNotIn("\nI ran", job.text())
 
     def test_the_server_lost_lines(self):
-        job = self.running([step(self.COUNTING), step("sleep 2; echo to the end")])
+        job = self.running([step(self.COUNTING), step(f"{self.WAIT}; echo to the end")])
         self.assertTrue(self.server.wait(lambda: len(job.lines) > 30, 60), self.runner.said())
         with self.server.lock:
             del job.lines[5:]
+        self.let_go(job)
         self.done(job)
         self.assert_counted(job)
 
     def test_server_away_for_a_while(self):
-        job = self.running([step(self.COUNTING), step("echo done > /workspace/x; echo and on")])
+        job = self.running([step(self.WAIT_THEN_COUNT), step("echo done > /workspace/x; echo and on")])
         self.server.down()
+        self.let_go(job)
         # The job goes on meanwhile, to its end.
         end = time.monotonic() + 40
         while time.monotonic() < end and not (self.runner.data / "jobs" / "1" / "end.json").exists():
@@ -723,8 +746,9 @@ class Crashes(Ends):
         self.assertIn("\nand on", job.text())
 
     def test_killed_when_only_the_end_was_missing(self):
-        job = self.running([step("echo now; sleep 1; echo last")])
+        job = self.running([step(f"echo now; {self.WAIT}; echo last")])
         self.server.down()
+        self.let_go(job)
         end = time.monotonic() + 40
         while time.monotonic() < end and not (self.runner.data / "jobs" / "1" / "end.json").exists():
             time.sleep(0.1)
@@ -757,8 +781,7 @@ class Hostile(Case):
         self.assertNotIn(SECRET, job.text())
 
     def test_nothing_of_a_workflow_is_an_argument_on_the_machine(self):
-        job = self.server.add(given([step("echo now; sleep 4", env={"S": "${{ secrets.S }}", "PLAIN": "visible-word"})], secrets={"S": "deep-secret"}))
-        self.server.wait(lambda: any(line[2] == "now" for line in job.lines), 60)
+        job = self.running([step(f"echo now; {self.WAIT}", env={"S": "${{ secrets.S }}", "PLAIN": "visible-word"})], secrets={"S": "deep-secret"})
         everything = b""
         for one in Path("/proc").iterdir():
             if one.name.isdigit():
@@ -768,6 +791,7 @@ class Hostile(Case):
                         everything += words
                 except OSError:
                     pass
+        self.let_go(job)
         self.assertIn(b"exec", everything)
         for word in (b"deep-secret", b"visible-word", job.token.encode()):
             self.assertNotIn(word, everything)
@@ -785,13 +809,14 @@ class Places(Case):
     slots = 2
 
     def test_no_more_jobs_at_once_than_there_are_places(self):
-        jobs = [self.server.add(given([step("echo now; sleep 2")])) for _ in range(5)]
-        most = 0
-        while any(j.end is None for j in jobs):
-            most = max(most, sum(j.starts and j.end is None for j in jobs))
-            self.assertTrue(self.server.wait(lambda: any(j.end is not None for j in jobs), 60))
-            time.sleep(0.05)
-        self.assertEqual(most, 2)
+        # Hold both places. The server counts at every start so it cannot miss a short overlap.
+        jobs = [self.running([step(f"echo now; {self.WAIT}")]) for _ in range(2)]
+        jobs += [self.server.add(given([step("echo now")])) for _ in range(3)]
+        for job in jobs[:2]:
+            self.let_go(job)
+        for job in jobs:
+            self.done(job)
+        self.assertEqual(self.server.most_running, 2)
         self.assertEqual([j.starts for j in jobs], [1] * 5)
         self.assertEqual({j.end["result"] for j in jobs}, {"success"})
 
