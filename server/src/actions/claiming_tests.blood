@@ -243,6 +243,20 @@ test "a deploy key stands behind what it pushed" {
             let again = claimed(r, "2")? ?? fail bs.work.Failure.NotFound
             assert counts(again.job)?
 
+            // Closing a key ends what it started, and nothing else. Opening it again does not bring that back.
+            let third = bs.work.insert(sql"INSERT INTO deploy_keys (repository_id, title, kind, content, fingerprint, can_write, created_by, created_at)
+                VALUES (${c.repository}, 'CX', 'ssh-ed25519', 'z', 'SHA256:z', 1, ${c.ann}, 1) RETURNING id")?
+            take_event(pushed_with(c.repository, third)?)?
+            provide { bs.secrets.Secrets.Testing, bs.deploykeys.DeployKeys.Live } {
+                let _ = bs.deploykeys.DeployKeys.switch(who(c.ann)?, c.repository, third, false)?
+                assert bs.work.number(sql"SELECT count(*) FROM runs WHERE deploy_key_id = $third AND state = 'done' AND result = 'cancelled'")? == 1
+                let _ = bs.deploykeys.DeployKeys.switch(who(c.ann)?, c.repository, third, true)?
+                assert bs.work.number(sql"SELECT count(*) FROM runs WHERE deploy_key_id = $third AND state <> 'done'")? == 0 && counts(again.job)?
+                take_event(pushed_with(c.repository, third)?)?
+                bs.deploykeys.DeployKeys.delete(who(c.ann)?, c.repository, third)?
+                assert bs.work.number(sql"SELECT count(*) FROM runs WHERE deploy_key_id = $third AND state <> 'done'")? == 0 && counts(again.job)?
+            }
+
             // Everything ends at once with the account that answers for it.
             let other = bs.work.insert(sql"INSERT INTO deploy_keys (repository_id, title, kind, content, fingerprint, can_write, created_by, created_at)
                 VALUES (${c.repository}, 'CD', 'ssh-ed25519', 'y', 'SHA256:y', 1, ${c.bob}, 1) RETURNING id")?

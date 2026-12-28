@@ -9,6 +9,13 @@ pub fn stop_all(repository: i64, reason: str) needs { sql.Db, std.sys.Clock } fa
     for id in bs.work.ids(sql"SELECT id FROM runs WHERE repository_id = $repository AND state <> 'done' ORDER BY id")? { if load_run(id)? is .Some(r) { cancel_run(r, reason)? } }
 }
 
+/// Ends what nobody stands behind any more, after a deploy key was closed. Whoever ran it again or approved it still does.
+pub fn stop_unbacked(repository: i64) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    for id in bs.work.ids(sql"SELECT id FROM runs WHERE repository_id = $repository AND state <> 'done' ORDER BY id")? {
+        if !is_backed(id)? && load_run(id)? is .Some(r) { cancel_run(r, NOT_BACKED)? }
+    }
+}
+
 /// The new owner has agreed to nothing yet: neither to what runs, nor to what was pushed before and did not start yet, nor to whom the old one trusted. Runners and secrets of the old owner are not
 /// for it any more either.
 pub fn on_transferred(repository: i64) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {

@@ -48,7 +48,8 @@ pub service DeployKeys {
     /// The one with this fingerprint.
     fn with_fingerprint(who: bs.access.Subject, repository: i64, fingerprint: str) -> Option<DeployKey> fails { bs.work.Failure };
     fn add(who: bs.access.Subject, repository: i64, new: New) -> DeployKey fails { bs.work.Failure };
-    /// Whoever switches it on answers for it from then on.
+    /// Whoever switches it on answers for it from then on. Switching it off ends the runs that it started, and works while
+    /// the repository is archived too, as deleting does: a key that somebody lost can always be closed.
     fn switch(who: bs.access.Subject, repository: i64, id: i64, is_active: bool) -> DeployKey fails { bs.work.Failure };
     fn delete(who: bs.access.Subject, repository: i64, id: i64) fails { bs.work.Failure };
 }
@@ -77,8 +78,9 @@ pub layer DeployKeys.Live: DeployKeys needs { sql.Db, std.sys.Clock, bs.secrets.
     }
     fn delete(who: bs.access.Subject, repository: i64, id: i64) fails { bs.work.Failure } {
         bs.work.write({ tx => provide { sql.InTx(tx) } {
-            let _ = bs.work.allowed(who, repository, .AdminRepository)?
+            require_seeing(who, repository)?
             if bs.work.run(sql"DELETE FROM deploy_keys WHERE id = $id AND repository_id = $repository")? == 0 { fail bs.work.Failure.NotFound }
+            bs.actions.stop_unbacked(repository)?
             tell_change(repository, id, who.account_id())?
         } })?
     }
@@ -130,10 +132,12 @@ priv fn add_in(who: bs.access.Subject, repository: i64, new: New) -> DeployKey n
 }
 
 priv fn switch_in(who: bs.access.Subject, repository: i64, id: i64, is_active: bool) -> DeployKey needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
-    let _ = bs.work.allowed(who, repository, .AdminRepository)?
+    if is_active { let _ = bs.work.allowed(who, repository, .AdminRepository)? } else { require_seeing(who, repository)? }
     let before = find(repository, id)?
-    let _ = bs.work.run(sql"UPDATE deploy_keys SET is_active = $is_active, off_because = NULL WHERE id = $id")?
-    if is_active && !before.is_active { let _ = bs.work.run(sql"UPDATE deploy_keys SET created_by = ${who.account_id()} WHERE id = $id")? }
+    let _ = bs.work.run(sql"UPDATE deploy_keys SET is_active = $is_active, off_because = NULL WHERE id = $id AND repository_id = $repository")?
+    if is_active && !before.is_active { let _ = bs.work.run(sql"UPDATE deploy_keys SET created_by = ${who.account_id()} WHERE id = $id AND repository_id = $repository")? }
+    // Now, and not when somebody looks: the key can be on again by then.
+    if !is_active { bs.actions.stop_unbacked(repository)? }
     if is_active != before.is_active { tell_change(repository, id, who.account_id())? }
     find(repository, id)?
 }
@@ -215,7 +219,12 @@ pub fn check_makers(which: bs.hooks.Those, by: Option<i64>) needs { sql.Db, std.
         ORDER BY d.id".query_as<Made>()?
     {
         if bs.hooks.may_still(k.maker, .Repository(k.repository_id))? { continue }
-        let _ = sql"UPDATE deploy_keys SET is_active = 0, off_because = 'maker' WHERE id = ${k.id}".exec()?
+        let _ = sql"UPDATE deploy_keys SET is_active = 0, off_because = 'maker' WHERE id = ${k.id} AND repository_id = ${k.repository_id}".exec()?
+        bs.actions.stop_unbacked(k.repository_id) catch {
+            bs.work.Failure.Database(e) => fail e,
+            // It asks for nothing but rows, so nothing else can be the matter.
+            _ => fail sql.Error.Internal,
+        }
         let _ = bs.events.record("deploy-key.changed", .Some(k.repository_id), by, .None, std.json.encode(Told { deploy_key: k.id }))?
     }
 }
