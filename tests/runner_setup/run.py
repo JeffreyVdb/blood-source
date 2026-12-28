@@ -733,10 +733,12 @@ class Installed(Machine):
         for has_reserve in (True, False):
             with self.subTest(has_reserve=has_reserve):
                 with self.running(f"touch /workspace/wait2; {self.FILL}", body=self.PLACES) as job:
-                    if not has_reserve:
-                        sudo("rm", f"{BASE}/home/runner/reserve", check=True)
                     self.release(job)
                     self.assertTrue(self.until(lambda: self.left() == 0, 90), self.log())
+                    if not has_reserve:
+                        # The job takes that room too.
+                        sudo("rm", f"{BASE}/home/runner/reserve", check=True)
+                        self.assertTrue(self.until(lambda: self.left() == 0, 90), self.log())
                     # The service and the process of the job. The container goes on, and goes on writing.
                     sudo("pkill", "-KILL", "-u", NAME, "-f", "runner job /", check=True)
                     sudo("systemctl", "kill", "--signal=KILL", "--kill-whom=main", NAME, check=True)

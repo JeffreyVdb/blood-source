@@ -9,6 +9,8 @@ priv const WAIT_MS: u32 = 75_000
 priv const LOOK_UP_MS: u64 = 60_000
 /// How often room is made for images and actions.
 priv const TIDY_MS: u64 = 600_000
+/// How often to look whether the reserve is there.
+priv const RESERVE_MS: u64 = 3_000
 
 /// What the thread that asks for jobs and the one that looks after them share.
 priv struct Desk {
@@ -61,7 +63,6 @@ priv fn with_home(c: Config, name: str, config: str, home: Home, secret: str) ne
     for what in clean_up(home, podman, .None, numbers_in(home.jobs())?) { std.Log.log(.Warn, "runner", "Something of an old job could not be removed", [.Str("why", what)]) }
     move_records(home, podman) catch { e => std.Log.log(.Warn, "runner", "A full disk for jobs can still stop Podman", [.Str("why", e.what)]) }
     empty_trash(home, podman)
-    keep_reserve(home)
     let server = Server.new(c, secret)?
     let desk = Desk { busy: std.sync.Atomic.new(numbers_in(home.jobs())?.len()), passing: std.sync.Atomic.new(0u64), ends: std.sync.Atomic.new(0u64), away: std.sync.Atomic.new(0u64) }
     let signals = std.sys.Signals.open([.Int, .Term]) catch { _ => fail Trouble { what: "Signals cannot be received" } }
@@ -267,6 +268,8 @@ priv fn look_after(
     let tries: Vec<Tries> = []
     let idle: Vec<Idle> = []
     let tidy_at: u64 = 0
+    let reserve_at: u64 = 0
+    let no_reserve = ""
     let known = if group == "" { [] } else { bs.runner.setup.server_places(c.server) }
     let look_up_at = now_ms() + LOOK_UP_MS
     while true {
@@ -310,6 +313,13 @@ priv fn look_after(
         }
         tries.retain({ t: Tries => jobs.contains(t.job) })
         let _ = is_child(children, 0)
+        // Whoever cleaned up may not have got the room for it at once.
+        if now_ms() >= reserve_at {
+            reserve_at = now_ms() + RESERVE_MS
+            let why = keep_reserve(home)
+            if why != "" && why != no_reserve { std.Log.log(.Warn, "runner", "Room for cleaning up a full disk cannot be reserved", [.Str("why", why)]) }
+            no_reserve = why
+        }
         if jobs.is_empty() && now_ms() >= tidy_at {
             tidy_at = now_ms() + TIDY_MS
             tidy(c, home, podman) catch { e => std.Log.log(.Warn, "runner", "Room could not be made", [.Str("why", e.what)]) }
@@ -321,5 +331,4 @@ priv fn tidy(c: Config, home: Home, podman: Podman) needs { Host } fails { Troub
     make_room_for_images(home, podman, c.images_size)?
     make_room_for_actions(home, c.actions_size)?
     empty_trash(home, podman)
-    keep_reserve(home)
 }
