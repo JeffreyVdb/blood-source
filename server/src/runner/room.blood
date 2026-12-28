@@ -62,7 +62,8 @@ priv fn make_reserve(h: Home, size: u64) -> Reserve needs { Host } {
     }
     // No number here: the service shows a reason once, and each number would be a new one.
     if free_in(h.room) < size.saturating_sub(has).saturating_add(ROOM_LEFT) { return .Missing { why: "The disk for jobs has not enough free room for it" } }
-    let words: Vec<str> = ["fallocate", "--length=$size", path.clone()]
+    // Programs are started by their path, and only env looks for one by its name.
+    let words: Vec<str> = ["/usr/bin/env", "fallocate", "--length=$size", path.clone()]
     let went = try run_program(Program { words, env: ["PATH=/usr/local/bin:/usr/bin:/bin", "LANG=C.UTF-8"] }, 120_000, 65_536)
     let why = match went {
         .Ok(o) => if o.code != 0 { "fallocate ended with ${o.code}: ${bs.system.shortened(o.errors, 500)}" } else if allocated_at(path) < size { "The file system says that it made the file, and took less room for it" } else { "" },
@@ -161,7 +162,7 @@ pub fn move_records(h: Home, p: Podman) needs { Host } fails { Trouble } {
     try {
         let database = "$store/db.sql"
         if is_kind(database, .File) && !(std.sys.Fs.exists("$database-journal")? || std.sys.Fs.exists("$database-wal")?) {
-            let words: Vec<str> = ["dd", "if=$database", "of=$to/db.sql", "bs=1M", "conv=fsync", "status=none"]
+            let words: Vec<str> = ["/usr/bin/env", "dd", "if=$database", "of=$to/db.sql", "bs=1M", "conv=fsync", "status=none"]
             let o = run_program(Program { words, env: ["PATH=/usr/local/bin:/usr/bin:/bin", "LANG=C.UTF-8"] }, 120_000, 65_536)?
             if o.code != 0 { fail Trouble { what: "Podman's database cannot be copied: ${bs.system.shortened(o.errors, 500)}" } }
             link_to("$to/db.sql", database)?

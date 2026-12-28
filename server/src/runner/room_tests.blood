@@ -100,8 +100,6 @@ test "a reserve counts by the room that it takes, not by its length" {
         let root = t.path().clone()
         let h = Home { root: root.clone(), room: root.clone() }
         let size: u64 = 1_048_576
-        let first = make_reserve(h, size)
-        if first != .Stands { std.test.fail_msg("${first is .Stands} ${allocated_at(h.reserve())} ${free_in(h.room)} ${std.text.show(first)}") }
         assert make_reserve(h, size) == .Stands && allocated_at(h.reserve()) >= size
         // Nothing but a hole, also longer than it should be.
         for length in [size, 3 * size] {
