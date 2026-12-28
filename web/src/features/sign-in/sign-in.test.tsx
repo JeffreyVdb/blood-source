@@ -1,7 +1,17 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import source from '../../../../server/src/web/signin.blood?raw';
 import { leaveTo } from '../../app/leave';
-import { control, field, open, problem, serve, shows, shut, text } from '../../app/testing';
+import {
+  control,
+  field,
+  open,
+  problem,
+  serve,
+  shows,
+  shut,
+  text,
+  waitFor,
+} from '../../app/testing';
 import { REASONS } from './reasons';
 
 vi.mock('../../app/leave', () => ({ leaveTo: vi.fn() }));
@@ -46,7 +56,7 @@ it('signs in with a password and goes where the server says', async () => {
   field('Account name').value = ' ada ';
   field('Password').value = ' secret ';
   document.querySelector<HTMLButtonElement>('form button')?.click();
-  await vi.waitFor(() => expect(leaveTo).toHaveBeenCalledWith('/ada/engine'));
+  await waitFor(() => expect(leaveTo).toHaveBeenCalledWith('/ada/engine'));
   // Blanks around a name are a slip. In a password they may belong to it.
   expect(sent).toHaveBeenCalledWith({
     name: 'ada',
@@ -104,7 +114,7 @@ it('lets people look at the password', async () => {
   await shows('Show password');
   expect(field('Password').type).toBe('password');
   field('Show password').click();
-  await vi.waitFor(() => expect(field('Password').type).toBe('text'));
+  await waitFor(() => expect(field('Password').type).toBe('text'));
 });
 
 it('offers the provider, and says why it did not work', async () => {
@@ -141,7 +151,7 @@ it('says so when somebody is signed in already, and signs out', async () => {
   open('/user/login');
   await shows('You are signed in as ada.');
   document.querySelector<HTMLButtonElement>('main button')?.click();
-  await vi.waitFor(() => expect(leaveTo).toHaveBeenCalledWith('/user/login'));
+  await waitFor(() => expect(leaveTo).toHaveBeenCalledWith('/user/login'));
   expect(out).toHaveBeenCalledTimes(1);
 });
 

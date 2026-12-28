@@ -1,0 +1,141 @@
+#!/usr/bin/env python3
+"""Build and measure on this architecture, keeping trials apart from five-round runs."""
+
+import argparse
+import collections
+import json
+import os
+import runpy
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent
+OUT = ROOT / "build/bench"
+TABLES = runpy.run_path(str(HERE / "tables"))
+
+# Each part contributes at least one measure. Keep the report small even for a run of all parts.
+METRICS = {key: unit for _, key, unit in TABLES["SUMMARY"]} | {
+    "page/home/server_ms": "ms",
+    "agents/find-and-read/tokens": "tokens", "agents/find-and-read-git/tokens": "tokens",
+    "later/push-first/cpu_ms": "ms", "later/push-row/cpu_ms": "ms",
+    "new-git/page/home/server_ms": "ms", "old-git/page/home/server_ms": "ms",
+    "page/home/cycles": "cycles",
+}
+ROWS = {
+    "Memory, idle": "idle/anon", "Memory under load": "load/mixed/memory/anon",
+    "A small push": "git/push/ms", "Page of git/git": "page/home/server_ms",
+    "The same page right after a push": "after-push/home/server_ms",
+    "The same page in a browser": "browser/home/visit/first",
+    "Find a file and read its start": "agents/find-and-read/tokens + agents/find-and-read-git/tokens",
+}
+
+
+def publication():
+    readme = (ROOT / "README.md").read_text().splitlines()
+    doc = (ROOT / "docs/BENCHMARK.md").read_text().splitlines()
+    lines = {i: ROWS[label] for i, line in enumerate(readme, 1) for label in ROWS if line.startswith("| **" + label)}
+    lines.update({i: "image and alt text" if "<img" in line else "machine and method"
+                  for i, line in enumerate(readme, 1) if "screenshots/benchmark.png" in line or line.startswith("Medians of five")})
+    return {"README.md": lines, "image": "docs/screenshots/benchmark.png via node design/readme/chart.mjs",
+            "docs/BENCHMARK.md": {"tables": {line.split()[2]: i for i, line in enumerate(doc, 1) if line.startswith("<!-- table ")},
+                                  "inline": [i for i, line in enumerate(doc, 1) if "<!--n " in line]},
+            "review": "Check both architectures, provenance and prose before running bench/tables and regenerating the image."}
+
+
+def measures(files):
+    groups = collections.defaultdict(list)
+    for data in files:
+        for visit in data["visits"]:
+            for key, value in visit["values"].items():
+                if key in METRICS and (visit["part"] == "cycles") == key.endswith("/cycles"):
+                    groups[key, visit["variant"]].append(value)
+    return {f"{key} {variant}": {"unit": METRICS[key], **TABLES["aggregate"](key, values)}
+            for (key, variant), values in sorted(groups.items())}
+
+
+def machine(data):
+    # sync_ms is a measurement that varies from one invocation to the next.
+    return {k: v for k, v in data["machine"].items() if k != "sync_ms"}
+
+
+def report(data, dest):
+    arch = data["machine"]["arch"]
+    if dest.exists():
+        last = json.loads(dest.read_text())
+        previous, date = last["values"], last["begun"]
+        comparable = machine(last) == machine(data)
+    else:
+        latest = TABLES["latest"]()
+        published = [json.loads(p.read_text()) for p in latest.glob(f"*-{arch}.json") if not p.name.startswith("by-hand-")]
+        previous, date = measures(published), f"published {latest.name}"
+        comparable = bool(published) and all(machine(f) == machine(data) for f in published)
+    if not comparable:
+        previous = {}
+        date += " (different machine or no baseline)"
+    values = measures([data])
+    if not values:
+        sys.exit("No headline measurements were returned. Kept the previous result.")
+    for key, row in values.items():
+        old = previous.get(key, {}).get("median")
+        row["change"] = None if old is None else round(row["median"] - old, 4)
+    summary = {k: data[k] for k in ("begun", "quick", "commit", "dirty", "machine", "lock")}
+    summary.update(previous=date, comparable=comparable, values=values, publication=publication(),
+                   publishable=comparable and not data["quick"] and not data["dirty"] and dest.stem.endswith("-all")
+                   and not any(row["noisy"] for row in values.values()))
+    temporary = dest.with_suffix(".tmp")
+    temporary.write_text(json.dumps(summary, indent=2) + "\n")
+    temporary.replace(dest)
+    print(f"{dest} compared with {date}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--quick", action="store_true", help="trial only, with one short round")
+    parser.add_argument("--parts", help="comma-separated parts of bench/run, e.g. push,clone")
+    args = parser.parse_args()
+    if sys.platform != "linux" or os.uname().machine not in ("x86_64", "aarch64") or len(os.sched_getaffinity(0)) < 4:
+        sys.exit("Use Linux x86-64 or arm64 with at least four processors.")
+    runner = runpy.run_path(str(HERE / "run"))
+    asked = set((args.parts if args.parts is not None else runner["DEFAULT"]).split(","))
+    if asked - runner["WHO"].keys():
+        parser.error("Choose parts from " + ", ".join(runner["WHO"]))
+    parts = ",".join(sorted(asked))
+    for name in ("podman", "git", "node", "npm", "blood", "clang", os.getenv("CC", "cc")):
+        if not shutil.which(name):
+            sys.exit(f"Install {name} first.")
+    if subprocess.check_output(["podman", "info", "--format", "{{.Host.Security.Rootless}}"], text=True).strip() != "true":
+        sys.exit("Run this as an ordinary user with rootless Podman.")
+    subprocess.run([os.getenv("CC", "cc"), "-x", "c", "-", "-lz", "-o", os.devnull],
+                   input=b"#include <zlib.h>\nint main(void) {return 0;}\n", check=True)
+    if "agents" in asked and subprocess.call([sys.executable, "-c", "import tiktoken"]):
+        sys.exit("Install bench/requirements.txt in a virtual environment first.")
+    subprocess.run(["scripts/setup"], cwd=ROOT, check=True)
+    if asked & runner["PAGES"]:
+        probe = 'console.log(require("playwright-core").chromium.executablePath())'
+        chrome = os.getenv("CHROME") or subprocess.check_output(["node", "-e", probe], cwd=ROOT / "web", text=True).strip()
+        if not os.access(chrome, os.X_OK):
+            sys.exit("Set CHROME to the executable of Chrome or Chromium.")
+    subprocess.run(["scripts/build", "--release", "--packed-web"], cwd=ROOT, check=True)
+    arch = runner["machine"].ARCH
+    selection = "all" if asked == set(runner["DEFAULT"].split(",")) else parts
+    dest = OUT / f"{'trial' if args.quick else 'latest'}-{arch}-{selection}.json"
+    OUT.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=OUT) as tmp:
+        subprocess.run([sys.executable, HERE / "run", "--parts", parts, "--out", tmp, *(["--quick"] if args.quick else [])], cwd=ROOT, check=True)
+        [raw] = Path(tmp).glob("*.json")
+        data = json.loads(raw.read_text())
+        for part in asked:
+            rounds = 1 if args.quick or part in runner["ONCE"] else 5
+            for variant in runner["WHO"][part]:
+                if sum(v["part"] == part and v["variant"] == variant for v in data["visits"]) != rounds:
+                    sys.exit(f"Incomplete run for {part} {variant}. Kept the previous result.")
+        report(data, dest)
+        raw.replace(OUT / (dest.stem + ".raw.json"))
+
+
+if __name__ == "__main__":
+    main()

@@ -34,6 +34,7 @@ SSHD = shutil.which("sshd", path=os.environ["PATH"] + ":/usr/sbin:/usr/local/sbi
 SSH = ("ssh -F none -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR "
        "-o IdentitiesOnly=yes -o IdentityAgent=none")
 ZERO = "0" * 40
+PAUSED = "paused automatic maintenance after four interruptions"
 
 
 def environment(home, **more):
@@ -151,37 +152,10 @@ class World:
         self.server = Server(self, before, settings)
         return self.server
 
-    def kill_during_read(self, arguments, push):
-        """Hold the background reader of a push until the client has heard yes, then kill the server."""
-        assert self.server.stop() == 0
-        between, reached, gate = self.top / "git", self.top / "reading", self.top / "hold"
-        gate.touch()
-        write_program(between, f"""#!/bin/sh
-case " $* " in
-    *" {arguments} "*)
-        echo $$ > "{reached}"
-        while [ -e "{gate}" ]; do sleep 0.02; done
-        exit 1 ;;
-esac
-exec {shutil.which("git")} "$@"
-""")
-        self.start(BLOOD_SOURCE_GIT_PROGRAM=str(between))
-        try:
-            push()
-            end = time.monotonic() + 60
-            while not reached.exists():
-                assert self.server.process.poll() is None and time.monotonic() < end, (arguments, self.server.state())
-                time.sleep(0.01)
-            self.server.kill()
-        finally:
-            gate.unlink(missing_ok=True)
 
     def gate(self, name="gate"):
         return Gate(self.top, self.data, name)
 
-    def interrupted_twice(self, name):
-        """After a kill, before starting again. Four cuts of the same step deliberately quarantine it."""
-        return self.query("SELECT subject FROM careful_steps WHERE name = ? AND cut_short + is_running >= 2", name)
 
     def command(self):
         """How to run the server, for Popen."""
@@ -200,16 +174,18 @@ exec {shutil.which("git")} "$@"
         if self.sshd:
             self.sshd.stop()
 
-    def ask(self, who, method, path, body=None, want=None):
+    def ask(self, who, method, path, body=None, want=None, *, sent=None):
         """The API: the JSON of the answer. `want` is the status, or else anything that is no error."""
-        status, text, _ = self.raw(method, "/api/v1/" + path, None if body is None else json.dumps(body), Authorization="token " + self.tokens[who])
+        status, text, _ = self.raw(method, "/api/v1/" + path, None if body is None else json.dumps(body), sent=sent, Authorization="token " + self.tokens[who])
         assert (status < 400) if want is None else status == want, (method, path, status, text[:500], self.server.problems()[-5:])
         return json.loads(text) if text else None
 
-    def raw(self, method, path, body=None, **headers):
+    def raw(self, method, path, body=None, *, sent=None, **headers):
         link = http.client.HTTPConnection(self.server.address, timeout=60)
         try:
             link.request(method, path, body=body, headers={k.replace("_", "-"): v for k, v in headers.items()})
+            if sent is not None:
+                sent.set()
             answer = link.getresponse()
             return answer.status, answer.read(), answer.headers
         finally:
@@ -258,6 +234,28 @@ exec {shutil.which("git")} "$@"
         return self.git(None, "rev-parse", "HEAD", cwd=where).stdout.strip()
 
     # What is there
+
+    def check_restart(self, *, repairs=False, repeated_kills=False):
+        """Check what the server reported after a kill and count the changes it repaired."""
+        changes = 0
+        for line in self.server.problems():
+            event = line["level"], line.get("target"), line["msg"]
+            if event in (("warn", "tasks", "the last server ended during this task, so it is done again later"),
+                         ("warn", "tasks", "the last server ended during some work, so it is done again later")):
+                continue
+            if repairs and event == ("warn", "pushes", "repaired the record of pushes that were cut short"):
+                changes += line["fields"]["missing_changes"]
+                continue
+            if repeated_kills and event == ("error", "maintenance", PAUSED):
+                # The fourth interruption sets cut_short to 4. Reporting it once advances it to 5.
+                fields = line["fields"]
+                paused = self.query("""SELECT a.name || '/' || r.name FROM careful_steps s JOIN repositories r ON r.id = s.subject
+                                       JOIN accounts a ON a.id = r.owner_id WHERE s.name = 'maintenance' AND s.subject = ?
+                                       AND s.is_running = 0 AND s.cut_short = 5""", fields["number"])
+                assert paused == [(fields["repository"],)], line
+                continue
+            raise AssertionError(f"the start had a problem: {line}")
+        return changes
 
     def query(self, text, *values):
         where = self.data
@@ -375,6 +373,12 @@ exec {shutil.which("git")} "$@"
 """)
         return {"BLOOD_SOURCE_GIT_PROGRAM": str(self.program)}
 
+    def before_the_hook(self):
+        """The client has sent the pack. The server still has to recheck access."""
+        hook, own = self.hooks / "pre-receive", self.hooks / "original-pre-receive"
+        hook.rename(own)
+        write_program(hook, f'#!/bin/sh\n{self.wait}\nexec "{own}" "$@"\n')
+
     def after_the_hook(self):
         """For pushes: the server has answered the hook, and Git has not changed anything yet. After every start."""
         hook, own = self.hooks / "pre-receive", self.hooks / "answered-by-the-server"
@@ -406,9 +410,9 @@ exec {shutil.which("git")} "$@"
             try:
                 changing = pool.submit(change)
                 self.until_reached(changing.done)
-                ruling = pool.submit(lambda: (tighten(), refs())[1])
-                # An answer that comes too early comes within this time. One that waits is let go after it.
-                concurrent.futures.wait([ruling], timeout=1)
+                sent = threading.Event()
+                ruling = pool.submit(lambda: (tighten(sent), refs())[1])
+                assert sent.wait(60), "the client did not send the new protection rule"
             finally:
                 self.open()
             return changing.result(), ruling.result(), refs()

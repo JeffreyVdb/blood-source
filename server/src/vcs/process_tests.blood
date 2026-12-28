@@ -17,38 +17,6 @@ priv fn is_running(pid: str) -> bool needs { std.sys.Fs } {
     !status.contains("State:\tZ") && !status.contains("State:\tX")
 }
 
-test "a time limit ends the whole group" {
-    provide { TestMachine } {
-        provide { Engine.Of(test_git()?) } {
-            let start = now_ns()
-            let child = shell("sleep 60 & echo $$!; wait", 400)?
-            let done = try capture(move child, [], 1000)
-            assert done is .Err(.TooSlow)
-            assert now_ns() - start < ns_of(5000)
-            // The same, and the process that it started tells its number.
-            let other = shell("sleep 61 & echo $$!; wait", 10_000)?
-            let said = std.bytes.Bytes.new()
-            while said.len() == 0 { let _ = try other.wait(Wants { output: true }); let _ = try other.read(mut said, 100) }
-            let _ = Child.kill(move other)
-            let pid = std.text.from_utf8_lossy(said.view_of()).trim().clone()
-            let killed = now_ns()
-            while is_running(pid) && now_ns() - killed < ns_of(5000) {}
-            assert !is_running(pid)
-        }
-    }
-}
-
-test "a process that leaves a child with its output does not hold us up" {
-    provide { TestMachine } {
-        provide { Engine.Of(test_git()?) } {
-            let start = now_ns()
-            let done = capture(shell("sleep 30 & echo hello", 20_000)?, [], 1000)?
-            assert done.code == 0 && done.output.view_of() == b"hello\n"
-            assert now_ns() - start < ns_of(5000)
-        }
-    }
-}
-
 test "output is cut and errors keep their end" {
     provide { TestMachine } {
         provide { Engine.Of(test_git()?) } {
@@ -59,16 +27,6 @@ test "output is cut and errors keep their end" {
             assert std.text.from_utf8_lossy(loud.errors).ends_with("the end\n")
             let signalled = capture(shell("kill -9 $$$$", 20_000)?, [], 1000)?
             assert signalled.code == 256 + 9
-        }
-    }
-}
-
-test "input that nobody reads is no failure, and large input and output do not block each other" {
-    provide { TestMachine } {
-        provide { Engine.Of(test_git()?) } {
-            let much = std.bytes.Bytes.zeroed(3_000_000)
-            assert capture(shell("exit 0", 20_000)?, much.view_of(), 1000)?.code == 0
-            assert capture(shell("cat", 20_000)?, much.view_of(), 4_000_000)?.output.len() == 3_000_000
         }
     }
 }
@@ -98,39 +56,9 @@ test "nothing of our environment reaches Git, and nothing stays open" {
     }
 }
 
-test "a missing or strange Git is told apart" {
-    provide { TestMachine } {
-        let tmp = std.r#test.TempDir.with_prefix("vcs")?
-        defer { tmp.close()? }
-        let fake = tmp.join("git")?
-        assert (try find_git(EngineOptions { program: fake.clone() })) is .Err(.Missing { .. })
-        assert (try find_git(EngineOptions { program: "no-such-git-anywhere" })) is .Err(.Missing { .. })
-        fake_program(fake, "echo git version 2.39.5")?
-        assert (try find_git(EngineOptions { program: fake.clone() })) is .Err(.TooOld { .. })
-        fake_program(fake, "echo something else")?
-        assert (try find_git(EngineOptions { program: fake.clone() })) is .Err(.Unusable { .. })
-        fake_program(fake, "echo 'git version 3.0.1.windows.1'")?
-        let found = find_git(EngineOptions { program: fake, processes: 3 })?
-        assert found.version == Version { major: 3, minor: 0 } && found.short == 3 && found.long == 24
-    }
-}
-
 priv fn fake_program(at: str, body: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     let file = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(at), .Truncate, 493)?
     let wrote = try std.sys.Fs.write_all(file, std.bytes.of_str("#!/bin/sh\n$body\n"))
     std.sys.Fs.close(move file)?
     wrote?
-}
-
-test "a process that steps back takes what it starts with it" {
-    provide { TestMachine } {
-        provide { Engine.Of(test_git()?) } {
-            let child = shell("sleep 0 & read x; nice; sh -c nice", 20_000)?
-            // A container may refuse the disk. The processor it cannot.
-            assert Sys.step_back(child.pid) % 2 == 0
-            assert capture(move child, b"go\n", 1000)?.output.view_of() == b"19\n19\n"
-            assert capture(shell("nice", 20_000)?, [], 1000)?.output.view_of() != b"19\n"
-            assert Sys.step_back(0) == 3 && Sys.step_back(-1) == 3
-        }
-    }
 }

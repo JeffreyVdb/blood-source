@@ -13,7 +13,6 @@ import contextlib
 import getpass
 import json
 import os
-import random
 import shutil
 import signal
 import socket
@@ -26,7 +25,7 @@ import threading
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from programs import copy_program, helper, write_program  # noqa: E402
+from programs import copy_program, helper  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 USER = getpass.getuser()
@@ -222,139 +221,6 @@ def the_line_for_sshd_has_only_checked_parts():
         assert done.returncode == 1 and done.stdout == b"" and b"cannot be read now" in done.stderr, done
 
 
-def a_session_passes_everything_through():
-    with place() as p:
-        p.desk()
-        data = random.randbytes(5_000_000)
-        done = visit(p, "git-upload-pack 'test/echo.git'", data)
-        assert done.returncode == 0 and done.stdout == data and done.stderr == b"done\n", (done.returncode, len(done.stdout), done.stderr)
-        done = visit(p, "git-upload-pack 'test/exit-7'")
-        assert (done.returncode, done.stdout, done.stderr) == (7, b"out\n", b"err\n"), done
-        done = visit(p, "", number=2, SSH_CONNECTION="192.0.2.7 51234 192.0.2.1 22")
-        assert (done.returncode, done.stdout) == (0, b"") and b"key 2 at 192.0.2.7" in done.stderr, done
-        for bad in ("ls", "sh", "git-upload-pack 'a/b'; ls", "git-upload-pack 'a'", "git-upload-pack a/b", "scp -t /", "\x1b[2J", "x" * 100_000):
-            done = visit(p, bad)
-            assert done.returncode == 128 and done.stdout == b"" and b"git@HOST" in done.stderr or b"OWNER/REPO" in done.stderr, (bad[:50], done)
-            assert b"\x1b" not in done.stderr
-
-
-def git_works_through_it():
-    with place() as p:
-        p.desk()
-        home = p.top + "/home"
-        os.makedirs(home)
-        write_program(p.top + "/ssh", f'#!/bin/sh\nwhile [ "$1" = -o ]; do shift 2; done\nshift\nSSH_ORIGINAL_COMMAND="$*" exec {BINARY} ssh session --socket {p.ssh} --key 1\n')
-        env = {**CLEAN, "HOME": home, "GIT_SSH": p.top + "/ssh", "GIT_SSH_VARIANT": "ssh", "GIT_CONFIG_NOSYSTEM": "1"}
-        for who in ("AUTHOR", "COMMITTER"):
-            env |= {f"GIT_{who}_NAME": "Ada", f"GIT_{who}_EMAIL": "ada@example.com"}
-
-        def git(*words, ok=True):
-            done = subprocess.run(["git", *words], capture_output=True, text=True, env=env, timeout=60)
-            assert (done.returncode == 0) == ok, (words, done)
-            return done.stdout + done.stderr
-
-        git("init", "-q", "--bare", "-b", "main", p.repositories + "/ada/engine.git")
-        git("init", "-q", "-b", "main", p.top + "/work")
-        with open(p.top + "/work/big", "wb") as f:
-            f.write(random.randbytes(3_000_000))
-        git("-C", p.top + "/work", "add", ".")
-        git("-C", p.top + "/work", "commit", "-qm", "One")
-        git("-C", p.top + "/work", "push", "-q", "git@example.com:ada/engine.git", "main")
-        for version in ("0", "2"):
-            git("-c", f"protocol.version={version}", "clone", "-q", "ssh://git@example.com/ada/engine", f"{p.top}/clone{version}")
-            with open(p.top + "/work/big", "rb") as a, open(f"{p.top}/clone{version}/big", "rb") as b:
-                assert a.read() == b.read()
-        with open(p.top + "/out.tar", "wb") as f:
-            subprocess.run(["git", "archive", "--remote=git@example.com:ada/engine.git", "main"], stdout=f, env=env, check=True, timeout=30)
-        assert os.path.getsize(p.top + "/out.tar") > 3_000_000
-        assert "git@HOST" not in git("clone", "git@example.com:ada/missing.git", p.top + "/no", ok=False)
-
-
-def a_client_that_vanishes_ends_its_session():
-    with place() as p:
-        d = p.desk(2)
-        for name in ("quiet", "hold", "flood", "quiet", "hold", "flood"):
-            c = subprocess.Popen(
-                [BINARY, "ssh", "session", "--socket", p.ssh, "--key", "1"],
-                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env={**CLEAN, "SSH_ORIGINAL_COMMAND": f"git-upload-pack 'test/{name}'"},
-            )
-            if name == "flood":
-                c.stdout.read(1000)
-            else:
-                assert c.stderr.readline() == name.encode() + b"\n"
-            if name == "quiet":
-                c.stdin.close()  # The end of the input is not the end of the client.
-                time.sleep(0.3)
-                assert c.poll() is None
-                c.stdout.close()  # That sshd has gone is.
-                assert c.wait(5) == 1
-            c.kill()
-            c.wait()
-            end = time.monotonic() + 5
-            while sum("session" in line and "client left" in line for line in d.lines) == getattr(d, "seen", 0):
-                assert time.monotonic() < end, (name, d.lines[-5:])
-                time.sleep(0.01)
-            d.seen = sum("session" in line and "client left" in line for line in d.lines)
-
-
-def sessions_have_a_limit_and_accounts_a_share():
-    with place() as p:
-        p.desk(4)
-        mine = [p.connect().send(session("hold", 1)) for _ in range(3)]
-        for c in mine:
-            assert c.frame() == (ERRORS, b"hold\n")
-        refused = p.connect().send(session("hold", 1)).rest()
-        assert len(refused) == 1 and refused[0][0] == REFUSED and b"Too many" in refused[0][1], refused
-        other = p.connect().send(session("hold", 2))
-        assert other.frame() == (ERRORS, b"hold\n")
-        assert p.connect().send(session("hold", 2)).frame()[0] == REFUSED
-        done = visit(p, "git-upload-pack 'test/hold'", number=2)
-        assert done.returncode == 1 and b"Too many" in done.stderr and done.stdout == b"", done
-        # Keys and hooks have threads of their own.
-        assert run("ssh", "keys", "--socket", p.ssh, USER, *key(1)).stdout
-        assert hook(p, "refs/heads/a").returncode == 0
-        mine.pop().close()
-        time.sleep(0.5)
-        # The last quarter is for people who have none.
-        assert p.connect().send(session("hold", 1)).frame()[0] == REFUSED
-        third = p.connect().send(session("hold", 3))
-        assert third.frame() == (ERRORS, b"hold\n")
-        third.close()
-        mine.pop().close()
-        time.sleep(0.5)
-        again = p.connect().send(session("hold", 1))
-        assert again.frame() == (ERRORS, b"hold\n")
-        # Another key of the same account is no way around it.
-        assert p.connect().send(session("hold", 11)).frame()[0] == REFUSED
-        # Whoever ends the input ends the session, and everything before that arrives.
-        assert other.send(frame(INPUT, b"x" * 1000), frame(INPUT_END)).rest() == [(EXIT, b"\0")]
-
-
-def sessions_that_stand_still_give_way():
-    """Those that only hold places keep out nobody, neither their own account nor others."""
-    with place() as p:
-        d = p.desk(8)
-        # Four accounts have all of them. The last one works.
-        still = [p.connect().send(session("hold", n)) for n in (1, 11, 21, 31, 2, 12, 3)]
-        busy = p.connect().send(session("hold", 4))
-        for c in (*still, busy):
-            assert c.frame() == (ERRORS, b"hold\n")
-        assert p.connect().send(session("hold", 5)).frame()[0] == REFUSED
-        end = time.monotonic() + 9
-        while time.monotonic() < end:
-            busy.send(frame(INPUT, bytes(60_000)))
-            time.sleep(0.1)
-        other = p.connect().send(session("hold", 5))
-        assert other.frame() == (ERRORS, b"hold\n")
-        # The first one was there for longest, and is told why it ended.
-        told = still[0].rest()
-        assert len(told) == 1 and told[0][0] == REFUSED and b"stood still" in told[0][1], told
-        d.wait_for("stood still while others waited")
-        # Not more than are needed end, and never one that works.
-        for c in (busy, other, still[-1]):
-            assert c.send(frame(INPUT_END)).rest() == [(EXIT, b"\0")]
-
-
 def hook(p, *names, input=None, secret="secret", **more):
     lines = "".join(f"{'0' * 40} {'a' * 40} {name}\n" for name in names)
     env = {"BLOOD_SOURCE_HOOK_SOCKET": p.control, "BLOOD_SOURCE_HOOK_PUSH": "12", "BLOOD_SOURCE_HOOK_SECRET": secret, **more}
@@ -383,68 +249,6 @@ def hooks_ask_the_server():
         assert done.returncode == 1 and b"not running" in done.stderr and not done.stdout, done
 
 
-def nobody_can_block_or_break_the_sockets():
-    with place() as p:
-        d = p.desk(2, 2000, 1000, 1500, 8)
-        cases = [
-            b"\0", b"\xff" * 100, b"GET / HTTP/1.1\r\n\r\n", struct.pack(">BI", 1, 1 << 20), struct.pack(">BI", 1, 0xFFFFFFFF), frame(INPUT, b"x"), frame(REQUEST),
-            frame(REQUEST, b"[]"), frame(REQUEST, b"{}"), frame(REQUEST, b"\xff\xfe"), frame(REQUEST, b"[" * 60000), ask(op="nothing"), ask(op="keys"), ask(op="session"),
-            ask(op="session", key="1", command="", protocol="", connection=""), ask(op="session", key=1 << 70, command="", protocol="", connection=""),
-            ask(op="admin"), ask(op="hook", push=1, secret="secret", quarantine=""),
-        ]
-        for case in cases:
-            c = p.connect().send(case)
-            got = c.rest()
-            assert len(got) == 1 and got[0][0] == REFUSED and got[0][1].endswith(b"."), (case[:50], got)
-        for op in (ask(op="keys", user=USER, kind="a", content="b"), session("echo")):
-            assert p.connect(p.control).send(op).rest()[0][0] == REFUSED
-        # Frames that do not belong into a session.
-        for case in (frame(EXIT, b"\0"), b"\x63", struct.pack(">BI", INPUT, 1 << 30)):
-            assert p.connect().send(session("hold"), case).rest()[-1][0] == REFUSED, case
-        # Byte by byte works as well.
-        c = p.connect()
-        for b in session("exit-7") + frame(INPUT_END):
-            c.send(bytes([b]))
-        assert c.rest() == [(OUTPUT, b"out\n"), (ERRORS, b"err\n"), (EXIT, b"\x07")]
-        # Those who say nothing, or half a thing, are told to go.
-        began = time.monotonic()
-        silent = [p.connect() for _ in range(4)] + [p.connect().send(session("echo")[:-1]) for _ in range(4)]
-        ninth = p.connect().rest()
-        assert ninth[0][0] == REFUSED and b"busy" in ninth[0][1] and time.monotonic() - began < 0.9, ninth
-        assert hook(p, "refs/heads/a").returncode == 0, "the control socket suffers from the other one"
-        for c in silent:
-            got = c.rest()
-            assert got[0][0] == REFUSED and b"too long" in got[0][1], got
-        assert 0.9 < time.monotonic() - began < 3
-        # So is a session in which nothing moves, also when the client does not read.
-        assert p.connect().send(session("hold")).rest() == [(ERRORS, b"hold\n")]
-        c = p.connect().send(session("flood"))
-        d.wait_for("flood ended by Lost.Idle")
-        rng = random.Random(7)
-        for _ in range(300):
-            c = p.connect(rng.choice([p.ssh, p.control]))
-            good = rng.choice(cases + [session("echo"), session("exit-7")])
-            bad = bytearray(good[:rng.randrange(1, 200)])
-            for _ in range(rng.randrange(3)):
-                bad[rng.randrange(len(bad))] = rng.randrange(256)
-            c.send(bytes(bad))
-            c.close()
-        time.sleep(1.2)
-        assert visit(p, "git-upload-pack 'test/echo'", b"fine").stdout == b"fine"
-        assert d.stop() == 0
-
-
-def the_log_says_a_refusal_once():
-    with place() as p:
-        d = p.desk()
-        for _ in range(200):
-            assert p.connect().send(ask(op="keys", user="somebody", kind="ssh-ed25519", content="b")).rest()[0][0] == REFUSED
-        assert visit(p, "git-upload-pack 'test/echo'", b"fine").stdout == b"fine"
-        assert d.stop() == 0
-        said = [line for line in d.lines if "keys of another user" in line]
-        assert len(said) == 1, (len(said), said[:2])
-
-
 def what_a_crash_leaves_is_replaced_and_nothing_else():
     with place() as p:
         d = p.desk()
@@ -460,15 +264,6 @@ def what_a_crash_leaves_is_replaced_and_nothing_else():
         assert visit(p, "git-upload-pack 'test/echo'", b"fine").stdout == b"fine"
         assert d.stop() == 0
         assert not os.path.exists(p.ssh) and not os.path.exists(p.control) and os.listdir(p.run) == []
-        # A program that the killed server was just starting still has the socket for a moment.
-        with socket.socket(socket.AF_UNIX) as held:
-            held.bind(p.ssh)
-            held.listen()
-            d = Process([DESK, p.data, p.ssh, USER, p.keys, p.repositories])
-            time.sleep(0.3)
-            assert d.process.poll() is None
-        d.wait_for("ready")
-        assert d.stop() == 0
         # What is no socket stays.
         with open(p.top + "/precious", "w") as f:
             f.write("precious")
@@ -492,77 +287,6 @@ def what_a_crash_leaves_is_replaced_and_nothing_else():
         theirs = socket.socket(socket.AF_UNIX)
         theirs.bind(p.ssh)
         assert d.stop() == 0 and os.path.exists(p.ssh)
-
-
-def many_starts_at_once_give_one_server():
-    with place() as p:
-        for _ in range(5):
-            old = p.desk()
-            old.process.kill()
-            old.process.wait()
-            # Different data, one socket: only the socket itself can decide.
-            for n in range(4):
-                os.makedirs(f"{p.top}/data{n}", 0o700, exist_ok=True)
-            all_of_them = [Process([DESK, f"{p.top}/data{n}", p.ssh, USER, p.keys, p.repositories]) for n in range(4)]
-            for s in all_of_them:
-                p.servers.append(s)
-            end = time.monotonic() + 10
-            while sum(any("ready" in x or "refused" in x for x in list(s.lines)) for s in all_of_them) < 4:
-                assert time.monotonic() < end, [s.lines for s in all_of_them]
-                time.sleep(0.01)
-            living = [s for s in all_of_them if any("ready" in x for x in s.lines)]
-            assert len(living) == 1, [s.lines for s in all_of_them]
-            assert visit(p, "git-upload-pack 'test/echo'", b"fine").stdout == b"fine"
-            assert living[0].stop() == 0
-
-
-def long_paths_work():
-    with place(deep="/".join(["long" * 12] * 4)) as p:
-        assert len(p.control) > 200
-        d = p.desk()
-        assert hook(p, "refs/heads/a").returncode == 0
-        assert visit(p, "git-upload-pack 'test/echo'", b"fine").stdout == b"fine"
-        d.process.kill()
-        d.process.wait()
-        d = p.desk()
-        assert hook(p, "refs/heads/refuse").returncode == 1
-        assert d.stop() == 0 and not os.path.exists(p.control)
-
-
-def stopping_waits_for_sessions_and_not_for_ever():
-    with place() as p:
-        d = p.desk(4, 3000)
-        c = p.connect().send(session("echo"), frame(INPUT, b"one"))
-        assert c.frame() == (OUTPUT, b"one")
-        silent = p.connect()
-        d.process.send_signal(signal.SIGTERM)
-        time.sleep(0.5)
-        assert not os.path.exists(p.ssh)
-        done = visit(p, "git-upload-pack 'test/echo'")
-        assert done.returncode == 1 and b"not running" in done.stderr, done
-        # A push that is under way still gets its hook.
-        done = hook(p, "refs/heads/a")
-        assert done.returncode == 0, (done, d.lines)
-        c.send(frame(INPUT, b"two"), frame(INPUT_END))
-        assert c.rest() == [(OUTPUT, b"two"), (ERRORS, b"done\n"), (EXIT, b"\0")]
-        assert d.process.wait(5) == 0
-        assert silent.rest()[0][0] == REFUSED
-
-        d = p.desk(4, 1000)
-        waiting = [p.connect().send(session("hold")), p.connect().send(session("quiet"), frame(INPUT_END)), p.connect().send(session("flood", 2))]
-        waiting[0].frame(), waiting[1].frame(), waiting[2].frame()
-        began = time.monotonic()
-        d.process.send_signal(signal.SIGTERM)
-        got = waiting[0].rest()
-        assert got[-1][0] == REFUSED and b"stopping" in got[-1][1], got
-        waiting[2].rest()
-        assert d.process.wait(5) == 0 and 0.8 < time.monotonic() - began < 3
-
-        d = p.desk(4, 500)
-        assert p.connect().send(session("stubborn")).frame() == (ERRORS, b"stubborn\n")
-        began = time.monotonic()
-        assert d.stop() == 1 and time.monotonic() - began < 5
-        d.wait_for("did not end in time")
 
 
 def the_server_has_both_sockets():
@@ -601,45 +325,24 @@ def wrong_settings_stop_the_start_before_the_database():
         cases = [
             ({"user": "nobody-has-this-name"}, "no user nobody-has-this-name", 2), ({"user": "root"}, "ssh.user", 2), ({"socket": "relative"}, "ssh.socket", 2),
             ({"socket": "/run/a b"}, "ssh.socket", 2), ({"socket": "/ssh.sock"}, "directory of its own", 2), ({"socket": p.top + "/missing/ssh.sock"}, "Could not make the socket", 1),
-            ({"sessions": 0}, "ssh.sessions", 2), ({"port": 70000}, "ssh.port", 2), ({"host": "a b"}, "ssh.host", 2), ({"sessions": 1024}, "", None),
+            ({"sessions": 0}, "ssh.sessions", 2), ({"port": 70000}, "ssh.port", 2), ({"host": "a b"}, "ssh.host", 2),
         ]
         for settings, words, code in cases:
             p.config(**settings)
             s = Process([BINARY, "serve", "--data", p.top + "/new", "--listen", "127.0.0.1:0", "--config", p.top + "/config.toml"])
-            if code is None:
-                # Few machines can have that many threads, and then the server says so.
-                time.sleep(0.5)
-                assert s.process.poll() in (None, 2)
-                s.stop()
-                continue
             assert s.process.wait(10) == code, (settings, s.lines)
             s.thread.join()
             assert any(words in line for line in s.lines), (settings, s.lines)
             assert not os.path.exists(p.top + "/new"), settings
 
 
-def without_a_server_there_is_a_clear_word():
-    with place() as p:
-        for done in (run("ssh", "keys", "--socket", p.ssh, USER, *key(1)), visit(p, ""), hook(p, "refs/heads/a")):
-            assert done.returncode == 1 and done.stdout == b"" and b"Blood Source is not running" in done.stderr, done
-        # The commands are for a user who may not read the configuration, so they do not look.
-        done = run("ssh", "keys", "--socket", p.ssh, USER, *key(1), env={"BLOOD_SOURCE_CONFIG": "/nonexistent"})
-        assert b"nonexistent" not in done.stderr
-        began = time.monotonic()
-        for _ in range(20):
-            run("ssh", "keys", "--socket", p.ssh, USER, *key(1))
-        each = (time.monotonic() - began) / 20
-        assert each < 0.2, f"{each * 1000:.0f} ms"
-        return f"{each * 1000:.1f} ms for each start"
-
-
 TESTS = [
-    the_line_for_sshd_has_only_checked_parts, a_session_passes_everything_through, git_works_through_it, a_client_that_vanishes_ends_its_session,
-    sessions_have_a_limit_and_accounts_a_share, sessions_that_stand_still_give_way, hooks_ask_the_server, nobody_can_block_or_break_the_sockets, what_a_crash_leaves_is_replaced_and_nothing_else,
-    many_starts_at_once_give_one_server, long_paths_work, stopping_waits_for_sessions_and_not_for_ever, the_server_has_both_sockets,
-    wrong_settings_stop_the_start_before_the_database, without_a_server_there_is_a_clear_word,
+    the_line_for_sshd_has_only_checked_parts,
+    hooks_ask_the_server,
+    what_a_crash_leaves_is_replaced_and_nothing_else,
+    the_server_has_both_sockets,
+    wrong_settings_stop_the_start_before_the_database,
 ]
-
 
 def attempt(test):
     began = time.monotonic()

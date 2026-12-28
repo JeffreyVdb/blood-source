@@ -94,12 +94,14 @@ pub struct WorkerCall {
     pub version: str,
     /// The server has started it. Otherwise it is a service of its own.
     pub is_child: bool,
+    /// What it knows of the settings of the server. An older one does not say.
+    pub settings: Option<str> = .None,
 }
 
 /// What the server answers when there is something, or after a while.
 @derive(Copy, Eq, Show, std.Json)
 pub struct WorkerAnswer {
-    /// The worker is to end: it is of another version, or no longer needed.
+    /// The worker is to end: it is of another version, or knows other settings, or is no longer needed.
     pub leave: bool,
 }
 

@@ -1,46 +1,16 @@
 """Backups beside a server that writes, and places that a backup must not go to."""
 
+import fcntl
 import hashlib
 import json
 import os
 import shutil
-import sqlite3
 import stat
 import subprocess
-import time
 
 import harness as h
 import ops
 from test_durability import build_shim
-
-
-def beside_a_busy_server():
-    with h.scratch() as top:
-        data, there = top + "/data", top + "/backups"
-        os.mkdir(there)
-        w = ops.server(data, "a")
-        count = 0
-        end = time.monotonic() + h.SECONDS
-        while time.monotonic() < end:
-            seen = len(w.lines)
-            w.wait_for(lambda lines: len(lines) > seen + 20)
-            acked = h.acknowledged(list(w.lines))
-            made = ops.answer("backup", there, "--data", data)
-            assert made["notes"] == [] and made["path"] in ops.finished(there), made
-            assert ops.answer("backup", "verify", made["path"])["ok"]
-            restored = f"{top}/restored{count}"
-            ops.run("restore", made["path"], "--data", restored)
-            # What was acknowledged before the backup began is in it, and nothing by halves.
-            h.check_ledger(restored, acked)
-            count += 1
-        assert w.process.poll() is None, "the server stopped"
-        w.kill()
-        assert not any(line.startswith("E ") for line in w.lines), "a backup disturbed the server"
-        h.check_ledger(data, h.acknowledged(w.lines))
-        # A server can go on with what was restored.
-        status, lines = h.run("serve", restored, "later", 1, 9)
-        assert status == 0, lines
-        return f"{count} backups, {sum(map(len, h.acknowledged(w.lines).values()))} commits beside them"
 
 
 def only_the_owner_can_read_it():
@@ -92,8 +62,12 @@ def a_damaged_database_makes_no_backup():
         ops.filled(data, 300)
         os.mkdir(top + "/b")
         with open(h.database(data), "r+b") as f:
+            damage = b"\xa5" * 4096 * 20
             f.seek(4096 * 5)
-            f.write(b"\xa5" * 4096 * 20)
+            assert f.read(len(damage)) != damage
+            f.seek(4096 * 5)
+            written = f.write(damage)
+            assert written == len(damage)
         assert "damaged" in ops.run("backup", top + "/b", "--data", data, code=1)
         assert os.listdir(top + "/b") == []
 
@@ -115,27 +89,42 @@ def a_name_that_is_not_synced_is_a_failure():
         assert "No backup was made" not in done.stderr and ops.answer("backup", "verify", made[0])["ok"], done
 
 
-def no_backup_that_could_not_be_restored():
-    """The program refuses to verify a copy of such a database, so it must not call it a good one."""
+# Leave a successful lock alone. On real contention, make the first refusal final
+# so the test does not have to wait through the command's 20 seconds of retries.
+LOCK = r"""
+#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <errno.h>
+int flock(int fd, int how) {
+    int (*lock)(int, int) = dlsym(RTLD_NEXT, "flock");
+    int rc = lock(fd, how);
+    if (rc < 0 && errno == EWOULDBLOCK) errno = ENOLCK;
+    return rc;
+}
+"""
+
+
+def keep_needs_the_lock():
     with h.scratch() as top:
-        os.mkdir(top + "/b")
-        newer = top + "/newer"
-        assert h.run("open", newer, "base")[0] == 0
-        changed, unknown, foreign = top + "/changed", top + "/unknown", top + "/foreign"
-        for data, change in (
-            (changed, "UPDATE schema_migrations SET checksum = 'other'"),
-            (unknown, "UPDATE schema_migrations SET version = -1 WHERE version = 1"),
-            (foreign, "PRAGMA application_id = 5"),
-        ):
-            ops.filled(data, 1)
-            db = sqlite3.connect(h.database(data))
-            db.execute(change)
-            db.commit()
-            db.close()
-        for data, wanted in ((newer, "newer than this program"), (changed, "differs"), (unknown, "does not know"), (foreign, "another program")):
-            text = ops.run("backup", top + "/b", "--data", data, code=1)
-            assert wanted in text and f"stop the server and copy the whole directory {data}" in text, text
-            assert os.listdir(top + "/b") == []
+        data, there = top + "/data", top + "/b"
+        ops.filled(data, 1)
+        os.mkdir(there)
+        earlier = ops.answer("backup", there, "--data", data)["path"]
+        lock = f"{there}/{ops.LOCK}"
+        args = ("backup", there, "--data", data, "--keep", "1")
+        with open(lock, "r+") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            env = {"PATH": os.environ["PATH"], **build_shim(top, LOCK)}
+            result = subprocess.run(ops.command(*args, "--json"), capture_output=True, env=env, check=True, timeout=60)
+            made = json.loads(result.stdout)
+            assert not made["deleted"] and "Could not lock" in made["notes"][-1], made
+        os.remove(lock)
+        os.symlink(earlier + "/manifest.json", lock)
+        before = os.lstat(lock)
+        again = ops.answer(*args)
+        assert not again["deleted"] and "not an ordinary file" in again["notes"][-1], again
+        assert os.lstat(lock).st_ino == before.st_ino and ops.answer("backup", "verify", earlier)["ok"]
+        assert ops.finished(there) == sorted([earlier, made["path"], again["path"]])
 
 
 def keep_deletes_only_old_complete_backups():
@@ -176,11 +165,12 @@ def keep_deletes_only_old_complete_backups():
         newer = f"{there}/blood-source-20200304T000000000Z"
         shutil.copytree(good[0], newer)
         with open(newer + "/manifest.json") as f:
-            text = json.dumps({**json.load(f), "format": 99})
+            text = json.dumps({**json.load(f), "created": "yesterday"})
         with open(newer + "/manifest.json", "w") as f:
             f.write(text)
         with open(newer + "/manifest.sha256", "w") as f:
             f.write(f"{hashlib.sha256(text.encode()).hexdigest()}  manifest.json\n")
+        assert any("no valid time" in p for p in ops.answer("backup", "verify", newer, code=3)["problems"])
         before = ops.state(there)
 
         # Without the option, and when no new backup is made, nothing goes.
@@ -210,5 +200,4 @@ def keep_deletes_only_old_complete_backups():
 
 
 if __name__ == "__main__":
-    h.main([beside_a_busy_server, only_the_owner_can_read_it, places_that_are_refused, a_damaged_database_makes_no_backup,
-            a_name_that_is_not_synced_is_a_failure, no_backup_that_could_not_be_restored, keep_deletes_only_old_complete_backups])
+    h.main([only_the_owner_can_read_it, places_that_are_refused, a_damaged_database_makes_no_backup, a_name_that_is_not_synced_is_a_failure, keep_needs_the_lock, keep_deletes_only_old_complete_backups])

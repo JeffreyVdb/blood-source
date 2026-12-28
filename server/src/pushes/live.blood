@@ -249,8 +249,9 @@ priv fn still_allowed(running: Running, m: Merge, said: bs.protection.Ruling) ne
 }
 
 /// Names what the push deletes or replaces, so that it can be brought back for a while.
-priv fn keep_replaced(path: str, push: i64, wanted: [Change]) needs { Git, std.sys.Clock } fails { Failure } {
-    let at = now()
+priv fn keep_replaced(path: str, push: i64, wanted: [Change]) needs { sql.Db, Git, std.sys.Clock } fails { Failure } {
+    // Maintenance reads the time in the name.
+    let at = bs.db.waits_from_or_error() catch { e => fail database(e) }
     let kept: Vec<Kept> = []
     for c in wanted {
         if c.forced && c.old is .Some(old) {

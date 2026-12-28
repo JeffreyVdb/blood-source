@@ -6,12 +6,13 @@
 #   scripts/check --list         what the steps are
 #
 # "external" runs every suite in tests/, two at a time where they allow it: scripts/lib/run_suites.py.
-# EXTERNAL_SUITES="git crash" runs only those, WEB_FILES="board.mjs" only those files of tests/web.
+# EXTERNAL_SUITES="git crash" runs only those.
 #
 # Set BINARY to test another binary than build/<target>/blood-source.
 set -euo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
 cd "$root"
+if [ "$#" -eq 0 ]; then exec python3 -I scripts/lib/check_local.py; fi
 
 steps=(
     "parts       everything in scripts/parts.txt is there"
@@ -202,96 +203,21 @@ run_tests() { # name, options of blood test...
             export TMPDIR=$tmp
         fi
         # Always execute every test in CI instead of reusing cached test verdicts.
-        local profile=()
         if [ -n "${CI:-}" ]; then
             export BLOOD_NO_VERDICT_CACHE=1
-            # Keep compilation, linking and test execution visible separately in the log.
-            profile=(--self-profile)
         fi
         # A store of its own, so that these steps can run at the same time.
-        blood --frozen --db "$build_dir/db/$name" "${profile[@]}" test "$@"
+        # Large access tables and sanitizer builds can exceed the compiler's
+        # default 30 seconds under load. A deadline only diagnoses a hang.
+        blood --frozen --db "$build_dir/db/$name" test --timeout 180 "$@"
     )
 }
 step_test() { run_tests test; }
 step_asan() { run_tests asan --asan; }
 step_ubsan() {
-    # It looks at C only. CI names the commit before a pull request here, and leaves the rest to main.
-    if [ -n "${UBSAN_SINCE:-}" ]; then
-        local changed
-        changed=$(git diff --name-only "$UBSAN_SINCE" HEAD -- '*.c' '*.h') || die "cannot compare with $UBSAN_SINCE"
-        if [ -z "$changed" ]; then
-            say "No C changed since $UBSAN_SINCE, so there is nothing new for it to see."
-            return
-        fi
-        say "C changed:" "$changed"
-    fi
     UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 run_tests ubsan --ubsan
 }
-
-# blood test takes one package after the other and waits for the last test of each, so that most of the
-# time one or two processors work. How many tests run at once it decides when it begins, from what other
-# runs of it leave, and that can be a single one until the end. So where there are plenty of processors,
-# packages run in four shares, each with a store and a number of its own. That compiles more, which is
-# why machines with few processors do not do it.
-shares_fit() { # Whether there are processors and memory for that
-    local free most
-    free=$(awk '$1 == "MemAvailable:" { printf "%d", $2 / 1024 }' /proc/meminfo)
-    # The limit of a job on our own runner.
-    if { read -r most < /sys/fs/cgroup/memory.max; } 2>/dev/null && [ "$most" != max ]; then
-        most=$((most >> 20))
-        if [ "$most" -lt "$free" ]; then free=$most; fi
-    fi
-    # It took up to 6.8 GB.
-    [ "$(processors)" -ge 8 ] && [ "$free" -ge 10000 ]
-}
-share_of() { # directory with tests
-    case $1 in
-        server/src/web | server/src/web/*) echo 2 ;; # Half of all the work.
-        pkg/* | server/src/vcs) echo 3 ;;
-        server/src/[a-q]*) echo 4 ;;
-        *) echo 1 ;;
-    esac
-}
-run_in_shares() { # name, options of blood test...
-    local name=$1 share dir bad='' db lanes
-    shift
-    local -A dirs=() jobs=()
-    while IFS= read -r dir; do
-        share=$(share_of "$dir")
-        dirs[$share]+="$dir "
-    done < <({ blood_tests server/src; blood_tests pkg; } | xargs -r -d '\n' -n1 dirname | sort -u)
-    [ "${#dirs[@]}" -gt 0 ] || die "there are no Blood tests"
-    need_blood
-    rm -f "$build_dir/$name-share-"*
-    for share in "${!dirs[@]}"; do
-        db=$name
-        [ "$share" = 1 ] || db=$name-$share
-        # Together as many as there are processors: one test takes half a minute, and has a minute.
-        lanes=$((($(processors) + 2) / 5))
-        [ "$share" != 2 ] || lanes=$(($(processors) - 3 * lanes))
-        (
-            local selected
-            export BLOOD_JOBSERVER=0 BLOOD_JOBS=$lanes
-            read -r -a selected <<< "${dirs[$share]}"
-            blood --frozen --db "$build_dir/db/$db" test --list "${selected[@]}" > "$build_dir/$name-share-$share.list"
-            run_tests "$db" "$@" "${selected[@]}"
-            say "$((SECONDS - begin)) s"
-        ) > "$build_dir/$name-share-$share.log" 2>&1 &
-        jobs[$share]=$!
-    done
-    for share in "${!dirs[@]}"; do
-        wait "${jobs[$share]}" || bad="$bad $share"
-        say "-- share $share: ${dirs[$share]}"
-        cat "$build_dir/$name-share-$share.log"
-    done
-    [ -z "$bad" ] || die "failed in shares:${bad}"
-    # Nothing may fall between the shares.
-    blood --frozen --db "$build_dir/db/$name" test --list > "$build_dir/$name-share-all"
-    python3 -I scripts/lib/check_shares.py "$build_dir/$name-share-all" "$build_dir/$name-share-"*.list
-}
-step_tsan() {
-    if shares_fit; then run_in_shares tsan --tsan; else run_tests tsan --tsan; fi
-}
+step_tsan() { run_tests tsan --tsan; }
 
 packed_web=
 # When web ran just before, its result is what gets packed.
@@ -329,7 +255,7 @@ step_external() {
         esac
         case $suite in
             httpd) need_comp=yes ;;
-            activity | hooks | lfs | link | oidc | ops | repositories | setup | ssh | store | tasks) need_helpers=yes ;;
+            link | oidc | ops | repositories | ssh | store) need_helpers=yes ;;
         esac
     done
     if [ "$need_bin" = yes ]; then need_binary; fi
@@ -352,9 +278,6 @@ case ${1:-} in
 esac
 
 wanted=("$@")
-if [ "$#" -eq 0 ]; then
-    for line in "${steps[@]}"; do wanted+=("${line%% *}"); done
-fi
 for step in "${wanted[@]}"; do
     [[ $'\n'$(list) == *$'\n'"$step "* ]] || die "no step \"$step\". See scripts/check --list."
 done
@@ -375,17 +298,13 @@ run_step() { # name
 }
 
 # The four runs of the Blood tests share nothing, so they run side by side: all of them where there are
-# processors for that, else two at a time. In shares tsan uses all processors, so nothing runs beside it.
+# processors for that, else two at a time.
 side_by_side() { # names
-    local name bad='' most=4 running=0 alone=
+    local name bad='' most=4 running=0
     if [ "$(processors)" -lt 8 ]; then most=2; fi
-    if shares_fit; then alone=tsan; fi
     for name in "$@"; do
         rm -f "$build_dir/check-$name.ok"
-        if [ "$name" = "$alone" ]; then
-            wait || true
-            running=0
-        elif [ "$running" -ge "$most" ]; then
+        if [ "$running" -ge "$most" ]; then
             wait -n || true
             running=$((running - 1))
         fi
@@ -395,10 +314,6 @@ side_by_side() { # names
             : > "$build_dir/check-$name.ok"
         ) &
         running=$((running + 1))
-        if [ "$name" = "$alone" ]; then
-            wait || true
-            running=0
-        fi
     done
     wait || true
     for name in "$@"; do

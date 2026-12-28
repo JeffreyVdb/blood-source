@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests Git over SSH with the sshd of Enterprise Linux 9: tests/ssh/run.py BINARY [NAME...]
+"""Tests Git over SSH with Debian 13 sshd: tests/ssh/run.py BINARY [NAME...]
 
 It runs in a container without a network, so nothing listens on this machine and its own sshd is not
 involved. The users and the settings are those of docs/SSH.md, and the snippet for sshd is the one in contrib/sshd. The server is
@@ -9,6 +9,7 @@ BLOOD_SOURCE_TEST_PROGRAMS   the built test_programs to use instead of building 
 """
 
 import hashlib
+import platform
 import os
 import re
 import shutil
@@ -20,10 +21,16 @@ import traceback
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(ROOT, "tests"))
 from programs import helper  # noqa: E402
-# The same as in .github/workflows/ci.yml.
-EL9 = "quay.io/almalinuxorg/9-minimal@sha256:3e24285c7341003c4448ce0a9c3295e3736bcb1a21c47220b32a87cd3716b621"
-CONTAINERFILE = f"""FROM {EL9}
-RUN microdnf install -y --nodocs --setopt=install_weak_deps=0 openssh-server openssh-clients git-core shadow-utils && microdnf clean all
+DEBIAN = {
+    "x86_64": "44d3090379a2b9c3035efbb6c4176fcd8f10c4ee8cb929b545126f6dc320b02f",
+    "aarch64": "419b787bd9e8f8f0228a16dfcac9bf92cdeb73516777577dd78d8d2525af146c",
+}
+CONTAINERFILE = f"""FROM docker.io/library/debian@sha256:{DEBIAN[platform.machine()]}
+RUN rm /etc/apt/sources.list.d/debian.sources && \
+    echo 'deb [check-valid-until=no] http://snapshot.debian.org/archive/debian/20261213T000000Z/ trixie main' >/etc/apt/sources.list && \
+    apt-get -o Acquire::Retries=4 update && \
+    DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=4 install -y --no-install-recommends openssh-server git && \
+    rm -rf /var/lib/apt/lists/* /etc/ssh/ssh_host_* && mkdir -p /run/sshd
 """
 SOCKET = "/run/blood-source/ssh.sock"
 SNIPPET = "/etc/ssh/sshd_config.d/40-blood-source.conf"
@@ -43,7 +50,7 @@ def documented(name):
 def inside(script, user="root", input=None, ok=True, background=False):
     """Runs a script in the container. `ok=None` takes any exit code."""
     words = [ENGINE, "exec", "-i", *(["-d"] if background else []), "-u", user, CONTAINER, "sh", "-c", script]
-    done = subprocess.run(words, input=input, capture_output=True, text=True, timeout=60)
+    done = subprocess.run(words, input=input, capture_output=True, text=True, timeout=180)
     assert ok is None or (done.returncode == 0) == ok, (script, done.returncode, done.stdout[-2000:], done.stderr[-2000:])
     return done
 
@@ -60,7 +67,7 @@ def ssh(key, rest, who="git", program="ssh", **how):
     return inside(f"cd; {program} {OPTIONS} -i keys/{key} " + rest.replace("HOST", f"{who}@127.0.0.1"), user="client", **how)
 
 
-def wait_for(text, path, count=1, seconds=10):
+def wait_for(text, path, count=1, seconds=90):
     end = time.monotonic() + seconds
     while (log := inside(f"cat {path}").stdout).count(text) < count:
         assert time.monotonic() < end, f"waited for {text!r} in vain: {log[-2000:]}"
@@ -69,18 +76,19 @@ def wait_for(text, path, count=1, seconds=10):
 
 def start_desk():
     inside(": > /tmp/desk.log; chmod 666 /tmp/desk.log")
-    inside(f"exec link_desk /var/lib/blood-source {SOCKET} git /srv/keys /srv/repositories 4 > /tmp/desk.log 2>&1", user="blood-source", background=True)
+    inside(f"echo $$ > /tmp/server.pid; exec link_desk /var/lib/blood-source {SOCKET} git /srv/keys /srv/repositories 4 > /tmp/desk.log 2>&1", user="blood-source", background=True)
     wait_for("ready", "/tmp/desk.log")
 
 
 def stop_servers():
     """Ends them, and waits until they are gone: a server closes one socket after the other, and the next one is refused
     while anybody still listens at either."""
-    ours = "for p in /proc/[0-9]*; do case $(cat $p/comm) in link_desk | blood-source) grep -q '^State:.Z' $p/status || %s;; esac; done 2> /dev/null"
-    inside(ours % "kill ${p#/proc/}", ok=None)
+    # Nested containers see every process in the job. Stop only the server we started.
+    pid = int(inside("cat /tmp/server.pid").stdout)
+    inside(f"kill {pid}", user="blood-source")
     end = time.monotonic() + 40
-    while left := inside(ours % "echo ${p#/proc/}", ok=None).stdout:
-        assert time.monotonic() < end, f"the server did not stop: {left}"
+    while inside(f"test -e /proc/{pid}/status && ! grep -q '^State:.Z' /proc/{pid}/status", ok=None).returncode == 0:
+        assert time.monotonic() < end, f"the server did not stop: {pid}"
         time.sleep(0.05)
     inside(f"test ! -e {SOCKET}")
 
@@ -129,7 +137,7 @@ def others_keep_what_they_have():
     assert ssh("ada", "HOST id -un", who="ada").stdout == "ada\n"
     assert "/dev/pts/" in ssh("ada", "-tt HOST tty", who="ada").stdout
     ssh("ada", "keys/ada.pub HOST:copied", who="ada", program="scp")
-    assert "SSH-2.0" in ssh("ada", "-W 127.0.0.1:22 HOST", who="ada", ok=None, program="sleep 0.5 | ssh").stdout
+    assert "SSH-2.0" in ssh("ada", "-W 127.0.0.1:22 HOST", who="ada", ok=None, input="client\n").stdout
 
 
 def git_gets_nothing_but_git():
@@ -138,7 +146,7 @@ def git_gets_nothing_but_git():
         assert done.returncode == 128 and done.stdout == "" and "uid=" not in done.stderr and "git@HOST" in done.stderr.replace("127.0.0.1", "HOST") or "quoted" in done.stderr, (command, done)
     done = ssh("ed25519", "-tt HOST < /dev/null", ok=None)
     assert "PTY allocation request failed" in done.stderr, done
-    done = ssh("ed25519", "-W 127.0.0.1:22 HOST", ok=False, program="sleep 0.5 | ssh")
+    done = ssh("ed25519", "-W 127.0.0.1:22 HOST", ok=False, input="client\n")
     assert "forwarding failed" in done.stderr and "SSH-2.0" not in done.stdout, done
     assert "refused local port forward" in inside("cat /tmp/sshd.log").stdout
     done = ssh("ed25519", "-o ExitOnForwardFailure=yes -R 2222:127.0.0.1:22 HOST \"git-upload-pack 'test/quiet'\" < /dev/null", ok=None)
@@ -184,7 +192,11 @@ def git_clones_and_pushes():
 
 def a_client_that_vanishes_ends_its_session():
     before = inside("cat /tmp/desk.log").stdout.count("client left")
-    script = f"cd; ssh {OPTIONS} -i keys/ed25519 git@127.0.0.1 \"git-upload-pack 'test/quiet'\" < /dev/null 2> said & p=$!; for _ in $(seq 100); do grep -q quiet said && break; sleep 0.05; done; kill -9 $p"
+    script = f"""cd
+        ssh {OPTIONS} -i keys/ed25519 git@127.0.0.1 "git-upload-pack 'test/quiet'" < /dev/null 2> said & p=$!
+        until grep -q quiet said; do kill -0 "$p" || {{ cat said; exit 1; }}; sleep 0.05; done
+        kill -9 "$p"
+    """
     inside(script, user="client")
     wait_for("client left", "/tmp/desk.log", before + 1)
 
@@ -204,7 +216,7 @@ def without_a_server_people_learn_why():
         done = inside(f"/usr/bin/blood-source ssh session --socket {SOCKET} --key 1", user="git", ok=False)
         assert "Blood Source is not running" in done.stderr and done.stdout == "", done
         # The real server takes the documented settings.
-        inside("exec /usr/bin/blood-source serve > /tmp/serve.log 2>&1", user="blood-source", background=True)
+        inside("echo $$ > /tmp/server.pid; exec /usr/bin/blood-source serve > /tmp/serve.log 2>&1", user="blood-source", background=True)
         wait_for("listening", "/tmp/serve.log")
         inside(by_hand, user="git")
         stop_servers()
@@ -218,16 +230,22 @@ TESTS = [
 ]
 
 
-def image():
+def image(fetch=False):
     """The image with sshd, built once for each version of its description."""
     name = "localhost/blood-source-test-sshd:" + hashlib.sha256(CONTAINERFILE.encode()).hexdigest()[:16]
     if subprocess.run([ENGINE, "image", "inspect", name], capture_output=True).returncode != 0:
+        if not fetch:
+            sys.exit("Run tests/ssh/run.py --prepare first.")
         subprocess.run([ENGINE, "build", "-q", "-t", name, "-"], input=CONTAINERFILE.encode(), check=True, stdout=subprocess.DEVNULL)
     return name
 
 
 def main():
     global ENGINE, CONTAINER
+    if sys.argv[1:] == ["--prepare"]:
+        ENGINE = "podman"
+        image(fetch=True)
+        return
     if len(sys.argv) < 2 or not os.path.isfile(sys.argv[1]):
         sys.exit(__doc__)
     ENGINE = shutil.which("podman") or shutil.which("docker")

@@ -3,6 +3,10 @@ namespace bs.artifacts
 
 /// An artifact that is not ready after this long never will be: no job runs so long.
 priv const UNFINISHED_MS: i64 = bs.db.DAY
+/// How long the clock has to be right before something goes whose time is over, see [[bs.db.aged]]. Not as long as they are kept, which
+/// can be years.
+priv const TRUST_LOGS: i64 = 30 * bs.db.DAY
+priv const TRUST_ARTIFACTS: i64 = 7 * bs.db.DAY
 /// So many at once, so that nobody else waits long for the database.
 priv const AT_ONCE: i64 = 500
 
@@ -14,11 +18,12 @@ priv fn clean_all(l: bs.store.Layout, rules: Rules) -> Cleaned needs { sql.Db, s
     let now = bs.db.now()
     let _ = run(sql"DELETE FROM artifact_addresses WHERE expires_at <= $now")?
     // Triggers write down whose files have to go.
-    let begun = now - UNFINISHED_MS
+    let begun = aged(UNFINISHED_MS)? - UNFINISHED_MS
+    let over = aged(TRUST_ARTIFACTS)?
     let _ = all_of({ most => run(sql"DELETE FROM artifacts WHERE id IN (SELECT a.id FROM artifacts a JOIN jobs j ON j.id = a.job_id
         WHERE a.state IN ('open', 'stored') AND a.created_at <= $begun AND j.state <> 'running' LIMIT $most)")? })?
-    out.artifacts = all_of({ most => run(sql"UPDATE artifacts SET state = 'gone', gone_at = $now WHERE id IN (SELECT id FROM artifacts WHERE state = 'ready' AND expires_at <= $now LIMIT $most)")? })?
-    let old = now - std.num.clamp(rules.log_days, 1, 36_500) * bs.db.DAY
+    out.artifacts = all_of({ most => run(sql"UPDATE artifacts SET state = 'gone', gone_at = $now WHERE id IN (SELECT id FROM artifacts WHERE state = 'ready' AND expires_at <= $over LIMIT $most)")? })?
+    let old = aged(TRUST_LOGS)? - std.num.clamp(rules.log_days, 1, 36_500) * bs.db.DAY
     out.logs = all_of({ most => run(sql"UPDATE jobs SET log_gone_at = $now WHERE id IN (SELECT id FROM jobs WHERE state = 'done' AND finished_at <= $old AND log_gone_at IS NULL LIMIT $most)")? })?
     for d in rows<Doomed>(sql"SELECT kind, subject FROM job_file_removals ORDER BY created_at, kind, subject")? {
         match try remove_files(l, d) {
@@ -34,6 +39,8 @@ priv fn clean_all(l: bs.store.Layout, rules: Rules) -> Cleaned needs { sql.Db, s
     }
     out
 }
+
+priv fn aged(grace: i64) -> i64 needs { sql.Db, std.sys.Clock } fails { Failure } { bs.work.aged(grace) catch { e => fail Failure.Work(e) } }
 
 /// Deletes the blocks of artifacts that are joined or given up: a server that was killed could not do it. No backup has these.
 priv fn clear_unfinished(l: bs.store.Layout) needs { sql.Db, std.sys.Fs, Turns } fails { Failure } {

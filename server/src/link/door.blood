@@ -8,7 +8,8 @@ pub enum Purpose {
     Control,
     /// `ssh.socket`: the commands that sshd runs.
     Ssh,
-    /// `work/server.sock` in the data directory: a worker asks whether there is work, and can ask nothing else.
+    /// `work/server.sock` in the data directory: a worker asks whether there is work, and can ask nothing else. It is the only
+    /// one that the user of the worker may use.
     Worker,
 }
 
@@ -45,23 +46,28 @@ pub const WORKER_SOCKET: str = "server.sock"
 
 /// The users of this machine, by name.
 pub shareable extern service Users {
-    priv fn find(@ptr name: [u8], mut uid: UserId) -> i32 = "bs_link_user"
+    priv fn find(@ptr name: [u8], mut ids: UserId) -> i32 = "bs_link_user"
     /// See [[open_files]].
     priv fn raise_files(most: u64) -> u64 = "bs_link_open_files"
 }
 
 @derive(Copy)
 @repr(C)
-priv struct UserId { value: u32 }
+pub struct UserId { pub value: u32, pub group: u32 }
 
 /// The number of the user `name`, or `None` if this machine does not know such a user.
 pub fn user_id(name: str) -> Option<u32> needs { Users } fails { std.sys.IoError } {
+    if user_ids(name)? is .Some(ids) { .Some(ids.value) } else { .None }
+}
+
+/// The same with the number of its own group.
+pub fn user_ids(name: str) -> Option<UserId> needs { Users } fails { std.sys.IoError } {
     let text = std.bytes.Bytes.new()
     text.push_str(name)
     text.push_byte(0)
-    let out = UserId { value: 0 }
+    let out = UserId { value: 0, group: 0 }
     let code = Users.find(text.view_of(), mut out)
-    if code == 0 { return .Some(out.value) }
+    if code == 0 { return .Some(out) }
     if code != std.os.ENOENT { fail std.sys.io_of(code, name) }
     .None
 }

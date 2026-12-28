@@ -1,24 +1,26 @@
-/// Work that takes long and that a process of its own does: see docs/BACKGROUND-WORK.md.
+/// Work for another process, which may do it badly or on purpose wrong: see docs/BACKGROUND-WORK.md.
 ///
-/// A job is a directory, `<data>/work/<name>/`. Whoever wants something done makes it, whoever does it writes a
-/// result next to it, and whoever wanted it takes the result and deletes the directory. Nobody has to be told, and
-/// nothing about a job is anywhere else, so each side can end and begin again at any time:
+/// The server gives an order, and the worker answers with a result. They are apart, because the server does not trust the
+/// worker:
 ///
-/// - `job.json` says what to do. It is there from the first moment, because the directory gets its name last.
-/// - `claim` is locked by whoever is doing it, together with every Git that it started for that.
-/// - `begun` has a line for each time that somebody began.
-/// - `done` is the result. It is there when everything that it speaks of is on the disk.
-/// - `room` only takes up space, so that a full disk leaves some for a result that says so.
+/// - `<data>/work/orders/<name>/` is written by the server alone. `order.json` says what to do. It is there from the
+///   first moment, because the directory gets its name last. Beside it is whatever else the worker has to read. This is also
+///   the memory of the server: what it wants to know about a job it reads here, and nowhere else.
+/// - `<data>/work/results/<name>/` is written by the worker:
+///   - `claim` is locked by whoever is doing it, together with every Git that it started for that,
+///   - `begun` has a line for each time that somebody began,
+///   - `done` is the result. It is there when everything that it speaks of is on the disk,
+///   - `room` only takes up space, so that a full disk leaves some for a result that says so.
 ///
-/// To add a kind of job: a name and a field for what it needs in [[Job]], a field for what came of it in [[Outcome]],
-/// a branch in [[do_kind]], and a caller that makes it as [[make]] does and does something with the result.
+/// For the server, everything in `results` is input from a stranger: [[file_of_worker]] opens it, and nothing else does.
+/// Each side can end and begin again at any time. An order that is gone is over, and the worker deletes what it made for it.
+///
+/// A kind of job is a name, a [[Trade]] for the worker, and a caller that makes it with [[make]] and does something with the
+/// result. Objects of Git come in with [[bs.vcs.VersionControl.take_foreign]], and in no other way.
 namespace bs.worker
 
-/// The version of these files. Whoever finds another one leaves the job alone.
-pub const FORMAT: i64 = 1
-
-/// Packs a repository.
-pub const PACK: str = "pack"
+/// The version of these files. Whoever finds another one leaves the job alone. Before 2, the worker packed repositories.
+pub const FORMAT: i64 = 2
 
 @derive(Eq, Show, std.Json)
 pub struct Job {
@@ -32,11 +34,13 @@ pub struct Job {
     /// What it is about.
     pub repository: i64,
     pub storage_key: str,
-    /// How many pushes it takes care of.
-    pub pushes: i64,
-    pub pack: Option<bs.vcs.Apart>,
+    /// So long somebody may do it before the server gives it up.
+    pub limit_s: i64,
+    /// What the kind needs to know, as it wants it.
+    pub asked: str,
 }
 
+/// The result, as the worker writes it. [[read_outcome]] is what the server knows of it.
 @derive(Eq, Show, std.Json)
 pub struct Outcome {
     pub format: i64,
@@ -46,13 +50,14 @@ pub struct Outcome {
     /// Trying again soon can help.
     pub again: bool,
     pub milliseconds: u64,
-    pub packed: Option<bs.vcs.Packed>,
+    /// What came of it, as the kind wants it. Whoever reads this checks each name and each number.
+    pub made: str,
 }
 
 @derive(std.Json)
 priv struct AnyFormat { format: i64 }
 
-/// A job as it was found.
+/// A job as the server made it.
 @derive(Eq, Show)
 pub struct Open {
     /// The name of its directory.
@@ -60,10 +65,27 @@ pub struct Open {
     pub job: Job,
 }
 
-/// What doing a job needs.
-pub bundle Hands = { bs.vcs.VersionControl, bs.vcs.Engine, bs.vcs.Sys, std.os.Libc, std.sys.Fs, std.sys.Clock }
+/// What the worker can do.
+pub shareable service Trade {
+    fn knows(kind: str) -> bool;
+    /// Does a job. `given` is the directory of the order, and `place` the one for all that is written. Every process that it
+    /// starts has to inherit the open file `claim`, see [[bs.vcs.Repository.claim]]. Answers what came of it.
+    fn work(job: Job, given: str, place: str, claim: i32) -> str fails { bs.vcs.Error };
+}
 
-pub fn place_of(l: bs.store.Layout, name: str) -> str { "${l.work}/$name" }
+/// No kind of job is there yet.
+pub layer Trade.None: Trade {
+    fn knows(kind: str) -> bool { false }
+    fn work(job: Job, given: str, place: str, claim: i32) -> str fails { bs.vcs.Error } { fail bs.vcs.Error.WrongKind }
+}
+
+/// What doing a job needs.
+pub bundle Hands = { Trade, bs.vcs.VersionControl, bs.vcs.Engine, bs.vcs.Sys, std.os.Libc, std.sys.Fs, std.sys.Clock }
+
+pub fn orders_in(l: bs.store.Layout) -> str { "${l.work}/orders" }
+pub fn results_in(l: bs.store.Layout) -> str { "${l.work}/results" }
+pub fn order_of(l: bs.store.Layout, name: str) -> str { "${orders_in(l)}/$name" }
+pub fn place_of(l: bs.store.Layout, name: str) -> str { "${results_in(l)}/$name" }
 
 /// Which start of the machine this is. Until there is a result, nothing in a job is synced, because that costs time
 /// and a job can be made again. So one from before a power cut may lack anything.
@@ -73,25 +95,24 @@ priv fn this_boot() -> str needs { std.sys.Fs } {
 }
 
 /// Whether a job without a result can still be done.
-pub fn is_from_now(j: Job) -> bool needs { std.sys.Fs } { is_same_boot(j.boot, this_boot()) }
+priv fn is_from_now(j: Job) -> bool needs { std.sys.Fs } { is_same_boot(j.boot, this_boot()) }
 
 /// Two starts that nobody knows are not the same.
 priv fn is_same_boot(a: str, b: str) -> bool { a != "" && a == b }
 
-/// Whether the system says which start of the machine this is. Without that, no job can be made: nobody could tell
-/// whether it is from before a power cut.
-pub fn can_make() -> bool needs { std.sys.Fs } { this_boot() != "" }
-
-/// Whether a directory in `work` is one that is being made or deleted.
+/// Whether a directory in `work/orders` is one that is being made or deleted.
 pub fn is_halfway(name: str) -> bool { is_ours(name) && !is_name(name) }
 
-/// Whether [[make]] gives such names to jobs: `<milliseconds>-<repository>`.
+/// Whether [[make]] gives such names to jobs: `<milliseconds>-<repository>`, and perhaps a letter and a number behind that.
 priv fn is_name(name: str) -> bool {
     let parts = name.split("-")
-    parts.len() == 2 && parts.all({ p => p != "" && std.bytes.of_str(p).all({ b => b >= '0' && b <= '9' }) })
+    if name.len() > 100 || parts.len() < 2 || parts.len() > 3 { return false }
+    // slice: it begins with a letter, which is one byte.
+    if parts.len() == 3 { if parts[2].is_empty() || parts[2].byte(0) < 'a' || parts[2].byte(0) > 'z' { return false }; parts[2] = parts[2][1..parts[2].len()].clone() }
+    parts.all({ p => p != "" && std.bytes.of_str(p).all({ b => b >= '0' && b <= '9' }) })
 }
 
-/// The same with what is behind it while a job is being made or deleted. Everything else in `work` belongs to somebody else.
+/// The same with what is behind it while a job is being made or deleted. Everything else belongs to somebody else.
 pub fn is_ours(name: str) -> bool {
     let left = name.clone()
     for ending in [GONE, NEW] { if left.ends_with(ending) { left = left[0..left.len() - ending.len()].clone() } } // slice: it ends with that
@@ -99,119 +120,177 @@ pub fn is_ours(name: str) -> bool {
 }
 priv const NEW: str = ".new"
 priv const GONE: str = ".gone"
+priv const ORDER: str = "order.json"
 
-/// Makes the directory of all jobs, if it is missing. It is not in a backup, and may be deleted while no server runs.
-pub fn need_directory(l: bs.store.Layout) needs { std.sys.Fs } fails { std.sys.IoError } {
-    if std.sys.Fs.exists(l.work)? { return }
-    match try std.sys.Fs.create_dir_mode(l.work, PRIVATE) { .Ok(_) => (), .Err(e) => if !(e.kind is .Exists) { fail e } }
+/// What a job is about, for [[make]].
+pub struct About {
+    pub kind: str,
+    pub repository: i64,
+    pub storage_key: str,
+    /// See [[Job.limit_s]].
+    pub limit_s: i64,
+    /// Keeps two jobs of one moment for one repository apart: a letter and a number, or nothing.
+    pub mark: str = "",
 }
 
-/// Makes a job that packs a repository: `fill` puts what that needs into the new directory.
+/// Makes a job, and lets the worker read the repository: `fill` puts what else the worker needs into the new directory and
+/// answers [[Job.asked]].
 @inline
-pub fn make(
-    l: bs.store.Layout, repository: i64, key: str, pushes: i64, fill: |str| -> Result<bs.vcs.Apart, bs.vcs.Error> from { fill },
-) -> Open needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, bs.vcs.Error } {
-    let now = std.sys.Clock.wall().ns / 1_000_000
-    let name = "$now-$repository"
-    let fresh = "${place_of(l, name)}$NEW"
-    need_directory(l)?
+pub fn make(l: bs.store.Layout, about: About, fill: |str| -> Result<str, bs.vcs.Error> from { fill }) -> Open needs { std.sys.Fs, std.sys.Clock, Rights } fails { std.sys.IoError, bs.vcs.Error } {
+    let now = wall_ms()
+    let name = "$now-${about.repository}${if about.mark == "" { "" } else { "-${about.mark}" }}"
+    if !is_name(name) || !bs.store.is_storage_key(about.storage_key) { fail std.sys.io(.Invalid, name) }
+    // Without this, nobody could tell whether it is from before a power cut.
+    let boot = this_boot()
+    if boot == "" { fail std.sys.io(.NotFound, "/proc/sys/kernel/random/boot_id") }
+    let fresh = "${order_of(l, name)}$NEW"
     std.sys.Fs.create_dir_mode(fresh, PRIVATE)?
     errdefer { let _ = (try std.sys.Fs.remove_tree(fresh)).is_ok() }
-    let pack = fill(fresh)?
-    let job = Job { format: FORMAT, kind: PACK.clone(), made_by: bs.build_info.VERSION, boot: this_boot(), made_at: now, repository, storage_key: key.clone(), pushes, pack: .Some(pack) }
-    std.sys.Fs.write("$fresh/job.json", std.bytes.of_str(std.json.encode(job)))?
-    std.sys.Fs.write("$fresh/room", std.bytes.of_str(" ".repeat(ROOM)))?
-    std.sys.Fs.rename(fresh, place_of(l, name))?
+    let asked = fill(fresh)?
+    let job = Job {
+        format: FORMAT, kind: about.kind.clone(), made_by: bs.build_info.VERSION, boot, made_at: now, repository: about.repository,
+        storage_key: about.storage_key.clone(), limit_s: about.limit_s, asked,
+    }
+    std.sys.Fs.write("$fresh/$ORDER", std.bytes.of_str(std.json.encode(job)))?
+    publish(l, fresh, name, about.storage_key)?
     Open { name, job }
 }
 
-/// Some blocks of any file system: for the result, and for `begun`.
-priv const ROOM: u64 = 16_384
-
-priv const PRIVATE: u32 = 448 // 0700
-
-/// Deletes a job, whether somebody is doing it or not. The name goes first, so that nobody begins with half of it.
-/// What cannot be deleted now is tried again by [[tidy]].
-pub fn discard(l: bs.store.Layout, name: str) needs { std.sys.Fs } {
-    let place = place_of(l, name)
-    let gone = if name.ends_with(GONE) { place.clone() } else { "$place$GONE" }
-    if gone != place { let _ = (try std.sys.Fs.rename(place, gone)).is_ok() }
-    let _ = (try std.sys.Fs.remove_tree(gone)).is_ok()
+priv fn publish(l: bs.store.Layout, fresh: str, name: str, key: str) needs { std.sys.Fs, std.sys.Clock, Rights } fails { std.sys.IoError } {
+    let fd = lock_rights(l)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let done = try {
+        if worker_group(l) is .Some(g) { checked(Rights.open_all(c_path(fresh), g), fresh)? }
+        open_repository(l, key)?
+        std.sys.Fs.rename(fresh, order_of(l, name))?
+    }
+    if done is .Err(e) {
+        close_if_idle(l, key)
+        fail e.clone()
+    }
 }
 
-/// The names of all jobs, the oldest first.
+/// Takes an order back, whether somebody is doing it or not, and closes the repository for the worker. The name goes first, so
+/// that nobody begins with half of it. What cannot be deleted now is tried again by [[tidy]]. The worker deletes its own part.
+pub fn discard(l: bs.store.Layout, name: str) needs { std.sys.Fs, std.sys.Clock, Rights } {
+    let job = read_job(l, name)
+    let order = order_of(l, name)
+    let gone = if name.ends_with(GONE) { order.clone() } else { "$order$GONE" }
+    if gone != order { let _ = (try std.sys.Fs.rename(order, gone)).is_ok() }
+    let _ = (try std.sys.Fs.remove_tree(gone)).is_ok()
+    // A worker of another user could lead the server elsewhere while it deletes.
+    if !is_apart(l) { let _ = (try std.sys.Fs.remove_tree(place_of(l, name))).is_ok() }
+    if job is .Some(j) {
+        let fd = lock_rights(l) ?? return
+        defer std.sys.Fs.close_quiet(move fd)
+        close_if_idle(l, j.storage_key)
+    }
+}
+
+/// The names of all orders, the oldest first.
 pub fn names(l: bs.store.Layout) -> Vec<str> needs { std.sys.Fs } {
-    let out = [e.name.clone() for e in std.sys.Fs.list(l.work) ?? [] if e.kind is .Dir && is_name(e.name)]
+    let out = [e.name.clone() for e in std.sys.Fs.list(orders_in(l)) ?? [] if e.kind is .Dir && is_name(e.name)]
     out.sort()
     out
 }
 
-/// More than any list of packs takes.
+/// More than any order or result takes.
 priv const MOST_TEXT: u64 = 16_777_216
 
-/// What a file of a job says. Whoever got hold of the worker can have put anything there: a link, something that never ends
-/// or that nobody writes to.
-priv fn text_in(l: bs.store.Layout, name: str, file: str) -> Option<str> needs { std.sys.Fs } {
-    let fd = std.sys.Fs.open("${place_of(l, name)}/$file", .ReadNonBlockNoFollow) ?? return .None
-    defer std.sys.Fs.close_quiet(move fd)
-    let st: Option<std.sys.Stat> = try std.sys.Fs.stat_fd(fd)
-    if !(st?.kind is .File) { return .None }
+/// The whole text of an open file, if it has no more than `most` bytes.
+priv fn text_of(fd: std.os.Fd, most: u64) -> Option<str> needs { std.sys.Fs } {
     let out = std.bytes.Bytes.new()
     loop {
-        let read: Option<u64> = try std.sys.Fs.read_at(fd, out.len(), 1_048_576, mut out)
+        // One more than it may have, to see that there is more.
+        let read: Option<u64> = try std.sys.Fs.read_at(fd, out.len(), std.num.min<u64>(1_048_576, most + 1 - out.len()), mut out)
         if read? == 0 { break }
-        if out.len() > MOST_TEXT { return .None }
+        if out.len() > most { return .None }
     }
     let text: Option<str> = try std.bytes.to_str(out.view_of())
     text
 }
 
-/// What a job is, or `None` if this version cannot do it.
+/// Opens a file that the worker made for a job. The worker can have put anything there: a link, something that never ends or that
+/// nobody writes to. So no link is followed on the way, and only a file is opened.
+priv fn file_of_worker(l: bs.store.Layout, name: str, file: str) -> Option<std.os.Fd> needs { std.os.Libc, bs.vcs.Sys } {
+    if !is_name(name) { return .None }
+    let raw = bs.vcs.Sys.open_below(std.bytes.of_str("${results_in(l)}\0$name\0$file\0"))
+    if raw < 0 { return .None }
+    .Some(std.os.from_raw(raw))
+}
+
+/// What such a file says.
+priv fn text_of_worker(l: bs.store.Layout, name: str, file: str, most: u64) -> Option<str> needs { std.sys.Fs, std.os.Libc, bs.vcs.Sys } {
+    let .Some(fd) = move file_of_worker(l, name, file) else { return .None }
+    defer std.sys.Fs.close_quiet(move fd)
+    text_of(fd, most)
+}
+
+/// What an order says, or `None` if this version does not know it. Only the server writes there.
 pub fn read_job(l: bs.store.Layout, name: str) -> Option<Job> needs { std.sys.Fs } {
-    let read = text_in(l, name, "job.json")
-    let text = read?
+    let fd = std.sys.Fs.open("${order_of(l, name)}/$ORDER", .ReadNonBlockNoFollow) ?? return .None
+    defer std.sys.Fs.close_quiet(move fd)
+    let text = text_of(fd, MOST_TEXT)?
     let any: Option<AnyFormat> = try std.json.decode<AnyFormat>(text)
     if any?.format != FORMAT { return .None }
     let job: Option<Job> = try std.json.decode<Job>(text)
-    let j = job?
-    if !bs.store.is_storage_key(j.storage_key) || j.kind != PACK || j.pack is .None { return .None }
-    .Some(j)
+    if !bs.store.is_storage_key(job?.storage_key) { return .None }
+    job
 }
 
-/// The result of a job. `None` if there is none yet, or if this version does not know what it says.
-pub fn read_outcome(l: bs.store.Layout, name: str) -> Option<Outcome> needs { std.sys.Fs } {
-    let read = text_in(l, name, "done")
-    let text = read?
+/// More than a reason or a version takes.
+priv const MOST_REASON: u64 = 2000
+priv const MOST_VERSION: u64 = 60
+
+/// What the worker says came of a job. `None` if there is no result, or none that this version can read. What people see of it
+/// has no control characters and is short. [[Outcome.made]] is as the worker wrote it.
+pub fn read_outcome(l: bs.store.Layout, name: str) -> Option<Outcome> needs { std.sys.Fs, std.os.Libc, bs.vcs.Sys } {
+    let text = text_of_worker(l, name, "done", MOST_TEXT)?
     let any: Option<AnyFormat> = try std.json.decode<AnyFormat>(text)
     if any?.format != FORMAT { return .None }
     let out: Option<Outcome> = try std.json.decode<Outcome>(text)
     let o = out?
-    if o.packed is .Some(p) && !p.is_sound() { return .None }
-    .Some(o)
+    let failed: Option<str> = if o.failed is .Some(reason) { .Some(plain(reason, MOST_REASON)) } else { .None }
+    .Some(Outcome { made_by: plain(o.made_by, MOST_VERSION), failed, ..o })
 }
 
-pub fn has_outcome(l: bs.store.Layout, name: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists("${place_of(l, name)}/done") ?? false }
+/// Words of a worker, for a log or a page.
+priv fn plain(text: str, most: u64) -> str { bs.system.shortened(bs.system.plain_line(bs.system.beginning(text, most)), most) }
 
-/// Deletes what nobody can use: what was cut short, what another version made, and what a power cut may have
-/// damaged. Leaves alone what has another name than a job. Answers the names of the jobs that it deleted. Only for the one who makes jobs.
-pub fn tidy(l: bs.store.Layout) -> Vec<str> needs { std.sys.Fs } {
+pub fn has_outcome(l: bs.store.Layout, name: str) -> bool needs { std.sys.Fs, std.os.Libc, bs.vcs.Sys } {
+    let .Some(fd) = move file_of_worker(l, name, "done") else { return false }
+    std.sys.Fs.close_quiet(move fd)
+    true
+}
+
+/// Deletes orders that nobody can use: what was cut short, what another version made, and what a power cut may have
+/// damaged. Leaves alone what has another name than a job. Then no repository is open that nobody needs. Answers the names of
+/// the jobs that it deleted. Only for the server, at its start.
+pub fn tidy(l: bs.store.Layout) -> Vec<str> needs { std.sys.Fs, std.sys.Clock, std.os.Libc, bs.vcs.Sys, Rights } {
     let gone: Vec<str> = []
-    for e in std.sys.Fs.list(l.work) ?? [] {
+    for e in std.sys.Fs.list(orders_in(l)) ?? [] {
         // A file system that is mounted there has a directory `lost+found`, for example.
         if !(e.kind is .Dir) || !is_ours(e.name) { continue }
         if is_halfway(e.name) { discard(l, e.name); continue }
-        let usable = match read_job(l, e.name) {
-            .None => false,
-            .Some(j) => if has_outcome(l, e.name) { read_outcome(l, e.name) is .Some(_) } else { is_from_now(j) },
-        }
-        if usable { continue }
+        if read_job(l, e.name) is .Some(j) && (is_from_now(j) || has_outcome(l, e.name)) { continue }
         discard(l, e.name)
         gone.push(e.name.clone())
     }
+    close_repositories(l)
     gone
 }
 
-/// The jobs that somebody can still do or that have a result.
+/// Deletes what the worker made for orders that are gone. For the worker.
+priv fn tidy_results(l: bs.store.Layout) needs { std.sys.Fs } {
+    // The results come first in this, so that no order is missed that has just come.
+    for e in std.sys.Fs.list(results_in(l)) ?? [] {
+        if !(e.kind is .Dir) || !is_name(e.name) { continue }
+        if !(std.sys.Fs.exists(orders_in(l)) ?? false) || (std.sys.Fs.exists(order_of(l, e.name)) ?? true) { continue }
+        let _ = (try std.sys.Fs.remove_tree(place_of(l, e.name))).is_ok()
+    }
+}
+
+/// The orders that this version knows, whether they have a result or not.
 pub fn open_jobs(l: bs.store.Layout) -> Vec<Open> needs { std.sys.Fs } {
     let out: Vec<Open> = []
     for name in names(l) { if read_job(l, name) is .Some(job) { out.push(Open { name: name.clone(), job }) } }
@@ -219,7 +298,7 @@ pub fn open_jobs(l: bs.store.Layout) -> Vec<Open> needs { std.sys.Fs } {
 }
 
 /// Whether there is something for a worker.
-pub fn has_work(l: bs.store.Layout) -> bool needs { std.sys.Fs } {
+pub fn has_work(l: bs.store.Layout) -> bool needs { std.sys.Fs, std.os.Libc, bs.vcs.Sys } {
     for name in names(l) { if !has_outcome(l, name) { return true } }
     false
 }
@@ -246,21 +325,34 @@ pub const MOST_TRIES: u64 = 4
 /// How long to wait before the next try, after so many.
 priv fn pause_after(tries: u64) -> i64 { match tries { 0 => 0, 1 => 1000, 2 => 4000, _ => 16_000 } }
 
-/// Whether somebody is doing a job just now.
-pub fn is_claimed(l: bs.store.Layout, name: str) -> bool needs { std.sys.Fs } { is_locked("${place_of(l, name)}/claim") }
-
-/// Whether another open file holds the lock on `path`. Looking takes it for a moment, so whoever wants it tries more than once.
-priv fn is_locked(path: str) -> bool needs { std.sys.Fs } {
-    let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow) ?? return false
+/// Whether somebody is doing a job just now, as far as the worker says.
+pub fn is_claimed(l: bs.store.Layout, name: str) -> bool needs { std.sys.Fs, std.os.Libc, bs.vcs.Sys } {
+    let .Some(fd) = move file_of_worker(l, name, "claim") else { return false }
     defer std.sys.Fs.close_quiet(move fd)
-    (try std.sys.Fs.lock(fd, .SharedNonBlocking)).is_err()
+    is_locked(fd)
 }
 
-/// Does one job in this process, if nobody else is doing it.
-pub fn do_job(l: bs.store.Layout, name: str) -> Turn needs { Hands } {
+/// Whether another open file holds the lock on this one. Looking takes it for a moment, so whoever wants it tries more than once.
+priv fn is_locked(fd: std.os.Fd) -> bool needs { std.sys.Fs } { (try std.sys.Fs.lock(fd, .SharedNonBlocking)).is_err() }
+
+/// Some blocks of any file system: for the result, and for `begun`.
+priv const ROOM: u64 = 16_384
+
+/// The directory of the worker for a job, made if it is missing.
+priv fn need_place(l: bs.store.Layout, name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
     let place = place_of(l, name)
+    if std.sys.Fs.exists(place)? { return place }
+    std.sys.Fs.create_dir_mode(place, WRITTEN)?
+    std.sys.Fs.write("$place/room", std.bytes.of_str(" ".repeat(ROOM)))?
+    place
+}
+
+/// Does one job in this process, if nobody else is doing it. For the worker.
+pub fn do_job(l: bs.store.Layout, name: str) -> Turn needs { Hands } {
     let .Some(job) = read_job(l, name) else { return .Left }
-    let fd = std.sys.Fs.open("$place/claim", .ReadWriteCreateNoFollow) ?? return .Left
+    if !Trade.knows(job.kind) { return .Left }
+    let place = need_place(l, name) ?? return .Left
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str("$place/claim"), .ReadWriteCreateNoFollow, SHARED_FILE) ?? return .Left
     // Closing it gives the lock back.
     defer std.sys.Fs.close_quiet(move fd)
     if (try std.sys.Fs.lock(fd, .ExclusiveNonBlocking)).is_err() { return .Taken }
@@ -271,58 +363,48 @@ pub fn do_job(l: bs.store.Layout, name: str) -> Turn needs { Hands } {
     if has_outcome(l, name) { return .Done }
     if !is_from_now(job) { return .Left }
     let begin = std.sys.Clock.now()
-    let tries = tries_of(place)
+    let tries = tries_of(l, name)
     if tries > 0 && tries < MOST_TRIES {
         let left = pause_after(tries) - since_last_try(place)
         if left > 0 { return .Wait(left) }
     }
     let noted = tries >= MOST_TRIES || (try note_try(place)).is_ok()
     // Without a note of it, it could end one worker after the other.
-    let tried: Option<Outcome> = if noted { try_job(place, job, tries, claim) } else { .Some(failed("There is no space left in ${l.work}.", true)) }
+    let tried: Option<Outcome> = if noted { try_job(place, order_of(l, name), job, tries, claim) } else { .Some(failed("There is no space left in ${l.work}.", true)) }
     let .Some(out) = tried else { return .Stopping }
     out.milliseconds = (std.sys.Clock.now() - begin) / 1_000_000
     match try write_outcome(place, out) { .Ok(_) => .Done, .Err(_) => .Left }
 }
 
+priv const SHARED_FILE: u32 = 432 // 0660
+
 /// `None` if this process has to stop.
-priv fn try_job(place: str, job: Job, tries: u64, claim: i32) -> Option<Outcome> needs { Hands } {
+priv fn try_job(place: str, given: str, job: Job, tries: u64, claim: i32) -> Option<Outcome> needs { Hands } {
     if tries >= MOST_TRIES {
         return .Some(failed("The process that did it was ended $tries times. If the log of the system says that memory ran out, lower git.memory_mb or give it more.", false))
     }
-    match try do_kind(place, job, claim) {
-        .Ok(o) => .Some(o.clone()),
+    match try Trade.work(job, given, place, claim) {
+        .Ok(made) => .Some(Outcome { made: made.clone(), failed: .None, ..failed("", false) }),
         .Err(.Halted) => {
             // Being told to stop is no failure of the job.
             let _ = (try std.sys.Fs.write("$place/begun", std.bytes.of_str("x\n".repeat(tries)))).is_ok()
             .None
         },
-        .Err(e) => {
-            // First, because there may be no space left for the result.
-            if job.pack is .Some(p) { bs.vcs.VersionControl.empty_place(place, p) }
-            .Some(failed(e.what(), e.is_temporary()))
-        },
+        .Err(e) => .Some(failed(e.what(), e.is_temporary())),
     }
 }
 
 priv fn failed(reason: str, again: bool) -> Outcome {
-    Outcome { format: FORMAT, made_by: bs.build_info.VERSION, failed: .Some(reason.clone()), again, milliseconds: 0, packed: .None }
+    Outcome { format: FORMAT, made_by: bs.build_info.VERSION, failed: .Some(reason.clone()), again, milliseconds: 0, made: "" }
 }
 
-priv fn do_kind(place: str, job: Job, claim: i32) -> Outcome needs { Hands } fails { bs.vcs.Error } {
-    let .Some(what) = job.pack else { return failed("There is nothing to do.", false) }
-    let packed = bs.vcs.VersionControl.pack_apart(place, what, claim)?
-    Outcome { format: FORMAT, made_by: bs.build_info.VERSION, failed: .None, again: false, milliseconds: 0, packed: .Some(packed) }
-}
-
-priv fn tries_of(place: str) -> u64 needs { std.sys.Fs } {
-    let read: Option<str> = try std.sys.Fs.read_text("$place/begun")
-    (read ?? "").lines().len()
-}
+/// How often somebody began, as far as the worker says.
+priv fn tries_of(l: bs.store.Layout, name: str) -> u64 needs { std.sys.Fs, std.os.Libc, bs.vcs.Sys } { (text_of_worker(l, name, "begun", 100) ?? "").lines().len() }
 
 priv fn since_last_try(place: str) -> i64 needs { std.sys.Fs, std.sys.Clock } {
     let st = std.sys.Fs.stat("$place/begun") ?? return 0
     // Clocks can be set back.
-    std.num.max<i64>((std.sys.Clock.wall().ns - st.modified.ns) / 1_000_000, 0)
+    std.num.max<i64>(std.i64.saturating_sub(std.sys.Clock.wall().ns, st.modified.ns) / 1_000_000, 0)
 }
 
 priv fn note_try(place: str) needs { std.sys.Fs } fails { std.sys.IoError } {
@@ -342,16 +424,10 @@ priv fn write_outcome(place: str, o: Outcome) needs { std.sys.Fs } fails { std.s
     }
     std.sys.Fs.close(move fd)?
     if written is .Err(e) { fail e.clone() }
-    if std.sys.Fs.exists("$place/job.json")? { sync_file("$place/job.json")? }
     sync_dir(place)?
     std.sys.Fs.rename(fresh, "$place/done")?
     sync_dir(place)?
     sync_dir(std.path.parent(place) ?? "/")?
 }
 
-priv fn sync_file(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
-    let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
-    defer std.sys.Fs.close_quiet(move fd)
-    std.sys.Fs.sync(fd, .Stable)?
-}
 priv fn sync_dir(path: str) needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(path))? }

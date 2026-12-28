@@ -1,9 +1,9 @@
-"""Runs external suites for scripts/check: two at a time, and those that need the machine for themselves alone.
+"""Runs external suites for scripts/check: two at a time, sharing a lock for the runner store.
 
     python3 -I scripts/lib/run_suites.py BINARY suite...
 
 Each line of a suite appears while it runs, with the name of the suite before it. All of them run, also when
-one fails, and the last lines say which did. WEB_FILES names files for tests/web. Python's standard library only.
+one fails, and the last lines say which did. Python's standard library only.
 """
 
 import contextlib
@@ -20,32 +20,15 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-SIDE_BY_SIDE = 2
+SIDE_BY_SIDE = int(os.getenv("CHECK_PARALLEL", "2"))
 LIMIT = 12 * 60
 
-# Suites that nothing may run beside. Everything else mostly waits: for kills, time limits and its own server.
-ALONE = {
-    "actions_whole": "has eight jobs in containers at a time, kills everything, and has to get enough done meanwhile",
-    "answers": "kills without a pause, and counts what it got done",
-    "crash": "commits and kills without a pause, and counts what it got done",
-    "git": "moves hundreds of megabytes, and has limits on time and memory",
-    "httpd": "opens a thousand connections and measures",
-    "logs": "kills while lines and artifacts are synced without a pause, fills a disk, and counts what it got done",
-    "merges": "kills hundreds of times, fills a disk, and counts what it got done",
-    "ops": "kills and backs up without a pause, eight files at once, and counts what it got done",
-    "runner": "has four jobs in containers at a time, and limits on time",
-    "runner_setup": "changes the firewall and units of the machine, fills a disk, and measures what containers reach",
-    "store": "kills in the middle of commits and updates, and got to a fifth of that beside another suite",
-    "web": "has a browser, and limits on time",
-}
+# Only these suites own the same Podman store. Give them one lock and let others run beside them.
+RUNNERS = {"actions_whole", "runner", "runner_setup"}
 
-if os.environ.get("BLOOD_SOURCE_CI_IMAGE"):
-    # A job of our own runner: contrib/ci/containers.conf.
-    ALONE["ssh"] = "ends every server that it sees, and its container sees the processes of the whole job"
-
-# What a suite ends with that cannot be tested inside of such a job. From any other suite, and anywhere else, it is a failure.
+# Only these suites need privileges unavailable inside our CI image.
 SKIPPED = 77
-MAY_SKIP = {"actions_whole", "runner", "runner_setup"} if os.environ.get("BLOOD_SOURCE_CI_IMAGE") else set()
+IN_JOB = os.getenv("BLOOD_SOURCE_CI_IMAGE") == "1" and os.getenv("GITHUB_SERVER_URL") != "https://github.com"
 
 printing = threading.Lock()
 
@@ -74,15 +57,14 @@ def end_containers(suite, directory):
     # systemd starts these outside our process tree. Only the test installation has this slice.
     if suite == "runner_setup" and (directory / "machine").exists() and Path("/sys/fs/cgroup/bs_runner_test.slice").exists():
         subprocess.run(["sudo", "-n", "systemctl", "stop", "bs_runner_test.slice"], timeout=30, check=True)
-    if suite == "install" and os.environ.get("BLOOD_SOURCE_INSTALL_OLD"):
-        subprocess.run(["podman", "rm", "--force", "--time=0", "--filter", f"label=org.blood-source.suite={directory.name}"], timeout=20, check=True)
     store = directory / "store"
     if suite in ("runner", "actions_whole") and store.is_dir():
         # World records its own storage after locking it. A later suite may already have taken over.
         with (store / "lock").open() as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            if lock.read() == directory.name:
-                subprocess.run(["podman", f"--root={store.resolve()}/root", f"--runroot={store.resolve()}/run",
+            runroot = directory / "runroot"
+            if lock.read() == directory.name and runroot.is_dir():
+                subprocess.run(["podman", f"--root={store.resolve()}/images", f"--runroot={runroot.resolve()}",
                                 "rm", "--all", "--force", "--time=0"], timeout=20, check=True)
 
 
@@ -162,24 +144,31 @@ def run(suite, binary):
                                    stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT)
         follow(suite, process, output)
     code, seconds = process.returncode, time.monotonic() - began
-    skipped = code == SKIPPED and suite in MAY_SKIP
-    how = "skipped" if skipped else "ok" if code == 0 else f"FAILED with exit code {code}"
+    if code == SKIPPED and IN_JOB and suite in RUNNERS:
+        result = "SKIPPED"
+    else:
+        result = "ok" if code == 0 else f"FAILED with exit code {code}"
     with printing:
-        say(f"    {suite}: {how} in {seconds:.0f} s")
-    return how.split()[0]
+        say(f"    {suite}: {result} in {seconds:.0f} s")
+    return result
 
 
 def main():
     binary, *suites = sys.argv[1:]
     if not suites:
         sys.exit("run_suites: no suites")
-    alone = [s for s in suites if s in ALONE]
-    beside = [s for s in suites if s not in ALONE]
-    ends = {s: run(s, binary) for s in alone}
+    def check(suite):
+        if suite not in RUNNERS:
+            return run(suite, binary)
+        # check_vm.py runs runner_setup on another machine during a local check.
+        with (ROOT / "build/check-runner.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            return run(suite, binary)
+
     with ThreadPoolExecutor(SIDE_BY_SIDE) as pool:
-        ends.update(zip(beside, pool.map(lambda s: run(s, binary), beside)))
-    failed = [s for s, how in ends.items() if how == "FAILED"]
-    skipped = [s for s, how in ends.items() if how == "skipped"]
+        results = list(pool.map(check, suites))
+    failed = [s for s, result in zip(suites, results) if result.startswith("FAILED")]
+    skipped = [s for s, result in zip(suites, results) if result == "SKIPPED"]
     say(f"{len(suites)} suites, " + (f"{len(skipped)} skipped: {' '.join(skipped)}, " if skipped else "")
         + f"{len(failed)} failed" + (f": {' '.join(failed)}" if failed else ""))
     sys.exit(1 if failed else 0)

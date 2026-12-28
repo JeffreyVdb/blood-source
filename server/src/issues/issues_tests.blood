@@ -66,6 +66,9 @@ test "an issue from its beginning to its end" {
             // Numbers never come back.
             Issues.delete(ann(), 1, 2)?
             let _ = sql.exec("UPDATE issues SET purge_after = 1 WHERE number = 2", [])?
+            // Not while the clock may be wrong, and until then it can come back.
+            assert purge_expired()? == 0
+            bs.fixtures.running()?
             assert purge_expired()? == 1 && purge_expired()? == 0
             assert refused(try Issues.undelete(ann(), 1, 2)) == .NotFound
             assert Issues.open(ann(), 1, New { title: "third" })?.number == 3

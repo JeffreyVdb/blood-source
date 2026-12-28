@@ -36,8 +36,12 @@ pub struct Workshop {
     pub done: u64,
 }
 
-/// Looks at the directory of jobs, so it needs neither a server nor the database.
-pub fn look(l: bs.store.Layout) -> Workshop needs { std.sys.Fs } {
+/// What looking at the files of a worker needs.
+pub bundle Look = { std.sys.Fs, std.sys.Clock, std.os.Libc, bs.vcs.Sys }
+
+/// Looks at the directory of jobs, so it needs neither a server nor the database. What kind of job there is and which
+/// repository it is about is what the server knows. The rest is what the worker says.
+pub fn look(l: bs.store.Layout) -> Workshop needs { Look } {
     let out = Workshop { whose: .Nobody, version: .None, since: .None, doing: .None, waiting: 0, done: 0 }
     if present(l) is .Some(p) {
         out.whose = if p.is_child { .Server } else { .Service }
@@ -47,17 +51,19 @@ pub fn look(l: bs.store.Layout) -> Workshop needs { std.sys.Fs } {
     for j in open_jobs(l) {
         if has_outcome(l, j.name) { out.done += 1; continue }
         if !is_claimed(l, j.name) { out.waiting += 1; continue }
-        out.doing = .Some(Doing { kind: j.job.kind.clone(), repository: j.job.repository, since: begun_at(l, j.name) ?? j.job.made_at })
+        out.doing = .Some(Doing { kind: j.job.kind.clone(), repository: j.job.repository, since: begun_at(l, j) })
     }
     out
 }
 
-/// When somebody last began with a job.
-priv fn begun_at(l: bs.store.Layout, name: str) -> Option<i64> needs { std.sys.Fs } {
-    let there: Option<std.sys.Stat> = try std.sys.Fs.stat("${place_of(l, name)}/begun")
-    .Some(there?.modified.ns / 1_000_000)
+/// When somebody last began with a job: not before it was made, and not later than now.
+priv fn begun_at(l: bs.store.Layout, j: Open) -> i64 needs { Look } {
+    let .Some(fd) = move file_of_worker(l, j.name, "begun") else { return j.job.made_at }
+    defer std.sys.Fs.close_quiet(move fd)
+    let st = std.sys.Fs.stat_fd(fd) ?? return j.job.made_at
+    std.num.max(std.num.min(st.modified.ns / 1_000_000, wall_ms()), j.job.made_at)
 }
 
 /// [[look]] for the handlers of the web server.
 pub service Window { fn look() -> Workshop; }
-pub layer Window.On(l: bs.store.Layout): Window needs { std.sys.Fs } { fn look() -> Workshop { look(l) } }
+pub layer Window.On(l: bs.store.Layout): Window needs { Look } { fn look() -> Workshop { look(l) } }

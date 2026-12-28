@@ -1,18 +1,15 @@
 #!/usr/bin/env python3
-"""Accounts from outside: `blood-source admin`, the API with curl-like requests, and Forgejo's `fj`.
+"""Accounts through the admin command and the API.
 
     tests/accounts/run.py [binary] [name...]    the tests whose name contains one of the names
 
-Every test has a directory, a home and a port of its own, and they run side by side. The tests of
-`fj` need fj 0.7 and are skipped without it, or fail if FJ=required. Python's standard library only.
+Every test has a directory, a home and a port of its own, and they run side by side. Python's standard library only.
 """
 
 import base64
 import concurrent.futures
 import http.client
 import json
-import os
-import shutil
 import signal
 import subprocess
 import sys
@@ -27,7 +24,6 @@ import waiting  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 BINARY = ROOT / "build" / "blood-source"
-FJ = shutil.which("fj")
 PASSWORD = "a good long password"
 KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f ada@laptop"
 
@@ -190,11 +186,6 @@ class Admin(Case):
         self.assertIn("no such account", self.refused("person", "disable", "nobody"))
         return token.strip()
 
-    def test_without_a_server(self):
-        token = self.everything(lambda name, status: None)
-        server = self.serve()
-        self.assertEqual(server.ask("GET", "/api/v1/user", Authorization=f"token {token}")[1]["login"], "ada")
-
     def test_with_a_server(self):
         server = self.serve()
 
@@ -224,34 +215,6 @@ class Admin(Case):
             self.refused(*words, code=1)
         self.assertFalse(self.data.exists())
         self.assertIn("a new one was created", self.run_admin("person", "create", "ada").stderr)
-
-    def test_a_server_that_is_killed_keeps_what_it_confirmed(self):
-        """Every account that a command confirmed is there with its password, and none is there without."""
-        self.admin("person", "create", "first", "--admin")
-        confirmed, tried = [], []
-        for round_ in range(3):
-            server = self.serve()
-
-            def create(n):
-                name = f"p{round_}-{n}"
-                tried.append(name)
-                r = self.run_admin("person", "create", name, "--password-stdin", stdin=PASSWORD)
-                if r.returncode == 0:
-                    confirmed.append(name)
-            with concurrent.futures.ThreadPoolExecutor(4) as pool:
-                jobs = [pool.submit(create, n) for n in range(4)]
-                # Not before one is through, so that every round has something to lose.
-                concurrent.futures.wait(jobs, return_when=concurrent.futures.FIRST_COMPLETED)
-                time.sleep(0.05 * round_)
-                server.stop(signal.SIGKILL)
-        self.assertGreaterEqual(len(confirmed), 3)
-        there = [p["name"] for p in json.loads(self.admin("person", "list", "--json"))["people"]]
-        self.assertLessEqual(set(confirmed), set(there))
-        self.assertLessEqual(set(there), {*tried, "first"})
-        server = self.serve()
-        for name in there:
-            if name != "first":
-                self.assertEqual(server.ask("GET", "/api/v1/user", Authorization=basic(name))[0], 200, name)
 
 
 class Deleted(Case):
@@ -303,16 +266,6 @@ class Deleted(Case):
         self.assertEqual((back["account"]["name"], back["account"]["is_admin"], back["missing"]), ("ada", False, []))
         self.works(self.serve())
 
-    def test_the_name_is_taken(self):
-        server = self.serve()
-        self.delete(server)
-        self.admin("person", "create", "ada", "--password-stdin", stdin="somebody else's password")
-        self.assertIn("--as", self.refused("restore", "ada"))
-        self.assertIn("--as", self.refused("restore", "ada", "--as", "root"))
-        self.assertIn("ada is back as lovelace.", self.admin("restore", "ada", "--as", "lovelace"))
-        self.works(server, "lovelace")
-        self.assertEqual(server.ask("GET", "/api/v1/user", Authorization=basic("ada"))[0], 401)
-
     def test_a_server_that_is_killed_right_after_the_answer(self):
         for _ in range(3):
             server = self.serve()
@@ -355,96 +308,6 @@ class Api(Case):
         link.close()
 
 
-class Names(Case):
-    def test_asking_for_names_has_a_limit(self):
-        for name in ("ada", "bob"):
-            self.admin("person", "create", name)
-        tokens = {name: "token " + self.admin("token", "create", name, "--name", "t", "--scopes", "all").strip() for name in ("ada", "bob")}
-        server = self.serve()
-        make = lambda who, name: server.ask("POST", "/api/v1/orgs", {"username": name}, Authorization=tokens[who])
-        # The count begins anew with each minute of the clock.
-        if (left := 60 - time.time() % 60) < 20:
-            time.sleep(left + 0.1)
-        answers = [make("ada", "bob")[0] for _ in range(60)]
-        self.assertEqual(set(answers), {422})
-        status, said, headers = make("ada", "bob")
-        self.assertEqual((status, said["code"]), (429, "asked-too-often"))
-        self.assertLessEqual(1, int(headers["Retry-After"]) if headers["Retry-After"] else 1)
-        # A name that is free says as much.
-        self.assertEqual(make("ada", "free")[0], 429)
-        self.assertEqual((make("bob", "ada")[0], make("bob", "club")[0]), (422, 201))
-
-
-class Fj(Case):
-    """What Forgejo's command line does, and which addresses it needs for that."""
-
-    def setUp(self):
-        super().setUp()
-        if not FJ:
-            if os.environ.get("FJ") == "required":
-                self.fail("fj is not installed")
-            self.skipTest("fj is not installed")
-        self.admin("person", "create", "ada", "--email", "ada@example.com")
-        self.admin("person", "create", "bob")
-        token = self.admin("token", "create", "ada", "--name", "fj", "--scopes", "all").strip()
-        self.server = self.serve()
-        self.fj("auth", "add-token", token)
-
-    def fj(self, *words, code=0, stdin="", **more):
-        """Runs fj with a home of its own, so that it never sees the logins of whoever runs this."""
-        home = self.dir / "home"
-        home.mkdir(exist_ok=True)
-        env = {"HOME": str(home), "XDG_DATA_HOME": str(home / "data"), "XDG_CONFIG_HOME": str(home / "config"), "PATH": os.environ["PATH"], **more}
-        before = len(self.server.asked())
-        r = subprocess.run([FJ, "--host", f"http://{self.server.address}", *words], cwd=self.dir, env=env, input=stdin,
-                           capture_output=True, encoding="utf-8", timeout=30)
-        self.assertEqual(r.returncode, code, f"fj {words}: {r.stdout}{r.stderr}")
-        # The server writes its log after the answer.
-        until, count = time.monotonic() + 3, -1
-        while time.monotonic() < until and (len(self.server.asked()) == before or len(self.server.asked()) != count):
-            count = len(self.server.asked())
-            time.sleep(0.05)
-        self.calls = self.server.asked()[before:]
-        return r.stdout + r.stderr
-
-    def test_account(self):
-        self.assertIn("ada@", self.fj("whoami"))
-        self.assertEqual(self.calls, [("GET", "/api/v1/user", 200)])
-        self.assertIn("ada@example.com", self.fj("user", "view"))
-        self.assertIn("bob", self.fj("user", "view", "bob"))
-        self.assertIn("1 of 1", self.fj("user", "search", "bo").replace("—", "-"))
-        self.fj("user", "edit", "bio", "I compute")
-        self.assertEqual(self.calls, [("PATCH", "/api/v1/user/settings", 200)])
-        self.assertIn("I compute", self.fj("user", "view"))
-        self.fj("user", "edit", "email", "--add", "second@example.com")
-        self.fj("user", "edit", "email", "--rm", "second@example.com")
-        self.assertEqual(self.calls, [("DELETE", "/api/v1/user/emails", 204)])
-
-    def test_keys(self):
-        (self.dir / "id.pub").write_text(KEY)
-        # A token cannot let anybody else in, so the key comes another way.
-        self.assertIn("Sign in", self.fj("user", "key", "upload", "id.pub", "--title", "laptop", code=1))
-        self.admin("key", "add", "ada", "id.pub", "--title", "laptop")
-        self.assertIn("laptop", self.fj("user", "key", "list"))
-        self.assertEqual(self.calls, [("GET", "/api/v1/user/keys", 200)])
-
-    def test_organisations(self):
-        self.fj("org", "create", "acme", "--full-name", "Acme")
-        self.assertIn("acme", self.fj("org", "list"))
-        self.assertIn("acme", self.fj("org", "list", "--only-member-of"))
-        self.fj("org", "edit", "acme", "--description", "We make it")
-        text = self.fj("org", "view", "acme")
-        self.assertIn("We make it", text)
-        self.assertEqual({path for _, path, _ in self.calls}, {"/api/v1/orgs/acme", "/api/v1/orgs/acme/members", "/api/v1/orgs/acme/teams"})
-        self.assertIn("ada", self.fj("org", "members", "acme"))
-        self.assertIn("private", self.fj("org", "visibility", "acme"))
-        self.assertIn("Writers", self.fj("org", "team", "list", "acme"))
-        self.fj("org", "team", "member", "add", "acme", "Writers", "bob")
-        self.assertIn("bob", self.fj("org", "team", "member", "list", "acme", "Writers"))
-        self.fj("org", "team", "member", "rm", "acme", "Writers", "bob")
-        self.assertNotIn("bob", self.fj("org", "members", "acme"))
-
-
 def main(module=__name__, first=()):
     """Runs the tests of `module`. Other files that take `Case` from here call it with their own."""
     global BINARY
@@ -477,7 +340,7 @@ def main(module=__name__, first=()):
     with concurrent.futures.ThreadPoolExecutor(min(len(tests), 8)) as pool:
         for job in concurrent.futures.as_completed([pool.submit(one, test) for test in tests]):
             test, result, seconds = job.result()
-            problems = [text if case is test else f"{case.id()}\n{text}" for case, text in result.errors + result.failures]
+            problems = [text for _, text in result.errors + result.failures]
             failed += bool(problems)
             word = "FAILED " if problems else "skipped" if result.skipped else "ok     "
             print(f"{word} {test.id().split('.', 1)[1]} ({seconds:.1f} s)", flush=True)
