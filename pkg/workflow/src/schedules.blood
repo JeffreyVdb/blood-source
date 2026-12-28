@@ -1,0 +1,153 @@
+/// When a schedule is due: rules as in crontab, with five fields.
+namespace workflow
+
+/// Bit n stands for the value n.
+@derive(Copy)
+priv struct Cron {
+    minutes: u64
+    hours: u64
+    days: u64
+    months: u64
+    weekdays: u64
+    /// Both the day of the month and that of the week are named, so either is enough.
+    is_either: bool
+}
+
+/// Why a rule with its zone cannot be used, or nothing.
+pub fn schedule_mistake(rule: str, zone: str) -> Option<str> needs { Zones } {
+    let (zone_before, text) = split_zone(rule)
+    let _ = read_cron(text) catch { Mistake { what, .. } => return .Some(what) }
+    let name = if zone.is_empty() { zone_before } else { zone.clone() }
+    if zone_of(name) is .None { return .Some("there is no time zone \"${shortened(name)}\"") }
+    .None
+}
+
+/// The next time after `after`, in milliseconds since 1970. `None` if there is none within five years, or the rule or zone cannot be used.
+/// A time that a zone skips in spring moves to the first that exists. One that comes twice in autumn is the first of the two.
+pub fn next_time(rule: str, zone: str, after: i64) -> Option<i64> needs { Zones } {
+    // From the year 1 to 9900: beyond that nobody has schedules, and nothing can overflow.
+    if after < -62_000_000_000_000 || after > 250_000_000_000_000 { return .None }
+    let (zone_before, text) = split_zone(rule)
+    let c = read_cron(text) ?? return .None
+    let z = zone_of(if zone.is_empty() { zone_before } else { zone.clone() })?
+    let now = whole(after, 1000)
+    let local = now + offset_at(z, now)
+    let today = whole(local, DAY)
+    let minute = (local - today * DAY) / 60
+    for day in today..today + 5 * 366 {
+        if !is_day(c, day) { continue }
+        for m in 0..1440i64 {
+            if day == today && m < minute { continue }
+            if !has(c.hours, m / 60) || !has(c.minutes, m % 60) { continue }
+            let time = begins_at(z, day * DAY + m * 60) * 1000
+            if time > after { return .Some(time) }
+        }
+    }
+    .None
+}
+
+priv fn has(bits: u64, n: i64) -> bool { (bits >> n.to_u64()) & 1 == 1 }
+
+priv fn is_day(c: Cron, day: i64) -> bool {
+    let (_, month, number) = date_of(day)
+    if !has(c.months, month) { return false }
+    let by_number = has(c.days, number)
+    let by_weekday = has(c.weekdays, weekday(day))
+    if c.is_either { by_number || by_weekday } else { by_number && by_weekday }
+}
+
+/// Before Forgejo had `timezone`, a rule could begin with `TZ=Europe/Brussels` or `CRON_TZ=`.
+priv fn split_zone(rule: str) -> (str, str) {
+    let text = rule.trim()
+    for sign in ["TZ=", "CRON_TZ="] {
+        if !text.starts_with(sign) { continue }
+        let end = std.text.find(text, " ") ?? text.len()
+        return (text[sign.len()..end].clone(), text[end..text.len()].trim())
+    }
+    ("", text)
+}
+
+priv fn read_cron(rule: str) -> Cron fails { Mistake } {
+    if rule.len() > 1000 { fail bad("the rule is too long") }
+    let text: str = match rule.trim() {
+        "@yearly" | "@annually" => "0 0 1 1 *",
+        "@monthly" => "0 0 1 * *",
+        "@weekly" => "0 0 * * 0",
+        "@daily" | "@midnight" => "0 0 * * *",
+        "@hourly" => "0 * * * *",
+        other => other,
+    }
+    let fields: Vec<str> = []
+    for field in text.replace("\t", " ").split(" ") { if !field.is_empty() { fields.push(field.clone()) } }
+    if fields.len() != 5 { fail bad("the rule \"${shortened(rule)}\" should have five fields: minute, hour, day of the month, month and day of the week") }
+    let c = Cron {
+        minutes: read_field(fields[0], "minute", 0, 59, "")?,
+        hours: read_field(fields[1], "hour", 0, 23, "")?,
+        days: read_field(fields[2], "day of the month", 1, 31, "")?,
+        months: read_field(fields[3], "month", 1, 12, "janfebmaraprmayjunjulaugsepoctnovdec")?,
+        weekdays: read_field(fields[4], "day of the week", 0, 7, "sunmontuewedthufrisat")?,
+        is_either: !fields[2].starts_with("*") && !fields[4].starts_with("*"),
+    }
+    // Sunday is 0 and 7.
+    if has(c.weekdays, 7) { c.weekdays |= 1 }
+    if !c.is_either && !has_day(c) { fail bad("the rule \"${shortened(rule)}\" names a day that no month has") }
+    c
+}
+
+priv fn has_day(c: Cron) -> bool {
+    // In a leap year.
+    for month in 1..13i64 { for day in 1..days_in(2024, month) + 1 { if has(c.months, month) && has(c.days, day) { return true } } }
+    false
+}
+
+/// `*`, `5`, `1-5`, `*/15`, `20/15`, and several of them with commas.
+priv fn read_field(text: str, what: str, least: u64, most: u64, names: str) -> u64 fails { Mistake } {
+    let bits: u64 = 0
+    for part in text.split(",") {
+        let range = part.clone()
+        let step: u64 = 1
+        let has_step = false
+        let at = std.text.find(part, "/") ?? part.len()
+        if at < part.len() {
+            range = part[0..at].clone()
+            step = plain_number(part[at + 1..part.len()].clone()) ?? 0
+            has_step = true
+            if step == 0 || step > most { fail bad("the step in the $what \"${shortened(text)}\" cannot be used") }
+        }
+        let from = least
+        // `*/2` and `*` never reach the second number of Sunday.
+        let to = if names.starts_with("sun") { 6 } else { most }
+        if range != "*" {
+            let parts = range.split("-")
+            if parts.len() > 2 { fail bad("the $what \"${shortened(text)}\" cannot be read") }
+            from = one_of_field(parts[0], names, least) ?? fail bad("the $what \"${shortened(text)}\" cannot be read")
+            to = if parts.len() == 2 { one_of_field(parts[1], names, least) ?? fail bad("the $what \"${shortened(text)}\" cannot be read") } else if has_step { to } else { from }
+            if from < least || from > most || to > most { fail bad("the $what \"${shortened(text)}\" is not between $least and $most") }
+            // From Friday to Sunday.
+            if to == 0 && from > 0 && names.starts_with("sun") { to = 7 }
+            if to < from && !(has_step && parts.len() == 1) { fail bad("the $what \"${shortened(text)}\" ends before it begins") }
+        }
+        let n = from
+        while n <= to { bits |= 1u64 << n; n += step }
+        // `7/2` begins and ends with Sunday.
+        bits |= 1u64 << from
+    }
+    bits
+}
+
+/// Two digits at most: no field has more.
+priv fn plain_number(text: str) -> Option<u64> {
+    let s: [u8] = text
+    if s.len == 0 || s.len > 2 { return .None }
+    let n: u64 = 0
+    for c in s { if !is_digit(c) { return .None }; n = n * 10 + (c - '0').to_u64() }
+    .Some(n)
+}
+
+/// A number, or the first three letters of a name.
+priv fn one_of_field(text: str, names: str, least: u64) -> Option<u64> {
+    if plain_number(text) is .Some(n) { return .Some(n) }
+    if text.len() != 3 || names.is_empty() { return .None }
+    let at = std.bytes.find(names, 0, names.len(), folded(text))
+    if at >= names.len() || at % 3 != 0 { .None } else { .Some(at / 3 + least) }
+}
