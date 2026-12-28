@@ -248,6 +248,7 @@ describe("heat map", { concurrency: 4 }, () => {
     "is one stop for Tab, and the arrows go by day and week",
     { who: "finn" },
     async (page) => {
+      const began = new Date().toISOString().slice(0, 10);
       await visit(page, "/finn");
       const cells = page.getByRole("gridcell");
       assert.ok((await cells.count()) >= 365);
@@ -260,7 +261,9 @@ describe("heat map", { concurrency: 4 }, () => {
       const dates = async () =>
         page.evaluate(() => document.activeElement.dataset.day);
       const last = await dates();
-      assert.equal(last, new Date().toISOString().slice(0, 10));
+      // Midnight UTC can fall between the request and pressing Tab.
+      const end = new Date().toISOString().slice(0, 10);
+      assert.ok(last === began || last === end, `${last} outside ${began}–${end}`);
       await page.keyboard.press("ArrowUp");
       await page.keyboard.press("ArrowLeft");
       const days = (Date.parse(last) - Date.parse(await dates())) / 86_400_000;

@@ -11,12 +11,14 @@ upgrades. It uses free ports of 127.0.0.1 and a project of its own, and removes 
 """
 
 import argparse
+import errno
+import itertools
 import json
 import os
 import re
 import subprocess
 import shutil
-import sys
+import socket
 import tempfile
 import threading
 import time
@@ -24,18 +26,37 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from ports import free_port  # noqa: E402
-
 ROOT = Path(__file__).resolve().parents[2]
 PROJECT = f"bs3b-install-{os.getpid()}"
 FORGED = "203.0.113.77"
 
 
+def published_port():
+    """Compose binds without reuse and recreates the containers with the same ports.
+
+    Keep an abstract socket for the life of the project, even across down/up.
+    Stay outside the range Linux uses for outbound connections.
+    """
+    first, last = map(int, Path("/proc/sys/net/ipv4/ip_local_port_range").read_text().split())
+    with socket.socket() as probe:
+        for port in itertools.chain(range(1024, first), range(last + 1, 65536)):
+            lease = socket.socket(socket.AF_UNIX)
+            try:
+                lease.bind(f"\0blood-source-compose-{port}")
+                probe.bind(("127.0.0.1", port))
+                return lease, port
+            except OSError as error:
+                lease.close()
+                if error.errno not in (errno.EADDRINUSE, errno.EACCES):
+                    raise
+    raise AssertionError("no loopback port available outside the ephemeral range")
+
+
 class Compose:
     def __init__(self, asked, home):
         self.words, self.engine = asked.compose.split(), asked.engine.split()
-        self.port, self.ssh_port = free_port(), free_port()
+        self.http_lease, self.port = published_port()
+        self.ssh_lease, self.ssh_port = published_port()
         # A directory as somebody has it after cloning, where commands may write to .env.
         self.site = home / "site"
         self.site.mkdir()
@@ -309,6 +330,8 @@ def main():
                     c.run(*c.engine, "volume", "rm", volume, ok=None)
             for tag in ("latest", "before"):
                 c.run(*c.engine, "rmi", f"{c.image}:{tag}", ok=None)
+            c.http_lease.close()
+            c.ssh_lease.close()
 
 
 if __name__ == "__main__":

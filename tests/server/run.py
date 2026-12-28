@@ -566,12 +566,16 @@ class Trouble(Case):
         self.assertFalse(server.ask(STATUS).json()["ready"])
         server.signal()
         self.assertEqual(server.end(), 0, server.text())
-        # What the server does by itself begins with it, and says for itself what it could not do.
-        own = ("pushes", "maintenance", "activity", "references", "merges", "tasks", "hooks")
-        loud = [entry for entry in server.log() if entry["level"] == "error" and entry["target"] not in own]
-        self.assertEqual(len(loud), 1, server.text())
-        self.assertIn("stopped accepting writes", loud[0]["msg"])
-        self.assertIn("damaged", loud[0]["fields"]["reason"])
+        # The store explains the stop once. Background work can also report what the database kept it from doing.
+        errors = [entry for entry in server.log() if entry["level"] == "error"]
+        store = [entry for entry in errors if entry["target"] == "store"]
+        self.assertEqual(len(store), 1, server.text())
+        self.assertIn("stopped accepting writes", store[0]["msg"])
+        self.assertIn("damaged", store[0]["fields"]["reason"])
+        for entry in errors:
+            if entry["target"] != "store":
+                self.assertNotIn("stopped accepting writes", entry["msg"])
+                self.assertIn("database", entry["fields"]["reason"].lower(), entry)
 
     def test_paused_stderr_does_not_hang_requests(self):
         proc = subprocess.Popen(

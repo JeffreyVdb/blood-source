@@ -167,9 +167,13 @@ describe("commits", { concurrency: 5 }, () => {
     {},
     async (page) => {
       await visit(page, "/ada/long/commits/branch/main");
-      for (let count = 0; count < 600; count = await rows(page).count()) {
+      for (
+        let count = await rows(page).count();
+        count < 600;
+        count = await rows(page).count()
+      ) {
         await page.keyboard.press("End");
-        await page.waitForTimeout(60);
+        await rows(page).nth(count).waitFor({ state: "attached" });
       }
       const ids = await page.locator(".commit-id").allTextContents();
       assert.equal(new Set(ids).size, ids.length);

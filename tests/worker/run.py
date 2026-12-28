@@ -31,7 +31,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from accounts import run as accounts  # noqa: E402
 from git.world import FORMATS, World, processes  # noqa: E402
-from programs import copy_program, write_program  # noqa: E402
+from programs import write_program  # noqa: E402
 
 SECONDS = float(os.environ.get("BLOOD_SOURCE_TEST_SECONDS", "20"))
 SEED = int(os.environ.get("BLOOD_SOURCE_TEST_SEED", random.randrange(1 << 32)))
@@ -42,14 +42,14 @@ ONLY = os.environ.get("BLOOD_SOURCE_TEST_ONLY", "")
 # The commands that a worker runs for a job, in their order. A gate is one of them, and a side.
 STAGES = ("for-each-ref", "pack-objects", "multi-pack-index", "commit-graph")
 # Commands of the server itself in a repository, for the gates that `Shop.shut` closes.
-OWN = ("for-each-ref", "update-ref", "fetch", "merge-tree", "commit-tree", "hash-object", "mktag", "rev-list", "merge-base")
+OWN = ("for-each-ref", "update-ref", "fetch", "merge-tree", "commit-tree", "hash-object", "mktag", "rev-list", "merge-base", "commit-graph")
 BETWEEN = """#!/bin/sh
 # Only what works in <data>/work is looked at, and what the server does in a repository while a gate for that is shut.
 side() {{
     for gate in {top}/$gates; do
         read -r when what where 2> /dev/null < "$gate" || continue
         if [ "$when" = "$1" ] && case "|$what| $all" in *"|$word|"*" "*"$where"*) ;; *) false ;; esac; then
-            echo $$ > "$gate.by.new" && mv "$gate.by.new" "{top}/reached${{gate#{top}/gate}}"
+            echo $$ > "$gate.by.$$" && mv "$gate.by.$$" "{top}/reached${{gate#{top}/gate}}"
             while [ -e "$gate" ]; do sleep 0.02; done
         fi
     done
@@ -206,7 +206,7 @@ class Shop(World):
 
         said = [e for e in (self.server.lines if self.server else []) if e and e["msg"] != "request"]
         log = self.top / "worker.log"
-        worked = [json.loads(line) for line in log.read_text().splitlines() if line.startswith("{")] if log.exists() else []
+        worked = [json.loads(line) for line in log.read_text().splitlines(keepends=True) if line.startswith("{") and line.endswith("\n")] if log.exists() else []
         return f"jobs {self.jobs()}, server {short(said[-8:])}, worker {short(worked[-8:])}"
 
     def packs(self, repository=None):
@@ -294,7 +294,7 @@ def shop(**more):
         try:
             yield s
         except BaseException:
-            print(s.state(), flush=True)
+            print(s.state(), s.server.state() if s.server else "", flush=True)
             raise
         finally:
             s.close()
@@ -533,8 +533,8 @@ def another_program():
     version = json.loads(subprocess.run([str(accounts.BINARY), "version", "--json"], capture_output=True, check=True).stdout)["version"].encode()
     assert program.count(version), version
     with shop() as s:
-        old = copy_program(accounts.BINARY, s.top / "old")
-        Path(old).write_bytes(program.replace(version, version[:-1] + (b"8" if version[-1:] != b"8" else b"7")))
+        old = s.top / "old"
+        write_program(old, program.replace(version, version[:-1] + (b"8" if version[-1:] != b"8" else b"7")))
         s.pushes()
         worker = Worker(s, program=old)
         worker.wait_for("stopped, because it is not needed here any more")
@@ -1338,7 +1338,7 @@ def killed_while_it_comes_in():
         s.serve_worker()
         kills, rounds, until = 0, 0, time.monotonic() + SECONDS
         while time.monotonic() < until or kills < 5:
-            assert time.monotonic() < until + 120, kills
+            assert time.monotonic() < until + 120, (kills, s.state())
             rounds += 1
             s.pushes(3)
             s.close_gate("commit-graph", "after")
@@ -1349,17 +1349,39 @@ def killed_while_it_comes_in():
             order.communicate(timeout=60)
             s.open_gate()
             wait((job / "done").exists, why=s.state)
-            # From here a server only links, syncs and deletes files.
+            # The server verifies the graph in the repository after taking the files out of the job.
+            # Alternate a kill there with a random one that can also hit the earlier linking and syncing.
             made = s.commands("for-each-ref")
-            while job.exists():
+            s.shut("verify", "commit-graph", random.choice(("before", "after")), s.id)
+            s.start()
+            if rounds % 2:
+                s.wait_at("verify")
+            else:
+                time.sleep(random.random() * 0.8)
+            assert job.exists(), s.state()
+            s.server.kill()
+            s.let_through("verify")
+            kills += 1
+            s.check_refs()
+            # Keep the random kills during recovery. If a kill landed during backoff,
+            # restart when maintenance is due. An earlier start sleeps until its next
+            # one-minute scan, so repeated short runs would starve the same job.
+            for _ in range(3):
                 s.start()
                 time.sleep(random.random() * 0.8)
-                if job.exists():
-                    s.server.kill()
-                    kills += 1
-                    s.check_refs()
-                else:
+                if not job.exists():
+                    assert s.server.process.poll() is None, s.state()
                     break
+                s.server.kill()
+                kills += 1
+                s.check_refs()
+                resting = s.query("SELECT at FROM careful_steps WHERE name = 'maintenance' AND subject = ? AND is_running = 0", s.id)
+                if resting:
+                    wait(lambda: time.time_ns() // 1_000_000 >= resting[0][0], why=s.state)
+                    break
+            if s.server.process.poll() is not None:
+                s.start()
+            s.wait_until_packed()
             assert s.commands("for-each-ref") == made, "the packs were made again"
             s.check_all()
         return f"{kills} kills in {rounds} rounds"

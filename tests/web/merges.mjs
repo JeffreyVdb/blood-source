@@ -9,6 +9,7 @@ import {
   DESKTOP,
   launch,
   openTab,
+  savedDraft,
   visit,
 } from "./browser.mjs";
 
@@ -449,7 +450,7 @@ describe("a new one", { concurrency: 4 }, () => {
     const path = "/ada/drafts/pulls/new?base=main&head=later";
     await visit(page, path);
     await page.locator("textarea[name=body]").fill("Not finished");
-    await page.waitForTimeout(900);
+    await savedDraft(page, "Not finished");
     await visit(page, path);
     assert.equal(
       await page.locator("textarea[name=body]").inputValue(),
