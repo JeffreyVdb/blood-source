@@ -79,7 +79,7 @@ pub fn reply_section(mut call: httpd.Call, wanted: str) needs { bs.web.Services 
             bs.web.page.reply(mut call, Secrets { page: PAGE, section: head.section, sections: head.sections, repo: head.repo, shelf })?
         },
         "runners" => {
-            let machines = bs.web.page.shelves.machines(call, me.subject, .Repository(r.id))?
+            let machines = bs.web.page.shelves.machines(me.subject, .Repository(r.id))?
             bs.web.page.reply(mut call, Runners { page: PAGE, section: head.section, sections: head.sections, repo: head.repo, machines })?
         },
         "danger" => danger(mut call, move head, me, r)?,

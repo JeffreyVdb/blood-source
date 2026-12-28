@@ -143,6 +143,7 @@ test "administration is there for administrators only" {
         assert expect(t, t.ada, "GET", "$people/bot", "", 200)?.contains("\"belongs_to\":\"bob\"")
         assert expect(t, t.ada, "GET", "$people/ada", "", 200)?.contains("\"me\":true")
 
+        assert field(expect(t, t.ada, "GET", "$PAGES/admin/runners", "", 200)?, "site") == "null"
         let state = expect(t, t.ada, "GET", "$PAGES/admin/server", "", 200)?
         assert state.contains("\"ready\":true") && field(state, "people") == "3" && field(state, "agents") == "1" && field(state, "disabled") == "1"
         assert state.contains("\"maintenance\":[]") && state.contains("\"counting\":[]")

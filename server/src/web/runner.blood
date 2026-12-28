@@ -81,15 +81,18 @@ priv fn runner_of(call: httpd.Call) -> bs.runners.Runner needs { bs.web.Services
 }
 
 /// Accepts either an approved runner secret (`bs_run_...`) or a valid, unconsumed runner code (`bs_code_...`).
-priv fn runner_or_code(call: httpd.Call) needs { bs.web.Services } fails { bs.web.Refusal } {
+priv fn runner_or_code(call: httpd.Call) -> Download needs { bs.web.Services } fails { bs.web.Refusal } {
     let secret = bearer(call)?
     if bs.secrets.is_secret(secret, bs.runners.PREFIX) {
         let r = bs.web.from_work(try bs.runners.Runners.find(secret))? ?? fail bs.web.refuse(401, .BadCredentials)
         if r.state != "approved" { fail bs.web.refuse(401, .BadCredentials) }
-        return
+        let who = bs.web.from_work(try bs.runs.Desk.behind(r))?
+        return Download { owner: who.owner, person: who.person, key: "runner-${r.id}" }
     }
     if bs.secrets.is_secret(secret, bs.runners.CODE_PREFIX) {
-        if bs.web.from_work(try bs.runners.Runners.check_code(secret))? { return }
+        if bs.web.from_work(try bs.runners.Runners.check_code(secret))? is .Some(who) {
+            return Download { owner: who.owner, person: who.person, key: who.digest.clone() }
+        }
     }
     fail bs.web.refuse(401, .BadCredentials)
 }
@@ -112,7 +115,7 @@ priv struct BinaryTargetShape { target: str, sha256: str, size: u64 }
 priv struct BinariesShape { version: str, commit: str, targets: Vec<BinaryTargetShape> }
 
 priv fn binaries(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal } {
-    runner_or_code(call)?
+    let _ = runner_or_code(call)?
     let targets: Vec<BinaryTargetShape> = []
     if bs.web.Front.self_binary() is .Some(b) {
         targets.push(BinaryTargetShape { target: b.target.clone(), sha256: b.sha256.clone(), size: b.size })
@@ -122,15 +125,57 @@ priv fn binaries(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.E
     })?
 }
 
+/// A code or runner secret can have one transfer in progress. Count both kinds together by account.
+pub struct Download { pub owner: i64, pub person: i64, pub key: str }
+
+pub shareable service Downloads {
+    fn enter(who: Download) -> bool;
+    fn leave(who: Download);
+}
+
+pub layer Downloads.Live(places: u64): Downloads {
+    let all: std.sync.Shared<std.sync.Mutex<Vec<Download>>> = new_downloads()
+    defer drop_downloads(move all)
+
+    fn enter(who: Download) -> bool {
+        all.with_mutex({ mut v =>
+            let limit = std.num.max<u64>(1, std.num.min<u64>(2, places / 2))
+            let free = !v.any({ d => d.key == who.key }) && [d.owner for d in v if d.owner == who.owner].len() < limit
+                && (who.person == 0 || [d.person for d in v if d.person == who.person].len() < limit)
+            if free { v.push(who.clone()) }
+            free
+        })
+    }
+    fn leave(who: Download) { all.with_mutex({ mut v => v.retain({ d => d.key != who.key }) }) }
+}
+
+priv fn new_downloads() -> std.sync.Shared<std.sync.Mutex<Vec<Download>>> { std.sync.Shared.new_mutex<Vec<Download>>([]) }
+priv fn drop_downloads(move all: std.sync.Shared<std.sync.Mutex<Vec<Download>>>) { std.sync.Shared.release_mutex(move all) }
+
+test "runner downloads leave places for other accounts and give a code its place back" {
+    provide { Downloads.Live(4) } {
+        let first = Download { owner: 1, person: 2, key: "1" }
+        assert Downloads.enter(first) && !Downloads.enter(first)
+        assert Downloads.enter(Download { owner: 1, person: 2, key: "2" })
+        assert !Downloads.enter(Download { owner: 1, person: 3, key: "3" })
+        assert !Downloads.enter(Download { owner: 4, person: 2, key: "4" })
+        assert Downloads.enter(Download { owner: 4, person: 3, key: "5" })
+        Downloads.leave(first)
+        assert Downloads.enter(first)
+    }
+}
+
 priv fn is_known_target(target: str) -> bool { target == "linux-x64" || target == "linux-arm64" }
 
 priv fn binary(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal } {
-    runner_or_code(call)?
+    let who = runner_or_code(call)?
     let target = call.param_named("target") ?? ""
     if !is_known_target(target) { fail bs.web.missing() }
     let .Some(b) = bs.web.Front.self_binary() else { fail bs.web.missing() }
     if b.target != target { fail bs.web.missing() }
-    bs.web.leave_pages(mut call, .Some(b.size))?
+    call.move_to(.Download)?
+    if !Downloads.enter(who) { fail bs.web.Refusal { status: 503, code: .Busy { with: .Requests }, wait: .Some(3) } }
+    defer Downloads.leave(who)
     let fd = std.sys.Fs.open("/proc/self/exe", .Read) catch { _ => fail bs.web.missing() }
     defer std.sys.Fs.close_quiet(move fd)
     let headers = http.HeaderBuf.new()

@@ -84,7 +84,7 @@ priv fn organisation_settings(mut call: httpd.Call, asked: str) needs { bs.web.S
         out.hooks = .Some(view)
     }
     if section == "secrets" { out.shelf = .Some(bs.web.page.shelves.shelf(who, .Account(o.id))?) }
-    if section == "runners" { out.machines = .Some(bs.web.page.shelves.machines(call, who, .Account(o.id))?) }
+    if section == "runners" { out.machines = .Some(bs.web.page.shelves.machines(who, .Account(o.id))?) }
     if section == "deleted" || section == "danger" {
         let gone = bs.web.from_repositories(try bs.repositories.Repositories.deleted(who, o.name))?
         out.deleted_repositories = gone.len().to_i64()

@@ -110,10 +110,12 @@ Jobs run in containers without rights, of an account without rights. These are t
 ## Updating
 
 ```sh
-sudo /var/lib/blood-source-runner/program/blood-source update
+sudo /var/lib/blood-source-runner/program/blood-source update --from-server https://git.example.com
 ```
 
-Use `--check` to see whether another version is available without changing anything, `--from-server URL` to fetch from a specific Blood Source server, or `--from DIR` on a machine without internet. When no published signed release key is compiled in yet, running `update` on an installed runner automatically fetches from the server recorded by setup in `/etc/blood-source-runner/setup.json` using `/etc/blood-source-runner/secret` (when the server has the same architecture).
+Until the program includes a release key, choose a trusted server explicitly with `--from-server URL`. The server supplies both the program and its checksum. For the server recorded at setup, the runner uses its saved secret. The server and runner must have the same architecture.
+
+Use `--check` to see whether another version is available without changing anything. Once a release key is included, `update` uses signed releases by default and `--from DIR` reads one from disk.
 
 Running jobs keep going while the runner service updates and restarts. See [INSTALL.md](INSTALL.md#updating) for all options and verification rules.
 

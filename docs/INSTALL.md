@@ -309,7 +309,7 @@ blood-source update
 
 Options: `--check`, `--version VERSION`, `--from DIR`, `--from-server URL`, `--code CODE`, `--code-file FILE`, `--ca-file FILE`, `--runner`, `--yes`, `--force` and `--json`.
 
-- For releases (and `--from DIR`), it verifies the OpenSSH Ed25519 signature (`SHA256SUMS.sig`) and the SHA-256 before replacing anything. There is no published signed release yet.
+- For releases (and `--from DIR`), it verifies the OpenSSH Ed25519 signature (`SHA256SUMS.sig`) and the SHA-256 before replacing anything. A signature identifies who signed a release and does not tell you whether it is the newest. Until the program includes a release key, use `--from-server URL` with a server you trust.
 - For `--from-server URL`, it downloads over HTTPS (or loopback HTTP for local testing) and verifies the SHA-256.
 - It swaps the program atomically. Keep the program and its directory writable only by the installing user.
 - Updating or installing an older command-line program or runner requires `--version VERSION`. The `--force` option only reinstalls the same version.
