@@ -129,6 +129,17 @@ priv fn cached_image(key: str) -> Option<Image> needs { Cache } {
     if Cache.get(key) is .Some(bytes) && (try std.json.decode_bytes<Image>(bytes)) is .Ok(value) { .Some(value) } else { .None }
 }
 
+/// The caller checks that the repository still has the file and that it is on disk. It can go missing
+/// before we open it. Only remember what we actually read, even when it turns out to be no picture.
+pub fn large_image(p: Place, file: bs.large.File) -> Option<Image> needs { Cache, bs.large.Store } fails { bs.large.Failure } {
+    let key = key_of(p, "large-picture", file.sha256, [])
+    if cached_image(key) is .Some(image) { return .Some(image) }
+    let start = bs.files.read_large(file, PICTURE_BYTES)? ?? return .None
+    let image = image_of(start)
+    Cache.put(key, std.bytes.of_str(std.json.encode(image)))
+    .Some(image)
+}
+
 /// Resolves `path` through its cached parent directory so many images in one folder need one `ls-tree`.
 priv fn image_entry(
     p: Place,
@@ -161,7 +172,9 @@ priv fn image_entry(
 /// were looked at before cost next to nothing, so a page that is opened again soon has all of them.
 pub fn images_in(p: Place, commit: bs.vcs.ObjectId, base: Base, html: str, is_time_left: () -> bool) -> Vec<Image> needs { Reading } fails { bs.vcs.Error } {
     let seen: std.Set<str> = std.Set.new()
-    let queued: std.Set<str> = std.Set.new()
+    // A batch can finish after the deadline, and the shared cache can be full or turned off.
+    // Keep what it found for this answer. None means the file still needs a read.
+    let found: std.Map<str, Option<Image>> = std.Map.new()
     let loaded: std.Set<str> = std.Set.new()
     let cut: std.Set<str> = std.Set.new()
     let entries: std.Map<str, Entry> = std.Map.new()
@@ -176,9 +189,13 @@ pub fn images_in(p: Place, commit: bs.vcs.ObjectId, base: Base, html: str, is_ti
         if e.kind != "file" && e.kind != "program" { continue }
         let key = key_of(p, "image", e.id, [])
         let id = id_in(e)?
-        if cached_image(key) is .None && queued.insert(key.clone()) {
-            batch_keys.push(key.clone())
-            batch_ids.push(id)
+        if !found.contains(key) {
+            let image = cached_image(key)
+            if image is .None {
+                batch_keys.push(key.clone())
+                batch_ids.push(id)
+            }
+            found.insert(key.clone(), image)
         }
         items.push(WantedImage { src: src.clone(), key, id })
     }
@@ -186,17 +203,21 @@ pub fn images_in(p: Place, commit: bs.vcs.ObjectId, base: Base, html: str, is_ti
         let blobs = bs.files.read_all(p.git, batch_ids, PICTURE_BYTES, IMAGE_BATCH_BYTES)?
         for i in 0..batch_keys.len() {
             if blobs[i] is .Some(start) {
-                Cache.put(batch_keys[i], std.bytes.of_str(std.json.encode(image_of(start))))
+                let image = image_of(start)
+                Cache.put(batch_keys[i], std.bytes.of_str(std.json.encode(image)))
+                found.insert(batch_keys[i].clone(), .Some(image))
             }
         }
     }
     let out: Vec<Image> = []
     for item in items {
-        let known = match cached_image(item.key) {
+        let known = match found.lookup(item.key) ?? .None {
             .Some(value) => value,
             .None => {
-                if !is_time_left() { break }
-                kept<Image>(item.key, { => image_of(bs.files.read(p.git, item.id, PICTURE_BYTES)?) })?
+                if !is_time_left() { continue }
+                let image = kept<Image>(item.key, { => image_of(bs.files.read(p.git, item.id, PICTURE_BYTES)?) })?
+                found.insert(item.key.clone(), .Some(image.clone()))
+                image
             },
         }
         out.push(Image { src: item.src.clone(), width: known.width, height: known.height, pointer: known.pointer.clone() })

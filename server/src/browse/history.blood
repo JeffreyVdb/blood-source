@@ -42,8 +42,6 @@ pub struct Steps {
     pub is_cut: bool,
     /// No commit comes before one that it led to. Otherwise the order is that of the dates.
     pub is_ordered: bool,
-    /// Whoever asked had time, so asking again finds no more.
-    pub is_patient: bool,
 }
 
 /// A name for several commits together.
@@ -84,7 +82,7 @@ priv fn steps_in(p: Place, t: Trail, skip: u64, order: Order, is_patient: bool) 
     let kind: str = if t.follow { "file-walk" } else if is_ordered { "walk" } else { "walk-by-date" }
     let start = key_of(p, kind, "${if t.name.is_empty() { name_of(t.tips) } else { t.name }}/${if t.without is .Some(id) { id.hex() } else { "" }}", t.path.bytes())
     if Cache.get("$start/$skip") is .Some(bytes) && (try std.json.decode_bytes<Steps>(bytes)) is .Ok(one) {
-        if !one.is_cut || one.is_patient || !is_patient { return one }
+        return one
     }
     // Along a path every commit costs Git a look, so nothing is asked for that nobody wants yet.
     let count = if along && skip == 0 && !is_patient { PAGE_COMMITS } else { WALKED_AT_ONCE }
@@ -93,15 +91,15 @@ priv fn steps_in(p: Place, t: Trail, skip: u64, order: Order, is_patient: bool) 
         tips: t.tips.clone(), without: t.without, path, follow: t.follow, order: if order == .Graph && !along { .Topology } else { .Date }, skip, limit: count,
         limit_ms: if is_patient { PATIENT_MS } else { WALK_MS },
     })?
-    let first = Steps { steps: [], more: false, is_cut: false, is_ordered, is_patient }
+    let first = Steps { steps: [], more: false, is_cut: false, is_ordered }
     let from: u64 = 0
     loop {
         let end = std.num.min(from + PAGE_COMMITS, found.nodes.len())
         let one = Steps {
             steps: [step_of(n) for n in found.nodes[from..end]], more: end < found.nodes.len() || found.more,
-            is_cut: found.is_cut && end == found.nodes.len(), is_ordered, is_patient,
+            is_cut: found.is_cut && end == found.nodes.len(), is_ordered,
         }
-        Cache.put("$start/${skip + from}", std.bytes.of_str(std.json.encode(one)))
+        if !one.is_cut { Cache.put("$start/${skip + from}", std.bytes.of_str(std.json.encode(one))) }
         if from == 0 { first = one }
         from = end
         if from >= found.nodes.len() || end % PAGE_COMMITS != 0 { break }
@@ -121,7 +119,8 @@ pub fn entry_of(p: Place, trunk: bs.vcs.ObjectId, tip: bs.vcs.ObjectId) -> Optio
     let key = key_of(p, "entry", "${trunk.hex()}/${tip.hex()}", [])
     if Cache.get(key) is .Some(bytes) { return bs.vcs.ObjectId.parse(std.text.from_utf8_lossy(bytes)) }
     let found = bs.vcs.VersionControl.entry_of(p.git, trunk, tip, PAGE_MS)?
-    Cache.put(key, std.bytes.of_str(if found is .Some(id) { id.hex() } else { "" }))
+    // None can mean that Git ran out of time. A later page may find the branch.
+    if found is .Some(id) { Cache.put(key, std.bytes.of_str(id.hex())) }
     found
 }
 

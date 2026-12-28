@@ -18,8 +18,8 @@ priv const ON_COMMENT: u32 = 10
 pub fn routes() -> Vec<bs.web.Route> {
     let api = "/api/v1/repos/{owner}/{repo}/issues"
     let own = "/api/blood-source/v1/repos/{owner}/{repo}/attachments"
-    // How much may come depends on the settings, see [[upload]].
-    let any = http.RoutePolicy { max_body: .Some(std.u64.MAX) }
+    // The body goes to the disk as it comes. How much may come depends on the settings, see [[upload]].
+    let any = http.RoutePolicy { body_plan: .Pipe {} }
     let all: Vec<bs.web.Route> = [
         bs.web.Route { method: .Get, path: "/attachments/{uuid}", id: GET },
         bs.web.Route { method: .Get, path: "/{owner}/{repo}/attachments/{uuid}", id: GET_HERE },
@@ -106,8 +106,8 @@ priv fn refusal(f: bs.attachments.Failure) -> bs.web.Refusal {
 /// How much of a file says what it is.
 priv const LOOK_BYTES: u64 = 8000
 priv const PIECE: u64 = 262_144
-/// What a form may have beside its file.
-priv const AROUND: u64 = 65_536
+/// What a form may have beside its file: before it, and behind it.
+priv const AROUND: u64 = bs.web.MOST_BEFORE_FILE + 8192
 
 /// Takes a file from the field `attachment` of a form, or as the whole body. `name` in the address says what it is called.
 priv fn upload(mut call: httpd.Call, at: bs.web.At, on: Option<bs.issues.On>) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal } {
@@ -115,19 +115,24 @@ priv fn upload(mut call: httpd.Call, at: bs.web.At, on: Option<bs.issues.On>) ne
     if call.header("Content-Encoding") is .Some(coding) && coding != "identity" { fail bs.web.refuse(415, .BadUpload) }
     let form = bs.web.FormFile.new(call.header("Content-Type") ?? "", "attachment") catch { _ => fail bs.web.refuse(400, .BadUpload) }
     let most = bs.attachments.Attachments.limits().file
-    if call.body_len() is .Some(n) && n > most + AROUND { fail refusal(.TooLarge { most }) }
-    call.limit_body(.Some(most + AROUND + 1))
+    let around: u64 = if form.is_form() { AROUND } else { 0 }
+    if call.body_len() is .Some(n) && n > most + around { fail refusal(.TooLarge { most }) }
+    let size: Option<u64> = if call.body_len() is .Some(n) { .Some(std.num.min(n, most)) } else { .None }
+    // Who they are, what they may and whether they have too many going: all before a byte is read, and before this takes a place
+    // from others. It is asked again when the name is known, and once more at the end.
+    bs.attachments.Attachments.check(at.who, bs.attachments.Upload { repository: at.it.id, on, name: "" }, size) catch { f => fail refusal(f) }
+    call.limit_body(.Some(most + around))
     call.move_to(.Upload)?
     let piece = std.bytes.Bytes.with_capacity(PIECE)
     let out = std.bytes.Bytes.with_capacity(PIECE)
     // The name comes before the file, and nothing begins without it.
     while form.name is .None {
         piece.clear()
-        if call.read(mut piece, PIECE)? == 0 { fail bs.web.refuse(400, .BadUpload) }
+        let n = call.read(mut piece, PIECE) catch { e => match e { .BodyTooLarge { .. } => fail refusal(.TooLarge { most }), _ => fail e } }
+        if n == 0 { fail bs.web.refuse(400, .BadUpload) }
         form.take(piece, mut out) catch { _ => fail bs.web.refuse(400, .BadUpload) }
     }
     let given = call.query("name") ?? ""
-    let size: Option<u64> = if call.body_len() is .Some(n) { .Some(std.num.min(n, most)) } else { .None }
     let new = bs.attachments.Upload { repository: at.it.id, on, name: if given != "" { given.clone() } else { (form.name ?? "").clone() } }
     let incoming = bs.attachments.Attachments.begin(at.who, new, size) catch { f => fail refusal(f) }
     let start = std.bytes.Bytes.new()
@@ -136,8 +141,8 @@ priv fn upload(mut call: httpd.Call, at: bs.web.At, on: Option<bs.issues.On>) ne
         .Err(e) => {
             bs.large.Store.give_up(move incoming)
             match e {
+                .Client(.BodyTooLarge { .. }) | .Store(.WrongSize { .. }) | .Over => fail refusal(.TooLarge { most }),
                 .Client(why) => fail why,
-                .Store(.WrongSize { .. }) | .Over => fail refusal(.TooLarge { most }),
                 .Store(why) => fail refusal(.File(why)),
                 .Form => fail bs.web.refuse(400, .BadUpload),
             }

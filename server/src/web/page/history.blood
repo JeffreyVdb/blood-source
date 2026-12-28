@@ -206,7 +206,7 @@ priv fn graph(mut call: httpd.Call, move s: bs.web.page.Shown) needs { bs.web.Se
         if bs.browse.tips_named(s.place, name) is .Some(before) { tips = before } else { changed = true }
     }
     let skip = skip_in(call)
-    let found = if changed || tips.ids.is_empty() { bs.browse.Steps { steps: [], more: false, is_cut: false, is_ordered: true, is_patient: true } } else {
+    let found = if changed || tips.ids.is_empty() { bs.browse.Steps { steps: [], more: false, is_cut: false, is_ordered: true } } else {
         bs.web.from_git(try bs.browse.steps(s.place, bs.browse.Trail { tips: tips.list(), name: tips.name.clone(), path: bs.vcs.TreePath.top() }, skip, order_in(call), bs.web.page.is_patient(call)))?
     }
     // Somebody may have pushed to the default branch since these tips were named. Then it is no longer all of it.

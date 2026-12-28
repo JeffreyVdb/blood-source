@@ -69,6 +69,8 @@ class Server:
         self.process = subprocess.Popen(
             [BINARY, address, *(f"{k}={v}" for k, v in settings.items())],
             stderr=subprocess.PIPE, text=True, preexec_fn=limit,
+            # As blood-source sets it for itself. Otherwise each thread keeps what it had, and memory says little.
+            env={**os.environ, "MALLOC_MMAP_THRESHOLD_": "131072"},
         )
         first = self.process.stderr.readline()
         found = re.search(r"listening on (.*):(\d+)", first)
@@ -116,6 +118,27 @@ class Server:
                     return line
             assert time.monotonic() < end, f"no {text!r} in the log: {self.lines[-5:]}"
             time.sleep(0.01)
+
+    def log_count(self, text, count, seconds=10):
+        """Waits until so many lines of the log have `text`."""
+        end = time.monotonic() + seconds
+        while (n := sum(text in line for line in list(self.lines))) < count:
+            assert time.monotonic() < end, f"{n} of {count} lines with {text!r}: {self.lines[-5:]}"
+            time.sleep(0.01)
+
+    def has_read(self, client, seconds=10):
+        """Waits until the server has taken from its socket all that `client` sent."""
+        ends = [f":{port:04X}" for port in (self.port, client.socket.getsockname()[1])]
+        end = time.monotonic() + seconds
+        while True:
+            with open("/proc/net/tcp") as table:
+                rows = [line.split() for line in table]
+            waiting = [r[4].split(":") for r in rows if r[1].endswith(ends[0]) and r[2].endswith(ends[1])]
+            sent = [r[4].split(":") for r in rows if r[1].endswith(ends[1]) and r[2].endswith(ends[0])]
+            if waiting and sent and int(waiting[0][1], 16) == 0 and int(sent[0][0], 16) == 0:
+                return
+            assert time.monotonic() < end, f"not read: {waiting} {sent}"
+            time.sleep(0.005)
 
     def status(self, field):
         for line in open(f"/proc/{self.process.pid}/status"):
@@ -552,6 +575,144 @@ def kept_replies_have_a_limit():
         peak = s.status("VmHWM") // 1024
         assert peak < 200 or OPTIONS.asan or OPTIONS.tsan, f"{peak} MiB at the peak"
         return f"{peak} MiB at the peak"
+
+
+@case
+def quick_bodies_have_the_same_limit():
+    """Bodies that come so quickly that no client is ever waited for are counted too, with a length and without."""
+    chunk = b"%x\r\n" % 65_536 + b"x" * 65_536 + b"\r\n"
+    plain = ("Content-Length: 19660800", b"x" * 19_660_800)
+    chunked = ("Transfer-Encoding: chunked", chunk * 300 + b"0\r\n\r\n")
+    peaks = []
+    for how, body in plain, chunked:
+        with Server(max_held=20_000_000, workers=24, drain_ms=200) as s:
+            before = s.status("VmHWM") // 1024
+
+            def send(_, s=s, how=how, body=body):
+                with s.client(timeout=60) as c:
+                    # Whoever is refused can hear it while it still sends. What it hears has to be there in any case.
+                    with contextlib.suppress(ConnectionError):
+                        c.send(f"POST /upload?may=yes HTTP/1.1\r\nHost: a\r\n{how}\r\n\r\n".encode() + body)
+                    return c.reply()[0]
+            with concurrent.futures.ThreadPoolExecutor(48) as crowd:
+                said = list(crowd.map(send, range(48)))
+            assert len(said) == 48 and set(said) <= {200, 503}, said
+            assert 503 in said, "the limit was never reached"
+            # Everything was given back: what fits goes through, again and again. An answer can come a moment before that.
+            s.log_count("[/upload]", 48)
+            for _ in range(5):
+                with s.client() as c:
+                    c.send(b"POST /upload?may=yes HTTP/1.1\r\nHost: a\r\nContent-Length: 9000000\r\n\r\n" + b"x" * 9_000_000)
+                    status = c.reply()[0]
+                    assert status == 200, status
+            peaks.append(s.status("VmHWM") // 1024 - before)
+    # What came, what the handlers have of it, and the room that a buffer has when it grows.
+    assert max(peaks) < 60 or OPTIONS.asan or OPTIONS.tsan, f"{peaks} MiB more at the peak"
+    return f"{peaks[0]} and {peaks[1]} MiB more at the peak"
+
+
+@case
+def the_next_request_keeps_no_large_buffer():
+    """Its beginning can come together with the end of a large body. Then only that beginning stays."""
+    with Server(max_held=11_000_000) as s, contextlib.ExitStack() as open_ones:
+        before = s.status("VmRSS")
+        waiting = []
+        for _ in range(4):
+            c = open_ones.enter_context(s.client())
+            c.send(b"POST /upload?may=yes HTTP/1.1\r\nHost: a\r\nContent-Length: 9000000\r\n\r\n" + b"x" * 9_000_000 + b"GET /hello HT")
+            assert c.reply()[0] == 200
+            waiting.append(c)
+        end = time.monotonic() + 10
+        while (more := s.status("VmRSS") - before) > 8 * 1024 and not (OPTIONS.asan or OPTIONS.tsan):
+            assert time.monotonic() < end, f"{more >> 10} MiB more for four beginnings of a request"
+            time.sleep(0.02)
+        for c in waiting:
+            c.send("TP/1.1\r\nHost: a\r\n\r\n")
+            assert c.reply()[2] == b"hello\n"
+        return f"{more / 1024:.1f} MiB more for four"
+
+
+@case
+def the_last_piece_counts_too():
+    """The limit of all together holds however the pieces of a body come, and whoever is let through does not wait for more."""
+    head = "POST /upload?may=yes HTTP/1.1\r\nHost: a\r\nContent-Length: %d\r\n\r\n"
+    with Server(max_held=100_000) as s:
+        for cuts in ([110_000], [85_000, 25_000], [22_000] * 5):
+            with s.client() as c:
+                c.send(head % 110_000)
+                for n in cuts:
+                    with contextlib.suppress(ConnectionError):
+                        c.send(b"x" * n)
+                    if len(cuts) > 2:
+                        s.has_read(c)
+                assert c.reply()[0] == 503, cuts
+        for _ in range(20):
+            with s.client(source="127.0.0.2") as most, s.client(source="127.0.0.3") as c:
+                most.send((head % 90_000).encode() + b"x" * 80_000)
+                s.has_read(most)
+                # The other one has more, so it goes. Nothing more comes from this one.
+                c.send((head % 60_000).encode() + b"y" * 60_000)
+                assert c.reply()[0] == 200
+                assert most.reply()[0] == 503
+        quick(s)
+
+
+@case
+def streams_are_decided_by_their_head():
+    """Who may not send hears it before anything was sent, and who sends nothing has no place."""
+    lengths = ("Content-Length: 5000000", "Content-Length: 10", "Transfer-Encoding: chunked")
+    with Server(uploads=1, place_ms=3_000) as s:
+        for how in lengths:
+            for expect in ("", "Expect: 100-continue\r\n"):
+                with s.client(timeout=5) as c:
+                    c.send(f"POST /gate HTTP/1.1\r\nHost: a\r\n{expect}{how}\r\n\r\n")
+                    assert c.reply()[0] == 403
+        with s.client() as silent, s.client() as short, s.client() as other:
+            silent.send("POST /gate?may=yes HTTP/1.1\r\nHost: a\r\nContent-Length: 5000000\r\n\r\n")
+            short.send("POST /gate?may=yes HTTP/1.1\r\nHost: a\r\nContent-Length: 5000000\r\n\r\n" + "x" * 1000)
+            s.has_read(silent)
+            s.has_read(short)
+            other.send(b"POST /gate?may=yes HTTP/1.1\r\nHost: a\r\nContent-Length: 3000000\r\n\r\n" + b"x" * 3_000_000)
+            assert other.reply()[2] == b"3000000 %d\n" % zlib.crc32(b"x" * 3_000_000)
+            silent.send(b"x" * 5_000_000)
+            assert silent.reply()[2] == b"5000000 %d\n" % zlib.crc32(b"x" * 5_000_000)
+    with Server(uploads=1, body_ms=300) as s, s.client() as holds, s.client() as silent:
+        holds.send(b"POST /gate?may=yes HTTP/1.1\r\nHost: a\r\nContent-Length: 90000000\r\n\r\n" + b"x" * 200_000)
+        silent.send("POST /gate?may=yes HTTP/1.1\r\nHost: a\r\nContent-Length: 5000000\r\n\r\n")
+        assert silent.reply()[0] == 408
+
+
+@case
+def a_body_without_a_length_is_asked_about_early():
+    """The handler can refuse a large body before it is there, also if nobody said that it is large."""
+    chunk = b"%x\r\n" % 65_536 + b"x" * 65_536 + b"\r\n"
+    with Server() as s:
+        with s.client() as c:
+            c.send("POST /upload HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n")
+            # Two of the twenty that are allowed, and no end.
+            c.send(chunk * 32)
+            assert c.reply()[0] == 403
+        with s.client() as c:
+            c.send("POST /upload?may=yes HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n")
+            c.send(chunk * 32)
+            time.sleep(0.2)
+            c.send(chunk * 32 + b"0\r\n\r\n")
+            assert c.reply()[2] == b"%d %d\n" % (64 << 16, zlib.crc32(b"x" * (64 << 16)))
+            assert c.get("/hello")[0] == 200
+
+
+@case
+def what_stands_around_chunks_has_a_limit():
+    """The limit of a body is for what is in its chunks. What is written around them cannot be many times as much."""
+    with Server() as s:
+        with s.client() as c:
+            c.send("POST /small HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n" + "1\r\nx\r\n" * 1000 + "0\r\n\r\n")
+            assert c.reply()[2] == b"1000\n"
+        with s.client() as c:
+            line = "1;" + "e" * 4000 + "\r\nx\r\n"
+            c.send("POST /small HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n" + line * 400)
+            assert c.reply()[0] == 413
+        quick(s)
 
 
 @case

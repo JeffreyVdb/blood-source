@@ -206,7 +206,7 @@ priv fn took_too_long(key: str) needs { Cache } {
 }
 
 /// Who last changed each entry of a directory, or `None` if `limit_ms` was not enough. What a patient
-/// caller found is kept, also if it is cut, so that a page asks for it once.
+/// caller found can be shown even if it is cut. Only complete answers are kept.
 pub fn last_commits(p: Place, commit: bs.vcs.ObjectId, path: bs.vcs.TreePath, limit_ms: u64) -> Option<LastCommits> needs { Reading } fails { bs.vcs.Error } {
     let key = key_of(p, "last", commit.hex(), path.bytes())
     if Cache.get(key) is .Some(bytes) {
@@ -219,7 +219,7 @@ pub fn last_commits(p: Place, commit: bs.vcs.ObjectId, path: bs.vcs.TreePath, li
         return .None
     }
     let out = LastCommits { found: [Touched { name: f.name.lossy(), link: link_of(f.name), commit: f.commit.hex() } for f in found.found], is_cut: found.is_cut }
-    Cache.put(key, std.bytes.of_str(std.json.encode(out)))
+    if !out.is_cut { Cache.put(key, std.bytes.of_str(std.json.encode(out))) }
     .Some(out)
 }
 

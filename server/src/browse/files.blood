@@ -135,17 +135,6 @@ pub fn large_file(p: Place, path: bs.vcs.TreePath, e: Entry, file: bs.large.File
 /// How much of a file is read to show it.
 priv fn share_of(size: u64) -> u64 { if size > MOST_SHOWN { PICTURE_BYTES } else { MOST_SHOWN } }
 
-/// The kind and size of a large file, if it is a picture. For images in Markdown.
-pub fn large_picture(p: Place, file: bs.large.File) -> Option<Picture> needs { Reading, bs.large.Store } fails { bs.large.Failure } {
-    kept<MaybePicture>(key_of(p, "large-picture", file.sha256, []), {
-        =>
-        MaybePicture { picture: match bs.files.read_large(file, PICTURE_BYTES)? { .Some(start) => picture_of(start.bytes), .None => .None } }
-    })?.picture
-}
-
-@derive(std.Json)
-priv struct MaybePicture { picture: Option<Picture> }
-
 /// `facts` with what `part`, the file or its beginning, says about it.
 priv fn describe(name: bs.vcs.Text, move facts: Facts, move part: bs.files.Content) -> Vec<u8> {
     if part.size == 0 {

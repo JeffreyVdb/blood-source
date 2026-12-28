@@ -70,3 +70,28 @@ test "images in Markdown" {
     assert sources_in(html, "/a/b/media/branch/main/") == ["/a/b/media/branch/main/x%20y.png", "/a/b/media/branch/main/c&d.png", "/a/b/media/branch/main/cut"]
     assert sources_in("", "/a/").is_empty()
 }
+
+/// The file was truncated after it was opened and its length was checked.
+priv layer CutShort: bs.large.Store needs { bs.large.Store } {
+    fn read(_: bs.large.Reading, _: u64, _: u64, mut _: std.bytes.Bytes) -> u64 fails { bs.large.Failure } { 0 }
+    ..
+}
+
+test "a missing large picture can come back without a new commit" {
+    provide { TestMachine, bs.ops.Disk, bs.ops.Spaces.Live, bs.large.Traffic.Live(bs.large.Limits {}) } {
+        let tmp = std.r#test.TempDir.with_prefix("pictures")?
+        defer { tmp.close()? }
+        let l = bs.store.Layout.new(tmp.path())
+        let p = Place { git: bs.vcs.Repository.at(tmp.path()), key: "k", hash: .Sha1 }
+        let gif = "GIF89a\x40\x01\x70\x01"
+        let file = bs.large.file_of(gif)
+        let path = l.large_file(file.sha256)
+        provide { Cache.Live(1_048_576), bs.large.Store.On(l) } {
+            assert large_image(p, file)? is .None
+            std.sys.Fs.make_dir_all(std.path.parent(path) ?? tmp.path())?
+            std.sys.write_text(path, gif)?
+            provide { CutShort } { assert large_image(p, file)? is .None }
+            assert large_image(p, file)? == .Some(Image { src: "", width: .Some(320), height: .Some(368) })
+        }
+    }
+}
