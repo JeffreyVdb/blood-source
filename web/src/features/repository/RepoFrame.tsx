@@ -116,6 +116,15 @@ export default function RepoFrame(props: RouteSectionProps) {
         keys: 'g o',
       });
     }
+    if (now.has.actions) {
+      list.push({
+        words: t.actions,
+        icon: 'run',
+        to: `${at}/actions`,
+        current: /^\/actions(\/|$)/.test(rest),
+        keys: 'g a',
+      });
+    }
     if (now.permission === 'admin' || now.permission === 'owner') {
       list.push({
         words: t.settings,

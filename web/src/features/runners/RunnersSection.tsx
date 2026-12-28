@@ -1,0 +1,421 @@
+import { useLocation } from '@solidjs/router';
+import { createSignal, For, Show } from 'solid-js';
+import * as t from '#texts/runners';
+import { change } from '../../api/page';
+import { readText } from '../../api/session';
+import type { Machine, Queue, RunnersData } from '../../api/shapes-actions';
+import { FormError } from '../../design/Field';
+import { Icon, State } from '../../design/Icon';
+import { inText, Name } from '../../design/Name';
+import { Time } from '../../design/Time';
+import { useLookingAgain } from '../actions/look-again';
+import { jobAddress } from '../actions/places';
+import { placeOf, type Place } from '../actions/settings-place';
+import { createAct } from '../settings/act';
+import { ActButton, Confirm, NotOffered, Part, ShownOnce } from '../settings/parts';
+import { ChangeRunner, LetIn } from './RunnerForms';
+import './runners.css';
+
+/** The machines that do the jobs of Actions: which there are, which ask to become one, and how to add one. */
+export default function RunnersSection(props: { data: RunnersData }) {
+  const location = useLocation();
+  const { run, busy, error } = createAct();
+  const [changing, setChanging] = createSignal<Machine>();
+  const [removing, setRemoving] = createSignal<Machine>();
+  const [admitting, setAdmitting] = createSignal<Machine>();
+  const place = () => placeOf(props.data);
+  const all = () => props.data.machines.list;
+  const waiting = () => all().filter(({ state, own }) => own && state === 'waiting');
+  const known = () => all().filter(({ state }) => state !== 'waiting');
+  const isArchived = () => props.data.page === 'settings' && props.data.repo.archived;
+  // A machine that somebody sets up right now appears by itself, and so does what waits.
+  useLookingAgain(
+    () => location.pathname + location.search,
+    () => 10_000,
+  );
+
+  const send = (key: string, method: 'POST' | 'PATCH', path: string, body: object, done: string) =>
+    run(key, () => changeRunner(method, path, body), done);
+  const pause = ({ id, name, is_paused }: Machine) =>
+    send(
+      `pause ${id}`,
+      'PATCH',
+      `${place().runners}/${id}`,
+      { is_paused: !is_paused },
+      is_paused ? t.goesOn({ name: inText(name) }) : t.isPaused({ name: inText(name) }),
+    );
+  const refuse = ({ id, name }: Machine) =>
+    send(
+      `refuse ${id}`,
+      'POST',
+      `${place().runners}/${id}/refuse`,
+      {},
+      t.isRefused({ name: inText(name) }),
+    );
+
+  return (
+    <>
+      <FormError text={error()} />
+      <Show when={waiting().length > 0}>
+        <Part title={t.asking} about={t.askingAbout}>
+          <ul class="sheet rows things">
+            <For each={waiting()} keyed={(one) => one.id}>
+              {(one) => (
+                <li>
+                  <Icon name="wait" />
+                  <div class="thing">
+                    <span class="thing-name">
+                      <Name of={one().name} />
+                    </span>
+                    <From of={one()} />
+                    <span class="muted">
+                      {t.askedAt({ time: () => <Time at={one().created_at} /> })}
+                    </span>
+                    <Labels of={one()} />
+                  </div>
+                  <div class="thing-ends">
+                    <ActButton
+                      label={t.letInOne({ name: inText(one().name) })}
+                      onClick={() => setAdmitting(one())}
+                    >
+                      {t.letIn}
+                    </ActButton>
+                    <ActButton
+                      busy={busy(`refuse ${one().id}`)}
+                      label={t.refuseOne({ name: inText(one().name) })}
+                      onClick={() => void refuse(one())}
+                    >
+                      {t.refuse}
+                    </ActButton>
+                  </div>
+                </li>
+              )}
+            </For>
+          </ul>
+        </Part>
+      </Show>
+      <Part title={t.machines} about={aboutIn(props.data.page)}>
+        <Show when={known().length > 0} fallback={<p class="muted">{t.none}</p>}>
+          <ul class="sheet rows things">
+            <For each={known()} keyed={(one) => one.id}>
+              {(one) => (
+                <MachineRow
+                  of={one()}
+                  version={props.data.machines.version}
+                  isPausing={busy(`pause ${one().id}`)}
+                  onPause={() => void pause(one())}
+                  onChange={() => setChanging(one())}
+                  onLetIn={() => setAdmitting(one())}
+                  onRemove={() => setRemoving(one())}
+                />
+              )}
+            </For>
+          </ul>
+        </Show>
+        <Show when={props.data.machines.more}>
+          <p class="muted">{t.more({ address: () => <code>{place().runners}</code> })}</p>
+        </Show>
+      </Part>
+      <Part title={t.add} about={t.addAbout({ version: props.data.machines.version })}>
+        <Show when={!isArchived()} fallback={<NotOffered>{t.archived}</NotOffered>}>
+          <Add place={place()} site={props.data.machines.site} />
+        </Show>
+      </Part>
+      <Show when={props.data.queue}>{(queue) => <Queued queue={queue()} />}</Show>
+      <Show when={changing()} keyed>
+        {(one) => <ChangeRunner of={one} place={place()} onClose={() => setChanging(undefined)} />}
+      </Show>
+      <Show when={admitting()} keyed>
+        {(one) => <LetIn of={one} place={place()} onClose={() => setAdmitting(undefined)} />}
+      </Show>
+      <Show when={removing()} keyed>
+        {(one) => (
+          <Confirm
+            title={t.removeTitle({ name: inText(one.name) })}
+            action={t.removeIt}
+            act={() => changeRunner('DELETE', `${place().runners}/${one.id}`)}
+            done={t.isRemoved({ name: inText(one.name) })}
+            onClose={() => setRemoving(undefined)}
+          >
+            <p>{t.removeAbout({ command: () => <code>{REMOVE}</code> })}</p>
+          </Confirm>
+        )}
+      </Show>
+    </>
+  );
+}
+
+/** What waits in a repository depends on its runners, so every page is asked again. */
+export const changeRunner = (method: 'POST' | 'PATCH' | 'DELETE', path: string, body?: object) =>
+  change(method, path, body, { forget: [''] });
+
+const aboutIn = (page: RunnersData['page']) =>
+  ({
+    settings: t.aboutRepository,
+    'organisation-settings': t.aboutOrganisation,
+    'account-settings': t.aboutAccount,
+    admin: t.aboutServer,
+  })[page];
+
+/** What a machine says of itself, and from where it said it. Only the address is known for sure. */
+function From(props: { of: Machine }) {
+  return (
+    <Show when={props.of.address}>
+      <span>
+        <Show
+          when={props.of.tailnet_name}
+          fallback={t.from({ address: () => <code>{props.of.address}</code> })}
+        >
+          {(name) =>
+            t.fromTailnet({
+              address: () => <code>{props.of.address}</code>,
+              name: () => <code>{name()}</code>,
+            })
+          }
+        </Show>
+      </span>
+    </Show>
+  );
+}
+
+function Labels(props: { of: Machine }) {
+  return (
+    <Show when={props.of.labels.length > 0}>
+      <ul class="runner-labels" aria-label={t.labels}>
+        <For each={props.of.labels}>
+          {(label) => (
+            <li class="label">
+              <Name of={label} />
+            </li>
+          )}
+        </For>
+      </ul>
+    </Show>
+  );
+}
+
+function MachineRow(props: {
+  of: Machine;
+  version: string;
+  isPausing: boolean;
+  onPause: () => void;
+  onChange: () => void;
+  onLetIn: () => void;
+  onRemove: () => void;
+}) {
+  const one = () => props.of;
+  const isOld = () => one().version !== '' && one().version !== props.version;
+  const machine = () => [one().system, one().processor, one().version].filter(Boolean).join(', ');
+  return (
+    <li>
+      <div class="thing">
+        <span class="thing-name">
+          <Name of={one().name} />
+          <Show when={!one().takes_outside}>
+            <span class="label">{t.notOutside}</span>
+          </Show>
+        </span>
+        <Show when={one().description}>
+          <span dir="auto">{one().description}</span>
+        </Show>
+        <span class="runner-state">
+          <Stands of={one()} />
+        </span>
+        <Show when={machine()}>
+          <span class="muted">
+            <bdi>{machine()}</bdi>
+          </span>
+        </Show>
+        <Show when={isOld()}>
+          <span class="muted">{t.otherVersion({ version: props.version })}</span>
+        </Show>
+        <Show when={one().serves}>
+          {(name) => <span class="muted">{t.serves({ name: () => <bdi>{name()}</bdi> })}</span>}
+        </Show>
+        <Show when={!one().own && !one().serves}>
+          <span class="muted">{t.servesAll}</span>
+        </Show>
+        <Labels of={one()} />
+      </div>
+      <Show when={one().own}>
+        <div class="thing-ends">
+          <Show
+            when={one().state === 'approved'}
+            fallback={
+              <ActButton
+                label={t.letInOne({ name: inText(one().name) })}
+                onClick={() => props.onLetIn()}
+              >
+                {t.letIn}
+              </ActButton>
+            }
+          >
+            <ActButton
+              busy={props.isPausing}
+              label={(one().is_paused ? t.goOnOne : t.pauseOne)({ name: inText(one().name) })}
+              onClick={() => props.onPause()}
+            >
+              {one().is_paused ? t.goOn : t.pause}
+            </ActButton>
+            <button
+              class="icon-button"
+              type="button"
+              aria-label={t.changeOne({ name: inText(one().name) })}
+              title={t.changeOne({ name: inText(one().name) })}
+              onClick={() => props.onChange()}
+            >
+              <Icon name="gear" />
+            </button>
+          </Show>
+          <button
+            class="icon-button"
+            type="button"
+            aria-label={t.removeOne({ name: inText(one().name) })}
+            title={t.removeOne({ name: inText(one().name) })}
+            onClick={() => props.onRemove()}
+          >
+            <Icon name="bin" />
+          </button>
+        </div>
+      </Show>
+    </li>
+  );
+}
+
+/** How a machine stands: what keeps it from work comes first. */
+function Stands(props: { of: Machine }) {
+  const one = () => props.of;
+  const seen = () => one().last_seen_at;
+  return (
+    <Show when={one().state === 'approved'} fallback={<State name="failed" word={t.wasRefused} />}>
+      <Show
+        when={!one().is_paused}
+        fallback={
+          <span class="state">
+            <Icon name="wait" />
+            {t.paused}
+          </span>
+        }
+      >
+        <Show
+          when={one().is_online}
+          fallback={<State name="skipped" word={seen() ? t.offline : t.neverSeen} />}
+        >
+          <State name={one().jobs > 0 ? 'running' : 'passed'} word={t.online} />
+        </Show>
+      </Show>
+      <Show when={one().jobs > 0}>
+        <span>{t.hasJobs({ count: one().jobs })}</span>
+      </Show>
+      <Show when={!one().is_online && seen()}>
+        {(at) => <span class="muted">{t.lastSeen({ time: () => <Time at={at()} /> })}</span>}
+      </Show>
+    </Show>
+  );
+}
+
+/** Setup puts the program there, and nowhere in the PATH. */
+const REMOVE = 'sudo /var/lib/blood-source-runner/program/blood-source runner remove';
+
+/** Makes a code, and shows the one command with it. */
+function Add(props: { place: Place; site: string }) {
+  const { run, busy, error } = createAct();
+  const [code, setCode] = createSignal<string>();
+  const make = () => {
+    const { runners } = props.place;
+    return run('code', async () => {
+      const read = (json: unknown) => readText(json, 'token');
+      setCode(await change('POST', `${runners}/codes`, undefined, { forget: [], read }));
+    });
+  };
+  const site = () => props.site || window.location.origin;
+  const command = (code: string) =>
+    `sudo ./blood-source runner setup --server ${site()} --code ${code}`;
+  return (
+    <>
+      <Show when={code()} keyed>
+        {(code) => (
+          <ShownOnce
+            title={t.pasteThis}
+            about={t.pasteAbout}
+            text={command(code)}
+            copy={t.copyCommand}
+          />
+        )}
+      </Show>
+      <FormError text={error()} />
+      <ActButton busy={busy('code')} onClick={() => void make()}>
+        <Show when={!busy('code')}>
+          <Icon name="plus" />
+        </Show>
+        {code() ? t.anotherCommand : t.showCommand}
+      </ActButton>
+    </>
+  );
+}
+
+/** Jobs of all repositories that no machine has taken yet. */
+function Queued(props: { queue: Queue }) {
+  const items = () => props.queue.items;
+  return (
+    <Part title={t.queue} about={t.queueAbout}>
+      <Show
+        when={items().length > 0}
+        fallback={
+          <p class="email-state">
+            <Icon name="check" />
+            {t.nothingWaits}
+          </p>
+        }
+      >
+        <ul class="sheet rows things">
+          <For
+            each={items()}
+            keyed={(one) => `${one.owner}/${one.repository}/${one.run}/${one.place}`}
+          >
+            {(one) => (
+              <li>
+                <Icon name="wait" />
+                <div class="thing">
+                  <span class="thing-name">
+                    <a
+                      href={jobAddress(
+                        { owner: one().owner, name: one().repository },
+                        one().run,
+                        one().place,
+                      )}
+                    >
+                      <Name of={one().name} />
+                    </a>
+                  </span>
+                  <span class="muted">
+                    <bdi>
+                      {one().owner}/{one().repository}
+                    </bdi>
+                  </span>
+                  <span class="muted">
+                    {t.waitsSince({ time: () => <Time at={one().since} /> })}
+                  </span>
+                  <Show when={one().labels.length > 0}>
+                    <ul class="runner-labels" aria-label={t.labels}>
+                      <For each={one().labels}>
+                        {(label) => (
+                          <li class="label">
+                            <Name of={label} />
+                          </li>
+                        )}
+                      </For>
+                    </ul>
+                  </Show>
+                </div>
+              </li>
+            )}
+          </For>
+        </ul>
+        <Show when={props.queue.total > items().length}>
+          <p class="muted">{t.moreWait({ count: props.queue.total - items().length })}</p>
+        </Show>
+      </Show>
+    </Part>
+  );
+}

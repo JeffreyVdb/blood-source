@@ -1,5 +1,6 @@
 /** The answers about people, organisations and exploring. docs/WEB.md has the promise. */
 
+import type { Machines, Shelf } from './shapes-actions';
 import type { HooksView } from './shapes-hooks';
 import type { LabelCount } from './shapes-issues';
 
@@ -183,6 +184,8 @@ export interface OrganisationSettingsData {
     | 'profile'
     | 'members'
     | 'labels'
+    | 'secrets'
+    | 'runners'
     | 'hooks'
     | 'hook-new'
     | 'hook'
@@ -194,6 +197,8 @@ export interface OrganisationSettingsData {
   members: ListOf<Member> | null;
   labels: LabelCount[] | null;
   hooks: HooksView | null;
+  shelf: Shelf | null;
+  machines: Machines | null;
   deleted: DeletedRepository[] | null;
   /** How many keep the organisation from being deleted, and how many of those are deleted. */
   repositories: number;

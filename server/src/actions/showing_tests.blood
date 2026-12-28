@@ -1,0 +1,46 @@
+/// What a page says about runs: why a job waits, and what surrounds it.
+namespace bs.actions
+
+/// Why each job of run 1 waits, and "-" for one that does not.
+priv fn why(who: bs.access.Subject, repository: i64) -> str needs { Actions } fails { bs.work.Failure } {
+    let s = Actions.setting(who, repository, 1, 0)?
+    if s.wait is .Some(w) { return "run: ${w.why}" }
+    std.text.join([if t.wait is .Some(w) { w.why.clone() } else { "-" } for t in s.ties], " ")
+}
+
+test "whoever approves sees the workflows that a change touches" {
+    provide { Props, csqlite.Open("", .{ access: .Memory }) } {
+        let s = stock("on: pull_request\njobs: {a: {runs-on: linux, steps: [{run: x}]}}\n")
+        s.files.push((FORK.clone(), FILE.clone(), "on: pull_request\njobs: {a: {runs-on: linux, steps: [{run: y}]}}\n"))
+        s.changed = .Some(["README.md", FILE.clone(), ".github/workflows/x/deep.yml", "tools/build/action.yaml", "action.yml", "reaction.yml", ".github/workflows.md"])
+        provide { Shelf(s), Actions.Live } {
+            let c = furnish()?
+            let issue = propose(c, 1, c.eve, bs.fixtures.repository(c.eve, "thing", false)?, c.eve)?
+            for n in pulled(c, issue, .Some(c.eve), "pull_request", "opened")? { bs.work.write({ tx => provide { sql.InTx(tx) } { let _ = add_run(n)? } })? }
+            drive()?
+            assert why(who(c.eve)?, c.repository)? == "run: approval"
+            let t = Actions.touched(who(c.bob)?, c.repository, 1)? ?? fail bs.work.Failure.NotFound
+            assert t.paths == [FILE.clone(), ".github/workflows/x/deep.yml", "tools/build/action.yaml", "action.yml"]
+            assert (t.base, t.head) == (ONE.clone(), FORK.clone())
+        }
+    }
+}
+
+test "the form of a workflow is for whoever may start it" {
+    provide { Props, csqlite.Open("", .{ access: .Memory }) } {
+        let s = stock(HAND)
+        s.refs.push(("refs/heads/other", TWO.clone()))
+        s.files.push((TWO.clone(), FILE.clone(), "on: push\njobs: {a: {runs-on: x, steps: [{run: x}]}}\n"))
+        provide { Shelf(s), Actions.Live } {
+            let c = furnish()?
+            refresh(c.repository)?
+            let (bob, eve) = (who(c.bob)?, who(c.eve)?)
+            assert Actions.workflows(eve, c.repository)?[0].is_by_hand
+            let f = Actions.form(bob, c.repository, "ci.yml", "")?
+            assert f.ref == MAIN && [i.name.clone() for i in f.inputs] == ["version", "dry", "where"] && f.inputs[2].options == ["here", "there"]
+            assert (try Actions.form(bob, c.repository, "ci.yml", "other")).err() == .Some(bs.work.Failure.Bad(.NotByHand))
+            assert (try Actions.form(bob, c.repository, "ci.yml", "gone")).err() == .Some(bs.work.Failure.Bad(.NoRunPlace))
+            assert (try Actions.form(eve, c.repository, "ci.yml", "")).err() == .Some(bs.work.Failure.Refused(.Permission))
+        }
+    }
+}

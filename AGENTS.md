@@ -80,6 +80,6 @@ What cost us time:
 - Large `b"..."` constants make `blood check` take minutes. Embed bytes through C, as `scripts/pack-web` does.
 - C sources have to lie inside their package, and symlinked packages are refused.
 - Two `blood build`s at once in one checkout fail with "superseded by a newer owner". `blood test` runs side by side if each has its own `--db`.
-- `blood test` stops a test after 30 seconds, so a busy machine looks like a broken test. Run it alone before you believe it. Without any tests it fails.
+- `blood test` defaults to 30 seconds. `scripts/check` allows 180 seconds per case under load. Do not retry a failing check to get a pass.
 - `blood check` does not notice a missing C include. Build or test does.
 - Linking on a new distribution gives binaries that glibc 2.34 cannot load. Use `scripts/build`, which links against a pinned sysroot.

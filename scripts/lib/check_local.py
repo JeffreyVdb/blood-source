@@ -76,7 +76,11 @@ def check():
         run("scripts/build-helpers")
         ssh.result()
         runners.result()
-        run("scripts/check", "external", TMPDIR="/dev/shm", CHECK_PARALLEL="4", EXTERNAL_SUITES=" ".join(suites), BLOOD_SOURCE_TEST_PROGRAMS=str(Path("build/helpers/test_programs").resolve()))
+        small = len(os.sched_getaffinity(0)) <= 2
+        if small:
+            # Give the access tables a processor before starting more servers.
+            units.result()
+        run("scripts/check", "external", TMPDIR="/dev/shm", CHECK_PARALLEL="2" if small else "4", EXTERNAL_SUITES=" ".join(suites), BLOOD_SOURCE_TEST_PROGRAMS=str(Path("build/helpers/test_programs").resolve()))
         units.result()
         installed.result()
     print(f"Local checks passed in {time.monotonic() - began:.1f} s")

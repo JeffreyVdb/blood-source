@@ -298,6 +298,16 @@ priv fn repository_decisions() -> Vec<(str, u16, u16, u16, u16)> {
         ("POST /actions/jobs/{job}/rerun", 401, 403, 404, 404),
         ("PUT /actions/workflows/{workflow}/enable", 401, 403, 404, 404),
         ("PUT /actions/workflows/{workflow}/disable", 401, 403, 404, 404),
+        // At our own addresses, about the run that is there.
+        ("GET /actions/workflows/{workflow}/form", 401, 403, 404, 404),
+        ("GET /actions/runs/{number}/brief", 200, 200, 200, 200),
+        ("GET /actions/runs/{number}/jobs/{place}", 200, 200, 200, 200),
+        ("POST /actions/runs/{number}/approve", 401, 403, 422, 422),
+        ("POST /actions/approvals", 401, 403, 422, 422),
+        ("POST /actions/runs/{number}/jobs/{place}/cancel", 401, 403, 204, 204),
+        ("GET /actions/trusted", 401, 403, 200, 200),
+        ("PUT /actions/trusted/{username}", 401, 403, 204, 204),
+        ("DELETE /actions/trusted/{username}", 401, 403, 404, 404),
         ("GET /hooks", 401, 403, 403, 200),
         ("POST /hooks", 401, 403, 403, 422),
         ("GET /hooks/{id}", 401, 403, 403, 404),
@@ -417,6 +427,10 @@ priv fn repository_decisions() -> Vec<(str, u16, u16, u16, u16)> {
         ("PAGE /issues/{index}", 200, 200, 200, 200),
         ("PAGE /labels", 200, 200, 200, 200),
         ("PAGE /milestones", 200, 200, 200, 200),
+        ("PAGE /actions", 200, 200, 200, 200),
+        ("PAGE /actions/workflows", 200, 200, 200, 200),
+        ("PAGE /actions/runs/{number}", 200, 200, 200, 200),
+        ("PAGE /actions/runs/{number}/jobs/{place}", 200, 200, 200, 200),
         ("PAGE /settings", 401, 403, 403, 200),
         ("PAGE /settings/{section}", 401, 403, 403, 200),
         // There is no webhook.
@@ -483,7 +497,7 @@ priv fn address_in(t: Town, name: str, r: Route) -> str needs { csqlite.Sys, std
     if ["/logs", "/lines", "/artifacts"].any({ e => r.path.ends_with(e) }) { path = path.replace("999999", "$its_id") }
     // The board. The numbers below 0 are the columns that every board begins with.
     let column = if r.path.contains("/issues/") { "-1" } else { "-2" }
-    path = path.replace("/runs/{number}", "/runs/1").replace("{column_id}", column).replace("{column}", column).replace("{number}", "2").replace("{issue_id}", "$issue").replace("{workflow_id}", "1")
+    path = path.replace("/runs/{number}", "/runs/1").replace("{place}", "0").replace("{username}", "dave").replace("{column_id}", column).replace("{column}", column).replace("{number}", "2").replace("{issue_id}", "$issue").replace("{workflow_id}", "1")
         .replace("{artifact_id}", "$its_id")
     if r.path.contains("/projects/") { path = path.replace("/projects/$FILE", "/projects/$its_id").replace("/projects/1000000000001", "/projects/$its_id").replace("{id}", "$its_id") }
     if last == "blobs" { "$path?shas=$FILE" } else if last == "blame" { "$path?path=dir/a.txt" } else { path }

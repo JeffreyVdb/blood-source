@@ -207,7 +207,9 @@ run_tests() { # name, options of blood test...
             export BLOOD_NO_VERDICT_CACHE=1
         fi
         # A store of its own, so that these steps can run at the same time.
-        blood --frozen --db "$build_dir/db/$name" test "$@"
+        # Large access tables and sanitizer builds can exceed the compiler's
+        # default 30 seconds under load. A deadline only diagnoses a hang.
+        blood --frozen --db "$build_dir/db/$name" test --timeout 180 "$@"
     )
 }
 step_test() { run_tests test; }

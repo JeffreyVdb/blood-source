@@ -76,7 +76,7 @@ function preparePage(page) {
     page.problems.push(`${message.type()}: ${message.text()}`);
   });
   page.on("pageerror", (error) =>
-    page.problems.push(`exception: ${error.stack ?? error}`),
+    page.problems.push(`exception: ${error.stack || `${error.name} ${error.message}`}`),
   );
   let requests = 0;
   const pending = new Set();

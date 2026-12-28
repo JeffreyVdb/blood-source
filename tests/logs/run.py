@@ -12,13 +12,12 @@ we take a backup, kill the server and check that
 - `doctor --full` finds nothing, and nothing of unfinished uploads stays for ever.
 
 With a full disk a request fails, and nothing that was acknowledged before is lost. With room again the job goes on.
-Lines leave as much room to the repositories as artifacts do. Joining blocks holds up no page.
+Lines leave as much room to the repositories as artifacts do. A waiting reader loses access when their rights are revoked.
 It proves nothing about a power cut.
 
 BLOOD_SOURCE_TEST_SEED       repeat the choices of an earlier run. the threads own separate generators
 """
 
-import base64
 import hashlib
 import http.client
 import json
@@ -373,55 +372,60 @@ def fill_disk(top):
         disk.close()
 
 
-def join_beside_pages(top):
-    """Blocks are joined where uploads run, and not on the threads that answer pages. One upload has the only place there, so a list has to wait for it."""
-    top.mkdir()
-    world = Jobs(top, config="[http]\nworkers = 1\nexchanges = 1\n")
-    links = []
-    try:
-        job, other = world.furnish(2)
-        world.start()
+class Followers:
+    """Many requests at once that wait for the next line, until one hears that there is no place. Then all others that got no answer do wait."""
 
-        def place_for(job):
-            status, made = job.ask("CreateArtifact", name=f"out {job.id}")
-            assert status == 200, made
-            return "/" + made["signed_upload_url"].split("/", 3)[3]
+    def __init__(self, world, headers):
+        self.world, self.answers, self.links = world, {}, []
+        for n in range(40):
+            link = http.client.HTTPConnection(world.server.address, timeout=60)
+            self.links.append(link)
+            link.request("GET", f"/api/blood-source/v1/repos/ada/r/actions/jobs/1/lines?from=0&wait=25", headers=headers)
+        end = time.monotonic() + 20
+        while not any(status == 200 and body["again_ms"] > 0 for status, body in self.answers.values()):
+            assert time.monotonic() < end, f"nobody hears that all places are taken: {self.answers}"
+            self.collect(0.1)
 
-        def begin(place, body, sent):
-            links.append(http.client.HTTPConnection(world.server.address, timeout=60))
-            links[-1].putrequest("PUT", place)
-            links[-1].putheader("Content-Length", str(len(body)))
-            links[-1].endheaders()
-            links[-1].send(body[:sent])
-            return links[-1]
+    def collect(self, seconds):
+        open_ = {link.sock: n for n, link in enumerate(self.links) if n not in self.answers}
+        for sock in select.select(list(open_), [], [], seconds)[0]:
+            answer = self.links[open_[sock]].getresponse()
+            self.answers[open_[sock]] = (answer.status, json.loads(answer.read()))
 
-        whole = place_for(job)
-        names = []
-        for n in range(2):
-            names.append(base64.b64encode(b"%08d" % n).decode())
-            status, text = job.send("PUT", f"{whole}&comp=block&blockid={names[-1].replace('=', '%3D')}", b"x" * 1000)
-            assert status == 201, text
-        content, piece = os.urandom(20 * 131_072), 131_072
-        upload = begin(f"{place_for(other)}&comp=block&blockid=MQ%3D%3D", content, piece)
-        wait_until(world, lambda: list((world.data / "artifacts").rglob("unfinished/2/*")), "no block is on its way")
-        listed = "".join(f"<Latest>{n}</Latest>" for n in names).encode()
-        listed = b"<BlockList>" + listed + b"</BlockList>"
-        joining = begin(f"{whole}&comp=blocklist", listed, len(listed))
-        for n in range(1, 20):
-            assert world.raw("GET", "/api/v1/repos/ada/r", Authorization="token " + world.tokens["ada"])[0] == 200
-            assert not select.select([joining.sock], [], [], 0.02)[0], "the list did not wait for a place"
-            # A client that moves nothing would lose its place.
-            upload.send(content[n * piece:(n + 1) * piece])
-        assert upload.getresponse().status == 201
-        assert joining.getresponse().status == 201
-        print("blocks are joined beside the pages", flush=True)
-    except BaseException:
-        if world.server:
-            print(json.dumps(world.server.problems()[-5:], indent=1), flush=True)
-        raise
-    finally:
-        for link in links:
+    def waited(self):
+        """The answers of those who had a place, once all of them are there."""
+        while len(self.answers) < len(self.links):
+            before = len(self.answers)
+            self.collect(40)
+            assert len(self.answers) > before, "some have no answer"
+        self.close()
+        return [(status, body) for status, body in self.answers.values() if status != 200 or body["again_ms"] == 0]
+
+    def close(self):
+        for link in self.links:
             link.close()
+
+
+def rights_end_while_waiting(top):
+    """A right that ends while somebody waits: they are answered like anybody who asks only now, and get no line that is written afterwards."""
+    top.mkdir()
+    world = Jobs(top)
+    try:
+        [job] = world.furnish(1)
+        world.start()
+        one = "repos/ada/r"
+        world.ask("ada", "PATCH", one, {"private": True})
+        world.ask("ada", "PUT", f"{one}/collaborators/bob", {"permission": "read"})
+        headers = {"Authorization": "token " + world.tokens["bob"], "X-Forwarded-For": "192.0.2.1"}
+        # The first full-queue response proves another request has reached the wait.
+        followers = Followers(world, headers)
+        world.ask("ada", "DELETE", f"{one}/collaborators/bob")
+        assert job.lines(0, [[1, 0, "written later"]])[0] == 200
+        got = followers.waited()
+        assert got and all(status == 404 for status, _ in got), got
+        assert "written later" not in json.dumps(got), got
+        print("a waiting reader loses access before the next line", flush=True)
+    finally:
         world.close()
 
 
@@ -451,7 +455,7 @@ def main():
         print(f"seed {SEED}", flush=True)
         disk = inside_namespace()
         try:
-            join_beside_pages(top / "lanes")
+            rights_end_while_waiting(top / "rights")
             Torment(top).run()
         finally:
             status = disk.wait() if disk else 0

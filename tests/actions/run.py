@@ -138,7 +138,8 @@ class Case(repos.Case):
             self.write(f"{self.PLACE}/{file}", text.encode(), repo=f"bob/{name}")
             self.until(lambda: self.rows("SELECT 1 FROM workflows WHERE repository_id = ? AND path = ?", repository, f"{self.PLACE}/{file}"), "the workflow is not known")
         run = self.ask(who, "POST", f"repos/bob/{name}/actions/workflows/{file}/dispatches?return_run_details=true", {"ref": "main"})["workflow_run_id"]
-        return run, self.waiting_job(run)
+        # A machine that waits can have the job before anybody sees it wait.
+        return run, self.until(lambda: self.rows("SELECT id FROM jobs WHERE run_id = ? AND state <> 'blocked'", run), "no job can begin")[0][0]
 
     def runner(self, name="one", **more):
         """A machine for the whole server that has been let in."""
@@ -676,8 +677,11 @@ class Life(Case):
         self.machine.claim(want=204)
         for who, want in [("carol", 403), (None, 401)]:
             self.ask(who, "POST", f"{ONE}/actions/runs/{run}/approve", want=want)
+        [(number,)] = self.rows("SELECT number FROM runs WHERE id = ?", run)
+        self.run_it("carol", "run", "approve", number, "--commit", head, code=5)
+        self.run_it("bob", "run", "approve", number, "--commit", "0" * 40, code=6)
         self.assertEqual(self.rows("SELECT count(*) FROM jobs"), [(0,)])
-        self.ask("bob", "POST", f"{ONE}/actions/runs/{run}/approve")
+        self.assertIn("approved", self.run_it("bob", "run", "approve", number, "--commit", head))
         self.crash()
         given = self.take()
         self.assertEqual(sorted(given["secrets"]), ["FORGEJO_TOKEN", "GITEA_TOKEN", "GITHUB_TOKEN"])
@@ -698,6 +702,14 @@ class Life(Case):
         # Approved was that commit, and not what comes later.
         self.write("more", b"x", "carol", "carol/tool", branch="new")
         self.until(lambda: self.rows("SELECT 1 FROM runs WHERE id > ? AND approved_at IS NULL AND state = 'blocked'", run), "the second push does not wait")
+        self.machine.claim(want=204)
+        # Somebody looks at the second one while a third arrives. Whether the server has followed that already or not, nothing begins.
+        [(second, number, seen)] = self.rows("SELECT id, number, commit_id FROM runs WHERE id > ? AND state = 'blocked'", run)
+        self.write("again", b"x", "carol", "carol/tool", branch="new")
+        self.run_it("bob", "run", "approve", number, "--commit", seen, "--trust", code=6)
+        self.ask("bob", "POST", f"{ONE}/actions/runs/{second}/approve", want=409)
+        self.assertEqual(self.rows("SELECT count(*) FROM runs WHERE id >= ? AND approved_at IS NOT NULL", second), [(0,)])
+        self.assertEqual(self.rows("SELECT count(*) FROM action_trust"), [(0,)])
         self.machine.claim(want=204)
 
 
