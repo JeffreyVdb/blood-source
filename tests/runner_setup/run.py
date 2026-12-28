@@ -646,7 +646,8 @@ class Installed(Machine):
         whole = self.rules()
         self.assertIn("chain after", whole)
         with self.running(f"while [ -e /workspace/wait ]; do echo x >> /workspace/count; {attempt}; sleep 0.1; done; {attempt}") as job:
-            pid = sudo("systemctl", "show", "--property=MainPID", NAME).stdout
+            pid = sudo("systemctl", "show", "--property=MainPID", "--value", NAME, check=True).stdout.strip()
+            self.assertGreater(int(pid), 1)
             count = f"{BASE}/home/runner/rooms/{job.id}/work/count"
             size = lambda: int(sudo("stat", "--format=%s", count, check=True).stdout)
             for what, change in lost.items():
@@ -657,12 +658,13 @@ class Installed(Machine):
                     try:
                         # The runner can also notice the missing rules and restart itself. Let the watcher
                         # see them first. Only the runner waits here, the job is in a separate unit.
-                        sudo("systemctl", "freeze", NAME, check=True)
+                        sudo("kill", "-STOP", pid, check=True)
                         try:
+                            self.until(lambda: "T (stopped)" in Path(f"/proc/{pid}/status").read_text())
                             change()
                             self.assertTrue(self.until(self.frozen), f"nobody noticed\n{self.log()}")
                         finally:
-                            sudo("systemctl", "thaw", NAME, check=True)
+                            sudo("kill", "-CONT", pid, check=True)
                         self.assertTrue(self.frozen())
                         then = size()
                         # The account opens every one that it can, and moves its processes wherever it may.
@@ -679,7 +681,7 @@ class Installed(Machine):
                         sudo("mv", aside, record, check=True)
                     self.assertTrue(self.until(lambda: not self.frozen()), self.log())
                     self.assertEqual(self.rules(), whole)
-            self.assertEqual(sudo("systemctl", "show", "--property=MainPID", NAME).stdout, pid, f"the service ended\n{self.log()}")
+            self.assertEqual(sudo("systemctl", "show", "--property=MainPID", "--value", NAME).stdout.strip(), pid, f"the service ended\n{self.log()}")
             self.listener.heard.clear()
             self.release(job)
         self.assertEqual((job.end["result"], job.starts), ("success", 1), job.text())
