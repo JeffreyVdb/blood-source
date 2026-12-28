@@ -80,19 +80,19 @@ processes = 8192
 
 Everything else runs, also `ssh` and `smoke --container` with a container inside of the job, the browser, and the full disks, which are mounted in a user namespace.
 
-**How long it takes**, with 4 processors and 6 GB for a job and up to three jobs at once, on an i9-14900KF (32 threads, 31 GB) that did other work too:
+**How long it takes**, with 4 processors for a job and up to three jobs at once, on an i9-14900KF (32 threads, 31 GB) that did other work too. Each time is one run, so it is rough. For the last column it had up to three times as much to do as it has threads:
 
-| Job | Without caches | With caches |
-|---|---|---|
-| Check and build | 362 s | 110 s |
-| Blood tests, sanitizers, httpd | 1091 s | 1151 s |
-| SSH, sign-in and the rest of that job | not measured | 357 s |
-| Git, crashes, merges | not measured | 333 s |
-| API, commands and the rest of that job | not measured | 246 s |
-| Browser 1 and 2 | 210 and 129 s | 220 and 133 s |
-| `main.yml`, ubsan | 469 s | 362 s |
+| Job | Without caches | With caches | Machine overloaded |
+|---|---|---|---|
+| Check and build | 362 s | 110 s | 158 s |
+| Blood tests, sanitizers, httpd | 1091 s | 1151 s | longer than its 25 minutes |
+| SSH, sign-in and the rest of that job | not measured | 357 s | 609 s |
+| Git, crashes, merges | not measured | 333 s | 405 s |
+| API, commands and the rest of that job | not measured | 246 s | 613 s |
+| Browser 1 and 2 | 210 and 129 s | 220 and 133 s | 356 and 209 s |
+| `main.yml`, ubsan | 469 s | 362 s | 601 s |
 
-The first run was on the slower half of the processors. Three jobs failed in it, so their times say nothing.
+The first two columns had 6 GB for a job. After more tests came, `tsan` was once killed for want of memory, so it is 8 GB now. Leave room on the machine: where other work takes the processors, tests run into their limits.
 
 `nproc` counts all processors of the machine inside of a job. `processors` in `scripts/lib/common.sh` knows the limit of the job, so use that.
 
