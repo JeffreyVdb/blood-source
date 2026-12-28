@@ -200,7 +200,9 @@ class Previews(Case):
         os.kill(child, signal.SIGKILL)
         asking.join()
         self.assertEqual((got, self.kept(w)), ([500], []))
-        self.assertIn("ended with signal 9", str(w.server.problems()))
+        error = w.server.wait_for("a request failed inside")
+        self.assertEqual(error["level"], "error")
+        self.assertIn("ended with signal 9", error["fields"]["reason"])
         self.assertEqual(size_of(self.media(w, "a.png")[1]), ("jpeg", 320, 320))
         # What the process says itself: one code for the picture, and others for what it could not read or write.
         ask = lambda **more: subprocess.run([accounts.BINARY, "preview", "--edge", "320"], stderr=subprocess.DEVNULL, **more).returncode  # noqa: E731
