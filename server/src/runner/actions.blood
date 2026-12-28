@@ -1,0 +1,226 @@
+/// Actions that a workflow uses: where they are, and how they come here.
+///
+/// Each repository is kept once, without files, in `actions/<hash of its address>`. A job gets the files of one commit
+/// written out for itself. So no job sees what another uses, let alone changes it, and Git checks every file against the
+/// hash of the commit each time.
+///
+/// Whoever wrote the action chose everything in it. So Git runs without any configuration but ours, without hooks,
+/// submodules and filters, and it writes files itself, which it never does through a link.
+namespace bs.runner
+
+/// Where `uses:` points.
+@derive(Eq, Show)
+pub enum Used {
+    /// In the workspace.
+    Here { path: str },
+    Image { name: str },
+    /// `url` is the repository, `path` the directory in it, or nothing.
+    Remote { url: str, name: str, path: str, ref: str },
+}
+
+/// An action whose files are there.
+pub struct Fetched {
+    /// Its number among the actions of this job, which is the name of the directory with its repository.
+    pub place: u64,
+    pub name: str,
+    pub path: str,
+    pub ref: str,
+    pub commit: str,
+}
+
+priv const GIT_MS: u64 = 600_000
+
+pub fn read_uses(text: str, actions_url: str, server: str) -> Used fails { Trouble } {
+    let wrong = Trouble { what: "${bs.system.quoted(text)} is no action. Write owner/name@v1, ./path or docker://image." }
+    if text.starts_with("docker://") { return .Image { name: image_name(text) catch { m => fail Trouble { what: m.what } } } }
+    if text == "." || text.starts_with("./") {
+        let parts: Vec<str> = []
+        for part in text.split("/") {
+            if part == ".." { fail Trouble { what: "${bs.system.quoted(text)} leads out of the workspace." } }
+            if part != "" && part != "." { parts.push(part.clone()) }
+        }
+        return .Here { path: std.text.join(parts, "/") }
+    }
+    let at = text.rfind("@") ?? fail Trouble { what: "${bs.system.quoted(text)} does not say which version. Write owner/name@v1, or better the hash of a commit." }
+    // slice: around a sign that was found.
+    let (whole, ref) = (text[0..at].clone(), text[at + 1..text.len()].clone())
+    if ref == "" || ref.len() > 255 || !only(ref, "._-/+") || ref.contains("..") || ref.ends_with("/") || ref.ends_with(".lock") { fail wrong }
+    let base = trimmed_url(actions_url)
+    let rest = whole.clone()
+    if whole.contains("://") {
+        // The three slashes of https://host/.
+        let host_end = whole.find_from("/", (whole.find("://") ?? 0) + 3) ?? fail wrong
+        base = std.text.ascii_lower_str(whole[0..host_end].clone())
+        rest = whole[host_end + 1..whole.len()].clone()
+        let is_known = "$base/$rest".starts_with("${trimmed_url(server)}/") || "$base/$rest".starts_with("${trimmed_url(actions_url)}/")
+        if !base.starts_with("https://") && !is_known { fail Trouble { what: "${bs.system.quoted(text)} is no address that begins with https://." } }
+        if base.contains("@") || bs.cli.read_site(base) is .None { fail wrong }
+        // A server below a path.
+        if is_known {
+            for own in [trimmed_url(server), trimmed_url(actions_url)] {
+                if "$base/$rest".starts_with("$own/") {
+                    rest = "$base/$rest"[own.len() + 1..base.len() + 1 + rest.len()].clone()
+                    base = own.clone()
+                    break
+                }
+            }
+        }
+    }
+    let parts = rest.split("/")
+    if parts.len() < 2 { fail wrong }
+    for part in parts { if part == "" || part == "." || part == ".." || !only(part, "._-+ ") { fail wrong } }
+    let name = "${parts[0]}/${parts[1]}"
+    .Remote { url: "$base/$name", name, path: std.text.join([parts[i].clone() for i in 2..parts.len()], "/"), ref: ref }
+}
+
+priv fn trimmed_url(url: str) -> str { if url.ends_with("/") { url[0..url.len() - 1].clone() } else { url.clone() } }
+
+/// Git with nothing but what is here. `token` goes to `url` only, and into the environment, where nobody else can read it.
+priv fn Job.git(j: Job, words: Vec<str>, url: str, token: str) -> Program {
+    let all: Vec<str> = [j.config.git.clone()]
+    for w in words { all.push(w.clone()) }
+    let settings: Vec<(str, str)> = [
+        ("core.hooksPath", "/dev/null"), ("credential.helper", ""), ("gc.auto", "0"), ("maintenance.auto", "false"), ("submodule.recurse", "false"), ("fetch.recurseSubmodules", "false"),
+        ("core.symlinks", "true"), ("core.autocrlf", "false"), ("core.protectHFS", "true"), ("core.protectNTFS", "true"), ("core.fsmonitor", "false"), ("advice.detachedHead", "false"),
+        ("protocol.allow", "never"), ("protocol.https.allow", "always"), ("http.lowSpeedLimit", "1000"), ("http.lowSpeedTime", "60"), ("fetch.fsckObjects", "false"),
+    ]
+    if url.starts_with("http://") { settings.push(("protocol.http.allow", "always")) }
+    if j.config.ca_file is .Some(file) && url.starts_with(trimmed_url(j.config.server)) { settings.push(("http.sslCAInfo", file.clone())) }
+    if token != "" { settings.push(("http.$url.extraHeader", "Authorization: Basic ${std.enc.base64_str(std.bytes.of_str("x-access-token:$token"), .Standard)}")) }
+    let env = j.podman.env.clone()
+    env.retain({ e: str => !e.starts_with("HOME=") && !e.starts_with("XDG_CONFIG_HOME=") })
+    for more in ["HOME=/nonexistent", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_TERMINAL_PROMPT=0", "GIT_ASKPASS=/bin/false", "GIT_NO_REPLACE_OBJECTS=1", "GIT_ATTR_NOSYSTEM=1", "GIT_CONFIG_COUNT=${settings.len()}"] { env.push(more.clone()) }
+    for i in 0..settings.len() {
+        env.push("GIT_CONFIG_KEY_$i=${settings[i].0}")
+        env.push("GIT_CONFIG_VALUE_$i=${settings[i].1}")
+    }
+    Program { words: all, env }
+}
+
+priv fn Job.git_says(j: Job, doing: str, words: Vec<str>, url: str, token: str) -> str needs { Host } fails { Trouble } {
+    let o = run_program(j.git(words, url, token), GIT_MS, 16_777_216)?
+    if o.is_late { fail Trouble { what: "$doing: it took too long." } }
+    if o.code != 0 { fail Trouble { what: "$doing: ${bs.system.shortened(j.masks.hide_text(last_line(o.errors)), 1000)}" } }
+    o.text()
+}
+
+/// Brings an action here, unless this job has it already.
+pub fn Job.fetch_action(mut j: Job, signs: Signs, uses: str) -> Fetched needs { Host } fails { Trouble } {
+    let .Remote { url, name, path, ref } = read_uses(uses, j.config.actions_url, j.config.server)? else { fail Trouble { what: "${bs.system.quoted(uses)} is not fetched." } }
+    let key = "$url@$ref"
+    for (known, f) in j.fetched { if known == key { return Fetched { place: f.place, name: name.clone(), path: path.clone(), ref: ref.clone(), commit: f.commit.clone() } } }
+    // On our own server the job may read what its token may read. Another job may have brought a repository here that this
+    // one may not see, so the server is asked each time.
+    let is_ours = url.starts_with("${trimmed_url(j.config.server)}/")
+    let token = if is_ours { j.given.token.clone() } else { "" }
+    let is_hash = (ref.len() == 40 || ref.len() == 64) && is_hex(ref)
+    let commit = if is_hash { std.text.ascii_lower_str(ref) } else { "" }
+    if !is_hash || is_ours {
+        let said = j.git_says("The action $uses cannot be found", ["ls-remote", "--quiet", "--", url.clone(), "refs/tags/$ref", "refs/tags/$ref^{}", "refs/heads/$ref"], url, token)?
+        if !is_hash { commit = commit_in(said, ref) ?? fail Trouble { what: "The action $uses cannot be found: $name has neither a tag nor a branch ${bs.system.quoted(ref)}." } }
+    }
+    let store = "${j.home.actions()}/${hash_of(url)}"
+    let held = j.wait_for_lock(signs, "$store.lock")?
+    let done = try j.fill_store(store, url, token, commit, uses)
+    Held.release(move held)
+    match done { .Ok(_) => (), .Err(e) => fail e }
+    let place = j.fetched.len()
+    let to = "${j.place}/box/actions/$place"
+    make_dir(to, OPEN_DIRECTORY)?
+    let index = j.git(["--git-dir=$store", "--work-tree=$to", "read-tree", commit.clone()], url, "")
+    let files = j.git(["--git-dir=$store", "--work-tree=$to", "checkout-index", "--all", "--force", "--quiet"], url, "")
+    for p in [move index, move files] {
+        let env = p.env.clone()
+        env.push("GIT_INDEX_FILE=${j.place}/temporary/index-$place")
+        let o = run_program(Program { words: p.words.clone(), env }, GIT_MS, 1_048_576)?
+        if o.code != 0 { fail Trouble { what: "The files of the action $uses cannot be written: ${last_line(o.errors)}" } }
+    }
+    j.say("Action: $name@$ref ($commit)")?
+    j.fetched.push((key, Fetched { place, name: name.clone(), path: path.clone(), ref: ref.clone(), commit: commit.clone() }))
+    Fetched { place, name, path, ref, commit }
+}
+
+priv fn is_hex(text: str) -> bool {
+    for i in 0..text.len() { if !(std.text.is_ascii_digit(text.byte(i)) || (text.byte(i) | 32) >= 'a' && (text.byte(i) | 32) <= 'f') { return false } }
+    true
+}
+
+/// The commit of a tag or a branch in what `ls-remote` says. A tag comes first, and what an annotated one points to.
+priv fn commit_in(said: str, ref: str) -> Option<str> {
+    for wanted in ["refs/tags/$ref^{}", "refs/tags/$ref", "refs/heads/$ref"] {
+        for line in said.split("\n") {
+            let tab = line.find("\t") ?? continue
+            // slice: around a sign that was found.
+            if line[tab + 1..line.len()].trim() == wanted && is_hex(line[0..tab].clone()) && tab >= 40 { return .Some(line[0..tab].clone()) }
+        }
+    }
+    .None
+}
+
+/// Waits for another job that uses the same store.
+priv fn Job.wait_for_lock(mut j: Job, signs: Signs, path: str) -> Held needs { Host } fails { Trouble } {
+    let until = now_ms() + GIT_MS
+    loop {
+        if take_lock(path)? is .Some(held) { return held }
+        let _ = j.look(signs)
+        if j.is_cancelled() || now_ms() > until { fail Trouble { what: "Another job uses the same action for too long." } }
+        pause(100)
+    }
+}
+
+/// Makes sure that the commit is in the store.
+priv fn Job.fill_store(j: Job, store: str, url: str, token: str, commit: str, uses: str) needs { Host } fails { Trouble } {
+    let is_there = std.sys.Fs.exists("$store/HEAD") ?? false
+    if !is_there {
+        let format = if commit.len() == 64 { "sha256" } else { "sha1" }
+        let _ = j.git_says("The store of actions cannot be used", ["init", "--quiet", "--bare", "--template=", "--object-format=$format", store.clone()], url, "")?
+    }
+    let has = run_program(j.git(["--git-dir=$store", "rev-list", "--objects", "--max-count=1", "--quiet", commit.clone()], url, ""), GIT_MS, 65_536)?.code == 0
+    if !has {
+        let _ = j.git_says("The action $uses cannot be fetched", ["--git-dir=$store", "fetch", "--quiet", "--depth=1", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", "--", url.clone(), commit.clone()], url, token)?
+        // Git has checked that what came has the hash that was asked for. It has to be a commit as well.
+        let kind = j.git_says("The action $uses cannot be used", ["--git-dir=$store", "cat-file", "-t", commit.clone()], url, "")?
+        if kind != "commit" { fail Trouble { what: "The action $uses is no commit." } }
+    }
+    std.sys.write_text("$store.used", "${time_ms()}") ?? ()
+}
+
+/// Removes the repositories that were not used for the longest time, as long as all together take more than they may.
+pub fn make_room_for_actions(h: Home, most: u64) needs { Host } fails { Trouble } {
+    let known: Vec<(i64, str, u64)> = []
+    let all: u64 = 0
+    for e in std.sys.Fs.list(h.actions()) catch { e => fail trouble_of("The store of actions cannot be read", e) } {
+        if e.kind is .Dir {
+            let size = size_of("${h.actions()}/${e.name}")
+            let used: Option<str> = try std.sys.Fs.read_text("${h.actions()}/${e.name}.used")
+            known.push((std.num.parse_i64((used ?? "").trim().clone()) ?? 0, e.name.clone(), size))
+            all += size
+        }
+    }
+    known.sort()
+    for (_, name, size) in known {
+        if all <= most { return }
+        let held = take_lock("${h.actions()}/$name.lock")?
+        if move held is .Some(h2) {
+            // Moved first, so that a crash does not leave half of a repository. The lock stays: another job may wait for it.
+            std.sys.Fs.rename("${h.actions()}/$name", "${h.trash()}/action-$name-${random_name(6) ?? "0"}") ?? ()
+            std.sys.Fs.remove("${h.actions()}/$name.used") ?? ()
+            Held.release(move h2)
+            all -= size
+        }
+    }
+}
+
+/// Bytes of the files in a directory of the runner.
+priv fn size_of(path: str) -> u64 needs { Host } {
+    let sum: u64 = 0
+    let open: Vec<str> = [path.clone()]
+    while !open.is_empty() {
+        let dir = open.pop() ?? break
+        let all: Vec<std.sys.DirEntry> = std.sys.Fs.list(dir) ?? []
+        for e in all {
+            if e.kind is .Dir { open.push("$dir/${e.name}") } else if e.kind is .File { sum += (std.sys.Fs.stat("$dir/${e.name}") ?? continue).len }
+        }
+    }
+    sum
+}

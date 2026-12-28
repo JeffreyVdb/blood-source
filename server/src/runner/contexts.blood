@@ -1,0 +1,116 @@
+/// What a step finds in expressions and in its environment.
+namespace bs.runner
+
+priv fn text_value(t: str) -> workflow.Value { .Text(t.clone()) }
+pub fn map_of_texts(all: Vec<(str, str)>) -> workflow.Value { .Map([(p.0.clone(), text_value(p.1)) for p in all]) }
+
+/// `/workspace/owner/name`.
+pub fn workspace_of(g: Given) -> str {
+    let name = text_in(g.contexts[0].1, "repository")
+    let out = IN_WORK
+    for part in name.split("/") { if part != "" && part != "." && part != ".." && only(part, "._-") { out = "$out/$part" } }
+    if out == IN_WORK { "$IN_WORK/project" } else { out }
+}
+
+/// A value of the `github` context.
+pub fn Job.known(j: Job, name: str) -> str { text_in(j.given.contexts[0].1, name) }
+
+/// The status that `success()` and the others see.
+pub fn Job.status(j: Job, f: Frame) -> workflow.Status { if j.is_cancelled() { .Cancelled } else { f.status } }
+
+/// What is set for all steps around here, as the `env` context has it.
+pub fn Job.env_around(j: Job, f: Frame) -> Variables {
+    let out = j.env.clone()
+    out.over(j.added)
+    out.over(f.env)
+    out
+}
+
+/// Everything that an expression can use. Only the workflow itself sees `secrets`: an action gets those that somebody gives it.
+pub fn Job.scope(j: Job, f: Frame, env: Variables, is_own: bool) -> workflow.Scope {
+    let contexts: Vec<(str, workflow.Value)> = []
+    for (name, value) in j.given.contexts {
+        if name == "github" { contexts.push((name.clone(), j.github(f, value))) }
+        else if name == "inputs" { contexts.push((name.clone(), f.inputs.clone())) }
+        else { contexts.push((name.clone(), value.clone())) }
+    }
+    contexts.push(("env", map_of_texts(env.all)))
+    contexts.push(("steps", .Map(f.steps.clone())))
+    contexts.push(("job", j.job_context(f)))
+    contexts.push(("runner", map_of_texts(j.runner_values())))
+    if is_own && f.depth == 0 { contexts.push(("secrets", map_of_texts(j.given.secrets))) }
+    workflow.Scope { contexts, status: j.status(f) }
+}
+
+priv fn Job.github(j: Job, f: Frame, given: workflow.Value) -> workflow.Value {
+    let own: Vec<(str, str)> = [
+        ("token", j.given.token.clone()), ("workspace", workspace_of(j.given)), ("event_path", "$IN_ROOM/event.json"), ("action", f.action.clone()), ("action_path", f.action_path.clone()),
+        ("action_repository", f.action_repository.clone()), ("action_ref", f.action_ref.clone()), ("job_status", word_of(j.status(f))),
+    ]
+    let out: Vec<(str, workflow.Value)> = [(p.0.clone(), text_value(p.1)) for p in own]
+    if given is .Map(all) { for (name, value) in all { if !own.any({ o => o.0 == name }) { out.push((name.clone(), value.clone())) } } }
+    .Map(out)
+}
+
+priv fn word_of(s: workflow.Status) -> str { match s { .Success => "success", .Failure => "failure", .Cancelled => "cancelled" } }
+
+priv fn Job.job_context(j: Job, f: Frame) -> workflow.Value {
+    let services: Vec<(str, workflow.Value)> = []
+    for c in j.companions {
+        let ports = [("${p.there}", "${p.here}") for p in c.ports]
+        services.push((c.id.clone(), .Map([("id", text_value(c.container)), ("network", text_value(j.network)), ("ports", map_of_texts(ports))])))
+    }
+    .Map([("status", text_value(word_of(j.status(f)))), ("container", map_of_texts([("id", j.container.clone()), ("network", j.network.clone())])), ("services", .Map(services))])
+}
+
+/// The `runner` context.
+priv fn Job.runner_values(j: Job) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = [("name", j.runner_name.clone()), ("os", "Linux"), ("arch", j.architecture.clone()), ("temp", IN_TEMP), ("tool_cache", IN_TOOLS), ("environment", "self-hosted")]
+    if j.is_debug { out.push(("debug", "1")) }
+    out
+}
+
+/// The files that a step can write to, each with the name of its variable.
+pub struct Mailbox { pub env: str, pub output: str, pub path: str, pub state: str, pub summary: str }
+
+pub fn Job.new_mailbox(mut j: Job) -> Mailbox needs { Host } fails { Trouble } {
+    let m = Mailbox {
+        env: "env-${random_name(16)?}", output: "output-${random_name(16)?}", path: "path-${random_name(16)?}", state: "state-${random_name(16)?}", summary: "summary-${random_name(16)?}",
+    }
+    for name in [m.env.clone(), m.output.clone(), m.path.clone(), m.state.clone(), m.summary.clone()] { write_new("${j.place}/box/files", name, [], OPEN_FILE)? }
+    m
+}
+
+/// The variables that belong to the runner. They come last, so nothing that a workflow sets changes them.
+pub fn Job.own_variables(j: Job, f: Frame, m: Mailbox, is_action: bool, is_near: bool) -> Variables {
+    let out = Variables.new()
+    let values: Vec<(str, str)> = [
+        ("ACTIONS", "true"), ("WORKSPACE", workspace_of(j.given)), ("EVENT_PATH", "$IN_ROOM/event.json"), ("TOKEN", j.given.token.clone()), ("ENV", "$IN_FILES/${m.env}"),
+        ("OUTPUT", "$IN_FILES/${m.output}"), ("PATH", "$IN_FILES/${m.path}"), ("STATE", "$IN_FILES/${m.state}"), ("STEP_SUMMARY", "$IN_FILES/${m.summary}"),
+        ("ACTION", f.action.clone()), ("ACTION_PATH", f.action_path.clone()), ("ACTION_REPOSITORY", f.action_repository.clone()), ("ACTION_REF", f.action_ref.clone()),
+    ]
+    for name in ["actor", "actor_id", "api_url", "base_ref", "event_name", "graphql_url", "head_ref", "job", "ref", "ref_name", "ref_protected", "ref_type", "repository", "repository_id",
+        "repository_owner", "repository_owner_id", "retention_days", "run_attempt", "run_id", "run_number", "server_url", "sha", "triggering_actor", "workflow", "workflow_ref", "workflow_sha"] {
+        values.push((std.text.ascii_upper_str(name), j.known(name)))
+    }
+    for (name, value) in values { for front in ["GITHUB", "FORGEJO", "GITEA"] { out.set("${front}_$name", value) } }
+    out.set("CI", "true")
+    for (name, value) in j.runner_values() { out.set("RUNNER_${std.text.ascii_upper_str(name)}", value) }
+    if !is_action { return out }
+    // Only actions get these: whoever has them can write caches and artifacts of this job.
+    let url = if j.given.results_url == "" { j.config.server.clone() } else { j.given.results_url.clone() }
+    out.set("ACTIONS_RESULTS_URL", "${trimmed_url(url)}/")
+    out.set("ACTIONS_RUNTIME_TOKEN", runtime_token(j.given))
+    // They refuse to work with a server that is not GitHub, and look at nothing but this. See docs/ACTIONS.md.
+    if f.action_repository == "actions/upload-artifact" || f.action_repository == "actions/download-artifact" { out.set("GITHUB_SERVER_URL", "https://github.com") }
+    if j.cache_url != "" { out.set("ACTIONS_CACHE_URL", if is_near { j.cache_url.clone() } else { j.cache_far_url.clone() }) }
+    out
+}
+
+/// The token of the job in the form that the client for artifacts reads: three parts, of which the server looks at the last.
+pub fn runtime_token(g: Given) -> str {
+    let claims = "{\"scp\":\"Actions.Results:${text_in(g.contexts[0].1, "run_id")}:${g.id}\"}"
+    "${in_token("{\"alg\":\"none\",\"typ\":\"JWT\"}")}.${in_token(claims)}.${g.token}"
+}
+
+priv fn in_token(text: str) -> str { std.enc.base64_str(std.bytes.of_str(text), .Url).replace("=", "") }

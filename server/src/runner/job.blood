@@ -1,0 +1,387 @@
+/// One job while it runs: what it has printed, set and started. docs/ACTIONS.md says what a job may expect.
+namespace bs.runner
+
+@derive(Copy, Eq, Show)
+pub enum Conclusion { Success, Failure, Cancelled, Skipped }
+
+pub fn Conclusion.text(o: Conclusion) -> str { match o { .Success => "success", .Failure => "failure", .Cancelled => "cancelled", .Skipped => "skipped" } }
+
+/// A service that runs beside the job.
+pub struct Companion { pub id: str, pub container: str, pub address: str, pub ports: Vec<Port> }
+
+/// Something to do after the last step, such as saving a cache.
+pub struct Later { pub name: str, pub condition: str, pub call: Call, pub env: Variables, pub frame: Frame, pub key: str }
+
+/// What to start for one part of an action.
+pub enum Call {
+    /// A file for Node.js in the container of the job.
+    Script { path: str },
+    /// A container of its own. Without an entrypoint, that of the image.
+    Container { image: str, entrypoint: Vec<str>, args: Vec<str> },
+}
+
+pub fn Call.copy_of(c: Call) -> Call {
+    match c {
+        .Script { path } => .Script { path: path.clone() },
+        .Container { image, entrypoint, args } => .Container { image: image.clone(), entrypoint: entrypoint.clone(), args: args.clone() },
+    }
+}
+
+/// Where expressions are evaluated: in the steps of a job, or in those of a composite action.
+pub struct Frame {
+    pub inputs: workflow.Value,
+    /// The `steps` context: outputs, outcome and conclusion of each step with an id.
+    pub steps: Vec<(str, workflow.Value)> = [],
+    /// What the steps around this one set in their `env`.
+    pub env: Variables,
+    pub status: workflow.Status = .Success,
+    /// 0 in the job itself.
+    pub depth: u64 = 0,
+    /// When a step around this one has to be over.
+    pub until_ms: u64 = 18_446_744_073_709_551_615,
+    /// Of the action that this is about.
+    pub action: str = "",
+    pub action_path: str = "",
+    pub action_repository: str = "",
+    pub action_ref: str = "",
+}
+
+pub fn Frame.copy_of(f: Frame) -> Frame {
+    Frame {
+        inputs: f.inputs.clone(), steps: f.steps.clone(), env: f.env.clone(), status: f.status, depth: f.depth, until_ms: f.until_ms, action: f.action.clone(),
+        action_path: f.action_path.clone(), action_repository: f.action_repository.clone(), action_ref: f.action_ref.clone(),
+    }
+}
+
+pub linear struct Job {
+    pub given: Given,
+    pub config: Config,
+    pub home: Home,
+    pub podman: Podman,
+    /// Its directory on the machine.
+    pub place: str,
+    pub masks: Masks,
+    pub spool: Spool,
+    pub lines: Lines,
+    pub reader: Reader,
+    pub reports: Vec<Report>,
+    pub notes: Vec<Note>,
+    /// The step that prints now, as its place in `reports`.
+    pub now: u64,
+    pub log_left: u64,
+    pub is_debug: bool,
+    /// For every `run` that does not say otherwise.
+    pub shell_for_all: str,
+    pub directory_for_all: str,
+    pub runner_name: str,
+    pub architecture: str,
+    /// `env` of the workflow and of the job, and what steps set through GITHUB_ENV and GITHUB_PATH.
+    pub env: Variables,
+    pub added: Variables,
+    pub paths: Vec<str>,
+    pub container_env: Variables,
+    pub container: str,
+    pub address: str,
+    pub network: str,
+    pub companions: Vec<Companion>,
+    pub has_bash: bool,
+    /// How to start Node.js, and which version it is. Empty if there is none.
+    pub node: Vec<str>,
+    pub later: Vec<Later>,
+    pub fetched: Vec<(str, Fetched)>,
+    /// Images that were made from the Dockerfile of an action.
+    pub built: Vec<(str, str)>,
+    /// What actions kept for their later parts, by their place in the job.
+    pub states: Vec<(str, Vec<(str, str)>)>,
+    pub summary: str,
+    /// The address of the caches inside the container of the job, and in others.
+    pub cache_url: str,
+    pub cache_far_url: str,
+    /// When the job has to be over, and once it is cancelled, when the last step has to be.
+    pub until_ms: u64,
+    pub grace_ms: Option<u64>,
+    pub reason: str,
+    pub count: u64,
+    /// The process that answers for the caches, or 0.
+    pub cache_pid: i32,
+    pub config_path: str,
+}
+
+/// How long the steps with `always()` may take after a job was cancelled.
+priv const GRACE_MS: u64 = 300_000
+
+// What it prints
+
+/// The most annotations of a job.
+priv const MOST_NOTES: u64 = 100
+/// Every line costs the server a little more than its text.
+priv const LINE_COST: u64 = 32
+
+/// Writes lines of the runner itself.
+pub fn Job.say(mut j: Job, text: str) needs { Host } fails { Trouble } {
+    let out: Vec<str> = []
+    for line in text.split("\n") { out.push(shown(std.bytes.of_str(line), j.masks)) }
+    j.write(out)?
+}
+
+pub fn Job.complain(mut j: Job, text: str) needs { Host } fails { Trouble } {
+    j.annotate(Annotation { level: .Failure, message: text.clone() })
+    j.say("##[error]$text")?
+}
+pub fn Job.warn(mut j: Job, text: str) needs { Host } fails { Trouble } {
+    j.annotate(Annotation { level: .Warning, message: text.clone() })
+    j.say("##[warning]$text")?
+}
+
+priv fn Job.write(mut j: Job, lines: Vec<str>) needs { Host } fails { Trouble } {
+    if j.log_left == 0 { return }
+    let out: Vec<str> = []
+    for line in lines {
+        let cost = line.len() + LINE_COST
+        if cost > j.log_left {
+            j.log_left = 0
+            out.push("##[error]The log is full. The step goes on, but what it prints from here on is not kept.")
+            break
+        }
+        j.log_left -= cost
+        out.push(line.clone())
+    }
+    let first = j.spool.next()
+    if j.reports[j.now].first_line is .None { j.reports[j.now].first_line = .Some(first) }
+    j.reports[j.now].lines += out.len()
+    j.spool.add(time_ms(), j.reports[j.now].number, out)?
+}
+
+priv fn Job.annotate(mut j: Job, a: Annotation) {
+    if j.notes.len() >= MOST_NOTES { return }
+    let level = match a.level { .Notice => "notice", .Warning => "warning", .Failure => "failure" }
+    j.notes.push(Note {
+        step: j.reports[j.now].number, level, title: bs.system.shortened(j.masks.hide_text(a.title), 1000), message: bs.system.shortened(j.masks.hide_text(a.message), 4000),
+        path: bs.system.shortened(j.masks.hide_text(a.path), 1000), line: a.line,
+    })
+}
+
+/// Takes what a step printed. Commands in it are done and hidden, unless it is `quiet`: what the runner starts for
+/// itself gives no commands.
+pub fn Job.hear(mut j: Job, piece: [u8], quiet: bool) needs { Host } fails { Trouble } {
+    let lines = j.lines.take(piece, j.masks.longest())
+    j.hear_lines(lines, quiet)?
+}
+/// At the end of a step: a last line without an end.
+pub fn Job.hear_rest(mut j: Job, quiet: bool) needs { Host } fails { Trouble } {
+    if j.lines.rest() is .Some(line) { j.hear_lines([line], quiet)? }
+}
+
+priv fn Job.hear_lines(mut j: Job, lines: Vec<std.bytes.Bytes>, quiet: bool) needs { Host } fails { Trouble } {
+    let out: Vec<str> = []
+    for line in lines {
+        let raw = std.text.from_utf8_lossy(line)
+        let asked = if quiet { Asked.Nothing } else { j.reader.read(raw) }
+        match asked {
+            .Nothing => out.push(shown(line, j.masks)),
+            .Group { title } => out.push(one_line(j.masks, "##[group]$title")),
+            .EndGroup => out.push("##[endgroup]"),
+            .Annotate(a) => {
+                j.annotate(a)
+                let mark = match a.level { .Notice => "notice", .Warning => "warning", .Failure => "error" }
+                for (i, part) in numbered(a.message.split("\n")) { out.push(one_line(j.masks, if i == 0 { "##[$mark]$part" } else { part })) }
+            },
+            .Debug { text } => if j.is_debug { out.push(one_line(j.masks, "##[debug]$text")) },
+            .Mask { value } => j.masks.add(value),
+            .Refused { name } => out.push("##[warning]The command ::$name:: does nothing. ${instead_of(name)}"),
+            .Stop { .. } | .Ignored => (),
+        }
+    }
+    if !out.is_empty() { j.write(out)? }
+}
+
+priv fn numbered(all: Vec<str>) -> Vec<(u64, str)> { [(i, all[i].clone()) for i in 0..all.len()] }
+priv fn one_line(masks: Masks, text: str) -> str { shown(std.bytes.of_str(text.replace("\n", " ")), masks) }
+
+priv fn instead_of(command: str) -> str {
+    match command {
+        "set-output" => "Write name=value to the file in $$GITHUB_OUTPUT.",
+        "save-state" => "Write name=value to the file in $$GITHUB_STATE.",
+        "set-env" => "Write name=value to the file in $$GITHUB_ENV.",
+        _ => "Write the directory to the file in $$GITHUB_PATH.",
+    }
+}
+
+// Its steps, for people
+
+pub fn new_report(number: u64, name: str) -> Report {
+    Report { number, name: name.clone(), state: "waiting", result: .None, started_at: .None, finished_at: .None, first_line: .None, lines: 0 }
+}
+
+/// Writes down how the steps stand, for the server.
+pub fn Job.tell(mut j: Job, signs: Signs) needs { Host } fails { Trouble } {
+    let path = "${j.place}/steps.json"
+    let text = std.json.encode<Steps>(Steps { steps: j.reports.clone(), annotations: j.notes.clone() })
+    try {
+        std.sys.write_text("$path.new", text)?
+        std.sys.Fs.rename("$path.new", path)?
+    } catch { std.sys.IoError { path: at, kind } => fail trouble_of("The state of the job cannot be written", std.sys.IoError { path: at, kind }) }
+    let _ = signs.steps.fetch_add(1, .SeqCst)
+}
+
+pub fn Job.begin_step(mut j: Job, signs: Signs, place: u64) needs { Host } fails { Trouble } {
+    j.now = place
+    j.reports[place].state = "running"
+    j.reports[place].started_at = .Some(time_ms())
+    j.lines = Lines.new()
+    j.reader = Reader.new()
+    j.tell(signs)?
+}
+
+pub fn Job.end_step(mut j: Job, signs: Signs, place: u64, how: Conclusion) needs { Host } fails { Trouble } {
+    let r = j.reports[place].clone()
+    if r.started_at is .None { r.started_at = .Some(time_ms()) }
+    r.finished_at = .Some(time_ms())
+    r.state = "done"
+    r.result = .Some(how.text())
+    r.name = j.masks.hide_text(r.name)
+    j.reports[place] = r
+    j.tell(signs)?
+}
+
+// Whether it goes on
+
+/// Looks whether the job was cancelled or took too long. True if that is new.
+pub fn Job.look(mut j: Job, signs: Signs) -> bool {
+    if j.grace_ms is .Some(_) { return false }
+    let is_late = now_ms() >= j.until_ms
+    if signs.cancel.load(.SeqCst) == 0 && !is_late { return false }
+    if is_late && signs.cancel.load(.SeqCst) == 0 { j.reason = "too-long" }
+    j.grace_ms = .Some(now_ms() + GRACE_MS)
+    true
+}
+
+pub fn Job.is_cancelled(j: Job) -> bool { j.grace_ms is .Some(_) }
+
+/// Until when something may run that starts now.
+priv fn Job.last_moment(j: Job, signs: Signs) -> u64 {
+    // Nobody waits for the end of a job that the server does not want.
+    if signs.cancel.load(.SeqCst) == UNWANTED { return 0 }
+    j.grace_ms ?? j.until_ms
+}
+
+// Programs
+
+/// How to signal what runs.
+pub enum Target {
+    /// A program of the machine, such as podman itself.
+    Program,
+    /// A step in a container.
+    Inside { container: str },
+}
+
+@derive(Copy, Eq, Show)
+pub enum How { Ended { code: u32 }, TooLong, Cancelled }
+
+priv const PATIENCE_INT_MS: u64 = 7500
+priv const PATIENCE_TERM_MS: u64 = 2500
+priv const PATIENCE_KILL_MS: u64 = 10_000
+
+/// Runs a program, takes down what it prints, and ends it when its time is over or the job is cancelled: first
+/// SIGINT, then SIGTERM, then for good, with the pauses that GitHub documents.
+pub fn Job.run(mut j: Job, signs: Signs, p: Program, target: Target, limit_ms: Option<u64>, quiet: bool) -> How needs { Host } fails { Trouble } {
+    let _ = j.look(signs)
+    let was_cancelled = j.is_cancelled()
+    let until = std.u64.saturating_add(now_ms(), limit_ms ?? std.u64.MAX)
+    let r = start(p)?
+    let out = try j.attend(signs, mut r, target, until, was_cancelled, quiet)
+    Running.end(move r)
+    j.hear_rest(quiet)?
+    match out { .Ok(how) => how, .Err(e) => fail e }
+}
+
+priv fn Job.attend(mut j: Job, signs: Signs, mut r: Running, target: Target, until: u64, was_cancelled: bool, quiet: bool) -> How needs { Host } fails { Trouble } {
+    let piece = std.bytes.Bytes.new()
+    // The first line of the helper is its number: see helper.c.
+    let has_head = target is .Program
+    let pid = ""
+    let why: Option<How> = .None
+    let next_ms: u64 = 0
+    let signal: i32 = 0
+    while true {
+        let heard = r.hear(mut piece, 200)
+        if !has_head && !piece.is_empty() {
+            if piece.byte(0) != 1 { has_head = true } else {
+                let end = std.bytes.find_byte(piece, 0, piece.len(), '\n')
+                if end < piece.len() {
+                    // slice: between the first byte and a line end that was found.
+                    pid = std.text.from_utf8_lossy(piece.view_range(1, end))
+                    piece.consume(end + 1)
+                    has_head = true
+                }
+            }
+        }
+        if has_head && !piece.is_empty() {
+            j.hear(piece, quiet)?
+            piece.clear()
+        }
+        if heard is .Ended { code } {
+            if !piece.is_empty() { j.hear(piece, quiet)? }
+            return why ?? How.Ended { code }
+        }
+        let now = now_ms()
+        if why is .None {
+            let _ = j.look(signs)
+            let is_new = j.is_cancelled() && !was_cancelled
+            if is_new || now >= j.last_moment(signs) { why = .Some(How.Cancelled) } else if now >= until { why = .Some(How.TooLong) }
+            if why is .None { continue }
+            next_ms = now
+        }
+        if now < next_ms { continue }
+        signal = match signal { 0 => INTERRUPT, INTERRUPT => TERMINATE, TERMINATE => KILL, _ => 0 - 1 }
+        next_ms = now + match signal { INTERRUPT => PATIENCE_INT_MS, TERMINATE => PATIENCE_TERM_MS, _ => PATIENCE_KILL_MS }
+        if signal < 0 {
+            // It did not even end from that. What is left in the container ends with it.
+            return why ?? How.Cancelled
+        }
+        j.signal(r, target, pid, signal)
+    }
+    How.Cancelled
+}
+
+priv fn Job.signal(mut j: Job, r: Running, target: Target, pid: str, signal: i32) needs { Host } {
+    match target {
+        .Program => r.signal(signal),
+        .Inside { container } => {
+            // Without a number the program inside has not begun.
+            if pid == "" { return r.signal(signal) }
+            // If this fails, a stronger one comes in a moment.
+            let _ = try j.podman.ask(["exec", "--user=0", container.clone(), IN_HELPER, "kill", "$signal", pid.clone()], 10_000)
+        },
+    }
+}
+
+/// Something that the runner needs for a job: podman or git, whose messages go into the log.
+pub fn Job.must(mut j: Job, signs: Signs, doing: str, p: Program, limit_ms: u64) needs { Host } fails { Trouble } {
+    let one = Program { words: p.words.clone(), env: p.env.clone(), input: p.input.clone(), is_merged: true }
+    match j.run(signs, one, .Program, .Some(limit_ms), true)? {
+        .Ended { code } => if code != 0 { fail Trouble { what: "$doing failed. The lines above say why." } },
+        .TooLong => fail Trouble { what: "$doing took longer than ${limit_ms / 60_000} minutes." },
+        .Cancelled => fail Trouble { what: "$doing was cancelled." },
+    }
+}
+
+pub fn Given.copy_of(g: Given) -> Given {
+    Given {
+        id: g.id, token: g.token.clone(), name: g.name.clone(), key: g.key.clone(), labels: g.labels.clone(),
+        timeout_ms: g.timeout_ms, body: g.body.clone(), env: g.env.clone(), shell: g.shell.clone(),
+        directory: g.directory.clone(), contexts: g.contexts.clone(), secrets: g.secrets.clone(), unreadable: g.unreadable.clone(),
+        outputs: g.outputs.clone(), cache: g.cache.clone(), results_url: g.results_url.clone(),
+    }
+}
+
+pub fn Config.copy_of(c: Config) -> Config {
+    Config {
+        name: c.name.clone(), server: c.server.clone(), secret_file: c.secret_file.clone(), directory: c.directory.clone(),
+        ca_file: c.ca_file.clone(), slots: c.slots, labels: c.labels.clone(), bounds: c.bounds,
+        podman: c.podman.clone(), podman_root: c.podman_root.clone(), podman_runroot: c.podman_runroot.clone(),
+        cgroup_manager: c.cgroup_manager.clone(), images_size: c.images_size, git: c.git.clone(),
+        actions_url: c.actions_url.clone(), actions_size: c.actions_size, cache_size: c.cache_size, cache_repository_size: c.cache_repository_size,
+    }
+}
+pub fn Podman.copy_of(p: Podman) -> Podman { Podman { words: p.words.clone(), env: p.env.clone(), owner: p.owner.clone() } }

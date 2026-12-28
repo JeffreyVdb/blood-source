@@ -1,0 +1,47 @@
+namespace bs.cli
+
+@derive(cli.Command)
+pub enum RunnerArguments {
+    @cli.Command(help: r#"Ask the server for jobs, and do them
+
+It goes on until SIGTERM. Jobs that run then go on, and the next start finds them."#)
+    Run {},
+    @cli.Command(help: "Do one job. \"runner run\" starts this, and nobody types it")
+    Job {
+        @cli.Command(positional: true, value_name: "DIRECTORY", help: "The directory of the job")
+        directory: str,
+    },
+    @cli.Command(help: "Answer for the caches of one job. \"runner job\" starts this, and nobody types it")
+    Cache {
+        @cli.Command(positional: true, value_name: "DIRECTORY", help: "The directory of the job")
+        directory: str,
+    },
+}
+
+priv const RUNNER_FILE: str = "/etc/blood-source/runner.toml"
+
+priv fn runner(globals: Globals, a: RunnerArguments) -> Exit needs { Machine } fails { Problem } {
+    let path = globals.config ?? RUNNER_FILE
+    // The processes of jobs run elsewhere.
+    if !path.starts_with("/") { path = "${std.sys.Env.var("PWD") ?? ""}/$path" }
+    let text = std.sys.Fs.read_text(path) catch { _ => fail Problem { what: "The settings of the runner, $path, cannot be read.", next: "docs/RUNNERS.md has an example. Name another file with --config.", exit: .Misused } }
+    let c = bs.runner.read_config(text) catch {
+        e => fail Problem { what: if e.all.len() == 1 { "The settings of the runner have a mistake." } else { "The settings of the runner have ${e.all.len()} mistakes." }, details: e.all.clone(), next: "Correct $path. docs/RUNNERS.md explains every setting.", exit: .Misused },
+    }
+    let name = if c.name != "" { c.name.clone() } else { (std.sys.Fs.read_text("/proc/sys/kernel/hostname") ?? "runner").trim().clone() }
+    let done = match a {
+        .Run {} => try bs.runner.serve(c, name, path),
+        .Job { directory } => try bs.runner.do_job(c, path, name, directory, input_of_this()?),
+        .Cache { directory } => try bs.runner.serve_cache(c, directory, input_of_this()?),
+    }
+    if done is .Err(e) { fail Problem { what: e.what.clone(), next: "docs/RUNNERS.md explains how a runner is set up." } }
+    .Fine
+}
+
+/// What the process above gives to this one.
+priv fn input_of_this() -> str needs { std.sys.Stdio } fails { Problem } {
+    let bytes = std.sys.Stdio.read_all_bytes(2 * bs.runner.MOST_GIVEN) catch {
+        _ => fail Problem { what: "The input could not be read.", next: "This command is for the runner itself.", exit: .Misused },
+    }
+    std.text.from_utf8_lossy(bytes.view_of())
+}

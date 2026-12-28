@@ -1,0 +1,190 @@
+/// The configuration of a runner: one TOML file. docs/RUNNERS.md explains it.
+namespace bs.runner
+
+/// What one job may use.
+@derive(Copy, Eq, Show)
+pub struct Bounds {
+    /// Bytes.
+    pub memory: u64 = 4_294_967_296,
+    /// Thousandths of a processor.
+    pub processors: u64 = 2000,
+    pub processes: u64 = 2048,
+    pub minutes: u64 = 360,
+    /// Bytes of output.
+    pub log: u64 = 268_435_456,
+    /// Whether the runner refuses to work on a machine that cannot hold jobs to memory, processors and processes.
+    pub is_enforced: bool = true,
+}
+
+pub struct Config {
+    /// What this machine is called in logs. The name of the machine if it does not say.
+    pub name: str = "",
+    /// Such as `https://git.example.com`.
+    pub server: str,
+    pub secret_file: str,
+    /// Where jobs, actions and caches are.
+    pub directory: str,
+    pub ca_file: Option<str> = .None,
+    pub slots: u64 = 1,
+    /// Each label with the full name of its image.
+    pub labels: Vec<(str, str)>,
+    pub bounds: Bounds = Bounds {},
+    pub podman: str = "/usr/bin/podman",
+    /// Its own storage, if it is not the usual one of the account.
+    pub podman_root: str = "",
+    pub podman_runroot: str = "",
+    pub cgroup_manager: str = "",
+    /// Bytes that images may take before those that nobody used for the longest time go.
+    pub images_size: u64 = 42_949_672_960,
+    pub git: str = "/usr/bin/git",
+    /// Where `owner/name@ref` is.
+    pub actions_url: str = "https://github.com",
+    /// Bytes: all actions, all caches, and those of one repository.
+    pub actions_size: u64 = 5_368_709_120,
+    pub cache_size: u64 = 10_737_418_240,
+    pub cache_repository_size: u64 = 5_368_709_120,
+}
+
+/// The image of the usual labels: Debian with Node.js, Git, Python and a compiler.
+pub const USUAL_IMAGE: str = "docker.io/library/node:24-bookworm"
+pub const USUAL_LABELS: [str; 3] = ["ubuntu-latest", "ubuntu-24.04", "docker"]
+
+/// Reads the text of the file. Answers every mistake in it.
+pub fn read_config(text: str) -> Config fails { Mistakes } {
+    let doc = toml.parse_bytes(std.bytes.of_str(text)) catch { e => fail Mistakes { all: ["The file is not valid TOML: $e"] } }
+    let wrong: Vec<str> = []
+    let c = Config { server: "", secret_file: "", directory: "/var/lib/blood-source-runner", labels: [] }
+    let b = Bounds {}
+    let has_labels = false
+    let .Table(entries) = doc else { fail Mistakes { all: ["The file is not a table."] } }
+    for e in entries {
+        match e.key {
+            "server" => take_text(e.key, e.value, mut c.server, mut wrong),
+            "name" => take_text(e.key, e.value, mut c.name, mut wrong),
+            "secret_file" => take_text(e.key, e.value, mut c.secret_file, mut wrong),
+            "directory" => take_text(e.key, e.value, mut c.directory, mut wrong),
+            "ca_file" => {
+                let path = ""
+                take_text(e.key, e.value, mut path, mut wrong)
+                c.ca_file = .Some(path)
+            },
+            "slots" => take_number(e.key, e.value, 1, 64, mut c.slots, mut wrong),
+            "labels" => {
+                has_labels = true
+                for l in members(e.key, e.value, mut wrong) {
+                    let image = ""
+                    take_text("labels.${l.key}", l.value, mut image, mut wrong)
+                    if !is_label(l.key) { wrong.push("${bs.system.quoted(l.key)} is no label. Use letters, digits, and . _ - in between.") }
+                    match try image_name(image) {
+                        .Ok(name) => c.labels.push((std.text.ascii_lower_str(l.key), name)),
+                        .Err(why) => wrong.push("labels.${l.key}: ${why.what}"),
+                    }
+                }
+            },
+            "limits" => for l in members(e.key, e.value, mut wrong) {
+                let key = "limits.${l.key}"
+                match l.key {
+                    "memory" => take_size(key, l.value, mut b.memory, mut wrong),
+                    "log" => take_size(key, l.value, mut b.log, mut wrong),
+                    "processors" => {
+                        let n = match l.value { .Int(n) => "$n", .Float(f) => "$f", _ => "" }
+                        if read_thousandths(n) is .Some(t) { b.processors = t } else { wrong.push("$key has to be a number, such as 2 or 1.5.") }
+                    },
+                    "processes" => take_number(key, l.value, 16, 4_194_304, mut b.processes, mut wrong),
+                    "minutes" => take_number(key, l.value, 1, 43_200, mut b.minutes, mut wrong),
+                    "enforce" => if l.value is .Bool(yes) { b.is_enforced = yes } else { wrong.push("$key has to be true or false.") },
+                    _ => wrong.push("There is no setting $key."),
+                }
+            },
+            "podman" => for l in members(e.key, e.value, mut wrong) {
+                let key = "podman.${l.key}"
+                match l.key {
+                    "program" => take_text(key, l.value, mut c.podman, mut wrong),
+                    "root" => take_text(key, l.value, mut c.podman_root, mut wrong),
+                    "runroot" => take_text(key, l.value, mut c.podman_runroot, mut wrong),
+                    "cgroup_manager" => take_text(key, l.value, mut c.cgroup_manager, mut wrong),
+                    "images_size" => take_size(key, l.value, mut c.images_size, mut wrong),
+                    _ => wrong.push("There is no setting $key."),
+                }
+            },
+            "actions" => for l in members(e.key, e.value, mut wrong) {
+                let key = "actions.${l.key}"
+                match l.key {
+                    "default_url" => take_text(key, l.value, mut c.actions_url, mut wrong),
+                    "git" => take_text(key, l.value, mut c.git, mut wrong),
+                    "size" => take_size(key, l.value, mut c.actions_size, mut wrong),
+                    _ => wrong.push("There is no setting $key."),
+                }
+            },
+            "caches" => for l in members(e.key, e.value, mut wrong) {
+                let key = "caches.${l.key}"
+                match l.key {
+                    "size" => take_size(key, l.value, mut c.cache_size, mut wrong),
+                    "repository_size" => take_size(key, l.value, mut c.cache_repository_size, mut wrong),
+                    _ => wrong.push("There is no setting $key."),
+                }
+            },
+            _ => wrong.push("There is no setting ${e.key}."),
+        }
+    }
+    if !has_labels { for label in USUAL_LABELS { c.labels.push((label.clone(), USUAL_IMAGE)) } }
+    if has_labels && c.labels.is_empty() && wrong.is_empty() { wrong.push("Under [labels] there has to be at least one, or no job fits this runner.") }
+    if c.server == "" { wrong.push("\"server\" is missing: the address of the server, such as https://git.example.com.") }
+    else if bs.cli.read_site(c.server) is .None { wrong.push("server: ${bs.system.quoted(c.server)} is no address such as https://git.example.com.") }
+    if bs.cli.read_site(c.actions_url) is .None { wrong.push("actions.default_url: ${bs.system.quoted(c.actions_url)} is no address such as https://github.com.") }
+    if c.secret_file == "" { wrong.push("\"secret_file\" is missing: the file with the secret of this runner.") }
+    if c.cgroup_manager != "" && c.cgroup_manager != "systemd" && c.cgroup_manager != "cgroupfs" { wrong.push("podman.cgroup_manager is systemd or cgroupfs.") }
+    for (key, path) in [("directory", c.directory.clone()), ("podman.program", c.podman.clone()), ("actions.git", c.git.clone())] {
+        if !is_plain_path(path) { wrong.push("$key has to be a whole path without blanks, colons and commas.") }
+    }
+    for (key, path) in [("podman.root", c.podman_root.clone()), ("podman.runroot", c.podman_runroot.clone())] {
+        if path != "" && !is_plain_path(path) { wrong.push("$key has to be a whole path without blanks, colons and commas.") }
+    }
+    if !wrong.is_empty() { fail Mistakes { all: wrong } }
+    c.bounds = b
+    c
+}
+
+pub struct Mistakes { pub all: Vec<str> }
+
+/// Podman splits what it mounts at colons and commas.
+priv fn is_plain_path(path: str) -> bool {
+    for i in 0..path.len() {
+        let b = path.byte(i)
+        if b <= ' ' || b == ':' || b == ',' || b == 0x7f || b == '"' || b == '\\' { return false }
+    }
+    path.starts_with("/") && path != "/"
+}
+
+pub fn is_label(text: str) -> bool {
+    if text == "" || text.len() > 64 { return false }
+    only(text, "._-") && std.text.is_ascii_alnum(text.byte(0))
+}
+
+priv fn members(key: str, v: toml.Value, mut wrong: Vec<str>) -> Vec<toml.Entry> {
+    if v is .Table(entries) { return entries.clone() }
+    wrong.push("[$key] has to be a table.")
+    []
+}
+
+priv fn take_text(key: str, v: toml.Value, mut to: str, mut wrong: Vec<str>) {
+    if v is .Str(text) && text != "" { to = text.clone() } else { wrong.push("$key has to be a text in quotes that is not empty.") }
+}
+
+priv fn take_number(key: str, v: toml.Value, least: i64, most: i64, mut to: u64, mut wrong: Vec<str>) {
+    if v is .Int(n) && n >= least && n <= most { to = n.to_u64() } else { wrong.push("$key has to be a whole number from $least to $most.") }
+}
+
+priv fn take_size(key: str, v: toml.Value, mut to: u64, mut wrong: Vec<str>) {
+    let found = if v is .Str(text) { read_size(text) } else { Option<u64>.None }
+    if found is .Some(n) { to = n } else { wrong.push("$key has to be a size in quotes, such as \"512m\" or \"4g\".") }
+}
+
+/// The image for the first of the labels that this runner has.
+pub fn Config.image_for(c: Config, labels: Vec<str>) -> Option<str> {
+    for wanted in labels {
+        let low = std.text.ascii_lower_str(wanted)
+        for (label, image) in c.labels { if label == low { return .Some(image.clone()) } }
+    }
+    .None
+}

@@ -5,7 +5,7 @@
 namespace bs.testing.programs
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, copenssl.Sys, csqlite.Sys, bs.link.Users } {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, copenssl.Sys, csqlite.Sys, bs.runner.Sys, bs.link.Users } {
         let args = std.os.args()
         let path = if std.sys.Env.arg0_bytes() is .Some(name) { std.text.from_utf8_lossy(name) } else { "" }
         let parts = path.split("/")

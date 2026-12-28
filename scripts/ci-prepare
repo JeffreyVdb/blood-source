@@ -20,7 +20,8 @@ if ! have lld && have lld-18; then
 fi
 
 packages=()
-for package in binutils clang curl git libclang-rt-18-dev lld openssh-client openssh-server podman python3 xz-utils; do
+# Podman names the programs for its networks only as recommended.
+for package in aardvark-dns binutils clang curl git iproute2 iptables libclang-rt-18-dev lld netavark openssh-client openssh-server passt podman python3 slirp4netns uidmap xz-utils; do
     case $package in
         clang) if have clang; then continue; fi ;;
         lld) if have ld.lld; then continue; fi ;;

@@ -117,6 +117,12 @@ Nobody types these commands. sshd runs them, as docs/SSH.md sets it up."#)
 
 Nobody types this command. Git runs it while the server handles a push."#)
     Hook(HookArguments),
+    @cli.Command(help: r#"Do the jobs of Actions on this machine
+
+It asks a server for jobs and runs them in containers with Podman. docs/RUNNERS.md
+says how to set it up. Its settings are in a file of their own: --config, or
+/etc/blood-source/runner.toml."#)
+    Runner(RunnerArguments),
     @cli.Command(help: "Show the version")
     Version(VersionArguments),
     @cli.Command(help: "Print the licences of the software and fonts in this program")
@@ -130,7 +136,7 @@ pub bundle Machine = {
     std.Log, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random,
     std.sys.Signals, std.sys.Stdio, std.os.Libc, std.tasks.Tasks, copenssl.Sys, csqlite.Sys, httpd.Io, httpd.Sys,
     bs.assets.Packed, bs.ops.Disk, bs.link.Users, std.sys.Unix, bs.vcs.Sys, bs.system.Memory, bs.tasks.More,
-    bs.hooks.Pace,
+    bs.hooks.Pace, bs.runner.Sys,
 }
 
 priv fn dispatch(globals: Globals, command: Command) -> Exit needs { Machine } fails { Problem } {
@@ -149,6 +155,7 @@ priv fn dispatch(globals: Globals, command: Command) -> Exit needs { Machine } f
         .Waiting(a) => waiting(a)?,
         .Ssh(a) => ssh(a)?,
         .Hook(a) => hook(a)?,
+        .Runner(a) => runner(globals, a)?,
         .Version(a) => version(a)?,
         .Licences(_) => licences()?,
         .Help(a) => help(a)?,
