@@ -488,7 +488,10 @@ def test_commands(world):
     world.start()
     wait(lambda: world.task("test.never")[0] == "failed")
     listed = world.command("tasks", "list", "--json")
-    assert {s["kind"]: s["rule"] for s in listed["schedules"]} == {"actions.deadlines": "@every 1m", "attachments": "@every 1h", "cleanup": "@every 1h", "large-files": "@every 24h", "merge.sweep": "@every 5m", "pack-all": None, "test.hourly": "@every 1h", "test.nightly": "30 2 * * *"}, listed
+    assert {s["kind"]: s["rule"] for s in listed["schedules"]} == {
+        "actions.deadlines": "@every 1m", "attachments": "@every 1h", "cleanup": "@every 1h", "large-files": "@every 24h",
+        "merge.sweep": "@every 5m", "mirror.sweep": "@every 5m", "pack-all": None, "test.hourly": "@every 1h", "test.nightly": "30 2 * * *",
+    }, listed
     assert [(t["kind"], t["state"], t["last_error"]) for t in listed["tasks"]] == [("test.never", "failed", "It never works.")]
     number = listed["tasks"][0]["id"]
     assert "It never works." in world.command("tasks", "list", "--failed") and "tasks run" in world.command("tasks", "show", number)
@@ -520,7 +523,7 @@ def test_the_release(world):
     world.program = BINARY
     world.start()
     wait(lambda: world.query("SELECT runs FROM schedules WHERE kind = 'cleanup'") == [(1,)])
-    assert [s["kind"] for s in world.command("tasks", "list", "--json")["schedules"]] == ["actions.deadlines", "attachments", "cleanup", "large-files", "merge.sweep", "pack-all"]
+    assert [s["kind"] for s in world.command("tasks", "list", "--json")["schedules"]] == ["actions.deadlines", "attachments", "cleanup", "large-files", "merge.sweep", "mirror.sweep", "pack-all"]
     assert world.command("doctor", "--json")["ok"]
     assert world.stop()[0] == 0
 
