@@ -222,7 +222,8 @@ priv fn search(mut call: httpd.Call, owner: bs.logs.Owner, w: Wanted) needs { bs
             if out.len() >= most { break }
             next = n.number + 1
             let text = bs.logs.plain(n.line.text)
-            if (if folds { std.text.ascii_lower_str(text) } else { text }).contains(find) { out.push(OneLine { number: n.number, time: n.line.at, step: n.line.step, text: bs.logs.coloured(n.line.text) }) }
+            let is_found = (if folds { std.text.ascii_lower_str(text) } else { text }).contains(find)
+            if is_found { out.push(OneLine { number: n.number, time: n.line.at, step: n.line.step, text: bs.logs.coloured(n.line.text) }) }
         }
         if out.len() >= most { is_end = is_end && next >= piece.next; break }
         looked += std.num.max(piece.lines.len(), 1)

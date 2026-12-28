@@ -152,7 +152,7 @@ priv fn runs(mut call: httpd.Call, move s: bs.web.page.Shown) needs { bs.web.Ser
 @derive(std.Json)
 pub struct ScheduleLine {
     pub rule: str, pub zone: str,
-    /// Null while it is paused.
+    /// Null while it is paused, or the workflow is off.
     pub next_at: Option<str>, pub last_at: Option<str>,
 }
 
@@ -175,7 +175,10 @@ pub fn flow_lines(who: bs.access.Subject, repository: i64) -> Vec<FlowLine> need
     let out: Vec<FlowLine> = []
     for f in bs.web.from_work(try bs.actions.Actions.workflows(who, repository))? {
         let own = [
-            ScheduleLine { rule: t.rule.clone(), zone: t.zone.clone(), next_at: bs.web.time_or_none(t.next_at), last_at: bs.web.time_or_none(t.last_at) }
+            ScheduleLine {
+                rule: t.rule.clone(), zone: if t.zone == "" { "UTC" } else { t.zone.clone() }, next_at: if f.is_on && f.gone_at is .None { bs.web.time_or_none(t.next_at) } else { .None },
+                last_at: bs.web.time_or_none(t.last_at),
+            }
             for t in schedules if t.workflow_id == f.id
         ]
         let is_gone = f.gone_at is .Some(_)

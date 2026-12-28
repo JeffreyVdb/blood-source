@@ -107,7 +107,8 @@ priv fn run_numbered(repository: i64, number: i64) -> Run needs { sql.Db } fails
 }
 
 priv fn jobs_shown(which: sql.Query) -> Vec<JobShown> needs { sql.Db } fails { bs.work.Failure } {
-    bs.work.all<JobShown>(sql"SELECT j.id, j.place, j.attempt, j.name, j.needs, j.labels, j.state, j.result, j.is_forgiven, j.reason, j.runner_id, (SELECT m.name FROM runners m WHERE m.id = j.runner_id) AS runner, j.cancel_at IS NOT NULL AS is_cancelled,
+    bs.work.all<JobShown>(sql"SELECT j.id, j.place, j.attempt, j.name, j.needs, j.labels, j.state, j.result, j.is_forgiven, j.reason, j.runner_id,
+            (SELECT m.name FROM runners m WHERE m.id = j.runner_id) AS runner, j.cancel_at IS NOT NULL AS is_cancelled,
         j.calls IS NOT NULL AS is_call, j.parent, COALESCE(j.same_as, j.id) AS log_of, j.key, COALESCE(o.log_lines, j.log_lines) AS log_lines, COALESCE(o.log_gone_at, j.log_gone_at) AS log_gone_at,
         j.ready_at, j.started_at, j.finished_at FROM jobs j LEFT JOIN jobs o ON o.id = j.same_as WHERE $which ORDER BY j.place")?
 }

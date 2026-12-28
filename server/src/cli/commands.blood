@@ -29,6 +29,7 @@ Work with issues and merge requests, from any machine:
   export BLOOD_SOURCE_URL=https://git.example.com BLOOD_SOURCE_TOKEN=...
   blood-source waiting              shows what waits for you
   blood-source mr show 7            says what keeps !7 from being merged
+  blood-source run show 12          says how run 12 went, and what failed
 
 Exit codes: 0 fine, 1 failed, 2 used wrongly, 3 done, but with problems found.
 When a server is asked, also: 4 not there, 5 not allowed, 6 not possible at the
@@ -114,6 +115,14 @@ The server is found as for "issue"."#)
 
 Like "secret", for values that are no secret: whoever sees the settings reads them."#)
     Variable(VariableArguments),
+    @cli.Command(help: r#"See what Actions do on a server, and start, stop and approve runs
+
+The number of a run is the one in its address. The server is found as for "issue"."#)
+    Run(RunArguments),
+    @cli.Command(help: r#"List the workflows of a repository, and switch them on and off
+
+The server is found as for "issue"."#)
+    Workflow(WorkflowArguments),
     @cli.Command(help: r#"Show what waits for you on a server
 
 Issues and merge requests assigned to you, reviews that others want from you, and
@@ -164,6 +173,8 @@ priv fn dispatch(globals: Globals, command: Command) -> Exit needs { Machine } f
         .Mr(a) => merge_request(a)?,
         .Secret(a) => secret_command(a)?,
         .Variable(a) => variable_command(a)?,
+        .Run(a) => run_command(a)?,
+        .Workflow(a) => workflow_command(a)?,
         .Waiting(a) => waiting(a)?,
         .Ssh(a) => ssh(a)?,
         .Hook(a) => hook(a)?,

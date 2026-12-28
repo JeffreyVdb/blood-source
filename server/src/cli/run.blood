@@ -1,0 +1,370 @@
+/// `blood-source run` and `blood-source workflow`: what Actions do on a server, for people and agents.
+namespace bs.cli
+
+@derive(cli.Command)
+pub enum RunArguments {
+    @cli.Command(help: "List runs, the newest first")
+    List(RunListArguments),
+    @cli.Command(help: r#"Show a run: its jobs, why they wait, and how those that failed ended
+
+The end of the log of a step that failed is in the answer. "run log" has the rest."#)
+    Show(RunNumberArguments),
+    @cli.Command(help: "Print the log of a job")
+    Log(RunLogArguments),
+    @cli.Command(help: r#"Run a workflow now
+
+Only one with "workflow_dispatch" below "on" can be started by hand."#)
+    Start(RunStartArguments),
+    @cli.Command(help: "Run a run again: all of it, what failed, or one job")
+    Again(RunAgainArguments),
+    @cli.Command(help: "Stop a run, or one of its jobs")
+    Cancel(RunJobArguments),
+    @cli.Command(help: r#"Let a run from outside begin
+
+Look at what it changes first: it does what its files say. --commit is the one
+you looked at, and the server refuses if it is another one."#)
+    Approve(RunApproveArguments),
+    @cli.Command(help: "Delete a run with its logs and artifacts")
+    Delete(RunNumberArguments),
+}
+
+@derive(cli.Command)
+pub enum WorkflowArguments {
+    @cli.Command(help: "List workflows, with their schedules")
+    List(WorkflowListArguments),
+    @cli.Command(help: "Switch a workflow on")
+    On(WorkflowNameArguments),
+    @cli.Command(help: "Switch a workflow off. What runs already goes on")
+    Off(WorkflowNameArguments),
+}
+
+@derive(cli.Command)
+pub struct RunListArguments {
+    @cli.Command(value_name: "STATE", help: "blocked, waiting, running, success, failure, cancelled or skipped")
+    pub state: Option<str>,
+    @cli.Command(value_name: "FILE", help: "Only of this workflow, such as test.yml")
+    pub workflow: Option<str>,
+    @cli.Command(value_name: "NAME", help: "Only on this branch")
+    pub branch: Option<str>,
+    @cli.Command(value_name: "NAME", help: "Only for this event, such as push")
+    pub event: Option<str>,
+    @cli.Command(value_name: "NAME", help: "Only caused by this account")
+    pub by: Option<str>,
+    @cli.Command(value_name: "N", help: "How many at once, up to 50 [default: 30]")
+    pub limit: Option<i64>,
+    @cli.Command(value_name: "N", help: "Which page [default: 1]")
+    pub page: Option<i64>,
+    pub output: Output,
+    pub far: Far,
+}
+
+@derive(cli.Command)
+pub struct RunNumberArguments {
+    @cli.Command(positional: true, value_name: "NUMBER", help: "The number of the run")
+    pub number: str,
+    pub output: Output,
+    pub far: Far,
+}
+
+@derive(cli.Command)
+pub struct RunJobArguments {
+    @cli.Command(positional: true, value_name: "NUMBER", help: "The number of the run")
+    pub number: str,
+    @cli.Command(value_name: "N", help: "Only this job, with its number from \"run show\"")
+    pub job: Option<i64>,
+    pub output: Output,
+    pub far: Far,
+}
+
+@derive(cli.Command)
+pub struct RunAgainArguments {
+    @cli.Command(positional: true, value_name: "NUMBER", help: "The number of the run")
+    pub number: str,
+    @cli.Command(help: "Only the jobs that failed, and those that need them")
+    pub failed: bool,
+    @cli.Command(value_name: "N", help: "Only this job and those that need it, with its number from \"run show\"")
+    pub job: Option<i64>,
+    pub output: Output,
+    pub far: Far,
+}
+
+@derive(cli.Command)
+pub struct RunLogArguments {
+    @cli.Command(positional: true, value_name: "NUMBER", help: "The number of the run")
+    pub number: str,
+    @cli.Command(positional: true, value_name: "JOB", help: "The number of the job, from \"run show\"")
+    pub job: i64,
+    @cli.Command(value_name: "N", help: "Only this step")
+    pub step: Option<i64>,
+    @cli.Command(value_name: "N", help: "Only the last N lines")
+    pub tail: Option<i64>,
+    @cli.Command(value_name: "WORDS", help: "Only lines with these words, in any case")
+    pub search: Option<str>,
+    pub far: Far,
+}
+
+@derive(cli.Command)
+pub struct RunStartArguments {
+    @cli.Command(positional: true, value_name: "FILE", help: "The file of the workflow, such as deploy.yml")
+    pub workflow: str,
+    @cli.Command(value_name: "NAME", help: "The branch or tag to run it on [default: the default branch]")
+    pub ref: Option<str>,
+    @cli.Command(value_name: "NAME=VALUE", help: "What the workflow asks for. Can be there several times")
+    pub input: Vec<str>,
+    pub output: Output,
+    pub far: Far,
+}
+
+@derive(cli.Command)
+pub struct RunApproveArguments {
+    @cli.Command(positional: true, value_name: "NUMBER", help: "The number of the run")
+    pub number: str,
+    @cli.Command(value_name: "COMMIT", help: "The commit that you looked at, in full")
+    pub commit: str,
+    @cli.Command(help: "Approve everything of this person from now on")
+    pub trust: bool,
+    pub output: Output,
+    pub far: Far,
+}
+
+@derive(cli.Command)
+pub struct WorkflowListArguments {
+    pub output: Output,
+    pub far: Far,
+}
+
+@derive(cli.Command)
+pub struct WorkflowNameArguments {
+    @cli.Command(positional: true, value_name: "FILE", help: "Its file, such as test.yml")
+    pub name: str,
+    pub output: Output,
+    pub far: Far,
+}
+
+// What the server answers
+
+@derive(std.Json)
+priv struct SeenStep { number: i64, name: str, first_line: i64, log: str }
+@derive(std.Json)
+priv struct SeenJob { id: i64, place: i64, name: str, url: str, state: str, reason: Option<str>, waits: Option<str>, failed_step: Option<SeenStep> }
+@derive(std.Json)
+priv struct SeenRemark { job: str, level: str, message: str, path: Option<str>, line: Option<i64> }
+@derive(std.Json)
+priv struct SeenRun {
+    repository: str, number: i64, id: i64, url: str, title: str, workflow: str, event: str, branch: Option<str>, commit: str, merge_request: Option<i64>, by: Option<str>,
+    attempt: i64, state: str, mistake: Option<str>, waits: Option<str>, created_at: str, started_at: Option<str>, finished_at: Option<str>,
+    jobs: Vec<SeenJob>, annotations: Vec<SeenRemark>, summary: str, artifacts: Vec<str>, cut: Vec<str>,
+}
+
+priv fn run_words(r: SeenRun) -> str {
+    let place = if r.merge_request is .Some(n) { "!$n" } else { r.branch ?? "" }
+    let out = "${r.repository} run ${r.number}: ${r.title}\n${r.state}${if r.attempt > 1 { ", attempt ${r.attempt}" } else { "" }}, ${r.workflow} for ${r.event}${if place != "" { " on $place" } else { "" }}, by ${by(r.by)}"
+    out.push("\nCommit: ${r.commit}\n${r.url}")
+    if r.mistake is .Some(m) { out.push("\n\n$m") }
+    if r.waits is .Some(w) { out.push("\n\n$w") }
+    if !r.jobs.is_empty() {
+        out.push("\n\nJobs:\n${columns([["  ${j.place}", j.state.clone(), j.name.clone(), (j.waits ?? j.reason ?? "").clone()] for j in r.jobs])}")
+    }
+    for j in r.jobs {
+        let .Some(s) = j.failed_step else { continue }
+        out.push("\n\n${j.name}, step ${s.number} (${s.name}) failed${if s.log == "" { "." } else { ". Its log ends with line ${s.first_line + 1} and after:\n${indented(s.log)}" }}")
+    }
+    if !r.annotations.is_empty() { out.push("\n\nAnnotations:") }
+    for a in r.annotations {
+        let at = if a.path is .Some(p) { "$p${if a.line is .Some(n) { ":$n" } else { "" }}: " } else { "" }
+        out.push("\n  ${a.level}, ${a.job}: $at${a.message.replace("\n", "\n    ")}")
+    }
+    if r.summary.trim() != "" { out.push("\n\nSummary:\n${indented(r.summary)}") }
+    out.push(if r.artifacts.is_empty() { "" } else { "\n${listed("Artifacts", r.artifacts)}" })
+    if !r.cut.is_empty() { out.push("\n\nNot everything is here:\n${std.text.join(["  $c" for c in r.cut], "\n")}") }
+    out
+}
+
+@derive(std.Json)
+priv struct SentPerson { login: str }
+@derive(std.Json)
+priv struct SentRun {
+    run_number: i64, display_title: str, path: str, event: str, status: str, conclusion: Option<str>, need_approval: bool, head_branch: str, head_sha: str,
+    actor: Option<SentPerson>, created_at: str, html_url: str,
+}
+@derive(std.Json)
+priv struct SentRuns { total_count: i64, workflow_runs: Vec<SentRun> }
+
+@derive(std.Json)
+priv struct RunLine { number: i64, state: str, title: str, workflow: str, event: str, branch: str, commit: str, by: Option<str>, created_at: str, url: str }
+@derive(std.Json)
+priv struct RunLines { total: i64, page: i64, items: Vec<RunLine> }
+
+impl Answer for RunLines {
+    fn words(a: Self) -> str {
+        if a.items.is_empty() { return if a.total == 0 { "There are no such runs." } else { "Page ${a.page} is empty. There are ${a.total}." } }
+        "${columns([["${r.number}", r.state.clone(), cut_title(r.title), file_name(r.workflow), r.event.clone(), r.branch.clone(), by(r.by)] for r in a.items])}${more_there(a.items.len(), a.total, a.page)}"
+    }
+}
+
+/// `test.yml` of `.forgejo/workflows/test.yml`.
+priv fn file_name(path: str) -> str { if (try std.text.rfind(path, "/")).ok() is .Some(i) { path[i + 1..path.len()].clone() } else { path.clone() } }
+
+@derive(std.Json)
+priv struct SeenSchedule { rule: str, zone: str, next_at: Option<str>, last_at: Option<str> }
+@derive(std.Json)
+priv struct SeenFlow { path: str, name: str, mistake: str, on: bool, gone: bool, by_hand: bool, schedules: Vec<SeenSchedule> }
+@derive(std.Json)
+priv struct FlowLines { items: Vec<SeenFlow> }
+
+impl Answer for FlowLines {
+    fn words(a: Self) -> str {
+        if a.items.is_empty() { return "There are no workflows in the default branch." }
+        let rows: Vec<Vec<str>> = []
+        for f in a.items {
+            let notes: Vec<str> = []
+            if f.by_hand { notes.push("can be started") }
+            for s in f.schedules { notes.push("${s.rule} (${s.zone})${if s.next_at is .Some(at) { ", next $at" } else { ", paused" }}") }
+            if f.mistake != "" { notes.push(f.mistake.replace("\n", " ")) }
+            rows.push([if f.gone { "deleted" } else if f.on { "on" } else { "off" }, file_name(f.path), f.name.clone(), std.text.join(notes, "; ")])
+        }
+        columns(rows)
+    }
+}
+
+/// What was done with a run or a workflow.
+@derive(std.Json)
+priv struct RunChanged { repository: str, number: i64, done: str, url: str }
+
+impl Answer for RunChanged {
+    fn words(a: Self) -> str { "Run ${a.number} ${a.done}. ${a.url}" }
+}
+
+@derive(std.Json)
+priv struct FlowChanged { repository: str, workflow: str, on: bool }
+
+impl Answer for FlowChanged {
+    fn words(a: Self) -> str { "${a.workflow} in ${a.repository} is ${if a.on { "on" } else { "off" }}." }
+}
+
+@derive(std.Json)
+priv struct StartMade { run_number: i64 }
+@derive(std.Json)
+priv struct ApprovalSent { commit: str, trust: bool }
+
+priv fn run_brief(d: Desk, number: i64) -> str needs { Machine } fails { Problem } { d.forge.ask(.Get, "$OUR_API${d.path()}/actions/runs/$number/brief", "")?.body }
+
+/// The id of a run for the API, which has other numbers than people see.
+priv fn run_id(d: Desk, number: i64) -> i64 needs { Machine } fails { Problem } { understood<SeenRun>(run_brief(d, number)?)?.id }
+
+priv fn job_id(d: Desk, number: i64, place: i64) -> i64 needs { Machine } fails { Problem } {
+    let r = understood<SeenRun>(run_brief(d, number)?)?
+    for j in r.jobs { if j.place == place { return j.id } }
+    fail Problem { what: "\"run show $number\" has no job $place.", next: "Take the number before the name of the job there.", exit: .NotThere }
+}
+
+priv fn told_run(d: Desk, number: i64, done: str, output: Output) -> Exit needs { Machine } fails { Problem } {
+    answer(RunChanged { repository: "${d.owner}/${d.name}", number, done: done.clone(), url: "${d.forge.site.text()}/${d.owner}/${d.name}/actions/runs/$number" }, output)?
+    .Fine
+}
+
+/// `NAME=VALUE`, where the value may have more of the sign, as one JSON object.
+priv fn read_inputs(words: Vec<str>) -> str fails { Problem } {
+    let out: Vec<str> = []
+    for w in words {
+        let i = w.find("=") ?? fail Problem { what: "${bs.system.quoted(w)} is no NAME=VALUE.", next: "Write it like --input target=staging.", exit: .Misused }
+        if i == 0 { fail Problem { what: "${bs.system.quoted(w)} has no name before the \"=\".", next: "Write it like --input target=staging.", exit: .Misused } }
+        // slice: "=" is one byte, and it was found at i.
+        out.push("${std.json.encode(w[0..i].clone())}:${std.json.encode(w[i + 1..w.len()].clone())}")
+    }
+    "{${std.text.join(out, ",")}}"
+}
+
+priv fn run_command(a: RunArguments) -> Exit needs { Machine } fails { Problem } {
+    match a {
+        .List(l) => {
+            let query: str = "${part_of_query("status", l.state)}${part_of_query("workflow_id", l.workflow)}"
+            query.push("${part_of_query("branch", l.branch)}${part_of_query("event", l.event)}${part_of_query("actor", l.by)}")
+            let d = reach_repository(l.far)?
+            let found = understood<SentRuns>(d.forge.ask(.Get, "/api/v1${d.path()}/actions/runs?${paging(.Some(l.limit ?? 30), l.page)?}$query", "")?.body)?
+            let items = [RunLine {
+                number: r.run_number, state: if r.need_approval { "blocked" } else { (r.conclusion ?? r.status).clone() }, title: safe(r.display_title),
+                workflow: safe(r.path), event: safe(r.event), branch: safe(r.head_branch),
+                commit: safe(r.head_sha), by: if r.actor is .Some(p) { .Some(safe(p.login)) } else { .None }, created_at: safe(r.created_at), url: safe(r.html_url),
+            } for r in found.workflow_runs]
+            answer(RunLines { total: found.total_count, page: l.page ?? 1, items }, l.output)?
+            .Fine
+        },
+        .Show(s) => {
+            let n = number_in(s.number)?
+            let text = run_brief(reach_repository(s.far)?, n)?
+            if s.output.json { print(text)? } else { print(safe(run_words(understood(text)?)))? }
+            .Fine
+        },
+        .Log(l) => {
+            let n = number_in(l.number)?
+            for (name, value) in [("--step", l.step), ("--tail", l.tail)] {
+                if value is .Some(v) && v < 1 { fail Problem { what: "$name is a number from 1.", next: "Correct it and run the command again.", exit: .Misused } }
+            }
+            let d = reach_repository(l.far)?
+            let id = job_id(d, n, l.job)?
+            let query: str = if l.search is .Some(words) { "?qi=true&q=${escaped(words)}" } else { "?qi=true" }
+            if l.step is .Some(v) { query.push("&step=$v") }
+            if l.tail is .Some(v) { query.push("&tail=$v") }
+            print(safe(send_to(d.forge, .Get, "/api/v1${d.path()}/actions/jobs/$id/logs$query", "", MOST_DIFF)?.body.trim_end()))?
+            .Fine
+        },
+        .Start(s) => {
+            let inputs = read_inputs(s.input)?
+            let d = reach_repository(s.far)?
+            let ref = s.ref ?? understood<DefaultBranch>(d.forge.ask(.Get, "/api/v1${d.path()}", "")?.body)?.default_branch
+            let sent = "{\"ref\":${std.json.encode(ref)},\"inputs\":$inputs,\"return_run_info\":true}"
+            let made = understood<StartMade>(d.forge.ask(.Post, "/api/v1${d.path()}/actions/workflows/${escaped(s.workflow)}/dispatches", sent)?.body)?
+            told_run(d, made.run_number, "started", s.output)?
+        },
+        .Again(g) => {
+            let n = number_in(g.number)?
+            if g.failed && g.job is .Some(_) { fail Problem { what: "--failed and --job cannot go together.", next: "Choose one of them.", exit: .Misused } }
+            let d = reach_repository(g.far)?
+            let what = if g.job is .Some(place) { "jobs/${job_id(d, n, place)?}/rerun" } else { "runs/${run_id(d, n)?}/${if g.failed { "rerun-failed-jobs" } else { "rerun" }}" }
+            let _ = d.forge.ask(.Post, "/api/v1${d.path()}/actions/$what", "")?
+            told_run(d, n, "runs again", g.output)?
+        },
+        .Cancel(c) => {
+            let n = number_in(c.number)?
+            let d = reach_repository(c.far)?
+            if c.job is .Some(place) { let _ = d.forge.ask(.Post, "$OUR_API${d.path()}/actions/runs/$n/jobs/$place/cancel", "")? } else {
+                let _ = d.forge.ask(.Post, "/api/v1${d.path()}/actions/runs/${run_id(d, n)?}/cancel", "")?
+            }
+            told_run(d, n, if c.job is .Some(place) { "stops job $place" } else { "stops" }, c.output)?
+        },
+        .Approve(p) => {
+            let n = number_in(p.number)?
+            let d = reach_repository(p.far)?
+            let _ = d.forge.ask(.Post, "$OUR_API${d.path()}/actions/runs/$n/approve", std.json.encode(ApprovalSent { commit: p.commit.clone(), trust: p.trust }))?
+            told_run(d, n, "is approved", p.output)?
+        },
+        .Delete(r) => {
+            let n = number_in(r.number)?
+            let d = reach_repository(r.far)?
+            let _ = d.forge.ask(.Delete, "/api/v1${d.path()}/actions/runs/${run_id(d, n)?}", "")?
+            told_run(d, n, "is deleted", r.output)?
+        },
+    }
+}
+
+priv fn workflow_command(a: WorkflowArguments) -> Exit needs { Machine } fails { Problem } {
+    match a {
+        .List(l) => {
+            let d = reach_repository(l.far)?
+            let text = d.forge.ask(.Get, "$OUR_API${d.path()}/actions/workflows", "")?.body
+            let lines = FlowLines { items: understood<Vec<SeenFlow>>(text)? }
+            print(if l.output.json { std.json.encode(lines) } else { safe(Answer.words(lines)) })?
+            .Fine
+        },
+        .On(w) => switch_workflow(w, true)?,
+        .Off(w) => switch_workflow(w, false)?,
+    }
+}
+
+priv fn switch_workflow(w: WorkflowNameArguments, on: bool) -> Exit needs { Machine } fails { Problem } {
+    let d = reach_repository(w.far)?
+    let _ = d.forge.ask(.Put, "/api/v1${d.path()}/actions/workflows/${escaped(w.name)}/${if on { "enable" } else { "disable" }}", "")?
+    answer(FlowChanged { repository: "${d.owner}/${d.name}", workflow: safe(w.name), on }, w.output)?
+    .Fine
+}

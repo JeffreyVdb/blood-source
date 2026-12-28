@@ -98,7 +98,10 @@ priv fn form(mut call: httpd.Call, at: bs.web.At) needs { bs.web.Services } fail
     let f = bs.web.from_work(found)?
     bs.web.reply_json(mut call, 200, FormShape {
         path: f.path.clone(), ref: f.ref.clone(),
-        inputs: [InputShape { name: i.name.clone(), description: i.description.clone(), required: i.is_required, default: i.default.clone(), r#type: i.kind.clone(), options: i.options.clone() } for i in f.inputs],
+        inputs: [
+            InputShape { name: i.name.clone(), description: i.description.clone(), required: i.is_required, default: i.default.clone(), r#type: i.kind.clone(), options: i.options.clone() }
+            for i in f.inputs
+        ],
     })?
 }
 
