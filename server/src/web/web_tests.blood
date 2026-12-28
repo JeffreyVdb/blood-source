@@ -71,7 +71,19 @@ priv fn ask(r: httpd.Request, db: bs.store.Handle) -> httpd.Reply needs {
 priv fn ask_in(r: httpd.Request, db: bs.store.Handle, data: str) -> httpd.Reply needs {
     httpd.Io, csqlite.Sys, bs.assets.Packed, std.Log, std.sys.Random, std.sys.Clock, bs.secrets.Secrets, bs.vcs.Host,
 } fails { http.RouteConflict } {
-    let setup = Setup { data: data.clone() }
+    let setup = Setup { data: data.clone(), prebake_assets: false }
+    provide {
+        NoProvider, bs.vcs.Engine.Of(usual_git()), bs.vcs.Git, bs.repositories.Locks.Live, bs.pushes.Underway.Live,
+        bs.browse.Cache.Live(8_388_608), bs.browse.Answers.Nowhere, Large.Live, bs.setup.Door.Live, bs.large.Traffic.Live(bs.large.Limits {}), NoVault, NoWire, NoPayloads,
+        Site(db, setup),
+    } { r.send()? }
+}
+
+/// As [[ask]], with pre-baked immutable asset headers enabled (matching production `serve`).
+priv fn ask_prebaked(r: httpd.Request, db: bs.store.Handle) -> httpd.Reply needs {
+    httpd.Io, csqlite.Sys, bs.assets.Packed, std.Log, std.sys.Random, std.sys.Clock, bs.secrets.Secrets, bs.vcs.Host,
+} fails { http.RouteConflict } {
+    let setup = Setup { prebake_assets: true }
     provide {
         NoProvider, bs.vcs.Engine.Of(usual_git()), bs.vcs.Git, bs.repositories.Locks.Live, bs.pushes.Underway.Live,
         bs.browse.Cache.Live(8_388_608), bs.browse.Answers.Nowhere, Large.Live, bs.setup.Door.Live, bs.large.Traffic.Live(bs.large.Limits {}), NoVault, NoWire, NoPayloads,
@@ -203,5 +215,482 @@ test "without a database the process is healthy and not ready" {
         assert r.status == 503 && std.json.decode<ErrorReply>(r.text())?.url == API_HELP
         let status = httpd.Request.get("/api/blood-source/v1/status").send()?
         assert status.status == 200 && status.text().contains("\"ready\":false,\"schema\":null")
+    }
+}
+
+test "readyz returns 503 while stopping and healthz stays 200" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("web-drain")?
+        defer { tmp.close()? }
+        let store = bs.store.open(tmp.join("data")?, .{ readers: 1 })?
+        defer bs.store.Store.close(move store)
+        let db = store.handle()
+
+        let h = ask(httpd.Request.get("/healthz").while_stopping(), db)?
+        assert h.status == 200 && h.text() == HEALTHY_JSON
+        let r = ask(httpd.Request.get("/readyz").while_stopping(), db)?
+        assert r.status == 503 && std.json.decode<ErrorReply>(r.text())?.code == "server-stopping"
+    }
+}
+
+priv layer PageCacheSite: httpd.Site needs { httpd.Io, bs.browse.Cache } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/page", 1)?
+        b.add(.Get, "/small-uncached", 2)?
+        b.add(.Get, "/small-cached", 3)?
+    }
+    fn handle(mut call: httpd.Call) fails { httpd.Error } {
+        let packs = takes_gzip(mut call)
+        match call.route_id() {
+            1 => {
+                if bs.web.page.try_reply_cached(mut call, "k1", packs)? { return }
+                let body = "{\"text\":\"${"a".repeat(2500)}\"}"
+                bs.web.page.reply_encoded_cached(mut call, .Some("k1"), packs, std.bytes.of_str(body))?
+            },
+            2 => {
+                let body = "{\"small\":true}"
+                bs.web.page.reply_encoded(mut call, std.bytes.of_str(body))?
+            },
+            _ => {
+                if bs.web.page.try_reply_cached(mut call, "k-small", packs)? { return }
+                let body = "{\"small\":true}"
+                bs.web.page.reply_encoded_cached(mut call, .Some("k-small"), packs, std.bytes.of_str(body))?
+            },
+        }
+    }
+}
+
+test "page gzip cache keeps answers below 16 KiB and preserves ETag and 304" {
+    provide { httpd.Io.Memory, bs.browse.Cache.Live(1_048_576), PageCacheSite } {
+        let first = httpd.Request.get("/page").with_header("Accept-Encoding", "gzip").send()?
+        assert first.status == 200 && first.header("Content-Encoding") == Option.Some("gzip")
+        let tag = first.header("ETag") ?? ""
+        assert tag.ends_with("-gz\"")
+        assert bs.browse.Cache.state().entries == 1
+        let hits_before = bs.browse.Cache.state().hits
+        let second = httpd.Request.get("/page").with_header("Accept-Encoding", "gzip").send()?
+        assert second.status == 200 && second.header("Content-Encoding") == Option.Some("gzip")
+        assert second.header("ETag") == Option.Some(tag.clone()) && second.body.view_of() == first.body.view_of()
+        assert bs.browse.Cache.state().hits == hits_before + 1
+        let not_mod = httpd.Request.get("/page").with_header("Accept-Encoding", "gzip").with_header("If-None-Match", tag).send()?
+        assert not_mod.status == 304 && not_mod.body.len() == 0
+        let plain = httpd.Request.get("/page").send()?
+        assert plain.status == 200 && plain.header("Content-Encoding") is .None && plain.text().len() > 2500
+    }
+}
+
+test "small page answers under 1024 bytes omit -gz from ETag on both paths" {
+    provide { httpd.Io.Memory, bs.browse.Cache.Live(1_048_576), PageCacheSite } {
+        for path in ["/small-uncached", "/small-cached"] {
+            let plain = httpd.Request.get(path).send()?
+            assert plain.status == 200 && plain.header("Content-Encoding") is .None
+            let plain_tag = plain.header("ETag") ?? ""
+            assert plain_tag != "" && !plain_tag.ends_with("-gz\"")
+
+            let gz1 = httpd.Request.get(path).with_header("Accept-Encoding", "gzip").send()?
+            assert gz1.status == 200 && gz1.header("Content-Encoding") is .None
+            assert gz1.header("ETag") == Option.Some(plain_tag.clone())
+            assert gz1.text() == "{\"small\":true}"
+
+            // Second request exercises `try_reply_cached` for `/small-cached`.
+            let gz2 = httpd.Request.get(path).with_header("Accept-Encoding", "gzip").send()?
+            assert gz2.status == 200 && gz2.header("Content-Encoding") is .None
+            assert gz2.header("ETag") == Option.Some(plain_tag.clone())
+
+            let not_mod = httpd.Request.get(path).with_header("Accept-Encoding", "gzip").with_header("If-None-Match", plain_tag).send()?
+            assert not_mod.status == 304 && not_mod.body.len() == 0
+        }
+    }
+}
+
+test "pre-baked immutable assets answer plain, compressed, 304 and HEAD" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("web-assets")?
+        defer { tmp.close()? }
+        let store = bs.store.open(tmp.join("data")?, .{ readers: 1 })?
+        defer bs.store.Store.close(move store)
+        let db = store.handle()
+
+        // Find any immutable asset in the packed bundle (if web/dist was built).
+        let target = ""
+        for id in 0..bs.assets.Packed.count() {
+            if bs.assets.Packed.immutable(id) != 0 {
+                let buf = std.bytes.Bytes.zeroed(256)
+                let len = bs.assets.Packed.text(id, 0, mut buf)
+                buf.resize(std.num.min(len, 256), 0)
+                let p = buf.to_str() ?? ""
+                if p.starts_with("/assets/") && bs.assets.Packed.len(id, 1) > 0 {
+                    target = p
+                    break
+                }
+            }
+        }
+        if target != "" {
+            let plain = ask_prebaked(httpd.Request.get(target), db)?
+            assert plain.status == 200 && plain.header("Content-Encoding") is .None
+            assert (plain.header("Cache-Control") ?? "").contains("immutable")
+            let gz = ask_prebaked(httpd.Request.get(target).with_header("Accept-Encoding", "gzip"), db)?
+            assert gz.status == 200 && gz.header("Content-Encoding") == Option.Some("gzip")
+            let tag = gz.header("ETag") ?? ""
+            let not_mod = ask_prebaked(httpd.Request.get(target).with_header("Accept-Encoding", "gzip").with_header("If-None-Match", tag), db)?
+            assert not_mod.status == 304 && not_mod.body.len() == 0
+            let head = ask_prebaked(httpd.Request.new("HEAD", target), db)?
+            assert head.status == 200 && head.body.len() == 0 && head.header("Content-Length") == Option.Some("${plain.body.len()}")
+            assert ask_prebaked(httpd.Request.post(target, b""), db)?.status == 405
+        }
+        assert ask_prebaked(httpd.Request.get("/assets/does-not-exist.js"), db)?.status == 404
+    }
+}
+
+priv layer StopDuringStatus(hit: std.sync.Channel<u8>, stopped: std.sync.Channel<u8>): bs.system.System {
+    fn status() -> bs.system.Status {
+        let _ = hit.send(1u8)
+        let _ = try stopped.recv()
+        bs.system.Status { version: "test", commit: "0", ready: true, schema: .Some(1) }
+    }
+}
+
+priv layer ReadyStopSite(hit: std.sync.Channel<u8>, stopped: std.sync.Channel<u8>): httpd.Site needs { httpd.Io } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/readyz", bs.web.server.READY)?
+    }
+    fn handle(mut call: httpd.Call) fails { httpd.Error } {
+        provide { StopDuringStatus(hit, stopped) } {
+            bs.web.server.reply_ready(mut call)?
+        }
+    }
+}
+
+priv fn raw_http_get(addr: std.sys.SocketAddr, path: str) -> str needs { std.sys.Net } fails { std.sys.IoError } {
+    let fd = std.sys.Net.connect(addr, .Some(std.os.Timespec { sec: 5, nsec: 0 }))?
+    defer std.sys.Net.close_quiet(move fd)
+    let req = "GET $path HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"
+    std.sys.Net.send(fd, std.bytes.of_str(req))?
+    let out = std.bytes.Bytes.new()
+    loop {
+        let n = std.sys.Net.recv_upto(fd, mut out, 4096)?
+        if n == 0 { break }
+    }
+    out.to_str() ?? ""
+}
+
+priv fn send_listener(ch: std.sync.Channel<httpd.Listener>, move l: httpd.Listener) needs { std.sys.Net } {
+    match ch.send(move l) {
+        .Ok(_) => (),
+        .Err(.Full { item }) | .Err(.Closed { item }) => httpd.Listener.close(move item),
+    }
+}
+
+priv fn send_stopper(ch: std.sync.Channel<httpd.Stopper>, move s: httpd.Stopper) {
+    match ch.send(move s) {
+        .Ok(_) => (),
+        .Err(.Full { item }) | .Err(.Closed { item }) => item.release(),
+    }
+}
+
+test "readyz returns 503 when draining begins during System.status" {
+    provide { std.sys.Host, std.tasks.PoolTasks, httpd.Sys, httpd.Io.Live } {
+        let listener = httpd.bind("127.0.0.1:0")?
+        let addr = listener.address()
+        let stopper = httpd.Stopper.new()
+        defer stopper.release()
+        let lch = std.sync.Channel.new<httpd.Listener>(1)
+        defer std.sync.Channel.close_drain(move lch) { move l => httpd.Listener.close(move l) }
+        let sch = std.sync.Channel.new<httpd.Stopper>(1)
+        defer std.sync.Channel.close_drain(move sch) { move s => s.release() }
+        send_listener(lch, move listener)
+        send_stopper(sch, stopper.share())
+        let hit = std.sync.Channel.new<u8>(2)
+        let stopped = std.sync.Channel.new<u8>(2)
+        let reply = ""
+        scope {
+            let srv = fork {
+                match try lch.recv() {
+                    .Ok(l) => match try sch.recv() {
+                        .Ok(s) => {
+                            provide { ReadyStopSite(hit, stopped) } {
+                                let _ = try httpd.serve(move l, s, httpd.Config { workers: 2, exchanges: 1, downloads: 1, costly: 1, signals: false })
+                            }
+                            s.release()
+                        },
+                        .Err(_) => httpd.Listener.close(move l),
+                    },
+                    .Err(_) => (),
+                }
+            }
+            let client = fork { raw_http_get(addr, "/readyz") ?? "" }
+            // Wait until `/readyz` is inside `System.status()`, trigger drain, then let it finish.
+            let _ = try hit.recv()
+            stopper.stop()
+            let _ = stopped.send(1u8)
+            reply = std.tasks.Task.join_ok(move client)
+            std.tasks.Task.join_ok(move srv)
+        }
+        std.sync.Channel.close_drain(move hit) { move _ => () }
+        std.sync.Channel.close_drain(move stopped) { move _ => () }
+        assert reply.starts_with("HTTP/1.1 503") && reply.contains("\"code\":\"server-stopping\"")
+    }
+}
+
+/// Wraps `bs.browse.Cache` and counts hits specifically on rendered page keys (`page-raw/` and
+/// `page-gz/`), independent of lower-level git/listing cache hits.
+priv layer CountingPageCache(page_hits: std.sync.Shared<std.sync.Atomic<u64>>): bs.browse.Cache needs { bs.browse.Cache } {
+    fn get(key: str) -> Option<Vec<u8>> { bs.browse.Cache.get(key) }
+    fn get_shared(key: str) -> Option<std.sync.Shared<Vec<u8>>> {
+        let got = bs.browse.Cache.get_shared(key)
+        if got is .Some(_) && (key.starts_with("page-raw/") || key.starts_with("page-gz/")) {
+            let _ = page_hits.with { a => a.fetch_add(1, .Relaxed) }
+        }
+        got
+    }
+    fn put(key: str, value: [u8]) { bs.browse.Cache.put(key, value) }
+    fn put_shared(key: str, move value: std.sync.Shared<Vec<u8>>) { bs.browse.Cache.put_shared(key, move value) }
+    fn state() -> bs.browse.CacheState { bs.browse.Cache.state() }
+}
+
+/// Wraps `bs.browse.Cache` around the real page handler: counts hits on rendered page entries
+/// and renames `account_id` -> `new_name` once when `page-meta/` is stored (right between
+/// rendering commit attribution and computing/storing the rendered page cache key in `browse.blood`).
+priv layer RenamingPageCache(
+    db: bs.store.Handle,
+    account_id: i64,
+    new_name: str,
+    rename_once: std.sync.Shared<std.sync.Atomic<u32>>,
+    page_hits: std.sync.Shared<std.sync.Atomic<u64>>,
+): bs.browse.Cache needs { bs.browse.Cache, csqlite.Sys, std.sys.Clock, bs.secrets.Secrets } {
+    fn get(key: str) -> Option<Vec<u8>> { bs.browse.Cache.get(key) }
+    fn get_shared(key: str) -> Option<std.sync.Shared<Vec<u8>>> {
+        let got = bs.browse.Cache.get_shared(key)
+        if got is .Some(_) && (key.starts_with("page-raw/") || key.starts_with("page-gz/")) {
+            let _ = page_hits.with { a => a.fetch_add(1, .Relaxed) }
+        }
+        got
+    }
+    fn put(key: str, value: [u8]) {
+        bs.browse.Cache.put(key, value)
+        if key.starts_with("page-meta/") && rename_once.with({ a => a.swap(1, .AcqRel) }) == 0 {
+            provide { bs.store.Database(db), TownServices } {
+                let _ = try bs.accounts.Accounts.rename(bs.access.Operator.subject(), account_id, new_name)
+            }
+        }
+    }
+    fn put_shared(key: str, move value: std.sync.Shared<Vec<u8>>) { bs.browse.Cache.put_shared(key, move value) }
+    fn state() -> bs.browse.CacheState { bs.browse.Cache.state() }
+}
+
+test "renaming author between rendering and storing never serves stale body or ETag" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("web-faces")?
+        defer { tmp.close()? }
+        let data = tmp.join("data")?
+        let store = bs.store.open(data, .{ readers: 1 })?
+        defer bs.store.Store.close(move store)
+        let db = store.handle()
+        let v = settle_village(db, data)?
+        // Grant Carol write access on `bob/square` and commit a file as Carol so HEAD's author
+        // resolves to Carol's account while the repository URL `/bob/square` stays unchanged.
+        let _ = expect(v.town, v.town.bob, "PUT", "/api/v1/repos/bob/square/collaborators/carol", r#"{"permission":"write"}"#, 204)?
+        let _ = expect(v.town, v.town.carol, "POST", "/api/v1/repos/bob/square/contents/by-carol.txt", r#"{"content":"aGkK"}"#, 201)?
+        let carol_id = provide { bs.store.Database(db), TownServices } {
+            (bs.accounts.load_named("carol")? ?? fail bs.accounts.Problem.NotFound).id
+        }
+        let setup = Setup { data: data.clone(), prebake_assets: false }
+        let page_hits = std.sync.Shared.new_atomic<u64>(0)
+        defer std.sync.Shared.release_atomic(move page_hits)
+        let rename_once = std.sync.Shared.new_atomic<u32>(0)
+        defer std.sync.Shared.release_atomic(move rename_once)
+        provide {
+            NoProvider, bs.vcs.Engine.Of(usual_git()), bs.vcs.Git, bs.repositories.Locks.Live, bs.pushes.Underway.Live,
+            bs.browse.Cache.Live(8_388_608), bs.browse.Answers.Nowhere, Large.Live, bs.setup.Door.Live, bs.large.Traffic.Live(bs.large.Limits {}), NoVault, NoWire, NoPayloads,
+        } {
+            provide { RenamingPageCache(db, carol_id, "carol-renamed", rename_once, page_hits), Site(db, setup) } {
+                let page_url = "/api/blood-source/v1/page/bob/square?patient=1"
+
+                // Request 1 drives real `browse.home`: renders `carol`, then `RenamingPageCache`
+                // renames `carol` -> `carol-renamed` as `page-meta/` is stored, right before
+                // `browse.blood` computes the store key and writes `page-raw/`.
+                let r1 = site_send(stranger(), "GET", page_url, "")?
+                assert r1.status == 200
+                assert std.json.Cursor.new(r1.body).field("last")?.field("author")?.field("account")?.as_str()? == "carol"
+                assert rename_once.with({ a => a.load(.Acquire) }) == 1
+                let etag1 = r1.header("ETag") ?? ""
+                assert etag1 != "" && page_hits.with({ a => a.load(.Relaxed) }) == 0
+
+                // Request 2 must NOT hit the stale `carol` cache entry; it must re-render with
+                // `carol-renamed` and a new ETag.
+                let r2 = site_send(stranger(), "GET", page_url, "")?
+                assert r2.status == 200
+                assert page_hits.with({ a => a.load(.Relaxed) }) == 0
+                assert std.json.Cursor.new(r2.body).field("last")?.field("author")?.field("account")?.as_str()? == "carol-renamed"
+                let etag2 = r2.header("ETag") ?? ""
+                assert etag2 != "" && etag2 != etag1
+
+                // Request 3 hits the fresh rendered page entry directly, and 304 matches `etag2`.
+                let r3 = site_send(stranger(), "GET", "/api/blood-source/v1/page/bob/square", "")?
+                assert r3.status == 200 && r3.text() == r2.text() && r3.header("ETag") == .Some(etag2.clone())
+                assert page_hits.with({ a => a.load(.Relaxed) }) == 1
+                let r4 = httpd.Request.get("/api/blood-source/v1/page/bob/square").with_header("If-None-Match", etag2).send()?
+                assert r4.status == 304 && page_hits.with({ a => a.load(.Relaxed) }) == 2
+            }
+        }
+    }
+}
+
+test "timed-out last_change does not cache partial dir page and allows patient retry" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("web-patient")?
+        defer { tmp.close()? }
+        let data = tmp.join("data")?
+        let store = bs.store.open(data, .{ readers: 1 })?
+        defer bs.store.Store.close(move store)
+        let db = store.handle()
+        let _v = settle_village(db, data)?
+        let setup = Setup { data: data.clone() }
+        provide {
+            NoProvider, bs.vcs.Engine.Of(usual_git()), bs.vcs.Git, bs.repositories.Locks.Live, bs.pushes.Underway.Live,
+            bs.browse.Cache.Live(8_388_608), bs.browse.Answers.Nowhere, Large.Live, bs.setup.Door.Live, bs.large.Traffic.Live(bs.large.Limits {}), NoVault, NoWire, NoPayloads,
+            Site(db, setup),
+        } {
+            // Find the commit and storage place key for `bob/square`.
+            let initial = httpd.Request.get("/api/blood-source/v1/page/bob/square/src/branch/main/dir").send()?
+            assert initial.status == 200
+            let commit = std.json.Cursor.new(initial.body).field("point")?.field("commit")?.as_str()?
+            let repo_id = std.json.Cursor.new(initial.body).field("repo")?.field("id")?.as_i64()?
+            // Start a fresh shared Cache with `last_commits` warmed via `PATIENT_MS` (machine-speed
+            // independent even under TSan) and a pre-seeded `last_change` timeout sentinel.
+            provide { bs.browse.Cache.Live(8_388_608), Site(db, setup) } {
+                let place = provide {
+                    bs.store.Database(db), bs.access.Operator.Local, bs.repositories.Git.Real, bs.repositories.Storage.On(bs.store.Layout.new(data)),
+                    bs.repositories.Repositories.Live, bs.repositories.Places.Live,
+                } {
+                    let repo = bs.repositories.Repositories.get(bs.access.Operator.subject(), repo_id, .ReadRepository)?
+                    let git = bs.repositories.Places.of(repo)?
+                    bs.browse.Place { git, key: repo.storage_key.clone(), hash: repo.object_format }
+                }
+                let oid = bs.vcs.ObjectId.parse(commit) ?? fail bs.vcs.Error.NotFound
+                let dir_path = bs.vcs.TreePath.parse(b"dir") ?? fail bs.vcs.Error.NotFound
+                let _ = bs.browse.last_commits(place, oid, dir_path, bs.browse.PATIENT_MS)?
+                bs.browse.Cache.put("${place.key}/change/$commit/dir", [])
+                // Non-patient request sees `last: null` (timed out) while `last_commits` completes.
+                let fast = httpd.Request.get("/api/blood-source/v1/page/bob/square/src/branch/main/dir").send()?
+                assert fast.status == 200
+                assert fast.text().contains("\"last\":null")
+                assert fast.text().contains("\"complete\":true")
+                // Patient retry must NOT hit a cached partial page; it resolves `last` cleanly.
+                let patient = httpd.Request.get("/api/blood-source/v1/page/bob/square/src/branch/main/dir?patient=1").send()?
+                assert patient.status == 200
+                assert !patient.text().contains("\"last\":null")
+                // Subsequent normal request now hits the complete cached page.
+                let warm = httpd.Request.get("/api/blood-source/v1/page/bob/square/src/branch/main/dir").send()?
+                assert warm.status == 200 && !warm.text().contains("\"last\":null")
+            }
+        }
+    }
+}
+
+priv fn site_send(who: Who, method: str, path: str, body: str) -> httpd.Reply needs { httpd.Io, httpd.Site } fails { http.RouteConflict } {
+    let r = httpd.Request.new(method, path).with_header(who.header, who.value).with_header("Sec-Fetch-Site", "same-origin")
+    (if body == "" { r } else { r.with_body(std.bytes.of_str(body)) }).send()?
+}
+
+test "cached pages never leak after private, access loss, rename, transfer, or delete" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("web-cache-iso")?
+        defer { tmp.close()? }
+        let data = tmp.join("data")?
+        let store = bs.store.open(data, .{ readers: 1 })?
+        defer bs.store.Store.close(move store)
+        let db = store.handle()
+        let v = settle_village(db, data)?
+        let setup = Setup { data: data.clone(), prebake_assets: false }
+        let page_hits = std.sync.Shared.new_atomic<u64>(0)
+        defer std.sync.Shared.release_atomic(move page_hits)
+        provide {
+            NoProvider, bs.vcs.Engine.Of(usual_git()), bs.vcs.Git, bs.repositories.Locks.Live, bs.pushes.Underway.Live,
+            bs.browse.Cache.Live(8_388_608), bs.browse.Answers.Nowhere, Large.Live, bs.setup.Door.Live, bs.large.Traffic.Live(bs.large.Limits {}), NoVault, NoWire, NoPayloads,
+        } {
+            provide { CountingPageCache(page_hits), Site(db, setup) } {
+                let initial = site_send(stranger(), "GET", "/api/blood-source/v1/page/bob/square?patient=1", "")?
+                assert initial.status == 200
+                let commit = std.json.Cursor.new(initial.body).field("point")?.field("commit")?.as_str()?
+                let paths: Vec<str> = [
+                    "/api/blood-source/v1/page/bob/square",
+                    "/api/blood-source/v1/page/bob/square/src/branch/main/dir",
+                    "/api/blood-source/v1/page/bob/square/src/branch/main/dir/a.txt",
+                    "/api/blood-source/v1/page/bob/square/blame/branch/main/dir/a.txt",
+                    "/api/blood-source/v1/page/bob/square/licence",
+                    "/api/blood-source/v1/repos/bob/square/diff?head=$commit",
+                ]
+                // 1. Warm the shared rendered page cache with `patient=1` so Git lookups never hit
+                // the short 200 ms page deadline on a slow machine under TSan, then assert hits
+                // specifically on rendered `page-raw/` entries for normal requests.
+                for p in paths {
+                    let warm_p = if p.contains("?") { "$p&patient=1" } else { "$p?patient=1" }
+                    assert site_send(stranger(), "GET", warm_p, "")?.status == 200
+                    assert site_send(v.town.carol, "GET", warm_p, "")?.status == 200
+                    assert site_send(v.dave, "GET", warm_p, "")?.status == 200
+                }
+                let hits_before = page_hits.with { a => a.load(.Relaxed) }
+                for p in paths { assert site_send(stranger(), "GET", p, "")?.status == 200 }
+                let hits_after = page_hits.with { a => a.load(.Relaxed) }
+                assert hits_after == hits_before + paths.len()
+
+                // 2. Make repository private: stranger and Carol must get 404, never cached 200.
+                assert site_send(v.town.bob, "PATCH", "/api/v1/repos/bob/square", r#"{"private":true}"#)?.status == 200
+                for p in paths {
+                    assert site_send(stranger(), "GET", p, "")?.status == 404
+                    assert site_send(v.town.carol, "GET", p, "")?.status == 404
+                    assert site_send(v.dave, "GET", p, "")?.status == 200
+                }
+
+                // 3. Revoke collaborator Dave's access: Dave must immediately get 404.
+                assert site_send(v.town.bob, "DELETE", "/api/v1/repos/bob/square/collaborators/dave", "")?.status == 204
+                for p in paths {
+                    assert site_send(v.dave, "GET", p, "")?.status == 404
+                }
+
+                // 4. Rename `bob/square` -> `bob/square2`: authorized user gets 307 redirect (never
+                // cached 200), unauthorized users still get 404, and new path shows updated name
+                // and a new ETag.
+                let before_rename = site_send(v.town.bob, "GET", "/api/blood-source/v1/page/bob/square", "")?
+                assert before_rename.status == 200
+                let etag_before = before_rename.header("ETag") ?? ""
+                assert site_send(v.town.bob, "PATCH", "/api/v1/repos/bob/square", r#"{"name":"square2"}"#)?.status == 200
+                for p in paths {
+                    let moved = site_send(v.town.bob, "GET", p, "")?
+                    assert moved.status == 307 && (moved.header("Location") ?? "").contains("/bob/square2")
+                    assert site_send(stranger(), "GET", p, "")?.status == 404
+                    assert site_send(v.dave, "GET", p, "")?.status == 404
+                }
+                let renamed = site_send(v.town.bob, "GET", "/api/blood-source/v1/page/bob/square2", "")?
+                assert renamed.status == 200 && std.json.Cursor.new(renamed.body).field("repo")?.field("name")?.as_str()? == "square2"
+                assert (renamed.header("ETag") ?? "") != etag_before
+
+                // 5. Transfer `bob/square2` -> `acme/square2`: old owner path redirects authorized
+                // user (never cached 200) and 404s unauthorized users; new path shows `acme`.
+                assert site_send(v.town.bob, "POST", "/api/v1/repos/bob/square2/transfer", r#"{"new_owner":"acme"}"#)?.status == 202
+                let old_owner = site_send(v.town.bob, "GET", "/api/blood-source/v1/page/bob/square2", "")?
+                assert old_owner.status == 307 && (old_owner.header("Location") ?? "").contains("/acme/square2")
+                assert site_send(stranger(), "GET", "/api/blood-source/v1/page/bob/square2", "")?.status == 404
+                let transferred = site_send(v.town.bob, "GET", "/api/blood-source/v1/page/acme/square2", "")?
+                assert transferred.status == 200 && std.json.Cursor.new(transferred.body).field("repo")?.field("owner")?.as_str()? == "acme"
+
+                // 6. Delete `acme/square2`: even owner and site admin must get 404, never cached 200.
+                let acme_paths: Vec<str> = [
+                    "/api/blood-source/v1/page/acme/square2",
+                    "/api/blood-source/v1/page/acme/square2/src/branch/main/dir",
+                    "/api/blood-source/v1/page/acme/square2/src/branch/main/dir/a.txt",
+                    "/api/blood-source/v1/page/acme/square2/blame/branch/main/dir/a.txt",
+                    "/api/blood-source/v1/page/acme/square2/licence",
+                    "/api/blood-source/v1/repos/acme/square2/diff?head=$commit",
+                ]
+                for p in acme_paths { assert site_send(v.town.bob, "GET", p, "")?.status == 200 }
+                assert site_send(v.town.bob, "DELETE", "/api/v1/repos/acme/square2", "")?.status == 204
+                for p in acme_paths {
+                    assert site_send(v.town.bob, "GET", p, "")?.status == 404
+                    assert site_send(v.town.ada, "GET", p, "")?.status == 404
+                }
+            }
+        }
     }
 }

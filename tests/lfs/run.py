@@ -676,6 +676,25 @@ class Between(Case):
         w.ask("carol", "POST", "repos/bob/tool/pulls", {"title": "t", "head": "carol:main", "base": "main"}, 201)
         self.assertEqual(w.get("bob/tool", new)[1], new)
 
+    def test_pages_are_kept_and_files_are_not(self):
+        """The server keeps finished pages in memory. What it says about a file has to be true at every moment all the same."""
+        w = self.world()
+        w.create("tool", private=False, auto_init=True)
+        data = b"data" * 1000
+        w.contents("bob/tool", "a.bin", pointer(data))
+        page = "api/blood-source/v1/page/bob/tool/src/branch/main/a.bin?patient=1"
+        shown = [w.call("GET", page) for _ in range(2)]
+        self.assertEqual([s for s, _, _ in shown], [200, 200])
+        self.assertEqual(json.loads(shown[0][1])["file"]["pointer"], {"sha256": sha(data), "size": len(data)}, shown[0][1])
+        media = lambda who=None: w.call("GET", "bob/tool/media/branch/main/a.bin", headers={"Authorization": "token " + w.tokens[who]} if who else {})  # noqa: E731
+        self.assertEqual(media()[1], pointer(data))
+        w.upload("bob/tool", data)
+        self.assertEqual(media()[1], data)
+        self.assertEqual(w.call("GET", page)[1], shown[0][1])
+        w.ask("bob", "PATCH", "repos/bob/tool", {"private": True}, 200)
+        self.assertEqual([w.call("GET", page)[0], media()[0], media("carol")[0], w.get("bob/tool", data, "carol")[0]], [404] * 4)
+        self.assertEqual(media("bob")[1], data)
+
     def test_a_push_of_commits_that_another_branch_has(self):
         w, tool, fork, number = self.on_other_branches()
         new = b"new" * 1000
@@ -775,7 +794,7 @@ class Between(Case):
             w.upload("carol/tool", data, "carol")
         self.bring(w, {"new": pointer(new), "late": pointer(late) + b"\n" * 150_000_000})
         self.assertIn(sha(new), w.has(tool))
-        self.assertIn("large files of a merge request come later", "".join(p["msg"] for p in w.server.problems()))
+        until(lambda: "large files of a merge request come later" in "".join(p["msg"] for p in w.server.problems()))
         until(lambda: sha(late) in w.has(tool), 60)
         until(lambda: w.query("SELECT count(*) FROM tasks WHERE kind = 'merge.files'") == [(0,)])
         self.assertEqual(w.get("bob/tool", late)[1], late)

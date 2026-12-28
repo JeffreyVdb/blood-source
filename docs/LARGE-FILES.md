@@ -55,6 +55,8 @@ At `<address of the repository>/info/lfs`, with and without `.git`, as git-lfs f
 
 **What is a pointer.** git-lfs 3.8.1 reads the first 1024 bytes of a file. If they are a pointer, it checks out the large file, whatever the size of the file is and whatever comes after them. Blanks around the pointer do not matter. Blood Source decides the same way everywhere, in `bs.files.pointer_in`: when commits bring files, on pages, and under `media/`. Pages do not look into files over 64 KiB for this.
 
+**Pages are kept in memory** by their commit, so they may only say what the pointer says. Whether the repository has the file, and whether somebody may read it, can change without a commit. A page that shows that needs it in its key in `bs.web.page.page_cache_key_from`, or has to ask for it separately. `media/` and the addresses above are never kept.
+
 **When looking takes too long.** Somebody waits while a merge request is opened or merged, so looking for pointers in its commits then ends after 10 seconds, or when files over 4 KiB have come to 128 MiB together. Git has to read all of a file for its beginning. Small files are read in pieces, and only pointers are kept, so there is no limit to their number but the time. The merge request is never refused for this. Instead the task `merge.files` looks again, for up to 2 hours. Until it is done, `incomplete` is true, the log has a warning, and the task is in the list of the administration. It stays there if it fails.
 
 **When a file goes.** Two steps, each with 30 days, so a file that nobody needs any more takes up to about two months:

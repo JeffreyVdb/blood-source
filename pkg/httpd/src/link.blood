@@ -42,11 +42,22 @@ pub enum Woke {
 }
 
 /// The counters that the poller, the workers and running requests share.
+/// Hot atomics sit on separate cache lines to avoid false sharing across worker threads.
 priv struct Control {
-    priv stage: std.sync.Atomic<u32>,
-    priv active: std.sync.Atomic<u64>,
-    priv open: std.sync.Atomic<u64>,
-    priv serial: std.sync.Atomic<u64>,
+    priv stage: std.sync.CachePadded<std.sync.Atomic<u32>>,
+    priv active: std.sync.CachePadded<std.sync.Atomic<u64>>,
+    priv open: std.sync.CachePadded<std.sync.Atomic<u64>>,
+    priv serial: std.sync.CachePadded<std.sync.Atomic<u64>>,
+    /// 1 while the poller is entering or inside a blocking `Poll.wait`.
+    priv poller_sleeping: std.sync.CachePadded<std.sync.Atomic<u32>>,
+    /// Incremented by workers and `begin_stop` whenever they publish state the poller must observe.
+    priv wake_seq: std.sync.CachePadded<std.sync.Atomic<u64>>,
+    /// 1 while the poller holds overflow items waiting for room in `hub.short`.
+    priv short_overflowed: std.sync.CachePadded<std.sync.Atomic<u32>>,
+    /// Total calls dequeued from `hub.short` (by primary workers, overflow spill, or shutdown drain).
+    priv short_dequeued: std.sync.CachePadded<std.sync.Atomic<u64>>,
+    /// Overflow short-lane workers currently running or queued a connection.
+    priv overflow_busy: std.sync.CachePadded<std.sync.Atomic<u64>>,
     /// One for each place in the lanes that have places.
     priv meters: Meters,
     /// Threads that sleep and want to know when the server is told to stop.
@@ -73,10 +84,15 @@ priv struct Meters {
 priv fn new_control(places: u64) -> Control {
     Control {
         meters: Meters { moved: Vec.zeroed_atomic_u64(places), waited: Vec.zeroed_atomic_u64(places), cut: Vec.zeroed_atomic_u64(places) },
-        stage: std.sync.Atomic.new<u32>(RUNNING),
-        active: std.sync.Atomic.new<u64>(0),
-        open: std.sync.Atomic.new<u64>(0),
-        serial: std.sync.Atomic.new<u64>(0),
+        stage: std.sync.CachePadded { value: std.sync.Atomic.new<u32>(RUNNING) },
+        active: std.sync.CachePadded { value: std.sync.Atomic.new<u64>(0) },
+        open: std.sync.CachePadded { value: std.sync.Atomic.new<u64>(0) },
+        serial: std.sync.CachePadded { value: std.sync.Atomic.new<u64>(0) },
+        poller_sleeping: std.sync.CachePadded { value: std.sync.Atomic.new<u32>(0) },
+        wake_seq: std.sync.CachePadded { value: std.sync.Atomic.new<u64>(0) },
+        short_overflowed: std.sync.CachePadded { value: std.sync.Atomic.new<u32>(0) },
+        short_dequeued: std.sync.CachePadded { value: std.sync.Atomic.new<u64>(0) },
+        overflow_busy: std.sync.CachePadded { value: std.sync.Atomic.new<u64>(0) },
         sleepers: std.sync.Channel.unbounded<std.sys.Waker>(),
     }
 }
@@ -90,7 +106,8 @@ priv fn release_control(move control: std.sync.Shared<Control>) {
 
 /// Begins to stop, and wakes those who sleep until then. `false` if it had begun before.
 priv fn begin_stop(control: std.sync.Shared<Control>) -> bool {
-    let was = control.with { c => c.stage.compare_exchange(RUNNING, DRAINING, .SeqCst, .SeqCst) }
+    let was = control.with { c => c.stage.value.compare_exchange(RUNNING, DRAINING, .SeqCst, .SeqCst) }
+    let _ = control.with { c => c.wake_seq.value.fetch_add(1, .SeqCst) }
     let wakers = Vec.new_linear<std.sys.Waker>()
     let _ = control.with { c => c.sleepers.drain(mut wakers) }
     for w in move wakers {
@@ -100,8 +117,29 @@ priv fn begin_stop(control: std.sync.Shared<Control>) -> bool {
     was.1
 }
 
+/// Hot-path stage read (`.Acquire`).
 priv fn stage_of(control: std.sync.Shared<Control>) -> u32 {
-    control.with { c => c.stage.load(.SeqCst) }
+    control.with { c => c.stage.value.load(.Acquire) }
+}
+
+/// Sequentially-consistent stage read for [[Stopper.is_stopping]] paired with [[Stopper.wake_at_stop]].
+priv fn stage_of_sc(control: std.sync.Shared<Control>) -> u32 {
+    control.with { c => c.stage.value.load(.SeqCst) }
+}
+
+/// Publishes new state for the poller and calls `waker.wake()` only if the poller is sleeping.
+/// Pairs with the poller's Dekker protocol (`poller_sleeping.store(1, SeqCst)` then
+/// `wake_seq.load(SeqCst)`) so no wakeup can be missed and at most one worker wakes per sleep.
+priv fn notify_poller(waker: std.sys.Waker, control: std.sync.Shared<Control>) {
+    let should_wake = control.with { c =>
+        let _ = c.wake_seq.value.fetch_add(1, .SeqCst)
+        if c.poller_sleeping.value.load(.SeqCst) != 0 {
+            c.poller_sleeping.value.swap(0, .AcqRel) != 0
+        } else {
+            false
+        }
+    }
+    if should_wake { waker.wake() }
 }
 
 /// The client's side of a test: what it sends, how much of it arrives at once, and what it got.
@@ -145,6 +183,13 @@ pub linear struct Link {
     priv fd: Option<std.os.Fd>,
     /// The worker's own readiness queue, opened the first time it has to wait.
     priv poll: Option<std.sys.Poller>,
+    /// Reusable event buffer borrowed from the worker during waits.
+    priv events: Vec<std.sys.PollEvent> = [],
+    /// 1 Hz RFC 9110 `Date` header cache borrowed from the worker or poller.
+    priv date_cache: http.DateCache = http.DateCache.new(),
+    /// Worker-local request serial range `[serial_next, serial_end)` to batch atomic increments.
+    priv serial_next: u64 = 0,
+    priv serial_end: u64 = 0,
     priv control: std.sync.Shared<Control>,
     /// Used by tests only.
     priv script: Script,
@@ -158,6 +203,24 @@ pub linear struct Link {
     priv late: bool = false,
     /// When it was given to the poller.
     priv parked_ns: u64 = 0,
+}
+
+priv const SERIAL_BATCH: u64 = 256
+
+/// Allocates a process-unique request serial, batching atomic updates on live worker connections.
+priv fn link_next_serial(mut l: Link) -> u64 {
+    if l.serial_next < l.serial_end {
+        let s = l.serial_next
+        l.serial_next += 1
+        return s
+    }
+    if l.fd is .None {
+        return l.control.with { ctl => ctl.serial.value.fetch_add(1, .Relaxed) }
+    }
+    let base = l.control.with { ctl => ctl.serial.value.fetch_add(SERIAL_BATCH, .Relaxed) }
+    l.serial_next = base + 1
+    l.serial_end = base + SERIAL_BATCH
+    base
 }
 
 /// Counts bytes that the client sent, and those that it took.
@@ -239,7 +302,7 @@ priv fn socket_wait(mut l: Link, want: Want, ms: u64) -> Woke needs { std.sys.Po
         .HangUp => std.sys.Interest.of(.Readable).with(.Edge),
     }
     let .Some(poll) = std.mem.replace(mut l.poll, Option<std.sys.Poller>.None) else { return .HungUp }
-    let woke = try wait_on(mut poll, raw, interest, want, ms)
+    let woke = try wait_on(mut poll, mut l.events, raw, interest, want, ms)
     l.poll = .Some(move poll)
     match woke {
         .Ok(w) => w,
@@ -247,11 +310,18 @@ priv fn socket_wait(mut l: Link, want: Want, ms: u64) -> Woke needs { std.sys.Po
     }
 }
 
-priv fn wait_on(mut poll: std.sys.Poller, raw: i32, interest: std.sys.Interest, want: Want, ms: u64) -> Woke needs { std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+priv fn wait_on(
+    mut poll: std.sys.Poller,
+    mut events: Vec<std.sys.PollEvent>,
+    raw: i32,
+    interest: std.sys.Interest,
+    want: Want,
+    ms: u64,
+) -> Woke needs { std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
     std.sys.Poll.register(mut poll, raw, std.sys.Token { raw: 1 }, interest)?
     defer std.sys.Poll.deregister(mut poll, raw) ?? ()
     let until = std.u64.saturating_add(std.sys.Clock.now(), ms_to_ns(ms))
-    let events: Vec<std.sys.PollEvent> = []
+    events.clear()
     loop {
         let left = std.u64.saturating_sub(until, std.sys.Clock.now())
         let _ = std.sys.Poll.wait(mut poll, mut events, .Some(left))?
