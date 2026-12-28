@@ -12,6 +12,9 @@ After=network-online.target
 User=blood-source
 Group=blood-source
 ExecStart=/usr/bin/blood-source serve
+# Who the worker is, blood-source-worker.service. The server lets this user read what a job needs, and nothing else. It has to
+# be in the group of that user, or nobody could give files to that group: install.sh does it.
+Environment=BLOOD_SOURCE_WORKER_USER=blood-source-worker
 Restart=on-failure
 RestartSec=1
 # A mistake in the settings does not go away by trying again.
@@ -22,15 +25,14 @@ RestartPreventExitStatus=2
 # brings it back.
 OOMPolicy=continue
 # The server and all its Gits together, of the memory of this machine. If they need more, one of them ends, and
-# not another program of this machine.
-MemoryMax=80%
+# not another program of this machine. With the 25% of the worker it stays below what the machine has.
+MemoryMax=65%
 # Threads and processes: one for each request, and those of Git. Some systems allow a service far fewer,
 # and the server then refuses to start.
 TasksMax=4096
 
-# /var/lib/blood-source, for this user only. The other two are for the worker: it sees nothing else of the data, and
-# they have to be there before it starts.
-StateDirectory=blood-source blood-source/work blood-source/repositories
+# /var/lib/blood-source, for this user only.
+StateDirectory=blood-source
 StateDirectoryMode=0700
 # /run/blood-source, where sshd finds the socket. The server checks who connects.
 RuntimeDirectory=blood-source
