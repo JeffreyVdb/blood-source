@@ -1248,6 +1248,26 @@ class Before(Machine):
         ca = self.directory / "ca.pem"
         ca.write_text("no authority, and nobody looks into it before the first use of https\n")
         Killed.cut(self, "setup", hold="enabled", more=["--ca-file", ca])
+        # These names have to stay free after the record is written too.
+        link = f"/etc/systemd/system/multi-user.target.wants/{NAME}.service"
+        mine = [f"{UNITS[1]}.d", f"/run/systemd/system/{NAME}.service", f"{UNITS[0]}.blood-source-new",
+                "/etc/subuid.blood-source-new", "/etc/subgid.lock.blood-source-new"]
+        sudo("mv", link, link + ".saved", check=True)
+        try:
+            sudo("ln", "-s", "/nowhere", link, check=True)
+            sudo("mkdir", mine[0], check=True)
+            for path in mine[1:]:
+                sudo("cp", "/etc/group", path, check=True)
+            then = world()
+            said = self.set_up(check=False)
+            self.assertEqual((said.returncode, world()), (1, then), said.stderr)
+            for path in [link, *mine]:
+                self.assertIn(path, said.stderr)
+            said = runner("remove", "--yes")
+            self.assertEqual((said.returncode, world()), (1, then), said.stderr)
+        finally:
+            sudo("rm", "-rf", *mine, link, check=True)
+            sudo("mv", link + ".saved", link, check=True)
         files = [*UNITS, f"{ETC}/containers.conf", f"{ETC}/secret", f"{ETC}/ca.pem"]
         theirs = "[Unit]\nDescription=mine\n"
 

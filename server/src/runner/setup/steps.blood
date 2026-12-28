@@ -98,7 +98,6 @@ priv fn sign_base(n: Names, mut w: Wanted) needs { Host } fails { Trouble } {
 /// Builds everything up to the service, which is not started yet. `exe` is the program to copy.
 pub fn build(n: Names, mut w: Wanted, exe: str, ca_file: Option<str>) needs { Change } fails { Trouble } {
     say("Writing down what is chosen, and what will be made: ${n.mark()}")
-    if read_mark(n) is .Some(_) { clear_beside_ids() }
     begin(n, mut w, if ca_file is .Some(path) { path != n.ca() } else { false })?
 
     say("Account ${n.name}, without a password or a shell")
@@ -143,12 +142,9 @@ pub fn build(n: Names, mut w: Wanted, exe: str, ca_file: Option<str>) needs { Ch
 /// Writes one of the files outside of our own directories, or in /etc. It replaces only what setup made.
 priv fn place(n: Names, mut w: Wanted, path: str, text: str, mode: u32, group: u64 = 0) needs { Change } fails { Trouble } {
     let at = place_of(w, "file", path)?
-    if w.parts[at].is_there() {
-        if !w.parts[at].is_ours() { fail foreign(w.parts[at].for_person()) }
-        write_file(path, text, mode, group)?
-    } else {
-        write_new(path, text, mode, group)?
-    }
+    let replace = w.parts[at].is_there()
+    if replace && !w.parts[at].is_ours() { fail foreign(w.parts[at].for_person()) }
+    write_file(path, text, mode, group, 0, staged_for(n.mark()), replace)?
     note(n, mut w, at)?
 }
 
@@ -239,7 +235,7 @@ priv fn make_range(n: Names, mut w: Wanted) needs { Change } fails { Trouble } {
             note(n, mut w, groups)?
             return
         }
-        for at in [users, groups] { drop_line("/etc/${w.parts[at].kind}", "${n.name}:${w.parts[at].detail}")? }
+        for at in [users, groups] { drop_line(n, "/etc/${w.parts[at].kind}", "${n.name}:${w.parts[at].detail}")? }
         choose_range(n, mut w)?
         write_mark(n, w)?
     }
@@ -373,7 +369,7 @@ priv fn make_secret(n: Names, mut w: Wanted, a: Account) needs { Change } fails 
     let at = place_of(w, "file", n.secret())?
     if !is_there(n.secret()) {
         let bytes = copenssl.random(32) catch { e => fail Trouble { what: "OpenSSL gives no random numbers: ${e.why}" } }
-        write_new(n.secret(), "bs_run_${std.enc.base64_str(bytes.view_of(), .UrlNoPad)}\n", 416, a.gid)?
+        write_file(n.secret(), "bs_run_${std.enc.base64_str(bytes.view_of(), .UrlNoPad)}\n", 416, a.gid, 0, staged_for(n.mark()), false)?
     }
     if !w.parts[at].is_ours() { fail foreign(w.parts[at].for_person()) }
     give(n.secret(), 0, a.gid, 416)?
@@ -561,6 +557,7 @@ priv fn known_parts(n: Names) -> Wanted needs { bs.system.Programs, std.sys.Fs, 
 pub fn require_removable(n: Names) needs { Host, copenssl.Sys } fails { Trouble } {
     if is_there(n.etc()) && !is_directory(n.etc()) { fail foreign(n.etc()) }
     let w = known_parts(n)
+    for path in beside_parts(n, w, true) { fail foreign(path) }
     let has_account = if w.part("account", n.name) is .Some(p) { p.is_ours() } else { false }
     let lines = foreign_ranges(n, w)
     if has_account && !lines.is_empty() {
@@ -671,10 +668,9 @@ pub fn unbuild(n: Names) -> Vec<str> needs { Change } fails { Trouble } {
 
     say("Removing the account ${n.name}")
     for kind in ["subuid", "subgid"] {
-        if w.part(kind, n.name) is .Some(p) && p.is_ours() { drop_line("/etc/$kind", "${n.name}:${p.detail}")? }
+        if w.part(kind, n.name) is .Some(p) && p.is_ours() { drop_line(n, "/etc/$kind", "${n.name}:${p.detail}")? }
         Progress.reached("$kind removed")
     }
-    if has_record { clear_beside_ids() }
     if w.part("account", n.name) is .Some(p) && p.is_ours() { let _ = call("The account ${n.name} cannot be removed", ["userdel", n.name.clone()])? }
     Progress.reached("account removed")
     // Usually it went with the account.
@@ -699,11 +695,9 @@ pub fn unbuild(n: Names) -> Vec<str> needs { Change } fails { Trouble } {
     left
 }
 
-/// Removes a file of ours, and what an interruption left of writing it.
+/// Removes a file of ours.
 priv fn drop_file(w: Wanted, path: str) needs { Change } fails { Trouble } {
     let p = w.part("file", path) ?? return
-    // Only a whole record says that this name was going to be used.
-    if w.server != "" { let _ = try std.sys.Fs.remove(staged_for(path)) }
     if p.is_ours() { std.sys.Fs.remove(path) catch { e => fail trouble_of("A file cannot be removed", e) } }
     Progress.reached("removed $path")
 }

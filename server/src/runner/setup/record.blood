@@ -200,13 +200,35 @@ pub fn marked(n: Names) -> Wanted needs { bs.system.Programs, std.sys.Fs, copens
 /// Where systemd looks for units, beside /etc/systemd/system.
 priv const UNIT_PLACES: [str; 6] = ["/etc/systemd/system.control", "/run/systemd/system.control", "/run/systemd/transient", "/run/systemd/system", "/usr/local/lib/systemd/system", "/usr/lib/systemd/system"]
 
+/// Files outside our directories that must stay free, even after setup has written its record. Systemd enables
+/// just the service and the two mounts. A link to anything else is somebody else's.
+priv fn beside_parts(n: Names, w: Wanted, removing: bool) -> Vec<str> needs { std.sys.Fs } {
+    let out = [path.clone() for path in beside_ids() if is_there(path)]
+    for path in n.unit_files() {
+        let unit = std.path.file_name(path) ?? continue
+        let link = "/etc/systemd/system/multi-user.target.wants/$unit"
+        if is_there(link) {
+            let target = std.sys.Fs.read_link(link) ?? ""
+            let enabled = path == n.unit_file() || path.ends_with(".mount")
+            if !enabled || w.part("file", path) is .None || (target != path && target != "../$unit") { out.push(link) }
+        }
+        if is_there(staged_for(path)) { out.push(staged_for(path)) }
+        // A drop-in or another copy stops setup. Removal leaves it where it is.
+        if removing { continue }
+        if is_there("$path.d") { out.push("$path.d") }
+        for place in UNIT_PLACES { for end in ["", ".d"] { if is_there("$place/$unit$end") { out.push("$place/$unit$end") } } }
+    }
+    out
+}
+
 /// What is there with a name that setup needs and was not made by setup, for a person to read. If there is anything, setup
 /// changes nothing.
 pub fn strangers(n: Names, takes_ca: bool = false) -> Vec<str> needs { Host, copenssl.Sys } {
     let record = read_record(n)
-    if record is .Whole(old) {
-        let w = with_parts(n, old)
-        let out: Vec<str> = []
+    let w = if record is .Whole(old) { with_parts(n, old) } else { Wanted {} }
+    let out = beside_parts(n, w, false)
+    if is_there(staged_for(n.etc())) && !is_leftover(n) { out.push(staged_for(n.etc())) }
+    if record is .Whole(_) {
         for p in parts_of(n, w.has_ca || takes_ca) {
             if !p.is_there() { continue }
             let known = w.part(p.kind, p.name) ?? p.clone()
@@ -214,21 +236,9 @@ pub fn strangers(n: Names, takes_ca: bool = false) -> Vec<str> needs { Host, cop
         }
         return out
     }
-    let out = [p.for_person() for p in parts_of(n, true) if p.is_there()]
+    for p in parts_of(n, true) { if p.is_there() { out.push(p.for_person()) } }
     if is_there(n.etc()) { out.push(n.etc()) }
-    if is_there(staged_for(n.etc())) && !is_leftover(n) { out.push(staged_for(n.etc())) }
-    for path in beside_ids() { if is_there(path) { out.push(path.clone()) } }
-    let places = n.unit_files()
-    places.push(n.base())
-    for path in places { if is_there(staged_for(path)) { out.push(staged_for(path)) } }
-    for path in n.unit_files() {
-        let parts = path.split("/")
-        let unit = parts[parts.len() - 1].clone()
-        for other in [
-            "$path.d", "/etc/systemd/system/multi-user.target.wants/$unit",
-        ] { if is_there(other) { out.push(other.clone()) } }
-        for place in UNIT_PLACES { for end in ["", ".d"] { if is_there("$place/$unit$end") { out.push("$place/$unit$end") } } }
-    }
+    if is_there(staged_for(n.base())) { out.push(staged_for(n.base())) }
     if is_there(n.group()) { out.push("the control group ${n.group()}, which a unit uses (systemctl status ${n.slice()})") }
     out
 }
