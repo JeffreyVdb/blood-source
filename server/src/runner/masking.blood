@@ -321,11 +321,11 @@ pub fn Masks.hide_line(m: Masks, line: [u8]) -> std.bytes.Bytes {
 /// The length of `sig=` and what follows it, if that begins at `at`: addresses for artifacts have a secret there, ours and
 /// those of others. In capitals or not, as some programs write names in their logs.
 priv fn signature_at(line: [u8], at: u64) -> u64 {
-    // Not within a word, unless what is before it is \u0026 or %26.
-    let is_coded = at >= 5 && line[at - 5] | 32 == 'u' || at >= 3 && line[at - 3] == '%'
+    // Not within a word, unless the separator before it is encoded once or twice.
+    let is_coded = at >= 5 && (line[at - 5] | 32 == 'u' || (line[at - 5] == '%' && line[at - 4] == '2' && line[at - 3] == '5')) || at >= 3 && line[at - 3] == '%'
     if at > 0 && !is_coded && (std.text.is_ascii_alnum(line[at - 1]) || line[at - 1] == '_') { return 0 }
     let begin: u64 = 0
-    for front in ["sig=", "sig%3d", "sig\\u003d"] {
+    for front in ["sig=", "sig%3d", "sig%253d", "sig\\u003d"] {
         let n = front.len()
         if n <= line.len() - at && is_same_folded(line[at..at + n], front) { begin = at + n }
     }
