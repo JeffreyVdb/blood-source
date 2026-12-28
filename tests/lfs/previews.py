@@ -104,7 +104,7 @@ class Previews(Case):
 
     def test_the_process_is_shut_in(self):
         """It gets no more rights, and can open, write and start nothing."""
-        p = subprocess.Popen([accounts.BINARY, "preview", "--edge", "320"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        p = subprocess.Popen([accounts.BINARY, "preview", "--edge", "320"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         self.addCleanup(p.kill)
         state = lambda pid=p.pid: dict(line.split(":\t", 1) for line in Path(f"/proc/{pid}/status").read_text().splitlines())  # noqa: E731
         # Its own filter is the last thing, on top of those that this test may run under.
@@ -115,7 +115,9 @@ class Previews(Case):
         for name, most in (("Max file size", "0"), ("Max core file size", "0"), ("Max processes", "0"), ("Max open files", "16")):
             [line] = [x for x in limits.splitlines() if x.startswith(name)]
             self.assertEqual(line[len(name):].split()[:2], [most, most], line)
-        small, _ = p.communicate(png(1000, 1000))
+        self.assertEqual(int(Path(f"/proc/{p.pid}/oom_score_adj").read_text()), 1000)
+        small, errors = p.communicate(png(1000, 1000))
+        self.assertEqual(errors, b"")
         self.assertEqual((p.returncode, size_of(small)), (0, ("jpeg", 320, 320)))
 
     def is_running(self, pid):

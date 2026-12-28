@@ -9,7 +9,9 @@
 #include <fcntl.h>
 #include <inttypes.h>
 #include <pthread.h>
+#include <sched.h>
 #include <signal.h>
+#include <stdatomic.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -19,6 +21,7 @@
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 static void close_pair(int pair[2]) {
@@ -38,6 +41,8 @@ struct plan {
     /* For /proc/self/oom_score_adj. */
     char score[16];
     size_t score_len;
+    /* Our own helpers that hide their memory adjust themselves first. */
+    int scores_itself;
 };
 
 /* Lowers a limit, never raises one that somebody else set. */
@@ -107,19 +112,45 @@ static int become(const struct plan *p) {
     return errno;
 }
 
-/* The score of a child whose program runs. Before that its files in /proc belong to nobody if the server hides, because it
- * shares the memory of the server. The program has run for a moment then, and starts nothing in it. */
-static void set_score_of(pid_t child, const struct plan *p) {
-    char path[48], now[16];
-    snprintf(path, sizeof path, "/proc/%d/oom_score_adj", (int)child);
+static int adjust_score(const char *path, const struct plan *p) {
+    char now[16];
     int fd = open(path, O_RDWR | O_CLOEXEC);
-    if (fd < 0) return;
+    if (fd < 0) return errno;
+    int error = 0;
     ssize_t had = read(fd, now, sizeof now);
     if (had != (ssize_t)p->score_len + 1 || memcmp(now, p->score, p->score_len) != 0) {
         ssize_t wrote = pwrite(fd, p->score, p->score_len, 0);
-        (void)wrote;
+        if (wrote != (ssize_t)p->score_len) error = wrote < 0 ? errno : EIO;
     }
     close(fd);
+    return error;
+}
+
+int32_t bs_vcs_has_ended(int32_t pid);
+
+/* A child of a hidden server cannot set its score while it shares the server's memory.
+ * vfork can wake the parent during execve, before /proc gives the child's files back
+ * to its user. Try again on that refusal, for at most 100 ms. */
+static void set_score_of(pid_t child, const struct plan *p) {
+    char path[48];
+    snprintf(path, sizeof path, "/proc/%d/oom_score_adj", (int)child);
+    int error = adjust_score(path, p);
+    struct timespec began, now;
+    if ((error == EACCES || error == EPERM) && clock_gettime(CLOCK_MONOTONIC, &began) == 0) {
+        for (unsigned tries = 0; error == EACCES || error == EPERM; ++tries) {
+            /* A child that hid itself and exited can keep a root-owned entry until reaped. */
+            if (bs_vcs_has_ended(child)) return;
+            if (tries == 1) sched_yield();
+            if (tries > 1) nanosleep(&(struct timespec){.tv_nsec = 50000}, NULL);
+            if (clock_gettime(CLOCK_MONOTONIC, &now) != 0 ||
+                (now.tv_sec - began.tv_sec) * 1000000000LL + now.tv_nsec - began.tv_nsec >= 100000000) break;
+            error = adjust_score(path, p);
+        }
+    }
+    if (!error || error == ESRCH || error == ENOENT) return;
+    static atomic_flag warned = ATOMIC_FLAG_INIT;
+    if (!atomic_flag_test_and_set(&warned))
+        fprintf(stderr, "blood-source: could not set the memory pressure score of a child (errno %d). The server may be killed first.\n", error);
 }
 
 /* Starts the program of a plan. The limits are set in the child, before its first instruction: set from
@@ -137,7 +168,7 @@ static int start(pid_t *pid, const struct plan *p) {
         _exit(127);
     }
     if (child < 0) failed = errno;
-    if (child > 0 && !failed) set_score_of(child, p);
+    if (child > 0 && !failed && !p->scores_itself) set_score_of(child, p);
     /* The child did that before it went on, and then this is refused. But under a sanitizer vfork is fork, and
      * nobody may signal the group before it is there. */
     if (child > 0) (void)setpgid(child, child);
@@ -161,6 +192,14 @@ static void set_score(struct plan *p, int32_t wanted) {
     int score = wanted > own ? wanted : own;
     if (score > 1000) score = 1000;
     p->score_len = (size_t)snprintf(p->score, sizeof p->score, "%d", score);
+}
+
+/* Raise the score before hiding our memory. After that even our parent cannot write it. */
+void bs_vcs_raise_score(int32_t wanted) {
+    struct plan p = {0};
+    set_score(&p, wanted);
+    int error = adjust_score("/proc/self/oom_score_adj", &p);
+    if (error) fprintf(stderr, "blood-source: could not set my memory pressure score (errno %d).\n", error);
 }
 
 /* Makes every descriptor of the server one that a new program does not get. All are opened that way
@@ -215,7 +254,7 @@ static int split(const uint8_t *words, size_t len, uint64_t args, uint64_t vars,
  * of the processor and `file` is the most bytes of one file, each for one process and 0 for no limit, and `score` goes to oom_score_adj. Returns its id, or an errno below
  * zero. */
 int64_t bs_vcs_spawn(const uint8_t *words, size_t len, uint64_t args, uint64_t vars, int32_t keep, int32_t claim, uint64_t memory,
-                     uint64_t seconds, uint64_t file, int32_t score, int32_t *ends, size_t count) {
+                     uint64_t seconds, uint64_t file, int32_t score, int32_t scores_itself, int32_t *ends, size_t count) {
     if (count != 4) return -EINVAL;
     if (claim >= 0 && claim < 10) return -EINVAL;
     char **list = NULL;
@@ -233,7 +272,7 @@ int64_t bs_vcs_spawn(const uint8_t *words, size_t len, uint64_t args, uint64_t v
     keep_descriptors_here();
     if (!failed) {
         struct plan plan = {.argv = list, .envp = list + args + 1, .in = in[0], .out = out[1], .err = err[1],
-                            .keep = keep, .claim = claim, .memory = memory, .seconds = seconds, .file = file};
+                            .keep = keep, .claim = claim, .memory = memory, .seconds = seconds, .file = file, .scores_itself = scores_itself};
         set_score(&plan, score);
         failed = start(&pid, &plan);
     }
@@ -258,7 +297,7 @@ int64_t bs_vcs_spawn(const uint8_t *words, size_t len, uint64_t args, uint64_t v
 /* Starts a program that works beside the server: another process of ours, which writes to the same errors and output,
  * reads nothing, and lives on when the server is killed. `words` are as above. Returns its id, or an errno below
  * zero. */
-int64_t bs_vcs_spawn_beside(const uint8_t *words, size_t len, uint64_t args, uint64_t vars) {
+int64_t bs_vcs_spawn_beside(const uint8_t *words, size_t len, uint64_t args, uint64_t vars, int32_t worker) {
     char **list = NULL;
     int failed = split(words, len, args, vars, &list);
     if (failed) return -failed;
@@ -268,7 +307,7 @@ int64_t bs_vcs_spawn_beside(const uint8_t *words, size_t len, uint64_t args, uin
     if (in < 0) failed = errno;
     keep_descriptors_here();
     if (!failed) {
-        struct plan plan = {.argv = list, .envp = list + args + 1, .in = in, .out = 1, .err = 2, .keep = -1, .claim = -1};
+        struct plan plan = {.argv = list, .envp = list + args + 1, .in = in, .out = 1, .err = 2, .keep = -1, .claim = -1, .scores_itself = worker};
         /* A server that is under pressure can do without it. */
         set_score(&plan, 200);
         failed = start(&pid, &plan);

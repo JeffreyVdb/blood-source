@@ -48,6 +48,8 @@ pub fn run_own(args: Vec<str>, input: OwnInput, limits: OwnLimits) -> OwnDone ne
     }
     let may = Engine.found().allowance(limits.slot)
     may.seconds = limits.cpu_s
+    // Preview sets its own score before it stops its parent from doing so.
+    may.scores_itself = limits.slot is .Picture
     let done = match input {
         .Open(fd) => {
             let copy = Sys.keep(fd)

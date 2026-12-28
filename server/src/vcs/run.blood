@@ -267,13 +267,13 @@ pub fn Words.add_bytes(mut w: Words, word: [u8]) {
 
 /// Starts a program of ours that works beside the server, with these variables, and answers its id or a number of the
 /// system below zero. [[Sys.has_ended]] says when it is over, and [[Sys.end]] has to be called then.
-pub fn start_beside(program: str, args: Vec<str>, vars: Vec<Vec<u8>>) -> i64 needs { Sys } {
+pub fn start_beside(program: str, args: Vec<str>, vars: Vec<Vec<u8>>, worker: bool) -> i64 needs { Sys } {
     let words = Words {}
     words.add(program)
     for a in args { words.add(a) }
     for v in vars { words.add_bytes(v) }
     if words.broken { return -22 }
-    Sys.spawn_beside(words.bytes, args.len() + 1, vars.len())
+    Sys.spawn_beside(words.bytes, args.len() + 1, vars.len(), if worker { 1 } else { 0 })
 }
 
 /// What a call of Git gave.

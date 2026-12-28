@@ -150,6 +150,8 @@ def nobody_looks_into_it():
         order = p.order(f"hold {gate}")
         wait(gate.exists, why=p.log)
         worker = json.loads((p.data / "work/results/worker.lock").read_text())["pid"]
+        wanted = max(200, int(Path("/proc/self/oom_score_adj").read_text()))
+        assert int(Path(f"/proc/{worker}/oom_score_adj").read_text()) == wanted
         for name in ("fd", "mem", "environ", "root", "cwd"):
             path = Path(f"/proc/{worker}") / name
             try:

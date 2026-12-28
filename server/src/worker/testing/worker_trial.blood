@@ -91,7 +91,7 @@ priv fn refs_of(place: str, job: bs.worker.Job) -> str needs { std.sys.Process }
 /// With a process that inherits the claim, as each Git of a job does.
 priv fn hold(path: str, claim: i32) needs { std.sys.Fs, bs.vcs.Sys, std.sys.Clock, std.os.Libc } fails { bs.vcs.Error } {
     let ends: [i32; 4] = [-1; 4]
-    let pid = bs.vcs.Sys.spawn(b"/bin/sleep\x00300\x00", 2, 0, -1, claim, 0, 0, 0, 0, mut ends)
+    let pid = bs.vcs.Sys.spawn(b"/bin/sleep\x00300\x00", 2, 0, -1, claim, 0, 0, 0, 0, 0, mut ends)
     if pid < 0 { fail bs.vcs.Error.NotFound }
     for end in ends { if end >= 0 { std.sys.close_raw(end) } }
     std.sys.Fs.write(path, std.bytes.of_str("$pid\n")) ?? ()

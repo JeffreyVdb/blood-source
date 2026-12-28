@@ -36,6 +36,20 @@ test "a process has as much memory and processor as it may, and so has what it s
     }
 }
 
+test "a hidden server sets the score of its Git children" {
+    provide { TestMachine, bs.worker.Rights } {
+        provide { Engine.Of(test_git()?) } {
+            let may = Engine.found().allowance(.Short)
+            bs.worker.hide()
+            // The input arrives only after spawn returns. What the shell starts inherits its score.
+            for _ in 0..32 {
+                let child = limited("read line && cat /proc/self/oom_score_adj", may)?
+                assert std.text.from_utf8_lossy(capture(move child, b"go\n", 100)?.output) == "800\n"
+            }
+        }
+    }
+}
+
 test "a question that needs too much memory is asked once more as one of the few that may use it" {
     provide { TestMachine } {
         let tmp = std.r#test.TempDir.with_prefix("vcs")?
