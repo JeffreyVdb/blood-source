@@ -429,7 +429,7 @@ describe("settings of a repository", { concurrency: 4 }, () => {
         .click();
       await says(
         dora,
-        "This does not exist, or you do not have permission to see it.",
+        "This offer is no longer available. Reload the page to see current offers.",
       );
 
       await offer();

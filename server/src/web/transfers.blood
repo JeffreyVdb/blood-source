@@ -25,8 +25,8 @@ pub fn routes() -> Vec<bs.web.Route> {
 /// An offer, as docs/COMPATIBILITY.md describes it.
 @derive(std.Json)
 pub struct OfferShape {
-    /// The number of the repository.
     pub id: i64,
+    pub repository_id: i64,
     pub owner: str,
     pub name: str,
     pub private: bool,
@@ -38,7 +38,7 @@ pub struct OfferShape {
 
 pub fn shape_of(o: bs.repositories.Offer) -> OfferShape {
     OfferShape {
-        id: o.id, owner: o.owner.clone(), name: o.name.clone(), private: o.is_private, sender: o.sender.clone(), receiver: o.receiver.clone(),
+        id: o.id, repository_id: o.repository_id, owner: o.owner.clone(), name: o.name.clone(), private: o.is_private, sender: o.sender.clone(), receiver: o.receiver.clone(),
         created_at: bs.web.time_text(o.created_at), ends_at: bs.web.time_text(o.ends_at),
     }
 }
@@ -52,7 +52,8 @@ pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { h
         GET | TAKE_BACK => {
             let at = bs.web.repository_at(call, .OwnRepository)?
             if id == TAKE_BACK {
-                bs.web.from_repositories(try bs.repositories.Repositories.take_back(at.who, at.it.id))?
+                let offer = std.num.parse_i64(call.query("id") ?? "") ?? fail over()
+                answered(true, try bs.repositories.Repositories.take_back(at.who, at.it.id, offer))?
                 return bs.web.reply_nothing(mut call)?
             }
             let offer = bs.web.from_repositories(try bs.repositories.Repositories.offer(at.who, at.it.id))? ?? fail bs.web.missing()
@@ -62,23 +63,36 @@ pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { h
     }
 }
 
+priv fn over() -> bs.web.Refusal { bs.web.refuse(404, .OfferOver) }
+
+/// A number that one may not answer looks exactly like one that has ended.
+priv fn answered<T>(numbered: bool, move result: Result<T, bs.repositories.Failure>) -> T fails { bs.web.Refusal } {
+    match move result {
+        .Ok(value) => value,
+        .Err(e) => {
+            if numbered && (e is .NotFound || e is .Refused(_)) { fail over() }
+            fail bs.web.refusal_of_repository(e)
+        },
+    }
+}
+
 /// The receiver may know the name and who offers it, and nothing else before accepting. So the repository is found by its offer.
 priv fn answer(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
     let who = bs.web.who_asks(call)?.subject()
     let by_number = id == ACCEPT_BY_NUMBER || id == REFUSE_BY_NUMBER
     if who.job() is .Some(_) {
         // It is told so about its own repository only, and never whether there is an offer.
-        if by_number { fail bs.web.missing() }
+        if by_number { fail over() }
         let _ = bs.web.repository_at(call, .SeeRepository)?
         fail bs.accounts.Problem.Refused(.Permission)
     }
-    let repository = if by_number { bs.web.number(call, "id")? }
+    let offer = if by_number { std.num.parse_i64(call.param_named("id") ?? "") ?? fail over() }
         else { bs.web.from_repositories(try bs.repositories.Repositories.offered(bs.web.word(call, "owner")?, bs.web.word(call, "repo")?))? ?? fail bs.web.missing() }
     if id == ACCEPT || id == ACCEPT_BY_NUMBER {
-        let r = bs.web.from_repositories(try bs.repositories.Repositories.accept(who, repository))?
+        let r = answered(by_number, try bs.repositories.Repositories.accept(who, offer))?
         return bs.web.reply_json(mut call, 202, bs.web.show_repository(call, who, r)?)?
     }
-    bs.web.from_repositories(try bs.repositories.Repositories.refuse(who, repository))?
+    let repository = answered(by_number, try bs.repositories.Repositories.refuse(who, offer))?
     // Forgejo answers with the repository, and here only whoever may read it gets that.
     if !by_number && (try bs.repositories.Repositories.get(who, repository, .SeeRepository)) is .Ok(r) {
         return bs.web.reply_json(mut call, 200, bs.web.show_repository(call, who, r)?)?

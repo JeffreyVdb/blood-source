@@ -2337,6 +2337,10 @@ msgctxt "errors.bad-pattern"
 msgid "This is neither the name of a branch nor a pattern for branches. * stands for anything but /, and ** for anything. Question marks, brackets, braces and backslashes are not possible."
 msgstr ""
 
+msgctxt "errors.offer-over"
+msgid "This offer is no longer available. Reload the page to see current offers."
+msgstr ""
+
 msgctxt "errors.offered-already"
 msgid "The repository is offered to somebody already. Take that back first."
 msgstr ""

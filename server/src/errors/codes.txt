@@ -306,6 +306,7 @@ nothing-to-merge {} The base branch has all of these changes already.
 nul-in-message {} A message cannot hold a NUL.
 nul-in-text {} A text cannot hold a NUL.
 object-format-undecided {} Another push to this empty repository is under way, in another object format. Try again when it is over.
+offer-over {} This offer is no longer available. Reload the page to see current offers.
 offered-already {} This repository is offered to somebody already. Take that back first.
 one-board {} A repository has exactly one board. It cannot be renamed, closed or deleted, and there cannot be a second one.
 original-private {} The original is private and this fork is public. Everybody would see the new commits, so nothing was copied.

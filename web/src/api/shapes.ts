@@ -127,8 +127,8 @@ export interface FileData extends OfRepo {
 
 /** A repository that waits until its receiver accepts it. */
 export interface Offer {
-  /** The number of the repository. */
   id: number;
+  repository_id: number;
   owner: string;
   name: string;
   private: boolean;

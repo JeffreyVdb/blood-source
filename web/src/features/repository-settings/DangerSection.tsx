@@ -127,10 +127,13 @@ function Transfer(props: { data: DangerData }) {
 function Offered(props: { repo: Repo; offer: Offer }) {
   const act = createAct();
   const takeBack = () => {
-    const { repo } = props;
+    const { repo, offer } = props;
     return act.run(
       'take back',
-      () => change('DELETE', `${ownRepoApi(repo)}/transfer`, undefined, { forget: [''] }),
+      () =>
+        change('DELETE', `${ownRepoApi(repo)}/transfer?id=${offer.id}`, undefined, {
+          forget: [''],
+        }),
       t.offerTakenBack,
     );
   };

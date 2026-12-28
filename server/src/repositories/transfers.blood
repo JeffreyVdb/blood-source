@@ -11,8 +11,9 @@ priv const MOST_FOR_ONE: i64 = 100
 /// A repository that waits to be accepted. It has nothing of what is in the repository.
 @derive(Eq, Show, sql.Row)
 pub struct Offer {
-    /// The repository.
+    /// Never used again, even for the same repository and receiver.
     pub id: i64,
+    pub repository_id: i64,
     /// Its names as they are now.
     pub owner: str,
     pub name: str,
@@ -35,7 +36,7 @@ pub struct Transferred {
 
 /// Those that did not end. A condition follows it.
 priv fn select_offers() -> sql.Query needs { std.sys.Clock } {
-    sql"SELECT r.id, o.name AS owner, r.name, r.is_private, t.sender_id, s.name AS sender, t.receiver_id, a.name AS receiver, t.created_at, t.ends_at
+    sql"SELECT t.id, t.repository_id, o.name AS owner, r.name, r.is_private, t.sender_id, s.name AS sender, t.receiver_id, a.name AS receiver, t.created_at, t.ends_at
         FROM transfers t JOIN repositories r ON r.id = t.repository_id JOIN accounts o ON o.id = r.owner_id
         JOIN accounts s ON s.id = t.sender_id JOIN accounts a ON a.id = t.receiver_id
         WHERE r.deleted_at IS NULL AND t.ends_at > ${now()}"
@@ -118,9 +119,10 @@ priv fn receiver_of(who: bs.access.Subject, o: Offer) -> Option<Owner> needs { s
 /// The offer that `who` may answer, and the repository as its sender may still give it away. Fails as if there were none, unless
 /// `who` owns the repository and knows of the offer anyway.
 priv fn to_answer(who: bs.access.Subject, id: i64) -> (Offer, Repository) needs { sql.Db, std.sys.Clock } fails { Failure } {
-    let .Some(o) = offer_on(id)? else { fail Failure.NotFound }
+    let found = sql"${select_offers()} AND t.id = $id".query_opt<Offer>() catch { e => fail Failure.Database(e) }
+    let .Some(o) = found else { fail Failure.NotFound }
     if receiver_of(who, o)? is .None {
-        let _ = allowed(who, id, .OwnRepository) catch { Failure.Refused(_) => fail Failure.NotFound, e => fail e }
+        let _ = allowed(who, o.repository_id, .OwnRepository) catch { Failure.Refused(_) => fail Failure.NotFound, e => fail e }
         fail Failure.Refused(.Permission)
     }
     let .Some(r) = still_given(o)? else { fail Failure.NotFound }
@@ -135,7 +137,7 @@ priv fn still_given(o: Offer) -> Option<Repository> needs { sql.Db } fails { Fai
         e => fail Failure.Storage { reason: "could not ask for the sender of an offer: ${e.code()}" },
     }
     let .Some(sender) = found else { return .None }
-    let r = allowed(sender, o.id, .OwnRepository) catch { Failure.Refused(_) | Failure.NotFound => return .None, e => fail e }
+    let r = allowed(sender, o.repository_id, .OwnRepository) catch { Failure.Refused(_) | Failure.NotFound => return .None, e => fail e }
     .Some(r)
 }
 
@@ -144,20 +146,22 @@ priv fn accept_in(who: bs.access.Subject, id: i64) -> Repository needs { sql.Db,
     hand_over(who, before, o.receiver_id, [])?
 }
 
-priv fn refuse_in(who: bs.access.Subject, id: i64) needs { sql.Db, std.sys.Clock } fails { Failure } {
-    let _ = to_answer(who, id)?
-    end_offer(who, id, "refused")?
+priv fn refuse_in(who: bs.access.Subject, id: i64) -> i64 needs { sql.Db, std.sys.Clock } fails { Failure } {
+    let (o, _) = to_answer(who, id)?
+    end_offer(who, o, "refused")?
+    o.repository_id
 }
 
-priv fn take_back_in(who: bs.access.Subject, id: i64) needs { sql.Db, std.sys.Clock } fails { Failure } {
+priv fn take_back_in(who: bs.access.Subject, id: i64, offer: i64) needs { sql.Db, std.sys.Clock } fails { Failure } {
     let _ = allowed(who, id, .OwnRepository)?
-    if offer_on(id)? is .None { fail Failure.NotFound }
-    end_offer(who, id, "offer-ended")?
+    let .Some(o) = offer_on(id)? else { fail Failure.NotFound }
+    if o.id != offer { fail Failure.NotFound }
+    end_offer(who, o, "offer-ended")?
 }
 
-priv fn end_offer(who: bs.access.Subject, id: i64, kind: str) needs { sql.Db, std.sys.Clock } fails { Failure } {
-    let _ = run(sql"DELETE FROM transfers WHERE repository_id = $id")?
-    note(kind, id, who, "{}")?
+priv fn end_offer(who: bs.access.Subject, o: Offer, kind: str) needs { sql.Db, std.sys.Clock } fails { Failure } {
+    let _ = run(sql"DELETE FROM transfers WHERE id = ${o.id}")?
+    note(kind, o.repository_id, who, "{}")?
 }
 
 /// What waits for an answer of `who`: offers to them, to the agents they look after, and to organisations where they may create

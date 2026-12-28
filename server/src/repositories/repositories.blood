@@ -275,12 +275,12 @@ pub service Repositories {
     fn offer(who: bs.access.Subject, id: i64) -> Option<Offer> fails { Failure };
     /// What waits for an answer of the subject, the oldest first.
     fn offers(who: bs.access.Subject) -> Vec<Offer> fails { Failure };
-    /// The number of the repository that is offered under this name. It asks for no rights, so the number is only for `accept` and `refuse`.
+    /// The number of the offer under this name. It asks for no rights, so the number is only for `accept` and `refuse`.
     fn offered(owner: str, name: str) -> Option<i64> fails { Failure };
     fn accept(who: bs.access.Subject, id: i64) -> Repository fails { Failure };
-    fn refuse(who: bs.access.Subject, id: i64) fails { Failure };
+    fn refuse(who: bs.access.Subject, id: i64) -> i64 fails { Failure };
     /// Ends the offer of a repository that the subject owns.
-    fn take_back(who: bs.access.Subject, id: i64) fails { Failure };
+    fn take_back(who: bs.access.Subject, id: i64, offer: i64) fails { Failure };
 
     fn collaborators(who: bs.access.Subject, id: i64) -> Vec<Collaborator> fails { Failure };
     /// What the account called `account` may do. Everybody may ask about themselves, and whoever
@@ -344,11 +344,11 @@ pub layer Repositories.Live: Repositories needs { sql.Db, Storage, Locks, bs.sec
     fn accept(who: bs.access.Subject, id: i64) -> Repository fails { Failure } {
         write({ tx => provide { sql.InTx(tx) } { accept_in(who, id)? } })?
     }
-    fn refuse(who: bs.access.Subject, id: i64) fails { Failure } {
+    fn refuse(who: bs.access.Subject, id: i64) -> i64 fails { Failure } {
         write({ tx => provide { sql.InTx(tx) } { refuse_in(who, id)? } })?
     }
-    fn take_back(who: bs.access.Subject, id: i64) fails { Failure } {
-        write({ tx => provide { sql.InTx(tx) } { take_back_in(who, id)? } })?
+    fn take_back(who: bs.access.Subject, id: i64, offer: i64) fails { Failure } {
+        write({ tx => provide { sql.InTx(tx) } { take_back_in(who, id, offer)? } })?
     }
     fn collaborators(who: bs.access.Subject, id: i64) -> Vec<Collaborator> fails { Failure } { list_collaborators(who, id)? }
     fn standing(who: bs.access.Subject, id: i64, account: str) -> Standing fails { Failure } { find_standing(who, id, account)? }

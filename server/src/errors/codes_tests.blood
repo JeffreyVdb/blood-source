@@ -19,7 +19,7 @@ priv fn samples() -> Vec<Code> {
         .BadReturnAddress, .SignInAgain, .IdentityTaken, .LastWayIn, .NoProvider, .ProviderDown, .ProviderRefused,
         .ProviderUntrusted, .ProviderSetup, .BadScope, .TokenNameTaken, .TokenForSome, .KeyFormat, .KeyType,
         .KeyDamaged, .KeyWeak, .KeyTaken, .DeployKeyTaken, .DeployKeyExists, .NoReadOnlyKeys, .Archived, .RepositoryRenamed, .EmptyRepository,
-        .OfferedAlready, .NoSuchTeam, .BadCollaborator, .BadPermission, .NoTeamRepositories, .BadDirection, .BadSort, .BadOrder,
+        .OfferOver, .OfferedAlready, .NoSuchTeam, .BadCollaborator, .BadPermission, .NoTeamRepositories, .BadDirection, .BadSort, .BadOrder,
         .BadObjectFormat, .NoLicenceTemplates, .NoLabels, .NoMirrors, .YearOrDay, .BadDay,
         .BadYear, .NoSuchBranch, .NoDefaultBranch, .BadBranchName, .BadTagName, .BadRefName, .BranchExists, .TagExists,
         .NewBranchExists, .BranchInTheWay, .TagInTheWay, .DefaultBranchStays, .ReservedRef, .RefTwice, .RefBusy,

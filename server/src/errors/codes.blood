@@ -139,6 +139,7 @@ pub enum Code {
     /// Said only to those who may read it.
     RepositoryRenamed,
     EmptyRepository,
+    OfferOver,
     OfferedAlready,
     NoSuchTeam,
     BadCollaborator,
@@ -553,6 +554,7 @@ pub fn Code.said(c: Code) -> Said {
         .Archived => said("repository-archived", "The repository is archived. Unarchive it first."),
         .RepositoryRenamed => said("repository-renamed", "The repository has another name now."),
         .EmptyRepository => said("repository-empty", "The repository is empty."),
+        .OfferOver => said("offer-over", "This offer is no longer available. Reload the page to see current offers."),
         .OfferedAlready => said("offered-already", "This repository is offered to somebody already. Take that back first."),
         .NoSuchTeam => said("no-such-team", "The organisation has no team with this number."),
         .BadCollaborator => said("bad-collaborator", "Organisations and the owner cannot be collaborators."),

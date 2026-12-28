@@ -31,7 +31,7 @@ test "whoever is offered a private repository gets nothing of it before acceptin
         let offers = expect(t, t.carol, "GET", "$own/transfers", "", 200)?
         assert offers.contains("\"owner\":\"bob\",\"name\":\"vault\",\"private\":true,\"sender\":\"bob\",\"receiver\":\"carol\"") && !offers.contains("description")
         assert expect(t, v.dave, "GET", "$own/transfers", "", 200)? == "[]"
-        let id = field(made, "id")
+        let id = field(expect(t, t.bob, "GET", "$own/repos/bob/vault/transfer", "", 200)?, "id")
 
         // For everybody else there is no offer, in the same words as for a repository that is not there.
         for who in [v.dave.clone(), t.bot.clone(), v.narrow.clone(), stranger()] {
@@ -46,8 +46,14 @@ test "whoever is offered a private repository gets nothing of it before acceptin
         assert expect(t, v.dave, "POST", "$vault/transfer/reject", "", 200)?.contains("\"full_name\":\"bob/vault\"")
 
         let _ = expect(t, t.bob, "POST", "$vault/transfer", r#"{"new_owner":"carol"}"#, 201)?
-        assert field(expect(t, t.bob, "GET", "$own/repos/bob/vault/transfer", "", 200)?, "receiver") == "carol"
-        let _ = expect(t, t.bob, "DELETE", "$own/repos/bob/vault/transfer", "", 204)?
+        // A late answer from either side must leave the new offer alone.
+        let _ = expect(t, t.carol, "POST", "$own/transfers/$id/accept", "", 404)?
+        let _ = expect(t, t.carol, "POST", "$own/transfers/$id/refuse", "", 404)?
+        let _ = expect(t, t.bob, "DELETE", "$own/repos/bob/vault/transfer?id=$id", "", 404)?
+        let next = expect(t, t.bob, "GET", "$own/repos/bob/vault/transfer", "", 200)?
+        assert field(next, "receiver") == "carol"
+        let current = field(next, "id")
+        let _ = expect(t, t.bob, "DELETE", "$own/repos/bob/vault/transfer?id=$current", "", 204)?
         let _ = expect(t, t.bob, "GET", "$own/repos/bob/vault/transfer", "", 404)?
         let _ = expect(t, t.carol, "POST", "$own/transfers/$id/accept", "", 404)?
 

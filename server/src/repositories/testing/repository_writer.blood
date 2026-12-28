@@ -188,7 +188,9 @@ priv fn round(l: bs.store.Layout, mut rng: std.rand.Rng) needs { sql.Db, std.sys
         let _ = bs.repositories.Repositories.transfer(ann, r.id, "bob", []) catch { e => fail Trouble { what: "offer $e" } }
         say("O ${r.id}")
         if rng.below(3) == 0 { return }
-        let _ = bs.repositories.Repositories.accept(bob, r.id) catch { e => fail Trouble { what: "accept $e" } }
+        let offer = bs.repositories.Repositories.offer(ann, r.id) catch { e => fail Trouble { what: "offer $e" } }
+        let .Some(o) = offer else { fail Trouble { what: "no offer" } }
+        let _ = bs.repositories.Repositories.accept(bob, o.id) catch { e => fail Trouble { what: "accept $e" } }
         say("T ${r.id}")
         owner = bob.clone()
     }
