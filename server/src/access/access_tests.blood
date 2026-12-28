@@ -327,3 +327,32 @@ test "the wiki is a part of the repository, and its Git shows nothing else" {
     }
     assert decide(who, .WriteRepository, .Repository(Repository { is_wiki: true, ..open })) == .Allow
 }
+
+test "a deploy key reads and writes one repository, and is nobody elsewhere" {
+    let key = Subject.DeployKey { fingerprint: "SHA256:x" }
+    for (given, want) in [(Permission.None, "HHHHHH"), (.Read, "+-PPPP"), (.Write, "++PPPP"), (.Admin, "++PPPP"), (.Owner, "++PPPP")] {
+        for is_private in [false, true] {
+            assert (given, row(key, Repository { is_private, given_to_key: given })) == (given, want.clone())
+            assert issue_row(key, Repository { is_private, given_to_key: given }) == if given is .None { "HHHH" } else { "PPPP" }
+            assert row(key, Repository { is_private, given_to_key: given, is_deleted: true }) == "HHHHHH"
+        }
+    }
+    assert row(key, Repository { is_private: false, given_to_key: .Write, is_archived: true }) == "+APPPP"
+    // What people were given does not count for a key, and what a key was given not for people.
+    assert row(key, Repository { is_private: true, ties: ties(.Owner), person_ties: ties(.Owner), in_token: true }) == "HHHHHH"
+    assert row(person(.Person), Repository { is_private: true, given_to_key: .Write }) == "HHHHHH"
+    for a in [Action.ReadAccount, .ReadOwnAccount, .WriteOwnAccount, .ManageCredentials, .CreateOrganisation] {
+        assert decide(key, a, .Account { id: PERSON, belongs_to: .None }) != .Allow
+    }
+    for a in [Action.ReadSite, .AdminSite] { assert decide(key, a, .Site) != .Allow }
+    for a in [Action.ReadOrganisation, .ReadMembers, .CreateInOrganisation, .AdminOrganisation] {
+        assert decide(key, a, .Organisation(Organisation { is_private: false })) != .Allow
+        assert decide(key, a, .Organisation(Organisation { is_private: true })) == .Hide
+    }
+    // It opens the code, and no wiki.
+    for a in [Action.ReadWiki, .WriteWiki] {
+        assert decide(key, a, .Repository(Repository { is_private: true, given_to_key: .Write })) == .Refuse(.InPerson)
+        assert decide(key, a, .Repository(Repository { is_private: true })) == .Hide
+    }
+    assert key.account_id() is .None && !key.is_operator()
+}

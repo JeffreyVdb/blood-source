@@ -4,7 +4,7 @@ namespace bs.store
 // A wiki is a row in `repositories`, so that everything that works by the number of a repository works for it:
 // pushes, packing, backups, large files, deleting. The triggers keep what it has in common with its repository
 // the same, whoever changes that. Nothing in the program writes these columns of a wiki.
-priv const M0040: str = r#"
+priv const M0050: str = r#"
 -- The repository that a wiki belongs to. NULL for a repository.
 ALTER TABLE repositories ADD COLUMN wiki_of INTEGER REFERENCES repositories (id);
 CREATE UNIQUE INDEX repositories_wiki ON repositories (wiki_of) WHERE wiki_of IS NOT NULL AND deleted_at IS NULL;

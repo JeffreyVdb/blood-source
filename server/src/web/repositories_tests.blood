@@ -308,6 +308,20 @@ priv fn repository_decisions() -> Vec<(str, u16, u16, u16, u16)> {
         ("GET /hooks/{id}/deliveries/{uuid}", 401, 403, 403, 404),
         ("POST /hooks/{id}/deliveries/{uuid}/repeat", 401, 403, 403, 404),
 
+        // Deploy keys. There is none, and the body has no key.
+        ("GET /keys", 401, 403, 403, 200),
+        ("POST /keys", 401, 403, 403, 422),
+        ("GET /keys/{id}", 401, 403, 403, 404),
+        ("DELETE /keys/{id}", 401, 403, 403, 404),
+        ("PATCH /keys/{id}", 401, 403, 403, 422),
+
+        // Rules for tags. There is none, and the body has no pattern.
+        ("GET /tag_protections", 401, 403, 403, 200),
+        ("POST /tag_protections", 401, 403, 403, 422),
+        ("GET /tag_protections/{id}", 401, 403, 403, 404),
+        ("PATCH /tag_protections/{id}", 401, 403, 403, 404),
+        ("DELETE /tag_protections/{id}", 401, 403, 403, 404),
+
         // Checks of commits. One can be reported only by the id of a commit, and this is a branch.
         ("GET /statuses/{sha}", 200, 200, 200, 200),
         ("POST /statuses/{sha}", 401, 403, 404, 404),

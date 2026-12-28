@@ -37,7 +37,7 @@ Nothing about the directories or the format of a backup changed for this. The al
 | Token | With the right to read repositories, and for this repository | With the right to write them |
 | Job of a workflow | As its rights for `contents` say, for its own repository | The same. Never because the wiki is editable by everyone |
 
-An archived repository has a wiki that nobody writes to. **If the wiki is off, or is somewhere else, it is as if there were none:** pages, API and Git answer as for a repository that does not exist, also to its owner. What is in it stays. A private repository's wiki answers exactly as a missing one does.
+A deploy key opens the code and never the wiki, because it stands for a machine and not for somebody who writes. An archived repository has a wiki that nobody writes to. **If the wiki is off, or is somewhere else, it is as if there were none:** pages, API and Git answer as for a repository that does not exist, also to its owner. What is in it stays. A private repository's wiki answers exactly as a missing one does.
 
 ## Deleting
 

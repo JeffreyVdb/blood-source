@@ -138,9 +138,9 @@ test "changed, unknown and skipped migrations are refused" {
         unknown.push(sql.Migration { version: 95, name: "later", up: "SELECT 1" })
         assert refusal(tmp.path(), unknown) is .Some(.UnknownMigration { version: 90, .. })
         let skipped = migrations()
-        skipped.push(sql.Migration { version: 50, name: "between", up: "SELECT 1" })
+        skipped.push(sql.Migration { version: 85, name: "between", up: "SELECT 1" })
         skipped.push(second()[migrations().len()].clone())
-        assert refusal(tmp.path(), skipped) is .Some(.SkippedMigration { version: 50, .. })
+        assert refusal(tmp.path(), skipped) is .Some(.SkippedMigration { version: 85, .. })
     }
 }
 

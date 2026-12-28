@@ -380,6 +380,49 @@ class Git(Case):
         self.assertEqual(w.query("SELECT count(*) FROM repositories WHERE wiki_of = ?", r), [(1,)])
         self.assertEqual(len(w.check(self.wiki(w, r))), 6)
 
+    def test_a_deploy_key_opens_the_code_and_no_wiki(self):
+        """However much it may do with the code, and whatever everybody else may do with the wiki."""
+        w = self.world(people=("ada", "bob"))
+        here = self.pages(w)
+        for name, private in (("tool", True), ("shown", False), ("bare", True), ("off", True), ("other", True)):
+            w.create(name, private=private)
+            if name != "bare":
+                w.git("bob", "push", "-q", w.url(f"bob/{name}.wiki", "bob", "http"), "main", cwd=here)
+        w.ask("bob", "PATCH", "repos/bob/shown", {"globally_editable_wiki": True})
+        w.ask("bob", "PATCH", "repos/bob/off", {"has_wiki": False})
+        before = {name: w.refs(self.wiki(w, w.ask("bob", "GET", f"repos/bob/{name}")["id"])) for name in ("tool", "shown", "other")}
+        for name in ("tool", "shown", "bare", "off"):
+            for read_only in (True, False):
+                key = f"{name}-{'reads' if read_only else 'writes'}"
+                w.add_key(key, known=False)
+                public = Path(f"{w.key(key)}.pub").read_text()
+                w.ask("bob", "POST", f"repos/bob/{name}/keys", {"title": key, "key": public, "read_only": read_only}, 201)
+                # It does open the code.
+                w.git(key, "ls-remote", w.url(f"bob/{name}", None, "ssh"))
+                said = {}
+                for of in ("tool", "shown", "bare", "off", "other", "nothing"):
+                    ways = [("ls-remote",), ("push",)] + ([("clone", "-q"), ("archive", "main", "--remote")] if of == name else [])
+                    for words in ways:
+                        for end in (".wiki", ".wiki.git") if of == name else (".wiki.git",):
+                            url = w.url(f"bob/{of}{end}", None, "ssh")
+                            call = [*words, url] if words[0] != "push" else ["push", url, "main:x"]
+                            r = w.git(key, *call, cwd=here, ok=None)
+                            self.assertNotEqual(r.returncode, 0, (key, of, words))
+                            text = " ".join(line.removeprefix("remote:").strip() for line in r.stderr.splitlines()).replace(of, "NAME")
+                            said.setdefault(of, set()).add(text.split("fatal:")[0].split("Cloning into")[0].strip())
+                # Its own repository says why, and all others are as if there were none, also public ones.
+                for of, texts in said.items():
+                    if of != name or name == "off":
+                        self.assertEqual(texts, said["nothing"], (key, of))
+                    else:
+                        self.assertFalse(texts & said["nothing"], (key, of, texts))
+        for name, refs in before.items():
+            self.assertEqual(w.refs(self.wiki(w, w.ask("bob", "GET", f"repos/bob/{name}")["id"])), refs)
+        bare = w.ask("bob", "GET", "repos/bob/bare")["id"]
+        self.assertIsNone(self.wiki(w, bare))
+        w.server.stop()
+        self.assertEqual(w.server.problems(), [])
+
     def test_who_may_and_who_learns_nothing(self):
         w = self.world(people=("ada", "bob", "carol", "dave", "eve"))
         for name, private in (("secret", True), ("open", False), ("bare", True)):

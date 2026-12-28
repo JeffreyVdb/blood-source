@@ -10,6 +10,7 @@ BLOOD_SOURCE_TEST_SECONDS    how long the server is killed at random, 25 by defa
 BLOOD_SOURCE_TEST_SEED       repeat the choices of an earlier run. Its timing cannot be repeated
 """
 
+import base64
 import concurrent.futures
 import hashlib
 import hmac
@@ -92,6 +93,7 @@ class Receiver(http.server.ThreadingHTTPServer):
     def __init__(self):
         super().__init__(("127.0.0.1", 0), Handler)
         self.got, self.changed, self.open = [], threading.Condition(), threading.Event()
+        self.says = {}  # What to answer below a path, as (status, text). It wins over the first word.
         threading.Thread(target=self.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
 
     def handle_error(self, *_):
@@ -134,6 +136,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if words[0] == "never":
             room.open.wait(60)
             return
+        for start, (status, text) in room.says.items():
+            if self.path.startswith(start):
+                self.send_response(status)
+                self.send_header("Content-Length", str(len(text)))
+                self.end_headers()
+                self.wfile.write(text.encode())
+                return
         self.send_response(status)
         if words[0] == "to":
             self.send_header("Location", room.url("/ok/redirected"))
@@ -157,7 +166,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(answer)
 
-    do_POST = do_GET
+    do_POST = do_PUT = do_GET
 
 
 def strange(test, head, body):
@@ -919,13 +928,13 @@ class Rules(Case):
         good = {"type": "gitea", "config": {"url": r.url(), "content_type": "json"}}
         self.assertEqual(w.ask("bob", "POST", HOOKS, good, 201)["active"], False)
         for change, code in (
-            ({"type": "telegram"}, "webhook-kind-unknown"), ({"type": "slack"}, "webhook-kind-unknown"), ({"events": ["push", "release"]}, "webhook-event-unknown"),
+            ({"type": "irc"}, "webhook-kind-unknown"), ({"type": "wechat"}, "webhook-kind-unknown"), ({"events": ["push", "release"]}, "webhook-event-unknown"),
             ({"branch_filter": "a["}, "bad-webhook-filter"), ({"authorization_header": "a\r\nX: y"}, "bad-webhook-header"), ({"name": "x" * 300}, "bad-webhook-name"),
             ({"config": {"url": r.url(), "content_type": "xml"}}, "bad-webhook-content-type"), ({"config": {"url": r.url(), "content_type": "json", "http_method": "PUT"}}, "bad-webhook-method"),
             ({"config": {"url": r.url(), "content_type": "json", "secret": "x" * 1001}}, "bad-webhook-secret"), ({"config": None}, "bad-field"), ({"type": None}, "bad-field"),
         ):
             said = self.refused(w, "bob", "POST", HOOKS, {**good, **change}, 422, code)
-            for word in ("telegram", "slack", "release"):
+            for word in ("irc", "wechat", "release"):
                 if word in json.dumps(change):
                     self.assertIn(word, said)
         self.assertEqual(len(w.ask("bob", "GET", HOOKS)), 1)
@@ -1199,6 +1208,180 @@ class Safety(Case):
         self.assertEqual((len(r.at()), d["state"], accounts_binary), (1, "waiting", accounts.BINARY))
         [(tried,)] = w.query("SELECT tried_at FROM webhook_deliveries")
         self.assertTrue(tried + 60_000 <= due[0][0] <= int(time.time() * 1000) + 60_000, due)
+
+
+NASTY = '@everyone <!channel> <@U1> [a](http://evil) **b** & <b>"c"</b>'
+JOINED = "\u2060"
+# What each service answers, by its documentation, when all is well.
+WELL = {
+    "slack": (200, "ok"), "discord": (200, '{"id":"1","content":"x"}'), "telegram": (200, '{"ok":true,"result":{}}'), "msteams": (202, ""), "matrix": (200, '{"event_id":"$1"}'),
+    "dingtalk": (200, '{"errcode":0,"errmsg":"ok"}'), "feishu": (200, '{"code":0,"msg":"success","data":{}}'), "wechatwork": (200, '{"errcode":0,"errmsg":"ok"}'),
+    "packagist": (202, '{"status":"success"}'), "sourcehut_builds": (200, '{"data":{"submit":{"id":7}}}'),
+}
+NEEDS = {
+    "telegram": {"token": "12:the-Token_1", "chat_id": "-100", "thread_id": "7"}, "matrix": {"token": "matrix-token", "room_id": "!r:example.org"},
+    "discord": {"thread_id": "77"}, "dingtalk": {"secret": "SEC-of-dingtalk"}, "feishu": {"secret": "SEC-of-feishu"},
+    "packagist": {"token": "packagist-token", "username": "ada"}, "sourcehut_builds": {"token": "sourcehut-token"},
+}
+
+
+class Services(Case):
+    """Chats, Packagist and SourceHut. The receivers here answer what the public documentation says: no real service was asked."""
+
+    def service(self, w, r, kind, events=("push", "issues"), **config):
+        r.says.setdefault(f"/{kind}", WELL[kind])
+        config = {"url": r.url(f"/{kind}"), "content_type": "json", **NEEDS.get(kind, {}), **config}
+        made = w.ask("bob", "POST", HOOKS, {"type": kind, "config": config, "events": list(events), "active": True}, 201)
+        self.assertEqual((differences(made, "Hook"), made["type"], made["authorization_header"]), ([], kind, ""))
+        return made["id"]
+
+    def test_every_service(self):
+        w, r = self.world(), self.receiver()
+        _, here = self.tool(w)
+        (here / ".build.yml").write_text("image: alpine/edge\ntasks:\n  - all: make\n")
+        w.git("bob", "add", "-A", cwd=here)
+        ids = {kind: self.service(w, r, kind, ("push",) if kind in ("packagist", "sourcehut_builds") else ("push", "issues")) for kind in WELL}
+        commit = w.commit(here, NASTY)
+        self.push(w, here)
+        w.ask("bob", "POST", f"{ONE}/issues", {"title": NASTY, "body": "@here"}, 201)
+        got = {kind: r.wait(1 if kind in ("packagist", "sourcehut_builds") else 2, f"/{kind}") for kind in WELL}
+        self.drained(w)
+        for kind, id in ids.items():
+            log = self.settled(w, id)
+            self.assertEqual({(d["state"], d["problem"]) for d in log}, {("done", "")}, log)
+            self.assertEqual(len(log), len(got[kind]))
+            for g in got[kind]:
+                self.assertEqual((g.uuid, g.headers["X-Hub-Signature"], g.headers["Content-Type"]), (None, None, "application/json"))
+            # What the log shows is what went out, but for a signature.
+            if kind != "feishu":
+                self.assertEqual(sorted(json.dumps(json.loads(d["request"]["body"])) for d in log), sorted(json.dumps(json.loads(g.body)) for g in got[kind]))
+        said = {kind: "\n".join(json.dumps(json.loads(g.body), ensure_ascii=False) for g in got[kind]) for kind in WELL}
+        for kind in set(WELL) - {"packagist", "sourcehut_builds"}:
+            self.assertIn("bob/tool", said[kind].replace("\\", ""), kind)
+            self.assertNotIn("@everyone", said[kind], kind)
+            self.assertNotIn("@here", said[kind], kind)
+            self.assertIn("@" + JOINED + "everyone", said[kind], kind)
+        self.assertNotIn("<!", said["slack"])
+        self.assertNotIn("<@", said["slack"])
+        self.assertNotIn("<@U1", said["wechatwork"])
+        self.assertIn("\\[a\\]\\(", json.loads(got["discord"][0].body)["content"])
+        for g in got["discord"]:
+            self.assertEqual((g.target, json.loads(g.body)["allowed_mentions"]), ("/discord?wait=true&thread_id=77", {"parse": []}))
+        for g in got["telegram"]:
+            body = json.loads(g.body)
+            self.assertEqual((g.target, body["chat_id"], body["message_thread_id"], body["parse_mode"]), ("/telegram/bot12:the-Token_1/sendMessage", -100, 7, "HTML"))
+            self.assertNotIn("<b>", body["text"])
+        for g in got["matrix"]:
+            self.assertEqual((g.method, g.headers["Authorization"], json.loads(g.body)["m.mentions"]), ("PUT", "Bearer matrix-token", {}))
+            self.assertRegex(g.target, r"\A/matrix/_matrix/client/v3/rooms/%21r%3Aexample\.org/send/m\.room\.message/[0-9a-f-]{36}\Z")
+            self.assertNotIn("<b>", json.loads(g.body)["formatted_body"])
+        for g in got["dingtalk"]:
+            q = urllib.parse.parse_qs(urllib.parse.urlsplit(g.target).query)
+            want = hmac.digest(b"SEC-of-dingtalk", f"{q['timestamp'][0]}\nSEC-of-dingtalk".encode(), "sha256")
+            self.assertEqual(q["sign"], [base64.b64encode(want).decode()])
+            self.assertLess(abs(int(q["timestamp"][0]) / 1000 - time.time()), 600)
+        for g in got["feishu"]:
+            body = json.loads(g.body)
+            self.assertEqual(body["sign"], base64.b64encode(hmac.digest(f"{body['timestamp']}\nSEC-of-feishu".encode(), b"", "sha256")).decode())
+        [g] = got["packagist"]
+        self.assertEqual((g.target, g.headers["Authorization"]), ("/packagist/api/update-package", "Bearer ada:packagist-token"))
+        self.assertTrue(json.loads(g.body)["repository"].endswith("/bob/tool.git"))
+        [g] = got["sourcehut_builds"]
+        sent = json.loads(g.body)["variables"]
+        manifest = json.loads(sent["manifest"])
+        self.assertEqual((g.target, g.headers["Authorization"], sent["visibility"], sent["secrets"]), ("/sourcehut_builds/query", "Bearer sourcehut-token", "PRIVATE", False))
+        # It is private and the manifest does not name it, so only a key for SSH can open it.
+        about = w.ask("bob", "GET", ONE)
+        self.assertEqual((about["private"], manifest["sources"]), (True, [f"{about['ssh_url']}#{commit}"]))
+        self.assertEqual((manifest["image"], manifest["tasks"], manifest["environment"]), ("alpine/edge", [{"all": "make"}], {"GIT_REF": "refs/heads/main"}))
+
+        # What is secret is in no answer, no log and not in the clear in the database.
+        secrets = [v for more in NEEDS.values() for k, v in more.items() if k in ("token", "secret")]
+        shown = json.dumps([self.own(w, "GET")] + [self.log(w, id) for id in ids.values()] + [w.ask("bob", "GET", HOOKS)] + [w.ask("bob", "GET", f"{HOOKS}/{id}/deliveries") for id in ids.values()])
+        stored = str(w.query("SELECT * FROM webhooks")) + str(w.query("SELECT * FROM webhook_deliveries"))
+        for one in secrets:
+            for place in (shown, stored, urllib.parse.unquote(shown)):
+                self.assertNotIn(one, place)
+            self.assertNotIn(base64.b64encode(one.encode()).decode(), shown)
+        self.assertIn("/bot(hidden)/sendMessage", shown)
+        self.assertIn("sign=(hidden)", shown)
+        # A tag that goes away is nothing to talk about, and a file that is not there nothing to build.
+        w.git("bob", "tag", "v1", cwd=here)
+        self.push(w, here, "v1")
+        self.push(w, here, ":v1")
+        self.drained(w)
+        self.assertEqual([len(self.log(w, ids[kind])) for kind in ("slack", "sourcehut_builds", "packagist")], [3, 2, 3])
+        w.git("bob", "rm", "-q", ".build.yml", cwd=here)
+        w.commit(here, "no build")
+        self.push(w, here)
+        self.drained(w)
+        last = self.log(w, ids["sourcehut_builds"])[0]
+        self.assertEqual((last["state"], last["attempts"], last["response"], len(r.at("/sourcehut_builds"))), ("done", 0, None, 2))
+        self.assertIn("no file .build.yml", last["problem"])
+
+    def test_answers_and_tries(self):
+        w, r = self.world(), self.receiver()
+        _, here = self.tool(w)
+        r.says = {
+            "/dingtalk": (200, '{"errcode":310000,"errmsg":"token 12:the-Token_1 is no friend"}'), "/telegram": (400, '{"ok":false,"description":"chat not found /bot12:the-Token_1/"}'),
+            "/matrix": (503, ""), "/slack": (404, "no_service"),
+        }
+        ids = {kind: self.service(w, r, kind) for kind in ("dingtalk", "telegram", "matrix", "slack")}
+        w.commit(here)
+        self.push(w, here)
+        for kind in ("telegram", "slack"):
+            [d] = self.settled(w, ids[kind])
+            self.assertEqual((d["state"], d["attempts"]), ("failed", 1), d)
+        [d] = self.log(w, ids["telegram"])
+        self.assertIn("chat not found /bot(hidden)/", d["problem"])
+        self.assertNotIn("the-Token", json.dumps(d))
+        r.wait(2, "/dingtalk")
+        # Killed between two tries: the next one has the same id, so that Matrix shows one message.
+        r.wait(1, "/matrix")
+        w.server.kill()
+        w.server.process.wait()
+        w.start(**w.pace)
+        many = r.wait(len(r.at("/matrix")) + 1, "/matrix")
+        self.assertEqual(len({g.target for g in many}), 1)
+        self.assertEqual(len({json.loads(g.body)["msgUuid"] for g in r.at("/dingtalk")}), 1)
+        for kind in ("matrix", "dingtalk"):
+            r.says[f"/{kind}"] = WELL[kind]
+            [d] = self.settled(w, ids[kind], seconds=60)
+            self.assertEqual((d["state"], d["problem"]), ("done", ""))
+            self.assertGreater(d["attempts"], 1)
+
+    def test_settings(self):
+        w, r = self.world(), self.receiver()
+        self.tool(w)
+        token = "12:the-Token_1"
+        # The address as other forges want it, with the token inside.
+        made = w.ask("bob", "POST", HOOKS, {"type": "telegram", "config": {"url": r.url(f"/bot{token}/sendMessage?chat_id=-5"), "content_type": "json"}, "active": True}, 201)
+        shown = self.own(w, "GET", f"/{made['id']}")
+        self.assertEqual((shown["url"], shown["target"], shown["has_secret"], shown["kind"]), (r.url(""), "-5", True, "telegram"))
+        self.assertNotIn(token, json.dumps([made, shown]))
+        # A token does not go along to another server, and nothing is changed if it is missing.
+        for change in ({"url": r.url("/elsewhere")}, {"secret": ""}, {"kind": "matrix", "url": r.url(), "target": "!a:b"}):
+            answer = self.own(w, "PATCH", f"/{made['id']}", change, 422)
+            self.assertEqual((answer["code"], answer["values"]), ("bad-webhook-part", {"what": "token"}), change)
+        self.assertEqual({k: v for k, v in self.own(w, "GET", f"/{made['id']}").items()}, shown)
+        changed = self.own(w, "PATCH", f"/{made['id']}", {"thread": "9", "name": "News"})
+        self.assertEqual((changed["thread"], changed["target"], changed["has_secret"]), ("9", "-5", True))
+        # Another kind takes nothing along.
+        other = self.own(w, "PATCH", f"/{made['id']}", {"kind": "slack", "url": r.url("/slack")})
+        self.assertEqual((other["kind"], other["has_secret"], other["target"], other["thread"], other["method"]), ("slack", False, "", "", "POST"))
+        self.assertEqual(w.query("SELECT secret, authorization FROM webhooks"), [(None, None)])
+        back = self.own(w, "PATCH", f"/{made['id']}", {"kind": "gitea", "url": r.url()})
+        self.assertEqual((back["kind"], w.query("SELECT kind, service, options FROM webhooks")), ("gitea", [("gitea", None, "{}")]))
+        # The checks of the address are those of every webhook.
+        said = self.own(w, "POST", "", {"kind": "slack", "url": "http://10.0.0.1/services/x"}, 422)
+        self.assertEqual(said["code"], "webhook-internal")
+        for body, what in (
+            ({"kind": "slack", "url": r.url(), "method": "GET"}, "format"), ({"kind": "slack", "url": r.url(), "secret": "x"}, "no-secret"),
+            ({"kind": "discord", "url": r.url(), "thread": "1&x=2"}, "thread"), ({"kind": "packagist", "secret": "x", "login": "a", "events": ["issues"]}, "events"),
+            ({"kind": "sourcehut_builds", "secret": "x", "manifest": "/etc/passwd"}, "manifest"), ({"kind": "telegram", "secret": "1:a/../b", "target": "5"}, "token"),
+        ):
+            answer = self.own(w, "POST", "", body, 422)
+            self.assertEqual((answer["code"], answer["values"]), ("bad-webhook-part", {"what": what}), body)
 
 
 if __name__ == "__main__":

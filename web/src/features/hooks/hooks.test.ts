@@ -13,6 +13,7 @@ import {
   withBelow,
   withoutIncluded,
 } from './events';
+import { KINDS } from './kinds';
 import { deliveryAddress, nameOf, placeOf } from './place';
 
 const server = readFileSync('../server/src/hooks/events.blood', 'utf8');
@@ -25,6 +26,26 @@ it('offers every event that the server knows, once', () => {
   const known = [...types.matchAll(/"(\w+)"/g)].map((found) => found[1]);
   expect(known.length).toBeGreaterThan(20);
   expect([...names].sort()).toEqual([...known].sort());
+});
+
+it('offers every service that the server knows, and sends only what it has', () => {
+  const services = readFileSync('../server/src/hooks/services.blood', 'utf8');
+  const lists = [...services.matchAll(/priv const (?:CHATS|FETCHERS): .*? = \[(.*?)\]/g)];
+  const known = lists.flatMap(([, list = '']) => [...list.matchAll(/"(\w+)"/g)].map((m) => m[1]));
+  expect(known).toHaveLength(10);
+  expect(KINDS.filter((kind) => !kind.isProgram).map(({ value }) => value)).toEqual(known);
+  const values = { 'hook-target': ' -5 ', 'hook-thread': '7', 'hook-method': 'GET' };
+  const telegram = bodyOf({ ...values, 'hook-kind': 'telegram' }, ['push']);
+  expect(telegram).toMatchObject({ kind: 'telegram', target: '-5', thread: '7' });
+  expect(telegram).not.toHaveProperty('method');
+  expect(bodyOf({ ...values, 'hook-kind': 'slack' }, ['push'])).not.toHaveProperty('target');
+  const at = (what: string) =>
+    wrongAt(new ApiError('status', 'No.', 422, { code: 'bad-webhook-part', values: { what } }))?.at;
+  expect([at('room'), at('token'), at('format')]).toEqual([
+    'hook-target',
+    'hook-secret',
+    undefined,
+  ]);
 });
 
 it('knows what comes along with an event, as the server does', () => {

@@ -38,9 +38,34 @@ priv fn count_lines(seen: std.sync.Shared<std.sync.Mutex<Seen>>, start: str) -> 
     } })
 }
 
+/// The first time somebody is there, and afterwards too many names of the same owner are looked up.
+priv layer BusyLater(is_busy: std.sync.Shared<std.sync.Mutex<Seen>>): Wire {
+    fn allowed() -> bs.config.Hosts { bs.config.Hosts { names: [], networks: [] } }
+    fn look_up(host: str, _: u32, _: i64) -> Vec<std.sys.IpAddr> fails { copenssl.Failure } {
+        if count_lines(is_busy, "busy") > 0 { fail copenssl.Failure { kind: .Busy, why: "too many names" } }
+        write_down(is_busy, "busy after $host")
+        [std.sys.IpAddr.parse("1.1.1.1") catch { _ => fail copenssl.Failure { kind: .Lookup, why: "no address" } }]
+    }
+    fn send(_: copenssl.Request, _: copenssl.Limits) -> copenssl.Reply fails { copenssl.Failure } {
+        copenssl.Reply { status: 500, headers: [("x-try", "one")], body: std.bytes.Bytes.from_vec(std.bytes.of_str("broken")), is_whole: true }
+    }
+    fn enter(_: str, _: i64, _: i64, _: bool) -> bool { true }
+    fn leave(_: str, _: i64, _: i64, _: bool, _: bool) { () }
+}
+
 priv layer NoVault: bs.secrets.Vault {
     fn seal(_: str, _: str) -> Vec<u8> fails { bs.secrets.Sealed } { fail bs.secrets.Sealed { reason: "The key is gone." } }
     fn unseal(_: [u8], _: str) -> str fails { bs.secrets.Sealed } { fail bs.secrets.Sealed { reason: "The key is gone." } }
+}
+
+/// No commit has a file.
+priv layer NoFiles: bs.actions.Sources {
+    fn workflows(_: i64, _: str) -> Vec<bs.actions.Found> fails { bs.work.Failure } { [] }
+    fn file(_: i64, _: str, _: str) -> Option<bs.actions.Found> fails { bs.work.Failure } { .None }
+    fn resolve(_: i64, _: str) -> Option<bs.actions.At> fails { bs.work.Failure } { .None }
+    fn commit_of(_: i64, _: str) -> Option<str> fails { bs.work.Failure } { .None }
+    fn message(_: i64, _: str) -> str fails { bs.work.Failure } { "" }
+    fn changed(_: i64, _: str, _: str, _: bool) -> Option<Vec<str>> fails { bs.work.Failure } { .None }
 }
 
 /// A repository with a webhook and one delivery that waits. Answers the number of the delivery.
@@ -64,7 +89,7 @@ priv fn left(id: i64) -> Left needs { sql.Db } fails { bs.work.Failure } {
 }
 
 test "a name that leads somewhere else later is looked at again before every try" {
-    provide { bs.fixtures.Live, std.Log.Null, copenssl.Sys, NoVault, Pace.Usual, csqlite.Open("", .{ access: .Memory }) } {
+    provide { bs.fixtures.Live, std.Log.Null, copenssl.Sys, NoVault, Pace.Usual, NoFiles, csqlite.Open("", .{ access: .Memory }) } {
         let seen = std.sync.Shared.new_mutex<Seen>(Seen { lines: [] })
         defer std.sync.Shared.release_mutex(move seen)
         let id = settle()?
@@ -85,7 +110,7 @@ test "a name that leads somewhere else later is looked at again before every try
 }
 
 test "it is tried seven times, at growing distances, and then has failed" {
-    provide { bs.fixtures.Live, std.Log.Null, copenssl.Sys, NoVault, Pace.Usual, csqlite.Open("", .{ access: .Memory }) } {
+    provide { bs.fixtures.Live, std.Log.Null, copenssl.Sys, NoVault, Pace.Usual, NoFiles, csqlite.Open("", .{ access: .Memory }) } {
         let seen = std.sync.Shared.new_mutex<Seen>(Seen { lines: [] })
         defer std.sync.Shared.release_mutex(move seen)
         let id = settle()?
@@ -103,7 +128,7 @@ test "it is tried seven times, at growing distances, and then has failed" {
 }
 
 test "a redirect, a webhook that is off, and a key that is gone" {
-    provide { bs.fixtures.Live, std.Log.Null, copenssl.Sys, NoVault, Pace.Usual, csqlite.Open("", .{ access: .Memory }) } {
+    provide { bs.fixtures.Live, std.Log.Null, copenssl.Sys, NoVault, Pace.Usual, NoFiles, csqlite.Open("", .{ access: .Memory }) } {
         let seen = std.sync.Shared.new_mutex<Seen>(Seen { lines: [] })
         defer std.sync.Shared.release_mutex(move seen)
         let id = settle()?
@@ -111,10 +136,60 @@ test "a redirect, a webhook that is off, and a key that is gone" {
             assert deliver(work(id)) is .Again { .. }
             assert left(id)?.problem.contains("redirect to http://127.0.0.1/") && count_lines(seen, "send") == 1
             let _ = bs.work.run(sql"UPDATE webhooks SET secret = x'00'")?
-            assert deliver(work(id)) == .Done && left(id)? == Left { state: "failed", attempts: 1, problem: "The key is gone." }
+            assert deliver(work(id)) == .Done && left(id)? == Left { state: "failed", attempts: 1, problem: "The key is gone. At the last try: The answer was a redirect to http://127.0.0.1/, and redirects are not followed." }
             let _ = bs.work.run(sql"UPDATE webhook_deliveries SET state = 'waiting', finished_at = NULL")?
             let _ = bs.work.run(sql"UPDATE webhooks SET is_active = 0")?
             assert deliver(work(id)) == .Done && left(id)?.problem.contains("switched off") && count_lines(seen, "send") == 1
+        }
+    }
+}
+
+/// All that the log says of the last try, in one line.
+priv fn told_of(id: i64) -> str needs { sql.Db } fails { bs.work.Failure } {
+    let t = bs.work.first<Tried>(sql"SELECT tried_at, url, method, request_headers, sent, status, took_ms, answer_headers, answer_body, '' AS problem FROM webhook_deliveries WHERE id = $id")? ?? fail bs.work.Failure.NotFound
+    "${t.tried_at ?? 0} ${t.method} ${t.url} ${t.request_headers} ${t.sent} ${t.status ?? 0} ${t.took_ms ?? -1} ${t.answer_headers} ${t.answer_body}"
+}
+
+test "the log keeps the last try whole, whatever ends or delays the delivery afterwards" {
+    for what in ["switched off", "bad address", "key", "nothing to say", "put off"] {
+        provide { bs.fixtures.Live, std.Log.Null, copenssl.Sys, NoVault, Pace.Usual, NoFiles, csqlite.Open("", .{ access: .Memory }) } {
+            let seen = std.sync.Shared.new_mutex<Seen>(Seen { lines: [] })
+            defer std.sync.Shared.release_mutex(move seen)
+            let id = settle()?
+            provide { BusyLater(seen) } {
+                assert deliver(work(id)) is .Again { .. }
+                let first = told_of(id)?
+                assert first.contains("POST http://ci.example.com/x User-Agent") && first.contains(" 500 ") && first.contains("x-try: one") && first.ends_with(" broken")
+                bs.fixtures.pass(60)
+                // Somebody changes where it goes, so another try would look different.
+                let _ = bs.work.run(sql"UPDATE webhooks SET url = 'http://new.example.com/y', method = 'GET'")?
+                let _ = match what {
+                    "switched off" => bs.work.run(sql"UPDATE webhooks SET is_active = 0")?,
+                    "bad address" => bs.work.run(sql"UPDATE webhooks SET url = 'gopher://x'")?,
+                    "key" => bs.work.run(sql"UPDATE webhooks SET secret = x'00'")?,
+                    "nothing to say" => bs.work.run(sql"UPDATE webhooks SET service = 'slack'")?,
+                    _ => 0,
+                }
+                let outcome = deliver(work(id))
+                let l = left(id)?
+                assert told_of(id)? == first && l.attempts == 1
+                if what == "put off" {
+                    assert outcome is .Later { .. } && l.state == "waiting" && l.problem == "The answer had the status 500."
+                } else {
+                    assert outcome == .Done && l.state == (if what == "nothing to say" { "done" } else { "failed" })
+                    assert l.problem.ends_with(". At the last try: The answer had the status 500.") && l.problem.len() > 60
+                }
+            }
+        }
+    }
+    // Without a try, it says where it would have gone.
+    provide { bs.fixtures.Live, std.Log.Null, copenssl.Sys, NoVault, Pace.Usual, NoFiles, csqlite.Open("", .{ access: .Memory }) } {
+        let seen = std.sync.Shared.new_mutex<Seen>(Seen { lines: [] })
+        defer std.sync.Shared.release_mutex(move seen)
+        let id = settle()?
+        let _ = bs.work.run(sql"UPDATE webhooks SET is_active = 0")?
+        provide { BusyLater(seen) } {
+            assert deliver(work(id)) == .Done && told_of(id)?.starts_with("0 POST http://ci.example.com/x ") && !left(id)?.problem.contains("At the last try")
         }
     }
 }
@@ -189,13 +264,29 @@ test "no more hosts are remembered than there is room for" {
 }
 
 test "a delivery that ended the server each time is given up" {
-    provide { bs.fixtures.Live, std.Log.Null, copenssl.Sys, NoVault, Pace.Usual, csqlite.Open("", .{ access: .Memory }) } {
+    provide { bs.fixtures.Live, std.Log.Null, copenssl.Sys, NoVault, Pace.Usual, NoFiles, csqlite.Open("", .{ access: .Memory }) } {
         let seen = std.sync.Shared.new_mutex<Seen>(Seen { lines: [] })
         defer std.sync.Shared.release_mutex(move seen)
         let id = settle()?
         // As it is left when the server ended seven times after it counted the try.
         let _ = bs.work.run(sql"UPDATE webhook_deliveries SET attempts = 7")?
         provide { Pretend("1.1.1.1", "1.1.1.1", 200, seen) } {
+            assert deliver(work(id)) == .Done && left(id)?.state == "failed" && count_lines(seen, "look up") == 0
+        }
+    }
+}
+
+test "a message is counted before it is made, and one that is never made was no try" {
+    provide { bs.fixtures.Live, std.Log.Null, copenssl.Sys, NoVault, Pace.Usual, NoFiles, csqlite.Open("", .{ access: .Memory }) } {
+        let seen = std.sync.Shared.new_mutex<Seen>(Seen { lines: [] })
+        defer std.sync.Shared.release_mutex(move seen)
+        let id = settle()?
+        provide { Pretend("1.1.1.1", "1.1.1.1", 200, seen) } {
+            // The payload `{}` is a push of nothing, so there is nothing to say.
+            let _ = bs.work.run(sql"UPDATE webhooks SET service = 'slack'")?
+            assert deliver(work(id)) == .Done && left(id)?.state == "done" && left(id)?.attempts == 0 && count_lines(seen, "look up") == 0
+            // As it is left when making the message ended the server seven times.
+            let _ = bs.work.run(sql"UPDATE webhook_deliveries SET state = 'waiting', finished_at = NULL, attempts = 7")?
             assert deliver(work(id)) == .Done && left(id)?.state == "failed" && count_lines(seen, "look up") == 0
         }
     }
@@ -243,7 +334,7 @@ test "a webhook that changes while Git is asked hears what it wants now" {
             let r = bs.work.number(sql"SELECT max(id) FROM repositories")?
             bs.work.tell("issue.opened", r, .None, "{}")?
             let id = bs.work.number(sql"SELECT max(id) FROM events")?
-            let who = bs.work.all<Listener>(sql"SELECT id, events, branch_filter FROM webhooks")?
+            let who = bs.work.all<Listener>(sql"SELECT id, COALESCE(service, kind) AS kind, events, branch_filter FROM webhooks")?
             let _ = match change {
                 "off and on" => bs.work.run(sql"UPDATE webhooks SET since_event = $id")?,
                 "off" => bs.work.run(sql"UPDATE webhooks SET is_active = 0")?,
@@ -251,7 +342,7 @@ test "a webhook that changes while Git is asked hears what it wants now" {
                 "branches" => bs.work.run(sql"UPDATE webhooks SET branch_filter = 'stable'")?,
                 _ => 0,
             }
-            write_down_for(id, who, [Parcel { event: "push", ref: .Some("refs/heads/main"), payload: "{}" }])?
+            write_down_for(id, who, [Parcel { event: "push", ref: .Some("refs/heads/main"), payload: "{}" }], [[]])?
             assert bs.work.number(sql"SELECT count(*) FROM webhook_deliveries")? == told
         }
     }

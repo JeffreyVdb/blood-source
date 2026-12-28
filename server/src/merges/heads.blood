@@ -5,6 +5,8 @@ namespace bs.merges
 /// an open merge request, its author allowed it, and `who` may write to the base. Without a name, whether that
 /// is so for any branch. `bs.access` knows nothing of this, so whoever asks has seen that it refuses.
 pub fn may_push_to_head(who: bs.access.Subject, repository: i64, name: Option<str>) -> bool needs { sql.Db } fails { sql.Error } {
+    // A deploy key opens one repository in one way, whatever the same key opens elsewhere.
+    if who is .DeployKey { .. } { return false }
     let .Some(k) = bs.repositories.look_up(who, repository)? else { return false }
     if k.facts.is_archived || k.facts.is_deleted { return false }
     // What somebody may not read, they do not get to know of here either.

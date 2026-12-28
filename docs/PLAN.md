@@ -190,6 +190,19 @@ How the parts work together is in [ISSUES-AND-MERGE-REQUESTS.md](ISSUES-AND-MERG
 - **60% of the memory for the worker, 80% for the server.** Limits, not shares: a repository that could be packed before still can be. If both need much, the kernel ends the work first.
 - **A worker that hears nothing for five minutes begins again,** so that it never stays with a data directory that was moved away.
 
+- **A deploy key is a subject of its own** in `bs.access.decide`, not an account with few rights. So nothing that asks for a person can take it for one, and what it may do is one line there: read, and write if somebody said so. [SSH.md](SSH.md#deploy-keys) has the rest.
+- **Whoever adds a deploy key answers for it,** as for a webhook, and `bs.makers` switches off what they made when they lose the repository. Otherwise somebody who leaves could keep a way in.
+- **A deploy key stands behind the runs of Actions that its pushes start,** although no account does. Otherwise the token of a job could outlive the key that started it.
+- **Rules for tags let through only who is listed,** administrators and deploy keys included, as Forgejo does it.
+- **Regular expressions are our own,** in `bs.regex`: Blood has none, and most libraries have expressions that never end. This one knows less and always ends.
+
+*Webhooks for chats.* [ISSUES-AND-MERGE-REQUESTS.md](ISSUES-AND-MERGE-REQUESTS.md#chats-packagist-and-sourcehut) says how they behave.
+- **The stored payload stays the one JSON,** and the message is made from it when it is sent. So there is one place that decides what a webhook may hear, whatever it is for.
+- **Text of people calls nobody and makes no links.** Anybody can open an issue, and its title goes to a room full of people.
+- **A token stays with the address it was entered for,** so an administrator cannot send the token of somebody else to a server of their own.
+- **From public documentation only, and it says so.** Nobody here has an account at all ten services. The interface says nothing about it, the documents do.
+- **`webhooks` got new columns instead of a new table,** although `kind` now says `gitea` for a chat: another list of allowed words needs a new table, and dropping the old one would have deleted the log.
+
 *Large files, the server side.* [LARGE-FILES.md](LARGE-FILES.md) has all of it.
 - **The store knows nothing of Git LFS** (`bs.large`): files by their SHA-256, each once, and a list of the tables that refer to them. Attachments and packages can use it later.
 - **Two steps of 30 days** until an unused file is deleted: first the repository loses it, then the store. A new reference saves it at any time.
@@ -435,6 +448,7 @@ From phase 2:
 *Git*
 - Whoever may read a repository can fetch any object in it by its hash, also what a forced push replaced, and with `git archive --remote` by the name of a kept ref. That is how Git's protocol works. To remove a secret, change the secret.
 - While a push with very many new refs is recorded, the client hears nothing: 1,500 took 15 to 37 seconds. A proxy has to wait that long.
+- A push that deletes about 5,000 refs at once fails at the limit of 30 seconds for Git. Nothing is lost: delete fewer at once.
 - If only Git is killed and not the server, a ref can stay locked until the next start, or until maintenance clears it after two days.
 - Nothing tests in which order Git's repacking reaches the disk. Full maintenance was measured with big repositories (up to 2.8 GiB of memory for rust-lang/rust, mapped packs included), but not on a small machine.
 - Push options are refused.
@@ -530,7 +544,8 @@ From phase 4:
 
 *Webhooks and background work*
 - Two threads still wake up once a second. All others sleep until there is something to do.
-- Chat services such as Slack and Discord as receivers of webhooks are for phase 4b. No receiver written by somebody else was tried.
+- No receiver written by somebody else was tried, neither a CI nor any of the chat services, Packagist or SourceHut.
+- Messages to chats are in English only, and do not wait as long as a service asks for when it says that there were too many: the usual distances between tries count.
 - Why a delivery failed is told in English only.
 - The comparison of what webhooks send with Forgejo and Gitea is run by hand, not in CI.
 - Some strict filters for system calls in systemd end the server when it lowers the priority of Git. [BACKGROUND-WORK.md](BACKGROUND-WORK.md) says what to write.

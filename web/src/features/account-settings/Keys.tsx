@@ -7,6 +7,7 @@ import { Icon } from '../../design/Icon';
 import { Time } from '../../design/Time';
 import { createSettingsForm } from '../settings/form';
 import { ActButton, Confirm } from '../settings/parts';
+import { badPublicKey } from '../settings/words';
 import { accountApi, changeHere } from './api';
 
 /** The SSH keys of an account: one's own, or an agent. */
@@ -68,21 +69,11 @@ export function KeyList(props: { account: string; keys: Key[]; none: string }) {
   );
 }
 
-/** A mistake that is easy to make, and bad: the half that must stay secret. */
-const PRIVATE = /-----BEGIN [A-Z ]*PRIVATE KEY-----|^PuTTY-User-Key-File/;
-
 export function AddKey(props: { account: string }) {
   const { busy, at, submit, keep } = createSettingsForm<'key-title' | 'key'>({
     check: ({ key }) => {
-      const text = key.trim();
-      if (!text) return { at: 'key', text: t.pasteKey };
-      if (PRIVATE.test(text))
-        return {
-          at: 'key',
-          text: t.privateKey,
-        };
-      if (text.split('\n').length > 1) return { at: 'key', text: t.pasteOneKey };
-      return undefined;
+      const bad = badPublicKey(key, t.pasteKey);
+      return bad ? { at: 'key', text: bad } : undefined;
     },
     send: (values) =>
       changeHere('POST', `${accountApi(props.account)}/keys`, {
