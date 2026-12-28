@@ -14,6 +14,7 @@ import http.client
 import json
 import os
 import re
+import shutil
 import signal
 import socket
 import sqlite3
@@ -48,14 +49,18 @@ class Reply:
         return self.headers.get(name)
 
 
+# The server hides from the other processes of its user what it has open. In a namespace of users that this one made, it cannot.
+SEEN = (shutil.which("unshare"), "--user", "--map-root-user")
+
+
 class Server:
     """A running server with a JSON log. Every line it wrote is checked when it ends."""
 
-    def __init__(self, data, *options, listen="127.0.0.1:0"):
+    def __init__(self, data, *options, listen="127.0.0.1:0", before=()):
         self.lines = []
         self.changed = threading.Condition()
         self.process = subprocess.Popen(
-            [str(BINARY), "serve", "--data", str(data), "--listen", listen, "--log-format", "json", *options],
+            [*before, str(BINARY), "serve", "--data", str(data), "--listen", listen, "--log-format", "json", *options],
             env={}, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
         self.reader = threading.Thread(target=self._read, daemon=True)
         self.reader.start()
@@ -120,6 +125,7 @@ class Server:
         return int(found[1])
 
     def files(self):
+        """Only of a server that began with SEEN."""
         return len(os.listdir(f"/proc/{self.process.pid}/fd"))
 
     def signal(self, which=signal.SIGTERM):
@@ -153,9 +159,9 @@ class Case(unittest.TestCase):
         self.assertGreater(server.port, 0)
         return server
 
-    def lived_in(self, *options):
+    def lived_in(self, *options, **settings):
         """A server with an account. The start page of a new one leads to its setup (tests/setup)."""
-        server = self.serve(*options)
+        server = self.serve(*options, **settings)
         r = run("admin", "person", "create", "ada", "--data", self.data, cwd=self.dir)
         self.assertEqual(r.returncode, 0, r.stderr)
         return server
@@ -697,7 +703,7 @@ class Load(Case):
         self.assertEqual(len(server.requests()), clients * each)
 
     def test_nothing_grows(self):
-        server = self.lived_in("--workers", "8")
+        server = self.lived_in("--workers", "8", before=SEEN)
 
         def some(count):
             link = http.client.HTTPConnection("127.0.0.1", server.port, timeout=30)
