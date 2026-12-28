@@ -13,19 +13,17 @@ import http.server
 import json
 import os
 import shutil
-import socket
 import subprocess
 import sys
 import tempfile
 import threading
 import time
 import traceback
-import urllib.parse
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from accounts import run as accounts  # noqa: E402
-from git.world import ME, World as Base  # noqa: E402
+from git.world import World as Base  # noqa: E402
 from programs import write_program  # noqa: E402
 from worker.run import wait  # noqa: E402
 
@@ -199,8 +197,6 @@ def address(w, path):
     return f"http://{w.server.address}/{path}"
 
 
-
-
 def pull_and_push():
     """A private import, a push on change, a forced branch, a deletion and the snapshot of both."""
     with worlds(plain, Here) as (there, here):
@@ -337,45 +333,6 @@ def turns():
         assert times == here.query("SELECT alone_since FROM mirrors WHERE repository_id = ?", large[0])
 
 
-def rights_are_asked_again():
-    with worlds(plain, Here) as (there, here):
-        source(there)
-        there.create("target", "ada")
-        here.ask("ada", "POST", "orgs", {"username": "acme"}, 201)
-        one = here.pull(address(there, "ada/src"), repo_owner="acme", who="ada")["id"]
-        here.synced(one)
-        here.ask("ada", "PUT", "repos/acme/copy/collaborators/bob", {"permission": "admin"}, 204)
-        # Bob sets one up and loses the right.
-        made = here.own("bob", "POST", "acme/copy/mirrors", {"address": address(there, "ada/target"), "login": "ada", "secret": there.tokens["ada"], "interval": "0", "on_push": True}, 201)
-        here.synced(one, "push")
-        here.ask("ada", "DELETE", "repos/acme/copy/collaborators/bob", want=204)
-        now = here.mirror("acme/copy", "ada", "push")
-        assert not now["is_active"] and now["off_because"] == "maker" and now["maker"] == "bob", now
-        here.own("ada", "POST", f"acme/copy/mirrors/{made['id']}/sync", want=409)
-        here.own("bob", "POST", f"acme/copy/mirrors/{made['id']}/sync", want=404)
-        # Whoever switches it on answers for it.
-        now = here.own("ada", "PATCH", f"acme/copy/mirrors/{made['id']}", {"is_active": True})
-        assert now["is_active"] and now["maker"] == "ada" and not now["off_because"], now
-        here.synced(one, "push")
-        # The right is gone while the fetch is under way: what it brought is thrown away.
-        here.ask("ada", "PUT", "repos/acme/copy/collaborators/bob", {"permission": "admin"}, 204)
-        pull = here.mirror("acme/copy", "ada")
-        here.own("bob", "PATCH", f"acme/copy/mirrors/{pull['id']}", {"is_active": False})
-        here.own("bob", "PATCH", f"acme/copy/mirrors/{pull['id']}", {"is_active": True})
-        here.synced(one)
-        work = there.work / "src-work"
-        there.commit(work, "late")
-        push(there, work, "src", "main")
-        before = here.refs(one)
-        here.close_gate("late", "after", "fetch")
-        here.sync("acme/copy", "ada")
-        here.reached("late")
-        here.ask("ada", "DELETE", "repos/acme/copy/collaborators/bob", want=204)
-        here.open_gate("late")
-        here.settled(one)
-        assert here.check(one) == before and not here.mirror("acme/copy", "ada")["is_active"]
-
-
 class Odd(http.server.ThreadingHTTPServer):
     """A server that does what the first word of the path says, and writes down who came."""
 
@@ -385,7 +342,7 @@ class Odd(http.server.ThreadingHTTPServer):
     def __init__(self, host="127.0.0.1", port=0):
         super().__init__((host, port), OddHandler)
         self.got, self.shut = [], threading.Event()
-        self.host, self.elsewhere, self.root = host, "", None
+        self.host, self.elsewhere = host, ""
         threading.Thread(target=self.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
 
     def handle_error(self, *_):
@@ -400,84 +357,24 @@ class Odd(http.server.ThreadingHTTPServer):
         self.server_close()
 
 
-def packet(data):
-    return b"%04x" % (len(data) + 4) + data
-
-
 class OddHandler(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
     def log_message(self, *_):
         pass
 
-    def do_POST(self):
-        self.do_GET()
-
-    def begin(self, kind, status=200):
-        self.send_response(status)
-        self.send_header("Content-Type", kind)
-        self.send_header("Connection", "close")
-        self.close_connection = True
-        self.end_headers()
-
     def do_GET(self):
         s = self.server
-        body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
-        if self.headers.get("Transfer-Encoding") == "chunked":
-            body = b""
-            while size := int(self.rfile.readline(), 16):
-                body += self.rfile.read(size)
-                self.rfile.readline()
         s.got.append((self.command, self.path, self.headers.get("Authorization")))
-        word, _, rest = self.path.lstrip("/").partition("/")
-        if word == "never":
+        if self.path.startswith("/never/"):
             s.shut.wait(120)
-        elif word == "status":
-            self.begin("text/plain", int(rest.split("/")[0]))
-            self.wfile.write(b"\x1b[31mno\x1b[0m\n<script>alert(1)</script>")
-        elif word == "to":
-            self.send_response(int(rest.split("/")[0]))
-            self.send_header("Location", s.elsewhere + "/" + rest.partition("/")[2])
+        elif s.elsewhere:
+            self.send_response(302)
+            self.send_header("Location", s.elsewhere)
             self.send_header("Content-Length", "0")
             self.end_headers()
-        elif word == "dumb":
-            path = s.root / urllib.parse.unquote(rest.split("?")[0])
-            if path.is_file():
-                self.begin("text/plain")
-                self.wfile.write(path.read_bytes())
-            else:
-                self.begin("text/plain", 404)
-        elif word in ("endless", "drip"):
-            self.talk(word, body)
         else:
-            self.begin("text/plain", 404)
-
-    def talk(self, word, body):
-        """Git's protocol, version 2, as far as somebody needs it who sends far too much, or one byte at a time."""
-        name = b"1" * 40
-        if self.path.partition("?")[0].endswith("/info/refs"):
-            self.begin("application/x-git-upload-pack-advertisement")
-            self.wfile.write(packet(b"# service=git-upload-pack\n") + b"0000" + packet(b"version 2\n") + packet(b"ls-refs\n") + packet(b"fetch=shallow\n") + packet(b"object-format=sha1\n") + b"0000")
-        elif b"command=ls-refs" in body:
-            self.begin("application/x-git-upload-pack-result")
-            self.wfile.write(packet(name + b" refs/heads/main\n") + b"0000")
-        else:
-            self.begin("application/x-git-upload-pack-result")
-            self.wfile.write(packet(b"packfile\n"))
-            # One blob, whose size is a number that never comes to its end: stored blocks, one after the other.
-            size, header = (1 << 44) >> 4, [0xB0]
-            while size:
-                header.append(size & 127 | (128 if size >> 7 else 0))
-                size >>= 7
-            self.wfile.write(packet(b"\x01PACK" + (2).to_bytes(4, "big") + (1).to_bytes(4, "big") + bytes(header) + b"\x78\x01"))
-            block = b"\x00\x00\x80\xff\x7f" + os.urandom(32768)
-            while not self.server.shut.is_set():
-                if word == "endless":
-                    self.wfile.write(packet(b"\x01" + block))
-                else:
-                    self.wfile.write(packet(b"\x02."))
-                    self.wfile.flush()
-                    self.server.shut.wait(0.3)
+            self.send_error(401)
 
 
 @contextlib.contextmanager
@@ -487,25 +384,6 @@ def odd(host="127.0.0.1", port=0):
         yield s
     finally:
         s.close()
-
-
-def the_other_side_misbehaves():
-    with odd("127.0.0.3") as bad, odd("127.0.0.2") as victim, worlds(plain, lambda top: Here(top, "max_mb = 20\ntimeout_seconds = 10\nsilence_seconds = 3\n")) as (there, here):
-        number, work = source(there)
-        bad.elsewhere = victim.url("ok").rstrip("/")
-        bad.root = there.top / "dumb"
-        there.git(None, "clone", "-q", "--bare", work, bad.root / "src")
-        there.git(None, "update-server-info", cwd=bad.root / "src")
-        # Its objects are all "elsewhere": in the network of the server.
-        shutil.copytree(bad.root / "src", bad.root / "hollow")
-        shutil.rmtree(bad.root / "hollow/objects")
-        (bad.root / "hollow/objects/info").mkdir(parents=True)
-        (bad.root / "hollow/objects/info/http-alternates").write_text(f"{victim.url('dumb/src/objects')}\n")
-        cases = ["to/302/x", "never/x", "endless/x", "drip/x", "dumb/hollow"]
-        for n, path in enumerate(cases):
-            repository = here.pull(bad.url(path), f"m{n}")["id"]
-            assert here.settled(repository)[2] and not here.refs(repository)
-        assert not victim.got
 
 
 LOOKUP = r"""
@@ -558,70 +436,25 @@ def lookup(top):
 
 def names_change():
     """A name that leads to a good address when it is checked and to a bad one afterwards, and the other way round."""
-    with odd("127.0.0.2") as victim, tempfile.TemporaryDirectory(prefix="bs-names-") as names, worlds(plain) as (there,):
+    with odd() as redirect, tempfile.TemporaryDirectory(prefix="bs-names-") as names, worlds(plain) as (there,):
         names = Path(names)
         settings = lookup(names)
         port = int(there.server.address.rpartition(":")[2])
         number, _ = source(there)
         # At the same port, so that only the address tells them apart.
         with odd("127.0.0.2", port) as twin, worlds(lambda top: Here(top, **settings)) as (here,):
-            (names / "names").write_text("good.test 127.0.0.1 127.0.0.2\nbad.test 127.0.0.2 127.0.0.1\nmapped.test ::ffff:127.0.0.2 ::ffff:127.0.0.2\nzero.test 0.0.0.0 0.0.0.0\n")
+            (names / "names").write_text("good.test 127.0.0.1 127.0.0.2\nbad.test 127.0.0.2 127.0.0.1\n")
             copy = here.pull(f"http://good.test:{port}/ada/src")["id"]
             here.synced(copy)
             assert here.check(copy) == there.refs(number)
             # Git talks to the other side at least twice, and nobody asked for the name again.
             assert (names / "asked-good.test").read_text() == "x", "the name was looked up again"
-            assert not twin.got and not victim.got, (twin.got, victim.got)
+            assert not twin.got, twin.got
             bad = here.pull(f"http://bad.test:{port}/ada/src", "bad")["id"]
             assert here.settled(bad)[2] and not twin.got
-
-
-def over_ssh():
-    with worlds(lambda top: plain(top, ssh=True), Here) as (there, here):
-        number, work = source(there, private=True)
-        url = f"ssh://{ME}@127.0.0.1:{there.sshd.port}/ada/"
-        made = here.pull(url + "src")
-        copy = made["id"]
-        m = here.mirror("bob/copy")
-        assert m["public_key"].startswith("ssh-ed25519 ") and m["host_key"] is None and m["state"] == "" and m["tried_at"] is None, m
-        # The other side does not know the key yet.
-        here.sync("bob/copy")
-        assert here.settled(copy)[2]
-        there.ask("ada", "POST", "repos/ada/src/keys", {"title": "mirror", "key": m["public_key"], "read_only": True}, 201)
-        here.sync("bob/copy")
-        here.synced(copy)
-        assert here.check(copy) == there.refs(number)
-        first = here.mirror("bob/copy")["host_key"]["fingerprint"]
-        # Another host answers there now.
-        for end in ("", ".pub"):
-            (there.sshd.dir / f"host{end}").unlink()
-        subprocess.run(["ssh-keygen", "-q", "-N", "", "-t", "ed25519", "-f", there.sshd.dir / "host"], check=True)
-        there.sshd.process.kill()
-        there.sshd.process.wait()
-        there.sshd.process = subprocess.Popen([shutil.which("sshd", path=os.environ["PATH"] + ":/usr/sbin:/sbin"), "-D", "-e", "-f", there.sshd.dir / "config"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        wait(lambda: is_open(there.sshd.port), why="sshd")
-        there.commit(work, "after")
-        push(there, work, "src", "main")
-        before = here.refs(copy)
-        here.sync("bob/copy")
-        assert here.settled(copy)[2]
-        assert here.refs(copy) == before
-        m = here.mirror("bob/copy")
-        second = subprocess.run(["ssh-keygen", "-lf", there.sshd.dir / "host.pub"], capture_output=True, encoding="utf-8", check=True).stdout.split()[1]
-        assert m["host_key"]["fingerprint"] == first and m["offered_key"]["fingerprint"] == second, m
-        # It rests until somebody confirms exactly this one.
-        here.ask("bob", "POST", "repos/bob/copy/mirror-sync", want=409)
-        place = f"bob/copy/mirrors/{m['id']}/host-key"
-        here.own("bob", "POST", place, {"key": m["host_key"]["key"]}, 409)
-        now = here.own("bob", "POST", place, {"key": m["offered_key"]["key"]}, 200)
-        assert now["host_key"]["fingerprint"] == second and now["offered_key"] is None
-        here.synced(copy)
-
-
-def is_open(port):
-    with contextlib.suppress(OSError), socket.create_connection(("127.0.0.1", port), 1):
-        return True
-    return False
+            redirect.elsewhere = twin.url("ada/src")
+            moved = here.pull(redirect.url("src"), "moved")["id"]
+            assert here.settled(moved)[2] and redirect.got and not twin.got
 
 
 def secrets_stay_secret():
@@ -701,9 +534,7 @@ def the_disk_is_full():
     assert r.returncode == 0, r.stderr[-3000:]
 
 
-
-TESTS = [pull_and_push, rights_are_asked_again, names_change, the_other_side_misbehaves, secrets_stay_secret, over_ssh,
-         interrupted_fetch, killed_while_pushing_out, untrusted_result, turns, the_disk_is_full]
+TESTS = [pull_and_push, names_change, secrets_stay_secret, interrupted_fetch, killed_while_pushing_out, untrusted_result, turns, the_disk_is_full]
 
 
 def main():

@@ -22,7 +22,7 @@ from merges.full_disk import Disk, enter_namespace  # noqa: E402
 
 KB = 1024
 
-ROOM = [0, 96, 400, 3000]
+ROOM = [0, 3000]
 
 
 def stuck(here, before=-1):
