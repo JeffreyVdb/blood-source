@@ -147,7 +147,7 @@ pub fn examine(n: Names) -> Found needs { Host, copenssl.Sys } {
     if out.all({ c => c.good || (c.name != "rights" && c.name != "disk") }) {
         if (try forget_old_run(n)) is .Err(e) { notes.push(e.what) }
         for network in ["default", "bridge"] {
-            for c in from_container(n, w, account, ids, network, private) { out.push(c.clone()) }
+            for c in from_container(n, w, account, ids, network, private, mut notes) { out.push(c.clone()) }
         }
     } else { notes.push("The tests inside containers were skipped, because the check of rights or of the disk failed.") }
 
@@ -205,7 +205,7 @@ priv fn add_place(mut out: Vec<str>, allowed: Vec<str>, place: str) { if !allowe
 
 priv fn no_container(network: str, what: str) -> Vec<Check> { [Check { name: "container ($network)", good: false, what: what.clone() }] }
 
-priv fn from_container(n: Names, w: Wanted, a: Account, ids: Range, network: str, private: Vec<str>) -> Vec<Check> needs { Host, copenssl.Sys } {
+priv fn from_container(n: Names, w: Wanted, a: Account, ids: Range, network: str, private: Vec<str>, mut notes: Vec<str>) -> Vec<Check> needs { Host, copenssl.Sys } {
     let root = "${n.state()}/probe"
     let made = does(["mkdir", "--parents", "$root/usr", "$root/proc", "$root/sys", "$root/dev", "$root/tmp", "$root/etc", "$root/run"])
     for l in ["bin", "sbin", "lib", "lib32", "lib64"] { if (std.sys.Fs.read_link("/$l") ?? "") != "" { let _ = does(["ln", "--symbolic", "--force", "--no-dereference", "usr/$l", "$root/$l"]) } }
@@ -241,9 +241,10 @@ priv fn from_container(n: Names, w: Wanted, a: Account, ids: Range, network: str
     let _ = Sys.close(fd)
     let .Some(s) = said else { return no_container(network, "Podman cannot be started.") }
     if s.code != 0 { return no_container(network, "The container of the test did not run: ${s.why()}.") }
-    let all = std.json.decode<Vec<Check>>(s.out.trim()) catch { std.json.Bad { .. } => return no_container(network, "The container of the test gave no answer.") }
-    if all.len() != PROBES { return no_container(network, "The container of the test gave half an answer.") }
-    let out = [Check { name: "${c.name} ($network)", good: c.good, what: c.what.clone() } for c in all]
+    let result = std.json.decode<Probed>(s.out.trim()) catch { std.json.Bad { .. } => return no_container(network, "The container of the test gave no answer.") }
+    if result.checks.len() != PROBES { return no_container(network, "The container of the test gave half an answer.") }
+    for note in result.notes { notes.push("Private network ($network): $note") }
+    let out = [Check { name: "${c.name} ($network)", good: c.good, what: c.what.clone() } for c in result.checks]
     out.push(Check {
         name: "machine ($network)", good: arrived.is_empty(),
         what: if arrived.is_empty() { "No datagram from the container reached this machine at any of its addresses." } else { "Datagrams from a container reached this machine at ${std.text.join(arrived, ", ")}." },

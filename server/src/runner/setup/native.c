@@ -86,15 +86,22 @@ int32_t bs_setup_connect(const char *address, uint32_t port, uint32_t limit_ms) 
     return -failed;
 }
 
-/* Tries many connections at once. `places` has `count` texts of "address@port", each with a NUL behind it. Sets out[i]
- * to 1 where somebody answered within the time for all of them. Answers how many could be tried, or an errno below zero. */
-int32_t bs_setup_answers(const uint8_t *places, size_t len, uint32_t limit_ms, uint8_t *out, size_t count) {
+static int64_t monotonic_ms(void) {
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
+}
+
+/* Tries the places together. 0 did not open, 1 opened. Only for the container's self-test, watch each open
+ * connection for observe_ms: 2 if a byte came, 3 if it closed without one. Never keep the byte. */
+int32_t bs_setup_answers(const uint8_t *places, size_t len, uint32_t limit_ms, uint32_t observe_ms, uint8_t *out, size_t count) {
     size_t at = 0, left = 0;
     int32_t tried = 0;
-    struct timespec now;
-    if (count > 1000) return -EINVAL;
+    if (count > 1000 || limit_ms > 3000 || observe_ms > 1000) return -EINVAL;
+    int64_t until[1000];
     struct pollfd *all = calloc(count ? count : 1, sizeof *all);
     if (!all) return -ENOMEM;
+    int64_t end = monotonic_ms() + limit_ms;
     for (size_t i = 0; i < count; i++) all[i].fd = -1, out[i] = 0;
     for (size_t i = 0; i < count && at < len; i++) {
         char one[128];
@@ -118,28 +125,49 @@ int32_t bs_setup_answers(const uint8_t *places, size_t len, uint32_t limit_ms, u
         }
         tried++;
         if (connect(fd, (struct sockaddr *)&to, to_len) == 0) out[i] = 1;
-        else if (errno == EINPROGRESS) {
-            all[i].fd = fd;
-            all[i].events = POLLOUT;
-            left++;
+        else if (errno != EINPROGRESS) {
+            close(fd);
             continue;
         }
-        close(fd);
+        all[i] = (struct pollfd){fd, out[i] ? POLLIN : POLLOUT, 0};
+        until[i] = out[i] ? monotonic_ms() + observe_ms : end;
+        left++;
     }
-    clock_gettime(CLOCK_MONOTONIC, &now);
-    int64_t end = (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000 + limit_ms;
     while (left) {
-        clock_gettime(CLOCK_MONOTONIC, &now);
-        int64_t wait = end - ((int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000);
-        if (wait <= 0) break;
-        int ready = poll(all, count, (int)wait);
-        if (ready < 0 && errno != EINTR) break;
-        for (size_t i = 0; ready > 0 && i < count; i++) {
-            if (all[i].fd < 0 || !all[i].revents) continue;
-            int failed = 0;
-            socklen_t size = sizeof failed;
-            if (getsockopt(all[i].fd, SOL_SOCKET, SO_ERROR, &failed, &size) == 0 && failed == 0) out[i] = 1;
-            close(all[i].fd);
+        int64_t next = INT64_MAX;
+        for (size_t i = 0; i < count; i++)
+            if (all[i].fd >= 0 && until[i] < next) next = until[i];
+        int64_t wait = next - monotonic_ms();
+        if (poll(all, count, wait > 0 ? (int)wait : 0) < 0) {
+            if (errno == EINTR && wait > 0) continue;
+            tried = -errno;
+            break;
+        }
+        int64_t now = monotonic_ms();
+        for (size_t i = 0; i < count; i++) {
+            int fd = all[i].fd;
+            if (fd < 0 || (!all[i].revents && now < until[i])) continue;
+            if (all[i].revents && !out[i]) {
+                int failed = 0;
+                socklen_t size = sizeof failed;
+                if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &failed, &size) != 0) tried--;
+                else if (failed == 0) {
+                    out[i] = 1;
+                    if (observe_ms) {
+                        all[i].events = POLLIN;
+                        until[i] = now + observe_ms;
+                        continue;
+                    }
+                }
+            } else if (all[i].revents && observe_ms) {
+                unsigned char byte;
+                ssize_t n = recv(fd, &byte, 1, 0);
+                if (n > 0) out[i] = 2;
+                else if (!n || errno == ECONNRESET) out[i] = 3;
+                else if (errno != EINTR && errno != EAGAIN) tried--;
+                else if (now < until[i]) continue;
+            }
+            close(fd);
             all[i].fd = -1;
             left--;
         }

@@ -247,6 +247,31 @@ class Words(unittest.TestCase):
         for word in ("probe", "fence", "as-name"):
             self.assertNotIn(word, said + self.ask("setup", "--help").stdout)
 
+    def test_what_answered_the_isolation_check(self):
+        """Close the one-shot listener before its connection. Only the other can open twice."""
+        with socket.create_server(("127.0.0.1", 0)) as once, socket.create_server(("127.0.0.1", 0)) as twice:
+            once.settimeout(10)
+            twice.settimeout(10)
+            ports = [listener.getsockname()[1] for listener in (once, twice)]
+            task = dict(places=[f"127.0.0.1@{p}" for p in ports], own=[], port=0, sign="", paths=[], uid=1, first=1, count=1, processes=0, memory=0)
+            with subprocess.Popen([BINARY, "runner", "probe", json.dumps(task)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as process:
+                try:
+                    with once.accept()[0]:
+                        once.close()
+                    twice.accept()[0].close()
+                    twice.accept()[0].close()
+                    text, errors = process.communicate(timeout=10)
+                finally:
+                    if process.poll() is None:
+                        process.kill()
+            self.assertEqual(process.returncode, 0, errors)
+            result = json.loads(text)
+            network = result["checks"][0]
+            self.assertFalse(network["good"])
+            self.assertIn(f"port {ports[1]} ", network["what"])
+            self.assertNotIn(f"port {ports[0]} ", network["what"])
+            self.assertIn(f"port {ports[0]} ", result["notes"][0])
+
     def test_a_crash_leaves_no_file(self):
         """Also where systemd does not see to it. The program waits for its input meanwhile."""
         with tempfile.TemporaryDirectory(prefix="bs-runner-cores.") as directory:
