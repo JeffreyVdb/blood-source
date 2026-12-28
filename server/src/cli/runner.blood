@@ -256,13 +256,16 @@ priv fn make_runner(n: bs.runner.setup.Names, mut w: bs.runner.setup.Wanted, ser
     if !was_known {
         std.sys.Stdio.eprintln("  Trying to break out, from inside of containers. This takes a minute")
         bs.runner.setup.try_out(n)?
+        bs.runner.setup.Progress.reached("setup checks")
         std.sys.Stdio.eprintln("  Joining ${w.server}")
         let joined = bs.runner.setup.join(n, server, w.title, code)?
         w.uuid = joined.uuid.clone()
     }
     bs.runner.setup.finish(n, mut w)?
+    if !was_known { bs.runner.setup.Progress.reached("setup join") }
     std.sys.Stdio.eprintln("  Starting the service, which tests itself first")
     bs.runner.setup.start(n)?
+    bs.runner.setup.Progress.reached("setup start")
     // Known already, or not any more: an administrator may have removed it.
     let state = bs.runner.setup.state(n, server)?
     if state == "" {

@@ -29,7 +29,10 @@ import urllib.parse
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tests"))
 sys.path.insert(0, str(ROOT / "tests" / "oidc"))
+
+import waiting  # noqa: E402
 
 from provider import Provider  # noqa: E402
 
@@ -62,8 +65,8 @@ class Reply:
 class Server:
     """A running server with its data, whose log is searched for secrets when it ends."""
 
-    def __init__(self, provider=None, public_url=PUBLIC, more=None):
-        self.directory = tempfile.TemporaryDirectory(prefix="blood-source-signin-")
+    def __init__(self, provider=None, public_url=PUBLIC, more=None, directory=None):
+        self.directory = tempfile.TemporaryDirectory(prefix="blood-source-signin-", dir=directory)
         self.data = Path(self.directory.name) / "data"
         self.public_url = public_url
         self.secrets = [PASSWORD]
@@ -430,29 +433,46 @@ class SignIn(unittest.TestCase):
             finally:
                 link.close()
 
-        with Server(more={"BLOOD_SOURCE_HTTP_TRUSTED_PROXIES": "127.0.0.1"}) as s:
+        with Server(more={"BLOOD_SOURCE_HTTP_TRUSTED_PROXIES": "127.0.0.1"}, directory=waiting.latency_directory()) as s:
             s.person("ada")
             s.sql("UPDATE sessions SET address = '192.0.2.7'")
-            stop, seen = threading.Event(), collections.Counter()
+            stop, busy = threading.Event(), threading.Event()
+            seen, changed, ready = collections.Counter(), threading.Condition(), set()
 
             def guess(n):
                 while not stop.is_set():
-                    status, _ = ask(s, "POST", API + "session", f"198.51.{n}.{random.randrange(250)}", {"name": f"n{random.random()}", "password": "wrong password here"})
-                    seen[status] += 1
-                    time.sleep(0.01)
+                    status, _ = ask(s, "POST", API + "session", f"198.51.{n}.{random.randrange(250)}",
+                                    {"name": f"n{random.random()}", "password": "wrong password here"})
+                    with changed:
+                        seen[status] += 1
+                        # Let the initial burst of TCP connections settle before measuring the queue.
+                        ready.add(n)
+                        if len(ready) == len(threads) and seen[401] and seen[503]:
+                            busy.set()
+                        if status == 401:
+                            changed.notify()
+                        elif status == 503:
+                            # The queue is full. One rejected guess may rejoin when a check finishes.
+                            finished = seen[401]
+                            changed.wait_for(lambda: stop.is_set() or seen[401] > finished, 30)
             threads = [threading.Thread(target=guess, args=(n,), daemon=True) for n in range(60)]
             for t in threads:
                 t.start()
-            time.sleep(1.5)
-            mine, passed = [], []
-            for _ in range(5):
-                before = seen[401]
-                mine.append(ask(s, "POST", API + "session", "192.0.2.7", {"name": "ada", "password": PASSWORD}))
-                passed.append(seen[401] - before)
-            pages = [ask(s, "GET", "/healthz", "198.51.100.200") for _ in range(20)]
-            stop.set()
-            for t in threads:
-                t.join(30)
+            try:
+                if not busy.wait(60):
+                    self.fail(f"the queue did not fill: {seen}, {waiting.state(s.data, s.process)}")
+                mine, passed = [], []
+                for _ in range(5):
+                    before = seen[401]
+                    mine.append(ask(s, "POST", API + "session", "192.0.2.7", {"name": "ada", "password": PASSWORD}))
+                    passed.append(seen[401] - before)
+                pages = [ask(s, "GET", "/healthz", "198.51.100.200") for _ in range(20)]
+            finally:
+                with changed:
+                    stop.set()
+                    changed.notify_all()
+                for t in threads:
+                    t.join(30)
             self.assertEqual([status for status, _ in mine], [200] * 5, (mine, seen))
             # Two passwords are checked at once. So only those being checked already are done before, and one or
             # two more beside it, and not the dozens that wait. How long it takes says more about the machine.
@@ -644,20 +664,24 @@ class SignIn(unittest.TestCase):
             bob = s.person("bob")
             p.person = {"sub": "b1", "email": "bob@example.com", "email_verified": True}
             back = p.authorize(bob.connect(PASSWORD))
-            asked = threading.Event()
+            asked, release = threading.Event(), threading.Event()
 
             def wait(handler):
                 asked.set()
-                time.sleep(3)
+                release.wait(90)
                 handler.reply(500, {})
 
             p.replies["/token"] = wait
             result = []
             thread = threading.Thread(target=lambda: result.append(self.cut(bob, back)))
             thread.start()
-            self.assertTrue(asked.wait(10))
-            s.kill()
-            thread.join(20)
+            try:
+                if not asked.wait(60):
+                    self.fail(waiting.state(s.data, s.process))
+                s.kill()
+            finally:
+                release.set()
+                thread.join(20)
             self.assertEqual(result, [True])
             p.reset()
             self.assertEqual(s.sql("SELECT count(*) FROM identities"), [(1,)])
@@ -701,7 +725,7 @@ def main():
         return test, result, time.monotonic() - began
 
     failed = 0
-    with concurrent.futures.ThreadPoolExecutor(min(len(tests), 6, os.cpu_count() or 4)) as pool:
+    with concurrent.futures.ThreadPoolExecutor(min(len(tests), 6, len(os.sched_getaffinity(0)))) as pool:
         for job in concurrent.futures.as_completed([pool.submit(one, test) for test in tests]):
             test, result, seconds = job.result()
             problems = [text for _, text in result.errors + result.failures]

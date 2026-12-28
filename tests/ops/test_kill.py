@@ -194,6 +194,7 @@ SHIM = r"""
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <unistd.h>
 
 /* Counts the calls that change files. Before call number SHIM_AT it kills the process, or with
@@ -202,6 +203,9 @@ static atomic_long calls;
 static int stop(void) {
     if (atomic_fetch_add(&calls, 1) + 1 != atol(getenv("SHIM_AT"))) return 0;
     if (!getenv("SHIM_FAIL")) kill(getpid(), SIGKILL);
+    /* A call can fail without the command failing. Do not count this write. */
+    static const char hit[] = "SHIM_HIT\n";
+    syscall(SYS_write, STDERR_FILENO, hit, sizeof(hit) - 1);
     errno = EIO;
     return 1;
 }
@@ -277,8 +281,9 @@ def at_every_step(fail):
             elif what in ("start", "start again"):
                 had = h.instance(place)[0] if done.returncode == 0 else None
                 # Whatever was missing, also the file that names the installation, comes by itself.
-                status, lines = h.run("start", place)
-                assert status == 0, lines
+                # There is no live output to follow here. Collect it at exit without a reader thread.
+                restarted = subprocess.run([h.binary(), "start", place], capture_output=True, timeout=60)
+                assert restarted.returncode == 0, restarted
                 inside, written = h.instance(place)
                 assert inside == written and had in (None, inside), (had, inside, written)
                 kind = 2 if had else 0
@@ -301,18 +306,25 @@ def at_every_step(fail):
                     assert ops.answer("backup", "verify", path)["ok"]
                 shutil.rmtree(place)
             assert done.returncode != 0 or kind == 2, f"{what} answered that all is well, and it is not"
-            return kind
+            return kind, done.returncode == 0 and "SHIM_HIT" not in done.stderr
 
-        # They mostly wait for the disk, so each batch of 8 runs at once.
-        with concurrent.futures.ThreadPoolExecutor(8) as pool:
+        # A first start has over a thousand calls. Queue several groups together so that
+        # one slow sync does not hold up the next group. Each start still gets its own disk files.
+        with concurrent.futures.ThreadPoolExecutor(12) as pool:
             notes = []
             for what in ("backup", "keep", "restore", "start", "start again"):
                 # The first number that no call has is found by looking for it.
                 kinds = []
-                while kinds[-8:] != [2] * 8:
-                    kinds += pool.map(at, [what] * 8, range(len(kinds) + 1, len(kinds) + 9))
+                batch = 48 if what in ("start", "start again") else 8
+                while True:
+                    first = len(kinds) + 1
+                    results = list(pool.map(at, [what] * batch, range(first, first + batch)))
+                    kinds += [kind for kind, _ in results]
                     # Only against a loop without an end: each migration makes a first start longer, by some 50 calls.
                     assert len(kinds) < 10_000, f"{what} never ends: {''.join(map(str, kinds[-100:]))}"
+                    # Some calls are optional. Eight successes can still be eight injected errors.
+                    if all(beyond for _, beyond in results[-8:]):
+                        break
                 assert set(kinds) >= {0, 2}, kinds
                 notes.append(f"{what}: {''.join(map(str, kinds))}")
         return ", ".join(notes)

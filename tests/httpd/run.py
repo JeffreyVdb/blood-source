@@ -12,6 +12,7 @@ and exits with 1 if a case fails. Needs `blood` and Python, nothing else.
 
 import argparse
 import concurrent.futures
+import contextlib
 import hashlib
 import multiprocessing
 import os
@@ -448,10 +449,10 @@ def who_may_not_send_hears_it_first():
         for n, c in enumerate(slow):
             more = "Expect: 100-continue\r\n" if n % 2 else ""
             c.send(f"POST /upload?may=yes HTTP/1.1\r\nHost: a\r\nContent-Length: 2000000\r\n{more}\r\n" + ("" if n % 2 else "x"))
-        time.sleep(0.2)
+            if n == 1:
+                assert c.until(b"\r\n\r\n") == b"HTTP/1.1 100 Continue"
         quick(s)
         body = random.Random(5).randbytes(2_000_000)
-        assert slow[1].until(b"\r\n\r\n") == b"HTTP/1.1 100 Continue"
         slow[1].send(body)
         assert slow[1].reply()[2] == b"2000000 %d\n" % zlib.crc32(body)
         assert slow[1].get("/hello")[0] == 200
@@ -494,17 +495,15 @@ def costly_replies_have_a_lane_of_their_own():
 @case
 def one_address_may_have_all_places_that_wait():
     """The site counts who may wait. Whoever it lets in does not stand in line for others at the same address, who go on for ever here."""
-    with Server(waiting=4, exchanges=4, place_ms=5000, drain_ms=200) as s:
-        # Whoever is not kept here hangs up, and gives its place back.
-        there = []
+    with contextlib.ExitStack() as clients, Server(waiting=4, exchanges=4, place_ms=5000, drain_ms=200) as s:
+        # Keep every client connected until the server stops.
         for path, places in (("/events?lane=waiting", 4), ("/events", 3)):
             for _ in range(places):
-                c = s.client()
-                there.append(c)
+                c = clients.enter_context(s.client())
                 c.send(f"GET {path} HTTP/1.1\r\nHost: a\r\n\r\n")
                 c.until(b"number 1\n")
         # In any other lane the last quarter is for other addresses.
-        one_more = s.client()
+        one_more = clients.enter_context(s.client())
         one_more.send("GET /events HTTP/1.1\r\nHost: a\r\n\r\n")
         assert one_more.head()[0] == 503
 

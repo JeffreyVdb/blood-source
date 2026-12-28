@@ -17,7 +17,7 @@ const PLACES = [
   "chromium-browser",
 ];
 
-const TIMEOUT = process.env.CI ? 25_000 : 8_000;
+const TIMEOUT = 45_000;
 
 /** The browser to use: CHROME if it is set, else the first that is installed. */
 export function findChrome() {
@@ -108,10 +108,10 @@ function preparePage(page) {
   });
   page._resetQuiet = () => pending.clear();
   page._waitQuiet = async () => {
-    const deadline = Date.now() + TIMEOUT;
+    const deadline = performance.now() + TIMEOUT;
     while (!page.isClosed()) {
       if (pending.size > 0) {
-        const left = Math.max(1, deadline - Date.now());
+        const left = Math.max(1, deadline - performance.now());
         await new Promise((resolve) => {
           const timer = setTimeout(() => {
             waiters.delete(done);
@@ -124,7 +124,13 @@ function preparePage(page) {
           waiters.add(done);
         });
       }
-      if (Date.now() >= deadline || page.isClosed()) break;
+      if (page.isClosed()) break;
+      if (performance.now() >= deadline) {
+        const left = [...pending].map(
+          (r) => `${r.method()} ${new URL(r.url()).pathname}`,
+        );
+        throw new Error(`The page is still busy. Pending requests: ${left}`);
+      }
       const seen = requests;
       await page.evaluate(
         () =>
@@ -193,4 +199,17 @@ export async function visit(page, path) {
     ? page._waitQuiet()
     : page.waitForLoadState("networkidle"));
   return response;
+}
+
+/** Wait for the debounced write before reloading or switching accounts. */
+export async function savedDraft(page, text) {
+  await page.waitForFunction(
+    (wanted) =>
+      Object.keys(localStorage).some(
+        (key) =>
+          key.startsWith("blood-source.draft:") &&
+          localStorage.getItem(key).includes(wanted),
+      ),
+    text,
+  );
 }

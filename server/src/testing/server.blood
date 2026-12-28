@@ -4,20 +4,27 @@
 ///
 /// Without a word from the environment it does what `blood-source` does:
 ///
-/// - `BLOOD_SOURCE_TEST_KINDS=1` adds the kinds of tasks below. What they do goes to the standard output,
+/// - `BS_TEST_KINDS=1` adds the kinds of tasks below. What they do goes to the standard output,
 ///   one line for each step.
-/// - `BLOOD_SOURCE_TEST_CLOCK` is a file with the milliseconds that the clock is ahead.
-/// - `BLOOD_SOURCE_TEST_PACE` is how many times faster webhooks are tried again.
+/// - `BS_TEST_CLOCK` names a file of milliseconds. An offset advances wall time, =N fixes it at N since the epoch.
+/// - `BS_TEST_HOLD` holds a slow step or a mark for a kill.
+/// - `BS_TEST_PACE` is how many times faster webhooks are tried again.
 namespace bs.testing.server
 
 pub layer Faster(times: i64): bs.hooks.Pace {
     fn wait(ms: i64) -> i64 { ms / times }
 }
 
-/// A clock that is ahead by what a file says.
+/// Only wall time changes. Deadlines still use the real monotonic clock.
 pub layer SetBy(path: str): std.sys.Clock needs { std.sys.Clock, std.sys.Fs } {
     fn wall() -> std.time.Timestamp {
-        let ahead = if path == "" { 0 } else { std.num.parse_i64((std.sys.Fs.read_text(path) ?? "0").trim()) ?? 0 }
+        if path == "" { return std.sys.Clock.wall() }
+        let text = (std.sys.Fs.read_text(path) ?? "0").trim()
+        if text.starts_with("=") {
+            let fixed = text.strip_prefix("=") ?? ""
+            return std.time.Timestamp { ns: (std.num.parse_i64(fixed) ?? 0) * 1_000_000 }
+        }
+        let ahead = std.num.parse_i64(text) ?? 0
         std.time.Timestamp { ns: std.sys.Clock.wall().ns + ahead * 1_000_000 }
     }
     ..
@@ -26,7 +33,7 @@ pub layer SetBy(path: str): std.sys.Clock needs { std.sys.Clock, std.sys.Fs } {
 /// How many different subjects `test.feed` uses. So few that it often asks for one that runs.
 priv const SUBJECTS: u64 = 3
 
-pub layer Kinds(more: bool): bs.tasks.More needs { std.sys.Stdio, std.sys.Random, std.sys.Clock, std.sys.Poll, csqlite.Sys } {
+pub layer Kinds(more: bool, hold: str): bs.tasks.More needs { std.sys.Stdio, std.sys.Random, std.sys.Clock, std.sys.Poll, csqlite.Sys } {
     fn all() -> Vec<bs.tasks.Kind> {
         if !more { return [] }
         [
@@ -47,15 +54,15 @@ pub layer Kinds(more: bool): bs.tasks.More needs { std.sys.Stdio, std.sys.Random
         ]
     }
     fn work(w: bs.tasks.Work, db: bs.store.Handle) -> bs.tasks.Outcome {
-        provide { bs.store.Database(db), bs.store.BellOf(db) } { do_it(w) }
+        provide { bs.store.Database(db), bs.store.BellOf(db) } { do_it(w, hold) }
     }
 }
 
-priv fn do_it(w: bs.tasks.Work) -> bs.tasks.Outcome needs { sql.Db, bs.store.Bell, std.sys.Clock, std.sys.Stdio, std.sys.Random } {
+priv fn do_it(w: bs.tasks.Work, hold: str) -> bs.tasks.Outcome needs { sql.Db, bs.store.Bell, std.sys.Clock, std.sys.Stdio, std.sys.Random } {
     match w.kind {
-        "test.feed" => feed(),
-        "test.mark" => mark(w),
-        "test.slow" => slow(w),
+        "test.feed" => feed(hold),
+        "test.mark" => mark(w, hold),
+        "test.slow" => slow(w, hold),
         "test.crash" => crash(w),
         "test.third" => {
             say("third ${w.attempt}")
@@ -79,7 +86,7 @@ priv fn say(line: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out("$line\
 priv fn is_stopping() -> bool needs { bs.store.Bell } { bs.store.Bell.heard(0) > 0 }
 
 /// Adds without a pause. A line says so only after the commit returned.
-priv fn feed() -> bs.tasks.Outcome needs { sql.Db, bs.store.Bell, std.sys.Clock, std.sys.Stdio, std.sys.Random } {
+priv fn feed(hold: str) -> bs.tasks.Outcome needs { sql.Db, bs.store.Bell, std.sys.Clock, std.sys.Stdio, std.sys.Random } {
     let made = try sql.exec_script("CREATE TABLE IF NOT EXISTS test_wanted(subject TEXT PRIMARY KEY, version INTEGER NOT NULL) STRICT;")
     if made is .Err(e) { return .Again { at: bs.db.now() + 1000, reason: "$e" } }
     let n: u64 = 0
@@ -92,7 +99,11 @@ priv fn feed() -> bs.tasks.Outcome needs { sql.Db, bs.store.Bell, std.sys.Clock,
             bs.tasks.add("test.mark", subject, bs.db.now()) catch { e => fail bs.accounts.Problem.Database(e) }
             if version is .Some(v) { v.version } else { 0 }
         } })
-        if added is .Ok(version) { say("added $subject $version") }
+        if added is .Ok(version) {
+            say("added $subject $version")
+            // With a single request the running mark has no second request behind it.
+            while hold == "one mark" && !is_stopping() { std.time.sleep(std.time.millis(20)) }
+        }
         std.time.sleep(std.time.millis((random_byte() / 32).to_i64()))
     }
     .Later { at: bs.db.now() }
@@ -101,7 +112,7 @@ priv fn feed() -> bs.tasks.Outcome needs { sql.Db, bs.store.Bell, std.sys.Clock,
 @derive(Copy, sql.Row)
 priv struct Version { version: i64 }
 
-priv fn mark(w: bs.tasks.Work) -> bs.tasks.Outcome needs { sql.Db, std.sys.Clock, std.sys.Stdio, std.sys.Random } {
+priv fn mark(w: bs.tasks.Work, hold: str) -> bs.tasks.Outcome needs { sql.Db, bs.store.Bell, std.sys.Clock, std.sys.Stdio, std.sys.Random } {
     let subject = w.subject.clone()
     let found = try bs.db.first<Version>(sql"SELECT version FROM test_wanted WHERE subject = $subject")
     let version = match found {
@@ -110,6 +121,7 @@ priv fn mark(w: bs.tasks.Work) -> bs.tasks.Outcome needs { sql.Db, std.sys.Clock
         .Err(e) => return .Again { at: bs.db.now(), reason: e.message() },
     }
     say("begin $subject $version ${w.attempt}")
+    while (hold == "one mark" || hold == "mark again") && !is_stopping() { std.time.sleep(std.time.millis(20)) }
     std.time.sleep(std.time.millis((random_byte() / 2).to_i64()))
     say("done $subject $version")
     // Killed here, the work is done and nobody has written that down.
@@ -117,18 +129,24 @@ priv fn mark(w: bs.tasks.Work) -> bs.tasks.Outcome needs { sql.Db, std.sys.Clock
     .Done
 }
 
+/// After this line the test kills the server. No step can get ahead of the reader.
+priv fn reached(line: str, hold: str) needs { std.sys.Stdio, std.sys.Clock, bs.store.Bell } {
+    say(line)
+    while line == hold && !is_stopping() { std.time.sleep(std.time.millis(100)) }
+}
+
 /// Keeps how far it is, so that a try after a kill goes on from there.
-priv fn slow(w: bs.tasks.Work) -> bs.tasks.Outcome needs { sql.Db, std.sys.Clock, std.sys.Stdio, bs.store.Bell } {
+priv fn slow(w: bs.tasks.Work, hold: str) -> bs.tasks.Outcome needs { sql.Db, std.sys.Clock, std.sys.Stdio, bs.store.Bell } {
     let steps = std.num.parse_i64(w.subject) ?? 0
     let from = std.num.parse_i64(w.step) ?? 0
-    say("slow begins at $from, try ${w.attempt}")
+    reached("slow begins at $from, try ${w.attempt}", hold)
     for n in from..steps {
         if is_stopping() { return .Later { at: bs.db.now() } }
         std.time.sleep(std.time.millis(100))
         bs.tasks.save_step(w, "${n + 1}") catch { e => return .Again { at: bs.db.now(), reason: "$e" } }
-        say("slow step ${n + 1}")
+        reached("slow step ${n + 1}", hold)
     }
-    say("slow done")
+    reached("slow done", hold)
     // Killed here, the work is done and nobody has written that down.
     std.time.sleep(std.time.millis(100))
     .Done
