@@ -30,19 +30,20 @@ test "a job sends lines and an artifact, and people get them" {
         let token = "bs_job_${bs.secrets.new_text()}"
         provide { bs.store.Database(t.db) } {
             let _ = sql"UPDATE jobs SET token_hash = ${bs.secrets.stored(token)} WHERE id = $id".exec()?
+            let _ = sql"UPDATE repositories SET has_actions = 1 WHERE id = $id".exec()?
         }
         let job = Who { header: "Authorization", value: "Bearer ${runtime_token(id, id, token)}" }
 
-        // Lines, with the token in both of its forms.
+        // Lines, with the token as the runner has it.
         let send_to = "/api/blood-source/v1/runner/jobs/$id/lines"
         let plain_token = Who { header: "Authorization", value: "Bearer $token" }
         assert expect(t, plain_token, "POST", send_to, r#"{"first":1,"lines":[[5,2,"\u001b]0;title\u0007two\u202e"],[6,2,"\u001b[31m\u001b[2Jthree"]]}"#, 200)? == r#"{"next":3,"cancel":false}"#
-        assert expect(t, job, "POST", send_to, r#"{"first":0,"lines":[[1,0,"other"],[5,2,"other"]]}"#, 200)? == r#"{"next":3,"cancel":false}"#
-        assert field(expect(t, job, "POST", send_to, r#"{"first":4,"lines":[[1,0,"x"]]}"#, 409)?, "want") == "3"
+        assert expect(t, plain_token, "POST", send_to, r#"{"first":0,"lines":[[1,0,"other"],[5,2,"other"]]}"#, 200)? == r#"{"next":3,"cancel":false}"#
+        assert field(expect(t, plain_token, "POST", send_to, r#"{"first":4,"lines":[[1,0,"x"]]}"#, 409)?, "want") == "3"
         for bad in [r#"{"first":3,"lines":[[1,0]]}"#, r#"{"first":3,"lines":[["1",0,"x"]]}"#, r#"{"first":3,"lines":[[1,0,2]]}"#, r#"{"first":-1,"lines":[[1,0,"x"]]}"#, r#"{"first":3}"#] {
-            assert send(t, job, "POST", send_to, bad)?.status == 422
+            assert send(t, plain_token, "POST", send_to, bad)?.status == 422
         }
-        let _ = expect(t, job, "POST", "/api/blood-source/v1/runner/jobs/${id + 1}/lines", r#"{"first":0,"lines":[]}"#, 404)?
+        let _ = expect(t, plain_token, "POST", "/api/blood-source/v1/runner/jobs/${id + 1}/lines", r#"{"first":0,"lines":[]}"#, 401)?
         let logs = "/api/v1/repos/bob/vault/actions/jobs/$id/logs"
         let time = "1970-01-01T00:00:00"
         assert expect(t, t.bob, "GET", logs, "", 200)?.replace(".000Z", "Z").replace("$time.005Z", "5").replace("$time.006Z", "6").replace("$time.001Z", "1") == "1 one\n5 two\u{fffd}\n6 three\n"
@@ -93,7 +94,7 @@ test "a job sends lines and an artifact, and people get them" {
 
         // Once the job is over, its token opens nothing.
         provide { bs.store.Database(t.db) } { let _ = sql"UPDATE jobs SET state = 'done', result = 'success' WHERE id = $id".exec()? }
-        let _ = expect(t, job, "POST", send_to, r#"{"first":3,"lines":[[1,0,"x"]]}"#, 401)?
+        let _ = expect(t, plain_token, "POST", send_to, r#"{"first":3,"lines":[[1,0,"x"]]}"#, 401)?
         let _ = expect(t, job, "POST", "$SERVICE/ListArtifacts", "{$ids}", 401)?
         assert expect(t, t.bob, "GET", "/api/blood-source/v1/repos/bob/vault/actions/jobs/$id/lines?from=3&wait=20", "", 200)?.contains(r#""is_complete":true"#)
         provide { bs.store.Database(t.db) } { let _ = sql"UPDATE jobs SET log_gone_at = 1 WHERE id = $id".exec()? }
