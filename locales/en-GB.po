@@ -11945,7 +11945,7 @@ msgstr ""
 
 #. What the server does, as the name of a task. A verb.
 msgctxt "background-work.largeFiles"
-msgid "Clean up large files"
+msgid "Remove unused large files"
 msgstr ""
 
 #. Below background-work.largeFiles: what that does and why.
