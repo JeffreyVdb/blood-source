@@ -291,9 +291,11 @@ function Missing(props: { data: WikiData }) {
           </a>
         </p>
       </Show>
-      <p>
-        <a href={`${location.pathname}?action=_revision`}>{t.wasThere}</a>
-      </p>
+      <Show when={props.data.history?.commits.length}>
+        <p>
+          <a href={`${location.pathname}?action=_revision`}>{t.wasThere}</a>
+        </p>
+      </Show>
     </Around>
   );
 }

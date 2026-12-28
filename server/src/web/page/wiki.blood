@@ -145,7 +145,7 @@ needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Probl
             return
         },
         _ => {
-            a.view = if a.view == "history" { "history" } else { "missing" }
+            if a.view != "history" { a.view = "missing"; return }
             // What a page was that somebody deleted stays to be found.
             let path = bs.vcs.TreePath.of(bs.wiki.file_of(a.name)) ?? return
             let h = history(call, at, commit, path, mut faces)?

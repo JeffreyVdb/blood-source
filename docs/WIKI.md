@@ -54,7 +54,7 @@ Whoever administers the repository can delete the wiki alone. It can come back f
 | `50% off?` | `50%25-off%3F.md` | `50%25-off%3F` |
 | `Notes/2026` | `Notes%2F2026.md` | `Notes%2F2026` |
 
-Files that somebody named differently, such as `First steps.md`, are pages too. They keep their file when their text changes, and get the usual name with a new title. An address finds a page by its file, with or without the ending, and then by its title. `_pages`, `_new` and `raw` are no titles, because they are addresses. A title has at most 255 bytes with its ending, after encoding.
+Files that somebody named differently, such as `First steps.md`, are pages too. They keep their file when their text changes, and get the usual name with a new title. An address finds a page by its file, with or without the ending, and then by its title. `_pages`, `_new` and `raw` are no titles, because they are addresses. A new title cannot have an empty part, `.` or `..` between slashes or at either end. A title has at most 255 bytes with its ending, after encoding.
 
 `Home` is what the wiki opens with. `_Sidebar` and `_Footer` are beside and below every page.
 

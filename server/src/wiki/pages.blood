@@ -106,7 +106,7 @@ pub fn Wiki.find(w: Wiki, name: str) -> Found needs { Pages } fails { Problem } 
 
 /// The page in the file `file` at the top.
 priv fn Wiki.file(w: Wiki, commit: bs.vcs.ObjectId, file: str) -> Option<Page> needs { Pages } fails { Problem } {
-    if file.contains("/") || title_of(file) is .None { return .None }
+    if title_of(file) is .None { return .None }
     let path = bs.vcs.TreePath.of(file) ?? return .None
     if path.is_top() { return .None }
     let e = git(try bs.browse.entry(w.place(), commit, path))? ?? return .None
@@ -146,7 +146,11 @@ pub fn create(who: bs.access.Subject, id: i64, d: Draft) -> Saved needs { Writin
     let title = titled(try checked(d.title))?
     check_size(d.text)?
     let w = writable(who, id)?
-    if titled_so(w, title)? is .Some(_) { fail Problem.Exists }
+    if titled_so(w, title)? is .Some(_) {
+        // Git may have taken this very page when there was no more room to record its push.
+        let _ = bs.pushes.Pushes.reconcile(w.it.id) catch { e => fail Problem.Edit(.Push(e)) }
+        fail Problem.Exists
+    }
     let path = path_of(title)
     save(who, w, d, [bs.vcs.Edit.Create { path, content: d.text.clone(), kind: .File }], or_usual(d.message, "Add \"$title\""), title, file_of(title))?
 }
@@ -233,7 +237,7 @@ priv fn repository<T>(move r: Result<T, bs.repositories.Failure>) -> T fails { P
 
 /// What addresses call a page, before they are encoded. A file that nobody here would have called so is called by its own
 /// name, because another file can have the same title.
-pub fn Page.link(p: Page) -> str { if p.file == file_of(p.title) { link_of(p.title) } else { p.file.clone() } }
+pub fn Page.link(p: Page) -> str { if !has_odd_part(p.title) && p.file == file_of(p.title) { link_of(p.title) } else { p.file.clone() } }
 
 /// The wiki as it was at `commit`, one of its own.
 pub fn Wiki.at(w: Wiki, commit: bs.vcs.ObjectId) -> Wiki { Wiki { commit: .Some(commit), ..w.clone() } }

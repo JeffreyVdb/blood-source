@@ -575,7 +575,7 @@ From phase 4b:
 
 *Wikis*
 - `#1` and `@name` are no links in a wiki, search does not look into wikis, and a page in Git LFS shows no text.
-- If the disk is full right after Git took a page, whoever saved gets an error although the page is there. The webhook hears of it at the next push to that wiki or the next start.
+- If the disk is full right after Git took a page, whoever saved gets an error although the page is there. The webhook hears of it when the same creation is tried again, at the next push to that wiki or at the next start.
 
 From phase 5 (still being built):
 

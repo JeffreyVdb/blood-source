@@ -13900,7 +13900,7 @@ msgstr ""
 
 #. A link after wiki.missing. It leads to the history of a page that may have been deleted.
 msgctxt "wiki.wasThere"
-msgid "Look whether there was one"
+msgid "See its history"
 msgstr ""
 
 #. A verb, on a button.

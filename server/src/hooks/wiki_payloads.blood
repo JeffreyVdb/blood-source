@@ -5,28 +5,28 @@
 namespace bs.hooks
 
 @derive(sql.Row)
-priv struct WikiRow { wiki_of: i64, storage_key: str, default_branch: str, is_ours: bool }
+priv struct WikiRow { wiki_of: i64, storage_key: str, is_ours: bool }
 
 /// A page of the wiki of `e` that was saved here, or nothing.
 priv fn of_wiki(site: str, l: bs.store.Layout, e: bs.events.Event) -> Vec<Parcel> needs { Sources } fails { bs.work.Failure } {
     let wiki = e.repository_id ?? return []
-    let row = bs.work.first<WikiRow>(sql"SELECT w.wiki_of, w.storage_key, w.default_branch,
+    let row = bs.work.first<WikiRow>(sql"SELECT w.wiki_of, w.storage_key,
             EXISTS (SELECT 1 FROM pushes p WHERE p.id = ${e.push_id} AND p.via = 'api') AS is_ours
         FROM repositories w JOIN repositories r ON r.id = w.wiki_of AND r.deleted_at IS NULL WHERE w.id = $wiki")?
     let .Some(w) = row else { return [] }
     if !w.is_ours { return [] }
-    let trunk = "refs/heads/${w.default_branch}"
-    let moved = bs.work.first<RefRow>(sql"SELECT name, old_target, new_target FROM ref_changes WHERE event_id = ${e.id} AND name = $trunk")?
+    // A save here moves one branch. The default may have changed since then.
+    let moved = bs.work.first<RefRow>(sql"SELECT name, old_target, new_target FROM ref_changes WHERE event_id = ${e.id} AND name GLOB 'refs/heads/*'")?
     let .Some(m) = moved else { return [] }
     let new = bs.vcs.ObjectId.parse(m.new_target ?? "") ?? return []
     let known = bs.repositories.look_up(.Stranger, w.wiki_of) catch { f => fail bs.work.Failure.Database(f) }
     let .Some(k) = known else { return [] }
     if !bs.store.is_storage_key(w.storage_key) { fail bs.work.Failure.Git { reason: "the database names a directory that cannot be one of ours" } }
     let git = bs.vcs.Repository.at(l.repository(w.storage_key))
-    let .Some((action, title)) = what_changed(git, e, new)? else { return [] }
+    let .Some((action, file)) = what_changed(git, e, new)? else { return [] }
     let comment = if action == "deleted" { "" } else { only(git, new)?.message.lossy() }
     let place = repository_shape(site, k.repository)?
-    let page = bs.wiki.Page { title: title.clone(), file: bs.wiki.file_of(title), id: new, size: 0 }
+    let page = bs.wiki.Page { title: bs.wiki.title_of(file) ?? return [], file, id: new, size: 0 }
     [Parcel { event: "wiki", ref: .None, payload: object([
         ("action", json(action)), ("repository", std.json.encode(place)), ("sender", person_json(site, e.account_id)?), ("page", json(bs.web.wiki.sub_url(page))),
         ("comment", json(comment)),
@@ -47,14 +47,17 @@ priv fn what_changed(git: bs.vcs.Repository, e: bs.events.Event, commit: bs.vcs.
     let (now, was): (Option<str>, Option<str>) = (.None, .None)
     let is_new = false
     for f in found.files {
-        let (before, after) = (bs.wiki.title_of(side_path(f.old)), bs.wiki.title_of(side_path(f.new)))
-        if f.kind is .Deleted { was = before; continue }
-        if after is .Some(_) {
-            now = after
+        let (before, after) = (side_path(f.old), side_path(f.new))
+        if f.kind is .Deleted {
+            if bs.wiki.title_of(before) is .Some(_) { was = .Some(before) }
+            continue
+        }
+        if bs.wiki.title_of(after) is .Some(_) {
+            now = .Some(after)
             if f.kind is .Added { is_new = true }
         }
     }
-    if now is .Some(title) { return .Some((if is_new && was is .None { "created" } else { "edited" }, title.clone())) }
-    if was is .Some(title) { return .Some(("deleted", title.clone())) }
+    if now is .Some(file) { return .Some((if is_new && was is .None { "created" } else { "edited" }, file.clone())) }
+    if was is .Some(file) { return .Some(("deleted", file.clone())) }
     .None
 }

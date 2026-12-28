@@ -175,7 +175,7 @@ describe("reading", { concurrency: 4 }, () => {
   inPage("a page that somebody deleted", { who: "bo" }, async (page) => {
     await visit(page, `${WIKI}/Thrown-away`);
     await says(page, "There is no page with this title.");
-    await link(page, "Look whether there was one").click();
+    await visit(page, `${WIKI}/Thrown-away?action=_revision`);
     await says(page, "The page is not there any more.");
     await link(page, "A page to be deleted").click();
     await says(page, "It was here.");

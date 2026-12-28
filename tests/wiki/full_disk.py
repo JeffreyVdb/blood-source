@@ -19,6 +19,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from accounts import run as accounts  # noqa: E402
 from git.world import FORMATS, World  # noqa: E402
+from lfs.world import until  # noqa: E402
 from merges.full_disk import PAGE, STEPS, Disk, enter_namespace  # noqa: E402
 
 
@@ -29,6 +30,15 @@ class Full:
         self.disk = Disk(top / "data")
         self.w = World(top, people=("bob",), ssh=False)
         self.w.start()
+        self.w.ask("bob", "POST", "user/hooks", {"type": "forgejo", "active": True, "events": ["wiki"],
+                   "config": {"url": "http://hooks.example/", "content_type": "json"}}, 201)
+
+    def deliveries(self, expected):
+        """One delivery for each change in Git, including those made when the disk filled."""
+        def counts():
+            return self.w.query("SELECT count(*), count(DISTINCT event_id) FROM webhook_deliveries WHERE event = 'wiki'")[0]
+        until(lambda: counts()[0] >= expected, state=counts)
+        assert counts() == (expected, expected), counts()
 
     def save(self, repository, title, text, page=None):
         body = json.dumps({"title": title, "content_base64": base64.b64encode(text.encode()).decode()})
@@ -79,6 +89,7 @@ class Full:
             now = wanted
             assert self.text(id, "Home") == now
         self.w.check(id)
+        self.deliveries(1 + len(STEPS))
 
     def firsts(self):
         for step, pages in enumerate(STEPS[::2]):
@@ -93,9 +104,10 @@ class Full:
             status = self.save(name, "Home", "home")
             assert status in (201, 400), (pages, status, self.w.server.problems()[-3:])
             assert self.text(self.wiki(name), "Home") == "home"
-            # Git may have the first page while the database had no room for it. The next push to it, or the next start, notes that.
+            self.w.check(self.wiki(name))
             assert self.save(name, "Home", "more", "Home") == 200
             self.w.check(self.wiki(name))
+        self.deliveries(2 * len(STEPS[::2]))
         # What a full disk left half made is gone at the next start.
         self.w.server.stop()
         self.w.start()

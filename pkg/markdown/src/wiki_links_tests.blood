@@ -30,7 +30,7 @@ test "double brackets stay text where they mean nothing" {
     same(line("`[[A]]`"), "<code>[[A]]</code>")
     assert wiki("```\n[[A]]\n```").contains("[[A]]")
     same(line("[a [[A]] b](/x)"), "<a href=\"/o/r/wiki/x\">a [[A]] b</a>")
-    same(line("[[../../../x/..|../../../../-/admin]]"), "<a href=\"/o/r/wiki/-/admin\">../../../x/..</a>")
+    same(line("[[../../../x/..|../../../../-/admin]]"), "<a href=\"/o/r/wiki/..%2F..%2F..%2F..%2F-%2Fadmin\">../../../x/..</a>")
     // Long rows of brackets cost no more than other text.
     let many = std.bytes.Bytes.new()
     for _ in 0..200_000 { many.push_str("[[a") }

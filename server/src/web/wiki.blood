@@ -59,7 +59,7 @@ pub fn handle(mut call: httpd.Call, wide_id: u32) needs { bs.web.Services } fail
     match id {
         LIST => list(mut call, at)?,
         CREATE => create(mut call, at)?,
-        GET => bs.web.reply_json(mut call, 200, whole(call, at, opened(at)?, .None)?)?,
+        GET => whole(mut call, 200, at, opened(at)?, .None)?,
         CHANGE => change(mut call, at)?,
         DELETE => delete(mut call, at)?,
         REVISIONS => revisions(mut call, at)?,
@@ -188,18 +188,35 @@ priv fn list(mut call: httpd.Call, at: bs.web.At) needs { bs.web.Services } fail
 }
 
 /// The page that the address names, or `saved`, with everything that the API says about one.
-priv fn whole(call: httpd.Call, at: bs.web.At, w: bs.wiki.Wiki, saved: Option<bs.wiki.Page>) -> Shape needs { bs.web.Services } fails { bs.web.Refusal } {
+priv fn whole(mut call: httpd.Call, status: u16, at: bs.web.At, w: bs.wiki.Wiki, saved: Option<bs.wiki.Page>)
+    needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal } {
     let p = if saved is .Some(one) { one.clone() } else { from(try w.page(name_in(call)?))? }
     let commit = w.commit ?? fail bs.web.refuse(404, .NoSuchPage)
+    if p.size > MOST_READ { fail bs.web.refuse(422, .TooLargeForJson) }
+    let sidebar = part(w, bs.wiki.SIDEBAR)?
+    let footer = part(w, bs.wiki.FOOTER)?
+    // A writer took a place before saving, since the other pages can change until then.
+    let large = saved is .None && bs.web.enter_large(p.size + size_of(sidebar) + size_of(footer))?
+    defer { if large { bs.web.Large.leave() } }
     let last = bs.web.from_git(try bs.vcs.VersionControl.history(w.git, bs.vcs.HistoryQuery { from: commit, path: .Some(p.path()), limit: 1 }))?
     let count = bs.web.from_git(try bs.vcs.VersionControl.count_commits(w.git, commit, .None, .Some(p.path()), MOST_COUNTED))?
     let sub = sub_url(p)
-    Shape {
+    let answer = Shape {
         title: p.title.clone(), html_url: "${bs.web.page_url(bs.web.site_url(call), at.it)}/wiki/$sub", sub_url: sub,
         last_commit: if last.steps.get_view(0) is .Some(s) { .Some(commit_of(s.commit)) } else { .None },
-        content_base64: text_of(w, .Some(p.clone()))?, commit_count: count.number, sidebar: text_of(w, from(try w.part(bs.wiki.SIDEBAR))?)?,
-        footer: text_of(w, from(try w.part(bs.wiki.FOOTER))?)?, sha: p.id.hex(),
+        content_base64: text_of(w, .Some(p.clone()))?, commit_count: count.number, sidebar: text_of(w, sidebar)?,
+        footer: text_of(w, footer)?, sha: p.id.hex(),
     }
+    bs.web.reply_json(mut call, status, answer)?
+}
+
+priv fn part(w: bs.wiki.Wiki, title: str) -> Option<bs.wiki.Page> needs { bs.web.Services } fails { bs.web.Refusal } {
+    let found = from(try w.part(title))?
+    if size_of(found) > MOST_READ { .None } else { found }
+}
+
+priv fn size_of(p: Option<bs.wiki.Page>) -> u64 {
+    if p is .Some(one) { one.size } else { 0 }
 }
 
 /// Git looks into every commit to count those of a page.
@@ -210,7 +227,6 @@ priv const MOST_READ: u64 = 10_485_760
 /// The text of a page in Base64, or nothing.
 priv fn text_of(w: bs.wiki.Wiki, p: Option<bs.wiki.Page>) -> str needs { bs.web.Services } fails { bs.web.Refusal } {
     let .Some(one) = p else { return "" }
-    if one.size > MOST_READ { fail bs.web.refuse(422, .TooLargeForJson) }
     std.enc.base64_str(bs.web.from_git(try bs.files.read(w.git, one.id, MOST_READ))?.bytes, .Standard)
 }
 
@@ -250,8 +266,10 @@ priv fn sha_in(text: Option<str>) -> Option<bs.vcs.ObjectId> fails { bs.web.Refu
 priv fn create(mut call: httpd.Call, at: bs.web.At) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
     let o = bs.web.read_large_json<Options>(mut call, MOST_IN_REQUEST)?
     let d = draft(at, o, o.title.clone() ?? "", bs.web.site_url(call))?
+    let large = bs.web.enter_large(MOST_READ)?
+    defer { if large { bs.web.Large.leave() } }
     let saved = from(try bs.wiki.create(at.who, at.it.id, d))?
-    bs.web.reply_json(mut call, 201, whole(call, at, saved.wiki, .Some(saved.page.clone()))?)?
+    whole(mut call, 201, at, saved.wiki, .Some(saved.page.clone()))?
 }
 
 /// Without a title the page keeps its own, and without a text too.
@@ -261,6 +279,8 @@ priv fn change(mut call: httpd.Call, at: bs.web.At) needs { bs.web.Services } fa
     let before = sha_in(o.sha)?
     let p = from(try opened(at)?.page(name))?
     let d = draft(at, o, if (o.title.clone() ?? "") == "" { p.title.clone() } else { o.title.clone() ?? "" }, bs.web.site_url(call))?
+    let large = bs.web.enter_large(MOST_READ)?
+    defer { if large { bs.web.Large.leave() } }
     if o.content_base64 is .None {
         // The text that this renames is the one that was read here, and no later one.
         before = .Some(before ?? p.id)
@@ -268,7 +288,7 @@ priv fn change(mut call: httpd.Call, at: bs.web.At) needs { bs.web.Services } fa
         d.text = bs.web.from_git(try bs.files.read(now.git, p.id, bs.wiki.MOST_PAGE + 1))?.bytes.clone()
     }
     let saved = from(try bs.wiki.change(at.who, at.it.id, name, before, d))?
-    bs.web.reply_json(mut call, 200, whole(call, at, saved.wiki, .Some(saved.page.clone()))?)?
+    whole(mut call, 200, at, saved.wiki, .Some(saved.page.clone()))?
 }
 
 priv fn delete(mut call: httpd.Call, at: bs.web.At) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {

@@ -154,7 +154,7 @@ class Pages(Case):
         w.ask("carol", "DELETE", f"{PAGES}/page/Home", want=403)
         w.ask("bob", "PATCH", ONE, {"globally_editable_wiki": True}, 200)
         self.new(w, "Hers", who="carol")
-        w.ask("carol", "DELETE", f"/{PAGES}".removeprefix("/"), want=404)
+        self.assertEqual(w.raw("DELETE", f"/api/blood-source/v1/{PAGES}", Authorization="token " + w.tokens["carol"])[0], 403)
         w.ask("bob", "PATCH", ONE, {"archived": True}, 200)
         self.new(w, "Late", want=423)
         self.assertEqual(text_of(w.ask("carol", "GET", f"{PAGES}/page/Home")), "text")

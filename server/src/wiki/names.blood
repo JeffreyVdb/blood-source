@@ -36,6 +36,7 @@ pub fn checked(title: str) -> str fails { BadTitle } {
     let t = title.trim().clone()
     if t == "" { fail BadTitle.Empty }
     if RESERVED.any({ r => r == std.text.ascii_lower_str(t) }) { fail BadTitle.Reserved }
+    if has_odd_part(t) { fail BadTitle.Odd }
     let has_letter = false
     for c in std.text.chars(t) {
         // Marks that turn the direction of a text around could make one title look like another.
@@ -46,6 +47,9 @@ pub fn checked(title: str) -> str fails { BadTitle } {
     if file_of(t).len() > MOST_FILE { fail BadTitle.TooLong }
     t
 }
+
+/// A browser changes these on the way. A page from Git with such a title is linked by its file instead.
+priv fn has_odd_part(title: str) -> bool { title.split("/").any({ part => part == "" || part == "." || part == ".." }) }
 
 /// The name of the file of a page: `My Page` is in `My-Page.md`, `a-b` in `a-b.-.md`, and `sub/page` in `sub%2Fpage.md`.
 pub fn file_of(title: str) -> str { "${stem_of(title, true)}$ENDING" }
@@ -70,7 +74,7 @@ priv fn stem_of(title: str, is_file: bool) -> str {
 /// The title of the page in a file at the top of a wiki, or `None` if it is no page. Every file that ends with `.md` is
 /// one, whoever made it.
 pub fn title_of(file: str) -> Option<str> {
-    if file.len() <= ENDING.len() || !file.ends_with(ENDING) { return .None }
+    if file.contains("/") || file.len() <= ENDING.len() || !file.ends_with(ENDING) { return .None }
     // slice: what goes are letters of ASCII, and so below.
     .Some(title_in(file[0..file.len() - ENDING.len()]))
 }
