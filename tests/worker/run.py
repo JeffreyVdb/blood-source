@@ -185,6 +185,10 @@ class Shop(World):
         with self.server.changed:
             return [e for e in self.server.lines if e and e["msg"] == msg]
 
+    def heard(self, msg, count=1):
+        """The same for lines that have to come. A thread of the server writes them, a moment after what they tell of."""
+        return wait(lambda: len(found := self.server_said(msg)) >= count and found, why=lambda: f"{msg!r}. {self.state()}")
+
     def wait_until_packed(self):
         """Until no job is open and none of the pushes waits for its packing."""
         wait(lambda: not self.jobs(), 120, lambda: f"the end of the work. {self.state()}")
@@ -270,12 +274,12 @@ def the_server_starts_one_and_ends_it():
         assert not s.server_said("started a worker"), "nobody needs one yet"
         s.check_words("none")
         assert s.maintain()["result"] == "done"
-        child = s.server_said("started a worker")[0]["fields"]["pid"]
+        child = s.heard("started a worker")[0]["fields"]["pid"]
         assert s.present()["pid"] == child and s.present()["is_child"]
         s.check_words("server")
         s.pushes()
         assert s.maintain("--full")["result"] == "done"
-        assert len(s.server_said("started a worker")) == 1, "it did not use the one that was there"
+        assert len(s.heard("started a worker")) == 1, "it did not use the one that was there"
         assert len(s.packs()) == 1
         s.check_all()
         # It dies with nothing to do, and the next job gets another one.
@@ -335,7 +339,7 @@ def a_service_takes_over_from_a_child():
         s.pushes()
         assert s.maintain()["result"] == "done"
         assert s.present()["pid"] == service.process.pid
-        assert len(s.server_said("started a worker")) == 1
+        assert len(s.heard("started a worker")) == 1
         service.stop()
         s.check_all()
 
@@ -371,7 +375,7 @@ def a_restart_repeats_nothing():
             assert not set(before) & set(s.packs())
             s.check_all()
             assert s.worker.stop() == 0
-            assert len(s.server_said("packed a repository as a whole")) == 1
+            assert len(s.heard("packed a repository as a whole")) == 1
             notes.append(f"{len(before)} packs became {len(s.packs())}")
     return ", ".join(notes)
 
@@ -466,7 +470,7 @@ def other_versions():
         done.write_text(json.dumps({**json.loads(done.read_text()), "format": 99}))
         s.start()
         s.wait_until_packed()
-        assert {e["fields"]["job"] for e in s.server_said("gave up work that this server cannot use")} == {"1-7", job}
+        assert {e["fields"]["job"] for e in s.heard("gave up work that this server cannot use", 2)} == {"1-7", job}
         assert s.maintain()["result"] == "done"
         s.check_all()
 
@@ -673,7 +677,14 @@ def hammered():
         s.wait_until_packed()
         wait(lambda: s.maintain("--full")["result"] == "done", 90, s.state)
         s.push()
+        # A push whose Git was killed leaves its quarantine, which goes at the next start. Outside of that nothing may be left.
+        objects = s.directory(s.id) / "objects"
+        left = [p for p in objects.rglob("*.keep") if not p.relative_to(objects).parts[0].startswith("tmp_objdir-")]
+        assert not left, left
+        assert s.server.stop() == 0
+        s.start()
         s.check_all()
+        assert not list(objects.glob("tmp_objdir-*")), "the start did not clear it"
         return ", ".join(f"{n} {what}" for what, n in sorted(counts.items()))
 
 
