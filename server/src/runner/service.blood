@@ -9,6 +9,7 @@ priv const WAIT_MS: u32 = 75_000
 priv const LOOK_UP_MS: u64 = 60_000
 /// How often room is made for images and actions.
 priv const TIDY_MS: u64 = 600_000
+priv const TIDY_AGAIN_MS: u64 = 15_000
 
 /// What the thread that asks for jobs and the one that looks after them share.
 priv struct Desk {
@@ -316,8 +317,9 @@ priv fn keep_tidy(c: Config, home: Home, podman: Podman, desk: Desk) needs { Hos
     let next: u64 = 0
     while desk.ends.load(.SeqCst) == 0 {
         if now_ms() >= next {
-            tidy(c, home, podman) catch { e => std.Log.log(.Warn, "runner", "Room could not be made", [.Str("why", e.what)]) }
-            next = now_ms() + TIDY_MS
+            let done = try tidy(c, home, podman)
+            if done is .Err(e) { std.Log.log(.Warn, "runner", "Room could not be made", [.Str("why", e.what)]) }
+            next = now_ms() + if done is .Ok(_) { TIDY_MS } else { TIDY_AGAIN_MS }
         }
         std.tasks.sleep(std.time.millis(500)) ?? ()
     }

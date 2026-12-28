@@ -139,10 +139,18 @@ pub fn make_room_for_images(h: Home, p: Podman, most: u64) needs { Host } fails 
     }
 }
 
-priv fn images_size(p: Podman) -> u64 needs { Host } fails { Trouble } {
+priv fn count_images(p: Podman) -> u64 needs { Host } fails { Trouble } {
     let text = p.call("The size of the images cannot be found out", ["system", "df", "--format={{.Type}}|{{.RawSize}}"], 300_000)?
     for line in text.split("\n") {
         if line.starts_with("Images|") { return std.num.parse_u64(line[7..line.len()].trim().clone()) ?? 0 }
     }
     0
+}
+
+/// Podman 4.9 gives up if a container of another job goes while it counts, and that says nothing about the next time.
+priv fn images_size(p: Podman) -> u64 needs { Host } fails { Trouble } {
+    for _ in 0u64..5 {
+        if (try count_images(p)) is .Ok(size) { return size }
+    }
+    count_images(p)?
 }
