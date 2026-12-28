@@ -64,7 +64,7 @@ priv struct Contents {
     git_url: Option<str>,
     download_url: Option<str>,
     submodule_git_url: Option<str>,
-    /// Of the file behind a pointer of Git LFS, as Gitea has it. Only for one file, as `content`, which is the pointer.
+    /// Of the file behind a pointer of Git LFS, as Gitea has it. `content` is the pointer.
     @std.Json(omit_empty)
     lfs_oid: Option<str>,
     @std.Json(omit_empty)
@@ -124,8 +124,32 @@ priv fn list(mut call: httpd.Call, at: bs.web.At, place: Place, path: bs.vcs.Tre
         if last.lookup(e.name) is .Some(found) { set_last(mut shape, found) }
         out.push(move shape)
     }
+    name_large(at, mut out)?
     let _ = call.set_header("X-Total-Count", "${dir.total}")
     bs.web.reply_json(mut call, 200, out)?
+}
+
+/// Files in Git LFS say so in a list too, with their real size, so that nobody has to ask for each. At most this many.
+priv const MOST_POINTERS: u64 = 1000
+
+priv fn name_large(at: bs.web.At, mut all: Vec<Contents>) needs { bs.web.Services } fails { bs.web.Refusal } {
+    if !bs.lfs.Lfs.has_any(at.it.id) { return }
+    let places: Vec<u64> = []
+    let ids: Vec<bs.vcs.ObjectId> = []
+    for i in 0..all.len() {
+        let size = all[i].size
+        if all[i].type != "file" || size < 100 || size > bs.files.MOST_POINTER || ids.len() >= MOST_POINTERS { continue }
+        if bs.vcs.ObjectId.parse(all[i].sha) is .Some(id) { places.push(i); ids.push(id) }
+    }
+    if ids.is_empty() { return }
+    let texts = bs.web.from_git(try bs.files.read_all(at.git, ids, bs.files.MOST_POINTER, MOST_POINTERS * bs.files.MOST_POINTER))?
+    for i in 0..places.len() {
+        let .Some(text) = texts[i] else { continue }
+        if text.pointer is .Some(p) {
+            all[places[i]].lfs_oid = .Some(p.sha256.clone())
+            all[places[i]].lfs_size = .Some(p.size)
+        }
+    }
 }
 
 priv fn below(dir: bs.vcs.TreePath, name: bs.vcs.Text) -> Option<bs.vcs.TreePath> {

@@ -18,7 +18,8 @@ The pages for this come later. What is there is the protocol, the store and the 
 |---|---|
 | `raw/…` on the web and `raw` in the API | The pointer, as it is in Git |
 | `media/…` on the web and `media` in the API | The file. If the repository does not have it, the pointer |
-| `contents/{path}` in the API | The pointer, and `lfs_oid` and `lfs_size` of the file |
+| `contents/{path}` in the API | The pointer, and `lfs_oid` and `lfs_size` of the file, also in the list of a directory |
+| Pages | The file. If the repository does not have it, they say so and show the pointer |
 | Archives | The pointers |
 
 That is what Forgejo 17.0.5 and Gitea 28.5.0 returned on 2026-12-27 (only Gitea returned `lfs_oid` and `lfs_size`). An archive with pointers also keeps the hash and the size of an archive the same whether a file is there or not, and one request cannot make the server send gigabytes that nobody expects.

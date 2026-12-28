@@ -24,11 +24,11 @@ interface Repo { id; owner; owner_kind: 'person'|'agent'|'organisation'; name; d
 interface Point { kind: 'branch'|'tag'|'commit'; name: string; commit: string }   // name is the id for a commit
 interface Person { name: string; account: string|null; agent: boolean }           // as the commit says, and whose address it is
 interface CommitLine { id; subject; author: Person; authored_at; committer: Person; committed_at }
-interface Entry { name; link?; kind: 'dir'|'file'|'program'|'link'|'submodule'; id; size?; last?: number }
+interface Entry { name; link?; kind: 'dir'|'file'|'program'|'link'|'submodule'; id; size?; large?: 'here'|'missing'; last?: number }
 interface Tree { entries: Entry[]; total: number; last: CommitLine|null; last_commits: { complete: boolean; commits: CommitLine[] }|null }
 interface Code { lines: string[]; marks: number[][] }
 interface Readme { name; link; html: string|null; images: Image[] }               // null: too large, or not text
-interface Image { src; width?; height?; pointer?: Pointer }                        // src as in the HTML
+interface Image { src; width?; height?; pointer?: Pointer }                        // src as in the HTML. pointer: the server does not have the file
 interface Pointer { sha256; size: number }                                         // of Git LFS
 interface File { kind: 'file'|'program'|'link'|'submodule'; mode; id; size; what: 'text'|'empty'|'picture'|'binary'|'large'|'pointer'|'link'|'submodule';
   language; encoding; crlf: boolean; lines: number; open_end: boolean; picture: { format; width: number|null; height: number|null }|null;
@@ -54,7 +54,9 @@ A **`Tree`** has at most 10,000 entries, and `total` says how many there are. `e
 
 A **`File`** says what it is in `what`. Only `text` and `pointer` have `code`. A drawing (SVG) is `text` with a `picture`. Text is UTF-8, UTF-16 or Windows-1252, and `encoding` says which; anything else is `binary`. Files over 5,000,000 bytes or 200,000 lines are `large`. `link` beside a `path` is there only for a path that is not UTF-8, as for an entry. A link's `target.link` is null when it leads out of the repository (`outside`) or to nothing.
 
-**Contents are read with `bs.files.read` and `bs.files.open`**, never from `bs.vcs` directly, because that is where pointers of Git LFS are recognised. `bs.files.behind` finds the file of a pointer, and so far only `media/` uses it. Pages show a pointer as what it is, never as the image that its name promises.
+**Contents are read with `bs.files.read` and `bs.files.open`**, never from `bs.vcs` directly, because that is where pointers of Git LFS are recognised. `bs.files.behind` finds the file of a pointer.
+
+**A file of Git LFS is shown as the file itself.** Its `File` has the size, kind and code of the real one, and `pointer` says that it is a large file. Only if the server does not have it, `what` is `pointer`, and `code` is the text of the pointer. In a `Tree` such an entry has `large` and the size of the real file. Links to it in our pages go to `media/`, never to `raw/`. Blame shows the lines of the pointer, because those are what commits changed.
 
 **HTML** comes from the server in one place only: rendered Markdown, cleaned there. The interface puts it into the page through one component, `<Rendered>`, and nowhere else is `innerHTML` allowed (lint).
 

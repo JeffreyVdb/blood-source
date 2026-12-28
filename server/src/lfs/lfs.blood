@@ -99,6 +99,8 @@ pub service Lfs {
     fn limits() -> Limits;
     /// For each of `wanted` whether the repository has it, with this size. Why not, nobody learns.
     fn has(who: bs.access.Subject, repository: i64, wanted: Vec<bs.large.File>) -> Vec<bool> fails { Failure };
+    /// Whether the repository has any file. Without one, nobody has to look for pointers.
+    fn has_any(repository: i64) -> bool;
     /// Whether the repository has this file and it is on the disk, with this size. For whoever has just uploaded it.
     fn is_kept(who: bs.access.Subject, repository: i64, file: bs.large.File) -> bool fails { Failure };
     /// The file with this hash, if the repository has it.
@@ -128,6 +130,7 @@ priv bundle Parts = { sql.Db, std.sys.Clock, bs.large.Disk, bs.pushes.Pushes }
 pub layer Lfs.Live(l: bs.store.Layout, limits: Limits): Lfs needs { Parts } {
     fn limits() -> Limits { limits }
     fn has(who: bs.access.Subject, repository: i64, wanted: Vec<bs.large.File>) -> Vec<bool> fails { Failure } { has_these(who, repository, wanted)? }
+    fn has_any(repository: i64) -> bool { (try number(sql"SELECT EXISTS (SELECT 1 FROM lfs_files WHERE repository_id = $repository)")).ok() == .Some(1i64) }
     fn is_kept(who: bs.access.Subject, repository: i64, file: bs.large.File) -> bool fails { Failure } { has_these(who, repository, [file.clone()])?[0] && bs.large.is_there(l, file) }
     fn find(who: bs.access.Subject, repository: i64, sha256: str) -> Option<bs.large.File> fails { Failure } {
         let _ = reading(who, repository)?

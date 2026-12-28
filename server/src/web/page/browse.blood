@@ -38,6 +38,9 @@ priv struct EntryShape {
     id: Option<str>,
     @std.Json(omit_empty)
     size: Option<u64>,
+    /// Only for a file in Git LFS, whose `size` is that of the file itself: `here`, or `missing` if the server does not have it.
+    @std.Json(omit_empty)
+    large: Option<str>,
     /// Where in `last_commits.commits` the commit is that last changed it.
     @std.Json(omit_empty)
     last: Option<u64>,
@@ -72,6 +75,7 @@ priv fn list(call: httpd.Call, s: bs.web.page.Shown, here: bs.web.page.Here, dir
     // In the order of the entries. The order in which they were found differs from one time to the next.
     let commits: Vec<bs.web.page.CommitLine> = []
     let numbers: std.Map<str, u64> = std.Map.new()
+    let large = large_in(s, here, dir)?
     let entries: Vec<EntryShape> = []
     for e in dir.entries {
         let id: Option<str> = if e.kind == "submodule" { .Some(e.id.clone()) } else { .None }
@@ -83,10 +87,39 @@ priv fn list(call: httpd.Call, s: bs.web.page.Shown, here: bs.web.page.Here, dir
             }
             place = numbers.lookup(commit)
         }
-        entries.push(EntryShape { name: e.name.clone(), link: e.link.clone(), kind: e.kind.clone(), id, size: e.size, last: place })
+        entries.push(EntryShape { name: e.name.clone(), link: e.link.clone(), kind: e.kind.clone(), id, size: e.size, large: .None, last: place })
+        if large.lookup(e.key()) is .Some((size, is_here)) {
+            let last = entries.len() - 1
+            entries[last].size = .Some(size)
+            entries[last].large = .Some(if is_here { "here" } else { "missing" })
+        }
     }
     let last_commits: Option<LastCommits> = if touched is .Some(all) { .Some(LastCommits { complete: !all.is_cut, commits }) } else { .None }
     Listed { entries, total: dir.total, last, last_commits }
+}
+
+/// The files of Git LFS in a directory: their real size, and whether the server has them.
+priv fn large_in(s: bs.web.page.Shown, here: bs.web.page.Here, dir: bs.browse.Directory) -> Map<str, (u64, bool)> needs { bs.web.Services } fails { bs.web.Refusal } {
+    let out: Map<str, (u64, bool)> = Map.new()
+    if !bs.lfs.Lfs.has_any(s.at.it.id) { return out }
+    let found = bs.web.from_git(try bs.browse.pointers(s.place, here.commit, here.path, dir))?
+    let has = bs.lfs.Lfs.has(s.at.who, s.at.it.id, [bs.large.File { sha256: f.file.sha256.clone(), size: f.file.size } for f in found]) catch { e => fail bs.web.broken("$e") }
+    for i in 0..found.len() { out.insert(found[i].key.clone(), (found[i].file.size, has[i])) }
+    out
+}
+
+/// The file `e` as the page shows it: of Git LFS the file itself, if the repository has it.
+priv fn content_of(s: bs.web.page.Shown, here: bs.web.page.Here, e: bs.browse.Entry) -> Vec<u8> needs { bs.web.Services } fails { bs.web.Refusal } {
+    let content = bs.web.from_git(try bs.browse.file(s.place, here.commit, here.path, e))?
+    // Everything in it that somebody wrote has its quotes escaped, so this is found only where it is meant.
+    if (e.size ?? 0u64) > bs.files.MOST_POINTER || std.bytes.find(content, 0, content.len(), b",\"what\":\"pointer\",") == content.len() { return content }
+    let id = bs.vcs.ObjectId.parse(e.id) ?? fail bs.web.missing()
+    let start = bs.web.from_git(try bs.files.read(s.at.git, id, bs.files.MOST_POINTER))?
+    let found = bs.files.behind(s.at.who, s.at.it.id, start) catch { e => fail bs.web.broken("$e") }
+    let file = found ?? return content
+    let shown = bs.browse.large_file(s.place, here.path, e, file) catch { e => fail bs.web.broken("$e") }
+    // One that is gone from the disk is as missing as one that never came. `doctor` finds it.
+    shown ?? content
 }
 
 /// `Readme` of docs/WEB.md.
@@ -109,7 +142,22 @@ priv fn readme(s: bs.web.page.Shown, here: bs.web.page.Here, dir: bs.browse.Dire
 /// The images in Markdown, as many as can be looked at while a page waits.
 priv fn images(s: bs.web.page.Shown, here: bs.web.page.Here, html: str) -> Vec<bs.browse.Image> needs { bs.web.Services } fails { bs.web.Refusal } {
     let until = std.sys.Clock.now() + bs.browse.PAGE_MS * 1_000_000
-    bs.web.from_git(try bs.browse.images_in(s.place, here.commit, base_of(s, here.point), html, { => std.sys.Clock.now() < until }))?
+    let all = bs.web.from_git(try bs.browse.images_in(s.place, here.commit, base_of(s, here.point), html, { => std.sys.Clock.now() < until }))?
+    // Those in Git LFS get the size of the picture, and stay pointers only if the server does not have it.
+    for i in 0..all.len() {
+        let .Some(p) = all[i].pointer.clone() else { continue }
+        let found = bs.lfs.Lfs.find(s.at.who, s.at.it.id, p.sha256) catch { e => fail bs.web.broken("$e") }
+        let .Some(file) = found else { continue }
+        if file.size != p.size { continue }
+        all[i].pointer = .None
+        if std.sys.Clock.now() > until { continue }
+        let picture = bs.browse.large_picture(s.place, file) catch { e => fail bs.web.broken("$e") }
+        if picture is .Some(one) {
+            all[i].width = one.width
+            all[i].height = one.height
+        }
+    }
+    all
 }
 
 /// The path as an address has it, if its text does not say.
@@ -200,7 +248,7 @@ priv struct FileHead {
 
 priv fn file(mut call: httpd.Call, move s: bs.web.page.Shown, move here: bs.web.page.Here) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
     let e = file_at(s, here)?
-    let content = bs.web.from_git(try bs.browse.file(s.place, here.commit, here.path, e))?
+    let content = content_of(s, here, e)?
     let html: Option<str> = .None
     if e.kind != "link" && e.kind != "submodule" && (e.size ?? 0u64) > 0 && highlight.language_of(e.name, "") == .Markdown {
         let folder = if here.path.split() is .Some((above, _)) { above } else { bs.vcs.TreePath.top() }
