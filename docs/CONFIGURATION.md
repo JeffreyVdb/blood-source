@@ -55,6 +55,8 @@ Blood Source takes each setting from the first place that has it:
 | `large_files.keep_free_mb` | `BLOOD_SOURCE_LARGE_FILES_KEEP_FREE_MB` | none | `1000` | How many MB of the disk stay free. An upload of a [large file](LARGE-FILES.md) that would take them is refused |
 | `large_files.uploads` | `BLOOD_SOURCE_LARGE_FILES_UPLOADS` | none | `24` | How many large files arrive at the same time, 1 to 1024. Others wait, as for `http.exchanges`. Each needs a thread |
 | `large_files.uploads_per_person` | `BLOOD_SOURCE_LARGE_FILES_UPLOADS_PER_PERSON` | none | `8` | How many of those one person may send, with all their agents, 1 to 1024. git-lfs sends 8 at once and gives up when it is refused too often, so fewer can make pushes fail |
+| `attachments.file_mb` | `BLOOD_SOURCE_ATTACHMENTS_FILE_MB` | none | `100` | How many MB one file at an issue, merge request or comment may have |
+| `attachments.person_mb` | `BLOOD_SOURCE_ATTACHMENTS_PERSON_MB` | none | `5000` | How many MB of those one person may have uploaded, with all their agents. `0` sets no limit |
 | `lfs.file_mb` | `BLOOD_SOURCE_LFS_FILE_MB` | none | `5000` | How many MB one file of Git LFS may have |
 | `lfs.owner_mb` | `BLOOD_SOURCE_LFS_OWNER_MB` | none | `50000` | How many MB of files all repositories of one owner may have together. `0` sets no limit |
 | `lfs.batch` | `BLOOD_SOURCE_LFS_BATCH` | none | `1000` | How many files git-lfs may ask about at once |

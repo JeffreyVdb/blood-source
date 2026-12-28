@@ -14,6 +14,8 @@ answer-not-offered {"question":2} The form does not offer this answer to questio
 answer-too-large {} The answer would be too large. Ask for less at once.
 approvals-missing {"has":1,"needs":2} It has 1 of the 2 approvals that it needs.
 asked-too-often {"seconds":7} You have asked for many names. Try again in 7 seconds.
+attachment-too-large {"most":100000000} The file is too large: at most 100.0 MB can be attached here.
+attachments-full {"most":5000000000} You have attached as much as one person may here, which is 5.0 GB. Delete files that nobody needs, or ask an administrator.
 author-as-reviewer {} The author of a merge request cannot be asked to review it. An agent counts as the person it belongs to.
 bad-archive {} An archive can be a .zip or a .tar.gz.
 bad-authorization {} The Authorization header is not valid. Use "token", "Bearer" or "Basic".
@@ -35,6 +37,7 @@ bad-email {} This is not an email address that can be used here.
 bad-expiry {"most":30} It can be valid for 1 to 30 days.
 bad-field {"field":"name"} The field name is missing or has the wrong type.
 bad-file-count {} One request can change 1 to 1000 files.
+bad-file-name {} This cannot be the name of a file. It can have 255 bytes, and no control characters.
 bad-file-patterns {} The patterns of files have to be separated by ;, at most 50 of them with 4096 bytes together. * stands for anything but /, and ** for anything. The characters ? [ ] { } and \ are not allowed.
 bad-id {"of":"base"} The parameter base has to be the full id of a commit.
 bad-id {"of":"blob"} The parameter blob has to be the full id of a file.
@@ -79,6 +82,7 @@ bad-text {"what":"lock-reason","most":100} The reason for locking has more than 
 bad-text {"what":"title","most":100} The title has more than 100 characters, or characters that cannot be shown.
 bad-text {"what":"token-name","most":100} The name of a token has more than 100 characters, or characters that cannot be shown.
 bad-update-style {} The usual way to update can be merge or rebase.
+bad-upload {} Send the file whole, in the field "attachment" of a form, or as the body itself with its name in the parameter "name".
 bad-verdict {} A review can be a comment, an approval or a request for changes.
 bad-visibility {} The visibility can be public or private.
 bad-webhook-content-type {} The content type of a webhook is json or form.
@@ -126,7 +130,6 @@ field-missing {"field":"files"} The field files is missing.
 field-missing {"field":"sha"} The field sha is missing. Send the sha that the file had when you read it.
 fields-contradict {"one":"apply_to_admins","other":"block_admin_merge_override"} The fields apply_to_admins and block_admin_merge_override mean the same, so they cannot have different values.
 file-exists {} There is a file of this name already. To change it, use PUT and send its sha.
-no-preview {} No small picture can be made of this file. Leave out "preview" to get the file itself.
 file-too-large {} The file is too large for JSON, where it can have at most 6,000,000 bytes. Get it from /raw/ instead of /contents/ or /git/blobs/.
 fork-diverged {} This branch has commits that the original does not have, so it cannot be fast-forwarded. Merge the two with Git and push.
 fork-stays-private {} This repository has commits of a private one, so it can never be public.
@@ -193,6 +196,7 @@ no-organisation-email {} An organisation has no email address here. You can writ
 no-password-by-administrator {} Administrators cannot set passwords here. Send an invitation, or run "blood-source admin person set-password" on the server.
 no-patch {} Git cannot write this commit as a patch, because its date or its headers are wrong. Ask for its .diff instead.
 no-permission {} You do not have the permission to do this.
+no-preview {} No small picture can be made of this file. Leave out "preview" to get the file itself.
 no-project-workflows {} A board has no workflows here. Closing an issue moves its card to the column for what is done, and the other way round.
 no-pronouns {} Blood Source does not keep pronouns. You can write them into the description.
 no-provider {} This server has no identity provider.

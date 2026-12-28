@@ -32,9 +32,30 @@ priv fn reaction_lines(all: Vec<bs.issues.Reacted>, entry: Option<i64>, people: 
 @derive(std.Json)
 pub struct CommitPlace { pub id: str, pub owner: str, pub repository: str }
 
+/// A file that somebody attached. `listed` if its address is not in the text, so that it has to be shown below it.
+@derive(std.Json)
+pub struct FileOfText {
+    pub id: i64, pub uuid: str, pub name: str, pub size: i64, pub uploader: str, pub at: str, pub listed: bool,
+    pub format: Option<str>, pub width: Option<i64>, pub height: Option<i64>,
+}
+
 /// What somebody wrote. `body` is there only for those who may change it.
 @derive(std.Json)
-pub struct TextShape { pub html: str, pub body: Option<str>, pub version: i64, pub edited_at: Option<str>, pub reactions: Vec<ReactionLine> }
+pub struct TextShape { pub html: str, pub body: Option<str>, pub version: i64, pub edited_at: Option<str>, pub reactions: Vec<ReactionLine>, pub files: Vec<FileOfText> }
+
+/// Those of one text.
+priv fn files_in(all: Vec<bs.attachments.Used>, entry: Option<i64>) -> Vec<FileOfText> {
+    let out: Vec<FileOfText> = []
+    for u in all {
+        if u.entry != entry { continue }
+        let f = u.file
+        out.push(FileOfText {
+            id: f.id, uuid: f.uuid.clone(), name: f.name.clone(), size: f.size, uploader: (f.uploader ?? "").clone(), at: bs.web.time_text(f.created_at), listed: !u.is_in_text,
+            format: f.format.clone(), width: f.width, height: f.height,
+        })
+    }
+    out
+}
 
 /// `Entry` of docs/WEB.md: something that happened. `kind` as docs/ISSUES-AND-MERGE-REQUESTS.md lists them.
 @derive(std.Json)
@@ -108,13 +129,15 @@ pub fn timeline_of(call: httpd.Call, at: bs.web.At, i: bs.issues.Issue) -> (Time
     }
     let reactions = bs.web.from_work(try bs.issues.Issues.reactions_on(who, repository, number, comments))?
     for r in reactions { ids.push(r.account_id) }
+    let own_files = bs.web.attachments.of_issue(i.id)?
+    let files = bs.web.attachments.from(try bs.attachments.Lists.of_comments(comments))?
     let people = crew(ids)?
     let html = bs.web.from_work(try bs.references.References.render_all(who, repository, texts, bs.web.site_url(call)))?
     let (me, may_discuss, may_manage) = (who.account_id(), at.may(.Discuss), at.may(.ManageIssues))
 
     let text = TextShape {
         html: html[0].clone(), body: if may_manage || (may_discuss && me == .Some(i.author)) { .Some(i.body.clone()) } else { .None }, version: i.version,
-        edited_at: bs.web.time_or_none(i.edited_at), reactions: reaction_lines(reactions, .None, people, me),
+        edited_at: bs.web.time_or_none(i.edited_at), reactions: reaction_lines(reactions, .None, people, me), files: files_in(own_files, .None),
     }
     let next: u64 = 1
     let parts: Vec<Part> = []
@@ -130,7 +153,7 @@ pub fn timeline_of(call: httpd.Call, at: bs.web.At, i: bs.issues.Issue) -> (Time
             if e.kind == "comment" {
                 shape.text = .Some(TextShape {
                     html: html[next].clone(), body: if may_manage || (may_discuss && me is .Some(_) && e.actor == me) { .Some(e.body.clone()) } else { .None }, version: e.version,
-                    edited_at: bs.web.time_or_none(e.edited_at), reactions: reaction_lines(reactions, .Some(e.id), people, me),
+                    edited_at: bs.web.time_or_none(e.edited_at), reactions: reaction_lines(reactions, .Some(e.id), people, me), files: files_in(files, .Some(e.id)),
                 })
                 next += 1
             }

@@ -41,8 +41,10 @@ priv fn load_subject(c: Context, id: i64, dir: str) -> Option<Subject> needs { S
         let counted = (try bs.web.pulls.count(git, m, DIFF_MS)).ok() ?? .None
         pull = std.json.encode(bs.web.pulls.pull_shape(bs.merges.Shown { it: m, ..s.clone() }, c.repository, c.place, from, people, counted, c.site))
     }
+    let shape = bs.web.issue_shape(issue, people, c.site)
+    if issue.deleted_at is .None { shape.assets = [bs.web.attachment_shape(f.file, c.site) for f in from_web(try bs.web.attachments.of_issue(id))?] }
     let page = "${page_of(c)}/${if issue.is_merge { "pulls" } else { "issues" }}/${issue.number}"
-    .Some(Subject { issue_json: std.json.encode(bs.web.issue_shape(issue, people, c.site)), pull_json: pull, head, issue, people, page })
+    .Some(Subject { issue_json: std.json.encode(shape), pull_json: pull, head, issue, people, page })
 }
 
 priv fn from_web<T>(move r: Result<T, bs.web.Refusal>) -> T fails { bs.work.Failure } {

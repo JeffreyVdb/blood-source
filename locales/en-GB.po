@@ -11659,6 +11659,29 @@ msgid "There can be at most {most} webhooks here."
 msgstr ""
 
 #. {most} is a number.
+msgctxt "errors.too-many.attachments"
+msgid "There can be at most {most} files at one text."
+msgstr ""
+
+#. Shown below the text that somebody is writing, after a file was dropped there. {size} is a size, such as "100 MB".
+msgctxt "errors.attachment-too-large"
+msgid "This file is too large. Files here can have {size}."
+msgstr ""
+
+#. {size} is a size, such as "5.0 GB".
+msgctxt "errors.attachments-full"
+msgid "All your files at issues and comments together can have {size}, and there is no room left. Delete some that nobody needs, or ask an administrator."
+msgstr ""
+
+msgctxt "errors.bad-upload"
+msgid "The file did not arrive whole. Try again."
+msgstr ""
+
+msgctxt "errors.bad-file-name"
+msgid "A file cannot have this name. It is too long, or has characters that nobody can see."
+msgstr ""
+
+#. {most} is a number.
 msgctxt "errors.bad-webhook-url"
 msgid "The address has to begin with https:// or http://, with at most {most} characters, only plain letters, digits and signs, and without a user name, a password or a #."
 msgstr ""
@@ -11951,6 +11974,16 @@ msgstr ""
 #. Below background-work.largeFiles: what that does and why.
 msgctxt "background-work.largeFilesAbout"
 msgid "Looks for files of Git LFS that no commit needs any more. They stay for another 30 days in their repository, and then for 30 days in the store."
+msgstr ""
+
+#. What the server does, as the name of a task. A verb.
+msgctxt "background-work.attachments"
+msgid "Remove unused attachments"
+msgstr ""
+
+#. Below background-work.attachments: what that does and why.
+msgctxt "background-work.attachmentsAbout"
+msgid "Looks for files that somebody uploaded for an issue or a comment, and that no text uses. They go after a week. Files that people deleted go after 30 days."
 msgstr ""
 
 #. What the server does, as the name of a task. A verb.

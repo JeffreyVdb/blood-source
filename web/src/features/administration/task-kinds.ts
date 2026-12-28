@@ -4,6 +4,7 @@ import * as t from '#texts/background-work';
 const KINDS: Partial<Record<string, { name: string; about: string }>> = {
   cleanup: { name: t.cleanup, about: t.cleanupAbout },
   'large-files': { name: t.largeFiles, about: t.largeFilesAbout },
+  attachments: { name: t.attachments, about: t.attachmentsAbout },
   'pack-all': { name: t.packAll, about: t.packAllAbout },
   'webhook.deliver': { name: t.webhook, about: t.webhookAbout },
   'merge.hold': { name: t.hold, about: t.holdAbout },

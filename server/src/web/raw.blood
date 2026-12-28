@@ -105,7 +105,7 @@ priv fn page_file(mut call: httpd.Call, is_media: bool) needs { bs.web.Services 
 }
 
 /// How a browser gets a file that begins like this.
-priv fn shown(start: bs.files.Content, name: bs.vcs.Text) -> bs.web.Sent {
+pub fn shown(start: bs.files.Content, name: bs.vcs.Text) -> bs.web.Sent {
     let sent = bs.web.Sent { content_type: type_of(start), disposition: bs.web.disposition("inline", name.bytes()) }
     if bs.browse.picture_of(start.bytes) is .Some(picture) { sent.content_type = picture.content_type() } else if !start.is_binary && bs.browse.is_svg(name.bytes(), start.bytes) {
         sent.content_type = "image/svg+xml"

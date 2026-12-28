@@ -164,6 +164,10 @@ priv fn lfs_limits(config: bs.config.Config) -> bs.lfs.Limits {
     bs.lfs.Limits { file: given.file_mb * 1_000_000, owner: given.owner_mb * 1_000_000, batch: given.batch, locks: given.locks }
 }
 
+priv fn attachment_limits(config: bs.config.Config) -> bs.attachments.Limits {
+    bs.attachments.Limits { file: config.attachments.file_mb * 1_000_000, person: config.attachments.person_mb * 1_000_000 }
+}
+
 /// How many clones, pushes and archives over SSH clients can have going at once.
 priv fn clients_of(config: bs.config.Config, limits: httpd.Config) -> u64 {
     limits.exchanges + if config.ssh.socket is .Some(_) { config.ssh.sessions } else { 0 }
@@ -298,7 +302,7 @@ priv fn serve_all(
     let setup = bs.web.Setup {
         address: address.clone(), public_url: config.public_url.clone(), trusted_proxies: config.http.trusted_proxies.clone(),
         data: config.data.clone(), ssh: bs.web.SshAddress { user: config.ssh.user.clone(), host: config.ssh.host.clone(), port: config.ssh.port },
-        lfs: lfs_limits(config),
+        lfs: lfs_limits(config), attachments: attachment_limits(config),
     }
     let setup_ssh = bs.ssh.Setup { user: config.ssh.user.clone(), host: ssh_host(config), port: config.ssh.port, data: config.data.clone(), url: config.public_url.clone() }
     let stop = std.tasks.CancelSource.new()

@@ -102,23 +102,31 @@ priv fn create_in(who: bs.access.Subject, of: Of, new: NewReview, at: Compared, 
         bs.work.insert(sql"INSERT INTO reviews (issue_id, author_id, state, body, commit_id, base_branch, created_at, updated_at, submitted_at, is_stale)
             VALUES (${m.id}, $me, 'comment', ${new.body}, $head, ${m.base_branch}, $now, $now, $now, ${head != m.head_commit}) RETURNING id")?
     }
-    for i in 0..places.len() { let _ = insert_comment(m, me, id, at, places[i], new.comments[i].body)? }
+    if new.body != "" || new.state != .Pending { keep_files(who, m, id, .None, new.body)? }
+    for i in 0..places.len() { let _ = insert_comment(who, m, me, id, at, places[i], new.comments[i].body)? }
     if new.state != .Pending { publish(who, m, me, id, new.state)? }
     id
 }
 
+/// Notes which attachments a review, or its comment `line`, uses.
+priv fn keep_files(who: bs.access.Subject, m: Merge, review: i64, line: Option<i64>, text: str) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    bs.attachments.note(who, bs.attachments.Text { repository: m.repository_id, issue: m.id, review: .Some(review), line }, text)?
+}
+
 /// The first comment of a conversation. Its place in the present diff is for [[follow_head]], unless it was written there.
-priv fn insert_comment(m: Merge, me: i64, review: i64, at: Compared, place: Measured, body: str) -> i64 needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+priv fn insert_comment(who: bs.access.Subject, m: Merge, me: i64, review: i64, at: Compared, place: Measured, body: str) -> i64 needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
     let now = bs.db.now()
     let (base, head, s) = (at.base.hex(), at.head.hex(), place.spot.clone())
     let is_now = base == m.merge_base && head == m.head_commit
     let (path, first, last): (Option<str>, Option<i64>, Option<i64>) = if is_now { (.Some(s.path.clone()), .Some(s.range.first), .Some(s.range.last)) } else { (.None, .None, .None) }
     let placed = if is_now { m.head_version } else { 0 }
     touch_pending(review)?
-    bs.work.insert(sql"INSERT INTO line_comments (review_id, issue_id, author_id, body, path, side, base_commit, head_commit, first_line, last_line, hunk,
+    let id = bs.work.insert(sql"INSERT INTO line_comments (review_id, issue_id, author_id, body, path, side, base_commit, head_commit, first_line, last_line, hunk,
             now_path, now_first, now_last, placed_at, placed_base, created_at, updated_at)
         VALUES ($review, ${m.id}, $me, $body, ${s.path}, ${s.side.word()}, $base, $head, ${s.range.first}, ${s.range.last}, ${place.hunk},
             $path, $first, $last, $placed, $base, $now, $now) RETURNING id")?
+    keep_files(who, m, review, .Some(id), body)?
+    id
 }
 
 /// Makes a review known to all: its state, the timeline, the event, the number of comments and what it refers to.
@@ -182,6 +190,7 @@ priv fn submit_in(who: bs.access.Subject, of: Of, id: i64, state: State, body: O
     if base != "" { let _ = bs.work.run(sql"UPDATE reviews SET base_branch = $base WHERE id = $id")? }
     let _ = bs.work.run(sql"UPDATE reviews SET body = $text, commit_id = $head,
         is_stale = ($head <> ${m.head_commit} OR base_branch <> ${m.base_branch}) WHERE id = $id")?
+    keep_files(who, m, id, .None, text)?
     drop_deleted(id)?
     publish(who, m, me, id, state)?
 }
@@ -215,6 +224,7 @@ priv fn keep_draft(who: bs.access.Subject, of: Of, body: str, seen: Option<Seen>
     check_seen(seen, pending_of(who, m)?)?
     let id = pending_for(m, me, "")?
     let _ = bs.work.run(sql"UPDATE reviews SET body = $body, updated_at = ${bs.db.now()}, version = version + 1 WHERE id = $id")?
+    keep_files(who, m, id, .None, body)?
     id
 }
 
@@ -245,11 +255,13 @@ priv fn rewrite_in(who: bs.access.Subject, of: Of, id: i64, text: NewText) needs
     let now = bs.db.now()
     let .Some(entry) = r.timeline_id else {
         let _ = bs.work.run(sql"UPDATE reviews SET body = ${text.body}, version = version + 1, updated_at = $now WHERE id = $id")?
+        keep_files(who, m, id, .None, text.body)?
         return
     }
     bs.work.keep_text(.Some(me), bs.work.Before { issue: m.id, entry: .Some(entry), body: r.body.clone() })?
     let _ = bs.work.run(sql"UPDATE reviews SET body = ${text.body}, version = version + 1, updated_at = $now, edited_at = $now WHERE id = $id")?
     if may_refer(r.body) || may_refer(text.body) { refer(who, m, id)? }
+    keep_files(who, m, id, .None, text.body)?
     tell("merge.comment-edited", m, me, About { review: .Some(id), ..about(m) })?
 }
 
@@ -346,11 +358,11 @@ priv fn start_in(who: bs.access.Subject, of: Of, new: NewComment, at: Compared, 
     let m = open(who, of, .Propose)?
     let me = bs.work.doer(who)?
     check_lock(who, m)?
-    if into is .Pending { return insert_comment(m, me, pending_for(m, me, at.head.hex())?, at, place, new.body)? }
+    if into is .Pending { return insert_comment(who, m, me, pending_for(m, me, at.head.hex())?, at, place, new.body)? }
     if into is .Review(review) {
         let r = one_review(who, m, review)?
         if r.author_id != me { fail bs.work.Failure.Refused(.Permission) }
-        let id = insert_comment(m, me, review, at, place, new.body)?
+        let id = insert_comment(who, m, me, review, at, place, new.body)?
         if r.state != .Pending { say_comment(who, m, me, review, id, new.body)? }
         return id
     }
@@ -358,7 +370,7 @@ priv fn start_in(who: bs.access.Subject, of: Of, new: NewComment, at: Compared, 
     let head = at.head.hex()
     let review = bs.work.insert(sql"INSERT INTO reviews (issue_id, author_id, state, commit_id, base_branch, created_at, updated_at, submitted_at, is_stale)
         VALUES (${m.id}, $me, 'comment', $head, ${m.base_branch}, $now, $now, $now, ${head != m.head_commit}) RETURNING id")?
-    let id = insert_comment(m, me, review, at, place, new.body)?
+    let id = insert_comment(who, m, me, review, at, place, new.body)?
     // A remark on the side does not answer a request for a review.
     let asked = requested(m.id)?.find({ r => r.account_id == me })
     publish(who, m, me, review, .Comment)?
@@ -384,6 +396,7 @@ priv fn reply_in(who: bs.access.Subject, of: Of, to: i64, body: str, is_pending:
             placed_at, placed_base, created_at, updated_at)
         VALUES ($review, ${m.id}, $me, ${root.id}, $body, ${root.path}, ${root.side}, ${root.base_commit}, ${root.head_commit}, ${root.first_line}, ${root.last_line}, '',
             0, '', $now, $now) RETURNING id")?
+    keep_files(who, m, review, .Some(id), body)?
     if stays_mine { touch_pending(review)? } else { say_comment(who, m, me, review, id, body)? }
     id
 }
@@ -440,6 +453,7 @@ priv fn edit_in(who: bs.access.Subject, of: Of, id: i64, text: NewText) needs { 
     let now = bs.db.now()
     let edited: Option<i64> = if c.is_pending { .None } else { .Some(now) }
     let _ = bs.work.run(sql"UPDATE line_comments SET body = ${text.body}, version = version + 1, updated_at = $now, edited_at = $edited WHERE id = $id")?
+    keep_files(who, m, c.review_id, .Some(id), text.body)?
     if c.is_pending { return touch_pending(c.review_id)? }
     bs.work.keep_text(.Some(me), bs.work.Before { issue: m.id, line: .Some(id), body: c.body.clone() })?
     if may_refer(c.body) || may_refer(text.body) { refer(who, m, c.review_id)? }

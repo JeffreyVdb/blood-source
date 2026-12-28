@@ -77,7 +77,10 @@ priv const PRIVATE_FILE: u32 = 384 // 0600
 pub linear struct Incoming {
     priv fd: std.os.Fd,
     priv path: str,
-    priv want: File,
+    /// What it has to be, or `None` if nobody said that before.
+    priv want: Option<File>,
+    /// More bytes than this are too many.
+    priv most: u64,
     priv hash: std.crypto.Sha256 = std.crypto.Sha256.new(),
     priv size: u64 = 0,
     /// Its place in [[Traffic]].
@@ -92,12 +95,19 @@ priv const LOOK_EVERY: u64 = 67_108_864
 /// Takes a place for the file `want`, which `person` uploads and which counts for the account `payer`, and opens it. Fails before a byte is read if
 /// there is no place, or no room for all of it.
 pub fn begin(l: bs.store.Layout, person: i64, payer: i64, want: File) -> Incoming needs { Disk } fails { Failure } {
+    start(l, person, payer, .Some(want.clone()), want.size)?
+}
+
+/// The same for a file that comes without its hash, from a browser for example. It has at most `most` bytes, and has room for that many.
+pub fn begin_unnamed(l: bs.store.Layout, person: i64, payer: i64, most: u64) -> Incoming needs { Disk } fails { Failure } { start(l, person, payer, .None, most)? }
+
+priv fn start(l: bs.store.Layout, person: i64, payer: i64, move want: Option<File>, most: u64) -> Incoming needs { Disk } fails { Failure } {
     let free = room(l)?
-    let ticket = Traffic.begin(person, payer, want.size, free)?
+    let ticket = Traffic.begin(person, payer, most, free)?
     errdefer Traffic.end(ticket)
     let path = std.path.join(l.new_large_files(), bs.store.new_large_file(ticket))
     let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, PRIVATE_FILE) catch { e => fail broken(e) }
-    Incoming { fd, path, want: want.clone(), ticket }
+    Incoming { fd, path, want, most, ticket }
 }
 
 /// Bytes that uploads may still take.
@@ -109,7 +119,7 @@ pub fn room(l: bs.store.Layout) -> u64 needs { Disk } fails { Failure } {
 /// Adds the next bytes. After a failure it can only be given up.
 pub fn Incoming.add(mut i: Incoming, l: bs.store.Layout, bytes: [u8]) needs { Disk } fails { Failure } {
     let size = std.u64.saturating_add(i.size, bytes.len())
-    if size > i.want.size { fail Failure.WrongSize { came: size } }
+    if size > i.most { fail Failure.WrongSize { came: size } }
     if size >= i.look_at {
         if room(l)? == 0 { fail Failure.NoRoom }
         // A little at a time: then the end of a large file is not a long silence, and the memory of the system is not full of it.
@@ -134,11 +144,11 @@ pub fn Incoming.give_up(move i: Incoming) needs { Disk } {
 /// Ends the upload. The file is on the disk, in its place and in the database when this returns.
 ///
 /// `refer` runs in the transaction that writes the row, with `sql.InTx` provided by itself from the number
-/// that it gets, and writes the reference. If it fails, nothing of the file stays.
+/// that it gets, and writes the reference to the file. If it fails, nothing of the file stays.
 ///
 /// The file takes the place of an equal one that is there: that takes as long as for a new one, so nobody
 /// learns from it that somebody else has this file, and it heals one that is damaged.
-pub fn keep(l: bs.store.Layout, move i: Incoming, refer: |u64| -> () from { refer } fails E) needs { Disk, sql.Db, std.sys.Clock } fails { Failure, bs.accounts.Problem, E } {
+pub fn keep(l: bs.store.Layout, move i: Incoming, refer: |u64, File| -> () from { refer } fails E) needs { Disk, sql.Db, std.sys.Clock } fails { Failure, bs.accounts.Problem, E } {
     let Incoming { fd, path, want, hash, size, ticket, .. } = move i
     let is_moved = false
     defer {
@@ -146,27 +156,30 @@ pub fn keep(l: bs.store.Layout, move i: Incoming, refer: |u64| -> () from { refe
         Traffic.end(ticket)
     }
     let good = try {
-        if size != want.size { fail Failure.WrongSize { came: size } }
-        if std.enc.hex_str(hash.finish()) != want.sha256 { fail Failure.WrongHash }
+        if want is .Some(w) && size != w.size { fail Failure.WrongSize { came: size } }
+        let sha256 = std.enc.hex_str(hash.finish())
+        if want is .Some(w) && sha256 != w.sha256 { fail Failure.WrongHash }
         std.sys.Fs.sync(fd, .Stable) catch { e => fail broken(std.sys.io(e.kind, path)) }
+        sha256
     }
     std.sys.Fs.close_quiet(move fd)
-    if good is .Err(e) { fail e }
-    Traffic.enter(want.sha256)
-    defer Traffic.leave(want.sha256)
-    put(l, path, want.sha256) catch { e => fail broken(e) }
+    let sha256 = match good { .Ok(name) => name.clone(), .Err(e) => fail e }
+    let file = File { sha256: sha256.clone(), size }
+    Traffic.enter(sha256)
+    defer Traffic.leave(sha256)
+    put(l, path, sha256) catch { e => fail broken(e) }
     is_moved = true
     let is_known = false
     // Without a row nobody would ever count it, or delete it soon.
-    defer { if !is_known { drop_unknown(l, want.sha256) } }
-    let (sha256, bytes, now) = (want.sha256.clone(), want.size.to_i64(), bs.db.now())
+    defer { if !is_known { drop_unknown(l, sha256) } }
+    let (bytes, now) = (size.to_i64(), bs.db.now())
     bs.db.write({ tx =>
         provide { sql.InTx(tx) } {
             let _ = bs.db.run(sql"INSERT INTO large_files (sha256, size, created_at) VALUES ($sha256, $bytes, $now)
                 ON CONFLICT (sha256) DO UPDATE SET unused_since = NULL")?
             let _ = bs.db.run(sql"DELETE FROM large_file_removals WHERE sha256 = $sha256")?
         }
-        refer(tx)?
+        refer(tx, file)?
     })?
     is_known = true
 }

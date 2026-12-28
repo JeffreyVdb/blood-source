@@ -74,7 +74,8 @@ priv fn ask_in(r: httpd.Request, db: bs.store.Handle, data: str) -> httpd.Reply 
     let setup = Setup { data: data.clone() }
     provide {
         NoProvider, bs.vcs.Engine.Of(usual_git()), bs.vcs.Git, bs.repositories.Locks.Live, bs.pushes.Underway.Live,
-        bs.browse.Cache.Live(8_388_608), bs.browse.Answers.Nowhere, bs.previews.Previews.Nowhere, Large.Live, bs.setup.Door.Live, bs.large.Traffic.Live(bs.large.Limits {}), NoVault, NoWire, NoPayloads,
+        bs.browse.Cache.Live(8_388_608), bs.browse.Answers.Nowhere, bs.previews.Previews.Nowhere,
+        Large.Live, bs.setup.Door.Live, bs.large.Traffic.Live(bs.large.Limits {}), NoVault, NoWire, NoPayloads,
         Site(db, setup),
     } { r.send()? }
 }
@@ -191,6 +192,7 @@ priv layer SiteDown: httpd.Site needs { httpd.Io, bs.assets.Packed, std.Log, std
             bs.issues.Issues.Live, bs.issues.Labels.Live, bs.settings.Settings.Live,
             bs.merges.Merges.Live,
             bs.large.Store.On(bs.store.Layout.new("/nonexistent")), bs.lfs.Lfs.Live(bs.store.Layout.new("/nonexistent"), bs.lfs.Limits {}),
+            bs.attachments.Attachments.Live(bs.store.Layout.new("/nonexistent"), bs.attachments.Limits {}), bs.attachments.Lists.Live,
         } { answer(mut call)? }
     }
 }

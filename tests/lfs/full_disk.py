@@ -103,6 +103,43 @@ def uploads(top, counts):
         disk.close()
 
 
+def attachments(top, counts):
+    """The same for files at an issue."""
+    disk = Disk(top / "data")
+    w = World(top, ssh=False, config="[large_files]\nkeep_free_mb = 0\n")
+
+    def attach(data):
+        return w.call("POST", "api/v1/repos/bob/tool/issues/1/assets?name=a", data, "bob", headers={"Content-Type": "application/octet-stream"})
+    try:
+        w.start()
+        w.create("tool")
+        w.ask("bob", "POST", "repos/bob/tool/issues", {"title": "One"}, 201)
+        for pages in [*range(0, 40, 2), *range(40, 120, 16)]:
+            data = os.urandom(SIZE)
+            w.restart()
+            disk.leave(pages * PAGE)
+            status, text, _ = attach(data)
+            rows = w.query("SELECT uuid FROM attachments WHERE sha256 = ?", sha(data))
+            assert len(rows) == (status == 201), (status, text, rows)
+            disk.free()
+            if status == 201:
+                counts["attached"] += 1
+            else:
+                assert status in (507, 503, 500), (status, text)
+                counts[f"attaching: {status} {json.loads(text)['message']}"] += 1
+                assert not w.large(data).exists(), "a file that nobody refers to"
+                assert attach(data)[0] == 201
+            [(uuid,)] = w.query("SELECT uuid FROM attachments WHERE sha256 = ?", sha(data))
+            assert w.call("GET", f"attachments/{uuid}", None, "bob")[1] == data
+            assert not list((w.data / "large-files" / "tmp").iterdir()), "something half is left"
+    except BaseException:
+        print(json.dumps(w.server.problems()[-5:], indent=1), flush=True)
+        raise
+    finally:
+        w.close()
+        disk.close()
+
+
 def main():
     if len(sys.argv) > 1:
         accounts.BINARY = Path(sys.argv[1]).resolve()
@@ -115,10 +152,13 @@ def main():
         print("SKIPPED the tests of a full disk: they need `unshare -Urm` or sudo without a password", flush=True)
         return
     top, counts = Path(tempfile.mkdtemp(prefix="bs-lfs-full-")), collections.Counter()
-    uploads(top, counts)
+    for test in (uploads, attachments):
+        (top / test.__name__).mkdir()
+        test(top / test.__name__, counts)
     shutil.rmtree(top, ignore_errors=True)
     for word, count in sorted(counts.items()):
         print(f"        {count:5} {word}")
+    assert counts["attached"] > 3 and sum(n for word, n in counts.items() if word.startswith("attaching")) > 3, "the disk was not full at the right moments"
     assert counts["taken"] > 5 and sum(n for word, n in counts.items() if word[:3] in ("507", "503")) > 10, "the disk was not full at the right moments"
     print("ok      a full disk leaves no half file")
 

@@ -135,23 +135,15 @@ pub fn routes() -> Vec<bs.web.Route> {
         // Issues and merge requests with the words of `q` in their title, or whose number begins like it.
         bs.web.Route { method: .Get, path: "$own/find-issues", id: OWN_FIND },
     ]
-    let comment = "$api/issues/comments/{id}"
     let missing: Vec<(http.Method, str, u32)> = [
         (.Get, "$api/times", NO_TIMES), (.Get, "$one/subscriptions/check", NO_WATCH), (.Put, "$one/subscriptions/{user}", NO_SUBSCRIPTION),
         (.Delete, "$one/subscriptions/{user}", NO_SUBSCRIPTION), (.Post, "$one/stopwatch/start", NO_TIME), (.Post, "$one/stopwatch/stop", NO_TIME),
         (.Delete, "$one/stopwatch/delete", NO_TIME), (.Post, "$one/times", NO_TIME), (.Delete, "$one/times", NO_TIME), (.Delete, "$one/times/{id}", NO_TIME),
     ]
-    for what in ["assets", "blocks", "dependencies", "subscriptions", "times"] { missing.push((.Get, "$one/$what", EMPTY)) }
+    for what in ["blocks", "dependencies", "subscriptions", "times"] { missing.push((.Get, "$one/$what", EMPTY)) }
     for what in ["blocks", "dependencies"] {
         missing.push((.Post, "$one/$what", NO_DEPENDENCIES))
         missing.push((.Delete, "$one/$what", NO_DEPENDENCIES))
-    }
-    missing.push((.Get, "$comment/assets", EMPTY))
-    for place in [one, comment] {
-        missing.push((.Post, "$place/assets", NO_ASSETS))
-        missing.push((.Get, "$place/assets/{attachment_id}", NO_SUCH))
-        missing.push((.Patch, "$place/assets/{attachment_id}", NO_ASSETS))
-        missing.push((.Delete, "$place/assets/{attachment_id}", NO_ASSETS))
     }
     let n: u32 = 0
     for (method, path, kind) in missing {

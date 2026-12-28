@@ -68,6 +68,7 @@ required file tests/tasks/run.py
 required file tests/hooks/run.py
 required file tests/limits/run.py
 required file tests/agents/run.py
+required file tests/attachments/run.py
 required file tests/lfs/run.py
 required file tests/lfs/world.py
 required file tests/lfs/kills.py

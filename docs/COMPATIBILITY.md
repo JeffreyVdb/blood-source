@@ -128,7 +128,7 @@ fj shows our sentence for the statuses that the API description names for an add
 | `repo` | `view`, `list`, `create`, `clone`, `fork`, `sync`, `edit`, `archive`, `unarchive`, `rename`, `transfer`, `delete` | `list --starred`, `list --watched`, `edit --enable-wiki`, `edit --add-topic`, `activity`, `license`, `gitignore`, `deploy-key` |
 | `branch`, `commit`, `tag` | All, with `branch protect`, `commit status` and `commit pr` | `tag protect`, `tag protection` |
 | `label`, `milestone` | All, with cloning, exporting and importing labels | |
-| `issue` | All, with comments, timeline, locking and pinning. `attachment list` is empty | `edit --add-blocked-by`, `--remove-blocked-by` |
+| `issue` | All, with comments, timeline, locking and pinning. `attachment list` shows the files | `edit --add-blocked-by`, `--remove-blocked-by` |
 | `pr` | `create`, `list`, `view`, `comment`, `edit`, `ready`, `diff`, `checks`, `status`, `review` with everything below it, `timeline`, `lock`, `pin`, `checkout`, `merge` with each method, `--auto` and `--disable-auto`, `update-branch`, `close`, `reopen`, `backport`. If a required check is missing, `merge` ends with the same exit code and our sentence | |
 | `project` | `list`, `view`, and `issue edit --add-project`: the one project "Board" of each repository | |
 | `search` | `repo`, `issue`, `pr` | `code` |
@@ -270,8 +270,9 @@ What is asked for and does not exist here is refused with 422 rather than ignore
 | Due dates | Kept to the day. After the year 2261 they are refused |
 | Timeline | `ref_comment` is always null. What Forgejo has no word for keeps ours in `type`: `draft`, `ready`, `head-restored`. References from other issues are not in it |
 | Accounts that are gone | Look like the user `Ghost` with the id -1 |
-| Files, dependencies, blocks, tracked times, subscriptions | Reading gives an empty list, and `subscriptions/check` says that you are not subscribed. Changing is refused with 422 |
-| Fields that never have anything | Issues: `assets`, `projects`, `ref`, `time_estimate`, `original_author`, `original_author_id`. Comments: `assets`, `original_author`, `original_author_id`. Timelines: `tracked_time`, `dependent_issue`, `assignee_team`, `resolve_doer` and the ids of projects |
+| Files at issues and comments | As in both descriptions: a form with the field `attachment`, or, as only we take it, the file as the body. `?name=` says what it is called. `?updated_at=` is refused with 422. Answers also say who uploaded it (`uploader`), and of a picture its `format`, `width` and `height`. Changing a name answers 201, as both do. Files of comments at lines are found by their address in the text only |
+| Dependencies, blocks, tracked times, subscriptions | Reading gives an empty list, and `subscriptions/check` says that you are not subscribed. Changing is refused with 422 |
+| Fields that never have anything | Issues: `projects`, `ref`, `time_estimate`, `original_author`, `original_author_id`. Comments: `original_author`, `original_author_id`. Timelines: `tracked_time`, `dependent_issue`, `assignee_team`, `resolve_doer` and the ids of projects |
 ### Merge requests: what is the same, and what differs from Forgejo and Gitea
 
 `tests/merges/run.py` drives these addresses with real requests and the real git. The names and types of the fields come from the API descriptions of both servers, and some values from what a public Forgejo server answered. `fj`, `gt` and the requests of T3 Code run against them in `tests/clients`. `P` is `repos/{owner}/{repo}/pulls`.

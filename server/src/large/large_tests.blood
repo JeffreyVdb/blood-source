@@ -22,7 +22,7 @@ priv fn put_for(l: bs.store.Layout, id: i64, want: File, text: str) needs { Disk
         .Ok(_) => (),
         .Err(e) => { i.give_up(); fail e },
     }
-    keep(l, move i, { tx => provide { sql.InTx(tx) } {
+    keep(l, move i, { tx, _ => provide { sql.InTx(tx) } {
         let _ = bs.db.run(sql"INSERT INTO lfs_files (repository_id, sha256, came_by, added_at) VALUES ($id, ${want.sha256}, 'upload', 1) ON CONFLICT DO NOTHING")?
     } })?
 }
@@ -64,7 +64,7 @@ priv fn change_mind(l: bs.store.Layout, want: File, text: str) -> bool needs { D
         .Err(e) => { i.give_up(); fail e },
     }
     try {
-        keep(l, move i, { _ => fail bs.accounts.Problem.NotFound })?
+        keep(l, move i, { _, _ => fail bs.accounts.Problem.NotFound })?
         false
     } catch {
         bs.accounts.Problem.NotFound => true,

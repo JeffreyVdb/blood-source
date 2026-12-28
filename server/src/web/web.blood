@@ -28,6 +28,7 @@ priv const GIT: u32 = 13
 priv const TASKS: u32 = 14
 priv const LFS: u32 = 15
 priv const LARGE_FILES: u32 = 16
+priv const ATTACHMENTS: u32 = 17
 
 priv const REPOS: u32 = 30
 priv const COLLABORATORS: u32 = 31
@@ -96,7 +97,7 @@ pub bundle Services = {
     // Merge requests
     bs.merges.Merges,
     // Large files
-    bs.large.Store, bs.lfs.Lfs, bs.secrets.Vault,
+    bs.large.Store, bs.lfs.Lfs, bs.secrets.Vault, bs.attachments.Attachments, bs.attachments.Lists,
 }
 
 /// What exists once for the whole server, because all its threads and ways in have to share it.
@@ -114,6 +115,7 @@ pub struct Setup {
     /// For the addresses that people clone from over SSH.
     pub ssh: SshAddress = SshAddress {},
     pub lfs: bs.lfs.Limits = bs.lfs.Limits {},
+    pub attachments: bs.attachments.Limits = bs.attachments.Limits {},
 }
 
 @derive(Eq, Show)
@@ -157,6 +159,7 @@ priv fn all_routes() -> Vec<Route> {
     add_subject(mut all, TASKS, bs.web.tasks.routes())
     add_subject(mut all, LFS, bs.web.lfs.routes())
     add_subject(mut all, LARGE_FILES, bs.web.repository_files.routes())
+    add_subject(mut all, ATTACHMENTS, bs.web.attachments.routes())
     add_subject(mut all, REPOS, bs.web.repos.routes())
     add_subject(mut all, COLLABORATORS, bs.web.collaborators.routes())
     add_subject(mut all, REFS, bs.web.refs.routes())
@@ -229,6 +232,7 @@ priv fn dispatch(mut call: httpd.Call, subject: u32, id: u32) needs { Services }
         TASKS => bs.web.tasks.handle(mut call, id)?,
         LFS => bs.web.lfs.handle(mut call, id)?,
         LARGE_FILES => bs.web.repository_files.handle(mut call, id)?,
+        ATTACHMENTS => bs.web.attachments.handle(mut call, id)?,
         REPOS => bs.web.repos.handle(mut call, id)?,
         COLLABORATORS => bs.web.collaborators.handle(mut call, id)?,
         REFS => bs.web.refs.handle(mut call, id)?,
@@ -328,6 +332,7 @@ pub layer Site(db: bs.store.Handle, setup: Setup): httpd.Site needs {
             bs.merges.Merges.Live,
             // Large files
             bs.large.Store.On(bs.store.Layout.new(setup.data)), bs.lfs.Lfs.Live(bs.store.Layout.new(setup.data), setup.lfs),
+            bs.attachments.Attachments.Live(bs.store.Layout.new(setup.data), setup.attachments), bs.attachments.Lists.Live,
         } {
             let failed = try answer(mut call)
             if failed is .Err(e) { reply_failure(mut call, e)? }

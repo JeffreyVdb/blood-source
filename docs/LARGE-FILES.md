@@ -56,7 +56,7 @@ At `<address of the repository>/info/lfs`, with and without `.git`, as git-lfs f
 
 ## The store
 
-`<data>/large-files/ab/cd/<sha256>`, each file once, whoever has it. `bs.large` does this and knows nothing of Git LFS, so that attachments and packages can use it later. `bs.lfs` is Git LFS.
+`<data>/large-files/ab/cd/<sha256>`, each file once, whoever has it. `bs.large` does this and knows nothing of Git LFS, so that others can use it: `bs.lfs` is Git LFS, and `bs.attachments` has the [files at issues and comments](ISSUES-AND-MERGE-REQUESTS.md#files-at-issues-and-comments). Packages come later.
 
 **An upload** is written to `large-files/tmp`, hashed on the way, synced, moved into its place, and the directory is synced. Then one transaction writes the row of the file and the reference of the repository, and only then the client gets its 200. A file that is there already is replaced with the same bytes. That heals a damaged one, and takes as long as for a new one.
 
@@ -65,7 +65,7 @@ At `<address of the repository>/info/lfs`, with and without `.git`, as git-lfs f
 **When a file goes.** Two steps, each with 30 days, so a file that nobody needs any more takes up to about two months:
 
 1. The task `large-files` reads all small files of a repository, in every object that Git still has: branches, tags, merge requests, and commits that were replaced and are kept for 30 days. It does so once a day if something was pushed or uploaded, else once a week. A file without a pointer is marked. After 30 days without one, the repository loses it, unless something was pushed while it looked.
-2. A file that no repository has is marked in the store and deleted 30 days later. The transaction that deletes the row asks again, and after it nobody can refer to the file any more. While a backup runs, nothing is deleted.
+2. A file that no repository and no attachment has is marked in the store and deleted 30 days later. The transaction that deletes the row asks again, and after it nobody can refer to the file any more. While a backup runs, nothing is deleted.
 
 An upload, a question of git-lfs before a push, or a new commit with the pointer saves a file at any time. A repository that Git cannot read keeps all of its files. A deleted repository keeps them until it is deleted for good.
 

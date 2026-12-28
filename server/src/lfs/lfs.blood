@@ -295,7 +295,7 @@ priv fn keep_upload(l: bs.store.Layout, who: bs.access.Subject, key: Option<i64>
         },
     }
     let now = bs.db.now()
-    bs.large.keep(l, move i, { tx => provide { sql.InTx(tx) } {
+    bs.large.keep(l, move i, { tx, _ => provide { sql.InTx(tx) } {
         // It can have been deleted a moment ago, and then nothing is added to it.
         let n = run(sql"INSERT INTO lfs_files (repository_id, sha256, came_by, added_by, added_at)
             SELECT id, $sha256, 'upload', $by, $now FROM repositories WHERE id = $id AND deleted_at IS NULL AND archived_at IS NULL AND has_lfs = 1
