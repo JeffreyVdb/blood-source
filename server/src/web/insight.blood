@@ -21,7 +21,7 @@ pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { h
 }
 
 /// The time for one answer.
-priv const LOOK_MS: u64 = 10_000
+priv const LOOK_MS: u64 = bs.browse.INSIGHT_MS
 
 @derive(std.Json)
 priv struct Entry {

@@ -178,21 +178,33 @@ priv fn took_too_long(key: str) needs { Cache } {
     if Cache.get(key) is .None { Cache.put(key, []) }
 }
 
-/// Who last changed each entry of a directory, or `None` if `limit_ms` was not enough. What a patient
-/// caller found can be shown even if it is cut. Only complete answers are kept.
-pub fn last_commits(p: Place, commit: bs.vcs.ObjectId, path: bs.vcs.TreePath, limit_ms: u64) -> Option<LastCommits> needs { Reading } fails { bs.vcs.Error } {
+/// How long a direct request for last commits or blame may wait.
+pub const INSIGHT_MS: u64 = 10_000
+
+priv fn last_of(found: bs.vcs.LastCommits) -> LastCommits {
+    LastCommits { found: [Touched { name: f.name.lossy(), link: link_of(f.name), commit: f.commit.hex() } for f in found.found], is_cut: found.is_cut }
+}
+
+/// Who last changed each entry of a directory. A complete answer prepared in the
+/// background or restored from disk takes precedence over a cached partial result.
+pub fn last_commits(p: Place, commit: bs.vcs.ObjectId, path: bs.vcs.TreePath, limit_ms: u64) -> Option<LastCommits> needs { Reading, std.sys.Clock } fails { bs.vcs.Error } {
     let key = key_of(p, "last", commit.hex(), path.bytes())
-    if Cache.get(key) is .Some(bytes) {
-        if (try std.json.decode_bytes<LastCommits>(bytes)) is .Ok(found) { return .Some(found) }
-        if limit_ms <= PAGE_MS { return .None }
+    let found = if searched<LastCommits>(key, limit_ms, PATIENT_MS) is .Some(one) {
+        if !one.is_cut { return .Some(one) }
+        if read_kept(p, answer_name(path)) is .Some((where, known)) && where == path && known.commit == commit {
+            as_found(known)
+        } else {
+            return if limit_ms <= PAGE_MS { .None } else { .Some(one) }
+        }
+    } else {
+        search_last_commits(p, commit, path, bs.vcs.Effort.awaited(limit_ms), RENEW_FROM)?
     }
-    let found = search_last_commits(p, commit, path, bs.vcs.Effort.awaited(limit_ms), RENEW_FROM)?
     if found.is_cut && limit_ms <= PAGE_MS {
-        took_too_long(key)
+        keep_search(key, limit_ms, true, LastCommits { found: [], is_cut: true })
         return .None
     }
-    let out = LastCommits { found: [Touched { name: f.name.lossy(), link: link_of(f.name), commit: f.commit.hex() } for f in found.found], is_cut: found.is_cut }
-    if !out.is_cut { Cache.put(key, std.bytes.of_str(std.json.encode(out))) }
+    let out = last_of(found)
+    keep_search(key, limit_ms, out.is_cut, out)
     .Some(out)
 }
 
