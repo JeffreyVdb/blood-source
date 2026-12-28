@@ -11,6 +11,9 @@ pub const AUTO: str = "merge.auto"
 /// Finds what no event tells of, such as a merge that a full disk cut short.
 pub const SWEEP: str = "merge.sweep"
 
+/// Brings the large files of commits for which nobody could wait, see `passing.blood`.
+pub const FILES: str = "merge.files"
+
 /// How long to wait before the first new try, and after the database failed.
 priv const RETRY_MS: i64 = 1000
 priv const BROKEN_MS: i64 = 10_000
@@ -68,10 +71,13 @@ priv fn ask_for(kind: str, subjects: Vec<i64>) needs { sql.Db, std.sys.Clock } f
     bs.work.write({ tx => provide { sql.InTx(tx) } { for s in subjects { add(kind, s)? } } })?
 }
 
-/// The work of all four kinds.
+/// The work of all five kinds.
 pub fn do_task(w: bs.tasks.Work) -> bs.tasks.Outcome needs { Following, Host } {
     let id = std.num.parse_i64(w.subject) ?? 0
     try {
+        if w.kind == FILES {
+            return if bring_postponed(w.subject)? { .Done } else { .Failed { reason: "Looking for the large files of these commits takes too long. Whoever has them can run \"git lfs push --all\"." } }
+        }
         if w.kind == HOLD { return followed(w, hold_repository(id), FOLLOW, [id])? }
         if w.kind == FOLLOW { return followed(w, follow_repository(id), AUTO, asked_to_merge(.Some(id))?)? }
         if w.kind == AUTO { return merged(w, id) }

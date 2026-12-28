@@ -9,6 +9,7 @@
 ///   database/blood-source.db   the first part, see `parts`
 ///   secrets/secret-key         the second, if there is one
 ///   repositories/…             the third
+///   large-files/…              the last
 /// ```
 namespace bs.ops
 

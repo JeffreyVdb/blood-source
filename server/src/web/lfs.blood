@@ -1,0 +1,489 @@
+/// Git LFS over HTTP: `<address of the repository>/info/lfs`, as git-lfs finds it by itself. The protocol is
+/// described at https://github.com/git-lfs/git-lfs/tree/main/docs/api. What the server does with it is in `bs.lfs`,
+/// and docs/LARGE-FILES.md explains it.
+///
+/// Only the header `Authorization` counts, with a token, or with what `git-lfs-authenticate` gave over SSH. As in
+/// `bs.web.git`, refusals are sentences: git-lfs shows people the `message` of an error.
+namespace bs.web.lfs
+
+priv const BATCH: u32 = 1
+priv const DOWNLOAD: u32 = 2
+priv const UPLOAD: u32 = 3
+priv const VERIFY: u32 = 4
+priv const LOCKS: u32 = 5
+priv const LOCK: u32 = 6
+priv const VERIFY_LOCKS: u32 = 7
+priv const UNLOCK: u32 = 8
+
+/// The longest list of objects. Each takes about 100 bytes.
+priv const MOST_ASKED: u64 = 2_097_152
+priv const MOST_SMALL: u64 = 65_536
+
+pub fn routes() -> Vec<bs.web.Route> {
+    let base = "/{owner}/{repo}/info/lfs"
+    let small = http.RoutePolicy { max_body: .Some(MOST_SMALL) }
+    [
+        bs.web.Route { method: .Post, path: "$base/objects/batch", id: BATCH, policy: http.RoutePolicy { max_body: .Some(MOST_ASKED) } },
+        bs.web.Route { method: .Get, path: "$base/objects/{oid}", id: DOWNLOAD },
+        // The size is in the address, so that a client cannot send more than it asked for.
+        bs.web.Route { method: .Put, path: "$base/objects/{oid}/{size}", id: UPLOAD, policy: http.RoutePolicy { body_plan: .Pipe {} } },
+        bs.web.Route { method: .Post, path: "$base/objects/verify", id: VERIFY, policy: small },
+        bs.web.Route { method: .Get, path: "$base/locks", id: LOCKS },
+        bs.web.Route { method: .Post, path: "$base/locks", id: LOCK, policy: small },
+        bs.web.Route { method: .Post, path: "$base/locks/verify", id: VERIFY_LOCKS, policy: small },
+        bs.web.Route { method: .Post, path: "$base/locks/{id}/unlock", id: UNLOCK, policy: small },
+    ]
+}
+
+/// Why there is no answer.
+priv struct No {
+    status: u16,
+    /// For the person at the terminal.
+    message: str,
+    /// For `Retry-After`, in seconds.
+    wait: Option<u64> = .None,
+    /// The lock that is in the way.
+    lock: Option<Lock> = .None,
+}
+
+priv fn no(status: u16, message: str) -> No { No { status, message: message.clone() } }
+
+@derive(std.Json)
+priv struct ErrorReply {
+    message: str,
+    request_id: str,
+    @std.Json(omit_empty)
+    lock: Option<Lock>,
+}
+
+pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { httpd.Error } {
+    let _ = call.set_header("Cache-Control", "private, no-cache")
+    let _ = call.set_header("Vary", "Authorization")
+    try {
+        match id {
+            BATCH => batch(mut call)?,
+            DOWNLOAD => download(mut call)?,
+            UPLOAD => upload(mut call)?,
+            VERIFY => verify(mut call)?,
+            LOCKS => list_locks(mut call)?,
+            LOCK => lock(mut call)?,
+            VERIFY_LOCKS => verify_locks(mut call)?,
+            UNLOCK => unlock(mut call)?,
+            _ => (),
+        }
+    } catch {
+        No { status, message, wait, lock } => {
+            // With this name no browser opens a window for a password.
+            if status == 401 { let _ = call.set_header("LFS-Authenticate", "Basic realm=\"Blood Source\"") }
+            if wait is .Some(seconds) { let _ = call.set_header("Retry-After", "$seconds") }
+            let request_id = "${call.reply_header(bs.web.REQUEST_ID) ?? ""}"
+            reply(mut call, status, ErrorReply { message, request_id, lock })?
+        },
+        httpd.Error.BodyTooLarge { max } => fail httpd.Error.BodyTooLarge { max },
+        httpd.Error.BadBody => fail httpd.Error.BadBody,
+        httpd.Error.TooSlow => fail httpd.Error.TooSlow,
+        httpd.Error.Stopping => fail httpd.Error.Stopping,
+        httpd.Error.ClientGone => fail httpd.Error.ClientGone,
+        httpd.Error.Misuse => fail httpd.Error.Misuse,
+        httpd.Error.Elsewhere => fail httpd.Error.Elsewhere,
+    }
+}
+
+pub const CONTENT_TYPE: str = "application/vnd.git-lfs+json"
+
+priv fn reply<T: std.Json>(mut call: httpd.Call, status: u16, value: T) needs { httpd.Io } fails { httpd.Error } {
+    call.reply(http.Response.bytes(status, std.bytes.of_str(std.json.encode(value))).with_content_type(CONTENT_TYPE))?
+}
+
+/// The body in JSON.
+priv fn read<T: std.Json>(mut call: httpd.Call, most: u64) -> T needs { httpd.Io } fails { httpd.Error, No } {
+    // No form of a web page can send these types.
+    let kind = std.text.ascii_lower_str((call.header("Content-Type") ?? "").split(";")[0].trim())
+    if kind != CONTENT_TYPE && kind != "application/json" { fail no(415, "The request has to be of the type $CONTENT_TYPE.") }
+    let bytes = call.read_all(most)?
+    std.json.decode_bytes<T>(bytes) catch { _ => fail no(422, "The request is not what git-lfs sends.") }
+}
+
+// Who asks, and for what
+
+priv const TOKEN_HELP: str = "Git LFS needs a token here, not the password of your account. Create one in your settings, under Access tokens, and give it as the password with any user name."
+
+priv struct Asker {
+    who: bs.access.Subject,
+    /// What it brought from `git-lfs-authenticate`.
+    pass: Option<bs.lfs.Pass> = .None,
+}
+
+priv fn Asker.key(a: Asker) -> Option<i64> { if a.pass is .Some(p) { .Some(p.key) } else { .None } }
+
+/// The one who asks. `writes` says whether they want to change something: a credential from SSH is for one of both.
+priv fn who_asks(call: httpd.Call, writes: bool) -> Asker needs { bs.web.Services } fails { No } {
+    let count = call.header_count("Authorization")
+    if count == 0 { return Asker { who: .Stranger } }
+    if count > 1 { fail no(400, "The request has more than one Authorization header.") }
+    let secret = match bs.web.read_authorization(call.header("Authorization") ?? "", "") {
+        .Some(.Token { secret }) => secret.clone(),
+        .Some(.Password { password, .. }) if password.starts_with(bs.tokens.PREFIX) => password.clone(),
+        // The same whether the password is right or not, and it is not looked at.
+        .Some(.Password { .. }) => fail no(401, TOKEN_HELP),
+        _ => fail no(401, "The Authorization header is not valid. Use \"Basic\", \"Bearer\" or \"token\"."),
+    }
+    let pass: Option<bs.lfs.Pass> = .None
+    let proof: bs.identify.Proof = if secret.starts_with(bs.lfs.PASS_PREFIX) {
+        let p = bs.lfs.read_pass(secret) ?? fail pass_over()
+        if p.writes != writes { fail pass_over() }
+        pass = .Some(p)
+        .SshKey { id: p.key }
+    } else { .Token { secret } }
+    let found = bs.identify.Identify.caller(proof) catch { p => fail failed(call, p.message(), bs.web.status_of(p.sort()), "$p") }
+    match found {
+        .Some(caller) => Asker { who: caller.subject.clone(), pass },
+        .None => fail if pass is .Some(_) { pass_over() } else { no(401, "This token is wrong, or it is no longer valid.") },
+    }
+}
+
+/// For everything that is wrong with a credential from SSH. git-lfs then asks for a new one.
+priv fn pass_over() -> No { no(401, "The credential from SSH is not valid for this, or not any more. Try again.") }
+
+/// A failure of ours: the sentence for the client, and the reason for the log.
+priv fn failed(call: httpd.Call, message: str, status: u16, reason: str) -> No needs { std.Log } {
+    std.Log.log(if status >= 500 { .Error } else { .Info }, "lfs", "a request of Git LFS failed", [
+        .Str("reason", bs.system.without_hazards(reason)), .Str("path", call.raw_path()), .Str("request_id", call.reply_header(bs.web.REQUEST_ID) ?? ""),
+    ])
+    No { status, message: message.clone(), wait: if status == 503 { .Some(5) } else { .None } }
+}
+
+/// Somebody at a repository.
+priv struct At {
+    asker: Asker,
+    r: bs.repositories.Repository,
+}
+
+/// The repository of the address, if whoever asks may read it, or write to it if `writes`. An earlier name works too:
+/// the client follows it by itself, and the addresses in the answer have the present one.
+priv fn at(call: httpd.Call, writes: bool) -> At needs { bs.web.Services } fails { No } {
+    let asker = who_asks(call, writes)?
+    let owner = call.param_named("owner") ?? ""
+    let repo = call.param_named("repo") ?? ""
+    let name = if repo.ends_with(".git") { repo.strip_suffix(".git") ?? "" } else { repo.clone() }
+    let found = bs.repositories.Repositories.find(asker.who, owner, name, if writes { .WriteRepository } else { .ReadRepository }) catch {
+        bs.repositories.Failure.NotFound => fail hidden(asker),
+        bs.repositories.Failure.Refused(.Permission) => if bs.pushes.find_for_heads(asker.who, owner, name) is .Some(found) { found } else {
+            fail no(403, bs.repositories.explain(.Permission))
+        },
+        bs.repositories.Failure.Refused(reason) => fail if reason is .SignIn { sign_in() } else { no(403, bs.repositories.explain(reason)) },
+        e => fail failed(call, e.message(), 503, "$e"),
+    }
+    if asker.pass is .Some(p) && p.repository != found.repository.id { fail pass_over() }
+    At { asker, r: found.repository.clone() }
+}
+
+/// For what is missing and what they may not know of. git-lfs asks for a password only after 401, so a stranger
+/// gets that for both. A credential from SSH is for a repository that was there, so it says nothing new either.
+priv fn hidden(a: Asker) -> No {
+    if a.who is .Stranger { sign_in() } else if a.pass is .Some(_) { pass_over() } else { no(404, "There is no such repository, or you may not see it.") }
+}
+
+priv fn sign_in() -> No { no(401, "This needs a token: give it as the password, with any user name.") }
+
+/// What `bs.lfs` refuses.
+priv fn refused(call: httpd.Call, f: bs.lfs.Failure) -> No needs { std.Log } {
+    match f {
+        .NotFound => no(404, "There is no such repository, or you may not see it."),
+        .Refused(.SignIn) => sign_in(),
+        .Refused(reason) => no(403, bs.repositories.explain(reason)),
+        .Locked(lock) => No { status: 409, message: "${lock.owner} has locked this file already.", lock: .Some(show(lock)) },
+        .NoLock => no(404, "There is no such lock. Somebody may have removed it already."),
+        .NotYours => no(403, "This lock belongs to somebody else. With --force, those who administer the repository can remove it."),
+        .TooManyLocks { most } => no(403, "This repository has $most locks already, and more are not possible."),
+        .BadPath => no(422, "This cannot be the path of a file in a repository."),
+        .Database(p) => failed(call, "The database did not answer. Try again.", 503, "$p"),
+        .File(.Broken { reason }) => failed(call, "The server could not store or read this file. Its log says why.", 500, reason),
+        .File(.TooMany { most }) => No { status: 429, message: "You have $most uploads going already. The next one has to wait for one of them.", wait: .Some(15) },
+        .File(.Busy) => No { status: 429, message: "The server takes no more uploads at the moment. Try again soon.", wait: .Some(5) },
+        .Off | .TooLarge { .. } | .OwnerFull { .. } | .File(_) => {
+            let e = object_error(f)
+            no(e.code.to_u16(), e.message)
+        },
+    }
+}
+
+/// Why one object cannot be uploaded, in the list or by itself.
+priv fn object_error(f: bs.lfs.Failure) -> ObjectError {
+    let (code, message): (u32, str) = match f {
+        .Off => (403, "This repository takes no files of Git LFS. Whoever administers it can turn that on."),
+        .TooLarge { most } => (422, "The file is too large: this server takes files of at most ${bs.ops.size_text(most)}."),
+        .OwnerFull { most } => (507, "There is no room for this file: the repositories of one owner can have ${bs.ops.size_text(most)} of large files here."),
+        .File(.NoRoom) => (507, "The disk of the server is full. Ask an administrator to make room, then try again."),
+        .File(.WrongSize { .. }) => (422, "The file does not have the size that was announced. Nothing was stored."),
+        .File(.WrongHash) => (422, "What arrived does not have the SHA-256 that it was announced with. Nothing was stored. Try again."),
+        _ => (500, "The server could not take this file."),
+    }
+    ObjectError { code, message }
+}
+
+// Objects
+
+@derive(std.Json)
+priv struct RefName { name: Option<str> }
+
+@derive(std.Json)
+priv struct Object { oid: str, size: u64 }
+
+@derive(std.Json)
+priv struct BatchRequest {
+    operation: str,
+    transfers: Option<Vec<str>>,
+    /// For servers whose rights depend on the branch. Here they do not.
+    ref: Option<RefName>,
+    objects: Vec<Object>,
+    hash_algo: Option<str>,
+}
+
+@derive(std.Json)
+priv struct Header { Authorization: str }
+
+@derive(std.Json)
+priv struct Action {
+    href: str,
+    @std.Json(omit_empty)
+    header: Option<Header>,
+    @std.Json(omit_empty)
+    expires_in: Option<i64>,
+}
+
+@derive(std.Json)
+priv struct Actions {
+    @std.Json(omit_empty)
+    download: Option<Action>,
+    @std.Json(omit_empty)
+    upload: Option<Action>,
+    @std.Json(omit_empty)
+    verify: Option<Action>,
+}
+
+@derive(std.Json)
+priv struct ObjectError { code: u32, message: str }
+
+@derive(std.Json)
+priv struct ObjectReply {
+    oid: str,
+    size: u64,
+    @std.Json(omit_empty)
+    authenticated: Option<bool>,
+    @std.Json(omit_empty)
+    actions: Option<Actions>,
+    @std.Json(omit_empty)
+    error: Option<ObjectError>,
+}
+
+@derive(std.Json)
+priv struct BatchReply { transfer: str, objects: Vec<ObjectReply>, hash_algo: str }
+
+/// The same words for a file that nobody has, for one of another repository, and for one with another size.
+priv const NO_FILE: str = "This repository does not have this file. Whoever committed it has to run \"git lfs push --all\"."
+
+priv fn batch(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Error, No } {
+    let asked = read<BatchRequest>(mut call, MOST_ASKED)?
+    if asked.operation != "upload" && asked.operation != "download" { fail no(422, "The operation has to be \"download\" or \"upload\".") }
+    let writes = asked.operation == "upload"
+    let here = at(call, writes)?
+    if (asked.hash_algo ?? "sha256") != "sha256" { fail no(409, "Files are named by their SHA-256 here, and by nothing else.") }
+    if asked.transfers is .Some(all) && !all.is_empty() && !all.contains("basic") { fail no(422, "This server knows only the transfer \"basic\".") }
+    let most = bs.lfs.Lfs.limits().batch
+    if asked.objects.len() > most { fail no(413, "This asks for more than $most files at once. Set lfs.transfer.batchSize to a smaller number.") }
+    let good = [bs.large.File { sha256: o.oid.clone(), size: o.size } for o in asked.objects if is_possible(o)]
+    let offers: Vec<bs.lfs.Offer> = if writes { bs.lfs.Lfs.offer(here.asker.who, here.r.id, good) catch { f => fail refused(call, f) } } else {
+        let has = bs.lfs.Lfs.has(here.asker.who, here.r.id, good) catch { f => fail refused(call, f) }
+        // For a download, `Want` means that the client has to do something, as for an upload.
+        [if h { bs.lfs.Offer.Want } else { bs.lfs.Offer.Have } for h in has]
+    }
+    let w = Way.of(call, here)
+    let objects: Vec<ObjectReply> = []
+    let n: u64 = 0
+    for o in asked.objects {
+        let answer = ObjectReply { oid: bs.system.shortened(o.oid, 64), size: o.size, authenticated: .None, actions: .None, error: .None }
+        if !is_possible(o) {
+            answer.error = .Some(ObjectError { code: 422, message: "This is not the SHA-256 of a file, in 64 small hexadecimal digits, with a possible size." })
+        } else {
+            match (offers[n], writes) {
+                (.Want, true) => { answer.actions = .Some(Actions { download: .None, upload: .Some(w.to("objects/${o.oid}/${o.size}")), verify: .Some(w.to("objects/verify")) }) },
+                (.Want, false) => { answer.actions = .Some(Actions { download: .Some(w.to("objects/${o.oid}")), upload: .None, verify: .None }) },
+                (.Have, true) => (),
+                (.Have, false) => { answer.error = .Some(ObjectError { code: 404, message: NO_FILE.clone() }) },
+                (.No(why), _) => { answer.error = .Some(object_error(why)) },
+            }
+            if answer.actions is .Some(_) && w.header is .Some(_) { answer.authenticated = .Some(true) }
+            n += 1
+        }
+        objects.push(answer)
+    }
+    reply(mut call, 200, BatchReply { transfer: "basic", objects, hash_algo: "sha256" })?
+}
+
+/// The database counts sizes with 63 bits.
+priv fn is_possible(o: Object) -> bool { bs.store.is_sha256(o.oid) && o.size < 1u64 << 62 }
+
+/// Where the client goes next, and what it says there.
+priv struct Way {
+    base: str,
+    header: Option<str>,
+    expires_in: Option<i64>,
+}
+
+/// Whoever has a token sends it by itself. What came from SSH, git-lfs sends only where it is told to.
+priv fn Way.of(call: httpd.Call, here: At) -> Way needs { bs.web.Front, std.sys.Clock } {
+    let base = "${bs.web.site_url(call)}/${here.r.owner}/${here.r.name}.git/info/lfs"
+    let .Some(p) = here.asker.pass else { return Way { base, header: .None, expires_in: .None } }
+    Way { base, header: .Some((call.header("Authorization") ?? "").clone()), expires_in: .Some((p.ends_at - bs.db.now()) / 1000) }
+}
+
+priv fn Way.to(w: Way, end: str) -> Action {
+    Action { href: "${w.base}/$end", header: if w.header is .Some(h) { .Some(Header { Authorization: h.clone() }) } else { .None }, expires_in: w.expires_in }
+}
+
+priv fn download(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Error, No } {
+    let here = at(call, false)?
+    let oid = call.param_named("oid") ?? ""
+    let found = bs.lfs.Lfs.find(here.asker.who, here.r.id, oid) catch { f => fail refused(call, f) }
+    let file = found ?? fail no(404, NO_FILE)
+    let how = bs.web.Sent { content_type: "application/octet-stream", disposition: "attachment" }
+    bs.web.reply_large(mut call, file, how) catch {
+        bs.web.NotThere {} => fail failed(call, "The server has lost this file, or it is damaged. Whoever has it can push it again.", 500, "a large file is missing or has another size: ${file.sha256}"),
+        bs.web.Unreadable { reason } => fail failed(call, "The server could not read this file. Its log says why.", 500, reason),
+        e => fail e,
+    }
+}
+
+priv fn upload(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Error, No } {
+    let here = at(call, true)?
+    let file = bs.large.File { sha256: call.param_named("oid") ?? "", size: std.num.parse_u64(call.param_named("size") ?? "") ?? std.u64.MAX }
+    if !is_possible(Object { oid: file.sha256.clone(), size: file.size }) { fail no(422, "This is not the address of a file.") }
+    if (call.body_len() ?? file.size) != file.size { fail refused(call, .File(.WrongSize { came: 0 })) }
+    if call.header("Content-Encoding") is .Some(coding) && coding != "identity" { fail no(415, "Send the file as it is, not compressed.") }
+    // One byte more shows that there is too much.
+    call.limit_body(.Some(file.size + 1))
+    call.move_to(.Upload)?
+    let incoming = bs.lfs.Lfs.begin(here.asker.who, here.r.id, file) catch { f => fail refused(call, f) }
+    match try take(mut call, mut incoming) {
+        .Ok(_) => (),
+        .Err(e) => {
+            bs.large.Store.give_up(move incoming)
+            match e {
+                .Client(why) => fail why,
+                .Store(f) => fail refused(call, .File(f)),
+            }
+        },
+    }
+    bs.lfs.Lfs.keep(here.asker.who, here.asker.key(), here.r.id, file.sha256, move incoming) catch { f => fail refused(call, f) }
+    call.reply(http.Response.empty(200))?
+}
+
+priv enum Broken { Client(httpd.Error), Store(bs.large.Failure) }
+
+priv const PIECE: u64 = 262_144
+
+priv fn take(mut call: httpd.Call, mut into: bs.large.Incoming) needs { httpd.Io, bs.large.Store } fails { Broken } {
+    let piece = std.bytes.Bytes.with_capacity(PIECE)
+    loop {
+        piece.clear()
+        let n = call.read(mut piece, PIECE) catch { e => fail Broken.Client(e) }
+        if n == 0 { return }
+        bs.large.Store.add(mut into, piece) catch { e => fail Broken.Store(e) }
+    }
+}
+
+/// git-lfs asks this after each upload.
+priv fn verify(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Error, No } {
+    let here = at(call, true)?
+    let o = read<Object>(mut call, MOST_SMALL)?
+    let is_kept = bs.lfs.Lfs.is_kept(here.asker.who, here.r.id, bs.large.File { sha256: o.oid.clone(), size: o.size }) catch { f => fail refused(call, f) }
+    if !is_kept { fail no(404, NO_FILE) }
+    call.reply(http.Response.empty(200))?
+}
+
+// Locks
+
+@derive(std.Json, Eq, Show)
+priv struct LockOwner { name: str }
+
+@derive(std.Json, Eq, Show)
+priv struct Lock { id: str, path: str, locked_at: str, owner: LockOwner }
+
+@derive(std.Json)
+priv struct LockReply { lock: Lock }
+
+@derive(std.Json)
+priv struct LocksReply {
+    locks: Vec<Lock>,
+    @std.Json(omit_empty)
+    next_cursor: Option<str>,
+}
+
+@derive(std.Json)
+priv struct LockRequest { path: str, ref: Option<RefName> }
+
+@derive(std.Json)
+priv struct UnlockRequest { force: Option<bool>, ref: Option<RefName> }
+
+@derive(std.Json)
+priv struct VerifyRequest { cursor: Option<str>, limit: Option<u64>, ref: Option<RefName> }
+
+@derive(std.Json)
+priv struct VerifyReply {
+    ours: Vec<Lock>,
+    theirs: Vec<Lock>,
+    @std.Json(omit_empty)
+    next_cursor: Option<str>,
+}
+
+priv fn show(k: bs.lfs.Lock) -> Lock { Lock { id: "${k.id}", path: k.path.clone(), locked_at: bs.web.time_text(k.locked_at), owner: LockOwner { name: k.owner.clone() } } }
+
+priv fn after(cursor: Option<str>) -> i64 fails { No } {
+    let text = cursor ?? ""
+    if text == "" { return 0 }
+    std.num.parse_i64(text) ?? fail no(422, "The cursor is not one of this server.")
+}
+
+priv fn cursor(next: Option<i64>) -> Option<str> { if next is .Some(id) { .Some("$id") } else { .None } }
+
+priv fn list_locks(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Error, No } {
+    let here = at(call, false)?
+    let filter = bs.lfs.LockFilter { after: after(call.query("cursor"))? }
+    if call.query("path") is .Some(path) && path != "" { filter.path = .Some(path.clone()) }
+    // An id that is no number is of no lock.
+    if call.query("id") is .Some(id) && id != "" { filter.id = .Some(std.num.parse_i64(id) ?? 0) }
+    if call.query("limit") is .Some(limit) { filter.limit = limit_of(.Some(std.num.parse_u64(limit) ?? 0)) }
+    let found = bs.lfs.Lfs.locks(here.asker.who, here.r.id, filter) catch { f => fail refused(call, f) }
+    reply(mut call, 200, LocksReply { locks: [show(k) for k in found.items], next_cursor: cursor(found.next) })?
+}
+
+/// 0 is what git-lfs sends for "as many as you like".
+priv fn limit_of(asked: Option<u64>) -> u64 { if (asked ?? 0) == 0 { bs.lfs.MOST_LOCKS_SHOWN } else { asked ?? 1 } }
+
+priv fn verify_locks(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Error, No } {
+    let here = at(call, true)?
+    let asked = read<VerifyRequest>(mut call, MOST_SMALL)?
+    let filter = bs.lfs.LockFilter { after: after(asked.cursor)?, limit: limit_of(asked.limit) }
+    let found = bs.lfs.Lfs.locks(here.asker.who, here.r.id, filter) catch { f => fail refused(call, f) }
+    let me = bs.repositories.doer(here.asker.who)
+    reply(mut call, 200, VerifyReply {
+        ours: [show(k) for k in found.items if me == Option<i64>.Some(k.owner_id)], theirs: [show(k) for k in found.items if me != Option<i64>.Some(k.owner_id)],
+        next_cursor: cursor(found.next),
+    })?
+}
+
+priv fn lock(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Error, No } {
+    let here = at(call, true)?
+    let asked = read<LockRequest>(mut call, MOST_SMALL)?
+    let made = bs.lfs.Lfs.lock(here.asker.who, here.r.id, asked.path) catch { f => fail refused(call, f) }
+    reply(mut call, 201, LockReply { lock: show(made) })?
+}
+
+priv fn unlock(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Error, No } {
+    let here = at(call, true)?
+    let asked = if call.body_len() == .Some(0) { UnlockRequest { force: .None, ref: .None } } else { read<UnlockRequest>(mut call, MOST_SMALL)? }
+    let id = std.num.parse_i64(call.param_named("id") ?? "") ?? 0
+    let gone = bs.lfs.Lfs.unlock(here.asker.who, here.r.id, id, asked.force ?? false) catch { f => fail refused(call, f) }
+    reply(mut call, 200, LockReply { lock: show(gone) })?
+}

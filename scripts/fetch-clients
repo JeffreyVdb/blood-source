@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Fetches the command lines gt and fj into build/clients, for tests/clients.
+# Fetches the command lines gt and fj into build/clients, for tests/clients, and git-lfs for tests/lfs.
 #
 #   scripts/fetch-clients [--machine x86_64|aarch64]
 set -euo pipefail
@@ -22,6 +22,8 @@ while read -r name its_machine sum url; do
     archive=$build_dir/downloads/$(basename "$url")
     fetch "$sum" "$archive" "$url"
     case $url in
+        # git-lfs is in a directory with its version.
+        */git-lfs/*.tar.gz) tar --extract --gzip --to-stdout --file "$archive" --wildcards "git-lfs-*/$name" > "$out/$name.$$" ;;
         *.tar.gz) tar --extract --gzip --to-stdout --file "$archive" "$name" > "$out/$name.$$" ;;
         *.xz) xz --decompress --stdout "$archive" > "$out/$name.$$" ;;
         *) die "do not know how to unpack $url" ;;

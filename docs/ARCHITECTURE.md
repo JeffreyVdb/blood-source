@@ -54,7 +54,9 @@ In `server/src/`, one directory per namespace:
 | `bs.oversight` | What administrators see of the whole server: counts, repositories that could not be packed or counted | 3 |
 | `bs.maintenance` | Packing repositories in the background, preparing their first page after a push, and deleting what has expired: old sessions, purged repositories, leftovers | 2 |
 | `bs.activity` | Counting commits by address and day in the background, and answering when an account was active | 3 |
-| `bs.files` | The one place where the content of a file in a repository is read for people, so that large files can come later | 3 |
+| `bs.files` | The one place where the content of a file in a repository is read for people, and where the file behind a pointer of Git LFS is found | 3 |
+| `bs.large` | The store of large files by their SHA-256, uploads that are going on, and deleting what nobody refers to. It knows nothing of Git LFS | 4b |
+| `bs.lfs` | Git LFS: which repository has which file, locks, credentials from SSH, files that come with forks and merges, and finding out what is in use | 4b |
 | `bs.people` | What the pages about people ask beside accounts and repositories: the latest pushes one may see, whether a name can be had, and suggestions for an account | 3 |
 | `bs.oidc` | The conversation with an OpenID Connect provider. It keeps nothing about a sign-in and knows no accounts | 2 |
 | `bs.admin` | What the one who runs the server can do to accounts: one function, for the command and for the control socket | 2 |
@@ -101,12 +103,12 @@ Only the holder of `lock` writes. Another process may open the database for read
 
 1. The directory and the parts of it that we use belong to us, and neither the group nor others may write to them.
 2. The database and the files beside it (`-wal`, `-shm`, `-journal`) are ordinary files of ours, and none of them has another hard link. See below.
-3. The directory is empty, or has our database or a trace of it. Files of somebody else without a database are refused. Files in `tmp/` are ours only if `lock` has our two lines in it: the name `tmp/new.db` alone proves nothing.
+3. The directory is empty, or has our database or a trace of it. Files of somebody else without a database are refused. Files in `tmp/` are ours only if `lock` has our two lines in it: the name `tmp/new.db` alone proves nothing. Without a database, anything in `large-files/tmp/` is somebody else's: nobody can have uploaded it.
 4. The file `installation`, if there is one, names the same installation as the database.
 5. Only then is a missing `lock` created. It has to be an ordinary file of ours without another hard link, and a symbolic link in its place is not followed. Its content is written after flock has succeeded.
 6. Under the lock everything is looked at again, and the database has to be ours and not newer than the program.
 7. `lock` is written and synced. From here on, files in `tmp/` are known to be ours, also after a crash. One write replaces the old text, so the proof is never missing in between.
-8. Now `tmp/` is tidied, and the database is created or updated.
+8. Now `tmp/` and `large-files/tmp/` are tidied, and the database is created or updated.
 
 **One database, one directory.** The lock belongs to the directory. If a database had a second name in another data directory, by a hard link or a symbolic one, two servers would each hold a lock and write a log of their own for the same file, and acknowledged changes would be lost. So everything that opens a database in a data directory refuses such a file first: `serve`, `migrate`, `migrate --status`, `backup` and `doctor`. The data directory itself may be a symbolic link, because the lock is then the same file under both names. A bind mount of the database file alone is not noticed.
 
@@ -133,7 +135,7 @@ After an I/O error or damage in the file the database stops writing until the ne
 A client that sends or reads slowly must not keep others from an answer, however many connections it has. A limit for each address alone does not do that: many people can share one, and somebody hostile can have many. So waiting costs as little as possible, and what does cost something is shared out.
 
 - **Pages and the API** (`http.workers`) never wait for a client. One thread of `httpd` collects the body of a request before a worker gets it, and passes on the rest of a reply after the worker is done. A slow client costs some memory, with an upper limit for all together.
-- **Fetches and pushes** (`http.exchanges`), **files over 1 MiB** (`http.downloads`), and **archives, patches and files over 48 MiB** need a thread and a process of Git for as long as they take. So they have threads and places of their own, and none uses up another's or those of pages. Of the last kind there are as many as [the memory allows](GIT-AND-ACCOUNTS.md#what-git-may-use), 1 to 24, and that has to be the same number: a client that waits for a Git inside of a request does not count as waiting here, and then nobody slow would give way. A handler goes there before it opens anything: `bs.web.leave_pages` for downloads, `call.move_to(.Exchange)` for Git.
+- **Fetches and pushes** (`http.exchanges`), **files over 1 MiB** (`http.downloads`), **uploads of large files** (`large_files.uploads`), and **archives, patches and files over 48 MiB** need a thread, and most of them a process of Git, for as long as they take. So they have threads and places of their own, and none uses up another's or those of pages. Of the last kind there are as many as [the memory allows](GIT-AND-ACCOUNTS.md#what-git-may-use), 1 to 24, and that has to be the same number: a client that waits for a Git inside of a request does not count as waiting here, and then nobody slow would give way. A handler goes there before it opens anything: `bs.web.leave_pages` for downloads, `call.move_to(.Exchange)` for Git.
 - **One address** gets three quarters of the places of a kind at most, so that there is always room for somebody else. It is the address that a [trusted proxy](CONFIGURATION.md#behind-a-proxy) names. Three quarters and not less, because an office or a CI can be behind one.
 - **A lowest speed counts only when somebody waits.** Whoever moves less than 128 KiB in 8 seconds may go on as long as there is room. When there is none, slow ones have at most half of the places, and the slowest ends first. So a large clone over a thin line works on a quiet server, and a hundred of them do not stop a busy one. A lowest speed at all times would cut off the thin line for nothing.
 - **SSH** (`ssh.sessions`) follows the same rules, counting each person together with their agents. [What Git may use](GIT-AND-ACCOUNTS.md#what-git-may-use) depends on the memory.

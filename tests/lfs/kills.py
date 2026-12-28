@@ -1,0 +1,340 @@
+#!/usr/bin/env python3
+"""Kill the server before each step of an upload and of the clean-up: tests/lfs/kills.py [binary]
+
+A small library between the server and the system counts the steps that change something under
+`large-files` or in the log of the database: a write, a sync, a file that is made, moved or removed. It
+kills the server right before step 1, then before step 2, and so on until the work gets done. After each
+kill the server starts again, and then:
+
+- every upload that was answered with 200 is there, whole,
+- every row in the database has its file, with the right content,
+- nothing half is left, and the same upload or clean-up works.
+
+Python's standard library, git and a C compiler.
+"""
+
+import collections
+import concurrent.futures
+import contextlib
+import http.client
+import mmap
+import os
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from accounts import run as accounts  # noqa: E402
+from lfs.world import World, sha, until  # noqa: E402
+
+SHIM = r"""
+#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <stdarg.h>
+#include <stdatomic.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <unistd.h>
+/* Shared with the test: how many steps are left, and the name of the one before which the server died. */
+static struct { atomic_int left; char name[200]; } *state;
+static pid_t self;
+/* Of the writes to the log between two syncs only the first counts: a transaction that is cut short anywhere in between never was. */
+static atomic_int written;
+__attribute__((constructor)) static void begin(void) {
+    const char *path = getenv("SHIM_STATE");
+    int fd = path ? open(path, O_RDWR) : -1;
+    if (fd < 0) return;
+    void *at = mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    close(fd);
+    if (at != MAP_FAILED) { state = at; self = getpid(); }
+}
+static void step(const char *what, const char *path) {
+    if (!state || getpid() != self || atomic_load(&state->left) <= 0) return;
+    const char *part = strstr(path, "/large-files"), *log = strstr(path, ".db-wal");
+    if (!part && !log) return;
+    if (!part && atomic_exchange(&written, *what == 'w') && *what == 'w') return;
+    if (atomic_fetch_sub(&state->left, 1) != 1) return;
+    snprintf(state->name, sizeof state->name, "%s %s", what, part ? part : log);
+    kill(self, SIGKILL);
+    for (;;) pause();
+}
+static void step_fd(const char *what, int fd) {
+    if (!state || atomic_load(&state->left) <= 0) return;
+    char link[64], path[4096];
+    snprintf(link, sizeof link, "/proc/self/fd/%d", fd);
+    ssize_t n = readlink(link, path, sizeof path - 1);
+    if (n <= 0) return;
+    path[n] = 0;
+    step(what, path);
+}
+static void step_at(const char *what, int dir, const char *name) {
+    char link[64], path[8192];
+    if (!state || atomic_load(&state->left) <= 0) return;
+    snprintf(link, sizeof link, "/proc/self/fd/%d", dir);
+    ssize_t n = *name == '/' || dir == AT_FDCWD ? 0 : readlink(link, path, 4096);
+    snprintf(path + (n > 0 ? n : 0), 4096, "%s%s", n > 0 ? "/" : "", name);
+    step(what, path);
+}
+#define REAL(name) ((__typeof__(&name))dlsym(RTLD_NEXT, #name))
+int fsync(int fd) { step_fd("fsync", fd); return REAL(fsync)(fd); }
+int fdatasync(int fd) { step_fd("fdatasync", fd); return REAL(fdatasync)(fd); }
+ssize_t write(int fd, const void *p, size_t n) { step_fd("write", fd); return REAL(write)(fd, p, n); }
+ssize_t pwrite(int fd, const void *p, size_t n, off_t at) { step_fd("write", fd); return REAL(pwrite)(fd, p, n, at); }
+ssize_t pwrite64(int fd, const void *p, size_t n, off64_t at) { step_fd("write", fd); return REAL(pwrite64)(fd, p, n, at); }
+int mkdir(const char *path, mode_t mode) { step("mkdir", path); return REAL(mkdir)(path, mode); }
+int mkdirat(int d, const char *path, mode_t mode) { step_at("mkdir", d, path); return REAL(mkdirat)(d, path, mode); }
+int rename(const char *a, const char *b) { step("rename", b); return REAL(rename)(a, b); }
+int renameat(int d, const char *a, int e, const char *b) { step_at("rename", e, b); return REAL(renameat)(d, a, e, b); }
+int renameat2(int d, const char *a, int e, const char *b, unsigned f) { step_at("rename", e, b); return REAL(renameat2)(d, a, e, b, f); }
+int unlink(const char *path) { step("unlink", path); return REAL(unlink)(path); }
+int remove(const char *path) { step("unlink", path); return REAL(remove)(path); }
+int unlinkat(int d, const char *path, int f) { step_at("unlink", d, path); return REAL(unlinkat)(d, path, f); }
+"""
+
+KILLS_AT_MOST = 200
+OLD = 1  # A time long ago, in milliseconds.
+
+
+def build_shim(top):
+    compiler = shutil.which("cc") or shutil.which("gcc") or shutil.which("clang")
+    if not compiler:
+        sys.exit("These tests need a C compiler.")
+    (top / "shim.c").write_text(SHIM)
+    subprocess.run([compiler, "-O1", "-shared", "-fPIC", "-o", top / "shim.so", top / "shim.c", "-ldl"], check=True)
+    return top / "shim.so"
+
+
+class Killed:
+    def __init__(self, top, shim):
+        top.mkdir()
+        self.shim, self.state = shim, top / "state"
+        self.state.write_bytes(bytes(4096))
+        with self.state.open("r+b") as f:
+            self.shared = mmap.mmap(f.fileno(), 4096)
+        self.w = World(top, people=("ada", "bob", "carol"), ssh=False)
+        self.start()
+        self.ids = {who: self.w.create("tool", who=who)["id"] for who in ("bob", "carol")}
+        self.kept = b"kept" * 5000
+        self.w.upload("bob/tool", self.kept)
+        self.steps = collections.Counter()
+        self.done = {("bob", self.kept)}
+
+    def start(self):
+        self.arm(0)
+        if self.w.server:
+            # What was going on when a server ended begins again after a minute. Here it is asked for.
+            self.w.change("DELETE FROM careful_steps")
+            self.w.change("DELETE FROM tasks WHERE kind = 'large-files'")
+        self.w.start(LD_PRELOAD=str(self.shim), SHIM_STATE=str(self.state))
+
+    def arm(self, n):
+        self.shared[4:204] = bytes(200)
+        self.shared[0:4] = struct.pack("i", n)
+
+    def died(self):
+        """The step before which the server died, or None."""
+        name = self.shared[4:204].rstrip(b"\0").decode()
+        if name:
+            self.w.server.process.wait(timeout=20)
+            what, _, path = name.partition(" ")
+            self.steps[f"{what} {'the database' if '-wal' in path else 'the new file' if '/tmp/' in path else 'the directory for new files' if path.endswith('/tmp') else 'the file or its directory'}"] += 1
+        return name or None
+
+    def upload(self, who, data):
+        """Whether the server said that it has it."""
+        try:
+            status = self.w.put(f"{who}/tool", data, who)[0]
+        except (OSError, http.client.HTTPException):
+            return False
+        if status == 200:
+            self.done.add((who, data))
+        return status == 200
+
+    def check(self):
+        w = self.w
+        for who, data in self.done:
+            assert w.get(f"{who}/tool", data, who)[:2] == (200, data), f"an upload of {who} is lost"
+        for sha256, size in w.query("SELECT sha256, size FROM large_files"):
+            data = w.large(sha256).read_bytes()
+            assert (sha(data), len(data)) == (sha256, size), "a row without its file"
+        assert not list((w.data / "large-files" / "tmp").iterdir()), "something half is left"
+        assert w.query("PRAGMA integrity_check") == [("ok",)] and w.query("PRAGMA foreign_key_check") == []
+
+    def close(self):
+        self.w.close()
+        self.shared.close()
+
+    def every_step(self, prepare, act, check):
+        """Runs `act` again and again, and kills the server one step later each time, until it gets to the end."""
+        for n in range(1, KILLS_AT_MOST):
+            given = prepare(n)
+            self.arm(n)
+            ended = act(given)
+            self.arm(0) if not (name := self.died()) else None
+            if name:
+                assert self.w.server.process.returncode == -9, self.w.server.process.returncode
+                self.start()
+            self.check()
+            check(given, ended, name)
+            self.check()
+            if not name:
+                return n - 1
+        raise AssertionError("it never got to the end")
+
+
+def new_files(k):
+    """A file that nobody has."""
+    def again(data, ended, name):
+        assert ended or name, "the server refused it without a reason"
+        assert k.upload("bob", data)
+    return k.every_step(lambda n: os.urandom(40_000), lambda data: k.upload("bob", data), again)
+
+
+def files_of_others(k):
+    """A file that is there already, for somebody else. It is put in the place of itself."""
+    def prepare(n):
+        data = os.urandom(40_000)
+        assert k.upload("bob", data)
+        return data
+
+    def again(data, ended, name):
+        assert ended or name
+        assert ended or sha(data) not in k.w.has(k.ids["carol"]) or k.w.get("carol/tool", data, "carol")[1] == data
+        assert k.upload("carol", data)
+    return k.every_step(prepare, lambda data: k.upload("carol", data), again)
+
+
+def unused(k):
+    """Two files whose time is over: one that is still in a repository, and one that only the store has."""
+    first, second = os.urandom(20_000), os.urandom(20_000)
+    for data in (first, second):
+        assert k.w.put("bob/tool", data, "bob")[0] == 200
+    k.w.server.stop()
+    k.w.change("UPDATE lfs_files SET unused_since = ? WHERE sha256 = ?", OLD, sha(first))
+    k.w.change("DELETE FROM lfs_files WHERE sha256 = ?", sha(second))
+    k.w.change("UPDATE large_files SET unused_since = ? WHERE sha256 = ?", OLD, sha(second))
+    # So that the repository is looked at, whatever happened in it.
+    k.w.change("DELETE FROM lfs_looks")
+    k.start()
+    return first, second
+
+
+def clean_up(k, given):
+    runs = lambda: k.w.query("SELECT runs FROM schedules WHERE kind = 'large-files'")  # noqa: E731
+    before = runs()
+    with contextlib.suppress(OSError, http.client.HTTPException):
+        k.w.start_task()
+    until(lambda: k.w.server.process.poll() is not None or runs() != before)
+
+
+def deleting(k):
+    """The clean-up. What is in use stays, and what is not goes, with the next one at the latest."""
+    # A pointer to the file that is in use, so that every look finds it.
+    from lfs.world import pointer
+    k.w.contents("bob/tool", "kept.bin", pointer(k.kept))
+
+    def again(given, ended, name):
+        first, second = given
+        k.w.run_task()
+        assert not k.w.large(second).exists() and k.w.query("SELECT 1 FROM large_file_removals") == []
+        assert k.w.large(first).exists(), "a file went without its second month"
+        left = k.w.query("SELECT unused_since, seen_in, (SELECT begun_at || ' ' || ended_at || ' ' || event_id FROM lfs_looks) FROM lfs_files WHERE sha256 = ?", sha(first))
+        assert left == [], left
+    return k.every_step(lambda n: unused(k), lambda given: clean_up(k, given), again)
+
+
+def deleting_and_uploading(k):
+    """Somebody uploads a file again while it is deleted, and the server dies in between."""
+    def act(given):
+        first, second = given
+        with concurrent.futures.ThreadPoolExecutor(2) as pool:
+            up = pool.submit(k.upload, "carol", second)
+            clean_up(k, given)
+            return up.result()
+
+    def again(given, ended, name):
+        first, second = given
+        if ended:
+            # Also after the next one, which finishes what the kill cut short.
+            k.w.run_task()
+            assert k.w.get("carol/tool", second, "carol")[1] == second
+        else:
+            assert k.upload("carol", second)
+    return k.every_step(lambda n: unused(k), act, again)
+
+
+def at_any_moment(k):
+    """Four uploads at a time, of the same files too, with a kill at some moment."""
+    kills = 0
+    for n in range(12):
+        stop = threading.Event()
+        shared = [os.urandom(30_000) for _ in range(40)]
+
+        def work(who, own):
+            for data in shared if own else reversed(shared):
+                if stop.is_set() or not k.upload(who, data):
+                    return
+
+        k.arm(20 + 37 * n)
+        people = [threading.Thread(target=work, args=(who, own)) for who in ("bob", "carol") for own in (True, False)]
+        for p in people:
+            p.start()
+        for p in people:
+            p.join()
+        name = k.died()
+        if name:
+            kills += 1
+            k.start()
+        k.arm(0)
+        k.check()
+    assert kills > 8, kills
+    return kills
+
+
+def main():
+    if len(sys.argv) > 1:
+        accounts.BINARY = Path(sys.argv[1]).resolve()
+    if not accounts.BINARY.is_file():
+        sys.exit(__doc__)
+    top = Path(tempfile.mkdtemp(prefix="bs-kills-")).resolve()
+    shim = build_shim(top)
+    jobs = [j for j in (new_files, files_of_others, deleting, deleting_and_uploading, at_any_moment) if not sys.argv[2:] or j.__name__ in sys.argv[2:]]
+
+    def run(job):
+        k = Killed(top / job.__name__, shim)
+        began = time.monotonic()
+        try:
+            kills = job(k)
+            return job, kills, len(k.done), k.steps, time.monotonic() - began
+        except BaseException:
+            print(f"{job.__name__}: the last step was {k.died()}", k.w.server.problems()[-5:], flush=True)
+            raise
+        finally:
+            k.close()
+
+    steps = collections.Counter()
+    try:
+        with concurrent.futures.ThreadPoolExecutor(len(jobs)) as pool:
+            for job, kills, confirmed, seen, seconds in pool.map(run, jobs):
+                print(f"ok      {job.__name__}: {kills} kills, and all {confirmed} uploads that were confirmed are there ({seconds:.1f} s)", flush=True)
+                steps += seen
+                assert kills >= 6, "that is too few steps"
+    finally:
+        shutil.rmtree(top, ignore_errors=True)
+    for step, count in sorted(steps.items()):
+        print(f"        {count:5} before: {step}")
+
+
+if __name__ == "__main__":
+    main()

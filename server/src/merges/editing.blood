@@ -54,6 +54,8 @@ priv fn change_one(who: bs.access.Subject, repository: i64, number: i64, c: Edit
     await_merge(m)?
     let moved: Option<Moved> = if c.base is .Some(base) && base != m.base_branch { .Some(see_base(m, base)?) } else { .None }
     change_all(who, by, m.id, m.repository_id, c, moved)?
+    // The other branch can lack files that the old one has the commits of.
+    if moved is .Some(_) { bring_late_files(again(m.id)?)? }
     let _ = fresh(again(m.id)?)?
 }
 

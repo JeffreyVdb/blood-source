@@ -64,6 +64,11 @@ priv struct Contents {
     git_url: Option<str>,
     download_url: Option<str>,
     submodule_git_url: Option<str>,
+    /// Of the file behind a pointer of Git LFS, as Gitea has it. Only for one file, as `content`, which is the pointer.
+    @std.Json(omit_empty)
+    lfs_oid: Option<str>,
+    @std.Json(omit_empty)
+    lfs_size: Option<u64>,
     _links: Links,
 }
 
@@ -164,6 +169,10 @@ priv fn one_file(at: bs.web.At, place: Place, path: bs.vcs.TreePath, e: bs.vcs.E
     if e.kind == .Link { shape.target = .Some(std.text.from_utf8_lossy(file.bytes)) } else {
         shape.encoding = .Some("base64")
         shape.content = .Some(std.enc.base64_str(file.bytes, .Standard))
+        if file.pointer is .Some(l) {
+            shape.lfs_oid = .Some(l.sha256.clone())
+            shape.lfs_size = .Some(l.size)
+        }
     }
     shape
 }
@@ -190,6 +199,7 @@ priv fn describe(p: Place, path: bs.vcs.TreePath, e: bs.vcs.Entry, modules: Map<
         encoding: .None, content: .None, target: .None, url: url.clone(), html_url: html_url.clone(), git_url: git_url.clone(),
         download_url: if has_bytes { .Some("${p.api}/raw/$text${p.query}") } else { .None },
         submodule_git_url: if e.kind == .Submodule { modules.lookup(bs.vcs.Text.of_bytes(path.bytes())) } else { .None },
+        lfs_oid: .None, lfs_size: .None,
         _links: Links { r#self: url, git: git_url, html: html_url },
     }
 }
