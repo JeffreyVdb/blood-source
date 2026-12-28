@@ -171,7 +171,7 @@ pub fn check_inside(dir: str) needs { std.sys.Fs, std.os.Libc } fails { Error } 
         let fd = std.sys.Fs.open(l.root, .ReadNonBlock)?
         defer std.sys.Fs.close_quiet(move fd)
         let owner = owner_of(fd, l.root)?
-        for path in [l.tmp.clone(), l.snapshots.clone(), l.repositories.clone(), l.large_files.clone()] {
+        for path in [l.tmp.clone(), l.snapshots.clone(), l.repositories.clone(), l.large_files.clone(), l.new_large_files()] {
             if !std.sys.Fs.exists(path)? { continue }
             if !(std.sys.Fs.stat(path)?.kind is .Dir) { fail Error.NotADirectory { path: path.clone() } }
             refuse_unsafe(path, .Some(owner))?
@@ -361,6 +361,9 @@ priv fn find_stranger(l: Layout) -> Option<str> needs { std.sys.Fs, std.os.Libc 
     }
     if std.sys.Fs.exists(l.large_files)? {
         if first_entry(l.large_files, { name => name != "tmp" && name != "lost+found" })? is .Some(name) { return .Some("large-files/$name") }
+        // Nobody uploads to a server that has no database yet. So whatever is there is not ours, whoever signed the lock.
+        let arriving = l.new_large_files()
+        if std.sys.Fs.exists(arriving)? && first_entry(arriving, { _ => true })? is .Some(name) { return .Some("large-files/tmp/$name") }
     }
     .None
 }

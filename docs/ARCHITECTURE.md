@@ -101,12 +101,12 @@ Only the holder of `lock` writes. Another process may open the database for read
 
 1. The directory and the parts of it that we use belong to us, and neither the group nor others may write to them.
 2. The database and the files beside it (`-wal`, `-shm`, `-journal`) are ordinary files of ours, and none of them has another hard link. See below.
-3. The directory is empty, or has our database or a trace of it. Files of somebody else without a database are refused. Files in `tmp/` are ours only if `lock` has our two lines in it: the name `tmp/new.db` alone proves nothing.
+3. The directory is empty, or has our database or a trace of it. Files of somebody else without a database are refused. Files in `tmp/` are ours only if `lock` has our two lines in it: the name `tmp/new.db` alone proves nothing. Without a database, anything in `large-files/tmp/` is somebody else's: nobody can have uploaded it.
 4. The file `installation`, if there is one, names the same installation as the database.
 5. Only then is a missing `lock` created. It has to be an ordinary file of ours without another hard link, and a symbolic link in its place is not followed. Its content is written after flock has succeeded.
 6. Under the lock everything is looked at again, and the database has to be ours and not newer than the program.
 7. `lock` is written and synced. From here on, files in `tmp/` are known to be ours, also after a crash. One write replaces the old text, so the proof is never missing in between.
-8. Now `tmp/` is tidied, and the database is created or updated.
+8. Now `tmp/` and `large-files/tmp/` are tidied, and the database is created or updated.
 
 **One database, one directory.** The lock belongs to the directory. If a database had a second name in another data directory, by a hard link or a symbolic one, two servers would each hold a lock and write a log of their own for the same file, and acknowledged changes would be lost. So everything that opens a database in a data directory refuses such a file first: `serve`, `migrate`, `migrate --status`, `backup` and `doctor`. The data directory itself may be a symbolic link, because the lock is then the same file under both names. A bind mount of the database file alone is not noticed.
 
