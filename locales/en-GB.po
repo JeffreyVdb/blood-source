@@ -1601,7 +1601,7 @@ msgstr ""
 
 #. Below the ticks.
 msgctxt "from-template.never"
-msgid "Issues, collaborators, secrets, variables and other settings are never copied."
+msgid "Issues, merge requests, collaborators, teams, deploy keys, runners, secrets, variables and other settings are never copied."
 msgstr ""
 
 msgctxt "new-organisation.lead"
@@ -2447,7 +2447,7 @@ msgid "A rule protects branches of this name, and you may not create one. Choose
 msgstr ""
 
 msgctxt "errors.branch-protected.commits"
-msgid "This branch only takes signed commits, and these are too many to check at once. Bring them in parts."
+msgid "This branch only takes signed commits, and these are too many to check at once. Push them in smaller parts."
 msgstr ""
 
 msgctxt "errors.branch-protected.delete"
@@ -2467,7 +2467,7 @@ msgid "This branch is protected, and you may not change it directly. Use another
 msgstr ""
 
 msgctxt "errors.branch-protected.unsigned"
-msgid "This branch only takes signed commits. Sign them with an SSH key of your account, and commit with an address that you confirmed here."
+msgid "This branch only takes signed commits. Sign them with an SSH key of your account, and commit with an address that you confirmed here or with your noreply address."
 msgstr ""
 
 msgctxt "errors.busy.anything"
@@ -2483,7 +2483,7 @@ msgid "The server is busy with other requests. Try again in a moment."
 msgstr ""
 
 msgctxt "errors.cannot-sign"
-msgid "The base branch only takes signed commits, and the server has no key to sign what it would make. Ask an administrator to look at the server’s log."
+msgid "The base branch only takes signed commits, and the server has no key to sign the new commit. Fast-forward if you can, or ask an administrator to look at the server’s log."
 msgstr ""
 
 msgctxt "errors.comment-empty"
@@ -2604,8 +2604,8 @@ msgstr ""
 
 #. An issue or merge request cannot be closed or merged yet. {count} is how many others it waits for.
 msgctxt "errors.dependencies-open"
-msgid "This waits for {count} other that is open. Close that first."
-msgid_plural "This waits for {count} others that are open. Close those first."
+msgid "This waits for {count} open issue or merge request. Close that first."
+msgid_plural "This waits for {count} open issues or merge requests. Close those first."
 msgstr[0] ""
 msgstr[1] ""
 
@@ -2621,7 +2621,7 @@ msgstr ""
 
 #. {most} is a number of seconds, 366 days.
 msgctxt "errors.bad-time"
-msgid "This has to be between 1 second and {most} seconds."
+msgid "This has to be between 1 second and {most} seconds (366 days)."
 msgstr ""
 
 msgctxt "errors.bad-tracker-url"
@@ -2640,7 +2640,7 @@ msgstr ""
 
 #. {most} is a number of bytes.
 msgctxt "errors.bad-tracker-pattern"
-msgid "The pattern has to be a regular expression of at most {most} bytes, without lookaround and backreferences."
+msgid "The pattern has to be a valid regular expression of 1 to {most} bytes, without lookaround or backreferences."
 msgstr ""
 
 msgctxt "errors.stopwatch-runs"
@@ -2667,7 +2667,7 @@ msgid "One account can have at most {most} entries of time on an issue."
 msgstr ""
 
 msgctxt "errors.too-many.template-files"
-msgid "The template fills in or leaves out more than {most} files, or has too many to look through."
+msgid "There can be at most {most} files in the template that have to be read or filled in."
 msgstr ""
 
 msgctxt "errors.too-many.template-patterns"
@@ -2675,7 +2675,7 @@ msgid "The file of the template with the patterns can have at most {most} of the
 msgstr ""
 
 msgctxt "errors.not-a-template"
-msgid "This repository is no template any more."
+msgid "This repository is not a template. Somebody who administers it can make it one in its settings."
 msgstr ""
 
 msgctxt "errors.nothing-to-copy"
@@ -2688,12 +2688,12 @@ msgstr ""
 
 #. {line} is a number.
 msgctxt "errors.template-line"
-msgid "Line {line} of the file .forgejo/template or .gitea/template is no pattern for files."
+msgid "Line {line} of .forgejo/template or .gitea/template is not a valid pattern for files."
 msgstr ""
 
 #. {path} is a file.
 msgctxt "errors.template-path"
-msgid "With the names filled in, {path} is no possible path, or there is a file already."
+msgid "With the names filled in, {path} is not a valid path, or there is a file already."
 msgstr ""
 
 msgctxt "errors.method-not-allowed"
@@ -3030,7 +3030,7 @@ msgid "There is a token with this name already."
 msgstr ""
 
 msgctxt "errors.team-name-taken"
-msgid "The organisation has a team with this name already, or the name is taken by a role."
+msgid "The organisation already has a team with this name, or the name belongs to a role."
 msgstr ""
 
 #. {most} is a number.
@@ -3050,7 +3050,7 @@ msgstr ""
 
 #. {most} is a number.
 msgctxt "errors.too-many-to-check"
-msgid "The base branch only takes signed commits, and only {most} can be checked at once. Bring them in parts."
+msgid "The base branch only takes signed commits, and at most {most} can be checked at once. Merge them in smaller parts."
 msgstr ""
 
 #. {most} is a number.
@@ -6900,9 +6900,9 @@ msgctxt "repository-settings.isTemplate"
 msgid "This repository is a template"
 msgstr ""
 
-#. <file/> is the name of a file.
+#. <file/> and <other/> are names of files.
 msgctxt "repository-settings.isTemplateHint"
-msgid "The file <file/> in it says in which files names such as $REPO_NAME are filled in."
+msgid "<file/> or <other/> says where names such as $REPO_NAME are filled in, and which files are left out."
 msgstr ""
 
 #. Heading above a field with the name of the repository.
@@ -7225,7 +7225,7 @@ msgid "Transfer"
 msgstr ""
 
 msgctxt "repository-settings.transferAbout"
-msgid "Gives the repository to somebody else. An organisation where you can create repositories gets it at once, and everybody else has to accept it. The old address goes on working."
+msgid "Gives the repository to somebody else. You and organisations where you can create repositories get it at once. Everybody else has to accept it. The old address goes on working."
 msgstr ""
 
 #. Error at a list of accounts.
@@ -7273,7 +7273,7 @@ msgstr ""
 
 #. {name} is an account.
 msgctxt "repository-settings.offerQuestionAbout"
-msgid "Nothing changes until {name} accepts it. Until then they see its name and who offers it, and nothing that is in it. The offer ends after 14 days, and you can take it back."
+msgid "Nothing changes until {name} accepts it. Until then they see its name, whether it is private, and who offers it. They cannot read a private repository before that. The offer ends after 14 days, and you can take it back."
 msgstr ""
 
 #. {name} is an account.
@@ -7307,12 +7307,12 @@ msgstr ""
 
 #. In the dialog.
 msgctxt "repository-settings.transferWhatStays"
-msgid "Its webhooks stay, and go on telling the same addresses what happens here. One whose maker may not administer the repository any more is switched off until somebody switches it on again."
+msgid "Its webhooks stay, and go on telling the same addresses what happens here."
 msgstr ""
 
 #. In the dialog.
 msgctxt "repository-settings.transferWhatEnds"
-msgid "Merge requests that wait to merge by themselves have to be told again. Rules for branches and tags forget the roles of the old organisation. A list that is empty then lets nobody through until you change it. Webhooks and deploy keys are switched off if whoever answers for them may not administer the repository there."
+msgid "The repository leaves its teams. Workflows that are running stop, and merge requests no longer merge by themselves. Maintainers can no longer push to the branches of merge requests from forks. Rules for branches and tags forget the roles of the old organisation, and a list that is empty then lets nobody through. Webhooks and deploy keys are switched off if whoever answers for them may not administer the repository there."
 msgstr ""
 
 #. In the dialog.
@@ -8862,7 +8862,7 @@ msgstr ""
 
 #. In a timeline, as events.waitsFor.
 msgctxt "events.waitsNoMore"
-msgid "<person/> no longer made this wait for <issue/> <time/>"
+msgid "<person/> stopped this from waiting for <issue/> <time/>"
 msgstr ""
 
 #. In a timeline, as events.waitsFor. <issue/> cannot be closed before this one.
@@ -8872,7 +8872,7 @@ msgstr ""
 
 #. In a timeline, as events.waitsFor.
 msgctxt "events.blocksNoMore"
-msgid "<person/> no longer made <issue/> wait for this <time/>"
+msgid "<person/> stopped <issue/> from waiting for this <time/>"
 msgstr ""
 
 #. In a timeline. {length} is such as “1 hr 5 mins”.
@@ -8892,7 +8892,7 @@ msgstr ""
 
 #. In a timeline. <other/> had spent it.
 msgctxt "events.timeRemovedOf"
-msgid "<person/> removed {length} of <other/> <time/>"
+msgid "<person/> removed {length} that <other/> spent on this <time/>"
 msgstr ""
 
 #. In a timeline.
@@ -9230,7 +9230,7 @@ msgid "Such as <code>1h 30m</code>, <code>45m</code> or <code>1:30</code>."
 msgstr ""
 
 msgctxt "time-spent.notATime"
-msgid "Write hours and minutes, such as 1h 30m. The most is 366 days."
+msgid "Write a time from 1 second to 366 days, such as 1h 30m, 45m or 30s."
 msgstr ""
 
 #. Name of a field for a date.
@@ -9275,7 +9275,7 @@ msgstr ""
 
 #. On a button with an icon. {time} is such as “1 hr 5 mins”, {name} a person.
 msgctxt "time-spent.remove"
-msgid "Remove {time} of {name}"
+msgid "Remove {time} that {name} spent"
 msgstr ""
 
 #. Title of the page while it loads.
@@ -10305,7 +10305,7 @@ msgstr ""
 
 #. About repository-settings.issuesElsewhere.
 msgctxt "repository-settings.issuesElsewhereHint"
-msgid "“Issues” leads there, and so do its issues in texts, titles and commits. The issues on this server are hidden and stay."
+msgid "“Issues” leads there, and so do the numbers of issues in texts, titles and commits. The issues on this server are hidden, not deleted."
 msgstr ""
 
 #. A choice for repository-settings.issues.
@@ -11026,8 +11026,8 @@ msgid "This commit was there before the merge request. Give the one with which i
 msgstr ""
 
 msgctxt "errors.commits-unsigned"
-msgid "The base branch only takes signed commits, and the signature of {count} does not count. Sign it with an SSH key of an account here."
-msgid_plural "The base branch only takes signed commits, and the signatures of {count} do not count. Sign them with an SSH key of an account here."
+msgid "The base branch only takes signed commits, and {count} commit has no valid signature. Sign it with an SSH key of the account that has the committer’s confirmed or noreply address."
+msgid_plural "The base branch only takes signed commits, and {count} commits have no valid signature. Sign them with an SSH key of the account that has the committer’s confirmed or noreply address."
 msgstr[0] ""
 msgstr[1] ""
 
@@ -12007,22 +12007,22 @@ msgstr[1] ""
 
 #. {count} is how many issues or merge requests have to be closed first.
 msgctxt "merging.waitsForOthers"
-msgid "It waits for {count} other that is open."
-msgid_plural "It waits for {count} others that are open."
+msgid "It waits for {count} open issue or merge request."
+msgid_plural "It waits for {count} open issues or merge requests."
 msgstr[0] ""
 msgstr[1] ""
 
 #. <base/> is the name of a branch. <commit/> is the short id of a commit, as a link.
 msgctxt "merging.unsigned"
-msgid "<base/> only takes signed commits. This one has no signature that counts: <commit/>"
-msgid_plural "<base/> only takes signed commits. {count} have no signature that counts, among them <commit/>"
+msgid "<base/> only takes signed commits. This commit has no valid signature: <commit/>. Sign it with an SSH key of the account that has the committer’s confirmed or noreply address."
+msgid_plural "<base/> only takes signed commits. {count} commits have no valid signature, among them <commit/>. Sign them with an SSH key of the account that has the committer’s confirmed or noreply address."
 msgstr[0] ""
 msgstr[1] ""
 
 #. <base/> is the name of a branch.
 msgctxt "merging.tooManyToCheck"
-msgid "<base/> only takes signed commits, and more than {count} cannot be checked at once."
-msgid_plural "<base/> only takes signed commits, and more than {count} cannot be checked at once."
+msgid "<base/> only takes signed commits, and at most {count} can be checked at once. Merge them in smaller parts."
+msgid_plural "<base/> only takes signed commits, and at most {count} can be checked at once. Merge them in smaller parts."
 msgstr[0] ""
 msgstr[1] ""
 
@@ -13014,7 +13014,7 @@ msgid "Take signed commits only"
 msgstr ""
 
 msgctxt "branch-rules.requireSignedHint"
-msgid "Every new commit needs a signature by an SSH key of the account that has the committer’s address. The server signs what it makes itself. This counts for pushes too, and for administrators."
+msgid "Every new commit needs a signature by an SSH key of the account that has the committer’s confirmed or noreply address. The server signs the commits that it makes, such as merges. This counts for pushes too, and for administrators."
 msgstr ""
 
 #. Heading of a group of settings.
@@ -13778,7 +13778,7 @@ msgid "Repositories offered to you"
 msgstr ""
 
 msgctxt "waiting.offersAbout"
-msgid "A repository that you accept is yours with everything in it, and whoever offers it gives up their rights to it."
+msgid "A repository that you accept moves to its new owner with everything in it. From then on, the new owner decides about it."
 msgstr ""
 
 #. {person} and {name} are accounts.

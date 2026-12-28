@@ -665,7 +665,7 @@ describe("branches and tags", () => {
       );
       await visit(page, "/ada/signed/pulls/1");
       await page
-        .getByText(/main only takes signed commits\. This one has no signature/)
+        .getByText(/main only takes signed commits\. This commit has no valid signature/)
         .waitFor();
     },
   );

@@ -122,6 +122,7 @@ function About(props: { data: GeneralData }) {
 
 /** The name of a file, and so the same in every language. */
 const PLAN = '.forgejo/template';
+const OTHER_PLAN = '.gitea/template';
 
 function Template(props: { data: GeneralData }) {
   const repo = () => props.data.repo;
@@ -147,7 +148,10 @@ function Template(props: { data: GeneralData }) {
           name="template"
           on={repo().template}
           words={t.isTemplate}
-          hint={t.isTemplateHint({ file: () => <code>{PLAN}</code> })}
+          hint={t.isTemplateHint({
+            file: () => <code>{PLAN}</code>,
+            other: () => <code>{OTHER_PLAN}</code>,
+          })}
         />
         <SendButton busy={busy()} quiet>
           {settings.save}

@@ -348,7 +348,7 @@ describe("one issue", { concurrency: 4 }, () => {
       const field = page.getByRole("textbox", { name: "Time spent" });
       await field.fill("90");
       await page.keyboard.press("Enter");
-      await says(page, /Write hours and minutes/);
+      await says(page, /Write a time from 1 second/);
       await field.fill("1h 30m");
       await page.keyboard.press("Enter");
       await says(page, /spent 1 hr 30 mins on this/);
@@ -403,12 +403,12 @@ describe("one issue", { concurrency: 4 }, () => {
       // It cannot be closed as done now, and says why.
       await button(page, "Close the issue").click();
       await page.getByRole("button", { name: /^As done/ }).click();
-      await says(page, /This waits for 1 other that is open/);
+      await says(page, /This waits for 1 open issue or merge request/);
 
       await visit(page, `${HOME}/issues/${first}`);
       await facts.getByRole("link", { name: /Fill the tank/ }).waitFor();
       await button(page, "Remove “Fill the tank”").click();
-      await says(page, /no longer made/);
+      await says(page, /from waiting for this/);
       await until(
         () => api("ada", "GET", `${API}/issues/${number}/dependencies`),
         (all) => all.length === 0,

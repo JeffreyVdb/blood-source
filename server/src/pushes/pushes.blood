@@ -218,9 +218,9 @@ priv fn Guard.message(g: Guard, branch: str) -> str {
                 .OtherAddress => "is signed with a key of an account that does not have the address of its committer",
                 _ => "has a signature that this server cannot check",
             }
-            "The branch $name only takes signed commits, and $short $what. Sign your commits with an SSH key of your account, and commit with an address that you confirmed here."
+            "The branch $name only takes signed commits, and $short $what. Sign your commits with an SSH key of your account, and commit with an address that you confirmed here or with your noreply address."
         },
-        .Commits => "The branch $name only takes signed commits, and these are more than ${bs.signing.MOST_CHECKED}, too many to check at once. Push them in parts.",
+        .Commits => "The branch $name only takes signed commits, and these are more than ${bs.signing.MOST_CHECKED}, too many to check at once. Push them in smaller parts.",
     }
 }
 

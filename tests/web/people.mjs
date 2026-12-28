@@ -536,7 +536,7 @@ describe("making", { concurrency: 4 }, () => {
       const name = page.getByLabel("Name", { exact: true });
       await name.fill("watch");
       await page.getByRole("button", { name: "Create team" }).click();
-      await page.getByText("has a team with this name already").waitFor();
+      await page.getByText("already has a team with this name").waitFor();
       await name.fill("Listeners");
       await page.getByRole("radio", { name: "Issues: Read" }).check();
       await page.getByRole("button", { name: "Create team" }).click();

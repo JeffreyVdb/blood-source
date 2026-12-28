@@ -91,9 +91,9 @@ bad-text {"what":"runner-name","most":100} The name of a runner has more than 10
 bad-text {"what":"team-name","most":100} The name of a team has more than 100 characters, or characters that cannot be shown.
 bad-text {"what":"title","most":100} The title has more than 100 characters, or characters that cannot be shown.
 bad-text {"what":"token-name","most":100} The name of a token has more than 100 characters, or characters that cannot be shown.
-bad-time {"most":31622400} A time is a whole number of seconds from 1 to 31622400.
+bad-time {"most":31622400} A time is a whole number of seconds from 1 to 31622400 (366 days).
 bad-tracker-format {} The address of an issue has to begin with https:// or http:// and a host, and have {index} behind that.
-bad-tracker-pattern {"most":255} The pattern has to be a regular expression of at most 255 bytes, without lookaround and backreferences.
+bad-tracker-pattern {"most":255} The pattern has to be a valid regular expression of 1 to 255 bytes, without lookaround or backreferences.
 bad-tracker-style {} The style of an external tracker can be numeric, alphanumeric or regexp.
 bad-tracker-url {} The address of an external tracker has to begin with https:// or http:// and a host, without blanks or quotes.
 bad-update-style {} The usual way to update can be merge or rebase.
@@ -128,17 +128,17 @@ base-private {} The base is private, and more people can read the repository of 
 body-too-large {"most":65536} The request body is larger than the 65536-byte limit.
 branch-exists {} There is a branch of this name already.
 branch-in-the-way {} Another branch is in the way. If one is called "fix", no other can begin with "fix/".
-branch-protected {"from":"commits"} This branch only takes signed commits, and these are too many to check at once. Bring them in parts.
+branch-protected {"from":"commits"} This branch only takes signed commits, and these are too many to check at once. Push them in smaller parts.
 branch-protected {"from":"create"} A rule protects branches of this name, and you may not create one. Choose another name.
 branch-protected {"from":"delete"} This branch is protected, and you may not delete it.
 branch-protected {"from":"files"} This branch is protected, and some of these files cannot be changed in it. Take those changes out first.
 branch-protected {"from":"force"} This branch is protected, and its history cannot be rewritten. Push without force.
 branch-protected {"from":"push"} This branch is protected, and you may not change it directly. Use another branch and open a merge request.
-branch-protected {"from":"unsigned"} This branch only takes signed commits. Sign them with an SSH key of your account, and commit with an address that you confirmed here.
+branch-protected {"from":"unsigned"} This branch only takes signed commits. Sign them with an SSH key of your account, and commit with an address that you confirmed here or with your noreply address.
 busy {"with":"anything"} The server is busy. Try again in a moment.
 busy {"with":"pushes"} The server is busy with other pushes. Try again in a moment.
 busy {"with":"requests"} The server is busy with other requests. Try again in a moment.
-cannot-sign {} The base branch only takes signed commits, and the server has no key to sign what it would make. Ask an administrator to look at the server's log.
+cannot-sign {} The base branch only takes signed commits, and the server has no key to sign the new commit. Fast-forward if you can, or ask an administrator to look at the server's log.
 cards-need-column {} The column still has cards. Choose another column for them.
 changes-asked {} Somebody asked for changes.
 check-of-server {} This name belongs to Actions: it ends with an event, such as (push), or begins with the name of a workflow. Only the server reports such checks.
@@ -147,14 +147,14 @@ closed-to-reviews {} The merge request is closed. You can still comment on it.
 comment-empty {} A comment needs a text.
 commit-not-in-merge-request {} This commit does not belong to the merge request.
 commit-too-old {} This commit was there before the merge request. Give the one with which it was merged.
-commits-unsigned {"count":2} The base branch only takes signed commits. Commits whose signature does not count: 2. Sign them with an SSH key of an account here.
+commits-unsigned {"count":2} The base branch only takes signed commits. Commits that have no valid signature: 2. Sign them with an SSH key of the account that has the committer's confirmed or noreply address.
 conversation-locked {} The conversation is locked. Only those who may write to the repository can comment.
 database-failed {} The database did not answer. The log of the server says why.
 database-not-ready {} The database is not ready. To see why, look at the server's log: on standard error, or with journalctl under systemd.
 date-too-early {} A date cannot be before 1970.
 default-branch-missing {} There is no such branch. Push it first.
 default-branch-stays {} The default branch cannot be deleted. Make another one the default first.
-dependencies-open {"count":2} This waits for others that are open. Number of them: 2. Close those first.
+dependencies-open {"count":2} This waits for open issues or merge requests. Number of them: 2. Close those first.
 dependency-circle {} These would wait for each other, and nobody could close any of them.
 dependency-there {} One of these waits for the other already.
 deploy-key-exists {} This repository has this key already. Add the key of another machine, or change the one that is there.
@@ -271,7 +271,7 @@ no-workflow {} There is no such workflow at this place.
 not-a-file {} This is a directory or a submodule, or a part of the path is a file.
 not-a-fork {} This repository is not a fork, or you may not see the original.
 not-a-related-fork {} Only a branch of this repository or of a fork of it can be merged here.
-not-a-template {} This repository is no template. Somebody who administers it can make it one.
+not-a-template {} This repository is not a template. Somebody who administers it can make it one in its settings.
 not-assignable {} Only somebody who may write to the repository can be assigned.
 not-base64 {} The content has to be base64.
 not-by-hand {} This workflow cannot be started by hand, because it has no workflow_dispatch. Add that below "on" to allow it.
@@ -377,12 +377,12 @@ tag-protected {"from":"create"} A rule protects tags of this name, and you may n
 tag-protected {"from":"delete"} This tag is protected, and you may not delete it. Ask an administrator of the repository to add you to the rule.
 tag-protected {"from":"move"} This tag is protected, and you may not move it. Create a new tag, or ask an administrator of the repository to add you to the rule.
 tag-protected {"from":"too-many"} Checking these tags against the rules for tags took too many steps. Push fewer tags at once, or make the rules simpler.
-team-name-taken {} The organisation has a team with this name already.
+team-name-taken {} The organisation already has a team with this name, or the name belongs to a role.
 team-of-role {} Owners, writers and readers are roles of the organisation. Only who has them can be changed.
 team-right {} A team can give read or write for each part of a repository. Administration is for owners and for people invited to the repository.
 template-file-long {"path":"a/b","most":100} a/b has more than 100 bytes, and that is too long to fill in names.
-template-line {"line":3} Line 3 of the file .forgejo/template or .gitea/template is no pattern for files.
-template-path {"path":"a/b"} With the names filled in, a/b is no possible path, or there is a file already.
+template-line {"line":3} Line 3 of .forgejo/template or .gitea/template is not a valid pattern for files.
+template-path {"path":"a/b"} With the names filled in, a/b is not a valid path, or there is a file already.
 text-too-long {"field":"body","most":255} The text is longer than 255 bytes.
 text-too-long {"field":"description","most":255} The description is longer than 255 bytes.
 text-too-long {"field":"line-comment","most":255} The comment is longer than 255 bytes.
@@ -426,7 +426,7 @@ too-many {"what":"secrets","most":50} There can be at most 50 secrets in one pla
 too-many {"what":"ssh-keys","most":50} There can be at most 50 SSH keys.
 too-many {"what":"tag-rules","most":50} There can be at most 50 rules for tags in one repository.
 too-many {"what":"teams","most":50} There can be at most 50 teams.
-too-many {"what":"template-files","most":50} There can be at most 50 files to look through or to fill in in the template.
+too-many {"what":"template-files","most":50} There can be at most 50 files in the template that have to be read or filled in.
 too-many {"what":"template-patterns","most":50} There can be at most 50 patterns in the file of the template.
 too-many {"what":"times","most":50} There can be at most 50 entries of one account on one issue.
 too-many {"what":"variables","most":50} There can be at most 50 variables in one place.
@@ -437,7 +437,7 @@ too-many-checks {"most":1000} One commit can have at most 1000 different context
 too-many-files {} At most 50 files can be asked for at once.
 too-many-runs {"most":500} This repository already has 500 unfinished runs. Cancel one, or wait for one to finish.
 too-many-runs-from-jobs {"most":50} Jobs have started 50 runs already that go back to the same one. Somebody has to start the next one.
-too-many-to-check {"most":1000} The base branch only takes signed commits, and only 1000 can be checked at once. Bring them in parts.
+too-many-to-check {"most":1000} The base branch only takes signed commits, and at most 1000 can be checked at once. Merge them in smaller parts.
 took-too-long {} This took too long. Ask for less at once, or try again.
 update-method-off {} Updating by rebase is not allowed here, so it cannot be offered first.
 usual-method-off {} The way to merge that is offered first has to be one that is allowed.
