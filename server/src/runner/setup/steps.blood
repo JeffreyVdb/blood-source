@@ -118,9 +118,6 @@ pub fn build(n: Names, mut w: Wanted, exe: str, ca_file: Option<str>) needs { Ch
         if !is_mounted(m.directory) { make_directory(m.directory, 0)? }
         place(n, mut w, m.file, mount_text(m), 420)?
     }
-    let _ = call("systemd cannot read its units again", ["systemctl", "daemon-reload"])?
-    for m in n.mounts() { mount_disk(m, account)? }
-    make_places(n, account)?
 
     say("Configuration in ${n.etc()}")
     place(n, mut w, n.containers(), containers_text(has_pasta()), 420)?
@@ -138,6 +135,8 @@ pub fn build(n: Names, mut w: Wanted, exe: str, ca_file: Option<str>) needs { Ch
     copy_program(n, exe)?
     Progress.reached("program")
     let _ = call("systemd cannot read its units again", ["systemctl", "daemon-reload"])?
+    for m in n.mounts() { mount_disk(m, account)? }
+    make_places(n, account)?
     let _ = call("The service cannot be enabled", ["systemctl", "--quiet", "--no-reload", "enable", n.unit()])?
     Progress.reached("enabled")
 }
@@ -640,11 +639,13 @@ pub fn unbuild(n: Names) -> Vec<str> needs { Change } fails { Trouble } {
         drop_file(w, m.file)?
         let _ = does(["systemctl", "reset-failed", m.unit.clone()])
     }
-    let _ = does(["systemctl", "daemon-reload"])
-    if is_free(w, n.slice_file()) {
+    let ours = is_free(w, n.slice_file())
+    if ours {
         let _ = does(["systemctl", "stop", n.slice()])
         drop_file(w, n.slice_file())?
-        let _ = does(["systemctl", "daemon-reload"])
+    }
+    let _ = does(["systemctl", "daemon-reload"])
+    if ours {
         for u in [n.unit(), n.jobs(), n.fence(), n.slice()] { let _ = does(["systemctl", "reset-failed", u.clone()]) }
     }
 
