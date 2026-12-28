@@ -380,6 +380,11 @@ def test_schedules(world):
     def ran():
         return repeated(world)
 
+    # Start the test clock at the next 12:00 UTC so advancing by an hour never crosses
+    # test.nightly (02:30 UTC) regardless of the host's wall-clock time of day.
+    now_ms = int(time.time() * 1000)
+    base = ((now_ms + 12 * HOUR) // DAY) * DAY + 12 * HOUR - now_ms
+    world.clock.write_text(str(base))
     world.make()
     # A second start within the hour.
     world.start()
@@ -387,7 +392,7 @@ def test_schedules(world):
     assert ran() == {"test.hourly": 1}, ran()
     world.stop()
     for ahead, wanted in [(HOUR + 1000, (2, 0)), (10 * DAY, (3, 1)), (10 * DAY + 60_000, (3, 1)), (11 * DAY + 2000, (4, 2))]:
-        world.clock.write_text(str(ahead))
+        world.clock.write_text(str(base + ahead))
         world.start()
         wait(lambda: (ran()["test.hourly"], ran()["test.nightly"]) == wanted and not world.query("SELECT 1 FROM tasks"), what=ran)
         time.sleep(0.3)

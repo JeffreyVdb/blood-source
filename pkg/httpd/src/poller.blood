@@ -6,6 +6,106 @@ priv const PORT_TOKEN: u64 = 1
 priv const SIGNAL_TOKEN: u64 = 2
 priv const FIRST_SLOT: u64 = 16
 
+/// Circular FIFO overflow queue for `Lane.Short` when the bounded lock-free ring is full, so the
+/// poller never blocks on a channel send and failed front flushes restore in O(1).
+priv linear struct CallQueue {
+    priv items: Vec<Option<Call>>,
+    priv head: u64 = 0,
+    priv count: u64 = 0,
+}
+
+priv fn new_call_queue() -> CallQueue {
+    CallQueue { items: Vec.new_linear<Option<Call>>() }
+}
+
+priv fn CallQueue.grow(mut q: CallQueue) {
+    let old_cap = q.items.len_linear()
+    let new_cap = if old_cap == 0 { 16u64 } else { old_cap * 2 }
+    let next = Vec.new_linear<Option<Call>>()
+    for i in 0..q.count {
+        let idx = (q.head + i) % old_cap
+        let taken = std.mem.replace(mut q.items[idx], Option<Call>.None)
+        next.push_linear(move taken)
+    }
+    for _ in q.count..new_cap {
+        next.push_linear(Option<Call>.None)
+    }
+    let old = std.mem.replace(mut q.items, move next)
+    for slot in move old {
+        if move slot is .Some(c) { unreachable_call(move c) }
+    }
+    q.head = 0
+}
+
+priv fn CallQueue.push(mut q: CallQueue, move c: Call) {
+    if q.count == q.items.len_linear() { q.grow() }
+    let cap = q.items.len_linear()
+    let tail = (q.head + q.count) % cap
+    let old = std.mem.replace(mut q.items[tail], Option<Call>.Some(move c))
+    if move old is .Some(extra) { unreachable_call(move extra) }
+    q.count += 1
+}
+
+priv fn CallQueue.push_front(mut q: CallQueue, move c: Call) {
+    if q.count == q.items.len_linear() { q.grow() }
+    let cap = q.items.len_linear()
+    q.head = if q.head == 0 { cap - 1 } else { q.head - 1 }
+    let old = std.mem.replace(mut q.items[q.head], Option<Call>.Some(move c))
+    if move old is .Some(extra) { unreachable_call(move extra) }
+    q.count += 1
+}
+
+priv fn CallQueue.pop(mut q: CallQueue) -> Option<Call> {
+    if q.count == 0 { return Option<Call>.None }
+    let cap = q.items.len_linear()
+    let taken = std.mem.replace(mut q.items[q.head], Option<Call>.None)
+    q.head = (q.head + 1) % cap
+    q.count -= 1
+    if q.count == 0 {
+        q.head = 0
+        if cap > 256 { q.reset() }
+    }
+    taken
+}
+
+priv fn CallQueue.front_queued_ns(q: CallQueue) -> Option<u64> {
+    if q.count == 0 { return .None }
+    if q.items[q.head] is .Some(c) { .Some(c.queued_ns) } else { .None }
+}
+
+priv fn CallQueue.reset(mut q: CallQueue) {
+    while (try q.items.pop_linear()) is .Ok(slot) {
+        if move slot is .Some(c) { unreachable_call(move c) }
+    }
+    q.head = 0
+    q.count = 0
+}
+
+priv fn unreachable_call(move c: Call) { unreachable_call(move c) }
+
+priv fn call_queue_push(mut q: CallQueue, move c: Call) { q.push(move c) }
+priv fn call_queue_push_front(mut q: CallQueue, move c: Call) { q.push_front(move c) }
+priv fn call_queue_pop(mut q: CallQueue) -> Option<Call> { q.pop() }
+
+priv fn drop_call_queue(move q: CallQueue) needs { std.sys.Net, std.sys.Poll } {
+    let CallQueue { items, .. } = move q
+    for slot in move items {
+        if move slot is .Some(c) { close_call(move c) }
+    }
+}
+
+/// Power-of-two timestamp ring for `hub.short` (cap <= 1024, plus at most 32 primary workers
+/// between `recv` and `short_dequeued.fetch_add`), tracking the exact `queued_ns` of the oldest
+/// waiting request without mutating the channel.
+priv const SHORT_TIMES_CAP: u64 = 2048
+priv const SHORT_TIMES_MASK: u64 = 2047
+
+priv fn new_short_times() -> Vec<u64> {
+    let times: Vec<u64> = Vec.with_capacity(SHORT_TIMES_CAP)
+    for _ in 0..SHORT_TIMES_CAP { times.push(0u64) }
+    times
+}
+
 /// The connections that nobody works on, by the number the poller's queue knows them by.
 priv linear struct Lot {
     priv slots: Vec<Option<Parked>>,
@@ -13,7 +113,32 @@ priv linear struct Lot {
     /// How many bytes of bodies and replies they hold.
     priv held: u64 = 0,
     priv lanes: Lanes,
+    priv overflow_short: CallQueue,
+    priv swallow_buf: std.bytes.Bytes = std.bytes.Bytes.new(),
+    priv date_cache: http.DateCache = http.DateCache.new(),
+    /// Elastic worker pool state owned exclusively by the poller thread.
+    priv soft_workers: u64 = 0,
+    priv max_overflow: u64 = 0,
+    priv spawned_overflow: u64 = 0,
+    priv spawned_exchanges: u64 = 0,
+    priv spawned_downloads: u64 = 0,
+    priv spawned_costly: u64 = 0,
+    priv short_times: Vec<u64>,
+    priv short_enqueued: u64 = 0,
 }
+
+priv fn new_lot(config: Config, soft_workers: u64) -> Lot {
+    Lot {
+        slots: Vec.new_linear<Option<Parked>>(), free: [], lanes: new_lanes(config),
+        overflow_short: new_call_queue(), soft_workers, max_overflow: std.u64.saturating_sub(config.workers, soft_workers),
+        short_times: new_short_times(),
+    }
+}
+
+/// How old the oldest queued primary short-lane request must be before overflow short workers are
+/// spawned/woken. Fast bursts drain in sub-millisecond queue wait times; blocking bursts exceed it
+/// even when primary workers keep completing short blocking calls.
+priv const OVERFLOW_STALL_NS: u64 = 5_000_000
 
 /// How often the poller looks at deadlines while it has any.
 priv const TICK_NS: u64 = 250_000_000
@@ -28,30 +153,109 @@ priv const ACCEPT_PAUSE_NS: u64 = 100_000_000
 priv const LAST_MS: u64 = 2_000
 
 /// The poller's turns, until the server has stopped.
-priv fn watch(mut poll: std.sys.Poller, mut port: Option<std.os.Fd>, signals: std.sys.SignalWatcher, hub: Hub, control: std.sync.Shared<Control>, config: Config) needs {
+priv fn watch(mut poll: std.sys.Poller, mut port: Option<std.os.Fd>, signals: std.sys.SignalWatcher, hub: Hub, control: std.sync.Shared<Control>, config: Config, soft_workers: u64) needs {
     Site, Io, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Process, Sys,
 } {
     let readable = std.sys.Interest.of(.Readable)
     if std.sys.Signals.poll_fd(signals) is .Some(fd) {
         std.sys.Poll.register_fd(mut poll, fd, std.sys.Token { raw: SIGNAL_TOKEN }, readable) ?? ()
     }
-    let lot = Lot { slots: Vec.new_linear<Option<Parked>>(), free: [], lanes: new_lanes(config) }
+    let lot = new_lot(config, soft_workers)
     let events: Vec<std.sys.PollEvent> = []
-    let back = Vec.new_linear<Parked>()
     let listening = false
     let accept_from: u64 = 0
     let next_sweep: u64 = 0
     let drain_until: Option<u64> = .None
     let last_until: Option<u64> = .None
     loop {
+        // Snapshot `wake_seq` BEFORE reading `active` and draining `hub.returned`. Any worker
+        // that pushes to `hub.returned` or decrements `active` calls `notify_poller()` afterward,
+        // bumping `wake_seq` so the Dekker check below never sleeps past unseen work.
+        let last_seq = control.with { c => c.wake_seq.value.load(.Acquire) }
         let now = std.sys.Clock.now()
+        let stopping = stage_of(control) != RUNNING
+        // Read before draining `returned`: a worker sends back first and counts down second.
+        let active = control.with { c => c.active.value.load(.Acquire) }
+        while hub.returned.try_recv() is .Ok(p) {
+            if p.call.link.place is .Some(place) {
+                p.call.link.place = .None
+                lanes_free(mut lot.lanes, place)
+            }
+            take_back(mut poll, mut lot, move p, stopping, now, control, config)
+        }
+        if !stopping {
+            spill_stalled_short(mut lot, hub, control, now)
+            flush_short_overflow(mut lot, hub, control, now)
+        }
+        if stopping && drain_until is .None {
+            drain_until = .Some(std.u64.saturating_add(now, ms_to_ns(config.drain_ms)))
+            if std.mem.replace(mut port, Option<std.os.Fd>.None) is .Some(fd) {
+                if listening { std.sys.Poll.deregister_fd(mut poll, fd.borrow()) ?? () }
+                std.sys.Net.close_quiet(move fd)
+            }
+            next_sweep = 0
+        }
+        if stopping {
+            let dropped = refuse_waiting(mut poll, mut lot, now, hub, control, config)
+            active = std.u64.saturating_sub(active, dropped)
+        }
+        if now >= next_sweep {
+            sweep(mut poll, mut lot, now, stopping, hub, control, config)
+            lanes_look(mut lot.lanes, control, now)
+            if !stopping && open_now(control) >= config.max_connections { make_room(mut poll, mut lot, now, control, config) }
+            next_sweep = now + TICK_NS
+        }
+        if !stopping { admit(mut poll, mut lot, now, hub, control, config) }
+        if drain_until is .Some(until) {
+            if active == 0 && lot.free.len() == lot.slots.len_linear() && lot.overflow_short.count == 0 { break }
+            if now >= until && last_until is .None {
+                drop_replies(mut poll, mut lot, control)
+                last_until = .Some(now + ms_to_ns(LAST_MS))
+                control.with { c => c.stage.value.store(ENDING, .Release) }
+            }
+            if last_until is .Some(last) && now >= last {
+                if active > 0 { std.sys.Process.exit(1) }
+                break
+            }
+        }
+
         let room = open_now(control) < config.max_connections
         if drain_until is .None && room != listening && now >= accept_from {
             if port is .Some(fd) { listening = listen_to(mut poll, fd, room) }
         }
-        let is_quiet = listening && lot.free.len() == lot.slots.len_linear() && stage_of(control) == RUNNING
+        let short_queued = hub.short.len() + lot.overflow_short.count
+        let oldest_ns: Option<u64> = if lot.max_overflow > 0 && stage_of(control) == RUNNING {
+            oldest_short_queued_ns(lot, hub, control)
+        } else {
+            .None
+        }
+        let is_quiet = listening && lot.free.len() == lot.slots.len_linear() && stage_of(control) == RUNNING && short_queued == 0
+        let timeout_ns = match oldest_ns {
+            .Some(ts) => {
+                let age = std.u64.saturating_sub(now, ts)
+                if age >= OVERFLOW_STALL_NS { OVERFLOW_STALL_NS } else { std.num.max<u64>(1_000_000, OVERFLOW_STALL_NS - age) }
+            },
+            .None => if is_quiet { QUIET_NS } else { TICK_NS },
+        }
+        // Dekker handshake: every connection returned up to `last_seq` is already registered in
+        // `poll`. Advertise sleeping BEFORE re-checking `wake_seq`; if a worker published state
+        // since `last_seq` (or stopping started), harvest ready sockets non-blockingly and loop.
+        let need_block = control.with { c =>
+            c.poller_sleeping.value.store(1, .SeqCst)
+            if c.wake_seq.value.load(.SeqCst) != last_seq || (!stopping && c.stage.value.load(.SeqCst) != RUNNING) {
+                c.poller_sleeping.value.store(0, .Release)
+                false
+            } else {
+                true
+            }
+        }
         // An interrupted or failed wait is only an early turn.
-        let _ = std.sys.Poll.wait(mut poll, mut events, .Some(if is_quiet { QUIET_NS } else { TICK_NS })) ?? 0
+        if need_block {
+            let _ = std.sys.Poll.wait(mut poll, mut events, .Some(timeout_ns)) ?? 0
+            control.with { c => c.poller_sleeping.value.store(0, .Release) }
+        } else {
+            let _ = std.sys.Poll.wait(mut poll, mut events, .Some(0)) ?? 0
+        }
         now = std.sys.Clock.now()
 
         let arrivals = false
@@ -64,21 +268,7 @@ priv fn watch(mut poll: std.sys.Poller, mut port: Option<std.os.Fd>, signals: st
         while (std.sys.Signals.try_recv(signals) ?? Option<std.sys.Signal>.None) is .Some(_) {
             if !begin_stop(control) { std.sys.Process.exit(130) }
         }
-
-        // Read before the channel: a worker gives back first and counts down second.
-        let active = control.with { c => c.active.load(.SeqCst) }
-        let _ = hub.returned.drain(mut back)
-        let stopping = stage_of(control) != RUNNING
-        for p in move back {
-            if p.call.link.place is .Some(place) {
-                p.call.link.place = .None
-                lanes_free(mut lot.lanes, place)
-            }
-            take_back(mut poll, mut lot, move p, stopping, now, control, config)
-        }
-        back = Vec.new_linear<Parked>()
-
-        if arrivals && !stopping {
+        if arrivals && stage_of(control) == RUNNING {
             if port is .Some(fd) {
                 if !accept_some(mut poll, mut lot, fd, now, control, config) {
                     make_room(mut poll, mut lot, now, control, config)
@@ -87,43 +277,15 @@ priv fn watch(mut poll: std.sys.Poller, mut port: Option<std.os.Fd>, signals: st
                 }
             }
         }
-        if stopping && drain_until is .None {
-            drain_until = .Some(std.u64.saturating_add(now, ms_to_ns(config.drain_ms)))
-            if std.mem.replace(mut port, Option<std.os.Fd>.None) is .Some(fd) {
-                if listening { std.sys.Poll.deregister_fd(mut poll, fd.borrow()) ?? () }
-                std.sys.Net.close_quiet(move fd)
-            }
-            next_sweep = 0
-        }
-        if stopping { refuse_waiting(mut poll, mut lot, now, hub, control, config) }
-        if now >= next_sweep {
-            sweep(mut poll, mut lot, now, stopping, hub, control, config)
-            lanes_look(mut lot.lanes, control, now)
-            if !stopping && open_now(control) >= config.max_connections { make_room(mut poll, mut lot, now, control, config) }
-            next_sweep = now + TICK_NS
-        }
-        if !stopping { admit(mut poll, mut lot, now, hub, control) }
-        if drain_until is .Some(until) {
-            if active == 0 && lot.free.len() == lot.slots.len_linear() { break }
-            if now >= until && last_until is .None {
-                drop_replies(mut poll, mut lot, control)
-                last_until = .Some(now + ms_to_ns(LAST_MS))
-                control.with { c => c.stage.store(ENDING, .SeqCst) }
-            }
-            if last_until is .Some(last) && now >= last {
-                if active > 0 { std.sys.Process.exit(1) }
-                break
-            }
-        }
     }
-    let Lot { slots, .. } = move lot
+    let Lot { slots, overflow_short, .. } = move lot
+    drop_call_queue(move overflow_short)
     for s in move slots {
         if move s is .Some(p) { drop_parked(move p, control) }
     }
-    std.Vec.drain_with(move back) { move p => drop_parked(move p, control) }
 }
 
-priv fn open_now(control: std.sync.Shared<Control>) -> u64 { control.with { c => c.open.load(.SeqCst) } }
+priv fn open_now(control: std.sync.Shared<Control>) -> u64 { control.with { c => c.open.value.load(.Acquire) } }
 
 /// Starts or stops watching the port. Returns whether it is watched now.
 priv fn listen_to(mut poll: std.sys.Poller, fd: std.os.Fd, on: bool) -> bool needs { std.sys.Poll } {
@@ -148,7 +310,7 @@ priv fn accept_some(mut poll: std.sys.Poller, mut lot: Lot, port: std.os.Fd, now
                 _ => return false,
             },
         }
-        let _ = control.with { c => c.open.fetch_add(1, .SeqCst) }
+        let _ = control.with { c => c.open.value.fetch_add(1, .AcqRel) }
         keep_little_unsent(fd)
         let peer = peer_of(fd)
         let c = new_call(move fd, peer, control, config)
@@ -245,7 +407,7 @@ priv fn drop_parked(move p: Parked, control: std.sync.Shared<Control>) needs { S
     let Parked { call, .. } = move p
     if call.owed is .Some(_) { give_up(mut call, if call.link.late { .TooSlow } else { .ClientGone }) }
     close_call(move call)
-    let _ = control.with { c => c.open.fetch_sub(1, .SeqCst) }
+    let _ = control.with { c => c.open.value.fetch_sub(1, .AcqRel) }
 }
 
 /// Keeps what a worker gave back. While the server stops, only for those that still take a reply.
@@ -260,21 +422,157 @@ priv fn take_back(mut poll: std.sys.Poller, mut lot: Lot, move p: Parked, stoppi
     }
 }
 
-/// Gives a connection to the workers of its lane.
-priv fn hand_over(move c: Call, lane: Lane, now: u64, hub: Hub, control: std.sync.Shared<Control>) needs { std.sys.Net, std.sys.Poll } {
+/// Pushes `c` into `hub.short` and records its `queued_ns` in the poller-owned timestamp ring.
+priv fn push_short_ring(mut lot: Lot, move c: Call, hub: Hub) -> Result<(), std.sync.SendError<Call>> {
+    let ts = c.queued_ns
+    let res = hub.short.try_send(move c)
+    if res.is_ok() {
+        lot.short_times[lot.short_enqueued & SHORT_TIMES_MASK] = ts
+        lot.short_enqueued += 1
+    }
+    res
+}
+
+/// Returns the `queued_ns` of the oldest un-dequeued request waiting for a primary short worker.
+priv fn oldest_short_queued_ns(lot: Lot, hub: Hub, control: std.sync.Shared<Control>) -> Option<u64> {
+    let deq = control.with { c => c.short_dequeued.value.load(.Acquire) }
+    if deq < lot.short_enqueued && hub.short.len() > 0 {
+        return .Some(lot.short_times[deq & SHORT_TIMES_MASK])
+    }
+    lot.overflow_short.front_queued_ns()
+}
+
+/// True when overflow short workers exist and the oldest queued short request has waited at least
+/// `OVERFLOW_STALL_NS`, regardless of whether primary workers keep completing other short calls.
+priv fn is_primary_stalled(lot: Lot, hub: Hub, control: std.sync.Shared<Control>, now: u64) -> bool {
+    if lot.max_overflow == 0 { return false }
+    let .Some(oldest) = oldest_short_queued_ns(lot, hub, control) else { return false }
+    std.u64.saturating_sub(now, oldest) >= OVERFLOW_STALL_NS
+}
+
+/// Ensures enough overflow short workers are spawned for `need` concurrent overflow calls.
+priv fn ensure_overflow_worker(mut lot: Lot, hub: Hub, need: u64) {
+    while lot.spawned_overflow < lot.max_overflow && lot.spawned_overflow < need {
+        if hub.spawn_req.send(.ShortOverflow).is_ok() {
+            lot.spawned_overflow += 1
+        } else {
+            break
+        }
+    }
+}
+
+/// Routes a call to `hub.short_overflow` if an overflow slot is free, returning `.Some(c)` if
+/// the overflow channel could not take it. `overflow_busy` is reserved BEFORE enqueuing and
+/// released on completion (or failed enqueue / shutdown drain), eliminating the race where a
+/// worker dequeues before bumping `overflow_busy` and leaves a second overflow call stranded.
+priv fn try_send_overflow(mut lot: Lot, move c: Call, hub: Hub, control: std.sync.Shared<Control>) -> Option<Call> {
+    let inflight = control.with { ctl => ctl.overflow_busy.value.load(.Acquire) }
+    if inflight >= lot.max_overflow { return .Some(move c) }
+    ensure_overflow_worker(mut lot, hub, inflight + 1)
+    let _ = control.with { ctl => ctl.overflow_busy.value.fetch_add(1, .AcqRel) }
+    match hub.short_overflow.try_send(move c) {
+        .Ok(_) => .None,
+        .Err(.Full { item }) | .Err(.Closed { item }) => {
+            let _ = control.with { ctl => ctl.overflow_busy.value.fetch_sub(1, .AcqRel) }
+            .Some(move item)
+        },
+    }
+}
+
+/// When the oldest queued primary short request has waited at least `OVERFLOW_STALL_NS`, spills
+/// queued calls in FIFO order from `hub.short` into `hub.short_overflow` so blocking handlers
+/// cannot starve waiting requests even when primary workers keep turning over short blockers.
+priv fn spill_stalled_short(mut lot: Lot, hub: Hub, control: std.sync.Shared<Control>, now: u64) {
+    let moved: u64 = 0
+    while moved < lot.max_overflow && is_primary_stalled(lot, hub, control, now) {
+        let inflight = control.with { ctl => ctl.overflow_busy.value.load(.Acquire) }
+        if inflight >= lot.max_overflow { break }
+        let c = match hub.short.try_recv() {
+            .Ok(item) => {
+                let _ = control.with { ctl => ctl.short_dequeued.value.fetch_add(1, .Release) }
+                item
+            },
+            .Err(_) => break,
+        }
+        if try_send_overflow(mut lot, move c, hub, control) is .Some(back) {
+            lot.overflow_short.push_front(move back)
+            control.with { ctl => ctl.short_overflowed.value.store(1, .Release) }
+            break
+        }
+        moved += 1
+    }
+}
+
+/// Moves queued short-lane overflow calls into `hub.short` (or `hub.short_overflow` when aged).
+priv fn flush_short_overflow(mut lot: Lot, hub: Hub, control: std.sync.Shared<Control>, now: u64) needs { std.sys.Net, std.sys.Poll } {
+    while lot.overflow_short.count > 0 {
+        let .Some(c) = lot.overflow_short.pop() else { break }
+        let rem = if is_primary_stalled(lot, hub, control, now) || (lot.max_overflow > 0 && std.u64.saturating_sub(now, c.queued_ns) >= OVERFLOW_STALL_NS) {
+            try_send_overflow(mut lot, move c, hub, control)
+        } else {
+            Option<Call>.Some(move c)
+        }
+        let .Some(next) = move rem else { continue }
+        match push_short_ring(mut lot, move next, hub) {
+            .Ok(_) => (),
+            .Err(.Full { item }) => {
+                lot.overflow_short.push_front(move item)
+                break
+            },
+            .Err(.Closed { item }) => {
+                close_call(move item)
+                let _ = control.with { ctl => ctl.active.value.fetch_sub(1, .AcqRel) }
+                let _ = control.with { ctl => ctl.open.value.fetch_sub(1, .AcqRel) }
+            },
+        }
+    }
+    control.with { ctl => ctl.short_overflowed.value.store(if lot.overflow_short.count > 0 { 1 } else { 0 }, .Release) }
+}
+
+/// Gives a connection to the workers of its lane. Never blocks the poller thread.
+priv fn hand_over(mut lot: Lot, move c: Call, lane: Lane, now: u64, hub: Hub, control: std.sync.Shared<Control>) needs { std.sys.Net, std.sys.Poll } {
     c.queued_ns = now
     // Time that passed while nobody worked on it is time that the client took.
     let passed = std.u64.saturating_sub(now, c.link.parked_ns)
     if c.stage is .Body | .Drain { c.link.reading.spent_ns = std.u64.saturating_add(c.link.reading.spent_ns, passed) }
     if c.stage is .Reply { c.link.writing.spent_ns = std.u64.saturating_add(c.link.writing.spent_ns, passed) }
-    let _ = control.with { ctl => ctl.active.fetch_add(1, .SeqCst) }
-    // The channels have no limit and close after the poller has ended.
-    match lane_channel(hub, lane).send(move c) {
+    let _ = control.with { ctl => ctl.active.value.fetch_add(1, .Relaxed) }
+    if lane is .Short {
+        if lot.overflow_short.count > 0 {
+            lot.overflow_short.push(move c)
+            control.with { ctl => ctl.short_overflowed.value.store(1, .Release) }
+        } else {
+            match push_short_ring(mut lot, move c, hub) {
+                .Ok(_) => (),
+                .Err(.Full { item }) => {
+                    lot.overflow_short.push(move item)
+                    control.with { ctl => ctl.short_overflowed.value.store(1, .Release) }
+                },
+                .Err(.Closed { item }) => {
+                    close_call(move item)
+                    let _ = control.with { ctl => ctl.active.value.fetch_sub(1, .AcqRel) }
+                    let _ = control.with { ctl => ctl.open.value.fetch_sub(1, .AcqRel) }
+                    return
+                },
+            }
+        }
+        // Spill oldest queued calls first so FIFO order is preserved when overflow wakes up.
+        spill_stalled_short(mut lot, hub, control, now)
+        if lot.overflow_short.count > 0 { flush_short_overflow(mut lot, hub, control, now) }
+        return
+    }
+    // Placed lanes are sized for the full configured lane (`<= MOST_PLACES`); release any reserved
+    // place defensively if handoff ever fails.
+    match lane_channel(hub, lane).try_send(move c) {
         .Ok(_) => (),
         .Err(.Full { item }) | .Err(.Closed { item }) => {
+            if item.link.place is .Some(place) {
+                item.link.place = .None
+                lanes_free(mut lot.lanes, place)
+            }
             close_call(move item)
-            let _ = control.with { ctl => ctl.active.fetch_sub(1, .SeqCst) }
-            let _ = control.with { ctl => ctl.open.fetch_sub(1, .SeqCst) }
+            let _ = control.with { ctl => ctl.active.value.fetch_sub(1, .AcqRel) }
+            let _ = control.with { ctl => ctl.open.value.fetch_sub(1, .AcqRel) }
         },
     }
 }
@@ -285,7 +583,7 @@ priv fn stir(mut poll: std.sys.Poller, mut lot: Lot, slot: u64, has_left: bool, 
     if !has_left && slot < lot.slots.len_linear() && lot.slots[slot] is .Some(p) && p.next is .Enter { return }
     if unpark(mut poll, mut lot, slot) is .Some(p) {
         if p.next is .Linger {
-            let more = if p.call.link.fd is .Some(fd) { swallow(fd) } else { false }
+            let more = if p.call.link.fd is .Some(fd) { swallow(fd, mut lot.swallow_buf) } else { false }
             if more { park(mut poll, mut lot, move p, now, control, config) } else { drop_parked(move p, control) }
             return
         }
@@ -296,22 +594,34 @@ priv fn stir(mut poll: std.sys.Poller, mut lot: Lot, slot: u64, has_left: bool, 
         // A reply that is under way is not refused any more.
         let is_new = !(p.next is .Reply | .Drain)
         let Parked { call, .. } = move p
-        if is_new && hub.short.len() >= std.num.max<u64>(1, config.max_queue) {
+        let queued = hub.short.len() + hub.short_overflow.len() + lot.overflow_short.count
+        if is_new && queued >= std.num.max<u64>(1, config.max_queue) {
             turn_away(mut poll, mut lot, move call, 503, now, control, config)
         } else {
-            hand_over(move call, .Short, now, hub, control)
+            hand_over(mut lot, move call, .Short, now, hub, control)
         }
     }
 }
 
 /// Refuses the requests that no worker has begun yet. A server that stops starts no request, and
-/// their clients shouldn't have to wait for those that are running to hear of it.
-priv fn refuse_waiting(mut poll: std.sys.Poller, mut lot: Lot, now: u64, hub: Hub, control: std.sync.Shared<Control>, config: Config) needs { Site, Io, std.sys.Net, std.sys.Poll } {
+/// their clients shouldn't have to wait for those that are running to hear of it. Returns how many
+/// queued items were removed from `active`.
+priv fn refuse_waiting(mut poll: std.sys.Poller, mut lot: Lot, now: u64, hub: Hub, control: std.sync.Shared<Control>, config: Config) -> u64 needs { Site, Io, std.sys.Net, std.sys.Poll } {
     let waiting = Vec.new_linear<Call>()
-    let _ = hub.short.drain(mut waiting)
+    let short_drained = hub.short.drain(mut waiting)
+    if short_drained > 0 {
+        let _ = control.with { ctl => ctl.short_dequeued.value.fetch_add(short_drained, .Release) }
+    }
+    let ov_drained = hub.short_overflow.drain(mut waiting)
+    if ov_drained > 0 {
+        let _ = control.with { ctl => ctl.overflow_busy.value.fetch_sub(ov_drained, .Release) }
+    }
+    while lot.overflow_short.pop() is .Some(c) { waiting.push_linear(move c) }
+    control.with { ctl => ctl.short_overflowed.value.store(0, .Release) }
     let _ = hub.exchanges.drain(mut waiting)
     let _ = hub.downloads.drain(mut waiting)
     let _ = hub.costly.drain(mut waiting)
+    let removed = waiting.len_linear()
     for c in move waiting {
         if c.link.place is .Some(place) {
             c.link.place = .None
@@ -322,16 +632,19 @@ priv fn refuse_waiting(mut poll: std.sys.Poller, mut lot: Lot, now: u64, hub: Hu
         } else {
             turn_away(mut poll, mut lot, move c, 503, now, control, config)
         }
-        let _ = control.with { ctl => ctl.active.fetch_sub(1, .SeqCst) }
+        let _ = control.with { ctl => ctl.active.value.fetch_sub(1, .AcqRel) }
     }
+    removed
 }
 
 /// Drops what a client still sends after its last reply. `false` once it has closed.
-priv fn swallow(fd: std.os.Fd) -> bool needs { std.sys.Net } {
-    let scratch = std.bytes.Bytes.new()
-    try {
+priv fn swallow(fd: std.os.Fd, mut scratch: std.bytes.Bytes) -> bool needs { std.sys.Net } {
+    scratch.clear()
+    let got = try {
         std.sys.Net.recv_upto(fd, mut scratch, IN_BYTES)? > 0
     } catch { std.sys.IoError { kind, .. } => kind is .WouldBlock }
+    if scratch.cap() > MAX_SCRATCH_CAP { scratch = std.bytes.Bytes.new() }
+    got
 }
 
 /// Refuses a connection from the poller itself, which must not wait: what the socket doesn't take
@@ -339,10 +652,12 @@ priv fn swallow(fd: std.os.Fd) -> bool needs { std.sys.Net } {
 priv fn turn_away(mut poll: std.sys.Poller, mut lot: Lot, move c: Call, status: u16, now: u64, control: std.sync.Shared<Control>, config: Config) needs { Site, Io, std.sys.Net, std.sys.Poll } {
     if c.stage is .Head && left_silently(mut c) {
         close_call(move c)
-        let _ = control.with { ctl => ctl.open.fetch_sub(1, .SeqCst) }
+        let _ = control.with { ctl => ctl.open.value.fetch_sub(1, .AcqRel) }
         return
     }
+    c.link.date_cache = lot.date_cache
     refuse(mut c, status, if status == 503 { .Some(config.retry_after_s) } else { .None })
+    lot.date_cache = c.link.date_cache
     c.rest = std.bytes.Bytes.new()
     c.at = 0
     if c.link.fd is .Some(fd) { std.sys.Net.shutdown_write(fd) ?? () }
@@ -369,7 +684,7 @@ priv fn sweep(mut poll: std.sys.Poller, mut lot: Lot, now: u64, stopping: bool, 
                 // The handler begins all the same, and says in its own words that the body came too slowly.
                 let Parked { call, .. } = move p
                 call.link.late = true
-                hand_over(move call, .Short, now, hub, control)
+                hand_over(mut lot, move call, .Short, now, hub, control)
             } else {
                 p.call.link.late = true
                 drop_parked(move p, control)
@@ -393,13 +708,19 @@ priv const SAFE_NS: u64 = 5_000_000_000
 /// How many connections are closed at once to make room.
 priv const ROOM_TURN: u64 = 32
 
+/// Identity of a parked connection, falling back to its peer IP before the first request.
+priv fn who_of(c: Call) -> str { if c.who.len() > 0 { c.who.clone() } else { peer_text(c) } }
+
 /// What each address has, of what `measure` counts.
 priv fn shares(lot: Lot, measure: |Parked| -> u64) -> Map<str, u64> {
     let all = Map.new<str, u64>()
     for slot in 0..lot.slots.len_linear() {
         if lot.slots[slot] is .Some(p) {
             let n = measure(p)
-            if n > 0 { all.insert(p.call.who.clone(), (all.lookup(p.call.who) ?? 0) + n) }
+            if n > 0 {
+                let name = who_of(p.call)
+                all.insert(name.clone(), (all.lookup(name) ?? 0) + n)
+            }
         }
     }
     all
@@ -423,7 +744,7 @@ priv fn make_room(mut poll: std.sys.Poller, mut lot: Lot, now: u64, control: std
     let .Some(who) = heaviest(shares(lot) { p => if may_go(p, now) { 1 } else { 0 } }) else { return }
     let found: Vec<(u64, u64)> = []
     for slot in 0..lot.slots.len_linear() {
-        if lot.slots[slot] is .Some(p) && p.call.who == who && may_go(p, now) { found.push((p.since_ns, slot)) }
+        if lot.slots[slot] is .Some(p) && who_of(p.call) == who && may_go(p, now) { found.push((p.since_ns, slot)) }
     }
     found.sort_by({ a, b => a.0.cmp(b.0) })
     // slice: a list, not text.
@@ -443,7 +764,7 @@ priv fn lighten(mut poll: std.sys.Poller, mut lot: Lot, now: u64, control: std.s
         let .Some(who) = heaviest(shares(lot) { p => weight(p) }) else { return }
         let (most, at): (u64, u64) = (0, 0)
         for slot in 0..lot.slots.len_linear() {
-            if lot.slots[slot] is .Some(p) && p.call.who == who && weight(p) > most {
+            if lot.slots[slot] is .Some(p) && who_of(p.call) == who && weight(p) > most {
                 most = weight(p)
                 at = slot
             }
@@ -460,17 +781,35 @@ priv fn lighten(mut poll: std.sys.Poller, mut lot: Lot, now: u64, control: std.s
     }
 }
 
+/// Ensures a placed lane has at least as many worker threads spawned as currently held places.
+priv fn ensure_lane_worker(mut lot: Lot, lane: Lane, hub: Hub, config: Config) {
+    let need = lanes_active_count(lot.lanes, lane)
+    match lane {
+        .Exchange => while lot.spawned_exchanges < need && lot.spawned_exchanges < config.exchanges {
+            if hub.spawn_req.send(.Exchange).is_ok() { lot.spawned_exchanges += 1 } else { break }
+        },
+        .Download => while lot.spawned_downloads < need && lot.spawned_downloads < config.downloads {
+            if hub.spawn_req.send(.Download).is_ok() { lot.spawned_downloads += 1 } else { break }
+        },
+        .Costly => while lot.spawned_costly < need && lot.spawned_costly < config.costly {
+            if hub.spawn_req.send(.Costly).is_ok() { lot.spawned_costly += 1 } else { break }
+        },
+        .Short => (),
+    }
+}
+
 /// Gives free places to those who wait for one.
-priv fn admit(mut poll: std.sys.Poller, mut lot: Lot, now: u64, hub: Hub, control: std.sync.Shared<Control>) needs { std.sys.Net, std.sys.Poll } {
+priv fn admit(mut poll: std.sys.Poller, mut lot: Lot, now: u64, hub: Hub, control: std.sync.Shared<Control>, config: Config) needs { std.sys.Net, std.sys.Poll } {
     if !lot.lanes.has_news { return }
     lot.lanes.has_news = false
     for lane in PLACED {
         while choose(lot, lane, now) is .Some((slot, place)) {
             if unpark(mut poll, mut lot, slot) is .Some(p) {
                 let Parked { call, .. } = move p
-                lanes_take(mut lot.lanes, place, call.who, now, control)
+                lanes_take(mut lot.lanes, place, who_of(call), now, control)
+                ensure_lane_worker(mut lot, lane, hub, config)
                 call.link.place = .Some(place)
-                hand_over(move call, lane, now, hub, control)
+                hand_over(mut lot, move call, lane, now, hub, control)
             }
         }
     }
@@ -486,7 +825,7 @@ priv fn choose(lot: Lot, lane: Lane, now: u64) -> Option<(u64, u64)> {
     for slot in lot.lanes.waiting {
         let .Some(p) = lot.slots[slot] else { continue }
         if p.call.lane != lane { continue }
-        let has = lanes_places_of(lot.lanes, lane, p.call.who)
+        let has = lanes_places_of(lot.lanes, lane, who_of(p.call))
         if has >= most || has > least { continue }
         if has < least {
             least = has

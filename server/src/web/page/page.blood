@@ -58,8 +58,21 @@ pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { h
     }
 }
 
-/// Answers that are larger are packed once and kept, by the hash of what is in them.
-priv const KEEP_FROM: u64 = 16_384
+/// Every gzipped answer (from `PACK_FROM` up) is kept by its content hash so warm hits do not
+/// re-run gzip level 6 on pages under 16 KiB.
+priv const KEEP_FROM: u64 = bs.web.PACK_FROM
+
+/// Lowercase 64-byte SHA-256 hex digest without temporary `Vec<u8>` allocations.
+pub fn sha256_hex(bytes: [u8]) -> str {
+    let hash: [u8; 32] = [0; 32]
+    std.crypto.sha256_into(bytes, mut hash)
+    let out = std.bytes.Bytes.with_capacity(64)
+    out.push_hex(std.bytes.load_u64_be(hash, 0), 16, .Lower)
+    out.push_hex(std.bytes.load_u64_be(hash, 8), 16, .Lower)
+    out.push_hex(std.bytes.load_u64_be(hash, 16), 16, .Lower)
+    out.push_hex(std.bytes.load_u64_be(hash, 24), 16, .Lower)
+    std.bytes.Bytes.into_str(move out) ?? ""
+}
 
 /// Answers with the data of a page. The client gets it only if it does not have the same already.
 pub fn reply<T: std.Json>(mut call: httpd.Call, data: T) needs { httpd.Io, bs.browse.Cache } fails { httpd.Error } {
@@ -68,18 +81,173 @@ pub fn reply<T: std.Json>(mut call: httpd.Call, data: T) needs { httpd.Io, bs.br
 
 /// The same for JSON that is written already.
 pub fn reply_encoded(mut call: httpd.Call, move body: Vec<u8>) needs { httpd.Io, bs.browse.Cache } fails { httpd.Error } {
-    let hash: [u8; 32] = [0; 32]
-    std.crypto.sha256_into(body, mut hash)
-    let tag = std.text.to_hex(hash[0..16].to_vec())
     let packs = bs.web.takes_gzip(mut call)
+    reply_encoded_with(mut call, packs, move body)?
+}
+
+priv fn reply_encoded_with(mut call: httpd.Call, packs: bool, move body: Vec<u8>) needs { httpd.Io, bs.browse.Cache } fails { httpd.Error } {
+    let full = sha256_hex(body)
+    // slice: 64-byte ASCII hex SHA-256 digest.
+    let tag = full[0..32].clone()
+    let is_packed = packs && body.len() >= bs.web.PACK_FROM
     // Packed it is another file, so it has another name.
-    if bs.web.is_known(mut call, if packs { "$tag-gz" } else { tag })? { return }
-    if !packs || body.len() < bs.web.PACK_FROM { return bs.web.reply_bytes(mut call, 200, body, false)? }
-    let key = "packed/${std.text.to_hex(hash.to_vec())}"
-    if body.len() >= KEEP_FROM && bs.browse.Cache.get(key) is .Some(packed) { return bs.web.reply_bytes(mut call, 200, packed, true)? }
+    if bs.web.is_known(mut call, if is_packed { "$tag-gz" } else { tag })? { return }
+    if !is_packed { return bs.web.reply_bytes(mut call, 200, move body, false)? }
+    let key = "packed/$full"
+    if body.len() >= KEEP_FROM && bs.browse.Cache.get_shared(key) is .Some(packed) {
+        return bs.web.reply_shared_bytes(mut call, 200, move packed, 0, true)?
+    }
     let packed = std.compress.gzip.compress_level(body, bs.browse.PACK_LEVEL)
-    if body.len() >= KEEP_FROM { bs.browse.Cache.put(key, packed) }
-    bs.web.reply_bytes(mut call, 200, packed, true)?
+    if body.len() >= KEEP_FROM {
+        let shared = std.sync.Shared.new<Vec<u8>>(move packed)
+        bs.browse.Cache.put_shared(key, shared.share())
+        return bs.web.reply_shared_bytes(mut call, 200, move shared, 0, true)?
+    }
+    bs.web.reply_bytes(mut call, 200, move packed, true)?
+}
+
+/// Header length of a cached rendered page entry: 32-byte ASCII hex ETag + 1-byte gzip flag.
+priv const CACHED_PAGE_HEAD: u64 = 33
+
+/// Tries to answer a page directly from `bs.browse.Cache` without JSON encoding, body SHA-256,
+/// gzip compression, or `Vec<u8>` cloning. Returns `true` if answered (200 or 304).
+pub fn try_reply_cached(mut call: httpd.Call, key: str, packs: bool) -> bool needs { httpd.Io, bs.browse.Cache } fails { httpd.Error } {
+    let entry_key = if packs { "page-gz/$key" } else { "page-raw/$key" }
+    let .Some(shared) = bs.browse.Cache.get_shared(entry_key) else { return false }
+    let (ok, tag, is_packed): (bool, str, bool) = shared.with { bytes =>
+        if bytes.len() < CACHED_PAGE_HEAD {
+            (false, "", false)
+        } else {
+            // slice: 32-byte ASCII hex ETag header checked against `CACHED_PAGE_HEAD`.
+            let t = std.text.from_utf8_slice(bytes[0..32]) ?? ""
+            (t.len() == 32, t, bytes[32] != 0u8)
+        }
+    }
+    if !ok {
+        std.sync.Shared.release(move shared)
+        return false
+    }
+    let known = try bs.web.is_known(mut call, if is_packed { "$tag-gz" } else { tag })
+    match known {
+        .Ok(true) => {
+            std.sync.Shared.release(move shared)
+            return true
+        },
+        .Ok(false) => (),
+        .Err(e) => {
+            std.sync.Shared.release(move shared)
+            fail e
+        },
+    }
+    bs.web.reply_shared_bytes(mut call, 200, move shared, CACHED_PAGE_HEAD, is_packed)?
+    true
+}
+
+/// Answers with `body` and, when `cache_key` is `Some`, stores `[32-byte tag][is_packed][payload]`
+/// in `bs.browse.Cache` for zero-copy warm hits.
+pub fn reply_encoded_cached(mut call: httpd.Call, cache_key: Option<str>, packs: bool, move body: Vec<u8>) needs { httpd.Io, bs.browse.Cache } fails { httpd.Error } {
+    let .Some(key) = cache_key else {
+        return reply_encoded_with(mut call, packs, move body)?
+    }
+    let full = sha256_hex(body)
+    // slice: 64-byte ASCII hex SHA-256 digest.
+    let tag = full[0..32].clone()
+    let is_packed = packs && body.len() >= bs.web.PACK_FROM
+    if bs.web.is_known(mut call, if is_packed { "$tag-gz" } else { tag })? { return }
+    let payload: Vec<u8> = if is_packed {
+        std.compress.gzip.compress_level(body, bs.browse.PACK_LEVEL)
+    } else {
+        move body
+    }
+    let stored = std.bytes.Bytes.with_capacity(CACHED_PAGE_HEAD + payload.len())
+    stored.push_str(tag)
+    stored.push_byte(if is_packed { 1u8 } else { 0u8 })
+    stored.push_bytes(payload)
+    let shared = std.sync.Shared.new<Vec<u8>>(std.bytes.Bytes.into_vec(move stored))
+    let entry_key = if packs { "page-gz/$key" } else { "page-raw/$key" }
+    bs.browse.Cache.put_shared(entry_key, shared.share())
+    bs.web.reply_shared_bytes(mut call, 200, move shared, CACHED_PAGE_HEAD, is_packed)?
+}
+
+/// Cached list of distinct commit author/committer emails referenced by a complete rendered page.
+@derive(std.Json)
+priv struct PageEmails { emails: Vec<str> }
+
+pub fn cached_page_emails(meta_key: str) -> Option<Vec<str>> needs { bs.browse.Cache } {
+    let .Some(shared) = bs.browse.Cache.get_shared(meta_key) else { return .None }
+    let decoded = shared.with { bytes => try std.json.decode_bytes<PageEmails>(bytes) }
+    std.sync.Shared.release(move shared)
+    if decoded is .Ok(found) { .Some(found.emails) } else { .None }
+}
+
+pub fn store_page_emails(meta_key: str, emails: [str]) needs { bs.browse.Cache } {
+    let list = [e.clone() for e in emails]
+    bs.browse.Cache.put(meta_key, std.bytes.of_str(std.json.encode(PageEmails { emails: list })))
+}
+
+/// Computes a cache key directly from already-resolved account mappings so insertion hashes the
+/// exact attribution rendered into the body without duplicate DB queries or TOCTOU drift.
+pub fn page_cache_key_from(
+    place: bs.browse.Place,
+    kind: str,
+    repo: RepoShape,
+    point_key: str,
+    extra: str,
+    seen: [bs.web.AuthorSeen],
+) -> str {
+    let buf = std.bytes.Bytes.with_capacity(512)
+    buf.push_str(kind)
+    buf.push_byte(0)
+    buf.push_str(place.key)
+    buf.push_byte(0)
+    buf.push_str(point_key)
+    buf.push_byte(0)
+    buf.push_str(extra)
+    buf.push_byte(0)
+    buf.push_str(std.json.encode(repo))
+    buf.push_byte(0)
+    buf.push_u64(seen.len())
+    buf.push_byte(0)
+    for item in seen {
+        buf.push_u64(item.email.len())
+        buf.push_byte(':')
+        buf.push_str(item.email)
+        if item.account is .Some((name, is_agent)) {
+            buf.push_byte(if is_agent { 'A' } else { 'P' })
+            buf.push_u64(name.len())
+            buf.push_byte(':')
+            buf.push_str(name)
+        } else {
+            buf.push_byte('N')
+        }
+    }
+    sha256_hex(buf.view_of())
+}
+
+/// Computes a viewer-, repo-state-, and live-account-specific cache key for a repository page
+/// lookup. Must only be called AFTER `show(call, .ReadRepository)` has verified access.
+pub fn page_cache_key(
+    call: httpd.Call,
+    place: bs.browse.Place,
+    kind: str,
+    repo: RepoShape,
+    point_key: str,
+    extra: str,
+    emails: [str],
+) -> str needs { bs.web.Services } fails { bs.accounts.Problem } {
+    let seen: Vec<bs.web.AuthorSeen> = []
+    if emails.len() > 0 {
+        let faces = Faces.new(call)
+        for email in emails {
+            let mapped: Option<(str, bool)> = if faces.authors.account(email)? is .Some(a) {
+                .Some((a.name.clone(), a.kind is .Agent))
+            } else {
+                .None
+            }
+            seen.push(bs.web.AuthorSeen { email: email.clone(), account: mapped })
+        }
+    }
+    page_cache_key_from(place, kind, repo, point_key, extra, seen)
 }
 
 /// `Repo` of docs/WEB.md: what the head of every page of a repository shows.
@@ -246,7 +414,14 @@ pub fn find_here(s: Shown, kind: str, rest: [u8]) -> Here needs { bs.web.Service
 pub fn default_point(s: Shown) -> Option<Here> needs { bs.web.Services } fails { bs.web.Refusal, bs.accounts.Problem } {
     let name = std.bytes.of_str(s.repo.default_branch)
     let split = bs.browse.Refs.split(s.repo.id, .Branch, name)?
-    if split is .Some(one) && one.rest.is_empty() { .Some(find_here(s, "branch", name)?) } else { .None }
+    if split is .Some(one) && one.rest.is_empty() {
+        let commit = bs.vcs.ObjectId.parse(one.found.target) ?? fail bs.web.broken("the table refs has ${one.found.target} as an id")
+        .Some(Here {
+            point: PointShape { kind: "branch", name: one.found.name.clone(), commit: commit.hex() },
+            commit,
+            path: bs.vcs.TreePath.top(),
+        })
+    } else { .None }
 }
 
 priv fn commit_or_missing(s: Shown, id: bs.vcs.ObjectId) -> bs.vcs.ObjectId needs { bs.web.Services } fails { bs.web.Refusal } {
@@ -267,6 +442,10 @@ priv fn path_of(bytes: [u8]) -> bs.vcs.TreePath fails { bs.web.Refusal } {
 pub struct Faces { priv authors: bs.web.Authors }
 
 pub fn Faces.new(call: httpd.Call) -> Faces needs { bs.web.Front } { Faces { authors: bs.web.Authors.new(bs.web.site_url(call)) } }
+
+pub fn Faces.emails(f: Faces) -> Vec<str> { f.authors.emails() }
+
+pub fn Faces.snapshot(f: Faces) -> Vec<bs.web.AuthorSeen> { f.authors.snapshot() }
 
 pub fn Faces.person(mut f: Faces, s: bs.browse.Signature) -> PersonShape needs { bs.accounts.Accounts } fails { bs.accounts.Problem } {
     let found = f.authors.account(s.email)?
