@@ -567,14 +567,25 @@ class Crashes(Ends):
     def assert_counted(self, job):
         self.assertEqual([line[2] for line in job.lines if line[2].startswith("count ")], [f"count {i}" for i in range(60)])
 
-    def test_service_killed_while_a_job_runs(self):
-        job = self.running([step(self.COUNTING), step("echo to the end")])
+    def test_service_killed_while_two_jobs_run(self):
+        # Keep both jobs inside their containers until the new service has cleaned up.
+        container = {"image": "localhost/test-alpine", "volumes": ["kept:/cache"]}
+        wait = "touch /cache/kept; echo now; while [ ! -f /workspace/go ]; do sleep 0.1; done"
+        jobs = [self.running([step(wait), step("test -f /cache/kept"), step(self.COUNTING), step("echo to the end")],
+                             body={"container": container}) for _ in range(2)]
         self.runner.stop(signal.SIGKILL)
-        time.sleep(0.5)
+        owner = self.runner.identity()
+        left = f"bs-{owner}-12-old"
+        podman("volume", "create", f"--label=org.blood-source.runner={owner}", "--label=org.blood-source.job=12", left)
         self.runner.start()
-        self.done(job)
-        self.assertEqual(job.end["result"], "success", job.text())
-        self.assert_counted(job)
+        self.assertTrue(self.server.wait(lambda: self.runner.said().count("The runner is ready") == 2, 60), self.runner.said())
+        self.assertNotIn(left, "\n".join(self.runner.left()).splitlines())
+        for job in jobs:
+            (self.runner.data / "rooms" / str(job.id) / "work" / "go").touch()
+        for job in jobs:
+            self.done(job)
+            self.assertEqual(job.end["result"], "success", job.text())
+            self.assert_counted(job)
         self.assert_clean()
 
     def test_service_stopped_and_job_goes_on_alone(self):
