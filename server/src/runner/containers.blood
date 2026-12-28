@@ -39,10 +39,12 @@ pub fn Job.make_box(mut j: Job, workspace: str) needs { Host } fails { Trouble }
     }
 }
 
-/// What every container of the job sees of the machine.
-pub fn Job.mounts(j: Job) -> Vec<str> {
+/// What every container of the job sees of the machine. The first one, which steps run in, gives the workspace to the
+/// user of its image: Git does not touch a repository whose directory belongs to somebody else.
+pub fn Job.mounts(j: Job, is_first: bool) -> Vec<str> {
     let box = "${j.room}/box"
-    ["--volume=$box:$IN_RUNNER:ro,z", "--volume=$box/files:$IN_FILES:rw,z", "--volume=$box/temp:$IN_TEMP:rw,z", "--volume=$box/actions:$IN_ACTIONS:rw,z", "--volume=${j.room}/work:$IN_WORK:rw,z"]
+    let owner = if is_first { ",U" } else { "" }
+    ["--volume=$box:$IN_RUNNER:ro,z", "--volume=$box/files:$IN_FILES:rw,z", "--volume=$box/temp:$IN_TEMP:rw,z", "--volume=$box/actions:$IN_ACTIONS:rw,z", "--volume=${j.room}/work:$IN_WORK:rw,z$owner"]
 }
 
 /// Makes the volumes that containers name, and answers the arguments that mount them. The same name is the same volume in
@@ -123,7 +125,7 @@ pub fn Job.start_container(mut j: Job, signs: Signs, c: Option<workflow.Containe
 
 priv fn Job.start_with(mut j: Job, image: str, more: Vec<str>, w: Wishes) needs { Host } fails { Trouble } {
     let words: Vec<str> = ["run", "--detach", "--pull=never", "--name=${j.container}", "--network=${j.network}", "--log-driver=none", "--entrypoint=$IN_HELPER"]
-    for part in [j.podman.labels(j.given.id), limits_of(j.config.bounds, w), j.mounts(), more.clone()] { for a in part { words.push(a.clone()) } }
+    for part in [j.podman.labels(j.given.id), limits_of(j.config.bounds, w), j.mounts(true), more.clone()] { for a in part { words.push(a.clone()) } }
     words.push(image.clone())
     words.push("init")
     let _ = j.podman.call("The container of the job could not be started", words, START_MS)?

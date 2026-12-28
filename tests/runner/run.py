@@ -369,9 +369,9 @@ class Steps(Case):
 
 class Containers(Case):
     def test_own_container_with_options(self):
-        job = self.do([step('echo "$WHO $OPT"; hostname; id -u; ls -d /cache; cat /sys/fs/cgroup/memory.max; touch f && echo wrote')], body={
+        job = self.do([step('echo "$WHO $OPT"; hostname; id -u; ls -d /cache; cat /sys/fs/cgroup/memory.max; touch f && echo wrote; stat -c "owner %u" . ..')], body={
             "container": {"image": "localhost/test-alpine", "env": {"WHO": "container"}, "volumes": ["kept:/cache"], "options": "--user 1234 --hostname tree -e OPT='with blank' --memory 200m"}})
-        for wanted in ("container with blank", "\ntree", "\n1234", "\n/cache", "\nwrote", *([] if WORLD.missing else ["\n209715200"])):
+        for wanted in ("container with blank", "\ntree", "\n1234", "\n/cache", "\nwrote\nowner 1234\nowner 1234", *([] if WORLD.missing else ["\n209715200"])):
             self.assertIn(wanted, job.text())
         self.assert_clean()
 
