@@ -138,6 +138,8 @@ pub fn write_hook(program: str) needs { HookPlace, std.sys.Fs, bs.vcs.Sys } fail
         write_program(fresh, text)?
         std.sys.Fs.rename(fresh, path)?
         std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(dir))?
+        // The hooks directory itself can be new, also after an interrupted start.
+        std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(std.path.parent(dir) ?? "."))?
     } catch {
         e => fail GitFailed { reason: "Could not write $path: ${e.kind.message()}." },
     }

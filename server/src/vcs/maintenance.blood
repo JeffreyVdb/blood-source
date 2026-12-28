@@ -407,6 +407,7 @@ priv fn remove_leftovers(repo: Repository, older_than_s: u64) -> Vec<str> needs 
         e => fail system("remove old temporary files", e),
     }
     for pack in lost { long(repo, ["index-pack", pack.clone()])? }
+    if !lost.is_empty() { sync_if_there("${repo.dir}/objects/pack")? }
     removed
 }
 

@@ -162,7 +162,7 @@ One function, `bs.pushes.receive`, does this for SSH and HTTP.
    While somebody changes a rule for branches or tags, pushes wait for that, and it waits for those that were allowed before: [A rule that changes](ISSUES-AND-MERGE-REQUESTS.md#a-rule-that-changes).
 4. From the moment the hook asked, nothing that Git says is passed to the client yet.
 5. Git moves the objects in and updates the refs. The process ends. If the client goes away meanwhile, Git is not killed: its input ends, and it either gives up or finishes.
-6. The server compares the refs with the table `refs`, and syncs the directories of those that differ, because Git syncs files but not the entries of refs in their directories.
+6. The server compares the refs with the table `refs`, syncs the pack directory, then the directories of the refs that differ. Git synced the pack files and ref locks before renaming them.
 7. In one transaction: write `ref_changes` and an event, update `refs`, close the push.
 8. Now the client gets Git's answer. **So whatever a client was told is on disk, in Git and in the database.** If step 6 or 7 fails, the connection is cut, and the outcome is unknown to the client, which is the truth.
 
@@ -296,22 +296,41 @@ Such a commit has the full name of the account, or its name, and its main email 
 - **The file `config` of a repository is the server's own, to the letter** (`bs.vcs.config_text`): the format, `bare` and `filemode`. Git obeys what is in it, and settings such as `filter.<name>.smudge`, `diff.<name>.textconv` and `merge.<name>.driver` start programs under names that anybody can choose, so `-c` cannot switch them off. Those with a fixed name are set with every call all the same, and `GIT_ALLOW_PROTOCOL=file` keeps Git from going anywhere else. A restore writes this file anew. `doctor` reports a file that differs, and files that the server never makes: `hooks`, `info/attributes`, `info/grafts`, `objects/info/alternates`, `shallow` and a few more.
 - Git gets an environment made from nothing: no `GIT_*` of the server, no configuration of the user or the system.
 
-**What Git syncs, and what we do.** Seen with `strace` on Git 2.43 and 2.56, with `core.fsync=all`:
+**What Git syncs, and what we do.** Measured on Git 2.56.1 with `core.fsync=all` and `core.fsyncMethod=fsync`, except for a new fork as indicated. The counts are the sums of the `fsync/hardware-flush` counters in `GIT_TRACE2_EVENT`, including child processes. We compared the files before and after each command and recorded which files Git synced. A pack holds many objects in one file. No command here synced a directory.
 
-| Operation | Git syncs | Git does not sync |
-|---|---|---|
-| Object | its file, before it gets its name | `objects/`, `objects/xx/` |
-| Push | pack, index and reverse index, and the lock file of each ref before it is renamed | any directory |
-| Ref created or changed | the lock file, before it is renamed | `refs/...`, the log of the ref |
-| Ref deleted | `packed-refs.new`, before it is renamed | the directory of the repository |
-| `symbolic-ref` | nothing | `HEAD`, the directory of the repository |
-| Repack, commit graph | each new file, except the list of commit graphs | `objects/pack/`, `objects/info/` |
+| Command and example | Files written | Git flushes | What Blood Source syncs |
+|---|---|---|---|
+| `init --bare --template=` | `HEAD`, `config` | 0 | All files and directories of the new repository and its parent |
+| `mktree -z` (formerly used for edits) | 1 tree | **0** | Replaced by the next command |
+| `hash-object -w --stdin`, also with `-t tree` or `-t commit` | 1 blob, tree or rebased commit per call | 1 each, including an LFS pointer and the empty tree | Each loose file and its directories |
+| `commit-tree`, `mktag` | 1 commit or annotated tag | 1 each | Each loose file and its directories |
+| `merge-tree --write-tree`, also with `--merge-base` | 1 merged blob in `a/b/file` and 3 trees | 4 each for merge, squash and one rebase step | All objects the result adds to the two inputs, including the commits made afterwards |
+| Repeating a blob, tree, commit or merge | No new files | 0 | The same loose files and directories as on the first write |
+| `update-ref` for a branch or lightweight tag | 1 ref and its logs | 1 for the lock file | Directories of the ref and its logs |
+| Delete a loose or packed ref | Remove the ref or rewrite `packed-refs` | 0 or 1 | Ref directories and the repository directory |
+| `symbolic-ref` | `HEAD` | 0 | `HEAD` and its directory |
+| `receive-pack`, one branch and 20 objects | Pack, index, reverse index, ref and logs | 5 including a batch flush and the ref lock | Pack directory before ref directories, before answering |
+| `fetch` from another repository, 20 objects | Pack, index, reverse index | 3 | Pack directory before making a ref |
+| New fork, `fetch` and `pack-refs --all` with `core.fsync=none` | The three pack files and refs | 0 and 0 | All files and directories before the fork gets its name |
+| `index-pack` for a copied pack or a missing index | Index and reverse index | 2 | The copy before indexing, files before moving them in, then the pack directory |
+| `pack-objects`, quick (1 object), full (20), cruft (7) | Three pack files, also `.mtimes` for cruft | 3, 3, 4 | Files and pack directory before old packs go |
+| `multi-pack-index write --bitmap`, `commit-graph write --split` | Index and bitmap, graph and chain | 2 and 1 (graph only) | Each file including the chain before moving it in, then its directories |
+| `prune-packed`, `reflog expire` | Remove packed loose files, shorten logs | 0 and 0 | Replacement packs are already durable. The record of ref changes is in the database |
 
-So Git never syncs a directory. `bs.vcs` syncs those that changed before an operation returns, `HEAD` too, and `VersionControl.sync_push` does it after a push: first `objects/pack`, then the refs. The logs of refs are not synced: they are a help, and `ref_changes` is the record.
+For a change on the page or through the API, Git syncs a new object before it gets its name. For trees we sort the names as bytes, with a final slash for a directory, reject duplicates and check the types of the entries with `cat-file`. A submodule names a commit elsewhere. Deleting the last file writes the empty tree. A fast-forward or a lightweight tag needs only a ref. There is no separate writer for reverts or wikis.
+
+An object may already be there because an earlier command never finished. Before moving a ref, `sync_loose` opens each loose object without following a link and syncs it, then each directory `objects/xx` once and finally `objects`. This includes trees left by an older version when an edit or merge uses them again. If the file is absent, Git must find the object in a pack. Its files were synced before publication and we sync `objects/pack` as well. A merge reports only its top tree, so `rev-list --objects` finds everything newly reachable, down to merged files and through every commit of a rebase. A preview stays in a temporary directory. A restore copies the files and syncs the whole directory tree before removing the marker of an unfinished restore.
 
 `git repack -d` deletes old packs right after it named the new ones, without a sync in between. So the server does not use it. It runs the two commands that it consists of, `pack-objects` and `multi-pack-index write`, syncs, and deletes the old packs itself, the index of each first. A power cut leaves the old packs, the new ones, or both.
 
 Each ref costs a sync of its own. On a busy laptop disk a change took 20 to 200 ms for one ref and 0.6 to 6.7 seconds for a hundred.
+
+**Other files.**
+
+- LFS uploads and attachments share the large file store. It syncs the temporary file, renames it and syncs all three directories up to `large-files` before committing the rows.
+- Each artifact block and its directory are synced before the row is marked written. Joining blocks syncs the resulting file before renaming it and syncing its directory. A single block is already synced and can be linked. Job logs sync each batch.
+- The pre-receive hook, identity and secret key are synced under temporary names, then renamed. Their directories are synced too. The hook is made again at every start. SSH public keys are rows in SQLite. There are no uploaded avatar files.
+- Each new directory above the database is synced in its parent. The database is created in `tmp` and renamed, then the data directory is synced. SQLite uses WAL with `synchronous=FULL`, and the server checks the sync of the directory containing the WAL.
 
 ## Maintenance
 

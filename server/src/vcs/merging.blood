@@ -146,16 +146,20 @@ priv fn make_merge(repo: Repository, new: NewMerge) -> Merging needs { Machine }
         .Squash => if tree == read_commits(repo, [new.ours])?[0].tree { return .NothingChanged },
     }
     let commit = commit_tree(repo, tree, parents, new.author, new.committer, new.message)?
-    sync_new(repo)?
+    sync_new(repo, commit, new.ours, new.theirs)?
     .Made { commit }
 }
 
-/// Syncs every directory of loose objects. Which ones Git wrote into during a merge it does not say.
-/// Those without changes cost next to nothing.
-priv fn sync_new(repo: Repository) needs { Machine } fails { Error } {
-    let entries = std.sys.Fs.list("${repo.dir}/objects") catch { e => fail system("look at the objects of a repository", e) }
-    for e in entries { if is_loose_directory(e) { sync_if_there("${repo.dir}/objects/${e.name}")? } }
-    sync_if_there("${repo.dir}/objects")?
+/// merge-tree names only the top tree. Walk everything the result adds to the two inputs,
+/// including merged blobs, nested trees and every intermediate commit of a rebase.
+priv fn sync_new(repo: Repository, tip: ObjectId, ours: ObjectId, theirs: ObjectId) needs { Machine } fails { Error } {
+    let args: Vec<str> = ["rev-list", "--objects", "--no-object-names", tip.hex(), "^${ours.hex()}", "^${theirs.hex()}"]
+    let said = ask(repo, Command { args, limit_ms: MERGE_MS, slot: .Long }, [])?
+    let ids: Vec<ObjectId> = []
+    for line in split_bytes(said, '\n') {
+        if !line.is_empty() { ids.push(id_of_digits(line) ?? fail damaged_tree()) }
+    }
+    sync_loose(repo, ids)?
 }
 
 /// As `git rebase` does it: a commit that is on top of the right one already stays, and one whose
@@ -189,7 +193,7 @@ priv fn make_rebase(repo: Repository, new: NewRebase) -> Rebased needs { Machine
         tree = .Some(merged)
         made = true
     }
-    if made { sync_new(repo)? }
+    if made { sync_new(repo, tip, new.onto, new.head)? }
     .Done { tip }
 }
 

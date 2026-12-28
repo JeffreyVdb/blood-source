@@ -1,7 +1,7 @@
 /// Making what Git wrote survive a power failure.
 ///
-/// With `core.fsync=all` Git syncs the files that it writes, but not the directories in which it
-/// creates or renames them, nor `HEAD` or the logs of refs. docs/GIT-AND-ACCOUNTS.md says what was seen.
+/// Even with `core.fsync=all` Git leaves some files and all directories to us.
+/// docs/GIT-AND-ACCOUNTS.md says what was seen.
 namespace bs.vcs
 
 /// The directories whose entries can have changed when these refs did, the outer ones first: with
@@ -33,14 +33,36 @@ priv fn sync_objects(repo: Repository) needs { Machine } fails { Error } {
     for dir in ["objects", "objects/pack", "objects/info", "objects/info/commit-graphs"] { sync_if_there("${repo.dir}/$dir")? }
 }
 
-/// Syncs the directories that these objects are in as files of their own.
+/// Git can reuse a loose file left by an interrupted write without syncing it. Sync every file
+/// before its directory, even when several ids begin with the same two digits.
 priv fn sync_loose(repo: Repository, ids: Vec<ObjectId>) needs { Machine } fails { Error } {
-    let done: std.Set<str> = std.Set.new()
+    let root = "${repo.dir}/objects"
+    let dirs: Set<str> = Set.new()
+    let packed: Vec<ObjectId> = []
     for id in ids {
-        let dir = id.hex()[0..2].clone()
-        if done.insert(dir.clone()) { sync_if_there("${repo.dir}/objects/$dir")? }
+        let hex = id.hex()
+        let dir = "$root/${hex[0..2]}"
+        // slice: an id has 40 or 64 digits.
+        sync_file("$dir/${hex[2..]}") catch {
+            std.sys.IoError { kind: .NotFound, .. } => { packed.push(id); continue },
+            e => fail system("sync a loose object", e),
+        }
+        let _ = dirs.insert(dir)
     }
-    sync_if_there("${repo.dir}/objects")?
+    if !packed.is_empty() {
+        // Packs and indexes are synced before publication. Their names may still be new.
+        // Check just the named objects. cat-file can answer for the empty tree without a file.
+        let input = lines_of([id.hex() for id in packed])
+        let cmd = Command { args: ["rev-list", "--objects", "--unpacked", "--no-walk", "--filter=tree:0", "--no-object-names", "--stdin"] }
+        if !ask(repo, cmd, std.bytes.of_str(input))?.is_empty() {
+            fail .Damaged { detail: "a Git object is neither loose nor packed" }
+        }
+        let _ = dirs.insert("$root/pack")
+    }
+    try {
+        for dir in dirs.items_view() { std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(dir))? }
+        std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(root))?
+    } catch { e => fail system("sync the directories of Git objects", e) }
 }
 
 priv fn sync_if_there(dir: str) needs { std.sys.Fs } fails { Error } {
@@ -59,7 +81,7 @@ priv fn sync_all(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
 }
 
 priv fn sync_file(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
-    let file = std.sys.Fs.open(path, .Read)?
+    let file = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
     let synced = try std.sys.Fs.sync(file, .Stable)
     std.sys.Fs.close(move file)?
     synced?

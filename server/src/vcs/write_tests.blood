@@ -54,12 +54,16 @@ test "commits create, change, move and delete files" {
                 let made = VersionControl.commits(repo, [two])?[0].clone()
                 assert made.parents == [one] && made.author.name == someone().name && made.author.zone == 90
                 assert made.committer.seconds == 1_700_000_060 && made.message.lossy() == "two\n"
-                let none = commit_on(repo, .Some(two), 2, "empty", [
+                let deletions: Vec<Edit> = [
                     .Delete { path: path("a.b"), before: .None }, .Delete { path: path("a.dir/moved"), before: .None },
                     .Delete { path: path("a/b/c"), before: .None }, .Delete { path: path("d"), before: .None }, .Delete { path: path("run"), before: .None },
-                ])?
+                ]
+                let none = commit_on(repo, .Some(two), 2, "empty", deletions.clone())?
                 assert listing(repo, none)? == ""
                 VersionControl.change_refs(repo, [point(branch("main"), .Missing, .Some(none))], "")?
+                // The same deletion when the empty tree and the commit are already packed.
+                let _ = repack(repo, true, 0)?
+                assert commit_on(repo, .Some(two), 2, "empty", move deletions)? == none
                 assert VersionControl.fsck(repo, .Full)?.is_empty()
             }
         }
