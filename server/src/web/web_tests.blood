@@ -235,12 +235,27 @@ test "readyz returns 503 while stopping and healthz stays 200" {
 priv layer PageCacheSite: httpd.Site needs { httpd.Io, bs.browse.Cache } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add(.Get, "/page", 1)?
+        b.add(.Get, "/small-uncached", 2)?
+        b.add(.Get, "/small-cached", 3)?
     }
     fn handle(mut call: httpd.Call) fails { httpd.Error } {
         let packs = takes_gzip(mut call)
-        if bs.web.page.try_reply_cached(mut call, "k1", packs)? { return }
-        let body = "{\"text\":\"${"a".repeat(2500)}\"}"
-        bs.web.page.reply_encoded_cached(mut call, .Some("k1"), packs, std.bytes.of_str(body))?
+        match call.route_id() {
+            1 => {
+                if bs.web.page.try_reply_cached(mut call, "k1", packs)? { return }
+                let body = "{\"text\":\"${"a".repeat(2500)}\"}"
+                bs.web.page.reply_encoded_cached(mut call, .Some("k1"), packs, std.bytes.of_str(body))?
+            },
+            2 => {
+                let body = "{\"small\":true}"
+                bs.web.page.reply_encoded(mut call, std.bytes.of_str(body))?
+            },
+            _ => {
+                if bs.web.page.try_reply_cached(mut call, "k-small", packs)? { return }
+                let body = "{\"small\":true}"
+                bs.web.page.reply_encoded_cached(mut call, .Some("k-small"), packs, std.bytes.of_str(body))?
+            },
+        }
     }
 }
 
@@ -260,6 +275,30 @@ test "page gzip cache keeps answers below 16 KiB and preserves ETag and 304" {
         assert not_mod.status == 304 && not_mod.body.len() == 0
         let plain = httpd.Request.get("/page").send()?
         assert plain.status == 200 && plain.header("Content-Encoding") is .None && plain.text().len() > 2500
+    }
+}
+
+test "small page answers under 1024 bytes omit -gz from ETag on both paths" {
+    provide { httpd.Io.Memory, bs.browse.Cache.Live(1_048_576), PageCacheSite } {
+        for path in ["/small-uncached", "/small-cached"] {
+            let plain = httpd.Request.get(path).send()?
+            assert plain.status == 200 && plain.header("Content-Encoding") is .None
+            let plain_tag = plain.header("ETag") ?? ""
+            assert plain_tag != "" && !plain_tag.ends_with("-gz\"")
+
+            let gz1 = httpd.Request.get(path).with_header("Accept-Encoding", "gzip").send()?
+            assert gz1.status == 200 && gz1.header("Content-Encoding") is .None
+            assert gz1.header("ETag") == Option.Some(plain_tag.clone())
+            assert gz1.text() == "{\"small\":true}"
+
+            // Second request exercises `try_reply_cached` for `/small-cached`.
+            let gz2 = httpd.Request.get(path).with_header("Accept-Encoding", "gzip").send()?
+            assert gz2.status == 200 && gz2.header("Content-Encoding") is .None
+            assert gz2.header("ETag") == Option.Some(plain_tag.clone())
+
+            let not_mod = httpd.Request.get(path).with_header("Accept-Encoding", "gzip").with_header("If-None-Match", plain_tag).send()?
+            assert not_mod.status == 304 && not_mod.body.len() == 0
+        }
     }
 }
 
@@ -408,92 +447,88 @@ priv layer CountingPageCache(page_hits: std.sync.Shared<std.sync.Atomic<u64>>): 
     fn state() -> bs.browse.CacheState { bs.browse.Cache.state() }
 }
 
-priv layer RenameMidRenderSite(
+/// Wraps `bs.browse.Cache` around the real page handler: counts hits on rendered page entries
+/// and renames `account_id` -> `new_name` once when `page-meta/` is stored (right between
+/// rendering commit attribution and computing/storing the rendered page cache key in `browse.blood`).
+priv layer RenamingPageCache(
     db: bs.store.Handle,
-    ada_id: i64,
+    account_id: i64,
+    new_name: str,
     rename_once: std.sync.Shared<std.sync.Atomic<u32>>,
-): httpd.Site needs { httpd.Io, csqlite.Sys, bs.browse.Cache, std.sys.Clock, std.sys.Random, bs.secrets.Secrets } {
-    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
-        b.add(.Get, "/author-page", 1)?
-    }
-    fn handle(mut call: httpd.Call) fails { httpd.Error } {
-        let packs = takes_gzip(mut call)
-        let place = bs.browse.Place { git: bs.vcs.Repository { dir: "/tmp/x" }, key: "1/k", hash: .Sha1 }
-        let repo = bs.web.page.RepoShape {
-            id: 1, owner: "ada", owner_kind: "person", name: "r", description: "", website: "", private: false, archived: false, empty: false,
-            default_branch: "main", object_format: "sha1", permission: "read", clone_http: "", clone_ssh: "", branches: 1, tags: 0, pushed_at: .None,
-            has: bs.web.page.PartsShape { issues: true, merge_requests: true, board: true },
-            open: bs.web.page.OpenShape { issues: 0, merge_requests: 0 },
+    page_hits: std.sync.Shared<std.sync.Atomic<u64>>,
+): bs.browse.Cache needs { bs.browse.Cache, csqlite.Sys, std.sys.Clock, bs.secrets.Secrets } {
+    fn get(key: str) -> Option<Vec<u8>> { bs.browse.Cache.get(key) }
+    fn get_shared(key: str) -> Option<std.sync.Shared<Vec<u8>>> {
+        let got = bs.browse.Cache.get_shared(key)
+        if got is .Some(_) && (key.starts_with("page-raw/") || key.starts_with("page-gz/")) {
+            let _ = page_hits.with { a => a.fetch_add(1, .Relaxed) }
         }
-        provide { bs.store.Database(db), TownServices } {
-            // Lookup phase uses live account state, matching production `browse.blood`.
-            let lookup_authors = Authors.new("https://git.example")
-            let live_acc = (try lookup_authors.account("ada@example.com")).ok() ?? .None
-            let live_mapped: Option<(str, bool)> = if live_acc is .Some(a) { .Some((a.name.clone(), a.kind is .Agent)) } else { .None }
-            let lookup_key = bs.web.page.page_cache_key_from(
-                place, "home", repo, "branch/main/abc", "",
-                [AuthorSeen { email: "ada@example.com", account: live_mapped }],
-            )
-            if bs.web.page.try_reply_cached(mut call, lookup_key, packs)? { return }
-
-            // Render phase resolves attribution into `Authors` and builds the JSON body.
-            let render_authors = Authors.new("https://git.example")
-            let rendered_name = match (try render_authors.account("ada@example.com")).ok() ?? .None {
-                .Some(a) => a.name.clone(),
-                .None => "missing",
+        got
+    }
+    fn put(key: str, value: [u8]) {
+        bs.browse.Cache.put(key, value)
+        if key.starts_with("page-meta/") && rename_once.with({ a => a.swap(1, .AcqRel) }) == 0 {
+            provide { bs.store.Database(db), TownServices } {
+                let _ = try bs.accounts.Accounts.rename(bs.access.Operator.subject(), account_id, new_name)
             }
-            let snap = render_authors.snapshot()
-            let body = "{\"author\":\"$rendered_name\",\"pad\":\"${"z".repeat(1200)}\"}"
-
-            // Rename the account BETWEEN rendering and storing on the first request.
-            if rename_once.with({ a => a.swap(1, .AcqRel) }) == 0 {
-                let _ = try bs.accounts.Accounts.rename(bs.access.Operator.subject(), ada_id, "ada-renamed")
-            }
-
-            // Insertion key must derive from the rendered `snap`, not the renamed live DB state.
-            let store_key = bs.web.page.page_cache_key_from(place, "home", repo, "branch/main/abc", "", snap)
-            bs.web.page.reply_encoded_cached(mut call, .Some(store_key), packs, std.bytes.of_str(body))?
         }
     }
+    fn put_shared(key: str, move value: std.sync.Shared<Vec<u8>>) { bs.browse.Cache.put_shared(key, move value) }
+    fn state() -> bs.browse.CacheState { bs.browse.Cache.state() }
 }
 
 test "renaming author between rendering and storing never serves stale body or ETag" {
     provide { TestMachine } {
         let tmp = std.r#test.TempDir.with_prefix("web-faces")?
         defer { tmp.close()? }
-        let store = bs.store.open(tmp.join("data")?, .{ readers: 1 })?
+        let data = tmp.join("data")?
+        let store = bs.store.open(data, .{ readers: 1 })?
         defer bs.store.Store.close(move store)
         let db = store.handle()
-        let ada_id = provide { bs.store.Database(db), TownServices } {
-            bs.accounts.Accounts.create_person(bs.access.Operator.subject(), bs.accounts.NewPerson { name: "ada", is_admin: true, email: .Some("ada@example.com") })?.id
+        let v = settle_village(db, data)?
+        // Grant Carol write access on `bob/square` and commit a file as Carol so HEAD's author
+        // resolves to Carol's account while the repository URL `/bob/square` stays unchanged.
+        let _ = expect(v.town, v.town.bob, "PUT", "/api/v1/repos/bob/square/collaborators/carol", r#"{"permission":"write"}"#, 204)?
+        let _ = expect(v.town, v.town.carol, "POST", "/api/v1/repos/bob/square/contents/by-carol.txt", r#"{"content":"aGkK"}"#, 201)?
+        let carol_id = provide { bs.store.Database(db), TownServices } {
+            (bs.accounts.load_named("carol")? ?? fail bs.accounts.Problem.NotFound).id
         }
+        let setup = Setup { data: data.clone(), prebake_assets: false }
         let page_hits = std.sync.Shared.new_atomic<u64>(0)
         defer std.sync.Shared.release_atomic(move page_hits)
         let rename_once = std.sync.Shared.new_atomic<u32>(0)
         defer std.sync.Shared.release_atomic(move rename_once)
-        provide { bs.browse.Cache.Live(1_048_576) } {
-            provide { CountingPageCache(page_hits), RenameMidRenderSite(db, ada_id, rename_once) } {
-                // Request 1 renders `ada`, renames `ada` -> `ada-renamed` mid-flight, and stores
-                // under the rendered snapshot key.
-                let r1 = httpd.Request.get("/author-page").send()?
-                assert r1.status == 200 && r1.text().contains("\"author\":\"ada\"")
+        provide {
+            NoProvider, bs.vcs.Engine.Of(usual_git()), bs.vcs.Git, bs.repositories.Locks.Live, bs.pushes.Underway.Live,
+            bs.browse.Cache.Live(8_388_608), bs.browse.Answers.Nowhere, Large.Live, bs.setup.Door.Live, NoVault, NoWire, NoPayloads,
+        } {
+            provide { RenamingPageCache(db, carol_id, "carol-renamed", rename_once, page_hits), Site(db, setup) } {
+                let page_url = "/api/blood-source/v1/page/bob/square?patient=1"
+
+                // Request 1 drives real `browse.home`: renders `carol`, then `RenamingPageCache`
+                // renames `carol` -> `carol-renamed` as `page-meta/` is stored, right before
+                // `browse.blood` computes the store key and writes `page-raw/`.
+                let r1 = site_send(stranger(), "GET", page_url, "")?
+                assert r1.status == 200
+                assert std.json.Cursor.new(r1.body).field("last")?.field("author")?.field("account")?.as_str()? == "carol"
+                assert rename_once.with({ a => a.load(.Acquire) }) == 1
                 let etag1 = r1.header("ETag") ?? ""
                 assert etag1 != "" && page_hits.with({ a => a.load(.Relaxed) }) == 0
 
-                // Request 2 must NOT hit the stale `ada` cache entry; it must render `ada-renamed`
-                // with a new ETag.
-                let r2 = httpd.Request.get("/author-page").send()?
-                assert r2.status == 200 && r2.text().contains("\"author\":\"ada-renamed\"")
-                assert !r2.text().contains("\"author\":\"ada\"")
+                // Request 2 must NOT hit the stale `carol` cache entry; it must re-render with
+                // `carol-renamed` and a new ETag.
+                let r2 = site_send(stranger(), "GET", page_url, "")?
+                assert r2.status == 200
+                assert page_hits.with({ a => a.load(.Relaxed) }) == 0
+                assert std.json.Cursor.new(r2.body).field("last")?.field("author")?.field("account")?.as_str()? == "carol-renamed"
                 let etag2 = r2.header("ETag") ?? ""
                 assert etag2 != "" && etag2 != etag1
-                assert page_hits.with({ a => a.load(.Relaxed) }) == 0
 
                 // Request 3 hits the fresh rendered page entry directly, and 304 matches `etag2`.
-                let r3 = httpd.Request.get("/author-page").send()?
+                let r3 = site_send(stranger(), "GET", "/api/blood-source/v1/page/bob/square", "")?
                 assert r3.status == 200 && r3.text() == r2.text() && r3.header("ETag") == .Some(etag2.clone())
                 assert page_hits.with({ a => a.load(.Relaxed) }) == 1
-                let r4 = httpd.Request.get("/author-page").with_header("If-None-Match", etag2).send()?
+                let r4 = httpd.Request.get("/api/blood-source/v1/page/bob/square").with_header("If-None-Match", etag2).send()?
                 assert r4.status == 304 && page_hits.with({ a => a.load(.Relaxed) }) == 2
             }
         }

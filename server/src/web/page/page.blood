@@ -89,9 +89,10 @@ priv fn reply_encoded_with(mut call: httpd.Call, packs: bool, move body: Vec<u8>
     let full = sha256_hex(body)
     // slice: 64-byte ASCII hex SHA-256 digest.
     let tag = full[0..32].clone()
+    let is_packed = packs && body.len() >= bs.web.PACK_FROM
     // Packed it is another file, so it has another name.
-    if bs.web.is_known(mut call, if packs { "$tag-gz" } else { tag })? { return }
-    if !packs || body.len() < bs.web.PACK_FROM { return bs.web.reply_bytes(mut call, 200, move body, false)? }
+    if bs.web.is_known(mut call, if is_packed { "$tag-gz" } else { tag })? { return }
+    if !is_packed { return bs.web.reply_bytes(mut call, 200, move body, false)? }
     let key = "packed/$full"
     if body.len() >= KEEP_FROM && bs.browse.Cache.get_shared(key) is .Some(packed) {
         return bs.web.reply_shared_bytes(mut call, 200, move packed, 0, true)?

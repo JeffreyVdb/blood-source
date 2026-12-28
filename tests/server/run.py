@@ -627,6 +627,45 @@ class Trouble(Case):
         self.assertTrue(any(e.get("level") == "warn" and "public_url" in e.get("msg", "") for e in entries))
         self.assertEqual(sum(1 for e in entries if e.get("msg") == "request"), 60)
 
+    def test_paused_stderr_exits_on_sigterm(self):
+        proc = subprocess.Popen(
+            [str(BINARY), "serve", "--data", str(self.data), "--listen", "127.0.0.1:0",
+             "--workers", "1", "--log-format", "json"],
+            env={}, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        try:
+            try:
+                fcntl.fcntl(proc.stderr.fileno(), 1031, 4096)  # F_SETPIPE_SZ
+            except OSError:
+                pass
+            port = None
+            while port is None:
+                raw = proc.stderr.readline()
+                self.assertTrue(raw, "server exited before listening")
+                ev = json.loads(raw.decode("utf-8", "strict"))
+                if ev.get("msg") == "listening":
+                    port = int(ev["fields"]["address"].rsplit(":", 1)[1])
+            # Never read stderr again — including throughout SIGTERM shutdown.
+            link = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            try:
+                for _ in range(3000):
+                    link.request("GET", "/api/v1/version")
+                    r = Reply(link.getresponse())
+                    self.assertEqual(r.status, 200)
+            finally:
+                link.close()
+            began = time.monotonic()
+            proc.send_signal(signal.SIGTERM)
+            rc = proc.wait(timeout=8)
+            elapsed = time.monotonic() - began
+            self.assertEqual(rc, 0)
+            self.assertLess(elapsed, 6.0)
+            self.assertFalse((self.data / "blood-source.db-wal").exists(), "the database was not closed")
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=5)
+            proc.stderr.close()
+
 
 class Load(Case):
     def test_many_at_once(self):

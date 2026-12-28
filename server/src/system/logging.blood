@@ -40,12 +40,9 @@ pub fn colours(fd: i32) -> bool needs { std.sys.Env, std.sys.Stdio } {
 
 /// Native dedicated writer thread for [[LogOutputFast]] (`server/src/system/log_writer.c`).
 pub shareable extern service LogWriter {
-    priv fn open(fd: i32, max_pending: u64, max_urgent: u64, shape: i32, urgent_wait_ms: u64) -> u64 = "bs_system_log_open"
+    priv fn open(fd: i32, max_pending: u64, max_urgent: u64, shape: i32, urgent_wait_ms: u64, close_wait_ms: u64) -> u64 = "bs_system_log_open"
     priv fn push(handle: u64, data: [u8], urgent: i32) = "bs_system_log_push"
     priv fn close(handle: u64) = "bs_system_log_close"
-    priv fn pipe(mut fds: [i32], pipe_size: i32) -> i32 = "bs_system_log_pipe"
-    priv fn read(fd: i32, mut out: [u8]) -> i64 = "bs_system_log_read"
-    priv fn close_fd(fd: i32) = "bs_system_log_close_fd"
 }
 
 priv fn shape_code(shape: LogShape) -> i32 {
@@ -84,14 +81,24 @@ pub layer LogOutput(least: std.log.Level, shape: LogShape): std.Log needs { std.
     }
 }
 
+/// Whether a log line uses the urgent reserve and bounded delivery wait. HTTP access log lines
+/// (`target == "http"`, `msg == "request"`, including poller-thread 503 refusals caused by clients)
+/// stay on the ordinary non-blocking queue so strangers cannot stall the poller or share the
+/// reserve for server errors.
+priv fn is_urgent_record(level: std.log.Level, target: str, msg: str) -> bool {
+    if level >= .Error { return true }
+    if level == .Warn { return !(target == "http" && msg == "request") }
+    false
+}
+
 /// As [[LogOutput]], for long-running servers: writes to standard error on a dedicated writer
 /// thread with bounded buffers so a paused or slow standard-error reader cannot stall requests.
-/// Ordinary records (`trace`, `debug`, `info`) are buffered up to `MAX_PENDING_LOG` and dropped
-/// with a count if full; `warn` and `error` records wait briefly (up to `URGENT_WAIT_MS`) to be
-/// written to standard error before returning, falling back to a separate `MAX_URGENT_LOG` reserve
-/// (and counting any overflow) when standard error is stalled.
+/// Ordinary records (`trace`, `debug`, `info`) and HTTP access logs are buffered up to
+/// `MAX_PENDING_LOG` and dropped with a count if full; server `warn` and `error` records wait
+/// briefly (up to `URGENT_WAIT_MS`, with a cooldown after stalls) to be written before returning,
+/// falling back to a separate `MAX_URGENT_LOG` reserve when standard error is stalled.
 pub layer LogOutputFast(least: std.log.Level, shape: LogShape): std.Log needs { std.sys.Stdio, std.sys.Clock, LogWriter } {
-    let handle: u64 = open_log_writer(2, MAX_PENDING_LOG, MAX_URGENT_LOG, shape, URGENT_WAIT_MS)
+    let handle: u64 = open_log_writer(2, MAX_PENDING_LOG, MAX_URGENT_LOG, shape, URGENT_WAIT_MS, CLOSE_WAIT_MS)
     defer close_log_writer(handle)
 
     fn enabled(level: std.log.Level, _target: str) -> bool { level >= least }
@@ -100,7 +107,7 @@ pub layer LogOutputFast(least: std.log.Level, shape: LogShape): std.Log needs { 
         let out = std.bytes.Bytes.with_capacity(256)
         push_log_line(mut out, shape, std.sys.Clock.wall(), level, target, msg, fields)
         if handle != 0 {
-            LogWriter.push(handle, out.view_of(), if level >= .Warn { 1 } else { 0 })
+            LogWriter.push(handle, out.view_of(), if is_urgent_record(level, target, msg) { 1 } else { 0 })
         } else {
             let _written = try std.sys.Stdio.write_err_bytes(out.view_of())
         }
@@ -118,8 +125,16 @@ pub layer LogOutputFast(least: std.log.Level, shape: LogShape): std.Log needs { 
 }
 
 /// As [[LogOutputFast]], targeting an explicit file descriptor and buffer caps (for tests).
-priv layer LogOutputToFd(fd: i32, least: std.log.Level, shape: LogShape, max_pending: u64, max_urgent: u64, urgent_wait_ms: u64): std.Log needs { std.sys.Clock, LogWriter } {
-    let handle: u64 = open_log_writer(fd, max_pending, max_urgent, shape, urgent_wait_ms)
+priv layer LogOutputToFd(
+    fd: i32,
+    least: std.log.Level,
+    shape: LogShape,
+    max_pending: u64,
+    max_urgent: u64,
+    urgent_wait_ms: u64,
+    close_wait_ms: u64,
+): std.Log needs { std.sys.Clock, LogWriter } {
+    let handle: u64 = open_log_writer(fd, max_pending, max_urgent, shape, urgent_wait_ms, close_wait_ms)
     defer close_log_writer(handle)
 
     fn enabled(level: std.log.Level, _target: str) -> bool { level >= least }
@@ -127,7 +142,7 @@ priv layer LogOutputToFd(fd: i32, least: std.log.Level, shape: LogShape, max_pen
         if level < least { return }
         let out = std.bytes.Bytes.with_capacity(256)
         push_log_line(mut out, shape, std.sys.Clock.wall(), level, target, msg, fields)
-        LogWriter.push(handle, out.view_of(), if level >= .Warn { 1 } else { 0 })
+        LogWriter.push(handle, out.view_of(), if is_urgent_record(level, target, msg) { 1 } else { 0 })
     }
     fn begin_span(
         _level: std.log.Level,
@@ -141,8 +156,8 @@ priv layer LogOutputToFd(fd: i32, least: std.log.Level, shape: LogShape, max_pen
     }
 }
 
-priv fn open_log_writer(fd: i32, max_pending: u64, max_urgent: u64, shape: LogShape, urgent_wait_ms: u64) -> u64 needs { LogWriter } {
-    LogWriter.open(fd, max_pending, max_urgent, shape_code(shape), urgent_wait_ms)
+priv fn open_log_writer(fd: i32, max_pending: u64, max_urgent: u64, shape: LogShape, urgent_wait_ms: u64, close_wait_ms: u64) -> u64 needs { LogWriter } {
+    LogWriter.open(fd, max_pending, max_urgent, shape_code(shape), urgent_wait_ms, close_wait_ms)
 }
 
 priv fn close_log_writer(handle: u64) needs { LogWriter } { LogWriter.close(handle) }
@@ -153,6 +168,8 @@ priv const MAX_PENDING_LOG: u64 = 1_048_576
 priv const MAX_URGENT_LOG: u64 = 4_194_304
 /// Bounded wait for a `.Warn`/`.Error` record to hit standard error before returning.
 priv const URGENT_WAIT_MS: u64 = 50
+/// Bounded wait for the writer thread to drain on orderly shutdown if standard error is stalled.
+priv const CLOSE_WAIT_MS: u64 = 2_000
 
 /// Appends one finished line with its line break straight into `out`, matching `log.push_text`
 /// and `log.push_jsonl` byte-for-byte without allocating `OwnedRecord` or `OwnedField` copies.
