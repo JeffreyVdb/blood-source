@@ -274,6 +274,7 @@ priv fn close_poll(move poll: Option<std.sys.Poller>) needs { std.sys.Poll } {
 }
 
 priv fn close_call(move c: Call) needs { std.sys.Net, std.sys.Poll } {
+    count_held(mut c, 0)
     let Call { link, .. } = move c
     let Link { fd, poll, control, .. } = move link
     close_poll(move poll)
@@ -309,7 +310,7 @@ priv fn new_call(move fd: std.os.Fd, peer: Option<std.sys.SocketAddr>, control: 
 priv fn limits_of(config: Config) -> CallLimits {
     CallLimits {
         max_body: config.max_body, max_drain: config.max_drain,
-        body_ms: config.body_ms, write_ms: config.write_ms, max_behind: config.max_behind,
+        body_ms: config.body_ms, write_ms: config.write_ms, max_behind: config.max_behind, max_held: config.max_held,
     }
 }
 
@@ -520,7 +521,7 @@ priv fn parked(move c: Call, next: Next, now: u64, config: Config) -> Parked {
     let (since_ns, until_ns): (u64, u64) = match next {
         .Idle => (now, after(now, config.idle_ms)),
         .Head => (c.head_ns ?? now, after(c.head_ns ?? now, config.head_ms)),
-        .Body | .Drain => (c.began_ns, std.u64.saturating_add(now, left_of(c.link.reading))),
+        .Body | .Weigh | .Drain => (c.began_ns, std.u64.saturating_add(now, left_of(c.link.reading))),
         .Reply => (c.began_ns, std.u64.saturating_add(now, left_of(c.link.writing))),
         .Enter => (now, after(now, config.place_ms)),
         .Linger | .Close => (now, after(now, LINGER_MS)),

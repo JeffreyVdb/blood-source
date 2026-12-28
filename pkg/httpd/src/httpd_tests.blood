@@ -726,11 +726,70 @@ priv layer ForwardedSite: Site needs { Io } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add(.Get, "/", 1)?
         b.add(.Post, "/ignore", 2, http.RoutePolicy { body_plan: http.BodyPlan.Pipe })?
+        b.add(.Post, "/whole", 3)?
+        b.add(.Post, "/read", 4)?
     }
     fn handle(mut call: Call) fails { Error } {
+        if call.route_id() == 4 { assert call.read_all(1_000_000)?.len() == 900_000 }
         call.reply(http.Response.text(200, "ok"))?
     }
     fn who(call: Call) -> str { call.header("X-Forwarded-For") ?? "" }
+}
+
+priv fn scripted(control: std.sync.Shared<Control>, config: Config) -> Call {
+    let p0 = Patience { ms: 1000, min_bytes: 1 }
+    Call {
+        link: Link { fd: .None, poll: .None, control: control.share(), script: Script { closes: false }, reading: p0, writing: p0 },
+        peer: .None, limits: limits_of(config), rest: std.bytes.Bytes.new(), req: blank_request(),
+    }
+}
+
+test "the beginning of the next request keeps no large buffer" {
+    provide { std.sys.Host, Io.Memory, ForwardedSite } {
+        let config = Config { max_drain: 1_000_000 }
+        let b = http.RouterBuilder.new()
+        Site.routes(mut b)?
+        let router = b.compile()?
+        let control = std.sync.Shared.new<Control>(new_control(places_of(config)))
+        defer release_control(move control)
+        // One handler reads the body, and the others leave it.
+        for path in ["read", "whole", "ignore"] {
+            let c = scripted(control, config)
+            c.link.script.input.push_str("POST /$path HTTP/1.1\r\nHost: a\r\nContent-Length: 900000\r\n\r\n${"a".repeat(900_000)}GET / HT")
+            assert converse(mut c, .Short, router, config) == .Head
+            assert c.rest.cap() <= MAX_SCRATCH_CAP && held_in_all(control) <= MAX_SCRATCH_CAP
+            c.link.script.input.push_str("TP/1.1\r\nHost: a\r\n\r\n")
+            assert converse(mut c, .Short, router, config) == .Idle
+            close_call(move c)
+        }
+        assert held_in_all(control) == 0
+    }
+}
+
+test "a whole body is weighed before its handler begins" {
+    provide { std.sys.Host, Io.Memory, ForwardedSite } {
+        let config = Config { max_held: 100_000 }
+        let b = http.RouterBuilder.new()
+        Site.routes(mut b)?
+        let router = b.compile()?
+        let control = std.sync.Shared.new<Control>(new_control(places_of(config)))
+        defer release_control(move control)
+        let c = scripted(control, config)
+        c.link.script.input.push_str("POST /whole HTTP/1.1\r\nHost: a\r\nContent-Length: 110000\r\n\r\n${"a".repeat(110_000)}")
+        assert converse(mut c, .Short, router, config) == .Weigh
+        assert held_in_all(control) >= 110_000 && c.link.script.output.len() == 0
+        // If the poller lets it go on, it needs nothing more from its client.
+        assert converse(mut c, .Short, router, config) == .Idle
+        assert c.link.script.output.len() > 0
+        close_call(move c)
+        // What holds nothing goes through in any case.
+        let _ = control.with { ctl => ctl.held.value.fetch_add(200_000, .AcqRel) }
+        let small = scripted(control, config)
+        small.link.script.input.push_str("GET / HTTP/1.1\r\nHost: a\r\n\r\n")
+        assert converse(mut small, .Short, router, config) == .Idle
+        close_call(move small)
+        let _ = control.with { ctl => ctl.held.value.fetch_sub(200_000, .AcqRel) }
+    }
 }
 
 test "keep-alive connection refreshes who across Idle, Drain, Head, and Linger" {
@@ -755,16 +814,22 @@ test "keep-alive connection refreshes who across Idle, Drain, Head, and Linger" 
         c.link.script.input.push_str("GET / HTTP/1.1\r\nHost: a\r\nX-Forwarded-For: client-b\r\n\r\n")
         assert converse(mut c, .Short, router, config) == .Idle
         assert c.who == "client-b"
-        // 3. Partial body on req 3 -> parks .Body as client-c, then unread tail -> parks .Drain as client-c.
-        c.link.script.input.push_str("POST /ignore HTTP/1.1\r\nHost: a\r\nX-Forwarded-For: client-c\r\nContent-Length: 70000\r\n\r\nabc")
+        // 3. Partial body on req 3 -> parks .Body as client-c, then an unread body -> parks .Drain as client-c.
+        c.link.script.input.push_str("POST /whole HTTP/1.1\r\nHost: a\r\nX-Forwarded-For: client-c\r\nContent-Length: 70000\r\n\r\nabc")
         assert converse(mut c, .Short, router, config) == .Body
         assert c.who == "client-c"
-        // Send enough bytes to pass FIRST_BYTES (65536) so `/ignore` runs while leaving 4464 unread -> .Drain.
-        c.link.script.input.push_str("a".repeat(65_533))
+        // What a worker gathers counts as it comes, and not only at the poller.
+        c.link.script.input.push_str("a".repeat(1000))
+        assert converse(mut c, .Short, router, config) == .Body
+        assert held_in_all(control) == weight(c) && weight(c) > 1000
+        c.link.script.input.push_str("a".repeat(68_997))
+        assert converse(mut c, .Short, router, config) == .Idle
+        // A route that takes any length begins with the head alone, and what it leaves is dropped as it comes.
+        c.link.script.input.push_str("POST /ignore HTTP/1.1\r\nHost: a\r\nX-Forwarded-For: client-c\r\nContent-Length: 70000\r\n\r\n")
         assert converse(mut c, .Short, router, config) == .Drain
-        assert c.who == "client-c"
-        // Finish draining req 3 body -> back to .Idle as client-c.
-        c.link.script.input.push_str("b".repeat(4464))
+        assert c.who == "client-c" && held_in_all(control) == c.counted
+        // Finish draining its body -> back to .Idle as client-c.
+        c.link.script.input.push_str("b".repeat(70_000))
         assert converse(mut c, .Short, router, config) == .Idle
         assert c.who == "client-c"
         // 4. Partial new head -> parks .Head with cleared identity (not attributed to client-c).
@@ -776,5 +841,6 @@ test "keep-alive connection refreshes who across Idle, Drain, Head, and Linger" 
         assert converse(mut c, .Short, router, config) == .Linger
         assert c.who == ""
         close_call(move c)
+        assert held_in_all(control) == 0
     }
 }

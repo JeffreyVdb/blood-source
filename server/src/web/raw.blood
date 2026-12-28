@@ -38,7 +38,7 @@ priv fn large(at: bs.web.At, start: bs.files.Content) -> Option<(bs.large.File, 
 }
 
 /// Answers with a small picture if the client asks for one and there is one.
-priv fn small(mut call: httpd.Call, at: bs.web.At, move from: bs.web.PictureIn, start: bs.files.Content, name: [u8]) -> bool needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal } {
+priv fn small(mut call: httpd.Call, at: bs.web.At, move from: bs.previews.PictureIn, start: bs.files.Content, name: [u8]) -> bool needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal } {
     let .Some(edge) = bs.web.preview_wanted(call) else { return false }
     let id = match from { .Git { id, .. } => id.hex(), .Large(f) => f.sha256.clone() }
     bs.web.reply_preview(mut call, bs.web.PreviewOf { key: at.it.storage_key.clone(), id, size: start.size, name: name.to_vec(), from }, edge, start)?
