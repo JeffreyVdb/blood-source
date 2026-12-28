@@ -126,6 +126,25 @@ describe("pages of releases", { concurrency: 4 }, () => {
 });
 
 describe("writing releases", { concurrency: 1 }, () => {
+  inPage("a tag that a rule protects", { who: "vera" }, async (page) => {
+    await api("POST", "/tag_protections", {
+      name_pattern: "guarded/*",
+      whitelist_usernames: [],
+    });
+    await visit(page, `${RELEASES}/new`);
+    await page.locator("#tag").fill("guarded/v1");
+    await field(page, "Notes").fill("Kept while it is refused");
+    await button(page, "Publish").click();
+    await page.locator("#tag[aria-invalid=true]").waitFor();
+    await says(page, "A rule protects tags of this name");
+    assert.equal(
+      await field(page, "Notes").inputValue(),
+      "Kept while it is refused",
+    );
+    await page.locator("#tag").fill("open/v1");
+    await button(page, "Publish").click();
+    await page.waitForURL(`**${RELEASES}/tag/open/v1`);
+  });
   inPage(
     "from nothing to a published release with a file",
     { who: "vera" },

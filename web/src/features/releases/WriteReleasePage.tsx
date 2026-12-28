@@ -338,7 +338,13 @@ function Write(props: { data: WriteReleaseData }) {
   );
 }
 
-const TAG_CODES = new Set(['release-exists', 'tag-exists', 'tag-in-the-way', 'bad-tag-name']);
+const TAG_CODES = new Set([
+  'release-exists',
+  'tag-exists',
+  'tag-in-the-way',
+  'tag-protected',
+  'bad-tag-name',
+]);
 
 function Way(props: { busy: boolean; quiet?: boolean; onClick: () => void; children: string }) {
   return (

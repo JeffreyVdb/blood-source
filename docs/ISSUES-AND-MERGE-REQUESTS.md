@@ -246,7 +246,7 @@ If a password got in, change it.
 
 ## Protected tags
 
-`check_push` asks the rules for tags too, for creating, moving and deleting, on every way there is.
+`check_push` asks the rules for tags too, for creating, moving and deleting, on every way there is, releases included ([RELEASES-AND-TOPICS.md](RELEASES-AND-TOPICS.md)).
 
 - A rule has a pattern and those whom it lets through. Everybody else is refused, whoever administers the repository included: they can list themselves, and then everybody who may see the rules sees it. A rule that lists nobody lets nobody through.
 - Where several rules fit a tag, it is enough to be listed in one of them. So `v*` for nobody and `/^v[0-9]+$/` for the release team go together.

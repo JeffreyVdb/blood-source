@@ -124,8 +124,6 @@ pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { h
 
 /// One page of the files, the largest first, with where they are used.
 pub fn page_of(at: bs.web.At, page: bs.db.Page) -> Page needs { bs.web.Services } fails { bs.web.Refusal, bs.accounts.Problem } {
-    // First: a page that hears that a removal is over does not ask again, so what follows has to be newer than this.
-    let removal = removal_in(at)?
     let on = from_lfs(try bs.lfs.Lfs.is_on(at.who, at.it.id))?
     // Before the files are counted: whoever hears that the removal is over sees what it left, and nobody asks again after that.
     let removal = removal_in(at)?
