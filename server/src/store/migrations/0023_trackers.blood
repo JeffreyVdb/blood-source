@@ -1,7 +1,7 @@
 /// Issues that are kept somewhere else.
 namespace bs.store
 
-priv const M0022: str = r#"
+priv const M0023: str = r#"
 -- While a repository has one, `repository_settings.has_issues` is 0. `format` has {user}, {repo} and {index}.
 CREATE TABLE trackers (
     repository_id INTEGER PRIMARY KEY REFERENCES repositories (id) ON DELETE CASCADE,

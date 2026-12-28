@@ -1,7 +1,7 @@
 /// Repositories that are offered to somebody. docs/GIT-AND-ACCOUNTS.md explains them.
 namespace bs.store
 
-priv const M0025: str = r#"
+priv const M0026: str = r#"
 -- The repository stays with its owner until the receiver accepts. A row that has ended counts as none.
 CREATE TABLE transfers (
     repository_id INTEGER PRIMARY KEY REFERENCES repositories (id) ON DELETE CASCADE,

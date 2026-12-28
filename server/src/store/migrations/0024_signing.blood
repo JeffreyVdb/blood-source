@@ -1,7 +1,7 @@
 /// Branches that only take signed commits, and the keys with which the server signs. docs/GIT-AND-ACCOUNTS.md explains them.
 namespace bs.store
 
-priv const M0023: str = r#"
+priv const M0024: str = r#"
 -- The newest that can be read signs. The others stay, because commits that they signed are still there.
 CREATE TABLE signing_keys (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
