@@ -1,6 +1,6 @@
 /// Repositories that others are made from. docs/ISSUES-AND-MERGE-REQUESTS.md explains them.
 namespace bs.store
 
-priv const M0046: str = r#"
+priv const M0022: str = r#"
 ALTER TABLE repositories ADD COLUMN is_template INTEGER NOT NULL DEFAULT 0 CHECK (is_template IN (0, 1));
 "#
