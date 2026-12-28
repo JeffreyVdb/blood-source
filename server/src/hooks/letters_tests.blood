@@ -1,0 +1,241 @@
+/// What goes to chats and other services, and what of it can be set up. What goes over a real connection is in
+/// `tests/hooks`. No real service was asked, here or there.
+namespace bs.hooks
+
+/// As bad as text gets: a call for everybody in each service, their signs for links and emphasis, and a line break.
+priv const NASTY: str = "@everyone <!channel> <@U1|x> [a](http://evil) **b** & \"c\"\n# <b>d</b>"
+
+priv fn at_repository() -> str {
+    "\"repository\":{\"id\":1,\"name\":\"tool\",\"full_name\":\"bob/tool\",\"html_url\":\"https://git.example.org/bob/tool\",\"clone_url\":\"https://git.example.org/bob/tool.git\",\"ssh_url\":\"ssh://git@git.example.org/bob/tool.git\"},\"sender\":{\"login\":\"ada\"}"
+}
+
+priv fn opened(title: str) -> str {
+    "{\"action\":\"opened\",\"number\":3,\"issue\":{\"number\":3,\"title\":${json(title)},\"html_url\":\"https://git.example.org/bob/tool/issues/3\",\"body\":\"Look.\"},${at_repository()}}"
+}
+
+priv fn pushed(ref: str, before: str, after: str, commits: u64, total: u64) -> str {
+    let all = ["{\"id\":\"${"ab$i"}cdef0123456789\",\"message\":\"Change $i\\n\\nMore.\",\"url\":\"https://git.example.org/c/$i\",\"author\":{\"name\":\"Ada <a>\"}}" for i in 0..commits]
+    let head = if all.is_empty() { "null" } else { all[0].clone() }
+    "{\"ref\":\"$ref\",\"before\":\"$before\",\"after\":\"$after\",\"compare_url\":\"https://git.example.org/x\",\"commits\":[${std.text.join(all, ",")}],\"total_commits\":$total,\"head_commit\":$head,${at_repository()}}"
+}
+
+priv fn letter(kind: str, event: str, payload: str, extras: Extras) -> Letter {
+    Letter {
+        id: 1, uuid: "11111111-2222-4333-8444-555555555555", event: event.clone(), payload: payload.clone(), state: "waiting", attempts: 0, by_person: false, hook: 1,
+        repository_id: .Some(1), account_kind: .None, kind: kind.clone(), options: std.json.encode(extras), url: "https://chat.example.org/in", method: "POST", content_type: "json",
+        secret: .None, authorization: .None, is_active: true, is_past: false, owner: 1, account_id: .None, maker: .None,
+    }
+}
+
+/// One file, whatever is asked for.
+priv layer OneFile(name: str, content: str): bs.actions.Sources {
+    fn workflows(_: i64, _: str) -> Vec<bs.actions.Found> fails { bs.work.Failure } { [] }
+    fn file(_: i64, _: str, path: str) -> Option<bs.actions.Found> fails { bs.work.Failure } {
+        if path == name { .Some(bs.actions.Found { path: path.clone(), content: content.clone() }) } else { .None }
+    }
+    fn resolve(_: i64, _: str) -> Option<bs.actions.At> fails { bs.work.Failure } { .None }
+    fn commit_of(_: i64, _: str) -> Option<str> fails { bs.work.Failure } { .None }
+    fn message(_: i64, _: str) -> str fails { bs.work.Failure } { "" }
+    fn changed(_: i64, _: str, _: str, _: bool) -> Option<Vec<str>> fails { bs.work.Failure } { .None }
+}
+
+priv fn posting(l: Letter, secret: str) -> Posting needs { copenssl.Sys, bs.actions.Sources } fails { bs.work.Failure } {
+    match service_posting(l, read_url(l.url) ?? fail bs.work.Failure.NotFound, secret, "", 1_700_000_000_123)? {
+        .Ready(p) => p,
+        .Nothing(why) | .Never(why) => fail bs.work.Failure.Git { reason: why },
+    }
+}
+
+/// The string at the end of `path`, whose steps are keys or numbers of lists.
+priv fn inside_of(text: str, path: str) -> str {
+    let at = std.json.decode<std.json.Value>(text) ?? return "(no JSON)"
+    for step in path.split("/") {
+        let next: Option<std.json.Value> = match at {
+            .List { items } => { let i = std.num.parse_u64(step) ?? 99; if i < items.len() { .Some(items[i].clone()) } else { .None } },
+            _ => if (try at.get(step)) is .Ok(v) { .Some(v.clone()) } else { .None },
+        }
+        at = next ?? return "(no $step)"
+    }
+    if at is .Str { value } { value.clone() } else { std.json.encode(at) }
+}
+
+test "text of people cannot call anybody, link or break out, in any service" {
+    provide { copenssl.Sys, NoFiles } {
+        let payload = opened(NASTY)
+        let slack = inside_of(posting(letter("slack", "issues", payload, Extras {}), "")?.body, "text")
+        assert slack.starts_with("<https://git.example.org/bob/tool|[bob/tool] ada> opened the issue <https://git.example.org/bob/tool/issues/3|#3: @\u{2060}everyone &lt;!channel&gt; &lt;@\u{2060}U1|x&gt;")
+        assert !slack.contains("<!") && !slack.contains("<@") && slack.ends_with("\nLook.")
+
+        let d = posting(letter("discord", "issues", payload, Extras { thread: "77" }), "")?
+        let discord = inside_of(d.body, "content")
+        assert inside_of(d.body, "allowed_mentions/parse") == "[]" && d.target == "/in?thread_id=77" && d.shown_url.ends_with("?thread_id=77")
+        assert discord.contains("\\@\u{2060}everyone \\<\\!channel\\>") && discord.contains("\\[a\\]\\(http\\://evil\\) \\*\\*b\\*\\*") && !discord.contains("@everyone")
+
+        let t = posting(letter("telegram", "issues", payload, Extras { target: "-100", thread: "7" }), "12:AB-c")?
+        let telegram = inside_of(t.body, "text")
+        assert t.target == "/in/bot12:AB-c/sendMessage" && t.shown_url == "https://chat.example.org/in/bot(hidden)/sendMessage" && !t.shown_headers.contains("12:AB")
+        assert t.body.starts_with("{\"chat_id\":-100,\"message_thread_id\":7,") && inside_of(t.body, "parse_mode") == "HTML"
+        assert telegram.contains("&lt;b&gt;d&lt;/b&gt;") && !telegram.contains("<b>") && telegram.contains("&quot;c&quot;")
+
+        let m = posting(letter("matrix", "issues", payload, Extras { target: "!r:example.org" }), "tok")?
+        assert m.method is .Put && m.target == "/in/_matrix/client/v3/rooms/%21r%3Aexample.org/send/m.room.message/11111111-2222-4333-8444-555555555555"
+        assert m.headers[3].1 == "Bearer tok" && m.shown_headers.ends_with("Authorization: (hidden)") && inside_of(m.body, "m.mentions") == "{}"
+        assert !inside_of(m.body, "formatted_body").contains("<b>") && inside_of(m.body, "formatted_body").contains("<br>Look.") && inside_of(m.body, "msgtype") == "m.notice"
+
+        let card = posting(letter("msteams", "issues", payload, Extras {}), "")?.body
+        assert inside_of(card, "attachments/0/content/body/0/type") == "RichTextBlock" && !card.contains("\"TextBlock\"")
+        assert inside_of(card, "attachments/0/content/body/0/inlines/0/text").contains("[a](http://evil)")
+        assert inside_of(card, "attachments/0/content/actions/0/url") == "https://git.example.org/bob/tool/issues/3"
+
+        let w = inside_of(posting(letter("wechatwork", "issues", payload, Extras {}), "")?.body, "text/content")
+        assert !w.contains("<@U1") && w.contains("<@\u{2060}U1") && w.ends_with("\nhttps://git.example.org/bob/tool/issues/3")
+        assert inside_of(posting(letter("dingtalk", "issues", payload, Extras {}), "")?.body, "link/title").contains("@\u{2060}everyone")
+    }
+}
+
+test "messages are signed as DingTalk and Feishu want it, and the log does not have the signature" {
+    provide { copenssl.Sys, NoFiles } {
+        // The values were made with Python: hmac.digest and base64.b64encode.
+        let d = posting(letter("dingtalk", "issues", opened("x"), Extras {}), "SECabc")?
+        assert d.target == "/in?timestamp=1700000000123&sign=IqXBU%2FaLfwMA3S%2FtDcfRmHx5vWHw9Y1aOgFLBr1Ti9w%3D" && d.shown_url == "https://chat.example.org/in?timestamp=1700000000123&sign=(hidden)"
+        assert inside_of(d.body, "msgUuid") == "11111111-2222-4333-8444-555555555555"
+        let f = posting(letter("feishu", "issues", opened("x"), Extras {}), "SECabc")?
+        assert inside_of(f.body, "timestamp") == "1700000000" && inside_of(f.body, "sign") == "XprR1de+0SSBnwWyU/4k6x2TL+Q2SJlM5NNEdAv7MWg="
+        assert inside_of(f.shown_body, "sign") == "(hidden)" && !f.shown_body.contains("XprR1de+0SSBnwWyU/4k6x2TL+Q2SJlM5NNEdAv7MWg=")
+        assert inside_of(f.body, "content/post/zh_cn/title") == "[bob/tool] ada opened the issue #3: x" && inside_of(f.body, "content/post/zh_cn/content/0/0/text") == "Look."
+    }
+}
+
+priv fn sentence(event: str, payload: str) -> str { if news_of(event, payload) is .Some(n) { fit(.Plain, n, 4000) } else { "(nothing)" } }
+
+test "what is said of a push, and never more than a service takes" {
+    let (zeros, one, two): (str, str, str) = ("0".repeat(40), "1".repeat(40), "2".repeat(40))
+    assert sentence("push", pushed("refs/heads/main", one, two, 1, 1)) == "[bob/tool] ada pushed 1 commit to main\nab0cdef012 Change 0 – Ada <a>"
+    assert sentence("push", pushed("refs/heads/a/b", zeros, two, 0, 0)) == "[bob/tool] ada pushed the new branch a/b"
+    assert sentence("push", pushed("refs/heads/main", one, two, 0, 0)) == "[bob/tool] ada moved the branch main to 2222222222"
+    assert sentence("push", pushed("refs/tags/v1", zeros, two, 0, 0)) == "[bob/tool] ada pushed the tag v1"
+    assert sentence("push", pushed("refs/tags/v1", one, zeros, 0, 0)) == "(nothing)"
+    let many = news_of("push", pushed("refs/heads/main", one, two, 15, 40)) ?? News { head: [] }
+    assert many.lines.len() == 11 && many.lines[10][0].text == "and 30 more"
+    assert news_of("push", "no JSON") is .None && news_of("wiki", opened("x")) is .None
+
+    // The worst that names and titles can be.
+    let worst = News { head: [link(said("@".repeat(400), MOST_TITLE), "https://x/${"a".repeat(480)}"), words(said("&".repeat(400), MOST_TITLE)), link(said("*".repeat(400), MOST_SHORT), "https://x/${"a".repeat(480)}")],
+        lines: [[words(said("<".repeat(400), MOST_WORDS))] for _ in 0..12] }
+    for (style, most) in [(Style.Slack, 4000u64), (Style.Discord, 2000), (Style.Html, 4096), (Style.Plain, 1500)] {
+        let text = fit(style, worst, most)
+        assert text.len() <= most && text.ends_with("…")
+    }
+}
+
+test "text and addresses are made harmless" {
+    assert said("  a\r\n\tb\u{202e}c  ", 100) == "a b\u{fffd}c" && said("é".repeat(10), 5) == "éé…" && said("a@b", 10) == "a@\u{2060}b"
+    assert linked("javascript:alert(1)") == "" && linked("https://x/${"a".repeat(600)}") == ""
+    assert linked("https://x/a)b|c>\"é") == "https://x/a%29b%7Cc%3E%22%C3%A9"
+}
+
+test "what happened to issues, merge requests and checks" {
+    let merge = "\"pull_request\":{\"number\":4,\"title\":\"T\",\"html_url\":\"https://g/4\",\"body\":\"B\",\"merged\":true},${at_repository()}}"
+    assert sentence("pull_request", "{\"action\":\"closed\",$merge") == "[bob/tool] ada merged the merge request #4: T"
+    assert sentence("pull_request_review_approved", "{\"action\":\"reviewed\",\"review\":{\"type\":\"x\",\"content\":\"Fine.\"},$merge") == "[bob/tool] ada approved the merge request #4: T\nFine."
+    assert sentence("pull_request_review_request", "{\"action\":\"review_requested\",\"requested_reviewer\":{\"login\":\"eve\"},$merge") == "[bob/tool] ada asked eve to review the merge request #4: T"
+    assert sentence("pull_request_comment", "{\"action\":\"deleted\",\"comment\":{\"html_url\":\"https://g/4#1\",\"body\":\"gone\"},$merge") == "[bob/tool] ada deleted a comment on the merge request #4: T"
+    assert sentence("status", "{\"context\":\"ci/build\",\"state\":\"failure\",\"description\":\"2 of 9\",\"sha\":\"${"a".repeat(40)}\",\"target_url\":\"javascript:x\",${at_repository()}}")
+        == "[bob/tool] The check ci/build failed on aaaaaaaaaa\n2 of 9"
+    assert sentence("delete", "{\"ref\":\"refs/heads/old\",\"ref_type\":\"branch\",${at_repository()}}") == "[bob/tool] ada deleted the branch old"
+    assert sentence("repository", "{\"action\":\"renamed\",${at_repository()}}") == "[bob/tool] ada renamed the repository"
+    assert sentence("fork", "{\"forkee\":{\"full_name\":\"old/tool\",\"html_url\":\"https://g/old/tool\"},${at_repository()}}") == "[old/tool] ada forked it to bob/tool"
+}
+
+test "Packagist and SourceHut hear what to fetch" {
+    let commit = "1".repeat(40)
+    let manifest = "image: alpine/edge\nsources:\n  - https://git.example.org/bob/tool.git\n  - https://other.example.org/x\nenvironment:\n  deep: 3\n  zip: 01234\n  yes: \"true\"\ntasks:\n  - build: |\n      make\n"
+    provide { copenssl.Sys, OneFile(".build.yml", manifest) } {
+        let push = pushed("refs/heads/main", "2".repeat(40), commit, 1, 1)
+        let p = posting(letter("packagist", "push", push, Extras { login: "ada" }), "tok")?
+        assert p.target == "/in/api/update-package" && p.body == "{\"repository\":\"https://git.example.org/bob/tool.git\"}" && p.headers[3].1 == "Bearer ada:tok"
+        let named = posting(letter("packagist", "push", push, Extras { login: "ada", target: "https://packagist.org/packages/bob/tool" }), "tok")?
+        assert named.body.contains("packages/bob/tool")
+
+        let build = Extras { manifest: ".build.yml", visibility: "private" }
+        let s = posting(letter("sourcehut_builds", "push", push, build), "tok")?
+        let made = inside_of(s.body, "variables/manifest")
+        assert s.target == "/in/query" && inside_of(s.body, "variables/visibility") == "PRIVATE" && inside_of(s.body, "variables/secrets") == "false"
+        assert inside_of(made, "sources") == "[\"https://git.example.org/bob/tool.git#ab0cdef0123456789\",\"https://other.example.org/x\"]"
+        assert inside_of(made, "environment/deep") == "3" && made.contains("\"zip\":\"01234\"") && made.contains("\"yes\":\"true\"") && inside_of(made, "environment/GIT_REF") == "refs/heads/main"
+        assert inside_of(made, "tasks/0/build") == "make\n"
+        let place = read_url("https://x/") ?? fail bs.work.Failure.NotFound
+        let other = Extras { manifest: "ci.yml", visibility: "private" }
+        assert service_posting(letter("sourcehut_builds", "push", push, other), place, "tok", "", 0)? is .Nothing(_)
+        assert service_posting(letter("sourcehut_builds", "push", pushed("refs/tags/v", commit, "0".repeat(40), 0, 0), build), place, "tok", "", 0)? is .Nothing(_)
+    }
+    provide { copenssl.Sys, OneFile(".build.yml", "a: [") } {
+        let place = read_url("https://x/") ?? fail bs.work.Failure.NotFound
+        let l = letter("sourcehut_builds", "push", pushed("refs/heads/main", commit, commit, 1, 1), Extras { manifest: ".build.yml", visibility: "private" })
+        assert service_posting(l, place, "tok", "", 0)? is .Never(why) && why.contains("Line 1")
+    }
+}
+
+/// `ok`, or `again` or `never` with the reason.
+priv fn verdict(kind: str, status: i64, body: str) -> str {
+    let a = judged(kind, Answer { status: .Some(status), body: body.clone(), problem: if status < 300 { .None } else { .Some("The answer had the status $status.") } })
+    if a.problem is .Some(p) { "${if a.is_final { "never" } else { "again" }}: $p" } else { "ok" }
+}
+
+test "an answer with 200 can still be a refusal, and what is refused for good is not tried again" {
+    for (kind, body) in [
+        ("slack", "ok"), ("discord", ""), ("telegram", "{\"ok\":true,\"result\":{}}"), ("telegram", "{\"ok\":true,\"result\":{\"text\":\"cut"), ("msteams", ""), ("matrix", "{\"event_id\":\"$$1\"}"),
+        ("dingtalk", "{\"errcode\":0,\"errmsg\":\"ok\"}"), ("wechatwork", "{\"errcode\":0}"), ("feishu", "{\"code\":0,\"msg\":\"success\",\"data\":{}}"),
+        ("packagist", "{\"status\":\"success\"}"), ("sourcehut_builds", "{\"data\":{\"submit\":{\"id\":1}}}"),
+    ] { assert verdict(kind, 200, body) == "ok" }
+    assert verdict("dingtalk", 200, "{\"errcode\":310000,\"errmsg\":\"sign not match\"}") == "again: The service refused it with the code 310000. It says: sign not match"
+    assert verdict("feishu", 200, "{\"code\":19021,\"msg\":\"bad\"}").starts_with("again: ") && verdict("wechatwork", 200, "<html>").starts_with("never: The answer does not say")
+    assert verdict("telegram", 400, "{\"ok\":false,\"description\":\"Bad Request: chat not found\"}") == "never: The answer had the status 400. It says: Bad Request: chat not found"
+    assert verdict("sourcehut_builds", 200, "{\"errors\":[{\"message\":\"no\"}]}") == "never: The service refused it. It says: no"
+    assert verdict("slack", 404, "no_service").starts_with("never") && verdict("slack", 429, "").starts_with("again") && verdict("slack", 500, "").starts_with("again")
+    let shown = without_secrets(Answer { body: "no 12:ab here", headers: "x: 12%3Aab", problem: .Some("12:ab") }, ["12:ab", ""])
+    assert shown.body == "no (hidden) here" && shown.headers == "x: (hidden)" && shown.problem == .Some("(hidden)")
+}
+
+priv fn refused(before: Hook, w: Wish) -> str {
+    match try wished(before, tidied(w.kind ?? before.kind, w)) {
+        .Err(.Bad(.HookPart { what })) => what.term().code.clone(),
+        .Err(e) => "other: $e",
+        .Ok(_) => "no",
+    }
+}
+
+priv const IN: str = "https://x.example.org/in"
+
+test "what each service needs" {
+    let u = usual()
+    assert refused(u, Wish { kind: .Some("slack"), url: .Some(IN) }) == "no" && refused(u, Wish { kind: .Some("slack"), url: .Some(IN), secret: .Some("s") }) == "no-secret"
+    assert refused(u, Wish { kind: .Some("slack"), url: .Some(IN), method: .Some("GET") }) == "format" && refused(u, Wish { kind: .Some("discord"), url: .Some(IN), content_type: .Some("form") }) == "format"
+    assert refused(u, Wish { kind: .Some("discord"), url: .Some(IN), thread: .Some("a&b=c") }) == "thread" && refused(u, Wish { kind: .Some("discord"), url: .Some(IN), thread: .Some("9999999999999999999") }) == "thread"
+    assert refused(u, Wish { kind: .Some("dingtalk"), url: .Some(IN), secret: .Some("s") }) == "no"
+    assert refused(u, Wish { kind: .Some("telegram"), target: .Some("5") }) == "token" && refused(u, Wish { kind: .Some("telegram"), secret: .Some("1:a") }) == "chat"
+    assert refused(u, Wish { kind: .Some("telegram"), target: .Some("5"), secret: .Some("1:a/../x") }) == "token" && refused(u, Wish { kind: .Some("telegram"), target: .Some("5"), secret: .Some("1:a") }) == "no"
+    assert refused(u, Wish { kind: .Some("matrix"), url: .Some(IN), target: .Some("#a:b"), secret: .Some("t") }) == "room"
+    assert refused(u, Wish { kind: .Some("matrix"), url: .Some(IN), target: .Some("!a:b"), authorization: .Some("Bearer t") }) == "no"
+    assert refused(u, Wish { kind: .Some("packagist"), secret: .Some("t") }) == "login" && refused(u, Wish { kind: .Some("packagist"), secret: .Some("t"), login: .Some("a"), events: ["issues"] }) == "events"
+    assert refused(u, Wish { kind: .Some("sourcehut_builds"), secret: .Some("t"), manifest: .Some("../x") }) == "manifest" && refused(u, Wish { kind: .Some("sourcehut_builds"), secret: .Some("t"), visibility: .Some("x") }) == "visibility"
+    assert refused(u, Wish { kind: .Some("sourcehut_builds"), secret: .Some("t") }) == "no" && refused(u, Wish { kind: .Some("matrix"), url: .Some("https://x/?a"), target: .Some("!a:b"), secret: .Some("t") }) == "address"
+    assert refused(u, Wish { kind: .Some("slack") }).contains("BadHookUrl") && refused(u, Wish { kind: .Some("irc"), url: .Some(IN) }).contains("HookKind")
+}
+
+test "addresses in the form of Forgejo, and tokens that stay with their server" {
+    let w = tidied("telegram", Wish { url: .Some("https://api.telegram.org/bot12:Ab/sendMessage?chat_id=-5&message_thread_id=9") })
+    assert w.url == .Some("https://api.telegram.org") && w.secret == .Some("12:Ab") && w.target == .Some("-5") && w.thread == .Some("9")
+    let m = tidied("matrix", Wish { url: .Some("https://m.example.org/_matrix/client/r0/rooms/%21a%3Ab/send/m.room.message") })
+    assert m.url == .Some("https://m.example.org") && m.target == .Some("!a:b")
+    assert tidied("slack", Wish { url: .Some("https://hooks.example.org/bot/") }).url == .Some("https://hooks.example.org/bot/")
+
+    let there = wished(usual(), Wish { kind: .Some("telegram"), target: .Some("5"), secret: .Some("1:a") })?
+    there.id = 1
+    assert there.url == "https://api.telegram.org" && there.has_secret && there.extras().target == "5"
+    assert refused(there, Wish { url: .Some("https://other.example.org") }) == "token" && refused(there, Wish { url: .Some("https://api.telegram.org/") }) == "no"
+    assert refused(there, Wish { url: .Some("") }) == "no" && refused(there, Wish { secret: .Some("") }) == "token"
+    let next = wished(there, Wish { kind: .Some("forgejo"), url: .Some("https://ci.example.org") })?
+    assert !next.has_secret && next.options == "{}" && next.method == "POST"
+    assert refused(there, Wish { kind: .Some("slack") }).contains("BadHookUrl")
+}

@@ -63,7 +63,7 @@ class Hooked(example.Example):
         self.start()
         self.sessions = {name: self.sign_in(name) for name in ("ada", "bo")}
         self.ask("ada", "POST", "orgs", {"username": "blood-bank", "visibility": "public"}, 201)
-        for name in ("engine", "pumps", "valves", "keys", "old", "full", "left"):
+        for name in ("engine", "pumps", "valves", "keys", "old", "full", "left", "chats"):
             self.add("ada", name, f"An example with webhooks: {name}", False, example.engine() if name == "engine" else example.small(name, example.PEOPLE["ada"]))
         self.add("blood-bank", "fridge", "Keeps it cold", False, example.small("fridge", example.PEOPLE["ada"]))
 

@@ -12297,6 +12297,54 @@ msgctxt "errors.bad-webhook-secret"
 msgid "The secret can have at most {most} bytes."
 msgstr ""
 
+msgctxt "errors.bad-webhook-part.chat"
+msgid "The chat is a number, such as -1001234567890, or @ and the name of a public channel."
+msgstr ""
+
+msgctxt "errors.bad-webhook-part.room"
+msgid "The id of a room begins with !. The settings of the room show it."
+msgstr ""
+
+msgctxt "errors.bad-webhook-part.thread"
+msgid "The number of a thread has digits only."
+msgstr ""
+
+msgctxt "errors.bad-webhook-part.token"
+msgid "A token is needed here, and again after the address or the service changed. One of Telegram looks like 123456:ABC."
+msgstr ""
+
+msgctxt "errors.bad-webhook-part.login"
+msgid "Enter the name of the account that the token belongs to."
+msgstr ""
+
+msgctxt "errors.bad-webhook-part.package"
+msgid "The address of the package has to begin with https:// or http://."
+msgstr ""
+
+msgctxt "errors.bad-webhook-part.manifest"
+msgid "This is not the path of a file in the repository, such as .build.yml."
+msgstr ""
+
+msgctxt "errors.bad-webhook-part.visibility"
+msgid "A build can be public, unlisted or private."
+msgstr ""
+
+msgctxt "errors.bad-webhook-part.no-secret"
+msgid "This service does not know signatures, so there can be no secret."
+msgstr ""
+
+msgctxt "errors.bad-webhook-part.events"
+msgid "This service can only hear of pushes."
+msgstr ""
+
+msgctxt "errors.bad-webhook-part.format"
+msgid "This service gets JSON in its own form, and nothing else can be chosen."
+msgstr ""
+
+msgctxt "errors.bad-webhook-part.address"
+msgid "Enter only the address of the service, without a ? and what follows it."
+msgstr ""
+
 #. {most} is a number.
 msgctxt "errors.bad-webhook-name"
 msgid "The name can have at most {most} bytes, in one line."
@@ -13124,15 +13172,132 @@ msgstr ""
 
 #. Label of a list with the names of programs: Forgejo, Gitea, Gogs.
 msgctxt "hooks.kind"
-msgid "Made for"
+msgid "Who gets it"
 msgstr ""
 
 #. Below hooks.kind.
 msgctxt "hooks.kindHint"
-msgid "Only a note for you. The requests are the same for all three."
+msgid "Requests for Forgejo, Gitea and Gogs are the same, and most programs know them. Each of the others gets them in its own form."
 msgstr ""
 
 #. A box to tick: whether the webhook sends anything.
+msgctxt "hooks.chatUrlHint"
+msgid "The address that the service gave you for its webhook. Everybody who has it can write there, and everybody who may change this page can see it."
+msgstr ""
+
+msgctxt "hooks.usualUrlHint"
+msgid "Leave it empty for the usual address of the service."
+msgstr ""
+
+msgctxt "hooks.matrixUrlHint"
+msgid "The address of your server of Matrix, such as https://matrix.example.org."
+msgstr ""
+
+#. A chat of Telegram.
+msgctxt "hooks.chat"
+msgid "Chat"
+msgstr ""
+
+msgctxt "hooks.chatHint"
+msgid "The number of the chat, or @ and the name of a public channel. The bot has to be a member."
+msgstr ""
+
+#. A room of Matrix.
+msgctxt "hooks.room"
+msgid "Room"
+msgstr ""
+
+msgctxt "hooks.roomHint"
+msgid "The id of the room, which begins with !. The account of the token has to be a member."
+msgstr ""
+
+#. A package of PHP at Packagist.
+msgctxt "hooks.targetPackage"
+msgid "Package"
+msgstr ""
+
+msgctxt "hooks.packageHint"
+msgid "The address of the package at Packagist. Without one, Packagist gets the address of this repository."
+msgstr ""
+
+#. A thread of Discord or a topic of Telegram.
+msgctxt "hooks.thread"
+msgid "Thread"
+msgstr ""
+
+msgctxt "hooks.threadHint"
+msgid "The number of a thread or topic, if it should not go to the chat as a whole."
+msgstr ""
+
+msgctxt "hooks.login"
+msgid "Name of the account"
+msgstr ""
+
+msgctxt "hooks.loginHint"
+msgid "The account at Packagist that the token belongs to."
+msgstr ""
+
+msgctxt "hooks.token"
+msgid "Token"
+msgstr ""
+
+msgctxt "hooks.tokenHint"
+msgid "The service gives it to you. It is stored encrypted and never shown again."
+msgstr ""
+
+msgctxt "hooks.tokenKept"
+msgid "There is one, and it is not shown again. Leave this empty to keep it. A new address needs it again."
+msgstr ""
+
+msgctxt "hooks.signHint"
+msgid "If you switched on signatures at the service, enter the secret that it shows. Otherwise leave this empty."
+msgstr ""
+
+#. A file that says what to build.
+msgctxt "hooks.manifest"
+msgid "Manifest"
+msgstr ""
+
+msgctxt "hooks.manifestHint"
+msgid "The file in this repository that says what to build. A push without it starts nothing."
+msgstr ""
+
+msgctxt "hooks.visibility"
+msgid "Who may see the build"
+msgstr ""
+
+msgctxt "hooks.visibilityHint"
+msgid "At SourceHut. This is not about who may see the repository here."
+msgstr ""
+
+msgctxt "hooks.buildPrivate"
+msgid "Private"
+msgstr ""
+
+msgctxt "hooks.buildUnlisted"
+msgid "Unlisted"
+msgstr ""
+
+msgctxt "hooks.buildPublic"
+msgid "Public"
+msgstr ""
+
+msgctxt "hooks.withSecrets"
+msgid "Give the build the secrets of the account"
+msgstr ""
+
+msgctxt "hooks.withSecretsHint"
+msgid "Everybody who may push here can then read them in a build."
+msgstr ""
+
+msgctxt "hooks.hearsPushes"
+msgid "It is told of pushes, and of nothing else."
+msgstr ""
+
+msgctxt "hooks.neverSent"
+msgid "Nothing was sent."
+msgstr ""
+
 msgctxt "hooks.active"
 msgid "Switched on"
 msgstr ""

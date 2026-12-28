@@ -196,6 +196,13 @@ How the parts work together is in [ISSUES-AND-MERGE-REQUESTS.md](ISSUES-AND-MERG
 - **Rules for tags let through only who is listed,** administrators and deploy keys included, as Forgejo does it.
 - **Regular expressions are our own,** in `bs.regex`: Blood has none, and most libraries have expressions that never end. This one knows less and always ends.
 
+*Webhooks for chats.* [ISSUES-AND-MERGE-REQUESTS.md](ISSUES-AND-MERGE-REQUESTS.md#chats-packagist-and-sourcehut) says how they behave.
+- **The stored payload stays the one JSON,** and the message is made from it when it is sent. So there is one place that decides what a webhook may hear, whatever it is for.
+- **Text of people calls nobody and makes no links.** Anybody can open an issue, and its title goes to a room full of people.
+- **A token stays with the address it was entered for,** so an administrator cannot send the token of somebody else to a server of their own.
+- **From public documentation only, and it says so.** Nobody here has an account at all ten services. The interface says nothing about it, the documents do.
+- **`webhooks` got new columns instead of a new table,** although `kind` now says `gitea` for a chat: another list of allowed words needs a new table, and dropping the old one would have deleted the log.
+
 *Large files, the server side.* [LARGE-FILES.md](LARGE-FILES.md) has all of it.
 - **The store knows nothing of Git LFS** (`bs.large`): files by their SHA-256, each once, and a list of the tables that refer to them. Attachments and packages can use it later.
 - **Two steps of 30 days** until an unused file is deleted: first the repository loses it, then the store. A new reference saves it at any time.
@@ -525,7 +532,8 @@ From phase 4:
 
 *Webhooks and background work*
 - Two threads still wake up once a second. All others sleep until there is something to do.
-- Chat services such as Slack and Discord as receivers of webhooks are for phase 4b. No receiver written by somebody else was tried.
+- No receiver written by somebody else was tried, neither a CI nor any of the chat services, Packagist or SourceHut.
+- Messages to chats are in English only, and do not wait as long as a service asks for when it says that there were too many: the usual distances between tries count.
 - Why a delivery failed is told in English only.
 - The comparison of what webhooks send with Forgejo and Gitea is run by hand, not in CI.
 - Some strict filters for system calls in systemd end the server when it lowers the priority of Git. [BACKGROUND-WORK.md](BACKGROUND-WORK.md) says what to write.

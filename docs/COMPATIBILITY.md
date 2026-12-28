@@ -136,14 +136,14 @@ fj shows our sentence for the statuses that the API description names for an add
 | `auth status`, `status`, `api`, `doctor`, `schema`, `version`, `browse` | Yes | `activity` |
 | `org`, `org member`, `team` | List, view, create, edit, delete; members, also public ones; teams with members and repositories. Teams are the three roles | `team create` |
 | `ssh-key`, `admin` | `ssh-key list`, `admin user list`, `view`, `edit`, `admin org list`, `admin cron list` and `run`, with the one task `git_gc_repos` | `admin user create --password`, `admin email`, the other tasks of cron |
-| `repo` | `view`, `list`, `create`, `clone`, `fork`, `sync`, `edit`, `archive`, `unarchive`, `rename`, `transfer`, `delete` | `list --starred`, `list --watched`, `edit --enable-wiki`, `edit --add-topic`, `activity`, `license`, `gitignore`, `deploy-key` |
-| `branch`, `commit`, `tag` | All, with `branch protect`, `commit status` and `commit pr` | `tag protect`, `tag protection` |
+| `repo` | `view`, `list`, `create`, `clone`, `fork`, `sync`, `edit`, `archive`, `unarchive`, `rename`, `transfer`, `delete`, `deploy-key list` | `list --starred`, `list --watched`, `edit --enable-wiki`, `edit --add-topic`, `activity`, `license`, `gitignore` |
+| `branch`, `commit`, `tag` | All, with `branch protect`, `tag protect`, `tag protection list`, `commit status` and `commit pr` | |
 | `label`, `milestone` | All, with cloning, exporting and importing labels | |
 | `issue` | All, with comments, timeline, locking and pinning. `attachment list` shows the files | `edit --add-blocked-by`, `--remove-blocked-by` |
 | `pr` | `create`, `list`, `view`, `comment`, `edit`, `ready`, `diff`, `checks`, `status`, `review` with everything below it, `timeline`, `lock`, `pin`, `checkout`, `merge` with each method, `--auto` and `--disable-auto`, `update-branch`, `close`, `reopen`, `backport`. If a required check is missing, `merge` ends with the same exit code and our sentence | |
 | `project` | `list`, `view`, and `issue edit --add-project`: the one project "Board" of each repository | |
 | `search` | `repo`, `issue`, `pr` | `code` |
-| `webhook` | `list`, `create`, `view`, `edit`, `delete`, for a repository, `--org`, `--account` and `--global`; `test` for a repository | The types `slack`, `discord` and other chat services, and the events `wiki`, `release`, `package`, `workflow_run` and `workflow_job`: refused with a sentence |
+| `webhook` | `list`, `create`, `view`, `edit`, `delete`, for a repository, `--org`, `--account` and `--global`; `test` for a repository; the types of chat services too, `telegram` with an address that has the token and the chat in it | The events `wiki`, `release`, `package`, `workflow_run` and `workflow_job`: refused with a sentence |
 | `secret`, `variable` | All, for a repository, `--org` and `--account`. gt itself refuses `secret list --account`, because Gitea cannot do it | `variable --global`, which wants Gitea 29 |
 | `runner` | `list`, `view`, `enable`, `disable`, `delete`, `token` | `group` |
 | `run`, `workflow` | `run list`, `view`, `jobs`, `watch`, `cancel`, `delete`; `workflow list`, `view`, `run`, `enable` and `disable`; `run rerun` | `run logs`, `artifact` and `download`, `workflow source`. `workflow run` finds only workflows in `.gitea/workflows` and `.github/workflows`, because gt looks for the file itself before it asks |
@@ -398,7 +398,9 @@ Every operation on `/hooks` of both descriptions exists: for repositories, organ
 
 | Area | Difference |
 |---|---|
-| `type` | `forgejo`, `gitea` and `gogs`, which send the same. Others, such as `slack` and `telegram`, are refused with 422 by their name |
+| `type` | `forgejo`, `gitea` and `gogs`, which send the same. Others, such as `irc`, are refused with 422 by their name |
+| `type` of a service | `slack`, `discord`, `telegram`, `msteams`, `matrix`, `dingtalk`, `feishu`, `wechatwork`, `packagist` and `sourcehut_builds` send [messages of our own](ISSUES-AND-MERGE-REQUESTS.md#chats-packagist-and-sourcehut), with other words and looks than those of Forgejo and Gitea. None was tried with the real service. Always as JSON and with `POST`, or `PUT` for Matrix. What is missing is 422 (`bad-webhook-part`) |
+| `config` of a service | The descriptions name no keys for them, so these are ours: `token` (or `secret`), `chat_id`, `thread_id`, `room_id`, `package_url`, `username`, `manifest_path`, `visibility`, and `secrets` with `true` or `false`. Addresses that hold the token and the chat of Telegram, or the room of Matrix, are taken apart. Answers have none of these keys: our own addresses show them, but for the token |
 | `events` | Those that exist here: `push`, `create`, `delete`, `fork`, `repository`, `status`, `issues`, `issue_assign`, `issue_label`, `issue_milestone`, `issue_comment`, `pull_request` and its relatives. Others, such as `wiki` and `release`, are refused with 422 by their name, where both servers drop a word they do not know in silence. Without any it is `push`. As at both, `issues` brings everything about issues with their comments, `pull_request` everything about merge requests with comments and reviews, and `issues_only` and `pull_request_only` are one event alone. Answers list each event by itself. For reviews they have `pull_request_review` of Gitea and the three names of Forgejo |
 | `PATCH` without `events` | Keeps them. Forgejo and Gitea go back to `push`. gt always sends them |
 | `active` | False when it is missing in `POST`, as the descriptions say |
@@ -422,6 +424,7 @@ Every operation on `/hooks` of both descriptions exists: for repositories, organ
 
 Our own addresses, under `/api/blood-source/v1`, have the same operations with fields of our own: `repos/{owner}/{repo}/hooks`, `organisations/{org}/hooks`, `user/hooks` and `admin/hooks`. Besides, all four have:
 - `has_secret`, `has_authorization`, `last_state` (`done`, `failed` or null) and `last_at` for each webhook
+- `kind`, and for services `target` (the chat, room or package), `thread`, `login`, `manifest`, `visibility` and `with_secrets`. The token is the `secret`
 - `deliveries` with `state` (`waiting`, `done`, `failed`), `attempts`, `next_at`, `took_ms`, `problem` and `repeats`
 - `POST …/{id}/tests` answers 201 with the delivery. Only that of a repository takes a `ref`. Without any repository it is 422 (`webhook-nothing-to-test`)
 - `POST …/{id}/deliveries/{uuid}/repeat` sends the same again, and answers 201 with the new delivery

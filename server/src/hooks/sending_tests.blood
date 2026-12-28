@@ -43,6 +43,16 @@ priv layer NoVault: bs.secrets.Vault {
     fn unseal(_: [u8], _: str) -> str fails { bs.secrets.Sealed } { fail bs.secrets.Sealed { reason: "The key is gone." } }
 }
 
+/// No commit has a file.
+priv layer NoFiles: bs.actions.Sources {
+    fn workflows(_: i64, _: str) -> Vec<bs.actions.Found> fails { bs.work.Failure } { [] }
+    fn file(_: i64, _: str, _: str) -> Option<bs.actions.Found> fails { bs.work.Failure } { .None }
+    fn resolve(_: i64, _: str) -> Option<bs.actions.At> fails { bs.work.Failure } { .None }
+    fn commit_of(_: i64, _: str) -> Option<str> fails { bs.work.Failure } { .None }
+    fn message(_: i64, _: str) -> str fails { bs.work.Failure } { "" }
+    fn changed(_: i64, _: str, _: str, _: bool) -> Option<Vec<str>> fails { bs.work.Failure } { .None }
+}
+
 /// A repository with a webhook and one delivery that waits. Answers the number of the delivery.
 priv fn settle() -> i64 needs { bs.fixtures.World, bs.secrets.Secrets } fails { bs.accounts.Problem, bs.work.Failure } {
     bs.fixtures.prepare() catch { e => fail bs.accounts.Problem.Database(e) }
@@ -64,7 +74,7 @@ priv fn left(id: i64) -> Left needs { sql.Db } fails { bs.work.Failure } {
 }
 
 test "a name that leads somewhere else later is looked at again before every try" {
-    provide { bs.fixtures.Live, std.Log.Null, copenssl.Sys, NoVault, Pace.Usual, csqlite.Open("", .{ access: .Memory }) } {
+    provide { bs.fixtures.Live, std.Log.Null, copenssl.Sys, NoVault, Pace.Usual, NoFiles, csqlite.Open("", .{ access: .Memory }) } {
         let seen = std.sync.Shared.new_mutex<Seen>(Seen { lines: [] })
         defer std.sync.Shared.release_mutex(move seen)
         let id = settle()?
@@ -85,7 +95,7 @@ test "a name that leads somewhere else later is looked at again before every try
 }
 
 test "it is tried seven times, at growing distances, and then has failed" {
-    provide { bs.fixtures.Live, std.Log.Null, copenssl.Sys, NoVault, Pace.Usual, csqlite.Open("", .{ access: .Memory }) } {
+    provide { bs.fixtures.Live, std.Log.Null, copenssl.Sys, NoVault, Pace.Usual, NoFiles, csqlite.Open("", .{ access: .Memory }) } {
         let seen = std.sync.Shared.new_mutex<Seen>(Seen { lines: [] })
         defer std.sync.Shared.release_mutex(move seen)
         let id = settle()?
@@ -103,7 +113,7 @@ test "it is tried seven times, at growing distances, and then has failed" {
 }
 
 test "a redirect, a webhook that is off, and a key that is gone" {
-    provide { bs.fixtures.Live, std.Log.Null, copenssl.Sys, NoVault, Pace.Usual, csqlite.Open("", .{ access: .Memory }) } {
+    provide { bs.fixtures.Live, std.Log.Null, copenssl.Sys, NoVault, Pace.Usual, NoFiles, csqlite.Open("", .{ access: .Memory }) } {
         let seen = std.sync.Shared.new_mutex<Seen>(Seen { lines: [] })
         defer std.sync.Shared.release_mutex(move seen)
         let id = settle()?
@@ -189,13 +199,29 @@ test "no more hosts are remembered than there is room for" {
 }
 
 test "a delivery that ended the server each time is given up" {
-    provide { bs.fixtures.Live, std.Log.Null, copenssl.Sys, NoVault, Pace.Usual, csqlite.Open("", .{ access: .Memory }) } {
+    provide { bs.fixtures.Live, std.Log.Null, copenssl.Sys, NoVault, Pace.Usual, NoFiles, csqlite.Open("", .{ access: .Memory }) } {
         let seen = std.sync.Shared.new_mutex<Seen>(Seen { lines: [] })
         defer std.sync.Shared.release_mutex(move seen)
         let id = settle()?
         // As it is left when the server ended seven times after it counted the try.
         let _ = bs.work.run(sql"UPDATE webhook_deliveries SET attempts = 7")?
         provide { Pretend("1.1.1.1", "1.1.1.1", 200, seen) } {
+            assert deliver(work(id)) == .Done && left(id)?.state == "failed" && count_lines(seen, "look up") == 0
+        }
+    }
+}
+
+test "a message is counted before it is made, and one that is never made was no try" {
+    provide { bs.fixtures.Live, std.Log.Null, copenssl.Sys, NoVault, Pace.Usual, NoFiles, csqlite.Open("", .{ access: .Memory }) } {
+        let seen = std.sync.Shared.new_mutex<Seen>(Seen { lines: [] })
+        defer std.sync.Shared.release_mutex(move seen)
+        let id = settle()?
+        provide { Pretend("1.1.1.1", "1.1.1.1", 200, seen) } {
+            // The payload `{}` is a push of nothing, so there is nothing to say.
+            let _ = bs.work.run(sql"UPDATE webhooks SET service = 'slack'")?
+            assert deliver(work(id)) == .Done && left(id)?.state == "done" && left(id)?.attempts == 0 && count_lines(seen, "look up") == 0
+            // As it is left when making the message ended the server seven times.
+            let _ = bs.work.run(sql"UPDATE webhook_deliveries SET state = 'waiting', finished_at = NULL, attempts = 7")?
             assert deliver(work(id)) == .Done && left(id)?.state == "failed" && count_lines(seen, "look up") == 0
         }
     }
@@ -243,7 +269,7 @@ test "a webhook that changes while Git is asked hears what it wants now" {
             let r = bs.work.number(sql"SELECT max(id) FROM repositories")?
             bs.work.tell("issue.opened", r, .None, "{}")?
             let id = bs.work.number(sql"SELECT max(id) FROM events")?
-            let who = bs.work.all<Listener>(sql"SELECT id, events, branch_filter FROM webhooks")?
+            let who = bs.work.all<Listener>(sql"SELECT id, COALESCE(service, kind) AS kind, events, branch_filter FROM webhooks")?
             let _ = match change {
                 "off and on" => bs.work.run(sql"UPDATE webhooks SET since_event = $id")?,
                 "off" => bs.work.run(sql"UPDATE webhooks SET is_active = 0")?,
@@ -251,7 +277,7 @@ test "a webhook that changes while Git is asked hears what it wants now" {
                 "branches" => bs.work.run(sql"UPDATE webhooks SET branch_filter = 'stable'")?,
                 _ => 0,
             }
-            write_down_for(id, who, [Parcel { event: "push", ref: .Some("refs/heads/main"), payload: "{}" }])?
+            write_down_for(id, who, [Parcel { event: "push", ref: .Some("refs/heads/main"), payload: "{}" }], [[]])?
             assert bs.work.number(sql"SELECT count(*) FROM webhook_deliveries")? == told
         }
     }

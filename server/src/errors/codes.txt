@@ -100,6 +100,18 @@ bad-webhook-filter {} This cannot be a pattern for branches. * stands for anythi
 bad-webhook-header {"most":1000} The authorization header can have at most 1000 characters: only plain letters, digits, signs and spaces, and no line breaks.
 bad-webhook-method {} A webhook is sent with POST or GET, and one of the type gogs with POST only.
 bad-webhook-name {"most":255} The name of a webhook can have at most 255 bytes, in one line.
+bad-webhook-part {"what":"address"} This is the address of the service alone, without a ? and what follows it.
+bad-webhook-part {"what":"chat"} Telegram needs the chat: its number, such as -1001234567890, or the name of a public channel, such as @news.
+bad-webhook-part {"what":"events"} A webhook of this type hears of pushes only.
+bad-webhook-part {"what":"format"} A webhook of this type is always sent as JSON, in the way that the service wants. It has no other method or format.
+bad-webhook-part {"what":"login"} Packagist needs the name of the account that the token belongs to.
+bad-webhook-part {"what":"manifest"} The manifest is the path of a file in the repository, such as .build.yml.
+bad-webhook-part {"what":"no-secret"} Webhooks of this type are not signed, so they have no secret.
+bad-webhook-part {"what":"package"} The address of the package has to begin with https:// or http://.
+bad-webhook-part {"what":"room"} Matrix needs the id of the room, which begins with !. The settings of the room show it.
+bad-webhook-part {"what":"thread"} The thread is the number of a thread or topic, with digits only.
+bad-webhook-part {"what":"token"} This type of webhook needs a token, and a new address or type needs it again. One of Telegram has the form 123456:ABC.
+bad-webhook-part {"what":"visibility"} A build can be public, unlisted or private.
 bad-webhook-secret {"most":1000} The secret of a webhook can have at most 1000 bytes.
 bad-webhook-url {"most":2048} The address of a webhook has to begin with https:// or http://, with at most 2048 characters, only plain letters, digits and signs, and without a user name, a password or a #.
 bad-website {"of":"account"} The website has to begin with https:// or http://, with at most 255 characters and no spaces.
@@ -396,7 +408,7 @@ usual-method-off {} The way to merge that is offered first has to be one that is
 values-full {"most":1048576} All secrets and variables here can have at most 1048576 bytes together. Delete or shorten one first.
 webhook-event-unknown {"event":"wiki"} Blood Source has no event wiki, so nothing was saved. Leave it out.
 webhook-internal {"host":"localhost"} localhost leads to an internal address, and webhooks may not go there. An administrator can allow it with webhooks.allowed_hosts.
-webhook-kind-unknown {"kind":"telegram"} Blood Source has no webhooks of the type telegram. It has forgejo, gitea and gogs.
+webhook-kind-unknown {"kind":"irc"} Blood Source has no webhooks of the type irc. It has forgejo, gitea, gogs, slack, discord, telegram, msteams, matrix, dingtalk, feishu, wechatwork, packagist and sourcehut_builds.
 webhook-nothing-to-test {} There is no repository yet that this webhook would hear of, so there is nothing to test it with.
 workflow-broken {"reason":"line 3: no such key"} This workflow cannot be used: line 3: no such key.
 workflow-off {} This workflow is switched off.

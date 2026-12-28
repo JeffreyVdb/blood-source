@@ -1,0 +1,12 @@
+/// Webhooks for chats and other services. docs/ISSUES-AND-MERGE-REQUESTS.md says how they are sent.
+namespace bs.store
+
+priv const M0018: str = r#"
+-- The kind of a webhook for a service, such as 'slack'. NULL for those whose kind is in `kind`, which knows only the three
+-- of M0008. Another list of kinds there would take a new table, and dropping the old one would delete the log with it.
+ALTER TABLE webhooks ADD COLUMN service TEXT CHECK (service IN ('slack', 'discord', 'telegram', 'msteams', 'matrix', 'dingtalk', 'feishu', 'wechatwork', 'packagist', 'sourcehut_builds'));
+-- What the service has to know besides, as JSON, such as the chat. Nothing in it is secret.
+ALTER TABLE webhooks ADD COLUMN options TEXT NOT NULL DEFAULT '{}';
+-- What the last try sent, if that is something else than the payload.
+ALTER TABLE webhook_deliveries ADD COLUMN sent TEXT NOT NULL DEFAULT '';
+"#

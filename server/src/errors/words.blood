@@ -31,6 +31,27 @@ pub fn TagGuarded.term(g: TagGuarded) -> Term {
     }
 }
 
+/// What is wrong with a webhook for a service that is no program such as Forgejo. The English is the whole sentence.
+@derive(Copy, Eq, Show)
+pub enum HookPart { Chat, Room, Thread, Token, Login, Package, Manifest, Visibility, NoSecret, Events, Format, Address }
+
+pub fn HookPart.term(p: HookPart) -> Term {
+    match p {
+        .Chat => term("chat", "Telegram needs the chat: its number, such as -1001234567890, or the name of a public channel, such as @news."),
+        .Room => term("room", "Matrix needs the id of the room, which begins with !. The settings of the room show it."),
+        .Thread => term("thread", "The thread is the number of a thread or topic, with digits only."),
+        .Token => term("token", "This type of webhook needs a token, and a new address or type needs it again. One of Telegram has the form 123456:ABC."),
+        .Login => term("login", "Packagist needs the name of the account that the token belongs to."),
+        .Package => term("package", "The address of the package has to begin with https:// or http://."),
+        .Manifest => term("manifest", "The manifest is the path of a file in the repository, such as .build.yml."),
+        .Visibility => term("visibility", "A build can be public, unlisted or private."),
+        .NoSecret => term("no-secret", "Webhooks of this type are not signed, so they have no secret."),
+        .Events => term("events", "A webhook of this type hears of pushes only."),
+        .Format => term("format", "A webhook of this type is always sent as JSON, in the way that the service wants. It has no other method or format."),
+        .Address => term("address", "This is the address of the service alone, without a ? and what follows it."),
+    }
+}
+
 /// What there can be too many of.
 @derive(Copy, Eq, Show)
 pub enum Things {
