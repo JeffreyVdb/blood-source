@@ -115,7 +115,9 @@ Both are files of fixed size in `/var/lib/blood-source-runner`, with a file syst
 
 **When a job fills `home`.** Podman has to write down how a command in a container ended. Its database and its files about containers are therefore on `state`, in `runner/podman`, with links from where Podman looks for them. A step that filled `home` ends as it would otherwise. The few files of Podman that a container can write to, such as its `/etc/hosts`, are on `home`. The runner makes these links at a start when no job, container or volume is there.
 
-To remove a container, Podman also writes to `home`. So the runner keeps 128 MiB of `home` in the file `runner/reserve`, which no job can see. When less than 64 MiB are free and a job is over, the runner first ends the containers of that job and deletes what they wrote, both without Podman's database. Then it gives up the reserve, has Podman remove the rest, and makes the reserve again. If other jobs take all of that room in the meantime, the job keeps its place among those that run at the same time, and the runner tries again until it is done. A start does the same for everything that jobs of before left, so a full `home` does not need a person.
+To remove a container, Podman also writes to `home`. So the runner keeps 128 MiB of `home` in the file `runner/reserve`, which no job can see. When less than 64 MiB are free and a job is over, the runner first ends the containers of that job and deletes what they wrote, both without Podman's database. Then it gives up the reserve, has Podman remove the rest, and makes the reserve again. The reserve counts only if the disk really holds that room for it, so one with holes is filled up. If there is none, the log says so with the reason, and says when it is there again. A start does the same for everything that jobs of before left, so a full `home` does not need a person.
+
+**When something of a job cannot be removed**, on a full disk or for any other reason, such as a list of containers in Podman's storage that cannot be read, the job keeps its place among those that run at the same time. The runner tries again until all of it is gone: at once, then after rests of 5 seconds, 10 seconds and so on up to 5 minutes, also after a new start. Each try that fails is in the log with the reason. With all places taken like that, no new job begins.
 
 `home` can take 60 GB, and mostly has much less in it, so its room is not reserved. If the disk of the machine gets full, jobs fail. Then make room and start the machine again. Nothing in it needs to be kept: if it does not work after that, `runner remove` and `runner setup` make a new one.
 
@@ -222,6 +224,8 @@ Nothing here needs a backup. If the whole directory is lost, so are the caches, 
 | `The isolation checks failed, so this machine cannot be a runner` | The self-test found something open and names it. `sudo blood-source runner setup` repairs what setup made |
 | `Another runner works in …` | Two services have the same `directory` |
 | `No jobs at the moment why=…` in the log | The server is away or refuses this runner. It asks again, more slowly each time, until it waits 30 seconds between two attempts |
+| `Job 7 is over and keeps its place, because not everything of it could be removed` in the log | What follows is the reason, mostly from Podman. The runner tries again by itself, at the latest after 5 minutes |
+| `There is no reserve for cleaning up a full disk why=…` in the log | The disk for jobs is nearly full, or its file system cannot reserve room. The runner looks again every 3 seconds. Without the reserve a full disk is still cleaned up, but Podman can fail until other jobs leave room |
 | A job ends with `The runner was interrupted while this job ran` | Its process was killed, or the machine went down. The job is not begun again by itself, because nobody can know what it did already. Run it again |
 
 ## Safety

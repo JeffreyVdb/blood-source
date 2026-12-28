@@ -119,8 +119,9 @@ priv fn finish(home: Home, podman: Podman, place: str, id: u64, server: Server, 
     note_fetched(home, podman, place)
     // Once more: what could not go right after the job, or was made by one that was killed.
     let wrong = clean_up(home, podman, .Some(id), [])
-    // Other jobs took all the room. The directory stays, so this is tried again: see look_after.
-    if !wrong.is_empty() && is_short(home) { fail Trouble { what: "The disk for jobs is full, and job $id cannot be removed yet: ${wrong[0]}" } }
+    // Without its directory nobody would look for the rest again, whatever the reason was and however much room there is now. So it
+    // stays, and this is tried again: see look_after.
+    if !wrong.is_empty() { fail Trouble { what: "Job $id is over and keeps its place, because not everything of it could be removed. The runner tries again. ${wrong[0]}" } }
     throw_away(home, podman, id)?
 }
 
