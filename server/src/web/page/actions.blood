@@ -320,12 +320,13 @@ priv fn run(mut call: httpd.Call, move s: bs.web.page.Shown) needs { bs.web.Serv
     let number = line.number
     let jobs = bs.web.from_work(try bs.actions.Actions.jobs(who, id, number, attempt))?
     let told = bs.web.from_work(try bs.actions.Actions.summaries(who, id, number, attempt))?
-    let html = bs.web.from_work(try bs.references.References.render_all(who, id, [t.content.clone() for t in told], bs.web.site_url(call)))?
+    let html = bs.web.from_work(try bs.references.References.render_of_run(who, id, [t.content.clone() for t in told], bs.web.site_url(call)))?
     let summaries: Vec<SummaryLine> = []
     for i in 0..told.len() { summaries.push(SummaryLine { place: told[i].place, html: html[i].clone() }) }
     let files = bs.web.artifacts.from_artifacts(try bs.artifacts.Artifacts.list(who, id, .Some(line.id), .None, bs.db.Page { page: 1, limit: bs.db.MOST_ON_PAGE }))?
     let is_asked = if setting.wait is .Some(w) { w.why == "approval" } else { false }
-    let touched: Option<TouchedShape> = if is_asked { touched_in(s, number)? } else { .None }
+    // This is code. A job can have the right to read Actions without the one to read code.
+    let touched: Option<TouchedShape> = if is_asked && s.at.may(.ReadRepository) { touched_in(s, number)? } else { .None }
     let remarks = bs.web.from_work(try bs.actions.Actions.remarks(who, id, number, attempt, MOST_REMARKS))?
     let (_, log_days) = bs.web.Front.days()
     let may = may_here(s)
@@ -404,7 +405,7 @@ priv fn job(mut call: httpd.Call, move s: bs.web.page.Shown) needs { bs.web.Serv
     let steps = bs.web.from_work(try bs.actions.Actions.steps(who, id, number, attempt, place))?
     let remarks = bs.web.from_work(try bs.actions.Actions.annotations(who, id, number, attempt, place))?
     let told = bs.web.from_work(try bs.actions.Actions.summary(who, id, number, attempt, place))?
-    let html = if told == "" { "" } else { bs.web.from_work(try bs.references.References.render_all(who, id, [told], bs.web.site_url(call)))?[0].clone() }
+    let html = if told == "" { "" } else { bs.web.from_work(try bs.references.References.render_of_run(who, id, [told], bs.web.site_url(call)))?[0].clone() }
     let (_, log_days) = bs.web.Front.days()
     let may = may_here(s)
     bs.web.page.reply(mut call, JobPage {
