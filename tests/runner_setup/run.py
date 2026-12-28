@@ -32,6 +32,7 @@ import waiting  # noqa: E402
 from accounts import run as accounts  # noqa: E402
 from actions import run as actions  # noqa: E402
 from fake_server import SECRET, FakeServer  # noqa: E402
+from programs import helper  # noqa: E402
 
 NAME = "bs-runner-test"
 TABLE = "bs_runner_test"
@@ -63,11 +64,6 @@ def left():
     out += [line for line in sudo("losetup", "--all").stdout.splitlines() if NAME in line]
     out += [line for line in subprocess.run(["ps", "-eo", "user:32,args"], capture_output=True, text=True).stdout.splitlines() if line.startswith(NAME)]
     return out
-
-
-def steps(first):
-    """What setup says that it does, from what it printed."""
-    return [line for line in first.splitlines() if re.match(r"  [A-Z]", line)]
 
 
 class Server(FakeServer):
@@ -715,51 +711,43 @@ jobs:
 
 
 class Killed(Machine):
-    """kill -9 after each line that says what happens now."""
+    """Interrupt each change at a known point, including changes shorter than starting sudo."""
 
-    def cut(self, words, line):
-        """Ends the command as soon as it printed its line number `line`. Answers whether there was one."""
-        process = subprocess.Popen(["sudo", "-n", str(BINARY), "runner", *words, "--as-name", NAME], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL, text=True)
-        count = 0
-        for said in process.stderr:
-            if re.match(r"  [A-Z]", said):
-                count += 1
-            if count > line:
-                # A part of a second later is somewhere inside of the step.
-                time.sleep((line % 3) * 0.04)
-                # The command is a child of sudo, which cannot be killed by us either.
-                for pid in subprocess.run(["ps", "-o", "pid=", "--ppid", str(process.pid)], capture_output=True, text=True).stdout.split():
-                    sudo("kill", "-9", pid)
-                break
-        process.stderr.close()
-        process.wait()
-        return count > line
+    SETUP = ("directory", "account", "ids", "disk", "program", "configuration", "units", "checks", "join", "start")
+    REMOVE = ("service", "units", "rules", "disk", "account", "configuration")
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.program = helper("test_server")
+
+    def cut(self, command, step):
+        where = f"{command} {step}"
+        options = ["--server", self.server.url, *self.options, "--code", CODE, "--no-wait"] if command == "setup" else []
+        said = sudo("env", f"BS_TEST_HOLD={where}", self.program, "runner", command, *options, "--yes", "--as-name", NAME)
+        self.assertIn(f"Reached: {where}", said.stderr.splitlines(), said.stderr)
+        self.assertEqual(said.returncode, -signal.SIGKILL, said.stderr)
 
     def test_setup_and_then_remove(self):
-        words = ["setup", "--server", self.server.url, *self.options, "--code", CODE, "--yes", "--no-wait"]
-        line = 0
-        while self.cut(words, line):
+        for step in self.SETUP:
+            self.cut("setup", step)
             said = runner("remove", "--yes")
-            self.assertEqual((said.returncode, left()), (0, []), f"after step {line}\n{said.stderr}")
-            line += 1
-        self.assertGreater(line, 8)
+            self.assertEqual((said.returncode, left(), self.server.runners), (0, [], {}), f"after {step}\n{said.stderr}")
 
     def test_setup_and_then_setup_again(self):
-        words = ["setup", "--server", self.server.url, *self.options, "--code", CODE, "--yes", "--no-wait"]
-        for line in range(1, 10, 2):
-            self.cut(words, line)
+        for step in self.SETUP:
+            self.cut("setup", step)
         self.set_up()
         self.assertEqual(json.loads(runner("check", "--json").stdout)["good"], True)
 
     def test_remove_and_then_remove_again(self):
-        """Each time one step further, with what the last one left. What is gone is no step any more, so once more from the middle."""
-        for line, most in ((0, 3), (3, 4)):
+        """Resume from each interruption, then start again with the first half uninterrupted."""
+        for steps in (self.REMOVE, self.REMOVE[3:]):
             self.set_up()
-            while self.cut(["remove", "--yes"], line):
-                line += 1
-            self.assertGreater(line, most)
+            for step in steps:
+                self.cut("remove", step)
             said = runner("remove", "--yes")
-            self.assertEqual((said.returncode, left()), (0, []), said.stderr)
+            self.assertEqual((said.returncode, left(), self.server.runners), (0, [], {}), said.stderr)
 
 
 def main():
