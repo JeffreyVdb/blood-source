@@ -1444,7 +1444,7 @@ class Unused(Clocked):
 
     def test_a_pass_ends(self):
         self.addCleanup(setattr, accounts, "BINARY", accounts.BINARY)
-        w = Case.world(self, start=False, people=("ada", "bob"), binary=Path(helper("test_server")))
+        self.w = w = Case.world(self, start=False, people=("ada", "bob"), binary=Path(helper("test_server")))
         self.clock, self.ahead = w.top / "clock", 0
         w.start(BS_TEST_CLOCK=str(self.clock))
         w.create("tool")

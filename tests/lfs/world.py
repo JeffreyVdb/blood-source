@@ -197,7 +197,7 @@ class Clocked(Case):
 
     def world(self, **more):
         self.addCleanup(setattr, accounts, "BINARY", accounts.BINARY)
-        w = super().world(start=False, people=PEOPLE, ssh=False, binary=Path(helper("test_server")), **more)
+        self.w = w = super().world(start=False, people=PEOPLE, ssh=False, binary=Path(helper("test_server")), **more)
         self.clock = w.top / "clock"
         self.ahead = 0
         w.start(BS_TEST_CLOCK=str(self.clock))
