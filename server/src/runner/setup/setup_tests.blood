@@ -37,15 +37,15 @@ test "what is usual leaves half of the machine" {
     assert (w.memory, w.processors, w.jobs, w.disk) == (17_179_869_184, 8000, 4, 64_424_509_440)
     let small = usual(Room { memory: 4_294_967_296, processors: 2, free_disk: 20_000_000_000 })
     assert (small.jobs, small.processors) == (1, 1000) && small.disk <= 5_000_000_000
-    assert mistakes(w, room, true).is_empty()
+    assert mistakes(w, room, true, state_size(w)).is_empty()
     w.refuse = ["203.0.113.0/24", "2001:db8::1"]
-    assert mistakes(w, room, true).is_empty()
+    assert mistakes(w, room, true, state_size(w)).is_empty()
     w.refuse = ["10.0.0.0/8 accept"]
     w.memory = 68_719_476_736
     w.processors = 0
     w.jobs = 0
     w.disk = 1
-    assert mistakes(w, room, true).len() == 5
+    assert mistakes(w, room, true, state_size(w)).len() == 5
 }
 
 fn fence() -> Fence { Fence { table: "some_runner", uid: 950, ids: Range { first: 100_000, count: 65_536 }, servers: [("203.0.113.5", 443), ("2a10::5", 443)] } }
@@ -61,13 +61,16 @@ test "rules replace the table, and refuse everything but the server and name ser
     let f = fence()
     f.resolvers = ["127.0.0.53"]
     f.refuse = ["198.41.0.0/24"]
-    let text = rules(f)
-    assert text.starts_with("table inet some_runner\ndelete table inet some_runner\ntable inet some_runner {\n")
+    let text = rules(f, 0)
+    // Without a number of an old one it only makes the table if there is none.
+    assert text.starts_with("\ncreate table inet some_runner { comment \"$COMMENT\"; }\ntable inet some_runner {\n")
     let who = "meta skuid { 950, 100000-165535 }"
     for line in [
         "$who ip daddr 203.0.113.5 tcp dport 443 accept", "$who ip6 daddr 2a10::5 tcp dport 443 accept", "$who jump fence",
         "ip daddr 127.0.0.53 meta l4proto { tcp, udp } th dport 53 accept", "fib daddr type { local, broadcast, anycast, multicast } reject",
         "ip daddr 198.41.0.0/24 reject", "ip6 daddr 64:ff9b::c629:0/120 reject", "ip6 daddr != { 2000::/3, 64:ff9b::/96 } reject",
+        // Of ISATAP both forms, 0000:5efe and 0200:5efe, behind every prefix.
+        "ip6 daddr & ::fdff:ffff:0:0 == ::5efe:0:0 reject",
     ] { assert text.contains("        $line\n") }
     for n in CLOSED { assert text.contains(n) }
     // Name resolution comes before what refuses this machine, and nothing accepts more than a port.
@@ -77,8 +80,13 @@ test "rules replace the table, and refuse everything but the server and name ser
     assert !text.contains("oifname")
     f.devices = ["wg0"]
     f.routers = ["198.51.100.1", "2a10::1"]
-    let more = rules(f)
+    f.near = ["198.41.9.0/24", "2a10:9::/64"]
+    let more = rules(f, 7)
     assert more.contains("oifname { \"wg0\" } accept") && more.contains("ip daddr 198.51.100.1 reject") && more.contains("fe80::/10, 2a10::1 }")
+    assert more.starts_with("delete table inet handle 7\ncreate table inet some_runner ")
+    // Who is at the other end of an interface is refused before the interface is open.
+    let before = more.split("oifname")[0].clone()
+    assert before.contains("ip daddr 198.41.9.0/24 reject\n") && before.contains("ip6 daddr 2a10:9::/64 reject\n")
 }
 
 test "name servers are read without what rules cannot have" {
@@ -95,6 +103,114 @@ test "routers with public addresses, and ways that have none" {
     for bad in ["", "{}", "[1, null, []]", "[".repeat(5000)] { assert read_routes(bad) == ([], []) }
 }
 
+test "networks at the other end of an interface that names no router" {
+    let text = r#"[{"dst":"default","dev":"wg0"},{"dst":"198.41.9.0/24","dev":"wg0","scope":"link"},{"dst":"198.41.8.1","dev":"wg0"},{"dst":"198.41.9.0/24","dev":"wg0"},
+        {"dst":"198.41.7.0/24","dev":"eth0"},{"dst":"198.41.6.0/24","dev":"wg0","gateway":"198.41.9.1"},{"type":"broadcast","dst":"198.41.9.255","dev":"wg0"},{"dst":"x } accept","dev":"wg0"}]"#
+    let routes = ["{\"dst\":\"198.41.8.$i\",\"dev\":\"wg0\"}" for i in 1u64..206]
+    let near = read_near("[${std.text.join(routes, ",")}]", ["wg0"])
+    assert near.len() == 205 && near.contains("198.41.8.205")
+    assert read_near(text, ["wg0"]) == ["198.41.9.0/24", "198.41.8.1"]
+    for bad in ["", "{}", "[1, null, []]"] { assert read_near(bad, ["wg0"]).is_empty() }
+}
+
+test "the table says whose it is, and its number" {
+    let text = "table inet some_runner { # handle 12\n\tcomment \"$COMMENT\"\n\tchain fence { # handle 1\n\t\treject # handle 4\n\t}\n}\n"
+    assert is_table_ours(text) && table_handle(text) == 12 && count_handles(text) == 3
+    assert !is_table_ours("table inet some_runner { # handle 12\n}\n") && table_handle("") == 0 && table_handle("table inet x {\n}") == 0 && count_handles("") == 0
+    assert count_rules("create table\n    chain a {\n        type filter hook\n        reject\n        accept\n    }") == 2
+}
+
+test "the disk for logs holds those of all jobs at their limit" {
+    for jobs in [1u64, 2, 4, 16, 64] {
+        let size = state_size(Wanted { jobs })
+        assert size >= jobs * 268_435_456 + 536_870_912 && most_log(size, jobs) == 268_435_456
+        // Two more can be asked for later. Many more get less each, and still fit together.
+        assert most_log(size, jobs + 2) == 268_435_456 || jobs == 64
+        assert most_log(size, 64) * 64 < size
+    }
+    // The disks of older versions, for 2 jobs and for 8 or more.
+    assert most_log(1_610_612_736, 2) == 268_435_456 && most_log(4_831_838_208, 64) >= 16_777_216
+    assert most_log(0, 1) == 0 && most_log(536_870_912, 1) == 0
+    let room = Room { memory: 34_359_738_368, processors: 16, free_disk: 10_737_418_240 }
+    let w = usual(room)
+    w.disk = 9_663_676_416
+    assert mistakes(w, room, true, state_size(w)).len() == 1
+}
+
+test "the usual image fits into the share for images" {
+    for disk in [LEAST_DISK, 6_442_450_944u64, 64_424_509_440] { assert images_share(disk) >= 1_610_612_736 && images_share(disk) <= disk / 10 * 6 }
+    assert images_share(64_424_509_440) == 25_769_803_776
+}
+
+test "a record says whose it is, also when it was cut short" {
+    let w = Wanted { server: "https://git.example.com", parts: [Part { kind: "group", name: "some-runner", detail: "950" }] }
+    let text = std.json.encode(w)
+    assert is_record(text) && is_record(text[0..60].clone())
+    let back = std.json.decode<Wanted>(text)?
+    assert back == w && back.version == 2
+    // One of the first form, as it was written then.
+    let old = r#"{"version":1,"server":"https://git.example.com","title":"shed","memory":1,"processors":1000,"jobs":2,"disk":1,"refuse":[],"has_ca":true,"is_done":true,"config_hash":"","uuid":"u"}"#
+    assert is_record(old)
+    let read = std.json.decode<Wanted>(old)?
+    assert read.version == 1 && read.parts.is_empty() && read.has_ca && read.is_done && read.uuid == "u"
+    for other in ["", "{}", "{\"version\":1}", "{\"name\":\"mine\"}"] { assert !is_record(other) }
+}
+
+fn made_file(root: str, name: str, detail: str) -> Part { Part { kind: "file", name: "$root/$name", detail: detail.clone(), is_made: true } }
+
+test "a file or directory is ours by what it says, also when the record names it as made" {
+    provide { std.sys.Host, bs.system.Programs, copenssl.Sys } {
+        let t = std.r#test.TempDir.with_prefix("setup")?
+        defer t.close() ?? ()
+        let root = t.path().clone()
+        std.sys.write_text("$root/a.service", "[Unit]\nDescription=mine\n")?
+        assert !made_file(root, "a.service", "").is_ours() && made_file(root, "a.service", "").for_person().contains("delete it")
+        std.sys.write_text("$root/a.service", "${SIGNS[0]}. More.\n[Unit]\n")?
+        assert made_file(root, "a.service", "").is_ours()
+        // People may change the settings, and a link is no file of ours.
+        std.sys.write_text("$root/runner.toml", "slots = 3\n")?
+        assert made_file(root, "runner.toml", "").is_ours()
+        let unmade = made_file(root, "runner.toml", "")
+        unmade.is_made = false
+        assert !unmade.is_ours()
+        std.sys.Fs.symlink("a.service", "$root/b.service")?
+        assert !made_file(root, "b.service", "").is_ours()
+        std.sys.write_text("$root/secret", "bs_run_x\n")?
+        assert made_file(root, "secret", "").is_ours()
+        std.sys.write_text("$root/secret", "")?
+        assert !made_file(root, "secret", "").is_ours()
+        // While one file of authorities replaces another, both are ours, and no third one.
+        std.sys.write_text("$root/ca.pem", "one")?
+        assert made_file(root, "ca.pem", hash_of("one")).is_ours() && made_file(root, "ca.pem", "${hash_of("one")} ${hash_of("two")}").is_ours() && made_file(root, "ca.pem", "${hash_of("two")} ${hash_of("one")}").is_ours()
+        assert !made_file(root, "ca.pem", hash_of("two")).is_ours() && !made_file(root, "ca.pem", "").is_ours()
+        let directory = Part { kind: "directory", name: root.clone(), is_made: true }
+        assert !directory.is_ours() && directory.for_person().contains(SIGN_FILE)
+        std.sys.write_text("$root/$SIGN_FILE", "$COMMENT\n")?
+        assert directory.is_ours()
+        std.sys.Fs.symlink(".", "$root/link")?
+        let link = Part { kind: "directory", name: "$root/link", is_made: true }
+        assert !link.is_ours() && !link.is_marked()
+        // A unit is not a secret or an authority, even when setup wrote the unit.
+        for name in ["secret", "ca.pem"] {
+            std.sys.write_text("$root/$name", "${SIGNS[0]}. More.\n")?
+            assert !made_file(root, name, "").is_ours()
+        }
+    }
+}
+
+test "the parts of an installation are named once, and all of them" {
+    let n = names()
+    let all = parts_of(n, true)
+    let seen: Vec<str> = []
+    for p in all {
+        assert !seen.contains("${p.kind} ${p.name}")
+        seen.push("${p.kind} ${p.name}")
+    }
+    for path in [n.unit_file(), n.jobs_file(), n.fence_file(), n.slice_file(), n.config(), n.secret(), n.ca(), n.containers(), n.base()] { assert all.any({ p => p.name == path }) }
+    for m in n.mounts() { assert all.any({ p => p.name == m.file }) }
+    assert parts_of(n, false).len() + 1 == all.len()
+}
+
 test "units name what belongs to this installation only" {
     let n = names()
     let w = Wanted { server: "https://git.example.com", title: "a \"b\" NAME", memory: 4_294_967_296, processors: 2000, jobs: 2, disk: 6_442_450_944 }
@@ -103,6 +219,14 @@ test "units name what belongs to this installation only" {
     for line in ["User=some-runner", "KillMode=process", "Slice=some_runner.slice", "Requires=some-runner-jobs.service", "CapabilityBoundingSet=CAP_SETUID CAP_SETGID", "ProtectSystem=strict", "ProtectProc=invisible", "RootDirectory=/var/lib/some-runner/root"] {
         assert unit.contains("\n$line\n")
     }
+    // Processes that crash leave no file, and of the resolver of systemd only the files are there.
+    for text in [unit.clone(), jobs_text(n), fence_unit_text(n)] { assert text.contains("\nLimitCORE=0\n") }
+    assert unit.contains("-/run/systemd/resolve/resolv.conf") && !unit.contains("-/run/systemd/resolve ")
+    let watch = fence_unit_text(n)
+    for left in ["NAME", "JOBS", "blood-source-runner"] { assert !watch.contains(left) }
+    // Outside of what stands still, and nothing goes on without it.
+    for line in ["Slice=system.slice", "Type=notify-reload", "Restart=always", "ExecStopPost=/var/lib/some-runner/program/blood-source runner fence --hold --as-name some-runner"] { assert watch.contains("\n$line\n") }
+    assert unit.contains("\nWants=some-runner-fence.service\n") && unit.contains("systemctl reload some-runner-fence.service'")
     let slice = slice_text(n, w)
     for line in ["MemoryMax=4294967296", "MemorySwapMax=0", "CPUQuota=200%", "TasksMax=9216"] { assert slice.contains("\n$line\n") }
     assert jobs_text(n).contains("Delegate=yes") && jobs_text(n).contains("/sys/fs/cgroup/some_runner.slice/some-runner-jobs.service/launch")
@@ -112,9 +236,9 @@ test "units name what belongs to this installation only" {
 
 test "the settings that setup writes are those that the runner reads" {
     let w = Wanted { server: "https://git.example.com", title: "a \"b\" NAME SLOTS", memory: 4_294_967_296, processors: 3000, jobs: 2, disk: 6_442_450_944, has_ca: true }
-    let c = bs.runner.read_config(config_text(names(), w))?
+    let c = bs.runner.read_config(config_text(names(), w, 134_217_728))?
     assert c.name == w.title && c.server == w.server && c.slots == 2 && c.directory == "/var/lib/some-runner/state/runner" && c.workspaces == "/var/lib/some-runner/home/runner"
-    assert c.ca_file == .Some("/etc/some-runner/ca.pem")
+    assert c.ca_file == .Some("/etc/some-runner/ca.pem") && c.bounds.log == 134_217_728
 }
 
 test "accounts, systems and versions" {
@@ -135,4 +259,34 @@ test "accounts of the machine that a container would have" {
     let t = Task { places: [], own: [], port: 0, sign: "", paths: [], uid: 950, first: 100_000, count: 65_536, processes: 1, memory: 1 }
     assert foreign_ids("  0 950 1\n 1 100000 65536\n", t).is_empty()
     for bad in ["", "0 0 4294967295", "0 0 1", "0 950 2", "0 99999 5", "0 100000 65537", "0 165535 2", "0 1000 1", "0 18446744073709551615 5", "x y z"] { assert !foreign_ids(bad, t).is_empty() }
+}
+
+test "only the lock that was read can be taken over, and the ids keep their owner and mode" {
+    provide { std.sys.Host, std.os.Libc, bs.system.Programs, Sys } {
+        let t = std.r#test.TempDir.with_prefix("setup")?
+        defer t.close() ?? ()
+        let root = t.path().clone()
+        let lock = "$root/lock"
+        let staged = "$root/staged"
+        std.sys.write_text(lock, "90000000")?
+        std.sys.write_text(staged, "1")?
+        let seen = std.sys.Fs.open(lock, .Read)?
+        defer std.sys.Fs.close_quiet(move seen)
+        std.sys.Fs.rename(lock, "$root/old")?
+        std.sys.write_text(lock, "2")?
+        assert Sys.replace_lock(seen.borrow().raw_fd(), c_text(lock), c_text(staged)) == 0
+        assert text_of(lock) == "2" && text_of(staged) == "1"
+        std.sys.Fs.rename("$root/old", lock)?
+        assert take_dead(lock, staged)? && text_of(lock) == "1" && !is_there(staged)
+        let file = "$root/subuid"
+        std.sys.write_text(file, "ann:1:2\nben:3:4\n")?
+        let before = std.sys.Fs.open(file, .Read)?
+        defer std.sys.Fs.close_quiet(move before)
+        drop_line_now(file, "ann:1:2", staged)?
+        let after = std.sys.Fs.open(file, .Read)?
+        defer std.sys.Fs.close_quiet(move after)
+        assert text_of(file) == "ben:3:4\n"
+        assert std.sys.stat_uid(before.fstat()?) == std.sys.stat_uid(after.fstat()?) && std.sys.stat_gid(before.fstat()?) == std.sys.stat_gid(after.fstat()?)
+        assert std.sys.Fs.stat_fd(before)?.mode == std.sys.Fs.stat_fd(after)?.mode
+    }
 }

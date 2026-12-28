@@ -5,16 +5,23 @@ namespace bs.runner
 /// More is not a workspace that somebody wants a hash of.
 priv const MOST_ENTRIES: u64 = 2_000_000
 priv const MOST_DEEP: u64 = 100
+/// The most bytes that one `hashFiles` reads. Holes in files count too: reading them takes as long.
+pub const MOST_HASHED: u64 = 8_589_934_592
 
 /// For expressions of steps. `root` is the workspace, seen from the machine.
-pub layer InWorkspace(root: str): workflow.Files needs { Host } {
+pub layer InWorkspace(root: str, time: Time, signs: Signs): workflow.Files needs { Host } {
     fn hash(patterns: Vec<str>) -> str fails { workflow.Mistake } {
-        hash_files(root, patterns) catch { e => fail workflow.Mistake { line: 0, what: "hashFiles: ${e.what}" } }
+        hash_in_time(root, patterns, time, signs) catch { e => fail workflow.Mistake { line: 0, what: "hashFiles: ${e.what}" } }
     }
 }
 
-/// The SHA-256 of the SHA-256 of each file, in the order of their paths. Empty if there is no such file.
-pub fn hash_files(root: str, patterns: Vec<str>) -> str needs { Host } fails { Trouble } {
+priv fn hash_in_time(root: str, patterns: Vec<str>, time: Time, signs: Signs) -> str needs { Host } fails { Trouble } {
+    hash_files(root, patterns, MOST_HASHED, { => time.why_over(signs) })?
+}
+
+/// The SHA-256 of the SHA-256 of each file, in the order of their paths. Empty if there is no such file. Reads at most
+/// `most` bytes, and gives up as soon as `why_over` says why.
+pub fn hash_files(root: str, patterns: Vec<str>, most: u64, why_over: () -> Option<str>) -> str needs { Host } fails { Trouble } {
     let wanted: Vec<Pattern> = []
     for text in patterns { for line in text.split("\n") { if read_pattern(line) is .Some(p) { wanted.push(p) } } }
     let found: Vec<str> = []
@@ -22,8 +29,11 @@ pub fn hash_files(root: str, patterns: Vec<str>) -> str needs { Host } fails { T
     let seen: u64 = 0
     while !open.is_empty() {
         let (dir, depth) = open.pop() ?? ("", 0)
+        if why_over() is .Some(why) { fail Trouble { what: why } }
         for e in list_below(root, dir) {
             seen += 1
+            // Patterns can be long, and one directory can have very many files.
+            if seen % 1024 == 0 { if why_over() is .Some(why) { fail Trouble { what: why } } }
             if seen > MOST_ENTRIES { fail Trouble { what: "there are more than $MOST_ENTRIES files" } }
             let path = if dir == "" { e.name.clone() } else { "$dir/${e.name}" }
             if e.kind is .Dir {
@@ -34,29 +44,43 @@ pub fn hash_files(root: str, patterns: Vec<str>) -> str needs { Host } fails { T
     found.sort()
     let all = std.crypto.Sha256.new()
     let count: u64 = 0
+    let left = most
     for path in found {
         // A link that leads out of the workspace, or a pipe, is as if it were not there.
-        let one = hash_one(root, path) ?? continue
+        let fd = open_below(root, path, true) ?? continue
+        let read = try hash_one(fd, mut left, why_over)
+        std.sys.Fs.close_quiet(move fd)
+        let one = match read {
+            .Ok(Hashed.All(h)) => h,
+            .Ok(Hashed.Gone) => continue,
+            .Ok(Hashed.TooMuch) => fail Trouble { what: "the files have more than ${most / 1_048_576} MiB together" },
+            .Err(e) => fail e,
+        }
         all.update(one)
         count += 1
     }
     if count == 0 { "" } else { std.enc.hex_str(all.finish()) }
 }
 
-priv fn hash_one(root: str, path: str) -> Vec<u8> needs { Host } fails { Trouble } {
-    let fd = open_below(root, path, true)?
-    defer std.sys.Fs.close_quiet(move fd)
+priv enum Hashed { All(Vec<u8>), Gone, TooMuch }
+
+/// Fails only if it was stopped.
+priv fn hash_one(fd: std.os.Fd, mut left: u64, why_over: () -> Option<str>) -> Hashed needs { Host } fails { Trouble } {
     let h = std.crypto.Sha256.new()
     let piece = std.bytes.Bytes.new()
     while true {
+        if why_over() is .Some(why) { fail Trouble { what: why } }
         piece.clear()
-        let got = std.sys.Fs.read_some_max(fd, mut piece, 262_144) catch { e => fail trouble_of("a file cannot be read", e) }
+        let got = std.sys.Fs.read_some_max(fd, mut piece, 1_048_576) catch { std.sys.IoError { .. } => return .Gone }
         if got == 0 { break }
+        // Counted while it is read: a file can grow meanwhile.
+        if got > left { return .TooMuch }
+        left -= got
         h.update(piece)
     }
     let out: Vec<u8> = []
     for b in h.finish() { out.push(b) }
-    out
+    .All(out)
 }
 
 /// What is in a directory below `root`. Nothing if it cannot be opened, or is gone.

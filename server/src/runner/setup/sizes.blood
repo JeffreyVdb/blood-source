@@ -3,11 +3,15 @@ namespace bs.runner.setup
 
 priv const GIB: u64 = 1_073_741_824
 
+priv const VERSION: i64 = 2
+
 /// What setup was asked for, and what it remembers in [[Names.mark]].
 @derive(std.Json, Eq, Show)
 pub struct Wanted {
-    /// Changes when the files of an installation have to be read differently.
-    pub version: i64 = 1,
+    /// Says whose file this is. First, so that this is there also if the rest is not.
+    pub made_by: str = MAKER,
+    /// Changes when the files of an installation have to be read differently. 1 has no list of parts.
+    pub version: i64 = VERSION,
     /// Such as `https://git.example.com`. `""` until it is known.
     pub server: str = "",
     /// What the machine is called on the server.
@@ -23,12 +27,19 @@ pub struct Wanted {
     pub refuse: Vec<str> = [],
     /// Whether the server has a certificate by an authority of its own, which is in [[Names.ca]].
     pub has_ca: bool = false,
-    /// Whether the last setup came to its end.
+    /// Whether setup ever finished here. Losing the registration does not make this a new installation.
     pub is_done: bool = false,
-    /// The SHA-256 of runner.toml as setup wrote it. If it is another one, somebody changed it, and it stays.
+    /// Whether a removal began. From then on the server may have forgotten this machine, and never takes its secret again.
+    pub is_leaving: bool = false,
+    /// Whether the server was asked to let this machine in. It can know it then, also if no answer came.
+    pub is_asked: bool = false,
+    /// The SHA-256 of runner.toml as setup wrote it. If it is another one, somebody changed it, and it stays. While a new file
+    /// replaces the old one, those of both, with a blank between.
     pub config_hash: str = "",
     /// Who the server says that this is.
     pub uuid: str = "",
+    /// What setup makes on this machine: see [[Part]].
+    pub parts: Vec<Part> = [],
 }
 
 /// What there is.
@@ -47,22 +58,41 @@ pub fn usual(room: Room) -> Wanted {
 
 pub fn usual_jobs(memory: u64, processors: u64) -> u64 { std.num.clamp(std.num.min(memory / (4 * GIB), processors / 2000), 1u64, 16u64) }
 
-/// The disk for what jobs must not fill: up to 256 MiB of log for each job while the server is away, with room to spare. It is
-/// made once, so for a few jobs more than there are now.
-pub fn state_size(w: Wanted) -> u64 { 536_870_912 + std.num.clamp(w.jobs, 2u64, 8u64) * 536_870_912 }
+/// What the log of one job may take while the server is away, and the least with which that is still worth something.
+priv const LOG: u64 = 268_435_456
+priv const LEAST_LOG: u64 = 16_777_216
+/// What else is on the disk for logs: for each job beside its log, and for Podman, temporary files and the file system.
+priv const BESIDE_LOG: u64 = 67_108_864
+priv const BASE: u64 = 536_870_912
 
-/// The least disk with which the usual image and a job fit.
-pub const LEAST_DISK: u64 = 2_147_483_648
+/// The disk for what jobs must not fill. It holds the logs of all jobs at their limit. It is made once, so for two jobs more
+/// than there are now, and its room is taken from the machine at once.
+pub fn state_size(w: Wanted) -> u64 { BASE + (std.num.clamp(w.jobs, 2u64, 64u64) + 2) * (LOG + BESIDE_LOG) }
 
-/// What is wrong with `w` on a machine with `room`.
-pub fn mistakes(w: Wanted, room: Room, is_new: bool) -> Vec<str> {
+/// What the log of each of `jobs` may take so that all of them fit on a disk for logs of this size. 0 if they do not.
+pub fn most_log(state: u64, jobs: u64) -> u64 {
+    let share = (std.num.max(state, BASE) - BASE) / std.num.max(jobs, 1)
+    let most = share - std.num.min(BESIDE_LOG, share / 2)
+    if most < LEAST_LOG { 0 } else { std.num.min(most, LOG) }
+}
+
+/// The least disk with which the usual image and a job fit. The image has more than 1 GiB, and its parts lie beside it while
+/// it is fetched.
+pub const LEAST_DISK: u64 = 3_221_225_472
+
+/// What images may take: two fifths, but always enough for the usual one, or it would be fetched again and again.
+pub fn images_share(disk: u64) -> u64 { std.num.max(disk / 10 * 4, std.num.min(1_610_612_736, disk / 10 * 6)) }
+
+/// What is wrong with `w` on a machine with `room`, where the disk for logs has `state` bytes.
+pub fn mistakes(w: Wanted, room: Room, is_new: bool, state: u64) -> Vec<str> {
     let out: Vec<str> = []
     if w.memory < 536_870_912 { out.push("--memory has to be at least 512m.") }
     if w.memory > room.memory { out.push("--memory is more than this machine has: ${size_text(room.memory)}.") }
     if w.processors < 100 || w.processors > (room.processors.checked_mul(1000) ?? 0) { out.push("--cpus has to be from 0.1 to ${room.processors}.") }
     if w.jobs < 1 || w.jobs > 64 { out.push("--jobs has to be from 1 to 64.") }
     if is_new && w.disk < LEAST_DISK { out.push("The disk for jobs would have ${size_text(w.disk)}, and needs at least ${size_text(LEAST_DISK)}. Give a larger --disk, or make room in /var/lib.") }
-    if is_new && w.disk > room.free_disk { out.push("--disk is more than what is free in /var/lib: ${size_text(room.free_disk)}.") }
+    if is_new && (w.disk.checked_add(state) ?? w.disk) > room.free_disk { out.push("--disk and ${size_text(state)} for logs are more than what is free in /var/lib: ${size_text(room.free_disk)}.") }
+    if w.jobs >= 1 && w.jobs <= 64 && most_log(state, w.jobs) == 0 { out.push("--jobs is too much for the disk with logs, which has ${size_text(state)}. To make it again, first remove the runner.") }
     for r in w.refuse { if bs.config.read_network(r) is .None { out.push("--refuse ${bs.system.quoted(r)} is no address and no network such as 203.0.113.0/24.") } }
     out
 }
