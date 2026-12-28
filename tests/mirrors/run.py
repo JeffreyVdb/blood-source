@@ -265,15 +265,17 @@ def interrupted_fetch():
 def untrusted_result():
     """Neither an invalid ref nor a pack the server cannot verify can cause pruning."""
     with worlds(plain, Here) as (there, here):
-        _, work = source(there)
+        _, work = source(there, private=True)
+        secret = there.tokens["ada"]
+        basic = base64.b64encode(f"ada:{secret}".encode()).decode()
         here.serve_worker()
-        copy = here.pull(address(there, "ada/src"))["id"]
+        copy = here.pull(address(there, "ada/src"), auth_username="ada", auth_password=secret)["id"]
         here.synced(copy)
         before = here.check(copy)
         there.commit(work, "another")
         push(there, work, "src", "main")
         push(there, work, "src", "--delete", "plain")
-        for damage in ("ref", "pack"):
+        for damage in ("ref", "pack", "message"):
             here.close_gate("lie", "after", "fetch")
             here.sync("bob/copy")
             here.reached("lie")
@@ -283,10 +285,13 @@ def untrusted_result():
             result = here.data / "work/results" / job
             done = result / "done"
             wait(done.exists, why=here.state)
-            if damage == "ref":
+            if damage != "pack":
                 answer = json.loads(done.read_text())
                 made = json.loads(answer["made"])
-                made["fetched"]["there"]["tips"][0]["name"] = "refs/blood-source/kept/bad"
+                if damage == "ref":
+                    made["fetched"]["there"]["tips"][0]["name"] = "refs/blood-source/kept/bad"
+                else:
+                    made["failed"] = f"{secret}\n{basic}"
                 answer["made"] = json.dumps(made)
                 done.write_text(json.dumps(answer))
             else:
@@ -295,6 +300,8 @@ def untrusted_result():
                 pack.write_bytes(b"broken")
             here.restart()
             assert here.settled(copy)[2] and here.check(copy) == before
+            shown = json.dumps(here.mirror("bob/copy")) + json.dumps(here.server.lines)
+            assert secret not in shown and basic not in shown
 
 
 def turns():
