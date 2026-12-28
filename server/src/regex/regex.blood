@@ -1,0 +1,314 @@
+/// Regular expressions whose time is bounded, whatever somebody writes: every one runs as a set of places in the
+/// expression that moves along the text, and never tries a second way through it. So it takes at most as many steps as
+/// the text has characters times the parts of the expression, and says how many it took.
+///
+/// It knows characters, `.`, `[...]`, `\d \w \s` and their opposites, groups, `|`, `* + ? {2} {2,} {2,5}`, `^` and `$`.
+/// What it does not know, such as `\b` or a look ahead, it refuses instead of reading it in another way.
+namespace bs.regex
+
+/// The parts that one expression can have after `{...}` is written out.
+priv const MOST_PARTS: u64 = 1000
+/// The largest number in `{...}`.
+priv const MOST_TIMES: u64 = 100
+priv const MOST_DEPTH: u64 = 20
+
+/// Characters from the first to the second.
+@derive(Copy, Eq, Show)
+priv struct Range { from: u32, to: u32 }
+
+@derive(Eq)
+priv enum Node {
+    Char(u32),
+    Any,
+    OneOf { ranges: Vec<Range>, is_not: bool },
+    Begin,
+    End,
+    All(Vec<Node>),
+    Either(Vec<Node>),
+    /// `node` has exactly one.
+    Times { node: Vec<Node>, least: u64, most: Option<u64> },
+}
+
+/// One step of the expression. Numbers are places in `Regex.parts`.
+@derive(Eq)
+priv enum Part {
+    Char(u32),
+    Any,
+    OneOf { ranges: Vec<Range>, is_not: bool },
+    Begin,
+    End,
+    Both { one: u64, other: u64 },
+    Go(u64),
+    Found,
+}
+
+@derive(Eq)
+pub struct Regex { priv parts: Vec<Part> }
+
+/// `None` if it is not a regular expression that this knows, or too large a one.
+pub fn compile(text: str) -> Option<Regex> {
+    let chars = scalars(text)
+    let r = Reader { chars, at: 0, depth: 0 }
+    let node = match move try r.either() { .Ok(n) => n, .Err(_) => return .None }
+    if r.at != r.chars.len() { return .None }
+    let w = Writer { parts: [], spent: 0 }
+    if (try w.put(node)).is_err() || (try w.add(.Found)).is_err() { return .None }
+    let Writer { parts, .. } = move w
+    .Some(Regex { parts })
+}
+
+priv fn scalars(text: str) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for c in text.chars() {
+        let one: u32 = c
+        out.push(one)
+    }
+    out
+}
+
+/// It is no expression that this knows.
+@derive(Copy, Eq, Show)
+priv enum Unknown { Syntax }
+
+priv struct Reader { chars: Vec<u32>, at: u64, depth: u64 }
+
+priv fn Reader.next(r: Reader) -> Option<u32> { if r.at < r.chars.len() { .Some(r.chars[r.at]) } else { .None } }
+priv fn Reader.takes(mut r: Reader, c: u32) -> bool {
+    if r.next() != .Some(c) { return false }
+    r.at += 1
+    true
+}
+
+priv fn Reader.either(mut r: Reader) -> Node fails { Unknown } {
+    r.depth += 1
+    if r.depth > MOST_DEPTH { fail Unknown.Syntax }
+    let ways: Vec<Node> = [r.all()?]
+    while r.takes('|') { ways.push(r.all()?) }
+    r.depth -= 1
+    .Either(ways)
+}
+
+priv fn Reader.all(mut r: Reader) -> Node fails { Unknown } {
+    let out: Vec<Node> = []
+    loop {
+        let .Some(c) = r.next() else { break }
+        if c == '|' || c == ')' { break }
+        let one = r.one()?
+        let times = r.times()?
+        if times is .Some(t) {
+            // Nothing is there to repeat, and Go refuses it too.
+            if one is .Begin | .End { fail Unknown.Syntax }
+            out.push(.Times { node: [one], least: t.0, most: t.1 })
+        } else { out.push(one) }
+    }
+    .All(out)
+}
+
+/// How often the last part may stand there, if that is said.
+priv fn Reader.times(mut r: Reader) -> Option<(u64, Option<u64>)> fails { Unknown } {
+    let found: (u64, Option<u64>) = if r.takes('*') { (0, .None) } else if r.takes('+') { (1, .None) } else if r.takes('?') { (0, .Some(1)) } else if r.takes('{') {
+        let least = r.number()?
+        let most: Option<u64> = .Some(least)
+        if r.takes(',') { most = if r.next() == .Some('}') { .None } else { .Some(r.number()?) } }
+        if !r.takes('}') || (most is .Some(m) && m < least) { fail Unknown.Syntax }
+        (least, most)
+    } else { return .None }
+    // As few as possible: that changes what is found, but not whether something is.
+    let _ = r.takes('?')
+    if r.next() is .Some(c) && (c == '*' || c == '+' || c == '?' || c == '{') { fail Unknown.Syntax }
+    .Some(found)
+}
+
+priv fn Reader.number(mut r: Reader) -> u64 fails { Unknown } {
+    let out: u64 = 0
+    let begin = r.at
+    while r.next() is .Some(c) && c >= '0' && c <= '9' {
+        out = out * 10 + (c - '0').to_u64()
+        if out > MOST_TIMES { fail Unknown.Syntax }
+        r.at += 1
+    }
+    if r.at == begin { fail Unknown.Syntax }
+    out
+}
+
+priv fn Reader.one(mut r: Reader) -> Node fails { Unknown } {
+    let c = r.next() ?? fail Unknown.Syntax
+    r.at += 1
+    if c == '.' { return .Any }
+    if c == '^' { return .Begin }
+    if c == '$' { return .End }
+    if c == '*' || c == '+' || c == '?' || c == '{' || c == '}' { fail Unknown.Syntax }
+    if c == '(' {
+        if r.takes('?') && !r.takes(':') { fail Unknown.Syntax }
+        let inside = r.either()?
+        if !r.takes(')') { fail Unknown.Syntax }
+        return inside
+    }
+    if c == '[' { return r.set()? }
+    if c == '\\' {
+        let e = r.escaped()?
+        return if e.single is .Some(one) { .Char(one) } else { .OneOf { ranges: e.ranges, is_not: e.is_not } }
+    }
+    .Char(c)
+}
+
+priv struct Escaped { single: Option<u32>, ranges: Vec<Range>, is_not: bool }
+
+priv fn Reader.escaped(mut r: Reader) -> Escaped fails { Unknown } {
+    let c = r.next() ?? fail Unknown.Syntax
+    r.at += 1
+    let digits: Vec<Range> = [Range { from: '0', to: '9' }]
+    let word: Vec<Range> = [Range { from: '0', to: '9' }, Range { from: 'A', to: 'Z' }, Range { from: '_', to: '_' }, Range { from: 'a', to: 'z' }]
+    let blank: Vec<Range> = [Range { from: 9, to: 10 }, Range { from: 12, to: 13 }, Range { from: ' ', to: ' ' }]
+    if c == 'd' { return Escaped { single: .None, ranges: digits, is_not: false } }
+    if c == 'D' { return Escaped { single: .None, ranges: digits, is_not: true } }
+    if c == 'w' { return Escaped { single: .None, ranges: word, is_not: false } }
+    if c == 'W' { return Escaped { single: .None, ranges: word, is_not: true } }
+    if c == 's' { return Escaped { single: .None, ranges: blank, is_not: false } }
+    if c == 'S' { return Escaped { single: .None, ranges: blank, is_not: true } }
+    // Marks stand for themselves. Letters and digits would mean something that this does not know.
+    let is_mark = c > ' ' && c < 127 && !std.text.is_ascii_alnum(c.to_u8()) && c != '_'
+    if !is_mark { fail Unknown.Syntax }
+    Escaped { single: .Some(c), ranges: [], is_not: false }
+}
+
+/// What follows a `[`.
+priv fn Reader.set(mut r: Reader) -> Node fails { Unknown } {
+    let is_not = r.takes('^')
+    let ranges: Vec<Range> = []
+    let is_first = true
+    loop {
+        let c = r.next() ?? fail Unknown.Syntax
+        r.at += 1
+        if c == ']' && !is_first { break }
+        is_first = false
+        // Classes with a name, such as [:alpha:].
+        if c == '[' && r.next() == .Some(':') { fail Unknown.Syntax }
+        let from = c
+        if c == '\\' {
+            let e = r.escaped()?
+            if e.is_not { fail Unknown.Syntax }
+            let .Some(one) = e.single else {
+                for s in e.ranges { ranges.push(s) }
+                continue
+            }
+            from = one
+        }
+        let to = from
+        if r.next() == .Some('-') && r.at + 1 < r.chars.len() && r.chars[r.at + 1] != ']' {
+            r.at += 1
+            to = r.next() ?? fail Unknown.Syntax
+            r.at += 1
+            if to == '\\' { to = r.escaped()?.single ?? fail Unknown.Syntax }
+            if to < from { fail Unknown.Syntax }
+        }
+        ranges.push(Range { from, to })
+    }
+    .OneOf { ranges, is_not }
+}
+
+/// `spent` counts also what writes nothing, such as nothing a hundred times a hundred times.
+priv struct Writer { parts: Vec<Part>, spent: u64 }
+
+priv fn Writer.add(mut w: Writer, move p: Part) -> u64 fails { Unknown } {
+    if w.parts.len() >= MOST_PARTS { fail Unknown.Syntax }
+    w.parts.push(p)
+    w.parts.len() - 1
+}
+
+priv fn Writer.put(mut w: Writer, n: Node) fails { Unknown } {
+    w.spent += 1
+    if w.spent > MOST_PARTS * 10 { fail Unknown.Syntax }
+    match n {
+        .Char(c) => { let _ = w.add(.Char(c))? },
+        .Any => { let _ = w.add(.Any)? },
+        .OneOf { ranges, is_not } => { let _ = w.add(.OneOf { ranges: ranges.clone(), is_not })? },
+        .Begin => { let _ = w.add(.Begin)? },
+        .End => { let _ = w.add(.End)? },
+        .All(nodes) => for one in nodes { w.put(one)? },
+        .Either(nodes) => {
+            let ends: Vec<u64> = []
+            for i in 0..nodes.len() {
+                if i + 1 == nodes.len() {
+                    w.put(nodes[i])?
+                    break
+                }
+                let fork = w.add(.Go(0))?
+                w.put(nodes[i])?
+                ends.push(w.add(.Go(0))?)
+                w.parts[fork] = .Both { one: fork + 1, other: w.parts.len() }
+            }
+            let end = w.parts.len()
+            for e in ends { w.parts[e] = .Go(end) }
+        },
+        .Times { node, least, most } => {
+            for _ in 0..least { w.put(node[0])? }
+            if most is .Some(m) {
+                let forks: Vec<u64> = []
+                for _ in least..m {
+                    forks.push(w.add(.Go(0))?)
+                    w.put(node[0])?
+                }
+                let end = w.parts.len()
+                for f in forks { w.parts[f] = .Both { one: f + 1, other: end } }
+            } else {
+                let fork = w.add(.Go(0))?
+                w.put(node[0])?
+                let _ = w.add(.Go(fork))?
+                w.parts[fork] = .Both { one: fork + 1, other: w.parts.len() }
+            }
+        },
+    }
+}
+
+/// Whether the expression fits some part of `text`. Adds to `steps` what it took.
+pub fn Regex.finds(x: Regex, text: str, mut steps: u64) -> bool {
+    let chars = scalars(text)
+    // In which round a place was reached last.
+    let seen: Vec<u64> = Vec.filled<u64>(x.parts.len(), 0)
+    let now: Vec<u64> = []
+    for i in 0..chars.len() + 1 {
+        // It may begin anywhere.
+        if x.reach(0, i, chars.len(), mut seen, mut now, mut steps) { return true }
+        if i == chars.len() { return false }
+        let next: Vec<u64> = []
+        for at in now {
+            steps += 1
+            if x.parts[at].takes(chars[i]) && x.reach(at + 1, i + 1, chars.len(), mut seen, mut next, mut steps) { return true }
+        }
+        now = next
+    }
+    false
+}
+
+/// Adds the place `start` and all that need no character, at the place `i` of the text. Whether the end is among them.
+priv fn Regex.reach(x: Regex, start: u64, i: u64, len: u64, mut seen: Vec<u64>, mut into: Vec<u64>, mut steps: u64) -> bool {
+    let left: Vec<u64> = [start]
+    while !left.is_empty() {
+        let at = left.pop() ?? 0
+        if seen[at] == i + 1 { continue }
+        seen[at] = i + 1
+        steps += 1
+        match x.parts[at] {
+            .Found => return true,
+            .Go(to) => left.push(to),
+            .Both { one, other } => {
+                left.push(other)
+                left.push(one)
+            },
+            .Begin => if i == 0 { left.push(at + 1) },
+            .End => if i == len { left.push(at + 1) },
+            _ => into.push(at),
+        }
+    }
+    false
+}
+
+priv fn Part.takes(p: Part, c: u32) -> bool {
+    match p {
+        .Char(one) => one == c,
+        .Any => c != 10,
+        .OneOf { ranges, is_not } => ranges.any({ r => c >= r.from && c <= r.to }) != is_not,
+        _ => false,
+    }
+}

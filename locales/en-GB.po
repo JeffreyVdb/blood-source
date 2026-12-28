@@ -5763,12 +5763,12 @@ msgid "Paste a public key."
 msgstr ""
 
 #. Error at the field for an SSH key. “.pub” is the end of the name of a file.
-msgctxt "account-settings.privateKey"
+msgctxt "settings.privateKey"
 msgid "This is the private key, which nobody else may have. Nothing was sent. Paste the content of the file that ends in .pub."
 msgstr ""
 
 #. Error at the field for an SSH key.
-msgctxt "account-settings.pasteOneKey"
+msgctxt "settings.pasteOneKey"
 msgid "Paste one key, in one line."
 msgstr ""
 
@@ -13545,3 +13545,343 @@ msgid "There can be {count} webhook here at most. Delete it to add another."
 msgid_plural "There can be {count} webhooks here at most. Delete one to add another."
 msgstr[0] ""
 msgstr[1] ""
+
+#. The name of a part of the settings. What it is for is in tag-rules.
+msgctxt "repository-settings.tags"
+msgid "Protected tags"
+msgstr ""
+
+#. The name of a part of the settings. What it is for is in deploy-keys.
+msgctxt "repository-settings.deployKeys"
+msgid "Deploy keys"
+msgstr ""
+
+msgctxt "errors.bad-tag-pattern"
+msgid "This is neither the name of a tag nor a pattern for tags. * stands for anything, also for /. Between two / it is a regular expression, which cannot have \\b, references or looking ahead."
+msgstr ""
+
+msgctxt "errors.deploy-key-exists"
+msgid "This repository has this deploy key already."
+msgstr ""
+
+msgctxt "errors.deploy-key-taken"
+msgid "This key belongs to an account. A key that says who somebody is cannot be a deploy key. Make a new one."
+msgstr ""
+
+msgctxt "errors.tag-protected.create"
+msgid "A rule protects tags of this name, and you may not create one. Choose another name."
+msgstr ""
+
+msgctxt "errors.tag-protected.delete"
+msgid "This tag is protected, and you may not delete it."
+msgstr ""
+
+msgctxt "errors.tag-protected.move"
+msgid "This tag is protected, and you may not move it."
+msgstr ""
+
+msgctxt "errors.tag-protected.too-many"
+msgid "The rules for tags are too many to ask about each of these tags. Change fewer tags at once."
+msgstr ""
+
+#. {most} is a number.
+msgctxt "errors.too-many.deploy-keys"
+msgid "There can be at most {most} deploy keys in one repository."
+msgstr ""
+
+#. {most} is a number.
+msgctxt "errors.too-many.tag-rules"
+msgid "There can be at most {most} rules for tags in one repository."
+msgstr ""
+
+#. Below a list of people in a rule for branches. Deploy keys are SSH keys that belong to a repository and not to a person.
+msgctxt "branch-rules.alsoKeys"
+msgid "Deploy keys that may write"
+msgstr ""
+
+#. Heading.
+msgctxt "tag-rules.title"
+msgid "Rules"
+msgstr ""
+
+msgctxt "tag-rules.about"
+msgid "A rule says who may create, move and delete tags of certain names. Without a rule, everybody who may write can do so."
+msgstr ""
+
+msgctxt "tag-rules.archived"
+msgid "This repository is archived, so nobody can change its rules or its tags."
+msgstr ""
+
+msgctxt "tag-rules.none"
+msgid "No tag is protected."
+msgstr ""
+
+#. On a button that opens a form.
+msgctxt "tag-rules.add"
+msgid "Protect tags"
+msgstr ""
+
+#. On a button in the row of a rule.
+msgctxt "tag-rules.change"
+msgid "Change"
+msgstr ""
+
+#. For screen readers, on the button tag-rules.change. {name} is a pattern such as v*.
+msgctxt "tag-rules.changeRule"
+msgid "Change the rule for {name}"
+msgstr ""
+
+#. On a button in the row of a rule, and in the dialog that asks.
+msgctxt "tag-rules.deleteIt"
+msgid "Delete the rule"
+msgstr ""
+
+#. For screen readers, on the button tag-rules.deleteIt. {name} is a pattern such as v*.
+msgctxt "tag-rules.deleteRule"
+msgid "Delete the rule for {name}"
+msgstr ""
+
+#. Title of a dialog. {name} is a pattern such as v*.
+msgctxt "tag-rules.deleteTitle"
+msgid "Delete the rule for {name}?"
+msgstr ""
+
+msgctxt "tag-rules.deleteAbout"
+msgid "From then on, everybody who may write can create, move and delete these tags, unless another rule fits."
+msgstr ""
+
+msgctxt "tag-rules.deleted"
+msgid "The rule is deleted."
+msgstr ""
+
+#. What a rule does. {names} is a list of people and teams.
+msgctxt "tag-rules.onlyThese"
+msgid "Only {names} may create, move or delete them."
+msgstr ""
+
+#. What a rule does.
+msgctxt "tag-rules.nobody"
+msgid "Nobody may create, move or delete them."
+msgstr ""
+
+#. Heading of a form.
+msgctxt "tag-rules.newRule"
+msgid "A new rule"
+msgstr ""
+
+#. Heading of a form. <name/> is a pattern such as v*.
+msgctxt "tag-rules.ruleFor"
+msgid "The rule for <name/>"
+msgstr ""
+
+#. Label of a field.
+msgctxt "tag-rules.name"
+msgid "Tag or pattern"
+msgstr ""
+
+#. Below the field tag-rules.name. The examples stay as they are.
+msgctxt "tag-rules.nameHint"
+msgid "v* fits all tags that begin with v. A regular expression stands between two slashes, such as /^v[0-9]+$/."
+msgstr ""
+
+msgctxt "tag-rules.enterName"
+msgid "Enter the name of a tag or a pattern."
+msgstr ""
+
+#. Label of a list of people and teams.
+msgctxt "tag-rules.who"
+msgid "Who may create, move and delete them?"
+msgstr ""
+
+msgctxt "tag-rules.whoHint"
+msgid "Whoever is not listed may not, administrators included. If nobody is listed, nobody may. Where several rules fit a tag, it is enough to be listed in one."
+msgstr ""
+
+msgctxt "tag-rules.saved"
+msgid "The rule is saved."
+msgstr ""
+
+#. Heading.
+msgctxt "deploy-keys.title"
+msgid "Keys"
+msgstr ""
+
+msgctxt "deploy-keys.about"
+msgid "A deploy key is an SSH key for a machine. It opens this repository only, and belongs to no account."
+msgstr ""
+
+msgctxt "deploy-keys.none"
+msgid "There are no deploy keys."
+msgstr ""
+
+msgctxt "deploy-keys.archived"
+msgid "This repository is archived. Its keys can read, but none can be added, switched on or deleted."
+msgstr ""
+
+#. About a key, beside its name.
+msgctxt "deploy-keys.writes"
+msgid "Reads and writes"
+msgstr ""
+
+#. About a key, beside its name.
+msgctxt "deploy-keys.reads"
+msgid "Only reads"
+msgstr ""
+
+#. About a key that does nothing now.
+msgctxt "deploy-keys.off"
+msgid "Off"
+msgstr ""
+
+#. About a key that the server switched off.
+msgctxt "deploy-keys.offMaker"
+msgid "It is off, because whoever added it may no longer administer this repository. If you switch it on, you answer for it."
+msgstr ""
+
+#. About a key. {name} is an account, <time/> is such as “3 days ago”.
+msgctxt "deploy-keys.addedBy"
+msgid "Added <time/> by {name}"
+msgstr ""
+
+#. About a key. <time/> is such as “3 days ago”.
+msgctxt "deploy-keys.added"
+msgid "Added <time/>"
+msgstr ""
+
+#. About a key. <time/> is such as “3 days ago”.
+msgctxt "deploy-keys.used"
+msgid "Last used <time/>"
+msgstr ""
+
+#. About a key.
+msgctxt "deploy-keys.neverUsed"
+msgid "Never used"
+msgstr ""
+
+#. On a button: the key works again.
+msgctxt "deploy-keys.switchOn"
+msgid "Switch on"
+msgstr ""
+
+#. For screen readers, on the button deploy-keys.switchOn. {name} is what somebody calls the key.
+msgctxt "deploy-keys.switchOnKey"
+msgid "Switch on the key {name}"
+msgstr ""
+
+#. On a button: the key does nothing until it is switched on.
+msgctxt "deploy-keys.switchOff"
+msgid "Switch off"
+msgstr ""
+
+#. For screen readers, on the button deploy-keys.switchOff. {name} is what somebody calls the key.
+msgctxt "deploy-keys.switchOffKey"
+msgid "Switch off the key {name}"
+msgstr ""
+
+msgctxt "deploy-keys.isOn"
+msgid "The key is on."
+msgstr ""
+
+msgctxt "deploy-keys.isOff"
+msgid "The key is off."
+msgstr ""
+
+#. On a button in the row of a key.
+msgctxt "deploy-keys.deleteOne"
+msgid "Delete"
+msgstr ""
+
+#. For screen readers, on the button deploy-keys.deleteOne. {name} is what somebody calls the key.
+msgctxt "deploy-keys.deleteKey"
+msgid "Delete the key {name}"
+msgstr ""
+
+#. Title of a dialog.
+msgctxt "deploy-keys.deleteTitle"
+msgid "Delete this key?"
+msgstr ""
+
+#. On a button in the dialog.
+msgctxt "deploy-keys.deleteIt"
+msgid "Delete the key"
+msgstr ""
+
+#. In the dialog. <key/> is what somebody calls the key.
+msgctxt "deploy-keys.deleteAbout"
+msgid "Whatever uses <key/> can no longer reach this repository with it."
+msgstr ""
+
+msgctxt "deploy-keys.deleted"
+msgid "The key is deleted."
+msgstr ""
+
+#. Heading above a form.
+msgctxt "deploy-keys.addTitle"
+msgid "Add a key"
+msgstr ""
+
+#. Label of a field for the public half of an SSH key.
+msgctxt "deploy-keys.publicKey"
+msgid "Public key"
+msgstr ""
+
+msgctxt "deploy-keys.publicKeyHint"
+msgid "Make a new one for each machine. The key of an account cannot be a deploy key."
+msgstr ""
+
+#. Error at the field for an SSH key.
+msgctxt "deploy-keys.pasteKey"
+msgid "Paste a public key."
+msgstr ""
+
+#. Label of a field.
+msgctxt "deploy-keys.name"
+msgid "Name"
+msgstr ""
+
+msgctxt "deploy-keys.nameHint"
+msgid "Which machine it is on. If you leave it empty, it becomes the comment at the end of the key."
+msgstr ""
+
+#. A box to tick.
+msgctxt "deploy-keys.mayWrite"
+msgid "It may write"
+msgstr ""
+
+msgctxt "deploy-keys.mayWriteHint"
+msgid "It can then push, create and delete branches and tags. Rules for branches and tags count for it too."
+msgstr ""
+
+#. On a button.
+msgctxt "deploy-keys.add"
+msgid "Add the key"
+msgstr ""
+
+msgctxt "deploy-keys.isAdded"
+msgid "The key is added."
+msgstr ""
+
+#. Opens an explanation.
+msgctxt "deploy-keys.howTo"
+msgid "How to create one"
+msgstr ""
+
+#. Above a command.
+msgctxt "deploy-keys.makeIt"
+msgid "On the machine that needs it. It has no passphrase, because nobody is there to type one:"
+msgstr ""
+
+#. Above a command.
+msgctxt "deploy-keys.showIt"
+msgid "Show the public half, and paste it above:"
+msgstr ""
+
+#. Above a command that uses Git with this key.
+msgctxt "deploy-keys.useIt"
+msgid "Use it:"
+msgstr ""
+
+#. For screen readers: what a block of code is.
+msgctxt "deploy-keys.command"
+msgid "Command"
+msgstr ""

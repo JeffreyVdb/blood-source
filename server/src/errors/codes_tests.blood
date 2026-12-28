@@ -17,7 +17,7 @@ priv fn samples() -> Vec<Code> {
         .InvitationForEmail, .NeedsInvitation, .ExpiryPast, .BadSignIn, .WrongPassword, .Disabled, .BadPassword,
         .BadReturnAddress, .SignInAgain, .IdentityTaken, .LastWayIn, .NoProvider, .ProviderDown, .ProviderRefused,
         .ProviderUntrusted, .ProviderSetup, .BadScope, .TokenNameTaken, .TokenForSome, .KeyFormat, .KeyType,
-        .KeyDamaged, .KeyWeak, .KeyTaken, .NoReadOnlyKeys, .Archived, .RepositoryRenamed, .EmptyRepository,
+        .KeyDamaged, .KeyWeak, .KeyTaken, .DeployKeyTaken, .DeployKeyExists, .NoReadOnlyKeys, .Archived, .RepositoryRenamed, .EmptyRepository,
         .BadReceiver, .BadCollaborator, .BadPermission, .NoTeamRepositories, .BadDirection, .BadSort, .BadOrder,
         .BadObjectFormat, .NoLicenceTemplates, .NoLabels, .NoTemplates, .NoMirrors, .YearOrDay, .BadDay,
         .BadYear, .NoSuchBranch, .NoDefaultBranch, .BadBranchName, .BadTagName, .BadRefName, .BranchExists, .TagExists,
@@ -97,10 +97,11 @@ priv fn samples() -> Vec<Code> {
         .RunnerNotApproved, .RunnerNotWaiting, .NoShortRunners, .NoSuchSecret, .NoSuchVariable,
     ] { all.push(code.clone()) }
     // Protected branches
-    for code in [Code.RuleExists, .BadPattern, .BadFilePatterns, .BadChecks, .NoRolesHere, .BadRuleOrder] { all.push(code.clone()) }
+    for code in [Code.RuleExists, .BadPattern, .BadTagPattern, .BadFilePatterns, .BadChecks, .NoRolesHere, .BadRuleOrder] { all.push(code.clone()) }
     all.push(.NotEnforced { field: "require_signed_commits" })
     all.push(.SameSwitch { one: "apply_to_admins", other: "block_admin_merge_override" })
     for from in [Guarded.Push, .Create, .Force, .Delete, .Files] { all.push(.BranchProtected { from }) }
+    for from in [TagGuarded.Create, .Move, .Delete, .TooMany] { all.push(.TagProtected { from }) }
     for field in [Needed.Content, .Files, .Sha] { all.push(.Missing { field }) }
     for with in [Work.Anything, .Requests, .Pushes] { all.push(.Busy { with }) }
     for by in [Taken.Name, .Repository, .Label, .Variable] { all.push(.NameTaken { by }) }
@@ -109,7 +110,7 @@ priv fn samples() -> Vec<Code> {
     for of in [Owner.Account, .Repository] { all.push(.BadWebsite { of }) }
     for what in [
         Things.Agents, .EmailAddresses, .ReviewComments, .BoardColumns, .PinnedIssues, .PinnedMergeRequests, .Labels,
-        .Webhooks, .SshKeys, .Attachments, .LooseAttachments, .Secrets, .Variables, .Runners, .WaitingRunners,
+        .Webhooks, .SshKeys, .DeployKeys, .TagRules, .Attachments, .LooseAttachments, .Secrets, .Variables, .Runners, .WaitingRunners,
     ] { all.push(.TooMany { what, most: 50 }) }
     for what in [Feature.Issues, .Wiki, .MergeRequests, .Projects, .Releases, .Packages, .Actions, .Templates] { all.push(.NotYet { what }) }
     for what in [Changed.Ref, .Branch, .File, .LineComment, .Review, .Board, .Text, .MergeRequest, .MergeHead] { all.push(.Outdated { what }) }

@@ -57,6 +57,8 @@ priv const PROTECTION: u32 = 56
 priv const HOOKS: u32 = 57
 priv const WORK: u32 = 58
 priv const FORKS: u32 = 59
+priv const DEPLOY_KEYS: u32 = 64
+priv const TAG_PROTECTION: u32 = 65
 // The board, references and templates.
 priv const REFERENCES: u32 = 61
 priv const TEMPLATES: u32 = 60
@@ -89,7 +91,7 @@ pub bundle Services = {
     bs.oversight.Oversight, bs.setup.Setup, bs.tasks.Tasks, bs.worker.Window,
     // Reviews.
     bs.reviews.Reviews,
-    bs.protection.Protections, bs.statuses.Statuses, bs.forks.Forks, bs.hooks.Hooks,
+    bs.protection.Protections, bs.statuses.Statuses, bs.forks.Forks, bs.hooks.Hooks, bs.deploykeys.DeployKeys,
     // The board, references and templates.
     bs.board.Board,
     bs.references.References,
@@ -199,6 +201,8 @@ priv fn all_routes() -> Vec<Route> {
     add_subject(mut all, HOOKS, bs.web.hooks.routes())
     add_subject(mut all, WORK, bs.web.work.routes())
     add_subject(mut all, FORKS, bs.web.forks.routes())
+    add_subject(mut all, DEPLOY_KEYS, bs.web.deploykeys.routes())
+    add_subject(mut all, TAG_PROTECTION, bs.web.tagprotection.routes())
     add_subject(mut all, ACTIONS, bs.web.actions.routes())
     add_subject(mut all, RUNNER, bs.web.runner.routes())
     all
@@ -274,6 +278,8 @@ priv fn dispatch(mut call: httpd.Call, subject: u32, id: u32) needs { Services }
         HOOKS => bs.web.hooks.handle(mut call, id)?,
         WORK => bs.web.work.handle(mut call, id)?,
         FORKS => bs.web.forks.handle(mut call, id)?,
+        DEPLOY_KEYS => bs.web.deploykeys.handle(mut call, id)?,
+        TAG_PROTECTION => bs.web.tagprotection.handle(mut call, id)?,
         ACTIONS => bs.web.actions.handle(mut call, id)?,
         RUNNER => bs.web.runner.handle(mut call, id)?,
         _ => (),
@@ -388,7 +394,7 @@ pub layer Site(db: bs.store.Handle, setup: Setup): httpd.Site needs {
             // Reviews.
             bs.reviews.Reviews.Live,
             bs.protection.Protections.Live, bs.statuses.Statuses.Live,
-            bs.repositories.Copies.On(layout), bs.forks.Forks.Live, bs.hooks.Hooks.Live,
+            bs.repositories.Copies.On(layout), bs.forks.Forks.Live, bs.hooks.Hooks.Live, bs.deploykeys.DeployKeys.Live,
             // The board, references and templates.
             bs.board.Board.Live,
             bs.references.References.Live,

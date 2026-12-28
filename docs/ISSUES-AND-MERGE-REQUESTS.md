@@ -240,8 +240,19 @@ If a password got in, change it.
 - A role in a list includes the roles above it. An agent needs to be allowed itself, and its person too.
 - **Protected files** cannot be changed by a push, whoever pushes. **Unprotected files** can be changed also by those who may not push, if the push changes nothing else and neither creates nor forces the branch. What counts is the difference between before and after, for a new branch the one from where it left the default branch.
 - Renaming a branch deletes one name and creates another, and both rules hold. Making another branch the default changes no branch.
-- A switch for something that is not enforced (code owners, signed commits, deploy keys in lists, merge queues) is refused by its name with 422. A rule that seems to protect and does not is worse than none.
+- A switch for something that is not enforced (code owners, signed commits, merge queues) is refused by its name with 422. A rule that seems to protect and does not is worse than none.
+- **Deploy keys** that may write count among "whoever may write". Where some are listed, a switch of its own lists all of them at once, for pushing and for forcing. They never delete a protected branch by a list, merge or approve.
 - **Checks of commits**: the last 100 reports for each commit and context stay, for at most 1000 contexts of a commit. Older ones are deleted when a new one comes. What Actions report, the server writes itself (`bs.statuses.report`), without an account. Nobody else can report under a context that a run of that commit uses.
+
+## Protected tags
+
+`check_push` asks the rules for tags too, for creating, moving and deleting, on every way there is.
+
+- A rule has a pattern and those whom it lets through. Everybody else is refused, whoever administers the repository included: they can list themselves, and then everybody who may see the rules sees it. A rule that lists nobody lets nobody through.
+- Where several rules fit a tag, it is enough to be listed in one of them. So `v*` for nobody and `/^v[0-9]+$/` for the release team go together.
+- Deploy keys cannot be listed. An agent needs to be listed itself, and its person too.
+- In a name, `*` stands for anything, also for `/`. Between two `/` stands a regular expression: characters, `.`, `[...]`, `\d \w \s` and their opposites, groups, `|`, `* + ? {2} {2,} {2,5}`, `^` and `$`. It fits if it is found anywhere in the name. Capitals count.
+- **No expression takes long.** `bs.regex` never tries a second way through a text: the time is bounded by the length of the name times the size of the expression. A pattern has at most 255 bytes, an expression 1000 parts, a repository 50 rules, and one push may take 50 million steps in all of them. Beyond that it is refused and says so. A push of 1000 tags against 50 of the dearest rules was refused after less than a second on the machine of the tests, and other answers did not wait for it (`tests/keys/run.py`).
 
 ## Forks
 

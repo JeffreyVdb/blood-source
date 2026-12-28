@@ -45,9 +45,9 @@ priv fn switch_off(id: i64, repository: Option<i64>, by: Option<i64>) needs { sq
 @derive(std.Json)
 priv struct SwitchedOff { webhook: i64, off_because: str }
 
-/// Whether the account could set up a webhook at `home` now. An archived or deleted repository can come back, so that is
+/// Whether the account could set up a webhook or a deploy key at `home` now. An archived or deleted repository can come back, so that is
 /// no reason.
-priv fn may_still(maker: i64, home: Home) -> bool needs { sql.Db } fails { sql.Error } {
+pub fn may_still(maker: i64, home: Home) -> bool needs { sql.Db } fails { sql.Error } {
     let who = match try bs.accounts.subject_of(maker) {
         .Ok(.Some(found)) => found.clone(),
         .Err(.Database(e)) => fail e,

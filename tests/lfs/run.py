@@ -74,6 +74,37 @@ class Exchange(Case):
                     self.assertEqual(w.git(None, "lfs", "fsck", cwd=there).stdout.strip(), "Git LFS fsck OK")
         self.assertEqual(w.server.problems(), [])
 
+    def test_deploy_keys(self):
+        """A machine brings and fetches files with a key of the repository, and has no locks."""
+        w = self.world(people=PEOPLE)
+        r = w.create("tool")["id"]
+        w.create("other")
+        w.ask("bob", "PUT", "repos/bob/tool/collaborators/carol", {"permission": "admin"}, 204)
+        for name, reads in (("writer", False), ("reader", True)):
+            w.add_key(name, known=False)
+            w.ask("carol", "POST", "repos/bob/tool/keys", {"key": Path(f"{w.key(name)}.pub").read_text(), "read_only": reads}, 201)
+        url = w.url("bob/tool.git", None, "ssh")
+        here = w.make()
+        w.track(here, "*.bin")
+        w.lfs_commit(here, {"a.bin": b"a" * 5000})
+        w.git("writer", "push", "-q", url, "main", cwd=here)
+        self.assertEqual(w.has(r), {sha(b"a" * 5000)})
+        self.assertEqual(w.query("SELECT added_by FROM lfs_files"), [(None,)])
+        there = w.work / "there"
+        w.git("reader", "clone", "-q", url, there)
+        self.assertEqual((there / "a.bin").read_bytes(), b"a" * 5000)
+        w.git(None, "remote", "add", "origin", url, cwd=here)
+        self.assertIn("permission", w.git("writer", "lfs", "lock", "a.bin", cwd=here, ok=False).stderr)
+        for key, repo, what in (("reader", "tool", "upload"), ("writer", "other", "download")):
+            self.assertIsInstance(w.pass_for(key, f"bob/{repo}", what), tuple, (key, repo))
+        # A credential ends with the key, and the key with the rights of who added it.
+        found = w.pass_for("writer", "bob/tool", "download")
+        path = f"/bob/tool.git/info/lfs/objects/{sha(b'a' * 5000)}"
+        self.assertEqual(w.raw("GET", path, **found["header"])[0], 200)
+        w.ask("bob", "DELETE", "repos/bob/tool/collaborators/carol", None, 204)
+        self.assertEqual(w.raw("GET", path, **found["header"])[0], 401)
+        self.assertEqual(w.server.problems(), [])
+
     def test_ssh_without_an_address(self):
         """Without public_url the server cannot say where its HTTP is. git-lfs guesses, and people can name it."""
         w = self.world(public=False)

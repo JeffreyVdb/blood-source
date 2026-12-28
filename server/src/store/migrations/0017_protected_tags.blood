@@ -1,0 +1,24 @@
+/// Rules for tags, and who they let through.
+namespace bs.store
+
+priv const M0017: str = r#"
+CREATE TABLE protected_tags (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    repository_id  INTEGER NOT NULL REFERENCES repositories (id) ON DELETE CASCADE,
+    -- A name, a name with *, or a regular expression between two /.
+    pattern        TEXT    NOT NULL CHECK (length(CAST(pattern AS BLOB)) BETWEEN 1 AND 255),
+    created_at     INTEGER NOT NULL,
+    updated_at     INTEGER NOT NULL,
+    UNIQUE (repository_id, pattern)
+) STRICT;
+
+-- Nobody at all may touch the tags of a rule without a row here.
+CREATE TABLE protected_tag_lists (
+    protection_id  INTEGER NOT NULL REFERENCES protected_tags (id) ON DELETE CASCADE,
+    account_id     INTEGER REFERENCES accounts (id),
+    role           TEXT CHECK (role IN ('owner', 'writer', 'reader')),
+    CHECK ((account_id IS NULL) <> (role IS NULL))
+) STRICT;
+CREATE UNIQUE INDEX protected_tag_lists_once ON protected_tag_lists (protection_id, COALESCE(account_id, 0), COALESCE(role, ''));
+CREATE INDEX protected_tag_lists_by_account ON protected_tag_lists (account_id) WHERE account_id IS NOT NULL;
+"#

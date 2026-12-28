@@ -113,6 +113,9 @@ pub enum Code {
     KeyDamaged,
     KeyWeak,
     KeyTaken,
+    /// As a deploy key: it belongs to an account.
+    DeployKeyTaken,
+    DeployKeyExists,
     NoReadOnlyKeys,
 
     // Repositories
@@ -167,6 +170,8 @@ pub enum Code {
 
     // Protected branches
     BranchProtected { from: Guarded },
+    TagProtected { from: TagGuarded },
+    BadTagPattern,
     RuleExists,
     BadPattern,
     BadFilePatterns,
@@ -491,6 +496,8 @@ pub fn Code.said(c: Code) -> Said {
         .KeyDamaged => said("key-damaged", "The key is damaged. Copy the whole line of the .pub file again."),
         .KeyWeak => said("key-weak", "RSA keys need at least 2048 bits. A key of type ssh-ed25519 is shorter and safer."),
         .KeyTaken => said("key-taken", "This key is already in use. A key can belong to one account only."),
+        .DeployKeyTaken => said("deploy-key-taken", "This key belongs to an account. A key that says who somebody is cannot be a deploy key. Make a new one."),
+        .DeployKeyExists => said("deploy-key-exists", "This repository has this deploy key already."),
         .NoReadOnlyKeys => said("no-read-only-keys", "Keys that can only read are not supported. Use a token with the scope read:repository instead."),
 
         // Repositories
@@ -555,6 +562,11 @@ pub fn Code.said(c: Code) -> Said {
             let term = from.term()
             said_with("branch-protected", [("from", .Word(term.code.clone()))], term.english)
         },
+        .TagProtected { from } => {
+            let term = from.term()
+            said_with("tag-protected", [("from", .Word(term.code.clone()))], term.english)
+        },
+        .BadTagPattern => said("bad-tag-pattern", "This is neither the name of a tag nor a pattern for tags. * stands for anything, also for /. Between two / it is a regular expression, which cannot have \\b, references or looking ahead."),
         .RuleExists => said("rule-exists", "There is a rule for this name or pattern already. Change that one."),
         .BadPattern => said("bad-pattern", "This is neither the name of a branch nor a pattern for branches. * stands for anything but /, and ** for anything. The characters ? [ ] { } and \\ are not allowed."),
         .BadFilePatterns => said("bad-file-patterns", "The patterns of files have to be separated by ;, at most 50 of them with 4096 bytes together. * stands for anything but /, and ** for anything. The characters ? [ ] { } and \\ are not allowed."),

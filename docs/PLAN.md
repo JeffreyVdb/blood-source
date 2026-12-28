@@ -190,6 +190,12 @@ How the parts work together is in [ISSUES-AND-MERGE-REQUESTS.md](ISSUES-AND-MERG
 - **60% of the memory for the worker, 80% for the server.** Limits, not shares: a repository that could be packed before still can be. If both need much, the kernel ends the work first.
 - **A worker that hears nothing for five minutes begins again,** so that it never stays with a data directory that was moved away.
 
+- **A deploy key is a subject of its own** in `bs.access.decide`, not an account with few rights. So nothing that asks for a person can take it for one, and what it may do is one line there: read, and write if somebody said so. [SSH.md](SSH.md#deploy-keys) has the rest.
+- **Whoever adds a deploy key answers for it,** as for a webhook, and `bs.makers` switches off what they made when they lose the repository. Otherwise somebody who leaves could keep a way in.
+- **A deploy key stands behind the runs of Actions that its pushes start,** although no account does. Otherwise the token of a job could outlive the key that started it.
+- **Rules for tags let through only who is listed,** administrators and deploy keys included, as Forgejo does it.
+- **Regular expressions are our own,** in `bs.regex`: Blood has none, and most libraries have expressions that never end. This one knows less and always ends.
+
 *Large files, the server side.* [LARGE-FILES.md](LARGE-FILES.md) has all of it.
 - **The store knows nothing of Git LFS** (`bs.large`): files by their SHA-256, each once, and a list of the tables that refer to them. Attachments and packages can use it later.
 - **Two steps of 30 days** until an unused file is deleted: first the repository loses it, then the store. A new reference saves it at any time.

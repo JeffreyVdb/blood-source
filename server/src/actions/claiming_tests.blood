@@ -188,6 +188,64 @@ test "a run ends when nobody stands behind it any more" {
     }
 }
 
+/// The event of a push with a deploy key.
+priv fn pushed_with(repository: i64, key: i64) -> bs.events.Event needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let push = bs.work.insert(sql"INSERT INTO pushes (repository_id, via, ssh_key_id, started_at, state) VALUES ($repository, 'ssh', ${bs.deploykeys.FIRST + key}, 1, 'done') RETURNING id")?
+    let e = pushed(repository, .None, ONE)?
+    let _ = bs.work.run(sql"UPDATE events SET push_id = $push WHERE id = ${e.id}")?
+    e.push_id = .Some(push)
+    e
+}
+
+test "a deploy key stands behind what it pushed" {
+    provide { Props, csqlite.Open("", .{ access: .Memory }) } {
+        provide { Shelf(stock("on: push\njobs: {a: {runs-on: linux, steps: [{run: x}]}}\n")), Actions.Live } {
+            let c = furnish()?
+            refresh(c.repository)?
+            let r = add_runner("", 0, "[\"linux\"]")?
+            let less = sql"UPDATE collaborators SET permission = 'read' WHERE account_id = ${c.bob}"
+            let more = sql"UPDATE collaborators SET permission = 'admin' WHERE account_id = ${c.bob}"
+            let _ = bs.work.run(more)?
+
+            let key = bs.work.insert(sql"INSERT INTO deploy_keys (repository_id, title, kind, content, fingerprint, can_write, created_by, created_at)
+                VALUES (${c.repository}, 'CI', 'ssh-ed25519', 'x', 'SHA256:x', 1, ${c.bob}, 1) RETURNING id")?
+            take_event(pushed_with(c.repository, key)?)?
+            drive()?
+            let first = claimed(r, "1")? ?? fail bs.work.Failure.NotFound
+            assert counts(first.job)?
+            for (wrong, right) in [
+                (less, more), (sql"UPDATE deploy_keys SET is_active = 0", sql"UPDATE deploy_keys SET is_active = 1"),
+                (sql"UPDATE deploy_keys SET can_write = 0", sql"UPDATE deploy_keys SET can_write = 1"),
+            ] {
+                let _ = bs.work.run(wrong)?
+                assert !counts(first.job)?
+                let _ = bs.work.run(right)?
+                assert counts(first.job)?
+            }
+            let _ = bs.work.run(sql"DELETE FROM deploy_keys")?
+            assert !counts(first.job)? && beat(first.job)?
+            finish(first.job, .Failure, "", [], 0)?
+            take_event(pushed_with(c.repository, key)?)?
+            assert runs_in(c.repository)? == 1
+
+            // Somebody who runs it again stands behind it from then on.
+            drive()?
+            let _ = Actions.again(who(c.ann)?, c.repository, 1, .All)?
+            drive()?
+            let again = claimed(r, "2")? ?? fail bs.work.Failure.NotFound
+            assert counts(again.job)?
+
+            // Everything ends at once with the account that answers for it.
+            let other = bs.work.insert(sql"INSERT INTO deploy_keys (repository_id, title, kind, content, fingerprint, can_write, created_by, created_at)
+                VALUES (${c.repository}, 'CD', 'ssh-ed25519', 'y', 'SHA256:y', 1, ${c.bob}, 1) RETURNING id")?
+            take_event(pushed_with(c.repository, other)?)?
+            assert bs.work.number(sql"SELECT count(*) FROM runs WHERE deploy_key_id = $other AND state <> 'done'")? == 1
+            bs.work.write({ tx => provide { sql.InTx(tx) } { on_account_gone(c.bob)? } })?
+            assert bs.work.number(sql"SELECT count(*) FROM runs WHERE deploy_key_id = $other AND state <> 'done'")? == 0
+        }
+    }
+}
+
 test "what jobs pass on is limited for the whole run" {
     let source = "on: push\njobs:\n  a: {runs-on: linux, strategy: {fail-fast: false, matrix: {x: [1, 2, 3, 4, 5]}}, steps: [{run: x}]}\n"
     provide { Props, csqlite.Open("", .{ access: .Memory }) } {
