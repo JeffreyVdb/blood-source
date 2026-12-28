@@ -87,7 +87,10 @@ Without a limit, the search costs a small push nothing that could be measured: 4
 
 - PNG, JPEG, GIF, WebP and BMP, up to 40 MB and 40 million pixels, a JPEG up to 200 million. Of a GIF it is the first picture. A JPEG comes back as a JPEG that stands upright, a picture with transparent parts as a PNG.
 - A picture that is small already comes as it is. So does a file of up to 3 MB that no small one can be made of, such as an SVG. For a larger one the answer is 404 with the code `no-preview`.
-- **A picture can come from anybody.** So reading it is the work of a process of its own, `blood-source preview`, with at most 512 MB of memory, 10 seconds of processor time, and one to four of them at once. One that ends the process has no preview, and that is remembered.
+- **A picture can come from anybody.** So reading it is the work of a process of its own, `blood-source preview`, with at most 512 MB of memory, 10 seconds of processor time, and one to four of them at once.
+- **What is remembered as "has no preview"** is only what the picture itself is to blame for: the decoder says that it is damaged or of a kind that it does not know, or reading it needs more memory or more time on the processor than there is for one. Everything else is tried again when somebody asks the next time. If the clock ran out because the machine was busy, there is only none for now. If the process could not read its input or write its answer, broke off by a fault of its own, or was ended by a signal, the answer is an error, and the log says how it ended.
+- **The server itself never has the picture in memory.** The process gets the open file of a large file, and Git writes any other one to it in pieces.
+- **The process is shut in** before it reads the first byte. It gets no new privileges and leaves no core dump. It can write no file, so its answer goes into a pipe. It can start no process and have no more than 16 descriptors, and it does not have the lock on the Gits of the server. A filter lets it make only the calls of the system that reading, counting and answering need, so it can open neither files nor connections. All that works without root, on x86-64 and arm64, and `tests/smoke` makes pictures of every format with it on both. Where the kernel does not have one of these, or a filter around the server forbids it, the picture is made all the same with the others.
 - They are kept in `<data>/cache/previews`, up to 256 MB, and the oldest go first. Each repository has its own, so that the time of an answer tells nobody that somebody else has the same picture. They are not in a backup, and can be deleted at any time.
 
 ## The protocol
@@ -149,6 +152,7 @@ The settings show how many files nothing in Git points to, and whoever administe
 | Objects in one batch | 1000 | 413. git-lfs asks for 100 |
 | Locks of a repository | 10,000 | 403 |
 
+- **Who may upload is decided before the file comes**, and so is whether they have too many uploads going already. Whether the server has a place for them is another matter: they wait for it, and a slow upload gives way. A refusal costs a client nothing but the question, and nobody without the rights takes a place from others. It is all asked again at the end. An [attachment](ISSUES-AND-MERGE-REQUESTS.md) follows the same rules, and its limits hold while it arrives, whether its size was announced or not. No file is ever in the memory of the server as a whole.
 - **Uploads have places of their own**, apart from pages, from Git and from downloads. They wait and give way [as everything slow does](ARCHITECTURE.md#slow-clients): one address has at most three quarters, and those who send almost nothing lose their place when somebody else needs it.
 - **Eight for one person** is what git-lfs opens. With fewer, a push with large files would fail, because git-lfs gives up on a file after eight refusals.
 - **The sum of an owner** counts each file once, no matter how many of their repositories have it, including forks and deleted repositories that can still be restored. So a file that counts already can be uploaded again when nothing else fits, for example to heal it. That holds for those who may read a repository that has it. For anybody else it is as if it were new, so that the answer tells nothing. What others bring with merge requests does not count, also not while somebody uploads it again. A fork is never refused for this.
@@ -177,6 +181,7 @@ On 2026-12-28, with the release build, git-lfs 3.8.1 and Git 2.56, client and se
 | Clone it | 1.8 s | 37 MiB |
 | Ask for 1,000 files in one batch | 10 ms or less | 39 MiB |
 | Push 200 images of 1 MB | 2.5 s | 52 MiB |
+| Attach 95 MiB, while other programs kept the machine busy | 1.2 s | 35 MiB |
 | An archive with 100 files of 1 MB, development build | 1.3 s as `.zip`, 1.2 s as `.tar.gz` | 8 MiB for Git, 13 MiB for the filter |
 | The thorough look before a file goes, in the repository of Rust: 3.7 million objects, 1.2 GB | 209 s, while other programs kept half of the cores busy | 32 MiB, without Git's own |
 

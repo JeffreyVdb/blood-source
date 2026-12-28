@@ -396,6 +396,14 @@ class Setup(Keeping):
         self.assertEqual([f["filename"] for f in files], [".gitattributes"])
         self.assertEqual(self.own(w, "POST", "/setup", {"kinds": ["images"], "propose": True}, who="carol", status=201)["branch"], "large-files-2")
 
+    def test_nothing_to_merge_into(self):
+        """Without a commit there is no merge request, and no branch is left behind either."""
+        w = self.world(ssh=False)
+        w.create("tool")
+        self.assertEqual(self.own(w, "POST", "/setup", {"kinds": ["images"], "propose": True}, status=422)["code"], "no-base-branch")
+        self.assertEqual(w.git(None, "for-each-ref", cwd=next((w.data / "repositories").rglob("HEAD")).parent).stdout, "")
+        self.own(w, "POST", "/setup", {"kinds": ["images"]}, status=201)
+
     def test_what_is_there_is_not_written_over(self):
         w = self.world(ssh=False)
         w.create("tool", auto_init=True)

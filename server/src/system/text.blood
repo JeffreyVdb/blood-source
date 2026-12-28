@@ -55,6 +55,14 @@ pub fn without_unseen(text: str) -> str {
     out
 }
 
+/// `text` without any of these characters, for the name of a file: there, a sign in their place would only be in the way.
+pub fn drop_hazards(text: str) -> str {
+    if !has_hazard(text) { return text.clone() }
+    let out: str = ""
+    for c in text.chars() { if !is_hazard(c) { out.push(std.text.from_scalar(c)) } }
+    out
+}
+
 /// Text of somebody else that is stored and shown as text, such as a message over several lines. As [[without_hazards]], and without the
 /// control characters that a terminal obeys: only line feeds and tabs stay.
 pub fn plain_text(text: str) -> str {

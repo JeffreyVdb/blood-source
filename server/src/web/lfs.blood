@@ -15,8 +15,8 @@ priv const LOCK: u32 = 6
 priv const VERIFY_LOCKS: u32 = 7
 priv const UNLOCK: u32 = 8
 
-/// The longest list of objects. Each takes about 100 bytes.
-priv const MOST_ASKED: u64 = 2_097_152
+/// The longest list of objects. Each takes about 100 bytes, and there are at most [[bs.lfs.Limits.batch]] of them.
+priv const MOST_ASKED: u64 = 1_048_576
 priv const MOST_SMALL: u64 = 65_536
 
 pub fn routes() -> Vec<bs.web.Route> {
@@ -369,6 +369,8 @@ priv fn upload(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Err
     if !is_possible(Object { oid: file.sha256.clone(), size: file.size }) { fail no(422, "This is not the address of a file.") }
     if (call.body_len() ?? file.size) != file.size { fail refused(call, .File(.WrongSize { came: 0 })) }
     if call.header("Content-Encoding") is .Some(coding) && coding != "identity" { fail no(415, "Send the file as it is, not compressed.") }
+    // Whoever may not upload, or has too many going, hears it now, and takes no place from others meanwhile.
+    bs.lfs.Lfs.check(here.asker.who, here.r.id, file) catch { f => fail refused(call, f) }
     // One byte more shows that there is too much.
     call.limit_body(.Some(file.size + 1))
     call.move_to(.Upload)?
@@ -378,8 +380,10 @@ priv fn upload(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Err
         .Err(e) => {
             bs.large.Store.give_up(move incoming)
             match e {
+                // Whoever notices it first, here or there, it is the same mistake.
+                .Client(.BodyTooLarge { .. }) => fail refused(call, .File(.WrongSize { came: file.size + 1 })),
                 .Client(why) => fail why,
-                .Store(f) => fail refused(call, .File(f)),
+                .Store(f) => fail refused(call, .File(f.clone())),
             }
         },
     }
