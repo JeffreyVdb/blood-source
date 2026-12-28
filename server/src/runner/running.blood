@@ -1,0 +1,307 @@
+/// The process of one job, `blood-source runner job DIRECTORY`: from the description of the job to the moment when the
+/// server knows how it ended. docs/ACTIONS.md says what the two promise each other.
+namespace bs.runner
+
+/// What the service gives to the process of a job through its input: never a file, because secrets are in it.
+@derive(std.Json)
+priv struct Order { claim: str, given: str }
+
+pub fn order_of(claim: str, given: str) -> str { std.json.encode<Order>(Order { claim: claim.clone(), given: given.clone() }) }
+
+/// Does a job, or ends one that was begun and whose process is gone. `input` is an [[order_of]], or nothing.
+pub fn do_job(c: Config, config_path: str, name: str, directory: str, input: str) needs { Host, std.sys.Env, copenssl.Sys, std.tasks.Tasks, std.Log } fails { Trouble } {
+    let home = Home.of(c)
+    let number: Option<u64> = try std.num.parse_u64(std.path.file_name(directory) ?? "")
+    let id = number ?? fail Trouble { what: "$directory is not the directory of a job" }
+    let place = home.job(id)
+    if place != directory { fail Trouble { what: "$directory is not the directory of a job of this runner" } }
+    // Held until this process is gone, however it goes. Whoever gets it knows that nobody else works here.
+    let held = take_lock("$place/lock")? ?? return
+    // The lock can be that of a directory which was thrown away in the meantime. This one is not ours then.
+    let out: Result<(), Trouble> = if held.is_at("$place/lock") { try with_lock(c, config_path, name, home, id, place, input) } else { .Ok(()) }
+    Held.release(move held)
+    match out { .Ok(_) => (), .Err(e) => fail e }
+}
+
+priv fn with_lock(c: Config, config_path: str, name: str, home: Home, id: u64, place: str, input: str) needs { Host, std.sys.Env, copenssl.Sys, std.tasks.Tasks, std.Log } fails { Trouble } {
+    let podman = Podman.new(c, home.identity()?, "${home.room_of(id)}/temporary")
+    let old: Option<Begun> = read_json<Begun>("$place/job.json")
+    if old is .Some(b) {
+        // It was begun. Whatever stands in the input, it is not begun again.
+        recover(c, home, podman, place, b)?
+        return
+    }
+    if input == "" {
+        // It ended before it was written down that the job begins, so nothing has happened. The claim is still there.
+        throw_away(home, podman, id)?
+        return
+    }
+    let order = std.json.decode<Order>(input) catch { _ => fail Trouble { what: "The job was not passed on whole." } }
+    let given = read_given(order.given)?
+    if given.id != id { fail Trouble { what: "The job was passed on into the wrong directory." } }
+    for dir in [home.room_of(id), "${home.room_of(id)}/temporary", "$place/lines"] { make_dir(dir, PRIVATE_DIRECTORY)? }
+    // From here on it counts as begun, whatever happens to this machine.
+    write_durable("$place/job.json", std.json.encode<Begun>(Begun { id, claim: order.claim.clone(), token: given.token.clone(), name: given.name.clone(), begun_at: time_ms() }))?
+    std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(home.jobs())) ?? ()
+    std.sys.Fs.remove("${home.claims()}/${order.claim}") ?? ()
+    let server = Server.new(c, given.token)?
+    let signs = Signs.new()
+    if !say_start(server, id, signs) {
+        std.Log.log(.Info, "runner", "The server does not want the job any more", [.Uint("job", id)])
+        throw_away(home, podman, id)?
+        return
+    }
+    let end = work(c, config_path, name, home, podman, place, given, server, signs)?
+    finish(home, podman, place, id, server, signs, end)?
+}
+
+/// Tells the server that the job begins. Answers whether it may. Somebody can have cancelled it already.
+priv fn say_start(s: Server, id: u64, signs: Signs) -> bool needs { Host, copenssl.Sys, std.tasks.Tasks } {
+    let p = Patience.new()
+    // The server counts a job as lost after ten minutes without a sign.
+    let until = now_ms() + 600_000
+    while now_ms() < until {
+        match s.post("jobs/$id/start", "{}", 30_000) {
+            .Good { body, .. } => {
+                if yes_in(body, "cancel") { signs.cancel.store(CANCELLED, .SeqCst) }
+                return true
+            },
+            .No { .. } => return false,
+            .Away { wait_ms, .. } => std.tasks.sleep(std.time.millis(p.wait_ms(wait_ms, 10_000).to_i64())) ?? (),
+        }
+    }
+    false
+}
+
+/// What is left to do for a job whose process was killed, or whose machine was.
+priv fn recover(c: Config, home: Home, podman: Podman, place: str, b: Begun) needs { Host, copenssl.Sys, std.tasks.Tasks, std.Log } fails { Trouble } {
+    let server = Server.new(c, b.token)?
+    let end: Option<End> = read_json<End>("$place/end.json")
+    if end is .Some(e) {
+        finish(home, podman, place, b.id, server, Signs.new(), e)?
+        return
+    }
+    std.Log.log(.Warn, "runner", "A job was interrupted, and is reported as failed", [.Uint("job", b.id)])
+    for what in podman.clean(.Some(b.id), []) { std.Log.log(.Warn, "runner", "Something of a job could not be removed", [.Uint("job", b.id), .Str("why", what)]) }
+    let known: Option<Steps> = read_json<Steps>("$place/steps.json")
+    let steps = (known ?? Steps { steps: [], annotations: [] })
+    let now = time_ms()
+    let last: u64 = 0
+    for i in 0..steps.steps.len() {
+        if steps.steps[i].state == "done" { continue }
+        if steps.steps[i].state == "running" { last = steps.steps[i].number }
+        steps.steps[i].result = .Some(if steps.steps[i].state == "running" { "failure" } else { "skipped" })
+        steps.steps[i].state = "done"
+        steps.steps[i].finished_at = .Some(now)
+    }
+    let next = end_of_lines("$place/lines", read_sent(place))?
+    let spool = Spool.open("$place/lines", next)?
+    let wrote = try spool.add(now, last, ["##[error]The runner was interrupted while this job ran, and the job was not finished."])
+    let lines = spool.next()
+    Spool.close(move spool)
+    if wrote is .Err(e) { fail e }
+    let e = End { result: "failure", reason: "lost", outputs: [], lines, steps: steps.steps.clone(), annotations: steps.annotations.clone(), summary: "" }
+    write_durable("$place/end.json", std.json.encode<End>(e))?
+    finish(home, podman, place, b.id, server, Signs.new(), e)?
+}
+
+/// Tells the server how the job ended, and removes the directory.
+priv fn finish(home: Home, podman: Podman, place: str, id: u64, server: Server, signs: Signs, end: End) needs { Host, copenssl.Sys, std.tasks.Tasks, std.Log } fails { Trouble } {
+    let sender = Sender.new(server, place, id)
+    if signs.cancel.load(.SeqCst) != UNWANTED && !deliver(mut sender, end, signs)? {
+        std.Log.log(.Warn, "runner", "The server did not take the end of a job", [.Uint("job", id)])
+    }
+    // Once more: what could not go right after the job, or was made by one that was killed.
+    let _ = podman.clean(.Some(id), [])
+    throw_away(home, podman, id)?
+}
+
+/// Does what is in the job, while another thread sends.
+priv fn work(
+    c: Config, config_path: str, name: str, home: Home, podman: Podman, place: str, given: Given, server: Server, signs: Signs,
+) -> End needs { Host, copenssl.Sys, std.tasks.Tasks, std.Log } fails { Trouble } {
+    let id = given.id
+    let masks = Masks.new()
+    for (_, value) in given.secrets { masks.add(value) }
+    masks.add(given.token)
+    masks.add(runtime_token(given))
+    let limit = std.num.min(given.timeout_ms, c.bounds.minutes * 60_000)
+    let is_debug = text_in(given.contexts[1].1, "ACTIONS_STEP_DEBUG") == "true" || value_in(given.secrets, "ACTIONS_STEP_DEBUG") == "true"
+    let spool = Spool.open("$place/lines", 0)?
+    let j = Job {
+        given: given.copy_of(), config: c.copy_of(), home: Home { root: home.root.clone(), room: home.room.clone() }, podman: podman.copy_of(),
+        place: place.clone(), room: home.room_of(given.id), masks, spool, lines: Lines.new(), reader: Reader.new(),
+        reports: [new_report(0, "Set up job")], notes: [], now: 0, log_left: c.bounds.log, is_debug, runner_name: name.clone(), architecture: architecture(), shell_for_all: "", directory_for_all: "",
+        env: Variables.new(), added: Variables.new(), paths: [], container_env: Variables.new(), container: podman.name(id, "job"), address: "", network: podman.name(id, "net"),
+        companions: [], has_bash: false, node: [], later: [], fetched: [], built: [], states: [], summary: "", cache_url: "", cache_far_url: "",
+        until_ms: now_ms() + limit, grace_ms: .None, reason: "", count: 0, cache_pid: 0, config_path: config_path.clone(),
+    }
+    let end = scope {
+        let sending = fork { send_along(server, place, id, signs) }
+        let out = try j.do_all(signs)
+        signs.over.store(1, .SeqCst)
+        sending.join_ok()
+        out
+    }
+    let result = match end {
+        .Ok(e) => e,
+        // The disk is full, or Podman is broken. What the server has so far is all that there is.
+        .Err(e) => {
+            std.Log.log(.Error, "runner", "A job could not go on", [.Uint("job", id), .Str("why", e.what)])
+            let _ = podman.clean(.Some(id), [])
+            End { result: "failure", reason: "The runner could not go on: ${e.what}", outputs: [], lines: j.spool.next(), steps: ended_reports(j.reports), annotations: j.notes.clone(), summary: "" }
+        },
+    }
+    j.end_cache()
+    Job.close(move j)
+    write_durable("$place/end.json", std.json.encode<End>(result))?
+    result
+}
+
+priv fn ended_reports(all: Vec<Report>) -> Vec<Report> needs { std.sys.Clock } {
+    let out = all.clone()
+    for i in 0..out.len() {
+        if out[i].state == "done" { continue }
+        out[i].result = .Some(if out[i].state == "running" { "failure" } else { "skipped" })
+        out[i].state = "done"
+        out[i].finished_at = .Some(time_ms())
+    }
+    out
+}
+
+priv fn Job.close(move j: Job) needs { Host } {
+    let Job { spool, .. } = move j
+    Spool.close(move spool)
+}
+
+/// From the first line to the last.
+priv fn Job.do_all(mut j: Job, signs: Signs) -> End needs { Host, std.Log } fails { Trouble } {
+    let f = Frame { inputs: j.given.contexts[2].1.clone(), env: Variables.new() }
+    let steps: Vec<workflow.Step> = []
+    j.begin_step(signs, 0)?
+    let is_ready = j.set_up(signs, mut steps, mut f) catch {
+        e => {
+            j.complain(e.what)?
+            false
+        },
+    }
+    j.end_step(signs, 0, if is_ready && f.status is .Success { .Success } else if j.is_cancelled() || signs.cancel.load(.SeqCst) != 0 { .Cancelled } else { .Failure })?
+    if !is_ready { f.status = .Failure }
+    for i in 0..steps.len() {
+        let at = i + 1
+        if !is_ready {
+            j.end_step(signs, at, .Skipped)?
+            continue
+        }
+        j.begin_step(signs, at)?
+        if steps[i].name != "" { j.reports[at].name = bs.system.shortened(j.masks.hide_text(j.filled(steps[i].name, j.scope(f, j.env_around(f), true)) ?? steps[i].name), 500) }
+        let how = j.do_step(signs, steps[i], mut f, "$at")?
+        j.end_step(signs, at, how)?
+    }
+    if is_ready { j.do_all_later(signs, mut f)? }
+    let last = j.reports.len()
+    j.reports.push(new_report(last, "Complete job"))
+    j.begin_step(signs, last)?
+    let outputs = j.outputs_of(f)?
+    if f.status is .Failure { for c in [one.copy_of() for one in j.companions] { j.show_log_of(c) catch { e => j.warn(e.what)? } } }
+    j.end_cache()
+    for what in j.podman.clean(.Some(j.given.id), []) { j.warn(what)? }
+    let is_cancelled = signs.cancel.load(.SeqCst) != 0 && j.reason != "too-long"
+    let result = if is_cancelled { "cancelled" } else if f.status is .Failure || j.is_cancelled() { "failure" } else { "success" }
+    j.say("The job is over: $result.")?
+    j.end_step(signs, last, .Success)?
+    End { result, reason: j.reason.clone(), outputs, lines: j.spool.next(), steps: j.reports.clone(), annotations: j.notes.clone(), summary: j.summary.clone() }
+}
+
+/// Everything before the first step. False if there is no point in going on.
+priv fn Job.set_up(mut j: Job, signs: Signs, mut steps: Vec<workflow.Step>, mut f: Frame) -> bool needs { Host } fails { Trouble } {
+    j.say("Runner: ${j.runner_name}, Blood Source ${bs.build_info.VERSION}, ${j.architecture}")?
+    for name in j.given.unreadable { j.warn("The secret ${bs.system.quoted(name)} is empty here: the server does not have its value.")? }
+    let body = workflow.read_steps(j.given.body) catch { m => fail Trouble { what: "The job cannot be read: ${m.what}" } }
+    steps = [s.clone() for s in body.steps]
+    for s in steps { j.reports.push(new_report(j.reports.len(), bs.system.shortened(j.masks.hide_text(name_of(s)), 500))) }
+    j.tell(signs)?
+    // Somebody cancelled it before it began. Nothing of it may start.
+    if signs.cancel.load(.SeqCst) != 0 { return false }
+    j.shell_for_all = if body.defaults.shell != "" { body.defaults.shell.clone() } else { j.given.shell.clone() }
+    j.directory_for_all = if body.defaults.directory != "" { body.defaults.directory.clone() } else { j.given.directory.clone() }
+    // First that of the workflow, then that of the job, which sees the other one.
+    for list in [j.given.env.clone(), body.env.clone()] {
+        let scope = j.scope(f, j.env, true)
+        let more = Variables.new()
+        for (name, value) in list { more.set(name, j.filled(value, scope)?) }
+        j.env.over(more)
+    }
+    let scope = j.scope(f, j.env, true)
+    let filled_container = j.filled_value("container", scope)?
+    let filled_services = j.filled_value("services", scope)?
+    let container = workflow.read_container(filled_container) catch { m => fail unfit(m) }
+    let services = workflow.read_services(filled_services) catch { m => fail unfit(m) }
+    j.make_box(workspace_of(j.given))?
+    let needs_node = j.prepare_actions(signs, steps, 0)?
+    j.make_network()?
+    j.start_services(signs, services)?
+    if signs.cancel.load(.SeqCst) != 0 { return false }
+    j.start_container(signs, container, needs_node)?
+    j.wait_for_services(signs)?
+    j.start_cache() catch { e => j.warn("Caches do not work in this job: ${e.what}")? }
+    for i in 0..steps.len() {
+        let how = j.do_pre(signs, steps[i], f, "${i + 1}")?
+        if how == .Failure { f.status = .Failure }
+    }
+    true
+}
+
+/// `container` and `services`, with their expressions filled in.
+priv fn Job.filled_value(j: Job, name: str, s: workflow.Scope) -> workflow.Value needs { Host } fails { Trouble } {
+    let v = j.given.body.get(name) ?? return .Null
+    provide { InWorkspace(j.files_root()) } { workflow.fill_value(v, s) catch { m => fail Trouble { what: "\"$name\": ${m.what}" } } }
+}
+
+/// What actions want to do at the end, the last one first.
+priv fn Job.do_all_later(mut j: Job, signs: Signs, mut f: Frame) needs { Host } fails { Trouble } {
+    while !j.later.is_empty() {
+        let l = j.later.pop() ?? return
+        let at = j.reports.len()
+        j.reports.push(new_report(at, j.masks.hide_text(l.name)))
+        j.begin_step(signs, at)?
+        let how = j.do_later(signs, l, j.status(f)) catch {
+            e => {
+                j.complain(e.what)?
+                Conclusion.Failure
+            },
+        }
+        if how == .Failure { f.status = .Failure }
+        j.end_step(signs, at, how)?
+    }
+}
+
+/// The most bytes of all outputs together.
+priv const MOST_OUTPUTS: u64 = 1_048_576
+
+/// The outputs of the job. One that has a secret in it stays here: other jobs show theirs without knowing what to hide.
+priv fn Job.outputs_of(mut j: Job, f: Frame) -> Vec<Output> needs { Host } fails { Trouble } {
+    let out: Vec<Output> = []
+    let scope = j.scope(f, j.env_around(f), true)
+    let left = MOST_OUTPUTS
+    for (name, text) in j.given.outputs.clone() {
+        let value = j.filled(text, scope) catch {
+            e => {
+                j.warn("The output $name is not passed on: ${e.what}")?
+                continue
+            },
+        }
+        if j.masks.is_in(value) {
+            j.warn("The output $name is not passed on, because there is a secret in it.")?
+            continue
+        }
+        let cost = name.len() + value.len() + 16
+        if cost > left {
+            j.warn("The output $name is not passed on: all outputs together have more than 1 MiB.")?
+            continue
+        }
+        left -= cost
+        out.push(Output { name: name.clone(), value })
+    }
+    out
+}

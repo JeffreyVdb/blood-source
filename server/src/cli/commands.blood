@@ -137,6 +137,12 @@ Nobody types these commands. sshd runs them, as docs/SSH.md sets it up."#)
 
 Nobody types this command. Git runs it while the server handles a push."#)
     Hook(HookArguments),
+    @cli.Command(help: r#"Do the jobs of Actions on this machine
+
+"runner setup" makes this machine a runner, "runner remove" takes that back, and
+"runner check" looks whether jobs are kept away from everything else on it. It asks
+a server for jobs and runs them in containers with Podman. docs/RUNNERS.md explains it."#)
+    Runner(RunnerArguments),
     @cli.Command(help: r#"Shrink a picture, for the server
 
 Nobody types this command. The server runs it with little memory, because the
@@ -158,8 +164,8 @@ Nobody types this command. Git runs it while the server sends an archive."#)
 pub bundle Machine = {
     std.Log, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random,
     std.sys.Signals, std.sys.Stdio, std.os.Libc, std.tasks.Tasks, copenssl.Sys, csqlite.Sys, httpd.Io, httpd.Sys,
-    bs.assets.Packed, bs.ops.Disk, bs.link.Users, std.sys.Unix, bs.vcs.Sys, bs.system.Memory, bs.system.LogWriter, bs.tasks.More, bs.worker.Rights,
-    bs.worker.Trade, bs.hooks.Pace,
+    bs.assets.Packed, bs.ops.Disk, bs.link.Users, std.sys.Unix, bs.vcs.Sys, bs.system.Memory, bs.system.LogWriter, bs.tasks.More,
+    bs.hooks.Pace, bs.system.Programs, bs.runner.setup.Sys, bs.runner.setup.Progress, bs.runner.Sys, bs.worker.Rights, bs.worker.Trade,
 }
 
 priv fn dispatch(globals: Globals, command: Command) -> Exit needs { Machine } fails { Problem } {
@@ -184,6 +190,7 @@ priv fn dispatch(globals: Globals, command: Command) -> Exit needs { Machine } f
         .Preview(a) => preview(a)?,
         .LfsFilter(a) => lfs_filter(a)?,
         .Hook(a) => hook(a)?,
+        .Runner(a) => runner(globals, a)?,
         .Version(a) => version(a)?,
         .Licences(_) => licences()?,
         .Help(a) => help(a)?,

@@ -54,6 +54,11 @@ pub fn settings() -> Vec<Setting> {
         Setting { key: "lfs.batch", default: "1000", about: "How many files git-lfs may ask for at once, from 1 to 10000." },
         Setting { key: "lfs.locks", default: "10000", about: "How many locks one repository may have, from 1 to 1000000." },
         Setting { key: "webhooks.allowed_hosts", default: "none", about: "Internal hosts that webhooks may reach all the same: names, *.example.com, addresses or prefixes with commas between them, or none." },
+        Setting { key: "actions.artifact_days", default: "90", about: "How many days artifacts of workflows stay, and the most that a workflow can ask for, from 1 to 3650." },
+        Setting { key: "actions.log_days", default: "365", about: "How many days the logs of jobs stay after the job ended, from 1 to 3650." },
+        Setting { key: "actions.artifacts_mb", default: "10240", about: "How many MiB the artifacts of one repository may have together, up to 104857600. 0 takes no artifacts." },
+        Setting { key: "runners.discovery", default: "off", about: "Where this server tells machines of the private network that look for it who it is: off, tailscale, or an address and port of Tailscale such as 100.64.1.2:3417." },
+        Setting { key: "runners.tailscale", default: "tailscale", about: "The program of Tailscale: a name to look for in the directories of the system, or an absolute path." },
         Setting { key: "worker.user", about: "The user of this machine that the worker runs as, if it is a service of its own. Only for blood-source.service, which sets it." },
         Setting { key: "log.level", default: "info", about: "The lowest log level to write: trace, debug, info, warn or error." },
         Setting { key: "log.format", default: "text", about: "How log lines look: text for people, json for machines." },
@@ -77,6 +82,8 @@ pub struct Config {
     pub lfs: LfsConfig,
     /// Where webhooks may go although it is internal.
     pub allowed_hosts: Hosts,
+    pub actions: ActionsConfig,
+    pub runners: RunnersConfig,
     /// The user of the worker. `None` if the worker is started by the server, as the same user.
     pub worker_user: Option<str>,
     pub log: LogConfig,
@@ -148,6 +155,22 @@ pub struct CacheConfig {
     pub memory_mb: u64,
 }
 
+/// What workflows leave behind.
+@derive(Copy)
+pub struct ActionsConfig {
+    pub artifact_days: u64,
+    pub log_days: u64,
+    /// For one repository.
+    pub artifacts_mb: u64,
+}
+
+/// How machines of a private network find this server.
+pub struct RunnersConfig {
+    pub discovery: bs.tailnet.Listening,
+    /// The program of Tailscale.
+    pub tailscale: str,
+}
+
 @derive(Copy)
 pub struct LargeFilesConfig {
     pub keep_free_mb: u64,
@@ -175,6 +198,7 @@ pub struct LogConfig {
 priv fn read_config(mut r: Reader) -> Config {
     let public_url = take(mut r, "public_url", read_public_url) ?? .None
     let oidc = read_oidc(mut r, public_url is .Some(_))
+    let public_url_is_missing = public_url is .None && !r.mistakes.any({ m => m.starts_with("public_url") })
     let config = Config {
         data: take(mut r, "data", read_path) ?? "",
         public_url,
@@ -204,6 +228,15 @@ priv fn read_config(mut r: Reader) -> Config {
         },
         allowed_hosts: take(mut r, "webhooks.allowed_hosts", read_hosts) ?? Hosts {},
         cache: CacheConfig { memory_mb: take(mut r, "cache.memory_mb", { text => read_number(text, 0, 65_536) }) ?? 0 },
+        actions: ActionsConfig {
+            artifact_days: take(mut r, "actions.artifact_days", { text => read_number(text, 1, 3650) }) ?? 90,
+            log_days: take(mut r, "actions.log_days", { text => read_number(text, 1, 3650) }) ?? 365,
+            artifacts_mb: take(mut r, "actions.artifacts_mb", { text => read_number(text, 0, 104_857_600) }) ?? 0,
+        },
+        runners: RunnersConfig {
+            discovery: take(mut r, "runners.discovery", read_discovery) ?? .Off,
+            tailscale: take(mut r, "runners.tailscale", read_program) ?? "",
+        },
         large_files: LargeFilesConfig {
             keep_free_mb: take(mut r, "large_files.keep_free_mb", { text => read_number(text, 0, 1_000_000_000) }) ?? 0,
             uploads: take(mut r, "large_files.uploads", { text => read_number(text, 1, 1024) }) ?? 1,
@@ -224,6 +257,9 @@ priv fn read_config(mut r: Reader) -> Config {
             level: take(mut r, "log.level", read_level) ?? .Info,
             format: take(mut r, "log.format", read_format) ?? .Text,
         },
+    }
+    if !(config.runners.discovery is .Off) && public_url_is_missing {
+        r.mistakes.push("public_url must be set too. With runners.discovery, machines are told that address.")
     }
     // People see these as they are used, not as they were typed.
     settle(mut r, "data", config.data)

@@ -1,0 +1,101 @@
+/// Environment variables: what may be set, which one wins, and the files that a step writes to set them.
+namespace bs.runner
+
+/// The most that one of these files may hold.
+pub const MOST_FILE: u64 = 1_048_576
+/// The most values in one of them.
+priv const MOST_VALUES: u64 = 10_000
+
+/// Variables in the order in which they were set. A later one with the same name takes the place of the earlier one.
+@derive(Eq, Show)
+pub struct Variables { pub all: Vec<(str, str)> = [] }
+
+pub fn Variables.new() -> Variables { Variables {} }
+
+pub fn Variables.set(mut v: Variables, name: str, value: str) {
+    for i in 0..v.all.len() {
+        if v.all[i].0 == name {
+            v.all[i].1 = value.clone()
+            return
+        }
+    }
+    v.all.push((name.clone(), value.clone()))
+}
+
+/// Puts all of `more` over these.
+pub fn Variables.over(mut v: Variables, more: Variables) { for pair in more.all { v.set(pair.0, pair.1) } }
+
+/// Whether the system can have a variable with this name and this value.
+pub fn is_variable(name: str, value: str) -> bool {
+    if name == "" || value.contains("\u{0}") { return false }
+    for i in 0..name.len() { if name.byte(i) == '=' || name.byte(i) == 0 { return false } }
+    true
+}
+
+/// Whether the name is one of ours, which no workflow and no step may change.
+pub fn is_ours(name: str) -> bool {
+    let upper = std.text.ascii_upper_str(name)
+    for prefix in ["GITHUB_", "GITEA_", "FORGEJO_", "RUNNER_", "ACTIONS_"] { if upper.starts_with(prefix) { return true } }
+    false
+}
+
+/// Why a step may not set this variable for the steps after it, or nothing. These would change what programs do
+/// that the workflow never meant to change.
+pub fn refused_variable(name: str) -> Option<str> {
+    if is_ours(name) { return .Some("$name belongs to the runner") }
+    let upper = std.text.ascii_upper_str(name)
+    if upper == "NODE_OPTIONS" || upper.starts_with("LD_") { return .Some("$name changes programs that know nothing of it") }
+    .None
+}
+
+/// Reads one of the files for variables, outputs and state: `name=value`, or `name<<END` with lines up to `END`.
+/// Answers why it cannot be read, in a sentence, if so.
+pub fn read_values(text: str) -> Vec<(str, str)> fails { Mistaken } {
+    let out: Vec<(str, str)> = []
+    let lines = text.replace("\r\n", "\n").split("\n")
+    let at: u64 = 0
+    while at < lines.len() {
+        let line = lines[at].clone()
+        at += 1
+        if line.trim() == "" { continue }
+        if out.len() >= MOST_VALUES { fail Mistaken { what: "It has more than $MOST_VALUES values." } }
+        let equals = line.find("=") ?? line.len()
+        let begins = line.find("<<") ?? line.len()
+        if equals < begins {
+            // slice: around an equals sign that was found.
+            let name = line[0..equals].clone()
+            if name.trim() == "" { fail Mistaken { what: "Line $at has no name before its equals sign." } }
+            out.push((name, line[equals + 1..line.len()].clone()))
+            continue
+        }
+        if begins == line.len() { fail Mistaken { what: "Line $at is neither name=value nor name<<END." } }
+        // slice: around the two characters that were found.
+        let name = line[0..begins].clone()
+        // slice: behind them.
+        let end = line[begins + 2..line.len()].clone()
+        if name.trim() == "" || end == "" { fail Mistaken { what: "Line $at needs a name before << and a word after it." } }
+        let from = at
+        while at < lines.len() && lines[at] != end { at += 1 }
+        if at >= lines.len() { fail Mistaken { what: "The value that begins in line $from has no end: no line is only its last word." } }
+        out.push((name, std.text.join([lines[i].clone() for i in from..at], "\n")))
+        at += 1
+    }
+    out
+}
+
+/// What somebody wrote and cannot be used. The sentence is for them.
+@derive(Eq, Show)
+pub struct Mistaken { pub what: str }
+
+/// The directories in the file for `PATH`. The one that was added last is looked at first.
+pub fn read_paths(text: str) -> Vec<str> {
+    let found: Vec<str> = []
+    for line in text.replace("\r\n", "\n").split("\n") {
+        let dir = line.trim()
+        if dir != "" && !dir.contains("\u{0}") && !dir.contains(":") && found.len() < MOST_VALUES { found.push(dir.clone()) }
+    }
+    [found[found.len() - 1 - i].clone() for i in 0..found.len()]
+}
+
+/// The variable that an action finds an input in.
+pub fn input_variable(name: str) -> str { "INPUT_${std.text.ascii_upper_str(name.replace(" ", "_"))}" }

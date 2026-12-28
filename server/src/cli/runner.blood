@@ -1,109 +1,390 @@
-/// `blood-source admin runner`: the machines that do the jobs of Actions, from the machine of the server.
+/// `blood-source runner`: making this machine a runner, looking whether it is kept safe, and taking it back. The work is in
+/// `bs.runner.setup`.
 namespace bs.cli
 
 @derive(cli.Command)
-pub enum AdminRunnerArguments {
-    @cli.Command(help: "List runners, and the machines that ask to become one")
-    List(Output),
-    @cli.Command(help: r#"Let a machine that waits do jobs
+pub enum RunnerArguments {
+    @cli.Command(help: r#"Make this machine a runner, safely
 
-Check its address and name first: whoever reaches the server can ask. It sees the
-secrets of the jobs that it does."#)
-    Approve(AdminApproveArguments),
-    @cli.Command(help: "Refuse a machine that waits")
-    Refuse(AdminRunnerNumber),
-    @cli.Command(help: r#"Remove a runner
+Needs root. It first shows what it will do, and asks. Jobs get an account, a disk, limits and firewall rules
+of their own, so that they do not reach what else is on this machine. Run it again to repair or upgrade it,
+or to change an option other than --disk. What fails half way is taken back."#)
+    Setup(RunnerSetup),
+    @cli.Command(help: r#"Test whether jobs are kept away from this machine, and report what is open
 
-Its secret does not work any more, and the jobs that it does are lost."#)
-    Remove(AdminRunnerNumber),
-    @cli.Command(help: r#"Create a code with which a machine becomes a runner at once
+Needs root. The service does the same at every start, and takes no jobs if anything is open."#)
+    Check {
+        @cli.Command(help: "Answer in JSON")
+        json: bool,
+        @cli.Command(value_name: "NAME", hidden: true, help: "Another installation, for tests")
+        as_name: Option<str>,
+        @cli.Command(hidden: true, help: "The service itself asks")
+        inside: bool,
+    },
+    @cli.Command(help: r#"Remove the runner from this machine
 
-It works for one machine and for one hour. Standard output gets the code and
-nothing else."#)
-    Code(AdminCodeArguments),
+Needs root. It asks first, ends the jobs that run, tells the server, and removes everything that setup made."#)
+    Remove {
+        @cli.Command(help: "Do not ask")
+        yes: bool,
+        @cli.Command(value_name: "NAME", hidden: true, help: "Another installation, for tests")
+        as_name: Option<str>,
+    },
+    @cli.Command(help: r#"Ask the server for jobs, and do them
+
+It goes on until SIGTERM. Jobs that run then go on, and the next start finds them."#)
+    Run {},
+    @cli.Command(hidden: true, help: "Do one job. \"runner run\" starts this, and nobody types it")
+    Job {
+        @cli.Command(positional: true, value_name: "DIRECTORY", help: "The directory of the job")
+        directory: str,
+    },
+    @cli.Command(hidden: true, help: "Answer for the caches of one job. \"runner job\" starts this, and nobody types it")
+    Cache {
+        @cli.Command(positional: true, value_name: "DIRECTORY", help: "The directory of the job")
+        directory: str,
+    },
+    @cli.Command(hidden: true, help: "Load the rules of the firewall. The service starts this, and nobody types it")
+    Fence {
+        @cli.Command(value_name: "NAME", hidden: true, help: "Another installation, for tests")
+        as_name: Option<str>,
+    },
+    @cli.Command(hidden: true, help: "Try to break out of this container. \"runner check\" starts this, and nobody types it")
+    Probe {
+        @cli.Command(positional: true, value_name: "TASK", help: "What to try")
+        task: str,
+    },
 }
 
 @derive(cli.Command)
-pub struct AdminApproveArguments {
-    @cli.Command(positional: true, value_name: "NUMBER", help: "Its number in the list")
-    pub number: i64,
-    @cli.Command(value_name: "WHOSE", help: "Only for the jobs of this account, or of this OWNER/NAME [default: all of the server]")
-    pub r#for: Option<str>,
-    pub output: Output,
+pub struct RunnerSetup {
+    @cli.Command(value_name: "URL", help: "The address of the server [default: a server found with Tailscale]")
+    pub server: Option<str>,
+    @cli.Command(value_name: "CODE", help: "A code from an administrator. Without one, an administrator has to approve this machine")
+    pub code: Option<str>,
+    @cli.Command(value_name: "FILE", help: "Read the code from FILE, or from standard input with -")
+    pub code_file: Option<str>,
+    @cli.Command(value_name: "NAME", help: "What this machine is called on the server [default: its host name]")
+    pub name: Option<str>,
+    @cli.Command(value_name: "SIZE", help: "The disk for jobs, such as 60g [default: a quarter of what is free, up to 60g]")
+    pub disk: Option<str>,
+    @cli.Command(value_name: "SIZE", help: "Memory for all jobs together, such as 8g [default: half]")
+    pub memory: Option<str>,
+    @cli.Command(value_name: "N", help: "Processors for all jobs together, such as 2 or 1.5 [default: half]")
+    pub cpus: Option<str>,
+    @cli.Command(value_name: "N", help: "How many jobs at once [default: as many as have two processors and 4g each]")
+    pub jobs: Option<u64>,
+    @cli.Command(value_name: "NETWORK", help: "Keep jobs away from this network too, such as 203.0.113.0/24. May be repeated")
+    pub refuse: Vec<str>,
+    @cli.Command(value_name: "FILE", help: "Trust the authorities in FILE for HTTPS instead of those of the system")
+    pub ca_file: Option<str>,
+    @cli.Command(help: "Do not ask")
+    pub yes: bool,
+    @cli.Command(help: "Do not wait until an administrator approves this machine")
+    pub no_wait: bool,
+    @cli.Command(value_name: "NAME", hidden: true, help: "Another installation, for tests")
+    pub as_name: Option<str>,
+    @cli.Command(value_name: "PROGRAM", hidden: true, help: "The program of Tailscale, for tests")
+    pub tailscale: Option<str>,
 }
 
-@derive(cli.Command)
-pub struct AdminRunnerNumber {
-    @cli.Command(positional: true, value_name: "NUMBER", help: "Its number in the list")
-    pub number: i64,
-    pub output: Output,
-}
+/// How long setup waits for an administrator. The machine is a runner whenever they approve it.
+priv const APPROVAL_S: u64 = 900
 
-@derive(cli.Command)
-pub struct AdminCodeArguments {
-    @cli.Command(value_name: "WHOSE", help: "Only for the jobs of this account, or of this OWNER/NAME [default: all of the server]")
-    pub r#for: Option<str>,
-    pub output: Output,
-}
-
-priv fn admin_runner(globals: Globals, a: AdminRunnerArguments) -> Exit needs { Machine } fails { Problem } {
+priv fn runner(globals: Globals, a: RunnerArguments) -> Exit needs { Machine } fails { Problem } {
     match a {
-        .List(output) => admin_runners(globals, output)?,
-        .Approve(r) => admin_one(globals, .ApproveRunner { id: r.number, whose: r.r#for.clone() }, r.output)?,
-        .Refuse(r) => admin_one(globals, .RefuseRunner { id: r.number }, r.output)?,
-        .Remove(r) => admin_one(globals, .RemoveRunner { id: r.number }, r.output)?,
-        .Code(c) => admin_one(globals, .RunnerCode { whose: c.r#for.clone() }, c.output)?,
+        .Setup(s) => set_up_runner(s)?,
+        .Check { json, as_name, inside } => check_runner(names_of(as_name)?, json, inside)?,
+        .Remove { yes, as_name } => remove_runner(names_of(as_name)?, yes)?,
+        .Run {} | .Job { .. } | .Cache { .. } => run_runner(globals, a)?,
+        .Fence { as_name } => {
+            let n = names_of(as_name)?
+            for note in bs.runner.setup.raise(n) catch { t => fail trouble_told(t) } { warn(note) }
+            .Fine
+        },
+        .Probe { task } => {
+            let t = std.json.decode<bs.runner.setup.Task>(task) catch { std.json.Bad { .. } => fail Problem { what: "This is no task for a test.", next: "Use \"runner check\".", exit: .Misused } }
+            std.sys.Stdio.write_out(std.bytes.of_str(std.json.encode(bs.runner.setup.probe(t))).view_of()) catch { std.sys.IoError { .. } => return .Failed }
+            .Fine
+        },
     }
 }
 
-priv fn admin_runners(globals: Globals, output: Output) -> Exit needs { Machine } fails { Problem } {
-    let config = configure(globals, [])?.config
-    let all = AdminRunners { runners: [] }
-    let page: u64 = 1
-    loop {
-        let found = ask_or_do(config, .ListRunners { page })?
-        if found is .Runners { runners, total } {
-            for r in runners { all.runners.push(r.clone()) }
-            if runners.is_empty() || all.runners.len().to_i64() >= total { break }
-        } else { fail no_sense() }
-        page += 1
+priv fn names_of(name: Option<str>) -> bs.runner.setup.Names fails { Problem } {
+    bs.runner.setup.Names.new(name ?? bs.runner.setup.USUAL_NAME) ?? fail Problem { what: "An installation cannot be called that.", next: "Use small letters, digits and -.", exit: .Misused }
+}
+
+priv fn trouble_told(t: bs.runner.setup.Trouble) -> Problem {
+    Problem { what: sentence(t.what), details: [safe(d) for d in t.details], next: if t.next == "" { "docs/RUNNERS.md explains how a runner is set up." } else { t.next.clone() } }
+}
+
+/// Some of these end with what a program said, which may have a full stop of its own.
+priv fn sentence(text: str) -> str {
+    let out = safe(text.trim())
+    while out.ends_with(".") { out = out[0..out.len() - 1].clone() }
+    "$out."
+}
+
+/// How somebody starts this program again: sudo looks neither into the directory of a person nor into this one.
+priv fn own_path() -> str needs { Machine } {
+    let path = std.sys.Fs.read_link("/proc/self/exe") ?? ""
+    let is_found = ["/usr/bin/blood-source", "/usr/local/bin/blood-source"].any({ p => p == path })
+    if is_found || path == "" || path.contains(" ") { "blood-source" } else { safe(path) }
+}
+
+priv fn require_root(command: str) needs { Machine } fails { Problem } {
+    if !bs.runner.setup.is_root() { fail Problem { what: "Only root can do this.", next: "Run: sudo ${own_path()} runner $command", exit: .NotAllowed } }
+}
+
+/// Asks a person. Without one there has to be `--yes`.
+priv fn is_agreed(question: str) -> bool needs { Machine } fails { Problem } {
+    let word = said_to("$question [y/N] ", "Add --yes to do it without a question.")?
+    word == "y" || word == "yes"
+}
+
+/// What a person answers, in small letters.
+priv fn said_to(question: str, otherwise: str) -> str needs { Machine } fails { Problem } {
+    if !std.sys.Stdio.is_tty(0) { fail Problem { what: "Nobody is here to answer.", next: otherwise.clone(), exit: .Misused } }
+    let _ = try std.sys.Stdio.write_err_bytes(std.bytes.of_str(question).view_of())
+    let said = std.bytes.Bytes.new()
+    let _ = try std.sys.Stdio.read_in(mut said)
+    std.text.ascii_lower_str((said.to_str() ?? "").trim())
+}
+
+priv fn set_up_runner(a: RunnerSetup) -> Exit needs { Machine } fails { Problem } {
+    let n = names_of(a.as_name)?
+    require_root("setup")?
+    let strangers = bs.runner.setup.strangers(n)
+    if !strangers.is_empty() {
+        fail Problem { what: "Something with the name ${n.name} is here already, and setup did not make it.", details: strangers, next: "Look what it is, and remove it if nobody needs it. Then run this again." }
     }
-    answer(all, output)?
+    let (missing, packages) = bs.runner.setup.missing()
+    if !missing.is_empty() {
+        let next = if packages.is_empty() { "Correct this, then run it again. Nothing was changed." } else { "Nothing was changed. This installs what is missing:\n  ${bs.runner.setup.install_line(bs.runner.setup.family(), packages)}" }
+        fail Problem { what: "This machine cannot be a runner yet.", details: missing, next }
+    }
+
+    let old = bs.runner.setup.read_mark(n)
+    let is_known = if old is .Some(o) { o.server != "" } else { false }
+    let found: Option<bs.tailnet.Offer> = if a.server is .None && !is_known { .Some(found_server(a)?) } else { .None }
+    let address: Option<str> = if found is .Some(o) { .Some(o.which.url.clone()) } else { a.server.clone() }
+    let (w, is_new) = wanted_of(a, address, n, old)?
+    let code = code_of(a)?
+    let ca: Option<str> = if a.ca_file is .Some(path) { .Some(path.clone()) } else if w.has_ca { .Some(n.ca()) } else { .None }
+    let server = bs.runner.setup.Server.new(w.server, ca) ?? fail Problem { what: "${bs.system.quoted(w.server)} is no address of a server.", next: "Write it like https://git.example.com.", exit: .Misused }
+    w.server = server.site.text()
+    if found is .Some(o) { server.via = o.address.clone() }
+    bs.runner.setup.greet(server) catch { t => fail trouble_told(t) }
+
+    std.sys.Stdio.eprintln(plan_words(n, w, is_new, server.site.is_plain && !is_this_machine(server.site.host)))
+    if !a.yes && !is_agreed("Do this?")? {
+        std.sys.Stdio.eprintln("Nothing was changed.")
+        return .Failed
+    }
+
+    let done = try make_runner(n, mut w, server, a.ca_file, code)
+    if done is .Err(t) {
+        if !is_new { fail Problem { what: sentence(t.what), details: t.details.clone(), next: "${t.next}\nWhat was there is not removed. Run this again, or: sudo ${n.program()} runner remove".trim().clone() } }
+        std.sys.Stdio.eprintln("That did not work. Taking everything back:")
+        let _ = try bs.runner.setup.leave(n, server)
+        let back = try bs.runner.setup.unbuild(n)
+        let details = [safe(d) for d in t.details]
+        let next = t.next.clone()
+        if back is .Err(b) {
+            details.push("Not everything could be taken back: ${safe(b.what)}.")
+            next = "Remove the rest: sudo ${own_path()} runner remove"
+        } else if next == "" { next = "Everything was taken back. docs/RUNNERS.md explains what a runner needs." }
+        fail Problem { what: sentence(t.what), details, next }
+    }
+    let joined = done.ok() ?? bs.runner.setup.Joined { uuid: "", state: "" }
+    if joined.state == "approved" {
+        std.sys.Stdio.eprintln("This machine is a runner of ${w.server} now. Look at it: systemctl status ${n.unit()}")
+        return .Fine
+    }
+    std.sys.Stdio.eprintln("This runner is set up, and waits for approval by an administrator of ${w.server}. On the server, run:\n  blood-source admin runner list\n  blood-source admin runner approve NUMBER\nLook for \"${safe(w.title)}\" with the ID ${safe(joined.uuid)}.")
+    if a.no_wait { return .Waiting }
+    std.sys.Stdio.eprintln("Waiting for that. You may stop this with Ctrl+C: nothing else is left to do here.")
+    for _ in 0..APPROVAL_S / 3 {
+        std.sys.Clock.sleep(std.time.seconds(3))
+        if (try bs.runner.setup.state(n, server)) is .Ok(s) && s == "approved" {
+            std.sys.Stdio.eprintln("Approved. This machine takes jobs now.")
+            return .Fine
+        }
+    }
+    std.sys.Stdio.eprintln("Nobody approved it yet. It takes jobs as soon as somebody does.")
+    .Waiting
+}
+
+/// Looks for servers in the private network, and lets a person choose. What they say about themselves is a claim, so nothing is
+/// trusted because it was found, also not with `--yes`.
+priv fn found_server(a: RunnerSetup) -> bs.tailnet.Offer needs { Machine } fails { Problem } {
+    std.sys.Stdio.eprintln("Looking for a Blood Source in the network of Tailscale")
+    let all = provide { bs.tailnet.Tailscale.Named(a.tailscale ?? "tailscale") } { bs.tailnet.find_servers() }
+    if all.is_empty() {
+        fail Problem {
+            what: "No server was given, and no Blood Source server answered on a Tailscale network.", exit: .Misused,
+            next: "Name it with --server https://git.example.com. A server is only found if its setting runners.discovery is on.",
+        }
+    }
+    let lines: Vec<str> = []
+    for i in 0..all.len() {
+        let o = all[i].clone()
+        let owner = if o.owner == "" { "" } else { " of ${o.owner}" }
+        lines.push("${i + 1}. ${safe(o.which.url)}, which calls itself \"${safe(o.which.name)}\", on the machine ${safe(o.machine)}${safe(owner)} (${o.address})")
+    }
+    if a.yes || !std.sys.Stdio.is_tty(0) {
+        fail Problem { what: "It is not said which server this is for. These answered in the network of Tailscale:", details: lines, next: "Name the right one with --server.", exit: .Misused }
+    }
+    std.sys.Stdio.eprintln("Found in the network of Tailscale:\n  ${std.text.join(lines, "\n  ")}\nIts administrators decide what runs on this machine, inside of containers.")
+    if all.len() == 1 {
+        if is_agreed("Is this your server?")? { return all[0].clone() }
+    } else {
+        let chosen = (try std.num.parse_i64(said_to("Which one is yours? Its number, or nothing: ", "Name it with --server.")?)).ok() ?? 0
+        if chosen >= 1 && chosen <= all.len().to_i64() { return all[(chosen - 1).to_u64()].clone() }
+    }
+    fail Problem { what: "Nothing was changed.", next: "Name your server with --server https://git.example.com.", exit: .Misused }
+}
+
+/// Everything after the question. Joining comes after the self-test, so that a machine which is not safe never gets a place.
+priv fn make_runner(n: bs.runner.setup.Names, mut w: bs.runner.setup.Wanted, server: bs.runner.setup.Server, ca_file: Option<str>, code: Option<str>) -> bs.runner.setup.Joined
+    needs { Machine } fails { bs.runner.setup.Trouble } {
+    let was_known = w.uuid != ""
+    // Read here: for the program that copies it, this link would lead to itself.
+    let exe = std.sys.Fs.read_link("/proc/self/exe") ?? ""
+    if exe == "" || !(std.sys.Fs.exists(exe) ?? false) { fail bs.runner.setup.Trouble { what: "The file of this program cannot be found", next: "It may just have been replaced. Run this again." } }
+    bs.runner.setup.build(n, mut w, exe, ca_file)?
+    if !was_known {
+        std.sys.Stdio.eprintln("  Trying to break out, from inside of containers. This takes a minute")
+        bs.runner.setup.try_out(n)?
+        bs.runner.setup.Progress.reached("setup checks")
+        std.sys.Stdio.eprintln("  Joining ${w.server}")
+        let joined = bs.runner.setup.join(n, server, w.title, code)?
+        w.uuid = joined.uuid.clone()
+    }
+    bs.runner.setup.finish(n, mut w)?
+    if !was_known { bs.runner.setup.Progress.reached("setup join") }
+    std.sys.Stdio.eprintln("  Starting the service, which tests itself first")
+    bs.runner.setup.start(n)?
+    bs.runner.setup.Progress.reached("setup start")
+    // Known already, or not any more: an administrator may have removed it.
+    let state = bs.runner.setup.state(n, server)?
+    if state == "" {
+        let joined = bs.runner.setup.join(n, server, w.title, code)?
+        w.uuid = joined.uuid.clone()
+        bs.runner.setup.finish(n, mut w)?
+        return joined
+    }
+    bs.runner.setup.Joined { uuid: w.uuid.clone(), state }
+}
+
+/// What the options, the last setup and this machine say together, and whether there was none that came to its end.
+priv fn wanted_of(a: RunnerSetup, server: Option<str>, n: bs.runner.setup.Names, old: Option<bs.runner.setup.Wanted>) -> (bs.runner.setup.Wanted, bool) needs { Machine } fails { Problem } {
+    let room = bs.runner.setup.room()
+    let is_new = if old is .Some(o) { !o.is_done } else { true }
+    let has_disk = std.sys.Fs.exists(n.disk()) ?? false
+    let w = if old is .Some(o) && o.memory > 0 { o.clone() } else { bs.runner.setup.usual(room) }
+    let bad: Vec<str> = []
+    if a.memory is .Some(t) { if bs.runner.setup.read_bytes(t) is .Some(v) { w.memory = v / 1_048_576 * 1_048_576 } else { bad.push("--memory has to be a size such as 8g.") } }
+    if a.cpus is .Some(t) { if bs.runner.setup.read_parts(t) is .Some(v) { w.processors = v } else { bad.push("--cpus has to be a number such as 2 or 1.5.") } }
+    if a.disk is .Some(t) {
+        if bs.runner.setup.read_bytes(t) is .Some(v) {
+            let whole = v / 1_048_576 * 1_048_576
+            if has_disk && whole != w.disk { bad.push("The disk for jobs has ${bs.runner.setup.size_text(w.disk)}, and setup cannot change that. To make it again, first run: sudo ${n.program()} runner remove") }
+            w.disk = whole
+        } else { bad.push("--disk has to be a size such as 60g.") }
+    }
+    if a.jobs is .Some(v) { w.jobs = v } else if a.memory is .Some(_) || a.cpus is .Some(_) { w.jobs = bs.runner.setup.usual_jobs(w.memory, w.processors) }
+    if !a.refuse.is_empty() { w.refuse = a.refuse.clone() }
+    if a.ca_file is .Some(_) { w.has_ca = true }
+    if a.name is .Some(t) { w.title = t.trim().clone() }
+    if w.title == "" { w.title = (std.sys.Fs.read_text("/proc/sys/kernel/hostname") ?? "runner").trim().clone() }
+    if w.title.len() > 100 || bs.system.without_hazards(w.title) != w.title || has_control(w.title) { bad.push("--name has to be at most 100 plain characters.") }
+    for m in bs.runner.setup.mistakes(w, room, !has_disk) { bad.push(m.clone()) }
+    if !bad.is_empty() { fail Problem { what: "Some of this does not fit.", details: bad, next: "Nothing was changed. \"blood-source runner setup --help\" explains the options.", exit: .Misused } }
+
+    if server is .Some(address) {
+        let site = read_site(address) ?? fail Problem { what: "${bs.system.quoted(address)} is no address of a server.", next: "Write it like https://git.example.com.", exit: .Misused }
+        // The new one would see the secret with which the old one knows this machine.
+        if w.uuid != "" && w.server != site.text() { fail Problem { what: "This machine is a runner of ${w.server}.", next: "To change the server: sudo ${n.program()} runner remove, then set it up again.", exit: .Misused } }
+        w.server = site.text()
+    }
+    if w.server == "" { fail Problem { what: "It is not said which server this is for.", next: "Name it with --server https://git.example.com.", exit: .Misused } }
+    (w, is_new)
+}
+
+priv fn has_control(text: str) -> bool {
+    for i in 0..text.len() { if text.byte(i) < 32 || text.byte(i) == 127 { return true } }
+    false
+}
+
+priv fn code_of(a: RunnerSetup) -> Option<str> needs { Machine } fails { Problem } {
+    if a.code is .Some(_) && a.code_file is .Some(_) { fail Problem { what: "--code and --code-file cannot go together.", next: "Choose one of them.", exit: .Misused } }
+    let text: str = if a.code is .Some(c) { c.clone() } else if a.code_file is .Some(path) {
+        if path == "-" {
+            if !a.yes { fail Problem { what: "With the code on standard input, nobody can answer the question.", next: "Add --yes.", exit: .Misused } }
+            let bytes = std.sys.Stdio.read_all_bytes(MOST_SMALL) catch { _ => fail Problem { what: "The code could not be read from standard input.", next: "Write one line to it.", exit: .Misused } }
+            small_text(bytes.view_of(), "code")?
+        } else { read_small(path, "code")? }
+    } else { return .None }
+    let code = text.trim().clone()
+    if !code.starts_with("bs_code_") || code.len() > 200 { fail Problem { what: "This is not a code for a runner. Those begin with bs_code_.", next: "An administrator makes one on the server: blood-source admin runner code", exit: .Misused } }
+    .Some(code)
+}
+
+priv fn plan_words(n: bs.runner.setup.Names, w: bs.runner.setup.Wanted, is_new: bool, is_open: bool) -> str {
+    let out = if is_new { "This makes this machine a runner of ${w.server}, called \"${w.title}\". It will:" } else { "This machine is a runner of ${w.server} already. This repairs and upgrades it. Jobs go on. It will:" }
+    for line in [
+        "keep the account ${n.name}, without a password, a shell or other groups, with 65,536 subordinate ids",
+        "keep a disk for jobs in ${n.disk()}: at most ${bs.runner.setup.size_text(w.disk)}, which takes up room only as it is used, and a small one beside it for logs that the server does not have yet",
+        "give all jobs together ${bs.runner.setup.size_text(w.memory)} of memory and ${bs.runner.setup.parts_text(w.processors)} processors, and run ${w.jobs} at once",
+        "keep the table \"${n.table()}\" in nftables: jobs reach the internet, name servers and ${w.server}, but not this machine or private networks",
+        "keep settings and a secret in ${n.etc()}, and a copy of this program in ${n.program()}",
+        "start the service ${n.unit()}, now and with the machine",
+    ] { out.push("\n  - $line") }
+    if is_open { out.push("\n\nThe address begins with http://. Everybody on the way can read and change jobs and their secrets. Use https:// if the server has it.") }
+    out.push("\n\"sudo ${n.program()} runner remove\" takes all of it back.")
+    out
+}
+
+impl Answer for bs.runner.setup.Found { fn words(a: Self) -> str { bs.runner.setup.Found.words(a) } }
+
+priv fn check_runner(n: bs.runner.setup.Names, json: bool, inside: bool) -> Exit needs { Machine } fails { Problem } {
+    if inside {
+        let f = bs.runner.setup.examine(n)
+        bs.runner.setup.keep_found(n, f)
+        answer(f, Output { json })?
+        if !f.good { return .Found }
+        // Setup only wanted to know this. The server does not know the machine yet.
+        let is_known = if bs.runner.setup.read_mark(n) is .Some(w) { w.is_done } else { false }
+        return if is_known { .Fine } else { .Waiting }
+    }
+    require_root("check")?
+    let f = bs.runner.setup.check_now(n) catch { t => fail trouble_told(t) }
+    answer(f, Output { json })?
+    if f.good { .Fine } else { .Found }
+}
+
+priv fn remove_runner(n: bs.runner.setup.Names, yes: bool) -> Exit needs { Machine } fails { Problem } {
+    require_root("remove")?
+    let strangers = bs.runner.setup.strangers(n)
+    if !strangers.is_empty() { fail Problem { what: "Something with the name ${n.name} is here, but setup did not make it.", details: strangers, next: "Nothing was changed. Look what it is." } }
+    let mark = bs.runner.setup.read_mark(n)
+    if mark is .None && !(std.sys.Fs.exists(n.etc()) ?? false) {
+        std.sys.Stdio.eprintln("This machine is no runner. There is nothing to remove.")
+        return .Fine
+    }
+    let w = mark ?? bs.runner.setup.Wanted {}
+    let jobs = bs.runner.setup.job_count(n)
+    let busy = if jobs == 0 { "" } else { " Jobs still run (${jobs} processes), and end now." }
+    std.sys.Stdio.eprintln("This removes the runner ${n.name}: its service, account, firewall rules, and its disks with images, workspaces, caches and logs.$busy")
+    if !yes && !is_agreed("Remove it?")? {
+        std.sys.Stdio.eprintln("Nothing was changed.")
+        return .Failed
+    }
+    let ca: Option<str> = if w.has_ca { .Some(n.ca()) } else { .None }
+    let gone: Result<(), bs.runner.setup.Trouble> = if w.uuid != "" && bs.runner.setup.Server.new(w.server, ca) is .Some(s) { try bs.runner.setup.leave(n, s) } else { Result.Ok(()) }
+    let left = bs.runner.setup.unbuild(n) catch { t => fail Problem { what: sentence(t.what), next: "${t.next}\nThen run this again. It goes on where it stopped.".trim().clone() } }
+    if gone is .Err(t) { warn("The server was not told: ${safe(t.what)}. On the server, \"blood-source admin runner list\" shows the number of \"${safe(w.title)}\", ID ${safe(w.uuid)}. Then run: blood-source admin runner remove NUMBER") }
+    std.sys.Stdio.eprintln(if left.is_empty() { "Nothing of the runner is left on this machine." } else { "Everything that setup made is removed. These stay, because somebody else put files there: ${std.text.join(left, ", ")}" })
     .Fine
-}
-
-@derive(std.Json)
-priv struct AdminRunners { runners: Vec<bs.admin.Runner> }
-
-/// What a machine says about itself was written by whoever runs it.
-impl Answer for AdminRunners {
-    fn words(a: Self) -> str {
-        if a.runners.is_empty() { return "There are no runners. Make a code for the first one with \"blood-source admin runner code\"." }
-        let rows: Vec<Vec<str>> = [["NUMBER", "NAME", "STATE", "FOR", "MACHINE", "ADDRESS", "LABELS"]]
-        for r in a.runners {
-            let state = if r.state != "approved" { r.state.clone() } else if r.is_paused { "paused" } else if r.is_online { "online" } else { "offline" }
-            let address = if r.tailnet_name == "" { r.address.clone() } else { "${r.address} (${r.tailnet_name})" }
-            let machine = "${r.system} ${r.processor}".trim().clone()
-            rows.push(["${r.id}", r.name.clone(), state, r.whose.clone() ?? "the server", or_dash(machine), or_dash(address), or_dash(std.text.join(r.labels, ", "))])
-        }
-        safe(columns(rows))
-    }
-}
-
-priv fn or_dash(text: str) -> str { if text == "" { "-" } else { text.clone() } }
-
-impl Answer for bs.admin.Runner {
-    fn words(a: Self) -> str {
-        let how: str = match a.state {
-            "approved" => "does jobs of ${a.whose ?? "the whole server"} now",
-            "refused" => "was refused",
-            "removed" => "is no runner any more",
-            _ => "waits",
-        }
-        safe("${a.name} (number ${a.id}) $how.")
-    }
-}
-
-impl Answer for bs.admin.RunnerCode {
-    fn words(a: Self) -> str { a.code.clone() }
 }

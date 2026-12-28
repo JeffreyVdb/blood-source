@@ -149,6 +149,8 @@ Much is deleted 30 days after nobody needed it any more, so that people can have
 | Wrong passwords, and runners that nobody approved | 1 day |
 | What a crash left in a repository: temporary files, lock files | 2 days |
 | Notes about steps that ended the server | 7 days |
+| Logs of jobs, and artifacts whose time is over | As long as [the settings](CONFIGURATION.md#settings) say, and the clock has to have been right for the last 30 days, or 7 for artifacts |
+| Artifacts that were never complete | 1 day |
 
 **What only ends goes by the clock as it is:** a session or an invitation is not valid after its time, whatever the clock did. Caches are not covered, because they can be made again, and neither is `backup --keep`, which counts and does not look at dates.
 

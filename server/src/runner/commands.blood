@@ -1,0 +1,112 @@
+/// Commands in the output of a step, such as `::error file=a.c,line=3::It broke`, as GitHub documents them.
+namespace bs.runner
+
+@derive(Copy, Eq, Show)
+pub enum Level { Notice, Warning, Failure }
+
+/// What a step wants people to see at the top of a run, and beside the code.
+@derive(Eq, Show)
+pub struct Annotation {
+    pub level: Level,
+    pub title: str = "",
+    pub message: str,
+    pub path: str = "",
+    pub line: Option<u64> = .None,
+}
+
+/// What a line of output asks for.
+@derive(Eq, Show)
+pub enum Asked {
+    /// It is text and nothing else.
+    Nothing,
+    Group { title: str },
+    EndGroup,
+    Annotate(Annotation),
+    Debug { text: str },
+    Mask { value: str },
+    /// Nothing is a command any more, until this word comes as one.
+    Stop { until: str },
+    /// One that did something once and does nothing now. A step that uses it waits for something in vain, so
+    /// it hears about it.
+    Refused { name: str },
+    /// Known, and of no use here.
+    Ignored,
+}
+
+/// Reads commands, and remembers whether they are stopped.
+pub struct Reader { priv until: Option<str> = .None }
+
+pub fn Reader.new() -> Reader { Reader {} }
+
+/// What `line` asks for.
+pub fn Reader.read(mut r: Reader, line: str) -> Asked {
+    let text = line.trim()
+    if !text.starts_with("::") { return .Nothing }
+    if r.until is .Some(word) {
+        if text == "::$word::" {
+            r.until = .None
+            return .Ignored
+        }
+        return .Nothing
+    }
+    let end = text.find_from("::", 2) ?? return .Nothing
+    // slice: between two places where `::` was found.
+    let head = text[2..end].clone()
+    // slice: behind the second one.
+    let message = unescaped(text[end + 2..text.len()].clone(), false)
+    let blank = head.find(" ") ?? head.len()
+    // slice: at a blank, or at the end.
+    let name = std.text.ascii_lower_str(head[0..blank].clone())
+    let given = properties(head[blank..head.len()].clone())
+    match name {
+        "group" => .Group { title: message },
+        "endgroup" => .EndGroup,
+        "debug" => .Debug { text: message },
+        "add-mask" => .Mask { value: message },
+        "notice" => .Annotate(annotation(.Notice, message, given)),
+        "warning" => .Annotate(annotation(.Warning, message, given)),
+        "error" => .Annotate(annotation(.Failure, message, given)),
+        "stop-commands" => {
+            // A short or usual word would come by accident, and then somebody else's text is a command again.
+            if message.trim() == "" { return .Ignored }
+            r.until = .Some(message.trim().clone())
+            .Ignored
+        },
+        "set-output" | "save-state" | "set-env" | "add-path" => .Refused { name },
+        "echo" | "add-matcher" | "remove-matcher" => .Ignored,
+        _ => .Nothing,
+    }
+}
+
+priv fn annotation(level: Level, message: str, given: Vec<(str, str)>) -> Annotation {
+    let out = Annotation { level, message: message.clone() }
+    for (name, value) in given {
+        match name {
+            "title" => { out.title = value.clone() },
+            "file" => { out.path = value.clone() },
+            "line" => { out.line = (try std.num.parse_u64(value)).ok() },
+            _ => (),
+        }
+    }
+    out
+}
+
+/// `a=1,b=2`.
+priv fn properties(text: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for part in text.split(",") {
+        let equals = part.find("=") ?? continue
+        // slice: around an equals sign that was found.
+        out.push((std.text.ascii_lower_str(part[0..equals].trim().clone()), unescaped(part[equals + 1..part.len()].trim(), true)))
+    }
+    out
+}
+
+/// Undoes what the toolkit of actions does to text, so that it fits on one line. In properties two more
+/// characters have a meaning.
+priv fn unescaped(text: str, property: bool) -> str {
+    let out = text.replace("%0D", "\r").replace("%0d", "\r").replace("%0A", "\n").replace("%0a", "\n")
+    if property { out = out.replace("%3A", ":").replace("%3a", ":").replace("%2C", ",").replace("%2c", ",") }
+    // Last, or "%250A" would become a line end.
+    out.replace("%25", "%")
+}

@@ -317,16 +317,15 @@ tests/tasks/measure_repack.py --pages /tmp/git.git --packed /tmp/rust.git BEFORE
 - **The idle class had no part in this.** The disk has the I/O scheduler `none`, which does not look at it.
 - Git sees all 32 processors here, so the server allowed it four threads on the two cores, and two before.
 
-**Packing beside the repository.** The server packs in a directory of its own, [checks what came of it](BACKGROUND-WORK.md#what-is-checked-before-old-packs-go), and brings it in. On 2026-12-28, `rust` with 3.7 million objects in one pack of 1.1 GB, packed offline with `maintenance run` by the version in which a worker packed and by this one in turn. Both were held to four processors, on a machine that others used heavily (load 32):
+**Packing beside the repository.** The server packs in a directory of its own, [checks what came of it](BACKGROUND-WORK.md#what-is-checked-before-old-packs-go), and brings it in. On 2026-12-28, `rust` with 3.7 million objects in one pack of 1.1 GB, packed offline with `maintenance run` by the version in which a worker packed and by this one in turn. Both were held to four processors, on a machine that others used heavily (a load of 32 to 71):
 
 | | Worker packs | Server packs |
 |---|---|---|
-| Everything | 107 s | 96 s |
-| What is new, with nothing new to pack | 3.8 s | 4.1 s |
-| Largest Git: `multi-pack-index`, resident | 2.2 GB | 2.4 GB |
-| `pack-objects`, resident | 2.1 GB | 2.0 GB |
+| Everything | 107 and 87 s | 96 and 74 s |
+| What is new, with nothing new to pack | 3.8 and 4.7 s | 4.1 and 5.1 s |
+| Largest Git: `multi-pack-index` or `pack-objects`, resident | 2.2 GB | 2.4 GB |
 
-- Once each, so this shows that packing in the server costs nothing that stands out, and no more than that. Most of what is resident is the pack that Git reads; its own memory was 1.2 and 0.9 GB.
+- Two rounds on such a machine show that packing in the server costs nothing that stands out, and no more than that. Most of what is resident is the pack that Git reads; its own memory was at most 1.2 GB.
 - An earlier measurement on a quieter machine shows what the checks cost: as a whole 39 and 35 s without them, 49 and 56 s with them. The walk through all objects took 14 to 16 s of that with one thread, `verify` of the commit graph 1.8 s and of the index over all packs 0.7 s, and the rest are the hashes of the files. Packing what is new took 0.6 s without and 3.4 s with them. Nobody waits for any of it, and no lock is held.
 - To make the index of the new pack anew instead of believing Git's took 145 s with two threads and 1.7 GB, so the server only does that for [packs that a worker brings](BACKGROUND-WORK.md#orders-and-results). [PLAN.md](PLAN.md#decided-in-phase-4b) says what followed from that.
 

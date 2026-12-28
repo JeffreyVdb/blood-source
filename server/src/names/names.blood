@@ -90,7 +90,7 @@ priv fn reserved() -> Vec<str> {
         "brand", "captcha", "commits", "debug", "devtest", "error", "explore", "favicon.ico", "ghost",
         "healthz", "help", "index.html", "install", "invite", "issues", "licences", "licences.txt", "login", "logout", "manifest.json",
         "metrics", "milestones", "new", "notifications", "org", "pulls", "raw", "readyz", "repo", "repo-avatars",
-        "robots.txt", "search", "settings", "setup", "sitemap.xml", "ssh_info", "stars", "swagger.v1.json", "system",
+        "robots.txt", "search", "settings", "setup", "sitemap.xml", "ssh_info", "stars", "swagger.v1.json", "system", "twirp",
         "user", "users", "v2",
     ]
 }

@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# Builds the helper that the runner mounts into containers, and packs it for the server.
+#
+# It is a program without any library, so that it runs in every image. It is made for the architecture that the
+# server is compiled for: both are in server/generated/helper.inc, and the compiler takes one.
+set -euo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
+
+source=$root/server/src/runner/helper.c
+target=$root/server/generated/helper.inc
+if [ "$target" -nt "$source" ] && [ "$target" -nt "${BASH_SOURCE[0]}" ]; then exit 0; fi
+mkdir -p "$root/server/generated"
+work=$(mktemp -d "$build_dir/helper-XXXXXX")
+trap 'rm -rf "$work"' EXIT
+
+{
+    printf '/* Written by scripts/pack-helper, do not edit. */\n'
+    word='#if'
+    for machine in x86_64 aarch64; do
+        clang --target="$machine-linux-gnu" -std=c11 -Os -Wall -Wextra -Werror \
+            -ffreestanding -fno-builtin -fno-stack-protector -fno-pic -fno-asynchronous-unwind-tables \
+            -nostdlib -static -fuse-ld=lld -Wl,--build-id=none,-z,noexecstack,-s -o "$work/$machine" "$source"
+        printf '%s defined(__%s__)\nstatic const unsigned char helper_bytes[] = {\n' "$word" "$machine"
+        od -An -v -tu1 "$work/$machine" | sed 's/  */,/g; s/^,//; s/$/,/'
+        printf '};\n'
+        word='#elif'
+    done
+    printf '#else\n#error "an architecture that we do not build for"\n#endif\n'
+} > "$work/helper.inc"
+# A rename, so that a compiler that runs at the same time never reads half a file.
+mv "$work/helper.inc" "$target"

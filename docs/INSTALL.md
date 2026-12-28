@@ -140,6 +140,8 @@ Tell the server its address, or signing in does not work: `public_url = "https:/
 
 Any other proxy has to pass on the `Host` header, set `X-Forwarded-For`, allow bodies as large as your largest push, and wait at least a minute for an answer. [CONFIGURATION.md](CONFIGURATION.md#behind-a-proxy) has the details.
 
+With Actions, keep the part of an address after the `?` out of the log of the proxy, or keep that log to yourself. Jobs send and fetch artifacts at addresses with a secret there, because the actions of GitHub ask for that. Each is for one artifact and ends by itself, those for reading after 10 minutes.
+
 ## With the script
 
 ***Not yet:** this section describes what happens once there is a release. Today, use [the container](#in-a-container).*

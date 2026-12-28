@@ -39,6 +39,12 @@ priv fn running(which: sql.Query) -> Option<bs.access.Credential> needs { sql.Db
     .Some(.Job { id: j.id, repository: j.repository_id, rights: bs.access.job_rights(j.may_write, j.permissions) })
 }
 
+/// The job with this token, if it may still do anything.
+pub fn running_job(secret: str) -> Option<i64> needs { sql.Db, bs.secrets.Secrets } fails { bs.accounts.Problem } {
+    if !bs.secrets.is_secret(secret, JOB_PREFIX) { return .None }
+    if running(sql"j.token_hash = ${bs.secrets.stored(secret)}")? is .Some(.Job { id, .. }) { .Some(id) } else { .None }
+}
+
 /// The account of all jobs: it administers nothing and belongs to nobody.
 priv fn acting_for_job(move credential: bs.access.Credential) -> bs.access.Subject {
     .Known { account: bs.access.Account { id: bs.access.ACTIONS, is_admin: false, belongs_to: .None }, credential }

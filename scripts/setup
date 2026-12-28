@@ -143,6 +143,7 @@ fi
 
 (cd "$root" && blood pkg fetch)
 write_build_info
+"$root/scripts/pack-helper"
 if [ "$web" = yes ]; then build_web; fi
 
 # --- Checkers ---

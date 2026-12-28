@@ -66,6 +66,9 @@ pub fn bind(address: str) -> Listener needs { std.sys.Net } fails { StartError }
     Listener { fd, addr: actual }
 }
 
+/// Listens on a socket that is open already, such as a file of the system instead of a port. It has to be non-blocking.
+pub fn listen_on(move socket: std.os.Fd) -> Listener { Listener { fd: socket, addr: std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, 0) } }
+
 /// A connection that the poller watches.
 priv linear struct Parked {
     priv call: Call,

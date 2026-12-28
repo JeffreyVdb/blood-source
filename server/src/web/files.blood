@@ -26,7 +26,7 @@ pub struct Sent {
 }
 
 /// No scripts, no forms, an origin of its own, and in no frame.
-priv const NOTHING_RUNS: str = "default-src 'none'; sandbox; frame-ancestors 'none'"
+pub const NOTHING_RUNS: str = "default-src 'none'; sandbox; frame-ancestors 'none'"
 /// The same for a drawing, which brings its own colours along.
 pub const NOTHING_RUNS_IN_SVG: str = "default-src 'none'; style-src 'unsafe-inline'; sandbox; frame-ancestors 'none'"
 priv const PIECE_BYTES: u64 = 65_536

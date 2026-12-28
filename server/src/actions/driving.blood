@@ -1,7 +1,7 @@
 /// Takes a run as far as it can go: reads it, decides outside a transaction, and writes the decision if nothing changed meanwhile.
 namespace bs.actions
 
-pub bundle Engine = { sql.Db, std.sys.Clock, Language, Sources, Site }
+pub bundle Engine = { sql.Db, std.sys.Clock, Language, Sources, Site, bs.logs.Logs }
 
 /// How often a run can be looked at in one go. Each time something moves, so it ends long before.
 priv const MOST_PASSES: u64 = 4000

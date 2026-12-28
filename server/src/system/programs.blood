@@ -1,0 +1,52 @@
+/// Running small programs of the machine, with limits on their time and on what they print.
+namespace bs.system
+
+pub shareable extern service Programs {
+    priv fn run(words: [u8], args: u64, limit_ms: u32, mut out: [u8], mut errors: [u8], mut lens: [u64]) -> i32 = "bs_system_run"
+}
+
+/// What a program said, and how it ended.
+pub struct Said {
+    /// Its exit code, or 256 and a signal, or one of the two below.
+    pub code: i32,
+    pub out: str,
+    /// The beginning of what it wrote to standard error.
+    pub errors: str,
+}
+
+pub const TOO_LONG: i32 = 512
+pub const TOO_MUCH: i32 = 513
+
+/// Runs `words` without a shell, with nothing to read, and with an environment that has only a PATH of the system. More
+/// than `most` bytes of output, or more time than `limit_ms`, ends it. `None` if there is no such program.
+pub fn run_program(words: Vec<str>, limit_ms: u32, most: u64) -> Option<Said> needs { Programs } {
+    let all = std.bytes.Bytes.new()
+    for w in words {
+        for i in 0..w.len() { if w.byte(i) == 0 { return .None } }
+        all.push_str(w)
+        all.push_byte(0)
+    }
+    if words.is_empty() { return .None }
+    let out = std.bytes.Bytes.zeroed(std.num.max<u64>(most, 1))
+    let errors = std.bytes.Bytes.zeroed(8192)
+    let lens: [u64; 2] = [0; 2]
+    let code = Programs.run(all.view_of(), words.len(), limit_ms, mut out.slice_mut(0, out.len()), mut errors.slice_mut(0, 8192), mut lens)
+    if code < 0 { return .None }
+    .Some(Said {
+        code,
+        out: std.text.from_utf8_lossy(out.view_range(0, std.num.min(lens[0], out.len()))),
+        errors: std.text.from_utf8_lossy(errors.view_range(0, std.num.min(lens[1], 8192))),
+    })
+}
+
+/// Its reason in one line, for a message: the last one, unless one says that it is the error.
+pub fn Said.why(s: Said) -> str {
+    if s.code == TOO_LONG { return "it took too long" }
+    if s.code == TOO_MUCH { return "it printed too much" }
+    let last = ""
+    for line in s.errors.split("\n") {
+        if line.trim() != "" { last = line.trim().clone() }
+        if line.starts_with("Error: ") { break }
+    }
+    if last == "" { "it ended with ${s.code}" } else { shortened(without_hazards(last), 500) }
+}

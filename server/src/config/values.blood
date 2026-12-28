@@ -15,6 +15,17 @@ priv fn read_listen(text: str) -> Result<std.sys.SocketAddr, str> {
     .Ok(address)
 }
 
+/// Only addresses that nobody outside of the private network can reach: what is said there is for nobody else.
+priv fn read_discovery(text: str) -> Result<bs.tailnet.Listening, str> {
+    if text == "off" { return .Ok(.Off) }
+    if text == "tailscale" { return .Ok(.Tailscale) }
+    let help = "Write off, tailscale, or an address and port of Tailscale such as 100.64.1.2:3417."
+    let address = std.sys.SocketAddr.parse(text) ?? return .Err(help)
+    let is_here = ["127.0.0.0/8", "::1"].any({ n => read_network(n) is .Some(w) && w.contains(address.ip()) })
+    if !is_here && !bs.tailnet.is_ours(address.ip()) { return .Err(help) }
+    .Ok(.At(address))
+}
+
 /// The interface expects to live at the root of its host, so an address with a path is refused.
 priv fn read_public_url(text: str) -> Result<Option<str>, str> {
     let help = "Write it like https://git.example.com, without a path."

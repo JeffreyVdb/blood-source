@@ -30,6 +30,7 @@ test "the defaults are valid" {
         assert loaded.config.http.listen.text() == "127.0.0.1:3000"
         assert loaded.config.http.workers == 64 && loaded.config.http.drain_seconds == 30
         assert loaded.config.http.exchanges == 0 && loaded.config.http.downloads == 16 && loaded.config.git.archive_mb == 8192 && loaded.config.git.archive_seconds == 300
+        assert loaded.config.actions.artifact_days == 90 && loaded.config.actions.log_days == 365 && loaded.config.actions.artifacts_mb == 10_240
         assert loaded.config.log.level == .Info && loaded.config.log.format == .Text
         assert loaded.file is .None && loaded.warnings.is_empty()
         assert loaded.shown.len() == settings().len()
@@ -305,4 +306,14 @@ test "hosts by name, by address and by network" {
     assert !h.has_address(std.sys.IpAddr.parse("10.2.0.1")?) && !h.has_address(std.sys.IpAddr.parse("127.0.0.1")?)
     assert read_hosts("none") == .Ok(Hosts {}) && read_hosts("") == .Ok(Hosts {})
     for bad in ["*", "*.", "a,,b", "10.1.0.0/33", "10.1.0", "http://a", "a:80", "a b", "*.*.example.com", "-a"] { assert read_hosts(bad).is_err() }
+}
+
+test "machines only find this server where nobody else can ask" {
+    provide { std.sys.Env.Test, std.sys.MemFs } {
+        let base = "public_url = 'https://git.example.com'\n[runners]\ndiscovery = "
+        assert load(Input {})?.config.runners.discovery == .Off && load(Input {})?.config.runners.tailscale == "tailscale"
+        for good in ["'off'", "'tailscale'", "'100.64.1.2:3417'", "'[fd7a:115c:a1e0::1]:3417'", "'127.0.0.1:0'"] { assert mistakes_in_file("$base$good")? == "" }
+        for bad in ["'0.0.0.0:3417'", "'192.168.1.1:3417'", "'[::]:3417'", "'100.64.1.2'", "'on'", "''"] { assert mistakes_in_file("$base$bad")?.contains("runners.discovery") }
+        assert mistakes_in_file("[runners]\ndiscovery = 'tailscale'")?.contains("public_url must be set too")
+    }
 }
