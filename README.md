@@ -110,7 +110,7 @@ Medians of five rounds on GitHub's x86-64 machines with SQLite, tokens counted o
 
 ## Where it stands
 
-**Do not trust it with your only copy of anything yet.** It is written in [Blood](https://github.com/anomalyco/blood), a language that is itself pre-alpha, and built with AI, entirely and openly. Its tests kill the server in the middle of pushes, upgrades and backups, and check that everything it confirmed is still there. Nobody independent has reviewed its security, so there is no release yet, and it should not face the internet.
+**Do not trust it with your only copy of anything yet.** It is written in [Blood](https://github.com/anomalyco/blood), a language that is itself pre-alpha, and built with AI, entirely and openly. Its tests kill the server in the middle of pushes, upgrades and backups, and check that everything it confirmed is still there. AI models other than its authors searched it for security holes, and what they rated medium or worse is fixed. No human security specialist has looked at it, and there is no release yet.
 
 ## More
 
