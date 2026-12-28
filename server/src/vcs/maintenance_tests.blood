@@ -53,8 +53,16 @@ test "packing keeps everything that a ref leads to, and drops the rest in time" 
                 // A pack that would become too large is given up, and Git says nothing about it.
                 let small = tmp.join("$hash.small")?
                 std.sys.Fs.make_dir_all(small)?
-                let cut = try VersionControl.pack_apart(small, VersionControl.set_apart(repo, small, true, 0, [])?, 100)
+                let whole = VersionControl.set_apart(repo, small, true, 0, [])?
+                // As much as is there already, what goes beside the pack, and too little for the pack.
+                let most = own_bytes("$small/git/objects")? + 64 * VersionControl.count_objects(repo)?.packed + 100
+                let cut = try VersionControl.pack_apart(small, whole, most)
                 assert cut is .Err(.Git { detail, .. }) && detail.contains("larger than it may")
+                // It does not begin when there is no room for the files beside the pack.
+                std.sys.Fs.remove_tree(small)?
+                std.sys.Fs.make_dir_all(small)?
+                let none = try VersionControl.pack_apart(small, VersionControl.set_apart(repo, small, true, 0, [])?, 100)
+                assert none is .Err(.Git { detail, .. }) && detail.contains("more of the disk than they may")
                 // What the database names is as good as a ref, and the new packs do not have it.
                 assert VersionControl.bring_packs(repo, place, less, true, [lost.hex()])? == .Unfit { fit: .Needed }
                 let .Sound { known } = VersionControl.bring_packs(repo, place, less, true, ["1".repeat(40), "x"])? else { return }
