@@ -7,6 +7,7 @@ pub fn main() -> u8 {
         std.sys.Host, std.os.Libc, std.tasks.PoolTasks, copenssl.Sys, csqlite.Sys, httpd.Sys, httpd.Io.Live,
         bs.assets.Packed, bs.ops.Disk, bs.link.Users, bs.vcs.Sys, bs.system.Memory, bs.system.LogWriter,
         bs.tasks.More.None, bs.hooks.Pace.Usual, bs.system.Programs, bs.runner.setup.Sys, bs.runner.setup.Progress.Quiet, bs.runner.Sys,
+        bs.worker.Rights, bs.worker.Trade.None,
     } {
         provide { bs.system.LogOutput(.Info, bs.system.log_shape(.Text)) } { bs.cli.run() }
     }

@@ -18,7 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from accounts import run as accounts  # noqa: E402
 from lfs import world as lfs  # noqa: E402
 from lfs.pictures import png  # noqa: E402
-from lfs.world import sha  # noqa: E402
+from lfs.world import DAY, sha  # noqa: E402
 from repos.run import differences  # noqa: E402
 
 PEOPLE = ("ada", "bob", "carol", "dave", "erin")
@@ -193,6 +193,60 @@ class Privacy(Case):
         for who, want in ((None, 401), ("carol", 404), ("dave", 404), ("erin", 200)):
             self.say(who, "POST", f"{OWN}/attachments/{a['uuid']}/undelete", None, want)
         self.sees(a, *PEOPLE, None)
+
+
+class ClockGoesBack(lfs.Clocked):
+    """What is deleted while the clock is back waits as long as everything else. The server remembers when waits can begin."""
+
+    def test_delays_survive_a_backward_jump_and_restart(self):
+        by = 40 * DAY
+        w = self.world(config="")
+        for name in ("tool", "gone"):
+            w.create(name, private=False)
+        w.ask("bob", "POST", f"{ONE}/contents/a", {"content": "", "branch": "main", "message": "a"}, 201)
+        w.ask("bob", "POST", f"{ONE}/contents/b", {"content": "YQo=", "branch": "main", "new_branch": "more", "message": "b"}, 201)
+        w.ask("bob", "POST", f"{ONE}/contents/c", {"content": "YQo=", "branch": "main", "new_branch": "lost", "message": "c"}, 201)
+        w.ask("bob", "POST", f"{ONE}/pulls", {"title": "Two", "head": "more", "base": "main"}, 201)
+        for _ in range(2):
+            w.ask("bob", "POST", f"{ONE}/issues", {"title": "One"}, 201)
+        comment = w.ask("bob", "POST", f"{ONE}/issues/1/comments", {"body": "Two"}, 201)["id"]
+        body, kind = form(b"text")
+        files = [json.loads(w.call("POST", f"api/v1/{ONE}/issues/2/assets", body, "bob", headers=kind)[1])["id"] for _ in range(2)]
+        text = json.dumps({"path": "b", "side": "new", "first": 1, "body": "Three"})
+        self.assertEqual(w.call("POST", f"{OWN}/pulls/1/conversations", text, "bob", headers={"Content-Type": "application/json"})[0], 201)
+        [(line,)] = w.query("SELECT id FROM line_comments")
+
+        def kept():
+            repo = w.readable(w.ask("bob", "GET", ONE)["id"])
+            return set(w.git(None, f"--git-dir={repo}", "for-each-ref", "--format=%(refname)", "refs/blood-source/kept/").stdout.split())
+
+        before = kept()
+        w.server.stop()
+        w.change("DELETE FROM attachment_uses WHERE attachment_id = ?", files[1])
+        w.change("UPDATE attachments SET created_at = 1 WHERE id = ?", files[1])
+        [(seen,)] = w.query("SELECT seen_at FROM clock")
+        self.clock.write_text(f"={seen - by}")
+        w.start(**self.settings)
+        # The server looks at the wrong time before the first deletion.
+        w.run_task("cleanup")
+        lfs.until(lambda: w.query("SELECT seen_at, wait_from FROM clock") == [(seen - by, seen)], 90, lambda: w.query("SELECT * FROM clock"))
+        for path in (f"{ONE}/issues/comments/{comment}", f"{ONE}/issues/2/assets/{files[0]}", f"{ONE}/issues/3", f"{ONE}/branches/lost", "repos/bob/gone"):
+            w.ask("bob", "DELETE", path, None, 204)
+        self.assertEqual(w.call("DELETE", f"{OWN}/pulls/1/line-comments/{line}", None, "bob")[0], 204)
+        w.ask("ada", "DELETE", "admin/users/carol", None, 204)
+        w.run_task("attachments")
+        w.server.kill()
+        self.clock.write_text(f"={seen}")
+        w.start(**self.settings)
+        w.run_task("cleanup")
+        w.run_task("attachments")
+        for table in ("repositories", "issues", "timeline", "line_comments", "attachments", "deleted_accounts"):
+            [(count, first)] = w.query(f"SELECT count(*), min(purge_after) FROM {table} WHERE purge_after IS NOT NULL")
+            self.assertTrue(count == 1 and first == seen + 30 * DAY, (table, count, first))
+        [(count, first)] = w.query("SELECT count(*), min(unused_since) FROM attachments WHERE unused_since IS NOT NULL")
+        self.assertTrue(count == 1 and first == seen, (count, first))
+        added = kept() - before
+        self.assertTrue(added and all(int(name.split("/")[-1].split("-")[0]) == seen for name in added), added)
 
 
 class Bodies(Case):

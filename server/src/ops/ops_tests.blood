@@ -1,7 +1,7 @@
 /// Backup and restore from inside. `tests/ops` kills them, fills their disk and feeds them bad input.
 namespace bs.ops
 
-bundle TestMachine = { std.sys.Host, std.os.Libc, csqlite.Sys, Disk, bs.vcs.Sys, copenssl.Sys }
+bundle TestMachine = { std.sys.Host, std.os.Libc, csqlite.Sys, Disk, bs.vcs.Sys, copenssl.Sys, bs.worker.Rights }
 
 test "backup and doctor can read every schema we have shipped" {
     provide { TestMachine } {

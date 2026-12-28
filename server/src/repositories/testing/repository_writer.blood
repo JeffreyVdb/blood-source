@@ -183,6 +183,7 @@ priv fn round(l: bs.store.Layout, mut rng: std.rand.Rng) needs { sql.Db, std.sys
     bs.repositories.Repositories.delete(ann, r.id) catch { e => fail Trouble { what: "delete $e" } }
     let id = r.id
     let _ = sql"UPDATE repositories SET purge_after = 1 WHERE id = $id".exec() catch { e => fail Trouble { what: "age $e" } }
+    let _ = sql"UPDATE clock SET seen_at = unixepoch() * 1000, settled_at = 0".exec() catch { e => fail Trouble { what: "clock $e" } }
     let gone = bs.repositories.Repositories.purge() catch { e => fail Trouble { what: "purge $e" } }
     // Another thread may be removing the same directory, or hold the lock for one.
     if !gone.problems.is_empty() { fail Trouble { what: "purge $gone" } }

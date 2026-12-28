@@ -20,7 +20,7 @@
 ///   meanwhile, or the repository borrows objects from another one,
 /// - the refs in Git are not those of the record,
 /// - something was pushed since it began, or a push is open: one that goes on, or one that a crash left for the repair,
-/// - the clock says less than when it began,
+/// - the clock says less than when it began, or went back since then and is not right again,
 /// - the repository is deleted. It keeps its files for as long as it can come back.
 /// The next day it tries again.
 ///
@@ -140,18 +140,21 @@ priv struct Look { number: i64, begun_at: i64, event_id: i64 }
 /// Looks for the files that a repository uses, and answers how many it lost, or `None` if nothing is certain now. `asked_at` is when somebody
 /// asked for it who does not want to wait: then those go too that had a mark at that moment.
 priv fn look_at(l: bs.store.Layout, r: Due, asked_at: Option<i64>) -> Option<i64> needs { Looking } fails { Trouble } {
+    let then = bs.db.this_moment()
     let look = begin_look(r.id) catch { p => fail Trouble.Database(p) }
     let git = bs.vcs.Repository.at(l.repository(r.storage_key))
-    let how = Ending { before: asked_at ?? (look.begun_at - bs.large.GRACE), is_asked: asked_at is .Some(_) }
+    let aged = bs.db.aged(bs.large.GRACE) catch { p => fail Trouble.Database(p) }
+    let over = std.num.min(aged, look.begun_at)
+    let how = Ending { before: asked_at ?? (over - bs.large.GRACE), is_asked: asked_at is .Some(_) }
     read_small_files(git, r.id, look)?
     let old = candidates(r.id, look, how.before) catch { p => fail Trouble.Database(p) }
     if !old.is_empty() {
         let lost = search_thoroughly(git, r.id, look, old)?
-        return end_look(git, r.id, look, how, lost)?
+        return end_look(git, r.id, look, then, how, lost)?
     }
     // What has a mark already gets no new one, and then the refs need not be followed.
     if has_news(r.id, look) catch { p => fail Trouble.Database(p) } { bs.vcs.VersionControl.refuse_damage(git, .Connectivity) catch { e => fail Trouble.Git(e) } }
-    end_look(git, r.id, look, how, [])?
+    end_look(git, r.id, look, then, how, [])?
 }
 
 /// Which files go at the end of a look: those with a mark from before this time.
@@ -228,7 +231,8 @@ priv fn note_found(id: i64, look: Look, found: [str]) needs { sql.Db } fails { b
 
 /// Marks what was not found, and forgets those of `lost`, which the thorough look did not find either. If something may have
 /// been missed, it does neither, and the next look decides.
-priv fn end_look(git: bs.vcs.Repository, id: i64, look: Look, how: Ending, lost: [str]) -> Option<i64> needs { Looking } fails { Trouble } {
+priv fn end_look(git: bs.vcs.Repository, id: i64, look: Look, then: bs.db.Moment, how: Ending, lost: [str]) -> Option<i64> needs { Looking } fails { Trouble } {
+    if is_back(then, bs.db.this_moment()) { return .None }
     // Nobody announces or changes refs meanwhile.
     bs.repositories.Locks.enter(id)
     defer bs.repositories.Locks.leave(id)
@@ -236,6 +240,11 @@ priv fn end_look(git: bs.vcs.Repository, id: i64, look: Look, how: Ending, lost:
     let ended = try bs.db.write({ tx => provide { sql.InTx(tx) } { conclude(id, look, how, there.targets, lost)? } })
     match ended { .Ok(gone) => gone, .Err(p) => fail Trouble.Database(p) }
 }
+
+/// Whether the clock went back since `then` and still is. After a long look it can be back and all the same say more than when the look
+/// began. A mark would then begin before its time. Once it is right again, nothing of this matters: what waits is compared with
+/// the time when the look began, and a mark begins no earlier than now, see `bs.db.waits_from`.
+priv fn is_back(then: bs.db.Moment, now: bs.db.Moment) -> bool { bs.db.ahead_by(then, now) < 0 - bs.db.AHEAD }
 
 @derive(sql.Row)
 priv struct Recorded { name: str, target: str }
@@ -259,7 +268,7 @@ priv fn conclude(id: i64, look: Look, how: Ending, refs: Map<str, str>, lost: [s
     let recorded = bs.db.all<Recorded>(sql"SELECT name, target FROM refs WHERE repository_id = $id")?
     if recorded.len() != refs.len() || recorded.any({ r => (refs.get(r.name) ?? "") != r.target }) { return .None }
     let _ = bs.db.run(sql"UPDATE lfs_looks SET ended_at = $now WHERE repository_id = $id")?
-    let _ = bs.db.run(sql"UPDATE lfs_files SET unused_since = $now WHERE repository_id = $id AND seen_in < ${look.number} AND added_at < ${look.begun_at} AND unused_since IS NULL")?
+    let _ = bs.db.run(sql"UPDATE lfs_files SET unused_since = ${bs.db.waits_from()?} WHERE repository_id = $id AND seen_in < ${look.number} AND added_at < ${look.begun_at} AND unused_since IS NULL")?
     let gone = Total { files: 0, bytes: 0 }
     // Asked again: an upload or a question of git-lfs can have saved it meanwhile.
     for sha256 in lost {

@@ -207,6 +207,7 @@ test "a step that ends the server waits longer each time, and is left out in the
             begin_steps()?
             assert enter("hooks", 1)? == .Over && enter("hooks", 1)? == .Out
             set(at, now + LEFT_OUT_MS - 1)
+            bs.fixtures.running()?
             assert clear_steps()? == 0
             set(at, now + LEFT_OUT_MS)
             assert clear_steps()? == 1 && enter("hooks", 1)? == .Go

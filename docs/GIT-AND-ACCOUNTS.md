@@ -131,7 +131,7 @@ A connection that ends without one of the ends was cut: the outcome is unknown. 
 | Socket | Who | What |
 |---|---|---|
 | `<data>/control.sock`, mode 0600 | The user of the server, root | Hooks of Git, `blood-source admin ...` |
-| `<data>/work/server.sock`, mode 0600 | The same | [The worker](BACKGROUND-WORK.md#the-worker) asks whether there is work, and nothing else |
+| `<data>/work/server.sock`, mode 0600, or 0660 with the group of `worker.user` | Checked by `SO_PEERCRED`: root, the server's user, `worker.user` | [The worker](BACKGROUND-WORK.md#the-worker) asks whether there is work, and nothing else |
 | `ssh.socket`, mode 0666 in a directory of its own | Checked by `SO_PEERCRED`: root, the server's user, `ssh.user` | `keys` and `session` |
 
 Every user of the machine can connect to `ssh.socket`, because sshd may run its command as another user than the server's, and is then turned away. So that nobody fills the log that way, it gets each kind of refusal once a minute, with the number of those it did not get (`not_logged`).
@@ -272,7 +272,7 @@ The smaller of physical memory and the limits of the enclosing control groups co
 
 **The server itself.** File contents in JSON of 512 KiB and more are built six at a time, and the messages in one list of commits are cut after 2 MiB together. Memory in larger pieces goes back to the system as soon as it is free.
 
-**What the service around it needs.** With systemd: `OOMPolicy=continue`, or systemd stops the whole server when the kernel ends one Git, and `MemoryMax=`, so that Git and the server together leave the rest of the machine alone. The server reads that limit and chooses its numbers by it. The worker does the same with the limit of its own service. A filter of system calls has to allow `prlimit64`, as `@default` of systemd does. If the system refuses it, the server says so in its log and Git runs without limits. `LimitDATA=` and `LimitCPU=` hold for the server too and are not needed.
+**What the service around it needs.** With systemd: `OOMPolicy=continue`, or systemd stops the whole server when the kernel ends one Git, and `MemoryMax=`, so that Git and the server together leave the rest of the machine alone. The server reads that limit and chooses its numbers by it. The worker does the same with the limit of its own service, and the two together stay below what the machine has. A filter of system calls has to allow `prlimit64`, as `@default` of systemd does. If the system refuses it, the server says so in its log and Git runs without limits. `LimitDATA=` and `LimitCPU=` hold for the server too and are not needed.
 
 ## Changes through the API
 
@@ -315,7 +315,7 @@ Each ref costs a sync of its own. On a busy laptop disk a change took 20 to 200 
 
 ## Maintenance
 
-One thread of the server (`bs.maintenance`) looks after it, one repository at a time, and [the worker](BACKGROUND-WORK.md#the-worker), a process of its own, does the packing beside the repository, in `<data>/work/`. It looks once a minute for what is due, and at once when somebody orders something:
+One thread of the server (`bs.maintenance`) looks after it, one repository at a time, and [packs beside the repository](BACKGROUND-WORK.md#packing-a-repository), in `<data>/packing/`. Owners [take turns](BACKGROUND-WORK.md#limits-and-turns). It looks once a minute for what is due, and at once when somebody orders something:
 
 | When | What |
 |---|---|
@@ -327,15 +327,15 @@ One thread of the server (`bs.maintenance`) looks after it, one repository at a 
 `blood-source maintenance run [OWNER/NAME] [--full]` puts an order on the list of that thread and waits. Without a server it does the same itself, with the server's lock. If the server ends meanwhile, the command says so, and the work goes on by itself.
 
 - **50 pushes**, because each push adds a pack. Git's own limit is 50 too. In the measurements below, even 300 packs made neither a push nor a clone slower, so packing more often would only cost time.
-- **The 30 days.** `refs/blood-source/kept/` holds what deletes and forced pushes replaced. The time is in the name. A full repack first deletes such refs that are older than 30 days, and entries that old in the logs of the refs. Then it leaves out objects that no ref leads to and that are older than 30 days. It is the kept ref that promises the 30 days, not the age of a file, because Git takes the age of an object from its pack.
+- **The 30 days.** `refs/blood-source/kept/` holds what deletes and forced pushes replaced. The time is in the name. A full repack first deletes such refs that are older than 30 days, and entries that old in the logs of the refs. Then it leaves out objects that no ref leads to and that are older than 30 days. It is the kept ref that promises the 30 days, not the age of a file, because Git takes the age of an object from its pack. If the clock jumped, [nothing is old](BACKGROUND-WORK.md#what-is-deleted-for-its-age) until 30 days have passed since.
 - **What merge requests need** never expires, and neither does the commit of a [run](ACTIONS.md) that is not done. A full repack asks the database for them: the heads of merge requests, also earlier ones, where they parted from the base, what reviews and comments speak of, and what a merge that was begun wants to put on a branch. These count like refs, also without a server. So it does not matter if a crash came between the row in the database and the ref that holds its commits.
-- **Old packs go last.** Until then the repository has everything twice, and the server has [checked by itself](BACKGROUND-WORK.md#the-server-believes-nothing-in-work) that nothing is lost without them. They are deleted with `<data>/repositories/maintenance.lock` held exclusively (flock), and `backup` holds it shared. Nobody waits long for that lock: maintenance skips a repository while a backup has it, and tries again after ten minutes.
+- **Old packs go last.** Until then the repository has everything twice, and the server has [checked](BACKGROUND-WORK.md#what-is-checked-before-old-packs-go) that nothing is lost without them. They are deleted with `<data>/repositories/maintenance.lock` held exclusively (flock), and `backup` holds it shared. Nobody waits long for that lock: maintenance skips a repository while a backup has it, and tries again after ten minutes.
 - **Clones** that run meanwhile go on. Git keeps the packs open that it reads from, and looks for new ones when an object is not where it was. Tests replace all packs under a slow clone, and run hundreds of clones beside repacks.
 - **Pushes** are safe beside a quick one, because the new packs have everything that was in the old. A full one leaves objects out, and a push could refer to one of these at that moment. So its result is brought in only while no push to this repository is under way, with the repository's lock, and after Git confirmed that nothing that a ref or a merge request leads to by then would be missing. If there is no such moment within a minute, the old packs stay until the next time. While the server [lists all objects](BACKGROUND-WORK.md#lanes) to find the large files in use, neither kind is brought in. That can take long, so nothing waits for it, and other repositories are packed meanwhile.
 - **What the server does itself** is safe in the same way. Opening, following, updating and merging a merge request, restoring a branch, bringing a fork up to date, edits and annotated tags all bring or make objects first and a ref that leads to them later. From before the first until after the second they hold the repository (`VersionControl.hold`), and a full one deletes only while nobody does. Functions of `bs.vcs` that make objects fail without that, so it cannot be forgotten. Before any ref is made, Git also looks whether everything is there that it will lead to. In a repository with 10,000 commits that took 8 ms with one ref and 14 ms with 10,000, measured with Git alone on 2026-12-28. This is only in memory: if the server ends, no ref was made, and nobody holds anything any more.
-- **Space.** Nothing begins if the new packs could fill the disk: 100 MB have to be left for pushes. If `work` is on another disk, the new packs need space on both.
+- **Space.** Nothing begins if the new packs could fill the disk: 100 MB have to be left for pushes. If `packing` is on another disk, the new packs need space on both.
 - **A failure** is in the log once, and in the table `maintenance` until it works again, where `doctor` finds it. The next try comes after an hour, then after two, and so on up to a day.
-- **Stopping.** The worker goes on when the server stops, and the next server uses what it made. A worker that is a child of the server ends with it, and its job begins again.
+- **Stopping** the server ends Git, and packing begins again after the next start. New packs that were finished are used then.
 - Leftovers of a crash (temporary files, quarantine directories, lock files) go after two days. An old lock would otherwise block its ref for good. So do the small files beside a pack that is gone. A pack that lost its index gets a new one and is never deleted for that, because it may have objects that are nowhere else.
 - Refs stay in files of their own. `git pack-refs` would hold locks that a push needs. Repositories with very many refs may want it one day.
 

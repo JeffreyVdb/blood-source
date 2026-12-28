@@ -20,6 +20,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from accounts import run as accounts  # noqa: E402
+from ages import trust_the_clock  # noqa: E402
 from git.world import SSHD, WAYS, World  # noqa: E402
 
 SIDE_BY_SIDE = 4
@@ -840,6 +841,7 @@ def deleted_for_good(w):
     assert refs() == sorted([*left, "refs/blood-source/heads/1/1", "refs/pull/1/head"]), "it can still come back"
     w.server.stop()
     execute(w, "UPDATE issues SET purge_after = 1 WHERE number = 1 AND repository_id = ?", p.id)
+    trust_the_clock(w.data)
     execute(w, "UPDATE schedules SET next_at = 0 WHERE kind = 'cleanup'")
     w.start()
     wait(lambda: refs() == left)
@@ -886,8 +888,7 @@ def main():
         try:
             w.start()
             test(w)
-            problems = [line for line in w.server.problems() if not line["msg"].startswith(("repaired", "the last server ended during"))]
-            assert not problems, problems
+            w.check_restart(repairs=True, repeated_kills=test == a_killed_server_still_merges_by_itself)
         except BaseException:
             print(f"FAILED  {name}\n{traceback.format_exc()}", flush=True)
             if w.server:

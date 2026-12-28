@@ -163,7 +163,7 @@ def maintenance_fills_no_disk():
         report = ops.answer(*words, code=3)["repositories"][0]
         assert report["result"] == "failed" and "not enough space" in report["reason"], report
         assert "tried again" not in ops.run(*words, code=3)
-        # tests/worker/full_disk.py fills the disk after the worker reaches the packing gate.
+        # tests/packing/full_disk.py fills the disk after the worker reaches the packing gate.
         disk.free()
         repos.fsck(r.path)
         assert ops.answer(*words)["repositories"][0]["result"] == "done"

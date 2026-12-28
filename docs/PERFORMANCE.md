@@ -308,15 +308,19 @@ tests/tasks/measure_repack.py --pages /tmp/git.git --packed /tmp/rust.git BEFORE
 - **The idle class had no part in this.** The disk has the I/O scheduler `none`, which does not look at it.
 - Git sees all 32 processors here, so the server allowed it four threads on the two cores, and two before.
 
-**In a process of its own.** On 2026-12-28, since [the worker](BACKGROUND-WORK.md#the-worker) packs beside the repository, `rust` was packed as a whole four times by each version in turn, alone, on four processors: 26.3 s in the median before and after, between 24.5 and 28.9 s. The data directory grew from 1.3 to 2.4 GiB meanwhile and back again, with both. So the links, the syncs in `work` and bringing the packs in cost nothing that shows here. For a tiny repository they do: 0.26 to 0.30 s instead of 0.12 to 0.25 s, most of it for syncs.
+**Packing beside the repository.** The server packs in a directory of its own, [checks what came of it](BACKGROUND-WORK.md#what-is-checked-before-old-packs-go), and brings it in. On 2026-12-28, `rust` with 3.7 million objects in one pack of 1.1 GB, packed offline with `maintenance run` by the version in which a worker packed and by this one in turn. Both were held to four processors, on a machine that others used heavily (a load of 32 to 71):
 
-`measure_repack.py` with two rounds showed no difference for the pages that others' work on the machine could not explain: during the repack the median was 54.7 ms before and 37.9 ms after, and 99% took less than 313 and 279 ms. But with nothing else running, the median was 72.8 ms before and 35.9 ms after, so the machine was simply busier during the first run. What the worker brings is that restarts do not lose the work, and that it has a limit for memory of its own.
+| | Worker packs | Server packs |
+|---|---|---|
+| Everything | 107 and 87 s | 96 and 74 s |
+| What is new, with nothing new to pack | 3.8 and 4.7 s | 4.1 and 5.1 s |
+| Largest Git: `multi-pack-index` or `pack-objects`, resident | 2.2 GB | 2.4 GB |
 
-**What the server checks itself before old packs go** ([why](BACKGROUND-WORK.md#the-server-believes-nothing-in-work)). `rust` with 3.7 million objects in one pack of 1.1 GB, packed offline with `maintenance run` twice by the version before and by this one in turn, on four processors of a machine that others used as well: as a whole 39 and 35 s before, 49 and 56 s after. The walk through all objects took 14 to 16 s of that with one thread, `verify` of the commit graph 1.8 s and of the index over all packs 0.7 s, and the rest are the hashes of the files. The walk had 1.3 GiB resident, most of it the pack that it reads. Packing what is new took 0.6 s before and 3.4 s after, because that graph and index are verified there too. Nobody waits for any of it, and no lock is held.
+- Two rounds on such a machine show that packing in the server costs nothing that stands out, and no more than that. Most of what is resident is the pack that Git reads; its own memory was at most 1.2 GB.
+- An earlier measurement on a quieter machine shows what the checks cost: as a whole 39 and 35 s without them, 49 and 56 s with them. The walk through all objects took 14 to 16 s of that with one thread, `verify` of the commit graph 1.8 s and of the index over all packs 0.7 s, and the rest are the hashes of the files. Packing what is new took 0.6 s without and 3.4 s with them. Nobody waits for any of it, and no lock is held.
+- To make the index of the new pack anew instead of believing Git's took 145 s with two threads and 1.7 GB, so the server only does that for [packs that a worker brings](BACKGROUND-WORK.md#orders-and-results). [PLAN.md](PLAN.md#decided-in-phase-4b) says what followed from that.
 
-`git index-pack --verify`, which reads each object again, took 60 s and 166 s of processor time, so the server leaves it out.
-
-With nothing to do, the worker as a service took 12 MB of memory, most of it the program itself, and did not wake once in 40 s.
+With nothing to do and one small repository, the server had 35 MB resident and the worker 11 MB, most of both the program itself. The worker did not wake once in 20 s.
 
 The limits are for the memory. `git pack-objects` alone, once each, on all cores:
 

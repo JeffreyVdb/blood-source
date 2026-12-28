@@ -21,7 +21,12 @@ priv const LONG_MS: u64 = 21_600_000
 ///
 /// Not for what holds a lock: the logs of the refs, and what runs while the old packs go. A push or a
 /// backup waits for these, and behind everybody else they could take very long on a busy machine.
-priv fn slow(move args: Vec<str>) -> Command { Command { args, slot: .Long, limit_ms: LONG_MS, stoppable: true, steps_back: true } }
+priv fn slow(move args: Vec<str>) -> Command { Command { args, slot: .Long, limit_ms: SLOW_MS, cpu_s: SLOW_CPU_S, stoppable: true, steps_back: true } }
+
+/// How long one of these commands may take. Whoever made a repository on which Git never ends keeps the others waiting for no
+/// longer than this, and less if several cores work: see docs/BACKGROUND-WORK.md.
+priv const SLOW_MS: u64 = 10_800_000
+priv const SLOW_CPU_S: u64 = 14_400
 
 /// Half of the cores, so that pages have the others, but not more than this.
 priv const MOST_PACK_THREADS: u64 = 4
@@ -60,24 +65,89 @@ priv struct Pack {
 
 /// Puts new objects into packs so that each pack has at least twice as many as the next, and writes
 /// an index over all packs with a bitmap. Quick, because it leaves large packs alone. Drops nothing.
-priv fn pack_new(repo: Repository) -> Replaced needs { Machine } fails { Error } {
+priv fn pack_new(repo: Repository, most: u64) -> Replaced needs { Machine } fails { Error } {
     clear_unfinished(repo)?
     // Before the packs are listed, so that they have all that these lead to.
     let tips = tips_of(repo)?
     let packs = packs_in(repo)?
-    let plain = [p.clone() for p in packs if !p.cruft && !p.kept]
-    plain.sort_by({ (a: Pack, b: Pack) -> Ordering => if a.objects == b.objects { a.name.cmp(b.name) } else { a.objects.cmp(b.objects) } })
-    let small = small_packs([p.objects for p in plain])
+    let (plain, small) = in_order(packs)
     let out = Replaced { old: [], new: [], tips }
     if small > 0 || has_loose(repo)? {
         let input = ""
         for i in 0..plain.len() { input.push(if i < small { "${plain[i].name}.pack\n" } else { "^${plain[i].name}.pack\n" }) }
-        out.new = make_packs(repo, ["--stdin-packs", "--unpacked"], input)?
+        out.new = make_packs(repo, ["--stdin-packs", "--unpacked"], input, most, objects_of(repo, packs)?)?
         for i in 0..small { if !out.new.contains(plain[i].name) { out.old.push(plain[i].name.clone()) } }
     }
-    index_packs(repo, out)?
+    index_packs(repo, out, most)?
     out
 }
+
+/// The packs that a quick round looks at, the smallest first, and how many of them become one.
+priv fn in_order(packs: Vec<Pack>) -> (Vec<Pack>, u64) {
+    let plain = [p.clone() for p in packs if !p.cruft && !p.kept]
+    plain.sort_by({ (a: Pack, b: Pack) -> Ordering => if a.objects == b.objects { a.name.cmp(b.name) } else { a.objects.cmp(b.objects) } })
+    let small = small_packs([p.objects for p in plain])
+    (plain, small)
+}
+
+/// What a round will find, to know before how much room it needs.
+@derive(Copy, Eq, Show)
+pub struct Ahead {
+    /// The bytes of the packs that it leaves alone.
+    pub stays: u64,
+    /// What it can write besides the packs: their indexes, the one over all of them, and the graph.
+    pub beside: u64,
+}
+
+pub fn look_ahead(repo: Repository, full: bool) -> Ahead needs { std.sys.Fs } fails { Error } {
+    let packs = packs_in(repo)?
+    let stays: u64 = 0
+    if !full {
+        let (plain, small) = in_order(packs)
+        let goes = [plain[i].name.clone() for i in 0..small]
+        for p in packs {
+            if goes.contains(p.name) { continue }
+            stays += (std.sys.Fs.stat("${repo.dir}/objects/pack/${p.name}.pack") catch { e => fail system("look at the packs of a repository", e) }).len
+        }
+    }
+    Ahead { stays, beside: std.u64.saturating_add(std.u64.saturating_mul(objects_of(repo, packs)?, BESIDE), BESIDE_LEAST) }
+}
+
+/// The most bytes that a file `.idx`, the one `.rev` and the one `.mtimes` have for one object together: a name, a checksum, a
+/// place, one more for packs of more than 2 GiB, a number, and a time.
+priv const BESIDE: u64 = 64
+priv const BESIDE_LEAST: u64 = 16_000_000
+
+/// At most so many objects: some can be in several packs.
+priv fn objects_of(repo: Repository, packs: Vec<Pack>) -> u64 needs { std.sys.Fs } fails { Error } {
+    let n: u64 = 0
+    for p in packs { n = std.u64.saturating_add(n, p.objects) }
+    try {
+        for d in std.sys.Fs.list("${repo.dir}/objects")? { if is_loose_directory(d) { n += std.sys.Fs.list("${repo.dir}/objects/${d.name}")?.len() } }
+    } catch { e => fail system("count the objects of a repository", e) }
+    n
+}
+
+/// How much of `most` bytes is left in a place for more files. Links to what the repository has take nothing.
+priv fn left_of(repo: Repository, most: u64) -> u64 needs { std.sys.Fs } fails { Error } {
+    let used = own_bytes("${repo.dir}/objects") catch { e => fail system("look how large new packs are", e) }
+    if used >= most { fail no_room_left() }
+    most - used
+}
+
+priv fn no_room_left() -> Error { .Git { command: "pack-objects", code: 0, detail: "the new files would take more of the disk than they may" } }
+
+priv fn own_bytes(dir: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    let sum: u64 = 0
+    for e in std.sys.Fs.list(dir)? {
+        if e.kind is .Dir { sum = std.u64.saturating_add(sum, own_bytes("$dir/${e.name}")?) }
+        else if e.kind is .File { sum = std.u64.saturating_add(sum, std.sys.Fs.stat("$dir/${e.name}")?.len) }
+    }
+    sum
+}
+
+/// The most that each file of a command may have which writes up to three, or 0 if there is no limit.
+priv fn third_of(repo: Repository, most: u64) -> u64 needs { std.sys.Fs } fails { Error } { if most == 0 { 0 } else { std.num.max(left_of(repo, most)? / 3, 1) } }
 
 /// How many of these packs, which are in order of their sizes, have to become one so that each of
 /// the others has at least twice as many objects as the one before.
@@ -96,31 +166,45 @@ priv fn small_packs(sizes: Vec<u64>) -> u64 {
     at
 }
 
+/// A time for an option of Git, in seconds since 1970. Without the zone, Git takes a number below 100,000,000 for something
+/// else: `@0` is now, and everything would be old.
+priv fn git_time(seconds: i64) -> str { "@${std.num.max<i64>(seconds, 0)} +0000" }
+
 /// Puts everything into one pack, and what no ref leads to into another. Of that, objects from
-/// before `keep_since` (seconds since 1970) are left out. The logs of the refs hold them, so what is older
+/// `keep_since` (seconds since 1970) or before are left out, but none if it is 0. The logs of the refs hold them, so what is older
 /// has to be gone from there: see [[link_apart]].
-priv fn pack_all(repo: Repository, keep_since: i64) -> Replaced needs { Machine } fails { Error } {
-    let since = "@${std.num.max<i64>(keep_since, 0)}"
+priv fn pack_all(repo: Repository, keep_since: i64, most: u64) -> Replaced needs { Machine } fails { Error } {
+    let since = git_time(keep_since)
     clear_unfinished(repo)?
     let tips = tips_of(repo)?
     let before = packs_in(repo)?
-    let out = Replaced { old: [], new: make_packs(repo, ["--all", "--reflog", "--indexed-objects", "--keep-true-parents", "--honor-pack-keep"], "")?, tips }
+    let objects = objects_of(repo, before)?
+    let out = Replaced { old: [], new: make_packs(repo, ["--all", "--reflog", "--indexed-objects", "--keep-true-parents", "--honor-pack-keep"], "", most, objects)?, tips }
+    let done: u64 = 0
+    for p in packs_in(repo)? { if out.new.contains(p.name) { done += p.objects } }
     // Git leaves packs alone that are in neither list, because they came in the meantime.
     let input = ""
     for name in out.new { input.push("$name.pack\n") }
     for p in before { if !out.new.contains(p.name) { input.push(if p.kept { "${p.name}.pack\n" } else { "-${p.name}.pack\n" }) } }
-    for name in make_packs(repo, ["--cruft", "--cruft-expiration=$since", "--honor-pack-keep"], input)? { if !out.new.contains(name) { out.new.push(name.clone()) } }
+    for name in make_packs(repo, ["--cruft", "--cruft-expiration=$since", "--honor-pack-keep"], input, most, std.u64.saturating_sub(objects, done))? { if !out.new.contains(name) { out.new.push(name.clone()) } }
     for p in before { if !p.kept && !out.new.contains(p.name) { out.old.push(p.name.clone()) } }
-    index_packs(repo, out)?
+    index_packs(repo, out, most)?
     out
 }
 
-/// Runs `git pack-objects` and answers the names of what it made. They are on disk.
-priv fn make_packs(repo: Repository, how: Vec<str>, input: str) -> Vec<str> needs { Machine } fails { Error } {
+/// Runs `git pack-objects` and answers the names of what it made. They are on disk. It packs at most so many `objects`, and
+/// keeps room for the files beside the pack.
+priv fn make_packs(repo: Repository, how: Vec<str>, input: str, most: u64, objects: u64) -> Vec<str> needs { Machine } fails { Error } {
     let args: Vec<str> = ["pack-objects", "-q", "--non-empty", "--delta-base-offset"]
     for a in how { args.push(a.clone()) }
     args.push("${repo.dir}/objects/pack/pack")
-    let said = ask(repo, Command { settings: pack_limits(), ..slow(args) }, std.bytes.of_str(input))?
+    let most_file: u64 = 0
+    if most > 0 {
+        let (left, beside) = (left_of(repo, most)?, std.u64.saturating_mul(objects, BESIDE))
+        if left <= beside { fail no_room_left() }
+        most_file = left - beside
+    }
+    let said = ask(repo, Command { settings: pack_limits(), most_file, ..slow(args) }, std.bytes.of_str(input))?
     sync_objects(repo)?
     let out: Vec<str> = []
     for line in split_bytes(said, '\n') {
@@ -132,7 +216,7 @@ priv fn make_packs(repo: Repository, how: Vec<str>, input: str) -> Vec<str> need
 }
 
 /// Writes one index and one bitmap over all packs except the replaced ones.
-priv fn index_packs(repo: Repository, r: Replaced) needs { Machine } fails { Error } {
+priv fn index_packs(repo: Repository, r: Replaced, most: u64) needs { Machine } fails { Error } {
     let stay = [p.clone() for p in packs_in(repo)? if !r.old.contains(p.name)]
     if stay.is_empty() {
         // The one that is there names packs that go.
@@ -147,6 +231,7 @@ priv fn index_packs(repo: Repository, r: Replaced) needs { Machine } fails { Err
     }
     let args: Vec<str> = ["multi-pack-index", "write", "--no-progress", "--stdin-packs"]
     if largest is .Some(l) { args.push("--preferred-pack=${l.name}.pack") }
+    let most_file = third_of(repo, most)?
     let snapshot = "${repo.dir}/objects/bitmap-ref-tips_maintenance"
     if !r.tips.is_empty() && largest is .Some(_) {
         // The bitmap has to stay within what the packs have, also when a push comes at this moment.
@@ -154,7 +239,7 @@ priv fn index_packs(repo: Repository, r: Replaced) needs { Machine } fails { Err
         args.push("--bitmap")
         args.push("--refs-snapshot=$snapshot")
     }
-    let written = try ask(repo, slow(args), std.bytes.of_str(input))
+    let written = try ask(repo, Command { most_file, ..slow(args) }, std.bytes.of_str(input))
     let _ = (try std.sys.Fs.remove(snapshot)).is_ok()
     if written is .Err(e) { fail e.clone() }
     sync_objects(repo)?
@@ -254,9 +339,10 @@ priv fn clear_unfinished(repo: Repository) needs { std.sys.Fs, Engine } fails { 
 /// Writes down the shape of the history, and for each commit which paths it changed. This is what
 /// makes the history of a path and the last commits of a directory fast. `fresh` writes all of it
 /// anew, without commits that no ref leads to any more: they may be about to go.
-priv fn graph_commits(repo: Repository, fresh: bool) needs { Machine } fails { Error } {
+priv fn graph_commits(repo: Repository, fresh: bool, most: u64) needs { Machine } fails { Error } {
     let split = if fresh { "--split=replace" } else { "--split" }
-    let written = try long(repo, ["commit-graph", "write", "--reachable", "--changed-paths", split, "--no-progress"])
+    let cmd = Command { most_file: third_of(repo, most)?, ..slow(["commit-graph", "write", "--reachable", "--changed-paths", split, "--no-progress"]) }
+    let written = try ask(repo, cmd, [])
     // On a full disk Git can remove an old graph and still report success with the old chain
     // in place. Unlink just the chain: readers can walk the commits, and Git can build it anew.
     let dir = "${repo.dir}/objects/info/commit-graphs"
@@ -265,7 +351,7 @@ priv fn graph_commits(repo: Repository, fresh: bool) needs { Machine } fails { E
         if std.sys.Fs.exists(chain)? && !whole_chain(dir, std.sys.Fs.read(chain)?)? { std.sys.Fs.remove(chain)? }
     } catch { e => fail system("check the commit graph chain", e) }
     sync_objects(repo)?
-    written?
+    let _ = written?
 }
 
 priv fn whole_chain(dir: str, bytes: [u8]) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {

@@ -1,18 +1,18 @@
-/// Taking what a worker made into the repository, before anything old goes for it.
+/// Taking new packs into the repository, before anything old goes for them.
 ///
-/// Nothing that lies in a place, see [[link_apart]], counts for true: a disk can have damaged it, and whoever got
-/// hold of the worker can have written it. So the files leave the place first, for a directory in the repository,
-/// `objects/from-work/`, where a worker as a service of its own cannot write. There they are checked, and what they
-/// have to have is asked of the repository itself:
+/// The server has made them, and still nothing in a place, see [[link_apart]], counts for true: the disk can have damaged it,
+/// and this program or Git can have a defect. So the files are moved to a directory in the repository first,
+/// `objects/from-work/`. There they are checked, and what they have to have is asked of the repository itself:
 ///
-/// 1. All that the result names is there, as files with no other name, called as Git calls them, and each ends with the hash
-///    of the rest. A pack, its index and what else belongs to it name the same hash.
+/// 1. All that the result names is there, called as Git calls it, and each file ends with the hash of the rest. A pack, its
+///    index and what else belongs to it name the same hash.
 /// 2. After packing everything: all that the refs, their logs and the database lead to can be read without the old
 ///    packs. After packing what is new: each object of the old packs is in another one that stays.
 /// 3. Git finds the index over all packs and the graph of the commits right.
 ///
-/// What this does not find: an index of a pack that somebody wrote on purpose so that all hashes fit and it still names
-/// the wrong objects. Only reading each object again would, which takes longer than packing.
+/// This is against bad disks and our own mistakes, and not against somebody who writes such files on purpose: an index that
+/// names the wrong places and has fitting hashes is not found. So nothing from another process may come in this way. For that
+/// there is [[VersionControl.take_foreign]].
 namespace bs.vcs
 
 /// What came of taking the new packs in.
@@ -78,44 +78,41 @@ priv fn found_at(mine: str, there: str) -> Option<str> needs { std.sys.Fs } fail
 
 /// Moves the files that the result names out of the place. What the repository has under the same name stays there, except
 /// where Git gives one name to different files. Can be done again after it was cut short.
-priv fn take_files(repo: Repository, place: str, p: Packed, mine: str) needs { std.sys.Fs, std.os.Libc, Sys } fails { std.sys.IoError, Unsound } {
+priv fn take_files(repo: Repository, place: str, p: Packed, mine: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     std.sys.Fs.make_dir_all("$mine/pack")?
     std.sys.Fs.make_dir_all("$mine/graphs")?
     let packs = "${repo.dir}/objects/pack"
+    let made = "$place/git/objects"
     for name in p.new {
         for ending in PACK_ENDINGS {
             let file = "$name.$ending"
             // The name of a pack says what is in it, but not how old that is.
-            take(place, "git/objects/pack", file, "$mine/pack/$file", "$packs/$file", ending == "mtimes")?
+            take("$made/pack/$file", "$mine/pack/$file", "$packs/$file", ending == "mtimes")?
         }
     }
-    for name in p.index { take(place, "git/objects/pack", name, "$mine/pack/$name", "$packs/$name", name == INDEX)? }
-    for name in p.graph { take(place, "git/objects/info/commit-graphs", name, "$mine/graphs/$name", "${repo.dir}/objects/info/commit-graphs/$name", name == CHAIN)? }
+    for name in p.index { take("$made/pack/$name", "$mine/pack/$name", "$packs/$name", name == INDEX)? }
+    for name in p.graph { take("$made/info/commit-graphs/$name", "$mine/graphs/$name", "${repo.dir}/objects/info/commit-graphs/$name", name == CHAIN)? }
 }
 
 /// One file, if it is in the place. Whether it had to be is seen later.
-priv fn take(place: str, below: str, name: str, to: str, there: str, is_changing: bool) needs { std.sys.Fs, std.os.Libc, Sys } fails { std.sys.IoError, Unsound } {
-    if std.sys.Fs.exists(to)? { return }
-    let is_there = std.sys.Fs.exists(there)?
-    if is_there && !is_changing { return }
-    let parts = place.split("/")
-    let base = std.path.parent(place) ?? "/"
-    let words = "$base\0${parts[parts.len() - 1]}/$below\0$name\0"
-    let code = Sys.take(std.bytes.of_str("$words$to\0"))
-    if code == 0 || code == std.os.ENOENT { return }
+priv fn take(from: str, to: str, there: str, is_changing: bool) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if std.sys.Fs.exists(to)? || (std.sys.Fs.exists(there)? && !is_changing) { return }
     // Git makes the same pack once more, and leaves the link to the one that is there.
-    if code == std.os.ELOOP && is_there { return }
-    if code == std.os.ELOOP { fail Unsound { reason: "$name is not a file, or it is one with another name as well." } }
-    if code != std.os.EXDEV { fail std.sys.io_of(code, "$place/$below/$name") }
-    let raw = Sys.open_below(std.bytes.of_str(words))
-    if raw < 0 { fail std.sys.io_of(0 - raw, "$place/$below/$name") }
-    let source = std.os.from_raw(raw)
-    defer std.sys.Fs.close_quiet(move source)
+    if !std.sys.Fs.exists(from)? || !(std.sys.Fs.stat(from)?.kind is .File) { return }
+    match try std.sys.Fs.rename(from, to) {
+        .Ok(_) => return,
+        .Err(e) => if !is_other_disk(from, to)? { fail e },
+    }
     // Under a name of its own until it is whole.
     let fresh = "$to.new"
     std.sys.Fs.remove_tree(fresh)?
-    copy_file(source, fresh)?
+    copy_from(from, fresh)?
     std.sys.Fs.rename(fresh, to)?
+}
+
+/// Whether a file cannot get another name there without a copy.
+priv fn is_other_disk(from: str, to: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.stat(from)?.dev != std.sys.Fs.stat(std.path.parent(to) ?? "/")?.dev
 }
 
 /// The hashes at the end of a file of Git, after comparing the last one with the rest of the file.
@@ -217,7 +214,7 @@ priv fn check_objects(repo: Repository, p: Packed, mine: str, full: bool, needed
 priv fn all_needed(repo: Repository, needed: Vec<str>) -> Vec<str> needs { Machine } fails { Error } {
     let seen: std.Set<str> = std.Set.new()
     let out: Vec<str> = []
-    for ids in [tips_of(repo)?, logged_in(repo)?, those_there(repo, needed)?] { for id in ids { if seen.insert(id.clone()) { out.push(id.clone()) } } }
+    for ids in [tips_of(repo)?, logged_in(repo)?, those_there(repo, needed, .None)?] { for id in ids { if seen.insert(id.clone()) { out.push(id.clone()) } } }
     out
 }
 

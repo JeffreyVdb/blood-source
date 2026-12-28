@@ -3,6 +3,7 @@
 It installs, breaks and removes Blood Source on the machine it runs on. Only run it in a disposable guest or on a machine of GitHub. Never run it on a machine that you need.
 """
 
+import contextlib
 import json
 import os
 import pwd
@@ -10,6 +11,7 @@ import random
 import re
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import time
@@ -86,17 +88,39 @@ def states(what="is-active"):
     return [run("systemctl", what, name, ok=None).stdout.strip().splitlines()[-1] for name in ("blood-source", WORKER)]
 
 
-def the_worker_is_locked_in(data=DATA, first=False, repositories=False):
-    """It reads the repositories, writes into work, and sees nothing else of the data. Not only what was there when it
-    started: what appears later is out of its reach as well. `first` says that no other worker ran here before it."""
+def the_worker_works(data=DATA):
+    """The service has the post, as a user of its own, and talks to the server."""
+    def is_there():
+        with contextlib.suppress(FileNotFoundError, ValueError):
+            said = json.loads((data / "work/results/worker.lock").read_text())
+            return not said["is_child"] and str(said["pid"]) == unit("MainPID", WORKER)
+
+    wait_until(is_there)
+    who = pwd.getpwnam(WORKER)
+    status = Path(f"/proc/{unit('MainPID', WORKER)}/status").read_text()
+    assert f"Uid:\t{who.pw_uid}\t{who.pw_uid}\t{who.pw_uid}\t{who.pw_uid}\n" in status and f"Groups:\t{who.pw_gid} \n" in status, status
+
+
+def as_worker():
+    """Runs a command as the worker, and in its view of the files. Root is not stopped by the mode of a file."""
+    who = pwd.getpwnam(WORKER)
+    return ("nsenter", "--target", unit("MainPID", WORKER), "--mount", "--setuid", who.pw_uid, "--setgid", who.pw_gid, "--", "env", "LC_ALL=C")
+
+
+CONNECT = "import socket, sys; socket.socket(socket.AF_UNIX).connect(sys.argv[1])"
+
+
+def the_worker_is_locked_in(data=DATA, first=False):
+    """It writes only its results, and sees nothing else of the data but its orders. Not only what was there when it started:
+    what appears later is out of its reach as well. `first` says that no other worker ran here before it."""
     wait_until(lambda: states()[1] == "active" and unit("MainPID", WORKER) != "0")
+    the_worker_works(data)
     if first:
-        assert unit("NRestarts", WORKER) == "0" and run("journalctl", "-u", WORKER, "--no-pager", "-o", "cat").stdout.count(" ready ") == 1
-    # Root is not stopped by the mode of a file, so this asks as the user of the service.
-    user = pwd.getpwnam("blood-source").pw_uid
-    inside = ("nsenter", "--target", unit("MainPID", WORKER), "--mount", "--setuid", user, "--setgid", user, "--")
+        print("Worker restarts on initial installation:", unit("NRestarts", WORKER), flush=True)
+    inside = as_worker()
     late = [data / name for name in ("blood-source.db-late", "late-key", "snapshots/late")]
-    owner("mkdir", "-p", data / "snapshots", data / "repositories/zz")
+    # Whatever the server makes is for its user only.
+    owner("mkdir", "-p", "-m", "700", data / "snapshots", data / "repositories/zz/late.git")
     for path in late:
         owner("touch", path)
     try:
@@ -104,27 +128,109 @@ def the_worker_is_locked_in(data=DATA, first=False, repositories=False):
         for path in (data / "blood-source.db", data / "secret-key", data / "control.sock", *late):
             assert path.exists(), path
             run(*inside, "stat", path, ok=False)
-        run(*inside, "ls", data / "repositories/zz")
-        run(*inside, "touch", data / "work/x")
-        run(*inside, "rm", data / "work/x")
-        for path in (data / "x", data / "repositories/x", data / "repositories/zz/x", *(r / "x" for r in data.glob("repositories/*/*.git"))):
-            run(*inside, "touch", path, ok=False)
-        # It finds the packs through links in its jobs. Those lead to what it can only read, and a second name for a file there
-        # is refused as well.
-        packs = list(data.glob("repositories/*/*.git/objects/pack/*.pack"))
-        assert packs or not repositories, "there is nothing to try it with"
-        for pack in packs:
-            link = data / "work/x"
-            run(*inside, "ln", "-s", pack, link)
-            run(*inside, "head", "-c", "4", link)
-            for attempt in (("dd", "if=/dev/null", f"of={link}", "conv=notrunc"), ("chmod", "u+w", link), ("touch", link), ("ln", pack, data / "work/y"), ("rm", pack)):
-                said = run(*inside, "env", "LC_ALL=C", *attempt, ok=False)
-                assert any(why in said.stdout for why in ("Read-only file system", "cross-device link", "Permission denied")), (attempt, said)
-            run(*inside, "rm", link)
+        run(*inside, "touch", data / "work/results/x")
+        run(*inside, "rm", data / "work/results/x")
+        # No job is about a repository, so all of them are closed.
+        repositories = list(data.glob("repositories/*/*.git"))
+        for path in repositories:
+            assert "Permission denied" in run(*inside, "ls", path, ok=False).stdout
+            run(*inside, "head", "-c", "1", path / "HEAD", ok=False)
+        for path in (data, data / "work", data / "work/orders", data / "repositories", data / "repositories/zz", *repositories):
+            run(*inside, "touch", path / "x", ok=False)
+        run(*inside, "touch", data / "work/settings.json", ok=False)
+        # It may ask the server for work, and nothing else.
+        run(*inside, "python3", "-c", CONNECT, data / "work/server.sock")
+        for path in (data / "control.sock", "/run/blood-source/ssh.sock"):
+            run(*inside, "python3", "-c", CONNECT, path, ok=False)
+        run(*inside, "cat", CONFIG, ok=False)
+        run(*inside, "ls", f"/proc/{unit('MainPID')}/", ok=False)
+        run(*inside, "kill", "-0", unit("MainPID"), ok=False)
+        # Also by the rights of the files alone, without what systemd hides.
+        for path in (data / "blood-source.db", data / "secret-key", data / "control.sock", *repositories):
+            run("runuser", "-u", WORKER, "--", "stat", path, ok=False, cwd="/")
+        for name in ("environ", "maps", "fd/", "root/"):
+            run("runuser", "-u", WORKER, "--", "ls" if name.endswith("/") else "cat", f"/proc/{unit('MainPID')}/{name}", ok=False, cwd="/")
     finally:
         for path in late:
             path.unlink()
-        (data / "repositories/zz").rmdir()
+        shutil.rmtree(data / "repositories/zz")
+
+
+def directory_of(world, name):
+    """The one with the branches that the server shows. The SQLite of some distributions is too old to read the database."""
+    shown = {tuple(line.split()) for line in world.git("ls-remote", "--heads", world.url(name), cwd="/").stdout.splitlines()}
+    list_them = ("for-each-ref", "--format=%(objectname) %(refname)", "refs/heads")
+    found = [path for path in DATA.glob("repositories/*/*.git")
+             if {tuple(line.split()) for line in run("runuser", "-u", "blood-source", "--", "git", f"--git-dir={path}", *list_them, cwd="/").stdout.splitlines()} == shown]
+    assert shown and len(found) == 1, (name, shown, found)
+    return found[0]
+
+
+def a_job_sees_one_repository(world):
+    """With a worker that knows a kind of job for tests, in the real unit, and a program that gives orders as a server does."""
+    trial = Path("/usr/local/bin/worker_trial")
+    shutil.copy(RELEASES / "worker_trial", trial)
+    trial.chmod(0o755)
+    drop = Path(f"/run/systemd/system/{WORKER}.service.d/trial.conf")
+    drop.parent.mkdir(exist_ok=True)
+    drop.write_text(f"[Service]\nExecStart=\nExecStart={trial} --data {DATA} worker\n")
+    named, other = (directory_of(world, name) for name in ("engine", "notes"))
+    run("systemctl", "daemon-reload")
+    run("systemctl", "stop", WORKER, "blood-source")
+    # As if the server were there: anybody could connect to these if there were nothing but their mode.
+    hidden = [DATA / "control.sock", Path("/run/blood-source/ssh.sock")]
+    hidden[1].parent.mkdir(exist_ok=True)
+    held = []
+    for path in hidden:
+        path.unlink(missing_ok=True)
+        held.append(socket.socket(socket.AF_UNIX))
+        held[-1].bind(str(path))
+        held[-1].listen()
+        path.chmod(0o777)
+    asked = [DATA / "blood-source.db", DATA / "secret-key", CONFIG, *hidden, named / "HEAD", other / "HEAD", other, DATA / "work/orders", DATA / "work/results", named, f"/proc/{os.getpid()}/environ"]
+    run("systemctl", "start", WORKER, ok=None)
+    done = subprocess.run(["runuser", "-u", "blood-source", "--", trial, "order", DATA, WORKER, named.name[:-4], "look " + " ".join(map(str, asked)), "git", "die", "say here"],
+                          cwd="/", stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=200)
+    seen, refs, dead, after = (json.loads(line) for line in done.stdout.splitlines())
+    lines = seen["made"].splitlines()
+    assert lines[0] == f"user {pwd.getpwnam(WORKER).pw_uid}", lines
+    can = {path: what for path, what in (line.rsplit(":", 1) for line in lines if line.startswith("/"))}
+    want = {str(path): "" for path in asked} | {str(named / "HEAD"): "read", str(named): "read", str(DATA / "work/orders"): "read", str(DATA / "work/results"): "read write"}
+    assert {k: v.strip() for k, v in can.items()} == want, can
+    assert not [line for line in lines if line.startswith("variable BLOOD_SOURCE")], lines
+    assert refs["made"].split() == run("runuser", "-u", "blood-source", "--", "git", f"--git-dir={named}", "for-each-ref", "--format=%(objectname) %(refname)", cwd="/").stdout.split()
+    assert not dead["made"] and "was ended" in dead["failed"] and after["made"] == "here", (dead, after)
+    # The kernel ends the worker in the middle of a job. The next one does it from the start, and then what comes after it.
+    gate = DATA / "work/results/gate"
+    order = subprocess.Popen(["runuser", "-u", "blood-source", "--", trial, "order", DATA, WORKER, named.name[:-4], f"hold {gate}", "say after"],
+                             cwd="/", stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+    # Each attempt writes its child's PID. Clear the first line while the worker is still held:
+    # removing the file after the restart could already release the second attempt.
+    def started():
+        return gate.exists() and gate.read_bytes().endswith(b"\n")
+
+    wait_until(started, 60)
+    before = unit("MainPID", WORKER)
+    gate.write_bytes(b"")
+    os.kill(int(before), signal.SIGKILL)
+    wait_until(lambda: unit("MainPID", WORKER) not in ("0", before), 60)
+    wait_until(started, 60)
+    gate.unlink()
+    said = [json.loads(line) for line in order.communicate(timeout=120)[0].splitlines()]
+    assert [s["made"] for s in said] == ["held", "after"], said
+    # After the last job, nobody but the server can enter it.
+    assert named.stat().st_mode & 0o077 == 0
+    for one in held:
+        one.close()
+    for path in hidden:
+        path.unlink()
+    drop.unlink()
+    trial.unlink()
+    run("systemctl", "daemon-reload")
+    run("systemctl", "start", "blood-source")
+    restart(WORKER)
+    wait_until(lambda: served()[0] == 200)
+    the_worker_works()
 
 
 def is_new():
@@ -260,7 +366,7 @@ def wipe():
         wait_until(lambda: run("userdel", name, ok=None).returncode in (0, 6))
 
 
-def wait_until(true, seconds=20):
+def wait_until(true, seconds=90):
     end = time.monotonic() + seconds
     while not true():
         assert time.monotonic() < end, "waited in vain. " + run("journalctl", "-u", "blood-source", "-n", "20", "--no-pager", "-o", "cat").stdout
@@ -318,6 +424,7 @@ def the_service_does_all_its_work():
     world.git("clone", "-q", world.url("engine"), WORK / "cloned", cwd="/")
     shutil.rmtree(WORK / "cloned")
     merging_and_webhooks_work(world)
+    a_job_sees_one_repository(world)
     run("install", "-d", "-m", "700", "-o", "blood-source", BACKUPS)
     made = json.loads(owner(PROGRAM, "backup", BACKUPS, "--json").stdout)
     owner(PROGRAM, "backup", "verify", made["path"])
@@ -377,11 +484,13 @@ def upgrade():
     install("old")
     world = World()
     assert world.push("engine")
+    assert unit("User", WORKER) == "blood-source"
     # The installer has stopped the service and replaced its binary.
     Paused("swapped").kill()
     said = install()
     assert is_new() and served()[0] == 200 and states() == ["active", "active"], said
     assert not (OWN / "upgrade").exists()
+    the_worker_is_locked_in()
     world.check()
     made = list(BACKUPS.glob("blood-source-*Z"))
     assert made

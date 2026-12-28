@@ -18,6 +18,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from accounts import run as accounts  # noqa: E402
+from ages import trust_the_clock  # noqa: E402
 from git.world import FORMATS, SSHD, WAYS, World  # noqa: E402
 from repos.run import differences  # noqa: E402
 
@@ -107,6 +108,7 @@ class Copies(Case):
         gone = w.directory(made)
         w.server.stop()
         self.change(w, f"UPDATE repositories SET purge_after = 1 WHERE id = {made}")
+        trust_the_clock(w.data)
         # The clean-up comes every hour, and here at once.
         self.change(w, "UPDATE schedules SET next_at = 0 WHERE kind = 'cleanup'")
         w.start()

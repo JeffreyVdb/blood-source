@@ -12,6 +12,7 @@ on:
       - .dockerignore
       - contrib/**
       - tests/install/**
+      - scripts/prepare-install
       - scripts/pack-release
       - scripts/sign-release
       - server/src/ops/**
@@ -25,6 +26,7 @@ on:
       - .dockerignore
       - contrib/**
       - tests/install/**
+      - scripts/prepare-install
       - scripts/build
       - scripts/ci-prepare
       - scripts/setup
@@ -69,8 +71,6 @@ jobs:
             runner: ubuntu-24.04-arm
     env:
       TARGET: ${{ matrix.target }}
-      # The end of phase 2: its database has older migrations.
-      OLD: 8975f5d6b40b
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -85,8 +85,8 @@ jobs:
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: old
         with:
-          path: old-binary
-          key: install-old-${{ env.OLD }}-${{ runner.arch }}
+          path: build/install-old
+          key: install-old-${{ runner.arch }}-${{ hashFiles('scripts/prepare-install') }}
       - id: downloads
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -109,23 +109,19 @@ jobs:
       - run: scripts/ci-prepare
       - run: scripts/setup --tools
       - run: build/tools/shellcheck install.sh contrib/container/sshd contrib/container/healthcheck
-      - run: scripts/build
+      - run: scripts/build --packed-web
+      - run: scripts/build-helpers
       - name: Build the old version
         if: steps.old.outputs.cache-hit != 'true'
-        run: |
-          git clone --quiet . build/old
-          git -C build/old checkout --quiet "$OLD"
-          build/old/scripts/setup
-          build/old/scripts/build
-          install -D "build/old/build/$TARGET/blood-source" old-binary/blood-source
+        run: scripts/prepare-install
       - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.old.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: old-binary
-          key: install-old-${{ env.OLD }}-${{ runner.arch }}
+          path: build/install-old
+          key: install-old-${{ runner.arch }}-${{ hashFiles('scripts/prepare-install') }}
       - run: |
           mkdir binaries
           cp "build/$TARGET/blood-source" binaries/new
-          cp old-binary/blood-source binaries/old
+          cp build/install-old binaries/old
       - name: Install, recover an interrupted upgrade and remove
         run: tests/install/run.py binaries/new --old binaries/old

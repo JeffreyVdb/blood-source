@@ -1,7 +1,7 @@
 /// The process that does the jobs: `blood-source worker`.
 ///
 /// It never opens the database and never writes into a repository. Exactly one works for a data directory: it holds a
-/// lock on `work/worker.lock`, and what it writes there says who it is.
+/// lock on `work/results/worker.lock`, and what it writes there says who it is.
 namespace bs.worker
 
 /// Who the worker is. The file says so, the lock on it whether it is still true.
@@ -17,22 +17,55 @@ pub struct Present {
 /// More than this is in no such file.
 priv const MOST_PRESENT: u64 = 4096
 
-/// The worker of a data directory, if there is one.
-pub fn present(l: bs.store.Layout) -> Option<Present> needs { std.sys.Fs } {
-    let path = place_of(l, bs.store.WORKER_LOCK)
-    if !is_locked(path) { return .None }
+/// The worker of a data directory, if there is one, as it says itself.
+pub fn present(l: bs.store.Layout) -> Option<Present> needs { std.sys.Fs, std.sys.Clock } {
     let nameless = Present { pid: 0, version: "", is_child: false, since: 0 }
-    let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow) ?? return .Some(nameless)
+    let fd = std.sys.Fs.open(place_of(l, bs.store.WORKER_LOCK), .ReadNonBlockNoFollow) ?? return .None
     defer std.sys.Fs.close_quiet(move fd)
+    if !is_locked(fd) { return .None }
+    let st = std.sys.Fs.stat_fd(fd) ?? return .Some(nameless)
+    if !(st.kind is .File) { return .Some(nameless) }
     let bytes = std.bytes.Bytes.new()
     if (try std.sys.Fs.read_at(fd, 0, MOST_PRESENT, mut bytes)).is_err() { return .Some(nameless) }
     // It can be writing just now.
     let read: Option<Present> = try std.json.decode<Present>(std.text.from_utf8_lossy(bytes.view_of()).trim())
-    .Some(read ?? nameless)
+    let p = read ?? nameless
+    .Some(Present { version: plain(p.version, MOST_VERSION), since: std.num.clamp<i64>(p.since, 0, std.num.max<i64>(wall_ms(), 0)), ..p })
 }
 
-/// Whether a job is being done, by the worker or by somebody else.
-pub fn is_busy(l: bs.store.Layout) -> bool needs { std.sys.Fs } { names(l).any({ n => is_claimed(l, n) }) }
+/// Whether a job is being done, as far as the worker says.
+pub fn is_busy(l: bs.store.Layout) -> bool needs { std.sys.Fs, std.os.Libc, bs.vcs.Sys } { names(l).any({ n => is_claimed(l, n) }) }
+
+/// What a worker has to know of the settings of the server. The file with those has secrets in it, so the worker cannot
+/// read it. The server writes this one into `work/orders` at each start.
+@derive(Eq, Show, std.Json)
+pub struct Settings {
+    pub format: i64 = FORMAT,
+    pub git_program: str,
+    pub git_processes: u64,
+    pub git_memory_mb: u64,
+    pub log_level: str,
+    pub log_format: str,
+}
+
+priv const SETTINGS: str = "settings.json"
+
+/// For the server, after [[prepare]].
+pub fn write_settings(l: bs.store.Layout, s: Settings) needs { std.sys.Fs, Rights } fails { std.sys.IoError } {
+    let path = "${orders_in(l)}/$SETTINGS"
+    std.sys.Fs.write("$path.new", std.bytes.of_str(std.json.encode(s)))?
+    if worker_group(l) is .Some(g) { checked(Rights.open_file(c_path("$path.new"), g), path)? }
+    std.sys.Fs.rename("$path.new", path)?
+}
+
+/// `None` as long as no server of this version has begun.
+pub fn read_settings(l: bs.store.Layout) -> Option<Settings> needs { std.sys.Fs } {
+    let fd = std.sys.Fs.open("${orders_in(l)}/$SETTINGS", .ReadNonBlockNoFollow) ?? return .None
+    defer std.sys.Fs.close_quiet(move fd)
+    let read: Option<Settings> = try std.json.decode<Settings>(text_of(fd, MOST_PRESENT)?)
+    if read?.format != FORMAT { return .None }
+    read
+}
 
 /// The right to be the worker of a data directory.
 pub linear struct Post {
@@ -57,9 +90,9 @@ priv const POST_PAUSE_MS: i64 = 40
 
 /// Takes the lock, and ends whatever Git an earlier worker left.
 pub fn take_post(l: bs.store.Layout) -> Post needs { std.sys.Fs, std.sys.Clock, std.os.Libc, bs.vcs.Sys } fails { PostError } {
-    if !(std.sys.Fs.exists(l.work) ?? false) { fail PostError.NoDirectory { path: l.work.clone() } }
+    if !(std.sys.Fs.exists(results_in(l)) ?? false) { fail PostError.NoDirectory { path: results_in(l) } }
     let path = place_of(l, bs.store.WORKER_LOCK)
-    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .ReadWriteCreateNoFollow, 384) catch { e => fail PostError.System { reason: e } }
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .ReadWriteCreateNoFollow, SHARED_FILE) catch { e => fail PostError.System { reason: e } }
     errdefer std.sys.Fs.close_quiet(move fd)
     for n in 1..=POST_TRIES {
         match try std.sys.Fs.lock(fd, .ExclusiveNonBlocking) {
@@ -112,7 +145,7 @@ priv const MOMENT_MS: i64 = 2000
 
 /// For the one who has the [[Post]]: does jobs until the server says that this worker is to end,
 /// until [[bs.vcs.Engine.halt]], or until the lock is not the one of this directory any more.
-pub fn work_until_told(l: bs.store.Layout, socket: str, is_child: bool) needs { Shop } {
+pub fn work_until_told(l: bs.store.Layout, socket: str, is_child: bool, settings: str) needs { Shop } {
     let me = Present { pid: std.sys.Process.pid().to_u64(), version: bs.build_info.VERSION, is_child, since: wall_ms() }
     write_present(l, me)
     let known = present(l)
@@ -128,7 +161,7 @@ pub fn work_until_told(l: bs.store.Layout, socket: str, is_child: bool) needs { 
         if bs.vcs.Engine.is_halted() { return }
         // The server hears of a result by the next call.
         if !worked && wait_ms > 0 { rest_for(wait_ms) }
-        match try bs.link.ask_worker(socket, bs.link.WorkerCall { version: bs.build_info.VERSION, is_child }) {
+        match try bs.link.ask_worker(socket, bs.link.WorkerCall { version: bs.build_info.VERSION, is_child, settings: .Some(settings.clone()) }) {
             .Ok(said) => {
                 if said.leave { return }
                 last_seen = std.sys.Clock.now()
@@ -169,6 +202,7 @@ priv fn rest_for(ms: i64) needs { bs.vcs.Engine, std.sys.Clock } {
 priv fn do_all(l: bs.store.Layout) -> (bool, i64) needs { Shop } {
     let worked = false
     let wait_ms: i64 = 0
+    tidy_results(l)
     for name in names(l) {
         if bs.vcs.Engine.is_halted() { break }
         if has_outcome(l, name) { continue }
@@ -180,8 +214,10 @@ priv fn do_all(l: bs.store.Layout) -> (bool, i64) needs { Shop } {
                 worked = true
                 let failed = if read_outcome(l, name) is .Some(o) { o.failed.clone() } else { Option<str>.None }
                 let fields: Vec<std.log.Field> = [.Str("kind", job.kind), .Int("repository", job.repository), .Uint("ms", (std.sys.Clock.now() - begin) / 1_000_000)]
-                if failed is .Some(reason) { fields.push(.Str("reason", bs.system.without_hazards(reason))) }
-                std.Log.log(if failed is .Some(_) { .Warn } else { .Info }, "worker", if failed is .Some(_) { "a job failed" } else { "did a job" }, fields)
+                let is_bad = failed is .Some(_)
+                let reason = failed ?? ""
+                if is_bad { fields.push(.Str("reason", reason)) }
+                std.Log.log(if is_bad { .Warn } else { .Info }, "worker", if is_bad { "a job failed" } else { "did a job" }, fields)
             },
             .Wait(ms) => { wait_ms = std.num.max(wait_ms, std.num.min(ms, MOMENT_MS)) },
             .Taken | .Left => { wait_ms = MOMENT_MS },

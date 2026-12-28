@@ -70,10 +70,10 @@ def check():
         units = pool.submit(run, "scripts/check", "check", "lint", "test")
         run("scripts/build", "--release", "--packed-web")
         prepare.result()
+        run("scripts/build-helpers")
         installed = pool.submit(run, "python3", "-I", machine)
         run("scripts/check", "binary", "smoke")
         run("tests/smoke/run.py", "--container", el9, "build/linux-x64/blood-source")
-        run("scripts/build-helpers")
         ssh.result()
         runners.result()
         small = len(os.sched_getaffinity(0)) <= 2

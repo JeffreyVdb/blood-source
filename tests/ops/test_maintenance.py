@@ -7,6 +7,7 @@ import time
 import harness as h
 import ops
 import repos
+from ages import trust_the_clock
 
 
 def with_data(test, names=("one", "two"), commits=3, format=None):
@@ -78,6 +79,7 @@ def what_expired_goes_and_the_rest_stays(format):
         # Git takes the age of an object from its pack. This makes them all older than both.
         for n in os.listdir(r.path + "/objects/pack"):
             os.utime(f"{r.path}/objects/pack/{n}", (1_600_000_000, 1_600_000_000))
+        trust_the_clock(data)
         assert maintain(data, "ann/one", "--full")[0]["result"] == "done"
         kept = [n for n in repos.refs(r.path) if n.startswith("refs/blood-source/")]
         assert len(kept) == 1 and repos.refs(r.path)[kept[0]] == ids["young"], kept

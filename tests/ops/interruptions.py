@@ -7,6 +7,7 @@ import subprocess
 
 import harness as h
 import ops
+import stops
 
 
 def check_restored(data, backup, original):
@@ -40,68 +41,18 @@ def prepared(top, rounds=600):
     return backup, ops.dump(data)
 
 
-SHIM = r"""
-#define _GNU_SOURCE
-#include <dlfcn.h>
-#include <errno.h>
-#include <fcntl.h>
-#include <signal.h>
-#include <stdarg.h>
-#include <stdatomic.h>
-#include <stdlib.h>
-#include <sys/stat.h>
-#include <sys/syscall.h>
-#include <unistd.h>
-
-/* Counts the calls that change files. Before call number SHIM_AT it kills the process, or with
- * SHIM_FAIL that call fails and does nothing. */
-static atomic_long calls;
-static int stop(void) {
-    if (atomic_fetch_add(&calls, 1) + 1 != atol(getenv("SHIM_AT"))) return 0;
-    if (!getenv("SHIM_FAIL")) kill(getpid(), SIGKILL);
-    /* A call can fail without the command failing. Do not count this write. */
-    static const char hit[] = "SHIM_HIT\n";
-    syscall(SYS_write, STDERR_FILENO, hit, sizeof(hit) - 1);
-    errno = EIO;
-    return 1;
-}
-#define REAL(name) ((__typeof__(&name))dlsym(RTLD_NEXT, #name))
-#define WRAP(type, name, args, pass) type name args { return stop() ? -1 : REAL(name) pass; }
-WRAP(int, mkdir, (const char *p, mode_t m), (p, m))
-WRAP(int, mkdirat, (int d, const char *p, mode_t m), (d, p, m))
-WRAP(int, rename, (const char *a, const char *b), (a, b))
-WRAP(int, unlink, (const char *p), (p))
-WRAP(int, unlinkat, (int d, const char *p, int f), (d, p, f))
-WRAP(int, fsync, (int fd), (fd))
-WRAP(int, fdatasync, (int fd), (fd))
-WRAP(int, ftruncate, (int fd, off_t n), (fd, n))
-WRAP(int, ftruncate64, (int fd, off64_t n), (fd, n))
-WRAP(ssize_t, write, (int fd, const void *b, size_t n), (fd, b, n))
-WRAP(ssize_t, pwrite, (int fd, const void *b, size_t n, off_t at), (fd, b, n, at))
-WRAP(ssize_t, pwrite64, (int fd, const void *b, size_t n, off64_t at), (fd, b, n, at))
-#define MODE(flags) mode_t m = 0; if (flags & O_CREAT) { va_list l; va_start(l, flags); m = va_arg(l, mode_t); va_end(l); if (stop()) return -1; }
-int open(const char *p, int flags, ...) { MODE(flags) return REAL(open)(p, flags, m); }
-int open64(const char *p, int flags, ...) { MODE(flags) return REAL(open64)(p, flags, m); }
-int openat(int d, const char *p, int flags, ...) { MODE(flags) return REAL(openat)(d, p, flags, m); }
-"""
-
-
 def at_every_step(fail):
     """Stops backup, with and without deleting old ones, restore and the first start at every call that changes a file, one after another."""
-    compiler = shutil.which("cc") or shutil.which("gcc") or shutil.which("clang")
-    if not compiler:
-        raise h.Skipped("no C compiler to build the library that stops the program")
     with h.scratch() as top:
         backup, original = prepared(top, 20)
-        with open(top + "/shim.c", "w") as f:
-            f.write(SHIM)
-        subprocess.run([compiler, "-O1", "-shared", "-fPIC", "-o", top + "/shim.so", top + "/shim.c", "-ldl"], check=True)
+        library = stops.build(top)
+        assert library, "install a C compiler"
 
         def cut_off():
             """What a first start leaves that is killed while it makes the database."""
             for n in range(1, 1000):
                 place = f"{top}/cut{n}"
-                subprocess.run([h.binary(), "start", place], capture_output=True, env={"LD_PRELOAD": top + "/shim.so", "SHIM_AT": str(n)}, timeout=60)
+                subprocess.run([h.binary(), "start", place], capture_output=True, env=stops.at(library, h.binary(), n), timeout=60)
                 if os.path.exists(place + "/tmp/new.db") and os.path.getsize(place + "/tmp/new.db") > 0:
                     assert not os.path.exists(h.database(place))
                     # Longer than what the next start writes, so that a part of it could be left over.
@@ -129,7 +80,7 @@ def at_every_step(fail):
                 "start": [h.binary(), "start", place],
                 "start again": [h.binary(), "start", place],
             }[what]
-            env = {"LD_PRELOAD": top + "/shim.so", "SHIM_AT": str(n), **({"SHIM_FAIL": "1"} if fail else {})}
+            env = stops.at(library, words[0], n, fail)
             done = subprocess.run(words, capture_output=True, text=True, env=env, timeout=60)
             assert done.returncode in ((0, 1) if fail else (0, -9)) and "trap" not in done.stderr, done
             if what == "restore":
@@ -162,7 +113,7 @@ def at_every_step(fail):
                     assert ops.answer("backup", "verify", path)["ok"]
                 shutil.rmtree(place)
             assert done.returncode != 0 or kind == 2, f"{what} answered that all is well, and it is not"
-            return kind, done.returncode == 0 and "SHIM_HIT" not in done.stderr
+            return kind, done.returncode == 0 and stops.HIT not in done.stderr
 
         # A first start has over a thousand calls. Queue several groups together so that
         # one slow sync does not hold up the next group. Each start still gets its own disk files.
@@ -195,4 +146,9 @@ def every_step_can_fail():
 
 
 if __name__ == "__main__":
+    # Exercise every sync call without waiting for physical writes. The shim must be executable.
+    if not os.getenv("TMPDIR") and os.access("/dev/shm", os.W_OK):
+        disk = os.statvfs("/dev/shm")
+        if not disk.f_flag & os.ST_NOEXEC and disk.f_bavail * disk.f_frsize >= 1024**3:
+            os.environ["TMPDIR"] = "/dev/shm"
     h.main([killed_at_every_step, every_step_can_fail])

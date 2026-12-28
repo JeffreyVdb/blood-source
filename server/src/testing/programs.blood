@@ -20,6 +20,12 @@ pub fn main() -> u8 {
             "repository_writer" => {
                 provide { bs.pushes.Underway.Live, bs.repositories.Locks.Live } { bs.testing.repository_writer.enter(args) }
             },
+            "worker_trial" => {
+                provide { httpd.Sys, httpd.Io.Live, bs.assets.Packed, bs.ops.Disk, bs.vcs.Sys, bs.system.Memory, bs.system.LogWriter, bs.worker.Rights,
+                    bs.system.Programs, bs.runner.setup.Sys, bs.runner.setup.Progress.Quiet, bs.tasks.More.None, bs.hooks.Pace.Usual, bs.testing.worker_trial.Trial } {
+                    provide { bs.system.LogOutput(.Info, bs.system.log_shape(.Text)) } { bs.testing.worker_trial.enter(args) }
+                }
+            },
             name => {
                 std.sys.Stdio.eprintln("no test program is called \"$name\"")
                 2

@@ -1,20 +1,27 @@
 #!/usr/bin/env bash
-# The last release before the worker, with a database the current version must migrate.
+# The previous worker ran as the server user, with a database the current version must migrate.
 set -euo pipefail
-cd "$(dirname "$0")/.."
-commit=8975f5d6b40bd09e54a71c8d14f3f7ae0ae33db313405a7d1723732dcf12eb68
+. "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
+cd "$root"
+target=$(host_target)
+commit=76a71c350741c21787efdf08f1c98ef6c545b85c99090c3a3771a6b2ac9b517b
 cache=${XDG_CACHE_HOME:-$HOME/.cache}/blood-source
 mkdir -p "$cache"
 exec 9>"$cache/installer.lock"
 flock 9
-if [ ! -x "$cache/$commit" ]; then
+if [ ! -x "$cache/$commit-$target" ]; then
     git cat-file -e "$commit" || { echo "Fetch the repository history for $commit" >&2; exit 1; }
     temp=$(mktemp -d "$cache/old.XXXXXXXX")
     trap 'rm -rf "$temp"' EXIT
     git archive "$commit" | tar -xf - -C "$temp"
-    "$temp/scripts/setup"
-    "$temp/scripts/build"
-    mv "$temp/build/linux-x64/blood-source" "$cache/$commit"
+    "$temp/scripts/setup" --no-web
+    # The upgrade exercises an old database and installed services. Do not
+    # build the historical frontend or run its JavaScript size checks.
+    mkdir -p "$temp/web/dist"
+    touch -d @1 "$temp/web/dist/index.html"
+    "$temp/scripts/pack-web" --empty
+    "$temp/scripts/build" --packed-web
+    mv "$temp/build/$target/blood-source" "$cache/$commit-$target"
 fi
 mkdir -p build
-cp "$cache/$commit" build/install-old
+cp "$cache/$commit-$target" build/install-old
