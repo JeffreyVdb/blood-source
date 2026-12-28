@@ -61,7 +61,40 @@ int bs_system_import_root(const uint8_t *name, size_t len) {
     return fd;
 }
 
-void bs_system_import_close(int fd) { if (fd >= 0) close(fd); }
+/* Only this standalone command owns the lock. Clear the signal handler's
+ * reference before the descriptor can be reused. */
+static volatile sig_atomic_t active_work = -1;
+
+void bs_system_import_close(int fd) {
+    if (fd < 0) return;
+    if (fd == active_work) {
+        active_work = -1;
+        alarm(0);
+    }
+    close(fd);
+}
+
+static int read_all(int fd, uint8_t *buf, size_t count) {
+    while (count) {
+        ssize_t n = read(fd, buf, count);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) return -1;
+        buf += n;
+        count -= n;
+    }
+    return 0;
+}
+
+static int write_all(int fd, const uint8_t *buf, size_t count) {
+    while (count) {
+        ssize_t n = write(fd, buf, count);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) return -1;
+        buf += n;
+        count -= n;
+    }
+    return 0;
+}
 
 static int regular(int root, const char *name, struct stat *st) {
     int probe = beneath(root, name, O_PATH | O_CLOEXEC);
@@ -83,19 +116,22 @@ int64_t bs_system_import_read(int root, const uint8_t *name, size_t len, uint8_t
     int fd = regular(root < 0 ? AT_FDCWD : root, path, &st);
     if (fd < 0) return fd;
     int64_t n = st.st_size;
-    if (cap && (n > (int64_t)cap || read(fd, buf, cap) != n)) n = -1;
+    if (n < 0 || (cap && (n > (int64_t)cap || read_all(fd, buf, n)))) n = -1;
     close(fd);
     return n;
 }
 
-/* One directory per uid, with the lock on the directory itself. A subsequent
- * invocation can remove an interrupted snapshot without racing a living one. */
+/* Also called by the signal handler. Only unlinkat and errno here. */
 static int clean(int dir) {
-    const char *names[] = {"raw", "raw-wal", "raw-shm", "raw-journal",
-                           "copy", "copy-wal", "copy-shm", "copy-journal", NULL};
-    for (int i = 0; names[i]; ++i)
-        if (unlinkat(dir, names[i], 0) && errno != ENOENT) return -1;
-    return 0;
+    static const char *const names[] = {"raw", "raw-wal", "raw-shm", "raw-journal",
+                                        "copy", "copy-wal", "copy-shm", "copy-journal", NULL};
+    int result = 0;
+    for (int i = 0; names[i]; ++i) {
+        int rc;
+        do { rc = unlinkat(dir, names[i], 0); } while (rc && errno == EINTR);
+        if (rc && errno != ENOENT) result = -1;
+    }
+    return result;
 }
 
 /* The name alone is no proof that a directory is ours. Only adopt an empty
@@ -120,12 +156,16 @@ static int recognize(int fd) {
     return empty ? mkdirat(fd, mark, 0700) : -1;
 }
 
-static void deadline(int sig) {
-    (void)sig;
-    static const char message[] = "Import plan took more than five minutes. Try a smaller, consistent backup.\n";
-    ssize_t ignored = write(STDERR_FILENO, message, sizeof message - 1);
-    (void)ignored;
-    _exit(1);
+static void interrupted(int sig) {
+    int dir = active_work;
+    if (dir >= 0) clean(dir);
+    if (sig == SIGALRM) {
+        static const char message[] = "Import plan took more than five minutes. Try a smaller, consistent backup.\n";
+        ssize_t ignored = write(STDERR_FILENO, message, sizeof message - 1);
+        (void)ignored;
+        _exit(1);
+    }
+    _exit(128 + sig);
 }
 
 static int same_dir(int a, int b) {
@@ -136,15 +176,15 @@ static int same_dir(int a, int b) {
 /* SQLite resolves its filenames. Check that nobody else can replace a directory
  * on the way there. A sticky directory such as /tmp protects our own entry.
  * Reject staging inside either installation before even making the directory. */
-static int safe_parents(int dir, int source, int target) {
+static int outside(int dir, int first, int second, int check_owner) {
     int fd = dup(dir);
     if (fd < 0) return 0;
     int safe = 0;
     for (int i = 0; i < PATH_MAX; ++i) {
         struct stat st;
-        if (same_dir(fd, source) || same_dir(fd, target) || fstat(fd, &st) ||
-            (st.st_uid != 0 && st.st_uid != geteuid()) ||
-            ((st.st_mode & 0022) && !(st.st_mode & S_ISVTX))) break;
+        if (same_dir(fd, first) || same_dir(fd, second) || fstat(fd, &st)) break;
+        if (check_owner && ((st.st_uid != 0 && st.st_uid != geteuid()) ||
+            ((st.st_mode & 0022) && !(st.st_mode & S_ISVTX)))) break;
         int up = openat(fd, "..", O_PATH | O_DIRECTORY | O_CLOEXEC);
         if (up < 0) break;
         safe = same_dir(fd, up);
@@ -164,24 +204,40 @@ static int parent_of(char *path, char **leaf) {
     return beneath(AT_FDCWD, parent, O_PATH | O_DIRECTORY | O_CLOEXEC);
 }
 
+/* For an absent destination, find the last existing parent. The first
+ * missing component must not be the directory we are about to create. */
+static int missing_parent(char *data, int parent, const char *leaf) {
+    for (;;) {
+        char *other;
+        int dir = parent_of(data, &other);
+        if (dir >= 0) {
+            if (same_dir(parent, dir) && !strcmp(leaf, other)) {
+                close(dir);
+                return -1;
+            }
+            return dir;
+        }
+        if (errno != ENOENT || other == data || !*data) return -1;
+    }
+}
+
 static int private_dir(char *path, int source, int target, char *data) {
     char *leaf;
     int parent = parent_of(path, &leaf);
     if (parent < 0) return -1;
-    int safe = *leaf && strcmp(leaf, ".") && strcmp(leaf, "..") && safe_parents(parent, source, target);
-    if (safe && target == -2) {
-        char *other;
-        int dir = parent_of(data, &other);
-        if (dir >= 0) {
-            if (same_dir(parent, dir) && !strcmp(leaf, other)) safe = 0;
-            close(dir);
-        }
-    }
+    int nearest = target == -2 ? missing_parent(data, parent, leaf) : target;
+    int safe = nearest >= 0 && *leaf && strcmp(leaf, ".") && strcmp(leaf, "..") &&
+               outside(parent, source, target, 1);
     int fd = -1;
     /* leaf is a single component and READ_ONLY includes O_NOFOLLOW. The
      * scratch directory may itself be a mount on a roomier filesystem. */
     if (safe && (!mkdirat(parent, leaf, 0700) || errno == EEXIST))
         fd = openat(parent, leaf, READ_ONLY | O_DIRECTORY);
+    if (fd >= 0 && (!outside(source, fd, -1, 0) || !outside(nearest, fd, -1, 0))) {
+        close(fd);
+        fd = -1;
+    }
+    if (target == -2 && nearest >= 0) close(nearest);
     close(parent);
     return fd;
 }
@@ -202,9 +258,9 @@ int bs_system_import_work(int source, int target, const uint8_t *name, size_t le
     }
     struct rlimit zero = {0, 0};
     if (setrlimit(RLIMIT_CORE, &zero)) return -1;
-    /* This command owns the process. A deadline also bounds work inside
-     * SQLite on a malformed database. Recovery is the same as after a kill. */
-    if (signal(SIGALRM, deadline) == SIG_ERR) return -1;
+    struct sigaction action = {.sa_handler = interrupted};
+    if (sigfillset(&action.sa_mask) || sigaction(SIGALRM, &action, NULL) ||
+        sigaction(SIGINT, &action, NULL) || sigaction(SIGTERM, &action, NULL)) return -1;
     struct rlimit size;
     if (getrlimit(RLIMIT_FSIZE, &size) || signal(SIGXFSZ, SIG_IGN) == SIG_ERR) return -1;
     if (size.rlim_cur > 32 * GIB) {
@@ -215,12 +271,13 @@ int bs_system_import_work(int source, int target, const uint8_t *name, size_t le
     umask(0077);
     int fd = private_dir(path, source, target, data);
     if (fd < 0) return -1;
-    if (same_dir(fd, source) || same_dir(fd, target) || fstat(fd, &st) ||
+    if (fstat(fd, &st) ||
         st.st_uid != geteuid() || (st.st_mode & 07777) != 0700 ||
-        flock(fd, LOCK_EX | LOCK_NB) || recognize(fd) || clean(fd)) {
+        flock(fd, LOCK_EX | LOCK_NB) || recognize(fd)) {
         close(fd);
         return -1;
     }
+    active_work = fd;
     return fd;
 }
 
@@ -235,12 +292,24 @@ static int stamps(int root, const char *path, int fds[2], uint64_t *out) {
     int journal = regular(root, file, &st);
     if (journal >= 0) close(journal);
     if (journal != -2) return -1;
+    /* Only observe the directory entry. Never open the shared-memory file. */
+    snprintf(file, sizeof file, "%s-shm", path);
+    char *leaf = strrchr(file, '/');
+    if (leaf) *leaf++ = 0;
+    int parent = beneath(root, leaf ? file : ".", O_PATH | O_DIRECTORY | O_CLOEXEC);
+    if (parent < 0) return -1;
+    int present = fstatat(parent, leaf ? leaf : file, &st, AT_SYMLINK_NOFOLLOW) == 0;
+    int trouble = !present && errno != ENOENT;
+    close(parent);
+    if (trouble) return -1;
+    out[14] = present;
     for (int i = 0; i < 2; ++i) {
         snprintf(file, sizeof file, "%s%s", path, i ? "-wal" : "");
         int fd = fds[i] = regular(root, file, &st);
         if (i && fd == -2) memset(&st, 0, sizeof st);
         else if (fd < 0) return fd;
-        if (st.st_size > 16 * GIB || (!i && st.st_size < 100)) return -1;
+        if (st.st_size < 0 || (!i && (st.st_size < 100 || st.st_size > 16 * GIB))) return -1;
+        if (i && st.st_size > 4 * GIB) return -7;
         *out++ = st.st_size;
         *out++ = st.st_dev;
         *out++ = st.st_ino;
@@ -257,22 +326,39 @@ static int transfer(int src, int dir, const char *name, uint64_t remaining) {
     if (fd < 0) return -1;
     uint8_t buf[65536];
     while (remaining) {
-        ssize_t got = read(src, buf, remaining < sizeof buf ? remaining : sizeof buf);
-        if (got <= 0 || write(fd, buf, got) != got) break;
-        remaining -= got;
+        size_t n = remaining < sizeof buf ? remaining : sizeof buf;
+        if (read_all(src, buf, n) || write_all(fd, buf, n)) break;
+        remaining -= n;
     }
     return close(fd) || remaining ? -1 : 0;
 }
 
+/* Timestamps alone can miss an in-place write. Compare a second read of
+ * both files with the staged bytes, then check their names and times again. */
+static int unchanged(int source, int dir, const char *name, uint64_t size) {
+    int staged = openat(dir, name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    if (staged < 0) return 0;
+    uint8_t a[65536], b[65536];
+    while (size) {
+        size_t n = size < sizeof a ? size : sizeof a;
+        if (read_all(source, a, n) || read_all(staged, b, n) || memcmp(a, b, n)) break;
+        size -= n;
+    }
+    close(staged);
+    return !size;
+}
+
 int bs_system_import_stage(int root, int dir, const uint8_t *name, size_t len, uint64_t *saved, size_t count, int check) {
     char path[PATH_MAX];
-    uint64_t now[14];
+    uint64_t now[15];
     int fds[2] = {-1, -1};
-    if (count != 14 || name_of(path, name, len)) return -1;
+    if (count != 15 || name_of(path, name, len)) return -1;
     int rc = stamps(root, path, fds, now);
     if (!rc && check) rc = memcmp(now, saved, sizeof now) ? -3 : 0;
+    if (!rc && check == 2 && (!unchanged(fds[0], dir, "raw", now[0]) ||
+        (now[7] && !unchanged(fds[1], dir, "raw-wal", now[7])))) rc = -3;
     if (!rc && !check) {
-        /* At most 16 GiB each. Budget both inputs again for the backup, plus
+        /* At most 16 GiB main and 4 GiB WAL. Budget both inputs again for the backup, plus
          * a WAL index (about 32 KiB per 4096 frames, pages >=512 bytes). */
         struct statvfs fs;
         uint64_t need = 2 * (now[0] + now[7]) + now[7] / 64 + 1024 * 1024;
@@ -312,7 +398,7 @@ static int walk(int fd, int depth, uint64_t *left, int64_t *bytes) {
             if (depth >= 48) break;
             int child = beneath(fd, n, READ_ONLY | O_DIRECTORY);
             if (child < 0 || walk(child, depth + 1, left, bytes)) break;
-        } else if (S_ISREG(st.st_mode) && st.st_size <= 65536 * GIB - *bytes) {
+        } else if (S_ISREG(st.st_mode) && st.st_size >= 0 && st.st_size <= 65536 * GIB - *bytes) {
             *bytes += st.st_size;
         } else break;
     }

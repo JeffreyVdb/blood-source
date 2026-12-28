@@ -340,7 +340,9 @@ def fill(s):
 # Keep only made-up facts. Never dump a database or keep the settings of a server.
 COLUMNS = {
     "version": "id version",
-    "user": "id name type visibility is_restricted is_admin",
+    "user": "id name type visibility is_restricted is_admin is_active prohibit_login",
+    "user_redirect": "lower_name",
+    "repo_redirect": "owner_id lower_name",
     "repository": "id owner_id name object_format_name is_private is_empty is_archived is_fork is_template is_mirror",
     "issue": "id repo_id is_pull is_closed poster_id",
     "pull_request": "id issue_id has_merged",

@@ -116,6 +116,17 @@ def main(top):
         clash = subprocess.run(cmd, capture_output=True, check=False, timeout=30)
         assert clash.returncode == 3 and json.loads(clash.stdout)["checked_destination"], clash
         assert before == contents(old) and ours == contents(new)
+        (old / "app.ini").write_text("[database]\nDB_TYPE=sqlite3\n")
+        default = subprocess.run(cmd, capture_output=True, check=False, timeout=30)
+        assert default.returncode == 3 and all(r["private"] for r in json.loads(default.stdout)["repositories"]), default
+
+        # The second repository has a valid link to the same file.
+        db.execute("UPDATE lfs_meta_object SET size='unknown' WHERE repository_id=4")
+        db.commit()
+        broken = subprocess.run(cmd, capture_output=True, check=False, timeout=30)
+        report = json.loads(broken.stdout)
+        assert broken.returncode == 3 and any("LFS object" in problem for problem in report["problems"]), broken
+        assert report["file_bytes"] == plan["file_bytes"] and len(report["repositories"]) == 5
         db.execute("UPDATE version SET version=999")
         db.commit()
         refused = subprocess.run(cmd, capture_output=True, check=False, timeout=30)
