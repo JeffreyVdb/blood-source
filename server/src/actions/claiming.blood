@@ -68,6 +68,8 @@ priv fn end_unbegun(job: i64) needs { sql.Db, std.sys.Clock } fails { bs.work.Fa
 priv fn take_job(runner: i64, claim: str, token_hash: Vec<u8>, is_current: || -> bool from { is_current }) -> Option<i64> needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
     bs.work.write({ tx => provide { sql.InTx(tx) } {
         if !is_current() { return .None }
+        // Also for a claim that has its job already.
+        let machine = machine_of(runner)?
         let now = bs.db.now()
         if bs.work.first<Claimed>(sql"SELECT id, run_id, runner_id, state, started_at, cancel_at FROM jobs WHERE claim = $claim")? is .Some(old) {
             if old.runner_id != .Some(runner) { fail bs.work.Failure.NotFound }
@@ -81,7 +83,7 @@ priv fn take_job(runner: i64, claim: str, token_hash: Vec<u8>, is_current: || ->
             let _ = bs.work.run(sql"UPDATE jobs SET token_hash = $token_hash, beat_at = $now WHERE id = ${old.id}")?
             return .Some(old.id)
         }
-        let .Some(id) = next_backed(machine_of(runner)?)? else { return .None }
+        let .Some(id) = next_backed(machine)? else { return .None }
         let _ = bs.work.run(sql"UPDATE jobs SET state = 'running', runner_id = $runner, claim = $claim, token_hash = $token_hash, claimed_at = $now, beat_at = $now
             WHERE id = $id AND state = 'waiting'")?
         let _ = bs.work.run(sql"INSERT INTO action_turns (owner_id, last_at) SELECT owner_id, $now FROM jobs WHERE id = $id
@@ -244,9 +246,14 @@ pub struct Step {
     pub first_line: Option<i64> = .None, pub lines: i64 = 0,
 }
 
+/// Whether the runner of this job was removed. What it says counts no more, whatever became of the job.
+pub fn is_withdrawn(job: i64) -> bool needs { sql.Db } fails { bs.work.Failure } {
+    bs.work.number(sql"SELECT count(*) FROM jobs j JOIN runners m ON m.id = j.runner_id WHERE j.id = $job AND m.deleted_at IS NOT NULL")? > 0
+}
+
 priv fn running(job: i64) -> Row needs { sql.Db } fails { bs.work.Failure } {
     let j = load_job(job)? ?? fail bs.work.Failure.NotFound
-    if j.state != "running" || j.calls is .Some(_) { fail bs.work.Failure.Conflict(.JobDone) }
+    if j.state != "running" || j.calls is .Some(_) || is_withdrawn(job)? { fail bs.work.Failure.Conflict(.JobDone) }
     j
 }
 
@@ -317,6 +324,7 @@ pub fn finish(job: i64, result: Outcome, outputs: str, steps: [Step], lines: i64
     let .Map(fields) = given else { fail bs.work.Failure.Bad(.BadJobReport) }
     if fields.any({ f => !(f.1 is .Text(_)) }) { fail bs.work.Failure.Bad(.BadJobReport) }
     let clean = Language.to_json(given)
+    if is_withdrawn(job)? { fail bs.work.Failure.Conflict(.JobDone) }
     // One that is over is answered below, whatever its log has.
     let is_running = bs.work.number(sql"SELECT count(*) FROM jobs WHERE id = $job AND state = 'running' AND calls IS NULL")? > 0
     let kept = if is_running { close_log(job, lines)? } else { lines }

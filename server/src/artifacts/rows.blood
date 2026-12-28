@@ -42,12 +42,12 @@ priv fn columns() -> sql.Query {
 /// machine of whoever downloads it.
 pub fn check_name(name: str) fails { Failure } {
     if name.is_empty() || name.len() > FULL_NAME { fail Failure.Bad { why: "The name of an artifact has 1 to $FULL_NAME bytes." } }
-    let is_odd = name == "." || name == ".." || bs.system.without_hazards(name) != name
+    let is_odd = name == "." || name == ".." || bs.system.has_invisible(name)
     for i in 0..name.len() {
         let c = name.byte(i)
         if c < 32 || c == 127 || "\"<>|:*?\\/".contains(std.text.from_utf8_lossy([c])) { is_odd = true }
     }
-    if is_odd { fail Failure.Bad { why: "The name of an artifact cannot have control characters or any of \" < > | : * ? \\ / in it." } }
+    if is_odd { fail Failure.Bad { why: "The name of an artifact cannot have control characters, invisible characters, unusual spaces or any of \" < > | : * ? \\ / in it." } }
 }
 
 /// The type, or a harmless one if it is none.
@@ -124,6 +124,10 @@ priv fn is_open_for(secret: str, artifact: i64, how: Use) -> bool needs { sql.Db
 
 priv fn readable_at(secret: str, artifact: i64) -> Artifact needs { sql.Db, std.sys.Clock, bs.secrets.Secrets } fails { Failure } {
     if !is_open_for(secret, artifact, .Read)? { fail Failure.Closed }
+    // Whatever changes this takes the addresses away too: see `bs.actions.stop_all`.
+    let repository = number(sql"SELECT repository_id FROM artifacts WHERE id = $artifact")?
+    let is_on = bs.actions.has_actions(repository) catch { e => fail Failure.Work(e) }
+    if !is_on { fail Failure.Closed }
     row<Artifact>(sql"${columns()} WHERE a.id = $artifact AND a.state = 'ready'")? ?? fail Failure.Closed
 }
 
@@ -217,6 +221,10 @@ priv fn named_for(who: bs.access.Subject, repository: i64, run_number: i64, name
 priv fn delete_for(who: bs.access.Subject, repository: i64, id: i64) needs { sql.Db, std.sys.Clock } fails { Failure } {
     write_rows<()>({ tx => provide { sql.InTx(tx) } {
         may(who, repository, .WriteActions)?
+        // What another run left is not up to a job, whatever its token may do.
+        if who.job() is .Some(by) && number(sql"SELECT count(*) FROM artifacts a JOIN jobs j ON j.run_id = a.run_id WHERE a.id = $id AND a.repository_id = $repository AND j.id = $by")? == 0 {
+            fail Failure.Work(.Refused(.Permission))
+        }
         if number(sql"SELECT count(*) FROM artifacts WHERE id = $id AND repository_id = $repository AND state = 'ready'")? == 0 { fail Failure.NotFound }
         give_up(id)?
     } })?

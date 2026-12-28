@@ -60,9 +60,10 @@ pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { h
         PERMISSION => permission(mut call, at)?,
         ASSIGNEES => {
             let _ = at.signed_in()?
-            // Whoever may write to one of the two can work on it.
+            // Whoever may write to one of the two can work on it. A job names people only with the word for code.
             let ids: Vec<i64> = []
-            let parts = [p for p in [bs.access.Part.Issues, .Merges] if at.it.rights.of(p).includes(.Write)]
+            let asked: Vec<bs.access.Part> = if at.who.job() is .Some(_) { [.Code] } else { [.Issues, .Merges] }
+            let parts = [p for p in asked if at.it.rights.of(p).includes(.Write)]
             if parts.is_empty() { fail bs.accounts.Problem.Refused(.Permission) }
             for part in parts {
                 for one in bs.web.from_repositories(try bs.repositories.Repositories.writers(at.who, at.it.id, part))? { if !ids.contains(one) { ids.push(one) } }

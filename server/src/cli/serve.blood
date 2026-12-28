@@ -345,7 +345,8 @@ priv fn serve_all(
     let comparing_ends = stop.token()
     let served = scope {
         let link = fork {
-            provide { bs.ssh.Keys.Real(db), bs.ssh.Sessions.Real(db, setup_ssh), bs.ssh.Hooks.Real(db, config.data), bs.admin.ToServer(db, bs.store.Layout.new(config.data), config.public_url),
+            provide { bs.ops.Spaces.Live, bs.ssh.Keys.Real(db), bs.ssh.Sessions.Real(db, setup_ssh), bs.ssh.Hooks.Real(db, config.data),
+                bs.admin.ToServer(db, bs.store.Layout.new(config.data), config.public_url),
                 bs.worker.Desk(bs.store.Layout.new(config.data), bs.build_info.VERSION.clone()) } {
                 bs.link.serve(entry)
             }
@@ -364,7 +365,7 @@ priv fn serve_all(
         let desk = bs.tailnet.hand_over(searches)
         let found = bs.tailnet.Which { name: ssh_host(config), url: (config.public_url ?? "").clone(), version: bs.build_info.VERSION }
         let finding = fork {
-            provide { bs.tailnet.Tailscale.Named(config.runners.tailscale), bs.web.runner.FromTailnet(db, bs.store.Layout.new(config.data)) } {
+            provide { bs.ops.Spaces.Live, bs.tailnet.Tailscale.Named(config.runners.tailscale), bs.web.runner.FromTailnet(db, bs.store.Layout.new(config.data)) } {
                 bs.tailnet.answer_searches(config.runners.discovery, found, desk)
             }
         }
@@ -414,7 +415,7 @@ priv fn ssh_host(config: bs.config.Config) -> str {
 priv fn repair(db: bs.store.Handle, data: str) needs { Machine, bs.secrets.Secrets, bs.web.Shared } fails { Problem } {
     let done = provide {
         bs.store.Database(db), bs.repositories.Git.Real, bs.repositories.Storage.On(bs.store.Layout.new(data)), bs.pushes.Git.Real, bs.pushes.Pushes.Live,
-        bs.logs.Logs.On(bs.store.Layout.new(data)), bs.artifacts.Artifacts.On(bs.store.Layout.new(data), bs.artifacts.Rules {}),
+        bs.ops.Spaces.Live, bs.logs.Logs.On(bs.store.Layout.new(data)), bs.artifacts.Artifacts.On(bs.store.Layout.new(data), bs.artifacts.Rules {}),
     } {
         bs.artifacts.Artifacts.recover() catch {
             e => fail Problem { what: "What was left of artifacts that were being sent could not be cleared. ${e.message()}", next: "Correct this, then start the server again." },
@@ -479,7 +480,8 @@ priv fn rules_of(config: bs.config.Config) -> bs.artifacts.Rules {
 priv fn keep_until_halted(thread: u64, db: bs.store.Handle, l: bs.store.Layout, setup: bs.web.Setup, rules: bs.artifacts.Rules, started: (u64, i64)) needs { TaskMachine } {
     provide {
         bs.store.Database(db), bs.repositories.Git.Real, bs.repositories.Storage.On(l), bs.repositories.Repositories.Live,
-        bs.pushes.Git.Real, bs.pushes.Pushes.Live, bs.accounts.Accounts.Live, bs.merges.Host.Of(setup.public_url), bs.logs.Logs.On(l), bs.artifacts.Artifacts.On(l, rules),
+        bs.pushes.Git.Real, bs.pushes.Pushes.Live, bs.accounts.Accounts.Live, bs.merges.Host.Of(setup.public_url), bs.ops.Spaces.Live,
+        bs.logs.Logs.On(l), bs.artifacts.Artifacts.On(l, rules),
         bs.hooks.Payloads.On(db, l, setup), bs.actions.Language.Real, bs.actions.Sources.InGit(db, l), bs.actions.Site.Of(setup), bs.tasks.Kinds.Live(db, l),
     } { bs.tasks.keep(thread, started) }
 }

@@ -28,7 +28,8 @@ pub fn routes() -> Vec<bs.web.Route> {
 pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
     if id == ALL { return list_all(mut call)? }
     if id == WAITING { return waiting(mut call)? }
-    let s = bs.web.page.show(call, if id == NEW { .Propose } else { .ReadMerges })?
+    // They show code, and `has.merge_requests` below is only there for whoever may read merge requests: it takes both.
+    let s = bs.web.page.show(call, if id == NEW { .Propose } else { .ReadRepository })?
     // Choosing branches and comparing them shows code.
     if id == NEW && !s.repo.has.code { fail bs.web.missing() }
     if !s.repo.has.merge_requests { fail bs.web.missing() }

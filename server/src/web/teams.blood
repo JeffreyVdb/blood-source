@@ -235,6 +235,8 @@ priv fn on_team(mut call: httpd.Call, id: u32, who: bs.access.Subject, t: bs.org
 /// The teams that have a repository, among them the roles, which have all.
 priv fn at_repository(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
     let at = bs.web.repository_at(call, .SeeRepository)?
+    // No word of `permissions:` is about teams.
+    if at.who.job() is .Some(_) { fail bs.accounts.Problem.Refused(.Permission) }
     let _ = bs.web.signed_in(call)?
     let o = bs.accounts.Accounts.get(at.who, at.it.owner_id) catch { bs.accounts.Problem.NotFound => fail bs.web.missing(), e => fail e }
     if o.kind != .Organisation { fail bs.web.refuse(405, .NoTeamsHere) }

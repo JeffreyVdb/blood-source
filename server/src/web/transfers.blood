@@ -65,6 +65,8 @@ pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { h
 /// The receiver may know the name and who offers it, and nothing else before accepting. So the repository is found by its offer.
 priv fn answer(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
     let who = bs.web.who_asks(call)?.subject()
+    // Before anything is looked for, so that it says nothing about offers.
+    if who.job() is .Some(_) { fail bs.accounts.Problem.Refused(.Permission) }
     let by_number = id == ACCEPT_BY_NUMBER || id == REFUSE_BY_NUMBER
     let repository = if by_number { bs.web.number(call, "id")? }
         else { bs.web.from_repositories(try bs.repositories.Repositories.offered(bs.web.word(call, "owner")?, bs.web.word(call, "repo")?))? ?? fail bs.web.missing() }

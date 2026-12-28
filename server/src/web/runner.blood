@@ -104,7 +104,7 @@ priv fn join_with(move b: JoinBody, address: str, tailnet_name: str) -> JoinedSh
 }
 
 /// Joining for machines that found this server in its private network: the same, with the name that Tailscale confirmed.
-pub layer FromTailnet(db: bs.store.Handle, l: bs.store.Layout): bs.tailnet.Joining needs { csqlite.Sys, std.sys.Clock, bs.secrets.Secrets, std.sys.Fs, std.sys.Random, bs.logs.Memory } {
+pub layer FromTailnet(db: bs.store.Handle, l: bs.store.Layout): bs.tailnet.Joining needs { csqlite.Sys, std.sys.Clock, bs.secrets.Secrets, std.sys.Fs, std.sys.Random, bs.logs.Memory, bs.ops.Spaces } {
     fn join(body: str, address: str, tailnet_name: str) -> (u16, str) {
         let b = std.json.decode<JoinBody>(body) catch { std.json.Bad { .. } => return said_no(422, .BadBody) }
         provide { bs.store.Database(db), bs.logs.Logs.On(l), bs.runners.Runners.Live } {
