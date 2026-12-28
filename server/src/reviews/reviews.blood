@@ -117,7 +117,8 @@ pub struct LineComment {
 }
 
 /// Whether it was deleted and can come back.
-pub fn LineComment.can_return(c: LineComment, now: i64) -> bool { if c.purge_after is .Some(end) { end > now } else { false } }
+/// Whether it can still come back. `over` is that of [[over]].
+pub fn LineComment.can_return(c: LineComment, over: i64) -> bool { if c.purge_after is .Some(end) { end > over } else { false } }
 
 pub fn LineComment.is_on(c: LineComment) -> Side { side_named(c.side) ?? .New }
 
@@ -153,6 +154,8 @@ pub struct Revision { pub body: str, pub edited_by: Option<i64>, pub edited_at: 
 
 /// All that is said at the lines of a merge request, for one subject.
 pub struct Talks {
+    /// For [[LineComment.can_return]].
+    pub over: i64,
     /// What is compared now, and how often the head has changed.
     pub base: str,
     pub head: str,

@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
 """Tests install.sh on fresh systems with a running systemd.
 
-    tests/install/run.py BINARY --old OLD [--system debian|ubuntu|alma|machine]... [GROUP...]
+    tests/install/run.py BINARY --old OLD --before BEFORE [--system debian|ubuntu|alma|machine]... [GROUP...]
 
 BINARY is the version to install, and OLD an older one to upgrade from: .github/workflows/install.yml
-builds the one of phase 2, which has older migrations. Each group of tests gets a system of its own, a
+builds the one of phase 2, which has older migrations. BEFORE is the last one whose worker was the user of the
+server, of the commit that `BEFORE` below names. The tests also need test_programs, as scripts/build-helpers makes it.
+Each group of tests gets a system of its own, a
 container with systemd, and they run side by side. inside.py has the tests and lists the groups.
 
 "machine" is the machine that this runs on. Its tests install and remove Blood Source there and create users,
-so it needs CI=true and sudo without a password. Without OLD, nothing is tested: that takes minutes, and has a
+so it needs CI=true and sudo without a password. Without both, nothing is tested: that takes minutes, and has a
 workflow of its own.
 """
 
@@ -26,7 +28,11 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "tests" / "install"))
+sys.path.insert(0, str(ROOT / "tests"))
+from programs import helper  # noqa: E402
+
+# The last commit whose worker was the same user as the server.
+BEFORE = "76a71c350741"
 TARGET, PLATFORM = {"x86_64": ("linux-x64", "linux/amd64"), "aarch64": ("linux-arm64", "linux/arm64")}[platform.machine()]
 OTHER = {"linux-x64": "linux-arm64", "linux-arm64": "linux-x64"}[TARGET]
 APT = """RUN --mount=type=tmpfs,target=/var/lib/apt/lists --mount=type=tmpfs,target=/var/cache apt-get update -qq && \\
@@ -43,7 +49,7 @@ SYSTEMS = {
     # The same as in .github/workflows/ci.yml.
     "alma": ("quay.io/almalinuxorg/9-minimal@sha256:3e24285c7341003c4448ce0a9c3295e3736bcb1a21c47220b32a87cd3716b621", DNF),
 }
-GROUPS = ["refusals", "fresh", "upgrade", "failures", "killed-script", "killed-both", "killed-anywhere", "ssh", "two-at-once", "memory", "worker", "keep", "settings", "ssh-killed"]
+GROUPS = ["refusals", "fresh", "upgrade", "failures", "killed-script", "killed-both", "killed-anywhere", "ssh", "two-at-once", "memory", "worker", "worker-before", "keep", "settings", "ssh-killed"]
 
 
 def script(name, *words):
@@ -174,14 +180,13 @@ def repacked(top, source, name, change):
 
 
 def without_the_worker(top):
-    """The old version as it was: with one service, which makes no directories for a second one, and with a script that
-    knows of one."""
+    """The old version as it was: with one service, which knows nothing of a second one, and with a script that knows of one."""
     def change(files):
         (files / "blood-source-worker.service").unlink()
         unit = files / "blood-source.service"
-        both = "StateDirectory=blood-source blood-source/work blood-source/repositories\n"
-        assert unit.read_text().count(both) == 1
-        unit.write_text(unit.read_text().replace(both, "StateDirectory=blood-source\n"))
+        named = "Environment=BLOOD_SOURCE_WORKER_USER=blood-source-worker\n"
+        assert unit.read_text().count(named) == 1
+        unit.write_text(unit.read_text().replace(named, ""))
 
     text = (ROOT / "install.sh").read_text()
     both = "UNITS=(blood-source.service blood-source-worker.service)\n"
@@ -190,6 +195,21 @@ def without_the_worker(top):
     (top / "old").rename(top / "old-with-worker")
     repacked(top, "old-with-worker", "old", change)
     shutil.rmtree(top / "old-with-worker")
+
+
+def with_the_worker_before(top, binary):
+    """The version before the worker had a user of its own, with the script and the units of then."""
+    def then(path):
+        return subprocess.run(["git", "-C", ROOT, "show", f"{BEFORE}:{path}"], check=True, capture_output=True).stdout
+
+    def change(files):
+        for name in ("blood-source.service", "blood-source-worker.service"):
+            (files / name).write_bytes(then(f"contrib/systemd/{name}"))
+
+    release(top, "before-now", patched(top, binary, "before"))
+    repacked(top, "before-now", "before", change)
+    shutil.rmtree(top / "before-now")
+    (top / "install-before.sh").write_bytes(then("install.sh"))
 
 
 def image(system):
@@ -239,12 +259,13 @@ def main():
     words = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     words.add_argument("binary")
     words.add_argument("--old", default=os.environ.get("BLOOD_SOURCE_INSTALL_OLD"))
+    words.add_argument("--before", default=os.environ.get("BLOOD_SOURCE_INSTALL_BEFORE"))
     words.add_argument("--system", action="append", choices=[*SYSTEMS, "machine"])
     words.add_argument("--jobs", type=int, default=min(8, len(os.sched_getaffinity(0))))
     words.add_argument("group", nargs="*", choices=[[], *GROUPS])
     asked = words.parse_args()
-    if not asked.old:
-        print("NOT TESTED HERE: install.sh needs an older version to upgrade from. .github/workflows/install.yml runs these tests.")
+    if not asked.old or not asked.before:
+        print("NOT TESTED HERE: install.sh needs two older versions to upgrade from. .github/workflows/install.yml runs these tests.")
         return
     systems = asked.system or list(SYSTEMS)
     failed = False
@@ -253,6 +274,8 @@ def main():
         top.chmod(0o755)
         make_releases(top, asked.binary, asked.old)
         without_the_worker(top)
+        with_the_worker_before(top, asked.before)
+        shutil.copy(helper("worker_trial"), top / "worker_trial")
         repacked(top, "new", "bad-snippet", lambda files: (files / "sshd/40-blood-source.conf").write_text("NoSuchSetting yes\n"))
         with concurrent.futures.ThreadPoolExecutor(asked.jobs) as pool:
             for _ in pool.map(image, [s for s in systems if s != "machine"]):

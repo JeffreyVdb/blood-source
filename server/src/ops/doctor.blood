@@ -51,7 +51,7 @@ pub struct Patient {
 }
 
 /// Runs every check, also while a server is running.
-pub fn examine(p: Patient) -> Examination needs { Machine, copenssl.Sys } {
+pub fn examine(p: Patient) -> Examination needs { Machine, copenssl.Sys, bs.worker.Rights } {
     let l = bs.store.Layout.new(p.data)
     let running = (try bs.store.lock_state(p.data)) is .Ok(.Held { .. })
     let git = try bs.vcs.find_git(p.git)

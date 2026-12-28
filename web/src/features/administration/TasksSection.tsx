@@ -82,16 +82,8 @@ function WorkerNow(props: { worker: Worker }) {
   const doing = () => {
     const job = props.worker.doing;
     if (!job) return undefined;
-    const time = () => <Time at={job.since} />;
-    const place = job.repository;
-    // The only kind so far. Another one, such as that of a newer server, has no words here.
-    if (job.kind !== 'pack' || !place) return t.workerBusy({ time });
-    const repository = () => (
-      <a href={repoAddress(place)}>
-        {place.owner}/{place.name}
-      </a>
-    );
-    return t.workerPacks({ repository, time });
+    // No kind of job has words of its own yet.
+    return t.workerBusy({ time: () => <Time at={job.since} /> });
   };
   const state = () => {
     if (props.worker.doing) return <State name="running" word={t.workerWorks} />;

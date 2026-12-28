@@ -175,7 +175,7 @@ def maintenance_fills_no_disk():
             disk.leave(130 * MB)
             p = subprocess.Popen(ops.command(*words), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
             # The check of the space is over when Git writes. Then somebody else is faster.
-            while p.poll() is None and not glob.glob(data + "/work/*/git/objects/pack/*tmp*") and not glob.glob(data + "/work/*/git/objects/pack/.tmp*"):
+            while p.poll() is None and not glob.glob(data + "/packing/*/git/objects/pack/*tmp*") and not glob.glob(data + "/packing/*/git/objects/pack/.tmp*"):
                 pass
             with contextlib.suppress(OSError):
                 disk.leave(random.choice([0, PAGE, MB]))

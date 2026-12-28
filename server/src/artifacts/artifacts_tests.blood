@@ -45,6 +45,12 @@ priv fn put_block(a: Address, name: str, content: str) needs { Artifacts } fails
     Artifacts.finish(move u)?
 }
 
+/// As by a server that has been running for years.
+priv fn clean_up() -> Cleaned needs { Artifacts, sql.Db, std.sys.Clock } fails { sql.Error, Failure } {
+    bs.fixtures.running()?
+    Artifacts.clean()?
+}
+
 priv fn sum(content: str) -> str { std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(content))) }
 
 /// Sends `content` as the client does, in two blocks.
@@ -118,7 +124,7 @@ test "an artifact arrives in blocks, and is there once the job says so" {
             assert std.sys.Fs.stat(l.artifact(a.artifact))?.mode.to_u32() & 63 == 0
             // Nothing of the blocks stays, also if the server was killed before it could delete them.
             std.sys.Fs.make_dir_all(l.unfinished(a.artifact))?
-            let _ = Artifacts.clean()?
+            let _ = clean_up()?
             assert std.sys.Fs.list("${l.artifacts}/${bs.store.UNFINISHED}")?.is_empty() && number(sql"SELECT count(*) FROM artifact_blocks")? == 0
             assert why(try Artifacts.create(job(1), "out", ZIP, .None)) == "exists"
             // One that was cut short is no obstacle: for the same job at once, and for others when that job is over.
@@ -369,19 +375,27 @@ test "what is over goes, and not while a backup or a reader has it" {
                 let end = number(sql"SELECT expires_at FROM artifacts WHERE id = ${a.artifact}")?
                 assert end >= now + days * DAY - 1000 && end < now + days * DAY + 600_000
             }
+            // The clock has gone back since the last look at it.
+            let _ = sql"UPDATE clock SET seen_at = ${now + 40 * DAY}".exec()?
+            let back = Artifacts.create(job(2), "back", ZIP, .None)?
+            assert number(sql"SELECT expires_at FROM artifacts WHERE id = ${back.artifact}")? == now + 50 * DAY
+            let _ = sql"DELETE FROM artifacts WHERE id = ${back.artifact}".exec()?
+            let _ = sql"UPDATE clock SET seen_at = $now".exec()?
             let begun = Artifacts.create(job(2), "begun", ZIP, .None)?
             put_block(begun, "MQ==", "x")?
             for id in [1i64, 2, 3] { let _ = bs.logs.Logs.append(id, 0, [bs.logs.Line { at: 1, step: 0, text: "hello" }]) ?? 0 }
             let _ = sql"UPDATE jobs SET state = 'done', result = 'success', finished_at = $now WHERE id IN (1, 2)".exec()?
-            let first = Artifacts.clean()?
+            let first = clean_up()?
             assert first == Cleaned {}
 
             // After a day what never became one goes, with its row.
             let _ = ms.with({ m => m.store((DAY + 1000).to_u64(), .Release) })
-            assert Artifacts.clean()?.waiting == 0
+            assert clean_up()?.waiting == 0
             assert number(sql"SELECT count(*) FROM artifacts")? == 1 && std.sys.Fs.list("${l.artifacts}/${bs.store.UNFINISHED}")?.is_empty()
 
             let _ = ms.with({ m => m.store((21 * DAY).to_u64(), .Release) })
+            // The clock may be wrong.
+            assert Artifacts.clean()? == Cleaned {}
             let a = Artifacts.get(bob, 1, long)?
             let r = Artifacts.open(a)?
             defer Artifacts.close(move r)
@@ -390,14 +404,14 @@ test "what is over goes, and not while a backup or a reader has it" {
                 let fd = bs.repositories.open_maintenance_lock(l)?
                 defer std.sys.Fs.close_quiet(move fd)
                 std.sys.Fs.lock(fd, .SharedNonBlocking)?
-                let c = Artifacts.clean()?
+                let c = clean_up()?
                 assert c.artifacts == 1 && c.logs == 2 && c.waiting == 3 && c.problems.is_empty()
                 assert std.sys.Fs.exists(l.artifact(long))? && std.sys.Fs.exists(l.log(1))?
             }
-            assert Artifacts.clean()?.waiting == 1
+            assert clean_up()?.waiting == 1
             assert !std.sys.Fs.exists(l.artifact(long))? && !std.sys.Fs.exists(l.log(1))? && std.sys.Fs.exists(l.log(2))? && std.sys.Fs.exists(l.log(3))?
             bs.logs.Logs.release(2)
-            assert Artifacts.clean()? == Cleaned {} && !std.sys.Fs.exists(l.log(2))?
+            assert clean_up()? == Cleaned {} && !std.sys.Fs.exists(l.log(2))?
             // Who had begun to read it gets all of it.
             let got = std.bytes.Bytes.new()
             let n = Artifacts.read(mut r, mut got, 100) ?? 0
@@ -408,7 +422,7 @@ test "what is over goes, and not while a backup or a reader has it" {
             // A repository that goes takes everything along.
             let other = send(job(3), "other", "other")?
             let _ = sql"DELETE FROM repositories WHERE id = 2".exec()?
-            assert Artifacts.clean()? == Cleaned {}
+            assert clean_up()? == Cleaned {}
             assert !std.sys.Fs.exists(l.artifact(other))? && !std.sys.Fs.exists(l.log(3))? && number(sql"SELECT count(*) FROM job_file_removals")? == 0
         }
     }

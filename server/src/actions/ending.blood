@@ -45,7 +45,7 @@ priv fn end_job(r: Run, j: Row, result: Outcome, reason: str, outputs: str) -> b
     // A job that ends before its matrix was known still has a check.
     let context = if j.context == "" && j.calls is .None { context_of(r.name, j.name, r.event) } else { j.context.clone() }
     let n = bs.work.run(sql"UPDATE jobs SET state = 'done', result = ${result.word()}, reason = ${bs.system.plain_line(reason)}, is_forgiven = $is_forgiven, context = $context,
-        outputs = CASE $outputs WHEN '' THEN outputs ELSE $outputs END, finished_at = ${bs.db.now()} WHERE id = ${j.id} AND state <> 'done'")?
+        outputs = CASE $outputs WHEN '' THEN outputs ELSE $outputs END, finished_at = ${bs.work.waits_from()?} WHERE id = ${j.id} AND state <> 'done'")?
     if n == 0 { return false }
     tell_context(r, context)?
     tell_of_job(r, j, "done", result.word())?
