@@ -112,12 +112,19 @@ priv struct Parts {
     dependencies: bool, time: bool,
     /// Whether only writers may write down time.
     time_by_writers: bool,
+    tracker: Option<TrackerShape>,
 }
+
+/// Where the issues are, if that is not here.
+@derive(std.Json)
+priv struct TrackerShape { url: str, format: str, style: str, pattern: str }
 
 priv fn issues(mut call: httpd.Call, move h: Head, me: bs.identify.Caller, r: bs.repositories.Repository) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
     let k = bs.web.from_work(try bs.settings.Settings.get(me.subject, r.id))?
+    let t = bs.web.from_work(try bs.settings.Settings.tracker(me.subject, r.id))?
     bs.web.page.reply(mut call, Parts {
         page: PAGE, section: h.section, sections: h.sections, repo: h.repo, dependencies: k.has_dependencies, time: k.tracks_time, time_by_writers: k.only_writers_track,
+        tracker: if t is .Some(there) { .Some(TrackerShape { url: there.url.clone(), format: there.format.clone(), style: there.style.word(), pattern: there.pattern.clone() }) } else { .None },
     })?
 }
 

@@ -33,14 +33,14 @@ priv fn details() -> Vec<str> needs { sql.Db } fails { sql.Error } {
 }
 
 test "there is always a way to merge, and the usual one is allowed" {
-    let next = merged(Kept {}, Change { allow_merge: .Some(false) })?
+    let (next, _) = merged(Kept {}, .None, Change { allow_merge: .Some(false) })?
     assert next.default_method == .Squash && !next.allow_merge
     // The usual one stays if it still can.
-    assert merged(Kept { default_method: .Rebase }, Change { allow_merge: .Some(false) })?.default_method == .Rebase
-    assert (try merged(Kept {}, Change { allow_merge: .Some(false), default_method: .Some(.Merge) })).err() == .Some(bs.work.Failure.Bad(.MethodOff))
+    assert merged(Kept { default_method: .Rebase }, .None, Change { allow_merge: .Some(false) })?.0.default_method == .Rebase
+    assert (try merged(Kept {}, .None, Change { allow_merge: .Some(false), default_method: .Some(.Merge) })).err() == .Some(bs.work.Failure.Bad(.MethodOff))
     let none = Change { allow_merge: .Some(false), allow_rebase: .Some(false), allow_rebase_merge: .Some(false), allow_squash: .Some(false), allow_fast_forward: .Some(false) }
-    assert (try merged(Kept {}, none)).err() == .Some(bs.work.Failure.Bad(.NoMergeMethod))
-    assert (try merged(Kept {}, Change { default_update: .Some(.Rebase), allow_update_rebase: .Some(false) })).err() == .Some(bs.work.Failure.Bad(.UpdateOff))
-    assert merged(Kept { default_update: .Rebase }, Change { allow_update_rebase: .Some(false) })?.default_update == .Merge
+    assert (try merged(Kept {}, .None, none)).err() == .Some(bs.work.Failure.Bad(.NoMergeMethod))
+    assert (try merged(Kept {}, .None, Change { default_update: .Some(.Rebase), allow_update_rebase: .Some(false) })).err() == .Some(bs.work.Failure.Bad(.UpdateOff))
+    assert merged(Kept { default_update: .Rebase }, .None, Change { allow_update_rebase: .Some(false) })?.0.default_update == .Merge
     for m in METHODS { assert method_named(m.word()) == .Some(m) }
 }

@@ -351,7 +351,9 @@ describe("one issue", { concurrency: 4 }, () => {
       await page.keyboard.press("Enter");
       await says(page, /spent 1 hr 30 mins on this/);
       await button(page, "Change the estimate").click();
-      await page.getByRole("textbox", { name: "How long it will take" }).fill("4h");
+      await page
+        .getByRole("textbox", { name: "How long it will take" })
+        .fill("4h");
       await page.keyboard.press("Enter");
       await says(page, /estimated 4 hrs for this/);
 
@@ -918,18 +920,68 @@ describe("settings", () => {
     const home = "/ada/engine";
     const tab = page.getByRole("link", { name: /^Issues \d/ });
     await visit(page, `${home}/settings/issues`);
-    await page.getByRole("checkbox", { name: /^Issues/ }).uncheck();
+    await page.getByRole("radio", { name: "No issues" }).check();
     await button(page, "Save").click();
     await until(
       () => api("ada", "GET", `/api/v1/repos${home}`),
       ({ has_issues }) => !has_issues,
     );
     await tab.waitFor({ state: "detached" });
-    await page.getByRole("checkbox", { name: /^Issues/ }).check();
+    await page.getByRole("radio", { name: /^On this server/ }).check();
     await button(page, "Save").click();
     await until(
       () => api("ada", "GET", `/api/v1/repos${home}`),
       ({ has_issues }) => has_issues,
     );
+  });
+
+  inPage("have the issues somewhere else", { who: "ada" }, async (page) => {
+    const home = "/ada/engine";
+    const tracker = async () =>
+      (await api("ada", "GET", `/api/v1/repos${home}`)).external_tracker;
+    await visit(page, `${home}/settings/issues`);
+    await page.getByRole("radio", { name: /^In another tracker/ }).check();
+    // What is wrong shows at its field.
+    await page
+      .getByLabel("Address of the tracker")
+      .fill("https://tracker.example/engine");
+    await page
+      .getByLabel("Address of an issue")
+      .fill("https://tracker.example/engine/all");
+    await button(page, "Save").click();
+    await page.locator("#tracker-format[aria-invalid=true]:focus").waitFor();
+    assert.equal(await tracker(), null);
+    await page
+      .getByLabel("Address of an issue")
+      .fill("https://tracker.example/engine/{index}");
+    await page.getByRole("radio", { name: /^Another way/ }).check();
+    await page
+      .getByRole("textbox", { name: "Regular expression" })
+      .fill("ENG-(\\d+)");
+    await button(page, "Save").click();
+    const kept = await until(tracker, Boolean);
+    assert.deepEqual(kept, {
+      external_tracker_url: "https://tracker.example/engine",
+      external_tracker_format: "https://tracker.example/engine/{index}",
+      external_tracker_style: "regexp",
+      external_tracker_regexp_pattern: "ENG-(\\d+)",
+    });
+    const tab = page
+      .getByRole("link", { name: "Issues", exact: true })
+      .and(page.locator('[href="https://tracker.example/engine"]'));
+    await tab.waitFor();
+    assert.match(await tab.getAttribute("rel"), /noopener noreferrer/);
+    // The page knows it again after a visit elsewhere.
+    await visit(page, `${home}/settings/issues`);
+    assert.equal(
+      await page
+        .getByRole("textbox", { name: "Regular expression" })
+        .inputValue(),
+      "ENG-(\\d+)",
+    );
+    await page.getByRole("radio", { name: /^On this server/ }).check();
+    await button(page, "Save").click();
+    await until(tracker, (now) => now === null);
+    await tab.waitFor({ state: "detached" });
   });
 });

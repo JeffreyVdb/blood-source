@@ -15,12 +15,13 @@ import { Author } from '../../design/Avatar';
 import { CopyButton } from '../../design/CopyButton';
 import { Icon } from '../../design/Icon';
 import { Menu } from '../../design/Menu';
+import { Pieces } from '../../design/Pieces';
 import { CodeShape } from '../../design/Shape';
 import { Time } from '../../design/Time';
 import { named, RefLabel } from '../commits/CommitRow';
 import { Diff } from '../diff/Diff';
 import { whyEmpty } from '../diff/empty';
-import { linked } from './links';
+import { linkedPieces } from './links';
 import '../commits/history.css';
 import './commit.css';
 
@@ -60,7 +61,11 @@ function Commit(props: { data: CommitData }) {
         <div class="commit-words">
           <div class="commit-top">
             <Heading class="commit-title">
-              <span dir="auto">{commit().subject || commits.noMessage}</span>
+              <span dir="auto">
+                <Pieces
+                  of={commit().subject_parts ?? [{ text: commit().subject || commits.noMessage }]}
+                />
+              </span>
             </Heading>
             <div class="commit-do">
               <a class="button quiet" href={files()}>
@@ -86,17 +91,7 @@ function Commit(props: { data: CommitData }) {
           </div>
           <Show when={commit().body}>
             <p class="commit-body" dir="auto">
-              <For each={linked(commit().body)}>
-                {(part) =>
-                  part.href ? (
-                    <a href={part.href} rel="nofollow noopener noreferrer external">
-                      {part.text}
-                    </a>
-                  ) : (
-                    part.text
-                  )
-                }
-              </For>
+              <Pieces of={linkedPieces(commit().body_parts ?? [{ text: commit().body }])} />
             </p>
           </Show>
           <Show when={commit().cut}>

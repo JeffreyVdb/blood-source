@@ -357,6 +357,13 @@ export interface PartsData extends OfRepo {
   /** Whether time is written down, and whether only by writers. */
   time: boolean;
   time_by_writers: boolean;
+  /** The other tracker that has the issues, with the words of the API for its style. */
+  tracker: {
+    url: string;
+    format: string;
+    style: 'numeric' | 'alphanumeric' | 'regexp';
+    pattern: string;
+  } | null;
 }
 
 export type MergeMethod = 'merge' | 'rebase' | 'rebase-merge' | 'squash' | 'fast-forward-only';

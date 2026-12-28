@@ -58,10 +58,19 @@ export interface Trailer {
   person?: Signer;
 }
 
+/** A stretch of a text, and where it leads if it is an issue in another tracker. */
+export interface Piece {
+  text: string;
+  href?: string;
+}
+
 export interface CommitText {
   id: string;
   subject: string;
   body: string;
+  /** Both in pieces, if some of them lead to another tracker. */
+  subject_parts?: Piece[];
+  body_parts?: Piece[];
   /** The message is longer than what is shown. */
   cut: boolean;
   trailers: Trailer[];

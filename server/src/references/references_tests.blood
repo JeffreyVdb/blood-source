@@ -105,3 +105,32 @@ test "what a merge closes" {
         assert to_close(.Stranger, merge)?.is_empty()
     }
 }
+
+test "a number that means an issue somewhere else closes nothing here" {
+    provide { bs.fixtures.Live, csqlite.Open("", .{ access: .Memory }) } {
+        bs.fixtures.prepare()?
+        let ada = bs.fixtures.person("ada")?
+        let (engine, other) = (bs.fixtures.repository(ada, "engine", false)?, bs.fixtures.repository(ada, "other", false)?)
+        let waiting = issue(engine, ada, true)?
+        let far = issue(other, ada, false)?
+        let merge = issue(engine, ada, true)?
+        let (who, here) = (bs.fixtures.signed_in(ada)?, Source { repository: engine, issue: merge, entry: .None })
+        let there = bs.settings.Tracker { url: "https://t.example", format: "https://t.example/{index}", style: .Numeric, pattern: "" }
+        let _ = bs.settings.change_in(who, engine, bs.settings.Change { tracker: .Some(there.clone()) })?
+        scan(who, here, "closes #1, ada/other#1")?
+        assert said(merge)? == "$far"
+        scan(who, here, "closes !1, ada/engine#1")?
+        assert said(merge)? == "+$waiting"
+        // Where issues are written in another way, `#1` is free for what is here.
+        let _ = bs.settings.change_in(who, engine, bs.settings.Change { tracker: .Some(bs.settings.Tracker { style: .Alphanumeric, ..there }) })?
+        scan(who, here, "closes #1")?
+        assert said(merge)? == "+$waiting"
+        let pieces = outside_of(who, engine, ["Fix ABC-7, #1", "nothing"])?
+        assert pieces == [.Some([Piece { text: "Fix ", href: .None }, Piece { text: "ABC-7", href: .Some("https://t.example/ABC-7") }, Piece { text: ", #1", href: .None }]), .None]
+        assert outside_of(who, other, ["ABC-7"])? == [Option<Vec<Piece>>.None]
+        // Whoever may not know the issues of a repository learns nothing of where they are.
+        assert outside_of(bs.fixtures.with_token(ada, ["write:repository"])?, engine, ["ABC-7"])? == [Option<Vec<Piece>>.None]
+        let secret = bs.fixtures.repository(ada, "secret", true)?
+        assert (try outside_of(.Stranger, secret, ["ABC-7"])).err() == .Some(bs.work.Failure.NotFound)
+    }
+}

@@ -29,6 +29,7 @@ priv fn samples() -> Vec<Code> {
         .NoTitle, .NulInText, .BadLabelColor, .LabelScope, .LabelArchived, .NoSuchLabel, .NoSuchMilestone, .NotAssignable,
         .BadReaction, .ConversationLocked, .AlreadyLocked, .NotLocked, .NotPinned, .MergedStays,
         .DependenciesOpen { count: 2 }, .DependencyThere, .DependencyCircle, .BadTime { most: 31_622_400 }, .StopwatchRuns, .StopwatchElsewhere,
+        .BadTrackerUrl, .BadTrackerFormat, .BadTrackerStyle, .BadTrackerPattern { most: 255 },
         .NoStopwatch, .BadIssueState, .BadCloseReason, .BadIssueSort,
         .BadIssueType, .BadMergeStyle, .BadUpdateStyle, .NoMergeMethod, .MethodOff, .UpdateOff,
         .TooLargeBody { most: 65_536 }, .BadField { field: "name" }, .LongName { most: 39 }, .OwnsRepositories { count: 3 },
@@ -115,7 +116,7 @@ priv fn samples() -> Vec<Code> {
     for what in [Changed.Ref, .Branch, .File, .LineComment, .Review, .Board, .Text, .MergeRequest, .MergeHead] { all.push(.Outdated { what }) }
     for what in [
         Feature.Projects, .Attachments, .Subscriptions, .IssueBranches, .OwnTimes, .SeveralBoards, .CreationLimits, .CodeOff,
-        .MergeUpdateOff, .SquashTexts, .OtherTrackers,
+        .MergeUpdateOff, .SquashTexts,
     ] { all.push(.NotPossible { what }) }
     for of in [IdAt.Object, .Target, .Sha, .Commit, .Head, .Base, .Blob] { all.push(.BadId { of }) }
     for (area, _) in bs.tokens.areas() {

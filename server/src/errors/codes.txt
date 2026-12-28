@@ -84,6 +84,10 @@ bad-text {"what":"runner-name","most":100} The name of a runner has more than 10
 bad-text {"what":"title","most":100} The title has more than 100 characters, or characters that cannot be shown.
 bad-text {"what":"token-name","most":100} The name of a token has more than 100 characters, or characters that cannot be shown.
 bad-time {"most":31622400} A time is a whole number of seconds from 1 to 31622400.
+bad-tracker-format {} The address of an issue has to begin with https:// or http:// and a host, and have {index} behind that.
+bad-tracker-pattern {"most":255} The pattern has to be a regular expression of at most 255 bytes, without lookaround and backreferences.
+bad-tracker-style {} The style of an external tracker can be numeric, alphanumeric or regexp.
+bad-tracker-url {} The address of an external tracker has to begin with https:// or http:// and a host, without blanks or quotes.
 bad-update-style {} The usual way to update can be merge or rebase.
 bad-value {"most":65536} A value can have at most 65536 bytes, and no NUL character.
 bad-value-name {"most":255} The name can have at most 255 characters: the letters A to Z, digits and _. It cannot begin with a digit, or with GITHUB_, GITEA_, FORGEJO_ or BLOOD_.
@@ -246,7 +250,6 @@ not-possible-yet {"what":"code-off"} Blood Source does not have repositories wit
 not-possible-yet {"what":"creation-limits"} Blood Source does not have limits on who may open issues and merge requests yet.
 not-possible-yet {"what":"issue-branches"} Blood Source does not have branches that belong to issues yet.
 not-possible-yet {"what":"merge-update-off"} Blood Source does not have a way to forbid updating by merge yet.
-not-possible-yet {"what":"other-trackers"} Blood Source does not have external trackers and wikis yet.
 not-possible-yet {"what":"own-times"} Blood Source does not have times that a client chooses yet.
 not-possible-yet {"what":"projects"} Blood Source does not have projects yet.
 not-possible-yet {"what":"several-boards"} Blood Source does not have more than one board for a repository yet.

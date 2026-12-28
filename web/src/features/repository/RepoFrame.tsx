@@ -96,6 +96,15 @@ export default function RepoFrame(props: RouteSectionProps) {
         current: /^\/(issues|labels|milestones?)(\/|$)/.test(rest),
         keys: 'g i',
       });
+    } else if (now.has.tracker) {
+      list.push({
+        words: t.issues,
+        icon: 'issue',
+        to: now.has.tracker,
+        isOutside: true,
+        current: false,
+        keys: 'g i',
+      });
     }
     if (now.has.merge_requests) {
       list.push({
@@ -132,12 +141,12 @@ export default function RepoFrame(props: RouteSectionProps) {
     const now = repo();
     if (!now) return [];
     const group = `${now.owner}/${now.name}`;
-    const pages: Action[] = tabs().map(({ words, icon, to, keys }) => ({
+    const pages: Action[] = tabs().map(({ words, icon, to, keys, isOutside }) => ({
       words,
       group,
       icon,
-      to,
       keys,
+      ...(isOutside ? { run: () => window.location.assign(to) } : { to }),
     }));
     if (now.empty) return pages;
     return [

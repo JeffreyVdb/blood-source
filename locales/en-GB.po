@@ -2274,6 +2274,25 @@ msgctxt "errors.bad-time"
 msgid "This has to be between 1 second and {most} seconds."
 msgstr ""
 
+msgctxt "errors.bad-tracker-url"
+msgid "The address of an external tracker has to begin with https:// or http:// and a host, without blanks or quotes."
+msgstr ""
+
+#. The words in brackets stay as they are.
+msgctxt "errors.bad-tracker-format"
+msgid "The address of an issue has to begin with https:// or http:// and a host, and have {{index}} behind that."
+msgstr ""
+
+#. numeric, alphanumeric and regexp are words of the API.
+msgctxt "errors.bad-tracker-style"
+msgid "The style of an external tracker can be numeric, alphanumeric or regexp."
+msgstr ""
+
+#. {most} is a number of bytes.
+msgctxt "errors.bad-tracker-pattern"
+msgid "The pattern has to be a regular expression of at most {most} bytes, without lookaround and backreferences."
+msgstr ""
+
 msgctxt "errors.stopwatch-runs"
 msgid "Your stopwatch runs here already."
 msgstr ""
@@ -9635,7 +9654,7 @@ msgctxt "organisation-settings.labels"
 msgid "Labels"
 msgstr ""
 
-#. A section of the settings, and a box to tick there.
+#. A section of the settings, and what one chooses there: where the issues are.
 msgctxt "repository-settings.issues"
 msgid "Issues"
 msgstr ""
@@ -9655,6 +9674,76 @@ msgstr ""
 
 msgctxt "repository-settings.issuesHint"
 msgid "To collect what is broken, missing or to be decided, with labels and milestones."
+msgstr ""
+
+#. A choice for repository-settings.issues.
+msgctxt "repository-settings.issuesHere"
+msgid "On this server"
+msgstr ""
+
+#. A choice for repository-settings.issues.
+msgctxt "repository-settings.issuesElsewhere"
+msgid "In another tracker"
+msgstr ""
+
+#. About repository-settings.issuesElsewhere.
+msgctxt "repository-settings.issuesElsewhereHint"
+msgid "“Issues” leads there, and so do its issues in texts, titles and commits. The issues on this server are hidden and stay."
+msgstr ""
+
+#. A choice for repository-settings.issues.
+msgctxt "repository-settings.issuesNone"
+msgid "No issues"
+msgstr ""
+
+#. A field: the address of another issue tracker.
+msgctxt "repository-settings.trackerUrl"
+msgid "Address of the tracker"
+msgstr ""
+
+#. A field: how the address of one issue there is made.
+msgctxt "repository-settings.trackerFormat"
+msgid "Address of an issue"
+msgstr ""
+
+#. About repository-settings.trackerFormat. The words in brackets stay as they are.
+msgctxt "repository-settings.trackerFormatHint"
+msgid "With {{index}} where its number goes. {{user}} and {{repo}} become the owner and the name of this repository. Without an address, texts get no links."
+msgstr ""
+
+#. How the issues of the other tracker are written in texts.
+msgctxt "repository-settings.trackerStyle"
+msgid "How an issue is written"
+msgstr ""
+
+#. A choice for repository-settings.trackerStyle.
+msgctxt "repository-settings.trackerNumeric"
+msgid "A number"
+msgstr ""
+
+#. A choice for repository-settings.trackerStyle.
+msgctxt "repository-settings.trackerAlphanumeric"
+msgid "Letters and a number"
+msgstr ""
+
+#. A choice for repository-settings.trackerStyle.
+msgctxt "repository-settings.trackerRegexp"
+msgid "Another way"
+msgstr ""
+
+#. About repository-settings.trackerRegexp.
+msgctxt "repository-settings.trackerRegexpHint"
+msgid "A regular expression finds it."
+msgstr ""
+
+#. A field.
+msgctxt "repository-settings.trackerPattern"
+msgid "Regular expression"
+msgstr ""
+
+#. About repository-settings.trackerPattern.
+msgctxt "repository-settings.trackerPatternHint"
+msgid "What it finds is the link. Its first group is the number, or all of it if it has no group."
 msgstr ""
 
 #. A box to tick: the board shows issues and merge requests in columns.

@@ -65,7 +65,7 @@ pub fn Kept.allows(k: Kept, m: Method) -> bool {
 }
 
 /// What to change. `None` leaves something as it is.
-@derive(Copy, Eq, Show)
+@derive(Eq, Show)
 pub struct Change {
     pub has_issues: Option<bool> = .None,
     pub has_merge_requests: Option<bool> = .None,
@@ -86,13 +86,18 @@ pub struct Change {
     pub has_dependencies: Option<bool> = .None,
     pub tracks_time: Option<bool> = .None,
     pub only_writers_track: Option<bool> = .None,
+    /// Issues are there from now on, and the ones here are switched off. They come back with `is_built_in`.
+    pub tracker: Option<Tracker> = .None,
+    /// That `has_issues` means those of this server. Without it, a repository with a tracker keeps that.
+    pub is_built_in: bool = false,
 }
 
 /// What the answer about a repository says beside its settings.
-@derive(Copy, Eq, Show)
+@derive(Eq, Show)
 pub struct Summary {
     pub repository: i64,
     pub settings: Kept,
+    pub tracker: Option<Tracker>,
     /// Whether workflows run. `bs.actions` turns that on and off, because more has to happen with it.
     pub has_actions: bool,
     pub open_issues: i64,
@@ -103,6 +108,7 @@ pub struct Summary {
 pub service Settings {
     /// For whoever may read the repository.
     fn get(who: bs.access.Subject, repository: i64) -> Kept fails { bs.work.Failure };
+    fn tracker(who: bs.access.Subject, repository: i64) -> Option<Tracker> fails { bs.work.Failure };
     /// Asks for no rights: only for repositories that somebody was allowed to see a moment ago.
     fn summaries(repositories: Vec<i64>) -> Vec<Summary> fails { bs.work.Failure };
     /// All of the changes or none. For whoever may administer the repository.
@@ -117,6 +123,10 @@ pub layer Settings.Live: Settings needs { sql.Db, std.sys.Clock } {
         let _ = bs.work.allowed(who, repository, .ReadRepository)?
         of(repository)?
     }
+    fn tracker(who: bs.access.Subject, repository: i64) -> Option<Tracker> fails { bs.work.Failure } {
+        let _ = bs.work.allowed(who, repository, .ReadRepository)?
+        tracker_of(repository)?
+    }
     fn summaries(repositories: Vec<i64>) -> Vec<Summary> fails { bs.work.Failure } {
         let out: Vec<Summary> = []
         for id in repositories { out.push(summary(id)?) }
@@ -130,7 +140,7 @@ pub layer Settings.Live: Settings needs { sql.Db, std.sys.Clock } {
             bs.work.Failure.Refused(.Archived) => bs.work.allowed(who, repository, .ReadRepository)?,
             e => fail e,
         }
-        let _ = merged(of(repository)?, change)?
+        let _ = merged(of(repository)?, tracker_of(repository)?, change)?
     }
 }
 
@@ -166,7 +176,7 @@ pub fn summary(id: i64) -> Summary needs { sql.Db } fails { bs.work.Failure } {
     let settings = of(id)?
     let open = sql"SELECT count(*) FROM issues WHERE repository_id = $id AND deleted_at IS NULL AND closed_at IS NULL"
     Summary {
-        repository: id, settings, has_actions: bs.work.number(sql"SELECT count(*) FROM repositories WHERE id = $id AND has_actions = 1")? > 0,
+        repository: id, settings, tracker: tracker_of(id)?, has_actions: bs.work.number(sql"SELECT count(*) FROM repositories WHERE id = $id AND has_actions = 1")? > 0,
         open_issues: if settings.has_issues { bs.work.number(sql"$open AND is_merge = 0")? } else { 0 },
         open_merge_requests: if settings.has_merge_requests { bs.work.number(sql"$open AND is_merge = 1")? } else { 0 },
         // Names that begin with it, as a range, so that the index is enough.
@@ -174,10 +184,14 @@ pub fn summary(id: i64) -> Summary needs { sql.Db } fails { bs.work.Failure } {
     }
 }
 
-/// `now` with `c`. Something that can merge has to be left, and the usual way has to be one of those.
-priv fn merged(now: Kept, c: Change) -> Kept fails { bs.work.Failure } {
+/// `now` with `c`, and the tracker that there is then. Something that can merge has to be left, and the usual way has
+/// to be one of those.
+priv fn merged(now: Kept, had: Option<Tracker>, c: Change) -> (Kept, Option<Tracker>) fails { bs.work.Failure } {
+    if c.tracker is .Some(t) { check_tracker(t)? }
+    // Issues are switched on or off as a whole, wherever they are.
+    let tracker = if c.has_issues == .Some(false) || c.is_built_in { Option<Tracker>.None } else { if c.tracker is .Some(_) { c.tracker.clone() } else { had.clone() } }
     let k = Kept {
-        has_issues: c.has_issues ?? now.has_issues, has_merge_requests: c.has_merge_requests ?? now.has_merge_requests,
+        has_issues: tracker is .None && (c.has_issues ?? now.has_issues), has_merge_requests: c.has_merge_requests ?? now.has_merge_requests,
         has_board: c.has_board ?? now.has_board, allow_merge: c.allow_merge ?? now.allow_merge, allow_rebase: c.allow_rebase ?? now.allow_rebase,
         allow_rebase_merge: c.allow_rebase_merge ?? now.allow_rebase_merge, allow_squash: c.allow_squash ?? now.allow_squash,
         allow_fast_forward: c.allow_fast_forward ?? now.allow_fast_forward, allow_by_hand: c.allow_by_hand ?? now.allow_by_hand,
@@ -198,7 +212,7 @@ priv fn merged(now: Kept, c: Change) -> Kept fails { bs.work.Failure } {
         if c.default_update is .Some(_) { fail bs.work.Failure.Bad(.UpdateOff) }
         k.default_update = .Merge
     }
-    k
+    (k, tracker)
 }
 
 /// The names of what differs, as the event has them.
@@ -225,8 +239,10 @@ priv struct Changed { changed: Vec<str> }
 pub fn change_in(who: bs.access.Subject, repository: i64, c: Change) -> Kept needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
     let _ = bs.work.allowed(who, repository, .AdminRepository)?
     let before = of(repository)?
-    let k = merged(before, c)?
+    let had = tracker_of(repository)?
+    let (k, tracker) = merged(before, had, c)?
     let changed = differences(before, k)
+    if tracker != had { changed.push("tracker") }
     if changed.is_empty() { return k }
     let _ = bs.work.run(sql"INSERT INTO repository_settings (repository_id, has_issues, has_merge_requests, has_board, allow_merge, allow_rebase,
             allow_rebase_merge, allow_squash, allow_fast_forward, allow_by_hand, find_merged_by_hand, default_method, default_update,
@@ -242,6 +258,7 @@ pub fn change_in(who: bs.access.Subject, repository: i64, c: Change) -> Kept nee
             maintainers_may_edit = excluded.maintainers_may_edit, ignore_blanks = excluded.ignore_blanks,
             has_dependencies = excluded.has_dependencies, tracks_time = excluded.tracks_time,
             only_writers_track = excluded.only_writers_track")?
+    if tracker is .Some(t) { keep_tracker(repository, t)? } else if had is .Some(_) { let _ = bs.work.run(sql"DELETE FROM trackers WHERE repository_id = $repository")? }
     bs.work.tell("settings.changed", repository, who.account_id(), std.json.encode(Changed { changed }))?
     k
 }

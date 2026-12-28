@@ -19,6 +19,15 @@ pub struct InternalTracker {
     pub creation_restriction: str,
 }
 
+/// `ExternalTracker`.
+@derive(std.Json)
+pub struct ExternalTracker {
+    pub external_tracker_url: str,
+    pub external_tracker_format: str,
+    pub external_tracker_style: str,
+    pub external_tracker_regexp_pattern: str,
+}
+
 /// `Repository`, with the fields of the newest Forgejo and the newest Gitea.
 @derive(std.Json)
 pub struct RepositoryShape {
@@ -60,7 +69,7 @@ pub struct RepositoryShape {
     pub permissions: PermissionShape,
     pub has_issues: bool,
     pub internal_tracker: Option<InternalTracker>,
-    pub external_tracker: Option<Never>,
+    pub external_tracker: Option<ExternalTracker>,
     pub has_wiki: bool,
     pub has_wiki_contents: bool,
     pub external_wiki: Option<Never>,
@@ -142,13 +151,14 @@ pub fn repository_shape(r: bs.repositories.Repository, s: bs.settings.Summary, o
         permissions: PermissionShape {
             admin: r.permission.includes(.Admin), push: r.permission.includes(.Write), pull: r.permission.includes(.Read),
         },
-        has_issues: k.has_issues,
+        // Issues that are somewhere else are issues too, for whoever only asks whether there are any.
+        has_issues: k.has_issues || s.tracker is .Some(_),
         internal_tracker: if k.has_issues {
             .Some(InternalTracker {
                 enable_time_tracker: k.tracks_time, allow_only_contributors_to_track_time: k.only_writers_track, enable_issue_dependencies: k.has_dependencies,
                 creation_restriction: "reader",
             })
-        } else { .None }, external_tracker: .None, has_wiki: false, has_wiki_contents: false, external_wiki: .None,
+        } else { .None }, external_tracker: if s.tracker is .Some(t) { .Some(external_tracker(t)) } else { .None }, has_wiki: false, has_wiki_contents: false, external_wiki: .None,
         wiki_branch: "", wiki_ssh_url: "", wiki_clone_url: "", globally_editable_wiki: false, has_pull_requests: k.has_merge_requests,
         has_projects: k.has_board,
         has_releases: false, has_packages: false, has_actions: s.has_actions, ignore_whitespace_conflicts: k.ignore_blanks,
@@ -161,6 +171,12 @@ pub fn repository_shape(r: bs.repositories.Repository, s: bs.settings.Summary, o
         // Whoever may read a repository may write issues, so there is no smaller circle.
         issues_creation_restriction: "reader", licenses: .None, mirror_last_sync_at: NEVER.clone(), projects_mode: "repo",
         pull_requests_creation_restriction: "reader", squash_merge_commit_message: "",
+    }
+}
+
+priv fn external_tracker(t: bs.settings.Tracker) -> ExternalTracker {
+    ExternalTracker {
+        external_tracker_url: t.url.clone(), external_tracker_format: t.format.clone(), external_tracker_style: t.style.word(), external_tracker_regexp_pattern: t.pattern.clone(),
     }
 }
 
@@ -194,7 +210,7 @@ priv fn summaries_of(all: [bs.repositories.Repository]) -> Map<i64, bs.settings.
         _ => fail bs.accounts.Problem.NotFound,
     }
     let out: Map<i64, bs.settings.Summary> = Map.new()
-    for s in found { out.insert(s.repository, s) }
+    for s in found { out.insert(s.repository, s.clone()) }
     out
 }
 

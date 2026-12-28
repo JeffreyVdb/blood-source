@@ -6,6 +6,9 @@ namespace bs.web.page.merges
 priv struct MergeShape {
     @std.Json(flatten)
     line: bs.web.page.issues.IssueLine,
+    /// The title in pieces, if some of them lead to an external tracker.
+    @std.Json(omit_empty)
+    title_parts: Option<Vec<bs.references.Piece>>,
     base: str,
     /// Null if the base branch is gone.
     base_tip: Option<str>,
@@ -112,7 +115,8 @@ priv fn merge_shape(s: bs.web.page.Shown, i: bs.issues.Issue, m: bs.merges.Shown
     let head = commit_in(m.it.head_commit)?
     let behind: u64 = if m.it.is_open() && m.base_tip is .Some(tip) { bs.web.from_git(try bs.browse.relation(s.place, commit_in(tip)?, head))?.behind } else { 0 }
     MergeShape {
-        line: bs.web.page.issues.issue_lines([i.clone()])?[0].clone(), base: m.it.base_branch.clone(), base_tip: m.base_tip.clone(), head: head_shape(m), merge_base: m.it.merge_base.clone(),
+        line: bs.web.page.issues.issue_lines([i.clone()])?[0].clone(),
+        title_parts: bs.web.page.pieces_of(s, i.title)?, base: m.it.base_branch.clone(), base_tip: m.base_tip.clone(), head: head_shape(m), merge_base: m.it.merge_base.clone(),
         merged: if m.it.merged_at is .Some(at) {
             let people = bs.web.page.issues.crew([m.it.merged_by ?? -1])?
             .Some(MergedShape { at: bs.web.time_text(at), by: people.person(m.it.merged_by), method: m.it.merge_method.clone() ?? "", commit: m.it.merge_commit.clone() })

@@ -368,7 +368,35 @@ class Issues(Case):
         self.assertFalse(self.ask("bob", "GET", ONE)["internal_tracker"]["enable_issue_dependencies"])
 
 
+TRACKER = {"external_tracker_url": "https://t.example/{x}", "external_tracker_format": "https://t.example/{user}/{repo}/{index}", "external_tracker_style": "numeric",
+           "external_tracker_regexp_pattern": ""}
+
+
 class Settings(Case):
+    def test_issues_somewhere_else(self):
+        """Changes and answers as clients of both servers know them."""
+        self.create()
+        self.open("one")
+        there = self.ask("bob", "PATCH", ONE, {"has_issues": True, "external_tracker": TRACKER}, 200, "Repository")
+        self.assertEqual([there[k] for k in ("has_issues", "internal_tracker", "external_tracker", "open_issues_count")], [True, None, TRACKER, 0])
+        for path in ("issues", "issues/1", "issues/1/comments", "issues/pinned"):
+            self.ask("bob", "GET", f"{ONE}/{path}", want=404)
+        self.ask("bob", "POST", f"{ONE}/issues", {"title": "x"}, 404)
+        self.assertEqual(self.ask("bob", "GET", "repos/issues/search"), [])
+        for path in ("labels", "milestones", "issues?type=pulls"):
+            self.ask("bob", "GET", f"{ONE}/{path}")
+        # Only what says so changes it.
+        self.assertEqual(self.ask("bob", "PATCH", ONE, {"description": "new", "has_issues": True})["external_tracker"], TRACKER)
+        self.ask(None, "PATCH", ONE, {"has_issues": False}, 401)
+        back = self.ask("bob", "PATCH", ONE, {"has_issues": True, "internal_tracker": {"enable_time_tracker": True}}, 200, "Repository")
+        self.assertEqual((back["external_tracker"], back["has_issues"], back["open_issues_count"]), (None, True, 1))
+        self.assertEqual(self.ask("bob", "GET", f"{ONE}/issues/1")["title"], "one")
+        # What nobody says is empty.
+        short = self.ask("bob", "PATCH", ONE, {"external_tracker": {"external_tracker_url": "http://t.example"}})["external_tracker"]
+        self.assertEqual(short, {"external_tracker_url": "http://t.example", "external_tracker_format": "", "external_tracker_style": "numeric", "external_tracker_regexp_pattern": ""})
+        off = self.ask("bob", "PATCH", ONE, {"has_issues": False})
+        self.assertEqual([off[k] for k in ("has_issues", "internal_tracker", "external_tracker")], [False, None, None])
+
     def test_settings_are_in_the_repository(self):
         made = self.create()
         on = ["has_issues", "has_pull_requests", "has_projects", "allow_merge_commits", "allow_rebase", "allow_rebase_explicit", "allow_squash_merge", "allow_fast_forward_only_merge",
@@ -392,7 +420,10 @@ class Settings(Case):
                            ({"default_update_style": "rebase"}, "update-method-off"), ({"default_update_style": "x"}, "bad-update-style"), ({"has_code": False}, "not-possible-yet"),
                            ({"allow_merge_update": False}, "not-possible-yet"), ({"projects_mode": "all"}, "not-possible-yet"), ({"squash_merge_commit_message": "x"}, "not-possible-yet"),
                            ({"pull_requests_creation_restriction": "writer"}, "not-possible-yet"),
-                           ({"external_tracker": {"external_tracker_url": "x"}}, "not-possible-yet"),
+                           ({"external_tracker": {"external_tracker_url": "x"}}, "bad-tracker-url"), ({"external_tracker": {}}, "bad-tracker-url"),
+                           ({"external_tracker": {**TRACKER, "external_tracker_format": "javascript:{index}"}}, "bad-tracker-format"),
+                           ({"external_tracker": {**TRACKER, "external_tracker_style": "x"}}, "bad-tracker-style"),
+                           ({"external_tracker": {**TRACKER, "external_tracker_style": "regexp", "external_tracker_regexp_pattern": "("}}, "bad-tracker-pattern"),
                            ({"has_wiki": True}, "not-there-yet"), ({"globally_editable_wiki": True}, "not-there-yet"), ({"mirror_token": "x"}, "no-mirrors"), ({"has_packages": True}, "not-there-yet")]:
             self.assertEqual(self.ask("bob", "PATCH", ONE, {**body, "description": "lost", "has_projects": True}, 422)["code"], code, body)
         self.assertEqual(self.ask("bob", "GET", ONE), changed)

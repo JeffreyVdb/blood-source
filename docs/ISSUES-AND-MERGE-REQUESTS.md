@@ -73,6 +73,14 @@ Revisions are never deleted while their issue exists, so the only limit is how f
 - `repository_settings.tracks_time` turns it off. Then the addresses are 404, and what was written down stays.
 - There is no event and no webhook for it, because neither Forgejo nor Gitea has one.
 
+**Another tracker.** `trackers` has a row for a repository whose issues are somewhere else: its address, how the address of an issue is made, and what in a text is one (`bs.settings`, `tracker.blood`).
+
+- With such a row `has_issues` is 0, so the issues here are as if they were switched off. Both change in one transaction. Nothing is deleted. Labels and milestones stay for merge requests.
+- An issue is `#12`, `ABC-12`, or what a regular expression finds. In texts, titles of merge requests and messages of commits it becomes a link, in the pages that show them whole. Whoever may not read the issues of the repository gets no such links and does not learn the address.
+- With numbers, `#12` always means the other tracker, also in commits. So it closes nothing here. `!12` is still a merge request, and `owner/name#12` something on this server.
+- Addresses begin with `http://` or `https://` and a host. In the address of an issue, `{user}`, `{repo}` and `{index}` stand behind the host, and what replaces them is encoded, so that a text cannot choose where a link leads.
+- A pattern has at most 255 bytes, and at most 0.1 seconds for all texts of a page. What is left then stays text. So do lines of more than 2,000 bytes, and links after the 500th of a text.
+
 **Changing from another service.** Whoever has a transaction open calls the functions of `bs.issues` that are not in its service: `begin`, `edit`, `close`, `reopen`, `note`. They write the timeline and the event, move the card and read the references. They do not ask about rights, the caller does. Only `begin` asks whether somebody may set labels, assignees, a milestone or a date. Deleting a label or a milestone is noted in each issue that had it.
 
 **Timeline.** `timeline` has everything that happened to an issue or merge request, in order. `detail` is JSON:

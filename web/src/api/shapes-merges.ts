@@ -1,4 +1,4 @@
-import type { CommitRow, Diff } from './shapes-history';
+import type { CommitRow, Diff, Piece } from './shapes-history';
 import type {
   AllIssuesData,
   IssueFilter,
@@ -113,6 +113,8 @@ export interface NewMergeData extends OfRepo {
 }
 
 export interface Merge extends IssueLine {
+  /** The title in pieces, if some of them lead to another tracker. */
+  title_parts?: Piece[];
   base: string;
   base_tip: string | null;
   head: MergeHead;

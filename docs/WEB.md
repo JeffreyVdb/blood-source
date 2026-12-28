@@ -20,7 +20,7 @@ An answer is an object with `page`, the name of its kind, and what that kind nee
 interface Repo { id; owner; owner_kind: 'person'|'agent'|'organisation'; name; description; website; private; archived;
   empty; default_branch; object_format: 'sha1'|'sha256'; permission: 'read'|'write'|'admin'|'owner';
   clone_http; clone_ssh; branches: number; tags: number; pushed_at: string|null;
-  has: { issues, merge_requests, board: boolean }; open: { issues, merge_requests: number } }
+  has: { issues, merge_requests, board: boolean; tracker: string|null }; open: { issues, merge_requests: number } }
 interface Point { kind: 'branch'|'tag'|'commit'; name: string; commit: string }   // name is the id for a commit
 interface Person { name: string; account: string|null; agent: boolean }           // as the commit says, and whose address it is
 interface CommitLine { id; subject; author: Person; authored_at; committer: Person; committed_at }
@@ -84,7 +84,7 @@ Both also have `time`, or `null` if the repository does not write down time: `ma
 
 The pages outside repositories are [below](#people-organisations-and-exploring), and settings and administration have [their own part](#settings-and-administration).
 
-`repo.has` says which parts a repository has: `issues`, `merge_requests`, `board`. The tab of the board is there only with `board`, and the address answers 404 without it.
+`repo.has` says which parts a repository has: `issues`, `merge_requests`, `board`. `tracker` is the address of another tracker that has the issues, for whoever may read issues: the tab "Issues" leads there then. The tab of the board is there only with `board`, and the address answers 404 without it.
 
 `/actions` and `/releases` belong to later work. Nothing links there yet.
 
@@ -96,7 +96,7 @@ The shapes are in [`shapes-history.ts`](../web/src/api/shapes-history.ts), each 
 - **`commits`** has 100 commits and `next: { at, skip, order }`, or `null` at the end. The next page is the same address with `?at=&skip=&order=`. `order` is `graph` or `date`, and a list stays in the one it began with: in the other one, commits would be missing or come twice. If the graph takes too long for the first page, the list begins by date, and the patient answer brings the graph. `at` stands for the tips that the list began with, so a push in between moves nothing. When they are gone, `changed` is `true` and the list has to begin again.
 - With `graph: true` no parent comes before its child, whatever the dates say. `parents`, `refs` and `trunk`, the place of the default branch, are what the interface needs to draw. The server knows no lanes. `/graph` takes the 1,000 branches that changed last, and `branches` says how many it took.
 - The history of a path has no graph and is in the order of dates. That of a file follows its renames: `path` in a commit is what it was called then.
-- **`commit`**: everything of the message that is longer than 64 KB is cut, and `cut` says so. `signature` names the kind of a signature. Nobody has checked it, and the page has to say that.
+- **`commit`**: everything of the message that is longer than 64 KB is cut, and `cut` says so. `subject_parts` and `body_parts` are there if something in them is an issue of another tracker: `{ text, href? }[]`, together the whole text. `title_parts` of a merge request is the same. They are found for each answer and never kept with a page. `signature` names the kind of a signature. Nobody has checked it, and the page has to say that.
 - **`diff`** has the first 1,000 changed files of `total`. The `state` of each is `here` if its `hunks` are complete, `large` or `later` if they have to be asked for, `cut` if it is too large to be shown at all. A merge is compared with its first parent. `too_large: true` stands for more changes than anybody can compare here: then `files` is empty and no number means anything. `left_out` counts files whose paths are too long to be shown. `?w=1` ignores blanks.
 - `hunks` have `signs`, `lines`, `marks` as in `Code`, and `words`, the changed parts of each line as start and length. Colours come from the whole file, so a comment that began far above is right.
 - A file in Git LFS has `lfs: true` and the size of the real file. Its pointer is an ordinary file with hunks.

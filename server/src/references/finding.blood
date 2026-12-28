@@ -49,6 +49,7 @@ priv struct Given { word: str, owner: str, name: str, number: i64 }
 /// The issues that these references mean, of those repositories that `visible` lets through. In it, `r` is the
 /// repository of the issue. What is hidden, deleted, switched off or was never there is missing alike.
 ///
+/// With an external tracker that counts in numbers, `#4` is one of its issues, and only `!4` a merge request here.
 /// Earlier names of accounts and repositories count, as they do in addresses.
 priv fn issues_meant(repository: i64, wanted: Vec<Wanted>, visible: sql.Query) -> Vec<Meant> needs { sql.Db } fails { bs.work.Failure } {
     if wanted.is_empty() { return [] }
@@ -76,7 +77,8 @@ priv fn issues_meant(repository: i64, wanted: Vec<Wanted>, visible: sql.Query) -
         FROM given g CROSS JOIN found f ON f.owner_key = g.owner_key AND f.repo_key = g.repo_key
         CROSS JOIN repositories r ON r.id = f.id CROSS JOIN accounts o ON o.id = r.owner_id
         CROSS JOIN issues i ON i.repository_id = r.id AND i.number = g.number
-        WHERE ${is_there()} AND r.deleted_at IS NULL AND $visible")?
+        WHERE ${is_there()} AND r.deleted_at IS NULL AND $visible
+            AND NOT (g.word LIKE '#%' AND EXISTS (SELECT 1 FROM trackers t WHERE t.repository_id = $repository AND t.style = 'numeric'))")?
 }
 
 /// The condition that people can see the issue `i` of a repository `r` that they may read: it is not deleted,

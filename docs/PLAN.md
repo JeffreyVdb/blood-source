@@ -185,6 +185,12 @@ How the parts work together is in [ISSUES-AND-MERGE-REQUESTS.md](ISSUES-AND-MERG
 - **Everybody who may read an issue sees who spent how much time on it.** Forgejo and Gitea show readers only their own entries in the lists, but tell of all in the timeline. One rule is easier to understand.
 - **Nobody writes down time for somebody else, unless they administer the repository.** Both servers quietly take the caller instead. Here it is refused.
 
+*Another tracker for the issues*, see [Issues and merge requests](ISSUES-AND-MERGE-REQUESTS.md#issues)
+
+- **Patterns run on the engine of Blood's package `regex`,** which reads a text once, whatever the pattern is. So it has no lookaround and no backreferences, and patterns that need them are refused. On top of that come limits on length, and 0.1 seconds for all texts of a page.
+- **The address of an issue has to have `{index}`, and nobody can put a placeholder into the name of the host.** Forgejo and Gitea take an address without it, and then every link leads to the same place.
+- **Only plain addresses are links outside.** They carry `nofollow noopener noreferrer`, so the other site does not learn from which private page somebody comes.
+
 *The worker*, as planned in [Scheduled and background work](#scheduled-and-background-work). [BACKGROUND-WORK.md](BACKGROUND-WORK.md#the-worker) says how it works.
 
 - **A job is a directory, and its state is what is in it.** No table and no message carries it, so the server and the worker can end and begin again in any order, also with different versions.
@@ -498,7 +504,6 @@ From phase 4:
 - Searching the texts of 10,000 issues took 14 to 15 ms, and the goal was 10.
 - Two comments with the same headings on one page have the same ids for them, so a link to a heading finds the first.
 - A closing word in a merge request does nothing if nobody knows who merged, for example after a push with a deploy key.
-- An external tracker is for phase 4b.
 
 *Merge requests*
 - With "dismiss old approvals", an approval of an earlier commit stops to count, but it is not shown as dismissed.
