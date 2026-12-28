@@ -1,5 +1,15 @@
 import { expect, it } from 'vitest';
-import { applied, format, mentionAt, onEnter, quoted, type Format } from './editing';
+import {
+  applied,
+  format,
+  linkTo,
+  mentionAt,
+  moved,
+  onEnter,
+  onOwnLine,
+  quoted,
+  type Format,
+} from './editing';
 
 /** `[` and `]` stand for what is selected, `|` for the place of typing. */
 function read(marked: string) {
@@ -86,4 +96,31 @@ it('finds the name or the issue that is being written', () => {
   expect(at('`a` @bo|')).toBe('@bo');
   expect(at('@bo |')).toBeUndefined();
   expect(at('# |')).toBeUndefined();
+});
+
+it('puts files on lines of their own, under a name that Markdown cannot misread', () => {
+  const own = (marked: string) => {
+    const { text, from } = read(marked);
+    const edit = onOwnLine(text, from, 'X');
+    return show(applied(text, edit), edit.select);
+  };
+  expect(own('|')).toBe('X\n|');
+  expect(own('one|')).toBe('one\nX\n|');
+  expect(own('one| two')).toBe('one\nX\n| two');
+  expect(own('one\n|\ntwo')).toBe('one\nX\n|two');
+  expect(linkTo({ name: 'a [b](c)_1.png', uuid: 'u', isPicture: true })).toBe(
+    '![a \\[b\\](c)\\_1.png](/attachments/u)',
+  );
+  expect(linkTo({ name: 'log\n.txt', uuid: 'u', isPicture: false })).toBe(
+    '[log .txt](/attachments/u)',
+  );
+});
+
+it('knows where a place is after somebody typed', () => {
+  expect(moved('ab', 'xab', 1)).toBe(2);
+  expect(moved('ab', 'abx', 1)).toBe(1);
+  expect(moved('ab', 'axb', 1)).toBe(1);
+  expect(moved('a word b', 'a b', 8)).toBe(3);
+  expect(moved('a word b', 'a b', 4)).toBeLessThanOrEqual(3);
+  expect(moved('abc', '', 2)).toBe(0);
 });

@@ -331,6 +331,7 @@ function EditMilestone(props: {
           label={fields.description}
           value={props.milestone?.description}
           small
+          noFiles
           busy={busy()}
           error={at('milestone-about')}
         />

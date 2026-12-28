@@ -158,6 +158,10 @@ textarea.input{line-height:1.5;resize:vertical}
 .tree .tree-name{padding-inline-start:var(--s4)}
 .tree-name a{display:inline-block;max-width:calc(100% - 32px);overflow:hidden;text-overflow:ellipsis;font-weight:600;line-height:38px;vertical-align:middle}
 .tree-name>a:only-child{max-width:100%}
+/* The size of a large file, which is all that a list says about it */
+.tree-name.with-size a{max-width:calc(100% - 32px - 8.5em)}
+.tree-size{margin-inline-start:var(--s3);color:var(--muted);font-size:var(--t-small);white-space:nowrap}
+@media(max-width:640px){.tree-name.with-size a{max-width:calc(100% - 32px)}.tree-size{display:block;margin:-8px 0 8px 32px;margin-inline:32px 0;line-height:1.4}}
 /* Names, paths, addresses and commands run from left to right in every language */
 :is(.tree-name a,.address){direction:ltr;unicode-bidi:isolate}
 .tree-commit a{display:block;overflow:hidden;text-overflow:ellipsis;color:var(--muted);line-height:38px}

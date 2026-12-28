@@ -15,7 +15,8 @@ export type WritingIconName =
   | 'pin'
   | 'unlock'
   | 'bring-back'
-  | 'eye';
+  | 'eye'
+  | 'attach';
 
 /** Like `<Icon>`, from a file of its own, which only pages with texts load. */
 export function WritingIcon(props: { name: WritingIconName }) {

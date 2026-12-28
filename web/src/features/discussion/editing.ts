@@ -186,3 +186,28 @@ export function mentionAt(text: string, at: number): Mention | undefined {
     return undefined;
   return { sign: sign as Mention['sign'], from: at - words.length - 1, words };
 }
+
+/** What an uploaded file is called in a text: `![name](address)` for a picture. */
+export function linkTo(file: { name: string; uuid: string; isPicture: boolean }): string {
+  const name = file.name.replace(/\s+/g, ' ').replace(/[\\[\]`*_<>&!]/g, '\\$&');
+  return `${file.isPicture ? '!' : ''}[${name}](/attachments/${file.uuid})`;
+}
+
+/** Puts something on a line of its own. The selection comes after it. */
+export function onOwnLine(text: string, at: number, put: string): Edit {
+  const before = at === 0 || text[at - 1] === '\n' ? '' : '\n';
+  const after = text[at] === '\n' ? '' : '\n';
+  const end = at + before.length + put.length + 1;
+  return { from: at, to: at, put: before + put + after, select: [end, end] };
+}
+
+/** Where a place in a text is after somebody typed. What they type there comes after it. */
+export function moved(before: string, after: string, at: number): number {
+  const most = Math.min(before.length, after.length);
+  let start = 0;
+  while (start < most && before[start] === after[start]) start += 1;
+  if (at <= start) return at;
+  let end = 0;
+  while (end < most - start && before.at(-1 - end) === after.at(-1 - end)) end += 1;
+  return at >= before.length - end ? at + after.length - before.length : after.length - end;
+}

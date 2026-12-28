@@ -4,6 +4,7 @@ import {
   createUniqueId,
   For,
   onCleanup,
+  onSettled,
   Show,
   untrack,
 } from 'solid-js';
@@ -20,14 +21,19 @@ import { getRendered } from './api';
 import { caretAt } from './caret';
 import {
   format,
+  linkTo,
   mentionAt,
+  moved,
   onEnter,
+  onOwnLine,
   quoted,
   type Edit,
   type Format,
   type Mention,
 } from './editing';
 import { StateIcon } from './State';
+import { UploadList } from './UploadList';
+import { createUploads } from './uploads';
 import { moreFor, peopleHere, type Suggestion } from './suggestions';
 import { WritingIcon, type WritingIconName } from './WritingIcon';
 import './discussion.css';
@@ -38,6 +44,8 @@ export interface Writing {
   /** Puts another text into it, as if somebody had typed it. */
   set: (text: string) => void;
   focus: () => void;
+  /** Whether files are on their way into it. Its form cannot be sent then, and says so. */
+  isUploading: () => boolean;
   /** Adds what somebody said as a quotation, and goes there. */
   quote: (said: string) => void;
 }
@@ -79,6 +87,8 @@ export function MarkdownEditor(props: {
   small?: boolean;
   /** Those who take part here. They are suggested first. */
   people?: Someone[];
+  /** No files can come into it: nothing would keep those of such a text. */
+  noFiles?: boolean;
   ref?: (writing: Writing) => void;
 }) {
   const id = createUniqueId();
@@ -126,7 +136,74 @@ export function MarkdownEditor(props: {
       setWrong(inWords(error));
     }
   };
+  // Files
+  let chooser!: HTMLInputElement;
+  const [isOver, setOver] = createSignal(false);
+  const [waits, setWaits] = createSignal(false);
+  /** Where each file comes into the text, while people go on typing in it. */
+  const places = new Map<number, number>();
+  let before = '';
+  const follow = () => {
+    if (places.size > 0)
+      for (const [id, at] of places) places.set(id, moved(before, field.value, at));
+    before = field.value;
+  };
+  const uploads = createUploads({
+    repo: () => props.repo,
+    onDone: ({ id }, file) => {
+      follow();
+      const at = Math.min(places.get(id) ?? field.value.length, field.value.length);
+      places.delete(id);
+      // Those that come after it, at the same place, stand behind it.
+      const behind = [...places].filter(([, place]) => place === at).map(([other]) => other);
+      const change = onOwnLine(field.value, at, linkTo(file));
+      put(change);
+      for (const other of behind) places.set(other, change.select[0]);
+      if (!uploads.isBusy()) setWaits(false);
+    },
+  });
+  /** Puts something into the text beside where somebody types, and leaves them there. */
+  const put = ({ from, put, select: [end] }: Edit) => {
+    const [start, stop, top] = [field.selectionStart, field.selectionEnd, field.scrollTop];
+    const later = (at: number) => (at < from ? at : at === from ? end : at + put.length);
+    const isHere = document.activeElement === field && !field.readOnly;
+    field.setSelectionRange(from, from);
+    if (!isHere || !document.execCommand?.('insertText', false, put)) {
+      field.setRangeText(put, from, from);
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    field.setSelectionRange(later(start), later(stop));
+    field.scrollTop = top;
+  };
+  const attach = (files: Iterable<File>) => {
+    if (props.busy) return;
+    follow();
+    const at = isLooking() ? field.value.length : field.selectionEnd;
+    for (const { id } of uploads.add(files)) places.set(id, at);
+  };
+  const mayDrop = (event: DragEvent) =>
+    !props.noFiles && !props.busy && event.dataTransfer?.types.includes('Files') === true;
+  const over = (event: DragEvent) => {
+    if (!mayDrop(event)) return;
+    event.preventDefault();
+    event.dataTransfer!.dropEffect = 'copy';
+    setOver(true);
+  };
+  onSettled(() => {
+    // Before the form itself hears of it: what is sent has to have its files.
+    const { form } = field;
+    const hold = (event: Event) => {
+      if (!uploads.isBusy()) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      setWaits(true);
+    };
+    form?.addEventListener('submit', hold, true);
+    return () => form?.removeEventListener('submit', hold, true);
+  });
+
   untrack(() => props.ref)?.({
+    isUploading: uploads.isBusy,
     text: () => field.value,
     set: (text) => {
       setLooking(false);
@@ -277,7 +354,20 @@ export function MarkdownEditor(props: {
       <label for={props.name} class={{ sr: props.labelled === 'hidden' }}>
         {props.label}
       </label>
-      <div class="writing-box">
+      <div
+        class={['writing-box', { dropping: isOver() }]}
+        onDragEnter={over}
+        onDragOver={over}
+        onDragLeave={(event) => {
+          if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setOver(false);
+        }}
+        onDrop={(event) => {
+          setOver(false);
+          if (!mayDrop(event)) return;
+          event.preventDefault();
+          attach(event.dataTransfer!.files);
+        }}
+      >
         <div class="writing-head">
           <div class="segments" role="group" aria-label={t.writeOrLook}>
             <button
@@ -323,7 +413,35 @@ export function MarkdownEditor(props: {
                 </button>
               )}
             </For>
+            <Show when={!props.noFiles}>
+              <button
+                class="icon-button"
+                type="button"
+                tabindex={button() === BUTTONS.length ? 0 : -1}
+                aria-label={t.attach}
+                title={t.attachAbout}
+                onMouseDown={(event) => event.preventDefault()}
+                onFocus={() => setButton(BUTTONS.length)}
+                onClick={() => !props.busy && chooser.click()}
+              >
+                <WritingIcon name="attach" />
+              </button>
+            </Show>
           </div>
+          <input
+            ref={(element) => (chooser = element)}
+            type="file"
+            multiple
+            hidden
+            aria-label={t.attach}
+            onChange={() => {
+              const files = [...(chooser.files ?? [])];
+              // So that the same one can be chosen again.
+              chooser.value = '';
+              attach(files);
+              field.focus();
+            }}
+          />
         </div>
         <textarea
           ref={(element) => (field = element)}
@@ -340,7 +458,17 @@ export function MarkdownEditor(props: {
           aria-autocomplete="list"
           aria-controls={isOpen() ? id : undefined}
           aria-activedescendant={isOpen() ? `${id}-${at()}` : undefined}
-          onInput={suggest}
+          onInput={() => {
+            follow();
+            suggest();
+          }}
+          onPaste={(event) => {
+            const from = event.clipboardData;
+            // Words that come with a picture of themselves, as from a table, are words.
+            if (props.noFiles || !from?.files.length || from.types.includes('text/plain')) return;
+            event.preventDefault();
+            attach(from.files);
+          }}
           onKeyDown={onKeyDown}
           onClick={() => mention() && suggest()}
           onBlur={close}
@@ -408,7 +536,19 @@ export function MarkdownEditor(props: {
         <p class="sr" role="status">
           {isOpen() ? t.suggestions({ count: found().length }) : ''}
         </p>
+        <Show when={isOver()}>
+          <p class="writing-drop" aria-hidden="true">
+            {t.dropHere}
+          </p>
+        </Show>
       </div>
+      <UploadList of={uploads} />
+      <Show when={waits() && uploads.isBusy()}>
+        <p class="error" role="alert">
+          <Icon name="wait" />
+          {t.stillUploading}
+        </p>
+      </Show>
       <div class="note" id={note()} role="alert">
         <Show when={props.error} fallback={<p class="hint">{props.hint}</p>}>
           <p class="error">

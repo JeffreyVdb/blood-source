@@ -25,7 +25,9 @@ priv fn samples() -> Vec<Code> {
         .NewBranchExists, .BranchInTheWay, .TagInTheWay, .DefaultBranchStays, .ReservedRef, .RefTwice, .RefBusy,
         .Undecided, .AmbiguousId, .Unrelated, .WrongKind, .NoAnnotatedTag, .NoMergePatch, .BadRefKind, .BadArchive,
         .NoSuchFile, .FileExists, .NotAFile, .BadPath, .NoPath, .NothingChanged, .BadOperation, .BadFileCount,
-        .TooManyBlobs, .TooLargeForJson, .NotBase64, .NulInMessage, .BadDate, .EarlyDate,
+        .TooManyBlobs, .TooLargeForJson, .NoPreview, .TooLargeAttachment { most: 100_000_000 }, .AttachmentsFull { most: 5_000_000_000 },
+        .TooLargeForCommit { most: 10_000_000 }, .LimitTooSmall { least: 100_000 },
+        .AttachmentInText, .OwnLeftOut { patterns: "a" }, .NoSuchLock, .BadFileKinds, .BadUpload, .BadFileName, .NotBase64, .NulInMessage, .BadDate, .EarlyDate,
         // Issues, labels, milestones and the settings of a repository
         .NoTitle, .NulInText, .BadLabelColor, .LabelScope, .LabelArchived, .NoSuchLabel, .NoSuchMilestone, .NotAssignable,
         .BadReaction, .ConversationLocked, .AlreadyLocked, .NotLocked, .NotPinned, .MergedStays, .BadIssueState, .BadCloseReason, .BadIssueSort,
@@ -108,7 +110,7 @@ priv fn samples() -> Vec<Code> {
     for of in [Owner.Account, .Repository] { all.push(.BadWebsite { of }) }
     for what in [
         Things.Agents, .EmailAddresses, .ReviewComments, .BoardColumns, .PinnedIssues, .PinnedMergeRequests, .Labels,
-        .Webhooks, .SshKeys, .Secrets, .Variables, .Runners, .WaitingRunners,
+        .Webhooks, .SshKeys, .Attachments, .LooseAttachments, .Secrets, .Variables, .Runners, .WaitingRunners,
     ] { all.push(.TooMany { what, most: 50 }) }
     for what in [Feature.Issues, .Wiki, .MergeRequests, .Projects, .Releases, .Packages, .Actions, .Templates] { all.push(.NotYet { what }) }
     for what in [Changed.Ref, .Branch, .File, .LineComment, .Review, .Board, .Text, .MergeRequest, .MergeHead] { all.push(.Outdated { what }) }

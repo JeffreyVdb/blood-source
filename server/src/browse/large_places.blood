@@ -1,0 +1,59 @@
+/// Where the files of Git LFS are used in a commit.
+namespace bs.browse
+
+/// A file of Git LFS, and where the pointers to it are.
+@derive(std.Json)
+pub struct LargePlace {
+    pub sha256: str,
+    pub size: u64,
+    /// The first ones. `count` says how many there are.
+    pub paths: Vec<str>,
+    pub count: u64,
+}
+
+@derive(std.Json)
+pub struct LargePlaces {
+    pub items: Vec<LargePlace>,
+    /// Whether all files of the commit were looked at.
+    pub complete: bool,
+}
+
+/// How many files of a commit a page looks at. An archive looks at as many as one can have.
+pub const FILES_FOR_A_PAGE: u64 = 50_000
+priv const PATHS_SHOWN: u64 = 3
+priv const READ_AT_ONCE: u64 = 10_000
+
+/// Every pointer among the first `most` files of `commit`. It reads all small files there once.
+pub fn large_places(p: Place, commit: bs.vcs.ObjectId, most: u64) -> LargePlaces needs { Reading } fails { bs.vcs.Error } {
+    kept<LargePlaces>(key_of(p, "large-places", commit.hex(), std.bytes.of_str("$most")), {
+        =>
+        let small = bs.vcs.VersionControl.sized(p.git, commit, LEAST_POINTER, bs.files.POINTER_READS, most)?
+        let ids: Vec<bs.vcs.ObjectId> = []
+        let files: Vec<bs.files.Pointer> = []
+        let from: u64 = 0
+        while from < small.ids.len() {
+            let end = std.num.min(from + READ_AT_ONCE, small.ids.len())
+            // slice: `end` is never beyond the end.
+            let some = small.ids[from..end].to_vec()
+            let texts = bs.files.read_all(p.git, some.clone(), bs.files.POINTER_READS, READ_AT_ONCE * bs.files.POINTER_READS)?
+            for i in 0..some.len() { if texts[i] is .Some(c) && c.pointer is .Some(file) { ids.push(some[i]); files.push(file.clone()) } }
+            from = end
+        }
+        let where = bs.vcs.VersionControl.places(p.git, commit, ids, PATHS_SHOWN, most)?
+        let out = LargePlaces { items: [], complete: !small.is_cut }
+        let known: Map<str, u64> = Map.new()
+        for i in 0..files.len() {
+            let file = files[i]
+            // Anybody can write a pointer with a wrong size. It is another file, and hides nothing.
+            let key = "${file.sha256}/${file.size}"
+            let at = known.lookup(key) ?? out.items.len()
+            if at == out.items.len() {
+                known.insert(key, at)
+                out.items.push(LargePlace { sha256: file.sha256.clone(), size: file.size, paths: [], count: 0 })
+            }
+            out.items[at].count += where[i].count
+            for path in where[i].paths { if out.items[at].paths.len() < PATHS_SHOWN { out.items[at].paths.push(path.lossy()) } }
+        }
+        out
+    })?
+}

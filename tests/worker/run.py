@@ -362,6 +362,23 @@ def only_one_works():
         s.check_all()
 
 
+def packing_everything_holds_up_no_search():
+    """`pack-all` waits for the worker, for hours with many repositories. Somebody who asks for a look has the answer meanwhile."""
+    with shop() as s:
+        s.pushes()
+        everything = {"Authorization": "token " + s.tokens["bob"]}
+        s.close_gate("pack-objects")
+        assert s.raw("POST", "/api/blood-source/v1/admin/schedules/pack-all/run", **everything)[0] in (200, 202)
+        s.reached()
+        address = "/api/blood-source/v1/repos/bob/tool/large-files/history"
+        assert s.raw("POST", address, **everything)[0] == 202
+        wait(lambda: (h := json.loads(s.raw("GET", address, **everything)[1]))["ended_at"] and not h["looking"], why=lambda: f"the end of the look. {s.state()}")
+        assert s.query("SELECT state FROM tasks WHERE kind = 'pack-all'") == [("running",)]
+        s.open_gate()
+        wait(lambda: s.query("SELECT last_result FROM schedules WHERE kind = 'pack-all'") == [("done",)], why=lambda: f"the end of pack-all. {s.state()}")
+        s.check_all()
+
+
 def a_service_takes_over_from_a_child():
     with shop() as s:
         s.pushes()
@@ -1400,7 +1417,7 @@ def a_full_disk():
     return "\n" + done.stdout.rstrip()
 
 
-TESTS = [the_server_starts_one_and_ends_it, only_one_works, a_service_takes_over_from_a_child,
+TESTS = [the_server_starts_one_and_ends_it, only_one_works, packing_everything_holds_up_no_search, a_service_takes_over_from_a_child,
          a_restart_repeats_nothing, killed_at_each_stage, a_job_that_always_ends_its_worker, other_versions,
          another_program, changed_meanwhile, nothing_goes_under_an_operation, named_by_the_database_only, a_run_that_waits,
          an_old_result, a_damaged_result, no_way_into_the_repository, not_while_it_may_not,

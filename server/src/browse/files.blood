@@ -69,7 +69,8 @@ priv struct Facts {
     open_end: bool,
     picture: Option<Picture>,
     target: Option<Target>,
-    /// Of a file in Git LFS. `code` is the text of the pointer then, never a picture or what the name promises.
+    /// Of a file in Git LFS. The rest is about the file itself, from [[large_file]]. If the server does not have it, `what` is
+    /// `pointer`, and `code` is the text of the pointer, never a picture or what the name promises.
     pointer: Option<bs.files.Pointer>,
     /// Where the submodule comes from, as `.gitmodules` says.
     address: Option<str>,
@@ -112,30 +113,71 @@ priv fn read_content(p: Place, name: bs.vcs.Text, e: Entry) -> Vec<u8> needs { R
     let id = id_in(e)?
     let size = e.size ?? 0u64
     if size == 0 { return std.bytes.of_str(std.json.encode(facts_of(e, "empty"))) }
-    let is_large = size > MOST_SHOWN
-    let part = bs.files.read(p.git, id, if is_large { PICTURE_BYTES } else { MOST_SHOWN })?
-    let pointer = part.pointer.clone()
+    describe(name, facts_of(e, ""), bs.files.read(p.git, id, share_of(size))?)
+}
+
+/// The same for the file of Git LFS that stands behind `e`. `None` if the disk does not have it.
+pub fn large_file(p: Place, path: bs.vcs.TreePath, e: Entry, file: bs.large.File) -> Option<Vec<u8>> needs { Reading, bs.large.Store } fails { bs.large.Failure } {
+    // What the cache has does not hide that the file is gone.
+    if !bs.large.Store.is_there(file) { return .None }
+    let name = last_name(path)
+    let key = "${key_of(p, "large", file.sha256, name.bytes())}/${e.id}/${e.kind}"
+    if Cache.get(key) is .Some(bytes) { return .Some(bytes) }
+    let part = bs.files.read_large(file, share_of(file.size))? ?? return .None
+    let facts = facts_of(e, "")
+    facts.size = .Some(file.size)
+    facts.pointer = .Some(bs.files.Pointer { sha256: file.sha256.clone(), size: file.size })
+    let made = describe(name, facts, part)
+    Cache.put(key, made)
+    .Some(made)
+}
+
+/// How much of a file is read to show it.
+priv fn share_of(size: u64) -> u64 { if size > MOST_SHOWN { PICTURE_BYTES } else { MOST_SHOWN } }
+
+/// The kind and size of a large file, if it is a picture. For images in Markdown.
+pub fn large_picture(p: Place, file: bs.large.File) -> Option<Picture> needs { Reading, bs.large.Store } fails { bs.large.Failure } {
+    kept<MaybePicture>(key_of(p, "large-picture", file.sha256, []), {
+        =>
+        MaybePicture { picture: match bs.files.read_large(file, PICTURE_BYTES)? { .Some(start) => picture_of(start.bytes), .None => .None } }
+    })?.picture
+}
+
+@derive(std.Json)
+priv struct MaybePicture { picture: Option<Picture> }
+
+/// `facts` with what `part`, the file or its beginning, says about it.
+priv fn describe(name: bs.vcs.Text, move facts: Facts, move part: bs.files.Content) -> Vec<u8> {
+    if part.size == 0 {
+        facts.what = "empty"
+        return std.bytes.of_str(std.json.encode(facts))
+    }
+    let is_large = part.size > MOST_SHOWN
+    let is_pointer = part.pointer is .Some(_)
     if picture_of(part.bytes) is .Some(picture) {
-        let facts = facts_of(e, "picture")
+        facts.what = "picture"
         facts.picture = .Some(picture)
         return std.bytes.of_str(std.json.encode(facts))
     }
     let title = name.lossy()
     if is_large {
-        let facts = facts_of(e, if part.is_binary { "binary" } else { "large" })
+        facts.what = if part.is_binary { "binary" } else { "large" }
         if !part.is_binary { facts.language = highlight.language_of(title, "").title() }
         return std.bytes.of_str(std.json.encode(facts))
     }
     // slice: bytes, and never more than there are.
     let is_drawing = is_svg(name.bytes(), part.bytes[0..std.num.min(part.bytes.len(), PICTURE_BYTES)])
-    let bs.files.Content { bytes, .. } = move part
-    let .Some(decoded) = decode(move bytes) else { return std.bytes.of_str(std.json.encode(facts_of(e, "binary"))) }
+    let bs.files.Content { bytes, pointer, .. } = move part
+    let .Some(decoded) = decode(move bytes) else {
+        facts.what = "binary"
+        return std.bytes.of_str(std.json.encode(facts))
+    }
     let Decoded { text, encoding } = move decoded
-    let facts = facts_of(e, if pointer is .Some(_) { "pointer" } else { "text" })
-    facts.pointer = pointer.clone()
+    facts.what = if is_pointer { "pointer" } else { "text" }
+    if is_pointer { facts.pointer = pointer }
     facts.encoding = encoding
     if is_drawing { facts.picture = .Some(Picture { format: "SVG", width: .None, height: .None }) }
-    let language = if pointer is .Some(_) { highlight.language_of("", "") } else { highlight.language_of(title, first_line(text)) }
+    let language = if is_pointer { highlight.language_of("", "") } else { highlight.language_of(title, first_line(text)) }
     let marked = highlight.highlight(move text, language)
     facts.language = marked.language.title()
     // A line feed ends a line. It does not begin one more.
@@ -263,4 +305,37 @@ priv fn address_in_modules(text: str, wanted: str) -> Option<str> {
         }
     }
     if is_it { address } else { .None }
+}
+
+/// An entry of a directory that is a pointer of Git LFS, by [[Entry.key]].
+@derive(std.Json)
+pub struct PointerAt { pub key: str, pub file: bs.files.Pointer }
+
+@derive(std.Json)
+priv struct Pointers { all: Vec<PointerAt> }
+
+/// No pointer is shorter than this: the version, a hash and a size.
+priv const LEAST_POINTER: u64 = 100
+/// The others of a directory show their size in Git.
+priv const MOST_POINTERS: u64 = 5000
+
+/// The pointers of Git LFS in the directory `dir` at `path`. It reads every small file there once.
+pub fn pointers(p: Place, commit: bs.vcs.ObjectId, path: bs.vcs.TreePath, dir: Directory) -> Vec<PointerAt> needs { Reading } fails { bs.vcs.Error } {
+    kept<Pointers>(key_of(p, "pointers", commit.hex(), path.bytes()), {
+        =>
+        let some: Vec<Entry> = []
+        let ids: Vec<bs.vcs.ObjectId> = []
+        for e in dir.entries {
+            let size = e.size ?? 0u64
+            if (e.kind != "file" && e.kind != "program") || size < LEAST_POINTER || size > bs.files.POINTER_READS || ids.len() >= MOST_POINTERS { continue }
+            some.push(e.clone())
+            ids.push(id_in(e)?)
+        }
+        let all: Vec<PointerAt> = []
+        if !ids.is_empty() {
+            let texts = bs.files.read_all(p.git, ids, bs.files.POINTER_READS, MOST_POINTERS * bs.files.POINTER_READS)?
+            for i in 0..some.len() { if texts[i] is .Some(c) && c.pointer is .Some(file) { all.push(PointerAt { key: some[i].key(), file: file.clone() }) } }
+        }
+        Pointers { all }
+    })?.all.clone()
 }

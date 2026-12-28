@@ -1,0 +1,161 @@
+/// Large files in ordinary commits: a hint for whoever pushes some, and the limit that a repository can have.
+///
+/// Every clone gets such a file, for good. docs/LARGE-FILES.md says what helps.
+namespace bs.pushes
+
+/// A new file in a push.
+@derive(Eq, Show)
+pub struct Heavy {
+    /// One path that it has. `None` if finding it took too long.
+    pub path: Option<str>,
+    pub size: u64,
+    /// Only looked at for the largest ones.
+    pub is_binary: bool,
+}
+
+/// Binary files from this size on count for the hint, and it comes when they have this many bytes together.
+pub const HINT_FILE: u64 = 1_000_000
+pub const HINT_SUM: u64 = 5_000_000
+/// A push with fewer bytes on the disk gets no hint, so that nothing looks into it.
+pub const HINT_PACK: u64 = 2_000_000
+
+/// How long the search may take. A hint is not worth more, and a limit has to be kept.
+pub const HINT_MS: u64 = 3000
+pub const LIMIT_MS: u64 = 60_000
+
+/// How many files a message names, and how many patterns a command has.
+priv const NAMED: u64 = 3
+
+@derive(Copy, sql.Row)
+priv struct Weights { most_in_commit: Option<i64>, has_lfs: bool }
+
+priv fn weights_of(repository: i64) -> Weights needs { sql.Db } fails { Failure } {
+    let found = sql"SELECT most_in_commit, has_lfs FROM repositories WHERE id = $repository".query_opt<Weights>() catch { e => fail database(e) }
+    found ?? fail Failure.NotFound
+}
+
+/// Fails if the push has a larger file than its repository takes. Answers a hint, if there is a reason for one.
+priv fn weigh_push(running: Running, quarantine: Option<str>, changes: [Change]) -> Option<str> needs { Parts } fails { Failure } {
+    let .Some(incoming) = quarantine else { return .None }
+    let news = [(c.new ?? "").clone() for c in changes if c.new is .Some(_)]
+    let is = weights_of(running.repository)?
+    if news.is_empty() || (is.most_in_commit is .None && !is.has_lfs) { return .None }
+    let r = writable(still(running)?, running.repository, .None)?
+    let path = path_of(r.storage_key)?
+    let limit: Option<u64> = if is.most_in_commit is .Some(n) { .Some(n.to_u64()) } else { .None }
+    let found = match try Git.heavy(path, incoming, news, limit) {
+        .Ok(all) => all.clone(),
+        // Without a limit, nobody needs it.
+        .Err(GitFailed { reason }) => if limit is .Some(_) { fail Failure.Git { reason: reason.clone() } } else { return .None },
+    }
+    if limit is .Some(most) {
+        let over = [f.clone() for f in found if f.size > most]
+        if !over.is_empty() { fail Failure.FileTooLarge { most, files: over, has_lfs: is.has_lfs } }
+    }
+    if is.has_lfs { hint_for(found) } else { .None }
+}
+
+/// What is said about these files after a push that went well. `None` if they are few and small.
+pub fn hint_for(files: [Heavy]) -> Option<str> {
+    let binary = [f.clone() for f in files if f.is_binary && f.size >= HINT_FILE]
+    let sum: u64 = 0
+    for f in binary { sum = std.u64.saturating_add(sum, f.size) }
+    if sum < HINT_SUM { return .None }
+    let what = if binary.len() == 1 { "1 large file came in an ordinary commit" } else { "${binary.len()} large files came in ordinary commits" }
+    let patterns = patterns_of(binary)
+    let next = if patterns.is_empty() { "" } else { " To keep more of them out of clones:\n  git lfs track ${std.text.join(["\"$p\"" for p in patterns], " ")}\n  git add .gitattributes" }
+    let names = names_of(binary)
+    let it = if binary.len() == 1 { "it" } else { "them" }
+    .Some("$what, ${bs.ops.size_text(sum)}${if names == "" { "" } else { ": $names" }}.\nEvery clone gets $it, for good.$next")
+}
+
+/// Why a push is refused, and the command that makes it work.
+priv fn too_large_message(most: u64, files: [Heavy], has_lfs: bool) -> str {
+    let first = files[0]
+    let name = if first.path is .Some(p) { bs.system.quoted(p) } else { "A file" }
+    let more = if files.len() == 1 { "" } else if files.len() == 2 { " 1 more is too large as well." } else { " ${files.len() - 1} more are too large as well." }
+    let patterns = patterns_of(files)
+    let it = if files.len() == 1 { "it" } else { "them" }
+    let covered: u64 = 0
+    for f in files { if pattern_of(f.path ?? "") is .Some(p) && patterns.contains(p) { covered += 1 } }
+    let next = if has_lfs && !patterns.is_empty() {
+        let (what, then) = if covered == files.len() { (it.clone(), "") } else { ("some of them", "do the same for the others, and ") }
+        "This moves $what into Git LFS. Then ${then}push again:\n  git lfs migrate import --include=\"${std.text.join(patterns, ",")}\""
+    } else if has_lfs { "Put $it into Git LFS and push again." } else { "Take $it out of the commits and push again." }
+    "$name is too large: it is ${bs.ops.size_text(first.size)}, and a file in an ordinary commit can be at most ${bs.ops.size_text(most)} here.$more\nNothing was pushed. $next"
+}
+
+/// The first of them, by name. Empty if it took too long to find any name.
+priv fn names_of(files: [Heavy]) -> str {
+    let names: Vec<str> = []
+    for f in files { if names.len() < NAMED && f.path is .Some(p) { names.push(bs.system.quoted(p)) } }
+    if names.is_empty() { return "" }
+    let rest = files.len() - names.len()
+    "${std.text.join(names, ", ")}${if rest > 0 { " and $rest more" } else { "" }}"
+}
+
+/// What to give git-lfs for them, each once. People copy it into a shell, so a pattern has nothing in it that a shell or Git takes for
+/// something else.
+priv fn patterns_of(files: [Heavy]) -> Vec<str> {
+    let out: Vec<str> = []
+    for f in files {
+        let pattern = pattern_of(f.path ?? "") ?? continue
+        if out.len() < NAMED && !out.contains(pattern) { out.push(pattern) }
+    }
+    out
+}
+
+/// `*.psd` for a name with an ending, or else the path itself.
+pub fn pattern_of(path: str) -> Option<str> {
+    let parts = path.split("/")
+    let words = parts[parts.len() - 1].split(".")
+    let ending = words[words.len() - 1].clone()
+    if words.len() > 1 && !(words.len() == 2 && words[0] == "") && ending != "" && ending.len() <= 12 && is_plain(ending, false) { return .Some("*.$ending") }
+    if path != "" && !path.starts_with("-") && is_plain(path, true) { .Some(path.clone()) } else { .None }
+}
+
+priv fn is_plain(text: str, is_path: bool) -> bool {
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        let is_word = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-'
+        if !is_word && !(is_path && (c == '/' || c == '.')) { return false }
+    }
+    true
+}
+
+/// The larger files that a push brings, from Git, the largest first: those over `limit`, and those that count for a hint.
+///
+/// A limit is kept in full or the push is refused: this fails if not every new file was looked at. A hint is worth [[HINT_MS]] and no more, so
+/// every process for it ends by then.
+priv fn find_heavy(path: str, quarantine: str, news: [str], limit: Option<u64>) -> Vec<Heavy> needs { bs.vcs.VersionControl } fails { bs.vcs.Error, GitFailed } {
+    let repo = bs.vcs.Repository { dir: path.clone(), incoming: .Some(quarantine.clone()) }
+    if limit is .None && bs.vcs.VersionControl.incoming_bytes(repo)? < HINT_PACK { return [] }
+    let effort = bs.vcs.Effort.awaited(if limit is .Some(_) { LIMIT_MS } else { HINT_MS })
+    let all = bs.vcs.VersionControl.all_from(repo, std.num.min(limit ?? HINT_FILE, HINT_FILE), effort)?
+    if all.is_empty() { return [] }
+    // Git adds files that the repository has already, if the push has others as differences to them. They can be the largest ones.
+    let there = bs.vcs.VersionControl.sizes_in_time(bs.vcs.Repository.at(path), [w.id for w in all], effort)?
+    let fresh: Vec<bs.vcs.Weighed> = []
+    for i in 0..all.len() { if there[i] is .None { fresh.push(all[i]) } }
+    if fresh.is_empty() { return [] }
+    // What is too large is known now. The rest is for the words that people read.
+    let words = if limit is .Some(_) { bs.vcs.Effort.awaited(HINT_MS) } else { effort }
+    let is_refused = limit is .Some(most) && fresh[0].size > most
+    let tips: Vec<bs.vcs.ObjectId> = []
+    for n in news { tips.push(object_of(n)?) }
+    let named = std.num.min(fresh.len(), MOST_NAMED)
+    // slice: never beyond the end.
+    let paths = (try bs.vcs.VersionControl.paths_of(repo, [w.id for w in fresh[0..named]], tips, words)).ok() ?? Map.new()
+    let out: Vec<Heavy> = []
+    for w in fresh {
+        let is_opened = !is_refused && out.len() < MOST_OPENED && !words.is_over()
+        let is_binary = is_opened && (try bs.vcs.VersionControl.read_start(repo, w.id, START, words)) is .Ok(part) && part.is_binary
+        out.push(Heavy { path: if paths.lookup(w.id.hex()) is .Some(p) { .Some(p.lossy()) } else { .None }, size: w.size, is_binary })
+    }
+    out
+}
+
+/// How many files are looked for by name, how many of them are opened, and how much of each is read.
+priv const MOST_NAMED: u64 = 200
+priv const MOST_OPENED: u64 = 20
+priv const START: u64 = 8000

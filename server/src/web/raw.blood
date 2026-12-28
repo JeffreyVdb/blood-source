@@ -1,5 +1,5 @@
 /// Files as they are, and whole versions as archives. Both can have any size, so they go out as Git
-/// gives them. An archive has the pointers of large files, as `git archive` writes them and as Forgejo and Gitea send them.
+/// gives them. An archive has the large files up to a size, unlike those of Forgejo and Gitea.
 namespace bs.web.raw
 
 priv const RAW: u32 = 1
@@ -37,6 +37,13 @@ priv fn large(at: bs.web.At, start: bs.files.Content) -> Option<(bs.large.File, 
     .Some((file, first ?? fail lost(file)))
 }
 
+/// Answers with a small picture if the client asks for one and there is one.
+priv fn small(mut call: httpd.Call, at: bs.web.At, move from: bs.web.PictureIn, start: bs.files.Content, name: [u8]) -> bool needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal } {
+    let .Some(edge) = bs.web.preview_wanted(call) else { return false }
+    let id = match from { .Git { id, .. } => id.hex(), .Large(f) => f.sha256.clone() }
+    bs.web.reply_preview(mut call, bs.web.PreviewOf { key: at.it.storage_key.clone(), id, size: start.size, name: name.to_vec(), from }, edge, start)?
+}
+
 priv fn lost(f: bs.large.File) -> bs.web.Refusal { bs.web.broken("a large file is missing or has another size: ${f.sha256}") }
 
 priv fn send(mut call: httpd.Call, file: bs.large.File, how: bs.web.Sent) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal } {
@@ -57,8 +64,10 @@ priv fn file(mut call: httpd.Call, at: bs.web.At, is_media: bool) needs { bs.web
     let start = bs.web.from_git(try bs.files.read(at.git, entry.id, LOOK_BYTES))?
     if is_media {
         if large(at, start)? is .Some((big, first)) {
+            if small(mut call, at, .Large(big.clone()), first, entry.name.bytes())? { return }
             return send(mut call, big, bs.web.Sent { content_type: type_of(first), disposition: bs.web.disposition("inline", entry.name.bytes()) })?
         }
+        if small(mut call, at, .Git { repository: at.git.clone(), id: entry.id }, start, entry.name.bytes())? { return }
         // Only now: somebody can have uploaded the file since the client got the pointer.
         if bs.web.is_known(mut call, entry.id.hex())? { return }
     }
@@ -82,7 +91,11 @@ priv fn page_file(mut call: httpd.Call, is_media: bool) needs { bs.web.Services 
     let name = bs.browse.last_name(here.path)
     let start = bs.web.from_git(try bs.files.read(s.at.git, id, LOOK_BYTES))?
     if is_media {
-        if large(s.at, start)? is .Some((big, first)) { return send(mut call, big, shown(first, name))? }
+        if large(s.at, start)? is .Some((big, first)) {
+            if small(mut call, s.at, .Large(big.clone()), first, name.bytes())? { return }
+            return send(mut call, big, shown(first, name))?
+        }
+        if small(mut call, s.at, .Git { repository: s.at.git.clone(), id }, start, name.bytes())? { return }
         if bs.web.is_known(mut call, entry.id)? { return }
     }
     let sent = shown(start, name)
@@ -92,7 +105,7 @@ priv fn page_file(mut call: httpd.Call, is_media: bool) needs { bs.web.Services 
 }
 
 /// How a browser gets a file that begins like this.
-priv fn shown(start: bs.files.Content, name: bs.vcs.Text) -> bs.web.Sent {
+pub fn shown(start: bs.files.Content, name: bs.vcs.Text) -> bs.web.Sent {
     let sent = bs.web.Sent { content_type: type_of(start), disposition: bs.web.disposition("inline", name.bytes()) }
     if bs.browse.picture_of(start.bytes) is .Some(picture) { sent.content_type = picture.content_type() } else if !start.is_binary && bs.browse.is_svg(name.bytes(), start.bytes) {
         sent.content_type = "image/svg+xml"
@@ -122,9 +135,36 @@ priv fn archive(mut call: httpd.Call, at: bs.web.At) needs { bs.web.Services } f
         else { fail bs.web.refuse(404, .BadArchive) }
     let ref = name[0..name.len() - end.len()].clone()
     let point = bs.web.find_point(at, ref)?
-    if bs.web.is_known(mut call, "${point.commit.hex()}-${at.it.name}$end")? { return }
+    let large = large_in(at, point.commit)?
+    // Another file as soon as a large one comes or goes.
+    let state = if large.files.is_empty() { "" } else { "-${bs.web.page.sha256_hex(std.bytes.of_str(std.text.join([f.sha256.clone() for f in large.files], "")))}" }
+    if bs.web.is_known(mut call, "${point.commit.hex()}-${at.it.name}$state$end")? { return }
     bs.web.leave_pages(mut call, .None)?
-    let content = bs.web.opened(try bs.vcs.VersionControl.open_archive(at.git, point.commit, format, at.it.name))?
+    let content = bs.web.opened(try bs.vcs.VersionControl.open_archive(at.git, point.commit, format, at.it.name, .Some(large)))?
     let file = "${at.it.name}-${ref.replace("/", "-")}$end"
     bs.web.reply_stream(mut call, move content, bs.web.Sent { content_type, disposition: bs.web.disposition("attachment", std.bytes.of_str(file)) })?
+}
+
+/// The files of Git LFS that an archive of `commit` gets: those that the repository has, are on the disk and not too large, the
+/// smallest first until together they have a quarter of what an archive may have. The others stay pointers.
+///
+/// It looks at every file that an archive can have, so each is counted as often as it is there. What it answers goes into the name for
+/// caches, so an archive either has exactly these or breaks off: see [[bs.files.filter]].
+priv fn large_in(at: bs.web.At, commit: bs.vcs.ObjectId) -> bs.vcs.LargeFiles needs { bs.web.Services } fails { bs.web.Refusal } {
+    let out = bs.vcs.LargeFiles { root: bs.large.Store.root(), files: [], bytes: 0 }
+    if !bs.lfs.Lfs.has_any(at.it.id) { return out }
+    let places = [p.clone() for p in bs.web.from_git(try bs.browse.large_places(at.place(), commit, bs.vcs.MOST_ARCHIVED))?.items if p.size <= bs.files.MOST_IN_ARCHIVE]
+    places.sort_by({ a, b => if a.size == b.size { a.sha256.cmp(b.sha256) } else { a.size.cmp(b.size) } })
+    let has = bs.lfs.Lfs.has(at.who, at.it.id, [bs.large.File { sha256: p.sha256.clone(), size: p.size } for p in places]) catch { e => fail bs.web.broken("$e") }
+    let left = bs.vcs.VersionControl.archive_room() / 4
+    for i in 0..places.len() {
+        let file = bs.large.File { sha256: places[i].sha256.clone(), size: places[i].size }
+        if !has[i] || !bs.large.Store.is_there(file) { continue }
+        let bytes = std.u64.saturating_mul(file.size, places[i].count)
+        if bytes > left || out.files.len() >= bs.files.FILES_IN_ARCHIVE { break }
+        left -= bytes
+        out.bytes += bytes
+        out.files.push(bs.vcs.LargeFile { sha256: file.sha256.clone(), size: file.size })
+    }
+    out
 }

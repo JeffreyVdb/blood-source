@@ -9,6 +9,7 @@ BLOOD_SOURCE_TEST_SECONDS    how long the server is killed again and again, 10 b
 The shapes are in tests/repos/shapes.json. Python's standard library and git only.
 """
 
+import base64
 import concurrent.futures
 import hashlib
 import http.client
@@ -26,6 +27,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from accounts import run as accounts  # noqa: E402
+from lfs import world as lfs  # noqa: E402
+from lfs.pictures import png  # noqa: E402
 from repos import run as repos  # noqa: E402
 
 CLIENTS = accounts.ROOT / "build" / "clients"
@@ -128,7 +131,7 @@ class Case(repos.Case):
     def waiting_job(self, run):
         return self.until(lambda: self.rows("SELECT id FROM jobs WHERE run_id = ? AND state = 'waiting' ORDER BY place DESC", run), "no job waits")[0][0]
 
-    def add_run(self, repository, permissions=None, labels=("ubuntu-latest",)):
+    def add_run(self, repository, permissions=None, labels=("ubuntu-latest",), who="bob"):
         """Starts a run with one job by hand. Answers the numbers of both."""
         name = self.rows("SELECT name FROM repositories WHERE id = ?", repository)[0][0]
         text = (f"name: CI\nrun-name: A change\non: workflow_dispatch\npermissions: {json.dumps(permissions or 'write-all')}\n"
@@ -137,7 +140,7 @@ class Case(repos.Case):
         if not self.rows("SELECT 1 FROM workflows WHERE repository_id = ? AND path = ?", repository, f"{self.PLACE}/{file}"):
             self.write(f"{self.PLACE}/{file}", text.encode(), repo=f"bob/{name}")
             self.until(lambda: self.rows("SELECT 1 FROM workflows WHERE repository_id = ? AND path = ?", repository, f"{self.PLACE}/{file}"), "the workflow is not known")
-        run = self.ask("bob", "POST", f"repos/bob/{name}/actions/workflows/{file}/dispatches?return_run_details=true", {"ref": "main"})["workflow_run_id"]
+        run = self.ask(who, "POST", f"repos/bob/{name}/actions/workflows/{file}/dispatches?return_run_details=true", {"ref": "main"})["workflow_run_id"]
         return run, self.waiting_job(run)
 
     def runner(self, name="one", **more):
@@ -591,6 +594,148 @@ class Jobs(Case):
         self.assertEqual(self.as_job("POST", f"{ONE}/contents/new", {"content": "eA=="}), 403)
         self.assertEqual(self.as_job("POST", f"{ONE}/issues/1/comments", {"body": "x"}), 201)
         self.assertIn(self.as_job("GET", f"{ONE}/pulls"), (403, 404))
+
+    def test_files_are_only_for_reading(self):
+        """A job gets the files of the texts that it may read, and changes none, whatever it may do to the texts."""
+        def put(who, name):
+            status, text, _ = self.raw(who, "POST", f"{OWN}/repos/bob/tool/attachments?name={name}", name.encode(), Content_Type="application/octet-stream")
+            self.assertEqual(status, 201, text)
+            return json.loads(text)
+
+        files = {name: put("bob", name) for name in ("issue", "merge", "comment", "review", "loose")}
+        text = {name: f"/attachments/{a['uuid']}" for name, a in files.items()}
+        self.ask("bob", "POST", f"{ONE}/issues", {"title": "One", "body": text["issue"]}, 201)
+        self.write("change", b"x\n", "bob", new_branch="new")
+        two = self.ask("bob", "POST", f"{ONE}/pulls", {"title": "Two", "body": text["merge"], "head": "new", "base": "main"}, 201)["number"]
+        self.ask("bob", "POST", f"{ONE}/issues/{two}/comments", {"body": text["comment"]}, 201)
+        self.ask("bob", "POST", f"{ONE}/pulls/{two}/reviews", {"event": "COMMENT", "body": text["review"]}, 200)
+        listed = f"{ONE}/issues/1/assets"
+        own = f"{OWN}/repos/bob/tool"
+        for permissions, seen in ((None, {"issue", "merge", "comment", "review"}), ({"contents": "write"}, set()), ({"contents": "write", "issues": "write"}, {"issue"}),
+                                  ({"pull-requests": "write"}, {"merge", "comment", "review"})):
+            with self.subTest(permissions=permissions):
+                self.claimed(**({"permissions": permissions} if permissions else {}))
+                for name, a in files.items():
+                    self.assertEqual(self.raw(self.token, "GET", f"/attachments/{a['uuid']}")[0], 200 if name in seen else 404, name)
+                    self.assertIn(self.raw(self.token, "GET", f"{own}/attachments/{a['uuid']}")[0], (200,) if name in seen else (403, 404), name)
+                self.assertEqual(self.as_job("GET", listed) == 200, "issue" in seen)
+                a = files["issue"]
+                for method, path, body in [
+                    ("POST", f"{own}/attachments?name=x", b"x"), ("POST", f"/api/v1/{listed}?name=x", b"x"), ("PATCH", f"/api/v1/{listed}/{a['id']}", {"name": "x"}),
+                    ("DELETE", f"/api/v1/{listed}/{a['id']}", None), ("POST", f"{own}/attachments/{a['uuid']}/undelete", None),
+                    ("PUT", f"{own}/large-files", {"on": False}), ("DELETE", f"{own}/large-files/unused", None), ("POST", f"{own}/large-files/history", None),
+                    ("POST", f"{own}/large-files/setup", {"kinds": ["images"]}),
+                ]:
+                    kind = "application/octet-stream" if isinstance(body, bytes) else "application/json"
+                    status, said, _ = self.raw(self.token, method, path, body, Content_Type=kind)
+                    self.assertIn(status, (403, 404), f"{method} {path}: {said}")
+                self.machine.call("POST", f"jobs/{self.job}/finish", {"result": "success"}, self.token)
+        self.assertEqual(self.rows("SELECT count(*) FROM attachments WHERE deleted_at IS NULL"), [(5,)])
+        self.ask("bob", "GET", f"{ONE}/contents/.gitattributes", want=404)
+
+    def test_no_file_for_a_job_that_no_longer_counts(self):
+        """Attachments, their small copies, archives and large files: whoever holds the token of such a job gets none of them."""
+        picture, large = png(400, 200), b"large" * 1000
+        status, text, _ = self.raw("bob", "POST", f"{OWN}/repos/bob/tool/attachments?name=a.png", picture, Content_Type="application/octet-stream")
+        self.assertEqual(status, 201, text)
+        at = f"/attachments/{json.loads(text)['uuid']}"
+        self.ask("bob", "POST", f"{ONE}/issues", {"title": "One", "body": at}, 201)
+        name = hashlib.sha256(large).hexdigest()
+        self.assertEqual(self.raw("bob", "PUT", f"/bob/tool.git/info/lfs/objects/{name}/{len(large)}", large, Content_Type="application/octet-stream")[0], 200)
+        self.write(".gitattributes", b"*.blob filter=lfs diff=lfs merge=lfs -text\n", "bob")
+        self.write("large.blob", f"version https://git-lfs.github.com/spec/v1\noid sha256:{name}\nsize {len(large)}\n".encode(), "bob")
+        self.ask("bob", "PUT", f"{ONE}/collaborators/carol", {"permission": "write"}, 204)
+        places = [at, f"{at}?preview=320", f"/bob/tool{at}", f"{OWN}/repos/bob/tool{at}", f"/api/v1/{ONE}/issues/1/assets", "/bob/tool/archive/main.zip",
+                  f"/api/v1/{ONE}/archive/main.tar.gz", f"/bob/tool.git/info/lfs/objects/{name}", f"{OWN}/repos/bob/tool/large-files"]
+        for why, end in {
+            "cancelled": lambda: self.ask("bob", "POST", f"{ONE}/actions/runs/{self.run_id}/cancel"),
+            "over": lambda: self.assertEqual(self.machine.call("POST", f"jobs/{self.job}/finish", {"result": "success"}, self.token)[0], 200),
+            # The last one, because carol starts the runs.
+            "nobody behind it": lambda: self.ask("bob", "PUT", f"{ONE}/collaborators/carol", {"permission": "read"}, 204),
+        }.items():
+            with self.subTest(why):
+                self.claimed(who="carol")
+                self.assertEqual(self.machine.call("POST", f"jobs/{self.job}/start", {}, self.token), (200, {"cancel": False}))
+                self.assertEqual({p: self.raw(self.token, "GET", p)[0] for p in places}, dict.fromkeys(places, 200))
+                end()
+                self.assertEqual({p: self.raw(self.token, "GET", p)[0] for p in places}, dict.fromkeys(places, 401))
+                self.machine.call("POST", f"jobs/{self.job}/finish", {"result": "failure", "lines": 0}, self.token)
+
+    def test_git_lfs_with_the_token_of_a_job(self):
+        """The real git-lfs, with the token as the password: it gets what the job may read, and brings what it may write."""
+        lfs.need_git_lfs()
+        first, second, secret = (word * 20_000 for word in (b"first ", b"second ", b"secret "))
+        for repo in ("tool", "private"):
+            if repo == "private":
+                self.create(repo, private=True, auto_init=True)
+            data = secret if repo == "private" else first
+            self.assertEqual(self.raw("bob", "PUT", f"/bob/{repo}.git/info/lfs/objects/{lfs.sha(data)}/{len(data)}", data, Content_Type="application/octet-stream")[0], 200)
+            self.write(".gitattributes", b"*.blob filter=lfs diff=lfs merge=lfs -text\n", "bob", f"bob/{repo}")
+            self.write("a.blob", lfs.pointer(data), "bob", f"bob/{repo}")
+        home = self.dir / "home"
+        home.mkdir()
+        env = {**repos.GIT, "PATH": f"{lfs.CLIENTS}:{os.environ['PATH']}", "HOME": str(home), "GIT_CONFIG_GLOBAL": str(home / "config"), "GIT_TERMINAL_PROMPT": "0", "GIT_LFS_SKIP_SMUDGE": "1"}
+        here = self.dir / "here"
+        at = lambda name="tool": f"http://x:{self.token}@{self.server.address}/bob/{name}.git"
+
+        def git(*words, ok=True):
+            r = subprocess.run(["git", *words], cwd=here if here.exists() else self.dir, env=env, capture_output=True, timeout=60)
+            self.assertEqual(r.returncode == 0, ok, r.stdout + r.stderr)
+            return (r.stdout + r.stderr).decode()
+
+        def asked(name, data):
+            """What the server says to a client that wants this file with the token as its password."""
+            basic = "Basic " + base64.b64encode(f"x:{self.token}".encode()).decode()
+            body = {"operation": "download", "transfers": ["basic"], "objects": [{"oid": lfs.sha(data), "size": len(data)}]}
+            status, text, _ = self.raw(None, "POST", f"/bob/{name}.git/info/lfs/objects/batch", body, Authorization=basic, Content_Type=lfs.KIND)
+            # Each answer has a number of its own.
+            return status, {k: v for k, v in json.loads(text).items() if k != "request_id"}
+
+        def forget():
+            """As a fresh clone without the file."""
+            for path in (here / ".git/lfs/objects").glob("*/*/*"):
+                path.unlink()
+            (here / "a.blob").unlink()
+            git("checkout", "a.blob")
+            self.assertEqual((here / "a.blob").read_bytes(), lfs.pointer(first))
+
+        stored = lambda: self.rows("SELECT count(*) FROM lfs_files WHERE repository_id = ? AND sha256 = ?", self.repository, lfs.sha(second))[0][0]
+        git("lfs", "install", "--skip-repo")
+
+        self.claimed(permissions={"contents": "read"})
+        git("clone", "-q", at(), here)
+        self.assertEqual((here / "a.blob").read_bytes(), lfs.pointer(first))
+        git("lfs", "pull")
+        self.assertEqual((here / "a.blob").read_bytes(), first)
+        # A job that only reads brings no file, neither alone nor with its commit.
+        (here / "b.blob").write_bytes(second)
+        git("add", "b.blob")
+        git("commit", "-qm", "Second")
+        git("lfs", "push", "--all", "origin", ok=False)
+        git("push", "-q", "origin", "HEAD:refs/heads/new", ok=False)
+        self.assertEqual(stored(), 0)
+        # Another repository says the same as one that is not there.
+        said = [git("-c", f"lfs.url={at(name)}/info/lfs", "lfs", "fetch", "--refetch", ok=False).replace(name, "NAME") for name in ("private", "missing")]
+        self.assertEqual(said[0], said[1])
+        self.assertEqual(asked("private", secret), asked("missing", secret))
+        self.assertEqual(asked("private", secret)[0], 404)
+        self.machine.call("POST", f"jobs/{self.job}/finish", {"result": "success"}, self.token)
+
+        self.claimed(permissions={"contents": "write"})
+        git("remote", "set-url", "origin", at())
+        git("push", "-q", "origin", "HEAD:refs/heads/new")
+        self.assertEqual(stored(), 1)
+        self.assertEqual(self.raw("bob", "GET", f"/bob/tool.git/info/lfs/objects/{lfs.sha(second)}")[1], second)
+        forget()
+        git("lfs", "pull")
+        self.assertEqual((here / "a.blob").read_bytes(), first)
+        self.assertEqual(asked("tool", first)[0], 200)
+        # The runner has not ended it yet.
+        self.ask("bob", "POST", f"{ONE}/actions/runs/{self.run_id}/cancel")
+        forget()
+        git("lfs", "pull", ok=False)
+        self.assertEqual((here / "a.blob").read_bytes(), lfs.pointer(first))
+        self.assertEqual(asked("tool", first)[0], 401)
 
     def test_where_actions_are_off_there_is_nothing(self):
         self.claimed()

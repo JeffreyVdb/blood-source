@@ -37,6 +37,11 @@ export const SECTIONS: Section[] = [
     words: t.people,
     component: sectionPage(lazy(() => import('./PeopleSection'))),
   },
+  {
+    name: 'large-files',
+    words: t.largeFiles,
+    component: sectionPage(lazy(() => import('./LargeFilesSection'))),
+  },
   ...HOOK_SECTIONS,
   {
     name: 'danger',

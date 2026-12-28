@@ -53,12 +53,13 @@ pub fn ask_key(socket: str, user: str, key: PublicKey) -> Option<i64> needs { Ca
 }
 
 /// Asks whether a push may go on. `input` is what Git gave to the hook. A push that may not fails with
-/// [[CallError.Refused]].
-pub fn ask_hook(socket: str, hook: Hook, input: [u8]) needs { Caller } fails { CallError } {
+/// [[CallError.Refused]]. For one that may, answers what whoever pushes should know, if there is something.
+pub fn ask_hook(socket: str, hook: Hook, input: [u8]) -> Option<str> needs { Caller } fails { CallError } {
     let request = std.json.encode(HookRequest { op: "hook", push: hook.push, secret: hook.secret.clone(), quarantine: hook.quarantine.clone() })
     let text = ask(socket, request, .Some(input), HOOK_MS)?
     let answer = std.json.decode<HookAnswer>(text) catch { _ => fail CallError.Refused { message: NO_SENSE.clone() } }
     if answer.refused is .Some(message) { fail CallError.Refused { message: message.clone() } }
+    answer.hint.clone()
 }
 
 /// Tells the server that a worker is there, and waits until there is work.

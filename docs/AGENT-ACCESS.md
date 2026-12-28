@@ -25,9 +25,11 @@ Addresses under `/api/blood-source/v1`. `server/src/web/work.blood` answers them
 - **`cut`** has a sentence for everything that was left out. If it is empty, the answer is complete.
 - **Rights** are those of the services behind it. What somebody may not see is not there, neither as a title nor in a count, and a hidden repository answers like one that does not exist. Whoever may not merge learns that and not what the rules are.
 
+**A picture** comes with one request, too: `GET /api/v1/repos/{owner}/{repo}/media/{path}?preview=640` is a small copy of it, without a clone, also of a file in Git LFS. [LARGE-FILES.md](LARGE-FILES.md#small-pictures) says which there are. The brief of an issue or a merge request lists the files at each text (`files`), with size, kind and address.
+
 ## On the command line
 
-`blood-source` is also the client. `issue list`, `show`, `open`, `comment`, `close`, `reopen`, and `mr list`, `show`, `open`, `comment`, `review`, `merge`, `checks`, `diff`, `waiting`, `secret list`, `set`, `delete` and `variable list`, `get`, `set`, `delete` talk to a server over HTTP. They print short text, or with `--json` what the server answered.
+`blood-source` is also the client. `issue list`, `show`, `open`, `comment`, `close`, `reopen`, and `mr list`, `show`, `open`, `comment`, `review`, `merge`, `checks`, `diff`, `file upload` and `get`, `waiting`, `secret list`, `set`, `delete` and `variable list`, `get`, `set`, `delete` talk to a server over HTTP. They print short text, or with `--json` what the server answered.
 
 ```sh
 export BLOOD_SOURCE_URL=https://git.example.com BLOOD_SOURCE_TOKEN_FILE=~/.config/blood-source/token
@@ -35,11 +37,14 @@ blood-source waiting
 blood-source mr show 12
 blood-source mr comment 12 --at src/main.c:40 --body "Why twice?"
 blood-source mr merge 12 --when-ready
+blood-source issue comment 7 --body "This is how it looks" --attach shot.png
+blood-source file get docs/plan.png --preview 640
 ```
 
 - **The token** comes from `BLOOD_SOURCE_TOKEN`, a file or standard input. It is never an argument, because everybody on the machine can read those.
 - **The server** is always named, with `--server` or `BLOOD_SOURCE_URL`, and never guessed from the remote of a clone. Otherwise a foreign clone could make you send your token to its server.
 - **The repository** comes from `--repo`, `BLOOD_SOURCE_REPOSITORY`, or a remote of the current directory that is on that server.
+- **Files.** `--attach FILE` puts a file below any text that a command writes, so a screenshot needs no commit. `file upload` only prints the Markdown for it. `issue show` and `mr show` name the files at each text with size and kind, and `file get` gets one by its address, or a path of the repository, also of a file in Git LFS. `--preview` gets a small copy of a picture. Without `--to`, nothing that is there is overwritten. A file is in memory as a whole, so 256 MiB is the most.
 - **The value of a secret or variable** comes from standard input or `--file`, and is no argument either. `--org NAME` and `--mine` name another place than a repository.
 - **Exit codes** say what happened: see [CONFIGURATION.md](CONFIGURATION.md#exit-codes). Every error says what to do next.
 - **Text from others** cannot drive the terminal: control characters are replaced.
