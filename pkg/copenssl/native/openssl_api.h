@@ -119,7 +119,11 @@ _Static_assert(API_NEVER_CHECK_SUBJECT == X509_CHECK_FLAG_NEVER_CHECK_SUBJECT, "
     F(int, RAND_bytes, (unsigned char *, int)) \
     F(int, CRYPTO_memcmp, (const void *, const void *, size_t)) \
     F(const EVP_MD *, EVP_sha256, (void)) \
+    F(const EVP_MD *, EVP_sha512, (void)) \
     F(int, EVP_Digest, (const void *, size_t, unsigned char *, unsigned int *, const EVP_MD *, ENGINE *)) \
+    F(int, EVP_DigestInit_ex, (EVP_MD_CTX *, const EVP_MD *, ENGINE *)) \
+    F(int, EVP_DigestUpdate, (EVP_MD_CTX *, const void *, size_t)) \
+    F(int, EVP_DigestFinal_ex, (EVP_MD_CTX *, unsigned char *, unsigned int *)) \
     F(unsigned char *, EVP_Q_mac, (OSSL_LIB_CTX *, const char *, const char *, const char *, const OSSL_PARAM *, \
         const void *, size_t, const unsigned char *, size_t, unsigned char *, size_t, size_t *)) \
     F(const EVP_CIPHER *, EVP_aes_256_gcm, (void)) \

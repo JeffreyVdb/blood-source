@@ -1,0 +1,638 @@
+/// Release metadata parsing, version comparison, ELF architecture checks, and safe HTTP/HTTPS
+/// downloaders with redirect handling and streaming SHA-256 verification.
+namespace bs.update
+
+pub const MAX_REDIRECTS: u64 = 5
+pub const MAX_ARCHIVE_BYTES: u64 = 536_870_912
+pub const MAX_SUMS_BYTES: u64 = 1_048_576
+pub const MAX_SIG_BYTES: u64 = 16_384
+pub const MAX_API_BYTES: u64 = 262_144
+priv const MAX_URL_LEN: u64 = 4096
+priv const HASH_CHUNK: u64 = 1_048_576
+
+/// A parsed HTTP or HTTPS URL that preserves query strings for signed CDN redirects.
+@derive(Eq, Show)
+pub struct Url {
+    pub is_plain: bool,
+    pub host: str,
+    pub port: u16,
+    pub target: str,
+}
+
+pub fn Url.text(u: Url) -> str {
+    let usual = if u.is_plain { 80u16 } else { 443 }
+    let host = if u.host.contains(":") { "[${u.host}]" } else { u.host.clone() }
+    "http${if u.is_plain { "" } else { "s" }}://$host${if u.port == usual { "" } else { ":${u.port}" }}${u.target}"
+}
+
+pub fn Url.origin_matches(a: Url, b: Url) -> bool {
+    a.is_plain == b.is_plain && a.host == b.host && a.port == b.port
+}
+
+/// Whether `host` is a loopback address (`localhost`, `::1`, or a valid `127.x.y.z` IPv4 address).
+pub fn is_loopback(host: str) -> bool {
+    let low = std.text.ascii_lower_str(host)
+    if low == "localhost" || low == "::1" { return true }
+    let parts = low.split(".")
+    if parts.len() != 4 { return false }
+    for i in 0..4u64 {
+        let p = parts[i].clone()
+        if p.is_empty() || p.len() > 3 { return false }
+        for j in 0..p.len() {
+            if !std.text.is_ascii_digit(p.byte(j)) { return false }
+        }
+        let n = (try std.num.parse_u64(p)).ok() ?? return false
+        if n > 255 { return false }
+        if i == 0 && n != 127 { return false }
+    }
+    true
+}
+
+/// Parses an absolute `http://` or `https://` URL without userinfo (`user@host`).
+pub fn parse_url(text: str) -> Option<Url> {
+    if text.is_empty() || text.len() > MAX_URL_LEN { return .None }
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if c <= ' ' || c >= 0x7f { return .None }
+    }
+    let low = std.text.ascii_lower_str(text)
+    let is_plain = low.starts_with("http://")
+    if !is_plain && !low.starts_with("https://") { return .None }
+    // slice: behind http:// or https://, checked above.
+    let rest = text[if is_plain { 7u64 } else { 8 }..text.len()].clone()
+    let slash = std.bytes.find_byte(rest, 0, rest.len(), '/')
+    let query = std.bytes.find_byte(rest, 0, rest.len(), '?')
+    let split_at = std.num.min(slash, query)
+    let place = rest[0..split_at].clone()
+    if place.is_empty() || place.contains("@") || place.contains("#") { return .None }
+    let (host, opt_port) = split_url_place(place)?
+    let raw_target = rest[split_at..rest.len()].clone()
+    let hash = std.bytes.find_byte(raw_target, 0, raw_target.len(), '#')
+    let target = raw_target[0..hash].clone()
+    if target.is_empty() { target = "/" } else if target.starts_with("?") { target = "/$target" }
+    .Some(Url { is_plain, host, port: opt_port ?? (if is_plain { 80 } else { 443 }), target })
+}
+
+priv fn split_url_place(place: str) -> Option<(str, Option<u16>)> {
+    let end = if place.starts_with("[") {
+        let close = std.bytes.find_byte(place, 0, place.len(), ']')
+        if close >= place.len() { return .None }
+        close + 1
+    } else {
+        std.bytes.find_byte(place, 0, place.len(), ':')
+    }
+    if end > place.len() { return .None }
+    let host = if place.starts_with("[") { place[1..end - 1].clone() } else { place[0..end].clone() }
+    if host.is_empty() || host.starts_with(".") || host.starts_with("-") { return .None }
+    for i in 0..host.len() {
+        let c = host.byte(i)
+        if !std.text.is_ascii_alnum(c) && c != '.' && c != '-' && c != '_' && c != ':' { return .None }
+    }
+    let lower_host = std.text.ascii_lower_str(host)
+    if end == place.len() { return .Some((lower_host, .None)) }
+    if place.byte(end) != ':' { return .None }
+    let port = (try std.num.parse_u64(place[end + 1..place.len()])).ok()?
+    if port == 0 || port > 65_535 { return .None }
+    .Some((lower_host, .Some(port.to_u16())))
+}
+
+/// Resolves an HTTP `Location` header relative to `base`.
+pub fn resolve_redirect(base: Url, location: str) -> Option<Url> {
+    if location.is_empty() || location.len() > MAX_URL_LEN { return .None }
+    for i in 0..location.len() {
+        let c = location.byte(i)
+        if c <= ' ' || c >= 0x7f { return .None }
+    }
+    let low = std.text.ascii_lower_str(location)
+    if low.starts_with("http://") || low.starts_with("https://") { return parse_url(location) }
+    if location.starts_with("//") {
+        let scheme = if base.is_plain { "http" } else { "https" }
+        return parse_url("$scheme:$location")
+    }
+    let hash = std.bytes.find_byte(location, 0, location.len(), '#')
+    let clean = location[0..hash].clone()
+    if clean.is_empty() { return .None }
+    if clean.starts_with("/") {
+        return .Some(Url { is_plain: base.is_plain, host: base.host.clone(), port: base.port, target: clean })
+    }
+    let query = std.bytes.find_byte(base.target, 0, base.target.len(), '?')
+    let path = base.target[0..query].clone()
+    let last_slash: u64 = 0
+    for i in 0..path.len() { if path.byte(i) == '/' { last_slash = i } }
+    let prefix = if path.is_empty() { "/" } else { path[0..last_slash + 1].clone() }
+    .Some(Url { is_plain: base.is_plain, host: base.host.clone(), port: base.port, target: "$prefix$clean" })
+}
+
+/// Checks whether an initial URL may use unencrypted HTTP.
+pub fn check_url_allowed(url: Url, allow_http: bool) fails { Trouble } {
+    if url.is_plain && !allow_http && !is_loopback(url.host) {
+        fail Trouble {
+            what: "Refusing unencrypted HTTP address ${bs.system.quoted(url.text())}.",
+            next: "Use https:// instead. HTTP is only allowed for loopback addresses or with --allow-http.",
+            kind: .Misused,
+        }
+    }
+}
+
+/// Refuses HTTPS-to-HTTP downgrades unconditionally, and non-loopback HTTP unless `allow_http` is set.
+pub fn check_redirect_allowed(from: Url, to: Url, allow_http: bool) fails { Trouble } {
+    if !from.is_plain && to.is_plain {
+        fail Trouble {
+            what: "The server redirected from HTTPS to unencrypted HTTP (${to.host}), which is refused.",
+            next: "Nothing was changed. Check the server address and proxy settings.",
+            kind: .Unreachable,
+        }
+    }
+    if to.is_plain && !allow_http && !is_loopback(to.host) {
+        fail Trouble {
+            what: "The server redirected to unencrypted HTTP (${to.host}), which is refused.",
+            next: "Nothing was changed. Use https:// instead.",
+            kind: .Unreachable,
+        }
+    }
+}
+
+/// Removes `Authorization` when a redirect changes scheme, host, or port.
+pub fn filter_headers_for_redirect(headers: Vec<(str, str)>, from: Url, to: Url) -> Vec<(str, str)> {
+    if from.origin_matches(to) { return headers.clone() }
+    let out: Vec<(str, str)> = []
+    for h in headers {
+        if std.text.ascii_lower_str(h.0) != "authorization" {
+            out.push((h.0.clone(), h.1.clone()))
+        }
+    }
+    out
+}
+
+pub fn is_redirect_status(status: u64) -> bool {
+    status == 301 || status == 302 || status == 303 || status == 307 || status == 308
+}
+
+/// Strips a single leading `v` when followed by an ASCII digit (`v0.2.0` -> `0.2.0`).
+pub fn normalize_version(version: str) -> str {
+    let trimmed = version.trim()
+    if trimmed.len() >= 2 && trimmed.byte(0) == 'v' && std.text.is_ascii_digit(trimmed.byte(1)) {
+        // slice: behind leading 'v' followed by an ASCII digit.
+        return trimmed[1..trimmed.len()].clone()
+    }
+    trimmed.clone()
+}
+
+/// Matches the strict release version pattern from `install.sh` and forbids `..`.
+pub fn is_valid_version(version: str) -> bool {
+    if version.is_empty() || version.len() > 128 || version.contains("..") { return false }
+    if !std.text.is_ascii_digit(version.byte(0)) { return false }
+    for i in 0..version.len() {
+        let c = version.byte(i)
+        if !std.text.is_ascii_alnum(c) && c != '.' && c != '+' && c != '-' { return false }
+    }
+    true
+}
+
+/// Compares two SemVer-like versions (`0.1.0-rc.1 < 0.1.0 < 0.2.0 < 0.10.0`).
+/// Returns -1 if `a < b`, 0 if equal, 1 if `a > b`. Build metadata (`+...`) is ignored.
+pub fn compare_versions(a: str, b: str) -> i32 {
+    let (a_core, a_pre) = split_version(normalize_version(a))
+    let (b_core, b_pre) = split_version(normalize_version(b))
+    let a_parts = a_core.split(".")
+    let b_parts = b_core.split(".")
+    let core_len = std.num.max(a_parts.len(), b_parts.len())
+    for i in 0..core_len {
+        let ap = if i < a_parts.len() { a_parts[i].clone() } else { "0" }
+        let bp = if i < b_parts.len() { b_parts[i].clone() } else { "0" }
+        let c = compare_identifier(ap, bp)
+        if c != 0 { return c }
+    }
+    match (a_pre, b_pre) {
+        (.None, .None) => 0,
+        (.Some(_), .None) => -1,
+        (.None, .Some(_)) => 1,
+        (.Some(ap), .Some(bp)) => compare_prerelease(ap, bp),
+    }
+}
+
+priv fn split_version(v: str) -> (str, Option<str>) {
+    let plus = std.bytes.find_byte(v, 0, v.len(), '+')
+    let main = v[0..plus].clone()
+    let dash = std.bytes.find_byte(main, 0, main.len(), '-')
+    if dash >= main.len() { return (main, .None) }
+    (main[0..dash].clone(), .Some(main[dash + 1..main.len()].clone()))
+}
+
+priv fn compare_prerelease(a: str, b: str) -> i32 {
+    let ap = a.split(".")
+    let bp = b.split(".")
+    let both = std.num.min(ap.len(), bp.len())
+    for i in 0..both {
+        let c = compare_identifier(ap[i].clone(), bp[i].clone())
+        if c != 0 { return c }
+    }
+    if ap.len() < bp.len() { -1 } else if ap.len() > bp.len() { 1 } else { 0 }
+}
+
+priv fn compare_identifier(a: str, b: str) -> i32 {
+    let a_num = is_all_digits(a)
+    let b_num = is_all_digits(b)
+    if a_num && b_num {
+        let sa = strip_leading_zeros(a)
+        let sb = strip_leading_zeros(b)
+        if sa.len() < sb.len() { return -1 }
+        if sa.len() > sb.len() { return 1 }
+        return compare_ascii(sa, sb)
+    }
+    if a_num && !b_num { return -1 }
+    if !a_num && b_num { return 1 }
+    compare_ascii(a, b)
+}
+
+priv fn is_all_digits(s: str) -> bool {
+    if s.is_empty() { return false }
+    for i in 0..s.len() {
+        if !std.text.is_ascii_digit(s.byte(i)) { return false }
+    }
+    true
+}
+
+priv fn strip_leading_zeros(s: str) -> str {
+    let at: u64 = 0
+    while at + 1 < s.len() && s.byte(at) == '0' { at += 1 }
+    // slice: `at` is an ASCII digit boundary within `s`.
+    s[at..s.len()].clone()
+}
+
+priv fn compare_ascii(a: str, b: str) -> i32 {
+    let both = std.num.min(a.len(), b.len())
+    for i in 0..both {
+        let ca = a.byte(i)
+        let cb = b.byte(i)
+        if ca < cb { return -1 }
+        if ca > cb { return 1 }
+    }
+    if a.len() < b.len() { -1 } else if a.len() > b.len() { 1 } else { 0 }
+}
+
+pub fn is_hex64(text: str) -> bool {
+    if text.len() != 64 { return false }
+    for i in 0..64u64 {
+        let c = text.byte(i)
+        if !(c >= '0' && c <= '9') && !(c >= 'a' && c <= 'f') { return false }
+    }
+    true
+}
+
+/// One matching archive line from a signed `SHA256SUMS` file.
+@derive(Eq, Show)
+pub struct ArchiveEntry {
+    pub sha256: str,
+    pub version: str,
+    pub archive: str,
+}
+
+/// Finds the unique `blood-source-<VERSION>-<TARGET>.tar.gz` entry in `SHA256SUMS`.
+pub fn parse_sha256sums(text: str, target: str, wanted_version: Option<str>) -> ArchiveEntry fails { Trouble } {
+    let wanted: Option<str> = match wanted_version {
+        .Some(v) => {
+            let norm = normalize_version(v)
+            if !is_valid_version(norm) {
+                fail Trouble { what: "${bs.system.quoted(v)} is not a valid version.", next: "Use a version like 0.2.0.", kind: .Misused }
+            }
+            .Some(norm)
+        },
+        .None => .None,
+    }
+    let suffix = "-$target.tar.gz"
+    let matches: Vec<ArchiveEntry> = []
+    for raw_line in text.split("\n") {
+        let line = if raw_line.ends_with("\r") { raw_line[0..raw_line.len() - 1].clone() } else { raw_line.clone() }
+        if line.is_empty() { continue }
+        // Exact format: 64 lower-case hex digits, two spaces, file name.
+        if line.len() < 67 || line.byte(64) != ' ' || line.byte(65) != ' ' { continue }
+        // slice: 64 ASCII characters checked above.
+        let sum = line[0..64].clone()
+        if !is_hex64(sum) { continue }
+        // slice: starts right after the two ASCII spaces at bytes 64..66.
+        let name = line[66..line.len()].clone()
+        if !name.starts_with("blood-source-") || !name.ends_with(suffix) { continue }
+        if name.len() <= 13 + suffix.len() { continue }
+        // slice: between ASCII prefix "blood-source-" and ASCII suffix "-<target>.tar.gz".
+        let version = name[13..name.len() - suffix.len()].clone()
+        if !is_valid_version(version) { continue }
+        if wanted is .Some(w) && version != w { continue }
+        matches.push(ArchiveEntry { sha256: sum, version, archive: name })
+    }
+    if matches.is_empty() {
+        let extra = if wanted is .Some(w) { " in version $w" } else { "" }
+        fail Trouble {
+            what: "This release has nothing for $target$extra.",
+            next: "Nothing was changed. Check the available release files.",
+        }
+    }
+    if matches.len() > 1 {
+        fail Trouble {
+            what: "This release has more than one version for $target.",
+            next: "Choose one with --version. Nothing was changed.",
+            kind: .Misused,
+        }
+    }
+    matches[0].clone()
+}
+
+/// Checks that `path` is a regular little-endian ELF binary for `target`.
+pub fn check_elf_arch(path: str, target: str) -> bool needs { std.sys.Fs } {
+    let expected: u64 = match target {
+        "linux-x64" => 62,
+        "linux-arm64" => 183,
+        _ => return false,
+    }
+    let st = (try std.sys.Fs.lstat(path)).ok() ?? return false
+    if !(st.kind is .File) || st.len < 20 { return false }
+    let fd = (try std.sys.Fs.open(path, .ReadNonBlockNoFollow)).ok() ?? return false
+    defer std.sys.Fs.close_quiet(move fd)
+    let buf = std.bytes.Bytes.with_capacity(20)
+    let n = (try std.sys.Fs.read_at(fd, 0, 20, mut buf)).ok() ?? return false
+    if n < 20 || buf.len() < 20 { return false }
+    if buf.byte(0) != 0x7f || buf.byte(1) != 'E' || buf.byte(2) != 'L' || buf.byte(3) != 'F' { return false }
+    if buf.byte(4) != 2 || buf.byte(5) != 1 { return false }
+    let machine = buf.byte(18).to_u64() + buf.byte(19).to_u64() * 256
+    machine == expected
+}
+
+/// Streams a local regular file into `dest_path` while computing its size and SHA-256.
+pub fn copy_file_sha256(from: str, dest_path: str, max_bytes: u64) -> (u64, str) needs { std.sys.Fs, copenssl.Sys } fails { Trouble } {
+    let st = std.sys.Fs.lstat(from) catch { e => fail io_trouble("Could not inspect $from", e) }
+    if !(st.kind is .File) {
+        fail Trouble { what: "$from is not a regular file.", next: "Nothing was changed." }
+    }
+    if st.len > max_bytes {
+        fail Trouble { what: "$from is larger than allowed ($max_bytes bytes).", next: "Nothing was changed." }
+    }
+    let in_fd = std.sys.Fs.open(from, .ReadNonBlockNoFollow) catch { e => fail io_trouble("Could not open $from", e) }
+    defer std.sys.Fs.close_quiet(move in_fd)
+    let out_fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(dest_path), .CreateNew, 384) catch { e => fail io_trouble("Could not create $dest_path", e) }
+    defer std.sys.Fs.close_quiet(move out_fd)
+    let hash = copenssl.Sha256.open() catch { e => fail Trouble { what: "OpenSSL SHA-256 failed: ${e.why}.", next: "Check that OpenSSL 3 or newer is installed." } }
+    defer hash.close()
+    let buf = std.bytes.Bytes.with_capacity(HASH_CHUNK)
+    let total: u64 = 0
+    while true {
+        buf.clear()
+        let n = std.sys.Fs.read_at(in_fd, total, HASH_CHUNK, mut buf) catch { e => fail io_trouble("Could not read $from", e) }
+        if n == 0 { break }
+        if total > max_bytes || max_bytes - total < n {
+            fail Trouble { what: "$from is larger than allowed ($max_bytes bytes).", next: "Nothing was changed." }
+        }
+        hash.update(buf.view_of()) catch { e => fail Trouble { what: "OpenSSL SHA-256 failed: ${e.why}.", next: "Nothing was changed." } }
+        std.sys.Fs.write_all(out_fd, buf.view_of()) catch { e => fail io_trouble("Could not write $dest_path", e) }
+        total += n
+    }
+    std.sys.Fs.sync(out_fd, .Stable) catch { e => fail io_trouble("Could not sync $dest_path", e) }
+    let digest = hash.finish() catch { e => fail Trouble { what: "OpenSSL SHA-256 failed: ${e.why}.", next: "Nothing was changed." } }
+    (total, std.enc.hex_str(digest.view_of()))
+}
+
+pub struct TextReply {
+    pub status: u64,
+    pub headers: Vec<(str, str)>,
+    pub body: str,
+    pub final_url: Url,
+}
+
+pub struct BytesReply {
+    pub status: u64,
+    pub headers: Vec<(str, str)>,
+    pub body: std.bytes.Bytes,
+    pub final_url: Url,
+}
+
+pub struct HeadReply {
+    pub status: u64,
+    pub headers: Vec<(str, str)>,
+    pub final_url: Url,
+}
+
+pub struct Downloaded {
+    pub status: u64,
+    pub headers: Vec<(str, str)>,
+    pub size: u64,
+    pub sha256: str,
+    pub final_url: Url,
+}
+
+pub fn reply_header(headers: Vec<(str, str)>, name: str) -> Option<str> {
+    for h in headers {
+        if h.0 == name { return .Some(h.1.clone()) }
+    }
+    .None
+}
+
+/// Fetches a small binary/raw response while following safe redirects.
+pub fn fetch_bytes(
+    start: Url, headers: Vec<(str, str)>, ca_file: Option<str>,
+    max_bytes: u64, allow_http: bool, timeout_ms: u32,
+) -> BytesReply needs { copenssl.Sys } fails { Trouble } {
+    check_url_allowed(start, allow_http)?
+    let current = start.clone()
+    let current_headers = headers.clone()
+    for hop in 0..MAX_REDIRECTS + 1 {
+        let req = copenssl.Request {
+            method: .Get,
+            secure: !current.is_plain,
+            host: current.host.clone(),
+            port: current.port,
+            target: current.target.clone(),
+            headers: current_headers.clone(),
+        }
+        let reply = copenssl.send(req, ca_file, copenssl.Limits { time_ms: timeout_ms, connect_ms: std.num.min(timeout_ms, 20_000u32), max_body: max_bytes }) catch {
+            e => fail net_trouble(current, e)
+        }
+        if is_redirect_status(reply.status) {
+            if hop >= MAX_REDIRECTS { fail too_many_redirects(start) }
+            let loc = reply_header(reply.headers, "location") ?? fail Trouble { what: "The server sent a redirect without a Location header.", next: "Nothing was changed.", kind: .Unreachable }
+            let next = resolve_redirect(current, loc) ?? fail Trouble { what: "The server sent an invalid redirect address.", next: "Nothing was changed.", kind: .Unreachable }
+            check_redirect_allowed(current, next, allow_http)?
+            current_headers = filter_headers_for_redirect(current_headers, current, next)
+            current = next
+            continue
+        }
+        return BytesReply {
+            status: reply.status,
+            headers: reply.headers,
+            body: reply.body,
+            final_url: current,
+        }
+    }
+    fail too_many_redirects(start)
+}
+
+/// Fetches a small text/JSON response while following safe redirects.
+pub fn fetch_text(
+    start: Url, headers: Vec<(str, str)>, ca_file: Option<str>,
+    max_bytes: u64, allow_http: bool, timeout_ms: u32,
+) -> TextReply needs { copenssl.Sys } fails { Trouble } {
+    let raw = fetch_bytes(start, headers, ca_file, max_bytes, allow_http, timeout_ms)?
+    TextReply {
+        status: raw.status,
+        headers: raw.headers,
+        body: std.text.from_utf8_lossy(raw.body),
+        final_url: raw.final_url,
+    }
+}
+
+/// Sends a HEAD request and follows safe redirects, returning the final status and URL.
+pub fn fetch_head_location(
+    start: Url, headers: Vec<(str, str)>, ca_file: Option<str>,
+    allow_http: bool, timeout_ms: u32,
+) -> HeadReply needs { copenssl.Sys } fails { Trouble } {
+    check_url_allowed(start, allow_http)?
+    let current = start.clone()
+    let current_headers = headers.clone()
+    for hop in 0..MAX_REDIRECTS + 1 {
+        let req = copenssl.Request {
+            method: .Head,
+            secure: !current.is_plain,
+            host: current.host.clone(),
+            port: current.port,
+            target: current.target.clone(),
+            headers: current_headers.clone(),
+        }
+        let reply = copenssl.send(req, ca_file, copenssl.Limits { time_ms: timeout_ms, connect_ms: std.num.min(timeout_ms, 20_000u32), max_body: 0 }) catch {
+            e => fail net_trouble(current, e)
+        }
+        if is_redirect_status(reply.status) {
+            if hop >= MAX_REDIRECTS { fail too_many_redirects(start) }
+            let loc = reply_header(reply.headers, "location") ?? fail Trouble { what: "The server sent a redirect without a Location header.", next: "Nothing was changed.", kind: .Unreachable }
+            let next = resolve_redirect(current, loc) ?? fail Trouble { what: "The server sent an invalid redirect address.", next: "Nothing was changed.", kind: .Unreachable }
+            check_redirect_allowed(current, next, allow_http)?
+            current_headers = filter_headers_for_redirect(current_headers, current, next)
+            current = next
+            continue
+        }
+        return HeadReply { status: reply.status, headers: reply.headers, final_url: current }
+    }
+    fail too_many_redirects(start)
+}
+
+/// Streams a remote file directly to `dest_path` while computing its SHA-256 hash and following
+/// safe redirects. Returns non-2xx responses without leaving a partial file behind.
+pub fn download_file_sha256(
+    start: Url, dest_path: str, headers: Vec<(str, str)>, ca_file: Option<str>,
+    max_bytes: u64, allow_http: bool, timeout_ms: u32,
+) -> Downloaded needs { std.sys.Fs, copenssl.Sys } fails { Trouble } {
+    check_url_allowed(start, allow_http)?
+    let current = start.clone()
+    let current_headers = headers.clone()
+    let part_path = "$dest_path.part"
+    for hop in 0..MAX_REDIRECTS + 1 {
+        let _ = try std.sys.Fs.remove(part_path)
+        let res = try stream_one_hop(current, part_path, current_headers, ca_file, max_bytes, timeout_ms)
+        if res is .Err(t) {
+            let _ = try std.sys.Fs.remove(part_path)
+            fail t.clone()
+        }
+        let one = res.ok() ?? fail Trouble { what: "Download failed unexpectedly.", next: "Nothing was changed." }
+        if is_redirect_status(one.status) {
+            let _ = try std.sys.Fs.remove(part_path)
+            if hop >= MAX_REDIRECTS { fail too_many_redirects(start) }
+            let loc = reply_header(one.headers, "location") ?? fail Trouble { what: "The server sent a redirect without a Location header.", next: "Nothing was changed.", kind: .Unreachable }
+            let next = resolve_redirect(current, loc) ?? fail Trouble { what: "The server sent an invalid redirect address.", next: "Nothing was changed.", kind: .Unreachable }
+            check_redirect_allowed(current, next, allow_http)?
+            current_headers = filter_headers_for_redirect(current_headers, current, next)
+            current = next
+            continue
+        }
+        if one.status < 200 || one.status >= 300 {
+            let _ = try std.sys.Fs.remove(part_path)
+            return Downloaded { status: one.status, headers: one.headers, size: 0, sha256: "", final_url: current }
+        }
+        std.sys.Fs.rename(part_path, dest_path) catch { e => {
+            let _ = try std.sys.Fs.remove(part_path)
+            fail io_trouble("Could not place downloaded file $dest_path", e)
+        } }
+        return Downloaded { status: one.status, headers: one.headers, size: one.size, sha256: one.sha256, final_url: current }
+    }
+    fail too_many_redirects(start)
+}
+
+priv struct HopResult {
+    status: u64,
+    headers: Vec<(str, str)>,
+    size: u64,
+    sha256: str,
+}
+
+priv fn stream_one_hop(
+    url: Url, part_path: str, headers: Vec<(str, str)>, ca_file: Option<str>,
+    max_bytes: u64, timeout_ms: u32,
+) -> HopResult needs { std.sys.Fs, copenssl.Sys } fails { Trouble } {
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(part_path), .CreateNew, 384) catch {
+        e => fail io_trouble("Could not create temporary file $part_path", e)
+    }
+    defer std.sys.Fs.close_quiet(move fd)
+    let hash = copenssl.Sha256.open() catch {
+        e => fail Trouble { what: "OpenSSL SHA-256 failed: ${e.why}.", next: "Check that OpenSSL 3 or newer is installed." }
+    }
+    defer hash.close()
+    let req = copenssl.Request {
+        method: .Get,
+        secure: !url.is_plain,
+        host: url.host.clone(),
+        port: url.port,
+        target: url.target.clone(),
+        headers: headers.clone(),
+    }
+    let limits = copenssl.Limits { time_ms: timeout_ms, connect_ms: std.num.min(timeout_ms, 20_000u32), max_body: max_bytes }
+    let reply_res = copenssl.stream<Trouble>(req, ca_file, limits) { piece =>
+        let h_res = try hash.update(piece)
+        match h_res {
+            .Err(e) => Result.Err(Trouble { what: "OpenSSL SHA-256 failed: ${e.why}.", next: "Nothing was changed." }),
+            .Ok(_) => {
+                let w_res = try std.sys.Fs.write_all(fd, piece)
+                match w_res {
+                    .Ok(_) => Result.Ok(()),
+                    .Err(e) => Result.Err(io_trouble("Could not write downloaded data to $part_path", e)),
+                }
+            },
+        }
+    } catch {
+        e => fail net_trouble(url, e)
+    }
+    let reply = match reply_res {
+        .Ok(r) => r,
+        .Err(t) => fail t,
+    }
+    let size = (try std.sys.Fs.stat_fd(fd)).ok() ?? fail Trouble { what: "Could not inspect downloaded file $part_path.", next: "Nothing was changed." }
+    std.sys.Fs.sync(fd, .Stable) catch { e => fail io_trouble("Could not sync $part_path", e) }
+    let digest = hash.finish() catch {
+        e => fail Trouble { what: "OpenSSL SHA-256 failed: ${e.why}.", next: "Nothing was changed." }
+    }
+    HopResult { status: reply.status, headers: reply.headers, size: size.len, sha256: std.enc.hex_str(digest.view_of()) }
+}
+
+priv fn too_many_redirects(url: Url) -> Trouble {
+    Trouble {
+        what: "Too many redirects from ${bs.system.quoted(url.text())}.",
+        next: "Nothing was changed. Check the server address.",
+        kind: .Unreachable,
+    }
+}
+
+priv fn net_trouble(url: Url, e: copenssl.Failure) -> Trouble {
+    let next = match e.kind {
+        .Certificate => "If this server uses your own certificate authority, pass --ca-file.",
+        .CaFile | .Usage => "Correct it and run the command again.",
+        .TooLarge => "The file is larger than the allowed download limit.",
+        _ => "Check the network connection and the address, then try again.",
+    }
+    Trouble {
+        what: "Could not reach ${url.host}: ${bs.system.without_hazards(e.why)}.",
+        next,
+        kind: if e.kind is .CaFile | .Usage { .Misused } else { .Unreachable },
+    }
+}
+
+priv fn io_trouble(doing: str, e: std.sys.IoError) -> Trouble {
+    Trouble {
+        what: "$doing: ${e.kind.message()}.",
+        next: "Check free disk space and permissions. Nothing was changed.",
+    }
+}

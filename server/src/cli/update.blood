@@ -1,0 +1,166 @@
+/// `blood-source update`: check for and install verified updates for standalone binaries and runners.
+namespace bs.cli
+
+@derive(cli.Command)
+pub struct UpdateArguments {
+    @cli.Command(help: "Only check whether a newer version is available")
+    pub check: bool,
+    @cli.Command(value_name: "VERSION", help: "Install this specific release version instead of the newest one")
+    pub version: Option<str>,
+    @cli.Command(value_name: "DIR", help: "Read SHA256SUMS, SHA256SUMS.sig and the release archive from DIR")
+    pub from: Option<str>,
+    @cli.Command(value_name: "URL", help: "Download the binary from a Blood Source server instead of GitHub releases")
+    pub from_server: Option<str>,
+    @cli.Command(value_name: "CODE", help: "Runner join code or secret for --from-server")
+    pub code: Option<str>,
+    @cli.Command(value_name: "FILE", help: "Read the code or secret for --from-server from FILE, or standard input with -")
+    pub code_file: Option<str>,
+    @cli.Command(value_name: "FILE", help: "Trust the authorities in FILE for HTTPS instead of those of the system")
+    pub ca_file: Option<str>,
+    @cli.Command(help: "Update this machine as a runner")
+    pub runner: bool,
+    @cli.Command(help: "Do not ask before installing")
+    pub yes: bool,
+    @cli.Command(help: "Reinstall even when the same version is already installed")
+    pub force: bool,
+    @cli.Command(help: "Answer with one JSON object on one line")
+    pub json: bool,
+    @cli.Command(value_name: "FILE", hidden: true, help: "Trust the public key in FILE instead of the release key, for tests")
+    pub test_key: Option<str>,
+    @cli.Command(value_name: "URL", hidden: true, help: "Download releases from URL instead of GitHub, for tests")
+    pub test_source: Option<str>,
+    @cli.Command(value_name: "NAME", hidden: true, help: "Another runner installation name, for tests")
+    pub as_name: Option<str>,
+    @cli.Command(value_name: "PATH", hidden: true, help: "Replace PATH instead of this executable, for tests")
+    pub target_path: Option<str>,
+    @cli.Command(hidden: true, help: "Allow unencrypted HTTP addresses, for tests")
+    pub allow_http: bool,
+}
+
+impl Answer for bs.update.CheckResult {
+    fn words(a: Self) -> str {
+        if a.update_available {
+            "Update available: ${a.current_version} -> ${a.available_version} (${a.target}, from ${a.source})."
+        } else if a.available_version == a.current_version {
+            "blood-source ${a.current_version} is up to date (${a.target}, from ${a.source})."
+        } else {
+            "Installed ${a.current_version}; ${a.source} offers ${a.available_version} (${a.target})."
+        }
+    }
+}
+
+impl Answer for bs.update.UpdateResult {
+    fn words(a: Self) -> str {
+        if !a.updated {
+            "blood-source ${a.version} is already installed."
+        } else if a.mode == "runner" {
+            "Updated runner from ${a.previous_version} to ${a.version}."
+        } else {
+            "Updated blood-source from ${a.previous_version} to ${a.version}."
+        }
+    }
+}
+
+pub fn update(a: UpdateArguments) -> Exit needs { Machine } fails { Problem } {
+    let as_name = a.as_name.clone() ?? bs.runner.setup.USUAL_NAME
+    if bs.runner.setup.Names.new(as_name) is .None {
+        fail Problem { what: "An installation cannot be called that.", next: "Use small letters, digits and -.", exit: .Misused }
+    }
+    let token = read_update_token(a)?
+    let opts = bs.update.Options {
+        check_only: a.check,
+        version: a.version.clone(),
+        from_dir: a.from.clone(),
+        from_server: a.from_server.clone(),
+        token,
+        ca_file: a.ca_file.clone(),
+        force_runner: a.runner,
+        force: a.force,
+        as_name,
+        target_path: a.target_path.clone(),
+        test_key_file: a.test_key.clone(),
+        test_source: a.test_source.clone(),
+        allow_http: a.allow_http,
+    }
+    let (p, warnings) = bs.update.plan(opts) catch { t => fail update_trouble(t) }
+    for w in warnings { warn(w) }
+    let out = Output { json: a.json }
+    if a.check {
+        answer(p.to_check(), out)?
+        return .Fine
+    }
+    let cmp = bs.update.compare_versions(p.available_version, p.current_version)
+    if cmp == 0 && !p.update_available && !a.force {
+        answer(bs.update.UpdateResult {
+            mode: p.mode.word(),
+            previous_version: p.current_version.clone(),
+            previous_commit: p.current_commit.clone(),
+            version: p.available_version.clone(),
+            commit: p.available_commit.clone(),
+            updated: false,
+            source: p.source_label.clone(),
+            target: p.target.clone(),
+        }, out)?
+        return .Fine
+    }
+    if !a.yes {
+        let what = if p.mode is .Runner { .. } { "runner" } else { "blood-source" }
+        let question = "Update $what from ${p.current_version} to ${p.available_version} (${p.target}, from ${p.source_label})?"
+        if !is_agreed(question)? {
+            std.sys.Stdio.eprintln("Nothing was changed.")
+            return .Failed
+        }
+    }
+    let done = bs.update.execute(p, opts) catch { t => fail update_trouble(t) }
+    answer(done, out)?
+    .Fine
+}
+
+priv fn read_update_token(a: UpdateArguments) -> Option<str> needs { Machine } fails { Problem } {
+    if a.code is .Some(_) && a.code_file is .Some(_) {
+        fail Problem { what: "--code and --code-file cannot go together.", next: "Choose one of them.", exit: .Misused }
+    }
+    let raw = if a.code is .Some(c) {
+        c.clone()
+    } else if a.code_file is .Some(path) {
+        if path == "-" {
+            if !a.yes {
+                fail Problem { what: "With the code on standard input, nobody can answer the question.", next: "Add --yes.", exit: .Misused }
+            }
+            let bytes = std.sys.Stdio.read_all_bytes(MOST_SMALL) catch {
+                _ => fail Problem { what: "The code could not be read from standard input.", next: "Write one line to it.", exit: .Misused }
+            }
+            small_text(bytes.view_of(), "code")?
+        } else {
+            read_small(path, "code")?
+        }
+    } else {
+        return .None
+    }
+    let token = raw.trim().clone()
+    if token.is_empty() || token.len() > 256 {
+        fail Problem { what: "The code or secret is empty or too long.", next: "Check the value passed to --code or --code-file.", exit: .Misused }
+    }
+    for i in 0..token.len() {
+        let c = token.byte(i)
+        if c <= ' ' || c >= 0x7f {
+            fail Problem { what: "The code or secret contains characters that are not allowed.", next: "Check that it is the right file or value.", exit: .Misused }
+        }
+    }
+    .Some(token)
+}
+
+priv fn update_trouble(t: bs.update.Trouble) -> Problem {
+    let exit: Exit = match t.kind {
+        .Failed => .Failed,
+        .Misused => .Misused,
+        .NotAllowed => .NotAllowed,
+        .Unreachable => .Unreachable,
+    }
+    Problem {
+        what: safe(t.what),
+        details: [safe(d) for d in t.details],
+        next: if t.next.is_empty() { "docs/INSTALL.md explains how Blood Source is upgraded." } else { t.next.clone() },
+        exit,
+    }
+}

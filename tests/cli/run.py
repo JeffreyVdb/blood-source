@@ -6,13 +6,22 @@
 Python's standard library only. Nothing outside a temporary directory is written.
 """
 
+import hashlib
+import http.server
 import json
 import os
+import platform
 import pty
+import re
+import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
+import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -53,6 +62,7 @@ COMMANDS = {
     "mr merge": ["1"],
     "mr checks": ["1"],
     "mr diff": ["1"],
+    "update": [],
 }
 
 
@@ -254,6 +264,322 @@ class Configuration(Case):
             self.assertEqual((code, "\x1b[" in text), (2, coloured))
             self.assertIn("error:", text)
 
+
+
+class UpdateAndInstall(Case):
+    """End-to-end checks of `blood-source update`, `install.sh --binary`, and server bootstrap endpoints."""
+
+    def env(self):
+        return {
+            "PATH": os.environ["PATH"],
+            "HOME": str(self.dir),
+            "LC_ALL": "C.UTF-8",
+            "TMPDIR": str(self.dir),
+        }
+
+    def target_name(self):
+        return {"x86_64": "linux-x64", "aarch64": "linux-arm64"}[platform.machine()]
+
+    def patched_copy(self, name, new_version=None, flip_arch=False):
+        data = bytearray(BINARY.read_bytes())
+        current = json.loads(self.fine("version", "--json"))["version"]
+        if new_version is not None:
+            assert len(new_version) == len(current)
+            data = bytearray(bytes(data).replace(current.encode(), new_version.encode()))
+        if flip_arch:
+            other_machine = {"linux-x64": 183, "linux-arm64": 62}[self.target_name()]
+            data[18:20] = other_machine.to_bytes(2, "little")
+        out = self.dir / name
+        out.write_bytes(data)
+        out.chmod(0o755)
+        return out
+
+    def make_signed_release(self, name, binary, version, key_path, namespace="blood-source-release"):
+        target = self.target_name()
+        rel_dir = self.dir / name
+        rel_dir.mkdir()
+        subprocess.run([str(ROOT / "scripts" / "pack-release"), str(binary), target, str(rel_dir)],
+                       check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        packed = next(rel_dir.glob("*.tar.gz"))
+        wanted = f"blood-source-{version}-{target}"
+        if packed.name != f"{wanted}.tar.gz":
+            with tempfile.TemporaryDirectory(dir=self.dir) as work:
+                subprocess.run(["tar", "xzf", str(packed), "-C", work], check=True)
+                packed.unlink()
+                next(Path(work).iterdir()).rename(Path(work) / wanted)
+                subprocess.run(["tar", "czf", str(rel_dir / f"{wanted}.tar.gz"), "-C", work, wanted], check=True)
+        archive = f"{wanted}.tar.gz"
+        digest = hashlib.sha256((rel_dir / archive).read_bytes()).hexdigest()
+        (rel_dir / "SHA256SUMS").write_text(f"{digest}  {archive}\n", encoding="utf-8")
+        subprocess.run(["ssh-keygen", "-Y", "sign", "-f", str(key_path), "-n", namespace, str(rel_dir / "SHA256SUMS")],
+                       check=True, capture_output=True)
+        return rel_dir, archive
+
+    def make_keys(self):
+        good = self.dir / "release_key"
+        wrong = self.dir / "wrong_key"
+        for p in (good, wrong):
+            subprocess.run(["ssh-keygen", "-q", "-N", "", "-t", "ed25519", "-C", p.name, "-f", str(p)], check=True)
+        return good, Path(f"{good}.pub"), wrong, Path(f"{wrong}.pub")
+
+    def test_update_from_signed_release_and_tamper_refusals(self):
+        key, pub, wrong_key, wrong_pub = self.make_keys()
+        current = json.loads(self.fine("version", "--json"))["version"]
+        newer = "9" + current[1:]
+        older = "".join("0" if c.isdigit() else c for c in current)
+        new_bin = self.patched_copy("new-bin", new_version=newer)
+        old_bin = self.patched_copy("old-bin", new_version=older)
+        bad_arch_bin = self.patched_copy("bad-arch-bin", new_version=newer, flip_arch=True)
+        self.assertEqual(json.loads(subprocess.run([str(new_bin), "version", "--json"], check=True, capture_output=True, text=True).stdout)["version"], newer)
+
+        good_rel, archive = self.make_signed_release("rel-new", new_bin, newer, key)
+        same_rel, _ = self.make_signed_release("rel-same", BINARY, current, key)
+        old_rel, _ = self.make_signed_release("rel-old", old_bin, older, key)
+        wrong_ns_rel, _ = self.make_signed_release("rel-ns", new_bin, newer, key, namespace="wrong-purpose")
+        wrong_arch_rel, _ = self.make_signed_release("rel-arch", bad_arch_bin, newer, key)
+
+        # --check reports available update in JSON without changing anything.
+        check = self.run_it("update", "--check", "--json", "--from", str(good_rel), "--test-key", str(pub), env=self.env())
+        self.assertEqual(check.returncode, 0, check.stderr)
+        info = json.loads(check.stdout)
+        self.assertEqual((info["current_version"], info["available_version"], info["update_available"]), (current, newer, True))
+
+        # Copy target executable to update in place.
+        installed = self.dir / "installed-blood-source"
+        shutil.copy2(BINARY, installed)
+        orig_sha = hashlib.sha256(installed.read_bytes()).hexdigest()
+
+        # Tamper and security refusals must fail and leave the installed binary untouched.
+        tampered_sums = self.dir / "rel-tampered-sums"
+        shutil.copytree(good_rel, tampered_sums)
+        raw_sums = (tampered_sums / "SHA256SUMS").read_text(encoding="utf-8")
+        (tampered_sums / "SHA256SUMS").write_text(("1" if raw_sums[0] == "0" else "0") + raw_sums[1:], encoding="utf-8")
+
+        corrupt_archive = self.dir / "rel-corrupt-archive"
+        shutil.copytree(good_rel, corrupt_archive)
+        arch_bytes = bytearray((corrupt_archive / archive).read_bytes())
+        arch_bytes[len(arch_bytes) // 2] ^= 0xff
+        (corrupt_archive / archive).write_bytes(arch_bytes)
+
+        for label, rel, test_pub in [
+            ("wrong key", good_rel, wrong_pub),
+            ("wrong namespace", wrong_ns_rel, pub),
+            ("tampered sums", tampered_sums, pub),
+            ("corrupt archive", corrupt_archive, pub),
+            ("wrong elf arch", wrong_arch_rel, pub),
+            ("unrequested downgrade", old_rel, pub),
+        ]:
+            with self.subTest(case=label):
+                r = self.run_it("update", "--yes", "--from", str(rel), "--test-key", str(test_pub), "--target-path", str(installed), env=self.env())
+                self.assertNotEqual(r.returncode, 0, f"{label} unexpectedly succeeded: {r.stdout}")
+                self.assertEqual(hashlib.sha256(installed.read_bytes()).hexdigest(), orig_sha)
+
+        # Valid update atomically replaces the target binary.
+        up = self.run_it("update", "--yes", "--json", "--from", str(good_rel), "--test-key", str(pub), "--target-path", str(installed), env=self.env())
+        self.assertEqual(up.returncode, 0, up.stderr)
+        up_json = json.loads(up.stdout)
+        self.assertTrue(up_json["updated"])
+        self.assertEqual(up_json["version"], newer)
+        self.assertEqual(json.loads(subprocess.run([str(installed), "version", "--json"], check=True, capture_output=True, text=True).stdout)["version"], newer)
+
+        # Same version is a no-op unless --force is passed.
+        noop = self.run_it("update", "--yes", "--json", "--from", str(same_rel), "--test-key", str(pub), "--target-path", str(installed), env=self.env())
+        self.assertEqual(noop.returncode, 0, noop.stderr)
+        self.assertFalse(json.loads(noop.stdout)["updated"])
+
+        forced = self.run_it("update", "--yes", "--force", "--json", "--from", str(same_rel), "--test-key", str(pub), "--target-path", str(installed), env=self.env())
+        self.assertEqual(forced.returncode, 0, forced.stderr)
+        self.assertTrue(json.loads(forced.stdout)["updated"])
+        self.assertEqual(json.loads(subprocess.run([str(installed), "version", "--json"], check=True, capture_output=True, text=True).stdout)["version"], current)
+
+        # Explicit --version allows downgrade cleanly.
+        down = self.run_it("update", "--yes", "--version", older, "--from", str(old_rel), "--test-key", str(pub), "--target-path", str(installed), env=self.env())
+        self.assertEqual(down.returncode, 0, down.stderr)
+        self.assertEqual(json.loads(subprocess.run([str(installed), "version", "--json"], check=True, capture_output=True, text=True).stdout)["version"], older)
+
+        # install.sh --binary installs and uninstalls cleanly without root.
+        bin_dir = self.dir / "user-bin"
+        inst = subprocess.run(
+            ["bash", str(ROOT / "install.sh"), "--binary", "--dir", str(bin_dir), "--from", str(good_rel), "--test-key", str(pub)],
+            env=self.env(), stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60,
+        )
+        self.assertEqual(inst.returncode, 0, inst.stderr + inst.stdout)
+        self.assertEqual(json.loads(subprocess.run([str(bin_dir / "blood-source"), "version", "--json"], check=True, capture_output=True, text=True).stdout)["version"], newer)
+        uninst = subprocess.run(
+            ["bash", str(ROOT / "install.sh"), "--binary", "--dir", str(bin_dir), "--uninstall"],
+            env=self.env(), stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60,
+        )
+        self.assertEqual(uninst.returncode, 0, uninst.stderr + uninst.stdout)
+        self.assertFalse((bin_dir / "blood-source").exists())
+
+    def test_update_over_http_redirects_and_mid_download_kill(self):
+        key, pub, _, _ = self.make_keys()
+        current = json.loads(self.fine("version", "--json"))["version"]
+        newer = "9" + current[1:]
+        new_bin = self.patched_copy("new-http-bin", new_version=newer)
+        rel_dir, archive = self.make_signed_release("rel-http", new_bin, newer, key)
+        sums_bytes = (rel_dir / "SHA256SUMS").read_bytes()
+        sig_bytes = (rel_dir / "SHA256SUMS.sig").read_bytes()
+        arch_bytes = (rel_dir / archive).read_bytes()
+
+        stall = threading.Event()
+        stalled = threading.Event()
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *_):
+                pass
+
+            def do_HEAD(self):
+                if self.path == "/releases/latest":
+                    self.send_response(302)
+                    self.send_header("Location", f"/releases/tag/v{newer}")
+                    self.end_headers()
+                elif self.path == f"/releases/tag/v{newer}":
+                    self.send_response(200)
+                    self.end_headers()
+                else:
+                    self.send_response(404)
+                    self.end_headers()
+
+            def do_GET(self):
+                if self.path == f"/releases/download/v{newer}/SHA256SUMS":
+                    self.send_response(302)
+                    self.send_header("Location", "/cdn/SHA256SUMS")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                elif self.path == "/cdn/SHA256SUMS":
+                    self.send_response(200)
+                    self.send_header("Content-Length", str(len(sums_bytes)))
+                    self.end_headers()
+                    self.wfile.write(sums_bytes)
+                elif self.path == f"/releases/download/v{newer}/SHA256SUMS.sig":
+                    self.send_response(200)
+                    self.send_header("Content-Length", str(len(sig_bytes)))
+                    self.end_headers()
+                    self.wfile.write(sig_bytes)
+                elif self.path == f"/releases/download/v{newer}/{archive}":
+                    self.send_response(302)
+                    self.send_header("Location", f"/cdn/{archive}")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                elif self.path == f"/cdn/{archive}":
+                    self.send_response(200)
+                    self.send_header("Content-Length", str(len(arch_bytes)))
+                    self.end_headers()
+                    if stall.is_set():
+                        self.wfile.write(arch_bytes[:65536])
+                        self.wfile.flush()
+                        stalled.set()
+                        stall.wait(30)
+                        return
+                    self.wfile.write(arch_bytes)
+                else:
+                    self.send_response(404)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(server.shutdown)
+        self.addCleanup(server.server_close)
+
+        installed = self.dir / "http-installed"
+        shutil.copy2(BINARY, installed)
+        orig_sha = hashlib.sha256(installed.read_bytes()).hexdigest()
+
+        # Killing blood-source update mid-download must leave the installed binary untouched.
+        stall.set()
+        proc = subprocess.Popen(
+            [str(BINARY), "update", "--yes", "--test-source", f"http://127.0.0.1:{port}", "--test-key", str(pub), "--target-path", str(installed)],
+            cwd=self.dir, env=self.env(), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        )
+        try:
+            reached = stalled.wait(20)
+            if not reached:
+                proc.kill()
+                out, err = proc.communicate(timeout=5)
+                self.fail(f"download did not reach stalled handler (rc={proc.returncode}): {out.decode()} {err.decode()}")
+            proc.send_signal(signal.SIGKILL)
+            proc.wait(timeout=10)
+        finally:
+            stall.clear()
+        self.assertEqual(hashlib.sha256(installed.read_bytes()).hexdigest(), orig_sha)
+        self.assertEqual(json.loads(subprocess.run([str(installed), "version", "--json"], check=True, capture_output=True, text=True).stdout)["version"], current)
+
+        # Uninterrupted HTTP redirect download updates the binary cleanly.
+        up = self.run_it("update", "--yes", "--test-source", f"http://127.0.0.1:{port}", "--test-key", str(pub), "--target-path", str(installed), env=self.env())
+        self.assertEqual(up.returncode, 0, up.stderr)
+        self.assertEqual(json.loads(subprocess.run([str(installed), "version", "--json"], check=True, capture_output=True, text=True).stdout)["version"], newer)
+
+    def test_server_bootstrap_install_sh_and_from_server(self):
+        data = self.dir / "server-data"
+        log_path = self.dir / "server.log"
+        env = {**self.env(), "BLOOD_SOURCE_DATA": str(data), "BLOOD_SOURCE_HTTP_LISTEN": "127.0.0.1:0"}
+        with log_path.open("wb") as log:
+            srv = subprocess.Popen([str(BINARY), "serve"], cwd=self.dir, env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=log)
+
+        def stop_server():
+            if srv.poll() is None:
+                srv.terminate()
+                try:
+                    srv.wait(timeout=15)
+                except subprocess.TimeoutExpired:
+                    srv.kill()
+                    srv.wait(timeout=5)
+
+        self.addCleanup(stop_server)
+
+        address, limit = None, time.monotonic() + 30
+        while not address:
+            self.assertIsNone(srv.poll(), f"server exited early:\n{log_path.read_text(encoding='utf-8', errors='replace')}")
+            self.assertLess(time.monotonic(), limit, f"server did not listen:\n{log_path.read_text(encoding='utf-8', errors='replace')}")
+            found = re.search(r"127\.0\.0\.1:([1-9][0-9]*)", log_path.read_text(encoding="utf-8", errors="replace"))
+            address = found and found.group(0)
+            time.sleep(0.05)
+
+        base = f"http://{address}"
+        # 1. Server serves install.sh byte-for-byte matching repository install.sh.
+        with urllib.request.urlopen(f"{base}/api/blood-source/v1/runner/install.sh", timeout=10) as resp:
+            served_script = resp.read()
+        self.assertEqual(served_script, (ROOT / "install.sh").read_bytes())
+        fetched_script = self.dir / "fetched-install.sh"
+        fetched_script.write_bytes(served_script)
+
+        # 2. Generate a real runner registration code.
+        code_proc = subprocess.run(
+            [str(BINARY), "--data", str(data), "admin", "runner", "code"],
+            cwd=self.dir, env=self.env(), stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20,
+        )
+        self.assertEqual(code_proc.returncode, 0, code_proc.stderr)
+        code = code_proc.stdout.strip().splitlines()[-1].strip()
+        self.assertTrue(code.startswith("bs_code_"), code)
+
+        # 3. `blood-source update --check`, `--version` mismatch refusal, and `--force --from-server` work and do NOT consume the code.
+        check = self.run_it("update", "--check", "--json", "--from-server", base, "--code", code, env=self.env())
+        self.assertEqual(check.returncode, 0, check.stderr)
+        check_json = json.loads(check.stdout)
+        self.assertEqual(check_json["target"], self.target_name())
+        mismatch = self.run_it("update", "--check", "--from-server", base, "--code", code, "--version", "9.9.9", env=self.env())
+        self.assertNotEqual(mismatch.returncode, 0, mismatch.stdout)
+        self.assertIn("9.9.9", mismatch.stderr)
+
+        installed = self.dir / "from-server-bin"
+        shutil.copy2(BINARY, installed)
+        up = self.run_it("update", "--yes", "--force", "--json", "--from-server", base, "--code", code, "--target-path", str(installed), env=self.env())
+        self.assertEqual(up.returncode, 0, up.stderr)
+        self.assertTrue(json.loads(up.stdout)["updated"])
+        self.assertEqual(hashlib.sha256(installed.read_bytes()).hexdigest(), hashlib.sha256(BINARY.read_bytes()).hexdigest())
+
+        # 4. The same unconsumed code still works with `install.sh --binary --from-server` (fetched from the server itself!).
+        bin_dir = self.dir / "server-fetched-bin"
+        inst = subprocess.run(
+            ["bash", str(fetched_script), "--binary", "--dir", str(bin_dir), "--server", base, "--from-server", "--code", code],
+            env=self.env(), stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60,
+        )
+        self.assertEqual(inst.returncode, 0, inst.stderr + inst.stdout)
+        self.assertEqual(hashlib.sha256((bin_dir / "blood-source").read_bytes()).hexdigest(), hashlib.sha256(BINARY.read_bytes()).hexdigest())
 
 
 def main():

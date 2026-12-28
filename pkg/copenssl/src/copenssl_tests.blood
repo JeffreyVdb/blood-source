@@ -351,14 +351,122 @@ test "without TLS an answer has to say how long it is" {
     }
 }
 
-test "every method but GET says how long its body is" {
-    for (method, line) in [(Method.Get, "GET / HTTP/1.1\r\nHost: a\r\n"), (Method.Put, "PUT / HTTP/1.1\r\nHost: a\r\n"), (Method.Patch, "PATCH / HTTP/1.1\r\nHost: a\r\n"), (Method.Delete, "DELETE / HTTP/1.1\r\nHost: a\r\n")] {
+test "every method but GET and HEAD says how long its body is" {
+    for (method, line) in [
+        (Method.Get, "GET / HTTP/1.1\r\nHost: a\r\n"), (Method.Head, "HEAD / HTTP/1.1\r\nHost: a\r\n"),
+        (Method.Put, "PUT / HTTP/1.1\r\nHost: a\r\n"), (Method.Patch, "PATCH / HTTP/1.1\r\nHost: a\r\n"), (Method.Delete, "DELETE / HTTP/1.1\r\nHost: a\r\n"),
+    ] {
         let text = head_of(Request { method, secure: false, host: "a", port: 80, target: "/" })?.to_str()?
-        assert text.starts_with(line) && text.contains("Content-Length: 0") == (method != Method.Get)
+        assert text.starts_with(line) && text.contains("Content-Length: 0") == (method != Method.Get && method != Method.Head)
     }
     // Each has a port of its own that goes without saying.
     assert head_of(Request { secure: false, host: "a", target: "/" })?.to_str()?.contains("Host: a:443\r\n")
     assert head_of(Request { host: "a", port: 80, target: "/" })?.to_str()?.contains("Host: a:80\r\n")
+}
+
+test "SHA-512 and streaming SHA-256" {
+    provide { Sys } {
+        assert hex(sha512("")?) == "cf83e1357eefb8bdf1542850d66d8007d620e4050b5715dc83f4a921d36ce9ce47d0d13c5d85f2b0ff8318d2877eec2f63b931bd47417a81a538327af927da3e"
+        assert hex(sha512("abc")?) == "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f"
+        let h = Sha256.open()?
+        defer h.close()
+        h.update("a")?
+        h.update("")?
+        h.update("bc")?
+        assert hex(h.finish()?) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        let empty = Sha256.open()?
+        defer empty.close()
+        assert hex(empty.finish()?) == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+}
+
+test "HEAD answers have no body and stream delivers chunks" {
+    provide { Sys } {
+        let head_data = std.bytes.Bytes.new()
+        head_data.push_str("HTTP/1.1 200 OK\r\nContent-Length: 999\r\n\r\n")
+        let head_source = Incoming { handle: 0, secure: true, data: head_data, over: true }
+        let hr = read_reply_for(mut head_source, Limits { max_body: 10 }, true)?
+        assert hr.status == 200 && hr.header("content-length") == Option<str>.Some("999") && hr.body.is_empty()
+
+        let out = std.bytes.Bytes.new()
+        let chunked = std.bytes.Bytes.new()
+        chunked.push_str("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n4\r\ndefg\r\n0\r\n\r\n")
+        let cs = Incoming { handle: 0, secure: true, data: chunked, over: true }
+        let sr = (stream_reply<str>(mut cs, Limits { max_body: 10 }, false) { piece =>
+            out.push_bytes(piece)
+            .Ok(())
+        }?).ok() ?? fail problem(.Failed, "unexpected sink error")
+        assert sr.status == 200 && sr.body.is_empty() && sr.is_whole && out.to_str()? == "abcdefg"
+
+        let out2 = std.bytes.Bytes.new()
+        let sized = std.bytes.Bytes.new()
+        sized.push_str("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello")
+        let ss = Incoming { handle: 0, secure: false, data: sized, over: true }
+        let sr2 = (stream_reply<str>(mut ss, Limits { max_body: 5 }, false) { piece =>
+            out2.push_bytes(piece)
+            .Ok(())
+        }?).ok() ?? fail problem(.Failed, "unexpected sink error")
+        assert sr2.status == 200 && sr2.is_whole && out2.to_str()? == "hello"
+
+        let out3 = std.bytes.Bytes.new()
+        let eof = std.bytes.Bytes.new()
+        eof.push_str("HTTP/1.1 200 OK\r\n\r\nworld!")
+        let es = Incoming { handle: 0, secure: true, data: eof, over: true }
+        let sr3 = (stream_reply<str>(mut es, Limits { max_body: 10 }, false) { piece =>
+            out3.push_bytes(piece)
+            .Ok(())
+        }?).ok() ?? fail problem(.Failed, "unexpected sink error")
+        assert sr3.status == 200 && sr3.is_whole && out3.to_str()? == "world!"
+
+        let out4 = std.bytes.Bytes.new()
+        let big = std.bytes.Bytes.new()
+        big.push_str("HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\n0123456789")
+        let bs = Incoming { handle: 0, secure: true, data: big, over: true }
+        assert kind(try stream_reply<str>(mut bs, Limits { max_body: 5 }, false) { piece =>
+            out4.push_bytes(piece)
+            .Ok(())
+        }) == Option.Some(Kind.TooLarge)
+
+        let out5 = std.bytes.Bytes.new()
+        let any = std.bytes.Bytes.new()
+        any.push_str("HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\n0123456789")
+        let ans = Incoming { handle: 0, secure: true, data: any, over: true }
+        let sr5 = (stream_reply<str>(mut ans, Limits { max_body: 5, any_body: true }, false) { piece =>
+            out5.push_bytes(piece)
+            .Ok(())
+        }?).ok() ?? fail problem(.Failed, "unexpected sink error")
+        assert !sr5.is_whole && out5.to_str()? == "01234"
+
+        let abort = std.bytes.Bytes.new()
+        abort.push_str("HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\n0123456789")
+        let abs = Incoming { handle: 0, secure: true, data: abort, over: true }
+        let aborted = stream_reply<str>(mut abs, Limits { max_body: 20, any_body: true }, false) { _ => .Err("disk full") }?
+        assert aborted.is_err()
+
+        let h_sha = Sha256.open()?
+        defer h_sha.close()
+        let fx_data = std.bytes.Bytes.new()
+        fx_data.push_str("HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nabc")
+        let fx_s = Incoming { handle: 0, secure: true, data: fx_data, over: true }
+        let fx_out = std.bytes.Bytes.new()
+        let _ = provide { Sink.Count } {
+            stream_reply<str>(mut fx_s, Limits { max_body: 10 }, false) { piece =>
+                Sink.put(piece)
+                fx_out.push_bytes(piece)
+                let _ = try h_sha.update(piece)
+                .Ok(())
+            }?
+        }
+        assert fx_out.to_str()? == "abc" && hex(h_sha.finish()?) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    }
+}
+
+priv service Sink {
+    fn put(data: [u8]);
+}
+
+priv layer Sink.Count: Sink {
+    fn put(_: [u8]) {}
 }
 
 test "an answer that is cut short or too large is a failure" {
