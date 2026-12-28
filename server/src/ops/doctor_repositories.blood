@@ -102,7 +102,7 @@ priv fn check_all_repositories(p: Patient, l: bs.store.Layout, running: bool, gi
         let out = tell_misplaced(wrong, running)
         if !known.staging.is_empty() && (try lock_import(l)) is .Ok(fd) {
             defer std.sys.Fs.close_quiet(move fd)
-            let current = read_known(l.database) catch { _ => return out }
+            let current = read_known(l.database) catch { csqlite.Failure { .. } => return out }
             for key in current.staging {
                 out.push(problem(name, "An unfinished import still holds ${bs.system.quoted(key)}.",
                     "Check disk space and permissions. The server retries during cleanup and at startup."))
