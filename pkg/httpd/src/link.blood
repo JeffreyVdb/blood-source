@@ -58,11 +58,16 @@ priv struct Control {
     priv short_dequeued: std.sync.CachePadded<std.sync.Atomic<u64>>,
     /// Overflow short-lane workers currently running or queued a connection.
     priv overflow_busy: std.sync.CachePadded<std.sync.Atomic<u64>>,
+    /// Bytes of bodies and replies that all connections hold, whoever has them: see [[count_held]].
+    priv held: std.sync.CachePadded<std.sync.Atomic<u64>>,
     /// One for each place in the lanes that have places.
     priv meters: Meters,
     /// Threads that sleep and want to know when the server is told to stop.
     priv sleepers: std.sync.Channel<std.sys.Waker>,
 }
+
+/// What all connections hold, of [[Config.max_held]].
+priv fn held_in_all(control: std.sync.Shared<Control>) -> u64 { control.with { c => c.held.value.load(.Acquire) } }
 
 /// Accepting and answering.
 priv const RUNNING: u32 = 0
@@ -93,6 +98,7 @@ priv fn new_control(places: u64) -> Control {
         short_overflowed: std.sync.CachePadded { value: std.sync.Atomic.new<u32>(0) },
         short_dequeued: std.sync.CachePadded { value: std.sync.Atomic.new<u64>(0) },
         overflow_busy: std.sync.CachePadded { value: std.sync.Atomic.new<u64>(0) },
+        held: std.sync.CachePadded { value: std.sync.Atomic.new<u64>(0) },
         sleepers: std.sync.Channel.unbounded<std.sys.Waker>(),
     }
 }

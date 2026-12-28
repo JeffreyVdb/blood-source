@@ -32,7 +32,7 @@ pub fn routes() -> Vec<bs.web.Route> {
     let api = "/api/v1/repos/{owner}/{repo}/releases"
     let own = "/api/blood-source/v1/repos/{owner}/{repo}/releases"
     // How much may come depends on the settings, see [[bs.web.attachments.upload]]. It goes to the disk as it comes.
-    let any = http.RoutePolicy { max_body: .Some(std.u64.MAX), body_plan: .Pipe {} }
+    let any = http.RoutePolicy { body_plan: .Pipe {} }
     let long = http.RoutePolicy { max_body: .Some(bs.web.MOST_TEXT_JSON) }
     let all: Vec<bs.web.Route> = [
         bs.web.Route { method: .Get, path: api.clone(), id: LIST },

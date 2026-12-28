@@ -17,12 +17,24 @@ pub struct OwnDone {
     pub output: Vec<u8>,
 }
 
-/// Runs this program with `args`, gives it `input`, and waits for its end.
-pub fn run_own(args: Vec<str>, input: [u8], limits: OwnLimits) -> OwnDone needs { Machine } fails { Error } {
+/// What the child reads. This process does not hold it as a whole.
+pub enum OwnInput {
+    /// An open file, which the child gets as descriptor [[GIVEN]] and reads by itself.
+    Open(i32),
+    /// A file in a repository, which Git writes to the input of the child.
+    Git { repository: Repository, id: ObjectId },
+}
+
+/// The number that an open file has in the child: see [[start_child]].
+pub const GIVEN: i32 = 4
+
+/// Runs this program with `args`, and `--descriptor` behind them if it gets an open file, and waits for its end.
+pub fn run_own(args: Vec<str>, input: OwnInput, limits: OwnLimits) -> OwnDone needs { Machine } fails { Error } {
     let words = Words {}
     // Also right after an update has put another program in its place.
     words.add("/proc/self/exe")
     for a in args { words.add(a) }
+    if input is .Open(_) { words.add("--descriptor"); words.add("$GIVEN") }
     let count = words.count
     for v in ["PATH=$SEARCH", "HOME=/nonexistent", "LC_ALL=C", "TZ=UTC"] { words.add(v) }
     if words.broken {
@@ -31,8 +43,76 @@ pub fn run_own(args: Vec<str>, input: [u8], limits: OwnLimits) -> OwnDone needs 
     }
     let may = Engine.found().allowance(limits.slot)
     may.seconds = limits.cpu_s
-    let child = start_child(words.bytes, count, words.count - count, limits.ms, limits.slot, may, -1)?
-    let done = capture(move child, input, limits.output)?
+    let done = match input {
+        .Open(fd) => {
+            let copy = Sys.keep(fd)
+            if copy < 0 {
+                Engine.give_back(limits.slot)
+                fail system("open a file for a process", std.sys.io_of(0 - copy, ""))
+            }
+            defer std.sys.close_raw(copy)
+            let child = start_child(words.bytes, count, words.count - count, limits.ms, limits.slot, may, copy)?
+            capture(move child, [], limits.output)?
+        },
+        .Git { repository, id } => {
+            // First, because the file can be missing. It has as long as the child, so that neither keeps the place for longer.
+            let (talk, size) = talk_to_file(repository, id, Command { args: [], slot: .File, limit_ms: limits.ms }) catch { e => { Engine.give_back(limits.slot); fail e } }
+            let content = stream_of(move talk, size)
+            let started = try start_child(words.bytes, count, words.count - count, limits.ms, limits.slot, may, -1)
+            match move started {
+                .Ok(child) => {
+                    let done = try capture_from(move child, mut content, limits.output)
+                    close_stream(move content)
+                    done?
+                },
+                .Err(e) => {
+                    close_stream(move content)
+                    fail e
+                },
+            }
+        },
+    }
     if done.cut { fail .TooLarge { max: limits.output } }
     OwnDone { code: done.code, output: done.output.clone() }
+}
+
+/// As [[capture]], with an input that comes piece by piece.
+priv fn capture_from(move child: Child, mut from: Stream, max: u64) -> Done needs { Machine } fails { Error } {
+    let output = std.bytes.Bytes.new()
+    let moved = try pass_on(mut child, mut from, mut output, max)
+    match moved {
+        .Ok(cut) => {
+            let end = if cut { Child.kill(move child) } else { Child.finish(move child)? }
+            Done { code: if cut { 0 } else { end.code }, output: output.into_vec(), errors: end.errors.clone(), cut }
+        },
+        .Err(e) => {
+            Child.kill(move child)
+            fail e
+        },
+    }
+}
+
+/// `true` if the process wrote more than `max`.
+priv fn pass_on(mut child: Child, mut from: Stream, mut output: std.bytes.Bytes, max: u64) -> bool needs { Machine } fails { Error } {
+    let piece = std.bytes.Bytes.new()
+    let (at, is_over) = (0u64, false)
+    loop {
+        if !is_over && at >= piece.len() {
+            piece.clear()
+            at = 0
+            if read_stream(mut from, mut piece, PIPE_BYTES)? == 0 {
+                is_over = true
+                child.close_input()
+            }
+        }
+        let ready = child.wait(Wants { input: !is_over, output: true })?
+        // slice: bytes, and there are some whenever it is not over.
+        if ready.input && !is_over { at += child.write(piece.view_range(at, piece.len()))? }
+        if ready.output {
+            if child.read(mut output, PIPE_BYTES)? is .Some(0) { break false }
+            if output.len() > max { break true }
+        } else if ready.ended && !ready.input {
+            break false
+        }
+    }
 }

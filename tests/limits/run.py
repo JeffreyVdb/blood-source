@@ -48,6 +48,10 @@ class Watch:
             self.git = max([self.git, *map(written_by, processes(self.world))])
             self.server = max(self.server, written_by(self.world.server.process.pid))
 
+    def now(self):
+        """What the server has written now."""
+        return written_by(self.world.server.process.pid)
+
     def __enter__(self):
         self.thread.start()
         return self

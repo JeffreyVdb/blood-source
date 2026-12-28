@@ -405,6 +405,47 @@ priv fn decisions() -> Vec<(str, u16, u16)> {
 priv const ANY_BODY: str = r#"{"name":"new-one","username":"new-two","new_name":"new-three","new_username":"new-four","title":"t","role":"reader","password":"a good long password","code":"x",
     "scopes":["read:user"],"emails":["new@example.com"],"key":"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f"}"#
 
+/// The most that a route may collect in memory before its handler has all of it. A handler of a longer body is asked before the rest of it
+/// comes, see `EARLY_BYTES` in `httpd`.
+priv const MOST_COLLECTED: u64 = 1_048_576
+
+/// The only routes that collect more, with the most that each may, and why they do. Each of these handlers decides who somebody is and what
+/// they may before it reads, so a stranger never has more than [[MOST_COLLECTED]] there, and all together have at most `http.max_held`.
+/// A new route streams, with `body_plan: .Pipe {}`. If it cannot, it needs a line here.
+priv fn collecting() -> Vec<(str, u64, str)> {
+    let files = "files come within JSON, which is only read whole. For those who may write to the repository"
+    let job = "the JSON of a runner that has this job. Its lines and files do not come this way"
+    [
+        ("POST /api/v1/repos/{owner}/{repo}/contents", 16_777_216, files.clone()),
+        ("POST /api/v1/repos/{owner}/{repo}/contents/{filepath}", 16_777_216, files.clone()),
+        ("PUT /api/v1/repos/{owner}/{repo}/contents/{filepath}", 16_777_216, files.clone()),
+        ("DELETE /api/v1/repos/{owner}/{repo}/contents/{filepath}", 16_777_216, files.clone()),
+        ("POST /api/blood-source/v1/runner/jobs/{id}/steps", 8_388_608, job.clone()),
+        ("POST /api/blood-source/v1/runner/jobs/{id}/finish", 16_777_216, job.clone()),
+    ]
+}
+
+test "large bodies are not collected in memory" {
+    assert httpd.Config {}.max_body == MOST_COLLECTED
+    let (wrong, seen): (Vec<str>, Vec<str>) = ([], [])
+    for r in all_routes() {
+        if r.policy.body_plan is .Pipe {
+            if r.policy.max_body is .Some(_) { wrong.push("${r.path} streams, so its handler sets the limit") }
+            continue
+        }
+        let most = r.policy.max_body ?? MOST_COLLECTED
+        if most <= MOST_COLLECTED { continue }
+        // Both ways to write a path in an address have one line.
+        let name = "${http.method_name(r.method)} ${r.path.replace("/*filepath", "/{filepath}")}"
+        seen.push(name.clone())
+        let line = collecting().find({ c => c.0 == name })
+        if line is .None { wrong.push("$name collects up to $most bytes. Let it stream, or say in `collecting` why it cannot") }
+        if line is .Some((_, allowed, _)) && most > allowed { wrong.push("$name collects up to $most bytes, and $allowed are allowed") }
+    }
+    for (name, _, _) in collecting() { if !seen.contains(name) { wrong.push("$name does not collect that much, so it needs no line") } }
+    if !wrong.is_empty() { std.test.fail_msg(std.text.join(wrong, "\n")) }
+}
+
 test "every address has a decision about strangers and unrelated people" {
     provide { TestMachine } {
         let tmp = std.r#test.TempDir.with_prefix("web")?

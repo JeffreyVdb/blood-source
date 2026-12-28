@@ -77,6 +77,15 @@ priv fn require_place(release: i64, name: str, except: i64) needs { sql.Db } fai
     if number(there)?.to_u64() >= MOST_ASSETS { fail Failure.Work(.Bad(.TooMany { what: .Assets, most: MOST_ASSETS })) }
 }
 
+/// Whether an upload could begin now. For before a byte of it is read: it keeps nothing, and [[begin_asset]] asks all of it again. An
+/// empty name is not known yet.
+pub fn check_asset(limits: AssetLimits, person: i64, n: NewAsset, size: Option<u64>) needs { Parts } fails { Failure } {
+    require_place(n.release, if n.name == "" { "" } else { file_name(n.name)? }, 0)?
+    if size is .Some(s) && s > limits.file { fail Failure.TooLarge { most: limits.file } }
+    bs.large.Traffic.look(person) catch { e => fail Failure.File(e) }
+    if limits.owner > 0 && std.u64.saturating_add(assets_of_owner(owner_of(n.repository)?)?, size ?? 0) > limits.owner { fail Failure.OwnerFull { most: limits.owner } }
+}
+
 /// Begins an upload. `person` is who uploads it, or the person behind an agent. It ends with [[keep_asset]], or with `give_up`.
 pub fn begin_asset(l: bs.store.Layout, limits: AssetLimits, person: i64, n: NewAsset, size: Option<u64>) -> bs.large.Incoming needs { Parts } fails { Failure } {
     require_place(n.release, file_name(n.name)?, 0)?

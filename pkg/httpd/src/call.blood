@@ -51,6 +51,7 @@ priv struct CallLimits {
     priv body_ms: u64,
     priv write_ms: u64,
     priv max_behind: u64,
+    priv max_held: u64,
 }
 
 /// One request and its reply. The handler borrows it from the server. Everything that reads from
@@ -62,6 +63,8 @@ pub linear struct Call {
     /// What arrived and is not read yet: `rest[at..]`.
     priv rest: std.bytes.Bytes,
     priv at: u64 = 0,
+    /// What of this connection is counted in [[Control.held]].
+    priv counted: u64 = 0,
     /// Where the search for the end of an unfinished head goes on, counted from `at`.
     priv scan: u64 = 0,
     /// When the first byte of the head that is arriving came.
@@ -109,6 +112,18 @@ pub linear struct Call {
     priv owed: Option<Done> = .None,
     /// Body bytes that are not in a chunk yet.
     priv unframed: std.bytes.Bytes = std.bytes.Bytes.new(),
+}
+
+/// What a connection holds for its client.
+priv fn weight(c: Call) -> u64 { c.rest.len() + (c.out.len() - c.out_at) }
+
+/// Counts what this connection holds from now on: `now` bytes. The count is right whenever the poller gets it, and while a body is
+/// gathered. While a handler works, the body counts as a whole, however much of it was read.
+priv fn count_held(mut c: Call, now: u64) {
+    if now == c.counted { return }
+    let was = c.counted
+    c.counted = now
+    let _ = c.link.control.with { ctl => if now > was { ctl.held.value.fetch_add(now - was, .AcqRel) } else { ctl.held.value.fetch_sub(was - now, .AcqRel) } }
 }
 
 /// How much of a reply is gathered before it is sent.
@@ -380,9 +395,23 @@ pub fn Call.read_all(mut c: Call, max: u64) -> std.bytes.Bytes needs { Io } fail
         .Some(n) => .Some(std.num.min(n, max)),
         .None => .Some(max),
     }
-    let all = std.bytes.Bytes.new()
+    if c.take_whole() is .Some(whole) { return whole }
+    // How much came in chunks was counted while it was gathered.
+    let all = std.bytes.Bytes.with_capacity(std.num.min(c.gather.count, c.max_body ?? 0))
     while c.read(mut all, IN_BYTES)? > 0 {}
     all
+}
+
+/// A large body that is there as a whole, without a copy of it.
+priv fn Call.take_whole(mut c: Call) -> Option<std.bytes.Bytes> {
+    let .Length { left } = c.body else { return .None }
+    if left <= IN_BYTES || c.received > 0 || left > (c.max_body ?? std.u64.MAX) || c.rest.len() - c.at != left { return .None }
+    c.rest.consume(c.at)
+    c.at = 0
+    c.received = left
+    c.body = .Read
+    c.expects = false
+    .Some(std.mem.replace(mut c.rest, std.bytes.Bytes.new()))
 }
 
 priv fn Call.read_some(mut c: Call, mut into: std.bytes.Bytes, max: u64) -> u64 needs { Io } fails { Error } {

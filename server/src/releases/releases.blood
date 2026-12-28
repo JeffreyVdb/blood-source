@@ -128,6 +128,8 @@ pub service Releases {
     fn asset_limits() -> bs.attachments.AssetLimits;
     /// Those of releases that somebody was just allowed to see.
     fn assets(releases: Vec<i64>) -> Vec<bs.attachments.Asset> fails { bs.attachments.Failure };
+    /// Whether `who` may upload this now, and there is room for it. Before a byte is read; [[begin_asset]] asks again.
+    fn check_asset(who: bs.access.Subject, a: bs.attachments.NewAsset, size: Option<u64>) fails { bs.attachments.Failure };
     /// Begins an upload. It ends with [[keep_asset]], or with `give_up` of `bs.large`.
     fn begin_asset(who: bs.access.Subject, a: bs.attachments.NewAsset, size: Option<u64>) -> bs.large.Incoming fails { bs.attachments.Failure };
     /// When this returns, the file is on the disk. Rights are asked again.
@@ -174,6 +176,10 @@ pub layer Releases.Live(l: bs.store.Layout, limits: bs.attachments.AssetLimits):
 
     fn asset_limits() -> bs.attachments.AssetLimits { limits }
     fn assets(releases: Vec<i64>) -> Vec<bs.attachments.Asset> fails { bs.attachments.Failure } { bs.attachments.assets_of(releases)? }
+    fn check_asset(who: bs.access.Subject, a: bs.attachments.NewAsset, size: Option<u64>) fails { bs.attachments.Failure } {
+        check_upload(who, a.repository, a.release) catch { e => fail bs.attachments.Failure.Work(e) }
+        bs.attachments.check_asset(limits, person_of(who) ?? fail bs.attachments.Failure.Work(.Refused(.SignIn)), a, size)?
+    }
     fn begin_asset(who: bs.access.Subject, a: bs.attachments.NewAsset, size: Option<u64>) -> bs.large.Incoming fails { bs.attachments.Failure } {
         check_upload(who, a.repository, a.release) catch { e => fail bs.attachments.Failure.Work(e) }
         bs.attachments.begin_asset(l, limits, person_of(who) ?? fail bs.attachments.Failure.Work(.Refused(.SignIn)), a, size)?

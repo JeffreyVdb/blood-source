@@ -1,5 +1,6 @@
 """Pictures for tests, made with Python's standard library."""
 
+import os
 import struct
 import zlib
 
@@ -39,3 +40,11 @@ def turned(jpeg, orientation):
     """The same JPEG from a camera that was held another way."""
     exif = b"Exif\0\0" + b"MM\0\x2a\0\0\0\x08" + struct.pack(">H", 1) + struct.pack(">HHIHH", 0x0112, 3, 1, orientation, 0) + b"\0\0\0\0"
     return jpeg[:2] + b"\xff\xe1" + struct.pack(">H", len(exif) + 2) + exif + jpeg[2:]
+
+
+def noise(width, height):
+    """A PNG that is as large as its pixels, three bytes each."""
+    row = 1 + 3 * width
+    raw = bytearray(os.urandom(row * height))
+    raw[::row] = bytes(height)
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(bytes(raw), 0)) + chunk(b"IEND", b"")
