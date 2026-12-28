@@ -21,6 +21,9 @@ pub const UNWANTED: u64 = 2
 priv const BATCH_MS: u64 = 1000
 priv const BEAT_MS: u64 = 20_000
 priv const REQUEST_MS: u32 = 60_000
+/// How long to wait with lines that the server refused, and how often to try.
+priv const REFUSED_MS: u64 = 5000
+priv const MOST_REFUSALS: u64 = 10
 
 /// What was sent so far.
 pub struct Sender {
@@ -31,8 +34,12 @@ pub struct Sender {
     priv steps_seen: u64 = 0,
     priv heard_at: u64 = 0,
     priv patience: Patience,
+    /// How often the server refused the batch that comes next.
+    priv refusals: u64 = 0,
     /// The server takes no more lines. The rest stays here and is dropped with the job.
     priv is_full: bool = false,
+    /// How long to wait with steps and signs of life. Lines have a patience of their own: one can fail while the other works.
+    priv others_patience: Patience = Patience.new(),
 }
 
 pub fn Sender.new(server: Server, job: str, id: u64) -> Sender needs { std.sys.Fs } {
@@ -50,6 +57,8 @@ pub enum Sent {
     More,
     /// The server is away. Wait this long.
     Later { ms: u64 },
+    /// The server is there and does not take these lines. Everything else can go on.
+    Refused,
     Unwanted,
 }
 
@@ -62,6 +71,8 @@ pub fn Sender.lines(mut s: Sender, signs: Signs) -> Sent needs { Host, copenssl.
     match s.server.post("jobs/${s.id}/lines", body, REQUEST_MS) {
         .Good { body: said, .. } => {
             s.good(said, signs)
+            s.patience.reset()
+            s.refusals = 0
             let end = batch.first + batch.lines.len()
             let next = number_in(said, "next") ?? end
             // A server that lost lines after it said that it has them asks for some that are gone. It gets what is there.
@@ -79,7 +90,13 @@ pub fn Sender.lines(mut s: Sender, signs: Signs) -> Sent needs { Host, copenssl.
                 s.is_full = true
                 return .More
             }
-            if status == 400 || status == 422 { return s.wait(0) }
+            if status == 400 || status == 422 {
+                s.refusals += 1
+                if s.refusals < MOST_REFUSALS { return .Refused }
+                // It never will. The job must not wait for ever, and its end counts more than the rest of its lines.
+                s.is_full = true
+                return .More
+            }
             .Unwanted
         },
         .Away { wait_ms, .. } => s.wait(wait_ms),
@@ -99,8 +116,6 @@ priv fn Sender.went(mut s: Sender, next: u64, at: Option<u64>) needs { Host } {
 }
 
 priv fn Sender.good(mut s: Sender, body: str, signs: Signs) {
-    s.heard_at = now_ms()
-    s.patience.reset()
     if yes_in(body, "cancel") { let _ = signs.cancel.compare_exchange(0, CANCELLED, .SeqCst, .SeqCst) }
 }
 
@@ -115,7 +130,10 @@ pub fn Sender.others(mut s: Sender, signs: Signs) -> Sent needs { Host, copenssl
     if body == "" { return .All }
     match s.server.post("jobs/${s.id}/$path", body, REQUEST_MS) {
         .Good { body: said, .. } => {
+            // Lines do not count as a sign of life, for the server neither.
+            s.heard_at = now_ms()
             s.good(said, signs)
+            s.others_patience.reset()
             if path == "steps" { s.steps_seen = now }
             .All
         },
@@ -127,7 +145,7 @@ pub fn Sender.others(mut s: Sender, signs: Signs) -> Sent needs { Host, copenssl
             }
             .Unwanted
         },
-        .Away { wait_ms, .. } => s.wait(wait_ms),
+        .Away { wait_ms, .. } => .Later { ms: s.others_patience.wait_ms(wait_ms, 30_000) },
     }
 }
 
@@ -138,7 +156,17 @@ pub fn send_along(server: Server, job: str, id: u64, signs: Signs) needs { Host,
     while signs.over.load(.SeqCst) == 0 {
         let went: Option<Sent> = try s.lines(signs)
         let next = went ?? Sent.All
-        if next is .All { next = s.others(signs) }
+        // A job that prints without a pause, or whose lines the server cannot take now, still has to say how its steps are, and
+        // that it is there.
+        if !(next is .Unwanted) {
+            next = match (next, s.others(signs)) {
+                (_, .Unwanted) => Sent.Unwanted,
+                (_, .Later { ms }) => if next is .More { next } else { Sent.Later { ms } },
+                // Only the lines have to wait. The next sign of life does not.
+                (.Later { ms }, _) => Sent.Later { ms: std.num.min(ms, std.num.max((s.heard_at + BEAT_MS).saturating_sub(now_ms()), 100u64)) },
+                _ => next,
+            }
+        }
         match next {
             .Unwanted => {
                 signs.cancel.store(UNWANTED, .SeqCst)
@@ -146,6 +174,7 @@ pub fn send_along(server: Server, job: str, id: u64, signs: Signs) needs { Host,
             },
             .More => (),
             .All => nap(BATCH_MS, signs),
+            .Refused => nap(REFUSED_MS, signs),
             .Later { ms } => nap(ms, signs),
         }
     }
@@ -170,6 +199,11 @@ pub fn deliver(mut s: Sender, end: End, signs: Signs) -> bool needs { Host, cope
     let until = now_ms() + DELIVER_MS
     while now_ms() < until {
         let next = s.lines(signs)?
+        if !(next is .All) && !(next is .Unwanted) {
+            // The rest can take long, and until its end the job counts as running.
+            let other = s.others(signs)
+            if other is .Unwanted { return false }
+        }
         if next is .All {
             let last = finish_body(end, if s.is_full { s.unsent.next } else { end.lines })
             next = match s.server.post("jobs/${s.id}/finish", last, REQUEST_MS) {
@@ -178,6 +212,10 @@ pub fn deliver(mut s: Sender, end: End, signs: Signs) -> bool needs { Host, cope
                     if status == 409 && wanted_in(body) is .Some(want) && want < s.unsent.next {
                         s.went(want, .None)
                         s.wait(0)
+                    } else if status == 409 && wanted_in(body) is .Some(want) && want == s.unsent.next && want < end.lines && !s.is_full {
+                        // The disk has fewer lines than were written, as after a power cut. The end of the job still counts.
+                        s.is_full = true
+                        .More
                     } else { .Unwanted }
                 },
                 .Away { wait_ms, .. } => s.wait(wait_ms),
@@ -186,6 +224,7 @@ pub fn deliver(mut s: Sender, end: End, signs: Signs) -> bool needs { Host, cope
         match next {
             .Unwanted => return false,
             .Later { ms } => std.tasks.sleep(std.time.millis(ms.to_i64())) ?? (),
+            .Refused => std.tasks.sleep(std.time.millis(REFUSED_MS.to_i64())) ?? (),
             _ => (),
         }
     }

@@ -59,6 +59,12 @@ Caddy in front for HTTPS. On its first start it creates the data directory. Afte
 an upgrade it makes a snapshot of the database in snapshots/, then brings the
 database up to date. Stop it with Ctrl+C or SIGTERM."#)
     Serve(ServeArguments),
+    @cli.Command(help: r#"Run long background work beside the server
+
+It packs repositories, with its own limits on memory and processor, and goes on
+while the server restarts. The service blood-source-worker runs it. Without that
+service the server starts one itself when there is something to do."#)
+    Worker(WorkerArguments),
     @cli.Command(help: r#"Bring the database up to date with this version
 
 "serve" does this by itself when it starts. Use this command to do it at a time
@@ -119,6 +125,10 @@ Like "secret", for values that are no secret: whoever sees the settings reads th
 Issues and merge requests assigned to you, reviews that others want from you, and
 your merge requests with changes asked for or failed checks."#)
     Waiting(WaitingArguments),
+    @cli.Command(help: r#"Attach files to texts, and get files without a clone
+
+It talks to a server over HTTP, with a token."#)
+    File(FileArguments),
     @cli.Command(help: r#"Answer sshd, for Git over SSH
 
 Nobody types these commands. sshd runs them, as docs/SSH.md sets it up."#)
@@ -133,6 +143,15 @@ Nobody types this command. Git runs it while the server handles a push."#)
 "runner check" looks whether jobs are kept away from everything else on it. It asks
 a server for jobs and runs them in containers with Podman. docs/RUNNERS.md explains it."#)
     Runner(RunnerArguments),
+    @cli.Command(help: r#"Shrink a picture, for the server
+
+Nobody types this command. The server runs it with little memory, because the
+picture can come from anybody. It reads the picture and writes the small one."#)
+    Preview(PreviewArguments),
+    @cli.Command(help: r#"Give Git the large files for an archive
+
+Nobody types this command. Git runs it while the server sends an archive."#)
+    LfsFilter(LfsFilterArguments),
     @cli.Command(help: "Show the version")
     Version(VersionArguments),
     @cli.Command(help: "Print the licences of the software and fonts in this program")
@@ -152,6 +171,7 @@ pub bundle Machine = {
 priv fn dispatch(globals: Globals, command: Command) -> Exit needs { Machine } fails { Problem } {
     match command {
         .Serve(a) => serve(globals, a)?,
+        .Worker(a) => worker(globals, a)?,
         .Migrate(a) => migrate(globals, a)?,
         .Doctor(a) => doctor(globals, a)?,
         .Backup(a) => backup(globals, a)?,
@@ -165,7 +185,10 @@ priv fn dispatch(globals: Globals, command: Command) -> Exit needs { Machine } f
         .Secret(a) => secret_command(a)?,
         .Variable(a) => variable_command(a)?,
         .Waiting(a) => waiting(a)?,
+        .File(a) => file(a)?,
         .Ssh(a) => ssh(a)?,
+        .Preview(a) => preview(a)?,
+        .LfsFilter(a) => lfs_filter(a)?,
         .Hook(a) => hook(a)?,
         .Runner(a) => runner(globals, a)?,
         .Version(a) => version(a)?,

@@ -47,6 +47,27 @@ fn last_digits(text: str) -> u64 {
     n
 }
 
+test "many short lines go in batches that the server takes, wherever the reading begins" {
+    provide { Real } {
+        let t = std.r#test.TempDir.with_prefix("runner")?
+        defer t.close() ?? ()
+        let s = Spool.open(t.path(), 0)?
+        defer Spool.close(move s)
+        // All in one piece, with more in front of the last line than one look takes in.
+        for _ in 0u64..9 { s.add(1, 1, ["x".repeat(25) for _ in 0u64..3000])? }
+        for from in [0u64, 11_000, 26_999] {
+            // A reader that knows only the number, as after a start of the runner.
+            let u = Unsent.new(t.path(), from)
+            while u.next < 27_000 {
+                let (b, at) = u.batch()?
+                assert b.first == u.next && !b.lines.is_empty() && b.lines.len() <= MOST_IN_BATCH
+                u.sent(b.first + b.lines.len(), .Some(at), false)
+            }
+            assert u.next == 27_000 && u.batch()?.0.lines.is_empty()
+        }
+    }
+}
+
 test "the server can ask for lines again, and half a line is none" {
     provide { Real } {
         let t = std.r#test.TempDir.with_prefix("runner")?

@@ -11,6 +11,7 @@ pub shareable extern service Sys {
     fn reap(pid: i32, wait: i32) -> i32 = "bs_runner_reap"
     fn open(root: [u8], path: [u8], how: i32, links: i32, mode: u32) -> i32 = "bs_runner_open"
     fn lock(fd: i32, shared: i32) -> i32 = "bs_runner_lock"
+    fn is_at(fd: i32, path: [u8]) -> i32 = "bs_runner_is_at"
     fn read(fd: i32, mut into: [u8]) -> i64 = "bs_runner_read"
     fn write(fd: i32, text: [u8]) -> i64 = "bs_runner_write"
     fn close(fd: i32) -> i32 = "bs_runner_close"

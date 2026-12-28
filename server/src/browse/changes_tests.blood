@@ -15,6 +15,8 @@ priv fn made(repo: bs.vcs.Repository, parent: Option<bs.vcs.ObjectId>, message: 
     needs { bs.vcs.VersionControl } fails { bs.vcs.Error, bs.vcs.EditProblem }
 {
     let who = bs.vcs.Person { name: bs.vcs.Text.of("Ada"), email: bs.vcs.Text.of("ada@example.org"), seconds: 1_700_000_000, zone: 0 }
+    bs.vcs.VersionControl.hold(repo)
+    defer bs.vcs.VersionControl.release(repo)
     bs.vcs.VersionControl.commit(repo, bs.vcs.NewCommit { parent, edits: move edits, author: who.clone(), committer: who, message: message.clone() })?.commit
 }
 
@@ -287,6 +289,8 @@ test "a list goes on in the order that it began with" {
             for i in 0i64..110 {
                 let line = (i % 2).to_u64()
                 let who = bs.vcs.Person { name: bs.vcs.Text.of("Ada"), email: bs.vcs.Text.of("ada@example.org"), seconds: 1_700_000_100 + i, zone: 0 }
+                bs.vcs.VersionControl.hold(repo)
+                defer bs.vcs.VersionControl.release(repo)
                 ends[line] = bs.vcs.VersionControl.commit(repo, bs.vcs.NewCommit { parent: .Some(ends[line]), edits: [put("f$i", "x")], author: who.clone(), committer: who, message: "$i" })?.commit
             }
             let p = Place { git: repo, key: "k", hash: .Sha1 }

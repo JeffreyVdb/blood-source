@@ -219,7 +219,7 @@ describe("README", { concurrency: 4 }, () => {
       const link = page.locator("a.remote-image");
       assert.match(
         await link.textContent(),
-        /A large photo \(stored with Git LFS\)/,
+        /A large photo \(not on this server\)/,
       );
       // All places are kept: the end stays where it is while the pictures come.
       const end = page.locator("#user-content-the-end");
@@ -391,16 +391,20 @@ describe("a file", { concurrency: 4 }, () => {
     }
   });
 
-  inPage("that is a pointer is shown as one", {}, async (page) => {
-    await visit(page, "/ada/album/src/branch/main/photos/large.png");
-    await page.getByText("Stored with Git LFS.").waitFor();
-    await page.getByText("7.3 MB").waitFor();
-    assert.equal(await page.locator(".picture img").count(), 0);
-    assert.match(
-      await page.locator(".lines").textContent(),
-      /git-lfs\.github\.com/,
-    );
-  });
+  inPage(
+    "that the server does not have shows its pointer",
+    {},
+    async (page) => {
+      await visit(page, "/ada/album/src/branch/main/photos/large.png");
+      await page.getByText("The file itself is not on this server.").waitFor();
+      await page.getByText("7.3 MB").waitFor();
+      assert.equal(await page.locator(".picture img").count(), 0);
+      assert.match(
+        await page.locator(".lines").textContent(),
+        /git-lfs\.github\.com/,
+      );
+    },
+  );
 
   inPage(
     "with a name that is not UTF-8 opens from its folder",

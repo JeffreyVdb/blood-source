@@ -74,8 +74,9 @@ pub struct NotAllowed {
 
 /// The hooks of Git.
 pub shareable service Hooks {
-    /// Whether the push may go on. When this returns, what has to be on disk before is there.
-    fn pre_receive(hook: Hook, changes: [RefChange]) fails { NotAllowed };
+    /// Whether the push may go on. When this returns, what has to be on disk before is there. It can answer a hint for whoever
+    /// pushes, in a few lines.
+    fn pre_receive(hook: Hook, changes: [RefChange]) -> Option<str> fails { NotAllowed };
 }
 
 /// `blood-source admin`, from the user of the server or root.
@@ -85,8 +86,31 @@ pub shareable service Admin {
     fn answer(request: str) -> str fails { NotNow };
 }
 
+/// What `blood-source worker` says when it has nothing to do.
+@derive(Eq, Show, std.Json)
+pub struct WorkerCall {
+    pub op: str = "worker",
+    /// The version of its program.
+    pub version: str,
+    /// The server has started it. Otherwise it is a service of its own.
+    pub is_child: bool,
+}
+
+/// What the server answers when there is something, or after a while.
+@derive(Copy, Eq, Show, std.Json)
+pub struct WorkerAnswer {
+    /// The worker is to end: it is of another version, or no longer needed.
+    pub leave: bool,
+}
+
+/// The process that does long work, see `bs.worker`.
+pub shareable service Workers {
+    /// Waits until there is work, for less than a minute.
+    fn call(asked: WorkerCall) -> WorkerAnswer;
+}
+
 /// Everybody who answers.
-pub bundle Desk = { Keys, Sessions, Hooks, Admin }
+pub bundle Desk = { Keys, Sessions, Hooks, Admin, Workers }
 
 // The JSON of the first frame, and of the answers.
 
@@ -126,6 +150,8 @@ priv struct KeysAnswer { key: Option<i64> }
 priv struct HookAnswer {
     /// Why the push is refused, or `None` if it may go on.
     refused: Option<str>,
+    /// Something that whoever pushes should know. A hook from before an upgrade does not know this field, and the other way round.
+    hint: Option<str> = .None,
 }
 
 /// A request that was understood.
@@ -134,6 +160,7 @@ priv enum Asked {
     Session(SessionRequest),
     Hook(HookRequest),
     Admin { text: str },
+    Worker(WorkerCall),
 }
 
 /// Reads the first frame. `None` if it is nothing that `purpose` answers.
@@ -146,6 +173,7 @@ priv fn read_request(purpose: Purpose, content: [u8]) -> Option<Asked> {
             (.Ssh, "session") => .Some(Asked.Session(std.json.decode<SessionRequest>(text)?)),
             (.Control, "hook") => .Some(Asked.Hook(std.json.decode<HookRequest>(text)?)),
             (.Control, "admin") => .Some(Asked.Admin { text }),
+            (.Worker, "worker") => .Some(Asked.Worker(std.json.decode<WorkerCall>(text)?)),
             _ => .None,
         }
     } catch {

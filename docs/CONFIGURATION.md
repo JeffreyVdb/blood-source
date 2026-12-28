@@ -49,12 +49,14 @@ Blood Source takes each setting from the first place that has it:
 | `git.processes` | `BLOOD_SOURCE_GIT_PROCESSES` | | `0` | How many short Git commands run at the same time, up to 1024. `0` takes twice the number of processor cores, but at least 8 and at most 64. Others wait, and after 20 seconds the server says that it is busy. Clones, pushes and maintenance do not count here: there is a place for each that `http.exchanges` and `ssh.sessions` let in, and as many as this number for maintenance, but at least 8. One more prepares pages after a push |
 | `git.archive_mb` | `BLOOD_SOURCE_GIT_ARCHIVE_MB` | none | `8192` | How many MiB an archive of a repository may have as it is sent, 1 to 1048576. One that gets larger ends there, and the client sees that it is not whole |
 | `git.archive_seconds` | `BLOOD_SOURCE_GIT_ARCHIVE_SECONDS` | none | `300` | How many seconds Git may work on one archive, 1 to 3600. The time in which it waits for the client does not count |
-| `git.memory_mb` | `BLOOD_SOURCE_GIT_MEMORY_MB` | none | `0` | How many MiB of memory one Git may use for a clone, a push, a fork, maintenance or a backup, 1024 to 1048576. `0` takes a quarter of the available memory, raised to 4096 or lowered to 16384, then capped at half the available memory. This includes the limit of the control group. An explicit value is kept, with a warning if it exceeds the available memory. A first clone of the Linux kernel needed 2,870. Questions for pages have [limits of their own](GIT-AND-ACCOUNTS.md#what-git-may-use) |
+| `git.memory_mb` | `BLOOD_SOURCE_GIT_MEMORY_MB` | none | `0` | How many MiB of memory one Git may use for a clone, a push, a fork, maintenance or a backup, 1024 to 1048576. `0` takes a quarter of the available memory, raised to 4096 or lowered to 16384, then capped at half the available memory. This includes the limit of the control group. [The worker](INSTALL.md#the-worker) reads the same setting, and works out `0` from its own limit. An explicit value is kept, with a warning if it exceeds the available memory. A first clone of the Linux kernel needed 2,870. Questions for pages have [limits of their own](GIT-AND-ACCOUNTS.md#what-git-may-use) |
 | `git.push_cpu_seconds` | `BLOOD_SOURCE_GIT_PUSH_CPU_SECONDS` | none | `10800` | How many seconds of processor time one push may take, up to 604800. `0` sets no limit. The whole history of the Linux kernel, 12 million objects, took 580 on a fast machine. Whoever pushes is told when it was not enough |
 | `cache.memory_mb` | `BLOOD_SOURCE_CACHE_MEMORY_MB` | none | `128` | How many MiB of memory may hold what pages of repositories show, such as directories and who last changed what, up to 65536. What was used longest ago goes first. `0` keeps nothing in memory, and each page asks Git again. Up to 64 MiB in `cache/` of the data directory hold what takes Git long, whatever this says |
 | `large_files.keep_free_mb` | `BLOOD_SOURCE_LARGE_FILES_KEEP_FREE_MB` | none | `1000` | Minimum free disk space in MB. An upload of a [large file](LARGE-FILES.md) that would leave less is refused |
 | `large_files.uploads` | `BLOOD_SOURCE_LARGE_FILES_UPLOADS` | none | `24` | How many large files arrive at the same time, 1 to 1024. Others wait, as for `http.exchanges`. Each needs a thread |
 | `large_files.uploads_per_person` | `BLOOD_SOURCE_LARGE_FILES_UPLOADS_PER_PERSON` | none | `8` | How many of those one person may send, with all their agents, 1 to 1024. git-lfs sends 8 at once and gives up when it is refused too often, so fewer can make pushes fail |
+| `attachments.file_mb` | `BLOOD_SOURCE_ATTACHMENTS_FILE_MB` | none | `100` | How many MB one file at an issue, merge request or comment may have |
+| `attachments.person_mb` | `BLOOD_SOURCE_ATTACHMENTS_PERSON_MB` | none | `5000` | How many MB of those one person may have uploaded, with all their agents. `0` sets no limit |
 | `lfs.file_mb` | `BLOOD_SOURCE_LFS_FILE_MB` | none | `5000` | How many MB one file of Git LFS may have |
 | `lfs.owner_mb` | `BLOOD_SOURCE_LFS_OWNER_MB` | none | `50000` | How many MB of files all repositories of one owner may have together. `0` sets no limit |
 | `lfs.batch` | `BLOOD_SOURCE_LFS_BATCH` | none | `1000` | How many files git-lfs may ask about at once |
@@ -140,7 +142,7 @@ format = "json"
 
 The name of a variable is `BLOOD_SOURCE_` and the name of the setting in capitals, with `_` for the dot. An empty variable is ignored. A variable that starts with `BLOOD_SOURCE_` but is not a setting triggers a warning and is ignored. It is not a mistake, because Kubernetes adds variables such as `BLOOD_SOURCE_SERVICE_HOST` by itself.
 
-The commands `issue`, `mr` and `waiting` talk to a server, perhaps on another machine, and have variables of their own. They are not settings and do not go into the file:
+The commands `issue`, `mr`, `file` and `waiting` talk to a server, perhaps on another machine, and have variables of their own. They are not settings and do not go into the file:
 
 | Variable | Option | What it is |
 |---|---|---|
@@ -173,7 +175,7 @@ Text from a client cannot start a new line, fake a log field, or send terminal c
 
 Colours appear on a terminal only. Set `NO_COLOR=1` to turn them off.
 
-Ordinary log lines (`trace`, `debug`, `info` and HTTP access logs) are buffered in memory (up to 1 MiB) and written to standard error by a dedicated writer thread, so a slow or paused standard-error reader cannot stall requests. Server warnings and errors (`warn` and `error`) wait briefly (up to 50 ms) to be written to standard error before returning; if standard error is stalled, they move to a separate 4 MiB reserve so requests keep moving. If either buffer fills while standard error is backed up, excess lines are dropped, counted, and reported in the log once writing resumes. Orderly shutdown (`SIGTERM` or `SIGINT`) flushes buffered lines before exit, waiting up to 2 seconds if standard error stays stalled so a stopped log reader cannot prevent the server from exiting. On an abrupt exit (`kill -9`, a second stop signal, a drain timeout, or power loss), or if standard error stays stalled past shutdown, buffered lines may be missing from standard error. Database and repository durability are unaffected.
+Ordinary log lines (`trace`, `debug`, `info` and HTTP access logs) are buffered in memory (up to 1 MiB) and written to standard error by a dedicated writer thread, so a slow or paused standard-error reader cannot stall requests. Server warnings and errors (`warn` and `error`) wait briefly (up to 50 ms) to be written to standard error before returning; if standard error is stalled, they move to a separate 4 MiB reserve so requests keep moving. If either buffer fills while standard error is backed up, excess lines are dropped, counted, and reported in the log once writing resumes. Orderly shutdown (`SIGTERM` or `SIGINT`) flushes buffered lines before exit, waiting up to 2 seconds if standard error stays stalled so a stopped log reader cannot prevent the server from exiting. On an abrupt exit (`kill -9`, a second stop signal, a drain timeout, or power loss), or if standard error stays stalled past shutdown, buffered lines may be missing from standard error. Database and repository durability are unaffected. [The worker](BACKGROUND-WORK.md#the-worker) writes few log lines, each directly to standard error without buffering.
 
 ## Exit codes
 
@@ -189,6 +191,6 @@ Ordinary log lines (`trace`, `debug`, `info` and HTTP access logs) are buffered 
 | 7 | The server did not answer, or is too busy. If something may have happened all the same, the message says so |
 | 8 | Something has to happen first: a check is still running or missing, or a merge waits for one |
 
-Only the commands that talk to a server (`issue`, `mr`, `waiting`) end with 4 to 8.
+Only the commands that talk to a server (`issue`, `mr`, `file`, `waiting`) end with 4 to 8.
 
-Answers go to standard output, everything else to standard error. `version`, `migrate`, `doctor`, `backup`, `backup verify`, `restore`, `serve --check` and the commands of `admin`, `issue`, `mr` and `waiting` take `--json` and then answer with one JSON object on one line. When a command ends with 1 or 2, standard output stays empty.
+Answers go to standard output, everything else to standard error. `version`, `migrate`, `doctor`, `backup`, `backup verify`, `restore`, `serve --check` and the commands of `admin`, `issue`, `mr`, `file` and `waiting` take `--json` and then answer with one JSON object on one line. When a command ends with 1 or 2, standard output stays empty.

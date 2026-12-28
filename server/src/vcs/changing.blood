@@ -101,3 +101,17 @@ priv fn named_in(changes: Vec<RefChange>, said: str) -> RefName {
     }
     best
 }
+
+/// Whether everything is there that these lead to, besides what refs lead to already.
+priv fn leads_to_all(repo: Repository, ids: Vec<ObjectId>) -> bool needs { Machine } fails { Error } {
+    if ids.is_empty() { return true }
+    let input = "${std.text.join([id.hex() for id in ids], "\n")}\n--not\n--all\n"
+    let cmd = Command { args: ["rev-list", "--objects", "--quiet", "--stdin"], limit_ms: WHOLE_MS, slot: .Long }
+    let done = attempt(repo, cmd, std.bytes.of_str(input), MOST_OUTPUT)?
+    if done.code == 0 { return true }
+    // Its words for an object that is missing differ. If it was ended, that says nothing.
+    if done.code == 128 { false } else { fail failure_of(repo, cmd, done) }
+}
+
+/// As long as copying a repository may take: a fork that is brought up to date can have got all of it.
+priv const WHOLE_MS: u64 = 1_800_000

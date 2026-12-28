@@ -26,6 +26,15 @@ pub fn CallError.message(e: CallError) -> str {
     }
 }
 
+/// Whether the server is only away for a while: it stops, has stopped, or starts.
+pub fn CallError.is_absence(e: CallError) -> bool {
+    match e {
+        .NotRunning { .. } | .CutOff => true,
+        .Refused { message } => message == STOPPING,
+        .NoAccess { .. } | .System { .. } => false,
+    }
+}
+
 /// What a client needs of the machine.
 pub bundle Caller = { std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, std.os.Libc }
 
@@ -44,13 +53,23 @@ pub fn ask_key(socket: str, user: str, key: PublicKey) -> Option<i64> needs { Ca
 }
 
 /// Asks whether a push may go on. `input` is what Git gave to the hook. A push that may not fails with
-/// [[CallError.Refused]].
-pub fn ask_hook(socket: str, hook: Hook, input: [u8]) needs { Caller } fails { CallError } {
+/// [[CallError.Refused]]. For one that may, answers what whoever pushes should know, if there is something.
+pub fn ask_hook(socket: str, hook: Hook, input: [u8]) -> Option<str> needs { Caller } fails { CallError } {
     let request = std.json.encode(HookRequest { op: "hook", push: hook.push, secret: hook.secret.clone(), quarantine: hook.quarantine.clone() })
     let text = ask(socket, request, .Some(input), HOOK_MS)?
     let answer = std.json.decode<HookAnswer>(text) catch { _ => fail CallError.Refused { message: NO_SENSE.clone() } }
     if answer.refused is .Some(message) { fail CallError.Refused { message: message.clone() } }
+    answer.hint.clone()
 }
+
+/// Tells the server that a worker is there, and waits until there is work.
+pub fn ask_worker(socket: str, call: WorkerCall) -> WorkerAnswer needs { Caller } fails { CallError } {
+    let text = ask(socket, std.json.encode(call), .None, WORKER_MS)?
+    std.json.decode<WorkerAnswer>(text) catch { _ => fail CallError.Refused { message: NO_SENSE.clone() } }
+}
+
+/// Longer than the server keeps it waiting.
+priv const WORKER_MS: u64 = 120_000
 
 priv const NO_SENSE: str = "The answer of the server makes no sense to this program. If Blood Source was just updated, restart the server."
 

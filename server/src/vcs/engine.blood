@@ -56,6 +56,9 @@ priv const QUESTION_ROOM: u64 = 268_435_456
 /// it and the one that it differs from as a whole.
 priv const HEAVY_ROOM: u64 = 1_610_612_736
 
+/// What making a picture small may use: the colours of 40 million pixels, and what the format needs beside them.
+priv const PICTURE_ROOM: u64 = 536_870_912
+
 /// Why this machine's Git cannot be used.
 @derive(Eq, Show)
 pub enum EngineProblem {
@@ -136,6 +139,8 @@ pub enum Slot {
     Long,
     /// It makes something ready that nobody waits for. There is one place, so that it takes none of the others.
     Aside,
+    /// It makes a picture small, which is no work of Git: see [[run_own]].
+    Picture,
 }
 
 /// Which Git to use, and the places for its processes. One for the whole server, because it counts them.
@@ -157,6 +162,14 @@ pub shareable service Engine {
     /// `only_broken`, also `false` if none was ended by a signal since the last cleaning.
     fn begin_cleaning(dir: str, only_broken: bool) -> bool;
     fn end_cleaning(dir: str, clean: bool);
+    /// Around everything that makes objects in the repository at `dir` or finds them there, up to the ref that then
+    /// leads to them. Not for pushes. Waits while somebody is between the next two.
+    fn hold(dir: str);
+    fn let_go(dir: str);
+    fn is_held(dir: str) -> bool;
+    /// Whether nobody holds it, and nobody can until `end_deleting`.
+    fn begin_deleting(dir: str) -> bool;
+    fn end_deleting(dir: str);
 }
 
 /// The places that are free. The kinds are apart, so that neither slow clones nor a diff that needs
@@ -169,6 +182,7 @@ priv struct Slots {
     priv streams: std.sync.Semaphore,
     priv files: std.sync.Semaphore,
     priv aside: std.sync.Semaphore,
+    priv pictures: std.sync.Semaphore,
     /// How many wait for a listing, for a heavy question, and for a diff or an archive.
     priv listing_queue: std.sync.Semaphore,
     priv heavy_queue: std.sync.Semaphore,
@@ -191,6 +205,8 @@ pub layer Engine.Of(git: Found): Engine {
     defer release_slots(move slots)
     let changing: std.sync.Shared<std.sync.Mutex<Vec<Changing>>> = new_changing()
     defer release_changing(move changing)
+    let held: std.sync.Shared<std.sync.Mutex<Vec<Changing>>> = new_changing()
+    defer release_changing(move held)
 
     fn found() -> Found { git.clone() }
     fn take(slot: Slot, wait_ms: u64) -> bool {
@@ -207,6 +223,13 @@ pub layer Engine.Of(git: Found): Engine {
     fn note_broken(dir: str) { changing.with_mutex({ mut all => mark_broken(mut all, dir) }) }
     fn begin_cleaning(dir: str, only_broken: bool) -> bool { changing.with_mutex({ mut all => close_off(mut all, dir, only_broken) }) }
     fn end_cleaning(dir: str, clean: bool) { changing.with_mutex({ mut all => open_again(mut all, dir, clean) }) }
+    fn hold(dir: str) {
+        while !held.with_mutex({ mut all => enter(mut all, dir) }) { slots.with { all => all.pause() } }
+    }
+    fn let_go(dir: str) { held.with_mutex({ mut all => leave(mut all, dir) }) }
+    fn is_held(dir: str) -> bool { held.with_mutex({ mut all => has_running(all, dir) }) }
+    fn begin_deleting(dir: str) -> bool { held.with_mutex({ mut all => close_off(mut all, dir, false) }) }
+    fn end_deleting(dir: str) { held.with_mutex({ mut all => open_again(mut all, dir, true) }) }
 }
 
 // A layer can only call plain functions for its own state, not generic ones.
@@ -216,13 +239,13 @@ priv fn new_slots(git: Found) -> std.sync.Shared<Slots> {
         streams: std.sync.Semaphore.new(git.streams), files: std.sync.Semaphore.new(git.files),
         listings: std.sync.Semaphore.new(git.listings()), listing_queue: std.sync.Semaphore.new(LISTING_QUEUE),
         heavy_queue: std.sync.Semaphore.new(HEAVY_QUEUE), stream_queue: std.sync.Semaphore.new(STREAM_QUEUE), nothing: std.sync.Semaphore.new(0),
-        aside: std.sync.Semaphore.new(1), halted: std.sync.Atomic.new(false),
+        aside: std.sync.Semaphore.new(1), pictures: std.sync.Semaphore.new(git.pictures()), halted: std.sync.Atomic.new(false),
     })
 }
 priv fn release_slots(move slots: std.sync.Shared<Slots>) { std.sync.Shared.release(move slots) }
 
 priv fn Slots.of(all: Slots, slot: Slot) -> view std.sync.Semaphore from { all } {
-    match slot { .Short => all.short, .Listing => all.listings, .Long => all.long, .Heavy => all.heavy, .Stream => all.streams, .File => all.files, .Aside => all.aside }
+    match slot { .Short => all.short, .Listing => all.listings, .Long => all.long, .Heavy => all.heavy, .Stream => all.streams, .File => all.files, .Aside => all.aside, .Picture => all.pictures }
 }
 
 priv fn Slots.pause(all: Slots) { let _ = all.nothing.acquire_timeout(1, std.time.millis(1)) }
@@ -259,12 +282,16 @@ pub fn Slot.has_queue(slot: Slot) -> bool { slot is .Listing | .Heavy | .Stream 
 /// How many listings may run at once.
 pub fn Found.listings(git: Found) -> u64 { std.num.max<u64>(git.short / 2, 1) }
 
+/// How many pictures may be made small at once.
+priv fn Found.pictures(git: Found) -> u64 { std.num.clamp<u64>(std.num.min(git.available / 4 / PICTURE_ROOM, git.short / 4), 1, 4) }
+
 /// What a command with this kind of place may use.
 pub fn Found.allowance(git: Found, slot: Slot) -> Allowance {
     match slot {
         .Short | .Listing | .File => Allowance { memory: std.num.min(QUESTION_ROOM, git.available / 8), score: 800 },
         // There is only one of the last kind, and nobody misses it.
         .Heavy | .Stream | .Aside => Allowance { memory: std.num.min(HEAVY_ROOM, git.available / 4), score: 900 },
+        .Picture => Allowance { memory: std.num.min(PICTURE_ROOM, git.available / 4), score: 1000 },
         // Ending one of these costs a client or a night's work more than a page.
         .Long => Allowance { memory: git.large_room, score: 500 },
     }

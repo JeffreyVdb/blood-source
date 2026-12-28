@@ -15,11 +15,13 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from accounts import run as accounts  # noqa: E402
 from git import world  # noqa: E402
+from programs import helper  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 CLIENTS = Path(os.environ.get("BLOOD_SOURCE_TEST_CLIENTS", ROOT / "build" / "clients"))
 KIND = "application/vnd.git-lfs+json"
 DAY = 86_400_000
+PEOPLE = ("ada", "bob", "carol", "dave")
 
 
 def need_git_lfs():
@@ -179,3 +181,21 @@ class Case(accounts.unittest.TestCase):
         if start:
             w.start()
         return w
+
+
+class Clocked(Case):
+    """The clock of the server is set."""
+
+    def world(self, **more):
+        self.addCleanup(setattr, accounts, "BINARY", accounts.BINARY)
+        w = super().world(start=False, people=PEOPLE, ssh=False, binary=Path(helper("test_server")), **more)
+        self.clock = w.top / "clock"
+        self.ahead = 0
+        w.start(BLOOD_SOURCE_TEST_CLOCK=str(self.clock))
+        return w
+
+    def pass_days(self, days):
+        self.ahead += int(days * DAY)
+        temporary = self.clock.with_suffix(".new")
+        temporary.write_text(str(self.ahead))
+        temporary.rename(self.clock)

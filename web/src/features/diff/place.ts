@@ -34,10 +34,6 @@ export function readPlace(hash: string): Place | undefined {
 }
 
 const IMAGES = /\.(png|jpe?g|gif|webp|avif|svg|bmp|ico)$/i;
-/** Whether browsers show it. A pointer of Git LFS is text, whatever its name says. */
+/** Whether browsers show it, also from Git LFS. */
 export const isImage = (side?: Side) =>
-  side !== undefined &&
-  !side.lfs &&
-  side.kind !== 'link' &&
-  side.kind !== 'submodule' &&
-  IMAGES.test(side.path);
+  side !== undefined && side.kind !== 'link' && side.kind !== 'submodule' && IMAGES.test(side.path);

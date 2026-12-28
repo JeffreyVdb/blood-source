@@ -81,7 +81,7 @@ priv fn issues_meant(repository: i64, wanted: Vec<Wanted>, visible: sql.Query) -
 
 /// The condition that people can see the issue `i` of a repository `r` that they may read: it is not deleted,
 /// and that part of the repository is not switched off.
-priv fn is_there() -> sql.Query {
+pub fn is_there() -> sql.Query {
     sql"(i.deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM repository_settings s WHERE s.repository_id = i.repository_id
         AND CASE i.is_merge WHEN 1 THEN s.has_merge_requests ELSE s.has_issues END = 0))"
 }

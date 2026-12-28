@@ -1,7 +1,7 @@
 import { createSignal, createUniqueId, flush, For, onSettled, Show } from 'solid-js';
 import * as t from '#texts/background-work';
 import { BASE, change, forget } from '../../api/page';
-import type { Schedule, Task, TaskPlace, TasksData } from '../../api/shapes-settings';
+import type { Schedule, Task, TaskPlace, TasksData, Worker } from '../../api/shapes-settings';
 import { repoAddress } from '../../app/addresses';
 import { FormError } from '../../design/Field';
 import { Icon, State } from '../../design/Icon';
@@ -64,7 +64,53 @@ export default function TasksSection(props: { data: TasksData }) {
           </ul>
         </Show>
       </Part>
+      <Part title={t.worker} about={t.workerAbout}>
+        <WorkerNow worker={props.data.worker} />
+      </Part>
     </>
+  );
+}
+
+const WHOSE = {
+  service: t.workerService,
+  server: t.workerServer,
+  none: t.workerNone,
+};
+
+/** Whether somebody does the long work, what it is now, and whose worker that is. */
+function WorkerNow(props: { worker: Worker }) {
+  const doing = () => {
+    const job = props.worker.doing;
+    if (!job) return undefined;
+    const time = () => <Time at={job.since} />;
+    const place = job.repository;
+    // The only kind so far. Another one, such as that of a newer server, has no words here.
+    if (job.kind !== 'pack' || !place) return t.workerBusy({ time });
+    const repository = () => (
+      <a href={repoAddress(place)}>
+        {place.owner}/{place.name}
+      </a>
+    );
+    return t.workerPacks({ repository, time });
+  };
+  const state = () => {
+    if (props.worker.doing) return <State name="running" word={t.workerWorks} />;
+    if (props.worker.waiting > 0) return <Waits />;
+    if (props.worker.whose === 'none') return <State name="skipped" word={t.workerAway} />;
+    return <State name="passed" word={t.workerReady} />;
+  };
+  return (
+    <ul class="sheet rows things tasks">
+      <li>
+        <div class="thing">
+          <span class="task-state">
+            {state()}
+            <Show when={doing()}>{(words) => <span>{words()}</span>}</Show>
+          </span>
+          <span class="muted">{WHOSE[props.worker.whose]}</span>
+        </div>
+      </li>
+    </ul>
   );
 }
 
@@ -78,7 +124,9 @@ function lookAgain(props: { data: TasksData }) {
       setNow(Date.now());
       const { tasks, counts } = props.data;
       const isBusy =
-        counts.running > 0 || tasks.some((task) => task.state === 'waiting' && isDue(task.due_at));
+        counts.running > 0 ||
+        props.data.worker.doing !== null ||
+        tasks.some((task) => task.state === 'waiting' && isDue(task.due_at));
       if (performance.now() - asked < (isBusy ? SOON_MS : LATER_MS)) return;
       isAsking = true;
       // A task that is done takes its button along. Whoever was there stays in this part of the page.

@@ -1,0 +1,52 @@
+/// The largest files, of a repository and of a push.
+namespace bs.vcs
+
+test "the largest files of a repository and their paths" {
+    provide { TestMachine } {
+        provide { Engine.Of(test_git()?), Git } {
+            let tmp = std.r#test.TempDir.with_prefix("vcs")?
+            defer { tmp.close()? }
+            for hash in [HashKind.Sha1, .Sha256] {
+                let repo = VersionControl.create(tmp.join("${hash.name()}.git")?, branch("main"), hash)?
+                let one = commit_on(repo, .None, 1, "one", [write_file(path("a"), "a".repeat(300)), write_file(path("dir/b c"), "b".repeat(5000)), write_file(path("same"), "a".repeat(300))])?
+                let two = commit_on(repo, .Some(one), 2, "two", [.Update { path: path("a"), content: std.bytes.of_str("c".repeat(400)), kind: .None, before: .None }])?
+                VersionControl.change_refs(repo, [point(branch("main"), .Missing, .Some(two))], "test")?
+                let effort = Effort.awaited(20_000)
+                let all = VersionControl.largest(repo, 1, 10, effort)?
+                // The same content twice is one file.
+                assert all.files == 3 && all.bytes == 5700 && [f.size for f in all.largest] == [5000, 400, 300]
+                assert [f.size for f in VersionControl.largest(repo, 350, 10, effort)?.largest] == [5000, 400]
+                assert [f.size for f in VersionControl.largest(repo, 1, 1, effort)?.largest] == [5000]
+                let ids = [f.id for f in all.largest]
+                let found = VersionControl.paths_of(repo, ids, [], effort)?
+                assert (found.lookup(ids[0].hex()) ?? Text.of("")).lossy() == "dir/b c" && (found.lookup(ids[1].hex()) ?? Text.of("")).lossy() == "a" && found.len() == 3
+                // Everything has a ref already, so nothing is new.
+                assert VersionControl.paths_of(repo, ids, [two], effort)?.len() == 0
+                assert VersionControl.paths_of(repo, [], [], effort)?.len() == 0
+                assert (try VersionControl.largest(repo, 1, 10, Effort.awaited(0))) is .Err(.TooSlow)
+            }
+        }
+    }
+}
+
+test "of a push only what is new" {
+    provide { TestMachine } {
+        provide { Engine.Of(test_git()?), Git } {
+            let tmp = std.r#test.TempDir.with_prefix("vcs")?
+            defer { tmp.close()? }
+            let repo = VersionControl.create(tmp.join("r.git")?, branch("main"), .Sha1)?
+            let _ = commit_on(repo, .None, 1, "one", [write_file(path("a"), "a".repeat(9000))])?
+            let incoming = "${repo.dir}/objects/tmp_objdir-incoming-abc"
+            std.sys.Fs.make_dir_all("$incoming/pack")?
+            let vars: Vec<str> = ["GIT_OBJECT_DIRECTORY=$incoming"]
+            let id = id_said(ask(repo, Command { args: ["hash-object", "-w", "--stdin"], vars }, b"0123456789")?)?
+            std.sys.write_text("$incoming/pack/pack-1.pack", "12345")?
+            let checked = Repository { dir: repo.dir.clone(), incoming: .Some(incoming) }
+            let found = VersionControl.largest(checked, 1, 10, Effort.awaited(20_000))?
+            assert found.largest == [Weighed { id, size: 10 }] && found.files == 1
+            assert VersionControl.incoming_bytes(checked)? == 5 && VersionControl.incoming_bytes(repo)? == 0
+            let other = Repository { dir: repo.dir.clone(), incoming: .Some("/etc") }
+            assert (try VersionControl.largest(other, 1, 10, Effort.awaited(20_000))) is .Err(.Invalid { .. })
+        }
+    }
+}

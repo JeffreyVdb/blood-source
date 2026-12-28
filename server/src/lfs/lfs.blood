@@ -99,6 +99,8 @@ pub service Lfs {
     fn limits() -> Limits;
     /// For each of `wanted` whether the repository has it, with this size. Why not, nobody learns.
     fn has(who: bs.access.Subject, repository: i64, wanted: Vec<bs.large.File>) -> Vec<bool> fails { Failure };
+    /// Whether the repository has any file. Without one, nobody has to look for pointers.
+    fn has_any(repository: i64) -> bool;
     /// Whether the repository has this file and it is on the disk, with this size. For whoever has just uploaded it.
     fn is_kept(who: bs.access.Subject, repository: i64, file: bs.large.File) -> bool fails { Failure };
     /// The file with this hash, if the repository has it.
@@ -121,6 +123,13 @@ pub service Lfs {
     /// The files of a repository, the largest first.
     fn files(who: bs.access.Subject, repository: i64, page: bs.db.Page) -> bs.db.Listed<Held> fails { Failure };
     fn total(who: bs.access.Subject, repository: i64) -> Total fails { Failure };
+    /// Those that nothing in Git points to.
+    fn unused(who: bs.access.Subject, repository: i64) -> Total fails { Failure };
+    /// Asks for a thorough search for the files that are marked as unused, after which those go that nothing names, without the wait. It goes on in the
+    /// background, and `removal` has what it did. For whoever administers the repository.
+    fn forget_unused(who: bs.access.Subject, repository: i64) fails { Failure };
+    /// The last one that somebody asked for.
+    fn removal(who: bs.access.Subject, repository: i64) -> Option<Removal> fails { Failure };
     /// Whether files are still to be looked for that belong to commits of merge requests, or that could not be done.
     fn is_incomplete(who: bs.access.Subject, repository: i64) -> bool fails { Failure };
 }
@@ -130,6 +139,7 @@ priv bundle Parts = { sql.Db, std.sys.Clock, bs.large.Disk, bs.pushes.Pushes }
 pub layer Lfs.Live(l: bs.store.Layout, limits: Limits): Lfs needs { Parts } {
     fn limits() -> Limits { limits }
     fn has(who: bs.access.Subject, repository: i64, wanted: Vec<bs.large.File>) -> Vec<bool> fails { Failure } { has_these(who, repository, wanted)? }
+    fn has_any(repository: i64) -> bool { (try number(sql"SELECT EXISTS (SELECT 1 FROM lfs_files WHERE repository_id = $repository)")).ok() == .Some(1i64) }
     fn is_kept(who: bs.access.Subject, repository: i64, file: bs.large.File) -> bool fails { Failure } { has_these(who, repository, [file.clone()])?[0] && bs.large.is_there(l, file) }
     fn find(who: bs.access.Subject, repository: i64, sha256: str) -> Option<bs.large.File> fails { Failure } {
         let _ = reading(who, repository)?
@@ -150,6 +160,15 @@ pub layer Lfs.Live(l: bs.store.Layout, limits: Limits): Lfs needs { Parts } {
     fn total(who: bs.access.Subject, repository: i64) -> Total fails { Failure } {
         let _ = reading(who, repository)?
         total_of(repository)?
+    }
+    fn unused(who: bs.access.Subject, repository: i64) -> Total fails { Failure } {
+        let _ = reading(who, repository)?
+        unused_of(repository)?
+    }
+    fn forget_unused(who: bs.access.Subject, repository: i64) fails { Failure } { ask_to_forget(who, repository)? }
+    fn removal(who: bs.access.Subject, repository: i64) -> Option<Removal> fails { Failure } {
+        let _ = reading(who, repository)?
+        removal_of(repository)?
     }
     fn is_incomplete(who: bs.access.Subject, repository: i64) -> bool fails { Failure } {
         let _ = reading(who, repository)?
@@ -262,13 +281,16 @@ priv fn offers(l: bs.store.Layout, limits: Limits, who: bs.access.Subject, id: i
             }
             if !is_on { out.push(.No(.Off)); continue }
             if f.size > limits.file { out.push(.No(.TooLarge { most: limits.file })); continue }
+            // The same file twice arrives once. With another size it is another file, and at most one of them is real.
+            let name = "${f.sha256}/${f.size}"
+            if wanted.contains(name) { out.push(.Want); continue }
             if f.size > room { out.push(.No(.File(.NoRoom))); continue }
-            if limits.owner > 0 && !wanted.contains(f.sha256) && !is_paid(who, r.owner_id, id, f.sha256)? {
+            if limits.owner > 0 && !is_paid(who, r.owner_id, id, f.sha256)? {
                 let after = std.u64.saturating_add(used, f.size)
                 if after > limits.owner { out.push(.No(.OwnerFull { most: limits.owner })); continue }
                 used = after
             }
-            let _ = wanted.insert(f.sha256.clone())
+            let _ = wanted.insert(name)
             room -= f.size
             out.push(.Want)
         }
@@ -306,11 +328,12 @@ priv fn is_paid(who: bs.access.Subject, owner: i64, id: i64, sha256: str) -> boo
     false
 }
 
-/// Whether `owner` has room for `f` besides everything that they have and everything that arrives for them right now, each
-/// file once.
-priv fn has_room(limits: Limits, owner: i64, f: bs.large.File) -> bool needs { Parts } fails { Failure } {
+/// Whether `owner` has room for `f` besides everything that they have and everything else that `person` is uploading for them
+/// right now, each file once. What other people are uploading does not count: it may never be whole, and then they would
+/// keep everybody else out. Whoever is done first gets the room, see [[keep_upload]].
+priv fn has_room(limits: Limits, person: i64, owner: i64, f: bs.large.File) -> bool needs { Parts } fails { Failure } {
     // Those that are going on first, and then those that are done.
-    let going = bs.large.Traffic.promised(owner)
+    let going = bs.large.Traffic.promised(person, owner)
     write({ tx => provide { sql.InTx(tx) } { sum_with(owner, f, going)? <= limits.owner } })?
 }
 
@@ -330,7 +353,7 @@ priv fn begin_upload(l: bs.store.Layout, limits: Limits, who: bs.access.Subject,
     let is_free = limits.owner == 0 || is_paid(who, r.owner_id, id, f.sha256)?
     let i = bs.large.begin(l, person, if is_free { .None } else { .Some(r.owner_id) }, f) catch { e => fail Failure.File(e) }
     errdefer bs.large.Incoming.give_up(move i)
-    if !is_free && !has_room(limits, r.owner_id, f)? { fail Failure.OwnerFull { most: limits.owner } }
+    if !is_free && !has_room(limits, person, r.owner_id, f)? { fail Failure.OwnerFull { most: limits.owner } }
     move i
 }
 
@@ -338,29 +361,30 @@ priv fn keep_upload(l: bs.store.Layout, limits: Limits, who: bs.access.Subject, 
     // An upload can take hours. Somebody can have lost their rights meanwhile.
     let checked = try {
         let now = bs.identify.renewed(who, key) catch { p => fail failed(p) }
-        let _ = writing(now ?? fail Failure.Refused(.SignIn), id)?
-        doer(who)?
+        let present = now ?? fail Failure.Refused(.SignIn)
+        let _ = writing(present, id)?
+        (doer(who)?, present)
     }
-    let by = match checked {
-        .Ok(by) => by,
+    let (by, present) = match checked {
+        .Ok(found) => found,
         .Err(e) => {
             bs.large.Incoming.give_up(move i)
             fail e
         },
     }
     let now = bs.db.now()
-    bs.large.keep(l, move i, { tx => provide { sql.InTx(tx) } {
-        let costs_nothing = is_counted(number(sql"SELECT COALESCE((SELECT owner_id FROM repositories WHERE id = $id), 0)")?, sha256)? || look(id, sha256)? is .Some(_)
+    bs.large.keep(l, move i, { tx, _ => provide { sql.InTx(tx) } {
+        // Many can have uploaded for this owner at once, a fork can have taken the room, or the repository has another owner now.
+        // The same rule as at the beginning, so that nobody learns more from it. The row of the file itself is there already.
+        let owner = number(sql"SELECT COALESCE((SELECT owner_id FROM repositories WHERE id = $id), 0)")?
+        let is_full = limits.owner > 0 && !is_paid(present, owner, id, sha256)?
+            && std.u64.saturating_add(used_by(owner)?, number(sql"SELECT COALESCE((SELECT size FROM large_files WHERE sha256 = $sha256), 0)")?.to_u64()) > limits.owner
         // It can have been deleted a moment ago, and then nothing is added to it.
         let n = run(sql"INSERT INTO lfs_files (repository_id, sha256, came_by, added_by, added_at)
             SELECT id, $sha256, 'upload', $by, $now FROM repositories WHERE id = $id AND deleted_at IS NULL AND archived_at IS NULL AND has_lfs = 1
             ON CONFLICT (repository_id, sha256) DO UPDATE SET unused_since = NULL")?
         if n == 0 { fail Failure.NotFound }
-        // Room was set aside for it at the beginning. But a fork can have taken that meanwhile, or the repository has another owner.
-        if limits.owner > 0 && !costs_nothing {
-            let owner = number(sql"SELECT owner_id FROM repositories WHERE id = $id")?
-            if used_by(owner)? > limits.owner { fail Failure.OwnerFull { most: limits.owner } }
-        }
+        if is_full { fail Failure.OwnerFull { most: limits.owner } }
     } }) catch {
         bs.large.Failure.WrongSize { came } => fail Failure.File(.WrongSize { came }),
         bs.large.Failure.WrongHash => fail Failure.File(.WrongHash),

@@ -9,16 +9,18 @@ after a `kill -9`. The clean-up works on a full disk or leaves everything as it 
 """
 
 import collections
+import contextlib
 import json
 import os
 import shutil
+import socket
 import sys
 import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from accounts import run as accounts  # noqa: E402
-from lfs.world import World, sha  # noqa: E402
+from lfs.world import World, sha, until  # noqa: E402
 from merges.full_disk import PAGE, Disk, enter_namespace  # noqa: E402
 
 STEPS = [*range(0, 40), *range(40, 120, 8)]
@@ -103,6 +105,99 @@ def uploads(top, counts):
         disk.close()
 
 
+def attachments(top, counts):
+    """The same for files at an issue."""
+    disk = Disk(top / "data")
+    w = World(top, ssh=False, config="[large_files]\nkeep_free_mb = 0\n")
+
+    def attach(data):
+        return w.call("POST", "api/v1/repos/bob/tool/issues/1/assets?name=a", data, "bob", headers={"Content-Type": "application/octet-stream"})
+    try:
+        w.start()
+        w.create("tool")
+        w.ask("bob", "POST", "repos/bob/tool/issues", {"title": "One"}, 201)
+        for pages in [*range(0, 40, 2), *range(40, 120, 16)]:
+            data = os.urandom(SIZE)
+            w.restart()
+            disk.leave(pages * PAGE)
+            status, text, _ = attach(data)
+            rows = w.query("SELECT uuid FROM attachments WHERE sha256 = ?", sha(data))
+            assert len(rows) == (status == 201), (status, text, rows)
+            disk.free()
+            if status == 201:
+                counts["attached"] += 1
+            else:
+                assert status in (507, 503, 500), (status, text)
+                counts[f"attaching: {status} {json.loads(text)['message']}"] += 1
+                assert not w.large(data).exists(), "a file that nobody refers to"
+                assert attach(data)[0] == 201
+            [(uuid,)] = w.query("SELECT uuid FROM attachments WHERE sha256 = ?", sha(data))
+            assert w.call("GET", f"attachments/{uuid}", None, "bob")[1] == data
+            assert not list((w.data / "large-files" / "tmp").iterdir()), "something half is left"
+    except BaseException:
+        print(json.dumps(w.server.problems()[-5:], indent=1), flush=True)
+        raise
+    finally:
+        w.close()
+        disk.close()
+
+
+def taken(top, without=()):
+    """The bytes of the disk that the files under `top` take."""
+    sum_ = 0
+    for path in top.rglob("*"):
+        if not any(path.is_relative_to(w) for w in without):
+            with contextlib.suppress(FileNotFoundError):
+                sum_ += path.lstat().st_blocks * 512
+    return sum_
+
+
+def two_people(top):
+    """One person announces more than there is room for and sends next to nothing. Others notice nothing of it."""
+    disk = Disk(top / "data")
+    w = World(top, people=("ada", "bob", "carol"), ssh=False, config="[large_files]\nkeep_free_mb = 10\n")
+    try:
+        w.start()
+        for who in ("bob", "carol"):
+            w.create("tool", who=who)
+        disk.leave(40_000_000)
+        others = lambda: taken(disk.path, (w.data / "large-files", disk.ballast))  # noqa: E731
+        before = others()
+        slow = []
+        for n in range(8):
+            data = bytes([n]) * 3_500_000
+            s = socket.create_connection(w.server.address.split(":"))
+            s.sendall(f"PUT /bob/tool.git/info/lfs/objects/{sha(data)}/{len(data)} HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {w.tokens['bob']}\r\nContent-Length: {len(data)}\r\n\r\n".encode() + data[:70_000])
+            slow.append((s, data))
+        until(lambda: len(list((w.data / "large-files" / "tmp").iterdir())) == 8 or None)
+        w.upload("carol/tool", os.urandom(20_000_000), "carol")
+        # The same file twice in one question needs its room once.
+        mine = os.urandom(6_000_000)
+        _, answer = w.batch("carol/tool", "upload", mine, mine, who="carol")
+        assert ["actions" in o for o in answer["objects"]] == [True, True], answer
+        # What does not fit any more ends, and the room that uploads have to leave is still there.
+        ended = 0
+        for s, data in slow:
+            with contextlib.suppress(OSError):
+                s.sendall(data[70_000:])
+            with contextlib.suppress(OSError):
+                ended += s.recv(100).startswith(b"HTTP/1.1 200")
+            s.close()
+        # Uploads leave 10 MB to the byte. Only what everything else has taken since, the database above all, is missing from it:
+        # that is what this room is for.
+        now, grown = os.statvfs(disk.path), others() - before
+        free = now.f_bavail * now.f_bsize
+        assert 0 < ended < 8 and free + max(grown, 0) >= 10_000_000, (ended, free, grown)
+        until(lambda: not list((w.data / "large-files" / "tmp").iterdir()))
+        w.upload("carol/tool", b"small", "carol")
+    except BaseException:
+        print(json.dumps(w.server.problems()[-5:], indent=1), flush=True)
+        raise
+    finally:
+        w.close()
+        disk.close()
+
+
 def main():
     if len(sys.argv) > 1:
         accounts.BINARY = Path(sys.argv[1]).resolve()
@@ -115,10 +210,13 @@ def main():
         print("SKIPPED the tests of a full disk: they need `unshare -Urm` or sudo without a password", flush=True)
         return
     top, counts = Path(tempfile.mkdtemp(prefix="bs-lfs-full-")), collections.Counter()
-    uploads(top, counts)
+    for name, test in (("one", lambda at: uploads(at, counts)), ("two", two_people), ("three", lambda at: attachments(at, counts))):
+        (top / name).mkdir()
+        test(top / name)
     shutil.rmtree(top, ignore_errors=True)
     for word, count in sorted(counts.items()):
         print(f"        {count:5} {word}")
+    assert counts["attached"] > 3 and sum(n for word, n in counts.items() if word.startswith("attaching")) > 3, "the disk was not full at the right moments"
     assert counts["taken"] > 5 and sum(n for word, n in counts.items() if word[:3] in ("507", "503")) > 10, "the disk was not full at the right moments"
     print("ok      a full disk leaves no half file")
 

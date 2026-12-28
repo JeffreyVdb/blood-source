@@ -9,6 +9,7 @@ BLOOD_SOURCE_TEST_SECONDS    how long the server is killed again and again, 10 b
 The shapes are in tests/repos/shapes.json. Python's standard library and git only.
 """
 
+import base64
 import concurrent.futures
 import hashlib
 import http.client
@@ -26,6 +27,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from accounts import run as accounts  # noqa: E402
+from lfs import world as lfs  # noqa: E402
+from lfs.pictures import png  # noqa: E402
 from repos import run as repos  # noqa: E402
 
 CLIENTS = accounts.ROOT / "build" / "clients"
@@ -128,7 +131,7 @@ class Case(repos.Case):
     def waiting_job(self, run):
         return self.until(lambda: self.rows("SELECT id FROM jobs WHERE run_id = ? AND state = 'waiting' ORDER BY place DESC", run), "no job waits")[0][0]
 
-    def add_run(self, repository, permissions=None, labels=("ubuntu-latest",)):
+    def add_run(self, repository, permissions=None, labels=("ubuntu-latest",), who="bob"):
         """Starts a run with one job by hand. Answers the numbers of both."""
         name = self.rows("SELECT name FROM repositories WHERE id = ?", repository)[0][0]
         text = (f"name: CI\nrun-name: A change\non: workflow_dispatch\npermissions: {json.dumps(permissions or 'write-all')}\n"
@@ -137,7 +140,7 @@ class Case(repos.Case):
         if not self.rows("SELECT 1 FROM workflows WHERE repository_id = ? AND path = ?", repository, f"{self.PLACE}/{file}"):
             self.write(f"{self.PLACE}/{file}", text.encode(), repo=f"bob/{name}")
             self.until(lambda: self.rows("SELECT 1 FROM workflows WHERE repository_id = ? AND path = ?", repository, f"{self.PLACE}/{file}"), "the workflow is not known")
-        run = self.ask("bob", "POST", f"repos/bob/{name}/actions/workflows/{file}/dispatches?return_run_details=true", {"ref": "main"})["workflow_run_id"]
+        run = self.ask(who, "POST", f"repos/bob/{name}/actions/workflows/{file}/dispatches?return_run_details=true", {"ref": "main"})["workflow_run_id"]
         return run, self.waiting_job(run)
 
     def runner(self, name="one", **more):
@@ -522,6 +525,8 @@ class Jobs(Case):
         self.assertIn(gone("lines", lines)[0], (401, 409))
         self.assertEqual(self.rows("SELECT state, reason, log_lines FROM jobs WHERE id = ?", other), [("done", "lost", 2)])
         self.assertEqual(self.as_job("GET", ONE), 401)
+        # The run ends when the server has read that its last job did, a moment later.
+        self.until(lambda: self.rows("SELECT count(*) FROM runs WHERE id = ? AND state = 'done'", self.run_id) == [(1,)], "the run did not end")
         run = self.ask("bob", "GET", f"{ONE}/actions/runs/{self.run_id}", shape="ActionRun")
         self.assertEqual((run["status"], run["conclusion"]), ("completed", "cancelled"))
         self.ask("bob", "GET", f"{ONE}/actions/runs", shape="ActionRunsResponse")
@@ -590,11 +595,203 @@ class Jobs(Case):
         self.assertEqual(self.as_job("POST", f"{ONE}/issues/1/comments", {"body": "x"}), 201)
         self.assertIn(self.as_job("GET", f"{ONE}/pulls"), (403, 404))
 
+    def test_files_are_only_for_reading(self):
+        """A job gets the files of the texts that it may read, and changes none, whatever it may do to the texts."""
+        def put(who, name):
+            status, text, _ = self.raw(who, "POST", f"{OWN}/repos/bob/tool/attachments?name={name}", name.encode(), Content_Type="application/octet-stream")
+            self.assertEqual(status, 201, text)
+            return json.loads(text)
+
+        files = {name: put("bob", name) for name in ("issue", "merge", "comment", "review", "loose")}
+        text = {name: f"/attachments/{a['uuid']}" for name, a in files.items()}
+        self.ask("bob", "POST", f"{ONE}/issues", {"title": "One", "body": text["issue"]}, 201)
+        self.write("change", b"x\n", "bob", new_branch="new")
+        two = self.ask("bob", "POST", f"{ONE}/pulls", {"title": "Two", "body": text["merge"], "head": "new", "base": "main"}, 201)["number"]
+        self.ask("bob", "POST", f"{ONE}/issues/{two}/comments", {"body": text["comment"]}, 201)
+        self.ask("bob", "POST", f"{ONE}/pulls/{two}/reviews", {"event": "COMMENT", "body": text["review"]}, 200)
+        listed = f"{ONE}/issues/1/assets"
+        own = f"{OWN}/repos/bob/tool"
+        for permissions, seen in ((None, {"issue", "merge", "comment", "review"}), ({"contents": "write"}, set()), ({"contents": "write", "issues": "write"}, {"issue"}),
+                                  ({"pull-requests": "write"}, {"merge", "comment", "review"})):
+            with self.subTest(permissions=permissions):
+                self.claimed(**({"permissions": permissions} if permissions else {}))
+                for name, a in files.items():
+                    self.assertEqual(self.raw(self.token, "GET", f"/attachments/{a['uuid']}")[0], 200 if name in seen else 404, name)
+                    self.assertIn(self.raw(self.token, "GET", f"{own}/attachments/{a['uuid']}")[0], (200,) if name in seen else (403, 404), name)
+                self.assertEqual(self.as_job("GET", listed) == 200, "issue" in seen)
+                a = files["issue"]
+                for method, path, body in [
+                    ("POST", f"{own}/attachments?name=x", b"x"), ("POST", f"/api/v1/{listed}?name=x", b"x"), ("PATCH", f"/api/v1/{listed}/{a['id']}", {"name": "x"}),
+                    ("DELETE", f"/api/v1/{listed}/{a['id']}", None), ("POST", f"{own}/attachments/{a['uuid']}/undelete", None),
+                    ("PUT", f"{own}/large-files", {"on": False}), ("DELETE", f"{own}/large-files/unused", None), ("POST", f"{own}/large-files/history", None),
+                    ("POST", f"{own}/large-files/setup", {"kinds": ["images"]}),
+                ]:
+                    kind = "application/octet-stream" if isinstance(body, bytes) else "application/json"
+                    status, said, _ = self.raw(self.token, method, path, body, Content_Type=kind)
+                    self.assertIn(status, (403, 404), f"{method} {path}: {said}")
+                self.machine.call("POST", f"jobs/{self.job}/finish", {"result": "success"}, self.token)
+        self.assertEqual(self.rows("SELECT count(*) FROM attachments WHERE deleted_at IS NULL"), [(5,)])
+        self.ask("bob", "GET", f"{ONE}/contents/.gitattributes", want=404)
+
+    def test_no_file_for_a_job_that_no_longer_counts(self):
+        """Attachments, their small copies, archives and large files: whoever holds the token of such a job gets none of them."""
+        picture, large = png(400, 200), b"large" * 1000
+        status, text, _ = self.raw("bob", "POST", f"{OWN}/repos/bob/tool/attachments?name=a.png", picture, Content_Type="application/octet-stream")
+        self.assertEqual(status, 201, text)
+        at = f"/attachments/{json.loads(text)['uuid']}"
+        self.ask("bob", "POST", f"{ONE}/issues", {"title": "One", "body": at}, 201)
+        name = hashlib.sha256(large).hexdigest()
+        self.assertEqual(self.raw("bob", "PUT", f"/bob/tool.git/info/lfs/objects/{name}/{len(large)}", large, Content_Type="application/octet-stream")[0], 200)
+        self.write(".gitattributes", b"*.blob filter=lfs diff=lfs merge=lfs -text\n", "bob")
+        self.write("large.blob", f"version https://git-lfs.github.com/spec/v1\noid sha256:{name}\nsize {len(large)}\n".encode(), "bob")
+        self.ask("bob", "PUT", f"{ONE}/collaborators/carol", {"permission": "write"}, 204)
+        places = [at, f"{at}?preview=320", f"/bob/tool{at}", f"{OWN}/repos/bob/tool{at}", f"/api/v1/{ONE}/issues/1/assets", "/bob/tool/archive/main.zip",
+                  f"/api/v1/{ONE}/archive/main.tar.gz", f"/bob/tool.git/info/lfs/objects/{name}", f"{OWN}/repos/bob/tool/large-files"]
+        for why, end in {
+            "cancelled": lambda: self.ask("bob", "POST", f"{ONE}/actions/runs/{self.run_id}/cancel"),
+            "over": lambda: self.assertEqual(self.machine.call("POST", f"jobs/{self.job}/finish", {"result": "success"}, self.token)[0], 200),
+            # The last one, because carol starts the runs.
+            "nobody behind it": lambda: self.ask("bob", "PUT", f"{ONE}/collaborators/carol", {"permission": "read"}, 204),
+        }.items():
+            with self.subTest(why):
+                self.claimed(who="carol")
+                self.assertEqual(self.machine.call("POST", f"jobs/{self.job}/start", {}, self.token), (200, {"cancel": False}))
+                self.assertEqual({p: self.raw(self.token, "GET", p)[0] for p in places}, dict.fromkeys(places, 200))
+                end()
+                self.assertEqual({p: self.raw(self.token, "GET", p)[0] for p in places}, dict.fromkeys(places, 401))
+                self.machine.call("POST", f"jobs/{self.job}/finish", {"result": "failure", "lines": 0}, self.token)
+
+    def test_git_lfs_with_the_token_of_a_job(self):
+        """The real git-lfs, with the token as the password: it gets what the job may read, and brings what it may write."""
+        lfs.need_git_lfs()
+        first, second, secret = (word * 20_000 for word in (b"first ", b"second ", b"secret "))
+        for repo in ("tool", "private"):
+            if repo == "private":
+                self.create(repo, private=True, auto_init=True)
+            data = secret if repo == "private" else first
+            self.assertEqual(self.raw("bob", "PUT", f"/bob/{repo}.git/info/lfs/objects/{lfs.sha(data)}/{len(data)}", data, Content_Type="application/octet-stream")[0], 200)
+            self.write(".gitattributes", b"*.blob filter=lfs diff=lfs merge=lfs -text\n", "bob", f"bob/{repo}")
+            self.write("a.blob", lfs.pointer(data), "bob", f"bob/{repo}")
+        home = self.dir / "home"
+        home.mkdir()
+        env = {**repos.GIT, "PATH": f"{lfs.CLIENTS}:{os.environ['PATH']}", "HOME": str(home), "GIT_CONFIG_GLOBAL": str(home / "config"), "GIT_TERMINAL_PROMPT": "0", "GIT_LFS_SKIP_SMUDGE": "1"}
+        here = self.dir / "here"
+        at = lambda name="tool": f"http://x:{self.token}@{self.server.address}/bob/{name}.git"
+
+        def git(*words, ok=True):
+            r = subprocess.run(["git", *words], cwd=here if here.exists() else self.dir, env=env, capture_output=True, timeout=60)
+            self.assertEqual(r.returncode == 0, ok, r.stdout + r.stderr)
+            return (r.stdout + r.stderr).decode()
+
+        def asked(name, data):
+            """What the server says to a client that wants this file with the token as its password."""
+            basic = "Basic " + base64.b64encode(f"x:{self.token}".encode()).decode()
+            body = {"operation": "download", "transfers": ["basic"], "objects": [{"oid": lfs.sha(data), "size": len(data)}]}
+            status, text, _ = self.raw(None, "POST", f"/bob/{name}.git/info/lfs/objects/batch", body, Authorization=basic, Content_Type=lfs.KIND)
+            # Each answer has a number of its own.
+            return status, {k: v for k, v in json.loads(text).items() if k != "request_id"}
+
+        def forget():
+            """As a fresh clone without the file."""
+            for path in (here / ".git/lfs/objects").glob("*/*/*"):
+                path.unlink()
+            (here / "a.blob").unlink()
+            git("checkout", "a.blob")
+            self.assertEqual((here / "a.blob").read_bytes(), lfs.pointer(first))
+
+        stored = lambda: self.rows("SELECT count(*) FROM lfs_files WHERE repository_id = ? AND sha256 = ?", self.repository, lfs.sha(second))[0][0]
+        git("lfs", "install", "--skip-repo")
+
+        self.claimed(permissions={"contents": "read"})
+        git("clone", "-q", at(), here)
+        self.assertEqual((here / "a.blob").read_bytes(), lfs.pointer(first))
+        git("lfs", "pull")
+        self.assertEqual((here / "a.blob").read_bytes(), first)
+        # A job that only reads brings no file, neither alone nor with its commit.
+        (here / "b.blob").write_bytes(second)
+        git("add", "b.blob")
+        git("commit", "-qm", "Second")
+        git("lfs", "push", "--all", "origin", ok=False)
+        git("push", "-q", "origin", "HEAD:refs/heads/new", ok=False)
+        self.assertEqual(stored(), 0)
+        # Another repository says the same as one that is not there.
+        said = [git("-c", f"lfs.url={at(name)}/info/lfs", "lfs", "fetch", "--refetch", ok=False).replace(name, "NAME") for name in ("private", "missing")]
+        self.assertEqual(said[0], said[1])
+        self.assertEqual(asked("private", secret), asked("missing", secret))
+        self.assertEqual(asked("private", secret)[0], 404)
+        self.machine.call("POST", f"jobs/{self.job}/finish", {"result": "success"}, self.token)
+
+        self.claimed(permissions={"contents": "write"})
+        git("remote", "set-url", "origin", at())
+        git("push", "-q", "origin", "HEAD:refs/heads/new")
+        self.assertEqual(stored(), 1)
+        self.assertEqual(self.raw("bob", "GET", f"/bob/tool.git/info/lfs/objects/{lfs.sha(second)}")[1], second)
+        forget()
+        git("lfs", "pull")
+        self.assertEqual((here / "a.blob").read_bytes(), first)
+        self.assertEqual(asked("tool", first)[0], 200)
+        # The runner has not ended it yet.
+        self.ask("bob", "POST", f"{ONE}/actions/runs/{self.run_id}/cancel")
+        forget()
+        git("lfs", "pull", ok=False)
+        self.assertEqual((here / "a.blob").read_bytes(), lfs.pointer(first))
+        self.assertEqual(asked("tool", first)[0], 401)
+
     def test_where_actions_are_off_there_is_nothing(self):
         self.claimed()
         self.ask("bob", "PATCH", ONE, {"has_actions": False})
         self.assertEqual(self.as_job("GET", ONE), 401)
         self.ask("bob", "GET", f"{ONE}/actions/runs/{self.run_id}", want=404)
+
+    def test_the_token_ends_with_the_request_to_end_the_job(self):
+        """The runner has minutes to end a job. Its token has none: whoever holds it reads and writes nothing from the answer on."""
+        self.ask("bob", "POST", "orgs", {"username": "acme"}, 201)
+        at = lambda name: f"repos/bob/{name}"
+        events = {
+            "cancelled": lambda name, run: self.ask("bob", "POST", f"{at(name)}/actions/runs/{run}/cancel"),
+            "force-cancelled": lambda name, run: self.ask("bob", "POST", f"{at(name)}/actions/runs/{run}/force-cancel"),
+            "transferred": lambda name, run: self.ask("bob", "POST", f"{at(name)}/transfer", {"new_owner": "acme"}, 202),
+            "deleted": lambda name, run: self.ask("bob", "DELETE", at(name), want=204),
+            "archived": lambda name, run: self.ask("bob", "PATCH", at(name), {"archived": True}),
+            "made-private": lambda name, run: self.ask("bob", "PATCH", at(name), {"private": True}),
+            "switched-off": lambda name, run: self.ask("bob", "PATCH", at(name), {"has_actions": False}),
+            "read-only": lambda name, run: self.ask("bob", "PUT", f"{at(name)}/collaborators/carol", {"permission": "read"}, 204),
+            "removed": lambda name, run: self.ask("bob", "DELETE", f"{at(name)}/collaborators/carol", want=204),
+            # The last one, because carol does not come back.
+            "disabled": lambda name, run: self.admin("person", "disable", "carol"),
+        }
+        for name, happens in events.items():
+            with self.subTest(name):
+                repository = self.with_actions(name)
+                self.ask("bob", "PUT", f"{at(name)}/collaborators/carol", {"permission": "write"}, 204)
+                text = "on: workflow_dispatch\njobs: {build: {runs-on: ubuntu-latest, steps: [{run: make}]}}\n"
+                self.write(f"{self.PLACE}/ci.yml", text.encode(), repo=f"bob/{name}")
+                self.until(lambda: self.rows("SELECT 1 FROM workflows WHERE repository_id = ?", repository), "the workflow is not known")
+                run = self.ask("carol", "POST", f"{at(name)}/actions/workflows/ci.yml/dispatches?return_run_details=true", {"ref": "main"})["workflow_run_id"]
+                self.waiting_job(run)
+                given = self.machine.claim()
+                self.token, job = given["token"], given["id"]
+                self.private.append(self.token)
+                self.assertEqual(self.machine.call("POST", f"jobs/{job}/start", {}, self.token), (200, {"cancel": False}))
+                clone = self.dir / f"clone-{name}"
+                git = f"http://x:{self.token}@{self.server.address}/bob/{name}.git"
+                self.git("clone", "-q", git, clone)
+                self.assertEqual((self.as_job("GET", at(name)), self.as_job("POST", f"{at(name)}/issues", {"title": "x"})), (200, 201))
+                happens(name, run)
+                for where in (at(name), at(name).replace("bob", "acme")):
+                    for method, path, body in [("GET", "", None), ("POST", "/issues", {"title": "x"}), ("POST", "/contents/new", {"content": "eA=="}),
+                                               ("POST", "/actions/workflows/ci.yml/dispatches", {"ref": "main"}), ("POST", f"/statuses/{'1' * 40}", {"state": "success"})]:
+                        self.assertEqual(self.as_job(method, where + path, body), 401, f"{method} {path}")
+                self.assertEqual(self.as_job("GET", "user/repos"), 401)
+                self.git("-C", clone, "push", "-q", git, "HEAD:refs/heads/late", ok=False)
+                self.assertEqual(self.rows("SELECT count(*) FROM refs WHERE repository_id = ? AND name LIKE '%late'", repository), [(0,)])
+                # What the machine says of the job still counts, and nothing else does.
+                self.assertEqual(self.machine.call("POST", f"jobs/{job}/beat", {}, self.token), (200, {"cancel": True}))
+                last = {"first": 0, "lines": [[int(time.time() * 1000), 0, "tidied up"]]}
+                self.assertEqual(self.machine.call("POST", f"jobs/{job}/lines", last, self.token), (200, {"next": 1, "cancel": True}))
+                self.assertEqual(self.machine.call("POST", f"jobs/{job}/finish", {"result": "failure", "lines": 1}, self.token)[0], 200)
+                self.assertEqual(self.machine.call("POST", f"jobs/{job}/lines", {**last, "first": 1}, self.token)[0], 409)
+                self.assertEqual(self.rows("SELECT state, result FROM jobs WHERE id = ?", job), [("done", "cancelled")])
 
     def test_what_is_not_there_yet(self):
         for path in (f"runs/{self.add_run(self.repository)[0]}/logs", "artifacts/1", "artifacts/1/zip"):
@@ -871,6 +1068,58 @@ class Life(Case):
                 given = self.take()
                 self.assertEqual(self.rows("SELECT max(depth) FROM runs"), [(depth,)])
         self.assertEqual(json.loads(answer)["code"], "runs-too-deep")
+
+    def test_no_check_of_actions_without_its_run(self):
+        """A protected branch asks for a check of Actions. Only the run can give it, also where the run was never made."""
+        self.workflow(LIFE.replace("[push, pull_request]", "[push, pull_request]").replace("name: CI", "name: Checks").replace("needs: build\n", "needs: [build]\n"))
+        given = self.take()
+        self.ask("bob", "POST", f"{ONE}/branch_protections", {"rule_name": "main", "enable_status_check": True, "status_check_contexts": ["Checks / build (pull_request)", "Checks / *"]}, 201)
+        self.write("change", b"x", "bob", "bob/tool", new_branch="new", message="Change [skip ci]")
+        proposed = self.ask("bob", "POST", f"{ONE}/pulls", {"title": "Change", "head": "new", "base": "main"}, 201)
+        head = proposed["head"]["sha"]
+        names = ["Checks / build (pull_request)", "checks / Build (pull_request)", "Checks / build ( pull_request )", "Checks / other", "Other (push)"]
+        for who in (given["token"], "bob", "ada"):
+            for name in names:
+                status, text, _ = self.raw(who, "POST", f"/api/v1/{ONE}/statuses/{head}", {"state": "success", "context": name})
+                self.assertEqual((status, json.loads(text)["code"]), (403, "check-of-server"), f"{who} {name}")
+            for name in ["Checks\u200b / build (pull_request)", "Checks / build (pull_request)\ufe0f", "Checks\u00a0/ build", "a\u001bb", "a\u202eb"]:
+                self.assertEqual(self.raw(who, "POST", f"/api/v1/{ONE}/statuses/{head}", {"state": "success", "context": name})[0], 422, ascii(name))
+        # Checks of others have their own names.
+        self.ask("bob", "POST", f"{ONE}/statuses/{head}", {"state": "success", "context": "size"}, 201)
+        # As if somebody had reported it before the server kept these names.
+        self.database().execute("INSERT INTO commit_statuses (repository_id, commit_id, context, state, creator_id, created_at) SELECT ?, ?, ?, 'success', id, 1 FROM accounts WHERE name = 'bob'",
+                                (self.repository, head, names[0]))
+        self.assertEqual(self.raw("bob", "POST", f"/api/v1/{ONE}/pulls/{proposed['number']}/merge", {"Do": "merge"})[0], 405)
+        self.assertEqual(self.rows("SELECT count(*) FROM runs WHERE event = 'pull_request'"), [(0,)])
+
+    def test_one_owner_cannot_take_all_places_that_wait(self):
+        """The places for machines that wait: a quarter for one owner, however many machines and organisations."""
+        code = lambda home: self.ask("carol", "POST", f"{home}/actions/runners/registration-token")["token"]
+        homes = ["user"]
+        for n in range(3):
+            self.ask("carol", "POST", "orgs", {"username": f"of-carol-{n}"}, 201)
+            homes.append(f"orgs/of-carol-{n}")
+        machines = []
+        for n in range(20):
+            machines.append(Machine(self, f"m{n}", labels=("other",)))
+            machines[-1].join(code(homes[n % len(homes)]))
+        run, _ = self.add_run(self.repository, labels=["later"])
+        self.ask("bob", "POST", f"{ONE}/actions/runs/{run}/cancel")
+        late = self.runner("late", labels=("later",))
+        with concurrent.futures.ThreadPoolExecutor(21) as pool:
+            all_ = [pool.submit(m.claim, want=204, wait=15) for m in machines]
+            # Those without a place hear it at once. Of at most 32 places one owner has 8, and fewer on a machine with fewer threads.
+            self.until(lambda: sum(not f.done() for f in all_) <= 8, "too many of one owner wait", 14)
+            self.assertTrue(any(not f.done() for f in all_), "nobody waits")
+            # Somebody else has a place: it hears of a job that comes only now, instead of a no.
+            other = pool.submit(late.claim, wait=40)
+            # It may have the job before anybody else can see that it is there.
+            file = self.rows("SELECT path FROM runs WHERE id = (SELECT max(id) FROM runs)")[0][0].rsplit("/", 1)[1]
+            self.ask("bob", "POST", f"{ONE}/actions/workflows/{file}/dispatches", {"ref": "main"}, 204)
+            given = other.result(60)
+            self.assertEqual(self.rows("SELECT max(id) FROM jobs"), [(given["id"],)])
+            for f in all_:
+                f.result(60)
 
     def test_no_job_is_done_twice_whenever_the_server_dies(self):
         """Machines work as the real one does: they write down what they are about to do, and ask again until they have an answer."""

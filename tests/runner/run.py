@@ -316,7 +316,7 @@ class Steps(Case):
         found = [(a["level"], a["path"], a["line"], a["title"], a["message"]) for a in job.end["annotations"]]
         self.assertEqual(found, [("failure", "src/a.c", 12, "Broken", "It broke\nhere"), ("warning", "", None, "", "careful")])
         self.assertIn("[unset] []", job.text())
-        self.assertIn("The command ::set-output:: does nothing", job.text())
+        self.assertIn("The workflow command ::set-output:: is ignored", job.text())
         self.assertIn("##[group]Things", job.text())
 
     def test_shells_and_directories(self):
@@ -662,9 +662,48 @@ class Crashes(Ends):
         self.assertEqual(job.end["lines"], len(job.lines))
         self.assert_clean()
 
+    def test_very_many_short_lines(self):
+        """More than the server takes at once, and more than one look into the spool shows."""
+        job = self.server.add(given([step("yes '' | head -n 60000; seq 1 90000")]))
+        self.assertTrue(self.server.wait(lambda: job.end is not None, 150), self.runner.said())
+        self.assertEqual(job.end["result"], "success")
+        said = [line[2] for line in job.lines]
+        self.assertEqual([word for word in said if word.isdigit()], [str(n) for n in range(1, 90001)])
+        self.assertGreaterEqual(said.count(""), 60000)
+        self.assertEqual(job.end["lines"], len(job.lines))
+        self.assertEqual(self.server.wrong, [])
+
+    def test_a_job_that_prints_without_a_pause_says_that_it_is_there(self):
+        """The server does not count lines as a sign of life."""
+        job = self.running([step("echo now; i=0; while [ $i -lt 1000 ]; do echo $i; i=$((i+1)); sleep 0.1; done")])
+        self.assertTrue(self.server.wait(lambda: job.beats > 0, 90), self.runner.said())
+        self.assertIsNone(job.end)
+        job.cancel = True
+        self.done(job)
+
+    def test_lines_fail_and_signs_of_life_do_not(self):
+        job = self.running([step(self.COUNTING), step("sleep 600")])
+        self.server.trouble("/lines$", "busy", 1_000_000)
+        begun = job.beats
+        self.assertTrue(self.server.wait(lambda: job.beats > begun + 1, 90), self.runner.said())
+        job.cancel = True
+        with self.server.lock:
+            self.server.troubles.clear()
+        self.done(job)
+        self.assertEqual(job.end["result"], "cancelled", job.text())
+
+    def test_cancelled_before_it_began(self):
+        service = {"image": "localhost/test-alpine", "entrypoint": ["sh"], "cmd": ["-c", "echo the service ran; exit 1"]}
+        job = self.server.add(given([step("echo I ran")], body={"services": {"db": service}}))
+        job.cancel = True
+        self.done(job)
+        self.assertNotIn("service", job.text())
+        self.assertEqual(job.end["result"], "cancelled", job.text())
+        self.assertNotIn("\nI ran", job.text())
+
     def test_the_server_lost_lines(self):
         job = self.running([step(self.COUNTING), step("sleep 2; echo to the end")])
-        self.server.wait(lambda: len(job.lines) > 30, 60)
+        self.assertTrue(self.server.wait(lambda: len(job.lines) > 30, 60), self.runner.said())
         with self.server.lock:
             del job.lines[5:]
         self.done(job)

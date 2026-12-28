@@ -114,8 +114,9 @@ priv const GRACE_MS: u64 = 300_000
 
 // What it prints
 
-/// The most annotations of a job.
-priv const MOST_NOTES: u64 = 100
+/// The most annotations of a job and of a step, as many as the server takes.
+priv const MOST_NOTES: u64 = 1000
+priv const MOST_NOTES_OF_STEP: u64 = 50
 /// Every line costs the server a little more than its text.
 priv const LINE_COST: u64 = 32
 
@@ -142,7 +143,7 @@ priv fn Job.write(mut j: Job, lines: Vec<str>) needs { Host } fails { Trouble } 
         let cost = line.len() + LINE_COST
         if cost > j.log_left {
             j.log_left = 0
-            out.push("##[error]The log is full. The step goes on, but what it prints from here on is not kept.")
+            out.push("##[error]The log has reached its largest size. The step continues, but further output is not kept.")
             break
         }
         j.log_left -= cost
@@ -155,10 +156,11 @@ priv fn Job.write(mut j: Job, lines: Vec<str>) needs { Host } fails { Trouble } 
 }
 
 priv fn Job.annotate(mut j: Job, a: Annotation) {
-    if j.notes.len() >= MOST_NOTES { return }
+    let step = j.reports[j.now].number
+    if j.notes.len() >= MOST_NOTES || j.notes.count({ n => n.step == step }) >= MOST_NOTES_OF_STEP { return }
     let level = match a.level { .Notice => "notice", .Warning => "warning", .Failure => "failure" }
     j.notes.push(Note {
-        step: j.reports[j.now].number, level, title: bs.system.shortened(j.masks.hide_text(a.title), 1000), message: bs.system.shortened(j.masks.hide_text(a.message), 4000),
+        step, level, title: bs.system.shortened(j.masks.hide_text(a.title), 1000), message: bs.system.shortened(j.masks.hide_text(a.message), 4000),
         path: bs.system.shortened(j.masks.hide_text(a.path), 1000), line: a.line,
     })
 }
@@ -190,7 +192,7 @@ priv fn Job.hear_lines(mut j: Job, lines: Vec<std.bytes.Bytes>, quiet: bool) nee
             },
             .Debug { text } => if j.is_debug { out.push(one_line(j.masks, "##[debug]$text")) },
             .Mask { value } => j.masks.add(value),
-            .Refused { name } => out.push("##[warning]The command ::$name:: does nothing. ${instead_of(name)}"),
+            .Refused { name } => out.push("##[warning]The workflow command ::$name:: is ignored. ${instead_of(name)}"),
             .Stop { .. } | .Ignored => (),
         }
     }

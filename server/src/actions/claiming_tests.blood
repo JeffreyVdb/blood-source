@@ -130,3 +130,115 @@ test "a context with secrets is never in what the server gives" {
         }
     }
 }
+
+test "a run ends when nobody stands behind it any more" {
+    provide { Props, csqlite.Open("", .{ access: .Memory }) } {
+        provide { Shelf(stock("on: [push, issues, workflow_dispatch]\njobs: {a: {runs-on: linux, steps: [{run: x}]}}\n")), Actions.Live } {
+            let c = furnish()?
+            refresh(c.repository)?
+            let r = add_runner("", 0, "[\"linux\"]")?
+            let less = sql"UPDATE collaborators SET permission = 'read' WHERE account_id = ${c.bob}"
+            let more = sql"UPDATE collaborators SET permission = 'write' WHERE account_id = ${c.bob}"
+            take_event(pushed(c.repository, .Some(c.bob), ONE)?)?
+            drive()?
+            let p = claimed(r, "1")? ?? fail bs.work.Failure.NotFound
+            assert counts(p.job)? && !beat(p.job)?
+            // One that its job started has the same person behind it.
+            let next = Actions.start(who(c.ann)?, c.repository, Start { workflow: "ci.yml", from_job: .Some(p.job) })?
+            let _ = bs.work.run(sql"UPDATE runs SET actor_id = ${bs.access.ACTIONS} WHERE number = $next")?
+            drive()?
+            let _ = bs.work.run(less)?
+            // To be trusted is for merge requests, and is less than what a push takes.
+            let _ = bs.work.run(sql"INSERT INTO action_trust (repository_id, account_id, created_at) VALUES (${c.repository}, ${c.bob}, 1)")?
+            assert is_known_in(c.repository, c.bob)?
+            assert !counts(p.job)? && beat(p.job)?
+            finish(p.job, .Failure, "", [], 0)?
+            // What waits is not begun, and does not wait for ever.
+            assert claimed(r, "2")? is .None
+            drive()?
+            assert bs.work.number(sql"SELECT count(*) FROM runs WHERE state = 'done' AND result = 'cancelled'")? == 2
+            // Whoever runs it again stands behind it from then on.
+            let _ = Actions.again(who(c.ann)?, c.repository, 1, .All)?
+            drive()?
+            let again = claimed(r, "3")? ?? fail bs.work.Failure.NotFound
+            assert counts(again.job)? && again.contexts[0].value.contains("\"triggering_actor\":\"ann\"") && again.contexts[0].value.contains("\"actor\":\"bob\"")
+            // One that was cancelled between two claims gives no secrets a second time, and is over.
+            cancel_run(load_run(again.run)? ?? fail bs.work.Failure.NotFound, "")?
+            assert claimed(r, "3")? is .None
+            assert load_job(again.job)? is .Some(j) && is_over(j)
+
+            // A stranger, and bob who approved it.
+            let _ = bs.work.run(more)?
+            let run = bs.work.write({ tx => provide { sql.InTx(tx) } {
+                add_run(NewRun {
+                    repository: c.repository, path: FILE.clone(), name: "CI", title: "", content: "on: issues\njobs: {a: {runs-on: linux, steps: [{run: x}]}}\n",
+                    workflow_commit: ONE.clone(), event: "issues", commit: ONE.clone(), ref: MAIN.clone(), is_approved: false, actor: .Some(c.eve),
+                })?
+            } })? ?? fail bs.work.Failure.NotFound
+            assert !is_backed(run)?
+            Actions.approve(who(c.bob)?, c.repository, bs.work.number(sql"SELECT number FROM runs WHERE id = $run")?, ONE, false)?
+            assert is_backed(run)?
+            let _ = bs.work.run(less)?
+            assert !is_backed(run)?
+            let _ = bs.work.run(more)?
+            // A stranger who may not even read any more.
+            let _ = bs.work.run(sql"UPDATE repositories SET is_private = 1 WHERE id = ${c.repository}")?
+            assert !is_backed(run)?
+        }
+    }
+}
+
+test "what jobs pass on is limited for the whole run" {
+    let source = "on: push\njobs:\n  a: {runs-on: linux, strategy: {fail-fast: false, matrix: {x: [1, 2, 3, 4, 5]}}, steps: [{run: x}]}\n"
+    provide { Props, csqlite.Open("", .{ access: .Memory }) } {
+        provide { Shelf(stock(source)) } {
+            let c = furnish()?
+            let run = begun(c)?
+            let r = add_runner("", 0, "[\"linux\"]")?
+            for n in 0..5 { let _ = work_off(r, "$n", .Success, "{\"v\":\"${"x".repeat(1_000_000)}\"}")? }
+            assert shown(run)?.contains("a (5) failure: The outputs of this run are more than 4 MiB together.") && shown(run)?.contains("a (4) success")
+            // The machine did not hear the answer, and says it again.
+            let last = bs.work.number(sql"SELECT id FROM jobs WHERE reason <> ''")?
+            finish(last, .Success, "{\"v\":\"${"x".repeat(1_000_000)}\"}", [], bs.work.number(sql"SELECT log_lines FROM jobs WHERE id = $last")?)?
+        }
+    }
+}
+
+test "what is planned at once stays inside the limit for the run" {
+    let long = "y".repeat(20_000)
+    let source = "on: push\njobs:\n"
+    for n in 0..8 { source.push("  j$n: {runs-on: linux, strategy: {matrix: {x: [${std.text.join(["$i" for i in 0..40], ", ")}], y: [$long]}}, steps: [{run: x}]}\n") }
+    provide { Props, csqlite.Open("", .{ access: .Memory }) } {
+        provide { Shelf(stock(source)) } {
+            let c = furnish()?
+            take_event(pushed(c.repository, .Some(c.ann), ONE)?)?
+            let run = bs.work.number(sql"SELECT max(id) FROM runs")?
+            while !(load_run(run)? ?? fail bs.work.Failure.NotFound).is_admitted { let _ = pass(run)? }
+            let (bytes, made, refused) = (0u64, 0u64, 0u64)
+            for m in plan(picture_of(load_run(run)? ?? fail bs.work.Failure.NotFound)?) {
+                match m {
+                    .Expand { entries, .. } => { made += 1; for e in entries { bytes += e.matrix.len() + e.inputs.len() } },
+                    .End { reason, .. } => { refused += 1; assert reason.contains("4 MiB") },
+                    _ => assert false,
+                }
+            }
+            assert bytes <= MOST_PASSED && made == 5 && refused == 3
+        }
+    }
+}
+
+test "nothing that a machine sends can drive a terminal" {
+    provide { Props, csqlite.Open("", .{ access: .Memory }) } {
+        provide { Shelf(stock("on: push\njobs: {a: {runs-on: linux, steps: [{run: x}]}}\n")) } {
+            let c = furnish()?
+            let _ = begun(c)?
+            let p = claimed(add_runner("", 0, "[\"linux\"]")?, "1")? ?? fail bs.work.Failure.NotFound
+            let bad = "a\u{1b}[31m\u{7}\u{7f}\rb"
+            let remark = Annotation { step: 0, level: "error", title: bad.clone(), message: "$bad\n\tc\r\nd", path: "a\u{1b}.c", line: .None }
+            finish(p.job, .Failure, "", [Step { number: 0, name: bad.clone(), state: "done" }], 0, Remarks { reason: bad.clone(), annotations: [remark], summary: bad })?
+            let all = lines_of(sql"SELECT title || message || path AS line FROM annotations UNION ALL SELECT content FROM summaries UNION ALL SELECT name FROM steps")?
+            for i in 0..all.len() { assert all.byte(i) >= ' ' || all.byte(i) == '\n' || all.byte(i) == '\t'; assert all.byte(i) != 127 }
+            assert all.contains("\n\tc\nd") && lines_of(sql"SELECT path AS line FROM annotations")?.replace(", ", "") == ""
+        }
+    }
+}

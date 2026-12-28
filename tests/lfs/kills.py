@@ -10,6 +10,8 @@ kill the server starts again, and then:
 - every row in the database has its file, with the right content,
 - nothing half is left, and the same upload or clean-up works.
 
+The same count shows that the server does the same whether similar files are here or not.
+
 Python's standard library, git and a C compiler.
 """
 
@@ -17,6 +19,7 @@ import collections
 import concurrent.futures
 import contextlib
 import http.client
+import json
 import mmap
 import os
 import shutil
@@ -215,6 +218,98 @@ def files_of_others(k):
     return k.every_step(prepare, lambda data: k.upload("carol", data), again)
 
 
+def attachments(k):
+    """A file at an issue. Its store is the same, but its row is another one, and nobody says its hash before."""
+    w = k.w
+    w.ask("bob", "POST", "repos/bob/tool/issues", {"title": "One"}, 201)
+    confirmed = {}
+
+    def attach(data):
+        try:
+            status, text, _ = w.call("POST", "api/v1/repos/bob/tool/issues/1/assets?name=a", data, "bob", headers={"Content-Type": "application/octet-stream"})
+        except (OSError, http.client.HTTPException):
+            return False
+        if status == 201:
+            confirmed[json.loads(text)["uuid"]] = data
+        return status == 201
+
+    def again(data, ended, name):
+        assert ended or name, "the server refused it without a reason"
+        for uuid, sha256 in w.query("SELECT uuid, sha256 FROM attachments"):
+            assert sha(w.call("GET", f"attachments/{uuid}", None, "bob")[1]) == sha256, "an attachment without its file"
+        for uuid, whole in confirmed.items():
+            assert w.call("GET", f"attachments/{uuid}", None, "bob")[1] == whole, "an attachment is lost"
+        assert w.query("SELECT count(*) FROM attachments a WHERE NOT EXISTS (SELECT 1 FROM attachment_uses u WHERE u.attachment_id = a.id)") == [(0,)]
+        # Not more than one answer that got lost on its way.
+        assert w.query("SELECT count(*) FROM attachments")[0][0] <= len(confirmed) + 1
+        # It counts for its person, also what they did not hear of, and there is a limit to how many one text has.
+        w.server.stop()
+        w.change("DELETE FROM attachments")
+        confirmed.clear()
+        k.start()
+        assert attach(data)
+    return k.every_step(lambda n: os.urandom(40_000), attach, again)
+
+
+def attachments_that_go(k):
+    """The clean-up of attachments: one that a text uses, one whose time is over, and one that somebody deleted a month ago."""
+    w = k.w
+    w.ask("bob", "POST", "repos/bob/tool/issues", {"title": "One"}, 201)
+
+    def prepare(n):
+        headers = {"Content-Type": "application/octet-stream"}
+        w.server.stop()
+        w.change("DELETE FROM attachments")
+        k.start()
+        uuids = []
+        for path in ("api/v1/repos/bob/tool/issues/1/assets", "api/blood-source/v1/repos/bob/tool/attachments", "api/v1/repos/bob/tool/issues/1/assets"):
+            status, text, _ = w.call("POST", f"{path}?name=a", os.urandom(100), "bob", headers=headers)
+            assert status == 201, text
+            uuids.append(json.loads(text)["uuid"])
+        w.server.stop()
+        w.change("UPDATE attachments SET unused_since = 1 WHERE uuid <> ?", uuids[2])
+        w.change("UPDATE attachments SET deleted_at = 1, purge_after = 1 WHERE uuid = ?", uuids[2])
+        w.change("DELETE FROM tasks WHERE kind = 'attachments'")
+        k.start()
+        return uuids
+
+    def again(uuids, ended, name):
+        w.run_task("attachments")
+        assert w.query("SELECT uuid, unused_since FROM attachments") == [(uuids[0], None)], "the wrong ones went"
+        assert w.call("GET", f"attachments/{uuids[0]}", None, "bob")[0] == 200
+    return k.every_step(prepare, lambda uuids: clean_up(k, uuids, "attachments"), again)
+
+
+def same_work(k):
+    """How long an upload takes tells nobody whether files with a similar hash are here: but for making a directory that is
+    missing, the server does the same."""
+    def steps(data):
+        much = 1_000_000
+        k.arm(much)
+        assert k.upload("bob", data)
+        left = struct.unpack("i", k.shared[0:4])[0]
+        k.arm(0)
+        return much - left
+
+    shelf = lambda data: k.w.large(data).parent  # noqa: E731
+    fresh, known = [], []
+    for _ in range(5):
+        first = os.urandom(40)
+        missing = sum(not path.exists() for path in (shelf(first), shelf(first).parent))
+        fresh.append(steps(first) - missing)
+        n = 0
+        while shelf(first) != shelf(b"%d" % n):
+            n += 1
+        above = [shelf(first).parent, shelf(first).parent.parent]
+        before = [path.stat().st_mtime_ns for path in above]
+        known.append(steps(b"%d" % n))
+        # Syncing a directory in which nothing has changed takes no time, so something has to change.
+        assert all(path.stat().st_mtime_ns != old for path, old in zip(above, before)), "a sync with nothing to do"
+    # The time at which a token was last used is written once in a while.
+    assert min(fresh) == min(known), (fresh, known)
+    return 0
+
+
 def unused(k):
     """Two files whose time is over: one that is still in a repository, and one that only the store has."""
     first, second = os.urandom(20_000), os.urandom(20_000)
@@ -230,11 +325,11 @@ def unused(k):
     return first, second
 
 
-def clean_up(k, given):
-    runs = lambda: k.w.query("SELECT runs FROM schedules WHERE kind = 'large-files'")  # noqa: E731
+def clean_up(k, given, kind="large-files"):
+    runs = lambda: k.w.query("SELECT runs FROM schedules WHERE kind = ?", kind)  # noqa: E731
     before = runs()
     with contextlib.suppress(OSError, http.client.HTTPException):
-        k.w.start_task()
+        k.w.start_task(kind)
     until(lambda: k.w.server.process.poll() is not None or runs() != before)
 
 
@@ -252,6 +347,54 @@ def deleting(k):
         left = k.w.query("SELECT unused_since, seen_in, (SELECT begun_at || ' ' || ended_at || ' ' || event_id FROM lfs_looks) FROM lfs_files WHERE sha256 = ?", sha(first))
         assert left == [], left
     return k.every_step(lambda n: unused(k), lambda given: clean_up(k, given), again)
+
+
+def asked_for(k):
+    """Somebody wants the unused files to go at once. Only a pointer in a long text names the second one, so its mark is wrong."""
+    from lfs.world import pointer
+    named = b"named" * 4000
+    k.w.upload("bob/tool", named)
+    k.w.contents("bob/tool", "kept.bin", pointer(k.kept))
+    k.w.contents("bob/tool", "long.txt", b"words\n" * 2000 + pointer(named))
+
+    def prepare(n):
+        gone = os.urandom(20_000)
+        assert k.w.put("bob/tool", gone, "bob")[0] == 200
+        k.w.server.stop()
+        k.w.change("UPDATE lfs_files SET unused_since = ? WHERE sha256 IN (?, ?)", OLD, sha(gone), sha(named))
+        k.w.change("DELETE FROM tasks WHERE kind = 'unused-files'")
+        k.w.change("DELETE FROM lfs_removals")
+        k.start()
+        return gone
+
+    def ask():
+        with contextlib.suppress(OSError, http.client.HTTPException):
+            return k.w.call("DELETE", "api/blood-source/v1/repos/bob/tool/large-files/unused", None, "bob")[0] == 202
+        return False
+
+    def is_over():
+        return k.w.server.process.poll() is not None or not k.w.query("SELECT 1 FROM tasks WHERE kind = 'unused-files' AND state IN ('waiting', 'running')")
+
+    def act(gone):
+        said = ask()
+        until(is_over, 60)
+        return said
+
+    def again(gone, ended, name):
+        assert ended or name, "the server refused it without a reason"
+        there, told = sha(gone) in k.w.has(k.ids["bob"]), k.w.query("SELECT files, bytes FROM lfs_removals WHERE ended_at IS NOT NULL")
+        assert told == ([] if there else [(1, len(gone))]), (there, told)
+        # What was asked for and answered is not forgotten.
+        assert not ended or not there or k.w.query("SELECT 1 FROM tasks WHERE kind = 'unused-files' AND state IN ('waiting', 'running')")
+        if there:
+            # What was cut short goes on after a minute. Here somebody asks again.
+            k.w.server.stop()
+            k.w.change("DELETE FROM tasks WHERE kind = 'unused-files'")
+            k.start()
+            assert act(gone)
+        assert sha(gone) not in k.w.has(k.ids["bob"]) and k.w.large(gone).exists(), "a file went without its month in the store"
+        assert k.w.get("bob/tool", named, "bob")[1] == named, "a file went that something names"
+    return k.every_step(prepare, act, again)
 
 
 def deleting_and_uploading(k):
@@ -309,7 +452,7 @@ def main():
         sys.exit(__doc__)
     top = Path(tempfile.mkdtemp(prefix="bs-kills-")).resolve()
     shim = build_shim(top)
-    jobs = [j for j in (new_files, files_of_others, deleting, deleting_and_uploading, at_any_moment) if not sys.argv[2:] or j.__name__ in sys.argv[2:]]
+    jobs = [j for j in (new_files, files_of_others, same_work, attachments, attachments_that_go, deleting, asked_for, deleting_and_uploading, at_any_moment) if not sys.argv[2:] or j.__name__ in sys.argv[2:]]
 
     def run(job):
         k = Killed(top / job.__name__, shim)
@@ -329,7 +472,7 @@ def main():
             for job, kills, confirmed, seen, seconds in pool.map(run, jobs):
                 print(f"ok      {job.__name__}: {kills} kills, and all {confirmed} uploads that were confirmed are there ({seconds:.1f} s)", flush=True)
                 steps += seen
-                assert kills >= 6, "that is too few steps"
+                assert job is same_work or kills >= (2 if job is attachments_that_go else 6), "that is too few steps"
     finally:
         shutil.rmtree(top, ignore_errors=True)
     for step, count in sorted(steps.items()):

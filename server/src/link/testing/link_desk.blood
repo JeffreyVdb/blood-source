@@ -61,7 +61,7 @@ priv fn run(move doors: Vec<bs.link.Door>, args: Vec<str>, limits: bs.link.Limit
     let entry = bs.link.begin(move doors, args[2], stopper, finish, limits)
     scope {
         let link = fork {
-            provide { KeysIn(args[3]), GitIn(args[4]), Hooks, Echo } { bs.link.serve(entry) }
+            provide { KeysIn(args[3]), GitIn(args[4]), Hooks, Echo, NoWork } { bs.link.serve(entry) }
         }
         std.sys.Stdio.eprintln("ready")
         while (std.sys.Signals.wait(signals, .None) ?? Option<std.sys.Signal>.None) is .None {}
@@ -93,13 +93,14 @@ layer Echo: bs.link.Admin {
     }
 }
 
-/// Refuses pushes that name a ref with "refuse" in it, or that have another secret than "secret".
+/// Has a hint for pushes that name a ref with "hint" in it. Refuses those with "refuse" in it, or that have another secret than "secret".
 layer Hooks: bs.link.Hooks {
-    fn pre_receive(hook: bs.link.Hook, changes: [bs.link.RefChange]) fails { bs.link.NotAllowed } {
+    fn pre_receive(hook: bs.link.Hook, changes: [bs.link.RefChange]) -> Option<str> fails { bs.link.NotAllowed } {
         if hook.secret != "secret" { fail bs.link.NotAllowed { message: "This is not the hook of push ${hook.push}." } }
         for c in changes {
             if c.name.contains("refuse") { fail bs.link.NotAllowed { message: "${c.name} is one of ${changes.len()} and refused." } }
         }
+        if changes.any({ c => c.name.contains("hint") }) { .Some("A hint.\nIn two lines.") } else { .None }
     }
 }
 
@@ -221,4 +222,9 @@ priv fn relay(mut child: std.sys.IoChild, stream: bs.link.Stream) needs { bs.lin
             }
         } else if stream.watch(0) is .Some(lost) { fail lost }
     }
+}
+
+/// There is never work for a worker.
+priv layer NoWork: bs.link.Workers {
+    fn call(asked: bs.link.WorkerCall) -> bs.link.WorkerAnswer { bs.link.WorkerAnswer { leave: true } }
 }

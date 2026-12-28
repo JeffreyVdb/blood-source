@@ -45,24 +45,26 @@ processors() { # [limit]
 }
 
 # Downloads to a file and accepts it only with the expected SHA-256.
+# Several can fetch the same file at once: each writes its own, and moves it into place when it is whole.
 fetch() { # sha256, output, url...
-    local sum=$1 out=$2 url
+    local sum=$1 out=$2 part=$2.part.$$ url
     shift 2
     if [ -f "$out" ] && printf '%s  %s\n' "$sum" "$out" | sha256sum --check --status; then return; fi
     mkdir -p "$(dirname "$out")"
     for url in "$@"; do
         # codeberg.org ends downloads over HTTP/2 early at times.
         if ! curl --http1.1 --fail --silent --show-error --location --proto '=http,https' --retry 3 \
-            --connect-timeout 20 --max-time 600 --output "$out.part" "$url"; then
+            --connect-timeout 20 --max-time 600 --output "$part" "$url"; then
             warn "could not download $url"
+            rm -f "$part"
             continue
         fi
-        if printf '%s  %s\n' "$sum" "$out.part" | sha256sum --check --status; then
-            mv "$out.part" "$out"
+        if printf '%s  %s\n' "$sum" "$part" | sha256sum --check --status; then
+            mv "$part" "$out"
             return
         fi
         warn "$url does not match expected SHA-256 ($sum)"
-        rm -f "$out.part"
+        rm -f "$part"
     done
     die "could not download $(basename "$out") with the expected SHA-256"
 }

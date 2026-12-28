@@ -13,7 +13,7 @@ pub fn strangers(n: Names) -> Vec<str> needs { Host } {
     let out: Vec<str> = []
     if account_of(n) is .Some(_) { out.push("the account ${n.name}") }
     for path in [n.base(), n.unit_file(), n.jobs_file(), n.slice_file()] { if is_there(path) { out.push(path.clone()) } }
-    if (std.sys.Fs.list(n.etc()) ?? []).any({ e => e.name != "setup.json.new" }) { out.push(n.etc()) }
+    for path in n.own_files() { if is_there(path) { out.push(path.clone()) } }
     out
 }
 
@@ -28,10 +28,10 @@ pub fn build(n: Names, mut w: Wanted, exe: str, ca_file: Option<str>) needs { Ho
     make_account(n)?
     let account = account_of(n) ?? fail Trouble { what: "The account ${n.name} was made, but is not in /etc/passwd" }
 
-    say("Subordinate ids for the people inside of containers")
+    say("Subordinate ids for the users inside containers")
     make_range(n)?
 
-    say("A disk of ${size_text(w.disk)} for jobs, in ${n.disk()}")
+    say("A disk of ${size_text(w.disk)} for jobs, in ${n.disk()}, and one of ${size_text(state_size(w))} for logs on their way, in ${n.state_disk()}")
     make_directory(n.base(), 493)?
     make_root(n)?
     for m in n.mounts() {
@@ -197,7 +197,7 @@ pub fn start(n: Names) needs { Host } fails { Trouble } {
 }
 
 priv fn not_safe(f: Found) -> Trouble {
-    Trouble { what: "This machine does not keep jobs away from the rest of it, so it cannot be a runner", details: ["${c.name}: ${c.what}" for c in f.checks if !c.good], next: "docs/RUNNERS.md explains each test." }
+    Trouble { what: "The isolation checks failed, so this machine cannot be a runner", details: ["${c.name}: ${c.what}" for c in f.checks if !c.good], next: "Repair what is named above, then run setup again. docs/RUNNERS.md explains each test." }
 }
 
 /// With the last lines of its log, which are gone from the eyes of whoever typed the command.
@@ -223,13 +223,13 @@ pub fn finish(n: Names, mut w: Wanted) needs { Host } fails { Trouble } {
 
 /// Tests at once, in the running service or by starting it.
 pub fn check_now(n: Names) -> Found needs { Host } fails { Trouble } {
-    if read_mark(n) is .None { fail Trouble { what: "This machine is no runner", next: "Make it one: sudo blood-source runner setup" } }
+    if read_mark(n) is .None { fail Trouble { what: "This machine is no runner", next: "docs/RUNNERS.md says how to make it one." } }
     let pid = (call("", ["systemctl", "show", "--property=MainPID", "--value", n.unit()]) ?? "").trim().clone()
     if pid == "" || pid == "0" || !does(["systemctl", "--quiet", "is-active", n.unit()]) {
         let _ = try start(n)
         return last_found(n) ?? fail no_answer(n)
     }
-    let a = account_of(n) ?? fail Trouble { what: "The account ${n.name} is missing", next: "Repair it: sudo blood-source runner setup" }
+    let a = account_of(n) ?? fail Trouble { what: "The account ${n.name} is missing", next: "Repair it: sudo ${n.program()} runner setup" }
     let _ = try std.sys.Fs.remove(n.found())
     // This process joins the jobs, so that the test has their limits. What it starts inherits that.
     enter(n)?
@@ -259,8 +259,8 @@ pub fn job_count(n: Names) -> u64 needs { std.sys.Fs } {
     if all > 2 { all - 2 } else { 0 }
 }
 
-/// Removes everything with this name. Only call it with a mark, or if [[strangers]] finds nothing.
-pub fn unbuild(n: Names) needs { Host, std.sys.Stdio } fails { Trouble } {
+/// Removes everything with this name, and answers which directories stay because of files that setup did not make. Only call it with a mark, or if [[strangers]] finds nothing.
+pub fn unbuild(n: Names) -> Vec<str> needs { Host, std.sys.Stdio } fails { Trouble } {
     say("Stopping the service and its jobs")
     if is_there(n.unit_file()) { let _ = does(["systemctl", "--quiet", "disable", n.unit()]) }
     let _ = does(["systemctl", "stop", n.unit()], 120_000)
@@ -269,15 +269,14 @@ pub fn unbuild(n: Names) needs { Host, std.sys.Stdio } fails { Trouble } {
     say("Removing its units")
     for file in [n.unit_file(), n.jobs_file(), n.slice_file()] {
         let _ = try std.sys.Fs.remove(file)
-        let _ = try std.sys.Fs.remove("$file.new")
-        if is_there("$file.d") { std.sys.Fs.remove_tree("$file.d") catch { e => fail trouble_of("The changes to the service cannot be removed", e) } }
+        let _ = try std.sys.Fs.remove(staged_for(file))
     }
     for m in n.mounts() {
         if is_there(m.file) { let _ = does(["systemctl", "--quiet", "disable", m.unit.clone()]) }
         if is_mounted(m.directory) { let _ = call("The disk for jobs cannot be unmounted", ["systemctl", "stop", m.unit.clone()], 120_000)? }
         if is_mounted(m.directory) { fail Trouble { what: "${m.directory} is still mounted", next: "Look who uses it: sudo fuser --verbose --mount ${m.directory}" } }
         let _ = try std.sys.Fs.remove(m.file)
-        let _ = try std.sys.Fs.remove("${m.file}.new")
+        let _ = try std.sys.Fs.remove(staged_for(m.file))
         let _ = does(["systemctl", "reset-failed", m.unit.clone()])
     }
     let _ = does(["systemctl", "daemon-reload"])
@@ -296,10 +295,16 @@ pub fn unbuild(n: Names) needs { Host, std.sys.Stdio } fails { Trouble } {
     if text_of("/etc/group").split("\n").any({ l => l.starts_with("${n.name}:") }) { let _ = call("The group ${n.name} cannot be removed", ["groupdel", n.name.clone()])? }
     forget_ranges(n)?
 
-    say("Removing ${n.etc()}")
-    for e in std.sys.Fs.list(n.etc()) ?? [] {
-        if e.name != "setup.json" { std.sys.Fs.remove("${n.etc()}/${e.name}") catch { x => fail trouble_of("Configuration cannot be removed", x) } }
+    say("Removing the configuration in ${n.etc()}")
+    // Setup wrote down before it put a certificate there. Without that note it is somebody else's.
+    let has_ca = if read_mark(n) is .Some(w) { w.has_ca } else { false }
+    for file in n.own_files() {
+        if file == n.ca() && !has_ca { continue }
+        for path in [staged_for(file), file.clone()] { if is_there(path) { std.sys.Fs.remove(path) catch { x => fail trouble_of("Configuration cannot be removed", x) } } }
     }
+    let _ = try std.sys.Fs.remove(staged_for(n.mark()))
     let _ = try std.sys.Fs.remove(n.mark())
-    if is_there(n.etc()) { std.sys.Fs.remove(n.etc()) catch { e => fail trouble_of("${n.etc()} cannot be removed", e) } }
+    // What an administrator put beside ours is theirs. Only an empty directory goes.
+    let _ = try std.sys.Fs.remove(n.etc())
+    [path.clone() for path in [n.etc(), "${n.unit_file()}.d", "${n.jobs_file()}.d", "${n.slice_file()}.d"] if is_there(path)]
 }

@@ -300,6 +300,22 @@ export interface TasksData extends Listed {
   places: TaskPlace[];
   /** Of all tasks, whatever `state` says. */
   counts: Record<TaskState, number>;
+  worker: Worker;
+}
+
+/** The process that does what takes long, such as packing. */
+export interface Worker {
+  /** A service of its own, started by the server, or not there. */
+  whose: 'service' | 'server' | 'none';
+  version: string | null;
+  since: string | null;
+  doing: {
+    kind: string;
+    since: string;
+    /** `null` if it was deleted meanwhile. */
+    repository: { owner: string; name: string } | null;
+  } | null;
+  waiting: number;
 }
 
 export interface ServerData extends OfSite {
@@ -354,6 +370,79 @@ export interface MergingData extends OfRepo {
     default_allow_maintainer_edit: boolean;
     ignore_whitespace_conflicts: boolean;
   };
+}
+
+/** A file of Git LFS that a repository has. */
+export interface LargeFile {
+  sha256: string;
+  size: number;
+  came_by: 'upload' | 'fork' | 'merge';
+  added_at: string;
+  /** Null while something in Git points to it. */
+  unused_since: string | null;
+  /** The first places in the default branch or elsewhere, and how many there are. */
+  paths: string[];
+  places: number;
+}
+
+export interface FileLock {
+  id: number;
+  path: string;
+  owner: string;
+  locked_at: string;
+}
+export interface Locks {
+  locks: FileLock[];
+  /** Asks for the rest as `after`. */
+  next: number | null;
+}
+
+export type FileKind = 'images' | 'design' | 'video' | 'audio' | 'documents' | 'archives';
+
+/** How the default branch says which files go into Git LFS. */
+export interface LargeSetup {
+  branch: string;
+  kinds: { name: FileKind; patterns: string[]; on: boolean; ordinary: number; bytes: number }[];
+  others: string[];
+  left_out: boolean;
+  /** What clones leave out instead, because somebody chose it in `.lfsconfig`. */
+  own_left_out: string | null;
+  may_push: boolean;
+  empty: boolean;
+}
+
+/** `/{owner}/{repo}/settings/large-files`. docs/LARGE-FILES.md says what all this is. */
+export interface LargeFilesData extends OfRepo {
+  section: 'large-files';
+  large_files: {
+    on: boolean;
+    incomplete: boolean;
+    most_in_commit: number | null;
+    count: number;
+    bytes: number;
+    unused: number;
+    unused_bytes: number;
+    /** The last time that somebody asked for the unused ones to go. */
+    removal: {
+      looking: boolean;
+      failed: boolean;
+      ended_at: string | null;
+      count: number;
+      bytes: number;
+    } | null;
+    files: LargeFile[];
+  };
+  locks: Locks;
+  /** What the last look at all versions found. */
+  history: {
+    looking: boolean;
+    failed: boolean;
+    ended_at: string | null;
+    files: number;
+    bytes: number;
+    largest: { id: string; size: number; path: string | null }[];
+  };
+  setup: LargeSetup;
 }
 
 /** What a rule says about a branch, or about all whose names fit a pattern. */

@@ -125,8 +125,8 @@ class Tests(Case):
         shutil.rmtree(self.answers.parent)
         self.answers.parent.write_text("not a directory")
         self.right(forced)
-        # The kill above can have come in the middle of some work.
-        self.assertEqual([p for p in self.w.server.problems() if not p["msg"].startswith("the last server ended during")], [])
+        # The one that was killed may have been counting commits.
+        self.assertEqual([line for line in self.w.server.problems() if not line["msg"].startswith("the last server ended during")], [])
 
     def test_a_stranger_cannot_fill_the_disk(self):
         """Thousands of directories, each with a name so long that the files are large, and old commits."""

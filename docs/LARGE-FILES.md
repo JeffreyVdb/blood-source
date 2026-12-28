@@ -10,33 +10,91 @@ git add .gitattributes picture.png && git commit -m "Add a picture" && git push
 
 In Git there is then a *pointer* instead of the file, a text of about 130 bytes with the file's SHA-256 and size. The file itself goes over HTTP into the store.
 
-The pages for this come later. What is there is the protocol, the store and the addresses of the API below.
-
 ## What each address gives
 
 | Address | What it gives |
 |---|---|
 | `raw/…` on the web and `raw` in the API | The pointer, as it is in Git |
 | `media/…` on the web and `media` in the API | The file. If the repository does not have it, the pointer |
-| `contents/{path}` in the API | The pointer, and `lfs_oid` and `lfs_size` of the file |
-| Archives | The pointers |
+| `contents/{path}` in the API | The pointer, and `lfs_oid` and `lfs_size` of the file, also in the list of a directory |
+| Pages | The file. If the repository does not have it, they say so and show the pointer. A README that is itself in Git LFS is only linked: nobody waits for a large file on the first page of a repository |
+| Archives | The file up to 32 MiB, [see below](#archives) |
 
-That is what Forgejo 17.0.5 and Gitea 28.5.0 returned on 2026-12-27 (only Gitea returned `lfs_oid` and `lfs_size`). An archive with pointers also keeps the hash and the size of an archive the same whether a file is there or not, and one request cannot make the server send gigabytes that nobody expects.
+For `raw`, `media` and the API that is what Forgejo 17.0.5 and Gitea 28.5.0 returned on 2026-12-27 (only Gitea returned `lfs_oid` and `lfs_size`). Their archives had the pointers.
 
 Our own addresses, with `/api/blood-source/v1` in front:
 
 | Request | What it does |
 |---|---|
-| `GET /repos/{owner}/{repo}/large-files?page=&limit=` | Whether the repository takes files, how many it has, their bytes, and the files, the largest first: `{on, incomplete, count, bytes, files: [{sha256, size, came_by, added_at, unused_since}]}`. For whoever may read the repository. `came_by` is `upload`, `fork` or `merge`. `incomplete` is true while the server still looks for [files that came with commits](#the-store), and after it gave up |
-| `PUT /repos/{owner}/{repo}/large-files` with `{"on": false}` | Turns Git LFS off or on. For whoever administers the repository |
+| `GET /repos/{owner}/{repo}/large-files?page=&limit=` | Whether the repository takes files, how many it has, their bytes, and the files, the largest first: `{on, most_in_commit, count, bytes, unused, unused_bytes, removal, files: [{sha256, size, came_by, added_at, unused_since, paths, places}]}`. `came_by` is `upload`, `fork` or `merge`. `paths` are the first three places in the default branch where it is used, of `places`. Only the first 50,000 files and directories of the branch are looked through for them. `removal` is what became of the last [request to remove the unused files](#unused-files): `{looking, failed, ended_at, count, bytes}`, or null |
+| `PUT /repos/{owner}/{repo}/large-files` with `{"on": false}` or `{"most_in_commit": 10000000}` | Turns Git LFS off or on, and sets [the limit for ordinary commits](#large-files-in-ordinary-commits). `0` takes it away |
+| `DELETE /repos/{owner}/{repo}/large-files/unused` | Asks for the unused files to go [without the wait](#unused-files). The answer is 202 with `removal` as above, because the server searches first |
+| `GET /repos/{owner}/{repo}/large-files/locks?after=`, `DELETE …/locks/{id}` | The locks, and taking one away: one's own, or anybody's for whoever administers the repository |
+| `GET /repos/{owner}/{repo}/large-files/history`, `POST` to look again | [The largest files in history](#large-files-in-ordinary-commits), as they were at the last look |
+| `GET /repos/{owner}/{repo}/large-files/setup`, `POST` to set it up | [The ready-made setup](#keeping-large-files-out-of-clones) |
+
+What only reads is for whoever may read the repository. Changing the settings, removing unused files and looking at the history is for whoever administers it, and the setup for whoever may push.
 
 **Off** stops new uploads and new locks. What is there can still be downloaded, or clones of older commits would break. Files that belong to commits of a merge or a fork still come along.
+
+### Archives
+
+`archive/main.zip` and `.tar.gz` have the real files, so that a download is of use without git-lfs. As in a clone, that goes for files that `.gitattributes` gives to git-lfs (`filter=lfs`). These stay pointers:
+
+- a file that the repository does not have,
+- a file over 32 MiB, because Git holds each file whole in memory while it writes an archive,
+- a pointer with more than 1024 bytes, because nothing has counted its file,
+- the largest ones, if all of them together would take more than a quarter of `git.archive_mb` (2 GiB unless it was changed) or are more than 20,000.
+
+The server looks through the whole version for this (one with more than 1,000,000 files and directories has no archive at all), and the filter counts once more what it writes. If a file cannot be read after all while the archive is made, or the filter does not start or fails, the download breaks off. It never ends as if it were whole.
+
+The archive of a commit changes when one of its large files comes later or is lost, and so does its `ETag`. Whoever needs the same bytes each time takes the archive of a commit whose files are all there. `git archive --remote` over SSH always has the pointers.
+
+`git archive` does the work, and the server gives it a filter: `blood-source lfs-filter`, which Git starts once for each archive. It gets the hashes of the files that the repository has, and gives no other. What else comes to it, it hands back unchanged, because Git must not go on without an answer (`filter.lfs.required`).
+
+## Keeping large files out of clones
+
+The settings of a repository, and the page that creates one, can write the setup: which kinds of files go into Git LFS, and whether a clone leaves them out. It is off unless somebody asks for it. It makes one commit, as if whoever asked had pushed it, so all rules for pushes count. On a protected branch it goes to a branch of its own, `large-files`, with a merge request.
+
+- **`.gitattributes`** gets a line for each pattern, as `git lfs track` writes it. What is there stays as it is. If the file is no text, or has more than 256 KB, nothing is changed.
+- **`.lfsconfig`** gets `fetchexclude = *`, if wanted. If somebody has chosen there what to leave out, such as `raw/**`, that stays, and the answer and the settings say so (`kept`, `own_left_out`). A clone then has small pointers in place of the large files, whatever their number. `git lfs pull --include='art/*' --exclude=''` gets those that somebody needs.
+- **Whoever has no git-lfs** sees pointers, small texts, in place of the files, with or without this setting. If they change such a file and commit it, it goes into an ordinary commit.
+- **Files that are in ordinary commits already** stay there. git-lfs shows them as changed in a fresh clone until somebody converts them: `git add --renormalize . && git commit`. The setup says how many there are.
+
+`POST …/large-files/setup` takes `{kinds, patterns, leave_out, propose}`. `kinds` are `images`, `design`, `video`, `audio`, `documents` and `archives`, and `GET` says which patterns each has. `patterns` are one's own, such as `*.blob`, with letters, digits and `. - _ * /`. `propose` makes the merge request. The answer is `{commit, branch, merge_request, kept}`.
+
+## Large files in ordinary commits
+
+A file in an ordinary commit is in every clone, for good, also after it was deleted.
+
+- **A hint.** If a push brings binary files of 1 MB and more in ordinary commits, 5 MB of them together, its output says so and names the command that helps. Pushes of less than 2 MB are not looked into. The whole search may take 3 seconds, and then there is no hint.
+- **A limit.** Whoever administers a repository can set the most bytes that one file in an ordinary commit may have. A push with a larger one is refused before anything is accepted, and the answer has the `git lfs migrate` command that moves it into Git LFS. Every new file counts, whatever is in it and however many there are. If the server cannot look at all of them within a minute, or Git cannot read one of them, the push is refused too, and can be tried again. The API and the pages that change files keep to it too. Files that the repository had before the limit stay. A merge request from a fork can still bring one: only pushes to the repository itself are looked into.
+- **The largest files in history.** The settings show the 50 largest files in all versions, with one path of each. Reading them can take minutes in a large repository, so it happens in the background when somebody asks for it.
+- **Taking them out of history** changes the id of every commit since then, so the server never does it. Everybody who works with the repository has to agree, and to clone again afterwards:
+
+```sh
+git clone --bare <address> tool.git && cd tool.git
+git lfs migrate import --everything --include='*.psd'
+git lfs push --all origin
+git push --force --all && git push --force --tags
+```
+
+Without a limit, the search costs a small push nothing that could be measured: 40 pushes of one small commit each took 128 ms at best with it, with a limit and without either. A push of 40 images of 3 MB took 0.3 s longer than its 9 s. Measured on 2026-12-28, on a busy laptop.
+
+## Small pictures
+
+`?preview=320` on a `media/` address, on the web and in the API, answers with a small copy of a picture: its longest side has at most 160, 320, 640 or 1280 pixels, whichever is the next one up. So a grid of pictures loads quickly, and an agent can look at one without a clone and without much text in its context.
+
+- PNG, JPEG, GIF, WebP and BMP, up to 40 MB and 40 million pixels, a JPEG up to 200 million. Of a GIF it is the first picture. A JPEG comes back as a JPEG that stands upright, a picture with transparent parts as a PNG.
+- A picture that is small already comes as it is. So does a file of up to 3 MB that no small one can be made of, such as an SVG. For a larger one the answer is 404 with the code `no-preview`.
+- **A picture can come from anybody.** So reading it is the work of a process of its own, `blood-source preview`, with at most 512 MB of memory, 10 seconds of processor time, and one to four of them at once. One that ends the process has no preview, and that is remembered.
+- They are kept in `<data>/cache/previews`, up to 256 MB, and the oldest go first. Each repository has its own, so that the time of an answer tells nobody that somebody else has the same picture. They are not in a backup, and can be deleted at any time.
 
 ## The protocol
 
 At `<address of the repository>/info/lfs`, with and without `.git`, as git-lfs finds it: `objects/batch` with the transfer `basic`, `objects/verify`, and `locks`. The [description of git-lfs](https://github.com/git-lfs/git-lfs/tree/main/docs/api) says what these do. Repositories with SHA-1 and with SHA-256 work the same. Files always have SHA-256.
 
-- **Signing in** needs a token with `read:repository` or `write:repository`, as the password with any username, or in `Authorization: Bearer`. Passwords are not accepted. A public repository can be read without a token.
+- **Signing in** needs a token with `read:repository` or `write:repository`, as the password with any username, or in `Authorization: Bearer`. [The token of a job](ACTIONS.md#the-token-of-a-job) works in the same way, for what the job may do with `contents`. Passwords are not accepted. A public repository can be read without a token.
 - **Over SSH** git-lfs asks `git-lfs-authenticate` for a credential and then uses HTTP. The credential is for one repository, for reading or for writing, and for 30 minutes. It works only while the SSH key exists, and its owner's permissions are checked at every request and once more at the end of an upload. It opens nothing else, neither the API nor Git. The server needs `public_url` for this, to name its address.
 - **A proxy** in front of the server has to let bodies of this size through, and should not collect them first. Caddy as in [INSTALL.md](INSTALL.md#https-with-a-proxy) has no limit unless one is set.
 - **`git-lfs-transfer`**, which would send the files through SSH itself, is not there. git-lfs notices and goes on as above.
@@ -47,7 +105,7 @@ At `<address of the repository>/info/lfs`, with and without `.git`, as git-lfs f
 
 ## The store
 
-`<data>/large-files/ab/cd/<sha256>`, each file once, whoever has it. `bs.large` does this and knows nothing of Git LFS, so that attachments and packages can use it later. `bs.lfs` is Git LFS.
+`<data>/large-files/ab/cd/<sha256>`, each file once, whoever has it. `bs.large` does this and knows nothing of Git LFS, so that others can use it: `bs.lfs` is Git LFS, and `bs.attachments` has the [files at issues and comments](ISSUES-AND-MERGE-REQUESTS.md#files-at-issues-and-comments). Packages come later.
 
 **An upload** is written to `large-files/tmp`, hashed on the way, synced, moved into its place, and the directory is synced. Then one transaction writes the row of the file and the reference of the repository, and only then does the client get its 200. A file that is there already is replaced with the same bytes. That heals a damaged one, and takes as long as a new upload. `objects/verify` looks at the disk, not only at the row.
 
@@ -63,7 +121,7 @@ At `<address of the repository>/info/lfs`, with and without `.git`, as git-lfs f
 
 1. The task `large-files` reads all small files of a repository, in every object that Git still has: branches, tags, merge requests, and commits that were replaced and are kept for 30 days. It does so once a day if something was pushed or uploaded, else once a week. A file that none of them names is marked. That can be wrong, and the next look corrects it.
    After 30 days with a mark, the repository loses it, but only after a thorough look, once for all such files: every byte of every file in Git is searched for their hashes, and `git fsck --full` compares every object with its id. A file that is found is in use again. If anything is damaged, if Git gives up, or if somebody pushes meanwhile, all files stay, and the server tries again the next day.
-2. A file that no repository has is marked in the store and deleted 30 days later. The transaction that deletes the row checks again that no repository uses the file, and after it nobody can refer to the file any more. While a backup runs, nothing is deleted.
+2. A file that no repository and no attachment has is marked in the store and deleted 30 days later. The transaction that deletes the row checks again that nothing uses the file, and after it nobody can refer to the file any more. While a backup runs, nothing is deleted.
 
 An upload, a batch request from git-lfs before a push, or a new commit with the pointer saves a file at any time.
 
@@ -72,6 +130,10 @@ An upload, a batch request from git-lfs before a push, or a new commit with the 
 - It need not be a pointer that Blood Source understands. In a file of at most 4 KiB, `sha256:` and the hash are enough to prevent a mark: a pointer from before Git LFS had its name, one with extensions, or one in the middle of a conflict. Before a file goes, its hash alone is enough, anywhere in a file of any size.
 - A look that may have missed something marks nothing and deletes nothing: if an object cannot be read, if the refs in Git are not those in the database, if something was pushed meanwhile, or if a push is open, also one that a crash cut short. If it would mark something, it also follows all branches, tags and merge requests, and marks nothing if an object is missing there. What is damaged or missing is an error, and the log says which repository it is.
 - A deleted repository keeps its files until it is deleted for good.
+
+### Unused files
+
+The settings show how many files nothing in Git points to, and whoever administers the repository can have them go without the first 30 days. Nothing is deleted at that moment, because the mark comes from the daily look, which does not read files over 4 KiB. The task `unused-files` does the thorough look first, as described above, and its end deletes what had a mark when somebody asked and what nothing names. If somebody pushes meanwhile, it begins again, up to five times. The settings show that it is searching, and then what went. It can have to [wait for another search](BACKGROUND-WORK.md#lanes), but not for packing. The store keeps the files for its own 30 days all the same, and uploading one again brings it back.
 
 ## Limits
 
@@ -90,7 +152,11 @@ An upload, a batch request from git-lfs before a push, or a new commit with the 
 - **Uploads have places of their own**, apart from pages, from Git and from downloads. They wait and give way [as everything slow does](ARCHITECTURE.md#slow-clients): one address has at most three quarters, and those who send almost nothing lose their place when somebody else needs it.
 - **Eight for one person** is what git-lfs opens. With fewer, a push with large files would fail, because git-lfs gives up on a file after eight refusals.
 - **The sum of an owner** counts each file once, no matter how many of their repositories have it, including forks and deleted repositories that can still be restored. So a file that counts already can be uploaded again when nothing else fits, for example to heal it. That holds for those who may read a repository that has it. For anybody else it is as if it were new, so that the answer tells nothing. What others bring with merge requests does not count, also not while somebody uploads it again. A fork is never refused for this.
-- The size is known before the first byte: it is in the address. So nobody can send more than was announced, and the room for all uploads that are going on is set aside.
+- The size is known before the first byte: it is in the address. So nobody can send more than was announced.
+- **Only what arrives takes room.** An upload begins if the disk has room for all of it next to the free space above, and that is checked again before every piece that is written. What somebody announced and has not sent yet counts for their own next uploads, never for those of others, neither on the disk nor for the limit of an owner. If two people upload to one owner and only one of the files fits, the one that is done first stays, and the other gets 507 at the end.
+- **An upload that hardly moves ends by itself**, also when nobody waits for its place: when the server has waited 30 seconds for a client and less than 16 KiB came meanwhile, it answers 408 and removes what had arrived. Then the 30 seconds begin again. So a line needs about 550 bytes a second. There is no limit for the whole upload: one that keeps to just that speed can go on for days. It holds no more of the disk than what it has sent, and one of the eight places of that person.
+- **The free space that uploads leave is for everything else:** the database, directories, and what the file system itself writes down about files. Those are not counted when an upload looks for room. A file counts with whole blocks of the disk.
+- **Btrfs tells late what is free.** It counts new files only when it has written everything down, every 30 seconds by default. Until then an upload does not see what has just arrived, so on a disk that is nearly full, uploads can take some of the space that they should leave: at most what arrives in that time. Nothing is lost: if the disk is really full, the upload gets 507.
 
 ## Backup, and finding damage
 
@@ -98,7 +164,7 @@ An upload, a batch request from git-lfs before a push, or a new commit with the 
 
 `doctor` finds files that are missing, have the wrong size or belong to nobody. With `--full` it reads all of them and compares the hashes. A missing or damaged file heals when anybody who has it uploads it again: `git lfs push --all origin`.
 
-Large files are in backups since their format 4. Older ones can still be restored.
+Backups include large files since backup format 4. Older ones can still be restored.
 
 ## Measured
 On 2026-12-28, with the release build, git-lfs 3.8.1 and Git 2.56, client and server on the machine that [PERFORMANCE.md](PERFORMANCE.md) describes, so without a network between them:
@@ -111,7 +177,10 @@ On 2026-12-28, with the release build, git-lfs 3.8.1 and Git 2.56, client and se
 | Clone it | 1.8 s | 37 MiB |
 | Ask for 1,000 files in one batch | 10 ms or less | 39 MiB |
 | Push 200 images of 1 MB | 2.5 s | 52 MiB |
+| An archive with 100 files of 1 MB, development build | 1.3 s as `.zip`, 1.2 s as `.tar.gz` | 8 MiB for Git, 13 MiB for the filter |
 | The thorough look before a file goes, in the repository of Rust: 3.7 million objects, 1.2 GB | 209 s, while other programs kept half of the cores busy | 32 MiB, without Git's own |
+
+Making a small picture of a PNG, with the development build: 0.04 s and 21 MiB for 1600 × 1200, 0.33 s and 59 MiB for 4000 × 3000, 1.2 s and 166 MiB for 7000 × 5700. After that it comes from the cache.
 
 A repository with 40 images of 1 MB in 5 versions, over HTTP: a clone downloads 40 MB into `.git`, and with a committed `.lfsconfig` that has `fetchexclude = *` it is 0.2 MB. `git lfs pull --include 7.png --exclude ""` then gets one image.
 

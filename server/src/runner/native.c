@@ -182,6 +182,15 @@ int32_t bs_runner_lock(int32_t fd, int32_t shared) {
     return done == 0 ? 1 : errno == EWOULDBLOCK ? 0 : -errno;
 }
 
+/* Whether the open file is the one at `path`: 1 or 0. `path` ends with a 0. */
+int32_t bs_runner_is_at(int32_t fd, const uint8_t *path, size_t size) {
+    struct stat ours, there;
+    if (size == 0 || path[size - 1] != 0) return -EINVAL;
+    if (fstat(fd, &ours) != 0) return -errno;
+    if (lstat((const char *)path, &there) != 0) return errno == ENOENT || errno == ENOTDIR ? 0 : -errno;
+    return ours.st_dev == there.st_dev && ours.st_ino == there.st_ino;
+}
+
 int64_t bs_runner_read(int32_t fd, uint8_t *into, size_t room) {
     ssize_t n = read(fd, into, room);
     return n < 0 ? -errno : n;

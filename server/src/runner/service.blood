@@ -97,8 +97,15 @@ priv fn numbers_in(path: str) -> Vec<u64> needs { Host } fails { Trouble } {
 priv fn drop_unbegun(home: Home, podman: Podman, id: u64) needs { Host } fails { Trouble } {
     let place = home.job(id)
     if std.sys.Fs.exists("$place/job.json") ?? true { return }
-    if is_locked("$place/lock") { return }
-    throw_away(home, podman, id)?
+    if !(std.sys.Fs.exists(place) ?? true) { return }
+    // Held until the directory has another name. A process that comes late then finds the lock taken, or no directory.
+    let held = take_lock("$place/lock")? ?? return
+    let out: Result<(), Trouble> = try {
+        // It can have begun, and ended, before the lock was ours.
+        if !(std.sys.Fs.exists("$place/job.json") ?? true) { throw_away(home, podman, id)? }
+    }
+    Held.release(move held)
+    if out is .Err(e) { fail e }
 }
 
 // Asking
@@ -156,7 +163,7 @@ priv fn ask_once(
         },
         .Away { why, wait_ms } => {
             if wait_ms > 0 { return .Some(wait_ms) }
-            fail Trouble { what: "The server is away: $why" }
+            fail Trouble { what: "Cannot reach the server: $why" }
         },
     }
 }
@@ -214,7 +221,13 @@ priv fn pass_on(config: str, c: Config, home: Home, podman: Podman, claim: str, 
         pause(100)
     }
     make_dir(place, PRIVATE_DIRECTORY)?
-    let pid = start_apart(own_words("job", place, config), podman.env, order_of(claim, given))?
+    let pid = start_apart(own_words("job", place, config), podman.env, order_of(claim, given)) catch {
+        e => {
+            // Without a process it would only take the place of others. The claim is still there.
+            let _ = try drop_unbegun(home, podman, id)
+            fail e
+        },
+    }
     std.Log.log(.Info, "runner", "A job begins", [.Uint("job", id)])
     children.with_mutex({ mut all => all.push(Child { pid, job: id }) })
     // The number is used up when the process has written down that it begins. Asking again earlier would get the same job.
@@ -237,12 +250,19 @@ priv fn is_child(children: std.sync.Shared<std.sync.Mutex<Vec<Child>>>, id: u64)
 
 priv struct Tries { job: u64, count: u64, next_ms: u64 }
 
+/// A directory of a job that has not begun, and since when.
+priv struct Idle { job: u64, since_ms: u64 }
+
+/// How long one may be there without a process before it goes. Whoever passes a job on needs much less.
+priv const IDLE_MS: u64 = 10_000
+
 /// Watches jobs until a signal comes. One without a process was cut short, and gets one that ends it.
 priv fn look_after(
     c: Config, config: str, home: Home, podman: Podman, desk: Desk, children: std.sync.Shared<std.sync.Mutex<Vec<Child>>>, signals: std.sys.SignalWatcher,
     group: str,
 ) needs { Host, bs.runner.setup.Sys, copenssl.Sys, std.Log, std.sys.Signals } fails { Trouble } {
     let tries: Vec<Tries> = []
+    let idle: Vec<Idle> = []
     let tidy_at: u64 = 0
     let known = if group == "" { [] } else { bs.runner.setup.server_places(c.server) }
     let look_up_at = now_ms() + LOOK_UP_MS
@@ -257,10 +277,23 @@ priv fn look_after(
         }
         let jobs = numbers_in(home.jobs())?
         desk.busy.store(jobs.len(), .SeqCst)
+        if desk.passing.load(.SeqCst) == 1 { idle = [] }
+        idle.retain({ i: Idle => jobs.contains(i.job) })
         for id in jobs {
-            if is_child(children, id) || is_locked("${home.job(id)}/lock") { continue }
-            // One that is being passed on at this moment has nothing yet that tells.
-            if !(std.sys.Fs.exists("${home.job(id)}/job.json") ?? false) { continue }
+            if is_child(children, id) || is_locked("${home.job(id)}/lock") {
+                idle.retain({ i: Idle => i.job != id })
+                continue
+            }
+            if !(std.sys.Fs.exists("${home.job(id)}/job.json") ?? true) {
+                // One that is being passed on at this moment has nothing yet that tells. Its process can also have died before it wrote anything:
+                // then it would take a place for ever.
+                if desk.passing.load(.SeqCst) == 1 { continue }
+                if [i.since_ms for i in idle if i.job == id && now_ms() - i.since_ms > IDLE_MS].len() > 0 {
+                    std.Log.log(.Warn, "runner", "A job did not begin, and is asked for again", [.Uint("job", id)])
+                    let _ = try drop_unbegun(home, podman, id)
+                } else if !idle.any({ i => i.job == id }) { idle.push(Idle { job: id, since_ms: now_ms() }) }
+                continue
+            }
             let now = now_ms()
             let place = tries.len()
             for i in 0..tries.len() { if tries[i].job == id { place = i } }

@@ -10,6 +10,11 @@ pub struct Place {
     pub images: str
     /// The folder of the page as Git names it, such as `docs/guide`. Empty at the top.
     pub folder: str
+    /// Addresses of files that belong to the text and not to the repository, such as `/attachments/`. With a UUID behind it, one
+    /// stays as it is. Without this there are none.
+    pub attached: str = ""
+    /// The address of this server without a slash at its end. Behind it, [[attached]] means the same.
+    pub site: str = ""
 }
 
 @derive(Copy, Eq, Show)
@@ -39,6 +44,7 @@ priv fn resolve(place: Place, dest: [u8], image: bool, mut out: std.bytes.Bytes)
     while to > from && s[to - 1] <= ' ' { to -= 1 }
     let d = s[from..to]
     if d.len == 0 { return .Nowhere }
+    if put_attached(place, d, mut out) { return .Inside }
     // slice: the length is asked for in the same line.
     if d.len >= 2 && d[0] == '/' && d[1] == '/' { return to_host("https", d[2..d.len], mut out) }
     if scheme_end(d) is .Some(colon) {
@@ -73,6 +79,24 @@ priv fn resolve(place: Place, dest: [u8], image: bool, mut out: std.bytes.Bytes)
     put_address(d[mark..hash], false, mut out)
     if hash < d.len { put_fragment(d[hash + 1..d.len], names_markdown(path), mut out) }
     .Inside
+}
+
+/// The bytes of a UUID as text.
+priv const UUID: u64 = 36
+
+/// Writes the address of a file that belongs to the text, if `d` is one.
+priv fn put_attached(place: Place, d: [u8], mut out: std.bytes.Bytes) -> bool {
+    if place.attached == "" { return false }
+    let site = std.bytes.of_str(place.site)
+    let before = std.bytes.of_str(place.attached)
+    // slice: it begins with the site.
+    let path = if site.len() > 0 && std.bytes.starts_with(d, site) { d[site.len()..d.len] } else { d }
+    if path.len != before.len() + UUID || !std.bytes.starts_with(path, before) { return false }
+    // slice: it is longer, see above.
+    let name = path[before.len()..path.len]
+    for c in name { if !std.text.is_ascii_hexdigit(c) && c != '-' { return false } }
+    out.push_bytes(path)
+    true
 }
 
 priv fn to_host(scheme: str, rest: [u8], mut out: std.bytes.Bytes) -> Reach {

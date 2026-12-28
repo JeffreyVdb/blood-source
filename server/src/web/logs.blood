@@ -43,11 +43,11 @@ priv struct Stored { next: i64, cancel: bool }
 priv fn append(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal } {
     let (secret, id) = (bs.web.runner.bearer(call)?, bs.web.number(call, "id")?)
     if !bs.web.from_work(try bs.runs.Desk.is_token_of(secret, id))? { fail bs.web.refuse(401, .BadCredentials) }
-    let job = bs.web.from_work(try bs.runs.Desk.holder(secret))? ?? fail bs.web.refuse(409, .JobDone)
+    let job = bs.web.from_work(try bs.runs.Desk.told_by(secret))? ?? fail bs.web.refuse(409, .JobDone)
     let sent = bs.web.read_large_json<Batch>(mut call, MOST_SENT)?
-    let next = from_logs(try bs.logs.Logs.append(job.id, sent.first, read_batch(sent.lines)?))?
+    let next = from_logs(try bs.logs.Logs.append(job, sent.first, read_batch(sent.lines)?))?
     if !sent.lines.is_empty() { bs.store.Bell.ring(bs.store.NEW_LINES) }
-    bs.web.reply_json(mut call, 200, Stored { next, cancel: bs.web.from_work(try bs.logs.Records.is_cancelled(job.id))? })?
+    bs.web.reply_json(mut call, 200, Stored { next, cancel: bs.web.from_work(try bs.logs.Records.is_cancelled(job))? })?
 }
 
 priv fn read_batch(sent: Vec<Vec<std.json.Value>>) -> Vec<bs.logs.Line> fails { bs.web.Refusal } {
@@ -130,7 +130,7 @@ priv fn download(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.E
         for n in piece.lines {
             if w.end is .Some(end) && n.number >= end { break }
             // Between lines of one step others can be missing.
-            if w.step is .None && n.number > expected && !is_json { out.push_str("[lines $expected to ${n.number - 1} are damaged]\n") }
+            if w.step is .None && n.number > expected && !is_json { out.push_str(if n.number == expected + 1 { "[line $expected is damaged]\n" } else { "[lines $expected to ${n.number - 1} are damaged]\n" }) }
             expected = n.number + 1
             let text = bs.logs.plain(n.line.text)
             if find != "" && !(if folds { std.text.ascii_lower_str(text) } else { text.clone() }).contains(find) { continue }

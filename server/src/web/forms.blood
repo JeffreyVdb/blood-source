@@ -1,0 +1,167 @@
+/// The file in a form as browsers and `curl -F` send it: `multipart/form-data`, RFC 7578. It is read in pieces, because it can be large.
+namespace bs.web
+
+@derive(Copy, Eq, Show)
+priv enum FormAt { Before, Mark, Head, File, Other, End }
+
+/// What was read of a form. Feed it with [[FormFile.take]] and end it with [[FormFile.is_whole]].
+pub struct FormFile {
+    /// What comes between two parts. Empty if the body is the file itself.
+    priv mark: Vec<u8>,
+    priv field: str,
+    priv held: Vec<u8> = [],
+    priv at: FormAt = .Before,
+    /// The name of the file, once its part began.
+    pub name: Option<str> = .None,
+}
+
+@derive(Copy, Eq, Show)
+pub struct BadForm {}
+
+/// The longest head of one part.
+priv const MOST_HEAD: u64 = 8192
+
+/// For a body of the type `content_type`. The file is in the field `field`. A body of any other type than a form is the file itself.
+pub fn FormFile.new(content_type: str, field: str) -> FormFile fails { BadForm } {
+    let parts = content_type.split(";")
+    if std.text.ascii_lower_str(parts[0].trim()) != "multipart/form-data" { return FormFile { mark: [], field: field.clone(), at: .File, name: .Some("") } }
+    let boundary = parameter(content_type, "boundary") ?? fail BadForm {}
+    if boundary == "" || boundary.len() > 70 { fail BadForm {} }
+    // As if the first line had one before it, too.
+    let mark: Vec<u8> = []
+    mark.push_bytes(std.bytes.of_str("\r\n--$boundary"))
+    FormFile { mark, field: field.clone(), held: b"\r\n".to_vec() }
+}
+
+/// The value of a parameter such as `filename="a.png"`. Quotes in it are written `\"` or `%22`.
+priv fn parameter(header: str, name: str) -> Option<str> {
+    let b = std.bytes.of_str(header)
+    let i: u64 = 0
+    while i < b.len() {
+        // To the next parameter. A `;` between quotes was passed below.
+        while i < b.len() && b[i] != ';' { i += 1 }
+        i += 1
+        while i < b.len() && (b[i] == ' ' || b[i] == '\t') { i += 1 }
+        let from = i
+        while i < b.len() && b[i] != '=' && b[i] != ';' { i += 1 }
+        if i >= b.len() || b[i] == ';' { continue }
+        // slice: bytes, and both ends were passed.
+        let key = std.text.ascii_lower_str(std.text.from_utf8_lossy(b[from..i]).trim())
+        i += 1
+        let value: Vec<u8> = []
+        if i < b.len() && b[i] == '"' {
+            i += 1
+            while i < b.len() && b[i] != '"' {
+                if b[i] == '\\' && i + 1 < b.len() && (b[i + 1] == '"' || b[i + 1] == '\\') { i += 1 }
+                value.push(b[i])
+                i += 1
+            }
+        } else { while i < b.len() && b[i] != ';' { value.push(b[i]); i += 1 } }
+        if key == name { return .Some(std.text.from_utf8_lossy(value).trim().clone()) }
+    }
+    .None
+}
+
+/// Reads the next bytes of the body, and adds those of the file to `out`.
+pub fn FormFile.take(mut f: FormFile, bytes: [u8], mut out: std.bytes.Bytes) fails { BadForm } {
+    if f.mark.is_empty() {
+        out.push_bytes(bytes)
+        return
+    }
+    f.held.push_bytes(bytes)
+    let field = f.field.clone()
+    let from: u64 = 0
+    loop {
+        let left = f.held.len() - from
+        match f.at {
+            .Before | .File | .Other => {
+                let found = find(f.held, from, f.mark)
+                // The end of what is here can be the beginning of a mark.
+                let end = found ?? (f.held.len() - std.num.min(left, f.mark.len() - 1))
+                // slice: bytes, and `end` is never before `from`.
+                if f.at is .File { out.push_bytes(f.held[from..end]) }
+                from = end
+                if found is .None { break }
+                from += f.mark.len()
+                f.at = .Mark
+            },
+            .Mark => {
+                if left < 2 { break }
+                if f.held[from] == '-' && f.held[from + 1] == '-' { f.at = .End } else if f.held[from] == '\r' && f.held[from + 1] == '\n' { f.at = .Head } else { fail BadForm {} }
+                from += 2
+            },
+            .Head => {
+                let end = find(f.held, from, b"\r\n\r\n") ?? {
+                    if left > MOST_HEAD { fail BadForm {} }
+                    break
+                }
+                if end - from > MOST_HEAD { fail BadForm {} }
+                f.at = .Other
+                // slice: bytes, and the end was found behind `from`.
+                for line in std.text.from_utf8_lossy(f.held[from..end]).split("\r\n") {
+                    let colon = std.bytes.find_byte(line, 0, line.len(), ':')
+                    if colon >= line.len() || std.text.ascii_lower_str(line[0..colon].trim()) != "content-disposition" { continue }
+                    if f.name is .None && parameter(line, "name") == .Some(field.clone()) {
+                        f.name = .Some((parameter(line, "filename") ?? "").replace("%22", "\""))
+                        f.at = .File
+                    }
+                }
+                from = end + 4
+            },
+            .End => { from = f.held.len(); break },
+        }
+    }
+    // slice: bytes, and `from` is never behind the end.
+    f.held = f.held[from..f.held.len()].to_vec()
+}
+
+/// Whether the form came to its end and had the file in it.
+pub fn FormFile.is_whole(f: FormFile) -> bool { f.name is .Some(_) && (f.mark.is_empty() || f.at is .End) }
+
+/// Where `mark` is in `b`, from `from` on.
+priv fn find(b: [u8], from: u64, mark: [u8]) -> Option<u64> {
+    let i = from
+    while i + mark.len() <= b.len() {
+        i = std.bytes.find_byte(b, i, b.len(), mark[0])
+        if i + mark.len() > b.len() { return .None }
+        // slice: bytes, and there are as many.
+        if b[i..i + mark.len()] == mark { return .Some(i) }
+        i += 1
+    }
+    .None
+}
+
+/// The name and the content of the file in `body`, which arrives in pieces of `piece` bytes.
+priv fn read_form(content_type: str, body: str, piece: u64) -> Option<(str, str)> {
+    let .Ok(f) = try FormFile.new(content_type, "attachment") else { return .None }
+    let out = std.bytes.Bytes.new()
+    let b = std.bytes.of_str(body)
+    let i: u64 = 0
+    while i < b.len() {
+        // slice: bytes, and not more than there are.
+        if (try f.take(b[i..std.num.min(i + piece, b.len())], mut out)).is_err() { return .None }
+        i += piece
+    }
+    if !f.is_whole() { return .None }
+    .Some((f.name ?? "", std.text.from_utf8_lossy(out)))
+}
+
+test "a file in a form, however it is cut" {
+    let kind = "multipart/form-data; boundary=\"x-y\""
+    let head = "--x-y\r\nContent-Disposition: form-data; name=\"title\"\r\n\r\nattachment\r\n--x-y\r\ncontent-disposition: form-data; name=\"attachment\"; filename=\"a; \\\"b\\\".txt\"\r\nContent-Type: text/plain\r\n\r\n"
+    let file = "one\r\n--x-\r\n\r\n--x-z\r\n"
+    let whole = "$head$file\r\n--x-y\r\nContent-Disposition: form-data; name=\"attachment\"; filename=\"second\"\r\n\r\nno\r\n--x-y--\r\nbehind"
+    for piece in [1u64, 2, 3, 7, 50, 10_000] { assert read_form(kind, whole, piece) == .Some(("a; \"b\".txt", file.clone())) }
+    assert read_form("text/plain", "as it is", 3) == .Some(("", "as it is"))
+    assert read_form(kind, "--x-y\r\nContent-Disposition: form-data; name=attachment; filename=b\r\n\r\n\r\n--x-y--", 5) == .Some(("b", ""))
+}
+
+test "a form that is cut or no form" {
+    let kind = "multipart/form-data; boundary=q"
+    let good = "--q\r\nContent-Disposition: form-data; name=\"attachment\"; filename=\"a\"\r\n\r\nx\r\n--q--"
+    assert read_form(kind, good, 9) is .Some(_)
+    for n in [1u64, 5, 20] { assert read_form(kind, good[0..good.len() - n], 9) is .None }
+    let bad: Vec<str> = ["", "x", "--q--", "--qq\r\n", "--q\r\n${"a".repeat(9000)}", "--q\r\nContent-Disposition: form-data; name=\"other\"\r\n\r\nx\r\n--q--"]
+    for b in bad { assert read_form(kind, b, 9) is .None }
+    for k in ["multipart/form-data", "multipart/form-data; boundary=", "multipart/form-data; boundary=${"b".repeat(71)}"] { assert read_form(k, good, 9) is .None }
+}

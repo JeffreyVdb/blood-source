@@ -9,7 +9,8 @@ priv fn list_visible(who: bs.access.Subject, f: Filter) -> Listing needs { sql.D
     }
     let limit = std.num.clamp(f.limit, 1, MOST_ON_PAGE)
     let skip = (std.num.clamp(f.page, 1, 1_000_000_000) - 1) * limit
-    let rows = sql"${select(who)} WHERE $shown ORDER BY ${order(who, f)} LIMIT $limit OFFSET $skip".query_as<Row>() catch {
+    let known = select(who) catch { e => fail Failure.Database(e) }
+    let rows = sql"$known WHERE $shown ORDER BY ${order(who, f)} LIMIT $limit OFFSET $skip".query_as<Row>() catch {
         e => fail Failure.Database(e),
     }
     let items: Vec<Repository> = []

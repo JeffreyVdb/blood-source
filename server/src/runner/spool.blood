@@ -63,6 +63,8 @@ pub fn Spool.close(move s: Spool) needs { Host } {
 
 /// The most that goes to the server at once.
 pub const MOST_BATCH: u64 = 262_144
+/// The server takes twice as many.
+priv const MOST_IN_BATCH: u64 = 5000
 
 /// Lines for the server: each as JSON, and the number of the first.
 @derive(Eq, Show)
@@ -109,28 +111,34 @@ pub fn Unsent.batch(mut u: Unsent) -> (Batch, u64) needs { Host } fails { Troubl
         let count = std.num.min<u64>(all[0] - u.next, 2000)
         return (Batch { first: u.next, lines: [GONE.clone() for _ in 0..count] }, 0)
     }
-    let first = if u.at == 0 { piece } else { u.next }
-    let read = std.bytes.Bytes.new()
-    try {
-        let fd = std.sys.Fs.open("${u.directory}/${piece_name(piece)}", .Read)?
-        defer std.sys.Fs.close_quiet(move fd)
-        // What the server is told of is on this disk first.
-        std.sys.Fs.sync(fd, .Stable)?
-        std.sys.Fs.read_at(fd, u.at, MOST_BATCH + 8 * MOST_LINE, mut read)?
-    } catch { std.sys.IoError { path, kind } => fail trouble_of("The lines of the job cannot be read", std.sys.IoError { path, kind }) }
+    // Where to read, and the number of the line there. Without a place, it is the beginning of the piece, and the server can have more of that than
+    // one look takes in.
+    let (from, number): (u64, u64) = if u.at == 0 { (0, piece) } else { (u.at, u.next) }
     let lines: Vec<str> = []
-    let (at, number, size): (u64, u64, u64) = (0, first, 0)
-    while at < read.len() {
-        let end = std.bytes.find_byte(read, at, read.len(), '\n')
-        // Half a line: it is being written, or a power cut took the rest. Then nobody writes on in this piece.
-        if end == read.len() { break }
-        if number >= u.next {
-            if size > 0 && size + (end - at) > MOST_BATCH { break }
-            size += end - at
-            lines.push(std.text.from_utf8_lossy(read.view_range(at, end)))
+    while lines.is_empty() {
+        let read = std.bytes.Bytes.new()
+        try {
+            let fd = std.sys.Fs.open("${u.directory}/${piece_name(piece)}", .Read)?
+            defer std.sys.Fs.close_quiet(move fd)
+            // What the server is told of is on this disk first.
+            std.sys.Fs.sync(fd, .Stable)?
+            std.sys.Fs.read_at(fd, from, MOST_BATCH + 8 * MOST_LINE, mut read)?
+        } catch { std.sys.IoError { path, kind } => fail trouble_of("The lines of the job cannot be read", std.sys.IoError { path, kind }) }
+        let (at, size): (u64, u64) = (0, 0)
+        while at < read.len() {
+            let end = std.bytes.find_byte(read, at, read.len(), '\n')
+            // Half a line: it is being written, or a power cut took the rest. Then nobody writes on in this piece.
+            if end == read.len() { break }
+            if number >= u.next {
+                if lines.len() >= MOST_IN_BATCH || (size > 0 && size + (end - at) > MOST_BATCH) { break }
+                size += end - at
+                lines.push(std.text.from_utf8_lossy(read.view_range(at, end)))
+            }
+            number += 1
+            at = end + 1
         }
-        number += 1
-        at = end + 1
+        if at == 0 { break }
+        from += at
     }
     if lines.is_empty() {
         // The next piece, if this one is complete.
@@ -143,7 +151,7 @@ pub fn Unsent.batch(mut u: Unsent) -> (Batch, u64) needs { Host } fails { Troubl
         }
         return nothing
     }
-    (Batch { first: u.next, lines }, u.at + at)
+    (Batch { first: u.next, lines }, from)
 }
 
 /// The server has all lines before `next`. `at` is what [[Unsent.batch]] said, if `next` is the end of that batch.

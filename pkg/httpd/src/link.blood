@@ -156,6 +156,9 @@ priv struct Script {
     /// The clock of the test: waiting moves it.
     priv now_ns: u64 = 1_000_000_000,
     priv stopping: bool = false,
+    /// How long after one read there is something for the next.
+    priv pause_ms: u64 = 0,
+    priv ready_ns: u64 = 0,
 }
 
 /// How patient the server is with a client: the client has `ms` of waiting time to move
@@ -342,6 +345,8 @@ pub layer Io.Memory: Io {
         if l.script.has_left() { fail .ClientGone }
         let left = l.script.input.len() - l.script.at
         if left == 0 { return if l.script.closes { .Some(0) } else { .None } }
+        if l.script.now_ns < l.script.ready_ns { return .None }
+        l.script.ready_ns = std.u64.saturating_add(l.script.now_ns, ms_to_ns(l.script.pause_ms))
         let n = std.num.min(max, std.num.min(left, l.script.step))
         into.push_bytes(l.script.input.view_range(l.script.at, l.script.at + n))
         l.script.at += n
@@ -355,8 +360,10 @@ pub layer Io.Memory: Io {
         bytes.len() - from
     }
 
-    fn wait(mut l: Link, _want: Want, ms: u64) -> Woke fails { Error } {
-        l.script.now_ns = std.u64.saturating_add(l.script.now_ns, ms_to_ns(ms))
+    fn wait(mut l: Link, want: Want, ms: u64) -> Woke fails { Error } {
+        let until = std.u64.saturating_add(l.script.now_ns, ms_to_ns(ms))
+        if want is .Read && l.script.ready_ns > l.script.now_ns { until = std.num.min(until, l.script.ready_ns) }
+        l.script.now_ns = until
         if l.script.has_left() { .HungUp } else { .Elapsed }
     }
 

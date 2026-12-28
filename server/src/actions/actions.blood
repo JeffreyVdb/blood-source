@@ -24,12 +24,17 @@ pub const MOST_JOBS: u64 = 512
 pub const MOST_ENTRIES: u64 = 256
 /// How many runs can start each other.
 pub const MOST_DEPTH: i64 = 8
+/// How many runs can go back to one that no job started. With the depth alone, runs that each start several would be endless.
+pub const MOST_CAUSED: i64 = 50
 /// How many runs in a row can follow each other with `workflow_run`. Each has up to three moments that others follow, so more would be many.
 pub const MOST_FOLLOWING: i64 = 3
 /// Workflows that call each other: how deep, and how many files for a run.
 pub const MOST_CALLS_DEEP: u64 = 4
 pub const MOST_CALLED: u64 = 20
 pub const MOST_OUTPUTS: u64 = 1_048_576
+/// Bytes that the jobs of one attempt can pass on together: outputs, and as much again of inputs for workflows that are called and of values
+/// from matrices. A job that needs all others gets all of it.
+pub const MOST_PASSED: u64 = 4_194_304
 pub const MOST_STEPS: u64 = 1000
 pub const MOST_LABELS: u64 = 20
 /// Annotations of a job and of one of its steps, and the bytes of one.
@@ -93,13 +98,13 @@ priv fn together(all: [Outcome]) -> Outcome {
 priv struct Run {
     id: i64, repository_id: i64, number: i64, path: str, name: str, title: str, content: str, workflow_commit: str,
     event: str, action: str, payload: str, inputs: str, commit_id: str, ref: str, status_commit: str, base_ref: str, head_ref: str,
-    issue_id: Option<i64>, actor_id: Option<i64>, is_outside: bool, approved_at: Option<i64>, depth: i64, attempt: i64,
+    issue_id: Option<i64>, actor_id: Option<i64>, rerun_by: Option<i64>, is_outside: bool, approved_at: Option<i64>, depth: i64, attempt: i64,
     state: str, concurrency: str, cancels: bool, is_prepared: bool, is_admitted: bool, version: i64,
 }
 
 priv fn load_run(id: i64) -> Option<Run> needs { sql.Db } fails { bs.work.Failure } {
     bs.work.first<Run>(sql"SELECT id, repository_id, number, path, name, title, content, workflow_commit, event, action, payload, inputs, commit_id, ref,
-        status_commit, base_ref, head_ref, issue_id, actor_id, is_outside, approved_at, depth, attempt, state, concurrency, cancels, is_prepared,
+        status_commit, base_ref, head_ref, issue_id, actor_id, rerun_by, is_outside, approved_at, depth, attempt, state, concurrency, cancels, is_prepared,
         is_admitted, version FROM runs WHERE id = $id")?
 }
 

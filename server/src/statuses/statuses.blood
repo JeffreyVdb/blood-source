@@ -78,11 +78,6 @@ priv fn is_web_address(url: str) -> bool {
     url.byte(start) != '/'
 }
 
-priv fn has_control(text: str) -> bool {
-    for i in 0..text.len() { if text.byte(i) < ' ' || text.byte(i) == 127 { return true } }
-    false
-}
-
 @derive(std.Json)
 priv struct Told { commit: str, context: str, state: str }
 
@@ -92,11 +87,11 @@ priv fn add_status(who: bs.access.Subject, repository: i64, commit: str, new: Ne
         let by = bs.work.doer(who)?
         let context = if new.context.trim() == "" { NO_CONTEXT.clone() } else { new.context.trim().clone() }
         if !is_state(new.state) { fail bs.work.Failure.Bad(.BadCheckState) }
-        if context.len() > MOST_CONTEXT || has_control(context) { fail bs.work.Failure.Bad(.BadCheckName { most: MOST_CONTEXT }) }
+        if context.len() > MOST_CONTEXT || bs.system.has_invisible(context) { fail bs.work.Failure.Bad(.BadCheckName { most: MOST_CONTEXT }) }
         if new.description.len() > MOST_DESCRIPTION { fail bs.work.Failure.Bad(.LongText { field: .Description, most: MOST_DESCRIPTION }) }
         if new.target_url != "" && !is_web_address(new.target_url) { fail bs.work.Failure.Bad(.BadCheckAddress { most: MOST_URL }) }
         let own = bs.work.number(sql"SELECT count(*) FROM commit_statuses WHERE repository_id = $repository AND commit_id = $commit AND context = $context")?
-        if is_of_server(repository, commit, context)? { fail bs.work.Failure.Forbidden(.CheckOfServer) }
+        if is_of_actions(repository, context)? || is_of_server(repository, commit, context)? { fail bs.work.Failure.Forbidden(.CheckOfServer) }
         if own == 0 {
             let others = bs.work.number(sql"SELECT count(DISTINCT context) FROM commit_statuses WHERE repository_id = $repository AND commit_id = $commit")?
             if others >= MOST_CONTEXTS { fail bs.work.Failure.Bad(.TooManyChecks { most: MOST_CONTEXTS.to_u64() }) }
@@ -117,6 +112,40 @@ priv fn drop_old(repository: i64, commit: str, context: str) needs { sql.Db } fa
     let _ = bs.work.run(sql"DELETE FROM commit_statuses WHERE repository_id = $repository AND commit_id = $commit AND context = $context
         AND id <= (SELECT id FROM commit_statuses WHERE repository_id = $repository AND commit_id = $commit AND context = $context
             ORDER BY id DESC LIMIT 1 OFFSET $KEPT)")?
+}
+
+@derive(sql.Row)
+priv struct Named { name: str }
+
+/// Whether only the server may report under this name, because its own checks are called like that: `<workflow> / <job> (<event>)` or
+/// `<workflow> (<event>)`. It does not matter whether there is such a check yet. If a job or a person could report it first, a merge request
+/// would pass without its check ever having run. While Actions are on, all that begins with the name of a workflow is kept too, for protected
+/// branches that ask for `<workflow> / *`.
+pub fn is_of_actions(repository: i64, context: str) -> bool needs { sql.Db } fails { bs.work.Failure } {
+    let name = folded(context)
+    if ends_with_event(name) { return true }
+    for w in bs.work.all<Named>(sql"SELECT w.name FROM workflows w JOIN repositories r ON r.id = w.repository_id WHERE w.repository_id = $repository AND w.gone_at IS NULL AND r.has_actions = 1")? {
+        let own = folded(w.name)
+        if own != "" && name.starts_with("$own /") { return true }
+    }
+    false
+}
+
+/// As people see it, without a difference between large and small letters.
+priv fn folded(name: str) -> str { std.text.lower(std.text.join([w.clone() for w in bs.system.visible_line(name).split(" ") if w != ""], " ")) }
+
+priv fn ends_with_event(name: str) -> bool {
+    if !name.ends_with(")") { return false }
+    let parts = name.split("(")
+    let last = parts[parts.len() - 1].clone()
+    // slice: the text ends with this bracket, which is one byte
+    parts.len() > 1 && workflow.is_event(last[0..last.len() - 1].trim())
+}
+
+/// Names under which the server reported about its own runs lately, to find out what a pattern is about.
+pub fn names_of_server(repository: i64) -> Vec<str> needs { sql.Db } fails { bs.work.Failure } {
+    [c.context.clone() for c in bs.work.all<Context>(sql"SELECT DISTINCT context FROM (SELECT context FROM commit_statuses
+        WHERE repository_id = $repository AND creator_id IS NULL AND target_url LIKE '/%' ORDER BY id DESC LIMIT $LATELY)")?]
 }
 
 /// Whether this server reported it itself, about one of its own runs. Then nobody else may: a job could say of another one

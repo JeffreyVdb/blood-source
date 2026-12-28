@@ -1,3 +1,4 @@
+import { sizeInWords } from '../app/size';
 import type { Values } from './client';
 
 /**
@@ -18,7 +19,12 @@ export async function wordsFor(
       .filter((name) => Object.hasOwn(texts, name))
       .map((name) => texts[name])[0];
     if (typeof found === 'function')
-      return (found as (values: Values) => string)({ count: values.seconds ?? 0, ...values });
+      return (found as (values: Values) => string)({
+        count: values.seconds ?? 0,
+        // Some texts say the limit as a size.
+        size: typeof values.most === 'number' ? sizeInWords(values.most) : '',
+        ...values,
+      });
     return typeof found === 'string' ? found : otherwise;
   } catch {
     return otherwise;

@@ -14,9 +14,9 @@ import argparse
 import json
 import os
 import re
-import socket
 import subprocess
 import shutil
+import sys
 import tempfile
 import threading
 import time
@@ -24,15 +24,12 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from ports import free_port  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[2]
 PROJECT = f"bs3b-install-{os.getpid()}"
 FORGED = "203.0.113.77"
-
-
-def free_port():
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
 
 
 class Compose:
@@ -252,6 +249,16 @@ def test(c, asked, home):
     c.wait_until(lambda: c.logs("ssh").count("Server listening") > 0, 30)
     there()
     all_of(acknowledged)
+    # There is no service for a worker in here, so the server starts one, which ends with it.
+    c.server("maintenance", "run", "--full")
+    assert "started a worker" in c.logs() and "did a job" in c.logs(), c.logs()[-2000:]
+    there()
+    all_of(acknowledged)
+    began = time.monotonic()
+    c("restart", "blood-source")
+    c.wait_until(lambda: c.ask("/readyz")[0] == 200, 30)
+    assert time.monotonic() - began < 15, "the worker held up the stop"
+    there()
     print(f"        upgraded: {len(at_the_stop)} pushes acknowledged before it stopped, {len(acknowledged)} at the end, none lost")
 
     def healthy(service="blood-source"):

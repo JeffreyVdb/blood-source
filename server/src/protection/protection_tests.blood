@@ -58,6 +58,7 @@ priv layer Paper: bs.pushes.Git {
         }
     }
     fn parting(path: str, quarantine: Option<str>, a: str, b: str) -> Option<str> fails { bs.pushes.GitFailed } { .Some(a.clone()) }
+    fn heavy(path: str, quarantine: str, news: [str], limit: Option<u64>) -> Vec<bs.pushes.Heavy> fails { bs.pushes.GitFailed } { [] }
     fn change(path: str, changes: [bs.pushes.Change]) fails { bs.pushes.GitFailed } { () }
     fn rule(who: bs.access.Subject, r: bs.repositories.Repository, path: str, issue: i64) -> bs.protection.Ruling fails { bs.pushes.GitFailed } {
         bs.protection.Ruling { obstacles: [], is_override: false }
@@ -234,6 +235,8 @@ test "who may change rules, and which ones are refused" {
 priv fn commit(repo: bs.vcs.Repository, parent: Option<bs.vcs.ObjectId>, file: str, second: i64) -> bs.vcs.ObjectId needs { bs.vcs.VersionControl } fails { bs.vcs.Error, bs.vcs.EditProblem } {
     let who = bs.vcs.Person { name: bs.vcs.Text.of("t"), email: bs.vcs.Text.of("t@example.org"), seconds: 1_700_000_000 + second, zone: 0 }
     let edit = bs.vcs.Edit.Create { path: bs.vcs.TreePath.of(file) ?? bs.vcs.TreePath.top(), content: b"x".to_vec(), kind: .File }
+    bs.vcs.VersionControl.hold(repo)
+    defer bs.vcs.VersionControl.release(repo)
     bs.vcs.VersionControl.commit(repo, bs.vcs.NewCommit { parent, edits: [move edit], author: who.clone(), committer: who, message: file.clone() })?.commit
 }
 

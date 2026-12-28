@@ -36,8 +36,9 @@ GIT = {"PATH": os.environ["PATH"], "HOME": "/nonexistent", "GIT_CONFIG_GLOBAL": 
        "GIT_AUTHOR_NAME": "Zoë", "GIT_AUTHOR_EMAIL": "zoe@example.org", "GIT_COMMITTER_NAME": "Zoë", "GIT_COMMITTER_EMAIL": "zoe@example.org",
        "GIT_AUTHOR_DATE": "1700000000 +0130", "GIT_COMMITTER_DATE": "1700000000 +0130"}
 # Forgejo sends it too, although its description does not say so.
-# `id` is what the address for the order of rules takes.
-NOT_DESCRIBED = {"User.username", "BranchProtection.id", "BranchProtection.ignore_pusher_approvals"}
+# `id` is what the address for the order of rules takes. Of an attachment we say more than others.
+NOT_DESCRIBED = {"User.username", "BranchProtection.id", "BranchProtection.ignore_pusher_approvals",
+                 *(f"Attachment.{k}" for k in ("uploader", "format", "width", "height"))}
 
 
 def b64(data):

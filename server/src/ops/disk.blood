@@ -17,13 +17,30 @@ priv struct StatVfs {
     rest: [u64; 9],
 }
 
+/// What a file system has left.
+@derive(Copy, Eq, Show)
+pub struct Space {
+    /// The bytes that this user can still write.
+    pub free: u64,
+    /// It gives room in blocks of so many bytes.
+    pub block: u64,
+}
+
+/// [[space]] for those whose tests bring a disk of their own.
+pub shareable service Spaces { fn of(path: str) -> Space fails { std.sys.IoError }; }
+
+pub layer Spaces.Live: Spaces needs { Disk } { fn of(path: str) -> Space fails { std.sys.IoError } { space(path)? } }
+
 /// The bytes that this user can still write on the file system of `path`, which has to exist.
-pub fn free_space(path: str) -> u64 needs { Disk } fails { std.sys.IoError } {
+pub fn free_space(path: str) -> u64 needs { Disk } fails { std.sys.IoError } { space(path)?.free }
+
+/// The same with the size of a block.
+pub fn space(path: str) -> Space needs { Disk } fails { std.sys.IoError } {
     let name = std.bytes.of_str(path)
     if name.contains(0) { fail std.sys.io(.Invalid, path) }
     name.push(0)
     let out = StatVfs { block_size: 0, fragment_size: 0, blocks: 0, blocks_free: 0, blocks_available: 0, rest: [0; 9] }
     let _ = Disk.statvfs(name, mut out) catch { e => fail std.sys.io_of(e.code, path) }
-    if out.fragment_size > 0 && out.blocks_available > std.u64.MAX / out.fragment_size { return std.u64.MAX }
-    out.blocks_available * out.fragment_size
+    if out.fragment_size > 0 && out.blocks_available > std.u64.MAX / out.fragment_size { return Space { free: std.u64.MAX, block: out.fragment_size } }
+    Space { free: out.blocks_available * out.fragment_size, block: out.fragment_size }
 }

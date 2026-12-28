@@ -45,6 +45,12 @@ pub layer Git.Real: Git needs { bs.vcs.VersionControl, sql.Db } {
         let found = bs.vcs.VersionControl.merge_base(repo, one, other) catch { e => fail failed(e) }
         if found is .Some(id) { .Some(id.hex()) } else { .None }
     }
+    fn heavy(path: str, quarantine: str, news: [str], limit: Option<u64>) -> Vec<Heavy> fails { GitFailed } {
+        find_heavy(path, quarantine, news, limit) catch {
+            GitFailed { reason } => fail GitFailed { reason },
+            e => fail GitFailed { reason: "$e" },
+        }
+    }
     fn change(path: str, changes: [Change]) fails { GitFailed } {
         let all: Vec<bs.vcs.RefChange> = []
         for c in changes {
@@ -52,6 +58,10 @@ pub layer Git.Real: Git needs { bs.vcs.VersionControl, sql.Db } {
             let after: Option<bs.vcs.ObjectId> = match c.new { .Some(id) => .Some(object_of(id)?), .None => .None }
             all.push(bs.vcs.RefChange { name: ref_of(c.name)?, before, after })
         }
+        // The push is under way, so nothing goes from here on.
+        let new = [id for c in all if c.after is .Some(id)]
+        let is_whole = bs.vcs.VersionControl.is_whole(bs.vcs.Repository.at(path), new) catch { e => fail failed(e) }
+        if !is_whole { fail GitFailed { reason: "it leads to objects that are missing" } }
         update(path, all, "changed through Blood Source")?
     }
     fn rule(who: bs.access.Subject, r: bs.repositories.Repository, path: str, issue: i64) -> bs.protection.Ruling fails { GitFailed } {
