@@ -1212,6 +1212,22 @@ def killed_while_it_comes_in():
         return f"{kills} kills in {rounds} rounds"
 
 
+def nothing_is_for_others():
+    """Whoever starts the server may have set that others can write what it makes. Then they cannot, whether it or Git made it."""
+    with shop() as s:
+        s.server.stop()
+        loose = ("sh", "-c", 'umask 0; exec "$@"', "sh")
+        s.start(*loose)
+        s.create("later")
+        s.pushes()
+        s.maintain("--full")
+        s.server.stop()
+        subprocess.run([*loose, s.program(), "maintenance", "run", "--full", "--data", s.data, "--config", s.config], check=True, capture_output=True)
+        # What is in the directory from before is not made anew. The lock and the database are.
+        found = [(oct(p.lstat().st_mode & 0o777), str(p.relative_to(s.data))) for p in s.data.rglob("*") if not p.is_symlink() and p.lstat().st_mode & 0o077]
+        assert not found, found[:20]
+
+
 def without_a_server():
     """`maintenance run` alone does the same, and goes on with what a server had begun."""
     with shop() as s:
@@ -1248,7 +1264,7 @@ def a_full_disk():
 TESTS = [the_end_of_the_server_ends_it, packing_everything_holds_up_no_search, a_restart_repeats_nothing, killed_at_each_stage,
          other_versions, changed_meanwhile, nothing_goes_under_an_operation, named_by_the_database_only, a_run_that_waits,
          an_old_result, a_damaged_result, no_way_into_the_repository, not_while_it_may_not, brought_in_twice, not_ours,
-         hammered, killed_while_it_comes_in, without_a_server, a_full_disk]
+         hammered, killed_while_it_comes_in, nothing_is_for_others, without_a_server, a_full_disk]
 
 
 def run(test):

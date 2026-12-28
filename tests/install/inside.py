@@ -16,7 +16,6 @@ import re
 import shutil
 import signal
 import socket
-import sqlite3
 import struct
 import subprocess
 import sys
@@ -172,13 +171,17 @@ def the_worker_is_locked_in(data=DATA, first=False):
         shutil.rmtree(data / "repositories/zz")
 
 
-def key_of(name):
-    """The name of its directory."""
-    with contextlib.closing(sqlite3.connect(DATA / "blood-source.db")) as db:
-        return db.execute("SELECT storage_key FROM repositories WHERE name = ?", (name,)).fetchone()[0]
+def directory_of(world, name):
+    """The one with the branches that the server shows. The SQLite of some distributions is too old to read the database."""
+    shown = {tuple(line.split()) for line in world.git("ls-remote", "--heads", world.url(name), cwd="/").stdout.splitlines()}
+    list_them = ("for-each-ref", "--format=%(objectname) %(refname)", "refs/heads")
+    found = [path for path in DATA.glob("repositories/*/*.git")
+             if {tuple(line.split()) for line in run("runuser", "-u", "blood-source", "--", "git", f"--git-dir={path}", *list_them, cwd="/").stdout.splitlines()} == shown]
+    assert shown and len(found) == 1, (name, shown, found)
+    return found[0]
 
 
-def a_job_sees_one_repository():
+def a_job_sees_one_repository(world):
     """With a worker that knows a kind of job for tests, in the real unit, and a program that gives orders as a server does."""
     trial = Path("/usr/local/bin/worker_trial")
     shutil.copy(RELEASES / "worker_trial", trial)
@@ -186,9 +189,9 @@ def a_job_sees_one_repository():
     drop = Path(f"/run/systemd/system/{WORKER}.service.d/trial.conf")
     drop.parent.mkdir(exist_ok=True)
     drop.write_text(f"[Service]\nExecStart=\nExecStart={trial} --data {DATA} worker\n")
+    named, other = (directory_of(world, name) for name in ("engine", "notes"))
     run("systemctl", "daemon-reload")
     run("systemctl", "stop", WORKER, "blood-source")
-    named, other = (next(DATA.glob(f"repositories/*/{key_of(name)}.git")) for name in ("engine", "notes"))
     # As if the server were there: anybody could connect to these if there were nothing but their mode.
     hidden = [DATA / "control.sock", Path("/run/blood-source/ssh.sock")]
     hidden[1].parent.mkdir(exist_ok=True)
@@ -684,7 +687,7 @@ def the_service_does_all_its_work():
     assert [k.read_bytes() for k in kept] == [(DATA / "secret-key").read_bytes()] and kept[0].stat().st_mode & 0o077 == 0
     world.check()
     the_worker_is_locked_in()
-    a_job_sees_one_repository()
+    a_job_sees_one_repository(world)
     world.check()
     log = run("journalctl", "-u", "blood-source", "-u", WORKER, "--no-pager", "-o", "cat").stdout
     bad = [line for line in log.splitlines() if re.search(r" (ERROR|WARN) |[Pp]ermission denied|not permitted", line) and " setup: " not in line]

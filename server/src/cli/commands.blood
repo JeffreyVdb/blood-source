@@ -170,6 +170,11 @@ pub bundle Machine = {
 
 priv fn dispatch(globals: Globals, command: Command) -> Exit needs { Machine } fails { Problem } {
     match command {
+        .Serve(_) | .Migrate(_) | .Doctor(_) | .Backup(_) | .Restore(_) | .Admin(_) | .Maintenance(_) | .Activity(_) | .Tasks(_) => bs.worker.keep_private(),
+        .Worker(_) => bs.worker.keep_in_group(),
+        _ => (),
+    }
+    match command {
         .Serve(a) => serve(globals, a)?,
         .Worker(a) => worker(globals, a)?,
         .Migrate(a) => migrate(globals, a)?,

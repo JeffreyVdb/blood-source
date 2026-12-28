@@ -13,10 +13,16 @@
 /* No repository is deeper than its refs, whose names have at most 255 parts. */
 #define MOST_DEEP 300
 
-/* Gives an open file this group and these bits of the mode, if it does not have them. */
+/* Nobody but the owner may ever write, and others may do nothing. */
+#define TOO_MUCH 0027
+
+/* Gives an open file this group and these bits of the mode, if it does not have them, and takes away TOO_MUCH. */
 static int give(int fd, const struct stat *st, gid_t group, mode_t bits) {
+    mode_t wanted = ((st->st_mode & 0777) | bits) & ~(mode_t)TOO_MUCH;
+    /* First less, so that the new group never gets what the old one had. */
+    if (st->st_gid != group && (st->st_mode & TOO_MUCH) && fchmod(fd, st->st_mode & 0700) != 0) return errno;
     if (st->st_gid != group && fchown(fd, (uid_t)-1, group) != 0) return errno;
-    if ((st->st_mode & 07777 & bits) != bits && fchmod(fd, (st->st_mode & 0777) | bits) != 0) return errno;
+    if (((st->st_mode & 0777) != wanted || st->st_gid != group) && fchmod(fd, wanted) != 0) return errno;
     return 0;
 }
 
@@ -40,7 +46,7 @@ static int give_all(int dir, gid_t group, int deep) {
             continue;
         }
         if (!S_ISREG(st.st_mode) && !S_ISDIR(st.st_mode)) continue;
-        if (S_ISREG(st.st_mode) && st.st_gid == group && (st.st_mode & 0040)) continue;
+        if (S_ISREG(st.st_mode) && st.st_gid == group && (st.st_mode & 0040) && !(st.st_mode & TOO_MUCH)) continue;
         int fd = openat(dir, e->d_name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
         if (fd < 0) {
             failed = errno == ENOENT ? 0 : errno;
@@ -128,6 +134,9 @@ int32_t bs_worker_open_socket(const uint8_t *path, size_t len, uint32_t group) {
     if (lchown(name, (uid_t)-1, group) != 0) return errno;
     return chmod(name, 0660) != 0 ? errno : 0;
 }
+
+/* From now on nothing that this process makes has these rights, whoever started it. Those that were taken away already stay so. */
+void bs_worker_never_give(uint32_t rights) { umask(umask(0777) | (mode_t)(rights & 0777)); }
 
 /* From now on other processes of the same user can neither read the memory of this one nor see in /proc what it has open.
  * Returns an errno. */

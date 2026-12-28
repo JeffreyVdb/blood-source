@@ -112,6 +112,8 @@ In `server/src/`, one directory per namespace:
                              Checked by a hash when read, written without a sync, and never missed: it can go at any time
 ```
 
+Nobody but the user of the server can read what it makes there, and nobody else can write it, whatever umask it was started with: every command that writes there sets its own (`keep_private` in `server/src/worker/sharing.blood`). `work/` is shared with the group of the worker, and with nobody else.
+
 The first start of a new version makes one snapshot and then runs all its migrations. Each is a transaction of its own, so one that fails leaves the ones before it in place. The snapshot holds the database as it was before the update.
 
 Only the holder of `lock` writes, except in `work/results/`, where the [worker](BACKGROUND-WORK.md#the-worker) does. Another process may open the database for reading while the server runs; that is how `backup` works. Anything else that wants to write has to ask the server.

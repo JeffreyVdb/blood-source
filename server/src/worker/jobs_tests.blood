@@ -212,7 +212,13 @@ test "a worker of another user reads a repository only while there is a job abou
         // Git makes a file that only the server can read, and then the maintenance says that the repository changed.
         std.sys.Fs.write("$dir/new", [])?
         set_mode("$dir/new", 384)?
+        // Somebody else let everybody write into others.
+        std.sys.Fs.make_dir_all("$dir/loose")?
+        std.sys.Fs.write("$dir/loose/file", [])?
+        set_mode("$dir/loose/file", 438)?
+        set_mode("$dir/loose", 511)?
         open_again(l, KEY)
+        assert mode_of("$dir/loose")? == 488 && mode_of("$dir/loose/file")? == 416
         open_again(l, OTHER_KEY)
         assert mode_of("$dir/new")? == 416 && mode_of(other)? == 448
         // The server does not walk through files of another user.

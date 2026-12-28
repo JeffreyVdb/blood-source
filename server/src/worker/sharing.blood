@@ -23,6 +23,7 @@ pub shareable extern service Rights {
     priv fn open_file(path: [u8], group: u32) -> i32 = "bs_worker_open_file"
     priv fn open_socket(path: [u8], group: u32) -> i32 = "bs_worker_open_socket"
     priv fn hide() -> i32 = "bs_worker_hide"
+    priv fn never_give(rights: u32) = "bs_worker_never_give"
 }
 
 priv const PRIVATE: u32 = 448 // 0700
@@ -42,6 +43,13 @@ priv fn checked(code: i32, path: str) fails { std.sys.IoError } { if code != 0 {
 /// Keeps other processes of the same user, such as a worker that the server started, from reading the memory of this one.
 /// It also means that the system writes no core of it. Call it before there are secrets.
 pub fn hide() needs { Rights } { let _ = Rights.hide() }
+
+/// Nothing that this process or a Git of it makes can be read by the group or by others, whatever the one who started it has set.
+/// For everything that works in the data directory.
+pub fn keep_private() needs { Rights } { Rights.never_give(63) } // 0077
+
+/// The same for a worker, whose group has the server in it.
+pub fn keep_in_group() needs { Rights } { Rights.never_give(7) } // 0007
 
 /// Makes the directories for jobs. With `group`, the worker has that group and a user of its own. Only for the server, once
 /// it has the lock of the data. What older versions left there goes, unread.
