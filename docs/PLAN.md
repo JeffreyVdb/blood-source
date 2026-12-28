@@ -439,6 +439,7 @@ From phase 2:
 *Git*
 - Whoever may read a repository can fetch any object in it by its hash, also what a forced push replaced, and with `git archive --remote` by the name of a kept ref. That is how Git's protocol works. To remove a secret, change the secret.
 - While a push with very many new refs is recorded, the client hears nothing: 1,500 took 15 to 37 seconds. A proxy has to wait that long.
+- A push that deletes about 5,000 refs at once fails at the limit of 30 seconds for Git. Nothing is lost: delete fewer at once.
 - If only Git is killed and not the server, a ref can stay locked until the next start, or until maintenance clears it after two days.
 - Nothing tests in which order Git's repacking reaches the disk. Full maintenance was measured with big repositories (up to 2.8 GiB of memory for rust-lang/rust, mapped packs included), but not on a small machine.
 - Push options are refused.

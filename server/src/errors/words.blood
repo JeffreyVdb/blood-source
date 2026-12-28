@@ -24,10 +24,10 @@ pub enum TagGuarded { Create, Move, Delete, TooMany }
 
 pub fn TagGuarded.term(g: TagGuarded) -> Term {
     match g {
-        .Create => term("create", "A rule protects tags of this name, and you may not create one. Choose another name."),
-        .Move => term("move", "This tag is protected, and you may not move it."),
-        .Delete => term("delete", "This tag is protected, and you may not delete it."),
-        .TooMany => term("too-many", "The rules for tags are too many to ask about each of these tags. Change fewer tags at once."),
+        .Create => term("create", "A rule protects tags of this name, and you may not create one. Choose another name, or ask an administrator of the repository to add you to the rule."),
+        .Move => term("move", "This tag is protected, and you may not move it. Create a new tag, or ask an administrator of the repository to add you to the rule."),
+        .Delete => term("delete", "This tag is protected, and you may not delete it. Ask an administrator of the repository to add you to the rule."),
+        .TooMany => term("too-many", "Checking these tags against the rules for tags took too many steps. Push fewer tags at once, or make the rules simpler."),
     }
 }
 
@@ -37,18 +37,18 @@ pub enum HookPart { Chat, Room, Thread, Token, Login, Package, Manifest, Visibil
 
 pub fn HookPart.term(p: HookPart) -> Term {
     match p {
-        .Chat => term("chat", "Telegram needs the chat: its number, such as -1001234567890, or the name of a public channel, such as @news."),
-        .Room => term("room", "Matrix needs the id of the room, which begins with !. The settings of the room show it."),
-        .Thread => term("thread", "The thread is the number of a thread or topic, with digits only."),
-        .Token => term("token", "This type of webhook needs a token, and a new address or type needs it again. One of Telegram has the form 123456:ABC."),
-        .Login => term("login", "Packagist needs the name of the account that the token belongs to."),
-        .Package => term("package", "The address of the package has to begin with https:// or http://."),
-        .Manifest => term("manifest", "The manifest is the path of a file in the repository, such as .build.yml."),
-        .Visibility => term("visibility", "A build can be public, unlisted or private."),
-        .NoSecret => term("no-secret", "Webhooks of this type are not signed, so they have no secret."),
-        .Events => term("events", "A webhook of this type hears of pushes only."),
-        .Format => term("format", "A webhook of this type is always sent as JSON, in the way that the service wants. It has no other method or format."),
-        .Address => term("address", "This is the address of the service alone, without a ? and what follows it."),
+        .Chat => term("chat", "Enter the number of the chat, such as -1001234567890, or @ and the name of a public channel."),
+        .Room => term("room", "Enter the id of the room, which begins with !. The settings of the room show it."),
+        .Thread => term("thread", "Enter the number of the thread or topic, with digits only."),
+        .Token => term("token", "Enter a token. It is needed again after the address or the service was changed. A token of Telegram looks like 123456:ABC."),
+        .Login => term("login", "Enter the name of the account that the token belongs to."),
+        .Package => term("package", "Enter an address of the package that begins with https:// or http://."),
+        .Manifest => term("manifest", "Enter the path of a file in the repository, such as .build.yml."),
+        .Visibility => term("visibility", "Choose public, unlisted or private for the build."),
+        .NoSecret => term("no-secret", "This service does not check signatures, so leave the secret empty."),
+        .Events => term("events", "This service only takes pushes. Choose pushes and no other event."),
+        .Format => term("format", "This service only takes JSON in its own format. Leave out method, http_method and content_type."),
+        .Address => term("address", "Enter only the address of the service, without ? and what follows it."),
     }
 }
 

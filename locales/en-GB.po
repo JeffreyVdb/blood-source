@@ -12306,19 +12306,19 @@ msgid "The secret can have at most {most} bytes."
 msgstr ""
 
 msgctxt "errors.bad-webhook-part.chat"
-msgid "The chat is a number, such as -1001234567890, or @ and the name of a public channel."
+msgid "Enter the number of the chat, such as -1001234567890, or @ and the name of a public channel."
 msgstr ""
 
 msgctxt "errors.bad-webhook-part.room"
-msgid "The id of a room begins with !. The settings of the room show it."
+msgid "Enter the id of the room, which begins with !. The settings of the room show it."
 msgstr ""
 
 msgctxt "errors.bad-webhook-part.thread"
-msgid "The number of a thread has digits only."
+msgid "Enter the number of the thread or topic, with digits only."
 msgstr ""
 
 msgctxt "errors.bad-webhook-part.token"
-msgid "A token is needed here, and again after the address or the service changed. One of Telegram looks like 123456:ABC."
+msgid "Enter a token. It is needed again after the address or the service was changed. A token of Telegram looks like 123456:ABC."
 msgstr ""
 
 msgctxt "errors.bad-webhook-part.login"
@@ -12326,31 +12326,31 @@ msgid "Enter the name of the account that the token belongs to."
 msgstr ""
 
 msgctxt "errors.bad-webhook-part.package"
-msgid "The address of the package has to begin with https:// or http://."
+msgid "Enter an address of the package that begins with https:// or http://."
 msgstr ""
 
 msgctxt "errors.bad-webhook-part.manifest"
-msgid "This is not the path of a file in the repository, such as .build.yml."
+msgid "Enter the path of a file in the repository, such as .build.yml."
 msgstr ""
 
 msgctxt "errors.bad-webhook-part.visibility"
-msgid "A build can be public, unlisted or private."
+msgid "Choose public, unlisted or private for the build."
 msgstr ""
 
 msgctxt "errors.bad-webhook-part.no-secret"
-msgid "This service does not know signatures, so there can be no secret."
+msgid "This service does not check signatures, so leave the secret empty."
 msgstr ""
 
 msgctxt "errors.bad-webhook-part.events"
-msgid "This service can only hear of pushes."
+msgid "This service only takes pushes. Choose pushes and no other event."
 msgstr ""
 
 msgctxt "errors.bad-webhook-part.format"
-msgid "This service gets JSON in its own form, and nothing else can be chosen."
+msgid "This service only takes JSON in its own format. Leave out method, http_method and content_type."
 msgstr ""
 
 msgctxt "errors.bad-webhook-part.address"
-msgid "Enter only the address of the service, without a ? and what follows it."
+msgid "Enter only the address of the service, without ? and what follows it."
 msgstr ""
 
 #. {most} is a number.
@@ -13267,7 +13267,7 @@ msgid "Manifest"
 msgstr ""
 
 msgctxt "hooks.manifestHint"
-msgid "The file in this repository that says what to build. A push without it starts nothing."
+msgid "The file in this repository that says what to build. If the pushed commit does not have this file, no build starts."
 msgstr ""
 
 msgctxt "hooks.visibility"
@@ -13730,11 +13730,11 @@ msgid "Deploy keys"
 msgstr ""
 
 msgctxt "errors.bad-tag-pattern"
-msgid "This is neither the name of a tag nor a pattern for tags. * stands for anything, also for /. Between two / it is a regular expression, which cannot have \\b, references or looking ahead."
+msgid "This is not a valid name or pattern for tags. * stands for anything, including /. A regular expression stands between two /, and cannot use \\b, backreferences, lookahead or lookbehind. Its counts have no leading zeros."
 msgstr ""
 
 msgctxt "errors.deploy-key-exists"
-msgid "This repository has this deploy key already."
+msgid "This repository has this key already. Add the key of another machine, or change the one that is there."
 msgstr ""
 
 msgctxt "errors.deploy-key-taken"
@@ -13742,19 +13742,19 @@ msgid "This key belongs to an account. A key that says who somebody is cannot be
 msgstr ""
 
 msgctxt "errors.tag-protected.create"
-msgid "A rule protects tags of this name, and you may not create one. Choose another name."
+msgid "A rule protects tags of this name, and you may not create one. Choose another name, or ask an administrator of the repository to add you to the rule."
 msgstr ""
 
 msgctxt "errors.tag-protected.delete"
-msgid "This tag is protected, and you may not delete it."
+msgid "This tag is protected, and you may not delete it. Ask an administrator of the repository to add you to the rule."
 msgstr ""
 
 msgctxt "errors.tag-protected.move"
-msgid "This tag is protected, and you may not move it."
+msgid "This tag is protected, and you may not move it. Create a new tag, or ask an administrator of the repository to add you to the rule."
 msgstr ""
 
 msgctxt "errors.tag-protected.too-many"
-msgid "The rules for tags are too many to ask about each of these tags. Change fewer tags at once."
+msgid "Checking these tags against the rules for tags took too many steps. Push fewer tags at once, or make the rules simpler."
 msgstr ""
 
 #. {most} is a number.
@@ -13769,7 +13769,7 @@ msgstr ""
 
 #. Below a list of people in a rule for branches. Deploy keys are SSH keys that belong to a repository and not to a person.
 msgctxt "branch-rules.alsoKeys"
-msgid "Deploy keys that may write"
+msgid "Also allow deploy keys that may write"
 msgstr ""
 
 #. Heading.
@@ -13880,7 +13880,7 @@ msgid "Keys"
 msgstr ""
 
 msgctxt "deploy-keys.about"
-msgid "A deploy key is an SSH key for a machine. It opens this repository only, and belongs to no account."
+msgid "A deploy key is an SSH key for a machine. It belongs to no account, and adding it here gives it access to this repository only."
 msgstr ""
 
 msgctxt "deploy-keys.none"
@@ -13888,17 +13888,17 @@ msgid "There are no deploy keys."
 msgstr ""
 
 msgctxt "deploy-keys.archived"
-msgid "This repository is archived. Its keys can read, but none can be added, switched on or deleted."
+msgid "This repository is archived. Its keys can read, but none can be added, switched on or off, or deleted."
 msgstr ""
 
 #. About a key, beside its name.
 msgctxt "deploy-keys.writes"
-msgid "Reads and writes"
+msgid "Read and write"
 msgstr ""
 
 #. About a key, beside its name.
 msgctxt "deploy-keys.reads"
-msgid "Only reads"
+msgid "Read only"
 msgstr ""
 
 #. About a key that does nothing now.
@@ -13908,7 +13908,7 @@ msgstr ""
 
 #. About a key that the server switched off.
 msgctxt "deploy-keys.offMaker"
-msgid "It is off, because whoever added it may no longer administer this repository. If you switch it on, you answer for it."
+msgid "The server switched this key off, because whoever added it may no longer administer this repository. Check the key, and whether it should write, before you switch it on again. After that you answer for it."
 msgstr ""
 
 #. About a key. {name} is an account, <time/> is such as “3 days ago”.
@@ -14013,7 +14013,7 @@ msgid "Name"
 msgstr ""
 
 msgctxt "deploy-keys.nameHint"
-msgid "Which machine it is on. If you leave it empty, it becomes the comment at the end of the key."
+msgid "Which machine it is on. If you leave it empty, the comment at the end of the key is used."
 msgstr ""
 
 #. A box to tick.
@@ -14041,7 +14041,7 @@ msgstr ""
 
 #. Above a command.
 msgctxt "deploy-keys.makeIt"
-msgid "On the machine that needs it. It has no passphrase, because nobody is there to type one:"
+msgid "Run this on the machine that needs the key. It has no passphrase, because nobody is there to type one, so keep the private key safe:"
 msgstr ""
 
 #. Above a command.

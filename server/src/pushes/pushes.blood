@@ -175,10 +175,10 @@ pub fn TagGuard.word(g: TagGuard) -> bs.errors.TagGuarded {
 priv fn TagGuard.message(g: TagGuard, tag: str) -> str {
     let name = bs.system.quoted(tag)
     match g {
-        .Create => "A rule protects tags like $name, and you may not create this one.",
-        .Move => "The tag $name is protected, and you may not move it.",
-        .Delete => "The tag $name is protected, and you may not delete it.",
-        .TooMany => "The rules for tags are too many to ask about each tag of this push. Push fewer tags at once.",
+        .Create => "A rule protects tags like $name, and you may not create this one. Choose another name, or ask an administrator of the repository to add you to the rule.",
+        .Move => "The tag $name is protected, and you may not move it. Create a new tag, or ask an administrator of the repository to add you to the rule.",
+        .Delete => "The tag $name is protected, and you may not delete it. Ask an administrator of the repository to add you to the rule.",
+        .TooMany => "Checking these tags against the rules for tags took too many steps. Push fewer tags at once, or make the rules simpler.",
     }
 }
 

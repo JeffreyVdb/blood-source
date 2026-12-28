@@ -247,7 +247,7 @@ describe("settings of a repository", { concurrency: 4 }, () => {
     await says(page, "Enter the name of a tag or a pattern.");
     await field(page, "Tag or pattern").fill("/(/");
     await button(page, "Protect tags").click();
-    await says(page, "This is neither the name of a tag nor a pattern");
+    await says(page, "This is not a valid name or pattern for tags");
     await field(page, "Tag or pattern").fill("v*");
     await page.getByRole("button", { name: /^Choose/ }).click();
     await page.getByRole("checkbox", { name: /Dot Vessel/ }).click();
@@ -284,7 +284,7 @@ describe("settings of a repository", { concurrency: 4 }, () => {
       await page.getByRole("checkbox", { name: /^It may write/ }).check();
       await button(page, "Add the key").click();
       await says(page, "The key is added.");
-      await says(page, "Reads and writes");
+      await says(page, "Read and write");
       await button(page, "Switch off the key pump@example").click();
       await button(page, "Switch on the key pump@example").click();
       await button(page, "Switch off the key pump@example").waitFor();
