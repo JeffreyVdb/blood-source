@@ -99,6 +99,8 @@ pub service Lfs {
     fn limits() -> Limits;
     /// For each of `wanted` whether the repository has it, with this size. Why not, nobody learns.
     fn has(who: bs.access.Subject, repository: i64, wanted: Vec<bs.large.File>) -> Vec<bool> fails { Failure };
+    /// Whether the repository has any file. Without one, nobody has to look for pointers.
+    fn has_any(repository: i64) -> bool;
     /// Whether the repository has this file and it is on the disk, with this size. For whoever has just uploaded it.
     fn is_kept(who: bs.access.Subject, repository: i64, file: bs.large.File) -> bool fails { Failure };
     /// The file with this hash, if the repository has it.
@@ -121,6 +123,13 @@ pub service Lfs {
     /// The files of a repository, the largest first.
     fn files(who: bs.access.Subject, repository: i64, page: bs.db.Page) -> bs.db.Listed<Held> fails { Failure };
     fn total(who: bs.access.Subject, repository: i64) -> Total fails { Failure };
+    /// Those that nothing in Git points to.
+    fn unused(who: bs.access.Subject, repository: i64) -> Total fails { Failure };
+    /// Asks for a thorough search for the files that are marked as unused, after which those go that nothing names, without the wait. It goes on in the
+    /// background, and `removal` has what it did. For whoever administers the repository.
+    fn forget_unused(who: bs.access.Subject, repository: i64) fails { Failure };
+    /// The last one that somebody asked for.
+    fn removal(who: bs.access.Subject, repository: i64) -> Option<Removal> fails { Failure };
     /// Whether files are still to be looked for that belong to commits of merge requests, or that could not be done.
     fn is_incomplete(who: bs.access.Subject, repository: i64) -> bool fails { Failure };
 }
@@ -130,6 +139,7 @@ priv bundle Parts = { sql.Db, std.sys.Clock, bs.large.Disk, bs.pushes.Pushes }
 pub layer Lfs.Live(l: bs.store.Layout, limits: Limits): Lfs needs { Parts } {
     fn limits() -> Limits { limits }
     fn has(who: bs.access.Subject, repository: i64, wanted: Vec<bs.large.File>) -> Vec<bool> fails { Failure } { has_these(who, repository, wanted)? }
+    fn has_any(repository: i64) -> bool { (try number(sql"SELECT EXISTS (SELECT 1 FROM lfs_files WHERE repository_id = $repository)")).ok() == .Some(1i64) }
     fn is_kept(who: bs.access.Subject, repository: i64, file: bs.large.File) -> bool fails { Failure } { has_these(who, repository, [file.clone()])?[0] && bs.large.is_there(l, file) }
     fn find(who: bs.access.Subject, repository: i64, sha256: str) -> Option<bs.large.File> fails { Failure } {
         let _ = reading(who, repository)?
@@ -150,6 +160,15 @@ pub layer Lfs.Live(l: bs.store.Layout, limits: Limits): Lfs needs { Parts } {
     fn total(who: bs.access.Subject, repository: i64) -> Total fails { Failure } {
         let _ = reading(who, repository)?
         total_of(repository)?
+    }
+    fn unused(who: bs.access.Subject, repository: i64) -> Total fails { Failure } {
+        let _ = reading(who, repository)?
+        unused_of(repository)?
+    }
+    fn forget_unused(who: bs.access.Subject, repository: i64) fails { Failure } { ask_to_forget(who, repository)? }
+    fn removal(who: bs.access.Subject, repository: i64) -> Option<Removal> fails { Failure } {
+        let _ = reading(who, repository)?
+        removal_of(repository)?
     }
     fn is_incomplete(who: bs.access.Subject, repository: i64) -> bool fails { Failure } {
         let _ = reading(who, repository)?
@@ -354,7 +373,7 @@ priv fn keep_upload(l: bs.store.Layout, limits: Limits, who: bs.access.Subject, 
         },
     }
     let now = bs.db.now()
-    bs.large.keep(l, move i, { tx => provide { sql.InTx(tx) } {
+    bs.large.keep(l, move i, { tx, _ => provide { sql.InTx(tx) } {
         // Many can have uploaded for this owner at once, a fork can have taken the room, or the repository has another owner now.
         // The same rule as at the beginning, so that nobody learns more from it. The row of the file itself is there already.
         let owner = number(sql"SELECT COALESCE((SELECT owner_id FROM repositories WHERE id = $id), 0)")?

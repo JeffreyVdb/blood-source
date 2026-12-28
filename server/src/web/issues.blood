@@ -64,13 +64,11 @@ priv const OWN_TICK_COMMENT: u32 = 73
 /// The addresses of comments that older clients use are this much higher.
 priv const OLDER: u32 = 100
 
-/// What is not there yet: an empty list, a 404 for one of it, and a refusal for a change. Each address has an
+/// What is not there yet: an empty list, and a refusal for a change. Each address has an
 /// id of its own, the kind and its place in the list.
 priv const NOT_YET: u32 = 200
 priv const EMPTY: u32 = 200
-priv const NO_SUCH: u32 = 250
 priv const NO_WATCH: u32 = 300
-priv const NO_ASSETS: u32 = 400
 priv const NO_SUBSCRIPTION: u32 = 550
 priv const KIND: u32 = 50
 
@@ -146,19 +144,10 @@ pub fn routes() -> Vec<bs.web.Route> {
         // Issues and merge requests with the words of `q` in their title, or whose number begins like it.
         bs.web.Route { method: .Get, path: "$own/find-issues", id: OWN_FIND },
     ]
-    let comment = "$api/issues/comments/{id}"
     let missing: Vec<(http.Method, str, u32)> = [
         (.Get, "$one/subscriptions/check", NO_WATCH), (.Put, "$one/subscriptions/{user}", NO_SUBSCRIPTION),
-        (.Delete, "$one/subscriptions/{user}", NO_SUBSCRIPTION),
+        (.Delete, "$one/subscriptions/{user}", NO_SUBSCRIPTION), (.Get, "$one/subscriptions", EMPTY),
     ]
-    for what in ["assets", "subscriptions"] { missing.push((.Get, "$one/$what", EMPTY)) }
-    missing.push((.Get, "$comment/assets", EMPTY))
-    for place in [one, comment] {
-        missing.push((.Post, "$place/assets", NO_ASSETS))
-        missing.push((.Get, "$place/assets/{attachment_id}", NO_SUCH))
-        missing.push((.Patch, "$place/assets/{attachment_id}", NO_ASSETS))
-        missing.push((.Delete, "$place/assets/{attachment_id}", NO_ASSETS))
-    }
     let n: u32 = 0
     for (method, path, kind) in missing {
         all.push(bs.web.Route { method, path: path.clone(), id: kind + n })
@@ -755,7 +744,6 @@ priv fn not_yet(mut call: httpd.Call, id: u32, at: bs.web.At) needs { bs.web.Ser
             bs.web.set_page_headers(mut call, bs.web.wanted_page(call), 0)
             bs.web.reply_json(mut call, 200, Vec<bs.web.Never>.new())?
         },
-        NO_SUCH => fail bs.web.missing(),
         NO_WATCH => {
             let _ = at.signed_in()?
             let api = bs.web.api_url(bs.web.site_url(call), at.it)
@@ -763,9 +751,7 @@ priv fn not_yet(mut call: httpd.Call, id: u32, at: bs.web.At) needs { bs.web.Ser
         },
         _ => {
             let _ = bs.web.repository_at(call, .Discuss)?
-            fail bs.web.refuse(422, .NotPossible {
-                what: if id == NO_ASSETS { .Attachments } else { .Subscriptions },
-            })
+            fail bs.web.refuse(422, .NotPossible { what: .Subscriptions })
         },
     }
 }

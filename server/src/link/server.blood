@@ -534,11 +534,11 @@ priv fn answer_hook(stream: Stream, h: HookRequest) needs { Hooks, Wire } fails 
         }
     }
     let done = try decide(h, input)
-    let refused: Option<str> = if done is .Err(e) { .Some(short(e.message)) } else { .None }
-    send_frame(stream, .Answer, std.bytes.of_str(std.json.encode(HookAnswer { refused })))?
+    let (refused, hint): (Option<str>, Option<str>) = match done { .Ok(.Some(h)) => (.None, .Some(short(h))), .Ok(.None) => (.None, .None), .Err(e) => (.Some(short(e.message)), .None) }
+    send_frame(stream, .Answer, std.bytes.of_str(std.json.encode(HookAnswer { refused, hint })))?
 }
 
-priv fn decide(h: HookRequest, input: [u8]) needs { Hooks } fails { NotAllowed } {
+priv fn decide(h: HookRequest, input: [u8]) -> Option<str> needs { Hooks } fails { NotAllowed } {
     Hooks.pre_receive(Hook { push: h.push, secret: h.secret.clone(), quarantine: h.quarantine.clone() }, read_changes(input)?)?
 }
 

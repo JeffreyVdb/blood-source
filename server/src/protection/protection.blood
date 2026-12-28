@@ -161,7 +161,7 @@ priv fn ask_rows(who: bs.access.Subject, r: bs.repositories.Repository, issue: i
     if !has_right(rule, .Merge, who, can_write)? { out.push(.NotAllowed) }
     let pusher: Option<i64> = if rule.ignore_pusher { pusher_of(issue, wanted)? } else { .None }
     add_reviews(mut out, r, rule, issue, wanted.author_id, pusher, bs.reviews.verdicts(issue)?)?
-    if rule.needs_checks { if missing_checks(rule, bs.statuses.latest(r.id, wanted.head_commit)?) is .Some(missing) { out.push(.Checks { missing }) } }
+    if rule.needs_checks { if missing_checks(rule, bs.statuses.latest(r.id, wanted.head_commit)?)? is .Some(missing) { out.push(.Checks { missing }) } }
     if waits_for > 0 { out.push(.Dependencies { count: waits_for }) }
     let is_override = can_write && ((!rule.applies_to_admins && r.permission.includes(.Admin)) || has_right(rule, .Bypass, who, can_write)?)
     (Ruling { obstacles: out, is_override, rule: .Some(rule) }, wanted)
@@ -244,15 +244,24 @@ priv fn does_count(r: bs.repositories.Repository, rule: Rule, account: i64) -> b
     has_right(rule, .Approve, who, can_write)?
 }
 
+/// Whether this name or pattern asks for a check of Actions. Then only the run itself can meet it.
+priv fn asks_for_actions(repository: i64, check: str) -> bool needs { sql.Db } fails { bs.work.Failure } {
+    if bs.statuses.is_of_actions(repository, check)? { return true }
+    check.contains("*") && bs.statuses.names_of_server(repository)?.any({ name => fits(check, name) })
+}
+
 /// The checks that have to pass and have not. `None` if all is well.
-priv fn missing_checks(rule: Rule, now: [bs.statuses.Status]) -> Option<Vec<str>> {
+priv fn missing_checks(rule: Rule, now: [bs.statuses.Status]) -> Option<Vec<str>> needs { sql.Db } fails { bs.work.Failure } {
     if now.is_empty() && rule.checks.is_empty() { return .Some([]) }
     let missing: Vec<str> = []
     for s in now {
         if !bs.statuses.is_passed(s.state) && (rule.checks.is_empty() || rule.checks.any({ c => fits(c, s.context) })) { missing.push(s.context.clone()) }
     }
-    // One that nobody has reported yet has not passed either.
-    for c in rule.checks { if !now.any({ s => fits(c, s.context) }) { missing.push(c.clone()) } }
+    // One that nobody has reported yet has not passed either, and neither has one of Actions that somebody else reported.
+    for c in rule.checks {
+        if now.any({ s => s.is_by_server() && fits(c, s.context) }) { continue }
+        if !now.any({ s => fits(c, s.context) }) || asks_for_actions(rule.repository, c)? { missing.push(c.clone()) }
+    }
     if missing.is_empty() { .None } else { .Some(missing) }
 }
 

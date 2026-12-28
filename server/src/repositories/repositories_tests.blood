@@ -468,6 +468,20 @@ priv fn fill(mut rng: std.rand.Rng) needs { sql.Db } fails { sql.Error } {
     }
 }
 
+/// Jobs that run, for these repositories: 1 to 6 have one with the same number, and 7 to 12 are the same for those numbers, but cancelled. Archiving cancels too.
+priv fn fill_jobs() needs { sql.Db } fails { sql.Error } {
+    let _ = sql"UPDATE repositories SET has_actions = 1 WHERE id <= 6".exec()?
+    let _ = sql"INSERT INTO runners (id, uuid, name, secret_hash, state, labels, created_at) VALUES (1, 'u', 'm', zeroblob(32), 'approved', '[]', 1)".exec()?
+    for id in 1i64..=12 {
+        let repository = (id - 1) % 6 + 1
+        let cancelled: Option<i64> = if id > 6 { .Some(1) } else { .None }
+        let _ = sql"INSERT INTO runs (id, repository_id, number, path, name, title, content, workflow_commit, event, payload, commit_id, ref, is_outside, approved_at, state, created_at)
+            VALUES ($id, $repository, $id, 'a.yml', 'a', 'a', '', '', 'schedule', '{}', '', '', 0, 1, 'running', 1)".exec()?
+        let _ = sql"INSERT INTO jobs (id, run_id, repository_id, owner_id, attempt, place, key, name, state, runner_id, claim, timeout_ms, cancel_at)
+            SELECT $id, $id, id, owner_id, 1, 0, 'a', 'a', 'running', 1, ${"c$id"}, 1, COALESCE($cancelled, archived_at) FROM repositories WHERE id = $repository".exec()?
+    }
+}
+
 /// 32 characters, as the table wants them.
 priv fn padded(s: str) -> str {
     let out = s.clone()
@@ -492,8 +506,8 @@ priv fn everybody() -> Vec<bs.access.Subject> needs { sql.Db } fails { sql.Error
     }
     // Jobs of a few repositories, of which some are deleted.
     for id in 1i64..=6 {
-        for permissions in ["null", "{\"contents\":\"read\"}", "{\"issues\":\"write\"}", "{}"] {
-            out.push(account(bs.access.ACTIONS, false, .None, .Job { id, repository: id, rights: bs.access.job_rights(id % 2 == 0, permissions) }))
+        for permissions in ["null", "{\"contents\":\"read\"}", "{\"issues\":\"write\"}", "{\"pull-requests\":\"read\"}", "{}"] {
+            for job in [id, id + 6] { out.push(account(bs.access.ACTIONS, false, .None, .Job { id: job, repository: id, rights: bs.access.job_rights(id % 2 == 0, permissions) })) }
         }
     }
     out
@@ -507,6 +521,7 @@ test "the filter for lists says the same as decide, for everybody and everything
             provide { csqlite.Open("", .{ access: .Memory }) } {
                 let _ = sql.migrate(bs.store.migrations())?
                 fill(mut rng)?
+                fill_jobs()?
                 for who in everybody()? {
                     let visible = sql"SELECT r.id FROM repositories r WHERE ${bs.access.visible_repositories(who)}".query_as<Id>()?
                     let ids = [v.id for v in visible]
@@ -515,6 +530,15 @@ test "the filter for lists says the same as decide, for everybody and everything
                         let may = bs.access.decide(who, .ReadRepository, .Repository(k.facts)) == .Allow
                         assert (seed, who.clone(), id, ids.contains(id)) == (seed, who.clone(), id, may)
                         if may { shown += 1 } else { hidden += 1 }
+                        // The same for merge requests, and for what is said at one of the two.
+                        let one = sql"SELECT r.id FROM repositories r WHERE r.id = $id AND ${bs.access.repositories_with_visible_merges(who)}".query_as<Id>()?
+                        assert (seed, who.clone(), id, one.len() == 1) == (seed, who.clone(), id, bs.access.decide(who, .ReadMerges, .Repository(k.facts)) == .Allow)
+                        for about in [bs.access.About.Issue, .Merge] {
+                            let is_merge = if about == .Merge { 1i64 } else { 0i64 }
+                            let said = sql"SELECT r.id FROM repositories r, (SELECT $is_merge AS is_merge) i WHERE r.id = $id AND ${bs.access.visible_conversations(who)}".query_as<Id>()?
+                            let may_read = bs.access.decide(who, .ReadIssues, .Repository(bs.access.Repository { about, ..k.facts })) == .Allow
+                            assert (seed, who.clone(), id * 2 + is_merge, said.len() == 1) == (seed, who.clone(), id * 2 + is_merge, may_read)
+                        }
                     }
                 }
             }

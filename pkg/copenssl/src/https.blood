@@ -29,6 +29,8 @@ pub struct Request {
     /// `Host`, `Content-Length`, `Connection` and `Accept-Encoding` come by themselves.
     pub headers: Vec<(str, str)> = [],
     pub body: str = "",
+    /// A body that is no text. It comes behind `body`.
+    pub bytes: Vec<u8> = [],
 }
 
 @derive(Copy, Eq, Show)
@@ -93,6 +95,7 @@ pub fn Reply.header(r: Reply, name: str) -> Option<str> {
 pub fn send(request: Request, ca_file: Option<str>, limits: Limits) -> Reply needs { Sys } fails { Failure } {
     let text = head_of(request)?
     text.push_str(request.body)
+    text.push_bytes(request.bytes)
     let handle: u64 = 0
     let address = if request.address is .Some(a) { a.text() } else { "" }
     let secure: i32 = if request.secure { 1 } else { 0 }
@@ -123,7 +126,7 @@ priv fn head_of(r: Request) -> std.bytes.Bytes fails { Failure } {
     out.push_str(" HTTP/1.1\r\nHost: $host")
     if r.port != (if r.secure { 443u16 } else { 80 }) { out.push_str(":${r.port}") }
     out.push_str("\r\nConnection: close\r\nAccept-Encoding: identity\r\n")
-    if r.method != .Get { out.push_str("Content-Length: ${r.body.len()}\r\n") }
+    if r.method != .Get { out.push_str("Content-Length: ${r.body.len() + r.bytes.len()}\r\n") }
     for h in r.headers {
         if h.0 == "" || h.0.contains(":") || h.0.contains(" ") || !is_plain(h.0) || !is_plain(h.1) {
             fail problem(.Usage, "a header holds characters that are not allowed")

@@ -4,6 +4,7 @@ import { createMemo, createSignal, For, lazy, onSettled, Show } from 'solid-js';
 import { pageAddress } from '../../api/page';
 import type { Entry, Tree } from '../../api/shapes';
 import { commitAddress, encodePath, repoAddress, shortId } from '../../app/addresses';
+import { sizeInWords } from '../../app/size';
 import { FileIcon } from '../../design/Icon';
 import { whenNear } from '../../design/near';
 import { sizes } from '../../design/sizes';
@@ -132,6 +133,7 @@ function Piece(props: {
             name: entry.name,
             kind: entry.kind,
             to: `${props.base}/${entry.link ?? encodeURIComponent(entry.name)}`,
+            large: entry.large && { is: entry.large, size: entry.size ?? 0 },
             submodule: entry.kind === 'submodule' ? shortId(entry.id) : undefined,
             subject: commit?.subject,
             commit: commit && commitAddress(props.tree.repo, commit.id),
@@ -215,6 +217,8 @@ interface RowData {
   name: string;
   kind: Entry['kind'];
   to: string;
+  /** Only for a file in Git LFS. */
+  large?: { is: 'here' | 'missing'; size: number };
   submodule?: string;
   subject?: string;
   commit?: string;
@@ -224,7 +228,7 @@ interface RowData {
 function Row(props: { row: RowData }) {
   return (
     <tr>
-      <td class="tree-name">
+      <td class={['tree-name', { 'with-size': props.row.large !== undefined }]}>
         <FileIcon kind={props.row.kind} />
         <a href={props.row.to}>
           {props.row.name}
@@ -233,6 +237,16 @@ function Row(props: { row: RowData }) {
             <code class="muted">@ {props.row.submodule}</code>
           </Show>
         </a>
+        <Show when={props.row.large}>
+          {(large) => (
+            <span
+              class="tree-size num"
+              title={large().is === 'here' ? t.largeHere : t.largeMissingMore}
+            >
+              {large().is === 'here' ? sizeInWords(large().size) : t.largeMissing}
+            </span>
+          )}
+        </Show>
       </td>
       <td class="tree-commit">
         <Show when={props.row.commit}>

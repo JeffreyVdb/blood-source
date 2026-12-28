@@ -6,7 +6,7 @@ Blood Source itself is under the MIT licence, see LICENSE. Its binary contains t
 
 ## Blood 0.0.25 (MIT)
 
-The library of the language, and its packages ansi, html, http, log, md, regex, schedule, sql, tls, tls.io, toml. From https://github.com/anomalyco/blood.
+The library of the language, and its packages ansi, html, http, image, log, md, regex, schedule, sql, tls, tls.io, toml. From https://github.com/anomalyco/blood.
 
 ```text
 MIT License

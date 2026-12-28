@@ -64,6 +64,7 @@ priv layer Paper: bs.pushes.Git {
         if new.starts_with("5") { .Some([bs.signing.Signed { commit: new.clone(), proof }]) } else { .Some([]) }
     }
     fn parting(path: str, quarantine: Option<str>, a: str, b: str) -> Option<str> fails { bs.pushes.GitFailed } { .Some(a.clone()) }
+    fn heavy(path: str, quarantine: str, news: [str], limit: Option<u64>) -> Vec<bs.pushes.Heavy> fails { bs.pushes.GitFailed } { [] }
     fn change(path: str, changes: [bs.pushes.Change]) fails { bs.pushes.GitFailed } { () }
     fn rule(who: bs.access.Subject, r: bs.repositories.Repository, path: str, issue: i64) -> bs.protection.Ruling fails { bs.pushes.GitFailed } {
         bs.protection.Ruling { obstacles: [], is_override: false }

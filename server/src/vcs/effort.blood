@@ -17,6 +17,9 @@ pub fn Effort.awaited(limit_ms: u64) -> Effort { Effort { until: std.u64.saturat
 /// have to run one after the other.
 pub fn Effort.aside(limit_ms: u64) -> Effort { Effort { until: std.u64.saturating_add(now_ns(), ns_of(limit_ms)), slot: .Aside } }
 
+/// For a search that nobody waits for and that takes long, so it does not take the one place of `aside`.
+pub fn Effort.long(limit_ms: u64) -> Effort { Effort { until: std.u64.saturating_add(now_ns(), ns_of(limit_ms)), slot: .Long } }
+
 pub fn Effort.is_over(e: Effort) -> bool { now_ns() >= e.until }
 
 /// How many entries of a directory it may look at. Only somebody who waits gets an answer for more than can be kept.
@@ -29,7 +32,7 @@ pub fn Effort.look(e: Effort) needs { Engine } fails { Error } {
 }
 
 pub fn Effort.command(e: Effort, args: Vec<str>) -> Command {
-    Command { args: args.clone(), slot: e.slot, until: .Some(e.until), stoppable: true, steps_back: e.slot is .Aside }
+    Command { args: args.clone(), slot: e.slot, until: .Some(e.until), stoppable: true, steps_back: e.slot is .Aside | .Long }
 }
 
 /// Waits for a slot, in short pieces if the command can be stopped or has a deadline. Whoever has little time

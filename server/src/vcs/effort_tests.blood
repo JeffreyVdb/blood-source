@@ -134,6 +134,24 @@ test "long work looks at its time and at a server that stops, also when Git has 
     }
 }
 
+test "looking at files has a deadline, and ends the process of Git with it" {
+    provide { TestMachine } {
+        provide { Engine.Of(test_git()?), Git } {
+            let tmp = std.r#test.TempDir.with_prefix("vcs")?
+            defer { tmp.close()? }
+            let repo = VersionControl.create(tmp.join("r.git")?, branch("main"), .Sha1)?
+            let at = commit_on(repo, .None, 1, "one", [write_file(path("a"), "words")])?
+            let id = must(VersionControl.find(repo, at, path("a"))?)?.id
+            let (long, over) = (Effort.awaited(20_000), Effort.awaited(0))
+            assert VersionControl.sizes_in_time(repo, [id], long)? == [.Some(5)] && VersionControl.all_from(repo, 5, long)?.len() == 1
+            assert VersionControl.read_start(repo, id, 100, long)?.size == 5
+            assert (try VersionControl.sizes_in_time(repo, [id], over)) is .Err(.TooSlow)
+            assert (try VersionControl.all_from(repo, 5, over)) is .Err(.TooSlow)
+            assert (try VersionControl.read_start(repo, id, 100, over)) is .Err(.TooSlow)
+        }
+    }
+}
+
 test "both ways to count commits have one deadline" {
     provide { TestMachine } {
         let git = test_git()?

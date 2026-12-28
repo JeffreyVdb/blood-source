@@ -275,7 +275,7 @@ class Issues(Case):
             self.assertEqual(self.ask("bob", "GET", path), [])
         self.assertFalse(self.ask("bob", "GET", f"{ONE}/issues/1/subscriptions/check", shape="WatchInfo")["subscribed"])
         self.ask("bob", "GET", f"{ONE}/issues/1/assets/1", want=404)
-        for method, path, body in [("PUT", "subscriptions/bob", None), ("POST", "assets", b"x")]:
+        for method, path, body in [("PUT", "subscriptions/bob", None)]:
             self.assertEqual(self.ask("bob", method, f"{ONE}/issues/1/{path}", body, 422)["code"], "not-possible-yet")
         self.ask("bob", "GET", f"{ONE}/issues/9/assets", want=404)
 

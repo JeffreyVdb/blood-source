@@ -1,7 +1,8 @@
 import { useNavigate } from '@solidjs/router';
-import { createSignal } from 'solid-js';
+import { createSignal, For, Show } from 'solid-js';
 import * as common from '#texts/common';
 import * as fields from '#texts/fields';
+import * as large from '#texts/large-files';
 import * as t from '#texts/new-repository';
 import { badText, isAboutName } from '../../api/client';
 import { change } from '../../api/page';
@@ -21,6 +22,10 @@ import {
   TextField,
 } from '../../design/Field';
 import { TextShape } from '../../design/Shape';
+import { KINDS, setUpLargeFiles } from '../repository-settings/large-setup';
+import { Changes } from '../repository-settings/LargeSetupForm';
+import { toast } from '../../design/toast';
+import '../repository-settings/large-files.css';
 import './new.css';
 
 /** `/repo/create`, also with `?owner=`. */
@@ -41,16 +46,28 @@ export default function NewRepositoryPage() {
 const SHA_1 = 'SHA-1';
 const SHA_256 = 'SHA-256';
 
-type Field = 'owner' | 'name' | 'description' | 'visibility' | 'branch' | 'readme' | 'format';
+type Field =
+  'owner' | 'name' | 'description' | 'visibility' | 'branch' | 'readme' | 'format' | 'large';
+/** What is chosen when somebody asks for the setup: files that are large and never read as text. */
+const USUAL = ['images', 'design', 'video', 'audio'];
+
+const kindsIn = (values: Record<string, string>) =>
+  KINDS.flatMap(({ name }) => (values[`large-${name}`] === 'on' ? [name] : []));
 
 function Make(props: { data: NewRepositoryData }) {
   const navigate = useNavigate();
   const { verdict, check } = createNameCheck('repository');
   const [owner, setOwner] = createSignal(() => props.data.owner);
+  const [wantsLarge, setWantsLarge] = createSignal(false);
   const isMine = (name: string) => name === props.data.owners[0]?.name;
 
   const { busy, at, submit } = createForm<Field>({
-    check: ({ name }) => (name.trim() ? undefined : { at: 'name', text: fields.enterName }),
+    check: (values) => {
+      if (!values.name.trim()) return { at: 'name', text: fields.enterName };
+      return values.large === 'on' && kindsIn(values).length === 0
+        ? { at: 'large', text: large.chooseKind }
+        : undefined;
+    },
     send: async (values) => {
       const path = isMine(values.owner)
         ? '/api/v1/user/repos'
@@ -71,7 +88,19 @@ function Make(props: { data: NewRepositoryData }) {
           read: (json) => json as { name: string },
         },
       );
-      navigate(repoAddress({ owner: values.owner, name: made.name }));
+      const repo = { owner: values.owner, name: made.name };
+      if (values.large === 'on') {
+        const wish = { kinds: kindsIn(values), patterns: [], leave_out: true, propose: false };
+        try {
+          await setUpLargeFiles(repo, wish);
+        } catch {
+          // The repository is there. The settings have the same form, and say what is wrong.
+          toast(t.largeNotSetUp);
+          navigate(`${repoAddress(repo)}/settings/large-files`);
+          return;
+        }
+      }
+      navigate(repoAddress(repo));
     },
     explain: (error) => ({
       at:
@@ -143,6 +172,40 @@ function Make(props: { data: NewRepositoryData }) {
         <input type="checkbox" name="readme" />
         {t.readme}
       </label>
+      <div class="new-large">
+        <label class="choice">
+          <input
+            type="checkbox"
+            name="large"
+            onChange={(event) => setWantsLarge(event.currentTarget.checked)}
+          />
+          <span>
+            <strong>{t.large}</strong>
+            <span class="hint">{t.largeHint}</span>
+          </span>
+        </label>
+        <Show when={wantsLarge()}>
+          <fieldset class="large-kinds" aria-describedby="large-note">
+            <legend>{large.kinds}</legend>
+            <For each={KINDS}>
+              {({ name, words }) => (
+                <label class="check">
+                  <input
+                    type="checkbox"
+                    name={`large-${name}`}
+                    defaultChecked={USUAL.includes(name)}
+                  />
+                  {words}
+                </label>
+              )}
+            </For>
+          </fieldset>
+          <div class="note" id="large-note" role="alert">
+            <Show when={at('large')}>{(words) => <p class="error">{words()}</p>}</Show>
+          </div>
+          <Changes />
+        </Show>
+      </div>
       <details class="more">
         <summary>{t.moreOptions}</summary>
         <div class="form">

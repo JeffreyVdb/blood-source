@@ -38,6 +38,9 @@ priv struct EntryShape {
     id: Option<str>,
     @std.Json(omit_empty)
     size: Option<u64>,
+    /// Only for a file in Git LFS, whose `size` is that of the file itself: `here`, or `missing` if the server does not have it.
+    @std.Json(omit_empty)
+    large: Option<str>,
     /// Where in `last_commits.commits` the commit is that last changed it.
     @std.Json(omit_empty)
     last: Option<u64>,
@@ -54,6 +57,8 @@ priv struct Listed {
     last: Option<bs.web.page.CommitLine>,
     /// Whether the directory's own `last_change` lookup completed without timing out.
     last_ok: bool,
+    /// Whether files of Git LFS are in it.
+    has_large: bool,
     /// `None` if it takes longer than a page can wait. Then the interface asks for it by itself.
     last_commits: Option<LastCommits>,
 }
@@ -79,6 +84,7 @@ priv fn list(
     // In the order of the entries. The order in which they were found differs from one time to the next.
     let commits: Vec<bs.web.page.CommitLine> = []
     let numbers: std.Map<str, u64> = std.Map.new()
+    let large = large_in(s, here, dir)?
     let entries: Vec<EntryShape> = []
     for e in dir.entries {
         let id: Option<str> = if e.kind == "submodule" { .Some(e.id.clone()) } else { .None }
@@ -90,10 +96,39 @@ priv fn list(
             }
             place = numbers.lookup(commit)
         }
-        entries.push(EntryShape { name: e.name.clone(), link: e.link.clone(), kind: e.kind.clone(), id, size: e.size, last: place })
+        entries.push(EntryShape { name: e.name.clone(), link: e.link.clone(), kind: e.kind.clone(), id, size: e.size, large: .None, last: place })
+        if large.lookup(e.key()) is .Some((size, is_here)) {
+            let last = entries.len() - 1
+            entries[last].size = .Some(size)
+            entries[last].large = .Some(if is_here { "here" } else { "missing" })
+        }
     }
     let last_commits: Option<LastCommits> = if touched is .Some(all) { .Some(LastCommits { complete: !all.is_cut, commits }) } else { .None }
-    Listed { entries, total: dir.total, last, last_ok: change is .Some(_), last_commits }
+    Listed { entries, total: dir.total, last, last_ok: change is .Some(_), has_large: large.len() > 0, last_commits }
+}
+
+/// The files of Git LFS in a directory: their real size, and whether the server has them.
+priv fn large_in(s: bs.web.page.Shown, here: bs.web.page.Here, dir: bs.browse.Directory) -> Map<str, (u64, bool)> needs { bs.web.Services } fails { bs.web.Refusal } {
+    let out: Map<str, (u64, bool)> = Map.new()
+    if !bs.lfs.Lfs.has_any(s.at.it.id) { return out }
+    let found = bs.web.from_git(try bs.browse.pointers(s.place, here.commit, here.path, dir))?
+    let has = bs.lfs.Lfs.has(s.at.who, s.at.it.id, [bs.large.File { sha256: f.file.sha256.clone(), size: f.file.size } for f in found]) catch { e => fail bs.web.broken("$e") }
+    for i in 0..found.len() { out.insert(found[i].key.clone(), (found[i].file.size, has[i])) }
+    out
+}
+
+/// The file `e` as the page shows it: of Git LFS the file itself, if the repository has it. And whether it is in Git LFS.
+priv fn content_of(s: bs.web.page.Shown, here: bs.web.page.Here, e: bs.browse.Entry) -> (Vec<u8>, bool) needs { bs.web.Services } fails { bs.web.Refusal } {
+    let content = bs.web.from_git(try bs.browse.file(s.place, here.commit, here.path, e))?
+    // Everything in it that somebody wrote has its quotes escaped, so this is found only where it is meant.
+    if std.bytes.find(content, 0, content.len(), b",\"what\":\"pointer\",") == content.len() { return (content, false) }
+    let id = bs.vcs.ObjectId.parse(e.id) ?? fail bs.web.missing()
+    let start = bs.web.from_git(try bs.files.read(s.at.git, id, bs.files.POINTER_READS))?
+    let found = bs.files.behind(s.at.who, s.at.it.id, start) catch { e => fail bs.web.broken("$e") }
+    let file = found ?? return (content, true)
+    let shown = bs.browse.large_file(s.place, here.path, e, file) catch { e => fail bs.web.broken("$e") }
+    // One that is gone from the disk is as missing as one that never came. `doctor` finds it.
+    (shown ?? content, true)
 }
 
 /// `Readme` of docs/WEB.md.
@@ -114,16 +149,38 @@ priv fn readme(s: bs.web.page.Shown, here: bs.web.page.Here, dir: bs.browse.Dire
     (.Some(ReadmeShape { name: r.name.clone(), link: r.link.clone(), html: r.html.clone(), images: imgs }), complete)
 }
 
-/// The images in Markdown, as many as can be looked at while a page waits, and whether the scan
-/// finished before the deadline.
+/// The images in Markdown, as many as can be looked at while a page waits, and whether the page may be kept: the scan
+/// finished before the deadline, and none is in Git LFS.
 priv fn images_checked(s: bs.web.page.Shown, here: bs.web.page.Here, html: str) -> (Vec<bs.browse.Image>, bool) needs { bs.web.Services } fails { bs.web.Refusal } {
     if html == "" { return ([], true) }
     let until = std.sys.Clock.now() + bs.browse.PAGE_MS * 1_000_000
-    let imgs = bs.web.from_git(try bs.browse.images_in(s.place, here.commit, base_of(s, here.point), html, { => std.sys.Clock.now() < until }))?
-    (imgs, std.sys.Clock.now() < until)
+    let all = bs.web.from_git(try bs.browse.images_in(s.place, here.commit, base_of(s, here.point), html, { => std.sys.Clock.now() < until }))?
+    // Those in Git LFS get the size of the picture, and stay pointers only if the server does not have it.
+    let has_large = false
+    for i in 0..all.len() {
+        let .Some(p) = all[i].pointer.clone() else { continue }
+        has_large = true
+        let found = bs.lfs.Lfs.find(s.at.who, s.at.it.id, p.sha256) catch { e => fail bs.web.broken("$e") }
+        let .Some(file) = found else { continue }
+        if file.size != p.size || !bs.large.Store.is_there(file) { continue }
+        all[i].pointer = .None
+        if std.sys.Clock.now() > until { continue }
+        let picture = bs.browse.large_picture(s.place, file) catch { e => fail bs.web.broken("$e") }
+        if picture is .Some(one) {
+            all[i].width = one.width
+            all[i].height = one.height
+        }
+    }
+    (all, !has_large && std.sys.Clock.now() < until)
 }
 
-priv fn point_key(point: bs.web.page.PointShape) -> str { "${point.kind}/${point.name}/${point.commit}" }
+/// What a page is of, for the key of a whole page in the cache.
+///
+/// Which files of Git LFS the server has changes without a commit. So a page is not kept as a whole if one of them is on it, only its
+/// parts are. Directories say nothing about them until the repository has its first one, and that is part of the key.
+priv fn point_key(s: bs.web.page.Shown, point: bs.web.page.PointShape) -> str needs { bs.lfs.Lfs } {
+    "${point.kind}/${point.name}/${point.commit}/${if bs.lfs.Lfs.has_any(s.at.it.id) { "large" } else { "" }}"
+}
 
 priv fn meta_key(place: bs.browse.Place, kind: str, point: bs.web.page.PointShape, path: bs.vcs.TreePath) -> str {
     "page-meta/${place.key}/$kind/${point.commit}/${bs.web.page.sha256_hex(path.bytes())}"
@@ -162,20 +219,20 @@ priv fn home(mut call: httpd.Call, move s: bs.web.page.Shown) needs { bs.web.Ser
     }
     let packs = bs.web.takes_gzip(mut call)
     let mkey = meta_key(s.place, "home", here.point, here.path)
-    let pkey = point_key(here.point)
+    let pkey = point_key(s, here.point)
     if bs.web.page.cached_page_emails(mkey) is .Some(emails) {
         let key = bs.web.page.page_cache_key(call, s.place, "home", s.repo, pkey, "", emails)?
         if bs.web.page.try_reply_cached(mut call, key, packs)? { return }
     }
     let dir = bs.web.from_git(try bs.browse.directory(s.place, here.commit, here.path))?
     let faces = bs.web.page.Faces.new(call)
-    let Listed { entries, total, last, last_ok, last_commits } = list(call, s, here, dir, mut faces)?
+    let Listed { entries, total, last, last_ok, has_large, last_commits } = list(call, s, here, dir, mut faces)?
     let commits = bs.web.from_git(try bs.browse.count_commits(s.place, here.commit, bs.web.page.time_for(call)))?
     let found = bs.web.from_git(try bs.browse.licences(s.place, here.commit, .Some(dir.clone())))?
     let licences = LicenceNames { known: [l.id.clone() for l in found.licences], custom: [CustomLicence { path: f.path.clone(), link: f.link.clone() } for f in found.files if f.reading == "custom"] }
     let (readme, imgs_ok) = readme(s, here, dir)?
     let lc_ok = if last_commits is .Some(lc) { lc.complete } else { false }
-    let complete = last_ok && lc_ok && commits is .Some(_) && imgs_ok
+    let complete = last_ok && lc_ok && commits is .Some(_) && imgs_ok && !has_large
     let cache_key: Option<str> = if complete {
         let seen = faces.snapshot()
         let emails = [item.email.clone() for item in seen]
@@ -207,7 +264,7 @@ priv fn source(mut call: httpd.Call, move s: bs.web.page.Shown) needs { bs.web.S
     if bs.browse.is_known_file(s.place, here.commit, here.path) { return file(mut call, move s, move here)? }
     let packs = bs.web.takes_gzip(mut call)
     let mkey = meta_key(s.place, "dir", here.point, here.path)
-    let pkey = point_key(here.point)
+    let pkey = point_key(s, here.point)
     let path_hex = bs.web.page.sha256_hex(here.path.bytes())
     if bs.web.page.cached_page_emails(mkey) is .Some(emails) {
         let key = bs.web.page.page_cache_key(call, s.place, "dir", s.repo, pkey, path_hex, emails)?
@@ -218,10 +275,10 @@ priv fn source(mut call: httpd.Call, move s: bs.web.page.Shown) needs { bs.web.S
     if found is .Err(e) && e is .WrongKind | .NotFound { return file(mut call, move s, move here)? }
     let dir = bs.web.from_git(found)?
     let faces = bs.web.page.Faces.new(call)
-    let Listed { entries, total, last, last_ok, last_commits } = list(call, s, here, dir, mut faces)?
+    let Listed { entries, total, last, last_ok, has_large, last_commits } = list(call, s, here, dir, mut faces)?
     let (readme, imgs_ok) = readme(s, here, dir)?
     let lc_ok = if last_commits is .Some(lc) { lc.complete } else { false }
-    let complete = last_ok && lc_ok && imgs_ok
+    let complete = last_ok && lc_ok && imgs_ok && !has_large
     let cache_key: Option<str> = if complete {
         let seen = faces.snapshot()
         let emails = [item.email.clone() for item in seen]
@@ -253,14 +310,14 @@ priv struct FileHead {
 priv fn file(mut call: httpd.Call, move s: bs.web.page.Shown, move here: bs.web.page.Here) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
     let packs = bs.web.takes_gzip(mut call)
     let mkey = meta_key(s.place, "file", here.point, here.path)
-    let pkey = point_key(here.point)
+    let pkey = point_key(s, here.point)
     let path_hex = bs.web.page.sha256_hex(here.path.bytes())
     if bs.web.page.cached_page_emails(mkey) is .Some(emails) {
         let key = bs.web.page.page_cache_key(call, s.place, "file", s.repo, pkey, path_hex, emails)?
         if bs.web.page.try_reply_cached(mut call, key, packs)? { return }
     }
     let e = file_at(s, here)?
-    let content = bs.web.from_git(try bs.browse.file(s.place, here.commit, here.path, e))?
+    let (content, is_large) = content_of(s, here, e)?
     let html: Option<str> = .None
     if e.kind != "link" && e.kind != "submodule" && (e.size ?? 0u64) > 0 && highlight.language_of(e.name, "") == .Markdown {
         let folder = if here.path.split() is .Some((above, _)) { above } else { bs.vcs.TreePath.top() }
@@ -270,7 +327,7 @@ priv fn file(mut call: httpd.Call, move s: bs.web.page.Shown, move here: bs.web.
     let faces = bs.web.page.Faces.new(call)
     let last = last_of(call, s, here, mut faces)?
     let (images, imgs_ok) = images_checked(s, here, html ?? "")?
-    let complete = last is .Some(_) && imgs_ok
+    let complete = last is .Some(_) && imgs_ok && !is_large
     let cache_key: Option<str> = if complete {
         let seen = faces.snapshot()
         let emails = [item.email.clone() for item in seen]
@@ -326,7 +383,7 @@ priv fn blame(mut call: httpd.Call, move s: bs.web.page.Shown) needs { bs.web.Se
     let here = bs.web.page.point_in(call, s)?
     let packs = bs.web.takes_gzip(mut call)
     let mkey = meta_key(s.place, "blame", here.point, here.path)
-    let pkey = point_key(here.point)
+    let pkey = point_key(s, here.point)
     let path_hex = bs.web.page.sha256_hex(here.path.bytes())
     if bs.web.page.cached_page_emails(mkey) is .Some(emails) {
         let key = bs.web.page.page_cache_key(call, s.place, "blame", s.repo, pkey, path_hex, emails)?
@@ -392,7 +449,7 @@ priv fn licence(mut call: httpd.Call, move s: bs.web.page.Shown) needs { bs.web.
         return bs.web.page.reply(mut call, LicencePage { page: "licence", repo: s.repo, point: .None, licences: [], files: [] })?
     }
     let packs = bs.web.takes_gzip(mut call)
-    let key = bs.web.page.page_cache_key_from(s.place, "licence", s.repo, point_key(here.point), "", [])
+    let key = bs.web.page.page_cache_key_from(s.place, "licence", s.repo, point_key(s, here.point), "", [])
     if bs.web.page.try_reply_cached(mut call, key, packs)? { return }
     let found = bs.web.from_git(try bs.browse.licences(s.place, here.commit))?
     let files: Vec<LicenceText> = []

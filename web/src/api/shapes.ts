@@ -73,6 +73,8 @@ export interface Entry {
   kind: 'dir' | 'file' | 'program' | 'link' | 'submodule';
   id: string;
   size?: number;
+  /** A file of Git LFS, whose `size` is that of the file itself. `missing` if the server does not have it. */
+  large?: 'here' | 'missing';
   /** Which of `last_commits` changed it last. */
   last?: number;
 }

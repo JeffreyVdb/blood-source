@@ -43,12 +43,16 @@ priv struct Command {
     /// The directory for new objects, instead of the one of the repository. It is one of our own that is
     /// thrown away afterwards.
     priv objects: Option<str> = .None,
+    /// Only the objects of a push that is being checked, and none that the repository has: see [[Repository.incoming]].
+    priv only_new: bool = false,
     /// Nobody waits for it, so it leaves the processor and the disk to those that somebody waits for.
     priv steps_back: bool = false,
     /// It is `git fsck`: of the many lines about blemishes that it can write, only the first are kept.
     priv is_fsck: bool = false,
     /// What it may take while somebody waits for its answer, if a repository decides how much that is.
     priv quota: Option<Quota> = .None,
+    /// With these words among its errors a stream was not whole, also if Git was content.
+    priv broken_by: Option<str> = .None,
 }
 
 /// How long a question may take, and how large its answer may be, if nothing else is said.
@@ -129,7 +133,7 @@ priv fn start_git(repo: Option<Repository>, cmd: Command) -> Child needs { Machi
     }
     if repo is .Some(r) {
         let also: Vec<str> = []
-        if r.incoming is .Some(dir) { also.push(quoted_directory(r, dir)?) }
+        if r.incoming is .Some(dir) { if cmd.only_new { words.add("GIT_OBJECT_DIRECTORY=${incoming_directory(r, dir)?}") } else { also.push("\"${incoming_directory(r, dir)?}\"") } }
         if r.beside is .Some(dir) { also.push(quoted_objects(dir)?) }
         if cmd.objects is .Some(dir) {
             also.push(quoted_objects(r.dir)?)
@@ -195,10 +199,10 @@ priv fn same_name(a: str, b: str) -> bool {
     end < a.len() && b.len() > end && a[0..end + 1] == b[0..end + 1]
 }
 
-/// The directory of a push's new objects, for a variable that takes several with `:` in between.
+/// The directory of a push's new objects. It can stand between quotes in a variable that takes several with `:` in between.
 /// Only its name is taken from `dir`, so that nobody can have objects of elsewhere read. The rest can
 /// be written differently, because Git follows links to get there: "<real dir>/./objects/<name>".
-priv fn quoted_directory(r: Repository, dir: str) -> str fails { Error } {
+priv fn incoming_directory(r: Repository, dir: str) -> str fails { Error } {
     let parts = dir.split("/")
     let name = parts[parts.len() - 1].clone()
     let is_ours = name.starts_with("tmp_objdir-") && dir.ends_with("/objects/$name")
@@ -206,7 +210,7 @@ priv fn quoted_directory(r: Repository, dir: str) -> str fails { Error } {
     if !is_ours || plain.contains("\"") || plain.contains("\\") || plain.contains("\n") || plain.contains(":") {
         fail invalid("The directory with new objects is not one of this repository.")
     }
-    "\"$plain\""
+    plain
 }
 
 /// The objects of the repository in `dir`, which the server itself has found there, for the same variable.

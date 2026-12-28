@@ -384,6 +384,9 @@ priv fn decisions() -> Vec<(str, u16, u16)> {
         ("DELETE /api/v1/admin/users/{username}/keys/{id}", 401, 403),
         ("POST /api/v1/admin/users/{username}/repos", 401, 403),
         ("GET /api/blood-source/v1/admin/cache", 401, 403),
+        // Nobody has uploaded this one. Those that exist are in attachments_tests.blood.
+        ("GET /attachments/{uuid}", 404, 404),
+        ("GET /{owner}/{repo}/attachments/{uuid}", 404, 404),
         ("GET /api/blood-source/v1/admin/tasks", 401, 403),
         ("GET /api/blood-source/v1/admin/tasks/{id}", 401, 403),
         ("POST /api/blood-source/v1/admin/tasks/{id}/run", 401, 403),

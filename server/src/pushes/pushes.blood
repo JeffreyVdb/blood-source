@@ -34,6 +34,10 @@ pub service Git {
     fn changed_paths(path: str, quarantine: Option<str>, old: Option<str>, new: str) -> Vec<str> fails { GitFailed };
     /// The last commit that both have in their history.
     fn parting(path: str, quarantine: Option<str>, a: str, b: str) -> Option<str> fails { GitFailed };
+    // For large files.
+    /// The files of at least `least` bytes that a push brings, the largest first and at most a few hundred. Without `is_strict` it looks
+    /// only at pushes that are worth a hint, and fails sooner.
+    fn heavy(path: str, quarantine: str, news: [str], limit: Option<u64>) -> Vec<Heavy> fails { GitFailed };
     /// Changes all of these refs or none, and only from `old` to `new`. Runs no hooks.
     fn change(path: str, changes: [Change]) fails { GitFailed };
     /// What [[bs.protection.check_merge]] says about merging the merge request `issue`. It stands here
@@ -135,6 +139,8 @@ pub enum Failure {
     Undecided,
     /// The rule for the branch does not allow it.
     Protected { branch: str, why: Guard },
+    /// A file in an ordinary commit has more bytes than the repository takes. `files` are all of those, the largest first.
+    FileTooLarge { most: u64, files: Vec<Heavy>, has_lfs: bool },
     /// The server handles as many as it can already.
     TooMany,
     /// The merge request was changed, closed or merged since the merge began, or is just being merged.
@@ -213,6 +219,7 @@ pub fn Failure.code(f: Failure) -> bs.errors.Code {
         .OtherFormat { is, sent } => .OtherFormat { is, sent },
         .Undecided => .Undecided,
         .Protected { why, .. } => .BranchProtected { from: why.word() },
+        .FileTooLarge { most, .. } => .TooLargeForCommit { most },
         .TooMany => .Busy { with: .Pushes },
         .MergeChanged => .Outdated { what: .MergeRequest },
         .MergeBlocked => .MergeBlocked,
@@ -233,6 +240,7 @@ pub fn Failure.message(f: Failure) -> str {
         .Outdated { name } => "$name has changed in the meantime. Fetch and try again.",
         .Busy { name } => "Another push is changing $name. Try again in a moment.",
         .Protected { branch, why } => why.message(branch),
+        .FileTooLarge { most, files, has_lfs } => too_large_message(most, files, has_lfs),
         .OtherFormat { .. } | .Undecided | .TooMany | .MergeChanged | .MergeBlocked => f.code().message(),
         .Git { .. } => "The server could not work on the repository. Its log says why.",
         .Database(_) => "The database did not answer. Try again.",
@@ -253,6 +261,11 @@ pub service Pushes {
     ///
     /// `quarantine` is `GIT_QUARANTINE_PATH` of the hook. `forced` of the changes does not matter.
     fn propose(push: i64, secret: str, quarantine: Option<str>, changes: Vec<Change>) fails { Failure };
+    /// Looks for large files in what the hook of a push announces, before `propose`. Fails with `FileTooLarge` if the repository
+    /// does not take them. Answers a hint for whoever pushes, if there is a reason for one.
+    fn weigh(push: i64, secret: str, quarantine: Option<str>, changes: Vec<Change>) -> Option<str> fails { Failure };
+    /// The most bytes that a file in an ordinary commit may have, if there is a limit.
+    fn most_in_commit(repository: i64) -> Option<u64> fails { Failure };
     /// Records what a push did. Call it when its process and all its children are gone, however
     /// that went, and tell the client only afterwards. If it fails, nobody may be told anything,
     /// and the next comparison records it.

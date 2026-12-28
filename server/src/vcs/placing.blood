@@ -1,0 +1,77 @@
+/// Where in a commit some files are, in one pass over all of its directories, however many there are. For the pointers
+/// of large files: `bs.browse.large_places` knows what is in them.
+namespace bs.vcs
+
+/// Files of a commit by their size, each content once.
+pub struct Sized {
+    pub ids: Vec<ObjectId>,
+    /// Whether there are more entries than were to be looked at.
+    pub is_cut: bool,
+}
+
+/// Where one file is.
+pub struct Whereabouts {
+    /// The first paths, in the order of Git.
+    pub paths: Vec<Text>,
+    /// How many there are.
+    pub count: u64,
+}
+
+/// The files of `least` to `most` bytes among the first `entries` of a commit.
+priv fn find_sized(repo: Repository, commit: ObjectId, least: u64, most: u64, entries: u64) -> Sized needs { Machine } fails { Error } {
+    let out = Sized { ids: [], is_cut: false }
+    let seen: Set<ObjectId> = Set.new()
+    out.is_cut = each_entry(repo, commit, true, entries, { line, _ =>
+        // `100644 blob <id>     123`
+        let words = [w.clone() for w in split_bytes(line, ' ') if w.len() > 0]
+        if words.len() == 4 && words[1].view_of() == b"blob" && number_in(words[3]) is .Some(size) && size >= least && size <= most {
+            if id_of_digits(words[2]) is .Some(id) && seen.insert(id) { out.ids.push(id) }
+        }
+    })?
+    out
+}
+
+/// Where each of `files` is among the first `entries` of a commit, in the same order, with at most `shown` paths of each.
+priv fn find_places(repo: Repository, commit: ObjectId, files: [ObjectId], shown: u64, entries: u64) -> Vec<Whereabouts> needs { Machine } fails { Error } {
+    let out: Vec<Whereabouts> = [Whereabouts { paths: [], count: 0 } for _ in files]
+    if files.is_empty() { return out }
+    let at: Map<ObjectId, u64> = Map.new()
+    for i in 0..files.len() { at.insert(files[i], i) }
+    let _ = each_entry(repo, commit, false, entries, { line, path =>
+        let words = split_bytes(line, ' ')
+        if words.len() == 3 && id_of_digits(words[2]) is .Some(id) && at.lookup(id) is .Some(i) {
+            out[i].count += 1
+            if out[i].paths.len() < shown { out[i].paths.push(Text.of_bytes(path)) }
+        }
+    })?
+    out
+}
+
+/// Gives `body` what Git says of each file and its path. Answers whether there are more than `entries`.
+@inline
+priv fn each_entry(repo: Repository, commit: ObjectId, with_sizes: bool, entries: u64, body: |[u8], [u8]| -> ()) -> bool needs { Machine } fails { Error } {
+    let args: Vec<str> = ["ls-tree", "-r", "-z", "--full-tree"]
+    if with_sizes { args.push("-l") }
+    args.push(commit.hex())
+    let t = talk_about(repo, Command { args, slot: .Listing }, [])?
+    let seen: u64 = 0
+    let is_cut = false
+    let read = try {
+        loop {
+            let .Some(line) = t.until(0)? else { break }
+            seen += 1
+            if seen > entries { is_cut = true; break }
+            let tab = std.bytes.find_byte(line, 0, line.len(), '\t')
+            if tab == line.len() { fail t.broken() }
+            // slice: around the tab that was found.
+            body(line[0..tab], line[tab + 1..line.len()])
+        }
+    }
+    if is_cut || read is .Err(_) {
+        Talk.stop(move t)
+        read?
+        return is_cut
+    }
+    let _ = Talk.end(move t)?
+    false
+}

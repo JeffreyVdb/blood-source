@@ -23,7 +23,7 @@ priv fn render_texts(who: bs.access.Subject, repository: i64, texts: Vec<str>, s
     let found = targets(who, it, all, site)?
     let branch = path_text(it.default_branch)
     let base = "/${it.owner}/${it.name}"
-    let place = markdown.Place { links: "$base/src/branch/$branch/", images: "$base/media/branch/$branch/", folder: "" }
+    let place = markdown.Place { links: "$base/src/branch/$branch/", images: "$base/media/branch/$branch/", folder: "", attached: "/attachments/", site: site.clone() }
     let finder = finder_of(who, it)?
     let out: Vec<str> = []
     for i in 0..texts.len() {

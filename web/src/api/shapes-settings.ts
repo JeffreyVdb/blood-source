@@ -388,6 +388,79 @@ export interface MergingData extends OfRepo {
   };
 }
 
+/** A file of Git LFS that a repository has. */
+export interface LargeFile {
+  sha256: string;
+  size: number;
+  came_by: 'upload' | 'fork' | 'merge';
+  added_at: string;
+  /** Null while something in Git points to it. */
+  unused_since: string | null;
+  /** The first places in the default branch or elsewhere, and how many there are. */
+  paths: string[];
+  places: number;
+}
+
+export interface FileLock {
+  id: number;
+  path: string;
+  owner: string;
+  locked_at: string;
+}
+export interface Locks {
+  locks: FileLock[];
+  /** Asks for the rest as `after`. */
+  next: number | null;
+}
+
+export type FileKind = 'images' | 'design' | 'video' | 'audio' | 'documents' | 'archives';
+
+/** How the default branch says which files go into Git LFS. */
+export interface LargeSetup {
+  branch: string;
+  kinds: { name: FileKind; patterns: string[]; on: boolean; ordinary: number; bytes: number }[];
+  others: string[];
+  left_out: boolean;
+  /** What clones leave out instead, because somebody chose it in `.lfsconfig`. */
+  own_left_out: string | null;
+  may_push: boolean;
+  empty: boolean;
+}
+
+/** `/{owner}/{repo}/settings/large-files`. docs/LARGE-FILES.md says what all this is. */
+export interface LargeFilesData extends OfRepo {
+  section: 'large-files';
+  large_files: {
+    on: boolean;
+    incomplete: boolean;
+    most_in_commit: number | null;
+    count: number;
+    bytes: number;
+    unused: number;
+    unused_bytes: number;
+    /** The last time that somebody asked for the unused ones to go. */
+    removal: {
+      looking: boolean;
+      failed: boolean;
+      ended_at: string | null;
+      count: number;
+      bytes: number;
+    } | null;
+    files: LargeFile[];
+  };
+  locks: Locks;
+  /** What the last look at all versions found. */
+  history: {
+    looking: boolean;
+    failed: boolean;
+    ended_at: string | null;
+    files: number;
+    bytes: number;
+    largest: { id: string; size: number; path: string | null }[];
+  };
+  setup: LargeSetup;
+}
+
 /** What a rule says about a branch, or about all whose names fit a pattern. */
 export interface BranchRule {
   id: number;

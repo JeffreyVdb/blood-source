@@ -2,6 +2,7 @@
 // Tests that change something make an issue of their own, because all run side by side.
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
+import { crc32, deflateSync } from "node:zlib";
 import {
   axeSource,
   contextPool,
@@ -587,7 +588,9 @@ describe("writing", { concurrency: 4 }, () => {
       assert.equal(await field.inputValue(), "strong words");
       const tools = page.locator(".new-comment").getByRole("toolbar");
       await tools.getByRole("button").first().focus();
+      // The last one attaches files.
       await page.keyboard.press("End");
+      await page.keyboard.press("ArrowLeft");
       await page.keyboard.press("Enter");
       assert.match(await field.inputValue(), /^- \[ \] strong words/);
       await button(page, "Preview").click();
@@ -984,4 +987,223 @@ describe("settings", () => {
     await until(tracker, (now) => now === null);
     await tab.waitFor({ state: "detached" });
   });
+});
+
+/** A grey picture. */
+function png(width, height) {
+  const part = (type, data) => {
+    const body = Buffer.concat([Buffer.from(type), data]);
+    const [size, sum] = [Buffer.alloc(4), Buffer.alloc(4)];
+    size.writeUInt32BE(data.length);
+    sum.writeUInt32BE(crc32(body));
+    return Buffer.concat([size, body, sum]);
+  };
+  const head = Buffer.from([0, 0, 0, 0, 0, 0, 0, 0, 8, 0, 0, 0, 0]);
+  head.writeUInt32BE(width, 0);
+  head.writeUInt32BE(height, 4);
+  return Buffer.concat([
+    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+    part("IHDR", head),
+    part("IDAT", deflateSync(Buffer.alloc((width + 1) * height, 120))),
+    part("IEND", Buffer.alloc(0)),
+  ]);
+}
+const file = (name, buffer, mimeType = "application/octet-stream") => ({
+  name,
+  mimeType,
+  buffer,
+});
+/** Gives files to an element as somebody does who drops or pastes them. */
+const hand = (locator, type, files, words) =>
+  locator.evaluate(
+    (element, { type, files, words }) => {
+      const data = new DataTransfer();
+      for (const { name, bytes } of files)
+        data.items.add(new File([new Uint8Array(bytes)], name));
+      if (words) data.setData("text/plain", words);
+      const options = { bubbles: true, cancelable: true };
+      return !element.dispatchEvent(
+        type === "paste"
+          ? new ClipboardEvent(type, { ...options, clipboardData: data })
+          : new DragEvent(type, { ...options, dataTransfer: data }),
+      );
+    },
+    {
+      type,
+      words,
+      files: files.map(({ name, buffer }) => ({ name, bytes: [...buffer] })),
+    },
+  );
+
+describe("files", { concurrency: 4 }, () => {
+  inPage(
+    "come into a comment by button, by dropping and by pasting, in their order",
+    { who: "ada" },
+    async (page) => {
+      const number = await open("ada", "With pictures");
+      await visit(page, `${HOME}/issues/${number}`);
+      const field = comment(page);
+      await field.fill("Before\nAfter");
+      await field.evaluate((it) => it.setSelectionRange(6, 6));
+      const box = page.locator(".new-comment .writing-box");
+      await box
+        .locator("input[type=file]")
+        .setInputFiles([
+          file("one [1].png", png(900, 300)),
+          file("log.txt", Buffer.from("words")),
+        ]);
+      const lines = async () => (await field.inputValue()).split("\n");
+      const name = String.raw`!\[one \\\[1\\\]\.png\]\(\/attachments\/[0-9a-f-]{36}\)`;
+      const both = new RegExp(
+        String.raw`^Before\n${name}\n\[log\.txt\]\(\/attachments\/[0-9a-f-]{36}\)\nAfter$`,
+      );
+      await until(
+        () => field.inputValue(),
+        (text) => both.test(text),
+      );
+      await until(
+        () => focused(page),
+        (name) => name === "comment",
+      );
+
+      assert.ok(await hand(box, "dragover", [file("two.png", png(40, 40))]));
+      await page.getByText("Drop files here to attach them").waitFor();
+      await field.evaluate((it) =>
+        it.setSelectionRange(it.value.length, it.value.length),
+      );
+      assert.ok(await hand(box, "drop", [file("two.png", png(40, 40))]));
+      await until(lines, (all) => all[4]?.startsWith("![two.png]("));
+      assert.equal(
+        await page.getByText("Drop files here to attach them").count(),
+        0,
+      );
+      assert.ok(await hand(field, "paste", [file("image.png", png(30, 30))]));
+      await until(lines, (all) => all[5]?.startsWith("![image.png]("));
+      // From a table come words, and a picture of them.
+      assert.equal(
+        await hand(field, "paste", [file("image.png", png(3, 3))], "a\tb"),
+        false,
+      );
+      await checkAxe(page);
+
+      await button(page, "Comment").click();
+      const said = card(page, "Before");
+      const first = said.getByRole("img", { name: "one [1].png" });
+      await first.waitFor();
+      assert.deepEqual(
+        [await first.getAttribute("width"), await first.getAttribute("height")],
+        ["900", "300"],
+      );
+      await until(
+        () => first.evaluate((it) => it.naturalWidth),
+        (width) => width === 900,
+      );
+      assert.equal(await said.getByRole("img").count(), 3);
+      const link = said.getByRole("link", { name: "log.txt" });
+      await link.click();
+      await page.waitForURL(/\/attachments\//);
+      assert.equal(await page.locator("body").innerText(), "words");
+    },
+  );
+
+  inPage(
+    "are waited for, can be left out, and say why they did not arrive",
+    { who: "ada" },
+    async (page) => {
+      const number = await open("ada", "With slow files");
+      await visit(page, `${HOME}/issues/${number}`);
+      let go;
+      const gate = new Promise((resolve) => (go = resolve));
+      let asked = 0;
+      await page.route("**/attachments?name=*", async (route) => {
+        asked += 1;
+        if (asked === 1) await gate;
+        if (asked === 2) return route.abort();
+        await route.continue();
+      });
+      const field = comment(page);
+      const input = page.locator(".new-comment input[type=file]");
+      await field.fill("Look: ");
+      await input.setInputFiles([
+        file("slow.txt", Buffer.from("a")),
+        file("lost.txt", Buffer.from("b")),
+        file("unwanted.txt", Buffer.from("c")),
+      ]);
+      await button(page, "Leave out unwanted.txt").click();
+      // Whoever goes on typing keeps their place, and the file its own.
+      await field.press("End");
+      await page.keyboard.type("what a file");
+      await button(page, "Comment").click();
+      await says(page, "A file is still on its way.");
+      await checkAxe(page);
+      assert.equal((await comments(number)).length, 0);
+      await field.focus();
+      go();
+      await until(
+        () => field.inputValue(),
+        (text) =>
+          /^Look: \n\[slow\.txt\]\(\/attachments\/[^)]+\)\nwhat a file$/.test(
+            text,
+          ),
+      );
+      await page.keyboard.type("!");
+      assert.match(await field.inputValue(), /what a file!$/);
+      await says(page, "The server is not responding.");
+      page.problems = page.problems.filter((it) => !/ERR_FAILED/.test(it));
+      await button(page, "Try again").click();
+      await until(
+        () => field.inputValue(),
+        (text) => text.includes("[lost.txt](/attachments/"),
+      );
+      assert.equal(asked, 3);
+      assert.equal(await page.locator(".uploads").count(), 0);
+
+      await input.setInputFiles({
+        ...file("huge.bin", Buffer.alloc(0)),
+        buffer: Buffer.alloc(49e6),
+      });
+      await until(
+        () => field.inputValue(),
+        (text) => text.includes("[huge.bin](/attachments/"),
+      );
+    },
+  );
+
+  inPage(
+    "that a program attached are listed below, can go and come back",
+    { who: "ada" },
+    async (page) => {
+      const number = await open("ada", "From a program", "Nothing here");
+      for (const [name, data] of [
+        ["shot.png", png(500, 200)],
+        ["<b>trace.txt", Buffer.from("trace")],
+      ]) {
+        const body = new FormData();
+        body.append("attachment", new Blob([data]), name);
+        const answer = await fetch(
+          `${address}${API}/issues/${number}/assets?name=${encodeURIComponent(name)}`,
+          {
+            method: "POST",
+            body,
+            headers: { Authorization: `token ${people.ada.token}` },
+          },
+        );
+        assert.equal(answer.status, 201);
+      }
+      await visit(page, `${HOME}/issues/${number}`);
+      const list = page.getByRole("region", { name: "Attached files" });
+      await list.getByRole("link", { name: "<b>trace.txt" }).waitFor();
+      await until(
+        () => list.locator("img").evaluate((it) => it.naturalWidth),
+        (width) => width > 0,
+      );
+      await checkAxe(page);
+      await button(page, "Delete shot.png").click();
+      await button(page, "Bring it back").waitFor();
+      assert.equal((await issue(number)).assets.length, 1);
+      await button(page, "Bring it back").click();
+      await list.getByRole("link", { name: "shot.png" }).waitFor();
+      assert.equal((await issue(number)).assets.length, 2);
+    },
+  );
 });

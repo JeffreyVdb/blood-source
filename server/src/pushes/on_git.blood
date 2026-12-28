@@ -51,6 +51,12 @@ pub layer Git.Real: Git needs { bs.vcs.VersionControl, sql.Db } {
         let to = object_of(new)?
         bs.signing.signed_in(bs.vcs.Repository { dir: path.clone(), incoming: quarantine.clone() }, to, known) catch { e => fail failed(e) }
     }
+    fn heavy(path: str, quarantine: str, news: [str], limit: Option<u64>) -> Vec<Heavy> fails { GitFailed } {
+        find_heavy(path, quarantine, news, limit) catch {
+            GitFailed { reason } => fail GitFailed { reason },
+            e => fail GitFailed { reason: "$e" },
+        }
+    }
     fn change(path: str, changes: [Change]) fails { GitFailed } {
         let all: Vec<bs.vcs.RefChange> = []
         for c in changes {

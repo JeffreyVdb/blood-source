@@ -19,7 +19,8 @@ pub fn rendered(p: Place, base: Base, folder: bs.vcs.TreePath, id: bs.vcs.Object
     let key = "${key_of(p, if is_markdown { "markdown" } else { "plain" }, id.hex(), folder.bytes())} ${base.links}"
     if Cache.get(key) is .Some(bytes) { return .Some(std.text.from_utf8_lossy(bytes)) }
     let part = bs.files.read(p.git, id, MOST_README)?
-    if part.size > MOST_README { return .None }
+    // The text of a pointer is not what anybody wrote.
+    if part.size > MOST_README || part.pointer is .Some(_) { return .None }
     let bs.files.Content { bytes, .. } = move part
     let Decoded { text, .. } = decode(move bytes)?
     let html = if is_markdown { markdown.render(text, markdown.Place { links: base.links.clone(), images: base.images.clone(), folder: folder.lossy() }) } else { markdown.plain_readme(text) }
@@ -103,7 +104,7 @@ pub struct Image {
     pub width: Option<u64> = .None,
     @std.Json(omit_empty)
     pub height: Option<u64> = .None,
-    /// The repository has only a pointer of Git LFS there, so there is no image to show.
+    /// A file of Git LFS. For the page only if the server does not have it, so that there is no image to show.
     @std.Json(omit_empty)
     pub pointer: Option<bs.files.Pointer> = .None,
 }

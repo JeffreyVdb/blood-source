@@ -2,7 +2,7 @@
 """Git LFS with the real git and git-lfs, over HTTP and over SSH: tests/lfs/run.py [binary] [name...]
 
 docs/LARGE-FILES.md says how it should be. Every test has a directory, a server and an sshd of its own.
-Without a name also kills.py, which kills the server before each step, and full_disk.py, which fills a disk.
+Without a name also kills.py, which kills the server before each step, full_disk.py, which fills a disk, previews.py, pages.py and keeping_small.py.
 Python's standard library, git, OpenSSH, and git-lfs from scripts/fetch-clients.
 """
 
@@ -25,10 +25,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from accounts import run as accounts  # noqa: E402
 from git.world import FORMATS, SSHD, WAYS  # noqa: E402
-from lfs.world import CLIENTS, DAY, KIND, Case, pointer, sha, until  # noqa: E402
+from lfs.world import CLIENTS, DAY, KIND, PEOPLE, Case, Clocked, pointer, sha, until  # noqa: E402
 from programs import helper  # noqa: E402
-
-PEOPLE = ("ada", "bob", "carol", "dave")
 
 
 def said(answer):
@@ -370,6 +368,7 @@ class Exchange(Case):
             shown = w.ask("bob", "GET", f"repos/bob/tool/contents/{path}")
             self.assertEqual((base64.b64decode(shown["content"]), shown["size"], shown["lfs_oid"], shown["lfs_size"]), (pointer(data), len(pointer(data)), sha(data), len(data)))
         self.assertNotIn("lfs_oid", w.ask("bob", "GET", "repos/bob/tool/contents/README.md"))
+        # Without a line in .gitattributes, an archive has the pointer, as a clone has. tests/lfs/pages.py has the rest.
         status, archive, _ = w.call("GET", "bob/tool/archive/main.tar.gz")
         packed = subprocess.run(["tar", "-xzO", "tool/words"], input=archive, capture_output=True, check=True).stdout
         self.assertEqual(packed, pointer(text))
@@ -706,7 +705,8 @@ class Between(Case):
         self.assertEqual(media()[1], pointer(data))
         w.upload("bob/tool", data)
         self.assertEqual(media()[1], data)
-        self.assertEqual(w.call("GET", page)[1], shown[0][1])
+        after = [json.loads(w.call("GET", page)[1])["file"] for _ in range(2)]
+        self.assertEqual([(f["what"], f["size"]) for f in after], [("text", len(data))] * 2, "the page shows the file as soon as it is there")
         w.ask("bob", "PATCH", "repos/bob/tool", {"private": True}, 200)
         self.assertEqual([w.call("GET", page)[0], media()[0], media("carol")[0], w.get("bob/tool", data, "carol")[0]], [404] * 4)
         self.assertEqual(media("bob")[1], data)
@@ -1139,22 +1139,8 @@ class Limits(Case):
         self.assertEqual(w.put("bob/tool", os.urandom(900_000), "bob")[0], 507)
 
 
-class Unused(Case):
+class Unused(Clocked):
     """Files go 30 days after the last pointer to them, and never earlier. The clock of the server is set."""
-
-    def world(self, **more):
-        self.addCleanup(setattr, accounts, "BINARY", accounts.BINARY)
-        w = super().world(start=False, people=PEOPLE, ssh=False, binary=Path(helper("test_server")), **more)
-        self.clock = w.top / "clock"
-        self.ahead = 0
-        w.start(BLOOD_SOURCE_TEST_CLOCK=str(self.clock))
-        return w
-
-    def pass_days(self, days):
-        self.ahead += int(days * DAY)
-        temporary = self.clock.with_suffix(".new")
-        temporary.write_text(str(self.ahead))
-        temporary.rename(self.clock)
 
     def marks(self, w, repository):
         return dict(w.query("SELECT sha256, unused_since IS NOT NULL FROM lfs_files WHERE repository_id = ?", repository))
@@ -1624,7 +1610,7 @@ if __name__ == "__main__":
     others = []
     if not sys.argv[2:]:
         # They mostly wait for starts of the server, so they fit beside the tests here.
-        others = [subprocess.Popen([sys.executable, Path(__file__).with_name(name), *sys.argv[1:]], stdout=subprocess.PIPE, stderr=subprocess.STDOUT) for name in ("kills.py", "full_disk.py")]
+        others = [subprocess.Popen([sys.executable, Path(__file__).with_name(name), *sys.argv[1:]], stdout=subprocess.PIPE, stderr=subprocess.STDOUT) for name in ("kills.py", "full_disk.py", "previews.py", "pages.py", "keeping_small.py")]
     failed = 0
     try:
         accounts.main(__name__)

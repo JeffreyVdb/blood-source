@@ -116,6 +116,7 @@ priv fn staying() -> Vec<str> {
         "issue_references.actor_id", "issue_dependencies.created_by", "spent_times.account_id", "reactions.account_id", "merge_requests.merged_by", "merge_requests.shared_by", "reviews.author_id", "reviews.dismissed_by",
         "review_requests.requested_by", "line_comments.author_id", "line_comments.resolved_by", "line_comments.deleted_by",
         "commit_statuses.creator_id", "webhooks.created_by", "lfs_files.added_by",
+        "attachments.uploader_id", "attachments.person_id", "attachments.deleted_by",
         // Nobody sees it while the account is gone.
         "stopwatches.account_id",
         // Whoever administers the repository can take a lock away.
@@ -125,7 +126,7 @@ priv fn staying() -> Vec<str> {
         // They belong to an organisation and come back with it. Without it they do nothing.
         "labels.account_id", "webhooks.account_id",
         // What was done with workflows stays, and so do the numbers of jobs. Whoever owned a repository owns none any more.
-        "runs.actor_id", "runs.approved_by", "jobs.owner_id", "action_turns.owner_id", "action_trust.trusted_by", "action_values.created_by", "runners.approved_by", "runner_codes.created_by",
+        "runs.actor_id", "runs.approved_by", "runs.rerun_by", "jobs.owner_id", "action_turns.owner_id", "action_trust.trusted_by", "action_values.created_by", "runners.approved_by", "runner_codes.created_by",
         // They get no jobs while the account is gone or disabled: bs.actions asks. Codes are deleted with it.
         "runners.account_id", "runner_codes.account_id",
         // This file.

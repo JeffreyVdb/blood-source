@@ -22,6 +22,9 @@ pub fn latest(repository: i64, commit: str) -> Vec<Status> needs { sql.Db } fail
         ORDER BY context")?
 }
 
+/// Whether the server reported it about one of its own runs. See `is_of_server`, which asks the database the same.
+pub fn Status.is_by_server(s: Status) -> bool { s.creator_id is .None && s.target_url.starts_with("/") }
+
 /// Whether a check that says this does not stand in the way of a merge.
 pub fn is_passed(state: str) -> bool { state == "success" || state == "skipped" || state == "warning" }
 

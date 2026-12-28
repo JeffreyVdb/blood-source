@@ -196,10 +196,10 @@ priv fn read_blobs(repo: Repository, ids: Vec<ObjectId>, each: u64, total: u64) 
 }
 
 /// The sizes of these files, `None` for what is missing or no file.
-priv fn read_sizes(repo: Repository, ids: Vec<ObjectId>) -> Vec<Option<u64>> needs { Machine } fails { Error } {
+priv fn read_sizes(repo: Repository, ids: Vec<ObjectId>, effort: Option<Effort>) -> Vec<Option<u64>> needs { Machine } fails { Error } {
     let out: Vec<Option<u64>> = []
     if ids.is_empty() { return out }
-    let t = open_objects(repo)?
+    let t = if effort is .Some(e) { open_objects_for(repo, e)? } else { open_objects(repo)? }
     defer Talk.stop(move t)
     for id in ids { ask_object(mut t, true, std.bytes.of_str(id.hex())) }
     flush_questions(mut t)

@@ -1483,6 +1483,20 @@ msgctxt "new-repository.readme"
 msgid "Begin with a README, so that it can be cloned at once"
 msgstr ""
 
+#. Something that can be ticked.
+msgctxt "new-repository.large"
+msgid "Keep images and other large files out of clones"
+msgstr ""
+
+msgctxt "new-repository.largeHint"
+msgid "Git LFS keeps them beside Git, and a clone gets them only when somebody asks. Everybody who works with them needs git-lfs. You can also do this later, in the settings."
+msgstr ""
+
+#. After the repository was made, but not the commit that sets Git LFS up.
+msgctxt "new-repository.largeNotSetUp"
+msgid "The repository is there, but large files are not set up yet. Try again here."
+msgstr ""
+
 #. On a button that opens the rest of the form.
 msgctxt "new-repository.moreOptions"
 msgid "More options"
@@ -1922,7 +1936,7 @@ msgid "The input {name} is missing, unknown, or has a value that it does not tak
 msgstr ""
 
 msgctxt "errors.check-of-server"
-msgid "This check is reported by the server itself, so nobody else can report under its name."
+msgid "This name belongs to Actions: it ends with an event, such as (push), or begins with the name of a workflow. Only the server reports such checks."
 msgstr ""
 
 msgctxt "errors.no-patch"
@@ -3152,6 +3166,21 @@ msgctxt "source.entries"
 msgid "Entries {from} to {to}"
 msgstr ""
 
+#. The title of the size of a file in a list of files. Only large files, which are in Git LFS, have a size there.
+msgctxt "source.largeHere"
+msgid "Large file, stored with Git LFS"
+msgstr ""
+
+#. In the place of the size of a large file in a list of files.
+msgctxt "source.largeMissing"
+msgid "not on this server"
+msgstr ""
+
+#. The title of source.largeMissing.
+msgctxt "source.largeMissingMore"
+msgid "Stored with Git LFS, and nobody has uploaded the file itself to this server"
+msgstr ""
+
 #. Below a very long list of files and directories. {count} is how many there are, and {shown} how many of them the list has. The key is T.
 msgctxt "source.isCut"
 msgid "This is the first {shown} of {count} entry. Press <key/> to find any other by its name."
@@ -3176,12 +3205,12 @@ msgstr ""
 
 #. In place of an image in a README, when the repository does not have the file itself. {alt} is as in source.imageBroken.
 msgctxt "source.imageInLfs"
-msgid "Image: {alt} (stored with Git LFS)"
+msgid "Image: {alt} (not on this server)"
 msgstr ""
 
 #. The same as source.imageInLfs, when its author says nothing about it.
 msgctxt "source.imageInLfsWithoutWords"
-msgid "Image: no description (stored with Git LFS)"
+msgid "Image: no description (not on this server)"
 msgstr ""
 
 #. In place of a README that is too large, or not text.
@@ -3204,6 +3233,11 @@ msgstr ""
 #. Below the name of a picture that could not be loaded. {size} is the size of the file, such as “3.4 MB”.
 msgctxt "source-pictures.noPreview"
 msgid "{size}, no preview"
+msgstr ""
+
+#. In the place of the size of a picture that is stored with Git LFS and was never uploaded.
+msgctxt "source-pictures.missing"
+msgid "not on this server"
 msgstr ""
 
 #. On a button and in the list of commands: shows the list of all files beside this one.
@@ -3345,9 +3379,24 @@ msgctxt "file.asSource"
 msgid "Source"
 msgstr ""
 
-#. In place of a file. Git LFS keeps large files outside the repository.
+#. In place of a file that is missing. Git LFS keeps large files outside the repository.
 msgctxt "file.inLfs"
-msgid "<strong>Stored with Git LFS.</strong> Blood Source does not have the file itself."
+msgid "<strong>The file itself is not on this server.</strong> It is stored with Git LFS, and nobody has uploaded it here."
+msgstr ""
+
+#. A small fact about a file, beside its size. Large files are kept in Git LFS, outside the history of the repository.
+msgctxt "file.largeFile"
+msgid "Large file"
+msgstr ""
+
+#. The title of file.largeFile.
+msgctxt "file.largeFileMore"
+msgid "Stored with Git LFS. The history has only a short pointer to it."
+msgstr ""
+
+#. In a menu. It leads to the short text that Git has in the place of a large file.
+msgctxt "file.showPointer"
+msgid "Show the pointer"
 msgstr ""
 
 #. Before the size of a file.
@@ -4688,9 +4737,9 @@ msgctxt "diff.slider"
 msgid "How much of the image after the change is shown"
 msgstr ""
 
-#. In the place of an image.
+#. In the place of an image that is stored with Git LFS and was never uploaded.
 msgctxt "diff.imageInLfs"
-msgid "The image is in Git LFS, and Git has only a pointer to it."
+msgid "This server does not have the image. Git has only a pointer to it."
 msgstr ""
 
 #. In the place of an image.
@@ -6395,6 +6444,11 @@ msgctxt "repository-settings.danger"
 msgid "Danger zone"
 msgstr ""
 
+#. In the list of sections, and heading: files in Git LFS, and those in ordinary commits.
+msgctxt "repository-settings.largeFiles"
+msgid "Large files"
+msgstr ""
+
 #. <link> goes to the section repository-settings.danger.
 msgctxt "repository-settings.archivedNotice"
 msgid "This repository is archived, so its files and settings can’t be changed. Unarchive it in the <link>danger zone</link> first."
@@ -7830,6 +7884,26 @@ msgctxt "discussion.noText"
 msgid "No text."
 msgstr ""
 
+#. Names the list of files below a text.
+msgctxt "discussion.attachedFiles"
+msgid "Attached files"
+msgstr ""
+
+#. Button beside an attached file.
+msgctxt "discussion.deleteFile"
+msgid "Delete {file}"
+msgstr ""
+
+#. In place of the size of a file that somebody has just deleted.
+msgctxt "discussion.fileDeleted"
+msgid "Deleted"
+msgstr ""
+
+#. Button beside a file that somebody has just deleted.
+msgctxt "discussion.bringFileBack"
+msgid "Bring it back"
+msgstr ""
+
 #. For screen readers: a box to tick that has no words beside it.
 msgctxt "discussion.task"
 msgid "Task"
@@ -8097,6 +8171,41 @@ msgstr ""
 #. On a button of an editor: a list with boxes to tick.
 msgctxt "writing.tasks"
 msgid "List of tasks"
+msgstr ""
+
+#. Button above a field for a text: chooses files that come into the text. A verb.
+msgctxt "writing.attach"
+msgid "Attach files"
+msgstr ""
+
+#. The same with what else can be done, when the pointer rests on the button.
+msgctxt "writing.attachAbout"
+msgid "Attach files. You can also drop them on the text, or paste a picture."
+msgstr ""
+
+#. Over the field while somebody holds files above it.
+msgctxt "writing.dropHere"
+msgid "Drop files here to attach them"
+msgstr ""
+
+#. Names the list of files that are on their way into the text.
+msgctxt "writing.uploads"
+msgid "Files on their way"
+msgstr ""
+
+#. Names the bar that fills while a file is sent.
+msgctxt "writing.uploading"
+msgid "Uploading {file}"
+msgstr ""
+
+#. Button beside a file that is on its way or did not arrive.
+msgctxt "writing.leaveOut"
+msgid "Leave out {file}"
+msgstr ""
+
+#. Below the text, after somebody wanted to send it too early.
+msgctxt "writing.stillUploading"
+msgid "A file is still on its way. Send the text when it is there."
 msgstr ""
 
 msgctxt "writing.nothingToPreview"
@@ -11829,6 +11938,395 @@ msgctxt "merging-settings.archived"
 msgid "This repository is archived, so nothing is merged."
 msgstr ""
 
+#. Heading of the part that sets Git LFS up with one commit.
+msgctxt "large-files.setup"
+msgid "Keep large files out of clones"
+msgstr ""
+
+msgctxt "large-files.setupAbout"
+msgid "A file in an ordinary commit is in every clone for good, with all its versions. With Git LFS, Git keeps a small text file in its place, and git-lfs fetches the file itself when somebody needs it."
+msgstr ""
+
+msgctxt "large-files.setupArchived"
+msgid "An archived repository gets no new commits."
+msgstr ""
+
+msgctxt "large-files.kinds"
+msgid "Files to keep in Git LFS"
+msgstr ""
+
+#. Kinds of files.
+msgctxt "large-files.images"
+msgid "Images"
+msgstr ""
+
+msgctxt "large-files.design"
+msgid "Design files"
+msgstr ""
+
+msgctxt "large-files.video"
+msgid "Video"
+msgstr ""
+
+msgctxt "large-files.audio"
+msgid "Audio"
+msgstr ""
+
+msgctxt "large-files.documents"
+msgid "Documents"
+msgstr ""
+
+msgctxt "large-files.archives"
+msgid "Archives and programs"
+msgstr ""
+
+#. Below a kind of files that Git LFS takes already. {patterns}: *.png, *.jpg.
+msgctxt "large-files.kindOn"
+msgid "{patterns}. In Git LFS already."
+msgstr ""
+
+#. Below a kind of files. {size} is what they have together: 40 MB.
+msgctxt "large-files.kindOrdinary"
+msgid "{patterns}. {count} file is in ordinary commits, {size}."
+msgid_plural "{patterns}. {count} files are in ordinary commits, {size} together."
+msgstr[0] ""
+msgstr[1] ""
+
+#. Field for patterns such as *.step.
+msgctxt "large-files.patterns"
+msgid "Other files"
+msgstr ""
+
+msgctxt "large-files.patternsHint"
+msgid "Patterns with spaces between them: *.step *.sqlite"
+msgstr ""
+
+#. After a list of patterns of others. {patterns}: *.blend, maps/**.
+msgctxt "large-files.othersOn"
+msgid "Also in Git LFS: {patterns}."
+msgstr ""
+
+msgctxt "large-files.leaveOut"
+msgid "Leave the files out until somebody asks for them"
+msgstr ""
+
+msgctxt "large-files.leaveOutHint"
+msgid "A clone then has only the small text files in their place. Without this, a clone gets the files of the version it checks out, and leaves out older versions."
+msgstr ""
+
+msgctxt "large-files.leftOutAlready"
+msgid "Clones leave these files out until somebody asks for them."
+msgstr ""
+
+#. In place of the choice to leave all files out. {patterns}: raw/**, *.mov.
+msgctxt "large-files.ownLeftOut"
+msgid "The file .lfsconfig already says what clones leave out: {patterns}. The setup does not change that. Edit the file to leave out something else."
+msgstr ""
+
+#. Opens an explanation.
+msgctxt "large-files.whatChanges"
+msgid "What this changes for people"
+msgstr ""
+
+msgctxt "large-files.changesNew"
+msgid "Files of these kinds go into Git LFS from the next commit on, for everybody who has git-lfs. Those in earlier commits stay where they are."
+msgstr ""
+
+msgctxt "large-files.changesWithout"
+msgid "Without git-lfs, people see a small text file in place of each of these files. If they add one, it goes into an ordinary commit. The pages here show the real files."
+msgstr ""
+
+msgctxt "large-files.changesInstall"
+msgid "Everybody who works with these files installs git-lfs once and runs this:"
+msgstr ""
+
+msgctxt "large-files.changesFetch"
+msgid "This gets files that a clone left out, such as all in one folder:"
+msgstr ""
+
+#. How the commit is made.
+msgctxt "large-files.how"
+msgid "How to add it"
+msgstr ""
+
+msgctxt "large-files.commitTo"
+msgid "Commit to {branch}"
+msgstr ""
+
+msgctxt "large-files.propose"
+msgid "Open a merge request"
+msgstr ""
+
+msgctxt "large-files.proposeHint"
+msgid "On a branch of its own, so that others can look at it first."
+msgstr ""
+
+msgctxt "large-files.onlyPropose"
+msgid "You cannot push to {branch}, so this opens a merge request."
+msgstr ""
+
+msgctxt "large-files.isFirst"
+msgid "The repository is empty. This will be its first commit, on {branch}."
+msgstr ""
+
+#. Button.
+msgctxt "large-files.setUp"
+msgid "Set up"
+msgstr ""
+
+msgctxt "large-files.wasSetUp"
+msgid "{branch} is set up for large files."
+msgstr ""
+
+#. After the setup went to a merge request, as a link to it.
+msgctxt "large-files.wasProposed"
+msgid "Merge request #{number} sets it up."
+msgstr ""
+
+msgctxt "large-files.chooseKind"
+msgid "Choose a kind of files, enter a pattern, or leave files out of clones."
+msgstr ""
+
+msgctxt "large-files.nothingToSetUp"
+msgid "Everything you chose is set up already."
+msgstr ""
+
+msgctxt "large-files.rules"
+msgid "What may come in"
+msgstr ""
+
+#. Something that can be turned on.
+msgctxt "large-files.takes"
+msgid "Take new files in Git LFS"
+msgstr ""
+
+msgctxt "large-files.takesHint"
+msgid "When this is off, files that are here can still be downloaded."
+msgstr ""
+
+msgctxt "large-files.limit"
+msgid "Largest file in an ordinary commit, in MB"
+msgstr ""
+
+msgctxt "large-files.limitHint"
+msgid "The server refuses a push with a larger one, and its answer says how to use Git LFS. Leave it empty for no limit."
+msgstr ""
+
+msgctxt "large-files.enterNumber"
+msgid "Enter a number, such as 5."
+msgstr ""
+
+msgctxt "large-files.saved"
+msgid "The rules for large files are saved."
+msgstr ""
+
+msgctxt "large-files.files"
+msgid "Files in Git LFS"
+msgstr ""
+
+msgctxt "large-files.noFiles"
+msgid "There are none yet."
+msgstr ""
+
+#. Above the list of files. {size}: 1.2 GB.
+msgctxt "large-files.total"
+msgid "{count} file, {size}."
+msgid_plural "{count} files, {size} together."
+msgstr[0] ""
+msgstr[1] ""
+
+msgctxt "large-files.firstShown"
+msgid "These are the {number} largest. The API lists all of them."
+msgstr ""
+
+msgctxt "large-files.looking"
+msgid "The server is still finding out which commits have which files."
+msgstr ""
+
+#. Beside a file: no branch, tag or merge request has it.
+msgctxt "large-files.unused"
+msgid "Unused"
+msgstr ""
+
+#. After the first place where a file is.
+msgctxt "large-files.alsoAt"
+msgid "and {count} more place"
+msgid_plural "and {count} more places"
+msgstr[0] ""
+msgstr[1] ""
+
+#. In place of a path.
+msgctxt "large-files.noPlace"
+msgid "Not on the default branch"
+msgstr ""
+
+#. {since} is a time: 3 days ago.
+msgctxt "large-files.unusedSince"
+msgid "unused since <since/>"
+msgstr ""
+
+#. {time} is a time: 3 days ago.
+msgctxt "large-files.came"
+msgid "added <time/>"
+msgstr ""
+
+msgctxt "large-files.cameByFork"
+msgid "from a fork, <time/>"
+msgstr ""
+
+msgctxt "large-files.cameByMerge"
+msgid "from a merge request, <time/>"
+msgstr ""
+
+msgctxt "large-files.unusedTotal"
+msgid "{count} file is in no branch, tag or merge request, {size}."
+msgid_plural "{count} files are in no branch, tag or merge request, {size} together."
+msgstr[0] ""
+msgstr[1] ""
+
+#. Button, and title of the question.
+msgctxt "large-files.removeUnused"
+msgid "Remove unused files"
+msgstr ""
+
+msgctxt "large-files.removeUnusedAbout"
+msgid "The server first searches the whole of Git for them, which can take some minutes. Then those go that nothing needs. Somebody who has one in a commit that was not pushed yet can upload it again."
+msgstr ""
+
+#. Right after somebody asked for the unused files to go.
+msgctxt "large-files.removalAsked"
+msgid "The server searches for these files first."
+msgstr ""
+
+msgctxt "large-files.removalLooking"
+msgid "The server is searching the whole of Git for the unused files. Those that nothing needs go when it is done."
+msgstr ""
+
+#. {time} is a time: 3 days ago. {size}: 40 MB.
+msgctxt "large-files.removalDone"
+msgid "{count} unused file was removed <time/>, {size}."
+msgid_plural "{count} unused files were removed <time/>, {size} together."
+msgstr[0] ""
+msgstr[1] ""
+
+#. {time} is a time: 3 days ago.
+msgctxt "large-files.removalNothing"
+msgid "The search ended <time/>, and no file was removed: something in Git still needs them."
+msgstr ""
+
+msgctxt "large-files.removalFailed"
+msgid "The search did not work, so nothing was removed. Try again later, or look into the log of the server."
+msgstr ""
+
+msgctxt "large-files.locks"
+msgid "Locked files"
+msgstr ""
+
+msgctxt "large-files.locksAbout"
+msgid "git-lfs lets people lock a file while they work on it. It then stops others from pushing a change to that file. A push without git-lfs ignores locks."
+msgstr ""
+
+msgctxt "large-files.noLocks"
+msgid "No file is locked."
+msgstr ""
+
+#. {time} is a time: 3 days ago.
+msgctxt "large-files.lockedBy"
+msgid "by {person}, <time/>"
+msgstr ""
+
+#. Button beside a locked file.
+msgctxt "large-files.unlock"
+msgid "Remove the lock"
+msgstr ""
+
+msgctxt "large-files.unlockLabel"
+msgid "Remove the lock of {path}"
+msgstr ""
+
+msgctxt "large-files.unlockAbout"
+msgid "{person} locked {path}, and may be working on it. Talk to them first: both of you changing it means that one change is lost."
+msgstr ""
+
+msgctxt "large-files.unlocked"
+msgid "The lock is removed."
+msgstr ""
+
+#. Button below the list of locks.
+msgctxt "large-files.moreLocks"
+msgid "Show more"
+msgstr ""
+
+msgctxt "large-files.history"
+msgid "Largest files in history"
+msgstr ""
+
+msgctxt "large-files.historyAbout"
+msgid "The largest ones in ordinary commits, in all branches and versions. Every clone downloads them."
+msgstr ""
+
+msgctxt "large-files.notLooked"
+msgid "The server has not looked yet. In a large repository this can take a few minutes."
+msgstr ""
+
+msgctxt "large-files.lookingNow"
+msgid "The server is reading the history. This page shows the result when it is there."
+msgstr ""
+
+msgctxt "large-files.lookFailed"
+msgid "The server could not read the whole history. Try again, or look into its log."
+msgstr ""
+
+#. {time} is a time: 3 days ago. {size}: 40 MB.
+msgctxt "large-files.lookedAt"
+msgid "{count} file in all versions, {size}. Looked <time/>."
+msgid_plural "{count} files in all versions, {size} together. Looked <time/>."
+msgstr[0] ""
+msgstr[1] ""
+
+msgctxt "large-files.noHistory"
+msgid "There are no files in ordinary commits."
+msgstr ""
+
+#. Buttons.
+msgctxt "large-files.look"
+msgid "Look now"
+msgstr ""
+
+msgctxt "large-files.lookAgain"
+msgid "Look again"
+msgstr ""
+
+msgctxt "large-files.noPath"
+msgid "Its path is not known"
+msgstr ""
+
+#. Button below a list that shows its first ones. {number}: how many it has in all.
+msgctxt "large-files.showAll"
+msgid "Show all {number}"
+msgstr ""
+
+#. Opens an explanation.
+msgctxt "large-files.rewrite"
+msgid "Take files out of history"
+msgstr ""
+
+msgctxt "large-files.rewriteAbout"
+msgid "This changes the id of every commit since the file was added, so the server never does it by itself. Agree on it with everybody who works here: they all have to clone again afterwards, and open merge requests lose their base."
+msgstr ""
+
+msgctxt "large-files.rewriteHow"
+msgid "In a new folder, with git-lfs installed. Put your own patterns in place of <pattern/>:"
+msgstr ""
+
+msgctxt "large-files.rewriteAfter"
+msgid "Protected branches refuse <command/> until their rules allow it."
+msgstr ""
+
+msgctxt "large-files.copyCommands"
+msgid "Copy the commands"
+msgstr ""
+
 msgctxt "branch-rules.title"
 msgid "Rules"
 msgstr ""
@@ -12170,6 +12668,59 @@ msgstr ""
 #. {most} is a number.
 msgctxt "errors.too-many.webhooks"
 msgid "There can be at most {most} webhooks here."
+msgstr ""
+
+#. {most} is a number.
+msgctxt "errors.too-many.attachments"
+msgid "One text can have at most {most} files. Remove some, or put the others into another comment."
+msgstr ""
+
+#. Files that somebody uploaded while writing, and then did not send the text. {most} is a number.
+msgctxt "errors.too-many.loose-attachments"
+msgid "You have {most} uploaded files that no text uses yet, and there can be no more. Send the texts that you are writing, or wait: unused files go after about a week."
+msgstr ""
+
+msgctxt "errors.attachment-in-text"
+msgid "The text names this file. Edit the text and take the file out there."
+msgstr ""
+
+#. Shown below the text that somebody is writing, after a file was dropped there. {size} is a size, such as "100 MB".
+msgctxt "errors.attachment-too-large"
+msgid "This file is too large. A file here can be at most {size}."
+msgstr ""
+
+#. {size} is a size, such as "5.0 GB".
+msgctxt "errors.attachments-full"
+msgid "All your files at issues, merge requests and comments, with those of your agents, can be at most {size} together, and there is no room left. Delete some that nobody needs, or ask an administrator."
+msgstr ""
+
+msgctxt "errors.too-large-for-commit"
+msgid "This repository takes files of at most {size} in ordinary commits. Larger ones need Git LFS, if it is on here."
+msgstr ""
+
+msgctxt "errors.limit-too-small"
+msgid "The limit has to be at least {size}."
+msgstr ""
+
+#. {patterns} is what the file has: raw/**, *.mov.
+msgctxt "errors.own-fetchexclude"
+msgid "The file .lfsconfig already says what clones leave out: {patterns}. The setup does not change that. Edit the file to leave out something else."
+msgstr ""
+
+msgctxt "errors.no-such-lock"
+msgid "There is no such lock any more. Somebody may have removed it already."
+msgstr ""
+
+msgctxt "errors.bad-file-kinds"
+msgid "Choose a kind of files, enter a pattern, or leave files out of clones. A pattern has at most 100 letters, digits and . - _ * /, such as *.blend. It cannot take every file, or those that Git reads itself."
+msgstr ""
+
+msgctxt "errors.bad-upload"
+msgid "The server could not read the upload, or not all of it arrived. Try again."
+msgstr ""
+
+msgctxt "errors.bad-file-name"
+msgid "A file cannot have this name. It is longer than 255 bytes, or has characters that nobody can see. Rename the file and try again."
 msgstr ""
 
 #. {most} is a number.
@@ -12573,9 +13124,38 @@ msgctxt "background-work.largeFiles"
 msgid "Remove unused large files"
 msgstr ""
 
+#. What the server does, as the name of a task. A verb.
+msgctxt "background-work.unusedFiles"
+msgid "Remove the unused large files of one repository"
+msgstr ""
+
+#. Below background-work.unusedFiles: what that does and why.
+msgctxt "background-work.unusedFilesAbout"
+msgid "Somebody asked for it in the settings of the repository. The server searches the whole of Git for them first."
+msgstr ""
+
 #. Below background-work.largeFiles: what that does and why.
 msgctxt "background-work.largeFilesAbout"
 msgid "Looks for files of Git LFS that no commit needs any more. They stay for another 30 days in their repository, and then for 30 days in the store."
+msgstr ""
+
+#. What the server does, as the name of a task. A verb.
+msgctxt "background-work.attachments"
+msgid "Remove unused attachments"
+msgstr ""
+
+#. Below background-work.attachments: what that does and why.
+msgctxt "background-work.attachmentsAbout"
+msgid "Looks for files that somebody uploaded for an issue or a comment, and that no text uses. They go after a week. Files that people deleted go after 30 days."
+msgstr ""
+
+msgctxt "background-work.historySizes"
+msgid "Find the largest files in a history"
+msgstr ""
+
+#. Below background-work.historySizes: what that does and why.
+msgctxt "background-work.historySizesAbout"
+msgid "Lists the largest files in all versions of a repository, for its settings. Somebody asked for it there."
 msgstr ""
 
 #. What the server does, as the name of a task. A verb.

@@ -1,0 +1,205 @@
+/// `blood-source file`: files at issues, merge requests and comments, and files of a repository without a clone.
+namespace bs.cli
+
+@derive(cli.Command)
+pub enum FileArguments {
+    @cli.Command(help: r#"Upload files, and print the Markdown that shows them
+
+Put that line into any text of the repository. Until then only you can see the file, and after about a week without a text it goes.
+In one step: "issue comment", "mr comment" and the like take --attach FILE."#)
+    Upload(FileUploadArguments),
+    @cli.Command(help: r#"Get a file
+
+WHAT is the address of an attached file, such as /attachments/0a1b..., or a path in the repository, such as docs/plan.png.
+Of a file in Git LFS it gets the file, or the pointer if the server does not have the file."#)
+    Get(FileGetArguments),
+}
+
+@derive(cli.Command)
+pub struct FileUploadArguments {
+    @cli.Command(positional: true, value_name: "FILE", help: "The files")
+    pub files: Vec<str>,
+    @cli.Command(value_name: "NAME", help: "What the file is called there [default: its name here]")
+    pub name: Option<str>,
+    pub output: Output,
+    pub far: Far,
+}
+
+@derive(cli.Command)
+pub struct FileGetArguments {
+    @cli.Command(positional: true, value_name: "WHAT", help: "The address of an attached file, or a path in the repository")
+    pub what: str,
+    @cli.Command(value_name: "REF", help: "A branch, a tag or a commit, for a path [default: the default branch]")
+    pub r#ref: Option<str>,
+    @cli.Command(value_name: "PIXELS", help: "Of a picture, a small copy whose longest side has 160, 320, 640 or 1280 pixels")
+    pub preview: Option<u64>,
+    @cli.Command(value_name: "FILE", help: "Where to write it, or \"-\" for standard output [default: its name, in the current directory]")
+    pub to: Option<str>,
+    pub output: Output,
+    pub far: Far,
+}
+
+/// The largest file that these commands send or get. It is in memory as a whole.
+priv const MOST_FILE: u64 = 268_435_456
+
+@derive(std.Json)
+priv struct UploadedFile { name: str, size: i64, uuid: str, browser_download_url: str, format: Option<str>, width: Option<i64>, height: Option<i64> }
+
+@derive(std.Json)
+priv struct Uploaded {
+    name: str,
+    size: i64,
+    /// Such as `PNG`, if it is a picture.
+    @std.Json(omit_empty)
+    type: Option<str>,
+    url: str,
+    /// For a text.
+    markdown: str,
+}
+
+@derive(std.Json)
+priv struct AllUploaded { files: Vec<Uploaded> }
+
+impl Answer for AllUploaded {
+    fn words(a: Self) -> str { std.text.join([f.markdown.clone() for f in a.files], "\n") }
+}
+
+@derive(std.Json)
+priv struct Got { file: str, size: u64, content_type: str }
+
+impl Answer for Got {
+    fn words(a: Self) -> str { "${a.file} written, ${a.size} bytes, ${a.content_type}." }
+}
+
+priv fn file(a: FileArguments) -> Exit needs { Machine } fails { Problem } {
+    match a {
+        .Upload(u) => {
+            if u.files.is_empty() { fail Problem { what: "There is no file to upload.", next: "Name one.", exit: .Misused } }
+            if u.name is .Some(_) && u.files.len() > 1 { fail Problem { what: "--name goes with one file.", next: "Upload them one after the other.", exit: .Misused } }
+            let d = reach_repository(u.far)?
+            answer(AllUploaded { files: [upload_file(d, path, u.name)? for path in u.files] }, u.output)?
+        },
+        .Get(g) => get_file(g)?,
+    }
+    .Fine
+}
+
+/// Reads the file at `path` and uploads it into the repository. No text uses it yet.
+priv fn upload_file(d: Desk, path: str, name: Option<str>) -> Uploaded needs { Machine } fails { Problem } {
+    let bytes = read_whole(path)?
+    if bytes.is_empty() { fail Problem { what: "${bs.system.quoted(path)} is empty.", next: "Attach a file with something in it.", exit: .Misused } }
+    let called = name ?? (std.path.file_name(path) ?? "file").clone()
+    let reply = exchange(d.forge, .Post, "$OUR_API${d.path()}/attachments?name=${escaped(called)}", "", bytes, MOST_ANSWER)?
+    let made = understood<UploadedFile>(std.text.from_utf8_lossy(reply.body))?
+    let shown = in_brackets(made.name)
+    let at = "/attachments/${safe(made.uuid)}"
+    Uploaded {
+        name: safe(made.name), size: made.size, type: made.format.clone(), url: safe(made.browser_download_url),
+        markdown: if made.format is .Some(_) { "![$shown]($at)" } else { "[$shown]($at)" },
+    }
+}
+
+/// A name between the brackets of a link in Markdown.
+priv fn in_brackets(name: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for b in std.bytes.of_str(safe(name)) {
+        if b == '[' || b == ']' || b == '\\' || b == '`' || b == '*' || b == '_' || b == '<' || b == '&' || b == '!' { out.push_byte('\\') }
+        out.push_byte(if b == '\n' { ' ' } else { b })
+    }
+    out.to_str() ?? "file"
+}
+
+priv fn read_whole(path: str) -> Vec<u8> needs { Machine } fails { Problem } {
+    let bytes = std.bytes.Bytes.new()
+    try {
+        let fd = std.sys.Fs.open(path, .Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        while bytes.len() <= MOST_FILE { if std.sys.Fs.read_some_max(fd, mut bytes, 1_048_576)? == 0 { break } }
+    } catch {
+        std.sys.IoError { kind, .. } => fail Problem { what: "${bs.system.quoted(path)} could not be read: ${kind.message()}.", next: "Check the name and the rights of the file.", exit: .Misused },
+    }
+    if bytes.len() > MOST_FILE { fail Problem { what: "${bs.system.quoted(path)} is larger than ${MOST_FILE / 1_048_576} MiB.", next: "These commands send no larger files. Attach a smaller one.", exit: .Misused } }
+    bytes.into_vec()
+}
+
+/// The id in `/attachments/{uuid}`, in the address of a file on this server, or a bare one. `None` if it is something else.
+priv fn attachment_in(site: Site, text: str) -> Option<str> {
+    let rest = (text.strip_prefix(site.text()) ?? text).clone()
+    let id = ((try rest.strip_prefix("/attachments/")).ok() ?? rest).clone()
+    // slice: only where all are ASCII, as the loop has seen.
+    if id.len() != 36 { return .None }
+    for i in 0..36u64 {
+        let c = id.byte(i)
+        let is_digit = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')
+        if if i == 8 || i == 13 || i == 18 || i == 23 { c != '-' } else { !is_digit } { return .None }
+    }
+    .Some(id)
+}
+
+priv fn get_file(g: FileGetArguments) needs { Machine } fails { Problem } {
+    if g.preview is .Some(n) && n == 0 { fail Problem { what: "--preview must be greater than 0.", next: "Use 160, 320, 640 or 1280.", exit: .Misused } }
+    if g.to == .Some("-") && g.output.json { fail Problem { what: "--json and --to - cannot go together.", next: "Name a file with --to.", exit: .Misused } }
+    let small = if g.preview is .Some(n) { "preview=$n" } else { "" }
+    let forge = reach(g.far)?
+    let (target, name): (str, str) = if attachment_in(forge.site, g.what) is .Some(id) {
+        if g.r#ref is .Some(_) { fail Problem { what: "An attached file has no --ref.", next: "Leave it out.", exit: .Misused } }
+        // Where it is known already, its name is asked for. The file needs no repository, but its name does.
+        ("/attachments/$id?$small", "")
+    } else {
+        if g.what.contains("://") { fail Problem { what: "${bs.system.quoted(g.what)} is not on ${forge.site.text()}.", next: "Name the server that it is on with --server.", exit: .Misused } }
+        let d = desk_at(forge.clone(), g.far)?
+        let path = std.text.join([escaped(p) for p in g.what.split("/") if p != "" && p != "."], "/")
+        ("/api/v1${d.path()}/media/$path?$small${if g.r#ref is .Some(r) { "&ref=${escaped(r)}" } else { "" }}", (std.path.file_name(g.what) ?? "").clone())
+    }
+    let reply = exchange(forge, .Get, target, "", [], MOST_FILE)?
+    let kind = safe(reply.header("content-type") ?? "")
+    if g.to == .Some("-") {
+        std.sys.Stdio.write_out_no_sigpipe(reply.body) catch { e => if !(e.kind is .BrokenPipe) { fail not_written("standard output", e) } }
+        return
+    }
+    if name == "" { name = name_in(reply.header("content-disposition") ?? "") }
+    let to = g.to ?? local_name(name, g.preview, kind) ?? fail Problem { what: "The file has no name that can be used here.", next: "Say where to write it with --to FILE.", exit: .Misused }
+    // Without --to, nothing that is there is overwritten: the name comes from the server.
+    let how: std.sys.OpenHow = if g.to is .Some(_) { .Truncate } else { .CreateNew }
+    try {
+        let fd = std.sys.Fs.open(to, how)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.write_all(fd, reply.body)?
+    } catch {
+        e => if e.kind is .Exists { fail Problem { what: "${bs.system.quoted(to)} is there already.", next: "Say where to write it with --to FILE.", exit: .Misused } } else { fail not_written(bs.system.quoted(to), e) },
+    }
+    answer(Got { file: to.clone(), size: reply.body.len(), content_type: kind }, g.output)?
+}
+
+priv fn not_written(where: str, e: std.sys.IoError) -> Problem { Problem { what: "The file could not be written to $where: ${e.kind.message()}.", next: "Check the name, the rights and the free space.", exit: .Failed } }
+
+/// The name in `Content-Disposition: inline; filename*=UTF-8''a%20b.png`, or in `filename="…"`.
+priv fn name_in(header: str) -> str {
+    let mark = "filename*=UTF-8''"
+    let at = header.find(mark) ?? return plain_name_in(header)
+    // slice: behind what was found.
+    let rest = header[at + mark.len()..header.len()].clone().split(";")[0].trim().clone()
+    let raw = (try std.enc.percent_decode_bytes(std.bytes.of_str(rest))).ok() ?? return ""
+    std.text.from_utf8_lossy(raw)
+}
+
+priv fn plain_name_in(header: str) -> str {
+    let mark = "filename=\""
+    let at = header.find(mark) ?? return ""
+    // slice: behind what was found.
+    let rest = header[at + mark.len()..header.len()].clone()
+    rest.split("\"")[0].clone()
+}
+
+/// A name for the current directory, or `None` if it would be somewhere else or hidden.
+priv fn local_name(name: str, preview: Option<u64>, kind: str) -> Option<str> {
+    if name == "" || name.starts_with(".") || name.contains("/") || name.contains("\\") || safe(name) != name || name.contains("\n") || name.len() > 200 { return .None }
+    let .Some(edge) = preview else { return .Some(name.clone()) }
+    let end = if kind.starts_with("image/jpeg") { ".jpg" } else if kind.starts_with("image/png") { ".png" } else { return .Some(name.clone()) }
+    // The server may have put the new end behind the old one.
+    let stem = ((try name.strip_suffix(end)).ok() ?? name).clone()
+    let dot = stem.len()
+    for i in 0..stem.len() { if stem.byte(i) == '.' { dot = i } }
+    // slice: up to a character that was found, or all.
+    .Some("${stem[0..dot]}-$edge$end")
+}

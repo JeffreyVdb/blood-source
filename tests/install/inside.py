@@ -4,7 +4,9 @@ It installs, breaks and removes Blood Source on the machine it runs on. run.py s
 that are thrown away, and on a machine of GitHub. Never run it on a machine that you need.
 """
 
+import base64
 import contextlib
+import hashlib
 import http.server
 import json
 import os
@@ -13,13 +15,16 @@ import random
 import re
 import shutil
 import signal
+import struct
 import subprocess
 import sys
+import tarfile
 import threading
 import time
 import traceback
 import urllib.error
 import urllib.request
+import zlib
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -168,7 +173,7 @@ def is_new():
 
 # Where programs of the system write at any time. A real machine runs more of them than a container.
 OTHERS = ("/tmp/systemd-private", "/tmp/snap", *(f"/var/lib/{name}" for name in (
-    "private", "dbus", "waagent", "snapd", "docker", "containerd", "cloud", "logrotate", "ubuntu-advantage", "ubuntu-release-upgrader", "update-notifier")))
+    "private", "dbus", "waagent", "snapd", "docker", "containerd", "containers", "cloud", "logrotate", "ubuntu-advantage", "ubuntu-release-upgrader", "update-notifier")))
 
 
 def fingerprint():
@@ -601,6 +606,7 @@ def the_service_does_all_its_work():
     world.git("clone", "-q", world.url("engine"), WORK / "cloned", cwd="/")
     shutil.rmtree(WORK / "cloned")
     merging_and_webhooks_work(world)
+    small_pictures_and_archives_work(world)
     packing_steps_back(world)
     owner(PROGRAM, "maintenance", "run", "--full")
     owner(PROGRAM, "activity", "rebuild")
@@ -624,6 +630,37 @@ def the_service_does_all_its_work():
         assert "CapBnd:\t0000000000000000" in status and "NoNewPrivs:\t1" in status and "Seccomp:\t2" in status
     the_worker_is_locked_in()
     return world
+
+
+def small_pictures_and_archives_work(world):
+    """For these the server, or its Git, starts this program once more: for a picture, and as the filter of Git LFS."""
+    def ask(method, path, data=None, kind="application/octet-stream"):
+        # As Git and git-lfs sign in. The API takes it too.
+        who = "Basic " + base64.b64encode(f"ada:{world.tokens['ada']}".encode()).decode()
+        request = urllib.request.Request(WEB + path, data=data, method=method, headers={"Authorization": who, "Content-Type": kind})
+        with urllib.request.urlopen(request, timeout=30) as answer:
+            return answer.read()
+
+    def chunk(name, data):
+        return struct.pack(">I", len(data)) + name + data + struct.pack(">I", zlib.crc32(name + data))
+
+    picture = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 1200, 600, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress((b"\0" + b"\xc8\x1e\x1e" * 1200) * 600)) + chunk(b"IEND", b"")
+    file = json.loads(ask("POST", "/api/blood-source/v1/repos/ada/engine/attachments?name=shot.png", picture))
+    small = ask("GET", f"/ada/engine/attachments/{file['uuid']}?preview=320")
+    # The whole picture comes instead if no small one could be made.
+    assert small.startswith(b"\xff\xd8") and len(small) != len(picture), small[:60]
+
+    large = random.Random(2).randbytes(300_000)
+    name = hashlib.sha256(large).hexdigest()
+    ask("PUT", f"/ada/engine.git/info/lfs/objects/{name}/{len(large)}", large)
+    pointer = f"version https://git-lfs.github.com/spec/v1\noid sha256:{name}\nsize {len(large)}\n".encode()
+    for path, data in ((".gitattributes", b"*.blob filter=lfs diff=lfs merge=lfs -text\n"), ("large.blob", pointer)):
+        words = {"content": base64.b64encode(data).decode(), "message": f"Add {path}", "branch": "release"}
+        ask("POST", f"/api/v1/repos/ada/engine/contents/{path}", json.dumps(words).encode(), "application/json")
+    (WORK / "archive.tar.gz").write_bytes(ask("GET", "/ada/engine/archive/release.tar.gz"))
+    with tarfile.open(WORK / "archive.tar.gz") as archive:
+        found = {m.name.split("/", 1)[-1]: archive.extractfile(m).read() for m in archive if m.isfile()}
+    assert found["large.blob"] == large, found["large.blob"][:200]
 
 
 def merging_and_webhooks_work(world):

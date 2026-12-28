@@ -80,6 +80,28 @@ priv struct Comment {
     @std.Json(omit_empty)
     edited_at: Option<str>,
     body: str,
+    files: Vec<FileOf>,
+}
+
+/// A file at a text, also if its address stands in there. `type` is that of a picture, such as `PNG`.
+@derive(std.Json)
+priv struct FileOf {
+    name: str,
+    size: i64,
+    @std.Json(omit_empty)
+    type: Option<str>,
+    @std.Json(omit_empty)
+    width: Option<i64>,
+    @std.Json(omit_empty)
+    height: Option<i64>,
+    url: str,
+}
+
+priv fn files_of(call: httpd.Call, all: [bs.attachments.Used], entry: Option<i64>) -> Vec<FileOf> needs { bs.web.Front } {
+    [FileOf {
+        name: u.file.name.clone(), size: u.file.size, type: u.file.format.clone(), width: u.file.width, height: u.file.height,
+        url: "${bs.web.site_url(call)}/attachments/${u.file.uuid}",
+    } for u in all if u.entry == entry]
 }
 
 /// The page of comments that is in an answer.
@@ -108,6 +130,7 @@ priv struct IssueBrief {
     /// For changing the text without overwriting what somebody else wrote meanwhile.
     version: i64,
     body: str,
+    files: Vec<FileOf>,
     open: StillOpen,
     references: Vec<Reference>,
     comments: Comments,
@@ -187,12 +210,13 @@ priv fn read_comments(call: httpd.Call, at: bs.web.At, number: i64) -> Read need
     Read { page, found: bs.web.from_work(try bs.issues.Issues.comments(at.who, at.it.id, .Some(number), .None, .None, page.offset(), page.size()))? }
 }
 
-priv fn show_comments(r: Read, names: Map<i64, str>, mut c: Cutter) -> Comments {
+priv fn show_comments(call: httpd.Call, r: Read, names: Map<i64, str>, mut c: Cutter) -> Comments needs { bs.attachments.Lists, bs.web.Front } fails { bs.web.Refusal } {
+    let files = bs.web.attachments.from(try bs.attachments.Lists.of_comments([one.id for one in r.found.items]))?
     let items: Vec<Comment> = []
     for one in r.found.items {
         items.push(Comment {
             id: one.id, author: if one.author is .Some(id) { names.lookup(id) } else { .None }, at: bs.web.time_text(one.created_at), edited_at: bs.web.time_or_none(one.edited_at),
-            body: body(mut c, "Comment ${one.id}", one.body, MOST_COMMENT),
+            body: body(mut c, "Comment ${one.id}", one.body, MOST_COMMENT), files: files_of(call, files, .Some(one.id)),
         })
     }
     let (all, page) = (pages(r.found.total, r.page), r.page.page)
@@ -256,7 +280,7 @@ priv fn show_issue(mut call: httpd.Call) needs { bs.web.Services } fails { httpd
     let references = references_of(at, number, mut cutter)?
     let closing: Vec<Reference> = []
     for r in references { if r.closes && r.kind == "merge-request" && r.state == .Some("open") { closing.push(r.clone()) } }
-    let comments = show_comments(read, names, mut cutter)
+    let comments = show_comments(call, read, names, mut cutter)?
     let waits_for: Vec<Waited> = []
     // A repository without dependencies has no such list.
     let linked = try bs.issues.Issues.linked(at.who, at.it.id, number, .WaitsFor)
@@ -270,7 +294,8 @@ priv fn show_issue(mut call: httpd.Call) needs { bs.web.Services } fails { httpd
         state: if i.closed_at is .Some(_) { "closed" } else { "open" }, closed_as: if i.close_reason is .Some(r) { .Some(r.word()) } else { .None },
         author: names.lookup(i.author), labels: [l.name.clone() for l in i.labels], milestone: if i.milestone is .Some(m) { .Some(m.title.clone()) } else { .None },
         assignees: named(names, i.assignees), due_at: bs.web.time_or_none(i.due_at), locked: i.locked_at is .Some(_), created_at: bs.web.time_text(i.created_at),
-        updated_at: bs.web.time_text(i.updated_at), version: i.version, body: text, open: StillOpen { tasks, tasks_done, merge_requests: closing, waits_for }, references, comments,
+        updated_at: bs.web.time_text(i.updated_at), version: i.version, body: text,
+        files: files_of(call, bs.web.attachments.of_issue(i.id)?, .None), open: StillOpen { tasks, tasks_done, merge_requests: closing, waits_for }, references, comments,
         cut: cutter.notes.clone(),
     })?
 }
@@ -296,6 +321,7 @@ priv struct MergeBrief {
     updated_at: str,
     version: i64,
     body: str,
+    files: Vec<FileOf>,
     /// `null` if Git took too long to count.
     changed: Option<Changed>,
     merge: MergeShape,
@@ -434,7 +460,7 @@ priv fn show_merge_request(mut call: httpd.Call) needs { bs.web.Services } fails
     let reviews = reviews_of(given, names, mut cutter)
     let conversations = conversations_of(at, number, talks, names, mut cutter)
     let references = references_of(at, number, mut cutter)?
-    let comments = show_comments(read, names, mut cutter)
+    let comments = show_comments(call, read, names, mut cutter)?
     let reasons: Vec<Reason> = []
     for code in standing.blocks {
         let said = code.said()
@@ -456,7 +482,8 @@ priv fn show_merge_request(mut call: httpd.Call) needs { bs.web.Services } fails
             gone: m.head_gone_at is .Some(_), paused: if s.pause_code() is .Some(c) { .Some(Reason { code: c.said().code.clone(), message: c.said().message.clone() }) } else { .None },
         },
         labels: [l.name.clone() for l in s.labels], milestone: if s.milestone is .Some(one) { .Some(one.title.clone()) } else { .None }, assignees: named(names, s.assignees),
-        created_at: bs.web.time_text(m.created_at), updated_at: bs.web.time_text(m.updated_at), version: m.version, body: text, changed: count(at, m)?, merge, checks,
+        created_at: bs.web.time_text(m.created_at), updated_at: bs.web.time_text(m.updated_at), version: m.version, body: text,
+        files: files_of(call, bs.web.attachments.of_issue(m.id)?, .None), changed: count(at, m)?, merge, checks,
         reviews_asked: named(names, s.reviewers), reviews, conversations, references, comments, cut: cutter.notes.clone(),
     })?
 }

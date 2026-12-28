@@ -1,0 +1,198 @@
+/// Files at issues, merge requests, comments and reviews: their own addresses, where everything that somebody attached is, and those of the
+/// API of Forgejo and Gitea. `bs.attachments` decides who may do what.
+namespace bs.web.attachments
+
+priv const GET: u32 = 1
+priv const GET_HERE: u32 = 2
+priv const UPLOAD: u32 = 3
+priv const UNDELETE: u32 = 4
+priv const ABOUT: u32 = 5
+priv const LIST: u32 = 10
+priv const ADD: u32 = 11
+priv const ONE: u32 = 12
+priv const CHANGE: u32 = 13
+priv const DELETE: u32 = 14
+/// The same for comments are this much higher.
+priv const ON_COMMENT: u32 = 10
+
+pub fn routes() -> Vec<bs.web.Route> {
+    let api = "/api/v1/repos/{owner}/{repo}/issues"
+    let own = "/api/blood-source/v1/repos/{owner}/{repo}/attachments"
+    // How much may come depends on the settings, see [[upload]].
+    let any = http.RoutePolicy { max_body: .Some(std.u64.MAX) }
+    let all: Vec<bs.web.Route> = [
+        bs.web.Route { method: .Get, path: "/attachments/{uuid}", id: GET },
+        bs.web.Route { method: .Get, path: "/{owner}/{repo}/attachments/{uuid}", id: GET_HERE },
+        bs.web.Route { method: .Post, path: own.clone(), id: UPLOAD, policy: any },
+        bs.web.Route { method: .Get, path: "$own/{uuid}", id: ABOUT },
+        bs.web.Route { method: .Post, path: "$own/{uuid}/undelete", id: UNDELETE },
+    ]
+    for (place, more) in [("$api/{index}/assets", 0u32), ("$api/comments/{id}/assets", ON_COMMENT)] {
+        all.push(bs.web.Route { method: .Get, path: place.clone(), id: LIST + more })
+        all.push(bs.web.Route { method: .Post, path: place.clone(), id: ADD + more, policy: any })
+        all.push(bs.web.Route { method: .Get, path: "$place/{attachment_id}", id: ONE + more })
+        all.push(bs.web.Route { method: .Patch, path: "$place/{attachment_id}", id: CHANGE + more })
+        all.push(bs.web.Route { method: .Delete, path: "$place/{attachment_id}", id: DELETE + more })
+    }
+    all
+}
+
+pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    if id == GET { return send(mut call, bs.web.who_asks(call)?.subject(), .None)? }
+    // A file of a review needs another right than one of an issue, and `bs.attachments` knows which it is.
+    let is_file = id == GET_HERE || id == ABOUT
+    let reads_code = is_file && bs.access.may_list_issues(bs.web.who_asks(call)?.subject()) != .Allow
+    let at = bs.web.repository_at(call, if reads_code { .ReadMerges } else { .ReadIssues })?
+    let site = bs.web.site_url(call)
+    match id {
+        GET_HERE => return send(mut call, at.who, .Some(at.it.id))?,
+        UPLOAD => return upload(mut call, at, .None)?,
+        ABOUT => return bs.web.reply_json(mut call, 200, bs.web.attachment_shape(from(try bs.attachments.Attachments.find(at.who, bs.web.word(call, "uuid")?, .Some(at.it.id)))?, site))?,
+        UNDELETE => return bs.web.reply_json(mut call, 200, bs.web.attachment_shape(from(try bs.attachments.Attachments.undelete(at.who, at.it.id, bs.web.word(call, "uuid")?))?, site))?,
+        _ => (),
+    }
+    let is_comment = id >= LIST + ON_COMMENT
+    let on: bs.issues.On = if is_comment { .Comment(bs.web.number(call, "id")?) } else { .Issue(bs.web.number(call, "index")?) }
+    let what = if is_comment { id - ON_COMMENT } else { id }
+    if what == ADD { return upload(mut call, at, .Some(on))? }
+    if what == LIST { return bs.web.reply_json(mut call, 200, [bs.web.attachment_shape(a, site) for a in from(try bs.attachments.Attachments.on(at.who, at.it.id, on))?])? }
+    let one = bs.web.number(call, "attachment_id")?
+    match what {
+        ONE => {
+            let .Some(a) = from(try bs.attachments.Attachments.on(at.who, at.it.id, on))?.find({ a => a.id == one }) else { fail bs.web.missing() }
+            bs.web.reply_json(mut call, 200, bs.web.attachment_shape(a, site))?
+        },
+        CHANGE => {
+            let name = bs.web.read_json<Edited>(mut call)?.name ?? ""
+            if name == "" { fail bs.web.refuse(422, .BadFileName) }
+            // Not 200: this is what both servers answer here.
+            bs.web.reply_json(mut call, 201, bs.web.attachment_shape(from(try bs.attachments.Attachments.rename(at.who, at.it.id, on, one, name))?, site))?
+        },
+        _ => {
+            from(try bs.attachments.Attachments.delete(at.who, at.it.id, on, one))?
+            bs.web.reply_nothing(mut call)?
+        },
+    }
+}
+
+/// `EditAttachmentOptions`.
+@derive(std.Json)
+priv struct Edited { name: Option<str> }
+
+pub fn from<T>(move r: Result<T, bs.attachments.Failure>) -> T fails { bs.web.Refusal } {
+    match move r { .Ok(value) => value, .Err(f) => fail refusal(f) }
+}
+
+/// Those of one issue, as [[bs.attachments.Lists]] has them.
+pub fn of_issue(id: i64) -> Vec<bs.attachments.Used> needs { bs.attachments.Lists } fails { bs.web.Refusal } { from(try bs.attachments.Lists.of_issues([id]))? }
+
+priv fn refusal(f: bs.attachments.Failure) -> bs.web.Refusal {
+    match f {
+        .Work(e) => bs.web.refusal_of_work(e),
+        .TooLarge { most } => bs.web.refuse(413, .TooLargeAttachment { most }),
+        .Full { most } => bs.web.refuse(507, .AttachmentsFull { most }),
+        .TooMany => bs.web.refuse(422, .TooMany { what: .Attachments, most: bs.attachments.MOST_ON_ONE }),
+        .TooManyLoose => bs.web.refuse(422, .TooMany { what: .LooseAttachments, most: bs.attachments.MOST_LOOSE }),
+        .InText => bs.web.refuse(422, .AttachmentInText),
+        .BadName => bs.web.refuse(422, .BadFileName),
+        .File(.WrongSize { .. }) => bs.web.refuse(413, .BadUpload),
+        .File(.NoRoom) => bs.web.Refusal { status: 507, code: .DiskFull, reason: .Some("there is no room on the disk for an attachment") },
+        .File(.TooMany { .. }) => bs.web.Refusal { status: 429, code: .Busy { with: .Requests }, wait: .Some(15) },
+        .File(.Busy) => bs.web.Refusal { status: 503, code: .Busy { with: .Requests }, wait: .Some(5) },
+        .File(e) => bs.web.broken("$e"),
+    }
+}
+
+/// How much of a file says what it is.
+priv const LOOK_BYTES: u64 = 8000
+priv const PIECE: u64 = 262_144
+/// What a form may have beside its file.
+priv const AROUND: u64 = 65_536
+
+/// Takes a file from the field `attachment` of a form, or as the whole body. `name` in the address says what it is called.
+priv fn upload(mut call: httpd.Call, at: bs.web.At, on: Option<bs.issues.On>) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal } {
+    if (call.query("updated_at") ?? "") != "" { fail bs.web.refuse(422, .NotPossible { what: .OwnTimes }) }
+    if call.header("Content-Encoding") is .Some(coding) && coding != "identity" { fail bs.web.refuse(415, .BadUpload) }
+    let form = bs.web.FormFile.new(call.header("Content-Type") ?? "", "attachment") catch { _ => fail bs.web.refuse(400, .BadUpload) }
+    let most = bs.attachments.Attachments.limits().file
+    if call.body_len() is .Some(n) && n > most + AROUND { fail refusal(.TooLarge { most }) }
+    call.limit_body(.Some(most + AROUND + 1))
+    call.move_to(.Upload)?
+    let piece = std.bytes.Bytes.with_capacity(PIECE)
+    let out = std.bytes.Bytes.with_capacity(PIECE)
+    // The name comes before the file, and nothing begins without it.
+    while form.name is .None {
+        piece.clear()
+        if call.read(mut piece, PIECE)? == 0 { fail bs.web.refuse(400, .BadUpload) }
+        form.take(piece, mut out) catch { _ => fail bs.web.refuse(400, .BadUpload) }
+    }
+    let given = call.query("name") ?? ""
+    let size: Option<u64> = if call.body_len() is .Some(n) { .Some(std.num.min(n, most)) } else { .None }
+    let new = bs.attachments.Upload { repository: at.it.id, on, name: if given != "" { given.clone() } else { (form.name ?? "").clone() } }
+    let incoming = bs.attachments.Attachments.begin(at.who, new, size) catch { f => fail refusal(f) }
+    let start = std.bytes.Bytes.new()
+    match try take(mut call, mut form, mut out, mut start, mut incoming, most) {
+        .Ok(_) => (),
+        .Err(e) => {
+            bs.large.Store.give_up(move incoming)
+            match e {
+                .Client(why) => fail why,
+                .Store(.WrongSize { .. }) | .Over => fail refusal(.TooLarge { most }),
+                .Store(why) => fail refusal(.File(why)),
+                .Form => fail bs.web.refuse(400, .BadUpload),
+            }
+        },
+    }
+    let made = from(try bs.attachments.Attachments.keep(at.who, new, bs.browse.picture_of(start), move incoming))?
+    bs.web.reply_json(mut call, 201, bs.web.attachment_shape(made, bs.web.site_url(call)))?
+}
+
+priv enum Broken { Client(httpd.Error), Store(bs.large.Failure), Form, Over }
+
+/// Reads the rest of the body. `out` has what came of the file already, and `start` gets its beginning.
+priv fn take(mut call: httpd.Call, mut form: bs.web.FormFile, mut out: std.bytes.Bytes, mut start: std.bytes.Bytes, mut into: bs.large.Incoming, most: u64)
+    needs { httpd.Io, bs.large.Store } fails { Broken } {
+    let piece = std.bytes.Bytes.with_capacity(PIECE)
+    let size: u64 = 0
+    loop {
+        if out.len() > 0 {
+            size += out.len()
+            if size > most { fail Broken.Over }
+            // slice: not more than there is.
+            if start.len() < LOOK_BYTES { start.push_bytes(out.view_of()[0..std.num.min(out.len(), LOOK_BYTES - start.len())]) }
+            bs.large.Store.add(mut into, out) catch { e => fail Broken.Store(e) }
+            out.clear()
+        }
+        piece.clear()
+        let n = call.read(mut piece, PIECE) catch { e => fail Broken.Client(e) }
+        if n == 0 { break }
+        form.take(piece, mut out) catch { _ => fail Broken.Form }
+    }
+    if !form.is_whole() { fail Broken.Form }
+}
+
+/// The file itself, or a small picture of it. Its type is what its first bytes prove, and no script in it runs: it could be a page that somebody
+/// uploaded, and this is the address where people are signed in.
+priv fn send(mut call: httpd.Call, who: bs.access.Subject, repository: Option<i64>) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal } {
+    let a = from(try bs.attachments.Attachments.find(who, call.param_named("uuid") ?? "", repository))?
+    let file = a.file()
+    let read = bs.files.read_large(file, LOOK_BYTES) catch { e => fail bs.web.broken("$e") }
+    let start = read ?? fail lost(file)
+    if bs.web.preview_wanted(call) is .Some(edge) {
+        let key = bs.attachments.Attachments.key_of(a.repository_id) ?? fail bs.web.missing()
+        let name: Vec<u8> = []
+        name.push_bytes(std.bytes.of_str(a.name))
+        let of = bs.web.PreviewOf { key, id: file.sha256.clone(), size: file.size, name, from: .Large(file.clone()) }
+        if bs.web.reply_preview(mut call, of, edge, start)? { return }
+    }
+    let is_new = call.header("If-None-Match") is .None && call.header("Range") is .None && !(call.method() is .Head) && call.header("Sec-Fetch-Dest") != .Some("image")
+    bs.web.reply_large(mut call, file, bs.web.raw.shown(start, bs.vcs.Text.of_bytes(std.bytes.of_str(a.name)))) catch {
+        bs.web.NotThere {} => fail lost(file),
+        bs.web.Unreadable { reason } => fail bs.web.broken(reason),
+        e => fail e,
+    }
+    // Pictures in a text are not downloads.
+    if is_new { bs.attachments.Attachments.count(a.id) }
+}
+
+priv fn lost(f: bs.large.File) -> bs.web.Refusal { bs.web.broken("a large file is missing or has another size: ${f.sha256}") }
