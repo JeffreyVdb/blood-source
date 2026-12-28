@@ -113,7 +113,8 @@ priv fn everything(c: Cast, issue: i64) needs { Scene } fails { bs.work.Failure,
         let _ = Actions.start(bob, c.repository, Start { workflow: "ci.yml" })?
         drive()?
         let _ = claimed(r, "2")? ?? fail bs.work.Failure.NotFound
-        runner_gone(r)?
+        let ended = bs.work.write({ tx => provide { sql.InTx(tx) } { end_jobs_of(r)? } })?
+        close_logs(ended)
         begin() catch { e => fail bs.work.Failure.Database(e) }
         later(601)?
         all_off(r, "a", [])?

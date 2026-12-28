@@ -7,6 +7,9 @@ priv struct Known { uuid: str, state: str, is_gone: bool, labels: str, id: i64 }
 @derive(sql.Row, Copy)
 priv struct Scope { account_id: Option<i64>, repository_id: Option<i64>, created_by: Option<i64> }
 
+@derive(sql.Row)
+priv struct Place { address: str }
+
 priv fn join_in(w: Joining) -> Joined needs { sql.Db, std.sys.Clock, bs.secrets.Secrets } fails { bs.work.Failure } {
     let now = bs.db.now()
     let hash = w.secret_hash.clone()
@@ -30,9 +33,10 @@ priv fn join_in(w: Joining) -> Joined needs { sql.Db, std.sys.Clock, bs.secrets.
     }
     let _ = forget_old(now)?
     // Refused ones do not count: otherwise a stranger could keep others out by being refused.
-    let waiting = bs.work.number(sql"SELECT count(*) FROM runners WHERE state = 'waiting' AND deleted_at IS NULL")?
-    let from_here = bs.work.number(sql"SELECT count(*) FROM runners WHERE state = 'waiting' AND deleted_at IS NULL AND address = ${w.address}")?
-    if waiting >= MOST_WAITING || from_here >= MOST_FROM_ONE { fail bs.work.Failure.Conflict(.TooMany { what: .WaitingRunners, most: MOST_WAITING.to_u64() }) }
+    let waiting = bs.work.all<Place>(sql"SELECT address FROM runners WHERE state = 'waiting' AND deleted_at IS NULL")?
+    let here = bs.signin.network(w.address)
+    let from_here = [p.address.len() for p in waiting if bs.signin.network(p.address) == here].len().to_i64()
+    if waiting.len().to_i64() >= MOST_WAITING || from_here >= MOST_FROM_ONE { fail bs.work.Failure.Conflict(.TooMany { what: .WaitingRunners, most: MOST_WAITING.to_u64() }) }
     let id = add(w, "waiting", Scope { account_id: .None, repository_id: .None, created_by: .None }, now)?
     note(.None, .Server, id)?
     Joined { uuid: uuid_of(id)?, state: "waiting" }
@@ -48,9 +52,14 @@ priv fn uuid_of(id: i64) -> str needs { sql.Db } fails { bs.work.Failure } {
     sql"SELECT uuid FROM runners WHERE id = $id".scalar<str>() catch { e => fail bs.work.Failure.Database(e) }
 }
 
+/// Fails if `home` has as many runners as it can have.
+priv fn require_place(home: Home) needs { sql.Db } fails { bs.work.Failure } {
+    let there = bs.work.number(sql"SELECT count(*) FROM runners n WHERE ${at(home)} AND n.state = 'approved' AND n.deleted_at IS NULL")?
+    if there >= MOST_RUNNERS { fail bs.work.Failure.Conflict(.TooMany { what: .Runners, most: MOST_RUNNERS.to_u64() }) }
+}
+
 priv fn add(w: Joining, state: str, s: Scope, now: i64) -> i64 needs { sql.Db, bs.secrets.Secrets } fails { bs.work.Failure } {
-    let there = bs.work.number(sql"SELECT count(*) FROM runners n WHERE ${at(home_of(s))} AND n.state = 'approved' AND n.deleted_at IS NULL")?
-    if state == "approved" && there >= MOST_RUNNERS { fail bs.work.Failure.Conflict(.TooMany { what: .Runners, most: MOST_RUNNERS.to_u64() }) }
+    if state == "approved" { require_place(home_of(s))? }
     let approved: Option<i64> = if state == "approved" { .Some(now) } else { .None }
     let hash = w.secret_hash.clone()
     bs.work.insert(sql"INSERT INTO runners (uuid, account_id, repository_id, name, secret_hash, state, labels, system, processor, version, address, tailnet_name,
@@ -124,6 +133,7 @@ priv fn approve_in(who: bs.access.Subject, home: Home, id: i64, for_whom: Option
     // It gets the secrets of whatever it is let in for, so that has to be up to `who` too.
     require_managing(who, target)?
     let (repository, account) = columns_of(target)
+    require_place(target)?
     let _ = bs.work.run(sql"UPDATE runners SET state = 'approved', account_id = $account, repository_id = $repository, approved_at = ${bs.db.now()},
         approved_by = ${who.account_id()} WHERE id = $id")?
     tell(who, target, id)?

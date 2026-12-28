@@ -1266,7 +1266,9 @@ class Services(Case):
         sent = json.loads(g.body)["variables"]
         manifest = json.loads(sent["manifest"])
         self.assertEqual((g.target, g.headers["Authorization"], sent["visibility"], sent["secrets"]), ("/sourcehut_builds/query", "Bearer sourcehut-token", "PRIVATE", False))
-        self.assertTrue(manifest["sources"][0].endswith(f"/bob/tool.git#{commit}"), manifest)
+        # It is private and the manifest does not name it, so only a key for SSH can open it.
+        about = w.ask("bob", "GET", ONE)
+        self.assertEqual((about["private"], manifest["sources"]), (True, [f"{about['ssh_url']}#{commit}"]))
         self.assertEqual((manifest["image"], manifest["tasks"], manifest["environment"]), ("alpine/edge", [{"all": "make"}], {"GIT_REF": "refs/heads/main"}))
 
         # What is secret is in no answer, no log and not in the clear in the database.
