@@ -197,8 +197,9 @@ class Torment:
             for t in writers + senders:
                 t.start()
             # Give every job something to lose before the first kill, even on a busy machine.
-            wait_until(lambda: self.is_over.is_set() or (all(w.answers >= 10 and w.repeated for w in writers)
-                                                         and all(len(s.confirmed) >= 2 for s in senders)))
+            wait_until(world, lambda: self.is_over.is_set() or (all(w.answers >= 10 and w.repeated for w in writers)
+                                                                and all(len(s.confirmed) >= 2 for s in senders)),
+                       "not every writer and sender has an answer")
             kills, backup, end = 0, None, time.monotonic() + SECONDS
             while (time.monotonic() < end or kills < 4 or backup is None) and not self.is_over.is_set():
                 time.sleep(rng.choice((0.05, 0.3, 0.6, 1.5)) * rng.random())
@@ -286,7 +287,7 @@ class Torment:
         def is_clean():
             files = [p for top in ("logs", "artifacts") for p in (world.data / top).rglob("*") if p.is_file()]
             return {p.name for p in files} == ready
-        wait_until(is_clean)
+        wait_until(world, is_clean, "cleanup left logs or unfinished artifacts")
         assert not list((world.data / "artifacts" / "unfinished").iterdir())
         status, _, _ = world.raw("GET", f"/api/v1/repos/ada/r/actions/jobs/{writers[0].job.id}/logs", Authorization="token " + world.tokens["ada"])
         assert status == 410, status
@@ -350,7 +351,7 @@ def fill_disk(top):
         link.putheader("Content-Length", str(len(content)))
         link.endheaders()
         link.send(content[:1_000_000])
-        wait_until(lambda: list((world.data / "artifacts").rglob("unfinished/*/*")))
+        wait_until(world, lambda: list((world.data / "artifacts").rglob("unfinished/*/*")), "no block is on its way")
         disk.leave(100_000)
         try:
             link.send(content[1_000_000:])
@@ -360,7 +361,7 @@ def fill_disk(top):
             assert link.getresponse().status == 507
         link.close()
         disk.free()
-        wait_until(lambda: world.query("SELECT count(*) FROM artifact_blocks") == [(0,)])
+        wait_until(world, lambda: world.query("SELECT count(*) FROM artifact_blocks") == [(0,)], "a failed block stayed")
         assert not list((world.data / "artifacts").rglob("unfinished/*/*"))
         status, answer = other.upload("whole", content)
         assert status == 200, (status, answer)

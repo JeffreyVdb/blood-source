@@ -117,8 +117,8 @@ class Job:
             at = piece["next"]
 
 
-def wait_until(what, seconds=30):
+def wait_until(world, what, why, seconds=30):
     end = time.monotonic() + seconds
     while not what():
-        assert time.monotonic() < end, "it did not come to that"
+        assert time.monotonic() < end, f"{why}\n{world.server.state()}"
         time.sleep(0.02)

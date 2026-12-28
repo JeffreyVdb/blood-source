@@ -52,7 +52,8 @@ class Job:
 
 
 class FakeServer:
-    def __init__(self, git_root, port=0):
+    def __init__(self, git_root):
+        from ports import reserve
         self.lock = threading.Condition()
         self.jobs = {}
         self.most_running = 0
@@ -67,7 +68,8 @@ class FakeServer:
         self.troubles = []
         # The address of a real server that keeps logs and artifacts, if there is one.
         self.behind = None
-        self.port = port
+        self.held = reserve()
+        self.port = self.held.getsockname()[1]
         self.http = None
         self.up()
 
@@ -93,15 +95,12 @@ class FakeServer:
 
             do_PUT = do_POST
 
-        for _ in range(100):
-            try:
-                self.http = ThreadingHTTPServer(("127.0.0.1", self.port), Handler)
-                break
-            except OSError:
-                time.sleep(0.1)
-        self.http.daemon_threads = True
-        self.port = self.http.server_address[1]
+        self.http = ThreadingHTTPServer(self.held.getsockname(), Handler)
         threading.Thread(target=self.http.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
+
+    def close(self):
+        self.down()
+        self.held.close()
 
     def down(self):
         self.http.shutdown()

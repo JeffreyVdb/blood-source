@@ -28,6 +28,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / "tests" / "runner"), str(ROOT / "tests")]
+import waiting  # noqa: E402
 from accounts import run as accounts  # noqa: E402
 from actions import run as actions  # noqa: E402
 from fake_server import SECRET, FakeServer  # noqa: E402
@@ -74,6 +75,7 @@ class Server(FakeServer):
 
     def __init__(self, *more):
         self.runners = {}
+        self.refused = 0
         super().__init__(*more)
 
     def do(self, path, secret, said):
@@ -94,6 +96,8 @@ class Server(FakeServer):
                     del self.runners[known]
                     return 200, {}
                 if self.runners[known]["state"] != "approved":
+                    self.refused += 1
+                    self.lock.notify_all()
                     return self.no(403, "runner-not-approved")
                 secret = f"Bearer {SECRET}"
         return super().do(path, secret, said)
@@ -125,7 +129,8 @@ class Listener:
         self.port = self.tcp.getsockname()[1]
         self.udp = socket.socket(socket.AF_INET6, socket.SOCK_DGRAM)
         self.udp.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
-        self.udp.bind(("::", self.port))
+        self.udp.bind(("::", 0))
+        self.udp_port = self.udp.getsockname()[1]
         for target in (self.accept, self.receive):
             threading.Thread(target=target, daemon=True).start()
 
@@ -156,9 +161,9 @@ def own_addresses():
     return [a["local"] for i in said for a in i["addr_info"] if a["scope"] != "link" and a["local"] not in ("127.0.0.1", "::1")]
 
 
-def knock(places):
+def knock(places, udp_port=None):
     """A script for a container: which of these answer a connection, and a datagram to each."""
-    return "\n".join(f"echo x | nc -u -w1 {a} {p} >/dev/null 2>&1 & (nc -w3 {a} {p} </dev/null >/dev/null 2>&1 && echo open {a} {p}) &" for a, p in places) + "\nwait; echo tried"
+    return "\n".join(f"echo x | nc -u -w1 {a} {udp_port or p} >/dev/null 2>&1 & (nc -w3 {a} {p} </dev/null >/dev/null 2>&1 && echo open {a} {p}) &" for a, p in places) + "\nwait; echo tried"
 
 
 class Words(unittest.TestCase):
@@ -217,13 +222,13 @@ class Tailnet(unittest.TestCase):
         tool.chmod(0o755)
         (cls.directory / "status").write_text(json.dumps(cls.status()))
         (cls.directory / "whois").write_text(json.dumps(cls.whois(cls.OWN)))
-        env = [f"BLOOD_SOURCE_{k}={v}" for k, v in (("RUNNERS_DISCOVERY", "tailscale"), ("RUNNERS_TAILSCALE", tool), ("PUBLIC_URL", "http://127.0.0.1:3456"), ("HTTP_LISTEN", "127.0.0.1:3456"))]
+        env = [f"BLOOD_SOURCE_{k}={v}" for k, v in (("RUNNERS_DISCOVERY", "tailscale"), ("RUNNERS_TAILSCALE", tool), ("PUBLIC_URL", "http://127.0.0.1:3456"), ("HTTP_LISTEN", "127.0.0.1:0"))]
         cls.log = open(cls.directory / "log", "w+")
         cls.server = subprocess.Popen([*cls.inside, "env", *env, str(BINARY), "serve", "--data", str(cls.directory / "data")], stdin=subprocess.DEVNULL, stdout=cls.log, stderr=cls.log)
         end = time.monotonic() + 30
         while "can find this server" not in (cls.directory / "log").read_text():
             if time.monotonic() > end or cls.server.poll() is not None:
-                raise AssertionError((cls.directory / "log").read_text())
+                raise AssertionError(((cls.directory / "log").read_text(), waiting.state(None, cls.server)))
             time.sleep(0.1)
 
     @classmethod
@@ -336,7 +341,7 @@ class Machine(unittest.TestCase):
         if not CHANGES:
             return
         cls.clear()
-        cls.server.down()
+        cls.server.close()
         cls.listener.close()
         shutil.rmtree(cls.directory, ignore_errors=True)
         if left():
@@ -368,6 +373,22 @@ class Machine(unittest.TestCase):
         job = self.server.add(given([{"run": script}], **more))
         self.finish(job, seconds)
         return job
+
+    @contextlib.contextmanager
+    def running(self, script):
+        """Keep a job here until we have finished changing the machine."""
+        job = self.server.add(given([{"run": f"touch /workspace/wait; echo begins; {script}"}]))
+        try:
+            self.begun(job)
+            yield job
+        except BaseException:
+            job.cancel = True
+            raise
+        finally:
+            self.finish(job, 120)
+
+    def release(self, job, name="wait"):
+        sudo("-u", NAME, "rm", f"{BASE}/home/runner/rooms/{job.id}/work/{name}", check=True)
 
     def finish(self, job, seconds=90):
         if not self.server.wait(lambda: job.end is not None, seconds):
@@ -428,7 +449,7 @@ class Installed(Machine):
     def test_c_a_job_reaches_nothing_of_this_machine(self):
         self.listener.heard.clear()
         home = os.path.expanduser("~")
-        job = self.job(f"""{knock(self.places())}
+        job = self.job(f"""{knock(self.places(), self.listener.udp_port)}
             for p in {home} /etc/{NAME} {BASE} /run/user /run/systemd/private /var/run/docker.sock; do [ -e $p ] && echo there $p; done
             cat /sys/fs/cgroup/memory.max /sys/fs/cgroup/pids.max; cat /proc/self/uid_map
             wget -q -O /dev/null https://example.com/ && echo internet""")
@@ -449,22 +470,6 @@ class Installed(Machine):
             self.finish(job, 150)
             self.assertEqual(job.end["result"], "failure", f"{body} {steps}\n{job.text()}")
         self.assertEqual(self.listener.heard, [])
-
-    @contextlib.contextmanager
-    def running(self, script):
-        """Keep a job here until we have finished changing the machine."""
-        job = self.server.add(given([{"run": f"touch /workspace/wait; echo begins; {script}"}]))
-        try:
-            self.begun(job)
-            yield job
-        except BaseException:
-            job.cancel = True
-            raise
-        finally:
-            self.finish(job, 120)
-
-    def release(self, job, name="wait"):
-        sudo("-u", NAME, "rm", f"{BASE}/home/runner/rooms/{job.id}/work/{name}", check=True)
 
     def test_e_a_job_goes_on_when_the_service_restarts(self):
         with self.running("while [ -e /workspace/wait ]; do sleep 0.1; done; echo limit $(cat /sys/fs/cgroup/memory.max)") as job:
@@ -617,14 +622,15 @@ class SecondMachine(Machine):
         self.assertEqual(job.end["result"], "success", job.text())
         self.assertNotIn("open ", job.text().replace("echo open", ""))
         # The same without the rules, or this test would prove nothing.
-        job = self.server.add(given([{"run": "echo begins; sleep 4\n" + knock([(a, 7777) for a in places[:1]])}]))
-        self.begun(job)
-        sudo("systemctl", "stop", NAME, check=True)
-        sudo("nft", "delete", "table", "inet", TABLE, check=True)
-        self.assertEqual(sudo("-u", NAME, *ask).stdout.splitlines(), open_)
-        time.sleep(8)
-        sudo("systemctl", "start", NAME, check=True)
-        self.finish(job)
+        with self.running("while [ -e /workspace/wait ]; do sleep 0.1; done\n" + knock([(a, 7777) for a in places[:1]])) as job:
+            sudo("systemctl", "stop", NAME, check=True)
+            try:
+                sudo("nft", "delete", "table", "inet", TABLE, check=True)
+                self.assertEqual(sudo("-u", NAME, *ask).stdout.splitlines(), open_)
+                self.release(job)
+                self.finish(job)
+            finally:
+                sudo("systemctl", "start", NAME, check=True)
         self.assertIn(f"open {places[0]} 7777", job.text().replace("echo open", ""))
 
 
@@ -634,10 +640,13 @@ class Approval(Machine):
         self.assertEqual(said.returncode, 8, said.stderr)
         self.assertIn("admin runner approve", said.stderr)
         self.use_small_image()
-        job = self.server.add(given([{"run": "echo now"}]))
-        self.assertFalse(self.server.wait(lambda: job.starts, 5))
-        for one in self.server.runners.values():
-            one["state"] = "approved"
+        with self.server.lock:
+            job = self.server.add(given([{"run": "echo now"}]))
+            before = self.server.refused
+            self.assertTrue(self.server.wait(lambda: self.server.refused > before or job.starts, 60), self.log())
+            self.assertEqual(job.starts, 0)
+            for one in self.server.runners.values():
+                one["state"] = "approved"
         self.finish(job)
 
     def test_what_fails_is_taken_back(self):
