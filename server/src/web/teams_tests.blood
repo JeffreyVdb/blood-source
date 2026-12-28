@@ -22,8 +22,7 @@ priv fn needed_at(line: str) -> str {
     // It writes to the code, and that is asked first.
     if line == "POST /pulls/{index}/merge" || place == "/pulls/{index}/branch" { return "code" }
     // Number 1 is a merge request.
-    if place.starts_with("/issues/{index}/assets") { return "merges" }
-    if place == "/issues/{index}/mentions" { return "issues merges" }
+    if place.starts_with("/issues/{index}/assets") || place == "/issues/{index}/mentions" { return "merges" }
     // There is no offer.
     match if place == "" { "" } else { place.split("/")[1].clone() } {
         "" | "transfer" | "generate" | "collaborators" | "assignees" | "topics" | "stargazers" | "subscribers" | "teams" => "",
