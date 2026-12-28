@@ -51,7 +51,7 @@ test "reporting, listing and what is refused" {
             assert (try Statuses.last(eve, 1, COMMIT)).err() == .Some(bs.work.Failure.NotFound)
             assert (try Statuses.list(bob, 1, COMMIT, "good", .NewestFirst, page)).err() == .Some(bs.work.Failure.Bad(.BadCheckState))
             assert refused(New { state: "good" }) == .Some(bs.work.Failure.Bad(.BadCheckState))
-            for context in ["x".repeat(256), "a\nb"] { assert refused(New { state: "success", context: context.clone() }) == .Some(bs.work.Failure.Bad(.BadCheckName { most: 255 })) }
+            for context in ["x".repeat(256), "a\nb", "a\u{200b}", "a\u{1b}", "a\u{ad}b", "a\u{a0}b", "a\u{fe0f}", "a\u{e0041}"] { assert refused(New { state: "success", context: context.clone() }) == .Some(bs.work.Failure.Bad(.BadCheckName { most: 255 })) }
             assert refused(New { state: "success", description: "x".repeat(2001) }) == .Some(bs.work.Failure.Bad(.LongText { field: .Description, most: 2000 }))
             for target_url in ["javascript:alert(1)", "ftp://a", "//a", "https://", "https:///x", "https://a b", "https://a\"b", "https://${"x".repeat(2048)}"] {
                 assert refused(New { state: "success", target_url: target_url.clone() }) == .Some(bs.work.Failure.Bad(.BadCheckAddress { most: 2048 }))

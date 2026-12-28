@@ -1922,7 +1922,7 @@ msgid "The input {name} is missing, unknown, or has a value that it does not tak
 msgstr ""
 
 msgctxt "errors.check-of-server"
-msgid "This check is reported by the server itself, so nobody else can report under its name."
+msgid "This name belongs to Actions: it ends with an event, such as (push), or begins with the name of a workflow. Only the server reports such checks."
 msgstr ""
 
 msgctxt "errors.no-patch"
