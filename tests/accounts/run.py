@@ -63,11 +63,13 @@ class Server:
         return waiting.state(self.data, self.process, self.lines)
 
     def wait_for(self, msg, seconds=60):
+        """Wait for a message or the first of several given as a tuple."""
+        messages = (msg,) if isinstance(msg, str) else msg
         with self.changed:
             end = time.monotonic() + seconds
             while True:
                 for entry in self.lines:
-                    if entry and entry["msg"] == msg:
+                    if entry and entry["msg"] in messages:
                         return entry
                 if None in self.lines or not self.changed.wait(end - time.monotonic()):
                     break

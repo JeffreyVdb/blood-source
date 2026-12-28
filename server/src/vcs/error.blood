@@ -21,6 +21,13 @@ pub enum Error {
     NoPatch,
     /// Too many of these run already, and none ended in time. Try again later.
     Busy,
+    /// Somebody looks at all objects of the repository, so nothing may be taken away from it now. Try again later.
+    Watched,
+    /// While somebody looked at all objects, some of the files that have them went or were replaced, or one belongs to a pack that is not
+    /// whole. So there can be more objects than were found. `detail` says which. Try again later.
+    Unsteady { detail: str },
+    /// The repository borrows objects from another one, where they can go at any time.
+    Borrows,
     /// It took longer than it may.
     TooSlow,
     /// The server is stopping, and this can be done again later.
@@ -40,7 +47,7 @@ pub enum Error {
 }
 
 /// Whether trying the same again later can help.
-pub fn Error.is_temporary(e: Error) -> bool { e is .Busy | .TooSlow | .Halted }
+pub fn Error.is_temporary(e: Error) -> bool { e is .Busy | .Watched | .Unsteady { .. } | .TooSlow | .Halted }
 
 /// What happened, in a sentence for whoever runs the server. Not for others: it can name directories.
 pub fn Error.what(e: Error) -> str {
@@ -53,6 +60,9 @@ pub fn Error.what(e: Error) -> str {
         .Invalid { what } => what.clone(),
         .NoPatch => "Git cannot write a commit as a patch, because its date or its headers are wrong.",
         .Busy => "Too many commands of Git are running.",
+        .Watched => "Somebody is looking at all of its objects.",
+        .Unsteady { detail } => "Some of its objects may have been left out, because $detail.",
+        .Borrows => "It borrows objects from another repository (objects/info/alternates), and nobody can tell whether those stay. Run \"git repack -ad\" in it and remove that file.",
         .TooSlow => "Git took too long.",
         .Halted => "The server is stopping.",
         .TooLarge { max } => "The answer is larger than it may be, or takes too much memory. The limit is $max.",
