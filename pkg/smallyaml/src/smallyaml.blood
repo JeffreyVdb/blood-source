@@ -39,20 +39,22 @@ pub const MOST_TEXT: u64 = 1_048_576
 pub const MOST_DEPTH: u64 = 24
 /// Values in one text. Those behind an alias count each time.
 pub const MOST_VALUES: u64 = 20_000
-/// Bytes of text that all aliases together may repeat.
+/// Bytes of text that all aliases together may repeat, unless [[Options]] says something else.
 pub const MOST_REPEATED: u64 = 1_048_576
 
 @derive(Copy)
 pub struct Options {
     /// Reads `&name`, `*name` and `<<: *name`.
     aliases: bool = false
+    /// Bytes of text that all aliases together may repeat.
+    most_repeated: u64 = MOST_REPEATED
 }
 
 pub fn parse(source: str) -> Value fails { Mistake } { parse_with(source, Options { aliases: false })? }
 
 pub fn parse_with(source: str, options: Options) -> Value fails { Mistake } {
     let s: [u8] = source
-    let k = Known { is_on: options.aliases, named: std.Map.new(), repeated: 0 }
+    let k = Known { is_on: options.aliases, named: std.Map.new(), repeated: 0, most: options.most_repeated }
     if s.len > MOST_TEXT { fail Mistake { line: 1, what: "the file is too large" } }
     let r = Reader { at: 0, line: 1, start: 0, values: 0 }
     if std.bytes.starts_with(s, b"\xef\xbb\xbf") { r.at = 3; r.start = 3 }
@@ -114,6 +116,7 @@ priv struct Known {
     named: std.Map<str, Value>
     /// Bytes of text that aliases repeated so far.
     repeated: u64
+    most: u64
 }
 
 priv fn column(r: Reader) -> u64 { r.at - r.start }
@@ -584,7 +587,7 @@ priv fn alias(s: [u8], mut r: Reader, mut k: Known, depth: u64) -> Value fails {
     measure(value, depth, mut size)
     r.values += size.values
     if r.values > MOST_VALUES { fail wrong(r, "there are too many values, with those that aliases repeat") }
-    if k.repeated + size.bytes > MOST_REPEATED { fail wrong(r, "the aliases repeat too much text") }
+    if k.repeated + size.bytes > k.most { fail wrong(r, "the aliases repeat too much text") }
     if size.depth > MOST_DEPTH { fail wrong(r, "there are too many lists and maps inside each other") }
     let copy = value.to_owned()
     k.repeated += size.bytes

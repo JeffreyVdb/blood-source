@@ -32,7 +32,9 @@ priv fn wished(before: Hook, w: Wish) -> Hook fails { bs.work.Failure } {
     h.branch_filter = (w.branch_filter.clone() ?? h.branch_filter).trim()
     h.is_active = w.is_active ?? h.is_active
     if !is_service(h.kind) && !["forgejo", "gitea", "gogs"].any({ k => k == h.kind }) { fail bs.work.Failure.Bad(.HookKind { kind: sayable(h.kind) }) }
-    if h.name.len() > MOST_NAME || has_control(h.name) { fail bs.work.Failure.Bad(.BadHookName { most: MOST_NAME }) }
+    // One from before keeps its name until somebody changes it.
+    let is_named_badly = h.name != before.name && bs.system.has_hazard(h.name)
+    if h.name.len() > MOST_NAME || has_control(h.name) || is_named_badly { fail bs.work.Failure.Bad(.BadHookName { most: MOST_NAME }) }
     // What was meant for one server is not for another: the header, and a token. A secret that only signs stays.
     let is_moved = is_other || (h.url != before.url && !(h.url == "" && usual_address(h.kind) == before.url))
     h.has_authorization = if w.authorization is .Some(text) { text != "" } else { before.has_authorization && !is_moved }
@@ -153,24 +155,25 @@ priv fn change_hook(who: bs.access.Subject, home: Home, id: i64, wish: Wish) -> 
         if h.url != before.url && h.url != first.url { fail bs.work.Failure.Busy }
         let now = bs.db.now()
         let (kind, service) = columns_of(h.kind)
-        let _ = bs.work.run(sql"UPDATE webhooks SET name = ${h.name}, kind = $kind, service = $service, options = ${h.options}, url = ${h.url}, method = ${h.method}, content_type = ${h.content_type},
-            events = ${h.events}, branch_filter = ${h.branch_filter}, is_active = ${h.is_active}, updated_at = $now WHERE id = $id")?
+        let _ = bs.work.run(sql"UPDATE webhooks AS h SET name = ${h.name}, kind = $kind, service = $service, options = ${h.options}, url = ${h.url},
+            method = ${h.method}, content_type = ${h.content_type},
+            events = ${h.events}, branch_filter = ${h.branch_filter}, is_active = ${h.is_active}, updated_at = $now WHERE h.id = $id AND ${at(home)}")?
         if wish.secret is .Some(text) {
             let secret = sealed(text, secret_of(id))?
-            let _ = bs.work.run(sql"UPDATE webhooks SET secret = unhex($secret) WHERE id = $id")?
-        } else if before.has_secret && !h.has_secret { let _ = bs.work.run(sql"UPDATE webhooks SET secret = NULL WHERE id = $id")? }
+            let _ = bs.work.run(sql"UPDATE webhooks AS h SET secret = unhex($secret) WHERE h.id = $id AND ${at(home)}")?
+        } else if before.has_secret && !h.has_secret { let _ = bs.work.run(sql"UPDATE webhooks AS h SET secret = NULL WHERE h.id = $id AND ${at(home)}")? }
         if wish.authorization is .Some(_) || (before.has_authorization && !h.has_authorization) {
             let authorization = sealed(wish.authorization ?? "", authorization_of(id))?
-            let _ = bs.work.run(sql"UPDATE webhooks SET authorization = unhex($authorization) WHERE id = $id")?
+            let _ = bs.work.run(sql"UPDATE webhooks AS h SET authorization = unhex($authorization) WHERE h.id = $id AND ${at(home)}")?
         }
         if (h.is_active && !before.is_active) || h.url != before.url {
             // Whoever does this decides where everything goes from now on, so they answer for it.
-            let _ = bs.work.run(sql"UPDATE webhooks SET created_by = ${who.account_id()} WHERE id = $id")?
+            let _ = bs.work.run(sql"UPDATE webhooks AS h SET created_by = ${who.account_id()} WHERE h.id = $id AND ${at(home)}")?
         }
-        if wish.is_active is .Some(_) { let _ = bs.work.run(sql"UPDATE webhooks SET off_because = NULL WHERE id = $id")? }
+        if wish.is_active is .Some(_) { let _ = bs.work.run(sql"UPDATE webhooks AS h SET off_because = NULL WHERE h.id = $id AND ${at(home)}")? }
         if h.is_active && !before.is_active {
             // What happened while it was off is not sent afterwards.
-            let _ = bs.work.run(sql"UPDATE webhooks SET since_event = (SELECT COALESCE(max(id), 0) FROM events) WHERE id = $id")?
+            let _ = bs.work.run(sql"UPDATE webhooks AS h SET since_event = (SELECT COALESCE(max(id), 0) FROM events) WHERE h.id = $id AND ${at(home)}")?
         }
         tell_change(who, home, id)?
         find_hook(home, id)?
@@ -182,7 +185,7 @@ priv fn delete_hook(who: bs.access.Subject, home: Home, id: i64) needs { sql.Db,
         require_managing(who, home)?
         let _ = find_hook(home, id)?
         // The log goes with it. Tasks that find no delivery have nothing to do.
-        let _ = bs.work.run(sql"DELETE FROM webhooks WHERE id = $id")?
+        let _ = bs.work.run(sql"DELETE FROM webhooks AS h WHERE h.id = $id AND ${at(home)}")?
         tell_change(who, home, id)?
     } })?
 }

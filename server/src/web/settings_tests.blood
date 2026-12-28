@@ -165,7 +165,8 @@ test "settings of a repository are for those who administer it" {
         }
         let _ = expect(t, t.bob, "GET", "$page/access", "", 404)?
         // The interface makes its links from this list.
-        assert expect(t, t.bob, "GET", page, "", 200)?.contains(r#""section":"general","sections":["general","issues","merging","branches","tags","people","keys","large-files","hooks","danger"]"#)
+        let sections = r#"["general","issues","merging","branches","tags","people","keys","large-files","hooks","actions","secrets","runners","danger"]"#
+        assert expect(t, t.bob, "GET", page, "", 200)?.contains("\"section\":\"general\",\"sections\":$sections")
         assert expect(t, t.bob, "GET", page, "", 200)?.contains(r#""names":["main","side/x","topic"],"more":false"#)
         assert expect(t, t.bob, "GET", "$page/people", "", 200)?.contains(r#""name":"dave","full_name":"","agent":false,"permission":"read""#)
         // Where it could go: his organisations, and not himself, because he has it.
@@ -218,9 +219,10 @@ test "webhooks have the same pages in four places" {
                 let _ = bs.db.run(sql"INSERT INTO webhooks (id, repository_id, account_id, kind, url, events, secret, authorization, created_at, updated_at)
                     VALUES ($id, $of, 'forgejo', 'https://ci.example.org/' || $id, '[\"push\"]', x'7365637265742d31', x'7365637265742d32', 1000, 1000)")?
                 let _ = bs.db.run(sql"INSERT INTO webhook_payloads (id, content) VALUES ($id, '{\"a\":\"<b>\"}')")?
-                let _ = bs.db.run(sql"INSERT INTO webhook_deliveries (webhook_id, uuid, event, payload_id, state, attempts, created_at, tried_at, finished_at, url, method, status,
+                let _ = bs.db.run(sql"INSERT INTO webhook_deliveries (webhook_id, uuid, event, payload_id, state, attempts, created_at, tried_at, finished_at, url, method, request_headers, status,
                         took_ms, answer_headers, answer_body, problem)
-                    VALUES ($id, 'one-' || $id, 'push', $id, 'failed', 7, 1000, 2000, 2000, 'https://ci.example.org/', 'POST', 500, 12, 'Server: <i>', '<script>', 'The answer had the status 500.')")?
+                    VALUES ($id, 'one-' || $id, 'push', $id, 'failed', 7, 1000, 2000, 2000, 'https://ci.example.org/', 'POST', 'X-Gitea-Delivery: 1',
+                        500, 12, 'Server: <i>', '<script>', 'The answer had the status 500.')")?
             }
         }
         let places = [

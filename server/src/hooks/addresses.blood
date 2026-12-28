@@ -101,8 +101,9 @@ pub fn is_internal(ip: std.sys.IpAddr) -> bool {
     let o = wide.octets()
     let inside: std.sys.IpAddr = .V4(std.sys.Ipv4Addr.from_octets([o[12], o[13], o[14], o[15]]))
     if is_in(TRANSLATED, ip) { return is_internal(inside) }
-    // ISATAP (RFC 5214): an address of IPv4 behind the prefix of a network.
-    if (o[8] == 0 || o[8] == 2) && o[9] == 0 && o[10] == 0x5e && o[11] == 0xfe && is_internal(inside) { return true }
+    // ISATAP (RFC 5214): an address of IPv4 behind the prefix of a network. The two lowest bits before it say whether it
+    // is unique and whether it is for a group, and nothing about where it leads.
+    if (o[8] & 0xfc) == 0 && o[9] == 0 && o[10] == 0x5e && o[11] == 0xfe && is_internal(inside) { return true }
     !is_in(OPEN, ip)
 }
 

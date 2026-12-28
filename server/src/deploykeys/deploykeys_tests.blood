@@ -38,7 +38,14 @@ test "a key opens the repositories that have it, each in its own way" {
         assert opens(one, made.fingerprint)? == "read" && opens(two, made.fingerprint)? == "write"
         let _ = sql.exec("UPDATE repositories SET archived_at = 1 WHERE id = ${two}", [])?
         assert opens(two, made.fingerprint)? == "archived" && DeployKeys.list(me, two, bs.db.Page {})?.total == 1
-        assert why(try DeployKeys.delete(me, two, other.id)) == .Some(.Refused(.Archived))
+        // Closing a key works there too. Opening it does not.
+        assert !DeployKeys.switch(me, two, other.id, false)?.is_active && opens(two, made.fingerprint)? == ""
+        assert why(try DeployKeys.switch(me, two, other.id, true)) == .Some(.Refused(.Archived))
+        let gone = DeployKeys.add(me, one, New { line: line(7) })?
+        let _ = sql.exec("UPDATE repositories SET archived_at = 1 WHERE id = ${one}", [])?
+        DeployKeys.delete(me, one, gone.id)?
+        assert DeployKeys.list(me, one, bs.db.Page {})?.total == 1
+        let _ = sql.exec("UPDATE deploy_keys SET is_active = 1", [])?
         // sshd hears of it with a number that no key of an account has.
         assert bs.keys.Keys.for_sshd(made.kind, made.content)? is .None
         assert bs.keys.Keys.deploy_key_for_sshd(made.kind, made.content)? == .Some(made.number())

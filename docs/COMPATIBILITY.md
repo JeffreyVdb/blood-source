@@ -420,12 +420,13 @@ Every operation on `/hooks` of both descriptions exists: for repositories, organ
 | `pull_request.diff_url`, `patch_url` | Lead to the API. In Forgejo and Gitea they lead to the page |
 | A source branch in a private fork | `head.repo` is null and `head.repo_id` 0. A private fork is not told of at all |
 | Transferred and restored repositories, resolved conversations, dismissed reviews | [Our own words](ISSUES-AND-MERGE-REQUESTS.md#webhooks). Forgejo and Gitea send nothing |
+| The answer of a receiver in `…/deliveries` | Its headers and its body are empty if the request had something secret in it, such as `Authorization` or a query in the address, and always for a service: [why](ISSUES-AND-MERGE-REQUESTS.md#webhooks) |
 | Internal addresses | Refused with 422 (`webhook-internal`), unless [`webhooks.allowed_hosts`](CONFIGURATION.md#webhooks) has them |
 
 Our own addresses, under `/api/blood-source/v1`, have the same operations with fields of our own: `repos/{owner}/{repo}/hooks`, `organisations/{org}/hooks`, `user/hooks` and `admin/hooks`. Besides, all four have:
 - `has_secret`, `has_authorization`, `last_state` (`done`, `failed` or null) and `last_at` for each webhook
 - `kind`, and for services `target` (the chat, room or package), `thread`, `login`, `manifest`, `visibility` and `with_secrets`. The token is the `secret`
-- `deliveries` with `state` (`waiting`, `done`, `failed`), `attempts`, `next_at`, `took_ms`, `problem` and `repeats`
+- `deliveries` with `state` (`waiting`, `done`, `failed`), `attempts`, `next_at`, `took_ms`, `problem` and `repeats`. `response` has `size`, the bytes of the body as far as it was read, and `is_hidden`, which is true if its headers and its body were left out
 - `POST …/{id}/tests` answers 201 with the delivery. Only that of a repository takes a `ref`. Without any repository it is 422 (`webhook-nothing-to-test`)
 - `POST …/{id}/deliveries/{uuid}/repeat` sends the same again, and answers 201 with the new delivery
 
@@ -463,9 +464,11 @@ Workflows are looked up in `.forgejo/workflows`, and in `.github/workflows` if t
 | `registration-token` | `GET` and `POST` make a new one each time. It works once and for an hour, for `blood-source runner` only: see [Who becomes a runner](ACTIONS.md#who-becomes-a-runner) |
 | `POST runners` | Forgejo's way to make a runner first. `ephemeral: true` is 422 |
 | Who may | Secrets, variables and runners: administrators of the repository, owners of the organisation. Runs: whoever may read. Cancelling and starting: whoever may write. Approving, running again, deleting, switching workflows on and off: the same, but never a job |
-| Not there | Artifacts and logs (404 until their part comes), runner groups, workflows for a whole organisation, variables for the whole server |
+| Not there | One archive with all logs of a run, runner groups, workflows for a whole organisation, variables for the whole server |
 
-Our own addresses, under `/api/blood-source/v1`: `runners` below `repos/{owner}/{repo}`, `organisations/{org}`, `user` and `admin`, with `state`, `address` and what else one needs to decide, `POST runners/codes`, `/{id}/approve` (for the server also with `account` or `repository` in the body) and `/{id}/refuse`.
+Our own addresses, under `/api/blood-source/v1`: `runners` below `repos/{owner}/{repo}`, `organisations/{org}`, `user` and `admin`, with `state`, `address` and what else one needs to decide, `POST runners/codes`, `/{id}/approve` (for the server also with `account` or `repository` in the body) and `/{id}/refuse`. Those about runs and workflows are in [AGENT-ACCESS.md](AGENT-ACCESS.md#actions).
+
+Each job reports its state at the commit as a status, whose `target_url` is its page here: `/{owner}/{repo}/actions/runs/{number}/jobs/{place}`.
 
 The protocol between server and runner is our own business, as long as the above holds.
 

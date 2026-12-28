@@ -84,8 +84,9 @@ priv fn samples() -> Vec<Code> {
     for code in [Code.BadCheckState, .BadCheckName { most: 255 }, .BadCheckAddress { most: 2048 }, .TooManyChecks { most: 1000 }] { all.push(code.clone()) }
     // Actions
     for code in [
-        Code.CheckOfServer, .RunNotDone, .RunDone, .JobDone, .RunNotWaiting, .RunOtherCommit, .TooManyRuns { most: 500 },
-        .RunsTooDeep { most: 500 }, .TooManyFromJobs { most: 50 }, .NoWorkflow, .WorkflowBroken { reason: "line 3: no such key" }, .WorkflowOff, .NotByHand, .BadRunInput { name: "version" }, .NoRunPlace, .BadJobReport,
+        Code.CheckOfServer, .RunNotDone, .RunDone, .JobDone, .RunNotWaiting, .RunOtherCommit, .RunMergeClosed, .TooManyRuns { most: 500 },
+        .RunAgainTooOften { most: 50 }, .RunsTooDeep { most: 500 }, .TooManyFromJobs { most: 50 }, .NoWorkflow,
+        .WorkflowBroken { reason: "line 3: no such key" }, .WorkflowOff, .NotByHand, .BadRunInput { name: "version" }, .NoRunPlace, .BadJobReport,
     ] { all.push(code.clone()) }
     // Webhooks
     for code in [
@@ -102,7 +103,7 @@ priv fn samples() -> Vec<Code> {
     all.push(.NotEnforced { field: "require_signed_commits" })
     all.push(.SameSwitch { one: "apply_to_admins", other: "block_admin_merge_override" })
     for from in [Guarded.Push, .Create, .Force, .Delete, .Files] { all.push(.BranchProtected { from }) }
-    for what in [HookPart.Chat, .Room, .Thread, .Token, .Login, .Package, .Manifest, .Visibility, .NoSecret, .Events, .Format, .Address] { all.push(.HookPart { what }) }
+    for what in [HookPart.Chat, .Room, .Thread, .Token, .BotToken, .Login, .Package, .Manifest, .Visibility, .NoSecret, .Events, .Format, .Address] { all.push(.HookPart { what }) }
     for from in [TagGuarded.Create, .Move, .Delete, .TooMany] { all.push(.TagProtected { from }) }
     for field in [Needed.Content, .Files, .Sha] { all.push(.Missing { field }) }
     for with in [Work.Anything, .Requests, .Pushes] { all.push(.Busy { with }) }

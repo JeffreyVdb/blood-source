@@ -713,7 +713,7 @@ priv fn in_repository(mut call: httpd.Call, what: u32) needs { bs.web.Services }
         },
         APPROVE => {
             // The commit of a run never changes, so its number says which one was looked at.
-            bs.web.from_work(try bs.actions.Actions.approve(who, id, r.number, r.commit_id, false))?
+            bs.web.runs.approve(who, id, [bs.actions.Looked { number: r.number, commit: r.commit_id.clone() }], false)?
             reply_run(mut call, who, bs.web.from_work(try bs.runs.Runs.get(who, id, r.id))?, 200, false)?
         },
         AGAIN | AGAIN_FAILED => {

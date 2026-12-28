@@ -64,8 +64,9 @@ export default function KeysSection(props: { data: DeployKeysData }) {
                       </Show>
                     </span>
                   </div>
-                  <Show when={!repo().archived}>
-                    <div class="thing-ends">
+                  <div class="thing-ends">
+                    {/* A key can always be closed, but opened only while the repository can be changed. */}
+                    <Show when={key().is_active || !repo().archived}>
                       <ActButton
                         busy={busy(`${key().id}`)}
                         label={(key().is_active ? t.switchOffKey : t.switchOnKey)({
@@ -75,14 +76,14 @@ export default function KeysSection(props: { data: DeployKeysData }) {
                       >
                         {key().is_active ? t.switchOff : t.switchOn}
                       </ActButton>
-                      <ActButton
-                        label={t.deleteKey({ name: key().title })}
-                        onClick={() => setDeleting(key())}
-                      >
-                        {t.deleteOne}
-                      </ActButton>
-                    </div>
-                  </Show>
+                    </Show>
+                    <ActButton
+                      label={t.deleteKey({ name: key().title })}
+                      onClick={() => setDeleting(key())}
+                    >
+                      {t.deleteOne}
+                    </ActButton>
+                  </div>
                 </li>
               )}
             </For>

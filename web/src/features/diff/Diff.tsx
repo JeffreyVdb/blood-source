@@ -71,6 +71,11 @@ export function Diff(props: {
   ignoresSpace: boolean;
   /** What a review puts into it. */
   notes?: Notes;
+  /**
+   * These are chosen files, without counts of lines. `total` can say more, but there are no others to ask
+   * for: whoever shows this says which are missing, and why.
+   */
+  isPart?: boolean;
 }) {
   const location = useLocation();
   const navigate = useNavigate();
@@ -125,7 +130,7 @@ export function Diff(props: {
       const frame = requestAnimationFrame(() => {
         const section = sectionOf(to.path);
         if (!section) {
-          if (known < total) void state().more();
+          if (known < total && !props.isPart) void state().more();
           return;
         }
         reached = to;
@@ -194,7 +199,9 @@ export function Diff(props: {
     >
       <div class="diff-tools">
         <h2>{t.count({ count: props.diff.total })}</h2>
-        <Counts additions={props.diff.additions} deletions={props.diff.deletions} />
+        <Show when={!props.isPart}>
+          <Counts additions={props.diff.additions} deletions={props.diff.deletions} />
+        </Show>
         <div class="diff-tools-end">
           <button
             class="button quiet"
@@ -247,7 +254,7 @@ export function Diff(props: {
           />
         )}
       </For>
-      <Show when={files().length < props.diff.total}>
+      <Show when={!props.isPart && files().length < props.diff.total}>
         <MoreFiles
           left={props.diff.total - files().length}
           busy={state().busy()}

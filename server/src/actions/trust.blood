@@ -100,7 +100,8 @@ priv fn may_change(who: bs.access.Subject, repository: i64) -> bs.repositories.R
 /// Approving, trusting and running again are for people: a job must not let itself have more.
 priv fn may_approve(who: bs.access.Subject, repository: i64) -> bs.repositories.Repository needs { sql.Db } fails { bs.work.Failure } { may(who, repository, .ApproveRuns)? }
 
-priv fn is_switched_on(repository: i64) -> bool needs { sql.Db } fails { bs.work.Failure } {
+/// Whether Actions are switched on there. Where they are not, nobody sees anything of them.
+pub fn is_switched_on(repository: i64) -> bool needs { sql.Db } fails { bs.work.Failure } {
     bs.work.number(sql"SELECT count(*) FROM repositories WHERE id = $repository AND has_actions = 1")? > 0
 }
 
