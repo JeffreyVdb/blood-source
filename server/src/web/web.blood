@@ -119,7 +119,7 @@ pub bundle Services = {
 /// What exists once for the whole server, because all its threads and ways in have to share it.
 pub bundle Shared = {
     std.sys.Fs, bs.vcs.VersionControl, bs.repositories.Locks, bs.pushes.Underway, bs.browse.Cache, bs.browse.Answers, bs.previews.Previews, Large, bs.setup.Door,
-    bs.runs.Waiting, bs.logs.Memory, bs.artifacts.Turns, Watching, bs.large.Traffic,
+    bs.runs.Waiting, bs.logs.Memory, bs.artifacts.Turns, Watching, bs.large.Traffic, bs.vcs.Sys, std.os.Libc,
 }
 
 /// What the web server has to know of the settings.

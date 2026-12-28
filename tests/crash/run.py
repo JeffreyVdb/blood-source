@@ -225,10 +225,8 @@ class Torment:
         return self.counts
 
     def start(self):
-        server = self.w.start()
-        for line in server.problems():
-            assert line["msg"].startswith(("repaired the record", "the last server ended during")), f"the start had a problem: {line}"
-            self.counts["changes that a start wrote down"] += line["fields"].get("missing_changes", 0)
+        self.w.start()
+        self.counts["changes that a start wrote down"] += self.w.check_restart(repairs=True, repeated_kills=True)
         # A start that was cut short several times in a row leaves the repair to the background.
         until = time.monotonic() + 60
         while self.w.query("SELECT count(*) FROM careful_steps WHERE name = 'pushes'") != [(0,)]:

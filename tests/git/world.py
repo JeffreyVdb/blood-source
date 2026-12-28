@@ -34,6 +34,7 @@ SSHD = shutil.which("sshd", path=os.environ["PATH"] + ":/usr/sbin:/usr/local/sbi
 SSH = ("ssh -F none -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR "
        "-o IdentitiesOnly=yes -o IdentityAgent=none")
 ZERO = "0" * 40
+PAUSED = "paused automatic maintenance after four interruptions"
 
 
 def environment(home, **more):
@@ -150,6 +151,28 @@ class World:
         """`before` is a program that runs the server, with its arguments."""
         self.server = Server(self, before, settings)
         return self.server
+
+    def check_restart(self, *, repairs=False, repeated_kills=False):
+        """Check what the server reported after a kill and count the changes it repaired."""
+        changes = 0
+        for line in self.server.problems():
+            event = line["level"], line.get("target"), line["msg"]
+            if event in (("warn", "tasks", "the last server ended during this task, so it is done again later"),
+                         ("warn", "tasks", "the last server ended during some work, so it is done again later")):
+                continue
+            if repairs and event == ("warn", "pushes", "repaired the record of pushes that were cut short"):
+                changes += line["fields"]["missing_changes"]
+                continue
+            if repeated_kills and event == ("error", "maintenance", PAUSED):
+                # The fourth interruption sets cut_short to 4. Reporting it once advances it to 5.
+                fields = line["fields"]
+                paused = self.query("""SELECT a.name || '/' || r.name FROM careful_steps s JOIN repositories r ON r.id = s.subject
+                                       JOIN accounts a ON a.id = r.owner_id WHERE s.name = 'maintenance' AND s.subject = ?
+                                       AND s.is_running = 0 AND s.cut_short = 5""", fields["number"])
+                assert paused == [(fields["repository"],)], line
+                continue
+            raise AssertionError(f"the start had a problem: {line}")
+        return changes
 
     def kill_during_read(self, arguments, push):
         """Hold the background reader of a push until the client has heard yes, then kill the server."""

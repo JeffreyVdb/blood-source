@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Packing with a disk that is full, or nearly: tests/worker/full_disk.py [binary]
+"""Packing with a disk that is full, or nearly: tests/packing/full_disk.py [binary]
 
-`tests/worker/run.py` starts it, in a namespace in which it may mount. Before each round the disk gets a little more
+`tests/packing/run.py` starts it, in a namespace in which it may mount. Before each round the disk gets a little more
 room than before, from almost none until packing works, so that it is full at another place each time: while the packs are
-made in `work`, and while they are brought into the repository. That is once one disk and once two, for then the packs
+made in `packing`, and while they are brought into the repository. That is once one disk and once two, for then the packs
 are copied. A round ends with everything that was confirmed, and with room again the next one packs.
 """
 
@@ -21,7 +21,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from accounts import run as accounts  # noqa: E402
-from worker.run import FORMATS, Shop, wait  # noqa: E402
+from packing.run import FORMATS, Shop, wait  # noqa: E402
 
 KB = 1024
 LIBC = ctypes.CDLL(None, use_errno=True)
@@ -76,12 +76,10 @@ def rounds(top, two_disks, stage, format):
     s = Shop(top, format=format)
     try:
         if two_disks:
-            # A running server has its socket for the worker in there.
             assert s.server.stop() == 0
-            shutil.rmtree(s.data / "work", ignore_errors=True)
-            disks.append(Disk(s.data / "work", "400m"))
+            shutil.rmtree(s.data / "packing", ignore_errors=True)
+            disks.append(Disk(s.data / "packing", "400m"))
             s.start()
-        s.serve_worker()
         # What a round makes: about 600 kB of packs, and indexes.
         room = [*range(0, 128, 16), *range(128, 1024, 96), 1500, 2500]
         for n, kb in enumerate(room):
@@ -91,13 +89,13 @@ def rounds(top, two_disks, stage, format):
             s.close_gate(stage, "before" if stage == "pack-objects" else "after")
             order = s.order(*(["--full"] if n % 2 else []))
             s.reached()
-            job = s.data / "work" / s.jobs()[0]
+            job = s.job()
             full = disks[-1] if stage == "pack-objects" else data
             full.leave(kb * KB)
             s.open_gate()
             said = s.result(order)
             counts[f"{said['result']}"] += 1
-            assert s.server.process.poll() is None and s.worker.process.poll() is None, "a process ended"
+            assert s.server.process.poll() is None, "the server ended"
             if said["result"] != "done":
                 s.check_refs()
                 counts["failed: " + said["reason"].split(":")[0].split(".")[0][:60]] += 1
@@ -110,7 +108,7 @@ def rounds(top, two_disks, stage, format):
             objects = s.directory(s.id) / "objects"
             left = [p.name for p in (*objects.rglob("tmp_*"), *objects.glob("from-work"))]
             assert not left, left
-        assert s.worker.stop() == 0 and s.server.stop() == 0
+        assert s.server.stop() == 0
         return counts
     except BaseException:
         print(s.state(), flush=True)
@@ -128,12 +126,10 @@ def filled_while_copying(top, format):
     disks = [Disk(top / "data", "800m")]
     s = Shop(top, format=format)
     try:
-        # A running server has its socket for the worker in there.
         assert s.server.stop() == 0
-        shutil.rmtree(s.data / "work", ignore_errors=True)
-        disks.append(Disk(s.data / "work", "800m"))
+        shutil.rmtree(s.data / "packing", ignore_errors=True)
+        disks.append(Disk(s.data / "packing", "800m"))
         s.start()
-        s.serve_worker()
         s.commit(s.here, "large", 80_000 * KB)
         s.push()
         packs = s.directory(s.id) / "objects/pack"
@@ -185,7 +181,7 @@ def main():
             sys.exit("This test needs `unshare -Urm` or sudo without a password.")
         print("SKIPPED the tests of a full disk: they need `unshare -Urm` or sudo without a password", flush=True)
         return
-    top = Path(tempfile.mkdtemp(prefix="bs-worker-full-"))
+    top = Path(tempfile.mkdtemp(prefix="bs-packing-full-"))
     cases = [(two, stage) for two in (False, True) for stage in ("pack-objects", "commit-graph")]
     try:
         with concurrent.futures.ThreadPoolExecutor(len(cases) + 1) as pool:

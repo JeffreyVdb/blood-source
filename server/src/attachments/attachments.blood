@@ -422,7 +422,8 @@ priv fn delete_one(who: bs.access.Subject, repository: i64, on: bs.issues.On, id
         let (a, issue, entry, may) = own(who, repository, on, id)?
         let now = bs.db.now()
         if may {
-            let _ = run(sql"UPDATE attachments SET deleted_at = $now, deleted_by = ${doer(who)?}, purge_after = ${now + DELETED_GRACE} WHERE id = $id")?
+            let from = bs.work.waits_from() catch { e => fail Failure.Work(e) }
+            let _ = run(sql"UPDATE attachments SET deleted_at = $now, deleted_by = ${doer(who)?}, purge_after = ${from + DELETED_GRACE} WHERE id = $id")?
         } else {
             // Somebody else's file. If this was its only text, it would be lost to everybody.
             let here = sql"u.attachment_id = $id AND ${is_of(issue, entry)}"
@@ -442,10 +443,11 @@ priv fn undelete_one(who: bs.access.Subject, repository: i64, uuid: str) -> Atta
     let .Some(name) = uuid_in(uuid) else { fail Failure.Work(.NotFound) }
     let _ = bs.work.allowed(who, repository, .Discuss) catch { e => fail Failure.Work(e) }
     let (me, may_manage) = (doer(who)?, (try bs.work.allowed(who, repository, .ManageIssues)).is_ok())
+    let over = bs.work.aged(DELETED_GRACE) catch { e => fail Failure.Work(e) }
     // What was deleted by somebody else stays so, as with comments.
     write({ tx => provide { sql.InTx(tx) } {
         let changed = run(sql"UPDATE attachments AS a SET deleted_at = NULL, deleted_by = NULL, purge_after = NULL
-            WHERE uuid = $name AND repository_id = $repository AND purge_after > ${bs.db.now()} AND ($may_manage OR deleted_by = $me)
+            WHERE uuid = $name AND repository_id = $repository AND purge_after > $over AND ($may_manage OR deleted_by = $me)
                 AND a.is_asset = 0")?
         if changed == 0 { fail Failure.Work(.NotFound) }
         let a = first<Attachment>(sql"${select()} WHERE a.uuid = $name")? ?? fail Failure.Work(.NotFound)

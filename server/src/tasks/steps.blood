@@ -102,18 +102,6 @@ pub fn leave(name: str, subject: i64) needs { sql.Db } fails { sql.Error } {
     let _ = sql"DELETE FROM careful_steps WHERE name = $name AND subject = $subject".exec()?
 }
 
-/// The same for a step that can have ended while it was paused, see [[pause]]. Then it has shown nothing: how often it was
-/// cut short stays written down.
-pub fn leave_or_rest(name: str, subject: i64) needs { sql.Db } fails { sql.Error } {
-    let _ = sql"DELETE FROM careful_steps WHERE name = $name AND subject = $subject AND (is_running = 1 OR cut_short = 0)".exec()?
-}
-
-/// The step waits for another process, for minutes or hours, and can end nothing meanwhile. How often it was cut
-/// short stays written down. Call [[enter]] when it goes on.
-pub fn pause(name: str, subject: i64) needs { sql.Db } fails { sql.Error } {
-    let _ = sql"UPDATE careful_steps SET is_running = 0 WHERE name = $name AND subject = $subject".exec()?
-}
-
 /// Whether a step was cut short, or is being done.
 pub fn is_marked(name: str, subject: i64) -> bool needs { sql.Db } fails { sql.Error } {
     sql"SELECT EXISTS (SELECT 1 FROM careful_steps WHERE name = $name AND subject = $subject)".scalar<i64>()? == 1
@@ -126,7 +114,8 @@ pub fn mark(name: str, subject: i64) needs { sql.Db, std.sys.Clock } fails { sql
 
 /// Forgets what was left out for long. Another try cannot do much harm by then.
 pub fn clear_steps() -> i64 needs { sql.Db, std.sys.Clock } fails { sql.Error } {
-    sql"DELETE FROM careful_steps WHERE is_running = 0 AND at <= ${bs.db.now() - LEFT_OUT_MS}".exec()?
+    let before = bs.db.aged_or_error(LEFT_OUT_MS)? - LEFT_OUT_MS
+    sql"DELETE FROM careful_steps WHERE is_running = 0 AND at <= $before".exec()?
 }
 
 /// How it went with a step that comes in order, see [[enter_in_order]].

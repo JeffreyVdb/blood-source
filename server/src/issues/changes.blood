@@ -331,7 +331,7 @@ priv fn delete_in(who: bs.access.Subject, repository: i64, number: i64) needs { 
     if c.is_merge { bs.merges.check_quiet(c.id)? }
     if c.pinned is .Some(_) { remove_pin(c)? }
     let (by, now) = (who.account_id(), bs.db.now())
-    let _ = bs.work.run(sql"UPDATE issues SET deleted_at = $now, deleted_by = $by, purge_after = ${now + GRACE_DAYS * bs.db.DAY} WHERE id = ${c.id}")?
+    let _ = bs.work.run(sql"UPDATE issues SET deleted_at = $now, deleted_by = $by, purge_after = ${bs.work.waits_from()? + GRACE_DAYS * bs.db.DAY} WHERE id = ${c.id}")?
     tell(c, "deleted", by, [])?
 }
 

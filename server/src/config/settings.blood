@@ -61,6 +61,7 @@ pub fn settings() -> Vec<Setting> {
         Setting { key: "actions.artifacts_mb", default: "10240", about: "How many MiB the artifacts of one repository may have together, up to 104857600. 0 takes no artifacts." },
         Setting { key: "runners.discovery", default: "off", about: "Where this server tells machines of the private network that look for it who it is: off, tailscale, or an address and port of Tailscale such as 100.64.1.2:3417." },
         Setting { key: "runners.tailscale", default: "tailscale", about: "The program of Tailscale: a name to look for in the directories of the system, or an absolute path." },
+        Setting { key: "worker.user", about: "The user of this machine that the worker runs as, if it is a service of its own. Only for blood-source.service, which sets it." },
         Setting { key: "log.level", default: "info", about: "The lowest log level to write: trace, debug, info, warn or error." },
         Setting { key: "log.format", default: "text", about: "How log lines look: text for people, json for machines." },
     ]
@@ -86,6 +87,8 @@ pub struct Config {
     pub allowed_hosts: Hosts,
     pub actions: ActionsConfig,
     pub runners: RunnersConfig,
+    /// The user of the worker. `None` if the worker is started by the server, as the same user.
+    pub worker_user: Option<str>,
     pub log: LogConfig,
 }
 
@@ -258,6 +261,7 @@ priv fn read_config(mut r: Reader) -> Config {
             batch: take(mut r, "lfs.batch", { text => read_number(text, 1, 10_000) }) ?? 1,
             locks: take(mut r, "lfs.locks", { text => read_number(text, 1, 1_000_000) }) ?? 1,
         },
+        worker_user: take(mut r, "worker.user", { text => if text == "" { .Ok(Option<str>.None) } else { read_user(text).map({ move u => Option.Some(u) }) } }) ?? .None,
         log: LogConfig {
             level: take(mut r, "log.level", read_level) ?? .Info,
             format: take(mut r, "log.format", read_format) ?? .Text,

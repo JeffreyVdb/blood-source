@@ -127,7 +127,7 @@ test "nothing goes from a repository while its objects are listed, and if it doe
             VersionControl.change_refs(repo, [point(branch("main"), .Missing, .Some(tip))], "")?
             let place = tmp.join("apart")?
             std.sys.Fs.make_dir_all(place)?
-            let made = VersionControl.pack_apart(place, VersionControl.set_apart(repo, place, false, 0, [])?, -1)?
+            let made = VersionControl.pack_apart(place, VersionControl.set_apart(repo, place, false, 0, [])?, 0, .None)?
             assert VersionControl.bring_packs(repo, place, made, false, [])? is .Sound { .. }
             {
                 let list = list_objects(repo)?
@@ -214,7 +214,7 @@ test "old packs go although no place is free to delete what is in packs as well"
             }
             let place = tmp.join("apart")?
             std.sys.Fs.make_dir_all(place)?
-            let made = VersionControl.pack_apart(place, VersionControl.set_apart(repo, place, false, 0, [])?, -1)?
+            let made = VersionControl.pack_apart(place, VersionControl.set_apart(repo, place, false, 0, [])?, 0, .None)?
             assert !made.old.is_empty() && VersionControl.bring_packs(repo, place, made, false, [])? is .Sound { .. }
             assert Engine.take(.Long, 0)
             let done = try VersionControl.finish_packs(repo, made, false)
