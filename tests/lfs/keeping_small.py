@@ -552,8 +552,11 @@ exec git "$@"
         self.assertIn("the clock went back", problem[0])
         self.assertEqual(self.marks(w), {sha(old)})
         self.pass_days(1)
-        # It may have tried again already.
-        self.remove(w)
+        # It tries again by itself, and takes what had a mark when somebody asked. Asking once more here could come after that, and then the
+        # new one has a mark as well. The daily look only wakes the thread that does both.
+        w.start_task("large-files")
+        until(lambda: w.query("SELECT ended_at FROM lfs_removals")[0][0], 90, lambda: w.query("SELECT * FROM lfs_removals"))
+        until(lambda: self.marks(w), 60)
         self.assertEqual(w.query("SELECT sha256, unused_since IS NULL FROM lfs_files"), [(sha(new), 0)])
 
     def test_a_clock_that_is_back_for_a_part_of_a_look(self):
