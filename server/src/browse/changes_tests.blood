@@ -71,6 +71,12 @@ test "a diff is drawn with colours, words, limits and pointers" {
     }
 }
 
+/// Git can run out of time looking for the default branch in a graph.
+priv layer GraphEntry(found: Option<bs.vcs.ObjectId>): bs.vcs.VersionControl needs { bs.vcs.VersionControl } {
+    fn entry_of(_: bs.vcs.Repository, _: bs.vcs.ObjectId, _: bs.vcs.ObjectId, _: u64) -> Option<bs.vcs.ObjectId> fails { bs.vcs.Error } { found }
+    ..
+}
+
 test "histories are kept in pages" {
     provide { TestMachine } {
         provide { bs.vcs.Engine.Of(found_git()?), bs.vcs.Git, Cache.Live(50_000_000), Answers.Nowhere } {
@@ -97,6 +103,10 @@ test "histories are kept in pages" {
             assert part.steps.len() == 2 && !part.more
             assert steps(p, Trail { tips: [tip], path: at("f3"), follow: true }, 0, .None, false)?.steps[0].path == .Some("f3")
             assert kind_at(p, tip, at("f3"))? == "file" && kind_at(p, tip, at("x"))? == ""
+
+            provide { GraphEntry(.None) } { assert entry_of(p, tip, all[5])? is .None }
+            provide { GraphEntry(.Some(all[5])) } { assert entry_of(p, tip, all[5])? == .Some(all[5]) }
+            provide { GraphEntry(.None) } { assert entry_of(p, tip, all[5])? == .Some(all[5]) }
 
             assert relation(p, all[5], tip)? == Relation { merge_base: .Some(all[5].hex()), ahead: 97, behind: 0 }
             assert whole(p, all[0])?.message == "" && whole(p, all[1])?.message == "commit 1\n\nbody"
@@ -339,6 +349,44 @@ test "images in a README are sized in batches and fall back for large files" {
             assert found[1].width == .Some(640) && found[1].height == .Some(480)
             assert found[2].width == .Some(320) && found[2].height == .Some(240)
             assert found[3].width is .None && (found[3].pointer ?? { return }).size == 12345
+            // Enough time to look up the name and read the batch, but not to ask Git a second time.
+            provide { Cache.Live(0) } {
+                let questions: u64 = 0
+                let one = images_in(p, commit, base, "<img src=\"$m/shots/a.png\">", { => questions += 1; questions <= 2 })?
+                assert one.len() == 1 && one[0].width == .Some(640)
+            }
+        }
+    }
+}
+
+/// Even a patient question can run out of time. The next one must still be able to finish.
+priv layer CutSearch(cut: bool): bs.vcs.VersionControl needs { bs.vcs.VersionControl } {
+    fn walk(_: bs.vcs.Repository, _: bs.vcs.WalkQuery) -> bs.vcs.Walk fails { bs.vcs.Error } {
+        bs.vcs.Walk { nodes: [], more: false, is_cut: cut }
+    }
+    fn last_commits(_: bs.vcs.Repository, _: bs.vcs.ObjectId, _: bs.vcs.TreePath, _: bs.vcs.Effort) -> bs.vcs.LastCommits fails { bs.vcs.Error } {
+        bs.vcs.LastCommits { found: [], is_cut: cut }
+    }
+    fn blame(_: bs.vcs.Repository, _: bs.vcs.BlameQuery) -> bs.vcs.Blame fails { bs.vcs.Error } {
+        bs.vcs.Blame { ranges: [], is_cut: cut }
+    }
+    ..
+}
+
+test "patient searches can finish after a timeout" {
+    provide { TestMachine } {
+        provide { bs.vcs.Engine.Of(found_git()?), bs.vcs.Git, Cache.Live(1_048_576), Answers.Nowhere } {
+            let p = Place { git: bs.vcs.Repository.at("."), key: "k", hash: .Sha1 }
+            let tip = bs.vcs.ObjectId.parse("0123456789012345678901234567890123456789") ?? { assert false; return }
+            let trail = Trail { tips: [tip], path: bs.vcs.TreePath.top() }
+            for (cut, expected) in [(true, true), (false, false), (true, false)] {
+                provide { CutSearch(cut) } {
+                    let history = steps(p, trail, 0, .Some(.Graph), true)?
+                    let last = last_commits(p, tip, trail.path, PATIENT_MS)? ?? { assert false; return }
+                    let lines = blame(p, tip, at("file"), PATIENT_MS)? ?? { assert false; return }
+                    assert [history.is_cut, last.is_cut, lines.is_cut] == [expected, expected, expected]
+                }
+            }
         }
     }
 }

@@ -855,10 +855,14 @@ describe("the pages of Actions", { concurrency: 4 }, () => {
       command,
       /^sudo \.\/blood-source runner setup --server http:\S+ --code bs_code_\S+$/,
     );
-    await page.getByRole("button", { name: "Pause machines-machine" }).click();
-    await page.getByText("Paused", { exact: true }).waitFor();
-    await page.getByRole("button", { name: "Resume machines-machine" }).click();
-    await page.getByText("Online", { exact: true }).waitFor();
+    // The machines of the server are in the same list, and one of them is paused.
+    const row = page
+      .getByRole("listitem")
+      .filter({ has: page.getByText("machines-machine", { exact: true }) });
+    await row.getByRole("button", { name: "Pause machines-machine" }).click();
+    await row.getByText("Paused", { exact: true }).waitFor();
+    await row.getByRole("button", { name: "Resume machines-machine" }).click();
+    await row.getByText("Online", { exact: true }).waitFor();
     await page.getByRole("button", { name: "Remove machines-machine" }).click();
     await page
       .getByRole("dialog")
