@@ -265,10 +265,10 @@ priv fn turn_to(who: bs.access.Subject, id: i64, on: bool) needs { sql.Db } fail
 // Files
 
 @derive(sql.Row)
-priv struct FileRow { sha256: str, size: i64, is_waiting: bool }
+priv struct FileRow { sha256: str, size: i64 }
 
 priv fn look(id: i64, sha256: str) -> Option<FileRow> needs { sql.Db } fails { Failure } {
-    first<FileRow>(sql"SELECT x.sha256, f.size, x.unused_since IS NOT NULL AS is_waiting
+    first<FileRow>(sql"SELECT x.sha256, f.size
         FROM lfs_files x JOIN large_files f ON f.sha256 = x.sha256 WHERE x.repository_id = $id AND x.sha256 = $sha256")?
 }
 
@@ -299,10 +299,9 @@ priv fn offers(l: bs.store.Layout, limits: Limits, who: bs.access.Subject, id: i
             let f = files[i]
             if on_disk[i] && look(id, f.sha256)? is .Some(have) && have.size.to_u64() == f.size {
                 // A push with pointers to it follows. So it does not go in the next moment.
-                if !have.is_waiting || run(sql"UPDATE lfs_files SET unused_since = NULL WHERE repository_id = $id AND sha256 = ${f.sha256}")? > 0 {
-                    out.push(.Have)
-                    continue
-                }
+                let _ = run(save(id, f.sha256))?
+                out.push(.Have)
+                continue
             }
             if !is_on { out.push(.No(.Off)); continue }
             if f.size > limits.file { out.push(.No(.TooLarge { most: limits.file })); continue }
@@ -413,9 +412,9 @@ priv fn keep_upload(l: bs.store.Layout, limits: Limits, who: bs.access.Subject, 
         let is_full = limits.owner > 0 && !is_paid(present, owner, id, sha256)?
             && std.u64.saturating_add(used_by(owner)?, number(sql"SELECT COALESCE((SELECT size FROM large_files WHERE sha256 = $sha256), 0)")?.to_u64()) > limits.owner
         // It can have been deleted a moment ago, and then nothing is added to it.
-        let n = run(sql"INSERT INTO lfs_files (repository_id, sha256, came_by, added_by, added_at)
-            SELECT id, $sha256, 'upload', $by, $now FROM repositories WHERE id = $id AND deleted_at IS NULL AND archived_at IS NULL AND has_lfs = 1
-            ON CONFLICT (repository_id, sha256) DO UPDATE SET unused_since = NULL")?
+        let n = run(sql"INSERT INTO lfs_files (repository_id, sha256, came_by, added_by, added_at, seen_in)
+            SELECT id, $sha256, 'upload', $by, $now, ${last_look(id)} FROM repositories WHERE id = $id AND deleted_at IS NULL AND archived_at IS NULL AND has_lfs = 1
+            ON CONFLICT (repository_id, sha256) DO UPDATE SET unused_since = NULL, seen_in = excluded.seen_in")?
         if n == 0 { fail Failure.NotFound }
         if is_full { fail Failure.OwnerFull { most: limits.owner } }
     } }) catch {

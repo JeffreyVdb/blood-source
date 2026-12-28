@@ -160,7 +160,13 @@ class World(world.World):
         self.server.stop()
         return self.start()
 
+    def first_look(self):
+        """Waits for the look that a new server begins by itself. One that goes on while a test uploads says nothing about these files."""
+        until(lambda: self.query("SELECT runs FROM schedules WHERE kind = 'large-files'")[0][0] > 0, 60)
+
     def start_task(self, kind="large-files"):
+        if kind == "large-files":
+            self.first_look()
         self.ask_site("POST", f"api/blood-source/v1/admin/schedules/{kind}/run")
 
     def run_task(self, kind="large-files", result="done"):
@@ -168,6 +174,8 @@ class World(world.World):
         def runs():
             [(n, last, error)] = self.query("SELECT runs, last_result, last_error FROM schedules WHERE kind = ?", kind)
             return n, last, error
+        if kind == "large-files":
+            self.first_look()
         before = runs()[0]
         self.start_task(kind)
         until(lambda: runs()[0] > before, 60, runs)

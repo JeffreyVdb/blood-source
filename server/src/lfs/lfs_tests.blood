@@ -69,10 +69,15 @@ test "commits bring the files that the other repository has, and no others" {
     }
 }
 
-priv fn end_with(refs: [(str, str)], lost: str = "a", how: Ending = Ending { before: 10, is_asked: false }) -> Option<i64> needs { sql.Db, std.sys.Clock } fails { bs.accounts.Problem } {
+priv fn end_with(
+    refs: [(str, str)],
+    lost: str = "a",
+    how: Ending = Ending { before: 10, is_asked: false },
+    begun_at: i64 = 2_592_000_010,
+) -> Option<i64> needs { sql.Db, std.sys.Clock } fails { bs.accounts.Problem } {
     let all: Map<str, str> = Map.new()
     for (name, target) in refs { all.insert(name.clone(), target.clone()) }
-    conclude(1, Look { number: 2, begun_at: bs.large.GRACE + 10, event_id: 0 }, how, all, [lost.repeat(64)])?
+    conclude(1, Look { number: 2, begun_at, event_id: 0 }, how, all, [lost.repeat(64)])?
 }
 
 test "a look that may have missed something changes nothing" {
@@ -89,6 +94,10 @@ test "a look that may have missed something changes nothing" {
         let _ = bs.db.run(sql"INSERT INTO lfs_looks (repository_id, number, begun_at, event_id) VALUES (1, 2, 10, 0)")?
         let good = [("refs/heads/main", "c1")]
         let before = ["a upload unused", "b upload"]
+        // The clock says less than when the look began, or than when somebody asked for it.
+        let later = bs.db.now() + bs.db.DAY
+        assert end_with(good, "a", Ending { before: 10, is_asked: false }, later)? is .None && end_with(good, "a", Ending { before: later, is_asked: true })? is .None
+        assert files_in(1)? == before
         // Git has lost a ref, has one more, or has another commit there.
         assert end_with([])? is .None && end_with([("refs/heads/main", "c1"), ("refs/heads/x", "c1")])? is .None && end_with([("refs/heads/main", "c2")])? is .None
         assert files_in(1)? == before
@@ -117,5 +126,52 @@ test "a look that may have missed something changes nothing" {
         let _ = bs.db.run(sql"UPDATE lfs_files SET unused_since = $marked")?
         assert end_with(good, "b", Ending { before: marked, is_asked: true })? == .Some(1) && files_in(1)?.is_empty()
         assert bs.db.number(sql"SELECT files * 1000 + bytes FROM lfs_removals WHERE ended_at > 0")? == 1100
+    }
+}
+
+test "a look does not judge what somebody saved since it began, whatever the clock says" {
+    provide { std.sys.Host, csqlite.Sys, csqlite.Open("", .{ access: .Memory }) } {
+        let _ = sql.migrate(bs.store.migrations())?
+        bs.repositories.add_accounts()?
+        // A file with a mark, one without, and one that is new in the second repository. Nobody saves "d".
+        let digits = ["a", "b", "c"]
+        for digit in ["a", "b", "c", "d"] { let _ = bs.db.run(sql"INSERT INTO large_files (sha256, size, created_at) VALUES (${digit.repeat(64)}, 100, 1)")? }
+        for id in 1..5 {
+            let key = "0123456789abcdef0123456789abcde$id"
+            let _ = bs.db.run(sql"INSERT INTO repositories (id, storage_key, owner_id, name, name_key, is_private, default_branch, created_at, updated_at)
+                VALUES ($id, $key, 1, $key, $key, 1, 'main', 1, 1)")?
+        }
+        for digit in digits { let _ = bs.db.run(sql"INSERT INTO lfs_files (repository_id, sha256, came_by, added_at) VALUES (1, ${digit.repeat(64)}, 'upload', 1)")? }
+        for id in 2i64..5 {
+            for (digit, unused) in [("a", 5i64), ("b", 0), ("d", 5)] {
+                let _ = bs.db.run(sql"INSERT INTO lfs_files (repository_id, sha256, came_by, added_at, unused_since) VALUES ($id, ${digit.repeat(64)}, 'upload', 1, nullif($unused, 0))")?
+            }
+            let _ = begin_look(id)?
+            let look = begin_look(id)?
+            assert look.number == 2
+            match id {
+                2 => share_all(1, id)?,
+                3 => bring_files(1, id, [pointer_to(d, 100) for d in digits])?,
+                // What `offers` does, and it has no new ones.
+                _ => for d in digits { let _ = bs.db.run(save(id, d.repeat(64)))? },
+            }
+            // The clock was back when they came.
+            let _ = bs.db.run(sql"UPDATE lfs_files SET added_at = 1 WHERE repository_id = $id")?
+            let there = [l[0..1].clone() for l in files_in(id)?]
+            assert there == (if id == 4 { ["a", "b", "d"] } else { ["a", "b", "c", "d"] })
+            assert conclude(id, look, Ending { before: 5, is_asked: true }, Map.new(), [d.repeat(64) for d in there])? == .Some(1)
+            assert files_in(id)?.all({ l => !l.contains("unused") }) && files_in(id)?.len() == there.len() - 1
+            // The next one decides anew.
+            assert conclude(id, begin_look(id)?, Ending { before: 5, is_asked: true }, Map.new(), [])? == .Some(0)
+            assert files_in(id)?.all({ l => l.contains("unused") })
+        }
+    }
+}
+
+test "a clock that is back at the end of a long look is noticed, and one that is right again is not" {
+    let then = bs.db.Moment { wall: 1000 * bs.db.DAY, steady: 7 }
+    for (off, back) in [(-2 * 60 * bs.db.MINUTE, true), (-bs.db.DAY, true), (-bs.db.MINUTE, false), (0, false), (bs.db.DAY, false)] {
+        // Six hours later.
+        assert is_back(then, bs.db.Moment { wall: then.wall + bs.db.DAY / 4 + off, steady: then.steady + 21_600_000_000_000 }) == back
     }
 }
