@@ -71,6 +71,9 @@ pub struct Account {
 pub enum Subject {
     Stranger,
     Known { account: Account, credential: Credential },
+    /// An SSH key that a repository was given and that belongs to nobody. What it opens is in
+    /// [[Repository.given_to_key]], and it is nobody anywhere else, not even a stranger.
+    DeployKey { fingerprint: str },
 }
 
 /// The facts about one account and one repository.
@@ -96,6 +99,8 @@ pub struct Repository {
     pub person_ties: Ties = Ties {},
     /// Whether the token, if it is limited to repositories, names this one.
     pub in_token: bool = false,
+    /// What the repository gave to the deploy key that asks: reading or writing, and never more.
+    pub given_to_key: Permission = Permission.None,
     /// Whether it is the one of the job that asks.
     pub in_job: bool = false,
     /// For actions on issues: which kind it is, if that is known.
@@ -246,6 +251,8 @@ pub fn permission(who: Subject, r: Repository) -> Permission {
             } else { own }
             higher(open, limited)
         },
+        // Not even a public repository: such a key may be on a machine that should reach this one only.
+        .DeployKey { .. } => lower(r.given_to_key, .Write),
     }
 }
 
@@ -270,6 +277,8 @@ priv fn on_repository(who: Subject, action: Action, r: Repository) -> Verdict {
         return with_scope(who, .Repository, true)
     }
     if !has.includes(.Read) { return .Hide }
+    // For Git only. What else there is needs somebody who answers for it.
+    if who is .DeployKey { .. } && action != .ReadRepository && action != .WriteRepository { return .Refuse(.InPerson) }
     let needs: Permission = match action {
         .ReadRepository | .ReadIssues | .ReadMerges | .ReadStatuses | .ReadActions => .Read,
         // Whoever may read may take part, but nobody does so without a name.
@@ -308,7 +317,7 @@ priv fn on_organisation(who: Subject, action: Action, o: Organisation) -> Verdic
 /// The role of an agent is the lower one of its own and its person's.
 priv fn role_of(who: Subject, o: Organisation) -> Option<Role> {
     match who {
-        .Stranger => .None,
+        .Stranger | .DeployKey { .. } => .None,
         .Known { account, .. } => {
             if is_limited(who) || is_job(who) { return .None }
             if account.belongs_to is .None { return o.role }
@@ -327,7 +336,7 @@ priv fn lower_role(a: Role, b: Role) -> Role {
 priv fn on_account(who: Subject, action: Action, id: i64, belongs_to: Option<i64>) -> Verdict {
     if action == .ReadAccount { return with_scope(who, .User, false) }
     let account = match who {
-        .Stranger => return .Refuse(.SignIn),
+        .Stranger | .DeployKey { .. } => return .Refuse(.SignIn),
         .Known { account, .. } => account,
     }
     // The account of jobs has nothing of its own that a job could read or change.
@@ -348,7 +357,7 @@ priv fn on_account(who: Subject, action: Action, id: i64, belongs_to: Option<i64
 
 priv fn on_site(who: Subject, action: Action) -> Verdict {
     match action {
-        .ReadSite => .Allow,
+        .ReadSite => if who is .DeployKey { .. } { .Refuse(.InPerson) } else { .Allow },
         .AdminSite => {
             if who is .Stranger { return .Refuse(.SignIn) }
             if !is_site_admin(who) { return .Refuse(.Permission) }
@@ -360,7 +369,7 @@ priv fn on_site(who: Subject, action: Action) -> Verdict {
 
 priv fn is_site_admin(who: Subject) -> bool {
     match who {
-        .Stranger => false,
+        .Stranger | .DeployKey { .. } => false,
         .Known { account, credential } => {
             if credential is .Token { limited: true, .. } | .Job { .. } { return false }
             account.is_admin && account.belongs_to is .None
@@ -379,6 +388,7 @@ priv fn in_person(who: Subject) -> bool { who is .Known { credential: .Person, .
 priv fn with_scope(who: Subject, area: Area, write: bool) -> Verdict {
     match who {
         .Stranger => .Allow,
+        .DeployKey { .. } => if area == .Repository { .Allow } else { .Refuse(.InPerson) },
         .Known { credential, .. } => match credential {
             .Person => .Allow,
             .SshKey => if area == .Repository { .Allow } else { .Refuse(.InPerson) },

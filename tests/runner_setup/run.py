@@ -32,7 +32,7 @@ import waiting  # noqa: E402
 from accounts import run as accounts  # noqa: E402
 from actions import run as actions  # noqa: E402
 from fake_server import SECRET, FakeServer  # noqa: E402
-from programs import helper  # noqa: E402
+import programs  # noqa: E402
 
 NAME = "bs-runner-test"
 TABLE = "bs_runner_test"
@@ -44,8 +44,20 @@ CHANGES = "all" if os.environ.get("GITHUB_ACTIONS") == "true" else os.environ.ge
 BINARY = ROOT / "build" / "blood-source"
 
 
+@waiting.deadline("building the test server", 300)
+def helper(name):
+    return programs.helper(name)
+
+
+def command(words, timeout=30, **more):
+    # Take the process state before subprocess.run kills it. Arguments can include a code.
+    name = Path(words[2] if words[:2] == ["sudo", "-n"] else words[0]).name
+    with waiting.deadline(name, timeout):
+        return subprocess.run(words, **more)
+
+
 def sudo(*words, check=False, **more):
-    done = subprocess.run(["sudo", "-n", *map(str, words)], capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=300, **more)
+    done = command(["sudo", "-n", *map(str, words)], capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=300, **more)
     if check and done.returncode:
         raise AssertionError(f"{' '.join(map(str, words))}: {done.returncode}\n{done.stdout}\n{done.stderr}")
     return done
@@ -87,7 +99,7 @@ def left():
     out += [str(p) for p in Path("/etc/systemd/system").rglob("*") if NAME in p.name.replace("\\x2d", "-") or TABLE in p.name]
     out += [line for line in sudo("nft", "list", "tables").stdout.splitlines() if TABLE in line]
     out += [line for line in sudo("losetup", "--all").stdout.splitlines() if NAME in line]
-    out += [line for line in subprocess.run(["ps", "-eo", "user:32,args"], capture_output=True, text=True).stdout.splitlines() if line.startswith(NAME)]
+    out += [line for line in command(["ps", "-eo", "user:32,args"], capture_output=True, text=True).stdout.splitlines() if line.startswith(NAME)]
     return out
 
 
@@ -98,6 +110,10 @@ class Server(FakeServer):
         self.runners = {}
         self.refused = 0
         super().__init__(*more)
+
+    @waiting.deadline("stopping the test server", 30)
+    def down(self):
+        super().down()
 
     def do(self, path, secret, said):
         what = path.rsplit("/", 1)[1]
@@ -178,7 +194,7 @@ class Listener:
 
 
 def own_addresses():
-    said = json.loads(subprocess.run(["ip", "-json", "address"], capture_output=True, text=True, check=True).stdout)
+    said = json.loads(command(["ip", "-json", "address"], capture_output=True, text=True, check=True).stdout)
     return [a["local"] for i in said for a in i["addr_info"] if a["scope"] != "link" and a["local"] not in ("127.0.0.1", "::1")]
 
 
@@ -191,7 +207,7 @@ class Words(unittest.TestCase):
     """What needs no root."""
 
     def ask(self, *words):
-        return subprocess.run([str(BINARY), "runner", *words], capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        return command([str(BINARY), "runner", *words], capture_output=True, text=True, stdin=subprocess.DEVNULL)
 
     @unittest.skipIf(os.geteuid() == 0, "this is root")
     def test_only_root_can_do_it(self):
@@ -243,17 +259,20 @@ class Tailnet(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
+        print(f"Setting up {cls.__name__}", file=sys.stderr)
         for how in (["sudo", "-n"],) if CHANGES else ([],):
             words = [*how, "unshare", *([] if how else ["--user", "--map-root-user"]), "--net", "sh", "-c", f"ip link set lo up && ip address add {cls.OWN}/32 dev lo && ip address add {cls.OTHER}/32 dev lo && echo $$ && exec cat"]
             cls.holder = subprocess.Popen(words, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
-            pid = cls.holder.stdout.readline().strip()
+            cls.addClassCleanup(cls.close_holder)
+            with waiting.deadline("starting the network namespace", 10):
+                pid = cls.holder.stdout.readline().strip()
             if pid:
                 break
-            cls.holder.wait()
         else:
             raise unittest.SkipTest("a network of its own needs user namespaces here")
         cls.inside = [*how, "nsenter", f"--target={pid}", "--net", *([] if how else ["--user", "--preserve-credentials"])]
         cls.directory = Path(tempfile.mkdtemp(prefix="bs-runner-tailnet."))
+        cls.addClassCleanup(command, [*how, "rm", "-rf", str(cls.directory)], check=True)
         cls.directory.chmod(0o755)
         tool = cls.directory / "tailscale"
         tool.write_text(cls.TOOL.format(cls.directory))
@@ -262,7 +281,9 @@ class Tailnet(unittest.TestCase):
         (cls.directory / "whois").write_text(json.dumps(cls.whois(cls.OWN)))
         env = [f"BLOOD_SOURCE_{k}={v}" for k, v in (("RUNNERS_DISCOVERY", "tailscale"), ("RUNNERS_TAILSCALE", tool), ("PUBLIC_URL", "http://127.0.0.1:3456"), ("HTTP_LISTEN", "127.0.0.1:0"))]
         cls.log = open(cls.directory / "log", "w+")
+        cls.addClassCleanup(cls.log.close)
         cls.server = subprocess.Popen([*cls.inside, "env", *env, str(BINARY), "serve", "--data", str(cls.directory / "data")], stdin=subprocess.DEVNULL, stdout=cls.log, stderr=cls.log)
+        cls.addClassCleanup(cls.stop_server)
         end = time.monotonic() + 30
         while "can find this server" not in (cls.directory / "log").read_text():
             if time.monotonic() > end or cls.server.poll() is not None:
@@ -270,16 +291,20 @@ class Tailnet(unittest.TestCase):
             time.sleep(0.1)
 
     @classmethod
-    def tearDownClass(cls):
+    def close_holder(cls):
+        cls.holder.stdin.close()
+        cls.holder.stdout.close()
+        with waiting.deadline("closing the network namespace", 10):
+            cls.holder.wait()
+
+    @classmethod
+    def stop_server(cls):
         # The signal goes to the server itself: sudo passes it on.
         cls.server.terminate()
-        cls.stopped = cls.server.wait(20)
-        cls.holder.stdin.close()
-        cls.holder.wait(10)
-        cls.log.close()
-        subprocess.run([*(["sudo", "-n"] if cls.inside[0] == "sudo" else []), "rm", "-rf", str(cls.directory)], check=True)
-        if cls.stopped:
-            raise AssertionError(f"the server ended with {cls.stopped}")
+        with waiting.deadline("stopping the discovery server", 20):
+            stopped = cls.server.wait()
+        if stopped:
+            raise AssertionError(f"the server ended with {stopped}")
 
     @classmethod
     def status(cls, **peers):
@@ -298,7 +323,7 @@ class Tailnet(unittest.TestCase):
             r = urllib.request.Request(url, data=body and body.encode(), headers=headers)
             try: a = urllib.request.urlopen(r, timeout=10); print(a.status, a.read().decode())
             except urllib.error.HTTPError as e: print(e.code, e.read().decode())"""
-        said = subprocess.run([*self.inside, sys.executable, "-c", code, json.dumps([f"http://{self.OWN}:3417{path}", body, headers])], capture_output=True, text=True, check=True).stdout
+        said = command([*self.inside, sys.executable, "-c", code, json.dumps([f"http://{self.OWN}:3417{path}", body, headers])], capture_output=True, text=True, check=True).stdout
         status, text = said.split(" ", 1)
         return int(status), json.loads(text) if text.startswith("{") else {}
 
@@ -319,7 +344,7 @@ class Tailnet(unittest.TestCase):
         self.assertEqual(self.ask(path, "{")[0], 422)
         self.assertEqual(self.ask(path, json.dumps({**body, "secret_hash": "x"}))[0], 422)
         self.assertEqual(self.ask(path, json.dumps({**body, "secret_hash": "cd" * 32, "code": CODE}))[0], 403)
-        said = subprocess.run([*self.inside, str(BINARY), "--data", str(self.directory / "data"), "admin", "runner", "list", "--json"], capture_output=True, text=True, check=True).stdout
+        said = command([*self.inside, str(BINARY), "--data", str(self.directory / "data"), "admin", "runner", "list", "--json"], capture_output=True, text=True, check=True).stdout
         only, = json.loads(said)["runners"]
         self.assertEqual((only["name"], only["address"], only["tailnet_name"]), (body["name"], self.OWN, "attic.example.ts.net (erin@example.com)"))
 
@@ -335,13 +360,15 @@ class Tailnet(unittest.TestCase):
         """`runner setup` without --server. With an answer there is a terminal."""
         words = [*self.inside, str(BINARY), "runner", "setup", "--as-name", "bs-runner-none", "--tailscale", str(self.directory / "tailscale"), *words]
         if answer is None:
-            done = subprocess.run(words, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=60)
+            done = command(words, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=60)
             return done.returncode, done.stderr
         ours, theirs = os.openpty()
-        os.write(ours, answer.encode())
-        done = subprocess.run(words, stdin=theirs, stderr=subprocess.PIPE, text=True, timeout=60)
-        os.close(ours)
-        os.close(theirs)
+        try:
+            os.write(ours, answer.encode())
+            done = command(words, stdin=theirs, stderr=subprocess.PIPE, text=True, timeout=60)
+        finally:
+            os.close(ours)
+            os.close(theirs)
         return done.returncode, done.stderr
 
     def test_setup_finds_it_and_does_not_trust_it(self):
@@ -369,15 +396,17 @@ class Machine(unittest.TestCase):
     def setUpClass(cls):
         if not CHANGES:
             return
+        print(f"Setting up {cls.__name__}", file=sys.stderr)
         cls.clear()
+        if suite := os.environ.get("BLOOD_SOURCE_SUITE"):
+            (Path(suite) / "machine").touch()
         cls.directory = Path(tempfile.mkdtemp(prefix="bs-runner-setup."))
         cls.server = Server(cls.directory / "git")
         cls.listener = Listener()
+        cls.addClassCleanup(cls.clean_machine)
 
     @classmethod
-    def tearDownClass(cls):
-        if not CHANGES:
-            return
+    def clean_machine(cls):
         cls.clear()
         cls.server.close()
         cls.listener.close()
@@ -390,8 +419,9 @@ class Machine(unittest.TestCase):
         """Also when a test left things half done."""
         if not left():
             return
-        if runner("remove", "--yes").returncode:
-            raise AssertionError(runner("remove", "--yes").stderr)
+        said = runner("remove", "--yes")
+        if said.returncode:
+            raise AssertionError(said.stderr)
 
     @classmethod
     def set_up(cls, *more, code=True, check=True):
@@ -404,7 +434,7 @@ class Machine(unittest.TestCase):
         """Names a small image for the jobs, as an administrator would: in runner.toml."""
         text = sudo("cat", f"{ETC}/runner.toml", check=True).stdout.replace("[limits]", f'[labels]\nsmall = "{IMAGE}"\n\n[limits]')
         text = text.replace("[actions]", f'[actions]\ndefault_url = "{cls.server.url}"')
-        subprocess.run(["sudo", "-n", "tee", f"{ETC}/runner.toml"], input=text, text=True, check=True, stdout=subprocess.DEVNULL)
+        command(["sudo", "-n", "tee", f"{ETC}/runner.toml"], input=text, text=True, check=True, stdout=subprocess.DEVNULL)
         sudo("systemctl", "restart", NAME, check=True)
 
     def job(self, script, seconds=90, **more):
@@ -438,16 +468,18 @@ class Machine(unittest.TestCase):
             self.fail(f"the job did not begin: {job.text()!r}\n{self.log()}")
 
     @staticmethod
+    @waiting.deadline("reading the journal", 10)
     def log():
         return sudo("journalctl", f"--unit={NAME}", f"--unit={NAME}-fence", "--unit", f"{NAME}-jobs", "--since=-3min", "--no-pager", "--output=cat").stdout[-6000:]
 
     def until(self, what, seconds=30):
-        end = time.monotonic() + seconds
-        while not what():
-            if time.monotonic() > end:
-                return False
-            time.sleep(0.1)
-        return True
+        try:
+            with waiting.deadline("waiting for the machine", seconds):
+                while not what():
+                    time.sleep(0.1)
+                return True
+        except waiting.Expired as error:
+            self.fail(f"{error}\n{self.log()}")
 
 
 class Installed(Machine):
@@ -789,9 +821,9 @@ class SecondMachine(Machine):
     FAR, CABLE = "bs-runner-far", ("bs-rt0", "bs-rt1")
     PLACES = (("10.77.3.1/24", "10.77.3.2"), ("fd77:3::1/64", "fd77:3::2"), ("2a10:77:3::1/64", "2a10:77:3::2"), ("198.41.77.1/24", "198.41.77.2"))
     LISTEN = """if True:
-        import socket, sys
+        import select, socket, sys
         s = socket.create_server(("::", 7777), family=socket.AF_INET6, dualstack_ipv6=True)
-        while True:
+        while sys.stdin not in select.select([s, sys.stdin], [], [])[0]:
             link, who = s.accept()
             link.sendall(b"far")
             print(who[0], flush=True)
@@ -808,6 +840,7 @@ class SecondMachine(Machine):
             raise unittest.SkipTest("a second machine needs BLOOD_SOURCE_TEST_ROOT=all")
         super().setUpClass()
         cls.apart()
+        cls.addClassCleanup(cls.apart)
         here, there = cls.CABLE
         sudo("ip", "netns", "add", cls.FAR, check=True)
         sudo("ip", "link", "add", here, "type", "veth", "peer", "name", there, "netns", cls.FAR, check=True)
@@ -817,16 +850,20 @@ class SecondMachine(Machine):
             sudo("ip", "-n", cls.FAR, "address", "add", f"{far}/{own.split('/')[1]}", "dev", there, *more, check=True)
         sudo("ip", "link", "set", here, "up", check=True)
         sudo("ip", "-n", cls.FAR, "link", "set", there, "up", check=True)
-        cls.far = subprocess.Popen(["sudo", "-n", "ip", "netns", "exec", cls.FAR, sys.executable, "-c", cls.LISTEN], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
+        # setUpClass can fail after starting this listener. Never give it the suite's output pipe.
+        log = cls.enterClassContext(tempfile.TemporaryFile())
+        cls.far = subprocess.Popen(["sudo", "-n", "ip", "netns", "exec", cls.FAR, sys.executable, "-c", cls.LISTEN], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=log)
+        cls.addClassCleanup(cls.stop_listener, log)
         cls.set_up()
         cls.use_small_image()
 
     @classmethod
-    def tearDownClass(cls):
-        cls.far.terminate()
-        cls.far.wait(10)
-        cls.apart()
-        super().tearDownClass()
+    def stop_listener(cls, log):
+        cls.far.stdin.close()
+        with waiting.deadline("stopping the second machine", 10):
+            if cls.far.wait():
+                log.seek(0)
+                raise AssertionError(log.read().decode(errors="replace"))
 
     @classmethod
     def apart(cls):
@@ -865,7 +902,7 @@ class SecondMachine(Machine):
     def test_neither_the_account_nor_a_container_reaches_it(self):
         places = [far for _, far in self.PLACES]
         ask = [sys.executable, "-c", self.CONNECT, *places]
-        everybody = lambda: subprocess.run(ask, capture_output=True, text=True).stdout.splitlines()
+        everybody = lambda: command(ask, capture_output=True, text=True).stdout.splitlines()
         open_ = [f"{a} far" for a in places]
         self.assertTrue(self.until(lambda: everybody() == open_), everybody())
         # EPERM or ECONNREFUSED: the rule answers.

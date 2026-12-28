@@ -70,6 +70,17 @@ pub struct Total {
     pub bytes: i64,
 }
 
+/// One page, the totals for all pages and the state of the last removal, read together.
+pub struct Files {
+    pub on: bool,
+    /// Some files of merge requests may still be missing.
+    pub incomplete: bool,
+    pub total: Total,
+    pub unused: Total,
+    pub removal: Option<Removal>,
+    pub items: Vec<Held>,
+}
+
 @derive(Eq, Show)
 pub struct Lock {
     pub id: i64,
@@ -121,20 +132,14 @@ pub service Lfs {
     /// Answers what was unlocked. With `force` also the lock of somebody else, for those who administer the repository.
     fn unlock(who: bs.access.Subject, repository: i64, id: i64, force: bool) -> Lock fails { Failure };
 
-    fn is_on(who: bs.access.Subject, repository: i64) -> bool fails { Failure };
     fn turn(who: bs.access.Subject, repository: i64, on: bool) fails { Failure };
     /// The files of a repository, the largest first.
-    fn files(who: bs.access.Subject, repository: i64, page: bs.db.Page) -> bs.db.Listed<Held> fails { Failure };
-    fn total(who: bs.access.Subject, repository: i64) -> Total fails { Failure };
-    /// Those that nothing in Git points to.
-    fn unused(who: bs.access.Subject, repository: i64) -> Total fails { Failure };
+    fn files(who: bs.access.Subject, repository: i64, page: bs.db.Page) -> Files fails { Failure };
     /// Asks for a thorough search for the files that are marked as unused, after which those go that nothing names, without the wait. It goes on in the
     /// background, and `removal` has what it did. For whoever administers the repository.
     fn forget_unused(who: bs.access.Subject, repository: i64) fails { Failure };
     /// The last one that somebody asked for.
     fn removal(who: bs.access.Subject, repository: i64) -> Option<Removal> fails { Failure };
-    /// Whether files are still to be looked for that belong to commits of merge requests, or that could not be done.
-    fn is_incomplete(who: bs.access.Subject, repository: i64) -> bool fails { Failure };
 }
 
 priv bundle Parts = { sql.Db, std.sys.Clock, bs.large.Disk, bs.pushes.Pushes }
@@ -155,28 +160,17 @@ pub layer Lfs.Live(l: bs.store.Layout, limits: Limits): Lfs needs { Parts } {
     fn locks(who: bs.access.Subject, repository: i64, filter: LockFilter) -> Locks fails { Failure } { list_locks(who, repository, filter)? }
     fn lock(who: bs.access.Subject, repository: i64, path: str) -> Lock fails { Failure } { take_lock(limits, who, repository, path)? }
     fn unlock(who: bs.access.Subject, repository: i64, id: i64, force: bool) -> Lock fails { Failure } { drop_lock(who, repository, id, force)? }
-    fn is_on(who: bs.access.Subject, repository: i64) -> bool fails { Failure } {
-        let _ = reading(who, repository)?
-        takes_files(repository)?
-    }
     fn turn(who: bs.access.Subject, repository: i64, on: bool) fails { Failure } { turn_to(who, repository, on)? }
-    fn files(who: bs.access.Subject, repository: i64, page: bs.db.Page) -> bs.db.Listed<Held> fails { Failure } { list_files(who, repository, page)? }
-    fn total(who: bs.access.Subject, repository: i64) -> Total fails { Failure } {
-        let _ = reading(who, repository)?
-        total_of(repository)?
-    }
-    fn unused(who: bs.access.Subject, repository: i64) -> Total fails { Failure } {
-        let _ = reading(who, repository)?
-        unused_of(repository)?
+    fn files(who: bs.access.Subject, repository: i64, page: bs.db.Page) -> Files fails { Failure } {
+        // A removal can finish between two questions. With a finished removal the page stops asking.
+        let tx = sql.Db.begin(.ReadOnly) catch { e => fail Failure.Database(.Database(e)) }
+        defer { let _ = (try sql.Db.rollback(tx)).ok() }
+        provide { sql.InTx(tx) } { list_files(who, repository, page)? }
     }
     fn forget_unused(who: bs.access.Subject, repository: i64) fails { Failure } { ask_to_forget(who, repository)? }
     fn removal(who: bs.access.Subject, repository: i64) -> Option<Removal> fails { Failure } {
         let _ = reading(who, repository)?
         removal_of(repository)?
-    }
-    fn is_incomplete(who: bs.access.Subject, repository: i64) -> bool fails { Failure } {
-        let _ = reading(who, repository)?
-        bs.merges.is_missing_files(repository) catch { e => fail Failure.Database(.Database(e)) }
     }
 }
 
@@ -205,6 +199,14 @@ priv fn write<T>(body: |u64| -> T from { body } fails E) -> T needs { sql.Db } f
 priv fn allowed(who: bs.access.Subject, id: i64, action: bs.access.Action) -> bs.repositories.Repository needs { sql.Db } fails { Failure } {
     let found = bs.repositories.look_up(who, id) catch { e => fail Failure.Database(.Database(e)) }
     let .Some(k) = found else { fail Failure.NotFound }
+    if who is .DeployKey { fingerprint } {
+        // Whoever answers for it can have lost the repository a moment ago.
+        let does_open = try {
+            let row = bs.deploykeys.in_repository(id, fingerprint)?
+            row is .Some(key) && bs.deploykeys.does_open(key)?
+        } catch { p => fail failed(p) }
+        if !does_open { fail Failure.NotFound }
+    }
     match bs.access.decide(who, action, .Repository(k.facts)) {
         .Allow => k.repository.clone(),
         .Hide => fail Failure.NotFound,
@@ -228,10 +230,23 @@ priv fn writing(who: bs.access.Subject, id: i64) -> bs.repositories.Repository n
 
 priv fn takes_files(id: i64) -> bool needs { sql.Db } fails { Failure } { number(sql"SELECT has_lfs FROM repositories WHERE id = $id")? == 1 }
 
-/// The account that did something. An agent counts for its person where places are given out.
-priv fn doer(who: bs.access.Subject) -> i64 fails { Failure } { bs.repositories.doer(who) ?? fail Failure.Refused(.SignIn) }
-priv fn person_of(who: bs.access.Subject) -> i64 fails { Failure } {
-    match who { .Known { account, .. } => account.belongs_to ?? account.id, .Stranger => fail Failure.Refused(.SignIn) }
+/// The account that did something. A deploy key has none, so it cannot have locks.
+priv fn doer(who: bs.access.Subject) -> i64 fails { Failure } {
+    if who is .DeployKey { .. } { fail Failure.Refused(.Permission) }
+    bs.repositories.doer(who) ?? fail Failure.Refused(.SignIn)
+}
+/// An agent counts for its person where places are given out, and a
+/// deploy key of the repository `id` for whoever answers for it.
+priv fn person_of(who: bs.access.Subject, id: i64) -> i64 needs { sql.Db } fails { Failure } {
+    match who {
+        .Known { account, .. } => account.belongs_to ?? account.id,
+        .DeployKey { fingerprint } => {
+            let found = bs.deploykeys.in_repository(id, fingerprint) catch { p => fail failed(p) }
+            let .Some(k) = found else { fail Failure.NotFound }
+            (bs.deploykeys.person_behind(k.number()) catch { p => fail failed(p) }) ?? fail Failure.NotFound
+        },
+        .Stranger => fail Failure.Refused(.SignIn),
+    }
 }
 
 priv fn turn_to(who: bs.access.Subject, id: i64, on: bool) needs { sql.Db } fails { Failure } {
@@ -352,7 +367,7 @@ priv fn check_upload(limits: Limits, who: bs.access.Subject, id: i64, f: bs.larg
     let r = writing(who, id)?
     if !takes_files(id)? { fail Failure.Off }
     if f.size > limits.file { fail Failure.TooLarge { most: limits.file } }
-    let person = person_of(who)?
+    let person = person_of(who, id)?
     bs.large.Traffic.look(person) catch { e => fail Failure.File(e) }
     (r, person)
 }
@@ -374,7 +389,8 @@ priv fn keep_upload(l: bs.store.Layout, limits: Limits, who: bs.access.Subject, 
         let now = bs.identify.renewed(who, key) catch { p => fail failed(p) }
         let present = now ?? fail Failure.Refused(.SignIn)
         let _ = writing(present, id)?
-        (doer(who)?, present)
+        let by: Option<i64> = if who is .DeployKey { .. } { .None } else { .Some(doer(who)?) }
+        (by, present)
     }
     let (by, present) = match checked {
         .Ok(found) => found,
@@ -411,11 +427,12 @@ priv fn keep_upload(l: bs.store.Layout, limits: Limits, who: bs.access.Subject, 
     }
 }
 
-priv fn list_files(who: bs.access.Subject, id: i64, page: bs.db.Page) -> bs.db.Listed<Held> needs { sql.Db } fails { Failure } {
+priv fn list_files(who: bs.access.Subject, id: i64, page: bs.db.Page) -> Files needs { sql.Db } fails { Failure } {
     let _ = reading(who, id)?
     let items = all<Held>(sql"SELECT x.sha256, f.size, x.came_by, x.added_at, x.unused_since FROM lfs_files x JOIN large_files f ON f.sha256 = x.sha256
         WHERE x.repository_id = $id ORDER BY f.size DESC, x.sha256 LIMIT ${page.size()} OFFSET ${page.offset()}")?
-    bs.db.Listed { items, total: number(sql"SELECT count(*) FROM lfs_files WHERE repository_id = $id")? }
+    let incomplete = bs.merges.is_missing_files(id) catch { e => fail Failure.Database(.Database(e)) }
+    Files { on: takes_files(id)?, incomplete, total: total_of(id)?, unused: unused_of(id)?, removal: removal_of(id)?, items }
 }
 
 priv fn total_of(id: i64) -> Total needs { sql.Db } fails { Failure } {

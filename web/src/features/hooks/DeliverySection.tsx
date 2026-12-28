@@ -111,7 +111,7 @@ function One(props: { hook: Hook; delivery: Delivery; place: Place }) {
       <Part title={t.answer}>
         <Show
           when={props.delivery.response}
-          fallback={<p class="muted">{props.delivery.tried_at ? t.noAnswer : t.notSentYet}</p>}
+          fallback={<p class="muted">{whyNoAnswer(props.delivery)}</p>}
         >
           {(response) => (
             <>
@@ -128,6 +128,11 @@ function One(props: { hook: Hook; delivery: Delivery; place: Place }) {
     </>
   );
 }
+
+const whyNoAnswer = ({ state, tried_at }: Delivery) => {
+  if (tried_at) return t.noAnswer;
+  return state === 'waiting' ? t.notSentYet : t.neverSent;
+};
 
 /** Text of another program, always as text. A long one scrolls in itself, also by keyboard. */
 function Text(props: { label: string; text: string; copy?: string; wraps?: boolean }) {

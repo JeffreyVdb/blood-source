@@ -1,0 +1,425 @@
+/// The request that a webhook sends for each kind: the JSON of a payload for programs, and a message in the form that
+/// each service documents for the others.
+///
+/// What people wrote is only ever text in a message. It cannot call anybody, make a link or change how the message looks:
+/// each service has its own signs for that, and each is escaped in its own way here.
+namespace bs.hooks
+
+/// One request, and what the log shows of it: whatever is secret is not in `shown_target`, `shown_headers` and `shown_body`.
+priv struct Posting {
+    method: copenssl.Method,
+    /// The path and the query.
+    target: str,
+    headers: Vec<(str, str)>,
+    body: str,
+    /// The whole address.
+    shown_url: str,
+    shown_headers: str,
+    /// Empty if it is the payload itself.
+    shown_body: str = "",
+}
+
+priv enum Letterform {
+    Ready(Posting),
+    /// There is nothing to send, and that is fine.
+    Nothing(str),
+    /// It cannot be sent, and trying again does not help.
+    Never(str),
+}
+
+priv const HIDDEN: str = "(hidden)"
+
+priv fn word_of(m: copenssl.Method) -> str { match m { .Get => "GET", .Post => "POST", .Put => "PUT", .Patch => "PATCH", .Delete => "DELETE" } }
+
+/// What `l` sends, if its kind is no service.
+priv fn plain_posting(l: Letter, place: Place, secret: str, authorization: str) -> Posting needs { copenssl.Sys } fails { bs.work.Failure } {
+    let headers = headers_of(l, secret)?
+    let shown = shown_lines(headers)
+    if authorization != "" {
+        headers.push(("Authorization", authorization.clone()))
+        shown.push("\nAuthorization: $HIDDEN")
+    }
+    let is_get = l.method == "GET"
+    let target = place.target.clone()
+    if is_get { target.push("${if target.contains("?") { "&" } else { "?" }}payload=${escaped(l.payload)}") }
+    let body = if is_get { "" } else if l.content_type == "form" { "payload=${escaped(l.payload)}" } else { l.payload.clone() }
+    Posting { method: if is_get { .Get } else { .Post }, target, headers, body, shown_url: l.url.clone(), shown_headers: shown }
+}
+
+priv fn shown_lines(headers: Vec<(str, str)>) -> str { std.text.join(["${h.0}: ${h.1}" for h in headers], "\n") }
+
+/// What `l` sends to a service. `now` is in milliseconds.
+priv fn service_posting(l: Letter, place: Place, secret: str, authorization: str, now: i64) -> Letterform needs { copenssl.Sys, bs.actions.Sources } fails { bs.work.Failure } {
+    let e = std.json.decode<Extras>(l.options) catch { std.json.Bad { .. } => return .Never("The settings of the webhook cannot be read.") }
+    let base = place.target.clone()
+    while base.ends_with("/") { base = base[0..base.len() - 1].clone() }
+    let top = l.url.clone()
+    while top.ends_with("/") { top = top[0..top.len() - 1].clone() }
+    if l.kind == "packagist" {
+        let .Some(p) = read_payload(l.payload) else { return .Never("The payload cannot be read.") }
+        let package = if e.target != "" { e.target.clone() } else { p.repository.clone_url.clone() }
+        let body = object([("repository", json(package))])
+        return .Ready(with_token(.Post, "$base/api/update-package", "$top/api/update-package", body, if authorization != "" { authorization } else { "Bearer ${e.login}:$secret" }))
+    }
+    if l.kind == "sourcehut_builds" {
+        let text = match build_of(l, e)? { .Ok(t) => t, .Err(why) => return why }
+        return .Ready(with_token(.Post, "$base/query", "$top/query", text, if authorization != "" { authorization } else { "Bearer $secret" }))
+    }
+    let .Some(news) = news_of(l.event, l.payload) else { return .Nothing("There is nothing to say about this in a chat.") }
+    let out = with_token(.Post, place.target, l.url, "", authorization)
+    match l.kind {
+        "slack" => { out.body = object([("text", json(fit(.Slack, news, 4000)))]) },
+        "discord" => {
+            // Nobody is called, whatever the text says, and links get no preview (the flag 4).
+            out.body = object([("content", json(fit(.Discord, news, 2000))), ("allowed_mentions", "{\"parse\":[]}"), ("flags", "4")])
+            // Only then does Discord answer with the message that it made. Otherwise it does not say whether it did.
+            add_query(mut out, "wait=true", "wait=true")
+            if e.thread != "" { add_query(mut out, "thread_id=${e.thread}", "thread_id=${e.thread}") }
+        },
+        "telegram" => {
+            // The number that was read, and never the text: JSON has no numbers such as 007.
+            let chat = if e.target.starts_with("@") { json(e.target) } else {
+                let read: Option<i64> = try std.num.parse_i64(e.target)
+                let .Some(number) = read else { return .Never("The number of the chat cannot be read.") }
+                "$number"
+            }
+            out.target = "$base/bot$secret/sendMessage"
+            out.shown_url = "$top/bot$HIDDEN/sendMessage"
+            let fields: Vec<(str, str)> = [("chat_id", chat)]
+            if e.thread != "" { fields.push(("message_thread_id", "${std.num.parse_i64(e.thread) ?? 0}")) }
+            fields.push(("text", json(fit(.Html, news, 4096))))
+            fields.push(("parse_mode", json("HTML")))
+            fields.push(("link_preview_options", "{\"is_disabled\":true}"))
+            out.body = object(fields)
+        },
+        "matrix" => {
+            // The same id for each try, so that the server of Matrix leaves out what it has already.
+            let path = "/_matrix/client/v3/rooms/${escaped(e.target)}/send/m.room.message/${l.uuid}"
+            let html = fit(.Html, news, 16_384).replace("\n", "<br>")
+            out = with_token(.Put, "$base$path", "$top$path", object([
+                ("msgtype", json("m.notice")), ("body", json(fit(.Plain, news, 16_384))), ("format", json("org.matrix.custom.html")), ("formatted_body", json(html)), ("m.mentions", "{}"),
+            ]), if authorization != "" { authorization } else { "Bearer $secret" })
+        },
+        "msteams" => { out.body = card_of(news) },
+        "dingtalk" => {
+            let lines = [line_in(.Plain, line, false) for line in news.lines]
+            let head = line_in(.Plain, news.head, false)
+            // `msgUuid` keeps DingTalk from showing twice what is sent twice.
+            out.body = object([("msgtype", json("link")), ("link", object([
+                ("title", json(head)), ("text", json(if lines.is_empty() { head } else { bs.system.shortened(std.text.join(lines, "\n"), 2000) })), ("messageUrl", json(linked(news.url))), ("picUrl", json("")),
+            ])), ("msgUuid", json(l.uuid))])
+            if secret != "" {
+                let sign = std.enc.base64_str(signed(try copenssl.hmac_sha256(secret, "$now\n$secret"))?, .Standard)
+                add_query(mut out, "timestamp=$now&sign=${escaped(sign)}", "timestamp=$now&sign=$HIDDEN")
+            }
+        },
+        "feishu" => {
+            let content = "[${std.text.join([parts_of(line) for line in news.lines], ",")}]"
+            // An empty message is refused, so without more to say it is a link to what happened.
+            if news.lines.is_empty() { content = "[${parts_of([link("Open", news.url)])}]" }
+            let post = object([("post", object([("zh_cn", object([("title", json(line_in(.Plain, news.head, false))), ("content", content)]))]))])
+            let fields: Vec<(str, str)> = [("msg_type", json("post")), ("content", post)]
+            out.body = object(fields)
+            if secret != "" {
+                let seconds = now / 1000
+                // The key is made of the time and the secret, and what is signed is nothing.
+                let sign = std.enc.base64_str(signed(try copenssl.hmac_sha256("$seconds\n$secret", ""))?, .Standard)
+                out.shown_body = object(all_of([("timestamp", json("$seconds")), ("sign", json(HIDDEN))], fields))
+                out.body = object(all_of([("timestamp", json("$seconds")), ("sign", json(sign))], fields))
+            }
+        },
+        "wechatwork" => {
+            let url = linked(news.url)
+            out.body = object([("msgtype", json("text")), ("text", object([("content", json("${fit(.Plain, news, 2040 - url.len())}\n$url"))]))])
+        },
+        _ => return .Never("There are no webhooks of the type ${l.kind}."),
+    }
+    if out.shown_body == "" { out.shown_body = out.body.clone() }
+    .Ready(out)
+}
+
+/// A request with a body of JSON. The authorization is never shown.
+priv fn with_token(method: copenssl.Method, target: str, shown_url: str, body: str, authorization: str) -> Posting {
+    let headers: Vec<(str, str)> = [("User-Agent", "Blood-Source"), ("Accept", "application/json"), ("Content-Type", "application/json")]
+    let shown = shown_lines(headers)
+    if authorization != "" {
+        headers.push(("Authorization", authorization.clone()))
+        shown.push("\nAuthorization: $HIDDEN")
+    }
+    Posting { method, target: target.clone(), headers, body: body.clone(), shown_url: shown_url.clone(), shown_headers: shown, shown_body: body.clone() }
+}
+
+priv fn add_query(mut p: Posting, more: str, shown: str) {
+    p.target.push("${if p.target.contains("?") { "&" } else { "?" }}$more")
+    p.shown_url.push("${if p.shown_url.contains("?") { "&" } else { "?" }}$shown")
+}
+
+// Text in the way of each service.
+
+@derive(Copy, Eq)
+priv enum Style { Slack, Discord, Html, Plain }
+
+priv fn text_in(style: Style, text: str) -> str {
+    match style {
+        // Slack reads `<…>` as a link, a person or everybody, and says that these three are what has to be escaped.
+        .Slack => text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"),
+        .Html => text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;"),
+        .Discord => {
+            let out = ""
+            for c in text.chars() {
+                if c < 0x80 && "\\*_~`|<>[]()#-+:@!".contains(std.text.from_scalar(c)) { out.push("\\") }
+                out.push(std.text.from_scalar(c))
+            }
+            out
+        },
+        .Plain => text.clone(),
+    }
+}
+
+priv fn line_in(style: Style, pieces: Vec<Piece>, with_links: bool) -> str {
+    let out = ""
+    for p in pieces {
+        let text = text_in(style, p.text)
+        if p.url == "" || !with_links { out.push(text); continue }
+        out.push(match style {
+            .Slack => "<${p.url.replace("&", "&amp;")}|$text>",
+            .Discord => "[$text](${p.url})",
+            .Html => "<a href=\"${p.url.replace("&", "&amp;")}\">$text</a>",
+            .Plain => text,
+        })
+    }
+    out
+}
+
+/// All of `news`, one line for each, in at most `most` bytes. A line is there as a whole or not at all, so nothing is cut
+/// inside of a link or an escaped sign.
+priv fn fit(style: Style, news: News, most: u64) -> str {
+    let out = line_in(style, news.head, true)
+    if out.len() > most { out = line_in(style, news.head, false) }
+    for i in 0..news.lines.len() {
+        let next = line_in(style, news.lines[i], true)
+        // Room for the sign that something is missing.
+        if out.len() + next.len() + 5 > most {
+            if out.len() + 4 <= most { out.push("\n…") }
+            break
+        }
+        out.push("\n$next")
+    }
+    out
+}
+
+/// A paragraph of Feishu.
+priv fn parts_of(pieces: Vec<Piece>) -> str {
+    let out = [if p.url == "" { object([("tag", json("text")), ("text", json(p.text))]) } else { object([("tag", json("a")), ("text", json(p.text)), ("href", json(p.url))]) } for p in pieces]
+    "[${std.text.join(out, ",")}]"
+}
+
+/// An Adaptive Card for Teams. Only a `RichTextBlock` takes text as it is: a `TextBlock` reads Markdown in it.
+priv fn card_of(news: News) -> str {
+    let blocks: Vec<str> = [text_block(news.head, true)]
+    for line in news.lines { blocks.push(text_block(line, false)) }
+    let url = linked(news.url)
+    let card: Vec<(str, str)> = [("$$schema", json("http://adaptivecards.io/schemas/adaptive-card.json")), ("type", json("AdaptiveCard")), ("version", json("1.2")),
+        ("body", "[${std.text.join(blocks, ",")}]")]
+    if url != "" { card.push(("actions", "[${object([("type", json("Action.OpenUrl")), ("title", json("Open")), ("url", json(url))])}]")) }
+    object([("type", json("message")), ("attachments", "[${object([("contentType", json("application/vnd.microsoft.card.adaptive")), ("contentUrl", "null"), ("content", object(card))])}]")])
+}
+
+priv fn text_block(pieces: Vec<Piece>, is_strong: bool) -> str {
+    let run: Vec<(str, str)> = [("type", json("TextRun")), ("text", json(line_in(.Plain, pieces, false)))]
+    if is_strong { run.push(("weight", json("Bolder"))) }
+    object([("type", json("RichTextBlock")), ("inlines", "[${object(run)}]")])
+}
+
+// Builds of SourceHut.
+
+priv const SUBMIT: str = "mutation submit($$manifest: String!, $$tags: [String!], $$note: String, $$secrets: Boolean, $$visibility: Visibility) { submit(manifest: $$manifest, tags: $$tags, note: $$note, secrets: $$secrets, visibility: $$visibility) { id } }"
+
+/// The job for the commit that was pushed: its own manifest, with this repository at this commit as its source.
+priv fn build_of(l: Letter, e: Extras) -> Result<str, Letterform> needs { bs.actions.Sources } fails { bs.work.Failure } {
+    let .Some(p) = read_payload(l.payload) else { return .Err(.Never("The payload cannot be read.")) }
+    if is_zeros(p.after) { return .Err(.Nothing("Nothing is left at this place that could be built.")) }
+    // For an annotated tag, `after` is the tag and not the commit.
+    let commit = if p.head_commit is .Some(c) { c.id.clone() } else { p.after.clone() }
+    let found = bs.actions.Sources.file(p.repository.id, commit, e.manifest) catch {
+        bs.work.Failure.NotFound => return .Err(.Nothing("The repository is not there any more.")),
+        f => fail f,
+    }
+    let .Some(file) = found else { return .Err(.Nothing("The commit has no file ${e.manifest}, so there is nothing to build.")) }
+    if file.mistake != "" { return .Err(.Never("${e.manifest} cannot be used. ${file.mistake}")) }
+    let read = smallyaml.parse_with(file.content, smallyaml.Options { aliases: true }) catch {
+        m => return .Err(.Never("${e.manifest} cannot be read. Line ${m.line}: ${bs.system.without_hazards(m.what)}")),
+    }
+    if !(read is .Map(_)) { return .Err(.Never("${e.manifest} is no manifest: it has no keys.")) }
+    let note = said(if p.head_commit is .Some(c) { c.message.trim().split("\n")[0].clone() } else { "" }, MOST_WORDS)
+    let tags = std.json.encode(p.repository.full_name.split("/"))
+    let variables = object([
+        ("manifest", json(manifest_of(read, p, commit))), ("tags", tags), ("note", json("$note\n\n${p.repository.html_url}/commit/$commit")),
+        ("secrets", if e.with_secrets { "true" } else { "false" }), ("visibility", json(std.text.ascii_upper_str(e.visibility))),
+    ])
+    .Ok(object([("query", json(SUBMIT)), ("variables", variables)]))
+}
+
+/// The manifest as JSON, which is YAML too.
+priv fn manifest_of(v: smallyaml.Value, p: Payload, commit: str) -> str {
+    let r = p.repository
+    let ours = [place_in(r.clone_url), place_in(r.ssh_url)]
+    let sources: Vec<str> = []
+    let is_there = false
+    if v.get("sources") is .Some(.List(items)) {
+        for item in items {
+            let text = item.as_text() ?? ""
+            let url = text.split("#")[0].clone()
+            let place = place_in(url)
+            let is_ours = place is .Some(_) && ours.any({ o => o == place })
+            if is_ours { is_there = true }
+            // The way to it stays as it is: a key for SSH is of no use over HTTPS.
+            sources.push(if is_ours { json("$url#$commit") } else { yaml_json(item) })
+        }
+    }
+    // Nobody can fetch a private repository over HTTPS without a password, but perhaps with a key.
+    if !is_there { sources.push(json("${if r.private && r.ssh_url != "" { r.ssh_url } else { r.clone_url }}#$commit")) }
+    let environment: Vec<(str, str)> = []
+    if v.get("environment") is .Some(.Map(entries)) { for x in entries { environment.push((x.key.clone(), yaml_json(x.value))) } }
+    let fields: Vec<(str, str)> = []
+    if v is .Map(entries) { for x in entries { fields.push((x.key.clone(), yaml_json(x.value))) } }
+    object(all_of(fields, [("sources", "[${std.text.join(sources, ",")}]"), ("environment", object(all_of(environment, [("GIT_REF", json(p.ref))])))]))
+}
+
+/// The host and the path of a repository that Git fetches over HTTP or SSH, so that two ways to write the same are equal.
+/// Who signs in there does not matter.
+priv fn place_in(url: str) -> Option<(str, str)> {
+    let text = if url.starts_with("git+") { url[4..url.len()].clone() } else { url.clone() }
+    let (rest, usual): (str, str) = (text.clone(), ":22")
+    let is_short = true
+    for (scheme, port) in [("https://", ":443"), ("http://", ":80"), ("ssh://", ":22")] {
+        if !text.starts_with(scheme) { continue }
+        rest = text[scheme.len()..text.len()].clone() // slice: behind the scheme that it begins with.
+        usual = port.clone()
+        is_short = false
+    }
+    // `git@host:owner/name` has no scheme, and its path begins behind the colon.
+    let end = std.bytes.find_byte(rest, 0, rest.len(), if is_short { ':' } else { '/' })
+    if end == 0 || end + 1 >= rest.len() { return .None }
+    let (host, path): (str, str) = (rest[0..end].clone(), rest[end + 1..rest.len()].clone()) // slice: around a sign of ASCII that was found.
+    let name = std.bytes.find_byte(host, 0, host.len(), '@')
+    if name < host.len() { host = host[name + 1..host.len()].clone() } // slice: behind the sign that was found.
+    if host.ends_with(usual) { host = host[0..host.len() - usual.len()].clone() }
+    while path.starts_with("/") { path = path[1..path.len()].clone() }
+    while path.ends_with("/") { path = path[0..path.len() - 1].clone() }
+    if path.ends_with(".git") { path = path[0..path.len() - 4].clone() }
+    if host == "" || path == "" { return .None }
+    .Some((std.text.ascii_lower_str(host), std.text.ascii_lower_str(path)))
+}
+
+priv fn yaml_json(v: smallyaml.Value) -> str {
+    match v {
+        .Null => "null",
+        .Scalar(t) => if t.is_plain && is_json_word(t.text) { t.text.clone() } else { json(t.text) },
+        .List(items) => "[${std.text.join([yaml_json(i) for i in items], ",")}]",
+        .Map(entries) => {
+            let fields: Vec<(str, str)> = [(x.key.clone(), yaml_json(x.value)) for x in entries]
+            object(fields)
+        },
+    }
+}
+
+/// Whether plain text means the same in JSON without quotes: `true`, `false` and whole numbers.
+priv fn is_json_word(text: str) -> bool {
+    if text == "true" || text == "false" { return true }
+    if text == "0" { return true }
+    if text == "" || text.len() > 15 || text.starts_with("0") { return false }
+    for i in 0..text.len() { if !std.text.is_ascii_digit(text.byte(i)) { return false } }
+    true
+}
+
+// What the answers mean.
+
+@derive(std.Json)
+priv struct SaidParameters { retry_after: Option<i64> = .None }
+@derive(std.Json)
+priv struct SaidMistake { message: str = "" }
+
+/// All fields in which one of the services says how it went.
+@derive(std.Json)
+priv struct Verdict {
+    ok: Option<bool> = .None, description: str = "",
+    errcode: Option<i64> = .None, errmsg: str = "",
+    code: Option<i64> = .None, msg: str = "",
+    status: Option<std.json.Value> = .None, message: str = "",
+    errors: Option<Vec<SaidMistake>> = .None,
+    event_id: Option<str> = .None,
+    /// Of the message that Discord made.
+    id: Option<std.json.Value> = .None,
+    /// Of programs that take the messages of Slack.
+    success: Option<bool> = .None,
+    data: Option<std.json.Value> = .None,
+}
+
+/// The number or the name that something new got.
+priv fn is_id(v: Option<std.json.Value>) -> bool {
+    let text = if v is .Some(value) { std.json.encode(value).replace("\"", "") } else { "" }
+    if text == "" || text.len() > 200 { return false }
+    for i in 0..text.len() { if !std.text.is_ascii_alnum(text.byte(i)) && text.byte(i) != '-' && text.byte(i) != '_' { return false } }
+    text != "null" && text != "true" && text != "false"
+}
+
+/// What is at `name` in `v`.
+priv fn within(v: Option<std.json.Value>, name: str) -> Option<std.json.Value> {
+    let .Some(value) = v else { return .None }
+    if (try value.get(name)) is .Ok(found) { .Some(found.clone()) } else { .None }
+}
+
+/// What `a` means if it came from a service of this kind: several of them answer 200 whatever happened. And what a
+/// service refused with a status of 4xx it refuses again, so only what can pass by itself is tried again. A code inside of
+/// an answer can also mean that too much was sent in a minute, so that is tried again too.
+priv fn judged(kind: str, a: Answer) -> Answer {
+    let .Some(status) = a.status else { return a.clone() }
+    let out = a.clone()
+    let v = std.json.decode<Verdict>(a.body) ?? Verdict {}
+    let why = match kind {
+        "telegram" => v.description.clone(), "dingtalk" | "wechatwork" => v.errmsg.clone(), "feishu" => v.msg.clone(),
+        "packagist" => v.message.clone(), "sourcehut_builds" => if v.errors is .Some(all) && !all.is_empty() { all[0].message.clone() } else { "" },
+        _ => "",
+    }
+    let more = if why == "" { "" } else { " It says: ${bs.system.without_hazards(bs.system.shortened(why, 300))}" }
+    if a.problem is .Some(p) {
+        out.problem = .Some("$p$more")
+        out.is_final = status < 500 && status != 408 && status != 425 && status != 429
+        return out
+    }
+    let code: Option<i64> = if kind == "feishu" { v.code } else { v.errcode }
+    // Each has to say itself that it took the message. A page of a proxy or half an answer does not.
+    let is_well = match kind {
+        "slack" => a.body.trim() == "ok" || v.ok == .Some(true) || v.success == .Some(true),
+        // Its message comes back too, and what we cut of it began as one.
+        "discord" => status == 204 || is_id(v.id) || (a.body.len() >= MOST_BODY && a.body.starts_with("{\"")),
+        // A workflow takes it and says no more. The connectors before them said 1.
+        "msteams" => status == 202 || a.body.trim() == "1",
+        // The message comes back whole, and a long one is cut before its end.
+        "telegram" => v.ok ?? a.body.starts_with("{\"ok\":true"),
+        "dingtalk" | "wechatwork" | "feishu" => code == .Some(0),
+        "matrix" => v.event_id is .Some(id) && id.starts_with("$$"),
+        "packagist" => v.status is .Some(.Str { value }) && value == "success",
+        "sourcehut_builds" => (v.errors ?? []).is_empty() && is_id(within(within(v.data, "submit"), "id")),
+        _ => false,
+    }
+    if is_well { return out }
+    out.problem = .Some(if code is .Some(c) { "The service refused it with the code $c.$more" } else if why != "" { "The service refused it.$more" } else { "The answer does not say that it worked. Is this the address of the service?" })
+    out.is_final = code is .None
+    out
+}
+
+/// `a` without what is secret, in case the service repeats it.
+priv fn without_secrets(a: Answer, secrets: Vec<str>) -> Answer {
+    let out = a.clone()
+    for s in secrets {
+        if s.len() < 4 { continue }
+        for form in [s.clone(), escaped(s)] {
+            out.headers = out.headers.replace(form, HIDDEN)
+            out.body = out.body.replace(form, HIDDEN)
+            if out.problem is .Some(p) { out.problem = .Some(p.replace(form, HIDDEN)) }
+        }
+    }
+    out
+}

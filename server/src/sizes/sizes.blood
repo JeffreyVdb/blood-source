@@ -54,8 +54,13 @@ pub layer Sizes.Live: Sizes needs { sql.Db, std.sys.Clock } {
         } })?
     }
     fn history(who: bs.access.Subject, repository: i64) -> Option<History> fails { bs.work.Failure } {
-        let _ = bs.work.allowed(who, repository, .ReadRepository)?
-        history_of(repository)?
+        // The totals and the list must come from the same look through history.
+        let tx = sql.Db.begin(.ReadOnly) catch { e => fail bs.work.Failure.Database(e) }
+        defer { let _ = (try sql.Db.rollback(tx)).ok() }
+        provide { sql.InTx(tx) } {
+            let _ = bs.work.allowed(who, repository, .ReadRepository)?
+            history_of(repository)?
+        }
     }
     fn look(who: bs.access.Subject, repository: i64) fails { bs.work.Failure } {
         let now = bs.db.now()

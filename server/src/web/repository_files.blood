@@ -87,7 +87,8 @@ pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { h
         FORGET => {
             let at = bs.web.repository_at(call, .AdminRepository)?
             from_lfs(try bs.lfs.Lfs.forget_unused(at.who, at.it.id))?
-            bs.web.reply_json(mut call, 202, removal_in(at)?)?
+            let removal = from_lfs(try bs.lfs.Lfs.removal(at.who, at.it.id))?
+            bs.web.reply_json(mut call, 202, removal_shape(removal))?
         },
         LOCKS => {
             let at = bs.web.repository_at(call, .ReadRepository)?
@@ -124,11 +125,7 @@ pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { h
 
 /// One page of the files, the largest first, with where they are used.
 pub fn page_of(at: bs.web.At, page: bs.db.Page) -> Page needs { bs.web.Services } fails { bs.web.Refusal, bs.accounts.Problem } {
-    let on = from_lfs(try bs.lfs.Lfs.is_on(at.who, at.it.id))?
-    let total = from_lfs(try bs.lfs.Lfs.total(at.who, at.it.id))?
-    let unused = from_lfs(try bs.lfs.Lfs.unused(at.who, at.it.id))?
     let found = from_lfs(try bs.lfs.Lfs.files(at.who, at.it.id, page))?
-    let incomplete = from_lfs(try bs.lfs.Lfs.is_incomplete(at.who, at.it.id))?
     let most = bs.web.from_work(try bs.sizes.Sizes.limit(at.who, at.it.id))?
     let used: Map<str, u64> = Map.new()
     let places: Vec<bs.browse.LargePlace> = []
@@ -142,11 +139,14 @@ pub fn page_of(at: bs.web.At, page: bs.db.Page) -> Page needs { bs.web.Services 
         let (added_at, unused_since) = (bs.web.time_text(f.added_at), bs.web.time_or_none(f.unused_since))
         files.push(FileShape { sha256: f.sha256.clone(), size: f.size, came_by: f.came_by.clone(), added_at, unused_since, paths, places: count })
     }
-    Page { on, incomplete, most_in_commit: most, count: total.files, bytes: total.bytes, unused: unused.files, unused_bytes: unused.bytes, removal: removal_in(at)?, files }
+    Page {
+        on: found.on, incomplete: found.incomplete, most_in_commit: most, count: found.total.files, bytes: found.total.bytes,
+        unused: found.unused.files, unused_bytes: found.unused.bytes, removal: removal_shape(found.removal), files,
+    }
 }
 
-priv fn removal_in(at: bs.web.At) -> Option<RemovalShape> needs { bs.web.Services } fails { bs.web.Refusal, bs.accounts.Problem } {
-    let .Some(r) = from_lfs(try bs.lfs.Lfs.removal(at.who, at.it.id))? else { return .None }
+priv fn removal_shape(removal: Option<bs.lfs.Removal>) -> Option<RemovalShape> {
+    let .Some(r) = removal else { return .None }
     .Some(RemovalShape { looking: r.is_looking, failed: r.has_failed && !r.is_looking, ended_at: bs.web.time_or_none(r.ended_at), count: r.files, bytes: r.bytes })
 }
 

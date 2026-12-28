@@ -72,8 +72,10 @@ test "a diff is drawn with colours, words, limits and pointers" {
 }
 
 /// Git can run out of time looking for the default branch in a graph.
-priv layer GraphEntry(found: Option<bs.vcs.ObjectId>): bs.vcs.VersionControl needs { bs.vcs.VersionControl } {
-    fn entry_of(_: bs.vcs.Repository, _: bs.vcs.ObjectId, _: bs.vcs.ObjectId, _: u64) -> Option<bs.vcs.ObjectId> fails { bs.vcs.Error } { found }
+priv layer SlowGraph: bs.vcs.VersionControl needs { bs.vcs.VersionControl } {
+    fn entry_of(_: bs.vcs.Repository, _: bs.vcs.ObjectId, tip: bs.vcs.ObjectId, limit_ms: u64) -> Option<bs.vcs.ObjectId> fails { bs.vcs.Error } {
+        if limit_ms < PATIENT_MS { .None } else { .Some(tip) }
+    }
     ..
 }
 
@@ -104,9 +106,11 @@ test "histories are kept in pages" {
             assert steps(p, Trail { tips: [tip], path: at("f3"), follow: true }, 0, .None, false)?.steps[0].path == .Some("f3")
             assert kind_at(p, tip, at("f3"))? == "file" && kind_at(p, tip, at("x"))? == ""
 
-            provide { GraphEntry(.None) } { assert entry_of(p, tip, all[5])? is .None }
-            provide { GraphEntry(.Some(all[5])) } { assert entry_of(p, tip, all[5])? == .Some(all[5]) }
-            provide { GraphEntry(.None) } { assert entry_of(p, tip, all[5])? == .Some(all[5]) }
+            provide { SlowGraph } {
+                assert entry_of(p, tip, all[5], PAGE_MS)? is .None
+                assert entry_of(p, tip, all[5], PATIENT_MS)? == .Some(all[5])
+                assert entry_of(p, tip, all[5], PAGE_MS)? == .Some(all[5])
+            }
 
             assert relation(p, all[5], tip)? == Relation { merge_base: .Some(all[5].hex()), ahead: 97, behind: 0 }
             assert whole(p, all[0])?.message == "" && whole(p, all[1])?.message == "commit 1\n\nbody"
@@ -359,34 +363,86 @@ test "images in a README are sized in batches and fall back for large files" {
     }
 }
 
-/// Even a patient question can run out of time. The next one must still be able to finish.
-priv layer CutSearch(cut: bool): bs.vcs.VersionControl needs { bs.vcs.VersionControl } {
-    fn walk(_: bs.vcs.Repository, _: bs.vcs.WalkQuery) -> bs.vcs.Walk fails { bs.vcs.Error } {
-        bs.vcs.Walk { nodes: [], more: false, is_cut: cut }
+/// The moment a search finished. No actual wait or change to the machine's clock.
+priv layer SearchClock(ns: u64): std.sys.Clock needs { std.sys.Clock } {
+    fn now() -> u64 { ns }
+    ..
+}
+
+/// A slow or quick Git. With None, even starting a search fails the test.
+priv layer CutSearch(cut: Option<bool>): bs.vcs.VersionControl needs { bs.vcs.VersionControl } {
+    fn walk(_: bs.vcs.Repository, q: bs.vcs.WalkQuery) -> bs.vcs.Walk fails { bs.vcs.Error } {
+        let node = bs.vcs.Node { id: q.tips[0], parents: [], path: .None }
+        bs.vcs.Walk { nodes: [node], more: false, is_cut: cut ?? fail bs.vcs.Error.TooSlow }
     }
-    fn last_commits(_: bs.vcs.Repository, _: bs.vcs.ObjectId, _: bs.vcs.TreePath, _: bs.vcs.Effort) -> bs.vcs.LastCommits fails { bs.vcs.Error } {
-        bs.vcs.LastCommits { found: [], is_cut: cut }
+    fn last_commits(_: bs.vcs.Repository, id: bs.vcs.ObjectId, _: bs.vcs.TreePath, _: bs.vcs.Effort) -> bs.vcs.LastCommits fails { bs.vcs.Error } {
+        let one = bs.vcs.LastCommit { name: bs.vcs.Text.of("file"), commit: id }
+        bs.vcs.LastCommits { found: [one], is_cut: cut ?? fail bs.vcs.Error.TooSlow }
     }
-    fn blame(_: bs.vcs.Repository, _: bs.vcs.BlameQuery) -> bs.vcs.Blame fails { bs.vcs.Error } {
-        bs.vcs.Blame { ranges: [], is_cut: cut }
+    fn blame(_: bs.vcs.Repository, q: bs.vcs.BlameQuery) -> bs.vcs.Blame fails { bs.vcs.Error } {
+        let one = bs.vcs.BlameRange { first: 1, lines: 1, commit: q.at, original_first: 1, path: q.path.clone(), before: .None }
+        bs.vcs.Blame { ranges: [one], is_cut: cut ?? fail bs.vcs.Error.TooSlow }
+    }
+    fn entry_of(_: bs.vcs.Repository, _: bs.vcs.ObjectId, tip: bs.vcs.ObjectId, _: u64) -> Option<bs.vcs.ObjectId> fails { bs.vcs.Error } {
+        if (cut ?? fail bs.vcs.Error.TooSlow) { .None } else { .Some(tip) }
     }
     ..
+}
+
+priv fn check_searches(p: Place, patient: bool, cut: bool) needs { Reading, std.sys.Clock, std.test.Asserts } fails { bs.vcs.Error } {
+    let tip = bs.vcs.ObjectId.parse("0123456789012345678901234567890123456789") ?? { assert false; return }
+    let trunk = bs.vcs.ObjectId.parse("1123456789012345678901234567890123456789") ?? { assert false; return }
+    let trail = Trail { tips: [tip], path: bs.vcs.TreePath.top() }
+    let limit = if patient { PATIENT_MS } else { PAGE_MS }
+    let history = steps(p, trail, 0, .Some(.Graph), patient)?
+    assert history.is_cut == cut && history.steps.len() == 1 && history.steps[0].id == tip.hex()
+    let last = last_commits(p, tip, trail.path, limit)?
+    let lines = blame(p, tip, at("file"), if patient { PATIENT_BLAME_MS } else { BLAME_MS })?
+    if cut && !patient {
+        assert last is .None && lines is .None
+    } else {
+        let .Some(dir) = last else { assert false; return }
+        let .Some(file) = lines else { assert false; return }
+        assert dir.is_cut == cut && dir.found.len() == 1 && dir.found[0].commit == tip.hex()
+        assert file.is_cut == cut && file.ranges.len() == 1 && file.ranges[0].commit == tip.hex()
+    }
+    let entry = entry_of(p, trunk, tip, limit)?
+    if cut { assert entry is .None } else { assert entry == .Some(tip) }
 }
 
 test "patient searches can finish after a timeout" {
     provide { TestMachine } {
         provide { bs.vcs.Engine.Of(found_git()?), bs.vcs.Git, Cache.Live(1_048_576), Answers.Nowhere } {
             let p = Place { git: bs.vcs.Repository.at("."), key: "k", hash: .Sha1 }
-            let tip = bs.vcs.ObjectId.parse("0123456789012345678901234567890123456789") ?? { assert false; return }
-            let trail = Trail { tips: [tip], path: bs.vcs.TreePath.top() }
-            for (cut, expected) in [(true, true), (false, false), (true, false)] {
-                provide { CutSearch(cut) } {
-                    let history = steps(p, trail, 0, .Some(.Graph), true)?
-                    let last = last_commits(p, tip, trail.path, PATIENT_MS)? ?? { assert false; return }
-                    let lines = blame(p, tip, at("file"), PATIENT_MS)? ?? { assert false; return }
-                    assert [history.is_cut, last.is_cut, lines.is_cut] == [expected, expected, expected]
-                }
+            provide { SearchClock(0), CutSearch(.Some(true)) } { check_searches(p, true, true)? }
+            // Even the last hit before expiry must not extend it.
+            provide { SearchClock(CUT_NS - 1), CutSearch(.None) } {
+                check_searches(p, true, true)?
+                check_searches(p, false, true)?
             }
+            provide { SearchClock(CUT_NS), CutSearch(.Some(false)) } { check_searches(p, true, false)? }
+            provide { SearchClock(3 * CUT_NS), CutSearch(.None) } { check_searches(p, true, false)? }
         }
+    }
+}
+
+test "a short timeout never hides a longer search or its finished answer" {
+    provide { TestMachine } {
+        provide { bs.vcs.Engine.Of(found_git()?), bs.vcs.Git, Cache.Live(1_048_576), Answers.Nowhere, SearchClock(0) } {
+            let p = Place { git: bs.vcs.Repository.at("."), key: "k", hash: .Sha1 }
+            provide { CutSearch(.Some(true)) } { check_searches(p, false, true)? }
+            provide { CutSearch(.None) } { check_searches(p, false, true)? }
+            provide { CutSearch(.Some(false)) } { check_searches(p, true, false)? }
+            provide { CutSearch(.None) } { check_searches(p, false, false)? }
+        }
+    }
+}
+
+test "a timeout finishing after a successful search cannot hide the result" {
+    provide { std.sys.Host, Cache.Live(1_048_576), SearchClock(0) } {
+        keep_search("branch", PATIENT_MS, false, Word { text: "found" })
+        keep_search("branch", PATIENT_MS, true, Word { text: "" })
+        let .Some(done) = searched<Word>("branch", PATIENT_MS, PATIENT_MS) else { assert false; return }
+        assert done.text == "found"
     }
 }

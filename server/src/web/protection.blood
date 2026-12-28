@@ -126,8 +126,6 @@ priv struct RuleBody {
 priv fn wish_of(b: RuleBody) -> bs.protection.Wish fails { bs.web.Refusal } {
     for (field, asked) in [
         ("require_signed_commits", b.require_signed_commits ?? false),
-        ("push_whitelist_deploy_keys", b.push_whitelist_deploy_keys ?? false),
-        ("force_push_allowlist_deploy_keys", b.force_push_allowlist_deploy_keys ?? false),
         ("block_on_codeowner_reviews", b.block_on_codeowner_reviews ?? false),
         ("require_merge_queue", b.require_merge_queue ?? false),
         ("merge_queue", b.merge_queue is .Some(_)),
@@ -137,8 +135,13 @@ priv fn wish_of(b: RuleBody) -> bs.protection.Wish fails { bs.web.Refusal } {
     }
     bs.protection.Wish {
         priority: b.priority,
-        push: door(b.enable_push, b.enable_push_whitelist, b.push_whitelist_usernames, b.push_whitelist_teams),
-        force_push: door(b.enable_force_push, b.enable_force_push_allowlist, b.force_push_allowlist_usernames, b.force_push_allowlist_teams),
+        push: bs.protection.Door {
+            keys: b.push_whitelist_deploy_keys, ..door(b.enable_push, b.enable_push_whitelist, b.push_whitelist_usernames, b.push_whitelist_teams)
+        },
+        force_push: bs.protection.Door {
+            keys: b.force_push_allowlist_deploy_keys,
+            ..door(b.enable_force_push, b.enable_force_push_allowlist, b.force_push_allowlist_usernames, b.force_push_allowlist_teams)
+        },
         deletion: door(b.enable_deletion, b.enable_deletion_allowlist, b.deletion_allowlist_usernames, b.deletion_allowlist_teams),
         merge: door(.Some(true), b.enable_merge_whitelist, b.merge_whitelist_usernames, b.merge_whitelist_teams),
         approve: door(.Some(true), b.enable_approvals_whitelist, b.approvals_whitelist_username, b.approvals_whitelist_teams),
@@ -212,6 +215,7 @@ pub struct RuleShape {
 /// Whether only those who are listed have it, or would have it if it were switched on.
 priv fn is_listing(r: bs.protection.Rule, right: bs.protection.Right) -> bool {
     r.given(right) is .Listed || (r.given(right) is .Nobody && r.listing(right).has_any())
+        || (right is .Push && r.push_keys) || (right is .ForcePush && r.force_push_keys)
 }
 priv fn people(r: bs.protection.Rule, right: bs.protection.Right) -> Vec<str> { [p.1.clone() for p in r.listing(right).people] }
 priv fn teams(r: bs.protection.Rule, right: bs.protection.Right) -> Vec<str> { [bs.protection.team_name(role) for role in r.listing(right).roles] }
@@ -220,9 +224,9 @@ pub fn shape_of(r: bs.protection.Rule) -> RuleShape {
     RuleShape {
         id: r.id, rule_name: r.pattern.clone(), branch_name: r.pattern.clone(), priority: r.priority,
         enable_push: !(r.push is .Nobody), enable_push_whitelist: is_listing(r, .Push), push_whitelist_usernames: people(r, .Push),
-        push_whitelist_teams: teams(r, .Push), push_whitelist_deploy_keys: false,
+        push_whitelist_teams: teams(r, .Push), push_whitelist_deploy_keys: r.push_keys,
         enable_force_push: !(r.force_push is .Nobody), enable_force_push_allowlist: is_listing(r, .ForcePush),
-        force_push_allowlist_usernames: people(r, .ForcePush), force_push_allowlist_teams: teams(r, .ForcePush), force_push_allowlist_deploy_keys: false,
+        force_push_allowlist_usernames: people(r, .ForcePush), force_push_allowlist_teams: teams(r, .ForcePush), force_push_allowlist_deploy_keys: r.force_push_keys,
         enable_deletion: !(r.deletion is .Nobody), enable_deletion_allowlist: is_listing(r, .Delete),
         deletion_allowlist_usernames: people(r, .Delete), deletion_allowlist_teams: teams(r, .Delete),
         enable_merge_whitelist: is_listing(r, .Merge), merge_whitelist_usernames: people(r, .Merge), merge_whitelist_teams: teams(r, .Merge),
