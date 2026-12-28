@@ -143,7 +143,8 @@ class Case(repos.Case):
             self.write(f"{self.PLACE}/{file}", text.encode(), repo=f"bob/{name}")
             self.until(lambda: self.rows("SELECT 1 FROM workflows WHERE repository_id = ? AND path = ?", repository, f"{self.PLACE}/{file}"), "the workflow is not known")
         run = self.ask(who, "POST", f"repos/bob/{name}/actions/workflows/{file}/dispatches?return_run_details=true", {"ref": "main"})["workflow_run_id"]
-        return run, self.waiting_job(run)
+        # A machine that waits can have the job before anybody sees it wait.
+        return run, self.until(lambda: self.rows("SELECT id FROM jobs WHERE run_id = ? AND state <> 'blocked'", run), "no job can begin")[0][0]
 
     def runner(self, name="one", **more):
         """A machine for the whole server that has been let in."""
