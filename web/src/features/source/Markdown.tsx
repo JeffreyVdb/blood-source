@@ -8,7 +8,7 @@ import { Icon } from '../../design/Icon';
 import { Rendered } from '../../design/Rendered';
 
 /** Files as they are come from the server, not from a page of the interface. */
-const FILES = /^\/[^/]+\/[^/]+\/(raw|media|archive)\//;
+const FILES = /^\/([^/]+\/[^/]+\/(raw|media|archive)|attachments)\//;
 /** The server puts this before the name of every heading, so that none is taken for one of ours. */
 const PREFIX = 'user-content-';
 

@@ -11,8 +11,11 @@ import { Menu } from '../../design/Menu';
 import { toast } from '../../design/toast';
 import { sizeInWords } from '../../app/size';
 
-/** The file as it is, from the server. Not a page of the interface. */
-export const rawAddress = (at: AtFile) => placeAddress(at.repo, at.point, at, 'raw');
+/** Whether it is a file of Git LFS that the server has. Its lines are not those that Git has. */
+export const isLarge = (file: FileFacts) => file.pointer !== null && file.what !== 'pointer';
+/** The file as it is, from the server, and never a pointer in its place. Not a page of the interface. */
+export const rawAddress = (at: AtFile) =>
+  placeAddress(at.repo, at.point, at, isLarge(at.file) ? 'media' : 'raw');
 /** The same file at this commit, whatever happens to the branch. */
 export const lastingAddress = (at: AtFile, view: 'src' | 'blame' = 'src') =>
   placeAddress(at.repo, { kind: 'commit', name: at.point.commit }, at, view);
@@ -41,7 +44,7 @@ export function FileHead(props: {
       <Facts file={file()} />
       {props.children}
       <div class="file-tools">
-        <Show when={hasText()}>
+        <Show when={hasText() && !isLarge(file())}>
           <a
             class="tool"
             href={placeAddress(
@@ -107,6 +110,15 @@ export function FileHead(props: {
                 <Icon name="link" />
                 {t.copyLink}
               </button>
+              <Show when={isLarge(file())}>
+                <a
+                  href={placeAddress(props.at.repo, props.at.point, props.at, 'raw')}
+                  rel="external"
+                >
+                  <Icon name="file" />
+                  {t.showPointer}
+                </a>
+              </Show>
             </>
           )}
         </Menu>
@@ -131,6 +143,9 @@ function Facts(props: { file: FileFacts }) {
         <li class="num" title={sizes.bytes({ count: props.file.size })}>
           {sizeInWords(props.file.size)}
         </li>
+      </Show>
+      <Show when={isLarge(props.file)}>
+        <li title={t.largeFileMore}>{t.largeFile}</li>
       </Show>
       <Show when={props.file.kind === 'program'}>
         <li title={t.mode({ mode: props.file.mode })}>{t.program}</li>
