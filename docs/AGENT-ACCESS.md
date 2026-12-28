@@ -29,7 +29,7 @@ Addresses under `/api/blood-source/v1`. `server/src/web/work.blood` answers them
 
 ## On the command line
 
-`blood-source` is also the client. `issue list`, `show`, `open`, `comment`, `close`, `reopen`, and `mr list`, `show`, `open`, `comment`, `review`, `merge`, `checks`, `diff`, `file upload` and `get`, `waiting`, `secret list`, `set`, `delete` and `variable list`, `get`, `set`, `delete` talk to a server over HTTP. They print short text, or with `--json` what the server answered.
+`blood-source` is also the client. `issue list`, `show`, `open`, `comment`, `close`, `reopen`, and `mr list`, `show`, `open`, `comment`, `review`, `merge`, `checks`, `diff`, `release list`, `show`, `create`, `edit`, `publish`, `upload`, `download`, `delete` and `undelete`, `file upload` and `get`, `waiting`, `secret list`, `set`, `delete` and `variable list`, `get`, `set`, `delete` talk to a server over HTTP. They print short text, or with `--json` what the server answered.
 
 ```sh
 export BLOOD_SOURCE_URL=https://git.example.com BLOOD_SOURCE_TOKEN_FILE=~/.config/blood-source/token
@@ -39,12 +39,14 @@ blood-source mr comment 12 --at src/main.c:40 --body "Why twice?"
 blood-source mr merge 12 --when-ready
 blood-source issue comment 7 --body "This is how it looks" --attach shot.png
 blood-source file get docs/plan.png --preview 640
+blood-source release create v1.2.0 --body-file notes.md --file build/tool.tar.gz
 ```
 
 - **The token** comes from `BLOOD_SOURCE_TOKEN`, a file or standard input. It is never an argument, because everybody on the machine can read those.
 - **The server** is always named, with `--server` or `BLOOD_SOURCE_URL`, and never guessed from the remote of a clone. Otherwise a foreign clone could make you send your token to its server.
 - **The repository** comes from `--repo`, `BLOOD_SOURCE_REPOSITORY`, or a remote of the current directory that is on that server.
 - **Files.** `--attach FILE` puts a file below any text that a command writes, so a screenshot needs no commit. `file upload` only prints the Markdown for it. `issue show` and `mr show` name the files at each text with size and kind, and `file get` gets one by its address, or a path of the repository, also of a file in Git LFS. `--preview` gets a small copy of a picture. Without `--to`, nothing that is there is overwritten. A file is in memory as a whole, so 256 MiB is the most.
+- **Releases.** `release create TAG --file FILE` makes a draft, uploads the files and then publishes, so nobody sees a release without its files. If something fails on the way, the draft stays and the command says how to go on. `release download` takes the latest release if no tag is named.
 - **The value of a secret or variable** comes from standard input or `--file`, and is no argument either. `--org NAME` and `--mine` name another place than a repository.
 - **Exit codes** say what happened: see [CONFIGURATION.md](CONFIGURATION.md#exit-codes). Every error says what to do next.
 - **Text from others** cannot drive the terminal: control characters are replaced.

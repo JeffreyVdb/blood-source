@@ -210,7 +210,7 @@ How the parts work together is in [ISSUES-AND-MERGE-REQUESTS.md](ISSUES-AND-MERG
 *Large files, the pages.*
 - **An attachment is seen by whoever may read a text that uses it.** Its address alone gives nobody the file, unlike at servers where knowing it is enough. [ISSUES-AND-MERGE-REQUESTS.md](ISSUES-AND-MERGE-REQUESTS.md#files-at-issues-and-comments) has the rules.
 - **Earlier versions of a text keep their files.** Everybody can read those versions, and a file that went with an edit would be lost without a warning.
-- **One table says what uses an attachment.** Releases will get a column there and nothing else of their own.
+- **One table says what uses an attachment.** The files of releases have a column there.
 - **The setup is a commit like any other**, made by whoever asked and with the rules for pushes. So it can be read, changed and taken back, and nothing is hidden in the database.
 - **`fetchexclude = *`, not a list.** Whoever wants large files out of clones wants all of them out, and a list would have to follow every new pattern.
 - **A hint counts binary files only.** Texts get much smaller in Git, and a dump or a generated file is rarely meant for Git LFS. The limit counts every file, because whoever sets it wants a certain end.
@@ -223,6 +223,16 @@ How the parts work together is in [ISSUES-AND-MERGE-REQUESTS.md](ISSUES-AND-MERG
 - **An archive that cannot be whole breaks off.** It never has the `ETag` of a whole one, and never ends as if nothing were missing.
 - **What somebody chose in `.lfsconfig` stays.** The setup only adds what is not there.
 - **Small pictures are made in a process of their own** with little memory and time, because the picture can come from anybody. Blood's package `image` reads them. It is under the MIT licence, and its notices are in [THIRD-PARTY-NOTICES.md](../THIRD-PARTY-NOTICES.md).
+
+*Releases and topics.* How they work is in [RELEASES-AND-TOPICS.md](RELEASES-AND-TOPICS.md).
+- **A release is public exactly if its tag was made.** The transaction that records the push of the tag publishes it, so there is no state in between, also after a crash.
+- **Making a tag is a push**, with its checks, its record and the hold of the repository. Rules for tags need no second place.
+- **A push never hides a release.** If its tag is moved or deleted, it says so and stays. A release that disappears because of `git push --delete` would be a loss that nobody asked for.
+- **Deleting a release leaves the tag**, and the page asks about it separately.
+- **A name is there once in a release.** Two files with the same name have the same address, and nobody could tell which one they get. That is why `gt release upload --clobber` does not work.
+- **The owner of the repository pays for the files**, with a limit of its own. Jobs upload most of them, and a job has no account to pay with.
+- **No history of the notes.** A change says what it began with, so nobody overwrites another by accident.
+- **Topics of a private repository are nowhere for others**, also not in the number beside a suggestion.
 
 ### Decided in phase 5
 
@@ -439,7 +449,7 @@ From phase 2:
 - `PATCH /api/v1/admin/users/{name}` makes its changes one after the other, so an error can leave the first ones in place.
 - A crash in the middle of creating a repository with `auto_init` can leave it empty, without the README.
 - Transfers happen at once, and only to oneself or to an organisation.
-- Topics, stars, watchers and languages are always empty. `editorconfig` has no address.
+- Stars, watchers and languages are always empty. `editorconfig` has no address.
 - `fj repo clone --ssh` was not tested.
 
 From phase 3:
@@ -534,6 +544,14 @@ From phase 4b:
 - The worker keeps the time and the priority of its work to itself. There is no way to stop one job from the page of administrators.
 - The worker as a service was tested on Debian 13, Ubuntu 24.04 and AlmaLinux 9 in containers, not on a small machine that is short of memory for both.
 
+*Releases*
+- There are no feeds of releases.
+- The notes have no earlier versions.
+- `gt release upload --clobber` is refused, because the new file comes before the old one is gone.
+- `blood-source release upload` and `download` hold a file in memory, up to 256 MiB. The API and the pages take larger ones.
+- How often a source archive was fetched is not counted.
+- Rows in lists of repositories do not show topics.
+
 *Large files*
 - Blame is not offered for a text in Git LFS: Git knows only the lines of its pointer.
 - The lines of a text in Git LFS are not compared in a diff. Its pointer is, on request. Images are shown before and after.
@@ -548,7 +566,7 @@ From phase 4b:
 From phase 5 (still being built):
 
 *Workflows*
-- The events `release` and `repository_dispatch`, and `environment`, are not there. There are no webhooks for runs and jobs.
+- The event `repository_dispatch`, and `environment`, are not there. There are no webhooks for runs and jobs.
 - `gt workflow run` finds only workflows in `.gitea/workflows` and `.github/workflows`, not those in `.forgejo/workflows`.
 - `github.retention_days` always says 90.
 - Runs, runners and secrets have no pages yet. The API and the commands `admin runner`, `secret` and `variable` can do all of it.

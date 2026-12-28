@@ -99,7 +99,7 @@ References from elsewhere are not in the timeline: they are found in `issue_refe
 - **It is sent so that nothing in it can run here.** The type is what the first bytes prove, never what the name says: an HTML page is plain text. A policy forbids scripts and everything from elsewhere, also in an SVG. What is neither text nor a picture is a download.
 - **Limits:** 100 MB for a file and 5 GB for all files of one person with their agents ([CONFIGURATION.md](CONFIGURATION.md#settings)), 50 files at one text, with those listed below it, and 200 of one person that no text uses yet. Uploads share their places and their free space on the disk with Git LFS.
 - **Downloads are counted**, but not a picture that a page shows, a part of a file, or a small copy.
-- **Something else with files**, such as a release, gets a column of its own in `attachment_uses`. The rest stays as it is.
+- **Something else with files** gets a column of its own in `attachment_uses`, as [releases](RELEASES-AND-TOPICS.md#files) have. The rest stays as it is.
 
 ## Board
 

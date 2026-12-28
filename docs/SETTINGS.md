@@ -6,10 +6,10 @@ Source: the API description that Forgejo 17.0.4 publishes under the MIT licence 
 
 | Group | Settings | Phase |
 |---|---|---|
-| General | Name, description, website, topics, avatar, default branch, visibility | 3, done; topics and avatar 4b |
+| General | Name, description, website, topics, avatar, default branch, visibility | 3, done; topics 4b, done; avatar 4b |
 | People | Collaborators with read, write, admin; teams of an organisation, with rights for each part | 3, done for collaborators; teams come with the settings of organisations; rights for each part 4b |
 | Danger zone | Transfer with accept and reject, archive, delete and undelete, make public or private | 3, done; accept and reject 4b |
-| Parts on or off | Code, issues, merge requests, projects, releases, wiki, packages, actions | Issues, the board and merge requests done in 4, Actions in 5; the others with their part, all together 4b |
+| Parts on or off | Code, issues, merge requests, projects, releases, wiki, packages, actions | Issues, the board and merge requests done in 4, Actions in 5, releases in 4b; the others with their part, all together 4b |
 | Merging | Allowed methods: merge, rebase, rebase with merge commit, squash, fast-forward only, marked as merged by hand; default method; default way to update; updating by rebase; delete the branch after merging; edits by maintainers; ignore blanks in conflicts; detect merges done by hand | 4, done |
 | Branch protection | Rule by name or pattern, and which rule wins; push off, on or for listed people, teams and deploy keys, and the same for forcing and deleting; who may merge, and who past the rule; required approvals and who counts; dismiss or ignore stale approvals; block on rejected reviews, on open review requests, on an outdated branch; required checks by name or pattern; signed commits; protected and unprotected file patterns; applies to administrators | 4, done; signed commits and deploy keys 4b |
 | Tag protection | Pattern (name, glob or regular expression), allowed people and teams | 4b |
@@ -18,7 +18,7 @@ Source: the API description that Forgejo 17.0.4 publishes under the MIT licence 
 | Mirrors | Push mirror: address, branch filter, sign-in by password, token or generated SSH key, interval, on every push, sync now, last error. Pull mirror: interval, prune, sync now, turn into a normal repository | 4b |
 | Issues | Built-in or external tracker with address and number format; dependencies; time tracking and who may; labels, milestones; templates, forms and `config.yaml`; pinned issues | 4, done; external tracker, dependencies, time tracking 4b |
 | Wiki | On, external address, editable by everyone, branch | 4b |
-| Releases | On; notes, assets, drafts, pre-releases | 4b |
+| Releases | On; notes, assets, drafts, pre-releases | 4b, done ([RELEASES-AND-TOPICS.md](RELEASES-AND-TOPICS.md)) |
 | Large files | LFS on or off, files and their size, unused files, locks, limit for files in ordinary commits | 4b, done. Also the largest files in history, and the setup that keeps large files out of clones ([LARGE-FILES.md](LARGE-FILES.md)) |
 | Repository kinds | Template and creating from it, fork and syncing it | Fork 4; template 4b |
 | Following | Star, watch, notifications | 4b; one page with what waits for somebody in 4, done: `/user/waiting` |
