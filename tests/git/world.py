@@ -23,6 +23,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import waiting  # noqa: E402
 from accounts import run as accounts  # noqa: E402
 from ports import reserve  # noqa: E402
 from programs import write_program  # noqa: E402
@@ -207,8 +208,20 @@ class World:
 
     def git(self, who, *words, cwd=None, ok=True, stdin=None, timeout=120, **more):
         """Runs git as somebody. `ok=None` takes any exit code. Answers the whole result."""
-        r = subprocess.run(["git", *map(str, words)], cwd=cwd or self.work, env=self.env(who, **more), input=stdin, capture_output=True,
-                           encoding="utf-8", errors="replace", timeout=timeout)
+        command = ["git", *map(str, words)]
+        with subprocess.Popen(command, cwd=cwd or self.work, env=self.env(who, **more), stdin=subprocess.PIPE if stdin is not None else None,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8", errors="replace") as job:
+            try:
+                out, err = job.communicate(stdin, timeout=timeout)
+            except subprocess.TimeoutExpired:
+                # Take the snapshot while Git, its filters and the server are still alive.
+                try:
+                    client = waiting.state(None, job)
+                    server = self.server.state() if self.server else ""
+                    raise waiting.Expired(f"git timed out after {timeout} s\n{client}\n{server}") from None
+                finally:
+                    job.kill()
+            r = subprocess.CompletedProcess(command, job.returncode, out, err)
         assert ok is None or (r.returncode == 0) == ok, f"git {words} ended with {r.returncode}: {r.stdout[-1500:]}{r.stderr[-3000:]}"
         return r
 
