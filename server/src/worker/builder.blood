@@ -72,13 +72,14 @@ priv fn drop_calls(move c: std.sync.Shared<Calls>) { std.sync.Shared.release(mov
 /// How long a worker waits for an answer when there is nothing to do.
 priv const CALL_MS: u64 = 50_000
 
-/// Answers a worker that has nothing to do: when there is work, or after a while.
-pub layer Desk(l: bs.store.Layout): bs.link.Workers needs { Crew, bs.store.Bell, std.sys.Fs, std.sys.Clock } {
+/// Answers a worker that has nothing to do: when there is work, or after a while. One of another version than `version`
+/// has to end.
+pub layer Desk(l: bs.store.Layout, version: str): bs.link.Workers needs { Crew, bs.store.Bell, std.sys.Fs, std.sys.Clock } {
     fn call(asked: bs.link.WorkerCall) -> bs.link.WorkerAnswer {
         let number = Crew.call(asked.is_child)
         // It may have finished something. This also wakes a thread that still waits for an earlier worker.
         bs.store.Bell.ring(bs.store.NEW_RESULTS | bs.store.NEW_JOBS)
-        if asked.version != bs.build_info.VERSION { return bs.link.WorkerAnswer { leave: true } }
+        if asked.version != version { return bs.link.WorkerAnswer { leave: true } }
         let until = std.sys.Clock.now() + CALL_MS * 1_000_000
         loop {
             let seen = bs.store.Bell.heard(bs.store.NEW_JOBS)

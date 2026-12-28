@@ -38,7 +38,8 @@ STAGED=/usr/bin/.blood-source.new
 UNIT_DIR=/usr/lib/systemd/system
 # The services, in the order in which they start. The first one is the server: it has to be ready before the
 # others start, and it stops last.
-UNITS=(blood-source.service)
+UNITS=(blood-source.service blood-source-worker.service)
+WORKER=blood-source-worker.service
 UNIT=$UNIT_DIR/${UNITS[0]}
 CONFIG=/etc/blood-source/config.toml
 # What this script keeps for itself: programs from before upgrades, and how far an upgrade came.
@@ -631,9 +632,27 @@ make_config() {
     sync -- /etc/blood-source
 }
 
+# The unit of the worker names the places below the data directory. If that is another one, it needs them as well.
+name_places_for_worker() {
+    local place=$DATA name=$WORKER
+    if [ "$place" = /var/lib/blood-source ] || [ ! -f "$FILES/$name" ]; then return; fi
+    place=${place//\\/\\\\} place=${place//\"/\\\"} place=${place//%/%%}
+    cp -- "$FILES/$name" "$WORK/$name"
+    {
+        echo
+        echo "# From install.sh, for \"data\" in $CONFIG. Every run of it writes these lines again."
+        echo "[Service]"
+        printf 'ReadWritePaths="%s"\n' "$place"
+        printf 'ReadOnlyPaths="-%s/repositories"\n' "$place"
+        printf 'InaccessiblePaths="-%s"\n' "$place/blood-source.db" "$place/secret-key" "$place/snapshots"
+    } >> "$WORK/$name"
+    mv -fT -- "$WORK/$name" "$FILES/$name"
+}
+
 put_units() {
     local name
     UNITS_CHANGED=no
+    name_places_for_worker
     for name in "${UNITS[@]}"; do
         if [ ! -f "$UNIT_DIR/$name" ] || [ "$(sha_of "$FILES/$name")" != "$(sha_of "$UNIT_DIR/$name")" ]; then
             place "$FILES/$name" "$UNIT_DIR/$name" 0644
@@ -666,7 +685,8 @@ check_again() {
     BRING_BACK=no
     if [ -n "$PREVIOUS" ]; then
         for name in "${UNITS[@]}"; do
-            if [ -f "$PREVIOUS/$name" ]; then place "$PREVIOUS/$name" "$UNIT_DIR/$name" 0644; fi
+            # One that the version before did not have goes away again.
+            if [ -f "$PREVIOUS/$name" ]; then place "$PREVIOUS/$name" "$UNIT_DIR/$name" 0644; else rm -f -- "$UNIT_DIR/$name"; fi
         done
         systemctl daemon-reload
     fi
@@ -719,7 +739,12 @@ start() {
     systemctl reset-failed "${UNITS[@]}" 2> /dev/null || true
     systemctl start "${UNITS[0]}" || true
     at started
-    if wait_until_ready && start_installed && are_running; then return; fi
+    if wait_until_ready; then
+        # The server does everything without the others, too, so they are no reason to say that this failed.
+        start_installed && are_running ||
+            warn "The server is ready, but $(unit_names "${UNITS[@]:1}") does not run, so the server starts a worker of its own. Look at: journalctl -u $(unit_names "${UNITS[@]:1}")"
+        return
+    fi
     printf 'error: Version %s is installed, but it is not ready after %s seconds.\n' "$VERSION" "$WAIT" >&2
     say "The end of its log (journalctl -u blood-source):"
     journalctl --quiet --no-pager --output cat --unit blood-source.service --lines 15 2> /dev/null | sed 's/^/  | /' || true
@@ -1076,6 +1101,8 @@ uninstall() {
         for name in "${UNITS[@]}"; do
             if [ -f "$UNIT_DIR/$name" ]; then systemctl disable --quiet "$name"; fi
         done
+        # Or systemd remembers one that failed, also without its unit.
+        systemctl reset-failed "${UNITS[@]}" 2> /dev/null || true
     fi
     step "Removing the program and its service"
     rm -f -- "${UNITS[@]/#/$UNIT_DIR/}" "$STAGED" "$PROGRAM" "$JOURNAL"

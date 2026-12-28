@@ -49,7 +49,7 @@ priv fn run_worker(config: bs.config.Config, is_child: bool) -> Exit needs { Mac
                 bs.worker.work_until_told(l, bs.link.control_socket(config.data), is_child)
                 // The other thread waits for a signal, which nothing else can end.
                 if !bs.vcs.Engine.is_halted() {
-                    std.Log.log(.Info, "worker", "stopped, because the server said so or is gone")
+                    std.Log.log(.Info, "worker", "stopped, because it is not needed here any more")
                     std.sys.Process.exit(0)
                 }
             }

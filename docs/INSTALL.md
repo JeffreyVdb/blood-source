@@ -5,7 +5,7 @@
 | | Good for |
 |---|---|
 | [A container](#in-a-container) | Trying it out, or if you run other things in containers. Nothing but Docker or Podman is needed |
-| [The script](#with-the-script) | A Linux server with systemd. One program, one service, Git over SSH on port 22 |
+| [The script](#with-the-script) | A Linux server with systemd. One program, two services, Git over SSH on port 22 |
 
 Whichever you choose, the first start ends with a link that [creates the first administrator](SIGN-IN.md#the-first-administrator). Then set up [HTTPS](#https-with-a-proxy) and [backups](BACKUP.md). Keep backups as private as the server: they hold everything, also `secret-key`, which protects the secrets of webhooks.
 
@@ -30,7 +30,7 @@ docker compose up --detach --wait
 docker compose logs blood-source
 ```
 
-The first time this builds the program, which takes a few minutes. The log ends with an address such as `http://localhost:3000/setup#P40X-203P-YGJG-7YJA-VDS5-64Y1`: open it and choose a name and a password. With Podman, `podman compose` or `podman-compose` works the same way.
+The first time this builds the program, which takes a few minutes. The log ends with an address such as `http://localhost:3000/setup#P40X-203P-YGJG-7YJA-VDS5-64Y1`: open it and choose a name and a password. With Podman, `podman compose` or `podman-compose` works the same way. One container is enough: the server in it starts [its worker](#the-worker) by itself.
 
 Settings go into a file `.env` beside `compose.yaml`:
 
@@ -163,6 +163,7 @@ It looks at your machine first and says what is missing. Until everything is rig
 |---|---|
 | `/usr/bin/blood-source` | The program. sshd only runs programs in directories that belong to root alone, and `/usr/local` does not on every Debian |
 | `/usr/lib/systemd/system/blood-source.service` | The service, from [contrib/systemd](../contrib/systemd/blood-source.service). Every upgrade replaces it |
+| `/usr/lib/systemd/system/blood-source-worker.service` | [The worker](#the-worker), from [contrib/systemd](../contrib/systemd/blood-source-worker.service). The same goes for it |
 | `/etc/blood-source/config.toml` | Your settings. It is never overwritten. Only `--ssh` adds lines at its end, once |
 | `/var/lib/blood-source` | All data |
 | `/var/backups/blood-source` | Backups from before upgrades |
@@ -200,17 +201,20 @@ This is the second case. The script prints it with the real names in place of ea
 ```sh
 (
 set -e
-systemctl disable --now blood-source
+systemctl disable --now blood-source blood-source-worker
 install -d -m 700 -o blood-source -g blood-source /var/lib/blood-source.restored-…
 runuser -u blood-source -- /usr/lib/blood-source/previous/…/blood-source restore --data /var/lib/blood-source.restored-… /var/backups/blood-source/blood-source-…
 mv -T /var/lib/blood-source /var/lib/blood-source.moved-away-…
 mv -T /var/lib/blood-source.restored-… /var/lib/blood-source
 install -m 755 /usr/lib/blood-source/previous/…/blood-source /usr/bin/blood-source
 install -m 644 /usr/lib/blood-source/previous/…/blood-source.service /usr/lib/systemd/system/blood-source.service
+install -m 644 /usr/lib/blood-source/previous/…/blood-source-worker.service /usr/lib/systemd/system/blood-source-worker.service
 systemctl daemon-reload
-systemctl enable --now blood-source
+systemctl enable --now blood-source blood-source-worker
 )
 ```
+
+If the version before had no worker yet, the commands leave its service switched off.
 
 Paste it as one piece. It stops at the first command that fails. Until the last line has run, the server does not start, also not at boot, so it can never start on an empty directory. If the restore fails, your data is still in its place.
 
@@ -220,17 +224,27 @@ Paste it as one piece. It stops at the first command that fails. Until the last 
 sudo bash install.sh --uninstall
 ```
 
-This removes the program, the service and the settings of sshd. The data, the backups, the configuration and the users stay, and it says where they are. Installing it again finds them. There is no option that deletes data. If you are sure that you want that, it is these places, and it cannot be undone: `/var/lib/blood-source`, `/var/backups/blood-source`, `/etc/blood-source`.
+This removes the program, the services and the settings of sshd. The data, the backups, the configuration and the users stay, and it says where they are. Installing it again finds them. There is no option that deletes data. If you are sure that you want that, it is these places, and it cannot be undone: `/var/lib/blood-source`, `/var/backups/blood-source`, `/etc/blood-source`.
 
 ### The service
 
 It takes away from the server everything it does not need: it can write to its data directory only, sees no home directories and no processes of others, has no capabilities, and cannot get any. `systemd-analyze security blood-source` gave 1.4, "OK", on all three systems. The filter permits `setpriority`, `ioprio_set` and `prlimit64` so the server can lower the priority of background Git and set limits for each child. The service has no capabilities to raise hard limits. Keep `SystemCallErrorNumber=EPERM` so a refused call returns an error instead of ending the server. Pushes with their hooks, SSH, merging, maintenance and backups were tested with it.
 
-- Your own changes: `systemctl edit blood-source`. The script never touches that file.
-- Data somewhere else: set `data` in the configuration file, and give the service the right to write there with `ReadWritePaths=/srv/blood-source`. Set it in the file and not with a variable or an option in the service: otherwise the script refuses to upgrade, because it would not know where the data is.
+- Your own changes: `systemctl edit blood-source`, and `systemctl edit blood-source-worker` for the worker. The script never touches these files.
+- Data somewhere else: set `data` in the configuration file, and give the service the right to write there with `ReadWritePaths=/srv/blood-source`. Set it in the file and not with a variable or an option in the service: otherwise the script refuses to upgrade, because it would not know where the data is. The script adds that directory to the unit of the worker by itself; run it again after moving the data.
 - `TasksMax=4096` is there because the server works out from that number how many requests it can answer at the same time, and some systems give a service so few that it would not start.
 - `OOMPolicy=continue` keeps the server running when one Git process gets more memory than there is and the kernel ends it. Otherwise systemd would stop the whole service with it. It is not a guarantee: in 9 of 30 tries on the machines of CI the kernel ended the server too, a few milliseconds later, before the memory of the first process was free. Then `Restart=` starts it again.
 - `MemoryMax=80%` is for the server and all its Gits together, in per cent of the memory of the machine, so that they cannot take it from other programs. If other programs need more than a fifth, set less: `MemoryMax=2G` in `systemctl edit blood-source`. Under load we measured 134 MB with the page cache of the server, and about 900 MB without: [BENCHMARK.md](BENCHMARK.md). Packing a very large repository can take more.
+
+### The worker
+
+`blood-source-worker.service` packs the repositories, beside the server and not in it. So restarting or upgrading the server does not lose an hour of packing, and if memory runs out, the kernel ends the packing and not the server. [BACKGROUND-WORK.md](BACKGROUND-WORK.md#the-worker) says how the two work together. The page `/admin/tasks` and `blood-source tasks list` show whether it is there and what it does. Its log is `journalctl -u blood-source-worker`.
+
+- It is locked in as the server is, and more: it cannot read the database or `secret-key`, and can only read the repositories. `systemd-analyze security` gave 1.4, "OK".
+- `MemoryMax=60%` is for the worker and its Git. It is a limit and not a reservation. Together with the 80% of the server that is more than there is. So `OOMScoreAdjust=300` makes the kernel end the work first when both need much. For very small machines, set less for both.
+- `CPUWeight=20` and `IOWeight=20` count only while others need the processor or the disk.
+- Settings come from the same configuration file. If you give the server settings with `Environment=` in its unit, give them to the worker as well.
+- **It may be missing.** If you have a unit of your own, use a container, or replace the program alone, there is nothing to do: the server starts a worker as its child when there is work. The same happens when the service does not run. Then restarting the server begins that packing again, and both share the limits of the server.
 
 ### By hand
 
@@ -239,10 +253,10 @@ Build it, or unpack the archive of a release after checking it, and then do what
 ```sh
 useradd --system --user-group --home-dir /var/lib/blood-source --no-create-home --shell /sbin/nologin blood-source
 install -m 755 build/linux-x64/blood-source /usr/bin/blood-source
-install -m 644 contrib/systemd/blood-source.service /usr/lib/systemd/system/blood-source.service
+install -m 644 contrib/systemd/blood-source.service contrib/systemd/blood-source-worker.service /usr/lib/systemd/system/
 systemctl daemon-reload
-systemctl enable --now blood-source
+systemctl enable --now blood-source blood-source-worker
 journalctl -u blood-source
 ```
 
-To upgrade: `backup` and `backup verify` with the old program, stop the service, `backup` once more, replace the program, start the service. Keep the old program for going back.
+To upgrade: `backup` and `backup verify` with the old program, stop both services, `backup` once more, replace the program, start them. For data in another directory, both units need `ReadWritePaths=`; what the worker needs is in its unit. Keep the old program for going back.

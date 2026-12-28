@@ -164,7 +164,8 @@ priv fn tasks(globals: Globals, asked: TasksArguments) -> Exit needs { Machine }
         .List(a) => {
             let state: Option<bs.tasks.State> = if a.failed { .Some(.Failed) } else { .None }
             let .Tasks { schedules, tasks: found, total } = ask_or_do(config, .ListTasks { state, page: a.page })? else { fail no_sense() }
-            answer(TasksAnswer { schedules: [schedule_line(s) for s in schedules], tasks: [task_line(t) for t in found], total, worker: worker_line(bs.worker.look(bs.store.Layout.new(config.data))) }, a.output)?
+            let worker = worker_line(bs.worker.look(bs.store.Layout.new(config.data)))
+            answer(TasksAnswer { schedules: [schedule_line(s) for s in schedules], tasks: [task_line(t) for t in found], total, worker }, a.output)?
         },
         .Show(a) => show_one(config, .ShowTask { id: a.number }, false, a.output)?,
         .Run(a) => {

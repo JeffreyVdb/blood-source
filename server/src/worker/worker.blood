@@ -104,16 +104,26 @@ pub bundle Shop = { Hands, bs.link.Caller, std.sys.Process, std.Log }
 /// The longest pause while no server is there, and how long one that a server started goes on without any.
 priv const MOST_AWAY_MS: u64 = 15_000
 priv const CHILD_AWAY_MS: u64 = 120_000
+/// The same for a service of its own, which begins again then. If the data was moved away and replaced, systemd still
+/// shows a running service the old directory, and only a new start sees the new one.
+priv const SERVICE_AWAY_MS: u64 = 300_000
 /// Before looking again at jobs that cannot be done now.
 priv const MOMENT_MS: i64 = 2000
 
-/// For the one who has the [[Post]]: does jobs until the server says that this worker is to end, or until [[bs.vcs.Engine.halt]].
+/// For the one who has the [[Post]]: does jobs until the server says that this worker is to end,
+/// until [[bs.vcs.Engine.halt]], or until the lock is not the one of this directory any more.
 pub fn work_until_told(l: bs.store.Layout, socket: str, is_child: bool) needs { Shop } {
     let me = Present { pid: std.sys.Process.pid().to_u64(), version: bs.build_info.VERSION, is_child, since: wall_ms() }
     write_present(l, me)
+    let known = present(l)
     let last_seen = std.sys.Clock.now()
     let pause_ms: u64 = 500
+    let away_ms = if is_child { CHILD_AWAY_MS } else { SERVICE_AWAY_MS }
     while !bs.vcs.Engine.is_halted() {
+        if is_replaced(known, present(l)) {
+            std.Log.log(.Warn, "worker", "another data directory is in the place of the one this worker began with")
+            return
+        }
         let (worked, wait_ms) = do_all(l)
         if bs.vcs.Engine.is_halted() { return }
         // The server hears of a result by the next call.
@@ -126,12 +136,22 @@ pub fn work_until_told(l: bs.store.Layout, socket: str, is_child: bool) needs { 
             },
             .Err(e) => {
                 // It has stopped, or is starting. What there is to do is in the directory all the same.
-                if is_child && std.sys.Clock.now() > last_seen + CHILD_AWAY_MS * 1_000_000 { return }
-                if !(e is .NotRunning { .. } | .CutOff) { std.Log.log(.Warn, "worker", "the server did not answer", [.Str("reason", e.message())]) }
+                if std.sys.Clock.now() > last_seen + away_ms * 1_000_000 { return }
+                if !e.is_absence() { std.Log.log(.Warn, "worker", "the server did not answer", [.Str("reason", e.message())]) }
                 rest_for(pause_ms.to_i64())
                 pause_ms = std.num.min<u64>(pause_ms * 2, MOST_AWAY_MS)
             },
         }
+    }
+}
+
+/// Whether the file with the lock is another one than before. Somebody moved the data away and restored a backup in its
+/// place: there, another worker can have the lock, and this one has to ask for it like everybody.
+priv fn is_replaced(known: Option<Present>, now: Option<Present>) -> bool {
+    match now {
+        .None => true,
+        // Nobody could read who it is.
+        .Some(p) => p.pid != 0 && now != known,
     }
 }
 

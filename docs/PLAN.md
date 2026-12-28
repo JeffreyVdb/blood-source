@@ -172,6 +172,19 @@ How the parts work together is in [ISSUES-AND-MERGE-REQUESTS.md](ISSUES-AND-MERG
 - **Notifications** are, for now, one list of what waits for you. The rest is phase 4b.
 - **The importer** can keep numbers and dates: no table prevents that. Authors without an account here will need accounts that stand in for them, and the old address a column.
 
+### Decided in phase 4b
+
+*The worker*, as planned in [Scheduled and background work](#scheduled-and-background-work). [BACKGROUND-WORK.md](BACKGROUND-WORK.md#the-worker) says how it works.
+
+- **A job is a directory, and its state is what is in it.** No table and no message carries it, so the server and the worker can end and begin again in any order, also with different versions.
+- **Links, not copies.** The job has hard links to the packs, or symbolic ones if `work` is on another disk. The index over all packs and the commit graph are copied there, because Git writes through a symbolic link into the repository. The probe found that.
+- **What was packed is synced, what was not is thrown away after a restart of the machine.** A job is cheap to make again, and syncing it would cost time at every packing.
+- **The old packs go only if the job had read them,** and a result that would lose something that is needed now is not brought in at all.
+- **A failure of the worker is no failure of the server.** Without a service the server starts a child, and if that does not work either, it packs in its own process. `install.sh` warns when the service does not run, and does not go back for it.
+- **The worker sees less than the server:** the unit hides the database, its snapshots and `secret-key`, and shows the repositories read-only.
+- **60% of the memory for the worker, 80% for the server.** Limits, not shares: a repository that could be packed before still can be. If both need much, the kernel ends the work first.
+- **A worker that hears nothing for five minutes begins again,** so that it never stays with a data directory that was moved away.
+
 ### Languages (from phase 3)
 
 The interface is built for many languages and ships in English (`en-GB`) only. Adding one later means adding a file, not changing code.
@@ -214,7 +227,7 @@ Asked for by the user on 2026-12-27: like the cron tasks of Forgejo, but quick, 
 |---|---|
 | Phase 3b | `OOMPolicy=continue` in the unit of `serve`. By default systemd stops the whole server when the kernel ends one Git for lack of memory |
 | Phase 4 | Low priority, fewer threads and a memory limit for the Git of maintenance. The two tables and the scheduler, with webhooks first, then the hourly clean-up. The bell in place of the two loops that look four and five times a second. `tasks`, `/admin/cron`, `doctor` |
-| Phase 4b, first job | Packing in `work/`, then the worker with its unit. Before that a probe of a full repack there, which leaves objects out while people push. Then mirrors and the clean-up of large files on it |
+| Phase 4b, first job | Done: packing in `work/`, the worker with its unit, and before that a probe of a full repack there, which leaves objects out while people push. Then mirrors and the clean-up of large files on it |
 | Phases 5 to 7b | Schedules and deadlines of workflows, expiry of logs and artifacts, search index, packages |
 
 Each step has tests with `kill -9` of `serve`, the worker and Git at every stage. If the probe shows no safe way for full repacks, those stay in `serve`.
@@ -459,4 +472,7 @@ From phase 4:
 - The comparison of what webhooks send with Forgejo and Gitea is run by hand, not in CI.
 - Some strict filters for system calls in systemd end the server when it lowers the priority of Git. [BACKGROUND-WORK.md](BACKGROUND-WORK.md) says what to write.
 - Low priority for the disk made no difference on the disk that it was measured on, and lower priority for the processor little for pages. Packing beside busy pages took 77 s instead of 50.
-- Packing in `work/` and the second process are the first job of phase 4b.
+- After a restart of the machine, a packing that was not finished begins again. What the worker wrote until then was never synced.
+- A repository that is purged while it is packed: the packing runs to its end before its result is thrown away.
+- The worker keeps the time and the priority of its work to itself. There is no way to stop one job from the page of administrators.
+- The worker as a service was tested on Debian 13, Ubuntu 24.04 and AlmaLinux 9 in containers, not on a small machine that is short of memory for both.

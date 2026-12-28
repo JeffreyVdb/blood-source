@@ -143,7 +143,7 @@ The hashes show damage. They do not show who made a backup: somebody who can wri
 
 ## Restore
 
-1. Stop the server, and keep it from starting at boot until you are done, or it could start on an empty directory: `systemctl disable --now blood-source`.
+1. Stop the server, and keep it from starting at boot until you are done, or it could start on an empty directory: `systemctl disable --now blood-source blood-source-worker`. A version without the second service only has the first.
 2. Move the old data directory away, if there still is one. Do not delete it yet.
 
    ```sh
@@ -157,7 +157,7 @@ The hashes show damage. They do not show who made a backup: somebody who can wri
    sudo -u blood-source blood-source restore /srv/backup/blood-source-20261227T093000123Z
    ```
 
-4. Look for problems, then start the server: `systemctl enable --now blood-source`.
+4. Look for problems, then start the server: `systemctl enable --now blood-source blood-source-worker`.
 
    ```sh
    sudo -u blood-source blood-source doctor
@@ -193,6 +193,7 @@ Never put a backup or a snapshot next to an old `-wal` file: the two do not belo
 - The configuration file, `/etc/blood-source/config.toml`. Copy it yourself.
 - `snapshots/`, the copies of the database that the server makes before an update. The backup has the database itself.
 - `tmp/` and `lock`, which Blood Source uses only while it is running.
+- `work/`, where repositories are packed. A backup can run meanwhile, and nothing in it is missing for that. The work begins again after a restore.
 - `cache/`, answers that took Git long to find. The server finds them again, and you can delete this directory at any time.
 - Indexes over the packs of repositories, and the logs of refs. The server makes the indexes again.
 - `installation`, a file with the id of the installation. The id is also in the database, and `restore` writes the file again.

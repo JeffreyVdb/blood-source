@@ -481,7 +481,7 @@ def another_program():
         Path(old).write_bytes(program.replace(version, version[:-1] + (b"8" if version[-1:] != b"8" else b"7")))
         s.pushes()
         worker = Worker(s, program=old)
-        worker.wait_for("stopped, because the server said so or is gone")
+        worker.wait_for("stopped, because it is not needed here any more")
         assert worker.process.wait(30) == 0
         # One that has a job first does that, and the server takes it: the format is the same.
         s.server.stop()
@@ -710,6 +710,24 @@ def killed_while_it_comes_in():
         return f"{kills} kills in {rounds} rounds"
 
 
+def data_in_another_place():
+    """The data is moved away and a copy put in its place, as after a backup. The worker does not go on there with its old lock."""
+    with shop() as s:
+        s.pushes()
+        first = s.serve_worker()
+        assert s.server.stop() == 0
+        s.data.rename(s.top / "moved-away")
+        shutil.copytree(s.top / "moved-away", s.data, symlinks=True)
+        first.wait_for("another data directory is in the place of the one this worker began with")
+        assert first.process.wait(30) == 0
+        # What a service manager does then.
+        second = s.serve_worker()
+        s.start()
+        assert s.maintain("--full")["result"] == "done"
+        assert s.present()["pid"] == second.process.pid and not s.server_said("started a worker")
+        s.check_all()
+
+
 def without_a_server():
     """`maintenance run` alone does the same, and takes over a job that a server began."""
     with shop() as s:
@@ -737,7 +755,7 @@ def a_full_disk():
 
 
 TESTS = [the_server_starts_one_and_ends_it, only_one_works, a_service_takes_over_from_a_child, a_restart_repeats_nothing, killed_at_each_stage,
-         a_job_that_always_ends_its_worker, other_versions, another_program, changed_meanwhile, hammered, killed_while_it_comes_in, without_a_server, a_full_disk]
+         a_job_that_always_ends_its_worker, other_versions, another_program, changed_meanwhile, hammered, killed_while_it_comes_in, data_in_another_place, without_a_server, a_full_disk]
 
 
 def run(test):

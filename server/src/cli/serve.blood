@@ -303,7 +303,7 @@ priv fn serve_all(
     let served = scope {
         let link = fork {
             provide { bs.ssh.Keys.Real(db), bs.ssh.Sessions.Real(db, setup_ssh), bs.ssh.Hooks.Real(db, config.data), bs.admin.ToServer(db, config.public_url),
-                bs.worker.Desk(bs.store.Layout.new(config.data)) } {
+                bs.worker.Desk(bs.store.Layout.new(config.data), bs.build_info.VERSION.clone()) } {
                 bs.link.serve(entry)
             }
         }

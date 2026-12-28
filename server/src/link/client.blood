@@ -26,6 +26,15 @@ pub fn CallError.message(e: CallError) -> str {
     }
 }
 
+/// Whether the server is only away for a while: it stops, has stopped, or starts.
+pub fn CallError.is_absence(e: CallError) -> bool {
+    match e {
+        .NotRunning { .. } | .CutOff => true,
+        .Refused { message } => message == STOPPING,
+        .NoAccess { .. } | .System { .. } => false,
+    }
+}
+
 /// What a client needs of the machine.
 pub bundle Caller = { std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, std.os.Libc }
 

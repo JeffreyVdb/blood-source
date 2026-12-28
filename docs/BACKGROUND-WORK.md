@@ -1,6 +1,6 @@
 # Work in the background
 
-What the server does without anybody waiting for it: sending webhooks, merging when the checks pass, cleaning up. [PLAN.md](PLAN.md#scheduled-and-background-work) says why it is built this way and what comes later. The code is in `bs.tasks`.
+What the server does without anybody waiting for it: sending webhooks, merging when the checks pass, cleaning up. What takes long, such as packing a repository, is done by [a process of its own](#the-worker). [PLAN.md](PLAN.md#scheduled-and-background-work) says why it is built this way and what comes later. The code is in `bs.tasks` and `bs.worker`.
 
 ## Tasks
 
@@ -24,7 +24,7 @@ A defect such as a failed bounds check ends the whole process. If the server run
 - **The try is committed before the work**, for tasks in `tasks`, for deliveries of webhooks in their log, and for work without a task in `careful_steps`. Threads that follow events do that only for events that were there when the server started: what is new costs nothing extra, and an event that ended the server is an old one the next time.
 - **What was cut short waits:** one second, then 4, 16 and so on, at most an hour. In between the server is there. Nothing makes the wait shorter except a person who starts the task by hand. The first wait is short because most often somebody just pulled the plug.
 - **After that, one suspect at a time.** Nobody can tell which of several things ended the server, so all that were being done count as cut short. From then on, one of them is not begun while another one is at work, for at most a minute. Tasks that were never cut short keep running in order of due time and id, even in the same lane and for other subjects of the same kind. Those that had nothing to do with it come to their end, and only the one that did it is cut short again.
-- **In the end it is left out:** a task is `failed` after its attempts. One that is asked for at every start gets one more try after an hour. Work without a task is left out after four times, with an error in the log: an event is passed over, and a repository is not counted, packed or compared by itself for a week, nor are its pages prepared,, or until an administrator has it packed. Nothing is deleted.
+- **In the end it is left out:** a task is `failed` after its attempts. One that is asked for at every start gets one more try after an hour. Work without a task is left out after four times, with an error in the log: an event is passed over, and a repository is not counted, packed or compared by itself for a week, nor are its pages prepared, or until an administrator has it packed. Nothing is deleted.
 - **At the start** open pushes are repaired before the server listens. For one that ended the server in that, the start waits up to four seconds. If that is not enough, it is compared in the background, so that the server comes up. Its open pushes stay open until then, and the next push to it compares it as well.
 
 Code: `server/src/tasks/steps.blood` and `queue.blood`. `tests/tasks/run.py` has a task that ends the server, and a Git that does so whenever it looks into one repository.
@@ -73,9 +73,49 @@ Each lane has threads of its own, so that a slow one holds up nothing else:
 |---|---|
 | network, 6 threads | Requests to other servers: webhooks. The threads only wait. One host gets two of them at most, and one that did not answer gets one, with rests in between. One owner gets three. Hosts still proving themselves get five in all, the fifth for an owner without a turn. The sixth is for a host known to answer quickly. Three consecutive answers in under three seconds each qualify a host. One slow or missing answer starts the count over |
 | data, 2 threads | Short work with the database and small changes of refs: following branches, merging automatically, clean-up. SQLite lets one write at a time, so more would not be quicker, but nothing waits for a long clean-up |
-| heavy, 1 thread | Long Git work, one at a time: packing. Git uses several cores by itself, and two at once would need the memory twice. It keeps apart from the scheduler's own code, because it moves to `blood-source worker` in phase 4b |
+| heavy, 1 thread | Work that waits for [the worker](#the-worker) or for a long Git |
 
 A lane without kinds has no threads. One more thread looks after the schedules.
+
+## The worker
+
+`blood-source worker` is a second process of the same program, for work that takes minutes: so far packing, later mirrors, the clean-up of large files and indexes. It goes on while the server restarts, crashes or is upgraded, and it is the first to go when memory runs out. **It never opens the database and never writes into a repository.** Only the server does.
+
+- **Who starts it.** On a machine that `install.sh` set up, systemd does: `blood-source-worker.service`. Without that, as in a container or after replacing the program alone, the server starts one as its child when there is work. That one ends with the server, or after a minute or so without work. The server waits 5 seconds for a service first. If three children in a row end at once, it does the work itself.
+- **Exactly one works for a data directory.** It holds `work/worker.lock` with flock, and the file says who it is. A second one waits, and takes over within seconds. Before it begins, it ends every Git that the one before left.
+- **It hears of work** by asking the server on `control.sock`, which answers when there is some, or after 50 seconds.
+- **Another version.** The server tells a worker of another version to end. It finishes its job first. systemd then starts the new one. A result in a format that the server does not know is thrown away, and the work done again.
+- **Another data directory in the same place**, after a restore for example: the worker notices that its lock is not the one of that directory, or hears from no server for five minutes, and ends. systemd starts it again.
+
+### Jobs
+
+A job is a directory `<data>/work/<time>-<number of the repository>/`:
+
+| | |
+|---|---|
+| `job.json` | What to do. The directory gets its name last, so it is there from the first moment |
+| `git/` | For packing: a repository with links to the packs and the loose objects of the real one, and with its refs of that moment. If `work` is on another disk, the links are symbolic |
+| `claim` | Locked by whoever does the job |
+| `begun` | A line for each time that somebody began. After four times the job is given up: most often the machine had too little memory, and would again |
+| `done` | The result. Everything that it speaks of is synced before it gets its name |
+| `room` | 16 KiB that are given back when the disk is full, so that the result can say so |
+
+**How a repository is packed:**
+
+1. The server looks whether there is space, takes the refs, makes the job, and lets go of the repository. Pushes, clones, renames and deletes go on.
+2. The worker packs in the directory of the job, with everything that the refs led to at that moment, and writes the index over all packs, the bitmap and the commit graph.
+3. The server brings the result in. It links the new packs into the repository, syncs, and only then deletes the old ones, and only those that the job had read. Packs of pushes that came meanwhile stay. If objects were left out, it first checks under the repository's lock that nothing of now leads to one of them. If something does, nothing is brought in.
+
+At every step the repository is whole, so it does not matter who is killed when. **If the server ends**, the worker goes on, and the next server uses the result instead of repeating the work. **If the worker ends**, the next one begins the job again. **A repository that was deleted** meanwhile: the job runs to its end, and the result is thrown away. A renamed one is packed as if nothing had happened.
+
+`work/` holds nothing that cannot be made again. It is not in a backup, and may be deleted while neither the server nor the worker runs. What is in it from before a restart of the machine and has no result is thrown away, because it was never synced.
+
+### Adding a kind of job
+
+1. In `server/src/worker/jobs.blood`: a name, a field in `Job` for what it needs and one in `Outcome` for what came of it, a line in `read_job` that knows it, and a branch in `do_kind`. That branch can use what is in the bundle `Hands`, and writes below the directory of its job only.
+2. Where it is wanted: make the job, `Builder.finish` waits for the result, use the result, `discard`. Check again before using it: time has passed, and the person who asked may have lost the right.
+3. A sentence for `background-work.worker` in `locales/en-GB.po`, for the page of administrators.
+4. The worker of a version before gets such a job as well, and leaves it alone.
 
 ## Who asks for work
 
@@ -96,6 +136,7 @@ A row in `schedules` for each kind that repeats: `@every 1h`, or five fields as 
 Packing, the index over packs and the commit graph run with `nice 19`, the idle class for reading and writing, at most half of the cores and four threads (`pack.threads`), and 128 MB for each thread (`pack.windowMemory`). They give way to what somebody waits for, and packing cannot take all the memory: there is [a limit for each process](GIT-AND-ACCOUNTS.md#what-git-may-use) as well, and one that reaches it leaves the repository as it was. [PERFORMANCE.md](PERFORMANCE.md#pages-while-a-repository-is-packed) has the numbers, also on how little the pages gained.
 
 - **Not behind the others:** Git that somebody waits for, and the short commands of maintenance that hold a lock. On a busy machine a push would wait for these.
+- **The worker as a service** has a low share of processor and disk (`CPUWeight=20`, `IOWeight=20`) and `nice 19` on top. Its limit for memory is its own, and Git gets its limit from that.
 - **Where the system refuses:** the server asks for the idle class, then for the lowest place in the normal one, and else goes on without. Nothing fails. That is so in containers whose filter answers "not permitted". A filter that ends the process instead, such as `SystemCallFilter=~@resources` of systemd without `SystemCallErrorNumber=EPERM`, would end the server.
 - **Where it does nothing:** The class counts only with an I/O scheduler that looks at it, such as `bfq` or `mq-deadline`. Many NVMe disks have `none`, as `/sys/block/*/queue/scheduler` shows. `nice` and the limits work everywhere.
 
@@ -103,18 +144,20 @@ Packing, the index over packs and the commit graph run with `nice 19`, the idle 
 
 | | |
 |---|---|
-| `/admin/tasks` in the browser | What failed, runs and waits, what repeats, and buttons to run it now |
-| `blood-source tasks list [--failed] [--page N]` | What repeats, and the tasks, failed ones first |
+| `/admin/tasks` in the browser | What failed, runs and waits, what repeats, and buttons to run it now. And whether a worker is there, whose it is and what it does |
+| `blood-source tasks list [--failed] [--page N]` | What repeats, the worker, and the tasks, failed ones first |
 | `blood-source tasks show NUMBER` | Everything about one |
 | `blood-source tasks run NAME\|NUMBER` | Begins it now, with all its tries. The server does it in the background. Without a server, the next one does |
-| `GET /api/blood-source/v1/admin/tasks?state=failed&page=1&limit=30` | `schedules`, `tasks`, `total` of those asked for, and `counts` of all |
+| `GET /api/blood-source/v1/admin/tasks?state=failed&page=1&limit=30` | `schedules`, `tasks`, `total` of those asked for, and `counts` of all. `worker` has `whose` (`service`, `server` or `none`), `version`, `since`, `waiting`, and `doing` with `kind`, `since` and `repository`, or `null` |
 | `GET /api/blood-source/v1/admin/tasks/{id}` | One task |
 | `POST /api/blood-source/v1/admin/tasks/{id}/run` | As `tasks run NUMBER`. The answer is the task |
 | `POST /api/blood-source/v1/admin/schedules/{kind}/run` | As `tasks run NAME` |
 | `GET /api/v1/admin/cron`, `POST /api/v1/admin/cron/{task}` | With the names that Forgejo and Gitea use, for the tasks that do something here |
 
-Only administrators can use them, with a session or a token with `write:admin`. A task that was done is gone; a schedule keeps how often it ran and what became of it the last time. `doctor` names tasks that failed, and those that are more than an hour late while a server runs.
+Only administrators can use them, with a session or a token with `write:admin`. A task that was done is gone; a schedule keeps how often it ran and what became of it the last time. `doctor` names tasks that failed, and those that are more than an hour late while a server runs. It also says whether a worker is there, and names jobs that nobody does.
 
 ## Tests
 
 `server/src/tasks/tasks_tests.blood` has the rules, with a clock that the test sets. `tests/tasks/run.py` kills a real server between all steps and at random moments, fills its disk and moves its clock. It uses `server/src/testing/server.blood`: the same program with some more kinds, which `blood-source` does not have. `tests/web/tasks.mjs` has the page, on the server of `tests/web/tasks.py`.
+
+`tests/worker/run.py` has the worker: it kills the server, the worker and Git at each step and at random while people push and clone, fills the disk in `work` and in the repository, uses programs of different versions, and deletes, restores, purges, renames, forks and backs up a repository during its job. After each it checks every push that was confirmed. `tests/tasks/probe_work.py` shows with plain Git alone that packing elsewhere and bringing the packs in later loses nothing.
