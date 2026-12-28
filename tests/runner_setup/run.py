@@ -1097,8 +1097,18 @@ jobs:
 
         # An administrator can remove it too. The new secret must reach the service that does the job.
         self.admin("runner", "remove", str(second))
+        config = f"{ETC}/runner.toml"
+        sudo("sh", "-c", f"echo '# changed' >> {config}", check=True)
+        disks = [f"{BASE}/{d}.disk" for d in ("home", "state")]
+        saved = sudo("stat", "-c", "%d:%i", *disks, check=True).stdout
+        self.assertEqual(runner(*words, "--code", CODE).returncode, 1)
+        killed(self, "setup", options, hold="record")
+        record = json.loads(sudo("cat", f"{ETC}/setup.json", check=True).stdout)
+        self.assertEqual((record["uuid"], record["is_done"]), ("", True))
         said = runner(*words, *code())
         self.assertEqual((said.returncode, self.machines()), (0, [("shed", "approved")]), said.stderr)
+        self.assertEqual(sudo("stat", "-c", "%d:%i", *disks, check=True).stdout, saved)
+        self.assertIn("# changed", sudo("cat", config, check=True).stdout)
         third, = places()
         self.assertNotIn(third, (first, second))
         self.write(f"{self.PLACE}/ci.yml", self.WORK.encode())

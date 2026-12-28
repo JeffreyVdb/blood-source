@@ -367,7 +367,7 @@ priv fn check_runner(n: bs.runner.setup.Names, json: bool, inside: bool) -> Exit
         answer(f, Output { json })?
         if !f.good { return .Found }
         // Setup only wanted to know this. The server does not know the machine yet.
-        let is_known = if bs.runner.setup.read_mark(n) is .Some(w) { w.is_done } else { false }
+        let is_known = if bs.runner.setup.read_mark(n) is .Some(w) { w.is_done && w.uuid != "" && !w.is_leaving } else { false }
         return if is_known { .Fine } else { .Waiting }
     }
     require_root("check")?

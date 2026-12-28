@@ -27,7 +27,7 @@ pub struct Wanted {
     pub refuse: Vec<str> = [],
     /// Whether the server has a certificate by an authority of its own, which is in [[Names.ca]].
     pub has_ca: bool = false,
-    /// Whether the last setup came to its end.
+    /// Whether setup ever finished here. Losing the registration does not make this a new installation.
     pub is_done: bool = false,
     /// Whether a removal began. From then on the server may have forgotten this machine, and never takes its secret again.
     pub is_leaving: bool = false,

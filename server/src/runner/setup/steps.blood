@@ -97,7 +97,6 @@ priv fn sign_base(n: Names, mut w: Wanted) needs { Host } fails { Trouble } {
 
 /// Builds everything up to the service, which is not started yet. `exe` is the program to copy.
 pub fn build(n: Names, mut w: Wanted, exe: str, ca_file: Option<str>) needs { Change } fails { Trouble } {
-    if w.uuid == "" { w.is_done = false }
     say("Writing down what is chosen, and what will be made: ${n.mark()}")
     if read_mark(n) is .Some(_) { clear_beside_ids() }
     begin(n, mut w, if ca_file is .Some(path) { path != n.ca() } else { false })?
@@ -597,7 +596,6 @@ priv fn note_removal(n: Names) needs { Change } fails { Trouble } {
     if read_mark(n) is .None { return }
     let w = known_parts(n)
     sign_base(n, mut w)?
-    w.is_done = false
     w.is_leaving = true
     for i in 0..w.parts.len() { if w.parts[i].is_marked() { w.parts[i].is_made = false } }
     write_mark(n, w)?
