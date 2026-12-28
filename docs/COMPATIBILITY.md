@@ -110,7 +110,7 @@ fj shows our sentence for the statuses that the API description names for an add
 | `actions tasks` | `GET A/tasks` | Yes |
 | `actions variables list`, `create`, `delete` | `GET A/variables`, `POST` and `DELETE A/variables/{name}` | Yes. `create --force` sends the same `POST` and gets 409 when the variable is there, from Forgejo 17.0.5 as from us |
 | `actions secrets list`, `create`, `delete` | `GET A/secrets`, `PUT` and `DELETE A/secrets/{name}` | Yes |
-| `actions dispatch` | `POST A/workflows/{name}/dispatches` | A workflow that is not there is 404, as at Forgejo. Starting one comes with the engine |
+| `actions dispatch` | `POST A/workflows/{name}/dispatches` | A workflow that is not there is 404, as at Forgejo. |
 
 ### What fj 0.7.0 does with merge requests
 
@@ -146,7 +146,7 @@ fj shows our sentence for the statuses that the API description names for an add
 | `webhook` | `list`, `create`, `view`, `edit`, `delete`, for a repository, `--org`, `--account` and `--global`; `test` for a repository | The types `slack`, `discord` and other chat services, and the events `wiki`, `release`, `package`, `workflow_run` and `workflow_job`: refused with a sentence |
 | `secret`, `variable` | All, for a repository, `--org` and `--account`. gt itself refuses `secret list --account`, because Gitea cannot do it | `variable --global`, which wants Gitea 29 |
 | `runner` | `list`, `view`, `enable`, `disable`, `delete`, `token` | `group` |
-| `run`, `workflow` | `run list`, `view`, `jobs`, `watch`, `cancel`, `delete`; `workflow list` and `view` | `run logs`, `artifact` and `download`, `workflow source`. `run rerun` and `workflow run` come with the engine |
+| `run`, `workflow` | `run list`, `view`, `jobs`, `watch`, `cancel`, `delete`; `workflow list`, `view`, `run`, `enable` and `disable`; `run rerun` | `run logs`, `artifact` and `download`, `workflow source`. `workflow run` finds only workflows in `.gitea/workflows` and `.github/workflows`, because gt looks for the file itself before it asks |
 | Others | | `release`, `wiki`, `package` |
 
 `gt search code`, `pr review edit`, `pr queue`, `project workflow` and `webhook delivery` want Gitea 29, and gt itself refuses them for the version that we answer.

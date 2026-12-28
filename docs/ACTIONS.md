@@ -122,7 +122,7 @@ The runner calls the server, over HTTPS, at `/api/blood-source/v1/runner/`. It n
 | `POST jobs/{id}/lines` | job | `{"first": 120, "lines": [[time, step, "text"]]}`. Answers `{"next": 140, "cancel": false}` once it is on the disk |
 | `POST jobs/{id}/steps` | job | The state of its steps, each whole, so that it can be sent twice |
 | `POST jobs/{id}/beat` | job | Still there. Answers `{"cancel": false}` |
-| `POST jobs/{id}/finish` | job | Result, outputs as an object of names and texts, steps, and how many lines there are. The same again is no mistake |
+| `POST jobs/{id}/finish` | job | Result, outputs as an object of names and texts, steps, and how many lines there are. A `reason` if no step says why, and at most 100 `annotations`. What makes no sense in those is left out. The same again is no mistake |
 
 A job that is over answers 409 `job-done`, and only to its own token. Every other secret gets 401, also for a job that does not exist.
 
@@ -154,7 +154,7 @@ One JSON object. It is the only answer of the server that has secrets in it, and
 
 **The server is away.** A job goes on, and the runner keeps its lines. The time in which the server heard nothing counts from its start, so a restart never makes jobs lost. After 10 minutes without a sign, a job is lost. If the runner comes back later, it hears that and ends it.
 
-**Waiting costs little.** `claim`, and people who watch a log, wait in a lane of their own with few places. One runner has one place. Without a place the answer comes at once, with the time after which to ask again.
+**Waiting costs little.** `claim` waits as long as the runner says, at most 50 seconds, and ends as soon as there is a job. A runner has one place, and there are as many as a quarter of `http.workers`, because each takes one of those threads. Without a place the answer comes at once, with the time after which to ask again. A lane of its own in `pkg/httpd`, also for people who watch a log, would allow more.
 
 ## The runner's machine
 
@@ -211,7 +211,5 @@ Actions are **off** in a repository until its owner turns them on. A repository 
 - **`bs.actions`**: from an event to a finished run, with everything in "Runs, jobs and steps", "Who may start what" and "Taking turns". `Actions` is the service for people. `claim`, `wait_for_job`, `start`, `beat`, `report_steps` and `finish` are for the addresses of runners. Tested on a database in memory with a clock that the test moves, on real Git, and in `tests/runs` with a server that is killed at random.
 - **Who jobs and runners are:** the account of jobs and their tokens (`bs.access`, `bs.identify`), `bs.values`, `bs.runners`, and in `bs.runs` the lists of runs and jobs for the API and the answer to `claim`.
 - **The addresses** for people and clients (`bs.web.actions`) and for runners (`bs.web.runner`), without those for logs and artifacts. The commands `admin runner`, `secret` and `variable`.
-- `tests/actions/run.py` plays a machine against the real server: who becomes a runner, what the token of a job may do, that no secret is in an answer, a log, an error or a file in clear, and that a kill loses none.
-- **Not there yet:** logs, for which `close_log` in `ending.blood` is the one place that ends them; the events `release` (there are no releases) and `repository_dispatch`; `environment`; webhooks for runs and jobs. A context of a job has no `secrets`: whoever gives a job to a runner adds them, with `Package.passing` for workflows that are called.
-
-Not there: `claim` answers at once and does not wait, because there is no lane for it yet. The server takes `reason`, `annotations` and `summary` from a runner and does not keep them.
+- `tests/actions/run.py` plays a machine against the real server, from a push to the last check with a kill between all steps, a stranger's merge request, and three machines that work while the server dies again and again: no job is done twice. Also who becomes a runner, what the token of a job may do, that no secret is in an answer, a log, an error or a file in clear, and that a kill loses none.
+- **Not there yet:** the `summary` that a runner sends is accepted and not kept; logs, for which `close_log` in `ending.blood` is the one place that ends them; the events `release` (there are no releases) and `repository_dispatch`; `environment`; webhooks for runs and jobs. A context of a job has no `secrets`: whoever gives a job to a runner adds them, with `Package.passing` for workflows that are called.

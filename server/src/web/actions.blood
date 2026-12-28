@@ -753,8 +753,7 @@ priv fn earlier(who: bs.access.Subject, r: bs.runs.Run, attempt: i64) -> bs.runs
         let found = bs.web.from_work(try bs.runs.Runs.jobs_of(who, r.repository_id, r.id, .Some(attempt), bs.runs.Filter {}, bs.db.Page { page: n, limit: bs.db.MOST_ON_PAGE }))?
         for j in found.items {
             let worst = out.result ?? ""
-            if j.is_forgiven { continue }
-            if j.result == .Some("failure") || (j.result == .Some("cancelled") && worst != "failure") { out.result = j.result.clone() }
+            if j.is_forgiven { () } else if j.result == .Some("failure") || (j.result == .Some("cancelled") && worst != "failure") { out.result = j.result.clone() }
             if j.started_at is .Some(t) { out.started_at = .Some(std.num.min(out.started_at ?? t, t)) }
             if j.finished_at is .Some(t) { out.finished_at = .Some(std.num.max(out.finished_at ?? t, t)) }
         }

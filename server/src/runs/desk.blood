@@ -12,6 +12,9 @@ pub struct End {
     pub steps: Vec<bs.actions.Step> = [],
     /// How many lines its log has.
     pub lines: i64 = 0,
+    /// Why it did not work, if no step says so.
+    pub reason: str = "",
+    pub annotations: Vec<bs.actions.Annotation> = [],
 }
 
 pub service Desk {
@@ -50,7 +53,7 @@ pub layer Desk.Live: Desk needs { bs.actions.Engine, bs.store.Bell, bs.vcs.Engin
         // The last of the same name counts, as in a file for outputs.
         let last: Map<str, str> = Map.new()
         for o in end.outputs { last.insert(o.0.clone(), o.1.clone()) }
-        bs.actions.finish(job, result, object([(name.clone(), std.json.encode(value)) for (name, value) in last.entries()]), end.steps, end.lines)?
+        bs.actions.finish(job, result, object([(name.clone(), std.json.encode(value)) for (name, value) in last.entries()]), end.steps, end.lines, end.reason, end.annotations)?
     }
 }
 

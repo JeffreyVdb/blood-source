@@ -257,8 +257,8 @@ priv fn keep_steps(job: i64, steps: [Step]) needs { sql.Db } fails { bs.work.Fai
 priv struct Ending { state: str, result: Option<str>, cancel_at: Option<i64>, log_lines: Option<i64>, reason: str }
 
 /// The job is over. `outputs` is a JSON object of texts, and `lines` how many lines its log has: the caller has seen that all are there. The
-/// same again is no mistake. Anything else about a job that is over is a `Conflict`.
-pub fn finish(job: i64, result: Outcome, outputs: str, steps: [Step], lines: i64) needs { sql.Db, std.sys.Clock, Language } fails { bs.work.Failure } {
+/// same again is no mistake. Anything else about a job that is over is a `Conflict`. `reason` is a word such as `too-long`, or a sentence.
+pub fn finish(job: i64, result: Outcome, outputs: str, steps: [Step], lines: i64, reason: str = "", annotations: [Annotation] = []) needs { sql.Db, std.sys.Clock, Language } fails { bs.work.Failure } {
     if outputs.len() > MOST_OUTPUTS || lines < 0 { fail bs.work.Failure.Bad(.BadJobReport) }
     let given = Language.from_json(if outputs == "" { "{}" } else { outputs }) catch { _ => fail bs.work.Failure.Bad(.BadJobReport) }
     let .Map(fields) = given else { fail bs.work.Failure.Bad(.BadJobReport) }
@@ -276,6 +276,21 @@ pub fn finish(job: i64, result: Outcome, outputs: str, steps: [Step], lines: i64
         let r = load_run(j.run_id)? ?? fail bs.work.Failure.NotFound
         keep_steps(job, steps)?
         let _ = bs.work.run(sql"UPDATE jobs SET log_lines = $kept WHERE id = $job")?
-        let _ = end_job(r, j, end, if end is .Cancelled { e.reason } else { "" }, clean)?
+        keep_annotations(job, annotations)?
+        let _ = end_job(r, j, end, if end is .Cancelled && e.reason != "" { e.reason } else if end is .Success { "" } else { one_line(reason) }, clean)?
     } })?
+}
+
+/// What is too long is shortened, and what makes no sense left out: a remark must not keep a job from ending.
+priv fn keep_annotations(job: i64, all: [Annotation]) needs { sql.Db } fails { bs.work.Failure } {
+    let count: u64 = 0
+    for a in all {
+        let level = match a.level { "error" | "failure" => "failure", "warning" => "warning", "notice" => "notice", _ => continue }
+        if count == MOST_ANNOTATIONS || a.step < 0 { continue }
+        count += 1
+        let line: Option<i64> = if a.line is .Some(n) && n > 0 { .Some(n) } else { .None }
+        let message = bs.system.shortened(bs.system.without_hazards(a.message), MOST_REMARK)
+        let _ = bs.work.run(sql"INSERT INTO annotations (job_id, step, level, title, message, path, line)
+            VALUES ($job, ${a.step}, $level, ${one_line(a.title)}, $message, ${one_line(a.path)}, $line)")?
+    }
 }

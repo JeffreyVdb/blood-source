@@ -32,6 +32,9 @@ pub const MOST_CALLED: u64 = 20
 pub const MOST_OUTPUTS: u64 = 1_048_576
 pub const MOST_STEPS: u64 = 1000
 pub const MOST_LABELS: u64 = 20
+priv const MOST_ANNOTATIONS: u64 = 100
+/// The bytes of one annotation.
+priv const MOST_REMARK: u64 = 4096
 /// What `github.event` may be. A push that is larger is stored without its commits.
 priv const MOST_PAYLOAD: u64 = 1_048_576
 priv const MOST_INPUTS: u64 = 65_536

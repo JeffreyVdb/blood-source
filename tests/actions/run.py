@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Actions from outside: secrets and variables, who becomes a runner, what a job's token may do, and that no
-secret shows up anywhere, with a machine that is played by this test.
+secret shows up anywhere, and whole runs from a push to the last check, with a machine that is played by this test.
 
     tests/actions/run.py [binary] [name...]    the tests whose name contains one of the names
 
@@ -32,7 +32,20 @@ CLIENTS = accounts.ROOT / "build" / "clients"
 SECONDS = float(os.environ.get("BLOOD_SOURCE_TEST_SECONDS", "10"))
 OWN = "/api/blood-source/v1"
 ONE = "repos/bob/tool"
-WORKFLOW = "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: make\n"
+LIFE = """name: CI
+on: [push, pull_request]
+concurrency: {group: "${{ github.sha }} ${{ github.event_name }}"}
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    outputs: {version: "${{ steps.a.outputs.v }}"}
+    steps: [{id: a, run: make}]
+  test:
+    needs: build
+    runs-on: ubuntu-latest
+    strategy: {matrix: {x: [1, 2]}}
+    steps: [{run: "echo ${{ needs.build.outputs.version }}"}]
+"""
 
 
 class Machine:
@@ -59,11 +72,14 @@ class Machine:
     def claim(self, number=None, want=200, **more):
         self.number = number or str(uuid.uuid4())
         status, given = self.call("POST", "claim", {"claim": self.number, "free": 1, "wait": 0, **more})
-        self.test.assertEqual(status, want, given)
+        # Without `want` it is a job or nothing.
+        self.test.assertIn(status, (want,) if want else (200, 204), given)
         return given
 
 
 class Case(repos.Case):
+    PLACE = ".forgejo/workflows"
+
     def setUp(self):
         super().setUp()
         # What must not be in any log, answer or file at the end.
@@ -93,22 +109,35 @@ class Case(repos.Case):
         self.assertTrue(self.ask("bob", "PATCH", f"repos/bob/{name}", {"has_actions": True})["has_actions"])
         return made["id"]
 
-    def add_run(self, repository, outside=False, approved=True, permissions=None, labels=("ubuntu-latest",)):
-        """A run with one job, as the engine writes them. Answers their numbers."""
-        db = self.database()
-        now = int(time.time() * 1000)
-        owner, bob = db.execute("SELECT owner_id, (SELECT id FROM accounts WHERE name = 'bob') FROM repositories WHERE id = ?", (repository,)).fetchone()
-        number = db.execute("SELECT COALESCE(max(number), 0) + 1 FROM runs WHERE repository_id = ?", (repository,)).fetchone()[0]
-        commit = "1" * 40
-        run = db.execute(
-            "INSERT INTO runs (repository_id, number, path, name, title, content, workflow_commit, event, payload, commit_id, ref, actor_id, is_outside, approved_at, state, created_at)"
-            " VALUES (?, ?, '.forgejo/workflows/ci.yml', 'CI', 'A change', ?, ?, 'push', '{\"after\":\"x\"}', ?, 'refs/heads/main', ?, ?, ?, ?, ?)",
-            (repository, number, WORKFLOW, commit, commit, bob, outside, now if approved else None, "waiting" if approved else "blocked", now)).lastrowid
-        job = db.execute(
-            "INSERT INTO jobs (run_id, repository_id, owner_id, attempt, key, name, labels, state, may_write, permissions, timeout_ms, ready_at)"
-            " VALUES (?, ?, ?, 1, 'build', 'build', ?, ?, ?, ?, 3600000, ?)",
-            (run, repository, owner, json.dumps(list(labels)), "waiting" if approved else "blocked", not outside, json.dumps(permissions), now)).lastrowid
-        return run, job
+    def until(self, look, why, seconds=30):
+        """What `look` answers once that is something."""
+        end = time.monotonic() + seconds
+        while not (found := look()):
+            self.assertLess(time.monotonic(), end, why)
+            time.sleep(0.02)
+        return found
+
+    def rows(self, sql, *values):
+        link = sqlite3.connect(self.data / "blood-source.db", timeout=20)
+        try:
+            return link.execute(sql, values).fetchall()
+        finally:
+            link.close()
+
+    def waiting_job(self, run):
+        return self.until(lambda: self.rows("SELECT id FROM jobs WHERE run_id = ? AND state = 'waiting' ORDER BY place DESC", run), "no job waits")[0][0]
+
+    def add_run(self, repository, permissions=None, labels=("ubuntu-latest",)):
+        """Starts a run with one job by hand. Answers the numbers of both."""
+        name = self.rows("SELECT name FROM repositories WHERE id = ?", repository)[0][0]
+        text = (f"name: CI\nrun-name: A change\non: workflow_dispatch\npermissions: {json.dumps(permissions or 'write-all')}\n"
+                f"jobs:\n  build:\n    runs-on: {json.dumps(list(labels))}\n    steps: [{{run: make}}]\n")
+        file = hashlib.sha256(text.encode()).hexdigest()[:8] + ".yml"
+        if not self.rows("SELECT 1 FROM workflows WHERE repository_id = ? AND path = ?", repository, f"{self.PLACE}/{file}"):
+            self.write(f"{self.PLACE}/{file}", text.encode(), repo=f"bob/{name}")
+            self.until(lambda: self.rows("SELECT 1 FROM workflows WHERE repository_id = ? AND path = ?", repository, f"{self.PLACE}/{file}"), "the workflow is not known")
+        run = self.ask("bob", "POST", f"repos/bob/{name}/actions/workflows/{file}/dispatches?return_run_details=true", {"ref": "main"})["workflow_run_id"]
+        return run, self.waiting_job(run)
 
     def runner(self, name="one", **more):
         """A machine for the whole server that has been let in."""
@@ -423,7 +452,7 @@ class Jobs(Case):
         token = given["token"]
         self.assertEqual(given["secrets"], {"BOTH": "of the repository", "MINE": "of the account", "GITHUB_TOKEN": token, "FORGEJO_TOKEN": token, "GITEA_TOKEN": token})
         self.assertEqual(given["vars"], {"BOTH": "of the repository"})
-        self.assertEqual((given["github"]["event"], given["labels"]), ({"after": "x"}, ["ubuntu-latest"]))
+        self.assertEqual((given["github"]["event_name"], given["github"]["repository"], given["labels"]), ("workflow_dispatch", "bob/tool", ["ubuntu-latest"]))
         self.assertEqual(self.machine.headers["Cache-Control"], "no-store")
         # The answer may have been lost. The same claim gives the same job until it begins, with another token.
         again = self.machine.claim(self.machine.number)
@@ -533,23 +562,6 @@ class Jobs(Case):
         self.assertEqual(self.as_job("POST", f"{ONE}/issues/1/comments", {"body": "x"}), 201)
         self.assertIn(self.as_job("GET", f"{ONE}/pulls"), (403, 404))
 
-    def test_a_run_from_outside_gets_no_secrets(self):
-        self.ask("bob", "PUT", f"{ONE}/actions/secrets/KEY", {"data": "a secret of bob"}, 201)
-        self.ask("bob", "POST", f"{ONE}/actions/variables/V", {"value": "seen"}, 201)
-        run, job = self.add_run(self.repository, outside=True, approved=False)
-        self.machine.claim(want=204)
-        self.ask("erin", "POST", f"{ONE}/actions/runs/{run}/approve", want=404)
-        self.ask("bob", "POST", f"{ONE}/actions/runs/{run}/approve")
-        given = self.machine.claim()
-        self.token = given["token"]
-        self.assertEqual((given["id"], sorted(given["secrets"])), (job, ["FORGEJO_TOKEN", "GITEA_TOKEN", "GITHUB_TOKEN"]))
-        self.assertNotIn("a secret of bob", json.dumps(given))
-        self.assertEqual(given["vars"], {"V": "seen"})
-        self.assertTrue(given["cache"]["write"].startswith("outside/"), given["cache"])
-        self.assertEqual(self.as_job("GET", ONE), 200)
-        for path, body in [("contents/new", {"content": "eA=="}), ("issues", {"title": "x"}), ("branches", {"new_branch_name": "x"})]:
-            self.assertEqual(self.as_job("POST", f"{ONE}/{path}", body), 403)
-
     def test_where_actions_are_off_there_is_nothing(self):
         self.claimed()
         self.ask("bob", "PATCH", ONE, {"has_actions": False})
@@ -561,10 +573,311 @@ class Jobs(Case):
             self.ask("bob", "GET", f"{ONE}/actions/{path}", want=404)
 
 
+class Life(Case):
+    """Runs from a push to the last check, with a machine that is played here and a server that is killed between all steps."""
+
+    def setUp(self):
+        super().setUp()
+        self.repository = self.with_actions()
+        self.machine = self.runner()
+
+    def crash(self):
+        self.server.stop(signal.SIGKILL)
+        self.server = self.serve()
+
+    def job(self, given, what, body=None, want=200):
+        status, answer = self.machine.call("POST", f"jobs/{given['id']}/{what}", body or {}, given["token"])
+        self.assertEqual(status, want, answer)
+        return answer
+
+    def take(self):
+        """The next job, once there is one."""
+        given = self.until(lambda: self.machine.claim(want=None, wait=20), "no job came")
+        self.private.append(given["token"])
+        return given
+
+    def do(self, given, result="success", outputs=None):
+        self.assertEqual(self.job(given, "start"), {"cancel": False})
+        self.job(given, "finish", {"result": result, "outputs": outputs or {}, "steps": [{"number": 0, "name": "make", "state": "done", "result": result}], "lines": 0})
+
+    def propose(self, who="bob", branch="new", text=b"x"):
+        """A merge request with a workflow of its own. Answers it."""
+        repo = "bob/tool"
+        if who != "bob":
+            repo = f"{who}/tool"
+            self.ask(who, "POST", f"{ONE}/forks", {}, 202)
+        self.write("change", text, who, repo, new_branch=branch)
+        return self.ask(who, "POST", f"{ONE}/pulls", {"title": "Change", "head": f"{who}:{branch}", "base": "main"}, 201)
+
+    def checks(self, commit):
+        return {s["context"]: s["status"] for s in self.ask("bob", "GET", f"{ONE}/commits/{commit}/status")["statuses"]}
+
+    def run_of(self, event):
+        """The newest run of this event: its number on the server, once it is there."""
+        return self.until(lambda: self.rows("SELECT id FROM runs WHERE event = ? ORDER BY id DESC", event), f"no run for {event}")[0][0]
+
+    def workflow(self, text=LIFE):
+        self.write(".forgejo/workflows/ci.yml", text.encode())
+
+    def test_a_whole_life_between_kills(self):
+        self.ask("bob", "PUT", f"{ONE}/actions/secrets/KEY", {"data": "a secret of bob"}, 201)
+        self.private.append("a secret of bob")
+        self.workflow(LIFE.replace("[push, pull_request]", "pull_request"))
+        head = self.propose()["head"]["sha"]
+        self.crash()
+        run = self.run_of("pull_request")
+        first = self.waiting_job(run)
+        self.assertEqual(self.checks(head)["CI / build (pull_request)"], "pending")
+        self.crash()
+
+        # The machine asks, and never sees the answer.
+        self.machine.number = str(uuid.uuid4())
+        link = http.client.HTTPConnection(self.server.address, timeout=30)
+        link.request("POST", f"{OWN}/runner/claim", json.dumps({"claim": self.machine.number, "free": 1}), {"Authorization": f"Bearer {self.machine.secret}"})
+        self.until(lambda: self.rows("SELECT 1 FROM jobs WHERE id = ? AND state = 'running'", first), "nobody took the job")
+        link.close()
+        self.crash()
+        self.runner("two").claim(want=204)
+        lost = self.rows("SELECT token_hash FROM jobs WHERE id = ?", first)
+        given = self.machine.claim(self.machine.number)
+        self.private.append(given["token"])
+        self.assertEqual((given["id"], given["key"], given["secrets"]["KEY"], given["needs"]), (first, "build", "a secret of bob", {}))
+        self.assertEqual((given["github"]["event_name"], given["github"]["sha"], given["outputs"]), ("pull_request", head, {"version": "${{ steps.a.outputs.v }}"}))
+        self.assertNotEqual(lost, self.rows("SELECT token_hash FROM jobs WHERE id = ?", first))
+        self.crash()
+        self.assertEqual(self.job(given, "start"), {"cancel": False})
+        self.crash()
+        # It has begun, so nobody gets it any more.
+        self.machine.claim(self.machine.number, want=409)
+        step = {"number": 0, "name": "make", "state": "running", "started_at": int(time.time() * 1000)}
+        self.job(given, "steps", {"steps": [step]})
+        self.crash()
+        self.assertEqual(self.job(given, "beat"), {"cancel": False})
+        self.assertEqual(self.raw(given["token"], "GET", f"/api/v1/{ONE}")[0], 200)
+        self.assertEqual(self.checks(head)["CI / build (pull_request)"], "pending")
+        end = {"result": "success", "outputs": {"version": "1.2"}, "steps": [{**step, "state": "done", "result": "success", "finished_at": step["started_at"] + 5}], "lines": 0}
+        self.job(given, "finish", end)
+        self.crash()
+        self.job(given, "finish", end)
+        self.assertEqual(self.job(given, "beat", want=409)["code"], "job-done")
+        self.job(given, "finish", {**end, "result": "failure"}, want=409)
+        self.assertEqual(self.raw(given["token"], "GET", f"/api/v1/{ONE}")[0], 401)
+
+        # What needed it goes on, and knows what it said.
+        for n in (1, 2):
+            after = self.take()
+            self.assertEqual((after["needs"]["build"]["outputs"], after["needs"]["build"]["result"], after["matrix"]), ({"version": "1.2"}, "success", {"x": n}))
+            self.crash()
+            self.do(after)
+            self.crash()
+        self.until(lambda: self.rows("SELECT 1 FROM runs WHERE id = ? AND state = 'done' AND result = 'success' AND attempt = 1", run), "the run does not end")
+        self.assertEqual(self.checks(head), {"CI / build (pull_request)": "success", "CI / test (1) (pull_request)": "success", "CI / test (2) (pull_request)": "success"})
+        self.assertEqual(self.rows("SELECT count(*), count(DISTINCT claim) FROM jobs"), [(3, 3)])
+
+    def test_cancel_and_run_again(self):
+        self.workflow(LIFE.replace("[push, pull_request]", "push"))
+        run = self.run_of("push")
+        given = self.take()
+        self.job(given, "start")
+        self.ask("bob", "POST", f"{ONE}/actions/runs/{run}/cancel")
+        self.crash()
+        self.assertEqual(self.job(given, "beat"), {"cancel": True})
+        # Its steps failed because they were stopped.
+        self.job(given, "finish", {"result": "failure", "lines": 0})
+        done = lambda: self.rows("SELECT result, attempt FROM runs WHERE id = ? AND state = 'done'", run)
+        self.assertEqual(self.until(done, "the run does not end"), [("cancelled", 1)])
+        self.assertEqual(self.rows("SELECT count(*) FROM jobs WHERE state <> 'done'"), [(0,)])
+        self.machine.claim(want=204)
+
+        self.assertEqual(self.ask("bob", "POST", f"{ONE}/actions/runs/{run}/rerun", want=201)["run_attempt"], 2)
+        self.crash()
+        again = self.take()
+        self.assertEqual((again["key"], again["github"]["run_attempt"]), ("build", "2"))
+        self.assertNotEqual(again["id"], given["id"])
+        self.assertEqual(self.raw(given["token"], "GET", f"/api/v1/{ONE}")[0], 401)
+        self.do(again, outputs={"version": "2"})
+        broken = self.take()
+        self.job(broken, "start")
+        self.job(broken, "finish", {"result": "failure", "lines": 0, "reason": "The image\nis not there", "summary": "x", "annotations": [
+            {"step": 1, "level": "error", "title": "", "message": "expected ;", "path": "src/a.c", "line": 7}, {"step": 1, "level": "odd", "message": "x"}]})
+        self.assertEqual(self.rows("SELECT reason FROM jobs WHERE id = ?", broken["id"]), [("The image is not there",)])
+        self.assertEqual(self.rows("SELECT job_id, step, level, message, path, line FROM annotations"), [(broken["id"], 1, "failure", "expected ;", "src/a.c", 7)])
+        self.assertEqual(self.until(done, "the run does not end"), [("failure", 2)])
+        # Only what failed or was stopped runs again, and knows the outputs of what did not.
+        self.ask("bob", "POST", f"{ONE}/actions/runs/{run}/rerun-failed-jobs", want=201)
+        for _ in range(2):
+            third = self.take()
+            self.assertEqual((third["key"], third["needs"]["build"]["outputs"]), ("test", {"version": "2"}))
+            self.do(third)
+        self.assertEqual(self.until(done, "the run does not end"), [("success", 3)])
+        jobs = self.ask("bob", "GET", f"{ONE}/actions/runs/{run}/jobs", shape="ActionJobsResponse")["jobs"]
+        self.assertEqual([(j["conclusion"], j["steps"][0]["name"]) for j in jobs], [("success", "make")] * 3)
+        self.assertEqual(self.ask("bob", "GET", f"{ONE}/actions/runs/{run}/attempts/2")["conclusion"], "failure")
+
+    def test_what_a_stranger_proposes(self):
+        self.ask("bob", "PUT", f"{ONE}/actions/secrets/KEY", {"data": "a secret of bob"}, 201)
+        self.ask("bob", "POST", f"{ONE}/actions/variables/V", {"value": "seen"}, 201)
+        self.private.append("a secret of bob")
+        self.workflow(LIFE.replace("[push, pull_request]", "pull_request"))
+        head = self.propose("carol")["head"]["sha"]
+        run = self.run_of("pull_request")
+        self.assertEqual(self.ask("bob", "GET", f"{ONE}/actions/runs/{run}")["status"], "waiting")
+        self.assertEqual(self.rows("SELECT count(*) FROM jobs"), [(0,)])
+        self.machine.claim(want=204)
+        self.crash()
+        self.machine.claim(want=204)
+        for who, want in [("carol", 403), (None, 401)]:
+            self.ask(who, "POST", f"{ONE}/actions/runs/{run}/approve", want=want)
+        self.assertEqual(self.rows("SELECT count(*) FROM jobs"), [(0,)])
+        self.ask("bob", "POST", f"{ONE}/actions/runs/{run}/approve")
+        self.crash()
+        given = self.take()
+        self.assertEqual(sorted(given["secrets"]), ["FORGEJO_TOKEN", "GITEA_TOKEN", "GITHUB_TOKEN"])
+        self.assertNotIn("a secret of bob", json.dumps(given))
+        self.assertEqual((given["vars"], given["github"]["sha"]), ({"V": "seen"}, head))
+        self.assertTrue(given["cache"]["write"].startswith("outside/"), given["cache"])
+        as_job = lambda method, path, body=None: self.raw(given["token"], method, f"/api/v1/{ONE}{path}", body)[0]
+        self.assertEqual(as_job("GET", ""), 200)
+        for path, body in [("/contents/new", {"content": "eA=="}), ("/issues", {"title": "x"}), ("/branches", {"new_branch_name": "x"}), (f"/statuses/{head}", {"state": "success", "context": "x"}),
+                           ("/actions/workflows/ci.yml/dispatches", {"ref": "main"}), (f"/actions/runs/{run}/cancel", None)]:
+            self.assertEqual(as_job("POST", path, body), 403, path)
+        self.do(given)
+        self.do(self.take())
+        self.do(self.take())
+        self.until(lambda: set(self.checks(head).values()) == {"success"}, "the checks do not end")
+
+        # Approved was that commit, and not what comes later.
+        self.write("more", b"x", "carol", "carol/tool", branch="new")
+        self.until(lambda: self.rows("SELECT 1 FROM runs WHERE id > ? AND approved_at IS NULL AND state = 'blocked'", run), "the second push does not wait")
+        self.machine.claim(want=204)
+
+    def test_a_runner_that_waits(self):
+        """`wait` ends as soon as there is a job, and few can wait."""
+        self.server.stop()
+        self.server = self.serve(BLOOD_SOURCE_HTTP_WORKERS="8")
+        machines = [self.machine, self.runner("two"), self.runner("three")]
+        with concurrent.futures.ThreadPoolExecutor(3) as pool:
+            def waits(machine, seconds, turns=1):
+                """A job, or nothing after as long as was said. An answer at once means that somebody else had the place."""
+                while turns:
+                    began = time.monotonic()
+                    if given := machine.claim(want=None, wait=seconds):
+                        return given
+                    if time.monotonic() - began > seconds * 0.8:
+                        turns -= 1
+                    time.sleep(0.02)
+
+            # Nothing shows that somebody waits, except that the same machine gets no second place.
+            def is_waiting(machine):
+                time.sleep(0.1)
+                began = time.monotonic()
+                machine.claim(want=204, wait=1)
+                return time.monotonic() - began < 0.8
+            first = pool.submit(waits, machines[0], 20, 4)
+            self.until(lambda: is_waiting(machines[0]), "the first does not wait")
+            second = pool.submit(waits, machines[1], 5)
+            self.until(lambda: is_waiting(machines[1]), "the second does not wait")
+            # Two of eight threads are for those who wait. The others have an answer at once.
+            began = time.monotonic()
+            machines[2].claim(want=204, wait=20)
+            self.assertLess(time.monotonic() - began, 15)
+            self.assertIsNone(second.result(40))
+            began = time.monotonic()
+            _, job = self.add_run(self.repository)
+            self.assertEqual(first.result(90)["id"], job)
+            self.assertLess(time.monotonic() - began, 15)
+            # A server that stops does not wait for them.
+            last = pool.submit(waits, machines[0], 25)
+            self.until(lambda: is_waiting(machines[0]), "the last does not wait")
+            began = time.monotonic()
+            self.server.stop()
+            self.assertLess(time.monotonic() - began, 15)
+            self.assertRaises((OSError, http.client.HTTPException), last.result, 40)
+
+    def test_what_a_job_starts(self):
+        text = "name: Loop\non: [push, workflow_dispatch]\npermissions: write-all\nconcurrency: {group: \"${{ github.run_id }}\"}\njobs:\n  go:\n    runs-on: ubuntu-latest\n    steps: [{run: x}]\n"
+        self.workflow(text)
+        given = self.take()
+        head = given["github"]["sha"]
+        as_job = lambda path, body: self.raw(given["token"], "POST", f"/api/v1/{ONE}/{path}", body)
+        # It reports checks of its own, and none of those that the server writes.
+        self.assertEqual(as_job(f"statuses/{head}", {"state": "success", "context": "size"})[0], 201)
+        self.assertEqual(as_job(f"statuses/{head}", {"state": "success", "context": "Loop / go (push)"})[0], 403)
+        # What it pushes starts nothing. Otherwise workflows could start each other for ever.
+        self.assertEqual(as_job("contents/by-a-job", {"content": "eA=="})[0], 201)
+        self.until(lambda: self.rows("SELECT 1 FROM event_consumers WHERE name = 'actions' AND position >= (SELECT max(id) FROM events WHERE kind = 'push')"), "the push is not read")
+        self.assertEqual(self.rows("SELECT count(*) FROM runs"), [(1,)])
+        # By hand it can, eight times in a row.
+        for depth in range(1, 10):
+            status, answer, _ = as_job("actions/workflows/ci.yml/dispatches", {"ref": "main"})
+            self.assertEqual(status, 204 if depth < 9 else 403, answer)
+            self.do(given)
+            if depth < 9:
+                given = self.take()
+                self.assertEqual(self.rows("SELECT max(depth) FROM runs"), [(depth,)])
+        self.assertEqual(json.loads(answer)["code"], "runs-too-deep")
+
+    def test_no_job_is_done_twice_whenever_the_server_dies(self):
+        """Machines work as the real one does: they write down what they are about to do, and ask again until they have an answer."""
+        # Otherwise one that fails cancels the other, whatever that says.
+        self.workflow(LIFE.replace("[push, pull_request]", "push").replace("strategy: {", "strategy: {fail-fast: false, "))
+        machines, stop, said, begun, wrong = [self.machine, self.runner("two"), self.runner("three")], threading.Event(), {}, [], []
+
+        def insist(machine, method, path, body, token=None):
+            while True:
+                try:
+                    status, answer = machine.call(method, path, body, token)
+                    if status < 500:
+                        return status, answer
+                except (OSError, http.client.HTTPException, ValueError):
+                    pass
+                time.sleep(0.01)
+
+        def work(machine):
+            while not stop.is_set():
+                status, given = insist(machine, "POST", "claim", {"claim": str(uuid.uuid4()), "free": 1, "wait": 1})
+                if status != 200:
+                    if status != 204:
+                        wrong.append((status, given))
+                    continue
+                begun.append(given["id"])
+                result = "success" if given["id"] % 5 else "failure"
+                for what, body in [("start", {}), ("steps", {"steps": [{"number": 0, "name": "make", "state": "running"}]}),
+                                   ("finish", {"result": result, "outputs": {"v": str(given["id"])}, "lines": 0})]:
+                    answer = insist(machine, "POST", f"jobs/{given['id']}/{what}", body, given["token"])
+                    if answer[0] != 200:
+                        wrong.append((what, answer))
+                said[given["id"]] = result
+
+        pushes, kills, end = 1, 0, time.monotonic() + SECONDS
+        with concurrent.futures.ThreadPoolExecutor(3) as pool:
+            workers = [pool.submit(work, m) for m in machines]
+            try:
+                while time.monotonic() < end or kills < 3:
+                    self.write(f"file-{pushes}", b"x")
+                    pushes += 1
+                    time.sleep(secrets.randbelow(200) / 1000)
+                    self.crash()
+                    kills += 1
+                self.until(lambda: self.rows("SELECT count(*) = ? AND min(state = 'done') FROM runs", pushes) == [(1,)], "the runs do not end", 90)
+            finally:
+                stop.set()
+            for w in workers:
+                w.result(60)
+        self.assertEqual(wrong, [])
+        self.assertEqual(len(begun), len(set(begun)))
+        rows = self.rows("SELECT id, result, json_extract(outputs, '$.v') FROM jobs WHERE claim IS NOT NULL")
+        self.assertEqual({r[0]: r[1] for r in rows}, said)
+        self.assertEqual([r for r in rows if r[2] != str(r[0])], [])
+        self.assertEqual(self.rows("SELECT count(*) FROM jobs WHERE result NOT IN ('success', 'failure', 'skipped', 'cancelled') OR reason = 'lost'"), [(0,)])
+
+
 class Clients(Case):
     """Gitea's gt and Forgejo's fj at runs, jobs and runners. tests/clients has what they do with secrets and variables."""
 
     fetching, why = threading.Lock(), None
+    # gt looks for the file itself before it starts one, and not where Forgejo has them.
+    PLACE = ".gitea/workflows"
 
     def setUp(self):
         with Clients.fetching:
@@ -604,14 +917,26 @@ class Clients(Case):
         self.assertNotIn("A change", gt("run", "list", "--status", "success"))
         self.assertIn("build", gt("run", "view", run))
         self.assertIn("build", gt("run", "jobs", run))
+        ended = lambda: self.until(lambda: self.rows("SELECT 1 FROM runs WHERE id = ? AND state = 'done'", run), "the run does not end")
         report("finish", {"result": "failure", "steps": [{"number": 0, "name": "make", "state": "done", "result": "failure", "started_at": now, "finished_at": now + 5}]})
+        ended()
         self.assertIn("make", gt("run", "view", run, "--json", "jobs"))
         gt("run", "view", run, "--exit-status", code=5)
         gt("run", "watch", run, code=5)
         self.assertIn("A change", self.client("fj", "actions", "--repo", "bob/tool", "tasks"))
+        # By hand, and again.
+        self.workflow = self.rows("SELECT path FROM workflows")[0][0].rsplit("/", 1)[1]
+        self.assertIn("CI", gt("workflow", "list"))
+        gt("workflow", "disable", self.workflow)
+        gt("workflow", "run", self.workflow, code=1)
+        gt("workflow", "enable", self.workflow)
+        gt("workflow", "run", self.workflow)
+        self.client("fj", "actions", "--repo", "bob/tool", "dispatch", self.workflow, "main")
+        gt("run", "rerun", run)
+        self.assertEqual(self.rows("SELECT number, event, attempt, state FROM runs ORDER BY number"), [(1, "workflow_dispatch", 2, "waiting"), (2, "workflow_dispatch", 1, "waiting"), (3, "workflow_dispatch", 1, "waiting")])
         waiting, _ = self.add_run(self.repository, labels=["none"])
         gt("run", "cancel", waiting)
-        self.assertEqual(self.ask("bob", "GET", f"{ONE}/actions/runs/{waiting}")["conclusion"], "cancelled")
+        self.until(lambda: self.ask("bob", "GET", f"{ONE}/actions/runs/{waiting}")["conclusion"] == "cancelled", "the run does not end")
         gt("run", "delete", waiting, "--yes")
         self.ask("bob", "GET", f"{ONE}/actions/runs/{waiting}", want=404)
 
