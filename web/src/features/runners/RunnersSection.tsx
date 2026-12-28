@@ -4,6 +4,7 @@ import * as t from '#texts/runners';
 import { change } from '../../api/page';
 import { readText } from '../../api/session';
 import type { Machine, Queue, RunnersData } from '../../api/shapes-actions';
+import { CopyButton } from '../../design/CopyButton';
 import { FormError } from '../../design/Field';
 import { Icon, State } from '../../design/Icon';
 import { inText, Name } from '../../design/Name';
@@ -338,7 +339,8 @@ function Add(props: { place: Place; site: string }) {
 
   const errors = () => validateSetup(values(), 'add');
   const invalid = () => hasErrors(errors());
-  const site = () => props.site || window.location.origin;
+  const site = () => new URL(props.site || window.location.origin);
+  const local = () => ['localhost', '127.0.0.1', '[::1]'].includes(site().hostname);
 
   const make = () => {
     const first = firstErrorField(errors());
@@ -362,37 +364,46 @@ function Add(props: { place: Place; site: string }) {
     error() || ((showErrors() || Boolean(code())) && invalid() ? t.fixOptions : undefined);
 
   return (
-    <div class="runner-add">
-      <SetupOptions
-        mode="add"
-        values={values()}
-        errors={errors()}
-        onChange={setValues}
-        advancedOpen={advancedOpen()}
-        onAdvancedToggle={setAdvancedOpen}
-        refRoot={(element) => (optionsRoot = element)}
-      />
-      <Show when={code()} keyed>
-        {(one) => (
-          // Keep mounted while invalid so typing past an intermediate value never steals focus.
-          <div class={{ 'runner-hidden': invalid() }}>
-            <ShownOnce
-              title={t.pasteThis}
-              about={t.pasteAbout}
-              text={buildAddCommand(site(), one, values())}
-              copy={t.copyCommand}
-            />
-          </div>
-        )}
-      </Show>
-      <FormError text={formError()} />
-      <ActButton busy={busy('code')} onClick={() => void make()}>
-        <Show when={!busy('code')}>
-          <Icon name="plus" />
+    <Show
+      when={site().protocol === 'https:' || local()}
+      fallback={<NotOffered>{t.needHttps}</NotOffered>}
+    >
+      <div class="runner-add">
+        <SetupOptions
+          mode="add"
+          values={values()}
+          errors={errors()}
+          onChange={setValues}
+          advancedOpen={advancedOpen()}
+          onAdvancedToggle={setAdvancedOpen}
+          refRoot={(element) => (optionsRoot = element)}
+        />
+        <Show when={code()} keyed>
+          {(one) => (
+            // Keep mounted while invalid so typing past an intermediate value never steals focus.
+            <div class={{ 'runner-hidden': invalid() }}>
+              <ShownOnce
+                title={t.pasteThis}
+                about={t.pasteAbout}
+                text={buildAddCommand(site().origin, local(), values())}
+                copy={t.copyCommand}
+              />
+              <div class="shown-once-line">
+                <code>{one}</code>
+                <CopyButton text={one} label={t.copyCode} />
+              </div>
+            </div>
+          )}
         </Show>
-        {code() ? t.anotherCommand : t.showCommand}
-      </ActButton>
-    </div>
+        <FormError text={formError()} />
+        <ActButton busy={busy('code')} onClick={() => void make()}>
+          <Show when={!busy('code')}>
+            <Icon name="plus" />
+          </Show>
+          {code() ? t.anotherCommand : t.showCommand}
+        </ActButton>
+      </div>
+    </Show>
   );
 }
 

@@ -34,7 +34,7 @@ export type SetupErrors = Partial<Record<FieldKey, ErrorKey>>;
 export const DEFAULT_DATA_DIR = '/var/lib/blood-source-runner';
 
 const MIN_MEMORY_BYTES = 536_870_912n; // 512 MiB
-const MIN_DISK_BYTES = 2_147_483_648n; // 2 GiB
+const MIN_DISK_BYTES = 3_221_225_472n; // 3 GiB
 const MIN_CPUS_MILLI = 100n; // 0.1
 const MAX_CPUS_MILLI = 4_096_000n; // 4096
 const MAX_JOBS = 64;
@@ -69,7 +69,6 @@ const RESERVED_DIRS = [
   '/boot',
   '/dev',
   '/etc',
-  '/home',
   '/lib',
   '/lib32',
   '/lib64',
@@ -77,7 +76,6 @@ const RESERVED_DIRS = [
   '/root',
   '/run',
   '/sbin',
-  '/srv',
   '/sys',
   '/tmp',
   '/usr',
@@ -211,7 +209,7 @@ function utf8Length(text: string): number {
 
 function isValidDataDir(raw: string): boolean {
   const norm = normalizeDataDir(raw);
-  if (!norm.startsWith('/')) return false;
+  if (norm === '/home' || !norm.startsWith('/')) return false;
   if (norm.length < 2 || norm.length > MAX_DATA_DIR_LENGTH) return false;
   if (norm.includes('//')) return false;
   if (!DATA_DIR_CHARS.test(norm)) return false;
@@ -370,40 +368,41 @@ function pushTrailingFlags(args: string[], values: SetupValues): void {
   if (values.yes) args.push('--yes');
 }
 
-/** Builds the command to register and set up a new runner machine. */
-export function buildAddCommand(site: string, code: string, values: SetupValues): string {
-  const args = [
-    'sudo',
-    'blood-source',
-    'runner',
-    'setup',
-    '--server',
-    shellQuote(site),
-    '--code',
-    shellQuote(code),
-  ];
-
-  const name = values.name.trim();
-  if (name) args.push('--name', shellQuote(name));
+/** Both forms use the same command. Read a new registration code from the terminal. */
+function setupCommand(
+  values: SetupValues,
+  registration?: { site: string; local: boolean },
+): string {
+  const args: string[] = [];
+  if (registration) {
+    const protocol = registration.local ? "--noproxy '*'" : "--proto '=https'";
+    const origin = registration.site;
+    args.push(
+      `curl -qfsS ${protocol} '${origin}/api/blood-source/v1/runner/install.sh' | sudo bash -s -- --runner --server '${origin}' --code-file /dev/tty`,
+    );
+    const name = values.name.trim();
+    if (name) args.push('--name', shellQuote(name));
+  } else {
+    args.push('sudo blood-source runner setup');
+  }
 
   pushSharedFlags(args, values);
 
-  const disk = values.disk.trim().toLowerCase();
-  if (disk) args.push('--disk', shellQuote(disk));
-
-  if (values.dataDir.trim()) {
+  if (registration) {
+    const disk = values.disk.trim().toLowerCase();
+    if (disk) args.push('--disk', shellQuote(disk));
     const dir = normalizeDataDir(values.dataDir);
-    if (dir !== DEFAULT_DATA_DIR) args.push('--data-dir', shellQuote(dir));
+    if (dir && dir !== DEFAULT_DATA_DIR) args.push('--data-dir', shellQuote(dir));
   }
 
   pushTrailingFlags(args, values);
   return args.join(' ');
 }
 
-/** Builds the command to update resources and runtime options on an existing runner machine. */
+export function buildAddCommand(site: string, local: boolean, values: SetupValues): string {
+  return setupCommand(values, { site, local });
+}
+
 export function buildUpdateCommand(values: SetupValues): string {
-  const args = ['sudo', 'blood-source', 'runner', 'setup'];
-  pushSharedFlags(args, values);
-  pushTrailingFlags(args, values);
-  return args.join(' ');
+  return setupCommand(values);
 }

@@ -15,7 +15,7 @@ import {
 } from './command';
 
 const SITE = 'https://git.example.com';
-const CODE = 'one-time-code-123';
+const INSTALL = `curl -qfsS --proto '=https' '${SITE}/api/blood-source/v1/runner/install.sh' | sudo bash -s -- --runner --server '${SITE}' --code-file /dev/tty`;
 
 function withValues(mode: 'add' | 'edit', overrides: Partial<SetupValues>): SetupValues {
   return { ...defaultSetupValues(mode), ...overrides };
@@ -38,8 +38,13 @@ describe('shellQuote', () => {
 
 describe('buildAddCommand', () => {
   it('produces the exact minimal command when all options stay at default', () => {
-    expect(buildAddCommand(SITE, CODE, defaultSetupValues('add'))).toBe(
-      `sudo blood-source runner setup --server ${SITE} --code ${CODE}`,
+    expect(buildAddCommand(SITE, false, defaultSetupValues('add'))).toBe(INSTALL);
+  });
+
+  it('bypasses proxies on loopback and reads the code from the terminal', () => {
+    const site = 'http://127.0.0.1:8000';
+    expect(buildAddCommand(site, true, defaultSetupValues('add'))).toBe(
+      `curl -qfsS --noproxy '*' '${site}/api/blood-source/v1/runner/install.sh' | sudo bash -s -- --runner --server '${site}' --code-file /dev/tty`,
     );
   });
 
@@ -56,11 +61,9 @@ describe('buildAddCommand', () => {
       caFile: '/etc/ssl/certs/local-ca.pem',
       yes: true,
     });
-    expect(buildAddCommand(SITE, CODE, values)).toBe(
+    expect(buildAddCommand(SITE, false, values)).toBe(
       [
-        'sudo blood-source runner setup',
-        `--server ${SITE}`,
-        `--code ${CODE}`,
+        INSTALL,
         "--name 'Ada'\\''s builder'",
         '--memory 16g',
         '--cpus 4.5',
@@ -79,28 +82,28 @@ describe('buildAddCommand', () => {
       resources: 'all',
       dataDir: '/data/blood-source-runner/',
     });
-    expect(buildAddCommand(SITE, CODE, values)).toBe(
-      `sudo blood-source runner setup --server ${SITE} --code ${CODE} --memory all --cpus all --data-dir /data/blood-source-runner`,
+    expect(buildAddCommand(SITE, false, values)).toBe(
+      `${INSTALL} --memory all --cpus all --data-dir /data/blood-source-runner`,
     );
   });
 
   it('allows custom mode with only memory or only cpus specified', () => {
     expect(
-      buildAddCommand(SITE, CODE, withValues('add', { resources: 'custom', memory: '8g' })),
-    ).toBe(`sudo blood-source runner setup --server ${SITE} --code ${CODE} --memory 8g`);
+      buildAddCommand(SITE, false, withValues('add', { resources: 'custom', memory: '8g' })),
+    ).toBe(`${INSTALL} --memory 8g`);
     expect(
-      buildAddCommand(SITE, CODE, withValues('add', { resources: 'custom', cpus: 'ALL' })),
-    ).toBe(`sudo blood-source runner setup --server ${SITE} --code ${CODE} --cpus all`);
+      buildAddCommand(SITE, false, withValues('add', { resources: 'custom', cpus: 'ALL' })),
+    ).toBe(`${INSTALL} --cpus all`);
   });
 
   it('ignores leftover custom memory and cpus when resources is not custom', () => {
     expect(
       buildAddCommand(
         SITE,
-        CODE,
+        false,
         withValues('add', { resources: 'default', memory: '99m', cpus: 'bad' }),
       ),
-    ).toBe(`sudo blood-source runner setup --server ${SITE} --code ${CODE}`);
+    ).toBe(INSTALL);
   });
 });
 
@@ -231,6 +234,10 @@ describe('validateSetup', () => {
     expect(validateSetup(withValues('add', { dataDir: '/etcetera/runner' }), 'add')).toEqual({});
     expect(validateSetup(withValues('add', { dataDir: '/var/running/one' }), 'add')).toEqual({});
 
+    for (const dataDir of ['/home/runner', '/srv/runner', '/mnt/disk-2/runner']) {
+      expect(validateSetup(withValues('add', { dataDir }), 'add')).toEqual({});
+    }
+
     const badDirs = [
       'relative/path',
       '/',
@@ -247,7 +254,7 @@ describe('validateSetup', () => {
       '/dev/shm',
       '/etc',
       '/etc/blood-source',
-      '/home/ada/runner',
+      '/home',
       '/lib',
       '/lib32/x',
       '/lib64/x',
@@ -255,7 +262,6 @@ describe('validateSetup', () => {
       '/root/runner',
       '/run/runner',
       '/sbin',
-      '/srv/runner',
       '/sys/fs',
       '/tmp/runner',
       '/usr/local/runner',
@@ -284,9 +290,9 @@ describe('validateSetup', () => {
     });
   });
 
-  it('validates disk size >= 2 GiB and rejects u64-overflowing sizes in add mode only', () => {
-    expect(validateSetup(withValues('add', { disk: '2g' }), 'add')).toEqual({});
-    expect(validateSetup(withValues('add', { disk: '2147483648' }), 'add')).toEqual({});
+  it('validates disk size >= 3 GiB and rejects u64-overflowing sizes in add mode only', () => {
+    expect(validateSetup(withValues('add', { disk: '3g' }), 'add')).toEqual({});
+    expect(validateSetup(withValues('add', { disk: '3221225472' }), 'add')).toEqual({});
     expect(validateSetup(withValues('add', { disk: '100G' }), 'add')).toEqual({});
     expect(validateSetup(withValues('add', { disk: '10000t' }), 'add')).toEqual({});
     expect(validateSetup(withValues('add', { disk: '20000t' }), 'add')).toEqual({
@@ -297,7 +303,7 @@ describe('validateSetup', () => {
     ).toEqual({
       memory: 'memoryBad',
     });
-    expect(validateSetup(withValues('add', { disk: '1.999g' }), 'add')).toEqual({
+    expect(validateSetup(withValues('add', { disk: '2.999g' }), 'add')).toEqual({
       disk: 'diskBad',
     });
     expect(validateSetup(withValues('add', { disk: 'all' }), 'add')).toEqual({
@@ -379,14 +385,12 @@ describe('validateSetup', () => {
     expect(
       validateSetup(withValues('add', { caFile: '/etc/my certs/local ca.pem' }), 'add'),
     ).toEqual({});
-    expect(buildAddCommand(SITE, CODE, withValues('add', { caFile: 'ca.pem' }))).toBe(
-      `sudo blood-source runner setup --server ${SITE} --code ${CODE} --ca-file ca.pem`,
+    expect(buildAddCommand(SITE, false, withValues('add', { caFile: 'ca.pem' }))).toBe(
+      `${INSTALL} --ca-file ca.pem`,
     );
     expect(
-      buildAddCommand(SITE, CODE, withValues('add', { caFile: '/etc/my certs/local ca.pem' })),
-    ).toBe(
-      `sudo blood-source runner setup --server ${SITE} --code ${CODE} --ca-file '/etc/my certs/local ca.pem'`,
-    );
+      buildAddCommand(SITE, false, withValues('add', { caFile: '/etc/my certs/local ca.pem' })),
+    ).toBe(`${INSTALL} --ca-file '/etc/my certs/local ca.pem'`);
     expect(buildUpdateCommand(withValues('edit', { caFile: '/etc/my certs/local ca.pem' }))).toBe(
       "sudo blood-source runner setup --ca-file '/etc/my certs/local ca.pem'",
     );

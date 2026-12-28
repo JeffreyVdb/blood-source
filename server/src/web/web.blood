@@ -87,7 +87,7 @@ pub struct Route {
 /// What a handler may use. To add a service, name it here and provide its layer in [[Site]].
 /// `sql.Db` is missing on purpose: only services talk to the database.
 pub bundle Services = {
-    httpd.Io, std.Log, std.sys.Clock, bs.assets.Files, bs.system.System, Front,
+    httpd.Io, std.Log, std.sys.Clock, std.sys.Fs, bs.assets.Files, bs.assets.Packed, bs.system.System, Front,
     bs.identify.Identify, bs.accounts.Accounts, bs.organisations.Organisations, bs.sessions.Sessions, bs.tokens.Tokens,
     bs.keys.Keys, bs.invitations.Invitations, bs.signin.SignIn, bs.oidc.Provider,
     bs.vcs.VersionControl, bs.repositories.Repositories, bs.repositories.Storage, bs.repositories.Places,
@@ -138,6 +138,16 @@ pub struct Setup {
     /// create a fresh `Site` per request can disable it to avoid rebuilding the asset table on
     /// every call.
     pub prebake_assets: bool = true,
+    /// The running server binary measured at startup, for runner bootstrap and upgrade endpoints.
+    pub self_binary: Option<SelfBinary> = .None,
+}
+
+/// The running server binary, measured at startup so runners can bootstrap or upgrade from it.
+@derive(Eq, Show)
+pub struct SelfBinary {
+    pub target: str,
+    pub sha256: str,
+    pub size: u64,
 }
 
 @derive(Eq, Show)
@@ -155,6 +165,8 @@ pub service Front {
     fn ssh() -> SshAddress;
     /// How many days artifacts and logs of jobs stay.
     fn days() -> (i64, i64);
+    /// The running server binary measured at startup, if available.
+    fn self_binary() -> Option<SelfBinary>;
 }
 
 pub layer FrontOf(setup: Setup): Front {
@@ -162,6 +174,7 @@ pub layer FrontOf(setup: Setup): Front {
     fn trusted_proxies() -> Vec<bs.config.Network> { setup.trusted_proxies.clone() }
     fn ssh() -> SshAddress { setup.ssh.clone() }
     fn days() -> (i64, i64) { (setup.rules.artifact_days, setup.rules.log_days) }
+    fn self_binary() -> Option<SelfBinary> { setup.self_binary.clone() }
 }
 
 /// Every address, with its final id.
