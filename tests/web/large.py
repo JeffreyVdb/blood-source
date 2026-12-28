@@ -6,6 +6,8 @@ Run it to look around: `tests/web/large.py BINARY`. git-lfs is not needed: the p
 
 import hashlib
 import json
+import os
+import shutil
 import sys
 import time
 from pathlib import Path
@@ -13,6 +15,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from git.world import World  # noqa: E402
 from lfs.pictures import png  # noqa: E402
+from programs import write_program  # noqa: E402
 from web import example  # noqa: E402
 from web.example_history import ADA, BO, Story  # noqa: E402
 
@@ -33,9 +36,31 @@ def pointer(data):
 class Large(example.Example):
     def __init__(self, top):
         World.__init__(self, top, people=example.PEOPLE, config="[attachments]\nfile_mb = 1\n", ssh=False, passwords=True)
-        self.start()
+        # For the removal test only, stop the worker at fsck until the settings are asking Git
+        # where the files are used. Hold that page in turn until the worker has finished.
+        git = top / "git"
+        write_program(git, f"""#!/bin/sh
+for arg do
+    case "$arg" in --git-dir=*) gate="${{arg#--git-dir=}}.hold"; break ;; esac
+done
+if [ -n "$gate" ] && [ -f "$gate" ]; then
+    case " $* " in
+        *" fsck "*) read -r go < "$gate.worker" ;;
+        *" for-each-ref "*" refs/heads/ "*)
+            echo go > "$gate.worker"
+            mv "$gate" "$gate.reading"
+            read -r go < "$gate.page" ;;
+    esac
+fi
+exec "{shutil.which("git")}" "$@"
+""")
+        self.start(BLOOD_SOURCE_GIT_PROGRAM=str(git))
         self.sessions = {name: self.sign_in(name) for name in example.PEOPLE}
         self.gallery()
+        [(gallery,)] = self.query("SELECT id FROM repositories WHERE name = 'gallery'")
+        self.slow = self.directory(gallery).with_suffix(".git.hold")
+        for name in ("worker", "page"):
+            os.mkfifo(f"{self.slow}.{name}")
         for name in ("setup", "guarded", "rules"):
             self.add("ada", name, "", False, self.ordinary(name))
         self.ask("ada", "PUT", "repos/ada/guarded/collaborators/bo", {"permission": "admin"}, 204)
@@ -86,7 +111,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="blood-source-board-") as top:
         w = Large(Path(top).resolve())
         try:
-            print(json.dumps({"address": f"http://{w.server.address}", "people": w.people_for_browsers(), "slow": ""}), flush=True)
+            print(json.dumps({"address": f"http://{w.server.address}", "people": w.people_for_browsers(), "slow": str(w.slow)}), flush=True)
             w.server.process.wait()
         except KeyboardInterrupt:
             pass
