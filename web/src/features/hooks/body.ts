@@ -65,6 +65,7 @@ const PARTS: Partial<Record<string, Field>> = {
   package: 'hook-target',
   thread: 'hook-thread',
   token: 'hook-secret',
+  'bot-token': 'hook-secret',
   'no-secret': 'hook-secret',
   login: 'hook-login',
   manifest: 'hook-manifest',

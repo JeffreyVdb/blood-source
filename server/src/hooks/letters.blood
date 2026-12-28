@@ -27,8 +27,6 @@ priv enum Letterform {
     Never(str),
 }
 
-priv const HIDDEN: str = "(hidden)"
-
 priv fn word_of(m: copenssl.Method) -> str { match m { .Get => "GET", .Post => "POST", .Put => "PUT", .Patch => "PATCH", .Delete => "DELETE" } }
 
 /// What `l` sends, if its kind is no service.
@@ -235,6 +233,11 @@ priv fn text_block(pieces: Vec<Piece>, is_strong: bool) -> str {
 
 priv const SUBMIT: str = "mutation submit($$manifest: String!, $$tags: [String!], $$note: String, $$secrets: Boolean, $$visibility: Visibility) { submit(manifest: $$manifest, tags: $$tags, note: $$note, secrets: $$secrets, visibility: $$visibility) { id } }"
 
+/// The most bytes of a manifest, and of what its aliases repeat in it. Manifests have one or two thousand.
+priv const MOST_MANIFEST: u64 = 65_536
+/// The most bytes of the whole request: the manifest is JSON inside of JSON there, so each quote takes four.
+priv const MOST_ORDER: u64 = 262_144
+
 /// The job for the commit that was pushed: its own manifest, with this repository at this commit as its source.
 priv fn build_of(l: Letter, e: Extras) -> Result<str, Letterform> needs { bs.actions.Sources } fails { bs.work.Failure } {
     let .Some(p) = read_payload(l.payload) else { return .Err(.Never("The payload cannot be read.")) }
@@ -247,7 +250,8 @@ priv fn build_of(l: Letter, e: Extras) -> Result<str, Letterform> needs { bs.act
     }
     let .Some(file) = found else { return .Err(.Nothing("The commit has no file ${e.manifest}, so there is nothing to build.")) }
     if file.mistake != "" { return .Err(.Never("${e.manifest} cannot be used. ${file.mistake}")) }
-    let read = smallyaml.parse_with(file.content, smallyaml.Options { aliases: true }) catch {
+    if file.content.len() > MOST_MANIFEST { return .Err(.Never("${e.manifest} is too large: ${file.content.len()} bytes, and at most $MOST_MANIFEST can be sent.")) }
+    let read = smallyaml.parse_with(file.content, smallyaml.Options { aliases: true, most_repeated: MOST_MANIFEST }) catch {
         m => return .Err(.Never("${e.manifest} cannot be read. Line ${m.line}: ${bs.system.without_hazards(m.what)}")),
     }
     if !(read is .Map(_)) { return .Err(.Never("${e.manifest} is no manifest: it has no keys.")) }
@@ -257,7 +261,9 @@ priv fn build_of(l: Letter, e: Extras) -> Result<str, Letterform> needs { bs.act
         ("manifest", json(manifest_of(read, p, commit))), ("tags", tags), ("note", json("$note\n\n${p.repository.html_url}/commit/$commit")),
         ("secrets", if e.with_secrets { "true" } else { "false" }), ("visibility", json(std.text.ascii_upper_str(e.visibility))),
     ])
-    .Ok(object([("query", json(SUBMIT)), ("variables", variables)]))
+    let text = object([("query", json(SUBMIT)), ("variables", variables)])
+    if text.len() > MOST_ORDER { return .Err(.Never("${e.manifest} is too large to be sent: ${text.len()} bytes as JSON, and at most $MOST_ORDER are possible.")) }
+    .Ok(text)
 }
 
 /// The manifest as JSON, which is YAML too.
@@ -340,13 +346,13 @@ priv struct SaidParameters { retry_after: Option<i64> = .None }
 @derive(std.Json)
 priv struct SaidMistake { message: str = "" }
 
-/// All fields in which one of the services says how it went.
+/// All fields in which one of the services says how it went. What it says in words is not read.
 @derive(std.Json)
 priv struct Verdict {
-    ok: Option<bool> = .None, description: str = "",
-    errcode: Option<i64> = .None, errmsg: str = "",
-    code: Option<i64> = .None, msg: str = "",
-    status: Option<std.json.Value> = .None, message: str = "",
+    ok: Option<bool> = .None,
+    errcode: Option<i64> = .None,
+    code: Option<i64> = .None,
+    status: Option<std.json.Value> = .None,
     errors: Option<Vec<SaidMistake>> = .None,
     event_id: Option<str> = .None,
     /// Of the message that Discord made.
@@ -377,14 +383,7 @@ priv fn judged(kind: str, a: Answer) -> Answer {
     let .Some(status) = a.status else { return a.clone() }
     let out = a.clone()
     let v = std.json.decode<Verdict>(a.body) ?? Verdict {}
-    let why = match kind {
-        "telegram" => v.description.clone(), "dingtalk" | "wechatwork" => v.errmsg.clone(), "feishu" => v.msg.clone(),
-        "packagist" => v.message.clone(), "sourcehut_builds" => if v.errors is .Some(all) && !all.is_empty() { all[0].message.clone() } else { "" },
-        _ => "",
-    }
-    let more = if why == "" { "" } else { " It says: ${bs.system.without_hazards(bs.system.shortened(why, 300))}" }
-    if a.problem is .Some(p) {
-        out.problem = .Some("$p$more")
+    if a.problem is .Some(_) {
         out.is_final = status < 500 && status != 408 && status != 425 && status != 429
         return out
     }
@@ -405,21 +404,37 @@ priv fn judged(kind: str, a: Answer) -> Answer {
         _ => false,
     }
     if is_well { return out }
-    out.problem = .Some(if code is .Some(c) { "The service refused it with the code $c.$more" } else if why != "" { "The service refused it.$more" } else { "The answer does not say that it worked. Is this the address of the service?" })
-    out.is_final = code is .None
+    let has_refused = v.ok == .Some(false) || v.success == .Some(false) || !(v.errors ?? []).is_empty() || (kind == "packagist" && v.status == .Some(.Str { value: "error" }))
+    out.problem = .Some(if code is .Some(c) { "The service refused it with the code $c.${meaning(kind, c)}" } else if has_refused { "The service refused it." } else { "The answer does not say that it worked. Is this the address of the service?" })
+    out.is_final = if code is .Some(c) { is_refused_for_good(kind, c) } else { true }
     out
 }
 
-/// `a` without what is secret, in case the service repeats it.
-priv fn without_secrets(a: Answer, secrets: Vec<str>) -> Answer {
-    let out = a.clone()
-    for s in secrets {
-        if s.len() < 4 { continue }
-        for form in [s.clone(), escaped(s)] {
-            out.headers = out.headers.replace(form, HIDDEN)
-            out.body = out.body.replace(form, HIDDEN)
-            if out.problem is .Some(p) { out.problem = .Some(p.replace(form, HIDDEN)) }
-        }
+/// The codes with which these three refuse what they would refuse again, from what they document and what people report. Any other
+/// can pass by itself, as when too much was sent in a minute, so that is tried again.
+priv fn is_refused_for_good(kind: str, code: i64) -> bool { meaning(kind, code) != "" }
+
+/// What such a code means, in our own words: those of the service are never shown, see [[has_secret]].
+priv fn meaning(kind: str, code: i64) -> str {
+    match kind {
+        "dingtalk" => match code {
+            300001 | 300005 => " It does not know the token in the address.",
+            310000 => " The settings of the robot do not allow it: look at its keywords, its signature and its addresses.",
+            _ => "",
+        },
+        "wechatwork" => match code {
+            93000 => " It does not know the key in the address, or the robot is no longer in the group.",
+            40008 | 40058 | 44004 | 45002 => " It does not take a message like this one.",
+            _ => "",
+        },
+        "feishu" => match code {
+            9499 => " It does not take a message like this one.",
+            19001 => " It does not know the token in the address.",
+            19021 => " The signature does not fit: look at the secret, and at the clock of this server.",
+            19022 => " The settings of the bot do not allow the address of this server.",
+            19024 => " The settings of the bot ask for a keyword that is not in the message.",
+            _ => "",
+        },
+        _ => "",
     }
-    out
 }

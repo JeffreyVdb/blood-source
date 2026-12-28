@@ -303,6 +303,8 @@ class Formats(Case):
 
     def the_first_push_chooses(self, is_, comes):
         w = self.world()
+        # A new server cleans up at once, beside everything else. That may not take what this looks for.
+        until(lambda: w.query("SELECT 1 FROM schedules WHERE kind = 'cleanup' AND last_finished_at IS NOT NULL"))
         left = 0
         # More than git sends over HTTP in one piece. Before that it asks with an empty request, which decides nothing.
         here = w.make(comes, commits=3, size=1_500_000, format=comes)

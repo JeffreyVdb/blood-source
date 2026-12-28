@@ -111,7 +111,7 @@ class Hooked(example.Example):
         now = int(time.time() * 1000)
         db.execute("BEGIN IMMEDIATE")
         payload = db.execute("INSERT INTO webhook_payloads (content) VALUES (?)", (json.dumps({"action": "opened", "issue": {"title": SCRIPT}}),)).lastrowid
-        lines = "Content-Type: application/json\nX-Forgejo-Event: issues"
+        lines = "Content-Type: application/json\nX-Gitea-Delivery: x\nX-Forgejo-Event: issues"
 
         def delivery(hook, uuid, state, attempts, at, status, problem, event="issues"):
             return db.execute(

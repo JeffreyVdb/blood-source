@@ -13,6 +13,8 @@ pub struct Running {
     pub secret: str,
     /// Its hook has asked. It may do so once.
     pub asked: bool = false,
+    /// It has been allowed, so refs may be changing until it is over.
+    pub changing: bool = false,
 }
 
 /// One list for the whole server.
@@ -29,11 +31,21 @@ pub shareable service Underway {
     fn of(repository: i64) -> Vec<i64>;
     /// Those of them whose hook has asked.
     fn asking(repository: i64) -> Vec<i64>;
+    /// Notes that a push was allowed. Only while holding the lock of its repository.
+    fn allow(push: i64);
+    /// Whether refs of a repository may be changing now, because of a push that was allowed and is not over.
+    fn is_changing(repository: i64) -> bool;
+    /// From now on no push of a repository is allowed, until [[let_on]] was called as often: see [[between_changes]].
+    fn hold_off(repository: i64);
+    fn let_on(repository: i64);
+    fn is_held_off(repository: i64) -> bool;
 }
 
 pub layer Underway.Live: Underway {
     let all: std.sync.Shared<std.sync.Mutex<Vec<Running>>> = new_list()
     defer drop_list(move all)
+    let held: std.sync.Shared<std.sync.Mutex<Vec<i64>>> = new_held()
+    defer drop_held(move held)
 
     fn add(running: Running) { all.with_mutex({ mut v => v.push(running.clone()) }) }
     fn find(push: i64) -> Option<Running> { all.with_mutex({ mut v => pick(v, push) }) }
@@ -42,7 +54,27 @@ pub layer Underway.Live: Underway {
     fn remove(push: i64) -> bool { all.with_mutex({ mut v => cut(mut v, push) }) }
     fn of(repository: i64) -> Vec<i64> { all.with_mutex({ mut v => numbers(v, repository) }) }
     fn asking(repository: i64) -> Vec<i64> { all.with_mutex({ mut v => asking(v, repository) }) }
+    fn allow(push: i64) { all.with_mutex({ mut v => allow(mut v, push) }) }
+    fn is_changing(repository: i64) -> bool { all.with_mutex({ mut v => v.any({ r => r.repository == repository && r.changing }) }) }
+    fn hold_off(repository: i64) { held.with_mutex({ mut v => v.push(repository) }) }
+    fn let_on(repository: i64) { held.with_mutex({ mut v => let_one(mut v, repository) }) }
+    fn is_held_off(repository: i64) -> bool { held.with_mutex({ mut v => v.contains(repository) }) }
 }
+
+priv fn new_held() -> std.sync.Shared<std.sync.Mutex<Vec<i64>>> { std.sync.Shared.new_mutex<Vec<i64>>([]) }
+priv fn drop_held(move h: std.sync.Shared<std.sync.Mutex<Vec<i64>>>) { std.sync.Shared.release_mutex(move h) }
+
+/// Several can hold a repository at once, and each lets go for itself.
+priv fn let_one(mut held: Vec<i64>, repository: i64) {
+    for i in 0..held.len() {
+        if held[i] == repository {
+            let _ = (try held.remove(i)).is_ok()
+            return
+        }
+    }
+}
+
+priv fn allow(mut all: Vec<Running>, push: i64) { for i in 0..all.len() { if all[i].push == push { all[i].changing = true } } }
 
 priv fn new_list() -> std.sync.Shared<std.sync.Mutex<Vec<Running>>> { std.sync.Shared.new_mutex<Vec<Running>>([]) }
 priv fn drop_list(move l: std.sync.Shared<std.sync.Mutex<Vec<Running>>>) { std.sync.Shared.release_mutex(move l) }

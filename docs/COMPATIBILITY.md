@@ -420,12 +420,13 @@ Every operation on `/hooks` of both descriptions exists: for repositories, organ
 | `pull_request.diff_url`, `patch_url` | Lead to the API. In Forgejo and Gitea they lead to the page |
 | A source branch in a private fork | `head.repo` is null and `head.repo_id` 0. A private fork is not told of at all |
 | Transferred and restored repositories, resolved conversations, dismissed reviews | [Our own words](ISSUES-AND-MERGE-REQUESTS.md#webhooks). Forgejo and Gitea send nothing |
+| The answer of a receiver in `…/deliveries` | Its headers and its body are empty if the request had something secret in it, such as `Authorization` or a query in the address, and always for a service: [why](ISSUES-AND-MERGE-REQUESTS.md#webhooks) |
 | Internal addresses | Refused with 422 (`webhook-internal`), unless [`webhooks.allowed_hosts`](CONFIGURATION.md#webhooks) has them |
 
 Our own addresses, under `/api/blood-source/v1`, have the same operations with fields of our own: `repos/{owner}/{repo}/hooks`, `organisations/{org}/hooks`, `user/hooks` and `admin/hooks`. Besides, all four have:
 - `has_secret`, `has_authorization`, `last_state` (`done`, `failed` or null) and `last_at` for each webhook
 - `kind`, and for services `target` (the chat, room or package), `thread`, `login`, `manifest`, `visibility` and `with_secrets`. The token is the `secret`
-- `deliveries` with `state` (`waiting`, `done`, `failed`), `attempts`, `next_at`, `took_ms`, `problem` and `repeats`
+- `deliveries` with `state` (`waiting`, `done`, `failed`), `attempts`, `next_at`, `took_ms`, `problem` and `repeats`. `response` has `size`, the bytes of the body as far as it was read, and `is_hidden`, which is true if its headers and its body were left out
 - `POST …/{id}/tests` answers 201 with the delivery. Only that of a repository takes a `ref`. Without any repository it is 422 (`webhook-nothing-to-test`)
 - `POST …/{id}/deliveries/{uuid}/repeat` sends the same again, and answers 201 with the new delivery
 

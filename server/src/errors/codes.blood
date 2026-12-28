@@ -581,7 +581,7 @@ pub fn Code.said(c: Code) -> Said {
             let term = from.term()
             said_with("tag-protected", [("from", .Word(term.code.clone()))], term.english)
         },
-        .BadTagPattern => said("bad-tag-pattern", "This is not a valid name or pattern for tags. * stands for anything, including /. A regular expression stands between two /, and cannot use \\b, backreferences, lookahead or lookbehind. Its counts have no leading zeros."),
+        .BadTagPattern => said("bad-tag-pattern", "This is not a valid name or pattern for tags. * stands for anything, including /. A regular expression stands between two /, and cannot use \\b, backreferences, lookahead or lookbehind. Its counts have no leading zeros. Neither can have characters that change the direction of writing."),
         .RuleExists => said("rule-exists", "There is a rule for this name or pattern already. Change that one."),
         .BadPattern => said("bad-pattern", "This is neither the name of a branch nor a pattern for branches. * stands for anything but /, and ** for anything. The characters ? [ ] { } and \\ are not allowed."),
         .BadFilePatterns => said("bad-file-patterns", "The patterns of files have to be separated by ;, at most 50 of them with 4096 bytes together. * stands for anything but /, and ** for anything. The characters ? [ ] { } and \\ are not allowed."),
@@ -637,7 +637,7 @@ pub fn Code.said(c: Code) -> Said {
         .BadHookFilter => said("bad-webhook-filter", "This cannot be a pattern for branches. * stands for anything but /, ** for anything, and {a,b} for one of several. The characters ? [ ] and \\ are not allowed."),
         .BadHookHeader { most } => said_with("bad-webhook-header", [("most", .Count(most.to_i64()))], "The authorization header can have at most $most characters: only plain letters, digits, signs and spaces, and no line breaks."),
         .BadHookSecret { most } => said_with("bad-webhook-secret", [("most", .Count(most.to_i64()))], "The secret of a webhook can have at most $most bytes."),
-        .BadHookName { most } => said_with("bad-webhook-name", [("most", .Count(most.to_i64()))], "The name of a webhook can have at most $most bytes, in one line."),
+        .BadHookName { most } => said_with("bad-webhook-name", [("most", .Count(most.to_i64()))], "The name of a webhook can have at most $most bytes, in one line and without characters that change the direction of writing."),
         .NoSecretKey => said("secret-key-unusable", "The server cannot keep secrets, because its key for them is missing or damaged. An administrator can find the reason with blood-source doctor."),
 
         // Files

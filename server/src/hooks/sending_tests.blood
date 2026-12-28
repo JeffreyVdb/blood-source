@@ -133,8 +133,10 @@ test "a redirect, a webhook that is off, and a key that is gone" {
         defer std.sync.Shared.release_mutex(move seen)
         let id = settle()?
         provide { Pretend("1.1.1.1", "1.1.1.1", 302, seen) } {
-            assert deliver(work(id)) is .Again { .. }
+            // Asking again would only lead to the same place.
+            assert deliver(work(id)) == .Done && left(id)?.state == "failed"
             assert left(id)?.problem.contains("redirect to http://127.0.0.1/") && count_lines(seen, "send") == 1
+            let _ = bs.work.run(sql"UPDATE webhook_deliveries SET state = 'waiting', finished_at = NULL")?
             let _ = bs.work.run(sql"UPDATE webhooks SET secret = x'00'")?
             assert deliver(work(id)) == .Done && left(id)? == Left { state: "failed", attempts: 1, problem: "The key is gone. At the last try: The answer was a redirect to http://127.0.0.1/, and redirects are not followed." }
             let _ = bs.work.run(sql"UPDATE webhook_deliveries SET state = 'waiting', finished_at = NULL")?
@@ -295,7 +297,42 @@ test "a message is counted before it is made, and one that is never made was no 
 test "what is told of a redirect is cut between two characters" {
     let long = "x${"é".repeat(400)}"
     let reply = copenssl.Reply { status: 302, headers: [("location", long)], body: std.bytes.Bytes.new(), is_whole: true }
-    assert (read_answer(reply).problem ?? "").contains("redirect to xé")
+    assert (read_answer(reply, false).problem ?? "").contains("redirect to xé")
+    assert read_answer(reply, true).problem == .Some("The answer was a redirect, and redirects are not followed.")
+}
+
+priv const PLAIN: str = "User-Agent: Blood-Source\nX-Gitea-Delivery: 1\nX-Hub-Signature: sha1=ab"
+
+test "an answer is only shown if the request had nothing secret" {
+    let url = "https://ci.example.org/hook"
+    assert !has_secret(url, PLAIN) && has_secret(url, "$PLAIN\nAuthorization: (hidden)") && has_secret("$url?key=1", PLAIN) && has_secret("https://a:b@ci.example.org/", PLAIN)
+    // Services, whatever is known of them, and what cannot be told.
+    assert has_secret(url, "User-Agent: Blood-Source\nAccept: application/json") && has_secret(url, "")
+
+    let row = Delivery {
+        id: 1, uuid: "u", event_id: .None, repeats: .None, event: "push", payload: "{}", sent: "", state: "failed", attempts: 1, created_at: 1, finished_at: .Some(1), next_at: .None,
+        tried_at: .Some(1), url: url.clone(), method: "POST", request_headers: PLAIN.clone(), status: .Some(401), took_ms: .Some(1), answer_headers: "a: tok", answer_body: "no tok",
+        problem: "The answer was a redirect to http://x/tok, and redirects are not followed. It says: tok",
+    }
+    assert shown(row).answer_body == "no tok" && !shown(row).is_answer_hidden && shown(row).answer_size == 6 && shown(row).problem == row.problem
+    // As older versions kept it, with a repeated token.
+    row.request_headers = "$PLAIN\nAuthorization: (hidden)"
+    let old = shown(row)
+    assert old.is_answer_hidden && old.answer_size == 6 && old.status == .Some(401) && old.problem == "The answer was a redirect, and redirects are not followed."
+    assert old.answer_headers == "" && old.answer_body == ""
+    row.problem = "The key is gone. At the last try: The service refused it with the code 7. It says: tok"
+    assert shown(row).problem == "The key is gone. At the last try: The service refused it with the code 7."
+    // As it is kept now.
+    let kept = hidden(Answer { status: .Some(200), headers: "a: tok", body: "tok", size: 3 })
+    row.answer_headers = kept.headers.clone()
+    row.answer_body = kept.body.clone()
+    assert !"${kept.headers}${kept.body}".contains("tok") && shown(row).answer_size == 3 && shown(row).answer_body == ""
+}
+
+test "the log keeps a beginning of what is very long, and says so" {
+    assert for_log("x".repeat(65_536)).len() == 65_536
+    let cut = for_log("é".repeat(40_000))
+    assert cut.len() < 65_700 && cut.ends_with("\n(The log has the first 65536 of 80000 bytes.)")
 }
 
 test "a payload in a form or a query" { assert escaped("{\"a\": \"é&+\"}~") == "%7B%22a%22%3A%20%22%C3%A9%26%2B%22%7D~" }

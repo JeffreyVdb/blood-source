@@ -264,25 +264,32 @@ priv fn Writer.put(mut w: Writer, n: Node) fails { Unknown } {
     }
 }
 
-/// Whether the expression fits some part of `text`. Adds to `steps` what it took.
-pub fn Regex.finds(x: Regex, text: str, mut steps: u64) -> bool {
+/// Whether the expression fits some part of `text`. Adds to `steps` what it took, and answers nothing once that is more
+/// than `most`.
+pub fn Regex.finds(x: Regex, text: str, mut steps: u64, most: u64) -> Option<bool> {
     let chars = scalars(text)
     // In which round a place was reached last.
     let seen: Vec<u64> = Vec.filled<u64>(x.parts.len(), 0)
     let now: Vec<u64> = []
     for i in 0..chars.len() + 1 {
         // It may begin anywhere.
-        if x.reach(0, i, chars.len(), mut seen, mut now, mut steps) { return true }
-        if i == chars.len() { return false }
+        if x.reach(0, i, chars.len(), mut seen, mut now, mut steps) { return .Some(true) }
+        if i == chars.len() { break }
         let next: Vec<u64> = []
         for at in now {
-            steps += 1
-            if x.parts[at].takes(chars[i]) && x.reach(at + 1, i + 1, chars.len(), mut seen, mut next, mut steps) { return true }
+            steps += x.parts[at].cost()
+            // Between two places at most one part is looked at, so it ends as soon as it is too much.
+            if steps > most { return .None }
+            if x.parts[at].takes(chars[i]) && x.reach(at + 1, i + 1, chars.len(), mut seen, mut next, mut steps) { return .Some(true) }
         }
+        if steps > most { return .None }
         now = next
     }
-    false
+    if steps > most { .None } else { .Some(false) }
 }
+
+/// How many steps it is to compare one character with a part. A set of characters is a list, and each entry counts.
+priv fn Part.cost(p: Part) -> u64 { match p { .OneOf { ranges, .. } => 1 + ranges.len(), _ => 1 } }
 
 /// Adds the place `start` and all that need no character, at the place `i` of the text. Whether the end is among them.
 priv fn Regex.reach(x: Regex, start: u64, i: u64, len: u64, mut seen: Vec<u64>, mut into: Vec<u64>, mut steps: u64) -> bool {
