@@ -352,8 +352,8 @@ class Using(Case):
 
     def test_an_asset_belongs_to_its_release_alone(self):
         """An issue, a comment and the notes of another release can name its address, and nothing comes of it."""
-        r, other = self.release(draft=True), self.release("v2")
-        a = self.send(r, b"secret", "a.bin")
+        r, other = self.release(), self.release("v2")
+        a = self.send(r, b"public for now", "a.bin")
         at = f"/attachments/{a['uuid']}"
         self.w.ask("bob", "POST", f"{ONE}/issues", {"title": "i", "body": f"See {at}"}, 201)
         self.w.ask("bob", "POST", f"{ONE}/issues/1/comments", {"body": f"![x]({at})"}, 201)
@@ -361,7 +361,7 @@ class Using(Case):
         uses = lambda: self.w.query("SELECT issue_id, release_id, place FROM attachment_uses")  # noqa: E731
         self.assertEqual(uses(), [(None, r["id"], "listed")])
         seen = lambda: [self.w.call("GET", at[1:], None, who)[0] for who in (*PEOPLE, None)]  # noqa: E731
-        self.assertEqual(seen(), [200, 200, 404, 404, 200, 404])
+        self.assertEqual(set(seen()), {200})
         self.assertEqual(self.w.ask("bob", "GET", f"{ONE}/issues/1")["assets"], [])
         for place in ("issues/1/assets", "issues/comments/1/assets"):
             for method, body in (("GET", None), ("PATCH", {"name": "b"}), ("DELETE", None)):
@@ -372,11 +372,12 @@ class Using(Case):
         self.w.ask("bob", "PATCH", f"{ONE}/issues/1", {"body": f"Again {at}"}, 201)
         self.own("bob", "POST", f"/{r['id']}/assets/{a['id']}/undelete")
         self.assertEqual(uses(), [(None, r["id"], "listed")])
-        # Published, everybody sees it, and a draft again nobody else.
+        # Withdrawn, only those see it who may write, and what is written now changes nothing about that.
+        self.api("bob", "PATCH", f"/{r['id']}", {"draft": True})
+        self.w.ask("bob", "PATCH", f"{ONE}/issues/1", {"body": f"Once more {at}"}, 201)
+        self.assertEqual(seen(), [200, 200, 404, 404, 200, 404])
         self.api("bob", "PATCH", f"/{r['id']}", {"draft": False})
         self.assertEqual(set(seen()), {200})
-        self.api("bob", "PATCH", f"/{r['id']}", {"draft": True})
-        self.assertEqual(seen(), [200, 200, 404, 404, 200, 404])
 
     def test_deleted_lists_have_pages(self):
         r = self.release()
