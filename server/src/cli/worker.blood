@@ -1,0 +1,92 @@
+/// `blood-source worker`: the process beside the server that does what takes long.
+namespace bs.cli
+
+@derive(cli.Command)
+pub struct WorkerArguments {
+    @cli.Command(help: "The server started this one, and it ends when there is nothing to do")
+    pub child: bool,
+    @cli.Command(value_name: "LEVEL", help: "Log from this level up: trace, debug, info, warn, error [default: info]")
+    pub log_level: Option<str>,
+    @cli.Command(value_name: "FORMAT", help: "Log as text for people or json for machines [default: text]")
+    pub log_format: Option<str>,
+}
+
+/// How long to wait before trying again to become the worker.
+priv const POST_NS: u64 = 2_000_000_000
+/// How long the work may take to end when this process is told to.
+priv const REST_MS: i64 = 30_000
+
+priv fn worker(globals: Globals, a: WorkerArguments) -> Exit needs { Machine } fails { Problem } {
+    let config = configure(globals, log_flags(a.log_level, a.log_format))?.config
+    provide { bs.system.LogOutput(config.log.level, bs.system.log_shape(config.log.format)) } { run_worker(config, a.child)? }
+}
+
+priv fn run_worker(config: bs.config.Config, is_child: bool) -> Exit needs { Machine } fails { Problem } {
+    let git = bs.vcs.find_git(git_options(config)) catch { e => fail Problem { what: e.what(), next: e.next() } }
+    // Before there is a thread, so that they all leave SIGINT and SIGTERM to this one.
+    let signals = std.sys.Signals.open([.Int, .Term]) catch { e => fail Problem { what: "Could not listen for signals: ${e.kind.message()}.", next: "Try again." } }
+    defer signals.close() ?? ()
+    let l = bs.store.Layout.new(config.data)
+    let said = ""
+    let post = loop {
+        match move try bs.worker.take_post(l) {
+            .Ok(post) => break post,
+            .Err(e) => {
+                // There is one already, and this one was only started because nobody saw it.
+                if is_child { return .Fine }
+                let (what, reason) = why_no_post(e)
+                if what != said { std.Log.log(if e is .Leash { .. } | .System { .. } { .Error } else { .Info }, "worker", what, [.Str("reason", reason)]) }
+                said = what
+            },
+        }
+        if is_told(signals, POST_NS) { return .Fine }
+    }
+    git.leash = post.leash_end()
+    std.Log.log(.Info, "worker", "ready", [.Str("version", bs.build_info.VERSION), .Str("data", config.data), .Int("memory_mb", (git.large_room / 1_048_576).to_i64())])
+    provide { bs.vcs.Engine.Of(git), bs.vcs.Git } {
+        scope {
+            let work = fork {
+                bs.worker.work_until_told(l, bs.link.control_socket(config.data), is_child)
+                // The other thread waits for a signal, which nothing else can end.
+                if !bs.vcs.Engine.is_halted() {
+                    std.Log.log(.Info, "worker", "stopped, because the server said so or is gone")
+                    std.sys.Process.exit(0)
+                }
+            }
+            while !is_told(signals, 3_600_000_000_000) {}
+            bs.vcs.Engine.halt()
+            wait_for_work(l)
+            std.Log.log(.Info, "worker", "stopped")
+            std.sys.Process.exit(0)
+            std.tasks.Task.join_ok(move work)
+        }
+    }
+    post.leave()
+    .Fine
+}
+
+/// Until no job is being done. The other thread may still wait for the server, which nobody has to wait for.
+priv fn wait_for_work(l: bs.store.Layout) needs { std.sys.Fs, std.sys.Clock } {
+    let left = REST_MS
+    while left > 0 && bs.worker.is_busy(l) {
+        std.time.sleep(std.time.millis(20))
+        left -= 20
+    }
+}
+
+/// Whether a signal came within this time.
+priv fn is_told(signals: std.sys.SignalWatcher, ns: u64) -> bool needs { std.sys.Signals } {
+    (std.sys.Signals.wait(signals, .Some(ns)) ?? Option<std.sys.Signal>.None) is .Some(_)
+}
+
+priv fn why_no_post(e: bs.worker.PostError) -> (str, str) {
+    match e {
+        .Taken => ("another worker is there, so this one waits", "work/worker.lock is locked"),
+        .NoDirectory { path } => ("waiting for the server to prepare the data directory", "$path is missing"),
+        .Leash { reason } => {
+            let p = no_leash(reason)
+            ("could not end what an earlier worker started", "${p.what} ${p.next}")
+        },
+        .System { reason } => ("could not use the directory for work", "${reason.path}: ${reason.kind.message()}"),
+    }
+}

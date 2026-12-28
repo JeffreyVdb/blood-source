@@ -1,0 +1,112 @@
+namespace bs.worker
+
+bundle TestMachine = { std.sys.Host, std.os.Libc, bs.vcs.Sys }
+
+priv const KEY: str = "0123456789abcdef0123456789abcdef"
+
+priv fn write_there(l: bs.store.Layout, name: str, file: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(place_of(l, name))?
+    std.sys.Fs.write("${place_of(l, name)}/$file", std.bytes.of_str(text))?
+}
+
+priv fn some_job(boot: str) -> Job {
+    Job {
+        format: FORMAT, kind: PACK.clone(), made_by: "x", boot: boot.clone(), made_at: 1, repository: 7, storage_key: KEY.clone(), pushes: 3,
+        pack: .Some(bs.vcs.Apart { full: false, since: 0, seen: [] }),
+    }
+}
+
+priv fn some_result() -> Outcome {
+    Outcome {
+        format: FORMAT, made_by: "x", failed: .None, again: false, milliseconds: 1,
+        packed: .Some(bs.vcs.Packed { old: [], new: ["pack-${"a".repeat(40)}"], stay: [], index: ["multi-pack-index"], graph: [] }),
+    }
+}
+
+test "only what somebody can use stays" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("worker")?
+        defer { tmp.close()? }
+        let l = bs.store.Layout.new(tmp.path())
+        need_directory(l)?
+        need_directory(l)?
+        let now = some_job(this_boot())
+        write_there(l, "1-7", "job.json", std.json.encode(now))?
+        // Its power was cut before there was a result, so nobody knows what is in it.
+        write_there(l, "2-7", "job.json", std.json.encode(some_job("another start")))?
+        // This one has a result, which is written last and synced.
+        write_there(l, "3-7", "job.json", std.json.encode(some_job("another start")))?
+        write_there(l, "3-7", "done", std.json.encode(some_result()))?
+        write_there(l, "4-7", "job.json", "{\"format\":2,\"kind\":\"pack\"}")?
+        write_there(l, "5-7", "job.json", std.json.encode(Job { kind: "dance", ..now.clone() }))?
+        write_there(l, "6-7", "job.json", std.json.encode(now))?
+        write_there(l, "6-7", "done", "{\"format\":2}")?
+        write_there(l, "7-7.new", "job.json", std.json.encode(now))?
+        write_there(l, "8-7.gone", "job.json", std.json.encode(now))?
+        write_there(l, "9-7", "job.json", "{")?
+        write_there(l, "a-7", "tips", "")?
+        std.sys.Fs.write("${l.work}/worker.lock", [])?
+        assert names(l) == ["1-7", "2-7", "3-7", "4-7", "5-7", "6-7", "9-7", "a-7"]
+        let gone = tidy(l)
+        gone.sort()
+        assert gone == ["2-7", "4-7", "5-7", "6-7", "9-7", "a-7"]
+        assert names(l) == ["1-7", "3-7"] && std.sys.Fs.exists("${l.work}/worker.lock")? && std.sys.Fs.list(l.work)?.len() == 3
+        assert has_work(l)
+        discard(l, "1-7")
+        assert !has_work(l) && [j.name.clone() for j in open_jobs(l)] == ["3-7"]
+    }
+}
+
+test "a result names nothing outside of its directory" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("worker")?
+        defer { tmp.close()? }
+        let l = bs.store.Layout.new(tmp.path())
+        need_directory(l)?
+        write_there(l, "1-7", "done", std.json.encode(some_result()))?
+        assert read_outcome(l, "1-7") == .Some(some_result())
+        let good = some_result().packed ?? fail std.sys.io(.Invalid, "")
+        let bad: Vec<bs.vcs.Packed> = [
+            bs.vcs.Packed { new: ["pack-/../../x"], ..good.clone() }, bs.vcs.Packed { old: ["../pack-a"], ..good.clone() }, bs.vcs.Packed { stay: [""], ..good.clone() },
+            bs.vcs.Packed { new: ["pack-a.keep"], ..good.clone() }, bs.vcs.Packed { index: ["multi-pack-index/../../HEAD"], ..good.clone() },
+            bs.vcs.Packed { graph: ["../packs"], ..good.clone() }, bs.vcs.Packed { graph: ["graph-\n"], ..good.clone() },
+        ]
+        for p in bad {
+            write_there(l, "1-7", "done", std.json.encode(Outcome { packed: .Some(p.clone()), ..some_result() }))?
+            assert read_outcome(l, "1-7") is .None && has_outcome(l, "1-7")
+        }
+        // A key becomes a path as well.
+        write_there(l, "2-7", "job.json", std.json.encode(Job { storage_key: "../../etc", ..some_job("") }))?
+        assert read_job(l, "2-7") is .None
+    }
+}
+
+test "whoever holds the lock does a job, and too many tries end it" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("worker")?
+        defer { tmp.close()? }
+        provide { bs.vcs.Engine.Of(bs.vcs.find_git(bs.vcs.EngineOptions {})?), bs.vcs.Git } {
+            let l = bs.store.Layout.new(tmp.path())
+            need_directory(l)?
+            write_there(l, "1-7", "job.json", std.json.encode(some_job(this_boot())))?
+            {
+                let fd = std.sys.Fs.open("${place_of(l, "1-7")}/claim", .ReadWriteCreateNoFollow)?
+                defer std.sys.Fs.close_quiet(move fd)
+                std.sys.Fs.lock(fd, .ExclusiveNonBlocking)?
+                assert is_claimed(l, "1-7") && do_job(l, "1-7") == .Taken
+            }
+            assert !is_claimed(l, "1-7")
+            write_there(l, "1-7", "begun", "x\n")?
+            assert do_job(l, "1-7") is .Wait(_)
+            write_there(l, "1-7", "begun", "x\n".repeat(MOST_TRIES))?
+            assert do_job(l, "1-7") == .Done
+            let said = read_outcome(l, "1-7") ?? fail std.sys.io(.NotFound, "done")
+            assert (said.failed ?? "").contains("was ended 4 times") && !said.again
+            // Whoever comes later finds the result.
+            assert do_job(l, "1-7") == .Done && do_job(l, "2-7") == .Left
+            // There is no repository in it, which is a failure and not the end of the process.
+            write_there(l, "3-7", "job.json", std.json.encode(some_job(this_boot())))?
+            assert do_job(l, "3-7") == .Done && (read_outcome(l, "3-7") ?? fail std.sys.io(.NotFound, "done")).failed is .Some(_)
+        }
+    }
+}

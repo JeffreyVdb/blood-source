@@ -165,6 +165,25 @@ static int make_pipe(int pair[2]) {
     return 0;
 }
 
+/* Makes the lists for execve from `args` arguments and `vars` variables, each ending with NUL. Returns an errno. */
+static int split(const uint8_t *words, size_t len, uint64_t args, uint64_t vars, char ***made) {
+    if (args == 0 || args > len || vars > len || len == 0 || words[len - 1] != 0) return EINVAL;
+    char **list = calloc(args + vars + 2, sizeof *list);
+    if (!list) return ENOMEM;
+    size_t at = 0;
+    for (uint64_t i = 0; i < args + vars && at < len; i++) {
+        /* Neither the arguments nor the environment are written to. One empty place ends the arguments. */
+        list[i < args ? i : i + 1] = (char *)(uintptr_t)(words + at);
+        at += strlen((const char *)words + at) + 1;
+        if (i + 1 == args + vars && at == len) {
+            *made = list;
+            return 0;
+        }
+    }
+    free(list);
+    return EINVAL;
+}
+
 /* Starts a program in a process group of its own. `words` holds `args` arguments, the first being
  * the path of the program, and then `vars` variables, each ending with NUL. `ends` gets our side of
  * its input, output and errors, none of which blocks, and a descriptor that can be read once it has
@@ -174,23 +193,13 @@ static int make_pipe(int pair[2]) {
  * zero. */
 int64_t bs_vcs_spawn(const uint8_t *words, size_t len, uint64_t args, uint64_t vars, int32_t keep, uint64_t memory,
                      uint64_t seconds, int32_t score, int32_t *ends, size_t count) {
-    if (count != 4 || args == 0 || args > len || vars > len || len == 0 || words[len - 1] != 0) return -EINVAL;
-    char **list = calloc(args + vars + 2, sizeof *list);
-    if (!list) return -ENOMEM;
-    size_t at = 0;
-    for (uint64_t i = 0; i < args + vars; i++) {
-        if (at >= len) {
-            free(list);
-            return -EINVAL;
-        }
-        /* Neither the arguments nor the environment are written to. One empty place ends the arguments. */
-        list[i < args ? i : i + 1] = (char *)(uintptr_t)(words + at);
-        at += strlen((const char *)words + at) + 1;
-    }
+    if (count != 4) return -EINVAL;
+    char **list = NULL;
+    int failed = split(words, len, args, vars, &list);
+    if (failed) return -failed;
     int in[2] = {-1, -1}, out[2] = {-1, -1}, err[2] = {-1, -1};
     pid_t pid = -1;
-    int failed = at == len ? 0 : EINVAL;
-    if (!failed) failed = make_pipe(in);
+    failed = make_pipe(in);
     if (!failed) failed = make_pipe(out);
     if (!failed) failed = make_pipe(err);
     if (!failed && (fcntl(in[1], F_SETFL, O_NONBLOCK) != 0 || fcntl(out[0], F_SETFL, O_NONBLOCK) != 0
@@ -220,6 +229,30 @@ int64_t bs_vcs_spawn(const uint8_t *words, size_t len, uint64_t args, uint64_t v
     /* Closed in other children, as pidfd_open says. */
     ends[3] = (int32_t)syscall(SYS_pidfd_open, pid, 0);
     return pid;
+}
+
+/* Starts a program that works beside the server: another process of ours, which writes to the same errors and output,
+ * reads nothing, and lives on when the server is killed. `words` are as above. Returns its id, or an errno below
+ * zero. */
+int64_t bs_vcs_spawn_beside(const uint8_t *words, size_t len, uint64_t args, uint64_t vars) {
+    char **list = NULL;
+    int failed = split(words, len, args, vars, &list);
+    if (failed) return -failed;
+    pid_t pid = -1;
+    int nothing = open("/dev/null", O_RDONLY | O_CLOEXEC);
+    int in = nothing < 0 ? -1 : fcntl(nothing, F_DUPFD_CLOEXEC, 3);
+    if (in < 0) failed = errno;
+    keep_descriptors_here();
+    if (!failed) {
+        struct plan plan = {.argv = list, .envp = list + args + 1, .in = in, .out = 1, .err = 2, .keep = -1};
+        /* A server that is under pressure can do without it. */
+        set_score(&plan, 200);
+        failed = start(&pid, &plan);
+    }
+    if (in >= 0) close(in);
+    if (nothing >= 0) close(nothing);
+    free(list);
+    return failed ? -failed : pid;
 }
 
 /* The numbers of linux/ioprio.h, which not every system has. */
@@ -252,6 +285,11 @@ int32_t bs_vcs_has_ended(int32_t pid) {
         done = waitid(P_PID, (id_t)pid, &info, WEXITED | WNOHANG | WNOWAIT);
     } while (done != 0 && errno == EINTR);
     return done != 0 || info.si_pid == pid;
+}
+
+/* Asks a child to end. */
+void bs_vcs_ask_to_end(int32_t pid) {
+    if (pid > 1) kill(pid, SIGTERM);
 }
 
 /* Kills what is left of the child's process group and takes its status: the exit code, or 256 and
@@ -305,4 +343,15 @@ uint64_t bs_vcs_memory(void) {
     }
     fclose(f);
     return all;
+}
+
+/* Gives a file a second name. `names` holds both paths, each ending with NUL. A link is not followed. Returns 0,
+ * EXDEV where the file system cannot do it, or another errno. */
+int32_t bs_vcs_link(const uint8_t *names, size_t len) {
+    const char *from = (const char *)names;
+    size_t first = len ? strnlen(from, len) + 1 : 0;
+    if (first == 0 || first >= len || names[len - 1] != 0) return EINVAL;
+    if (linkat(AT_FDCWD, from, AT_FDCWD, from + first, 0) == 0) return 0;
+    /* Some file systems have no second names, and some do not say so clearly. */
+    return errno == EPERM || errno == EMLINK || errno == EOPNOTSUPP || errno == ENOSYS ? EXDEV : errno;
 }

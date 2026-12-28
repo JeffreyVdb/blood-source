@@ -1,0 +1,182 @@
+/// The process that does the jobs: `blood-source worker`.
+///
+/// It never opens the database and never writes into a repository. Exactly one works for a data directory: it holds a
+/// lock on `work/worker.lock`, and what it writes there says who it is and what it does.
+namespace bs.worker
+
+/// Who the worker is, and what it does. The file says so, the lock on it whether it is still true.
+@derive(Eq, Show, std.Json)
+pub struct Present {
+    pub pid: u64,
+    pub version: str,
+    /// A server has started it. Otherwise it is a service of its own.
+    pub is_child: bool,
+    pub since: i64,
+    pub task: Option<Doing>,
+}
+
+@derive(Eq, Show, std.Json)
+pub struct Doing {
+    pub kind: str,
+    pub repository: i64,
+    pub since: i64,
+}
+
+/// More than this is in no such file.
+priv const MOST_PRESENT: u64 = 4096
+
+/// The worker of a data directory, if there is one.
+pub fn present(l: bs.store.Layout) -> Option<Present> needs { std.sys.Fs } {
+    let path = place_of(l, bs.store.WORKER_LOCK)
+    if !is_locked(path) { return .None }
+    let nameless = Present { pid: 0, version: "", is_child: false, since: 0, task: .None }
+    let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow) ?? return .Some(nameless)
+    defer std.sys.Fs.close_quiet(move fd)
+    let bytes = std.bytes.Bytes.new()
+    if (try std.sys.Fs.read_at(fd, 0, MOST_PRESENT, mut bytes)).is_err() { return .Some(nameless) }
+    // It can be writing just now.
+    let read: Option<Present> = try std.json.decode<Present>(std.text.from_utf8_lossy(bytes.view_of()).trim())
+    .Some(read ?? nameless)
+}
+
+/// Whether a job is being done, by the worker or by somebody else.
+pub fn is_busy(l: bs.store.Layout) -> bool needs { std.sys.Fs } { names(l).any({ n => is_claimed(l, n) }) }
+
+/// The right to be the worker of a data directory.
+pub linear struct Post {
+    priv fd: std.os.Fd,
+    priv leash: bs.vcs.Leash,
+}
+
+/// Why it cannot be had.
+@derive(Eq, Show)
+pub enum PostError {
+    /// There is another worker.
+    Taken,
+    /// The server has not made the directory yet.
+    NoDirectory { path: str },
+    /// What an earlier worker started does not end.
+    Leash { reason: bs.vcs.LeashError },
+    System { reason: std.sys.IoError },
+}
+
+priv const POST_TRIES: u64 = 5
+priv const POST_PAUSE_MS: i64 = 40
+
+/// Takes the lock, and ends whatever Git an earlier worker left.
+pub fn take_post(l: bs.store.Layout) -> Post needs { std.sys.Fs, std.sys.Clock, std.os.Libc, bs.vcs.Sys } fails { PostError } {
+    if !(std.sys.Fs.exists(l.work) ?? false) { fail PostError.NoDirectory { path: l.work.clone() } }
+    let path = place_of(l, bs.store.WORKER_LOCK)
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .ReadWriteCreateNoFollow, 384) catch { e => fail PostError.System { reason: e } }
+    errdefer std.sys.Fs.close_quiet(move fd)
+    for n in 1..=POST_TRIES {
+        match try std.sys.Fs.lock(fd, .ExclusiveNonBlocking) {
+            .Ok(_) => break,
+            .Err(e) => {
+                if !(e.kind is .WouldBlock) { fail PostError.System { reason: e } }
+                // Somebody may only have looked.
+                if n == POST_TRIES { fail PostError.Taken }
+            },
+        }
+        std.time.sleep(std.time.millis(POST_PAUSE_MS))
+    }
+    let leash = bs.vcs.take_leash(place_of(l, bs.store.WORKER_LEASH)) catch { e => fail PostError.Leash { reason: e } }
+    Post { fd, leash }
+}
+
+/// For [[bs.vcs.Found.leash]].
+pub fn Post.leash_end(p: Post) -> i32 { p.leash.end() }
+
+/// Gives it back. Only after every Git has ended.
+pub fn Post.leave(move p: Post) needs { std.sys.Fs, std.os.Libc } {
+    let Post { fd, leash } = move p
+    leash.release()
+    std.sys.Fs.close_quiet(move fd)
+}
+
+/// Only for the one who has the lock. It is another open file, so closing it leaves that alone.
+priv fn write_present(l: bs.store.Layout, p: Present) needs { std.sys.Fs } {
+    let fd = std.sys.Fs.open(place_of(l, bs.store.WORKER_LOCK), .ReadWriteNoFollow) ?? return
+    defer std.sys.Fs.close_quiet(move fd)
+    let text = std.json.encode(p)
+    // One write, and blanks over what was longer, so that whoever reads sees one or the other.
+    let had = std.sys.Fs.size(fd) ?? 0
+    while text.len() < std.num.min(had, MOST_PRESENT) { text.push(" ") }
+    // Nobody relies on it.
+    let _ = (try std.sys.Fs.write_at(fd, 0, std.bytes.of_str(text))).is_ok()
+}
+
+/// What [[work_until_told]] needs.
+pub bundle Shop = { Hands, bs.link.Caller, std.sys.Process, std.Log }
+
+/// The longest pause while no server is there, and how long one that a server started goes on without any.
+priv const MOST_AWAY_MS: u64 = 15_000
+priv const CHILD_AWAY_MS: u64 = 120_000
+/// Before looking again at jobs that cannot be done now.
+priv const MOMENT_MS: i64 = 2000
+
+/// For the one who has the [[Post]]: does jobs until the server says that this worker is to end, or until [[bs.vcs.Engine.halt]].
+pub fn work_until_told(l: bs.store.Layout, socket: str, is_child: bool) needs { Shop } {
+    let me = Present { pid: std.sys.Process.pid().to_u64(), version: bs.build_info.VERSION, is_child, since: wall_ms(), task: .None }
+    write_present(l, me)
+    let last_seen = std.sys.Clock.now()
+    let pause_ms: u64 = 500
+    while !bs.vcs.Engine.is_halted() {
+        let (worked, wait_ms) = do_all(l, me)
+        if bs.vcs.Engine.is_halted() { return }
+        // The server hears of a result by the next call.
+        if !worked && wait_ms > 0 { rest_for(wait_ms) }
+        match try bs.link.ask_worker(socket, bs.link.WorkerCall { version: bs.build_info.VERSION, is_child }) {
+            .Ok(said) => {
+                if said.leave { return }
+                last_seen = std.sys.Clock.now()
+                pause_ms = 500
+            },
+            .Err(e) => {
+                // It has stopped, or is starting. What there is to do is in the directory all the same.
+                if is_child && std.sys.Clock.now() > last_seen + CHILD_AWAY_MS * 1_000_000 { return }
+                if !(e is .NotRunning { .. } | .CutOff) { std.Log.log(.Warn, "worker", "the server did not answer", [.Str("reason", e.message())]) }
+                rest_for(pause_ms.to_i64())
+                pause_ms = std.num.min<u64>(pause_ms * 2, MOST_AWAY_MS)
+            },
+        }
+    }
+}
+
+priv fn wall_ms() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000 }
+
+priv fn rest_for(ms: i64) needs { bs.vcs.Engine, std.sys.Clock } {
+    let left = ms
+    while left > 0 && !bs.vcs.Engine.is_halted() {
+        std.time.sleep(std.time.millis(std.num.min<i64>(left, 200)))
+        left -= 200
+    }
+}
+
+/// Does what can be done. Answers whether anything was, and how long to wait if there is something that cannot be done now.
+priv fn do_all(l: bs.store.Layout, me: Present) -> (bool, i64) needs { Shop } {
+    let worked = false
+    let wait_ms: i64 = 0
+    for name in names(l) {
+        if bs.vcs.Engine.is_halted() { break }
+        if has_outcome(l, name) { continue }
+        let .Some(job) = read_job(l, name) else { wait_ms = MOMENT_MS; continue }
+        write_present(l, Present { task: .Some(Doing { kind: job.kind.clone(), repository: job.repository, since: wall_ms() }), ..me.clone() })
+        let begin = std.sys.Clock.now()
+        let turn = do_job(l, name)
+        write_present(l, me)
+        match turn {
+            .Done => {
+                worked = true
+                let failed = if read_outcome(l, name) is .Some(o) { o.failed.clone() } else { Option<str>.None }
+                let fields: Vec<std.log.Field> = [.Str("kind", job.kind), .Int("repository", job.repository), .Uint("ms", (std.sys.Clock.now() - begin) / 1_000_000)]
+                if failed is .Some(reason) { fields.push(.Str("reason", bs.system.without_hazards(reason))) }
+                std.Log.log(if failed is .Some(_) { .Warn } else { .Info }, "worker", if failed is .Some(_) { "a job failed" } else { "did a job" }, fields)
+            },
+            .Wait(ms) => { wait_ms = std.num.max(wait_ms, std.num.min(ms, MOMENT_MS)) },
+            .Taken | .Left => { wait_ms = MOMENT_MS },
+            .Stopping => break,
+        }
+    }
+    (worked, wait_ms)
+}

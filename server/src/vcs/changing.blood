@@ -51,6 +51,7 @@ priv fn update_refs(repo: Repository, changes: Vec<RefChange>, message: str) nee
     // One line, as the log needs it. Git refuses an empty one.
     let line = bs.system.without_hazards(message).trim().clone()
     if line.is_empty() { line = "changed" }
+    if Engine.has_lost(repo.dir) { require_whole(repo, changes)? }
     let cmd = Command { args: ["update-ref", "--no-deref", "-m", line, "--stdin", "-z"] }
     let done = attempt(repo, cmd, input.view_of(), MOST_OUTPUT)?
     if done.code != 0 {
@@ -101,3 +102,37 @@ priv fn named_in(changes: Vec<RefChange>, said: str) -> RefName {
     }
     best
 }
+
+/// Objects that nothing led to were deleted from the repository at `dir`.
+priv struct Loss { priv dir: str, priv at: u64 }
+
+/// Longer than anything takes between writing objects and making a ref for them.
+priv const LOSS_MS: u64 = 3_600_000
+
+priv fn new_losses() -> std.sync.Shared<std.sync.Mutex<Vec<Loss>>> { std.sync.Shared.new_mutex<Vec<Loss>>([]) }
+priv fn release_losses(move l: std.sync.Shared<std.sync.Mutex<Vec<Loss>>>) { std.sync.Shared.release_mutex(move l) }
+
+priv fn add_loss(mut all: Vec<Loss>, dir: str) {
+    let now = now_ns()
+    all.retain({ l => l.dir != dir && now - l.at < ns_of(LOSS_MS) })
+    all.push(Loss { dir: dir.clone(), at: now })
+}
+
+priv fn is_recent(all: [Loss], dir: str) -> bool {
+    for l in all { if l.dir == dir { return now_ns() - l.at < ns_of(LOSS_MS) } }
+    false
+}
+
+/// Whether everything is there that the new targets lead to. Git does not write an object that the repository has
+/// already. If it was an old one that nothing led to, a full repack can have deleted it between that and now, and
+/// the ref would lead to something that is gone. Pushes need none of this, because `git receive-pack` looks itself.
+priv fn require_whole(repo: Repository, changes: Vec<RefChange>) needs { Machine } fails { Error, RefProblem } {
+    for c in changes {
+        let .Some(id) = c.after else { continue }
+        let input = std.bytes.of_str("${id.hex()}\n--not\n--all\n")
+        let cmd = Command { args: ["rev-list", "--objects", "--quiet", "--stdin"], limit_ms: WHOLE_MS, slot: .Long }
+        if attempt(repo, cmd, input, MOST_OUTPUT)?.code != 0 { fail RefProblem.BadTarget { name: c.name.clone() } }
+    }
+}
+
+priv const WHOLE_MS: u64 = 600_000

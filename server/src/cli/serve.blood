@@ -30,7 +30,7 @@ priv fn serve(globals: Globals, a: ServeArguments) -> Exit needs { Machine } fai
     }
     let logging = loaded.config.log
     provide { bs.system.LogOutput(logging.level, bs.system.log_shape(logging.format)) } {
-        run_server(loaded.config)?
+        run_server(loaded.config, worker_of(loaded, a))?
     }
 }
 
@@ -38,7 +38,7 @@ priv fn serve(globals: Globals, a: ServeArguments) -> Exit needs { Machine } fai
 ///
 /// OpenSSL, the port, the threads and Git come before the store, so that a server that cannot run does
 /// not update the database. Clients that connect in between wait in the system's queue until the store is ready.
-priv fn run_server(config: bs.config.Config) -> Exit needs { Machine } fails { Problem } {
+priv fn run_server(config: bs.config.Config, starter: bs.worker.Starter) -> Exit needs { Machine } fails { Problem } {
     std.Log.log(.Info, "serve", "starting", [
         .Str("version", bs.build_info.VERSION),
         .Str("commit", bs.build_info.COMMIT),
@@ -122,9 +122,9 @@ priv fn run_server(config: bs.config.Config) -> Exit needs { Machine } fails { P
         bs.vcs.Engine.Of(git), bs.vcs.Git, bs.repositories.Locks.Live, bs.pushes.Underway.Live, bs.maintenance.Orders.Live,
         bs.store.BellOf(store.handle()), bs.maintenance.Orders.Ringing, bs.browse.Cache.Live(config.cache.memory_mb * 1_048_576),
         bs.browse.Answers.On(layout, bs.browse.AnswerLimits {}), bs.web.Large.Live, bs.setup.Door.Live,
-        bs.secrets.Vault.In(layout), bs.hooks.Wire.Real(config.allowed_hosts),
+        bs.secrets.Vault.In(layout), bs.hooks.Wire.Real(config.allowed_hosts), bs.worker.Crew.Live,
     } {
-        try serve_all(move listener, move doors, store.handle(), address, stopper, limits, config)
+        try serve_all(move listener, move doors, store.handle(), address, stopper, limits, config, starter)
     }
     stopper.release()
     leash.release()
@@ -133,6 +133,18 @@ priv fn run_server(config: bs.config.Config) -> Exit needs { Machine } fails { P
     if served is .Err(e) { fail e }
     std.Log.log(.Info, "serve", "stopped")
     .Fine
+}
+
+/// How this server starts a worker, which begins in another directory. The environment is the same, and what the
+/// command line said about the web server does not matter to one.
+priv fn worker_of(loaded: bs.config.Loaded, a: ServeArguments) -> bs.worker.Starter needs { std.sys.Fs } {
+    let args: Vec<str> = []
+    if loaded.file is .Some(path) { args.push("--config"); args.push(std.sys.Fs.resolve(path) ?? path.clone()) }
+    args.push("--data")
+    args.push(std.sys.Fs.resolve(loaded.config.data) ?? loaded.config.data.clone())
+    for word in ["worker", "--child"] { args.push(word.clone()) }
+    for f in log_flags(a.log_level, a.log_format) { args.push(f.option.clone()); args.push(f.value.clone()) }
+    bs.worker.Starter { args }
 }
 
 /// The most files that the server uses, and the most connections.
@@ -253,7 +265,8 @@ priv fn serve_all(
     stopper: httpd.Stopper,
     limits: httpd.Config,
     config: bs.config.Config,
-) needs { Machine, bs.secrets.Secrets, bs.oidc.Provider, bs.web.Shared, bs.vcs.Engine, bs.maintenance.Orders, bs.store.Bell, bs.secrets.Vault, bs.hooks.Wire } fails { Problem } {
+    starter: bs.worker.Starter,
+) needs { Machine, bs.worker.Crew, bs.secrets.Secrets, bs.oidc.Provider, bs.web.Shared, bs.vcs.Engine, bs.maintenance.Orders, bs.store.Bell, bs.secrets.Vault, bs.hooks.Wire } fails { Problem } {
     // The clock can move back between repairing the schedules and the first turn of their thread.
     let started = (std.sys.Clock.now(), bs.db.now())
     let repaired = try {
@@ -289,13 +302,14 @@ priv fn serve_all(
     let comparing_ends = stop.token()
     let served = scope {
         let link = fork {
-            provide { bs.ssh.Keys.Real(db), bs.ssh.Sessions.Real(db, setup_ssh), bs.ssh.Hooks.Real(db, config.data), bs.admin.ToServer(db, config.public_url) } {
+            provide { bs.ssh.Keys.Real(db), bs.ssh.Sessions.Real(db, setup_ssh), bs.ssh.Hooks.Real(db, config.data), bs.admin.ToServer(db, config.public_url),
+                bs.worker.Desk(bs.store.Layout.new(config.data)) } {
                 bs.link.serve(entry)
             }
         }
         // Besides the pushes that were open, anything can differ after a backup was restored.
         let comparing = fork { compare_all(db, config.data, comparing_ends) }
-        let house = fork { maintain_until_halted(db, bs.store.Layout.new(config.data)) }
+        let house = fork { maintain_until_halted(db, bs.store.Layout.new(config.data), starter) }
         let hooks = fork { follow_until_halted(db, bs.store.Layout.new(config.data), setup) }
         let counter = fork { count_until_halted(db, bs.store.Layout.new(config.data)) }
         // Reads which commits speak of which issues.
@@ -382,10 +396,10 @@ priv fn log_repaired(what: str, done: bs.pushes.Repaired) needs { std.Log } {
 }
 
 /// The thread that maintains repositories.
-priv fn maintain_until_halted(db: bs.store.Handle, l: bs.store.Layout) needs {
-    csqlite.Sys, std.sys.Clock, std.Log, bs.ops.Disk, bs.web.Shared, bs.vcs.Engine, bs.maintenance.Orders, bs.store.Bell,
+priv fn maintain_until_halted(db: bs.store.Handle, l: bs.store.Layout, starter: bs.worker.Starter) needs {
+    bs.vcs.Sys, std.sys.Process, bs.worker.Crew, csqlite.Sys, std.sys.Clock, std.Log, bs.ops.Disk, bs.web.Shared, bs.vcs.Engine, bs.maintenance.Orders, bs.store.Bell,
 } {
-    provide { bs.store.Database(db), bs.repositories.Git.Real, bs.repositories.Storage.On(l) } { bs.maintenance.keep_house(l) }
+    provide { bs.store.Database(db), bs.repositories.Git.Real, bs.repositories.Storage.On(l), bs.worker.Builder.ByWorker(starter) } { bs.maintenance.keep_house(l) }
 }
 
 /// What the work of tasks needs, in one place for [[begin_tasks]] and the threads.
@@ -553,8 +567,14 @@ priv fn serve_flags(a: ServeArguments) -> Vec<bs.config.Flag> {
     add_flag(mut out, "public_url", "--public-url", a.public_url)
     add_flag(mut out, "http.workers", "--workers", a.workers)
     add_flag(mut out, "http.drain_seconds", "--drain-seconds", a.drain_seconds)
-    add_flag(mut out, "log.level", "--log-level", a.log_level)
-    add_flag(mut out, "log.format", "--log-format", a.log_format)
+    for f in log_flags(a.log_level, a.log_format) { out.push(f.clone()) }
+    out
+}
+
+priv fn log_flags(level: Option<str>, format: Option<str>) -> Vec<bs.config.Flag> {
+    let out: Vec<bs.config.Flag> = []
+    add_flag(mut out, "log.level", "--log-level", level)
+    add_flag(mut out, "log.format", "--log-format", format)
     out
 }
 

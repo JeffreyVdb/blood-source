@@ -32,17 +32,16 @@ priv fn pack_limits() -> Vec<str> needs { Machine } {
     ["pack.threads=${std.num.clamp<u64>(cores() / 2, 1, MOST_PACK_THREADS)}", "pack.windowMemory=128m"]
 }
 
-/// What new packs replaced. The old ones are still there, and everything can still be read, until
-/// [[VersionControl.drop_replaced]] deletes them.
+/// What new packs replace. The old ones are still there, and everything can still be read.
 ///
 /// `git repack -d` names the new files and deletes the old ones without a sync of the directory in
 /// between. So the server calls the two commands that `git repack` consists of, syncs, and deletes
 /// by itself: a power cut leaves the old packs, the new ones, or both.
 @derive(Eq, Show)
-pub struct Replaced {
+priv struct Replaced {
     /// Names without their endings, such as `pack-0123...`.
-    pub old: Vec<str>,
-    pub new: Vec<str>,
+    priv old: Vec<str>,
+    priv new: Vec<str>,
     /// What the refs led to before this began. The new packs have all of it.
     priv tips: Vec<str>,
 }
@@ -98,12 +97,11 @@ priv fn small_packs(sizes: Vec<u64>) -> u64 {
 }
 
 /// Puts everything into one pack, and what no ref leads to into another. Of that, objects from
-/// before `keep_since` (seconds since 1970) are left out. The logs of the refs would hold them, so
-/// what is older goes from there too.
+/// before `keep_since` (seconds since 1970) are left out. The logs of the refs hold them, so what is older
+/// has to be gone from there: see [[link_apart]].
 priv fn pack_all(repo: Repository, keep_since: i64) -> Replaced needs { Machine } fails { Error } {
     let since = "@${std.num.max<i64>(keep_since, 0)}"
     clear_unfinished(repo)?
-    brief(repo, ["reflog", "expire", "--expire=$since", "--expire-unreachable=$since", "--all"])?
     let tips = tips_of(repo)?
     let before = packs_in(repo)?
     let out = Replaced { old: [], new: make_packs(repo, ["--all", "--reflog", "--indexed-objects", "--keep-true-parents", "--honor-pack-keep"], "")?, tips }
@@ -158,38 +156,6 @@ priv fn index_packs(repo: Repository, r: Replaced) needs { Machine } fails { Err
     sync_objects(repo)?
 }
 
-/// Whether everything that the refs lead to is there without the replaced packs. What they led to
-/// before is known to be in the new ones, so only what came since is looked at.
-priv fn is_whole_without_old(repo: Repository, r: Replaced) -> bool needs { Machine } fails { Error } {
-    let now = tips_of(repo)?
-    let fresh = [t.clone() for t in now if !r.tips.contains(t)]
-    if fresh.is_empty() { return true }
-    // A directory of objects as it will be: links to all that stays.
-    let place = "${repo.dir}/objects/tmp_objdir-check"
-    try {
-        std.sys.Fs.remove_tree(place)?
-        std.sys.Fs.make_dir_all("$place/pack")?
-        for e in std.sys.Fs.list("${repo.dir}/objects")? {
-            if is_loose_directory(e) { std.sys.Fs.symlink("${repo.dir}/objects/${e.name}", "$place/${e.name}")? }
-        }
-        for e in std.sys.Fs.list("${repo.dir}/objects/pack")? {
-            if e.name.starts_with("pack-") && !r.old.any({ old => e.name.starts_with("$old.") }) {
-                std.sys.Fs.symlink("${repo.dir}/objects/pack/${e.name}", "$place/pack/${e.name}")?
-            }
-        }
-    } catch {
-        e => fail system("look at a repository without its old packs", e),
-    }
-    let input = "${std.text.join(fresh, "\n")}\n--not\n"
-    for t in r.tips { input.push("$t\n") }
-    let cmd = Command {
-        args: ["rev-list", "--objects", "--quiet", "--stdin"], vars: ["GIT_OBJECT_DIRECTORY=$place"], slot: .Long, limit_ms: LONG_MS, stoppable: true,
-    }
-    let done = try attempt(repo, cmd, std.bytes.of_str(input), MOST_OUTPUT)
-    let _ = (try std.sys.Fs.remove_tree(place)).is_ok()
-    done?.code == 0
-}
-
 /// Deletes packs, the index of each first: without it, nobody looks for the rest.
 priv fn delete_packs(repo: Repository, names: Vec<str>) needs { Machine } fails { Error } {
     for name in names {
@@ -226,9 +192,10 @@ priv fn packs_in(repo: Repository) -> Vec<Pack> needs { std.sys.Fs } fails { Err
     }
 }
 
-/// How many objects the pack with this index has: the last of 256 numbers behind a header of 8 bytes.
+/// How many objects the pack with this index has: the last of 256 numbers behind a header of 8 bytes. In a job on
+/// another disk it is a symbolic link.
 priv fn objects_in(index: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
-    let fd = std.sys.Fs.open(index, .ReadNonBlockNoFollow)?
+    let fd = std.sys.Fs.open(index, .Read)?
     defer std.sys.Fs.close_quiet(move fd)
     let bytes = std.bytes.Bytes.new()
     let n = std.sys.Fs.read_at(fd, 8 + 255 * 4, 4, mut bytes)?

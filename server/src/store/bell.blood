@@ -14,6 +14,9 @@ pub const NEW_EVENTS: u32 = 2
 pub const NEW_COUNTS: u32 = 4
 /// An order for maintenance was given or is finished. It is not in the database.
 pub const NEW_ORDERS: u32 = 8
+/// There is a job for a worker, and a worker may have done one: see `bs.worker`. Neither is in the database.
+pub const NEW_JOBS: u32 = 16
+pub const NEW_RESULTS: u32 = 32
 /// The server stops. Everybody hears this one.
 pub const STOPPING: u32 = 32768
 

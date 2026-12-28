@@ -19,12 +19,14 @@ pub fn keep_house(l: bs.store.Layout) needs { House, bs.store.Bell } {
     let ready: std.Map<i64, i64> = std.Map.new()
     let look_at: u64 = 0
     let first = true
+    clear_jobs(l)
     while !bs.vcs.Engine.is_halted() {
         let seen = bs.store.Bell.heard(bs.store.NEW_ORDERS)
         if Orders.next() is .Some(order) {
             fill(l, order)
             continue
         }
+        bs.worker.Builder.look_after()
         let now = std.sys.Clock.now()
         if now >= look_at {
             let more = look(l, mut resting, mut ready, first)
@@ -33,6 +35,16 @@ pub fn keep_house(l: bs.store.Layout) needs { House, bs.store.Bell } {
             continue
         }
         bs.store.Bell.wait(bs.store.NEW_ORDERS, seen, ((look_at - now) / 1_000_000).to_i64())
+    }
+}
+
+/// Deletes jobs that nobody can use any more. The others go on where they are.
+priv fn clear_jobs(l: bs.store.Layout) needs { House } {
+    for name in bs.worker.tidy(l) { std.Log.log(.Info, "maintenance", "gave up work that this server cannot use", [.Str("job", name)]) }
+    let .Ok(all) = try candidates(.None) else { return }
+    for j in bs.worker.open_jobs(l) {
+        // Deleted, or the database is another one.
+        if !all.any({ c => c.id == j.job.repository && c.storage_key == j.job.storage_key }) { bs.worker.discard(l, j.name) }
     }
 }
 
@@ -51,7 +63,10 @@ priv fn look(l: bs.store.Layout, mut resting: std.Map<i64, u64>, mut ready: std.
             if std.sys.Clock.now() < until { continue }
             let _ = resting.remove(c.id)
         }
-        let .Some(kind) = kind_now(l, c, first) else {
+        // One that an earlier server began, or that could not be brought in yet.
+        let begun = job_of(l, c)
+        let kind = if begun is .Some(j) { Option<Kind>.Some(kind_of(j)) } else { kind_now(l, c, first) }
+        let .Some(kind) = kind else {
             prepare_after_push(l, c, mut ready)
             continue
         }

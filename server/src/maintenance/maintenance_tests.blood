@@ -123,7 +123,7 @@ test "what a push replaced can be brought back for 30 days, and then goes" {
         provide { Ahead(days) } {
             provide {
                 bs.vcs.Engine.Of(bs.vcs.find_git(bs.vcs.EngineOptions {})?), bs.vcs.Git, bs.repositories.Locks.Live, bs.pushes.Underway.Live, bs.browse.Cache.Live(0),
-                bs.browse.Answers.On(l, bs.browse.AnswerLimits { slow_ms: 0 }),
+                bs.browse.Answers.On(l, bs.browse.AnswerLimits { slow_ms: 0 }), bs.worker.Builder.Here,
                 NoSecrets, bs.repositories.Git.Real, bs.repositories.Storage.On(l), bs.repositories.Repositories.Live,
             } {
                 let _ = sql.migrate(bs.store.migrations())?
@@ -131,6 +131,7 @@ test "what a push replaced can be brought back for 30 days, and then goes" {
                 let c = candidates(.None)?[0].clone()
                 assert named(.Some("ann/A"))? == [1] && named(.None)? == [1] && named(.Some("ann/b"))?.is_empty() && named(.Some("ann"))?.is_empty()
                 let first = must_have(maintain(l, c, .Quick))?
+                assert first.reason == ""
                 assert first.result == .Done && first.packs_after == 1 && first.repository == "Ann/A"
                 // The first page is ready before anybody asks for it.
                 assert bs.browse.Answers.names(c.storage_key).len() == 1
@@ -168,14 +169,18 @@ test "what a push replaced can be brought back for 30 days, and then goes" {
                 // What is kept beside repositories goes with them. That of the one that is there stays.
                 assert [e.name.clone() for e in std.sys.Fs.list(l.answers())?] == [c.storage_key.clone()].to_vec()
                 // A push is under way, and then it makes a ref for what was about to go.
-                drop_kept(repo, bs.db.now() - KEEP_DAYS * DAY)?
-                let replaced = bs.vcs.VersionControl.repack_all(repo, (bs.db.now() - KEEP_DAYS * DAY) / 1000)?
+                let job = prepare(l, repo, c, .Full)?
+                assert bs.worker.open_jobs(l) == [job.clone()].to_vec() && bs.worker.has_work(l)
+                assert bs.worker.Builder.finish(l, job.name) == .Done && !bs.worker.has_work(l)
+                let (place, made) = (bs.worker.place_of(l, job.name), must_have(must_have(bs.worker.read_outcome(l, job.name))?.packed)?)
+                bs.vcs.VersionControl.bring_packs(repo, place, made)?
                 bs.pushes.Underway.add(bs.pushes.Running { push: 5, repository: 1, who: .Stranger, secret: "" })
-                assert !try_drop(l, repo, 1, replaced)? && has(repo, never)
+                assert !try_finish(l, repo, 1, place, made, true)? && has(repo, never)
                 let _ = bs.pushes.Underway.remove(5)
                 point(repo, "refs/heads/found", .Some(never))?
-                let kept: Option<bool> = try try_drop(l, repo, 1, replaced)
-                assert kept is .None && has(repo, never) && has(repo, gone)
+                // Maintenance finds that job, and gives it up.
+                let kept = must_have(maintain(l, c, .Full))?
+                assert kept.result == .Postponed && has(repo, never) && has(repo, gone) && bs.worker.names(l).is_empty()
                 // The next time sees that ref.
                 assert must_have(maintain(l, c, .Full))?.result == .Done
                 assert has(repo, never) && !has(repo, gone) && !has_old(repo.dir)
@@ -196,7 +201,8 @@ test "kept pages follow a push, without a whole maintenance" {
         let l = bs.store.Layout.new(tmp.path())
         provide {
             bs.vcs.Engine.Of(bs.vcs.find_git(bs.vcs.EngineOptions {})?), bs.vcs.Git, bs.repositories.Locks.Live, bs.pushes.Underway.Live, bs.browse.Cache.Live(0),
-            bs.browse.Answers.On(l, bs.browse.AnswerLimits { slow_ms: 0 }), NoSecrets, bs.repositories.Git.Real, bs.repositories.Storage.On(l), bs.repositories.Repositories.Live, Orders.Live,
+            bs.browse.Answers.On(l, bs.browse.AnswerLimits { slow_ms: 0 }), bs.worker.Builder.Here, NoSecrets,
+            bs.repositories.Git.Real, bs.repositories.Storage.On(l), bs.repositories.Repositories.Live, Orders.Live,
         } {
             let _ = sql.migrate(bs.store.migrations())?
             let repo = set_up(l)?
@@ -241,7 +247,8 @@ test "a failure is written down once more each time, and forgotten when it works
         defer { tmp.close()? }
         let l = bs.store.Layout.new(tmp.path())
         provide {
-            bs.vcs.Engine.Of(bs.vcs.find_git(bs.vcs.EngineOptions {})?), bs.vcs.Git, bs.repositories.Locks.Live, bs.pushes.Underway.Live, bs.browse.Cache.Live(0), bs.browse.Answers.Nowhere,
+            bs.vcs.Engine.Of(bs.vcs.find_git(bs.vcs.EngineOptions {})?), bs.vcs.Git, bs.repositories.Locks.Live, bs.pushes.Underway.Live, bs.browse.Cache.Live(0),
+            bs.browse.Answers.Nowhere, bs.worker.Builder.Here,
             NoSecrets, bs.repositories.Git.Real, bs.repositories.Storage.On(l),
         } {
             let _ = sql.migrate(bs.store.migrations())?
@@ -261,7 +268,8 @@ test "a failure is written down once more each time, and forgotten when it works
             assert maintain(l, c, .Full) is .None && candidates(.None)?[0].failures == 0
             // It was purged meanwhile.
             let _ = sql"DELETE FROM repositories".exec()?
-            assert write_down(c, Report { repository: "", kind: .Quick, result: .Done, bytes_before: 0, bytes_after: 1, packs_before: 0, packs_after: 0, milliseconds: 0, reason: "" })? == false
+            let report = Report { repository: "", kind: .Quick, result: .Done, bytes_before: 0, bytes_after: 1, packs_before: 0, packs_after: 0, milliseconds: 0, reason: "" }
+            assert write_down(c, report, .None)? == false
         }
     }
 }

@@ -24,6 +24,19 @@ priv fn commit_on(repo: Repository, parent: Option<ObjectId>, minute: i64, messa
     VersionControl.commit(repo, NewCommit { parent, edits: move edits, author: who.clone(), committer: who, message: message.clone() })?.commit
 }
 
+/// Packs a repository beside it, and brings that in, as the maintenance does. `since` only counts if it is `full`.
+priv fn repack(repo: Repository, full: bool, since: i64) -> Packed needs { VersionControl, std.sys.Fs } fails { Error, std.sys.IoError } {
+    let place = "${repo.dir}.work"
+    std.sys.Fs.remove_tree(place)?
+    std.sys.Fs.make_dir_all(place)?
+    let made = VersionControl.pack_apart(place, VersionControl.set_apart(repo, place, full, since)?)?
+    if VersionControl.can_bring_in(repo, place, made)? != .Fits { fail invalid("It does not fit.") }
+    VersionControl.bring_packs(repo, place, made)?
+    VersionControl.finish_packs(repo, place, made, full)?
+    std.sys.Fs.remove_tree(place)?
+    made
+}
+
 /// A commit with these parents and the directory of the first.
 priv fn merge_of(repo: Repository, parents: Vec<ObjectId>, minute: i64) -> ObjectId needs { Machine } fails { Error } {
     let tree = read_commits(repo, [parents[0]])?[0].tree

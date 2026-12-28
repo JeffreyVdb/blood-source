@@ -1,0 +1,388 @@
+/// Packing a repository in a directory of its own, and bringing the packs in when they are ready.
+///
+/// Whoever packs never writes to the repository, so it can be another process, and it can be killed at any
+/// moment. `place` is a directory that has room for the new packs:
+///
+/// - `git`: a repository with every pack and object of the real one as links, and refs to all that has to stay,
+/// - `tips`: what the refs of the real one led to when that was made.
+///
+/// Nothing that comes into the real repository meanwhile is among this, and nothing of it is lost: only packs
+/// that were seen at the beginning ever go. tests/tasks/probe_work.py has shown with Git alone that it works.
+namespace bs.vcs
+
+/// What to do with what is in a place, see [[VersionControl.set_apart]].
+@derive(Eq, Show, std.Json)
+pub struct Apart {
+    /// Everything into one pack. Otherwise only what is new and small.
+    pub full: bool,
+    /// Seconds since 1970. With `full`, objects from before that go if nothing leads to them.
+    pub since: i64,
+    /// The packs that were there, without their endings.
+    pub seen: Vec<str>,
+}
+
+/// What came of it, see [[VersionControl.pack_apart]].
+@derive(Eq, Show, std.Json)
+pub struct Packed {
+    /// Packs that can go once the new ones are there.
+    pub old: Vec<str>,
+    pub new: Vec<str>,
+    /// Packs that were left alone. The index is over these and the new ones.
+    pub stay: Vec<str>,
+    /// The files of the index over all packs, the index itself last.
+    pub index: Vec<str>,
+    /// The files of the graph of the commits, the list of them last.
+    pub graph: Vec<str>,
+}
+
+/// Whether what was made fits the repository as it is now.
+@derive(Copy, Eq, Show)
+pub enum Fit {
+    Fits,
+    /// Since then a ref was made for something that was left out.
+    Needed,
+    /// The packs are not those that were seen.
+    Changed,
+}
+
+/// The names that the files of packs, indexes and graphs have, so that nothing else from a file becomes a path.
+priv fn is_plain_name(name: str) -> bool {
+    if name.is_empty() || name.len() > 200 || name.starts_with(".") { return false }
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if !is_hex_digit(c) && !(c >= 'g' && c <= 'z') && c != '-' && c != '.' { return false }
+    }
+    true
+}
+
+priv fn is_pack(name: str) -> bool { name.starts_with("pack-") && !name.contains(".") && is_plain_name(name) }
+
+/// Whether every name could be one that Git gave.
+pub fn Packed.is_sound(p: Packed) -> bool {
+    if p.old.any({ n => !is_pack(n) }) || p.new.any({ n => !is_pack(n) }) || p.stay.any({ n => !is_pack(n) }) { return false }
+    for n in p.index { if !n.starts_with("multi-pack-index") || !is_plain_name(n) { return false } }
+    for n in p.graph { if !(n.starts_with("graph-") || n == CHAIN) || !is_plain_name(n) { return false } }
+    true
+}
+
+priv const CHAIN: str = "commit-graph-chain"
+priv const INDEX: str = "multi-pack-index"
+
+/// The endings of the files of a pack. The index comes last, because Git takes a pack with an index for whole.
+priv const PACK_ENDINGS: [str; 4] = ["pack", "rev", "mtimes", "idx"]
+
+priv fn inner(place: str) -> Repository { Repository.at("$place/git") }
+
+/// Fills the empty directory `place`. Not durable: after a power cut, nobody may use it.
+priv fn link_apart(repo: Repository, place: str, full: bool, since: i64) -> Apart needs { Machine } fails { Error } {
+    if !place.starts_with("/") { fail invalid("The place for new packs has to be absolute.") }
+    if full {
+        // The logs would hold what is older, so it goes from there first.
+        let until = "@${std.num.max<i64>(since, 0)}"
+        brief(repo, ["reflog", "expire", "--expire=$until", "--expire-unreachable=$until", "--all"])?
+    }
+    // Where the refs are comes before the list of objects, so that all that they lead to is in it.
+    let tips = tips_of(repo)?
+    let logged = if full { logged_in(repo)? } else { Vec<str>.new() }
+    let hash = format_of(repo)?
+    let into = inner(place)
+    let seen: Vec<str> = []
+    try {
+        for d in ["objects/pack", "objects/info/commit-graphs", "refs"] { std.sys.Fs.make_dir_all("${into.dir}/$d")? }
+        std.sys.Fs.write("${into.dir}/HEAD", b"ref: refs/heads/main\n")?
+        std.sys.Fs.write("${into.dir}/config", std.bytes.of_str(config_text(hash)))?
+        std.sys.Fs.write("$place/tips", std.bytes.of_str(lines_of(tips)))?
+        let refs = std.bytes.Bytes.new()
+        let n: u64 = 0
+        for id in tips { n += 1; refs.push_str("$id refs/held/${1_000_000_000_000 + n}\n") }
+        for id in logged { n += 1; refs.push_str("$id refs/logged/${1_000_000_000_000 + n}\n") }
+        std.sys.Fs.write("${into.dir}/packed-refs", refs.into_vec())?
+        let there: std.Set<str> = std.Set.new()
+        let packs = "objects/pack"
+        for e in std.sys.Fs.list("${repo.dir}/$packs")? { there.insert(e.name.clone()) }
+        for file in there.items_view() {
+            if !file.starts_with("pack-") || !file.ends_with(".idx") { continue }
+            // slice: it ends with ".idx".
+            let name = file[0..file.len() - 4].clone()
+            if !there.contains("$name.pack") || !is_plain_name(file) { continue }
+            for ending in PACK_ENDINGS { if there.contains("$name.$ending") { link_or_point("${repo.dir}/$packs/$name.$ending", "${into.dir}/$packs/$name.$ending")? } }
+            // Not a link, because whoever made it takes it away again.
+            if there.contains("$name.keep") { std.sys.Fs.write("${into.dir}/$packs/$name.keep", [])? }
+            seen.push(name)
+        }
+        seen.sort()
+        // With the last index and graph, Git has less to do.
+        if there.contains(INDEX) { for name in there.items_view() { if name.starts_with(INDEX) && is_plain_name(name) { link_or_copy("${repo.dir}/$packs/$name", "${into.dir}/$packs/$name")? } } }
+        let graphs = "objects/info/commit-graphs"
+        for name in list_if_there("${repo.dir}/$graphs")? { if is_plain_name(name) { link_or_copy("${repo.dir}/$graphs/$name", "${into.dir}/$graphs/$name")? } }
+        for d in std.sys.Fs.list("${repo.dir}/objects")? {
+            if !is_loose_directory(d) { continue }
+            let files = [e.name.clone() for e in std.sys.Fs.list("${repo.dir}/objects/${d.name}")? if is_hex(e.name)]
+            if files.is_empty() { continue }
+            std.sys.Fs.make_dir_all("${into.dir}/objects/${d.name}")?
+            for f in files { link_or_point("${repo.dir}/objects/${d.name}/$f", "${into.dir}/objects/${d.name}/$f")? }
+        }
+        // Somebody with access to the disk can have made a repository that borrows objects.
+        let lent = "objects/info/alternates"
+        if std.sys.Fs.exists("${repo.dir}/$lent")? { std.sys.Fs.write("${into.dir}/$lent", absolute_lines("${repo.dir}/objects", std.sys.Fs.read("${repo.dir}/$lent")?))? }
+    } catch {
+        e => fail system("set the objects of a repository apart", e),
+    }
+    Apart { full, since, seen }
+}
+
+priv fn lines_of(all: Vec<str>) -> str {
+    let out = ""
+    for line in all { out.push(line); out.push("\n") }
+    out
+}
+
+/// Paths in `alternates` count from the directory of objects.
+priv fn absolute_lines(objects: str, text: [u8]) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    for line in split_bytes(text, '\n') {
+        if line.is_empty() || line[0] == '#' { continue }
+        if line[0] != '/' { out.push_str("$objects/") }
+        out.push_bytes(line)
+        out.push_byte('\n')
+    }
+    out.into_vec()
+}
+
+priv fn list_if_there(dir: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !std.sys.Fs.exists(dir)? { return [] }
+    [e.name.clone() for e in std.sys.Fs.list(dir)? if e.kind is .File]
+}
+
+priv fn is_hex(name: str) -> bool {
+    for i in 0..name.len() { if !is_hex_digit(name.byte(i)) { return false } }
+    !name.is_empty()
+}
+
+priv fn format_of(repo: Repository) -> HashKind needs { Machine } fails { Error } {
+    let said = std.text.from_utf8_lossy(ask(repo, Command { args: ["rev-parse", "--show-object-format"] }, [])?).trim().clone()
+    hash_named(said) ?? fail Error.Git { command: "rev-parse", code: 0, detail: "it did not name the format of objects" }
+}
+
+/// A second name for a pack or an object, which costs no space. On another file system it is a symbolic link.
+priv fn link_or_point(from: str, to: str) needs { std.sys.Fs, Sys } fails { std.sys.IoError } {
+    let code = Sys.link(std.bytes.of_str("$from\0$to\0"))
+    if code == 0 { return }
+    if code == std.os.EXDEV { return std.sys.Fs.symlink(from, to)? }
+    fail std.sys.io_of(code, from)
+}
+
+/// The same for a file that Git replaces. It would follow a symbolic link and replace the one in the repository.
+priv fn link_or_copy(from: str, to: str) needs { std.sys.Fs, Sys } fails { std.sys.IoError } {
+    let code = Sys.link(std.bytes.of_str("$from\0$to\0"))
+    if code == std.os.EXDEV { copy_file(from, to)? } else if code != 0 { fail std.sys.io_of(code, from) }
+}
+
+/// What the logs of the refs name and what is still there: each once. Entries that are too old are gone already.
+priv fn logged_in(repo: Repository) -> Vec<str> needs { Machine } fails { Error } {
+    let ids: std.Set<str> = std.Set.new()
+    try { if std.sys.Fs.exists("${repo.dir}/logs")? { read_logs("${repo.dir}/logs", mut ids)? } } catch { e => fail system("read the logs of the refs", e) }
+    if ids.is_empty() { return [] }
+    let input = std.bytes.Bytes.new()
+    for id in ids.items_view() { input.push_str(id); input.push_byte('\n') }
+    let cmd = Command { args: ["cat-file", "--batch-check=%(objectname)"], slot: .Long, limit_ms: LONG_MS, stoppable: true }
+    let said = ask(repo, cmd, input.view_of())?
+    // Of one that is missing it says so on the same line.
+    [std.text.from_utf8_lossy(line) for line in split_bytes(said, '\n') if id_of_digits(line) is .Some(_)]
+}
+
+priv fn read_logs(dir: str, mut ids: std.Set<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for e in std.sys.Fs.list(dir)? {
+        if e.kind is .Dir { read_logs("$dir/${e.name}", mut ids)?; continue }
+        if !(e.kind is .File) || e.name.ends_with(".lock") { continue }
+        let text = std.sys.Fs.read("$dir/${e.name}") catch { e => if e.kind is .NotFound { continue } else { fail e } }
+        for line in split_bytes(text, '\n') {
+            let words = split_bytes(line, ' ')
+            // The first two are what the ref was and what it became.
+            for i in 0..std.num.min<u64>(words.len(), 2) { if id_of_digits(words[i]) is .Some(id) && id != zero_id(id.hash()) { ids.insert(id.hex()) } }
+        }
+    }
+}
+
+/// Makes the new packs. Whatever stopped an earlier try, this begins again.
+priv fn work_apart(place: str, a: Apart) -> Packed needs { Machine } fails { Error } {
+    let repo = inner(place)
+    forget_earlier(repo, a.seen)?
+    let r = if a.full { pack_all(repo, a.since)? } else { pack_new(repo)? }
+    // Anew after a full one, because the old graph can name commits that go.
+    graph_commits(repo, a.full)?
+    let out = Packed { old: r.old.clone(), new: r.new.clone(), stay: [p.name.clone() for p in packs_in(repo)? if !r.old.contains(p.name) && !r.new.contains(p.name)], index: [], graph: [] }
+    try {
+        for e in std.sys.Fs.list("${repo.dir}/objects/pack")? { if e.name.starts_with("$INDEX-") { out.index.push(e.name.clone()) } }
+        if std.sys.Fs.exists("${repo.dir}/objects/pack/$INDEX")? { out.index.push(INDEX.clone()) } else { out.index = [] }
+        let dir = "${repo.dir}/objects/info/commit-graphs"
+        if std.sys.Fs.exists("$dir/$CHAIN")? {
+            for line in split_bytes(std.sys.Fs.read("$dir/$CHAIN")?, '\n') { if id_of_digits(line) is .Some(id) { out.graph.push("graph-${id.hex()}.graph") } }
+            out.graph.push(CHAIN.clone())
+        }
+    } catch {
+        e => fail system("look at the new packs of a repository", e),
+    }
+    sync_objects(repo)?
+    out
+}
+
+priv fn is_unseen(file: str, seen: Vec<str>) -> bool { file.starts_with("pack-") && !seen.contains(file.split(".")[0]) }
+
+/// Removes the packs of a try that was cut short, with the index that may be over them.
+priv fn forget_earlier(repo: Repository, seen: Vec<str>) needs { std.sys.Fs } fails { Error } {
+    let dir = "${repo.dir}/objects/pack"
+    try {
+        let there = std.sys.Fs.list(dir)?
+        if !there.any({ e => is_unseen(e.name, seen) }) { return }
+        for e in there { if is_unseen(e.name, seen) || e.name.starts_with(INDEX) { std.sys.Fs.remove("$dir/${e.name}")? } }
+    } catch {
+        e => fail system("remove unfinished packs", e),
+    }
+}
+
+/// Removes the new packs in a place, so that whoever ran out of space has some again.
+priv fn empty_apart(place: str, a: Apart) needs { std.sys.Fs } {
+    let dir = "$place/git/objects/pack"
+    for e in std.sys.Fs.list(dir) ?? [] {
+        if e.name.starts_with("tmp_") || e.name.starts_with(".tmp-") || is_unseen(e.name, a.seen) {
+            let _ = (try std.sys.Fs.remove("$dir/${e.name}")).is_ok()
+        }
+    }
+}
+
+/// Whether the packs fit, and whether everything that refs lead to by now is there without the old ones.
+/// What they led to at the beginning is known to be in the new ones, so only what came since is looked at.
+priv fn fits(repo: Repository, place: str, p: Packed) -> Fit needs { Machine } fails { Error } {
+    if !p.is_sound() { return .Changed }
+    let there: std.Set<str> = std.Set.new()
+    for x in packs_in(repo)? { there.insert(x.name.clone()) }
+    if p.stay.any({ n => !there.contains(n) }) { return .Changed }
+    // An installation that was cut short has brought the new ones, and perhaps deleted some old ones.
+    if p.old.any({ n => !there.contains(n) }) && p.new.any({ n => !there.contains(n) }) { return .Changed }
+    if p.old.is_empty() { return .Fits }
+    let known: std.Set<str> = std.Set.new()
+    let told = std.sys.Fs.read("$place/tips") catch { e => fail system("read what the refs led to", e) }
+    for line in split_bytes(told, '\n') { if id_of_digits(line) is .Some(id) { known.insert(id.hex()) } }
+    let fresh = [t.clone() for t in tips_of(repo)? if !known.contains(t)]
+    if fresh.is_empty() { return .Fits }
+    // A directory of objects as it will be: links to all that stays and to all that is new.
+    let check = "$place/check"
+    try {
+        std.sys.Fs.remove_tree(check)?
+        std.sys.Fs.make_dir_all("$check/pack")?
+        for e in std.sys.Fs.list("${repo.dir}/objects")? { if is_loose_directory(e) { std.sys.Fs.symlink("${repo.dir}/objects/${e.name}", "$check/${e.name}")? } }
+        for e in std.sys.Fs.list("${repo.dir}/objects/pack")? {
+            let name = e.name.split(".")[0].clone()
+            if name.starts_with("pack-") && !p.old.contains(name) && !p.new.contains(name) { std.sys.Fs.symlink("${repo.dir}/objects/pack/${e.name}", "$check/pack/${e.name}")? }
+        }
+        for name in p.new {
+            for ending in PACK_ENDINGS {
+                let from = "$place/git/objects/pack/$name.$ending"
+                if std.sys.Fs.exists(from)? { std.sys.Fs.symlink(from, "$check/pack/$name.$ending")? }
+            }
+        }
+        let lent = "${repo.dir}/objects/info/alternates"
+        if std.sys.Fs.exists(lent)? {
+            std.sys.Fs.make_dir_all("$check/info")?
+            std.sys.Fs.write("$check/info/alternates", absolute_lines("${repo.dir}/objects", std.sys.Fs.read(lent)?))?
+        }
+    } catch {
+        e => fail system("look at a repository without its old packs", e),
+    }
+    let input = std.bytes.Bytes.new()
+    input.push_str(lines_of(fresh))
+    input.push_str("--not\n")
+    for t in known.items_view() { input.push_str(t); input.push_byte('\n') }
+    // Not one that steps back: pushes wait for it.
+    let cmd = Command {
+        args: ["rev-list", "--objects", "--quiet", "--stdin"], vars: ["GIT_OBJECT_DIRECTORY=$check"], slot: .Long, limit_ms: LONG_MS, stoppable: true,
+    }
+    let done = try attempt(repo, cmd, input.view_of(), MOST_OUTPUT)
+    let _ = (try std.sys.Fs.remove_tree(check)).is_ok()
+    if done?.code == 0 { .Fits } else { .Needed }
+}
+
+/// Brings the new packs into the repository, beside the old ones. More packs never harm, so nobody has to wait.
+priv fn bring_packs(repo: Repository, place: str, p: Packed) needs { Machine } fails { Error } {
+    let (from, to) = ("$place/git/objects/pack", "${repo.dir}/objects/pack")
+    try {
+        for ending in PACK_ENDINGS {
+            for name in p.new {
+                let (source, target) = ("$from/$name.$ending", "$to/$name.$ending")
+                if !std.sys.Fs.exists(source)? { continue }
+                // The name of a pack says what is in it, but not how old that is.
+                if std.sys.Fs.exists(target)? && (ending != "mtimes" || std.sys.Fs.read(source)? == std.sys.Fs.read(target)?) { continue }
+                bring(source, target)?
+            }
+        }
+    } catch {
+        e => fail system("bring new packs into a repository", e),
+    }
+    sync_if_there(to)?
+}
+
+/// The rest: the index over all packs and the graph of the commits, and then the old packs go. Every step can be
+/// the last one, and all of them can be done again. Only while nobody copies the files of repositories, and
+/// with `full` while no push is under way and [[VersionControl.can_bring_in]] has just said so.
+priv fn bring_rest(repo: Repository, place: str, p: Packed) needs { Machine } fails { Error } {
+    let packs = "${repo.dir}/objects/pack"
+    let graphs = "${repo.dir}/objects/info/commit-graphs"
+    try {
+        for name in p.index { bring("$place/git/objects/pack/$name", "$packs/$name")? }
+        if !p.graph.is_empty() { std.sys.Fs.make_dir_all(graphs)? }
+        for name in p.graph { bring("$place/git/objects/info/commit-graphs/$name", "$graphs/$name")? }
+    } catch {
+        e => fail system("bring the index of new packs into a repository", e),
+    }
+    sync_objects(repo)?
+    delete_packs(repo, [n.clone() for n in p.old if !p.new.contains(n)])?
+    delete_packed_loose(repo)?
+    // What the last index and graph consisted of.
+    try {
+        if !p.index.is_empty() { for name in list_if_there(packs)? { if name.starts_with("$INDEX-") && !p.index.contains(name) { std.sys.Fs.remove("$packs/$name")? } } }
+        if !p.graph.is_empty() { for name in list_if_there(graphs)? { if name.starts_with("graph-") && !p.graph.contains(name) { std.sys.Fs.remove("$graphs/$name")? } } }
+    } catch {
+        e => fail system("remove an old index of packs", e),
+    }
+}
+
+/// Gives the file at `from` a name in the repository. Whoever sees it there sees all of it: on another file
+/// system it is copied under a name that nobody looks at, synced, and then renamed.
+priv fn bring(from: str, to: str) needs { std.sys.Fs, Sys } fails { std.sys.IoError } {
+    let dir = std.path.parent(to) ?? "/"
+    let name = to.split("/")[to.split("/").len() - 1].clone()
+    // Such a name goes by itself if this is cut short: see [[is_leftover]].
+    let fresh = "$dir/tmp_work_$name"
+    match try std.sys.Fs.remove(fresh) { .Ok(_) => (), .Err(e) => if !(e.kind is .NotFound) { fail e } }
+    let code = Sys.link(std.bytes.of_str("$from\0$fresh\0"))
+    if code == std.os.EXDEV { copy_file(from, fresh)? } else if code != 0 { fail std.sys.io_of(code, from) }
+    std.sys.Fs.rename(fresh, to)?
+    // Renaming one of two names of a file to the other does nothing.
+    match try std.sys.Fs.remove(fresh) { .Ok(_) => (), .Err(e) => if !(e.kind is .NotFound) { fail e } }
+}
+
+priv fn copy_file(from: str, to: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let source = std.sys.Fs.open(from, .ReadNonBlock)?
+    defer std.sys.Fs.close_quiet(move source)
+    let st = std.sys.Fs.stat_fd(source)?
+    let target = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(to), .ReadWriteCreateNew, PACK_MODE)?
+    let copied = try {
+        let at: u64 = 0
+        loop {
+            let bytes = std.bytes.Bytes.new()
+            let n = std.sys.Fs.read_at(source, at, COPY_BYTES, mut bytes)?
+            if n == 0 { break }
+            let _ = std.sys.Fs.write_at(target, at, bytes.view_of())?
+            at += n
+        }
+        std.sys.Fs.sync(target, .Stable)?
+    }
+    std.sys.Fs.close(move target)?
+    if copied is .Err(e) { fail e.clone() }
+    // Git takes the time of a pack for that of its objects.
+    std.sys.Fs.set_times(to, std.sys.FileTime.At(st.modified), std.sys.FileTime.At(st.modified))?
+}
+
+priv const COPY_BYTES: u64 = 4_194_304
+priv const PACK_MODE: u32 = 292 // 0444, as Git makes them

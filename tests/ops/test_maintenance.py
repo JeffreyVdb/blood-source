@@ -108,6 +108,8 @@ def beside_pushes_and_clones():
         for t in threads:
             t.join()
         assert not failed, failed[0]
+        # What was pushed during the last round is for the next one.
+        assert all(r["result"] == "done" for r in maintain(data))
         for r in there:
             repos.fsck(r.path)
             assert repos.refs(r.path)["refs/heads/main"] == repos.git("-C", r.work, "rev-parse", "HEAD")

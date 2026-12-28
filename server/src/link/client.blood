@@ -52,6 +52,15 @@ pub fn ask_hook(socket: str, hook: Hook, input: [u8]) needs { Caller } fails { C
     if answer.refused is .Some(message) { fail CallError.Refused { message: message.clone() } }
 }
 
+/// Tells the server that a worker is there, and waits until there is work.
+pub fn ask_worker(socket: str, call: WorkerCall) -> WorkerAnswer needs { Caller } fails { CallError } {
+    let text = ask(socket, std.json.encode(call), .None, WORKER_MS)?
+    std.json.decode<WorkerAnswer>(text) catch { _ => fail CallError.Refused { message: NO_SENSE.clone() } }
+}
+
+/// Longer than the server keeps it waiting.
+priv const WORKER_MS: u64 = 120_000
+
 priv const NO_SENSE: str = "The answer of the server makes no sense to this program. If Blood Source was just updated, restart the server."
 
 /// How long the server may take to answer. A hook may have to wait for the disk.

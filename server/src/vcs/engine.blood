@@ -157,6 +157,10 @@ pub shareable service Engine {
     /// `only_broken`, also `false` if none was ended by a signal since the last cleaning.
     fn begin_cleaning(dir: str, only_broken: bool) -> bool;
     fn end_cleaning(dir: str, clean: bool);
+    /// Notes that objects which nothing led to are being deleted for good.
+    fn note_loss(dir: str);
+    /// Whether that was so lately that somebody may still count on one of them: see [[update_refs]].
+    fn has_lost(dir: str) -> bool;
 }
 
 /// The places that are free. The kinds are apart, so that neither slow clones nor a diff that needs
@@ -191,6 +195,8 @@ pub layer Engine.Of(git: Found): Engine {
     defer release_slots(move slots)
     let changing: std.sync.Shared<std.sync.Mutex<Vec<Changing>>> = new_changing()
     defer release_changing(move changing)
+    let losses: std.sync.Shared<std.sync.Mutex<Vec<Loss>>> = new_losses()
+    defer release_losses(move losses)
 
     fn found() -> Found { git.clone() }
     fn take(slot: Slot, wait_ms: u64) -> bool {
@@ -207,6 +213,8 @@ pub layer Engine.Of(git: Found): Engine {
     fn note_broken(dir: str) { changing.with_mutex({ mut all => mark_broken(mut all, dir) }) }
     fn begin_cleaning(dir: str, only_broken: bool) -> bool { changing.with_mutex({ mut all => close_off(mut all, dir, only_broken) }) }
     fn end_cleaning(dir: str, clean: bool) { changing.with_mutex({ mut all => open_again(mut all, dir, clean) }) }
+    fn note_loss(dir: str) { losses.with_mutex({ mut all => add_loss(mut all, dir) }) }
+    fn has_lost(dir: str) -> bool { losses.with_mutex({ mut all => is_recent(all, dir) }) }
 }
 
 // A layer can only call plain functions for its own state, not generic ones.

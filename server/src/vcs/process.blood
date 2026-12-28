@@ -12,6 +12,9 @@ pub shareable extern service Sys {
     fn keep(fd: i32) -> i32 = "bs_vcs_keep"
     fn end_holders(fd: i32) -> i32 = "bs_vcs_end_holders"
     fn can_run(path: [u8]) -> i32 = "bs_vcs_can_run"
+    fn spawn_beside(words: [u8], args: u64, vars: u64) -> i64 = "bs_vcs_spawn_beside"
+    fn ask_to_end(pid: i32) = "bs_vcs_ask_to_end"
+    fn link(names: [u8]) -> i32 = "bs_vcs_link"
 }
 
 /// A running process. It has to be ended by `finish` or `kill`, which leave no zombie, no open
