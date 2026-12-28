@@ -46,6 +46,8 @@ priv fn clear_jobs(l: bs.store.Layout) needs { House } {
         // Deleted, or the database is another one.
         if !all.any({ c => c.id == j.job.repository && c.storage_key == j.job.storage_key }) { bs.worker.discard(l, j.name) }
     }
+    // What was taken out of a job that is gone takes as much space as the repository.
+    for c in all { if job_of(l, c) is .None { let _ = (try bs.vcs.VersionControl.drop_taken(bs.vcs.Repository.at(l.repository(c.storage_key)))).is_ok() } }
 }
 
 /// Does what is due, until an order comes. Answers whether one did.
@@ -77,7 +79,7 @@ priv fn look(l: bs.store.Layout, mut resting: std.Map<i64, u64>, mut ready: std.
             .Ok(_) | .Err(_) => continue,
         }
         let done = maintain(l, c, kind, false)
-        let _ = (try bs.tasks.leave("maintenance", c.id)).is_ok()
+        let _ = (try bs.tasks.leave_or_rest("maintenance", c.id)).is_ok()
         let .Some(r) = done else { continue }
         match r.result {
             .Done => log_done(r),
@@ -154,10 +156,11 @@ priv fn fill(l: bs.store.Layout, order: (i64, Vec<i64>, bool)) needs { House } {
         // It may have been deleted since the order was given.
         if found.is_empty() { continue }
         // Somebody asked for it, so it is done at once, also if it ended the server before.
+        let _ = (try bs.tasks.leave("maintenance", id)).is_ok()
         let kind: Kind = if full { .Full } else { .Quick }
         // Work from before the order may not have everything that is there now, and whoever asks means that too.
         let done = maintain(l, found[0], kind, true)
-        let _ = (try bs.tasks.leave("maintenance", id)).is_ok()
+        let _ = (try bs.tasks.leave_or_rest("maintenance", id)).is_ok()
         if done is .Some(r) {
             if r.result == .Done { log_done(r) }
             Orders.report(number, r)

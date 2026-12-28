@@ -16,6 +16,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/resource.h>
+#include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -348,13 +349,78 @@ uint64_t bs_vcs_memory(void) {
     return all;
 }
 
-/* Gives a file a second name. `names` holds both paths, each ending with NUL. A link is not followed. Returns 0,
- * EXDEV where the file system cannot do it, or another errno. */
-int32_t bs_vcs_link(const uint8_t *names, size_t len) {
-    const char *from = (const char *)names;
-    size_t first = len ? strnlen(from, len) + 1 : 0;
-    if (first == 0 || first >= len || names[len - 1] != 0) return EINVAL;
-    if (linkat(AT_FDCWD, from, AT_FDCWD, from + first, 0) == 0) return 0;
-    /* Some file systems have no second names, and some do not say so clearly. */
-    return errno == EPERM || errno == EMLINK || errno == EOPNOTSUPP || errno == ENOSYS ? EXDEV : errno;
+/* Whoever can write to a directory can put a link into it at any moment, and with that lead to any other file. So what
+ * comes from there is found from the directory above it, one name after the other, and no link is followed. */
+
+/* The next of the words that end with NUL. NULL after the last one. */
+static const char *next_word(const uint8_t *words, size_t len, size_t *at) {
+    if (*at >= len || words[len - 1] != 0) return NULL;
+    const char *word = (const char *)words + *at;
+    *at += strlen(word) + 1;
+    return word;
+}
+
+/* Opens the directory `below`, which is some names with '/' in between, in `base`. Returns -1 and sets errno. */
+static int open_below(const char *base, const char *below) {
+    int dir = open(base, O_PATH | O_DIRECTORY | O_CLOEXEC);
+    while (dir >= 0 && *below) {
+        char name[256];
+        size_t n = strcspn(below, "/");
+        if (n == 0 || n >= sizeof name) {
+            close(dir);
+            errno = EINVAL;
+            return -1;
+        }
+        memcpy(name, below, n);
+        name[n] = 0;
+        below += n + (below[n] == '/');
+        int next = strcmp(name, "..") == 0 ? -1 : openat(dir, name, O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        int why = next < 0 && strcmp(name, "..") == 0 ? EINVAL : errno;
+        close(dir);
+        errno = why;
+        dir = next;
+    }
+    return dir;
+}
+
+/* Moves a file out of a directory that somebody else can write to: `words` are a directory, a path below it, the name of
+ * the file and its new path, each ending with NUL. It has to be a file with no other name, since whoever has one can go on
+ * writing to it. Returns 0, or an errno: ELOOP if it is no file, has several names or a link leads there, and EXDEV
+ * if the new path is on another file system. */
+int32_t bs_vcs_take(const uint8_t *words, size_t len) {
+    size_t at = 0;
+    const char *base = next_word(words, len, &at), *below = next_word(words, len, &at), *name = next_word(words, len, &at), *to = next_word(words, len, &at);
+    if (!to || !*name || strchr(name, '/')) return EINVAL;
+    int dir = open_below(base, below);
+    if (dir < 0) return errno == ENOTDIR ? ELOOP : errno;
+    struct stat st;
+    int why = 0;
+    if (fstatat(dir, name, &st, AT_SYMLINK_NOFOLLOW) != 0) why = errno;
+    else if (!S_ISREG(st.st_mode)) why = ELOOP;
+    else if (st.st_nlink != 1) why = ELOOP;
+    else if (renameat(dir, name, AT_FDCWD, to) != 0) why = errno;
+    /* It can have been exchanged in between. What it is now, nobody else can change. */
+    else if (lstat(to, &st) != 0) why = errno;
+    else if (!S_ISREG(st.st_mode)) why = ELOOP;
+    else if (st.st_nlink != 1) why = ELOOP;
+    close(dir);
+    return why;
+}
+
+/* Opens such a file to read it, for a copy. `words` are the first three of bs_vcs_take. Returns the descriptor, or an
+ * errno below zero. */
+int32_t bs_vcs_open_below(const uint8_t *words, size_t len) {
+    size_t at = 0;
+    const char *base = next_word(words, len, &at), *below = next_word(words, len, &at), *name = next_word(words, len, &at);
+    if (!name || !*name || strchr(name, '/')) return -EINVAL;
+    int dir = open_below(base, below);
+    if (dir < 0) return errno == ENOTDIR ? -ELOOP : -errno;
+    int fd = openat(dir, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    int why = errno;
+    close(dir);
+    if (fd < 0) return -why;
+    struct stat st;
+    if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode)) return fd;
+    close(fd);
+    return -ELOOP;
 }

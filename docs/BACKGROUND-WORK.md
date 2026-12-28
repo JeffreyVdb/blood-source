@@ -94,7 +94,7 @@ A job is a directory `<data>/work/<time>-<number of the repository>/`:
 | | |
 |---|---|
 | `job.json` | What to do. The directory gets its name last, so it is there from the first moment |
-| `git/` | For packing: a repository with links to the packs and the loose objects of the real one, and with its refs of that moment. If `work` is on another disk, the links are symbolic |
+| `git/` | For packing: a repository with symbolic links to the packs and the loose objects of the real one, and with its refs of that moment. The index over all packs and the commit graph are copies, because Git writes through a link |
 | `claim` | Locked by whoever does the job, and by every Git that works for it |
 | `begun` | A line for each time that somebody began. After four times the job is given up: most often the machine had too little memory, and would again |
 | `done` | The result. Everything that it speaks of is synced before it gets its name |
@@ -104,13 +104,46 @@ A job is a directory `<data>/work/<time>-<number of the repository>/`:
 
 1. The server looks whether there is space, takes the refs, makes the job, and lets go of the repository. Pushes, clones, renames and deletes go on.
 2. The worker packs in the directory of the job, with everything that the refs led to at that moment, and writes the index over all packs, the bitmap and the commit graph.
-3. The server brings the result in. It links the new packs into the repository, syncs, and only then deletes the old ones, and only those that the job had read. Packs of pushes that came meanwhile stay. If objects were left out, it first checks under the repository's lock that no current ref leads to any of them. If one does, nothing is brought in.
+3. The server takes the new files out of the job, into `objects/from-work/` of the repository, and [checks them there](#the-server-believes-nothing-in-work). Then they get their names beside the old packs. This is what takes long, and nobody waits for it.
+4. With the locks, the server looks at what changed since, brings in the index over all packs and the commit graph, syncs, and only then deletes the old packs, and only those that the job had read. Packs of pushes that came meanwhile stay. If objects were left out and a ref or a merge request leads to one by now, the old packs stay.
+
+### The server believes nothing in `work/`
+
+A disk can damage what lies there, and whoever got hold of the worker can write it. So before an old pack is deleted, the server finds out by itself that nothing is lost:
+
+- **The files.** All that the result names is there, under names as Git gives them, as files that have no second name and are no links. Each ends with the hash of its content. A pack is called after its hash, and its index names the same one.
+- **After packing everything:** Git walks through all that the refs of the repository, their logs and the merge requests in the database lead to, and has to find each object without the old packs. What it reads are the new packs, those that stay and the loose objects. The refs come from the repository, not from the job.
+- **After packing what is new:** each object of the old packs is in the index of a new one or of one that stays.
+- **The index over all packs and the commit graph:** Git's own `verify` finds nothing wrong.
+
+If anything does not hold, nothing is deleted, the job is thrown away, the reason is in the log as an error, and the repository is packed again later. If the only thing wrong is that somebody has made a ref since for something that was left out, that is no error, and it is just tried again later. [PERFORMANCE.md](PERFORMANCE.md#pages-while-a-repository-is-packed) says what this costs.
+
+**What it does not find:**
+
+- A pack whose content fits all hashes, with an index that was written on purpose to name objects that are not in it. The walk reads commits and directories, but of files only that the index names them. `git index-pack` would find it, and took longer than packing itself.
+- A worker that keeps a new pack open for writing while the server takes it, and writes into it after the check. The file is moved, not copied, if `work/` is on the same disk.
+- A bitmap that is wrong but has the right hash. It can make a clone fail, and loses nothing.
+
+All three need somebody who controls the worker, not a broken disk.
+
+### What the isolation gives
+
+As a service, the worker sees `work/` and the repositories, and the kernel refuses every write to the repositories. The links in a job are symbolic for that reason: with hard links it could have written to the packs through `work/`, because it is the same user. So whoever controls the worker cannot read the database, the keys or the copies, and cannot change or delete anything in a repository.
+
+What it does not give:
+
+- **It can read all repositories,** private ones too, and it can reach the network, which mirrors will need.
+- **It can make packings fail,** or fill the disk of `work/`.
+- **What it makes ends up in repositories,** after the checks above.
+- **A worker that the server started as its child has no isolation.** It can do what the server can.
+
+Symbolic links have one disadvantage: they do not keep a pack alive. If somebody runs `git repack` by hand in the repository, or it is purged during a job, the job fails. That is no failure of the repository, and it is packed again later. The server itself deletes no pack while a job for it is there.
 
 **Hours can pass between the first step and the last.** So the server checks every condition for deleting again right before it deletes, with `maintenance.lock` held: that no other repository borrows objects from this one, that nobody marked one of the old packs with a `.keep` file, that no push is under way, and that nobody holds the repository ([why](GIT-AND-ACCOUNTS.md#maintenance)). If a check fails, the old packs stay, and it is tried again later.
 
 **An order means now.** `maintenance run` uses the result of a job that was already there, and then packs once more if packs or objects have come since. The count of pushes goes down once for each job, also if the server ends between writing that down and deleting the job.
 
-At every step the repository is whole, so it does not matter who is killed when. **If the server ends**, the worker goes on, and the next server uses the result instead of repeating the work. **If the worker ends**, the next one begins the job again. **A repository that was purged** meanwhile: the job runs to its end, and the result is thrown away. A renamed one is packed as if nothing had happened.
+At every step the repository is whole, so it does not matter who is killed when. **If the server ends**, the worker goes on, and the next server uses the result instead of repeating the work. **If the worker ends**, the next one begins the job again. **A repository that was purged** meanwhile: the job fails or runs to its end, and what it made is thrown away. A renamed one is packed as if nothing had happened.
 
 `work/` holds nothing that cannot be made again. It is not in a backup, and may be deleted while neither the server nor the worker runs. What is in it from before a restart of the machine and has no result is thrown away, because it was never synced. If the system does not say which start this is (`/proc/sys/kernel/random/boot_id`), nobody can tell, so an unfinished job is never used and none is made.
 

@@ -31,10 +31,11 @@ priv fn repack(repo: Repository, full: bool, since: i64) -> Packed needs { Versi
     let place = "${repo.dir}.work"
     std.sys.Fs.remove_tree(place)?
     std.sys.Fs.make_dir_all(place)?
-    let made = VersionControl.pack_apart(place, VersionControl.set_apart(repo, place, full, since)?, -1)?
-    if VersionControl.can_bring_in(repo, place, made)? != .Fits { fail invalid("It does not fit.") }
-    VersionControl.bring_packs(repo, place, made)?
-    VersionControl.finish_packs(repo, place, made, full)?
+    let made = VersionControl.pack_apart(place, VersionControl.set_apart(repo, place, full, since, [])?, -1)?
+    let known = match VersionControl.bring_packs(repo, place, made, full, [])? { .Sound { known } => known.clone(), other => fail invalid("$other") }
+    if VersionControl.can_bring_in(repo, made, full, known, [])? != .Fits { fail invalid("It does not fit.") }
+    VersionControl.finish_packs(repo, made, full)?
+    VersionControl.drop_taken(repo)?
     std.sys.Fs.remove_tree(place)?
     made
 }

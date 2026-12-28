@@ -88,7 +88,7 @@ In `server/src/`, one directory per namespace:
   restore-unfinished         there while a restore runs, or after one was cut short. The store refuses such a directory
   repositories/              <k[0..2]>/<k>.git for each repository, k being its storage_key
     maintenance.lock         held with flock while files of repositories are deleted or backed up
-  work/                      jobs of the worker, one directory each. Links to packs, and new packs that are not in use yet
+  work/                      jobs of the worker, one directory each. Links to packs, and new packs that the server has not checked yet
     server.sock              there while the server runs. A worker asks it for work
     worker.lock              held with flock by the one worker, and says who it is
     git.lock                 held with flock by the worker and every Git that it started

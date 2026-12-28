@@ -146,9 +146,29 @@ pub fn names(l: bs.store.Layout) -> Vec<str> needs { std.sys.Fs } {
     out
 }
 
+/// More than any list of packs takes.
+priv const MOST_TEXT: u64 = 16_777_216
+
+/// What a file of a job says. Whoever got hold of the worker can have put anything there: a link, something that never ends
+/// or that nobody writes to.
+priv fn text_in(l: bs.store.Layout, name: str, file: str) -> Option<str> needs { std.sys.Fs } {
+    let fd = std.sys.Fs.open("${place_of(l, name)}/$file", .ReadNonBlockNoFollow) ?? return .None
+    defer std.sys.Fs.close_quiet(move fd)
+    let st: Option<std.sys.Stat> = try std.sys.Fs.stat_fd(fd)
+    if !(st?.kind is .File) { return .None }
+    let out = std.bytes.Bytes.new()
+    loop {
+        let read: Option<u64> = try std.sys.Fs.read_at(fd, out.len(), 1_048_576, mut out)
+        if read? == 0 { break }
+        if out.len() > MOST_TEXT { return .None }
+    }
+    let text: Option<str> = try std.bytes.to_str(out.view_of())
+    text
+}
+
 /// What a job is, or `None` if this version cannot do it.
 pub fn read_job(l: bs.store.Layout, name: str) -> Option<Job> needs { std.sys.Fs } {
-    let read: Option<str> = try std.sys.Fs.read_text("${place_of(l, name)}/job.json")
+    let read = text_in(l, name, "job.json")
     let text = read?
     let any: Option<AnyFormat> = try std.json.decode<AnyFormat>(text)
     if any?.format != FORMAT { return .None }
@@ -160,7 +180,7 @@ pub fn read_job(l: bs.store.Layout, name: str) -> Option<Job> needs { std.sys.Fs
 
 /// The result of a job. `None` if there is none yet, or if this version does not know what it says.
 pub fn read_outcome(l: bs.store.Layout, name: str) -> Option<Outcome> needs { std.sys.Fs } {
-    let read: Option<str> = try std.sys.Fs.read_text("${place_of(l, name)}/done")
+    let read = text_in(l, name, "done")
     let text = read?
     let any: Option<AnyFormat> = try std.json.decode<AnyFormat>(text)
     if any?.format != FORMAT { return .None }
@@ -322,7 +342,7 @@ priv fn write_outcome(place: str, o: Outcome) needs { std.sys.Fs } fails { std.s
     }
     std.sys.Fs.close(move fd)?
     if written is .Err(e) { fail e.clone() }
-    for path in ["job.json", "tips"] { if std.sys.Fs.exists("$place/$path")? { sync_file("$place/$path")? } }
+    if std.sys.Fs.exists("$place/job.json")? { sync_file("$place/job.json")? }
     sync_dir(place)?
     std.sys.Fs.rename(fresh, "$place/done")?
     sync_dir(place)?

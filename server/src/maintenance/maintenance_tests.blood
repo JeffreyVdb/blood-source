@@ -175,9 +175,9 @@ test "what a push replaced can be brought back for 30 days, and then goes" {
                 assert bs.worker.open_jobs(l) == [job.clone()].to_vec() && bs.worker.has_work(l)
                 assert bs.worker.Builder.finish(l, job.name) == .Done && !bs.worker.has_work(l)
                 let (place, made) = (bs.worker.place_of(l, job.name), must_have(must_have(bs.worker.read_outcome(l, job.name))?.packed)?)
-                bs.vcs.VersionControl.bring_packs(repo, place, made)?
+                let known = match bs.vcs.VersionControl.bring_packs(repo, place, made, true, [])? { .Sound { known } => known.clone(), _ => fail Absent {} }
                 bs.pushes.Underway.add(bs.pushes.Running { push: 5, repository: 1, who: .Stranger, secret: "" })
-                assert !try_finish(l, repo, 1, place, made, true)? && has(repo, never)
+                assert !try_finish(l, repo, 1, made, true, known)? && has(repo, never)
                 let _ = bs.pushes.Underway.remove(5)
                 point(repo, "refs/heads/found", .Some(never))?
                 // Maintenance finds that job, and gives it up.

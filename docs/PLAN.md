@@ -177,7 +177,9 @@ How the parts work together is in [ISSUES-AND-MERGE-REQUESTS.md](ISSUES-AND-MERG
 *The worker*, as planned in [Scheduled and background work](#scheduled-and-background-work). [BACKGROUND-WORK.md](BACKGROUND-WORK.md#the-worker) says how it works.
 
 - **A job is a directory, and its state is what is in it.** No table and no message carries it, so the server and the worker can end and begin again in any order, also with different versions.
-- **Links, not copies.** The job has hard links to the packs, or symbolic ones if `work` is on another disk. The index over all packs and the commit graph are copied there, because Git writes through a symbolic link into the repository. The probe found that.
+- **Symbolic links, not copies and not hard links.** Through a hard link the worker could write to a pack, although its unit shows it the repositories read-only. The index over all packs and the commit graph are copied there, because Git writes through a symbolic link into the repository. The probe found that.
+- **The server believes nothing that lies in `work/`.** It takes the new packs out of there, checks their hashes and walks through all that has to stay, before an old pack goes. That costs about half as much as packing does, and it is the only thing that protects the repositories from a damaged or false result.
+- **What the database names of merge requests counts like a ref** when a full pack leaves objects out. The alternative was to repair missing refs first, but then a full pack without a server would need all of the code of merge requests.
 - **What was packed is synced, what was not is thrown away after a restart of the machine.** A job is cheap to make again, and syncing it would cost time at every packing.
 - **The old packs go only if the job had read them,** and a result that would lose something that is needed now is not brought in at all.
 - **A failure of the worker is no failure of the server.** Without a service the server starts a child, and if that does not work either, it packs in its own process. `install.sh` warns when the service does not run, and does not go back for it.
@@ -230,7 +232,7 @@ Asked for by the user on 2026-12-27: like the cron tasks of Forgejo, but quick, 
 - **`serve` alone opens the database.** Two writing processes lost 37% of the writes in one probe, and in the other a paced writer failed with `Busy` after 5 s beside one that never paused. Threads on our pool waited 50 ms at most in that test.
 - **What takes seconds or less stays in `serve`:** expiry, schedules, deadlines, webhooks. Separate threads for network, database and heavy work, so that a slow webhook holds up nothing else. A restart delays these by seconds and loses none.
 - **What takes long goes to `blood-source worker`:** a second process of the same binary with its own systemd unit, for packing, mirrors, clean-up of large files, and later indexes. It goes on while `serve` restarts, crashes or is upgraded.
-  - It never opens the database and **never writes into a repository**. `serve` gives it a job by socket and a directory `<data>/work/<id>/` with hard links to the packs. It writes there, syncs, and renames the result to `done`. `serve` then takes the repository's lock, checks again what today's maintenance checks, and installs it.
+  - It never opens the database and **never writes into a repository**. `serve` gives it a job by socket and a directory `<data>/work/<id>/` with links to the packs. It writes there, syncs, and renames the result to `done`. `serve` checks the result, then takes the repository's lock, checks again what today's maintenance checks, and installs it.
   - So the result waits on the disk for as long as `serve` is away. There are no leases that run out. A `flock` that its Git inherits shows whether a job is alive. The worker's Git does not hold `git.lock`, because `serve` ends whoever does when it starts.
   - `serve` and worker may be of different versions during an upgrade: the old worker finishes its job and exits. A result in an unknown format is thrown away and the job repeated.
   - Without that unit, as in a container, `serve` starts the worker as its child. Then there is still one thing to start, and restarting the whole container repeats the step that was running.
@@ -496,7 +498,8 @@ From phase 4b:
 
 *The worker*
 - After a restart of the machine, a packing that was not finished begins again. What the worker wrote until then was never synced.
-- A repository that is purged while it is packed: the packing runs to its end before its result is thrown away.
+- A repository that is purged while it is packed: the packing fails or runs to its end, and what it made is thrown away.
+- An index of a new pack that somebody wrote on purpose, with all hashes right and the wrong objects in it, is not found. [BACKGROUND-WORK.md](BACKGROUND-WORK.md#the-server-believes-nothing-in-work) says what else is not.
 - The worker keeps the time and the priority of its work to itself. There is no way to stop one job from the page of administrators.
 - The worker as a service was tested on Debian 13, Ubuntu 24.04 and AlmaLinux 9 in containers, not on a small machine that is short of memory for both.
 

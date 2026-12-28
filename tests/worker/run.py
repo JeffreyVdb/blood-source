@@ -231,8 +231,9 @@ class Shop(World):
         refs = self.check(self.id)
         for name, target in self.confirmed.items():
             assert refs.get(name) == target, f"{name} is {refs.get(name)}, and {target} was confirmed"
-        left = [p.name for p in (self.data / "work").iterdir() if p.is_dir()]
-        assert not left, f"left in work: {left}"
+        # The server can also have begun with something since then: a moment after its start, or after a push.
+        work = self.data / "work"
+        wait(lambda: not [p for p in work.iterdir() if p.is_dir()], 120, lambda: f"an empty directory of the work: {sorted(p.name for p in work.iterdir())}. {self.state()}")
         pack = self.directory(self.id) / "objects/pack"
         assert not [p.name for p in pack.iterdir() if p.suffix == ".keep"], sorted(pack.iterdir())
 
@@ -524,7 +525,7 @@ def another_program():
         # One that has a job first does that, and the server takes it: the format is the same.
         s.server.stop()
         s.start()
-        s.check_all() if (s.data / "work").exists() else None
+        s.check_all()
         return version.decode()
 
 
@@ -576,7 +577,7 @@ def changed_meanwhile():
         s.open_gate()
         said = s.result(order)
         # Git often makes the very same pack out of the same objects. Then it fits.
-        assert said["result"] == "done" or "not those that were there before" in said["reason"], said
+        assert said["result"] == "done" or said["result"] == "postponed" and "not those that were there before" in said["reason"], said
         assert s.maintain("--full")["result"] == "done"
         s.check_all()
 
@@ -656,30 +657,34 @@ def is_whole(s, repository):
     assert done.returncode == 0, f"objects are missing: {done.stdout[-800:]}{done.stderr[-800:]}"
 
 
+def with_a_fork(s):
+    """A fork of `ada`, and in it two commits on a branch that the base does not have."""
+    s.fork = s.ask("ada", "POST", "repos/bob/tool/forks", {}, 202)["id"]
+    there = s.work / "ada"
+    s.git("ada", "clone", "-q", s.url("ada/tool", "ada", "http"), there)
+    s.git(None, "checkout", "-q", "-b", "topic", cwd=there)
+    s.there, s.first, s.second = there, other(s, there, "first"), other(s, there, "second")
+
+
+def other(s, there, name):
+    """A commit with a file that the base does not have, so that both go together."""
+    (there / name).write_bytes(os.urandom(3000))
+    s.git(None, "add", "-A", cwd=there)
+    s.git(None, "commit", "-q", "-m", name, cwd=there)
+    return s.git(None, "rev-parse", "HEAD", cwd=there).stdout.strip()
+
+
+def push_topic(s, commit):
+    s.git("ada", "push", "-q", s.url("ada/tool", "ada", "http"), f"{commit}:refs/heads/topic", cwd=s.there)
+
+
+def propose(s):
+    return s.ask("ada", "POST", "repos/bob/tool/pulls", {"title": "one", "head": "ada:topic", "base": "main"}, 201)["number"]
+
+
 def nothing_goes_under_an_operation():
     """Whatever makes objects or a ref outside of a push stops between the two, or just before the ref. A whole pack
     that would delete what it counts on has to wait, also if it has looked at the refs already."""
-
-    def ready(s):
-        """A fork of `ada`, and in it two commits on a branch that the base does not have."""
-        s.fork = s.ask("ada", "POST", "repos/bob/tool/forks", {}, 202)["id"]
-        there = s.work / "ada"
-        s.git("ada", "clone", "-q", s.url("ada/tool", "ada", "http"), there)
-        s.git(None, "checkout", "-q", "-b", "topic", cwd=there)
-        s.there, s.first, s.second = there, other(s, there, "first"), other(s, there, "second")
-
-    def other(s, there, name):
-        """A commit with a file that the base does not have, so that both go together."""
-        (there / name).write_bytes(os.urandom(3000))
-        s.git(None, "add", "-A", cwd=there)
-        s.git(None, "commit", "-q", "-m", name, cwd=there)
-        return s.git(None, "rev-parse", "HEAD", cwd=there).stdout.strip()
-
-    def push_topic(s, commit):
-        s.git("ada", "push", "-q", s.url("ada/tool", "ada", "http"), f"{commit}:refs/heads/topic", cwd=s.there)
-
-    def propose(s):
-        return s.ask("ada", "POST", "repos/bob/tool/pulls", {"title": "one", "head": "ada:topic", "base": "main"}, 201)["number"]
 
     def opening(s):
         push_topic(s, s.first)
@@ -744,7 +749,7 @@ def nothing_goes_under_an_operation():
 
     def one(what, format):
         with shop(format=format, people=("bob", "ada")) as s, concurrent.futures.ThreadPoolExecutor(1) as pool:
-            ready(s)
+            with_a_fork(s)
             settle(s, "bob/tool", "ada/tool")
             s.pushes(4)
             name, word, side, act = what(s)
@@ -793,6 +798,72 @@ def nothing_goes_under_an_operation():
     cases = [c for c in (opening, following, restoring, updating, merging, editing, tagging, syncing) if ONLY in c.__name__]
     with concurrent.futures.ThreadPoolExecutor(4) as pool:
         return ", ".join(pool.map(one, cases, (FORMATS[n % 2] for n in range(len(cases)))))
+
+
+def named_by_the_database_only():
+    """The server ends after the database has a new merge request, and before Git has its refs. All that leads to its head then
+    is a ref with a date. A whole pack drops those after 30 days, and must not lose the head."""
+
+    def offline(s):
+        done = s.result(s.order("--full"))
+        assert done["result"] == "done", done
+
+    def after_a_start(s):
+        """Whatever comes first: the maintenance that is due, or the look at the merge requests."""
+        with contextlib.closing(sqlite3.connect(s.data / "blood-source.db", isolation_level=None)) as db:
+            db.execute("UPDATE maintenance SET last_full_at = 1, last_repack_at = 1, pushes_since = 1")
+        s.start()
+        s.heard("packed a repository as a whole")
+
+    def one(case):
+        pack, format = case
+        with shop(format=format, people=("bob", "ada")) as s, concurrent.futures.ThreadPoolExecutor(1) as pool:
+            with_a_fork(s)
+            settle(s, "bob/tool", "ada/tool")
+            push_topic(s, s.first)
+            head, where = s.first, s.directory(s.id)
+            s.shut("kept", "update-ref", "after", s.id)
+            acting = pool.submit(propose, s)
+            s.wait_at("kept")
+            s.shut("refs", "update-ref", "before", s.id)
+            s.let_through("kept")
+            s.wait_at("refs")
+            assert (head,) in s.query("SELECT head_commit FROM merge_requests"), "the database does not have it yet"
+            s.server.kill()
+            # The Git at the gate would go on by itself.
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(int((s.top / "reached-refs").read_text()), signal.SIGKILL)
+            s.let_through("refs")
+            assert acting.exception(60)
+            wait(lambda: not processes(s), why=lambda: processes(s))
+
+            def leading():
+                lines = s.git(None, f"--git-dir={where}", "for-each-ref", "--format=%(objectname) %(refname)").stdout.splitlines()
+                return [name for target, name in (line.split(" ") for line in lines) if target == head]
+
+            # Forty days go by.
+            [kept] = leading()
+            assert kept.startswith("refs/blood-source/kept/"), kept
+            at, rest = kept.rsplit("/", 1)[1].split("-", 1)
+            s.git(None, f"--git-dir={where}", "update-ref", f"refs/blood-source/kept/{int(at) - 40 * 86400_000}-{rest}", head)
+            s.git(None, f"--git-dir={where}", "update-ref", "-d", kept)
+            long_ago = (time.time() - 40 * 86400,) * 2
+            for path in (where / "objects").rglob("*"):
+                if path.is_file():
+                    os.utime(path, long_ago)
+            pack(s)
+            s.git(None, f"--git-dir={where}", "rev-list", "--objects", "--quiet", head)
+            if s.server.process.poll() is not None:
+                s.start()
+            wait(lambda: len(leading()) >= 2, why=lambda: f"the refs of the merge request. {leading()}")
+            assert s.maintain("--full")["result"] == "done"
+            s.check_all()
+            s.pulls(s.id)
+        return pack.__name__.replace("_", " ")
+
+    cases = [c for c in (offline, after_a_start) if ONLY in c.__name__]
+    with concurrent.futures.ThreadPoolExecutor(2) as pool:
+        return ", ".join(all_of(pool, one, [(c, FORMATS[n % 2]) for n, c in enumerate(cases)]))
 
 
 def an_old_result():
@@ -849,6 +920,203 @@ def an_old_result():
 
     with concurrent.futures.ThreadPoolExecutor(2) as pool:
         return ", ".join(pool.map(one, [c for c in (borrowed, marked) if ONLY in c.__name__], FORMATS))
+
+
+def a_damaged_result():
+    """The work is done, and somebody or a disk changes the result before the server takes it. Nothing is deleted for that."""
+
+    def files(s, job):
+        """The largest new pack of the result: its path without an ending."""
+        [*names] = json.loads((job / "done").read_text())["packed"]["new"]
+        return max((job / "git/objects/pack" / name for name in names), key=lambda p: p.with_suffix(".pack").stat().st_size)
+
+    def foreign(s):
+        """A pack without a fault, of another repository. Its path without an ending."""
+        there = s.make("foreign", format=s.kind)
+        s.commit(there, "foreign", 3000)
+        s.git(None, "repack", "-q", "-a", "-d", cwd=there)
+        [pack] = (there / ".git/objects/pack").glob("*.pack")
+        return pack.with_suffix("")
+
+    def put(source, target):
+        target.unlink(missing_ok=True)
+        shutil.copyfile(source, target)
+
+    def missing_pack(s, job):
+        for path in files(s, job).parent.glob(files(s, job).name + ".*"):
+            path.unlink()
+
+    def missing_index(s, job):
+        files(s, job).with_suffix(".idx").unlink()
+
+    def shortened_pack(s, job):
+        path = files(s, job).with_suffix(".pack")
+        whole = path.read_bytes()
+        path.unlink()
+        path.write_bytes(whole[: len(whole) // 2])
+
+    def exchanged_pack(s, job):
+        """Pack and index fit each other, and lack what is needed."""
+        other = foreign(s)
+        for ending in (".pack", ".idx", ".rev"):
+            put(other.with_suffix(ending), files(s, job).with_suffix(ending))
+
+    def renamed_pack(s, job):
+        """The same, and the result says so."""
+        other, done = foreign(s), json.loads((job / "done").read_text())
+        for ending in (".pack", ".idx", ".rev"):
+            put(other.with_suffix(ending), (job / "git/objects/pack" / other.name).with_suffix(ending))
+        done["packed"]["new"] = [other.name]
+        (job / "done").write_text(json.dumps(done))
+
+    def exchanged_index(s, job):
+        put(foreign(s).with_suffix(".idx"), files(s, job).with_suffix(".idx"))
+
+    def linked_pack(s, job):
+        path = files(s, job).with_suffix(".pack")
+        path.rename(s.top / "elsewhere.pack")
+        path.symlink_to(s.top / "elsewhere.pack")
+
+    def linked_directory(s, job):
+        """The directory of the packs is another one, with the same in it."""
+        (job / "git/objects/pack").rename(s.top / "elsewhere")
+        (job / "git/objects/pack").symlink_to(s.top / "elsewhere")
+
+    def changed_tips(s, job):
+        """A push needs again what was left out, and the job says that this was known."""
+        s.git("bob", "push", "-q", s.url("bob/tool", "bob", "http"), f"{s.old}:refs/heads/again", cwd=s.work / "other")
+        s.confirmed["refs/heads/again"] = s.old
+        with (job / "tips").open("a") as f:
+            f.write(f"{s.old}\n")
+
+    def changed_refs(s, job):
+        """The worker sees one ref, to the first commit, and all else is old."""
+        first = s.git(None, "rev-list", "--max-parents=0", "HEAD", cwd=s.here).stdout.strip()
+        (job / "git/packed-refs").write_text(f"{first} refs/held/1000000000001\n")
+
+    def damaged_list(s, job):
+        path = job / "git/objects/pack/multi-pack-index"
+        whole = bytearray(path.read_bytes())
+        whole[len(whole) // 2] ^= 255
+        path.unlink()
+        path.write_bytes(whole)
+
+    def damaged_graph(s, job):
+        [path] = (job / "git/objects/info/commit-graphs").glob("graph-*.graph")
+        whole = bytearray(path.read_bytes())
+        whole[-40] ^= 255
+        path.unlink()
+        path.write_bytes(whole)
+
+    def said_to_stay(s, job):
+        """The result says that the packs which go stay as well, so whatever they have would be there."""
+        done = json.loads((job / "done").read_text())
+        done["packed"]["stay"] += done["packed"]["old"]
+        (job / "done").write_text(json.dumps(done))
+        renamed_pack(s, job)
+
+    def one(case):
+        (change, *words), format = case
+        with shop(format=format) as s:
+            s.kind = format
+            settle(s)
+            s.pushes()
+            s.old, _ = lay_new(s)
+            early = change in (changed_tips, changed_refs)
+            if change is changed_refs:
+                # Young objects stay in any case.
+                for path in (s.directory(s.id) / "objects/pack").iterdir():
+                    os.utime(path, (time.time() - 40 * 86400,) * 2)
+            s.close_gate(*(("for-each-ref", "before") if change is changed_refs else ("commit-graph", "after")))
+            order = s.order(*words)
+            s.reached()
+            job = s.data / "work" / s.jobs()[0]
+            if early:
+                change(s, job)
+            s.server.kill()
+            order.communicate(timeout=60)
+            s.open_gate()
+            wait((job / "done").exists, why=s.state)
+            if not early:
+                change(s, job)
+            before = s.packs()
+            s.start()
+            wait(lambda: not job.exists(), why=s.state)
+            s.wait_until_packed()
+            s.check_refs()
+            assert set(before) <= set(s.packs()), "old packs were deleted"
+            if change is not changed_tips:
+                assert s.server_said("could not maintain a repository") or s.server_said("gave up work that this server cannot use"), s.state()
+            assert s.maintain("--full")["result"] == "done"
+            assert len(s.packs()) == 1, s.packs()
+            assert not (s.directory(s.id) / "objects/from-work").exists(), "what was taken out of the job is still there"
+            s.check_all()
+        return " ".join([change.__name__.replace("_", " "), *words])
+
+    everything = (missing_pack, missing_index, shortened_pack, exchanged_pack, renamed_pack, exchanged_index, linked_pack, linked_directory, changed_tips, changed_refs, damaged_list, damaged_graph)
+    cases = [*((c, "--full") for c in everything), *((c,) for c in (missing_pack, exchanged_pack, renamed_pack, exchanged_index, said_to_stay))]
+    cases = [c for c in cases if ONLY in c[0].__name__]
+    with concurrent.futures.ThreadPoolExecutor(4) as pool:
+        return ", ".join(all_of(pool, one, [(c, FORMATS[n % 2]) for n, c in enumerate(cases)]))
+
+
+def all_of(pool, one, cases):
+    """What `one` answers for each case. All of them run, and then every failure is told."""
+    jobs = [pool.submit(one, c) for c in cases]
+    concurrent.futures.wait(jobs)
+    failed = [(c, j.exception()) for c, j in zip(cases, jobs, strict=True) if j.exception()]
+    for case, e in failed:
+        print(f"--- {case}", "".join(traceback.format_exception(e))[-1500:], flush=True)
+    assert not failed, f"{len(failed)} of {len(cases)} cases failed"
+    return [j.result() for j in jobs]
+
+
+def no_way_into_the_repository():
+    """What the worker reads are symbolic links, so that a repository it may only read stays as it is. What it made has no
+    second name in `work` once it is in the repository."""
+    with shop() as s:
+        s.serve_worker()
+        for words in ([], ["--full"]):
+            s.pushes()
+            s.commit(s.here, "loose", 100)
+            where = s.directory(s.id) / "objects"
+            s.close_gate("pack-objects")
+            order = s.order(*words)
+            s.reached()
+            [job] = [s.data / "work" / name for name in s.jobs()]
+            theirs = {(p.stat().st_dev, p.stat().st_ino) for p in where.rglob("*") if p.is_file()}
+            files = [p for p in (job / "git").rglob("*") if p.is_file()]
+            links = [p for p in files if p.is_symlink()]
+            assert len(links) >= 5 and not [p for p in files if not p.is_symlink() and (p.stat().st_dev, p.stat().st_ino) in theirs], files
+            s.open_gate()
+            assert s.result(order)["result"] == "done"
+            for p in where.rglob("*"):
+                assert p.is_symlink() or not p.is_file() or p.stat().st_nlink == 1, f"{p} has another name"
+        s.check_all()
+
+
+def not_while_it_may_not():
+    """While the worker packs, the maintenance of the repository gets left out: it ended the server too often. The result waits."""
+    with shop() as s:
+        settle(s)
+        s.pushes()
+        before = s.packs()
+        s.close_gate("commit-graph", "after")
+        order = s.order("--full")
+        s.reached()
+        with contextlib.closing(sqlite3.connect(s.data / "blood-source.db", isolation_level=None, timeout=20)) as db:
+            db.execute("INSERT INTO careful_steps (name, subject, is_running, cut_short, at) VALUES ('maintenance', ?, 0, 9, 1) "
+                       "ON CONFLICT (name, subject) DO UPDATE SET is_running = 0, cut_short = 9, at = 1", (s.id,))
+        s.open_gate()
+        said = s.result(order)
+        assert said["result"] == "postponed" and "left out" in said["reason"], said
+        assert s.packs() == before and len(s.jobs()) == 1, (s.packs(), s.jobs())
+        assert s.query("SELECT cut_short FROM careful_steps WHERE name = 'maintenance'") == [(9,)], "it was forgotten"
+        # Whoever asks for it now means it, and the packs are not made again.
+        made = s.commands("for-each-ref")
+        assert s.maintain("--full")["result"] == "done"
+        assert s.commands("for-each-ref") == made and len(s.packs()) == 1
+        s.check_all()
 
 
 def brought_in_twice():
@@ -1088,9 +1356,12 @@ def a_full_disk():
     return "\n" + done.stdout.rstrip()
 
 
-TESTS = [the_server_starts_one_and_ends_it, only_one_works, a_service_takes_over_from_a_child, a_restart_repeats_nothing, killed_at_each_stage,
-         a_job_that_always_ends_its_worker, other_versions, another_program, changed_meanwhile, nothing_goes_under_an_operation, an_old_result, brought_in_twice,
-         not_ours, hammered, killed_while_it_comes_in, data_in_another_place, without_a_server, a_full_disk]
+TESTS = [the_server_starts_one_and_ends_it, only_one_works, a_service_takes_over_from_a_child,
+         a_restart_repeats_nothing, killed_at_each_stage, a_job_that_always_ends_its_worker, other_versions,
+         another_program, changed_meanwhile, nothing_goes_under_an_operation, named_by_the_database_only,
+         an_old_result, a_damaged_result, no_way_into_the_repository, not_while_it_may_not,
+         brought_in_twice, not_ours, hammered, killed_while_it_comes_in, data_in_another_place,
+         without_a_server, a_full_disk]
 
 
 def run(test):

@@ -102,6 +102,12 @@ pub fn leave(name: str, subject: i64) needs { sql.Db } fails { sql.Error } {
     let _ = sql"DELETE FROM careful_steps WHERE name = $name AND subject = $subject".exec()?
 }
 
+/// The same for a step that can have ended while it was paused, see [[pause]]. Then it has shown nothing: how often it was
+/// cut short stays written down.
+pub fn leave_or_rest(name: str, subject: i64) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"DELETE FROM careful_steps WHERE name = $name AND subject = $subject AND (is_running = 1 OR cut_short = 0)".exec()?
+}
+
 /// The step waits for another process, for minutes or hours, and can end nothing meanwhile. How often it was cut
 /// short stays written down. Call [[enter]] when it goes on.
 pub fn pause(name: str, subject: i64) needs { sql.Db } fails { sql.Error } {

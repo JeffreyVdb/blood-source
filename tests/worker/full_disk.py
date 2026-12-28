@@ -107,7 +107,8 @@ def rounds(top, two_disks, stage, format):
             wait(lambda: not job.exists() and not s.jobs(), why=s.state)
             s.check_all()
             # Half of a copy would be left here.
-            left = [p.name for p in (s.directory(s.id) / "objects").rglob("tmp_*")]
+            objects = s.directory(s.id) / "objects"
+            left = [p.name for p in (*objects.rglob("tmp_*"), *objects.glob("from-work"))]
             assert not left, left
         assert s.worker.stop() == 0 and s.server.stop() == 0
         return counts
@@ -136,11 +137,12 @@ def filled_while_copying(top, format):
         s.commit(s.here, "large", 80_000 * KB)
         s.push()
         packs = s.directory(s.id) / "objects/pack"
+        taken = s.directory(s.id) / "objects/from-work/pack"
         for n in range(3):
             s.push()
             order = s.order("--full")
             while order.poll() is None:
-                if any(packs.glob("tmp_work_*")):
+                if any(taken.glob("*.new")):
                     disks[0].shrink()
                     break
             said = s.result(order)
@@ -196,8 +198,8 @@ def main():
                 if stage == "pack-objects":
                     assert counts["done"] > 1 and counts["failed"] > 1, "the disk was not full at the right moments"
                 else:
-                    # Links need no room, and nothing is copied that would not fit.
-                    assert set(counts) == {"done"} or (two and counts["done"] == 0), counts
+                    # On one disk the new packs are only moved. That needs next to nothing, but not nothing.
+                    assert (two and counts["done"] == 0) or (counts["done"] > 1 and counts["failed"] < 5), counts
             counts = copying.result()
             print(f"        two disks, full while a pack is copied: {dict(counts)}", flush=True)
             assert counts["cut"], "the disk was not full at the right moment"
