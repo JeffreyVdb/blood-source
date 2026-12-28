@@ -35,7 +35,7 @@ test "a long line is cut, and not in a character" {
 
 test "a secret across the end of a long line stays hidden" {
     let masks = Masks.new()
-    masks.add("correct-horse-battery")
+    let _ = masks.add("correct-horse-battery")
     let l = Lines.new()
     let line = "x".repeat(MOST_LINE - 5)
     line.push("correct-horse-battery and more\n")
@@ -52,7 +52,7 @@ test "what is not text is replaced" {
 test "a secret is hidden in all its forms" {
     let secret = "p&ss w\"rd/é"
     let masks = Masks.new()
-    masks.add(secret)
+    let _ = masks.add(secret)
     assert masks.hide_text("a $secret b") == "a *** b"
     for before in ["", "u", "us", "user:"] {
         let all = "$before$secret and more"
@@ -70,14 +70,14 @@ test "a secret is hidden in all its forms" {
 
 test "each line of a secret is hidden, and what overlaps" {
     let masks = Masks.new()
-    masks.add("first line\r\n  second line\nab\n")
+    let _ = masks.add("first line\r\n  second line\nab\n")
     assert masks.hide_text("first line") == "***"
     assert masks.hide_text("> second line <") == "> *** <"
     // Too short to be hidden by itself.
     assert masks.hide_text("ab") == "ab"
     let more = Masks.new()
-    more.add("abcdef")
-    more.add("defghi")
+    let _ = more.add("abcdef")
+    let _ = more.add("defghi")
     assert more.hide_text("1abcdefghi2") == "1***2"
     assert more.hide_text("abcdefabcdef") == "******"
     assert more.is_in("xabcdef") && !more.is_in("abcde")
@@ -85,19 +85,9 @@ test "each line of a secret is hidden, and what overlaps" {
 
 test "short and empty values hide nothing" {
     let masks = Masks.new()
-    masks.add("")
-    masks.add("ab")
-    masks.add("\n")
+    for value in ["", "ab", "\n"] { assert masks.add(value) }
     assert masks.longest() == 0
     assert masks.hide_text("abab") == "abab"
-}
-
-test "masks have a limit" {
-    let masks = Masks.new()
-    for i in 0u64..5_000 { masks.add("value-number-$i") }
-    assert masks.hide_text("value-number-7") != "value-number-7"
-    masks.add("z".repeat(5_000_000))
-    assert masks.longest() < 5_000_000
 }
 
 test "commands are read" {
@@ -129,7 +119,8 @@ test "signatures in addresses are hidden" {
     assert masks.hide_text("PUT https://x/content?sig=abcDEF123_-%2B&comp=block") == "PUT https://x/content?***&comp=block"
     assert masks.hide_text("{\"u\":\"https://x?a=1\\u0026sig=abcdefgh1\"}") == "{\"u\":\"https://x?a=1\\u0026***\"}"
     assert masks.hide_text("u=https%3A%2F%2Fx%3Fsig%3Dabcdefgh1") != "u=https%3A%2F%2Fx%3Fsig%3Dabcdefgh1"
-    for text in ["sig=9", "design=abcdefghij", "a_sig=abcdefghij", "sig", "s", "the sig of abcdefghij"] { assert masks.hide_text(text) == text }
+    for text in ["SIG=abcdefgh1", "Sig=abcdefgh1", "SIG%3Dabcdefgh1", "sIg%3dabcdefgh1", "sig\\u003Dabcdefgh1"] { assert masks.hide_text("?$text") == "?***" }
+    for text in ["sig=9", "DESIGN=abcdefghij", "design=abcdefghij", "a_sig=abcdefghij", "sig", "s", "the sig of abcdefghij"] { assert masks.hide_text(text) == text }
 }
 
 test "the token for artifacts" {

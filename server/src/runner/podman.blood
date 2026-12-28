@@ -9,6 +9,8 @@ pub struct Podman {
     pub env: Vec<str>,
     /// In front of every name, and in a label of everything that this runner makes.
     pub owner: str,
+    /// Where images may come from: see policy.blood. Empty in the service, which takes none.
+    pub policy: str = "",
 }
 
 /// The labels by which things are found again.
@@ -37,7 +39,10 @@ pub fn own_environment(temporary: str) -> Vec<str> needs { std.sys.Env } {
 
 pub fn Podman.program(p: Podman, more: Vec<str>) -> Program {
     let words = p.words.clone()
-    for w in more { words.push(w.clone()) }
+    for i in 0..more.len() {
+        words.push(more[i].clone())
+        if i == 0 && p.policy != "" && (more[0] == "pull" || more[0] == "run" || more[0] == "build") { words.push("--signature-policy=${p.policy}") }
+    }
     Program { words, env: p.env.clone() }
 }
 
@@ -50,7 +55,7 @@ pub fn Podman.ask(p: Podman, more: Vec<str>, limit_ms: u64) -> Outcome needs { H
 pub fn Podman.call(p: Podman, doing: str, more: Vec<str>, limit_ms: u64) -> str needs { Host } fails { Trouble } {
     let o = p.ask(more, limit_ms)?
     if o.is_late { fail Trouble { what: "$doing: it took longer than ${limit_ms / 1000} s" } }
-    if o.code != 0 { fail Trouble { what: "$doing: ${bs.system.shortened(last_line(o.errors), 2000)}" } }
+    if o.code != 0 { fail Trouble { what: "$doing: ${last_line(o.errors)}" } }
     o.text()
 }
 
@@ -117,6 +122,7 @@ pub fn Podman.clean(p: Podman, job: Option<u64>, alive: Vec<u64>) -> Vec<str> ne
         if !one.starts_with(begin) || keep.any({ prefix => one.starts_with(prefix) }) { continue }
         let _ = p.call("Podman could not remove a secret", ["secret", "rm", one.clone()], 60_000) ?? ""
     }
+    for what in p.clean_builds(job, alive) { wrong.push(what.clone()) }
     wrong
 }
 
@@ -139,17 +145,31 @@ pub fn Podman.missing_limits(p: Podman) -> Vec<str> needs { Host } fails { Troub
     out
 }
 
+/// The control group of a container that runs.
+pub fn Podman.group_of(p: Podman, container: str) -> Option<str> needs { Host } fails { Trouble } {
+    let pid = p.call("The container cannot be looked at", ["inspect", "--type=container", "--format={{.State.Pid}}", container.clone()], 60_000)?.trim().clone()
+    let text: Option<str> = if only(pid, "") && pid != "0" { try std.sys.Fs.read_text("/proc/$pid/cgroup") } else { .None }
+    let at = (text ?? return .None).trim().clone()
+    // slice: behind the three characters that are there.
+    if at.starts_with("0::/") { .Some(at[3..at.len()].clone()) } else { .Some("") }
+}
+
 /// Whether the system really holds a container to its limits. Podman says nothing when it cannot set them, and `info` can name
-/// limits that then have no effect.
-pub fn Podman.is_held(p: Podman, container: str, b: Bounds) -> bool needs { Host } fails { Trouble } {
-    let pid = p.call("The container of the job cannot be looked at", ["inspect", "--type=container", "--format={{.State.Pid}}", container.clone()], 60_000)?.trim().clone()
-    let text: Option<str> = if only(pid, "") { try std.sys.Fs.read_text("/proc/$pid/cgroup") } else { .None }
-    let at = (text ?? "").trim().clone()
-    if !at.starts_with("0::/") { return false }
-    // slice: behind the four characters that are there.
-    let path = at[4..at.len()].clone()
-    for (file, most) in [("memory.max", b.memory), ("pids.max", b.processes)] { if !is_below(path, file, most) { return false } }
-    true
+/// limits that then have no effect. `None` if the container does not run.
+pub fn Podman.is_held(p: Podman, container: str, b: Bounds) -> Option<bool> needs { Host } fails { Trouble } {
+    let path = p.group_of(container)? ?? return .None
+    for (file, most) in [("memory.max", b.memory), ("pids.max", b.processes), ("cpu.max", b.processors)] { if !is_below(path, file, most) { return .Some(false) } }
+    .Some(true)
+}
+
+/// What a file of a control group says. Of processors it is two numbers, a time and how long that is for, and here thousandths.
+pub fn limit_in(text: str) -> Option<u64> {
+    let parts = text.trim().split(" ")
+    let first: u64 = std.num.parse_u64(parts[0]) ?? return .None
+    if parts.len() < 2 { return .Some(first) }
+    let second: u64 = std.num.parse_u64(parts[1]) ?? return .None
+    if second == 0 { return .None }
+    .Some((first.checked_mul(1000) ?? return .None) / second)
 }
 
 /// Whether the group, or one around it, has a limit in `file` that is at most `most`.
@@ -157,7 +177,7 @@ priv fn is_below(path: str, file: str, most: u64) -> bool needs { Host } {
     let group = path.clone()
     while group != "" {
         let text: Option<str> = try std.sys.Fs.read_text("/sys/fs/cgroup/$group/$file")
-        let limit: Option<u64> = try std.num.parse_u64((text ?? "").trim().clone())
+        let limit = limit_in(text ?? "")
         if limit is .Some(n) && n <= most { return true }
         let up = group.rfind("/") ?? 0
         // slice: before a slash that was found.

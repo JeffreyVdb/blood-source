@@ -97,8 +97,16 @@ priv fn Job.git(j: Job, words: Vec<str>, url: str, token: str) -> Program {
     Program { words: all, env }
 }
 
-priv fn Job.git_says(j: Job, doing: str, words: Vec<str>, url: str, token: str) -> str needs { Host } fails { Trouble } {
-    let o = run_program(j.git(words, url, token), GIT_MS, 16_777_216)?
+/// Git, for as long as the job may go on.
+priv fn Job.run_git(j: Job, signs: Signs, doing: str, p: Program, most: u64) -> Outcome needs { Host } fails { Trouble } {
+    let time = j.time(signs)
+    let o = run_program_while(p, GIT_MS, most, { => time.why_over(signs) })?
+    if o.stopped != "" { fail Trouble { what: "$doing: ${o.stopped}" } }
+    o
+}
+
+priv fn Job.git_says(j: Job, signs: Signs, doing: str, words: Vec<str>, url: str, token: str) -> str needs { Host } fails { Trouble } {
+    let o = j.run_git(signs, doing, j.git(words, url, token), 16_777_216)?
     if o.is_late { fail Trouble { what: "$doing: it took too long." } }
     if o.code != 0 { fail Trouble { what: "$doing: ${bs.system.shortened(j.masks.hide_text(last_line(o.errors)), 1000)}" } }
     o.text()
@@ -116,15 +124,26 @@ pub fn Job.fetch_action(mut j: Job, signs: Signs, uses: str) -> Fetched needs { 
     let is_hash = (ref.len() == 40 || ref.len() == 64) && is_hex(ref)
     let commit = if is_hash { std.text.ascii_lower_str(ref) } else { "" }
     if !is_hash || is_ours {
-        let said = j.git_says("The action $uses cannot be found", ["ls-remote", "--quiet", "--", url.clone(), "refs/tags/$ref", "refs/tags/$ref^{}", "refs/heads/$ref"], url, token)?
+        let said = j.git_says(signs, "The action $uses cannot be found", ["ls-remote", "--quiet", "--", url.clone(), "refs/tags/$ref", "refs/tags/$ref^{}", "refs/heads/$ref"], url, token)?
         if !is_hash { commit = commit_in(said, ref) ?? fail Trouble { what: "The action $uses cannot be found: $name has neither a tag nor a branch ${bs.system.quoted(ref)}." } }
     }
     let store = "${j.home.actions()}/${hash_of(url)}"
     let held = j.wait_for_lock(signs, "$store.lock")?
-    let done = try j.fill_store(store, url, token, commit, uses)
+    let place = j.fetched.len()
+    // As long as this is held, nobody removes the store to make room.
+    let done: Result<(), Trouble> = try {
+        j.fill_store(signs, store, url, token, commit, uses)?
+        j.write_files(signs, store, url, commit, uses, place)?
+    }
     Held.release(move held)
     match done { .Ok(_) => (), .Err(e) => fail e }
-    let place = j.fetched.len()
+    j.say("Action: $name@$ref ($commit)")?
+    j.fetched.push((key, Fetched { place, name: name.clone(), path: path.clone(), ref: ref.clone(), commit: commit.clone() }))
+    Fetched { place, name, path, ref, commit }
+}
+
+/// Writes the files of a commit into a directory of the job.
+priv fn Job.write_files(j: Job, signs: Signs, store: str, url: str, commit: str, uses: str, place: u64) needs { Host } fails { Trouble } {
     let to = "${j.room}/box/actions/$place"
     make_dir(to, OPEN_DIRECTORY)?
     let index = j.git(["--git-dir=$store", "--work-tree=$to", "read-tree", commit.clone()], url, "")
@@ -132,12 +151,10 @@ pub fn Job.fetch_action(mut j: Job, signs: Signs, uses: str) -> Fetched needs { 
     for p in [move index, move files] {
         let env = p.env.clone()
         env.push("GIT_INDEX_FILE=${j.room}/temporary/index-$place")
-        let o = run_program(Program { words: p.words.clone(), env }, GIT_MS, 1_048_576)?
-        if o.code != 0 { fail Trouble { what: "The files of the action $uses cannot be written: ${last_line(o.errors)}" } }
+        let doing = "The files of the action $uses cannot be written"
+        let o = j.run_git(signs, doing, Program { words: p.words.clone(), env }, 1_048_576)?
+        if o.code != 0 { fail Trouble { what: "$doing: ${bs.system.shortened(j.masks.hide_text(last_line(o.errors)), 1000)}" } }
     }
-    j.say("Action: $name@$ref ($commit)")?
-    j.fetched.push((key, Fetched { place, name: name.clone(), path: path.clone(), ref: ref.clone(), commit: commit.clone() }))
-    Fetched { place, name, path, ref, commit }
 }
 
 priv fn is_hex(text: str) -> bool {
@@ -158,28 +175,28 @@ priv fn commit_in(said: str, ref: str) -> Option<str> {
 }
 
 /// Waits for another job that uses the same store.
-priv fn Job.wait_for_lock(mut j: Job, signs: Signs, path: str) -> Held needs { Host } fails { Trouble } {
+pub fn Job.wait_for_lock(mut j: Job, signs: Signs, path: str) -> Held needs { Host } fails { Trouble } {
     let until = now_ms() + GIT_MS
     loop {
         if take_lock(path)? is .Some(held) { return held }
         let _ = j.look(signs)
-        if j.is_cancelled() || now_ms() > until { fail Trouble { what: "Another job uses the same action for too long." } }
+        if j.is_cancelled() || now_ms() > until { fail Trouble { what: "Another job uses for too long what this one needs too." } }
         pause(100)
     }
 }
 
 /// Makes sure that the commit is in the store.
-priv fn Job.fill_store(j: Job, store: str, url: str, token: str, commit: str, uses: str) needs { Host } fails { Trouble } {
+priv fn Job.fill_store(j: Job, signs: Signs, store: str, url: str, token: str, commit: str, uses: str) needs { Host } fails { Trouble } {
     let is_there = std.sys.Fs.exists("$store/HEAD") ?? false
     if !is_there {
         let format = if commit.len() == 64 { "sha256" } else { "sha1" }
-        let _ = j.git_says("The store of actions cannot be used", ["init", "--quiet", "--bare", "--template=", "--object-format=$format", store.clone()], url, "")?
+        let _ = j.git_says(signs, "The store of actions cannot be used", ["init", "--quiet", "--bare", "--template=", "--object-format=$format", store.clone()], url, "")?
     }
-    let has = run_program(j.git(["--git-dir=$store", "rev-list", "--objects", "--max-count=1", "--quiet", commit.clone()], url, ""), GIT_MS, 65_536)?.code == 0
+    let has = j.run_git(signs, "The store of actions cannot be used", j.git(["--git-dir=$store", "rev-list", "--objects", "--max-count=1", "--quiet", commit.clone()], url, ""), 65_536)?.code == 0
     if !has {
-        let _ = j.git_says("The action $uses cannot be fetched", ["--git-dir=$store", "fetch", "--quiet", "--depth=1", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", "--", url.clone(), commit.clone()], url, token)?
+        let _ = j.git_says(signs, "The action $uses cannot be fetched", ["--git-dir=$store", "fetch", "--quiet", "--depth=1", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", "--", url.clone(), commit.clone()], url, token)?
         // Git has checked that what came has the hash that was asked for. It has to be a commit as well.
-        let kind = j.git_says("The action $uses cannot be used", ["--git-dir=$store", "cat-file", "-t", commit.clone()], url, "")?
+        let kind = j.git_says(signs, "The action $uses cannot be used", ["--git-dir=$store", "cat-file", "-t", commit.clone()], url, "")?
         if kind != "commit" { fail Trouble { what: "The action $uses is no commit." } }
     }
     std.sys.write_text("$store.used", "${time_ms()}") ?? ()
@@ -203,7 +220,7 @@ pub fn make_room_for_actions(h: Home, most: u64) needs { Host } fails { Trouble 
         let held = take_lock("${h.actions()}/$name.lock")?
         if move held is .Some(h2) {
             // Moved first, so that a crash does not leave half of a repository. The lock stays: another job may wait for it.
-            std.sys.Fs.rename("${h.actions()}/$name", "${h.trash()}/action-$name-${random_name(6) ?? "0"}") ?? ()
+            std.sys.Fs.rename("${h.actions()}/$name", "${h.room_trash()}/action-$name-${random_name(6) ?? "0"}") ?? ()
             std.sys.Fs.remove("${h.actions()}/$name.used") ?? ()
             Held.release(move h2)
             all -= size

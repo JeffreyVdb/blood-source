@@ -54,7 +54,7 @@ priv fn texts_in(v: workflow.Value, name: str) -> Vec<str> {
 }
 
 pub fn read_given(source: str) -> Given fails { Trouble } {
-    let v = workflow.from_json(source) catch { m => fail Trouble { what: "the server described the job in a way that this runner does not understand: ${m.what}" } }
+    let v = workflow.from_large_json(source, MOST_GIVEN) catch { m => fail Trouble { what: "the server described the job in a way that this runner does not understand: ${m.what}" } }
     let id = whole(v.get("id")) ?? fail Trouble { what: "the server gave a job without a number" }
     let token = text_in(v, "token")
     if token == "" || !only(token, "_-") { fail Trouble { what: "the server gave a job without a token" } }

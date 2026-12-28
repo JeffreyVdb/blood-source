@@ -8,68 +8,244 @@ namespace bs.runner
 priv const LEAST_MASKED: u64 = 3
 /// Of an encoding only a middle part can be looked for, and a short one is in every text.
 priv const LEAST_ENCODED: u64 = 4
-/// What `::add-mask::` may add, in values and in bytes. A job can print that as often as it likes.
-priv const MOST_MASKS: u64 = 20_000
-priv const MOST_MASK_BYTES: u64 = 4_194_304
+/// What the secrets of a job may need, in forms and in bytes. A hundred secrets of 64 KiB fit. A job whose secrets do
+/// not fit does not run: see `Job.set_up`.
+priv const MOST_FORMS: u64 = 4_000_000
+priv const MOST_FORM_BYTES: u64 = 268_435_456
+/// The same for what a job adds with `::add-mask::`. A step that goes above this is ended.
+priv const MOST_ADDED_FORMS: u64 = 200_000
+priv const MOST_ADDED_BYTES: u64 = 33_554_432
 
 pub const HIDDEN: str = "***"
 
-/// What to look for: every value in all its forms.
+/// What to look for: every value in all its forms. Nothing is ever left out silently: [[Masks.know]] and [[Masks.add]]
+/// say whether everything fitted.
 pub struct Masks {
-    /// By first byte, so that most places in a line cost one look.
-    priv by_first: Vec<Vec<std.bytes.Bytes>>,
-    priv known: Set<Vec<u8>>,
+    /// Each has more than twice as many forms as the one after it, so there are few, and adding one form at a time stays cheap.
+    priv tables: Vec<Table> = [],
+    /// Whether a form begins with these three bytes, one bit for each three. Most places in a line cost one look at this.
+    priv begins: Vec<u64>,
+    /// Lines that are too short to be looked for in a text, of values that have no longer ones.
+    priv lone: Set<Vec<u8>>,
     priv longest: u64 = 0,
-    priv bytes: u64 = 0,
+    priv added: u64 = 0,
+    priv added_bytes: u64 = 0,
 }
 
-pub fn Masks.new() -> Masks {
-    let by_first: Vec<Vec<std.bytes.Bytes>> = []
-    for _ in 0u64..256 { by_first.push([]) }
-    Masks { by_first, known: Set.new<Vec<u8>>() }
+/// Forms in the order of their bytes.
+priv struct Table {
+    text: std.bytes.Bytes,
+    /// Where each begins, and where the last one ends.
+    at: Vec<u64>,
+    /// For each form the longest other one that it begins with, or itself. `far` leaps over many of these at once, so that
+    /// a search does not get slow however many begin with each other.
+    near: Vec<u32>,
+    far: Vec<u32>,
 }
+
+/// Forms on their way into a table.
+priv struct Forms { text: std.bytes.Bytes, ends: Vec<u64>, most: u64, most_bytes: u64, is_full: bool = false }
+
+priv fn Forms.new(most: u64, most_bytes: u64) -> Forms { Forms { text: std.bytes.Bytes.new(), ends: [], most, most_bytes } }
+
+pub fn Masks.new() -> Masks { Masks { begins: Vec.filled<u64>(262_144, 0), lone: Set.new<Vec<u8>>() } }
 
 /// The length of the longest thing that is looked for.
 pub fn Masks.longest(m: Masks) -> u64 { m.longest }
 
-/// Hides `value` from now on: as it is, each of its lines, and as base64, in an address and in JSON.
-pub fn Masks.add(mut m: Masks, value: str) {
-    m.add_forms(value)
+/// Hides all of `values` from now on, the secrets that the runner itself knows. False if that is too much. Then nothing may
+/// be printed that could have one in it.
+pub fn Masks.know(mut m: Masks, values: Vec<str>) -> bool {
+    let forms = Forms.new(MOST_FORMS, MOST_FORM_BYTES)
+    for value in values {
+        m.note_lone(value)
+        forms.add_value(value)
+        if forms.is_full { return false }
+    }
+    m.take(forms)
+    true
+}
+
+/// Hides `value` from now on, which a job asked for. False if a job has asked for too much, and then `value` is not hidden.
+pub fn Masks.add(mut m: Masks, value: str) -> bool {
+    let forms = Forms.new(std.u64.saturating_sub(MOST_ADDED_FORMS, m.added), std.u64.saturating_sub(MOST_ADDED_BYTES, m.added_bytes))
+    forms.add_value(value)
+    if forms.is_full { return false }
+    m.note_lone(value)
+    m.added += forms.ends.len()
+    m.added_bytes += forms.text.len()
+    m.take(forms)
+    true
+}
+
+priv fn lines_of(value: str) -> Vec<str> { [line.trim().clone() for line in value.replace("\r", "\n").split("\n") if line.trim() != ""] }
+
+/// Of a value such as "a\nb" no line can be looked for within others. A line of a log that is nothing else is hidden.
+priv fn Masks.note_lone(mut m: Masks, value: str) {
+    if value.len() < LEAST_MASKED { return }
+    let lines = lines_of(value)
+    if lines.len() < 2 || lines.any({ l => l.len() >= LEAST_MASKED }) { return }
+    for line in lines { let _ = m.lone.insert(std.bytes.of_str(line)) }
+}
+
+/// A value as it is, each of its lines, the ways in which a shell puts several lines into one, and all that as base64, in an
+/// address and in JSON.
+priv fn Forms.add_value(mut f: Forms, value: str) {
+    f.add_forms(value)
     // As a shell gives it, without the line end of a file that it came from.
-    m.add_forms(value.trim())
-    if value.contains("\n") || value.contains("\r") {
-        for line in value.replace("\r", "\n").split("\n") { m.add_forms(line.trim()) }
+    let whole = value.trim()
+    if whole != value { f.add_forms(whole) }
+    let lines = lines_of(value)
+    if lines.len() > 1 {
+        for line in lines { f.add_forms(line) }
+        for between in ["", " "] { f.add_forms(std.text.join(lines, between)) }
+    }
+    if whole.contains(" ") || whole.contains("\t") || lines.len() > 1 {
+        // `echo $VALUE` without quotes.
+        let words = [w.clone() for w in whole.replace("\t", " ").replace("\r", " ").replace("\n", " ").split(" ") if w != ""]
+        let plain = std.text.join(words, " ")
+        if plain != whole && plain.len() >= LEAST_MASKED { f.push(std.bytes.of_str(plain)) }
     }
 }
 
-priv fn Masks.add_forms(mut m: Masks, value: str) {
-    if value.len() < LEAST_MASKED { return }
+priv fn Forms.add_forms(mut f: Forms, value: str) {
+    if value.len() < LEAST_MASKED || f.is_full { return }
     let bytes = std.bytes.of_str(value)
-    if m.known.contains(bytes) { return }
-    m.add_one(bytes)
+    f.push(bytes)
     for alphabet in [std.enc.Base64.Standard, std.enc.Base64.Url] {
         for before in 0u64..3 {
             let form = inside_base64(bytes, before, alphabet)
-            if form.len() >= LEAST_ENCODED { m.add_one(std.bytes.of_str(form)) }
+            if form.len() >= LEAST_ENCODED { f.push(std.bytes.of_str(form)) }
         }
-        m.add_one(std.bytes.of_str(std.enc.base64_str(bytes, alphabet)))
+        f.push(std.bytes.of_str(std.enc.base64_str(bytes, alphabet)))
     }
     for form in [in_address(value, false, false), in_address(value, true, false), in_address(value, false, true)] {
-        if form != value { m.add_one(std.bytes.of_str(form)) }
+        if form != value { f.push(std.bytes.of_str(form)) }
     }
     let json = std.json.encode<str>(value)
     // slice: without the quotes that encode puts around it.
     let inside = json[1..json.len() - 1].clone()
-    if inside != value { m.add_one(std.bytes.of_str(inside)) }
+    if inside != value { f.push(std.bytes.of_str(inside)) }
 }
 
-priv fn Masks.add_one(mut m: Masks, form: Vec<u8>) {
-    if form.is_empty() || m.known.len() >= MOST_MASKS || m.bytes + form.len() > MOST_MASK_BYTES { return }
-    if !m.known.insert(form.clone()) { return }
-    m.bytes += form.len()
-    m.longest = std.num.max(m.longest, form.len())
-    let first = form[0].to_u64()
-    m.by_first[first].push(std.bytes.Bytes.from_vec(form.clone()))
+priv fn Forms.push(mut f: Forms, form: [u8]) {
+    if f.is_full || f.ends.len() >= f.most || f.text.len() + form.len() > f.most_bytes {
+        f.is_full = true
+        return
+    }
+    f.text.push_bytes(form)
+    f.ends.push(f.text.len())
+}
+
+// Searching
+
+priv fn Masks.take(mut m: Masks, f: Forms) {
+    if f.ends.is_empty() { return }
+    let begin: u64 = 0
+    for end in f.ends {
+        m.longest = std.num.max(m.longest, end - begin)
+        let place = place_of(f.text.view_of(), begin)
+        m.begins[place / 64] = m.begins[place / 64] | (1u64 << (place % 64))
+        begin = end
+    }
+    let fresh = table_of(f.text, f.ends)
+    while !m.tables.is_empty() && m.tables[m.tables.len() - 1].len() <= 2 * fresh.len() {
+        let last = m.tables.pop() ?? break
+        fresh = joined_tables(last, fresh)
+    }
+    m.tables.push(move fresh)
+}
+
+/// The number that three bytes make.
+@inline
+priv fn place_of(text: [u8], at: u64) -> u64 { (text[at].to_u64() << 16) | (text[at + 1].to_u64() << 8) | text[at + 2].to_u64() }
+
+priv fn Table.len(t: Table) -> u64 { t.near.len() }
+// slice: the borders that were noted when the table was made.
+priv fn Table.form(t: Table, i: u64) -> [u8] { t.text.view_range(t.at[i], t.at[i + 1]) }
+
+priv fn joined_tables(a: Table, b: Table) -> Table {
+    let text = std.bytes.Bytes.with_capacity(a.text.len() + b.text.len())
+    text.push_bytes(a.text.view_of())
+    text.push_bytes(b.text.view_of())
+    let ends: Vec<u64> = []
+    for i in 1..a.at.len() { ends.push(a.at[i]) }
+    for i in 1..b.at.len() { ends.push(a.text.len() + b.at[i]) }
+    table_of(text, ends)
+}
+
+/// Sorts forms and drops those that are there twice.
+priv fn table_of(all: std.bytes.Bytes, ends: Vec<u64>) -> Table {
+    let order: Vec<(u64, u64)> = Vec.with_capacity<(u64, u64)>(ends.len())
+    let begin: u64 = 0
+    for end in ends {
+        order.push((begin, end))
+        begin = end
+    }
+    order.sort_by({ (a: (u64, u64), b: (u64, u64)) -> Ordering => std.bytes.cmp(all.view_range(a.0, a.1), all.view_range(b.0, b.1)) })
+    let t = Table { text: std.bytes.Bytes.with_capacity(all.len()), at: [0], near: [], far: [] }
+    let depth: Vec<u32> = []
+    for (from, to) in order {
+        let form = all.view_range(from, to)
+        let own = t.len()
+        // Of all before it, those that it begins with are the one before it or what that one begins with.
+        let up = own
+        if own > 0 {
+            let same = same_beginning(t.form(own - 1), form)
+            let before = own - 1
+            if same == form.len() && same == t.form(before).len() { continue }
+            up = t.within(before, same) ?? own
+        }
+        let leap = up
+        if up != own {
+            let next = t.far[up].to_u64()
+            let last = t.far[next].to_u64()
+            if depth[up] - depth[next] == depth[next] - depth[last] { leap = last }
+        }
+        t.text.push_bytes(form)
+        t.at.push(t.text.len())
+        t.near.push(up.to_u32())
+        t.far.push(leap.to_u32())
+        depth.push(if up == own { 0 } else { depth[up] + 1 })
+    }
+    t
+}
+
+/// How many bytes two texts have in common at their beginning.
+priv fn same_beginning(a: [u8], b: [u8]) -> u64 {
+    let most = std.num.min(a.len(), b.len())
+    let at: u64 = 0
+    // In blocks first.
+    // slice: the loop ends before less than 32 are left.
+    while at + 32 <= most && std.bytes.cmp(a[at..at + 32], b[at..at + 32]) == .Equal { at += 32 }
+    while at < most && a[at] == b[at] { at += 1 }
+    at
+}
+
+/// The form `i`, or the longest one that it begins with, that has at most `most` bytes.
+priv fn Table.within(t: Table, i: u64, most: u64) -> Option<u64> {
+    let now = i
+    while t.at[now + 1] - t.at[now] > most {
+        let far = t.far[now].to_u64()
+        let near = t.near[now].to_u64()
+        if near == now { return .None }
+        now = if t.at[far + 1] - t.at[far] > most { if far == now { near } else { far } } else { near }
+    }
+    .Some(now)
+}
+
+/// The length of the longest form that `text` begins with, or 0.
+priv fn Table.longest_at(t: Table, text: [u8]) -> u64 {
+    // The last one that does not come after the text: it is what we look for, or begins with that.
+    let low: u64 = 0
+    let high = t.len()
+    while low < high {
+        let middle = (low + high) / 2
+        if std.bytes.cmp(t.form(middle), text) == .Greater { high = middle } else { low = middle + 1 }
+    }
+    if low == 0 { return 0 }
+    let found = t.within(low - 1, same_beginning(t.form(low - 1), text)) ?? return 0
+    t.at[found + 1] - t.at[found]
 }
 
 /// The characters of base64 that are the same whatever stands around `bytes`, when `before` bytes (0 to 2)
@@ -106,41 +282,66 @@ priv fn in_address(value: str, small: bool, form: bool) -> str {
 /// `line` with everything hidden that is to be. What overlaps becomes one `***`.
 pub fn Masks.hide(m: Masks, line: [u8]) -> std.bytes.Bytes {
     let out = std.bytes.Bytes.with_capacity(line.len())
-    let at: u64 = 0
-    // Everything before this belongs to something that is hidden.
+    // Everything before this is written or hidden.
     let until: u64 = 0
-    while at < line.len() {
+    for at in 0..line.len() {
         let found: u64 = 0
-        for form in m.by_first[line[at].to_u64()] {
-            let n = form.len()
-            if n > found && n <= line.len() - at && std.bytes.cmp(line[at..at + n], form.view_of()) == .Equal { found = n }
+        if at + 3 <= line.len() {
+            let place = place_of(line, at)
+            if (m.begins[place / 64] >> (place % 64)) & 1 == 1 {
+                // slice: from a place in the line to its end, or to where nothing can be longer.
+                let rest = line[at..std.num.min(line.len(), at + m.longest)]
+                for t in m.tables { found = std.num.max(found, t.longest_at(rest)) }
+            }
+            if line[at] | 32 == 's' { found = std.num.max(found, signature_at(line, at)) }
         }
-        found = std.num.max(found, if line[at] == 's' { signature_at(line, at) } else { 0 })
-        if found > 0 {
-            if at >= until { out.push_str(HIDDEN) }
-            until = std.num.max(until, at + found)
+        if found == 0 { continue }
+        if at >= until {
+            // slice: from what was written to here.
+            out.push_bytes(line[until..at])
+            out.push_str(HIDDEN)
         }
-        if at >= until { out.push_byte(line[at]) }
-        at += 1
+        until = std.num.max(until, at + found)
     }
+    // slice: `until` is at most the length of the line.
+    out.push_bytes(line[until..line.len()])
     out
 }
 
+/// The same for a whole line of a log, which can be a part of a secret that is too short to be looked for elsewhere.
+pub fn Masks.hide_line(m: Masks, line: [u8]) -> std.bytes.Bytes {
+    if !m.lone.is_empty() && line.len() < 16 && m.lone.contains(std.bytes.of_str(std.text.from_utf8_lossy(line).trim())) {
+        let out = std.bytes.Bytes.new()
+        out.push_str(HIDDEN)
+        return out
+    }
+    m.hide(line)
+}
+
 /// The length of `sig=` and what follows it, if that begins at `at`: addresses for artifacts have a secret there, ours and
-/// those of others.
+/// those of others. In capitals or not, as some programs write names in their logs.
 priv fn signature_at(line: [u8], at: u64) -> u64 {
     // Not within a word, unless what is before it is \u0026 or %26.
-    let is_coded = at >= 5 && line[at - 5] == 'u' || at >= 3 && line[at - 3] == '%'
+    let is_coded = at >= 5 && line[at - 5] | 32 == 'u' || at >= 3 && line[at - 3] == '%'
     if at > 0 && !is_coded && (std.text.is_ascii_alnum(line[at - 1]) || line[at - 1] == '_') { return 0 }
     let begin: u64 = 0
-    for front in ["sig=", "sig%3D", "sig%3d", "sig\\u003d"] {
+    for front in ["sig=", "sig%3d", "sig\\u003d"] {
         let n = front.len()
-        if n <= line.len() - at && std.bytes.cmp(line[at..at + n], std.bytes.of_str(front)) == .Equal { begin = at + n }
+        if n <= line.len() - at && is_same_folded(line[at..at + n], front) { begin = at + n }
     }
     if begin == 0 { return 0 }
     let end = begin
     while end < line.len() && (std.text.is_ascii_alnum(line[end]) || is_one_of(line[end], "-_%.~+/=")) { end += 1 }
     if end - begin < 8 { 0 } else { end - at }
+}
+
+/// Whether `text` is `small`, which has no capitals, in capitals or not. Both are equally long.
+priv fn is_same_folded(text: [u8], small: str) -> bool {
+    for i in 0..text.len() {
+        let b = text[i]
+        if (if b >= 'A' && b <= 'Z' { b + 32 } else { b }) != small.byte(i) { return false }
+    }
+    true
 }
 
 priv fn is_one_of(b: u8, all: str) -> bool {

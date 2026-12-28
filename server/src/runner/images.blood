@@ -19,6 +19,34 @@ priv fn note_image(h: Home, name: str, is_new: bool) needs { Host } {
     write_durable(path, std.json.encode<ImageNote>(ImageNote { name: name.clone(), fetched_at, used_at: time_ms() })) ?? ()
 }
 
+/// Instead of a name, as long as nobody knows which images are needed.
+priv const ANY_IMAGE: str = "*"
+
+/// Notes in the directory of the job that it needs an image until it is over. From then on nobody removes that, and nobody is
+/// removing it at this moment. If it is gone it is fetched again now.
+pub fn Job.hold_image(mut j: Job, signs: Signs, name: str) needs { Host } fails { Trouble } {
+    let held = j.wait_for_lock(signs, "${j.home.images()}/lock")?
+    if !j.held.contains(name) { j.held.push(name.clone()) }
+    let out = try write_durable("${j.place}/images", std.text.join(j.held, "\n"))
+    Held.release(move held)
+    match out { .Ok(_) => (), .Err(e) => fail e }
+}
+
+pub fn Job.let_go_of_any_image(mut j: Job, signs: Signs) needs { Host } fails { Trouble } {
+    j.held.retain({ name: str => name != ANY_IMAGE })
+    write_durable("${j.place}/images", std.text.join(j.held, "\n"))?
+}
+
+/// The images that jobs need now.
+priv fn held_images(h: Home) -> Vec<str> needs { Host } fails { Trouble } {
+    let out: Vec<str> = []
+    for e in std.sys.Fs.list(h.jobs()) catch { e => fail trouble_of("The jobs of this runner cannot be read", e) } {
+        let text: Option<str> = try std.sys.Fs.read_text("${h.jobs()}/${e.name}/images")
+        for name in (text ?? "").split("\n") { if name != "" { out.push(name.clone()) } }
+    }
+    out
+}
+
 /// The image that the runner has for a label. It is the administrator's, so what Podman is signed in to may be used, and
 /// an older copy is better than none.
 pub fn Job.fetch_own_image(mut j: Job, signs: Signs, name: str) needs { Host } fails { Trouble } {
@@ -27,9 +55,13 @@ pub fn Job.fetch_own_image(mut j: Job, signs: Signs, name: str) needs { Host } f
         if !has { fail Trouble { what: "The image $name is not on this machine. Its administrator has to build it: see docs/RUNNERS.md." } }
         return
     }
+    j.hold_image(signs, name)?
+    // Only now it is certain whether it stays.
+    has = j.podman.ask(["image", "exists", name.clone()], 60_000)?.code == 0
     let old: Option<ImageNote> = read_json<ImageNote>(note_of(j.home, name))
     let is_fresh = if old is .Some(o) { time_ms() - o.fetched_at < FRESH_MS } else { false }
     if !(has && is_fresh) {
+        if !has { note_image(j.home, name, false) }
         j.pull(signs, name, "") catch {
             e => {
                 if !has || j.is_cancelled() { fail e }
@@ -44,6 +76,7 @@ pub fn Job.fetch_own_image(mut j: Job, signs: Signs, name: str) needs { Host } f
 /// that is here may be somebody else's.
 pub fn Job.fetch_image(mut j: Job, signs: Signs, name: str, username: str, password: str) needs { Host } fails { Trouble } {
     if name.starts_with("localhost/") {
+        j.keep_open("the name of an image", name)?
         if name.starts_with("localhost/bs-") { fail Trouble { what: "The image $name belongs to a job." } }
         if j.podman.ask(["image", "exists", name.clone()], 60_000)?.code != 0 { fail Trouble { what: "The image $name is not on this machine." } }
         return
@@ -57,8 +90,12 @@ pub fn Job.fetch_image(mut j: Job, signs: Signs, name: str, username: str, passw
         let secret = std.enc.base64_str(std.bytes.of_str("$username:$password"), .Standard)
         entries = "${std.json.encode<str>(key)}:{\"auth\":\"$secret\"},${std.json.encode<str>(registry)}:{\"auth\":\"$secret\"}"
     }
+    j.keep_open("the name of an image", name)?
     write_durable(file, "{\"auths\":{$entries}}")?
     defer std.sys.Fs.remove(file) ?? ()
+    j.hold_image(signs, name)?
+    // Before it is there, so that it goes one day whatever happens to this process.
+    note_image(j.home, name, false)
     j.pull(signs, name, file)?
     note_image(j.home, name, true)
 }
@@ -77,7 +114,7 @@ priv fn Job.pull(mut j: Job, signs: Signs, name: str, auth: str) needs { Host } 
 }
 
 /// Removes images that were not used for the longest time, as long as all together take more than they may. Only those
-/// that this runner fetched.
+/// that this runner fetched, and that no job needs. Other jobs can go on meanwhile.
 pub fn make_room_for_images(h: Home, p: Podman, most: u64) needs { Host } fails { Trouble } {
     let known: Vec<(i64, str)> = []
     for e in std.sys.Fs.list(h.images()) catch { e => fail trouble_of("The notes about images cannot be read", e) } {
@@ -87,9 +124,18 @@ pub fn make_room_for_images(h: Home, p: Podman, most: u64) needs { Host } fails 
     known.sort()
     for (_, name) in known {
         if images_size(p)? <= most { return }
-        // One that a container uses is not removed, and that is no mistake.
-        let gone = p.ask(["image", "rm", name.clone()], 300_000)?.code == 0 || p.ask(["image", "exists", name.clone()], 60_000)?.code != 0
-        if gone { std.sys.Fs.remove(note_of(h, name)) ?? () }
+        // Somebody notes at this moment what a job needs. The rest goes the next time.
+        let held = take_lock("${h.images()}/lock")? ?? return
+        let out: Result<(), Trouble> = try {
+            let needed = held_images(h)?
+            if !needed.contains(name) && !needed.contains(ANY_IMAGE) {
+                // One that a container of somebody else uses is not removed, and that is no mistake.
+                let gone = p.ask(["image", "rm", name.clone()], 300_000)?.code == 0 || p.ask(["image", "exists", name.clone()], 60_000)?.code != 0
+                if gone { std.sys.Fs.remove(note_of(h, name)) ?? () }
+            }
+        }
+        Held.release(move held)
+        if out is .Err(e) { fail e }
     }
 }
 
