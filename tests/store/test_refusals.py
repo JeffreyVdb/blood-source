@@ -93,10 +93,10 @@ def directories_of_others_stay_as_they_are():
             with open(path, "w") as f:
                 f.write(text)
 
-        for n, name in enumerate(["photo.jpg", ".hidden", "tmp/work", "tmp/new.db.mine", "snapshots/holiday.png", "lock", "lock/x", "installation.txt"]):
+        for n, name in enumerate(["photo.jpg", ".hidden", "tmp/work", "tmp/new.db.mine", "snapshots/holiday.png", "large-files/holiday.png", "large-files/tmp/new-42", "large-files/tmp/work", "lock", "lock/x", "installation.txt"]):
             data = fresh(f"d{n}")
             put(f"{data}/{name}")
-            text = refused_untouched(data, "base", "BadLock" if name == "lock/x" else "NotAnInstallation")
+            text = refused_untouched(data, "base", {"lock/x": "BadLock", "large-files/holiday.png": "DatabaseGone"}.get(name, "NotAnInstallation"))
             assert name.split("/")[-1] in text or name.split("/")[0] in text, text
         data = fresh("bytes")
         with open(os.fsencode(data) + b"/\xff", "w"):
@@ -108,6 +108,18 @@ def directories_of_others_stay_as_they_are():
         os.symlink(top + "/elsewhere", data + "/tmp")
         refused_untouched(data, "base", "NotADirectory")
         assert os.listdir(top + "/elsewhere") == ["new.db"]
+        # large-files/tmp is another such place. No first start puts anything there, not even one that was cut off.
+        data = fresh("signed")
+        put(data + "/lock", SIGNED)
+        put(data + "/large-files/tmp/new-42")
+        refused_untouched(data, "base", "NotAnInstallation")
+        os.remove(data + "/large-files/tmp/new-42")
+        assert h.run("open", data, "base")[0] == 0
+        put(top + "/beyond/new-42")
+        os.rmdir(data + "/large-files/tmp")
+        os.symlink(top + "/beyond", data + "/large-files/tmp")
+        refused_untouched(data, "base", "NotADirectory")
+        assert os.listdir(top + "/beyond") == ["new-42"]
         # What a start leaves that was cut off early is no obstacle.
         data = fresh("early")
         put(data + "/lock", SIGNED)

@@ -22,16 +22,17 @@ priv fn carry(p: bs.repositories.Passage, git: bs.vcs.Repository, commit: bs.vcs
         bs.repositories.Stopped.Database(e) => fail bs.work.Failure.Database(e),
         e => fail e,
     }
-    bring_files(p, git, commit)?
+    bring_files(p, git, commit, .None)?
     .None
 }
 
-/// Brings the large files that pointers in these commits name, if the first repository has them. Before any ref
+/// Brings the large files that pointers in the changes of these commits name, if the first repository has them: also for a
+/// pointer that `git` had before, because its file can be missing. `without` is as in `new_small`. Before any ref
 /// leads to the commits, so nobody sees them without their files. If they may not go there, or not any more, it brings
 /// nothing: whoever makes the refs asks too, and says so.
-priv fn bring_files(p: bs.repositories.Passage, git: bs.vcs.Repository, commit: bs.vcs.ObjectId) needs { Parts } fails { bs.work.Failure } {
+priv fn bring_files(p: bs.repositories.Passage, git: bs.vcs.Repository, commit: bs.vcs.ObjectId, without: Option<bs.vcs.ObjectId>) needs { Parts } fails { bs.work.Failure } {
     if !(bs.lfs.can_bring(p.from, p.to) catch { e => fail bs.work.Failure.Database(e) }) { return }
-    let found = asked(try bs.vcs.VersionControl.new_small(git, commit, bs.lfs.POINTER))?
+    let found = asked(try bs.vcs.VersionControl.new_small(git, commit, without, bs.files.BEFORE_HASH))?
     if found.is_empty() { return }
     bs.work.write({ tx => provide { sql.InTx(tx) } {
         // From this transaction on, people can get them. Reading the commits took a while.
@@ -39,11 +40,13 @@ priv fn bring_files(p: bs.repositories.Passage, git: bs.vcs.Repository, commit: 
     } })?
 }
 
-/// The same once more before a merge: somebody can have uploaded a file after the commit that needs it.
+/// The same once more before a merge: somebody can have uploaded a file after the commit that needs it. It looks at
+/// everything that is new to the base branch, also if another branch had it already.
 priv fn bring_late_files(m: MergeRequest) needs { Parts } fails { bs.work.Failure } {
     let from = m.head_repository_id ?? return
     if from == m.repository_id { return }
-    bring_files(way_in(m, from)?, place_of(m.repository_id)?, id_of(m.head_commit)?)?
+    let base: Option<bs.vcs.ObjectId> = if tip_of(m.repository_id, m.base_branch)? is .Some(tip) { .Some(id_of(tip)?) } else { .None }
+    bring_files(way_in(m, from)?, place_of(m.repository_id)?, id_of(m.head_commit)?, base)?
 }
 
 priv fn admitted(p: bs.repositories.Passage) -> Option<bs.repositories.Barrier> needs { sql.Db } fails { bs.work.Failure } {

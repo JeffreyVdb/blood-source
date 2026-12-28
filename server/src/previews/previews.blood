@@ -126,7 +126,7 @@ priv fn read_kept(l: bs.store.Layout, key: str, name: str) -> Found needs { std.
     let end = whole.len() - HASH
     let bytes = whole[0..end].to_vec()
     let hash = std.crypto.sha256(bytes)
-    if hash[0..HASH] == whole[end..whole.len()] { .Picture { bytes } } else { .Unknown }
+    if hash[0..HASH] == whole[end..whole.len()] { .Picture { bytes } } else { .Unknown } // slice: a SHA-256 has as many bytes.
 }
 priv const HASH: u64 = 32
 

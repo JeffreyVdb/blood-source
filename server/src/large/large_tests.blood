@@ -129,20 +129,23 @@ test "what is not as announced leaves nothing" {
     }
 }
 
+priv fn sized(digit: str, size: u64) -> File { File { sha256: digit.repeat(64), size } }
+
 test "places and room are shared out" {
     let limits = Limits { at_once: 3, per_person: 2 }
     provide { std.sys.Host, Traffic.Live(limits) } {
-        let a = Traffic.begin(1, 9, 40, 100)?
-        let _ = Traffic.begin(1, 9, 40, 100)?
-        assert (try Traffic.begin(1, 9, 1, 100)).err() == .Some(Failure.TooMany { most: 2 })
+        let a = Traffic.begin(1, 9, sized("1", 40), 100)?
+        let _ = Traffic.begin(1, 9, sized("1", 40), 100)?
+        assert (try Traffic.begin(1, 9, sized("1", 1), 100)).err() == .Some(Failure.TooMany { most: 2 })
         // 80 of the 100 are promised.
-        assert (try Traffic.begin(2, 9, 21, 100)).err() == .Some(Failure.NoRoom)
+        assert (try Traffic.begin(2, 9, sized("2", 21), 100)).err() == .Some(Failure.NoRoom)
         Traffic.wrote(a, 30)
-        let _ = Traffic.begin(2, 9, 21, 71)?
-        assert (try Traffic.begin(3, 9, 0, 100)).err() == .Some(Failure.Busy)
-        assert Traffic.promised(9) == 101 && Traffic.promised(1) == 0
+        let _ = Traffic.begin(2, 9, sized("2", 21), 71)?
+        assert (try Traffic.begin(3, 9, sized("3", 0), 100)).err() == .Some(Failure.Busy)
+        // Each file once, with the largest size that somebody gave.
+        assert Traffic.promised(9) == [sized("1", 40), sized("2", 21)] && Traffic.promised(1).is_empty()
         Traffic.end(a)
-        let _ = Traffic.begin(3, 9, 0, 100)?
+        let _ = Traffic.begin(3, 9, sized("3", 0), 100)?
     }
 }
 

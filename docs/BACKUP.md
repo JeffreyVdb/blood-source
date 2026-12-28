@@ -199,7 +199,7 @@ Never put a backup or a snapshot next to an old `-wal` file: the two do not belo
 
 ## Large files
 
-Files of [Git LFS](LARGE-FILES.md) are in the backup, below `large-files/`. The next backup in the same directory links those that are there already. If one is missing or damaged on the server, the backup says so, has everything else, and ends with exit code 3. `backup verify` compares each with its hash. Backups with large files have format 4, which older versions of Blood Source do not read.
+Files of [Git LFS](LARGE-FILES.md) are in the backup, below `large-files/`. The next backup in the same directory links those that are there already. If one is missing or damaged on the server, the backup says so, still includes everything else, and ends with exit code 3. `backup verify` compares each with its hash. New backups use format 4, which older versions of Blood Source do not read.
 
 ## Look for problems
 

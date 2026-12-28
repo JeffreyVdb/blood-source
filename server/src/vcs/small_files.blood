@@ -1,10 +1,14 @@
-/// The small files of a repository that begin with certain words, wherever they are in it: for finding the
+/// The small files of a repository that have certain words in them, wherever they are: for finding the
 /// pointers to large files. `bs.lfs` knows what is in them.
 namespace bs.vcs
 
 /// All small files that Git keeps, also those that no ref leads to any more, while they are read. It has to be
 /// closed with [[VersionControl.close_small]], at any time.
+///
+/// Whoever reads them concludes something from what is not among them. So the end comes only if nothing was
+/// left out: every object of the list could be read, and everything that the refs lead to is there.
 pub linear struct SmallFiles {
+    priv repo: Repository,
     /// Git writes all objects here: `<kind> <size> <id>`.
     priv list: Stream,
     priv held: std.bytes.Bytes,
@@ -12,33 +16,37 @@ pub linear struct SmallFiles {
     priv ended: bool,
     /// And answers what is in them here.
     priv talk: Talk,
-    priv start: Vec<u8>,
+    priv words: Vec<u8>,
 }
 
-/// Files of this many bytes and fewer are small.
-pub const SMALL_FILE: u64 = 1023
+/// Files of this many bytes and fewer are small. A pointer should have less than 1024, but git-lfs 3.8.1 also
+/// reads one with empty lines behind it that is longer.
+pub const SMALL_FILE: u64 = 4096
 
-/// How many are asked for at once. All of their bytes fit into 1 MiB.
+/// How many are asked for at once. All of their bytes fit into 4 MiB.
 priv const SMALL_AT_ONCE: u64 = 1000
 
 /// How many bytes one commit may bring. Enough for a hundred thousand pointers.
 priv const MOST_SMALL_BYTES: u64 = 16_777_216
 
-priv fn stream_small(repo: Repository, start: str) -> SmallFiles needs { Machine } fails { Error } {
+priv fn stream_small(repo: Repository, words: str) -> SmallFiles needs { Machine } fails { Error } {
     let talk = talk(repo, slow(["cat-file", "--batch-command", "-Z", "--buffer"]))?
     errdefer Talk.stop(move talk)
     let list = open_stream(repo, slow(["cat-file", "--batch-all-objects", "--unordered", "--buffer", "--batch-check=%(objecttype) %(objectsize) %(objectname)"]), .Long)?
-    SmallFiles { list: move list, held: std.bytes.Bytes.new(), at: 0, ended: false, talk: move talk, start: std.bytes.of_str(start) }
+    SmallFiles { repo: repo.clone(), list: move list, held: std.bytes.Bytes.new(), at: 0, ended: false, talk: move talk, words: std.bytes.of_str(words) }
 }
 
 /// The next ones. `None` is the end, and everything was fine. There can be none in a piece.
 priv fn next_small(mut s: SmallFiles) -> Option<Vec<Vec<u8>>> needs { Machine } fails { Error } {
-    if s.ended { return .None }
+    if s.ended {
+        refuse_gaps(s.repo)?
+        return .None
+    }
     let ids: Vec<ObjectId> = []
     while !s.ended && ids.len() < SMALL_AT_ONCE {
         let end = std.bytes.find_byte(s.held.view_of(), s.at, s.held.len(), '\n')
         if end < s.held.len() {
-            if small_in(s.held.view_range(s.at, end)) is .Some(id) { ids.push(id) }
+            if small_in(s.held.view_range(s.at, end))? is .Some(id) { ids.push(id) }
             s.at = end + 1
             continue
         }
@@ -47,28 +55,41 @@ priv fn next_small(mut s: SmallFiles) -> Option<Vec<Vec<u8>>> needs { Machine } 
         if s.held.len() > LONGEST_LINE { fail Error.Damaged { detail: "the list of objects cannot be read" } }
         if read_stream(mut s.list, mut s.held, PIPE_BYTES)? == 0 { s.ended = true }
     }
-    .Some(read_beginning(mut s.talk, ids, s.start)?)
+    if s.ended && s.held.len() > s.at { fail Error.Damaged { detail: "the list of objects is cut short" } }
+    .Some(read_with(mut s.talk, ids, s.words, true)?)
 }
 
-/// The id in a line of the list, if it is one of a small file.
-priv fn small_in(line: [u8]) -> Option<ObjectId> {
+/// Fails if something is missing that the refs lead to. The list of objects says nothing of that, and Git ends it
+/// as if all were well.
+priv fn refuse_gaps(repo: Repository) needs { Machine } fails { Error } {
+    for f in findings_of(repo, .Connectivity, true)? { if f.is_error { fail Error.Damaged { detail: f.detail.clone() } } }
+}
+
+/// The id in a line of the list, if it is one of a small file. For an object that cannot be read the line is
+/// `<id> missing`, and Git goes on.
+priv fn small_in(line: [u8]) -> Option<ObjectId> fails { Error } {
     let words = split_bytes(line, ' ')
-    if words.len() != 3 || words[0] != b"blob".to_vec() { return .None }
-    if (number_in(words[1]) ?? return .None) > SMALL_FILE { return .None }
-    id_of_digits(words[2])
+    let unread = Error.Damaged { detail: "an object cannot be read: ${bs.system.without_hazards(std.text.from_utf8_lossy(line))}" }
+    if words.len() != 3 { fail unread }
+    let (kind, size, id) = (kind_of(words[0]), number_in(words[1]), id_of_digits(words[2]))
+    if kind is .None || size is .None || id is .None { fail unread }
+    if kind is .Some(.Blob) && size is .Some(n) && n <= SMALL_FILE { id } else { .None }
 }
 
-/// The content of those of `ids` that are small files and begin with `start`.
-priv fn read_beginning(mut t: Talk, ids: [ObjectId], start: [u8]) -> Vec<Vec<u8>> needs { Machine } fails { Error } {
+/// The content of those of `ids` that are small files and have `words` in them. If one is not there, it fails with `all`,
+/// and otherwise it leaves that out.
+priv fn read_with(mut t: Talk, ids: [ObjectId], words: [u8], all: bool) -> Vec<Vec<u8>> needs { Machine } fails { Error } {
     let out: Vec<Vec<u8>> = []
     if ids.is_empty() { return out }
     for id in ids { ask_object(mut t, false, std.bytes.of_str(id.hex())) }
     flush_questions(mut t)
-    for _ in ids {
-        // Maintenance can have deleted it a moment ago.
-        let .Some(head) = read_head(mut t)? else { continue }
+    for id in ids {
+        let .Some(head) = read_head(mut t)? else {
+            if all { fail Error.Damaged { detail: "the object ${id.hex()} went while it was read" } }
+            continue
+        }
         let bytes = read_body(mut t, head)?
-        if head.kind is .Blob && head.size <= SMALL_FILE && bytes.len() >= start.len() && bytes[0..start.len()] == start { out.push(bytes) }
+        if head.kind is .Blob && head.size <= SMALL_FILE && std.bytes.find(bytes, 0, bytes.len(), words) < bytes.len() { out.push(bytes) }
     }
     out
 }
@@ -79,29 +100,70 @@ priv fn close_small_files(move s: SmallFiles) needs { Machine } {
     Talk.stop(move talk)
 }
 
-/// The same for what `commit` leads to and no branch or tag does. Fails with `TooLarge` if that is very much.
-priv fn small_of(repo: Repository, commit: ObjectId, start: str) -> Vec<Vec<u8>> needs { Machine } fails { Error } {
-    let list = Command {
-        args: ["rev-list", "--objects", "--no-object-names", "--filter=combine:object:type=blob+blob:limit=${SMALL_FILE + 1}", commit.hex(), "--not", "--branches", "--tags"],
+/// The same for what the commits change that `commit` leads to and `without` does not, or no branch and no tag. Also
+/// files that Git had before: a commit can bring back an old one, or have it at another path. Fails with `TooLarge`
+/// if that is very much.
+priv fn small_of(repo: Repository, commit: ObjectId, without: Option<ObjectId>, words: str) -> Vec<Vec<u8>> needs { Machine } fails { Error } {
+    let args: Vec<str> = ["rev-list", commit.hex(), "--not"]
+    if without is .Some(id) { args.push(id.hex()) } else { args.push("--branches"); args.push("--tags") }
+    let commits = ask(repo, Command { args, slot: .Long, limit_ms: FETCH_MS }, [])?
+    let out: Vec<Vec<u8>> = []
+    if commits.is_empty() { return out }
+    // Of a merge only what differs from all sides: the rest came with one of them.
+    let changes = Command {
+        args: ["diff-tree", "--stdin", "-r", "-c", "--root", "--raw", "--no-renames", "--no-abbrev", "--no-ext-diff", "--no-commit-id", "-z"],
         slot: .Long, limit_ms: FETCH_MS,
     }
-    let ids: Vec<ObjectId> = []
-    for line in split_bytes(ask(repo, list, [])?, '\n') { if id_of_digits(line) is .Some(id) && id != commit { ids.push(id) } }
-    let out: Vec<Vec<u8>> = []
-    if ids.is_empty() { return out }
-    let t = talk(repo, Command { args: ["cat-file", "--batch-command", "-Z", "--buffer"], slot: .Long, limit_ms: FETCH_MS })?
-    defer Talk.stop(move t)
+    let objects = talk(repo, Command { args: ["cat-file", "--batch-command", "-Z", "--buffer"], slot: .Long, limit_ms: FETCH_MS })?
+    defer Talk.stop(move objects)
+    let names = talk_about(repo, changes, commits)?
+    let read = try read_changes(mut names, mut objects, std.bytes.of_str(words), mut out)
+    if read is .Err(e) {
+        Talk.stop(move names)
+        fail e.clone()
+    }
+    Talk.end(move names)?
+    out
+}
+
+priv fn read_changes(mut names: Talk, mut objects: Talk, words: [u8], mut out: Vec<Vec<u8>>) needs { Machine } fails { Error } {
+    let seen: Set<str> = Set.new()
     let bytes: u64 = 0
-    let at: u64 = 0
-    while at < ids.len() {
-        let next = std.num.min(at + SMALL_AT_ONCE, ids.len())
-        // slice: `next` is never beyond the end.
-        for one in read_beginning(mut t, ids[at..next], std.bytes.of_str(start))? {
+    let ids: Vec<ObjectId> = []
+    loop {
+        let line = names.until(0)?
+        if line is .Some(l) {
+            let _ = names.until(0)? ?? fail names.broken()
+            let file = new_file_in(l) catch { Unclear {} => fail names.broken() }
+            if file is .Some(id) && seen.insert(id.hex()) { ids.push(id) }
+        }
+        if ids.len() < SMALL_AT_ONCE && line is .Some(_) { continue }
+        // First how large they are: most are no small files.
+        for id in ids { ask_object(mut objects, true, std.bytes.of_str(id.hex())) }
+        if !ids.is_empty() { flush_questions(mut objects) }
+        let small: Vec<ObjectId> = []
+        for _ in ids { if read_head(mut objects)? is .Some(h) && h.kind is .Blob && h.size <= SMALL_FILE { small.push(h.id) } }
+        for one in read_with(mut objects, small, words, false)? {
             bytes += one.len()
             if bytes > MOST_SMALL_BYTES { fail Error.TooLarge { max: MOST_SMALL_BYTES } }
             out.push(one.clone())
         }
-        at = next
+        ids = []
+        if line is .None { return }
     }
-    out
+}
+
+priv struct Unclear {}
+
+/// The file that a change leads to, in a record of `diff-tree`: a colon for each side, the modes of the sides and the new one,
+/// their ids and the new one, and what happened. `None` if it is deleted, or a submodule.
+priv fn new_file_in(record: [u8]) -> Option<ObjectId> fails { Unclear } {
+    let sides: u64 = 0
+    while sides < record.len() && record[sides] == ':' { sides += 1 }
+    // slice: behind the colons that were counted.
+    let words = split_bytes(record[sides..record.len()], ' ')
+    if sides == 0 || words.len() != 2 * sides + 3 { fail Unclear {} }
+    let mode = words[sides].view_of()
+    if mode == b"000000" || mode == b"160000" { return .None }
+    .Some(id_of_digits(words[2 * sides + 1]) ?? fail Unclear {})
 }

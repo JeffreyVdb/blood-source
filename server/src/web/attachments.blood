@@ -153,6 +153,7 @@ priv fn take(mut call: httpd.Call, mut form: bs.web.FormFile, mut out: std.bytes
         if out.len() > 0 {
             size += out.len()
             if size > most { fail Broken.Over }
+            // slice: not more than there is.
             if start.len() < LOOK_BYTES { start.push_bytes(out.view_of()[0..std.num.min(out.len(), LOOK_BYTES - start.len())]) }
             bs.large.Store.add(mut into, out) catch { e => fail Broken.Store(e) }
             out.clear()

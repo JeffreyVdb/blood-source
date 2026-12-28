@@ -247,7 +247,8 @@ priv fn begin_upload(l: bs.store.Layout, limits: Limits, who: bs.access.Subject,
     errdefer bs.large.Incoming.give_up(move i)
     if limits.person > 0 {
         // Those that are going on first, this one among them, and then those that are done.
-        let going = bs.large.Traffic.promised(payer_of(person))
+        let going: u64 = 0
+        for f in bs.large.Traffic.promised(payer_of(person)) { going = std.u64.saturating_add(going, f.size) }
         if std.u64.saturating_add(used_by_person(person)?, going) > limits.person { fail Failure.Full { most: limits.person } }
     }
     move i

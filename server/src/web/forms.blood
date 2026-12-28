@@ -138,6 +138,7 @@ priv fn read_form(content_type: str, body: str, piece: u64) -> Option<(str, str)
     let b = std.bytes.of_str(body)
     let i: u64 = 0
     while i < b.len() {
+        // slice: bytes, and not more than there are.
         if (try f.take(b[i..std.num.min(i + piece, b.len())], mut out)).is_err() { return .None }
         i += piece
     }

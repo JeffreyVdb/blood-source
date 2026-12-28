@@ -2,9 +2,6 @@
 /// repository into another. `bs.repositories.pass` says whether they may, and nobody calls these without it.
 namespace bs.lfs
 
-/// How pointers begin. `bs.files.pointer_in` reads them.
-pub const POINTER: str = "version https://git-lfs.github.com/spec/v1\n"
-
 /// Gives the repository `to` all files that `from` has, by reference. For forks: in the transaction that makes one,
 /// and when one follows its original.
 pub fn share_all(from: i64, to: i64) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
@@ -19,8 +16,8 @@ pub fn can_bring(from: i64, to: i64) -> bool needs { sql.Db } fails { sql.Error 
     sql"SELECT EXISTS (SELECT 1 FROM lfs_files WHERE repository_id IN ($from, $to))".scalar<i64>()? == 1
 }
 
-/// Gives the repository `to` those of the files behind `pointers` that `from` has. `pointers` are the small files of the
-/// commits that went there, see [[bs.vcs.VersionControl.new_small]]. What neither has stays a pointer without a file.
+/// Gives the repository `to` those of the files behind `pointers` that `from` has. `pointers` are the small files that
+/// the commits change that went there, see [[bs.vcs.VersionControl.new_small]]. What neither has stays a pointer without a file.
 /// In a transaction.
 pub fn bring_files(from: i64, to: i64, pointers: [Vec<u8>]) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
     let now = bs.db.now()

@@ -1,13 +1,19 @@
 /// Which files are still in use, and forgetting those that are not.
 ///
-/// A file is in use as long as Git keeps a pointer to it, in whatever object: in a branch, in a merge request, or in
-/// commits that no branch has any more and that Git keeps for 30 days. So a look reads all small files of a repository.
+/// A file is in use as long as Git keeps a small file that names it, in whatever object: in a branch, in a merge request, or
+/// in commits that no branch has any more and that Git keeps for 30 days. It need not be a pointer that we understand: the
+/// words `sha256:` and its hash are enough. So a look reads all small files of a repository.
 /// That takes a while, and nobody waits for it: it is a task, never a part of a push.
 ///
 /// A look notes every file that it finds. Those that it does not find are unused from then on. A repository loses a file
-/// that was unused for [[bs.large.GRACE]], if the look that has just ended did not find it either and nothing was pushed
-/// since it began. An upload, a question of git-lfs before a push, or a merge request makes it used again. After
+/// that was unused for [[bs.large.GRACE]], if the look that has just ended did not find it either. An upload, a question of git-lfs before a push, or a merge request makes it used again. After
 /// that, `bs.large.sweep` keeps the file for as long again if no other repository has it.
+///
+/// "Not found" is only worth something if everything was there to be looked at. So a look changes nothing if
+/// - an object could not be read, or one is missing that a ref leads to,
+/// - the refs in Git are not those of the record,
+/// - something was pushed since it began, or a push is open: one that goes on, or one that a crash left for the repair,
+/// - the repository is deleted. It keeps its files for as long as it can come back.
 namespace bs.lfs
 
 /// The task of [[tidy]].
@@ -93,7 +99,7 @@ priv struct Due { id: i64, storage_key: str }
 priv fn due() -> Vec<Due> needs { sql.Db, std.sys.Clock } fails { sql.Error } {
     let quiet = bs.db.now() - QUIET
     sql"SELECT r.id, r.storage_key FROM repositories r LEFT JOIN lfs_looks k ON k.repository_id = r.id
-        WHERE EXISTS (SELECT 1 FROM lfs_files x WHERE x.repository_id = r.id) AND (k.ended_at IS NULL OR k.begun_at <= $quiet
+        WHERE r.deleted_at IS NULL AND EXISTS (SELECT 1 FROM lfs_files x WHERE x.repository_id = r.id) AND (k.ended_at IS NULL OR k.begun_at <= $quiet
             OR k.event_id < (SELECT COALESCE(max(e.id), 0) FROM events e WHERE e.repository_id = r.id)
             OR EXISTS (SELECT 1 FROM lfs_files x WHERE x.repository_id = r.id AND x.added_at >= k.begun_at))
         ORDER BY r.id".query_as<Due>()?
@@ -108,16 +114,16 @@ priv struct Look { number: i64, begun_at: i64, event_id: i64 }
 priv fn look_at(l: bs.store.Layout, r: Due) -> i64 needs { Looking } fails { Trouble } {
     let look = begin_look(r.id) catch { p => fail Trouble.Database(p) }
     let git = bs.vcs.Repository.at(l.repository(r.storage_key))
-    let s = bs.vcs.VersionControl.open_small(git, POINTER) catch { e => fail Trouble.Git(e) }
+    let s = bs.vcs.VersionControl.open_small(git, bs.files.BEFORE_HASH) catch { e => fail Trouble.Git(e) }
     defer bs.vcs.VersionControl.close_small(move s)
     loop {
         let some = bs.vcs.VersionControl.read_small(mut s) catch { e => fail Trouble.Git(e) }
         let .Some(texts) = some else { break }
         let found: Vec<str> = []
-        for t in texts { if bs.files.pointer_in(t) is .Some(p) { found.push(p.sha256.clone()) } }
+        for t in texts { for sha256 in bs.files.hashes_in(t) { found.push(sha256.clone()) } }
         if !found.is_empty() { note_found(r.id, look, found) catch { p => fail Trouble.Database(p) } }
     }
-    end_look(r.id, look) catch { p => fail Trouble.Database(p) }
+    end_look(git, r.id, look)?
 }
 
 priv fn begin_look(id: i64) -> Look needs { sql.Db, std.sys.Clock } fails { bs.accounts.Problem } {
@@ -136,18 +142,38 @@ priv fn note_found(id: i64, look: Look, found: [str]) needs { sql.Db } fails { b
     } })?
 }
 
-/// Marks what was not found, and forgets what has been unused for long.
-priv fn end_look(id: i64, look: Look) -> i64 needs { sql.Db, std.sys.Clock, bs.repositories.Locks } fails { bs.accounts.Problem } {
+/// Marks what was not found, and forgets what has been unused for long. If the look may have missed something, it does
+/// neither, and the next one decides.
+priv fn end_look(git: bs.vcs.Repository, id: i64, look: Look) -> i64 needs { Looking } fails { Trouble } {
     // Nobody announces or changes refs meanwhile.
     bs.repositories.Locks.enter(id)
     defer bs.repositories.Locks.leave(id)
-    bs.db.write({ tx => provide { sql.InTx(tx) } {
-        let now = bs.db.now()
-        let _ = bs.db.run(sql"UPDATE lfs_looks SET ended_at = $now WHERE repository_id = $id")?
-        let _ = bs.db.run(sql"UPDATE lfs_files SET unused_since = $now WHERE repository_id = $id AND seen_in < ${look.number} AND added_at < ${look.begun_at} AND unused_since IS NULL")?
-        // Something was pushed while this looked, and it may not have seen that. The next look decides.
-        if bs.db.number(sql"SELECT COALESCE(max(id), 0) FROM events WHERE repository_id = $id")? != look.event_id { return 0 }
-        let before = now - bs.large.GRACE
-        bs.db.run(sql"DELETE FROM lfs_files WHERE repository_id = $id AND seen_in < ${look.number} AND added_at < ${look.begun_at} AND unused_since <= $before")?
-    } })?
+    let there = bs.vcs.VersionControl.all_refs(git) catch { e => fail Trouble.Git(e) }
+    let ended = try bs.db.write({ tx => provide { sql.InTx(tx) } { conclude(id, look, there.targets)? } })
+    match ended { .Ok(gone) => gone, .Err(p) => fail Trouble.Database(p) }
+}
+
+@derive(sql.Row)
+priv struct Recorded { name: str, target: str }
+
+/// How a repository is at the end of a look.
+@derive(Copy, sql.Row)
+priv struct State { is_deleted: bool, is_pushing: bool, event_id: i64 }
+
+/// In a transaction, and with the lock of the repository.
+priv fn conclude(id: i64, look: Look, refs: Map<str, str>) -> i64 needs { sql.Db, std.sys.Clock } fails { bs.accounts.Problem } {
+    let now = bs.db.now()
+    let state = bs.db.first<State>(sql"SELECT r.deleted_at IS NOT NULL AS is_deleted,
+            EXISTS (SELECT 1 FROM pushes p WHERE p.repository_id = r.id AND p.state = 'open') AS is_pushing,
+            (SELECT COALESCE(max(e.id), 0) FROM events e WHERE e.repository_id = r.id) AS event_id
+        FROM repositories r WHERE r.id = $id")? ?? return 0
+    // The look stays without an end, so the next pass looks again.
+    if state.is_deleted || state.is_pushing || state.event_id != look.event_id { return 0 }
+    // What Git has and the record does not, or the other way round, waits for the comparison: after damage, or a change by hand.
+    let recorded = bs.db.all<Recorded>(sql"SELECT name, target FROM refs WHERE repository_id = $id")?
+    if recorded.len() != refs.len() || recorded.any({ r => (refs.get(r.name) ?? "") != r.target }) { return 0 }
+    let _ = bs.db.run(sql"UPDATE lfs_looks SET ended_at = $now WHERE repository_id = $id")?
+    let _ = bs.db.run(sql"UPDATE lfs_files SET unused_since = $now WHERE repository_id = $id AND seen_in < ${look.number} AND added_at < ${look.begun_at} AND unused_since IS NULL")?
+    let before = now - bs.large.GRACE
+    bs.db.run(sql"DELETE FROM lfs_files WHERE repository_id = $id AND seen_in < ${look.number} AND added_at < ${look.begun_at} AND unused_since <= $before")?
 }
