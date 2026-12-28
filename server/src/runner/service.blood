@@ -64,7 +64,7 @@ priv fn with_home(c: Config, name: str, config: str, home: Home, secret: str) ne
     for what in clean_up(home, podman, .None, numbers_in(home.jobs())?) { std.Log.log(.Warn, "runner", "Something of an old job could not be removed", [.Str("why", what)]) }
     drop_old_unfinished(home, numbers_in(home.jobs())?)
     move_records(home, podman) catch { e => std.Log.log(.Warn, "runner", "A full disk for jobs can still stop Podman", [.Str("why", e.what)]) }
-    empty_trash(home, podman)
+    empty_trash(home, podman) catch { e => std.Log.log(.Warn, "runner", "The trash could not be emptied", [.Str("why", e.what)]) }
     let server = Server.new(c, secret)?
     let desk = Desk { busy: std.sync.Atomic.new(numbers_in(home.jobs())?.len()), passing: std.sync.Atomic.new(0u64), ends: std.sync.Atomic.new(0u64), away: std.sync.Atomic.new(0u64) }
     let signals = std.sys.Signals.open([.Int, .Term]) catch { _ => fail Trouble { what: "Signals cannot be received" } }
@@ -360,5 +360,5 @@ priv fn keep_tidy(c: Config, home: Home, podman: Podman, desk: Desk) needs { Hos
 priv fn tidy(c: Config, home: Home, podman: Podman) needs { Host } fails { Trouble } {
     make_room_for_images(home, podman, c.images_size)?
     make_room_for_actions(home, c.actions_size)?
-    empty_trash(home, podman)
+    empty_trash(home, podman)?
 }

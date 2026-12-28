@@ -168,18 +168,18 @@ pub fn throw_away(h: Home, p: Podman, id: u64) needs { Host } fails { Trouble } 
     let place = "${h.trash()}/$name"
     std.sys.Fs.rename(h.job(id), place) catch { e => fail trouble_of("The directory of the job cannot be moved away", e) }
     std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(h.jobs())) ?? ()
-    empty_trash(h, p)
+    empty_trash(h, p)?
 }
 
 /// Deletes what is in the trash. Users in containers have other numbers outside, and only Podman can be all of them.
-pub fn empty_trash(h: Home, p: Podman) needs { Host } {
-    empty_one(h, h.room_trash(), p)
-    if h.trash() != h.room_trash() { empty_one(h, h.trash(), p) }
+pub fn empty_trash(h: Home, p: Podman) needs { Host } fails { Trouble } {
+    empty_one(h, h.room_trash(), p)?
+    if h.trash() != h.room_trash() { empty_one(h, h.trash(), p)? }
 }
 
-priv fn empty_one(h: Home, trash: str, p: Podman) needs { Host } {
+priv fn empty_one(h: Home, trash: str, p: Podman) needs { Host } fails { Trouble } {
     let left: Vec<std.sys.DirEntry> = std.sys.Fs.list(trash) ?? []
     if left.is_empty() { return }
     // What stays is tried again after the next job.
-    erase(h, p, ["$trash/${e.name}" for e in left])
+    erase(h, p, ["$trash/${e.name}" for e in left])?
 }

@@ -119,9 +119,10 @@ priv fn clean_full(h: Home, p: Podman, job: Option<u64>, alive: Vec<u64>) -> Vec
     while now_ms() < until {
         let held = take_lock("${h.root}/room.lock") catch { e => return [e.what] }
         if move held is .Some(mine) {
-            wipe(h, p, job, alive)
+            let erased = try wipe(h, p, job, alive)
             std.sys.Fs.remove(h.reserve()) ?? ()
             let wrong = clean_both(p, job, alive)
+            if erased is .Err(e) { wrong.push(e.what) }
             let _ = make_reserve(h, ROOM_KEPT)
             Held.release(move mine)
             return wrong
@@ -140,13 +141,14 @@ pub fn free_for_start(h: Home, p: Podman) needs { Host } fails { Trouble } {
         // Held meanwhile, so that no process of this job begins in what is being deleted.
         let held = take_lock("${h.job(id)}/lock")?
         if move held is .Some(mine) {
-            wipe(h, p, .Some(id), [])
+            let erased = try wipe(h, p, .Some(id), [])
             Held.release(move mine)
+            if erased is .Err(e) { fail e }
         }
     }
-    wipe(h, p, .None, all)
+    wipe(h, p, .None, all)?
     // Only this service writes here, and it has only begun.
-    erase(h, p, inside("${h.room}/temporary"))
+    erase(h, p, inside("${h.room}/temporary"))?
     std.sys.Fs.remove(h.reserve()) ?? ()
 }
 
@@ -215,7 +217,7 @@ priv fn is_unused(store: str) -> bool needs { Host } {
 
 /// Ends the containers of a job, or of all jobs that are not in `alive`, and deletes what they wrote. Podman still knows
 /// the containers afterwards, and removes them when it can write again.
-priv fn wipe(h: Home, p: Podman, job: Option<u64>, alive: Vec<u64>) needs { Host } {
+priv fn wipe(h: Home, p: Podman, job: Option<u64>, alive: Vec<u64>) needs { Host } fails { Trouble } {
     let store = p.store()
     let paths: Vec<str> = []
     let ids: Vec<str> = []
@@ -237,7 +239,7 @@ priv fn wipe(h: Home, p: Podman, job: Option<u64>, alive: Vec<u64>) needs { Host
         }
     }
     for path in inside(h.room_trash()) { paths.push(path.clone()) }
-    erase(h, p, paths)
+    erase(h, p, paths)?
 }
 
 /// Whether something with this name belongs to the job, or to one that is not in `alive`.
@@ -390,11 +392,21 @@ priv fn group_in(text: str, ids: Vec<str>) -> Option<str> {
 }
 
 /// Takes away the places that a build which was killed left mounted, and deletes the rest.
-priv const DELETE: str = "for one in \"$$@\"; do for place in \"$$one\"/temporary/buildah*/overlay/*/merge; do [ -d \"$$place\" ] && umount -l \"$$place\" 2>/dev/null; done; done; rm -rf -- \"$$@\""
+/// The trash has whole workspaces, but on a full disk we pass the contents of temporary directly.
+priv const DELETE: str = r#"for one in "$@"; do
+    case "$one" in
+        */temporary/buildah*) build="$one" ;;
+        *) build="$one/temporary" ;;
+    esac
+    for place in "$build"/overlay/*/merge "$build"/buildah*/overlay/*/merge; do
+        [ -d "$place" ] && umount -l "$place" 2>/dev/null
+    done
+done
+rm -rf -- "$@""#
 
 /// Deletes, also what belongs to the users of containers. Podman does it as all of them, with a database of its own that is
 /// not on the full disk.
-priv fn erase(h: Home, p: Podman, paths: Vec<str>) needs { Host } {
+priv fn erase(h: Home, p: Podman, paths: Vec<str>) needs { Host } fails { Trouble } {
     if paths.is_empty() { return }
     let words: Vec<str> = ["unshare", "/bin/sh", "-c", DELETE.clone(), "sh"]
     for path in paths { words.push(path.clone()) }
@@ -405,5 +417,5 @@ priv fn erase(h: Home, p: Podman, paths: Vec<str>) needs { Host } {
     for w in words { all.words.push(w.clone()) }
     let went = try run_program(all, ERASE_MS, 65_536)
     if went is .Ok(o) && o.code == 0 { return }
-    let _ = p.call("What jobs wrote cannot be deleted", words, ERASE_MS) ?? ""
+    let _ = p.call("What jobs wrote cannot be deleted", words, ERASE_MS)?
 }
