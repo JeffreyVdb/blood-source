@@ -303,7 +303,7 @@ jobs:
         include:
           - half: 1
             group: backups and files
-            suites: ops lfs setup attachments releases wiki avatars
+            suites: ops lfs setup attachments releases wiki avatars mirrors
             files: board.mjs history.mjs hooks.mjs large.mjs merges.mjs patience.mjs tasks.mjs people.mjs pages.mjs speed.mjs
           - half: 2
             group: API and commands

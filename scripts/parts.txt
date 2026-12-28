@@ -78,6 +78,8 @@ required file tests/tasks/run.py
 required file tests/packing/run.py
 required file tests/packing/full_disk.py
 required file tests/worker/run.py
+required file tests/mirrors/run.py
+required file tests/mirrors/full_disk.py
 required file tests/runs/run.py
 required file tests/hooks/run.py
 required file tests/limits/run.py
