@@ -30,7 +30,22 @@ Two things made a change to much of the server expensive.
 - Blood shares a pool of worker slots between processes. One compiler can take all the slots, leaving the other one worker for a whole batch. On 74bc2395 `asan` took 707 s and `tsan` 1,421 s. On [the pull request](https://github.com/JeffreyVdb/blood-source/actions/runs/52318040421) they took 1,324 s and 899 s. Now the two run on separate machines. Each compiler can use four workers. With two compilers on one machine we allow eight slots in the pool. Each run has its own database.
 - The job with `runner_setup` waited 454 s for the programs, then took another 904 s. The two browser jobs took 242 s and 210 s after the same wait. Moving suites into both halves and the Git job made room for the second Blood job. The four jobs can start sooner because `check` and `lint` now run beside the build.
 
-The old logs give only the total for each invocation of `blood test`. In CI `scripts/check` now asks Blood for `--self-profile` so the log also shows how much of it went into compiling, linking and running the tests.
+### Measurements on GitHub, 2026-12-28
+
+Times include queueing and the wait for other jobs. The old layout took [20 min 15 s with the server unchanged](https://github.com/JeffreyVdb/blood-source/actions/runs/52332858799) and [23 min 36 s on the pull request that changed much of it](https://github.com/JeffreyVdb/blood-source/actions/runs/52318040421).
+
+With the new layout we [kept the C objects and rebuilt all Blood code](https://github.com/JeffreyVdb/blood-source/actions/runs/52338854900). The run passed in **18 min 04 s**. The x64 Blood jobs finished after 10 min 10 s and 12 min 26 s. The old logs only time each invocation of `blood test`. Now `scripts/check` uses `--self-profile` in CI. These are seconds, rounded. Compilation includes checking, emitting and Clang or LLVM. Blood counts building native C dependencies under linking. Other work such as dispatch is in the total. The first two rows overlap.
+
+| Blood tests | Compile | Link | Run tests | Total |
+|---|---:|---:|---:|---:|
+| x64 asan | 262 | 76 | 179 | 529 |
+| x64 plain | 204 | 52 | 92 | 367 |
+| x64 tsan | 226 | 17 | 399 | 654 |
+| arm64 plain | 151 | 45 | 82 | 295 |
+
+The whole run still exceeds 15 minutes. The four x64 jobs that use the programs started after 419 to 420 s and took 460, 492, 664 and 434 s. Dividing those 2,050 seconds evenly among four machines would still give about 15 min 32 s including the wait. The arm64 job finished after 16 min 21 s on its own. Its two builds took 160 and 119 s, its external suites 350 s and its Blood tests 295 s. These bounds describe this run with the same dependencies and suite times. The checks that count operations under load still need the machine to themselves.
+
+An [experiment without any compiled objects](https://github.com/JeffreyVdb/blood-source/actions/runs/52335274141) took 18 min 59 s. All x64 jobs finished within 14 min 03 s. On arm64 Git fetch alone took 264 s. Both experiments kept the download cache. [The pull request](https://github.com/JeffreyVdb/blood-source/pull/39) compares these runs with normal cache use.
 
 ## When its files change
 
