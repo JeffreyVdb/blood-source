@@ -508,7 +508,8 @@ class Installed(Machine):
             while [ -e /workspace/wait ]; do sleep 0.1; done""") as job:
             self.assertTrue(self.server.wait(lambda: job.end or "full" in job.text().splitlines(), 60), job.text())
             self.assertIn("No space left on device", job.text())
-            self.assertEqual(sudo("stat", "-f", "-c%a", home, check=True).stdout.strip(), "0")
+            # The runner and Podman write and remove small files on this disk meanwhile.
+            self.assertLess(int(sudo("stat", "-f", "-c%a", home, check=True).stdout), 256)
             self.assertTrue(reserved())
             self.release(job)
         self.assertEqual(job.end["result"], "success", job.text())
