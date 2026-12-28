@@ -458,8 +458,9 @@ class Jobs(Case):
         self.assertEqual(job("beat"), (200, {"cancel": False}))
         self.ask("bob", "POST", f"{ONE}/actions/runs/{self.run_id}/cancel")
         self.assertEqual(job("beat"), (200, {"cancel": True}))
-        end = {"result": "cancelled", "outputs": [], "steps": [{**step, "state": "done", "result": "cancelled", "finished_at": now}], "lines": 0}
+        end = {"result": "cancelled", "reason": "", "summary": "", "annotations": [], "outputs": {"Version": "1.0", "empty": ""}, "steps": [{**step, "state": "done", "result": "cancelled", "finished_at": now}], "lines": 0}
         self.assertEqual(job("finish", end)[0], 200)
+        self.assertEqual(json.loads(self.database().execute("SELECT outputs FROM jobs WHERE id = ?", (self.job,)).fetchone()[0]), {"Version": "1.0", "empty": ""})
         # The answer may have been lost. After that, only this address knows the token.
         self.assertEqual(job("finish", end)[0], 200)
         self.assertEqual((job("beat")[0], job("beat")[1]["code"]), (409, "job-done"))

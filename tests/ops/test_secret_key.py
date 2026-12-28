@@ -65,7 +65,7 @@ def webhook_with_secret(data, key):
 def secret_of_actions(data, key):
     with contextlib.closing(sqlite3.connect(h.database(data))) as db, db:
         sealed = b"\1" + hashlib.sha256(LABEL + key).digest()[:8] + bytes(12 + 16 + 5)
-        db.execute("INSERT INTO accounts (kind, name, created_at, updated_at) VALUES ('person', 'ann', 1, 1)")
+        db.execute("INSERT INTO accounts (kind, name, name_key, created_at, updated_at) VALUES ('person', 'ann', 'ann', 1, 1)")
         db.execute(
             "INSERT INTO action_values (account_id, kind, name, sealed, created_at, updated_at) SELECT id, 'secret', 'NAME', ?, 1, 1 FROM accounts WHERE name = 'ann'",
             (sealed,),

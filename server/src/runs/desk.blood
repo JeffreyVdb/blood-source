@@ -92,7 +92,7 @@ priv fn variables(v: bs.values.ForJob) -> str { object([(one.name.clone(), std.j
 
 /// `outputs` of the job as it was written: names and expressions.
 priv fn outputs_in(body: str) -> str {
-    let written = workflow.from_json(or_null(body)) catch { _ => workflow.Value.Null }
+    let written = workflow.from_json(or_null(body)) catch { workflow.Mistake { .. } => workflow.Value.Null }
     if written.get("outputs") is .Some(o) && o is .Map(_) { workflow.to_json(o) } else { "{}" }
 }
 
@@ -102,12 +102,12 @@ priv fn handed_down(passing: Vec<bs.actions.Passing>, all: Vec<bs.values.Given>)
     let now = all.clone()
     let missing: Vec<str> = []
     for p in passing {
-        let said = workflow.from_json(or_null(p.secrets)) catch { _ => workflow.Value.Null }
+        let said = workflow.from_json(or_null(p.secrets)) catch { workflow.Mistake { .. } => workflow.Value.Null }
         if said is .Text(word) && word == "inherit" { continue }
         let next: Vec<bs.values.Given> = []
         if said is .Map(fields) {
             let contexts: Vec<(str, workflow.Value)> = [("secrets", .Map([(s.name.clone(), workflow.Value.Text(s.value.clone())) for s in now]))]
-            for c in p.contexts { contexts.push((c.name.clone(), workflow.from_json(or_null(c.value)) catch { _ => workflow.Value.Null })) }
+            for c in p.contexts { contexts.push((c.name.clone(), workflow.from_json(or_null(c.value)) catch { workflow.Mistake { .. } => workflow.Value.Null })) }
             let scope_ = workflow.Scope { contexts }
             for f in fields {
                 let value = provide { workflow.Files.None } { try workflow.fill(f.1.as_text(), scope_) }
