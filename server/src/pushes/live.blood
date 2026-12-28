@@ -151,8 +151,9 @@ priv fn begin_push(who: bs.access.Subject, repository: i64, via: Via, format: Op
     let (by, at) = (bs.repositories.doer(who), now())
     let token: Option<i64> = if who is .Known { credential: .Token { id, .. }, .. } && id > 0 { .Some(id) } else { .None }
     let (way, key): (str, Option<i64>) = match via { .Ssh { key } => ("ssh", .Some(key)), .Http => ("http", .None), .Api => ("api", .None) }
-    let row = sql"INSERT INTO pushes (repository_id, account_id, via, ssh_key_id, token_id, started_at, state)
-        VALUES ($repository, $by, $way, $key, $token, $at, 'open') RETURNING id".returning_one<Id>() catch { e => fail database(e) }
+    // Whatever a job does starts no run: this is how `bs.actions` knows.
+    let row = sql"INSERT INTO pushes (repository_id, account_id, via, ssh_key_id, token_id, job_id, started_at, state)
+        VALUES ($repository, $by, $way, $key, $token, ${who.job()}, $at, 'open') RETURNING id".returning_one<Id>() catch { e => fail database(e) }
     Underway.add(Running { push: row.id, repository, who: who.clone(), key, secret: secret.clone() })
     Begun { push: row.id, secret, path }
 }

@@ -1930,6 +1930,15 @@ msgctxt "errors.answer-too-large"
 msgid "The answer would be too large. Ask for less at once."
 msgstr ""
 
+#. {name} is what the author of the workflow called it.
+msgctxt "errors.bad-run-input"
+msgid "The input {name} is missing, unknown, or has a value that it does not take."
+msgstr ""
+
+msgctxt "errors.check-of-server"
+msgid "This check is reported by the server itself, so nobody else can report under its name."
+msgstr ""
+
 msgctxt "errors.no-patch"
 msgid "Git cannot write this commit as a patch, because its date or its headers are wrong. Ask for its .diff instead."
 msgstr ""
@@ -2330,6 +2339,10 @@ msgctxt "errors.no-roles-here"
 msgid "Only the rules of repositories that belong to an organisation can name roles."
 msgstr ""
 
+msgctxt "errors.no-run-place"
+msgid "There is no such branch or tag."
+msgstr ""
+
 msgctxt "errors.no-such-account"
 msgid "There is no such account."
 msgstr ""
@@ -2354,6 +2367,10 @@ msgctxt "errors.no-such-milestone"
 msgid "There is no such milestone here."
 msgstr ""
 
+msgctxt "errors.no-workflow"
+msgid "There is no such workflow at this place."
+msgstr ""
+
 msgctxt "errors.not-a-file"
 msgid "This is a directory or a submodule, or a part of the path is a file."
 msgstr ""
@@ -2364,6 +2381,18 @@ msgstr ""
 
 msgctxt "errors.not-assignable"
 msgid "Only somebody who may write to the repository can be assigned."
+msgstr ""
+
+msgctxt "errors.no-such-secret"
+msgid "There is no such secret here."
+msgstr ""
+
+msgctxt "errors.no-such-variable"
+msgid "There is no such variable here."
+msgstr ""
+
+msgctxt "errors.not-by-hand"
+msgid "This workflow cannot be started by hand, because it has no workflow_dispatch. Add that below “on” to allow it."
 msgstr ""
 
 msgctxt "errors.not-found"
@@ -2489,6 +2518,27 @@ msgctxt "errors.rule-exists"
 msgid "There is a rule for this name or pattern already. Change that one."
 msgstr ""
 
+msgctxt "errors.run-done"
+msgid "This run is done already."
+msgstr ""
+
+msgctxt "errors.run-not-done"
+msgid "This run is not done yet. Cancel it first."
+msgstr ""
+
+msgctxt "errors.run-not-waiting"
+msgid "This run does not wait for approval."
+msgstr ""
+
+msgctxt "errors.run-other-commit"
+msgid "This run is for a different commit than the one you looked at. Look at the new one and try again."
+msgstr ""
+
+#. {most} is a number.
+msgctxt "errors.runs-too-deep"
+msgid "Runs can start each other at most {most} times in a row."
+msgstr ""
+
 msgctxt "errors.server-failed"
 msgid "The server could not do this. Its log says why."
 msgstr ""
@@ -2550,6 +2600,11 @@ msgid "There is a token with this name already."
 msgstr ""
 
 #. {most} is a number.
+msgctxt "errors.too-many-runs"
+msgid "This repository already has {most} unfinished runs. Cancel one, or wait for one to finish."
+msgstr ""
+
+#. {most} is a number.
 msgctxt "errors.too-many.agents"
 msgid "There can be at most {most} agents."
 msgstr ""
@@ -2605,6 +2660,15 @@ msgstr ""
 
 msgctxt "errors.update-method-off"
 msgid "Updating by rebase is not allowed here, so it cannot be offered first."
+msgstr ""
+
+#. {reason} is a sentence in English about the file.
+msgctxt "errors.workflow-broken"
+msgid "This workflow cannot be used: {reason}."
+msgstr ""
+
+msgctxt "errors.workflow-off"
+msgid "This workflow is switched off."
 msgstr ""
 
 msgctxt "errors.wrong-account-kind"
@@ -12238,6 +12302,67 @@ msgctxt "errors.bad-webhook-name"
 msgid "The name can have at most {most} bytes, in one line."
 msgstr ""
 
+#. {most} is a number.
+msgctxt "errors.bad-text.runner-name"
+msgid "The name of a runner has more than {most} characters, or characters that cannot be shown."
+msgstr ""
+
+#. {most} is a number.
+msgctxt "errors.too-many.secrets"
+msgid "There can be at most {most} secrets here."
+msgstr ""
+
+#. {most} is a number.
+msgctxt "errors.too-many.variables"
+msgid "There can be at most {most} variables here."
+msgstr ""
+
+#. {most} is a number.
+msgctxt "errors.too-many.waiting-runners"
+msgid "{most} machines are waiting to become runners already. Approve or refuse some first, or use a code."
+msgstr ""
+
+msgctxt "errors.name-taken.variable"
+msgid "There is already a variable of this name. Choose another one."
+msgstr ""
+
+#. {most} is a number.
+msgctxt "errors.bad-value-name"
+msgid "The name can have at most {most} characters: the letters A to Z, digits and _. It cannot begin with a digit, or with GITHUB_, GITEA_, FORGEJO_ or BLOOD_."
+msgstr ""
+
+#. {most} is a number.
+msgctxt "errors.bad-value"
+msgid "The value can have at most {most} bytes, and no NUL character."
+msgstr ""
+
+msgctxt "errors.secret-empty"
+msgid "A secret cannot be empty. Delete it instead."
+msgstr ""
+
+#. {most} is a number.
+msgctxt "errors.values-full"
+msgid "All secrets and variables here can have at most {most} bytes together. Delete or shorten one first."
+msgstr ""
+
+#. {most} is a number.
+msgctxt "errors.bad-runner-labels"
+msgid "A runner can have at most {most} labels, each with at most 100 characters: letters, digits and . _ : / @ + -."
+msgstr ""
+
+msgctxt "errors.bad-runner-code"
+msgid "This code is wrong, was used already, or is older than an hour. Make a new one and try again."
+msgstr ""
+
+msgctxt "errors.runner-not-waiting"
+msgid "This runner was approved or refused already."
+msgstr ""
+
+#. {most} is a number.
+msgctxt "errors.too-many.runners"
+msgid "There can be at most {most} runners here."
+msgstr ""
+
 msgctxt "errors.secret-key-unusable"
 msgid "The server cannot keep secrets, because its key for them is missing or damaged. An administrator can find the reason with blood-source doctor."
 msgstr ""
@@ -12601,6 +12726,36 @@ msgstr ""
 #. Below background-work.webhook: what that does and why.
 msgctxt "background-work.webhookAbout"
 msgid "Tells another server that something happened here. If it does not answer, the server tries again later."
+msgstr ""
+
+#. What the server does, as the name of a task. A verb.
+msgctxt "background-work.advance"
+msgid "Move a run on"
+msgstr ""
+
+#. Below background-work.advance: what that does and why.
+msgctxt "background-work.advanceAbout"
+msgid "Works out which jobs of a run can start now, and ends the run when all of them are done."
+msgstr ""
+
+#. What the server does, as the name of a task. A verb.
+msgctxt "background-work.scheduled"
+msgid "Start a workflow on time"
+msgstr ""
+
+#. Below background-work.scheduled: what that does and why.
+msgctxt "background-work.scheduledAbout"
+msgid "Starts a workflow whose schedule says that it is time."
+msgstr ""
+
+#. What the server does, as the name of a task. A verb.
+msgctxt "background-work.deadlines"
+msgid "Look after open runs"
+msgstr ""
+
+#. Below background-work.deadlines: what that does and why.
+msgctxt "background-work.deadlinesAbout"
+msgid "Ends jobs whose runner is gone or that take too long, and runs that waited too long."
 msgstr ""
 
 #. Title of the page with everything that somebody has to do.

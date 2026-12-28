@@ -196,7 +196,9 @@ pub layer Accounts.Live: Accounts needs { sql.Db, std.sys.Clock } {
         if move found is .Some(account) { .Some(show(.Stranger, account)?) } else { .None }
     }
     fn signature(id: i64) -> Signature fails { Problem } {
-        let a = load_user(id)?
+        // Not `load_user`: jobs commit through the API too.
+        let a = load(id)?
+        if a.kind == .Organisation { fail Problem.NotFound }
         let main = list_emails(id)?.find({ e => e.is_primary && e.verified_at is .Some(_) })
         Signature {
             name: if a.full_name.trim() == "" { a.name.clone() } else { a.full_name.clone() }, account: a.name.clone(),
@@ -205,10 +207,10 @@ pub layer Accounts.Live: Accounts needs { sql.Db, std.sys.Clock } {
     }
 }
 
-/// A person or an agent. Organisations have no addresses, passwords and keys.
+/// A person or an agent. Organisations and what is part of the server have no addresses, passwords and keys.
 pub fn load_user(id: i64) -> Account needs { sql.Db } fails { Problem } {
     let a = load(id)?
-    if a.kind == .Organisation { fail Problem.NotFound }
+    if a.kind == .Organisation || a.kind == .Builtin { fail Problem.NotFound }
     a
 }
 
@@ -234,7 +236,7 @@ priv fn list_accounts(who: bs.access.Subject, filter: Filter, page: bs.db.Page) 
     let kind: Option<str> = if filter.kind is .Some(k) { .Some(k.word()) } else { .None }
     let standing: Option<str> = match filter.standing { .Some(.Administrator) => .Some("administrator"), .Some(.Disabled) => .Some("disabled"), .None => .None }
     let pattern = bs.db.containing(std.text.ascii_lower_str(filter.text))
-    let wanted = sql"a.deleted_at IS NULL AND ($kind IS NULL OR a.kind = $kind)
+    let wanted = sql"a.id > 0 AND a.deleted_at IS NULL AND ($kind IS NULL OR a.kind = $kind)
         AND (NOT ${filter.no_organisations} OR a.kind <> 'organisation')
         AND (a.name_key LIKE $pattern ESCAPE '\\' OR lower(a.full_name) LIKE $pattern ESCAPE '\\')
         AND (${filter.owner} IS NULL OR (${v.sees_all} AND a.owner_id = ${filter.owner}))
@@ -268,6 +270,7 @@ priv fn insert_agent(who: bs.access.Subject, person: i64, agent: NewAgent) -> Ac
 
 /// Who may change the profile and the name of `a`.
 priv fn require_owner(who: bs.access.Subject, a: Account) needs { sql.Db } fails { Problem } {
+    if a.kind == .Builtin { fail Problem.WrongKind }
     require_or_admin(who, if a.kind == .Organisation { .AdminOrganisation } else { .WriteOwnAccount }, target_of(who, a)?)?
 }
 
@@ -331,7 +334,7 @@ pub fn of_work(e: bs.work.Failure) -> Problem { if e is .Database(d) { .Database
 
 priv fn disable_in(who: bs.access.Subject, id: i64) -> Account needs { sql.Db, std.sys.Clock } fails { Problem } {
     let a = load(id)?
-    if a.kind == .Organisation { fail Problem.WrongKind }
+    if a.kind == .Organisation || a.kind == .Builtin { fail Problem.WrongKind }
     if a.disabled_at is .Some(_) { return a }
     let now = bs.db.now()
     let _ = bs.db.run(sql"UPDATE accounts SET disabled_at = $now, updated_at = $now WHERE id = $id")?
@@ -343,6 +346,7 @@ priv fn disable_in(who: bs.access.Subject, id: i64) -> Account needs { sql.Db, s
     look_after_hooks(who, id)?
     // Nothing merges in the name of somebody who may not come in.
     bs.merges.end_orders_of(id, who.account_id()) catch { e => fail of_work(e) }
+    bs.actions.on_account_gone(id) catch { e => fail of_work(e) }
     record("account.disabled", who.account_id(), id)?
     load(id)?
 }
@@ -364,6 +368,7 @@ priv fn end_sessions(id: i64) needs { sql.Db } fails { Problem } {
 
 priv fn delete_in(who: bs.access.Subject, id: i64) needs { sql.Db, std.sys.Clock } fails { Problem } {
     let a = load(id)?
+    if a.kind == .Builtin { fail Problem.WrongKind }
     let action: bs.access.Action = if a.kind == .Organisation { .AdminOrganisation } else { .ManageCredentials }
     require_or_admin(who, action, target_of(who, a)?)?
     let theirs = sql"(SELECT id FROM accounts WHERE (id = $id OR owner_id = $id) AND deleted_at IS NULL)"
@@ -382,5 +387,6 @@ priv fn delete_in(who: bs.access.Subject, id: i64) needs { sql.Db, std.sys.Clock
     if a.is_admin { keep_an_administrator()? }
     look_after_hooks(who, id)?
     bs.merges.end_orders_of(id, who.account_id()) catch { e => fail of_work(e) }
+    bs.actions.on_account_gone(id) catch { e => fail of_work(e) }
     for g in gone { record("account.deleted", who.account_id(), g)? }
 }

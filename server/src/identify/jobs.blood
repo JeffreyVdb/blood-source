@@ -1,0 +1,49 @@
+/// The tokens of jobs. Each use looks at the job, so a token is over in the moment in which the job is.
+namespace bs.identify
+
+/// The token of a job begins like this, for people and for scanners that look for leaked secrets.
+pub const JOB_PREFIX: str = "bs_job_"
+
+/// Whether a password is the token of somebody or something, so that the name beside it does not matter.
+pub fn is_token(password: str) -> bool { password.starts_with(bs.tokens.PREFIX) || password.starts_with(JOB_PREFIX) }
+
+@derive(sql.Row, Copy)
+priv struct JobRow { id: i64, repository_id: i64 }
+
+@derive(sql.Row)
+priv struct RightsRow { id: i64, repository_id: i64, may_write: bool, permissions: str }
+
+/// The token of a job, whatever became of the job. For the addresses of runners, which tell a runner that its job is
+/// over, and for nothing else: this lets nobody in.
+@derive(Copy, Eq, Show)
+pub struct JobToken { pub job: i64, pub repository: i64 }
+
+pub fn job_with(secret: str) -> Option<JobToken> needs { sql.Db, bs.secrets.Secrets } fails { bs.accounts.Problem } {
+    if !bs.secrets.is_secret(secret, JOB_PREFIX) { return .None }
+    let row = bs.db.first<JobRow>(sql"SELECT id, repository_id FROM jobs WHERE token_hash = ${bs.secrets.stored(secret)}")?
+    if row is .Some(j) { .Some(JobToken { job: j.id, repository: j.repository_id }) } else { .None }
+}
+
+/// What the job may do now. `None` unless it is running on a runner that was not removed, and its repository is there and has Actions. A run that came
+/// from outside never writes, whatever the row of the job says.
+priv fn running(which: sql.Query) -> Option<bs.access.Credential> needs { sql.Db } fails { bs.accounts.Problem } {
+    let row = bs.db.first<RightsRow>(sql"SELECT j.id, j.repository_id, (j.may_write = 1 AND n.is_outside = 0) AS may_write, j.permissions
+        FROM jobs j JOIN runs n ON n.id = j.run_id JOIN repositories r ON r.id = j.repository_id
+        WHERE $which AND j.state = 'running' AND r.deleted_at IS NULL AND r.has_actions = 1
+            AND NOT EXISTS (SELECT 1 FROM runners m WHERE m.id = j.runner_id AND m.deleted_at IS NOT NULL)")?
+    let .Some(j) = row else { return .None }
+    .Some(.Job { id: j.id, repository: j.repository_id, rights: bs.access.job_rights(j.may_write, j.permissions) })
+}
+
+/// The account of all jobs: it administers nothing and belongs to nobody.
+priv fn acting_for_job(move credential: bs.access.Credential) -> bs.access.Subject {
+    .Known { account: bs.access.Account { id: bs.access.ACTIONS, is_admin: false, belongs_to: .None }, credential }
+}
+
+priv fn by_job(secret: str) -> Option<Caller> needs { sql.Db, bs.secrets.Secrets } fails { bs.accounts.Problem } {
+    if !bs.secrets.is_secret(secret, JOB_PREFIX) { return .None }
+    let .Some(credential) = running(sql"j.token_hash = ${bs.secrets.stored(secret)}")? else { return .None }
+    let subject = acting_for_job(credential)
+    let name = bs.accounts.load(bs.access.ACTIONS)?.name.clone()
+    .Some(Caller { subject: subject.clone(), account: bs.access.ACTIONS, name, via: .Job { id: subject.job() ?? 0 } })
+}

@@ -1,0 +1,249 @@
+/// Workflows as Forgejo Actions and GitHub Actions write them. The server uses this to decide what starts, and
+/// the runner to do what is inside a job. docs/ACTIONS.md says who evaluates what, and has the limits.
+///
+/// Everything here comes from strangers: texts, names, patterns and expressions. Nothing here may trap, run
+/// for long or need much memory, whatever it is given.
+///
+/// Written after the documentation of Forgejo, Gitea and GitHub, never after the source of Forgejo, Gitea or
+/// their runners.
+namespace workflow
+
+// Limits, as docs/ACTIONS.md has them. Those of YAML are in smallyaml.
+
+pub const MOST_SOURCE: u64 = 524_288
+/// Bytes of one expression, without what surrounds it.
+pub const MOST_EXPRESSION: u64 = 21_000
+/// Expressions inside each other, and lists and maps in JSON.
+pub const MOST_DEPTH: u64 = 50
+pub const MOST_STEPS_OF_EXPRESSION: u64 = 10_000
+/// Bytes of a text that an expression makes, also on the way there, and of JSON that is read.
+pub const MOST_RESULT: u64 = 1_048_576
+pub const MOST_COMBINATIONS: u64 = 256
+pub const MOST_JOBS: u64 = 512
+/// Steps of a job.
+pub const MOST_STEPS: u64 = 1000
+/// Characters of a pattern for branches, tags or paths.
+pub const MOST_PATTERN: u64 = 1000
+
+/// Why a workflow cannot be used. `line` is 0 if it is about no line in particular.
+@derive(Eq, Show)
+pub struct Mistake { pub line: u64, pub what: str }
+
+// Values
+
+/// A value of an expression, as JSON has them.
+@derive(Eq, Show)
+pub enum Value {
+    Null,
+    Bool(bool),
+    Number(f64),
+    Text(str),
+    List(Vec<Value>),
+    /// In the order they were written. Names are compared without regard to case.
+    Map(Vec<(str, Value)>),
+}
+
+/// What an expression can use besides operators and literals.
+pub struct Scope {
+    /// `github`, `env`, `needs` and so on, each a [[Value.Map]]. `forge`, `forgejo` and `gitea` are the same as `github`.
+    /// One that is not here cannot be used, and an expression that names it is a [[Mistake]]. One that may be
+    /// used but has nothing in it, such as `matrix` in a job without one, has to be here as [[Value.Null]].
+    pub contexts: Vec<(str, Value)>,
+    /// For `success()`, `failure()`, `cancelled()` and `always()`.
+    pub status: Status = Status.Success,
+}
+
+@derive(Copy, Eq, Show)
+pub enum Status { Success, Failure, Cancelled }
+
+/// What `hashFiles` answers. Only the runner has files; elsewhere it is an error.
+pub service Files {
+    fn hash(patterns: Vec<str>) -> str fails { Mistake };
+}
+
+/// The rules of time zones, which are files of the system. The caller reads them.
+pub service Zones {
+    /// What the file of a zone has in it, such as `/usr/share/zoneinfo/Europe/Brussels`. `None` if there is none.
+    /// The name is one that [[is_zone_name]] accepts, so it cannot lead to another directory.
+    fn data(name: str) -> Option<Vec<u8>>;
+}
+
+// A workflow
+
+pub struct Workflow {
+    pub name: str
+    pub run_name: str
+    pub on: Vec<Trigger>
+    pub env: Vec<(str, str)>
+    /// Shell and directory for `run`, for all jobs.
+    pub defaults: Defaults
+    pub concurrency: Option<Concurrency>
+    /// `None` when it does not say.
+    pub permissions: Option<Permissions>
+    pub jobs: Vec<Job>
+}
+
+/// One event in `on`, with its filters.
+pub struct Trigger {
+    /// Such as `push` or `pull_request`.
+    pub event: str
+    pub line: u64
+    pub types: Vec<str>
+    pub branches: Vec<str>
+    pub branches_ignore: Vec<str>
+    pub tags: Vec<str>
+    pub tags_ignore: Vec<str>
+    pub paths: Vec<str>
+    pub paths_ignore: Vec<str>
+    /// For `schedule`: the rule and its zone.
+    pub schedules: Vec<(str, str)>
+    /// For `workflow_dispatch` and `workflow_call`.
+    pub inputs: Vec<Input>
+    /// For `workflow_call`.
+    pub secrets: Vec<(str, bool)>
+    /// For `workflow_call`: name and expression.
+    pub outputs: Vec<(str, str)>
+    /// For `workflow_run`: patterns for the names of workflows.
+    pub workflows: Vec<str>
+}
+
+pub struct Input {
+    pub name: str
+    pub description: str
+    pub is_required: bool
+    pub default: str
+    /// `string`, `boolean`, `choice`, `number` or `environment`.
+    pub kind: str
+    pub options: Vec<str>
+}
+
+pub struct Defaults { pub shell: str, pub directory: str }
+/// `cancel` can be an expression.
+pub struct Concurrency { pub group: str, pub cancel: str }
+
+/// What `permissions:` leaves. Everything that is not named is `None` there.
+pub enum Permissions { ReadAll, WriteAll, Only(Vec<(str, str)>) }
+
+pub struct Job {
+    pub id: str
+    pub line: u64
+    /// Can hold expressions, as everything below that is a `str`.
+    pub name: str
+    pub needs: Vec<str>
+    pub condition: str
+    pub runs_on: Value
+    pub strategy: Strategy
+    pub continue_on_error: str
+    pub timeout_minutes: str
+    pub concurrency: Option<Concurrency>
+    pub permissions: Option<Permissions>
+    pub outputs: Vec<(str, str)>
+    /// A reusable workflow, or empty.
+    pub uses: str
+    pub with: Value
+    /// `inherit`, or a map.
+    pub secrets: Value
+    /// The whole job as it was written, for the runner: `env`, `defaults`, `container`, `services`, `steps`.
+    /// [[read_steps]] reads it there.
+    pub body: Value
+    /// For each of its steps, the line of its `run`, or where it begins.
+    pub step_lines: Vec<u64>
+}
+
+pub struct Strategy {
+    /// As written: a map, an expression, or null.
+    pub matrix: Value
+    pub fail_fast: str
+    pub max_parallel: str
+}
+
+/// What happened, for comparing it with triggers.
+pub struct Happened {
+    pub event: str
+    /// The `action` of the event, such as `opened`, or empty.
+    pub action: str = ""
+    /// Such as `refs/heads/main`. For merge requests the base branch.
+    pub ref: str = ""
+    /// The files that changed. `None` when nobody knows: then filters for paths let it through.
+    pub paths: Option<Vec<str>> = .None
+    /// For `workflow_run`: the name of the workflow that ran.
+    pub workflow: str = ""
+}
+
+// Inside a job
+
+/// What the runner needs of a job. Every `str` can hold expressions.
+pub struct JobBody {
+    pub env: Vec<(str, str)>
+    pub defaults: Defaults
+    /// Its `image` can be one expression that gives a whole map. Then fill it with [[fill_value]] and use
+    /// [[read_container]].
+    pub container: Option<Container>
+    pub services: Vec<(str, Container)>
+    pub steps: Vec<Step>
+}
+
+/// Has either `uses` or `run`.
+pub struct Step {
+    pub id: str
+    pub name: str
+    pub condition: str
+    pub uses: str
+    pub with: Vec<(str, str)>
+    pub run: str
+    pub shell: str
+    pub directory: str
+    pub env: Vec<(str, str)>
+    pub continue_on_error: str
+    pub timeout_minutes: str
+}
+
+/// `container`, or one of `services`.
+pub struct Container {
+    pub image: str
+    pub username: str
+    pub password: str
+    pub env: Vec<(str, str)>
+    pub ports: Vec<str>
+    pub volumes: Vec<str>
+    pub options: str
+    /// `None` if it does not say. An empty list means that of the image.
+    pub entrypoint: Option<Vec<str>>
+    /// `cmd` at Forgejo, `command` at GitHub.
+    pub command: Vec<str>
+    pub init: str
+    pub tty: str
+}
+
+/// An `action.yml`.
+pub struct Action {
+    pub name: str
+    pub inputs: Vec<ActionInput>
+    /// Name and expression. Only composite actions have expressions.
+    pub outputs: Vec<(str, str)>
+    pub runs: Runs
+}
+
+pub struct ActionInput {
+    pub name: str
+    pub description: str
+    pub is_required: bool
+    /// `None` if there is none, which is not the same as an empty text.
+    pub default: Option<str>
+    /// To be shown if somebody uses it.
+    pub deprecation: str
+}
+
+/// `pre_if` and `post_if` are empty if they are not there, which means `always()`.
+pub enum Runs {
+    /// `version` is 20 for `node20`.
+    Node { version: u64, main: str, pre: str, pre_if: str, post: str, post_if: str },
+    Composite { steps: Vec<Step> },
+    Docker {
+        image: str, entrypoint: str, pre_entrypoint: str, pre_if: str, post_entrypoint: str, post_if: str,
+        args: Vec<str>, env: Vec<(str, str)>
+    },
+}
+
+/// One entry of a matrix, and the text for the name of its job, such as `(linux, 24)`.
+pub struct Combination { pub values: Value, pub label: str }

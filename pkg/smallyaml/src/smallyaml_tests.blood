@@ -61,6 +61,45 @@ test "what is refused, and where" {
     }
 }
 
+priv fn read_named(source: str) -> str {
+    match try parse_with(source, Options { aliases: true }) { .Ok(v) => short(v), .Err(e) => "${e.line}: ${e.what}" }
+}
+
+test "anchors, aliases and merges, if they are allowed" {
+    for (source, want) in [
+        ("a: &x 1\nb: *x\nc: [*x, *x]", "{a=1 b=1 c=[1 1]}"), ("a: &x\n  b: 1\nc: *x # again\n", "{a={b=1} c={b=1}}"),
+        ("- &s\n  uses: x\n- *s\n- &t y\n- *t", "[{uses=x} {uses=x} y y]"), ("a: &x\n- 1\n- 2\nb: *x", "{a=[1 2] b=[1 2]}"),
+        ("a: &x [1, &y {b: 2}]\nc: *y\nd: {e: *x}", "{a=[1 {b=2}] c={b=2} d={e=[1 {b=2}]}}"), ("a: &x |\n  one\n  two\nb: *x", "{a='one\ntwo\n' b='one\ntwo\n'}"),
+        ("a: &x 1\nb: &x 2\nc: *x", "{a=1 b=2 c=2}"), ("a: &x\nb: *x", "{a=~ b=~}"), ("a: '&x'\nb: \"*x\"\nc: a*b&c", "{a='&x' b='*x' c=a*b&c}"),
+        ("a: &x {k: 1, l: 2}\nb:\n  <<: *x\n  l: 3\n  m: 4", "{a={k=1 l=2} b={k=1 l=3 m=4}}"), ("a: &x {k: 1}\nb:\n  k: 2\n  <<: *x", "{a={k=1} b={k=2}}"),
+        ("a: &x {k: 1}\nb: &y {k: 2, l: 3}\nc:\n  <<: [*x, *y]", "{a={k=1} b={k=2 l=3} c={k=1 l=3}}"), ("a: &x {k: 1}\nb: {<<: *x, m: 2}", "{a={k=1} b={k=1 m=2}}"),
+        ("a:\n  <<: {k: 1}\n  '<': 2", "{a={k=1 <=2}}"), ("'<<': 1", "{<<=1}"), ("on: &e [push]\nx: *e", "{on=[push] x=[push]}"),
+    ] { same(read_named(source), want) }
+}
+
+test "anchors that are wrong, and aliases that would make a small file large" {
+    for (source, line, part) in [
+        ("a: *x", 1u64, "no anchor"), ("a: &x\n  b: *x", 2, "no anchor"), ("a: &x [*x]", 1, "no anchor"), ("a: & 1", 1, "name is missing"), ("a: &x 1\nb: &y *x", 2, "one name"),
+        ("&x a: 1", 1, "cannot stand here"), ("- &x a: 1", 1, "line below"), ("a: &x 1\n*x : 2", 2, "cannot stand here"), ("a: 1\n<<: 2", 2, "there should be a map"),
+        ("a: &x {b: 1}\nc:\n  <<: *x\n  <<: *x", 4, "twice"), ("a: &x 1\nb: *x y", 2, "more behind"),
+    ] {
+        let got = read_named(source)
+        if !got.starts_with("$line: ") || !got.contains(part) { std.test.fail_msg("$source\ngot  $got\nwant $line: $part") }
+    }
+    // Ten times ten times ten and so on.
+    let laughs = "a0: &a0 [${many("ha, ", 9)}ha]\n"
+    for n in 1..10u64 { laughs.push("a$n: &a$n [${many("*a${n - 1}, ", 9)}*a${n - 1}]\n") }
+    assert read_named(laughs).contains("too many values")
+    // A long text, often.
+    assert read_named("a: &a ${many("x", 100_000)}\nb: [${many("*a, ", 1000)}]").contains("too much text")
+    // Deeper each time.
+    let deep = "a0: &a0 [1]\n"
+    for n in 1..40u64 { deep.push("a$n: &a$n [*a${n - 1}]\n") }
+    assert read_named(deep).contains("inside each other")
+    // The usual parser knows nothing of all this.
+    assert read("a: &x 1\nb: *x").contains("not supported") && read("a: 1\n<<: 2") == "{a=1 <<=2}"
+}
+
 priv fn many(text: str, count: u64) -> str {
     let out = std.bytes.Bytes.new()
     for _ in 0..count { out.push_str(text) }
@@ -86,7 +125,16 @@ test "hostile text is refused or read, and never crashes" {
     // Every beginning of a text, and every text with one byte changed.
     let whole = "---\n\"a\\u00e9\": [1, {b: 'c''d'}] # x\ne: |+2\n    f\n\n- >-\n g: \"h\\\n  i\"\n? &j *k !l\r\n\tm: ~\n...\n"
     let bytes: [u8] = whole
+    let named: [u8] = "a: &x\n  b: [&y 1, *y]\nc: {<<: *x, d: *y}\ne:\n  <<: [*x]\n- &z\n  *x\n"
     for cut in 0..bytes.len + 1 { let _ = try parse(std.text.from_utf8_lossy(bytes[0..cut])) }
+    for cut in 0..named.len + 1 { let _ = read_named(std.text.from_utf8_lossy(named[0..cut])) }
+    for at in 0..named.len {
+        for sign in std.bytes.of_str("\n\t \"'[]{}:-|>#&*<\\0") {
+            let other = named.to_vec()
+            other[at] = sign
+            let _ = read_named(std.text.from_utf8_lossy(other))
+        }
+    }
     for at in 0..bytes.len {
         for sign in std.bytes.of_str("\n\t \"'[]{}:-|>#&\\0") {
             let other = bytes.to_vec()

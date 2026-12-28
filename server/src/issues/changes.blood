@@ -73,23 +73,23 @@ pub fn begin(who: bs.access.Subject, repository: i64, is_merge: bool, new: New) 
 priv fn open_in(who: bs.access.Subject, repository: i64, new: New) -> Issue needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
     let p = enter(who, repository)?
     if !p.settings.has_issues { fail bs.work.Failure.NotFound }
-    p.require(.Discuss)?
+    p.require_on(false, .Discuss)?
     let placed = begin(who, repository, false, new)?
     if new.is_closed { let _ = close(placed.id, who.account_id(), .Done, .Hand)? }
     load(placed.id)?
 }
 
 /// Fails unless `who` may change what `author` wrote.
-pub fn Place.require_author(p: Place, author: Option<i64>) fails { bs.work.Failure } {
-    p.require(.Discuss)?
-    if author is .None || author != p.who.account_id() { p.require(.ManageIssues)? }
+pub fn Place.require_author(p: Place, is_merge: bool, author: Option<i64>) fails { bs.work.Failure } {
+    p.require_on(is_merge, .Discuss)?
+    if author is .None || author != p.who.account_id() { p.require_on(is_merge, .ManageIssues)? }
 }
 
 priv fn change_in(who: bs.access.Subject, repository: i64, number: i64, change: Change) -> Issue needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
     let p = enter(who, repository)?
     let c = p.find(number, false)?
-    p.require_author(.Some(c.author_id))?
-    if change.milestone is .Some(_) || change.due_at is .Some(_) || change.assignees is .Some(_) { p.require(.ManageIssues)? }
+    p.require_author(c.is_merge, .Some(c.author_id))?
+    if change.milestone is .Some(_) || change.due_at is .Some(_) || change.assignees is .Some(_) { p.require_on(c.is_merge, .ManageIssues)? }
     let by = who.account_id()
     if change.version is .Some(v) && v != c.version { fail bs.work.Failure.Conflict(.Outdated { what: .Text }) }
     let _ = edit(who, c.id, change.title, change.body, change.version)?
@@ -222,7 +222,7 @@ priv fn set_due(c: Core, by: Option<i64>, to: Option<i64>) needs { sql.Db, std.s
 priv fn assign_in(who: bs.access.Subject, repository: i64, number: i64, way: Way, names: Vec<str>) -> Issue needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
     let p = enter(who, repository)?
     let c = p.find(number, false)?
-    p.require(.ManageIssues)?
+    p.require_on(c.is_merge, .ManageIssues)?
     set_assignees(c, who.account_id(), way, names)?
     load(c.id)?
 }
@@ -255,7 +255,7 @@ priv fn set_assignees(c: Core, by: Option<i64>, way: Way, names: Vec<str>) needs
 priv fn lock_in(who: bs.access.Subject, repository: i64, number: i64, reason: Option<str>) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
     let p = enter(who, repository)?
     let c = p.find(number, false)?
-    p.require(.ManageIssues)?
+    p.require_on(c.is_merge, .ManageIssues)?
     let by = who.account_id()
     if reason is .Some(text) {
         let why = one_line(text, .LockReason, MOST_IN_TITLE)?
@@ -272,7 +272,7 @@ priv fn lock_in(who: bs.access.Subject, repository: i64, number: i64, reason: Op
 priv fn pin_in(who: bs.access.Subject, repository: i64, number: i64) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
     let p = enter(who, repository)?
     let c = p.find(number, false)?
-    p.require(.ManageIssues)?
+    p.require_on(c.is_merge, .ManageIssues)?
     if c.pinned is .Some(_) { return }
     let there = pinned_ids(repository, c.is_merge)?
     if there.len() >= MOST_PINNED { fail bs.work.Failure.Forbidden(.TooMany { what: if c.is_merge { .PinnedMergeRequests } else { .PinnedIssues }, most: MOST_PINNED }) }
@@ -299,7 +299,7 @@ priv fn remove_pin(c: Core) needs { sql.Db } fails { bs.work.Failure } {
 priv fn unpin_in(who: bs.access.Subject, repository: i64, number: i64) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
     let p = enter(who, repository)?
     let c = p.find(number, false)?
-    p.require(.ManageIssues)?
+    p.require_on(c.is_merge, .ManageIssues)?
     if c.pinned is .None { return }
     remove_pin(c)?
     let _ = note(c.id, "unpinned", who.account_id(), "{}")?
@@ -309,7 +309,7 @@ priv fn unpin_in(who: bs.access.Subject, repository: i64, number: i64) needs { s
 priv fn move_pin_in(who: bs.access.Subject, repository: i64, number: i64, place: i64) needs { sql.Db } fails { bs.work.Failure } {
     let p = enter(who, repository)?
     let c = p.find(number, false)?
-    p.require(.ManageIssues)?
+    p.require_on(c.is_merge, .ManageIssues)?
     if c.pinned is .None { fail bs.work.Failure.Bad(.NotPinned) }
     let others = [id for id in pinned_ids(repository, c.is_merge)? if id != c.id]
     let at = std.num.min(std.num.max(place, 1).to_u64() - 1, others.len())

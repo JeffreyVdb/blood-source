@@ -249,7 +249,7 @@ priv fn label_detail(l: Label) -> str { detail_of([("label", std.json.Value.from
 priv fn label_in(who: bs.access.Subject, repository: i64, number: i64, way: Way, labels: Vec<Which>) -> Vec<Label> needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
     let p = enter(who, repository)?
     let c = p.find(number, false)?
-    p.require(.ManageIssues)?
+    p.require_on(c.is_merge, .ManageIssues)?
     set_labels(c, who.account_id(), way, labels)?
     labels_on(c.id)?
 }

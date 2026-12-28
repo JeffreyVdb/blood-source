@@ -252,7 +252,7 @@ class SignIn(unittest.TestCase):
             other = s.browser()
             self.assertEqual(other.through_provider(redirect_to="/ada/engine?tab=a&b=1"), "/ada/engine?tab=a&b=1")
             self.assertEqual(other.name(), "ada")
-            self.assertEqual(s.sql("SELECT count(*) FROM accounts"), [(1,)])
+            self.assertEqual(s.sql("SELECT count(*) FROM accounts WHERE id > 0"), [(1,)])
 
     def test_nobody_gets_in_without_an_invitation(self):
         with Provider() as p, Server(p) as s:
@@ -330,7 +330,7 @@ class SignIn(unittest.TestCase):
             told = b.back(f"{PUBLIC}{CALLBACK}?state={state}&error=access_denied&error_description=evil")
             self.assertEqual(told, "/user/login?error=cancelled")
             self.assertIsNone(b.name())
-            self.assertEqual(s.sql("SELECT count(*) FROM accounts"), [(0,)])
+            self.assertEqual(s.sql("SELECT count(*) FROM accounts WHERE id > 0"), [(0,)])
 
     def test_provider_that_is_down(self):
         with Provider() as p, Server(p) as s:
@@ -514,7 +514,7 @@ class SignIn(unittest.TestCase):
                     self.assertEqual(r.status, 403, (method, path, headers))
                     self.assertIsNone(r["Set-Cookie"])
             self.assertEqual(b.name(), "ada")
-            self.assertEqual(s.sql("SELECT count(*) FROM accounts"), [(1,)])
+            self.assertEqual(s.sql("SELECT count(*) FROM accounts WHERE id > 0"), [(1,)])
 
     def test_never_on_to_another_server(self):
         bad = ["//evil.example", "/\\evil.example", "https://evil.example", "/\t/evil.example", "javascript:alert(1)", "/a\r\nX-Evil: 1",
@@ -679,7 +679,7 @@ class SignIn(unittest.TestCase):
             # 503: only a few passwords are hashed at a time.
             self.assertEqual(replies.count(201), 1, replies)
             self.assertLessEqual(set(replies), {201, 403, 503})
-            self.assertEqual(s.sql("SELECT count(*) FROM accounts"), [(1,)])
+            self.assertEqual(s.sql("SELECT count(*) FROM accounts WHERE id > 0"), [(1,)])
 
 
 def main():

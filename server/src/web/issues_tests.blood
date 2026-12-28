@@ -145,7 +145,7 @@ test "every address about issues has a decision about everybody" {
         defer bs.store.Store.close(move store)
         let v = settle_village(store.handle(), tmp.join("data")?)?
         for name in ["vault", "square"] { add_issue(v.town, name)? }
-        check_everybody(v, issue_decisions(), [r.clone() for r in all_routes() if is_about_issues(r)])?
+        check_everybody(v, issue_decisions(), [r.clone() for r in all_routes() if is_about_issues(r)], 0, 1)?
     }
 }
 

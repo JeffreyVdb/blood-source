@@ -74,8 +74,8 @@ priv fn ask_in(r: httpd.Request, db: bs.store.Handle, data: str) -> httpd.Reply 
     let setup = Setup { data: data.clone(), prebake_assets: false }
     provide {
         NoProvider, bs.vcs.Engine.Of(usual_git()), bs.vcs.Git, bs.repositories.Locks.Live, bs.pushes.Underway.Live,
-        bs.browse.Cache.Live(8_388_608), bs.browse.Answers.Nowhere, bs.previews.Previews.Nowhere,
-            Large.Live, bs.setup.Door.Live, bs.large.Traffic.Live(bs.large.Limits {}), NoVault, NoWire, NoPayloads,
+        bs.browse.Cache.Live(8_388_608), bs.browse.Answers.Nowhere, bs.previews.Previews.Nowhere, Large.Live, bs.setup.Door.Live, bs.runs.Waiting.Live(1), Quiet,
+        bs.large.Traffic.Live(bs.large.Limits {}), NoVault, NoWire, NoPayloads,
         Site(db, setup),
     } { r.send()? }
 }
@@ -87,8 +87,8 @@ priv fn ask_prebaked(r: httpd.Request, db: bs.store.Handle) -> httpd.Reply needs
     let setup = Setup { prebake_assets: true }
     provide {
         NoProvider, bs.vcs.Engine.Of(usual_git()), bs.vcs.Git, bs.repositories.Locks.Live, bs.pushes.Underway.Live,
-        bs.browse.Cache.Live(8_388_608), bs.browse.Answers.Nowhere, bs.previews.Previews.Nowhere,
-        Large.Live, bs.setup.Door.Live, bs.large.Traffic.Live(bs.large.Limits {}), NoVault, NoWire, NoPayloads,
+        bs.browse.Cache.Live(8_388_608), bs.browse.Answers.Nowhere, bs.previews.Previews.Nowhere, Large.Live, bs.setup.Door.Live, bs.runs.Waiting.Live(1), Quiet,
+        bs.large.Traffic.Live(bs.large.Limits {}), NoVault, NoWire, NoPayloads,
         Site(db, setup),
     } { r.send()? }
 }
@@ -175,13 +175,29 @@ pub layer NoWire: bs.hooks.Wire {
     fn leave(_: str, _: i64, _: i64, _: bool, _: bool) { () }
 }
 
+priv layer NoSources: bs.actions.Sources {
+    fn workflows(_: i64, _: str) -> Vec<bs.actions.Found> fails { bs.work.Failure } { [] }
+    fn file(_: i64, _: str, _: str) -> Option<bs.actions.Found> fails { bs.work.Failure } { .None }
+    fn resolve(_: i64, _: str) -> Option<bs.actions.At> fails { bs.work.Failure } { .None }
+    fn commit_of(_: i64, _: str) -> Option<str> fails { bs.work.Failure } { .None }
+    fn message(_: i64, _: str) -> str fails { bs.work.Failure } { "" }
+    fn changed(_: i64, _: str, _: str, _: bool) -> Option<Vec<str>> fails { bs.work.Failure } { .None }
+}
+
+/// A bell that nobody rings.
+pub layer Quiet: bs.store.Bell {
+    fn heard(_: u32) -> u64 { 0 }
+    fn wait(_: u32, _: u64, _: i64) { () }
+    fn ring(_: u32) { () }
+}
+
 pub layer NoPayloads: bs.hooks.Payloads {
     fn of_event(_: bs.events.Event) -> Vec<bs.hooks.Parcel> fails { bs.work.Failure } { [] }
     fn of_test(_: i64, _: Option<i64>, _: str) -> bs.hooks.Parcel fails { bs.work.Failure } { fail bs.work.Failure.NotFound }
 }
 
 /// The routes of `bs.web` with a database that does not answer.
-priv layer SiteDown: httpd.Site needs { httpd.Io, bs.assets.Packed, std.Log, std.sys.Clock, bs.secrets.Secrets, Shared, bs.ops.Disk } {
+priv layer SiteDown: httpd.Site needs { httpd.Io, bs.assets.Packed, std.Log, std.sys.Clock, bs.secrets.Secrets, Shared, bs.ops.Disk, bs.vcs.Engine, bs.store.Bell } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         for r in all_routes() { b.add(r.method, r.path, r.id, r.policy)? }
     }
@@ -204,6 +220,8 @@ priv layer SiteDown: httpd.Site needs { httpd.Io, bs.assets.Packed, std.Log, std
             bs.templates.Templates.Live,
             bs.issues.Issues.Live, bs.issues.Labels.Live, bs.settings.Settings.Live,
             bs.merges.Merges.Live,
+            bs.values.Values.Live, bs.runners.Runners.Live, bs.actions.Language.Real, NoSources, bs.actions.Site.Of(Setup {}), bs.actions.Actions.Live,
+            bs.runs.Runs.Live, bs.runs.Desk.Live,
             bs.ops.Spaces.Live, bs.large.Store.On(bs.store.Layout.new("/nonexistent")), bs.lfs.Lfs.Live(bs.store.Layout.new("/nonexistent"), bs.lfs.Limits {}),
             bs.attachments.Attachments.Live(bs.store.Layout.new("/nonexistent"), bs.attachments.Limits {}), bs.attachments.Lists.Live, bs.sizes.Sizes.Live,
         } { answer(mut call)? }
@@ -212,8 +230,7 @@ priv layer SiteDown: httpd.Site needs { httpd.Io, bs.assets.Packed, std.Log, std
 
 test "without a database the process is healthy and not ready" {
     provide { TestMachine, bs.vcs.Engine.Of(usual_git()), bs.vcs.Git, bs.repositories.Locks.Live, bs.pushes.Underway.Live, bs.browse.Cache.Live(8_388_608),
-        bs.browse.Answers.Nowhere, bs.previews.Previews.Nowhere,
-        Large.Live, bs.setup.Door.Live, bs.large.Traffic.Live(bs.large.Limits {}), SiteDown } {
+        bs.browse.Answers.Nowhere, bs.previews.Previews.Nowhere, Large.Live, bs.setup.Door.Live, bs.runs.Waiting.Live(1), Quiet, bs.large.Traffic.Live(bs.large.Limits {}), SiteDown } {
         assert httpd.Request.get("/healthz").send()?.status == 200
         let r = httpd.Request.get("/readyz").send()?
         assert r.status == 503 && std.json.decode<ErrorReply>(r.text())?.url == API_HELP
@@ -505,8 +522,8 @@ test "renaming author between rendering and storing never serves stale body or E
         defer std.sync.Shared.release_atomic(move rename_once)
         provide {
             NoProvider, bs.vcs.Engine.Of(usual_git()), bs.vcs.Git, bs.repositories.Locks.Live, bs.pushes.Underway.Live,
-            bs.browse.Cache.Live(8_388_608), bs.browse.Answers.Nowhere, bs.previews.Previews.Nowhere,
-            Large.Live, bs.setup.Door.Live, bs.large.Traffic.Live(bs.large.Limits {}), NoVault, NoWire, NoPayloads,
+            bs.browse.Cache.Live(8_388_608), bs.browse.Answers.Nowhere, bs.previews.Previews.Nowhere, Large.Live, bs.setup.Door.Live, bs.runs.Waiting.Live(1), Quiet,
+            bs.large.Traffic.Live(bs.large.Limits {}), NoVault, NoWire, NoPayloads,
         } {
             provide { RenamingPageCache(db, carol_id, "carol-renamed", rename_once, page_hits), Site(db, setup) } {
                 let page_url = "/api/blood-source/v1/page/bob/square?patient=1"
@@ -553,8 +570,8 @@ test "timed-out last_change does not cache partial dir page and allows patient r
         let setup = Setup { data: data.clone() }
         provide {
             NoProvider, bs.vcs.Engine.Of(usual_git()), bs.vcs.Git, bs.repositories.Locks.Live, bs.pushes.Underway.Live,
-            bs.browse.Cache.Live(8_388_608), bs.browse.Answers.Nowhere, bs.previews.Previews.Nowhere,
-            Large.Live, bs.setup.Door.Live, bs.large.Traffic.Live(bs.large.Limits {}), NoVault, NoWire, NoPayloads,
+            bs.browse.Cache.Live(8_388_608), bs.browse.Answers.Nowhere, bs.previews.Previews.Nowhere, Large.Live, bs.setup.Door.Live, bs.runs.Waiting.Live(1), Quiet,
+            bs.large.Traffic.Live(bs.large.Limits {}), NoVault, NoWire, NoPayloads,
             Site(db, setup),
         } {
             // Find the commit and storage place key for `bob/square`.
@@ -613,8 +630,8 @@ test "cached pages never leak after private, access loss, rename, transfer, or d
         defer std.sync.Shared.release_atomic(move page_hits)
         provide {
             NoProvider, bs.vcs.Engine.Of(usual_git()), bs.vcs.Git, bs.repositories.Locks.Live, bs.pushes.Underway.Live,
-            bs.browse.Cache.Live(8_388_608), bs.browse.Answers.Nowhere, bs.previews.Previews.Nowhere,
-            Large.Live, bs.setup.Door.Live, bs.large.Traffic.Live(bs.large.Limits {}), NoVault, NoWire, NoPayloads,
+            bs.browse.Cache.Live(8_388_608), bs.browse.Answers.Nowhere, bs.previews.Previews.Nowhere, Large.Live, bs.setup.Door.Live, bs.runs.Waiting.Live(1), Quiet,
+            bs.large.Traffic.Live(bs.large.Limits {}), NoVault, NoWire, NoPayloads,
         } {
             provide { CountingPageCache(page_hits), Site(db, setup) } {
                 let initial = site_send(stranger(), "GET", "/api/blood-source/v1/page/bob/square?patient=1", "")?

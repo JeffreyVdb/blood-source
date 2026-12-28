@@ -47,9 +47,9 @@ priv fn check_comment(body: str) fails { bs.work.Failure } {
 priv fn comment_in(who: bs.access.Subject, repository: i64, number: i64, body: str) -> Comment needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
     let p = enter(who, repository)?
     let c = p.find(number, false)?
-    p.require(.Discuss)?
+    p.require_on(c.is_merge, .Discuss)?
     let by = bs.work.doer(who)?
-    if c.locked_at is .Some(_) && !p.may(.ManageIssues) { fail bs.work.Failure.Forbidden(.ConversationLocked) }
+    if c.locked_at is .Some(_) && !p.may_on(c.is_merge, .ManageIssues) { fail bs.work.Failure.Forbidden(.ConversationLocked) }
     check_comment(body)?
     let now = bs.db.now()
     let id = bs.work.insert(sql"INSERT INTO timeline (issue_id, kind, actor_id, body, created_at, updated_at) VALUES (${c.id}, 'comment', $by, $body, $now, $now) RETURNING id")?
@@ -63,7 +63,7 @@ priv fn comment_in(who: bs.access.Subject, repository: i64, number: i64, body: s
 priv fn change_comment_in(who: bs.access.Subject, repository: i64, id: i64, body: str, version: Option<i64>) -> Comment needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
     let p = enter(who, repository)?
     let was = find_comment(p, id, false)?
-    p.require_author(was.author)?
+    p.require_author(was.is_merge, was.author)?
     if version is .Some(v) && v != was.version { fail bs.work.Failure.Conflict(.Outdated { what: .Text }) }
     check_comment(body)?
     if body == was.body { return was }
@@ -80,7 +80,7 @@ priv fn change_comment_in(who: bs.access.Subject, repository: i64, id: i64, body
 priv fn delete_comment_in(who: bs.access.Subject, repository: i64, id: i64) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
     let p = enter(who, repository)?
     let c = find_comment(p, id, false)?
-    p.require_author(c.author)?
+    p.require_author(c.is_merge, c.author)?
     let (by, now) = (who.account_id(), bs.db.now())
     let _ = bs.work.run(sql"UPDATE timeline SET deleted_at = $now, deleted_by = $by, purge_after = ${now + GRACE_DAYS * bs.db.DAY} WHERE id = $id")?
     let _ = bs.work.run(sql"UPDATE issues SET comments = comments - 1, updated_at = $now WHERE id = ${c.issue_id}")?
@@ -89,8 +89,8 @@ priv fn delete_comment_in(who: bs.access.Subject, repository: i64, id: i64) need
 
 /// That `who` may bring back the deleted comment `c`: those who may manage issues any, and others only
 /// what they wrote and deleted themselves. What was deleted by somebody else stays so.
-priv fn returnable(p: Place) -> sql.Query {
-    if p.may(.ManageIssues) { return sql"(1 = 1)" }
+priv fn returnable(p: Place, is_merge: bool) -> sql.Query {
+    if p.may_on(is_merge, .ManageIssues) { return sql"(1 = 1)" }
     let me = p.who.account_id() ?? -1
     sql"(c.actor_id = $me AND c.deleted_by = $me)"
 }
@@ -99,7 +99,8 @@ priv fn undelete_comment_in(who: bs.access.Subject, repository: i64, id: i64) ->
     let p = enter(who, repository)?
     p.require(.Discuss)?
     let c = find_comment(p, id, true)?
-    if bs.work.number(sql"SELECT count(*) FROM timeline c WHERE c.id = $id AND ${returnable(p)}")? == 0 { fail bs.work.Failure.NotFound }
+    p.require_on(c.is_merge, .Discuss)?
+    if bs.work.number(sql"SELECT count(*) FROM timeline c WHERE c.id = $id AND ${returnable(p, c.is_merge)}")? == 0 { fail bs.work.Failure.NotFound }
     let now = bs.db.now()
     let _ = bs.work.run(sql"UPDATE timeline SET deleted_at = NULL, deleted_by = NULL, purge_after = NULL WHERE id = $id")?
     let _ = bs.work.run(sql"UPDATE issues SET comments = comments + 1, updated_at = $now WHERE id = ${c.issue_id}")?
@@ -109,29 +110,36 @@ priv fn undelete_comment_in(who: bs.access.Subject, repository: i64, id: i64) ->
 
 priv fn list_deleted_comments(who: bs.access.Subject, repository: i64, number: i64) -> Vec<Comment> needs { sql.Db } fails { bs.work.Failure } {
     let p = enter(who, repository)?
-    let issue = p.find(number, false)?.id
+    let c = p.find(number, false)?
+    let issue = c.id
     let _ = bs.work.doer(who)?
-    bs.work.all<Comment>(sql"${select_comments()} WHERE i.id = $issue AND c.kind = 'comment' AND c.deleted_at IS NOT NULL AND ${returnable(p)} ORDER BY c.deleted_at DESC, c.id DESC LIMIT $MOST_COMMENTS")?
+    bs.work.all<Comment>(sql"${select_comments()} WHERE i.id = $issue AND c.kind = 'comment' AND c.deleted_at IS NOT NULL AND ${returnable(p, c.is_merge)} ORDER BY c.deleted_at DESC, c.id DESC LIMIT $MOST_COMMENTS")?
 }
 
 /// Which text `on` means, as [[target_of]], if `who` may read it, or change it if `writes`. For what belongs to a text.
 pub fn text_at(who: bs.access.Subject, repository: i64, on: On, writes: bool) -> (i64, Option<i64>) needs { sql.Db } fails { bs.work.Failure } {
     let p = enter(who, repository)?
-    let at = target_of(p, on)?
-    if writes { p.require_author(match on { .Issue(number) => .Some(p.find(number, false)?.author_id), .Comment(id) => find_comment(p, id, false)?.author })? }
-    at
+    let (issue, is_merge, entry) = target_of(p, on)?
+    if writes { p.require_author(is_merge, match on { .Issue(number) => .Some(p.find(number, false)?.author_id), .Comment(id) => find_comment(p, id, false)?.author })? }
+    (issue, entry)
 }
 
-/// The issue and, for a comment, its entry.
-priv fn target_of(p: Place, on: On) -> (i64, Option<i64>) needs { sql.Db } fails { bs.work.Failure } {
+/// The issue, whether it is a merge request and, for a comment, its entry.
+priv fn target_of(p: Place, on: On) -> (i64, bool, Option<i64>) needs { sql.Db } fails { bs.work.Failure } {
     match on {
-        .Issue(number) => (p.find(number, false)?.id, .None),
-        .Comment(id) => (find_comment(p, id, false)?.issue_id, .Some(id)),
+        .Issue(number) => {
+            let c = p.find(number, false)?
+            (c.id, c.is_merge, .None)
+        },
+        .Comment(id) => {
+            let c = find_comment(p, id, false)?
+            (c.issue_id, c.is_merge, .Some(id))
+        },
     }
 }
 
 priv fn list_revisions(who: bs.access.Subject, repository: i64, on: On) -> Vec<Revision> needs { sql.Db } fails { bs.work.Failure } {
-    let (issue, entry) = target_of(enter(who, repository)?, on)?
+    let (issue, _, entry) = target_of(enter(who, repository)?, on)?
     bs.work.all<Revision>(sql"SELECT id, title, body, edited_by, edited_at FROM revisions
         WHERE issue_id = $issue AND COALESCE(timeline_id, 0) = ${entry ?? 0} AND line_id IS NULL ORDER BY id DESC LIMIT 200")?
 }
@@ -141,7 +149,7 @@ priv const REACTIONS: [str; 8] = ["+1", "-1", "laugh", "hooray", "confused", "he
 priv fn reactions_to(issue: i64, entry: Option<i64>) -> sql.Query { sql"issue_id = $issue AND COALESCE(timeline_id, 0) = ${entry ?? 0} AND COALESCE(line_id, 0) = 0" }
 
 priv fn list_reactions(who: bs.access.Subject, repository: i64, on: On) -> Vec<Reaction> needs { sql.Db } fails { bs.work.Failure } {
-    let (issue, entry) = target_of(enter(who, repository)?, on)?
+    let (issue, _, entry) = target_of(enter(who, repository)?, on)?
     bs.work.all<Reaction>(sql"SELECT id, account_id, content, created_at FROM reactions WHERE ${reactions_to(issue, entry)} ORDER BY id LIMIT 5000")?
 }
 
@@ -153,12 +161,12 @@ priv fn read_reactions(who: bs.access.Subject, repository: i64, number: i64, com
 
 priv fn react_in(who: bs.access.Subject, repository: i64, on: On, content: str) -> (Reaction, bool) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
     let p = enter(who, repository)?
-    let (issue, entry) = target_of(p, on)?
-    p.require(.Discuss)?
+    let (issue, is_merge, entry) = target_of(p, on)?
+    p.require_on(is_merge, .Discuss)?
     let me = bs.work.doer(who)?
     if !REACTIONS.any({ r => r == content }) { fail bs.work.Failure.Forbidden(.BadReaction) }
     let is_locked = bs.work.number(sql"SELECT locked_at IS NOT NULL FROM issues WHERE id = $issue")? == 1
-    if is_locked && !p.may(.ManageIssues) { fail bs.work.Failure.Forbidden(.ConversationLocked) }
+    if is_locked && !p.may_on(is_merge, .ManageIssues) { fail bs.work.Failure.Forbidden(.ConversationLocked) }
     let mine = sql"SELECT id, account_id, content, created_at FROM reactions WHERE ${reactions_to(issue, entry)} AND account_id = $me AND content = $content"
     if bs.work.first<Reaction>(mine)? is .Some(there) { return (there.clone(), false) }
     let now = bs.db.now()
@@ -168,8 +176,8 @@ priv fn react_in(who: bs.access.Subject, repository: i64, on: On, content: str) 
 
 priv fn unreact_in(who: bs.access.Subject, repository: i64, on: On, content: str) needs { sql.Db } fails { bs.work.Failure } {
     let p = enter(who, repository)?
-    let (issue, entry) = target_of(p, on)?
-    p.require(.Discuss)?
+    let (issue, is_merge, entry) = target_of(p, on)?
+    p.require_on(is_merge, .Discuss)?
     let me = bs.work.doer(who)?
     let _ = bs.work.run(sql"DELETE FROM reactions WHERE ${reactions_to(issue, entry)} AND account_id = $me AND content = $content")?
 }

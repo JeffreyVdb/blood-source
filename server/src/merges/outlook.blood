@@ -36,7 +36,7 @@ pub struct Outlook {
 pub struct Glance { pub it: Shown, pub checks: Vec<bs.statuses.Status>, pub verdicts: Vec<bs.reviews.Verdict> }
 
 priv fn look_ahead(who: bs.access.Subject, repository: i64, number: i64) -> Outlook needs { Parts } fails { bs.work.Failure } {
-    let r = open_to(who, repository, .ReadRepository)?
+    let r = open_to(who, repository, .ReadMerges)?
     let m = numbered(repository, number)?
     let settings = bs.settings.of(repository)?
     let out = Outlook {
@@ -96,7 +96,7 @@ priv fn ways(r: bs.repositories.Repository, git: bs.vcs.Repository, m: MergeRequ
 
 /// Without a look at the branches, which would take long for a whole list. The thread does that.
 priv fn glances(who: bs.access.Subject, repository: i64, numbers: Vec<i64>) -> Vec<Glance> needs { Parts } fails { bs.work.Failure } {
-    let _ = open_to(who, repository, .ReadRepository)?
+    let _ = open_to(who, repository, .ReadMerges)?
     let out: Vec<Glance> = []
     for n in numbers {
         let m = numbered(repository, n)?

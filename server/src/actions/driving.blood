@@ -1,0 +1,224 @@
+/// Takes a run as far as it can go: reads it, decides outside a transaction, and writes the decision if nothing changed meanwhile.
+namespace bs.actions
+
+pub bundle Engine = { sql.Db, std.sys.Clock, Language, Sources, Site }
+
+/// How often a run can be looked at in one go. Each time something moves, so it ends long before.
+priv const MOST_PASSES: u64 = 4000
+
+@derive(Copy)
+priv enum Pass { Moved, Rests }
+
+/// Whether it got to where it has to wait. False if it was stopped by `is_enough`.
+priv fn advance(run: i64, is_enough: || -> bool from { is_enough }) -> bool needs { Engine } fails { bs.work.Failure } {
+    for _ in 0..MOST_PASSES {
+        if is_enough() { return false }
+        if pass(run)? is .Rests { return true }
+    }
+    false
+}
+
+/// One step. Any two of them can have an end of the server between them.
+priv fn pass(run: i64) -> Pass needs { Engine } fails { bs.work.Failure } {
+    let .Some(r) = load_run(run)? else { return .Rests }
+    if r.state == "done" || r.approved_at is .None { return .Rests }
+    if !r.is_prepared {
+        prepare(r)?
+        return .Moved
+    }
+    if !r.is_admitted { return if admit(r)? { .Moved } else { .Rests } }
+    let p = picture_of(r)?
+    let moves = plan(p)
+    if moves.is_empty() { return .Rests }
+    if apply(p, moves)? { .Moved } else { .Rests }
+}
+
+/// The run as it is now. It is read in one transaction, so that jobs and version belong together.
+priv fn picture_of(r: Run) -> Picture needs { Engine } fails { bs.work.Failure } {
+    let (now, jobs) = bs.work.write({ tx => provide { sql.InTx(tx) } { (load_run(r.id)? ?? r.clone(), load_jobs(r.id, r.attempt)?) } })?
+    let .Some(place) = place_of(r.repository_id)? else { fail bs.work.Failure.NotFound }
+    let seen = Seen { github: github_of(now, place)?, inputs: value_of(now.inputs), vars: variables_of(place)? }
+    Picture { run: now, jobs, files: files_of(r)?, seen }
+}
+
+@derive(sql.Row)
+priv struct Called { number: i64, caller: i64, uses: str, repository_id: Option<i64>, commit_id: str, path: str, content: str, mistake: str }
+
+priv fn called_by(run: i64) -> Vec<Called> needs { sql.Db } fails { bs.work.Failure } {
+    bs.work.all<Called>(sql"SELECT number, caller, uses, repository_id, commit_id, path, content, mistake FROM run_files WHERE run_id = $run ORDER BY number")?
+}
+
+priv fn files_of(r: Run) -> Vec<File> needs { sql.Db, Language } fails { bs.work.Failure } {
+    let out: Vec<File> = [read_file(0, 0, "", r.path, r.content, "")]
+    for c in called_by(r.id)? { out.push(read_file(c.number, c.caller, c.uses, c.path, c.content, c.mistake)) }
+    out
+}
+
+priv fn read_file(number: i64, caller: i64, uses: str, path: str, content: str, mistake: str) -> File needs { Language } {
+    let f = File { number, caller, uses: uses.clone(), mistake: mistake.clone(), flow: .None }
+    if mistake != "" { return f }
+    match try Language.parse(content, path) {
+        .Ok(w) => { f.flow = .Some(w.clone()) },
+        .Err(m) => { f.mistake = in_line(m) },
+    }
+    f
+}
+
+/// Whether anything changed. Nothing is written if the run is not as it was in the picture.
+priv fn apply(p: Picture, moves: [Move]) -> bool needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let r = p.run.clone()
+    bs.work.write({ tx => provide { sql.InTx(tx) } {
+        if !is_as_it_was(r)? { return true }
+        let has_changed = false
+        for m in moves {
+            let did = match m {
+                .End { job, result, reason } => with_row(r, job, { j => try end_job(r, j, result, reason, "") })?,
+                .EndCall { job, result, outputs } => with_row(r, job, { j => try end_job(r, j, result, "", outputs) })?,
+                .Expand { job, entries } => expand(r, job, entries)?,
+                .Turn { job } => give_turn(p, job)?,
+                .EndRun { result } => {
+                    end_run(r, result, "")?
+                    true
+                },
+            }
+            has_changed = has_changed || did
+        }
+        if has_changed { touch(r.id)? }
+        has_changed
+    } })?
+}
+
+priv fn is_as_it_was(r: Run) -> bool needs { sql.Db } fails { bs.work.Failure } {
+    bs.work.number(sql"SELECT count(*) FROM runs WHERE id = ${r.id} AND version = ${r.version} AND state <> 'done'")? > 0
+}
+
+/// The row as it is now: an earlier move of the same picture can have cancelled it.
+priv fn with_row(_: Run, id: i64, does: |Row| -> Result<bool, bs.work.Failure> from { does }) -> bool needs { sql.Db } fails { bs.work.Failure } {
+    let .Some(j) = load_job(id)? else { return false }
+    does(j)?
+}
+
+/// Makes the entries of a matrix. They wait for their turn. An earlier move of the same picture can have ended the job, and then there are none.
+priv fn expand(r: Run, planned: Row, entries: [Entry]) -> bool needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let .Some(j) = load_job(planned.id)? else { return false }
+    if j.state != "blocked" { return false }
+    let there = bs.work.number(sql"SELECT count(*) FROM jobs WHERE run_id = ${r.id} AND attempt = ${r.attempt}")?
+    if there + entries.len().to_i64() - 1 > MOST_JOBS.to_i64() {
+        return end_job(r, j, .Failure, "The run would have more than $MOST_JOBS jobs.", "")?
+    }
+    let place = bs.work.number(sql"SELECT max(place) FROM jobs WHERE run_id = ${r.id} AND attempt = ${r.attempt}")?
+    let owner = owner_of(r.repository_id)?
+    for i in 0..entries.len() {
+        let e = entries[i].clone()
+        let id = j.id
+        if i > 0 {
+            place += 1
+            id = bs.work.insert(sql"INSERT INTO jobs (run_id, repository_id, owner_id, attempt, place, key, entry, parent, name, needs, state, timeout_ms)
+                VALUES (${r.id}, ${r.repository_id}, $owner, ${r.attempt}, $place, ${j.key}, ${i.to_i64()}, ${j.parent}, ${e.name}, ${j.needs}, 'blocked',
+                    ${e.timeout_ms}) RETURNING id")?
+        }
+        let _ = bs.work.run(sql"UPDATE jobs SET entries = ${entries.len().to_i64()}, name = ${e.name}, labels = ${e.labels}, matrix = ${e.matrix}, context = ${e.context},
+            timeout_ms = ${e.timeout_ms}, may_fail = ${e.may_fail}, fail_fast = ${e.fail_fast}, max_parallel = ${e.max_parallel}, concurrency = ${e.group},
+            cancels = ${e.cancels}, permissions = ${e.permissions}, may_write = ${!r.is_outside}, calls = ${e.calls}, inputs = ${e.inputs}, is_met = 1 WHERE id = $id")?
+        tell_context(r, e.context)?
+    }
+    true
+}
+
+@derive(sql.Row, Copy)
+priv struct Owner { owner_id: i64 }
+
+priv fn owner_of(repository: i64) -> i64 needs { sql.Db } fails { bs.work.Failure } {
+    let .Some(o) = bs.work.first<Owner>(sql"SELECT owner_id FROM repositories WHERE id = $repository")? else { fail bs.work.Failure.NotFound }
+    o.owner_id
+}
+
+/// Lets a job begin, unless another one of its group is in the way.
+priv fn give_turn(p: Picture, planned: Row) -> bool needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let r = p.run.clone()
+    let .Some(j) = load_job(planned.id)? else { return false }
+    if j.state != "blocked" { return false }
+    if j.concurrency != "" {
+        if is_inside_of(j)? {
+            return end_job(r, j, .Failure, "Its concurrency group is held by the job that calls this workflow, which waits for this one. Give one of them another group.", "")?
+        }
+        if !has_group(j)? { return false }
+    }
+    let now = bs.db.now()
+    if j.calls is .Some(_) {
+        let f = family_of(.Some(j.clone()))
+        let .Some(w) = flow_of(p, f.file) else { return end_job(r, j, .Failure, "The workflow that it calls cannot be read.", "")? }
+        let _ = bs.work.run(sql"UPDATE jobs SET state = 'running', started_at = $now WHERE id = ${j.id}")?
+        if !sow(r, seeds(r, w, f), .Some(j.id))? { return end_job(r, j, .Failure, "The run would have more than $MOST_JOBS jobs.", "")? }
+        return true
+    }
+    let _ = bs.work.run(sql"UPDATE jobs SET state = 'waiting', ready_at = $now WHERE id = ${j.id}")?
+    tell_context(r, j.context)?
+    tell_of_job(r, j, "waiting", "")?
+    ring_for_jobs()?
+    true
+}
+
+/// Rings the bell of the runners after the commit.
+priv fn ring_for_jobs() needs { sql.Db } fails { bs.work.Failure } { let _ = bs.work.run(sql"UPDATE job_news SET count = count + 1 WHERE id = 1")? }
+
+@derive(sql.Row, Copy)
+priv struct Cancels { cancels: bool }
+
+/// Whether one of the jobs that this one is inside of has the same group. That one is done after this one, so it would wait for ever.
+priv fn is_inside_of(j: Row) -> bool needs { sql.Db } fails { bs.work.Failure } {
+    bs.work.number(sql"WITH RECURSIVE around (id) AS (SELECT ${j.parent} UNION SELECT o.parent FROM around a JOIN jobs o ON o.id = a.id WHERE o.parent IS NOT NULL)
+        SELECT count(*) FROM around a JOIN jobs o ON o.id = a.id WHERE o.concurrency = ${j.concurrency}")? > 0
+}
+
+/// Whether a job may have its group now. One that cancels others does so here, and waits for those that are running to end.
+priv fn has_group(j: Row) -> bool needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let ready = waits_for(j.repository_id, j.concurrency)
+    // The conditions of the index jobs_by_group, word for word: without them SQLite does not use it.
+    let holding = sql"repository_id = ${j.repository_id} AND concurrency = ${j.concurrency} AND concurrency <> '' AND state <> 'done' AND state IN ('waiting', 'running') AND id <> ${j.id}"
+    if bs.work.first<Cancels>(sql"SELECT cancels FROM jobs WHERE id = ${j.id}")? is .Some(c) && c.cancels {
+        for which in [sql"$holding AND id < ${j.id}", sql"$ready AND id < ${j.id}"] {
+            for o in rows_where(which)? { if load_run(o.run_id)? is .Some(theirs) { cancel_job(theirs, o, "replaced")? } }
+        }
+    }
+    // The oldest goes first.
+    bs.work.number(sql"SELECT EXISTS (SELECT 1 FROM jobs WHERE $holding) OR EXISTS (SELECT 1 FROM jobs WHERE $ready AND max_parallel = 0 AND id < ${j.id})")? == 0
+}
+
+/// Adds jobs of which nothing is evaluated yet. False if there would be too many, and then none is there.
+priv fn sow(r: Run, all: [Seed], parent: Option<i64>) -> bool needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let there = bs.work.number(sql"SELECT count(*) FROM jobs WHERE run_id = ${r.id} AND attempt = ${r.attempt}")?
+    if there + all.len().to_i64() > MOST_JOBS.to_i64() { return false }
+    let owner = owner_of(r.repository_id)?
+    let place = bs.work.number(sql"SELECT COALESCE(max(place), -1) FROM jobs WHERE run_id = ${r.id} AND attempt = ${r.attempt}")?
+    for s in all {
+        place += 1
+        let _ = bs.work.run(sql"INSERT INTO jobs (run_id, repository_id, owner_id, attempt, place, key, parent, name, needs, context, state, timeout_ms)
+            VALUES (${r.id}, ${r.repository_id}, $owner, ${r.attempt}, $place, ${s.key}, $parent, ${s.name}, ${s.needs}, ${s.context}, 'blocked', $LONGEST_JOB_MS)")?
+        tell_context(r, s.context)?
+    }
+    true
+}
+
+/// Whether it is the turn of a run in its group. Then it has the group until it is done.
+priv fn admit(r: Run) -> bool needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    bs.work.write({ tx => provide { sql.InTx(tx) } {
+        if !is_as_it_was(r)? { return true }
+        // Somebody cancelled its jobs one by one.
+        if end_early(r)? { return true }
+        if r.concurrency != "" {
+            let others = sql"repository_id = ${r.repository_id} AND concurrency = ${r.concurrency} AND concurrency <> '' AND id <> ${r.id} AND state <> 'done'"
+            if bs.work.number(sql"SELECT count(*) FROM runs WHERE $others AND id > ${r.id} AND cancels = 1")? > 0 {
+                cancel_run(r, "replaced")?
+                return true
+            }
+            if r.cancels {
+                for id in bs.work.ids(sql"SELECT id FROM runs WHERE $others AND id < ${r.id} ORDER BY id")? { if load_run(id)? is .Some(o) { cancel_run(o, "replaced")? } }
+            }
+            // One that is being cancelled still holds it, until its last job is over.
+            if bs.work.number(sql"SELECT count(*) FROM runs WHERE $others AND (id < ${r.id} OR is_admitted = 1)")? > 0 { return false }
+        }
+        let _ = bs.work.run(sql"UPDATE runs SET is_admitted = 1, version = version + 1 WHERE id = ${r.id}")?
+        true
+    } })?
+}

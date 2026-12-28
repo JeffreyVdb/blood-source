@@ -35,7 +35,7 @@ host_target() {
 # Downloads to a file and accepts it only with the expected SHA-256.
 # Several can fetch the same file at once: each writes its own, and moves it into place when it is whole.
 fetch() { # sha256, output, url...
-    local sum=$1 out=$2 part=$2.$$.part url
+    local sum=$1 out=$2 part=$2.part.$$ url
     shift 2
     if [ -f "$out" ] && printf '%s  %s\n' "$sum" "$out" | sha256sum --check --status; then return; fi
     mkdir -p "$(dirname "$out")"

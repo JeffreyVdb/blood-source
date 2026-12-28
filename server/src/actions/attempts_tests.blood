@@ -1,0 +1,195 @@
+/// Running again, what stays of the attempts before, and what others hear of them.
+namespace bs.actions
+
+priv const THREE: str = "on: workflow_dispatch
+jobs:
+  a:
+    runs-on: linux
+    strategy: {fail-fast: false, matrix: {x: [1, 2, 3]}}
+    steps: [{run: x}]
+  b:
+    needs: a
+    runs-on: linux
+    steps: [{run: x}]
+  c: {runs-on: linux, steps: [{run: x}]}
+"
+
+/// Starts the workflow by hand, and lets a runner do all jobs that wait: those whose names are in `failing` fail.
+priv fn once(c: Cast, runner: i64, claims: str, failing: [str]) needs { Scene, Actions } fails { bs.work.Failure, bs.accounts.Problem } {
+    refresh(c.repository)?
+    let _ = Actions.start(who(c.bob)?, c.repository, Start { workflow: "ci.yml" })?
+    drive()?
+    all_off(runner, claims, failing)?
+}
+
+priv fn all_off(runner: i64, claims: str, failing: [str]) needs { Scene } fails { bs.work.Failure } {
+    for n in 0..20 {
+        let .Some(p) = claimed(runner, "$claims$n")? else { return }
+        finish(p.job, if failing.any({ f => f == p.title }) { .Failure } else { .Success }, "", [], 0)?
+        drive()?
+    }
+}
+
+/// The job at this place of the last attempt of the first run.
+priv fn job_at(place: i64) -> i64 needs { sql.Db } fails { bs.work.Failure } {
+    bs.work.number(sql"SELECT id FROM jobs WHERE run_id = 1 AND place = $place ORDER BY attempt DESC LIMIT 1")?
+}
+
+test "one entry of a matrix runs again alone, with what needs it" {
+    provide { Props, csqlite.Open("", .{ access: .Memory }) } {
+        provide { Shelf(stock(THREE)), Actions.Live } {
+            let c = furnish()?
+            let bob = who(c.bob)?
+            let r = add_runner("", 0, "[\"linux\"]")?
+            once(c, r, "a", ["a (1)", "a (2)"])?
+            assert shown(1)? == "a (1) failure, b skipped: needs-failed, c success, a (2) failure, a (3) success"
+            let new = Actions.again(bob, c.repository, 1, .One { job: job_at(3)? })? ?? 0
+            drive()?
+            assert shown(1)? == "a (1) failure, a (2) waiting, a (3) success, b blocked, c success"
+            // The answer names the new one.
+            assert lines_of(sql"SELECT name || ' ' || attempt AS line FROM jobs WHERE id = $new")? == "a (2) 2"
+            all_off(r, "b", [])?
+            assert shown(1)? == "a (1) failure, a (2) success, a (3) success, b skipped: needs-failed, c success" && state_of(1)? == "failure"
+            // One that passed can be chosen too, and one without a matrix.
+            let _ = Actions.again(bob, c.repository, 1, .One { job: job_at(2)? })?
+            drive()?
+            assert shown(1)? == "a (1) failure, a (2) success, a (3) waiting, b blocked, c success"
+            all_off(r, "c", [])?
+            let c_ = Actions.again(bob, c.repository, 1, .One { job: job_at(4)? })? ?? 0
+            drive()?
+            assert shown(1)? == "a (1) failure, a (2) success, a (3) success, b skipped: needs-failed, c waiting"
+            assert lines_of(sql"SELECT name || ' ' || attempt AS line FROM jobs WHERE id = $c_")? == "c 4"
+            all_off(r, "d", [])?
+            assert (try Actions.again(bob, c.repository, 1, .One { job: 0 })).err() == .Some(bs.work.Failure.Conflict(.JobDone))
+            assert (try Actions.again(bob, c.repository, 1, .One { job: new })).err() == .Some(bs.work.Failure.Conflict(.JobDone))
+            assert Actions.run(bob, c.repository, 1)?.attempt == 4 && Actions.again(bob, c.repository, 1, .All)? is .None
+        }
+    }
+}
+
+test "a job keeps its group through attempts in which it did not run" {
+    provide { Props, csqlite.Open("", .{ access: .Memory }) } {
+        let content = THREE.replace("    steps: [{run: x}]\n  b:", "    concurrency: {group: \"site-$${{matrix.x }}\", cancel-in-progress: true}\n    steps: [{run: x}]\n  b:")
+        provide { Shelf(stock(content)), Actions.Live } {
+            let c = furnish()?
+            let r = add_runner("", 0, "[\"linux\"]")?
+            once(c, r, "a", ["a (1)", "a (2)"])?
+            for (n, place) in [(1i64, 0i64), (2, 0), (3, 3)] {
+                assert lines_of(sql"SELECT concurrency || ' ' || cancels AS line FROM jobs WHERE key = 'a' AND attempt = $n ORDER BY entry")? == "j:inside:site-1 1, j:inside:site-2 1, j:inside:site-3 1"
+                let _ = Actions.again(who(c.bob)?, c.repository, 1, .One { job: job_at(place)? })?
+                drive()?
+                all_off(r, "again-$n-", [])?
+            }
+        }
+    }
+}
+
+test "of a matrix that calls a workflow, only the chosen entry is called again" {
+    provide { Props, csqlite.Open("", .{ access: .Memory }) } {
+        let s = stock("on: workflow_dispatch\njobs:\n  a:\n    uses: ./.forgejo/workflows/inner.yml\n    strategy: {fail-fast: false, matrix: {x: [1, 2]}}\n    with: {x: \"$${{matrix.x }}\"}\n")
+        s.files.push((ONE.clone(), ".forgejo/workflows/inner.yml", "on: {workflow_call: {inputs: {x: {type: string}}}}\njobs:\n  b: {runs-on: linux, name: \"b$${{inputs.x }}\", steps: [{run: x}]}\n"))
+        provide { Shelf(s), Actions.Live } {
+            let c = furnish()?
+            let r = add_runner("", 0, "[\"linux\"]")?
+            once(c, r, "a", ["a (1) / b1", "a (2) / b2"])?
+            let first = shown(1)?
+            assert first == "a (1) failure, a (2) failure, a (1) / b1 failure, a (2) / b2 failure"
+            // The one inside is chosen, and the answer is the one that calls it.
+            let new = Actions.again(who(c.bob)?, c.repository, 1, .One { job: job_at(3)? })? ?? 0
+            drive()?
+            assert shown(1)? == "a (1) failure, a (1) / b1 failure, a (2) running, a (2) / b2 waiting"
+            assert lines_of(sql"SELECT name || ' ' || attempt AS line FROM jobs WHERE id = $new")? == "a (2) 2"
+            all_off(r, "b", [])?
+            assert shown(1)? == "a (1) failure, a (1) / b1 failure, a (2) success, a (2) / b2 success" && state_of(1)? == "failure"
+        }
+    }
+}
+
+test "how an attempt ended is known when the next one runs" {
+    provide { Props, csqlite.Open("", .{ access: .Memory }) } {
+        let c = furnish()?
+        let bob = who(c.bob)?
+        // All was skipped, and one that could not begin.
+        for (content, want) in [
+            ("on: workflow_dispatch\njobs: {a: {runs-on: linux, if: false, steps: [{run: x}]}}\n", "1 skipped"),
+            ("on: workflow_dispatch\nrun-name: \"$${{fromJSON('x') }}\"\njobs: {a: {runs-on: linux, steps: [{run: x}]}}\n", "1 failure"),
+        ] {
+            provide { Shelf(stock(content)), Actions.Live } {
+                refresh(c.repository)?
+                let number = Actions.start(bob, c.repository, Start { workflow: "ci.yml" })?
+                drive()?
+                let was = Actions.run(bob, c.repository, number)?
+                assert was.state == "done"
+                bs.fixtures.pass(60)
+                let _ = Actions.again(bob, c.repository, number, .All)?
+                let r = bs.runs.Run { ..of_api(bob, c.repository, was.id, 1)? }
+                assert "${r.attempt} ${r.result ?? "?"}" == want && r.state == "done" && r.started_at == was.started_at && r.finished_at == was.finished_at
+                assert lines_of(sql"SELECT mistake AS line FROM run_attempts WHERE run_id = ${was.id}")? == was.mistake
+                assert of_api(bob, c.repository, was.id, 2)?.state == "waiting"
+                for none in [0i64, 3, -1] { assert (try of_api(bob, c.repository, was.id, none)).err() == .Some(bs.work.Failure.NotFound) }
+            }
+        }
+    }
+}
+
+priv fn of_api(who: bs.access.Subject, repository: i64, run: i64, attempt: i64) -> bs.runs.Run needs { sql.Db } fails { bs.work.Failure } {
+    provide { bs.runs.Runs.Live } { bs.runs.Runs.attempt(who, repository, run, attempt)? }
+}
+
+test "nothing new begins below a job that ends in the same moment" {
+    provide { Props, csqlite.Open("", .{ access: .Memory }) } {
+        let s = stock("on: workflow_dispatch\njobs:\n  a:\n    uses: ./.forgejo/workflows/inner.yml\n    strategy: {matrix: {x: [1, 2]}}\n    with: {x: \"$${{matrix.x }}\"}\n")
+        s.files.push((ONE.clone(), ".forgejo/workflows/inner.yml", "on: {workflow_call: {inputs: {x: {type: string}}}}
+jobs:
+  b: {runs-on: linux, name: \"b$${{inputs.x }}\", steps: [{run: x}]}
+  m: {needs: b, runs-on: linux, strategy: {fail-fast: false, matrix: {y: [1, 2, 3]}}, steps: [{run: x}]}
+"))
+        provide { Shelf(s), Actions.Live } {
+            let c = furnish()?
+            let r = add_runner("", 0, "[\"linux\"]")?
+            refresh(c.repository)?
+            let _ = Actions.start(who(c.bob)?, c.repository, Start { workflow: "ci.yml" })?
+            drive()?
+            let first = claimed(r, "first")? ?? fail bs.work.Failure.NotFound
+            let second = claimed(r, "second")? ?? fail bs.work.Failure.NotFound
+            assert first.title.ends_with("b1") && second.title.ends_with("b2")
+            finish(first.job, .Success, "", [], 0)?
+            drive()?
+            for n in 0..3 {
+                let m = claimed(r, "matrix-$n")? ?? fail bs.work.Failure.NotFound
+                finish(m.job, .Failure, "", [], 0)?
+            }
+            // Before anybody looks again: the first call has failed and ends the second, whose matrix could be made now.
+            finish(second.job, .Success, "", [], 0)?
+            drive()?
+            assert state_of(1)? == "failure" && bs.work.number(sql"SELECT count(*) FROM jobs WHERE state <> 'done'")? == 0
+            assert bs.work.number(sql"SELECT count(*) FROM jobs WHERE key LIKE '%m'")? == 4
+        }
+    }
+}
+
+test "whoever follows a run hears how it ended, although it runs again already, and it cannot go before that" {
+    provide { Props, csqlite.Open("", .{ access: .Memory }) } {
+        let s = stock("name: CI\non: workflow_dispatch\njobs: {a: {runs-on: linux, steps: [{run: x}]}}\n")
+        s.files.push((ONE.clone(), ".forgejo/workflows/after.yml", AFTER.clone()))
+        provide { Shelf(s), Actions.Live } {
+            let c = furnish()?
+            let bob = who(c.bob)?
+            let r = add_runner("", 0, "[\"linux\"]")?
+            once(c, r, "a", ["a"])?
+            assert state_of(1)? == "failure"
+            assert (try Actions.delete(bob, c.repository, 1)).err() == .Some(bs.work.Failure.Busy)
+            let _ = Actions.again(bob, c.repository, 1, .All)?
+            hear()?
+            let what = sql"SELECT (payload ->> '$$.workflow_run.run_attempt') || ' ' || (payload ->> '$$.workflow_run.status') || ' ' || (payload ->> '$$.workflow_run.conclusion') AS line
+                FROM runs WHERE event = 'workflow_run' ORDER BY id"
+            assert lines_of(what)? == "1 completed failure"
+            all_off(r, "b", [])?
+            hear()?
+            assert lines_of(what)? == "1 completed failure, 2 completed success"
+            all_off(r, "c", [])?
+            hear()?
+            assert Actions.delete(bob, c.repository, 1)?.len() == 2
+        }
+    }
+}

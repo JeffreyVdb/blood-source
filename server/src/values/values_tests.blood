@@ -1,0 +1,182 @@
+/// Secrets and variables: who may set them, which a job gets, and that nothing but a job ever sees a secret.
+namespace bs.values
+
+/// The usual services with a vault whose key can be lost. What it makes is no encryption, but bound to its place like the real one.
+bundle Room = { bs.fixtures.World, Values, bs.secrets.Vault }
+
+layer TestVault: bs.secrets.Vault {
+    fn seal(plain: str, what: str) -> Vec<u8> fails { bs.secrets.Sealed } { std.bytes.of_str("$what|$plain") }
+    fn unseal(sealed: [u8], what: str) -> str fails { bs.secrets.Sealed } {
+        let text = std.text.from_utf8_slice(sealed) catch { _ => fail bs.secrets.Sealed { reason: "damaged" } }
+        if !text.starts_with("$what|") { fail bs.secrets.Sealed { reason: "another place" } }
+        // slice: it was compared just now.
+        text[what.len() + 1..text.len()].clone()
+    }
+}
+
+layer LostKey: bs.secrets.Vault {
+    fn seal(_: str, _: str) -> Vec<u8> fails { bs.secrets.Sealed } { fail bs.secrets.Sealed { reason: "gone" } }
+    fn unseal(_: [u8], _: str) -> str fails { bs.secrets.Sealed } { fail bs.secrets.Sealed { reason: "gone" } }
+}
+
+priv fn all() -> bs.db.Page { bs.db.Page {} }
+
+/// `NAME=value` for each, in order.
+priv fn written(given: Vec<Given>) -> Vec<str> { ["${g.name}=${g.value}" for g in given] }
+
+test "names are those that a workflow can use and nobody else needs" {
+    for good in ["A", "a", "_x", "DEPLOY_KEY", "a1", "GITHUBX", "MY_GITHUB_", "CI"] { assert (good.clone(), is_name(good)) == (good.clone(), true) }
+    for bad in ["", "1A", "A-B", "A B", "A.B", "é", "GITHUB_TOKEN", "github_x", "Gitea_x", "FORGEJO_", "blood_X", "A\n", "A\0"] { assert (bad.clone(), is_name(bad)) == (bad.clone(), false) }
+    let long = "A"
+    while long.len() < 255 { long.push("A") }
+    assert is_name(long) && !is_name("${long}A")
+}
+
+test "a secret is set, listed without its value, changed and deleted" {
+    provide { bs.fixtures.Live, csqlite.Open("", .{ access: .Memory }), TestVault, Values.Live } {
+        bs.fixtures.prepare()?
+        let ada = bs.fixtures.person("ada")?
+        let me = bs.fixtures.signed_in(ada)?
+        let home = Home.Repository(bs.fixtures.repository(ada, "home", true)?)
+        assert Values.set_secret(me, home, "deploy_key", "hunter22", .Some("For the server"))? == Saved { is_new: true, is_short: false }
+        assert Values.set_secret(me, home, "PIN", "12", .None)? == Saved { is_new: true, is_short: true }
+        let listed = Values.secrets(me, home, all())?
+        assert listed.total == 2 && listed.items[0].name == "DEPLOY_KEY" && listed.items[0].description == "For the server" && listed.items[0].is_set
+        // Changing the value alone leaves the description.
+        assert Values.set_secret(me, home, "Deploy_Key", "other-value", .None)? == Saved { is_new: false, is_short: false }
+        assert Values.secrets(me, home, all())?.items[0].description == "For the server"
+        assert bs.db.number(sql"SELECT count(*) FROM action_values WHERE value IS NOT NULL")? == 0
+        assert bs.db.number(sql"SELECT count(*) FROM events WHERE detail LIKE '%DEPLOY%' OR detail LIKE '%hunter%'")? == 0
+        Values.delete_secret(me, home, "deploy_key")?
+        assert (try Values.delete_secret(me, home, "deploy_key")) == .Err(.NotFound)
+        assert Values.secrets(me, home, all())?.total == 1
+    }
+}
+
+test "values that cannot be are refused, and leave nothing behind" {
+    provide { bs.fixtures.Live, csqlite.Open("", .{ access: .Memory }), TestVault, Values.Live } {
+        bs.fixtures.prepare()?
+        let ada = bs.fixtures.person("ada")?
+        let me = bs.fixtures.signed_in(ada)?
+        let home = Home.Account(ada)
+        let large = std.text.repeat("x", 65_536)
+        assert (try Values.set_secret(me, home, "GITHUB_TOKEN", "x", .None)) == .Err(.Bad(.BadValueName { most: 255 }))
+        assert (try Values.set_secret(me, home, "A", "", .None)) == .Err(.Bad(.EmptySecret))
+        assert (try Values.set_secret(me, home, "A", "a\0b", .None)) == .Err(.Bad(.BadValue { most: 65_536 }))
+        assert (try Values.set_secret(me, home, "A", "${large}x", .None)) == .Err(.Bad(.BadValue { most: 65_536 }))
+        assert (try Values.set_secret(me, home, "A", "abc", .Some("a\nb"))) is .Err(.Bad(.BadText { .. }))
+        assert (try Values.create_variable(me, home, "1", "x", "")) == .Err(.Bad(.BadValueName { most: 255 }))
+        assert bs.db.number(sql"SELECT count(*) FROM action_values")? == 0
+        // Together they have a limit too, because a job gets all of them at once.
+        for i in 0..15u64 { let _ = Values.set_secret(me, home, "S$i", large, .None)? }
+        assert (try Values.set_secret(me, home, "LAST", large, .None)) == .Err(.Conflict(.ValuesFull { most: 1_048_576 }))
+        assert Values.secrets(me, home, all())?.total == 15
+        for i in 0..100u64 { Values.create_variable(me, home, "V$i", "", "")? }
+        assert (try Values.create_variable(me, home, "LAST", "", "")) == .Err(.Conflict(.TooMany { what: .Variables, most: 100 }))
+    }
+}
+
+test "variables are read, renamed and changed" {
+    provide { bs.fixtures.Live, csqlite.Open("", .{ access: .Memory }), TestVault, Values.Live } {
+        bs.fixtures.prepare()?
+        let ada = bs.fixtures.person("ada")?
+        let me = bs.fixtures.signed_in(ada)?
+        let home = Home.Account(ada)
+        Values.create_variable(me, home, "stage", "test", "Where")?
+        Values.create_variable(me, home, "OTHER", "1", "")?
+        assert (try Values.create_variable(me, home, "STAGE", "x", "")) == .Err(.Conflict(.NameTaken { by: .Variable }))
+        assert (try Values.change_variable(me, home, "stage", Change { name: .Some("other") })) == .Err(.Conflict(.NameTaken { by: .Variable }))
+        Values.change_variable(me, home, "Stage", Change { name: .Some("target"), value: .Some("live") })?
+        let v = Values.variable(me, home, "TARGET")?
+        assert v.value == "live" && v.description == "Where" && (try Values.variable(me, home, "stage")) == .Err(.NotFound)
+        // A secret of the same name is something else.
+        let _ = Values.set_secret(me, home, "TARGET", "hidden", .None)?
+        assert Values.variables(me, home, all())?.total == 2 && Values.variable(me, home, "TARGET")?.value == "live"
+        Values.delete_variable(me, home, "target")?
+        assert Values.variables(me, home, all())?.total == 1 && Values.secrets(me, home, all())?.total == 1
+    }
+}
+
+test "only those who administer a place learn what is set there" {
+    provide { bs.fixtures.Live, csqlite.Open("", .{ access: .Memory }), TestVault, Values.Live } {
+        bs.fixtures.prepare()?
+        let (ada, bob, root) = (bs.fixtures.person("ada")?, bs.fixtures.person("bob")?, bs.fixtures.administrator("root")?)
+        let acme = bs.fixtures.organisation(ada, "acme", true)?
+        bs.organisations.Organisations.add(bs.fixtures.operator(), acme, bob, .Writer)?
+        let repository = bs.fixtures.repository(acme, "home", true)?
+        let (_, secret) = bs.fixtures.job(repository, true, "null")?
+        let job = (bs.identify.Identify.caller(.Token { secret })? ?? fail bs.accounts.Problem.NotFound).subject.clone()
+        let carol = bs.fixtures.signed_in(bs.fixtures.person("carol")?)?
+        let weak = bs.fixtures.with_token(ada, ["write:issue"])?
+        for (home, bob_gets, job_gets) in [
+            // Bob may write there, so he knows that it exists.
+            (Home.Repository(repository), bs.work.Failure.Refused(.Permission), bs.work.Failure.Refused(.Permission)),
+            (Home.Account(acme), .Refused(.Permission), .NotFound),
+        ] {
+            let me = bs.fixtures.signed_in(ada)?
+            let _ = Values.set_secret(me, home, "KEY", "value-1", .None)?
+            assert Values.secrets(bs.fixtures.signed_in(root)?, home, all())?.total == 1
+            for (who, want) in [(bs.fixtures.signed_in(bob)?, bob_gets.clone()), (job.clone(), job_gets.clone()), (carol.clone(), .NotFound), (bs.access.Subject.Stranger, .NotFound)] {
+                assert (try Values.secrets(who, home, all())) == .Err(want.clone())
+                assert (try Values.variables(who, home, all())) == .Err(want.clone())
+                assert (try Values.set_secret(who, home, "KEY", "value-2", .None)) == .Err(want.clone())
+                assert (try Values.delete_secret(who, home, "KEY")) == .Err(want.clone())
+                assert (try Values.create_variable(who, home, "V", "x", "")) == .Err(want.clone())
+            }
+            assert (try Values.secrets(weak, home, all())) is .Err(.Refused(.TokenScope { .. }))
+        }
+        // Somebody else's account is there for all to see, and what it has set is not.
+        assert (try Values.secrets(carol, .Account(ada), all())) == .Err(.Refused(.Permission))
+        assert written(Values.for_job(repository, false)?.secrets) == ["KEY=value-1"]
+    }
+}
+
+test "a job gets what the repository has before what the owner has, and nothing secret from outside" {
+    provide { bs.fixtures.Live, csqlite.Open("", .{ access: .Memory }), TestVault } {
+        bs.fixtures.prepare()?
+        let (ada, bob) = (bs.fixtures.person("ada")?, bs.fixtures.person("bob")?)
+        let acme = bs.fixtures.organisation(ada, "acme", true)?
+        let (home, other) = (bs.fixtures.repository(acme, "home", true)?, bs.fixtures.repository(acme, "other", true)?)
+        provide { Values.Live } {
+            let me = bs.fixtures.signed_in(ada)?
+            for (place, value) in [(Home.Account(acme), "owner"), (.Repository(home), "home"), (.Account(ada), "ada")] {
+                let _ = Values.set_secret(me, place, "BOTH", value, .None)?
+                Values.create_variable(me, place, "BOTH", value, "")?
+            }
+            let _ = Values.set_secret(me, .Account(acme), "SHARED", "line 1\nline 2", .None)?
+            let _ = Values.set_secret(bs.fixtures.signed_in(bob)?, .Account(bob), "BOB", "bob", .None)?
+            let mine = Values.for_job(home, false)?
+            assert written(mine.secrets) == ["BOTH=home", "SHARED=line 1\nline 2"] && written(mine.variables) == ["BOTH=home"] && mine.unreadable.is_empty()
+            assert written(Values.for_job(other, false)?.secrets) == ["BOTH=owner", "SHARED=line 1\nline 2"]
+            let outside = Values.for_job(home, true)?
+            assert outside.secrets.is_empty() && outside.unreadable.is_empty() && written(outside.variables) == ["BOTH=home"]
+
+            // Moved to another row, a secret cannot be read, and the one of the owner does not take its place.
+            let _ = bs.db.run(sql"UPDATE action_values SET sealed = (SELECT sealed FROM action_values WHERE name = 'SHARED') WHERE name = 'BOTH' AND repository_id = $home AND kind = 'secret'")?
+            let broken = Values.for_job(home, false)?
+            assert written(broken.secrets) == ["SHARED=line 1\nline 2"] && broken.unreadable == ["BOTH"]
+        }
+        provide { LostKey, Values.Live } {
+            assert Values.for_job(home, false)?.unreadable == ["BOTH", "SHARED"]
+            assert (try Values.set_secret(bs.fixtures.signed_in(ada)?, .Repository(home), "NEW", "value", .None)) == .Err(.Conflict(.NoSecretKey))
+            assert bs.db.number(sql"SELECT count(*) FROM action_values WHERE name = 'NEW'")? == 0
+        }
+    }
+}
+
+test "the secrets of an account wait with it, and end with it" {
+    provide { bs.fixtures.Live, csqlite.Open("", .{ access: .Memory }), TestVault, Values.Live } {
+        bs.fixtures.prepare()?
+        let ada = bs.fixtures.person("ada")?
+        let _ = Values.set_secret(bs.fixtures.signed_in(ada)?, .Account(ada), "KEY", "value", .None)?
+        bs.accounts.Accounts.delete(bs.fixtures.operator(), ada)?
+        assert bs.db.number(sql"SELECT count(*) FROM action_values")? == 0 && bs.store.keys_in_use()?.len() == 1
+        let _ = bs.accounts.Accounts.restore(bs.fixtures.operator(), ada, .None)?
+        let home = bs.fixtures.repository(ada, "tool", true)?
+        assert written(Values.for_job(home, false)?.secrets) == ["KEY=value"]
+        let _ = bs.db.run(sql"DELETE FROM repositories")?
+        bs.accounts.Accounts.delete(bs.fixtures.operator(), ada)?
+        bs.fixtures.pass(31 * 86_400)
+        assert bs.accounts.purge_deleted()? == 1 && bs.store.keys_in_use()?.is_empty()
+    }
+}

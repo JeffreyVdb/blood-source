@@ -46,7 +46,7 @@ priv fn change_one(who: bs.access.Subject, repository: i64, number: i64, c: Edit
     let by = bs.work.doer(who)?
     let m = numbered(repository, number)?
     let is_author = m.author_id == by
-    let may_write = able(who, repository, .WriteRepository)?
+    let may_write = able(who, repository, .ManageMerges)?
     let is_managing = c.labels is .Some(_) || c.assignees is .Some(_) || c.milestone is .Some(_) || c.due_at is .Some(_)
     if !may_write && (is_managing || !is_author) { fail bs.work.Failure.Refused(.Permission) }
     // This lets others push to the branch of the author, so only the author can say it.
@@ -200,7 +200,7 @@ priv fn cancel_asked(who: bs.access.Subject, repository: i64, number: i64) needs
     let _ = open_to(who, repository, .Propose)?
     let by = bs.work.doer(who)?
     let m = numbered(repository, number)?
-    let may_write = able(who, repository, .WriteRepository)?
+    let may_write = able(who, repository, .ManageMerges)?
     bs.work.write({ tx => provide { sql.InTx(tx) } {
         let asked_by = bs.work.ids(sql"SELECT account_id AS id FROM auto_merges WHERE issue_id = ${m.id}")?
         if !may_write && !asked_by.contains(by) { fail bs.work.Failure.Refused(.Permission) }

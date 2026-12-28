@@ -18,6 +18,7 @@ One process, one binary, one data directory. What to build when is in [PLAN.md](
 | `pkg/highlight/` | Colours for source code in forty languages. [HIGHLIGHTING.md](HIGHLIGHTING.md) says how it was chosen and how to add one. Computes only. Knows nothing of Blood Source. |
 | `pkg/markdown/` | Markdown to HTML that is safe to put into our page, on Blood's `md`. The only place that makes HTML out of what people wrote. Computes only. Knows nothing of Blood Source. |
 | `pkg/smallyaml/` | The part of YAML that people write by hand, for templates of issues. No anchors, aliases or tags, and limits on size and depth. Computes only. Knows nothing of Blood Source. |
+| `pkg/workflow/` | Workflows as Forgejo and GitHub write them: reading, expressions, triggers, matrices, schedules. Computes only. Knows nothing of Blood Source. |
 | `server/` | The program: package `blood_source`, namespace `bs`. |
 | `web/` | Web interface: SolidJS and Vite. Its build is packed into the binary. |
 | `ui/` | Design system and landing page: static, no build step. `web/` takes tokens, styles, fonts and icons from here. |
@@ -65,6 +66,7 @@ In `server/src/`, one directory per namespace:
 | `bs.link` | The two local sockets: frames, who may connect, sessions of Git over SSH, hooks, and the server's side for commands | 2 |
 | `bs.work`, `bs.issues`, `bs.references`, `bs.templates`, `bs.board`, `bs.merges`, `bs.reviews`, `bs.protection`, `bs.statuses`, `bs.forks`, `bs.settings`, `bs.hooks` | Issues, merge requests and what belongs to them: [ISSUES-AND-MERGE-REQUESTS.md](ISSUES-AND-MERGE-REQUESTS.md) | 4 |
 | `bs.tasks` | Tasks, schedules, and the threads that do them: [BACKGROUND-WORK.md](BACKGROUND-WORK.md) | 4 |
+| `bs.actions`, `bs.runs`, `bs.runners`, `bs.values` | Runs and jobs, what people and runners get to see of them, the machines that do them, secrets and variables: [ACTIONS.md](ACTIONS.md) | 5 |
 | `bs.licences` | Which licence a file is, and what that licence allows. Names and bytes in, an answer out: [LICENCES.md](LICENCES.md) | 3 |
 
 ## Rules

@@ -1,0 +1,11 @@
+/// Workflows as Forgejo Actions and GitHub Actions write them: reading, expressions, triggers, matrices and
+/// schedules. It reads text and answers values: no files, no network, no clock, no C.
+Package {
+    name: "workflow"
+    version: "0.1.0"
+    src: "src"
+    deps: [
+        Dep { name: "smallyaml", caps: [] }
+    ]
+    caps: []
+}

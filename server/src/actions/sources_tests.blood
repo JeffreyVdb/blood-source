@@ -1,0 +1,75 @@
+/// The engine with the real Git and the time zones of the machine.
+namespace bs.actions
+
+priv const KEY: str = "0123456789abcdef0123456789abcdef"
+
+priv fn there<T: std.Clone>(x: Option<T>) -> T fails { bs.vcs.Error } { x.clone() ?? fail bs.vcs.Error.NotFound }
+
+priv fn commit(repo: bs.vcs.Repository, parent: Option<bs.vcs.ObjectId>, files: [(str, Vec<u8>)]) -> bs.vcs.ObjectId needs { bs.vcs.VersionControl } fails { bs.vcs.Error, bs.vcs.EditProblem } {
+    let ada = bs.vcs.Person { name: bs.vcs.Text.of("Ada"), email: bs.vcs.Text.of("ada@example.org"), seconds: 1_700_000_000, zone: 0 }
+    let edits: Vec<bs.vcs.Edit> = []
+    for f in files { edits.push(.Create { path: there(bs.vcs.TreePath.of(f.0))?, content: f.1.clone(), kind: .File }) }
+    bs.vcs.VersionControl.commit(repo, bs.vcs.NewCommit { parent, edits, author: ada.clone(), committer: ada, message: "Say\n\n[skip ci]" })?.commit
+}
+
+priv fn point(repo: bs.vcs.Repository, name: str, to: bs.vcs.ObjectId) needs { bs.vcs.VersionControl } fails { bs.vcs.Error, bs.vcs.RefProblem } {
+    bs.vcs.VersionControl.change_refs(repo, [bs.vcs.RefChange { name: there(bs.vcs.RefName.parse(name))?, before: .Any, after: .Some(to) }], "")?
+}
+
+test "workflows come from Git, and a commit only counts when a branch or a tag has it" {
+    provide { std.sys.Host, std.os.Libc, bs.vcs.Sys, csqlite.Sys, csqlite.Open("", .{ access: .Memory }) } {
+        let git = bs.vcs.find_git(bs.vcs.EngineOptions {})?
+        let tmp = std.r#test.TempDir.with_prefix("actions")?
+        defer { tmp.close()? }
+        let l = bs.store.Layout.new(tmp.path())
+        provide { bs.vcs.Engine.Of(git), bs.vcs.Git } {
+            let _ = sql.migrate(bs.store.migrations())?
+            std.sys.Fs.make_dir_all(std.path.parent(l.repository(KEY)) ?? "")?
+            let _ = sql"INSERT INTO accounts (id, kind, name, name_key, created_at, updated_at) VALUES (1, 'person', 'Ann', 'ann', 1, 1)".exec()?
+            let _ = sql"INSERT INTO repositories (id, storage_key, owner_id, name, name_key, is_private, default_branch, created_at, updated_at, pushed_at)
+                VALUES (1, $KEY, 1, 'A', 'a', 0, 'main', 1, 1, 1)".exec()?
+            let repo = bs.vcs.VersionControl.create(l.repository(KEY), there(bs.vcs.RefName.branch("main"))?, .Sha1)?
+            // Nothing was pushed yet.
+            assert find_ref(l, 1, MAIN)? is .None && read_workflows(l, 1, ONE)?.is_empty()
+
+            let one = commit(repo, .None, [(".github/workflows/old.yml", b"on: push"), ("a", b"a")])?
+            assert [f.path.clone() for f in read_workflows(l, 1, one.hex())?] == [".github/workflows/old.yml"]
+            let large: Vec<u8> = ['x' for _ in 0..524_289]
+            let two = commit(repo, .Some(one), [
+                (".forgejo/workflows/b.yaml", b"on: pull_request"), (".forgejo/workflows/a.yml", b"on: push"), (".forgejo/workflows/large.yml", large),
+                (".forgejo/workflows/odd.yml", [0xff, 0xfe]), (".forgejo/workflows/read.me", b""), (".forgejo/workflows/deep/c.yml", b"on: push"),
+            ])?
+            // The first place that is there is the only one that counts.
+            let found = read_workflows(l, 1, two.hex())?
+            assert [f.path.clone() for f in found] == [".forgejo/workflows/a.yml", ".forgejo/workflows/b.yaml", ".forgejo/workflows/large.yml", ".forgejo/workflows/odd.yml"]
+            assert found[0].content == "on: push" && found[2].mistake != "" && found[2].content == "" && found[3].mistake != ""
+            assert read_one(l, 1, two.hex(), ".forgejo/workflows/a.yml")? == .Some(found[0].clone())
+            assert read_one(l, 1, two.hex(), ".forgejo/workflows")? is .None && read_one(l, 1, two.hex(), "../a")? is .None
+            assert changed_between(l, 1, one.hex(), one.hex(), false)? == .Some([]) && (changed_between(l, 1, one.hex(), two.hex(), true)? ?? []).len() == 6
+            assert read_message(l, 1, two.hex())?.contains("[skip ci]") && read_message(l, 1, ONE)? == ""
+
+            // What only a merge request has is not something that others can call or run.
+            point(repo, "refs/heads/main", one)?
+            point(repo, "refs/pull/1/head", two)?
+            assert find_ref(l, 1, "main")? == .Some(At { commit: one.hex(), ref: MAIN.clone() }) && find_ref(l, 1, one.hex())? == .Some(At { commit: one.hex(), ref: "" })
+            assert find_ref(l, 1, two.hex())? is .None && find_ref(l, 1, "refs/pull/1/head")? is .None
+            point(repo, "refs/tags/v1", two)?
+            assert find_ref(l, 1, two.hex())? is .Some(_) && find_ref(l, 1, "v1")? == .Some(At { commit: two.hex(), ref: "refs/tags/v1" })
+            assert peel(l, 1, two.hex())? == .Some(two.hex()) && peel(l, 1, "main")? is .None
+        }
+    }
+}
+
+test "schedules follow the time zones that the machine has" {
+    provide { std.sys.Host, Language.Real } {
+        // 2026-01-01 00:00 UTC
+        let start: i64 = 1_767_225_600_000
+        let noon: i64 = start + 12 * 3_600_000
+        assert Language.next_time("0 12 * * *", "", start) == .Some(noon)
+        assert Language.schedule_mistake("0 12 * * *", "../../etc/passwd") is .Some(_) && Language.schedule_mistake("0 12 * * *", "Nowhere/Here") is .Some(_)
+        // A machine without tzdata says so.
+        if !std.sys.Fs.exists("$ZONES/Europe/Brussels")? { assert Language.schedule_mistake("0 12 * * *", "Europe/Brussels") is .Some(_) } else {
+            assert Language.next_time("0 12 * * *", "Europe/Brussels", start) == .Some(noon - 3_600_000)
+        }
+    }
+}

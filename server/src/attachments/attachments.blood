@@ -160,11 +160,18 @@ priv fn place(who: bs.access.Subject, repository: i64, on: bs.issues.On, writes:
     bs.issues.text_at(who, repository, on, writes) catch { e => fail Failure.Work(e) }
 }
 
-/// The person behind `who`.
+/// The token of a job only reads files. All jobs share one account, so nobody could say whose a file is, or how much of it one may have.
+priv fn refuse_jobs(who: bs.access.Subject) fails { Failure } { if who.job() is .Some(_) { fail Failure.Work(.Refused(.Permission)) } }
+
+/// The person behind `who`, who adds or changes a file.
 priv fn person_of(who: bs.access.Subject) -> i64 fails { Failure } {
+    refuse_jobs(who)?
     match who { .Known { account, .. } => account.belongs_to ?? account.id, .Stranger => fail Failure.Work(.Refused(.SignIn)) }
 }
-priv fn doer(who: bs.access.Subject) -> i64 fails { Failure } { bs.work.doer(who) catch { e => fail Failure.Work(e) } }
+priv fn doer(who: bs.access.Subject) -> i64 fails { Failure } {
+    refuse_jobs(who)?
+    bs.work.doer(who) catch { e => fail Failure.Work(e) }
+}
 
 /// Attachments `a` with their files. A `WHERE` follows it.
 priv fn select() -> sql.Query {
@@ -174,17 +181,20 @@ priv fn select() -> sql.Query {
 }
 
 /// The condition that `who` may see the attachment `a`. One text that they may read is enough, and each needs what reading it needs:
-/// reviews the right for the repository, issues and all comments the one for issues, and the text of a merge request either.
+/// reviews the right for merge requests, issues and all comments the one for issues, and the text of a merge request either. All jobs share
+/// one account, so none of them has an upload of its own.
 priv fn is_visible(who: bs.access.Subject) -> sql.Query {
     let (me, person) = match who { .Known { account, .. } => (account.id, account.belongs_to ?? account.id), .Stranger => (-1i64, -1i64) }
-    let (code, talk) = (bs.access.visible_repositories(who), bs.access.repositories_with_visible_issues(who))
+    let (merges, talk) = (bs.access.repositories_with_visible_merges(who), bs.access.visible_conversations(who))
+    let mine = if who.job() is .Some(_) { sql"(0 = 1)" } else { sql"(a.person_id = $person)" }
+    let any = sql"($merges OR ${bs.access.repositories_with_visible_issues(who)})"
     sql"(EXISTS (SELECT 1 FROM attachment_uses u JOIN issues i ON i.id = u.issue_id JOIN repositories r ON r.id = i.repository_id LEFT JOIN timeline t ON t.id = u.timeline_id
             LEFT JOIN reviews v ON v.id = u.review_id LEFT JOIN line_comments c ON c.id = u.line_id
             WHERE u.attachment_id = a.id AND ${bs.references.is_there()} AND t.deleted_at IS NULL AND c.deleted_at IS NULL
                 AND (v.id IS NULL OR v.state <> 'pending' OR v.author_id = $me)
-                AND CASE WHEN u.review_id IS NOT NULL THEN $code WHEN i.is_merge = 1 AND u.timeline_id IS NULL THEN ($code OR $talk) ELSE $talk END)
-        OR (a.person_id = $person AND NOT EXISTS (SELECT 1 FROM attachment_uses u WHERE u.attachment_id = a.id)
-            AND EXISTS (SELECT 1 FROM repositories r WHERE r.id = a.repository_id AND ($code OR $talk))))"
+                AND CASE WHEN u.review_id IS NOT NULL THEN $merges WHEN i.is_merge = 1 AND u.timeline_id IS NULL THEN ($merges OR $talk) ELSE $talk END)
+        OR ($mine AND NOT EXISTS (SELECT 1 FROM attachment_uses u WHERE u.attachment_id = a.id)
+            AND EXISTS (SELECT 1 FROM repositories r WHERE r.id = a.repository_id AND $any)))"
 }
 
 /// Everything that cannot be seen is missing in the same way, also for a token without the right.

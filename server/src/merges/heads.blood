@@ -9,6 +9,8 @@ pub fn may_push_to_head(who: bs.access.Subject, repository: i64, name: Option<st
     if k.facts.is_archived || k.facts.is_deleted { return false }
     // What somebody may not read, they do not get to know of here either.
     if bs.access.decide(who, .ReadRepository, .Repository(k.facts)) != .Allow { return false }
+    // A job is for one repository, and this is about others.
+    if who.job() is .Some(_) { return false }
     // A token for some repositories is for no others.
     if who is .Known { credential: .Token { limited: true, .. }, .. } && !k.facts.in_token { return false }
     let start = "refs/heads/"

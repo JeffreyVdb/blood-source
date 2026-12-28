@@ -233,12 +233,12 @@ pub service Reviews {
 
 pub layer Reviews.Live: Reviews needs { sql.Db, std.sys.Clock, bs.vcs.VersionControl } {
     fn list(who: bs.access.Subject, of: Of) -> Vec<Review> fails { bs.work.Failure } { list_reviews(who, of)? }
-    fn get(who: bs.access.Subject, of: Of, id: i64) -> Review fails { bs.work.Failure } { one_review(who, open(who, of, .ReadRepository)?, id)? }
+    fn get(who: bs.access.Subject, of: Of, id: i64) -> Review fails { bs.work.Failure } { one_review(who, open(who, of, .ReadMerges)?, id)? }
     fn create(who: bs.access.Subject, git: bs.vcs.Repository, of: Of, new: NewReview) -> i64 fails { bs.work.Failure } { create_review(who, git, of, new)? }
     fn submit(who: bs.access.Subject, git: bs.vcs.Repository, of: Of, id: i64, state: State, body: Option<str>, commit: str, base: str, seen: Option<Seen>) fails { bs.work.Failure } {
         submit_pending(who, git, of, id, state, body, commit, base, seen)?
     }
-    fn pending(who: bs.access.Subject, of: Of) -> Option<Review> fails { bs.work.Failure } { pending_of(who, open(who, of, .ReadRepository)?)? }
+    fn pending(who: bs.access.Subject, of: Of) -> Option<Review> fails { bs.work.Failure } { pending_of(who, open(who, of, .ReadMerges)?)? }
     fn draft(who: bs.access.Subject, of: Of, body: str, seen: Option<Seen>) -> i64 fails { bs.work.Failure } {
         bs.work.write(|tx: u64| -> i64 { provide { sql.InTx(tx) } { keep_draft(who, of, body, seen)? } })?
     }
@@ -256,8 +256,8 @@ pub layer Reviews.Live: Reviews needs { sql.Db, std.sys.Clock, bs.vcs.VersionCon
         bs.work.write(|tx: u64| -> () { provide { sql.InTx(tx) } { undismiss_in(who, of, id)? } })?
     }
     fn official(who: bs.access.Subject, repository: i64, accounts: Vec<i64>) -> Vec<i64> fails { bs.work.Failure } { writers_among(who, repository, accounts)? }
-    fn head(who: bs.access.Subject, of: Of) -> str fails { bs.work.Failure } { open(who, of, .ReadRepository)?.head_commit }
-    fn requests(who: bs.access.Subject, of: Of) -> Vec<Request> fails { bs.work.Failure } { requested(open(who, of, .ReadRepository)?.id)? }
+    fn head(who: bs.access.Subject, of: Of) -> str fails { bs.work.Failure } { open(who, of, .ReadMerges)?.head_commit }
+    fn requests(who: bs.access.Subject, of: Of) -> Vec<Request> fails { bs.work.Failure } { requested(open(who, of, .ReadMerges)?.id)? }
     fn ask(who: bs.access.Subject, of: Of, names: Vec<str>, is_asked: bool) -> Vec<Request> fails { bs.work.Failure } {
         bs.work.write(|tx: u64| -> Vec<Request> { provide { sql.InTx(tx) } { ask_in(who, of, names, is_asked)? } })?
     }
@@ -265,7 +265,7 @@ pub layer Reviews.Live: Reviews needs { sql.Db, std.sys.Clock, bs.vcs.VersionCon
     fn comments(who: bs.access.Subject, git: bs.vcs.Repository, of: Of, review: i64) -> Vec<LineComment> fails { bs.work.Failure } {
         comments_of(who, git, of, review)?
     }
-    fn comment(who: bs.access.Subject, of: Of, id: i64) -> LineComment fails { bs.work.Failure } { live_comment(who, open(who, of, .ReadRepository)?, id)? }
+    fn comment(who: bs.access.Subject, of: Of, id: i64) -> LineComment fails { bs.work.Failure } { live_comment(who, open(who, of, .ReadMerges)?, id)? }
     fn start(who: bs.access.Subject, git: bs.vcs.Repository, of: Of, new: NewComment, commit: str, into: Into) -> i64 fails { bs.work.Failure } {
         start_talk(who, git, of, new, commit, into)?
     }
@@ -289,7 +289,7 @@ pub layer Reviews.Live: Reviews needs { sql.Db, std.sys.Clock, bs.vcs.VersionCon
         bs.work.write(|tx: u64| -> () { provide { sql.InTx(tx) } { react_in(who, of, id, content, is_there)? } })?
     }
     fn reactions(who: bs.access.Subject, of: Of, id: i64) -> Vec<Reaction> fails { bs.work.Failure } {
-        let c = live_comment(who, open(who, of, .ReadIssues)?, id)?
+        let c = live_comment(who, open(who, of, .ReadMerges)?, id)?
         bs.work.all<Reaction>(sql"SELECT line_id, account_id, content, created_at FROM reactions WHERE line_id = ${c.id} ORDER BY id")?
     }
     fn merge_of(who: bs.access.Subject, repository: i64, comment: i64) -> Of fails { bs.work.Failure } { find_merge_of(who, repository, comment)? }

@@ -3,10 +3,16 @@
 namespace bs.accounts
 
 @derive(Copy, Eq, Show)
-pub enum Kind { Person, Agent, Organisation }
+pub enum Kind {
+    Person,
+    Agent,
+    Organisation,
+    /// Part of the server: [[bs.access.ACTIONS]]. Nobody can be it, change it, or let it into something.
+    Builtin,
+}
 
 pub fn Kind.word(k: Kind) -> str {
-    match k { .Person => "person", .Agent => "agent", .Organisation => "organisation" }
+    match k { .Person => "person", .Agent => "agent", .Organisation => "organisation", .Builtin => "builtin" }
 }
 
 impl sql.FromVal for Kind {
@@ -15,6 +21,7 @@ impl sql.FromVal for Kind {
             "person" => .Person,
             "agent" => .Agent,
             "organisation" => .Organisation,
+            "builtin" => .Builtin,
             _ => fail sql.Error.Decode,
         }
     }
@@ -42,8 +49,11 @@ pub struct Account {
     pub disabled_at: Option<i64>,
 }
 
+/// The kind of the account `a`. The table knows none for what is part of the server.
+pub fn kind_column() -> sql.Query { sql.frag("CASE WHEN a.id < 1 THEN 'builtin' ELSE a.kind END AS kind") }
+
 priv fn columns() -> sql.Query {
-    sql.frag("a.id, a.kind, a.name, a.full_name, a.description, a.website, a.location, a.owner_id, a.is_admin, a.is_private, a.created_at, a.updated_at, a.disabled_at")
+    sql"a.id, ${kind_column()}, ${sql.frag("a.name, a.full_name, a.description, a.website, a.location, a.owner_id, a.is_admin, a.is_private, a.created_at, a.updated_at, a.disabled_at")}"
 }
 
 /// The account with this number, disabled or not. Deleted ones are gone.
@@ -66,9 +76,9 @@ priv fn load_renamed(name: str) -> Option<Account> needs { sql.Db } fails { Prob
 }
 
 /// Whether the account may do anything at all: neither it nor its person is disabled or deleted.
-/// Organisations do nothing by themselves. This is the only place that says so.
+/// Organisations do nothing by themselves, and the account of jobs only through [[bs.identify]]. This is the only place that says so.
 pub fn acting() -> sql.Query {
-    sql.frag("a.kind <> 'organisation' AND a.deleted_at IS NULL AND a.disabled_at IS NULL AND NOT EXISTS (SELECT 1 FROM accounts p WHERE p.id = a.owner_id AND (p.deleted_at IS NOT NULL OR p.disabled_at IS NOT NULL))")
+    sql.frag("a.id > 0 AND a.kind <> 'organisation' AND a.deleted_at IS NULL AND a.disabled_at IS NULL AND NOT EXISTS (SELECT 1 FROM accounts p WHERE p.id = a.owner_id AND (p.deleted_at IS NOT NULL OR p.disabled_at IS NOT NULL))")
 }
 
 /// The account as [[bs.access.decide]] knows it, and its name.

@@ -111,6 +111,8 @@ pub fn state(at: bs.web.At) -> State needs { bs.web.Services } fails { bs.web.Re
 /// Makes the commit as if whoever asks had pushed it, so all rules for pushes count.
 pub fn make(call: httpd.Call, at: bs.web.At, w: Wish) -> Made needs { bs.web.Services } fails { bs.web.Refusal, bs.accounts.Problem } {
     let me = at.signed_in()?
+    // Somebody decides this for all who work here. A job can still change these files with Git, as any others.
+    if at.who.job() is .Some(_) { fail bs.accounts.Problem.Refused(.Permission) }
     let patterns: Vec<str> = []
     let kinds = bs.lfs.file_kinds()
     for name in w.kinds ?? [] {

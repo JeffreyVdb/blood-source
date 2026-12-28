@@ -1,0 +1,102 @@
+/// What the token of a job may do, above all what it must not.
+namespace bs.access
+
+priv const HOME: i64 = 5
+
+priv fn job(rights: JobRights) -> Subject {
+    .Known { account: Account { id: ACTIONS, is_admin: false, belongs_to: .None }, credential: .Job { id: 1, repository: HOME, rights } }
+}
+
+/// One letter for each verdict, as in the other table.
+priv fn sign(v: Verdict) -> str { match v { .Allow => "+", .Hide => "H", .Refuse(.Archived) => "A", .Refuse(_) => "-" } }
+
+priv fn all_on_repositories() -> Vec<Action> {
+    [
+        .ReadRepository, .WriteRepository, .ReadIssues, .Discuss, .ManageIssues, .ReadMerges, .Propose, .ManageMerges, .ReadStatuses, .WriteStatuses,
+        .ReadActions, .WriteActions, .ApproveRuns, .AdminRepository, .ArchiveRepository, .OwnRepository, .UndeleteRepository,
+    ]
+}
+
+/// In the order of [[all_on_repositories]].
+priv fn line(who: Subject, r: Repository) -> str { std.text.join([sign(decide(who, a, .Repository(r))) for a in all_on_repositories()], "") }
+
+/// Every tie that would make somebody its owner. None of them may count for a job.
+priv fn strong() -> Ties { Ties { is_admin: true, owns: true, role: .Some(.Owner), given: .Admin } }
+
+test "a job writes in its repository, and administers nothing" {
+    for is_private in [false, true] {
+        let home = Repository { is_private, in_job: true, ties: strong(), person_ties: strong(), in_token: true }
+        assert line(job(job_rights(true, "null")), home) == "++++++++++++-----"
+        assert line(job(job_rights(false, "null")), home) == "+-+--+--+-+------"
+        // It learns that it is archived, as others do.
+        assert line(job(job_rights(true, "null")), Repository { is_archived: true, ..home }) == "+A+AA+AA+A+A-----"
+        assert line(job(job_rights(true, "null")), Repository { is_deleted: true, ..home }) == "HHHHHHHHHHHHHHHHH"
+    }
+}
+
+test "elsewhere a job is a stranger, whatever the account has" {
+    let who = job(job_rights(true, "null"))
+    let away = Repository { is_private: true, ties: strong(), person_ties: strong(), in_token: true }
+    assert line(who, away) == "HHHHHHHHHHHHHHHHH"
+    assert line(who, Repository { is_private: false, ..away }) == "+-+--+--+-+------"
+    assert permission(who, away) == .None && permission(who, Repository { is_private: false, ..away }) == .Read
+}
+
+test "permissions only take away" {
+    let home = Repository { is_private: true, in_job: true }
+    let wanted: Vec<(str, str)> = [
+        ("{}", "-----------------"),
+        ("{\"contents\":\"read\"}", "+----------------"),
+        ("{\"contents\":\"write\"}", "++---------------"),
+        // Where nobody knows yet which of the two it is, either is enough.
+        ("{\"issues\":\"read\"}", "--+--------------"),
+        ("{\"issues\":\"write\"}", "--+++------------"),
+        ("{\"pull-requests\":\"write\"}", "--++++++---------"),
+        ("{\"statuses\":\"write\"}", "--------++-------"),
+        ("{\"actions\":\"write\"}", "----------++-----"),
+        ("{\"packages\":\"write\"}", "-----------------"),
+        ("\"read-all\"", "+-+--+--+-+------"),
+        ("\"write-all\"", "++++++++++++-----"),
+        // What makes no sense leaves nothing.
+        ("", "-----------------"), ("[]", "-----------------"), ("true", "-----------------"), ("\"all\"", "-----------------"),
+        ("{\"contents\":\"admin\"}", "-----------------"), ("{\"contents\":null,\"administration\":\"write\"}", "-----------------"),
+    ]
+    for (permissions, may) in wanted {
+        assert (permissions.clone(), line(job(job_rights(true, permissions)), home)) == (permissions.clone(), may.clone())
+        // From outside, nothing of it writes.
+        for a in [Action.WriteRepository, .Discuss, .ManageIssues, .Propose, .ManageMerges, .WriteStatuses, .WriteActions] {
+            assert decide(job(job_rights(false, permissions)), a, .Repository(home)) == .Refuse(.Permission)
+        }
+    }
+    // What everybody can read stays readable.
+    assert line(job(job_rights(true, "{}")), Repository { is_private: false, in_job: true }) == "+-+--+--+-+------"
+}
+
+test "issues and merge requests have a word each" {
+    let home = Repository { is_private: true, in_job: true }
+    let (issue, merge) = (Repository { about: .Issue, ..home }, Repository { about: .Merge, ..home })
+    let of_issues = job(job_rights(true, "{\"issues\":\"write\"}"))
+    let of_merges = job(job_rights(true, "{\"pull-requests\":\"write\"}"))
+    for a in [Action.ReadIssues, .Discuss, .ManageIssues] {
+        assert decide(of_issues, a, .Repository(issue)) == .Allow && decide(of_issues, a, .Repository(merge)) == .Refuse(.Permission)
+        assert decide(of_merges, a, .Repository(merge)) == .Allow && decide(of_merges, a, .Repository(issue)) == .Refuse(.Permission)
+    }
+}
+
+test "a job is nobody to organisations, accounts and the site" {
+    // Also if somebody made the account an administrator in the database.
+    let who = Subject.Known { account: Account { id: ACTIONS, is_admin: true, belongs_to: .None }, credential: .Job { id: 1, repository: HOME, rights: job_rights(true, "null") } }
+    let org = Organisation { is_private: true, role: .Some(.Owner), person_role: .Some(.Owner) }
+    for a in [Action.ReadOrganisation, .ReadMembers, .CreateInOrganisation, .AdminOrganisation] { assert decide(who, a, .Organisation(org)) == .Hide }
+    assert decide(who, .ReadOrganisation, .Organisation(Organisation { is_private: false, ..org })) == .Allow
+    for a in [Action.ReadMembers, .CreateInOrganisation, .AdminOrganisation] {
+        assert decide(who, a, .Organisation(Organisation { is_private: false, ..org })) == .Refuse(.Permission)
+    }
+    for id in [ACTIONS, 7] {
+        let target: Target = .Account { id, belongs_to: .Some(ACTIONS) }
+        assert decide(who, .ReadAccount, target) == .Allow
+        for a in [Action.ReadOwnAccount, .WriteOwnAccount, .CreateOrganisation, .ManageCredentials] { assert decide(who, a, target) == .Refuse(.Permission) }
+    }
+    assert decide(who, .ReadSite, .Site) == .Allow && decide(who, .AdminSite, .Site) == .Refuse(.Permission)
+    assert !who.is_operator() && who.account_id() == .Some(ACTIONS) && who.job() == .Some(1)
+}

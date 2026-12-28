@@ -1,0 +1,84 @@
+/// What one can ask a value.
+namespace workflow
+
+/// What a map has under a name, without regard to case.
+pub fn Value.get(v: Value, name: str) -> Option<Value> { if child(v, name) is .Some(found) { .Some(found.to_owned()) } else { .None } }
+
+/// The same without a copy.
+priv fn child(v: Value, name: str) -> Option<view Value> {
+    if v is .Map(entries) { for i in 0..entries.len() { if std.text.eq_fold(entries[i].0, name) { return .Some(entries[i].1) } } }
+    .None
+}
+
+/// As `${{ }}` in a text shows it.
+pub fn Value.as_text(v: Value) -> str {
+    match v {
+        .Null => "",
+        .Bool(b) => if b { "true" } else { "false" },
+        .Number(n) => number_text(n),
+        .Text(t) => t.clone(),
+        .List(_) => "Array",
+        .Map(_) => "Object",
+    }
+}
+
+/// Everything but `false`, 0, nothing and empty text.
+pub fn Value.is_true(v: Value) -> bool {
+    match v { .Null => false, .Bool(b) => b, .Number(n) => n != 0.0 && !std.f64.is_nan(n), .Text(t) => !t.is_empty(), .List(_) | .Map(_) => true }
+}
+
+/// Whole numbers without a point, very large and small ones with an exponent.
+priv fn number_text(n: f64) -> str {
+    if std.f64.is_nan(n) { return "NaN" }
+    if !std.f64.is_finite(n) { return if n > 0.0 { "Infinity" } else { "-Infinity" } }
+    if n == 0.0 { return "0" }
+    let text = "$n"
+    if text.ends_with(".0") { text[0..text.len() - ".0".len()].clone() } else { text }
+}
+
+/// As a comparison takes it: `None` stands for what is not a number.
+priv fn as_number(v: Value) -> Option<f64> {
+    match v {
+        .Null => .Some(0.0),
+        .Bool(b) => .Some(if b { 1.0 } else { 0.0 }),
+        .Number(n) => if std.f64.is_nan(n) { .None } else { .Some(n) },
+        .Text(t) => {
+            let short = t.trim()
+            if short.is_empty() { .Some(0.0) } else { json_number(short) }
+        },
+        .List(_) | .Map(_) => .None,
+    }
+}
+
+/// Text in which upper and lower case are the same.
+priv fn folded(text: str) -> str {
+    let out = std.text.with_capacity(text.len())
+    for c in text.chars() { out.push_scalar(std.text.fold_char(c)) }
+    out
+}
+
+/// About the memory that a value takes, but not more than `most`: counting stops there.
+priv fn weight(v: Value, most: u64) -> u64 {
+    let all: u64 = 32
+    match v {
+        .Text(t) => { all += t.len() },
+        .List(items) => for i in items {
+            if all >= most { break }
+            all += weight(i, most - all)
+        },
+        .Map(entries) => for i in 0..entries.len() {
+            if all >= most { break }
+            all += entries[i].0.len()
+            if all < most { all += weight(entries[i].1, most - all) }
+        },
+        _ => (),
+    }
+    std.num.min(all, most)
+}
+
+/// The start of a text, for a message.
+priv fn shortened(text: str) -> str {
+    if text.len() <= 80 { return text.clone() }
+    let start: view str = text[0..text.floor_char_boundary(80)]
+    "$start..."
+}

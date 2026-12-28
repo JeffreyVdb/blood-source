@@ -32,7 +32,7 @@ test "every person may create one, and owns it" {
         // An organisation has no keys, tokens or passwords.
         assert why(try bs.tokens.Tokens.create(bs.fixtures.operator(), made.id, bs.tokens.NewToken { name: "t", scopes: ["all"] })) == .Some(.NotFound)
         // A name that did not work out leaves nothing behind.
-        assert bs.db.number(sql"SELECT count(*) FROM accounts")? == 3
+        assert bs.db.number(sql"SELECT count(*) FROM accounts WHERE id > 0")? == 3
     }
 }
 

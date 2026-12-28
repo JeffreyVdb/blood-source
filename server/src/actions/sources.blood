@@ -1,0 +1,142 @@
+/// What the engine asks Git: the workflows at a commit, and what a push changed. Never inside a transaction.
+namespace bs.actions
+
+/// A workflow as it is at a commit. `mistake` says why its content could not be used, and then that is empty.
+@derive(Eq, Show)
+pub struct Found { pub path: str, pub content: str, pub mistake: str = "" }
+
+pub shareable service Sources {
+    /// The workflows at a commit, in the order of their names: `.forgejo/workflows`, `.gitea/workflows` if that is not
+    /// there, or `.github/workflows`. None if the commit is not there.
+    fn workflows(repository: i64, commit: str) -> Vec<Found> fails { bs.work.Failure };
+    /// One file, for workflows that call each other.
+    fn file(repository: i64, commit: str, path: str) -> Option<Found> fails { bs.work.Failure };
+    /// The commit that a branch, a tag, `refs/…` or a full id leads to, and the whole name of the ref.
+    fn resolve(repository: i64, ref: str) -> Option<At> fails { bs.work.Failure };
+    /// The commit that an object is, or that a tag leads to.
+    fn commit_of(repository: i64, id: str) -> Option<str> fails { bs.work.Failure };
+    /// The whole message of a commit, or "" if it cannot be read.
+    fn message(repository: i64, commit: str) -> str fails { bs.work.Failure };
+    /// The files that differ. `None` if Git cannot say. With `from_base`, since the two parted.
+    fn changed(repository: i64, old: str, new: str, from_base: bool) -> Option<Vec<str>> fails { bs.work.Failure };
+}
+
+/// Where a word leads. `ref` is empty for the id of a commit.
+@derive(Eq, Show)
+pub struct At { pub commit: str, pub ref: str }
+
+pub const MOST_FILES: u64 = 100
+pub const MOST_CONTENT: u64 = 524_288
+/// Of all files of a commit together, so that 100 large ones do not fill the memory.
+priv const MOST_TOGETHER: u64 = 8_388_608
+priv const HOLDERS_MS: u64 = 5000
+priv const PLACES: [str; 3] = [".forgejo/workflows", ".gitea/workflows", ".github/workflows"]
+
+pub layer Sources.InGit(db: bs.store.Handle, l: bs.store.Layout): Sources needs { csqlite.Sys, bs.vcs.VersionControl } {
+    fn workflows(repository: i64, commit: str) -> Vec<Found> fails { bs.work.Failure } { provide { bs.store.Database(db) } { read_workflows(l, repository, commit)? } }
+    fn file(repository: i64, commit: str, path: str) -> Option<Found> fails { bs.work.Failure } { provide { bs.store.Database(db) } { read_one(l, repository, commit, path)? } }
+    fn resolve(repository: i64, ref: str) -> Option<At> fails { bs.work.Failure } { provide { bs.store.Database(db) } { find_ref(l, repository, ref)? } }
+    fn commit_of(repository: i64, id: str) -> Option<str> fails { bs.work.Failure } { provide { bs.store.Database(db) } { peel(l, repository, id)? } }
+    fn message(repository: i64, commit: str) -> str fails { bs.work.Failure } { provide { bs.store.Database(db) } { read_message(l, repository, commit)? } }
+    fn changed(repository: i64, old: str, new: str, from_base: bool) -> Option<Vec<str>> fails { bs.work.Failure } {
+        provide { bs.store.Database(db) } { changed_between(l, repository, old, new, from_base)? }
+    }
+}
+
+@derive(sql.Row)
+priv struct Key { storage_key: str }
+
+priv fn git_of(l: bs.store.Layout, repository: i64) -> bs.vcs.Repository needs { sql.Db } fails { bs.work.Failure } {
+    let .Some(k) = bs.work.first<Key>(sql"SELECT storage_key FROM repositories WHERE id = $repository AND deleted_at IS NULL")? else { fail bs.work.Failure.NotFound }
+    if !bs.store.is_storage_key(k.storage_key) { fail bs.work.Failure.Git { reason: "the database names a directory that cannot be one of ours" } }
+    bs.vcs.Repository.at(l.repository(k.storage_key))
+}
+
+/// What is not there is an answer. Everything else is a failure, and is tried again.
+priv fn if_there<T>(move r: Result<T, bs.vcs.Error>) -> Option<T> fails { bs.work.Failure } {
+    if r is .Err(e) {
+        if e is .NotFound | .WrongKind | .Ambiguous | .Unrelated | .Invalid { .. } { return .None }
+        fail if e.is_temporary() { bs.work.Failure.Busy } else { bs.work.Failure.Git { reason: "$e" } }
+    }
+    (move r).ok()
+}
+
+priv fn is_workflow(name: str) -> bool { name.ends_with(".yml") || name.ends_with(".yaml") }
+
+priv fn read_workflows(l: bs.store.Layout, repository: i64, commit: str) -> Vec<Found> needs { sql.Db, bs.vcs.VersionControl } fails { bs.work.Failure } {
+    let git = git_of(l, repository)?
+    let .Some(id) = bs.vcs.ObjectId.parse(commit) else { return [] }
+    for place in PLACES {
+        let .Some(path) = bs.vcs.TreePath.of(place) else { continue }
+        let .Some(dir) = if_there(try bs.vcs.VersionControl.directory(git, id, path, 1000))? else { continue }
+        let files = [e.clone() for e in dir.entries if (e.kind is .File | .Program) && is_workflow(e.name.lossy())]
+        files.truncate(MOST_FILES)
+        let contents = if_there(try bs.vcs.VersionControl.read_files(git, [f.id for f in files], MOST_CONTENT + 1, MOST_TOGETHER))? ?? []
+        let out: Vec<Found> = []
+        for i in 0..files.len() {
+            let bytes: Option<Vec<u8>> = if i < contents.len() { contents[i].clone() } else { .None }
+            out.push(found("$place/${files[i].name.lossy()}", bytes))
+        }
+        return out
+    }
+    []
+}
+
+priv fn found(path: str, bytes: Option<Vec<u8>>) -> Found {
+    let .Some(b) = bytes else { return Found { path: path.clone(), content: "", mistake: "The file is too large." } }
+    if b.len() > MOST_CONTENT { return Found { path: path.clone(), content: "", mistake: "The file is larger than 512 KiB." } }
+    let content = std.text.from_utf8(b) catch { std.Malformed { .. } => return Found { path: path.clone(), content: "", mistake: "The file is not UTF-8." } }
+    Found { path: path.clone(), content }
+}
+
+priv fn read_one(l: bs.store.Layout, repository: i64, commit: str, path: str) -> Option<Found> needs { sql.Db, bs.vcs.VersionControl } fails { bs.work.Failure } {
+    let git = git_of(l, repository)?
+    let .Some(id) = bs.vcs.ObjectId.parse(commit) else { return .None }
+    let .Some(place) = bs.vcs.TreePath.of(path) else { return .None }
+    let entry = if_there(try bs.vcs.VersionControl.find(git, id, place))? ?? .None
+    let .Some(e) = entry else { return .None }
+    if !(e.kind is .File | .Program) { return .None }
+    let .Some(part) = if_there(try bs.vcs.VersionControl.read_file(git, e.id, 0, MOST_CONTENT + 1))? else { return .None }
+    .Some(found(path, .Some(part.bytes.clone())))
+}
+
+priv fn find_ref(l: bs.store.Layout, repository: i64, ref: str) -> Option<At> needs { sql.Db, bs.vcs.VersionControl } fails { bs.work.Failure } {
+    let git = git_of(l, repository)?
+    let names: Vec<str> = if ref.starts_with("refs/") { [ref.clone()] } else { ["refs/heads/$ref", "refs/tags/$ref"] }
+    for whole in names {
+        // Only what people pushed: refs of this server itself are nobody's to name.
+        if !(whole.starts_with("refs/heads/") || whole.starts_with("refs/tags/")) { continue }
+        let .Some(name) = bs.vcs.RefName.parse(whole) else { continue }
+        if if_there(try bs.vcs.VersionControl.resolve(git, .Named(name)))? is .Some(id) { return .Some(At { commit: id.hex(), ref: whole.clone() }) }
+    }
+    let .Some(id) = bs.vcs.ObjectId.parse(ref) else { return .None }
+    // A commit that no branch or tag leads to can be one that a stranger proposed in a merge request.
+    for kind in [bs.vcs.RefKind.Branch, bs.vcs.RefKind.Tag] {
+        let held = if_there(try bs.vcs.VersionControl.holders(git, id, kind, 1, HOLDERS_MS))? ?? .None
+        if held is .Some(h) && !h.names.is_empty() { return .Some(At { commit: id.hex(), ref: "" }) }
+    }
+    .None
+}
+
+priv fn peel(l: bs.store.Layout, repository: i64, id: str) -> Option<str> needs { sql.Db, bs.vcs.VersionControl } fails { bs.work.Failure } {
+    if bs.vcs.ObjectId.parse(id) is .None { return .None }
+    let .Some(commit) = if_there(try bs.vcs.VersionControl.resolve(git_of(l, repository)?, .Commit(id.clone())))? else { return .None }
+    .Some(commit.hex())
+}
+
+priv fn read_message(l: bs.store.Layout, repository: i64, commit: str) -> str needs { sql.Db, bs.vcs.VersionControl } fails { bs.work.Failure } {
+    let .Some(id) = bs.vcs.ObjectId.parse(commit) else { return "" }
+    let found = if_there(try bs.vcs.VersionControl.commits(git_of(l, repository)?, [id]))? ?? []
+    if found.is_empty() { "" } else { found[0].message.lossy() }
+}
+
+priv fn changed_between(l: bs.store.Layout, repository: i64, old: str, new: str, from_base: bool) -> Option<Vec<str>> needs { sql.Db, bs.vcs.VersionControl } fails { bs.work.Failure } {
+    let git = git_of(l, repository)?
+    let (.Some(a), .Some(b)) = (bs.vcs.ObjectId.parse(old), bs.vcs.ObjectId.parse(new)) else { return .None }
+    let start = a
+    if from_base {
+        let .Some(base) = if_there(try bs.vcs.VersionControl.merge_base(git, a, b))? ?? .None else { return .None }
+        start = base
+    }
+    if_there(try bs.vcs.VersionControl.changed_paths(git, .Some(start), b))?
+}

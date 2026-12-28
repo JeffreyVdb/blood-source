@@ -1,0 +1,257 @@
+/// Evaluates expressions, and replaces them in texts and values.
+namespace workflow
+
+/// What an expression begins and ends with in a text.
+priv const OPEN: str = r"${{"
+priv const CLOSE: str = "}}"
+
+/// Steps are counted in smaller parts, so that work with large texts counts as more than one.
+priv const PARTS: u64 = 1024
+/// For all expressions in one text or value together.
+priv const MOST_PARTS_TOGETHER: u64 = 100_000 * PARTS
+/// Bytes that all expressions in one value may put into it.
+priv const MOST_FILLED: u64 = 8_388_608
+
+/// What is left of the work that may be done.
+@derive(Copy)
+priv struct Meter {
+    parts: u64
+    together: u64
+    filled: u64
+}
+
+priv fn new_meter() -> Meter { Meter { parts: 0, together: MOST_PARTS_TOGETHER, filled: MOST_FILLED } }
+
+priv fn spend(mut m: Meter, parts: u64) fails { Mistake } {
+    if parts > m.parts || parts > m.together { fail bad("an expression takes too long") }
+    m.parts -= parts
+    m.together -= parts
+}
+
+/// Replaces every `${{ }}` in a text by its value as text.
+pub fn fill(text: str, s: Scope) -> str needs { Files } fails { Mistake } {
+    let m = new_meter()
+    fill_text(text, s, mut m)?
+}
+
+/// Replaces every expression inside a value. A text that is one expression and nothing else becomes its value, whatever kind it has.
+pub fn fill_value(v: Value, s: Scope) -> Value needs { Files } fails { Mistake } {
+    let m = new_meter()
+    fill_inside(v, s, mut m)?
+}
+
+priv fn fill_inside(v: Value, s: Scope, mut m: Meter) -> Value needs { Files } fails { Mistake } {
+    match v {
+        .Text(text) => {
+            if only_expression(text)? is .Some(inside) { return evaluate_text(inside, s, mut m)? }
+            .Text(fill_text(text, s, mut m)?)
+        },
+        .List(items) => {
+            let out: Vec<Value> = []
+            for i in items { out.push(fill_inside(i, s, mut m)?) }
+            .List(out)
+        },
+        .Map(entries) => {
+            let out: Vec<(str, Value)> = []
+            for i in 0..entries.len() { out.push((entries[i].0.clone(), fill_inside(entries[i].1, s, mut m)?)) }
+            .Map(out)
+        },
+        _ => v.clone(),
+    }
+}
+
+priv fn fill_text(text: str, s: Scope, mut m: Meter) -> str needs { Files } fails { Mistake } {
+    if !text.contains(OPEN) { return text.clone() }
+    let out = ""
+    let at: u64 = 0
+    while next_expression(text, at)? is .Some(found) {
+        out.push(text[at..found.from])
+        out.push(evaluate_text(text[found.from + OPEN.len()..found.to - CLOSE.len()].clone(), s, mut m)?.as_text())
+        if out.len() > MOST_RESULT { fail bad("a text becomes too large when its expressions are filled in") }
+        at = found.to
+    }
+    out.push(text[at..text.len()])
+    out
+}
+
+/// Where an expression begins and ends, its signs included.
+@derive(Copy)
+priv struct Found { from: u64, to: u64 }
+
+priv fn next_expression(text: str, at: u64) -> Option<Found> fails { Mistake } {
+    let s: [u8] = text
+    let from = std.bytes.find(s, at, s.len, OPEN)
+    if from >= s.len { return .None }
+    let i = from + OPEN.len()
+    let is_quoted = false
+    while i < s.len {
+        if s[i] == '\'' { is_quoted = !is_quoted }
+        if !is_quoted && s[i] == '}' && i + 1 < s.len && s[i + 1] == '}' { return .Some(Found { from, to: i + 2 }) }
+        i += 1
+    }
+    let rest = shortened(text[from..text.len()].clone())
+    fail bad("an expression is never closed: \"$rest\"")
+}
+
+/// What is inside `${{ }}`, if the text is that and nothing else.
+priv fn only_expression(text: str) -> Option<str> fails { Mistake } {
+    if !text.starts_with(OPEN) { return .None }
+    let .Some(found) = next_expression(text, 0)? else { return .None }
+    if found.to != text.len() { return .None }
+    .Some(text[OPEN.len()..found.to - CLOSE.len()].clone())
+}
+
+/// Evaluates the `if` of a job or step, with or without `${{ }}`. Empty means `success()`, and so does a condition without a function for the status
+/// in front of it.
+///
+/// `${{ a }} == 'b'` is a mistake. At GitHub it is a text that is never empty, so it is always true, and nobody means that.
+pub fn is_met(condition: str, s: Scope) -> bool needs { Files } fails { Mistake } {
+    let text = condition.trim()
+    let is_good = s.status == .Success
+    if text.is_empty() { return is_good }
+    if text.contains(OPEN) {
+        // The signs can also stand in a text between quotes.
+        if only_expression(text)? is .Some(inside) { text = inside }
+        else if text.starts_with(OPEN) || !(try read_expression(text)).is_ok() {
+            fail bad("the signs of an expression have to stand around the whole condition: \"${shortened(text)}\"")
+        }
+    }
+    let tree = read_expression(text)?
+    refuse_missing(tree, s)?
+    if !is_good && !asks_status(tree) { return false }
+    let m = new_meter()
+    evaluate_tree(tree, s, mut m)?.is_true()
+}
+
+priv fn evaluate_text(text: str, s: Scope, mut m: Meter) -> Value needs { Files } fails { Mistake } {
+    let tree = read_expression(text)?
+    let value = evaluate_tree(tree, s, mut m) catch { Mistake { what, .. } => fail bad("the expression \"${shortened(text.trim())}\" failed: $what") }
+    let size = weight(value, m.filled + 1)
+    if size > m.filled { fail bad("the expressions make too much text together") }
+    m.filled -= size
+    value
+}
+
+priv fn evaluate_tree(t: Tree, s: Scope, mut m: Meter) -> Value needs { Files } fails { Mistake } {
+    refuse_missing(t, s)?
+    m.parts = MOST_STEPS_OF_EXPRESSION * PARTS
+    evaluate(t, t.nodes.len() - 1, s, mut m)?
+}
+
+/// Looks at the whole expression, so that it does not depend on the values whether somebody learns of it.
+priv fn refuse_missing(t: Tree, s: Scope) fails { Mistake } {
+    for n in t.nodes { if n is .Context(name) { if context(s, name) is .None { fail bad("the context \"$name\" cannot be used here") } } }
+}
+
+priv fn context(s: Scope, name: str) -> Option<view Value> {
+    for i in 0..s.contexts.len() { if (context_name(s.contexts[i].0) ?? "") == name { return .Some(s.contexts[i].1) } }
+    .None
+}
+
+/// A copy, which counts.
+priv fn copied(v: Value, mut m: Meter) -> Value fails { Mistake } {
+    let size = weight(v, m.parts + 1)
+    spend(mut m, size)?
+    v.clone()
+}
+
+priv fn evaluate(t: Tree, at: u64, s: Scope, mut m: Meter) -> Value needs { Files } fails { Mistake } {
+    spend(mut m, PARTS)?
+    match t.nodes[at] {
+        .Literal(v) => copied(v, mut m)?,
+        .Context(name) => {
+            let .Some(found) = context(s, name) else { return .Null }
+            copied(found, mut m)?
+        },
+        .Not(inside) => .Bool(!evaluate(t, inside, s, mut m)?.is_true()),
+        .All(all) => {
+            let last: Value = .Null
+            for one in all { last = evaluate(t, one, s, mut m)?; if !last.is_true() { break } }
+            last
+        },
+        .AnyOf(all) => {
+            let last: Value = .Null
+            for one in all { last = evaluate(t, one, s, mut m)?; if last.is_true() { break } }
+            last
+        },
+        .Compare { how, left, right } => {
+            let a = evaluate(t, left, s, mut m)?
+            let b = evaluate(t, right, s, mut m)?
+            .Bool(compares(how, a, b))
+        },
+        .Chain { of, links } => {
+            let steps: Vec<Taken> = []
+            let has_each = false
+            for l in links {
+                steps.push(match l {
+                    .Name(name) => Taken.Key(.Text(name.clone())),
+                    .Index(index) => Taken.Key(evaluate(t, index, s, mut m)?),
+                    .Each => { has_each = true; Taken.Each },
+                })
+            }
+            let out: Vec<Value> = []
+            // From a context only the part that is asked for is copied.
+            if t.nodes[of] is .Context(name) { if context(s, name) is .Some(found) { take(found, steps, 0, mut m, mut out)? } }
+            else { take(evaluate(t, of, s, mut m)?, steps, 0, mut m, mut out)? }
+            if has_each { .List(out) } else { out.pop() ?? Value.Null }
+        },
+        .Call { what, args } => {
+            if what == .Case {
+                let i: u64 = 0
+                while i + 1 < args.len() {
+                    if evaluate(t, args[i], s, mut m)?.is_true() { return evaluate(t, args[i + 1], s, mut m)? }
+                    i += 2
+                }
+                return evaluate(t, args[i], s, mut m)?
+            }
+            let values: Vec<Value> = []
+            for a in args { values.push(evaluate(t, a, s, mut m)?) }
+            call(what, values, s.status, mut m)?
+        },
+    }
+}
+
+priv enum Taken { Key(Value), Each }
+
+/// Follows the links from one value, and puts what it arrives at into `out`. Behind `*` everything goes on for each value alone.
+priv fn take(v: Value, steps: Vec<Taken>, at: u64, mut m: Meter, mut out: Vec<Value>) fails { Mistake } {
+    spend(mut m, 32)?
+    if at >= steps.len() { out.push(copied(v, mut m)?); return }
+    match steps[at] {
+        .Each => match v {
+            .List(items) => for i in items { take(i, steps, at + 1, mut m, mut out)? },
+            .Map(entries) => for i in 0..entries.len() { take(entries[i].1, steps, at + 1, mut m, mut out)? },
+            _ => (),
+        },
+        .Key(key) => match v {
+            .Map(entries) => {
+                if key is .List(_) | .Map(_) { return }
+                let name = key.as_text()
+                // Looking for a name takes the longer the larger the map is.
+                spend(mut m, entries.len() * 8 + name.len())?
+                if child(v, name) is .Some(found) { take(found, steps, at + 1, mut m, mut out)? }
+            },
+            .List(items) => {
+                let .Some(n) = as_number(key) else { return }
+                if n < 0.0 || n >= items.len().to_f64() { return }
+                if items.get_view(n.to_u64()) is .Some(found) { take(found, steps, at + 1, mut m, mut out)? }
+            },
+            _ => (),
+        },
+    }
+}
+
+/// Values of different kinds are compared as numbers, text without regard to case. Lists and maps are the same
+/// as nothing, because GitHub asks whether they are the very same one, and here each is a copy.
+priv fn compares(how: How, a: Value, b: Value) -> bool {
+    if a is .List(_) | .Map(_) || b is .List(_) | .Map(_) { return how == .Other }
+    if a is .Text(x) { if b is .Text(y) {
+        if how == .Same { return std.text.eq_fold(x, y) }
+        if how == .Other { return !std.text.eq_fold(x, y) }
+        let order = std.text.cmp(folded(x), folded(y))
+        return match how { .Less => order is .Less, .LessOrSame => !(order is .Greater), .More => order is .Greater, _ => !(order is .Less) }
+    } }
+    let .Some(x) = as_number(a) else { return how == .Other }
+    let .Some(y) = as_number(b) else { return how == .Other }
+    match how { .Same => x == y, .Other => x != y, .Less => x < y, .LessOrSame => x <= y, .More => x > y, .MoreOrSame => x >= y }
+}
