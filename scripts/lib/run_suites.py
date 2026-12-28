@@ -136,7 +136,9 @@ def follow(suite, process, output):
             process.wait(0.5)
         # Asked before the last look, so that nothing is missed that came between.
         over = process.poll() is not None
-        while part := os.pread(output.fileno(), 1 << 16, at):
+        # What a suite left running may go on writing. Only what is there now counts.
+        end = os.fstat(output.fileno()).st_size
+        while at < end and (part := os.pread(output.fileno(), min(1 << 16, end - at), at)):
             at += len(part)
             *lines, rest = (rest + part).split(b"\n")
             tell(suite, lines)
