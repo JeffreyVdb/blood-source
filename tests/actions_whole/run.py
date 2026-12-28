@@ -504,7 +504,7 @@ class Trouble(Case):
                 self.assertEqual((begun, ended, len(counted)), (1, 1, 60), me)
             else:
                 self.assertLessEqual(max(begun, ended), 1, me)
-                self.assertIn((result, reason), [("failure", "lost"), ("skipped", "needs-failed")], me)
+                self.assertIn((result, reason), [("failure", "lost"), ("skipped", "needs-failed")], f"{me}\n{self.text(id) if counted or result == 'failure' else ''}")
         return jobs
 
     def test_the_server_is_away(self):
