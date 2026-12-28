@@ -307,14 +307,22 @@ pub struct OwnDelivery {
     /// Why it did not work the last time, for people. Empty if it did.
     problem: str,
     request: Asked,
-    response: Option<Answered>,
+    response: Option<OwnAnswer>,
 }
+
+/// `size` is that of the body, as far as it was read. If `is_hidden`, the request had something secret in it, and an answer
+/// can repeat that: then `headers` and `body` are empty.
+@derive(std.Json)
+pub struct OwnAnswer { status: i64, headers: std.json.Value, body: str, size: i64, is_hidden: bool }
 
 pub fn own_delivery(d: bs.hooks.Delivery) -> OwnDelivery {
     let both = delivery_of(d)
     OwnDelivery {
         uuid: d.uuid.clone(), repeats: d.repeats.clone(), event: d.event.clone(), state: d.state.clone(), attempts: d.attempts, created_at: bs.web.time_text(d.created_at),
         tried_at: bs.web.time_or_none(d.tried_at), finished_at: bs.web.time_or_none(d.finished_at), next_at: bs.web.time_or_none(d.next_at), took_ms: d.took_ms,
-        problem: d.problem.clone(), request: both.request.clone(), response: both.response.clone(),
+        problem: d.problem.clone(), request: both.request.clone(),
+        response: if both.response is .Some(a) {
+            .Some(OwnAnswer { status: a.status, headers: a.headers.clone(), body: a.body.clone(), size: d.answer_size, is_hidden: d.is_answer_hidden })
+        } else { .None },
     }
 }

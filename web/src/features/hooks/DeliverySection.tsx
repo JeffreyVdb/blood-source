@@ -11,7 +11,7 @@ import { eventInWords } from './events';
 import { DeliveryState, LookAgain, send, Way } from './parts';
 import { deliveryAddress, hookAddress, nameOf, placeOf, type Place } from './place';
 
-/** The server keeps this much of an answer, in bytes. */
+/** The server reads this much of an answer, in bytes. */
 const KEPT = 8192;
 
 /** One delivery: what was sent, and what the other server said. */
@@ -116,10 +116,24 @@ function One(props: { hook: Hook; delivery: Delivery; place: Place }) {
           {(response) => (
             <>
               <p>{t.status({ status: () => <strong>{response().status}</strong> })}</p>
-              <Text label={t.headers} text={headerLines(response().headers)} wraps />
-              <Text label={t.body} text={response().body} wraps />
-              <Show when={new TextEncoder().encode(response().body).length >= KEPT}>
-                <p class="muted">{t.answerCut}</p>
+              <Show
+                when={!response().is_hidden}
+                fallback={
+                  <>
+                    <p>
+                      {response().size >= KEPT
+                        ? t.answerLong
+                        : t.answerSize({ count: response().size })}
+                    </p>
+                    <p class="muted">{t.answerHidden}</p>
+                  </>
+                }
+              >
+                <Text label={t.headers} text={headerLines(response().headers)} wraps />
+                <Text label={t.body} text={response().body} wraps />
+                <Show when={response().size >= KEPT}>
+                  <p class="muted">{t.answerCut}</p>
+                </Show>
               </Show>
             </>
           )}
