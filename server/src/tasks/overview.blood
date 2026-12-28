@@ -82,7 +82,7 @@ pub layer Tasks.Live: Tasks needs { sql.Db, std.sys.Clock } {
         bs.accounts.require(who, .AdminSite, .Site)?
         let which = if state is .Some(s) { s.name() } else { "" }
         let (limit, offset) = (page.size().to_i64(), page.offset().to_i64())
-        let items = bs.db.all<TaskState>(sql"SELECT id, kind, subject, state, due_at, again_at IS NOT NULL AS runs_again, attempts, step, last_error, created_at, started_at, failed_at
+        let items = bs.db.all<TaskState>(sql"SELECT id, kind, subject, state, due_at, again_at IS NOT NULL AS runs_again, attempts, step, ${reason()}, created_at, started_at, failed_at
             FROM tasks WHERE $which IN ('', state) ORDER BY state = 'failed' DESC, state = 'running' DESC, due_at, id LIMIT $limit OFFSET $offset")?
         bs.db.Listed { items, total: bs.db.number(sql"SELECT count(*) FROM tasks WHERE $which IN ('', state)")? }
     }
@@ -111,8 +111,13 @@ pub layer Tasks.Live: Tasks needs { sql.Db, std.sys.Clock } {
     }
 }
 
+/// Older versions wrote what the receiver of a webhook said into these. Only the log of the webhook knows whether it may be seen.
+priv fn reason() -> sql.Query {
+    sql"CASE WHEN kind = $WEBHOOK AND (last_error LIKE '% It says: %' OR last_error LIKE '%a redirect to %') THEN 'The receiver did not take it. The log of the webhook says more.' ELSE last_error END AS last_error"
+}
+
 priv fn one(which: sql.Query) -> TaskState needs { sql.Db } fails { bs.accounts.Problem } {
-    bs.db.first<TaskState>(sql"SELECT id, kind, subject, state, due_at, again_at IS NOT NULL AS runs_again, attempts, step, last_error, created_at, started_at, failed_at
+    bs.db.first<TaskState>(sql"SELECT id, kind, subject, state, due_at, again_at IS NOT NULL AS runs_again, attempts, step, ${reason()}, created_at, started_at, failed_at
         FROM tasks WHERE $which")? ?? fail bs.accounts.Problem.NotFound
 }
 
