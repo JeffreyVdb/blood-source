@@ -11,14 +11,17 @@ blood-source import plan --from /mnt/old --config /mnt/settings/app.ini --data /
 blood-source import plan --from /mnt/old --data /srv/new --json
 ```
 
-Use the directory corresponding to `/var/lib/gitea` in the rootless images.
+For `--from`, use the copy of APP_DATA_PATH if set, otherwise the copy of
+WORK_PATH (normally `/var/lib/gitea` in these rootless images).
 [The old layout](OLD-LAYOUT.md) explains how to recognise it and which
 layouts have been tried. Give the old app.ini with `--config`. Without it the
 command looks for `custom/conf/app.ini` below the old directory. Without either
 it uses `data/gitea.db`, `git/repositories`, `git/lfs` and `data/attachments`
-and assumes everything is private. With APP_DATA_PATH set and no explicit
-attachment path, it looks in `attachments` under that directory. Absolute
-paths in the file must be under the old APP_DATA_PATH. Relative database
+and assumes everything is private. With a configuration but no explicit
+paths the defaults are different. Look under APP_DATA_PATH or, when
+absent, WORK_PATH/data for the product database, Git root, `lfs` and
+`attachments` as shown in the old layout table. Absolute paths in the
+file must be under the old directory being copied. Relative database
 and repository paths use WORK_PATH if supplied. Use simple local paths on
 one filesystem. The reader refuses includes, multiline settings, a byte
 order mark and inherited storage paths. Other databases and remote stores
@@ -88,13 +91,15 @@ without opening the shared-memory file. Its presence or a nonempty WAL sets
 `source_may_be_live`. The absence of both cannot prove the server is stopped.
 A rollback journal stops the plan. It compares device, inode, length, change
 and modification times before and after staging and uses SQLite's backup API
-on the private pair. It runs `PRAGMA quick_check(1)` on each backup, including
-the destination, and compares a second read of both originals byte for byte
+on the private pair. It runs `PRAGMA quick_check(1)` on each backup,
+including an offline destination, and compares a second read of both originals byte for byte
 with the staged pair. After counting it checks the source metadata again
 and rereads the relevant settings. A detected change or damaged copy means
 starting over, up to three attempts in all. After that use a consistent
 backup. A live plan is an estimate. Git, LFS and attachments can change
 independently of SQLite. The inventory cannot establish a common instant.
+When the destination is running, one read-only transaction sees its
+instance and names at a single instant. Apply checks them again.
 
 Choose a local directory with `--work DIR` if /tmp is in memory or too small.
 The default is `/tmp/blood-source-import-UID`. Another local user can occupy
@@ -120,7 +125,7 @@ not reserve space. Quotas, a sparse or damaged database, concurrent writes
 elsewhere or SQLite working space can still cause a failure.
 
 `snapshot_bytes` is the size of the source SQLite backup. Budget the main
-file plus its WAL **plus** the backup at the same time. The destination
+file plus its WAL **plus** the backup at the same time. An offline destination
 check reuses this space. `temporary_bytes` is the larger of those two sums.
 Allow more for SQLite's WAL index and filesystem blocks. `file_bytes` counts
 the logical sizes of the repository and wiki trees (including local metadata)
@@ -185,13 +190,18 @@ Options that name people or repositories can be repeated.
   `--public OWNER/NAME` requires eligible anonymous access, including the
   code and any wiki, a public unrestricted owner and a non-fork. Check
   environment overrides and all the old permissions before using it. Forks
-  are independent private copies. Parent links and inherited permissions
-  need a later stage. A wiki shares access with its repository.
+  must stay private. Each records its old parent and links it here if
+  already imported and present. A wiki shares access with its repository.
 * Organisations start private. Their teams have no grants. `--with-rights`
   adds only explicitly joined people to the recorded memberships, with
   the basic member role. The named owner is the only owner. Names of teams
-  that coincide with built-in roles get the prefix `Imported `. No one
+  that coincide with built-in roles get the prefix `Imported `. Repeated
+  names get a number. The report names conflicting redirects and team
+  entries without organisation membership that will be left out. No one
   becomes an administrator. A later run does not restore revoked memberships.
+* Review `losses` before using `--accept-losses`. An unsupported title or
+  description leaves the affected organisation or repository out by
+  default. With consent, the text is left empty and the rest is copied.
 
 The reviewed file has a version, destination installation id, local person
 ids, choices, inventory, source evidence and a SHA-256 checksum. The checksum
@@ -203,7 +213,7 @@ plan to make a change. The first copy fixes the roster, joins and rights
 choice. A change to those records needs reconciliation before catching up.
 
 With `--json`, apply returns a random source id, counts named `copied`,
-`unchanged` and `skipped`, and `problems`. Exit 3 means review the problems.
+`unchanged` and `skipped`, `losses` and `problems`. Exit 3 means review the problems.
 A broken Git object or wrong LFS hash leaves the whole repository out.
 Other independent repositories can still be published. Exit 1 means the run
 could not finish. An interrupted connection can lose a reply after commit.
@@ -222,6 +232,7 @@ memberships or the owner of any repository.
 ```sh
 blood-source import resolve --data /srv/new --source "$SOURCE" --old-id 3 --join charlie
 blood-source import resolve --data /srv/new --source "$SOURCE" --old-id 7 --free
+blood-source import resolve --data /srv/new --source "$SOURCE" --old-id 12 --free --repository
 ```
 
 ### Data flow and limits
@@ -262,7 +273,9 @@ HEAD must agree with the default branch. The internal namespace
 `refs/blood-source/` is reserved. The server rebuilds pack indexes, checks
 object format, runs strict full Git verification and checks the types of
 commits recorded by reviews and merge requests. It keeps those commits
-under its own permanent refs. Pull refs retain their old names. Both sets
+under its own permanent refs. A recorded commit already missing on the
+old side is reported by id. It cannot be kept. A missing object needed
+by a ref still fails verification. Pull refs retain their old names. Both sets
 are recorded separately from ordinary refs so startup comparison sees no
 push. A wiki follows the same checks as its repository.
 

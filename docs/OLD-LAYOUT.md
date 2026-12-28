@@ -46,6 +46,40 @@ the container.
 | attachment PATH | D/data/attachments |
 | service REQUIRE_SIGNIN_VIEW | false on the public example |
 
+### Paths with the individual settings absent
+
+The image entrypoint supplies explicit paths. To measure the defaults of
+the servers themselves I started the same rootless Forgejo 17.0.5 and
+Gitea 28.5.0 images directly with the server binary as entrypoint, a new
+configuration and a new mount per run. I set SQLite, enabled LFS, created
+a person, uploaded an avatar, created an initialised repository and issue,
+and uploaded a five-byte attachment and an eleven-byte LFS object by API.
+I located the bare directory and SQLite file and checked the upload paths
+by UUID, SHA-256 and length. I also observed the empty repository avatar
+directory. I omitted database PATH, repository ROOT, lfs PATH, attachment
+PATH and picture paths throughout. A is the configured APP_DATA_PATH,
+W the configured top-level WORK_PATH and D the work directory supplied by
+the rootless image. The first table gives the resulting directory B.
+
+| APP_DATA_PATH | WORK_PATH | B on both servers |
+|---|---|---|
+| A | W | A |
+| A | absent | A |
+| absent | W | W/data |
+| absent | absent | D/data |
+
+| Stored item | Forgejo 17.0.5 | Gitea 28.5.0 |
+|---|---|---|
+| SQLite | B/forgejo.db | B/gitea.db |
+| Bare repositories | B/forgejo-repositories | B/gitea-repositories |
+| LFS objects | B/lfs | B/lfs |
+| Attachments | B/attachments | B/attachments |
+| Account avatars | B/avatars | B/avatars |
+| Repository avatars | B/repo-avatars | B/repo-avatars |
+
+Explicit paths can differ, as in the first table. A database filename
+alone cannot identify the server. Check the version markers as well.
+
 A live database in WAL mode had `gitea.db-wal` and `gitea.db-shm` beside it.
 Copying just the first file can miss the newest records. A backup may have
 neither side file. Read versions from committed data.

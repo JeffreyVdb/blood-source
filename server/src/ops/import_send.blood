@@ -127,7 +127,7 @@ pub fn import_apply(file: str, data: str, work: Option<str>) -> Applied needs { 
     let old = Disk.import_root(plan.directory)
     if old < 0 { fail cannot_send() }
     defer Disk.import_close(old)
-    let paths = old_paths(old, plan.config, plan.choices.anonymous)?
+    let paths = located(old_paths(old, plan.config, plan.choices.anonymous)?, plan.source)
     if Disk.import_stage(old, -1, paths.database, mut state, 1) != 0 { fail cannot_send() }
     let fd = bs.link.start_import(bs.link.control_socket(data)) catch { e => fail import_error(e.message()) }
     defer std.sys.Net.close_quiet(move fd)
@@ -164,7 +164,7 @@ pub fn import_apply(file: str, data: str, work: Option<str>) -> Applied needs { 
             let size = read_old(old, "${paths.lfs}/$below", f.oid, { bytes => send_bytes(fd, bytes)? })?
             if f.size < 0 || size != f.size.to_u64() { fail cannot_send() }
         }
-        if Disk.import_stage(old, -1, paths.database, mut state, 1) != 0 || old_paths(old, plan.config, plan.choices.anonymous)? != paths
+        if Disk.import_stage(old, -1, paths.database, mut state, 1) != 0 || located(old_paths(old, plan.config, plan.choices.anonymous)?, plan.source) != paths
             || git_files(old, paths, r.name, r.format, { _ => () })? != r.git
             || (r.wiki && git_files(old, paths, "${r.name}.wiki", r.format, { _ => () })? != r.wiki_git) { fail cannot_send() }
         send_note(fd, "publish")?

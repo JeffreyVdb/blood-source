@@ -201,6 +201,7 @@ priv fn stable_source(old: i32, work: i32, dir: str, config: Option<str>, anonym
         if !snapshot(old, work, dir, paths.database, mut stamps, mut plan)? { continue }
         plan.source_may_be_live = stamps[14] != 0 || stamps[7] != 0
         read_source("$dir/copy", old, paths, mut plan)?
+        paths = located(paths, plan.source)
         for i in 0..plan.repositories.len() {
             if plan.repositories[i].decision != "Copy" { continue }
             let name = plan.repositories[i].name.clone()
@@ -223,7 +224,7 @@ priv fn stable_source(old: i32, work: i32, dir: str, config: Option<str>, anonym
                 },
             }
         }
-        if Disk.import_stage(old, work, paths.database, mut stamps, 1) == 0 && old_paths(old, config, anonymous)? == paths { return plan }
+        if Disk.import_stage(old, work, paths.database, mut stamps, 1) == 0 && located(old_paths(old, config, anonymous)?, plan.source) == paths { return plan }
     }
     fail import_error("The source changed or its snapshot failed verification three times. Try a consistent, checked backup.")
 }
@@ -252,7 +253,7 @@ priv fn snapshot(root: i32, work: i32, dir: str, file: str, mut stamps: [u64; 15
     if rc == -7 { fail import_error("The write-ahead log exceeds 4 GiB. Use a consistent backup with a smaller log.") }
     if rc == -6 { fail import_error("Cannot determine the space available for the snapshot.") }
     if rc != 0 {
-        fail import_error("Cannot stage the database and its write-ahead log. A journal, link, unreadable file or full disk prevents a safe copy.")
+        fail import_error("Cannot stage $file and its write-ahead log below the given directory. A journal, link, unreadable file or full disk prevents a safe copy.")
     }
     if Disk.import_stage(root, work, file, mut stamps, 1) != 0 { return false }
     csqlite.backup("$dir/raw", "$dir/copy", 1000) catch {
@@ -302,7 +303,8 @@ priv fn read_source(path: str, old: i32, paths: OldPaths, mut plan: ImportPlan) 
         plan.source = match version { .Ok(name) => name.clone(), .Err(found) => fail unknown_layout(found) }
         let missing = missing_fields() catch { _ => fail database_problem(csqlite.Control.last_failure(), "Cannot inspect the source tables.") }
         if missing != "" { fail unknown_layout("${plan.source}. $missing") }
-        inventory(old, paths, mut plan) catch {
+        let found = located(paths, plan.source)
+        inventory(old, found, mut plan) catch {
             _ => fail database_problem(csqlite.Control.last_failure(), "The source has damaged or unsupported records, or exceeds the inventory limits."),
         }
     }

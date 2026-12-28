@@ -16,6 +16,7 @@ from pathlib import Path
 
 BINARY = Path(sys.argv[1]).resolve()
 HERE = Path(__file__).resolve().parent
+CONFIG = "[database]\nDB_TYPE=sqlite3\n[repository]\nROOT=git/repositories\n[lfs]\nPATH=git/lfs\n"
 
 
 sys.path.insert(0, str(HERE.parent))
@@ -27,7 +28,7 @@ def example(old):
     sample = json.loads((HERE / "17.0.5.json").read_text())
     (old / "data").mkdir(parents=True)
     (old / "app.ini").write_text(
-        "[database]\nDB_TYPE=sqlite3\n[service]\nREQUIRE_SIGNIN_VIEW=true\n[security]\nSECRET_KEY=example-never-show\n"
+        CONFIG + "[service]\nREQUIRE_SIGNIN_VIEW=true\n[security]\nSECRET_KEY=example-never-show\n"
     )
     db = sqlite3.connect(old / "data/gitea.db")
     db.execute("PRAGMA journal_mode=WAL")
@@ -123,7 +124,7 @@ def main(top):
         clash = subprocess.run(cmd, capture_output=True, check=False, timeout=30)
         assert clash.returncode == 3 and json.loads(clash.stdout)["checked_destination"], clash
         assert before == contents(old) and ours == contents(new)
-        (old / "app.ini").write_text("[database]\nDB_TYPE=sqlite3\n")
+        (old / "app.ini").write_text(CONFIG)
         default = subprocess.run(cmd, capture_output=True, check=False, timeout=30)
         assert default.returncode == 3 and all(r["private"] for r in json.loads(default.stdout)["repositories"]), default
 
@@ -179,7 +180,7 @@ def publication(top):
         hidden = history(old, db)
     finally:
         db.close()
-    (old / "app.ini").write_text("[database]\nDB_TYPE=sqlite3\n[service]\nREQUIRE_SIGNIN_VIEW=false\n")
+    (old / "app.ini").write_text(CONFIG + "[service]\nREQUIRE_SIGNIN_VIEW=false\n")
     before = contents(old)
 
     def call(*args, status=0):

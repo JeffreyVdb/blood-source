@@ -5,6 +5,7 @@ namespace bs.ops
 priv struct OldPaths {
     database: str = "data/gitea.db",
     repositories: str = "git/repositories",
+    default_root: bool = false,
     lfs: str = "git/lfs",
     attachments: str = "data/attachments",
     visibility: str = "No app.ini. REQUIRE_SIGNIN_VIEW is unknown. Keep all repositories private.",
@@ -100,9 +101,6 @@ priv fn old_paths(root: i32, config: Option<str>, anonymous: bool) -> OldPaths n
     if settings.lookup("server.app_data_path") is .Some(v) {
         base = old_directory(v)
         if !base.starts_with("/") { fail import_error("Use an absolute APP_DATA_PATH in the old configuration.") }
-        // The rootless images set attachment.PATH explicitly. Older configurations
-        // can leave it out and store uploads directly under APP_DATA_PATH.
-        paths.attachments = "attachments"
     }
     let work = base.clone()
     if settings.lookup(".work_path") is .Some(v) { work = old_directory(v) }
@@ -110,8 +108,26 @@ priv fn old_paths(root: i32, config: Option<str>, anonymous: bool) -> OldPaths n
         if settings.contains(".work_path") && work != old_directory(v) { fail bad }
         work = old_directory(v)
     }
-    if settings.lookup("database.path") is .Some(v) { paths.database = work_path(v, base, work)? }
+    // --from corresponds to APP_DATA_PATH when set, otherwise to WORK_PATH.
+    // Do not search elsewhere when a setting names a missing file.
+    let prefix = if settings.contains("server.app_data_path") { "" } else { base = work.clone(); "data/" }
+    paths.attachments = "${prefix}attachments"
+    paths.lfs = "${prefix}lfs"
+    if settings.lookup("database.path") is .Some(v) {
+        paths.database = work_path(v, base, work)?
+    } else {
+        let empty = std.bytes.Bytes.new()
+        let forgejo = "${prefix}forgejo.db"
+        let gitea = "${prefix}gitea.db"
+        let a = Disk.import_read(root, forgejo, mut empty.slice_mut(0, 0))
+        let b = Disk.import_read(root, gitea, mut empty.slice_mut(0, 0))
+        if (a == -2) == (b == -2) {
+            fail import_error("Expected exactly one of $forgejo and $gitea below --from. Set database.PATH explicitly.")
+        }
+        paths.database = if a == -2 { gitea } else { forgejo }
+    }
     if settings.lookup("repository.root") is .Some(v) { paths.repositories = work_path(v, base, work)? }
+    else { paths.default_root = true; paths.repositories = prefix.clone() }
     if settings.lookup("lfs.path") is .Some(v) { paths.lfs = local_path(v, base)? }
     if settings.lookup("attachment.path") is .Some(v) { paths.attachments = local_path(v, base)? }
     if settings.lookup("service.require_signin_view") is .Some(v) {
@@ -123,4 +139,15 @@ priv fn old_paths(root: i32, config: Option<str>, anonymous: bool) -> OldPaths n
         } else { "REQUIRE_SIGNIN_VIEW in app.ini is unclear. Keep all repositories private." }
     }
     paths
+}
+
+/// An explicit database path need not reveal the product. Use the verified
+/// version markers when the old configuration did not name the Git root.
+priv fn located(paths: OldPaths, product: str) -> OldPaths {
+    let found = paths.clone()
+    if found.default_root {
+        found.repositories.push(if product.starts_with("Forgejo") { "forgejo-repositories" } else { "gitea-repositories" })
+        found.default_root = false
+    }
+    found
 }

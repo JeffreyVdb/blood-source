@@ -169,7 +169,7 @@ priv fn inventory(root: i32, paths: OldPaths, mut plan: ImportPlan) needs { sql.
             let bytes = Disk.import_tree(root, "$path.git")
             let wiki = Disk.import_tree(root, "$path.wiki.git")
             if bytes < 0 || wiki == -1 {
-                repo.decision = "Cannot read the repository or wiki safely. Check HEAD, refs and objects. For other owners mount a copy read-only"
+                repo.decision = "Cannot read the repository or wiki under ${paths.repositories}. Check HEAD, refs and objects. For other owners mount a copy read-only"
             } else {
                 repo.bytes = bytes.to_u64()
                 if wiki >= 0 {
@@ -276,7 +276,7 @@ priv fn check_files(root: i32, paths: OldPaths, mut plan: ImportPlan) needs { sq
                 }
                 if f.repository < 0 || n < 0 || n != f.size {
                     if lfs { broken.insert(f.repository) }
-                    import_problem(mut plan, "Repository ${f.repository}: invalid, missing, unsafe or wrong-sized $kind. For other owners mount a copy read-only.")
+                    import_problem(mut plan, "Repository ${f.repository}: invalid, missing, unsafe or wrong-sized $kind under $base. For other owners mount a copy read-only.")
                 } else if !counted.contains(f.key) {
                     plan.file_bytes = plan.file_bytes.checked_add(n.to_u64()) ?? fail sql.Error.Internal
                     counted.insert(f.key.clone())
