@@ -232,10 +232,12 @@ pub fn start(job: i64) -> bool needs { sql.Db, std.sys.Clock } fails { bs.work.F
 /// It is still there. Answers whether the job is to be cancelled.
 pub fn beat(job: i64) -> bool needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } { bs.work.write({ tx => provide { sql.InTx(tx) } { sign(job)? } })? }
 
-pub fn report_steps(job: i64, steps: [Step]) -> bool needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+/// `annotations` are all that there are so far.
+pub fn report_steps(job: i64, steps: [Step], annotations: [Annotation] = []) -> bool needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
     bs.work.write({ tx => provide { sql.InTx(tx) } {
         let is_cancelled = sign(job)?
         keep_steps(job, steps)?
+        if !annotations.is_empty() { keep_annotations(job, annotations)? }
         is_cancelled
     } })?
 }
@@ -256,9 +258,19 @@ priv fn keep_steps(job: i64, steps: [Step]) needs { sql.Db } fails { bs.work.Fai
 @derive(sql.Row)
 priv struct Ending { state: str, result: Option<str>, cancel_at: Option<i64>, log_lines: Option<i64>, reason: str }
 
+/// What else a job can say at its end.
+@derive(Eq, Show)
+pub struct Remarks {
+    /// `too-long`, `lost`, or a sentence.
+    pub reason: str = "",
+    pub annotations: Vec<Annotation> = [],
+    /// Markdown.
+    pub summary: str = "",
+}
+
 /// The job is over. `outputs` is a JSON object of texts, and `lines` how many lines its log has: the caller has seen that all are there. The
-/// same again is no mistake. Anything else about a job that is over is a `Conflict`. `reason` is a word such as `too-long`, or a sentence.
-pub fn finish(job: i64, result: Outcome, outputs: str, steps: [Step], lines: i64, reason: str = "", annotations: [Annotation] = []) needs { sql.Db, std.sys.Clock, Language } fails { bs.work.Failure } {
+/// same again is no mistake. Anything else about a job that is over is a `Conflict`.
+pub fn finish(job: i64, result: Outcome, outputs: str, steps: [Step], lines: i64, more: Remarks = Remarks {}) needs { sql.Db, std.sys.Clock, Language } fails { bs.work.Failure } {
     if outputs.len() > MOST_OUTPUTS || lines < 0 { fail bs.work.Failure.Bad(.BadJobReport) }
     let given = Language.from_json(if outputs == "" { "{}" } else { outputs }) catch { _ => fail bs.work.Failure.Bad(.BadJobReport) }
     let .Map(fields) = given else { fail bs.work.Failure.Bad(.BadJobReport) }
@@ -276,21 +288,52 @@ pub fn finish(job: i64, result: Outcome, outputs: str, steps: [Step], lines: i64
         let r = load_run(j.run_id)? ?? fail bs.work.Failure.NotFound
         keep_steps(job, steps)?
         let _ = bs.work.run(sql"UPDATE jobs SET log_lines = $kept WHERE id = $job")?
-        keep_annotations(job, annotations)?
-        let _ = end_job(r, j, end, if end is .Cancelled && e.reason != "" { e.reason } else if end is .Success { "" } else { one_line(reason) }, clean)?
+        // Only words that the server knows are the reason. A sentence of the machine is shown as one of its annotations.
+        let is_word = more.reason == "lost" || more.reason == "too-long"
+        let annotations: Vec<Annotation> = []
+        if more.reason != "" && !is_word { annotations.push(Annotation { step: 0, level: "failure", title: "", message: more.reason.clone(), path: "", line: .None }) }
+        for a in more.annotations { annotations.push(a.clone()) }
+        if !annotations.is_empty() { keep_annotations(job, annotations)? }
+        if more.summary != "" {
+            let _ = bs.work.run(sql"INSERT INTO summaries (job_id, content) VALUES ($job, ${bs.system.shortened(more.summary, MOST_SUMMARY)})")?
+        }
+        let reason = if end is .Cancelled { e.reason.clone() } else if end is .Failure && is_word { more.reason.clone() } else { "" }
+        let _ = end_job(r, j, end, reason, clean)?
     } })?
 }
 
-/// What is too long is shortened, and what makes no sense left out: a remark must not keep a job from ending.
+/// Keeps these and no others. What is too long is shortened, and what makes no sense is left out: a remark must not keep a job from ending.
 priv fn keep_annotations(job: i64, all: [Annotation]) needs { sql.Db } fails { bs.work.Failure } {
-    let count: u64 = 0
+    let kept: Vec<Annotation> = []
+    let seen: u64 = 0
     for a in all {
+        // A long list of what is left out costs time too.
+        seen += 1
+        if seen > 2 * MOST_ANNOTATIONS || kept.len() >= MOST_ANNOTATIONS { break }
         let level = match a.level { "error" | "failure" => "failure", "warning" => "warning", "notice" => "notice", _ => continue }
-        if count == MOST_ANNOTATIONS || a.step < 0 { continue }
-        count += 1
-        let line: Option<i64> = if a.line is .Some(n) && n > 0 { .Some(n) } else { .None }
-        let message = bs.system.shortened(bs.system.without_hazards(a.message), MOST_REMARK)
-        let _ = bs.work.run(sql"INSERT INTO annotations (job_id, step, level, title, message, path, line)
-            VALUES ($job, ${a.step}, $level, ${one_line(a.title)}, $message, ${one_line(a.path)}, $line)")?
+        let count = [k.step for k in kept if k.step == a.step].len()
+        if a.step < 0 || a.step >= MOST_STEPS.to_i64() || count >= MOST_OF_STEP { continue }
+        kept.push(Annotation {
+            step: a.step, level, title: one_line(a.title), message: bs.system.shortened(bs.system.without_hazards(a.message), MOST_REMARK),
+            path: if is_inside(a.path) { a.path.clone() } else { "" }, line: if a.line is .Some(n) && n > 0 { .Some(n) } else { .None },
+        })
     }
+    // Most reports bring nothing new.
+    if annotations_of(job)? == kept { return }
+    let _ = bs.work.run(sql"DELETE FROM annotations WHERE job_id = $job")?
+    for a in kept {
+        let _ = bs.work.run(sql"INSERT INTO annotations (job_id, step, level, title, message, path, line)
+            VALUES ($job, ${a.step}, ${a.level}, ${a.title}, ${a.message}, ${a.path}, ${a.line})")?
+    }
+}
+
+/// Whether it can be the path of a file in a repository.
+priv fn is_inside(path: str) -> bool {
+    path.len() <= MOST_PATH && bs.system.without_hazards(path) == path && !path.contains("\n") && !path.contains("\\")
+        && !path.split("/").any({ p => p == "" || p == "." || p == ".." })
+}
+
+test "paths of annotations stay inside the repository" {
+    for p in ["a.c", "src/é/a b.c", "..a/b.."] { assert is_inside(p) }
+    for p in ["", "/etc/passwd", "../a", "a/../b", "a//b", "a/", "./a", "a\nb", "a\\b", "x".repeat(1025)] { assert !is_inside(p) }
 }

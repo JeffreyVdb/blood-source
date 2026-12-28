@@ -12,9 +12,7 @@ pub struct End {
     pub steps: Vec<bs.actions.Step> = [],
     /// How many lines its log has.
     pub lines: i64 = 0,
-    /// Why it did not work, if no step says so.
-    pub reason: str = "",
-    pub annotations: Vec<bs.actions.Annotation> = [],
+    pub remarks: bs.actions.Remarks = bs.actions.Remarks {},
 }
 
 pub service Desk {
@@ -27,7 +25,7 @@ pub service Desk {
     fn is_token_of(secret: str, job: i64) -> bool fails { bs.work.Failure };
     /// The next three answer whether the job is to end, and fail with `Conflict` if it is over.
     fn start(job: i64) -> bool fails { bs.work.Failure };
-    fn report(job: i64, steps: Vec<bs.actions.Step>) -> bool fails { bs.work.Failure };
+    fn report(job: i64, steps: Vec<bs.actions.Step>, annotations: Vec<bs.actions.Annotation>) -> bool fails { bs.work.Failure };
     fn beat(job: i64) -> bool fails { bs.work.Failure };
     /// Saying the same twice is no mistake.
     fn finish(job: i64, end: End) fails { bs.work.Failure };
@@ -45,7 +43,7 @@ pub layer Desk.Live: Desk needs { bs.actions.Engine, bs.store.Bell, bs.vcs.Engin
         found is .Some(t) && t.job == job
     }
     fn start(job: i64) -> bool fails { bs.work.Failure } { bs.actions.start(job)? }
-    fn report(job: i64, steps: Vec<bs.actions.Step>) -> bool fails { bs.work.Failure } { bs.actions.report_steps(job, steps)? }
+    fn report(job: i64, steps: Vec<bs.actions.Step>, annotations: Vec<bs.actions.Annotation>) -> bool fails { bs.work.Failure } { bs.actions.report_steps(job, steps, annotations)? }
     fn beat(job: i64) -> bool fails { bs.work.Failure } { bs.actions.beat(job)? }
     fn finish(job: i64, end: End) fails { bs.work.Failure } {
         let result = bs.actions.Outcome.parse(end.result) ?? fail bs.work.Failure.Bad(.BadJobReport)
@@ -53,7 +51,7 @@ pub layer Desk.Live: Desk needs { bs.actions.Engine, bs.store.Bell, bs.vcs.Engin
         // The last of the same name counts, as in a file for outputs.
         let last: Map<str, str> = Map.new()
         for o in end.outputs { last.insert(o.0.clone(), o.1.clone()) }
-        bs.actions.finish(job, result, object([(name.clone(), std.json.encode(value)) for (name, value) in last.entries()]), end.steps, end.lines, end.reason, end.annotations)?
+        bs.actions.finish(job, result, object([(name.clone(), std.json.encode(value)) for (name, value) in last.entries()]), end.steps, end.lines, end.remarks)?
     }
 }
 

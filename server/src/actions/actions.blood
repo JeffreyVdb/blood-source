@@ -32,9 +32,14 @@ pub const MOST_CALLED: u64 = 20
 pub const MOST_OUTPUTS: u64 = 1_048_576
 pub const MOST_STEPS: u64 = 1000
 pub const MOST_LABELS: u64 = 20
-priv const MOST_ANNOTATIONS: u64 = 100
-/// The bytes of one annotation.
+/// Annotations of a job and of one of its steps, and the bytes of one.
+priv const MOST_ANNOTATIONS: u64 = 1000
+priv const MOST_OF_STEP: u64 = 50
 priv const MOST_REMARK: u64 = 4096
+priv const MOST_PATH: u64 = 1024
+priv const MOST_SUMMARY: u64 = 1_048_576
+/// How long artifacts are kept, for `github.retention_days`. The setting comes with them.
+priv const ARTIFACT_DAYS: i64 = 90
 /// What `github.event` may be. A push that is larger is stored without its commits.
 priv const MOST_PAYLOAD: u64 = 1_048_576
 priv const MOST_INPUTS: u64 = 65_536

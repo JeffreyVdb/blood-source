@@ -37,6 +37,8 @@ pub service Actions {
     fn job(who: bs.access.Subject, repository: i64, number: i64, attempt: i64, place: i64) -> JobShown fails { bs.work.Failure };
     fn steps(who: bs.access.Subject, repository: i64, number: i64, attempt: i64, place: i64) -> Vec<Step> fails { bs.work.Failure };
     fn annotations(who: bs.access.Subject, repository: i64, number: i64, attempt: i64, place: i64) -> Vec<Annotation> fails { bs.work.Failure };
+    /// What the steps wrote to `GITHUB_STEP_SUMMARY`: Markdown of whoever wrote the workflow, or "".
+    fn summary(who: bs.access.Subject, repository: i64, number: i64, attempt: i64, place: i64) -> str fails { bs.work.Failure };
     fn cancel(who: bs.access.Subject, repository: i64, number: i64) fails { bs.work.Failure };
     fn cancel_job(who: bs.access.Subject, repository: i64, number: i64, place: i64) fails { bs.work.Failure };
     fn again(who: bs.access.Subject, repository: i64, number: i64, what: Again) fails { bs.work.Failure };
@@ -97,7 +99,12 @@ pub layer Actions.Live: Actions needs { sql.Db, std.sys.Clock, std.Log, Language
     fn annotations(who: bs.access.Subject, repository: i64, number: i64, attempt: i64, place: i64) -> Vec<Annotation> fails { bs.work.Failure } {
         let _ = may_read(who, repository)?
         let j = job_placed(run_numbered(repository, number)?, attempt, place)?
-        bs.work.all<Annotation>(sql"SELECT step, level, title, message, path, line FROM annotations WHERE job_id = ${j.log_of} ORDER BY id")?
+        annotations_of(j.log_of)?
+    }
+    fn summary(who: bs.access.Subject, repository: i64, number: i64, attempt: i64, place: i64) -> str fails { bs.work.Failure } {
+        let _ = may_read(who, repository)?
+        let j = job_placed(run_numbered(repository, number)?, attempt, place)?
+        if bs.work.first<Summary>(sql"SELECT content FROM summaries WHERE job_id = ${j.log_of}")? is .Some(s) { s.content.clone() } else { "" }
     }
     fn cancel(who: bs.access.Subject, repository: i64, number: i64) fails { bs.work.Failure } {
         bs.work.write({ tx => provide { sql.InTx(tx) } {
@@ -142,6 +149,9 @@ pub layer Actions.Live: Actions needs { sql.Db, std.sys.Clock, std.Log, Language
         } })?
     }
 }
+
+@derive(sql.Row)
+priv struct Summary { content: str }
 
 @derive(std.Json)
 priv struct Switched { changed: Vec<str>, has_actions: bool }

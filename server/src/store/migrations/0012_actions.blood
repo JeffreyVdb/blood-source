@@ -289,6 +289,12 @@ CREATE TABLE annotations (
 ) STRICT;
 CREATE INDEX annotations_by_job ON annotations (job_id, id);
 
+-- What the steps of a job wrote to GITHUB_STEP_SUMMARY: Markdown. Not in the row of the job, because it can be large.
+CREATE TABLE summaries (
+    job_id         INTEGER PRIMARY KEY REFERENCES jobs (id) ON DELETE CASCADE,
+    content        TEXT    NOT NULL
+) STRICT;
+
 -- Secrets and variables, of an account or of a repository.
 CREATE TABLE action_values (
     id             INTEGER PRIMARY KEY AUTOINCREMENT,

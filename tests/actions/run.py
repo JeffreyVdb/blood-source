@@ -484,6 +484,14 @@ class Jobs(Case):
         for bad in ({"steps": [{"number": -1, "state": "done"}]}, {"steps": [{"number": 1, "state": "odd"}]}, {"steps": 1}, {"steps": [{"number": n, "state": "done"} for n in range(1001)]}):
             self.assertEqual(job("steps", bad)[0], 422)
 
+        # Each report has all annotations so far. Few of a step are kept, and no path that leads out of the repository.
+        notes = [{"step": 0, "level": "warning", "title": "", "message": "é" * 5000, "path": "../x", "line": n} for n in range(60)]
+        for _ in range(2):
+            self.assertEqual(job("steps", {"steps": [step], "annotations": notes})[0], 200)
+        self.assertEqual(self.rows("SELECT count(*), max(length(CAST(message AS BLOB))) <= 4100, max(path), max(line) FROM annotations"), [(50, 1, "", 49)])
+        self.assertEqual(job("steps", {"steps": [step]})[0], 200)
+        self.assertEqual(self.rows("SELECT count(*) FROM annotations"), [(50,)])
+
         self.assertEqual(job("beat"), (200, {"cancel": False}))
         self.ask("bob", "POST", f"{ONE}/actions/runs/{self.run_id}/cancel")
         self.assertEqual(job("beat"), (200, {"cancel": True}))
@@ -700,8 +708,11 @@ class Life(Case):
         self.job(broken, "start")
         self.job(broken, "finish", {"result": "failure", "lines": 0, "reason": "The image\nis not there", "summary": "x", "annotations": [
             {"step": 1, "level": "error", "title": "", "message": "expected ;", "path": "src/a.c", "line": 7}, {"step": 1, "level": "odd", "message": "x"}]})
-        self.assertEqual(self.rows("SELECT reason FROM jobs WHERE id = ?", broken["id"]), [("The image is not there",)])
-        self.assertEqual(self.rows("SELECT job_id, step, level, message, path, line FROM annotations"), [(broken["id"], 1, "failure", "expected ;", "src/a.c", 7)])
+        # The reason is a word that the server knows. A sentence is shown with the annotations.
+        self.assertEqual(self.rows("SELECT reason FROM jobs WHERE id = ?", broken["id"]), [("",)])
+        self.assertEqual(self.rows("SELECT job_id, step, level, message, path, line FROM annotations ORDER BY id"),
+                         [(broken["id"], 0, "failure", "The image\nis not there", "", None), (broken["id"], 1, "failure", "expected ;", "src/a.c", 7)])
+        self.assertEqual(self.rows("SELECT job_id, content FROM summaries"), [(broken["id"], "x")])
         self.assertEqual(self.until(done, "the run does not end"), [("failure", 2)])
         # Only what failed or was stopped runs again, and knows the outputs of what did not.
         self.ask("bob", "POST", f"{ONE}/actions/runs/{run}/rerun-failed-jobs", want=201)

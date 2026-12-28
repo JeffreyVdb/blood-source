@@ -12,11 +12,12 @@ priv const STEPS: u32 = 5
 priv const BEAT: u32 = 6
 priv const FINISH: u32 = 7
 
-/// The largest bodies. All steps of a job are at most a thousand, and its outputs 1 MiB, in which each byte may be escaped.
+/// The largest bodies. All steps of a job are at most a thousand, as its annotations, and outputs and summary 1 MiB each, in which every byte
+/// may be escaped.
 priv const MOST_JOIN: u64 = 16_384
 priv const MOST_CLAIM: u64 = 1024
-priv const MOST_STEPS: u64 = 4_194_304
-priv const MOST_END: u64 = 12_582_912
+priv const MOST_STEPS: u64 = 8_388_608
+priv const MOST_END: u64 = 16_777_216
 
 /// When a runner that got no job asks again, in seconds.
 priv const ASK_AGAIN: i64 = 5
@@ -142,17 +143,20 @@ priv fn is_claim(text: str) -> bool {
 @derive(std.Json)
 priv struct Told { cancel: bool }
 
-/// A step as the runner sends it. It also sends a summary, which has no place yet.
+/// A step as the runner sends it.
 @derive(std.Json)
 priv struct StepBody {
     number: i64, name: Option<str>, state: str, result: Option<str>, started_at: Option<i64>, finished_at: Option<i64>, first_line: Option<i64>, lines: Option<i64>,
 }
 
 @derive(std.Json)
-priv struct StepsBody { steps: Vec<StepBody> }
+priv struct StepsBody { steps: Vec<StepBody>, annotations: Option<Vec<RemarkBody>> }
 
 @derive(std.Json)
-priv struct EndBody { result: Option<str>, outputs: Option<Map<str, str>>, steps: Option<Vec<StepBody>>, lines: Option<i64>, reason: Option<str>, annotations: Option<Vec<RemarkBody>> }
+priv struct EndBody {
+    result: Option<str>, outputs: Option<Map<str, str>>, steps: Option<Vec<StepBody>>, lines: Option<i64>,
+    reason: Option<str>, annotations: Option<Vec<RemarkBody>>, summary: Option<str>,
+}
 
 @derive(std.Json)
 priv struct RemarkBody { step: Option<i64>, level: Option<str>, title: Option<str>, message: Option<str>, path: Option<str>, line: Option<i64> }
@@ -162,6 +166,14 @@ priv fn steps_of(all: Vec<StepBody>) -> Vec<bs.actions.Step> {
         number: s.number, name: (s.name ?? "").clone(), state: s.state.clone(), result: s.result.clone(), started_at: s.started_at, finished_at: s.finished_at, first_line: s.first_line,
         lines: s.lines ?? 0,
     } for s in all]
+}
+
+priv fn annotations_of(all: Option<Vec<RemarkBody>>) -> Vec<bs.actions.Annotation> {
+    let .Some(list) = all else { return [] }
+    [bs.actions.Annotation {
+        step: a.step ?? 0, level: (a.level ?? "").clone(),
+        title: (a.title ?? "").clone(), message: (a.message ?? "").clone(), path: (a.path ?? "").clone(), line: a.line,
+    } for a in list]
 }
 
 /// What a machine says of a job. A token for another job is as good as none: not even that the job is there is said.
@@ -174,16 +186,14 @@ priv fn job(mut call: httpd.Call, what: u32) needs { bs.web.Services } fails { h
         BEAT => bs.web.from_work(try bs.runs.Desk.beat(id))?,
         STEPS => {
             let b = bs.web.read_large_json<StepsBody>(mut call, MOST_STEPS)?
-            bs.web.from_work(try bs.runs.Desk.report(id, steps_of(b.steps)))?
+            bs.web.from_work(try bs.runs.Desk.report(id, steps_of(b.steps), annotations_of(b.annotations)))?
         },
         _ => {
             let b = bs.web.read_large_json<EndBody>(mut call, MOST_END)?
             let outputs: Vec<(str, str)> = []
             if b.outputs is .Some(all) { for (name, value) in all.entries() { outputs.push((name.clone(), value.clone())) } }
-            let annotations = [bs.actions.Annotation {
-                step: a.step ?? 0, level: (a.level ?? "").clone(), title: (a.title ?? "").clone(), message: (a.message ?? "").clone(), path: (a.path ?? "").clone(), line: a.line,
-            } for a in b.annotations.clone() ?? []]
-            bs.web.from_work(try bs.runs.Desk.finish(id, bs.runs.End { result: b.result ?? "", outputs, steps: steps_of(b.steps.clone() ?? []), lines: b.lines ?? 0, reason: b.reason ?? "", annotations }))?
+            let remarks = bs.actions.Remarks { reason: (b.reason ?? "").clone(), annotations: annotations_of(b.annotations), summary: (b.summary ?? "").clone() }
+            bs.web.from_work(try bs.runs.Desk.finish(id, bs.runs.End { result: b.result ?? "", outputs, steps: steps_of(b.steps.clone() ?? []), lines: b.lines ?? 0, remarks }))?
             false
         },
     }

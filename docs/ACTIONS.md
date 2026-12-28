@@ -120,11 +120,13 @@ The runner calls the server, over HTTPS, at `/api/blood-source/v1/runner/`. It n
 | `POST claim` | runner | `{"claim": "<uuid>", "free": 2, "wait": 50}`. [A job](#the-answer-to-claim), or 204 with `Retry-After`. Waits up to `wait` seconds |
 | `POST jobs/{id}/start` | job | The machine begins now. Answers 409 if the job is over |
 | `POST jobs/{id}/lines` | job | `{"first": 120, "lines": [[time, step, "text"]]}`. Answers `{"next": 140, "cancel": false}` once it is on the disk |
-| `POST jobs/{id}/steps` | job | The state of its steps, each whole, so that it can be sent twice |
+| `POST jobs/{id}/steps` | job | The state of its steps, each whole, so that it can be sent twice, and all `annotations` so far |
 | `POST jobs/{id}/beat` | job | Still there. Answers `{"cancel": false}` |
-| `POST jobs/{id}/finish` | job | Result, outputs as an object of names and texts, steps, and how many lines there are. A `reason` if no step says why, and at most 100 `annotations`. What makes no sense in those is left out. The same again is no mistake |
+| `POST jobs/{id}/finish` | job | Result, outputs as an object of names and texts, steps, and how many lines there are. A `reason` if no step says why, `annotations`, and the `summary`. The same again is no mistake |
 
 A job that is over answers 409 `job-done`, and only to its own token. Every other secret gets 401, also for a job that does not exist.
+
+The server keeps a `reason` that it knows, `too-long` or `lost`. Any other is a sentence, and becomes an annotation. An annotation is `{"step": 1, "level": "error", "title": "", "message": "…", "path": "src/a.c", "line": 7}`: at most 50 for a step and 1000 for a job, a text of at most 4 KiB, and only paths inside the repository. What makes no sense in them is left out, because a remark must not keep a job from ending. The summary has at most 1 MiB. All of it comes from the workflow, so whoever shows it treats it like a comment of a stranger.
 
 ### The answer to `claim`
 
@@ -212,4 +214,4 @@ Actions are **off** in a repository until its owner turns them on. A repository 
 - **Who jobs and runners are:** the account of jobs and their tokens (`bs.access`, `bs.identify`), `bs.values`, `bs.runners`, and in `bs.runs` the lists of runs and jobs for the API and the answer to `claim`.
 - **The addresses** for people and clients (`bs.web.actions`) and for runners (`bs.web.runner`), without those for logs and artifacts. The commands `admin runner`, `secret` and `variable`.
 - `tests/actions/run.py` plays a machine against the real server, from a push to the last check with a kill between all steps, a stranger's merge request, and three machines that work while the server dies again and again: no job is done twice. Also who becomes a runner, what the token of a job may do, that no secret is in an answer, a log, an error or a file in clear, and that a kill loses none.
-- **Not there yet:** the `summary` that a runner sends is accepted and not kept; logs, for which `close_log` in `ending.blood` is the one place that ends them; the events `release` (there are no releases) and `repository_dispatch`; `environment`; webhooks for runs and jobs. A context of a job has no `secrets`: whoever gives a job to a runner adds them, with `Package.passing` for workflows that are called.
+- **Not there yet:** the setting behind `github.retention_days`, which is always 90; logs, for which `close_log` in `ending.blood` is the one place that ends them; the events `release` (there are no releases) and `repository_dispatch`; `environment`; webhooks for runs and jobs. A context of a job has no `secrets`: whoever gives a job to a runner adds them, with `Package.passing` for workflows that are called.
