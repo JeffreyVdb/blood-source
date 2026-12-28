@@ -47,11 +47,11 @@ pub layer Statuses.Live: Statuses needs { sql.Db, std.sys.Clock } {
         list_statuses(who, repository, commit, state, order, page)?
     }
     fn last(who: bs.access.Subject, repository: i64, commit: str) -> Vec<Status> fails { bs.work.Failure } {
-        let _ = bs.work.allowed(who, repository, .ReadRepository)?
+        let _ = bs.work.allowed(who, repository, .ReadStatuses)?
         latest(repository, commit)?
     }
     fn contexts(who: bs.access.Subject, repository: i64) -> Vec<str> fails { bs.work.Failure } {
-        let _ = bs.work.allowed(who, repository, .ReadRepository)?
+        let _ = bs.work.allowed(who, repository, .ReadStatuses)?
         [c.context.clone() for c in bs.work.all<Context>(sql"SELECT DISTINCT context FROM
             (SELECT context FROM commit_statuses WHERE repository_id = $repository ORDER BY id DESC LIMIT $LATELY) ORDER BY context LIMIT $MOST_CHOICES")?]
     }
@@ -78,6 +78,10 @@ priv fn is_web_address(url: str) -> bool {
     url.byte(start) != '/'
 }
 
+/// Whether a check is called as the server calls those of its own runs: `<workflow> / <job> (<event>)`. A job reports
+/// under another name, so that none can say of another one that it passed.
+priv fn is_of_run(context: str) -> bool { context.ends_with(")") && context.contains(" / ") && context.contains(" (") }
+
 priv fn has_control(text: str) -> bool {
     for i in 0..text.len() { if text.byte(i) < ' ' || text.byte(i) == 127 { return true } }
     false
@@ -88,9 +92,10 @@ priv struct Told { commit: str, context: str, state: str }
 
 priv fn add_status(who: bs.access.Subject, repository: i64, commit: str, new: New) -> Status needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
     bs.work.write({ tx => provide { sql.InTx(tx) } {
-        let _ = bs.work.allowed(who, repository, .WriteRepository)?
+        let _ = bs.work.allowed(who, repository, .WriteStatuses)?
         let by = bs.work.doer(who)?
         let context = if new.context.trim() == "" { NO_CONTEXT.clone() } else { new.context.trim().clone() }
+        if who.job() is .Some(_) && is_of_run(context) { fail bs.work.Failure.Refused(.Permission) }
         if !is_state(new.state) { fail bs.work.Failure.Bad(.BadCheckState) }
         if context.len() > MOST_CONTEXT || has_control(context) { fail bs.work.Failure.Bad(.BadCheckName { most: MOST_CONTEXT }) }
         if new.description.len() > MOST_DESCRIPTION { fail bs.work.Failure.Bad(.LongText { field: .Description, most: MOST_DESCRIPTION }) }
@@ -117,7 +122,7 @@ priv fn add_status(who: bs.access.Subject, repository: i64, commit: str, new: Ne
 }
 
 priv fn list_statuses(who: bs.access.Subject, repository: i64, commit: str, state: str, order: Order, page: bs.db.Page) -> bs.db.Listed<Status> needs { sql.Db } fails { bs.work.Failure } {
-    let _ = bs.work.allowed(who, repository, .ReadRepository)?
+    let _ = bs.work.allowed(who, repository, .ReadStatuses)?
     if state != "" && !is_state(state) { fail bs.work.Failure.Bad(.BadCheckState) }
     let place = sql"repository_id = $repository AND commit_id = $commit AND ($state = '' OR state = $state)"
     let by = if order is .NewestFirst { sql"id DESC" } else { sql"id" }

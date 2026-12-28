@@ -490,6 +490,12 @@ priv fn everybody() -> Vec<bs.access.Subject> needs { sql.Db } fails { sql.Error
         ]
         for way in ways { out.push(account(a.id, a.is_admin, a.owner_id, way)) }
     }
+    // Jobs of a few repositories, of which some are deleted.
+    for id in 1i64..=6 {
+        for permissions in ["null", "{\"contents\":\"read\"}", "{\"issues\":\"write\"}", "{}"] {
+            out.push(account(bs.access.ACTIONS, false, .None, .Job { id, repository: id, rights: bs.access.job_rights(id % 2 == 0, permissions) }))
+        }
+    }
     out
 }
 

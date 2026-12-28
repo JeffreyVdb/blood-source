@@ -64,7 +64,7 @@ pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { h
         return
     }
     let is_reading = id == LIST || id == GET || id == COMMENTS || id == COMMENT || id == REVIEWERS
-    let at = bs.web.repository_at(call, if is_reading { .ReadRepository } else { .Propose })?
+    let at = bs.web.repository_at(call, if is_reading { .ReadMerges } else { .Propose })?
     match id {
         LIST => list(mut call, at)?,
         CREATE => create(mut call, at)?,

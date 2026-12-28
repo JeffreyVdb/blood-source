@@ -5,6 +5,20 @@ priv const M0012: str = r#"
 -- Off until the owner turns it on.
 ALTER TABLE repositories ADD COLUMN has_actions INTEGER NOT NULL DEFAULT 0 CHECK (has_actions IN (0, 1));
 
+-- The account in whose name jobs act: bs.access.ACTIONS. AUTOINCREMENT never gives such a number, and nobody
+-- can be this account. Since this version nobody can take its name either, but somebody may have it already.
+INSERT INTO accounts (id, kind, name, name_key, full_name, description, created_at, updated_at)
+    WITH RECURSIVE numbers (n) AS (SELECT 0 UNION ALL SELECT n + 1 FROM numbers WHERE n < (SELECT count(*) + 1 FROM accounts) + (SELECT count(*) FROM account_redirects)),
+        names (n, name) AS (SELECT n, CASE n WHEN 0 THEN 'actions' ELSE 'actions-' || (n + 1) END FROM numbers)
+    SELECT -2, 'person', name, name, 'Actions', 'What jobs of Actions do is done in this name.',
+        CAST(strftime('%s', 'now') AS INTEGER) * 1000, CAST(strftime('%s', 'now') AS INTEGER) * 1000
+    FROM names WHERE name NOT IN (SELECT name_key FROM accounts WHERE deleted_at IS NULL)
+        AND name NOT IN (SELECT name_key FROM account_redirects) ORDER BY n LIMIT 1;
+
+-- The job that pushed, if one did. Its run caused what the push starts, so nothing is started.
+ALTER TABLE pushes ADD COLUMN job_id INTEGER REFERENCES jobs (id) ON DELETE SET NULL;
+CREATE INDEX pushes_by_job ON pushes (job_id) WHERE job_id IS NOT NULL;
+
 -- The number of the last run of each repository. Never given twice.
 CREATE TABLE action_numbers (
     repository_id  INTEGER PRIMARY KEY REFERENCES repositories (id) ON DELETE CASCADE,

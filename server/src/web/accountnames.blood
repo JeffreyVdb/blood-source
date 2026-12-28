@@ -31,6 +31,8 @@ priv struct Verdict { name: str, problem: Option<str>, code: Option<str>, values
 pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
     let me = bs.web.signed_in(call)?
     let who = me.subject.clone()
+    // They help people to fill in a form. A job is a stranger to all accounts, and learns no list of them.
+    if who.job() is .Some(_) { fail bs.web.refuse(403, .Permission) }
     let name = call.query("name") ?? ""
     match id {
         ACCOUNTS => {

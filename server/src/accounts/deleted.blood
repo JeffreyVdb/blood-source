@@ -110,10 +110,14 @@ priv fn staying() -> Vec<str> {
         "issue_references.actor_id", "reactions.account_id", "merge_requests.merged_by", "merge_requests.shared_by", "reviews.author_id", "reviews.dismissed_by",
         "review_requests.requested_by", "line_comments.author_id", "line_comments.resolved_by", "line_comments.deleted_by",
         "commit_statuses.creator_id", "webhooks.created_by",
+        "runs.actor_id", "runs.approved_by", "runners.approved_by", "runner_codes.created_by", "jobs.owner_id", "action_values.created_by",
+        "action_trust.trusted_by",
         // Nobody merges in the name of an account that is gone: bs.merges asks for its rights first.
         "auto_merges.account_id",
         // They belong to an organisation and come back with it. Without it they do nothing.
         "labels.account_id", "webhooks.account_id",
+        // The same: a runner, secrets and trust are only looked at together with an account that is there.
+        "runners.account_id", "runner_codes.account_id", "action_values.account_id", "action_trust.account_id",
         // This file.
         "deleted_accounts.account_id", "deleted_accounts.together_with", "deleted_accounts.deleted_by",
     ]

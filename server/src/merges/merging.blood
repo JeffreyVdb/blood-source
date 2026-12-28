@@ -20,7 +20,8 @@ priv fn merge_one(who: bs.access.Subject, repository: i64, number: i64, w: Wish)
     match try merge_now(who, m, method, w) {
         .Ok(commit) => .Merged { commit },
         .Err(.Forbidden(code)) => {
-            if !w.when_ready || !can_pass(code) { fail bs.work.Failure.Forbidden(code.clone()) }
+            // A job is over long before that, and its rights with it.
+            if !w.when_ready || !can_pass(code) || who.job() is .Some(_) { fail bs.work.Failure.Forbidden(code.clone()) }
             ask(who, by, m.id, method, w)?
             .Waiting
         },

@@ -37,7 +37,7 @@ priv fn may(who: bs.access.Subject, repository: i64, action: bs.access.Action) -
 
 /// Whether `who` looks after the words of others. A token can have the scope for issues or the one for code.
 priv fn may_moderate(who: bs.access.Subject, repository: i64) -> bool needs { sql.Db } fails { bs.work.Failure } {
-    may(who, repository, .ManageIssues)? || may(who, repository, .WriteRepository)?
+    may(who, repository, .ManageIssues)? || may(who, repository, .ManageMerges)?
 }
 
 /// The condition that `who` may know of the review `r`: it was submitted, or it is their own.
@@ -52,7 +52,7 @@ priv fn review_columns() -> sql.Query {
 }
 
 priv fn list_reviews(who: bs.access.Subject, of: Of) -> Vec<Review> needs { sql.Db } fails { bs.work.Failure } {
-    let m = open(who, of, .ReadRepository)?
+    let m = open(who, of, .ReadMerges)?
     bs.work.all<Review>(sql"SELECT ${review_columns()} FROM reviews r WHERE r.issue_id = ${m.id} AND ${seen_by(who)}
         ORDER BY r.submitted_at IS NULL, r.submitted_at, r.id")?
 }
@@ -95,16 +95,16 @@ priv fn live_comment(who: bs.access.Subject, m: Merge, id: i64) -> LineComment n
 priv fn catch_up(git: bs.vcs.Repository, m: Merge) needs { sql.Db, std.sys.Clock, bs.vcs.VersionControl } { let _ = (try follow_head(git, m.id)).is_ok() }
 
 priv fn comments_of(who: bs.access.Subject, git: bs.vcs.Repository, of: Of, review: i64) -> Vec<LineComment> needs { sql.Db, std.sys.Clock, bs.vcs.VersionControl } fails { bs.work.Failure } {
-    let before = open(who, of, .ReadRepository)?
+    let before = open(who, of, .ReadMerges)?
     let _ = one_review(who, before, review)?
     catch_up(git, before)
-    let m = open(who, of, .ReadRepository)?
+    let m = open(who, of, .ReadMerges)?
     bs.work.all<LineComment>(sql"${select_comments(who, m)} AND c.review_id = $review AND c.deleted_at IS NULL ORDER BY thread, c.created_at, c.id")?
 }
 
 priv fn all_talks(who: bs.access.Subject, git: bs.vcs.Repository, of: Of) -> Talks needs { sql.Db, std.sys.Clock, bs.vcs.VersionControl } fails { bs.work.Failure } {
-    catch_up(git, open(who, of, .ReadRepository)?)
-    let m = open(who, of, .ReadRepository)?
+    catch_up(git, open(who, of, .ReadMerges)?)
+    let m = open(who, of, .ReadMerges)?
     let all = bs.work.all<LineComment>(sql"${select_comments(who, m)} ORDER BY thread, c.created_at, c.id")?
     let is_moderator = may_moderate(who, m.repository_id)?
     let now = bs.db.now()
@@ -145,13 +145,13 @@ pub fn published(issue: i64, id: i64) -> Option<LineComment> needs { sql.Db } fa
 }
 
 priv fn revisions_of_review(who: bs.access.Subject, of: Of, id: i64) -> Vec<Revision> needs { sql.Db } fails { bs.work.Failure } {
-    let r = one_review(who, open(who, of, .ReadRepository)?, id)?
+    let r = one_review(who, open(who, of, .ReadMerges)?, id)?
     let .Some(entry) = r.timeline_id else { return [] }
     bs.work.all<Revision>(sql"SELECT body, edited_by, edited_at FROM revisions WHERE timeline_id = $entry ORDER BY id")?
 }
 
 priv fn revisions_of_line(who: bs.access.Subject, of: Of, id: i64) -> Vec<Revision> needs { sql.Db } fails { bs.work.Failure } {
-    let c = live_comment(who, open(who, of, .ReadRepository)?, id)?
+    let c = live_comment(who, open(who, of, .ReadMerges)?, id)?
     bs.work.all<Revision>(sql"SELECT body, edited_by, edited_at FROM revisions WHERE line_id = ${c.id} ORDER BY id")?
 }
 
@@ -159,7 +159,7 @@ priv fn revisions_of_line(who: bs.access.Subject, of: Of, id: i64) -> Vec<Revisi
 priv struct Numbered { priv number: i64 }
 
 priv fn find_merge_of(who: bs.access.Subject, repository: i64, comment: i64) -> Of needs { sql.Db } fails { bs.work.Failure } {
-    let _ = bs.work.allowed(who, repository, .ReadRepository)?
+    let _ = bs.work.allowed(who, repository, .ReadMerges)?
     let found = bs.work.first<Numbered>(sql"SELECT i.number FROM line_comments c JOIN reviews r ON r.id = c.review_id JOIN issues i ON i.id = c.issue_id
         WHERE c.id = $comment AND i.repository_id = $repository AND ${seen_by(who)}")? ?? fail bs.work.Failure.NotFound
     Of { repository, number: found.number }
@@ -227,7 +227,7 @@ priv fn may_name(who: bs.access.Subject, repository: i64, account: i64) -> bool 
 }
 
 priv fn writers_among(who: bs.access.Subject, repository: i64, accounts: Vec<i64>) -> Vec<i64> needs { sql.Db } fails { bs.work.Failure } {
-    if !may(who, repository, .ReadRepository)? { fail bs.work.Failure.NotFound }
+    if !may(who, repository, .ReadMerges)? { fail bs.work.Failure.NotFound }
     let out: Vec<i64> = []
     if !writes(who, repository)? { return out }
     for id in accounts {
