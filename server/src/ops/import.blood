@@ -125,16 +125,18 @@ priv fn make_plan(from: str, config: Option<str>, data: str, scratch: Option<str
         let empty = std.bytes.Bytes.new()
         let n = Disk.import_read(target, file, mut empty.slice_mut(0, 0))
         if n != -2 {
-            let ready = for attempt in 0..3 {
-                if attempt > 0 { std.time.sleep(std.time.millis(100)) }
-                if Disk.import_clean(work) != 0 { fail import_error("Could not remove the private snapshot.") }
+            let problem = import_error("Cannot check the Blood Source directory or database files.")
+            if n < 0 { fail problem }
+            let lock = bs.store.lock_state(data) catch { _ => fail problem }
+            if lock is .Held {
+                bs.store.check_database_files(data) catch { _ => fail problem }
+                compare_names("/proc/self/fd/$target/$file", .Read, mut plan)?
+            } else {
+                // Leave even the access times of an offline installation alone.
                 let stamps: [u64; 15] = [0; 15]
-                if snapshot(target, work, dir, file, mut stamps, mut plan)? {
-                    break true
-                }
-            } else { false }
-            if !ready { fail import_error("The destination changed or its snapshot failed verification three times.") }
-            compare_names("$dir/copy", mut plan)?
+                if !snapshot(target, work, dir, file, mut stamps, mut plan)? { fail import_error("The destination changed. Retry with the server running.") }
+                compare_names("$dir/copy", .Inspect, mut plan)?
+            }
         }
     }
     if Disk.import_clean(work) != 0 { fail import_error("Could not remove the private snapshot.") }
@@ -305,9 +307,9 @@ priv fn read_source(path: str, old: i32, paths: OldPaths, mut plan: ImportPlan) 
     }
 }
 
-priv fn compare_names(path: str, mut plan: ImportPlan) needs { csqlite.Sys } fails { Error } {
+priv fn compare_names(path: str, access: csqlite.Access, mut plan: ImportPlan) needs { csqlite.Sys } fails { Error } {
     let problem = import_error("Cannot check names in the Blood Source database.")
-    let pool = csqlite.Pool.open(path, .{ access: .Inspect, readers: 1 }) catch { _ => fail problem }
+    let pool = csqlite.Pool.open(path, .{ access, readers: 1 }) catch { _ => fail problem }
     defer csqlite.Pool.close(move pool)
     provide { csqlite.On(pool.handle()) } {
         let id = sql.scalar<i64>("PRAGMA application_id", []) catch { _ => fail problem }
@@ -317,10 +319,12 @@ priv fn compare_names(path: str, mut plan: ImportPlan) needs { csqlite.Sys } fai
             let missing = missing_in(table, fields) catch { _ => fail problem }
             if missing != "" { fail import_error("Cannot compare names in Blood Source. $missing") }
         }
-        try {
+        let tx = sql.Db.begin(.ReadOnly) catch { _ => fail problem }
+        defer { let _ = (try sql.Db.rollback(tx)).ok() }
+        provide { sql.InTx(tx) } { try {
             plan.destination = sql"SELECT id FROM instance WHERE only_row=1".scalar<str>()?
             destination_names(mut plan)?
             plan.checked_destination = true
-        } catch { _ => fail problem }
+        } catch { _ => fail problem } }
     }
 }
