@@ -73,11 +73,13 @@ pub fn Podman.labels(p: Podman, job: u64) -> Vec<str> { ["--label=$LABEL_OWNER=$
 /// What the kind of a thing is called, how it is listed, and how it is removed.
 priv struct Kind { list: Vec<str>, remove: Vec<str> }
 
+priv fn remove_containers() -> Vec<str> { ["rm", "--force", "--volumes", "--time=0", "--ignore"] }
+
 priv fn kinds() -> Vec<Kind> {
     [
-        Kind { list: ["ps", "--all", "--format={{.Names}} {{.State}}"], remove: ["rm", "--force", "--volumes", "--time=0", "--ignore"] },
+        Kind { list: ["ps", "--all", "--no-trunc", "--format={{.Names}} {{.State}} {{.ID}}"], remove: remove_containers() },
         Kind { list: ["volume", "ls", "--format={{.Name}}"], remove: ["volume", "rm", "--force"] },
-        Kind { list: ["network", "ls", "--no-trunc", "--format={{.Name}} {{.ID}}"], remove: ["network", "rm", "--force", "--time=0"] },
+        Kind { list: ["network", "ls", "--no-trunc", "--format={{.Name}} {{.ID}}"], remove: ["network", "rm", "--force"] },
     ]
 }
 
@@ -89,7 +91,7 @@ pub fn Podman.clean(p: Podman, job: Option<u64>, alive: Vec<u64>) -> Vec<str> ne
     // including the dash after the number so that job 1 does not keep what job 12 left.
     let begin = if job is .Some(id) { p.name(id, "") } else { "bs-${p.owner}-" }
     let keep = [p.name(id, "") for id in alive]
-    let has_router = false
+    let routers: Vec<str> = []
     for kind in kinds() {
         // Keep the rules in force if the containers could still be running.
         if kind.list[0] == "network" && !wrong.is_empty() { continue }
@@ -109,10 +111,10 @@ pub fn Podman.clean(p: Podman, job: Option<u64>, alive: Vec<u64>) -> Vec<str> ne
             if !name.starts_with(begin) || keep.any({ prefix => name.starts_with(prefix) }) { continue }
             if kind.list[0] == "ps" {
                 let parts = name.split(" ")
-                // Let network rm take the helper with it. Unshare after the last container would create a
+                // Keep the helper until the rules are gone. Unshare after the last container would create a
                 // new namespace, which Podman 4.9 cannot mount again when the service restarts.
-                if parts[0].ends_with("-router") && parts.len() == 2 && parts[1] == "running" {
-                    has_router = true
+                if parts[0].ends_with("-router") && parts.len() == 3 && parts[1] == "running" {
+                    routers.push(parts[2].clone())
                     continue
                 }
                 remove.push(parts[0].clone())
@@ -123,7 +125,7 @@ pub fn Podman.clean(p: Podman, job: Option<u64>, alive: Vec<u64>) -> Vec<str> ne
                     continue
                 }
                 // While it is still known to Podman we can find its chains again after a crash.
-                if has_router {
+                if !routers.is_empty() {
                     if (try p.drop_rules(parts[1])) is .Err(e) {
                         wrong.push(e.what)
                         continue
@@ -132,6 +134,19 @@ pub fn Podman.clean(p: Podman, job: Option<u64>, alive: Vec<u64>) -> Vec<str> ne
                 remove.push(parts[1].clone())
             } else { remove.push(name.clone()) }
             count += 1
+        }
+        // Remove the helpers as containers too. On Podman 4.9 forcing the network away first can leave
+        // their storage behind and interrupt name service on the other networks.
+        if kind.list[0] == "network" && !routers.is_empty() {
+            if !wrong.is_empty() { continue }
+            let stop = remove_containers()
+            stop.append_cloned(routers)
+            let _ = p.call("Podman could not remove the network helpers", stop, 120_000) catch {
+                e => {
+                    wrong.push(e.what)
+                    continue
+                },
+            }
         }
         if count == 0 { continue }
         let _ = p.call("Podman could not remove what is left", remove, 120_000) catch {
