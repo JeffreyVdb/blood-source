@@ -42,7 +42,8 @@ priv fn render_texts(who: bs.access.Subject, repository: i64, texts: Vec<str>, s
 
 /// What finds the issues of the external tracker of a repository, if it has one that `who` may know.
 priv fn finder_of(who: bs.access.Subject, it: bs.repositories.Repository) -> Option<bs.settings.Finder> needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
-    if (try bs.work.allowed(who, it.id, .ReadIssues)).is_err() { return .None }
+    // Where the issues are belongs to them. Whoever may only read merge requests does not learn it.
+    if !bs.work.may_on(who, it.id, false, .ReadIssues)? { return .None }
     if bs.settings.tracker_of(it.id)? is .Some(t) { .Some(bs.settings.finder(t, it.owner, it.name)) } else { .None }
 }
 

@@ -372,12 +372,16 @@ priv fn file_name(text: str) -> str fails { Failure } {
 
 // Changing
 
-/// The attachment `id` of a text that `who` may change, and whether they may change it itself: it is theirs, or they manage the issues.
+priv fn manages(who: bs.access.Subject, repository: i64, is_merge: bool) -> bool needs { sql.Db } fails { Failure } {
+    bs.work.may_on(who, repository, is_merge, .ManageIssues) catch { e => fail Failure.Work(e) }
+}
+
+/// The attachment `id` of a text that `who` may change, and whether they may change it itself: it is theirs, or they manage what it is at.
 priv fn own(who: bs.access.Subject, repository: i64, on: bs.issues.On, id: i64) -> (Attachment, i64, Option<i64>, bool) needs { sql.Db } fails { Failure } {
     let (issue, entry) = place(who, repository, on, true)?
     let .Some(a) = of_place(issue, entry)?.find({ a => a.id == id }) else { fail Failure.Work(.NotFound) }
     let is_mine = number(sql"SELECT count(*) FROM attachments WHERE id = $id AND person_id = ${person_of(who)?}")? == 1
-    (a.clone(), issue, entry, is_mine || (try bs.work.allowed(who, repository, .ManageIssues)).is_ok())
+    (a.clone(), issue, entry, is_mine || manages(who, repository, number(sql"SELECT is_merge FROM issues WHERE id = $issue")? == 1)?)
 }
 
 priv fn rename_one(who: bs.access.Subject, repository: i64, on: bs.issues.On, id: i64, name: str) -> Attachment needs { sql.Db } fails { Failure } {
@@ -414,11 +418,12 @@ priv fn delete_one(who: bs.access.Subject, repository: i64, on: bs.issues.On, id
 priv fn undelete_one(who: bs.access.Subject, repository: i64, uuid: str) -> Attachment needs { sql.Db, std.sys.Clock } fails { Failure } {
     let .Some(name) = uuid_in(uuid) else { fail Failure.Work(.NotFound) }
     let _ = bs.work.allowed(who, repository, .Discuss) catch { e => fail Failure.Work(e) }
-    let (me, may_manage) = (doer(who)?, (try bs.work.allowed(who, repository, .ManageIssues)).is_ok())
+    let (me, issues, merges) = (doer(who)?, manages(who, repository, false)?, manages(who, repository, true)?)
     // What was deleted by somebody else stays so, as with comments.
     write({ tx => provide { sql.InTx(tx) } {
         let changed = run(sql"UPDATE attachments SET deleted_at = NULL, deleted_by = NULL, purge_after = NULL
-            WHERE uuid = $name AND repository_id = $repository AND purge_after > ${bs.db.now()} AND ($may_manage OR deleted_by = $me)")?
+            WHERE uuid = $name AND repository_id = $repository AND purge_after > ${bs.db.now()} AND (deleted_by = $me OR EXISTS (
+                SELECT 1 FROM attachment_uses u JOIN issues i ON i.id = u.issue_id WHERE u.attachment_id = attachments.id AND CASE i.is_merge WHEN 1 THEN $merges ELSE $issues END))")?
         if changed == 0 { fail Failure.Work(.NotFound) }
         let a = first<Attachment>(sql"${select()} WHERE a.uuid = $name")? ?? fail Failure.Work(.NotFound)
         // Others may have come to its texts meanwhile.

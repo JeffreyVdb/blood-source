@@ -134,3 +134,30 @@ test "a number that means an issue somewhere else closes nothing here" {
         assert (try outside_of(.Stranger, secret, ["ABC-7"])).err() == .Some(bs.work.Failure.NotFound)
     }
 }
+
+test "the right for merge requests is none for issues" {
+    provide { bs.fixtures.Live, csqlite.Open("", .{ access: .Memory }) } {
+        bs.fixtures.prepare()?
+        let (ada, cat) = (bs.fixtures.person("ada")?, bs.fixtures.person("cat")?)
+        let engine = bs.fixtures.repository(ada, "engine", true)?
+        let _ = bs.work.run(sql"INSERT INTO accounts (id, kind, name, name_key, created_at, updated_at) VALUES (900, 'organisation', 'acme', 'acme', 1, 1)")?
+        let _ = bs.work.run(sql"UPDATE repositories SET owner_id = 900 WHERE id = $engine")?
+        let _ = bs.work.run(sql"INSERT INTO organisation_members (organisation_id, account_id, role, created_at) VALUES (900, $ada, 'owner', 1), (900, $cat, 'member', 1)")?
+        let _ = bs.work.run(sql"INSERT INTO teams (id, organisation_id, name, name_key, all_repositories, code, merges, created_at) VALUES (9, 900, 'crew', 'crew', 1, 2, 2, 1)")?
+        let _ = bs.work.run(sql"INSERT INTO team_members (organisation_id, account_id, team_id, created_at) VALUES (900, $cat, 9, 1)")?
+        let (one, merge) = (issue(engine, ada, false)?, issue(engine, ada, true)?)
+        let (as_ada, as_cat) = (bs.fixtures.signed_in(ada)?, bs.fixtures.signed_in(cat)?)
+        scan(as_ada, Source { repository: engine, issue: merge, entry: .None }, "closes #1")?
+        assert to_close(as_ada, merge)? == [one] && to_close(as_cat, merge)?.is_empty()
+        assert list_mentions(as_ada, engine, 1, bs.db.Page {})?.total == 1
+        assert (try list_mentions(as_cat, engine, 1, bs.db.Page {})).err() == .Some(bs.work.Failure.NotFound)
+        let with_label = bs.issues.New { title: "x", labels: [bs.issues.Which.Name("bug")] }
+        assert (try bs.issues.begin(as_cat, engine, false, with_label)).err() is .Some(.Refused(_)) | .Some(.NotFound)
+
+        let tracker = bs.settings.Tracker { url: "https://t.example", format: "https://t.example/{index}", style: .Alphanumeric, pattern: "" }
+        let _ = bs.settings.change_in(as_ada, engine, bs.settings.Change { tracker: .Some(tracker) })?
+        for (who, is_told) in [(as_ada, true), (as_cat, false)] {
+            assert finder_of(who, bs.work.allowed(who, engine, .ReadMerges)?)? is .Some(_) == is_told
+        }
+    }
+}

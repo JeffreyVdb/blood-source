@@ -24,6 +24,7 @@ Decided for phase 2 on 2026-12-27. [ARCHITECTURE.md](ARCHITECTURE.md) says where
 - For each part, the highest right counts: that of the whole repository, and those of all teams somebody is in. A team never takes anything away. An agent has for each part the lower one of its own and its person's.
 - Releases, wiki and packages do not exist yet. Their rights are kept, and count as soon as they do.
 - **Who reads any part knows that the repository is there** (`SeeRepository`): its name, its description and its owner. All that comes from the code needs `ReadRepository`: files, commits, branches, statuses, sizes, the time of the last push, forks and clones. A part without a right is missing everywhere: in the API, on the pages, in counts, search, activity, lists over all repositories and what one is reminded of.
+- **Issues and merge requests share addresses, and not rights.** Code that knows which of the two it is about asks for that one (`allowed_on`, `may_on`). Only what both have, such as labels, milestones and the board, is content with either.
 - **Merge requests need the code.** They show commits, changes and lines of code, so without the right to read code nobody has a right to merge requests either, whatever a team says.
 - Reading issues and merge requests includes opening them and taking part, as in public repositories. Writing is for managing them. Merging is writing code.
 - A team never administers. It gives no settings, no collaborators and no new repositories. For that there are the roles, and collaborators with `admin`.

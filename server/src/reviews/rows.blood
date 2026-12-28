@@ -37,7 +37,7 @@ priv fn may(who: bs.access.Subject, repository: i64, action: bs.access.Action) -
 
 /// Whether `who` looks after the words of others. A token can have the scope for issues or the one for code.
 priv fn may_moderate(who: bs.access.Subject, repository: i64) -> bool needs { sql.Db } fails { bs.work.Failure } {
-    may(who, repository, .ManageIssues)? || may(who, repository, .ManageMerges)?
+    bs.work.may_on(who, repository, true, .ManageIssues)? || may(who, repository, .ManageMerges)?
 }
 
 /// The condition that `who` may know of the review `r`: it was submitted, or it is their own.

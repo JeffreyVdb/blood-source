@@ -116,15 +116,14 @@ priv struct Target { id: i64, repository_id: i64, author_id: i64 }
 
 /// As for closing by hand: whoever may manage issues, and the author.
 priv fn may_close(who: bs.access.Subject, t: Target) -> bool needs { sql.Db } fails { bs.work.Failure } {
-    let found = bs.repositories.look_up(who, t.repository_id) catch { e => fail bs.work.Failure.Database(e) }
-    let .Some(k) = found else { return false }
-    if bs.access.decide(who, .ManageIssues, .Repository(k.facts)) is .Allow { return true }
-    who.account_id() == .Some(t.author_id) && bs.access.decide(who, .Discuss, .Repository(k.facts)) is .Allow
+    if bs.work.may_on(who, t.repository_id, false, .ManageIssues)? { return true }
+    who.account_id() == .Some(t.author_id) && bs.work.may_on(who, t.repository_id, false, .Discuss)?
 }
 
 priv fn list_mentions(who: bs.access.Subject, repository: i64, number: i64, page: bs.db.Page) -> bs.db.Listed<Mention> needs { sql.Db } fails { bs.work.Failure } {
     let _ = bs.work.allowed(who, repository, .ReadIssues)?
-    let issue = bs.work.ids(sql"SELECT i.id FROM issues i WHERE i.repository_id = $repository AND i.number = $number AND ${is_there()}")?
+    let issue = bs.work.ids(sql"SELECT i.id FROM issues i JOIN repositories r ON r.id = i.repository_id
+        WHERE i.repository_id = $repository AND i.number = $number AND ${is_there()} AND ${bs.access.visible_conversations(who)}")?
     if issue.is_empty() { fail bs.work.Failure.NotFound }
     let target = issue[0]
     // `r` is where it was said, and `i` the issue that says it.
