@@ -39,6 +39,8 @@ priv struct No {
 priv fn no(status: u16, message: str) -> No { No { status, message: message.clone() } }
 
 pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { httpd.Error } {
+    // A short question of a client is answered without a place among the long ones, so it has to be there first: see [[lists_refs]].
+    if id != REFS { call.wait_for_beginning()? }
     call.limit_wait(WAIT_MS)
     // An answer depends on who asks and on this moment.
     let _ = call.set_header("Cache-Control", "no-cache, no-store, max-age=0, must-revalidate")

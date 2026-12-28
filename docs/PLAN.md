@@ -545,6 +545,8 @@ From phase 4b:
 - The paths where a large file is used are those of the default branch, in its first 50,000 entries.
 - Locks are kept when a file is renamed or its branch is deleted. Someone has to take them away.
 - The clean-up runs in the server itself, in the lane for reading. It is meant to move to `blood-source worker`.
+- Files that change through `contents/`, what a runner says at the end of a job, and the lines of its log, come as JSON of up to 16 MiB and are collected in memory. Only those with the rights for it can send more than 1 MiB, and all bodies together have a limit, but what is read out of them comes on top of that.
+- Landlock is not used for the process that makes small pictures, because the filter already refuses to open anything.
 - `git-lfs-transfer`, which sends files over SSH alone, is not supported. HTTP has to be reachable for large files.
 
 From phase 5 (still being built):
