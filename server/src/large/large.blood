@@ -219,7 +219,11 @@ pub fn size_of(sha256: str) -> Option<u64> needs { sql.Db } fails { bs.accounts.
 }
 
 /// Removes a file that got no row. In doubt it stays, and [[sweep]] finds it. With its lock held.
+///
+/// If the disk refused the commit, the row may come back at the next start. The database takes no changes any more then,
+/// so a change that it takes proves that there is no such row.
 priv fn drop_unknown(l: bs.store.Layout, sha256: str) needs { std.sys.Fs, sql.Db } {
+    if (try bs.db.run(sql"DELETE FROM large_file_removals WHERE sha256 = $sha256")) is .Err(_) { return }
     if (try size_of(sha256)) is .Ok(.None) { let _ = try std.sys.Fs.remove(l.large_file(sha256)) }
 }
 
