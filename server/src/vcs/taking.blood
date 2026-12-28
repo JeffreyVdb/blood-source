@@ -214,7 +214,7 @@ priv fn check_objects(repo: Repository, p: Packed, mine: str, full: bool, needed
 priv fn all_needed(repo: Repository, needed: Vec<str>) -> Vec<str> needs { Machine } fails { Error } {
     let seen: std.Set<str> = std.Set.new()
     let out: Vec<str> = []
-    for ids in [tips_of(repo)?, logged_in(repo)?, those_there(repo, needed)?] { for id in ids { if seen.insert(id.clone()) { out.push(id.clone()) } } }
+    for ids in [tips_of(repo)?, logged_in(repo)?, those_there(repo, needed, .None)?] { for id in ids { if seen.insert(id.clone()) { out.push(id.clone()) } } }
     out
 }
 

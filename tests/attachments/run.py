@@ -12,6 +12,7 @@ import re
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -472,6 +473,47 @@ class Limits(Case):
         self.say("bob", "POST", f"{OWN}/attachments/{gone}/undelete")
 
 
+class ClockGoesBack(lfs.Clocked):
+    def test_what_is_deleted_then_waits_as_long(self):
+        """The clock is weeks back for some seconds, and right again before the server looks at it once more."""
+        w = self.world(config="")
+        for name in ("tool", "gone"):
+            w.create(name, private=False)
+        w.ask("bob", "POST", f"{ONE}/contents/a", {"content": "", "branch": "main", "message": "a"}, 201)
+        w.ask("bob", "POST", f"{ONE}/contents/b", {"content": "YQo=", "branch": "main", "new_branch": "more", "message": "b"}, 201)
+        w.ask("bob", "POST", f"{ONE}/contents/c", {"content": "YQo=", "branch": "main", "new_branch": "lost", "message": "c"}, 201)
+        w.ask("bob", "POST", f"{ONE}/pulls", {"title": "Two", "head": "more", "base": "main"}, 201)
+        for _ in range(2):
+            w.ask("bob", "POST", f"{ONE}/issues", {"title": "One"}, 201)
+        comment = w.ask("bob", "POST", f"{ONE}/issues/1/comments", {"body": "Two"}, 201)["id"]
+        body, kind = form(b"text")
+        files = [json.loads(w.call("POST", f"api/v1/{ONE}/issues/2/assets", body, "bob", headers=kind)[1])["id"] for _ in range(2)]
+        text = json.dumps({"path": "b", "side": "new", "first": 1, "body": "Three"})
+        self.assertEqual(w.call("POST", f"{OWN}/pulls/1/conversations", text, "bob", headers={"Content-Type": "application/json"})[0], 201)
+        [(line,)] = w.query("SELECT id FROM line_comments")
+        # The next look is a minute after the start.
+        w.server.stop()
+        w.change("DELETE FROM attachment_uses WHERE attachment_id = ?", files[1])
+        w.change("UPDATE attachments SET created_at = 1 WHERE id = ?", files[1])
+        w.start(BS_TEST_CLOCK=str(self.clock))
+        self.clock.write_text(str(-40 * DAY))
+        for path in (f"{ONE}/issues/comments/{comment}", f"{ONE}/issues/2/assets/{files[0]}", f"{ONE}/issues/3", f"{ONE}/branches/lost", "repos/bob/gone"):
+            w.ask("bob", "DELETE", path, None, 204)
+        self.assertEqual(w.call("DELETE", f"{OWN}/pulls/1/line-comments/{line}", None, "bob")[0], 204)
+        w.ask("ada", "DELETE", "admin/users/carol", None, 204)
+        w.run_task("attachments")
+        self.clock.write_text("0")
+        self.assertEqual(w.query("SELECT settled_at FROM clock"), [(0,)], "the server looked at the clock meanwhile")
+        soon = (time.time() + 29 * 86_400) * 1000
+        for table in ("repositories", "issues", "timeline", "line_comments", "attachments", "deleted_accounts"):
+            [(count, first)] = w.query(f"SELECT count(*), min(purge_after) FROM {table} WHERE purge_after IS NOT NULL")
+            self.assertTrue(count == 1 and first > soon, (table, count, first))
+        [(count, first)] = w.query("SELECT count(*), min(unused_since) FROM attachments WHERE unused_since IS NOT NULL")
+        self.assertTrue(count == 1 and first > soon - 30 * DAY, (count, first))
+        kept = w.git(None, f"--git-dir={w.readable(w.ask('bob', 'GET', ONE)['id'])}", "for-each-ref", "--format=%(refname)", "refs/blood-source/kept/").stdout.split()
+        self.assertTrue(kept and all(int(name.split("/")[-1].split("-")[0]) > soon - 30 * DAY for name in kept), kept)
+
+
 class Cleaning(Case):
     def test_an_upload_that_nobody_uses(self):
         self.issue()
@@ -587,7 +629,7 @@ def main():
         accounts.BINARY = Path(sys.argv.pop(1)).resolve()
     if not accounts.BINARY.is_file():
         sys.exit(__doc__)
-    tests = [t for c in (Using, Privacy, Limits, Cleaning, Hostile) for t in accounts.unittest.defaultTestLoader.loadTestsFromTestCase(c)]
+    tests = [t for c in (Using, Privacy, Limits, ClockGoesBack, Cleaning, Hostile) for t in accounts.unittest.defaultTestLoader.loadTestsFromTestCase(c)]
     if sys.argv[1:]:
         tests = [t for t in tests if any(re.search(word, t.id()) for word in sys.argv[1:])]
     if not tests:

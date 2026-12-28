@@ -472,7 +472,7 @@ priv fn delete_in(who: bs.access.Subject, of: Of, id: i64) needs { sql.Db, std.s
     let c = own_comment(who, m, me, id)?
     if c.deleted_at is .Some(_) { fail bs.work.Failure.NotFound }
     let now = bs.db.now()
-    let _ = bs.work.run(sql"UPDATE line_comments SET deleted_at = $now, deleted_by = $me, purge_after = ${now + bs.issues.GRACE_DAYS * bs.db.DAY} WHERE id = $id")?
+    let _ = bs.work.run(sql"UPDATE line_comments SET deleted_at = $now, deleted_by = $me, purge_after = ${bs.work.waits_from()? + bs.issues.GRACE_DAYS * bs.db.DAY} WHERE id = $id")?
     if c.is_pending { return touch_pending(c.review_id)? }
     count_comments(m, -1)?
     if may_refer(c.body) { refer(who, m, c.review_id)? }

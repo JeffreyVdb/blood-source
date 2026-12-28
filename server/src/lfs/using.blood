@@ -228,7 +228,7 @@ priv fn conclude(id: i64, look: Look, how: Ending, refs: Map<str, str>, lost: [s
     let recorded = bs.db.all<Recorded>(sql"SELECT name, target FROM refs WHERE repository_id = $id")?
     if recorded.len() != refs.len() || recorded.any({ r => (refs.get(r.name) ?? "") != r.target }) { return .None }
     let _ = bs.db.run(sql"UPDATE lfs_looks SET ended_at = $now WHERE repository_id = $id")?
-    let _ = bs.db.run(sql"UPDATE lfs_files SET unused_since = $now WHERE repository_id = $id AND seen_in < ${look.number} AND added_at < ${look.begun_at} AND unused_since IS NULL")?
+    let _ = bs.db.run(sql"UPDATE lfs_files SET unused_since = ${bs.db.waits_from()?} WHERE repository_id = $id AND seen_in < ${look.number} AND added_at < ${look.begun_at} AND unused_since IS NULL")?
     let gone = Total { files: 0, bytes: 0 }
     // Asked again: an upload or a question of git-lfs can have saved it meanwhile.
     for sha256 in lost {

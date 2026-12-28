@@ -128,6 +128,36 @@ test "with a time of 0 nothing is old, however old it is" {
     }
 }
 
+test "all files of a round together stay within what it may take" {
+    provide { TestMachine } {
+        provide { Engine.Of(test_git()?), Git } {
+            let tmp = std.r#test.TempDir.with_prefix("vcs")?
+            defer { tmp.close()? }
+            let repo = VersionControl.create(tmp.join("r.git")?, branch("main"), .Sha1)?
+            // Two packs of 2 MB: of what a ref leads to, and of what none does.
+            let x: u32 = 1
+            for name in ["main", "lost"] {
+                let noise: Vec<u8> = []
+                for _ in 0..2_000_000 {
+                    x = x ^ (x << 13)
+                    x = x ^ (x >> 17)
+                    x = x ^ (x << 5)
+                    noise.push((x & 255).to_u8())
+                }
+                let made = commit_on(repo, .None, 0, name, [.Create { path: path("a"), content: noise, kind: .File }])?
+                if name == "main" { VersionControl.change_refs(repo, [point(branch("main"), .Any, .Some(made))], "")? }
+            }
+            let place = tmp.join("place")?
+            for (most, fits) in [(3_000_000u64, false), (5_000_000, true)] {
+                std.sys.Fs.remove_tree(place)?
+                std.sys.Fs.make_dir_all(place)?
+                let made = try VersionControl.pack_apart(place, VersionControl.set_apart(repo, place, true, 0, [])?, most)
+                assert made.is_ok() == fits && own_bytes("$place/git/objects")? <= most
+            }
+        }
+    }
+}
+
 test "small packs become one, and large ones stay" {
     assert small_packs([]) == 0 && small_packs([5]) == 0 && small_packs([1, 2, 4, 8]) == 0
     assert small_packs([1, 1]) == 2 && small_packs([3, 3, 100]) == 2 && small_packs([3, 3, 10, 21, 100]) == 4
@@ -282,12 +312,12 @@ test "a successful write that leaves a broken commit graph chain" {
                 let chain = "$dir/commit-graph-chain"
                 std.sys.Fs.make_dir_all(dir)?
                 std.sys.Fs.write(chain, std.bytes.of_str("${zero_id(hash).hex()}\n"))?
-                graph_commits(repo, false)?
+                graph_commits(repo, false, 0)?
                 assert !std.sys.Fs.exists(chain)?
                 assert VersionControl.fsck(repo, .Full)?.is_empty()
                 let one = commit_on(repo, .None, 0, "one", [write_file(path("a"), "1")])?
                 VersionControl.change_refs(repo, [point(branch("main"), .Any, .Some(one))], "")?
-                graph_commits(repo, false)?
+                graph_commits(repo, false, 0)?
                 assert std.sys.Fs.exists(chain)? && VersionControl.fsck(repo, .Full)?.is_empty()
             }
         }
@@ -303,7 +333,7 @@ test "a commit graph with a file missing is no damage, and is written anew" {
                 let repo = VersionControl.create(tmp.join("$hash.git")?, branch("main"), hash)?
                 let one = commit_on(repo, .None, 0, "one", [write_file(path("a"), "1")])?
                 VersionControl.change_refs(repo, [point(branch("main"), .Any, .Some(one))], "")?
-                graph_commits(repo, false)?
+                graph_commits(repo, false, 0)?
                 let dir = "${repo.dir}/objects/info/commit-graphs"
                 for e in std.sys.Fs.list(dir)? { if e.name.ends_with(".graph") { std.sys.Fs.remove("$dir/${e.name}")? } }
                 for kind in [FsckKind.Full, FsckKind.Connectivity] {
@@ -311,7 +341,7 @@ test "a commit graph with a file missing is no damage, and is written anew" {
                     assert !found.is_empty() && !found.any({ f => f.is_error })
                 }
                 assert !VersionControl.packed_refs(repo)?.is_empty() && VersionControl.is_reachable(repo, one)?
-                graph_commits(repo, false)?
+                graph_commits(repo, false, 0)?
                 assert VersionControl.fsck(repo, .Full)?.is_empty()
             }
         }

@@ -18,7 +18,7 @@ pub fn tidy(w: bs.tasks.Work) -> bs.tasks.Outcome needs { sql.Db, std.sys.Clock,
 
 /// Answers how many attachments went.
 pub fn clear() -> i64 needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
-    let now = bs.db.now()
+    let (now, from) = (bs.db.now(), bs.work.waits_from()?)
     let over = bs.work.aged(DELETED_GRACE)?
     let loose = bs.work.aged(GRACE)?
     let is_used = sql"EXISTS (SELECT 1 FROM attachment_uses u WHERE u.attachment_id = a.id)"
@@ -30,7 +30,7 @@ pub fn clear() -> i64 needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } 
         let some = bs.work.ids(sql"SELECT id FROM attachments WHERE id > $last ORDER BY id LIMIT $AT_ONCE")?
         if some.is_empty() { break }
         let end = some[some.len() - 1]
-        let _ = bs.work.run(sql"UPDATE attachments AS a SET unused_since = $now WHERE id > $last AND id <= $end AND unused_since IS NULL AND created_at <= ${now - LOOSE} AND NOT $is_used")?
+        let _ = bs.work.run(sql"UPDATE attachments AS a SET unused_since = $from WHERE id > $last AND id <= $end AND unused_since IS NULL AND created_at <= ${now - LOOSE} AND NOT $is_used")?
         last = end
     }
     let gone: i64 = 0

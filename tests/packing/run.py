@@ -782,6 +782,30 @@ def a_run_that_waits():
         s.check_refs()
 
 
+def a_question_that_takes_long():
+    """While the server asks Git whether the old packs can go, others wait for the repository. That ends soon, and nothing goes."""
+    with shop() as s:
+        settle(s)
+        s.pushes()
+        before = set(s.packs())
+        s.shut("checked", "commit-graph", "after", s.id)
+        order = s.order("--full")
+        s.wait_at("checked")
+        # A new ref, so that there is something to ask.
+        s.push("fresh")
+        before |= set(s.packs())
+        s.shut("held", "rev-list", "before", s.id)
+        s.let_through("checked")
+        s.wait_at("held")
+        said = s.result(order)
+        assert said["result"] == "postponed" and "too long" in said["reason"], said
+        assert before <= set(s.packs()), "an old pack went"
+        s.let_through("held")
+        s.push("after")
+        assert s.maintain("--full")["result"] == "done"
+        s.check_all()
+
+
 def an_old_result():
     """The packs are ready, and the server is away for a while. What was true when the work began may not be true any more."""
 
@@ -1262,7 +1286,7 @@ def a_full_disk():
 
 
 TESTS = [the_end_of_the_server_ends_it, packing_everything_holds_up_no_search, a_restart_repeats_nothing, killed_at_each_stage,
-         other_versions, changed_meanwhile, nothing_goes_under_an_operation, named_by_the_database_only, a_run_that_waits,
+         other_versions, changed_meanwhile, nothing_goes_under_an_operation, named_by_the_database_only, a_run_that_waits, a_question_that_takes_long,
          an_old_result, a_damaged_result, no_way_into_the_repository, not_while_it_may_not, brought_in_twice, not_ours,
          hammered, killed_while_it_comes_in, nothing_is_for_others, without_a_server, a_full_disk]
 

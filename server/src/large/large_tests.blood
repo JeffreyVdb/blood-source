@@ -272,6 +272,11 @@ test "a file goes 30 days after its last reference, and not before" {
             assert sweep(l, || false)? == Swept { gone: 1, bytes: 4 }
             assert !is_there(l, kept) && is_there(l, lost) && size_of(kept.sha256)? is .None
             assert bs.db.number(sql"SELECT count(*) FROM large_file_removals")? == 0
+            // The clock has gone back since the last look at it.
+            let seen = bs.db.now() + 40 * bs.db.DAY
+            let _ = bs.db.run(sql"UPDATE clock SET seen_at = $seen")?
+            drop_from(2)?
+            assert sweep(l, || false)? == Swept { unused: 1 } && bs.db.number(sql"SELECT unused_since FROM large_files")? == seen
         }
     }
 }

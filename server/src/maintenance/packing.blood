@@ -49,9 +49,9 @@ priv fn discard(l: bs.store.Layout, key: str) needs { std.sys.Fs } {
     let _ = (try std.sys.Fs.remove_tree(place)).is_ok()
 }
 
-/// Makes the new packs of a repository. That can take hours. What stops it leaves nothing that counts. No pack gets more
-/// than `most_file` bytes.
-priv fn pack(l: bs.store.Layout, repo: bs.vcs.Repository, c: Candidate, kind: Kind, since: i64, needed: Vec<str>, most_file: u64) -> Ready needs { Parts } fails { bs.vcs.Error, Trouble } {
+/// Makes the new packs of a repository. That can take hours. What stops it leaves nothing that counts. All of it has no
+/// more than `most` bytes.
+priv fn pack(l: bs.store.Layout, repo: bs.vcs.Repository, c: Candidate, kind: Kind, since: i64, needed: Vec<str>, most: u64) -> Ready needs { Parts } fails { bs.vcs.Error, Trouble } {
     let made_at = bs.db.now()
     let place = place_of(l, c.storage_key)
     try {
@@ -65,7 +65,7 @@ priv fn pack(l: bs.store.Layout, repo: bs.vcs.Repository, c: Candidate, kind: Ki
     // If the disk is full, this is what makes room again.
     errdefer discard(l, c.storage_key)
     let what = bs.vcs.VersionControl.set_apart(repo, place, kind == .Full, since / 1000, needed)?
-    let packed = match try bs.vcs.VersionControl.pack_apart(place, what, most_file) {
+    let packed = match try bs.vcs.VersionControl.pack_apart(place, what, most) {
         .Ok(p) => p.clone(),
         .Err(e) => {
             // If somebody else packed the repository, what the links led to is gone.

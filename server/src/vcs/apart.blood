@@ -102,7 +102,7 @@ priv fn link_apart(repo: Repository, place: str, full: bool, since: i64, needed:
     // Where the refs are comes before the list of objects, so that all that they lead to is in it.
     let tips = tips_of(repo)?
     let more: Vec<str> = []
-    if full { more = logged_in(repo)?; for id in those_there(repo, needed)? { more.push(id.clone()) } }
+    if full { more = logged_in(repo)?; for id in those_there(repo, needed, .None)? { more.push(id.clone()) } }
     let hash = format_of(repo)?
     let mine = taken_to(repo)
     let into = inner(place)
@@ -197,15 +197,15 @@ priv fn copy_from(from: str, to: str) needs { std.sys.Fs } fails { std.sys.IoErr
 priv fn logged_in(repo: Repository) -> Vec<str> needs { Machine } fails { Error } {
     let ids: std.Set<str> = std.Set.new()
     try { if std.sys.Fs.exists("${repo.dir}/logs")? { read_logs("${repo.dir}/logs", mut ids)? } } catch { e => fail system("read the logs of the refs", e) }
-    those_there(repo, ids.items())?
+    those_there(repo, ids.items(), .None)?
 }
 
 /// Those of these objects that the repository has.
-priv fn those_there(repo: Repository, ids: Vec<str>) -> Vec<str> needs { Machine } fails { Error } {
+priv fn those_there(repo: Repository, ids: Vec<str>, until: Option<u64>) -> Vec<str> needs { Machine } fails { Error } {
     let input = std.bytes.Bytes.new()
     for id in ids { if id_of_digits(std.bytes.of_str(id)) is .Some(_) { input.push_str(id); input.push_byte('\n') } }
     if input.is_empty() { return [] }
-    let cmd = Command { args: ["cat-file", "--batch-check=%(objectname)"], slot: .Long, limit_ms: LONG_MS, stoppable: true }
+    let cmd = Command { args: ["cat-file", "--batch-check=%(objectname)"], slot: .Long, limit_ms: LONG_MS, until, stoppable: true }
     let said = ask(repo, cmd, input.view_of())?
     // Of one that is missing it says so on the same line.
     [std.text.from_utf8_lossy(line) for line in split_bytes(said, '\n') if id_of_digits(line) is .Some(_)]
@@ -224,14 +224,14 @@ priv fn read_logs(dir: str, mut ids: std.Set<str>) needs { std.sys.Fs } fails { 
     }
 }
 
-/// Makes the new packs.
-priv fn work_apart(place: str, a: Apart, most_file: u64) -> Packed needs { Machine } fails { Error } {
+/// Makes the new packs. All that it writes has no more than `most` bytes, unless that is 0.
+priv fn work_apart(place: str, a: Apart, most: u64) -> Packed needs { Machine } fails { Error } {
     let repo = inner(place)
-    let r = if a.full { pack_all(repo, a.since, most_file)? } else { pack_new(repo, most_file)? }
+    let r = if a.full { pack_all(repo, a.since, most)? } else { pack_new(repo, most)? }
     // Anew after a full one, because the old graph can name commits that go.
     let chain = "${repo.dir}/objects/info/commit-graphs/$CHAIN"
     let before = file_at(chain)
-    graph_commits(repo, a.full)?
+    graph_commits(repo, a.full, most)?
     // Without any commit Git can leave the old one, or write an empty one. The old one can name commits that go.
     if a.full && before is .Some(_) && file_at(chain) == before { std.sys.Fs.remove(chain) catch { e => fail system("remove an old graph of the commits", e) } }
     let out = Packed { old: r.old.clone(), new: r.new.clone(), stay: [p.name.clone() for p in packs_in(repo)? if !r.old.contains(p.name) && !r.new.contains(p.name)], index: [], graph: [] }
@@ -272,9 +272,15 @@ priv fn is_as_before(repo: Repository, p: Packed) -> Fit needs { std.sys.Fs } fa
     .Fits
 }
 
+/// How long Git may take in all for a question while the repository is held, and again for clearing up after it. More only
+/// means that the new packs wait for another moment.
+priv const HELD_MS: u64 = 10_000
+
 /// Whether the packs fit, and whether everything that is needed by now is there without the old ones. [[take_packs]] has
 /// found all that `known` leads to in the new ones, so only what came since is looked at. Without `full`, the new ones have
 /// all that the old ones have.
+///
+/// Pushes or backups wait for all of this, so it has [[HELD_MS]].
 priv fn fits(repo: Repository, p: Packed, full: bool, known: Vec<str>, needed: Vec<str>) -> Fit needs { Machine } fails { Error } {
     let fit = is_as_before(repo, p)?
     if fit != .Fits { return fit }
@@ -283,13 +289,14 @@ priv fn fits(repo: Repository, p: Packed, full: bool, known: Vec<str>, needed: V
     if !full { return .Fits }
     let seen: std.Set<str> = std.Set.new()
     for id in known { seen.insert(id.clone()) }
-    let fresh = [t.clone() for t in tips_of(repo)? if !seen.contains(t)]
-    for id in those_there(repo, [n.clone() for n in needed if !seen.contains(n)])? { fresh.push(id.clone()) }
+    let until: Option<u64> = .Some(std.u64.saturating_add(now_ns(), ns_of(HELD_MS)))
+    let fresh = [t.clone() for t in tips_until(repo, until)? if !seen.contains(t)]
+    for id in those_there(repo, [n.clone() for n in needed if !seen.contains(n)], until)? { fresh.push(id.clone()) }
     if fresh.is_empty() { return .Fits }
     let check = without_old(repo, p, taken_to(repo)) catch { e => fail system("look at a repository without its old packs", e) }
     // Not one that steps back: pushes wait for it.
     let cmd = Command {
-        args: ["rev-list", "--objects", "--quiet", "--stdin"], vars: ["GIT_OBJECT_DIRECTORY=$check"], slot: .Long, limit_ms: LONG_MS, stoppable: true,
+        args: ["rev-list", "--objects", "--quiet", "--stdin"], vars: ["GIT_OBJECT_DIRECTORY=$check"], slot: .Long, limit_ms: HELD_MS, until, stoppable: true,
         settings: ["core.multiPackIndex=false", "core.commitGraph=false"],
     }
     let done = try attempt(repo, cmd, std.bytes.of_str("${lines_of(fresh)}--not\n${lines_of(known)}"), MOST_OUTPUT)

@@ -375,6 +375,12 @@ test "what is over goes, and not while a backup or a reader has it" {
                 let end = number(sql"SELECT expires_at FROM artifacts WHERE id = ${a.artifact}")?
                 assert end >= now + days * DAY - 1000 && end < now + days * DAY + 600_000
             }
+            // The clock has gone back since the last look at it.
+            let _ = sql"UPDATE clock SET seen_at = ${now + 40 * DAY}".exec()?
+            let back = Artifacts.create(job(2), "back", ZIP, .None)?
+            assert number(sql"SELECT expires_at FROM artifacts WHERE id = ${back.artifact}")? == now + 50 * DAY
+            let _ = sql"DELETE FROM artifacts WHERE id = ${back.artifact}".exec()?
+            let _ = sql"UPDATE clock SET seen_at = $now".exec()?
             let begun = Artifacts.create(job(2), "begun", ZIP, .None)?
             put_block(begun, "MQ==", "x")?
             for id in [1i64, 2, 3] { let _ = bs.logs.Logs.append(id, 0, [bs.logs.Line { at: 1, step: 0, text: "hello" }]) ?? 0 }

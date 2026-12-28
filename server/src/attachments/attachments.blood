@@ -382,7 +382,8 @@ priv fn delete_one(who: bs.access.Subject, repository: i64, on: bs.issues.On, id
         let (a, issue, entry, may) = own(who, repository, on, id)?
         let now = bs.db.now()
         if may {
-            let _ = run(sql"UPDATE attachments SET deleted_at = $now, deleted_by = ${doer(who)?}, purge_after = ${now + DELETED_GRACE} WHERE id = $id")?
+            let from = bs.work.waits_from() catch { e => fail Failure.Work(e) }
+            let _ = run(sql"UPDATE attachments SET deleted_at = $now, deleted_by = ${doer(who)?}, purge_after = ${from + DELETED_GRACE} WHERE id = $id")?
         } else {
             // Somebody else's file. If this was its only text, it would be lost to everybody.
             let here = sql"u.attachment_id = $id AND ${is_of(issue, entry)}"

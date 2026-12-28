@@ -52,6 +52,13 @@ test "what is due follows the pushes and the days" {
     c.failures = 1
     c.last_error_at = .Some(14 * DAY)
     assert due(c, 14 * DAY + RETRY_MS - 1) == .Nothing && due(c, 14 * DAY + RETRY_MS) == .Work(.Full)
+    // What a clock wrote down that was years ahead says nothing.
+    let later: Option<i64> = .Some(5000 * DAY)
+    let ahead = Candidate { pushed_at: .Some(DAY), pushes_since: 1, last_repack_at: .Some(DAY), last_full_at: .Some(DAY), ..row() }
+    assert due(ahead, DAY + 1) == .Nothing && due(Candidate { last_repack_at: later, ..ahead.clone() }, DAY + 1) == .Work(.Quick)
+    assert due(Candidate { last_full_at: later, ..ahead.clone() }, 7 * DAY) == .Work(.Full)
+    assert due(Candidate { failures: 9, last_error_at: later, ..ahead.clone() }, 2 * DAY) == .Work(.Quick)
+    assert due(Candidate { created_at: 5000 * DAY, last_full_at: .None, ..ahead }, 7 * DAY) == .Work(.Full)
     assert distance(2) == 2 * RETRY_MS && distance(5) == 16 * RETRY_MS && distance(6) == DAY && distance(99) == DAY
 }
 
@@ -351,11 +358,96 @@ test "nothing is packed that could fill the disk, and all files of the repositor
         let _ = std.sys.Fs.write_at(fd, bs.ops.free_space(tmp.path())? + 1_000_000_000, b"x")?
         // It is only a link that is in the repository.
         std.sys.Fs.symlink(large, "$objects/aa/link")?
-        assert require_space(l, repo, .Full)? >= SMALL_PACK
+        assert require_space(l, repo, .Full)? > 0
         std.sys.Fs.rename(large, "$objects/aa/loose")?
         for kind in [Kind.Full, .Quick] {
             let said = try require_space(l, repo, kind)
             assert said is .Err(.Broken { reason }) && reason.contains("not enough space")
+        }
+    }
+}
+
+/// A clock on which some minutes pass whenever somebody asks for the date, as when each repository takes long to look at.
+priv layer Slow(minutes: std.sync.Shared<std.sync.Atomic<u64>>): std.sys.Clock needs { std.sys.Clock } {
+    fn wall() -> std.time.Timestamp {
+        let _ = minutes.with({ m => m.fetch_add(2, .AcqRel) })
+        std.sys.Clock.wall()
+    }
+    fn now() -> u64 { std.sys.Clock.now() + minutes.with({ m => m.load(.Acquire) }) * 60_000_000_000 }
+    ..
+}
+
+test "a round packs something, however long it takes to look at all repositories" {
+    provide { TestMachine, csqlite.Open("", .{ access: .Memory }) } {
+        let tmp = std.r#test.TempDir.with_prefix("maintenance")?
+        defer { tmp.close()? }
+        let l = bs.store.Layout.new(tmp.path())
+        let minutes = std.sync.Shared.new_atomic<u64>(0)
+        defer std.sync.Shared.release_atomic(move minutes)
+        provide {
+            bs.vcs.Engine.Of(bs.vcs.find_git(bs.vcs.EngineOptions {})?), bs.vcs.Git, bs.repositories.Locks.Live, bs.pushes.Underway.Live, bs.browse.Cache.Live(0),
+            bs.browse.Answers.Nowhere, NoSecrets, bs.repositories.Git.Real, bs.repositories.Storage.On(l), bs.repositories.Repositories.Live, Orders.Live,
+        } {
+            let _ = sql.migrate(bs.store.migrations())?
+            let _ = set_up(l)?
+            let resting: std.Map<i64, u64> = std.Map.new()
+            let ready: std.Map<i64, i64> = std.Map.new()
+            let turns: std.Map<str, u64> = std.Map.new()
+            provide { Slow(minutes) } { let _ = look(l, mut resting, mut ready, mut turns, false) }
+            assert sql"SELECT pushes_since FROM maintenance".scalar<i64>()? == 0
+        }
+    }
+}
+
+priv fn room_in(repo: bs.vcs.Repository, kind: Kind, free: u64) -> u64 needs { std.sys.Fs } fails { bs.vcs.Error, std.sys.IoError, Trouble } {
+    room_of(bs.vcs.look_ahead(repo, kind == .Full)?, bytes_below("${repo.dir}/objects")?, free)?
+}
+
+test "the room for packing is that of the packs that it really takes, and all new files share it" {
+    provide { TestMachine, csqlite.Open("", .{ access: .Memory }) } {
+        let tmp = std.r#test.TempDir.with_prefix("maintenance")?
+        defer { tmp.close()? }
+        let l = bs.store.Layout.new(tmp.path())
+        provide {
+            bs.vcs.Engine.Of(bs.vcs.find_git(bs.vcs.EngineOptions {})?), bs.vcs.Git, bs.repositories.Locks.Live, bs.pushes.Underway.Live, bs.browse.Cache.Live(0),
+            bs.browse.Answers.Nowhere, NoSecrets, bs.repositories.Git.Real, bs.repositories.Storage.On(l),
+        } {
+            let _ = sql.migrate(bs.store.migrations())?
+            let repo = set_up(l)?
+            // Nothing makes it smaller.
+            let noise: Vec<u8> = []
+            let x: u32 = 1
+            for _ in 0..3_000_000 {
+                x = x ^ (x << 13)
+                x = x ^ (x >> 17)
+                x = x ^ (x << 5)
+                noise.push((x & 255).to_u8())
+            }
+            let tip = commit(repo, .None, "first")?
+            let ada = bs.vcs.Person { name: bs.vcs.Text.of("Ada"), email: bs.vcs.Text.of("ada@example.org"), seconds: 1_700_000_000, zone: 0 }
+            let edit = bs.vcs.Edit.Create { path: must_have(bs.vcs.TreePath.of("large"))?, content: noise, kind: .File }
+            bs.vcs.VersionControl.hold(repo)
+            let large: Option<bs.vcs.Written> = try bs.vcs.VersionControl.commit(repo, bs.vcs.NewCommit { parent: .Some(tip), edits: [edit], author: ada.clone(), committer: ada, message: "large" })
+            bs.vcs.VersionControl.release(repo)
+            let .Some(made) = large else { fail Absent {} }
+            point(repo, "refs/heads/main", .Some(made.commit))?
+            assert must_have(maintain(l, candidates(.None)?[0], .Quick, false))?.result == .Done
+            // As much as a small pack takes, and not the large one.
+            let little = SPARE + 17_500_000
+            point(repo, "refs/heads/side", .Some(commit(repo, .None, "second")?))?
+            assert room_in(repo, .Quick, little)? == little - SPARE
+            // More packs of about as many objects: then the large one is among them.
+            let n: u64 = 0
+            while bs.vcs.look_ahead(repo, false)?.stays > 0 {
+                assert n < 9
+                n += 1
+                point(repo, "refs/heads/side$n", .Some(commit(repo, .None, "more $n")?))?
+                assert must_have(maintain(l, candidates(.None)?[0], .Quick, false))?.result == .Done
+            }
+            for kind in [Kind.Quick, .Full] {
+                let refused: Option<u64> = try room_in(repo, kind, little)
+                assert refused is .None && room_in(repo, kind, little + 3_000_000)? == little + 3_000_000 - SPARE
+            }
         }
     }
 }

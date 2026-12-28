@@ -71,8 +71,8 @@ priv fn mark() -> u64 needs { sql.Db, std.sys.Clock } fails { bs.accounts.Proble
         let rows = bs.db.all<Hash>(sql"SELECT sha256 FROM large_files WHERE sha256 > $last ORDER BY sha256 LIMIT $AT_ONCE")?
         if rows.is_empty() { return n }
         let end = rows[rows.len() - 1].sha256.clone()
-        let now = bs.db.now()
-        n += bs.db.run(sql"UPDATE large_files AS f SET unused_since = $now WHERE sha256 > $last AND sha256 <= $end AND unused_since IS NULL AND NOT ${references()}")?.to_u64()
+        let from = bs.db.waits_from()?
+        n += bs.db.run(sql"UPDATE large_files AS f SET unused_since = $from WHERE sha256 > $last AND sha256 <= $end AND unused_since IS NULL AND NOT ${references()}")?.to_u64()
         let _ = bs.db.run(sql"UPDATE large_files AS f SET unused_since = NULL WHERE sha256 > $last AND sha256 <= $end AND unused_since IS NOT NULL AND ${references()}")?
         last = end
     }

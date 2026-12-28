@@ -61,7 +61,6 @@ priv fn look(l: bs.store.Layout, mut resting: std.Map<i64, u64>, mut ready: std.
             return false
         },
     }
-    let until = std.sys.Clock.now() + LOOK_MS * 1_000_000
     let waiting: Vec<i64> = []
     let owners: Vec<str> = []
     for c in all {
@@ -78,6 +77,8 @@ priv fn look(l: bs.store.Layout, mut resting: std.Map<i64, u64>, mut ready: std.
         waiting.push(c.id)
         owners.push(c.owner.clone())
     }
+    // Only now: looking at very many repositories on a slow disk can take longer than that.
+    let until = std.sys.Clock.now() + LOOK_MS * 1_000_000
     while !waiting.is_empty() {
         if bs.vcs.Engine.is_halted() { return false }
         // Whoever pushed meanwhile gets a turn too.

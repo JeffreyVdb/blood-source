@@ -110,6 +110,11 @@ test "a look that may have missed something changes nothing" {
         let marked = bs.db.number(sql"SELECT unused_since FROM lfs_files")?
         assert end_with([], "b", Ending { before: marked, is_asked: true })? is .None && end_with(good, "b", Ending { before: marked - 1, is_asked: true })? == .Some(0)
         assert files_in(1)? == ["b upload unused"] && bs.db.number(sql"SELECT files + bytes FROM lfs_removals WHERE problem IS NULL")? == 0
+        // A mark never says less than the last look at the clock.
+        let _ = bs.db.run(sql"UPDATE clock SET seen_at = 9000000000000")?
+        let _ = bs.db.run(sql"UPDATE lfs_files SET unused_since = NULL")?
+        assert end_with(good, "")? == .Some(0) && bs.db.number(sql"SELECT unused_since FROM lfs_files")? == 9_000_000_000_000
+        let _ = bs.db.run(sql"UPDATE lfs_files SET unused_since = $marked")?
         assert end_with(good, "b", Ending { before: marked, is_asked: true })? == .Some(1) && files_in(1)?.is_empty()
         assert bs.db.number(sql"SELECT files * 1000 + bytes FROM lfs_removals WHERE ended_at > 0")? == 1100
     }

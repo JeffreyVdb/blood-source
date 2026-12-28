@@ -139,8 +139,8 @@ priv fn require_operator(who: bs.access.Subject) fails { Problem } {
 
 /// Moves the rows of the account `id` and its agents out of their tables, in the transaction that
 /// deletes them. `theirs` is a query for all their numbers.
-priv fn put_aside(id: i64, theirs: sql.Query, by: Option<i64>, now: i64) needs { sql.Db } fails { Problem } {
-    let until = now + GRACE_DAYS * bs.db.DAY
+priv fn put_aside(id: i64, theirs: sql.Query, by: Option<i64>, now: i64) needs { sql.Db, std.sys.Clock } fails { Problem } {
+    let until = bs.db.waits_from()? + GRACE_DAYS * bs.db.DAY
     let _ = bs.db.run(sql"INSERT INTO deleted_accounts(account_id, together_with, deleted_by, deleted_at, purge_after)
         SELECT id, CASE WHEN id <> $id THEN $id END, $by, $now, $until FROM accounts WHERE id IN $theirs")?
     let all = origins()

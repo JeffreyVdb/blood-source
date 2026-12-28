@@ -51,3 +51,17 @@ test "an installation that ran until just now does not wait" {
         assert aged(30 * DAY)? == now()
     }
 }
+
+test "a wait does not begin before the last look at the clock" {
+    provide { bs.fixtures.Live, csqlite.Open("", .{ access: .Memory }) } {
+        let _ = sql.migrate(bs.store.migrations())?
+        std.sys.Clock.TestControl.advance(std.time.seconds(1_790_000_000))
+        assert waits_from()? == now()
+        let seen = now() + 40 * DAY
+        let _ = run(sql"UPDATE clock SET seen_at = $seen, settled_at = 1")?
+        assert waits_from()? == seen
+        // The clock is right again before the next look.
+        std.sys.Clock.TestControl.advance(std.time.seconds(40 * 86_400 + 1))
+        assert waits_from()? == now() && aged(30 * DAY)? == now()
+    }
+}

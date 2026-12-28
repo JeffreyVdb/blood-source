@@ -4,7 +4,8 @@ namespace bs.repositories
 priv fn mark_deleted(who: bs.access.Subject, id: i64) needs { sql.Db, std.sys.Clock } fails { Failure } {
     let r = allowed(who, id, .OwnRepository)?
     let (at, by) = (now(), doer(who))
-    let until = at + GRACE_DAYS * DAY_MS
+    let from = bs.db.waits_from_or_error() catch { e => fail Failure.Database(e) }
+    let until = from + GRACE_DAYS * DAY_MS
     let _ = run(sql"UPDATE repositories SET deleted_at = $at, deleted_by = $by, purge_after = $until, updated_at = $at WHERE id = $id")?
     for_owner(try bs.actions.stop_all(id, "The repository was deleted."))?
     note("deleted", id, who, std.json.encode(names(r)))?
