@@ -17,7 +17,7 @@ pub fn file_of(text: str) -> File { File { sha256: std.enc.hex_str(std.crypto.sh
 
 /// Puts `text` in for the repository `id`.
 priv fn put_for(l: bs.store.Layout, id: i64, want: File, text: str) needs { Disk, sql.Db, std.sys.Clock } fails { Failure, bs.accounts.Problem } {
-    let i = begin(l, 1, 1, want)?
+    let i = begin(l, 1, .Some(1), want)?
     match try i.add(l, text) {
         .Ok(_) => (),
         .Err(e) => { i.give_up(); fail e },
@@ -58,7 +58,7 @@ priv fn sweep_beside_backup(l: bs.store.Layout) -> Swept needs { std.sys.Fs, sql
 
 /// An upload whose reference is refused at the last moment.
 priv fn change_mind(l: bs.store.Layout, want: File, text: str) -> bool needs { Disk, sql.Db, std.sys.Clock } fails { Failure, bs.accounts.Problem } {
-    let i = begin(l, 1, 1, want)?
+    let i = begin(l, 1, .Some(1), want)?
     match try i.add(l, text) {
         .Ok(_) => (),
         .Err(e) => { i.give_up(); fail e },
@@ -134,18 +134,22 @@ priv fn sized(digit: str, size: u64) -> File { File { sha256: digit.repeat(64), 
 test "places and room are shared out" {
     let limits = Limits { at_once: 3, per_person: 2 }
     provide { std.sys.Host, Traffic.Live(limits) } {
-        let a = Traffic.begin(1, 9, sized("1", 40), 100)?
-        let _ = Traffic.begin(1, 9, sized("1", 40), 100)?
-        assert (try Traffic.begin(1, 9, sized("1", 1), 100)).err() == .Some(Failure.TooMany { most: 2 })
+        let a = Traffic.begin(1, .Some(9), sized("1", 40), 100)?
+        let _ = Traffic.begin(1, .Some(9), sized("1", 40), 100)?
+        assert (try Traffic.begin(1, .Some(9), sized("1", 1), 100)).err() == .Some(Failure.TooMany { most: 2 })
         // 80 of the 100 are promised.
-        assert (try Traffic.begin(2, 9, sized("2", 21), 100)).err() == .Some(Failure.NoRoom)
+        assert (try Traffic.begin(2, .Some(9), sized("2", 21), 100)).err() == .Some(Failure.NoRoom)
         Traffic.wrote(a, 30)
-        let _ = Traffic.begin(2, 9, sized("2", 21), 71)?
-        assert (try Traffic.begin(3, 9, sized("3", 0), 100)).err() == .Some(Failure.Busy)
+        let _ = Traffic.begin(2, .Some(9), sized("2", 21), 71)?
+        assert (try Traffic.begin(3, .Some(9), sized("3", 0), 100)).err() == .Some(Failure.Busy)
         // Each file once, with the largest size that somebody gave.
         assert Traffic.promised(9) == [sized("1", 40), sized("2", 21)] && Traffic.promised(1).is_empty()
         Traffic.end(a)
-        let _ = Traffic.begin(3, 9, sized("3", 0), 100)?
+        // What nobody pays for takes a place and room, and nothing of a limit.
+        let b = Traffic.begin(3, .None, sized("3", 5), 100)?
+        assert Traffic.promised(9) == [sized("1", 40), sized("2", 21)]
+        Traffic.end(b)
+        let _ = Traffic.begin(3, .Some(9), sized("3", 0), 100)?
     }
 }
 

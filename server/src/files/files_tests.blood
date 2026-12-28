@@ -12,10 +12,16 @@ test "a pointer of Git LFS is told from other files" {
         "$version\r\noid sha256:$hash\r\nsize 12345\r\n", "$version\noid sha256:$hash\nsize 12345", "\n  $version\n\noid sha256:$hash\nsize +12345  \n\n",
     ]
     for text in others { assert pointer_in(std.bytes.of_str(text)) == .Some(Pointer { sha256: hash.clone(), size: 12345 }) }
+    // It reads 1024 bytes and no more, whatever the size of the file, and takes all blanks that Unicode has.
+    let blanks = " \t\u{b}\u{85}\u{a0}\u{2003}\n"
+    for end in ["\n".repeat(1000), "\n".repeat(5000), blanks, "${"\n".repeat(1024 - good.len())}anything"] {
+        assert pointer_in(std.bytes.of_str("$good$end")) == .Some(Pointer { sha256: hash.clone(), size: 12345 })
+    }
     let bad: Vec<str> = [
         "", "\n", version.clone(), "$version\n", "$version\noid sha256:$hash\n", "$version\nsize 1\n", "x$good", "${good}more\n",
         "version https://example.org/spec/v1\noid sha256:$hash\nsize 1\n", "$version\noid sha256:$hash\nsize -1\n", "$version\noid sha256:$hash\nsize 99999999999999999999999\n",
-        "$version\noid sha256:${hash[1..64]}G\nsize 1\n", "$version\noid sha256:$hash\noid sha256:$hash\nsize 1\n", "$good${"\n".repeat(1000)}",
+        "$version\noid sha256:${hash[1..64]}G\nsize 1\n", "$version\noid sha256:$hash\noid sha256:$hash\nsize 1\n",
+        "$good${"\n".repeat(1023 - good.len())}x", "$good\0",
     ]
     for text in bad { assert pointer_in(std.bytes.of_str(text)) is .None }
     assert pointer_in([255u8, 254, 0]) is .None

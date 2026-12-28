@@ -69,10 +69,10 @@ test "commits bring the files that the other repository has, and no others" {
     }
 }
 
-priv fn end_with(refs: [(str, str)]) -> i64 needs { sql.Db, std.sys.Clock } fails { bs.accounts.Problem } {
+priv fn end_with(refs: [(str, str)], lost: str = "a") -> i64 needs { sql.Db, std.sys.Clock } fails { bs.accounts.Problem } {
     let all: Map<str, str> = Map.new()
     for (name, target) in refs { all.insert(name.clone(), target.clone()) }
-    conclude(1, Look { number: 2, begun_at: 10, event_id: 0 }, all)?
+    conclude(1, Look { number: 2, begun_at: bs.large.GRACE + 10, event_id: 0 }, all, [lost.repeat(64)])?
 }
 
 test "a look that may have missed something changes nothing" {
@@ -101,6 +101,9 @@ test "a look that may have missed something changes nothing" {
         assert end_with(good)? == 0 && files_in(1)? == before
         assert bs.db.number(sql"SELECT count(*) FROM lfs_looks WHERE ended_at IS NULL")? == 1
         let _ = bs.db.run(sql"UPDATE repositories SET deleted_at = NULL, purge_after = NULL")?
+        // Everything is as it should be. Only what the thorough look did not find either goes, and only if it was unused for long.
+        assert end_with(good, "")? == 0 && files_in(1)? == ["a upload unused", "b upload unused"]
+        assert end_with(good, "b")? == 0 && files_in(1)? == ["a upload unused", "b upload unused"]
         assert end_with(good)? == 1 && files_in(1)? == ["b upload unused"]
     }
 }

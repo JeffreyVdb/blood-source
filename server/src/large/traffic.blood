@@ -5,8 +5,9 @@ namespace bs.large
 pub shareable service Traffic {
     fn limits() -> Limits;
     /// Takes a place for the upload of `want`, if there is one and if `free` is enough for it and for
-    /// the rest of those that are going on. Answers a number that no other upload of this process has.
-    fn begin(person: i64, payer: i64, want: File, free: u64) -> u64 fails { Failure };
+    /// the rest of those that are going on. It counts for the limit of `payer`, if there is one. Answers a number that no
+    /// other upload of this process has.
+    fn begin(person: i64, payer: Option<i64>, want: File, free: u64) -> u64 fails { Failure };
     /// The files of all uploads that are going on and count for `payer`, each once. Whoever has a limit for somebody asks
     /// this after [[begin]] and then the database, so that no upload is missing from both.
     fn promised(payer: i64) -> Vec<File>;
@@ -22,7 +23,7 @@ pub shareable service Traffic {
     fn know(sha256: str);
 }
 
-priv struct Upload { ticket: u64, person: i64, payer: i64, want: File, left: u64 }
+priv struct Upload { ticket: u64, person: i64, payer: Option<i64>, want: File, left: u64 }
 
 priv struct State {
     uploads: Vec<Upload> = [],
@@ -38,7 +39,7 @@ pub layer Traffic.Live(limits: Limits): Traffic needs { std.sys.Clock } {
     defer drop_state(move state)
 
     fn limits() -> Limits { limits }
-    fn begin(person: i64, payer: i64, want: File, free: u64) -> u64 fails { Failure } {
+    fn begin(person: i64, payer: Option<i64>, want: File, free: u64) -> u64 fails { Failure } {
         let got: Result<u64, Failure> = state.with_mutex({ mut s => begin_try(mut s, limits, person, payer, want, free) })
         got?
     }
@@ -60,9 +61,9 @@ pub layer Traffic.Live(limits: Limits): Traffic needs { std.sys.Clock } {
 priv fn new_state() -> std.sync.Shared<std.sync.Mutex<State>> { std.sync.Shared.new_mutex<State>(State { shelves: Vec.filled<bool>(65_536, false) }) }
 priv fn drop_state(move s: std.sync.Shared<std.sync.Mutex<State>>) { std.sync.Shared.release_mutex(move s) }
 
-priv fn begin_try(mut s: State, limits: Limits, person: i64, payer: i64, want: File, free: u64) -> Result<u64, Failure> { try begin_in(mut s, limits, person, payer, want, free) }
+priv fn begin_try(mut s: State, limits: Limits, person: i64, payer: Option<i64>, want: File, free: u64) -> Result<u64, Failure> { try begin_in(mut s, limits, person, payer, want, free) }
 
-priv fn begin_in(mut s: State, limits: Limits, person: i64, payer: i64, want: File, free: u64) -> u64 fails { Failure } {
+priv fn begin_in(mut s: State, limits: Limits, person: i64, payer: Option<i64>, want: File, free: u64) -> u64 fails { Failure } {
     let (his, left): (u64, u64) = (0, want.size)
     for u in s.uploads {
         if u.person == person { his += 1 }
@@ -80,7 +81,7 @@ priv fn begin_in(mut s: State, limits: Limits, person: i64, payer: i64, want: Fi
 priv fn promised_in(s: State, payer: i64) -> Vec<File> {
     let out: Vec<File> = []
     for u in s.uploads {
-        if u.payer != payer { continue }
+        if u.payer != .Some(payer) { continue }
         // Only one of the sizes can be right, and nobody knows which.
         let is_new = true
         for i in 0..out.len() {

@@ -91,7 +91,7 @@ priv const LOOK_EVERY: u64 = 67_108_864
 
 /// Takes a place for the file `want`, which `person` uploads and which counts for the account `payer`, and opens it. Fails before a byte is read if
 /// there is no place, or no room for all of it.
-pub fn begin(l: bs.store.Layout, person: i64, payer: i64, want: File) -> Incoming needs { Disk } fails { Failure } {
+pub fn begin(l: bs.store.Layout, person: i64, payer: Option<i64>, want: File) -> Incoming needs { Disk } fails { Failure } {
     let free = room(l)?
     let ticket = Traffic.begin(person, payer, want, free)?
     errdefer Traffic.end(ticket)

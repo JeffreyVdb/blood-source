@@ -12,41 +12,109 @@ priv fn way_back(who: bs.access.Subject, repository: i64, into: i64) -> bs.repos
     bs.repositories.Passage { from: repository, to: into, who: .Some(who.clone()) }
 }
 
-/// Brings `commit` and all before it into `git`, the files of the second repository. Answers what is in the way if they
-/// may not go there.
-priv fn carry(p: bs.repositories.Passage, git: bs.vcs.Repository, commit: bs.vcs.ObjectId) -> Option<bs.repositories.Barrier> needs { Parts } fails { bs.work.Failure } {
-    if p.from == p.to { return .None }
+/// What became of commits that were to go from one repository into another.
+priv enum Carried {
+    Barred(bs.repositories.Barrier),
+    /// They are there. If not `is_whole`, some of their large files may still be missing, and whoever makes a ref of them has to
+    /// [[postpone]] these.
+    There { is_whole: bool },
+}
+
+/// Brings `commit` and all before it into `git`, the files of the second repository. `without` is the end of the branch there
+/// that is to get them, or the last commit that they have in common.
+priv fn carry(p: bs.repositories.Passage, git: bs.vcs.Repository, commit: bs.vcs.ObjectId, without: bs.vcs.ObjectId) -> Carried needs { Parts } fails { bs.work.Failure } {
+    if p.from == p.to { return .There { is_whole: true } }
     let source = place_of(p.from)?
     bs.repositories.pass(p, || asked(try bs.vcs.VersionControl.fetch(git, source, commit))?) catch {
-        bs.repositories.Stopped.Barred(b) => return .Some(b),
+        bs.repositories.Stopped.Barred(b) => return .Barred(b),
         bs.repositories.Stopped.Database(e) => fail bs.work.Failure.Database(e),
         e => fail e,
     }
-    bring_files(p, git, commit, .None)?
-    .None
+    .There { is_whole: bring_files(p, git, commit, without, WHILE_SOMEBODY_WAITS)? }
 }
+
+/// Looking for pointers takes milliseconds. This is for very long histories, and for files that are pointers only in their beginning.
+priv const WHILE_SOMEBODY_WAITS: bs.vcs.Patience = bs.vcs.Patience { ms: 10_000, bytes: 134_217_728 }
+priv const IN_A_TASK: bs.vcs.Patience = bs.vcs.Patience { ms: 7_200_000, bytes: 1_099_511_627_776, is_later: true }
 
 /// Brings the large files that pointers in the changes of these commits name, if the first repository has them: also for a
-/// pointer that `git` had before, because its file can be missing. `without` is as in `new_small`. Before any ref
-/// leads to the commits, so nobody sees them without their files. If they may not go there, or not any more, it brings
-/// nothing: whoever makes the refs asks too, and says so.
-priv fn bring_files(p: bs.repositories.Passage, git: bs.vcs.Repository, commit: bs.vcs.ObjectId, without: Option<bs.vcs.ObjectId>) needs { Parts } fails { bs.work.Failure } {
-    if !(bs.lfs.can_bring(p.from, p.to) catch { e => fail bs.work.Failure.Database(e) }) { return }
-    let found = asked(try bs.vcs.VersionControl.new_small(git, commit, without, bs.files.BEFORE_HASH))?
-    if found.is_empty() { return }
-    bs.work.write({ tx => provide { sql.InTx(tx) } {
-        // From this transaction on, people can get them. Reading the commits took a while.
-        if admitted(p)? is .None { bs.lfs.bring_files(p.from, p.to, found) catch { e => fail bs.work.Failure.Database(e) } }
-    } })?
+/// pointer that `git` had before, because its file can be missing. Compared is only with the branch that is to get the
+/// commits: another one can have them without their files. It happens before any ref leads to the commits, so nobody sees them
+/// without their files. If they may not go there, or not any more, it brings nothing: whoever makes the refs asks too, and
+/// says so.
+///
+/// Answers false if patience ended before all was looked at. That is no reason to refuse the commits.
+priv fn bring_files(
+    p: bs.repositories.Passage, git: bs.vcs.Repository, commit: bs.vcs.ObjectId, without: bs.vcs.ObjectId, patience: bs.vcs.Patience,
+) -> bool needs { Parts } fails { bs.work.Failure } {
+    if !(bs.lfs.can_bring(p.from, p.to) catch { e => fail bs.work.Failure.Database(e) }) { return true }
+    match try bring_all(p, git, commit, without, patience) {
+        .Ok(_) => true,
+        .Err(.Git(.TooSlow)) | .Err(.Git(.TooLarge { .. })) | .Err(.Git(.NoRoom)) => false,
+        .Err(.Git(e)) => fail of_git(e),
+        .Err(.Other(e)) => fail e.clone(),
+    }
 }
 
-/// The same once more before a merge: somebody can have uploaded a file after the commit that needs it. It looks at
-/// everything that is new to the base branch, also if another branch had it already.
+priv enum NotBrought { Git(bs.vcs.Error), Other(bs.work.Failure) }
+
+/// In pieces: a commit can have any number of small files, and only those that are pointers are kept, and only for a moment.
+priv fn bring_all(p: bs.repositories.Passage, git: bs.vcs.Repository, commit: bs.vcs.ObjectId, without: bs.vcs.ObjectId, patience: bs.vcs.Patience) needs { Parts } fails { NotBrought } {
+    let n = bs.vcs.VersionControl.open_new(git, commit, without, bs.files.BEFORE_HASH, patience) catch { e => fail NotBrought.Git(e) }
+    defer bs.vcs.VersionControl.close_new(move n)
+    loop {
+        let some = bs.vcs.VersionControl.read_new(mut n) catch { e => fail NotBrought.Git(e) }
+        let .Some(texts) = some else { return }
+        let found = [t.clone() for t in texts if bs.files.pointer_in(t) is .Some(_)]
+        if found.is_empty() { continue }
+        let may = try bs.work.write({ tx => provide { sql.InTx(tx) } {
+            // From this transaction on, people can get them. Reading the commits took a while.
+            let is_free = admitted(p)? is .None
+            if is_free { bs.lfs.bring_files(p.from, p.to, found) catch { e => fail bs.work.Failure.Database(e) } }
+            is_free
+        } })
+        match may { .Ok(is_free) => if !is_free { return }, .Err(e) => fail NotBrought.Other(e) }
+    }
+}
+
+/// The same once more before a merge, or when it is to go into another branch: somebody can have uploaded a file after the
+/// commit that needs it.
 priv fn bring_late_files(m: MergeRequest) needs { Parts } fails { bs.work.Failure } {
     let from = m.head_repository_id ?? return
     if from == m.repository_id { return }
-    let base: Option<bs.vcs.ObjectId> = if tip_of(m.repository_id, m.base_branch)? is .Some(tip) { .Some(id_of(tip)?) } else { .None }
-    bring_files(way_in(m, from)?, place_of(m.repository_id)?, id_of(m.head_commit)?, base)?
+    let (commit, without) = (id_of(m.head_commit)?, id_of(tip_of(m.repository_id, m.base_branch)? ?? m.merge_base)?)
+    if bring_files(way_in(m, from)?, place_of(m.repository_id)?, commit, without, WHILE_SOMEBODY_WAITS)? { return }
+    postpone(m.repository_id, m.id, commit, without, .None)?
+}
+
+// What had to wait
+
+/// Writes down that files may be missing in the repository `to`, for the task [[FILES]] to bring them. `by` is whoever brought
+/// commits of the base into the fork, and `None` for the other way. In the transaction that makes the commits visible, or before it.
+priv fn postpone(to: i64, issue: i64, commit: bs.vcs.ObjectId, without: bs.vcs.ObjectId, by: Option<i64>) needs { sql.Db, std.sys.Clock, std.Log } fails { bs.work.Failure } {
+    std.Log.log(.Warn, "merges", "large files of a merge request come later, because looking for them takes long", [.Int("repository", to), .Int("issue", issue)])
+    let subject = "$to ${commit.hex()} ${without.hex()} $issue ${by ?? 0}"
+    bs.tasks.add(FILES, subject, bs.db.now()) catch { e => fail bs.work.Failure.Database(e) }
+}
+
+/// Whether files of commits that this repository has are still to be looked for, or could not be.
+pub fn is_missing_files(repository: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    let begin = "$repository "
+    sql"SELECT EXISTS (SELECT 1 FROM tasks WHERE kind = $FILES AND substr(subject, 1, length($begin)) = $begin)".scalar<i64>()? == 1
+}
+
+/// The work of [[FILES]]. Answers false if even now it took too long.
+priv fn bring_postponed(subject: str) -> bool needs { Parts } fails { bs.work.Failure } {
+    let words = subject.split(" ")
+    if words.len() != 5 { return true }
+    let (to, commit, without) = (std.num.parse_i64(words[0]) ?? 0, id_of(words[1])?, id_of(words[2])?)
+    let .Some(m) = load(std.num.parse_i64(words[3]) ?? 0)? else { return true }
+    let .Some(fork) = m.head_repository_id else { return true }
+    let by = std.num.parse_i64(words[4]) ?? 0
+    // Asked anew, as everywhere: who may read what can have changed since.
+    let p = if by == 0 { way_in(m, fork)? } else { way_back(subject_of(by)? ?? return true, m.repository_id, fork) }
+    if p.to != to { return true }
+    bring_files(p, place_of(to)?, commit, without, IN_A_TASK)?
 }
 
 priv fn admitted(p: bs.repositories.Passage) -> Option<bs.repositories.Barrier> needs { sql.Db } fails { bs.work.Failure } {

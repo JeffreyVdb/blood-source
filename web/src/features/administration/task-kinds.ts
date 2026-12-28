@@ -8,6 +8,7 @@ const KINDS: Partial<Record<string, { name: string; about: string }>> = {
   'webhook.deliver': { name: t.webhook, about: t.webhookAbout },
   'merge.hold': { name: t.hold, about: t.holdAbout },
   'merge.follow': { name: t.follow, about: t.followAbout },
+  'merge.files': { name: t.files, about: t.filesAbout },
   'merge.auto': { name: t.auto, about: t.autoAbout },
   'merge.sweep': { name: t.sweep, about: t.sweepAbout },
 };

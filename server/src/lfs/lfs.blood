@@ -121,6 +121,8 @@ pub service Lfs {
     /// The files of a repository, the largest first.
     fn files(who: bs.access.Subject, repository: i64, page: bs.db.Page) -> bs.db.Listed<Held> fails { Failure };
     fn total(who: bs.access.Subject, repository: i64) -> Total fails { Failure };
+    /// Whether files are still to be looked for that belong to commits of merge requests, or that could not be done.
+    fn is_incomplete(who: bs.access.Subject, repository: i64) -> bool fails { Failure };
 }
 
 priv bundle Parts = { sql.Db, std.sys.Clock, bs.large.Disk, bs.pushes.Pushes }
@@ -148,6 +150,10 @@ pub layer Lfs.Live(l: bs.store.Layout, limits: Limits): Lfs needs { Parts } {
     fn total(who: bs.access.Subject, repository: i64) -> Total fails { Failure } {
         let _ = reading(who, repository)?
         total_of(repository)?
+    }
+    fn is_incomplete(who: bs.access.Subject, repository: i64) -> bool fails { Failure } {
+        let _ = reading(who, repository)?
+        bs.merges.is_missing_files(repository) catch { e => fail Failure.Database(.Database(e)) }
     }
 }
 
@@ -302,11 +308,10 @@ priv fn is_paid(who: bs.access.Subject, owner: i64, id: i64, sha256: str) -> boo
 
 /// Whether `owner` has room for `f` besides everything that they have and everything that arrives for them right now, each
 /// file once.
-priv fn has_room(limits: Limits, who: bs.access.Subject, owner: i64, id: i64, f: bs.large.File) -> bool needs { Parts } fails { Failure } {
-    if limits.owner == 0 { return true }
+priv fn has_room(limits: Limits, owner: i64, f: bs.large.File) -> bool needs { Parts } fails { Failure } {
     // Those that are going on first, and then those that are done.
     let going = bs.large.Traffic.promised(owner)
-    write({ tx => provide { sql.InTx(tx) } { is_paid(who, owner, id, f.sha256)? || sum_with(owner, f, going)? <= limits.owner } })?
+    write({ tx => provide { sql.InTx(tx) } { sum_with(owner, f, going)? <= limits.owner } })?
 }
 
 priv fn sum_with(owner: i64, f: bs.large.File, going: [bs.large.File]) -> u64 needs { sql.Db } fails { Failure } {
@@ -320,9 +325,12 @@ priv fn begin_upload(l: bs.store.Layout, limits: Limits, who: bs.access.Subject,
     if !takes_files(id)? { fail Failure.Off }
     if f.size > limits.file { fail Failure.TooLarge { most: limits.file } }
     let person = person_of(who)?
-    let i = bs.large.begin(l, person, r.owner_id, f) catch { e => fail Failure.File(e) }
+    // What the owner need not pay for takes no room away from the others that arrive for them. If that changes until the end,
+    // [[keep_upload]] notices it.
+    let is_free = limits.owner == 0 || is_paid(who, r.owner_id, id, f.sha256)?
+    let i = bs.large.begin(l, person, if is_free { .None } else { .Some(r.owner_id) }, f) catch { e => fail Failure.File(e) }
     errdefer bs.large.Incoming.give_up(move i)
-    if !has_room(limits, who, r.owner_id, id, f)? { fail Failure.OwnerFull { most: limits.owner } }
+    if !is_free && !has_room(limits, r.owner_id, f)? { fail Failure.OwnerFull { most: limits.owner } }
     move i
 }
 
