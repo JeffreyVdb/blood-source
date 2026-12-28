@@ -27,7 +27,7 @@ priv enum Letterform {
     Never(str),
 }
 
-priv fn word_of(m: copenssl.Method) -> str { match m { .Get => "GET", .Post => "POST", .Put => "PUT", .Patch => "PATCH", .Delete => "DELETE" } }
+priv fn word_of(m: copenssl.Method) -> str { match m { .Get => "GET", .Head => "HEAD", .Post => "POST", .Put => "PUT", .Patch => "PATCH", .Delete => "DELETE" } }
 
 /// What `l` sends, if its kind is no service.
 priv fn plain_posting(l: Letter, place: Place, secret: str, authorization: str) -> Posting needs { copenssl.Sys } fails { bs.work.Failure } {

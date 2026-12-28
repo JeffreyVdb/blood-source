@@ -1,0 +1,976 @@
+/// Self-updating Blood Source binaries for standalone installs and runners.
+///
+/// Managed server installations (`/usr/bin/blood-source` with a systemd unit) are refused so that
+/// database backups are always taken first by `install.sh`.
+namespace bs.update
+
+pub const DEFAULT_GITHUB: str = "https://github.com/JeffreyVdb/blood-source"
+priv const METADATA_TIMEOUT_MS: u32 = 30_000
+priv const DOWNLOAD_TIMEOUT_MS: u32 = 300_000
+priv const COPY_CHUNK: u64 = 1_048_576
+
+@derive(Copy, Eq, Show)
+pub enum TroubleKind { Failed, Misused, NotAllowed, Unreachable }
+
+@derive(Eq, Show)
+pub struct Trouble {
+    pub what: str,
+    pub details: Vec<str> = [],
+    pub next: str = "",
+    pub kind: TroubleKind = .Failed,
+}
+
+@derive(Eq)
+pub enum Source {
+    GitHub { base_url: str },
+    Directory { path: str },
+    Server { url: str, token: str },
+}
+
+@derive(Eq, Show)
+pub enum Mode {
+    Runner { name: str },
+    ManagedServer,
+    Standalone { path: str },
+}
+
+pub fn Mode.word(m: Mode) -> str {
+    match m {
+        .Runner { .. } => "runner",
+        .ManagedServer => "managed-server",
+        .Standalone { .. } => "standalone",
+    }
+}
+
+@derive(std.Json, Eq, Show)
+pub struct CheckResult {
+    pub current_version: str,
+    pub current_commit: str,
+    pub available_version: str,
+    pub available_commit: str,
+    pub update_available: bool,
+    pub source: str,
+    pub target: str,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct UpdateResult {
+    pub mode: str,
+    pub previous_version: str,
+    pub previous_commit: str,
+    pub version: str,
+    pub commit: str,
+    pub updated: bool,
+    pub source: str,
+    pub target: str,
+}
+
+pub struct Options {
+    pub check_only: bool = false,
+    pub version: Option<str> = .None,
+    pub from_dir: Option<str> = .None,
+    pub from_server: Option<str> = .None,
+    pub token: Option<str> = .None,
+    pub ca_file: Option<str> = .None,
+    pub force_runner: bool = false,
+    pub force: bool = false,
+    pub as_name: str = bs.runner.setup.USUAL_NAME,
+    pub target_path: Option<str> = .None,
+    pub test_key_file: Option<str> = .None,
+    pub test_source: Option<str> = .None,
+    pub allow_http: bool = false,
+}
+
+/// JSON returned by `GET /api/blood-source/v1/status`.
+@derive(std.Json)
+priv struct ServerStatus {
+    version: str,
+    commit: str = "",
+}
+
+/// JSON returned by `GET /api/blood-source/v1/runner/binary`.
+@derive(std.Json)
+priv struct ServerBinaryInfo {
+    version: str,
+    commit: str = "",
+    targets: Vec<ServerBinaryTarget> = [],
+}
+
+@derive(std.Json)
+priv struct ServerBinaryTarget {
+    target: str,
+    sha256: str,
+    size: u64 = 0,
+}
+
+/// JSON returned by `blood-source version --json`.
+@derive(std.Json)
+priv struct BinaryVersion {
+    version: str,
+    commit: str = "",
+}
+
+/// JSON error shape returned by Blood Source APIs.
+@derive(std.Json)
+priv struct ApiError {
+    message: Option<str> = .None,
+}
+
+/// Pure mode decision, separated from the filesystem for unit testing.
+priv fn detect_mode(exe_path: str, force_runner: bool, as_name: str, has_systemd_unit: bool) -> Mode {
+    if force_runner || exe_path == "/var/lib/$as_name/program/blood-source" {
+        return .Runner { name: as_name.clone() }
+    }
+    if exe_path == "/usr/bin/blood-source" && has_systemd_unit {
+        return .ManagedServer
+    }
+    .Standalone { path: exe_path.clone() }
+}
+
+priv fn has_server_systemd_unit() -> bool needs { std.sys.Fs } {
+    for unit in [
+        "/usr/lib/systemd/system/blood-source.service",
+        "/lib/systemd/system/blood-source.service",
+        "/etc/systemd/system/blood-source.service",
+        "/run/systemd/system/blood-source.service",
+    ] {
+        if std.sys.Fs.exists(unit) ?? false { return true }
+    }
+    false
+}
+
+/// Resolves parent symlinks and `.`/`..` components so `/bin/blood-source` or `/usr/bin/./blood-source`
+/// cannot bypass the managed-server guard.
+priv fn canonical_target_path(path: str) -> str needs { bs.system.Programs } {
+    if bs.system.run_program(["/usr/bin/realpath", "-m", "--", path.clone()], 5_000, 4096) is .Some(said) {
+        if said.code == 0 {
+            let trimmed = said.out.trim().clone()
+            if !trimmed.is_empty() { return trimmed }
+        }
+    }
+    path.clone()
+}
+
+pub fn detect_mode_here(exe_path: str, force_runner: bool, as_name: str) -> Mode needs { std.sys.Fs, bs.system.Programs } {
+    let has_unit = has_server_systemd_unit()
+    let resolved = canonical_target_path(exe_path)
+    let base_mode = detect_mode(resolved, force_runner, as_name, has_unit)
+    if base_mode is .Standalone { .. } && has_unit {
+        if bs.system.file_identity("/usr/bin/blood-source") is .Some(server_id) {
+            if bs.system.file_identity(exe_path) is .Some(target_id) {
+                if server_id.dev == target_id.dev && server_id.ino == target_id.ino {
+                    return .ManagedServer
+                }
+            }
+        }
+    }
+    base_mode
+}
+
+/// What the resolved update plan will install, before downloading the binary archive.
+pub struct Plan {
+    pub mode: Mode,
+    pub source: Source,
+    pub source_label: str,
+    pub target: str,
+    pub current_version: str,
+    pub current_commit: str,
+    pub available_version: str,
+    pub available_commit: str,
+    pub update_available: bool,
+    pub ca_file: Option<str>,
+    pub explicit_version: bool,
+    archive: Option<ArchiveEntry>,
+    server_sha256: str,
+}
+
+pub fn Plan.to_check(p: Plan) -> CheckResult {
+    CheckResult {
+        current_version: p.current_version.clone(),
+        current_commit: p.current_commit.clone(),
+        available_version: p.available_version.clone(),
+        available_commit: p.available_commit.clone(),
+        update_available: p.update_available,
+        source: p.source_label.clone(),
+        target: p.target.clone(),
+    }
+}
+
+/// Resolves mode, source, and verified release metadata without modifying the installation.
+/// Returns any non-fatal warnings in the second element.
+pub fn plan(opts: Options) -> (Plan, Vec<str>) needs { std.sys.Fs, std.os.Libc, copenssl.Sys, bs.system.Programs } fails { Trouble } {
+    let warnings: Vec<str> = []
+    let target = bs.system.target()
+    let exe = match opts.target_path {
+        .Some(p) => p.clone(),
+        .None => std.sys.Fs.read_link("/proc/self/exe") ?? "",
+    }
+    if exe.is_empty() {
+        fail Trouble { what: "Could not find the path of this program.", next: "Pass --target-path or run the installed binary directly." }
+    }
+    let mode = detect_mode_here(exe, opts.force_runner, opts.as_name)
+    if !opts.check_only {
+        check_install_prerequisites(mode)?
+    }
+    let installed = installed_version(mode)?
+    let current_version = installed.version
+    let current_commit = installed.commit
+    let explicit_version = opts.version is .Some(_)
+
+    let (source, ca_file, pubkey) = resolve_source(opts, mode, mut warnings)?
+    match source {
+        .Server { url, token } => {
+            let p = plan_from_server(url, token, ca_file, mode, target, current_version, current_commit, opts.version, explicit_version, opts.allow_http)?
+            (p, warnings)
+        },
+        .Directory { path } => {
+            let key = pubkey ?? fail no_release_key()
+            let p = plan_from_directory(path, key, mode, target, current_version, current_commit, opts.version, explicit_version)?
+            (p, warnings)
+        },
+        .GitHub { base_url } => {
+            let key = pubkey ?? fail no_release_key()
+            let p = plan_from_github(base_url, key, ca_file, mode, target, current_version, current_commit, opts.version, explicit_version, opts.allow_http)?
+            (p, warnings)
+        },
+    }
+}
+
+/// Downloads, verifies, validates, and installs the binary described by `p`.
+pub fn execute(p: Plan, opts: Options) -> UpdateResult needs { std.sys.Fs, std.os.Libc, std.sys.Random, copenssl.Sys, bs.system.Programs } fails { Trouble } {
+    if p.mode is .ManagedServer {
+        fail managed_server_refusal()
+    }
+    let cmp = compare_versions(p.available_version, p.current_version)
+    if !p.explicit_version && cmp < 0 {
+        fail Trouble {
+            what: "Version ${p.current_version} is installed, and ${p.available_version} is older.",
+            next: "Downgrades are refused unless you pass --version ${p.available_version}. Nothing was changed.",
+            kind: .Misused,
+        }
+    }
+    if cmp == 0 && !p.update_available && !opts.force {
+        return UpdateResult {
+            mode: p.mode.word(),
+            previous_version: p.current_version.clone(),
+            previous_commit: p.current_commit.clone(),
+            version: p.available_version.clone(),
+            commit: p.available_commit.clone(),
+            updated: false,
+            source: p.source_label.clone(),
+            target: p.target.clone(),
+        }
+    }
+    // Check permissions/writability before downloading a large binary.
+    check_install_prerequisites(p.mode)?
+    match p.mode {
+        .Standalone { path } => check_parent_writable(path)?,
+        _ => (),
+    }
+
+    let work_dir = make_temp_dir()?
+    defer { let _ = try std.sys.Fs.remove_tree(work_dir) }
+
+    let (staged, verified_commit) = match p.source {
+        .Directory { path } => {
+            let entry = p.archive.clone() ?? fail Trouble { what: "Missing release archive metadata.", next: "Nothing was changed." }
+            let archive_path = std.path.join(work_dir, entry.archive)
+            let from_archive = std.path.join(path, entry.archive)
+            let (_, got_sha) = copy_file_sha256(from_archive, archive_path, MAX_ARCHIVE_BYTES)?
+            verify_sha256(got_sha, entry.sha256, entry.archive)?
+            extract_and_verify(archive_path, work_dir, entry, p.target)?
+        },
+        .GitHub { base_url } => {
+            let entry = p.archive.clone() ?? fail Trouble { what: "Missing release archive metadata.", next: "Nothing was changed." }
+            let archive_path = std.path.join(work_dir, entry.archive)
+            let url = parse_url("${trim_slash(base_url)}/releases/download/v${entry.version}/${entry.archive}") ?? fail Trouble {
+                what: "The release download address is invalid.", next: "Nothing was changed.", kind: .Misused,
+            }
+            let got = download_file_sha256(url, archive_path, user_agent_headers(), p.ca_file, MAX_ARCHIVE_BYTES, opts.allow_http, DOWNLOAD_TIMEOUT_MS)?
+            if got.status < 200 || got.status >= 300 {
+                fail Trouble { what: "Could not download ${entry.archive} (HTTP status ${got.status}).", next: "Nothing was changed.", kind: .Unreachable }
+            }
+            verify_sha256(got.sha256, entry.sha256, entry.archive)?
+            extract_and_verify(archive_path, work_dir, entry, p.target)?
+        },
+        .Server { url, token } => {
+            let staged = std.path.join(work_dir, "blood-source")
+            let dl_url = parse_url("${trim_slash(url)}/api/blood-source/v1/runner/binary/${p.target}") ?? fail Trouble {
+                what: "The server binary address is invalid.", next: "Nothing was changed.", kind: .Misused,
+            }
+            let headers = bearer_headers(token)
+            let got = download_file_sha256(dl_url, staged, headers, p.ca_file, MAX_ARCHIVE_BYTES, opts.allow_http, DOWNLOAD_TIMEOUT_MS)?
+            if got.status < 200 || got.status >= 300 {
+                fail server_status_trouble(url, got.status, "")
+            }
+            let header_sha = reply_header(got.headers, "x-blood-source-sha256") ?? fail Trouble {
+                what: "The server did not send the X-Blood-Source-Sha256 header.",
+                next: "Nothing was changed. Check that the server is up to date.",
+                kind: .Unreachable,
+            }
+            verify_sha256(got.sha256, p.server_sha256, "blood-source")?
+            if !copenssl.equal(std.bytes.of_str(got.sha256), std.bytes.of_str(std.text.ascii_lower_str(header_sha))) {
+                fail Trouble {
+                    what: "The downloaded binary does not match the X-Blood-Source-Sha256 header.",
+                    next: "Nothing was changed. Try again.",
+                }
+            }
+            if reply_header(got.headers, "x-blood-source-version") is .Some(hv) && normalize_version(hv) != p.available_version {
+                fail Trouble {
+                    what: "The server changed version during the download (expected ${p.available_version}, got $hv).",
+                    next: "Nothing was changed. Try again.",
+                }
+            }
+            let commit = verify_binary(staged, p.target, p.available_version)?
+            (staged, commit)
+        },
+    }
+
+    let installed = installed_version(p.mode)?
+    if installed.version != p.current_version || installed.commit != p.current_commit {
+        fail Trouble { what: "The installed program changed during the update.", next: "Check the installed version and run the update again." }
+    }
+    match p.mode {
+        .ManagedServer => fail managed_server_refusal(),
+        .Runner { name } => install_runner(staged, name)?,
+        .Standalone { path } => atomic_replace(staged, path)?,
+    }
+
+    UpdateResult {
+        mode: p.mode.word(),
+        previous_version: p.current_version.clone(),
+        previous_commit: p.current_commit.clone(),
+        version: p.available_version.clone(),
+        commit: if verified_commit != "" { verified_commit } else { p.available_commit.clone() },
+        updated: true,
+        source: p.source_label.clone(),
+        target: p.target.clone(),
+    }
+}
+
+/// A temporary file beside the old program is safe only while nobody else can change its name.
+/// Check each component, including the program itself before asking it for its version.
+priv fn trusted_program(path: str) -> bool needs { std.sys.Fs, std.os.Libc } {
+    let user = std.os.current_euid() ?? return false
+    if !path.starts_with("/") { return false }
+    let here = ""
+    for part in path.split("/") {
+        if part == "" { continue }
+        if part == "." || part == ".." { return false }
+        here.push("/$part")
+        let fd = std.sys.Fs.open(here, .ReadNonBlockNoFollow) ?? return false
+        defer std.sys.Fs.close_quiet(move fd)
+        let st = std.sys.Fs.stat_fd(fd) ?? return false
+        let owner = std.sys.stat_uid(fd.fstat() ?? return false)
+        if owner != user && owner != 0 { return false }
+        let mode = st.mode.to_u32()
+        if here == path { return st.kind == .File && mode & 18 == 0 }
+        if !(st.kind is .Dir) { return false }
+        // A sticky directory such as /tmp protects a private subdirectory, not our staging area.
+        if mode & 18 != 0 && (mode & 512 == 0 || (std.path.parent(path) ?? "") == here) { return false }
+    }
+    false
+}
+
+/// With --runner the command can be run from a different, older copy of the program.
+priv fn installed_version(mode: Mode) -> BinaryVersion needs { std.sys.Fs, std.os.Libc, bs.system.Programs } fails { Trouble } {
+    let current = BinaryVersion { version: bs.build_info.VERSION, commit: bs.build_info.COMMIT }
+    let path = match mode {
+        .ManagedServer => return current,
+        .Runner { name } => "/var/lib/$name/program/blood-source",
+        .Standalone { path } => path.clone(),
+    }
+    if !trusted_program(path) {
+        fail Trouble { what: "Cannot safely update $path.", next: "Check that the program and its directories belong to you or root and nobody else can write to them.", kind: .NotAllowed }
+    }
+    if bs.system.file_identity("/proc/self/exe") is .Some(running) && bs.system.file_identity(path) == .Some(running) { return current }
+    let said = bs.system.run_program([path.clone(), "version", "--json"], 30_000, 16_384)
+    if said is .Some(r) && r.code == 0 {
+        if (try std.json.decode<BinaryVersion>(r.out)) is .Ok(v) && is_valid_version(v.version) { return v }
+    }
+    fail Trouble { what: "Could not read the installed version at $path.", next: "Nothing was changed." }
+}
+
+priv fn check_install_prerequisites(mode: Mode) needs { std.sys.Fs } fails { Trouble } {
+    match mode {
+        .ManagedServer => fail managed_server_refusal(),
+        .Runner { .. } => {
+            if !bs.runner.setup.is_root() {
+                fail Trouble {
+                    what: "Only root can update a runner.",
+                    next: "Run: sudo blood-source update",
+                    kind: .NotAllowed,
+                }
+            }
+        },
+        .Standalone { path } => {
+            if (try std.sys.Fs.lstat(path)) is .Ok(st) {
+                if !(st.kind is .File) {
+                    fail Trouble {
+                        what: "$path is not a regular file.",
+                        next: "Nothing was changed. Pass --target-path to a regular binary file.",
+                        kind: .Misused,
+                    }
+                }
+            }
+        },
+    }
+}
+
+priv fn managed_server_refusal() -> Trouble {
+    Trouble {
+        what: "This is a managed Blood Source server installation (/usr/bin/blood-source).",
+        next: "Upgrade it with: sudo bash install.sh\nThat takes a verified backup of the database before replacing the program.",
+        kind: .NotAllowed,
+    }
+}
+
+priv fn no_release_key() -> Trouble {
+    Trouble {
+        what: "There is no release key in this build, so signed releases cannot be checked yet.",
+        next: "To update from a Blood Source server instead, pass --from-server URL. docs/INSTALL.md explains how to build or upgrade.",
+    }
+}
+
+priv fn resolve_source(opts: Options, mode: Mode, mut warnings: Vec<str>) -> (Source, Option<str>, Option<Ed25519Key>) needs { std.sys.Fs } fails { Trouble } {
+    if opts.from_dir is .Some(_) && opts.from_server is .Some(_) {
+        fail Trouble { what: "--from and --from-server cannot go together.", next: "Choose one of them.", kind: .Misused }
+    }
+    if opts.from_server is .Some(raw_url) {
+        let site = bs.cli.read_site(raw_url) ?? fail Trouble {
+            what: "${bs.system.quoted(raw_url)} is not a valid server address.",
+            next: "Write it like https://git.example.com.",
+            kind: .Misused,
+        }
+        let url = parse_url(site.text()) ?? fail Trouble {
+            what: "${bs.system.quoted(raw_url)} is not a valid server address.",
+            next: "Write it like https://git.example.com.",
+            kind: .Misused,
+        }
+        check_url_allowed(url, opts.allow_http)?
+        let (token, ca) = match mode {
+            .Runner { name } => runner_credentials(name, site.text(), opts.token, opts.ca_file)?,
+            _ => (opts.token.clone() ?? "", opts.ca_file.clone()),
+        }
+        if token.is_empty() {
+            fail Trouble {
+                what: "A code or runner secret is needed to download from ${site.text()}.",
+                next: "Pass --code or --code-file with a runner join code (blood-source admin runner code).",
+                kind: .Misused,
+            }
+        }
+        return (.Server { url: site.text(), token }, ca, .None)
+    }
+
+    if opts.from_dir is .Some(dir) {
+        let key = load_release_key(opts.test_key_file, mut warnings)?
+        return (.Directory { path: dir.clone() }, opts.ca_file.clone(), key)
+    }
+
+    let has_test_key = opts.test_key_file is .Some(_)
+    let has_builtin_key = bs.build_info.RELEASE_KEY != ""
+    if !has_test_key && !has_builtin_key {
+        if mode is .Runner { name } {
+            let names = bs.runner.setup.Names.new(name) ?? fail Trouble { what: "Invalid runner installation name.", next: "Use small letters, digits and -.", kind: .Misused }
+            if bs.runner.setup.read_mark(names) is .Some(mark) {
+                if mark.server != "" {
+                    let (token, ca) = runner_credentials(name, mark.server, opts.token, opts.ca_file)?
+                    if !token.is_empty() {
+                        let url = parse_url(mark.server) ?? fail Trouble {
+                            what: "The runner's saved server address ${bs.system.quoted(mark.server)} is not valid.",
+                            next: "Pass --from-server URL instead.",
+                        }
+                        check_url_allowed(url, opts.allow_http)?
+                        return (.Server { url: mark.server.clone(), token }, ca, .None)
+                    }
+                }
+            }
+        }
+        fail no_release_key()
+    }
+
+    let key = load_release_key(opts.test_key_file, mut warnings)?
+    let base = opts.test_source.clone() ?? DEFAULT_GITHUB
+    let base_url = parse_url(base) ?? fail Trouble {
+        what: "${bs.system.quoted(base)} is not a valid release address.",
+        next: "Write it like https://github.com/JeffreyVdb/blood-source.",
+        kind: .Misused,
+    }
+    check_url_allowed(base_url, opts.allow_http)?
+    (.GitHub { base_url: trim_slash(base) }, opts.ca_file.clone(), key)
+}
+
+/// Whether two server addresses name the same scheme, host, port, and path.
+priv fn same_server_url(a: str, b: str) -> bool {
+    let .Some(sa) = bs.cli.read_site(a) else { return false }
+    let .Some(sb) = bs.cli.read_site(b) else { return false }
+    sa == sb
+}
+
+/// Reads the runner's saved secret and CA certificate ONLY when `server_url` matches the server
+/// recorded in `/etc/<name>/setup.json`, so the runner secret is never sent to another host.
+priv fn runner_credentials(name: str, server_url: str, explicit_token: Option<str>, explicit_ca: Option<str>) -> (str, Option<str>) needs { std.sys.Fs } fails { Trouble } {
+    let names = bs.runner.setup.Names.new(name) ?? fail Trouble { what: "Invalid runner installation name.", next: "Use small letters, digits and -.", kind: .Misused }
+    let mark = bs.runner.setup.read_mark(names)
+    let matches_saved = match mark {
+        .Some(m) => m.server != "" && same_server_url(server_url, m.server),
+        .None => false,
+    }
+    let ca: Option<str> = match explicit_ca {
+        .Some(p) => .Some(p.clone()),
+        .None => if matches_saved {
+            match mark {
+                .Some(m) => if m.has_ca { .Some(names.ca()) } else { .None },
+                .None => .None,
+            }
+        } else {
+            .None
+        },
+    }
+    if explicit_token is .Some(t) { return (t.clone(), ca) }
+    if !matches_saved { return ("", ca) }
+    let raw = std.sys.Fs.read_regular_bounded_nofollow(names.secret(), 4096) catch {
+        std.sys.IoError { .. } => return ("", ca),
+    }
+    let text = (raw.to_str() ?? "").trim().clone()
+    (text, ca)
+}
+
+priv fn load_release_key(test_key_file: Option<str>, mut warnings: Vec<str>) -> Option<Ed25519Key> needs { std.sys.Fs } fails { Trouble } {
+    let line = match test_key_file {
+        .Some(path) => {
+            warnings.push("Trusting the public key in $path instead of the built-in release key (for tests only).")
+            let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, 8192) catch {
+                e => fail io_trouble("Could not read test public key $path", e)
+            }
+            let text = std.bytes.to_str(bytes.view_of()) catch {
+                _ => fail Trouble { what: "The test public key in $path is not UTF-8 text.", next: "Nothing was changed.", kind: .Misused }
+            }
+            text.split("\n")[0].trim().clone()
+        },
+        .None => {
+            if bs.build_info.RELEASE_KEY == "" { return .None }
+            bs.build_info.RELEASE_KEY
+        },
+    }
+    .Some(parse_ed25519_pubkey(line)?)
+}
+
+priv fn plan_from_server(
+    base_url: str, token: str, ca_file: Option<str>, mode: Mode, target: str,
+    current_version: str, current_commit: str, wanted_version: Option<str>, explicit_version: bool, allow_http: bool,
+) -> Plan needs { copenssl.Sys } fails { Trouble } {
+    let wanted: Option<str> = match wanted_version {
+        .Some(v) => {
+            let norm = normalize_version(v)
+            if !is_valid_version(norm) {
+                fail Trouble { what: "${bs.system.quoted(v)} is not a valid version.", next: "Use a version like 0.2.0.", kind: .Misused }
+            }
+            .Some(norm)
+        },
+        .None => .None,
+    }
+    let url = parse_url("${trim_slash(base_url)}/api/blood-source/v1/runner/binary") ?? fail Trouble {
+        what: "The server address is invalid.", next: "Nothing was changed.", kind: .Misused,
+    }
+    let reply = fetch_text(url, bearer_headers(token), ca_file, MAX_API_BYTES, allow_http, METADATA_TIMEOUT_MS)?
+    if reply.status < 200 || reply.status >= 300 {
+        fail server_status_trouble(base_url, reply.status, reply.body)
+    }
+    let info = std.json.decode<ServerBinaryInfo>(reply.body) catch {
+        _ => fail Trouble {
+            what: "The server answered something that this program does not understand.",
+            next: "Check that the address is a Blood Source server that serves runner binaries.",
+        }
+    }
+    if !is_valid_version(info.version) {
+        fail Trouble { what: "The server reported an invalid version.", next: "Nothing was changed." }
+    }
+    if wanted is .Some(w) && normalize_version(info.version) != w {
+        fail Trouble {
+            what: "$base_url offers version ${info.version}, not version $w.",
+            next: "Nothing was changed.",
+        }
+    }
+    let chosen: Option<ServerBinaryTarget> = .None
+    for t in info.targets {
+        if t.target == target { chosen = .Some(t.clone()) }
+    }
+    let found = match chosen {
+        .Some(f) => f,
+        .None => {
+            let names = [t.target.clone() for t in info.targets]
+            let offered = if names.is_empty() { "none" } else { std.text.join(names, ", ") }
+            fail Trouble {
+                what: "The server does not have a binary for $target. It offers: $offered.",
+                next: "Nothing was changed.",
+            }
+        },
+    }
+    if !is_hex64(found.sha256) {
+        fail Trouble { what: "The server returned an invalid SHA-256 checksum for $target.", next: "Nothing was changed." }
+    }
+    let version_cmp = compare_versions(info.version, current_version)
+    let commit_differs = version_cmp == 0 && info.commit != "" && current_commit != "" && info.commit != current_commit
+    Plan {
+        mode: mode.clone(),
+        source: .Server { url: base_url.clone(), token: token.clone() },
+        source_label: base_url.clone(),
+        target: target.clone(),
+        current_version: current_version.clone(),
+        current_commit: current_commit.clone(),
+        available_version: info.version.clone(),
+        available_commit: info.commit.clone(),
+        update_available: version_cmp > 0 || commit_differs,
+        ca_file: ca_file.clone(),
+        explicit_version,
+        archive: .None,
+        server_sha256: found.sha256.clone(),
+    }
+}
+
+priv fn plan_from_directory(
+    dir: str, pubkey: Ed25519Key, mode: Mode, target: str,
+    current_version: str, current_commit: str, wanted_version: Option<str>, explicit_version: bool,
+) -> Plan needs { std.sys.Fs, copenssl.Sys } fails { Trouble } {
+    let sums_path = std.path.join(dir, "SHA256SUMS")
+    let sig_path = std.path.join(dir, "SHA256SUMS.sig")
+    let sums_bytes = std.sys.Fs.read_regular_bounded_nofollow(sums_path, MAX_SUMS_BYTES) catch {
+        e => fail io_trouble("Could not read $sums_path", e)
+    }
+    let sig_bytes = std.sys.Fs.read_regular_bounded_nofollow(sig_path, MAX_SIG_BYTES) catch {
+        e => fail io_trouble("Could not read $sig_path", e)
+    }
+    let sig_text = std.bytes.to_str(sig_bytes.view_of()) catch {
+        _ => fail Trouble { what: "$sig_path is not valid UTF-8 text.", next: "Nothing was changed." }
+    }
+    verify_sshsig(pubkey, RELEASE_NAMESPACE, sums_bytes.view_of(), sig_text)?
+    let sums_text = std.bytes.to_str(sums_bytes.view_of()) catch {
+        _ => fail Trouble { what: "$sums_path is not valid UTF-8 text.", next: "Nothing was changed." }
+    }
+    let entry = parse_sha256sums(sums_text, target, wanted_version)?
+    Plan {
+        mode: mode.clone(),
+        source: .Directory { path: dir.clone() },
+        source_label: dir.clone(),
+        target: target.clone(),
+        current_version: current_version.clone(),
+        current_commit: current_commit.clone(),
+        available_version: entry.version.clone(),
+        available_commit: "",
+        update_available: compare_versions(entry.version, current_version) > 0,
+        ca_file: .None,
+        explicit_version,
+        archive: .Some(entry),
+        server_sha256: "",
+    }
+}
+
+priv fn plan_from_github(
+    base_url: str, pubkey: Ed25519Key, ca_file: Option<str>, mode: Mode, target: str,
+    current_version: str, current_commit: str, wanted_version: Option<str>, explicit_version: bool, allow_http: bool,
+) -> Plan needs { std.sys.Fs, copenssl.Sys } fails { Trouble } {
+    let version = match wanted_version {
+        .Some(v) => {
+            let norm = normalize_version(v)
+            if !is_valid_version(norm) {
+                fail Trouble { what: "${bs.system.quoted(v)} is not a valid version.", next: "Use a version like 0.2.0.", kind: .Misused }
+            }
+            norm
+        },
+        .None => match runner_server_version(mode, ca_file, allow_http)? {
+            .Some(v) => v,
+            .None => latest_github_version(base_url, ca_file, allow_http)?,
+        },
+    }
+    let sums_url = parse_url("${trim_slash(base_url)}/releases/download/v$version/SHA256SUMS") ?? fail Trouble {
+        what: "The SHA256SUMS address is invalid.", next: "Nothing was changed.", kind: .Misused,
+    }
+    let sig_url = parse_url("${trim_slash(base_url)}/releases/download/v$version/SHA256SUMS.sig") ?? fail Trouble {
+        what: "The SHA256SUMS.sig address is invalid.", next: "Nothing was changed.", kind: .Misused,
+    }
+    let sums_reply = fetch_bytes(sums_url, user_agent_headers(), ca_file, MAX_SUMS_BYTES, allow_http, METADATA_TIMEOUT_MS)?
+    if sums_reply.status == 404 {
+        fail Trouble { what: "Version $version has no SHA256SUMS file at $base_url.", next: "Nothing was changed.", kind: .Unreachable }
+    }
+    if sums_reply.status < 200 || sums_reply.status >= 300 {
+        fail Trouble { what: "Could not download SHA256SUMS for version $version (HTTP status ${sums_reply.status}).", next: "Nothing was changed.", kind: .Unreachable }
+    }
+    let sig_reply = fetch_bytes(sig_url, user_agent_headers(), ca_file, MAX_SIG_BYTES, allow_http, METADATA_TIMEOUT_MS)?
+    if sig_reply.status < 200 || sig_reply.status >= 300 {
+        fail Trouble { what: "Could not download SHA256SUMS.sig for version $version (HTTP status ${sig_reply.status}).", next: "Nothing was changed.", kind: .Unreachable }
+    }
+    let sig_text = std.bytes.to_str(sig_reply.body.view_of()) catch {
+        _ => fail Trouble { what: "SHA256SUMS.sig is not valid UTF-8 text.", next: "Nothing was changed." }
+    }
+    // Verify signature on the exact raw bytes BEFORE parsing SHA256SUMS or downloading any archive.
+    verify_sshsig(pubkey, RELEASE_NAMESPACE, sums_reply.body.view_of(), sig_text)?
+    let sums_text = std.bytes.to_str(sums_reply.body.view_of()) catch {
+        _ => fail Trouble { what: "SHA256SUMS is not valid UTF-8 text.", next: "Nothing was changed." }
+    }
+    let entry = parse_sha256sums(sums_text, target, .Some(version))?
+    Plan {
+        mode: mode.clone(),
+        source: .GitHub { base_url: base_url.clone() },
+        source_label: base_url.clone(),
+        target: target.clone(),
+        current_version: current_version.clone(),
+        current_commit: current_commit.clone(),
+        available_version: entry.version.clone(),
+        available_commit: "",
+        update_available: compare_versions(entry.version, current_version) > 0,
+        ca_file: ca_file.clone(),
+        explicit_version,
+        archive: .Some(entry),
+        server_sha256: "",
+    }
+}
+
+priv fn runner_server_version(mode: Mode, explicit_ca: Option<str>, allow_http: bool) -> Option<str> needs { std.sys.Fs, copenssl.Sys } fails { Trouble } {
+    let name = match mode { .Runner { name } => name.clone(), _ => return .None }
+    let names = bs.runner.setup.Names.new(name) ?? return .None
+    let mark = bs.runner.setup.read_mark(names) ?? return .None
+    if mark.server.is_empty() { return .None }
+    let ca: Option<str> = match explicit_ca {
+        .Some(p) => .Some(p.clone()),
+        .None => if mark.has_ca { .Some(names.ca()) } else { .None },
+    }
+    let url = parse_url("${trim_slash(mark.server)}/api/blood-source/v1/status") ?? fail Trouble {
+        what: "The runner's saved server address ${bs.system.quoted(mark.server)} is not valid.",
+        next: "Pass --version VERSION or --from-server URL.",
+    }
+    let reply = fetch_text(url, user_agent_headers(), ca, MAX_API_BYTES, allow_http, METADATA_TIMEOUT_MS)?
+    if reply.status < 200 || reply.status >= 300 {
+        fail Trouble {
+            what: "Could not ask ${mark.server} for its version (HTTP status ${reply.status}).",
+            next: "Pass --version VERSION to choose a release explicitly. Nothing was changed.",
+            kind: .Unreachable,
+        }
+    }
+    let status = std.json.decode<ServerStatus>(reply.body) catch {
+        _ => fail Trouble { what: "${mark.server} did not return a valid status answer.", next: "Pass --version VERSION explicitly." }
+    }
+    let norm = normalize_version(status.version)
+    if !is_valid_version(norm) {
+        fail Trouble { what: "${mark.server} reported an invalid version.", next: "Pass --version VERSION explicitly." }
+    }
+    .Some(norm)
+}
+
+priv fn latest_github_version(base_url: str, ca_file: Option<str>, allow_http: bool) -> str needs { copenssl.Sys } fails { Trouble } {
+    let url = parse_url("${trim_slash(base_url)}/releases/latest") ?? fail Trouble {
+        what: "The release address is invalid.", next: "Nothing was changed.", kind: .Misused,
+    }
+    let reply = fetch_head_location(url, user_agent_headers(), ca_file, allow_http, METADATA_TIMEOUT_MS)?
+    if reply.status == 404 {
+        fail Trouble { what: "There is no release of Blood Source yet.", next: "Nothing was changed.", kind: .Unreachable }
+    }
+    if reply.status < 200 || reply.status >= 300 {
+        fail Trouble {
+            what: "$base_url answered with HTTP status ${reply.status} when asked for the newest release.",
+            next: "Nothing was changed.",
+            kind: .Unreachable,
+        }
+    }
+    let version = extract_tag_version(reply.final_url.target) ?? fail Trouble {
+        what: "Could not determine the newest release version from ${reply.final_url.text()}.",
+        next: "Pass --version VERSION explicitly. Nothing was changed.",
+        kind: .Unreachable,
+    }
+    version
+}
+
+/// Extracts `0.2.0` from a path such as `/JeffreyVdb/blood-source/releases/tag/v0.2.0`.
+pub fn extract_tag_version(target: str) -> Option<str> {
+    let marker = "/releases/tag/v"
+    let at = try { target.find(marker)? } catch { std.NotFound { .. } => return .None }
+    // slice: right after ASCII marker "/releases/tag/v".
+    let rest = target[at + marker.len()..target.len()].clone()
+    let end = std.num.min(std.bytes.find_byte(rest, 0, rest.len(), '?'), std.bytes.find_byte(rest, 0, rest.len(), '/'))
+    let version = rest[0..end].clone()
+    if is_valid_version(version) { .Some(version) } else { .None }
+}
+
+priv fn extract_and_verify(archive_path: str, work_dir: str, entry: ArchiveEntry, target: str) -> (str, str) needs { std.sys.Fs, bs.system.Programs } fails { Trouble } {
+    let unpack_dir = std.path.join(work_dir, "unpacked")
+    std.sys.Fs.create_dir_mode(unpack_dir, 448) catch { e => fail io_trouble("Could not create unpack directory", e) }
+    let top_dir = if entry.archive.ends_with(".tar.gz") { entry.archive[0..entry.archive.len() - 7].clone() } else { entry.archive.clone() }
+    let member = "$top_dir/blood-source"
+    let said = bs.system.run_program([
+        "/usr/bin/tar", "--extract", "--gzip", "--no-same-owner", "--no-same-permissions",
+        "--file", archive_path.clone(), "--directory", unpack_dir.clone(), member.clone(),
+    ], 120_000, 65_536) ?? fail Trouble {
+        what: "Could not start tar to unpack the release.",
+        next: "Install tar and gzip, then try again. Nothing was changed.",
+    }
+    if said.code != 0 {
+        fail Trouble { what: "Could not unpack $member from ${entry.archive}: ${said.why()}.", next: "Nothing was changed." }
+    }
+    let top_path = std.path.join(unpack_dir, top_dir)
+    let top_st = std.sys.Fs.lstat(top_path) catch { e => fail io_trouble("Could not inspect unpacked directory $top_path", e) }
+    if !(top_st.kind is .Dir) {
+        fail Trouble { what: "The unpacked release directory is not a directory.", next: "Nothing was changed." }
+    }
+    let staged = std.path.join(unpack_dir, member)
+    let commit = verify_binary(staged, target, entry.version)?
+    (staged, commit)
+}
+
+priv fn verify_binary(staged: str, target: str, expected_version: str) -> str needs { std.sys.Fs, bs.system.Programs } fails { Trouble } {
+    let st = std.sys.Fs.lstat(staged) catch { e => fail io_trouble("Could not inspect unpacked binary $staged", e) }
+    if !(st.kind is .File) {
+        fail Trouble { what: "The extracted blood-source binary is not a regular file.", next: "Nothing was changed." }
+    }
+    if !check_elf_arch(staged, target) {
+        fail Trouble { what: "The downloaded binary is not an ELF executable for $target.", next: "Nothing was changed." }
+    }
+    make_executable(staged)?
+    let said = bs.system.run_program([staged.clone(), "version", "--json"], 30_000, 16_384) ?? fail Trouble {
+        what: "Could not run the downloaded binary to check its version.",
+        next: "Nothing was changed.",
+    }
+    if said.code != 0 {
+        fail Trouble { what: "The downloaded binary failed its version check: ${said.why()}.", next: "Nothing was changed." }
+    }
+    let info = std.json.decode<BinaryVersion>(said.out) catch {
+        _ => fail Trouble { what: "The downloaded binary did not print valid version JSON.", next: "Nothing was changed." }
+    }
+    if normalize_version(info.version) != normalize_version(expected_version) {
+        fail Trouble {
+            what: "The downloaded binary reports version ${info.version}, expected $expected_version.",
+            next: "Nothing was changed.",
+        }
+    }
+    info.commit
+}
+
+priv fn verify_sha256(actual: str, expected: str, what: str) needs { copenssl.Sys } fails { Trouble } {
+    let want = std.text.ascii_lower_str(expected)
+    if !copenssl.equal(std.bytes.of_str(actual), std.bytes.of_str(want)) {
+        fail Trouble {
+            what: "$what is damaged: its SHA-256 ($actual) does not match the expected checksum ($want).",
+            next: "Nothing was changed. Try again.",
+        }
+    }
+}
+
+priv fn install_runner(staged: str, name: str) needs { bs.system.Programs } fails { Trouble } {
+    let said = bs.system.run_program([staged.clone(), "runner", "setup", "--yes", "--as-name", name.clone()], 600_000, 1_048_576) ?? fail Trouble {
+        what: "Could not run the new binary to update runner $name.",
+        next: "Nothing was changed.",
+    }
+    if said.code != 0 {
+        fail Trouble {
+            what: "Updating runner $name failed: ${said.why()}.",
+            next: "Check the runner status with: systemctl status $name.service",
+        }
+    }
+}
+
+priv fn check_parent_writable(target_path: str) needs { std.sys.Fs, std.sys.Random } fails { Trouble } {
+    let dir = std.path.parent(target_path) ?? "."
+    let rand = random_hex(8)?
+    let probe = std.path.join(dir, ".blood-source.write-test.$rand")
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(probe), .CreateNew, 384) catch {
+        e => fail Trouble {
+            what: "Cannot write to $dir: ${e.kind.message()}.",
+            next: "Check permissions on $dir (or run with sudo). Nothing was changed.",
+            kind: .NotAllowed,
+        }
+    }
+    std.sys.Fs.close_quiet(move fd)
+    let _ = try std.sys.Fs.remove(probe)
+}
+
+/// Copies `staged` into a sibling temporary file with mode 0755, fsyncs it, atomically renames it
+/// over `target_path`, and fsyncs the parent directory.
+pub fn atomic_replace(staged: str, target_path: str) needs { std.sys.Fs, std.sys.Random, bs.system.Programs } fails { Trouble } {
+    let dir = std.path.parent(target_path) ?? "."
+    let rand = random_hex(8)?
+    let new_path = std.path.join(dir, ".blood-source.new.$rand")
+    let copy_res = try copy_and_sync_exec(staged, new_path)
+    if copy_res is .Err(t) {
+        let _ = try std.sys.Fs.remove(new_path)
+        fail t
+    }
+    std.sys.Fs.rename(new_path, target_path) catch { e => {
+        let _ = try std.sys.Fs.remove(new_path)
+        fail io_trouble("Could not replace $target_path", e)
+    } }
+    std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(dir)) catch { e =>
+        fail io_trouble("Could not sync directory $dir after replacing $target_path", e)
+    }
+}
+
+priv fn copy_and_sync_exec(from: str, to: str) needs { std.sys.Fs, bs.system.Programs } fails { Trouble } {
+    let in_fd = std.sys.Fs.open(from, .ReadNonBlockNoFollow) catch { e => fail io_trouble("Could not open $from", e) }
+    defer std.sys.Fs.close_quiet(move in_fd)
+    let out_fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(to), .CreateNew, 493) catch { e => fail io_trouble("Could not create $to", e) }
+    defer std.sys.Fs.close_quiet(move out_fd)
+    let buf = std.bytes.Bytes.with_capacity(COPY_CHUNK)
+    let offset: u64 = 0
+    while true {
+        buf.clear()
+        let n = std.sys.Fs.read_at(in_fd, offset, COPY_CHUNK, mut buf) catch { e => fail io_trouble("Could not read $from", e) }
+        if n == 0 { break }
+        std.sys.Fs.write_all(out_fd, buf.view_of()) catch { e => fail io_trouble("Could not write $to", e) }
+        offset += n
+    }
+    make_executable(to)?
+    std.sys.Fs.sync(out_fd, .Stable) catch { e => fail io_trouble("Could not sync $to", e) }
+}
+
+priv fn make_executable(path: str) needs { bs.system.Programs } fails { Trouble } {
+    let said = bs.system.run_program(["/usr/bin/chmod", "0755", "--", path.clone()], 10_000, 4096) ?? fail Trouble {
+        what: "Could not run chmod on $path.", next: "Nothing was changed.",
+    }
+    if said.code != 0 {
+        fail Trouble { what: "Could not mark $path executable: ${said.why()}.", next: "Nothing was changed." }
+    }
+}
+
+priv fn make_temp_dir() -> str needs { std.sys.Fs, std.os.Libc, std.sys.Random } fails { Trouble } {
+    let base = if (std.os.current_euid() ?? 0) == 0 { "/var/lib" } else { "/tmp" }
+    let dir = std.path.join(base, "blood-source-update-${random_hex(12)?}")
+    std.sys.Fs.create_dir_mode(dir, 448) catch { e => fail io_trouble("Could not create temporary directory $dir", e) }
+    dir
+}
+
+priv fn random_hex(count: u64) -> str needs { std.sys.Random } fails { Trouble } {
+    let raw = std.sys.Random.bytes(count) catch {
+        e => fail Trouble { what: "Could not read random bytes (errno ${e.code}).", next: "Nothing was changed." }
+    }
+    std.enc.hex_str(raw)
+}
+
+priv fn user_agent_headers() -> Vec<(str, str)> {
+    [("User-Agent", "blood-source/${bs.build_info.VERSION}")]
+}
+
+priv fn bearer_headers(token: str) -> Vec<(str, str)> {
+    [
+        ("Accept", "application/json"),
+        ("User-Agent", "blood-source/${bs.build_info.VERSION}"),
+        ("Authorization", "Bearer $token"),
+    ]
+}
+
+priv fn server_status_trouble(base_url: str, status: u64, body: str) -> Trouble {
+    let parsed = (try std.json.decode<ApiError>(body)).ok() ?? ApiError {}
+    let what = match parsed.message {
+        .Some(m) => bs.system.shortened(bs.system.without_hazards(m), 500),
+        .None => "$base_url answered with HTTP status $status.",
+    }
+    let (kind, next): (TroubleKind, str) = match status {
+        401 | 403 => (.NotAllowed, "Check the runner secret or join code and try again."),
+        404 => (.Unreachable, "Check the address and that the server supports runner binary downloads."),
+        _ => (.Unreachable, "Check the server and try again."),
+    }
+    Trouble { what, next, kind }
+}
+
+priv fn trim_slash(text: str) -> str {
+    let out = text.clone()
+    while out.ends_with("/") { out = out[0..out.len() - 1].clone() }
+    out
+}

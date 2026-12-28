@@ -41,6 +41,7 @@ priv fn serve(globals: Globals, a: ServeArguments) -> Exit needs { Machine } fai
 /// OpenSSL, the port, the threads and Git come before the store, so that a server that cannot run does
 /// not update the database. Clients that connect in between wait in the system's queue until the store is ready.
 priv fn run_server(config: bs.config.Config) -> Exit needs { Machine } fails { Problem } {
+    let self_binary = measure_self_binary()
     // Before there are secrets in the memory of this process. A worker that the server starts is the same user.
     bs.worker.hide()
     std.Log.log(.Info, "serve", "starting", [
@@ -143,7 +144,7 @@ priv fn run_server(config: bs.config.Config) -> Exit needs { Machine } fails { P
         bs.runs.Waiting.Live(limits.waiting - limits.waiting / 4), bs.logs.Memory.Live, bs.artifacts.Turns.Live, bs.web.Watching.Live(limits.waiting / 4),
         bs.secrets.Vault.In(layout), bs.large.Traffic.Live(upload_limits(config)), bs.hooks.Wire.Real(config.allowed_hosts), bs.worker.Crew.Live,
     } {
-        try serve_all(move listener, move doors, store.handle(), address, stopper, limits, config, worker_settings)
+        try serve_all(move listener, move doors, store.handle(), address, stopper, limits, config, worker_settings, self_binary)
     }
     stopper.release()
     leash.release()
@@ -305,6 +306,32 @@ priv fn no_openssl(e: copenssl.Failure) -> Problem {
     }
 }
 
+/// Linux keeps the running executable open even when its old name now refers to another file.
+/// Read that same executable here and on every download. A failure only disables downloads.
+priv fn measure_self_binary() -> Option<bs.web.SelfBinary> needs { Machine } {
+    let measured = try {
+        let fd = std.sys.Fs.open("/proc/self/exe", .Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        let size = std.sys.Fs.stat_fd(fd)?.len
+        let hash = copenssl.Sha256.open()?
+        defer hash.close()
+        let piece = std.bytes.Bytes.new()
+        loop {
+            piece.clear()
+            if std.sys.Fs.read_some_max(fd, mut piece, 65_536)? == 0 { break }
+            hash.update(piece.view_of())?
+        }
+        let digest = hash.finish()?
+        bs.web.SelfBinary { target: bs.system.target(), sha256: std.enc.hex_str(digest.view_of()), size }
+    } catch {
+        _ => {
+            std.Log.log(.Warn, "serve", "could not measure the server program for runner downloads", [])
+            return .None
+        },
+    }
+    .Some(measured)
+}
+
 /// First repairs what a crash cut short, and then runs the web server and the local sockets until both
 /// have stopped.
 priv fn serve_all(
@@ -316,6 +343,7 @@ priv fn serve_all(
     limits: httpd.Config,
     config: bs.config.Config,
     worker_settings: bs.worker.Settings,
+    self_binary: Option<bs.web.SelfBinary>,
 ) needs { Machine, bs.worker.Crew, bs.secrets.Secrets, bs.oidc.Provider, bs.web.Shared, bs.vcs.Engine, bs.maintenance.Orders, bs.store.Bell, bs.secrets.Vault, bs.hooks.Wire } fails { Problem } {
     // The clock can move back between repairing the schedules and the first turn of their thread.
     let started = (std.sys.Clock.now(), bs.db.now())
@@ -347,6 +375,7 @@ priv fn serve_all(
         data: config.data.clone(), ssh: bs.web.SshAddress { user: config.ssh.user.clone(), host: config.ssh.host.clone(), port: config.ssh.port },
         rules: rules_of(config),
         lfs: lfs_limits(config), attachments: attachment_limits(config), releases: release_limits(config),
+        self_binary: self_binary.clone(),
     }
     let setup_ssh = bs.ssh.Setup { user: config.ssh.user.clone(), host: ssh_host(config), port: config.ssh.port, data: config.data.clone(), url: config.public_url.clone() }
     let stop = std.tasks.CancelSource.new()
