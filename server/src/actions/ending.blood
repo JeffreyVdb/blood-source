@@ -29,12 +29,14 @@ priv fn close_log(job: i64, lines: i64) -> i64 needs { bs.logs.Logs } fails { bs
 /// Closes the log of a job that was lost, with the lines that it has. A log that cannot be read must not keep the job running for ever.
 priv fn close_what_is_there(job: i64) -> Option<i64> needs { bs.logs.Logs } { (try bs.logs.Logs.complete(job, .None)).ok() }
 
+priv const TOO_MUCH_GIVEN: str = "The outputs of this run are more than 4 MiB together."
+
 /// Ends a job, if it is not over already, and answers whether it did. `outputs` is empty for none.
 priv fn end_job(r: Run, j: Row, result: Outcome, reason: str, outputs: str) -> bool needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
     if outputs != "" {
         let there = bs.work.number(sql"SELECT COALESCE(sum(octet_length(outputs)), 0) FROM jobs WHERE run_id = ${r.id} AND attempt = ${j.attempt} AND id <> ${j.id}")?
         if there.to_u64() + outputs.len() > MOST_PASSED {
-            return if result is .Success { end_job(r, j, .Failure, "The outputs of this run are more than 4 MiB together.", "")? } else { end_job(r, j, result, reason, "")? }
+            return if result is .Success { end_job(r, j, .Failure, TOO_MUCH_GIVEN, "")? } else { end_job(r, j, result, reason, "")? }
         }
     }
     let is_forgiven = result is .Failure && j.may_fail

@@ -468,7 +468,7 @@ priv fn fill(mut rng: std.rand.Rng) needs { sql.Db } fails { sql.Error } {
     }
 }
 
-/// Jobs that run, for these repositories: 1 to 6 have one with the same number, and 7 to 12 are the same for those numbers, but cancelled.
+/// Jobs that run, for these repositories: 1 to 6 have one with the same number, and 7 to 12 are the same for those numbers, but cancelled. Archiving cancels too.
 priv fn fill_jobs() needs { sql.Db } fails { sql.Error } {
     let _ = sql"UPDATE repositories SET has_actions = 1 WHERE id <= 6".exec()?
     let _ = sql"INSERT INTO runners (id, uuid, name, secret_hash, state, labels, created_at) VALUES (1, 'u', 'm', zeroblob(32), 'approved', '[]', 1)".exec()?
@@ -478,7 +478,7 @@ priv fn fill_jobs() needs { sql.Db } fails { sql.Error } {
         let _ = sql"INSERT INTO runs (id, repository_id, number, path, name, title, content, workflow_commit, event, payload, commit_id, ref, is_outside, approved_at, state, created_at)
             VALUES ($id, $repository, $id, 'a.yml', 'a', 'a', '', '', 'schedule', '{}', '', '', 0, 1, 'running', 1)".exec()?
         let _ = sql"INSERT INTO jobs (id, run_id, repository_id, owner_id, attempt, place, key, name, state, runner_id, claim, timeout_ms, cancel_at)
-            SELECT $id, $id, id, owner_id, 1, 0, 'a', 'a', 'running', 1, ${"c$id"}, 1, $cancelled FROM repositories WHERE id = $repository".exec()?
+            SELECT $id, $id, id, owner_id, 1, 0, 'a', 'a', 'running', 1, ${"c$id"}, 1, COALESCE($cancelled, archived_at) FROM repositories WHERE id = $repository".exec()?
     }
 }
 

@@ -315,7 +315,9 @@ pub fn finish(job: i64, result: Outcome, outputs: str, steps: [Step], lines: i64
         let e = bs.work.first<Ending>(sql"SELECT state, result, cancel_at, log_lines, reason FROM jobs WHERE id = $job AND calls IS NULL")? ?? fail bs.work.Failure.NotFound
         // A job that was stopped says that it failed, because its steps did.
         let end = if e.cancel_at is .Some(_) && result is .Failure { Outcome.Cancelled } else { result }
-        if e.state == "done" && e.result == .Some(end.word()) && e.log_lines == .Some(lines) { return }
+        // The server can have made a failure of a success, and the machine did not hear the answer.
+        let is_same = e.result == .Some(end.word()) || (end is .Success && e.reason == TOO_MUCH_GIVEN)
+        if e.state == "done" && is_same && e.log_lines == .Some(lines) { return }
         let j = running(job)?
         let r = load_run(j.run_id)? ?? fail bs.work.Failure.NotFound
         keep_steps(job, steps)?

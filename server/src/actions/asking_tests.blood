@@ -96,6 +96,8 @@ test "runs that start several others come to an end" {
             drive()?
             let s = claimed(r, "2")? ?? fail bs.work.Failure.NotFound
             assert s.number == first && started_by(s.job, c)? == ""
+            // What still runs from the time before is counted with that time.
+            assert started_by(q.job, c)? == "too-many-runs-from-jobs"
         }
     }
 }

@@ -953,23 +953,20 @@ class Life(Case):
         for n in range(20):
             machines.append(Machine(self, f"m{n}", labels=("other",)))
             machines[-1].join(code(homes[n % len(homes)]))
-        with concurrent.futures.ThreadPoolExecutor(20) as pool:
-            def waits(machine):
-                began = time.monotonic()
-                machine.claim(want=204, wait=6)
-                return time.monotonic() - began > 4
-            all_ = [pool.submit(waits, m) for m in machines]
-            time.sleep(2)
-            began = time.monotonic()
-            self.machine.claim(want=204, wait=2)
-            took = time.monotonic() - began
-            waited = sum(f.result(60) for f in all_)
-        # Of at most 32 places. A machine with fewer threads has fewer.
-        self.assertLessEqual(waited, 8)
-        self.assertGreaterEqual(waited, 1)
-        # Somebody else has a place at once: neither turned away nor in line behind them.
-        self.assertGreater(took, 1.5)
-        self.assertLess(took, 5)
+        run, job = self.add_run(self.repository, labels=["later"])
+        self.ask("bob", "POST", f"{ONE}/actions/runs/{run}/cancel")
+        late = self.runner("late", labels=("later",))
+        with concurrent.futures.ThreadPoolExecutor(21) as pool:
+            all_ = [pool.submit(m.claim, want=204, wait=15) for m in machines]
+            # Those without a place hear it at once. Of at most 32 places one owner has 8, and fewer on a machine with fewer threads.
+            self.until(lambda: sum(not f.done() for f in all_) <= 8, "too many of one owner wait", 14)
+            self.assertTrue(any(not f.done() for f in all_), "nobody waits")
+            # Somebody else has a place: it hears of a job that comes only now, instead of a no.
+            other = pool.submit(late.claim, wait=40)
+            run, job = self.add_run(self.repository, labels=["later"])
+            self.assertEqual(other.result(60)["id"], job)
+            for f in all_:
+                f.result(60)
 
     def test_no_job_is_done_twice_whenever_the_server_dies(self):
         """Machines work as the real one does: they write down what they are about to do, and ask again until they have an answer."""

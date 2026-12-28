@@ -1,7 +1,11 @@
-/// Who ran a run again. docs/ACTIONS.md says why that matters: that person stands behind it from then on.
+/// Who ran a run again: docs/ACTIONS.md says that this person stands behind it from then on. And to which run the ones that jobs start go back.
 namespace bs.store
 
 priv const M0014: str = r#"
 -- Whoever asked for the last attempt, if it is not the first one.
 ALTER TABLE runs ADD COLUMN rerun_by INTEGER REFERENCES accounts (id);
+-- For a run that another one caused: the one at the beginning, which none caused, and its attempt at that time.
+ALTER TABLE runs ADD COLUMN first_run INTEGER;
+ALTER TABLE runs ADD COLUMN first_attempt INTEGER;
+CREATE INDEX runs_by_first ON runs (first_run, first_attempt) WHERE first_run IS NOT NULL;
 "#

@@ -66,6 +66,9 @@ priv fn flow_of(p: Picture, number: i64) -> Option<workflow.Workflow> {
 /// Everything that can happen now. Empty if the run has to wait for a runner or for its turn.
 priv fn plan(p: Picture) -> Vec<Move> needs { Language } {
     let out: Vec<Move> = []
+    // What the jobs of this attempt have been given, with what is made just now: all of it is in memory at once.
+    let passed: u64 = 0
+    for j in p.jobs { passed += j.inputs.len() + j.matrix.len() }
     let families: Vec<Family> = [family_of(.None)]
     for j in p.jobs { if j.calls is .Some(_) && j.state == "running" { families.push(family_of(.Some(j.clone()))) } }
     for f in families {
@@ -82,7 +85,7 @@ priv fn plan(p: Picture) -> Vec<Move> needs { Language } {
                 if j.is_met && has_room(p.jobs, j, out) { out.push(.Turn { job: j.clone() }) }
                 continue
             }
-            if step_of(p, f, w, rows, j) is .Some(m) { out.push(m) }
+            if step_of(p, f, w, rows, j, mut passed) is .Some(m) { out.push(m) }
         }
     }
     out
@@ -160,7 +163,7 @@ priv fn decide(condition: str, before: [Need], has_failed: bool, seen: Seen, con
 priv fn in_line(m: workflow.Mistake) -> str { bs.system.plain_line(if m.line > 0 { "line ${m.line}: ${m.what}" } else { m.what }) }
 
 /// What becomes of a job of which nothing is evaluated. `None` while something that it needs is not done.
-priv fn step_of(p: Picture, f: Family, w: workflow.Workflow, rows: [Row], row: Row) -> Option<Move> needs { Language } {
+priv fn step_of(p: Picture, f: Family, w: workflow.Workflow, rows: [Row], row: Row, mut passed: u64) -> Option<Move> needs { Language } {
     let before: Vec<Need> = []
     let id = row.key.clone()
     // slice: the key was made of this prefix and the id
@@ -176,7 +179,7 @@ priv fn step_of(p: Picture, f: Family, w: workflow.Workflow, rows: [Row], row: R
         match decide(job.condition, before, failed_before(w, rows, f.prefix, job), seen, contexts)? {
             .Skip { reason } => Move.End { job: row.id, result: .Skipped, reason },
             .Go => {
-                let entries = entries_of(p, f, w, job, seen, contexts)?
+                let entries = entries_of(p, f, w, job, seen, contexts, mut passed)?
                 // `exclude` can take everything away.
                 if entries.is_empty() { Move.End { job: row.id, result: .Skipped, reason: "" } } else { Move.Expand { job: row.clone(), entries } }
             },
@@ -189,7 +192,8 @@ priv fn step_of(p: Picture, f: Family, w: workflow.Workflow, rows: [Row], row: R
 
 priv fn wrong(line: u64, what: str) -> workflow.Mistake { workflow.Mistake { line, what: what.clone() } }
 
-priv fn entries_of(p: Picture, f: Family, w: workflow.Workflow, job: workflow.Job, seen: Seen, contexts: Vec<(str, workflow.Value)>) -> Vec<Entry> needs { Language } fails { workflow.Mistake } {
+priv fn entries_of(p: Picture, f: Family, w: workflow.Workflow, job: workflow.Job, seen: Seen, contexts: Vec<(str, workflow.Value)>, mut passed: u64) -> Vec<Entry>
+    needs { Language } fails { workflow.Mistake } {
     let base = scope_of(seen, contexts, .Success)
     let combos = Language.combinations(Language.fill_value(job.strategy.matrix, base)?)?
     if combos.len() > MOST_ENTRIES { fail wrong(job.line, "the matrix has more than $MOST_ENTRIES entries") }
@@ -205,7 +209,6 @@ priv fn entries_of(p: Picture, f: Family, w: workflow.Workflow, job: workflow.Jo
         if calls is .Some(c) && c.mistake != "" { fail wrong(job.line, "${job.uses}: ${c.mistake}") }
     }
     let out: Vec<Entry> = []
-    let passed: u64 = 0
     for i in 0..combos.len() {
         let c = combos[i].clone()
         let strategy: workflow.Value = .Map([

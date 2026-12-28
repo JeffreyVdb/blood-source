@@ -28,7 +28,11 @@ priv fn is_free(event: str, is_outside: bool, p: People, is_known: |i64| -> bool
     !is_outside || ((p.author is .Some(a) && is_known(a)) && (p.pusher is .Some(b) && is_known(b)))
 }
 
-priv fn is_known_in(repository: i64, account: i64) -> bool needs { sql.Db } fails { bs.work.Failure } {
+/// Whether an account may write there, or is trusted.
+priv fn is_known_in(repository: i64, account: i64) -> bool needs { sql.Db } fails { bs.work.Failure } { may_write_in(repository, account, true)? }
+
+/// Whether an account may write there. If `or_trust`, one that is trusted and can still read is enough.
+priv fn may_write_in(repository: i64, account: i64, or_trust: bool) -> bool needs { sql.Db } fails { bs.work.Failure } {
     if account == bs.access.ACTIONS { return false }
     let found = bs.accounts.subject_of(account) catch {
         bs.accounts.Problem.Database(e) => fail bs.work.Failure.Database(e),
@@ -39,6 +43,7 @@ priv fn is_known_in(repository: i64, account: i64) -> bool needs { sql.Db } fail
     let place = bs.repositories.look_up(who, repository) catch { e => fail bs.work.Failure.Database(e) }
     let .Some(k) = place else { return false }
     if bs.access.decide(who, .WriteRepository, .Repository(k.facts)) is .Allow { return true }
+    if !or_trust { return false }
     // Trust is for people who can still see the repository.
     if !(bs.access.decide(who, .ReadRepository, .Repository(k.facts)) is .Allow) { return false }
     bs.work.number(sql"SELECT count(*) FROM action_trust WHERE repository_id = $repository AND account_id = $account")? > 0
@@ -113,21 +118,22 @@ priv fn has_actions(repository: i64) -> bool needs { sql.Db } fails { bs.work.Fa
 priv struct Backing { repository_id: i64, event: str, actor_id: Option<i64>, approved_by: Option<i64>, rerun_by: Option<i64>, caused_by: Option<i64> }
 
 /// Whether somebody who may do so still stands behind a run, as things are now: whoever ran it again, or else whoever approved it, or else
-/// whoever caused it. A run that another one started stands and falls with that one. Nobody has to stand behind what the clock started.
+/// whoever caused it. What only somebody with write access can do needs that still, and trust is not enough for it.
+/// A run that another one started stands and falls with that one. Nobody has to stand behind what the clock started.
 priv fn is_backed(run: i64) -> bool needs { sql.Db } fails { bs.work.Failure } {
     let at = run
     // As long as a chain can be, and one more for what began it.
     for _ in 0..MOST_DEPTH + MOST_FOLLOWING + 1 {
         let found = bs.work.first<Backing>(sql"SELECT repository_id, event, actor_id, approved_by, rerun_by, caused_by FROM runs WHERE id = $at")?
         let .Some(r) = found else { return false }
-        if r.rerun_by is .Some(person) { return is_known_in(r.repository_id, person)? }
-        if r.approved_by is .Some(person) { return is_known_in(r.repository_id, person)? && may_still_look(r.repository_id, r.actor_id)? }
+        if r.rerun_by is .Some(person) { return may_write_in(r.repository_id, person, false)? }
+        if r.approved_by is .Some(person) { return may_write_in(r.repository_id, person, false)? && may_still_look(r.repository_id, r.actor_id)? }
         if r.event == "workflow_run" || r.actor_id == .Some(bs.access.ACTIONS) {
             // Without the run that caused it nobody can tell any more.
             at = r.caused_by ?? return false
             continue
         }
-        return if r.actor_id is .Some(person) { is_known_in(r.repository_id, person)? } else { true }
+        return if r.actor_id is .Some(person) { may_write_in(r.repository_id, person, !needs_no_asking(r.event))? } else { true }
     }
     false
 }

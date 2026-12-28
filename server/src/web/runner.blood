@@ -159,7 +159,7 @@ priv fn claim(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Erro
 
 /// Answers whether there is a job now. It looks up every second, because neither a client that leaves nor a server that stops rings the bell.
 priv fn wait_for_job(mut call: httpd.Call, r: bs.runners.Runner, seconds: i64) -> bool needs { bs.web.Services } fails { bs.web.Refusal } {
-    let end = bs.db.now() + std.num.min<i64>(seconds, MOST_WAIT) * 1000
+    let end = bs.db.now() + std.num.clamp<i64>(seconds, 0, MOST_WAIT) * 1000
     loop {
         let left = std.num.min<i64>(end - bs.db.now(), 1000)
         if left <= 0 || call.is_stopping() || call.is_client_gone() { return false }
