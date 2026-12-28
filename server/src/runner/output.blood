@@ -1,0 +1,67 @@
+/// What a process prints becomes lines: whole, valid text, not too long, without what a progress bar overwrote.
+namespace bs.runner
+
+/// The longest line that is kept, in bytes.
+pub const MOST_LINE: u64 = 65_536
+
+/// Puts lines together from pieces that end anywhere.
+pub struct Lines {
+    priv held: std.bytes.Bytes,
+    /// The last byte was a carriage return. What follows overwrites the line, unless it is a line end.
+    priv returned: bool = false,
+    /// Something of this line was dropped.
+    priv is_cut: bool = false,
+}
+
+pub fn Lines.new() -> Lines { Lines { held: std.bytes.Bytes.new() } }
+
+/// Takes `piece` and answers the lines that are complete now, still as bytes. Of a line that is too long the
+/// beginning stays, with `spare` bytes more than are shown: a secret that lies across the end has to be
+/// recognised.
+pub fn Lines.take(mut l: Lines, piece: [u8], spare: u64) -> Vec<std.bytes.Bytes> {
+    let out: Vec<std.bytes.Bytes> = []
+    let most = std.u64.saturating_add(MOST_LINE, spare)
+    let at: u64 = 0
+    while at < piece.len() {
+        let b = piece[at]
+        if b == '\n' {
+            out.push(l.finish_line())
+            at += 1
+            continue
+        }
+        if b == '\r' {
+            l.returned = true
+            at += 1
+            continue
+        }
+        if l.returned {
+            l.returned = false
+            l.held.clear()
+        }
+        let end = at
+        while end < piece.len() && piece[end] != '\n' && piece[end] != '\r' { end += 1 }
+        let room = std.u64.saturating_sub(most, l.held.len())
+        l.held.push_bytes(piece[at..at + std.num.min(end - at, room)])
+        at = end
+    }
+    out
+}
+
+/// What is left at the end, if the last line had no end.
+pub fn Lines.rest(mut l: Lines) -> Option<std.bytes.Bytes> {
+    if l.held.is_empty() { return .None }
+    .Some(l.finish_line())
+}
+
+priv fn Lines.finish_line(mut l: Lines) -> std.bytes.Bytes {
+    l.returned = false
+    std.mem.replace(mut l.held, std.bytes.Bytes.new())
+}
+
+/// The text of a line as it is kept: secrets hidden, valid, and at most [[MOST_LINE]] bytes, cut at a character.
+pub fn shown(line: [u8], masks: Masks) -> str {
+    let text = std.text.from_utf8_lossy(masks.hide(line)).replace("\u{0}", "\u{fffd}")
+    if text.len() <= MOST_LINE { return text }
+    // slice: at the beginning of a character.
+    text[0..text.floor_char_boundary(MOST_LINE)].clone()
+}

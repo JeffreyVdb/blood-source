@@ -1,0 +1,122 @@
+/// Patterns for `hashFiles`: `**/package-lock.json`, `src/*.c`, `!build/**`. The last one that fits decides.
+namespace bs.runner
+
+/// A pattern in its parts between slashes.
+pub struct Pattern { priv parts: Vec<str>, pub is_not: bool }
+
+pub fn read_pattern(text: str) -> Option<Pattern> {
+    let rest = text.trim().clone()
+    let is_not = rest.starts_with("!")
+    if is_not { rest = rest[1..rest.len()].trim().clone() }
+    if rest.starts_with("$IN_WORK/") { rest = after_workspace(rest) }
+    let parts: Vec<str> = []
+    for part in rest.split("/") {
+        if part == "" || part == "." { continue }
+        // Nothing outside the workspace is looked at.
+        if part == ".." { return .None }
+        if part == "**" && parts.len() > 0 && parts[parts.len() - 1] == "**" { continue }
+        parts.push(part.clone())
+    }
+    if parts.is_empty() || parts.len() > 64 { return .None }
+    .Some(Pattern { parts, is_not })
+}
+
+/// `/workspace/owner/name/a/b` is `a/b`.
+priv fn after_workspace(path: str) -> str {
+    let parts = path.split("/")
+    std.text.join([parts[i].clone() for i in std.num.min<u64>(4, parts.len())..parts.len()], "/")
+}
+
+/// Whether the pattern fits a path below the workspace, such as `a/b.c`.
+pub fn Pattern.fits(p: Pattern, path: str) -> bool {
+    let names = path.split("/")
+    // Which parts of the pattern can come next. Working on all at once keeps it short for every pattern.
+    let now: Vec<bool> = Vec.filled<bool>(p.parts.len() + 1, false)
+    now[0] = true
+    skip_stars(p.parts, mut now)
+    for name in names {
+        let next: Vec<bool> = Vec.filled<bool>(p.parts.len() + 1, false)
+        for i in 0..p.parts.len() {
+            if !now[i] { continue }
+            if p.parts[i] == "**" { next[i] = true } else if fits_name(p.parts[i], name) { next[i + 1] = true }
+        }
+        // A pattern for a directory is one for everything in it.
+        if now[p.parts.len()] { next[p.parts.len()] = true }
+        skip_stars(p.parts, mut next)
+        now = move next
+    }
+    now[p.parts.len()]
+}
+
+/// `**` can also stand for nothing.
+priv fn skip_stars(parts: Vec<str>, mut at: Vec<bool>) { for i in 0..parts.len() { if at[i] && parts[i] == "**" { at[i + 1] = true } } }
+
+priv fn characters(text: str) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for c: u32 in text.chars() { out.push(c) }
+    out
+}
+
+/// `*`, `?` and `[a-z]` in one name.
+priv fn fits_name(pattern: str, name: str) -> bool {
+    let p = characters(pattern)
+    let n = characters(name)
+    let (i, j): (u64, u64) = (0, 0)
+    // Where to go on when it does not fit: one more character for the last star.
+    let star: Option<(u64, u64)> = .None
+    while j < n.len() {
+        if i < p.len() && p[i] == '*' {
+            star = .Some((i + 1, j))
+            i += 1
+            continue
+        }
+        if i < p.len() {
+            let (is_fit, after) = fits_one(p, i, n[j])
+            if is_fit {
+                i = after
+                j += 1
+                continue
+            }
+        }
+        let .Some((from, had)) = star else { return false }
+        star = .Some((from, had + 1))
+        i = from
+        j = had + 1
+    }
+    while i < p.len() && p[i] == '*' { i += 1 }
+    i == p.len()
+}
+
+/// Whether the part of the pattern at `i` fits one character, and where the next part begins.
+priv fn fits_one(p: Vec<u32>, i: u64, c: u32) -> (bool, u64) {
+    if p[i] == '?' { return (true, i + 1) }
+    if p[i] == '\\' && i + 1 < p.len() { return (p[i + 1] == c, i + 2) }
+    if p[i] == '[' {
+        let end = i + 2
+        while end < p.len() && p[end] != ']' { end += 1 }
+        if end < p.len() {
+            let from = i + 1
+            let is_not = p[from] == '!' || p[from] == '^'
+            if is_not { from += 1 }
+            let found = false
+            while from < end {
+                if from + 2 < end && p[from + 1] == '-' {
+                    if c >= p[from] && c <= p[from + 2] { found = true }
+                    from += 3
+                } else {
+                    if p[from] == c { found = true }
+                    from += 1
+                }
+            }
+            return (found != is_not, end + 1)
+        }
+    }
+    (p[i] == c, i + 1)
+}
+
+/// Whether a file is meant by the patterns together.
+pub fn is_meant(patterns: Vec<Pattern>, path: str) -> bool {
+    let out = false
+    for p in patterns { if p.is_not == out && p.fits(path) { out = !p.is_not } }
+    out
+}

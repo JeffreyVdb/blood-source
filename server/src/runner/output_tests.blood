@@ -1,0 +1,125 @@
+namespace bs.runner
+
+fn texts(all: Vec<std.bytes.Bytes>) -> Vec<str> { [std.text.from_utf8_lossy(b) for b in all] }
+
+test "lines are the same however the bytes arrive" {
+    let whole = "one\r\ntwo\n10%\r20%\r100%\n\nlast"
+    for size in 1u64..12 {
+        let l = Lines.new()
+        let got: Vec<str> = []
+        let at: u64 = 0
+        while at < whole.len() {
+            let end = std.num.min(at + size, whole.len())
+            for t in texts(l.take(std.bytes.of_str(whole)[at..end], 0)) { got.push(t.clone()) }
+            at = end
+        }
+        if l.rest() is .Some(b) { got.push(std.text.from_utf8_lossy(b)) }
+        assert got == ["one", "two", "100%", "", "last"]
+    }
+}
+
+test "a long line is cut, and not in a character" {
+    let l = Lines.new()
+    let masks = Masks.new()
+    let long = "é".repeat(50_000)
+    assert l.take(long, 0).is_empty()
+    let got = l.take("more\nnext\n", 0)
+    assert got.len() == 2
+    let text = shown(got[0], masks)
+    assert text.len() == MOST_LINE
+    assert text.ends_with("é")
+    assert shown(got[1], masks) == "next"
+    let odd = Lines.new()
+    assert shown(odd.take("a${"é".repeat(50_000)}\n", 0)[0], masks).len() == MOST_LINE - 1
+}
+
+test "a secret across the end of a long line stays hidden" {
+    let masks = Masks.new()
+    masks.add("correct-horse-battery")
+    let l = Lines.new()
+    let line = "x".repeat(MOST_LINE - 5)
+    line.push("correct-horse-battery and more\n")
+    let text = shown(l.take(line, masks.longest())[0], masks)
+    assert !text.contains("corr")
+    assert text.contains("x***")
+}
+
+test "what is not text is replaced" {
+    assert shown([97, 255, 98], Masks.new()) == "a\u{fffd}b"
+    assert shown([97, 0, 98], Masks.new()) == "a\u{fffd}b"
+}
+
+test "a secret is hidden in all its forms" {
+    let secret = "p&ss w\"rd/é"
+    let masks = Masks.new()
+    masks.add(secret)
+    assert masks.hide_text("a $secret b") == "a *** b"
+    for before in ["", "u", "us", "user:"] {
+        let all = "$before$secret and more"
+        let coded = std.enc.base64_str(all, .Standard)
+        let hidden = masks.hide_text(coded)
+        assert hidden.contains("***")
+        assert hidden.len() < coded.len()
+    }
+    assert masks.hide_text("x=p%26ss%20w%22rd%2F%C3%A9&y") == "x=***&y"
+    assert masks.hide_text("x=p%26ss%20w%22rd%2f%c3%a9&y") == "x=***&y"
+    assert masks.hide_text("x=p%26ss+w%22rd%2F%C3%A9&y") == "x=***&y"
+    assert masks.hide_text("{\"a\":\"p&ss w\\\"rd/é\"}") == "{\"a\":\"***\"}"
+    assert masks.hide_text(std.enc.base64_str(secret, .Standard)) == "***"
+}
+
+test "each line of a secret is hidden, and what overlaps" {
+    let masks = Masks.new()
+    masks.add("first line\r\n  second line\nab\n")
+    assert masks.hide_text("first line") == "***"
+    assert masks.hide_text("> second line <") == "> *** <"
+    // Too short to be hidden by itself.
+    assert masks.hide_text("ab") == "ab"
+    let more = Masks.new()
+    more.add("abcdef")
+    more.add("defghi")
+    assert more.hide_text("1abcdefghi2") == "1***2"
+    assert more.hide_text("abcdefabcdef") == "******"
+    assert more.is_in("xabcdef") && !more.is_in("abcde")
+}
+
+test "short and empty values hide nothing" {
+    let masks = Masks.new()
+    masks.add("")
+    masks.add("ab")
+    masks.add("\n")
+    assert masks.longest() == 0
+    assert masks.hide_text("abab") == "abab"
+}
+
+test "masks have a limit" {
+    let masks = Masks.new()
+    for i in 0u64..5_000 { masks.add("value-number-$i") }
+    assert masks.hide_text("value-number-7") != "value-number-7"
+    masks.add("z".repeat(5_000_000))
+    assert masks.longest() < 5_000_000
+}
+
+test "commands are read" {
+    let r = Reader.new()
+    assert r.read("::group::Build it") == .Group { title: "Build it" }
+    assert r.read("::endgroup::") == .EndGroup
+    assert r.read("::add-mask::a%0Ab") == .Mask { value: "a\nb" }
+    assert r.read("::error file=src/a.c,line=3,title=No%2C really::It %25 broke::here") == .Annotate(Annotation {
+        level: .Failure, title: "No, really", message: "It % broke::here", path: "src/a.c", line: .Some(3),
+    })
+    assert r.read("::WARNING::x") == .Annotate(Annotation { level: .Warning, message: "x" })
+    assert r.read("::notice line=99999999999999999999::x") == .Annotate(Annotation { level: .Notice, message: "x" })
+    assert r.read("::set-output name=a::b") == .Refused { name: "set-output" }
+    assert r.read("::set-env name=PATH::/x") == .Refused { name: "set-env" }
+    for text in ["", ":", "::", "::group", "text ::group::x", "::unknown::x", "std::vector::size"] { assert r.read(text) == .Nothing }
+}
+
+test "commands can be stopped" {
+    let r = Reader.new()
+    assert r.read("::stop-commands::a-word") == .Ignored
+    assert r.read("::error::not one") == .Nothing
+    assert r.read("::other::") == .Nothing
+    assert r.read("::a-word::") == .Ignored
+    assert r.read("::error::one") != .Nothing
+}
