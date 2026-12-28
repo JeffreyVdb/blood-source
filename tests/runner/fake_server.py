@@ -4,12 +4,17 @@ docs/ACTIONS.md has the protocol. This one keeps everything in memory, so a test
 misbehave on request: be away, cut a connection before or after it did what was asked, or lose what it knew.
 """
 
+import base64
+import gzip
 import json
+import os
 import re
+import subprocess
 import threading
 import time
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 SECRET = "bs_run_" + "r" * 43
 API = "/api/blood-source/v1/runner/"
@@ -36,12 +41,15 @@ class Job:
 
 
 class FakeServer:
-    def __init__(self, port=0):
+    def __init__(self, git_root, port=0):
         self.lock = threading.Condition()
         self.jobs = {}
         self.waiting = []
         self.claims = {}
         self.asked = []
+        self.git_root = git_root
+        self.git_asked = []
+        self.private = set()
         self.wrong = []
         # What to do to requests whose path has this in it: a list of (pattern, how, count).
         self.troubles = []
@@ -62,6 +70,9 @@ class FakeServer:
 
             def do_POST(self):
                 owner.handle(self)
+
+            def do_GET(self):
+                owner.serve_git(self, b"")
 
         for _ in range(100):
             try:
@@ -96,6 +107,71 @@ class FakeServer:
                     return one[1]
         return None
 
+    # Repositories, for actions
+
+    def add_repository(self, name, files, tag="v1", private=False):
+        """A repository with one commit. `files`: name to text, or to (text, mode). Answers the hash."""
+        place = Path(self.git_root) / name
+        work = Path(self.git_root) / "work" / name
+        env = {"PATH": os.environ["PATH"], "HOME": "/nonexistent", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null"}
+        env.update({f"GIT_{who}_{what}": value for who in ("AUTHOR", "COMMITTER") for what, value in (("NAME", "t"), ("EMAIL", "t@example.com"))})
+
+        def git(*words):
+            return subprocess.run(["git", "-C", str(work), *words], check=True, capture_output=True, text=True, env=env).stdout.strip()
+
+        if not work.exists():
+            work.mkdir(parents=True)
+            git("init", "--quiet", "--initial-branch=main")
+        for path, text in files.items():
+            text, mode = text if isinstance(text, tuple) else (text, None)
+            (work / path).parent.mkdir(parents=True, exist_ok=True)
+            if mode == "link":
+                (work / path).symlink_to(text)
+                continue
+            (work / path).write_bytes(text if isinstance(text, bytes) else text.encode())
+            if mode:
+                (work / path).chmod(mode)
+        git("add", "--all")
+        git("commit", "--quiet", "--allow-empty", "-m", "One")
+        git("tag", "--force", tag)
+        if not place.exists():
+            subprocess.run(["git", "init", "--quiet", "--bare", str(place)], check=True, env=env)
+        git("push", "--quiet", "--force", str(place), "main", "--tags")
+        if private:
+            self.private.add(name)
+        return git("rev-parse", "HEAD")
+
+    def use_repository(self, name, place):
+        """One that is on the disk already."""
+        there = Path(self.git_root) / name
+        there.parent.mkdir(parents=True, exist_ok=True)
+        there.symlink_to(place)
+
+    def serve_git(self, call, body):
+        path, _, query = call.path.partition("?")
+        found = re.fullmatch(r"/([\w.-]+/[\w.-]+)/(info/refs|git-upload-pack)", path)
+        if not found or not (Path(self.git_root) / found[1]).is_dir():
+            return self.answer(call, 404, "")
+        name = found[1]
+        said = call.headers.get("Authorization", "")
+        secret = base64.b64decode(said[6:]).decode() if said.startswith("Basic ") else ""
+        self.git_asked.append((name, found[2], secret))
+        if name in self.private and secret not in [f"x-access-token:{j.token}" for j in self.jobs.values() if j.given.get("may_see") == name]:
+            return self.answer(call, 401, "", {"WWW-Authenticate": "Basic"})
+        words = ["git", "upload-pack", "--stateless-rpc"] + (["--advertise-refs"] if found[2] == "info/refs" else []) + [str(Path(self.git_root) / name)]
+        env = {"PATH": os.environ["PATH"], "GIT_PROTOCOL": call.headers.get("Git-Protocol", "")}
+        if call.headers.get("Content-Encoding") == "gzip":
+            body = gzip.decompress(body)
+        out = subprocess.run(words, input=body, capture_output=True, env=env).stdout
+        kind = "advertisement" if found[2] == "info/refs" else "result"
+        if kind == "advertisement" and "version=2" not in env["GIT_PROTOCOL"]:
+            out = b"001e# service=git-upload-pack\n0000" + out
+        call.send_response(200)
+        call.send_header("Content-Type", f"application/x-git-upload-pack-{kind}")
+        call.send_header("Content-Length", str(len(out)))
+        call.end_headers()
+        call.wfile.write(out)
+
     # What tests ask
 
     def add(self, given):
@@ -124,6 +200,9 @@ class FakeServer:
         body = call.rfile.read(length)
         if len(body) != length:
             call.close_connection = True
+            return
+        if call.path.endswith("/git-upload-pack"):
+            self.serve_git(call, body)
             return
         how = self.take_trouble(call.path)
         if how == "before":

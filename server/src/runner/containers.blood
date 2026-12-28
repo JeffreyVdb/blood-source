@@ -138,7 +138,7 @@ priv fn Job.address_of(j: Job, container: str) -> str needs { Host } fails { Tro
 }
 
 /// Runs something short in the container of the job, for the runner itself.
-priv fn Job.ask_inside(j: Job, argv: Vec<str>) -> (u32, str) needs { Host } fails { Trouble } {
+pub fn Job.ask_inside(j: Job, argv: Vec<str>) -> (u32, str) needs { Host } fails { Trouble } {
     let p = j.podman.program(["exec", "--interactive", j.container.clone(), IN_HELPER, "exec"])
     p.input = frame(argv, Variables.new(), [], "/")?
     let o = run_program(p, START_MS, 1_048_576)?

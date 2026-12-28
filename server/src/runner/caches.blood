@@ -1,4 +1,433 @@
+/// What `actions/cache` keeps from one job to the next.
+///
+/// The protocol is the first version of GitHub's, which that action uses with every server that is not GitHub. A process
+/// for each job answers it, `blood-source runner cache`, on a socket in the directory of the job. The container of the job
+/// passes a port of its own on to that. So no port of the machine is open to jobs, and this process knows which job asks.
+///
+/// ```
+/// caches/lock                        held while something is made room for
+/// caches/<hash of the repository>/
+///   <number>.json                    an entry. It is complete, or this file is not there
+///   <number>.data                    its content, as the action sent it
+///   <number>.part                    one that is being sent
+///   <number>.used                    when it was used
+/// ```
+///
+/// An entry belongs to the ref that wrote it. Which refs a job may read, and for which it writes, comes from the server.
 namespace bs.runner
-pub fn Job.start_cache(mut j: Job) needs { Host } fails { Trouble } { }
-pub fn serve_cache(c: Config, directory: str, input: str) needs { Host } fails { Trouble } { }
-pub fn Job.end_cache(mut j: Job) needs { Host } { }
+
+/// The longest key and version. Those of the action are far shorter.
+priv const MOST_KEY: u64 = 512
+priv const MOST_KEYS: u64 = 10
+/// Entries that one job may have open at the same time.
+priv const MOST_OPEN: u64 = 32
+priv const SOCKET: str = "cache.sock"
+
+/// What the process gets through its input.
+@derive(std.Json)
+priv struct Task { secret: str, repository: str, write: str, read: Vec<str> }
+
+@derive(Eq, Show, std.Json)
+pub struct Entry { pub id: u64, pub scope: str, pub key: str, pub version: str, pub size: u64, pub made_at: i64 }
+
+/// Starts the process, and opens the port in the container of the job.
+pub fn Job.start_cache(mut j: Job) needs { Host } fails { Trouble } {
+    let .Some(scope) = j.given.cache.clone() else { return }
+    let secret = random_name(40)?
+    j.masks.add(secret)
+    let task = Task { secret: secret.clone(), repository: scope.repository.clone(), write: scope.write.clone(), read: scope.read.clone() }
+    j.cache_pid = start_apart(own_words("cache", j.place, j.config_path), j.podman.env, std.json.encode<Task>(task))?
+    let until = now_ms() + 20_000
+    while !(std.sys.Fs.exists("${j.place}/box/room/$SOCKET") ?? false) {
+        if now_ms() > until || is_over(j.cache_pid) { fail Trouble { what: "the process for them did not start" } }
+        pause(20)
+    }
+    for _ in 0u64..8 {
+        let port = 20_000 + (std.rand.below(30_000) ?? 0)
+        if (try j.open_relay(port, "$IN_ROOM/$SOCKET")).is_ok() {
+            j.cache_url = "http://127.0.0.1:$port/$secret/"
+            j.cache_far_url = "http://${j.address}:$port/$secret/"
+            return
+        }
+    }
+    fail Trouble { what: "no port was free" }
+}
+
+pub fn Job.end_cache(mut j: Job) needs { Host } {
+    if j.cache_pid > 1 {
+        let _ = Sys.signal(j.cache_pid, KILL)
+        let _ = Sys.reap(j.cache_pid, 1)
+    }
+    j.cache_pid = 0
+}
+
+// What is on the disk
+
+/// Which refs may be asked for: `key` as a whole in each ref, then as the beginning of a key, then the next key. In one
+/// ref the newest entry wins.
+pub fn best_entry(all: Vec<Entry>, scopes: Vec<str>, keys: Vec<str>, version: str) -> Option<Entry> {
+    for key in keys {
+        for is_whole in [true, false] {
+            for scope in scopes {
+                let best: Option<Entry> = .None
+                for e in all {
+                    if e.scope != scope || e.version != version || !(if is_whole { e.key == key } else { e.key.starts_with(key) }) { continue }
+                    if best is .Some(b) && b.made_at >= e.made_at { continue }
+                    best = .Some(e.clone())
+                }
+                if best is .Some(_) { return best }
+            }
+        }
+    }
+    .None
+}
+
+priv fn entries_in(dir: str) -> Vec<Entry> needs { std.sys.Fs } {
+    let out: Vec<Entry> = []
+    let files: Vec<std.sys.DirEntry> = std.sys.Fs.list(dir) ?? []
+    for f in files {
+        if !f.name.ends_with(".json") { continue }
+        let one: Option<Entry> = read_json<Entry>("$dir/${f.name}")
+        if one is .Some(e) && f.name == "${e.id}.json" { out.push(e) }
+    }
+    out
+}
+
+priv fn used_at(dir: str, e: Entry) -> i64 needs { std.sys.Fs } {
+    let text: Option<str> = try std.sys.Fs.read_text("$dir/${e.id}.used")
+    std.num.parse_i64((text ?? "").trim().clone()) ?? e.made_at
+}
+
+priv fn remove_entry(dir: str, id: u64) needs { std.sys.Fs } {
+    // The entry first: without it, the content is nothing.
+    for end in ["json", "data", "used", "part"] { std.sys.Fs.remove("$dir/$id.$end") ?? () }
+}
+
+/// Which entries go, so that what stays takes at most `most`: those that were not used for the longest time.
+pub fn too_many(all: Vec<(i64, u64, u64)>, most: u64) -> Vec<u64> {
+    let sorted = all.clone()
+    sorted.sort()
+    let sum: u64 = 0
+    for (_, _, size) in sorted { sum = std.u64.saturating_add(sum, size) }
+    let out: Vec<u64> = []
+    for (_, place, size) in sorted {
+        if sum <= most { break }
+        sum = std.u64.saturating_sub(sum, size)
+        out.push(place)
+    }
+    out
+}
+
+/// Makes room: first in the repository, then in all of them.
+priv fn make_room_for_caches(root: str, own: str, most_of_one: u64, most: u64) needs { Host } fails { Trouble } {
+    let until = now_ms() + 30_000
+    let held = loop {
+        if take_lock("$root/lock")? is .Some(h) { break h }
+        if now_ms() > until { return }
+        pause(50)
+        continue
+    }
+    trim_caches(root, [own.clone()], most_of_one)
+    let dirs: Vec<str> = []
+    let all: Vec<std.sys.DirEntry> = std.sys.Fs.list(root) ?? []
+    for d in all { if d.kind is .Dir { dirs.push("$root/${d.name}") } }
+    trim_caches(root, dirs, most)
+    Held.release(move held)
+}
+
+priv fn trim_caches(root: str, dirs: Vec<str>, most: u64) needs { Host } {
+    let entries: Vec<(str, u64)> = []
+    let known: Vec<(i64, u64, u64)> = []
+    for dir in dirs {
+        let here = entries_in(dir)
+        for e in here {
+            known.push((used_at(dir, e), entries.len(), e.size))
+            entries.push((dir.clone(), e.id))
+        }
+        // What a crash left behind. A job does not take longer than a few days.
+        let files: Vec<std.sys.DirEntry> = std.sys.Fs.list(dir) ?? []
+        for f in files {
+            let dot = f.name.find(".") ?? f.name.len()
+            let id = std.num.parse_u64(f.name[0..dot].clone()) ?? continue
+            if here.any({ e => e.id == id }) { continue }
+            let written = (std.sys.Fs.stat("$dir/${f.name}") ?? continue).modified.ns
+            if time_ms() - written / 1_000_000 > 604_800_000 { std.sys.Fs.remove("$dir/${f.name}") ?? () }
+        }
+    }
+    for place in too_many(known, most) { remove_entry(entries[place].0, entries[place].1) }
+}
+
+// The process
+
+priv const FIND: u32 = 1
+priv const LIST: u32 = 2
+priv const RESERVE: u32 = 3
+priv const SEND: u32 = 4
+priv const COMMIT: u32 = 5
+priv const FETCH: u32 = 6
+
+/// An entry that is being sent: which bytes of it are there.
+priv struct Open { id: u64, key: str, version: str, parts: Vec<(u64, u64)> }
+
+/// The parts with one more, joined where they touch.
+pub fn with_part(parts: Vec<(u64, u64)>, from: u64, to: u64) -> Vec<(u64, u64)> {
+    let all = parts.clone()
+    all.push((from, to))
+    all.sort()
+    let out: Vec<(u64, u64)> = []
+    for (a, b) in all {
+        if !out.is_empty() && a <= out[out.len() - 1].1 {
+            let last = out.len() - 1
+            out[last] = (out[last].0, std.num.max(out[last].1, b))
+        } else { out.push((a, b)) }
+    }
+    out
+}
+
+priv shareable service Shelves {
+    fn task() -> Task;
+    fn dir() -> str;
+    fn root() -> str;
+    fn limits() -> (u64, u64);
+    fn open(one: Open) -> bool;
+    fn known(id: u64) -> bool;
+    fn sent(id: u64, from: u64, to: u64);
+    fn close(id: u64) -> Option<Open>;
+}
+
+priv layer Shelves.Live(own: Task, place: str, home: str, one: u64, all: u64): Shelves {
+    let opened: std.sync.Shared<std.sync.Mutex<Vec<Open>>> = new_opened()
+    defer drop_opened(move opened)
+    fn task() -> Task { Task { secret: own.secret.clone(), repository: own.repository.clone(), write: own.write.clone(), read: own.read.clone() } }
+    fn dir() -> str { place.clone() }
+    fn root() -> str { home.clone() }
+    fn limits() -> (u64, u64) { (one, all) }
+    fn open(one: Open) -> bool { opened.with_mutex({ mut o => add_open(mut o, one) }) }
+    fn known(id: u64) -> bool { opened.with_mutex({ mut o => o.any({ e => e.id == id }) }) }
+    fn sent(id: u64, from: u64, to: u64) { opened.with_mutex({ mut o => note_part(mut o, id, from, to) }) }
+    fn close(id: u64) -> Option<Open> { opened.with_mutex({ mut o => take_open(mut o, id) }) }
+}
+
+priv fn new_opened() -> std.sync.Shared<std.sync.Mutex<Vec<Open>>> { std.sync.Shared.new_mutex<Vec<Open>>([]) }
+priv fn drop_opened(move o: std.sync.Shared<std.sync.Mutex<Vec<Open>>>) { std.sync.Shared.release_mutex(move o) }
+priv fn copy_open(e: Open) -> Open { Open { id: e.id, key: e.key.clone(), version: e.version.clone(), parts: e.parts.clone() } }
+priv fn add_open(mut all: Vec<Open>, one: Open) -> bool {
+    if all.len() >= MOST_OPEN || all.any({ e => e.key == one.key && e.version == one.version }) { return false }
+    all.push(copy_open(one))
+    true
+}
+priv fn note_part(mut all: Vec<Open>, id: u64, from: u64, to: u64) { for i in 0..all.len() { if all[i].id == id { all[i].parts = with_part(all[i].parts, from, to) } } }
+priv fn take_open(mut all: Vec<Open>, id: u64) -> Option<Open> {
+    for i in 0..all.len() {
+        if all[i].id == id {
+            let out = copy_open(all[i])
+            let _ = all.remove(i) ?? continue
+            return .Some(out)
+        }
+    }
+    .None
+}
+
+@derive(std.Json)
+priv struct Found { archiveLocation: str, cacheKey: str, scope: str, creationTime: str }
+@derive(std.Json)
+priv struct Wanted { key: str, version: str, cacheSize: Option<u64> = .None }
+@derive(std.Json)
+priv struct Reserved { cacheId: u64 }
+@derive(std.Json)
+priv struct Size { size: u64 }
+@derive(std.Json)
+priv struct Word { message: str }
+
+/// Answers the requests of one job, until that is over.
+pub fn serve_cache(c: Config, directory: str, input: str) needs {
+    Host, httpd.Sys, httpd.Io, std.sys.Net, std.sys.Unix, std.sys.Signals, std.sys.Process, std.tasks.Tasks,
+} fails { Trouble } {
+    let task = std.json.decode<Task>(input) catch { _ => fail Trouble { what: "It was not said whose caches these are" } }
+    if task.secret.len() < 20 || task.repository == "" { fail Trouble { what: "It was not said whose caches these are" } }
+    let home = Home { root: c.directory.clone() }
+    let place = "${home.caches()}/${hash_of(task.repository)}"
+    make_dir(place, PRIVATE_DIRECTORY)?
+    // The whole path can be longer than a socket may have.
+    let room = std.sys.Fs.open("$directory/box/room", .ReadNonBlock) catch { e => fail trouble_of("The directory of the job cannot be opened", e) }
+    let made = try std.sys.Unix.listen_with_mode("/proc/self/fd/${room.borrow().raw_fd()}/$SOCKET", 128, OPEN_FILE)
+    std.sys.Fs.close_quiet(move room)
+    let socket = match move made { .Ok(fd) => fd, .Err(e) => fail trouble_of("The socket cannot be made", e) }
+    std.sys.Net.set_nonblocking(socket, true) ?? ()
+    let stopper = httpd.Stopper.new()
+    let limits = httpd.Config { workers: 4, exchanges: 8, downloads: 4, costly: 1, max_connections: 256, drain_ms: 1000 }
+    let served = scope {
+        let watch = fork { end_with_job("$directory/lock") }
+        let out = provide { Shelves.Live(task, place, home.caches(), c.cache_repository_size, c.cache_size), CacheSite } { try httpd.serve(httpd.listen_on(move socket), stopper, limits) }
+        // The other thread has nothing to finish.
+        if out is .Ok(_) { std.sys.Process.exit(0) }
+        watch.join_ok()
+        out
+    }
+    stopper.release()
+    if served is .Err(e) { fail Trouble { what: "The caches cannot be served: $e" } }
+}
+
+/// The process of the job holds this lock for as long as it lives.
+priv fn end_with_job(lock: str) needs { Host, std.tasks.Tasks, std.sys.Process } {
+    while is_locked(lock) { std.tasks.sleep(std.time.millis(1000)) ?? () }
+    std.sys.Process.exit(0)
+}
+
+priv layer CacheSite: httpd.Site needs { httpd.Io, Shelves, Host } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        let base = "/{secret}/_apis/artifactcache"
+        b.add(.Get, "$base/cache", FIND)?
+        b.add(.Get, "$base/caches", LIST)?
+        b.add(.Post, "$base/caches", RESERVE)?
+        b.add(.Patch, "$base/caches/{id}", SEND, http.RoutePolicy { body_plan: http.BodyPlan.Pipe })?
+        b.add(.Post, "$base/caches/{id}", COMMIT)?
+        b.add(.Get, "$base/artifacts/{id}", FETCH)?
+    }
+    fn handle(mut call: httpd.Call) fails { httpd.Error } {
+        if call.param_named("secret") != .Some(Shelves.task().secret) { return call.reply(http.Response.text(404, "This is not here\n"))? }
+        match call.route_id() {
+            FIND => find_cache(mut call)?,
+            LIST => call.reply(json_reply(200, "{\"totalCount\":0,\"artifactCaches\":[]}"))?,
+            RESERVE => reserve_cache(mut call)?,
+            SEND => receive_cache(mut call)?,
+            COMMIT => commit_cache(mut call)?,
+            FETCH => send_cache(mut call)?,
+            _ => (),
+        }
+    }
+    fn begin(mut _call: httpd.Call) {}
+    fn finished(_call: httpd.Call, _done: httpd.Done) {}
+}
+
+priv fn json_reply(status: u16, body: str) -> http.Response {
+    http.Response.bytes(status, std.bytes.of_str(body)).with_content_type("application/json")
+}
+
+priv fn refuse(mut call: httpd.Call, status: u16, why: str) needs { httpd.Io } fails { httpd.Error } {
+    call.reply(json_reply(status, std.json.encode<Word>(Word { message: why.clone() })))?
+}
+
+priv fn find_cache(mut call: httpd.Call) needs { httpd.Io, Shelves, Host } fails { httpd.Error } {
+    let keys = (call.query("keys") ?? "").split(",")
+    let version = call.query("version") ?? ""
+    if keys.len() > MOST_KEYS || version == "" || version.len() > MOST_KEY || keys.any({ k => k == "" || k.len() > MOST_KEY }) { return refuse(mut call, 400, "These are no keys")? }
+    let dir = Shelves.dir()
+    let task = Shelves.task()
+    let .Some(e) = best_entry(entries_in(dir), task.read, keys, version) else {
+        call.reply(http.Response.empty(204))?
+        return
+    }
+    std.sys.write_text("$dir/${e.id}.used", "${time_ms()}") ?? ()
+    // The address that the client used itself: from the job, or from the container of an action beside it.
+    let host = call.header("Host") ?? ""
+    if !only(host, ".:") { return refuse(mut call, 400, "This is no host")? }
+    let found = Found { archiveLocation: "http://$host/${task.secret}/_apis/artifactcache/artifacts/${e.id}", cacheKey: e.key.clone(), scope: e.scope.clone(), creationTime: std.time.format_rfc3339(std.time.Timestamp { ns: std.num.clamp<i64>(e.made_at, 0, 9_000_000_000_000) * 1_000_000 }) }
+    call.reply(json_reply(200, std.json.encode<Found>(found)))?
+}
+
+priv fn reserve_cache(mut call: httpd.Call) needs { httpd.Io, Shelves, Host } fails { httpd.Error } {
+    let bytes = call.read_all(65_536)?
+    let w = std.json.decode<Wanted>(std.text.from_utf8_lossy(bytes)) catch { _ => return refuse(mut call, 400, "This is no request for a cache")? }
+    let task = Shelves.task()
+    if w.key == "" || w.key.len() > MOST_KEY || w.key.contains(",") || w.version == "" || w.version.len() > MOST_KEY { return refuse(mut call, 400, "A key has 1 to $MOST_KEY characters and no comma")? }
+    if task.write == "" { return refuse(mut call, 403, "This job may not write caches")? }
+    if (w.cacheSize ?? 0) > Shelves.limits().0 { return refuse(mut call, 400, "The cache is larger than this runner allows, ${Shelves.limits().0} bytes")? }
+    if entries_in(Shelves.dir()).any({ e => e.scope == task.write && e.key == w.key && e.version == w.version }) { return refuse(mut call, 409, "There is a cache with this key already")? }
+    let id = (std.rand.below(9_007_199_254_740_990) ?? 0) + 1
+    if !Shelves.open(Open { id, key: w.key.clone(), version: w.version.clone(), parts: [] }) { return refuse(mut call, 409, "This key is being saved already")? }
+    call.reply(json_reply(201, std.json.encode<Reserved>(Reserved { cacheId: id })))?
+}
+
+/// `bytes 0-199/*` is (0, 200).
+pub fn read_content_range(text: str) -> Option<(u64, u64)> {
+    let rest = text.trim().clone()
+    if !rest.starts_with("bytes ") { return .None }
+    // slice: behind the word, and around signs that were found.
+    rest = rest[6..rest.len()].clone()
+    let slash = rest.find("/") ?? return .None
+    let dash = rest.find("-") ?? return .None
+    if dash > slash { return .None }
+    let from = std.num.parse_u64(rest[0..dash].clone()) ?? return .None
+    let last = std.num.parse_u64(rest[dash + 1..slash].clone()) ?? return .None
+    if last < from || last == std.u64.MAX { .None } else { .Some((from, last + 1)) }
+}
+
+priv fn number_of_call(call: httpd.Call) -> u64 {
+    let n: Option<u64> = try std.num.parse_u64(call.param_named("id") ?? "")
+    n ?? 0
+}
+
+priv fn receive_cache(mut call: httpd.Call) needs { httpd.Io, Shelves, Host } fails { httpd.Error } {
+    call.move_to(.Exchange)?
+    let id = number_of_call(call)
+    let .Some((from, to)) = read_content_range(call.header("Content-Range") ?? "") else { return refuse(mut call, 400, "It is not said which part this is")? }
+    if !Shelves.known(id) { return refuse(mut call, 404, "This cache is not being saved")? }
+    if to > Shelves.limits().0 { return refuse(mut call, 413, "The cache is larger than this runner allows, ${Shelves.limits().0} bytes")? }
+    call.limit_body(.Some(to - from))
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str("${Shelves.dir()}/$id.part"), .ReadWriteCreate, PRIVATE_FILE) catch { _ => return refuse(mut call, 507, "There is no room for this cache")? }
+    defer std.sys.Fs.close_quiet(move fd)
+    let at = from
+    let piece = std.bytes.Bytes.new()
+    while call.read(mut piece, 262_144)? > 0 {
+        let done: u64 = 0
+        while done < piece.len() && at < to {
+            let wrote = Sys.write_at(fd.borrow().raw_fd(), piece.view_range(done, piece.len()), at)
+            if wrote <= 0 { return refuse(mut call, 507, "There is no room for this cache")? }
+            done += wrote.to_u64()
+            at += wrote.to_u64()
+        }
+        piece.clear()
+    }
+    if at != to { return refuse(mut call, 400, "This part is not whole")? }
+    Shelves.sent(id, from, to)
+    call.reply(http.Response.empty(204))?
+}
+
+priv fn commit_cache(mut call: httpd.Call) needs { httpd.Io, Shelves, Host } fails { httpd.Error } {
+    let bytes = call.read_all(65_536)?
+    let id = number_of_call(call)
+    let size = (std.json.decode<Size>(std.text.from_utf8_lossy(bytes)) catch { _ => return refuse(mut call, 400, "It is not said how large the cache is")? }).size
+    let .Some(o) = Shelves.close(id) else { return refuse(mut call, 404, "This cache is not being saved")? }
+    let dir = Shelves.dir()
+    let part = "$dir/$id.part"
+    let is_whole = o.parts.len() == 1 && o.parts[0].0 == 0 && o.parts[0].1 == size
+    if !is_whole {
+        std.sys.Fs.remove(part) ?? ()
+        return refuse(mut call, 400, "Not every part of the cache arrived")?
+    }
+    let e = Entry { id, scope: Shelves.task().write, key: o.key.clone(), version: o.version.clone(), size, made_at: time_ms() }
+    let is_kept = try {
+        std.sys.Fs.rename(part, "$dir/$id.data")?
+        true
+    } catch { std.sys.IoError { .. } => false }
+    // With this file it is an entry, and before it nobody finds it.
+    if !is_kept || (try write_durable("$dir/$id.json", std.json.encode<Entry>(e))).is_err() {
+        remove_entry(dir, id)
+        return refuse(mut call, 507, "There is no room for this cache")?
+    }
+    let (one, all) = Shelves.limits()
+    make_room_for_caches(Shelves.root(), dir, one, all) ?? ()
+    call.reply(http.Response.empty(204))?
+}
+
+priv fn send_cache(mut call: httpd.Call) needs { httpd.Io, Shelves, Host } fails { httpd.Error } {
+    call.move_to(.Download)?
+    let id = number_of_call(call)
+    let dir = Shelves.dir()
+    let known: Option<Entry> = read_json<Entry>("$dir/$id.json")
+    let .Some(e) = known else { return refuse(mut call, 404, "This cache is not here any more")? }
+    if !Shelves.task().read.contains(e.scope) { return refuse(mut call, 404, "This cache is not here any more")? }
+    let fd = std.sys.Fs.open("$dir/$id.data", .Read) catch { _ => return refuse(mut call, 404, "This cache is not here any more")? }
+    defer std.sys.Fs.close_quiet(move fd)
+    let headers = http.HeaderBuf.new()
+    let _ = headers.set("Content-Type", "application/octet-stream")
+    call.start_sized(200, headers, e.size)?
+    let piece = std.bytes.Bytes.new()
+    while true {
+        piece.clear()
+        let got = std.sys.Fs.read_some_max(fd, mut piece, 262_144) ?? 0
+        if got == 0 { return }
+        call.write(piece)?
+    }
+}

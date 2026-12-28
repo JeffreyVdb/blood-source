@@ -351,10 +351,21 @@ static void relay(long port, const char *target) {
     struct place here = {2, {(u8)(port >> 8), (u8)port}, {0}, {0}};
     if (port <= 0 || port > 65535 || length(target) >= sizeof there.path || (is_far && !read_target(target, &far))) leave(2);
     if (!is_far) memcpy(there.path, target, length(target) + 1);
-    long listener = CALL3(SYS_socket, 2, 1 | 02000000, 0);
-    int yes = 1;
-    CALL6(SYS_setsockopt, listener, 1, 2, &yes, sizeof yes, 0);
-    if (CALL3(SYS_bind, listener, &here, sizeof here) < 0 || CALL3(SYS_listen, listener, 64, 0) < 0) leave(3);
+    /* `localhost` is ::1 for many programs, so one socket for both kinds of addresses, where there are both. */
+    struct { u16 family; u8 port[2], rest[24]; } wide = {10, {(u8)(port >> 8), (u8)port}, {0}};
+    int yes = 1, no = 0;
+    long listener = CALL3(SYS_socket, 10, 1 | 02000000, 0);
+    if (listener >= 0) {
+        CALL6(SYS_setsockopt, listener, 1, 2, &yes, sizeof yes, 0);
+        CALL6(SYS_setsockopt, listener, 41, 26, &no, sizeof no, 0);
+        if (CALL3(SYS_bind, listener, &wide, sizeof wide) < 0) CALL3(SYS_close, listener, 0, 0), listener = -1;
+    }
+    if (listener < 0) {
+        listener = CALL3(SYS_socket, 2, 1 | 02000000, 0);
+        CALL6(SYS_setsockopt, listener, 1, 2, &yes, sizeof yes, 0);
+        if (CALL3(SYS_bind, listener, &here, sizeof here) < 0) leave(3);
+    }
+    if (CALL3(SYS_listen, listener, 64, 0) < 0) leave(3);
     /* Nobody waits for the children, and a side that hangs up is no reason to end. */
     ulong ignore[4] = {1, 0, 0, 0};
     CALL6(SYS_rt_sigaction, SIGCHLD, ignore, 0, 8, 0, 0);

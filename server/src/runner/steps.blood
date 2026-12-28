@@ -99,12 +99,13 @@ priv fn Job.act(mut j: Job, signs: Signs, s: workflow.Step, f: Frame, own: Varia
 // Scripts
 
 /// A shell as words, with `{0}` where the script goes, and the ending of its file.
-priv fn Job.shell(j: Job, asked: str) -> (Vec<str>, str) fails { Trouble } {
+priv fn Job.shell(j: Job, asked: str) -> (Vec<str>, str) needs { Host } fails { Trouble } {
     match asked {
         "" => (if j.has_bash { ["bash", "-e", "{0}"] } else { ["sh", "-e", "{0}"] }, "sh"),
         "bash" => (["bash", "--noprofile", "--norc", "-eo", "pipefail", "{0}"], "sh"),
         "sh" => (["sh", "-e", "{0}"], "sh"),
-        "python" => (["python", "{0}"], "py"),
+        // Debian and others only have the longer name.
+        "python" => (if j.ask_inside(["python", "--version"])?.0 == 0 { ["python", "{0}"] } else { ["python3", "{0}"] }, "py"),
         "node" => {
             let words = j.node.clone()
             if words.is_empty() { words = ["node"] }

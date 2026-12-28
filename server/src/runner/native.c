@@ -140,7 +140,7 @@ int32_t bs_runner_open(const uint8_t *root, size_t root_len, const uint8_t *path
     wanted.resolve = RESOLVE_BENEATH | RESOLVE_NO_MAGICLINKS | (links ? 0 : RESOLVE_NO_SYMLINKS);
     int fd = -1, tries = 0;
     /* EAGAIN: something moved meanwhile, and the kernel could not be sure. */
-    do fd = (int)syscall(SYS_openat2, base, path, &wanted, sizeof wanted);
+    do fd = (int)syscall(437 /* openat2 */, base, path, &wanted, sizeof wanted);
     while (fd < 0 && errno == EAGAIN && ++tries < 100);
     int failed = fd < 0 ? errno : 0;
     close(base);
@@ -189,3 +189,11 @@ int64_t bs_runner_write(int32_t fd, const uint8_t *text, size_t len) {
 }
 
 int32_t bs_runner_close(int32_t fd) { return close(fd) ? -errno : 0; }
+
+int64_t bs_runner_write_at(int32_t fd, const uint8_t *text, size_t len, uint64_t at) {
+    if (at > INT64_MAX - len) return -EINVAL;
+    ssize_t n;
+    do n = pwrite(fd, text, len, (off_t)at);
+    while (n < 0 && errno == EINTR);
+    return n < 0 ? -errno : n;
+}

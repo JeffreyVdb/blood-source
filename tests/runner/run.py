@@ -1,0 +1,773 @@
+#!/usr/bin/env python3
+"""The runner with real containers, against tests/runner/fake_server.py.
+
+    tests/runner/run.py [binary] [name...]    the tests whose name contains one of the names
+
+It needs rootless Podman 4.9 or newer. Without it the suite is skipped and says so, or fails if PODMAN=required. It uses
+storage of its own below a temporary directory, so the images and containers of whoever runs it are never touched.
+Python's standard library only.
+"""
+
+import concurrent.futures
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from fake_server import SECRET, FakeServer  # noqa: E402
+
+ROOT = Path(__file__).resolve().parents[2]
+BINARY = ROOT / "build" / "blood-source"
+PODMAN = shutil.which("podman") or ""
+NODE_IMAGE = "docker.io/library/node:24-bookworm"
+SMALL_IMAGE = "docker.io/library/alpine:3.22"
+# The real ones, by the hash of the commit, which Git checks. v6.1.0.
+ACTIONS = {"cache": "55cc8345863c7cc4c66a329aec7e433d2d1c52a9"}
+# Kept between runs if somebody names a place, because fetching images takes longest.
+STORE = Path(os.environ.get("RUNNER_TEST_STORE") or "/nonexistent")
+WORLD = None
+
+
+def storage():
+    out = [f"--root={WORLD.store / 'root'}", f"--runroot={WORLD.store / 'run'}"]
+    return out + ["--cgroup-manager=cgroupfs"] if WORLD.cgroupfs else out
+
+
+def podman(*words, check=True, text=None):
+    done = subprocess.run([PODMAN, *storage(), *words], capture_output=True, text=True, input=text)
+    if check and done.returncode:
+        raise AssertionError(f"podman {' '.join(words)}: {done.stderr}")
+    return done.stdout.strip()
+
+
+class World:
+    """The storage for all tests, with the images they use."""
+
+    def __init__(self):
+        self.temporary = Path(tempfile.mkdtemp(prefix="bs-runner."))
+        self.store = STORE if STORE.parent.is_dir() else self.temporary / "store"
+        self.store.mkdir(exist_ok=True)
+        self.cgroupfs = False
+        self.missing = []
+
+    def prepare(self):
+        said = json.loads(podman("info", "--format=json"))
+        self.version = said["version"]["Version"]
+        self.missing = [c for c in ("cpu", "memory", "pids") if c not in said["host"]["cgroupControllers"]]
+        for image in (SMALL_IMAGE, NODE_IMAGE):
+            if subprocess.run([PODMAN, *storage(), "image", "exists", image]).returncode:
+                podman("pull", "--quiet", "docker://" + image)
+            podman("tag", image, "localhost/test-" + image.split("/")[-1].split(":")[0])
+
+        self.actions = self.store / "actions"
+        for name, commit in ACTIONS.items():
+            place = self.actions / name
+            if subprocess.run(["git", "-C", str(place), "cat-file", "-e", commit + "^{tree}"], capture_output=True).returncode:
+                subprocess.run(["git", "init", "--quiet", "--bare", str(place)], check=True)
+                subprocess.run(["git", "-C", str(place), "fetch", "--quiet", "--depth=1", f"https://github.com/actions/{name}", commit], check=True)
+
+    def end(self):
+        podman("rm", "--all", "--force", "--time=0", check=False)
+        subprocess.run([PODMAN, *storage(), "unshare", "rm", "-rf", str(self.temporary)], capture_output=True)
+        shutil.rmtree(self.temporary, ignore_errors=True)
+
+
+def step(run, **more):
+    return dict({"run": run}, **more)
+
+
+def given(steps, labels=("small",), **more):
+    """What the server says about a job."""
+    body = dict({"runs-on": list(labels), "steps": steps}, **more.pop("body", {}))
+    github = {
+        "repository": "erin/orchard", "repository_owner": "erin", "ref": "refs/heads/main", "ref_name": "main", "ref_type": "branch", "sha": "a" * 40,
+        "event_name": "push", "run_id": "7", "run_number": "3", "run_attempt": "1", "actor": "erin", "job": "build", "workflow": "CI",
+        "server_url": more.pop("server_url", "http://127.0.0.1:1"), "api_url": "http://127.0.0.1:1/api/v1", "event": {"head_commit": {"message": "Prune the trees"}},
+    }
+    github.update(more.pop("github", {}))
+    return dict({
+        "name": "build", "key": "build", "labels": list(labels), "timeout_ms": 600_000, "body": body, "env": {}, "defaults": {"shell": "", "directory": ""},
+        "github": github, "vars": {}, "inputs": {}, "needs": {}, "matrix": None, "strategy": {}, "secrets": {}, "outputs": {},
+    }, **more)
+
+
+class Runner:
+    """`runner run` in a directory of its own."""
+
+    def __init__(self, server, directory, slots=2, extra="", **settings):
+        self.server, self.directory = server, Path(directory)
+        self.directory.mkdir(exist_ok=True)
+        self.data = self.directory / "data"
+        self.config = self.directory / "runner.toml"
+        (self.directory / "secret").write_text(SECRET + "\n")
+        manager = 'cgroup_manager = "cgroupfs"\n' if WORLD.cgroupfs else ""
+        self.config.write_text(f'''name = "bench"
+server = "{server.url}"
+secret_file = "{self.directory}/secret"
+directory = "{self.data}"
+slots = {slots}
+{extra}
+[labels]
+small = "localhost/test-alpine"
+node = "localhost/test-node"
+[limits]
+memory = "1g"
+enforce = {"false" if WORLD.missing else "true"}
+[podman]
+program = "{PODMAN}"
+root = "{WORLD.store / 'root'}"
+runroot = "{WORLD.store / 'run'}"
+{manager}[actions]
+default_url = "{server.url}"
+{settings.get("tables", "")}''')
+        self.log = open(self.directory / "log", "ab")
+        self.process = None
+        self.start()
+
+    def start(self):
+        env = {k: v for k, v in os.environ.items() if k in ("PATH", "HOME", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS")}
+        self.process = subprocess.Popen([str(BINARY), "runner", "run", "--config", str(self.config)], stdin=subprocess.DEVNULL, stdout=self.log, stderr=self.log, env=env)
+
+    def said(self):
+        return (self.directory / "log").read_text(errors="replace")
+
+    def stop(self, how=signal.SIGTERM):
+        if self.process.poll() is None:
+            self.process.send_signal(how)
+        return self.process.wait(20)
+
+    def job_processes(self):
+        """The processes of jobs of this runner, by the number of the job."""
+        out = {}
+        for one in Path("/proc").iterdir():
+            if not one.name.isdigit():
+                continue
+            try:
+                words = (one / "cmdline").read_bytes().decode(errors="replace").split("\0")
+            except OSError:
+                continue
+            if len(words) > 3 and words[1:3] == ["runner", "job"] and words[3].startswith(str(self.data)):
+                out[int(words[3].rsplit("/", 1)[1])] = int(one.name)
+        return out
+
+    def end(self):
+        self.stop(signal.SIGKILL)
+        for pid in self.job_processes().values():
+            os.kill(pid, signal.SIGKILL)
+        self.log.close()
+
+    def identity(self):
+        return (self.data / "identity").read_text().strip()
+
+    def left(self):
+        """Everything in Podman that belongs to this runner."""
+        label = f"label=org.blood-source.runner={self.identity()}"
+        found = [podman("ps", "--all", "--quiet", "--filter", label), podman("volume", "ls", "--quiet", "--filter", label), podman("network", "ls", "--quiet", "--filter", label)]
+        found += [s for s in podman("secret", "ls", "--format={{.Name}}").split() if s.startswith(f"bs-{self.identity()}-")]
+        return [f for f in found if f]
+
+
+class Case(unittest.TestCase):
+    slots, extra, tables = 2, "", ""
+
+    def setUp(self):
+        self.directory = Path(tempfile.mkdtemp(dir=WORLD.temporary))
+        self.server = FakeServer(self.directory / "git")
+        self.addCleanup(self.server.down)
+        self.runner = Runner(self.server, self.directory / "runner", slots=self.slots, extra=self.extra, tables=self.tables)
+        self.addCleanup(self.runner.end)
+
+    def done(self, job, seconds=120):
+        if not self.server.wait(lambda: job.end is not None, seconds):
+            self.fail(f"the job did not end\n{job.text()}\n{self.runner.said()}")
+        self.assertEqual(self.server.wrong, [])
+        self.assertEqual(job.starts, 1)
+        return job
+
+    def do(self, steps, result="success", **more):
+        job = self.done(self.server.add(given(steps, **more)))
+        self.assertEqual(job.end["result"], result, job.text())
+        return job
+
+    def assert_clean(self):
+        """Nothing of any job is left, in Podman or on the disk."""
+        end = time.monotonic() + 30
+        while time.monotonic() < end and (any((self.runner.data / "jobs").iterdir()) or self.runner.left()):
+            time.sleep(0.1)
+        self.assertEqual([p.name for p in (self.runner.data / "jobs").iterdir()], [])
+        self.assertEqual(self.runner.left(), [])
+
+
+class Steps(Case):
+    def test_a_job_from_first_to_last(self):
+        job = self.do([step("echo hello; pwd"), step("echo again", name="Second one")])
+        self.assertIn("hello", job.text())
+        self.assertIn("/workspace/erin/orchard", job.text())
+        self.assertEqual([s["name"] for _, s in sorted(job.steps.items())], ["Set up job", "Run echo hello; pwd", "Second one", "Complete job"])
+        self.assertEqual({s["result"] for s in job.steps.values()}, {"success"})
+        self.assert_clean()
+
+
+    def test_files_that_a_step_writes(self):
+        job = self.do([
+            step("""
+                echo "COLOUR=green" >> $GITHUB_ENV
+                printf 'LONG<<EOF\\none\\ntwo\\nEOF\\n' >> "$FORGEJO_ENV"
+                echo "NODE_OPTIONS=--inspect" >> $GITHUB_ENV
+                echo "LD_PRELOAD=/tmp/x.so" >> $GITHUB_ENV
+                echo "GITHUB_SHA=other" >> $GITHUB_ENV
+                mkdir -p $RUNNER_TEMP/bin && printf '#!/bin/sh\\necho from the new path\\n' > $RUNNER_TEMP/bin/newtool && chmod +x $RUNNER_TEMP/bin/newtool
+                echo "$RUNNER_TEMP/bin" >> $GITHUB_PATH
+                echo "answer=42" >> $GITHUB_OUTPUT
+                echo "## All good" >> $GITHUB_STEP_SUMMARY""", id="first"),
+            step('echo "[$COLOUR] [$LONG] [${NODE_OPTIONS:-none}] [${LD_PRELOAD:-none}] [$GITHUB_SHA]"; newtool; echo "got ${{ steps.first.outputs.answer }} ${{ steps.first.outcome }} ${{ env.COLOUR }}"'),
+        ], outputs={"told": "${{ steps.first.outputs.answer }}"})
+        self.assertIn(f"[green] [one\ntwo] [none] [none] [{'a' * 40}]", job.text())
+        self.assertIn("from the new path", job.text())
+        self.assertIn("got 42 success green", job.text())
+        self.assertEqual(job.end["outputs"], {"told": "42"})
+        self.assertEqual(job.end["summary"].strip(), "## All good")
+        self.assertIn("GITHUB_ENV did not set NODE_OPTIONS", job.text())
+
+    def test_conditions_and_failures(self):
+        job = self.do([
+            step("exit 3", id="bad", **{"continue-on-error": True}),
+            step("echo outcome=${{ steps.bad.outcome }} conclusion=${{ steps.bad.conclusion }}"),
+            step("exit 7", id="worse"),
+            step("echo never", name="skipped one"),
+            step("echo cleaning", **{"if": "always()"}),
+            step("echo failed as expected", **{"if": "failure() && steps.worse.outcome == 'failure'"}),
+        ], result="failure")
+        self.assertIn("outcome=failure conclusion=success", job.text())
+        self.assertNotIn("\nnever", job.text())
+        self.assertIn("\ncleaning", job.text())
+        self.assertIn("\nfailed as expected", job.text())
+        self.assertEqual([job.steps[i]["result"] for i in range(1, 7)], ["success", "success", "failure", "skipped", "success", "success"])
+
+    def test_order_of_the_environment(self):
+        job = self.do([
+            step("echo A=$A B=$B C=$C D=$D; echo C=file >> $GITHUB_ENV; echo D=file >> $GITHUB_ENV", env={"D": "step"}),
+            step("echo A=$A B=$B C=$C D=$D again", env={"D": "step"}),
+            step("echo ${{ env.D }} ${{ env.WHO }}"),
+        ], env={"A": "workflow", "B": "workflow", "WHO": "${{ github.actor }}"}, body={"env": {"B": "job", "C": "${{ env.A }}-job"}})
+        self.assertIn("A=workflow B=job C=workflow-job D=step", job.text())
+        self.assertIn("A=workflow B=job C=file D=step again", job.text())
+        self.assertIn("\nfile erin", job.text())
+
+    def test_secrets_are_hidden(self):
+        secret = "s3cr3t-Value/+x"
+        job = self.do([
+            step('echo "it is $S"; echo -n "$S" | base64; for c in s 3 c r 3 t -V alue/+x; do printf %s "$c"; sleep 0.02; done; echo; echo "::add-mask::extra-one"; echo "extra-one"', env={"S": "${{ secrets.S }}"}, id="a"),
+            step('echo "out=$S" >> $GITHUB_OUTPUT; echo "::error::with $S"', env={"S": "${{ secrets.S }}"}, id="b", name="uses ${{ secrets.S }}"),
+        ], secrets={"S": secret}, outputs={"leak": "${{ steps.b.outputs.out }}", "fine": "yes"})
+        import base64
+        everything = json.dumps([job.lines, job.steps, job.end])
+        self.assertNotIn(secret, everything)
+        self.assertNotIn(base64.b64encode(secret.encode()).decode(), everything)
+        self.assertNotIn("\nextra-one", job.text())
+        self.assertIn("it is ***", job.text())
+        self.assertEqual(job.end["outputs"], {"fine": "yes"})
+        self.assertNotIn(job.token, everything)
+
+    def test_annotations_and_commands(self):
+        job = self.do([step("""
+            echo "::group::Things"; echo inside; echo "::endgroup::"
+            echo "::error file=src/a.c,line=12,title=Broken::It broke%0Ahere"
+            echo "::set-output name=x::y"
+            echo "::set-env name=EVIL::1"
+            echo "::stop-commands::tok"; echo "::error::not one"; echo "::tok::"
+            echo "::warning::careful" """, id="x"), step('echo "[${EVIL:-unset}] [${{ steps.x.outputs.x }}]"')])
+        found = [(a["level"], a["path"], a["line"], a["title"], a["message"]) for a in job.end["annotations"]]
+        self.assertEqual(found, [("failure", "src/a.c", 12, "Broken", "It broke\nhere"), ("warning", "", None, "", "careful")])
+        self.assertIn("[unset] []", job.text())
+        self.assertIn("The command ::set-output:: does nothing", job.text())
+        self.assertIn("##[group]Things", job.text())
+
+    def test_shells_and_directories(self):
+        job = self.do([
+            step("mkdir -p sub/deep"),
+            step("pwd", **{"working-directory": "sub"}),
+            step("pwd", **{"working-directory": "/tmp"}),
+            step("import os; print('python', os.getcwd())", shell="python"),
+            step("print('own', 1)", shell="python3 -u {0}"),
+            step("false | true; echo sh goes on", shell="sh"),
+            step("false | true; echo never", shell="bash", id="b", **{"continue-on-error": True}),
+            step("echo ${BASH_VERSION:+is bash}"),
+            step("console.log('node', 6 * 7)", shell="node"),
+        ], labels=("node",))
+        for wanted in ("/workspace/erin/orchard/sub", "\n/tmp", "python /workspace/erin/orchard", "own 1", "sh goes on", "is bash", "node 42"):
+            self.assertIn(wanted, job.text())
+        self.assertNotIn("\nnever", job.text())
+        self.assertEqual(job.steps[7]["result"], "success")
+
+    def test_event_and_hash_files(self):
+        import hashlib
+        job = self.do([
+            step("cat $GITHUB_EVENT_PATH; mkdir a; echo one > a/x.lock; echo two > y.lock; ln -s /etc/passwd z.lock; ln -s ../../../../../../etc/hostname a/h.lock"),
+            step("echo hash=${{ hashFiles('**/*.lock') }} none=[${{ hashFiles('*.nothing') }}]; echo ${{ github.event.head_commit.message }}"),
+        ])
+        both = hashlib.sha256(hashlib.sha256(b"one\n").digest() + hashlib.sha256(b"two\n").digest()).hexdigest()
+        self.assertIn(f"hash={both} none=[]", job.text())
+        self.assertIn("Prune the trees", job.text())
+
+    def test_mistakes_in_the_job_are_sentences(self):
+        self.assertIn("nothere", self.do([step("echo ${{ nothere.x }}")], result="failure").text())
+        self.assertIn("own/name@v1", self.do([{"uses": "nonsense"}], result="failure").text().replace("owner", "own"))
+        self.assertIn("--privileged", self.do([step("true")], result="failure", body={"container": {"image": "localhost/test-alpine", "options": "--privileged"}}).text())
+        self.assertIn("directory of the machine", self.do([step("true")], result="failure", body={"container": {"image": "localhost/test-alpine", "volumes": ["/etc:/x"]}}).text())
+        self.assert_clean()
+
+    def test_much_output_and_odd_bytes(self):
+        job = self.do([step("""
+            i=0; while [ $i -lt 20000 ]; do echo "line $i"; i=$((i+1)); done
+            printf 'bad \\377 byte\\n'; printf 'one%%\\rtwo%%\\rdone\\n'; head -c 200000 /dev/zero | tr '\\0' x; echo; printf 'no end'""")])
+        text = [line[2] for line in job.lines]
+        self.assertEqual([t for t in text if t.startswith("line ")], [f"line {i}" for i in range(20000)])
+        self.assertIn("bad \ufffd byte", text)
+        self.assertIn("done", text)
+        self.assertEqual(max(len(t) for t in text), 65536)
+        self.assertIn("no end", text)
+        first = job.steps[1]["first_line"]
+        self.assertEqual([line[1] for line in job.lines[first:first + job.steps[1]["lines"]]], [1] * job.steps[1]["lines"])
+
+
+class Containers(Case):
+    def test_own_container_with_options(self):
+        job = self.do([step('echo "$WHO $OPT"; hostname; id -u; ls -d /cache; cat /sys/fs/cgroup/memory.max; touch f && echo wrote')], body={
+            "container": {"image": "localhost/test-alpine", "env": {"WHO": "container"}, "volumes": ["kept:/cache"], "options": "--user 1234 --hostname tree -e OPT='with blank' --memory 200m"}})
+        for wanted in ("container with blank", "\ntree", "\n1234", "\n/cache", "\n209715200", "\nwrote"):
+            self.assertIn(wanted, job.text())
+        self.assert_clean()
+
+    def test_services(self):
+        web = {"image": "localhost/test-node", "env": {"WORD": "from the ${{ secrets.S }}", "EMPTY": ""}, "ports": ["18080:8080"],
+               "options": "--health-cmd 'test -f /tmp/ready' --health-interval 1s --health-retries 30",
+               "entrypoint": ["sh"], "cmd": ["-c", "node -e 'require(\"http\").createServer((q, r) => r.end(process.env.WORD + String.fromCharCode(10))).listen(8080, () => setTimeout(() => require(\"fs\").writeFileSync(\"/tmp/ready\", \"\"), 2000))'"]}
+        job = self.do([step("wget -qO- http://web:8080/ | wc -c; wget -qO- http://localhost:18080/ | wc -c; echo ${{ job.services.web.ports['8080'] }}")],
+                      body={"services": {"web": web, "nothing": {"image": ""}}}, secrets={"S": "well-of-water"})
+        self.assertIn("\n23\n23\n18080", job.text())
+        self.assertNotIn("well-of-water", job.text())
+        self.assert_clean()
+
+    def test_a_service_that_ends(self):
+        job = self.do([step("echo never")], result="failure", body={"services": {"db": {"image": "localhost/test-alpine", "entrypoint": ["sh"], "cmd": ["-c", "echo no password set; exit 1"]}}})
+        self.assertIn("no password set", job.text())
+        self.assertNotIn("\nnever", job.text())
+        self.assert_clean()
+
+
+SHOW = """const fs = require('fs');
+console.log(process.argv[1].split('/').pop(), JSON.stringify(process.env.INPUT_NAME), process.env['INPUT_WITH-DASH'], process.env.STATE_seen || 'no state');
+fs.appendFileSync(process.env.GITHUB_STATE, `seen=${process.env.STATE_seen || ''}+${process.argv[1].split('/').pop()}\\n`);
+fs.appendFileSync(process.env.GITHUB_OUTPUT, 'greeting=hello ' + process.env.INPUT_NAME + '\\n');
+"""
+
+
+class Actions(Case):
+    def node_action(self, name="tools/show", private=False):
+        return self.server.add_repository(name, {
+            "action.yml": """
+name: Show
+inputs:
+  name: {description: x, default: "${{ github.actor }}"}
+  with-dash: {default: dash}
+runs: {using: node20, pre: pre.js, main: main.js, post: post.js}
+""", "pre.js": SHOW, "main.js": SHOW, "post.js": SHOW}, private=private)
+
+    def test_javascript(self):
+        self.node_action()
+        job = self.do([{"uses": "tools/show@v1", "id": "a"}, {"uses": "tools/show@v1", "with": {"NAME": "ada"}, "id": "b"}, step("echo '${{ steps.a.outputs.greeting }}, ${{ steps.b.outputs.greeting }}'")], labels=("node",))
+        text = job.text()
+        self.assertIn('main.js "erin" dash +pre.js', text)
+        self.assertIn('main.js "ada" dash +pre.js', text)
+        self.assertIn("hello erin, hello ada", text)
+        self.assertLess(text.index('post.js "ada" dash +pre.js+main.js'), text.index('post.js "erin" dash +pre.js+main.js'))
+        self.assertEqual([job.steps[i]["name"] for i in (4, 5)], ["Post Run tools/show@v1"] * 2)
+
+    def test_javascript_beside_an_image_without_node(self):
+        self.node_action()
+        # The one that is put beside is fetched if it is not here. The storage of the tests has it.
+        job = self.do([{"uses": "tools/show@v1", "with": {"name": "alpine"}}])
+        self.assertIn('main.js "alpine"', job.text())
+
+    def test_by_hash_and_in_a_directory(self):
+        commit = self.server.add_repository("tools/many", {"deep/er/action.yaml": "runs: {using: composite, steps: [{run: echo from $GITHUB_ACTION_PATH, shell: sh}]}"})
+        job = self.do([{"uses": f"tools/many/deep/er@{commit}"}])
+        self.assertIn("from /blood-source/actions/0/deep/er", job.text())
+        self.assertIn(commit, job.text())
+        self.assertIn("cannot be found", self.do([{"uses": "tools/many@v9"}], result="failure").text())
+        self.assertIn("cannot be fetched", self.do([{"uses": f"tools/many@{'b' * 40}"}], result="failure").text())
+
+    def test_composite(self):
+        self.server.add_repository("tools/inner", {"action.yml": """
+inputs: {word: {required: true}}
+outputs: {loud: {value: "${{ steps.x.outputs.v }}!"}}
+runs:
+  using: composite
+  steps:
+    - {id: x, shell: sh, run: 'echo "v=${{ inputs.word }}" >> $GITHUB_OUTPUT; echo "secret [${{ github.token != 0 }}]"'}
+"""})
+        self.server.add_repository("tools/outer", {"action.yml": """
+inputs: {word: {default: plain}}
+outputs: {all: {value: "${{ steps.i.outputs.loud }}"}}
+runs:
+  using: composite
+  steps:
+    - {id: i, uses: tools/inner@v1, with: {word: "${{ inputs.word }}"}}
+    - {shell: sh, run: exit 4}
+    - {shell: sh, run: echo not this}
+    - {shell: sh, run: echo but this, if: always()}
+"""})
+        job = self.do([{"uses": "tools/outer@v1", "id": "o", "with": {"word": "hey"}, "continue-on-error": True}, step("echo '${{ steps.o.outputs.all }} ${{ steps.o.outcome }}'")])
+        self.assertIn("hey! failure", job.text())
+        self.assertNotIn("\nnot this", job.text())
+        self.assertIn("\nbut this", job.text())
+        self.server.add_repository("tools/leak", {"action.yml": 'runs: {using: composite, steps: [{shell: sh, run: "echo ${{ secrets.S }}"}]}'})
+        self.assertIn('"secrets" cannot be used here', self.do([{"uses": "tools/leak@v1"}], result="failure", secrets={"S": "abcdef"}).text())
+
+    @staticmethod
+    def small_system():
+        """What an image needs to have a shell, taken from Alpine, so that no registry is asked."""
+        out = {}
+        loader = podman("run", "--rm", "localhost/test-alpine", "sh", "-c", "ls /lib/ld-musl-*.so.1")
+        for path in ("/bin/busybox", loader):
+            read = subprocess.run([PODMAN, *storage(), "run", "--rm", "localhost/test-alpine", "cat", path], capture_output=True, check=True)
+            out["root" + path] = (read.stdout, 0o755)
+        for name in ("sh", "touch", "pwd", "echo"):
+            out["root/bin/" + name] = ("busybox", "link")
+        return out
+
+    def test_docker_actions(self):
+        self.server.add_repository("tools/box", {
+            "action.yml": "inputs: {who: {default: world}}\noutputs: {said: {description: x}}\nruns: {using: docker, image: Dockerfile, args: ['${{ inputs.who }}', 'two words'], env: {MORE: '${{ inputs.who }}-env'}}",
+            **self.small_system(), "Dockerfile": "FROM scratch\nCOPY root /\nCOPY entry.sh /entry.sh\nENTRYPOINT [\"/entry.sh\"]\n",
+            "entry.sh": ('#!/bin/sh\necho "args $# $1 / $2 / $MORE / $INPUT_WHO"; pwd; touch made; echo said=$1 >> $GITHUB_OUTPUT\n', 0o755)})
+        job = self.do([{"uses": "tools/box@v1", "with": {"who": "docker"}, "id": "d"}, step("ls made; echo ${{ steps.d.outputs.said }}"),
+                       {"uses": "docker://localhost/test-alpine", "with": {"entrypoint": "/bin/echo", "args": "straight 'from an' image"}}])
+        for wanted in ("args 2 docker / two words / docker-env / docker", "\nmade\ndocker", "straight from an image"):
+            self.assertIn(wanted, job.text())
+        self.assert_clean()
+
+    def test_action_in_the_workspace(self):
+        job = self.do([step("mkdir -p .github/actions/own; printf 'runs: {using: composite, steps: [{run: echo own one, shell: sh}]}' > .github/actions/own/action.yml"), {"uses": "./.github/actions/own"}])
+        self.assertIn("\nown one", job.text())
+        self.assertIn("check that out first", self.do([{"uses": "./missing"}], result="failure").text())
+
+    def test_private_actions_need_the_right_to_see_them(self):
+        self.node_action("tools/hidden", private=True)
+        steps = [{"uses": "tools/hidden@v1"}]
+        self.do(steps, labels=("node",), may_see="tools/hidden")
+        # It is in the store of this machine now, and that changes nothing for others.
+        job = self.do(steps, labels=("node",), result="failure")
+        self.assertIn("cannot be found", job.text())
+
+    def test_hostile_repository(self):
+        self.server.add_repository("tools/evil", {
+            "action.yml": ("/etc/hostname", "link"), ".gitattributes": "* filter=evil\n", ".gitmodules": '[submodule "x"]\npath = x\nurl = ext::sh -c touch% /tmp/bad\n', "link": ("/", "link")})
+        job = self.do([{"uses": "tools/evil@v1"}], result="failure")
+        self.assertIn("There is no action.yml", job.text())
+
+
+class Ends(Case):
+    """How a job ends that does not go to its last step."""
+
+    def running(self, steps, **more):
+        """A job that has printed `now`."""
+        job = self.server.add(given(steps, **more))
+        self.assertTrue(self.server.wait(lambda: any(line[2] == "now" for line in job.lines), 60), self.runner.said() + job.text())
+        return job
+
+    def test_cancel(self):
+        began = time.monotonic()
+        job = self.running([
+            step("trap 'echo asked to stop; exit 1' INT; echo now; while true; do sleep 0.1; done"),
+            step("echo never"), step("echo tidy", **{"if": "always()"}), step("echo it was ${{ job.status }}", **{"if": "cancelled()"}), step("echo not me", **{"if": "failure()"})])
+        job.cancel = True
+        self.done(job)
+        self.assertLess(time.monotonic() - began, 60)
+        self.assertEqual(job.end["result"], "cancelled")
+        for wanted in ("asked to stop", "\ntidy", "\nit was cancelled"):
+            self.assertIn(wanted, job.text())
+        self.assertNotIn("\nnever", job.text())
+        self.assertNotIn("\nnot me", job.text())
+        self.assertEqual([job.steps[i]["result"] for i in range(1, 6)], ["cancelled", "skipped", "success", "success", "skipped"])
+        self.assert_clean()
+
+    def test_cancel_what_does_not_listen(self):
+        job = self.running([step("trap '' INT TERM; (trap '' INT TERM; while true; do sleep 0.2; done) & echo now; while true; do sleep 0.2; done"), step("ps -o args | grep -c '[s]leep 0.2' || true", **{"if": "always()"})])
+        job.cancel = True
+        self.done(job)
+        self.assertEqual(job.end["result"], "cancelled")
+        self.assertTrue(job.text().split("The job is over")[0].rstrip().endswith("\n0"), job.text())
+
+    def test_time_of_a_step_and_of_a_job(self):
+        job = self.do([step("sleep 60", **{"timeout-minutes": "0.02", "continue-on-error": True}), step("echo went on")])
+        self.assertIn("took longer than it may", job.text())
+        self.assertIn("\nwent on", job.text())
+        job = self.do([step("sleep 60"), step("echo last words", **{"if": "always()"})], result="failure", timeout_ms=6000)
+        self.assertEqual(job.end["reason"], "too-long")
+        self.assertIn("\nlast words", job.text())
+
+    def test_what_a_step_left_running(self):
+        job = self.do([step("(sleep 300; echo no) & echo started"), step("echo next")])
+        self.assertIn("\nnext", job.text())
+        self.assert_clean()
+
+    def test_the_server_does_not_want_it_any_more(self):
+        job = self.running([step("echo now; sleep 300")])
+        job.unwanted = True
+        self.assert_clean()
+        self.assertEqual(job.finishes, 0)
+
+
+class Crashes(Ends):
+    """Processes that are killed, and connections that are cut. No job begins twice, and no line is missing or twice."""
+
+    test_cancel = test_cancel_what_does_not_listen = test_time_of_a_step_and_of_a_job = None
+    test_what_a_step_left_running = test_the_server_does_not_want_it_any_more = None
+
+    COUNTING = "echo now; i=0; while [ $i -lt 60 ]; do echo count $i; i=$((i+1)); sleep 0.05; done"
+
+    def assert_counted(self, job):
+        self.assertEqual([line[2] for line in job.lines if line[2].startswith("count ")], [f"count {i}" for i in range(60)])
+
+    def test_service_killed_while_a_job_runs(self):
+        job = self.running([step(self.COUNTING), step("echo to the end")])
+        self.runner.stop(signal.SIGKILL)
+        time.sleep(0.5)
+        self.runner.start()
+        self.done(job)
+        self.assertEqual(job.end["result"], "success", job.text())
+        self.assert_counted(job)
+        self.assert_clean()
+
+    def test_service_stopped_and_job_goes_on_alone(self):
+        job = self.running([step(self.COUNTING)])
+        began = time.monotonic()
+        self.assertEqual(self.runner.stop(signal.SIGTERM), 0)
+        self.assertLess(time.monotonic() - began, 8)
+        self.done(job)
+        self.assert_counted(job)
+        self.assertEqual(job.end["result"], "success")
+
+    def test_job_killed(self):
+        job = self.running([step("echo now; sleep 300"), step("echo never")])
+        pid = self.runner.job_processes()[job.id]
+        os.kill(pid, signal.SIGKILL)
+        self.done(job)
+        self.assertEqual((job.end["result"], job.end["reason"]), ("failure", "lost"))
+        self.assertIn("The runner was interrupted", job.text())
+        self.assertEqual(job.steps[1]["result"], "failure")
+        self.assertEqual(job.steps[2]["result"], "skipped")
+        self.assert_clean()
+
+    def test_both_killed_as_when_the_machine_goes_down(self):
+        job = self.running([step("echo now; sleep 300")])
+        self.runner.stop(signal.SIGKILL)
+        os.kill(self.runner.job_processes()[job.id], signal.SIGKILL)
+        waiting = self.server.add(given([step("echo the next one")]))
+        self.runner.start()
+        self.done(job)
+        self.assertEqual(job.end["reason"], "lost")
+        self.done(waiting)
+        self.assertEqual(waiting.end["result"], "success")
+        self.assert_clean()
+
+    def test_killed_again_and_again(self):
+        """Whenever it happens: every job begins once at most, ends once, and nothing is left."""
+        import random
+        choose = random.Random(7)
+        jobs = [self.server.add(given([step("for i in 1 2 3 4 5; do echo count $i; sleep 0.1; done")])) for _ in range(6)]
+        for _ in range(10):
+            time.sleep(choose.uniform(0.05, 1.5))
+            if choose.random() < 0.5:
+                for pid in list(self.runner.job_processes().values())[:1]:
+                    try:
+                        os.kill(pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+            else:
+                self.runner.stop(signal.SIGKILL)
+                self.runner.start()
+        for job in jobs:
+            self.assertTrue(self.server.wait(lambda job=job: job.end is not None, 90), self.runner.said())
+            self.assertEqual(job.starts, 1)
+            counted = [line[2] for line in job.lines if line[2].startswith("count ")]
+            self.assertEqual(counted, [f"count {i}" for i in range(1, len(counted) + 1)])
+            if job.end["result"] == "success":
+                self.assertEqual(len(counted), 5)
+            else:
+                self.assertEqual(job.end["reason"], "lost", job.text())
+        self.assertEqual(self.server.wrong, [])
+        self.assert_clean()
+
+    def test_connections_that_are_cut(self):
+        for path in ("claim", "start", "lines", "steps", "finish"):
+            self.server.trouble(path + "$", "before", 2)
+            self.server.trouble(path + "$", "after", 2)
+            self.server.trouble(path + "$", "busy", 1)
+            self.server.trouble(path + "$", "proxy", 1)
+        job = self.server.add(given([step(self.COUNTING)]))
+        self.assertTrue(self.server.wait(lambda: job.end is not None, 150), self.runner.said())
+        self.assertEqual(job.end["result"], "success")
+        self.assert_counted(job)
+        self.assertEqual(self.server.wrong, [])
+        self.assert_clean()
+
+    def test_server_away_for_a_while(self):
+        job = self.running([step(self.COUNTING), step("echo done > /workspace/x; echo and on")])
+        self.server.down()
+        # The job goes on meanwhile, to its end.
+        end = time.monotonic() + 40
+        while time.monotonic() < end and not (self.runner.data / "jobs" / "1" / "end.json").exists():
+            time.sleep(0.1)
+        self.assertTrue((self.runner.data / "jobs" / "1" / "end.json").exists())
+        self.server.up()
+        self.done(job)
+        self.assert_counted(job)
+        self.assertIn("\nand on", job.text())
+
+    def test_killed_when_only_the_end_was_missing(self):
+        job = self.running([step("echo now; sleep 1; echo last")])
+        self.server.down()
+        end = time.monotonic() + 40
+        while time.monotonic() < end and not (self.runner.data / "jobs" / "1" / "end.json").exists():
+            time.sleep(0.1)
+        os.kill(self.runner.job_processes()[1], signal.SIGKILL)
+        self.server.up()
+        self.done(job)
+        self.assertEqual(job.end["result"], "success")
+        self.assertIn("\nlast", job.text())
+
+
+class Hostile(Case):
+    def test_what_a_job_puts_in_the_place_of_its_files(self):
+        for do, says in (
+            ("rm $GITHUB_OUTPUT; ln -s /etc/hostname $GITHUB_OUTPUT", "GITHUB_OUTPUT cannot be used"),
+            ("rm $GITHUB_ENV; mkfifo $GITHUB_ENV", "GITHUB_ENV cannot be used"),
+            ("head -c 3000000 /dev/zero | tr '\\0' x > $GITHUB_OUTPUT", "is larger than"),
+            ("rm -rf $GITHUB_PATH; mkdir $GITHUB_PATH", "GITHUB_PATH cannot be used"),
+            ("echo 'x<<END' > $GITHUB_ENV", "has no end"),
+        ):
+            job = self.do([step(do), step("echo after")], result="failure")
+            self.assertIn(says, job.text())
+            self.assertNotIn("\nafter", job.text())
+
+    def test_the_runner_is_out_of_reach(self):
+        job = self.do([step("""
+            ls /blood-source; touch /blood-source/helper && echo BAD; touch /blood-source/room/x && echo BAD
+            env | grep -c TOKEN; cat /proc/1/environ | tr '\\0' '\\n' | grep -i token && echo BAD
+            ls /blood-source/room; true""", shell="sh {0}")])
+        self.assertNotIn("\nBAD", job.text())
+        self.assertNotIn(SECRET, job.text())
+
+    def test_nothing_of_a_workflow_is_an_argument_on_the_machine(self):
+        job = self.server.add(given([step("echo now; sleep 4", env={"S": "${{ secrets.S }}", "PLAIN": "visible-word"})], secrets={"S": "deep-secret"}))
+        self.server.wait(lambda: any(line[2] == "now" for line in job.lines), 60)
+        everything = b""
+        for one in Path("/proc").iterdir():
+            if one.name.isdigit():
+                try:
+                    words = (one / "cmdline").read_bytes()
+                    if b"podman" in words or b"conmon" in words or b"crun" in words:
+                        everything += words
+                except OSError:
+                    pass
+        self.assertIn(b"exec", everything)
+        for word in (b"deep-secret", b"visible-word", job.token.encode()):
+            self.assertNotIn(word, everything)
+        self.done(job)
+
+    def test_limits(self):
+        if WORLD.missing:
+            self.skipTest("this machine has no limits")
+        job = self.do([step("cat /sys/fs/cgroup/memory.max /sys/fs/cgroup/pids.max"), step("tail /dev/zero", id="eats", **{"continue-on-error": True}), step("echo ${{ steps.eats.outcome }}")])
+        self.assertIn("\n1073741824\n2048", job.text())
+        self.assertIn("\nfailure", job.text())
+
+
+class Caches(Case):
+    def cached(self, write, read, key="deps-1", restore="", **more):
+        use = {"path": "stuff", "key": key}
+        if restore:
+            use["restore-keys"] = restore
+        return self.do([
+            {"uses": f"actions/cache@{ACTIONS['cache']}", "id": "c", "with": use},
+            step("echo "hit=[${{ steps.c.outputs.cache-hit }}] had=[$(cat stuff/file 2>/dev/null || true)]"; mkdir -p stuff; head -c 3000000 /dev/urandom > stuff/large; echo made by ${{ github.sha }} > stuff/file"),
+        ], labels=("node",), cache={"repository": more.pop("repository", "12"), "write": write, "read": read}, **more)
+
+    def test_between_jobs(self):
+        self.server.use_repository("actions/cache", WORLD.actions / "cache")
+        main, feature, outside = "refs/heads/main", "refs/heads/feature", "refs/pull/3/merge"
+        first = self.cached(main, [main])
+        self.assertIn("hit=[]", first.text().replace("hit=[false]", "hit=[]"))
+        self.assertNotRegex(first.text(), r"##\[(warning|error)\]")
+        again = self.cached(main, [main])
+        self.assertIn("hit=[true]", again.text())
+        self.assertIn(f"had=[made by {'a' * 40}]", again.text())
+        # Another branch reads that of the default branch, and writes for itself.
+        other = self.cached(feature, [feature, main], key="deps-2", restore="deps-", github={"sha": "b" * 40})
+        self.assertIn(f"had=[made by {'a' * 40}]", other.text())
+        self.assertNotIn("hit=[true]", other.text())
+        # The default branch does not see what the other one wrote, and neither does another repository.
+        self.assertIn(" had=[]", self.cached(main, [main], key="deps-2", github={"sha": "c" * 40}).text())
+        self.assertNotIn("hit=[true]", self.cached(main, [main], repository="13").text())
+        self.assertNotIn("hit=[true]", self.cached(outside, [outside], key="deps-2").text())
+        self.assert_clean()
+
+
+def main():
+    global BINARY, WORLD
+    words = sys.argv[1:]
+    if words and Path(words[0]).is_file():
+        BINARY = Path(words.pop(0)).resolve()
+    if not PODMAN:
+        if os.environ.get("PODMAN") == "required":
+            sys.exit("Podman is missing, and PODMAN=required")
+        print("SKIPPED: the runner was not tested, because there is no podman")
+        return 0
+    WORLD = World()
+    try:
+        WORLD.prepare()
+        print(f"podman {WORLD.version}" + (f", without limits for {', '.join(WORLD.missing)}" if WORLD.missing else ""), flush=True)
+        loader = unittest.TestLoader()
+        names = [t.id() for group in loader.loadTestsFromModule(sys.modules["__main__"]) for t in group]
+        chosen = [n for n in names if not words or any(w in n for w in words)]
+        return run_all(chosen)
+    finally:
+        WORLD.end()
+
+
+def run_all(names):
+    """Side by side: most of the time is waiting for Podman."""
+    if not names:
+        sys.exit("no test has such a name")
+
+    def one(name):
+        result = unittest.TestResult()
+        began = time.monotonic()
+        unittest.defaultTestLoader.loadTestsFromName(name.split(".", 1)[1], sys.modules["__main__"]).run(result)
+        return name, result, time.monotonic() - began
+
+    failed = 0
+    with concurrent.futures.ThreadPoolExecutor(int(os.environ.get("RUNNER_TEST_THREADS") or 4)) as pool:
+        for name, result, seconds in pool.map(one, names):
+            wrong = result.failures + result.errors
+            failed += bool(wrong)
+            print(f"{'FAILED' if wrong else 'ok'}  {name.split('.', 1)[1]}  {seconds:.1f} s", flush=True)
+            for _, why in wrong:
+                print(why)
+    print(f"{len(names) - failed} of {len(names)} passed")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
