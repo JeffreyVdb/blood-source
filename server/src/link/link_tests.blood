@@ -209,5 +209,5 @@ test "each door answers its own questions" {
     let keys = std.bytes.of_str("{\"op\":\"keys\",\"user\":\"git\",\"kind\":\"a\",\"content\":\"b\"}")
     let admin = std.bytes.of_str("{\"op\":\"admin\",\"what\":1}")
     assert read_request(.Ssh, keys) is .Some(.Keys(_)) && read_request(.Control, keys) is .None
-    assert read_request(.Control, admin) is .Some(.Admin { .. }) && read_request(.Ssh, admin) is .None
+    assert read_request(.Control, admin) is .Some(.Admin { .. }) && read_request(.Ssh, admin) is .None && read_request(.Worker, admin) is .None
 }

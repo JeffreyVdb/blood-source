@@ -170,7 +170,7 @@ priv fn read_request(purpose: Purpose, content: [u8]) -> Option<Asked> {
             (.Ssh, "session") => .Some(Asked.Session(std.json.decode<SessionRequest>(text)?)),
             (.Control, "hook") => .Some(Asked.Hook(std.json.decode<HookRequest>(text)?)),
             (.Control, "admin") => .Some(Asked.Admin { text }),
-            (.Control, "worker") => .Some(Asked.Worker(std.json.decode<WorkerCall>(text)?)),
+            (.Worker, "worker") => .Some(Asked.Worker(std.json.decode<WorkerCall>(text)?)),
             _ => .None,
         }
     } catch {

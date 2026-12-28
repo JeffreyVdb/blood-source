@@ -32,6 +32,8 @@ priv fn update_head(who: bs.access.Subject, repository: i64, number: i64, by: Op
     if way == .Rebase && !s.allow_update_rebase { fail bs.work.Failure.Forbidden(.MergeMethodOff) }
     await_merge(m)?
     let git = place_of(from)?
+    bs.vcs.VersionControl.hold(git)
+    defer bs.vcs.VersionControl.release(git)
     let road = way_back(who, repository, from)
     for _ in 0..TRIES {
         let now = again(m.id)?
@@ -116,8 +118,11 @@ priv fn restore_head(who: bs.access.Subject, repository: i64, number: i64) needs
     let _ = bs.work.allowed(who, from, .WriteRepository)?
     if head_tip(m)? is .Some(_) { fail bs.work.Failure.Conflict(.MergeHeadThere) }
     let (git, last) = (place_of(from)?, id_of(m.head_commit)?)
-    // Usually the fork still has the commit, and nothing goes from one to the other.
-    let is_there = (try bs.vcs.VersionControl.contains_commit(git, last, last)).ok() ?? false
+    bs.vcs.VersionControl.hold(git)
+    defer bs.vcs.VersionControl.release(git)
+    // Usually the fork still has all of it, and nothing goes from one to the other. The commit alone says little: a graph
+    // of commits can name one that is gone.
+    let is_there = asked(try bs.vcs.VersionControl.is_whole(git, [last]))?
     if !is_there && carry(way_back(who, repository, from), git, last)? is .Some(_) { fail bs.work.Failure.Forbidden(.BasePrivate) }
     move_head(who, from, m.head_branch, .None, .Some(m.head_commit.clone())) catch {
         bs.pushes.Failure.Outdated { .. } => fail bs.work.Failure.Conflict(.MergeHeadThere),

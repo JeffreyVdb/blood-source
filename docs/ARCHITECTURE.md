@@ -87,6 +87,7 @@ In `server/src/`, one directory per namespace:
   repositories/              <k[0..2]>/<k>.git for each repository, k being its storage_key
     maintenance.lock         held with flock while files of repositories are deleted or backed up
   work/                      jobs of the worker, one directory each. Links to packs, and new packs that are not in use yet
+    server.sock              there while the server runs. A worker asks it for work
     worker.lock              held with flock by the one worker, and says who it is
     git.lock                 held with flock by the worker and every Git that it started
   cache/last-commits/        <k>/<hash of a path>: who last changed what in a directory that Git takes long for.
@@ -126,7 +127,7 @@ Only the holder of `lock` writes, except in `work/`, where the [worker](BACKGROU
 
 `serve` loads OpenSSL and opens its port first, then looks for Git, then opens the store, and answers only after that. So a missing OpenSSL, an old Git, a wrong address or too many workers never lead to a migration, and nobody gets an answer from a store that is not ready: whoever connects early waits in the system's queue. With the store open it ends every Git that an earlier server left, clears away what killed ones left, and repairs the record of pushes that were cut short, all before the first answer ([why](GIT-AND-ACCOUNTS.md#when-the-server-dies-while-git-runs)). After that it compares all other repositories with the database, in the background. If there has never been an account, it makes a setup code and writes it to the log just before it answers ([why at every level](CONFIGURATION.md#logs)). On SIGTERM or SIGINT it takes no new connections, lets running requests finish for `http.drain_seconds`, and closes the store last. A second signal ends the process at once. No acknowledged write is lost.
 
-The socket for sshd is opened between the port and the store, and `control.sock` after the store, because only the holder of `lock` may have it. A socket that a crash left is replaced; one that a living server answers on, and anything that is no socket, stops the start. When the server stops, sshd's socket goes at once. Sessions of Git over SSH get `http.drain_seconds` too, then they are ended. `control.sock` stays until the last session and the last request are done, because a push that is under way still needs its hook.
+The socket for sshd is opened between the port and the store, and `control.sock` and `work/server.sock` after the store, because only the holder of `lock` may have them. A socket that a crash left is replaced; one that a living server answers on, and anything that is no socket, stops the start. When the server stops, sshd's socket goes at once. Sessions of Git over SSH get `http.drain_seconds` too, then they are ended. `control.sock` stays until the last session and the last request are done, because a push that is under way still needs its hook.
 
 After an I/O error or damage in the file the database stops writing until the next start. `/readyz` then answers 503, `ready` is false in the status, and the log says why, once. `/healthz` stays 200, because a restart by a supervisor does not repair a disk.
 

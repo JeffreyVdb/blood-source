@@ -3,7 +3,7 @@ namespace bs.vcs
 
 /// The calls in spawn.c and leash.c.
 pub shareable extern service Sys {
-    fn spawn(words: [u8], args: u64, vars: u64, keep: i32, memory: u64, seconds: u64, score: i32, mut ends: [i32]) -> i64 = "bs_vcs_spawn"
+    fn spawn(words: [u8], args: u64, vars: u64, keep: i32, claim: i32, memory: u64, seconds: u64, score: i32, mut ends: [i32]) -> i64 = "bs_vcs_spawn"
     fn memory() -> u64 = "bs_vcs_memory"
     fn can_limit() -> i32 = "bs_vcs_can_limit"
     fn step_back(pid: i32) -> i32 = "bs_vcs_step_back"
@@ -136,8 +136,8 @@ pub struct Allowance {
 }
 
 /// Starts a process that holds a slot already. `words` are the arguments and the environment, each
-/// ending with NUL.
-priv fn start_child(words: [u8], args: u64, vars: u64, limit_ms: u64, slot: Slot, may: Allowance) -> Child needs { Machine } fails { Error } {
+/// ending with NUL. For `claim` see [[Repository.claim]].
+priv fn start_child(words: [u8], args: u64, vars: u64, limit_ms: u64, slot: Slot, may: Allowance, claim: i32) -> Child needs { Machine } fails { Error } {
     let quiet = std.sys.ignore_sigpipe_scoped() catch {
         std.os.Errno { code } => {
             Engine.give_back(slot)
@@ -152,7 +152,7 @@ priv fn start_child(words: [u8], args: u64, vars: u64, limit_ms: u64, slot: Slot
         },
     }
     let ends: [i32; 4] = [-1; 4]
-    let pid = Sys.spawn(words, args, vars, Engine.found().leash, may.memory, may.seconds, may.score, mut ends)
+    let pid = Sys.spawn(words, args, vars, Engine.found().leash, claim, may.memory, may.seconds, may.score, mut ends)
     if pid <= 0 {
         std.sys.Poll.close(mut poller) ?? ()
         std.sys.SigpipeGuard.restore(move quiet)

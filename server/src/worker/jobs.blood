@@ -5,7 +5,7 @@
 /// nothing about a job is anywhere else, so each side can end and begin again at any time:
 ///
 /// - `job.json` says what to do. It is there from the first moment, because the directory gets its name last.
-/// - `claim` is locked by whoever is doing it.
+/// - `claim` is locked by whoever is doing it, together with every Git that it started for that.
 /// - `begun` has a line for each time that somebody began.
 /// - `done` is the result. It is there when everything that it speaks of is on the disk.
 /// - `room` only takes up space, so that a full disk leaves some for a result that says so.
@@ -61,7 +61,7 @@ pub struct Open {
 }
 
 /// What doing a job needs.
-pub bundle Hands = { bs.vcs.VersionControl, bs.vcs.Engine, std.sys.Fs, std.sys.Clock }
+pub bundle Hands = { bs.vcs.VersionControl, bs.vcs.Engine, bs.vcs.Sys, std.os.Libc, std.sys.Fs, std.sys.Clock }
 
 pub fn place_of(l: bs.store.Layout, name: str) -> str { "${l.work}/$name" }
 
@@ -73,10 +73,30 @@ priv fn this_boot() -> str needs { std.sys.Fs } {
 }
 
 /// Whether a job without a result can still be done.
-pub fn is_from_now(j: Job) -> bool needs { std.sys.Fs } { j.boot == this_boot() }
+pub fn is_from_now(j: Job) -> bool needs { std.sys.Fs } { is_same_boot(j.boot, this_boot()) }
+
+/// Two starts that nobody knows are not the same.
+priv fn is_same_boot(a: str, b: str) -> bool { a != "" && a == b }
+
+/// Whether the system says which start of the machine this is. Without that, no job can be made: nobody could tell
+/// whether it is from before a power cut.
+pub fn can_make() -> bool needs { std.sys.Fs } { this_boot() != "" }
 
 /// Whether a directory in `work` is one that is being made or deleted.
-pub fn is_halfway(name: str) -> bool { name.ends_with(NEW) || name.ends_with(GONE) }
+pub fn is_halfway(name: str) -> bool { is_ours(name) && !is_name(name) }
+
+/// Whether [[make]] gives such names to jobs: `<milliseconds>-<repository>`.
+priv fn is_name(name: str) -> bool {
+    let parts = name.split("-")
+    parts.len() == 2 && parts.all({ p => p != "" && std.bytes.of_str(p).all({ b => b >= '0' && b <= '9' }) })
+}
+
+/// The same with what is behind it while a job is being made or deleted. Everything else in `work` belongs to somebody else.
+pub fn is_ours(name: str) -> bool {
+    let left = name.clone()
+    for ending in [GONE, NEW] { if left.ends_with(ending) { left = left[0..left.len() - ending.len()].clone() } } // slice: it ends with that
+    is_name(left)
+}
 priv const NEW: str = ".new"
 priv const GONE: str = ".gone"
 
@@ -121,7 +141,7 @@ pub fn discard(l: bs.store.Layout, name: str) needs { std.sys.Fs } {
 
 /// The names of all jobs, the oldest first.
 pub fn names(l: bs.store.Layout) -> Vec<str> needs { std.sys.Fs } {
-    let out = [e.name.clone() for e in std.sys.Fs.list(l.work) ?? [] if e.kind is .Dir && !is_halfway(e.name)]
+    let out = [e.name.clone() for e in std.sys.Fs.list(l.work) ?? [] if e.kind is .Dir && is_name(e.name)]
     out.sort()
     out
 }
@@ -153,11 +173,12 @@ pub fn read_outcome(l: bs.store.Layout, name: str) -> Option<Outcome> needs { st
 pub fn has_outcome(l: bs.store.Layout, name: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists("${place_of(l, name)}/done") ?? false }
 
 /// Deletes what nobody can use: what was cut short, what another version made, and what a power cut may have
-/// damaged. Answers the names of what it deleted. Only for the one who makes jobs.
+/// damaged. Leaves alone what has another name than a job. Answers the names of the jobs that it deleted. Only for the one who makes jobs.
 pub fn tidy(l: bs.store.Layout) -> Vec<str> needs { std.sys.Fs } {
     let gone: Vec<str> = []
     for e in std.sys.Fs.list(l.work) ?? [] {
-        if !(e.kind is .Dir) { continue }
+        // A file system that is mounted there has a directory `lost+found`, for example.
+        if !(e.kind is .Dir) || !is_ours(e.name) { continue }
         if is_halfway(e.name) { discard(l, e.name); continue }
         let usable = match read_job(l, e.name) {
             .None => false,
@@ -223,6 +244,10 @@ pub fn do_job(l: bs.store.Layout, name: str) -> Turn needs { Hands } {
     // Closing it gives the lock back.
     defer std.sys.Fs.close_quiet(move fd)
     if (try std.sys.Fs.lock(fd, .ExclusiveNonBlocking)).is_err() { return .Taken }
+    // For its processes. If this one is killed, they hold the lock on, and nobody else begins beside them.
+    let claim = bs.vcs.Sys.keep(fd.borrow().raw_fd())
+    if claim < 0 { return .Left }
+    defer std.sys.close_raw(claim)
     if has_outcome(l, name) { return .Done }
     if !is_from_now(job) { return .Left }
     let begin = std.sys.Clock.now()
@@ -233,18 +258,18 @@ pub fn do_job(l: bs.store.Layout, name: str) -> Turn needs { Hands } {
     }
     let noted = tries >= MOST_TRIES || (try note_try(place)).is_ok()
     // Without a note of it, it could end one worker after the other.
-    let tried: Option<Outcome> = if noted { try_job(place, job, tries) } else { .Some(failed("There is no space left in ${l.work}.", true)) }
+    let tried: Option<Outcome> = if noted { try_job(place, job, tries, claim) } else { .Some(failed("There is no space left in ${l.work}.", true)) }
     let .Some(out) = tried else { return .Stopping }
     out.milliseconds = (std.sys.Clock.now() - begin) / 1_000_000
     match try write_outcome(place, out) { .Ok(_) => .Done, .Err(_) => .Left }
 }
 
 /// `None` if this process has to stop.
-priv fn try_job(place: str, job: Job, tries: u64) -> Option<Outcome> needs { Hands } {
+priv fn try_job(place: str, job: Job, tries: u64, claim: i32) -> Option<Outcome> needs { Hands } {
     if tries >= MOST_TRIES {
         return .Some(failed("The process that did it was ended $tries times. If the log of the system says that memory ran out, lower git.memory_mb or give it more.", false))
     }
-    match try do_kind(place, job) {
+    match try do_kind(place, job, claim) {
         .Ok(o) => .Some(o.clone()),
         .Err(.Halted) => {
             // Being told to stop is no failure of the job.
@@ -263,9 +288,9 @@ priv fn failed(reason: str, again: bool) -> Outcome {
     Outcome { format: FORMAT, made_by: bs.build_info.VERSION, failed: .Some(reason.clone()), again, milliseconds: 0, packed: .None }
 }
 
-priv fn do_kind(place: str, job: Job) -> Outcome needs { Hands } fails { bs.vcs.Error } {
+priv fn do_kind(place: str, job: Job, claim: i32) -> Outcome needs { Hands } fails { bs.vcs.Error } {
     let .Some(what) = job.pack else { return failed("There is nothing to do.", false) }
-    let packed = bs.vcs.VersionControl.pack_apart(place, what)?
+    let packed = bs.vcs.VersionControl.pack_apart(place, what, claim)?
     Outcome { format: FORMAT, made_by: bs.build_info.VERSION, failed: .None, again: false, milliseconds: 0, packed: .Some(packed) }
 }
 

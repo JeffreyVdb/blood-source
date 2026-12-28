@@ -188,7 +188,7 @@ priv const QUIET_NS: u64 = 60_000_000_000
 priv const ACCEPT_TURN: u64 = 64
 
 /// The number under which a door is watched. Its place in the list changes when another door closes.
-priv fn Purpose.token(p: Purpose) -> std.sys.Token { std.sys.Token { raw: match p { .Control => 0, .Ssh => 1 } } }
+priv fn Purpose.token(p: Purpose) -> std.sys.Token { std.sys.Token { raw: match p { .Control => 0, .Ssh => 1, .Worker => 2 } } }
 
 priv fn attend(move doors: Vec<Door>, hub: Hub, state: std.sync.Shared<State>, stopper: httpd.Stopper, finish: Finish, limits: Limits) needs { Keys, Host } {
     let poll = std.sys.Poll.open() catch {

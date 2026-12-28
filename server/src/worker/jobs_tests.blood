@@ -44,17 +44,23 @@ test "only what somebody can use stays" {
         write_there(l, "7-7.new", "job.json", std.json.encode(now))?
         write_there(l, "8-7.gone", "job.json", std.json.encode(now))?
         write_there(l, "9-7", "job.json", "{")?
-        write_there(l, "a-7", "tips", "")?
         std.sys.Fs.write("${l.work}/worker.lock", [])?
-        assert names(l) == ["1-7", "2-7", "3-7", "4-7", "5-7", "6-7", "9-7", "a-7"]
+        // None of these is a name that a job gets, so they belong to somebody else.
+        let others: Vec<str> = ["a-7", "lost+found", "backup", "7", "1-7-3", "1-", "-7", ".new", "1-7.old"]
+        for other in others { write_there(l, other, "tips", "")? }
+        assert names(l) == ["1-7", "2-7", "3-7", "4-7", "5-7", "6-7", "9-7"]
         let gone = tidy(l)
         gone.sort()
-        assert gone == ["2-7", "4-7", "5-7", "6-7", "9-7", "a-7"]
-        assert names(l) == ["1-7", "3-7"] && std.sys.Fs.exists("${l.work}/worker.lock")? && std.sys.Fs.list(l.work)?.len() == 3
+        assert gone == ["2-7", "4-7", "5-7", "6-7", "9-7"]
+        assert names(l) == ["1-7", "3-7"] && std.sys.Fs.exists("${l.work}/worker.lock")? && std.sys.Fs.list(l.work)?.len() == 3 + others.len()
         assert has_work(l)
         discard(l, "1-7")
         assert !has_work(l) && [j.name.clone() for j in open_jobs(l)] == ["3-7"]
     }
+}
+
+test "without the number of this start of the machine, no work is taken for one of now" {
+    assert is_same_boot("a", "a") && !is_same_boot("a", "b") && !is_same_boot("", "") && !is_same_boot("a", "") && !is_same_boot("", "a")
 }
 
 test "a result names nothing outside of its directory" {

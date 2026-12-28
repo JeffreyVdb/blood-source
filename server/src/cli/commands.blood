@@ -59,7 +59,7 @@ Caddy in front for HTTPS. On its first start it creates the data directory. Afte
 an upgrade it makes a snapshot of the database in snapshots/, then brings the
 database up to date. Stop it with Ctrl+C or SIGTERM."#)
     Serve(ServeArguments),
-    @cli.Command(help: r#"Do what takes long, beside the server
+    @cli.Command(help: r#"Run long background work beside the server
 
 It packs repositories, with its own limits on memory and processor, and goes on
 while the server restarts. The service blood-source-worker runs it. Without that

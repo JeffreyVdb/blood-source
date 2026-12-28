@@ -93,6 +93,8 @@ priv fn open_new(who: bs.access.Subject, repository: i64, n: New) -> i64 needs {
     } })
     if !is_possible && tried is .Err(e) { fail e.clone() }
 
+    bs.vcs.VersionControl.hold(git)
+    defer bs.vcs.VersionControl.release(git)
     if carry(row.way, git, p.head)? is .Some(b) { fail kept_out(b) }
     let kept = keep(git, p.head)?
     let placed = bs.work.write({ tx => provide { sql.InTx(tx) } { insert_new(who, n, row)? } }) catch {

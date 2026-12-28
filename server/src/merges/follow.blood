@@ -58,6 +58,8 @@ priv struct NewHead { id: str, by: Option<i64>, token: Option<i64>, is_forced: b
 /// Answers false if the commits may not come here. Then it stays as it is, until somebody allows it again.
 priv fn follow_push(m: MergeRequest, tip: str) -> bool needs { Parts } fails { bs.work.Failure } {
     let git = place_of(m.repository_id)?
+    bs.vcs.VersionControl.hold(git)
+    defer bs.vcs.VersionControl.release(git)
     let new = id_of(tip)?
     let from = m.head_repository_id ?? fail bs.work.Failure.Busy
     if carry(way_in(m, from)?, git, new)? is .Some(_) { return false }

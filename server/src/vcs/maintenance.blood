@@ -159,6 +159,8 @@ priv fn index_packs(repo: Repository, r: Replaced) needs { Machine } fails { Err
 /// Deletes packs, the index of each first: without it, nobody looks for the rest.
 priv fn delete_packs(repo: Repository, names: Vec<str>) needs { Machine } fails { Error } {
     for name in names {
+        // Somebody has marked it a moment ago.
+        if std.sys.Fs.exists("${repo.dir}/objects/pack/$name.keep") ?? true { continue }
         for ending in ["idx", "pack", "rev", "mtimes", "bitmap"] {
             match try std.sys.Fs.remove("${repo.dir}/objects/pack/$name.$ending") {
                 .Ok(_) => (),

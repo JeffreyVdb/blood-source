@@ -106,6 +106,15 @@ priv fn run_server(config: bs.config.Config, starter: bs.worker.Starter) -> Exit
     }
 
     let layout = bs.store.Layout.new(config.data)
+    // Nobody needs it for pushes and pages, so the server goes on without it. A worker then looks for work when it starts.
+    match try open_worker_door(layout) {
+        .Ok(door) => doors.push_linear(move door),
+        .Err(p) => {
+            let reason = "${p.what} ${p.next}"
+            std.Log.log(.Error, "worker", "could not make the socket for workers", [.Str("reason", reason)])
+        },
+    }
+
     let leash = match try start_with_git(layout) {
         .Ok(leash) => leash,
         .Err(e) => {
@@ -400,7 +409,7 @@ priv fn log_repaired(what: str, done: bs.pushes.Repaired) needs { std.Log } {
 
 /// The thread that maintains repositories.
 priv fn maintain_until_halted(db: bs.store.Handle, l: bs.store.Layout, starter: bs.worker.Starter) needs {
-    bs.vcs.Sys, std.sys.Process, bs.worker.Crew, csqlite.Sys, std.sys.Clock, std.Log, bs.ops.Disk, bs.web.Shared, bs.vcs.Engine, bs.maintenance.Orders, bs.store.Bell,
+    bs.vcs.Sys, std.os.Libc, std.sys.Process, bs.worker.Crew, csqlite.Sys, std.sys.Clock, std.Log, bs.ops.Disk, bs.web.Shared, bs.vcs.Engine, bs.maintenance.Orders, bs.store.Bell,
 } {
     provide { bs.store.Database(db), bs.repositories.Git.Real, bs.repositories.Storage.On(l), bs.worker.Builder.ByWorker(starter) } { bs.maintenance.keep_house(l) }
 }
@@ -504,6 +513,11 @@ priv fn close_doors(move doors: Vec<bs.link.Door>) needs { Machine } {
 }
 
 /// Why there is no socket. `other` is one more way out.
+priv fn open_worker_door(l: bs.store.Layout) -> bs.link.Door needs { Machine } fails { Problem } {
+    bs.worker.need_directory(l) catch { e => fail Problem { what: "Could not make ${l.work}: ${e.kind.message()}.", next: "Make it belong to the user of the server." } }
+    bs.link.open_door(bs.link.worker_socket(l.root), .Worker, 384, []) catch { e => fail no_door(e, "") }
+}
+
 priv fn no_door(e: bs.link.DoorError, other: str) -> Problem {
     let (what, next): (str, str) = match e {
         .InUse { path } => ("Another server answers at the socket $path.", "Stop it first."),

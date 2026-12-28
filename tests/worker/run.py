@@ -36,21 +36,35 @@ from programs import copy_program, write_program  # noqa: E402
 SECONDS = float(os.environ.get("BLOOD_SOURCE_TEST_SECONDS", "20"))
 SEED = int(os.environ.get("BLOOD_SOURCE_TEST_SEED", random.randrange(1 << 32)))
 CI = bool(os.environ.get("CI"))
+# Only the cases of a test with this in their name.
+ONLY = os.environ.get("BLOOD_SOURCE_TEST_ONLY", "")
 
 # The commands that a worker runs for a job, in their order. A gate is one of them, and a side.
 STAGES = ("for-each-ref", "pack-objects", "multi-pack-index", "commit-graph")
+# Commands of the server itself in a repository, for the gates that `Shop.shut` closes.
+OWN = ("for-each-ref", "update-ref", "fetch", "merge-tree", "commit-tree", "hash-object", "mktag", "rev-list", "merge-base")
 BETWEEN = """#!/bin/sh
-# Only what works in <data>/work is looked at.
+# Only what works in <data>/work is looked at, and what the server does in a repository while a gate for that is shut.
 side() {{
-    if [ -e {top}/gate ] && [ "$(cat {top}/gate 2> /dev/null)" = "$1 $word" ]; then
-        echo $$ > {top}/reached.new && mv {top}/reached.new {top}/reached
-        while [ -e {top}/gate ]; do sleep 0.02; done
-    fi
+    for gate in {top}/$gates; do
+        read -r when what where 2> /dev/null < "$gate" || continue
+        if [ "$when" = "$1" ] && case "|$what| $all" in *"|$word|"*" "*"$where"*) ;; *) false ;; esac; then
+            echo $$ > "$gate.by.new" && mv "$gate.by.new" "{top}/reached${{gate#{top}/gate}}"
+            while [ -e "$gate" ]; do sleep 0.02; done
+        fi
+    done
 }}
-case "$*" in *"--git-dir={data}/work/"*) ;; *) exec {git} "$@" ;; esac
+all="$*"
+case "$all" in
+    *"--git-dir={data}/work/"*) gates=gate words="{stages}" ;;
+    *"--git-dir={data}/repositories/"*)
+        ls {top}/gate-* > /dev/null 2>&1 || exec {git} "$@"
+        gates="gate-*" words="{own}" ;;
+    *) exec {git} "$@" ;;
+esac
 word=
-for w in {stages}; do case " $* " in *" $w "*) word=$w ;; esac; done
-echo "$word" >> {top}/commands
+for w in $words; do case " $* " in *" $w "*) word=$w ;; esac; done
+[ "$gates" = gate ] && echo "$word" >> {top}/commands
 side before
 {git} "$@"
 code=$?
@@ -107,7 +121,7 @@ class Shop(World):
         Path(top).mkdir(exist_ok=True)
         between = Path(top) / "git"
         super().__init__(top, people=people, ssh=False, config=f'[git]\nprogram = "{between}"\n')
-        write_program(between, BETWEEN.format(top=self.top, data=self.data, git=shutil.which("git"), stages=" ".join(STAGES)))
+        write_program(between, BETWEEN.format(top=self.top, data=self.data, git=shutil.which("git"), stages=" ".join(STAGES), own=" ".join(OWN)))
         self.worker, self.n, self.confirmed = None, 0, {}
         self.id = None
         self.start()
@@ -133,7 +147,7 @@ class Shop(World):
 
     def order(self, *words, name="bob/tool"):
         """`maintenance run`, which tells the server to. Answers the process."""
-        return subprocess.Popen([str(self.program()), "maintenance", "run", name, *words, "--json", "--data", str(self.data)], env={"PATH": os.environ["PATH"]},
+        return subprocess.Popen([str(self.program()), "maintenance", "run", name, *words, "--json", "--data", str(self.data), "--config", str(self.config)], env={"PATH": os.environ["PATH"]},
                                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8", start_new_session=True)
 
     def result(self, order):
@@ -158,6 +172,23 @@ class Shop(World):
     def open_gate(self):
         (self.top / "gate").unlink(missing_ok=True)
 
+    def shut(self, name, stage, side="after", repository=None):
+        """A gate for what the server itself does, in this repository or in any. Several can be shut."""
+        where = f"--git-dir={self.directory(repository)}" if repository else ""
+        (self.top / f"reached-{name}").unlink(missing_ok=True)
+        (self.top / f"{name}.new").write_text(f"{side} {stage} {where}\n")
+        (self.top / f"{name}.new").rename(self.top / f"gate-{name}")
+
+    def is_at(self, name):
+        return (self.top / f"reached-{name}").exists()
+
+    def wait_at(self, name):
+        wait(lambda: self.is_at(name), why=lambda: f"the gate {name}. {self.state()}")
+
+    def let_through(self, *names):
+        for name in names:
+            (self.top / f"gate-{name}").unlink(missing_ok=True)
+
     def commands(self, word):
         """How often Git was run with it for a job."""
         path = self.top / "commands"
@@ -178,8 +209,8 @@ class Shop(World):
         worked = [json.loads(line) for line in log.read_text().splitlines() if line.startswith("{")] if log.exists() else []
         return f"jobs {self.jobs()}, server {short(said[-8:])}, worker {short(worked[-8:])}"
 
-    def packs(self):
-        return sorted(p.stem for p in (self.directory(self.id) / "objects/pack").glob("pack-*.pack"))
+    def packs(self, repository=None):
+        return sorted(p.stem for p in (self.directory(repository or self.id) / "objects/pack").glob("pack-*.pack"))
 
     def server_said(self, msg):
         with self.server.changed:
@@ -195,6 +226,8 @@ class Shop(World):
 
     def check_all(self):
         """What was confirmed is there, and nothing is left of the work."""
+        # After a start the server does by itself what is due.
+        self.wait_until_packed()
         refs = self.check(self.id)
         for name, target in self.confirmed.items():
             assert refs.get(name) == target, f"{name} is {refs.get(name)}, and {target} was confirmed"
@@ -219,7 +252,7 @@ class Shop(World):
         assert page["worker"] == said, page
         tool = [str(self.program()), "tasks", "list", "--data", str(self.data)]
         words = subprocess.run(tool, capture_output=True, encoding="utf-8", check=True).stdout
-        assert {"none": "none now", "server": "started by the server", "service": "a service of its own"}[whose] in words, words
+        assert {"none": "none now", "server": "started by the server", "service": "running as its own service"}[whose] in words, words
         listed = json.loads(subprocess.run([*tool, "--json"], capture_output=True, check=True).stdout)["worker"]
         assert listed["whose"] == whose and (listed["doing"] is not None) == (packs is not None), listed
         doctor = json.loads(subprocess.run([str(self.program()), "doctor", "--json", "--data", str(self.data)], capture_output=True).stdout)["findings"]
@@ -244,6 +277,7 @@ class Shop(World):
 
     def close(self):
         self.open_gate()
+        self.let_through(*(p.name[5:] for p in self.top.glob("gate-*")))
         if self.worker:
             self.worker.kill()
         super().close()
@@ -586,6 +620,287 @@ def changed_meanwhile():
         return ", ".join(pool.map(one, cases, (FORMATS[n % 2] for n in range(len(cases)))))
 
 
+# --- What may be deleted ---
+
+
+def settle(s, *names):
+    """Starts a worker, and waits until everything is done that the server does by itself with a new repository."""
+    s.serve_worker()
+    for name in names or ("bob/tool",):
+        assert s.result(s.order("--full", name=name))["result"] == "done"
+
+
+def lay_old(s, repository, source, commit):
+    """Puts `commit` into the repository, from the one at `source`, as something that nothing has led to for 40 days."""
+    where = s.directory(repository)
+    before = set((where / "objects/pack").iterdir())
+    s.git(None, f"--git-dir={where}", "-c", "fetch.unpackLimit=1", "fetch", "-q", "--no-auto-maintenance", "--no-tags", "--no-write-fetch-head", source, commit)
+    fresh = set((where / "objects/pack").iterdir()) - before
+    assert fresh, "it was there already"
+    for p in fresh:
+        os.utime(p, (time.time() - 40 * 86400,) * 2)
+    return next(p.stem for p in fresh if p.suffix == ".pack")
+
+
+def lay_new(s):
+    """The same with a commit that is nowhere else. Answers it and its pack."""
+    other = s.make("other", format=s.format(s.id))
+    s.git(None, "fetch", "-q", s.here, "HEAD", cwd=other)
+    s.git(None, "reset", "-q", "--hard", "FETCH_HEAD", cwd=other)
+    commit = s.commit(other, "old", 3000)
+    return commit, lay_old(s, s.id, other, commit)
+
+
+def is_whole(s, repository):
+    done = s.git(None, f"--git-dir={s.directory(repository)}", "fsck", "--full", "--strict", "--no-dangling", ok=None)
+    assert done.returncode == 0, f"objects are missing: {done.stdout[-800:]}{done.stderr[-800:]}"
+
+
+def nothing_goes_under_an_operation():
+    """Whatever makes objects or a ref outside of a push stops between the two, or just before the ref. A whole pack
+    that would delete what it counts on has to wait, also if it has looked at the refs already."""
+
+    def ready(s):
+        """A fork of `ada`, and in it two commits on a branch that the base does not have."""
+        s.fork = s.ask("ada", "POST", "repos/bob/tool/forks", {}, 202)["id"]
+        there = s.work / "ada"
+        s.git("ada", "clone", "-q", s.url("ada/tool", "ada", "http"), there)
+        s.git(None, "checkout", "-q", "-b", "topic", cwd=there)
+        s.there, s.first, s.second = there, other(s, there, "first"), other(s, there, "second")
+
+    def other(s, there, name):
+        """A commit with a file that the base does not have, so that both go together."""
+        (there / name).write_bytes(os.urandom(3000))
+        s.git(None, "add", "-A", cwd=there)
+        s.git(None, "commit", "-q", "-m", name, cwd=there)
+        return s.git(None, "rev-parse", "HEAD", cwd=there).stdout.strip()
+
+    def push_topic(s, commit):
+        s.git("ada", "push", "-q", s.url("ada/tool", "ada", "http"), f"{commit}:refs/heads/topic", cwd=s.there)
+
+    def propose(s):
+        return s.ask("ada", "POST", "repos/bob/tool/pulls", {"title": "one", "head": "ada:topic", "base": "main"}, 201)["number"]
+
+    def opening(s):
+        push_topic(s, s.first)
+        lay_old(s, s.id, s.there, s.first)
+        return "bob/tool", "update-ref", "before", lambda: propose(s)
+
+    def following(s):
+        push_topic(s, s.first)
+        propose(s)
+        lay_old(s, s.id, s.there, s.second)
+
+        def act():
+            push_topic(s, s.second)
+            # Not by asking for it: that brings the commits as well, and two at once leave no place for a third long command.
+            wait(lambda: s.query("SELECT head_commit FROM merge_requests") == [(s.second,)], why="the new head")
+
+        return "bob/tool", "fetch", "after", act
+
+    def restoring(s):
+        s.ask("bob", "PUT", "repos/bob/tool/collaborators/ada", {"permission": "write"}, 204)
+        push_topic(s, s.first)
+        n = propose(s)
+        s.git("ada", "push", "-q", s.url("ada/tool", "ada", "http"), ":refs/heads/topic", cwd=s.there)
+        # The fork forgets the commit, and has it as something old.
+        where = s.directory(s.fork)
+        for line in s.git(None, f"--git-dir={where}", "for-each-ref", "--format=%(refname)", "refs/blood-source/kept/").stdout.split():
+            s.git(None, f"--git-dir={where}", "update-ref", "-d", line)
+        s.git(None, f"--git-dir={where}", "repack", "-q", "-a", "-d")
+        s.git(None, f"--git-dir={where}", "prune", "--expire=now")
+        lay_old(s, s.fork, s.there, s.first)
+        path = f"/api/blood-source/v1/repos/bob/tool/pulls/{n}/branch"
+
+        def act():
+            status, text, _ = s.raw("POST", path, Authorization="token " + s.tokens["ada"])
+            assert status < 300, (status, text, s.state(), s.server.problems())
+
+        # Whatever it looks with, whether the fork still has it.
+        return "ada/tool", "rev-list|merge-base", "after", act
+
+    def updating(s):
+        push_topic(s, s.first)
+        n = propose(s)
+        head = s.push()
+        lay_old(s, s.fork, s.here, head)
+        return "ada/tool", "fetch", "after", lambda: s.ask("ada", "POST", f"repos/bob/tool/pulls/{n}/update", want=200)
+
+    def merging(s):
+        push_topic(s, s.first)
+        n = propose(s)
+        return "bob/tool", "commit-tree", "after", lambda: s.ask("bob", "POST", f"repos/bob/tool/pulls/{n}/merge", {"Do": "merge"}, 200)
+
+    def editing(s):
+        return "bob/tool", "commit-tree", "after", lambda: s.ask("bob", "POST", "repos/bob/tool/contents/new", {"content": "eA==", "branch": "main"}, 201)
+
+    def tagging(s):
+        return "bob/tool", "mktag", "after", lambda: s.ask("bob", "POST", "repos/bob/tool/tags", {"tag_name": "v1", "target": "main", "message": "one"}, 201)
+
+    def syncing(s):
+        head = s.push()
+        lay_old(s, s.fork, s.here, head)
+        return "ada/tool", "fetch", "after", lambda: s.ask("ada", "POST", "repos/ada/tool/sync_fork", None, 204)
+
+    def one(what, format):
+        with shop(format=format, people=("bob", "ada")) as s, concurrent.futures.ThreadPoolExecutor(1) as pool:
+            ready(s)
+            settle(s, "bob/tool", "ada/tool")
+            s.pushes(4)
+            name, word, side, act = what(s)
+            repository = s.id if name == "bob/tool" else s.fork
+            old = set(s.packs(repository))
+            # The work is done, and the server looks at the refs for the first time.
+            s.close_gate("commit-graph", "after")
+            order = s.order("--full", name=name)
+            s.reached()
+            s.shut("act", word, side, repository)
+            acting = pool.submit(act)
+            wait(lambda: s.is_at("act") or acting.done(), why=lambda: f"{what.__name__}. {s.state()}")
+            assert s.is_at("act"), (what.__name__, "it never ran", word, acting.result())
+            s.shut("first", "for-each-ref", repository=repository)
+            s.open_gate()
+            s.wait_at("first")
+            # It has looked for the second time, and would delete next.
+            s.shut("last", "for-each-ref", repository=repository)
+            s.let_through("first")
+            # A server that waits never comes there, and there is nothing to see of that. So this has a limit: on a machine
+            # that is slower than that the test sees less, and still finds nothing wrong.
+            with contextlib.suppress(AssertionError):
+                wait(lambda: s.is_at("last") or order.poll() is not None, 3)
+            waited = not s.is_at("last") and order.poll() is None
+            s.let_through("act")
+            if not waited:
+                # The ref is made between the look and the end of the old packs.
+                with contextlib.suppress(concurrent.futures.TimeoutError):
+                    acting.exception(3)
+            s.let_through("last")
+            said = s.result(order)
+            acting.result(60)
+            is_whole(s, repository)
+            assert waited, f"it did not wait for {what.__name__}"
+            assert said["result"] in ("done", "postponed"), said
+            s.wait_until_packed()
+            assert s.maintain("--full")["result"] == "done"
+            assert not old & set(s.packs(repository)) or name != "bob/tool"
+            for r in (s.id, s.fork):
+                # In one of them the test itself has deleted what the server keeps.
+                if what is not restoring or r != s.fork:
+                    s.check(r)
+                s.pulls(r)
+        return what.__name__
+
+    cases = [c for c in (opening, following, restoring, updating, merging, editing, tagging, syncing) if ONLY in c.__name__]
+    with concurrent.futures.ThreadPoolExecutor(4) as pool:
+        return ", ".join(pool.map(one, cases, (FORMATS[n % 2] for n in range(len(cases)))))
+
+
+def an_old_result():
+    """The packs are ready, and the server is away for a while. What was true when the work began may not be true any more."""
+
+    def ready(s):
+        settle(s)
+        s.pushes()
+        s.old, s.pack = lay_new(s)
+        s.close_gate("commit-graph", "after")
+        order = s.order("--full")
+        s.reached()
+        s.server.kill()
+        order.communicate(timeout=60)
+        s.open_gate()
+        job = s.data / "work" / s.jobs()[0]
+        wait((job / "done").exists, why=s.state)
+
+    def borrowed(s):
+        """Somebody made a repository that borrows the objects of this one, and has a branch with one of them."""
+        where = s.directory(s.id)
+        key = "f0" * 16
+        other = where.parents[1] / key[:2] / f"{key}.git"
+        s.git(None, "init", "-q", "--bare", f"--object-format={s.kind}", other)
+        (other / "objects/info/alternates").write_text(f"{where}/objects\n")
+        s.git(None, f"--git-dir={other}", "update-ref", "refs/heads/main", s.old)
+        s.start()
+        s.wait_until_packed()
+        s.git(None, f"--git-dir={other}", "fsck", "--full", "--strict", "--no-dangling")
+        assert any("borrows objects" in str(e["fields"]) for e in s.heard("could not maintain a repository"))
+        shutil.rmtree(other)
+
+    def marked(s):
+        """Somebody marked a pack: it has to stay."""
+        pack = s.directory(s.id) / f"objects/pack/{s.pack}"
+        pack.with_suffix(".keep").write_text("mine\n")
+        s.start()
+        s.wait_until_packed()
+        assert pack.with_suffix(".pack").exists(), "it was deleted"
+        s.git(None, f"--git-dir={s.directory(s.id)}", "cat-file", "-e", f"{s.old}^{{tree}}")
+        # It stays the next time as well.
+        assert s.maintain("--full")["result"] == "done" and pack.with_suffix(".pack").exists()
+        pack.with_suffix(".keep").unlink()
+
+    def one(what, format):
+        with shop(format=format) as s:
+            s.kind = format
+            ready(s)
+            what(s)
+            assert s.maintain("--full")["result"] == "done"
+            assert len(s.packs()) == 1, s.packs()
+            s.check_all()
+        return what.__name__
+
+    with concurrent.futures.ThreadPoolExecutor(2) as pool:
+        return ", ".join(pool.map(one, [c for c in (borrowed, marked) if ONLY in c.__name__], FORMATS))
+
+
+def brought_in_twice():
+    """The server ends after it wrote down what was done, and before it deleted the job. The next one brings the same in again."""
+    with shop() as s:
+        settle(s)
+        s.pushes(8)
+        s.close_gate("commit-graph", "after")
+        order = s.order("--full")
+        s.reached()
+        s.server.kill()
+        order.communicate(timeout=60)
+        s.open_gate()
+        job = s.data / "work" / s.jobs()[0]
+        wait((job / "done").exists, why=s.state)
+        shutil.copytree(job, s.top / "job", symlinks=True)
+        s.start()
+        s.wait_until_packed()
+        s.heard("packed a repository as a whole")
+        s.pushes(3)
+        since = "SELECT pushes_since FROM maintenance WHERE repository_id = ?"
+        assert s.query(since, s.id) == [(3,)]
+        s.server.kill()
+        # As the disk was between the two steps.
+        (s.top / "job").rename(job)
+        s.start()
+        s.wait_until_packed()
+        assert s.query(since, s.id) == [(3,)], "pushes were counted twice"
+        s.check_all()
+
+
+def not_ours():
+    """What somebody else put into the directory of the work stays there, and `doctor` names it."""
+    with shop() as s:
+        s.pushes()
+        assert s.maintain()["result"] == "done"
+        work = s.data / "work"
+        s.server.stop()
+        ours = ("7-1", "7-2.new", "8-1.gone")
+        others = ("lost+found", "notes", "7-1.old", "a-1", "2026-12-28", "-7")
+        for name in (*ours, *others):
+            (work / name).mkdir()
+            (work / name / "file").write_text("x")
+        s.start()
+        wait(lambda: not any((work / name).exists() for name in ours), why=lambda: sorted(p.name for p in work.iterdir()))
+        assert s.maintain("--full")["result"] == "done"
+        assert all((work / name / "file").exists() for name in others), sorted(p.name for p in work.iterdir())
+        done = subprocess.run([str(s.program()), "doctor", "--json", "--data", str(s.data)], capture_output=True)
+        [found] = [f for f in json.loads(done.stdout)["findings"] if f["check"] == "worker"]
+        assert found["level"] == "note" and "lost+found" in found["what"], found
+
+
 # --- At random ---
 
 
@@ -742,16 +1057,24 @@ def data_in_another_place():
 def without_a_server():
     """`maintenance run` alone does the same, and takes over a job that a server began."""
     with shop() as s:
+        settle(s)
         s.pushes()
-        s.serve_worker()
         s.close_gate("pack-objects")
         order = s.order("--full")
         s.reached()
         s.server.kill()
-        s.worker.kill()
         order.communicate(timeout=60)
+        at_gate = int((s.top / "reached").read_text())
+        (s.top / "reached").unlink()
+        s.worker.kill()
+        # What comes after the job was made is not in it, and whoever gives an order now means that as well.
+        lay_new(s)
+        # The Git of the worker goes on without it. Two of them must not work at the same thing.
+        order = s.order("--full")
+        s.reached()
+        assert not Path(f"/proc/{at_gate}").exists(), "the Git of the worker still runs beside the new one"
         s.open_gate()
-        assert s.maintain("--full")["result"] == "done"
+        assert s.result(order)["result"] == "done"
         assert len(s.packs()) == 1
         s.check_refs()
         s.start()
@@ -766,7 +1089,8 @@ def a_full_disk():
 
 
 TESTS = [the_server_starts_one_and_ends_it, only_one_works, a_service_takes_over_from_a_child, a_restart_repeats_nothing, killed_at_each_stage,
-         a_job_that_always_ends_its_worker, other_versions, another_program, changed_meanwhile, hammered, killed_while_it_comes_in, data_in_another_place, without_a_server, a_full_disk]
+         a_job_that_always_ends_its_worker, other_versions, another_program, changed_meanwhile, nothing_goes_under_an_operation, an_old_result, brought_in_twice,
+         not_ours, hammered, killed_while_it_comes_in, data_in_another_place, without_a_server, a_full_disk]
 
 
 def run(test):

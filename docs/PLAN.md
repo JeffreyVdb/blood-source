@@ -181,7 +181,9 @@ How the parts work together is in [ISSUES-AND-MERGE-REQUESTS.md](ISSUES-AND-MERG
 - **What was packed is synced, what was not is thrown away after a restart of the machine.** A job is cheap to make again, and syncing it would cost time at every packing.
 - **The old packs go only if the job had read them,** and a result that would lose something that is needed now is not brought in at all.
 - **A failure of the worker is no failure of the server.** Without a service the server starts a child, and if that does not work either, it packs in its own process. `install.sh` warns when the service does not run, and does not go back for it.
-- **The worker sees less than the server:** the unit hides the database, its snapshots and `secret-key`, and shows the repositories read-only.
+- **The worker sees less than the server:** its unit shows it `work/`, and the repositories read-only. In the place of everything else in the data directory it has an empty one, so a file that appears later is out of its reach as well. A list of what to hide could only name files that are there when it starts. The server makes the two directories, and a socket in `work/` that answers nothing but workers.
+- **Whoever makes objects outside of a push holds the repository** until a ref leads to them, and a full pack deletes only while nobody does. The alternative was to check everything again under the lock before each ref and to fail if something was gone. Waiting is simpler, and nobody gets an error for it. Full packs could stay in the worker, because every condition is checked again in the step that deletes.
+- **An ordinary upgrade leaves the worker running.** It ends after its job. Going back, removing, changed settings and a program of the same version stop both.
 - **60% of the memory for the worker, 80% for the server.** Limits, not shares: a repository that could be packed before still can be. If both need much, the kernel ends the work first.
 - **A worker that hears nothing for five minutes begins again,** so that it never stays with a data directory that was moved away.
 

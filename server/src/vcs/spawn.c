@@ -2,8 +2,8 @@
  *
  * In C because arguments are bytes: a file in a repository can have a name that is not UTF-8, and a
  * `str` of Blood cannot hold one. It also closes every other descriptor of the server in the child,
- * so that no child keeps the lock of the data directory or somebody's connection open. One is passed
- * on deliberately: see leash.blood. */
+ * so that no child keeps the lock of the data directory or somebody's connection open. Two are passed
+ * on deliberately: see leash.blood, and the claim of a job in bs.worker. */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
@@ -28,7 +28,7 @@ static void close_pair(int pair[2]) {
 /* What a child gets before its program runs. */
 struct plan {
     char **argv, **envp;
-    int in, out, err, keep;
+    int in, out, err, keep, claim;
     /* The most memory of its own and the most seconds of the processor, for it and for each process
      * that it starts. 0 for no limit. */
     uint64_t memory, seconds;
@@ -79,6 +79,8 @@ static int become(const struct plan *p) {
     if ((failed = place(p->in, 0)) || (failed = place(p->out, 1)) || (failed = place(p->err, 2))) return failed;
     /* Last, because an end that is 3 was copied by now. See leash.blood. */
     if (p->keep >= 0 && (failed = place(p->keep, 3))) return failed;
+    /* Its number is 10 or more, so nothing was copied over it. */
+    if (p->claim >= 0 && (failed = place(p->claim, 4))) return failed;
     if (chdir("/") != 0) return errno;
     /* When memory runs out, the kernel ends this before the server. Without /proc it is as before. */
     int score = open("/proc/self/oom_score_adj", O_WRONLY | O_CLOEXEC);
@@ -188,12 +190,13 @@ static int split(const uint8_t *words, size_t len, uint64_t args, uint64_t vars,
  * the path of the program, and then `vars` variables, each ending with NUL. `ends` gets our side of
  * its input, output and errors, none of which blocks, and a descriptor that can be read once it has
  * ended, or -1 where the system has none. `keep` is above 2 and becomes descriptor 3 of the child and
- * of all that it starts, unless it is -1. `memory` is in bytes and `seconds` of the processor, each for
+ * of all that it starts, unless it is -1. So does `claim`, which is above 9 and becomes 4. `memory` is in bytes and `seconds` of the processor, each for
  * one process and 0 for no limit, and `score` goes to oom_score_adj. Returns its id, or an errno below
  * zero. */
-int64_t bs_vcs_spawn(const uint8_t *words, size_t len, uint64_t args, uint64_t vars, int32_t keep, uint64_t memory,
+int64_t bs_vcs_spawn(const uint8_t *words, size_t len, uint64_t args, uint64_t vars, int32_t keep, int32_t claim, uint64_t memory,
                      uint64_t seconds, int32_t score, int32_t *ends, size_t count) {
     if (count != 4) return -EINVAL;
+    if (claim >= 0 && claim < 10) return -EINVAL;
     char **list = NULL;
     int failed = split(words, len, args, vars, &list);
     if (failed) return -failed;
@@ -209,7 +212,7 @@ int64_t bs_vcs_spawn(const uint8_t *words, size_t len, uint64_t args, uint64_t v
     keep_descriptors_here();
     if (!failed) {
         struct plan plan = {.argv = list, .envp = list + args + 1, .in = in[0], .out = out[1], .err = err[1],
-                            .keep = keep, .memory = memory, .seconds = seconds};
+                            .keep = keep, .claim = claim, .memory = memory, .seconds = seconds};
         set_score(&plan, score);
         failed = start(&pid, &plan);
     }

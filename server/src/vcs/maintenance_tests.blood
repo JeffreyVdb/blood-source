@@ -34,11 +34,11 @@ test "packing keeps everything that a ref leads to, and drops the rest in time" 
                 std.sys.Fs.make_dir_all(place)?
                 let what = VersionControl.set_apart(repo, place, true, 9_000_000_000)?
                 assert what.seen == kept.new
-                let less = VersionControl.pack_apart(place, what)?
+                let less = VersionControl.pack_apart(place, what, -1)?
                 // It is the same once more, after it was cut short, also with what is left of a pack.
                 std.sys.Fs.write("$place/git/objects/pack/tmp_pack_x", [])?
                 std.sys.Fs.write("$place/git/objects/pack/pack-${"0".repeat(40)}.idx", [])?
-                assert VersionControl.pack_apart(place, what)?.new == less.new
+                assert VersionControl.pack_apart(place, what, -1)?.new == less.new
                 assert VersionControl.can_bring_in(repo, place, less)? == .Fits && less.old == kept.new
                 // A ref that leads to what would go is noticed.
                 VersionControl.change_refs(repo, [point(branch("found"), .Any, .Some(lost))], "")?
@@ -47,6 +47,11 @@ test "packing keeps everything that a ref leads to, and drops the rest in time" 
                 let more = commit_on(repo, .Some(tip), 10, "more", [write_file(path("more"), "more")])?
                 VersionControl.change_refs(repo, [point(branch("more"), .Any, .Some(more))], "")?
                 assert VersionControl.can_bring_in(repo, place, less)? == .Fits
+                // Somebody wants to have a pack as it is, since the work began.
+                let mark = "${repo.dir}/objects/pack/${less.old[0]}.keep"
+                std.sys.Fs.write(mark, b"mine")?
+                assert VersionControl.can_bring_in(repo, place, less)? == .Kept
+                std.sys.Fs.remove(mark)?
                 // Packs that are gone, or names that could lead elsewhere.
                 let other = Packed { old: ["pack-1"], ..less.clone() }
                 assert VersionControl.can_bring_in(repo, place, other)? == .Changed
@@ -284,6 +289,8 @@ test "a tag or a file is reachable only if a ref leads to itself" {
                 VersionControl.change_refs(repo, [point(branch("main"), .Any, .Some(one))], "")?
                 let who = Person { name: Text.of("t"), email: Text.of("t@example.org"), seconds: 1, zone: 0 }
                 let name = must(RefName.tag("v1"))?
+                VersionControl.hold(repo)
+                defer VersionControl.release(repo)
                 let tag = VersionControl.write_tag(repo, NewTag { name: name.clone(), target: one, kind: .Commit, tagger: who.clone(), message: "x" })?
                 let outer = VersionControl.write_tag(repo, NewTag { name: name.clone(), target: tag, kind: .Tag, tagger: who, message: "y" })?
                 let file = VersionControl.directory(repo, one, TreePath.top(), 9)?.entries[0].id

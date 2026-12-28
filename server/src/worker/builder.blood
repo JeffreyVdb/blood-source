@@ -35,7 +35,18 @@ priv fn step_here(l: bs.store.Layout, name: str) -> Option<Ended> needs { Hands 
         .Done => .Some(.Done),
         .Stopping => .Some(.Stopping),
         .Left => .Some(.Nobody { reason: "The work cannot be done here: its directory in work is damaged, or there is no space for a result." }),
-        .Taken | .Wait(_) => { std.time.sleep(std.time.millis(LOOK_MS)); .None },
+        .Taken => { end_left(l); std.time.sleep(std.time.millis(LOOK_MS)); .None },
+        .Wait(_) => { std.time.sleep(std.time.millis(LOOK_MS)); .None },
+    }
+}
+
+/// If a job is taken and there is no worker, it is the Git of one that was killed. Ends that, as the next worker would.
+priv fn end_left(l: bs.store.Layout) needs { Hands } {
+    if present(l) is .Some(_) { return }
+    match move try take_post(l) {
+        .Ok(post) => post.leave(),
+        // A worker has just come, and that one does it.
+        .Err(_) => (),
     }
 }
 
@@ -135,9 +146,11 @@ pub layer Builder.ByWorker(starter: Starter): Builder needs { Hands, Crew, bs.st
             if bs.vcs.Engine.is_halted() { return .Stopping }
             if !(std.sys.Fs.exists(place_of(l, name)) ?? true) { return .Nobody { reason: "Somebody has deleted the directory of the work." } }
             let now = std.sys.Clock.now()
-            if is_claimed(l, name) {
+            let worker = present(l)
+            // Without a worker, it is the Git of one that was killed. The next one ends that.
+            if worker is .Some(_) && is_claimed(l, name) {
                 claimed_at = now
-            } else if present(l) is .Some(_) {
+            } else if worker is .Some(_) {
                 if now > claimed_at + NOBODY_MS * 1_000_000 { return .Nobody { reason: "There is a worker, and it does not begin. See its log." } }
             } else if now > std.num.max(began, Crew.service_at()) + PATIENCE_MS * 1_000_000 {
                 let tries = tries_of(place_of(l, name))

@@ -49,15 +49,18 @@ priv const MOMENT_MS: u64 = 60_000
 priv const PAUSE_MS: i64 = 100
 
 /// Maintains one repository and writes down how it went. `None` if the server stops first, or if the
-/// repository was purged. A job that is there already comes first, and is enough if it was what is wanted.
-priv fn maintain(l: bs.store.Layout, c: Candidate, kind: Kind) -> Option<Report> needs { Parts } {
+/// repository was purged. A job that is there already comes first, and is enough if it was what is wanted. With `now`,
+/// it also has to have everything that is in the repository.
+priv fn maintain(l: bs.store.Layout, c: Candidate, kind: Kind, now: bool) -> Option<Report> needs { Parts } {
     let begin = std.sys.Clock.now()
     let repo = bs.vcs.Repository.at(l.repository(c.storage_key))
     let report = Report {
         repository: title_of(c), kind, result: .Done, bytes_before: 0, bytes_after: 0, packs_before: 0, packs_after: 0, milliseconds: 0, reason: "",
     }
     let job = job_of(l, c)
-    let done = try work(l, repo, c, mut job, kind, mut report)
+    let is_earlier = job is .Some(_)
+    let is_all = true
+    let done = try work(l, repo, c, mut job, kind, mut report, mut is_all)
     report.milliseconds = (std.sys.Clock.now() - begin) / 1_000_000
     match done {
         .Ok(_) => prepare_pages(repo, c),
@@ -66,7 +69,7 @@ priv fn maintain(l: bs.store.Layout, c: Candidate, kind: Kind) -> Option<Report>
         .Err(.Broken { reason }) => { report.result = .Failed; report.reason = reason.clone() },
     }
     let written = try write_down(c, report, job)
-    // Last: if the server ends before, the same is brought in once more, which changes nothing.
+    // Last: if the server ends before, the same is brought in and written down once more, which changes nothing.
     if job is .Some(j) && (!(done is .Err(.Waiting { .. })) || written is .Ok(false)) { bs.worker.discard(l, j.name) }
     match written {
         .Ok(there) => if !there { return .None },
@@ -75,7 +78,11 @@ priv fn maintain(l: bs.store.Layout, c: Candidate, kind: Kind) -> Option<Report>
             std.Log.log(.Error, "maintenance", "could not write down what was done", [.Str("repository", report.repository), .Str("reason", reason)])
         },
     }
-    if done.is_ok() && kind == .Full && report.kind == .Quick { return maintain(l, c, kind) }
+    if done.is_ok() && ((kind == .Full && report.kind == .Quick) || (now && is_earlier && !is_all)) {
+        // What was written down just now counts for the next job.
+        let again = candidates(.Some(c.id)) ?? Vec<Candidate>.new()
+        if !again.is_empty() { return maintain(l, again[0], kind, now) }
+    }
     .Some(report)
 }
 
@@ -96,7 +103,7 @@ priv fn prepare_pages(repo: bs.vcs.Repository, c: Candidate) needs { Parts } {
     }
 }
 
-priv fn work(l: bs.store.Layout, repo: bs.vcs.Repository, c: Candidate, mut job: Option<bs.worker.Open>, kind: Kind, mut report: Report) needs { Parts } fails { Trouble } {
+priv fn work(l: bs.store.Layout, repo: bs.vcs.Repository, c: Candidate, mut job: Option<bs.worker.Open>, kind: Kind, mut report: Report, mut is_all: bool) needs { Parts } fails { Trouble } {
     try {
         let before = bs.vcs.VersionControl.count_objects(repo)?
         note_size(mut report, before)
@@ -118,7 +125,10 @@ priv fn work(l: bs.store.Layout, repo: bs.vcs.Repository, c: Candidate, mut job:
         if out.failed is .Some(reason) { if out.again { fail Trouble.Later { reason } } else { fail Trouble.Broken { reason } } }
         let made = out.packed ?? fail Trouble.Broken { reason: "The work was done, and there is no result." }
         bring_in(l, repo, c.id, bs.worker.place_of(l, j.name), made, report.kind == .Full)?
-        note_size(mut report, bs.vcs.VersionControl.count_objects(repo)?)
+        let after = bs.vcs.VersionControl.count_objects(repo)?
+        note_size(mut report, after)
+        // These are all there now, so any other pack or file came after the job was made.
+        is_all = after.loose == 0 && after.packs == made.new.len() + made.stay.len()
     } catch {
         Trouble.Later { reason } => fail Trouble.Later { reason },
         Trouble.Waiting { reason } => fail Trouble.Waiting { reason },
@@ -139,17 +149,25 @@ priv fn prepare(l: bs.store.Layout, repo: bs.vcs.Repository, c: Candidate, kind:
     }
     bs.worker.need_directory(l) catch { e => fail from_system("make ${l.work}", e) }
     require_space(l, repo, kind)?
+    if !bs.worker.can_make() {
+        fail Trouble.Broken { reason: "/proc/sys/kernel/random/boot_id cannot be read. Without it, nobody could tell whether a power cut has damaged the work." }
+    }
     let since = bs.db.now() - KEEP_DAYS * bs.db.DAY
     if kind == .Full {
-        let lender = bs.repositories.borrower(l, "") catch { e => fail from_system("look for borrowed objects", e) }
-        if lender is .Some(other) {
-            fail Trouble.Broken { reason: "$other borrows objects from another repository (objects/info/alternates), so nothing can be deleted for good. Run \"git repack -ad\" in it and remove that file." }
-        }
+        require_no_borrower(l)?
         drop_kept(repo, since)?
     }
     bs.worker.make(l, c.id, c.storage_key, c.pushes_since, { place => try bs.vcs.VersionControl.set_apart(repo, place, kind == .Full, since / 1000) }) catch {
         std.sys.IoError { kind: why, path } => fail from_system("make a directory for new packs", std.sys.io(why, path)),
         e => fail e,
+    }
+}
+
+/// Nothing says which objects another repository borrows, so with one of those nothing can go for good.
+priv fn require_no_borrower(l: bs.store.Layout) needs { std.sys.Fs } fails { Trouble } {
+    let found = bs.repositories.borrower(l, "") catch { e => fail from_system("look for borrowed objects", e) }
+    if found is .Some(other) {
+        fail Trouble.Broken { reason: "$other borrows objects from another repository (objects/info/alternates), so nothing can be deleted for good. Run \"git repack -ad\" in it and remove that file." }
     }
 }
 
@@ -212,8 +230,8 @@ priv fn kept_at(name: str) -> Option<i64> {
 }
 
 /// Brings the new packs in, and deletes the old ones. What no ref leads to and is old was left out of a full one,
-/// so that needs a moment in which no push is under way: one could be about to make a ref for it. New pushes wait
-/// for that moment, which takes as long as linking and deleting a few files.
+/// so that needs a moment in which no push is under way and nobody holds the repository: somebody could be about to make
+/// a ref for it. Whoever comes then waits for that moment, which takes as long as linking and deleting a few files.
 priv fn bring_in(l: bs.store.Layout, repo: bs.vcs.Repository, id: i64, place: str, made: bs.vcs.Packed, full: bool) needs { Parts } fails { bs.vcs.Error, Trouble } {
     // Also here, so that nothing comes in that would have to go again.
     require_fit(repo, place, made)?
@@ -224,13 +242,14 @@ priv fn bring_in(l: bs.store.Layout, repo: bs.vcs.Repository, id: i64, place: st
         if try_finish(l, repo, id, place, made, full)? { return }
         if bs.vcs.Engine.is_halted() { fail Trouble.Stopping }
         if std.sys.Clock.now() > until {
-            fail Trouble.Waiting { reason: "There was no moment without a push or a backup. The old packs stay beside the new ones until the next time." }
+            fail Trouble.Waiting { reason: "There was no moment without a push, a merge or a backup. The old packs stay beside the new ones until the next time." }
         }
         std.time.sleep(std.time.millis(PAUSE_MS))
     }
 }
 
-/// Whether the new packs have replaced the old ones. `false` if a push or a backup is in the way.
+/// Whether the new packs have replaced the old ones. `false` if somebody is in the way. Hours or days can have passed since
+/// the job was made, so everything that allows deleting is looked at again here, while it cannot change.
 priv fn try_finish(l: bs.store.Layout, repo: bs.vcs.Repository, id: i64, place: str, made: bs.vcs.Packed, full: bool) -> bool needs { Parts } fails { bs.vcs.Error, Trouble } {
     // The new packs of a quick one have all that was in the old ones, so nobody can miss anything.
     if full { bs.repositories.Locks.enter(id) }
@@ -238,6 +257,9 @@ priv fn try_finish(l: bs.store.Layout, repo: bs.vcs.Repository, id: i64, place: 
     if full && !bs.pushes.Underway.of(id).is_empty() { return false }
     let lock = lock_files(l)? ?? return false
     defer std.sys.Fs.close_quiet(move lock)
+    if full && !bs.vcs.VersionControl.begin_deleting(repo) { return false }
+    defer if full { bs.vcs.VersionControl.end_deleting(repo) }
+    if full { require_no_borrower(l)? }
     require_fit(repo, place, made)?
     bs.vcs.VersionControl.finish_packs(repo, place, made, full)?
     true
@@ -247,6 +269,7 @@ priv fn require_fit(repo: bs.vcs.Repository, place: str, made: bs.vcs.Packed) ne
     match bs.vcs.VersionControl.can_bring_in(repo, place, made)? {
         .Fits => (),
         .Needed => fail Trouble.Later { reason: "A push refers to objects that were about to go, so they stay until the next time." },
+        .Kept => fail Trouble.Later { reason: "Somebody has marked a pack with a file .keep since the work began, so it is done again without that pack." },
         .Changed => fail Trouble.Later { reason: "The packs of the repository are not those that were there before, so it is packed again next time." },
     }
 }
@@ -312,7 +335,8 @@ priv fn require_room(repo: bs.vcs.Repository, place: str, made: bs.vcs.Packed) n
 /// Writes down what was done. `false` if the repository is gone.
 priv fn write_down(c: Candidate, r: Report, job: Option<bs.worker.Open>) -> bool needs { sql.Db, std.sys.Clock, std.Log } fails { bs.accounts.Problem } {
     let (id, now, size) = (c.id, bs.db.now(), r.bytes_after.to_i64())
-    // What came after the job was made is not in its packs.
+    // What came after the job was made is not in its packs. When it was made is also what tells it from the other jobs of
+    // this repository: if a server ended after this and before the job was deleted, the same is written down again.
     let (at, seen) = if job is .Some(j) { (j.job.made_at, j.job.pushes) } else { (now, 0i64) }
     let full: Option<i64> = if r.kind == .Full { .Some(at) } else { .None }
     let reason = r.reason.clone()
@@ -322,7 +346,7 @@ priv fn write_down(c: Candidate, r: Report, job: Option<bs.worker.Open>) -> bool
             let _ = bs.db.run(sql"INSERT INTO maintenance (repository_id) VALUES ($id) ON CONFLICT DO NOTHING")?
             if size > 0 { let _ = bs.db.run(sql"UPDATE repositories SET size = $size WHERE id = $id")? }
             let _ = match r.result {
-                .Done => bs.db.run(sql"UPDATE maintenance SET pushes_since = max(pushes_since - $seen, 0), last_repack_at = $at,
+                .Done => bs.db.run(sql"UPDATE maintenance SET pushes_since = CASE WHEN last_repack_at = $at THEN pushes_since ELSE max(pushes_since - $seen, 0) END, last_repack_at = $at,
                     last_full_at = COALESCE($full, last_full_at), last_error = NULL, last_error_at = NULL, failures = 0 WHERE repository_id = $id")?,
                 .Failed => bs.db.run(sql"UPDATE maintenance SET last_error = $reason, last_error_at = $now, failures = failures + 1 WHERE repository_id = $id")?,
                 .Postponed => 0,

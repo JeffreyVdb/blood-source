@@ -43,6 +43,8 @@ pub enum Fit {
     Needed,
     /// The packs are not those that were seen.
     Changed,
+    /// Somebody marked one of the old packs with a file `.keep`.
+    Kept,
 }
 
 /// The names that the files of packs, indexes and graphs have, so that nothing else from a file becomes a path.
@@ -205,8 +207,9 @@ priv fn read_logs(dir: str, mut ids: std.Set<str>) needs { std.sys.Fs } fails { 
 }
 
 /// Makes the new packs. Whatever stopped an earlier try, this begins again.
-priv fn work_apart(place: str, a: Apart) -> Packed needs { Machine } fails { Error } {
+priv fn work_apart(place: str, a: Apart, claim: i32) -> Packed needs { Machine } fails { Error } {
     let repo = inner(place)
+    repo.claim = claim
     forget_earlier(repo, a.seen)?
     let r = if a.full { pack_all(repo, a.since)? } else { pack_new(repo)? }
     // Anew after a full one, because the old graph can name commits that go.
@@ -256,7 +259,12 @@ priv fn empty_apart(place: str, a: Apart) needs { std.sys.Fs } {
 priv fn fits(repo: Repository, place: str, p: Packed) -> Fit needs { Machine } fails { Error } {
     if !p.is_sound() { return .Changed }
     let there: std.Set<str> = std.Set.new()
-    for x in packs_in(repo)? { there.insert(x.name.clone()) }
+    let is_marked = false
+    for x in packs_in(repo)? {
+        there.insert(x.name.clone())
+        if x.kept && p.old.contains(x.name) { is_marked = true }
+    }
+    if is_marked { return .Kept }
     if p.stay.any({ n => !there.contains(n) }) { return .Changed }
     // An installation that was cut short has brought the new ones, and perhaps deleted some old ones.
     if p.old.any({ n => !there.contains(n) }) && p.new.any({ n => !there.contains(n) }) { return .Changed }

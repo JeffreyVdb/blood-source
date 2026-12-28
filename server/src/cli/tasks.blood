@@ -86,15 +86,15 @@ priv fn worker_line(w: bs.worker.Workshop) -> WorkerLine {
     WorkerLine { whose: w.whose.word(), version: w.version.clone(), since: moment(w.since), doing, waiting: w.waiting }
 }
 
-/// Such as "Worker: a service of its own, 0.1.0. It does pack for repository 7 since ...".
+/// Such as "Worker: running as its own service, version 0.1.0. Running: pack for repository 7 since ...".
 priv fn worker_words(w: WorkerLine) -> str {
     let version = if w.version is .Some(v) { ", version ${bs.system.without_hazards(v)}" } else { "" }
     let who = match w.whose {
-        "service" => "a service of its own$version",
+        "service" => "running as its own service$version",
         "server" => "started by the server$version",
         _ => "none now. The server starts one when there is work",
     }
-    let what = if w.doing is .Some(d) { " Doing now: ${d.kind} for repository ${d.repository}, since ${d.since}." } else { "" }
+    let what = if w.doing is .Some(d) { " Running: ${d.kind} for repository ${d.repository} since ${d.since}." } else { "" }
     let rest = if w.waiting > 0 { " Waiting: ${w.waiting}." } else { "" }
     "Worker: $who.$what$rest"
 }
