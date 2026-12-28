@@ -796,9 +796,31 @@ def uninstalling_keeps_the_data(world):
     world.check()
 
 
+def managed_server_refuses_self_update_and_binary_mode_works():
+    """blood-source update and install.sh --binary refuse to overwrite a systemd-managed server, while --check and --dir elsewhere work."""
+    before = hashlib.sha256(PROGRAM.read_bytes()).hexdigest()
+    for target in ((), ("--target-path", "/usr/bin/./blood-source")):
+        said = run(PROGRAM, "update", "--yes", "--from", RELEASES / "fixed", "--test-key", RELEASES / "key.pub", *target, ok=False).stdout
+        assert "install.sh" in said and "blood-source" in said, said
+    said = run("bash", INSTALL, "--binary", "--dir", "/usr/bin", "--from", RELEASES / "fixed", "--test-key", RELEASES / "key.pub", ok=False).stdout
+    assert "systemd-managed" in said and "Nothing was changed." in said, said
+    said = run("bash", INSTALL, "--binary", "--dir", "/usr/bin", "--uninstall", ok=False).stdout
+    assert "systemd-managed" in said and "Nothing was changed." in said, said
+    assert hashlib.sha256(PROGRAM.read_bytes()).hexdigest() == before
+    checked = json.loads(run(PROGRAM, "update", "--check", "--json", "--from", RELEASES / "fixed", "--test-key", RELEASES / "key.pub").stdout)
+    assert checked["update_available"] is True and checked["available_version"] == VERSION["fixed"], checked
+    bin_dir = WORK / "bin-only"
+    run("bash", INSTALL, "--binary", "--dir", bin_dir, "--from", RELEASES / "new", "--test-key", RELEASES / "key.pub")
+    assert json.loads(run(bin_dir / "blood-source", "version", "--json").stdout)["version"] == VERSION["new"]
+    run("bash", INSTALL, "--binary", "--dir", bin_dir, "--uninstall")
+    assert not (bin_dir / "blood-source").exists()
+    assert hashlib.sha256(PROGRAM.read_bytes()).hexdigest() == before
+
+
 def fresh():
     a_fresh_install()
     installing_twice_changes_nothing()
+    managed_server_refuses_self_update_and_binary_mode_works()
     uninstalling_keeps_the_data(the_service_does_all_its_work())
     wipe()
 
