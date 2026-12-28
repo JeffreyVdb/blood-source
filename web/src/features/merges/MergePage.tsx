@@ -1,4 +1,4 @@
-import { createMemo, createSignal, Show } from 'solid-js';
+import { createMemo, createSignal, lazy, Loading, Show } from 'solid-js';
 import * as d from '#texts/discussion';
 import * as one from '#texts/one-issue';
 import * as t from '#texts/one-merge';
@@ -30,6 +30,11 @@ import { MergeHead } from './MergeHead';
 import { Reviewers } from './Reviewers';
 import { ReviewEntry } from './ReviewEntry';
 import { askAgainIn, offerOf } from './standing';
+
+/** Hardly any merge request comes from outside, and waits for that. */
+const Approval = lazy(() =>
+  import('../actions/Approval').then(({ Approval }) => ({ default: Approval })),
+);
 
 /** `/{owner}/{repo}/pulls/{number}`: what people say about it, and what is missing for the merge. */
 export default function MergePage() {
@@ -166,6 +171,22 @@ function Merge(props: { data: MergeData }) {
             people={people()}
             review={review}
           />
+          <Show when={props.data.held}>
+            {(held) => (
+              <Loading fallback={null}>
+                <Approval
+                  repo={props.data.repo}
+                  runs={held().runs}
+                  paths={held().paths}
+                  more={held().more}
+                  isUnknown={held().unknown}
+                  may
+                  changes={`${at()}/files`}
+                  quiet
+                />
+              </Loading>
+            )}
+          </Show>
           <MergeBox data={props.data} />
           <Show when={props.data.locked !== null}>
             <p class="issue-locked">

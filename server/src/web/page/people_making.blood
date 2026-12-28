@@ -46,13 +46,15 @@ priv struct DeletedLine { id: i64, name: str, description: str, private: bool, d
 @derive(std.Json)
 priv struct OrganisationSettings {
     page: str,
-    /// `profile`, `members`, `labels`, `hooks` and what is below it, `deleted` or `danger`.
+    /// `profile`, `members`, `labels`, `hooks` and what is below it, `secrets`, `runners`, `deleted` or `danger`.
     section: str,
     account: AccountShape,
     may: May,
     members: Option<MemberList>,
     labels: Option<Vec<bs.web.page.issues.LabelCounted>>,
     hooks: Option<bs.web.page.hooks.View>,
+    shelf: Option<bs.web.page.shelves.Shelf>,
+    machines: Option<bs.web.page.shelves.Machines>,
     deleted: Option<Vec<DeletedLine>>,
     /// How many repositories keep it from being deleted, and how many of them are deleted themselves.
     repositories: i64,
@@ -65,9 +67,9 @@ priv fn organisation_settings(mut call: httpd.Call, asked: str) needs { bs.web.S
     let o = bs.web.organisation_at(call, who, "org")?
     let may = may_in(who, o, me.account)?
     if !may.settings { fail bs.accounts.Problem.Refused(.Permission) }
-    let section: str = match asked { "" => "profile", "members" | "labels" | "hooks" | "deleted" | "danger" => asked.clone(), _ => fail bs.web.missing() }
+    let section: str = match asked { "" => "profile", "members" | "labels" | "hooks" | "secrets" | "runners" | "deleted" | "danger" => asked.clone(), _ => fail bs.web.missing() }
     let out = OrganisationSettings {
-        page: "organisation-settings", section: section.clone(), account: account_shape(who, o)?, may, members: .None, labels: .None, hooks: .None, deleted: .None,
+        page: "organisation-settings", section: section.clone(), account: account_shape(who, o)?, may, members: .None, labels: .None, hooks: .None, shelf: .None, machines: .None, deleted: .None,
         repositories: 0, deleted_repositories: 0,
     }
     if section == "members" {
@@ -81,6 +83,8 @@ priv fn organisation_settings(mut call: httpd.Call, asked: str) needs { bs.web.S
         out.section = at
         out.hooks = .Some(view)
     }
+    if section == "secrets" { out.shelf = .Some(bs.web.page.shelves.shelf(who, .Account(o.id))?) }
+    if section == "runners" { out.machines = .Some(bs.web.page.shelves.machines(call, who, .Account(o.id))?) }
     if section == "deleted" || section == "danger" {
         let gone = bs.web.from_repositories(try bs.repositories.Repositories.deleted(who, o.name))?
         out.deleted_repositories = gone.len().to_i64()

@@ -257,6 +257,24 @@ test "many batches are found again without reading all of them" {
                 let p = Logs.read(9, from, 2, .None)?
                 assert p.lines[0].number == from && p.lines[0].line.step == from / 100
             }
+            // Going through all of it reads nothing twice.
+            let (from, read): (i64, u64) = (0, 0)
+            while from < 1200 {
+                let p = Logs.sweep(9, from, .None)?
+                assert p.lines[0].number == from && p.next % 100 == 0
+                from = p.next
+                read += p.read
+            }
+            assert read <= x.end && Logs.sweep(9, 250, .None)?.lines[0].number == 250
+            // From the end backwards, each step is short and gets further.
+            let (line, steps): (i64, u64) = (1200, 0)
+            while line > 0 {
+                let there = Logs.before(9, line)?
+                assert there < line && Logs.read(9, there, 10_000, .None)?.read > 0
+                line = there
+                steps += 1
+            }
+            assert steps == x.marks.len() && Logs.before(9, 0)? == 0 && Logs.before(10, 5)? == 0
             // The text of one answer is limited.
             let p = Logs.read(9, 0, 5000, .None)?
             assert !p.is_end && p.lines.len() < 1200 && p.next == p.lines.len().to_i64()
@@ -314,4 +332,12 @@ test "what a terminal obeys is not shown" {
     }
     let turned = plain("a\u{202e}b\u{9b}31m")
     assert !turned.contains("\u{202e}") && !turned.contains("\u{9b}")
+}
+
+test "what shows nothing is seen in a log, and emoji and scripts stay whole" {
+    for hidden in ["\u{200b}", "\u{feff}", "\u{2060}", "\u{2063}", "\u{ad}", "\u{34f}", "\u{fff9}", "\u{e0041}"] {
+        if plain("pass${hidden}word") != "pass\u{fffd}word" || coloured("\x1b[1mpass${hidden}word") != "\x1b[1mpass\u{fffd}word" { std.test.fail_msg("${std.json.encode(hidden)} is not seen") }
+    }
+    // A family, a heart, a word of Persian and one of Hindi.
+    for text in ["\u{1f469}\u{200d}\u{1f467}", "\u{2764}\u{fe0f}", "\u{645}\u{6cc}\u{200c}\u{62e}", "\u{915}\u{94d}\u{200d}"] { assert plain(text) == text && coloured(text) == text }
 }

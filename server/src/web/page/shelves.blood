@@ -1,0 +1,118 @@
+/// Secrets, variables and runners in settings. They are the same for a repository, an organisation and an account, and runners also for
+/// the whole server, so each of those puts a [[Shelf]] or [[Machines]] into its answer. What changes something is at the addresses of
+/// `bs.web.actions`.
+namespace bs.web.page.shelves
+
+@derive(std.Json)
+pub struct SecretLine {
+    pub name: str, pub description: str, pub updated_at: str,
+    /// False if only its name came with an import. Then somebody has to set it anew.
+    pub set: bool,
+}
+
+@derive(std.Json)
+pub struct VariableLine { pub name: str, pub value: str, pub description: str, pub updated_at: str }
+
+/// `more` is whether there are others: a page shows so many at most.
+@derive(std.Json)
+pub struct Shelf { pub secrets: Vec<SecretLine>, pub variables: Vec<VariableLine>, pub more: bool }
+
+/// How many pages of each are read. More than somebody looks through.
+priv const MOST_PAGES: u64 = 10
+
+/// The service decides who may.
+pub fn shelf(who: bs.access.Subject, home: bs.values.Home) -> Shelf needs { bs.values.Values } fails { bs.web.Refusal } {
+    let out = Shelf { secrets: [], variables: [], more: false }
+    for n in 1..MOST_PAGES + 1 {
+        let found = bs.web.from_work(try bs.values.Values.secrets(who, home, bs.db.Page { page: n, limit: bs.db.MOST_ON_PAGE }))?
+        for s in found.items { out.secrets.push(SecretLine { name: s.name.clone(), description: s.description.clone(), updated_at: bs.web.time_text(s.updated_at), set: s.is_set }) }
+        if out.secrets.len().to_i64() >= found.total || found.items.is_empty() { break }
+        if n == MOST_PAGES { out.more = true }
+    }
+    for n in 1..MOST_PAGES + 1 {
+        let found = bs.web.from_work(try bs.values.Values.variables(who, home, bs.db.Page { page: n, limit: bs.db.MOST_ON_PAGE }))?
+        for v in found.items { out.variables.push(VariableLine { name: v.name.clone(), value: v.value.clone(), description: v.description.clone(), updated_at: bs.web.time_text(v.updated_at) }) }
+        if out.variables.len().to_i64() >= found.total || found.items.is_empty() { break }
+        if n == MOST_PAGES { out.more = true }
+    }
+    out
+}
+
+@derive(std.Json)
+pub struct MachineLine {
+    @std.Json(flatten)
+    pub it: bs.web.actions.OwnRunner,
+    /// Whose jobs it takes: `owner/name`, the name of an account, or null for everybody's.
+    pub serves: Option<str>,
+    /// Whether it belongs to the place whose settings these are. Others are only shown.
+    pub own: bool,
+}
+
+@derive(std.Json)
+pub struct Machines {
+    pub list: Vec<MachineLine>, pub more: bool,
+    /// What a machine has to be told: the address of this server, and the version that its program should have.
+    pub site: str, pub version: str,
+}
+
+/// Those of `home`, and those of others that take its jobs. The ones that wait come first.
+pub fn machines(call: httpd.Call, who: bs.access.Subject, home: bs.runners.Home) -> Machines needs { bs.web.Services } fails { bs.web.Refusal, bs.accounts.Problem } {
+    let found: Vec<bs.runners.Runner> = []
+    let more = false
+    for n in 1..MOST_PAGES + 1 {
+        let page = bs.web.from_work(try bs.runners.Runners.list(who, home, home != .Server, bs.db.Page { page: n, limit: bs.db.MOST_ON_PAGE }))?
+        for r in page.items { found.push(r.clone()) }
+        if found.len().to_i64() >= page.total || page.items.is_empty() { break }
+        if n == MOST_PAGES { more = true }
+    }
+    let now = bs.db.now()
+    let list: Vec<MachineLine> = []
+    for r in found { list.push(MachineLine { it: bs.web.actions.own_shape(r, now), serves: serves(who, r.home())?, own: home == .Server || r.home() == home }) }
+    Machines { list, more, site: bs.web.site_url(call), version: bs.system.System.status().version }
+}
+
+/// The name of a home, or nothing if whoever asks may not know it.
+priv fn serves(who: bs.access.Subject, home: bs.runners.Home) -> Option<str> needs { bs.web.Services } fails { bs.web.Refusal, bs.accounts.Problem } {
+    match home {
+        .Server => .None,
+        .Account(id) => match try bs.accounts.Accounts.get(who, id) {
+            .Ok(a) => .Some(a.name.clone()),
+            .Err(.NotFound) | .Err(.Refused(_)) => .None,
+            .Err(e) => fail e,
+        },
+        .Repository(id) => match try bs.repositories.Repositories.get(who, id, .ReadRepository) {
+            .Ok(r) => .Some("${r.owner}/${r.name}"),
+            .Err(.NotFound) | .Err(.Refused(_)) => .None,
+            .Err(e) => fail bs.web.refusal_of_repository(e),
+        },
+    }
+}
+
+/// A job that waits for a machine, for administrators.
+@derive(std.Json)
+pub struct QueuedLine { pub owner: str, pub repository: str, pub run: i64, pub place: i64, pub name: str, pub labels: Vec<str>, pub since: str }
+
+@derive(std.Json)
+pub struct Queue { pub items: Vec<QueuedLine>, pub total: i64 }
+
+priv const MOST_QUEUED: u64 = 30
+
+/// The jobs of the whole server that wait for a runner, the oldest first.
+pub fn queue(who: bs.access.Subject) -> Queue needs { bs.web.Services } fails { bs.web.Refusal } {
+    let filter = bs.runs.Filter { states: ["waiting"], is_oldest_first: true }
+    let found = bs.web.from_work(try bs.runs.Runs.jobs(who, .Server, filter, bs.db.Page { page: 1, limit: MOST_QUEUED }))?
+    let items: Vec<QueuedLine> = []
+    for j in found.items {
+        let place = match try bs.repositories.Repositories.get(who, j.repository_id, .ReadRepository) {
+            .Ok(r) => r.clone(),
+            // It went a moment ago.
+            .Err(.NotFound) | .Err(.Refused(_)) => continue,
+            .Err(e) => fail bs.web.refusal_of_repository(e),
+        }
+        let r = match try bs.runs.Runs.get(who, j.repository_id, j.run_id) { .Ok(r) => r.clone(), .Err(.NotFound) => continue, .Err(e) => fail bs.web.refusal_of_work(e) }
+        items.push(QueuedLine {
+            owner: place.owner.clone(), repository: place.name.clone(), run: r.number, place: j.place, name: j.name.clone(), labels: j.label_list(), since: bs.web.time_text(j.created_at),
+        })
+    }
+    Queue { items, total: found.total }
+}

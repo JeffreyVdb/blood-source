@@ -36,6 +36,8 @@ pub struct Piece {
     pub is_end: bool,
     /// And there never will be.
     pub is_complete: bool,
+    /// So many bytes of the file were gone through for it, which can be far more than there are in `lines`.
+    pub read: u64,
 }
 
 @derive(Copy, Eq, Show)
@@ -71,7 +73,7 @@ pub const MOST_IN_BATCH: u64 = 10_000
 /// So much text comes out at once, more or less one line.
 pub const PIECE_BYTES: u64 = 1_048_576
 /// No log has more lines than this. JSON can say it.
-priv const MOST_LINES: i64 = 1_000_000_000_000
+pub const MOST_IN_LOG: i64 = 1_000_000_000_000
 
 /// All logs.
 pub service Logs {
@@ -81,6 +83,11 @@ pub service Logs {
     /// At most `most` lines from the number `from` on, of all steps or of one. Fewer do not mean that it is the end.
     /// Of a log that does not exist there are none.
     fn read(job: i64, from: i64, most: u64, step: Option<i64>) -> Piece fails { Failure };
+    /// The same for whoever goes through all of it: a piece ends where a batch does, so that none is read twice. It can have some megabytes.
+    fn sweep(job: i64, from: i64, step: Option<i64>) -> Piece fails { Failure };
+    /// Where to begin for the lines before `line`: not many are between the two, or few long ones. 0 if there is no better place. Whoever reads a
+    /// log from its end asks this again and again.
+    fn before(job: i64, line: i64) -> i64 fails { Failure };
     /// `None` if there is no log.
     fn state(job: i64) -> Option<State> fails { Failure };
     /// Nothing can be added after this. Fails with `Gap` if there are not `lines` lines. `None` takes what there is,
@@ -96,7 +103,9 @@ pub service Logs {
 /// The files below `<data>/logs/`.
 pub layer Logs.On(layout: bs.store.Layout): Logs needs { std.sys.Fs, std.sys.Random, std.sys.Clock, Memory, bs.ops.Spaces } {
     fn append(job: i64, first: i64, lines: Vec<Line>) -> i64 fails { Failure } { append_lines(layout, job, first, lines)? }
-    fn read(job: i64, from: i64, most: u64, step: Option<i64>) -> Piece fails { Failure } { read_lines(layout, job, from, most, step)? }
+    fn read(job: i64, from: i64, most: u64, step: Option<i64>) -> Piece fails { Failure } { read_lines(layout, job, from, .Some(most), step)? }
+    fn sweep(job: i64, from: i64, step: Option<i64>) -> Piece fails { Failure } { read_lines(layout, job, from, .None, step)? }
+    fn before(job: i64, line: i64) -> i64 fails { Failure } { place_before(layout, job, line)? }
     fn state(job: i64) -> Option<State> fails { Failure } {
         let .Some(x) = known_extent(layout, job)? else { return .None }
         .Some(State { lines: x.next, bytes: x.end, is_complete: x.is_complete })

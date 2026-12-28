@@ -46,6 +46,8 @@ priv struct CommitPage {
     repo: bs.web.page.RepoShape,
     point: bs.web.page.PointShape,
     commit: CommitShape,
+    /// What ran for it and said how it went. It changes without the commit, so this page is never kept.
+    checks: bs.web.page.merges.ChecksShape,
     /// Which branches and tags have it. `None` if finding them took too long for the page.
     branches: Option<bs.browse.Holding>,
     tags: Option<bs.browse.Holding>,
@@ -69,6 +71,7 @@ priv fn one_commit(mut call: httpd.Call, move s: bs.web.page.Shown) needs { bs.w
     let ignores_space = (call.query("w") ?? "") == "1"
     let query = bs.browse.ChangeQuery { head: here.commit, base: if parents.is_empty() { .None } else { .Some(parents[0]) }, ignore_space: ignores_space }
     let line = c.line.clone()
+    let checks = if s.at.may(.ReadStatuses) { bs.web.from_work(try bs.statuses.Statuses.last(s.at.who, s.repo.id, here.commit.hex()))? } else { [] }
     bs.web.page.reply(mut call, CommitPage {
         page: "commit", repo: s.repo, point: here.point,
         commit: CommitShape {
@@ -77,6 +80,7 @@ priv fn one_commit(mut call: httpd.Call, move s: bs.web.page.Shown) needs { bs.w
             committer: contact(line.committer, mut faces)?, committed_at: bs.web.time_there(line.committer.seconds, line.committer.zone),
             parents: [Parent { id: p.hex(), subject: if known.lookup(p.hex()) is .Some(l) { l.subject.clone() } else { "" } } for p in parents], signature: c.signature.clone(),
         },
+        checks: bs.web.page.merges.checks_shape(checks),
         branches: bs.web.from_git(try bs.browse.holding(s.place, version, here.commit, .Branch, bs.web.page.time_for(call)))?,
         tags: bs.web.from_git(try bs.browse.holding(s.place, version, here.commit, .Tag, bs.web.page.time_for(call)))?,
         ignores_space, diff: changes(call, s, query)?,
