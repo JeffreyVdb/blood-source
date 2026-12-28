@@ -1,0 +1,81 @@
+/// Finds expressions that put text of strangers into a script.
+namespace workflow
+
+/// Expressions in `run` whose value somebody without write access can choose, such as `${{ github.event.issue.title }}`,
+/// with the line of the script. A shell would run what they write there. For a warning on a page: it can miss some, for example a
+/// value that went through an output.
+pub fn risky_expressions(w: Workflow) -> Vec<(u64, str)> {
+    let out: Vec<(u64, str)> = []
+    for job in w.jobs {
+        if !job.uses.is_empty() { continue }
+        // Read once already when the workflow was read.
+        let steps = read_all_steps(job.body) catch { Wrong { .. } => continue }
+        for i in 0..steps.len() {
+            let line = job.step_lines.get_cloned(i) ?? job.line
+            add_risky(steps[i].run, line, mut out)
+        }
+    }
+    out
+}
+
+priv fn add_risky(script: str, line: u64, mut out: Vec<(u64, str)>) {
+    let at: u64 = 0
+    loop {
+        let .Some(found) = next_expression(script, at) ?? Option<Found>.None else { return }
+        let tree = try read_expression(script[found.from + OPEN.len()..found.to - CLOSE.len()].clone())
+        if tree is .Ok(t) { if is_risky(t, t.nodes.len() - 1) { out.push((line, script[found.from..found.to].clone())) } }
+        at = found.to
+    }
+}
+
+/// Whether text of strangers can come out of this node. What only answers yes or no is harmless.
+priv fn is_risky(t: Tree, at: u64) -> bool {
+    match t.nodes[at] {
+        .Literal(_) | .Not(_) | .Compare { .. } => false,
+        // All of `github`.
+        .Context(name) => name == "github",
+        .All(all) | .AnyOf(all) => has_risky(t, all, 0, 1),
+        .Chain { of, links } => {
+            if t.nodes[of] is .Context(name) { return name == "github" && is_strange(t, links) }
+            is_risky(t, of)
+        },
+        .Call { what, args } => match what {
+            .Format | .Join | .ToJson | .FromJson => has_risky(t, args, 0, 1),
+            // The values, and the last one for all other cases.
+            .Case => has_risky(t, args, 1, 2) || is_risky(t, args[args.len() - 1]),
+            _ => false,
+        },
+    }
+}
+
+priv fn has_risky(t: Tree, all: Vec<u64>, from: u64, step: u64) -> bool {
+    let i = from
+    while i < all.len() { if is_risky(t, all[i]) { return true }; i += step }
+    false
+}
+
+/// Whether what these links lead to in `github` can hold text of strangers. The names are those that GitHub warns of, and the maps around them.
+priv fn is_strange(t: Tree, links: Vec<Link>) -> bool {
+    let names: Vec<str> = []
+    for l in links {
+        match l {
+            .Name(name) => names.push(folded(name)),
+            .Each => (),
+            .Index(index) => match t.nodes[index] { .Literal(.Text(text)) => names.push(folded(text)), .Literal(_) => (), _ => names.push("?") },
+        }
+    }
+    if names.is_empty() { return true }
+    let last = names[names.len() - 1].clone()
+    if names[0] != "event" {
+        return match last { "head_ref" | "ref" | "ref_name" | "?" => names.len() == 1, _ => false }
+    }
+    if names.len() == 1 { return true }
+    // Whoever owns the repository names it.
+    match names[1] { "repository" | "organization" | "inputs" | "schedule" => return false, _ => () }
+    match last {
+        "body" | "default_branch" | "email" | "head_ref" | "label" | "message" | "name" | "page_name" | "ref" | "title" | "?" => true,
+        "issue" | "pull_request" | "comment" | "review" | "review_comment" | "discussion" | "pages" | "commits" | "head_commit" | "head" | "author" | "committer"
+            | "workflow_run" | "head_branch" | "labels" | "milestone" | "release" => true,
+        _ => false,
+    }
+}
