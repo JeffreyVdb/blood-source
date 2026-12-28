@@ -928,11 +928,13 @@ class Crashes(Ends):
     def test_jobs_do_not_reach_each_other(self):
         # One hears itself, the other hears its service by name. Each then tries the other's listener by address.
         hears = f"nc -lk -p 18888 -e echo heard & until nc -w2 $(hostname -i) 18888 </dev/null; do sleep 0.1; done; echo at $(hostname -i); echo now; {self.WAIT}"
-        one = self.running([step(hears + "; nc -w3 $(cat /workspace/peer) 18888 </dev/null || echo refused")])
+        dns = 'nslookup -type=A peer "$dns" && echo udp-open; nc -w3 "$dns" 53 </dev/null && echo tcp-open; true'
+        one = self.running([step(hears + "; nc -w3 $(cat /workspace/peer) 18888 </dev/null || echo refused; dns=$(cat /workspace/dns); " + dns)])
         address = re.search(r"^at ([0-9.]+)$", one.text(), re.MULTILINE)[1]
         service = {"image": "localhost/test-alpine", "entrypoint": ["nc"], "cmd": ["-lk", "-p", "18888", "-e", "hostname", "-i"],
                    "options": "--health-cmd 'nc -w2 localhost 18888 </dev/null'"}
-        other = self.running([step(f"nc -w2 peer 18888 </dev/null; nc -w3 {address} 18888 </dev/null || echo refused; echo now; {self.WAIT}")],
+        resolver = """dns=$(awk '/^nameserver /{print $2; exit}' /etc/resolv.conf); echo dns "$dns" """
+        other = self.running([step(f"nc -w2 peer 18888 </dev/null; nc -w3 {address} 18888 </dev/null || echo refused; {resolver}; {dns}; echo now; {self.WAIT}")],
                              body={"services": {"peer": service}})
         peer = re.search(r"^([0-9.]+)$", other.text(), re.MULTILINE)[1]
         # Netavark 1.4 removes a shared rule when the last container of a third network goes away.
@@ -942,7 +944,9 @@ class Crashes(Ends):
             podman("run", "--rm", f"--network={third}", "localhost/test-alpine", "true")
         finally:
             podman("network", "rm", third)
-        (self.runner.data / "rooms" / str(one.id) / "work" / "peer").write_text(peer)
+        work = self.runner.data / "rooms" / str(one.id) / "work"
+        (work / "peer").write_text(peer)
+        (work / "dns").write_text(re.search(r"^dns ([0-9.]+)$", other.text(), re.MULTILINE)[1])
         self.let_go(one)
         self.done(one)
         self.let_go(other)
@@ -950,9 +954,13 @@ class Crashes(Ends):
         for job in (one, other):
             self.assertEqual(job.end["result"], "success", job.text())
             self.assertIn("\nrefused", job.text())
+        for job, expected in ((other, ["udp-open", "tcp-open"]), (one, [])):
+            self.assertEqual([line for line in job.text().splitlines() if line.endswith("-open")], expected, job.text())
+        self.assertIn("no servers could be reached", one.text())
         self.assertIn("\nheard", one.text())
         self.assertNotIn(f"\n{peer}\n", one.text())
         self.assertNotIn("\nheard", other.text())
+        self.assert_clean()
 
     def test_service_stopped_and_job_goes_on_alone(self):
         job = self.running([step(self.WAIT_THEN_COUNT)])

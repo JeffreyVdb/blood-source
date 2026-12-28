@@ -102,19 +102,31 @@ pub fn Job.make_network(mut j: Job) needs { Host } fails { Trouble } {
     start.append_cloned(["--rootfs", root, "/helper", "init"])
     let _ = j.podman.call("The network of the job could not be started", start, START_MS)?
 
-    // A chain of our own for this bridge. Netavark may change its rules as other jobs come and go. The bridge name
-    // is reused, so replace its rules in one transaction. iif and oif require the bridge to exist here.
+    // Netavark may change its rules as other jobs come and go. The id belongs to just this network, even when
+    // the next one has the same bridge name. iif and oif require the bridge to exist here.
     let why = "The network of the job cannot be kept apart from other jobs"
-    let bridge = j.podman.call(why, ["network", "inspect", "--format={{.NetworkInterface}}", j.network.clone()], START_MS)?
-    if bridge == "" || !only(bridge, "_") { fail Trouble { what: "$why: Podman did not name a bridge." } }
-    let chain = "inet blood_source_jobs net_$bridge"
+    let format = "{{.ID}} {{.NetworkInterface}}{{range .Subnets}} {{.Gateway}}{{end}}"
+    let network = j.podman.call(why, ["network", "inspect", "--format=$format", j.network.clone()], START_MS)?.split(" ")
+    if network.len() < 3 || !network_id(network[0]) || network[1] == "" || !only(network[1], "_") { fail Trouble { what: "$why: Podman did not name a bridge and its gateways." } }
+    let bridge = network[1].clone()
+    let chain = "inet blood_source_jobs net_${network[0]}"
+    let local = "inet blood_source_jobs host_${network[0]}"
     let rules: Vec<str> = [
         "add table inet blood_source_jobs",
         "add chain $chain { type filter hook forward priority -10; }",
         "flush chain $chain",
         "add rule $chain iif \"$bridge\" oifname != \"$bridge\" meta oifkind \"bridge\" drop",
         "add rule $chain oif \"$bridge\" iifname != \"$bridge\" meta iifkind \"bridge\" drop",
+        "add chain $local { type filter hook input priority -10; }",
+        "flush chain $local",
     ]
+    // The name server listens on the gateway in this namespace. None of that traffic goes through forward.
+    for i in 2u64..network.len() {
+        let address = network[i].clone()
+        if address == "" || !only(address, ".:") { fail Trouble { what: "$why: Podman did not name a gateway." } }
+        let family = if address.contains(":") { "ip6" } else { "ip" }
+        rules.push("add rule $local iifname != \"$bridge\" meta iifkind \"bridge\" $family daddr $address drop")
+    }
     let _ = j.podman.call("$why with nftables", ["unshare", "--rootless-netns", "nft", std.text.join(rules, "\n")], START_MS)?
 }
 
