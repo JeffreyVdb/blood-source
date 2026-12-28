@@ -1,0 +1,41 @@
+/* What machines said about a commit: at a merge request and at the commit itself. */
+.merge-checks {
+  display: grid;
+  gap: var(--s2);
+}
+.merge-checks > li {
+  display: grid;
+  grid-template-columns: 104px minmax(0, 1fr);
+  gap: 0 var(--s3);
+  align-items: baseline;
+}
+.merge-checks .state {
+  align-self: start;
+  font-size: var(--t-small);
+}
+.merge-checks .state svg {
+  width: 18px;
+  height: 18px;
+}
+.check-name {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 var(--s3);
+  overflow-wrap: anywhere;
+}
+.checks > summary {
+  width: fit-content;
+  cursor: pointer;
+}
+.checks > summary > .state {
+  white-space: normal;
+}
+.checks[open] > .merge-checks {
+  margin-block-start: var(--s3);
+}
+@media (max-width: 640px) {
+  .merge-checks > li {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

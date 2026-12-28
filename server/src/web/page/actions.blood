@@ -46,14 +46,14 @@ priv struct Off { page: str, repo: bs.web.page.RepoShape, on: bool }
 @derive(std.Json, Copy)
 priv struct May {
     /// Start and cancel.
-    write: bool,
+    change: bool,
     /// Approve, run again, delete, and switch workflows.
     decide: bool,
     /// Settings, secrets and runners of the repository.
     admin: bool,
 }
 
-priv fn may_here(s: bs.web.page.Shown) -> May needs { bs.repositories.Repositories } { May { write: s.at.may(.WriteActions), decide: s.at.may(.ApproveRuns), admin: s.at.may(.AdminRepository) } }
+priv fn may_here(s: bs.web.page.Shown) -> May needs { bs.repositories.Repositories } { May { change: s.at.may(.WriteActions), decide: s.at.may(.ApproveRuns), admin: s.at.may(.AdminRepository) } }
 
 /// A run in a list, and at the top of its own page.
 @derive(std.Json)
@@ -69,7 +69,9 @@ pub struct RunLine {
     /// Null if the clock did it.
     pub by: Option<bs.web.page.PersonShape>,
     pub outside: bool,
-    /// `blocked` while it waits to be approved, `waiting`, `running` or `done`.
+    /// Whether it waits for approval. One that waits for another of its group is `blocked` too.
+    pub held: bool,
+    /// `blocked` while it may not begin, `waiting`, `running` or `done`.
     pub state: str, pub result: Option<str>,
     pub attempt: i64,
     /// Why there are no jobs, in words of the server.
@@ -94,7 +96,7 @@ pub fn run_lines(all: [bs.actions.RunShown]) -> Vec<RunLine> needs { bs.issues.I
         let branch: Option<str> = if r.head_ref != "" { .Some(r.head_ref.clone()) } else { behind(r.ref, "refs/heads/") }
         out.push(RunLine {
             id: r.id, number: r.number, title: r.title.clone(), workflow: r.name.clone(), path: r.path.clone(), event: r.event.clone(), action: r.action.clone(), commit: r.commit_id.clone(),
-            branch, tag: behind(r.ref, "refs/tags/"), issue: r.issue, by, outside: r.is_outside,
+            branch, tag: behind(r.ref, "refs/tags/"), issue: r.issue, by, outside: r.is_outside, held: r.state == "blocked" && r.approved_at is .None,
             state: r.state.clone(), result: r.result.clone(), attempt: r.attempt, mistake: r.mistake.clone(), approved_by: approver, created_at: bs.web.time_text(r.created_at),
             started_at: bs.web.time_or_none(r.started_at), finished_at: bs.web.time_or_none(r.finished_at),
         })
@@ -118,6 +120,8 @@ priv struct RunsPage {
     /// Whether the person that was asked for does not exist.
     nobody: bool,
     workflows: Vec<FlowName>,
+    /// What the newest runs have, to choose from.
+    branches: Vec<str>, events: Vec<str>, people: Vec<bs.web.page.PersonShape>,
     runs: Vec<RunLine>, total: i64, at: u64, size: u64,
     /// How many wait to be approved, for whoever may do that.
     unapproved: i64,
@@ -138,10 +142,12 @@ priv fn runs(mut call: httpd.Call, move s: bs.web.page.Shown) needs { bs.web.Ser
     }
     let found = if unknown.is_empty() { bs.web.from_work(try bs.actions.Actions.runs(who, id, filter, page))? } else { bs.db.Listed<bs.actions.RunShown> { items: [], total: 0 } }
     let may = may_here(s)
-    let waiting = if may.decide { bs.web.from_work(try bs.actions.Actions.runs(who, id, bs.actions.Filter { state: "blocked" }, bs.db.Page { page: 1, limit: 1 }))?.total } else { 0 }
+    let waiting = if may.decide { bs.web.from_work(try bs.actions.Actions.runs(who, id, bs.actions.Filter { state: "approval" }, bs.db.Page { page: 1, limit: 1 }))?.total } else { 0 }
     let flows = bs.web.from_work(try bs.actions.Actions.workflows(who, id))?
+    let having = bs.web.from_work(try bs.actions.Actions.having(who, id))?
     bs.web.page.reply(mut call, RunsPage {
         page: "actions", repo: s.repo, on: true, may, asked, nobody: !unknown.is_empty(), workflows: [FlowName { path: f.path.clone(), name: f.name.clone() } for f in flows],
+        branches: having.branches.clone(), events: having.events.clone(), people: bs.web.page.issues.crew(having.actors)?.persons(having.actors),
         runs: run_lines(found.items)?, total: found.total, at: page.page, size: page.size(), unapproved: waiting,
         runners: bs.web.from_work(try bs.actions.Actions.has_runner(who, id))?,
     })?

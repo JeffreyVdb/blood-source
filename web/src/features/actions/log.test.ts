@@ -1,0 +1,135 @@
+import { flush } from 'solid-js';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ApiError } from '../../api/client';
+import { Log, type Answer, type Ask, type LogLine } from './log';
+
+const line = (number: number, text = `line ${number}`): LogLine => ({
+  number,
+  time: 0,
+  step: 1,
+  text,
+});
+const lines = (from: number, to: number) =>
+  Array.from({ length: Math.max(0, to - from) }, (_, at) => line(from + at));
+const answer = (more: Partial<Answer>): Answer => ({
+  lines: [],
+  next: 0,
+  is_complete: false,
+  again_ms: 0,
+  ...more,
+});
+const lost = () => new ApiError('unreachable', 'No answer');
+
+let log: Log | undefined;
+afterEach(() => log?.stop());
+
+/** A log whose sleeps are over at once, and are written down. */
+function make(ask: Ask, total: number, hidden = () => false) {
+  const slept: number[] = [];
+  const sleep = (ms: number) => {
+    slept.push(ms);
+    return Promise.resolve();
+  };
+  log = new Log(ask, total, { hidden, sleep });
+  return { log, slept };
+}
+
+describe('a long log', () => {
+  it('loads only what somebody looks at, and each piece once', async () => {
+    const ask = vi.fn<Ask>(({ from, limit }) =>
+      Promise.resolve(answer({ lines: lines(Number(from), Number(from) + Number(limit)) })),
+    );
+    const { log } = make(ask, 100_000);
+    log.need({ from: 70_490, to: 70_510 });
+    log.need({ from: 70_490, to: 70_510 });
+    await vi.waitFor(() => expect(log.line(70_505)?.text).toBe('line 70505'));
+    expect(ask.mock.calls.map(([query]) => query)).toEqual([
+      { from: 70_000, limit: 500 },
+      { from: 70_500, limit: 500 },
+    ]);
+    log.need({ from: 70_495, to: 70_505 });
+    expect(ask).toHaveBeenCalledTimes(2);
+    expect(log.line(0)).toBeUndefined();
+  });
+
+  it('does not keep everything', async () => {
+    const ask: Ask = ({ from }) =>
+      Promise.resolve(answer({ lines: lines(Number(from), Number(from) + 500) }));
+    const { log } = make(ask, 100_000);
+    for (let from = 0; from < 100_000; from += 500) log.need({ from, to: from + 1 });
+    await vi.waitFor(() => expect(log.line(99_999)).toBeDefined());
+    expect(log.line(0)).toBeUndefined();
+  });
+
+  it('is searched in several requests', async () => {
+    const ask = vi.fn<Ask>(({ from }) =>
+      Promise.resolve(
+        from === 0
+          ? answer({ lines: [line(3)], next: 50_000 })
+          : answer({ lines: [line(60_000)], next: 80_000, is_complete: true }),
+      ),
+    );
+    const { log } = make(ask, 80_000);
+    const { signal } = new AbortController();
+    expect(await log.search('x', 10, signal)).toEqual({ found: [3, 60_000], more: false });
+    expect(await log.search('x', 1, signal)).toEqual({ found: [3], more: true });
+  });
+
+  it('finds its groups, and not what only looks like one', async () => {
+    const found = [line(2, '##[group]A'), line(3, 'a group] b'), line(5, '##[endgroup]')];
+    const { log } = make(() => Promise.resolve(answer({ lines: found, is_complete: true })), 9);
+    await log.findGroups();
+    flush();
+    expect(log.marks().map(({ number, isEnd }) => [number, isEnd])).toEqual([
+      [2, false],
+      [5, true],
+    ]);
+  });
+});
+
+describe('following a log', () => {
+  it('goes on where it was after a lost connection', async () => {
+    const steps = [
+      () => answer({ lines: lines(2, 4), next: 4 }),
+      () => Promise.reject(lost()),
+      () => Promise.reject(lost()),
+      () => answer({ lines: lines(4, 5), next: 5, is_complete: true }),
+    ];
+    const ask = vi.fn<Ask>(async () => steps.shift()!());
+    const { log, slept } = make(ask, 2);
+    await log.follow();
+    flush();
+    expect(ask.mock.calls.map(([{ from }]) => from)).toEqual([2, 4, 4, 4]);
+    expect(slept).toEqual([1000, 2000]);
+    expect([log.total(), log.following(), log.firstOf(1)]).toEqual([5, 'over', 2]);
+  });
+
+  it('asks again as late as the server says when it has no place', async () => {
+    const steps = [answer({ next: 0, again_ms: 3000 }), answer({ next: 0, is_complete: true })];
+    const { log, slept } = make(() => Promise.resolve(steps.shift()!), 0);
+    await log.follow();
+    expect(slept).toEqual([3000]);
+  });
+
+  it('asks nothing while nobody can see it', async () => {
+    let looks = 0;
+    const ask = vi.fn<Ask>(() => Promise.resolve(answer({ is_complete: true })));
+    const { log } = make(ask, 0, () => (looks += 1) < 4);
+    await log.follow();
+    expect([looks, ask.mock.calls.length]).toEqual([4, 1]);
+  });
+
+  it('ends when the log is gone, and when the page is left', async () => {
+    const gone = () => Promise.reject(new ApiError('status', 'Gone', 410));
+    const { log } = make(gone, 0);
+    await log.follow();
+    flush();
+    expect(log.following()).toBe('gone');
+    const other = make(neverThere, 0).log;
+    const done = other.follow();
+    other.stop();
+    await done;
+  });
+});
+
+const neverThere: Ask = () => Promise.reject(lost());

@@ -75,6 +75,7 @@ pub struct Filter {
     pub workflow: str = "",
     pub event: str = "",
     /// `blocked`, `waiting`, `running`, or a result.
+    /// Of the run, or what it ended with. `approval` are those that wait for that.
     pub state: str = "",
     /// Without `refs/heads/`.
     pub branch: str = "",
@@ -84,6 +85,26 @@ pub struct Filter {
     pub issue: Option<i64> = .None,
 }
 
+/// What the newest runs of a repository have, to choose from in a list of them. Those that ran last come first.
+pub struct Having { pub branches: Vec<str>, pub events: Vec<str>, pub actors: Vec<i64> }
+
+/// So many runs are looked at, and so many branches and people are named.
+priv const LOOKED_AT: i64 = 1000
+priv const MOST_NAMED: i64 = 50
+
+priv fn having_in(repository: i64) -> Having needs { sql.Db } fails { bs.work.Failure } {
+    let last = sql"SELECT id, event, actor_id, CASE WHEN head_ref <> '' THEN head_ref WHEN ref LIKE 'refs/heads/%' THEN substr(ref, 12) ELSE '' END AS branch
+        FROM runs WHERE repository_id = $repository ORDER BY id DESC LIMIT $LOOKED_AT"
+    Having {
+        branches: bs.work.all<Named>(sql"SELECT branch AS name FROM ($last) WHERE branch <> '' GROUP BY branch ORDER BY max(id) DESC LIMIT $MOST_NAMED")?.map({ n => n.name.clone() }),
+        events: bs.work.all<Named>(sql"SELECT event AS name FROM ($last) GROUP BY event ORDER BY event")?.map({ n => n.name.clone() }),
+        actors: bs.work.ids(sql"SELECT actor_id AS id FROM ($last) WHERE actor_id IS NOT NULL GROUP BY actor_id ORDER BY max(id) DESC LIMIT $MOST_NAMED")?,
+    }
+}
+
+@derive(sql.Row)
+priv struct Named { name: str }
+
 priv fn shown_where(which: sql.Query, size: i64, offset: i64) -> Vec<RunShown> needs { sql.Db } fails { bs.work.Failure } {
     bs.work.all<RunShown>(sql"SELECT id, number, path, name, title, event, action, commit_id, ref, base_ref, head_ref, issue_id, actor_id, is_outside, approved_at,
         approved_by, attempt, state, result, mistake, created_at, started_at, finished_at,
@@ -92,7 +113,8 @@ priv fn shown_where(which: sql.Query, size: i64, offset: i64) -> Vec<RunShown> n
 
 priv fn list_runs(repository: i64, f: Filter, page: bs.db.Page) -> bs.db.Listed<RunShown> needs { sql.Db } fails { bs.work.Failure } {
     let which = sql"repository_id = $repository AND (${f.workflow} = '' OR path = ${f.workflow} OR substr(path, -length(${f.workflow}) - 1) = '/' || ${f.workflow})
-        AND (${f.event} = '' OR event = ${f.event}) AND (${f.state} = '' OR state = ${f.state} OR result = ${f.state})
+        AND (${f.event} = '' OR event = ${f.event}) AND (${f.state} = '' OR state = ${f.state} OR result = ${f.state}
+            OR (${f.state} = 'approval' AND state = 'blocked' AND approved_at IS NULL))
         AND (${f.branch} = '' OR ref = ${"refs/heads/${f.branch}"} OR head_ref = ${f.branch}) AND (${f.commit} = '' OR commit_id = ${f.commit} OR status_commit = ${f.commit})
         AND (${f.actor} IS NULL OR actor_id = ${f.actor})
         AND (${f.issue} IS NULL OR issue_id = (SELECT id FROM issues WHERE repository_id = $repository AND number = ${f.issue}))"

@@ -1,5 +1,6 @@
 import { lazy } from 'solid-js';
 import * as t from '#texts/administration';
+import { RUNNER_SECTIONS } from '../actions/sections';
 import { HOOK_SECTIONS } from '../hooks/sections';
 import { sectionPage, type Section } from '../settings/SettingsPage';
 
@@ -26,6 +27,7 @@ export const SECTIONS: Section[] = [
     words: t.repositories,
     component: sectionPage(lazy(() => import('./RepositoriesSection'))),
   },
+  ...RUNNER_SECTIONS,
   ...HOOK_SECTIONS,
   {
     name: 'tasks',

@@ -21,11 +21,12 @@ test "the pages of Actions say who may do what, and nothing to anybody else" {
         for path in ["/runs/2", "/runs/x", "/runs/1/jobs/7", "/runs/1?attempt=2", "/runs/99999999999999999999"] { let _ = page_of(t, t.bob, "/bob/vault/actions$path", 404)? }
 
         let list = page_of(t, v.dave, "/bob/vault/actions", 200)?
-        assert list.contains(r#""may":{"write":false,"decide":false,"admin":false}"#) && list.contains(r#""state":"running""#) && field(list, "runners") == "false" && field(list, "total") == "1"
-        assert page_of(t, v.erin, "/bob/vault/actions", 200)?.contains(r#""may":{"write":true,"decide":true,"admin":false}"#)
+        assert list.contains(r#""may":{"change":false,"decide":false,"admin":false}"#) && list.contains(r#""state":"running""#) && field(list, "runners") == "false" && field(list, "total") == "1"
+        assert page_of(t, v.erin, "/bob/vault/actions", 200)?.contains(r#""may":{"change":true,"decide":true,"admin":false}"#)
         for (query, total) in [("state=running", "1"), ("state=failure", "0"), ("event=push", "1"), ("workflow=a.yml", "1"), ("workflow=b.yml", "0"), ("branch=x", "0"), ("by=bob", "0"), ("by=nobody-at-all", "0")] {
             assert "$query ${field(page_of(t, t.bob, "/bob/vault/actions?$query", 200)?, "total")}" == "$query $total"
         }
+        assert list.contains(r#""branches":[],"events":["push"]"#)
         assert page_of(t, t.bob, "/bob/vault/actions?by=nobody-at-all", 200)?.contains(r#""nobody":true"#)
 
         let run = page_of(t, v.dave, "/bob/vault/actions/runs/1", 200)?

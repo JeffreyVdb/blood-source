@@ -1,4 +1,4 @@
-import type { OfRepo, Someone } from './shapes';
+import type { OfRepo, Repo, Someone } from './shapes';
 import type { Diff } from './shapes-history';
 
 /** What the server says about Actions: `server/src/web/page/actions.blood` and `shelves.blood`. */
@@ -25,6 +25,8 @@ export interface RunLine {
   by: Someone | null;
   /** It comes from somebody who may not write here. */
   outside: boolean;
+  /** It waits for approval. */
+  held: boolean;
   state: RunState;
   result: Result | null;
   attempt: number;
@@ -101,7 +103,7 @@ export interface Remark {
 
 /** What whoever asks may do: with runs and workflows, with runs from outside, with settings. */
 export interface MayAct {
-  write: boolean;
+  change: boolean;
   decide: boolean;
   admin: boolean;
 }
@@ -120,6 +122,10 @@ export interface ActionsOn extends OfRepo {
   /** Whom the address asks for, and there is no such account. */
   nobody: boolean;
   workflows: { path: string; name: string }[];
+  /** What the newest runs have, to choose from. */
+  branches: string[];
+  events: string[];
+  people: Someone[];
   runs: RunLine[];
   total: number;
   at: number;
@@ -282,4 +288,25 @@ export interface Queue {
     since: string;
   }[];
   total: number;
+}
+
+/** Whose settings an answer is about: those of a repository, an organisation, a person or the server. */
+export type SettingsOf =
+  | { page: 'settings'; repo: Repo }
+  | { page: 'organisation-settings'; account: { name: string } }
+  | { page: 'account-settings' }
+  | { page: 'admin' };
+
+export type SecretsData = { shelf: Shelf } & SettingsOf;
+
+/** `queue` is only in the administration. */
+export type RunnersData = { machines: Machines; queue?: Queue } & SettingsOf;
+
+/** `/{owner}/{repo}/settings/actions` */
+export interface ActionsSettingsData extends OfRepo {
+  on: boolean;
+  /** People whose runs need no approval. */
+  trusted: Someone[];
+  artifact_days: number;
+  log_days: number;
 }

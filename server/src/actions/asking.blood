@@ -49,6 +49,8 @@ pub service Actions {
     fn touched(who: bs.access.Subject, repository: i64, number: i64) -> Option<Touched> fails { bs.work.Failure };
     /// Whether any runner works for this repository, paused or not.
     fn has_runner(who: bs.access.Subject, repository: i64) -> bool fails { bs.work.Failure };
+    /// The branches, events and people of the newest runs.
+    fn having(who: bs.access.Subject, repository: i64) -> Having fails { bs.work.Failure };
     /// The schedules of all workflows.
     fn schedules(who: bs.access.Subject, repository: i64) -> Vec<Schedule> fails { bs.work.Failure };
     /// What a workflow asks for when it is started by hand at `ref`. Empty is the default branch.
@@ -143,6 +145,10 @@ pub layer Actions.Live: Actions needs { sql.Db, std.sys.Clock, std.Log, Language
     fn has_runner(who: bs.access.Subject, repository: i64) -> bool fails { bs.work.Failure } {
         let _ = may_read(who, repository)?
         !takers(repository)?.is_empty()
+    }
+    fn having(who: bs.access.Subject, repository: i64) -> Having fails { bs.work.Failure } {
+        let _ = may_read(who, repository)?
+        having_in(repository)?
     }
     fn schedules(who: bs.access.Subject, repository: i64) -> Vec<Schedule> fails { bs.work.Failure } {
         let _ = may_read(who, repository)?

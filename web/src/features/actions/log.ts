@@ -1,0 +1,268 @@
+import { createSignal } from 'solid-js';
+import { ApiError } from '../../api/client';
+import { withoutColours } from './ansi';
+import { END_OF_GROUP, GROUP, type Lines, type Mark } from './rows';
+
+/** One line of a log. They count from 0 over the whole job. */
+export interface LogLine {
+  number: number;
+  /** In milliseconds since 1970. */
+  time: number;
+  step: number;
+  text: string;
+}
+
+export interface Answer {
+  lines: LogLine[];
+  /** Where to go on. */
+  next: number;
+  is_complete: boolean;
+  /** So long to wait before asking again: the server had no place for one more who waits. */
+  again_ms: number;
+}
+
+export type Ask = (query: Record<string, string | number>, signal?: AbortSignal) => Promise<Answer>;
+
+/** What following the log is at: `lost` is without a connection, `gone` a log that was deleted. */
+export type Following = 'off' | 'live' | 'lost' | 'over' | 'gone';
+
+const CHUNK = 500;
+/** So many lines stay in memory: 40,000. The rest is asked for again. */
+const MOST_CHUNKS = 80;
+const WAIT_S = 25;
+const LONGEST_MS = 15_000;
+/** Of a server that answers at once with nothing. */
+const LEAST_MS = 1000;
+
+/**
+ * A log of any length. It keeps the lines that somebody looked at, asks for those that come into sight,
+ * and follows the end while the job runs. One request at a time waits for new lines, and none does while
+ * nobody can see the page.
+ */
+export class Log {
+  /** How many lines there are. */
+  readonly total: () => number;
+  /** Changes when lines came in. */
+  readonly version: () => number;
+  /** Where groups begin and end, in order. */
+  readonly marks: () => readonly Mark[];
+  readonly following: () => Following;
+  /** Lines that somebody looks at could not be loaded. */
+  readonly trouble: () => ApiError | undefined;
+  private readonly setTotal: (n: number) => void;
+  private readonly touch: () => void;
+  private readonly setMarks: (change: (marks: readonly Mark[]) => readonly Mark[]) => void;
+  private readonly setFollowing: (now: Following) => void;
+  private readonly setTrouble: (error: ApiError | undefined) => void;
+
+  private readonly chunks = new Map<number, (LogLine | undefined)[]>();
+  private readonly flights = new Set<number>();
+  private readonly firsts = new Map<number, number>();
+  private readonly over = new AbortController();
+  /** The number of lines without the signal, which tells its readers later. */
+  private known: number;
+  private wake?: () => void;
+
+  constructor(
+    private readonly ask: Ask,
+    lines: number,
+    private readonly pace = { hidden: () => document.hidden, sleep: pause },
+  ) {
+    this.known = lines;
+    const [total, setTotal] = createSignal(lines);
+    const [version, setVersion] = createSignal(0);
+    const [marks, setMarks] = createSignal<readonly Mark[]>([]);
+    const [following, setFollowing] = createSignal<Following>('off');
+    const [trouble, setTrouble] = createSignal<ApiError>();
+    this.total = total;
+    this.version = version;
+    this.marks = marks;
+    this.following = following;
+    this.trouble = trouble;
+    this.setTotal = (n) => setTotal(n);
+    this.touch = () => setVersion((n) => n + 1);
+    this.setMarks = (change) => setMarks(change);
+    this.setFollowing = (now) => setFollowing(now);
+    this.setTrouble = (error) => setTrouble(() => error);
+  }
+
+  line(number: number): LogLine | undefined {
+    return this.chunks.get(Math.floor(number / CHUNK))?.[number % CHUNK];
+  }
+
+  /** The first line that came in for a step while this page was open. */
+  firstOf(step: number): number | undefined {
+    return this.firsts.get(step);
+  }
+
+  /** Asks for the lines that somebody is about to see. */
+  need({ from, to }: Lines): void {
+    const end = Math.min(to, this.known);
+    for (let chunk = Math.floor(from / CHUNK); chunk * CHUNK < end; chunk += 1) {
+      const [first, last] = [Math.max(from, chunk * CHUNK), Math.min(end, (chunk + 1) * CHUNK)];
+      let isThere = true;
+      for (let number = first; number < last && isThere; number += 1)
+        isThere = this.line(number) !== undefined;
+      if (!isThere) void this.load(chunk);
+    }
+  }
+
+  private async load(chunk: number) {
+    if (this.flights.has(chunk)) return;
+    this.flights.add(chunk);
+    try {
+      const { lines } = await this.ask({ from: chunk * CHUNK, limit: CHUNK }, this.over.signal);
+      this.keep(lines);
+      this.setTrouble(undefined);
+      this.touch();
+    } catch (error) {
+      this.failed(error);
+    } finally {
+      this.flights.delete(chunk);
+    }
+  }
+
+  private keep(lines: readonly LogLine[]) {
+    for (const line of lines) {
+      const chunk = Math.floor(line.number / CHUNK);
+      const all = this.chunks.get(chunk) ?? [];
+      all[line.number % CHUNK] = line;
+      // What was used last stands last.
+      this.chunks.delete(chunk);
+      this.chunks.set(chunk, all);
+    }
+    for (const chunk of this.chunks.keys()) {
+      if (this.chunks.size <= MOST_CHUNKS) break;
+      this.chunks.delete(chunk);
+    }
+  }
+
+  /** Finds the groups in what is there already. Those of new lines are seen as they come. */
+  async findGroups(): Promise<void> {
+    const marks: Mark[] = [];
+    try {
+      await this.lookThrough('group]', 0, this.known, this.over.signal, (line) => {
+        const mark = markOf(line);
+        if (mark) marks.push(mark);
+        return true;
+      });
+    } catch (error) {
+      this.failed(error);
+    }
+    if (marks.length === 0) return;
+    // One of them can have come in as a new line meanwhile.
+    this.setMarks((all) => [
+      ...marks,
+      ...all.filter(({ number }) => !marks.some((one) => one.number === number)),
+    ]);
+  }
+
+  /** Lines with these words, in any case. At most `most`, and `more` says that there are others. */
+  async search(words: string, most: number, signal: AbortSignal) {
+    const found: number[] = [];
+    let more = false;
+    await this.lookThrough(words, 0, this.known, signal, ({ number }) => {
+      if (found.length < most) found.push(number);
+      else more = true;
+      return !more;
+    });
+    return { found, more };
+  }
+
+  private async lookThrough(
+    words: string,
+    from: number,
+    to: number,
+    signal: AbortSignal,
+    take: (line: LogLine) => boolean,
+  ) {
+    let next = from;
+    while (next < to) {
+      const answer = await this.ask({ from: next, q: words, qi: 'true' }, signal);
+      for (const line of answer.lines) if (!take(line)) return;
+      if (answer.is_complete || answer.next <= next) return;
+      next = answer.next;
+    }
+  }
+
+  /** Waits for new lines until the job is over. */
+  async follow(): Promise<void> {
+    let tries = 0;
+    this.setFollowing('live');
+    while (!this.over.signal.aborted) {
+      if (this.pace.hidden()) {
+        await this.rest(LONGEST_MS);
+        continue;
+      }
+      const began = Date.now();
+      try {
+        const query = { from: this.known, limit: 1000, wait: WAIT_S };
+        const answer = await this.ask(query, this.over.signal);
+        if (this.over.signal.aborted) return;
+        tries = 0;
+        this.take(answer);
+        if (answer.is_complete) return this.setFollowing('over');
+        this.setFollowing('live');
+        const isEmpty = answer.lines.length === 0 && Date.now() - began < LEAST_MS;
+        const wait = answer.again_ms || (isEmpty ? LEAST_MS : 0);
+        if (wait) await this.rest(wait);
+      } catch (error) {
+        if (this.over.signal.aborted) return;
+        if (!(error instanceof ApiError)) throw error;
+        if (error.status === 410) return this.setFollowing('gone');
+        // It may not be seen any more, or is gone altogether. The page says so.
+        if ([401, 403, 404].includes(error.status)) return this.setFollowing('off');
+        this.setFollowing('lost');
+        await this.rest(Math.min(LONGEST_MS, LEAST_MS * 2 ** tries));
+        tries += 1;
+      }
+    }
+  }
+
+  private take({ lines, next }: Answer) {
+    if (lines.length === 0) return;
+    this.keep(lines);
+    const marks: Mark[] = [];
+    for (const line of lines) {
+      const mark = markOf(line);
+      if (mark) marks.push(mark);
+      if (!this.firsts.has(line.step)) this.firsts.set(line.step, line.number);
+    }
+    if (marks.length > 0) this.setMarks((all) => [...all, ...marks]);
+    this.known = Math.max(this.known, next);
+    this.setTotal(this.known);
+    this.touch();
+  }
+
+  /** Sleeps, but not longer than until somebody looks at the page or the network is back. */
+  private rest(ms: number): Promise<void> {
+    return new Promise((resolve) => {
+      this.wake = resolve;
+      void this.pace.sleep(ms).then(resolve);
+    });
+  }
+
+  hurry() {
+    this.wake?.();
+  }
+
+  private failed(error: unknown) {
+    if (this.over.signal.aborted) return;
+    if (!(error instanceof ApiError)) throw error;
+    if (error.status === 410) this.setFollowing('gone');
+    else this.setTrouble(error);
+  }
+
+  stop() {
+    this.over.abort();
+    this.wake?.();
+  }
+}
+
+const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+function markOf({ text, number, step }: LogLine): Mark | undefined {
+  const plain = withoutColours(text);
+  if (plain.startsWith(GROUP)) return { number, step, isEnd: false };
+  return plain.startsWith(END_OF_GROUP) ? { number, step, isEnd: true } : undefined;
+}

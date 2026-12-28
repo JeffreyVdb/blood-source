@@ -12923,3 +12923,1586 @@ msgid "There can be {count} webhook here at most. Delete it to add another."
 msgid_plural "There can be {count} webhooks here at most. Delete one to add another."
 msgstr[0] ""
 msgstr[1] ""
+
+#. A tab of a repository: what machines do by themselves, such as tests. The name that GitHub gave it, also in other languages.
+msgctxt "repository.actions"
+msgid "Actions"
+msgstr ""
+
+#. The state of a run or a job of Actions, beside its sign.
+msgctxt "actions-words.passed"
+msgid "Passed"
+msgstr ""
+
+#. The state of a run or a job of Actions, beside its sign.
+msgctxt "actions-words.failed"
+msgid "Failed"
+msgstr ""
+
+#. The state of a run or a job of Actions, beside its sign.
+msgctxt "actions-words.cancelled"
+msgid "Cancelled"
+msgstr ""
+
+#. The state of a run or a job of Actions, beside its sign. It was left out, because its workflow says so.
+msgctxt "actions-words.skipped"
+msgid "Skipped"
+msgstr ""
+
+#. The state of a run or a job of Actions, beside its sign.
+msgctxt "actions-words.running"
+msgid "Running"
+msgstr ""
+
+#. The state of a run or a job of Actions, beside its sign. It has not begun.
+msgctxt "actions-words.waiting"
+msgid "Waiting"
+msgstr ""
+
+#. The state of a run or a job of Actions, beside its sign. Somebody has to look at it before it may begin.
+msgctxt "actions-words.needsApproval"
+msgid "Needs approval"
+msgstr ""
+
+#. The state of a run or a job of Actions, beside its sign. Somebody cancelled it, and its machine is about to stop.
+msgctxt "actions-words.stopping"
+msgid "Stopping"
+msgstr ""
+
+#. The state of a run or a job of Actions, beside its sign. Its workflow says that this does not matter.
+msgctxt "actions-words.failedAllowed"
+msgid "Failed, which is allowed"
+msgstr ""
+
+#. What caused a run of Actions: somebody pushed commits. In a list, and in a menu to choose from.
+msgctxt "actions-words.eventPush"
+msgid "Push"
+msgstr ""
+
+#. What caused a run of Actions: a merge request was opened or changed. The number of it follows.
+msgctxt "actions-words.eventMerge"
+msgid "Merge request"
+msgstr ""
+
+#. What caused a run of Actions: a review of a merge request.
+msgctxt "actions-words.eventReview"
+msgid "Review"
+msgstr ""
+
+#. What caused a run of Actions: something happened to an issue. The number of it follows.
+msgctxt "actions-words.eventIssue"
+msgid "Issue"
+msgstr ""
+
+#. What caused a run of Actions: a comment on an issue or a merge request.
+msgctxt "actions-words.eventComment"
+msgid "Comment"
+msgstr ""
+
+#. What caused a run of Actions: the clock.
+msgctxt "actions-words.eventSchedule"
+msgid "Schedule"
+msgstr ""
+
+#. What caused a run of Actions: somebody pressed a button.
+msgctxt "actions-words.eventHand"
+msgid "Started by hand"
+msgstr ""
+
+#. What caused a run of Actions: another run was over.
+msgctxt "actions-words.eventRun"
+msgid "Another run"
+msgstr ""
+
+#. What caused a run of Actions: a program asked for it.
+msgctxt "actions-words.eventProgram"
+msgid "Another program"
+msgstr ""
+
+#. What caused a run of Actions.
+msgctxt "actions-words.eventCreate"
+msgid "New branch or tag"
+msgstr ""
+
+#. What caused a run of Actions.
+msgctxt "actions-words.eventDelete"
+msgid "Deleted branch or tag"
+msgstr ""
+
+#. What caused a run of Actions: a release was published.
+msgctxt "actions-words.eventRelease"
+msgid "Release"
+msgstr ""
+
+#. Why a job failed. A runner is the machine that does jobs.
+msgctxt "actions-words.reasonLost"
+msgid "The connection to its runner was lost. The server doesn’t start it again by itself, because nobody can know how far it got."
+msgstr ""
+
+#. Why a job failed.
+msgctxt "actions-words.reasonTooLong"
+msgid "It took longer than it may."
+msgstr ""
+
+#. Why a job was cancelled. A runner is the machine that does jobs.
+msgctxt "actions-words.reasonNoRunner"
+msgid "No runner took it within 7 days."
+msgstr ""
+
+#. Why a job was cancelled.
+msgctxt "actions-words.reasonReplaced"
+msgid "A newer run took its place."
+msgstr ""
+
+#. Why a run was cancelled.
+msgctxt "actions-words.reasonNotApproved"
+msgid "Nobody approved it within 7 days."
+msgstr ""
+
+#. Why a job was cancelled. A matrix makes several jobs out of one, such as one for each version of a language.
+msgctxt "actions-words.reasonFailFast"
+msgid "Another job of the same matrix failed, so this one was stopped."
+msgstr ""
+
+#. Why a job was skipped.
+msgctxt "actions-words.reasonNeeds"
+msgid "A job that it needs didn’t pass."
+msgstr ""
+
+#. Why a job was cancelled.
+msgctxt "actions-words.reasonOff"
+msgid "Actions were switched off."
+msgstr ""
+
+#. How long something took. s are seconds.
+msgctxt "actions-words.underASecond"
+msgid "under 1 s"
+msgstr ""
+
+#. How long something took. s are seconds.
+msgctxt "actions-words.seconds"
+msgid "{seconds} s"
+msgstr ""
+
+#. How long something took. min are minutes, s are seconds.
+msgctxt "actions-words.minutes"
+msgid "{minutes} min {seconds} s"
+msgstr ""
+
+#. How long something took. h are hours, min are minutes.
+msgctxt "actions-words.hours"
+msgid "{hours} h {minutes} min"
+msgstr ""
+
+#. A run can be run again. {number} counts how often it began.
+msgctxt "actions-words.attempt"
+msgid "Attempt {number}"
+msgstr ""
+
+#. Why a run waits.
+msgctxt "actions-words.waitsApproval"
+msgid "It waits until somebody has looked at it and approved it."
+msgstr ""
+
+#. Why a job waits. {names} are the names of other jobs, such as “build and lint”.
+msgctxt "actions-words.waitsNeeds"
+msgid "It waits for {names}."
+msgstr ""
+
+#. Why a run or a job waits. A workflow can say that only one run of a group goes on at a time.
+msgctxt "actions-words.waitsGroup"
+msgid "It waits for another run of the same group."
+msgstr ""
+
+#. Why a run or a job waits. {number} is the number of another run.
+msgctxt "actions-words.waitsRun"
+msgid "It waits for <link>run {number}</link>, because only one of its group runs at a time."
+msgstr ""
+
+#. Why a job waits.
+msgctxt "actions-words.waitsMatrix"
+msgid "It waits for its turn, because its workflow lets only some of these jobs run at once."
+msgstr ""
+
+#. Why a job waits. A runner is a machine that does jobs.
+msgctxt "actions-words.waitsNoRunner"
+msgid "There is no runner yet, so nothing can do this job. <link>Add a machine as a runner.</link>"
+msgstr ""
+
+#. Why a job waits. <labels/> are one or more names such as ubuntu-latest. “runs-on” is a word in the file of the workflow and stays as it is.
+msgctxt "actions-words.waitsNoLabels"
+msgid "No runner has the label <labels/>. <link>Give a runner this label</link>, or change “runs-on” in the workflow."
+msgstr ""
+
+#. Why a job waits. From outside: from somebody who may not write here.
+msgctxt "actions-words.waitsNoOutside"
+msgid "No runner with the label <labels/> takes jobs from outside. <link>Let one do so</link>, or run it on a branch of this repository."
+msgstr ""
+
+#. Why a job waits.
+msgctxt "actions-words.waitsPaused"
+msgid "Every runner with the label <labels/> is paused. <link>Let one go on.</link>"
+msgstr ""
+
+#. Why a job waits. The runners are switched off or have no network.
+msgctxt "actions-words.waitsOffline"
+msgid "No runner with the label <labels/> has been heard of in the last minutes. <link>See which ones there are</link>, and start the machine."
+msgstr ""
+
+#. Why a job waits.
+msgctxt "actions-words.waitsTurn"
+msgid "It waits until a runner has time for it."
+msgstr ""
+
+#. Why a run or a job waits: the server is preparing it.
+msgctxt "actions-words.waitsSoon"
+msgid "It is about to begin."
+msgstr ""
+
+#. The name of a page of a repository. The name that GitHub gave it, also in other languages.
+msgctxt "actions.title"
+msgid "Actions"
+msgstr ""
+
+#. What a list is called for screen readers. A run is one time that a workflow was carried out.
+msgctxt "actions.runs"
+msgid "Runs"
+msgstr ""
+
+#. For screen readers, at the links to the pages before and after.
+msgctxt "actions.pages"
+msgid "Pages of the list of runs"
+msgstr ""
+
+#. The heading of the page while Actions are switched off, for those who can switch them on.
+msgctxt "actions.areOff"
+msgid "Actions are off"
+msgstr ""
+
+#. What Actions are, for somebody who has never heard of them.
+msgctxt "actions.whatTheyDo"
+msgid "Actions do work by themselves when something happens here: test each push, build a release, or tidy up every night. Files in the repository say what to do, and a machine of yours does it."
+msgstr ""
+
+#. On a button: begin to use Actions, or a workflow.
+msgctxt "actions.switchOn"
+msgid "Switch on"
+msgstr ""
+
+#. On a button: stop using a workflow.
+msgctxt "actions.switchOff"
+msgid "Switch off"
+msgstr ""
+
+#. For screen readers, on a button. {name} is a workflow.
+msgctxt "actions.switchOnOne"
+msgid "Switch on {name}"
+msgstr ""
+
+#. For screen readers, on a button. {name} is a workflow.
+msgctxt "actions.switchOffOne"
+msgid "Switch off {name}"
+msgstr ""
+
+#. Said for a moment after it was switched on. {name} is a workflow.
+msgctxt "actions.isOn"
+msgid "{name} is on."
+msgstr ""
+
+#. Said for a moment after it was switched off. {name} is a workflow.
+msgctxt "actions.isOff"
+msgid "{name} is off."
+msgstr ""
+
+#. In place of a button.
+msgctxt "actions.archived"
+msgid "This repository is archived, so nothing runs here."
+msgstr ""
+
+#. On a button: opens a form to start a workflow by hand.
+msgctxt "actions.start"
+msgid "Run workflow"
+msgstr ""
+
+#. For screen readers, on a button. “Run” is a verb. {name} is a workflow.
+msgctxt "actions.startOne"
+msgid "Run {name}"
+msgstr ""
+
+#. A link and the heading of a page: the files that say what runs and when.
+msgctxt "actions.workflows"
+msgid "Workflows"
+msgstr ""
+
+#. Below the heading “Workflows”. <folder/> is a directory such as .forgejo/workflows.
+msgctxt "actions.workflowsAbout"
+msgid "Each file in <folder/> is a workflow. It says what to do and when. <runs>See what ran</runs>"
+msgstr ""
+
+#. A heading where nothing is.
+msgctxt "actions.noWorkflows"
+msgid "No workflows yet"
+msgstr ""
+
+#. For somebody who has no workflow yet. The default branch is the one that people see first, such as main.
+msgctxt "actions.howToBegin"
+msgid "Put a file such as <file/> into the default branch. It says when to begin and what to do."
+msgstr ""
+
+#. A heading where no run of Actions is.
+msgctxt "actions.nothingRan"
+msgid "Nothing has run yet"
+msgstr ""
+
+#. Below “Nothing has run yet”.
+msgctxt "actions.nothingRanYet"
+msgid "The workflows of this repository wait for something to happen, such as a push."
+msgstr ""
+
+#. A link.
+msgctxt "actions.seeWorkflows"
+msgid "See the workflows"
+msgstr ""
+
+#. In place of a list.
+msgctxt "actions.nothingFits"
+msgid "No run fits these filters."
+msgstr ""
+
+#. In place of a list, after its last page.
+msgctxt "actions.pastTheEnd"
+msgid "There are no runs on this page."
+msgstr ""
+
+#. A link that takes all filters away.
+msgctxt "actions.showAll"
+msgid "Show all runs"
+msgstr ""
+
+#. After somebody looked for the runs of an account. {name} is what they typed.
+msgctxt "actions.nobody"
+msgid "There is nobody called {name}."
+msgstr ""
+
+#. For screen readers: a group of menus that narrow a list down.
+msgctxt "actions.filters"
+msgid "Filters"
+msgstr ""
+
+#. What a menu chooses, in a list of runs.
+msgctxt "actions.byWorkflow"
+msgid "Workflow"
+msgstr ""
+
+#. What a menu chooses, in a list of runs.
+msgctxt "actions.byState"
+msgid "State"
+msgstr ""
+
+#. What a menu chooses, in a list of runs.
+msgctxt "actions.byBranch"
+msgid "Branch"
+msgstr ""
+
+#. What a menu chooses, in a list of runs: what caused them, such as a push.
+msgctxt "actions.byEvent"
+msgid "Cause"
+msgstr ""
+
+#. What a menu chooses, in a list of runs: who caused them.
+msgctxt "actions.byPerson"
+msgid "Person"
+msgstr ""
+
+#. The first choice of a menu, and what its button says when nothing is chosen.
+msgctxt "actions.allWorkflows"
+msgid "All workflows"
+msgstr ""
+
+#. The first choice of a menu, and what its button says when nothing is chosen.
+msgctxt "actions.allStates"
+msgid "All states"
+msgstr ""
+
+#. The first choice of a menu, and what its button says when nothing is chosen.
+msgctxt "actions.allBranches"
+msgid "All branches"
+msgstr ""
+
+#. The first choice of a menu, and what its button says when nothing is chosen: what caused the runs, such as a push.
+msgctxt "actions.allEvents"
+msgid "All causes"
+msgstr ""
+
+#. The first choice of a menu, and what its button says when nothing is chosen: the runs of all people.
+msgctxt "actions.everybody"
+msgid "Everybody"
+msgstr ""
+
+#. From outside: from somebody who may not write here.
+msgctxt "actions.unapproved"
+msgid "<link>{count} run from outside</link> waits until somebody approves it."
+msgid_plural "<link>{count} runs from outside</link> wait until somebody approves them."
+msgstr[0] ""
+msgstr[1] ""
+
+#. A runner is a machine that does what workflows say. For those who can add one.
+msgctxt "actions.noRunnerAdmin"
+msgid "There is no runner yet, so nothing can run. <link>Add a machine as a runner.</link>"
+msgstr ""
+
+#. A runner is a machine that does what workflows say. For those who cannot add one.
+msgctxt "actions.noRunner"
+msgid "There is no runner yet, so nothing can run. Whoever administers this repository can add one."
+msgstr ""
+
+#. Beside the name of a workflow that is switched off.
+msgctxt "actions.off"
+msgid "Off"
+msgstr ""
+
+#. Beside the name of a workflow whose file was deleted. Its runs are still there.
+msgctxt "actions.gone"
+msgid "No longer there"
+msgstr ""
+
+#. {why} is what is wrong with the file, in English, from the server.
+msgctxt "actions.cannotRun"
+msgid "It can’t run: {why}"
+msgstr ""
+
+#. When a workflow runs by the clock. <rule/> is a rule such as 5 4 * * *, {zone} a time zone such as UTC, <time/> a time such as “in 3 hours”.
+msgctxt "actions.runsNext"
+msgid "<rule/> ({zone}), next <time/>"
+msgstr ""
+
+#. A workflow that would run by the clock. <rule/> is a rule such as 5 4 * * *, {zone} a time zone such as UTC.
+msgctxt "actions.paused"
+msgid "<rule/> ({zone}), paused because nothing changed here for 60 days. The next push lets it go on."
+msgstr ""
+
+#. A workflow that would run by the clock. <rule/> is a rule such as 5 4 * * *, {zone} a time zone such as UTC.
+msgctxt "actions.pausedOff"
+msgid "<rule/> ({zone}), paused while the workflow is off"
+msgstr ""
+
+#. The title of a window with a form.
+msgctxt "actions-start.title"
+msgid "Run a workflow"
+msgstr ""
+
+#. The label of a list to choose from.
+msgctxt "actions-start.workflow"
+msgid "Workflow"
+msgstr ""
+
+#. The label of a field.
+msgctxt "actions-start.ref"
+msgid "Branch or tag"
+msgstr ""
+
+#. Below the field “Branch or tag”.
+msgctxt "actions-start.refHint"
+msgid "It runs the files as they are there."
+msgstr ""
+
+#. Below a field that must not stay empty.
+msgctxt "actions-start.required"
+msgid "Needed"
+msgstr ""
+
+#. At a field that must not stay empty.
+msgctxt "actions-start.enterValue"
+msgid "Enter a value."
+msgstr ""
+
+#. On a button. A verb: begin now.
+msgctxt "actions-start.start"
+msgid "Run"
+msgstr ""
+
+#. Said for a moment after somebody started a workflow.
+msgctxt "actions-start.started"
+msgid "It is about to begin."
+msgstr ""
+
+#. When somebody sends the form too early.
+msgctxt "actions-start.notYet"
+msgid "The server is still looking at the workflow. Try again in a moment."
+msgstr ""
+
+#. When the branch or tag that somebody chose doesn’t have it.
+msgctxt "actions-start.notOnBranch"
+msgid "This workflow is not there, or can’t be started by hand there."
+msgstr ""
+
+#. <code/> is workflow_dispatch: and <on/> is on:, both as they stand in the file.
+msgctxt "actions-start.noneByHand"
+msgid "No workflow here can be started by hand. One can if <code/> stands below <on/> in its file."
+msgstr ""
+
+#. A heading. The change comes from somebody who may not write here, so its runs wait.
+msgctxt "actions-approval.title"
+msgid "This change is waiting for your approval"
+msgstr ""
+
+#. <person/> is somebody’s name. A runner is a machine that does jobs.
+msgctxt "actions-approval.about"
+msgid "<person/> may not write here, and this change says what a runner is to do. Look at it before you let it run: it could try to misuse the machine. It gets none of your secrets."
+msgstr ""
+
+#. The same when nobody knows who it was. A runner is a machine that does jobs.
+msgctxt "actions-approval.aboutNobody"
+msgid "It comes from somebody who may not write here, and says what a runner is to do. Look at it before you let it run: it could try to misuse the machine. It gets none of your secrets."
+msgstr ""
+
+#. Before a list of files.
+msgctxt "actions-approval.changesFiles"
+msgid "It changes a workflow:"
+msgid_plural "It changes {count} workflows:"
+msgstr[0] ""
+msgstr[1] ""
+
+#. Of a change by somebody who may not write here.
+msgctxt "actions-approval.noFiles"
+msgid "It changes no workflow. What the workflows run can still be different, such as a script or a test."
+msgstr ""
+
+#. Of a change by somebody who may not write here.
+msgctxt "actions-approval.unknownFiles"
+msgid "The server couldn’t find out which workflows it changes. Look at the whole change."
+msgstr ""
+
+#. A link to the files of a merge request.
+msgctxt "actions-approval.seeAll"
+msgid "<link>See everything that it changes</link>"
+msgstr ""
+
+#. On a button: let this one run begin.
+msgctxt "actions-approval.once"
+msgid "Approve and run"
+msgstr ""
+
+#. On a button: let everything that this person does here run from now on.
+msgctxt "actions-approval.always"
+msgid "Always trust {person}"
+msgstr ""
+
+#. Below the two buttons “Approve and run” and “Always trust …”.
+msgctxt "actions-approval.trustAbout"
+msgid "Your approval is for this commit only. Somebody whom you trust needs none from now on. You can take that back in the settings."
+msgstr ""
+
+#. Said for a moment.
+msgctxt "actions-approval.approved"
+msgid "Approved. It is about to begin."
+msgstr ""
+
+#. For those who may not approve it.
+msgctxt "actions-approval.onlyWriters"
+msgid "Somebody who may write here has to approve it."
+msgstr ""
+
+#. A heading for screen readers: what a job printed.
+msgctxt "actions-log.title"
+msgid "Log"
+msgstr ""
+
+#. The label of a field, and a command.
+msgctxt "actions-log.search"
+msgid "Search the log"
+msgstr ""
+
+#. While the server looks through the log.
+msgctxt "actions-log.searching"
+msgid "Searching…"
+msgstr ""
+
+#. After a search in the log.
+msgctxt "actions-log.notFound"
+msgid "Not found"
+msgstr ""
+
+#. After a search in the log: at which of the places with these words one is.
+msgctxt "actions-log.found"
+msgid "{number} of {all}"
+msgstr ""
+
+#. After a search in the log that found too many places.
+msgctxt "actions-log.foundMore"
+msgid "{number} of more than {all}"
+msgstr ""
+
+#. For screen readers, on a button: to the place before, of those that a search found.
+msgctxt "actions-log.before"
+msgid "Place before"
+msgstr ""
+
+#. For screen readers, on a button: to the next of the places that a search found.
+msgctxt "actions-log.after"
+msgid "Next place"
+msgstr ""
+
+#. On a button that switches the time before each line on and off.
+msgctxt "actions-log.times"
+msgid "Show times"
+msgstr ""
+
+#. On a button: only the names of the steps are left.
+msgctxt "actions-log.foldAll"
+msgid "Fold all steps"
+msgstr ""
+
+#. On a button.
+msgctxt "actions-log.unfoldAll"
+msgid "Open all steps"
+msgstr ""
+
+#. On a button: as a file with text.
+msgctxt "actions-log.download"
+msgid "Download the log"
+msgstr ""
+
+#. The heading of commands for the log on the page, in the palette and the list of shortcuts.
+msgctxt "actions-log.thisLog"
+msgid "This log"
+msgstr ""
+
+#. A command.
+msgctxt "actions-log.toTheEnd"
+msgid "Go to the end of the log"
+msgstr ""
+
+#. On a button: go to the end of the log, and stay there while new lines come.
+msgctxt "actions-log.follow"
+msgid "Follow the end"
+msgstr ""
+
+#. In the log of a job.
+msgctxt "actions-log.lost"
+msgid "The connection is lost. The log goes on by itself when the server answers again."
+msgstr ""
+
+#. In the log of a job. At its end, while the job runs.
+msgctxt "actions-log.goesOn"
+msgid "More comes as soon as it is there."
+msgstr ""
+
+#. In the log of a job. While the job runs.
+msgctxt "actions-log.nothingYet"
+msgid "Nothing was printed yet."
+msgstr ""
+
+#. In the log of a job.
+msgctxt "actions-log.goneNow"
+msgid "This log was deleted."
+msgstr ""
+
+#. In place of the log.
+msgctxt "actions-log.gone"
+msgid "This log was deleted. Logs stay for {count} day."
+msgid_plural "This log was deleted. Logs stay for {count} days."
+msgstr[0] ""
+msgstr[1] ""
+
+#. In place of the log.
+msgctxt "actions-log.none"
+msgid "This job printed nothing."
+msgstr ""
+
+#. In place of the name of a step, when nobody said which steps there were.
+msgctxt "actions-log.allLines"
+msgid "All lines"
+msgstr ""
+
+#. For screen readers. {step} is the name of a step.
+msgctxt "actions-log.linesOf"
+msgid "Lines of “{step}”"
+msgstr ""
+
+#. For screen readers, on the number of a line. It is a link to that line.
+msgctxt "actions-log.line"
+msgid "Line {number}"
+msgstr ""
+
+#. How many lines can be folded away below a heading in the log.
+msgctxt "actions-log.lines"
+msgid "{count} line"
+msgid_plural "{count} lines"
+msgstr[0] ""
+msgstr[1] ""
+
+#. Before a line of the log, as its author marked it.
+msgctxt "actions-log.error"
+msgid "Error"
+msgstr ""
+
+#. Before a line of the log, as its author marked it.
+msgctxt "actions-log.warning"
+msgid "Warning"
+msgstr ""
+
+#. Before a line of the log, as its author marked it.
+msgctxt "actions-log.notice"
+msgid "Note"
+msgstr ""
+
+#. A link back to the list of runs. The name that GitHub gave it, also in other languages.
+msgctxt "run.actions"
+msgid "Actions"
+msgstr ""
+
+#. A link to a run. “Run” is a noun. {number} is its number.
+msgctxt "run.runNumber"
+msgid "Run {number}"
+msgstr ""
+
+#. The title of the window. {title} is mostly the first line of a commit.
+msgctxt "run.runTitle"
+msgid "Run {number}: {title}"
+msgstr ""
+
+#. The title of the window. {job} is the name of a job.
+msgctxt "run.jobTitle"
+msgid "{job}, run {number}"
+msgstr ""
+
+#. Who caused a run and when. <time/> is a time such as “3 days ago”.
+msgctxt "run.byWhen"
+msgid "<person/>, <time/>"
+msgstr ""
+
+#. How long a run or a job took, such as “1 min 5 s”.
+msgctxt "run.took"
+msgid "took {time}"
+msgstr ""
+
+#. How long a run or a job has been running, such as “1 min 5 s”.
+msgctxt "run.takes"
+msgid "{time} so far"
+msgstr ""
+
+#. Who let a run from outside begin.
+msgctxt "run.approvedBy"
+msgid "approved by <person/>"
+msgstr ""
+
+#. On which machine a job ran. <runner/> is its name.
+msgctxt "run.on"
+msgid "on <runner/>"
+msgstr ""
+
+#. On a button: stop it.
+msgctxt "run.cancel"
+msgid "Cancel the run"
+msgstr ""
+
+#. On a button: stop it.
+msgctxt "run.cancelJob"
+msgid "Cancel this job"
+msgstr ""
+
+#. Said for a moment after somebody cancelled a run or a job.
+msgctxt "run.stops"
+msgid "It is being stopped."
+msgstr ""
+
+#. On a button.
+msgctxt "run.again"
+msgid "Run again"
+msgstr ""
+
+#. In a menu below “Run again”.
+msgctxt "run.againFailed"
+msgid "Only what didn’t pass"
+msgstr ""
+
+#. In a menu below “Run again”.
+msgctxt "run.againAll"
+msgid "All jobs"
+msgstr ""
+
+#. On a button. The jobs that need it run again too.
+msgctxt "run.againOne"
+msgid "Run this job again"
+msgstr ""
+
+#. Said for a moment.
+msgctxt "run.runsAgain"
+msgid "It is about to run again."
+msgstr ""
+
+#. On a button.
+msgctxt "run.remove"
+msgid "Delete the run"
+msgstr ""
+
+#. The title of a window. {number} is the number of the run.
+msgctxt "run.removeTitle"
+msgid "Delete run {number}?"
+msgstr ""
+
+#. Before a run is deleted. Artifacts are files that a run left.
+msgctxt "run.removeAbout"
+msgid "Its logs and artifacts are deleted too. This can’t be undone."
+msgstr ""
+
+#. Said for a moment.
+msgctxt "run.removed"
+msgid "The run is deleted."
+msgstr ""
+
+#. Above an earlier attempt of a run.
+msgctxt "run.olderAttempt"
+msgid "You are looking at attempt {number}. <link>See the last one</link>"
+msgstr ""
+
+#. {why} is what is wrong with its file, in English, from the server.
+msgctxt "run.mistake"
+msgid "The workflow couldn’t begin: {why}"
+msgstr ""
+
+#. A heading: the parts of a run.
+msgctxt "run.jobs"
+msgid "Jobs"
+msgstr ""
+
+#. A job begins when others are done. {names} are their names, such as “build, lint”.
+msgctxt "run.after"
+msgid "after {names}"
+msgstr ""
+
+#. Beside a job that did not run again.
+msgctxt "run.kept"
+msgid "from an earlier attempt"
+msgstr ""
+
+#. A link, below the list of its jobs.
+msgctxt "run.wholeRun"
+msgid "See the whole run"
+msgstr ""
+
+#. A heading: what the jobs wrote about themselves.
+msgctxt "run.summary"
+msgid "Summary"
+msgstr ""
+
+#. A heading: what the steps of a job said about places in the code.
+msgctxt "run.remarks"
+msgid "Annotations"
+msgstr ""
+
+#. What a step said about the code.
+msgctxt "run.levelError"
+msgid "Error"
+msgstr ""
+
+#. What a step said about the code.
+msgctxt "run.levelWarning"
+msgid "Warning"
+msgstr ""
+
+#. What a step said about the code.
+msgctxt "run.levelNotice"
+msgid "Note"
+msgstr ""
+
+#. A heading: files that a run left, to download.
+msgctxt "run.artifacts"
+msgid "Artifacts"
+msgstr ""
+
+#. When a file will be deleted. <time/> is a time such as “in 3 weeks”.
+msgctxt "run.staysUntil"
+msgid "goes away <time/>"
+msgstr ""
+
+#. Beside the name of a file that is not there any more.
+msgctxt "run.artifactGone"
+msgid "deleted"
+msgstr ""
+
+#. On a button, and the title of a window. {name} is the name of a file.
+msgctxt "run.removeOne"
+msgid "Delete {name}"
+msgstr ""
+
+#. On a button.
+msgctxt "run.removeArtifact"
+msgid "Delete the file"
+msgstr ""
+
+#. Before a file is deleted.
+msgctxt "run.removeArtifactAbout"
+msgid "Nobody can download it afterwards. This can’t be undone."
+msgstr ""
+
+#. Said for a moment.
+msgctxt "run.artifactRemoved"
+msgid "The file is deleted."
+msgstr ""
+
+#. Below a list of files that is cut off.
+msgctxt "run.moreArtifacts"
+msgid "There are more. The API has them all."
+msgstr ""
+
+#. Below a run.
+msgctxt "run.logsStay"
+msgid "Logs stay for {count} day."
+msgid_plural "Logs stay for {count} days."
+msgstr[0] ""
+msgstr[1] ""
+
+#. A heading, for those who may not approve it. The change comes from somebody who may not write here, so its runs wait.
+msgctxt "actions-approval.titleOthers"
+msgid "This change is waiting for approval"
+msgstr ""
+
+#. Beside a list: what machines said about this commit, such as whether the tests passed.
+msgctxt "commit.checks"
+msgid "Checks"
+msgstr ""
+
+#. In the list of settings, and beside a box: what machines do by themselves, such as tests. The name that GitHub gave it, also in other languages.
+msgctxt "repository-settings.actions"
+msgid "Actions"
+msgstr ""
+
+#. A heading, above the box that switches Actions on.
+msgctxt "repository-settings.useActions"
+msgid "Work that machines do"
+msgstr ""
+
+#. What Actions are, for somebody who has never heard of them.
+msgctxt "repository-settings.useActionsAbout"
+msgid "When something happens here, such as a push, a machine can do what a file in the repository says: test it, build it, publish it."
+msgstr ""
+
+#. Below the box “Actions”. A runner is a machine that does the work.
+msgctxt "repository-settings.actionsHint"
+msgid "Workflows run on your runners. When you switch this off, what runs now is stopped, and nothing is deleted."
+msgstr ""
+
+#. A heading.
+msgctxt "repository-settings.trusted"
+msgid "People whose runs need no approval"
+msgstr ""
+
+#. Below the heading “People whose runs need no approval”.
+msgctxt "repository-settings.trustedAbout"
+msgid "When somebody who may not write here changes something, their run waits until one of you has approved it. For these people it doesn’t."
+msgstr ""
+
+#. In place of a list.
+msgctxt "repository-settings.nobodyTrusted"
+msgid "There is nobody yet. Whoever approves a run can trust the person from then on."
+msgstr ""
+
+#. On a button: runs of this person wait for an approval again.
+msgctxt "repository-settings.distrust"
+msgid "Ask again"
+msgstr ""
+
+#. For screen readers, on the button “Ask again”.
+msgctxt "repository-settings.distrustOne"
+msgid "Ask again before runs of {name}"
+msgstr ""
+
+#. Said for a moment.
+msgctxt "repository-settings.isNotTrusted"
+msgid "Runs of {name} need an approval again."
+msgstr ""
+
+#. A heading, about logs and files that runs left.
+msgctxt "repository-settings.howLong"
+msgid "How long things stay"
+msgstr ""
+
+#. Below the heading “How long things stay”.
+msgctxt "repository-settings.howLongAbout"
+msgid "Whoever looks after the server decides this, for all repositories."
+msgstr ""
+
+#. What the jobs printed.
+msgctxt "repository-settings.logsStay"
+msgid "Logs stay for {count} day."
+msgid_plural "Logs stay for {count} days."
+msgstr[0] ""
+msgstr[1] ""
+
+#. Artifacts are files that a run left.
+msgctxt "repository-settings.artifactsStay"
+msgid "Artifacts stay for {count} day, unless their workflow says less."
+msgid_plural "Artifacts stay for {count} days, unless their workflow says less."
+msgstr[0] ""
+msgstr[1] ""
+
+#. A heading, above links.
+msgctxt "repository-settings.actionsMore"
+msgid "Where to go from here"
+msgstr ""
+
+#. A link.
+msgctxt "repository-settings.toRuns"
+msgid "See what ran"
+msgstr ""
+
+#. A link: the files that say what runs and when.
+msgctxt "repository-settings.toWorkflows"
+msgid "See the workflows"
+msgstr ""
+
+#. In the list of settings, and the heading of that page.
+msgctxt "secrets.title"
+msgid "Secrets and variables"
+msgstr ""
+
+#. A heading: values that nobody can see again, such as passwords.
+msgctxt "secrets.secrets"
+msgid "Secrets"
+msgstr ""
+
+#. Below the heading “Secrets”. Another sentence follows, about where these are used.
+msgctxt "secrets.secretsAbout"
+msgid "Workflows can use a secret, such as a key for another server. Nobody can see it again, and logs show *** in its place. Runs from outside never get one."
+msgstr ""
+
+#. After secrets.secretsAbout, in the settings of a repository.
+msgctxt "secrets.aboutRepository"
+msgid "These are for this repository. It also gets those of its owner, and its own win where names are the same."
+msgstr ""
+
+#. After secrets.secretsAbout, in the settings of an organisation.
+msgctxt "secrets.aboutOrganisation"
+msgid "All repositories of this organisation get these."
+msgstr ""
+
+#. After secrets.secretsAbout, in somebody’s own settings.
+msgctxt "secrets.aboutAccount"
+msgid "All your repositories get these."
+msgstr ""
+
+#. On a button, and the title of a window.
+msgctxt "secrets.addSecret"
+msgid "Add a secret"
+msgstr ""
+
+#. In place of a list.
+msgctxt "secrets.noSecrets"
+msgid "There are no secrets yet."
+msgstr ""
+
+#. A heading: values that everybody may see who can change them, such as the name of a server.
+msgctxt "secrets.variables"
+msgid "Variables"
+msgstr ""
+
+#. Below the heading “Variables”.
+msgctxt "secrets.variablesAbout"
+msgid "For what isn’t secret, such as the name of a server. Logs can show these."
+msgstr ""
+
+#. On a button, and the title of a window.
+msgctxt "secrets.addVariable"
+msgid "Add a variable"
+msgstr ""
+
+#. In place of a list.
+msgctxt "secrets.noVariables"
+msgid "There are no variables yet."
+msgstr ""
+
+#. In place of a button.
+msgctxt "secrets.archived"
+msgid "This repository is archived, so nothing can change here."
+msgstr ""
+
+#. Below lists that are cut off.
+msgctxt "secrets.more"
+msgid "There are more than this page shows. The API has them all."
+msgstr ""
+
+#. When a secret got its value. <time/> is a time such as “3 days ago”.
+msgctxt "secrets.setAt"
+msgid "Set <time/>"
+msgstr ""
+
+#. At a secret that has no value.
+msgctxt "secrets.hasNoValue"
+msgid "Only the name came along when this was imported. Set the value anew."
+msgstr ""
+
+#. In place of the value of a variable.
+msgctxt "secrets.empty"
+msgid "Empty"
+msgstr ""
+
+#. On a button: give a secret another value.
+msgctxt "secrets.setAnew"
+msgid "Set anew"
+msgstr ""
+
+#. For screen readers on a button, and the title of a window. {name} is the name of a secret.
+msgctxt "secrets.setAnewOne"
+msgid "Set {name} anew"
+msgstr ""
+
+#. On a button.
+msgctxt "secrets.change"
+msgid "Change"
+msgstr ""
+
+#. For screen readers on a button, and the title of a window. {name} is the name of a variable.
+msgctxt "secrets.changeOne"
+msgid "Change {name}"
+msgstr ""
+
+#. For screen readers, on a button. {name} is the name of a secret or a variable.
+msgctxt "secrets.deleteOne"
+msgid "Delete {name}"
+msgstr ""
+
+#. The title of a window. {name} is the name of a secret or a variable.
+msgctxt "secrets.deleteTitle"
+msgid "Delete {name}?"
+msgstr ""
+
+#. On a button.
+msgctxt "secrets.deleteSecret"
+msgid "Delete the secret"
+msgstr ""
+
+#. On a button.
+msgctxt "secrets.deleteVariable"
+msgid "Delete the variable"
+msgstr ""
+
+#. Before a secret or a variable is deleted.
+msgctxt "secrets.deleteAbout"
+msgid "Workflows that use it get nothing in its place, and may fail. This can’t be undone."
+msgstr ""
+
+#. Said for a moment.
+msgctxt "secrets.deleted"
+msgid "{name} is deleted."
+msgstr ""
+
+#. Said for a moment.
+msgctxt "secrets.saved"
+msgid "{name} is saved."
+msgstr ""
+
+#. Said for a moment, of a secret with one or two characters.
+msgctxt "secrets.savedShort"
+msgid "{name} is saved. It is so short that logs can’t hide it."
+msgstr ""
+
+#. The label of a field.
+msgctxt "secrets.name"
+msgid "Name"
+msgstr ""
+
+#. Below the field for a name such as DEPLOY_KEY.
+msgctxt "secrets.nameHint"
+msgid "Letters, digits and _. Small letters become capitals."
+msgstr ""
+
+#. The label of a field.
+msgctxt "secrets.value"
+msgid "Value"
+msgstr ""
+
+#. Below the field for the value of a secret.
+msgctxt "secrets.secretHint"
+msgid "You can’t see it here again."
+msgstr ""
+
+#. The label of a field that may stay empty.
+msgctxt "secrets.description"
+msgid "What it is for"
+msgstr ""
+
+#. Below the field “What it is for”.
+msgctxt "secrets.descriptionHint"
+msgid "Only for people who read this list. It can stay empty."
+msgstr ""
+
+#. On a button.
+msgctxt "secrets.save"
+msgid "Save"
+msgstr ""
+
+#. At a field.
+msgctxt "secrets.enterName"
+msgid "Enter a name."
+msgstr ""
+
+#. At a field.
+msgctxt "secrets.badName"
+msgid "A name has only letters, digits and _, and doesn’t begin with a digit."
+msgstr ""
+
+#. At a field.
+msgctxt "secrets.takenName"
+msgid "Names that begin with GITHUB_, GITEA_, FORGEJO_ or BLOOD_ are taken."
+msgstr ""
+
+#. At a field.
+msgctxt "secrets.enterValue"
+msgid "Enter a value."
+msgstr ""
+
+#. In the list of settings, and the heading of that page: machines that do the work of Actions.
+msgctxt "runners.title"
+msgid "Runners"
+msgstr ""
+
+#. A heading.
+msgctxt "runners.machines"
+msgid "Machines that do the work"
+msgstr ""
+
+#. Below “Machines that do the work”.
+msgctxt "runners.aboutRepository"
+msgid "A runner is a machine that does what workflows say. These take jobs of this repository."
+msgstr ""
+
+#. Below “Machines that do the work”.
+msgctxt "runners.aboutOrganisation"
+msgid "A runner is a machine that does what workflows say. These take jobs of the repositories of this organisation."
+msgstr ""
+
+#. Below “Machines that do the work”.
+msgctxt "runners.aboutAccount"
+msgid "A runner is a machine that does what workflows say. These take jobs of your repositories."
+msgstr ""
+
+#. Below “Machines that do the work”.
+msgctxt "runners.aboutServer"
+msgid "A runner is a machine that does what workflows say. These are all of this server."
+msgstr ""
+
+#. In place of a list of machines.
+msgctxt "runners.none"
+msgid "There is none yet, so nothing can run."
+msgstr ""
+
+#. Below a list that is cut off.
+msgctxt "runners.more"
+msgid "There are more than this page shows. The API has them all."
+msgstr ""
+
+#. A heading.
+msgctxt "runners.asking"
+msgid "Machines that ask to join"
+msgstr ""
+
+#. Below “Machines that ask to join”.
+msgctxt "runners.askingAbout"
+msgid "Somebody set these up and pointed them at this server. Let in only what you know: it gets to see the code and the secrets of the jobs that it does."
+msgstr ""
+
+#. When a machine asked to join. <time/> is a time such as “3 minutes ago”.
+msgctxt "runners.askedAt"
+msgid "Asked <time/>"
+msgstr ""
+
+#. From where a machine asked. <address/> is an IP address.
+msgctxt "runners.from"
+msgid "From <address/>"
+msgstr ""
+
+#. From where a machine asked. A tailnet is a private network of Tailscale, and <name/> the name of the machine in it.
+msgctxt "runners.fromTailnet"
+msgid "From <address/>, which is <name/> in your tailnet"
+msgstr ""
+
+#. On a button: the machine may take jobs.
+msgctxt "runners.letIn"
+msgid "Let it in"
+msgstr ""
+
+#. For screen readers, on a button. {name} is a machine.
+msgctxt "runners.letInOne"
+msgid "Let {name} in"
+msgstr ""
+
+#. The title of a window. {name} is a machine.
+msgctxt "runners.letInTitle"
+msgid "Let {name} in?"
+msgstr ""
+
+#. Before a machine is let in.
+msgctxt "runners.letInAbout"
+msgid "It then takes jobs whose labels it has, and gets their code and their secrets."
+msgstr ""
+
+#. On a button: the machine may not take jobs.
+msgctxt "runners.refuse"
+msgid "Refuse"
+msgstr ""
+
+#. For screen readers, on a button. {name} is a machine.
+msgctxt "runners.refuseOne"
+msgid "Refuse {name}"
+msgstr ""
+
+#. Said for a moment. {name} is a machine.
+msgctxt "runners.isRefused"
+msgid "{name} is refused."
+msgstr ""
+
+#. Said for a moment. {name} is a machine.
+msgctxt "runners.isIn"
+msgid "{name} is in. It takes jobs from now on."
+msgstr ""
+
+#. The label of a field: whose jobs a machine takes.
+msgctxt "runners.onlyFor"
+msgid "Only for"
+msgstr ""
+
+#. Below the field “Only for”.
+msgctxt "runners.onlyForHint"
+msgid "An account, an organisation, or a repository such as anna/site. Empty means everybody’s jobs."
+msgstr ""
+
+#. At the field “Only for”.
+msgctxt "runners.nobodyLikeThat"
+msgid "There is no such account or repository."
+msgstr ""
+
+#. Beside a box. From outside: from people who may not write in the repository.
+msgctxt "runners.outside"
+msgid "Take jobs from outside"
+msgstr ""
+
+#. Below “Take jobs from outside”.
+msgctxt "runners.outsideHint"
+msgid "From merge requests of people who may not write in a repository. They wait for an approval first, unless somebody trusts the person."
+msgstr ""
+
+#. At a machine: it takes jobs of people who may not write in the repository.
+msgctxt "runners.takesOutside"
+msgid "Also from outside"
+msgstr ""
+
+#. The state of a machine: it asks for jobs.
+msgctxt "runners.online"
+msgid "Online"
+msgstr ""
+
+#. The state of a machine: nobody has heard of it for a while.
+msgctxt "runners.offline"
+msgid "Offline"
+msgstr ""
+
+#. The state of a machine that has not asked for a job yet.
+msgctxt "runners.neverSeen"
+msgid "Never seen yet"
+msgstr ""
+
+#. The state of a machine: it takes no new jobs.
+msgctxt "runners.paused"
+msgid "Paused"
+msgstr ""
+
+#. The state of a machine: it may not take jobs.
+msgctxt "runners.wasRefused"
+msgid "Refused"
+msgstr ""
+
+#. After the state of a machine: how many jobs it does right now.
+msgctxt "runners.hasJobs"
+msgid "does {count} job"
+msgid_plural "does {count} jobs"
+msgstr[0] ""
+msgstr[1] ""
+
+#. After the state of a machine. <time/> is a time such as “3 days ago”.
+msgctxt "runners.lastSeen"
+msgid "last seen <time/>"
+msgstr ""
+
+#. At a machine whose program has another version.
+msgctxt "runners.otherVersion"
+msgid "This server has version {version}. Set the runner up again to update it."
+msgstr ""
+
+#. Whose jobs a machine takes: <name/> is an account or a repository.
+msgctxt "runners.serves"
+msgid "Only for <name/>"
+msgstr ""
+
+#. At a machine that is not in the hands of whoever reads this.
+msgctxt "runners.servesAll"
+msgid "For the whole server. Its administrators look after it."
+msgstr ""
+
+#. The label of a field, and of a list for screen readers. A job names the labels that its machine has to have.
+msgctxt "runners.labels"
+msgid "Labels"
+msgstr ""
+
+#. Below the field “Labels”.
+msgctxt "runners.labelsHint"
+msgid "A job runs here if the machine has every label that it names, such as ubuntu-latest. Put commas between them."
+msgstr ""
+
+#. On a button: the machine takes no new jobs.
+msgctxt "runners.pause"
+msgid "Pause"
+msgstr ""
+
+#. For screen readers, on a button. {name} is a machine.
+msgctxt "runners.pauseOne"
+msgid "Pause {name}"
+msgstr ""
+
+#. Said for a moment. {name} is a machine.
+msgctxt "runners.isPaused"
+msgid "{name} takes no new jobs. What it does now goes on."
+msgstr ""
+
+#. On a button: a paused machine takes jobs again.
+msgctxt "runners.goOn"
+msgid "Go on"
+msgstr ""
+
+#. For screen readers, on a button. {name} is a machine.
+msgctxt "runners.goOnOne"
+msgid "Let {name} go on"
+msgstr ""
+
+#. Said for a moment. {name} is a machine.
+msgctxt "runners.goesOn"
+msgid "{name} takes jobs again."
+msgstr ""
+
+#. For screen readers on a button, and the title of a window. {name} is a machine.
+msgctxt "runners.changeOne"
+msgid "Change {name}"
+msgstr ""
+
+#. For screen readers, on a button. {name} is a machine.
+msgctxt "runners.removeOne"
+msgid "Remove {name}"
+msgstr ""
+
+#. The title of a window. {name} is a machine.
+msgctxt "runners.removeTitle"
+msgid "Remove {name}?"
+msgstr ""
+
+#. On a button.
+msgctxt "runners.removeIt"
+msgid "Remove the runner"
+msgstr ""
+
+#. Before a machine is removed. “blood-source runner remove” is a command and stays as it is.
+msgctxt "runners.removeAbout"
+msgid "What it does now is lost, and those jobs fail. On the machine itself, blood-source runner remove takes everything away."
+msgstr ""
+
+#. Said for a moment. {name} is a machine.
+msgctxt "runners.isRemoved"
+msgid "{name} is removed."
+msgstr ""
+
+#. The label of a field.
+msgctxt "runners.name"
+msgid "Name"
+msgstr ""
+
+#. At a field.
+msgctxt "runners.enterName"
+msgid "Enter a name."
+msgstr ""
+
+#. The label of a field that may stay empty.
+msgctxt "runners.description"
+msgid "What it is for"
+msgstr ""
+
+#. Below the field “What it is for”.
+msgctxt "runners.descriptionHint"
+msgid "Only for people who read this list. It can stay empty."
+msgstr ""
+
+#. On a button.
+msgctxt "runners.save"
+msgid "Save"
+msgstr ""
+
+#. Said for a moment. {name} is a machine.
+msgctxt "runners.isSaved"
+msgid "{name} is saved."
+msgstr ""
+
+#. A heading.
+msgctxt "runners.add"
+msgid "Add a runner"
+msgstr ""
+
+#. Below “Add a runner”. blood-source is the name of a program.
+msgctxt "runners.addAbout"
+msgid "On a Linux machine, put the program blood-source of version {version} into a directory, and paste one command there. It says what it is going to do, and asks first."
+msgstr ""
+
+#. On a button: a command to paste on a machine appears.
+msgctxt "runners.showCommand"
+msgid "Show the command"
+msgstr ""
+
+#. On a button: another command to paste on another machine appears.
+msgctxt "runners.anotherCommand"
+msgid "Make another one"
+msgstr ""
+
+#. The first words above a command.
+msgctxt "runners.pasteThis"
+msgid "Paste this on the machine."
+msgstr ""
+
+#. After “Paste this on the machine.”
+msgctxt "runners.pasteAbout"
+msgid "It is for one machine, and works for one hour. Everybody who has it can add one, so keep it to yourself."
+msgstr ""
+
+#. On a button.
+msgctxt "runners.copyCommand"
+msgid "Copy the command"
+msgstr ""
+
+#. In place of a button.
+msgctxt "runners.archived"
+msgid "This repository is archived, so nothing runs here."
+msgstr ""
+
+#. A heading, in the administration.
+msgctxt "runners.queue"
+msgid "Jobs that wait"
+msgstr ""
+
+#. Below “Jobs that wait”.
+msgctxt "runners.queueAbout"
+msgid "No machine has taken these yet, in all repositories. The oldest comes first."
+msgstr ""
+
+#. In place of a list.
+msgctxt "runners.nothingWaits"
+msgid "Nothing waits."
+msgstr ""
+
+#. How long a job has been waiting. <time/> is a time such as “3 minutes ago”.
+msgctxt "runners.waitsSince"
+msgid "Since <time/>"
+msgstr ""
+
+#. Below a list of jobs that is cut off.
+msgctxt "runners.moreWait"
+msgid "{count} more waits."
+msgid_plural "{count} more wait."
+msgstr[0] ""
+msgstr[1] ""
