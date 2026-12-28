@@ -4,6 +4,7 @@ It installs, breaks and removes Blood Source on the machine it runs on. Only run
 """
 
 import contextlib
+import http.server
 import json
 import os
 import pwd
@@ -41,11 +42,11 @@ CLIENT = {
 }
 
 
-def run(*words, ok=True, **more):
-    """Runs a program. `ok=None` takes any exit code. Answers the result, with both outputs together."""
-    r = subprocess.run([str(w) for w in words], stdin=None if "input" in more else subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+def run(*words, ok=True, stderr=subprocess.STDOUT, **more):
+    """Runs a program. `ok=None` takes any exit code. Answers the result, by default with both outputs together."""
+    r = subprocess.run([str(w) for w in words], stdin=None if "input" in more else subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=stderr,
                        encoding="utf-8", errors="replace", timeout=300, **more)
-    assert ok is None or (r.returncode == 0) == ok, f"{words} ended with {r.returncode}:\n{r.stdout[-4000:]}"
+    assert ok is None or (r.returncode == 0) == ok, f"{words} ended with {r.returncode}:\n{r.stdout[-4000:]}\n{(r.stderr or '')[-4000:]}"
     return r
 
 
@@ -377,10 +378,18 @@ def wait_until(true, seconds=90):
 
 
 def refusals():
-    for name, why in [("wrong-signer", "signature of this release is wrong"), ("damaged", "is damaged")]:
+    standalone = WORK / "blood-source"
+    shutil.copy(RELEASES / "new.bin", standalone)
+    for name, why in [("wrong-signer", "signature of this release is wrong"), ("unsigned", "SHA256SUMS.sig"),
+                      ("damaged", "is damaged"), ("no-hash", "nothing for")]:
         said = install(name, ok=False)
         assert why in said and "Nothing was changed." in said, (name, said)
         assert not PROGRAM.exists() and not DATA.exists()
+        said = run(standalone, "update", "--yes", "--force", *words(name)[2:], ok=False).stdout
+        expected = "not made by the trusted release key" if name == "wrong-signer" else why
+        assert expected in said, (name, said)
+        assert standalone.read_bytes() == (RELEASES / "new.bin").read_bytes()
+        assert not Path("/run/bs-unverified-program-ran").exists(), name
 
 
 def a_fresh_install():
@@ -395,7 +404,7 @@ def a_fresh_install():
     assert states() == ["active", "active"] and states("is-enabled") == ["enabled", "enabled"]
     the_worker_is_locked_in(first=True)
     assert unit("OOMPolicy", WORKER) == "continue" and 0 < int(unit("MemoryMax", WORKER)) < int(unit("MemoryMax"))
-    assert not list(Path("/usr/bin").glob(".blood*")) and not list(Path("/tmp").glob("blood-source-install*")) and not OWN.exists()
+    assert not list(Path("/usr/bin").glob(".blood*")) and not list(Path("/var/lib").glob("blood-source-install.*")) and not OWN.exists()
     # The link in the answer creates the first administrator, once.
     link = re.search(r"^  (https://git\.example\.com/setup#(\S+))$", said, re.M)
     assert link, said
@@ -473,9 +482,57 @@ def uninstalling_keeps_the_data(world):
     world.check()
 
 
+def self_update():
+    source = words("fixed")[2:]
+    assert "install.sh" in run(PROGRAM, "update", "--yes", "--force", *source, ok=False).stdout
+    assert "systemd-managed" in run(*words("new"), "--binary", "--dir", "/usr/bin", ok=False).stdout
+    # The warning about the test key goes to stderr. Only stdout is JSON.
+    check = run(PROGRAM, "update", "--check", "--json", *source, stderr=subprocess.PIPE)
+    try:
+        info = json.loads(check.stdout)
+    except ValueError as error:
+        raise AssertionError((check.stdout, check.stderr)) from error
+    assert info["update_available"] and info["available_version"] == "9.9.9", info
+
+    directory = WORK / "bin"
+    run(*words("new"), "--binary", "--dir", directory)
+    binary = directory / "blood-source"
+    update = [binary, "update", "--yes", "--force", "--test-key", RELEASES / "key.pub"]
+    # Stop while the updater is receiving the signed archive, before the last byte.
+    class Release(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            path = RELEASES / "new" / Path(self.path).name
+            self.send_response(200)
+            self.send_header("Content-Length", str(path.stat().st_size))
+            self.end_headers()
+            if path.name.endswith(".tar.gz"):
+                with path.open("rb") as archive:
+                    self.wfile.write(archive.read(65536))
+                process.kill()
+            else:
+                self.wfile.write(path.read_bytes())
+
+    with http.server.HTTPServer(("127.0.0.1", 0), Release) as server:
+        server.timeout = 20
+        url = f"http://127.0.0.1:{server.server_port}"
+        with subprocess.Popen([*update, "--test-source", url, "--version", VERSION["new"]], stderr=subprocess.PIPE) as process:
+            try:
+                for _ in range(3):  # checksums, signature and archive
+                    server.handle_request()
+                assert process.wait(timeout=10) == -signal.SIGKILL, process.stderr.read()
+            finally:
+                if process.poll() is None:
+                    process.kill()
+    assert json.loads(run(binary, "version", "--json").stdout)["version"] == VERSION["new"]
+    before = binary.stat().st_ino
+    run(*update, "--from", RELEASES / "new")
+    assert binary.stat().st_ino != before and binary.read_bytes() == PROGRAM.read_bytes()
+
+
 def fresh():
     a_fresh_install()
     installing_twice_changes_nothing()
+    self_update()
     uninstalling_keeps_the_data(the_service_does_all_its_work())
     wipe()
 
