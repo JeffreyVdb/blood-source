@@ -8,7 +8,7 @@ FROM docker.io/library/node:24-bookworm@sha256:94e2ee3f505eff24c7ce2b866a6df9285
 
 FROM docker.io/library/ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09
 
-# The list of packages is that of scripts/ci-prepare, so the two cannot differ.
+# First the packages of scripts/ci-prepare, so that they are listed once. Then what the machines of GitHub have besides.
 COPY scripts/ci-prepare /tmp/ci/scripts/
 COPY scripts/lib/common.sh /tmp/ci/scripts/lib/
 RUN CI=true /tmp/ci/scripts/ci-prepare --packages \
@@ -32,7 +32,7 @@ RUN set -eu; [ "$(uname -m)" = x86_64 ] || exit 0; cd /opt; \
     echo "6b10f4a9d82f26bff4c2ad4884f3ff955245de7cd8c9ec0745eee485fdd2f4eb  chrome.zip" | sha256sum --check --strict; \
     unzip -q chrome.zip; rm chrome.zip; ln -s /opt/chrome-linux64/chrome /usr/bin/google-chrome
 
-# Ubuntu's own ones have all rights of root and need more than a job has. These have one each, as those of Fedora.
+# In Ubuntu newuidmap and newgidmap are setuid root, which needs more than a job has. As in Fedora, each gets one capability.
 RUN chmod u-s /usr/bin/newuidmap /usr/bin/newgidmap && setcap cap_setuid=ep /usr/bin/newuidmap && setcap cap_setgid=ep /usr/bin/newgidmap
 
 COPY contrib/ci/containers.conf contrib/ci/storage.conf /etc/containers/
@@ -44,7 +44,8 @@ RUN useradd --create-home --shell /bin/bash --uid 1001 runner \
     && echo runner:2000:60000 | tee /etc/subuid > /etc/subgid \
     && chown -R runner /opt/hostedtoolcache
 # Building images with fewer rights: contrib/ci/containers.conf says which are missing.
-# The names are what a login sets. A user namespace shows this account as root, and tests ask who they are.
+# BLOOD_SOURCE_CI_IMAGE tells tests that they are inside of such a job, where some things cannot be done: docs/CI.md.
+# USER and LOGNAME are what a login sets. A user namespace shows this account as root, and tests ask who they are.
 ENV BLOOD_SOURCE_CI_IMAGE=1 BUILDAH_ISOLATION=chroot USER=runner LOGNAME=runner
 USER runner
 WORKDIR /home/runner

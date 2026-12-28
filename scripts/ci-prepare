@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Makes a fresh Ubuntu 24.04 machine of a CI service ready for scripts/setup. It changes the
-# system, so it refuses to run anywhere else. The image of our own runner has all of this already:
-# contrib/ci/Containerfile runs it with --packages, which only installs.
+# system, so it refuses to run anywhere else. The image of our own runner,
+# contrib/ci/Containerfile, uses it with --packages, which installs packages and does nothing else.
 set -euo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
 

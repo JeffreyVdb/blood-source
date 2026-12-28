@@ -239,7 +239,7 @@ How it works, and what is built, is in [ACTIONS.md](ACTIONS.md).
 - **`uses:`** without an address means github.com, as in most workflows.
 - **Artifacts are kept on the server, caches on the runner's machine.** Losing a cache only costs time.
 - **Artifacts and logs have their own files**, not the store of large files: they go when their days are over, and that store keeps what nobody uses for 30 days more.
-- **Our own CI runs in an image** that `contrib/ci` describes. It gives jobs no more rights than others get. What needs more, three suites about runners themselves, stays with GitHub, and so does arm64 until there is a machine for it: [CI.md](CI.md#on-our-own-runner).
+- **Our own CI runs in an image** that `contrib/ci` describes. Our jobs get no more rights than any other. Three suites need more (`runner`, `actions_whole`, `runner_setup`) and stay with GitHub, and so does arm64 until there is a machine for it: [CI.md](CI.md#on-our-own-runner).
 - **Backups have format 5** since logs and artifacts are in them. Older versions of Blood Source cannot restore them.
 
 ### Languages (from phase 3)

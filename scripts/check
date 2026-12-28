@@ -236,7 +236,7 @@ shares_fit() { # Whether there are processors and memory for that
         most=$((most >> 20))
         if [ "$most" -lt "$free" ]; then free=$most; fi
     fi
-    # It took 6.5 GB when everything had to be compiled.
+    # It took up to 6.8 GB.
     [ "$(processors)" -ge 8 ] && [ "$free" -ge 10000 ]
 }
 share_of() { # directory with tests
@@ -279,7 +279,7 @@ run_in_shares() { # name, options of blood test...
         say "-- share $share: ${dirs[$share]}"
         cat "$build_dir/$name-share-$share.log"
     done
-    [ -z "$bad" ] || die "failed in share${bad}"
+    [ -z "$bad" ] || die "failed in shares:${bad}"
     # Nothing may fall between the shares.
     blood --frozen --db "$build_dir/db/$name" test --list > "$build_dir/$name-share-all"
     python3 -I scripts/lib/check_shares.py "$build_dir/$name-share-all" "$build_dir/$name-share-"*.list

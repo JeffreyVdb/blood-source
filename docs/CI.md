@@ -47,17 +47,17 @@ A download makes no file executable: `chmod +x program/blood-source`. It is no r
 
 ## On our own runner
 
-The same `ci.yml` and `main.yml` run on a server of Blood Source with a [runner](RUNNERS.md) for x86-64. What `runs-on: ubuntu-24.04` stands for there is an image that [`contrib/ci/Containerfile`](../contrib/ci/Containerfile) describes: Ubuntu 24.04 with everything that `scripts/ci-prepare` installs, Node.js, Chrome, and a Podman that works inside of a job. Its bases are pinned by digest and Chrome by its hash. What comes from Ubuntu's archive is what is newest on the day it is built.
+The same `ci.yml` and `main.yml` run on a server of Blood Source with a [runner](RUNNERS.md) for x86-64. What `runs-on: ubuntu-24.04` stands for there is an image that [`contrib/ci/Containerfile`](../contrib/ci/Containerfile) describes: Ubuntu 24.04 with the packages of `scripts/ci-prepare`, libraries for building and for the browser, Node.js, Chrome (only for x86-64), and a Podman that works inside of a job. The images it is built from are pinned by digest, and Chrome by its SHA-256. What comes from Ubuntu's archive is what is newest on the day it is built.
 
-Build it on the machine of the runner, as the account that the runner works as, and again when `contrib/ci` or the packages in `scripts/ci-prepare` change:
+For a runner [without setup](RUNNERS.md#without-setup), build it on the machine of the runner, as the account that the runner works as, from the root of the repository. Build it again when `contrib/ci`, `scripts/lib/common.sh` or the packages in `scripts/ci-prepare` change:
 
 ```sh
 podman build --tag localhost/blood-source-ci --file contrib/ci/Containerfile .
 ```
 
-That is for a runner [without setup](RUNNERS.md#without-setup). The account that `runner setup` makes cannot build images: build it elsewhere, put it into a registry that the machine reaches, and use its name there.
+The account that `runner setup` makes cannot build images. Build it elsewhere then, put it into a registry that the machine reaches, and write its name in that registry below instead of `localhost/…`.
 
-Name it in the settings of the runner. A job needs 4 processors and 8 GB. It also needs more processes than usual, because every server in a test starts threads for all processors of the machine:
+Name it in the [`runner.toml`](RUNNERS.md) of the runner. `[labels]` replaces all labels that a runner has by itself, so add `ubuntu-latest` and `docker` if other repositories need them. A job needs 4 processors and 8 GB of memory. It also needs more processes than the usual 2048, because every server in a test starts threads for all processors of the machine:
 
 ```toml
 [labels]
@@ -69,16 +69,16 @@ processors = 4
 processes = 8192
 ```
 
-**Jobs for arm64** wait for nobody. `if: github.server_url == 'https://github.com' || vars.HAS_ARM64_RUNNER == 'true'` leaves them out on a server of our own, where they show as skipped. Once a runner of that architecture has the label `ubuntu-24.04-arm`, set the variable `HAS_ARM64_RUNNER` of the repository to `true`. On GitHub nothing changes, and only this exact condition is allowed. A skipped job counts as passed for a protected branch, so until then nothing on our own server tests arm64.
+**Jobs for arm64** are skipped until there is a machine for them. `if: github.server_url == 'https://github.com' || vars.HAS_ARM64_RUNNER == 'true'` leaves them out on a server of our own. Once a runner of that architecture has the label `ubuntu-24.04-arm`, set the variable `HAS_ARM64_RUNNER` for Actions in the settings of the repository to `true`. On GitHub nothing changes. `scripts/check workflows` allows only this exact condition. A skipped job counts as passed for a protected branch, so until then nothing on our own server tests arm64.
 
-**What a job cannot do there.** A job gets no more rights for our own sake: no devices, no `--privileged`, no other seccomp profile. So Podman inside of a job shares the network and the processes of the job, and has no limits. These suites need more. They say `SKIPPED` with a warning, the last line of `scripts/check external` counts them apart, and only GitHub or a machine of your own runs them:
+**What a job cannot do there.** Jobs of this project get no more rights than any other: no devices, no `--privileged`, no other seccomp profile. So containers that a job starts share its network and its processes, and have no limits of their own. These suites need more. They say `SKIPPED` with a warning, the last line of `scripts/check external` counts them apart, and only GitHub or a machine of your own runs them:
 
 | Suite | What is missing |
 |---|---|
 | `runner`, `actions_whole` | Networks between containers need `/dev/net/tun`, and limits need control groups of their own |
 | `runner_setup` | It makes the machine a runner, with units of systemd and a firewall |
 
-Everything else runs, also `ssh` and `smoke --container` with a container inside of the job, the browser, and the full disks, which are mounted in a user namespace.
+Everything else runs, also `ssh` and `smoke --container` with a container inside of the job, the browser, and the tests of a full disk, which mount a small file system in a user namespace.
 
 **How long it takes**, with 4 processors for a job and up to three jobs at once, on an i9-14900KF (32 threads, 31 GB) that did other work too. Each time is one run, so it is rough. For the last column it had up to three times as much to do as it has threads:
 
@@ -92,9 +92,9 @@ Everything else runs, also `ssh` and `smoke --container` with a container inside
 | Browser 1 and 2 | 210 and 129 s | 220 and 133 s | 356 and 209 s |
 | `main.yml`, ubsan | 469 s | 362 s | 601 s |
 
-The first two columns had 6 GB for a job. After more tests came, `tsan` was once killed for want of memory, so it is 8 GB now. Leave room on the machine: where other work takes the processors, tests run into their limits.
+The first two columns had 6 GB for a job. After more tests came, `tsan` was once killed for want of memory, so it is 8 GB now. Leave room on the machine: where other work takes the processors, tests take longer than they may.
 
-`nproc` counts all processors of the machine inside of a job. `processors` in `scripts/lib/common.sh` knows the limit of the job, so use that.
+Inside of a job, `nproc` counts all processors of the machine. Use `processors` in `scripts/lib/common.sh`, which knows the limit of the job.
 
 ## Rules
 
@@ -122,13 +122,13 @@ The first two columns had 6 GB for a job. After more tests came, `tsan` was once
 3. `scripts/check external` runs two suites at a time. If yours keeps the disk or the processors busy, or has tight limits on time, name it in `ALONE` in [`scripts/lib/run_suites.py`](../scripts/lib/run_suites.py) with the reason. A test that counts what it got done in a time fails when something starves it.
 4. A program of its own goes into [`programs.blood`](../server/src/testing/programs.blood). It is one file for all, because most of each would be the server, which takes more than a minute to compile again.
 
-A suite that is skipped where a program is missing must not be skipped on GitHub. `tests/runner` and `tests/actions_whole` need rootless Podman, and `PODMAN: required` in their jobs makes them fail without, except [inside of a job of our own runner](#on-our-own-runner). `tests/runner_setup` makes the machine a runner with `sudo`, which it only does where `GITHUB_ACTIONS` is `true` or `BLOOD_SOURCE_TEST_ROOT` is set.
+A suite that is skipped where a program is missing must not be skipped on GitHub. `tests/runner` and `tests/actions_whole` need rootless Podman, and `PODMAN: required` in their jobs makes them fail without. [Inside of a job of our own runner](#on-our-own-runner) there is Podman, but not the rights they need, so they are skipped there. `tests/runner_setup` makes the machine a runner with `sudo`, which it only does where `GITHUB_ACTIONS` is `true` or `BLOOD_SOURCE_TEST_ROOT` is set.
 
 ## ThreadSanitizer
 
-`scripts/check tsan` is one `blood test` where there are fewer than 8 processors or less than 10 GB of memory, as on GitHub. Otherwise it is four at a time, each with some of the packages, with its own store in `build/db` and its own number of tests at once. `blood test` waits for the last test of each package before it begins the next, so that for most of the time one or two processors worked. It also decides at its start how many tests it runs at once, from what other `blood` processes of the same person leave: that was a single one at times, until the end. A list of all tests is compared with those of the four, so none can be left out.
+`scripts/check tsan` is one `blood test` where there are fewer than 8 processors or less than 10 GB of free memory, as on GitHub. Otherwise it is four at a time, called shares, each with some of the packages, its own `--db` in `build/db` and its own number of tests at once. `blood test` waits for the last test of each package before it begins the next, so that for most of the time only one or two processors work. It also decides at its start how many tests run at once, and takes fewer when other `blood` processes of the same person run. That can be a single one, until the end. The list of all tests is compared with those of the shares, so none can be left out.
 
-The shares together run as many tests at once as there are processors, because the longest test takes half a minute there and has one minute. Nothing else runs beside them for the same reason.
+The shares together run as many tests at once as there are processors, because the longest test takes half a minute with ThreadSanitizer, and has one minute. For the same reason `scripts/check` runs no other Blood tests beside them.
 
 Measured with 972 tests on 16 threads of an i9-14900KF with 31 GB, which other work kept busy, so take them as rough:
 
