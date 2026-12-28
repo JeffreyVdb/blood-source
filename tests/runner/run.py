@@ -926,15 +926,32 @@ class Crashes(Ends):
         self.assert_clean()
 
     def test_jobs_do_not_reach_each_other(self):
-        # It hears itself at the address that the other job then tries.
+        # One hears itself, the other hears its service by name. Each then tries the other's listener by address.
         hears = f"nc -lk -p 18888 -e echo heard & until nc -w2 $(hostname -i) 18888 </dev/null; do sleep 0.1; done; echo at $(hostname -i); echo now; {self.WAIT}"
-        one = self.running([step(hears)])
+        one = self.running([step(hears + "; nc -w3 $(cat /workspace/peer) 18888 </dev/null || echo refused")])
         address = re.search(r"^at ([0-9.]+)$", one.text(), re.MULTILINE)[1]
-        other = self.do([step(f"nc -w3 {address} 18888 </dev/null || echo refused")])
+        service = {"image": "localhost/test-alpine", "entrypoint": ["nc"], "cmd": ["-lk", "-p", "18888", "-e", "hostname", "-i"],
+                   "options": "--health-cmd 'nc -w2 localhost 18888 </dev/null'"}
+        other = self.running([step(f"nc -w2 peer 18888 </dev/null; nc -w3 {address} 18888 </dev/null || echo refused; echo now; {self.WAIT}")],
+                             body={"services": {"peer": service}})
+        peer = re.search(r"^([0-9.]+)$", other.text(), re.MULTILINE)[1]
+        # Netavark 1.4 removes a shared rule when the last container of a third network goes away.
+        third = f"third-{self.server.port}"
+        podman("network", "create", "--opt=isolate=true", third)
+        try:
+            podman("run", "--rm", f"--network={third}", "localhost/test-alpine", "true")
+        finally:
+            podman("network", "rm", third)
+        (self.runner.data / "rooms" / str(one.id) / "work" / "peer").write_text(peer)
         self.let_go(one)
         self.done(one)
-        self.assertIn("heard", one.text())
-        self.assertIn("\nrefused", other.text())
+        self.let_go(other)
+        self.done(other)
+        for job in (one, other):
+            self.assertEqual(job.end["result"], "success", job.text())
+            self.assertIn("\nrefused", job.text())
+        self.assertIn("\nheard", one.text())
+        self.assertNotIn(f"\n{peer}\n", one.text())
         self.assertNotIn("\nheard", other.text())
 
     def test_service_stopped_and_job_goes_on_alone(self):

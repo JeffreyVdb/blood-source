@@ -87,11 +87,35 @@ pub fn Job.whole_image(j: Job, text: str) -> str fails { Trouble } {
 }
 
 pub fn Job.make_network(mut j: Job) needs { Host } fails { Trouble } {
-    // Without this, containers of different jobs reach each other with some versions of Podman, such as 4.9.
     let words: Vec<str> = ["network", "create", "--opt=isolate=true"]
     for l in j.podman.labels(j.given.id) { words.push(l.clone()) }
     words.push(j.network.clone())
     let _ = j.podman.call("The network of the job could not be made", words, START_MS)?
+
+    // The namespace in which Podman routes between bridges goes away with the last container. Keep it alive with
+    // our own helper, before even a health check of an image can run. Builds join this container's network namespace.
+    let root = "${j.room}/network"
+    make_dir(root, PRIVATE_DIRECTORY)?
+    let name = j.podman.name(j.given.id, "router")
+    let start: Vec<str> = ["run", "--detach", "--name=$name", "--network=${j.network}", "--log-driver=none", "--volume=${j.room}/box/helper:/helper:ro,z"]
+    start.append_cloned(j.podman.labels(j.given.id))
+    start.append_cloned(["--rootfs", root, "/helper", "init"])
+    let _ = j.podman.call("The network of the job could not be started", start, START_MS)?
+
+    // A chain of our own for this bridge. Netavark may change its rules as other jobs come and go. The bridge name
+    // is reused, so replace its rules in one transaction. iif and oif require the bridge to exist here.
+    let why = "The network of the job cannot be kept apart from other jobs"
+    let bridge = j.podman.call(why, ["network", "inspect", "--format={{.NetworkInterface}}", j.network.clone()], START_MS)?
+    if bridge == "" || !only(bridge, "_") { fail Trouble { what: "$why: Podman did not name a bridge." } }
+    let chain = "inet blood_source_jobs net_$bridge"
+    let rules: Vec<str> = [
+        "add table inet blood_source_jobs",
+        "add chain $chain { type filter hook forward priority -10; }",
+        "flush chain $chain",
+        "add rule $chain iif \"$bridge\" oifname != \"$bridge\" meta oifkind \"bridge\" drop",
+        "add rule $chain oif \"$bridge\" iifname != \"$bridge\" meta iifkind \"bridge\" drop",
+    ]
+    let _ = j.podman.call("$why with nftables", ["unshare", "--rootless-netns", "nft", std.text.join(rules, "\n")], START_MS)?
 }
 
 /// Starts the container that steps run in, and finds out what is in it.

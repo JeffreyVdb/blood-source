@@ -137,9 +137,10 @@ pub fn limits_of(b: Bounds, w: Wishes) -> Vec<str> {
     ["--memory=$memory", "--memory-swap=$memory", "--cpus=${processors / 1000}.${part[1..4]}", "--pids-limit=$processes"]
 }
 
-/// Which limits this machine cannot hold a container to.
+/// Check the network backend and say which limits this machine cannot hold a container to.
 pub fn Podman.missing_limits(p: Podman) -> Vec<str> needs { Host } fails { Trouble } {
-    let found = p.call("Podman does not work", ["info", "--format={{json .Host.CgroupControllers}} {{.Host.CgroupsVersion}}"], 120_000)?
+    let found = p.call("Podman does not work", ["info", "--format={{.Host.Security.Rootless}} {{.Host.NetworkBackend}} {{json .Host.CgroupControllers}}"], 120_000)?
+    if !found.starts_with("true netavark ") { fail Trouble { what: "Keeping the networks of jobs apart needs rootless Podman with netavark." } }
     let out: Vec<str> = []
     for (controller, limit) in [("memory", "memory"), ("cpu", "processors"), ("pids", "processes")] { if !found.contains("\"$controller\"") { out.push(limit.clone()) } }
     out
