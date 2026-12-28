@@ -1,9 +1,9 @@
 /// Addresses about the server itself.
 namespace bs.web.server
 
-priv const HEALTH: u32 = 1
-priv const READY: u32 = 2
-priv const STATUS: u32 = 3
+pub const HEALTH: u32 = 1
+pub const READY: u32 = 2
+pub const STATUS: u32 = 3
 
 pub fn routes() -> Vec<bs.web.Route> {
     [
@@ -13,20 +13,27 @@ pub fn routes() -> Vec<bs.web.Route> {
     ]
 }
 
+/// Readiness probe shared by the fast path in [[bs.web.Site]] and [[handle]]. Checks draining both
+/// before and immediately after the database status query so a shutdown starting mid-query never
+/// produces a 200.
+pub fn reply_ready(mut call: httpd.Call) needs { httpd.Io, bs.system.System } fails { httpd.Error } {
+    if call.is_stopping() { return bs.web.reply_error(mut call, 503, .Stopping)? }
+    let ready = bs.system.System.status().ready
+    if call.is_stopping() {
+        bs.web.reply_error(mut call, 503, .Stopping)?
+    } else if ready {
+        call.reply_bytes(200, "application/json", bs.web.HEALTHY_JSON)?
+    } else {
+        bs.web.reply_error(mut call, 503, .NotReady)?
+    }
+}
+
 pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { httpd.Error } {
     match id {
         // Without the database: a process that answers must not be restarted because of a disk.
-        HEALTH => bs.web.reply_json(mut call, 200, Healthy { status: "ok" })?,
-        READY => if bs.system.System.status().ready {
-            bs.web.reply_json(mut call, 200, Healthy { status: "ok" })?
-        } else {
-            bs.web.reply_error(mut call, 503, .NotReady)?
-        },
+        HEALTH => call.reply_bytes(200, "application/json", bs.web.HEALTHY_JSON)?,
+        READY => reply_ready(mut call)?,
         STATUS => bs.web.reply_json(mut call, 200, bs.system.System.status())?,
         _ => (),
     }
 }
-
-/// The answer of `/healthz` and `/readyz`.
-@derive(std.Json)
-priv struct Healthy { status: str }
