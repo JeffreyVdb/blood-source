@@ -13,6 +13,7 @@ export interface Image {
   src: string;
   width?: number;
   height?: number;
+  /** Only if the server does not have the file of Git LFS that it stands for. */
   pointer?: Pointer;
 }
 
@@ -62,7 +63,7 @@ export interface FileFacts {
   open_end: boolean;
   picture: Picture | null;
   target: Target | null;
-  /** `code` is the text of the pointer then. */
+  /** For a file in Git LFS. If the server does not have the file, `what` is `pointer` and `code` the text of it. */
   pointer: Pointer | null;
   address: string | null;
   code?: Code;

@@ -5,7 +5,10 @@ namespace bs.cli
 priv struct SeenReference { kind: str, repository: str, number: Option<i64>, commit: Option<str>, title: Option<str>, state: Option<str>, closes: bool }
 
 @derive(std.Json)
-priv struct SeenComment { id: i64, author: Option<str>, at: str, body: str }
+priv struct SeenFile { name: str, size: i64, type: Option<str>, width: Option<i64>, height: Option<i64>, url: str }
+
+@derive(std.Json)
+priv struct SeenComment { id: i64, author: Option<str>, at: str, body: str, files: Option<Vec<SeenFile>> }
 
 @derive(std.Json)
 priv struct SeenComments { total: i64, page: u64, pages: u64, items: Vec<SeenComment> }
@@ -16,7 +19,7 @@ priv struct SeenOpen { tasks: Vec<str>, tasks_done: u64, merge_requests: Vec<See
 @derive(std.Json)
 priv struct SeenIssue {
     repository: str, number: i64, url: str, title: str, state: str, closed_as: Option<str>, author: Option<str>, labels: Vec<str>, milestone: Option<str>, assignees: Vec<str>,
-    due_at: Option<str>, body: str, open: SeenOpen, references: Vec<SeenReference>, comments: SeenComments, cut: Vec<str>,
+    due_at: Option<str>, body: str, files: Option<Vec<SeenFile>>, open: SeenOpen, references: Vec<SeenReference>, comments: SeenComments, cut: Vec<str>,
 }
 
 @derive(std.Json)
@@ -47,7 +50,7 @@ priv struct SeenTalks { open: u64, resolved: u64, items: Vec<SeenTalk> }
 @derive(std.Json)
 priv struct SeenMergeRequest {
     repository: str, number: i64, url: str, title: str, state: str, draft: bool, author: Option<str>, base: str, head: SeenHead, labels: Vec<str>, milestone: Option<str>,
-    assignees: Vec<str>, body: str, changed: Option<SeenCount>, merge: SeenMerge, checks: SeenChecks, reviews_asked: Vec<str>, reviews: Vec<SeenReview>,
+    assignees: Vec<str>, body: str, files: Option<Vec<SeenFile>>, changed: Option<SeenCount>, merge: SeenMerge, checks: SeenChecks, reviews_asked: Vec<str>, reviews: Vec<SeenReview>,
     conversations: SeenTalks, references: Vec<SeenReference>, comments: SeenComments, cut: Vec<str>,
 }
 
@@ -56,6 +59,18 @@ priv fn by(author: Option<str>) -> str { if author is .Some(name) { name.clone()
 priv fn listed(name: str, all: Vec<str>) -> str { if all.is_empty() { "" } else { "\n$name: ${std.text.join(all, ", ")}" } }
 
 priv fn indented(text: str) -> str { "  ${text.trim_end().replace("\n", "\n  ")}" }
+
+/// An older server says nothing about files.
+priv fn file_words(files: Option<Vec<SeenFile>>) -> str {
+    let out: str = ""
+    for f in files ?? [] {
+        let picture = if f.type is .Some(kind) && f.width is .Some(w) && f.height is .Some(h) { ", $kind, $w x $h" } else { "" }
+        out.push("\nFile: ${f.name.replace("\n", " ")} (${if f.size == 1 { "1 byte" } else { "${f.size} bytes" }}$picture) ${f.url}")
+    }
+    out
+}
+
+priv fn indented_files(files: Option<Vec<SeenFile>>) -> str { file_words(files).replace("\n", "\n  ") }
 
 priv fn reference_words(r: SeenReference) -> str {
     let place = if r.commit is .Some(c) { "commit ${bs.system.beginning(c, 10)} in ${r.repository}" } else { "${r.repository}#${r.number ?? 0} (${if r.kind == "merge-request" { "merge request" } else { "issue" }}, ${r.state ?? "?"})" }
@@ -66,7 +81,7 @@ priv fn end_words(references: Vec<SeenReference>, comments: SeenComments, cut: V
     let out: str = ""
     if !references.is_empty() { out.push("\n\nMentioned by:\n${std.text.join([reference_words(r) for r in references], "\n")}") }
     if comments.total > 0 { out.push("\n\nComments (${comments.total}):") }
-    for c in comments.items { out.push("\n\n[${c.id}] ${by(c.author)}, ${c.at}\n${indented(c.body)}") }
+    for c in comments.items { out.push("\n\n[${c.id}] ${by(c.author)}, ${c.at}\n${indented(c.body)}${indented_files(c.files)}") }
     if !cut.is_empty() { out.push("\n\nNot everything is here:\n${std.text.join(["  $c" for c in cut], "\n")}") }
     out
 }
@@ -79,6 +94,7 @@ priv fn issue_words(i: SeenIssue) -> str {
     if i.due_at is .Some(d) { out.push("\nDue: $d") }
     out.push("\n${i.url}")
     if i.body.trim() != "" { out.push("\n\n${i.body.trim_end()}") }
+    out.push(file_words(i.files))
     if !i.open.tasks.is_empty() { out.push("\n\nOpen tasks (${i.open.tasks_done} are done):\n${std.text.join(["  $t" for t in i.open.tasks], "\n")}") }
     if !i.open.merge_requests.is_empty() {
         out.push("\n\nIt closes when one of these is merged:\n${std.text.join(["  ${r.repository}#${r.number ?? 0} ${r.title ?? ""}" for r in i.open.merge_requests], "\n")}")
@@ -118,6 +134,7 @@ priv fn merge_request_words(m: SeenMergeRequest) -> str {
     out.push(listed("Review asked of", m.reviews_asked))
     out.push("\n${m.url}")
     if m.body.trim() != "" { out.push("\n\n${m.body.trim_end()}") }
+    out.push(file_words(m.files))
     out.push("\n\n${merge_words(m.merge, m.state)}\n\n${check_words(m.checks)}")
     if !m.reviews.is_empty() { out.push("\n\nReviews:") }
     for r in m.reviews {

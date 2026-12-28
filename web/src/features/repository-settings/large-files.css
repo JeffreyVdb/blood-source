@@ -1,0 +1,51 @@
+/* The section "Large files" of the settings, and the setup on the page that creates a repository. */
+/* A size has room beside a name, also on a phone. */
+.things > li:has(> .large-size) {
+  flex-wrap: nowrap;
+}
+.things > li > .thing:has(+ .large-size) {
+  flex-basis: 0;
+}
+.large-size {
+  flex: none;
+  font-weight: 600;
+}
+.large-kinds {
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.large-kinds > legend {
+  padding: 0;
+  font-weight: 600;
+}
+.set-up {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  font-weight: 600;
+}
+.command {
+  display: flex;
+  align-items: start;
+  gap: var(--s2);
+  border: 1px solid var(--line);
+  border-radius: var(--r-control);
+  background: var(--sheet);
+}
+.command > pre {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  padding: var(--s3) var(--s4);
+  overflow-x: auto;
+  font: 0.875rem/1.6 var(--mono);
+}
+.new-large {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--s3);
+}
+.new-large > .note:not(:has(p)) {
+  display: none;
+}

@@ -413,14 +413,19 @@ describe("a commit", { concurrency: 6 }, () => {
   );
 
   inPage(
-    "a file in Git LFS is said to be there, and its pointer is shown on request",
+    "an image that never came is said to be missing, and its pointer is shown on request",
     {},
     async (page) => {
       await visit(page, at("pictures", "Draw it again"));
       const stored = file(page, "stored.png");
       await stored.scrollIntoViewIfNeeded();
-      await stored.getByText("2.4 MB before, 3.1 MB after").waitFor();
+      // Before and after, each with the size that its pointer names.
+      const missing = stored.getByText("This server does not have the image.");
+      await missing.nth(1).waitFor();
+      for (const size of ["2.4 MB", "3.1 MB"])
+        await stored.locator("figcaption", { hasText: size }).waitFor();
       assert.equal(await stored.locator("img").count(), 0);
+      page.problems = page.problems.filter((it) => !/404/.test(it));
       await stored.getByRole("button", { name: "Show the pointer" }).click();
       await stored.locator("pre ins", { hasText: "size 3100000" }).waitFor();
     },

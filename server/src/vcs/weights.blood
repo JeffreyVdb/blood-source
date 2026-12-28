@@ -1,0 +1,109 @@
+/// Which files make a repository, or a push to it, large. For hints, for the limit of a repository, and for the list of
+/// the largest files in its history.
+namespace bs.vcs
+
+/// One version of a file.
+@derive(Copy, Eq, Show)
+pub struct Weighed { pub id: ObjectId, pub size: u64 }
+
+@derive(Eq, Show)
+pub struct Weights {
+    /// How many files there are in all versions, and their bytes, before anything makes them smaller. Each version counts once.
+    pub files: u64,
+    pub bytes: u64,
+    /// The largest ones first, at most as many as asked.
+    pub largest: Vec<Weighed>,
+}
+
+/// The files of at least `least` bytes, the largest `most` of them. If `repo` has [[Repository.incoming]], only what is new there: that is
+/// a pack of its own, so this takes no longer in a large repository.
+priv fn find_largest(repo: Repository, least: u64, most: u64, effort: Effort) -> Weights needs { Machine } fails { Error } {
+    let out = Weights { files: 0, bytes: 0, largest: [] }
+    each_file(repo, effort, { w =>
+        out.files += 1
+        out.bytes = std.u64.saturating_add(out.bytes, w.size)
+        if w.size >= least { out.largest.insert_top_k(w, most, { a, b => a.size > b.size }) }
+    })?
+    out
+}
+
+/// All files of at least `least` bytes, the largest first, for whoever may leave none out.
+priv fn find_all_from(repo: Repository, least: u64, effort: Effort) -> Vec<Weighed> needs { Machine } fails { Error } {
+    let out: Vec<Weighed> = []
+    each_file(repo, effort, { w => if w.size >= least { out.push(w) } })?
+    out.sort_by({ a, b => b.size.cmp(a.size) })
+    out
+}
+
+/// Gives `body` every version of every file. Fails if one of the objects cannot be read, because nobody knows how large that is.
+@inline
+priv fn each_file(repo: Repository, effort: Effort, body: |Weighed| -> ()) needs { Machine } fails { Error } {
+    let cmd = effort.command(["cat-file", "--batch-all-objects", "--unordered", "--buffer", "--batch-check=%(objecttype) %(objectsize) %(objectname)"])
+    cmd.only_new = repo.incoming is .Some(_)
+    each_line(repo, cmd, { line =>
+        if weighed_in(line)? is .Some(w) { body(w) }
+        true
+    })?
+}
+
+/// One path of each of these files, by the id in hexadecimal: where they are in the commits that `news` lead to and no ref does, or
+/// for no `news`, where they are in anything that a ref leads to. A file that is in none of these commits has none.
+priv fn find_paths(repo: Repository, files: [ObjectId], news: [ObjectId], effort: Effort) -> Map<str, Text> needs { Machine } fails { Error } {
+    let out: Map<str, Text> = Map.new()
+    if files.is_empty() { return out }
+    let wanted: Set<str> = Set.new()
+    for id in files { wanted.insert(id.hex()) }
+    let args: Vec<str> = ["rev-list", "--objects"]
+    if news.is_empty() { args.push("--all") } else {
+        for id in news { args.push(id.hex()) }
+        args.push("--not")
+        args.push("--all")
+    }
+    let digits = files[0].hex().len()
+    each_line(repo, effort.command(args), { line =>
+        // `<id> <path>`. Commits have no path, and the top directory has an empty one.
+        if line.len() > digits + 1 && line[digits] == ' ' {
+            // slice: the line is longer than that.
+            let id = std.text.from_utf8_lossy(line[0..digits])
+            // slice: as before.
+            if wanted.contains(id) && !out.contains(id) { out.insert(id, Text.of_bytes(line[digits + 1..line.len()])) }
+        }
+        out.len() < wanted.len()
+    })?
+    out
+}
+
+/// Gives `body` one line of the output after the other, without its end, until it answers `false`. Fails if the last one is cut short.
+@inline
+priv fn each_line(repo: Repository, cmd: Command, body: |[u8]| -> bool from { body } fails E) needs { Machine } fails { Error, E } {
+    let s = open_stream(repo, cmd.clone(), cmd.slot)?
+    defer close_stream(move s)
+    let held = std.bytes.Bytes.new()
+    let at: u64 = 0
+    loop {
+        let end = std.bytes.find_byte(held.view_of(), at, held.len(), '\n')
+        if end < held.len() {
+            if !body(held.view_range(at, end))? { return }
+            at = end + 1
+            continue
+        }
+        held.consume(at)
+        at = 0
+        if held.len() > LONGEST_LINE { fail Error.Damaged { detail: "a line of ${cmd.args[0]} is too long" } }
+        if read_stream(mut s, mut held, PIPE_BYTES)? == 0 {
+            if held.len() > 0 { fail Error.Damaged { detail: "the output of ${cmd.args[0]} is cut short" } }
+            return
+        }
+    }
+}
+
+/// How many bytes the new objects of a push take on the disk. 0 if that cannot be seen.
+priv fn size_of_incoming(repo: Repository) -> u64 needs { Machine } fails { Error } {
+    let .Some(given) = repo.incoming else { return 0 }
+    let dir = "${incoming_directory(repo, given)?}/pack"
+    let sum: u64 = 0
+    for e in std.sys.Fs.list(dir) ?? Vec<std.sys.DirEntry>.new() {
+        if e.name.ends_with(".pack") { sum = std.u64.saturating_add(sum, match try std.sys.Fs.stat("$dir/${e.name}") { .Ok(st) => st.len, .Err(_) => 0 }) }
+    }
+    sum
+}

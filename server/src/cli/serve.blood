@@ -133,8 +133,8 @@ priv fn run_server(config: bs.config.Config, starter: bs.worker.Starter) -> Exit
         bs.secrets.Secrets.Live, bs.oidc.Provider.Live(config.oidc),
         bs.vcs.Engine.Of(git), bs.vcs.Git, bs.repositories.Locks.Live, bs.pushes.Underway.Live, bs.maintenance.Orders.Live,
         bs.store.BellOf(store.handle()), bs.maintenance.Orders.Ringing, bs.browse.Cache.Live(config.cache.memory_mb * 1_048_576),
-        bs.browse.Answers.On(layout, bs.browse.AnswerLimits {}), bs.web.Large.Live, bs.setup.Door.Live, bs.runs.Waiting.Live(limits.waiting - limits.waiting / 4),
-        bs.logs.Memory.Live, bs.artifacts.Turns.Live, bs.web.Watching.Live(limits.waiting / 4),
+        bs.browse.Answers.On(layout, bs.browse.AnswerLimits {}), bs.previews.Previews.On(layout, PREVIEWS_ON_DISK), bs.web.Large.Live, bs.setup.Door.Live,
+        bs.runs.Waiting.Live(limits.waiting - limits.waiting / 4), bs.logs.Memory.Live, bs.artifacts.Turns.Live, bs.web.Watching.Live(limits.waiting / 4),
         bs.secrets.Vault.In(layout), bs.large.Traffic.Live(upload_limits(config)), bs.hooks.Wire.Real(config.allowed_hosts), bs.worker.Crew.Live,
     } {
         try serve_all(move listener, move doors, store.handle(), address, stopper, limits, config, starter)
@@ -147,6 +147,9 @@ priv fn run_server(config: bs.config.Config, starter: bs.worker.Starter) -> Exit
     std.Log.log(.Info, "serve", "stopped")
     .Fine
 }
+
+/// Small pictures that are kept.
+priv const PREVIEWS_ON_DISK: u64 = 268_435_456
 
 /// How this server starts a worker, which begins in another directory. The environment is the same, and what the
 /// command line said about the web server does not matter to one.
@@ -191,6 +194,10 @@ priv fn upload_limits(config: bs.config.Config) -> bs.large.Limits {
 priv fn lfs_limits(config: bs.config.Config) -> bs.lfs.Limits {
     let given = config.lfs
     bs.lfs.Limits { file: given.file_mb * 1_000_000, owner: given.owner_mb * 1_000_000, batch: given.batch, locks: given.locks }
+}
+
+priv fn attachment_limits(config: bs.config.Config) -> bs.attachments.Limits {
+    bs.attachments.Limits { file: config.attachments.file_mb * 1_000_000, person: config.attachments.person_mb * 1_000_000 }
 }
 
 /// How many clones, pushes and archives over SSH clients can have going at once.
@@ -329,7 +336,7 @@ priv fn serve_all(
         address: address.clone(), public_url: config.public_url.clone(), trusted_proxies: config.http.trusted_proxies.clone(),
         data: config.data.clone(), ssh: bs.web.SshAddress { user: config.ssh.user.clone(), host: config.ssh.host.clone(), port: config.ssh.port },
         rules: rules_of(config),
-        lfs: lfs_limits(config),
+        lfs: lfs_limits(config), attachments: attachment_limits(config),
     }
     let setup_ssh = bs.ssh.Setup { user: config.ssh.user.clone(), host: ssh_host(config), port: config.ssh.port, data: config.data.clone(), url: config.public_url.clone() }
     let stop = std.tasks.CancelSource.new()

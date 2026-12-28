@@ -73,9 +73,14 @@ Each lane has threads of its own, so that a slow one holds up nothing else:
 |---|---|
 | network, 6 threads | Requests to other servers: webhooks. The threads only wait. One host gets two of them at most, and one that did not answer gets one, with rests in between. One owner gets three. Hosts still proving themselves get five in all, the fifth for an owner without a turn. The sixth is for a host known to answer quickly. Three consecutive answers in under three seconds each qualify a host. One slow or missing answer starts the count over |
 | data, 2 threads | Short work with the database and small changes of refs: following branches, merging automatically, clean-up. SQLite lets one write at a time, so more would not be quicker, but nothing waits for a long clean-up |
-| heavy, 1 thread | Work that waits for [the worker](#the-worker), and long Git work of the server, one at a time: looking for [large files](LARGE-FILES.md#the-store) that nobody needs, and for those that commits of a merge request need if nobody could wait for that (`merge.files`). Git uses several cores by itself, and two at once would need the memory twice |
+| reading, 1 thread | The server reads whole repositories, for minutes or longer: for [large files](LARGE-FILES.md#the-store) that nobody needs (`large-files` every day, `unused-files` when somebody asks), for the largest files in history (`history-sizes`), and for large files that commits of a merge request need if nobody could wait for that (`merge.files`). One at a time, because two would need the memory of Git twice |
+| heavy, 1 thread | Work that waits for [the worker](#the-worker): `pack-all`, which has every repository packed and can take hours |
 
 A lane without kinds has no threads. One more thread looks after the schedules.
+
+**Reading and packing do not wait for each other.** Until somebody runs `pack-all`, nothing in the heavy lane waits at all: the packing that is due by itself has a thread of its own in the server. Reading a repository while it is packed is as safe as a clone meanwhile, so it does not hold the repository, and a look never keeps old packs from being deleted. If it cannot read something, it deletes nothing and says so or tries again.
+
+**What is in the reading lane does wait for the others there.** A look at the history ends after 30 minutes, but the daily look goes through all repositories with large files in which something changed, and that can take longer. Meanwhile the settings of a repository say that the search is not done yet, also after a restart, and the list of the administration shows the task as waiting. Nothing else depends on it: pushes, merges and pages go on, a merge request whose large files are still being looked for says that they are not complete, and unused files simply stay until then.
 
 ## The worker
 

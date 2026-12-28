@@ -47,6 +47,8 @@ priv const TRIES: u64 = 3
 /// something that exists names the version it means, and fails if that is no longer there.
 pub fn make(who: bs.access.Subject, id: i64, repo: bs.vcs.Repository, w: Wanted) -> Done needs { bs.vcs.VersionControl, bs.pushes.Pushes } fails { Problem } {
     let from = bs.vcs.RefName.branch(w.branch) ?? fail Problem.BadBranch
+    let limit = bs.pushes.Pushes.most_in_commit(id) catch { f => fail Problem.Push(f) }
+    if limit is .Some(most) { refuse_large(w.edits, most)? }
     let to = if w.new_branch is .Some(name) { bs.vcs.RefName.branch(name) ?? fail Problem.BadBranch } else { from.clone() }
     bs.vcs.VersionControl.hold(repo)
     defer bs.vcs.VersionControl.release(repo)
@@ -64,6 +66,19 @@ pub fn make(who: bs.access.Subject, id: i64, repo: bs.vcs.Repository, w: Wanted)
         }
     }
     fail Problem.Moved
+}
+
+/// The limit of a repository for files in ordinary commits counts here as it does for a push.
+priv fn refuse_large(edits: [bs.vcs.Edit], most: u64) fails { Problem } {
+    for e in edits {
+        let (path, size): (bs.vcs.TreePath, u64) = match e {
+            .Create { path, content, .. } => (path.clone(), content.len()),
+            .Update { path, content, .. } => (path.clone(), content.len()),
+            .Move { to, content, .. } => (to.clone(), if content is .Some(c) { c.len() } else { 0 }),
+            .Delete { path, .. } => (path.clone(), 0),
+        }
+        if size > most { fail Problem.Push(.FileTooLarge { most, files: [bs.pushes.Heavy { path: .Some(path.lossy()), size, is_binary: false }], has_lfs: true }) }
+    }
 }
 
 priv fn write(repo: bs.vcs.Repository, parent: Option<bs.vcs.ObjectId>, w: Wanted) -> bs.vcs.ObjectId needs { bs.vcs.VersionControl } fails { Problem } {

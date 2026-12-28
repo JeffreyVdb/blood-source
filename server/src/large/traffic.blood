@@ -11,8 +11,9 @@ pub shareable service Traffic {
     /// Takes a place for the upload of `want`, if there is one. It counts for the limit of `payer`, if there is one. Answers a
     /// number that no other upload of this process has.
     fn begin(person: i64, payer: Option<i64>, want: File) -> u64 fails { Failure };
-    /// The files of this person's uploads that are going on and count for `payer`, each once. Whoever has a limit for
-    /// somebody asks this after [[begin]] and then the database, so that no upload is missing from both.
+    /// The files of this person's uploads that are going on and count for `payer`, each once. Those
+    /// whose hash is not known yet have an empty one. Whoever has a limit for somebody asks this after [[begin]] and then the
+    /// database, so that no upload is missing from both.
     fn promised(person: i64, payer: i64) -> Vec<File>;
     /// What has still to come of the uploads of the person who has this one, in whole blocks of the disk, and what others are
     /// just writing.
@@ -118,7 +119,7 @@ priv fn promised_in(s: State, person: i64, payer: i64) -> Vec<File> {
         // Only one of the sizes can be right, and nobody knows which.
         let is_new = true
         for i in 0..out.len() {
-            if out[i].sha256 != u.want.sha256 { continue }
+            if u.want.sha256 == "" || out[i].sha256 != u.want.sha256 { continue }
             is_new = false
             if u.want.size > out[i].size { out[i] = u.want.clone() }
         }

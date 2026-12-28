@@ -144,7 +144,11 @@ priv fn is_this_machine(host: str) -> bool { host == "localhost" || host.starts_
 
 /// The same with a repository.
 pub fn reach_repository(a: Far) -> Desk needs { Machine } fails { Problem } {
-    let forge = reach(a)?
+    desk_at(reach(a)?, a)?
+}
+
+/// The same on a server that is reached already.
+priv fn desk_at(move forge: Forge, a: Far) -> Desk needs { Machine } fails { Problem } {
     let named = a.repo ?? given_variable(REPOSITORY_VARIABLE) ?? ""
     let (owner, name) = if named != "" {
         read_repository(named) ?? fail Problem { what: "${bs.system.quoted(named)} is not a repository.", next: "Write it as OWNER/NAME.", exit: .Misused }
@@ -235,15 +239,20 @@ pub fn Desk.path(d: Desk) -> str { "/repos/${d.owner}/${d.name}" }
 pub fn Forge.ask(f: Forge, method: copenssl.Method, target: str, body: str) -> Reply needs { Machine } fails { Problem } { send_to(f, method, target, body, MOST_ANSWER)? }
 
 priv fn send_to(f: Forge, method: copenssl.Method, target: str, body: str, most: u64) -> Reply needs { Machine } fails { Problem } {
+    let reply = exchange(f, method, target, body, [], most)?
+    Reply { body: std.text.from_utf8_lossy(reply.body), total: std.num.parse_i64(reply.header("x-total-count") ?? "") ?? 0, next: next_in(reply.header("link") ?? "") }
+}
+
+/// The answer as it came, if it is one of success. `file` is a body that is no text, instead of `body`.
+priv fn exchange(f: Forge, method: copenssl.Method, target: str, body: str, file: Vec<u8>, most: u64) -> copenssl.Reply needs { Machine } fails { Problem } {
     let headers: Vec<(str, str)> = [("Accept", "application/json"), ("User-Agent", "blood-source/${bs.build_info.VERSION}")]
     if body != "" { headers.push(("Content-Type", "application/json")) }
+    if !file.is_empty() { headers.push(("Content-Type", "application/octet-stream")) }
     if f.token is .Some(t) { headers.push(("Authorization", "token $t")) }
-    let request = copenssl.Request { method, secure: !f.site.is_plain, host: f.site.host.clone(), port: f.site.port, target: "${f.site.path}$target", headers, body: body.clone() }
+    let request = copenssl.Request { method, secure: !f.site.is_plain, host: f.site.host.clone(), port: f.site.port, target: "${f.site.path}$target", headers, body: body.clone(), bytes: file.clone() }
     let reply = copenssl.send(request, f.ca_file, copenssl.Limits { time_ms: PATIENCE_MS, max_body: most }) catch { e => fail not_reached(f.site, e, method != .Get) }
+    if reply.status >= 200 && reply.status < 300 { return reply }
     let text = std.text.from_utf8_lossy(reply.body)
-    if reply.status >= 200 && reply.status < 300 {
-        return Reply { body: text, total: std.num.parse_i64(reply.header("x-total-count") ?? "") ?? 0, next: next_in(reply.header("link") ?? "") }
-    }
     // A proxy in front of the server may answer in its own way.
     let said = (try std.json.decode<Refused>(text)).ok() ?? Refused { code: .None, message: .None }
     fail refusal(f, reply.status, said.code ?? "", said.message)
@@ -319,6 +328,17 @@ pub struct Words {
     pub body: Option<str>,
     @cli.Command(value_name: "FILE", help: "Read the text from FILE, or from standard input if it is \"-\"")
     pub body_file: Option<str>,
+    @cli.Command(value_name: "FILE", help: "Upload FILE and show it below the text. Can be there several times")
+    pub attach: Vec<str>,
+}
+
+/// The text, with the files that go below it. They are uploaded now.
+priv fn text_with_files(d: Desk, w: Words, takes_stdin: bool) -> Option<str> needs { Machine } fails { Problem } {
+    let text = read_words(w, takes_stdin)?
+    if w.attach.is_empty() { return text }
+    let lines = [upload_file(d, path, .None)?.markdown.clone() for path in w.attach]
+    let before = (text ?? "").trim_end().clone()
+    .Some("$before${if before == "" { "" } else { "\n\n" }}${std.text.join(lines, "\n")}")
 }
 
 priv fn read_words(w: Words, takes_stdin: bool) -> Option<str> needs { Machine } fails { Problem } {

@@ -506,7 +506,7 @@ priv fn everybody() -> Vec<bs.access.Subject> needs { sql.Db } fails { sql.Error
     }
     // Jobs of a few repositories, of which some are deleted.
     for id in 1i64..=6 {
-        for permissions in ["null", "{\"contents\":\"read\"}", "{\"issues\":\"write\"}", "{}"] {
+        for permissions in ["null", "{\"contents\":\"read\"}", "{\"issues\":\"write\"}", "{\"pull-requests\":\"read\"}", "{}"] {
             for job in [id, id + 6] { out.push(account(bs.access.ACTIONS, false, .None, .Job { id: job, repository: id, rights: bs.access.job_rights(id % 2 == 0, permissions) })) }
         }
     }
@@ -530,6 +530,15 @@ test "the filter for lists says the same as decide, for everybody and everything
                         let may = bs.access.decide(who, .ReadRepository, .Repository(k.facts)) == .Allow
                         assert (seed, who.clone(), id, ids.contains(id)) == (seed, who.clone(), id, may)
                         if may { shown += 1 } else { hidden += 1 }
+                        // The same for merge requests, and for what is said at one of the two.
+                        let one = sql"SELECT r.id FROM repositories r WHERE r.id = $id AND ${bs.access.repositories_with_visible_merges(who)}".query_as<Id>()?
+                        assert (seed, who.clone(), id, one.len() == 1) == (seed, who.clone(), id, bs.access.decide(who, .ReadMerges, .Repository(k.facts)) == .Allow)
+                        for about in [bs.access.About.Issue, .Merge] {
+                            let is_merge = if about == .Merge { 1i64 } else { 0i64 }
+                            let said = sql"SELECT r.id FROM repositories r, (SELECT $is_merge AS is_merge) i WHERE r.id = $id AND ${bs.access.visible_conversations(who)}".query_as<Id>()?
+                            let may_read = bs.access.decide(who, .ReadIssues, .Repository(bs.access.Repository { about, ..k.facts })) == .Allow
+                            assert (seed, who.clone(), id * 2 + is_merge, said.len() == 1) == (seed, who.clone(), id * 2 + is_merge, may_read)
+                        }
                     }
                 }
             }

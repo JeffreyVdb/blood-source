@@ -48,14 +48,18 @@ pub layer Keys.Real(db: bs.store.Handle): bs.link.Keys needs { csqlite.Sys, std.
 
 /// The hook of a push that this server runs.
 pub layer Hooks.Real(db: bs.store.Handle, data: str): bs.link.Hooks needs { csqlite.Sys, std.sys.Clock, bs.secrets.Secrets, std.Log, bs.web.Shared } {
-    fn pre_receive(hook: bs.link.Hook, changes: [bs.link.RefChange]) fails { bs.link.NotAllowed } {
+    fn pre_receive(hook: bs.link.Hook, changes: [bs.link.RefChange]) -> Option<str> fails { bs.link.NotAllowed } {
         let wanted = [bs.pushes.Change { name: c.name.clone(), old: c.old.clone(), new: c.new.clone() } for c in changes]
         let quarantine: Option<str> = if hook.quarantine == "" { .None } else { .Some(hook.quarantine.clone()) }
         provide {
             bs.store.Database(db), bs.repositories.Git.Real, bs.repositories.Storage.On(bs.store.Layout.new(data)), bs.repositories.Repositories.Live,
             bs.pushes.Git.Real, bs.pushes.Pushes.Live, bs.pushes.HookPlace.In(data),
         } {
-            bs.pushes.Pushes.propose(hook.push, hook.secret, quarantine, wanted) catch {
+            try {
+                let hint = bs.pushes.Pushes.weigh(hook.push, hook.secret, quarantine, wanted)?
+                bs.pushes.Pushes.propose(hook.push, hook.secret, quarantine, wanted)?
+                hint
+            } catch {
                 e => {
                     if e is .Git { .. } | .Database(_) { log_failure("a push could not be checked", "$e") }
                     fail bs.link.NotAllowed { message: e.message() }

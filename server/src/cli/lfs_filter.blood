@@ -1,0 +1,12 @@
+/// `blood-source lfs-filter`, which Git runs while it writes an archive. `bs.files.filter` says how they talk.
+namespace bs.cli
+
+@derive(cli.Command)
+pub struct LfsFilterArguments {}
+
+priv fn lfs_filter(_a: LfsFilterArguments) -> Exit needs { Machine } fails { Problem } {
+    let root = std.sys.Env.var(bs.vcs.LARGE_ROOT) ?? fail Problem { what: "This command is for Git.", next: "The server starts it when somebody downloads an archive." }
+    let allowed = bs.vcs.LargeFiles.of_environment({ name => std.sys.Env.var(name) })
+    let most = std.num.parse_u64(std.sys.Env.var("${bs.vcs.LARGE_ROOT}_BYTES") ?? "") ?? 0
+    if bs.files.filter(bs.store.Layout.new(root), allowed, most) { .Fine } else { .Failed }
+}

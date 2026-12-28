@@ -1,0 +1,209 @@
+/// Small copies of pictures, for lists of many and for agents that only want to look.
+///
+/// Whoever asks has decided that somebody may see the picture. [[Previews]] keeps what was made in
+/// `<data>/cache/previews`, apart for each repository: a preview that is there already comes sooner, and that must not tell
+/// that somebody else has the same picture. Everything in there can be made again, so nothing is synced, nothing is backed
+/// up, and it can go at any time.
+///
+/// Reading a picture is the work of a process of its own, `blood-source preview`, with little memory and time. A picture
+/// that ends it has no preview, and that is remembered too, so that nobody can have it tried again and again.
+namespace bs.previews
+
+/// A larger file is not read for a preview.
+pub const MOST_SOURCE: u64 = 40_000_000
+
+/// What somebody has for whoever wants a preview.
+@derive(Eq, Show)
+pub enum Found {
+    Picture { bytes: Vec<u8> },
+    /// There can be none.
+    None,
+    /// Nobody has tried yet.
+    Unknown,
+}
+
+pub shareable service Previews {
+    /// `key` is the storage key of the repository, and `name` comes from [[name_of]].
+    fn find(key: str, name: str) -> Found;
+    /// Waits for a place to make one, and answers whether there was one. Then it has to be given back, or used with `make`.
+    fn enter() -> bool;
+    fn leave();
+    /// Makes the preview, keeps it, and gives the place back. `None` if there can be none.
+    fn make(key: str, name: str, edge: u32, picture: Vec<u8>) -> Option<Vec<u8>> fails { Broken };
+    /// Removes those of repositories that are gone.
+    fn tidy();
+}
+
+/// The machine could not make one, which says nothing about the picture.
+@derive(Eq, Show)
+pub struct Broken { pub reason: str }
+
+/// The name of the preview of a picture whose content is named `id`, with this edge. The version is in it, so that what an
+/// older program made is not shown for ever.
+pub fn name_of(id: str, edge: u32) -> str {
+    let hash = std.enc.hex_str(std.crypto.sha256(std.bytes.of_str("$VERSION $edge $id")))
+    // slice: a hash has 64 digits, one byte each.
+    hash[0..32].clone()
+}
+priv const VERSION: u64 = 1
+
+/// `most` is how much all of them may take on the disk.
+pub layer Previews.On(l: bs.store.Layout, most: u64): Previews needs { bs.vcs.Machine } {
+    // One writer at a time, who knows how much there is. Readers see the old file, the new one, or none.
+    let writing: std.sync.Shared<std.sync.Mutex<Total>> = new_total()
+    defer drop_total(move writing)
+
+    fn find(key: str, name: str) -> Found { read_kept(l, key, name) }
+    fn enter() -> bool { bs.vcs.Engine.take(.Picture, WAIT_MS) }
+    fn leave() { bs.vcs.Engine.give_back(.Picture) }
+    fn make(key: str, name: str, edge: u32, picture: Vec<u8>) -> Option<Vec<u8>> fails { Broken } {
+        let made = shrink_apart(edge, picture)?
+        let bytes: Vec<u8> = if made is .Some(b) { b.clone() } else { [] }
+        writing.with_mutex({ mut total => if (try keep(l, most, key, name, bytes, mut total)) is .Err(_) { total.bytes = .None } })
+        made
+    }
+    fn tidy() { writing.with_mutex({ mut total => total.bytes = .None; let _ = (try tidy_kept(l)).is_ok() }) }
+}
+
+/// Has none and makes none.
+pub layer Previews.Nowhere: Previews {
+    fn find(_key: str, _name: str) -> Found { .None }
+    fn enter() -> bool { true }
+    fn leave() {}
+    fn make(_key: str, _name: str, _edge: u32, _picture: Vec<u8>) -> Option<Vec<u8>> fails { Broken } { .None }
+    fn tidy() {}
+}
+
+priv const WAIT_MS: u64 = 15_000
+/// How long one may take. A picture of the largest size takes about a second.
+priv const LIMIT_MS: u64 = 15_000
+priv const LIMIT_CPU_S: u64 = 10
+/// More than any preview has.
+priv const MOST_MADE: u64 = 16_777_216
+
+/// Runs `blood-source preview` for one picture. The place for it is given back.
+priv fn shrink_apart(edge: u32, picture: Vec<u8>) -> Option<Vec<u8>> needs { bs.vcs.Machine } fails { Broken } {
+    let done = bs.vcs.run_own(["preview", "--edge", "$edge"], picture, bs.vcs.OwnLimits { slot: .Picture, ms: LIMIT_MS, cpu_s: LIMIT_CPU_S, output: MOST_MADE }) catch {
+        bs.vcs.Error.TooSlow => return .None,
+        e => fail Broken { reason: "$e" },
+    }
+    // Whatever else ended it, a signal or a lack of memory, the picture did.
+    if done.code != 0 || done.output.is_empty() { .None } else { .Some(done.output.clone()) }
+}
+
+/// What all of them take, or `None` if they have to be counted again.
+@derive(Copy)
+priv struct Total { bytes: Option<u64> }
+
+// A layer can only call plain functions for its own state, not generic ones.
+priv fn new_total() -> std.sync.Shared<std.sync.Mutex<Total>> { std.sync.Shared.new_mutex<Total>(Total { bytes: .None }) }
+priv fn drop_total(move t: std.sync.Shared<std.sync.Mutex<Total>>) { std.sync.Shared.release_mutex(move t) }
+
+priv const PRIVATE: u32 = 448 // 0700
+priv const PRIVATE_FILE: u32 = 384 // 0600
+priv const UNFINISHED: str = "unfinished"
+
+priv fn root(l: bs.store.Layout) -> str { std.path.join(l.cache, "previews") }
+priv fn blocks(bytes: u64) -> u64 { (bytes + 4095) / 4096 * 4096 }
+
+/// Whether `path` is a directory, and no link to one.
+priv fn is_directory(path: str) -> bool needs { std.sys.Fs } { (try std.sys.Fs.stat(path)) is .Ok(s) && s.kind is .Dir }
+
+priv fn read_kept(l: bs.store.Layout, key: str, name: str) -> Found needs { std.sys.Fs } {
+    if !bs.store.is_storage_key(key) || !bs.store.is_storage_key(name) || !is_directory(l.cache) || !is_directory(root(l)) { return .Unknown }
+    let out = std.bytes.Bytes.new()
+    try {
+        let fd = std.sys.Fs.open("${root(l)}/$key/$name", .ReadNonBlockNoFollow)?
+        defer std.sys.Fs.close_quiet(move fd)
+        let st = std.sys.Fs.stat_fd(fd)?
+        if !(st.kind is .File) || st.len > MOST_MADE { return .Unknown }
+        while out.len() < st.len { if std.sys.Fs.read_at(fd, out.len(), st.len - out.len(), mut out)? == 0 { return .Unknown } }
+    } catch { std.sys.IoError { .. } => return .Unknown }
+    if out.is_empty() { return .None }
+    // After a power cut a file can have its size and not its bytes. The hash at its end tells.
+    let whole = out.into_vec()
+    if whole.len() <= HASH { return .Unknown }
+    let end = whole.len() - HASH
+    let bytes = whole[0..end].to_vec()
+    let hash = std.crypto.sha256(bytes)
+    if hash[0..HASH] == whole[end..whole.len()] { .Picture { bytes } } else { .Unknown } // slice: a SHA-256 has as many bytes.
+}
+priv const HASH: u64 = 32
+
+priv fn need_directory(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    match try std.sys.Fs.create_dir_mode(path, PRIVATE) { .Ok(_) => (), .Err(e) => if !(e.kind is .Exists) { fail e } }
+    if !is_directory(path) { fail std.sys.io(.NotDir, path) }
+}
+
+/// Keeps a preview, or nothing at all as the sign that there can be none.
+priv fn keep(l: bs.store.Layout, most: u64, key: str, name: str, move bytes: Vec<u8>, mut total: Total) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !bs.store.is_storage_key(key) || !bs.store.is_storage_key(name) { return }
+    // Not for a repository that was removed a moment ago.
+    if !std.sys.Fs.exists(l.repository(key))? { return }
+    if !bytes.is_empty() { bytes.push_bytes(std.crypto.sha256(bytes)) }
+    // An empty file takes a place in the directory all the same.
+    let size = std.num.max<u64>(blocks(bytes.len()), 512)
+    if size > most { return }
+    need_directory(l.cache)?
+    need_directory(root(l))?
+    let used = total.bytes ?? sum_of(all_kept(l)?)
+    if used + size > most {
+        let all = all_kept(l)?
+        // More than needed, so that not each writer has to look at all files.
+        used = sum_of(all)
+        used -= remove_oldest(mut all, std.num.min(most - size, most / 8 * 7))?
+    }
+    let fresh = "${root(l)}/$UNFINISHED"
+    // Not into what an earlier process left: that could be a link.
+    match try std.sys.Fs.remove(fresh) { .Ok(_) => (), .Err(e) => if !(e.kind is .NotFound) { fail e } }
+    errdefer { let _ = (try std.sys.Fs.remove(fresh)).is_ok() }
+    {
+        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(fresh), .CreateNew, PRIVATE_FILE)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.write_all(fd, bytes)?
+    }
+    need_directory("${root(l)}/$key")?
+    std.sys.Fs.rename(fresh, "${root(l)}/$key/$name")?
+    total.bytes = .Some(used + size)
+}
+
+priv struct Kept { path: str, bytes: u64, written: i64 }
+
+priv fn all_kept(l: bs.store.Layout) -> Vec<Kept> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Vec<Kept> = []
+    for d in std.sys.Fs.list(root(l))? {
+        if !(d.kind is .Dir) || !bs.store.is_storage_key(d.name) { continue }
+        for f in std.sys.Fs.list("${root(l)}/${d.name}")? {
+            if !(f.kind is .File) || !bs.store.is_storage_key(f.name) { continue }
+            let path = "${root(l)}/${d.name}/${f.name}"
+            let st = std.sys.Fs.stat(path) catch { e => if e.kind is .NotFound { continue } else { fail e } }
+            out.push(Kept { path, bytes: std.num.max<u64>(blocks(st.len), 512), written: st.modified.ns })
+        }
+    }
+    out
+}
+
+priv fn sum_of(files: [Kept]) -> u64 {
+    let sum: u64 = 0
+    for f in files { sum += f.bytes }
+    sum
+}
+
+/// Removes the oldest until the rest takes at most `most`, and answers how much went.
+priv fn remove_oldest(mut files: Vec<Kept>, most: u64) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    let (sum, gone): (u64, u64) = (sum_of(files), 0)
+    files.sort_by({ (a: Kept, b: Kept) -> Ordering => a.written.cmp(b.written) })
+    for f in files {
+        if sum - gone <= most { break }
+        match try std.sys.Fs.remove(f.path) { .Ok(_) => (), .Err(e) => if !(e.kind is .NotFound) { fail e } }
+        gone += f.bytes
+    }
+    gone
+}
+
+priv fn tidy_kept(l: bs.store.Layout) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !is_directory(l.cache) || !is_directory(root(l)) { return }
+    for d in std.sys.Fs.list(root(l))? {
+        if d.kind is .Dir && bs.store.is_storage_key(d.name) && (try std.sys.Fs.exists(l.repository(d.name))) is .Ok(false) { std.sys.Fs.remove_tree("${root(l)}/${d.name}")? }
+    }
+}

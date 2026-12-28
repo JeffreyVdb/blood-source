@@ -69,10 +69,10 @@ test "commits bring the files that the other repository has, and no others" {
     }
 }
 
-priv fn end_with(refs: [(str, str)], lost: str = "a") -> i64 needs { sql.Db, std.sys.Clock } fails { bs.accounts.Problem } {
+priv fn end_with(refs: [(str, str)], lost: str = "a", how: Ending = Ending { before: 10, is_asked: false }) -> Option<i64> needs { sql.Db, std.sys.Clock } fails { bs.accounts.Problem } {
     let all: Map<str, str> = Map.new()
     for (name, target) in refs { all.insert(name.clone(), target.clone()) }
-    conclude(1, Look { number: 2, begun_at: bs.large.GRACE + 10, event_id: 0 }, all, [lost.repeat(64)])?
+    conclude(1, Look { number: 2, begun_at: bs.large.GRACE + 10, event_id: 0 }, how, all, [lost.repeat(64)])?
 }
 
 test "a look that may have missed something changes nothing" {
@@ -90,20 +90,27 @@ test "a look that may have missed something changes nothing" {
         let good = [("refs/heads/main", "c1")]
         let before = ["a upload unused", "b upload"]
         // Git has lost a ref, has one more, or has another commit there.
-        assert end_with([])? == 0 && end_with([("refs/heads/main", "c1"), ("refs/heads/x", "c1")])? == 0 && end_with([("refs/heads/main", "c2")])? == 0
+        assert end_with([])? is .None && end_with([("refs/heads/main", "c1"), ("refs/heads/x", "c1")])? is .None && end_with([("refs/heads/main", "c2")])? is .None
         assert files_in(1)? == before
         // A push that goes on, or that the repair has not looked at.
         let _ = bs.db.run(sql"INSERT INTO pushes (id, repository_id, via, started_at, state) VALUES (7, 1, 'http', 5, 'open')")?
-        assert end_with(good)? == 0 && files_in(1)? == before
+        assert end_with(good)? is .None && files_in(1)? == before
         let _ = bs.db.run(sql"UPDATE pushes SET state = 'failed', finished_at = 6")?
         // Deleted since the look began.
         let _ = bs.db.run(sql"UPDATE repositories SET deleted_at = 11, purge_after = 12")?
-        assert end_with(good)? == 0 && files_in(1)? == before
+        assert end_with(good)? is .None && files_in(1)? == before
         assert bs.db.number(sql"SELECT count(*) FROM lfs_looks WHERE ended_at IS NULL")? == 1
         let _ = bs.db.run(sql"UPDATE repositories SET deleted_at = NULL, purge_after = NULL")?
         // Everything is as it should be. Only what the thorough look did not find either goes, and only if it was unused for long.
-        assert end_with(good, "")? == 0 && files_in(1)? == ["a upload unused", "b upload unused"]
-        assert end_with(good, "b")? == 0 && files_in(1)? == ["a upload unused", "b upload unused"]
-        assert end_with(good)? == 1 && files_in(1)? == ["b upload unused"]
+        assert end_with(good, "")? == .Some(0) && files_in(1)? == ["a upload unused", "b upload unused"]
+        assert end_with(good, "b")? == .Some(0) && files_in(1)? == ["a upload unused", "b upload unused"]
+        assert end_with(good)? == .Some(1) && files_in(1)? == ["b upload unused"]
+        // Somebody asked for it: what was marked after that stays, and what went is written down.
+        let _ = bs.db.run(sql"INSERT INTO lfs_removals (repository_id, asked_at, problem) VALUES (1, 20, 'x')")?
+        let marked = bs.db.number(sql"SELECT unused_since FROM lfs_files")?
+        assert end_with([], "b", Ending { before: marked, is_asked: true })? is .None && end_with(good, "b", Ending { before: marked - 1, is_asked: true })? == .Some(0)
+        assert files_in(1)? == ["b upload unused"] && bs.db.number(sql"SELECT files + bytes FROM lfs_removals WHERE problem IS NULL")? == 0
+        assert end_with(good, "b", Ending { before: marked, is_asked: true })? == .Some(1) && files_in(1)?.is_empty()
+        assert bs.db.number(sql"SELECT files * 1000 + bytes FROM lfs_removals WHERE ended_at > 0")? == 1100
     }
 }

@@ -284,7 +284,7 @@ jobs:
     timeout-minutes: 20
     env:
       BLOOD_SOURCE_TEST_PROGRAMS: ${{ github.workspace }}/build/helpers/test_programs
-      EXTERNAL_SUITES: board activity issues references clients signin forks accounts server protection repos scripts reviews agents actions templates cli answers setup install lfs actions_whole
+      EXTERNAL_SUITES: board activity issues references clients signin forks accounts server protection repos scripts reviews agents actions templates cli answers setup install lfs attachments actions_whole
       PODMAN: required
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -319,7 +319,7 @@ jobs:
         # Halves of about the same length. speed.mjs measures, and tests/web/run.py runs it alone at the end.
         include:
           - half: 1
-            files: board.mjs history.mjs hooks.mjs merges.mjs patience.mjs tasks.mjs people.mjs pages.mjs speed.mjs
+            files: board.mjs history.mjs hooks.mjs large.mjs merges.mjs patience.mjs tasks.mjs people.mjs pages.mjs speed.mjs
           - half: 2
             files: actions.mjs issues.mjs languages.mjs lasting.mjs settings.mjs setup.mjs source.mjs
     env:

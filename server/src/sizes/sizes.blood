@@ -1,0 +1,139 @@
+/// What makes a repository large apart from Git LFS: the limit for files in ordinary commits, which `bs.pushes` keeps, and the
+/// largest files in its history. docs/LARGE-FILES.md explains both.
+///
+/// Every operation takes the [[bs.access.Subject]] and asks [[bs.work.allowed]] itself.
+namespace bs.sizes
+
+/// One version of a file.
+@derive(Eq, Show, sql.Row)
+pub struct Large {
+    /// The id of the file in Git.
+    pub object_id: str,
+    pub size: i64,
+    /// One path that it had. `None` if no branch, tag or merge request leads to it any more.
+    pub path: Option<str>,
+}
+
+/// What a look at the history found.
+@derive(Eq, Show)
+pub struct History {
+    pub asked_at: i64,
+    /// `None` until the first look is done.
+    pub ended_at: Option<i64>,
+    /// Whether one is waiting or going on.
+    pub is_looking: bool,
+    /// Why the last one did not work, for the log and administrators.
+    pub has_failed: bool,
+    /// All versions of all files, and their bytes.
+    pub files: i64,
+    pub bytes: i64,
+    pub largest: Vec<Large>,
+}
+
+pub service Sizes {
+    /// The most bytes that a file in an ordinary commit may have. `None` is no limit.
+    fn limit(who: bs.access.Subject, repository: i64) -> Option<i64> fails { bs.work.Failure };
+    fn set_limit(who: bs.access.Subject, repository: i64, most: Option<i64>) fails { bs.work.Failure };
+    /// The largest files in the history, as they were at the last look. `None` if nobody asked for one yet.
+    fn history(who: bs.access.Subject, repository: i64) -> Option<History> fails { bs.work.Failure };
+    /// Asks for a look. It goes on in the background, and `history` has what it found.
+    fn look(who: bs.access.Subject, repository: i64) fails { bs.work.Failure };
+}
+
+pub layer Sizes.Live: Sizes needs { sql.Db, std.sys.Clock } {
+    fn limit(who: bs.access.Subject, repository: i64) -> Option<i64> fails { bs.work.Failure } {
+        let _ = bs.work.allowed(who, repository, .ReadRepository)?
+        let row = bs.work.first<Limit>(sql"SELECT most_in_commit FROM repositories WHERE id = $repository")? ?? fail bs.work.Failure.NotFound
+        row.most_in_commit
+    }
+    fn set_limit(who: bs.access.Subject, repository: i64, most: Option<i64>) fails { bs.work.Failure } {
+        if most is .Some(n) && n < LEAST_LIMIT { fail bs.work.Failure.Bad(.LimitTooSmall { least: LEAST_LIMIT.to_u64() }) }
+        bs.work.write({ tx => provide { sql.InTx(tx) } {
+            let _ = bs.work.allowed(who, repository, .AdminRepository)?
+            let _ = bs.work.run(sql"UPDATE repositories SET most_in_commit = $most WHERE id = $repository")?
+        } })?
+    }
+    fn history(who: bs.access.Subject, repository: i64) -> Option<History> fails { bs.work.Failure } {
+        let _ = bs.work.allowed(who, repository, .ReadRepository)?
+        history_of(repository)?
+    }
+    fn look(who: bs.access.Subject, repository: i64) fails { bs.work.Failure } {
+        let now = bs.db.now()
+        bs.work.write({ tx => provide { sql.InTx(tx) } {
+            let _ = bs.work.allowed(who, repository, .AdminRepository)?
+            let _ = bs.work.run(sql"INSERT INTO history_looks (repository_id, asked_at) VALUES ($repository, $now) ON CONFLICT (repository_id) DO UPDATE SET asked_at = excluded.asked_at")?
+            bs.tasks.add(LOOK, "$repository", now) catch { e => fail bs.work.Failure.Database(e) }
+        } })?
+    }
+}
+
+/// Below this, texts and code would be refused too.
+pub const LEAST_LIMIT: i64 = 100_000
+
+@derive(Copy, sql.Row)
+priv struct Limit { most_in_commit: Option<i64> }
+
+@derive(sql.Row)
+priv struct LookRow { asked_at: i64, ended_at: Option<i64>, files: i64, bytes: i64, problem: Option<str>, is_looking: bool }
+
+priv fn history_of(id: i64) -> Option<History> needs { sql.Db } fails { bs.work.Failure } {
+    let row = bs.work.first<LookRow>(sql"SELECT asked_at, ended_at, files, bytes, problem,
+        EXISTS (SELECT 1 FROM tasks WHERE kind = $LOOK AND subject = CAST(repository_id AS TEXT) AND state IN ('waiting', 'running')) AS is_looking
+        FROM history_looks WHERE repository_id = $id")?
+    let .Some(k) = row else { return .None }
+    let largest = bs.work.all<Large>(sql"SELECT object_id, size, path FROM history_files WHERE repository_id = $id ORDER BY place")?
+    .Some(History { asked_at: k.asked_at, ended_at: k.ended_at, is_looking: k.is_looking, has_failed: k.problem is .Some(_), files: k.files, bytes: k.bytes, largest })
+}
+
+/// The task of a look. Its subject is the number of a repository.
+pub const LOOK: str = "history-sizes"
+
+/// How many files a look keeps, and how long it may take.
+pub const MOST_KEPT: u64 = 50
+priv const LOOK_MS: u64 = 1_800_000
+
+@derive(sql.Row)
+priv struct Place { storage_key: str }
+
+/// Finds the largest files in all versions that Git keeps. It reads the list of objects and then the directories of all commits, so
+/// nobody waits for it.
+pub fn look_at(l: bs.store.Layout, w: bs.tasks.Work) -> bs.tasks.Outcome needs { sql.Db, std.sys.Clock, bs.vcs.VersionControl } {
+    let id = std.num.parse_i64(w.subject) ?? return .Failed { reason: "\"${w.subject}\" is not the number of a repository." }
+    let done = try {
+        let r = from_database(try bs.work.first<Place>(sql"SELECT storage_key FROM repositories WHERE id = $id AND deleted_at IS NULL"))? ?? return .Done
+        let repo = bs.vcs.Repository.at(l.repository(r.storage_key))
+        let effort = bs.vcs.Effort.long(LOOK_MS)
+        let all = bs.vcs.VersionControl.largest(repo, 1, MOST_KEPT, effort) catch { e => fail Trouble.Git(e) }
+        let paths = bs.vcs.VersionControl.paths_of(repo, [f.id for f in all.largest], [], effort) catch { e => fail Trouble.Git(e) }
+        from_database(try keep(id, all, paths))?
+    }
+    match done {
+        .Ok(_) => .Done,
+        .Err(.Git(.Halted)) => .Later { at: bs.db.now() },
+        .Err(e) => {
+            let reason = match e { .Git(g) => "$g", .Database(d) => "$d" }
+            let _ = (try bs.work.run(sql"UPDATE history_looks SET problem = $reason WHERE repository_id = $id")).ok()
+            .Failed { reason }
+        },
+    }
+}
+
+priv enum Trouble { Git(bs.vcs.Error), Database(bs.work.Failure) }
+
+priv fn from_database<T>(move r: Result<T, bs.work.Failure>) -> T fails { Trouble } { match move r { .Ok(value) => value, .Err(e) => fail Trouble.Database(e) } }
+
+priv fn keep(id: i64, all: bs.vcs.Weights, paths: Map<str, bs.vcs.Text>) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let now = bs.db.now()
+    bs.work.write({ tx => provide { sql.InTx(tx) } {
+        // It can have been purged meanwhile, and then nothing is written.
+        let n = bs.work.run(sql"UPDATE history_looks SET ended_at = $now, files = ${all.files.to_i64()}, bytes = ${std.num.min(all.bytes, std.i64.MAX.to_u64()).to_i64()}, problem = NULL WHERE repository_id = $id")?
+        if n > 0 {
+            let _ = bs.work.run(sql"DELETE FROM history_files WHERE repository_id = $id")?
+            for i in 0..all.largest.len() {
+                let f = all.largest[i]
+                let path: Option<str> = if paths.lookup(f.id.hex()) is .Some(p) { .Some(p.lossy()) } else { .None }
+                let _ = bs.work.run(sql"INSERT INTO history_files (repository_id, place, object_id, size, path) VALUES ($id, ${i.to_i64() + 1}, ${f.id.hex()}, ${f.size.to_i64()}, $path)")?
+            }
+        }
+    } })?
+}

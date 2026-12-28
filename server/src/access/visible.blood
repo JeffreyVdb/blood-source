@@ -23,6 +23,23 @@ pub fn repositories_with_visible_issues(who: Subject) -> sql.Query {
     readable(who)
 }
 
+/// The condition that `who` may read merge requests of the repository `r`, with their reviews: [[Action.ReadMerges]] as SQL.
+pub fn repositories_with_visible_merges(who: Subject) -> sql.Query {
+    if decide(who, .ReadMerges, .Repository(Repository { is_private: false })) != .Allow { return sql"(0 = 1)" }
+    if who is .Known { credential: .Job { id, repository, rights }, .. } { return of_job(id, repository, rights.pulls.includes(.Read)) }
+    readable(who)
+}
+
+/// The condition that `who` may read the issue or merge request `i` of the repository `r`, and what is said there: [[Action.ReadIssues]]
+/// as SQL, once it is known which of the two it is.
+pub fn visible_conversations(who: Subject) -> sql.Query {
+    if may_list_issues(who) != .Allow { return sql"(0 = 1)" }
+    if who is .Known { credential: .Job { id, repository, rights }, .. } {
+        return sql"(CASE i.is_merge WHEN 1 THEN ${of_job(id, repository, rights.pulls.includes(.Read))} ELSE ${of_job(id, repository, rights.issues.includes(.Read))} END)"
+    }
+    readable(who)
+}
+
 /// What is public, and the repository of a job if it `may` read there and nobody has cancelled it since it asked.
 priv fn of_job(job: i64, repository: i64, may: bool) -> sql.Query {
     sql"(r.deleted_at IS NULL AND (r.is_private = 0 OR ($may AND r.id = $repository

@@ -55,6 +55,8 @@ Blood Source takes each setting from the first place that has it:
 | `large_files.keep_free_mb` | `BLOOD_SOURCE_LARGE_FILES_KEEP_FREE_MB` | none | `1000` | Minimum free disk space in MB. An upload of a [large file](LARGE-FILES.md) that would leave less is refused |
 | `large_files.uploads` | `BLOOD_SOURCE_LARGE_FILES_UPLOADS` | none | `24` | How many large files arrive at the same time, 1 to 1024. Others wait, as for `http.exchanges`. Each needs a thread |
 | `large_files.uploads_per_person` | `BLOOD_SOURCE_LARGE_FILES_UPLOADS_PER_PERSON` | none | `8` | How many of those one person may send, with all their agents, 1 to 1024. git-lfs sends 8 at once and gives up when it is refused too often, so fewer can make pushes fail |
+| `attachments.file_mb` | `BLOOD_SOURCE_ATTACHMENTS_FILE_MB` | none | `100` | How many MB one file at an issue, merge request or comment may have |
+| `attachments.person_mb` | `BLOOD_SOURCE_ATTACHMENTS_PERSON_MB` | none | `5000` | How many MB of those one person may have uploaded, with all their agents. `0` sets no limit |
 | `lfs.file_mb` | `BLOOD_SOURCE_LFS_FILE_MB` | none | `5000` | How many MB one file of Git LFS may have |
 | `lfs.owner_mb` | `BLOOD_SOURCE_LFS_OWNER_MB` | none | `50000` | How many MB of files all repositories of one owner may have together. `0` sets no limit |
 | `lfs.batch` | `BLOOD_SOURCE_LFS_BATCH` | none | `1000` | How many files git-lfs may ask about at once |
@@ -140,7 +142,7 @@ format = "json"
 
 The name of a variable is `BLOOD_SOURCE_` and the name of the setting in capitals, with `_` for the dot. An empty variable is ignored. A variable that starts with `BLOOD_SOURCE_` but is not a setting triggers a warning and is ignored. It is not a mistake, because Kubernetes adds variables such as `BLOOD_SOURCE_SERVICE_HOST` by itself.
 
-The commands `issue`, `mr` and `waiting` talk to a server, perhaps on another machine, and have variables of their own. They are not settings and do not go into the file:
+The commands `issue`, `mr`, `file` and `waiting` talk to a server, perhaps on another machine, and have variables of their own. They are not settings and do not go into the file:
 
 | Variable | Option | What it is |
 |---|---|---|
@@ -189,6 +191,6 @@ Ordinary log lines (`trace`, `debug`, `info` and HTTP access logs) are buffered 
 | 7 | The server did not answer, or is too busy. If something may have happened all the same, the message says so |
 | 8 | Something has to happen first: a check is still running or missing, or a merge waits for one |
 
-Only the commands that talk to a server (`issue`, `mr`, `waiting`) end with 4 to 8.
+Only the commands that talk to a server (`issue`, `mr`, `file`, `waiting`) end with 4 to 8.
 
-Answers go to standard output, everything else to standard error. `version`, `migrate`, `doctor`, `backup`, `backup verify`, `restore`, `serve --check` and the commands of `admin`, `issue`, `mr` and `waiting` take `--json` and then answer with one JSON object on one line. When a command ends with 1 or 2, standard output stays empty.
+Answers go to standard output, everything else to standard error. `version`, `migrate`, `doctor`, `backup`, `backup verify`, `restore`, `serve --check` and the commands of `admin`, `issue`, `mr`, `file` and `waiting` take `--json` and then answer with one JSON object on one line. When a command ends with 1 or 2, standard output stays empty.

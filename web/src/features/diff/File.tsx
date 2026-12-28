@@ -60,7 +60,8 @@ export function File(props: Props) {
     const { hunks, state, additions, deletions, binary } = file();
     if (!isOpen()) return 52;
     if (state === 'large') return 130;
-    if (binary && isImage(file().new ?? file().old)) return 400;
+    const shown = file().new ?? file().old;
+    if ((binary || shown?.lfs) && isImage(shown)) return 400;
     const lines = hunks.reduce((sum, hunk) => sum + hunk.lines.length + 2, 0);
     return 52 + LINE * Math.max(2, lines || Math.min(additions + deletions, 1000));
   };
@@ -197,7 +198,7 @@ function Body(props: Props) {
   const file = createMemo(() => props.state.file());
   const [showsPointer, setPointer] = createSignal(false);
   const isLfs = () => Boolean(file().old?.lfs || file().new?.lfs);
-  const hasImage = () => file().binary && (isImage(file().old) || isImage(file().new));
+  const hasImage = () => (file().binary || isLfs()) && (isImage(file().old) || isImage(file().new));
   const hasLines = () => file().hunks.length > 0;
   const lines = () => (
     <Lines
@@ -208,6 +209,19 @@ function Body(props: Props) {
       onPick={(lines) => props.onPick({ path: props.state.path, ...lines })}
       notes={props.notes}
     />
+  );
+  /** The lines of a large file are those of its pointer, which hardly anybody wants to see. */
+  const pointerButton = () => (
+    <Show when={hasLines()}>
+      <button
+        class="button quiet"
+        type="button"
+        aria-expanded={showsPointer() ? 'true' : 'false'}
+        onClick={() => setPointer(!showsPointer())}
+      >
+        {showsPointer() ? t.hidePointer : t.showPointer}
+      </button>
+    </Show>
   );
   /** A file without lines on the screen can still have been spoken about. */
   const away = () => {
@@ -242,21 +256,16 @@ function Body(props: Props) {
             <p>
               <strong>{t.lfs}</strong> {lfsInWords(file())}
             </p>
-            <Show when={hasLines()}>
-              <button
-                class="button quiet"
-                type="button"
-                aria-expanded={showsPointer() ? 'true' : 'false'}
-                onClick={() => setPointer(!showsPointer())}
-              >
-                {showsPointer() ? t.hidePointer : t.showPointer}
-              </button>
-            </Show>
+            {pointerButton()}
           </div>
           <Show when={showsPointer()}>{lines()}</Show>
         </Match>
         <Match when={hasImage()}>
           <Images repo={props.repo} diff={props.diff} file={file()} />
+          <Show when={isLfs() && hasLines()}>
+            <div class="diff-words">{pointerButton()}</div>
+            <Show when={showsPointer()}>{lines()}</Show>
+          </Show>
         </Match>
         <Match when={file().binary}>
           <p class="diff-words">{binaryInWords(file())}</p>

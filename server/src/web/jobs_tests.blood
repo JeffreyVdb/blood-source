@@ -26,6 +26,11 @@ priv fn differs() -> Vec<(str, u16)> {
         ("GET /actions/trusted", 403),
         ("PUT /actions/trusted/{username}", 403),
         ("DELETE /actions/trusted/{username}", 403),
+        // Files at issues and merge requests are only for reading, and how a repository keeps large ones is for people.
+        ("POST /attachments", 403),
+        ("POST /attachments/{uuid}/undelete", 403),
+        ("POST /issues/{index}/assets", 403),
+        ("POST /large-files/setup", 403),
     ]
 }
 

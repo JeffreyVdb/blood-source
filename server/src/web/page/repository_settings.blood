@@ -20,6 +20,7 @@ pub fn all_sections() -> Vec<Section> {
         Section { name: "merging", needs: .Admin },
         Section { name: "branches", needs: .Admin },
         Section { name: "people", needs: .Admin },
+        Section { name: "large-files", needs: .Admin },
         Section { name: "hooks", needs: .Admin },
         Section { name: "actions", needs: .Admin },
         Section { name: "secrets", needs: .Admin },
@@ -55,6 +56,7 @@ pub fn reply_section(mut call: httpd.Call, wanted: str) needs { bs.web.Services 
         "merging" => merging(mut call, move head, me, r)?,
         "branches" => branches(mut call, move head, me, r)?,
         "people" => people(mut call, move head, me, r)?,
+        "large-files" => large_files(mut call, move head, shown.at)?,
         "hooks" => {
             let (at, view) = bs.web.page.hooks.look(call, me.subject, .Repository(r.id))?
             bs.web.page.reply(mut call, Hooks { page: PAGE, section: at, sections: head.sections, repo: head.repo, hooks: view })?
@@ -159,6 +161,24 @@ priv fn branches(mut call: httpd.Call, move h: Head, me: bs.identify.Caller, r: 
     let rules = [bs.web.protection.shape_of(one) for one in bs.web.from_work(try bs.protection.Protections.list(me.subject, r.id))?]
     let checks = bs.web.from_work(try bs.statuses.Statuses.contexts(me.subject, r.id))?
     bs.web.page.reply(mut call, Protected { page: PAGE, section: h.section, sections: h.sections, repo: h.repo, rules, checks })?
+}
+
+// Large files
+
+@derive(std.Json)
+priv struct LargeFiles {
+    page: str, section: str, sections: Vec<str>, repo: bs.web.page.RepoShape,
+    /// The largest ones. `/large-files` of our API has the rest, and more of the locks.
+    large_files: bs.web.repository_files.Page,
+    locks: bs.web.repository_files.LocksShape,
+    history: bs.web.repository_files.HistoryShape,
+    setup: bs.web.large_setup.State,
+}
+
+priv fn large_files(mut call: httpd.Call, move h: Head, at: bs.web.At) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let large_files = bs.web.repository_files.page_of(at, bs.db.Page { page: 1, limit: bs.db.MOST_ON_PAGE })?
+    let (locks, history, setup) = (bs.web.repository_files.locks_of(at, 0)?, bs.web.repository_files.history_of(at)?, bs.web.large_setup.state(at)?)
+    bs.web.page.reply(mut call, LargeFiles { page: PAGE, section: h.section, sections: h.sections, repo: h.repo, large_files, locks, history, setup })?
 }
 
 // Webhooks
