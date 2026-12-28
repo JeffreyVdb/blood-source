@@ -6,9 +6,9 @@ import { encodePath, repoAddress } from '../../app/addresses';
 import { sizeInWords } from '../../app/size';
 import { isImage } from './place';
 
-/** Where the bytes of a file are, as they were at a commit. */
-const rawAddress = (repo: Repo, commit: string, side: Side) =>
-  `${repoAddress(repo)}/raw/commit/${commit}/${side.link ?? encodePath(side.path)}`;
+/** Where the bytes of a file are, as they were at a commit. Of a large file these are not in Git. */
+const bytesAddress = (repo: Repo, commit: string, side: Side) =>
+  `${repoAddress(repo)}/${side.lfs ? 'media' : 'raw'}/commit/${commit}/${side.link ?? encodePath(side.path)}`;
 
 /** What an image is in the change: the words below it, and its name for screen readers. */
 const ROLES = {
@@ -30,11 +30,11 @@ export function Images(props: { repo: Repo; diff: Diff; file: FileChange }) {
   let frame: HTMLElement | undefined;
   const before = () =>
     isImage(props.file.old) && props.diff.base && props.file.old
-      ? rawAddress(props.repo, props.diff.base, props.file.old)
+      ? bytesAddress(props.repo, props.diff.base, props.file.old)
       : undefined;
   const after = () =>
     isImage(props.file.new) && props.file.new
-      ? rawAddress(props.repo, props.diff.head, props.file.new)
+      ? bytesAddress(props.repo, props.diff.head, props.file.new)
       : undefined;
   const isSame = () => props.file.old?.id === props.file.new?.id;
   const both = () => (isSame() ? undefined : before() && after());

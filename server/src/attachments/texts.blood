@@ -1,0 +1,66 @@
+/// Finding attachments in texts.
+namespace bs.attachments
+
+/// A text that somebody writes: of an issue, of the comment `entry`, of a review, or of the comment `line` in one.
+pub struct Text {
+    pub repository: i64,
+    pub issue: i64,
+    pub entry: Option<i64> = .None,
+    pub review: Option<i64> = .None,
+    pub line: Option<i64> = .None,
+}
+
+/// Notes which attachments a text uses from now on, in the transaction that writes it. One that `who` may not see stays an address that leads
+/// nowhere. One that is not in the text any more still belongs to it, because its earlier versions are kept. Those of a review that is not
+/// submitted are not: what its author took out of it, nobody else ever sees.
+pub fn note(who: bs.access.Subject, t: Text, text: str) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let found = uuids_in(text)
+    if found.len() > MOST_ON_ONE { fail bs.work.Failure.Bad(.TooMany { what: .Attachments, most: MOST_ON_ONE }) }
+    let here = sql"issue_id = ${t.issue} AND timeline_id IS ${t.entry} AND review_id IS ${t.review} AND line_id IS ${t.line}"
+    let _ = bs.work.run(sql"UPDATE attachment_uses SET place = 'earlier' WHERE $here AND place = 'text'")?
+    // One that is deleted can come back, and the text still names it then.
+    let _ = bs.work.run(sql"UPDATE attachment_uses SET place = 'text' WHERE $here AND attachment_id IN (SELECT id FROM attachments
+        WHERE deleted_at IS NOT NULL AND uuid IN (SELECT value FROM json_each(${std.json.encode(found)})))")?
+    let now = bs.db.now()
+    for uuid in found {
+        let added = bs.work.run(sql"INSERT INTO attachment_uses (attachment_id, issue_id, timeline_id, review_id, line_id, place, added_at)
+            SELECT a.id, ${t.issue}, ${t.entry}, ${t.review}, ${t.line}, 'text', $now FROM attachments a
+            WHERE a.uuid = $uuid AND a.repository_id = ${t.repository} AND a.deleted_at IS NULL AND ${is_visible(who)}
+            ON CONFLICT DO UPDATE SET place = 'text'")?
+        if added > 0 { let _ = bs.work.run(sql"UPDATE attachments SET unused_since = NULL WHERE uuid = $uuid AND unused_since IS NOT NULL")? }
+    }
+    if t.review is .Some(review) {
+        let _ = bs.work.run(sql"DELETE FROM attachment_uses WHERE $here AND place = 'earlier' AND EXISTS (SELECT 1 FROM reviews WHERE id = $review AND state = 'pending')")?
+    }
+    // With those that stand beside it.
+    if bs.work.number(count_of(here))?.to_u64() > MOST_ON_ONE { fail bs.work.Failure.Bad(.TooMany { what: .Attachments, most: MOST_ON_ONE }) }
+}
+
+priv const BEFORE: str = "/attachments/"
+priv const LENGTH: u64 = 36
+
+/// The addresses of attachments in a text, each once.
+priv fn uuids_in(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let parts = text.split(BEFORE)
+    for i in 1..parts.len() {
+        let part = std.bytes.of_str(parts[i])
+        if part.len() < LENGTH { continue }
+        // slice: bytes, and there are as many.
+        let .Ok(name) = try std.bytes.to_str(part[0..LENGTH]) else { continue }
+        if uuid_in(name) is .Some(uuid) && !out.contains(uuid) { out.push(uuid) }
+    }
+    out
+}
+
+/// A UUID in small letters, or `None` if `text` is none.
+priv fn uuid_in(text: str) -> Option<str> {
+    if text.len() != LENGTH { return .None }
+    let name = std.text.ascii_lower_str(text)
+    for i in 0..LENGTH {
+        let c = name.byte(i)
+        let is_good = if i == 8 || i == 13 || i == 18 || i == 23 { c == '-' } else { (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') }
+        if !is_good { return .None }
+    }
+    .Some(name)
+}

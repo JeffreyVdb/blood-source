@@ -125,6 +125,10 @@ Like "secret", for values that are no secret: whoever sees the settings reads th
 Issues and merge requests assigned to you, reviews that others want from you, and
 your merge requests with changes asked for or failed checks."#)
     Waiting(WaitingArguments),
+    @cli.Command(help: r#"Attach files to texts, and get files without a clone
+
+It talks to a server over HTTP, with a token."#)
+    File(FileArguments),
     @cli.Command(help: r#"Answer sshd, for Git over SSH
 
 Nobody types these commands. sshd runs them, as docs/SSH.md sets it up."#)
@@ -133,6 +137,15 @@ Nobody types these commands. sshd runs them, as docs/SSH.md sets it up."#)
 
 Nobody types this command. Git runs it while the server handles a push."#)
     Hook(HookArguments),
+    @cli.Command(help: r#"Shrink a picture, for the server
+
+Nobody types this command. The server runs it with little memory, because the
+picture can come from anybody. It reads the picture and writes the small one."#)
+    Preview(PreviewArguments),
+    @cli.Command(help: r#"Give Git the large files for an archive
+
+Nobody types this command. Git runs it while the server sends an archive."#)
+    LfsFilter(LfsFilterArguments),
     @cli.Command(help: "Show the version")
     Version(VersionArguments),
     @cli.Command(help: "Print the licences of the software and fonts in this program")
@@ -166,7 +179,10 @@ priv fn dispatch(globals: Globals, command: Command) -> Exit needs { Machine } f
         .Secret(a) => secret_command(a)?,
         .Variable(a) => variable_command(a)?,
         .Waiting(a) => waiting(a)?,
+        .File(a) => file(a)?,
         .Ssh(a) => ssh(a)?,
+        .Preview(a) => preview(a)?,
+        .LfsFilter(a) => lfs_filter(a)?,
         .Hook(a) => hook(a)?,
         .Version(a) => version(a)?,
         .Licences(_) => licences()?,

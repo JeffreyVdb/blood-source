@@ -6,10 +6,10 @@ What pages cost, how that is measured, and what a check fails on. No number here
 
 `npm run build` fails when the JavaScript that a page loads, with gzip, is over its budget in `web/vite.config.ts`. It counts the entry, the chunks of the page and everything they import, and prints the sizes.
 
-| Page | Budget | On 2026-12-27 |
+| Page | Budget | On 2026-12-28 |
 |---|---|---|
-| Start page | 54 KB | 53.2 KB |
-| First page of a repository | 62 KB | 58.6 KB |
+| Start page | 54 KB | 53.7 KB |
+| First page of a repository | 62 KB | 59.3 KB |
 
 The first budget was 40 KB, before there was a shell. The router, the cache of pages, menus and the keyboard are on every page and come to 44 KB. The start page had 48 KB while it only showed the state of the server. Now it has repositories with a search, pushes and organisations, and needs what every other page needs for its answer, rows and times. The palette, the help sheet, go to file, the list of branches and every page load on demand. Raise a budget only for something that every visit needs, and write the reason here.
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Fetches the command lines gt and fj into build/clients, for tests/clients, and git-lfs for tests/lfs.
+# Fetches the command lines gt and fj into build/clients, for tests/clients, and git-lfs for tests/lfs and tests/actions.
 #
 #   scripts/fetch-clients [--machine x86_64|aarch64]
 set -euo pipefail

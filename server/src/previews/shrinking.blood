@@ -1,0 +1,120 @@
+/// Shrinking one picture. This runs in a process of its own: what is in the picture comes from anybody, a broken one can
+/// end the process, and one that claims to be huge meets the limit of its memory. See [[Previews]].
+namespace bs.previews
+
+/// The longest sides that a preview can have. Few, so that a picture is made small only a few times.
+pub const EDGES: [u32; 4] = [160, 320, 640, 1280]
+
+/// The smallest edge that is at least `wanted`, or the largest one.
+pub fn edge_for(wanted: u64) -> u32 {
+    for e in EDGES { if e.to_u64() >= wanted { return e } }
+    EDGES[EDGES.len() - 1]
+}
+
+/// Of these sizes all colours are in memory at once, with four bytes for each pixel. A JPEG is made smaller on the way,
+/// so it may be larger.
+priv const MOST_PIXELS: u64 = 40_000_000
+priv const MOST_JPEG_PIXELS: u64 = 200_000_000
+
+/// The picture in `bytes`, in which no side is longer than `edge`: as JPEG, or as PNG if something shows through it. Never larger
+/// than it was. `None` for what is no picture, is damaged, or is of a kind that this does not know.
+pub fn shrink(bytes: [u8], edge: u32) -> Option<Vec<u8>> {
+    let is_jpeg = bytes.len() > 2 && bytes[0] == 0xff && bytes[1] == 0xd8
+    let caps = image.Caps { max_pixels: if is_jpeg { MOST_JPEG_PIXELS } else { MOST_PIXELS } }
+    let header = image.probe(bytes, caps)?
+    let decoded = if header.format == .Jpeg { (try image.jpeg_decode_with(bytes, caps, image.JpegOptions { scale: eighths(header, edge) })).ok()? }
+        else { (try image.decode(bytes, caps)).ok()? }
+    let (w, h) = fitting(decoded.w, decoded.h, edge)
+    let small = if w == decoded.w && h == decoded.h { move decoded } else { (try image.resize_with_cap(decoded, w, h, MOST_PIXELS)).ok()? }
+    let upright = if header.format == .Jpeg { turned(move small, orientation_of(bytes)) } else { move small }
+    let made = if is_solid(upright) { try image.jpeg_encode(upright, QUALITY) } else { try image.png_encode(upright) }
+    made.ok()
+}
+
+/// Letters in pictures of screens stay sharp with this.
+priv const QUALITY: u32 = 85
+
+/// A JPEG can be read at 1, 2, 4 or 8 eighths of its size, which saves nearly all of the work. The least that is still large enough.
+priv fn eighths(h: image.Header, edge: u32) -> u32 {
+    let long = std.num.max(h.w, h.h).to_u64()
+    for n in [1u32, 2u32, 4u32] { if long * n.to_u64() / 8 >= edge.to_u64() { return n } }
+    8
+}
+
+priv fn fitting(w: u32, h: u32, edge: u32) -> (u32, u32) {
+    let long = std.num.max(w, h)
+    if long <= edge { return (w, h) }
+    (scaled(w, edge, long), scaled(h, edge, long))
+}
+
+/// `n` times `edge` through `long`, and never nothing.
+priv fn scaled(n: u32, edge: u32, long: u32) -> u32 { std.num.max<u64>((n.to_u64() * edge.to_u64() + long.to_u64() / 2) / long.to_u64(), 1).to_u32() }
+
+priv fn is_solid(i: image.Image) -> bool {
+    let at: u64 = 3
+    while at < i.pixels.len() {
+        if i.pixels[at] != 255 { return false }
+        at += 4
+    }
+    true
+}
+
+/// How a camera was held, from 1 to 8, as EXIF counts. Browsers turn a picture by it, and a preview does not have it any more.
+priv fn orientation_of(b: [u8]) -> u32 {
+    let at: u64 = 2
+    while at + 4 <= b.len() && b[at] == 0xff {
+        let kind = b[at + 1]
+        if kind == 0xda || kind == 0xd9 { return 1 }
+        let size = b[at + 2].to_u64() * 256 + b[at + 3].to_u64()
+        let end = std.num.min(at + 2 + size, b.len())
+        // slice: bytes, and both ends are checked.
+        if kind == 0xe1 && at + 10 <= end && b[at + 4..at + 10] == b"Exif\0\0" { return orientation_in(b[at + 10..end]) }
+        at += 2 + std.num.max<u64>(size, 2)
+    }
+    1
+}
+
+/// The same from the TIFF that EXIF is: a list of values, each of 12 bytes, of which 0x0112 is this one.
+priv fn orientation_in(t: [u8]) -> u32 {
+    if t.len() < 8 { return 1 }
+    let is_little = t[0] == 'I'
+    let list = if is_little { short(t, true, 4) + short(t, true, 6) * 65_536 } else { short(t, false, 4) * 65_536 + short(t, false, 6) }
+    for n in 0..std.num.min<u64>(short(t, is_little, list), 200) {
+        let at = list + 2 + n * 12
+        if short(t, is_little, at) == 0x0112 {
+            let said = short(t, is_little, at + 8)
+            return if said >= 1 && said <= 8 { said.to_u32() } else { 1 }
+        }
+    }
+    1
+}
+
+/// Two bytes as a number, or 0 behind the end.
+priv fn short(t: [u8], is_little: bool, i: u64) -> u64 {
+    if i + 2 > t.len() { 0 } else if is_little { t[i].to_u64() + t[i + 1].to_u64() * 256 } else { t[i].to_u64() * 256 + t[i + 1].to_u64() }
+}
+
+/// The picture as it is meant to be seen.
+priv fn turned(move i: image.Image, orientation: u32) -> image.Image {
+    if orientation <= 1 || orientation > 8 { return i }
+    let (w, h) = (i.w.to_u64(), i.h.to_u64())
+    let is_on_side = orientation >= 5
+    let (new_w, new_h) = if is_on_side { (h, w) } else { (w, h) }
+    let out: Vec<u8> = Vec.with_capacity<u8>(i.pixels.len())
+    for y in 0..new_h {
+        for x in 0..new_w {
+            let (from_x, from_y): (u64, u64) = match orientation {
+                2 => (w - 1 - x, y),
+                3 => (w - 1 - x, h - 1 - y),
+                4 => (x, h - 1 - y),
+                5 => (y, x),
+                6 => (y, h - 1 - x),
+                7 => (w - 1 - y, h - 1 - x),
+                _ => (w - 1 - y, x),
+            }
+            let at = (from_y * w + from_x) * 4
+            for k in 0..4u64 { out.push(i.pixels[at + k]) }
+        }
+    }
+    image.Image { w: new_w.to_u32(), h: new_h.to_u32(), pixels: out }
+}

@@ -20,7 +20,7 @@ import { toast } from '../../design/toast';
 import { LastCommitLine } from '../source/LastCommitLine';
 import { Markdown } from '../source/Markdown';
 import { SourceTools } from '../source/SourceTools';
-import { FileHead, lastingAddress, rawAddress } from './FileHead';
+import { FileHead, isLarge, lastingAddress, rawAddress } from './FileHead';
 import { filesShown, isWide, showFiles } from './files-shown';
 import { FileTree } from './FileTree';
 import { sizeInWords } from '../../app/size';
@@ -42,7 +42,8 @@ export default function FileView(props: { data: FileAnswer }) {
   const switchFiles = () => (isWide() ? showFiles(!filesShown()) : setDrawer(!drawer()));
 
   const isLasting = () => props.data.point.kind === 'commit';
-  const hasText = () => props.data.file.code !== undefined;
+  // The lines of a large file are not in Git, so no commit changed one of them.
+  const hasText = () => props.data.file.code !== undefined && !isLarge(props.data.file);
   useActions(() => {
     const at = props.data;
     const group = lines.thisFile;
@@ -177,7 +178,7 @@ function Body(props: { data: FileAnswer }) {
         <Match when={file().what === 'picture' || (isDrawing() && !asSource())}>
           <PictureView data={props.data} />
         </Match>
-        <Match when={file().pointer}>
+        <Match when={file().what === 'pointer' && file().pointer}>
           {(pointer) => (
             <>
               <div class="file-other pointer">

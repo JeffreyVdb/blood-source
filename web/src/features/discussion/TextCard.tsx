@@ -1,5 +1,5 @@
 import type { JSX } from '@solidjs/web';
-import { createEffect, createSignal, flush, Show, untrack } from 'solid-js';
+import { createEffect, createMemo, createSignal, flush, Show, untrack } from 'solid-js';
 import * as t from '#texts/discussion';
 import { ApiError } from '../../api/client';
 import { forget } from '../../api/page';
@@ -14,6 +14,7 @@ import { Time } from '../../design/Time';
 import { toast } from '../../design/toast';
 import { Confirm } from '../settings/parts';
 import { changeIn, draftOf, forgejoOf, getText, oursOf, type TextPlace } from './api';
+import { AttachedFiles, picturesOf } from './AttachedFiles';
 import { nameOf } from './AvatarRow';
 import { readDraft } from './drafts';
 import { EditText } from './EditText';
@@ -58,6 +59,7 @@ export function TextCard(props: {
   /** Only the server knows how to tick a box, and it does so for texts of issues and comments. */
   const mayTick = () =>
     props.may.change && props.place.line === undefined && props.place.review === undefined;
+  const pictures = createMemo(() => picturesOf(props.text.files ?? []));
   const label = () =>
     isComment()
       ? t.commentBy({ person: nameOf(props.author) })
@@ -173,8 +175,17 @@ export function TextCard(props: {
           fallback={
             <>
               <Show when={props.text.html.trim()} fallback={<p class="muted">{t.noText}</p>}>
-                <RenderedText html={props.text.html} onTick={mayTick() ? tick : undefined} />
+                <RenderedText
+                  html={props.text.html}
+                  images={pictures()}
+                  onTick={mayTick() ? tick : undefined}
+                />
               </Show>
+              <AttachedFiles
+                place={props.place}
+                files={props.text.files ?? []}
+                mayDelete={props.may.change}
+              />
               {props.end}
               <Reactions
                 place={props.place}

@@ -114,7 +114,7 @@ priv fn issue(a: IssueArguments) -> Exit needs { Machine } fails { Problem } {
         },
         .Open(o) => {
             let d = reach_repository(o.far)?
-            let body = read_words(o.words, o.far.token_stdin)? ?? ""
+            let body = text_with_files(d, o.words, o.far.token_stdin)? ?? ""
             let labels = label_ids(d, o.label)?
             let sent = std.json.encode(IssueSent { title: o.title.clone(), body, labels, assignees: o.assignee.clone() })
             done(d.forge.ask(.Post, "/api/v1${d.path()}/issues", sent)?, "opened", o.output)?
@@ -213,13 +213,13 @@ priv struct Text { body: str }
 @derive(std.Json)
 priv struct CommentMade { id: i64, html_url: str }
 
-priv fn no_text() -> Problem { Problem { what: "There is no text.", next: "Write it with --body TEXT or --body-file FILE.", exit: .Misused } }
+priv fn no_text() -> Problem { Problem { what: "There is no text.", next: "Write it with --body TEXT or --body-file FILE, or attach a file with --attach FILE.", exit: .Misused } }
 
 priv fn comment(c: CommentArguments, kind: str) -> Exit needs { Machine } fails { Problem } {
     let n = number_in(c.number)?
     let d = reach_repository(c.far)?
-    let body = read_words(c.words, c.far.token_stdin)? ?? fail no_text()
     let _ = d.forge.ask(.Get, "$OUR_API${d.path()}/$kind/$n/brief?limit=1", "")?
+    let body = text_with_files(d, c.words, c.far.token_stdin)? ?? fail no_text()
     let made = understood<CommentMade>(d.forge.ask(.Post, "/api/v1${d.path()}/issues/$n/comments", std.json.encode(Text { body }))?.body)?
     answer(Commented { id: made.id, url: safe(made.html_url) }, c.output)?
     .Fine

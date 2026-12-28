@@ -1,0 +1,38 @@
+/// Running this very program once more, as a child with limits like those of Git: for work on what strangers sent, which may
+/// end the process that does it.
+namespace bs.vcs
+
+pub struct OwnLimits {
+    /// The place, which is taken already. It is given back when the child has ended.
+    pub slot: Slot,
+    pub ms: u64,
+    pub cpu_s: u64,
+    /// The most that it may answer. More is a failure.
+    pub output: u64,
+}
+
+pub struct OwnDone {
+    /// Its exit code, or 256 and more if a signal ended it.
+    pub code: u32,
+    pub output: Vec<u8>,
+}
+
+/// Runs this program with `args`, gives it `input`, and waits for its end.
+pub fn run_own(args: Vec<str>, input: [u8], limits: OwnLimits) -> OwnDone needs { Machine } fails { Error } {
+    let words = Words {}
+    // Also right after an update has put another program in its place.
+    words.add("/proc/self/exe")
+    for a in args { words.add(a) }
+    let count = words.count
+    for v in ["PATH=$SEARCH", "HOME=/nonexistent", "LC_ALL=C", "TZ=UTC"] { words.add(v) }
+    if words.broken {
+        Engine.give_back(limits.slot)
+        fail invalid("An argument has a NUL in it.")
+    }
+    let may = Engine.found().allowance(limits.slot)
+    may.seconds = limits.cpu_s
+    let child = start_child(words.bytes, count, words.count - count, limits.ms, limits.slot, may, -1)?
+    let done = capture(move child, input, limits.output)?
+    if done.cut { fail .TooLarge { max: limits.output } }
+    OwnDone { code: done.code, output: done.output.clone() }
+}

@@ -142,9 +142,9 @@ it('reads and writes places in a diff', () => {
   for (const none of ['', '#', '#%E0%A4%A', '#a:b']) expect(readPlace(none), none).toBeUndefined();
 });
 
-it('knows images by their names, and never takes a pointer for one', () => {
+it('knows images by their names, also those in Git LFS', () => {
   expect(isImage(side('a.PNG'))).toBe(true);
-  expect(isImage({ ...side('a.png'), lfs: true })).toBe(false);
+  expect(isImage({ ...side('a.png'), lfs: true })).toBe(true);
   expect(isImage({ ...side('a.png'), kind: 'link' })).toBe(false);
   expect(isImage(side('png'))).toBe(false);
 });

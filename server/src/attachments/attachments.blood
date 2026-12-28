@@ -1,0 +1,418 @@
+/// Files that people attach to issues, merge requests, comments and reviews. `bs.large` keeps them, and docs/LARGE-FILES.md
+/// explains it.
+///
+/// An attachment belongs to a repository, and to texts in it: [[note]] finds its address in what somebody writes, in the
+/// transaction that writes it. Whoever may see one of these texts may see the file, and nobody else, whether they know the
+/// address or not. Until a text uses it, only the person who uploaded it can see it.
+///
+/// Every operation takes the [[bs.access.Subject]] and asks for rights itself.
+namespace bs.attachments
+
+@derive(Copy, Eq, Show)
+pub struct Limits {
+    /// Bytes of one file.
+    pub file: u64 = 100_000_000,
+    /// Bytes of all files that one person and their agents uploaded. 0 is no limit.
+    pub person: u64 = 5_000_000_000,
+}
+
+/// How many one text can have, and how many without a text one person can have.
+pub const MOST_ON_ONE: u64 = 50
+pub const MOST_LOOSE: u64 = 200
+/// The longest name of a file, in bytes.
+priv const MOST_NAME: u64 = 255
+
+/// An upload that no text uses is marked after this time, and goes when it has been marked for [[GRACE]].
+priv const LOOSE: i64 = bs.db.DAY
+priv const GRACE: i64 = 7 * bs.db.DAY
+/// One that somebody deleted goes after this time.
+priv const DELETED_GRACE: i64 = 30 * bs.db.DAY
+
+@derive(Eq, Show)
+pub enum Failure {
+    Work(bs.work.Failure),
+    TooLarge { most: u64 },
+    /// This person has uploaded as much as they may.
+    Full { most: u64 },
+    /// One text has as many as it may.
+    TooMany,
+    /// This person has as many that no text uses.
+    TooManyLoose,
+    /// The text names this file, so it is not only beside it.
+    InText,
+    BadName,
+    File(bs.large.Failure),
+}
+
+@derive(sql.Row, Eq, Show)
+pub struct Attachment {
+    pub id: i64,
+    pub uuid: str,
+    pub repository_id: i64,
+    pub sha256: str,
+    pub size: i64,
+    pub name: str,
+    pub uploader_id: Option<i64>,
+    /// The name of that account.
+    pub uploader: Option<str>,
+    pub created_at: i64,
+    pub downloads: i64,
+    pub format: Option<str>,
+    pub width: Option<i64>,
+    pub height: Option<i64>,
+}
+
+pub fn Attachment.file(a: Attachment) -> bs.large.File { bs.large.File { sha256: a.sha256.clone(), size: a.size.to_u64() } }
+
+/// An attachment of an issue, or of the comment `entry` there.
+@derive(Eq, Show)
+pub struct Used {
+    pub issue: i64,
+    pub entry: Option<i64>,
+    /// Whether its address is in the text. If not, it has to be shown beside it.
+    pub is_in_text: bool,
+    pub file: Attachment,
+}
+
+/// What somebody uploads.
+pub struct Upload {
+    pub repository: i64,
+    /// The text that it belongs to from now on, or `None` if one will name it later.
+    pub on: Option<bs.issues.On> = .None,
+    pub name: str,
+}
+
+/// What belongs to texts, for whoever was allowed to read those. It asks for no rights.
+pub service Lists {
+    /// Those of these issues themselves.
+    fn of_issues(issues: Vec<i64>) -> Vec<Used> fails { Failure };
+    fn of_comments(comments: Vec<i64>) -> Vec<Used> fails { Failure };
+}
+
+pub layer Lists.Live: Lists needs { sql.Db } {
+    fn of_issues(issues: Vec<i64>) -> Vec<Used> fails { Failure } { used_by(sql"u.timeline_id IS NULL AND u.review_id IS NULL AND u.issue_id", issues)? }
+    fn of_comments(comments: Vec<i64>) -> Vec<Used> fails { Failure } { used_by(sql"u.timeline_id", comments)? }
+}
+
+pub service Attachments {
+    fn limits() -> Limits;
+    /// Begins an upload. It ends with [[keep]], or with `give_up` of `bs.large`. `size` is `None` if the client did not say it.
+    fn begin(who: bs.access.Subject, u: Upload, size: Option<u64>) -> bs.large.Incoming fails { Failure };
+    /// When this returns, the file is on the disk and there is an attachment. Rights are asked again. `picture` is what its
+    /// first bytes say.
+    fn keep(who: bs.access.Subject, u: Upload, picture: Option<bs.browse.Picture>, move i: bs.large.Incoming) -> Attachment fails { Failure };
+    /// The one with this address, if `who` may see it. In `repository` only, if it is given.
+    fn find(who: bs.access.Subject, uuid: str, repository: Option<i64>) -> Attachment fails { Failure };
+    /// Those of an issue or comment, the first ones first.
+    fn on(who: bs.access.Subject, repository: i64, on: bs.issues.On) -> Vec<Attachment> fails { Failure };
+    fn rename(who: bs.access.Subject, repository: i64, on: bs.issues.On, id: i64, name: str) -> Attachment fails { Failure };
+    /// Deletes it everywhere if it is their own or if they manage the issues. It can come back for 30 days. A file of somebody else only goes from
+    /// this text, and only if it stands beside it: fails with `InText` if the text names it, because then the text has to change.
+    fn delete(who: bs.access.Subject, repository: i64, on: bs.issues.On, id: i64) fails { Failure };
+    /// Brings back one that was deleted.
+    fn undelete(who: bs.access.Subject, repository: i64, uuid: str) -> Attachment fails { Failure };
+    /// The storage key of a repository, for the small pictures of what is in it.
+    fn key_of(repository: i64) -> Option<str>;
+    /// Somebody downloaded it.
+    fn count(id: i64);
+}
+
+priv bundle Parts = { sql.Db, std.sys.Clock, bs.large.Disk, bs.secrets.Secrets }
+
+pub layer Attachments.Live(l: bs.store.Layout, limits: Limits): Attachments needs { Parts } {
+    fn limits() -> Limits { limits }
+    fn begin(who: bs.access.Subject, u: Upload, size: Option<u64>) -> bs.large.Incoming fails { Failure } { begin_upload(l, limits, who, u, size)? }
+    fn keep(who: bs.access.Subject, u: Upload, picture: Option<bs.browse.Picture>, move i: bs.large.Incoming) -> Attachment fails { Failure } { keep_upload(l, limits, who, u, picture, move i)? }
+    fn find(who: bs.access.Subject, uuid: str, repository: Option<i64>) -> Attachment fails { Failure } { find_one(who, uuid, repository)? }
+    fn on(who: bs.access.Subject, repository: i64, on: bs.issues.On) -> Vec<Attachment> fails { Failure } {
+        let (issue, entry) = place(who, repository, on, false)?
+        of_place(issue, entry)?
+    }
+    fn rename(who: bs.access.Subject, repository: i64, on: bs.issues.On, id: i64, name: str) -> Attachment fails { Failure } { rename_one(who, repository, on, id, name)? }
+    fn delete(who: bs.access.Subject, repository: i64, on: bs.issues.On, id: i64) fails { Failure } { delete_one(who, repository, on, id)? }
+    fn undelete(who: bs.access.Subject, repository: i64, uuid: str) -> Attachment fails { Failure } { undelete_one(who, repository, uuid)? }
+    fn key_of(repository: i64) -> Option<str> {
+        let row = (try bs.work.first<Key>(sql"SELECT storage_key FROM repositories WHERE id = $repository")).ok()?
+        .Some(row?.storage_key.clone())
+    }
+    fn count(id: i64) { let _ = (try bs.work.run(sql"UPDATE attachments SET downloads = downloads + 1 WHERE id = $id")).is_ok() }
+}
+
+// Failures of the services below, under one name.
+
+priv fn all<T: sql.Row>(q: sql.Query) -> Vec<T> needs { sql.Db } fails { Failure } { bs.work.all<T>(q) catch { e => fail Failure.Work(e) } }
+priv fn first<T: sql.Row>(q: sql.Query) -> Option<T> needs { sql.Db } fails { Failure } { bs.work.first<T>(q) catch { e => fail Failure.Work(e) } }
+priv fn run(q: sql.Query) -> i64 needs { sql.Db } fails { Failure } { bs.work.run(q) catch { e => fail Failure.Work(e) } }
+priv fn number(q: sql.Query) -> i64 needs { sql.Db } fails { Failure } { bs.work.number(q) catch { e => fail Failure.Work(e) } }
+
+priv fn write<T>(body: |u64| -> T from { body } fails E) -> T needs { sql.Db } fails { Failure, E } {
+    let tx = sql.Db.begin(.Immediate) catch { e => fail Failure.Work(.Database(e)) }
+    let done = false
+    defer { if !done { let _ = (try sql.Db.rollback(tx)).is_ok() } }
+    let out = body(tx)?
+    sql.Db.commit(tx) catch { e => fail Failure.Work(.Database(e)) }
+    done = true
+    out
+}
+
+/// The issue and, for a comment, its entry, if `who` may read it, or change it if `writes`.
+priv fn place(who: bs.access.Subject, repository: i64, on: bs.issues.On, writes: bool) -> (i64, Option<i64>) needs { sql.Db } fails { Failure } {
+    bs.issues.text_at(who, repository, on, writes) catch { e => fail Failure.Work(e) }
+}
+
+/// The token of a job only reads files. All jobs share one account, so nobody could say whose a file is, or how much of it one may have.
+priv fn refuse_jobs(who: bs.access.Subject) fails { Failure } { if who.job() is .Some(_) { fail Failure.Work(.Refused(.Permission)) } }
+
+/// The person behind `who`, who adds or changes a file.
+priv fn person_of(who: bs.access.Subject) -> i64 fails { Failure } {
+    refuse_jobs(who)?
+    match who { .Known { account, .. } => account.belongs_to ?? account.id, .Stranger => fail Failure.Work(.Refused(.SignIn)) }
+}
+priv fn doer(who: bs.access.Subject) -> i64 fails { Failure } {
+    refuse_jobs(who)?
+    bs.work.doer(who) catch { e => fail Failure.Work(e) }
+}
+
+/// Attachments `a` with their files. A `WHERE` follows it.
+priv fn select() -> sql.Query {
+    sql"SELECT a.id, a.uuid, a.repository_id, a.sha256, f.size, a.name, a.uploader_id, (SELECT name FROM accounts WHERE id = a.uploader_id) AS uploader,
+        a.created_at, a.downloads, a.format, a.width, a.height
+        FROM attachments a JOIN large_files f ON f.sha256 = a.sha256"
+}
+
+/// The condition that `who` may see the attachment `a`. One text that they may read is enough, and each needs what reading it needs:
+/// reviews the right for merge requests, issues and all comments the one for issues, and the text of a merge request either. All jobs share
+/// one account, so none of them has an upload of its own.
+priv fn is_visible(who: bs.access.Subject) -> sql.Query {
+    let (me, person) = match who { .Known { account, .. } => (account.id, account.belongs_to ?? account.id), .Stranger => (-1i64, -1i64) }
+    let (merges, talk) = (bs.access.repositories_with_visible_merges(who), bs.access.visible_conversations(who))
+    let mine = if who.job() is .Some(_) { sql"(0 = 1)" } else { sql"(a.person_id = $person)" }
+    let any = sql"($merges OR ${bs.access.repositories_with_visible_issues(who)})"
+    sql"(EXISTS (SELECT 1 FROM attachment_uses u JOIN issues i ON i.id = u.issue_id JOIN repositories r ON r.id = i.repository_id LEFT JOIN timeline t ON t.id = u.timeline_id
+            LEFT JOIN reviews v ON v.id = u.review_id LEFT JOIN line_comments c ON c.id = u.line_id
+            WHERE u.attachment_id = a.id AND ${bs.references.is_there()} AND t.deleted_at IS NULL AND c.deleted_at IS NULL
+                AND (v.id IS NULL OR v.state <> 'pending' OR v.author_id = $me)
+                AND CASE WHEN u.review_id IS NOT NULL THEN $merges WHEN i.is_merge = 1 AND u.timeline_id IS NULL THEN ($merges OR $talk) ELSE $talk END)
+        OR ($mine AND NOT EXISTS (SELECT 1 FROM attachment_uses u WHERE u.attachment_id = a.id)
+            AND EXISTS (SELECT 1 FROM repositories r WHERE r.id = a.repository_id AND $any)))"
+}
+
+/// Everything that cannot be seen is missing in the same way, also for a token without the right.
+priv fn find_one(who: bs.access.Subject, uuid: str, repository: Option<i64>) -> Attachment needs { sql.Db } fails { Failure } {
+    let .Some(name) = uuid_in(uuid) else { fail Failure.Work(.NotFound) }
+    let found = first<Attachment>(sql"${select()} WHERE a.uuid = $name AND a.deleted_at IS NULL AND ${is_visible(who)}")?
+    let .Some(a) = move found else { fail Failure.Work(.NotFound) }
+    if repository is .Some(id) && id != a.repository_id { fail Failure.Work(.NotFound) }
+    a
+}
+
+/// The condition that the use `u` is of this text itself.
+priv fn is_of(issue: i64, entry: Option<i64>) -> sql.Query {
+    if entry is .Some(id) { sql"(u.timeline_id = $id)" } else { sql"(u.issue_id = $issue AND u.timeline_id IS NULL AND u.review_id IS NULL)" }
+}
+
+/// How many files a text has, in it and beside it. `is_here` says which uses `u` are of it.
+priv fn count_of(is_here: sql.Query) -> sql.Query {
+    sql"SELECT count(*) FROM attachment_uses u JOIN attachments a ON a.id = u.attachment_id WHERE $is_here AND u.place <> 'earlier' AND a.deleted_at IS NULL"
+}
+
+priv fn of_place(issue: i64, entry: Option<i64>) -> Vec<Attachment> needs { sql.Db } fails { Failure } {
+    all<Attachment>(sql"${select()} JOIN attachment_uses u ON u.attachment_id = a.id WHERE ${is_of(issue, entry)} AND u.place <> 'earlier' AND a.deleted_at IS NULL ORDER BY a.id")?
+}
+
+@derive(sql.Row)
+priv struct UsedRow { issue: i64, entry: Option<i64>, attachment: i64, is_in_text: bool }
+
+priv fn used_by(column: sql.Query, ids: [i64]) -> Vec<Used> needs { sql.Db } fails { Failure } {
+    let out: Vec<Used> = []
+    if ids.is_empty() { return out }
+    let given = std.json.encode(ids.to_vec())
+    let uses = all<UsedRow>(sql"SELECT u.issue_id AS issue, u.timeline_id AS entry, u.attachment_id AS attachment, u.place = 'text' AS is_in_text FROM attachment_uses u
+        WHERE $column IN (SELECT value FROM json_each($given)) AND u.place <> 'earlier' ORDER BY u.id")?
+    if uses.is_empty() { return out }
+    let wanted = std.json.encode([u.attachment for u in uses])
+    let files: Map<i64, Attachment> = Map.new()
+    for a in all<Attachment>(sql"${select()} WHERE a.id IN (SELECT value FROM json_each($wanted)) AND a.deleted_at IS NULL")? { files.insert(a.id, a.clone()) }
+    for u in uses { if files.lookup(u.attachment) is .Some(file) { out.push(Used { issue: u.issue, entry: u.entry, is_in_text: u.is_in_text, file }) } }
+    out
+}
+
+// Uploading
+
+/// What one person has here, deleted ones too until they are gone.
+priv fn used_by_person(person: i64) -> u64 needs { sql.Db } fails { Failure } {
+    number(sql"SELECT COALESCE(sum(f.size), 0) FROM attachments a JOIN large_files f ON f.sha256 = a.sha256 WHERE a.person_id = $person")?.to_u64()
+}
+
+/// The text of an upload, if `who` may add something to it. Without one, whether they may write anything.
+priv fn check_place(who: bs.access.Subject, u: Upload) -> Option<(i64, Option<i64>)> needs { sql.Db } fails { Failure } {
+    let .Some(on) = u.on else {
+        let _ = bs.work.allowed(who, u.repository, .Discuss) catch { e => fail Failure.Work(e) }
+        let person = person_of(who)?
+        let loose = number(sql"SELECT count(*) FROM attachments a WHERE a.person_id = $person AND NOT EXISTS (SELECT 1 FROM attachment_uses u WHERE u.attachment_id = a.id)")?
+        if loose.to_u64() >= MOST_LOOSE { fail Failure.TooManyLoose }
+        return .None
+    }
+    let (issue, entry) = place(who, u.repository, on, true)?
+    if number(count_of(is_of(issue, entry)))?.to_u64() >= MOST_ON_ONE { fail Failure.TooMany }
+    .Some((issue, entry))
+}
+
+/// The person has their own account in the traffic, so that no upload is missing from their sum. Owners of repositories have
+/// the numbers above 0 there.
+priv fn payer_of(person: i64) -> i64 { -person }
+
+priv fn begin_upload(l: bs.store.Layout, limits: Limits, who: bs.access.Subject, u: Upload, size: Option<u64>) -> bs.large.Incoming needs { Parts } fails { Failure } {
+    let _ = check_place(who, u)?
+    let _ = file_name(u.name)?
+    let person = person_of(who)?
+    if size is .Some(n) && n > limits.file { fail Failure.TooLarge { most: limits.file } }
+    let i = bs.large.begin_unnamed(l, person, .Some(payer_of(person)), std.num.min(size ?? limits.file, limits.file)) catch { e => fail Failure.File(e) }
+    errdefer bs.large.Incoming.give_up(move i)
+    if limits.person > 0 {
+        // Those that are going on first, this one among them, and then those that are done.
+        let going: u64 = 0
+        for f in bs.large.Traffic.promised(person, payer_of(person)) { going = std.u64.saturating_add(going, f.size) }
+        if std.u64.saturating_add(used_by_person(person)?, going) > limits.person { fail Failure.Full { most: limits.person } }
+    }
+    move i
+}
+
+@derive(sql.Row)
+priv struct Key { storage_key: str }
+
+@derive(sql.Row, Copy)
+priv struct Id { id: i64 }
+
+priv fn keep_upload(l: bs.store.Layout, limits: Limits, who: bs.access.Subject, u: Upload, picture: Option<bs.browse.Picture>, move i: bs.large.Incoming)
+    -> Attachment needs { Parts } fails { Failure } {
+    // An upload can take long. Somebody can have lost their rights meanwhile.
+    let checked = try {
+        let now = bs.identify.renewed(who, .None) catch {
+            bs.accounts.Problem.Database(e) => fail Failure.Work(.Database(e)),
+            _ => fail Failure.Work(.Refused(.SignIn)),
+        }
+        let who_now = now ?? fail Failure.Work(.Refused(.SignIn))
+        let _ = check_place(who_now, u)?
+        (who_now, doer(who_now)?, person_of(who_now)?, file_name(u.name)?)
+    }
+    let (now_who, by, person, name) = match checked {
+        .Ok(all) => all.clone(),
+        .Err(e) => {
+            bs.large.Incoming.give_up(move i)
+            fail e
+        },
+    }
+    let uuid = new_uuid()
+    let now = bs.db.now()
+    let (format, width, height): (Option<str>, Option<i64>, Option<i64>) = if picture is .Some(p) { (.Some(p.format.clone()), signed(p.width), signed(p.height)) } else { (.None, .None, .None) }
+    bs.large.keep(l, move i, { tx, file => provide { sql.InTx(tx) } {
+        // The text or the repository can have been deleted a moment ago.
+        let at = check_place(now_who, u)?
+        let row = bs.work.changed<Id>(sql"INSERT INTO attachments (uuid, repository_id, sha256, name, uploader_id, person_id, created_at, format, width, height)
+            SELECT $uuid, id, ${file.sha256}, $name, $by, $person, $now, $format, $width, $height
+            FROM repositories WHERE id = ${u.repository} AND deleted_at IS NULL RETURNING id") catch { e => fail Failure.Work(e) }
+        let .Some(Id { id }) = row else { fail Failure.Work(.NotFound) }
+        if at is .Some((issue, entry)) {
+            let _ = run(sql"INSERT INTO attachment_uses (attachment_id, issue_id, timeline_id, place, added_at) VALUES ($id, $issue, $entry, 'listed', $now)")?
+        }
+        // What was announced at the beginning promises nothing: others of this person can have come meanwhile.
+        if limits.person > 0 && used_by_person(person)? > limits.person { fail Failure.Full { most: limits.person } }
+    } }) catch {
+        bs.large.Failure.WrongSize { came } => fail Failure.File(.WrongSize { came }),
+        bs.large.Failure.WrongHash => fail Failure.File(.WrongHash),
+        bs.large.Failure.NoRoom => fail Failure.File(.NoRoom),
+        bs.large.Failure.TooMany { most } => fail Failure.File(.TooMany { most }),
+        bs.large.Failure.Busy => fail Failure.File(.Busy),
+        bs.large.Failure.Broken { reason } => fail Failure.File(.Broken { reason }),
+        bs.accounts.Problem.Database(e) => fail Failure.Work(.Database(e)),
+        Failure.Work(e) => fail Failure.Work(e),
+        Failure.TooMany => fail Failure.TooMany,
+        Failure.TooManyLoose => fail Failure.TooManyLoose,
+        Failure.Full { most } => fail Failure.Full { most },
+        _ => fail Failure.Work(.NotFound),
+    }
+    first<Attachment>(sql"${select()} WHERE a.uuid = $uuid")? ?? fail Failure.Work(.NotFound)
+}
+
+priv fn signed(n: Option<u64>) -> Option<i64> { if n is .Some(v) && v < 1u64 << 32 { .Some(v.to_i64()) } else { .None } }
+
+/// Version 4 of RFC 9562: 122 random bits.
+priv fn new_uuid() -> str needs { bs.secrets.Secrets } {
+    let b = bs.secrets.Secrets.random(16).into_vec()
+    b[6] = b[6] % 16 + 0x40
+    b[8] = b[8] % 64 + 0x80
+    let h = std.enc.hex_str(b)
+    // slice: 16 bytes are 32 digits.
+    "${h[0..8]}-${h[8..12]}-${h[12..16]}-${h[16..20]}-${h[20..32]}"
+}
+
+/// The name of a file without the directories that some clients send along. Never empty.
+priv fn file_name(text: str) -> str fails { Failure } {
+    let parts = text.replace("\\", "/").split("/")
+    let name = parts[parts.len() - 1].trim().clone()
+    if name == "" || name == "." || name == ".." { return "attachment" }
+    if name.len() > MOST_NAME { fail Failure.BadName }
+    for c in name.chars() { if c < 32 || c == 127 { fail Failure.BadName } }
+    name
+}
+
+// Changing
+
+/// The attachment `id` of a text that `who` may change, and whether they may change it itself: it is theirs, or they manage the issues.
+priv fn own(who: bs.access.Subject, repository: i64, on: bs.issues.On, id: i64) -> (Attachment, i64, Option<i64>, bool) needs { sql.Db } fails { Failure } {
+    let (issue, entry) = place(who, repository, on, true)?
+    let .Some(a) = of_place(issue, entry)?.find({ a => a.id == id }) else { fail Failure.Work(.NotFound) }
+    let is_mine = number(sql"SELECT count(*) FROM attachments WHERE id = $id AND person_id = ${person_of(who)?}")? == 1
+    (a.clone(), issue, entry, is_mine || (try bs.work.allowed(who, repository, .ManageIssues)).is_ok())
+}
+
+priv fn rename_one(who: bs.access.Subject, repository: i64, on: bs.issues.On, id: i64, name: str) -> Attachment needs { sql.Db } fails { Failure } {
+    let new = file_name(name)?
+    write({ tx => provide { sql.InTx(tx) } {
+        let (_, _, _, may) = own(who, repository, on, id)?
+        if !may { fail Failure.Work(.Refused(.Permission)) }
+        let _ = run(sql"UPDATE attachments SET name = $new WHERE id = $id")?
+        first<Attachment>(sql"${select()} WHERE a.id = $id")? ?? fail Failure.Work(.NotFound)
+    } })?
+}
+
+priv fn delete_one(who: bs.access.Subject, repository: i64, on: bs.issues.On, id: i64) needs { sql.Db, std.sys.Clock } fails { Failure } {
+    write({ tx => provide { sql.InTx(tx) } {
+        let (a, issue, entry, may) = own(who, repository, on, id)?
+        let now = bs.db.now()
+        if may {
+            let _ = run(sql"UPDATE attachments SET deleted_at = $now, deleted_by = ${doer(who)?}, purge_after = ${now + DELETED_GRACE} WHERE id = $id")?
+        } else {
+            // Somebody else's file. If this was its only text, it would be lost to everybody.
+            let here = sql"u.attachment_id = $id AND ${is_of(issue, entry)}"
+            // The texts themselves are asked, not only `place`: whoever wrote one may not have seen the file.
+            let address = "$BEFORE${a.uuid}"
+            let now_there = if entry is .Some(id) { sql"SELECT body FROM timeline WHERE id = $id" } else { sql"SELECT body FROM issues WHERE id = $issue" }
+            if number(sql"SELECT instr(lower(coalesce(($now_there), '')), $address)")? > 0 { fail Failure.InText }
+            // Whoever can read an earlier version of the text can go on seeing what is in it.
+            let is_in_earlier = number(sql"SELECT EXISTS (SELECT 1 FROM revisions r WHERE r.issue_id = $issue AND r.timeline_id IS $entry AND r.line_id IS NULL
+                AND instr(lower(r.body), $address) > 0)")? == 1
+            let _ = run(if is_in_earlier { sql"UPDATE attachment_uses AS u SET place = 'earlier' WHERE $here" } else { sql"DELETE FROM attachment_uses AS u WHERE $here" })?
+        }
+    } })?
+}
+
+priv fn undelete_one(who: bs.access.Subject, repository: i64, uuid: str) -> Attachment needs { sql.Db, std.sys.Clock } fails { Failure } {
+    let .Some(name) = uuid_in(uuid) else { fail Failure.Work(.NotFound) }
+    let _ = bs.work.allowed(who, repository, .Discuss) catch { e => fail Failure.Work(e) }
+    let (me, may_manage) = (doer(who)?, (try bs.work.allowed(who, repository, .ManageIssues)).is_ok())
+    // What was deleted by somebody else stays so, as with comments.
+    write({ tx => provide { sql.InTx(tx) } {
+        let changed = run(sql"UPDATE attachments SET deleted_at = NULL, deleted_by = NULL, purge_after = NULL
+            WHERE uuid = $name AND repository_id = $repository AND purge_after > ${bs.db.now()} AND ($may_manage OR deleted_by = $me)")?
+        if changed == 0 { fail Failure.Work(.NotFound) }
+        let a = first<Attachment>(sql"${select()} WHERE a.uuid = $name")? ?? fail Failure.Work(.NotFound)
+        // Others may have come to its texts meanwhile.
+        let fullest = number(sql"SELECT coalesce(max((SELECT count(*) FROM attachment_uses u JOIN attachments a ON a.id = u.attachment_id
+            WHERE u.issue_id IS mine.issue_id AND u.timeline_id IS mine.timeline_id AND u.review_id IS mine.review_id AND u.line_id IS mine.line_id
+            AND u.place <> 'earlier' AND a.deleted_at IS NULL)), 0) FROM attachment_uses mine WHERE mine.attachment_id = ${a.id} AND mine.place <> 'earlier'")?
+        if fullest.to_u64() > MOST_ON_ONE { fail Failure.TooMany }
+        a
+    } })?
+}

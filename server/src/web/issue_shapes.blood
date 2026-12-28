@@ -51,7 +51,7 @@ pub struct IssueShape {
     pub title: str,
     pub body: str,
     pub ref: str,
-    pub assets: Vec<Never>,
+    pub assets: Vec<AttachmentShape>,
     pub labels: Vec<LabelShape>,
     pub milestone: Option<MilestoneShape>,
     /// The board it is on. [[bs.web.issues.add_projects]] fills it.
@@ -85,7 +85,7 @@ pub struct IssueCommentShape {
     pub original_author: str,
     pub original_author_id: i64,
     pub body: str,
-    pub assets: Vec<Never>,
+    pub assets: Vec<AttachmentShape>,
     pub created_at: str,
     pub updated_at: str,
 }
@@ -168,19 +168,42 @@ pub fn Persons.shape(p: Persons, id: Option<i64>) -> UserShape {
     }, "", p.site)
 }
 
+/// `Attachment`, and what only we say: who uploaded it, the kind of a picture, such as `PNG`, and its size.
+@derive(std.Json)
+pub struct AttachmentShape {
+    pub id: i64, pub name: str, pub size: i64, pub download_count: i64, pub created_at: str, pub uuid: str, pub browser_download_url: str, pub type: str,
+    pub uploader: str,
+    @std.Json(omit_empty)
+    pub format: Option<str>,
+    @std.Json(omit_empty)
+    pub width: Option<i64>,
+    @std.Json(omit_empty)
+    pub height: Option<i64>,
+}
+
+pub fn attachment_shape(a: bs.attachments.Attachment, site: str) -> AttachmentShape {
+    AttachmentShape {
+        id: a.id, name: a.name.clone(), size: a.size, download_count: a.downloads, created_at: time_text(a.created_at), uuid: a.uuid.clone(),
+        browser_download_url: "$site/attachments/${a.uuid}", type: "attachment", uploader: (a.uploader ?? "").clone(), format: a.format.clone(), width: a.width, height: a.height,
+    }
+}
+
 /// Issues and merge requests, wherever they are, for whoever was allowed to read them.
-pub fn issue_shapes(issues: Vec<bs.issues.Issue>, site: str) -> Vec<IssueShape> needs { bs.issues.Issues } fails { Refusal } {
+pub fn issue_shapes(issues: Vec<bs.issues.Issue>, site: str) -> Vec<IssueShape> needs { bs.issues.Issues, bs.attachments.Lists } fails { Refusal } {
     let ids: Vec<i64> = []
     for i in issues { add_people(mut ids, i) }
     let people = persons(ids, site)?
-    [issue_shape(i, people, site) for i in issues]
+    let files = bs.web.attachments.from(try bs.attachments.Lists.of_issues([i.id for i in issues]))?
+    let out: Vec<IssueShape> = []
+    for i in issues {
+        let shape = issue_shape(i, people, site)
+        shape.assets = [attachment_shape(f.file, site) for f in files if f.issue == i.id]
+        out.push(shape)
+    }
+    out
 }
 
-pub fn one_issue(i: bs.issues.Issue, site: str) -> IssueShape needs { bs.issues.Issues } fails { Refusal } {
-    let ids: Vec<i64> = []
-    add_people(mut ids, i)
-    issue_shape(i, persons(ids, site)?, site)
-}
+pub fn one_issue(i: bs.issues.Issue, site: str) -> IssueShape needs { bs.issues.Issues, bs.attachments.Lists } fails { Refusal } { issue_shapes([i.clone()], site)?[0].clone() }
 
 priv fn add_people(mut ids: Vec<i64>, i: bs.issues.Issue) {
     ids.push(i.author)
@@ -215,13 +238,20 @@ priv fn urls_of(page: str, number: i64, is_merge: bool) -> (str, str) {
 }
 
 /// Comments in the repository `r`.
-pub fn comment_shapes(comments: Vec<bs.issues.Comment>, r: bs.repositories.Repository, site: str) -> Vec<IssueCommentShape> needs { bs.issues.Issues } fails { Refusal } {
+pub fn comment_shapes(comments: Vec<bs.issues.Comment>, r: bs.repositories.Repository, site: str) -> Vec<IssueCommentShape> needs { bs.issues.Issues, bs.attachments.Lists } fails { Refusal } {
     let people = persons([c.author ?? -1 for c in comments], site)?
-    [comment_shape(c, page_url(site, r), people) for c in comments]
+    let files = bs.web.attachments.from(try bs.attachments.Lists.of_comments([c.id for c in comments]))?
+    let out: Vec<IssueCommentShape> = []
+    for c in comments {
+        let shape = comment_shape(c, page_url(site, r), people)
+        shape.assets = [attachment_shape(f.file, site) for f in files if f.entry == .Some(c.id)]
+        out.push(shape)
+    }
+    out
 }
 
-pub fn one_comment(c: bs.issues.Comment, r: bs.repositories.Repository, site: str) -> IssueCommentShape needs { bs.issues.Issues } fails { Refusal } {
-    comment_shape(c, page_url(site, r), persons([c.author ?? -1], site)?)
+pub fn one_comment(c: bs.issues.Comment, r: bs.repositories.Repository, site: str) -> IssueCommentShape needs { bs.issues.Issues, bs.attachments.Lists } fails { Refusal } {
+    comment_shapes([c.clone()], r, site)?[0].clone()
 }
 
 /// A comment at lines of the merge request `number`, as clients of Forgejo and Gitea find it among the others.

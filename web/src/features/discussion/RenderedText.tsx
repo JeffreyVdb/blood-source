@@ -1,6 +1,7 @@
 import { createEffect, createSignal, Show } from 'solid-js';
 import * as t from '#texts/discussion';
 import { inWords } from '../../api/client';
+import type { Image } from '../../api/shapes-source';
 import { Icon } from '../../design/Icon';
 import { Markdown } from '../source/Markdown';
 import './discussion.css';
@@ -11,6 +12,8 @@ import './discussion.css';
  */
 export function RenderedText(props: {
   html: string;
+  /** Pictures in it whose size is known. */
+  images?: Image[];
   onTick?: (task: number, done: boolean) => Promise<unknown>;
 }) {
   let box!: HTMLDivElement;
@@ -70,7 +73,7 @@ export function RenderedText(props: {
         if (event.target instanceof HTMLInputElement) void tick(event.target);
       }}
     >
-      <Markdown html={props.html} />
+      <Markdown html={props.html} images={props.images} />
       <Boxes />
       <Show when={wrong()}>
         {(words) => (

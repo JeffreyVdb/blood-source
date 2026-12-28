@@ -8,6 +8,7 @@ Decided for phase 4 on 2026-12-27. [ARCHITECTURE.md](ARCHITECTURE.md) says where
 |---|---|
 | `bs.work` | What these services share: one `Failure`, and the database in words that fail with it |
 | `bs.issues` | Issues, comments, labels, milestones, assignees, reactions, revisions, lists and searches |
+| `bs.attachments` | Files that belong to these texts |
 | `bs.references` | What a text or a commit says about an issue, and which of it somebody may see |
 | `bs.templates` | Templates and forms for new issues and merge requests, read from the repository |
 | `bs.board` | Columns and cards |
@@ -84,6 +85,21 @@ References from elsewhere are not in the timeline: they are found in `issue_refe
 **The labels of a template** go to every issue that is made with it. Whoever maintains the repository wrote them there, so it does not matter whether the author may set labels. The server reads them from the template itself, and nobody can add others that way.
 
 **Templates** come from the default branch: `.forgejo/`, `.gitea/`, `.github/`, `docs/` and the top, as Forgejo documents, `issue_template` and `ISSUE_TEMPLATE/*.md`, `.yaml` forms, `config.yaml`, and the template for merge requests. A broken one is named with its mistake to those who may write, and does not get in the way of others. The first of these directories with issue templates counts, so that a repository can keep what it has for another forge. Answers to a form become a heading for each question with the answer below it. The server checks what is required, numbers and options. It leaves `regex` to the browser, because an expression from a stranger could take for ever. There it runs beside the page, in a worker, and is ended after two seconds. Then the answer counts as fitting.
+
+## Files at issues and comments
+
+`bs.attachments`, tables `attachments` and `attachment_uses`. The files themselves are in [the store of large files](LARGE-FILES.md#the-store), each once.
+
+- **Two ways.** The pages upload a file first and write its address `/attachments/{uuid}` into the text. The API of Forgejo and Gitea attaches it to an issue or comment that is there, and nobody has to name it in the text: then it is *listed* below. Reviews and comments at lines take files by their address.
+- **In the Markdown of a text, `/attachments/{uuid}` is an attached file**, also behind the address of this server, as a link or as an image. Every other address with a slash at its start is a path in the repository. In a README there are no attached files.
+- **Whoever may read one of the texts that use a file may see the file, and nobody else.** To know the address is not enough. In a review that is not sent yet, only its author sees it. A token needs the right that reading the text needs: `read:repository` for reviews and comments at lines, `read:issue` for issues and all other comments, and either of them for the text of a merge request or an upload of one's own that no text uses. One text is enough. What one may not see answers the same bytes as what does not exist, for every address and every token. So a text cannot bring a file to people either: when somebody writes the address of a file that they cannot see, it stays an address that leads nowhere.
+- **An upload that no text uses** is seen only by whoever uploaded it, and by their agents. After a day it is marked, and seven days later it goes, unless a text used it meanwhile. The step that deletes asks again.
+- **Earlier versions of a text keep their files**, because everybody can read those versions. So taking the address out of a text does not delete a file. A review that is not sent yet has no earlier versions: a file that its author takes out again is no part of it, and nobody else ever sees it.
+- **Deleting a file** is for whoever uploaded it and for those with `ManageIssues`. It is gone from all texts at once, and can come back for 30 days. Whoever may only change the text can take away a file of somebody else that is listed below it, and only there. If an earlier version of the text has it, it stays with that version. If the text itself names it, the answer is 422 with the code `attachment-in-text`: the text has to be edited. When an issue, a comment or a repository is deleted, its files are hidden with it. They come back with it, and go when it goes for good. A text can change while its file is deleted: if it still names the file, it has it again once the file is back.
+- **It is sent so that nothing in it can run here.** The type is what the first bytes prove, never what the name says: an HTML page is plain text. A policy forbids scripts and everything from elsewhere, also in an SVG. What is neither text nor a picture is a download.
+- **Limits:** 100 MB for a file and 5 GB for all files of one person with their agents ([CONFIGURATION.md](CONFIGURATION.md#settings)), 50 files at one text, with those listed below it, and 200 of one person that no text uses yet. Uploads share their places and their free space on the disk with Git LFS.
+- **Downloads are counted**, but not a picture that a page shows, a part of a file, or a small copy.
+- **Something else with files**, such as a release, gets a column of its own in `attachment_uses`. The rest stays as it is.
 
 ## Board
 
@@ -207,7 +223,7 @@ If a password got in, change it.
 - Numbers of comments at lines begin after 1,000,000,000,000. So they are never the number of an entry in the timeline, and an address such as `issues/comments/{id}` can tell them apart.
 - If the last verdict of an account is dismissed, it has none. An approval before it does not come back.
 - A review that was submitted cannot be deleted, only dismissed: by administrators, and by its author.
-- A comment that is deleted can come back for 30 days. If others answered it, an empty place stays where it was. A conversation of which nothing is left is only shown to those who can still bring something of it back.
+- A comment that is deleted can come back for 30 days. If others answered it, an empty place stays where it was. One that was deleted before its review was sent does not come back once it is sent: its words and files are gone then, and only the empty place stays if the review itself has an answer to it. A conversation of which nothing is left is only shown to those who can still bring something of it back.
 
 ## Protected branches
 

@@ -217,6 +217,8 @@ Leave a quarter of its width free around it. It is not turned, outlined, or put 
 - **Lines to comment on**: a "+" at the line under the pointer or the one chosen, always there on a phone. The arrow keys choose a line, with Shift several, and Enter or `c` writes. Whoever does not see the lines types their numbers. Once a review has begun, everything goes into it unless they say otherwise, and a bar at the lower edge counts what was not sent.
 - **Rule**: a rule for branches is a sentence about what it does, not a list of switches. Its form opens in its place.
 - **Entries**: rows with a name, a sentence and a time, for repositories, accounts and members. On a phone the time goes below.
+- **Large files**: shown as what they are, with "Large file" beside their size. Only a file that the server does not have looks different, and it says so in words. In a list of files they alone have a size beside the name, on a phone below it.
+- **Files of a text**: a paperclip at the end of the buttons above a field. While files are held over the field, it is Plasma and says what dropping does. A file on its way is a line below the field, with a vessel that fills; one that failed stays there with the reason and a way to try again. Files that are not in a text stand below it, pictures with a small square of themselves. One that was deleted stays in its place with the way back.
 - **Suggestions**: a field for an account, with those that fit below it.
 - **Shape**: grey lines in the form of a page that takes longer than a second. It does not move.
 - **Icons**: `ui/icons.svg`, 24 by 24, round ends, colour from the text.

@@ -3,7 +3,7 @@
 /// Git has and say that it is a pointer, and [[behind]] with the file that it stands for. Whatever shows a file
 /// asks here, and not `VersionControl`.
 ///
-/// `git archive` writes archives by itself, with pointers in them. `bs.web.raw` is the only place that starts it.
+/// `git archive` writes archives by itself. `bs.web.raw` is the only place that starts it, and [[filter]] gives it the large files.
 namespace bs.files
 
 /// What a pointer of Git LFS says about the file it stands for.

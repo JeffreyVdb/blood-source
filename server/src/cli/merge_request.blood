@@ -196,7 +196,7 @@ priv fn open_merge_request(o: MergeOpenArguments) -> Exit needs { Machine } fail
     let head = o.head.clone() ?? ask_git(["symbolic-ref", "--short", "HEAD"]) ?? fail Problem {
         what: "It is not said which branch to merge, and the current directory is on none.", next: "Name it with --head BRANCH.", exit: .Misused,
     }
-    let body = read_words(o.words, o.far.token_stdin)? ?? ""
+    let body = text_with_files(d, o.words, o.far.token_stdin)? ?? ""
     let base = o.base.clone() ?? understood<DefaultBranch>(d.forge.ask(.Get, "/api/v1${d.path()}", "")?.body)?.default_branch
     if base == head { fail Problem { what: "${bs.system.quoted(head)} cannot be merged into itself.", next: "Name the branch to merge with --head, or the one to merge into with --base.", exit: .Misused } }
     let title = if o.draft { "WIP: ${o.title}" } else { o.title.clone() }
@@ -213,14 +213,15 @@ priv fn comment_on_merge_request(c: MergeCommentArguments) -> Exit needs { Machi
     if c.at is .Some(_) && c.reply is .Some(_) { fail Problem { what: "--at and --reply cannot go together.", next: "A new conversation needs --at, and an answer --reply.", exit: .Misused } }
     if c.old && c.at is .None { fail Problem { what: "--old needs --at.", next: "Name the line with --at PATH:LINE.", exit: .Misused } }
     if c.at is .None && c.reply is .None {
-        return comment(CommentArguments { number: c.number.clone(), words: Words { body: c.words.body.clone(), body_file: c.words.body_file.clone() }, output: c.output, far: again(c.far) }, "pulls")?
+        let words = Words { body: c.words.body.clone(), body_file: c.words.body_file.clone(), attach: c.words.attach.clone() }
+        return comment(CommentArguments { number: c.number.clone(), words, output: c.output, far: again(c.far) }, "pulls")?
     }
     let n = number_in(c.number)?
     let spot: Option<(str, i64, i64)> = if c.at is .Some(text) {
         .Some(read_lines(text) ?? fail Problem { what: "${bs.system.quoted(text)} is no place in a file.", next: "Write it like src/a.c:12 or src/a.c:12-15.", exit: .Misused })
     } else { .None }
     let d = reach_repository(c.far)?
-    let body = read_words(c.words, c.far.token_stdin)? ?? fail no_text()
+    let body = text_with_files(d, c.words, c.far.token_stdin)? ?? fail no_text()
     let talks = "$OUR_API${d.path()}/pulls/$n/conversations"
     let made = if spot is .Some((path, first, last)) {
         d.forge.ask(.Post, talks, std.json.encode(TalkSent { path, side: if c.old { "old" } else { "new" }, first, last, body }))?
@@ -266,7 +267,7 @@ priv fn review(r: MergeReviewArguments) -> Exit needs { Machine } fails { Proble
     let count = (if r.approve { 1u64 } else { 0 }) + (if r.request_changes { 1 } else { 0 }) + (if r.comment { 1 } else { 0 })
     if count != 1 { fail Problem { what: "A review needs one verdict.", next: "Use one of --approve, --request-changes and --comment.", exit: .Misused } }
     let d = reach_repository(r.far)?
-    let body = read_words(r.words, r.far.token_stdin)? ?? ""
+    let body = text_with_files(d, r.words, r.far.token_stdin)? ?? ""
     if body.trim() == "" && !r.approve { fail no_text() }
     let (event, state): (str, str) = if r.approve { ("APPROVED", "approve") } else if r.request_changes { ("REQUEST_CHANGES", "changes") } else { ("COMMENT", "comment") }
     let made = understood<ReviewMade>(d.forge.ask(.Post, "/api/v1${d.path()}/pulls/$n/reviews", std.json.encode(ReviewSent { event, body, commit_id: r.commit.clone() ?? "" }))?.body)?
