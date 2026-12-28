@@ -170,7 +170,7 @@ pub fn examine(n: Names) -> Found needs { Host, copenssl.Sys, std.tasks.Tasks } 
     } else {
         for (address, port) in server_places(w.server) { if way_to(address, port.to_u32()) == .Refused && Sys.connect(c_text(address), port.to_u32(), 3000) != 0 { notes.push("The firewall rules keep the runner from the server at $address port $port. If the address of the server has changed, run: sudo systemctl reload ${n.unit()}") } }
     }
-    Found { good: !out.any({ c => !c.good }), at: (std.sys.Clock.now() / 1_000_000).to_i64(), checks: out, notes }
+    Found { good: !out.any({ c => !c.good }), at: bs.runner.time_ms(), checks: out, notes }
 }
 
 priv fn only_zeros(text: str) -> bool {

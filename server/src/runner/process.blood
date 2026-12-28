@@ -291,7 +291,7 @@ pub fn run_program_while(p: Program, limit_ms: u64, most: u64, why_over: () -> O
 /// Milliseconds on a clock that only moves forward.
 pub fn now_ms() -> u64 { std.perf.now_ns() / 1_000_000 }
 /// Milliseconds since 1970.
-pub fn time_ms() -> i64 needs { std.sys.Clock } { (std.sys.Clock.now() / 1_000_000).to_i64() }
+pub fn time_ms() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000 }
 
 /// Starts a program that goes on when this one ends, gives it all of its input, and answers its number. What it prints
 /// goes where the errors of this one go. Later [[is_over]] has to be asked, or it stays in the list of the system.
