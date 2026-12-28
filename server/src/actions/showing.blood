@@ -171,13 +171,26 @@ priv fn form_of(who: bs.access.Subject, repository: i64, name: str, ref: str) ->
     Form { path: f.path.clone(), ref: at.ref.clone(), inputs: t.inputs.clone() }
 }
 
-/// What a run that comes from a merge request changes of workflows and actions. `None` if it is about no change, or Git cannot say.
-priv fn touched_by(repository: i64, number: i64) -> Option<Touched> needs { sql.Db, Sources } fails { bs.work.Failure } {
-    let r = run_numbered(repository, number)?
-    if !runs_proposed(r.event) || r.base_ref == "" { return .None }
-    let base = Sources.resolve(repository, "refs/heads/${r.base_ref}")? ?? return .None
-    let all = Sources.changed(repository, base.commit, r.commit_id, true)? ?? return .None
-    .Some(Touched { base: base.commit.clone(), head: r.commit_id.clone(), paths: [p.clone() for p in all if is_of_actions(p)] })
+/// What each of these runs changes of workflows and actions, if it comes from a merge request. `None` if it is about no change, or Git cannot say.
+priv fn touched_by(repository: i64, numbers: Vec<i64>) -> Vec<Option<Touched>> needs { sql.Db, Sources } fails { bs.work.Failure } {
+    // Most runs that wait together are about one change.
+    let known: Vec<(str, str, Option<Touched>)> = []
+    let out: Vec<Option<Touched>> = []
+    for number in numbers {
+        let r = run_numbered(repository, number)?
+        if !runs_proposed(r.event) || r.base_ref == "" { out.push(.None); continue }
+        if known.find({ k => k.0 == r.base_ref && k.1 == r.commit_id }) is .Some(k) { out.push(k.2.clone()); continue }
+        let one = touched_between(repository, r.base_ref, r.commit_id)?
+        known.push((r.base_ref.clone(), r.commit_id.clone(), one.clone()))
+        out.push(one)
+    }
+    out
+}
+
+priv fn touched_between(repository: i64, base_ref: str, commit: str) -> Option<Touched> needs { Sources } fails { bs.work.Failure } {
+    let base = Sources.resolve(repository, "refs/heads/$base_ref")? ?? return .None
+    let all = Sources.changed(repository, base.commit, commit, true)? ?? return .None
+    .Some(Touched { base: base.commit.clone(), head: commit.clone(), paths: [p.clone() for p in all if is_of_actions(p)] })
 }
 
 priv fn is_of_actions(path: str) -> bool {

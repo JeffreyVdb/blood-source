@@ -8,6 +8,7 @@ import { Page } from '../../app/Page';
 import { usePage } from '../../app/use-page';
 import { FormError } from '../../design/Field';
 import { Icon } from '../../design/Icon';
+import { inText, Name } from '../../design/Name';
 import { Rendered } from '../../design/Rendered';
 import { RowsShape } from '../../design/Shape';
 import { Time } from '../../design/Time';
@@ -43,6 +44,7 @@ function Job(props: { data: JobData }) {
   const job = () => props.data.jobs.find(({ place }) => place === props.data.place)!;
   const isOpen = () => job().state !== 'done';
   const mayWrite = () => props.data.may.change && !repo().archived;
+  const mayDecide = () => props.data.may.decide && !repo().archived;
   const now = useSeconds(() => job().state === 'running');
   const attempt = () => (props.data.attempt < run().attempt ? props.data.attempt : undefined);
   useLookingAgain(
@@ -76,7 +78,7 @@ function Job(props: { data: JobData }) {
   };
 
   const Do = () => (
-    <Show when={mayWrite()}>
+    <Show when={isOpen() ? mayWrite() : mayDecide()}>
       <Show
         when={isOpen()}
         fallback={
@@ -98,7 +100,10 @@ function Job(props: { data: JobData }) {
   );
 
   return (
-    <Page title={t.jobTitle({ job: job().name, number: String(run().number) })} heading="own">
+    <Page
+      title={t.jobTitle({ job: inText(job().name), number: String(run().number) })}
+      heading="own"
+    >
       <RunHead data={props.data} now={now()} job={job()} end={<Do />}>
         <div class="act-about act-facts">
           <span role="status">
@@ -109,7 +114,7 @@ function Job(props: { data: JobData }) {
           </Show>
           <Show when={job().started_at}>{(at) => <Time at={at()} />}</Show>
           <Show when={job().runner}>
-            {(name) => <span>{t.on({ runner: () => <bdi>{name()}</bdi> })}</span>}
+            {(name) => <span>{t.on({ runner: () => <Name of={name()} /> })}</span>}
           </Show>
           <Show when={job().kept}>
             <span>{t.kept}</span>
@@ -150,8 +155,8 @@ function Job(props: { data: JobData }) {
                   aria-current={one().job.place === props.data.place ? 'page' : undefined}
                 >
                   <StateMark look={lookOfJob(one().job)} hidden />
-                  <span class="cut" dir="auto">
-                    {one().job.name}
+                  <span class="cut">
+                    <Name of={one().job.name} />
                   </span>
                 </a>
               )}

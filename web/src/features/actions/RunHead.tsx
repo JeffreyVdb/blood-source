@@ -11,6 +11,7 @@ import { withQuery } from '../../app/query';
 import { FormError } from '../../design/Field';
 import { Icon } from '../../design/Icon';
 import { Menu } from '../../design/Menu';
+import { Name } from '../../design/Name';
 import { Time } from '../../design/Time';
 import { Person } from '../discussion/Person';
 import { createAct } from '../settings/act';
@@ -44,6 +45,8 @@ export function RunHead(props: {
   const repo = () => props.data.repo;
   const run = () => props.data.run;
   const mayWrite = () => props.data.may.change && !repo().archived;
+  /** Running again, and deleting. */
+  const mayDecide = () => props.data.may.decide && !repo().archived;
   const isDone = () => run().state === 'done';
   const didFail = () => run().result === 'failure' || run().result === 'cancelled';
   const at = () => `${theirs(repo())}/runs/${run().id}`;
@@ -68,8 +71,8 @@ export function RunHead(props: {
       <p class="crumbs act-crumbs">
         <a href={actionsAddress(repo())}>{t.actions}</a>
         <span class="crumb-slash">/</span>
-        <a href={`${actionsAddress(repo())}?workflow=${encodeURIComponent(run().path)}`} dir="auto">
-          {flowName(run().workflow, run().path)}
+        <a href={`${actionsAddress(repo())}?workflow=${encodeURIComponent(run().path)}`}>
+          <Name of={flowName(run().workflow, run().path)} />
         </a>
         <Show when={props.job}>
           <span class="crumb-slash">/</span>
@@ -83,28 +86,28 @@ export function RunHead(props: {
           when={props.job}
           fallback={
             <Heading class="page-title">
-              <span dir="auto">{run().title || flowName(run().workflow, run().path)}</span>{' '}
+              <Name of={run().title || flowName(run().workflow, run().path)} />{' '}
               <span class="act-number num">#{run().number}</span>
             </Heading>
           }
         >
           {(job) => (
             <Heading class="page-title">
-              <span dir="auto">{job().name}</span>
+              <Name of={job().name} />
             </Heading>
           )}
         </Show>
         <Show when={props.job}>
           <div class="act-title-end">{props.end}</div>
         </Show>
-        <Show when={mayWrite() && !props.job}>
+        <Show when={(mayWrite() || mayDecide()) && !props.job}>
           <div class="act-title-end">
-            <Show when={!isDone()}>
+            <Show when={!isDone() && mayWrite()}>
               <ActButton busy={busy('cancel')} onClick={() => void cancel()}>
                 {t.cancel}
               </ActButton>
             </Show>
-            <Show when={isDone() && !run().mistake}>
+            <Show when={isDone() && !run().mistake && mayDecide()}>
               <Show
                 when={didFail()}
                 fallback={
@@ -149,7 +152,7 @@ export function RunHead(props: {
                 </Menu>
               </Show>
             </Show>
-            <Show when={isDone() && props.data.may.decide}>
+            <Show when={isDone() && mayDecide()}>
               <button
                 class="icon-button"
                 type="button"

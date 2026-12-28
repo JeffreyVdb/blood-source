@@ -27,8 +27,11 @@ export interface Mark {
   isEnd: boolean;
 }
 
-/** What the marks between `from` and `to` say. A group in a group begins a new one, as on GitHub. */
-export function groupsOf(marks: readonly Mark[], { from, to }: Lines): Group[] {
+/**
+ * What the marks between `from` and `to` say. A group in a group begins a new one, as on GitHub.
+ * From `known` on nobody has looked for marks. A group that is still open there would fold all that follows, so it is none.
+ */
+export function groupsOf(marks: readonly Mark[], { from, to }: Lines, known = Infinity): Group[] {
   const groups: Group[] = [];
   let open: number | undefined;
   const close = (end: number, closed: boolean) => {
@@ -43,7 +46,7 @@ export function groupsOf(marks: readonly Mark[], { from, to }: Lines): Group[] {
       open = mark.number;
     }
   }
-  close(to, false);
+  if (known >= to) close(to, false);
   return groups;
 }
 

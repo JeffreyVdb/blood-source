@@ -3,6 +3,7 @@ import * as t from '#texts/run';
 import type { JobLine, RunData } from '../../api/shapes-actions';
 import { list } from '../../app/language';
 import { Icon } from '../../design/Icon';
+import { inText, Name } from '../../design/Name';
 import { StateMark, Waiting } from './parts';
 import { jobAddress } from './places';
 import { lookOfJob, reasonInWords, tookInWords } from './words';
@@ -44,7 +45,9 @@ export function JobRows(props: { data: RunData; now: number }) {
   const attempt = () =>
     props.data.attempt < props.data.run.attempt ? props.data.attempt : undefined;
   const namesOf = (places: number[]) =>
-    list(props.data.jobs.filter((job) => places.includes(job.place)).map(({ name }) => name));
+    list(
+      props.data.jobs.filter((job) => places.includes(job.place)).map(({ name }) => inText(name)),
+    );
   const to = (job: JobLine) =>
     jobAddress(props.data.repo, props.data.run.number, job.place, attempt());
   return (
@@ -63,9 +66,16 @@ export function JobRows(props: { data: RunData; now: number }) {
                 <StateMark look={lookOfJob(job())} hidden />
                 <div class="entry">
                   <p class="entry-name">
-                    <Show when={!job().calls} fallback={<strong dir="auto">{job().name}</strong>}>
-                      <a href={to(job())} dir="auto">
-                        {job().name}
+                    <Show
+                      when={!job().calls}
+                      fallback={
+                        <strong>
+                          <Name of={job().name} />
+                        </strong>
+                      }
+                    >
+                      <a href={to(job())}>
+                        <Name of={job().name} />
                       </a>
                     </Show>
                   </p>

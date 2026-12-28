@@ -23,6 +23,7 @@ priv fn differs() -> Vec<(str, u16)> {
         ("PUT /actions/workflows/{workflow}/enable", 403),
         ("PUT /actions/workflows/{workflow}/disable", 403),
         ("POST /actions/runs/{number}/approve", 403),
+        ("POST /actions/approvals", 403),
         ("GET /actions/trusted", 403),
         ("PUT /actions/trusted/{username}", 403),
         ("DELETE /actions/trusted/{username}", 403),

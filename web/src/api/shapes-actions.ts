@@ -192,7 +192,7 @@ export interface RunData extends OfRun {
   artifacts: Artifact[];
   more_artifacts: boolean;
   /** What a run that waits for approval changes in the files of workflows. */
-  touched: { paths: string[]; diff: Diff | null } | null;
+  touched: { paths: string[]; diff: Diff | null; hidden: Hidden[] } | null;
 }
 
 export interface Step {
@@ -216,6 +216,12 @@ export interface JobData extends OfRun {
   log: { job: number; lines: number | null; gone_at: string | null };
 }
 
+/** A file whose change is not in the diff, and why. */
+export interface Hidden {
+  path: string;
+  why: 'many' | 'slow' | 'busy' | 'large' | 'unknown';
+}
+
 /** What a workflow asks for before it starts. */
 export interface StartForm {
   path: string;
@@ -235,6 +241,8 @@ export interface Held {
   runs: RunLine[];
   /** The files of workflows that it changes. Null if the server could not say. */
   paths: string[] | null;
+  /** The server could not say it for one of the runs from outside. */
+  unknown: boolean;
 }
 
 // Settings

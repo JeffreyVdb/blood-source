@@ -69,6 +69,8 @@ export function TextArea(props: Props & { rows?: number; code?: boolean }) {
         dir={props.code ? undefined : 'auto'}
         defaultValue={props.value ?? ''}
         spellcheck={props.code ? 'false' : undefined}
+        // As for a line of text, and because it can be a secret.
+        autocomplete="off"
         aria-invalid={invalid(props.error, props.invalid)}
         aria-describedby={`${props.name}-note`}
       />

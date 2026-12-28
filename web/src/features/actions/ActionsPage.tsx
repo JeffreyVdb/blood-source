@@ -14,6 +14,7 @@ import { usePage } from '../../app/use-page';
 import { Empty } from '../../design/Empty';
 import { FormError } from '../../design/Field';
 import { Icon } from '../../design/Icon';
+import { inText, Name, shown } from '../../design/Name';
 import { Pages } from '../../design/Pages';
 import { RowsShape } from '../../design/Shape';
 import { Time } from '../../design/Time';
@@ -140,7 +141,7 @@ function Runs(props: { data: ActionsOn }) {
         <Show when={props.data.nobody}>
           <p class="error">
             <Icon name="issue" />
-            {t.nobody({ name: asked().by })}
+            {t.nobody({ name: inText(asked().by) })}
           </p>
         </Show>
         <Show
@@ -181,13 +182,13 @@ function RunRow(props: { repo: Repo; run: RunLine; now: number }) {
       <StateMark look={lookOfRun(run())} hidden />
       <div class="entry">
         <p class="entry-name">
-          <a href={runAddress(props.repo, run().number)} dir="auto">
-            {run().title || flowName(run().workflow, run().path)}
+          <a href={runAddress(props.repo, run().number)}>
+            <Name of={run().title || flowName(run().workflow, run().path)} />
           </a>
         </p>
         <p class="act-about">
           <span class="num">#{run().number}</span>
-          <span dir="auto">{flowName(run().workflow, run().path)}</span>
+          <Name of={flowName(run().workflow, run().path)} />
           <Cause repo={props.repo} run={run()} />
           <Show when={run().by}>{(by) => <span dir="auto">{nameOf(by())}</span>}</Show>
           <Show when={run().attempt > 1}>
@@ -233,7 +234,11 @@ function Filters(props: { data: ActionsOn; ref: (element: HTMLElement) => void }
     words = value,
   ) => {
     const isThere = !value || options.some((option) => option.value === value);
-    return [{ value: '', words: every }, ...(isThere ? [] : [{ value, words }]), ...options];
+    return [
+      { value: '', words: every },
+      ...(isThere ? [] : [{ value, words: shown(words) }]),
+      ...options,
+    ];
   };
   return (
     <div
@@ -264,7 +269,7 @@ function Filters(props: { data: ActionsOn; ref: (element: HTMLElement) => void }
         options={having(
           t.allBranches,
           asked().branch,
-          props.data.branches.map((name) => ({ value: name, words: name })),
+          props.data.branches.map((name) => ({ value: name, words: shown(name) })),
         )}
       />
       <Pick

@@ -367,6 +367,49 @@ test "an approval is for the commit that is proposed now, and pages show what is
     }
 }
 
+test "several runs are approved in one request, or none of them" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("web")?
+        defer { tmp.close()? }
+        let store = bs.store.open(tmp.join("data")?, .{ readers: 1 })?
+        defer bs.store.Store.close(move store)
+        let v = settle_village(store.handle(), tmp.join("data")?)?
+        let t = v.town.clone()
+        let (id, _) = ids_in(t, "vault")
+        let tip = field(expect(t, t.bob, "GET", "/api/v1/repos/bob/vault/branches/topic", "", 200)?.split("\"commit\":")[1], "id")
+        provide { bs.store.Database(t.db) } {
+            // The first has the workflow of the base branch, and the second one of the fork.
+            for (number, event, is_outside) in [(2i64, "pull_request_target", 0i64), (3, "pull_request", 1)] {
+                let _ = sql"INSERT INTO runs (repository_id, number, path, name, title, content, workflow_commit, event, payload,
+                    commit_id, status_commit, ref, is_outside, state, created_at, issue_id, actor_id)
+                    SELECT $id, $number, 'b.yml', 'b', 'b', '', '', $event, '{}', $tip, $tip, '', $is_outside, 'blocked', 1, id, (SELECT id FROM accounts WHERE name = 'dave')
+                    FROM issues WHERE repository_id = $id AND number = 1".exec()?
+            }
+        }
+        // What the one from outside changes is not known, and the other one does not hide that.
+        assert page_of(t, v.erin, "/bob/vault/pulls/1", 200)?.contains(r#""paths":null,"unknown":true"#)
+        // Also not if Git knows it for one from outside: then the page has what is known, and says that something is not.
+        for (event, outside, base) in [("pull_request", 1i64, "main"), ("pull_request_target", 0, "")] {
+            provide { bs.store.Database(t.db) } { let _ = sql"UPDATE runs SET event = $event, is_outside = $outside, base_ref = $base WHERE repository_id = $id AND number = 2".exec()? }
+            let paths = if base == "" { "null" } else { "[]" }
+            assert page_of(t, v.erin, "/bob/vault/pulls/1", 200)?.contains("\"paths\":$paths,\"unknown\":true")
+        }
+        assert page_of(t, v.dave, "/bob/vault/pulls/1", 200)?.contains(r#""held":null"#)
+
+        let at = "$OUR_ACTIONS/approvals"
+        let (good, bad) = ("{\"number\":2,\"commit\":\"$tip\"}", "{\"number\":3,\"commit\":\"x\"}")
+        for body in ["{}", r#"{"runs":[]}"#, r#"{"runs":[{"number":2}]}"#, "{\"runs\":[${std.text.join([good.clone() for _ in 0..101], ",")}]}"] {
+            assert field(expect(t, v.erin, "POST", at, body, 422)?, "code") == "bad-field"
+        }
+        assert field(expect(t, v.erin, "POST", at, "{\"runs\":[$good,$bad],\"trust\":true}", 409)?, "code") == "run-other-commit"
+        provide { bs.store.Database(t.db) } { assert bs.work.number(sql"SELECT count(*) FROM runs WHERE repository_id = $id AND approved_at IS NOT NULL")? == 0 }
+        assert expect(t, v.erin, "GET", "$OUR_ACTIONS/trusted", "", 200)? == "[]"
+        let _ = expect(t, v.erin, "POST", at, "{\"runs\":[$good,{\"number\":3,\"commit\":\"$tip\"}],\"trust\":true}", 204)?
+        provide { bs.store.Database(t.db) } { assert bs.work.number(sql"SELECT count(*) FROM runs WHERE repository_id = $id AND approved_at IS NOT NULL")? == 2 }
+        assert expect(t, v.erin, "GET", "$OUR_ACTIONS/trusted", "", 200)?.contains(r#""account":"dave""#)
+    }
+}
+
 test "a job whose labels nobody knows waits in whole sentences" {
     for why in ["no-labels", "no-outside", "paused", "offline"] {
         let none = bs.web.runs.wait_words(bs.actions.Wait { why: why.clone(), runs: [], places: [], labels: [] }, [], false)
