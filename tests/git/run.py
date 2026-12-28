@@ -175,6 +175,21 @@ class Exchange(Case):
         w.server.stop()
         self.assertEqual(w.server.problems(), [])
 
+    def test_commits_that_git_cannot_turn_into_mail(self):
+        w = self.world(ssh=False)
+        w.create("odd", private=False)
+        here = w.make(commits=2)
+        parent, tree = w.git(None, "rev-parse", "HEAD^", "HEAD^{tree}", cwd=here).stdout.split()
+        for date, extra in (("9223372036854775806 +1400", ""), ("1700000000 +0000", "parent xyz\n")):
+            who = f"Ada <ada@example.org> {date}"
+            text = f"tree {tree}\nparent {parent}\nauthor {who}\ncommitter {who}\n{extra}\nodd\n"
+            oid = w.git(None, "hash-object", "-w", "-t", "commit", "--literally", "--stdin", stdin=text, cwd=here).stdout.strip()
+            w.git("bob", "push", "-q", w.url("bob/odd", "bob", "http"), f"+{oid}:refs/heads/main", cwd=here)
+            self.assertEqual(w.ask("bob", "GET", "repos/bob/odd/commits")[0]["sha"], oid)
+            path = f"/bob/odd/commit/{oid}"
+            self.assertEqual(w.raw("GET", path + ".patch")[0], 422)
+            self.assertEqual(w.raw("GET", path + ".diff")[0], 200)
+
     def test_the_first_push_chooses_the_default_branch(self):
         w = self.world()
         cases = [(["trunk"], "trunk"), (["dev", "master"], "master"), (["dev", "other"], "main"), (["main", "dev"], "main")]

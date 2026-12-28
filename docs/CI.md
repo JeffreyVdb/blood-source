@@ -6,7 +6,7 @@ Run `scripts/check` from a checkout with the full Git history. It runs the x86-6
 
 You need x86-64 Linux, a systemd user session with cgroup v2, KVM access, unprivileged user and mount namespaces, executable /dev/shm, rootless Podman with subordinate IDs, OpenSSH client and server, OpenSSL, Git, curl, a C compiler, Python 3.11+, Node and the usual [build tools](../CONTRIBUTING.md). Install Chrome or Chromium or set `CHROME` to its executable. A missing prerequisite fails the command. Do not give the installer root on the workstation.
 
-The host shares up to three slots under `$XDG_CACHE_HOME/blood-source` (normally `~/.cache/blood-source`). Each gets up to eight processors and 7 GiB. One 5 GiB Podman guest runs at a time. QEMU boots a disposable overlay on the cached Ubuntu image with a new SSH key and a loopback port. Only the guest installs services. Checkouts own their own build and runner stores. Use a separate checkout per run.
+The host shares up to three slots under `$XDG_CACHE_HOME/blood-source` (normally `~/.cache/blood-source`). Each gets up to eight processors and 7 GiB. One 5 GiB Podman guest runs at a time. QEMU boots a disposable overlay on the cached Ubuntu image with a new SSH key and a loopback port. Only the guest installs services. Checkouts own their own build and runner stores. Within each checkout, runner setup, runner and the end-to-end Actions suite share a lock. Missing tools and unavailable disk tests fail the full check. Use a separate checkout per run.
 
 For a single step use `scripts/check --list`, then for example `scripts/check test` or `EXTERNAL_SUITES="git crash" scripts/check external` after building. `CHECK_SEED=42` shuffles external suites and prints their order. `TZ=Asia/Kathmandu CHECK_DATE=2028-02-29 scripts/check` changes the time zone and the disposable guest's date. `taskset -c 0-1 scripts/check` restricts the host checks to two available CPUs. The host clock stays untouched. The retention tests supply their own server clock.
 
@@ -39,7 +39,7 @@ Identify what a user would lose. Keep one direct check for acknowledged data, ac
 
 ## Main
 
-[main.yml](../.github/workflows/main.yml) runs ASan, TSan and UBSan on both architectures and the remaining arm64 suites, including exhaustive storage interruptions. Chrome runs only on x64. Sanitizer-only faults can first appear after merge. Investigate every failed attempt using `scripts/ci-failures --limit 30`. It prints the first relevant diagnostic per job and links to the attempt, including failures hidden by a later rerun. Check the log before assigning a cause. A workflow only on main can have at most four jobs.
+[main.yml](../.github/workflows/main.yml) runs ASan, TSan and UBSan on both architectures and the remaining arm64 suites, with exhaustive storage interruptions on arm64 only. Chrome runs only on x64. Sanitizer-only faults can first appear after merge. Investigate every failed attempt using `scripts/ci-failures --limit 30`. It prints the first relevant diagnostic per job and links to the attempt, including failures hidden by a later rerun. Check the log before assigning a cause. A workflow only on main can have at most four jobs.
 
 A release and a deployment first ask
 

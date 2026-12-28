@@ -57,15 +57,25 @@ def measures(files):
             for (key, variant), values in sorted(groups.items())}
 
 
+def machine(data):
+    # sync_ms is a measurement that varies from one invocation to the next.
+    return {k: v for k, v in data["machine"].items() if k != "sync_ms"}
+
+
 def report(data, dest):
     arch = data["machine"]["arch"]
     if dest.exists():
         last = json.loads(dest.read_text())
         previous, date = last["values"], last["begun"]
+        comparable = machine(last) == machine(data)
     else:
-        latest = max(p for p in (HERE / "results").iterdir() if p.is_dir())
+        latest = TABLES["latest"]()
         published = [json.loads(p.read_text()) for p in latest.glob(f"*-{arch}.json") if not p.name.startswith("by-hand-")]
-        previous, date = measures(published), f"published {latest.name} (different machines)"
+        previous, date = measures(published), f"published {latest.name}"
+        comparable = bool(published) and all(machine(f) == machine(data) for f in published)
+    if not comparable:
+        previous = {}
+        date += " (different machine or no baseline)"
     values = measures([data])
     if not values:
         sys.exit("No headline measurements were returned. Kept the previous result.")
@@ -73,8 +83,9 @@ def report(data, dest):
         old = previous.get(key, {}).get("median")
         row["change"] = None if old is None else round(row["median"] - old, 4)
     summary = {k: data[k] for k in ("begun", "quick", "commit", "dirty", "machine", "lock")}
-    summary.update(previous=date, values=values, publication=publication(),
-                   publishable=not data["quick"] and not data["dirty"] and dest.stem.endswith("-all"))
+    summary.update(previous=date, comparable=comparable, values=values, publication=publication(),
+                   publishable=comparable and not data["quick"] and not data["dirty"] and dest.stem.endswith("-all")
+                   and not any(row["noisy"] for row in values.values()))
     temporary = dest.with_suffix(".tmp")
     temporary.write_text(json.dumps(summary, indent=2) + "\n")
     temporary.replace(dest)

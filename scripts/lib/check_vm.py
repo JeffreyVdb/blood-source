@@ -118,7 +118,9 @@ def main():
                 if archive.wait():
                     sys.exit("Could not send installation tests to the guest")
             run(*ssh, f"sudo python3 tests/install/inside.py machine $PWD/{releases}")
-            run(*ssh, "BLOOD_SOURCE_TEST_ROOT=all python3 tests/runner_setup/run.py build/linux-x64/blood-source")
+            with open("build/check-runner.lock", "a") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                run(*ssh, "BLOOD_SOURCE_TEST_ROOT=all python3 tests/runner_setup/run.py build/linux-x64/blood-source")
 
 
 if __name__ == "__main__":

@@ -32,6 +32,13 @@ def plain_of(variant):
     return re.sub("-(durable|lean|nocache|nohooks)$", "", variant)
 
 
+def latest():
+    """Successive sets on a day end in -2, -3, ... -10."""
+    dated = [(m[1], int(m[2] or 1), p) for p in RESULTS.iterdir()
+             if p.is_dir() and (m := re.fullmatch(r"(\d{4}-\d\d-\d\d)(?:-(\d+))?", p.name))]
+    return max(dated)[2]
+
+
 class Results:
     def __init__(self, place):
         self.files = [json.loads(p.read_text()) for p in sorted(place.glob("*.json"))]
@@ -39,7 +46,7 @@ class Results:
         assert not any(f["quick"] or f["dirty"] for f in self.files), "a trial, or a build with changes that nobody committed, is no result"
         self.values = {}
         for f in self.files:
-            f["where"] = f["machine"]["arch"] if f["run"] else BY_HAND
+            f["where"] = f["machine"]["arch"] if f["run"] or f.get("local_release") else BY_HAND
             for visit in f["visits"]:
                 for name, value in visit["values"].items():
                     # Pushes are also made while cycles are counted. Their times are not those of the part for pushes.
@@ -530,7 +537,7 @@ def number(value):
 
 def summary(r):
     ran = [f for f in r.files if f["where"] != BY_HAND]
-    assert len({f["commit"] for f in ran}) == 1, "the results of GitHub's machines are of more than one commit"
+    assert len({f["commit"] for f in ran}) == 1, "the architecture results are from more than one commit"
     out = {"date": min(f["begun"] for f in ran)[:10], "rules": "bench/TASKS.md", "versions": ran[0]["lock"], "numbers": {}}
     for name, key, unit in SUMMARY:
         out["numbers"][name] = {"unit": unit} | {arch: {v: number(r.get(arch, key, v)) for v in PLAIN} for arch in ARCHES}
@@ -543,7 +550,7 @@ def summary(r):
 
 def main():
     check = sys.argv[1:] == ["--check"]
-    r = Results(max(p for p in RESULTS.iterdir() if p.is_dir()))
+    r = Results(latest())
     text = DOCUMENT.read_text()
     used = re.findall(r"^<!-- table (\S+) -->$", text, re.M)
     assert set(used) == {*TABLES, *LAST}, f"tables without a place or unknown: {set(used) ^ {*TABLES, *LAST}}"

@@ -77,12 +77,12 @@ ssize_t write(int fd, const void *data, size_t n) {
 """
 
 
-def build_shim(top):
+def build_shim(top, source=SHIM):
     compiler = shutil.which("cc") or shutil.which("gcc") or shutil.which("clang")
     if not compiler:
-        raise h.Skipped("no C compiler to build the library that watches fsync")
+        raise RuntimeError("no C compiler for the test library")
     with open(top + "/shim.c", "w") as f:
-        f.write(SHIM)
+        f.write(source)
     subprocess.run([compiler, "-O1", "-shared", "-fPIC", "-o", top + "/shim.so", top + "/shim.c", "-ldl"], check=True)
     return {"LD_PRELOAD": top + "/shim.so", "SHIM_LOG": top + "/log"}
 

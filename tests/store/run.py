@@ -27,7 +27,7 @@ def compile_strictly():
     """Our own C code gives no warnings."""
     compiler = shutil.which("cc") or shutil.which("gcc") or shutil.which("clang")
     if not compiler:
-        return 0, "SKIPPED: no C compiler, so the C code was not checked for warnings\n"
+        return 1, "No C compiler, so the C code was not checked for warnings\n"
     with tempfile.TemporaryDirectory() as out:
         command = [compiler, "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2", "-c", "-I", NATIVE + "/sqlite", NATIVE + "/csqlite.c", "-o", out + "/csqlite.o"]
         done = subprocess.run(command, capture_output=True, text=True)

@@ -12,8 +12,13 @@ LISTENERS = {"bind", "create_server", "TCPServer", "ThreadingTCPServer", "HTTPSe
 
 
 def mistakes(tree):
-    polling = {id(child) for loop in ast.walk(tree) if isinstance(loop, (ast.For, ast.While))
-               for statement in loop.body for child in ast.walk(statement)}
+    polling = set()
+    for loop in ast.walk(tree):
+        if not isinstance(loop, (ast.For, ast.While)):
+            continue
+        if isinstance(loop, ast.While) and not isinstance(loop.test, ast.Constant) or any(
+                isinstance(n, (ast.Break, ast.Return, ast.Raise)) for n in ast.walk(loop)):
+            polling.update(id(child) for statement in loop.body for child in ast.walk(statement))
     for node in ast.walk(tree):
         if isinstance(node, ast.Constant) and isinstance(node.value, str):
             # Embedded shell programs also need a gate. Allow polling in "while ... do sleep ...".
@@ -24,8 +29,13 @@ def mistakes(tree):
             address = node.args[0]
             if name in ("sleep", "Timer") and id(node) not in polling:
                 yield node, "wait for an event instead of sleeping"
-            if name in ("urlopen", "urlretrieve", "Request", "get", "post") and isinstance(address, ast.Constant):
-                url = address.value
+            if name in ("urlopen", "urlretrieve", "Request", "get", "post"):
+                # Only check a literal host. A path or query may be interpolated.
+                if isinstance(address, ast.JoinedStr):
+                    prefix = getattr(address.values[0], "value", "") if address.values else ""
+                    url = prefix if isinstance(prefix, str) and re.match(r"https?://[^/:?#]+[/:?#]", prefix) else ""
+                else:
+                    url = getattr(address, "value", "")
                 if isinstance(url, str) and url.startswith(("http://", "https://")) and urlsplit(url).hostname not in ("localhost", "127.0.0.1", "::1"):
                     yield node, "fetch pinned inputs during preparation, before tests"
             if name in LISTENERS and isinstance(address, ast.Tuple) and len(address.elts) == 2:

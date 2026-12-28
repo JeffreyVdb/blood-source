@@ -224,3 +224,8 @@ test "an answer that is cut short or too large is a failure" {
         assert body_of(std.text.join(Vec.filled<str>(40000, "a"), "")) == "Kind.TooLarge"
     }
 }
+
+test "a response header cannot contain a bare line feed" {
+    let head = std.bytes.Bytes.from_vec(std.bytes.of_str("HTTP/1.1 200 OK\r\nX-Note: one\ntwo"))
+    assert parse_head(head) is .None
+}

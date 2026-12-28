@@ -1,5 +1,6 @@
 """Backups beside a server that writes, and places that a backup must not go to."""
 
+import fcntl
 import hashlib
 import json
 import os
@@ -84,6 +85,44 @@ def a_name_that_is_not_synced_is_a_failure():
         assert "No backup was made" not in done.stderr and ops.answer("backup", "verify", made[0])["ok"], done
 
 
+# Leave a successful lock alone. On real contention, make the first refusal final
+# so the test does not have to wait through the command's 20 seconds of retries.
+LOCK = r"""
+#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <errno.h>
+int flock(int fd, int how) {
+    int (*lock)(int, int) = dlsym(RTLD_NEXT, "flock");
+    int rc = lock(fd, how);
+    if (rc < 0 && errno == EWOULDBLOCK) errno = ENOLCK;
+    return rc;
+}
+"""
+
+
+def keep_needs_the_lock():
+    with h.scratch() as top:
+        data, there = top + "/data", top + "/b"
+        ops.filled(data, 1)
+        os.mkdir(there)
+        earlier = ops.answer("backup", there, "--data", data)["path"]
+        lock = f"{there}/{ops.LOCK}"
+        args = ("backup", there, "--data", data, "--keep", "1")
+        with open(lock, "r+") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            env = {"PATH": os.environ["PATH"], **build_shim(top, LOCK)}
+            result = subprocess.run(ops.command(*args, "--json"), capture_output=True, env=env, check=True, timeout=60)
+            made = json.loads(result.stdout)
+            assert not made["deleted"] and "Could not lock" in made["notes"][-1], made
+        os.remove(lock)
+        os.symlink(earlier + "/manifest.json", lock)
+        before = os.lstat(lock)
+        again = ops.answer(*args)
+        assert not again["deleted"] and "not an ordinary file" in again["notes"][-1], again
+        assert os.lstat(lock).st_ino == before.st_ino and ops.answer("backup", "verify", earlier)["ok"]
+        assert ops.finished(there) == sorted([earlier, made["path"], again["path"]])
+
+
 def keep_deletes_only_old_complete_backups():
     with h.scratch() as top:
         data, other, there = top + "/data", top + "/other", top + "/b\n x"
@@ -122,11 +161,12 @@ def keep_deletes_only_old_complete_backups():
         newer = f"{there}/blood-source-20200304T000000000Z"
         shutil.copytree(good[0], newer)
         with open(newer + "/manifest.json") as f:
-            text = json.dumps({**json.load(f), "format": 99})
+            text = json.dumps({**json.load(f), "created": "yesterday"})
         with open(newer + "/manifest.json", "w") as f:
             f.write(text)
         with open(newer + "/manifest.sha256", "w") as f:
             f.write(f"{hashlib.sha256(text.encode()).hexdigest()}  manifest.json\n")
+        assert any("no valid time" in p for p in ops.answer("backup", "verify", newer, code=3)["problems"])
         before = ops.state(there)
 
         # Without the option, and when no new backup is made, nothing goes.
@@ -156,4 +196,4 @@ def keep_deletes_only_old_complete_backups():
 
 
 if __name__ == "__main__":
-    h.main([only_the_owner_can_read_it, places_that_are_refused, a_damaged_database_makes_no_backup, a_name_that_is_not_synced_is_a_failure, keep_deletes_only_old_complete_backups])
+    h.main([only_the_owner_can_read_it, places_that_are_refused, a_damaged_database_makes_no_backup, a_name_that_is_not_synced_is_a_failure, keep_needs_the_lock, keep_deletes_only_old_complete_backups])

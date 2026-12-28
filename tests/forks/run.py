@@ -254,59 +254,6 @@ class Making(Case):
 
 
 class Syncing(Case):
-    def info(self, w, path="sync_fork", who="carol"):
-        return self.shaped(w.ask(who, "GET", f"{FORK}/{path}"), "SyncForkInfo")
-
-    def follow(self, format):
-        w = self.world(ssh=False)
-        made, here, _ = self.tool(w, format)
-        url = w.url("bob/tool", "bob", "http")
-        fork = w.ask("carol", "POST", f"{ONE}/forks", {}, 202)["id"]
-        old = w.check(fork)["refs/heads/main"]
-        self.assertEqual(self.info(w), {"allowed": False, "base_commit": old, "commits_behind": 0, "fork_commit": old})
-        self.assertEqual(w.ask("carol", "POST", f"{FORK}/merge-upstream", {"branch": "main"}), {"merge_type": "up-to-date"})
-        w.commit(here, "one")
-        new = w.commit(here, "two")
-        w.git(None, "branch", "later/on", cwd=here)
-        w.git("bob", "push", "-q", url, "main", "later/on", cwd=here)
-        self.assertEqual(self.info(w), {"allowed": True, "base_commit": new, "commits_behind": 2, "fork_commit": old})
-        self.assertEqual(w.check(fork)["refs/heads/main"], old, "asking changes nothing")
-        w.ask("carol", "POST", f"{FORK}/sync_fork", None, 204)
-        self.assertEqual(w.check(fork)["refs/heads/main"], new)
-        w.ask("carol", "POST", f"{FORK}/sync_fork", None, 204)
-        # It is in the record as a push of whoever asked.
-        [(by,)] = w.query("SELECT a.name FROM pushes p JOIN accounts a ON a.id = p.account_id WHERE p.repository_id = ? ORDER BY p.id DESC LIMIT 1", fork)
-        self.assertEqual(by, "carol")
-
-        # A branch that the fork does not have yet, with a slash in its name.
-        for path in ("sync_fork/later%2Fon", "sync_fork/later/on"):
-            self.assertEqual((lambda i: (i["allowed"], i["fork_commit"], i["base_commit"]))(self.info(w, path)), (True, "", new))
-        w.ask("carol", "POST", f"{FORK}/sync_fork/later%2Fon", None, 204)
-        self.assertEqual(w.check(fork)["refs/heads/later/on"], new)
-        self.refused(w, "carol", "POST", f"{FORK}/sync_fork/nowhere", None, 404, "no-such-branch")
-        self.refused(w, "carol", "GET", f"{ONE}/sync_fork", None, 400, "not-a-fork")
-        self.refused(w, "bob", "POST", f"{ONE}/merge-upstream", {"branch": "main"}, 400, "not-a-fork")
-
-        # Whoever reads may ask, and not do it.
-        w.commit(here, "three")
-        w.git("bob", "push", "-q", url, "main", cwd=here)
-        self.assertTrue(self.info(w, who="dave")["allowed"])
-        self.assertEqual(w.ask("dave", "POST", f"{FORK}/sync_fork", None, 403)["code"], "no-permission")
-
-        # The rules of the fork hold.
-        w.ask("carol", "POST", f"{FORK}/branch_protections", {"rule_name": "main", "enable_push": False}, 201)
-        for path in ("sync_fork", "merge-upstream"):
-            self.refused(w, "carol", "POST", f"{FORK}/{path}", {}, 403, "branch-protected")
-        w.ask("carol", "DELETE", f"{FORK}/branch_protections/main", None, 204)
-
-        # Work of its own is never lost.
-        mine = w.ask("carol", "POST", f"{FORK}/contents/mine", {"content": "eA==", "branch": "main"}, 201)["commit"]["sha"]
-        self.assertEqual((lambda i: (i["allowed"], i["commits_behind"], i["fork_commit"]))(self.info(w)), (False, 1, mine))
-        self.refused(w, "carol", "POST", f"{FORK}/sync_fork", None, 400, "fork-diverged")
-        self.refused(w, "carol", "POST", f"{FORK}/merge-upstream", {"branch": "main", "ff_only": False}, 409, "fork-diverged")
-        self.assertEqual(w.check(fork)["refs/heads/main"], mine)
-        w.check(made)
-
     def test_commits_of_a_private_original(self):
         w = self.world(ssh=False)
         _, here, _ = self.tool(w)

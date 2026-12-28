@@ -55,6 +55,8 @@ def case(f):
 
 
 def skip(why):
+    if os.getenv("CI"):
+        raise RuntimeError(why)
     SKIPPED.append(why)
 
 

@@ -448,7 +448,7 @@ def main():
     if words and Path(words[0]).is_file():
         BINARY = Path(words.pop(0)).resolve()
     if not PODMAN:
-        if os.environ.get("PODMAN") == "required":
+        if os.environ.get("CI") or os.environ.get("PODMAN") == "required":
             sys.exit("Podman is missing, and PODMAN=required")
         print("SKIPPED: the runner was not tested, because there is no podman")
         return 0

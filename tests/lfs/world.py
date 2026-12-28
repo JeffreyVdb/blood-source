@@ -178,7 +178,10 @@ class World(world.World):
             self.first_look()
         before = runs()[0]
         self.start_task(kind)
-        until(lambda: runs()[0] > before, 60, runs)
+        def state():
+            rows = self.query("SELECT state, attempts, due_at, again_at, last_error FROM tasks WHERE kind = ?", kind)
+            return before, runs(), rows, self.server.process.poll()
+        until(lambda: runs()[0] > before, 60, state)
         assert result is None or runs()[1] == result, runs()
 
     def ask_site(self, method, path, body=None, who="ada"):

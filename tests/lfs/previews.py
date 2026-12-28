@@ -91,17 +91,6 @@ class Previews(Case):
         self.assertEqual(self.media(w, "text.png")[0], 404)
         self.assertEqual(w.server.problems(), [])
 
-    def at_work(self, w):
-        """The processes of this server that make a picture small."""
-        out = []
-        for p in Path("/proc").iterdir():
-            try:
-                if p.name.isdigit() and b"\0preview\0" in (p / "cmdline").read_bytes() and f"PPid:\t{w.server.process.pid}\n" in (p / "status").read_text():
-                    out.append(int(p.name))
-            except OSError:
-                pass
-        return out
-
     def test_the_process_is_shut_in(self):
         """It gets no more rights, and can open, write and start nothing."""
         p = subprocess.Popen([accounts.BINARY, "preview", "--edge", "320"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -119,20 +108,6 @@ class Previews(Case):
         small, errors = p.communicate(png(1000, 1000))
         self.assertEqual(errors, b"")
         self.assertEqual((p.returncode, size_of(small)), (0, ("jpeg", 320, 320)))
-
-    def is_running(self, pid):
-        """Not one that has ended and is only still in the list."""
-        try:
-            return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] not in "ZX"
-        except OSError:
-            return False
-
-
-    def is_stopped(self, pid):
-        try:
-            return "\nState:\tT" in Path(f"/proc/{pid}/status").read_text()
-        except OSError:
-            return False
 
 
 if __name__ == "__main__":

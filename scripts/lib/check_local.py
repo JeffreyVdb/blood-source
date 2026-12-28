@@ -48,7 +48,7 @@ def run(*words, **env):
 
 def check():
     began = time.monotonic()
-    for key in ("CI", "GITHUB_ACTIONS", "BLOOD_SOURCE_TEST_ROOT", "BLOOD_SOURCE_INSTALL_OLD", "EXTERNAL_SUITES", "RUNNER_TEST_STORE"):
+    for key in ("CI", "GITHUB_ACTIONS", "BLOOD_SOURCE_TEST_ROOT", "EXTERNAL_SUITES", "RUNNER_TEST_STORE"):
         os.environ.pop(key, None)
     os.environ.update(BLOOD_NO_VERDICT_CACHE="1", PODMAN="required", LANG="C.UTF-8", LC_ALL="C.UTF-8")
     el9 = "quay.io/almalinuxorg/9-minimal@sha256:3e24285c7341003c4448ce0a9c3295e3736bcb1a21c47220b32a87cd3716b621"
@@ -80,7 +80,7 @@ def check():
         if small:
             # Give the access tables a processor before starting more servers.
             units.result()
-        run("scripts/check", "external", TMPDIR="/dev/shm", CHECK_PARALLEL="2" if small else "4", EXTERNAL_SUITES=" ".join(suites), BLOOD_SOURCE_TEST_PROGRAMS=str(Path("build/helpers/test_programs").resolve()))
+        run("scripts/check", "external", CI="true", TMPDIR="/dev/shm", CHECK_PARALLEL="2" if small else "4", EXTERNAL_SUITES=" ".join(suites), BLOOD_SOURCE_TEST_PROGRAMS=str(Path("build/helpers/test_programs").resolve()))
         units.result()
         installed.result()
     print(f"Local checks passed in {time.monotonic() - began:.1f} s")

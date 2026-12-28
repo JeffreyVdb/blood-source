@@ -463,13 +463,6 @@ class SignIn(unittest.TestCase):
             self.assertEqual(s.browser().sign_in("ada").status, 200)
             self.assertEqual(b.api("DELETE", "identities", {**old, "password": PASSWORD}).status, 204)
 
-    def cut(self, browser, address):
-        try:
-            browser.back(address)
-            return False
-        except (http.client.HTTPException, OSError):
-            return True
-
 
 def main():
     global BINARY

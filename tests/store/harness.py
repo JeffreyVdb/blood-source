@@ -184,10 +184,6 @@ def instance(directory):
         return inside, None
 
 
-class Skipped(Exception):
-    """Raised by a test that this machine cannot run. It is reported loudly."""
-
-
 def main(tests):
     """Run the functions in `tests`, and report each."""
     print(f"seed {SEED}", flush=True)
@@ -198,8 +194,6 @@ def main(tests):
         try:
             note = test() or ""
             print(f"ok      {test.__name__} ({time.monotonic() - began:.1f} s) {note}", flush=True)
-        except Skipped as why:
-            print(f"SKIPPED {test.__name__}: {why}", flush=True)
         except Exception as error:  # every test gets its turn
             failed += 1
             print(f"FAILED  {test.__name__}: {type(error).__name__}: {error}", flush=True)

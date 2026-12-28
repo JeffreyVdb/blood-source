@@ -5,6 +5,7 @@ import shutil
 
 import harness as h
 import ops
+import repos
 
 
 def findings(data, *more, code=0):
@@ -118,31 +119,21 @@ def the_installation():
         problem(findings(data, code=3), "database", "is still there")
 
 
-NAMELESS = r"""
-#define _GNU_SOURCE
-#include <fcntl.h>
-#include <stdlib.h>
-#include <string.h>
-#include <sys/stat.h>
-#include <unistd.h>
-static int look(const char *path, struct stat *st) {
-    static int seen;
-    int rc = fstatat(AT_FDCWD, path, st, AT_SYMLINK_NOFOLLOW);
-    size_t n = strlen(path);
-    if (rc == 0 && n > 4 && strcmp(path + n - 4, "-shm") == 0 && seen < atoi(getenv("SHIM_TIMES"))) {
-        seen++;
-        st->st_nlink = 0;
-        int fd = open(getenv("SHIM_LOG"), O_WRONLY | O_CREAT | O_APPEND, 0600);
-        if (write(fd, "x", 1) != 1) abort();
-        close(fd);
-    }
-    return rc;
-}
-int lstat(const char *path, struct stat *st) { return look(path, st); }
-int __lxstat(int v, const char *path, struct stat *st) { (void)v; return look(path, st); }
-int __lxstat64(int v, const char *path, struct stat *st) { (void)v; return look(path, st); }
-"""
+def changes_that_affect_git():
+    with h.scratch() as top:
+        data = top + "/data"
+        repos.installation(data)
+        repo = repos.Repository(data, "one", 1)
+        with open(repo.path + "/config", "a") as f:
+            f.write('[filter "x"]\n\tsmudge = true\n')
+        attributes = repo.path + "/info/attributes"
+        os.makedirs(os.path.dirname(attributes), exist_ok=True)
+        with open(attributes, "w") as f:
+            f.write("* filter=x\n")
+        found = findings(data, code=3)
+        problem(found, "repositories", repo.path + "/config. Git obeys them")
+        problem(found, "repositories", f"change how Git works: {attributes}")
 
 
 if __name__ == "__main__":
-    h.main([healthy, broken, the_installation])
+    h.main([healthy, broken, the_installation, changes_that_affect_git])

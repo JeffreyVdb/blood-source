@@ -1,0 +1,27 @@
+/// A missing pack can hide a reference to a large file.
+namespace bs.vcs
+
+test "a scan needs our own objects and a readable index for every pack" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("vcs")?
+        defer { tmp.close()? }
+        let objects = tmp.join("objects")?
+        for dir in [objects.clone(), "$objects/pack", "$objects/info"] { std.sys.Fs.create_dir_mode(dir, 448)? }
+        let index = "$objects/pack/a.idx"
+        std.sys.Fs.write("$objects/pack/a.pack", b"")?
+        assert (try begin_holders(objects)) is .Err(.Unsteady { .. })
+        std.sys.Fs.symlink(index, index)?
+        assert (try begin_holders(objects)) is .Err(.System { .. })
+        std.sys.Fs.remove(index)?
+        if std.os.current_euid() != .Some(0) {
+            let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(index), .ReadWriteCreateNew, 0)?
+            std.sys.Fs.close_quiet(move fd)
+            assert (try begin_holders(objects)) is .Err(.System { .. })
+            std.sys.Fs.remove(index)?
+        }
+        std.sys.Fs.write(index, b"")?
+        assert begin_holders(objects)?.len() == 2
+        std.sys.Fs.write("$objects/info/alternates", b"../other\n")?
+        assert (try begin_holders(objects)) is .Err(.Borrows)
+    }
+}

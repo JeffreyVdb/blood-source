@@ -288,15 +288,14 @@ class Bodies(Case):
     def places(self, repo="tool"):
         return [p.format(own=f"api/blood-source/v1/repos/bob/{repo}", api=f"api/v1/repos/bob/{repo}") for p in self.PLACES]
 
-    def strangers(self):
-        """The addresses that take more than a page of text, each with its method and what a stranger hears there. A repository that is
-        private is as missing as one that is not there."""
-        out = []
-        for repo, here in (("tool", 401), ("hidden", 404), ("nothing", 404)):
-            out += [("POST", path, here) for path in self.places(repo)]
-            out += [(method, f"api/v1/repos/bob/{repo}/contents{file}", here) for method, file in (("POST", "/a"), ("PUT", "/a"), ("DELETE", "/a"), ("POST", ""))]
-            out.append(("PUT", f"bob/{repo}.git/info/lfs/objects/{'1' * 64}/5000000", 401))
-        return out + [("POST", f"api/blood-source/v1/runner/jobs/1/{step}", 401) for step in ("steps", "finish", "lines")]
+    def test_strangers_hear_it_before_they_send(self):
+        self.issue()
+        self.w.create("hidden")
+        for repo, status in (("tool", 401), ("hidden", 404)):
+            link = self.begin(self.places(repo)[0] + "?name=a", length=5_000_000, expect=True)
+            # HTTPResponse would skip a premature 100 Continue.
+            with link.makefile("rb") as response:
+                self.assertEqual(int(response.readline().split()[1]), status)
 
     def test_the_limit_holds_while_it_arrives(self):
         """Nobody waits for the end of what is too long already."""

@@ -626,6 +626,11 @@ def orders_end_with_their_token(w):
     finish(*order, expected="token")
     token, number = make_token(w, "carol", only=[p.id])
     finish(*ordered(token), expected="merged")
+    for editor in ("bob", "carol"):
+        # Even the same account needs the token that placed the order to edit it.
+        order = ordered(token)
+        p.ask("PATCH", f"pulls/{order[0]}", {"title": "Another title"}, 201, editor)
+        finish(*order, expected="edited")
     order = ordered(token)
     execute(w, "DELETE FROM token_repositories WHERE token_id = ?", number)
     finish(*order, expected="rights")

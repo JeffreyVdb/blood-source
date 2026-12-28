@@ -24,8 +24,7 @@ SIDE_BY_SIDE = int(os.getenv("CHECK_PARALLEL", "2"))
 LIMIT = 12 * 60
 
 # Only these suites own the same Podman store. Give them one lock and let others run beside them.
-RUNNERS = {"actions_whole", "runner"}
-runner_lock = threading.Lock()
+RUNNERS = {"actions_whole", "runner", "runner_setup"}
 
 printing = threading.Lock()
 
@@ -54,8 +53,6 @@ def end_containers(suite, directory):
     # systemd starts these outside our process tree. Only the test installation has this slice.
     if suite == "runner_setup" and (directory / "machine").exists() and Path("/sys/fs/cgroup/bs_runner_test.slice").exists():
         subprocess.run(["sudo", "-n", "systemctl", "stop", "bs_runner_test.slice"], timeout=30, check=True)
-    if suite == "install" and os.environ.get("BLOOD_SOURCE_INSTALL_OLD"):
-        subprocess.run(["podman", "rm", "--force", "--time=0", "--filter", f"label=org.blood-source.suite={directory.name}"], timeout=20, check=True)
     store = directory / "store"
     if suite in ("runner", "actions_whole") and store.is_dir():
         # World records its own storage after locking it. A later suite may already have taken over.
@@ -153,7 +150,11 @@ def main():
     if not suites:
         sys.exit("run_suites: no suites")
     def check(suite):
-        with runner_lock if suite in RUNNERS else contextlib.nullcontext():
+        if suite not in RUNNERS:
+            return run(suite, binary)
+        # check_vm.py runs runner_setup on another machine during a local check.
+        with (ROOT / "build/check-runner.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
             return run(suite, binary)
 
     with ThreadPoolExecutor(SIDE_BY_SIDE) as pool:

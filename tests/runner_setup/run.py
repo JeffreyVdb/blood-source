@@ -209,6 +209,8 @@ class Tailnet(unittest.TestCase):
             if pid:
                 break
         else:
+            if CHANGES:
+                raise AssertionError("runner setup requires a network namespace")
             raise unittest.SkipTest("a network of its own needs user namespaces here")
         cls.inside = [*how, "nsenter", f"--target={pid}", "--net", *([] if how else ["--user", "--preserve-credentials"])]
         cls.directory = Path(tempfile.mkdtemp(prefix="bs-runner-tailnet."))
@@ -568,6 +570,8 @@ def main():
     loader = unittest.TestLoader()
     every = [t for c in (Words, Tailnet, Installed) for t in loader.loadTestsFromTestCase(c)]
     chosen = [t for t in every if not words or any(w in t.id() for w in words)]
+    if not chosen or (os.getenv("CI") and (not CHANGES or os.geteuid() == 0)):
+        sys.exit("Choose runner setup tests. CI needs an unprivileged user on a disposable machine with BLOOD_SOURCE_TEST_ROOT=all.")
     if not CHANGES:
         print("What changes the machine is left out. BLOOD_SOURCE_TEST_ROOT=1 runs it, with sudo.")
 

@@ -253,6 +253,14 @@ def what_stands_around_chunks_has_a_limit():
 
 
 @case
+def stalled_body_releases_the_worker():
+    with Server(workers=1, exchanges=1, body_ms=100) as s, s.client() as c:
+        c.send("POST /count HTTP/1.1\r\nHost: a\r\nContent-Length: 1000\r\n\r\nx")
+        assert c.reply()[0] == 408
+        assert s.get("/hello")[0] == 200
+
+
+@case
 def reused_buffers_isolate_clients():
     """Nothing of one client's request or reply reaches another through reused worker buffers."""
     def check_clean(s, markers):

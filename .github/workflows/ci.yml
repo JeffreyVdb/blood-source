@@ -141,7 +141,6 @@ jobs:
           key: objects-unit-${{ runner.arch }}-${{ hashFiles('workspace.blood', 'package.lock', 'scripts/sysroot.lock', 'server/**/*.blood', 'server/**/*.c', 'pkg/**/*.blood', 'pkg/**/*.c', 'pkg/**/*.h') }}
           restore-keys: |
             objects-unit-${{ runner.arch }}-
-            objects-asan-${{ runner.arch }}-
       - name: Measure a full Blood rebuild on this pull request
         run: bash .github/measure-cold before
       - run: scripts/ci-prepare
@@ -189,7 +188,6 @@ jobs:
           key: objects-unit-${{ runner.arch }}-${{ hashFiles('workspace.blood', 'package.lock', 'scripts/sysroot.lock', 'server/**/*.blood', 'server/**/*.c', 'pkg/**/*.blood', 'pkg/**/*.c', 'pkg/**/*.h') }}
           restore-keys: |
             objects-unit-${{ runner.arch }}-
-            objects-asan-${{ runner.arch }}-
       - name: Measure a full Blood rebuild on this pull request
         run: bash .github/measure-cold before
       - run: scripts/ci-prepare

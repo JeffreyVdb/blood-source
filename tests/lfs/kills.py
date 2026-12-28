@@ -126,6 +126,9 @@ class Killed:
             self.shared = mmap.mmap(f.fileno(), 4096)
         self.w = World(top, people=("ada", "bob", "carol"), ssh=False)
         self.start()
+        # A new installation schedules a scan immediately. Let it finish before
+        # we add any files, stop the server, or arm the first interruption.
+        self.w.first_look()
         self.ids = {who: self.w.create("tool", who=who)["id"] for who in ("bob", "carol")}
         self.kept = b"kept" * 5000
         self.w.upload("bob/tool", self.kept)
