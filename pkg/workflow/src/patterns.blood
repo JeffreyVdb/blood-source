@@ -1,0 +1,153 @@
+/// Patterns for branches, tags, paths and names of workflows, as GitHub's documentation describes them.
+///
+/// A name is read once from its start, and all places in the pattern that fit so far are kept. So the time is at
+/// most the length of the pattern times that of the name, whatever somebody writes into it.
+namespace workflow
+
+priv enum Sign {
+    One(u32),
+    /// Ranges, both ends included.
+    OneOf(Vec<(u32, u32)>),
+    NotSlash,
+    Any,
+}
+
+@derive(Copy)
+priv enum Often { Once, Maybe, Many, AnyNumber }
+
+priv enum Part {
+    Sign { sign: Sign, often: Often },
+    /// `**/` where a directory can begin: nothing, or directories. The part behind it is always [[Part.Inside]].
+    Directories,
+    Inside,
+}
+
+priv struct Pattern { is_not: bool, parts: Vec<Part> }
+
+/// Counts what comparing costs, so that many patterns with many names end too.
+@derive(Copy)
+priv struct Effort { left: u64 }
+
+/// `None` if a bracket is never closed, a range is no range, or it is too long.
+priv fn read_pattern(text: str) -> Option<Pattern> {
+    let s: Vec<u32> = []
+    for c in text.chars() {
+        let sign: u32 = c
+        s.push(sign)
+        if s.len() > MOST_PATTERN { return .None }
+    }
+    let at: u64 = 0
+    let is_not = !s.is_empty() && s[0] == '!'
+    if is_not { at = 1 }
+    let parts: Vec<Part> = []
+    let begins = at
+    while at < s.len() {
+        let c = s[at]
+        at += 1
+        if c == '*' {
+            if at >= s.len() || s[at] != '*' { parts.push(.Sign { sign: .NotSlash, often: .AnyNumber }); continue }
+            let is_first = at == begins + 1 || s[at - 2] == '/'
+            while at < s.len() && s[at] == '*' { at += 1 }
+            if is_first && at < s.len() && s[at] == '/' {
+                at += 1
+                parts.push(.Directories)
+                parts.push(.Inside)
+            } else { parts.push(.Sign { sign: .Any, often: .AnyNumber }) }
+            continue
+        }
+        let sign: Sign = .One(c)
+        if c == '\\' && at < s.len() { sign = .One(s[at]); at += 1 }
+        else if c == '[' {
+            let ranges: Vec<(u32, u32)> = []
+            while at < s.len() && s[at] != ']' {
+                let from = s[at]
+                if at + 2 < s.len() && s[at + 1] == '-' && s[at + 2] != ']' {
+                    if s[at + 2] < from { return .None }
+                    ranges.push((from, s[at + 2]))
+                    at += 3
+                } else { ranges.push((from, from)); at += 1 }
+            }
+            if at >= s.len() || ranges.is_empty() { return .None }
+            at += 1
+            sign = .OneOf(ranges)
+        }
+        let often: Often = .Once
+        if at < s.len() && (s[at] == '?' || s[at] == '+') { often = if s[at] == '?' { .Maybe } else { .Many }; at += 1 }
+        parts.push(.Sign { sign, often })
+    }
+    .Some(Pattern { is_not, parts })
+}
+
+/// Whether the whole name fits, without regard to a `!` at the start. Never if there is no effort left.
+priv fn fits(p: Pattern, name: str, mut e: Effort) -> bool {
+    let here: Vec<bool> = Vec.filled(p.parts.len() + 1, false)
+    let next: Vec<bool> = Vec.filled(p.parts.len() + 1, false)
+    enter(p, mut here, 0)
+    for c in name.chars() {
+        let cost = p.parts.len() + 1
+        if e.left < cost { e.left = 0; return false }
+        e.left -= cost
+        for i in 0..next.len() { next[i] = false }
+        let is_alive = false
+        for i in 0..p.parts.len() {
+            if !here[i] { continue }
+            match p.parts[i] {
+                .Sign { sign, often } => {
+                    if !is_sign(sign, c, mut e) { continue }
+                    if often is .Many | .AnyNumber { enter(p, mut next, i) }
+                    if !(often is .AnyNumber) { enter(p, mut next, i + 1) }
+                },
+                // Reading goes on in the part behind it, which has a place of its own.
+                .Directories => continue,
+                .Inside => { next[i] = true; if c == '/' { enter(p, mut next, i + 1) } },
+            }
+            is_alive = true
+        }
+        if !is_alive { return false }
+        std.mem.swap(mut here, mut next)
+    }
+    here[p.parts.len()]
+}
+
+/// Marks a place, and those behind it that can be reached without reading anything.
+priv fn enter(p: Pattern, mut places: Vec<bool>, at: u64) {
+    let i = at
+    loop {
+        if places[i] { return }
+        places[i] = true
+        if i >= p.parts.len() { return }
+        match p.parts[i] {
+            .Sign { often: .Maybe | .AnyNumber, .. } => { i += 1 },
+            .Directories => { places[i + 1] = true; i += 2 },
+            _ => return,
+        }
+    }
+}
+
+priv fn is_sign(sign: Sign, c: u32, mut e: Effort) -> bool {
+    match sign {
+        .One(one) => one == c,
+        .NotSlash => c != '/',
+        .Any => true,
+        .OneOf(ranges) => {
+            e.left -= std.num.min(e.left, ranges.len())
+            for i in 0..ranges.len() { if c >= ranges[i].0 && c <= ranges[i].1 { return true } }
+            false
+        },
+    }
+}
+
+/// Reads those that can be read. [[parse]] has refused the others before.
+priv fn read_patterns(texts: Vec<str>) -> Vec<Pattern> {
+    let out: Vec<Pattern> = []
+    for t in texts { if read_pattern(t) is .Some(p) { out.push(p.clone()) } }
+    out
+}
+
+/// Whether a name is chosen: the last pattern that fits decides, and one with `!` refuses.
+priv fn is_chosen(patterns: Vec<Pattern>, name: str, mut e: Effort) -> bool {
+    let chosen = false
+    // One that would change nothing need not be compared.
+    for p in patterns { if p.is_not == chosen && fits(p, name, mut e) { chosen = !p.is_not } }
+    chosen
+}

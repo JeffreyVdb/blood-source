@@ -1,0 +1,219 @@
+/// The entries of a matrix.
+namespace workflow
+
+/// Entries before `exclude` takes some away, and of `include` and `exclude`.
+priv const MOST_BEFORE: u64 = 4096
+priv const MOST_RULES: u64 = 1000
+/// What comparing and copying values may cost, in bytes of them.
+priv const MOST_MATRIX_EFFORT: u64 = 16_777_216
+/// Bytes of a label.
+priv const MOST_LABEL: u64 = 200
+
+/// The entries of a matrix whose expressions are evaluated already. One without values for a job without a matrix.
+/// None at all if `exclude` takes everything away: then there is nothing to run.
+pub fn combinations(matrix: Value) -> Vec<Combination> fails { Mistake } {
+    if matrix is .Null { return [Combination { values: .Map([]), label: "" }] }
+    let .Map(entries) = matrix else { fail wrong_matrix("it should be a map") }
+    let names: Vec<str> = []
+    let lists: Vec<Vec<Value>> = []
+    let excludes: Vec<Vec<(str, Value)>> = []
+    let includes: Vec<Vec<(str, Value)>> = []
+    let effort = Effort { left: MOST_MATRIX_EFFORT }
+    let all: u64 = 1
+    for i in 0..entries.len() {
+        let name = entries[i].0.clone()
+        pay(entries[i].1, mut effort)?
+        if std.text.eq_fold(name, "include") { includes = rules_of(name, entries[i].1)?; continue }
+        if std.text.eq_fold(name, "exclude") { excludes = rules_of(name, entries[i].1)?; continue }
+        for other in names { if std.text.eq_fold(other, name) { fail wrong_matrix("\"${shortened(name)}\" is there twice") } }
+        let .List(values) = entries[i].1 else { fail wrong_matrix("\"${shortened(name)}\" should be a list") }
+        if values.is_empty() { fail wrong_matrix("\"${shortened(name)}\" has no values") }
+        all = std.num.min(all, MOST_BEFORE + 1) * std.num.min(values.len(), MOST_BEFORE + 1)
+        if all > MOST_BEFORE { fail wrong_matrix("it has too many entries, at most $MOST_COMBINATIONS are possible") }
+        names.push(name)
+        lists.push(values.clone())
+    }
+    if names.is_empty() && includes.is_empty() { fail wrong_matrix("it has neither values nor anything in include") }
+
+    let out: Vec<Vec<(str, Value)>> = []
+    if !names.is_empty() {
+        let tables: Vec<Vec<Option<Vec<bool>>>> = []
+        for rule in excludes { tables.push(compared(names, lists, rule, mut effort)?) }
+        for n in 0..all {
+            let chosen = places(lists, n)
+            if is_excluded(tables, chosen) { continue }
+            if out.len() >= MOST_COMBINATIONS { fail too_many() }
+            let one: Vec<(str, Value)> = []
+            for i in 0..names.len() {
+                pay(lists[i][chosen[i]], mut effort)?
+                one.push((names[i].clone(), lists[i][chosen[i]].clone()))
+            }
+            out.push(one)
+        }
+    }
+    add_includes(names, includes, mut out, mut effort)?
+    let done: Vec<Combination> = []
+    for one in move out {
+        let label = label_of(one)
+        done.push(Combination { values: .Map(one), label })
+    }
+    done
+}
+
+priv fn wrong_matrix(what: str) -> Mistake { Mistake { line: 0, what: "the matrix cannot be used: $what" } }
+priv fn too_many() -> Mistake { wrong_matrix("it has more than $MOST_COMBINATIONS entries") }
+
+/// Counts the size of a value against what all of them may cost.
+priv fn pay(v: Value, mut e: Effort) fails { Mistake } {
+    let cost = weight(v, e.left)
+    if cost >= e.left { fail wrong_matrix("its values are too large") }
+    e.left -= cost
+}
+
+priv fn rules_of(name: str, v: Value) -> Vec<Vec<(str, Value)>> fails { Mistake } {
+    let out: Vec<Vec<(str, Value)>> = []
+    if v is .Null { return out }
+    let .List(items) = v else { fail wrong_matrix("$name should be a list of maps") }
+    if items.len() > MOST_RULES { fail wrong_matrix("$name has more than $MOST_RULES entries") }
+    for item in items {
+        let .Map(pairs) = item else { fail wrong_matrix("$name should be a list of maps") }
+        out.push(pairs.clone())
+    }
+    out
+}
+
+/// Which value of each list belongs to the entry with this number. The first list changes slowest.
+priv fn places(lists: Vec<Vec<Value>>, number: u64) -> Vec<u64> {
+    let out: Vec<u64> = Vec.filled(lists.len(), 0)
+    let left = number
+    for back in 1..=lists.len() {
+        let i = lists.len() - back
+        out[i] = left % lists[i].len()
+        left /= lists[i].len()
+    }
+    out
+}
+
+/// For each list, which of its values the rule names. `None` where it says nothing.
+priv fn compared(names: Vec<str>, lists: Vec<Vec<Value>>, rule: Vec<(str, Value)>, mut e: Effort) -> Vec<Option<Vec<bool>>> fails { Mistake } {
+    let out: Vec<Option<Vec<bool>>> = []
+    for _ in names { out.push(.None) }
+    for r in 0..rule.len() {
+        let .Some(at) = place_of(names, rule[r].0) else { fail wrong_matrix("exclude names \"${shortened(rule[r].0)}\", which the matrix does not have") }
+        let hits: Vec<bool> = []
+        for value in lists[at] {
+            pay(rule[r].1, mut e)?
+            hits.push(is_same(value, rule[r].1))
+        }
+        out[at] = .Some(hits)
+    }
+    out
+}
+
+priv fn place_of(names: Vec<str>, name: str) -> Option<u64> {
+    for i in 0..names.len() { if std.text.eq_fold(names[i], name) { return .Some(i) } }
+    .None
+}
+
+priv fn is_excluded(tables: Vec<Vec<Option<Vec<bool>>>>, chosen: Vec<u64>) -> bool {
+    for table in tables {
+        let is_hit = !table.is_empty()
+        let says = false
+        for i in 0..table.len() {
+            if table[i] is .Some(hits) { says = true; if !hits[chosen[i]] { is_hit = false; break } }
+        }
+        if is_hit && says { return true }
+    }
+    false
+}
+
+/// Whether two values of a matrix are the same. `14` and `'14'` are.
+priv fn is_same(a: Value, b: Value) -> bool {
+    match (a, b) {
+        (.List(x), .List(y)) => {
+            if x.len() != y.len() { return false }
+            for i in 0..x.len() { if !is_same(x[i], y[i]) { return false } }
+            true
+        },
+        (.Map(x), .Map(y)) => {
+            if x.len() != y.len() { return false }
+            // In the same order first, because looking for each name takes long in a large map.
+            for i in 0..x.len() {
+                if x[i].0 == y[i].0 { if !is_same(x[i].1, y[i].1) { return false } }
+                else if x.len() > 100 { return false }
+                else {
+                    let .Some(other) = child(b, x[i].0) else { return false }
+                    if !is_same(x[i].1, other) { return false }
+                }
+            }
+            true
+        },
+        (.List(_) | .Map(_), _) | (_, .List(_) | .Map(_)) => false,
+        (x, y) => x.as_text() == y.as_text(),
+    }
+}
+
+/// Each entry of `include` joins all combinations of the matrix whose own values it does not change. If there is none, it becomes one of its own.
+priv fn add_includes(names: Vec<str>, includes: Vec<Vec<(str, Value)>>, mut out: Vec<Vec<(str, Value)>>, mut e: Effort) fails { Mistake } {
+    // Those that `include` adds do not take part later.
+    let of_matrix = out.len()
+    for more in includes {
+        let has_joined = false
+        for i in 0..of_matrix {
+            if !agrees(names, out[i], more, mut e)? { continue }
+            has_joined = true
+            for m in 0..more.len() {
+                if place_of(names, more[m].0) is .Some(_) { continue }
+                pay(more[m].1, mut e)?
+                let at: Option<u64> = .None
+                for p in 0..out[i].len() { if std.text.eq_fold(out[i][p].0, more[m].0) { at = .Some(p) } }
+                if at is .Some(p) { out[i][p].1 = more[m].1.clone() } else { out[i].push((more[m].0.clone(), more[m].1.clone())) }
+            }
+        }
+        if has_joined { continue }
+        if out.len() >= MOST_COMBINATIONS { fail too_many() }
+        out.push(more.clone())
+    }
+}
+
+/// Whether what an entry of `include` says about the matrix's own names is so in this combination.
+priv fn agrees(names: Vec<str>, one: Vec<(str, Value)>, more: Vec<(str, Value)>, mut e: Effort) -> bool fails { Mistake } {
+    for m in 0..more.len() {
+        // The matrix's own names stand first, in their order.
+        let .Some(at) = place_of(names, more[m].0) else { continue }
+        pay(more[m].1, mut e)?
+        if !is_same(one[at].1, more[m].1) { return false }
+    }
+    true
+}
+
+/// Such as `(linux, 24)`: all values in their order, those inside maps and lists too.
+priv fn label_of(one: Vec<(str, Value)>) -> str {
+    let out = ""
+    for i in 0..one.len() { add_label(one[i].1, mut out) }
+    if out.is_empty() { return "" }
+    if out.len() > MOST_LABEL {
+        let start: view str = out[0..out.floor_char_boundary(MOST_LABEL)]
+        return "($start...)"
+    }
+    "($out)"
+}
+
+priv fn add_label(v: Value, mut out: str) {
+    if out.len() > MOST_LABEL { return }
+    match v {
+        .Null => (),
+        .List(items) => for i in items { add_label(i, mut out) },
+        .Map(entries) => for i in 0..entries.len() { add_label(entries[i].1, mut out) },
+        one => {
+            let text = one.as_text()
+            if text.is_empty() { return }
+            if !out.is_empty() { out.push(", ") }
+            // A name is one line.
+            for c in text.chars() {
+                if out.len() > MOST_LABEL { return }
+                out.push_scalar(if c < ' ' { ' ' } else { c })
+            }
+        },
+    }
+}

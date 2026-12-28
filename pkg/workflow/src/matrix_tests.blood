@@ -1,0 +1,57 @@
+namespace workflow
+
+/// The entries of a matrix in JSON, each with its label, or what is wrong.
+priv fn entries(matrix: str) -> str {
+    match try combinations(from_json(matrix) ?? Value.Null) {
+        .Ok(all) => std.text.join(["${to_json(c.values)} ${c.label}" for c in all], "\n"),
+        .Err(e) => "! ${e.what}",
+    }
+}
+
+priv fn expect_same(got: str, want: str) needs { std.test.Asserts } { if got != want { std.test.fail_msg("got  $got\nwant $want") } }
+
+test "a matrix, in the order it is written" {
+    expect_same(entries("null"), "{} ")
+    expect_same(entries("{\"version\":[10,12]}"), "{\"version\":10} (10)\n{\"version\":12} (12)")
+    expect_same(
+        entries("{\"os\":[\"a\",\"b\"],\"node\":[14,{\"version\":20,\"env\":\"X=1\"}]}"),
+        "{\"os\":\"a\",\"node\":14} (a, 14)\n{\"os\":\"a\",\"node\":{\"version\":20,\"env\":\"X=1\"}} (a, 20, X=1)\n{\"os\":\"b\",\"node\":14} (b, 14)\n{\"os\":\"b\",\"node\":{\"version\":20,\"env\":\"X=1\"}} (b, 20, X=1)",
+    )
+    // Values that are nothing are not in the name, and a name has one line.
+    expect_same(entries("{\"a\":[null],\"b\":[\"x\\ny\",\"\"]}"), "{\"a\":null,\"b\":\"x\\ny\"} (x y)\n{\"a\":null,\"b\":\"\"} ")
+}
+
+test "include, with the example of the documentation" {
+    let fruits = "\"fruit\":[\"apple\",\"pear\"],\"animal\":[\"cat\",\"dog\"],\"include\":[{\"color\":\"green\"},{\"color\":\"pink\",\"animal\":\"cat\"},{\"fruit\":\"apple\",\"shape\":\"circle\"},{\"fruit\":\"banana\"},{\"fruit\":\"banana\",\"animal\":\"cat\"}]"
+    expect_same(entries("{$fruits}"), std.text.join([
+        "{\"fruit\":\"apple\",\"animal\":\"cat\",\"color\":\"pink\",\"shape\":\"circle\"} (apple, cat, pink, circle)", "{\"fruit\":\"apple\",\"animal\":\"dog\",\"color\":\"green\",\"shape\":\"circle\"} (apple, dog, green, circle)",
+        "{\"fruit\":\"pear\",\"animal\":\"cat\",\"color\":\"pink\"} (pear, cat, pink)", "{\"fruit\":\"pear\",\"animal\":\"dog\",\"color\":\"green\"} (pear, dog, green)",
+        "{\"fruit\":\"banana\"} (banana)", "{\"fruit\":\"banana\",\"animal\":\"cat\"} (banana, cat)",
+    ], "\n"))
+    expect_same(entries("{\"include\":[{\"site\":\"production\"},{\"site\":\"staging\"}]}"), "{\"site\":\"production\"} (production)\n{\"site\":\"staging\"} (staging)")
+    expect_same(entries("{\"OS\":[1],\"include\":[{\"os\":1,\"npm\":6},{\"os\":2}]}"), "{\"OS\":1,\"npm\":6} (1, 6)\n{\"os\":2} (2)")
+}
+
+test "exclude, which comes before include" {
+    expect_same(entries("{\"os\":[\"a\",\"b\"],\"v\":[1,2],\"exclude\":[{\"os\":\"a\"}]}"), "{\"os\":\"b\",\"v\":1} (b, 1)\n{\"os\":\"b\",\"v\":2} (b, 2)")
+    expect_same(entries("{\"os\":[\"a\",\"b\"],\"v\":[1,2],\"exclude\":[{\"os\":\"a\",\"v\":\"2\"},{\"v\":1}],\"include\":[{\"os\":\"a\",\"v\":2}]}"), "{\"os\":\"b\",\"v\":2} (b, 2)\n{\"os\":\"a\",\"v\":2} (a, 2)")
+    expect_same(entries("{\"n\":[{\"x\":1},{\"x\":2}],\"exclude\":[{\"n\":{\"x\":1}}]}"), "{\"n\":{\"x\":2}} (2)")
+    expect_same(entries("{\"v\":[1],\"exclude\":[{\"v\":1}]}"), "")
+    expect_same(entries("{\"v\":[1],\"exclude\":[{}]}"), "{\"v\":1} (1)")
+}
+
+priv fn row(count: u64) -> str { "[${std.text.join(["$n" for n in 0..count], ",")}]" }
+
+test "a matrix that cannot be used" {
+    for (matrix, part) in [
+        ("{}", "neither"), ("[1]", "a map"), ("\"x\"", "a map"), ("{\"a\":1}", "should be a list"), ("{\"a\":[]}", "no values"), ("{\"a\":[1],\"A\":[1]}", "twice"), ("{\"a\":[1],\"exclude\":[{\"b\":1}]}", "does not have"),
+        ("{\"a\":[1],\"include\":{}}", "list of maps"), ("{\"a\":[1],\"exclude\":[1]}", "list of maps"), ("{\"include\":[]}", "neither"), ("{\"a\":${row(257)}}", "more than 256"), ("{\"a\":${row(5000)}}", "too many"),
+        ("{\"a\":${row(64)},\"b\":${row(65)}}", "too many"), ("{\"a\":${row(200)},\"b\":${row(200)},\"c\":${row(200)},\"d\":${row(200)},\"e\":${row(200)},\"f\":${row(200)},\"g\":${row(200)},\"h\":${row(200)},\"i\":${row(200)}}", "too many"),
+        ("{\"a\":${row(16)},\"b\":${row(16)},\"include\":[{\"a\":99}]}", "more than 256"), ("{\"a\":${row(16)},\"b\":${row(16)},\"c\":[\"${std.text.repeat("x", 900_000)}\"]}", "too large"),
+    ] { let got = entries(matrix); if !got.starts_with("! ") || !got.contains(part) { std.test.fail_msg("${shortened(matrix)}\ngot  ${shortened(got)}\nwant $part") } }
+    assert combinations(from_json("{\"a\":${row(16)},\"b\":${row(16)}}")?)?.len() == 256
+    // More than 256 before some are taken away is fine.
+    assert combinations(from_json("{\"a\":${row(20)},\"b\":${row(20)},\"exclude\":[${std.text.join(["{\"a\":$n}" for n in 0..10u64], ",")}]}")?)?.len() == 200
+    // A long label is cut between characters.
+    assert combinations(from_json("{\"a\":[\"${std.text.repeat("é", 500)}\"]}")?)?[0].label.len() < 210
+}

@@ -129,6 +129,17 @@ The first one holds somebody's work, keys and passwordless `sudo`. So:
 
 What stays: somebody who breaks out of the container, through a hole in the kernel, is that account: without files, keys or rights of others, but on the machine. A machine for strangers' code should be a virtual one. The documentation for administrators says so.
 
+## Inside a job
+
+`blood-source runner` is a service that asks for jobs. Each job is a process of its own, `blood-source runner job`, which talks to the server itself with the token of the job. So the service can restart, or be upgraded, while jobs go on.
+
+- **The container** is the image that the runner has for the label of `runs-on`, or the one of `container:`. The workspace, the actions and the files for `GITHUB_ENV`, `GITHUB_OUTPUT`, `GITHUB_PATH`, `GITHUB_STEP_SUMMARY` and `GITHUB_STATE` are mounted into it. Each step is a `podman exec` with an argument list and an environment, never a line for a shell on the machine.
+- **Services** are containers in a network that belongs to this job. The job reaches them by name.
+- **`uses:`** fetches an action with Git into a store by commit, which jobs only read. `owner/name@ref` comes from `actions.default_url`, `https://github.com` unless the settings say otherwise, because that is where nearly all of them are; Forgejo takes `https://data.forgejo.org`. A whole address works as well, and so does `./path` in the workspace.
+- **JavaScript actions** run with the Node.js of the image, or with one that the runner brings if the image has none that is new enough.
+- **Artifacts** go from the container to the server, with the protocol that `actions/upload-artifact` 4 and later and `actions/download-artifact` speak (`ACTIONS_RESULTS_URL`). These actions refuse to work when `GITHUB_SERVER_URL` is neither github.com nor a name under `.localhost`. That is in their own source (MIT, `isGhes`), looked at on 2026-12-28 in versions 7.0.2 and 8.0.2. So the runner gives exactly these two actions another value there, and unchanged workflows work.
+- **Caches** are answered by the machine of the runner (`ACTIONS_CACHE_URL`, the first version of that protocol, which `actions/cache` 6.1.0 uses with every server that is not GitHub). The process of the job answers inside the network of the job, so no port of the machine is open to jobs.
+
 ## Known traps
 
 | Trap | What we do |
