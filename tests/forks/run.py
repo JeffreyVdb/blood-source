@@ -29,6 +29,8 @@ from repos.run import differences  # noqa: E402
 
 ONE = "repos/bob/tool"
 FORK = "repos/carol/tool"
+# In seconds. Only for something that hangs.
+PATIENCE = 600
 
 
 class Case(accounts.unittest.TestCase):
@@ -637,6 +639,10 @@ class Templates(Case):
             # A long description, and one that leads out of the repository.
             answer = self.generate(w, status=422, path=f"repos/bob/t{n}/generate", description="d" * 1900 if n == 4 else "../../.git/hooks/pre-commit")
             self.assertEqual((answer["code"], answer["values"]), (code, values), answer)
+        # As many as there may be.
+        self.template(w, name="most", plan="**.md\n[exclude]\n**.txt", files={**dict(list(many.items())[:900]), **{f"g/{n}.txt": "" for n in range(100)}})
+        most = self.generate(w, "bob", path="repos/bob/most/generate")
+        self.assertRegex(self.tree(w, most["id"])["f/899.md"][1].decode(), r"^20\d\d$")
         self.assertEqual(w.query("SELECT count(*) FROM repositories r JOIN accounts a ON a.id = r.owner_id WHERE a.name = 'carol'"), [(0,)])
         self.assertEqual(list((w.data / "tmp").glob("*.git")), [])
         self.program(w, "doctor", "--data", w.data)
@@ -651,8 +657,12 @@ class Templates(Case):
         first = self.generate(w, "bob", name="first", labels=True, protected_branch=True)
         usual = time.monotonic() - begin
         want = self.tree(w, first["id"])
-        rounds, told, half = 14, 0, 0
-        for n in range(rounds):
+        rounds, told, half = 0, 0, 0
+        end = time.monotonic() + PATIENCE
+        # Until enough of them came during a copy, however fast the machine is.
+        while rounds < 14 or half < 3:
+            n, rounds = rounds, rounds + 1
+            self.assertLess(time.monotonic(), end, f"only {half} of {rounds} kills came during a copy")
             def make(n=n):
                 try:
                     body = json.dumps({"name": f"n{n}", "git_content": True, "labels": True})
@@ -685,7 +695,6 @@ class Templates(Case):
                 self.assertEqual(w.query("SELECT count(*) FROM labels WHERE repository_id = ?", r), [(1,)])
         self.assertEqual(w.check(made), before)
         self.program(w, "doctor", "--data", w.data)
-        self.assertGreater(half, 0, "no kill came during a copy")
         self.assertGreater(told, 0, "none was fast enough")
         print(f"        {rounds} kills, {half} during the copy, {told} repositories were made", flush=True)
 
@@ -705,14 +714,17 @@ class Templates(Case):
         before = w.check(made)
         room = lambda: os.statvfs(w.data).f_bavail * os.statvfs(w.data).f_frsize  # noqa: E731
         filler = w.data / "filler"
-        failed = 0
+        failed = n = 0
+        end = time.monotonic() + PATIENCE
         # The server wants 100 MB free besides. What takes them away meanwhile is somebody else.
         with filler.open("wb", buffering=0) as f:
             while room() > 60_000_000:
                 f.write(bytes(1_000_000))
         self.refused(w, "carol", "POST", f"{ONE}/generate", {"name": "none", "git_content": True}, 507, "disk-full")
         filler.unlink()
-        for n in range(12):
+        # The disk may only fill up while the server works, so on a fast machine some rounds come too late.
+        while n < 12 or failed < 3:
+            self.assertLess(time.monotonic(), end, f"the disk was full in {failed} of {n} rounds")
             with concurrent.futures.ThreadPoolExecutor() as pool:
                 job = pool.submit(lambda n=n: w.raw("POST", f"/api/v1/{ONE}/generate", json.dumps({"name": f"d{n}", "git_content": True}), Authorization="token " + w.tokens["carol"])[0])
                 with filler.open("wb", buffering=0) as f:
@@ -720,7 +732,7 @@ class Templates(Case):
                         time.sleep(0.0005)
                     try:
                         # All but a little, from nothing to more than it takes.
-                        os.posix_fallocate(f.fileno(), 0, max(4096, room() - n * 60_000))
+                        os.posix_fallocate(f.fileno(), 0, max(4096, room() - n % 12 * 60_000))
                     except OSError:
                         pass
                     status = job.result()
@@ -731,10 +743,10 @@ class Templates(Case):
             for (r,) in rows:
                 self.assertEqual(set(w.check(r)), {"refs/heads/main"})
             self.assertEqual(list((w.data / "tmp").glob("*.git")), [], "half a copy was left")
+            n += 1
         self.assertEqual(w.check(made), before)
         w.ask("carol", "POST", f"{ONE}/generate", {"name": "last", "git_content": True}, 201)
-        self.assertGreater(failed, 0, "the disk was never full")
-        print(f"        {failed} of 12 failed", flush=True)
+        print(f"        {failed} of {n} failed", flush=True)
 
     def test_large_files(self):
         """Files in Git LFS come along if they are in the files, and only those."""

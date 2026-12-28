@@ -132,6 +132,8 @@ priv struct Filled { path: bs.vcs.TreePath, kind: bs.vcs.EntryKind, id: bs.vcs.O
 priv fn change_files(repo: bs.vcs.Repository, commit: bs.vcs.ObjectId, s: Start, p: bs.starters.Plan, mut out: Vec<bs.vcs.Edit>)
 needs { bs.vcs.VersionControl, std.sys.Clock } fails { CopyFailed, Unusable } {
     let fill: Vec<Filled> = []
+    // The files with patterns are in it already, and are not counted.
+    let before = out.len()
     let skip: u64 = 0
     loop {
         let page = bs.vcs.VersionControl.list_tree(repo, commit, bs.vcs.TreeQuery { recursive: true, skip, limit: bs.vcs.MAX_IN_TREE }) catch { e => fail from_git(e) }
@@ -143,7 +145,7 @@ needs { bs.vcs.VersionControl, std.sys.Clock } fails { CopyFailed, Unusable } {
             if bs.starters.PLANS.any({ one => one == name }) { continue }
             let path = bs.vcs.TreePath.of(name) ?? continue
             if p.leaves_out(name) { out.push(.Delete { path, before: .None }) } else if p.fills(name) { fill.push(Filled { path, kind: item.kind, id: item.id }) }
-            if out.len() + fill.len() > MOST_CHANGED { fail Unusable.TooManyFiles { most: MOST_CHANGED } }
+            if out.len() - before + fill.len() > MOST_CHANGED { fail Unusable.TooManyFiles { most: MOST_CHANGED } }
         }
         skip += page.items.len()
         if page.items.is_empty() || skip >= page.total { break }

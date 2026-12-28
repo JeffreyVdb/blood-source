@@ -247,12 +247,13 @@ How the parts work together is in [ISSUES-AND-MERGE-REQUESTS.md](ISSUES-AND-MERG
 - **The limit of an owner** counts each file once, not what others bring with merge requests, and never refuses a fork. A file that counts already can always be uploaded again, by those who may read a repository that has it. Others are told what they would be told of a new file.
 - **Backups have format 4.** Older versions of Blood Source cannot restore them.
 
-*Templates.*
+*Templates*, see [Issues and merge requests](ISSUES-AND-MERGE-REQUESTS.md#templates)
+
 - **What is documented counts, where the two servers do something else:** `$$NAME` keeps the text. [COMPATIBILITY.md](COMPATIBILITY.md#repositories-where-blood-source-differs-from-forgejo) lists what else is different.
 - **Copying asks for the right to see each part.** Readers do not see the webhooks and rules of a repository, so a template does not give them away.
 - **A webhook without its secret is switched off** and not sent unsigned.
 - **A mistake in the file refuses,** instead of making a repository in which variables are left over.
-- **It is not a fork.** Nothing says later where it came from, so a private template tells nobody about itself.
+- **It is not a fork.** Nobody is told later where it came from, so a private template tells nobody about itself.
 
 *Large files, the pages.*
 - **An attachment is seen by whoever may read a text that uses it.** Its address alone gives nobody the file, unlike at servers where knowing it is enough. [ISSUES-AND-MERGE-REQUESTS.md](ISSUES-AND-MERGE-REQUESTS.md#files-at-issues-and-comments) has the rules.
