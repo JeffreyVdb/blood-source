@@ -179,7 +179,7 @@ How the parts work together is in [ISSUES-AND-MERGE-REQUESTS.md](ISSUES-AND-MERG
 - **A job is a directory, and its state is what is in it.** No table and no message carries it, so the server and the worker can end and begin again in any order, also with different versions.
 - **Symbolic links, not copies and not hard links.** Through a hard link the worker could write to a pack, although its unit shows it the repositories read-only. The index over all packs and the commit graph are copied there, because Git writes through a symbolic link into the repository. The probe found that.
 - **The server believes nothing that lies in `work/`.** It takes the new packs out of there, checks their hashes and walks through all that has to stay, before an old pack goes. That costs about half as much as packing does, and it is the only thing that protects the repositories from a damaged or false result.
-- **What the database names of merge requests counts like a ref** when a full pack leaves objects out. The alternative was to repair missing refs first, but then a full pack without a server would need all of the code of merge requests.
+- **What the database names of merge requests and of runs that are not done counts like a ref** when a full pack leaves objects out. The alternative was to repair missing refs first, but then a full pack without a server would need all of the code of merge requests.
 - **What was packed is synced, what was not is thrown away after a restart of the machine.** A job is cheap to make again, and syncing it would cost time at every packing.
 - **The old packs go only if the job had read them,** and a result that would lose something that is needed now is not brought in at all.
 - **A failure of the worker is no failure of the server.** Without a service the server starts a child, and if that does not work either, it packs in its own process. `install.sh` warns when the service does not run, and does not go back for it.
@@ -205,6 +205,19 @@ How the parts work together is in [ISSUES-AND-MERGE-REQUESTS.md](ISSUES-AND-MERG
 - **Taking away the lock of somebody else** needs the right to administer the repository.
 - **The limit of an owner** counts each file once, not what others bring with merge requests, and never refuses a fork. A file that counts already can always be uploaded again, by those who may read a repository that has it. Others are told what they would be told of a new file.
 - **Backups have format 4.** Older versions of Blood Source cannot restore them.
+
+### Decided in phase 5
+
+How it works, and what is built, is in [ACTIONS.md](ACTIONS.md).
+
+- **Actions are off** in each repository until its owner switches them on. An upgrade starts nothing.
+- **The server decides about jobs, the runner about steps.** Both use `pkg/workflow`, which only computes.
+- **A job that got lost fails.** It is never given to a second machine, because nobody knows what it did before. People can run it again.
+- **What a run may do** follows from where its event came from, before the workflow is read. Runs from forks get no secrets and a token that only reads, whoever opened them, and wait for approval. `permissions:` only takes away.
+- **Where a protected branch does not count the approval of whoever pushed last**, and a job pushed last, one extra approval is needed: whoever let the job push may be among those who approve.
+- **Without a `concurrency` group**, a new push ends the run of the one before.
+- **`uses:`** without an address means github.com, as in most workflows.
+- **Artifacts are kept on the server, caches on the runner's machine.** Losing a cache only costs time.
 
 ### Languages (from phase 3)
 
@@ -510,3 +523,11 @@ From phase 4b:
 - Locks are kept when a file is renamed or its branch is deleted. Someone has to take them away.
 - The clean-up runs in the server itself, in the lane for heavy work. It is meant to move to `blood-source worker`.
 - `git-lfs-transfer`, which sends files over SSH alone, is not supported. HTTP has to be reachable for large files.
+
+From phase 5 (still being built):
+
+*Workflows*
+- The events `release` and `repository_dispatch`, and `environment`, are not there. There are no webhooks for runs and jobs.
+- `gt workflow run` finds only workflows in `.gitea/workflows` and `.github/workflows`, not those in `.forgejo/workflows`.
+- `github.retention_days` always says 90.
+- Runs, runners and secrets have no pages yet. The API and the commands `admin runner`, `secret` and `variable` can do all of it.

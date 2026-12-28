@@ -59,6 +59,8 @@ priv const FORKS: u32 = 59
 // The board, references and templates.
 priv const REFERENCES: u32 = 61
 priv const TEMPLATES: u32 = 60
+priv const ACTIONS: u32 = 62
+priv const RUNNER: u32 = 63
 
 /// How many ids a subject has. Its own ids are smaller than this.
 priv const IDS: u32 = 1000
@@ -97,10 +99,12 @@ pub bundle Services = {
     bs.merges.Merges,
     // Large files
     bs.large.Store, bs.lfs.Lfs, bs.secrets.Vault,
+    // Actions
+    bs.values.Values, bs.runners.Runners, bs.actions.Actions, bs.runs.Runs, bs.runs.Desk, bs.runs.Waiting,
 }
 
 /// What exists once for the whole server, because all its threads and ways in have to share it.
-pub bundle Shared = { std.sys.Fs, bs.vcs.VersionControl, bs.repositories.Locks, bs.pushes.Underway, bs.browse.Cache, bs.browse.Answers, Large, bs.setup.Door, bs.large.Traffic }
+pub bundle Shared = { std.sys.Fs, bs.vcs.VersionControl, bs.repositories.Locks, bs.pushes.Underway, bs.browse.Cache, bs.browse.Answers, Large, bs.setup.Door, bs.runs.Waiting, bs.large.Traffic }
 
 /// What the web server has to know of the settings.
 pub struct Setup {
@@ -189,6 +193,8 @@ priv fn all_routes() -> Vec<Route> {
     add_subject(mut all, HOOKS, bs.web.hooks.routes())
     add_subject(mut all, WORK, bs.web.work.routes())
     add_subject(mut all, FORKS, bs.web.forks.routes())
+    add_subject(mut all, ACTIONS, bs.web.actions.routes())
+    add_subject(mut all, RUNNER, bs.web.runner.routes())
     all
 }
 
@@ -261,6 +267,8 @@ priv fn dispatch(mut call: httpd.Call, subject: u32, id: u32) needs { Services }
         HOOKS => bs.web.hooks.handle(mut call, id)?,
         WORK => bs.web.work.handle(mut call, id)?,
         FORKS => bs.web.forks.handle(mut call, id)?,
+        ACTIONS => bs.web.actions.handle(mut call, id)?,
+        RUNNER => bs.web.runner.handle(mut call, id)?,
         _ => (),
     }
 }
@@ -317,7 +325,7 @@ priv struct SiteState {
 /// gives handlers their services.
 pub layer Site(db: bs.store.Handle, setup: Setup): httpd.Site needs {
     httpd.Io, csqlite.Sys, bs.assets.Packed, std.Log, std.sys.Random, std.sys.Clock, bs.secrets.Secrets, bs.oidc.Provider, Shared, bs.ops.Disk,
-    bs.secrets.Vault, bs.hooks.Wire, bs.hooks.Payloads,
+    bs.secrets.Vault, bs.hooks.Wire, bs.hooks.Payloads, bs.vcs.Engine, bs.store.Bell,
 } {
     let state: std.sync.Shared<SiteState> = new_site_state(setup)
     defer release_site_state(move state)
@@ -382,6 +390,9 @@ pub layer Site(db: bs.store.Handle, setup: Setup): httpd.Site needs {
             bs.issues.Issues.Live, bs.issues.Labels.Live, bs.settings.Settings.Live,
             // Merge requests
             bs.merges.Merges.Live,
+            // Actions
+            bs.values.Values.Live, bs.runners.Runners.Live, bs.actions.Language.Real, bs.actions.Sources.InGit(db, bs.store.Layout.new(setup.data)), bs.actions.Site.Of(setup),
+            bs.actions.Actions.Live, bs.runs.Runs.Live, bs.runs.Desk.Live,
             // Large files
             bs.ops.Spaces.Live, bs.large.Store.On(bs.store.Layout.new(setup.data)), bs.lfs.Lfs.Live(bs.store.Layout.new(setup.data), setup.lfs),
         } {

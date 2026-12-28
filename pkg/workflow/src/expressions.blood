@@ -1,0 +1,309 @@
+/// The language between `${{` and `}}`: from text to a tree.
+///
+/// The whole text is read before anything is evaluated, so a mistake shows also where `&&` would have skipped it.
+namespace workflow
+
+priv enum Node {
+    Literal(Value),
+    /// `github` for its other names too, everything in lower case.
+    Context(str),
+    /// Something, and what is taken out of it: `a.b[0].*.c`.
+    Chain { of: u64, links: Vec<Link> },
+    Not(u64),
+    All(Vec<u64>),
+    AnyOf(Vec<u64>),
+    Compare { how: How, left: u64, right: u64 },
+    Call { what: Function, args: Vec<u64> },
+}
+
+priv enum Link { Name(str), Index(u64), Each }
+
+@derive(Copy, Eq)
+priv enum How { Same, Other, Less, LessOrSame, More, MoreOrSame }
+
+@derive(Copy, Eq)
+priv enum Function {
+    Contains, StartsWith, EndsWith, Format, Join, ToJson, FromJson, HashFiles, Case,
+    Success, Failure, Cancelled, Always
+}
+
+/// The nodes stand behind those they are made of. The last one is the whole.
+priv struct Tree { nodes: Vec<Node> }
+
+priv enum Token {
+    Literal(Value),
+    Word(str),
+    Sign(str),
+    End,
+}
+
+priv struct Parser { tokens: Vec<Token>, at: u64, nodes: Vec<Node> }
+
+priv fn bad(what: str) -> Mistake { Mistake { line: 0, what: what.clone() } }
+
+/// Reads what stands between `${{` and `}}`. A mistake names the expression, never a value.
+priv fn read_expression(text: str) -> Tree fails { Mistake } {
+    let short = shortened(text.trim())
+    if text.len() > MOST_EXPRESSION { fail bad("the expression \"$short\" has more than $MOST_EXPRESSION characters") }
+    try {
+        let p = Parser { tokens: tokens_of(text)?, at: 0, nodes: [] }
+        if p.tokens[0] is .End { fail bad("it is empty") }
+        let _ = either(mut p, 0)?
+        if !(p.tokens[p.at] is .End) { fail bad("${shown(p.tokens[p.at])} does not fit where it stands") }
+        Tree { nodes: p.nodes.clone() }
+    } catch { Mistake { what, .. } => fail bad("the expression \"$short\" cannot be read: $what") }
+}
+
+priv fn is_word_start(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' }
+
+/// The last token is always [[Token.End]].
+priv fn tokens_of(text: str) -> Vec<Token> fails { Mistake } {
+    let s: [u8] = text
+    let out: Vec<Token> = []
+    let i: u64 = 0
+    while i < s.len {
+        let c = s[i]
+        if c == ' ' || c == '\t' || c == '\n' || c == '\r' { i += 1; continue }
+        let from = i
+        if c == '\'' {
+            let inside = std.bytes.Bytes.new()
+            i += 1
+            loop {
+                if i >= s.len { fail bad("a quote is never closed") }
+                if s[i] == '\'' {
+                    if i + 1 >= s.len || s[i + 1] != '\'' { i += 1; break }
+                    i += 1
+                }
+                inside.push_byte(s[i])
+                i += 1
+            }
+            out.push(.Literal(.Text(inside.into_str_lossy())))
+            continue
+        }
+        if c == '"' { fail bad("text has to be in single quotes") }
+        // Behind a point a word follows, never a number.
+        let is_name = !out.is_empty() && out[out.len() - 1] is .Sign(".")
+        if is_word_start(c) {
+            while i < s.len && (is_word_start(s[i]) || is_digit(s[i]) || s[i] == '-') { i += 1 }
+            let word = std.text.from_utf8_lossy(s[from..i])
+            out.push(match word {
+                "true" if !is_name => .Literal(.Bool(true)),
+                "false" if !is_name => .Literal(.Bool(false)),
+                "null" if !is_name => .Literal(.Null),
+                _ => .Word(word),
+            })
+            continue
+        }
+        if is_digit(c) || ((c == '-' || c == '+' || c == '.') && i + 1 < s.len && (is_digit(s[i + 1]) || (c != '.' && s[i + 1] == '.'))) {
+            i += 1
+            while i < s.len && (is_word_start(s[i]) || is_digit(s[i]) || s[i] == '.' || ((s[i] == '-' || s[i] == '+') && (s[i - 1] == 'e' || s[i - 1] == 'E'))) { i += 1 }
+            let word = std.text.from_utf8_lossy(s[from..i])
+            out.push(.Literal(.Number(written_number(word) ?? fail bad("${shortened(word)} is no number"))))
+            continue
+        }
+        let two = if i + 1 < s.len { std.text.from_utf8_lossy(s[i..i + 2]) } else { "" } // slice: of bytes, and the end is checked
+        let sign: str = match two {
+            "&&" | "||" | "==" | "!=" | "<=" | ">=" => two,
+            _ => match c {
+                '(' => "(", ')' => ")", '[' => "[", ']' => "]", '.' => ".", ',' => ",", '!' => "!", '<' => "<", '>' => ">", '*' => "*",
+                _ => fail bad("there is a sign that has no meaning here (byte ${i + 1})"),
+            },
+        }
+        i += sign.len()
+        out.push(.Sign(sign))
+    }
+    out.push(.End)
+    out
+}
+
+/// Numbers as YAML and expressions have them: decimal, `0xff` and `0o17`.
+priv fn written_number(text: str) -> Option<f64> {
+    let s: [u8] = text
+    let from: u64 = if s.len > 0 && (s[0] == '-' || s[0] == '+') { 1 } else { 0 }
+    let is_less = from == 1 && s[0] == '-'
+    if s.len > from + 2 && s[from] == '0' && (s[from + 1] == 'x' || s[from + 1] == 'o') {
+        let base: f64 = if s[from + 1] == 'x' { 16.0 } else { 8.0 }
+        let n: f64 = 0.0
+        for c in s[from + "0x".len()..s.len] {
+            let digit = (std.enc.hex_nibble(c) ?? return .None).to_f64()
+            if digit >= base { return .None }
+            n = n * base + digit
+        }
+        return if std.f64.is_finite(n) { .Some(if is_less { -n } else { n }) } else { .None }
+    }
+    let i = from
+    let digits: u64 = 0
+    while i < s.len && is_digit(s[i]) { i += 1; digits += 1 }
+    if i < s.len && s[i] == '.' {
+        i += 1
+        while i < s.len && is_digit(s[i]) { i += 1; digits += 1 }
+    }
+    if digits == 0 { return .None }
+    if i < s.len && (s[i] == 'e' || s[i] == 'E') {
+        i += 1
+        if i < s.len && (s[i] == '-' || s[i] == '+') { i += 1 }
+        let part = i
+        while i < s.len && is_digit(s[i]) { i += 1 }
+        if i == part { return .None }
+    }
+    if i < s.len { return .None }
+    let n = std.num.parse_f64(text) ?? return .None
+    if std.f64.is_finite(n) { .Some(n) } else { .None }
+}
+
+// From tokens to nodes. `depth` counts what is inside each other.
+
+priv fn shown(t: Token) -> str {
+    match t { .End => "the end", .Sign(s) => "\"$s\"", .Word(w) => "\"${shortened(w)}\"", .Literal(_) => "a value" }
+}
+
+priv fn is_next(p: Parser, sign: str) -> bool { if p.tokens[p.at] is .Sign(s) { s == sign } else { false } }
+
+/// Passes the sign if it is next.
+priv fn takes(mut p: Parser, sign: str) -> bool {
+    let is_there = is_next(p, sign)
+    if is_there { p.at += 1 }
+    is_there
+}
+
+priv fn expect(mut p: Parser, sign: str) fails { Mistake } {
+    if !takes(mut p, sign) { fail bad("there should be \"$sign\" and not ${shown(p.tokens[p.at])}") }
+}
+
+priv fn add(mut p: Parser, move node: Node) -> u64 {
+    p.nodes.push(move node)
+    p.nodes.len() - 1
+}
+
+priv fn deeper(depth: u64) -> u64 fails { Mistake } {
+    if depth >= MOST_DEPTH { fail bad("there are more than $MOST_DEPTH things inside each other") }
+    depth + 1
+}
+
+priv fn either(mut p: Parser, depth: u64) -> u64 fails { Mistake } {
+    let first = both(mut p, depth)?
+    if !is_next(p, "||") { return first }
+    let all: Vec<u64> = [first]
+    while takes(mut p, "||") { all.push(both(mut p, depth)?) }
+    add(mut p, .AnyOf(all))
+}
+
+priv fn both(mut p: Parser, depth: u64) -> u64 fails { Mistake } {
+    let first = equal(mut p, depth)?
+    if !is_next(p, "&&") { return first }
+    let all: Vec<u64> = [first]
+    while takes(mut p, "&&") { all.push(equal(mut p, depth)?) }
+    add(mut p, .All(all))
+}
+
+priv fn equal(mut p: Parser, depth: u64) -> u64 fails { Mistake } {
+    let left = larger(mut p, depth)?
+    let level = depth
+    loop {
+        let how: How = if takes(mut p, "==") { .Same } else if takes(mut p, "!=") { .Other } else { return left }
+        // Each one holds those before it.
+        level = deeper(level)?
+        let right = larger(mut p, level)?
+        left = add(mut p, .Compare { how, left, right })
+    }
+}
+
+priv fn larger(mut p: Parser, depth: u64) -> u64 fails { Mistake } {
+    let left = negated(mut p, depth)?
+    let level = depth
+    loop {
+        let how: How = if takes(mut p, "<=") { .LessOrSame } else if takes(mut p, ">=") { .MoreOrSame }
+            else if takes(mut p, "<") { .Less } else if takes(mut p, ">") { .More } else { return left }
+        level = deeper(level)?
+        let right = negated(mut p, level)?
+        left = add(mut p, .Compare { how, left, right })
+    }
+}
+
+priv fn negated(mut p: Parser, depth: u64) -> u64 fails { Mistake } {
+    if !takes(mut p, "!") { return chain(mut p, depth)? }
+    let inside = negated(mut p, deeper(depth)?)?
+    add(mut p, .Not(inside))
+}
+
+priv fn chain(mut p: Parser, depth: u64) -> u64 fails { Mistake } {
+    let of = single(mut p, depth)?
+    let links: Vec<Link> = []
+    loop {
+        if takes(mut p, ".") {
+            if takes(mut p, "*") { links.push(.Each); continue }
+            let .Word(name) = p.tokens[p.at] else { fail bad("behind a point there should be a name or *, and not ${shown(p.tokens[p.at])}") }
+            links.push(.Name(name.clone()))
+            p.at += 1
+        } else if takes(mut p, "[") {
+            if takes(mut p, "*") { links.push(.Each) } else { links.push(.Index(either(mut p, deeper(depth)?)?)) }
+            expect(mut p, "]")?
+        } else { break }
+    }
+    if links.is_empty() { of } else { add(mut p, .Chain { of, links }) }
+}
+
+priv fn single(mut p: Parser, depth: u64) -> u64 fails { Mistake } {
+    if takes(mut p, "(") {
+        let inside = either(mut p, deeper(depth)?)?
+        expect(mut p, ")")?
+        return inside
+    }
+    let token = p.tokens[p.at].clone()
+    match token {
+        .Literal(v) => { p.at += 1; add(mut p, .Literal(v.clone())) },
+        .Word(word) => {
+            p.at += 1
+            if !takes(mut p, "(") { return add(mut p, .Context(context_name(word) ?? fail bad("there is no context \"${shortened(word)}\""))) }
+            let args: Vec<u64> = []
+            if !takes(mut p, ")") {
+                loop {
+                    args.push(either(mut p, deeper(depth)?)?)
+                    if !takes(mut p, ",") { break }
+                }
+                expect(mut p, ")")?
+            }
+            let what = function_of(word, args.len())?
+            add(mut p, .Call { what, args })
+        },
+        _ => fail bad("there should be a value and not ${shown(token)}"),
+    }
+}
+
+/// `None` for what is no context at all.
+priv fn context_name(word: str) -> Option<str> {
+    let name = folded(word)
+    match name {
+        "github" | "forge" | "forgejo" | "gitea" => .Some("github"),
+        "env" | "vars" | "job" | "jobs" | "steps" | "runner" | "secrets" | "strategy" | "matrix" | "needs" | "inputs" => .Some(name),
+        _ => .None,
+    }
+}
+
+/// The function with this name, if it takes so many values.
+priv fn function_of(word: str, count: u64) -> Function fails { Mistake } {
+    let (what, least, most): (Function, u64, u64) = match folded(word) {
+        "contains" => (.Contains, 2, 2),
+        "startswith" => (.StartsWith, 2, 2),
+        "endswith" => (.EndsWith, 2, 2),
+        "format" => (.Format, 1, std.u64.MAX),
+        "join" => (.Join, 1, 2),
+        "tojson" => (.ToJson, 1, 1),
+        "fromjson" => (.FromJson, 1, 1),
+        "hashfiles" => (.HashFiles, 1, 255),
+        "case" => (.Case, 3, std.u64.MAX),
+        "success" => (.Success, 0, 0),
+        "failure" => (.Failure, 0, 0),
+        "cancelled" => (.Cancelled, 0, 0),
+        "always" => (.Always, 0, 0),
+        _ => fail bad("there is no function \"${shortened(word)}\""),
+    }
+    if count < least || count > most || (what == .Case && count % 2 == 0) { fail bad("\"$word\" does not take $count values") }
+    what
+}
+
+/// Whether it asks for the status, so that `success()` is not meant as well.
+priv fn asks_status(t: Tree) -> bool {
+    for n in t.nodes { if n is .Call { what, .. } { if what is .Success | .Failure | .Cancelled | .Always { return true } } }
+    false
+}

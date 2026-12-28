@@ -183,7 +183,7 @@ class Setup(unittest.TestCase):
             self.assertEqual(s.end(), 0)
             s = self.serve()
             self.assertEqual(s.codes(), [])
-        self.assertEqual(self.sql("SELECT name, is_admin FROM accounts"), [("ada", 1)])
+        self.assertEqual(self.sql("SELECT name, is_admin FROM accounts WHERE id > 0"), [("ada", 1)])
 
     def test_a_code_can_be_typed_in_any_way(self):
         s = self.serve()
@@ -248,7 +248,7 @@ class Setup(unittest.TestCase):
             r = s.create(code)
             self.assertEqual((r.status, r.code()), (403, "setup-closed"), way.__name__)
             self.assertFalse(s.is_open())
-            self.assertEqual(self.sql("SELECT name FROM accounts", data), [("bo",)])
+            self.assertEqual(self.sql("SELECT name FROM accounts WHERE id > 0", data), [("bo",)])
 
     def test_deleted_accounts_count(self):
         s = self.serve()
@@ -298,7 +298,7 @@ class Setup(unittest.TestCase):
         self.assertEqual(s.create(code, "a" * 70_000).status, 413)
         self.assertEqual(s.ask("POST", API + "setup", b"{", Sec_Fetch_Site="same-origin").status, 422)
         self.assertEqual(s.ask("PUT", API + "setup", b"{}", Sec_Fetch_Site="same-origin").status, 405)
-        self.assertEqual(self.sql("SELECT count(*) FROM accounts"), [(0,)])
+        self.assertEqual(self.sql("SELECT count(*) FROM accounts WHERE id > 0"), [(0,)])
         self.assertTrue(s.is_open())
 
     def test_the_code_is_in_the_log_once_and_nowhere_else(self):
@@ -379,7 +379,7 @@ class Setup(unittest.TestCase):
             won = [r for r in pages if r.status == 201]
             for r in pages:
                 self.assertTrue(r.status in (201, 503) or r.code() == "setup-closed", (r.status, r.body))
-            rows = self.sql("SELECT id, name, is_admin FROM accounts ORDER BY id", data)
+            rows = self.sql("SELECT id, name, is_admin FROM accounts WHERE id > 0 ORDER BY id", data)
             # Whoever comes through the page is the first account of all, or nobody.
             self.assertLessEqual(len(won), 1)
             self.assertEqual(len(rows), len(won) + bool(made), rows)
@@ -466,7 +466,7 @@ class Setup(unittest.TestCase):
             sender.join(60)
             s = self.serve(data=data)
             rows = self.sql("SELECT a.name, a.is_admin, (SELECT count(*) FROM passwords), (SELECT count(*) FROM sessions), "
-                            "(SELECT count(*) FROM events) FROM accounts a", data)
+                            "(SELECT count(*) FROM events) FROM accounts a WHERE a.id > 0", data)
             if rows:
                 self.assertEqual(rows, [("ada", 1, 1, 1, 1)])
                 self.assertEqual((s.codes(), s.is_open(), s.sign_in("ada")), ([], False, 200))

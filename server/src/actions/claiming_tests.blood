@@ -1,0 +1,132 @@
+/// Runners and jobs.
+namespace bs.actions
+
+priv const FOUR: str = "on: push
+concurrency:
+  group: $${{ github.run_id }}
+jobs:
+  a: {runs-on: linux, strategy: {matrix: {x: [1, 2, 3, 4]}}, steps: [{run: x}]}
+"
+
+priv fn hash(n: u8) -> Vec<u8> { [n for _ in 0..32] }
+
+test "one claim is one job, however often it is asked for, and no job has two runners" {
+    provide { Props, csqlite.Open("", .{ access: .Memory }) } {
+        provide { Shelf(stock(FOUR)) } {
+            let c = furnish()?
+            let run = begun(c)?
+            let (r, s) = (add_runner("", 0, "[\"linux\"]")?, add_runner("", 0, "[\"linux\"]")?)
+            let first = claim(r, "0123456789abcdef-a", hash(1), { => true })? ?? fail bs.work.Failure.NotFound
+            // The answer was lost, and with it the token.
+            let again = claim(r, "0123456789abcdef-a", hash(2), { => true })? ?? fail bs.work.Failure.NotFound
+            assert first == again && bs.work.number(sql"SELECT count(*) FROM jobs WHERE state = 'running'")? == 1
+            assert bs.work.number(sql"SELECT count(*) FROM jobs WHERE token_hash = ${hash(2)}")? == 1
+            // The number of another one gives nothing away.
+            assert (try claim(s, "0123456789abcdef-a", hash(3), { => true })).err() == .Some(bs.work.Failure.NotFound)
+            let other = claim(s, "0123456789abcdef-b", hash(3), { => true })? ?? fail bs.work.Failure.NotFound
+            assert other.job != first.job
+            assert !start(first.job)?
+            assert (try claim(r, "0123456789abcdef-a", hash(4), { => true })).err() == .Some(bs.work.Failure.Conflict(.JobDone))
+            assert (try claim(r, "short", hash(4), { => true })).is_err() && (try claim(r, "0123456789abcdef-c", [1], { => true })).is_err()
+
+            let step = Step { number: 0, name: "Run\nx", state: "running" }
+            assert !report_steps(first.job, [step.clone(), step])?
+            assert lines_of(sql"SELECT name || ' ' || state AS line FROM steps")? == "Run x running"
+            for bad in [Step { number: -1, name: "", state: "done" }, Step { number: 1000, name: "", state: "done" }, Step { number: 1, name: "", state: "gone" }] {
+                assert (try report_steps(first.job, [bad.clone()])).err() == .Some(bs.work.Failure.Bad(.BadJobReport))
+            }
+            for bad in ["[]", "{\"a\":1}", "x", "{\"a\":"] { assert (try finish(first.job, .Success, bad, [], 0)).err() == .Some(bs.work.Failure.Bad(.BadJobReport)) }
+            finish(first.job, .Success, "", [], 7)?
+            finish(first.job, .Success, "", [], 7)?
+            assert (try finish(first.job, .Failure, "", [], 7)).err() == .Some(bs.work.Failure.Conflict(.JobDone))
+            for late in [try start(first.job), try beat(first.job), try report_steps(first.job, [])] { assert late.clone().err() == .Some(bs.work.Failure.Conflict(.JobDone)) }
+            assert state_of(run)? == "running"
+        }
+    }
+}
+
+test "labels, scopes and switches decide what a runner may have" {
+    provide { Props, csqlite.Open("", .{ access: .Memory }) } {
+        provide { Shelf(stock("on: push\njobs: {a: {runs-on: [Linux, big], steps: [{run: x}]}}\n")) } {
+            let c = furnish()?
+            let _ = begun(c)?
+            let both = "[\"BIG:host\",\"linux:docker://x\",\"more\"]"
+            for r in [
+                add_runner("", 0, "[\"linux\"]")?, add_runner("account", c.bob, both)?, add_runner("repository", bs.fixtures.repository(c.ann, "other", false)?, both)?,
+            ] { assert next_for(machine_of(r)?)? is .None }
+            for r in [add_runner("", 0, both)?, add_runner("account", c.ann, both)?, add_runner("repository", c.repository, both)?] {
+                assert next_for(machine_of(r)?)? is .Some(_)
+                for q in [sql"is_paused = 1", sql"is_paused = 0, state = 'waiting'"] {
+                    let _ = bs.work.run(sql"UPDATE runners SET $q WHERE id = $r")?
+                    assert next_for(machine_of(r)?)? is .None
+                }
+            }
+            let mine = add_runner("account", c.ann, both)?
+            let _ = bs.work.run(sql"UPDATE repositories SET archived_at = 1 WHERE id = ${c.repository}")?
+            assert next_for(machine_of(mine)?)? is .None
+            let _ = bs.work.run(sql"UPDATE repositories SET archived_at = NULL WHERE id = ${c.repository}")?
+            assert next_for(machine_of(mine)?)? is .Some(_)
+            let _ = bs.work.run(sql"UPDATE accounts SET disabled_at = 1 WHERE id = ${c.ann}")?
+            assert next_for(machine_of(mine)?)? is .None
+        }
+    }
+}
+
+test "owners take turns" {
+    provide { Props, csqlite.Open("", .{ access: .Memory }) } {
+        provide { Shelf(stock(FOUR)) } {
+            let c = furnish()?
+            let theirs = bs.fixtures.repository(c.eve, "small", false)?
+            let _ = bs.db.run(sql"UPDATE repositories SET has_actions = 1 WHERE id = $theirs")?
+            let _ = begun(c)?
+            bs.fixtures.pass(5)
+            // Later, and still not behind all four.
+            take_event(pushed(theirs, .Some(c.eve), ONE)?)?
+            drive()?
+            let r = add_runner("", 0, "[\"linux\"]")?
+            let order: Vec<i64> = []
+            for n in 0..6 { if claimed(r, "$n")? is .Some(p) { order.push(p.repository) } }
+            assert order == [c.repository, theirs, c.repository, theirs, c.repository, theirs]
+        }
+    }
+}
+
+test "one runner with one place serves the owners in turn" {
+    provide { Props, csqlite.Open("", .{ access: .Memory }) } {
+        provide { Shelf(stock(FOUR)) } {
+            let c = furnish()?
+            let theirs = bs.fixtures.repository(c.eve, "small", false)?
+            let _ = bs.db.run(sql"UPDATE repositories SET has_actions = 1 WHERE id = $theirs")?
+            let _ = begun(c)?
+            bs.fixtures.pass(5)
+            take_event(pushed(theirs, .Some(c.eve), ONE)?)?
+            drive()?
+            let r = add_runner("", 0, "[\"linux\"]")?
+            let order: Vec<i64> = []
+            for n in 0..6 {
+                bs.fixtures.pass(1)
+                let p = claimed(r, "$n")? ?? fail bs.work.Failure.NotFound
+                order.push(p.repository)
+                finish(p.job, .Success, "", [], 0)?
+                drive()?
+            }
+            assert order == [c.repository, theirs, c.repository, theirs, c.repository, theirs]
+        }
+    }
+}
+
+test "a context with secrets is never in what the server gives" {
+    provide { Props, csqlite.Open("", .{ access: .Memory }) } {
+        provide { Shelf(stock("on: push\nenv: {A: b}\njobs: {a: {runs-on: linux, steps: [{run: x}]}}\n")) } {
+            let c = furnish()?
+            for (owner, repository, value) in [(Option<i64>.Some(c.ann), Option<i64>.None, "far"), (.None, .Some(c.repository), "near")] {
+                let _ = bs.db.run(sql"INSERT INTO action_values (account_id, repository_id, kind, name, value, created_at, updated_at) VALUES ($owner, $repository, 'variable', 'WHERE', $value, 1, 1)")?
+            }
+            let _ = begun(c)?
+            let p = claimed(add_runner("", 0, "[\"linux\"]")?, "1")? ?? fail bs.work.Failure.NotFound
+            assert [x.name.clone() for x in p.contexts] == ["github", "needs", "matrix", "strategy", "inputs", "vars"]
+            assert p.contexts[5].value == "{\"WHERE\":\"near\"}" && p.env == [Pair { name: "A", value: "b" }] && p.may_write
+            assert p.contexts[0].value.contains("\"repository\":\"ann/thing\"") && !p.contexts[0].value.contains("token")
+        }
+    }
+}

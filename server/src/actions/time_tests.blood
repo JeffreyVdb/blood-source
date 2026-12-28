@@ -1,0 +1,142 @@
+/// What time does.
+namespace bs.actions
+
+priv const ALONE: str = "on: push\njobs: {a: {runs-on: linux, timeout-minutes: 30, steps: [{run: x}]}}\n"
+
+priv layer Untiring: bs.vcs.Engine {
+    fn found() -> bs.vcs.Found { bs.vcs.Found { program: "", version: bs.vcs.Version { major: 2, minor: 50 }, short: 1, long: 1 } }
+    fn take(_: bs.vcs.Slot, _: u64) -> bool { true }
+    fn give_back(_: bs.vcs.Slot) { () }
+    fn halt() { () }
+    fn is_halted() -> bool { false }
+    fn begin_change(_: str) { () }
+    fn end_change(_: str) { () }
+    fn note_broken(_: str) { () }
+    fn begin_cleaning(_: str, _: bool) -> bool { true }
+    fn end_cleaning(_: str, _: bool) { () }
+    fn hold(_: str) { () }
+    fn let_go(_: str) { () }
+    fn is_held(_: str) -> bool { false }
+    fn begin_deleting(_: str) -> bool { true }
+    fn end_deleting(_: str) { () }
+}
+
+priv fn later(seconds: i64) needs { Scene } fails { bs.work.Failure } {
+    bs.fixtures.pass(seconds)
+    provide { Untiring } { keep_deadlines()? }
+    drive()?
+}
+
+test "a runner that is silent loses its job, but not because the server was away" {
+    provide { Props, csqlite.Open("", .{ access: .Memory }) } {
+        provide { Shelf(stock(ALONE)) } {
+            let c = furnish()?
+            let r = add_runner("", 0, "[\"linux\"]")?
+            let run = begun(c)?
+            let p = claimed(r, "1")? ?? fail bs.work.Failure.NotFound
+            let _ = start(p.job)?
+            later(599)?
+            assert !beat(p.job)?
+            later(599)?
+            assert shown(run)? == "a running"
+            // An hour without the server.
+            bs.fixtures.pass(900)
+            begin()?
+            later(0)?
+            assert shown(run)? == "a failure: too-long" || shown(run)? == "a running"
+            later(601)?
+            assert state_of(run)? == "failure" && (try beat(p.job)).err() == .Some(bs.work.Failure.Conflict(.JobDone))
+            // Nobody else gets it.
+            assert claimed(r, "2")? is .None
+        }
+    }
+}
+
+test "time is over for a job that runs too long, one that does not stop, and what nobody wants" {
+    provide { Props, csqlite.Open("", .{ access: .Memory }) } {
+        provide { Shelf(stock(ALONE)), Actions.Live } {
+            let c = furnish()?
+            let r = add_runner("", 0, "[\"linux\"]")?
+            let run = begun(c)?
+            let p = claimed(r, "1")? ?? fail bs.work.Failure.NotFound
+            let _ = start(p.job)?
+            for _ in 0..4 {
+                bs.fixtures.pass(481)
+                let _ = beat(p.job)?
+            }
+            later(0)?
+            assert shown(run)? == "a failure: too-long"
+
+            let second = begun(c)?
+            let q = claimed(r, "2")? ?? fail bs.work.Failure.NotFound
+            Actions.cancel(who(c.ann)?, c.repository, 2)?
+            bs.fixtures.pass(599)
+            assert beat(q.job)?
+            later(2)?
+            assert state_of(second)? == "cancelled"
+
+            let third = begun(c)?
+            later(7 * 86_400 - 1)?
+            assert shown(third)? == "a waiting"
+            later(2)?
+            assert shown(third)? == "a cancelled: no-runner" && state_of(third)? == "cancelled"
+
+            let id = bs.work.write({ tx => provide { sql.InTx(tx) } { add_run(NewRun {
+                repository: c.repository, path: FILE.clone(), name: "CI", title: "", content: ALONE.clone(), workflow_commit: ONE.clone(),
+                event: "issues", commit: ONE.clone(), ref: MAIN.clone(), is_approved: false,
+            })? } })? ?? 0
+            later(7 * 86_400 + 1)?
+            assert state_of(id)? == "cancelled: not-approved"
+        }
+    }
+}
+
+test "a step that got lost is asked for again" {
+    provide { Props, csqlite.Open("", .{ access: .Memory }) } {
+        provide { Shelf(stock(ALONE)) } {
+            let c = furnish()?
+            take_event(pushed(c.repository, .Some(c.ann), ONE)?)?
+            let _ = bs.work.run(sql"DELETE FROM tasks")?
+            later(60)?
+            assert shown(1)? == "a waiting"
+        }
+    }
+}
+
+test "a schedule runs once when its time has come, and pauses in a repository that nobody touches" {
+    provide { Props, csqlite.Open("", .{ access: .Memory }) } {
+        provide { Shelf(stock("on: {schedule: [{cron: '0 3 * * *'}]}\njobs: {a: {runs-on: linux, steps: [{run: x}]}}\n")) } {
+            let c = furnish()?
+            let _ = pushed(c.repository, .Some(c.ann), ONE)?
+            refresh(c.repository)?
+            let count = sql"SELECT count(*) FROM runs"
+            let next = bs.work.number(sql"SELECT next_at FROM action_schedules")?
+            assert next > bs.db.now() && next <= bs.db.now() + bs.db.DAY && bs.work.number(sql"SELECT count(*) FROM tasks WHERE kind = $DUE")? == 1
+            run_schedule(1)?
+            assert bs.work.number(count)? == 0
+            // Three days without the server are one run.
+            bs.fixtures.pass(3 * 86_400)
+            run_schedule(1)?
+            run_schedule(1)?
+            assert bs.work.number(count)? == 1 && bs.work.number(sql"SELECT next_at FROM action_schedules")? > bs.db.now()
+            assert lines_of(sql"SELECT event || ' ' || ref || ' ' || is_outside AS line FROM runs")? == "schedule refs/heads/main 0"
+            // Reading the same workflow again keeps the time.
+            let planned = bs.work.number(sql"SELECT next_at FROM action_schedules")?
+            refresh(c.repository)?
+            assert bs.work.number(sql"SELECT next_at FROM action_schedules")? == planned
+            bs.fixtures.pass(61 * 86_400)
+            run_schedule(1)?
+            assert bs.work.number(count)? == 1 && flows_shown(sql"w.repository_id = ${c.repository}")?[0].is_asleep
+            // Somebody changes something.
+            let _ = pushed(c.repository, .Some(c.ann), ONE)?
+            refresh(c.repository)?
+            assert !flows_shown(sql"w.repository_id = ${c.repository}")?[0].is_asleep
+        }
+        // Gone from the branch, gone from the clock.
+        provide { Shelf(Stock { files: [], refs: [(MAIN.clone(), TWO.clone())] }) } {
+            refresh(1)?
+            assert bs.work.number(sql"SELECT count(*) FROM action_schedules")? == 0
+            assert bs.work.number(sql"SELECT count(*) FROM workflows WHERE gone_at IS NOT NULL")? == 1
+        }
+    }
+}

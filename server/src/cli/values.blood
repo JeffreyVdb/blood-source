@@ -1,0 +1,214 @@
+/// `blood-source secret` and `blood-source variable`: what workflows on a server get to know.
+namespace bs.cli
+
+/// Whose they are.
+@derive(cli.Command)
+pub struct Whose {
+    @cli.Command(value_name: "NAME", help: "Those of an organisation, for all of its repositories")
+    pub org: Option<str>,
+    @cli.Command(help: "Those of your account, for all of your own repositories")
+    pub mine: bool,
+    pub far: Far,
+}
+
+@derive(cli.Command)
+pub enum SecretArguments {
+    @cli.Command(help: "List the names of secrets. Nobody can read their values again")
+    List(ValueListArguments),
+    @cli.Command(help: r#"Create a secret, or give it another value
+
+The value comes from standard input or from a file. It is never an argument,
+because other users of the machine can see those. If it is one line, the line end
+after it does not count."#)
+    Set(ValueSetArguments),
+    @cli.Command(help: "Delete a secret")
+    Delete(ValueNameArguments),
+}
+
+@derive(cli.Command)
+pub enum VariableArguments {
+    @cli.Command(help: "List variables with their values")
+    List(ValueListArguments),
+    @cli.Command(help: "Show the value of a variable, and nothing else")
+    Get(ValueNameArguments),
+    @cli.Command(help: r#"Create a variable, or give it another value
+
+The value comes from standard input or from a file. If it is one line, the line
+end after it does not count."#)
+    Set(ValueSetArguments),
+    @cli.Command(help: "Delete a variable")
+    Delete(ValueNameArguments),
+}
+
+@derive(cli.Command)
+pub struct ValueListArguments {
+    @cli.Command(value_name: "N", help: "How many at once, up to 50 [default: 30]")
+    pub limit: Option<i64>,
+    @cli.Command(value_name: "N", help: "Which page [default: 1]")
+    pub page: Option<i64>,
+    pub output: Output,
+    pub whose: Whose,
+}
+
+@derive(cli.Command)
+pub struct ValueNameArguments {
+    @cli.Command(positional: true, value_name: "NAME", help: "Its name")
+    pub name: str,
+    pub output: Output,
+    pub whose: Whose,
+}
+
+@derive(cli.Command)
+pub struct ValueSetArguments {
+    @cli.Command(positional: true, value_name: "NAME", help: "Its name: the letters A to Z, digits and _. It is kept in capitals")
+    pub name: str,
+    @cli.Command(value_name: "FILE", help: "Read the value from FILE [default: standard input]")
+    pub file: Option<str>,
+    @cli.Command(value_name: "TEXT", help: "What it is for. Everybody who sees the list can read it")
+    pub description: Option<str>,
+    pub output: Output,
+    pub whose: Whose,
+}
+
+/// A place for secrets and variables: where it is in the API, and what people call it.
+priv struct Shelf { forge: Forge, path: str, name: str }
+
+priv fn shelf(w: Whose) -> Shelf needs { Machine } fails { Problem } {
+    if (w.org is .Some(_) && w.mine) || (w.far.repo is .Some(_) && (w.org is .Some(_) || w.mine)) {
+        fail Problem { what: "--repo, --org and --mine cannot go together.", next: "Choose one of them.", exit: .Misused }
+    }
+    if w.mine { return Shelf { forge: reach(w.far)?, path: "/api/v1/user/actions", name: "your account" } }
+    if w.org is .Some(org) { return Shelf { forge: reach(w.far)?, path: "/api/v1/orgs/${escaped(org)}/actions", name: org.clone() } }
+    let d = reach_repository(w.far)?
+    Shelf { path: "/api/v1${d.path()}/actions", name: "${d.owner}/${d.name}", forge: d.forge }
+}
+
+/// What was done. Never the value.
+@derive(std.Json)
+priv struct ValueDone { name: str, r#in: str, done: str }
+
+impl Answer for ValueDone {
+    fn words(a: Self) -> str { "${a.name} in ${a.r#in} ${a.done}." }
+}
+
+@derive(std.Json)
+priv struct SecretLine { name: str, description: str, created_at: str }
+@derive(std.Json)
+priv struct SecretLines { r#in: str, total: i64, page: i64, items: Vec<SecretLine> }
+
+impl Answer for SecretLines {
+    fn words(a: Self) -> str {
+        if a.items.is_empty() { return nothing_there(a.r#in, "secrets", a.total, a.page) }
+        "${columns([[i.name.clone(), bs.system.beginning(i.created_at, 10), i.description.replace("\n", " ")] for i in a.items])}${more_there(a.items.len(), a.total, a.page)}"
+    }
+}
+
+@derive(std.Json)
+priv struct VariableLine { name: str, data: str, description: str }
+@derive(std.Json)
+priv struct VariableLines { r#in: str, total: i64, page: i64, items: Vec<VariableLine> }
+
+impl Answer for VariableLines {
+    fn words(a: Self) -> str {
+        if a.items.is_empty() { return nothing_there(a.r#in, "variables", a.total, a.page) }
+        "${columns([[i.name.clone(), cut_title(i.data.replace("\n", " ")), i.description.replace("\n", " ")] for i in a.items])}${more_there(a.items.len(), a.total, a.page)}"
+    }
+}
+
+priv fn list_part(l: ValueListArguments) -> str fails { Problem } {
+    let both = paging(.Some(l.limit ?? 30), l.page)?
+    // slice: with a limit, it begins with "&".
+    both[1..both.len()].clone()
+}
+
+priv fn nothing_there(place: str, what: str, total: i64, page: i64) -> str { if total == 0 { "There are no $what in $place." } else { "Page $page is empty. There are $total." } }
+priv fn more_there(shown: u64, total: i64, page: i64) -> str { if total > shown.to_i64() { "\n$shown of $total, page $page. Use --page for others." } else { "" } }
+
+priv fn secret_command(a: SecretArguments) -> Exit needs { Machine } fails { Problem } {
+    match a {
+        .List(l) => {
+            let at = shelf(l.whose)?
+            let reply = at.forge.ask(.Get, "${at.path}/secrets?${list_part(l)?}", "")?
+            let items = [SecretLine { name: safe(s.name), description: safe(s.description), created_at: safe(s.created_at) } for s in understood<Vec<SecretLine>>(reply.body)?]
+            answer(SecretLines { r#in: at.name.clone(), total: reply.total, page: l.page ?? 1, items }, l.output)?
+            .Fine
+        },
+        .Set(s) => {
+            let data = value_for(s)?
+            let at = shelf(s.whose)?
+            let _ = at.forge.ask(.Put, "${at.path}/secrets/${escaped(s.name)}", std.json.encode(SecretSent { data, description: s.description.clone() }))?
+            told(s.name, at, "set", s.output)?
+        },
+        .Delete(n) => {
+            let at = shelf(n.whose)?
+            let _ = at.forge.ask(.Delete, "${at.path}/secrets/${escaped(n.name)}", "")?
+            told(n.name, at, "deleted", n.output)?
+        },
+    }
+}
+
+priv fn variable_command(a: VariableArguments) -> Exit needs { Machine } fails { Problem } {
+    match a {
+        .List(l) => {
+            let at = shelf(l.whose)?
+            let reply = at.forge.ask(.Get, "${at.path}/variables?${list_part(l)?}", "")?
+            let items = [VariableLine { name: safe(v.name), data: v.data.clone(), description: safe(v.description) } for v in understood<Vec<VariableLine>>(reply.body)?]
+            // JSON escapes what could drive a terminal by itself, and a program needs the value as it is.
+            let lines = VariableLines { r#in: at.name.clone(), total: reply.total, page: l.page ?? 1, items }
+            print(if l.output.json { std.json.encode(lines) } else { safe(Answer.words(lines)) })?
+            .Fine
+        },
+        .Get(n) => {
+            let at = shelf(n.whose)?
+            let found = understood<VariableLine>(at.forge.ask(.Get, "${at.path}/variables/${escaped(n.name)}", "")?.body)?
+            print(if n.output.json { std.json.encode(found) } else { found.data.clone() })?
+            .Fine
+        },
+        .Set(s) => {
+            let value = value_for(s)?
+            let at = shelf(s.whose)?
+            let path = "${at.path}/variables/${escaped(s.name)}"
+            let body = std.json.encode(VariableSent { value, description: s.description.clone() })
+            match try at.forge.ask(.Post, path, body) {
+                .Ok(_) => (),
+                // It is there already.
+                .Err(p) => if p.exit == .NotNow { let _ = at.forge.ask(.Put, path, body)? } else { fail p },
+            }
+            told(s.name, at, "set", s.output)?
+        },
+        .Delete(n) => {
+            let at = shelf(n.whose)?
+            let _ = at.forge.ask(.Delete, "${at.path}/variables/${escaped(n.name)}", "")?
+            told(n.name, at, "deleted", n.output)?
+        },
+    }
+}
+
+@derive(std.Json)
+priv struct SecretSent { data: str, @std.Json(omit_empty) description: Option<str> }
+@derive(std.Json)
+priv struct VariableSent { value: str, @std.Json(omit_empty) description: Option<str> }
+
+priv fn told(name: str, at: Shelf, how: str, output: Output) -> Exit needs { Machine } fails { Problem } {
+    answer(ValueDone { name: safe(name), r#in: at.name.clone(), done: how.clone() }, output)?
+    .Fine
+}
+
+/// The value that somebody gives, before the token is read: both may want standard input.
+priv fn value_for(s: ValueSetArguments) -> str needs { Machine } fails { Problem } {
+    let text = if s.file is .Some(path) && path != "-" { read_small(path, "value")? } else {
+        if s.whose.far.token_stdin { fail Problem { what: "Standard input cannot be both the token and the value.", next: "Give the value with --file, or the token with --token-file or $TOKEN_VARIABLE.", exit: .Misused } }
+        let bytes = std.sys.Stdio.read_all_bytes(MOST_SMALL + 1) catch {
+            _ => fail Problem { what: "The value could not be read from standard input, or is larger than $MOST_SMALL bytes.", next: "Give a shorter one.", exit: .Misused },
+        }
+        if bytes.len() > MOST_SMALL { fail Problem { what: "The value is larger than $MOST_SMALL bytes.", next: "Give a shorter one.", exit: .Misused } }
+        small_text(bytes.view_of(), "value")?
+    }
+    without_line_end(text)
+}
+
+/// `echo` writes a line end that nobody means. A value of several lines, such as a private key, needs its last one.
+priv fn without_line_end(text: str) -> str {
+    let line = if text.ends_with("\r\n") { text[0..text.len() - 2].clone() } else if text.ends_with("\n") { text[0..text.len() - 1].clone() } else { return text.clone() }
+    if line.contains("\n") { text.clone() } else { line }
+}

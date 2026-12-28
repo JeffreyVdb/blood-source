@@ -1,0 +1,210 @@
+/// Who becomes a runner, who decides about it, and what a stranger can do to the server by asking.
+namespace bs.runners
+
+priv fn all() -> bs.db.Page { bs.db.Page {} }
+
+/// A machine with a secret of its own: the secret, and its wish.
+priv fn machine(name: str, address: str, code: Option<str>) -> (str, Joining) needs { bs.secrets.Secrets } {
+    let secret = "$PREFIX${bs.secrets.new_text()}"
+    let wish = Joining {
+        secret_hash: bs.secrets.stored(secret), name: name.clone(), labels: ["ubuntu-latest"], system: "linux", processor: "x86_64", version: "1.0",
+        code: code.clone(), address: address.clone(),
+    }
+    (secret, wish)
+}
+
+test "a machine waits until an administrator lets it in" {
+    provide { bs.fixtures.Live, csqlite.Open("", .{ access: .Memory }), Runners.Live } {
+        bs.fixtures.prepare()?
+        let (root, ada) = (bs.fixtures.administrator("root")?, bs.fixtures.person("ada")?)
+        let me = bs.fixtures.signed_in(root)?
+        let (secret, wish) = machine("box", "192.0.2.1", .None)
+        let joined = Runners.join(wish)?
+        assert joined.state == "waiting" && joined.uuid.len() == 36
+        // The answer was lost, and it asks again.
+        assert Runners.join(wish)? == joined && Runners.list(me, .Server, false, all())?.total == 1
+        let .Some(r) = Runners.find(secret)? else { fail bs.work.Failure.NotFound }
+        assert r.state == "waiting" && r.home() == .Server && r.label_list() == ["ubuntu-latest"] && r.last_seen_at is .None
+        // Nobody else decides, or knows of it.
+        for who in [bs.fixtures.signed_in(ada)?, bs.access.Subject.Stranger, bs.fixtures.with_token(root, ["write:repository"])?] {
+            assert (try Runners.list(who, .Server, false, all())) is .Err(_) && (try Runners.approve(who, .Server, r.id, .None)) is .Err(_)
+            assert (try Runners.remove(who, .Server, r.id)) is .Err(_) && (try Runners.make_code(who, .Server)) is .Err(_)
+        }
+        assert (try Runners.get(bs.fixtures.signed_in(ada)?, .Account(ada), r.id)) == .Err(.NotFound)
+        let done = Runners.approve(me, .Server, r.id, .None)?
+        assert done.state == "approved" && done.approver == .Some("root") && done.approved_at is .Some(_)
+        assert (try Runners.approve(me, .Server, r.id, .None)) == .Err(.Conflict(.RunnerNotWaiting)) && (try Runners.refuse(me, .Server, r.id)) == .Err(.Conflict(.RunnerNotWaiting))
+        Runners.remove(me, .Server, r.id)?
+        assert Runners.find(secret)? is .None && Runners.list(me, .Server, false, all())?.total == 0
+        // The same secret does not get it back in.
+        assert (try Runners.join(wish)) == .Err(.Refused(.Permission))
+    }
+}
+
+test "a refused machine hears so, and can be let in after all" {
+    provide { bs.fixtures.Live, csqlite.Open("", .{ access: .Memory }), Runners.Live } {
+        bs.fixtures.prepare()?
+        let me = bs.fixtures.signed_in(bs.fixtures.administrator("root")?)?
+        let (secret, wish) = machine("box", "192.0.2.1", .None)
+        let _ = Runners.join(wish)?
+        let .Some(r) = Runners.find(secret)? else { fail bs.work.Failure.NotFound }
+        assert Runners.refuse(me, .Server, r.id)?.state == "refused" && Runners.join(wish)?.state == "refused"
+        assert Runners.approve(me, .Server, r.id, .None)?.state == "approved"
+    }
+}
+
+test "a code lets in one machine, for an hour, where its maker may" {
+    provide { bs.fixtures.Live, csqlite.Open("", .{ access: .Memory }), Runners.Live } {
+        bs.fixtures.prepare()?
+        let (ada, bob) = (bs.fixtures.person("ada")?, bs.fixtures.person("bob")?)
+        let acme = bs.fixtures.organisation(ada, "acme", true)?
+        bs.organisations.Organisations.add(bs.fixtures.operator(), acme, bob, .Owner)?
+        let repository = bs.fixtures.repository(acme, "home", true)?
+        let me = bs.fixtures.signed_in(ada)?
+        for home in [Home.Repository(repository), .Account(acme), .Account(ada)] {
+            let code = Runners.make_code(me, home)?
+            assert code.code.starts_with("bs_code_") && code.expires_at == bs.db.now() + 3_600_000
+            let (secret, wish) = machine("box", "192.0.2.1", .Some(code.code.clone()))
+            assert Runners.join(wish)?.state == "approved"
+            let .Some(r) = Runners.find(secret)? else { fail bs.work.Failure.NotFound }
+            assert r.home() == home && r.approver == .Some("ada")
+            // Once.
+            assert (try Runners.join(machine("second", "192.0.2.1", .Some(code.code.clone())).1)) == .Err(.Forbidden(.BadRunnerCode))
+        }
+        let late = Runners.make_code(me, .Account(ada))?
+        bs.fixtures.pass(3600)
+        for wrong in [late.code.clone(), "", "bs_code_", "bs_code_x", "é"] {
+            assert (try Runners.join(machine("late", "192.0.2.1", .Some(wrong.clone())).1)) == .Err(.Forbidden(.BadRunnerCode))
+        }
+        // Bob makes a code, and is no owner any more when somebody uses it.
+        let his = Runners.make_code(bs.fixtures.signed_in(bob)?, .Account(acme))?
+        bs.organisations.Organisations.set_role(bs.fixtures.operator(), acme, bob, .Writer)?
+        assert (try Runners.join(machine("his", "192.0.2.1", .Some(his.code.clone())).1)) == .Err(.Forbidden(.BadRunnerCode))
+        // In the database is only what cannot be used.
+        assert bs.db.number(sql"SELECT count(*) FROM runners WHERE CAST(secret_hash AS TEXT) LIKE 'bs_%'")? == 0
+    }
+}
+
+test "strangers fill neither the list nor the texts" {
+    provide { bs.fixtures.Live, csqlite.Open("", .{ access: .Memory }), Runners.Live } {
+        bs.fixtures.prepare()?
+        let me = bs.fixtures.signed_in(bs.fixtures.administrator("root")?)?
+        let full = bs.work.Failure.Conflict(.TooMany { what: .WaitingRunners, most: 50 })
+        for i in 0..5u64 { let _ = Runners.join(machine("m$i", "192.0.2.1", .None).1)? }
+        assert (try Runners.join(machine("m", "192.0.2.1", .None).1)) == .Err(full.clone())
+        for i in 0..45u64 { let _ = Runners.join(machine("n$i", "198.51.100.$i", .None).1)? }
+        assert (try Runners.join(machine("m", "192.0.2.9", .None).1)) == .Err(full.clone())
+        // A code does not wait behind them.
+        let code = Runners.make_code(me, .Server)?
+        assert Runners.join(machine("mine", "192.0.2.1", .Some(code.code)).1)?.state == "approved"
+        bs.fixtures.pass(86_400)
+        let _ = Runners.join(machine("m", "192.0.2.1", .None).1)?
+        assert Runners.list(me, .Server, false, all())?.total == 2 && clear()? == 0
+        bs.fixtures.pass(86_400)
+        assert clear()? == 1 && Runners.list(me, .Server, false, all())?.total == 1
+
+        let (_, good) = machine("box", "192.0.2.77", .None)
+        for bad in [
+            Joining { name: "", ..good.clone() }, Joining { name: "a\nb", ..good.clone() }, Joining { name: std.text.repeat("x", 101), ..good.clone() },
+            Joining { secret_hash: [], ..good.clone() }, Joining { secret_hash: std.bytes.of_str("bs_run_"), ..good.clone() },
+            Joining { labels: ["a b"], ..good.clone() }, Joining { labels: ["\u{202e}x"], ..good.clone() }, Joining { labels: [""], ..good.clone() },
+            Joining { labels: [std.text.repeat("x", 101)], ..good.clone() }, Joining { labels: ["l$i" for i in 0..21u64], ..good.clone() },
+        ] { assert (try Runners.join(bad)) is .Err(.Bad(_)) }
+        let odd = Joining { system: "li\nnux\u{202e}", version: std.text.repeat("é", 200), labels: ["a", "a"], ..good.clone() }
+        let _ = Runners.join(odd)?
+        let r = Runners.list(me, .Server, false, all())?.items[0].clone()
+        assert r.system == "linux" && r.version == std.text.repeat("é", 100) && r.label_list() == ["a"]
+    }
+}
+
+test "each looks after their own runners, and sees which others work for them" {
+    provide { bs.fixtures.Live, csqlite.Open("", .{ access: .Memory }), Runners.Live } {
+        bs.fixtures.prepare()?
+        let (root, ada, bob) = (bs.fixtures.administrator("root")?, bs.fixtures.person("ada")?, bs.fixtures.person("bob")?)
+        let repository = bs.fixtures.repository(ada, "home", true)?
+        let me = bs.fixtures.signed_in(ada)?
+        let _ = Runners.make(bs.fixtures.signed_in(root)?, .Server, "for all", "In the cellar")?
+        let mine = Runners.make(me, .Account(ada), "mine", "")?
+        let its = Runners.make(me, .Repository(repository), "its", "")?
+        let his = Runners.make(bs.fixtures.signed_in(bob)?, .Account(bob), "his", "")?
+        assert Runners.list(me, .Repository(repository), false, all())?.items.len() == 1 && Runners.list(me, .Account(ada), false, all())?.total == 1
+        let usable = Runners.list(me, .Repository(repository), true, all())?
+        assert [r.name.clone() for r in usable.items] == ["for all", "mine", "its"] && usable.items[0].description == "" && usable.items[0].approver is .None
+        // The administrator sees all of them.
+        assert Runners.list(bs.fixtures.signed_in(root)?, .Server, false, all())?.total == 4
+        // One of another place is not there, even for the same owner.
+        for (home, id) in [(Home.Account(ada), his.id), (.Account(ada), its.id), (.Repository(repository), mine.id)] {
+            assert (try Runners.get(me, home, id)) == .Err(.NotFound) && (try Runners.remove(me, home, id)) == .Err(.NotFound)
+            assert (try Runners.change(me, home, id, Change { is_paused: .Some(true) })) == .Err(.NotFound)
+        }
+        let changed = Runners.change(me, .Account(ada), mine.id, Change { name: .Some("new name"), labels: .Some(["a", "b"]), is_paused: .Some(true), takes_outside: .Some(false) })?
+        assert changed.name == "new name" && changed.label_list() == ["a", "b"] && changed.is_paused && !changed.takes_outside
+        assert (try Runners.change(me, .Account(ada), mine.id, Change { labels: .Some(["a b"]) })) is .Err(.Bad(.BadRunnerLabels { .. }))
+
+        // Ada cannot let a machine in for others, nor the administrator for nobody.
+        let (secret, wish) = machine("box", "192.0.2.1", .None)
+        let _ = Runners.join(wish)?
+        let .Some(r) = Runners.find(secret)? else { fail bs.work.Failure.NotFound }
+        assert (try Runners.approve(me, .Account(ada), r.id, .Some(.Account(ada)))) == .Err(.NotFound)
+        assert (try Runners.approve(bs.fixtures.signed_in(root)?, .Server, r.id, .Some(.Account(999)))) == .Err(.NotFound)
+        assert Runners.approve(bs.fixtures.signed_in(root)?, .Server, r.id, .Some(.Repository(repository)))?.home() == .Repository(repository)
+
+        // What belongs to an account or repository that is gone is nobody.
+        assert Runners.find(its.secret)? is .Some(_)
+        let _ = bs.db.run(sql"UPDATE repositories SET deleted_at = 1, purge_after = 2 WHERE id = $repository")?
+        assert Runners.find(its.secret)? is .None && Runners.find(secret)? is .None && Runners.find(mine.secret)? is .Some(_)
+        bs.accounts.Accounts.delete(bs.fixtures.operator(), bob)?
+        assert Runners.find(his.secret)? is .None
+    }
+}
+
+test "a runner that somebody made says who it is once" {
+    provide { bs.fixtures.Live, csqlite.Open("", .{ access: .Memory }), Runners.Live } {
+        bs.fixtures.prepare()?
+        let ada = bs.fixtures.person("ada")?
+        let me = bs.fixtures.signed_in(ada)?
+        let made = Runners.make(me, .Account(ada), "box", "")?
+        let (_, wish) = machine("ignored", "192.0.2.1", .None)
+        let first = Joining { secret_hash: bs.secrets.stored(made.secret), ..wish.clone() }
+        assert Runners.join(first)? == Joined { uuid: made.uuid.clone(), state: "approved" }
+        let r = Runners.get(me, .Account(ada), made.id)?
+        assert r.name == "box" && r.label_list() == ["ubuntu-latest"] && r.system == "linux"
+        // Afterwards its labels are up to people.
+        let _ = Runners.join(Joining { labels: ["secrets"], ..first.clone() })?
+        assert Runners.get(me, .Account(ada), made.id)?.label_list() == ["ubuntu-latest"]
+    }
+}
+
+test "that a runner called is written once a minute" {
+    provide { bs.fixtures.Live, csqlite.Open("", .{ access: .Memory }), Runners.Live } {
+        bs.fixtures.prepare()?
+        let ada = bs.fixtures.person("ada")?
+        let secret = Runners.make(bs.fixtures.signed_in(ada)?, .Account(ada), "box", "")?.secret.clone()
+        let begin = bs.db.now()
+        for (seconds, seen) in [(0i64, 0i64), (59, 0), (1, 60), (200, 260)] {
+            bs.fixtures.pass(seconds)
+            let .Some(r) = Runners.find(secret)? else { fail bs.work.Failure.NotFound }
+            if seconds == 200 { assert !r.is_online(bs.db.now()) }
+            Runners.note_seen(r)
+            let .Some(after) = Runners.find(secret)? else { fail bs.work.Failure.NotFound }
+            assert after.last_seen_at == .Some(begin + seen * 1000) && after.is_online(bs.db.now())
+        }
+        for wrong in ["", "bs_run_", secret.replace("bs_run_", "bs_job_"), "${secret}x"] { assert Runners.find(wrong)? is .None }
+    }
+}
+
+test "the jobs of a runner that is removed are lost" {
+    provide { bs.fixtures.Live, csqlite.Open("", .{ access: .Memory }), Runners.Live } {
+        bs.fixtures.prepare()?
+        let ada = bs.fixtures.person("ada")?
+        let me = bs.fixtures.signed_in(ada)?
+        let repository = bs.fixtures.repository(ada, "home", true)?
+        let made = Runners.make(me, .Repository(repository), "box", "")?
+        let (id, token) = bs.fixtures.job(repository, true, "null")?
+        let _ = bs.db.run(sql"UPDATE jobs SET runner_id = ${made.id} WHERE id = $id")?
+        assert Runners.get(me, .Repository(repository), made.id)?.jobs == 1
+        Runners.remove(me, .Repository(repository), made.id)?
+        assert bs.identify.Identify.caller(.Token { secret: token })? is .None
+        assert bs.db.number(sql"SELECT count(*) FROM jobs WHERE id = $id AND result = 'failure' AND reason = 'lost' AND runner_id = ${made.id}")? == 1
+    }
+}

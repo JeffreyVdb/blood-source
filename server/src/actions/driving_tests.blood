@@ -1,0 +1,219 @@
+/// Runs from the push to the end.
+namespace bs.actions
+
+priv const CHAIN: str = "name: CI
+on: push
+jobs:
+  build:
+    runs-on: linux
+    steps: [{run: make}]
+    outputs: {version: x}
+  test:
+    needs: build
+    runs-on: linux
+    strategy: {matrix: {os: [a, b]}}
+    steps: [{run: make test}]
+  tidy:
+    needs: [build, test]
+    if: always()
+    name: Tidy $${{needs.build.outputs.version }}
+    runs-on: [linux]
+    steps: [{run: rm}]
+"
+
+test "a run goes from its first job to its last, and its checks with it" {
+    provide { Props, csqlite.Open("", .{ access: .Memory }) } {
+        provide { Shelf(stock(CHAIN)) } {
+            let c = furnish()?
+            let run = begun(c)?
+            assert shown(run)? == "build waiting, test blocked, tidy blocked"
+            assert checks(ONE)? == "CI / build (push) pending"
+            let r = add_runner("", 0, "[\"linux:docker://node\"]")?
+            assert work_off(r, "1", .Success, "{\"version\":\"1.2\"}")? == "build"
+            assert shown(run)? == "build success, test (a) waiting, tidy blocked, test (b) waiting"
+            assert state_of(run)? == "running" && open_runs(c.repository, ONE)? == 1
+            assert work_off(r, "2", .Success, "{}")? == "test (a)" && work_off(r, "3", .Success, "{}")? == "test (b)"
+            assert work_off(r, "4", .Success, "{}")? == "Tidy 1.2"
+            assert state_of(run)? == "success" && open_runs(c.repository, ONE)? == 0
+            assert checks(ONE)? == "CI / Tidy 1.2 (push) success, CI / build (push) success, CI / test (a) (push) success, CI / test (b) (push) success"
+            assert lines_of(sql"SELECT DISTINCT target_url AS line FROM commit_statuses WHERE context = 'CI / test (b) (push)'")? == "/ann/thing/actions/runs/1/jobs/3"
+            assert claimed(r, "5")? is .None
+        }
+    }
+}
+
+test "after a failure the rest of the matrix stops, what needs it is skipped, and always() runs" {
+    provide { Props, csqlite.Open("", .{ access: .Memory }) } {
+        provide { Shelf(stock("$CHAIN  after:\n    needs: test\n    runs-on: linux\n    steps: [{run: x}]\n")) } {
+            let c = furnish()?
+            let run = begun(c)?
+            let r = add_runner("", 0, "[\"linux\"]")?
+            let _ = work_off(r, "1", .Success, "{}")?
+            let _ = work_off(r, "2", .Failure, "{}")?
+            assert shown(run)? == "build success, test (a) failure, Tidy waiting, after skipped: needs-failed, test (b) cancelled: fail-fast"
+            // A check that is required does not pass because it was skipped for this.
+            assert checks(ONE)?.contains("CI / after (push) failure")
+            let _ = work_off(r, "3", .Success, "{}")?
+            assert state_of(run)? == "failure"
+        }
+    }
+}
+
+/// Does one step at a time, as if the server ended after each. Tasks are kept, as they are in the database.
+test "any two steps can have an end of the server between them, and each can be done twice" {
+    provide { Props, csqlite.Open("", .{ access: .Memory }) } {
+        provide { Shelf(stock(CHAIN)) } {
+            let c = furnish()?
+            take_event(pushed(c.repository, .Some(c.ann), ONE)?)?
+            let run = bs.work.number(sql"SELECT max(id) FROM runs")?
+            let r = add_runner("", 0, "[\"linux\"]")?
+            let done: i64 = 0
+            for n in 0..200 {
+                // What was decided before anything changed is not written a second time.
+                let first = load_run(run)? ?? fail bs.work.Failure.NotFound
+                if first.state == "done" { break }
+                let before: Option<Picture> = if first.is_admitted { .Some(picture_of(first)?) } else { .None }
+                if pass(run)? is .Moved {
+                    if before is .Some(p) {
+                        let was = shown(run)?
+                        let _ = apply(p, plan(p))?
+                        assert shown(run)? == was
+                    }
+                    assert first.version < (load_run(run)? ?? first.clone()).version
+                    continue
+                }
+                let .Some(p) = claimed(r, "$n")? else { break }
+                let _ = start(p.job)?
+                finish(p.job, .Success, "{}", [], 0)?
+                // The answer was lost, and the runner says it again.
+                finish(p.job, .Success, "{}", [], 0)?
+                done += 1
+                assert bs.work.number(sql"SELECT count(*) FROM tasks WHERE kind = $ADVANCE")? == 1
+            }
+            assert state_of(run)? == "success" && done == 4 && bs.work.number(sql"SELECT count(*) FROM jobs")? == 4
+        }
+    }
+}
+
+priv const CALLS: str = "name: CI
+on: push
+jobs:
+  all:
+    uses: ./.forgejo/workflows/inner.yml
+    with: {what: 3}
+    secrets: inherit
+  end:
+    needs: all
+    runs-on: linux
+    name: End $${{needs.all.outputs.made }}
+    steps: [{run: x}]
+"
+priv const INNER: str = "on:
+  workflow_call:
+    inputs: {what: {type: number, required: true}}
+    outputs: {made: {value: \"$${{jobs.make.outputs.name }}\"}}
+permissions: {contents: read}
+jobs:
+  make:
+    runs-on: linux
+    name: Make $${{inputs.what }}
+    steps: [{run: x}]
+"
+
+test "a workflow that is called has its jobs below the caller, its inputs and its outputs" {
+    provide { Props, csqlite.Open("", .{ access: .Memory }) } {
+        let s = stock(CALLS)
+        s.files.push((ONE.clone(), ".forgejo/workflows/inner.yml", INNER.clone()))
+        provide { Shelf(s) } {
+            let c = furnish()?
+            let run = begun(c)?
+            assert shown(run)? == "all running, end blocked, all / Make 3 waiting"
+            let r = add_runner("", 0, "[\"linux\"]")?
+            let p = claimed(r, "1")? ?? fail bs.work.Failure.NotFound
+            assert p.key == "make" && p.passing.len() == 1 && p.passing[0].secrets == "\"inherit\"" && p.permissions == "{\"contents\":\"read\"}"
+            assert p.contexts.any({ x => x.name == "inputs" && x.value == "{\"what\":3}" })
+            let _ = start(p.job)?
+            finish(p.job, .Success, "{\"name\":\"ship\"}", [], 0)?
+            drive()?
+            assert work_off(r, "2", .Success, "{}")? == "End ship" && state_of(run)? == "success"
+            assert checks(ONE)? == "CI / End ship (push) success, CI / all / Make 3 (push) success"
+        }
+        // Without the file, the job says why.
+        provide { Shelf(stock(CALLS)) } {
+            let run = begun(furnish_again())?
+            assert state_of(run)? == "failure" && shown(run)?.contains("the file is not there")
+        }
+    }
+}
+
+/// The people are there already.
+priv fn furnish_again() -> Cast { Cast { ann: 1, bob: 2, eve: 3, repository: 1 } }
+
+test "what is wrong with a workflow makes a run that failed and says why" {
+    provide { Props, csqlite.Open("", .{ access: .Memory }) } {
+        let c = furnish()?
+        let head = "on: push\njobs:\n  a:\n    runs-on: linux\n    steps: [{run: x}]\n"
+        for (content, want) in [
+            ("on: push\njobs: [", "failure: "), ("$head    needs: b\n", "b"), ("$head    needs: a\n", "a"),
+            ("on: push\njobs:\n  a:\n    runs-on: x\n    steps: [{run: x}]\n    needs: b\n  b:\n    runs-on: x\n    steps: [{run: x}]\n    needs: a\n", "failure: "),
+        ] {
+            provide { Shelf(stock(content)) } {
+                let run = begun(c)?
+                assert state_of(run)?.starts_with("failure: ") && state_of(run)?.contains(want) && shown(run)? == ""
+            }
+        }
+        assert checks(ONE)?.contains("(push) failure")
+        // An expression that only the job uses fails the job.
+        provide { Shelf(stock("$head    if: secrets.x == 'y'\n")) } {
+            let run = begun(c)?
+            assert state_of(run)? == "failure" && shown(run)?.starts_with("a failure: ")
+        }
+        // Everything was excluded.
+        provide { Shelf(stock("$head    strategy: {matrix: {x: [1], exclude: [{x: 1}]}}\n")) } { assert state_of(begun(c)?)? == "skipped" }
+    }
+}
+
+test "max-parallel and groups let only so many begin" {
+    provide { Props, csqlite.Open("", .{ access: .Memory }) } {
+        let c = furnish()?
+        let r = add_runner("", 0, "[\"linux\"]")?
+        provide { Shelf(stock("on: workflow_dispatch\njobs:\n  a:\n    runs-on: linux\n    strategy: {max-parallel: 1, matrix: {x: [1, 2, 3]}}\n    steps: [{run: x}]\n")) } {
+            refresh(c.repository)?
+            provide { Actions.Live } { let _ = Actions.start(who(c.bob)?, c.repository, Start { workflow: "ci.yml" })? }
+            drive()?
+            assert shown(1)? == "a (1) waiting, a (2) blocked, a (3) blocked"
+            let _ = work_off(r, "1", .Success, "{}")?
+            assert shown(1)? == "a (1) success, a (2) waiting, a (3) blocked"
+            provide { Actions.Live } { Actions.cancel(who(c.bob)?, c.repository, 1)? }
+            drive()?
+            assert state_of(1)? == "cancelled"
+        }
+        // The second run waits until the first is done, although a job of it was cancelled only just now.
+        provide { Shelf(stock("on: workflow_dispatch\nconcurrency: deploy\njobs:\n  a:\n    runs-on: linux\n    steps: [{run: x}]\n")), Actions.Live } {
+            refresh(c.repository)?
+            let bob = who(c.bob)?
+            for _ in 0..2 { let _ = Actions.start(bob, c.repository, Start { workflow: "ci.yml" })? }
+            drive()?
+            assert shown(2)? == "a waiting" && shown(3)? == "a blocked" && state_of(3)? == "waiting"
+            let p = claimed(r, "2")? ?? fail bs.work.Failure.NotFound
+            Actions.cancel(bob, c.repository, 2)?
+            drive()?
+            assert state_of(2)? == "running" && shown(3)? == "a blocked" && beat(p.job)?
+            finish(p.job, .Failure, "{}", [], 0)?
+            drive()?
+            assert state_of(2)? == "cancelled" && shown(3)? == "a waiting"
+        }
+    }
+}
+
+test "a new push replaces the run of the one before" {
+    provide { Props, csqlite.Open("", .{ access: .Memory }) } {
+        provide { Shelf(stock(CHAIN)) } {
+            let c = furnish()?
+            let (a, b) = (begun(c)?, begun(c)?)
+            assert state_of(a)? == "cancelled" && state_of(b)? == "waiting"
+            // The older one says nothing about the commit any more.
+            assert checks(ONE)?.contains("CI / build (push) pending")
+        }
+    }
+}

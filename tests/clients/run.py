@@ -114,6 +114,8 @@ ONLY_THERE = [
     r"(GET|DELETE) user/starred/carol/gear 204", r"(GET|DELETE) repos/carol/gear/subscription 20[04]",
     r"DELETE repos/bob/tool/issues/comments/\{n\}/reactions 204",
     r"GET repos/bob/lathe 301",
+    # We answer 201, as Gitea does.
+    r"POST repos/bob/tool/actions/variables/stage 204",
 ]
 # Steps that need something only we have.
 ONLY_OURS = [r"project view", r"--add-project"]

@@ -22,8 +22,16 @@ priv fn enter(who: bs.access.Subject, repository: i64) -> Place needs { sql.Db }
 
 pub fn Place.require(p: Place, action: bs.access.Action) fails { bs.work.Failure } { bs.work.require(bs.access.decide(p.who, action, .Repository(p.facts)))? }
 pub fn Place.may(p: Place, action: bs.access.Action) -> bool { bs.access.decide(p.who, action, .Repository(p.facts)) == .Allow }
-/// Whether the repository has this kind at all.
-pub fn Place.has(p: Place, is_merge: bool) -> bool { if is_merge { p.settings.has_merge_requests } else { p.settings.has_issues } }
+
+/// The same once it is known whether it is about an issue or a merge request. The token of a job can be for one of them.
+pub fn Place.require_on(p: Place, is_merge: bool, action: bs.access.Action) fails { bs.work.Failure } { bs.work.require(bs.access.decide(p.who, action, p.about(is_merge)))? }
+pub fn Place.may_on(p: Place, is_merge: bool, action: bs.access.Action) -> bool { bs.access.decide(p.who, action, p.about(is_merge)) == .Allow }
+pub fn Place.about(p: Place, is_merge: bool) -> bs.access.Target { .Repository(bs.access.Repository { about: if is_merge { .Merge } else { .Issue }, ..p.facts }) }
+
+/// Whether the repository has this kind at all, and `who` may read it.
+pub fn Place.has(p: Place, is_merge: bool) -> bool {
+    (if is_merge { p.settings.has_merge_requests } else { p.settings.has_issues }) && p.may_on(is_merge, .ReadIssues)
+}
 
 /// The row of an issue or merge request, for changing it. Public as [[Place]] is.
 @derive(sql.Row, Eq, Show)
@@ -154,9 +162,11 @@ priv fn list_deleted(who: bs.access.Subject, repository: i64, page: bs.db.Page) 
     bs.db.Listed { items: load_many(ids)?, total }
 }
 
-/// That the repository has the kind of `i`.
+/// That the repository has the kind of `i`, and `who` may read it.
 priv fn kinds(p: Place) -> sql.Query {
-    if !p.settings.has_issues { sql"i.is_merge = 1" } else if !p.settings.has_merge_requests { sql"i.is_merge = 0" } else { sql"i.is_merge IN (0, 1)" }
+    match (p.has(false), p.has(true)) {
+        (true, true) => sql"i.is_merge IN (0, 1)", (true, false) => sql"i.is_merge = 0", (false, true) => sql"i.is_merge = 1", (false, false) => sql"(0 = 1)",
+    }
 }
 
 /// The same for issues of many repositories, `s` being the settings of theirs.
@@ -173,14 +183,14 @@ pub fn visible_among(who: bs.access.Subject, ids: Vec<i64>) -> Vec<i64> needs { 
 
 priv fn load_people(ids: Vec<i64>) -> Vec<bs.accounts.Account> needs { sql.Db } fails { bs.work.Failure } {
     if ids.is_empty() { return [] }
-    bs.work.all<bs.accounts.Account>(sql"SELECT a.id, a.kind, a.name, a.full_name, a.description, a.website, a.location, NULL AS owner_id, 0 AS is_admin,
+    bs.work.all<bs.accounts.Account>(sql"SELECT a.id, ${bs.accounts.kind_column()}, a.name, a.full_name, a.description, a.website, a.location, NULL AS owner_id, 0 AS is_admin,
         a.is_private, a.created_at, a.updated_at, NULL AS disabled_at FROM accounts a WHERE a.id IN ${among(ids)} AND a.deleted_at IS NULL")?
 }
 
 /// The number of the account with this name. Everybody may know that it exists.
 priv fn account_named(name: str) -> Option<i64> needs { sql.Db } fails { bs.work.Failure } {
     let key = bs.names.key(name)
-    let found = bs.work.ids(sql"SELECT a.id FROM accounts a WHERE a.name_key = $key AND a.deleted_at IS NULL AND a.kind <> 'organisation'")?
+    let found = bs.work.ids(sql"SELECT a.id FROM accounts a WHERE a.name_key = $key AND a.id > 0 AND a.deleted_at IS NULL AND a.kind <> 'organisation'")?
     if found.get_view(0) is .Some(id) { .Some(id.to_owned()) } else { .None }
 }
 

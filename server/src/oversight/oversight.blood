@@ -97,10 +97,10 @@ pub layer Oversight.Live: Oversight needs { sql.Db } {
 
 priv fn count() -> Counts needs { sql.Db } fails { bs.accounts.Problem } {
     bs.db.first<Counts>(sql"SELECT
-        (SELECT count(*) FROM accounts WHERE deleted_at IS NULL AND kind = 'person') AS people,
-        (SELECT count(*) FROM accounts WHERE deleted_at IS NULL AND kind = 'agent') AS agents,
-        (SELECT count(*) FROM accounts WHERE deleted_at IS NULL AND kind = 'organisation') AS organisations,
-        (SELECT count(*) FROM accounts WHERE deleted_at IS NULL AND disabled_at IS NOT NULL) AS disabled,
+        (SELECT count(*) FROM accounts WHERE id > 0 AND deleted_at IS NULL AND kind = 'person') AS people,
+        (SELECT count(*) FROM accounts WHERE id > 0 AND deleted_at IS NULL AND kind = 'agent') AS agents,
+        (SELECT count(*) FROM accounts WHERE id > 0 AND deleted_at IS NULL AND kind = 'organisation') AS organisations,
+        (SELECT count(*) FROM accounts WHERE id > 0 AND deleted_at IS NULL AND disabled_at IS NOT NULL) AS disabled,
         (SELECT count(*) FROM repositories WHERE deleted_at IS NULL) AS repositories,
         (SELECT count(*) FROM repositories WHERE deleted_at IS NOT NULL) AS deleted,
         (SELECT COALESCE(sum(size), 0) FROM repositories) AS bytes,

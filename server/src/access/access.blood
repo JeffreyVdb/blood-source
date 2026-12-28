@@ -51,6 +51,9 @@ pub enum Credential {
     SshKey,
     /// `id` is its row in `tokens`. A limited token without it names no repository.
     Token { id: i64 = 0, scopes: Vec<Scope>, limited: bool },
+    /// The token of a job that is running. `id` is its row in `jobs`, and `repository` the only one it is for.
+    /// The account is always [[ACTIONS]], and what that has does not count.
+    Job { id: i64, repository: i64, rights: JobRights },
 }
 
 /// Somebody who proved who they are. An account that is disabled, and an agent whose person is
@@ -93,6 +96,10 @@ pub struct Repository {
     pub person_ties: Ties = Ties {},
     /// Whether the token, if it is limited to repositories, names this one.
     pub in_token: bool = false,
+    /// Whether it is the one of the job that asks.
+    pub in_job: bool = false,
+    /// For actions on issues: which kind it is, if that is known.
+    pub about: About = About.Either,
 }
 
 /// The facts about an organisation, for one subject.
@@ -135,8 +142,22 @@ pub enum Action {
     Discuss,
     /// Labels, milestones, who works on it, the board, closing, and the words of others.
     ManageIssues,
+    /// Read merge requests, their reviews and changes.
+    ReadMerges,
     /// Open a merge request, and review one. Merging is `WriteRepository`.
     Propose,
+    /// Change the merge requests of others, and ask for reviews.
+    ManageMerges,
+    /// What checks said about commits.
+    ReadStatuses,
+    /// Say it for a check.
+    WriteStatuses,
+    /// Read workflows, runs, their jobs and logs.
+    ReadActions,
+    /// Start a workflow, run it again, cancel it, turn it off.
+    WriteActions,
+    /// Let a run begin that somebody without write access caused, and trust that person.
+    ApproveRuns,
 
     ReadOrganisation,
     /// The list of members who did not make themselves public.
@@ -213,6 +234,10 @@ pub fn permission(who: Subject, r: Repository) -> Permission {
     match who {
         .Stranger => open,
         .Known { account, credential } => {
+            if credential is .Job { rights, .. } {
+                if !r.in_job { return open }
+                return higher(open, match rights.contents { .Write => .Write, .Read => .Read, .None => .None })
+            }
             if credential is .Token { limited: true, .. } && !r.in_token { return open }
             let own = from_ties(r.ties)
             // An agent never has more than its person, and never administers the site.
@@ -237,6 +262,7 @@ priv fn from_ties(t: Ties) -> Permission {
 }
 
 priv fn on_repository(who: Subject, action: Action, r: Repository) -> Verdict {
+    if who is .Known { credential: .Job { rights, .. }, .. } { return if r.is_deleted { .Hide } else { job_on(rights, action, r) } }
     let has = permission(who, r)
     if r.is_deleted {
         // Only its owners know that it is still there.
@@ -245,22 +271,22 @@ priv fn on_repository(who: Subject, action: Action, r: Repository) -> Verdict {
     }
     if !has.includes(.Read) { return .Hide }
     let needs: Permission = match action {
-        .ReadRepository | .ReadIssues => .Read,
+        .ReadRepository | .ReadIssues | .ReadMerges | .ReadStatuses | .ReadActions => .Read,
         // Whoever may read may take part, but nobody does so without a name.
         .Discuss | .Propose => if who is .Stranger { return .Refuse(.SignIn) } else { .Read },
-        .WriteRepository | .ManageIssues => .Write,
+        .WriteRepository | .ManageIssues | .ManageMerges | .WriteStatuses | .WriteActions | .ApproveRuns => .Write,
         .AdminRepository => .Admin,
         .ArchiveRepository | .OwnRepository => .Owner,
         _ => return .Refuse(.Permission),
     }
     if !has.includes(needs) { return if who is .Stranger { .Refuse(.SignIn) } else { .Refuse(.Permission) } }
     // A token for some repositories writes nowhere else, not even an issue in a public one.
-    let is_reading = action == .ReadRepository || action == .ReadIssues
-    if is_limited(who) && !r.in_token && !is_reading { return .Refuse(.Permission) }
+    let reads = is_reading(action)
+    if is_limited(who) && !r.in_token && !reads { return .Refuse(.Permission) }
     let area: Area = match action { .ReadIssues | .Discuss | .ManageIssues => .Issue, _ => .Repository }
-    let scoped = with_scope(who, area, !is_reading)
+    let scoped = with_scope(who, area, !reads)
     if scoped != .Allow { return scoped }
-    if r.is_archived && !is_reading && action != .ArchiveRepository && action != .OwnRepository { return .Refuse(.Archived) }
+    if r.is_archived && !reads && action != .ArchiveRepository && action != .OwnRepository { return .Refuse(.Archived) }
     .Allow
 }
 
@@ -284,7 +310,7 @@ priv fn role_of(who: Subject, o: Organisation) -> Option<Role> {
     match who {
         .Stranger => .None,
         .Known { account, .. } => {
-            if is_limited(who) { return .None }
+            if is_limited(who) || is_job(who) { return .None }
             if account.belongs_to is .None { return o.role }
             match (o.role, o.person_role) {
                 (.Some(a), .Some(b)) => .Some(lower_role(a, b)),
@@ -304,6 +330,8 @@ priv fn on_account(who: Subject, action: Action, id: i64, belongs_to: Option<i64
         .Stranger => return .Refuse(.SignIn),
         .Known { account, .. } => account,
     }
+    // The account of jobs has nothing of its own that a job could read or change.
+    if is_job(who) { return .Refuse(.Permission) }
     let itself = account.id == id
     // A person looks after the agents that belong to them, and the operator after everybody.
     let own = itself || belongs_to == .Some(account.id) || who.is_operator()
@@ -334,7 +362,7 @@ priv fn is_site_admin(who: Subject) -> bool {
     match who {
         .Stranger => false,
         .Known { account, credential } => {
-            if credential is .Token { limited: true, .. } { return false }
+            if credential is .Token { limited: true, .. } | .Job { .. } { return false }
             account.is_admin && account.belongs_to is .None
         },
     }
@@ -342,6 +370,8 @@ priv fn is_site_admin(who: Subject) -> bool {
 
 /// A token for a few repositories is for those only: not for the site, organisations or the account.
 priv fn is_limited(who: Subject) -> bool { who is .Known { credential: .Token { limited: true, .. }, .. } }
+
+priv fn is_job(who: Subject) -> bool { who is .Known { credential: .Job { .. }, .. } }
 
 priv fn in_person(who: Subject) -> bool { who is .Known { credential: .Person, .. } }
 
@@ -356,6 +386,8 @@ priv fn with_scope(who: Subject, area: Area, write: bool) -> Verdict {
                 for s in scopes { if s.area == area && (s.write || !write) { return .Allow } }
                 .Refuse(.TokenScope { needs: Scope { area, write } })
             },
+            // What it may change was decided before. Reading what is open to all needs no more.
+            .Job { .. } => if write { .Refuse(.Permission) } else { .Allow },
         },
     }
 }

@@ -14,6 +14,7 @@ required tests pkg/highlight/src
 required tests pkg/httpd/src
 required tests pkg/markdown/src
 required tests pkg/smallyaml/src
+required tests pkg/workflow/src
 required file pkg/markdown/spec/README.md
 required file web/package.json
 required file web/package-lock.json
@@ -67,9 +68,11 @@ required file tests/merges/full_disk.py
 required file tests/tasks/run.py
 required file tests/worker/run.py
 required file tests/worker/full_disk.py
+required file tests/runs/run.py
 required file tests/hooks/run.py
 required file tests/limits/run.py
 required file tests/agents/run.py
+required file tests/actions/run.py
 required file tests/lfs/run.py
 required file tests/lfs/world.py
 required file tests/lfs/kills.py

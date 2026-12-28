@@ -1,0 +1,283 @@
+/// What is inside a job, and inside an action: steps, containers and services.
+///
+/// These work on values, so the runner can read the job that the server sent it as JSON.
+namespace workflow
+
+/// What is wrong with the value of a key. Whoever has the file looks up the line.
+priv struct Fault { key: str, what: str }
+/// The same in a step, counted from 0. `None` if it is about all of them.
+priv struct Wrong { step: Option<u64>, fault: Fault }
+
+priv fn wrong_at(key: str, what: str) -> Fault { Fault { key: key.clone(), what: what.clone() } }
+
+/// Reads [[Job.body]].
+pub fn read_steps(body: Value) -> JobBody fails { Mistake } {
+    let out = read_surroundings(body) catch { Fault { what, .. } => fail bad(what) }
+    out.steps = read_all_steps(body) catch { Wrong { step, fault } => fail bad(if step is .Some(n) { "step ${n + 1}: ${fault.what}" } else { fault.what }) }
+    out
+}
+
+/// Reads `container` after its expressions were filled in. `None` for a job without one.
+pub fn read_container(v: Value) -> Option<Container> fails { Mistake } { container_of("container", v) catch { Fault { what, .. } => fail bad(what) } }
+
+/// Reads `services` after their expressions were filled in. One with an empty `image` is not to be started.
+pub fn read_services(v: Value) -> Vec<(str, Container)> fails { Mistake } { services_of(v) catch { Fault { what, .. } => fail bad(what) } }
+
+/// What a key that says yes or no means once its expressions are filled in, such as `continue-on-error`.
+/// [[Value.is_true]] would take the text `false` for true.
+pub fn is_yes(text: str, otherwise: bool, s: Scope) -> bool needs { Files } fails { Mistake } {
+    match fill(text, s)?.trim() {
+        "" => otherwise,
+        "true" | "True" | "TRUE" => true,
+        "false" | "False" | "FALSE" => false,
+        other => fail bad("this should be true or false and not \"${shortened(other)}\""),
+    }
+}
+
+/// Everything but the steps.
+priv fn read_surroundings(body: Value) -> JobBody fails { Fault } {
+    let defaults = Defaults { shell: "", directory: "" }
+    if own(body, "defaults") is .Some(d) {
+        refuse_no_map("defaults", d)?
+        if own(d, "run") is .Some(run) {
+            refuse_no_map("defaults", run)?
+            defaults = Defaults { shell: text_in(run, "shell")?, directory: text_in(run, "working-directory")? }
+        }
+    }
+    JobBody {
+        env: pairs_in(body, "env")?,
+        defaults,
+        container: if own(body, "container") is .Some(c) { container_of("container", c)? } else { .None },
+        services: if own(body, "services") is .Some(all) { services_of(all)? } else { [] },
+        steps: [],
+    }
+}
+
+// Looking into values. Keys of YAML are found as they are written.
+
+priv fn own(v: Value, key: str) -> Option<view Value> {
+    if v is .Map(entries) { for i in 0..entries.len() { if entries[i].0 == key { return .Some(entries[i].1) } } }
+    .None
+}
+
+priv fn is_text(v: Value) -> bool { !(v is .List(_) | .Map(_)) }
+
+priv fn text_in(v: Value, key: str) -> str fails { Fault } {
+    let .Some(found) = own(v, key) else { return "" }
+    if !is_text(found) { fail wrong_at(key, "\"$key\" should be text") }
+    found.as_text()
+}
+
+priv fn refuse_no_map(key: str, v: Value) fails { Fault } { if !(v is .Map(_) | .Null) { fail wrong_at(key, "\"$key\" should be a map") } }
+
+priv fn pairs_in(v: Value, key: str) -> Vec<(str, str)> fails { Fault } {
+    let out: Vec<(str, str)> = []
+    let .Some(found) = own(v, key) else { return out }
+    refuse_no_map(key, found)?
+    if found is .Map(entries) {
+        for i in 0..entries.len() {
+            if !is_text(entries[i].1) { fail wrong_at(key, "\"${shortened(entries[i].0)}\" in \"$key\" should be text") }
+            out.push((entries[i].0.clone(), entries[i].1.as_text()))
+        }
+    }
+    out
+}
+
+/// One text, or a list of them.
+priv fn texts_in(v: Value, key: str) -> Vec<str> fails { Fault } {
+    let out: Vec<str> = []
+    let .Some(found) = own(v, key) else { return out }
+    match found {
+        .Null => (),
+        .List(items) => for i in items {
+            if !is_text(i) { fail wrong_at(key, "\"$key\" should be a list of texts") }
+            out.push(i.as_text())
+        },
+        .Map(_) => fail wrong_at(key, "\"$key\" should be a list of texts"),
+        one => out.push(one.as_text()),
+    }
+    out
+}
+
+// Steps
+
+priv fn read_all_steps(body: Value) -> Vec<Step> fails { Wrong } {
+    let items: Vec<Value> = match own(body, "steps") {
+        .Some(.List(all)) => all.clone(),
+        .None | .Some(.Null) => [],
+        _ => fail Wrong { step: .None, fault: wrong_at("steps", "\"steps\" should be a list") },
+    }
+    if items.is_empty() { fail Wrong { step: .None, fault: wrong_at("steps", "there are no steps") } }
+    if items.len() > MOST_STEPS { fail Wrong { step: .None, fault: wrong_at("steps", "there are more than $MOST_STEPS steps") } }
+    let ids: std.Set<str> = std.Set.new()
+    let out: Vec<Step> = []
+    for i in 0..items.len() {
+        let step = read_step(items[i]) catch { Fault { key, what } => fail Wrong { step: .Some(i), fault: Fault { key, what } } }
+        if !step.id.is_empty() && !ids.insert(folded(step.id)) { fail Wrong { step: .Some(i), fault: wrong_at("id", "two steps have the id \"${step.id}\"") } }
+        out.push(step)
+    }
+    out
+}
+
+priv fn read_step(v: Value) -> Step fails { Fault } {
+    let .Map(_) = v else { fail wrong_at("", "a step is a map with \"uses\" or \"run\"") }
+    // Leaving them out would do something else than what stands there, such as wait for ever for a server.
+    for key in ["background", "wait", "wait-all", "cancel", "parallel"] {
+        if own(v, key) is .Some(_) { fail wrong_at(key, "parallel steps (\"$key\") are not supported") }
+    }
+    let id = text_in(v, "id")?
+    if !id.is_empty() && !is_name(id) { fail wrong_at("id", "\"${shortened(id)}\" cannot be the id of a step: letters, digits, - and _ are possible, and a letter or _ comes first") }
+    let uses = text_in(v, "uses")?.trim()
+    let has_run = own(v, "run") is .Some(_)
+    if has_run && own(v, "uses") is .Some(_) { fail wrong_at("uses", "a step has either \"uses\" or \"run\", not both") }
+    if !has_run && uses.is_empty() { fail wrong_at("", "a step needs \"uses\" or \"run\"") }
+    Step {
+        id,
+        name: text_in(v, "name")?,
+        condition: text_in(v, "if")?,
+        uses,
+        with: pairs_in(v, "with")?,
+        run: text_in(v, "run")?,
+        shell: text_in(v, "shell")?,
+        directory: text_in(v, "working-directory")?,
+        env: pairs_in(v, "env")?,
+        continue_on_error: text_in(v, "continue-on-error")?,
+        timeout_minutes: text_in(v, "timeout-minutes")?,
+    }
+}
+
+// Containers
+
+priv fn services_of(v: Value) -> Vec<(str, Container)> fails { Fault } {
+    refuse_no_map("services", v)?
+    let out: Vec<(str, Container)> = []
+    if v is .Map(entries) {
+        for i in 0..entries.len() {
+            // The name becomes that of a host.
+            let name = entries[i].0.clone()
+            if !is_name(name) { fail wrong_at("services", "\"${shortened(name)}\" cannot be the name of a service: letters, digits, - and _ are possible, and a letter or _ comes first") }
+            let one = container_of("services", entries[i].1)? ?? fail wrong_at("services", "the service \"$name\" needs an \"image\"")
+            out.push((name, one))
+        }
+    }
+    out
+}
+
+priv fn container_of(key: str, v: Value) -> Option<Container> fails { Fault } {
+    let out = Container {
+        image: "", username: "", password: "", env: [], ports: [], volumes: [], options: "", entrypoint: .None, command: [], init: "", tty: "",
+    }
+    if is_text(v) {
+        out.image = v.as_text().trim()
+        return if out.image.is_empty() { .None } else { .Some(out) }
+    }
+    let .Map(_) = v else { fail wrong_at(key, "\"$key\" should be the name of an image, or a map") }
+    if own(v, "image") is .None { fail wrong_at(key, "\"$key\" needs an \"image\"") }
+    // Its keys are not those of the job, so a mistake goes to the line of the whole.
+    try {
+        out.image = text_in(v, "image")?.trim()
+        if own(v, "credentials") is .Some(c) {
+            refuse_no_map("credentials", c)?
+            out.username = text_in(c, "username")?
+            out.password = text_in(c, "password")?
+        }
+        out.env = pairs_in(v, "env")?
+        out.ports = texts_in(v, "ports")?
+        out.volumes = texts_in(v, "volumes")?
+        out.options = text_in(v, "options")?
+        if own(v, "entrypoint") is .Some(e) { if !(e is .Null) { out.entrypoint = .Some(texts_in(v, "entrypoint")?) } }
+        out.command = texts_in(v, "cmd")?
+        // Forgejo takes a list, GitHub one text.
+        if own(v, "command") is .Some(c) { out.command = if is_text(c) { split_words(c.as_text()) } else { texts_in(v, "command")? } }
+        out.init = text_in(v, "init")?
+        out.tty = text_in(v, "tty")?
+    } catch { Fault { what, .. } => fail wrong_at(key, what) }
+    .Some(out)
+}
+
+/// Splits at blanks as a shell does, with both kinds of quotes and nothing else. An expression stays whole.
+priv fn split_words(text: str) -> Vec<str> {
+    let s: [u8] = text
+    let out: Vec<str> = []
+    let word = std.bytes.Bytes.new()
+    let is_open = false
+    let quote: u8 = 0
+    let i: u64 = 0
+    while i < s.len {
+        let c = s[i]
+        if quote != '\'' && c == '$' && s.len - i > OPEN.len() && s[i + 1] == '{' && s[i + 2] == '{' {
+            let to = std.bytes.find(s, i, s.len, CLOSE)
+            to = std.num.min(to + CLOSE.len(), s.len)
+            word.push_bytes(s[i..to])
+            is_open = true
+            i = to
+            continue
+        }
+        i += 1
+        if quote != 0 { if c == quote { quote = 0 } else { word.push_byte(c) }; continue }
+        if c == '"' || c == '\'' { quote = c; is_open = true; continue }
+        if c == ' ' || c == '\t' || c == '\n' || c == '\r' {
+            if is_open { out.push(std.text.from_utf8_lossy(word.view_of())); word.clear(); is_open = false }
+            continue
+        }
+        word.push_byte(c)
+        is_open = true
+    }
+    if is_open { out.push(word.into_str_lossy()) }
+    out
+}
+
+// Actions
+
+/// Reads an `action.yml`.
+pub fn read_action(source: str) -> Action fails { Mistake } {
+    if source.len() > MOST_SOURCE { fail bad("the file has more than ${MOST_SOURCE / 1024} KiB") }
+    let root = read_yaml(source)?
+    let .Some(runs) = entry(root, "runs") else { fail at_line(1, "the key \"runs\" is missing, which says what the action does") }
+    let .Map(_) = runs.value else { fail at_line(runs.line, "\"runs\" should be a map") }
+    let inputs: Vec<ActionInput> = []
+    if entry(root, "inputs") is .Some(all) {
+        for e in map_of(all)? {
+            let _ = map_of(e)?
+            let default: Option<str> = .None
+            if entry(e.value, "default") is .Some(d) { if !(d.value is .Null) { default = .Some(text_of(d)?) } }
+            inputs.push(ActionInput {
+                name: e.key.clone(), description: text_at(e.value, "description")?, is_required: is_required(e.value)?, default, deprecation: text_at(e.value, "deprecationMessage")?,
+            })
+        }
+    }
+    let outputs: Vec<(str, str)> = []
+    if entry(root, "outputs") is .Some(all) { for e in map_of(all)? { let _ = map_of(e)?; outputs.push((e.key.clone(), text_at(e.value, "value")?)) } }
+    Action { name: text_at(root, "name")?, inputs, outputs, runs: runs_of(runs)? }
+}
+
+priv fn runs_of(e: smallyaml.Entry) -> Runs fails { Mistake } {
+    let v = e.value.clone()
+    let using = folded(text_at(v, "using")?)
+    if using == "composite" {
+        let steps = read_all_steps(to_value(v, true)) catch { Wrong { step, fault } => {
+            let line = line_of(v, "steps", e.line)
+            if step is .Some(n) { if entry(v, "steps") is .Some(all) { if all.value is .List(items) { if items.get_view(n) is .Some(one) { line = line_of(one, fault.key, line) } } } }
+            fail at_line(line, fault.what)
+        } }
+        return .Composite { steps }
+    }
+    if using == "docker" {
+        let image = needed_at(e, "image")?
+        return .Docker {
+            image, entrypoint: text_at(v, "entrypoint")?, pre_entrypoint: text_at(v, "pre-entrypoint")?, pre_if: text_at(v, "pre-if")?,
+            post_entrypoint: text_at(v, "post-entrypoint")?, post_if: text_at(v, "post-if")?, args: texts_at(v, "args")?, env: pairs_at(v, "env")?,
+        }
+    }
+    let version: u64 = match using {
+        "node12" => 12, "node16" => 16, "node20" => 20, "node22" => 22, "node24" => 24,
+        _ => fail at_line(line_of(v, "using", e.line), "\"using\" should be node20, node24, composite or docker"),
+    }
+    .Node { version, main: needed_at(e, "main")?, pre: text_at(v, "pre")?, pre_if: text_at(v, "pre-if")?, post: text_at(v, "post")?, post_if: text_at(v, "post-if")? }
+}
+
+priv fn needed_at(runs: smallyaml.Entry, key: str) -> str fails { Mistake } {
+    let text = text_at(runs.value, key)?.trim()
+    if text.is_empty() { fail at_line(runs.line, "\"runs\" needs \"$key\"") }
+    text
+}

@@ -1,0 +1,66 @@
+/// Which events a workflow wants.
+namespace workflow
+
+/// What comparing one event with one workflow may cost: characters of names times parts of patterns.
+priv const MOST_EFFORT: u64 = 20_000_000
+
+/// Whether one of the triggers fits what happened. An event without `types` has the ones that are usual for it.
+pub fn is_wanted(w: Workflow, h: Happened) -> bool {
+    let e = Effort { left: MOST_EFFORT }
+    for t in w.on { if t.event == h.event && fits_trigger(t, h, mut e) { return true } }
+    false
+}
+
+priv fn fits_trigger(t: Trigger, h: Happened, mut e: Effort) -> bool {
+    if !is_type(t, h.action) { return false }
+    if h.event == "workflow_run" && !t.workflows.is_empty() && !is_chosen(read_patterns(t.workflows), h.workflow, mut e) { return false }
+    if !has_filters(h.event) { return true }
+    let is_tag = h.ref.starts_with("refs/tags/")
+    let has_branches = !t.branches.is_empty() || !t.branches_ignore.is_empty()
+    let has_tags = !t.tags.is_empty() || !t.tags_ignore.is_empty()
+    if is_tag {
+        // Whoever names only branches does not want tags, and the other way round.
+        if !has_tags { return !has_branches }
+        return is_name_wanted(t.tags, t.tags_ignore, h.ref["refs/tags/".len()..h.ref.len()], mut e)
+    }
+    let name = if h.ref.starts_with("refs/heads/") { h.ref["refs/heads/".len()..h.ref.len()].clone() } else { h.ref.clone() }
+    if !has_branches && has_tags { return false }
+    if has_branches && !is_name_wanted(t.branches, t.branches_ignore, name, mut e) { return false }
+    are_paths_wanted(t, h, mut e)
+}
+
+/// Only these have filters for branches, tags and paths.
+priv fn has_filters(event: str) -> bool {
+    match event { "push" | "pull_request" | "pull_request_target" | "merge_group" | "workflow_run" => true, _ => false }
+}
+
+priv fn is_type(t: Trigger, action: str) -> bool {
+    if !t.types.is_empty() { return t.types.contains(action) }
+    if action.is_empty() { return true }
+    // As Forgejo documents them. All others want every type.
+    match t.event {
+        "pull_request" | "pull_request_target" => action == "opened" || action == "synchronize" || action == "reopened",
+        "issues" => action == "opened" || action == "edited",
+        "issue_comment" => action == "created" || action == "edited" || action == "deleted",
+        _ => true,
+    }
+}
+
+priv fn is_name_wanted(wanted: Vec<str>, ignored: Vec<str>, name: str, mut e: Effort) -> bool {
+    if !wanted.is_empty() { return is_chosen(read_patterns(wanted), name, mut e) }
+    !is_chosen(read_patterns(ignored), name, mut e)
+}
+
+/// Where nobody knows the files, or comparing them all would take too long, it runs: once too often is better
+/// than never.
+priv fn are_paths_wanted(t: Trigger, h: Happened, mut e: Effort) -> bool {
+    if t.paths.is_empty() && t.paths_ignore.is_empty() { return true }
+    let .Some(paths) = h.paths else { return true }
+    let is_ignoring = t.paths.is_empty()
+    let patterns = read_patterns(if is_ignoring { t.paths_ignore.clone() } else { t.paths.clone() })
+    for path in paths {
+        let is_named = is_chosen(patterns, path, mut e)
+        if e.left == 0 || is_named != is_ignoring { return true }
+    }
+    false
+}

@@ -321,6 +321,10 @@ tests/tasks/measure_repack.py --pages /tmp/git.git --packed /tmp/rust.git BEFORE
 
 `measure_repack.py` with two rounds showed no difference for the pages that others' work on the machine could not explain: during the repack the median was 54.7 ms before and 37.9 ms after, and 99% took less than 313 and 279 ms. But with nothing else running, the median was 72.8 ms before and 35.9 ms after, so the machine was simply busier during the first run. What the worker brings is that restarts do not lose the work, and that it has a limit for memory of its own.
 
+**What the server checks itself before old packs go** ([why](BACKGROUND-WORK.md#the-server-believes-nothing-in-work)). `rust` with 3.7 million objects in one pack of 1.1 GB, packed offline with `maintenance run` twice by the version before and by this one in turn, on four processors of a machine that others used as well: as a whole 39 and 35 s before, 49 and 56 s after. The walk through all objects took 14 to 16 s of that with one thread, `verify` of the commit graph 1.8 s and of the index over all packs 0.7 s, and the rest are the hashes of the files. The walk had 1.3 GiB resident, most of it the pack that it reads. Packing what is new took 0.6 s before and 3.4 s after, because that graph and index are verified there too. Nobody waits for any of it, and no lock is held.
+
+`git index-pack --verify`, which reads each object again, took 60 s and 166 s of processor time, so the server leaves it out.
+
 With nothing to do, the worker as a service took 12 MB of memory, most of it the program itself, and did not wake once in 40 s.
 
 The limits are for the memory. `git pack-objects` alone, once each, on all cores:

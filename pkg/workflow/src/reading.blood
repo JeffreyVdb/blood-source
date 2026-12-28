@@ -1,0 +1,404 @@
+/// Reading workflows.
+///
+/// Keys that are not known are skipped, because GitHub and Forgejo add new ones. What is known has to have the
+/// right kind of value, and a mistake names its line.
+namespace workflow
+
+/// Reads the text of a workflow file. `path` gives it its name if it has none.
+pub fn parse(source: str, path: str) -> Workflow fails { Mistake } {
+    if source.len() > MOST_SOURCE { fail bad("the file has more than ${MOST_SOURCE / 1024} KiB") }
+    let root = read_yaml(source)?
+    let .Map(_) = root else { fail at_line(1, "a workflow has keys such as on and jobs") }
+    let .Some(on) = entry(root, "on") else { fail at_line(1, "the key \"on\" is missing, which says when the workflow runs") }
+    let .Some(jobs) = entry(root, "jobs") else { fail at_line(1, "the key \"jobs\" is missing") }
+    let name = text_at(root, "name")?.trim()
+    Workflow {
+        name: if name.is_empty() { file_name(path) } else { name },
+        run_name: text_at(root, "run-name")?,
+        on: read_triggers(on)?,
+        env: pairs_at(root, "env")?,
+        defaults: defaults_at(root)?,
+        concurrency: concurrency_at(root)?,
+        permissions: permissions_at(root)?,
+        jobs: read_jobs(jobs)?,
+    }
+}
+
+priv fn read_yaml(source: str) -> smallyaml.Value fails { Mistake } {
+    smallyaml.parse_with(source, smallyaml.Options { aliases: true }) catch { smallyaml.Mistake { line, what } => fail Mistake { line, what } }
+}
+
+priv fn file_name(path: str) -> str {
+    let at = std.text.rfind(path, "/") ?? return path.clone()
+    path[at + 1..path.len()].clone()
+}
+
+// Looking into YAML
+
+priv fn at_line(line: u64, what: str) -> Mistake { Mistake { line, what: what.clone() } }
+
+priv fn entry(v: smallyaml.Value, key: str) -> Option<view smallyaml.Entry> {
+    if v is .Map(entries) { for i in 0..entries.len() { if entries[i].key == key { return .Some(entries[i]) } } }
+    .None
+}
+
+priv fn text_of(e: smallyaml.Entry) -> str fails { Mistake } {
+    match e.value { .Null => "", .Scalar(t) => t.text.clone(), _ => fail at_line(e.line, "\"${shortened(e.key)}\" should be text") }
+}
+
+priv fn text_at(v: smallyaml.Value, key: str) -> str fails { Mistake } { if entry(v, key) is .Some(e) { text_of(e)? } else { "" } }
+
+/// One text, or a list of them.
+priv fn texts_of(e: smallyaml.Entry) -> Vec<str> fails { Mistake } {
+    let out: Vec<str> = []
+    match e.value {
+        .Null => (),
+        .Scalar(t) => out.push(t.text.clone()),
+        .List(items) => for i in items { out.push(i.as_text() ?? fail at_line(e.line, "\"${shortened(e.key)}\" should be a list of texts")) },
+        .Map(_) => fail at_line(e.line, "\"${shortened(e.key)}\" should be text, or a list of texts"),
+    }
+    out
+}
+
+priv fn texts_at(v: smallyaml.Value, key: str) -> Vec<str> fails { Mistake } { if entry(v, key) is .Some(e) { texts_of(e)? } else { [] } }
+
+/// A map of texts.
+priv fn pairs_at(v: smallyaml.Value, key: str) -> Vec<(str, str)> fails { Mistake } {
+    let out: Vec<(str, str)> = []
+    let .Some(e) = entry(v, key) else { return out }
+    match e.value {
+        .Null => (),
+        .Map(entries) => for one in entries { out.push((one.key.clone(), text_of(one)?)) },
+        _ => fail at_line(e.line, "\"$key\" should be a map"),
+    }
+    out
+}
+
+/// The keys of a map, or nothing.
+priv fn map_of(e: smallyaml.Entry) -> Vec<smallyaml.Entry> fails { Mistake } {
+    match e.value { .Null => [], .Map(entries) => entries.clone(), _ => fail at_line(e.line, "\"${shortened(e.key)}\" should be a map") }
+}
+
+priv fn is_required(v: smallyaml.Value) -> bool fails { Mistake } {
+    let .Some(e) = entry(v, "required") else { return false }
+    if e.value is .Null { return false }
+    e.value.as_bool() ?? fail at_line(e.line, "\"required\" should be true or false")
+}
+
+/// YAML as expressions see it. `as_written` keeps numbers and `true` as the text that stands there, so that
+/// `VERSION: 3.10` does not become 3.1.
+priv fn to_value(v: smallyaml.Value, as_written: bool) -> Value {
+    match v {
+        .Null => .Null,
+        .Scalar(t) => {
+            if !t.is_plain || as_written { return .Text(t.text.clone()) }
+            match t.text { "true" | "True" | "TRUE" => return .Bool(true), "false" | "False" | "FALSE" => return .Bool(false), _ => () }
+            let .Some(n) = written_number(t.text) else { return .Text(t.text.clone()) }
+            // A long row of digits, such as a commit, would lose some of them.
+            if n > 9_007_199_254_740_991.0 || n < -9_007_199_254_740_991.0 { .Text(t.text.clone()) } else { .Number(n) }
+        },
+        .List(items) => .List([to_value(i, as_written) for i in items]),
+        .Map(entries) => .Map([(e.key.clone(), to_value(e.value, as_written)) for e in entries]),
+    }
+}
+
+// Triggers
+
+priv fn read_triggers(on: smallyaml.Entry) -> Vec<Trigger> fails { Mistake } {
+    let out: Vec<Trigger> = []
+    match on.value {
+        .Map(entries) => for e in entries { out.push(read_trigger(e)?) },
+        _ => for event in texts_of(on)? { out.push(read_trigger(smallyaml.Entry { key: event.clone(), value: .Null, line: on.line })?) },
+    }
+    if out.is_empty() { fail at_line(on.line, "\"on\" names no event") }
+    out
+}
+
+/// Those of GitHub's documentation. Forgejo has a part of them.
+priv fn is_event(name: str) -> bool {
+    match name {
+        "branch_protection_rule" | "check_run" | "check_suite" | "create" | "delete" | "deployment" | "deployment_status" | "discussion" | "discussion_comment"
+            | "fork" | "gollum" | "image_version" | "issue_comment" | "issues" | "label" | "merge_group" | "milestone" | "page_build" | "public" | "pull_request"
+            | "pull_request_comment" | "pull_request_review" | "pull_request_review_comment" | "pull_request_target" | "push" | "registry_package" | "release"
+            | "repository_dispatch" | "schedule" | "status" | "watch" | "workflow_call" | "workflow_dispatch" | "workflow_run" => true,
+        _ => false,
+    }
+}
+
+priv fn read_trigger(e: smallyaml.Entry) -> Trigger fails { Mistake } {
+    if !is_event(e.key) { fail at_line(e.line, "there is no event \"${shortened(e.key)}\"") }
+    let t = Trigger {
+        event: e.key.clone(), line: e.line, types: [], branches: [], branches_ignore: [], tags: [], tags_ignore: [], paths: [], paths_ignore: [],
+        schedules: [], inputs: [], secrets: [], outputs: [], workflows: [],
+    }
+    if e.key == "schedule" { t.schedules = read_schedules(e)?; return t }
+    let _ = map_of(e)?
+    t.types = texts_at(e.value, "types")?
+    t.branches = filters_at(e.value, "branches")?
+    t.branches_ignore = filters_at(e.value, "branches-ignore")?
+    t.tags = filters_at(e.value, "tags")?
+    t.tags_ignore = filters_at(e.value, "tags-ignore")?
+    t.paths = filters_at(e.value, "paths")?
+    t.paths_ignore = filters_at(e.value, "paths-ignore")?
+    if e.key == "workflow_run" {
+        t.workflows = filters_at(e.value, "workflows")?
+        if t.workflows.is_empty() { fail at_line(e.line, "workflow_run needs \"workflows\", the names of those it waits for") }
+    }
+    if e.key == "workflow_call" || e.key == "workflow_dispatch" { t.inputs = read_inputs(e.value)? }
+    if e.key == "workflow_call" {
+        if entry(e.value, "secrets") is .Some(all) { for one in map_of(all)? { let _ = map_of(one)?; t.secrets.push((one.key.clone(), is_required(one.value)?)) } }
+        if entry(e.value, "outputs") is .Some(all) {
+            for one in map_of(all)? {
+                if entry(one.value, "value") is .None { fail at_line(one.line, "the output \"${shortened(one.key)}\" needs a \"value\"") }
+                t.outputs.push((one.key.clone(), text_at(one.value, "value")?))
+            }
+        }
+    }
+    t
+}
+
+/// Patterns. All that cannot be read are refused here, so that comparing cannot fail later.
+priv fn filters_at(v: smallyaml.Value, key: str) -> Vec<str> fails { Mistake } {
+    let .Some(e) = entry(v, key) else { return [] }
+    let out = texts_of(e)?
+    let is_only_not = !out.is_empty()
+    for text in out {
+        let .Some(p) = read_pattern(text) else { fail at_line(e.line, "the pattern \"${shortened(text)}\" cannot be read") }
+        if !p.is_not { is_only_not = false }
+    }
+    if key.ends_with("-ignore") {
+        let other = key[0..key.len() - "-ignore".len()].clone()
+        if entry(v, other) is .Some(_) { fail at_line(e.line, "\"$other\" and \"$key\" cannot be used together. Use patterns with ! in \"$other\"") }
+    } else if is_only_not { fail at_line(e.line, "\"$key\" needs a pattern without ! too, or it never fits") }
+    out
+}
+
+priv fn read_schedules(e: smallyaml.Entry) -> Vec<(str, str)> fails { Mistake } {
+    let .List(items) = e.value else { fail at_line(e.line, "\"schedule\" should be a list with \"cron\" in each entry") }
+    let out: Vec<(str, str)> = []
+    for item in items {
+        let .Some(cron) = entry(item, "cron") else { fail at_line(e.line, "\"schedule\" should be a list with \"cron\" in each entry") }
+        let (zone_before, rule) = split_zone(text_of(cron)?)
+        let zone = text_at(item, "timezone")?.trim()
+        if zone.is_empty() { zone = zone_before }
+        if !zone.is_empty() && !is_zone_name(zone) { fail at_line(cron.line, "\"${shortened(zone)}\" is no name of a time zone, such as Europe/Brussels") }
+        let _ = read_cron(rule) catch { Mistake { what, .. } => fail at_line(cron.line, what) }
+        out.push((rule, zone))
+    }
+    if out.is_empty() { fail at_line(e.line, "\"schedule\" has no entries") }
+    out
+}
+
+priv fn read_inputs(v: smallyaml.Value) -> Vec<Input> fails { Mistake } {
+    let out: Vec<Input> = []
+    let .Some(all) = entry(v, "inputs") else { return out }
+    for e in map_of(all)? {
+        let _ = map_of(e)?
+        if !is_name(e.key) { fail at_line(e.line, "\"${shortened(e.key)}\" cannot be the name of an input: letters, digits, - and _ are possible, and a letter or _ comes first") }
+        let kind = text_at(e.value, "type")?
+        if kind.is_empty() { kind = "string" }
+        match kind {
+            "string" | "boolean" | "choice" | "number" | "environment" => (),
+            _ => fail at_line(e.line, "the input \"${shortened(e.key)}\" has a type that does not exist. Possible are string, boolean, choice, number and environment"),
+        }
+        let options = texts_at(e.value, "options")?
+        if kind == "choice" && options.is_empty() { fail at_line(e.line, "the input \"${shortened(e.key)}\" is a choice and needs \"options\"") }
+        out.push(Input {
+            name: e.key.clone(), description: text_at(e.value, "description")?, is_required: is_required(e.value)?, default: text_at(e.value, "default")?, kind, options,
+        })
+    }
+    out
+}
+
+// What workflows and jobs share
+
+priv fn defaults_at(v: smallyaml.Value) -> Defaults fails { Mistake } {
+    let out = Defaults { shell: "", directory: "" }
+    let .Some(e) = entry(v, "defaults") else { return out }
+    let _ = map_of(e)?
+    let .Some(run) = entry(e.value, "run") else { return out }
+    let _ = map_of(run)?
+    out.shell = text_at(run.value, "shell")?
+    out.directory = text_at(run.value, "working-directory")?
+    out
+}
+
+/// Forgejo allows it without a group.
+priv fn concurrency_at(v: smallyaml.Value) -> Option<Concurrency> fails { Mistake } {
+    let .Some(e) = entry(v, "concurrency") else { return .None }
+    match e.value {
+        .Null => .None,
+        .Scalar(t) => .Some(Concurrency { group: t.text.clone(), cancel: "" }),
+        .Map(_) => .Some(Concurrency { group: text_at(e.value, "group")?, cancel: text_at(e.value, "cancel-in-progress")? }),
+        .List(_) => fail at_line(e.line, "\"concurrency\" should be the name of a group, or a map"),
+    }
+}
+
+/// `permissions:` with nothing behind it leaves nothing, as `{}` does.
+priv fn permissions_at(v: smallyaml.Value) -> Option<Permissions> fails { Mistake } {
+    let .Some(e) = entry(v, "permissions") else { return .None }
+    if e.value is .Scalar(t) {
+        return match t.text {
+            "read-all" => .Some(.ReadAll), "write-all" => .Some(.WriteAll),
+            _ => fail at_line(e.line, "\"permissions\" should be read-all, write-all or a map"),
+        }
+    }
+    let out: Vec<(str, str)> = []
+    for one in map_of(e)? {
+        let what = text_of(one)?
+        match what { "read" | "write" | "none" => out.push((one.key.clone(), what)), _ => fail at_line(one.line, "a permission is read, write or none") }
+    }
+    .Some(.Only(out))
+}
+
+// Jobs
+
+/// For jobs, steps and inputs: a letter or `_`, then also digits and `-`.
+priv fn is_name(text: str) -> bool {
+    let s: [u8] = text
+    if s.len == 0 || s.len > 100 || !is_word_start(s[0]) { return false }
+    for c in s { if !is_word_start(c) && !is_digit(c) && c != '-' { return false } }
+    true
+}
+
+priv fn read_jobs(e: smallyaml.Entry) -> Vec<Job> fails { Mistake } {
+    let entries = map_of(e)?
+    if entries.is_empty() { fail at_line(e.line, "there are no jobs") }
+    if entries.len() > MOST_JOBS { fail at_line(e.line, "there are more than $MOST_JOBS jobs") }
+    let known: std.Map<str, u64> = std.Map.new()
+    let out: Vec<Job> = []
+    for one in entries {
+        let id = folded(one.key)
+        if known.contains(id) { fail at_line(one.line, "the job \"${one.key}\" is there twice") }
+        let job = read_job(one)?
+        known.insert(id, out.len())
+        out.push(job)
+    }
+    refuse_circles(out, known)?
+    // From here on a job is called as it is called itself, whatever case the others wrote.
+    let ids = [j.id.clone() for j in out]
+    for i in 0..out.len() { out[i].needs = [ids[known.lookup(folded(n)) ?? 0].clone() for n in out[i].needs] }
+    out
+}
+
+/// Every job in `needs` has to exist, and none may wait for itself, however far around.
+priv fn refuse_circles(jobs: Vec<Job>, known: std.Map<str, u64>) fails { Mistake } {
+    let waits: Vec<u64> = []
+    let wanted_by: Vec<Vec<u64>> = []
+    for _ in jobs { wanted_by.push([]) }
+    for i in 0..jobs.len() {
+        for need in jobs[i].needs {
+            let at = known.lookup(folded(need)) ?? fail at_line(jobs[i].line, "the job \"${jobs[i].id}\" needs \"${shortened(need)}\", which does not exist")
+            wanted_by[at].push(i)
+        }
+        waits.push(jobs[i].needs.len())
+    }
+    let ready: Vec<u64> = []
+    for i in 0..jobs.len() { if waits[i] == 0 { ready.push(i) } }
+    let done: u64 = 0
+    while done < ready.len() {
+        let at = ready[done]
+        done += 1
+        for i in 0..wanted_by[at].len() {
+            let other = wanted_by[at][i]
+            waits[other] -= 1
+            if waits[other] == 0 { ready.push(other) }
+        }
+    }
+    for i in 0..jobs.len() { if waits[i] > 0 { fail at_line(jobs[i].line, "the job \"${jobs[i].id}\" waits for itself through \"needs\", or for a job that does") } }
+}
+
+priv fn read_job(e: smallyaml.Entry) -> Job fails { Mistake } {
+    if !is_name(e.key) { fail at_line(e.line, "\"${shortened(e.key)}\" cannot be the id of a job: letters, digits, - and _ are possible, and a letter or _ comes first") }
+    if map_of(e)?.is_empty() { fail at_line(e.line, "the job \"${e.key}\" is empty") }
+    let v = e.value.clone()
+    let uses = text_at(v, "uses")?.trim()
+    let runs_on = runs_on_at(v)?
+    if uses.is_empty() && runs_on is .Null { fail at_line(e.line, "the job \"${e.key}\" needs \"runs-on\", or \"uses\" for a reusable workflow") }
+    let step_lines: Vec<u64> = []
+    let body = to_value(v, true)
+    if uses.is_empty() { step_lines = check_body(e, body)? }
+    else if entry(v, "steps") is .Some(steps) { fail at_line(steps.line, "a job with \"uses\" has no steps of its own") }
+    let secrets: Value = .Null
+    if entry(v, "secrets") is .Some(s) {
+        if s.value is .Scalar(t) { if t.text != "inherit" { fail at_line(s.line, "\"secrets\" should be inherit, or a map") } } else { let _ = pairs_at(v, "secrets")? }
+        secrets = to_value(s.value, true)
+    }
+    let with: Value = .Null
+    if entry(v, "with") is .Some(w) { let _ = pairs_at(v, "with")?; with = to_value(w.value, false) }
+    Job {
+        id: e.key.clone(),
+        line: e.line,
+        name: text_at(v, "name")?,
+        needs: needs_at(v)?,
+        condition: text_at(v, "if")?,
+        runs_on,
+        strategy: strategy_at(v)?,
+        continue_on_error: text_at(v, "continue-on-error")?,
+        timeout_minutes: text_at(v, "timeout-minutes")?,
+        concurrency: concurrency_at(v)?,
+        permissions: permissions_at(v)?,
+        outputs: pairs_at(v, "outputs")?,
+        uses,
+        with,
+        secrets,
+        body,
+        step_lines,
+    }
+}
+
+/// Each one once.
+priv fn needs_at(v: smallyaml.Value) -> Vec<str> fails { Mistake } {
+    let known: std.Set<str> = std.Set.new()
+    let out: Vec<str> = []
+    for need in texts_at(v, "needs")? { if known.insert(folded(need)) { out.push(need.clone()) } }
+    out
+}
+
+/// Text, a list of texts, or a map with `group` and `labels`.
+priv fn runs_on_at(v: smallyaml.Value) -> Value fails { Mistake } {
+    let .Some(e) = entry(v, "runs-on") else { return .Null }
+    if e.value is .Map(_) {
+        let _ = text_at(e.value, "group")?
+        let labels = texts_at(e.value, "labels")?
+        if labels.is_empty() && entry(e.value, "group") is .None { fail at_line(e.line, "\"runs-on\" needs labels") }
+        return to_value(e.value, true)
+    }
+    for label in texts_of(e)? { if label.trim().is_empty() { fail at_line(e.line, "\"runs-on\" has an empty label") } }
+    if e.value is .List(items) { if items.is_empty() { return .Null } }
+    to_value(e.value, true)
+}
+
+priv fn strategy_at(v: smallyaml.Value) -> Strategy fails { Mistake } {
+    let out = Strategy { matrix: .Null, fail_fast: "", max_parallel: "" }
+    let .Some(e) = entry(v, "strategy") else { return out }
+    let _ = map_of(e)?
+    out.fail_fast = text_at(e.value, "fail-fast")?
+    out.max_parallel = text_at(e.value, "max-parallel")?
+    if entry(e.value, "matrix") is .Some(m) {
+        if m.value is .List(_) { fail at_line(m.line, "\"matrix\" should be a map, or an expression that gives one") }
+        out.matrix = to_value(m.value, false)
+    }
+    out
+}
+
+/// Reads what the runner will read, so that whoever wrote it learns of mistakes before a runner has the job. Answers where the steps are.
+priv fn check_body(job: smallyaml.Entry, body: Value) -> Vec<u64> fails { Mistake } {
+    let _ = read_surroundings(body) catch { Fault { key, what } => fail at_line(line_of(job.value, key, job.line), what) }
+    let steps: Vec<smallyaml.Value> = []
+    let line = line_of(job.value, "steps", job.line)
+    if entry(job.value, "steps") is .Some(e) { if e.value is .List(items) { steps = items.clone() } }
+    let _ = read_all_steps(body) catch { Wrong { step, fault } => {
+        let where = line
+        if step is .Some(n) { if steps.get_view(n) is .Some(v) { where = line_of(v, fault.key, line) } }
+        fail at_line(where, fault.what)
+    } }
+    [line_of(s, "run", line) for s in steps]
+}
+
+/// The line of a key, or that of the first key if it is not there.
+priv fn line_of(v: smallyaml.Value, key: str, otherwise: u64) -> u64 {
+    if entry(v, key) is .Some(e) { return e.line }
+    if v is .Map(entries) { if !entries.is_empty() { return entries[0].line } }
+    otherwise
+}

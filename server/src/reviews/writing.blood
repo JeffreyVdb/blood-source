@@ -52,6 +52,8 @@ priv fn check_lock(who: bs.access.Subject, m: Merge) needs { sql.Db } fails { bs
 /// Refuses a verdict about one's own work, and one that comes too late.
 priv fn check_verdict(m: Merge, me: i64, state: State) needs { sql.Db } fails { bs.work.Failure } {
     if !is_verdict(state) { return }
+    // Whoever can change a workflow could else approve their own work.
+    if me == bs.access.ACTIONS && state == .Approve { fail bs.work.Failure.Refused(.Permission) }
     if person_behind(me)? == person_behind(m.author_id)? { fail bs.work.Failure.Bad(.OwnWork) }
     if m.closed_at is .Some(_) || m.merged_at is .Some(_) { fail bs.work.Failure.Conflict(.MergeClosed) }
 }
@@ -478,7 +480,7 @@ pub fn is_reaction(content: str) -> bool {
 }
 
 priv fn react_in(who: bs.access.Subject, of: Of, id: i64, content: str, is_there: bool) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
-    let m = open(who, of, .Discuss)?
+    let m = open(who, of, .Propose)?
     let me = bs.work.doer(who)?
     let c = live_comment(who, m, id)?
     if !is_reaction(content) { fail bs.work.Failure.Bad(.BadReaction) }

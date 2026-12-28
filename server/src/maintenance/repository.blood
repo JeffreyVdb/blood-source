@@ -2,7 +2,7 @@
 ///
 /// 1. Whatever a crash left goes, if it is older than two days.
 /// 2. Before a full one: kept refs older than 30 days go, so that nothing leads to their objects. What the database
-///    names of merge requests stays all the same.
+///    names of merge requests and of runs that are not done stays all the same.
 /// 3. Everything is linked into a job, see `bs.worker`, and a process of its own makes new packs there. That can
 ///    take hours. The repository is not touched meanwhile, and the server can end and begin again.
 /// 4. The server takes the new packs out of the job, and looks whether they are sound and have what they have to have. It
@@ -204,9 +204,13 @@ priv fn prepare(l: bs.store.Layout, repo: bs.vcs.Repository, c: Candidate, kind:
 }
 
 /// The commits that the database names, so that nothing of them is left out. Mostly refs lead to them as well. But a server
-/// can have ended between writing down a merge request and making its refs.
+/// can have ended between writing down a merge request and making its refs, and a run can wait while its branch moves on.
 priv fn needed_in(id: i64) -> Vec<str> needs { sql.Db } fails { Trouble } {
-    bs.merges.needed_commits(id) catch { e => fail Trouble.Later { reason: "The database could not say which commits are needed: ${e.message()}" } }
+    try {
+        let out = bs.merges.needed_commits(id)?
+        for commit in bs.actions.needed_commits(id)? { out.push(commit.clone()) }
+        out
+    } catch { e => fail Trouble.Later { reason: "The database could not say which commits are needed: ${e.message()}" } }
 }
 
 /// Nothing says which objects another repository borrows, so with one of those nothing can go for good.

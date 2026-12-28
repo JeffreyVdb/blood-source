@@ -27,7 +27,7 @@ Addresses under `/api/blood-source/v1`. `server/src/web/work.blood` answers them
 
 ## On the command line
 
-`blood-source` is also the client. `issue list`, `show`, `open`, `comment`, `close`, `reopen`, and `mr list`, `show`, `open`, `comment`, `review`, `merge`, `checks`, `diff`, and `waiting` talk to a server over HTTP. They print short text, or with `--json` what the server answered.
+`blood-source` is also the client. `issue list`, `show`, `open`, `comment`, `close`, `reopen`, and `mr list`, `show`, `open`, `comment`, `review`, `merge`, `checks`, `diff`, `waiting`, `secret list`, `set`, `delete` and `variable list`, `get`, `set`, `delete` talk to a server over HTTP. They print short text, or with `--json` what the server answered.
 
 ```sh
 export BLOOD_SOURCE_URL=https://git.example.com BLOOD_SOURCE_TOKEN_FILE=~/.config/blood-source/token
@@ -40,6 +40,7 @@ blood-source mr merge 12 --when-ready
 - **The token** comes from `BLOOD_SOURCE_TOKEN`, a file or standard input. It is never an argument, because everybody on the machine can read those.
 - **The server** is always named, with `--server` or `BLOOD_SOURCE_URL`, and never guessed from the remote of a clone. Otherwise a foreign clone could make you send your token to its server.
 - **The repository** comes from `--repo`, `BLOOD_SOURCE_REPOSITORY`, or a remote of the current directory that is on that server.
+- **The value of a secret or variable** comes from standard input or `--file`, and is no argument either. `--org NAME` and `--mine` name another place than a repository.
 - **Exit codes** say what happened: see [CONFIGURATION.md](CONFIGURATION.md#exit-codes). Every error says what to do next.
 - **Text from others** cannot drive the terminal: control characters are replaced.
 

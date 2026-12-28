@@ -1,0 +1,181 @@
+/// Finds the workflows that a run calls, before it begins. What they are later changes nothing.
+namespace bs.actions
+
+/// What `uses` of a job names.
+@derive(Eq, Show)
+priv enum Target {
+    /// In the repository and at the commit of the caller.
+    Here { path: str },
+    There { owner: str, name: str, path: str, ref: str },
+}
+
+/// `site` is the address of this server. Another one cannot be called.
+priv fn target_of(uses: str, site: str) -> Target fails { workflow.Mistake } {
+    if uses.starts_with("./") {
+        // slice: after two ASCII characters
+        let path = uses[2..uses.len()].clone()
+        if !is_place(path) { fail wrong(0, "it is no workflow file") }
+        return .Here { path }
+    }
+    let rest = uses.clone()
+    if uses.starts_with("https://") || uses.starts_with("http://") {
+        let own = "$site/"
+        if !uses.starts_with(own) { fail wrong(0, "only workflows of this server can be called") }
+        // slice: it begins with exactly this
+        rest = uses[own.len()..uses.len()].clone()
+    }
+    let halves = std.text.splitn(rest, "@", 2)
+    if halves.len() != 2 || halves[1] == "" { fail wrong(0, "it names no branch, tag or commit after an @") }
+    let parts = std.text.splitn(halves[0], "/", 3)
+    if parts.len() != 3 || parts[0] == "" || parts[1] == "" || !is_place(parts[2]) { fail wrong(0, "it has to be owner/repository/path/of/workflow.yml@ref") }
+    .There { owner: parts[0].clone(), name: parts[1].clone(), path: parts[2].clone(), ref: halves[1].clone() }
+}
+
+priv fn is_place(path: str) -> bool {
+    is_workflow(path) && !path.split("/").any({ part => part == "" || part == "." || part == ".." }) && bs.vcs.TreePath.of(path) is .Some(_)
+}
+
+/// The repository that a run may read: its own, and what strangers may read. Its token is a stranger everywhere else.
+priv fn readable(own: i64, owner: str, name: str) -> Option<i64> needs { sql.Db } fails { bs.work.Failure } {
+    let (o, n) = (std.text.lower(owner), std.text.lower(name))
+    let found = bs.work.ids(sql"SELECT r.id FROM repositories r JOIN accounts a ON a.id = r.owner_id WHERE a.name_key = $o AND r.name_key = $n
+        AND a.deleted_at IS NULL AND r.deleted_at IS NULL")?
+    if found.is_empty() { return .None }
+    let id = found[0]
+    if id == own { return .Some(id) }
+    match try bs.work.allowed(.Stranger, id, .ReadRepository) {
+        .Ok(_) => .Some(id),
+        .Err(.Database(e)) => fail bs.work.Failure.Database(e),
+        .Err(_) => .None,
+    }
+}
+
+/// Everything that `w` calls, and what that calls, in the order in which it is found.
+priv fn find_called(r: Run, w: workflow.Workflow) -> Vec<Called> needs { Engine } fails { bs.work.Failure } {
+    let out: Vec<Called> = []
+    // The workflows whose calls were not looked at yet: number, repository, commit, how deep, and what is in it.
+    let queue: Vec<(i64, i64, str, u64, workflow.Workflow)> = [(0, r.repository_id, r.workflow_commit.clone(), 0, w.clone())]
+    let at: u64 = 0
+    while at < queue.len() {
+        let (caller, repository, commit, deep, flow) = queue[at].clone()
+        at += 1
+        for j in flow.jobs {
+            if j.uses == "" || out.any({ c => c.caller == caller && c.uses == j.uses }) { continue }
+            let c = Called { number: out.len().to_i64() + 1, caller, uses: j.uses.clone(), repository_id: .None, commit_id: "", path: "", content: "", mistake: "" }
+            if out.len() >= MOST_CALLED {
+                // Without a row, the job itself says that nothing was found.
+                return out
+            }
+            if deep >= MOST_CALLS_DEEP { c.mistake = "workflows can call each other at most $MOST_CALLS_DEEP deep" } else {
+                match try locate(r, repository, commit, j.uses, mut c) {
+                    .Ok(.Some(inner)) => queue.push((c.number, c.repository_id ?? 0, c.commit_id.clone(), deep + 1, inner.clone())),
+                    .Ok(.None) => (),
+                    .Err(e) => fail e.clone(),
+                }
+            }
+            out.push(c)
+        }
+    }
+    out
+}
+
+/// Fills in where it is and what it has, or why it cannot be called.
+priv fn locate(r: Run, repository: i64, commit: str, uses: str, mut c: Called) -> Option<workflow.Workflow> needs { Engine } fails { bs.work.Failure } {
+    let target = target_of(uses, Site.url()) catch { m => {
+        c.mistake = m.what.clone()
+        return .None
+    } }
+    let (where_, at, path) = match target {
+        .Here { path } => (repository, commit.clone(), path.clone()),
+        .There { owner, name, path, ref } => {
+            let .Some(id) = readable(r.repository_id, owner, name)? else {
+                c.mistake = "there is no such repository, or this run may not read it"
+                return .None
+            }
+            let .Some(found) = Sources.resolve(id, ref)? else {
+                c.mistake = "there is no such branch, tag or commit"
+                return .None
+            }
+            (id, found.commit.clone(), path.clone())
+        },
+    }
+    let .Some(f) = Sources.file(where_, at, path)? else {
+        c.mistake = "the file is not there"
+        return .None
+    }
+    c.repository_id = .Some(where_)
+    c.commit_id = at
+    c.path = path
+    c.mistake = f.mistake.clone()
+    if c.mistake != "" { return .None }
+    match try Language.parse(f.content, f.path) {
+        .Ok(w) => {
+            if mistake_in(w) is .Some(m) { c.mistake = in_line(m) } else if trigger_of(w, "workflow_call") is .None { c.mistake = "it has no workflow_call below \"on\"" }
+            if c.mistake != "" { return .None }
+            c.content = f.content.clone()
+            .Some(w.clone())
+        },
+        .Err(m) => {
+            c.mistake = in_line(m)
+            .None
+        },
+    }
+}
+
+// Preparing
+
+/// Reads the workflow of a run that may begin: its title, its group, what it calls, and its jobs.
+priv fn prepare(r: Run) needs { Engine } fails { bs.work.Failure } {
+    let made = made_of(r)?
+    bs.work.write({ tx => provide { sql.InTx(tx) } {
+        if !is_as_it_was(r)? { return }
+        match made {
+            .Err(m) => end_run(r, .Failure, in_line(m))?,
+            .Ok(p) => {
+                for c in p.called {
+                    let _ = bs.work.run(sql"INSERT INTO run_files (run_id, number, caller, uses, repository_id, commit_id, path, content, mistake)
+                        VALUES (${r.id}, ${c.number}, ${c.caller}, ${c.uses}, ${c.repository_id}, ${c.commit_id}, ${c.path}, ${c.content}, ${c.mistake})")?
+                }
+                let _ = bs.work.run(sql"UPDATE runs SET is_prepared = 1, title = ${p.title}, concurrency = ${p.group}, cancels = ${p.cancels}, version = version + 1 WHERE id = ${r.id}")?
+                if !sow(r, p.seeds, .None)? { fail bs.work.Failure.Conflict(.Failed) }
+                tell_run(r, "success", "It began")?
+            },
+        }
+    } })?
+}
+
+priv struct Prepared { title: str, group: str, cancels: bool, called: Vec<Called>, seeds: Vec<Seed> }
+
+priv fn made_of(r: Run) -> Result<Prepared, workflow.Mistake> needs { Engine } fails { bs.work.Failure } {
+    let w = Language.parse(r.content, r.path) catch { m => return .Err(m) }
+    if mistake_in(w) is .Some(m) { return .Err(m.clone()) }
+    let .Some(place) = place_of(r.repository_id)? else { fail bs.work.Failure.NotFound }
+    let seen = Seen { github: github_of(r, place)?, inputs: value_of(r.inputs), vars: variables_of(place)? }
+    let scope = scope_of(seen, [], .Success)
+    let title = Language.fill(w.run_name, scope) catch { m => return .Err(m) }
+    let (group, cancels) = ("", false)
+    if w.concurrency is .Some(c) {
+        group = group_of("w", r, (Language.fill(c.group, scope) catch { m => return .Err(m) }))
+        // Whoever names a group decides about it: without `cancel-in-progress` nothing is cancelled.
+        cancels = group != "" && (Language.is_yes(c.cancel, false, scope) catch { m => return .Err(m) })
+    } else if is_newer_better(r) {
+        // As Forgejo does it: a new push replaces the run of the one before.
+        group = group_of("a", r, "${r.path} ${r.event} ${r.ref}")
+        cancels = true
+    }
+    let line = one_line(title)
+    .Ok(Prepared { title: if line == "" { r.title.clone() } else { line }, group, cancels, called: find_called(r, w)?, seeds: seeds(r, w, family_of(.None)) })
+}
+
+/// Whether a later event of this kind makes the earlier run worthless.
+priv fn is_newer_better(r: Run) -> bool { r.event == "push" || (r.event == "pull_request" && ["opened", "reopened", "synchronize"].any({ a => a == r.action })) }
+
+test "what a job can call" {
+    let site = "https://git.example.org"
+    assert target_of("./.forgejo/workflows/a.yml", site)? == .Here { path: ".forgejo/workflows/a.yml" }
+    let there = Target.There { owner: "o", name: "r", path: "w/a.yaml", ref: "v1" }
+    assert target_of("o/r/w/a.yaml@v1", site)? == there && target_of("$site/o/r/w/a.yaml@v1", site)? == there
+    for bad in ["./../a.yml", "./a.sh", "o/r@v1", "o/r/a.yml", "o/r/a.yml@", "https://github.com/o/r/a.yml@v1", "/o/r.yml@x", "https://git.example.org.evil/o/r/a.yml@v1", "", "./"] {
+        assert (try target_of(bad, site)).is_err()
+    }
+}

@@ -66,7 +66,7 @@ test "an unknown identity needs an invitation, and signs in without one afterwar
         bs.fixtures.prepare()?
         let ada = claims("1", "ada")
         assert why(try trip(Begin {}, ada)) == .Some(.NeedsInvitation)
-        assert bs.db.number(sql"SELECT count(*) FROM accounts")? == 0
+        assert bs.db.number(sql"SELECT count(*) FROM accounts WHERE id > 0")? == 0
         let how = invite(bs.invitations.NewInvitation { is_admin: true })?
         let full = Claims { name: .Some("Ada\nLovelace\u{202e}"), email: .Some("Ada@example.org"), email_verified: true, ..ada.clone() }
         let new = trip(how, full)?
@@ -127,7 +127,7 @@ test "two sign-ins with one invitation make one account" {
         let second = SignIn.resume(b.state, b.browser)?
         let _ = SignIn.finish(first, claims("1", "ada"), bs.sessions.Client {}, .None)?
         assert why(try SignIn.finish(second, claims("2", "bob"), bs.sessions.Client {}, .None)) == .Some(.BadInvitation)
-        assert bs.db.number(sql"SELECT count(*) FROM accounts")? == 1 && bs.db.number(sql"SELECT count(*) FROM identities")? == 1
+        assert bs.db.number(sql"SELECT count(*) FROM accounts WHERE id > 0")? == 1 && bs.db.number(sql"SELECT count(*) FROM identities")? == 1
         // One that was taken back while the person was away does not help either.
         let late = invite(bs.invitations.NewInvitation {})?
         let c = SignIn.begin(late)?

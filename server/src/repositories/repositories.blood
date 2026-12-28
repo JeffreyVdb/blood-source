@@ -350,12 +350,7 @@ priv fn require(v: bs.access.Verdict) fails { Failure } {
 }
 
 /// The account that did something, for the record. The one who runs the server has no row.
-pub fn doer(who: bs.access.Subject) -> Option<i64> {
-    match who {
-        .Known { account, .. } if account.id > 0 => .Some(account.id),
-        _ => .None,
-    }
-}
+pub fn doer(who: bs.access.Subject) -> Option<i64> { who.account_id() }
 
 priv fn note(kind: str, id: i64, who: bs.access.Subject, detail: str) needs { sql.Db, std.sys.Clock } fails { Failure } {
     let _ = bs.events.record("repository.$kind", .Some(id), doer(who), .None, detail) catch { e => fail Failure.Database(e) }

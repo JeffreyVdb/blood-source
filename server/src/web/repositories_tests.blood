@@ -47,6 +47,7 @@ priv fn furnish(t: Town, name: str, is_private: bool) needs { Machine } fails { 
     let _ = expect(t, t.bob, "POST", "$one/contents/dir/a.txt", r#"{"content":"b25lCg=="}"#, 201)?
     let _ = expect(t, t.bob, "POST", "$one/branches", r#"{"new_branch_name":"side/x"}"#, 201)?
     let _ = expect(t, t.bob, "POST", "$one/tags", r#"{"tag_name":"rel/1"}"#, 201)?
+    let _ = expect(t, t.bob, "PATCH", one, r#"{"has_actions":true}"#, 200)?
     // Merge requests: number 1 is open, from `topic`.
     let _ = expect(t, t.bob, "POST", "$one/contents/topic.txt", r#"{"content":"b25lCg==","new_branch":"topic"}"#, 201)?
     let _ = expect(t, t.bob, "POST", "$one/pulls", r#"{"title":"Topic","base":"main","head":"topic"}"#, 201)?
@@ -206,6 +207,52 @@ priv fn repository_decisions() -> Vec<(str, u16, u16, u16, u16)> {
         ("DELETE /branch_protections/{name}", 401, 403, 403, 404),
 
         // Webhooks. There is none, and the body has no address.
+        // Actions. What is an administrator's comes first, then what everybody may see, and what writers may do.
+        ("GET /actions/secrets", 401, 403, 403, 200),
+        ("PUT /actions/secrets/{name}", 401, 403, 403, 422),
+        ("DELETE /actions/secrets/{name}", 401, 403, 403, 404),
+        ("GET /actions/variables", 401, 403, 403, 200),
+        ("GET /actions/variables/{name}", 401, 403, 403, 404),
+        ("POST /actions/variables/{name}", 401, 403, 403, 422),
+        ("PUT /actions/variables/{name}", 401, 403, 403, 404),
+        ("DELETE /actions/variables/{name}", 401, 403, 403, 404),
+        ("GET /actions/runners", 401, 403, 403, 200),
+        ("POST /actions/runners", 401, 403, 403, 201),
+        ("GET /actions/runners/registration-token", 401, 403, 403, 200),
+        ("POST /actions/runners/registration-token", 401, 403, 403, 200),
+        ("GET /actions/runners/jobs", 401, 403, 403, 200),
+        ("GET /actions/runners/{id}", 401, 403, 403, 404),
+        ("PATCH /actions/runners/{id}", 401, 403, 403, 404),
+        ("DELETE /actions/runners/{id}", 401, 403, 403, 404),
+        ("GET /runners", 401, 403, 403, 200),
+        ("POST /runners/codes", 401, 403, 403, 201),
+        ("GET /runners/{id}", 401, 403, 403, 404),
+        ("PATCH /runners/{id}", 401, 403, 403, 404),
+        ("DELETE /runners/{id}", 401, 403, 403, 404),
+        ("POST /runners/{id}/approve", 401, 403, 403, 404),
+        ("POST /runners/{id}/refuse", 401, 403, 403, 404),
+        ("GET /actions/runs", 200, 200, 200, 200),
+        ("GET /actions/jobs", 200, 200, 200, 200),
+        ("GET /actions/tasks", 200, 200, 200, 200),
+        ("GET /actions/workflows", 200, 200, 200, 200),
+        ("GET /actions/runs/{run}", 404, 404, 404, 404),
+        ("GET /actions/runs/{run}/jobs", 404, 404, 404, 404),
+        ("GET /actions/runs/{run}/attempts/{attempt}", 404, 404, 404, 404),
+        ("GET /actions/runs/{run}/attempts/{attempt}/jobs", 404, 404, 404, 404),
+        ("GET /actions/jobs/{job}", 404, 404, 404, 404),
+        ("GET /actions/workflows/{workflow}", 404, 404, 404, 404),
+        ("GET /actions/workflows/{workflow}/runs", 404, 404, 404, 404),
+        ("POST /actions/runs/{run}/cancel", 401, 403, 404, 404),
+        ("POST /actions/runs/{run}/force-cancel", 401, 403, 404, 404),
+        ("POST /actions/workflows/{workflow}/dispatches", 401, 403, 404, 404),
+        ("DELETE /actions/runs/{run}", 401, 403, 404, 404),
+        ("POST /actions/runs/{run}/approve", 401, 403, 404, 404),
+        ("POST /actions/runs/{run}/rerun", 401, 403, 404, 404),
+        ("POST /actions/runs/{run}/rerun-failed-jobs", 401, 403, 404, 404),
+        ("POST /actions/runs/{run}/jobs/{job}/rerun", 401, 403, 404, 404),
+        ("POST /actions/jobs/{job}/rerun", 401, 403, 404, 404),
+        ("PUT /actions/workflows/{workflow}/enable", 401, 403, 404, 404),
+        ("PUT /actions/workflows/{workflow}/disable", 401, 403, 404, 404),
         ("GET /hooks", 401, 403, 403, 200),
         ("POST /hooks", 401, 403, 403, 422),
         ("GET /hooks/{id}", 401, 403, 403, 404),
@@ -346,7 +393,8 @@ priv fn address_in(t: Town, name: str, r: Route) -> str needs { csqlite.Sys, std
         "{section}" => "people",
         "{head}" => "topic",
         "{archive}" | "*archive" => "side/x.zip",
-        "{name}" | "*name" => "side/x",
+        "{name}" | "*name" => if r.path.contains("/actions/") { "SOME_NAME" } else { "side/x" },
+        "{workflow}" => "none.yml",
         "{sha}" | "*sha" => if r.path.contains("/statuses/") || r.path.contains("/trees/") || r.path.contains("/commits/") { "side/x" } else { FILE.clone() },
         _ => last.clone(),
     }
@@ -357,6 +405,8 @@ priv fn address_in(t: Town, name: str, r: Route) -> str needs { csqlite.Sys, std
     let number = if r.id / IDS == REVIEWS { "7" } else if is_issue { "2" } else { "1" }
     let path = "${r.path[0..r.path.len() - last.len()]}$written".replace("{index}/topic", "main/topic").replace("{owner}", "bob").replace("{repo}", name).replace("{collaborator}", "dave").replace("{kind}", "branch")
         .replace("{index}", number).replace("/{id}", "/1000000000001").replace("{uuid}", "0a1b2c3d-0000-4000-8000-000000000000").replace("{ref}", "side%2Fx")
+        // There is no such run. What those that are there answer is in tests/actions.
+        .replace("{run}", "999999").replace("{job}", "999999").replace("{attempt}", "1").replace("{workflow}", "none.yml")
     // The board. The numbers below 0 are the columns that every board begins with.
     let (its_id, issue) = ids_in(t, name)
     let column = if r.path.contains("/issues/") { "-1" } else { "-2" }
@@ -387,22 +437,47 @@ priv fn is_reading(r: Route) -> bool { r.method is .Get }
 priv fn place_of(t: Town, name: str, r: Route) -> str needs { Machine } fails { http.RouteConflict } { if is_about_issues(r) { issue_address(t, name, r)? } else { address_in(t, name, r) } }
 priv fn body_for(r: Route) -> str { if is_reading(r) { "" } else if is_about_issues(r) { issue_body(r) } else { REPOSITORY_BODY.clone() } }
 
-test "every address of a repository has a decision about everybody" {
+test "every address of a repository has a decision about everybody, part 1 of 3" {
     provide { TestMachine } {
         let tmp = std.r#test.TempDir.with_prefix("web")?
         defer { tmp.close()? }
         let store = bs.store.open(tmp.join("data")?, .{ readers: 1 })?
         defer bs.store.Store.close(move store)
         let v = settle_village(store.handle(), tmp.join("data")?)?
-        check_everybody(v, repository_decisions(), [r.clone() for r in all_routes() if is_about_repository(r) && !is_about_issues(r)])?
+        check_everybody(v, repository_decisions(), [r.clone() for r in all_routes() if is_about_repository(r) && !is_about_issues(r)], 0, 3)?
     }
 }
 
-/// Asks at each of `ours` as everybody, and compares with `table`, which has a line for each and no more.
-priv fn check_everybody(v: Village, table: Vec<(str, u16, u16, u16, u16)>, ours: Vec<Route>) needs { Machine } fails { http.RouteConflict } {
+test "every address of a repository has a decision about everybody, part 2 of 3" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("web")?
+        defer { tmp.close()? }
+        let store = bs.store.open(tmp.join("data")?, .{ readers: 1 })?
+        defer bs.store.Store.close(move store)
+        let v = settle_village(store.handle(), tmp.join("data")?)?
+        check_everybody(v, repository_decisions(), [r.clone() for r in all_routes() if is_about_repository(r) && !is_about_issues(r)], 1, 3)?
+    }
+}
+
+test "every address of a repository has a decision about everybody, part 3 of 3" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("web")?
+        defer { tmp.close()? }
+        let store = bs.store.open(tmp.join("data")?, .{ readers: 1 })?
+        defer bs.store.Store.close(move store)
+        let v = settle_village(store.handle(), tmp.join("data")?)?
+        check_everybody(v, repository_decisions(), [r.clone() for r in all_routes() if is_about_repository(r) && !is_about_issues(r)], 2, 3)?
+    }
+}
+
+/// Asks at each of `ours` as everybody, and compares with `table`, which has a line for each and no more. This is part `part`,
+/// from 0, of `of`, so that a slow machine has time enough for each.
+priv fn check_everybody(v: Village, table: Vec<(str, u16, u16, u16, u16)>, ours: Vec<Route>, part: u64, of: u64) needs { Machine } fails { http.RouteConflict } {
     let t = v.town
     let wrong: Vec<str> = []
-    for r in ours {
+    for i in 0..ours.len() {
+        if i % of != part { continue }
+        let r = ours[i]
         let name = line_of(r)
         let method = http.method_name(r.method)
         let .Some((_, for_stranger, for_reader, for_writer, for_admin)) = table.find({ d => d.0 == name }) else {

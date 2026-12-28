@@ -246,8 +246,8 @@ pub fn talks_of(call: httpd.Call, at: bs.web.At, of: bs.reviews.Of) -> (TalksSha
 
 priv fn handle_own(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
     let action: bs.access.Action = match id {
-        TALKS | DRAFT | LINE_REVISIONS | REVIEW_REVISIONS => .ReadRepository,
-        REACT | UNREACT => .Discuss,
+        TALKS | DRAFT | LINE_REVISIONS | REVIEW_REVISIONS => .ReadMerges,
+        REACT | UNREACT => .Propose,
         _ => .Propose,
     }
     let at = bs.web.repository_at(call, action)?

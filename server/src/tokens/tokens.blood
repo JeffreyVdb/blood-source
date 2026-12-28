@@ -157,8 +157,7 @@ pub struct Known {
 
 /// The token with this secret, if it has not expired. Asks nobody for permission.
 pub fn find(secret: str) -> Option<Known> needs { sql.Db, std.sys.Clock, bs.secrets.Secrets } fails { bs.accounts.Problem } {
-    if !secret.starts_with(PREFIX) || secret.len() != PREFIX.len() + 43 { return .None }
-    if !secret.is_char_boundary(PREFIX.len()) || !bs.secrets.is_text(secret[PREFIX.len()..secret.len()]) { return .None }
+    if !bs.secrets.is_secret(secret, PREFIX) { return .None }
     valid(sql"secret_hash = ${bs.secrets.stored(secret)}")?
 }
 

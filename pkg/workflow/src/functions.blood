@@ -1,0 +1,136 @@
+/// The functions of expressions.
+namespace workflow
+
+/// For the server, which has no files.
+pub layer Files.None: Files {
+    fn hash(patterns: Vec<str>) -> str fails { Mistake } {
+        let _ = patterns.len()
+        fail Mistake { line: 0, what: "hashFiles only works inside a job" }
+    }
+}
+
+/// `values` are as many as the function takes. `case` is not here: it does not evaluate all of them.
+priv fn call(what: Function, values: Vec<Value>, status: Status, mut m: Meter) -> Value needs { Files } fails { Mistake } {
+    match what {
+        .Success => .Bool(status == .Success),
+        .Failure => .Bool(status == .Failure),
+        .Cancelled => .Bool(status == .Cancelled),
+        .Always | .Case => .Bool(true),
+        .Contains => {
+            if values[0] is .List(items) {
+                let cost = weight(values[1], m.parts + 1)
+                for i in items {
+                    spend(mut m, cost)?
+                    if compares(.Same, i, values[1]) { return .Bool(true) }
+                }
+                return .Bool(false)
+            }
+            if values[0] is .Map(_) || values[1] is .List(_) | .Map(_) { return .Bool(false) }
+            .Bool(has_part(folded(values[0].as_text()), folded(values[1].as_text())))
+        },
+        .StartsWith | .EndsWith => {
+            if values[0] is .List(_) | .Map(_) || values[1] is .List(_) | .Map(_) { return .Bool(false) }
+            let whole = folded(values[0].as_text())
+            let part = folded(values[1].as_text())
+            .Bool(if what == .StartsWith { whole.starts_with(part) } else { whole.ends_with(part) })
+        },
+        .Format => .Text(formatted(values, mut m)?),
+        .Join => {
+            let .List(items) = values[0] else {
+                return if values[0] is .Map(_) { .Text("") } else { .Text(values[0].as_text()) }
+            }
+            let between = if values.len() > 1 { values[1].as_text() } else { "," }
+            let out = ""
+            for i in 0..items.len() {
+                if i > 0 { put(mut out, between, mut m)? }
+                put(mut out, items[i].as_text(), mut m)?
+            }
+            .Text(out)
+        },
+        .ToJson => {
+            let out = std.bytes.Bytes.new()
+            let fitted = write_json(values[0], .Some(0), MOST_RESULT, mut out)
+            spend(mut m, out.len())?
+            if !fitted { fail too_large() }
+            .Text(out.into_str_lossy())
+        },
+        .FromJson => {
+            let text = values[0].as_text()
+            // Reading makes more of it than it was.
+            spend(mut m, text.len() * 2)?
+            from_json(text)?
+        },
+        .HashFiles => {
+            let patterns: Vec<str> = []
+            for v in values { patterns.push(v.as_text()) }
+            let hash = Files.hash(patterns)?
+            if hash.len() > MOST_RESULT { fail too_large() }
+            .Text(hash)
+        },
+    }
+}
+
+priv fn too_large() -> Mistake { bad("the text it makes is too large") }
+
+/// Adds to a text, as long as it does not become too large.
+priv fn put(mut out: str, more: str, mut m: Meter) fails { Mistake } {
+    spend(mut m, more.len() + 8)?
+    if out.len() + more.len() > MOST_RESULT { fail too_large() }
+    out.push(more)
+}
+
+/// `format`: `{0}` stands for the first value behind the text, `{{` and `}}` for brackets.
+priv fn formatted(values: Vec<Value>, mut m: Meter) -> str fails { Mistake } {
+    let text = values[0].as_text()
+    let s: [u8] = text
+    let out = ""
+    let i: u64 = 0
+    let from: u64 = 0
+    while i < s.len {
+        if s[i] != '{' && s[i] != '}' { i += 1; continue }
+        put(mut out, text[from..i].clone(), mut m)?
+        let is_double = i + 1 < s.len && s[i + 1] == s[i]
+        if is_double {
+            put(mut out, if s[i] == '{' { "{" } else { "}" }, mut m)?
+            i += 2
+            from = i
+            continue
+        }
+        if s[i] == '}' { fail bad("a } alone stands in the text of format. Two of them make one") }
+        let digits = i + 1
+        i = digits
+        while i < s.len && is_digit(s[i]) { i += 1 }
+        if i == digits || i >= s.len || s[i] != '}' { fail bad("behind { in the text of format there should be a number and }. Two of them make one") }
+        let n = std.num.parse_u64(text[digits..i].clone()) ?? fail bad("a number in the text of format is too large")
+        // The values begin behind the text.
+        if n >= values.len() - 1 { fail bad("format has no value for {$n}") }
+        put(mut out, values[n + 1].as_text(), mut m)?
+        i += 1
+        from = i
+    }
+    put(mut out, text[from..text.len()].clone(), mut m)?
+    out
+}
+
+/// Whether `part` is in `whole`, in a time that grows with their lengths and not with both multiplied.
+priv fn has_part(whole: str, part: str) -> bool {
+    let w: [u8] = whole
+    let p: [u8] = part
+    if p.len == 0 { return true }
+    if p.len > w.len { return false }
+    // For each place in `part`, how much of its start ends there again.
+    let again: Vec<u64> = Vec.filled(p.len, 0)
+    let k: u64 = 0
+    for i in 1..p.len {
+        while k > 0 && p[i] != p[k] { k = again[k - 1] }
+        if p[i] == p[k] { k += 1 }
+        again[i] = k
+    }
+    k = 0
+    for c in w {
+        while k > 0 && c != p[k] { k = again[k - 1] }
+        if c == p[k] { k += 1 }
+        if k == p.len { return true }
+    }
+    false
+}

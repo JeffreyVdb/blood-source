@@ -20,7 +20,8 @@ priv fn merge_one(who: bs.access.Subject, repository: i64, number: i64, w: Wish)
     match try merge_now(who, m, method, w) {
         .Ok(commit) => .Merged { commit },
         .Err(.Forbidden(code)) => {
-            if !w.when_ready || !can_pass(code) { fail bs.work.Failure.Forbidden(code.clone()) }
+            // A job is over long before that, and its rights with it.
+            if !w.when_ready || !can_pass(code) || who.job() is .Some(_) { fail bs.work.Failure.Forbidden(code.clone()) }
             ask(who, by, m.id, method, w)?
             .Waiting
         },
@@ -127,6 +128,9 @@ priv fn open_checks(m: MergeRequest) -> i64 needs { sql.Db } fails { bs.work.Fai
         n = bs.work.number(sql"SELECT EXISTS (SELECT 1 FROM timeline t JOIN commit_statuses s ON s.commit_id = t.detail ->> 'old'
             WHERE t.issue_id = ${m.id} AND t.kind = 'pushed' AND s.repository_id = ${m.repository_id})")?
     }
+    // Runs that wait for approval, or of which not every job is known yet, and those that may still come.
+    if n == 0 { n = bs.actions.open_runs(m.repository_id, m.head_commit)? }
+    if n == 0 && bs.actions.is_behind(m.repository_id)? { n = 1 }
     n
 }
 

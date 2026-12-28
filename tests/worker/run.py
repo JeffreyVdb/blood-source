@@ -866,6 +866,50 @@ def named_by_the_database_only():
         return ", ".join(all_of(pool, one, [(c, FORMATS[n % 2]) for n, c in enumerate(cases)]))
 
 
+def a_run_that_waits():
+    """No ref leads to the commit of a run any more, and no runner has come yet. Once the run is over, the commit may go."""
+    with shop() as s:
+        s.server.stop()
+        with contextlib.closing(sqlite3.connect(s.data / "blood-source.db", isolation_level=None)) as db:
+            db.execute("UPDATE repositories SET has_actions = 1")
+        s.start()
+        before = s.git(None, "rev-parse", "HEAD", cwd=s.here).stdout.strip()
+        (s.here / ".forgejo/workflows").mkdir(parents=True)
+        (s.here / ".forgejo/workflows/ci.yml").write_text("on: push\njobs:\n  a: {runs-on: nobody, steps: [{run: make}]}\n")
+        commit = s.push("side")
+        wait(lambda: s.query("SELECT commit_id FROM runs WHERE state = 'waiting'") == [(commit,)], why=lambda: s.query("SELECT commit_id, state, mistake FROM runs"))
+        s.git(None, "reset", "-q", "--hard", before, cwd=s.here)
+        s.push("side", force=True)
+        settle(s, "bob/tool")
+        where = s.directory(s.id)
+
+        def forty_days_go_by():
+            s.server.stop()
+            for line in s.git(None, f"--git-dir={where}", "for-each-ref", "--format=%(objectname) %(refname)", "refs/blood-source/kept/").stdout.splitlines():
+                target, name = line.split(" ")
+                at, rest = name.rsplit("/", 1)[1].split("-", 1)
+                s.git(None, f"--git-dir={where}", "update-ref", f"refs/blood-source/kept/{int(at) - 40 * 86400_000}-{rest}", target)
+                s.git(None, f"--git-dir={where}", "update-ref", "-d", name)
+            shutil.rmtree(where / "logs", ignore_errors=True)
+            for path in (where / "objects").rglob("*"):
+                if path.is_file():
+                    os.utime(path, (time.time() - 40 * 86400,) * 2)
+
+        def is_there():
+            return s.git(None, f"--git-dir={where}", "rev-list", "--objects", "--quiet", commit, ok=None).returncode == 0
+
+        forty_days_go_by()
+        assert s.maintain("--full")["result"] == "done"
+        assert is_there(), "the run has lost its commit"
+        with contextlib.closing(sqlite3.connect(s.data / "blood-source.db", isolation_level=None)) as db:
+            db.execute("UPDATE jobs SET state = 'done', result = 'cancelled'")
+            db.execute("UPDATE runs SET state = 'done', result = 'cancelled'")
+        forty_days_go_by()
+        assert s.maintain("--full")["result"] == "done"
+        assert not is_there(), "it is still there"
+        s.check_refs()
+
+
 def an_old_result():
     """The packs are ready, and the server is away for a while. What was true when the work began may not be true any more."""
 
@@ -1358,7 +1402,7 @@ def a_full_disk():
 
 TESTS = [the_server_starts_one_and_ends_it, only_one_works, a_service_takes_over_from_a_child,
          a_restart_repeats_nothing, killed_at_each_stage, a_job_that_always_ends_its_worker, other_versions,
-         another_program, changed_meanwhile, nothing_goes_under_an_operation, named_by_the_database_only,
+         another_program, changed_meanwhile, nothing_goes_under_an_operation, named_by_the_database_only, a_run_that_waits,
          an_old_result, a_damaged_result, no_way_into_the_repository, not_while_it_may_not,
          brought_in_twice, not_ours, hammered, killed_while_it_comes_in, data_in_another_place,
          without_a_server, a_full_disk]

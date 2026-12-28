@@ -27,7 +27,7 @@ priv fn head_place(who: bs.access.Subject, r: bs.repositories.Repository, h: Hea
 }
 
 priv fn see_prospect(who: bs.access.Subject, repository: i64, base: str, h: Head) -> Prospect needs { Parts } fails { bs.work.Failure } {
-    let r = open_to(who, repository, .ReadRepository)?
+    let r = open_to(who, repository, .ReadMerges)?
     let from = head_place(who, r, h)?
     let base_tip = tip_of(r.id, base)? ?? fail bs.work.Failure.Bad(.NoBaseBranch)
     let head_tip = tip_of(from.id, h.branch)? ?? fail bs.work.Failure.Bad(.NoHeadBranch)
@@ -67,7 +67,7 @@ priv fn open_new(who: bs.access.Subject, repository: i64, n: New) -> i64 needs {
     bs.issues.check_texts(n.title, n.body)?
     // The labels and the like of a repository are for those who may write to it.
     let has_more = !n.labels.is_empty() || !n.assignees.is_empty() || n.milestone is .Some(_) || n.due_at is .Some(_)
-    let may_write = able(who, repository, .WriteRepository)?
+    let may_write = able(who, repository, .ManageMerges)?
     if has_more && !may_write { fail bs.work.Failure.Refused(.Permission) }
     let from = head_place(who, r, n.head)?
     if from.id == r.id && n.head.branch == n.base { fail bs.work.Failure.Bad(.SameBranches) }

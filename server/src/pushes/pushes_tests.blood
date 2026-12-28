@@ -200,6 +200,36 @@ test "a push is recorded with everything that belongs to it" {
     }
 }
 
+test "a push says which job it came from" {
+    provide { std.sys.Host, csqlite.Sys, csqlite.Open("", .{ access: .Memory }), Pretend.Live, Underway.Live, bs.repositories.Locks.Live, bs.secrets.Secrets.Testing } {
+        let _ = sql.migrate(bs.store.migrations())?
+        add_repositories()?
+        provide { PretendGit, Shelves, bs.repositories.TestSecrets, Pushes.Live } {
+            let (id, _) = bs.fixtures.job(1, true, "null")?
+            let who = bs.access.Subject.Known {
+                account: bs.access.Account { id: bs.access.ACTIONS, is_admin: false, belongs_to: .None },
+                credential: .Job { id, repository: 1, rights: bs.access.job_rights(true, "null") },
+            }
+            let c = to(MAIN, "", "a")
+            let b = Pushes.begin(who, 1, .Http, .None)?
+            Pushes.propose(b.push, b.secret, .None, [c.clone()])?
+            assert Pretend.change(b.path, b.push, c)
+            let _ = Pushes.finish(b.push)?
+            assert recorded(1)? == [line(b.push, .Some(bs.access.ACTIONS), c)]
+            assert sql"SELECT job_id FROM pushes WHERE id = ${b.push}".scalar<i64>()? == id
+            // Nowhere else, also not where it could read.
+            assert (try Pushes.begin(who, 2, .Http, .None)) is .Err(_)
+            // Once the job is over, what it had begun is refused.
+            let late = Pushes.begin(who, 1, .Http, .None)?
+            let _ = sql"UPDATE jobs SET state = 'done', result = 'cancelled'".exec()?
+            assert (try Pushes.propose(late.push, late.secret, .None, [to(DEV, "", "a")])) is .Err(_)
+            // Those of people say nothing about jobs.
+            let other = begun(1)?
+            assert sql"SELECT count(*) FROM pushes WHERE id = ${other.push} AND job_id IS NULL".scalar<i64>()? == 1
+        }
+    }
+}
+
 test "what a push may not do" {
     provide { std.sys.Host, csqlite.Sys, csqlite.Open("", .{ access: .Memory }), Pretend.Live, Underway.Live, bs.repositories.Locks.Live } {
         let _ = sql.migrate(bs.store.migrations())?

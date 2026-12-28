@@ -89,16 +89,16 @@ pub layer Desk(l: bs.store.Layout, version: str): bs.link.Workers needs { Crew, 
     fn call(asked: bs.link.WorkerCall) -> bs.link.WorkerAnswer {
         let number = Crew.call(asked.is_child)
         // It may have finished something. This also wakes a thread that still waits for an earlier worker.
-        bs.store.Bell.ring(bs.store.NEW_RESULTS | bs.store.NEW_JOBS)
+        bs.store.Bell.ring(bs.store.NEW_RESULTS | bs.store.NEW_WORK)
         if asked.version != version { return bs.link.WorkerAnswer { leave: true } }
         let until = std.sys.Clock.now() + CALL_MS * 1_000_000
         loop {
-            let seen = bs.store.Bell.heard(bs.store.NEW_JOBS)
+            let seen = bs.store.Bell.heard(bs.store.NEW_WORK)
             if has_work(l) || !Crew.is_last(number) { return bs.link.WorkerAnswer { leave: false } }
             let now = std.sys.Clock.now()
             // Nobody needs one of ours that has had nothing to do for so long, and at the end nobody does.
             if now >= until || bs.store.Bell.heard(bs.store.STOPPING) > 0 { return bs.link.WorkerAnswer { leave: asked.is_child } }
-            bs.store.Bell.wait(bs.store.NEW_JOBS, seen, ((until - now) / 1_000_000 + 1).to_i64())
+            bs.store.Bell.wait(bs.store.NEW_WORK, seen, ((until - now) / 1_000_000 + 1).to_i64())
         }
     }
 }
@@ -138,7 +138,7 @@ pub layer Builder.ByWorker(starter: Starter): Builder needs { Hands, Crew, bs.st
     defer stop_shared(own)
 
     fn finish(l: bs.store.Layout, name: str) -> Ended {
-        bs.store.Bell.ring(bs.store.NEW_JOBS)
+        bs.store.Bell.ring(bs.store.NEW_WORK)
         let claimed_at = std.sys.Clock.now()
         loop {
             let seen = bs.store.Bell.heard(bs.store.NEW_RESULTS)
