@@ -17,12 +17,18 @@ def _shape(db):
     return names, columns
 
 
+def apply_through(db, version, after=0):
+    statements = []
+    for file in sorted(HERE.glob("0*.blood")):
+        if after < int(file.name[:4]) <= version:
+            statements.append(re.search(r'r#"(.*?)"#', file.read_text(encoding="utf-8"), re.S).group(1))
+    db.executescript("BEGIN;\n" + "\n".join(statements) + "\nCOMMIT;")
+
+
 def go_back(db, version):
     """`db` is an open connection. What was in later tables and columns is gone."""
     then = sqlite3.connect(":memory:")
-    for file in sorted(HERE.glob("0*.blood")):
-        if int(file.name[:4]) <= version:
-            then.executescript(re.search(r'r#"(.*?)"#', file.read_text(encoding="utf-8"), re.S).group(1))
+    apply_through(then, version)
     names, columns = _shape(then)
     then.close()
     have, there = _shape(db)
