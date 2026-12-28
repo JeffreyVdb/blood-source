@@ -192,6 +192,10 @@ pub shareable service VersionControl {
     fn merge(repo: Repository, new: NewMerge) -> Merging fails { Error };
     /// Makes the commits that `head` has and `onto` lacks again, one after the other, on top of `onto`.
     fn rebase(repo: Repository, new: NewRebase) -> Rebased fails { Error };
+    /// Brings packs in that another process made, for refs that are about to lead to `tips`. Whatever lies there, the
+    /// repository stays as it was unless all of it is right. Whoever calls it holds the repository until it has made the refs.
+    /// Takes as long as a push of the same size. It is the only way in for objects from a worker.
+    fn take_foreign(repo: Repository, from: Foreign, tips: Vec<ObjectId>, limits: ForeignLimits) -> Brought fails { Error };
     /// Brings the commit `id` and everything that led to it here from another repository of this server.
     fn fetch(repo: Repository, from: Repository, id: ObjectId) fails { Error };
 
@@ -380,6 +384,7 @@ pub layer Git: VersionControl needs { Machine, std.sys.Clock } {
     fn try_merge(repo: Repository, query: MergeQuery) -> Mergeable fails { Error } { in_room(repo, { r => try see_merge(r, query) })? }
     fn merge(repo: Repository, new: NewMerge) -> Merging fails { Error } { require_held(repo)?; in_room(repo, { r => try make_merge(r, new) })? }
     fn rebase(repo: Repository, new: NewRebase) -> Rebased fails { Error } { require_held(repo)?; in_room(repo, { r => try make_rebase(r, new) })? }
+    fn take_foreign(repo: Repository, from: Foreign, tips: Vec<ObjectId>, limits: ForeignLimits) -> Brought fails { Error } { bring_foreign(repo, from, tips, limits)? }
     fn fetch(repo: Repository, from: Repository, id: ObjectId) fails { Error } { require_held(repo)?; fetch_beside(repo, from, id)? }
 
     fn read(mut s: Stream, mut into: std.bytes.Bytes, max: u64) -> u64 fails { Error } { read_stream(mut s, mut into, max)? }

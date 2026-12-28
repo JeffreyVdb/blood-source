@@ -1,0 +1,158 @@
+/// Objects that another process made, on their way into a repository. This is the only way in for what a worker wrote.
+///
+/// The one who made them may still have the files open, and may have made them wrong on purpose. So of all that lies there only
+/// packs are read, and nothing of them is believed:
+///
+/// 1. Each pack is copied into a file that nobody else ever had open, in a directory of the repository that Git does not look
+///    into. It is found by its name without following a link, has to be a file, and may only have so many bytes.
+/// 2. Git reads the copy from its beginning to its end and makes the index of it here. It refuses objects with faults, as in a push.
+///    An index, a bitmap or a graph from elsewhere is never opened: one that is wrong could hide or exchange objects.
+/// 3. All that the new refs will lead to has to be there, in these packs or behind the refs of the repository.
+/// 4. Only then the packs get to where Git finds them.
+///
+/// It only adds to a repository. Nothing is ever deleted for something that came in this way.
+namespace bs.vcs
+
+/// Where the packs of another process lie.
+pub struct Foreign {
+    /// A directory that only the server can write to, or whoever it trusts.
+    pub root: str,
+    /// Below that, with `/` between the names. From here on everything is up to the other process.
+    pub below: str,
+    /// Packs without their ending, in the order in which they were made: one may only need objects of those before it.
+    pub packs: Vec<str>,
+}
+
+pub struct ForeignLimits {
+    pub packs: u64,
+    /// For all of them together.
+    pub bytes: u64,
+}
+
+@derive(Eq, Show)
+pub enum Brought {
+    /// They are there, and durable. A ref can be made now, while the repository is still held.
+    In { packs: Vec<str> },
+    /// They cannot be used, and nothing of them is in the repository. The reason has words of Git, so it is for a log.
+    Refused { reason: str },
+}
+
+/// How it ends if the fault is in what was brought.
+@derive(Show)
+priv struct Bad { reason: str }
+
+/// As long as reading and checking such packs may take: as much as a push of that size needs, and some more.
+priv const FOREIGN_MS: u64 = 1_800_000
+priv const FOREIGN_CPU_S: u64 = 3600
+/// The index of a small pack can be larger than the pack.
+priv const LEAST_FILE: u64 = 67_108_864
+
+/// See [[VersionControl.take_foreign]].
+priv fn bring_foreign(repo: Repository, from: Foreign, tips: Vec<ObjectId>, limits: ForeignLimits) -> Brought needs { Machine, std.sys.Clock } fails { Error } {
+    require_held(repo)?
+    if from.packs.len() > limits.packs { return .Refused { reason: "There are ${from.packs.len()} packs, and there may be ${limits.packs}." } }
+    if from.packs.any({ n => !is_hash_in(n, "pack-", "") }) { return .Refused { reason: "A pack has a name that Git does not give." } }
+    if tips.is_empty() { return .Refused { reason: "Nothing leads to these objects." } }
+    let mine = foreign_directory(repo)?
+    // If it stays, the next start or the next maintenance removes it.
+    defer { let _ = (try std.sys.Fs.remove_tree(mine)).is_ok() }
+    try {
+        let left = limits.bytes
+        let names: Vec<str> = []
+        for name in from.packs {
+            left -= copy_foreign(from, "$name.pack", "$mine/pack/new.pack", left)?
+            let made = index_foreign(repo, mine, limits.bytes)?
+            for ending in FOREIGN_ENDINGS { if std.sys.Fs.exists("$mine/pack/new.$ending")? { std.sys.Fs.rename("$mine/pack/new.$ending", "$mine/pack/$made.$ending")? } }
+            if !names.contains(made) { names.push(made) }
+        }
+        require_whole(repo, mine, tips)?
+        for name in names { add_pack("$mine/pack/$name", "${repo.dir}/objects/pack/$name")? }
+        sync_if_there("${repo.dir}/objects/pack")?
+        Brought.In { packs: names }
+    } catch {
+        Bad { reason } => Brought.Refused { reason: bs.system.plain_line(reason) },
+        std.sys.IoError { kind: why, path } => fail system("bring in objects that another process made", std.sys.io(why, path)),
+        e => fail e,
+    }
+}
+
+/// The index comes last, because Git takes a pack with an index for whole.
+priv const FOREIGN_ENDINGS: [str; 3] = ["pack", "rev", "idx"]
+
+/// A directory of objects beside those of the repository, with a name that is removed after a crash.
+priv fn foreign_directory(repo: Repository) -> str needs { std.sys.Fs, std.sys.Clock } fails { Error } {
+    for n in 0..SAME_MOMENT {
+        let place = "${repo.dir}/objects/tmp_objdir-brought-${std.sys.Clock.wall().ns}-$n"
+        match try std.sys.Fs.create_dir_mode(place, 448) { // 0700
+            .Ok(_) => {
+                std.sys.Fs.create_dir_mode("$place/pack", 448) catch { e => fail system("make a directory for new objects", e) }
+                return place
+            },
+            .Err(e) => if !(e.kind is .Exists) { fail system("make a directory for new objects", e) },
+        }
+    }
+    fail .Busy
+}
+
+/// Copies one file of the other process, and answers how many bytes it has. Whatever happens to that file meanwhile, the copy
+/// is ours alone.
+priv fn copy_foreign(from: Foreign, name: str, to: str, most: u64) -> u64 needs { Machine } fails { std.sys.IoError, Error, Bad } {
+    let raw = Sys.open_below(std.bytes.of_str("${from.root}\0${from.below}\0$name\0"))
+    if raw < 0 { fail Bad { reason: "$name is missing, or it is no file: ${std.sys.io_of(0 - raw, name).kind.message()}." } }
+    let source = std.os.from_raw(raw)
+    defer std.sys.Fs.close_quiet(move source)
+    if std.sys.Fs.size(source)? > most { fail Bad { reason: "$name is larger than it may be." } }
+    let target = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(to), .ReadWriteCreateNew, PACK_MODE)?
+    // It is synced before that, so closing cannot fail in a way that matters.
+    defer std.sys.Fs.close_quiet(move target)
+    let at: u64 = 0
+    let chunk = std.bytes.Bytes.new()
+    loop {
+        if Engine.is_halted() { fail Error.Halted }
+        chunk.clear()
+        let n = std.sys.Fs.read_at(source, at, std.num.min(COPY_BYTES, most - at + 1), mut chunk)?
+        if n == 0 { break }
+        at += n
+        // It has grown since.
+        if at > most { fail Bad { reason: "$name is larger than it may be." } }
+        let _ = std.sys.Fs.write_at(target, at - n, chunk.view_of())?
+    }
+    std.sys.Fs.sync(target, .Stable)?
+    at
+}
+
+/// Reads the copy from its beginning to its end, and makes the index of it. Answers the name that belongs to what is in it.
+priv fn index_foreign(repo: Repository, mine: str, most: u64) -> str needs { Machine } fails { Error, Bad } {
+    let args: Vec<str> = ["index-pack", "--strict", "$mine/pack/new.pack"]
+    let said = checked(repo, Command { args, objects: .Some(mine.clone()), most_file: std.num.max(most, LEAST_FILE), ..foreign_command() }, "")?
+    let name = "pack-${std.text.from_utf8_lossy(said).trim()}"
+    if !is_hash_in(name, "pack-", "") { fail Bad { reason: "Git did not say which pack it is." } }
+    name
+}
+
+/// Whether all is there that the new refs will lead to.
+priv fn require_whole(repo: Repository, mine: str, tips: Vec<ObjectId>) needs { Machine } fails { Error, Bad } {
+    let input = "${std.text.join([id.hex() for id in tips], "\n")}\n--not\n--all\n"
+    let _ = checked(repo, Command { args: ["rev-list", "--objects", "--quiet", "--stdin"], objects: .Some(mine.clone()), ..foreign_command() }, input)?
+}
+
+priv fn foreign_command() -> Command { Command { args: [], slot: .Long, limit_ms: FOREIGN_MS, cpu_s: FOREIGN_CPU_S, stoppable: true, steps_back: true } }
+
+/// Runs Git on it. What Git finds wrong is the fault of what was brought.
+priv fn checked(repo: Repository, cmd: Command, input: str) -> Vec<u8> needs { Machine } fails { Error, Bad } {
+    let done = attempt(repo, cmd, std.bytes.of_str(input), MOST_OUTPUT)?
+    if done.code != 0 {
+        let e = failure_of(repo, cmd, done)
+        // That it was told to stop or had no room says nothing about the objects.
+        if e is .Damaged { .. } | .NotFound | .Git { .. } { fail Bad { reason: e.what() } }
+        fail e
+    }
+    let Done { output, .. } = move done
+    output
+}
+
+/// Gives a pack its place. One that is there under this name already has the same objects, and stays.
+priv fn add_pack(from: str, to: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if std.sys.Fs.exists("$to.pack")? && std.sys.Fs.exists("$to.idx")? { return }
+    for ending in FOREIGN_ENDINGS { move_in("$from.$ending", "$to.$ending")? }
+}
