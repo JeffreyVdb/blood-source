@@ -33,6 +33,9 @@ pub struct Release {
     pub tag_now: Option<str>,
     pub deleted_at: Option<i64>,
     pub purge_after: Option<i64>,
+    /// How many files that its notes name were gone when its tag was made at last. 0 again once somebody writes the release.
+    pub lost_files: i64,
+    pub files: bs.attachments.Files,
 }
 
 pub fn Release.name(r: Release) -> str { if r.title == "" { r.tag.clone() } else { r.title.clone() } }
@@ -139,8 +142,6 @@ pub service Releases {
     fn is_publishing(repository: i64) -> bool fails { bs.work.Failure };
 
     fn asset_limits() -> bs.attachments.AssetLimits;
-    /// Those of releases that somebody was just allowed to see.
-    fn assets(releases: Vec<i64>) -> Vec<bs.attachments.Asset> fails { bs.attachments.Failure };
     /// Whether `who` may upload this now, and there is room for it. Before a byte is read; [[begin_asset]] asks again.
     fn check_asset(who: bs.access.Subject, a: bs.attachments.NewAsset, size: Option<u64>) fails { bs.attachments.Failure };
     /// Begins an upload. Of `size`, up to `around` is no part of the file. It ends with [[keep_asset]], or with `give_up` of `bs.large`.
@@ -175,7 +176,7 @@ pub layer Releases.Live(l: bs.store.Layout, limits: bs.attachments.AssetLimits):
     fn deleted(who: bs.access.Subject, repository: i64, tag: str, page: bs.db.Page) -> bs.db.Listed<Release> fails { bs.work.Failure } {
         let _ = change_here(who, repository)?
         let which = sql"r.repository_id = $repository AND r.purge_after > ${bs.db.now()} AND ($tag = '' OR r.tag = $tag)"
-        let items = bs.work.all<Release>(sql"${select()} WHERE $which ORDER BY r.deleted_at DESC, r.id DESC LIMIT ${page.size()} OFFSET ${page.offset()}")?
+        let items = some(which, sql"r.deleted_at DESC, r.id DESC", page)?
         bs.db.Listed { items, total: bs.work.number(sql"SELECT count(*) FROM releases r WHERE $which")? }
     }
     fn require_no_release(repository: i64, tag: str) fails { bs.work.Failure } {
@@ -190,7 +191,6 @@ pub layer Releases.Live(l: bs.store.Layout, limits: bs.attachments.AssetLimits):
     }
 
     fn asset_limits() -> bs.attachments.AssetLimits { limits }
-    fn assets(releases: Vec<i64>) -> Vec<bs.attachments.Asset> fails { bs.attachments.Failure } { bs.attachments.assets_of(releases)? }
     fn check_asset(who: bs.access.Subject, a: bs.attachments.NewAsset, size: Option<u64>) fails { bs.attachments.Failure } {
         check_upload(who, a.repository, a.release) catch { e => fail bs.attachments.Failure.Work(e) }
         bs.attachments.check_asset(limits, person_of(who) ?? fail bs.attachments.Failure.Work(.Refused(.SignIn)), a, size)?
@@ -238,7 +238,13 @@ priv fn person_of(who: bs.access.Subject) -> Option<i64> {
 priv fn select() -> sql.Query {
     sql"SELECT r.id, r.repository_id, r.tag, r.target, r.tag_message, r.title, r.body, r.is_draft, r.is_prerelease, r.hides_archives, r.author_id, r.version,
         r.created_at, r.updated_at, r.published_at, r.tag_target,
-        (SELECT target FROM refs WHERE repository_id = r.repository_id AND name = 'refs/tags/' || r.tag) AS tag_now, r.deleted_at, r.purge_after FROM releases r"
+        (SELECT target FROM refs WHERE repository_id = r.repository_id AND name = 'refs/tags/' || r.tag) AS tag_now, r.deleted_at, r.purge_after,
+        r.lost_files, ${bs.attachments.files_column()} AS files FROM releases r"
+}
+
+/// One page of the releases `r`. The numbers come first, so that the files are read of these alone.
+priv fn some(which: sql.Query, order: sql.Query, page: bs.db.Page) -> Vec<Release> needs { sql.Db } fails { bs.work.Failure } {
+    bs.work.all<Release>(sql"${select()} WHERE r.id IN (SELECT r.id FROM releases r WHERE $which ORDER BY $order LIMIT ${page.size()} OFFSET ${page.offset()}) ORDER BY $order")?
 }
 
 /// A repository with releases that somebody may read.
@@ -285,7 +291,7 @@ priv fn list_some(who: bs.access.Subject, repository: i64, f: Filter) -> bs.db.L
         let pattern = f.tag.replace("!", "!!").replace("%", "!%").replace("_", "!_").replace("*", "%")
         q = sql"$q AND r.tag LIKE $pattern ESCAPE '!'"
     }
-    let items = bs.work.all<Release>(sql"${select()} WHERE $q ORDER BY COALESCE(r.published_at, r.created_at) DESC, r.id DESC LIMIT ${f.page.size()} OFFSET ${f.page.offset()}")?
+    let items = some(q, sql"COALESCE(r.published_at, r.created_at) DESC, r.id DESC", f.page)?
     bs.db.Listed { items, total: bs.work.number(sql"SELECT count(*) FROM releases r WHERE $q")? }
 }
 

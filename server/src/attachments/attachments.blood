@@ -46,7 +46,7 @@ pub enum Failure {
     File(bs.large.Failure),
 }
 
-@derive(sql.Row, Eq, Show)
+@derive(sql.Row, Eq, Show, std.Json)
 pub struct Attachment {
     pub id: i64,
     pub uuid: str,
@@ -188,7 +188,8 @@ priv fn select() -> sql.Query {
 
 /// The condition that `who` may see the attachment `a`. One text that they may read is enough, and each needs what reading it needs:
 /// reviews the right for merge requests, issues and all comments the one for issues, the text of a merge request either, and a release the one
-/// for the repository. All jobs share one account, so none of them has an upload of its own. Files of drafts are not among them: see [[in_draft]].
+/// for the repository. All jobs share one account, so none of them has an upload of its own. A release that waits for its tag shows nothing yet, so
+/// what is only planned counts for nobody. Files of drafts are not among them, so nothing but [[may_read]] asks this.
 priv fn is_visible(who: bs.access.Subject) -> sql.Query {
     let (me, person) = match who { .Known { account, .. } => (account.id, account.belongs_to ?? account.id), .Stranger | .DeployKey { .. } => (-1i64, -1i64) }
     let (merges, talk) = (bs.access.repositories_with_visible_merges(who), bs.access.visible_conversations(who))
@@ -199,10 +200,10 @@ priv fn is_visible(who: bs.access.Subject) -> sql.Query {
             WHERE u.attachment_id = a.id AND ${bs.references.is_there()} AND t.deleted_at IS NULL AND c.deleted_at IS NULL
                 AND (v.id IS NULL OR v.state <> 'pending' OR v.author_id = $me)
                 AND CASE WHEN u.review_id IS NOT NULL THEN $merges WHEN i.is_merge = 1 AND u.timeline_id IS NULL THEN ($merges OR $talk) ELSE $talk END)
-        OR ($mine AND a.is_asset = 0 AND NOT EXISTS (SELECT 1 FROM attachment_uses u WHERE u.attachment_id = a.id)
+        OR ($mine AND a.is_asset = 0 AND NOT EXISTS (SELECT 1 FROM attachment_uses u WHERE u.attachment_id = a.id AND NOT ${is_planned()})
             AND EXISTS (SELECT 1 FROM repositories r WHERE r.id = a.repository_id AND $any))
         OR EXISTS (SELECT 1 FROM attachment_uses u JOIN releases e ON e.id = u.release_id JOIN repositories r ON r.id = e.repository_id
-            WHERE u.attachment_id = a.id AND e.is_draft = 0 AND ${has_release()} AND ${bs.access.visible_repositories(who)}))"
+            WHERE u.attachment_id = a.id AND NOT ${is_planned()} AND e.is_draft = 0 AND ${has_release()} AND ${bs.access.visible_repositories(who)}))"
 }
 
 /// The condition that the release `e` is there: it is not deleted, and its repository has releases.
@@ -210,26 +211,28 @@ priv fn has_release() -> sql.Query {
     sql"(e.deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM repository_settings s WHERE s.repository_id = e.repository_id AND s.has_releases = 0))"
 }
 
-/// Whether the attachment with this name belongs to a draft that `who` may see.
-priv fn in_draft(who: bs.access.Subject, uuid: str) -> bool needs { sql.Db } fails { Failure } {
-    let place = first<Id>(sql"SELECT e.repository_id AS id FROM attachments a JOIN attachment_uses u ON u.attachment_id = a.id JOIN releases e ON e.id = u.release_id
-        WHERE a.uuid = $uuid AND a.deleted_at IS NULL AND e.is_draft = 1 AND ${has_release()} LIMIT 1")?
-    let .Some(Id { id }) = place else { return false }
-    match try bs.work.allowed(who, id, .ReadDrafts) {
+/// The condition that the use `u` is one of [[plan_in_notes]]. The other texts have uses with the same word, of their earlier versions.
+priv fn is_planned() -> sql.Query { sql"(u.release_id IS NOT NULL AND u.place = 'earlier')" }
+
+/// The condition that `who` may read the attachment `a` of this repository. This is the one rule: whoever may read a file can use it in a text,
+/// and then the text keeps it, and nobody can use what they may not read. So [[find_one]], [[note]] and [[found_in_notes]] all ask this.
+priv fn may_read(who: bs.access.Subject, repository: i64) -> sql.Query needs { sql.Db } fails { bs.work.Failure } {
+    let sees_drafts = match try bs.work.allowed(who, repository, .ReadDrafts) {
         .Ok(_) => true,
-        .Err(.Database(e)) => fail Failure.Work(.Database(e)),
+        .Err(.Database(e)) => fail bs.work.Failure.Database(e),
         .Err(_) => false,
     }
+    sql"(a.repository_id = $repository AND (${is_visible(who)} OR ($sees_drafts AND EXISTS (SELECT 1 FROM attachment_uses u JOIN releases e ON e.id = u.release_id
+        WHERE u.attachment_id = a.id AND NOT ${is_planned()} AND e.repository_id = $repository AND e.is_draft = 1 AND ${has_release()}))))"
 }
 
 /// Everything that cannot be seen is missing in the same way, also for a token without the right.
 priv fn find_one(who: bs.access.Subject, uuid: str, repository: Option<i64>) -> Attachment needs { sql.Db } fails { Failure } {
     let .Some(name) = uuid_in(uuid) else { fail Failure.Work(.NotFound) }
-    let seen = if in_draft(who, name)? { sql"(1 = 1)" } else { is_visible(who) }
-    let found = first<Attachment>(sql"${select()} WHERE a.uuid = $name AND a.deleted_at IS NULL AND $seen")?
-    let .Some(a) = move found else { fail Failure.Work(.NotFound) }
-    if repository is .Some(id) && id != a.repository_id { fail Failure.Work(.NotFound) }
-    a
+    let .Some(Id { id }) = first<Id>(sql"SELECT repository_id AS id FROM attachments WHERE uuid = $name")? else { fail Failure.Work(.NotFound) }
+    if repository is .Some(here) && here != id { fail Failure.Work(.NotFound) }
+    let seen = may_read(who, id) catch { e => fail Failure.Work(e) }
+    first<Attachment>(sql"${select()} WHERE a.uuid = $name AND a.deleted_at IS NULL AND $seen")? ?? fail Failure.Work(.NotFound)
 }
 
 /// The condition that the use `u` is of this text itself.

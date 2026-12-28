@@ -10,7 +10,7 @@ pub struct Text {
     pub line: Option<i64> = .None,
 }
 
-/// Notes which attachments a text uses from now on, in the transaction that writes it. One that `who` may not see stays an address that leads
+/// Notes which attachments a text uses from now on, in the transaction that writes it. One that `who` may not read stays an address that leads
 /// nowhere, and so does an asset of a release, which belongs to that release alone. One that is not in the text any more still belongs to it,
 /// because its earlier versions are kept. Those of a review that is not submitted are not: what its author took out of it, nobody else ever sees.
 /// The notes of a release have [[found_in_notes]] instead.
@@ -22,10 +22,11 @@ pub fn note(who: bs.access.Subject, t: Text, text: str) needs { sql.Db, std.sys.
     let _ = bs.work.run(sql"UPDATE attachment_uses SET place = 'text' WHERE $here AND attachment_id IN (SELECT id FROM attachments
         WHERE deleted_at IS NOT NULL AND uuid IN (SELECT value FROM json_each(${std.json.encode(found)})))")?
     let now = bs.db.now()
+    let readable = may_read(who, t.repository)?
     for uuid in found {
         let added = bs.work.run(sql"INSERT INTO attachment_uses (attachment_id, issue_id, timeline_id, review_id, line_id, place, added_at)
             SELECT a.id, ${t.issue}, ${t.entry}, ${t.review}, ${t.line}, 'text', $now FROM attachments a
-            WHERE a.uuid = $uuid AND a.repository_id = ${t.repository} AND a.deleted_at IS NULL AND a.is_asset = 0 AND ${is_visible(who)}
+            WHERE a.uuid = $uuid AND a.deleted_at IS NULL AND a.is_asset = 0 AND $readable
             ON CONFLICT DO UPDATE SET place = 'text'")?
         if added > 0 { let _ = bs.work.run(sql"UPDATE attachments SET unused_since = NULL WHERE uuid = $uuid AND unused_since IS NOT NULL")? }
     }
@@ -36,25 +37,37 @@ pub fn note(who: bs.access.Subject, t: Text, text: str) needs { sql.Db, std.sys.
     if bs.work.number(count_of(here))?.to_u64() > MOST_ON_ONE { fail bs.work.Failure.Bad(.TooMany { what: .Attachments, most: MOST_ON_ONE }) }
 }
 
-/// The numbers of the attachments that the notes of a release will use, if `who` writes them: those that `who` may see, and those that the
-/// release has already, also deleted ones, which can come back. It writes nothing but that they are wanted, because the notes can have to wait
-/// for a tag. Then [[use_in_notes]] notes them.
+/// The numbers of the attachments that the notes of a release will use, if `who` writes them: those that `who` may read, and those that the
+/// release has already, also deleted ones, which can come back. [[use_in_notes]] notes them, or [[plan_in_notes]] if the notes have to wait for a
+/// tag.
 pub fn found_in_notes(who: bs.access.Subject, repository: i64, release: Option<i64>, text: str) -> Vec<i64> needs { sql.Db } fails { bs.work.Failure } {
     let found = few_in(text)?
     if found.is_empty() { return [] }
     let ids = bs.work.ids(sql"SELECT a.id FROM attachments a WHERE a.uuid IN (SELECT value FROM json_each(${std.json.encode(found)})) AND a.repository_id = $repository
-        AND a.is_asset = 0 AND ((a.deleted_at IS NULL AND ${is_visible(who)})
+        AND a.is_asset = 0 AND ((a.deleted_at IS NULL AND ${may_read(who, repository)?})
             OR EXISTS (SELECT 1 FROM attachment_uses u WHERE u.attachment_id = a.id AND u.release_id = $release))")?
     let _ = bs.work.run(sql"UPDATE attachments SET unused_since = NULL WHERE unused_since IS NOT NULL AND id IN (SELECT value FROM json_each(${std.json.encode(ids)}))")?
     ids
 }
 
-/// Notes that the notes of a release use these attachments and no others: earlier notes are not kept.
-pub fn use_in_notes(release: i64, ids: [i64]) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+/// Notes that the notes of a release use these attachments and no others: earlier notes are not kept. Answers how many of them are gone for good.
+pub fn use_in_notes(release: i64, ids: [i64]) -> i64 needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
     let given = std.json.encode(ids.to_vec())
-    let _ = bs.work.run(sql"DELETE FROM attachment_uses WHERE release_id = $release AND place = 'text' AND attachment_id NOT IN (SELECT value FROM json_each($given))")?
+    let _ = bs.work.run(sql"DELETE FROM attachment_uses WHERE release_id = $release AND place <> 'listed' AND attachment_id NOT IN (SELECT value FROM json_each($given))")?
     let _ = bs.work.run(sql"INSERT INTO attachment_uses (attachment_id, release_id, place, added_at)
-        SELECT id, $release, 'text', ${bs.db.now()} FROM attachments WHERE id IN (SELECT value FROM json_each($given)) ON CONFLICT DO NOTHING")?
+        SELECT id, $release, 'text', ${bs.db.now()} FROM attachments WHERE id IN (SELECT value FROM json_each($given)) ON CONFLICT DO UPDATE SET place = 'text'")?
+    ids.len().to_i64() - bs.work.number(sql"SELECT count(*) FROM attachments WHERE id IN (SELECT value FROM json_each($given))")?
+}
+
+/// Notes that a release will use these once its tag is made. Such a use keeps the file from being cleaned away like every other, and shows it to
+/// nobody. [[use_in_notes]] makes it a plain one, and [[forget_planned]] takes it back.
+pub fn plan_in_notes(release: i64, ids: [i64]) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let _ = bs.work.run(sql"INSERT INTO attachment_uses (attachment_id, release_id, place, added_at)
+        SELECT id, $release, 'earlier', ${bs.db.now()} FROM attachments WHERE id IN (SELECT value FROM json_each(${std.json.encode(ids.to_vec())})) ON CONFLICT DO NOTHING")?
+}
+
+pub fn forget_planned(release: i64) needs { sql.Db } fails { bs.work.Failure } {
+    let _ = bs.work.run(sql"DELETE FROM attachment_uses AS u WHERE release_id = $release AND ${is_planned()}")?
 }
 
 priv fn few_in(text: str) -> Vec<str> fails { bs.work.Failure } {

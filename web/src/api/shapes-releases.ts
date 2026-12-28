@@ -33,6 +33,8 @@ export interface Release {
   /** What the tag leads to, if it is a commit. */
   commit: string | null;
   assets: Asset[];
+  /** How many files that the notes name were gone when the tag was made at last. 0 for whoever cannot write. */
+  lost_files: number;
 }
 
 export interface ReleasesData extends OfRepo {

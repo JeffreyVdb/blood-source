@@ -53,6 +53,8 @@ priv struct ReleaseView {
     /// What the tag leads to, if it is a commit.
     commit: Option<str>,
     assets: Vec<AssetLine>,
+    /// How many files that the notes name were gone when the tag was made at last.
+    lost_files: i64,
 }
 
 pub fn state_word(t: bs.releases.Tag) -> str { match t { .There => "there", .Moved => "moved", .Gone => "gone", .ToMake => "to-make" } }
@@ -72,16 +74,16 @@ priv fn commit_of(s: bs.web.page.Shown, r: bs.releases.Release) -> Option<str> n
 }
 
 priv fn views(call: httpd.Call, s: bs.web.page.Shown, all: [bs.releases.Release]) -> Vec<ReleaseView> needs { bs.web.Services } fails { bs.web.Refusal, bs.accounts.Problem } {
-    let files = bs.web.attachments.from(try bs.releases.Releases.assets([r.id for r in all]))?
     let people = bs.web.page.issues.crew([r.author_id ?? -1 for r in all])?
     let html = bs.web.from_work(try bs.references.References.render_notes(s.at.who, s.at.it.id, [r.body.clone() for r in all], bs.web.site_url(call)))?
+    let may_write = s.at.may(.WriteRepository)
     let out: Vec<ReleaseView> = []
     for i in 0..all.len() {
         let r = all[i]
         out.push(ReleaseView {
             id: r.id, tag: r.tag.clone(), name: r.name(), html: html[i].clone(), draft: r.is_draft, prerelease: r.is_prerelease, hide_archives: r.hides_archives,
             author: people.person(r.author_id), at: bs.web.time_text(if r.is_draft { r.updated_at } else { r.published_at ?? r.created_at }), tag_state: state_word(r.tag_state()),
-            commit: commit_of(s, r)?, assets: [asset_line(a.file) for a in files if a.release == r.id],
+            commit: commit_of(s, r)?, assets: [asset_line(a) for a in r.files.all], lost_files: if may_write { r.lost_files } else { 0 },
         })
     }
     out
@@ -170,7 +172,7 @@ priv fn write_new(mut call: httpd.Call, move s: bs.web.page.Shown) needs { bs.we
 priv fn edit(mut call: httpd.Call, move s: bs.web.page.Shown) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
     let (who, id) = (s.at.who.clone(), s.at.it.id)
     let r = bs.web.from_work(try bs.releases.Releases.by_tag(who, id, tag_in(call)?))?
-    let assets = [asset_line(a.file) for a in bs.web.attachments.from(try bs.releases.Releases.assets([r.id]))?]
+    let assets = [asset_line(a) for a in r.files.all]
     let gone = bs.web.attachments.from(try bs.releases.Releases.deleted_assets(who, id, r.id, bs.db.Page { page: 1, limit: DELETED_ON_PAGE }))?
     let fields = Fields {
         id: r.id, tag: r.tag.clone(), target: r.target.clone(), tag_message: r.tag_message.clone(), title: r.title.clone(), body: r.body.clone(), draft: r.is_draft,

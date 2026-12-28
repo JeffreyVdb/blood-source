@@ -22,6 +22,9 @@ priv const DELETED: u32 = 22
 priv const UNDELETE: u32 = 23
 priv const DELETED_ASSETS: u32 = 24
 priv const UNDELETE_ASSET: u32 = 25
+priv const OWN_ONE: u32 = 26
+priv const OWN_LATEST: u32 = 27
+priv const OWN_BY_TAG: u32 = 28
 
 // Addresses of the web interface.
 priv const LATEST_PAGE: u32 = 30
@@ -48,6 +51,8 @@ pub fn routes() -> Vec<bs.web.Route> {
         bs.web.Route { method: .Delete, path: "$api/{id}/assets/{attachment_id}", id: DELETE_ASSET },
         bs.web.Route { method: .Post, path: own.clone(), id: WRITE_NEW, policy: long },
         bs.web.Route { method: .Patch, path: "$own/{id}", id: WRITE, policy: long },
+        bs.web.Route { method: .Get, path: "$own/{id}", id: OWN_ONE },
+        bs.web.Route { method: .Get, path: "$own/latest", id: OWN_LATEST },
         bs.web.Route { method: .Get, path: "$own/deleted", id: DELETED },
         bs.web.Route { method: .Post, path: "$own/{id}/undelete", id: UNDELETE },
         bs.web.Route { method: .Get, path: "$own/{id}/deleted-assets", id: DELETED_ASSETS },
@@ -58,6 +63,7 @@ pub fn routes() -> Vec<bs.web.Route> {
     for (method, id) in [(http.Method.Get, BY_TAG), (http.Method.Delete, DELETE_BY_TAG)] {
         for r in bs.web.wide_routes(method, "$api/tags", "tag", id, .None) { all.push(r.clone()) }
     }
+    for r in bs.web.wide_routes(.Get, "$own/tags", "tag", OWN_BY_TAG, .None) { all.push(r.clone()) }
     // The tag can have slashes, and the name of a file never has one.
     let place = "/{owner}/{repo}/releases/download"
     all.push(bs.web.Route { method: .Get, path: "$place/{tag}/{name}", id: FILE, policy: http.RoutePolicy { encoding: .Encoded } })
@@ -66,7 +72,7 @@ pub fn routes() -> Vec<bs.web.Route> {
 }
 
 priv fn is_reading(id: u32) -> bool {
-    match id { LIST | LATEST | BY_TAG | ONE | ASSETS | ASSET | LATEST_PAGE | LATEST_FILE | FILE => true, _ => false }
+    match id { LIST | LATEST | BY_TAG | ONE | ASSETS | ASSET | LATEST_PAGE | LATEST_FILE | FILE | OWN_ONE | OWN_LATEST | OWN_BY_TAG => true, _ => false }
 }
 
 pub fn handle(mut call: httpd.Call, wide_id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
@@ -75,12 +81,12 @@ pub fn handle(mut call: httpd.Call, wide_id: u32) needs { bs.web.Services } fail
     let site = bs.web.site_url(call)
     match id {
         LIST => list(mut call, at)?,
-        LATEST => {
-            let found = bs.web.from_work(try bs.releases.Releases.latest(at.who, at.it.id))? ?? fail bs.web.missing()
-            bs.web.reply_json(mut call, 200, shape(at, found, site)?)?
-        },
+        LATEST => bs.web.reply_json(mut call, 200, shape(at, latest(at)?, site)?)?,
         BY_TAG => bs.web.reply_json(mut call, 200, shape(at, tagged(at, call.param(2) ?? "")?, site)?)?,
         ONE => bs.web.reply_json(mut call, 200, shape(at, one(call, at)?, site)?)?,
+        OWN_LATEST => bs.web.reply_json(mut call, 200, own_shape(at, latest(at)?, site)?)?,
+        OWN_BY_TAG => bs.web.reply_json(mut call, 200, own_shape(at, tagged(at, call.param(2) ?? "")?, site)?)?,
+        OWN_ONE => bs.web.reply_json(mut call, 200, own_shape(at, one(call, at)?, site)?)?,
         CREATE => {
             let made = save(at, .None, read_new(bs.web.read_large_json<New>(mut call, bs.web.MOST_TEXT_JSON)?), site)?
             bs.web.reply_json(mut call, 201, shape(at, made, site)?)?
@@ -92,7 +98,7 @@ pub fn handle(mut call: httpd.Call, wide_id: u32) needs { bs.web.Services } fail
         WRITE_NEW | WRITE => {
             let which: Option<i64> = if id == WRITE { .Some(bs.web.number(call, "id")?) } else { .None }
             let made = save(at, which, read_written(bs.web.read_large_json<Written>(mut call, bs.web.MOST_TEXT_JSON)?), site)?
-            bs.web.reply_json(mut call, if id == WRITE { 200 } else { 201 }, shape(at, made, site)?)?
+            bs.web.reply_json(mut call, if id == WRITE { 200 } else { 201 }, own_shape(at, made, site)?)?
         },
         DELETE | DELETE_BY_TAG => {
             let release = if id == DELETE { bs.web.number(call, "id")? } else { tagged(at, call.param(2) ?? "")?.id }
@@ -113,15 +119,12 @@ pub fn handle(mut call: httpd.Call, wide_id: u32) needs { bs.web.Services } fail
         },
         UNDELETE => bs.web.reply_json(mut call, 200, shape(at, bs.web.from_work(try bs.releases.Releases.undelete(at.who, at.it.id, bs.web.number(call, "id")?))?, site)?)?,
         LATEST_PAGE => {
-            let found = bs.web.from_work(try bs.releases.Releases.latest(at.who, at.it.id))? ?? fail bs.web.missing()
+            let found = latest(at)?
             let _ = call.set_header("Cache-Control", "private, no-cache")
             let _ = call.set_header("Location", "/${at.it.owner}/${at.it.name}/releases/tag/${bs.web.ref_text(found.tag)}")
             call.reply(http.Response.empty(303))?
         },
-        LATEST_FILE => {
-            let found = bs.web.from_work(try bs.releases.Releases.latest(at.who, at.it.id))? ?? fail bs.web.missing()
-            download(mut call, found, call.param_named("name") ?? "")?
-        },
+        LATEST_FILE => download(mut call, latest(at)?, call.param_named("name") ?? "")?,
         FILE => file(mut call, at)?,
         _ => assets(mut call, at, id, site)?,
     }
@@ -135,14 +138,16 @@ priv fn tagged(at: bs.web.At, tag: str) -> bs.releases.Release needs { bs.releas
     bs.web.from_work(try bs.releases.Releases.by_tag(at.who, at.it.id, tag))?
 }
 
+priv fn latest(at: bs.web.At) -> bs.releases.Release needs { bs.releases.Releases } fails { bs.web.Refusal } {
+    bs.web.from_work(try bs.releases.Releases.latest(at.who, at.it.id))? ?? fail bs.web.missing()
+}
+
 // The files
 
 priv fn assets(mut call: httpd.Call, at: bs.web.At, id: u32, site: str) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
     let r = one(call, at)?
     if id == ADD_ASSET { return bs.web.attachments.upload(mut call, at, .Release(r.id))? }
-    if id == ASSETS {
-        return bs.web.reply_json(mut call, 200, [asset_shape(at.it, r, a.file, site) for a in bs.web.attachments.from(try bs.releases.Releases.assets([r.id]))?])?
-    }
+    if id == ASSETS { return bs.web.reply_json(mut call, 200, [asset_shape(at.it, r, a, site) for a in r.files.all])? }
     if id == DELETED_ASSETS {
         let page = bs.web.wanted_page(call)
         let found = bs.web.attachments.from(try bs.releases.Releases.deleted_assets(at.who, at.it.id, r.id, page))?
@@ -152,10 +157,8 @@ priv fn assets(mut call: httpd.Call, at: bs.web.At, id: u32, site: str) needs { 
     let which = bs.web.number(call, "attachment_id")?
     match id {
         ASSET => {
-            for a in bs.web.attachments.from(try bs.releases.Releases.assets([r.id]))? {
-                if a.file.id == which { return bs.web.reply_json(mut call, 200, asset_shape(at.it, r, a.file, site))? }
-            }
-            fail bs.web.missing()
+            let .Some(a) = r.files.all.find({ a => a.id == which }) else { fail bs.web.missing() }
+            bs.web.reply_json(mut call, 200, asset_shape(at.it, r, a, site))?
         },
         RENAME_ASSET => {
             let e = bs.web.read_json<EditedAsset>(mut call)?
@@ -190,19 +193,14 @@ priv fn file(mut call: httpd.Call, at: bs.web.At) needs { bs.web.Services } fail
     }
     match try bs.releases.Releases.by_tag(at.who, at.it.id, tag) {
         .Ok(r) => download(mut call, r, name)?,
-        .Err(.NotFound) if tag == "latest" => {
-            let found = bs.web.from_work(try bs.releases.Releases.latest(at.who, at.it.id))? ?? fail bs.web.missing()
-            download(mut call, found, name)?
-        },
+        .Err(.NotFound) if tag == "latest" => download(mut call, latest(at)?, name)?,
         .Err(e) => fail bs.web.refusal_of_work(e),
     }
 }
 
 priv fn download(mut call: httpd.Call, r: bs.releases.Release, name: str) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal } {
-    for a in bs.web.attachments.from(try bs.releases.Releases.assets([r.id]))? {
-        if a.file.name == name { return bs.web.attachments.send_file(mut call, a.file)? }
-    }
-    fail bs.web.missing()
+    let .Some(a) = r.files.all.find({ a => a.name == name }) else { fail bs.web.missing() }
+    bs.web.attachments.send_file(mut call, a)?
 }
 
 // Shapes
@@ -229,6 +227,12 @@ pub struct ReleaseShape {
     pub author: bs.web.UserShape,
     pub assets: Vec<bs.web.AttachmentShape>,
     pub archive_download_count: Option<bs.web.Downloads>,
+    // Only in our own answers.
+    /// For a change that is not to replace what somebody else wrote meanwhile.
+    @std.Json(omit_empty)
+    pub version: Option<i64>,
+    @std.Json(omit_empty)
+    pub lost_files: Option<i64>,
 }
 
 @derive(std.Json)
@@ -241,15 +245,15 @@ pub fn asset_shape(it: bs.repositories.Repository, r: bs.releases.Release, a: bs
     out
 }
 
-pub fn release_shape(it: bs.repositories.Repository, r: bs.releases.Release, files: [bs.attachments.Asset], author: bs.web.UserShape, site: str) -> ReleaseShape {
+pub fn release_shape(it: bs.repositories.Repository, r: bs.releases.Release, author: bs.web.UserShape, site: str) -> ReleaseShape {
     let (api, page, tag) = (bs.web.api_url(site, it), bs.web.page_url(site, it), bs.web.ref_text(r.tag))
     ReleaseShape {
         id: r.id, tag_name: r.tag.clone(), target_commitish: r.target.clone(), name: r.name(), body: r.body.clone(), url: "$api/releases/${r.id}",
         html_url: "$page/releases/tag/$tag", tarball_url: "$page/archive/refs/tags/$tag.tar.gz", zipball_url: "$page/archive/refs/tags/$tag.zip", hide_archive_links: r.hides_archives,
         upload_url: "$api/releases/${r.id}/assets", draft: r.is_draft, prerelease: r.is_prerelease, created_at: bs.web.time_text(r.created_at),
         published_at: bs.web.time_text(r.published_at ?? r.created_at), author: author.clone(),
-        assets: [asset_shape(it, r, a.file, site) for a in files if a.release == r.id],
-        archive_download_count: if r.is_draft { .None } else { .Some(bs.web.Downloads { zip: 0, tar_gz: 0 }) },
+        assets: [asset_shape(it, r, a, site) for a in r.files.all],
+        archive_download_count: if r.is_draft { .None } else { .Some(bs.web.Downloads { zip: 0, tar_gz: 0 }) }, version: .None, lost_files: .None,
     }
 }
 
@@ -257,13 +261,21 @@ priv fn shapes(at: bs.web.At, all: [bs.releases.Release], site: str) -> Vec<Rele
     let ids: Vec<i64> = []
     for r in all { if r.author_id is .Some(id) { ids.push(id) } }
     let people = bs.web.persons(ids, site)?
-    let files = bs.web.attachments.from(try bs.releases.Releases.assets([r.id for r in all]))?
-    [release_shape(at.it, r, files, people.shape(r.author_id), site) for r in all]
+    [release_shape(at.it, r, people.shape(r.author_id), site) for r in all]
 }
 
 priv fn shape(at: bs.web.At, r: bs.releases.Release, site: str) -> ReleaseShape needs { bs.web.Services } fails { bs.web.Refusal } {
     let all = shapes(at, [r.clone()], site)?
     all[0].clone()
+}
+
+/// With what the other two servers do not say.
+priv fn own_shape(at: bs.web.At, r: bs.releases.Release, site: str) -> ReleaseShape needs { bs.web.Services } fails { bs.web.Refusal } {
+    let out = shape(at, r, site)?
+    out.version = .Some(r.version)
+    if r.lost_files > 0 { out.lost_files = .Some(r.lost_files) }
+    for i in 0..r.files.all.len() { out.assets[i].sha256 = .Some(r.files.all[i].sha256.clone()) }
+    out
 }
 
 priv fn list(mut call: httpd.Call, at: bs.web.At) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal } {

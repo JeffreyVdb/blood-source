@@ -9,7 +9,11 @@ namespace bs.releases
 /// Looks whether a release was published that a failure left halfway, such as a full disk. The subject is the repository.
 pub const FINISH: str = "release.finish"
 
-/// How long that waits. Publishing takes a few dozen milliseconds.
+/// Says that files were gone when a tag was made at last, see [[settle]]. It only fails: so it is in the log, and among the failed tasks until
+/// somebody looks. The subject is the release.
+pub const LOST: str = "release.lost"
+
+/// How long [[FINISH]] waits. Publishing takes a few dozen milliseconds.
 priv const LOOK_AGAIN_MS: i64 = 15_000
 
 /// The release that a new tag is for, as [[Releases.save]] worked it out. The tag is made from this, and the release becomes this.
@@ -22,7 +26,8 @@ pub struct Publish {
     pub content: Content,
 }
 
-/// The one place where a release makes its tag. Protecting tags needs nothing here: `bs.pushes` checks the change as it checks a push.
+/// The one place where a release makes its tag. The rules that protect tags hold here too: `bs.pushes` asks them, as for any push, and refuses with
+/// `TagProtected`.
 ///
 /// `commit` is what the tag is made from. If the release has a message for it, the tag has words of its own, by `tagger`. The answer is false
 /// if the tag came from somebody else meanwhile, or somebody changed the release: then [[Releases.save]] knows more.
@@ -68,8 +73,10 @@ pub fn announce(who: bs.access.Subject, repository: i64, push: i64, target: str,
     let id: i64 = p.release ?? {
         let hidden = p.content.clone()
         hidden.is_draft = true
-        write_down(.Some(by), repository, .None, hidden, .None, files)?
+        write_down(.Some(by), repository, .None, hidden, .None, [])?
     }
+    // From now on nothing cleans them away, however long this takes.
+    bs.attachments.plan_in_notes(id, files)?
     let planned = std.json.encode(Planned { content: p.content.clone(), files })
     let _ = bs.work.run(sql"INSERT INTO release_intents (push_id, release_id, repository_id, tag, new_target, planned, is_new)
         VALUES ($push, $id, $repository, $tag, $target, $planned, ${p.release is .None})")?
@@ -96,8 +103,20 @@ pub fn settle(repository: i64, push: i64, changes: [bs.pushes.Change]) needs { s
         let .Some(r) = look_up(t.release_id)? else { return }
         let by = bs.work.first<Pusher>(sql"SELECT account_id FROM pushes WHERE id = $push")?
         let _ = write_down(if by is .Some(b) { b.account_id } else { .None }, repository, .Some(r), p.content.clone(), .Some(t.new_target.clone()), p.files)?
-    } else if t.is_new {
-        let _ = bs.work.run(sql"DELETE FROM releases WHERE id = ${t.release_id} AND is_draft = 1")?
+        // The clean-up leaves them alone, but somebody can have deleted one, and its 30 days can have ended.
+        if look_up(t.release_id)? is .Some(now) && now.lost_files > 0 { bs.tasks.add(LOST, "${t.release_id}", bs.db.now()) catch { e => fail bs.work.Failure.Database(e) } }
+        return
+    }
+    bs.attachments.forget_planned(t.release_id)?
+    if t.is_new { let _ = bs.work.run(sql"DELETE FROM releases WHERE id = ${t.release_id} AND is_draft = 1")? }
+}
+
+/// The work of [[LOST]].
+pub fn report_lost(w: bs.tasks.Work) -> bs.tasks.Outcome needs { sql.Db, std.sys.Clock } {
+    match try look_up(std.num.parse_i64(w.subject) ?? 0) {
+        .Ok(.Some(r)) if r.lost_files > 0 => .Failed { reason: "The notes of the release ${r.tag} in the repository ${r.repository_id} name ${r.lost_files} files that were deleted for good before its tag was made." },
+        .Ok(_) => .Done,
+        .Err(e) => .Again { at: bs.tasks.next_try(w, 10_000), reason: "$e" },
     }
 }
 

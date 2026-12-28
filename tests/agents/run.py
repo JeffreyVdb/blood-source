@@ -11,6 +11,9 @@ import os
 import subprocess
 import sys
 import time
+import threading
+from http.client import HTTPConnection
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -157,6 +160,49 @@ class Briefs(Case):
         self.assertNotIn("hidden", json.dumps(self.own("carol", "waiting")))
 
 
+class Between:
+    """Passes requests on to the server. `then` gets each one with its answer before the client does, and says whether the client gets it at all."""
+
+    def __init__(self, address, then):
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *_):
+                pass
+
+            def pass_on(self):
+                body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                link = HTTPConnection(address, timeout=60)
+                try:
+                    link.request(self.command, self.path, body, {k: v for k, v in self.headers.items() if k.lower() != "connection"})
+                    got = link.getresponse()
+                    text = got.read()
+                finally:
+                    link.close()
+                self.close_connection = True
+                if then(self.command, self.path, text) is False:
+                    return
+                self.send_response(got.status)
+                for name, value in got.headers.items():
+                    if name.lower() not in ("connection", "transfer-encoding", "content-length", "date", "server"):
+                        self.send_header(name, value)
+                self.send_header("Content-Length", str(len(text)))
+                self.end_headers()
+                self.wfile.write(text)
+
+            do_GET = do_POST = do_PATCH = do_DELETE = pass_on
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.thread = threading.Thread(target=self.server.serve_forever)
+
+    def __enter__(self):
+        self.thread.start()
+        return f"http://127.0.0.1:{self.server.server_port}"
+
+    def __exit__(self, *_):
+        self.server.shutdown()
+        self.thread.join()
+        self.server.server_close()
+
+
 class Commands(Case):
     def setUp(self):
         super().setUp()
@@ -256,6 +302,75 @@ class Commands(Case):
         run("dave", "release", "list", "--deleted", code=5)
         run("erin", "release", "undelete", "twice", "--id", last["items"][-1]["id"])
         self.assertIn("first (twice), draft", run("erin", "release", "show", "twice"))
+
+        # A protected tag. What was uploaded stays in the draft.
+        self.ask("bob", "POST", f"{self.path}/tag_protections", {"name_pattern": "safe*", "whitelist_usernames": ["bob"]}, 201)
+        said = run("erin", "release", "create", "safe1", "--file", "notes.md", code=5)
+        self.assertIn("A rule protects tags of this name, and you may not create one.", said)
+        self.assertIn("draft", run("erin", "release", "show", "safe1"))
+        self.assertIn("A rule protects tags of this name", run("erin", "release", "publish", "safe1", code=5))
+        self.assertIn("published", run("bob", "release", "publish", "safe1"))
+        self.assertIn("A rule protects tags of this name", run("erin", "release", "create", "safe2", code=5))
+        run("erin", "release", "show", "safe2", code=4)
+
+    def test_a_release_that_somebody_else_changes_meanwhile(self):
+        """A command never publishes or replaces what it did not read."""
+        (self.dir / "a.txt").write_text("mine\n")
+        for words, more in ((("publish", "v1"), ()), (("edit", "v1", "--title", "Mine"), ()), (("create", "v2", "--file", "a.txt"), ("v2",))):
+            with self.subTest(words):
+                if not more:
+                    self.ask("bob", "POST", f"{self.path}/releases", {"tag_name": "v1", "name": "Read", "draft": True}, 201)
+                tag, done = words[1], []
+
+                def then(method, path, text):
+                    # Right after the command read the release, or after its file arrived.
+                    if not done and (method == "POST" and "/assets" in path if more else method == "GET" and "/releases" in path):
+                        done.append(1)
+                        found = self.ask("erin", "GET", f"{self.path}/releases/tags/{tag}")
+                        self.ask("erin", "PATCH", f"{self.path}/releases/{found['id']}", {"name": "Not for the public"}, 200)
+                with Between(self.server.address, then) as url:
+                    said = self.run_it("bob", "release", *words, code=6, BLOOD_SOURCE_URL=url)
+                self.assertIn(f'Somebody else changed the release "{tag}"', said)
+                now = self.ask("bob", "GET", f"{self.path}/releases/tags/{tag}")
+                self.assertEqual((now["draft"], now["name"]), (True, "Not for the public"))
+                if more:
+                    self.assertIn("saved as a draft, with 1 file of 1.", said)
+                else:
+                    self.ask("bob", "DELETE", f"{self.path}/releases/{now['id']}", None, 204)
+        # Whoever looks again publishes what is there now.
+        self.assertIn("published", self.run_it("bob", "release", "publish", "v2"))
+
+    def test_what_is_said_of_files_after_a_failure(self):
+        """The names, sizes and contents count, and not how many there are."""
+        for name, text in (("a.txt", "mine\n"), ("b.txt", "too\n")):
+            (self.dir / name).write_text(text)
+        create = ("release", "create", "--draft", "--file", "a.txt", "--file", "b.txt")
+
+        def upload(tag, name, data):
+            found = self.ask("erin", "GET", f"{self.path}/releases/tags/{tag}")
+            self.assertEqual(self.raw("erin", "POST", f"/api/v1/{self.path}/releases/{found['id']}/assets?name={name}", data, **{"Content-Type": "application/octet-stream"})[0], 201)
+
+        def others(method, path, text):
+            # Two files of other people with the same names and sizes, before the first one of the command.
+            if method == "POST" and path.endswith("/releases"):
+                upload("v1", "a.txt", b"hers\n")
+                upload("v1", "b.txt", b"two\n")
+        with Between(self.server.address, others) as url:
+            said = self.run_it("bob", *create, "v1", code=6, BLOOD_SOURCE_URL=url)
+        self.assertIn("with 0 files of 2.", said)
+        self.assertIn('not the file of this command: "a.txt", "b.txt".', said)
+        self.assertNotIn("Nothing is missing", said)
+
+        # The last file arrives, and its answer does not.
+        with Between(self.server.address, lambda method, path, _: not (method == "POST" and "b.txt" in path)) as url:
+            said = self.run_it("bob", *create, "v2", code=7, BLOOD_SOURCE_URL=url)
+        self.assertIn("with 2 files of 2.", said)
+        self.assertIn("Nothing is missing.", said)
+        # The first one arrives, and the second one was never sent.
+        with Between(self.server.address, lambda method, path, _: not (method == "POST" and "a.txt" in path)) as url:
+            said = self.run_it("bob", *create, "v3", code=7, BLOOD_SOURCE_URL=url)
+        self.assertIn("with 1 file of 2.", said)
+        self.assertIn('Not there: "b.txt".', said)
 
     def test_files(self):
         """A screenshot goes into a comment without a commit, and comes back without a clone."""

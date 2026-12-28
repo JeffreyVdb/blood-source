@@ -17,13 +17,6 @@ pub struct AssetLimits {
 /// How many one release can have.
 pub const MOST_ASSETS: u64 = 200
 
-/// An asset of the release `release`.
-@derive(Eq, Show)
-pub struct Asset {
-    pub release: i64,
-    pub file: Attachment,
-}
-
 /// A file that somebody uploads to a release.
 pub struct NewAsset {
     pub repository: i64,
@@ -34,22 +27,22 @@ pub struct NewAsset {
 /// The name that an asset gets, or `BadName`.
 pub fn asset_name(text: str) -> str fails { Failure } { file_name(text)? }
 
-@derive(sql.Row, Copy)
-priv struct AssetRow { release: i64, attachment: i64 }
+/// The assets of a release, in the order in which they came.
+@derive(Eq, Show)
+pub struct Files { pub all: Vec<Attachment> }
 
-/// The assets of these releases, in the order in which they came.
-pub fn assets_of(releases: [i64]) -> Vec<Asset> needs { sql.Db } fails { Failure } {
-    let out: Vec<Asset> = []
-    if releases.is_empty() { return out }
-    let given = std.json.encode(releases.to_vec())
-    let rows = all<AssetRow>(sql"SELECT u.release_id AS release, u.attachment_id AS attachment FROM attachment_uses u JOIN attachments a ON a.id = u.attachment_id
-        WHERE u.release_id IN (SELECT value FROM json_each($given)) AND u.place = 'listed' AND a.deleted_at IS NULL ORDER BY a.id")?
-    if rows.is_empty() { return out }
-    let wanted = std.json.encode([r.attachment for r in rows])
-    let files: Map<i64, Attachment> = Map.new()
-    for a in all<Attachment>(sql"${select()} WHERE a.id IN (SELECT value FROM json_each($wanted)) AND a.deleted_at IS NULL")? { files.insert(a.id, a.clone()) }
-    for r in rows { if files.lookup(r.attachment) is .Some(file) { out.push(Asset { release: r.release, file }) } }
-    out
+impl sql.FromVal for Files {
+    fn from_val(v: sql.Val) -> Files fails { sql.Error } { Files { all: std.json.decode<Vec<Attachment>>(v.as_str() ?? "") catch { _ => fail sql.Error.Decode } } }
+}
+
+/// A column with the [[Files]] of the release `r`. A release and its files are always read in one statement. Read after each other, the release could
+/// be withdrawn in between and get files that nobody else may see.
+pub fn files_column() -> sql.Query {
+    sql"(SELECT json_group_array(json_object('id', a.id, 'uuid', a.uuid, 'repository_id', a.repository_id, 'sha256', a.sha256, 'size', f.size, 'name', a.name,
+            'uploader_id', a.uploader_id, 'uploader', (SELECT name FROM accounts WHERE id = a.uploader_id), 'created_at', a.created_at, 'downloads', a.downloads,
+            'format', a.format, 'width', a.width, 'height', a.height) ORDER BY a.id)
+        FROM attachment_uses u JOIN attachments a ON a.id = u.attachment_id JOIN large_files f ON f.sha256 = a.sha256
+        WHERE u.release_id = r.id AND u.place = 'listed' AND a.deleted_at IS NULL)"
 }
 
 /// The numbers of the owners of repositories in the traffic. LFS has the plain ones, and attachments those below 0.

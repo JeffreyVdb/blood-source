@@ -1,7 +1,7 @@
 /// Releases with their files, and topics. docs/RELEASES-AND-TOPICS.md explains both.
 namespace bs.store
 
-priv const M0020: str = r#"
+priv const M0040: str = r#"
 -- A release of a repository, on a tag. The tag itself is in Git.
 CREATE TABLE releases (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -25,6 +25,8 @@ CREATE TABLE releases (
     published_at  INTEGER,
     -- What the tag pointed to when the release was published. If it is something else now, the release says so.
     tag_target    TEXT,
+    -- How many files that the notes name were gone when the tag was made at last.
+    lost_files    INTEGER NOT NULL DEFAULT 0,
     deleted_at    INTEGER,
     deleted_by    INTEGER REFERENCES accounts (id),
     purge_after   INTEGER,

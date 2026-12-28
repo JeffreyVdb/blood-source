@@ -174,7 +174,8 @@ priv fn write_down(by: Option<i64>, repository: i64, was: Option<Release>, c: Co
             r.id
         },
     }
-    bs.attachments.use_in_notes(id, files)?
+    let lost = bs.attachments.use_in_notes(id, files)?
+    let _ = bs.work.run(sql"UPDATE releases SET lost_files = $lost WHERE id = $id AND lost_files <> $lost")?
     if begins { tell("published", repository, by, id, c.tag)? }
         else if ends { tell("withdrawn", repository, by, id, c.tag)? }
         else if !c.is_draft { tell("edited", repository, by, id, c.tag)? }

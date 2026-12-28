@@ -13784,6 +13784,13 @@ msgctxt "releases.tagGone"
 msgid "Somebody deleted the tag after the release was published. The files below are still those of the release."
 msgstr ""
 
+#. Below the name of a release, for those who can edit it. The notes show files that were deleted for good while the tag was being created.
+msgctxt "releases.lostFiles"
+msgid "The notes use {count} file that no longer exists. Edit the notes, and upload it again if it is still needed."
+msgid_plural "The notes use {count} files that no longer exist. Edit the notes, and upload them again if they are still needed."
+msgstr[0] ""
+msgstr[1] ""
+
 #. Below the name of a draft.
 msgctxt "releases.tagToMake"
 msgid "The tag is created when the release is published."

@@ -118,6 +118,14 @@ function About(props: { repo: Repo; release: Release }) {
           </p>
         )}
       </Show>
+      <Show when={props.release.lost_files}>
+        {(count) => (
+          <p class="release-tag-state">
+            <Icon name="issue" />
+            {t.lostFiles({ count: count() })}
+          </p>
+        )}
+      </Show>
     </div>
   );
 }

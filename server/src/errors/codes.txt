@@ -162,6 +162,7 @@ file-exists {} There is a file of this name already. To change it, use PUT and s
 file-too-large {} The file is too large for JSON, where it can have at most 6,000,000 bytes. Get it from /raw/ instead of /contents/ or /git/blobs/.
 fork-diverged {} This branch has commits that the original does not have, so it cannot be fast-forwarded. Merge the two with Git and push.
 fork-stays-private {} This repository has commits of a private one, so it can never be public.
+form-is-no-file {} A body of the type application/x-www-form-urlencoded is a form, and no file. Send the file with the header "Content-Type: application/octet-stream", or in the field "attachment" of a form of the type multipart/form-data. curl uses the first type for --data-binary unless -H names another.
 head-not-followed {} The merge request does not follow its branch at the moment, because of who may read the two repositories.
 head-private {} The branch is in a private repository, and more people can read this one. Somebody who may write to the branch has to agree that they see its commits.
 head-stays-private {} The branch is in a fork of a private repository, so its commits cannot go to one that is public.

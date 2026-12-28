@@ -179,12 +179,15 @@ pub struct AttachmentShape {
     pub width: Option<i64>,
     @std.Json(omit_empty)
     pub height: Option<i64>,
+    /// Of its content, in our own answers about releases.
+    @std.Json(omit_empty)
+    pub sha256: Option<str>,
 }
 
 pub fn attachment_shape(a: bs.attachments.Attachment, site: str) -> AttachmentShape {
     AttachmentShape {
         id: a.id, name: a.name.clone(), size: a.size, download_count: a.downloads, created_at: time_text(a.created_at), uuid: a.uuid.clone(),
-        browser_download_url: "$site/attachments/${a.uuid}", type: "attachment", uploader: (a.uploader ?? "").clone(), format: a.format.clone(), width: a.width, height: a.height,
+        browser_download_url: "$site/attachments/${a.uuid}", type: "attachment", uploader: (a.uploader ?? "").clone(), format: a.format.clone(), width: a.width, height: a.height, sha256: .None,
     }
 }
 

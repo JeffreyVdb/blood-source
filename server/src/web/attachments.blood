@@ -123,6 +123,7 @@ pub enum Aim {
 pub fn upload(mut call: httpd.Call, at: bs.web.At, aim: Aim) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal } {
     if (call.query("updated_at") ?? "") != "" { fail bs.web.refuse(422, .NotPossible { what: .OwnTimes }) }
     if call.header("Content-Encoding") is .Some(coding) && coding != "identity" { fail bs.web.refuse(415, .BadUpload) }
+    if aim is .Release(_) && is_plain_form(call) { refuse_plain_form(mut call)? }
     let form = bs.web.FormFile.new(call.header("Content-Type") ?? "", "attachment") catch { _ => fail bs.web.refuse(400, .BadUpload) }
     let most = if aim is .Release(_) { bs.releases.Releases.asset_limits().file } else { bs.attachments.Attachments.limits().file }
     let around: u64 = if form.is_form() { AROUND } else { 0 }
@@ -159,7 +160,7 @@ pub fn upload(mut call: httpd.Call, at: bs.web.At, aim: Aim) needs { bs.web.Serv
         else { bs.attachments.Attachments.begin(at.who, new, size) catch { f => fail refusal(f) } }
     let start = std.bytes.Bytes.new()
     let read = try take(mut call, mut form, mut out, mut start, mut incoming, most)
-    if is_asset && (form.has_link || is_link(call.header("Content-Type") ?? "", start)) {
+    if is_asset && form.has_link {
         bs.large.Store.give_up(move incoming)
         fail bs.web.refuse(422, .NoLinkedAssets)
     }
@@ -186,12 +187,36 @@ pub fn upload(mut call: httpd.Call, at: bs.web.At, aim: Aim) needs { bs.web.Serv
     bs.web.reply_json(mut call, 201, bs.web.attachment_shape(made, site))?
 }
 
-/// Whether the body is a short form with [[bs.web.LINK]], as `curl -d` sends it, and no file. A file can have the same type, because
-/// `curl --data-binary` gives it to every file, so only a body of one line counts.
-priv fn is_link(content_type: str, start: std.bytes.Bytes) -> bool {
-    if std.text.ascii_lower_str(content_type.split(";")[0].trim()) != "application/x-www-form-urlencoded" || start.len() >= LOOK_BYTES { return false }
-    let text = std.text.from_utf8_lossy(start)
-    !text.contains("\n") && text.split("&").any({ part => part.starts_with("${bs.web.LINK}=") && part.len() > bs.web.LINK.len() + 1 })
+/// How much of a plain form is read, to see what it asks for.
+priv const MOST_PLAIN_FORM: u64 = 65_536
+
+priv fn is_plain_form(call: httpd.Call) -> bool { std.text.ascii_lower_str((call.header("Content-Type") ?? "").split(";")[0].trim()) == "application/x-www-form-urlencoded" }
+
+/// A body of this type is never a file of a release: an address elsewhere can be in it, and it is nobody's to guess which of both was meant. `curl`
+/// gives this type to every body if nobody names another one, so the answer says what to do.
+priv fn refuse_plain_form(mut call: httpd.Call) needs { httpd.Io } fails { httpd.Error, bs.web.Refusal } {
+    call.move_to(.Upload)?
+    let (piece, body) = (std.bytes.Bytes.with_capacity(PIECE), std.bytes.Bytes.new())
+    while body.len() < MOST_PLAIN_FORM {
+        piece.clear()
+        if call.read(mut piece, MOST_PLAIN_FORM - body.len())? == 0 { break }
+        body.push_bytes(piece)
+    }
+    fail bs.web.refuse(422, if has_link(std.text.from_utf8_lossy(body)) { .NoLinkedAssets } else { .FormIsNoFile })
+}
+
+/// Whether a plain form has [[bs.web.LINK]], however its name is written, with something in it.
+priv fn has_link(form: str) -> bool {
+    form.split("&").any({ part =>
+        let at = std.bytes.find_byte(part, 0, part.len(), '=')
+        // slice: `=` is one byte, and it is there.
+        at + 1 < part.len() && std.text.from_utf8_lossy(bs.web.unescape(part[0..at])) == bs.web.LINK
+    })
+}
+
+test "an address in a plain form" {
+    for form in ["external_url=x", "a=b&external_url=https%3A%2F%2Fexample.org", "external%5Furl=x", "%65xternal_url=x&", "a&external_url=x=y"] { assert has_link(form) }
+    for form in ["", "external_url", "external_url=", "=x", "external_urls=x", "a=external_url=x", "name=external_url", "%zz=x"] { assert !has_link(form) }
 }
 
 priv enum Broken { Client(httpd.Error), Store(bs.large.Failure), Form, Over }

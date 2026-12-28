@@ -251,6 +251,54 @@ class Using(Case):
         self.assertEqual(self.w.query("SELECT kind FROM events WHERE kind LIKE 'release.%' ORDER BY id"), [("release.published",), ("release.edited",)])
         self.left()
 
+    def test_a_protected_tag(self):
+        """A release makes a protected tag only for those whom the rule lists, and what is refused changes nothing."""
+        protect = lambda *people: self.say("bob", "POST", f"{API}/tag_protections", {"name_pattern": "v*", "whitelist_usernames": list(people)}, 201)  # noqa: E731
+        protect("erin")
+        state = lambda: (self.tags(), self.api("bob", "GET"), self.w.query("SELECT count(*) FROM events"))  # noqa: E731
+        before = state()
+        # Not even who owns the repository. The API of both servers, and our own, which the page uses.
+        said = json.loads(self.w.call("POST", f"{API}/releases", json.dumps({"tag_name": "v1"}), "bob", headers={"Content-Type": "application/json"})[1])
+        self.assertEqual((said["code"], said["values"]), ("tag-protected", {"from": "create"}))
+        self.assertIn("A rule protects tags of this name", said["message"])
+        self.assertEqual(self.own("bob", "POST", "", {"tag": "v1"}, 403), "tag-protected")
+        self.assertEqual(state(), before)
+        # A draft makes no tag, so everybody who writes can prepare one. It stays as it was when publishing it is refused.
+        r = self.release("v1", draft=True)
+        before = state()
+        self.assertEqual(self.api("bob", "PATCH", f"/{r['id']}", {"draft": False, "body": "New"}, 403), "tag-protected")
+        self.assertEqual(state(), before)
+        self.api("erin", "PATCH", f"/{r['id']}", {"draft": False})
+        self.assertEqual(self.tags(), {"v1": self.last})
+        # Moving a published release to another tag makes that one.
+        self.assertEqual(self.api("bob", "PATCH", f"/{r['id']}", {"tag_name": "v2"}, 403), "tag-protected")
+        # What makes no tag asks no rule: other fields, a name that no rule has, and a tag that is there.
+        self.api("bob", "PATCH", f"/{r['id']}", {"body": "Changed"})
+        self.release("w1")
+        self.say("erin", "POST", f"{API}/tags", {"tag_name": "v3"}, 201)
+        self.release("v3")
+        # Deleting a release leaves its tag, and the tag has its rule still.
+        self.api("bob", "DELETE", f"/{r['id']}", None, 204)
+        self.say("bob", "DELETE", f"{API}/tags/v1", None, 403)
+        self.assertEqual(set(self.tags()), {"v1", "v3", "w1"})
+        self.left()
+
+    def test_our_own_answers(self):
+        """They say what the other two servers do not: the version, and the hash of each file."""
+        r = self.release()
+        self.send(r, b"text")
+        for path in ("/latest", "/tags/v1", f"/{r['id']}"):
+            mine, theirs = self.own("dave", "GET", path), self.api("dave", "GET", path)
+            self.assertEqual((mine.pop("version"), mine["assets"][0].pop("sha256")), (2, sha(b"text")))
+            self.assertEqual(mine, theirs)
+        now = self.own("bob", "PATCH", f"/{r['id']}", {"title": "A", "version": 2})
+        self.assertEqual(now["version"], 3)
+        self.assertEqual(self.own("erin", "PATCH", f"/{r['id']}", {"title": "B", "version": 2}, 409), "outdated")
+        draft = self.own("bob", "POST", "", {"tag": "side/v2", "draft": True}, 201)
+        self.assertEqual(self.own("bob", "GET", "/tags/side%2Fv2"), draft)
+        for path in ("/tags/side/v2", f"/{draft['id']}"):
+            self.own("dave", "GET", path, want=404)
+
     def test_two_who_write(self):
         r = self.own("bob", "POST", "", {"tag": "v1", "draft": True}, 201)
         page = self.say("erin", "GET", f"api/blood-source/v1/page/bob/tool/releases/edit/v1")
@@ -315,9 +363,19 @@ class Using(Case):
         parts = lambda *names: ("".join(f'--q\r\nContent-Disposition: form-data; name="{name}"{more}\r\n\r\n{text}\r\n' for name, more, text in names) + "--q--\r\n").encode()  # noqa: E731
         link, some = ("external_url", "", "https://example.org/x"), ("attachment", '; filename="with"', "text")
         kind = {"Content-Type": "multipart/form-data; boundary=q"}
-        for body, headers, query in ((parts(link), kind, ""), (parts(link, some), kind, ""), (parts(some, link), kind, "?name=x"), (parts(some), kind, "?external_url=https%3A%2F%2Fexample.org"),
-                                     (b"external_url=https%3A%2F%2Fexample.org", {"Content-Type": "application/x-www-form-urlencoded"}, "?name=x")):
+        for body, headers, query in ((parts(link), kind, ""), (parts(link, some), kind, ""), (parts(some, link), kind, "?name=x"), (parts(some), kind, "?external_url=https%3A%2F%2Fexample.org")):
             self.assertEqual(self.say("bob", "POST", place + query, body, 422, headers), "no-linked-assets", (body, query))
+        # A body of the type of a plain form is never a file, whatever is in it and however long it is.
+        link = b"external_url=https%3A%2F%2Fexample.org"
+        for body, code in ((link, "no-linked-assets"), (b"external%5Furl=x", "no-linked-assets"), (b"name=" + b"a" * 9000 + b"&" + link, "no-linked-assets"), (link + b"\n", "no-linked-assets"),
+                           (b"", "form-is-no-file"), (b"external_url=", "form-is-no-file"), (b"a\nb", "form-is-no-file"), (b"a" * 70_000, "form-is-no-file")):
+            for kind_of in ("application/x-www-form-urlencoded", "Application/X-WWW-Form-Urlencoded; charset=utf-8"):
+                self.assertEqual(self.say("bob", "POST", f"{place}?name=x", body, 422, {"Content-Type": kind_of}), code, body[:50])
+        # What it is told to do works.
+        status, text, _ = self.w.call("POST", f"{place}?name=x", b"a", "bob", headers={"Content-Type": "application/x-www-form-urlencoded"})
+        self.assertIn("Content-Type: application/octet-stream", json.loads(text)["message"])
+        x = self.say("bob", "POST", f"{place}?name=x", link, 201, RAW)
+        self.api("bob", "DELETE", f"/{r['id']}/assets/{x['id']}", want=204)
         self.assertEqual(list((self.w.data / "large-files" / "tmp").iterdir()), [])
         self.say("bob", "POST", place, parts(some, ("external_url", "", "")), 201, kind)
         # Nothing of one release answers for another.
@@ -349,6 +407,32 @@ class Using(Case):
         # What the notes do not name any more is its author's alone again.
         self.api("bob", "PATCH", f"/{r['id']}", {"body": "No picture"})
         self.assertEqual([seen(who) for who in (*PEOPLE, None)], [404, 200, 404, 404, 404, 404])
+
+    def test_a_picture_from_somebody_elses_draft(self):
+        """Whoever may read a picture can use it, and then it stays for as long as their text does."""
+        put = lambda name: self.say("bob", "POST", f"{OWN}/attachments?name={name}", name.encode(), 201, RAW)["uuid"]  # noqa: E731
+        names = ("release", "issue", "comment", "merge", "nobody")
+        pictures = {name: put(name) for name in names}
+        at = lambda name: f"![x](/attachments/{pictures[name]})"  # noqa: E731
+        first = self.release(draft=True, body=" ".join(map(at, names)))
+        self.release("v2", who="erin", draft=True, body=at("release"))
+        issue = self.w.ask("erin", "POST", f"{ONE}/issues", {"title": "i", "body": at("issue")}, 201)["number"]
+        self.w.ask("erin", "POST", f"{ONE}/issues/{issue}/comments", {"body": at("comment")}, 201)
+        self.w.commit(self.here, "topic")
+        self.push("main:topic")
+        self.w.ask("erin", "POST", f"{ONE}/pulls", {"title": "m", "head": "topic", "base": "main", "body": at("merge")}, 201)
+        # Who cannot read it cannot use it either, and it shows them nothing.
+        self.w.ask("dave", "POST", f"{ONE}/issues/{issue}/comments", {"body": at("nobody")}, 201)
+        seen = lambda who: {name for name, uuid in pictures.items() if self.w.call("GET", f"attachments/{uuid}", None, who)[0] == 200}  # noqa: E731
+        self.assertEqual((seen("erin"), seen("dave")), (set(names), {"issue", "comment", "merge"}))
+        self.api("bob", "DELETE", f"/{first['id']}", want=204)
+        self.stopped(("UPDATE releases SET purge_after = 1 WHERE deleted_at IS NOT NULL",), (f"UPDATE attachments SET created_at = created_at - {DAY + 1000}",))
+        self.w.run_task("cleanup")
+        self.w.run_task("attachments")
+        self.stopped(("UPDATE attachments SET unused_since = 1 WHERE unused_since IS NOT NULL",))
+        self.w.run_task("attachments")
+        self.assertEqual((seen("erin"), seen("dave")), (set(names) - {"nobody"}, {"issue", "comment", "merge"}))
+        self.assertEqual({name for (name,) in self.w.query("SELECT name FROM attachments")}, set(names) - {"nobody"})
 
     def test_an_asset_belongs_to_its_release_alone(self):
         """An issue, a comment and the notes of another release can name its address, and nothing comes of it."""
