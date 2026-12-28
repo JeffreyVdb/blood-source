@@ -63,7 +63,11 @@ pub fn right(who: Subject, r: Repository, part: Part) -> Level {
 /// The right for a part, whatever the other parts are.
 priv fn given_for(who: Subject, r: Repository, part: Part) -> Level {
     let open: Level = if r.is_private { .None } else { .Read }
-    let .Known { account, credential } = who else { return open }
+    // Each kind by name: another one must not get by itself what is open to all.
+    let (account, credential) = match who {
+        .Stranger => return open,
+        .Known { account, credential } => (account.clone(), credential.clone()),
+    }
     match credential {
         .Job { rights, .. } => if r.in_job { higher_level(open, of_a_job(rights, part)) } else { open },
         .Token { limited: true, .. } if !r.in_token => open,

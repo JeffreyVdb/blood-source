@@ -1,7 +1,7 @@
 /// Teams of organisations, with a right for each part of a repository. docs/GIT-AND-ACCOUNTS.md explains them.
 namespace bs.store
 
-priv const M0021: str = r#"
+priv const M0024: str = r#"
 -- The same table as before. New is the role `member`, which gives nothing by itself.
 CREATE TABLE new_organisation_members (
     organisation_id INTEGER NOT NULL REFERENCES accounts (id),

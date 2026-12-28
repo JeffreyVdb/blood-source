@@ -27,13 +27,13 @@ pub fn migrations() -> Vec<sql.Migration> {
         sql.Migration { version: 14, name: "actions_rights", up: M0014 },
         sql.Migration { version: 15, name: "attachments", up: M0015 },
         sql.Migration { version: 16, name: "artifacts", up: M0016 },
-        sql.Migration { version: 17, name: "dependencies", up: M0017 },
-        sql.Migration { version: 18, name: "times", up: M0018 },
-        sql.Migration { version: 19, name: "trackers", up: M0019 },
-        sql.Migration { version: 20, name: "signing", up: M0020 },
-        sql.Migration { version: 21, name: "teams", up: M0021 },
-        sql.Migration { version: 22, name: "transfers", up: M0022 },
-        sql.Migration { version: 23, name: "template_repositories", up: M0023 },
+        sql.Migration { version: 20, name: "dependencies", up: M0020 },
+        sql.Migration { version: 21, name: "times", up: M0021 },
+        sql.Migration { version: 22, name: "trackers", up: M0022 },
+        sql.Migration { version: 23, name: "signing", up: M0023 },
+        sql.Migration { version: 24, name: "teams", up: M0024 },
+        sql.Migration { version: 25, name: "transfers", up: M0025 },
+        sql.Migration { version: 26, name: "template_repositories", up: M0026 },
     ]
 }
 
