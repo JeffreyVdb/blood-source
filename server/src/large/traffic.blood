@@ -1,87 +1,120 @@
-/// What arrives right now: how many uploads there are and of whom, how much room they still need, and who is
-/// changing which file. Only in memory: after a crash there is nothing of it.
+/// What arrives right now: how many uploads there are and of whom, what they bring, and who is changing which file. Only
+/// in memory: after a crash there is nothing of it.
+///
+/// What somebody announces takes room from nobody else, because it may never come. Only bytes that are here do. So an upload
+/// looks for room for each piece just before it writes it, and can fail in the middle if others were quicker. For themselves,
+/// people hear at the beginning that their uploads do not all fit.
 namespace bs.large
 
 pub shareable service Traffic {
     fn limits() -> Limits;
-    /// Takes a place for the upload of `want`, if there is one and if `free` is enough for it and for
-    /// the rest of those that are going on. It counts for the limit of `payer`, if there is one. Answers a number that no
-    /// other upload of this process has.
-    fn begin(person: i64, payer: Option<i64>, want: File, free: u64) -> u64 fails { Failure };
-    /// The files of all uploads that are going on and count for `payer`, each once. Whoever has a limit for somebody asks
-    /// this after [[begin]] and then the database, so that no upload is missing from both.
-    fn promised(payer: i64) -> Vec<File>;
-    /// So many bytes of it are on the disk, and `free` of the next one knows of them.
-    fn wrote(ticket: u64, bytes: u64);
+    /// Takes a place for the upload of `want`, if there is one. It counts for the limit of `payer`, if there is one. Answers a
+    /// number that no other upload of this process has.
+    fn begin(person: i64, payer: Option<i64>, want: File) -> u64 fails { Failure };
+    /// The files of this person's uploads that are going on and count for `payer`, each once. Whoever has a limit for
+    /// somebody asks this after [[begin]] and then the database, so that no upload is missing from both.
+    fn promised(person: i64, payer: i64) -> Vec<File>;
+    /// What has still to come of the uploads of the person who has this one, in whole blocks of the disk, and what others are
+    /// just writing.
+    fn announced(ticket: u64, block: u64) -> u64;
+    /// This upload is going to write a piece that takes so much of the disk. Answers what all of them are just writing. Whoever
+    /// looks at the disk after this and finds as much room can write: two who ask at once both count both. It ends with
+    /// [[wrote]]. Waits as long as somebody has [[hold_writes]].
+    fn set_aside(ticket: u64, bytes: u64) -> u64;
+    /// The piece is written, or will not be. The file has `size` now.
+    fn wrote(ticket: u64, size: u64);
+    /// Waits until nobody writes a piece, and lets nobody begin one until [[free_writes]]. Then the disk says exactly how much
+    /// room there is: between a write and its [[wrote]], both the disk and [[set_aside]] count the piece. Only for writes to
+    /// the disk that are short, never while waiting for a client.
+    fn hold_writes();
+    /// The file of this upload has `size` now.
+    fn free_writes(ticket: u64, size: u64);
     fn end(ticket: u64);
     /// Waits until nobody else moves or deletes this file, or one that shares its lock. For short steps on
     /// the disk and in the database. Never two at once, and never in a transaction.
     fn enter(sha256: str);
     fn leave(sha256: str);
-    /// Whether the directory of this file is on the disk for good, as far as this process has seen to it.
-    fn knows(sha256: str) -> bool;
-    fn know(sha256: str);
 }
 
-priv struct Upload { ticket: u64, person: i64, payer: Option<i64>, want: File, left: u64 }
+/// More than there can be uploads.
+priv const ALL_WRITES: u64 = 1_048_576
 
-priv struct State {
-    uploads: Vec<Upload> = [],
-    next: u64 = 1,
-    /// The first bytes of the hashes that somebody holds.
-    held: Vec<u8> = [],
-    /// One for each directory.
-    shelves: Vec<bool>,
+priv struct Upload {
+    ticket: u64,
+    person: i64,
+    payer: Option<i64>,
+    want: File,
+    here: u64 = 0,
+    writing: u64 = 0,
 }
 
-pub layer Traffic.Live(limits: Limits): Traffic needs { std.sys.Clock } {
+/// The turn to begin a write, and one permit for each that is going on.
+priv struct Writes { turn: std.sync.Semaphore, going: std.sync.Semaphore }
+
+priv struct State { uploads: Vec<Upload> = [], next: u64 = 1 }
+
+pub layer Traffic.Live(limits: Limits): Traffic {
     let state: std.sync.Shared<std.sync.Mutex<State>> = new_state()
     defer drop_state(move state)
+    // One for each first byte of a hash. They wait without keeping a thread of the pool.
+    let locks: std.sync.Shared<Vec<std.sync.Semaphore>> = new_locks()
+    defer drop_locks(move locks)
+    let writes: std.sync.Shared<Writes> = std.sync.Shared.new<Writes>(Writes { turn: std.sync.Semaphore.new(1), going: std.sync.Semaphore.new(ALL_WRITES) })
+    defer drop_writes(move writes)
 
     fn limits() -> Limits { limits }
-    fn begin(person: i64, payer: Option<i64>, want: File, free: u64) -> u64 fails { Failure } {
-        let got: Result<u64, Failure> = state.with_mutex({ mut s => begin_try(mut s, limits, person, payer, want, free) })
+    fn begin(person: i64, payer: Option<i64>, want: File) -> u64 fails { Failure } {
+        let got: Result<u64, Failure> = state.with_mutex({ mut s => try begin_in(mut s, limits, person, payer, want) })
         got?
     }
-    fn promised(payer: i64) -> Vec<File> { state.with_mutex({ mut s => promised_in(s, payer) }) }
-    fn wrote(ticket: u64, bytes: u64) { state.with_mutex({ mut s => wrote_in(mut s, ticket, bytes) }) }
+    fn promised(person: i64, payer: i64) -> Vec<File> { state.with_mutex({ mut s => promised_in(s, person, payer) }) }
+    fn announced(ticket: u64, block: u64) -> u64 { state.with_mutex({ mut s => announced_in(s, ticket, block) }) }
+    fn set_aside(ticket: u64, bytes: u64) -> u64 {
+        // Whoever holds the writes has the turn, so those who come later cannot keep them waiting.
+        writes.with({ w => w.turn.acquire(1); w.going.acquire(1); w.turn.release(1) })
+        state.with_mutex({ mut s => set_aside_in(mut s, ticket, bytes) })
+    }
+    fn wrote(ticket: u64, size: u64) {
+        state.with_mutex({ mut s => wrote_in(mut s, ticket, size) })
+        writes.with({ w => w.going.release(1) })
+    }
+    fn hold_writes() { writes.with({ w => w.turn.acquire(1); w.going.acquire(ALL_WRITES) }) }
+    fn free_writes(ticket: u64, size: u64) {
+        state.with_mutex({ mut s => wrote_in(mut s, ticket, size) })
+        writes.with({ w => w.going.release(ALL_WRITES); w.turn.release(1) })
+    }
     fn end(ticket: u64) { state.with_mutex({ mut s => s.uploads.retain({ u => u.ticket != ticket }) }) }
-    fn enter(sha256: str) {
-        let first = byte_at(sha256, 0)
-        while !state.with_mutex({ mut s => hold_in(mut s, first) }) { std.time.sleep(std.time.millis(1)) }
-    }
-    fn leave(sha256: str) {
-        let first = byte_at(sha256, 0)
-        state.with_mutex({ mut s => s.held.retain({ b => b != first }) })
-    }
-    fn knows(sha256: str) -> bool { state.with_mutex({ mut s => s.shelves[shelf_of(sha256)] }) }
-    fn know(sha256: str) { state.with_mutex({ mut s => { s.shelves[shelf_of(sha256)] = true } }) }
+    fn enter(sha256: str) { locks.with({ all => all[byte_at(sha256, 0).to_u64()].acquire(1) }) }
+    fn leave(sha256: str) { locks.with({ all => all[byte_at(sha256, 0).to_u64()].release(1) }) }
 }
 
-priv fn new_state() -> std.sync.Shared<std.sync.Mutex<State>> { std.sync.Shared.new_mutex<State>(State { shelves: Vec.filled<bool>(65_536, false) }) }
+priv fn new_state() -> std.sync.Shared<std.sync.Mutex<State>> { std.sync.Shared.new_mutex<State>(State {}) }
 priv fn drop_state(move s: std.sync.Shared<std.sync.Mutex<State>>) { std.sync.Shared.release_mutex(move s) }
 
-priv fn begin_try(mut s: State, limits: Limits, person: i64, payer: Option<i64>, want: File, free: u64) -> Result<u64, Failure> { try begin_in(mut s, limits, person, payer, want, free) }
+priv fn new_locks() -> std.sync.Shared<Vec<std.sync.Semaphore>> {
+    let all: Vec<std.sync.Semaphore> = []
+    for _ in 0..256 { all.push(std.sync.Semaphore.new(1)) }
+    std.sync.Shared.new<Vec<std.sync.Semaphore>>(move all)
+}
+priv fn drop_locks(move l: std.sync.Shared<Vec<std.sync.Semaphore>>) { std.sync.Shared.release(move l) }
 
-priv fn begin_in(mut s: State, limits: Limits, person: i64, payer: Option<i64>, want: File, free: u64) -> u64 fails { Failure } {
-    let (his, left): (u64, u64) = (0, want.size)
-    for u in s.uploads {
-        if u.person == person { his += 1 }
-        left = std.u64.saturating_add(left, u.left)
-    }
+priv fn drop_writes(move w: std.sync.Shared<Writes>) { std.sync.Shared.release(move w) }
+
+priv fn begin_in(mut s: State, limits: Limits, person: i64, payer: Option<i64>, want: File) -> u64 fails { Failure } {
+    let his: u64 = 0
+    for u in s.uploads { if u.person == person { his += 1 } }
     if his >= limits.per_person { fail Failure.TooMany { most: limits.per_person } }
     if s.uploads.len() >= limits.at_once { fail Failure.Busy }
-    if left > free { fail Failure.NoRoom }
     let ticket = s.next
     s.next += 1
-    s.uploads.push(Upload { ticket, person, payer, want: want.clone(), left: want.size })
+    s.uploads.push(Upload { ticket, person, payer, want: want.clone() })
     ticket
 }
 
-priv fn promised_in(s: State, payer: i64) -> Vec<File> {
+priv fn promised_in(s: State, person: i64, payer: i64) -> Vec<File> {
     let out: Vec<File> = []
     for u in s.uploads {
-        if u.payer != .Some(payer) { continue }
+        if u.person != person || u.payer != .Some(payer) { continue }
         // Only one of the sizes can be right, and nobody knows which.
         let is_new = true
         for i in 0..out.len() {
@@ -94,14 +127,40 @@ priv fn promised_in(s: State, payer: i64) -> Vec<File> {
     out
 }
 
-priv fn wrote_in(mut s: State, ticket: u64, bytes: u64) {
-    for u in mut s.uploads { if u.ticket == ticket { u.left = std.u64.saturating_sub(u.left, bytes) } }
+/// Whose upload this is. 0 is nobody's number.
+priv fn person_with(s: State, ticket: u64) -> i64 {
+    for u in s.uploads { if u.ticket == ticket { return u.person } }
+    0
 }
 
-priv fn hold_in(mut s: State, first: u8) -> bool {
-    if s.held.contains(first) { return false }
-    s.held.push(first)
-    true
+priv fn announced_in(s: State, ticket: u64, block: u64) -> u64 {
+    let person = person_with(s, ticket)
+    let sum: u64 = 0
+    for u in s.uploads { sum = std.u64.saturating_add(sum, if u.person == person { std.u64.saturating_sub(in_blocks(u.want.size, block), in_blocks(u.here, block)) } else { u.writing }) }
+    sum
+}
+
+priv fn set_aside_in(mut s: State, ticket: u64, bytes: u64) -> u64 {
+    let sum: u64 = 0
+    for u in mut s.uploads {
+        if u.ticket == ticket { u.writing = bytes }
+        sum = std.u64.saturating_add(sum, u.writing)
+    }
+    sum
+}
+
+priv fn wrote_in(mut s: State, ticket: u64, size: u64) {
+    for u in mut s.uploads {
+        if u.ticket != ticket { continue }
+        u.writing = 0
+        u.here = size
+    }
+}
+
+/// What a file of `size` takes of a disk that gives room in blocks.
+priv fn in_blocks(size: u64, block: u64) -> u64 {
+    let rest = size % std.num.max<u64>(block, 1)
+    if rest == 0 { size } else { std.u64.saturating_add(size - rest, block) }
 }
 
 /// The byte that two hexadecimal digits of a hash stand for.
@@ -111,5 +170,3 @@ priv fn byte_at(sha256: str, at: u64) -> u8 {
 }
 
 priv fn digit(c: u8) -> u8 { if c >= '0' && c <= '9' { c - '0' } else if c >= 'a' && c <= 'f' { c - 'a' + 10 } else { 0 } }
-
-priv fn shelf_of(sha256: str) -> u64 { byte_at(sha256, 0).to_u64() * 256 + byte_at(sha256, 2).to_u64() }

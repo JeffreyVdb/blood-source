@@ -1,0 +1,20 @@
+/// A disk for tests that says how full it is.
+namespace bs.ops
+
+/// It has `blocks` of 4096 bytes left, whatever is written. When it is asked for the first time, the upload `writer` ends its
+/// write at that moment, if it is not 0.
+pub layer Spaces.Nearly(blocks: u64, writer: u64): Spaces needs { bs.large.Traffic } {
+    let was_asked: std.sync.Shared<std.sync.Atomic<u64>> = std.sync.Shared.new<std.sync.Atomic<u64>>(std.sync.Atomic.new<u64>(0))
+    defer drop_asked(move was_asked)
+
+    fn of(_path: str) -> Space fails { std.sys.IoError } {
+        if writer > 0 && was_asked.with({ n => n.fetch_add(1, .SeqCst) }) == 0 { bs.large.Traffic.wrote(writer, 4096) }
+        Space { free: blocks * 4096, block: 4096 }
+    }
+}
+
+priv fn drop_asked(move a: std.sync.Shared<std.sync.Atomic<u64>>) { std.sync.Shared.release(move a) }
+
+test "free space comes in blocks" {
+    provide { std.os.Libc, Disk } { assert space("/")?.block >= 512 && free_space("/")? > 0 }
+}

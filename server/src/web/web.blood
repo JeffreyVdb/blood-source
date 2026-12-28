@@ -383,7 +383,7 @@ pub layer Site(db: bs.store.Handle, setup: Setup): httpd.Site needs {
             // Merge requests
             bs.merges.Merges.Live,
             // Large files
-            bs.large.Store.On(bs.store.Layout.new(setup.data)), bs.lfs.Lfs.Live(bs.store.Layout.new(setup.data), setup.lfs),
+            bs.ops.Spaces.Live, bs.large.Store.On(bs.store.Layout.new(setup.data)), bs.lfs.Lfs.Live(bs.store.Layout.new(setup.data), setup.lfs),
         } {
             let failed = try answer(mut call)
             if failed is .Err(e) { reply_failure(mut call, e)? }
