@@ -146,6 +146,8 @@ Any other proxy has to pass on the `Host` header, set `X-Forwarded-For`, allow b
 
 It needs Linux with systemd on x86-64 or arm64, glibc 2.34, Git 2.43 and OpenSSL 3 or newer: Debian 13, Ubuntu 24.04, Enterprise Linux 9 (AlmaLinux, Oracle Linux, Rocky, RHEL), or later ones. Tested are Debian 13, Ubuntu 24.04 and AlmaLinux 9.
 
+The package `tzdata` is optional. Schedules of workflows that name a time zone need it; without it they can only use UTC. The container has it.
+
 ```sh
 curl -fsSLO https://raw.githubusercontent.com/JeffreyVdb/blood-source/main/install.sh
 less install.sh
