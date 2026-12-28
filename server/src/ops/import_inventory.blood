@@ -1,22 +1,79 @@
 /// Read only the fields needed for a plan. See docs/OLD-LAYOUT.md.
 namespace bs.ops
 
-priv fn old_version() -> str needs { sql.Db } fails { sql.Error } {
-    if sql"SELECT count(*) FROM sqlite_schema WHERE type='view' OR upper(sql) LIKE 'CREATE VIRTUAL%'".scalar<i64>()? != 0 { return "" }
-    if sql"SELECT count(*) FROM version".scalar<i64>()? != 1 { return "" }
-    let version = sql"SELECT version FROM version WHERE id=1".scalar<i64>()?
-    let markers = sql"SELECT count(*) FROM sqlite_schema WHERE name IN ('forgejo_version','forgejo_sem_ver','forgejo_migration')".scalar<i64>()?
-    if markers == 0 {
-        return match version { 358 => "Gitea 28.5.0", 343 => "Gitea 1.27.3", _ => "" }
+/// Check the exact fields we read, including the tables used only for counts.
+/// Diagnostics quote our own names and numeric markers, never old SQL or data.
+priv fn missing_in(table: str, fields: str) -> str needs { sql.Db } fails { sql.Error } {
+    if sql"SELECT count(*) FROM sqlite_schema WHERE type='table' AND name=$table".scalar<i64>()? != 1 {
+        return "Missing table $table."
     }
-    if version != 305 || markers != 3 || sql"SELECT count(*) FROM forgejo_version".scalar<i64>()? != 1
-        || sql"SELECT version FROM forgejo_version WHERE id=1".scalar<i64>()? != 44
-        || sql"SELECT count(*) FROM forgejo_sem_ver".scalar<i64>()? != 1 { return "" }
-    let migrations = sql"SELECT count(*) FROM forgejo_migration".scalar<i64>()?
-    let sem = sql"SELECT version FROM forgejo_sem_ver WHERE length(CAST(version AS blob)) < 64".scalar<str>()?
-    if migrations == 45 && sem == "17.0.5+gitea-1.22.0" { return "Forgejo 17.0.5" }
-    if migrations == 39 && sem == "16.0.7+gitea-1.22.0" { return "Forgejo 16.0.7" }
+    for field in fields.split(" ") {
+        if field != "" && sql"SELECT count(*) FROM pragma_table_xinfo($table) WHERE name=$field AND hidden=0".scalar<i64>()? != 1 {
+            return "Missing column $table.$field."
+        }
+    }
     ""
+}
+
+priv fn missing_fields() -> str needs { sql.Db } fails { sql.Error } {
+    for (_, table) in count_tables() {
+        let missing = missing_in(table, "")?
+        if missing != "" { return missing }
+    }
+    for (table, fields) in [
+        ("user", "id name type visibility is_restricted is_admin"),
+        ("repository", "id owner_id name object_format_name is_private is_empty is_archived is_fork is_template"),
+        ("issue", "is_pull poster_id"), ("pull_request", "has_merged"), ("comment", "type poster_id"),
+        ("release", "is_tag is_draft"), ("protected_branch", "require_signed_commits"),
+        ("attachment", "repo_id release_id uuid size"), ("lfs_meta_object", "repository_id oid size"),
+    ] {
+        let missing = missing_in(table, fields)?
+        if missing != "" { return missing }
+    }
+    ""
+}
+
+priv fn old_version() -> Result<str, str> needs { sql.Db } fails { sql.Error } {
+    if sql"SELECT count(*) FROM sqlite_schema WHERE type='view' OR upper(sql) LIKE 'CREATE VIRTUAL%' OR lower(name)='pragma_table_xinfo'".scalar<i64>()? != 0 {
+        return .Err("Found a view, virtual table or a table hiding SQLite metadata.")
+    }
+    let missing = missing_in("version", "id version")?
+    if missing != "" { return .Err(missing) }
+    let rows = sql"SELECT count(*) FROM version".scalar<i64>()?
+    if rows != 1 { return .Err("Found $rows database version rows.") }
+    let version = sql"SELECT coalesce(max(version),-1) FROM version WHERE id=1 AND typeof(version)='integer'".scalar<i64>()?
+    if version == -1 { return .Err("Expected an integer database version in row 1.") }
+    let markers = sql"SELECT count(*) FROM sqlite_schema WHERE lower(name) IN ('forgejo_version','forgejo_sem_ver','forgejo_migration')".scalar<i64>()?
+    if markers == 0 {
+        return match version {
+            356 | 358 => .Ok("Gitea 28 (database $version)"),
+            343 => .Ok("Gitea 1.27 (database $version)"),
+            _ => .Err("Found database version $version without Forgejo markers."),
+        }
+    }
+    if version != 305 || markers != 3 { return .Err("Found database version $version with $markers Forgejo markers.") }
+    for (table, fields) in [("forgejo_version", "id version"), ("forgejo_migration", "id"), ("forgejo_sem_ver", "version")] {
+        let absent = missing_in(table, fields)?
+        if absent != "" { return .Err(absent) }
+    }
+    let n = sql"SELECT count(*) FROM forgejo_version".scalar<i64>()?
+    if n != 1 { return .Err("Found $n Forgejo version rows.") }
+    let number = sql"SELECT coalesce(max(version),-1) FROM forgejo_version WHERE id=1 AND typeof(version)='integer'".scalar<i64>()?
+    if number == -1 { return .Err("Expected an integer Forgejo version in row 1.") }
+    let total = sql"SELECT count(*) FROM forgejo_migration".scalar<i64>()?
+    let found = "Database $version, Forgejo $number, $total migrations."
+    if number != 44 || (total != 38 && total != 39 && total != 45) { return .Err(found) }
+    // A sorted set of migration identifiers, excluding timestamps. See docs/OLD-LAYOUT.md.
+    if sql"SELECT count(*) FROM forgejo_migration WHERE typeof(id)!='text' OR length(CAST(id AS blob)) NOT BETWEEN 1 AND 128
+        OR instr(id,char(10))!=0 OR instr(id,char(0))!=0".scalar<i64>()? != 0 { return .Err("$found Invalid migration identifier.") }
+    let ids = sql"SELECT group_concat(id,char(10) ORDER BY id COLLATE BINARY) FROM forgejo_migration".scalar<str>()?
+    let digest = std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(ids)))
+    return match digest {
+        "c17c769fb7a5fed03ab67804c2e1cd90ee44e371ec2678337182197be83ecc25" => .Ok("Forgejo 17.0 ($total migrations)"),
+        "d5e4842c21ab9a239627d7967598cd63eb6a745ad7b4056b5d54fa97f939d116" |
+        "04ebc43eef66c524a3ace49840a71eefa5c4b7a24e80d79d2b202cc4357482d2" => .Ok("Forgejo 16.0 ($total migrations)"),
+        _ => .Err("$found Unrecognised migration set with SHA-256 $digest."),
+    }
 }
 
 @derive(sql.Row)
@@ -55,7 +112,7 @@ priv fn inventory(root: i32, paths: OldPaths, mut plan: ImportPlan) needs { sql.
             let bytes = Disk.import_tree(root, "$path.git")
             let wiki = Disk.import_tree(root, "$path.wiki.git")
             if bytes < 0 || wiki == -1 {
-                repo.decision = "Cannot read the repository or wiki safely. Check the directory, HEAD, refs and objects"
+                repo.decision = "Cannot read the repository or wiki safely. Check HEAD, refs and objects. For other owners mount a copy read-only"
             } else {
                 repo.bytes = bytes.to_u64()
                 if wiki >= 0 {
@@ -74,8 +131,8 @@ priv fn inventory(root: i32, paths: OldPaths, mut plan: ImportPlan) needs { sql.
     check_files(root, paths, mut plan)?
 }
 
-priv fn count_records(mut plan: ImportPlan) needs { sql.Db } fails { sql.Error } {
-    let tables: Vec<(str, str)> = [
+priv fn count_tables() -> Vec<(str, str)> {
+    [
         ("People and organisations", "user"), ("Teams", "team"), ("Team memberships", "team_user"), ("Team repositories", "team_repo"),
         ("Organisation memberships", "org_user"), ("Collaborators", "collaboration"), ("Repositories", "repository"), ("Repository units", "repo_unit"),
         ("Stars", "star"), ("Watches", "watch"), ("Topic links", "repo_topic"), ("Deploy keys", "deploy_key"), ("Public keys", "public_key"),
@@ -87,7 +144,10 @@ priv fn count_records(mut plan: ImportPlan) needs { sql.Db } fails { sql.Error }
         ("Runs", "action_run"), ("Schedules", "action_schedule"), ("Variables", "action_variable"), ("Secret names", "secret"),
         ("Packages", "package"), ("Package versions", "package_version"),
     ]
-    for (kind, table) in tables {
+}
+
+priv fn count_records(mut plan: ImportPlan) needs { sql.Db } fails { sql.Error } {
+    for (kind, table) in count_tables() {
         plan.counts.push(ImportCount { kind: kind.clone(), count: sql"SELECT count(*) FROM ${sql.ident(table)}".scalar<i64>()? })
     }
     let parts: Vec<(str, sql.Query)> = [
@@ -141,7 +201,7 @@ priv fn check_files(root: i32, paths: OldPaths, mut plan: ImportPlan) needs { sq
                 .None => -1,
             }
             if n < 0 || n != f.size {
-                plan.problems.push("Repository ${f.repository}: missing, unsafe or wrong-sized $kind.")
+                plan.problems.push("Repository ${f.repository}: missing, unsafe or wrong-sized $kind. For other owners mount a copy read-only.")
             } else if previous != f.key {
                 plan.file_bytes = plan.file_bytes.checked_add(n.to_u64()) ?? fail sql.Error.Internal
             }

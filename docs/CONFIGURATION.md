@@ -12,7 +12,7 @@ Everything lands in that one directory. Stop the server and delete the directory
 
 Without `--data`, everything goes to `/var/lib/blood-source`, for everybody and always. The default does not depend on who runs the command or on which directories exist. Otherwise `backup` and `doctor`, run by you, could look at another directory than the server does. An ordinary user cannot write there, so name a directory of your own when you try it out.
 
-For [`import plan`](IMPORT.md), `--config` names the old app.ini. This command reads no Blood Source configuration file. Give it the destination with `--data` or `BLOOD_SOURCE_DATA` if it differs from the default.
+For [`import plan`](IMPORT.md), `--config` names the old app.ini. This command reads no Blood Source configuration file. Give it the destination with `--data` or `BLOOD_SOURCE_DATA` if it differs from the default. Use `--work DIR` to put private temporary files on a filesystem with enough space.
 
 ## Where settings come from
 

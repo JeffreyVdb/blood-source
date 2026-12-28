@@ -1,6 +1,6 @@
 /* File operations for import plan. The old tree is never opened by SQLite or Git.
  * Linux openat2 keeps every component below the supplied root, even during renames.
- * O_NOATIME is mandatory. Run as the owner or with CAP_FOWNER. */
+ * Only a read-only or noatime mount permits reads without O_NOATIME. */
 #define _GNU_SOURCE
 #include <dirent.h>
 #include <errno.h>
@@ -14,15 +14,36 @@
 #include <sys/file.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <unistd.h>
 
 #define READ_ONLY (O_RDONLY | O_CLOEXEC | O_NOATIME | O_NOCTTY | O_NONBLOCK | O_NOFOLLOW)
 #define GIB (INT64_C(1) << 30)
 
-static int beneath(int root, const char *path, int flags) {
+static int resolve(int root, const char *path, int flags) {
     struct open_how how = { .flags = flags, .resolve = RESOLVE_NO_SYMLINKS };
     if (root != AT_FDCWD) how.resolve |= RESOLVE_BENEATH | RESOLVE_NO_XDEV;
     return syscall(437 /* openat2 on both supported architectures */, root, path, &how, sizeof how);
+}
+
+/* The probe pins both the inode and mount. Never retry by the original name. */
+static int read_held(int probe, int flags) {
+    char held[64];
+    snprintf(held, sizeof held, "/proc/self/fd/%d", probe);
+    int fd = open(held, flags & ~O_NOFOLLOW);
+    if (fd >= 0 || errno != EPERM) return fd;
+    struct statvfs mount;
+    if (fstatvfs(probe, &mount) || !(mount.f_flag & (ST_RDONLY | ST_NOATIME))) return -1;
+    return open(held, flags & ~(O_NOFOLLOW | O_NOATIME));
+}
+
+static int beneath(int root, const char *path, int flags) {
+    if (flags & O_PATH) return resolve(root, path, flags);
+    int probe = resolve(root, path, O_PATH | O_DIRECTORY | O_CLOEXEC);
+    if (probe < 0) return -1;
+    int fd = read_held(probe, flags);
+    close(probe);
+    return fd;
 }
 
 static int name_of(char out[PATH_MAX], const uint8_t *in, size_t n) {
@@ -46,10 +67,7 @@ static int regular(int root, const char *name, struct stat *st) {
     int probe = beneath(root, name, O_PATH | O_CLOEXEC);
     if (probe < 0) return errno == ENOENT ? -2 : -1;
     int safe = !fstat(probe, st) && S_ISREG(st->st_mode) && st->st_nlink == 1;
-    /* Reopen this exact inode, even if the original name has been replaced. */
-    char held[64];
-    snprintf(held, sizeof held, "/proc/self/fd/%d", probe);
-    int fd = safe ? open(held, READ_ONLY & ~O_NOFOLLOW) : -1;
+    int fd = safe ? read_held(probe, READ_ONLY) : -1;
     close(probe);
     if (fd < 0) return -1;
     if (!fstat(fd, st) && S_ISREG(st->st_mode) && st->st_nlink == 1) return fd;
@@ -110,19 +128,77 @@ static void deadline(int sig) {
     _exit(1);
 }
 
-static int same_dir(int root, const char *name) {
-    struct stat a, b;
-    return root >= 0 && !fstat(root, &a) && !stat(name, &b) && a.st_dev == b.st_dev && a.st_ino == b.st_ino;
+static int same_dir(int a, int b) {
+    struct stat x, y;
+    return b >= 0 && !fstat(a, &x) && !fstat(b, &y) && x.st_dev == y.st_dev && x.st_ino == y.st_ino;
 }
 
-int bs_system_import_work(int source, int target) {
-    char path[128];
+/* SQLite resolves its filenames. Check that nobody else can replace a directory
+ * on the way there. A sticky directory such as /tmp protects our own entry.
+ * Reject staging inside either installation before even making the directory. */
+static int safe_parents(int dir, int source, int target) {
+    int fd = dup(dir);
+    if (fd < 0) return 0;
+    int safe = 0;
+    for (int i = 0; i < PATH_MAX; ++i) {
+        struct stat st;
+        if (same_dir(fd, source) || same_dir(fd, target) || fstat(fd, &st) ||
+            (st.st_uid != 0 && st.st_uid != geteuid()) ||
+            ((st.st_mode & 0022) && !(st.st_mode & S_ISVTX))) break;
+        int up = openat(fd, "..", O_PATH | O_DIRECTORY | O_CLOEXEC);
+        if (up < 0) break;
+        safe = same_dir(fd, up);
+        close(fd);
+        fd = up;
+        if (safe) break;
+    }
+    close(fd);
+    return safe;
+}
+
+static int parent_of(char *path, char **leaf) {
+    char *slash = strrchr(path, '/');
+    *leaf = slash ? slash + 1 : path;
+    if (slash) *slash = 0;
+    const char *parent = !slash ? "." : slash == path ? "/" : path;
+    return beneath(AT_FDCWD, parent, O_PATH | O_DIRECTORY | O_CLOEXEC);
+}
+
+static int private_dir(char *path, int source, int target, char *data) {
+    char *leaf;
+    int parent = parent_of(path, &leaf);
+    if (parent < 0) return -1;
+    int safe = *leaf && strcmp(leaf, ".") && strcmp(leaf, "..") && safe_parents(parent, source, target);
+    if (safe && target == -2) {
+        char *other;
+        int dir = parent_of(data, &other);
+        if (dir >= 0) {
+            if (same_dir(parent, dir) && !strcmp(leaf, other)) safe = 0;
+            close(dir);
+        }
+    }
+    int fd = -1;
+    /* leaf is a single component and READ_ONLY includes O_NOFOLLOW. The
+     * scratch directory may itself be a mount on a roomier filesystem. */
+    if (safe && (!mkdirat(parent, leaf, 0700) || errno == EEXIST))
+        fd = openat(parent, leaf, READ_ONLY | O_DIRECTORY);
+    close(parent);
+    return fd;
+}
+
+int bs_system_import_work(int source, int target, const uint8_t *name, size_t len,
+                          const uint8_t *dest, size_t dest_len) {
+    char path[PATH_MAX], data[PATH_MAX];
     struct stat st;
-    snprintf(path, sizeof path, "/tmp/blood-source-import-%u", (unsigned)geteuid());
-    int roots[] = {source, target};
-    for (int i = 0; i < 2; ++i) {
-        int fd = roots[i];
-        if (same_dir(fd, "/") || same_dir(fd, "/tmp") || same_dir(fd, path)) return -1;
+    if (name_of(path, name, len) || name_of(data, dest, dest_len)) return -1;
+    for (size_t i = len; i > 1 && path[i - 1] == '/'; --i) path[i - 1] = 0;
+    for (size_t i = dest_len; i > 1 && data[i - 1] == '/'; --i) data[i - 1] = 0;
+    struct rlimit memory;
+    if (getrlimit(RLIMIT_DATA, &memory) || memory.rlim_cur < 128 * 1024 * 1024 ||
+        getrlimit(RLIMIT_AS, &memory) || memory.rlim_cur < 128 * 1024 * 1024) return -5;
+    if (memory.rlim_cur > 512 * 1024 * 1024) {
+        memory.rlim_cur = 512 * 1024 * 1024;
+        if (setrlimit(RLIMIT_AS, &memory)) return -5;
     }
     struct rlimit zero = {0, 0};
     if (setrlimit(RLIMIT_CORE, &zero)) return -1;
@@ -137,10 +213,10 @@ int bs_system_import_work(int source, int target) {
     }
     alarm(300);
     umask(0077);
-    if (mkdir(path, 0700) && errno != EEXIST) return -1;
-    int fd = beneath(AT_FDCWD, path, READ_ONLY | O_DIRECTORY);
+    int fd = private_dir(path, source, target, data);
     if (fd < 0) return -1;
-    if (fstat(fd, &st) || st.st_uid != geteuid() || (st.st_mode & 0777) != 0700 ||
+    if (same_dir(fd, source) || same_dir(fd, target) || fstat(fd, &st) ||
+        st.st_uid != geteuid() || (st.st_mode & 07777) != 0700 ||
         flock(fd, LOCK_EX | LOCK_NB) || recognize(fd) || clean(fd)) {
         close(fd);
         return -1;
@@ -195,6 +271,18 @@ int bs_system_import_stage(int root, int dir, const uint8_t *name, size_t len, u
     if (count != 14 || name_of(path, name, len)) return -1;
     int rc = stamps(root, path, fds, now);
     if (!rc && check) rc = memcmp(now, saved, sizeof now) ? -3 : 0;
+    if (!rc && !check) {
+        /* At most 16 GiB each. Budget both inputs again for the backup, plus
+         * a WAL index (about 32 KiB per 4096 frames, pages >=512 bytes). */
+        struct statvfs fs;
+        uint64_t need = 2 * (now[0] + now[7]) + now[7] / 64 + 1024 * 1024;
+        if (fstatvfs(dir, &fs) || !fs.f_frsize) rc = -6;
+        else if (fs.f_bavail < (need + fs.f_frsize - 1) / fs.f_frsize) {
+            saved[0] = need;
+            saved[1] = fs.f_bavail * fs.f_frsize;
+            rc = -4;
+        }
+    }
     if (!rc && !check) {
         memcpy(saved, now, sizeof now);
         rc = transfer(fds[0], dir, "raw", now[0]);

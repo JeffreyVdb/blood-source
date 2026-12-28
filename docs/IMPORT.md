@@ -4,12 +4,12 @@ Only `plan` is available. It reads a local installation or a mounted backup.
 It does not contact a server, change either installation or reserve a name.
 
 ```sh
-blood-source import plan --from /mnt/old --config /mnt/settings/app.ini --data /srv/new
+blood-source import plan --from /mnt/old --config /mnt/settings/app.ini --data /srv/new --work /srv/plan
 blood-source import plan --from /mnt/old --data /srv/new --json
 ```
 
 Use the directory corresponding to `/var/lib/gitea` in the rootless images.
-[The old layout](OLD-LAYOUT.md) explains how to recognise it and which four
+[The old layout](OLD-LAYOUT.md) explains how to recognise it and which
 layouts have been tried. Give the old app.ini with `--config`. Without it the
 command looks for `custom/conf/app.ini` below the old directory. Without either
 it uses `data/gitea.db`, `git/repositories`, `git/lfs` and `data/attachments`
@@ -24,11 +24,12 @@ The report itself lists private names. Keep it private.
 
 ## What to look for
 
-* The old product and **layout**. The version reported for Gitea names the
-  release we tried with this database version. Forgejo also needs the exact
-  semantic version, both numeric markers and the number of migrations we saw.
-  An unfamiliar combination stops the plan before any inventory. A matching
-  number does not prove that a database is sound or authentic.
+* The old product and **layout**. The report names a release line. The
+  numeric database version and, for Forgejo, a second numeric version and
+  the exact set of migration ids identify the layouts we tried. The last
+  part of the release number can vary. Before counting anything the command
+  checks the tables and columns it needs. It refuses unknown combinations
+  and reports missing fields. A match does not establish authenticity.
 * Names, including occupied names regardless of case, repositories, Git
   formats, visibility and numbers of records. A person with the same name
   here is a possible match only. Decide yourself who is who. There is no
@@ -39,6 +40,8 @@ The report itself lists private names. Keep it private.
   can belong to several repositories. A review has a timeline entry and can
   have line comments too. A release asset is counted separately from other
   attachments. Counts describe the source, including repositories with problems.
+  Storage warnings use the migrations compiled into this binary, even with no
+  destination database. A feature having storage does not mean it can be imported.
 * A broken directory or missing upload is reported and the others are checked.
   The command checks for HEAD, refs and objects directories, refuses alternate
   stores, counts bytes without executing Git, and checks upload paths and
@@ -53,11 +56,12 @@ The report itself lists private names. Keep it private.
 ## Reading without changing anything
 
 The command needs read access to both sets of files and search access on
-their directories. Linux must let it open them with O_NOATIME. Usually that
-means owning the files. A read-only backup owned by the operator is convenient
-when two service users differ. Do not give the running server access to the
-old installation. The command needs Linux openat2, procfs and a private
-working area in /tmp. It refuses symbolic links, crossing mounts under a root,
+their directories. It uses O_NOATIME to preserve access times. Usually that
+means owning the files. If permission for that flag is denied, the command
+checks the mount of the opened inode. It can read without the flag on read-only
+and noatime mounts. For different owners mount a copy read-only. Do not give
+the running server access to the old installation. The command needs Linux
+openat2 and procfs. It refuses symbolic links, crossing mounts under a root,
 and hard links for the database, settings, HEAD and uploads. Git packs can
 have hard links. Nothing runs from an old repository.
 
@@ -71,13 +75,24 @@ If it changed, the command discards that inventory and starts over, up to three 
 estimate. No lock joins Git and SQLite, and an independent file change can
 escape the plan.
 
-The directory `/tmp/blood-source-import-UID` has mode 0700. One command per
-effective user holds a lock on it. Snapshot files are 0600. They temporarily
+Choose a local directory with `--work DIR` if /tmp is in memory or too small.
+The default is `/tmp/blood-source-import-UID`. Use a separate directory outside
+both installations. Its parent must exist. Use a path without links through
+directories controlled by you or root. A shared writable ancestor needs the
+sticky bit. The command creates DIR with mode 0700 or checks that it is yours,
+has that mode and is empty or marked by a previous plan. Only one plan can
+lock that directory at a time. Snapshot files are 0600. They temporarily
 contain everything in the database, including secrets. They are never sent
 anywhere. The files are removed before the answer. After a kill, the next
-plan that acquires the lock removes those exact files before trying again.
+plan using **the same --work directory** removes those files before trying again.
 Only the directory and its marker remain. Use protected local temporary
 storage. Unlinking files is no guarantee of physical erasure.
+
+Before copying either database the command checks free space in DIR for twice
+the sum of the database and WAL sizes, plus 1 MiB and 1/64 of the WAL for the
+index. This allows for the backup growing with changes in the WAL. It does
+not reserve space. Quotas, a sparse or damaged database, concurrent writes
+elsewhere or SQLite working space can still cause a failure.
 
 `snapshot_bytes` is the size of the source SQLite backup. Budget the main
 file plus its WAL **plus** the backup at the same time. The destination
@@ -90,6 +105,7 @@ out. This is an estimate of payload, not the space for a completed move.
 | Limit in plan | Value |
 |---|---:|
 | Time for the command after opening the roots | 5 minutes, then the same clean-up as after a kill |
+| Process address space (RLIMIT_AS) | 512 MiB or a smaller system limit |
 | SQLite heap in this process | 128 MiB |
 | Database and WAL | 16 GiB each |
 | Snapshot file | 32 GiB or a smaller limit from the system |
@@ -99,8 +115,9 @@ out. This is an estimate of payload, not the space for a completed move.
 | Entries, depth and bytes per Git tree | 2 million, 48 levels, 64 TiB |
 
 The database copy streams in 64 KiB pieces. The command holds bounded lists
-of names, upload metadata and findings in addition to SQLite. There is no
-hard limit on total resident memory. One local x86-64 trial on 2026-12-28,
+of names, upload metadata and findings in addition to SQLite. It refuses
+an inherited data or address space limit below 128 MiB. File storage on a
+memory filesystem uses additional memory. One local x86-64 trial on 2026-12-28,
 with 100,002 synthetic issues and 128 MiB of padding, took 0.182 s with
 22,624 KiB maximum resident memory for a 136,163,328 byte database. The
 trial used five small repository trees and no destination database.

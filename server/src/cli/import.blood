@@ -13,6 +13,8 @@ The exit code is 3 if a name is taken or something needs attention."#)
 pub struct PlanArguments {
     @cli.Command(value_name: "DIR", help: "Directory containing the old database and files")
     pub from: str,
+    @cli.Command(value_name: "DIR", help: "Private snapshot directory [default: /tmp/blood-source-import-UID]")
+    pub work: Option<str>,
     pub output: Output,
 }
 
@@ -39,7 +41,7 @@ impl Answer for bs.ops.ImportPlan {
 priv fn import_command(globals: Globals, args: ImportArguments) -> Exit needs { Machine } fails { Problem } {
     let ImportArguments.Plan(a) = args
     let data = globals.data ?? std.sys.Env.var("BLOOD_SOURCE_DATA") ?? "/var/lib/blood-source"
-    let plan = bs.ops.import_plan(a.from, globals.config, data) catch { e => fail ops_problem(e) }
+    let plan = bs.ops.import_plan(a.from, globals.config, data, a.work) catch { e => fail ops_problem(e) }
     answer(plan, a.output)?
     if plan.problems.is_empty() { .Fine } else { .Found }
 }

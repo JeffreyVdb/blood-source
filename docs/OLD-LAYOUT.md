@@ -1,7 +1,8 @@
-# What four local forges stored
+# What local Forgejo and Gitea installations stored
 
 Observations on 2026-12-28 from the rootless images of Forgejo 17.0.5 and 16.0.7,
-Gitea 28.5.0 and 1.27.3. All four used SQLite and local storage. This describes
+Gitea 28.5.0 and 1.27.3, with smaller trials on 17 other releases. All used
+SQLite and local storage. This describes
 the old side alone. There is no assumption here about the program that will read it.
 
 ## How to repeat the observations
@@ -49,17 +50,54 @@ A live database in WAL mode had `gitea.db-wal` and `gitea.db-shm` beside it.
 Copying just the first file can miss the newest records. A backup may have
 neither side file. Read versions from committed data.
 
-| Image | version.version | forgejo_version.version | forgejo_sem_ver.version | Rows in forgejo_migration |
-|---|---:|---:|---|---:|
-| Forgejo 17.0.5 | 305 | 44 | 17.0.5+gitea-1.22.0 | 45 |
-| Forgejo 16.0.7 | 305 | 44 | 16.0.7+gitea-1.22.0 | 39 |
-| Gitea 28.5.0 | 358 | absent | absent | absent |
-| Gitea 1.27.3 | 343 | absent | absent | absent |
+## Which releases shared a layout
 
-The first two version tables each had one row with id 1. The semantic version
-in Forgejo also occupied one row. The suffix alone does not identify a release.
-The Gitea numbers identify layouts. We did not find evidence that a patch
-which has the very same layout can be distinguished this way.
+On 2026-12-28 I took the first, a middle and the latest published release
+of each line from the official image registries. I also ran every intervening
+release of 16.0, 1.27 and 28. In separate empty directories I made three
+people, an initialised repository and one issue on each server. I checked the
+actual release through its version API. Through a read-only SQLite connection
+I compared all table names from sqlite_schema (including SQLite's own tables),
+the sequence of column names by cid from pragma_table_xinfo for each, the
+numeric version rows and the entire sorted list of migration ids where present.
+I counted columns across those tables. I did not compare types, indexes,
+constraints or migration timestamps. These are fresh installations. An older
+installation upgraded in place can differ.
+
+| Releases actually run | Tables | Columns | version.version | forgejo_version.version | Migration ids |
+|---|---:|---:|---:|---:|---:|
+| Forgejo 17.0.0, 17.0.3, 17.0.5 | 132 | 1122 | 305 | 44 | 45 |
+| Forgejo 16.0.0 through 16.0.2 | 131 | 1110 | 305 | 44 | 38 |
+| Forgejo 16.0.3 through 16.0.7 | 131 | 1111 | 305 | 44 | 39 |
+| Gitea 28.0.0 | 118 | 1103 | 356 | absent | absent |
+| Gitea 28.1.0 through 28.5.0 | 118 | 1103 | 358 | absent | absent |
+| Gitea 1.27.0 through 1.27.3 | 117 | 1074 | 343 | absent | absent |
+
+Each row groups identical results for everything compared. Version tables
+had one row with id 1. The release string in forgejo_sem_ver varied even
+within a group. At 16.0.3 I first saw action_run.workflow_source_commit and
+the extra migration id v17a_add-action-run-workflow-source-commit. At 28.1.0
+the column names stayed the same, but commit_status changed their order.
+None of the tested Gitea releases had version 357.
+
+For an independent check, sort forgejo_migration.id by its bytes, join with
+one LF between ids and no final LF, then take SHA-256 of those bytes.
+
+| Number of ids | SHA-256 |
+|---:|---|
+| 38 | `d5e4842c21ab9a239627d7967598cd63eb6a745ad7b4056b5d54fa97f939d116` |
+| 39 | `04ebc43eef66c524a3ace49840a71eefa5c4b7a24e80d79d2b202cc4357482d2` |
+| 45 | `c17c769fb7a5fed03ab67804c2e1cd90ee44e371ec2678337182197be83ecc25` |
+
+Repeat with `tests/import/servers.py --layouts DIR` on x86-64. The published
+image indexes for 16.0.0 and 16.0.4 pointed to unavailable x86-64 manifests.
+For 16.0.0 through 16.0.6 put the seven executable release binaries in DIR,
+each named `forgejo-VERSION-linux-amd64`. I downloaded them from
+`https://codeberg.org/forgejo/forgejo/releases/download/vVERSION/forgejo-VERSION-linux-amd64`
+and checked each published .sha256 file. The script checks the pinned SHA-256
+again, then mounts that binary read-only in the pinned 16.0.7 rootless image.
+All other trials use the rootless image for the release itself. The script
+compares the observations in memory. Only the four full examples have fixtures.
 
 ## People, ownership and Git
 

@@ -75,12 +75,13 @@ def interruptions(top, command):
     # Stop on the first write to the private raw copy, independently of machine speed.
     lib = top / "stop.so"
     subprocess.run(["cc", "-shared", "-fPIC", HERE / "stop.c", "-o", lib, "-ldl"], check=True)
-    env = {**os.environ, "LD_PRELOAD": str(lib)}
+    work = top / "work"
+    command = [*command, "--work", work]
+    env = {**os.environ, "LD_PRELOAD": str(lib), "BS_TEST_RAW": str(work / "raw")}
     with subprocess.Popen(command, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
         try:
             _, status = os.waitpid(child.pid, os.WUNTRACED)
             assert os.WIFSTOPPED(status), status
-            work = Path(f"/tmp/blood-source-import-{os.geteuid()}")
             assert stat.S_IMODE(work.stat().st_mode) == 0o700
             assert stat.S_IMODE((work / "raw").stat().st_mode) == 0o600
         finally:

@@ -20,17 +20,50 @@ IMAGES = {
     "1.27.3": "docker.gitea.com/gitea@sha256:1c17ecaead42eb3b5391553d8708103a4beb0e86edf5b9ebc1eb269c318845f2",
 }
 
+# Use smaller examples for checking layouts. Some older image indexes point at
+# missing manifests. Run those official x86-64 releases in the 16.0.7 image.
+OTHER_IMAGES = {
+    "17.0.0": "codeberg.org/forgejo/forgejo@sha256:6554520f7574602100b7d6620c6ac5b18cec30325f823777497eac36234f5cf8",
+    "17.0.3": "codeberg.org/forgejo/forgejo@sha256:e35dcbe7539384afe5e90c42bb2a59c03763cfd971c0e4c46691638fc9415bcd",
+    "28.0.0": "docker.gitea.com/gitea@sha256:c168e7ccb767164793a67e1e874639488260795567337452b06292d1515bea12",
+    "28.3.0": "docker.gitea.com/gitea@sha256:40c5a68a0463c0940e1ae32626c8300dd0572f3558e390073ad8379ca67c0e1d",
+    "1.27.0": "docker.gitea.com/gitea@sha256:414ba5b2b1163480e9ed4213a989cd798579cfa88582a2359303273009b2b852",
+    "1.27.2": "docker.gitea.com/gitea@sha256:c7953964c6e8fe532cf7fc3f3efdea1d0b161d7859c47e04f5e05489d494dea0",
+    "28.1.0": "docker.gitea.com/gitea@sha256:b1a90409ae9afcd5a5725404c3639da7245248848b99e35332968891290b953e",
+    "28.2.0": "docker.gitea.com/gitea@sha256:94807314454f6525994a3b76286ba12bc7e7f8cd14f61d9e67431767f8103306",
+    "28.4.0": "docker.gitea.com/gitea@sha256:15ab7fadb44981a2b781f40c712cad07066197f395100ea1c6326e14e5bb073a",
+    "1.27.1": "docker.gitea.com/gitea@sha256:36cce26be71609091e1236d5b5de2c66a81fb8a7d45756a5fd3b7a28c11733b7",
+}
+FORGEJO_BINARIES = {
+    "16.0.0": "c686f95df0b025d6075eaf4722f67179b945a1556acfc552408eeab624ed4f28",
+    "16.0.1": "7a4c568136650c10498a9d3d62c7fd630a0cf09c166293ebd78708248f6398fc",
+    "16.0.2": "5e50539cdd9ffb870ef0d461000ed38f5220abf903e82812a38e3c1b0cdbfa0c",
+    "16.0.3": "90afc533a9025a0d916543f8aca79e65c8df141cfe51f298197789e78d5af97d",
+    "16.0.4": "163c1d3dbe3666824438774303fd2d5cdaa11e481185899c173277ab59426afa",
+    "16.0.5": "2c548bf1bfa09a441a3a674b1dd4959d77576816ad50534c23496908a3ea5a19",
+    "16.0.6": "b90e22c2e5534fd7705d93d81ecea792b00f15cad0ee7bbc3061c65bf9524293",
+}
+
 
 def podman(*args):
     return subprocess.check_output(["podman", *args], timeout=300, text=True).strip()
 
 
 class Server:
-    def __init__(self, root, version):
+    def __init__(self, root, version, binaries=None):
         self.root = root
         self.version = version
         self.name = "bs-import-" + secrets.token_hex(8)
-        self.image = IMAGES[version]
+        self.mount = []
+        if version in FORGEJO_BINARIES:
+            binary = (binaries / f"forgejo-{version}-linux-amd64").resolve()
+            with binary.open("rb") as f:
+                if hashlib.file_digest(f, "sha256").hexdigest() != FORGEJO_BINARIES[version]:
+                    raise RuntimeError(f"Incorrect checksum for {version}")
+            self.mount = ["-v", f"{binary}:/usr/local/bin/gitea:ro,Z"]
+            self.image = IMAGES["16.0.7"]
+        else:
+            self.image = (IMAGES | OTHER_IMAGES)[version]
         self.program = "forgejo" if "forgejo" in self.image else "gitea"
         self.password = secrets.token_urlsafe(24)
         self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -68,6 +101,7 @@ class Server:
             "-p",
             "127.0.0.1::3000",
             *env,
+            *self.mount,
             self.image,
         )
         self.url = "http://" + podman("port", self.name, "3000/tcp").splitlines()[0]
@@ -76,7 +110,7 @@ class Server:
             try:
                 reply = self.opener.open(self.url + "/api/v1/version", timeout=5)
                 version = json.load(reply)["version"]
-                assert version.startswith(self.version), version
+                assert version.split("+", 1)[0] == self.version, version
                 break
             except OSError:
                 if time.monotonic() >= deadline:
@@ -359,7 +393,7 @@ def facts(server):
     with closing(sqlite3.connect(f"file:{data}/data/gitea.db?mode=ro", uri=True)) as db:
         columns = COLUMNS.copy()
         if server.program == "forgejo":
-            columns.update(forgejo_version="id version", forgejo_sem_ver="version")
+            columns.update(forgejo_version="id version", forgejo_sem_ver="version", forgejo_migration="id")
         records = {
             t: db.execute(
                 f'SELECT {cols.replace(" ", ",")} FROM "{t}" ORDER BY 1,2'
@@ -369,8 +403,6 @@ def facts(server):
             for t, cols in columns.items()
         }
         counts = {t: db.execute(f'SELECT count(*) FROM "{t}"').fetchone()[0] for t in COUNTS}
-        if server.program == "forgejo":
-            counts["forgejo_migration"] = db.execute("SELECT count(*) FROM forgejo_migration").fetchone()[0]
         assert db.execute('SELECT "index" FROM issue ORDER BY "index"').fetchall() == [(i,) for i in range(2, 7)]
         assert db.execute("SELECT count(*) FROM user").fetchone()[0] == 4
         assert records["secret"] == [("BUILD_KEY",)]
@@ -389,25 +421,64 @@ def facts(server):
         return {"columns": columns, "rows": records, "counts": counts}
 
 
+def layout(server):
+    """Only compare names, column order and version markers from our own running instances."""
+    import sqlite3
+    from contextlib import closing
+
+    server.api("/user/repos", {"name": "Small", "auto_init": True})
+    server.api("/repos/Ada/Small/issues", {"title": "An example"})
+    with closing(sqlite3.connect(f"file:{server.root}/data/data/gitea.db?mode=ro", uri=True)) as db:
+        tables = {
+            table: tuple(row[0] for row in db.execute("SELECT name FROM pragma_table_xinfo(?) ORDER BY cid", (table,)))
+            for (table,) in db.execute("SELECT name FROM sqlite_schema WHERE type='table' ORDER BY name")
+        }
+        version = db.execute("SELECT id,version FROM version").fetchall()
+        number, ids = [], []
+        if server.program == "forgejo":
+            number = db.execute("SELECT id,version FROM forgejo_version").fetchall()
+            ids = [row[0] for row in db.execute("SELECT id FROM forgejo_migration ORDER BY id COLLATE BINARY")]
+        digest = hashlib.sha256("\n".join(ids).encode()).hexdigest() if ids else "-"
+        print(len(tables), "tables,", sum(map(len, tables.values())), "columns,", version, number, len(ids), digest)
+        return tables, version, number, ids
+
+
 def main():
     import argparse
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--save", action="store_true", help="Refresh the example records")
     parser.add_argument("--binary", type=Path, help="Also run import plan on each live server")
+    parser.add_argument("--layouts", type=Path, metavar="DIR", help="Compare layouts using older Forgejo binaries from DIR")
     parser.add_argument("versions", nargs="*")
     args = parser.parse_args()
-    for version in args.versions or IMAGES:
+    if args.layouts and args.save:
+        parser.error("Use --save with the full examples only")
+    if not args.layouts and any(v not in IMAGES for v in args.versions):
+        parser.error("Use --layouts for releases outside the four full examples")
+    versions = IMAGES
+    groups = {}
+    if args.layouts:
+        versions = sorted(IMAGES | OTHER_IMAGES | FORGEJO_BINARIES, key=lambda v: list(map(int, v.split("."))))
+    for version in args.versions or versions:
         print(version, flush=True)
         with tempfile.TemporaryDirectory(prefix="bs-import-") as root:
-            server = Server(Path(root), version)
+            server = Server(Path(root), version, args.layouts)
             try:
                 server.start()
-                fill(server)
-                sample = facts(server)
-                print(sample["counts"])
-                if args.save:
-                    Path(__file__).with_name(version + ".json").write_text(json.dumps(sample, sort_keys=True) + "\n")
+                if args.layouts:
+                    observed = layout(server)
+                    same = next((v for v, previous in groups.items() if observed == previous), None)
+                    if same:
+                        print("Same layout as", same)
+                    else:
+                        groups[version] = observed
+                else:
+                    fill(server)
+                    sample = facts(server)
+                    print(sample["counts"])
+                    if args.save:
+                        Path(__file__).with_name(version + ".json").write_text(json.dumps(sample, sort_keys=True) + "\n")
                 if args.binary:
                     ini = "data/custom/conf/app.ini" if server.program == "forgejo" else "etc/app.ini"
                     subprocess.run(
@@ -417,6 +488,8 @@ def main():
                             "plan",
                             "--data",
                             server.root / "new",
+                            "--work",
+                            server.root / "work",
                             "--from",
                             server.root / "data",
                             "--config",

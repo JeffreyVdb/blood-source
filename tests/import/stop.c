@@ -10,11 +10,11 @@
 
 ssize_t write(int fd, const void *buf, size_t count) {
     ssize_t (*real_write)(int, const void *, size_t) = dlsym(RTLD_NEXT, "write");
-    char path[64], dest[256], raw[128];
+    char path[64], dest[4096];
+    const char *raw = getenv("BS_TEST_RAW");
     snprintf(path, sizeof path, "/proc/self/fd/%d", fd);
-    snprintf(raw, sizeof raw, "/tmp/blood-source-import-%u/raw", (unsigned)geteuid());
     ssize_t n = readlink(path, dest, sizeof dest);
-    if (n == (ssize_t)strlen(raw) && !memcmp(dest, raw, n)) {
+    if (raw && n > 0 && n < (ssize_t)sizeof dest && n == (ssize_t)strlen(raw) && !memcmp(dest, raw, n)) {
         if (getenv("BS_TEST_FULL")) { errno = ENOSPC; return -1; }
         ssize_t written = real_write(fd, buf, count);
         raise(SIGSTOP);

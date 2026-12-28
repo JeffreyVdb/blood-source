@@ -34,7 +34,7 @@ pub struct OldRepository {
 }
 
 priv fn import_error(what: str) -> Error {
-    Error { what: what.clone(), next: "Check the paths, permissions and free space in /tmp. If the server is busy, try a consistent backup." }
+    Error { what: what.clone(), next: "Check paths, permissions and space in --work. For files owned by another user, mount a copy read-only." }
 }
 
 priv fn leave_import(work: i32) needs { Disk } {
@@ -42,18 +42,23 @@ priv fn leave_import(work: i32) needs { Disk } {
     Disk.import_close(work)
 }
 
-pub fn import_plan(from: str, config: Option<str>, data: str) -> ImportPlan needs { Machine } fails { Error } {
+pub fn import_plan(from: str, config: Option<str>, data: str, scratch: Option<str>) -> ImportPlan needs { Machine } fails { Error } {
     let old = Disk.import_root(from)
     if old < 0 { fail import_error("Cannot open the old data directory without following links.") }
     defer Disk.import_close(old)
     let target = Disk.import_root(data)
     if target == -1 { fail import_error("Cannot inspect the Blood Source directory.") }
     defer Disk.import_close(target)
-    let work = Disk.import_work(old, target)
-    if work < 0 { fail import_error("Cannot reserve a private directory for the snapshot. Another plan may be running.") }
-    defer leave_import(work)
     let uid = std.os.current_euid() ?? fail import_error("Cannot determine the owner of the snapshot.")
-    let dir = "/tmp/blood-source-import-$uid"
+    let path = scratch ?? "/tmp/blood-source-import-$uid"
+    let work = Disk.import_work(old, target, path, data)
+    if work == -5 { fail memory_limit() }
+    if work < 0 {
+        fail Error { what: "Cannot reserve the snapshot directory. Another plan may be running.",
+            next: "Use --work with a private, empty directory you own, mode 0700, outside both installations and without links." }
+    }
+    defer leave_import(work)
+    let dir = "/proc/self/fd/$work"
     if !csqlite.bound_heap(134217728) { fail import_error("Cannot limit SQLite memory for this inspection.") }
     let plan = stable_source(old, work, dir, config)?
     if Disk.import_clean(work) != 0 { fail import_error("Could not remove the private snapshot.") }
@@ -74,10 +79,35 @@ pub fn import_plan(from: str, config: Option<str>, data: str) -> ImportPlan need
         "Only a plan. No data has been imported. Git objects and file hashes still need verification.",
         "Join accounts only by explicit choice. Keep unmatched authors as names. Never copy credentials.",
         "Leave Actions, schedules, mirrors, deploy keys and webhooks off. Secrets need new values.",
-        "Blood Source cannot yet preserve releases and assets, wikis, custom teams and their rights, dependencies, tracked time, signature requirements or repository templates.",
         "Topics, stars, watches, notifications, mirror settings, old runs and packages must wait for later import stages.",
     ]
+    describe_storage(mut plan)
     plan
+}
+
+/// Keep the names of the migrations that introduce storage here, alongside the
+/// count they affect. Consult this binary even when there is no destination yet.
+/// When adding a feature, check its migration name here too.
+priv fn describe_storage(mut plan: ImportPlan) {
+    let capabilities = [
+        ("Releases", "releases", "releases and assets"), ("Release assets", "releases", "release assets"),
+        ("Wikis", "wikis", "wikis"), ("Teams", "teams", "custom teams and their rights"),
+        ("Dependencies", "issue_dependencies", "issue dependencies"), ("Time entries", "time_tracking", "tracked time"),
+        ("Rules requiring signatures", "signatures", "signature requirements"),
+        ("Repository templates", "repository_templates", "repository templates"),
+    ]
+    let covered: std.Set<str> = std.Set.new()
+    for migration in bs.store.migrations() { covered.insert(migration.name.clone()) }
+    for (count, feature, what) in capabilities {
+        if covered.contains(feature) { continue }
+        for item in plan.counts {
+            if item.kind == count && item.count > 0 {
+                plan.limits.push("This version of Blood Source cannot yet store $what.")
+                covered.insert(feature.clone())
+                break
+            }
+        }
+    }
 }
 
 /// A server finishing work after a push can change its WAL during a short inventory.
@@ -95,17 +125,33 @@ priv fn stable_source(old: i32, work: i32, dir: str, config: Option<str>) -> Imp
     fail import_error("The source changed during three inventories. No plan was made.")
 }
 
-priv fn unknown_layout() -> Error {
-    Error { what: "Unknown or incomplete Forgejo or Gitea database version.",
-        next: "Use a checked SQLite layout from Forgejo 16.0.7 or 17.0.5, or Gitea 1.27.3 or 28.5.0. Do not edit the version." }
+priv fn memory_limit() -> Error {
+    Error { what: "Cannot plan within the available memory. The command allows 512 MiB and SQLite allows 128 MiB.",
+        next: "Allow at least 128 MiB of data and address space. Check the size of the installation." }
+}
+
+priv fn database_problem(e: csqlite.Failure, what: str) -> Error {
+    if e.code == 7 || e.os_error == 12 { return memory_limit() }
+    import_error(what)
+}
+
+priv fn unknown_layout(found: str) -> Error {
+    Error { what: "Unsupported database layout. $found",
+        next: "Use a checked SQLite layout from Forgejo 16.0 or 17.0, or Gitea 1.27 or 28. Do not edit the version." }
 }
 
 priv fn snapshot(root: i32, work: i32, dir: str, file: str, mut stamps: [u64; 14], mut plan: ImportPlan) -> bool needs { Disk, csqlite.Sys } fails { Error } {
-    if Disk.import_stage(root, work, file, mut stamps, 0) != 0 {
+    let rc = Disk.import_stage(root, work, file, mut stamps, 0)
+    if rc == -4 {
+        fail Error { what: "Not enough space for the snapshot. Need ${stamps[0]} bytes, have ${stamps[1]} bytes.",
+            next: "Use --work on a filesystem with more free space." }
+    }
+    if rc == -6 { fail import_error("Cannot determine the space available for the snapshot.") }
+    if rc != 0 {
         fail import_error("Cannot stage the database and its write-ahead log. A journal, link, unreadable file or full disk prevents a safe copy.")
     }
     if Disk.import_stage(root, work, file, mut stamps, 1) != 0 { return false }
-    csqlite.backup("$dir/raw", "$dir/copy", 1000) catch { _ => fail import_error("SQLite could not make a snapshot. Check the database and disk.") }
+    csqlite.backup("$dir/raw", "$dir/copy", 1000) catch { e => fail database_problem(e, "SQLite could not make a snapshot. Check the database and disk.") }
     let empty = std.bytes.Bytes.new()
     let bytes = Disk.import_read(work, "copy", mut empty.slice_mut(0, 0))
     if bytes <= 0 { fail import_error("The snapshot is missing.") }
@@ -116,12 +162,16 @@ priv fn snapshot(root: i32, work: i32, dir: str, file: str, mut stamps: [u64; 14
 }
 
 priv fn read_source(path: str, old: i32, paths: OldPaths, mut plan: ImportPlan) needs { csqlite.Sys, Disk } fails { Error } {
-    let pool = csqlite.Pool.open(path, .{ access: .Inspect, readers: 1 }) catch { _ => fail import_error("Cannot read the snapshot.") }
+    let pool = csqlite.Pool.open(path, .{ access: .Inspect, readers: 1 }) catch { e => fail database_problem(e, "Cannot read the snapshot.") }
     defer csqlite.Pool.close(move pool)
     provide { csqlite.On(pool.handle()) } {
-        plan.source = old_version() catch { _ => fail unknown_layout() }
-        if plan.source == "" { fail unknown_layout() }
-        inventory(old, paths, mut plan) catch { _ => fail import_error("The source has damaged or unsupported records, or exceeds the inventory limits.") }
+        let version = old_version() catch { _ => fail database_problem(csqlite.Control.last_failure(), "Cannot read the database version or layout.") }
+        plan.source = match version { .Ok(name) => name.clone(), .Err(found) => fail unknown_layout(found) }
+        let missing = missing_fields() catch { _ => fail database_problem(csqlite.Control.last_failure(), "Cannot inspect the source tables.") }
+        if missing != "" { fail unknown_layout("${plan.source}. $missing") }
+        inventory(old, paths, mut plan) catch {
+            _ => fail database_problem(csqlite.Control.last_failure(), "The source has damaged or unsupported records, or exceeds the inventory limits."),
+        }
     }
 }
 
@@ -132,6 +182,10 @@ priv fn compare_names(path: str, mut plan: ImportPlan) needs { csqlite.Sys } fai
     provide { csqlite.On(pool.handle()) } {
         let id = sql.scalar<i64>("PRAGMA application_id", []) catch { _ => fail problem }
         if id != bs.store.APPLICATION_ID { fail problem }
+        for (table, fields) in [("accounts", "id name_key deleted_at disabled_at kind"), ("repositories", "owner_id name_key deleted_at")] {
+            let missing = missing_in(table, fields) catch { _ => fail problem }
+            if missing != "" { fail import_error("Cannot compare names in Blood Source. $missing") }
+        }
         try {
             for i in 0..plan.accounts.len() {
                 let key = bs.names.key(plan.accounts[i].name)
