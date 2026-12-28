@@ -534,3 +534,10 @@ From phase 5 (still being built):
 - The events `release` and `repository_dispatch`, and `environment`, are not there. There are no webhooks for runs and jobs.
 - `gt workflow run` finds only workflows in `.gitea/workflows` and `.github/workflows`, not those in `.forgejo/workflows`.
 - Runs, runners and secrets have no pages yet. The API and the commands `admin runner`, `secret` and `variable` can do all of it.
+- Two jobs that wait for each other's `concurrency` group wait until somebody cancels one.
+
+*The runner*
+- `Range` does not work for logs and artifacts, and there is no archive with all logs of a run.
+- There are no groups of runners. A runner is for the whole server, for an account or for one repository.
+- Nobody has tried it with SELinux, on Fedora and its relatives, or on arm64 outside of CI.
+- Jobs reach all that is behind the address and port of the server. [RUNNERS.md](RUNNERS.md#what-does-not) has what else is not held back.
