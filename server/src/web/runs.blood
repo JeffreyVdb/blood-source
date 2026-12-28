@@ -190,7 +190,9 @@ pub fn wait_words(w: bs.actions.Wait, names: Vec<str>, is_outside: bool) -> str 
         "group" => "It waits for a job of $run, which has the same concurrency group.",
         "matrix" => "It waits for its turn: the workflow lets only some jobs of this matrix run at once.",
         "no-runner" => "There is no runner for this repository. An administrator can add one in $places.",
-        "no-labels" => "${if w.labels.is_empty() { "No runner fits this job" } else { "No runner has $labels" }}. Change runs-on in the workflow, or ask an administrator to give a runner ${if w.labels.len() == 1 { "this label" } else { "these labels" }} in $places.",
+        "no-labels" => if w.labels.is_empty() { "No runner fits this job. Change runs-on in the workflow, or ask an administrator to look at the runners in $places." } else {
+            "No runner has $labels. Change runs-on in the workflow, or ask an administrator to give a runner ${if w.labels.len() == 1 { "this label" } else { "these labels" }} in $places."
+        },
         "no-outside" => "No runner $fitting takes jobs from outside. An administrator can allow that for a runner in $places.",
         "paused" => "Every runner $fitting is paused. An administrator can resume one in $places.",
         "offline" => "No runner $fitting has called in the last 3 minutes. Whoever looks after its machine has to start it.",
