@@ -54,10 +54,17 @@ class World(world.World):
         need_git_lfs()
         super().__init__(top, **more)
         # Over SSH the server has to name its address, so it is known before the start.
-        self.port = world.free_port()
+        self.held = world.reserve()
+        self.port = self.held.getsockname()[1]
         if public:
             self.config.write_text(f'public_url = "http://127.0.0.1:{self.port}"\n' + self.config.read_text())
         subprocess.run([CLIENTS / "git-lfs", "install", "--skip-repo"], env=super().env(None), check=True, capture_output=True)
+
+    def close(self):
+        try:
+            super().close()
+        finally:
+            self.held.close()
 
     def env(self, who, **more):
         env = super().env(who, **more)
@@ -191,7 +198,7 @@ class Clocked(Case):
         w = super().world(start=False, people=PEOPLE, ssh=False, binary=Path(helper("test_server")), **more)
         self.clock = w.top / "clock"
         self.ahead = 0
-        w.start(BLOOD_SOURCE_TEST_CLOCK=str(self.clock))
+        w.start(BS_TEST_CLOCK=str(self.clock))
         return w
 
     def pass_days(self, days):

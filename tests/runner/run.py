@@ -24,6 +24,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(1, str(Path(__file__).resolve().parents[1]))
+import waiting  # noqa: E402
 from fake_server import FORWARD, SECRET, FakeServer, bridge  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -214,7 +215,7 @@ class Case(unittest.TestCase):
     def setUp(self):
         self.directory = Path(tempfile.mkdtemp(dir=WORLD.temporary))
         self.server = FakeServer(self.directory / "git")
-        self.addCleanup(self.server.down)
+        self.addCleanup(self.server.close)
         self.runner = Runner(self.server, self.directory / "runner", slots=self.slots, extra=self.extra, tables=self.tables)
         self.addCleanup(self.runner.end)
 
@@ -230,7 +231,7 @@ class Case(unittest.TestCase):
 
     def done(self, job, seconds=120):
         if not self.server.wait(lambda: job.end is not None, seconds):
-            self.fail(f"the job did not end\n{job.text()}\n{self.runner.said()}")
+            self.fail(f"the job did not end\n{waiting.state(None, self.runner.process)}\n{job.text()}\n{self.runner.said()}")
         self.assertEqual(self.server.wrong, [])
         self.assertEqual(job.starts, 1)
         return job
@@ -731,15 +732,20 @@ class Crashes(Ends):
         self.done(job)
         self.assert_counted(job)
 
+    def wait_for_end(self, job):
+        saved = self.runner.data / "jobs" / str(job.id) / "end.json"
+        end = time.monotonic() + 40
+        while not saved.exists():
+            if time.monotonic() >= end:
+                self.fail(f"job {job.id} did not save its end\n{waiting.state(None, self.runner.process)}\n{self.runner.said()[-5000:]}")
+            time.sleep(0.1)
+
     def test_server_away_for_a_while(self):
         job = self.running([step(self.WAIT_THEN_COUNT), step("echo done > /workspace/x; echo and on")])
         self.server.down()
         self.let_go(job)
         # The job goes on meanwhile, to its end.
-        end = time.monotonic() + 40
-        while time.monotonic() < end and not (self.runner.data / "jobs" / "1" / "end.json").exists():
-            time.sleep(0.1)
-        self.assertTrue((self.runner.data / "jobs" / "1" / "end.json").exists())
+        self.wait_for_end(job)
         self.server.up()
         self.done(job)
         self.assert_counted(job)
@@ -749,10 +755,8 @@ class Crashes(Ends):
         job = self.running([step(f"echo now; {self.WAIT}; echo last")])
         self.server.down()
         self.let_go(job)
-        end = time.monotonic() + 40
-        while time.monotonic() < end and not (self.runner.data / "jobs" / "1" / "end.json").exists():
-            time.sleep(0.1)
-        os.kill(self.runner.job_processes()[1], signal.SIGKILL)
+        self.wait_for_end(job)
+        os.kill(self.runner.job_processes()[job.id], signal.SIGKILL)
         self.server.up()
         self.done(job)
         self.assertEqual(job.end["result"], "success")

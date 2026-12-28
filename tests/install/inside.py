@@ -463,7 +463,6 @@ def half_a_script_does_nothing():
 
 class Releases(http.server.BaseHTTPRequestHandler):
     """Answers as GitHub does for a project with releases, or without."""
-    newest = None
 
     def do_HEAD(self):
         self.do_GET()
@@ -471,7 +470,8 @@ class Releases(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/releases/latest":
             self.send_response(302)
-            self.send_header("Location", f"http://127.0.0.1:8099/releases/tag/v{self.newest}" if self.newest else "http://127.0.0.1:8099/releases")
+            tag = f"/tag/v{self.server.newest}" if self.server.newest else ""
+            self.send_header("Location", f"http://127.0.0.1:{self.server.server_port}/releases{tag}")
             self.end_headers()
             return
         found = re.fullmatch(r"/releases/download/v([^/]+)/([^/]+)", self.path)
@@ -491,9 +491,10 @@ class Releases(http.server.BaseHTTPRequestHandler):
 
 
 def it_downloads_the_newest_release():
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", 8099), Releases)
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Releases)
+    server.newest = None
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    download = ["bash", INSTALL, "--test-source", "http://127.0.0.1:8099", "--test-key", RELEASES / "key.pub"]
+    download = ["bash", INSTALL, "--test-source", f"http://127.0.0.1:{server.server_port}", "--test-key", RELEASES / "key.pub"]
     try:
         before = fingerprint()
         assert "There is no release of Blood Source yet" in run(*download, ok=False).stdout
@@ -504,11 +505,12 @@ def it_downloads_the_newest_release():
         # Signed files of another version, under the address of this one.
         assert "has nothing for" in run(*download, "--version", VERSION["foreign"], ok=False).stdout
         unchanged(before)
-        Releases.newest = VERSION["new"]
+        server.newest = VERSION["new"]
         run(*download)
         assert is_new() and served()[0] == 200
     finally:
         server.shutdown()
+        server.server_close()
         wipe()
 
 
@@ -1273,7 +1275,15 @@ def the_server_outlives_a_child_without_memory():
         asker.start()
         try:
             world.push("engine", timeout=60)
-            time.sleep(0.5)
+            if more:
+                wait_until(lambda: unit("MainPID") != pid)
+            else:
+                # Keep sampling after the push. If the kernel also took the server,
+                # wait for the journal entry that distinguishes a kill from a stop.
+                at = len(answers)
+                wait_until(lambda: len(answers) > at + 10 or unit("MainPID") != pid)
+                if unit("MainPID") != pid:
+                    wait_until(lambda: deaths() > ended)
         finally:
             stop.set()
             asker.join()

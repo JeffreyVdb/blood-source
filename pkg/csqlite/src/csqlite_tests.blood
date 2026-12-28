@@ -534,8 +534,13 @@ priv fn run_long(pool: Handle, id: u64) -> bool needs { Sys } {
 /// Ends the transaction `id` while another thread runs a statement in it. True if that had the
 /// wanted answer, and if nobody gets into the transaction any more.
 priv fn end_while_busy(pool: Handle, id: u64, commit: bool) -> bool needs { std.sys.Clock, Sys } {
-    std.time.sleep(std.time.millis(60))
     provide { On(pool) } {
+        // A second statement times out only once the long one owns this transaction.
+        let until = std.sys.Clock.now() + 10_000_000_000
+        while !(error_of(try sql.Db.run(.In(id), .Exec, "SELECT 1", [], 0)) is .Some(.Busy)) {
+            assert std.sys.Clock.now() < until
+            std.time.sleep(std.time.millis(1))
+        }
         let done = if commit { try sql.Db.commit(id) } else { try sql.Db.rollback(id) }
         let answered = if commit { error_of(move done) is .Some(.Busy) } else { done.is_ok() }
         answered && error_of(try sql.Db.run(.In(id), .Exec, "SELECT 1", [], 0)) is .Some(.Transaction)

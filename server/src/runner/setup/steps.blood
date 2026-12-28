@@ -2,6 +2,15 @@
 /// was cut short anywhere. The mark comes first and goes last: whoever finds it knows that everything with this name is ours.
 namespace bs.runner.setup
 
+/// Where a change can be interrupted. Only the test program stops here.
+pub shareable service Progress {
+    fn reached(step: str);
+}
+
+pub layer Progress.Quiet: Progress {
+    fn reached(_: str) {}
+}
+
 /// What the user hears while something happens. On standard error, so that standard output has the answer only.
 priv fn say(what: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("  $what") }
 
@@ -18,18 +27,21 @@ pub fn strangers(n: Names) -> Vec<str> needs { Host } {
 }
 
 /// Builds everything up to the service, which is not started yet. `exe` is the program to copy.
-pub fn build(n: Names, mut w: Wanted, exe: str, ca_file: Option<str>) needs { Host, std.sys.Stdio, copenssl.Sys } fails { Trouble } {
+pub fn build(n: Names, mut w: Wanted, exe: str, ca_file: Option<str>) needs { Host, Progress, std.sys.Stdio, copenssl.Sys } fails { Trouble } {
     if w.uuid == "" { w.is_done = false }
     say("Writing down what is chosen: ${n.mark()}")
     make_directory(n.etc(), 493)?
+    Progress.reached("setup directory")
     write_mark(n, w)?
 
     say("Account ${n.name}, without a password or a shell")
     make_account(n)?
+    Progress.reached("setup account")
     let account = account_of(n) ?? fail Trouble { what: "The account ${n.name} was made, but is not in /etc/passwd" }
 
     say("Subordinate ids for the users inside containers")
     make_range(n)?
+    Progress.reached("setup ids")
 
     say("A disk of ${size_text(w.disk)} for jobs, in ${n.disk()}, and one of ${size_text(state_size(w))} for logs on their way, in ${n.state_disk()}")
     make_directory(n.base(), 493)?
@@ -37,12 +49,14 @@ pub fn build(n: Names, mut w: Wanted, exe: str, ca_file: Option<str>) needs { Ho
     for m in n.mounts() {
         make_disk(m, if m.directory == n.state() { state_size(w) } else { w.disk }, account)?
         mount_disk(m, account)?
+        if m.directory == n.home() { Progress.reached("setup disk") }
     }
     make_places(n, account)?
 
     say("The program: ${n.program()}")
     make_directory("${n.base()}/program", 493)?
     copy_program(n, exe)?
+    Progress.reached("setup program")
 
     say("Configuration in ${n.etc()}")
     write_file(n.containers(), containers_text(has_pasta()), 420)?
@@ -51,12 +65,14 @@ pub fn build(n: Names, mut w: Wanted, exe: str, ca_file: Option<str>) needs { Ho
         write_file(n.ca(), text, 420)?
     }
     make_secret(n, account)?
+    Progress.reached("setup configuration")
     write_config(n, mut w, account)?
     write_mark(n, w)?
 
     say("The service ${n.unit()}")
     write_file(n.slice_file(), slice_text(n, w), 420)?
     write_file(n.jobs_file(), jobs_text(n), 420)?
+    Progress.reached("setup units")
     write_file(n.unit_file(), unit_text(n), 420)?
     let _ = call("systemd cannot read its units again", ["systemctl", "daemon-reload"])?
     let _ = call("The service cannot be enabled", ["systemctl", "--quiet", "enable", n.unit()])?
@@ -260,9 +276,10 @@ pub fn job_count(n: Names) -> u64 needs { std.sys.Fs } {
 }
 
 /// Removes everything with this name, and answers which directories stay because of files that setup did not make. Only call it with a mark, or if [[strangers]] finds nothing.
-pub fn unbuild(n: Names) -> Vec<str> needs { Host, std.sys.Stdio } fails { Trouble } {
+pub fn unbuild(n: Names) -> Vec<str> needs { Host, Progress, std.sys.Stdio } fails { Trouble } {
     say("Stopping the service and its jobs")
     if is_there(n.unit_file()) { let _ = does(["systemctl", "--quiet", "disable", n.unit()]) }
+    Progress.reached("remove service")
     let _ = does(["systemctl", "stop", n.unit()], 120_000)
     end_jobs(n)?
 
@@ -271,6 +288,7 @@ pub fn unbuild(n: Names) -> Vec<str> needs { Host, std.sys.Stdio } fails { Troub
         let _ = try std.sys.Fs.remove(file)
         let _ = try std.sys.Fs.remove(staged_for(file))
     }
+    Progress.reached("remove units")
     for m in n.mounts() {
         if is_there(m.file) { let _ = does(["systemctl", "--quiet", "disable", m.unit.clone()]) }
         if is_mounted(m.directory) { let _ = call("The disk for jobs cannot be unmounted", ["systemctl", "stop", m.unit.clone()], 120_000)? }
@@ -286,12 +304,15 @@ pub fn unbuild(n: Names) -> Vec<str> needs { Host, std.sys.Stdio } fails { Troub
     // Only now: until here there could have been a job.
     say("Removing the rules of the firewall")
     if does(["nft", "list", "table", "inet", n.table()]) { let _ = call("The rules of the firewall cannot be removed", ["nft", "delete", "table", "inet", n.table()])? }
+    Progress.reached("remove rules")
 
     say("Removing the disk with images, workspaces and caches")
     if is_there(n.base()) { let _ = call("${n.base()} cannot be removed", ["rm", "--recursive", "--force", "--one-file-system", n.base()], 600_000)? }
+    Progress.reached("remove disk")
 
     say("Removing the account ${n.name}")
     if account_of(n) is .Some(_) { let _ = call("The account ${n.name} cannot be removed", ["userdel", n.name.clone()])? }
+    Progress.reached("remove account")
     if text_of("/etc/group").split("\n").any({ l => l.starts_with("${n.name}:") }) { let _ = call("The group ${n.name} cannot be removed", ["groupdel", n.name.clone()])? }
     forget_ranges(n)?
 
@@ -303,6 +324,7 @@ pub fn unbuild(n: Names) -> Vec<str> needs { Host, std.sys.Stdio } fails { Troub
         for path in [staged_for(file), file.clone()] { if is_there(path) { std.sys.Fs.remove(path) catch { x => fail trouble_of("Configuration cannot be removed", x) } } }
     }
     let _ = try std.sys.Fs.remove(staged_for(n.mark()))
+    Progress.reached("remove configuration")
     let _ = try std.sys.Fs.remove(n.mark())
     // What an administrator put beside ours is theirs. Only an empty directory goes.
     let _ = try std.sys.Fs.remove(n.etc())

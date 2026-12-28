@@ -16,8 +16,8 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def write_program(path, text):
-    """A script at `path` that can be run."""
-    subprocess.run(["sh", "-c", 'cat > "$1" && chmod 755 "$1"', "sh", str(path)], input=text, encoding="utf-8", check=True)
+    """A script or binary at `path` that can be run."""
+    subprocess.run(["sh", "-c", 'cat > "$1" && chmod 755 "$1"', "sh", str(path)], input=text.encode() if isinstance(text, str) else text, check=True)
 
 
 def copy_program(source, target):
@@ -47,6 +47,8 @@ def helper(name, *flags):
         named = program.parent / name
         # A hard link, because the name of the process has to be this one, and because it is also copied.
         if not (named.exists() and named.samefile(program)):
-            named.unlink(missing_ok=True)
-            os.link(program, named)
+            temporary = named.with_name(f".{name}.new")
+            temporary.unlink(missing_ok=True)
+            os.link(program, temporary)
+            os.replace(temporary, named)
     return str(named)

@@ -118,7 +118,8 @@ class Case(repos.Case):
         end = time.monotonic() + seconds
         while not (found := look()):
             if time.monotonic() >= end:
-                self.fail(why() if callable(why) else why)
+                reason = why() if callable(why) else why
+                self.fail(f"{reason}\n{self.server.state()}")
             time.sleep(0.02)
         return found
 

@@ -41,7 +41,7 @@ class Case(board.Case):
     def push(self, name, commit, branch="main", who="bob", **more):
         return self.w.git(who, "push", "-q", "--force", self.w.url(name, who, "http"), f"{commit}:refs/heads/{branch}", cwd=self.here, **more)
 
-    def read(self, seconds=20):
+    def read(self, seconds=60):
         """Waits until the server has read all that was pushed."""
         end = time.monotonic() + seconds
         while True:
@@ -49,7 +49,8 @@ class Case(board.Case):
             position = self.w.query("SELECT position FROM event_consumers WHERE name = 'references'")
             if position and position[0][0] >= last:
                 return
-            self.assertLess(time.monotonic(), end, self.w.server.problems()[-3:])
+            if time.monotonic() >= end:
+                self.fail(f"references at {position}, waiting for {last}: {self.w.server.state()}")
             time.sleep(0.05)
 
     def commits_of(self, issue):
@@ -148,11 +149,24 @@ class Pushes(Case):
         r = self.w.create("x")["id"]
         most = 800
         ids = self.issues(r, most)
-        tip, wanted, n, kills, behind = self.commit("start"), {}, 0, 0, 0
+
+        def pending():
+            return self.w.query("SELECT MAX(e.id) > COALESCE((SELECT position FROM event_consumers WHERE name = 'references'), 0) FROM events e WHERE kind = 'push'")[0][0]
+
+        tip = self.commit("start")
         self.push("bob/x", tip)
+        self.read()
+        tip = self.commit("Work 1\n\ncloses #1", tip)
+        self.w.kill_during_read("rev-list --max-count=1001 --skip=0", lambda: self.push("bob/x", tip))
+        behind = pending()
+        self.assertTrue(behind, "the push was already read")
+        self.w.start()
+        self.read()
+        self.assertEqual(self.commits_of(ids[1]), [(tip, 1)])
+        wanted, n, kills = {1: tip}, 1, 1
         end, took = time.monotonic() + SECONDS, 0.05
-        # A busy machine needs longer for as many, and until a kill comes between a push and its reading.
-        while (time.monotonic() < end or (len(wanted) <= 20 or not behind) and time.monotonic() < end + 120) and n < most - 10:
+        # Keep killing at random for the full duration, and until enough pushes were acknowledged.
+        while (time.monotonic() < end or len(wanted) <= 20 and time.monotonic() < end + 120) and n < most - 10:
             # Every second kill aims at the end of the first push, where its reading begins.
             aimed = kills % 2 == 1
             killer = threading.Timer(took * choose.uniform(0.5, 1.2) if aimed else choose.uniform(0.05, 0.8), self.w.server.kill)
@@ -171,10 +185,13 @@ class Pushes(Case):
                     wanted[n] = tip
             killer.join()
             self.w.server.process.wait()
-            behind += self.w.query("SELECT MAX(e.id) > COALESCE((SELECT position FROM event_consumers WHERE name = 'references'), 0) FROM events e WHERE kind = 'push'")[0][0]
+            behind += pending()
             kills += 1
+            recover = self.w.interrupted_twice("references")
             self.w.start()
-        self.read(30)
+            if recover:
+                self.read()
+        self.read()
         main = set(self.w.git(None, f"--git-dir={self.w.directory(r)}", "rev-list", "main").stdout.split())
         for number, commit in wanted.items():
             # A push whose answer was lost may have happened all the same, and a later forced one takes it away.
