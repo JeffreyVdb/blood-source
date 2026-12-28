@@ -1,14 +1,21 @@
 /* Ending what an earlier server left running, for leash.blood. In C because it looks at processes
- * through /proc and signals them without ever hitting another one that got the same number. */
+ * through /proc and signals them without ever hitting another one that got the same number.
+ * And shutting in a process that reads what a stranger sent, at the end. */
 #define _GNU_SOURCE
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <linux/audit.h>
+#include <linux/filter.h>
+#include <linux/seccomp.h>
 #include <signal.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/prctl.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <unistd.h>
@@ -95,4 +102,68 @@ int32_t bs_vcs_can_run(const uint8_t *path, size_t len) {
     struct stat st;
     if (len == 0 || path[len - 1] != 0) return 0;
     return stat((const char *)path, &st) == 0 && S_ISREG(st.st_mode) && access((const char *)path, X_OK) == 0;
+}
+
+/* The calls of the system that a process needs which has everything open already: to read and write, to get and
+ * give back memory, to wait, to use more than one thread that is there, and to end. */
+static const int allowed_calls[] = {
+    SYS_read, SYS_write, SYS_readv, SYS_writev, SYS_lseek, SYS_close, SYS_fstat, SYS_ppoll,
+    SYS_mmap, SYS_munmap, SYS_mremap, SYS_mprotect, SYS_madvise, SYS_brk,
+    SYS_futex, SYS_sched_yield, SYS_sched_getaffinity, SYS_nanosleep, SYS_clock_nanosleep, SYS_clock_gettime, SYS_clock_getres,
+    SYS_gettimeofday, SYS_getrandom, SYS_rt_sigaction, SYS_rt_sigprocmask, SYS_rt_sigreturn, SYS_sigaltstack, SYS_restart_syscall,
+    SYS_getpid, SYS_gettid, SYS_tgkill, SYS_exit, SYS_exit_group,
+#ifdef SYS_poll
+    SYS_poll,
+#endif
+};
+#define CALLS (sizeof allowed_calls / sizeof *allowed_calls)
+
+#if defined(__x86_64__)
+#define OWN_ARCH AUDIT_ARCH_X86_64
+#elif defined(__aarch64__)
+#define OWN_ARCH AUDIT_ARCH_AARCH64
+#endif
+
+/* Every other call fails from now on with EPERM, in all threads. */
+static int refuse_other_calls(void) {
+#ifdef OWN_ARCH
+    /* Four before the list, two for each call, and the refusal. */
+    struct sock_filter code[CALLS * 2 + 5];
+    unsigned short n = 0;
+    code[n++] = (struct sock_filter)BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, arch));
+    code[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, OWN_ARCH, 1, 0);
+    code[n++] = (struct sock_filter)BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_KILL_THREAD);
+    code[n++] = (struct sock_filter)BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr));
+    for (size_t i = 0; i < CALLS; i++) {
+        code[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, (unsigned int)allowed_calls[i], 0, 1);
+        code[n++] = (struct sock_filter)BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW);
+    }
+    code[n++] = (struct sock_filter)BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EPERM);
+    struct sock_fprog program = {.len = n, .filter = code};
+#ifdef SYS_seccomp
+    if (syscall(SYS_seccomp, SECCOMP_SET_MODE_FILTER, SECCOMP_FILTER_FLAG_TSYNC, &program) == 0) return 0;
+#endif
+    /* A filter around the server can forbid that call and not this one, which is for this thread only. */
+    return prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &program) == 0 ? 0 : 1;
+#else
+    return 1;
+#endif
+}
+
+static int set_limit(int what, rlim_t most) {
+    struct rlimit now = {.rlim_cur = most, .rlim_max = most};
+    return setrlimit(what, &now) != 0;
+}
+
+/* Shuts this process in, for good: it cannot get more rights, leaves no picture of its memory, writes no file, opens
+ * and starts nothing, and can make only the calls above. What the system does not have or forbids is left out: the
+ * others hold without it. Returns what that was, added up: 1 for rights, 2 for the memory, 4 for the limits, 8 for the calls. */
+int32_t bs_vcs_confine(void) {
+    int32_t missing = 0;
+    if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0) missing |= 1;
+    if (prctl(PR_SET_DUMPABLE, 0, 0, 0, 0) != 0 || set_limit(RLIMIT_CORE, 0)) missing |= 2;
+    /* What is open stays open: this is for numbers that would be new. */
+    if (set_limit(RLIMIT_FSIZE, 0) || set_limit(RLIMIT_NOFILE, 16) || set_limit(RLIMIT_NPROC, 0)) missing |= 4;
+    if (refuse_other_calls() != 0) missing |= 8;
+    return missing;
 }

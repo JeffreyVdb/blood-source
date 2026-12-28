@@ -110,8 +110,6 @@ priv fn new_short_times() -> Vec<u64> {
 priv linear struct Lot {
     priv slots: Vec<Option<Parked>>,
     priv free: Vec<u64>,
-    /// How many bytes of bodies and replies they hold.
-    priv held: u64 = 0,
     priv lanes: Lanes,
     priv overflow_short: CallQueue,
     priv swallow_buf: std.bytes.Bytes = std.bytes.Bytes.new(),
@@ -183,7 +181,7 @@ priv fn watch(mut poll: std.sys.Poller, mut port: Option<std.os.Fd>, signals: st
                 p.call.link.place = .None
                 lanes_free(mut lot.lanes, place)
             }
-            take_back(mut poll, mut lot, move p, stopping, now, control, config)
+            take_back(mut poll, mut lot, move p, stopping, now, hub, control, config)
         }
         if !stopping {
             spill_stalled_short(mut lot, hub, control, now)
@@ -361,11 +359,13 @@ priv fn plain_v4(addr: std.sys.SocketAddr) -> std.sys.SocketAddr {
     }
 }
 
-/// What a parked connection holds for its client.
-priv fn weight(p: Parked) -> u64 { p.call.rest.len() + (p.call.out.len() - p.call.out_at) }
-
 /// Watches a connection until it can go on or its time is up.
 priv fn park(mut poll: std.sys.Poller, mut lot: Lot, move p: Parked, now: u64, control: std.sync.Shared<Control>, config: Config) needs { Site, Io, std.sys.Net, std.sys.Poll } {
+    let _ = park_at(mut poll, mut lot, move p, now, control, config)
+}
+
+/// As [[park]]. Answers the slot, whoever has it by now.
+priv fn park_at(mut poll: std.sys.Poller, mut lot: Lot, move p: Parked, now: u64, control: std.sync.Shared<Control>, config: Config) -> u64 needs { Site, Io, std.sys.Net, std.sys.Poll } {
     let slot = if lot.free.len() > 0 { lot.free.pop() ?? 0 } else {
         lot.slots.push_linear(Option<Parked>.None)
         lot.slots.len_linear() - 1
@@ -382,13 +382,27 @@ priv fn park(mut poll: std.sys.Poller, mut lot: Lot, move p: Parked, now: u64, c
     if !watched {
         lot.free.push(slot)
         drop_parked(move p, control)
-        return
+        return slot
     }
-    lot.held += weight(p)
+    let holds = weight(p.call)
+    count_held(mut p.call, holds)
     if p.next is .Enter { lanes_wait(mut lot.lanes, slot) }
     // The slot was empty. A connection must not vanish unclosed, so the compiler wants to see that.
     if std.mem.replace(mut lot.slots[slot], Option<Parked>.Some(move p)) is .Some(old) { drop_parked(move old, control) }
-    if lot.held > config.max_held { lighten(mut poll, mut lot, now, control, config) }
+    if held_in_all(control) > config.max_held { lighten(mut poll, mut lot, now, control, config) }
+    slot
+}
+
+/// Decides about a request whose body is there while all together hold too much. It goes on, or is refused like any other that has the most.
+/// Its socket has nothing more to say, so nobody waits for that.
+priv fn weigh(mut poll: std.sys.Poller, mut lot: Lot, move p: Parked, now: u64, hub: Hub, control: std.sync.Shared<Control>, config: Config) needs { Site, Io, std.sys.Net, std.sys.Poll } {
+    let slot = park_at(mut poll, mut lot, move p, now, control, config)
+    let stays = if lot.slots[slot] is .Some(q) { q.next is .Weigh } else { false }
+    if !stays { return }
+    if unpark(mut poll, mut lot, slot) is .Some(q) {
+        let Parked { call, .. } = move q
+        hand_over(mut lot, move call, .Short, now, hub, control)
+    }
 }
 
 /// Stops watching the connection in `slot` and returns it.
@@ -397,7 +411,6 @@ priv fn unpark(mut poll: std.sys.Poller, mut lot: Lot, slot: u64) -> Option<Park
     let taken = std.mem.replace(mut lot.slots[slot], Option<Parked>.None)
     if taken is .Some(p) {
         if p.call.link.fd is .Some(fd) { std.sys.Poll.deregister_fd(mut poll, fd.borrow()) ?? () }
-        lot.held -= weight(p)
         if p.next is .Enter { lanes_forget(mut lot.lanes, slot) }
         lot.free.push(slot)
     }
@@ -413,10 +426,14 @@ priv fn drop_parked(move p: Parked, control: std.sync.Shared<Control>) needs { S
 }
 
 /// Keeps what a worker gave back. While the server stops, only for those that still take a reply.
-priv fn take_back(mut poll: std.sys.Poller, mut lot: Lot, move p: Parked, stopping: bool, now: u64, control: std.sync.Shared<Control>, config: Config) needs { Site, Io, std.sys.Net, std.sys.Poll } {
-    if !stopping || p.next is .Linger | .Reply {
+priv fn take_back(mut poll: std.sys.Poller, mut lot: Lot, move p: Parked, stopping: bool, now: u64, hub: Hub, control: std.sync.Shared<Control>, config: Config) needs {
+    Site, Io, std.sys.Net, std.sys.Poll,
+} {
+    if !stopping && p.next is .Weigh {
+        weigh(mut poll, mut lot, move p, now, hub, control, config)
+    } else if !stopping || p.next is .Linger | .Reply {
         park(mut poll, mut lot, move p, now, control, config)
-    } else if p.next is .Body | .Enter {
+    } else if p.next is .Body | .Weigh | .Enter {
         let Parked { call, .. } = move p
         turn_away(mut poll, mut lot, move call, 503, now, control, config)
     } else {
@@ -762,19 +779,20 @@ priv fn make_room(mut poll: std.sys.Poller, mut lot: Lot, now: u64, control: std
 
 priv fn may_go(p: Parked, now: u64) -> bool { !(p.next is .Linger) && now >= std.u64.saturating_add(p.since_ns, SAFE_NS) }
 
-/// Too much is kept for slow clients: of the address with the most, the largest go, until it is enough.
+/// Too much is kept for clients: of the address with the most, the largest go, until it is enough. Those that a worker has cannot go. Whoever
+/// gathers a body gives it back at the limit, see [[gather]], and a handler that works is soon done.
 priv fn lighten(mut poll: std.sys.Poller, mut lot: Lot, now: u64, control: std.sync.Shared<Control>, config: Config) needs { Site, Io, std.sys.Net, std.sys.Poll } {
-    while lot.held > config.max_held {
-        let .Some(who) = heaviest(shares(lot) { p => weight(p) }) else { return }
+    while held_in_all(control) > config.max_held {
+        let .Some(who) = heaviest(shares(lot) { p => weight(p.call) }) else { return }
         let (most, at): (u64, u64) = (0, 0)
         for slot in 0..lot.slots.len_linear() {
-            if lot.slots[slot] is .Some(p) && who_of(p.call) == who && weight(p) > most {
-                most = weight(p)
+            if lot.slots[slot] is .Some(p) && who_of(p.call) == who && weight(p.call) > most {
+                most = weight(p.call)
                 at = slot
             }
         }
         if unpark(mut poll, mut lot, at) is .Some(p) {
-            if p.next is .Body | .Enter {
+            if p.next is .Body | .Weigh | .Enter {
                 let Parked { call, .. } = move p
                 turn_away(mut poll, mut lot, move call, 503, now, control, config)
             } else {

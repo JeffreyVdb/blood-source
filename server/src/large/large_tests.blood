@@ -138,11 +138,16 @@ test "places are shared out, and what is announced takes nothing from others" {
         let a = Traffic.begin(1, .Some(9), sized("1", 40))?
         let b = Traffic.begin(1, .Some(9), sized("1", 50))?
         assert (try Traffic.begin(1, .Some(9), sized("1", 1))).err() == .Some(Failure.TooMany { most: 2 })
+        // Looking says the same and takes nothing.
+        assert (try Traffic.look(1)).err() == .Some(Failure.TooMany { most: 2 })
+        assert (try Traffic.look(2)).is_ok() && (try Traffic.look(2)).is_ok()
         // Only for the same person.
         assert Traffic.announced(b, 1) == 90
         let c = Traffic.begin(2, .Some(9), sized("2", 21))?
         assert Traffic.announced(c, 1) == 21 && Traffic.announced(a, 1) == 90
         assert (try Traffic.begin(3, .Some(9), sized("3", 0))).err() == .Some(Failure.Busy)
+        // Whoever has none is let through to wait for one.
+        assert (try Traffic.look(3)).is_ok()
         // What is being written counts for all.
         assert Traffic.set_aside(a, 30) == 30 && Traffic.set_aside(c, 5) == 35 && Traffic.announced(c, 1) == 51 && Traffic.announced(a, 1) == 95
         Traffic.wrote(a, 30)

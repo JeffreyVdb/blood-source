@@ -137,7 +137,7 @@ describe("reading", { concurrency: 4 }, () => {
   );
 
   inPage("a README has its pictures", {}, async (page) => {
-    await visit(page, GALLERY);
+    await visit(page, `${GALLERY}?patient=1`);
     const picture = page.getByRole("img", { name: "The large circuit" });
     await isDrawn(picture, 640);
     assert.equal(await picture.getAttribute("width"), "640");

@@ -302,6 +302,9 @@ pub fn Reading.read(r: Reading, at: u64, most: u64, mut into: std.bytes.Bytes) -
     std.sys.Fs.read_at(r.fd, at, most, mut into) catch { e => fail broken(e) }
 }
 
+/// The descriptor of the open file, for a process that reads it by itself. It stays open here.
+pub fn Reading.descriptor(r: Reading) -> i32 { r.fd.borrow().raw_fd() }
+
 pub fn Reading.close(move r: Reading) needs { std.sys.Fs } {
     let Reading { fd, .. } = move r
     std.sys.Fs.close_quiet(move fd)
