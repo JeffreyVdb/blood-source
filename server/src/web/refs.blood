@@ -275,6 +275,8 @@ priv fn create_tag(mut call: httpd.Call, at: bs.web.At) needs { bs.web.Services 
     let site = bs.web.site_url(call)
     let message = new.message ?? ""
     if std.text.contains(message, "\0") { fail bs.web.refuse(422, .NulInMessage) }
+    bs.vcs.VersionControl.hold(at.git)
+    defer bs.vcs.VersionControl.release(at.git)
     let (target, kind): (bs.vcs.ObjectId, bs.vcs.ObjectKind) = if message == "" { (commit, .Commit) } else {
         let tag = bs.vcs.NewTag { name: name.clone(), target: commit, kind: .Commit, tagger: bs.web.signature_of(me, site)?, message }
         (bs.web.from_git(try bs.vcs.VersionControl.write_tag(at.git, tag))?, .Tag)

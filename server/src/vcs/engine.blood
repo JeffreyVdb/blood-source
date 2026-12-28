@@ -157,6 +157,14 @@ pub shareable service Engine {
     /// `only_broken`, also `false` if none was ended by a signal since the last cleaning.
     fn begin_cleaning(dir: str, only_broken: bool) -> bool;
     fn end_cleaning(dir: str, clean: bool);
+    /// Around everything that makes objects in the repository at `dir` or finds them there, up to the ref that then
+    /// leads to them. Not for pushes. Waits while somebody is between the next two.
+    fn hold(dir: str);
+    fn let_go(dir: str);
+    fn is_held(dir: str) -> bool;
+    /// Whether nobody holds it, and nobody can until `end_deleting`.
+    fn begin_deleting(dir: str) -> bool;
+    fn end_deleting(dir: str);
 }
 
 /// The places that are free. The kinds are apart, so that neither slow clones nor a diff that needs
@@ -191,6 +199,8 @@ pub layer Engine.Of(git: Found): Engine {
     defer release_slots(move slots)
     let changing: std.sync.Shared<std.sync.Mutex<Vec<Changing>>> = new_changing()
     defer release_changing(move changing)
+    let held: std.sync.Shared<std.sync.Mutex<Vec<Changing>>> = new_changing()
+    defer release_changing(move held)
 
     fn found() -> Found { git.clone() }
     fn take(slot: Slot, wait_ms: u64) -> bool {
@@ -207,6 +217,13 @@ pub layer Engine.Of(git: Found): Engine {
     fn note_broken(dir: str) { changing.with_mutex({ mut all => mark_broken(mut all, dir) }) }
     fn begin_cleaning(dir: str, only_broken: bool) -> bool { changing.with_mutex({ mut all => close_off(mut all, dir, only_broken) }) }
     fn end_cleaning(dir: str, clean: bool) { changing.with_mutex({ mut all => open_again(mut all, dir, clean) }) }
+    fn hold(dir: str) {
+        while !held.with_mutex({ mut all => enter(mut all, dir) }) { slots.with { all => all.pause() } }
+    }
+    fn let_go(dir: str) { held.with_mutex({ mut all => leave(mut all, dir) }) }
+    fn is_held(dir: str) -> bool { held.with_mutex({ mut all => has_running(all, dir) }) }
+    fn begin_deleting(dir: str) -> bool { held.with_mutex({ mut all => close_off(mut all, dir, false) }) }
+    fn end_deleting(dir: str) { held.with_mutex({ mut all => open_again(mut all, dir, true) }) }
 }
 
 // A layer can only call plain functions for its own state, not generic ones.

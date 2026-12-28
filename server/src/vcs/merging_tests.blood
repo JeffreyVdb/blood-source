@@ -18,10 +18,14 @@ priv fn text_at(repo: Repository, at: ObjectId, name: str) -> str needs { Versio
 
 priv fn merged(repo: Repository, ours: ObjectId, theirs: ObjectId, kind: MergeKind) -> Merging needs { VersionControl } fails { Error } {
     let who = someone()
+    VersionControl.hold(repo)
+    defer VersionControl.release(repo)
     VersionControl.merge(repo, NewMerge { ours, theirs, kind, author: who.clone(), committer: who, message: "joined" })?
 }
 
 priv fn rebased(repo: Repository, onto: ObjectId, head: ObjectId) -> Rebased needs { VersionControl } fails { Error } {
+    VersionControl.hold(repo)
+    defer VersionControl.release(repo)
     VersionControl.rebase(repo, NewRebase { onto, head, committer: Person { name: Text.of("Eve"), email: Text.of("eve@example.org"), seconds: 1_800_000_000, zone: 0 } })?
 }
 
@@ -132,6 +136,8 @@ test "commits come from another repository, and are read there before" {
                 assert (try VersionControl.commits(repo, [new])) == Result.Err(Error.NotFound)
                 let both = Repository { dir: repo.dir.clone(), beside: .Some(fork.dir.clone()) }
                 assert VersionControl.compare(both, root, new)? == Comparison { merge_base: .Some(root), distance: AheadBehind { ahead: 1, behind: 0 } }
+                VersionControl.hold(repo)
+                defer VersionControl.release(repo)
                 VersionControl.fetch(repo, fork, new)?
                 VersionControl.fetch(repo, fork, new)?
                 assert VersionControl.commits(repo, [new])?[0].parents == [root]

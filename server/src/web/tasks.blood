@@ -36,7 +36,7 @@ pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { h
             bs.web.set_page_headers(mut call, page, found.total)
             bs.web.reply_json(mut call, 200, Overview {
                 schedules: [show_schedule(s) for s in bs.tasks.Tasks.schedules(who)?], tasks: [show_task(t) for t in found.items],
-                total: found.total, counts: bs.tasks.Tasks.totals(who)?,
+                total: found.total, counts: bs.tasks.Tasks.totals(who)?, worker: show_worker(who)?,
             })?
         },
         SHOW => bs.web.reply_json(mut call, 200, show_task(bs.tasks.Tasks.get(who, bs.web.number(call, "id")?)?))?,
@@ -67,6 +67,35 @@ priv struct Overview {
     total: i64,
     /// Of all tasks, whatever was asked for.
     counts: bs.tasks.Totals,
+    worker: Worker,
+}
+
+/// The process that does what takes long, see `bs.worker`.
+@derive(std.Json)
+pub struct Worker {
+    /// `service` if it is one of its own, `server` if the server started it, or `none`.
+    whose: str,
+    version: Option<str>,
+    since: Option<str>,
+    doing: Option<Doing>,
+    /// Jobs that nobody has begun with.
+    waiting: u64,
+}
+
+@derive(std.Json)
+pub struct Doing {
+    kind: str,
+    since: str,
+    /// `None` if it was deleted meanwhile.
+    repository: Option<bs.oversight.Named>,
+}
+
+pub fn show_worker(who: bs.access.Subject) -> Worker needs { bs.oversight.Oversight, bs.worker.Window } fails { bs.accounts.Problem } {
+    let w = bs.worker.Window.look()
+    let doing: Option<Doing> = if w.doing is .Some(d) {
+        .Some(Doing { kind: d.kind.clone(), since: bs.web.time_text(d.since), repository: bs.oversight.Oversight.named(who, d.repository)? })
+    } else { .None }
+    Worker { whose: w.whose.word(), version: w.version.clone(), since: bs.web.time_or_none(w.since), doing, waiting: w.waiting }
 }
 
 /// [[bs.tasks.ScheduleState]] with times as texts. The page of administrators shows the same.

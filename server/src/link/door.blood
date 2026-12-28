@@ -8,6 +8,8 @@ pub enum Purpose {
     Control,
     /// `ssh.socket`: the commands that sshd runs.
     Ssh,
+    /// `work/server.sock` in the data directory: a worker asks whether there is work, and can ask nothing else.
+    Worker,
 }
 
 /// A socket that listens. It has to be closed.
@@ -36,6 +38,10 @@ pub enum DoorError {
 
 /// The control socket of a data directory.
 pub fn control_socket(data: str) -> str { std.path.join(data, "control.sock") }
+/// The socket for the worker. In `work`, because a worker that is a service of its own sees little else of the data.
+pub fn worker_socket(data: str) -> str { std.path.join(std.path.join(data, "work"), WORKER_SOCKET) }
+/// Its name in there.
+pub const WORKER_SOCKET: str = "server.sock"
 
 /// The users of this machine, by name.
 pub shareable extern service Users {
