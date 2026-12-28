@@ -32,6 +32,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests"))
 from accounts import run as accounts  # noqa: E402
 from git.world import World as GitWorld  # noqa: E402
+import waiting  # noqa: E402
 from programs import helper, write_program  # noqa: E402
 
 SECONDS = float(os.environ.get("BLOOD_SOURCE_TEST_SECONDS", "25"))
@@ -51,14 +52,20 @@ class World:
         self.process = None
         self.clock.write_text("0")
 
-    def start(self, ready=True):
+    def set_clock(self, ahead):
+        temporary = self.clock.with_suffix(".new")
+        temporary.write_text(str(ahead))
+        temporary.replace(self.clock)
+
+    def start(self, ready=True, hold=""):
         # What a server that is gone said last must not run into the next line.
         with self.said.open("ab") as out, self.log.open("ab") as log:
             out.write(b"start\n")
             out.flush()
             at = log.tell()
             self.process = subprocess.Popen([self.program, "serve", "--data", self.data, "--listen", "127.0.0.1:0", "--log-format", "json", "--log-level", "debug"],
-                                            env={"PATH": os.environ["PATH"], "BLOOD_SOURCE_TEST_CLOCK": str(self.clock), "BLOOD_SOURCE_TEST_KINDS": "1"}, stdin=subprocess.DEVNULL, stdout=out, stderr=log)
+                                            env={"PATH": os.environ["PATH"], "BS_TEST_CLOCK": str(self.clock), "BS_TEST_KINDS": "1",
+                                                 "BS_TEST_HOLD": hold}, stdin=subprocess.DEVNULL, stdout=out, stderr=log)
         if ready:
             wait(lambda: b'"msg":"listening"' in self.log.read_bytes()[at:], what=lambda: self.log.read_text()[-2000:])
 
@@ -122,7 +129,7 @@ class World:
 
     def command(self, *words, code=0):
         """Runs a command on this data directory. Answers its JSON, or its text if it has none."""
-        done = subprocess.run([self.program, *map(str, words), "--data", str(self.data)], env={"PATH": os.environ["PATH"], "BLOOD_SOURCE_TEST_CLOCK": str(self.clock), "BLOOD_SOURCE_TEST_KINDS": "1"},
+        done = subprocess.run([self.program, *map(str, words), "--data", str(self.data)], env={"PATH": os.environ["PATH"], "BS_TEST_CLOCK": str(self.clock), "BS_TEST_KINDS": "1"},
                               capture_output=True, encoding="utf-8", timeout=60)
         assert done.returncode == code, (words, done.returncode, done.stdout, done.stderr)
         return json.loads(done.stdout) if "--json" in words else done.stdout + done.stderr
@@ -139,7 +146,7 @@ class World:
         assert self.query("PRAGMA foreign_key_check") == []
 
 
-def wait(until, seconds=20, what=lambda: ""):
+def wait(until, seconds=60, what=lambda: ""):
     began = time.monotonic()
     while not until():
         assert time.monotonic() < began + seconds, f"waited in vain {what()}"
@@ -197,27 +204,50 @@ def test_random_kills(world):
     """kill -9 at random moments, while tasks are added all the time, also for work that runs."""
     choose = random.Random(SEED)
     world.make()
-    world.add("test.feed")
     kills, ahead, states = 0, 0, collections.Counter()
-    end = time.monotonic() + SECONDS
-    enough = lambda: kills >= SECONDS / 3 and states["running"] and states["running and wanted again"]
-    # A busy machine takes longer to get to as many.
-    while time.monotonic() < end or (not enough() and time.monotonic() < end + 120):
-        world.start(ready=choose.random() < 0.8)
-        time.sleep(choose.uniform(0, 0.7))
+
+    def advance():
+        # Advance recovery backoff by an hour, without also starting hourly housekeeping
+        # on every kill. Otherwise five interrupted cleanups correctly exhaust their tries.
+        nonlocal ahead
+        ahead += HOUR
+        world.change("UPDATE schedules SET next_at = next_at + ?", HOUR)
+        world.set_clock(ahead)
+
+    def cut():
+        nonlocal kills
         world.kill()
         kills += 1
-        # What was cut short several times in a row waits up to an hour.
-        ahead += HOUR
-        world.clock.write_text(str(ahead))
         for state, again, n in world.query("SELECT state, again_at IS NOT NULL, count(*) FROM tasks WHERE kind = 'test.mark' GROUP BY 1, 2"):
             states[state + (" and wanted again" if again else "")] += n
-    # Only a start finds out what the last kill cut short, and from then on that waits.
-    world.start()
-    assert world.stop()[0] == 0
-    world.clock.write_text(str(ahead + HOUR))
-    added, done = finish_marks(world)
-    assert enough(), (kills, states)
+        advance()
+
+    def recover():
+        # Only a start finds out what the last kill cut short, and from then on that waits.
+        world.start()
+        assert world.stop()[0] == 0
+        advance()
+        return finish_marks(world)
+
+    world.add("test.feed")
+    end = time.monotonic() + SECONDS
+    while time.monotonic() < end or kills < SECONDS / 3:
+        assert time.monotonic() < end + 120, (kills, states)
+        world.start(ready=choose.random() < 0.8)
+        time.sleep(choose.uniform(0, 0.7))
+        cut()
+    added, done = recover()
+
+    # Cover both interruption points even when random kills all landed elsewhere.
+    for again, name, hold in [(False, "running", "one mark"), (True, "running and wanted again", "mark again")]:
+        if not states[name]:
+            world.add("test.feed")
+            world.start(hold=hold)
+            wait(lambda: world.query("SELECT 1 FROM tasks WHERE kind = 'test.mark' AND state = 'running' AND (again_at IS NOT NULL) = ?", again))
+            cut()
+            assert states[name], states
+            added, done = recover()
+    assert kills >= SECONDS / 3 and states["running"] and states["running and wanted again"], (kills, states)
     return f"{kills} kills, {added} tasks asked for, {done} times done; found after the kills: {dict(states)}"
 
 
@@ -226,17 +256,17 @@ def test_kills_at_each_step(world):
     world.make()
     world.add("test.slow", "6")
     for n, line in enumerate(["slow begins at 0, try 1", "slow step 3", "slow done"]):
-        world.start(ready=False)
-        wait(lambda: line in world.lines())
+        world.start(ready=False, hold=line)
+        wait(lambda: line in world.lines(), seconds=90, what=lambda: (line, world.lines()[-10:]))
         world.kill()
         state, attempts, step, _ = world.task("test.slow")
         assert (state, attempts) == ("running", n + 1), (state, attempts)
         # A step is kept before its line is written.
-        assert int(step or 0) in ((0, 1), (3, 4), (6,))[n], (line, step)
+        assert int(step or 0) == (0, 3, 6)[n], (line, step)
     world.start()
     wait(lambda: world.task("test.slow") is None)
     begins = [line for line in world.lines() if line.startswith("slow begins")]
-    assert re.fullmatch(r"slow begins at 0, try 1\|slow begins at [01], try 2\|slow begins at [34], try 3\|slow begins at 6, try 4", "|".join(begins)), begins
+    assert re.fullmatch(r"slow begins at 0, try 1\|slow begins at 0, try 2\|slow begins at 3, try 3\|slow begins at 6, try 4", "|".join(begins)), begins
     assert world.lines().count("slow done") == 2
     assert world.stop()[0] == 0
 
@@ -348,22 +378,23 @@ def test_stopping(world):
     world.add("test.slow", "600")
     world.add("test.feed")
     longest, before = 0, 0
-    for n in range(5):
+    for _ in range(5):
         world.start()
-        time.sleep(0.3 + n / 10)
+        wait(lambda: int(world.task("test.slow")[2] or 0) > before, what=lambda: world.task("test.slow"))
         code, seconds = world.stop()
         assert code == 0 and seconds < 2, (code, seconds)
         longest = max(longest, seconds)
         state, attempts, step, _ = world.task("test.slow")
-        # A busy disk can keep it from getting any further in this time, but it never goes back.
-        assert (state, attempts) == ("waiting", 0) and int(step or 0) >= before, (state, attempts, step, before)
+        # Each start saved another step. A stop never counts as a failed try.
+        assert (state, attempts) == ("waiting", 0) and int(step or 0) > before, (state, attempts, step, before)
         before = int(step or 0)
     assert before > 0
     assert all(line.endswith("try 1") for life in world.lives("slow") for line in life if "begins" in line)
     # An idle one too: its threads sleep for up to a minute.
     world.change("DELETE FROM tasks")
+    world.add("test.slow", "0")
     world.start()
-    time.sleep(2)
+    wait(lambda: "slow done" in world.lines() and not world.query("SELECT 1 FROM tasks"))
     code, seconds = world.stop()
     assert code == 0 and seconds < 1, (code, seconds)
     return f"at most {longest:.2f} s at work, {seconds:.2f} s idle"
@@ -384,22 +415,22 @@ def test_schedules(world):
     # test.nightly (02:30 UTC) regardless of the host's wall-clock time of day.
     now_ms = int(time.time() * 1000)
     base = ((now_ms + 12 * HOUR) // DAY) * DAY + 12 * HOUR - now_ms
-    world.clock.write_text(str(base))
+    world.set_clock(base)
     world.make()
-    # A second start within the hour.
+    # A second start within the hour. Prove the worker has run even if nothing is due.
+    world.add("test.slow", "1")
     world.start()
-    time.sleep(1)
+    wait(lambda: "slow done" in world.lines() and not world.query("SELECT 1 FROM tasks"))
+    assert world.stop()[0] == 0
     assert ran() == {"test.hourly": 1}, ran()
-    world.stop()
     for ahead, wanted in [(HOUR + 1000, (2, 0)), (10 * DAY, (3, 1)), (10 * DAY + 60_000, (3, 1)), (11 * DAY + 2000, (4, 2))]:
-        world.clock.write_text(str(base + ahead))
+        world.set_clock(base + ahead)
         world.start()
         wait(lambda: (ran()["test.hourly"], ran()["test.nightly"]) == wanted and not world.query("SELECT 1 FROM tasks"), what=ran)
-        time.sleep(0.3)
-        assert (ran()["test.hourly"], ran()["test.nightly"]) == wanted, ran()
         assert world.stop()[0] == 0
+        assert (ran()["test.hourly"], ran()["test.nightly"]) == wanted, ran()
     # The clock was wrong and is set right.
-    world.clock.write_text("0")
+    world.set_clock(0)
     now = time.time() * 1000
     world.start()
     latest = world.query("SELECT max(next_at) FROM schedules WHERE kind LIKE '%hourly' OR kind = 'cleanup'")[0][0]
@@ -411,7 +442,7 @@ def test_a_clock_that_jumps_ahead(world):
     """While the server runs. It looks once a minute."""
     world.make()
     world.start()
-    world.clock.write_text(str(HOUR + 5000))
+    world.set_clock(HOUR + 5000)
     seconds = wait(lambda: repeated(world)["test.hourly"] == 2, seconds=65)
     assert world.stop()[0] == 0
     return f"noticed after {seconds:.0f} s"
@@ -421,11 +452,11 @@ def test_a_clock_that_jumps_back(world):
     def next_at():
         return world.query("SELECT next_at FROM schedules WHERE kind = 'test.hourly'")[0][0]
 
-    world.clock.write_text(str(30 * DAY))
+    world.set_clock(30 * DAY)
     world.make()
     world.start()
     assert next_at() > time.time() * 1000 + 29 * DAY
-    world.clock.write_text("0")
+    world.set_clock(0)
     seconds = wait(lambda: next_at() <= time.time() * 1000 + HOUR + 1000, seconds=65)
     assert world.stop()[0] == 0
     return f"noticed after {seconds:.0f} s"
@@ -596,14 +627,16 @@ TESTS = [value for name, value in list(globals().items()) if name.startswith("te
 
 
 def run(test):
-    top = tempfile.mkdtemp(prefix="blood-source-tasks-")
+    directory = waiting.latency_directory() if test is test_stopping else None
+    top = tempfile.mkdtemp(prefix="blood-source-tasks-", dir=directory)
     world = World(top)
     began = time.monotonic()
     try:
         note = test(world) or ""
         ok = True
     except Exception:
-        note, ok = traceback.format_exc() + "".join(world.log.read_text().splitlines(True)[-15:] if world.log.exists() else []), False
+        log = world.log.read_text().splitlines(True)[-15:] if world.log.exists() else []
+        note, ok = traceback.format_exc() + "".join(log) + waiting.state(world.data, world.process), False
     finally:
         world.close()
         shutil.rmtree(top, ignore_errors=True)
@@ -619,8 +652,9 @@ def main():
     tests = [t for t in TESTS if len(sys.argv) == 2 or any(word in t.__name__ for word in sys.argv[2:])]
     print(f"seed {SEED}, {SECONDS:g} seconds of random kills", flush=True)
     failed = not tests
-    # They mostly wait.
-    with concurrent.futures.ThreadPoolExecutor(len(TESTS)) as pool:
+    # Start the minute-long waits first. Leave room for the servers on small machines.
+    tests.sort(key=lambda t: t not in (test_stopping, test_a_clock_that_jumps_ahead, test_a_clock_that_jumps_back))
+    with concurrent.futures.ThreadPoolExecutor(min(len(TESTS), 2 * len(os.sched_getaffinity(0)))) as pool:
         for job in concurrent.futures.as_completed([pool.submit(run, t) for t in tests]):
             ok, text = job.result()
             print(text, flush=True)

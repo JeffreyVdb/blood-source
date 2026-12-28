@@ -1,0 +1,53 @@
+"""What can be seen without asking a stuck server for an answer."""
+
+import collections
+import contextlib
+import os
+import shutil
+import sqlite3
+from pathlib import Path
+
+
+def latency_directory():
+    """Isolate latency measurements from neighbours syncing disks. Never for durability tests."""
+    memory = Path("/dev/shm")
+    if os.access(memory, os.W_OK) and shutil.disk_usage(memory).free > (64 << 20):
+        return memory
+    return None
+
+
+def state(data, process, lines=()):
+    """Bound the output and the database wait. Never print command arguments or credentials."""
+    report = []
+    if process:
+        report.append(f"pid {process.pid}, exit {process.poll()}")
+        pending = [process.pid]
+        seen = set()
+        while pending and len(seen) < 30:
+            pid = pending.pop()
+            if pid in seen:
+                continue
+            seen.add(pid)
+            proc = Path("/proc", str(pid))
+            with contextlib.suppress(OSError):
+                name = (proc / "comm").read_text().strip()
+                waits = collections.Counter()
+                for thread in (proc / "task").iterdir():
+                    with contextlib.suppress(OSError):
+                        waits[(thread / "wchan").read_text().strip()] += 1
+                        pending.extend(map(int, (thread / "children").read_text().split()))
+                report.append(f"{name} {pid} waits {dict(waits)}")
+    if data:
+        try:
+            with contextlib.closing(sqlite3.connect(f"file:{data}/blood-source.db?mode=ro", uri=True, timeout=0.1)) as db:
+                for name, query in [
+                    ("tasks", "SELECT id, kind, state, attempts, due_at, cut_short FROM tasks ORDER BY due_at LIMIT 12"),
+                    ("interrupted work", "SELECT * FROM careful_steps LIMIT 12"),
+                    ("events", "SELECT name, position FROM event_consumers LIMIT 12"),
+                ]:
+                    report.append(f"{name}: {db.execute(query).fetchall()}")
+        except sqlite3.Error as error:
+            report.append(f"database: {error}")
+    if lines:
+        report.append(f"last messages: {[line['msg'] for line in lines[-12:] if line]}")
+    return "\n".join(report)

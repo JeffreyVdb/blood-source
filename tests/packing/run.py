@@ -255,7 +255,7 @@ def shop(**more):
         try:
             yield s
         except BaseException:
-            print(s.state(), flush=True)
+            print(s.state(), s.server.state() if s.server else "", flush=True)
             raise
         finally:
             s.close()

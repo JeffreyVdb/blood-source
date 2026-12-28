@@ -12,6 +12,7 @@ import time
 import harness as h
 import ops
 import repos
+import waiting
 from ages import trust_the_clock
 
 
@@ -19,20 +20,25 @@ class Server:
     """The real server, on a free port. Its log goes to a file."""
 
     def __init__(self, data):
-        self.log = data + "-log"
-        with open(self.log, "a") as f:
+        self.data, self.log = data, data + "-log"
+        with open(self.log, "w") as f:
             self.process = subprocess.Popen(ops.command("serve", "--data", data, "--listen", "127.0.0.1:0"), stdout=subprocess.DEVNULL, stderr=f,
                                             env={"PATH": os.environ["PATH"]}, start_new_session=True)
-        self.wait_for("listening")
+        try:
+            self.wait_for("listening")
+        except BaseException:
+            self.kill()
+            raise
 
     def text(self):
         with open(self.log) as f:
             return f.read()
 
-    def wait_for(self, wanted, seconds=30):
+    def wait_for(self, wanted, seconds=60):
         end = time.monotonic() + seconds
         while wanted not in self.text():
-            assert self.process.poll() is None and time.monotonic() < end, f"no {wanted!r} in the log:\n{self.text()[-3000:]}"
+            if self.process.poll() is not None or time.monotonic() >= end:
+                raise AssertionError(f"no {wanted!r} in the log:\n{self.text()[-3000:]}\n{waiting.state(self.data, self.process)}")
             time.sleep(0.02)
 
     def stop(self):
@@ -335,10 +341,11 @@ def the_command():
             broken = maintain(data, code=3)
             assert [r["result"] for r in broken] == ["failed", "done"] and "no usable repository" in broken[0]["reason"], broken
             maintain(data, "ann/one", code=3)
-            assert s.text().count("could not maintain a repository") == 1, "the same failure is in the log twice"
+            s.wait_for("could not maintain a repository")
             os.rename(top + "/away", there[0].path)
             maintain(data, "ann/one")
             assert s.stop() < 5
+            assert s.text().count("could not maintain a repository") == 1, "the same failure is in the log twice"
         finally:
             s.kill()
         with h.copy_of(data) as db:

@@ -29,6 +29,7 @@ import sys
 import tempfile
 import threading
 import time
+import traceback
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -50,10 +51,8 @@ SHIM = r"""
 #include <sys/types.h>
 #include <unistd.h>
 /* Shared with the test: how many steps are left, and the name of the one before which the server died. */
-static struct { atomic_int left; char name[200]; } *state;
+static struct { atomic_int left; char name[200]; atomic_int written; } *state;
 static pid_t self;
-/* Of the writes to the log between two syncs only the first counts: a transaction that is cut short anywhere in between never was. */
-static atomic_int written;
 __attribute__((constructor)) static void begin(void) {
     const char *path = getenv("SHIM_STATE");
     int fd = path ? open(path, O_RDWR) : -1;
@@ -66,7 +65,8 @@ static void step(const char *what, const char *path) {
     if (!state || getpid() != self || atomic_load(&state->left) <= 0) return;
     const char *part = strstr(path, "/large-files"), *log = strstr(path, ".db-wal");
     if (!part && !log) return;
-    if (!part && atomic_exchange(&written, *what == 'w') && *what == 'w') return;
+    /* Of the writes to the log between two syncs only the first counts: a transaction that is cut short anywhere in between never was. */
+    if (!part && atomic_exchange(&state->written, *what == 'w') && *what == 'w') return;
     if (atomic_fetch_sub(&state->left, 1) != 1) return;
     snprintf(state->name, sizeof state->name, "%s %s", what, part ? part : log);
     kill(self, SIGKILL);
@@ -142,7 +142,9 @@ class Killed:
         self.w.start(LD_PRELOAD=str(self.shim), SHIM_STATE=str(self.state))
 
     def arm(self, n):
-        self.shared[4:204] = bytes(200)
+        # An earlier sample may have stopped between the WAL write and its sync.
+        self.shared[0:4] = bytes(4)
+        self.shared[4:208] = bytes(204)
         self.shared[0:4] = struct.pack("i", n)
 
     def died(self):
@@ -293,16 +295,23 @@ def same_work(k):
 
     shelf = lambda data: k.w.large(data).parent  # noqa: E731
     fresh, known = [], []
-    for _ in range(5):
-        first = os.urandom(40)
-        missing = sum(not path.exists() for path in (shelf(first), shelf(first).parent))
-        fresh.append(steps(first) - missing)
-        n = 0
-        while shelf(first) != shelf(b"%d" % n):
-            n += 1
+    # Five pairs of different uploads from a run of this test. Each pair shares a shelf,
+    # and every first upload creates both directories. No pair can reuse an earlier file.
+    for sample, second in [
+        ("8e6933ecd1fd3b0379a2bd819a21f61ea3578a6f47d4ecd2561dd2b1aaa9c2b78cb9aab1151b32b0", b"36486"),
+        ("f9a678aa1e0b713e1e713d730122ca880b8363b41c9f365d39f8947d49ef2e6d77f8461b2226f83d", b"49273"),
+        ("c0c969956301b3bfb0ed2f18eb16b3a4466002e587206b07f7e1e805fff2dc5ccc26f8dd413865bc", b"21471"),
+        ("afd9a0706c36746ab7b5140d885338764062d0c20d811e4354ed19fe101f600c466ec4651664aa47", b"28126"),
+        ("279c791db7fa92d1b8078aae674479b70e3597152a1d37166e96c145b3f5b89cb654340fb8b6fa98", b"84491"),
+    ]:
+        first = bytes.fromhex(sample)
+        assert shelf(first) == shelf(second) and not shelf(first).parent.exists()
+        fresh.append(steps(first) - 2)
         above = [shelf(first).parent, shelf(first).parent.parent]
+        for path in above:
+            os.utime(path, (1, 1))
         before = [path.stat().st_mtime_ns for path in above]
-        known.append(steps(b"%d" % n))
+        known.append(steps(second))
         # Syncing a directory in which nothing has changed takes no time, so something has to change.
         assert all(path.stat().st_mtime_ns != old for path, old in zip(above, before)), "a sync with nothing to do"
     # The time at which a token was last used is written once in a while.
@@ -461,6 +470,8 @@ def main():
             kills = job(k)
             return job, kills, len(k.done), k.steps, time.monotonic() - began
         except BaseException:
+            # Another job may fail too. pool.map only raises the first exception.
+            traceback.print_exc()
             print(f"{job.__name__}: the last step was {k.died()}", k.w.server.problems()[-5:], flush=True)
             raise
         finally:

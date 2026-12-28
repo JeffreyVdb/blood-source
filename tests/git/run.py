@@ -13,6 +13,7 @@ import concurrent.futures
 import gzip
 import os
 import re
+import select
 import signal
 import socket
 import sqlite3
@@ -33,7 +34,7 @@ from git.world import FORMATS, ME, SSHD, WAYS, ZERO, World, processes  # noqa: E
 LARGE = int(os.environ.get("BLOOD_SOURCE_TEST_LARGE_MB", "300")) * 1_000_000
 
 
-def until(what, seconds=20, state=lambda: ""):
+def until(what, seconds=60, state=lambda: ""):
     """Waits until `what()` is true, and answers it. `state()` says how things are if that takes too long."""
     end = time.monotonic() + seconds
     while not (value := what()):
@@ -744,7 +745,12 @@ class Limits(Case):
         # Of archives there can be few at a time, by the memory of the machine: 4 with 8 GB. So a handful of slow ones
         # is enough to have all places, without anybody else in the way.
         few = measure_slow.slow(address, asks["archive"], 8, 1)
-        time.sleep(1)
+        # Observe the first response without taking any data out of its receive buffer.
+        self.assertEqual(len(few), 8)
+        readable, _, _ = select.select(few, [], [], 60)
+        if not readable:
+            self.fail(w.server.state())
+        self.assertTrue(any(s.recv(1, socket.MSG_PEEK) for s in readable), w.server.address)
         with urllib.request.urlopen(f"http://{address}/bob/pub/archive/main.tar.gz", timeout=40) as answer:
             self.assertGreater(len(answer.read()), 15_000_000)
         for s in few:

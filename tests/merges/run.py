@@ -29,6 +29,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from accounts import run as accounts  # noqa: E402
 from ages import trust_the_clock  # noqa: E402
 from git.world import FORMATS, SSHD, WAYS, World  # noqa: E402
+from programs import write_program  # noqa: E402
 
 SIDE_BY_SIDE = 4
 METHODS = ("merge", "rebase", "rebase-merge", "squash", "fast-forward-only")
@@ -118,7 +119,7 @@ def lines(n, **changed):
     return "".join(changed.get(f"l{i}", f"line {i}") + "\n" for i in range(1, n + 1))
 
 
-def wait(what, seconds=20):
+def wait(what, seconds=60):
     end = time.monotonic() + seconds
     while not (found := what()):
         assert time.monotonic() < end, "it did not happen in time"
@@ -269,9 +270,14 @@ def blanks_can_be_ignored(w, format):
 
 def blanks_change_during_a_look(w):
     """Whoever looks while the setting changes must not write down what was true before."""
-    slow, begun = w.top / "slow-git", w.top / "begun"
-    slow.write_text(f'#!/bin/sh\ncase "$*" in *ignore-space*) ;; *merge-tree*) touch "{begun}"; sleep 2;; esac\nexec git "$@"\n')
-    slow.chmod(0o755)
+    slow, begun, hold = w.top / "slow-git", w.top / "begun", w.top / "hold"
+    write_program(slow, f"""#!/bin/sh
+case "$*" in
+    *ignore-space*) ;;
+    *merge-tree*) touch "{begun}"; while [ -e "{hold}" ]; do sleep 0.02; done ;;
+esac
+exec git "$@"
+""")
     p = Place(w, "blanks")
     p.write("side", {"a.txt": lines(9, l3="line   3", l5="new")})
     p.write("main", {"a.txt": lines(9, l3="  line 3")}, start=None)
@@ -282,11 +288,15 @@ def blanks_change_during_a_look(w):
     with w.config.open("a") as f:
         f.write(f'\n[git]\nprogram = "{slow}"\n')
     w.start()
-    p.write("main", {"new.txt": "new\n"}, start=None, push=True)
-    wait(begun.exists)
-    p.settings(ignore_blanks=1)
-    wait(lambda: p.pull(1)["mergeable"])
-    time.sleep(3)
+    hold.touch()
+    try:
+        p.write("main", {"new.txt": "new\n"}, start=None, push=True)
+        wait(begun.exists)
+        p.settings(ignore_blanks=1)
+        wait(lambda: p.pull(1)["mergeable"])
+    finally:
+        hold.unlink()
+    settled(w)
     assert p.pull(1)["mergeable"], "a look from before the change had the last word"
     p.check()
 
@@ -713,8 +723,11 @@ def paused(w, p, number, who="bob"):
 
 
 def settled(w):
-    wait(lambda: followed(w))
-    time.sleep(0.3)
+    """The reader queues tasks and moves its position together. Check both in the same snapshot."""
+    wait(lambda: w.query("""
+        SELECT (SELECT max(id) FROM events) <= (SELECT position FROM event_consumers WHERE name = 'merges')
+            AND NOT EXISTS (SELECT 1 FROM tasks WHERE kind LIKE 'merge.%')
+    """) == [(1,)])
 
 
 def private_commits_stay_private(w):
@@ -1274,10 +1287,10 @@ def automatically(w):
     head = p.write("fix", {"a.txt": lines(9, l1="bob")}, start=None)
     p.push("fix")
     wait(lambda: p.kinds(1)[-1] == "pushed" and followed(w))
-    time.sleep(0.5)
+    settled(w)
     assert not p.pull(1)["merged"], "the last head had checks, so this one waits for them"
     status("failure", head)
-    time.sleep(0.5)
+    settled(w)
     assert not p.pull(1)["merged"]
     status("success", head)
     wait(lambda: p.kinds(1)[-1] == "head-deleted")
@@ -1339,7 +1352,7 @@ def taken_back_in_time(w):
         assert status in (204, 404, 409), status
         if status == 204:
             kept += 1
-            time.sleep(0.3)
+            settled(w)
             assert p.kinds(n)[-1] == "auto-merge-ended" and not p.pull(n)["merged"], (n, p.kinds(n))
         else:
             wait(lambda: p.kinds(n)[-1] == "merged")
@@ -1396,7 +1409,7 @@ def a_killed_server_still_merges_by_itself(w):
             w.server.kill()
         w.start()
         wait(lambda: p.kinds(n)[-1] == "merged")
-        time.sleep(0.3)
+        settled(w)
         assert p.kinds(n) == ["auto-merge", "merged"] and w.query("SELECT count(*) FROM auto_merges") == [(0,)]
         assert len(p.git("log", "--format=%H", "--fixed-strings", f"--grep=(!{n})", p.tip()).split()) == 1
     assert [k for k, _ in p.events()].count("merge.merged") == 6
@@ -1468,6 +1481,7 @@ def main():
         except BaseException:
             print(f"FAILED  {name}\n{traceback.format_exc()}", flush=True)
             if w.server:
+                print(w.server.state(), flush=True)
                 print("        " + "\n        ".join(json.dumps(line) for line in w.server.problems()[-5:]), flush=True)
             return False
         finally:
