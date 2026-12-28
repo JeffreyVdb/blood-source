@@ -35,7 +35,8 @@ priv fn too_much() -> sql.Query {
             AND step NOT IN ('SCAN CONSTANT ROW', 'SCAN runners', 'SCAN action_schedules USING COVERING INDEX sqlite_autoindex_action_schedules_1')
             AND step NOT LIKE '% USING INDEX jobs_waiting' AND step NOT LIKE '% USING INDEX jobs_running' AND step NOT LIKE '% USING INDEX runs_open'
             AND NOT (step = 'SCAN a' AND statement LIKE 'WITH RECURSIVE around%'))
-        OR step LIKE '% runs_by_repository (repository_id=?)' OR step LIKE '% runs_by_workflow (repository_id=?)' ORDER BY step"
+        OR step LIKE '% runs_by_repository (%' OR (step LIKE '% jobs_by_repository (%' AND statement NOT LIKE 'UPDATE jobs SET owner_id%')
+        OR step LIKE '% runs_by_workflow (repository_id=?)' ORDER BY step"
 }
 
 test "nothing that the engine does often reads more than it has to" {
