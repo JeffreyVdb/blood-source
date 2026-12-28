@@ -136,6 +136,7 @@ def moves(k):
 def files(k):
     """A file of a release."""
     release = k.ask("POST", "", {"tag_name": "v1"})[1]["id"]
+    [(version,)] = k.w.query("SELECT version FROM releases WHERE id = ?", release)
     confirmed = {}
 
     def act(given):
@@ -148,6 +149,7 @@ def files(k):
     def again(given, ended, step):
         assert ended or step
         there = {a["name"]: a for a in k.ask("GET", f"/{release}/assets")[1]}
+        assert k.w.query("SELECT version FROM releases WHERE id = ?", release) == [(version + len(there),)]
         for name in there:
             [(sha256,)] = k.w.query("SELECT sha256 FROM attachments WHERE name = ?", name)
             assert sha(k.w.call("GET", f"bob/tool/releases/download/v1/{name}", None, "bob")[1]) == sha256, "a file of a release without its contents"

@@ -14,9 +14,11 @@ pub fn check_upload(who: bs.access.Subject, repository: i64, release: i64) needs
     let _ = present(repository, release)?
 }
 
-/// Something in the release changed that is not its text.
+/// In the transaction that changes a file. Once the push for a tag is announced, its files must stay as they were too.
 pub fn touch(release: i64) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
-    let _ = bs.work.run(sql"UPDATE releases SET updated_at = max(updated_at + 1, ${bs.db.now()}) WHERE id = $release")?
+    let changed = bs.work.run(sql"UPDATE releases SET version = version + 1, updated_at = max(updated_at + 1, ${bs.db.now()})
+        WHERE id = $release AND NOT EXISTS (SELECT 1 FROM release_intents WHERE release_id = $release)")?
+    if changed == 0 { fail outdated() }
 }
 
 /// A release that whoever may write sees: one that waits for its first tag is not there yet.

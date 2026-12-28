@@ -247,14 +247,19 @@ priv fn release_at(d: Desk, tag: Option<str>) -> SeenRelease needs { Machine } f
     understood<SeenRelease>(d.forge.ask(.Get, "${our_releases(d)}/$path", "")?.body)?
 }
 
+priv fn outdated_release(tag: str) -> Problem {
+    Problem {
+        what: "Somebody else changed the release ${bs.system.quoted(safe(tag))} or its files after this command read it, or is publishing it.",
+        next: "Look at it with \"release show\", and run the command again if it is still right.", exit: .NotNow, code: "outdated",
+    }
+}
+
 /// Changes a release if it is still the one that this command read, so that it never publishes or replaces what somebody else wrote.
 priv fn change_release(d: Desk, r: SeenRelease, e: EditedRelease) -> SeenRelease needs { Machine } fails { Problem } {
+    if r.version is .None { fail outdated_release(r.tag_name) }
     let sent = EditedRelease { version: r.version, ..e.clone() }
     let reply = d.forge.ask(.Patch, "${our_releases(d)}/${r.id}", std.json.encode(sent)) catch {
-        p => if p.code == "outdated" { fail Problem {
-            what: "Somebody else changed the release ${bs.system.quoted(safe(r.tag_name))} after this command read it, or is publishing it. This command did not change it.",
-            next: "Look at it with \"release show\", and run the command again if it is still right.", exit: .NotNow, code: p.code.clone(),
-        } } else { fail p },
+        p => if p.code == "outdated" { fail outdated_release(r.tag_name) } else { fail p },
     }
     understood<SeenRelease>(reply.body)?
 }
@@ -365,7 +370,15 @@ priv fn create_release(c: ReleaseCreateArguments) -> Exit needs { Machine } fail
     let sent: Vec<SentFile> = []
     try {
         for path in c.file { let _ = add_file(d, made.id, path, mut sent)? }
-        let now = if c.draft { made.clone() } else { publish_release(d, made)? }
+        let now = if c.draft { made.clone() } else {
+            // Each upload raised the version once. Check the files too, and publish only that version.
+            let before = made.version ?? fail outdated_release(c.tag)
+            let expected = before.checked_add(sent.len().to_i64()) ?? fail outdated_release(c.tag)
+            let draft = understood<SeenRelease>(d.forge.ask(.Get, "${our_releases(d)}/${made.id}", "")?.body)?
+            if !draft.draft || draft.version != .Some(expected) || draft.assets.len() != sent.len()
+                || arrived(c.file, sent, draft.assets).there.len() != sent.len() { fail outdated_release(c.tag) }
+            publish_release(d, draft)?
+        }
         release_changed(d, now, if c.draft { "saved as a draft" } else { "published" }, c.output)?
     } catch {
         p => fail left_halfway(d, c, made.id, sent, p),

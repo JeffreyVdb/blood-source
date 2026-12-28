@@ -340,6 +340,20 @@ class Commands(Case):
         # Whoever looks again publishes what is there now.
         self.assertIn("published", self.run_it("bob", "release", "publish", "v2"))
 
+    def test_publish_after_another_writer_adds_a_file(self):
+        draft = self.ask("bob", "POST", f"{self.path}/releases", {"tag_name": "v1", "draft": True}, 201)
+
+        def upload(method, path, text):
+            if method == "GET" and path.endswith("/releases/tags/v1"):
+                assets = f"/api/v1/{self.path}/releases/{draft['id']}/assets"
+                self.assertEqual(self.raw("erin", "POST", f"{assets}?name=extra", b"private", **{"Content-Type": "application/octet-stream"})[0], 201)
+
+        with Between(self.server.address, upload) as url:
+            said = self.run_it("bob", "release", "publish", "v1", code=6, BLOOD_SOURCE_URL=url)
+        self.assertIn('Somebody else changed the release "v1"', said)
+        now = self.ask("bob", "GET", f"{self.path}/releases/tags/v1")
+        self.assertEqual((now["draft"], [a["name"] for a in now["assets"]]), (True, ["extra"]))
+
     def test_what_is_said_of_files_after_a_failure(self):
         """The names, sizes and contents count, and not how many there are."""
         for name, text in (("a.txt", "mine\n"), ("b.txt", "too\n")):

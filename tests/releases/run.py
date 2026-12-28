@@ -289,11 +289,11 @@ class Using(Case):
         self.send(r, b"text")
         for path in ("/latest", "/tags/v1", f"/{r['id']}"):
             mine, theirs = self.own("dave", "GET", path), self.api("dave", "GET", path)
-            self.assertEqual((mine.pop("version"), mine["assets"][0].pop("sha256")), (2, sha(b"text")))
+            self.assertEqual((mine.pop("version"), mine["assets"][0].pop("sha256")), (3, sha(b"text")))
             self.assertEqual(mine, theirs)
-        now = self.own("bob", "PATCH", f"/{r['id']}", {"title": "A", "version": 2})
-        self.assertEqual(now["version"], 3)
-        self.assertEqual(self.own("erin", "PATCH", f"/{r['id']}", {"title": "B", "version": 2}, 409), "outdated")
+        now = self.own("bob", "PATCH", f"/{r['id']}", {"title": "A", "version": 3})
+        self.assertEqual(now["version"], 4)
+        self.assertEqual(self.own("erin", "PATCH", f"/{r['id']}", {"title": "B", "version": 3}, 409), "outdated")
         draft = self.own("bob", "POST", "", {"tag": "side/v2", "draft": True}, 201)
         self.assertEqual(self.own("bob", "GET", "/tags/side%2Fv2"), draft)
         for path in ("/tags/side/v2", f"/{draft['id']}"):

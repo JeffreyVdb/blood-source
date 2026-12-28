@@ -75,7 +75,7 @@ blood-source release upload "$GITHUB_REF_NAME" build/tool.tar.gz build/SHA256SUM
 | Request | What |
 |---|---|
 | `GET releases/{id}`, `GET releases/latest`, `GET releases/tags/{tag}` | As in `/api/v1`, and also `version`, the `sha256` of each file, and `lost_files` if there are any |
-| `POST releases`, `PATCH releases/{id}` | As in `/api/v1`, with `version` in a change, and an empty text really empties. If the release has another version by now, the answer is 409, `outdated`. The answers are those of the line above. Files do not change the version |
+| `POST releases`, `PATCH releases/{id}` | As in `/api/v1`, with `version` in a change, and an empty text really empties. If the release has another version by now, the answer is 409, `outdated`. The answers are those of the line above. Adding, renaming, deleting or restoring a file raises the version by one |
 | `GET releases/deleted`, `POST releases/{id}/undelete` | What can come back, the last one that was deleted first, in pages (`page`, `limit`) and with `tag` only those of one tag, and bringing it back |
 | `GET releases/{id}/deleted-assets`, `POST releases/{id}/assets/{attachment_id}/undelete` | The same for the files of one release |
 
