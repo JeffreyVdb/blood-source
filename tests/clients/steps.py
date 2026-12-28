@@ -315,7 +315,7 @@ def gt_repositories(s):
     do("repo", "activity", no=True)
     do("repo", "license", "list", no=True)
     do("repo", "gitignore", "list", no=True)
-    do("repo", "deploy-key", "list", no=True)
+    do("repo", "deploy-key", "list")
     do("browse", "--no-browser")
     do("branch", "list", says="topic-1")
     do("branch", "view", "topic-1", says="topic-1")
@@ -339,8 +339,8 @@ def gt_repositories(s):
     do("tag", "view", "v0.1")
     do("tag", "create", "v0.2", "--target", "main", "--message", "Second")
     do("tag", "delete", "v0.2", "--yes")
-    do("tag", "protection", "list", no=True)
-    do("tag", "protect", "v*", "--allow-user", "bob", no=True)
+    do("tag", "protection", "list")
+    do("tag", "protect", "v*", "--allow-user", "bob")
     do("label", "list", says="bug")
     step = do("label", "create", "later", "--color", "aabbcc", "--description", "Not now")
     do("label", "edit", s.id_in(step), "--name", "much-later")
@@ -551,8 +551,9 @@ def gt_webhooks(s):
     do("webhook", "create", "http://hooks.example/groups", "--events", "issues_only,pull_request", name="webhook create GROUPS")
     for event in ["wiki", "release", "package", "workflow_run", "workflow_job"]:
         do("webhook", "create", "http://hooks.example/later", "--events", event, name=f"webhook create {event}", no=True)
-    for kind, more in [("slack", ["--config", "channel=#builds"]), ("discord", []), ("dingtalk", []), ("telegram", []), ("msteams", []), ("feishu", []), ("wechatwork", [])]:
-        do("webhook", "create", f"http://hooks.example/{kind}", "--type", kind, *more, name=f"webhook create {kind}", no=True)
+    for kind, more in [("slack", ["--config", "channel=#builds"]), ("discord", []), ("dingtalk", []), ("msteams", []), ("feishu", []), ("wechatwork", [])]:
+        do("webhook", "create", f"http://hooks.example/{kind}", "--type", kind, *more, name=f"webhook create {kind}")
+    do("webhook", "create", "http://hooks.example/bot12:abc/sendMessage?chat_id=-5", "--type", "telegram", name="webhook create telegram")
     do("webhook", "create", "http://hooks.example/gogs", "--type", "gogs", name="webhook create GOGS")
     do("webhook", "create", "ftp://hooks.example/", code=2, name="webhook create FTP")
     do("webhook", "delete", one, "--yes")

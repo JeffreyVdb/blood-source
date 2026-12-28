@@ -279,8 +279,19 @@ If a password got in, change it.
 - For a merge it holds for all commits of the merge request, whatever the method. A squash would hide who made them. What the server makes itself, it signs. If it cannot, it refuses, and only a fast-forward is left. Whoever may merge past the rules can do that here too.
 - At most 1,000 new commits are checked at once. More are refused, and have to come in parts.
 - Renaming a branch deletes one name and creates another, and both rules hold. Making another branch the default changes no branch.
-- A switch for something that is not enforced (code owners, deploy keys in lists, merge queues) is refused by its name with 422. A rule that seems to protect and does not is worse than none.
+- A switch for something that is not enforced (code owners, merge queues) is refused by its name with 422. A rule that seems to protect and does not is worse than none.
+- **Deploy keys** that may write count among "whoever may write". Where some are listed, a switch of its own lists all of them at once, for pushing and for forcing. They never delete a protected branch by a list, merge or approve.
 - **Checks of commits**: the last 100 reports for each commit and context stay, for at most 1000 contexts of a commit. Older ones are deleted when a new one comes. What Actions report, the server writes itself (`bs.statuses.report`), without an account. Nobody else can report under a context that a run of that commit uses.
+
+## Protected tags
+
+`check_push` asks the rules for tags too, for creating, moving and deleting, on every way there is.
+
+- A rule has a pattern and those whom it lets through. Everybody else is refused, whoever administers the repository included: they can list themselves, and then everybody who may see the rules sees it. A rule that lists nobody lets nobody through.
+- Where several rules fit a tag, it is enough to be listed in one of them. So `v*` for nobody and `/^v[0-9]+$/` for the release team go together.
+- Deploy keys cannot be listed. An agent needs to be listed itself, and its person too.
+- In a name, `*` stands for anything, also for `/`. Between two `/` stands a regular expression: characters, `.`, `[...]`, `\d \w \s` and their opposites, groups, `|`, `* + ? {2} {2,} {2,5}`, `^` and `$`. What only looks like a count, such as `{02}`, `{,3}` or `{`, is refused, because others read it as text. It fits if it is found anywhere in the name. Capitals count.
+- **Every expression ends after a limited number of steps.** `bs.regex` never tries a second way through a text: the time is bounded by the length of the name times the size of the expression. A pattern has at most 255 bytes, an expression 1000 parts, a repository 50 rules, and one push may take 50 million steps in all of them. Beyond that it is refused and says so. A push of 1000 tags against 50 of the most expensive rules was refused after less than a second on the machine of the tests, and other answers did not wait for it (`tests/keys/run.py`).
 
 ## Forks
 
@@ -303,7 +314,7 @@ A repository that is marked as a template can be the beginning of others. The ne
 |---|---|---|
 | Files | Whoever may read the code | Those of the default branch, as one commit by whoever asks, signed by the server. Nothing of the history comes along, and nothing of what is left out: only the objects that the new commit needs are copied. Of Git LFS, the files that this commit names |
 | Labels | Whoever may read issues or merge requests | Those of the repository, not those of its organisation |
-| Rules for branches | Its administrators | With the same owner, as they are. With another one, all lists of people and roles are empty, and that means nobody |
+| Rules for branches and tags | Its administrators | With the same owner, as they are. With another one, all lists of people and roles are empty, and that means nobody |
 | Webhooks | Its administrators, because an address can be a secret by itself | Without secret and authorization header. One that had any is switched off until somebody enters it again: the receiver would otherwise get calls that it cannot check |
 
 Issues, merge requests, collaborators, teams, settings, deploy keys, the secrets, variables and runners of Actions, and everything else are never copied. Workflows do not run for the first commit.
@@ -344,13 +355,43 @@ Binary files and what a link points to are not filled in. Submodules stay as the
 - **Slow receivers keep nobody waiting.** Of the six threads that send, a host gets two and an owner three. Of the five turns available to new or slow hosts, the fifth goes to an owner without a turn. The sixth goes to an owner without a turn too, and is for hosts that answered in under three seconds three times in a row. One slow or missing answer resets that count. A delivery without a turn keeps its place in the log and waits without spending a try. A host that did not answer rests for 30 seconds. Looking up names has places too: 16 are kept for the server itself, such as for signing in through a provider, and of the 24 for webhooks one owner gets four, because the system can take a minute to give up on a name and cannot be interrupted. A try that found no place is not counted.
 - **The payload has only what belongs to the repository of the webhook, or what everybody may read.** Whoever may set up a webhook may read all of that. A fork or a source branch in a repository that not everybody may read is not named, and `repository.forked` with a private fork is not sent at all. Accounts look as they do to strangers.
 - **Secrets are encrypted** with AES-256-GCM and the key in `<data>/secret-key`, which the first start makes. The backup has that file. It protects a copy of the database alone, not one of the whole data directory. They are never shown again. This holds for the header `Authorization` too, which goes away when only the address changes.
-- **One JSON for each thing.** Issues, merge requests, comments and reviews look in a payload as the API answers them to a stranger. `bs.web` has the shapes (`issue_shapes.blood`, `pulls.blood`, `reviews.blood`), and `bs.hooks` has none of its own.
+- **One JSON for each thing**, and [chats get a sentence made from it](#chats-packagist-and-sourcehut). Issues, merge requests, comments and reviews look in a payload as the API answers them to a stranger. `bs.web` has the shapes (`issue_shapes.blood`, `pulls.blood`, `reviews.blood`), and `bs.hooks` has none of its own.
 - **Our own words.** Forgejo 17.0.5 and Gitea 28.5.0 send nothing for these, so receivers may ignore them:
   - `repository` with `transferred` (`changes.owner.from`, `changes.full_name.from`) and `restored`. Whoever had the repository before a transfer hears nothing of it, because it is not theirs any more.
   - `pull_request_comment` with `resolved` and `unresolved` for a conversation.
   - A review with `dismissed` and `undismissed`, with the whole review in `dismissed_review`. A dismissed approval is sent as `pull_request_comment`, not as `pull_request_approved`: some receivers look at that word alone, and would take it for an approval.
 - **Not sent, because receivers have no word for it:** changed settings, restored issues and comments, and changed texts of reviews. A draft that becomes ready is an `edited` merge request.
 - **Compared with real servers.** `tests/hooks/steps.py` does what people do with a repository, step by step. `tests/hooks/run.py` checks what comes of each step. `tests/hooks/compare.py record forgejo` (or `gitea`) plays the same steps on that server in Podman, and `compare.py with forgejo` prints what differs. It does not run in CI.
+
+### Chats, Packagist and SourceHut
+
+Slack, Discord, Telegram, Microsoft Teams, Matrix, DingTalk, Feishu, WeCom, Packagist and the builds of SourceHut are webhooks like the others: the same tables, limits, tries, log and checks of the address. Only what is sent differs.
+
+**None of them was tried with the real service.** They follow the public documentation of each, as it was in December 2026, and the tests have receivers that answer what it says. If one does not work, the log of the webhook has the request and the answer.
+
+| Kind | Needs | Sends |
+|---|---|---|
+| `slack` | The address of an incoming webhook. Slack fixes the channel, so `channel`, `username` and `icon_url` of other forges do nothing | `text` |
+| `discord` | The address of a webhook; the number of a thread if wanted | `content`, with nobody allowed to be called and no previews |
+| `telegram` | The token of a bot and the chat; a topic if wanted | `sendMessage` with `parse_mode` HTML |
+| `msteams` | The address of a workflow that begins with a webhook | An Adaptive Card with blocks that read no Markdown |
+| `matrix` | The address of the server, the id of the room, and a token | `PUT` of an `m.notice` |
+| `dingtalk` | The address of a custom robot; the secret if it wants signatures | A `link` message |
+| `feishu` | The address of a custom bot; the secret if it wants signatures | A `post` message |
+| `wechatwork` | The address of a group robot of WeCom | A `text` message |
+| `packagist` | The name of the account and its token; the address of the package, or else that of the repository is sent | `update-package`, for pushes only |
+| `sourcehut_builds` | A token that may submit jobs; the manifest, by default `.build.yml`; who may see the build, by default nobody else | `submit` in GraphQL, for pushes only |
+
+- **Three files.** `services.blood` knows what each kind needs, `news.blood` turns a payload into a sentence with links, and `letters.blood` writes that in the form of each service and reads its answer. The payload is stored as for the others, and turned into a message at each try, so what is repeated is made anew. The log shows what the last try sent and what came back. If the delivery ends later without another try, that stays, and the reason stands beside it.
+- **Text of people is only ever text.** A title such as `@everyone` or `<!channel>` calls nobody: the signs of each service are escaped in its own way, an invisible character (U+2060) follows each `@`, and Discord and Matrix are told that nobody is meant. Control characters and those that change the direction of text go, line breaks become blanks, and long text is cut. Links are only `http` and `https`, with everything unusual in them as `%`. Text is cut before it is escaped, and a line that does not fit is left out whole, so no sign is ever cut in two.
+- **A token is encrypted like a secret, and never in the log**, also if the service repeats it in its answer. Telegram has it in the address: the log says `bot(hidden)`. The same goes for signatures. A token stays with its address: whoever changes that has to enter the token again, or else an administrator could send the token of another one to a server of their own. Another kind takes nothing along.
+- **The addresses of Slack, Discord, Teams, DingTalk, Feishu and WeCom are secrets themselves.** Whoever has one can write to the chat. They stay visible to those who may administer the webhook, as any address does.
+- **A chat that hears of a private repository shows its titles and commits to everybody in it.** The page cannot know who that is.
+- **An answer with 200 can be a refusal.** Several services answer so and say in the body what went wrong, and the log has their words. So each kind has to say itself that it took the message: Slack with `ok`, Discord with the message that it made (we ask for it with `wait=true`), a workflow of Teams with 202, Matrix with the id of the event, SourceHut with the id of the job, the others with a field for it. Anything else, such as the page of a proxy or half an answer, has failed, and is not sent again, because it may have arrived. What they refuse with a status of 4xx is not tried again, except 408, 425 and 429. A code inside of the body can also mean "too much in a minute", so that is tried again.
+- **Twice after a crash:** Matrix and DingTalk get the same id with every try, and leave out what they have. The others can show a message twice, and SourceHut can build twice.
+- **Nothing to say, nothing sent.** The push that deletes a tag makes no message, because the event `delete` says it. A commit without a manifest starts no build, and the log says so.
+- **SourceHut gets the manifest of the commit that was pushed**, with this repository at that commit in `sources` and the ref in `GIT_REF`. A source that is this repository keeps its address, over HTTPS or SSH, and only its commit changes. If the manifest does not name it, it is added: over HTTPS, or over SSH if it is private. SourceHut has to be able to clone it, so a private one needs a key in the manifest. The secrets of the account are given to a build only if somebody says so, because everybody who may push could read them.
+- The messages are in English, as the answers of the API are.
 
 The pages are in the settings of each place: [WEB.md](WEB.md#webhooks).
 

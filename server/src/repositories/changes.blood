@@ -288,7 +288,7 @@ priv fn give(who: bs.access.Subject, id: i64, account: str, grant: Grant) needs 
     let changed = run(sql"INSERT INTO collaborators (repository_id, account_id, permission, created_at) VALUES ($id, $account_id, $permission, $at)
         ON CONFLICT (repository_id, account_id) DO UPDATE SET permission = excluded.permission WHERE collaborators.permission <> excluded.permission")?
     if changed > 0 { note("collaborator", id, who, std.json.encode(Given { account: account_id, permission: .Some(permission.clone()) }))? }
-    look_after_hooks(who, .MadeBy(account_id))?
+    look_after_makers(who, .MadeBy(account_id))?
 }
 
 priv fn take_away(who: bs.access.Subject, id: i64, account: str) needs { sql.Db, std.sys.Clock } fails { Failure } {
@@ -301,12 +301,12 @@ priv fn take_away(who: bs.access.Subject, id: i64, account: str) needs { sql.Db,
     let account_id = them.id
     let gone = run(sql"DELETE FROM collaborators WHERE repository_id = $id AND account_id = $account_id")?
     if gone > 0 { note("collaborator", id, who, std.json.encode(Given { account: account_id, permission: .None }))? }
-    look_after_hooks(who, .MadeBy(account_id))?
+    look_after_makers(who, .MadeBy(account_id))?
 }
 
-/// Whoever may no longer administer something has no webhooks there.
-priv fn look_after_hooks(who: bs.access.Subject, those: bs.hooks.Those) needs { sql.Db, std.sys.Clock } fails { Failure } {
-    bs.hooks.check_makers(those, doer(who)) catch { e => fail Failure.Database(e) }
+/// Whoever may no longer administer something has no webhooks and deploy keys there.
+priv fn look_after_makers(who: bs.access.Subject, those: bs.hooks.Those) needs { sql.Db, std.sys.Clock } fails { Failure } {
+    bs.makers.check(those, doer(who)) catch { e => fail Failure.Database(e) }
 }
 
 priv fn find_standing(who: bs.access.Subject, id: i64, account: str) -> Standing needs { sql.Db } fails { Failure } {

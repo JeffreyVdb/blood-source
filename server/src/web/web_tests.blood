@@ -215,7 +215,7 @@ priv layer SiteDown: httpd.Site needs {
             // Reviews.
             bs.reviews.Reviews.Live,
             bs.protection.Protections.Live, bs.signing.Signatures.Live, bs.statuses.Statuses.Live,
-            bs.repositories.Copies.On(bs.store.Layout.new("/nonexistent")), bs.forks.Forks.Live, NoVault, NoWire, NoPayloads, bs.hooks.Hooks.Live,
+            bs.repositories.Copies.On(bs.store.Layout.new("/nonexistent")), bs.forks.Forks.Live, NoVault, NoWire, NoPayloads, bs.hooks.Hooks.Live, bs.deploykeys.DeployKeys.Live,
             // The board, references and templates.
             bs.board.Board.Live,
             bs.references.References.Live,

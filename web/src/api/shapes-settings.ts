@@ -471,10 +471,12 @@ export interface BranchRule {
   enable_push_whitelist: boolean;
   push_whitelist_usernames: string[];
   push_whitelist_teams: string[];
+  push_whitelist_deploy_keys: boolean;
   enable_force_push: boolean;
   enable_force_push_allowlist: boolean;
   force_push_allowlist_usernames: string[];
   force_push_allowlist_teams: string[];
+  force_push_allowlist_deploy_keys: boolean;
   enable_deletion: boolean;
   enable_deletion_allowlist: boolean;
   deletion_allowlist_usernames: string[];
@@ -509,4 +511,33 @@ export interface BranchesData extends OfRepo {
   rules: BranchRule[];
   /** Names of checks that reported lately. */
   checks: string[];
+}
+
+/** Who may touch tags of a name, or all that fit a pattern. */
+export interface TagRule {
+  id: number;
+  name_pattern: string;
+  whitelist_usernames: string[];
+  whitelist_teams: string[];
+}
+
+/** `/{owner}/{repo}/settings/tags`. */
+export interface TagsData extends OfRepo {
+  section: 'tags';
+  rules: TagRule[];
+}
+
+/** An SSH key that opens one repository. */
+export interface DeployKey extends Key {
+  can_write: boolean;
+  is_active: boolean;
+  /** `maker` if whoever answers for it may not administer the repository any more. */
+  off_because: 'maker' | null;
+  maker: string | null;
+}
+
+/** `/{owner}/{repo}/settings/keys`. */
+export interface DeployKeysData extends OfRepo {
+  section: 'keys';
+  keys: DeployKey[];
 }

@@ -555,6 +555,13 @@ class Templates(Case):
                                               "config": {"url": "https://example.org/header", "content_type": "json"}}, 201)
         w.ask("bob", "POST", f"{ONE}/branch_protections", {"rule_name": "main", "enable_push": True, "enable_push_whitelist": True, "push_whitelist_usernames": ["bob"],
                                                            "required_approvals": 2, "require_signed_commits": True, "enable_status_check": True, "status_check_contexts": ["test/*"]}, 201)
+        w.ask("bob", "PATCH", f"{ONE}/branch_protections/main", {"push_whitelist_deploy_keys": True})
+        w.ask("bob", "POST", f"{ONE}/hooks", {"type": "slack", "active": True, "events": ["push"], "config": {
+            "url": "https://hooks.example.org/chat", "content_type": "json", "channel": "#builds"}}, 201)
+        w.ask("bob", "POST", f"{ONE}/tag_protections", {"name_pattern": "v*", "whitelist_usernames": ["bob"]}, 201)
+        w.ask("bob", "POST", f"{ONE}/tag_protections", {"name_pattern": "/^old-/"}, 201)
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", w.top / "machine"], check=True)
+        w.ask("bob", "POST", f"{ONE}/keys", {"title": "a machine", "key": (w.top / "machine.pub").read_text(), "read_only": True}, 201)
         w.ask("bob", "PUT", f"{ONE}/actions/secrets/DEPLOY", {"data": "ACTION-SECRET"}, 201)
         w.ask("bob", "PUT", f"{ONE}/collaborators/dave", {"permission": "write"}, 204)
 
@@ -570,7 +577,8 @@ class Templates(Case):
                 self.assertEqual(self.generate(w, who, 403, name="no", **{one: True})["code"], "no-permission")
         r = self.generate(w, "bob", name="mine", labels=True, webhooks=True, protected_branch=True)
         hooks = {h["config"]["url"].rsplit("/")[-1]: h for h in w.ask("bob", "GET", "repos/bob/mine/hooks")}
-        self.assertEqual({name: h["active"] for name, h in hooks.items()}, {"plain": True, "signed": False, "header": False})
+        self.assertEqual({name: h["active"] for name, h in hooks.items()}, {"plain": True, "signed": False, "header": False, "chat": True})
+        self.assertEqual((hooks["chat"]["type"], hooks["chat"]["config"]["channel"]), ("slack", "#builds"))
         self.assertEqual(w.query("SELECT count(*) FROM webhooks WHERE repository_id = ? AND (secret IS NOT NULL OR authorization IS NOT NULL)", r["id"]), [(0,)])
         [rule] = w.ask("bob", "GET", "repos/bob/mine/branch_protections")
         [first] = w.ask("bob", "GET", f"{ONE}/branch_protections")
@@ -578,13 +586,18 @@ class Templates(Case):
             for its_own in ("id", "created_at", "updated_at"):
                 one.pop(its_own)
         self.assertEqual(rule, first)
-        for path in ("actions/secrets", "collaborators"):
+        self.assertTrue(rule["push_whitelist_deploy_keys"])
+        tags = lambda repository: [(t["name_pattern"], t["whitelist_usernames"]) for t in w.ask("bob", "GET", f"repos/{repository}/tag_protections")]
+        self.assertEqual(tags("bob/mine"), [("v*", ["bob"]), ("/^old-/", [])])
+        for path in ("actions/secrets", "collaborators", "keys"):
             self.assertEqual(w.ask("bob", "GET", f"repos/bob/mine/{path}"), [])
         # Nobody who is listed for one owner has a place with another one.
         w.ask("bob", "POST", "orgs", {"username": "acme"}, 201)
         self.generate(w, "bob", owner="acme", protected_branch=True)
         [there] = w.ask("bob", "GET", "repos/acme/My-app/branch_protections")
         self.assertEqual((there["enable_push_whitelist"], there["push_whitelist_usernames"], there["required_approvals"]), (True, [], 2))
+        self.assertFalse(there["push_whitelist_deploy_keys"])
+        self.assertEqual(tags("acme/My-app"), [("v*", []), ("/^old-/", [])])
 
     def test_who_and_where(self):
         w = self.world(ssh=False, passwords=True)

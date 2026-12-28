@@ -66,6 +66,8 @@ priv fn given_for(who: Subject, r: Repository, part: Part) -> Level {
     // Each kind by name: another one must not get by itself what is open to all.
     let (account, credential) = match who {
         .Stranger => return open,
+        // For Git only, and not even what is public: see [[permission]].
+        .DeployKey { .. } => return if part == .Code { level_of(permission(who, r)) } else { .None },
         .Known { account, credential } => (account.clone(), credential.clone()),
     }
     match credential {

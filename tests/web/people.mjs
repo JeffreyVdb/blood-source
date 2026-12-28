@@ -416,7 +416,7 @@ describe("making", { concurrency: 4 }, () => {
       await tick.check();
       await section.getByRole("button", { name: "Save" }).click();
       await page.getByRole("link", { name: "Make one now" }).click();
-      await page.getByLabel("Rules for branches").waitFor();
+      await page.getByLabel("Rules for branches and tags").waitFor();
       await visit(page, "/explore/repos?show=templates");
       await page.getByRole("link", { name: "gil/lantern-copy" }).waitFor();
       await visit(page, "/gil/lantern-copy/settings");

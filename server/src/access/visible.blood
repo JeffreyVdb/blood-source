@@ -81,6 +81,10 @@ priv fn given_by_team(w: Wanted) -> sql.Query {
 priv fn readable(who: Subject, w: Wanted) -> sql.Query {
     let (account, credential) = match who {
         .Stranger => return sql"(r.deleted_at IS NULL AND r.is_private = 0)",
+        // Its repository and the code there, and nothing that people do in it.
+        .DeployKey { .. } if w != .Code && w != .Any => return sql"(0 = 1)",
+        .DeployKey { fingerprint } => return sql"(r.deleted_at IS NULL AND EXISTS (SELECT 1 FROM deploy_keys d
+            WHERE d.repository_id = r.id AND d.fingerprint = $fingerprint AND d.is_active = 1))",
         .Known { account, credential } => (account.clone(), credential.clone()),
     }
     if credential is .Job { id, repository, rights } { return of_job(id, repository, rights.contents.includes(.Read)) }
@@ -106,7 +110,7 @@ priv fn readable(who: Subject, w: Wanted) -> sql.Query {
 /// It allows nothing. It narrows [[known_repositories]] to what somebody calls theirs.
 pub fn tied_repositories(who: Subject) -> sql.Query {
     match who {
-        .Stranger => sql"(0 = 1)",
+        .Stranger | .DeployKey { .. } => sql"(0 = 1)",
         .Known { credential: .Job { repository, .. }, .. } => sql"(r.id = $repository)",
         .Known { account, .. } => has_tie(account.id, .Any),
     }

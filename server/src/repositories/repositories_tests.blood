@@ -493,6 +493,15 @@ priv fn fill_jobs() needs { sql.Db } fails { sql.Error } {
     }
 }
 
+/// Two keys, each in every third repository, and some of them switched off.
+priv fn fill_keys() needs { sql.Db } fails { sql.Error } {
+    for id in 1i64..=30 {
+        let of = "SHA256:${id % 3}"
+        let _ = sql"INSERT INTO deploy_keys (repository_id, title, kind, content, fingerprint, can_write, is_active, created_at)
+            VALUES ($id, 'k', 'ssh-ed25519', 'x', $of, ${id % 2}, ${id % 5 != 0}, 1)".exec()?
+    }
+}
+
 /// 32 characters, as the table wants them.
 priv fn padded(s: str) -> str {
     let out = s.clone()
@@ -504,7 +513,7 @@ priv fn padded(s: str) -> str {
 priv struct Tied { id: i64, owner_id: Option<i64>, is_admin: bool }
 
 priv fn everybody() -> Vec<bs.access.Subject> needs { sql.Db } fails { sql.Error } {
-    let out: Vec<bs.access.Subject> = [.Stranger]
+    let out: Vec<bs.access.Subject> = [.Stranger, .DeployKey { fingerprint: "SHA256:1" }, .DeployKey { fingerprint: "SHA256:2" }]
     let read: Vec<bs.access.Scope> = [bs.access.Scope { area: .Repository, write: false }]
     let other: Vec<bs.access.Scope> = [bs.access.Scope { area: .User, write: true }]
     for a in sql"SELECT id, owner_id, is_admin FROM accounts WHERE kind <> 'organisation' ORDER BY id".query_as<Tied>()? {
@@ -528,19 +537,30 @@ priv fn is_job(who: bs.access.Subject) -> bool { who is .Known { credential: .Jo
 
 test "the filter for lists says the same as decide, for everybody and everything" {
     provide { std.sys.Host, csqlite.Sys } {
-        let (shown, hidden, partly) = (0u64, 0u64, 0u64)
+        let (shown, hidden, partly, keys) = (0u64, 0u64, 0u64, 0u64)
         for seed in 0u64..12 {
             let rng = std.rand.seeded(seed)
             provide { csqlite.Open("", .{ access: .Memory }) } {
                 let _ = sql.migrate(bs.store.migrations())?
                 fill(mut rng)?
                 fill_jobs()?
+                fill_keys()?
                 for who in everybody()? {
                     let visible = sql"SELECT r.id FROM repositories r WHERE ${bs.access.visible_repositories(who)}".query_as<Id>()?
                     let ids = [v.id for v in visible]
                     for id in 1i64..=30 {
                         let .Some(k) = look_up(who, id)? else { fail sql.Error.NotFound }
                         let may = bs.access.decide(who, .ReadRepository, .Repository(k.facts)) == .Allow
+                        // A deploy key opens its repository by name, and no list shows it anything.
+                        if who is .DeployKey { fingerprint } {
+                            assert (seed, id, may) == (seed, id, k.facts.given_to_key != .None && !k.facts.is_deleted) && (!may || fingerprint == "SHA256:${id % 3}")
+                            for list in [bs.access.visible_repositories(who), bs.access.known_repositories(who), bs.access.repositories_with_visible_issues(who),
+                                bs.access.repositories_with_visible_merges(who), bs.access.tied_repositories(who)] {
+                                assert sql"SELECT r.id FROM repositories r WHERE $list".query_as<Id>()?.is_empty()
+                            }
+                            if may { keys += 1 }
+                            continue
+                        }
                         assert (seed, who.clone(), id, ids.contains(id)) == (seed, who.clone(), id, may)
                         if may { shown += 1 } else { hidden += 1 }
                         // The same for knowing that it is there, and for issues of it at all.
@@ -566,7 +586,7 @@ test "the filter for lists says the same as decide, for everybody and everything
                 }
             }
         }
-        assert shown > 2000 && hidden > 2000 && partly > 150
+        assert shown > 2000 && hidden > 2000 && partly > 150 && keys > 50
     }
 }
 

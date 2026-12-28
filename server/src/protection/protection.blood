@@ -1,4 +1,4 @@
-/// Protected branches: who may push, and what a merge needs.
+/// Protected branches and tags: who may push, and what a merge needs.
 namespace bs.protection
 
 priv const BRANCHES: str = "refs/heads/"
@@ -9,6 +9,7 @@ priv const BRANCHES: str = "refs/heads/"
 ///
 /// `who` may write to `r`: whoever calls this has asked.
 pub fn check_push(who: bs.access.Subject, r: bs.repositories.Repository, git: bs.vcs.Repository, changes: [bs.pushes.Change]) needs { sql.Db, bs.pushes.Git } fails { bs.pushes.Failure } {
+    check_tags(who, r, changes)?
     if !changes.any({ c => c.name.starts_with(BRANCHES) }) { return }
     let rules = for_push(try rules_of(r.id))?
     if rules.is_empty() { return }
@@ -28,7 +29,7 @@ priv fn for_push<T>(move r: Result<T, bs.work.Failure>) -> T fails { bs.pushes.F
         .Ok(value) => value,
         .Err(.Database(e)) => fail bs.pushes.Failure.Database(e),
         .Err(.Git { reason }) => fail bs.pushes.Failure.Git { reason },
-        .Err(e) => fail bs.pushes.Failure.Git { reason: "the rules of a branch could not be read: $e" },
+        .Err(e) => fail bs.pushes.Failure.Git { reason: "the rules could not be read: $e" },
     }
 }
 

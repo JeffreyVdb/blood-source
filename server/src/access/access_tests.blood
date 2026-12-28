@@ -303,3 +303,38 @@ test "an action on the wrong kind of target is never allowed" {
     }
     assert allowed == [25, 4, 5, 2]
 }
+
+test "a deploy key reads and writes one repository, and is nobody elsewhere" {
+    let key = Subject.DeployKey { fingerprint: "SHA256:x" }
+    for (given, want) in [(Permission.None, "HHHHHH"), (.Read, "+-PPPP"), (.Write, "++PPPP"), (.Admin, "++PPPP"), (.Owner, "++PPPP")] {
+        for is_private in [false, true] {
+            assert (given, row(key, Repository { is_private, given_to_key: given })) == (given, want.clone())
+            assert issue_row(key, Repository { is_private, given_to_key: given }) == if given is .None { "HHHH" } else { "PPPP" }
+            assert row(key, Repository { is_private, given_to_key: given, is_deleted: true }) == "HHHHHH"
+        }
+    }
+    assert row(key, Repository { is_private: false, given_to_key: .Write, is_archived: true }) == "+APPPP"
+    // It knows the repository, also by an earlier name, and its code. Of all other parts it has nothing, whatever is public.
+    for (given, level) in [(Permission.None, Level.None), (.Read, .Read), (.Write, .Write), (.Owner, .Write)] {
+        for is_private in [false, true] {
+            let r = Repository { is_private, given_to_key: given }
+            assert (decide(key, .SeeRepository, .Repository(r)) == .Allow) == (given != .None)
+            for part in all_parts() { assert (part, right(key, r, part)) == (part, if part == .Code { level } else { .None }) }
+            for a in [Action.ReadProjects, .WriteProjects, .ReadReleases, .WriteReleases, .ReadWiki, .WriteWiki, .ReadPackages, .WritePackages, .ReadActions, .WriteActions] {
+                assert decide(key, a, .Repository(r)) == if given is .None { .Hide } else { .Refuse(.InPerson) }
+            }
+        }
+    }
+    // What people were given does not count for a key, and what a key was given not for people.
+    assert row(key, Repository { is_private: true, ties: ties(.Owner), person_ties: ties(.Owner), in_token: true }) == "HHHHHH"
+    assert row(person(.Person), Repository { is_private: true, given_to_key: .Write }) == "HHHHHH"
+    for a in [Action.ReadAccount, .ReadOwnAccount, .WriteOwnAccount, .ManageCredentials, .CreateOrganisation] {
+        assert decide(key, a, .Account { id: PERSON, belongs_to: .None }) != .Allow
+    }
+    for a in [Action.ReadSite, .AdminSite] { assert decide(key, a, .Site) != .Allow }
+    for a in [Action.ReadOrganisation, .ReadMembers, .CreateInOrganisation, .AdminOrganisation] {
+        assert decide(key, a, .Organisation(Organisation { is_private: false })) != .Allow
+        assert decide(key, a, .Organisation(Organisation { is_private: true })) == .Hide
+    }
+    assert key.account_id() is .None && !key.is_operator()
+}

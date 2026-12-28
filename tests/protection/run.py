@@ -197,8 +197,7 @@ class Rules(Case):
         self.tool(w)
         w.ask("bob", "POST", RULES, {"rule_name": "kept", "required_approvals": 1}, 201)
         kept = w.ask("bob", "GET", f"{RULES}/kept")
-        for field, on in (("push_whitelist_deploy_keys", True), ("force_push_allowlist_deploy_keys", True),
-                          ("block_on_codeowner_reviews", True), ("require_merge_queue", True), ("merge_queue", {"max_entries_to_build": 5})):
+        for field, on in (("block_on_codeowner_reviews", True), ("require_merge_queue", True), ("merge_queue", {"max_entries_to_build": 5})):
             for method, path, more in (("POST", RULES, {"rule_name": "new"}), ("PATCH", f"{RULES}/kept", {})):
                 message = self.refused(w, "bob", method, path, {**more, "required_approvals": 5, field: on}, 422, "rule-not-enforced")
                 self.assertIn(field, message)

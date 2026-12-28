@@ -228,13 +228,14 @@ Beside the pages, below `/repos/{owner}/{repo}`:
 
   | What | At first | With `patient=1` |
   |---|---|---|
-  | Last commits of a directory and of a file, count of commits, branches and tags that have a commit, how far branches are apart | 40 ms each | 20 s |
+  | Last commits of a directory and of a file, count of commits, branches and tags that have a commit, how far branches are apart, where a branch joins the default branch | 40 ms each | 20 s |
   | Blame | 100 ms | 30 s |
   | Commits of a list | 150 ms for the graph, then 150 ms by date if there is nothing yet | 20 s for the graph, then 20 s by date |
   | Diff of a commit or a comparison | 200 ms, see [PERFORMANCE.md](PERFORMANCE.md#commits-diffs-branches-and-tags) | 20 s |
   | Sizes of images in Markdown, including Git LFS | 40 ms for all, and those not reached have none | 20 s for all |
 
-- That something took too long is remembered while there is room, so the next page does not wait for it either.
+- For last commits, blame, history and the point where a branch joins the default branch, the cache keeps an unfinished answer for three minutes from the end of the search. This covers six 30-second searches on a busy page and lets a later visit try again. A request with more time can always go ahead. A finished answer takes precedence at once.
+- For other slow lookups, the first page remembers that it ran out of time while there is room. A patient request can still look.
 - How far the two sides of a comparison are apart has no such limit: the page is nothing without it.
 - JSON over 1 KiB is compressed if the client accepts it. Answers have an `ETag` and `Cache-Control: private, no-cache`, so a repeated question costs a 304.
 - `cache.memory_mb` limits the cache. What was used longest ago goes first.
@@ -343,6 +344,7 @@ The same four pages stand in the settings of a repository, of an organisation an
 
 - `hook` and `delivery` look as at [our own addresses](COMPATIBILITY.md), where changes go too. A secret is never in an answer, only `has_secret` and `has_authorization`.
 - `off_because` says why the server switched a webhook off, and `maker` who answers for it. The page shows both, and what switching it on again means.
+- The form asks first who gets it. `kinds.ts` says which fields each service has, and a test compares its list with `server/src/hooks/services.blood`.
 - While something is about to be sent, the pages ask again every 2 seconds, as long as they can be seen.
 - The answer of a receiver is what a stranger wrote. It is shown in a `<pre>`, as text, and is not even formatted. Only our own request gets a line for each value.
 - What people can ask for is in `events.ts`. A test compares it with `server/src/hooks/events.blood`, also what comes along with what.

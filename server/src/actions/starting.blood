@@ -5,6 +5,8 @@ namespace bs.actions
 priv struct NewRun {
     repository: i64, path: str, name: str, title: str, content: str, workflow_commit: str, event: str, action: str = "", payload: str = "null", inputs: str = "null",
     commit: str, ref: str, status_commit: str = "", base_ref: str = "", head_ref: str = "", issue: Option<i64> = .None, actor: Option<i64> = .None,
+    /// The deploy key that pushed, if no account caused it.
+    deploy_key: Option<i64> = .None,
     is_outside: bool = false, is_approved: bool = true, caused_by: Option<i64> = .None, depth: i64 = 0,
     /// Those whose standing decided about `is_approved`, if it did.
     people: Option<People> = .None,
@@ -46,10 +48,12 @@ priv fn add_run(n: NewRun) -> Option<i64> needs { sql.Db, std.sys.Clock, std.Log
     let first: Option<First> = if n.caused_by is .Some(from) { first_of(from)? } else { .None }
     let (first_run, first_attempt): (Option<i64>, Option<i64>) = if first is .Some(f) { (.Some(f.run), .Some(f.attempt)) } else { (.None, .None) }
     let id = bs.work.insert(sql"INSERT INTO runs (repository_id, number, path, name, title, content, workflow_commit, event, action, payload, inputs, commit_id, ref,
-            status_commit, base_ref, head_ref, issue_id, actor_id, is_outside, approved_at, caused_by, first_run, first_attempt, depth, state, result, mistake, created_at, finished_at)
+            status_commit, base_ref, head_ref, issue_id, actor_id, is_outside, approved_at, caused_by, first_run, first_attempt, depth, state, result, mistake, created_at, finished_at,
+            deploy_key_id)
         VALUES ($repository, ${number.last}, ${n.path}, ${one_line(n.name)}, ${title_of(n)}, ${n.content}, ${n.workflow_commit}, ${n.event}, ${n.action}, ${n.payload},
             ${n.inputs}, ${n.commit}, ${n.ref}, ${n.status_commit}, ${n.base_ref}, ${n.head_ref}, ${n.issue}, ${n.actor}, ${n.is_outside}, $approved,
-            ${n.caused_by}, $first_run, $first_attempt, ${n.depth}, $state, $result, ${bs.system.plain_line(n.mistake)}, $now, $finished) RETURNING id")?
+            ${n.caused_by}, $first_run, $first_attempt, ${n.depth}, $state, $result, ${bs.system.plain_line(n.mistake)}, $now, $finished,
+            ${n.deploy_key}) RETURNING id")?
     let .Some(r) = load_run(id)? else { return .None }
     tell_of_run("run.created", r, state, result ?? "")?
     if is_done { tell_run(r, "failure", n.mistake)? } else if n.is_approved { ask_to_advance(id)? } else { tell_run(r, "pending", "Waits until somebody approves it")? }

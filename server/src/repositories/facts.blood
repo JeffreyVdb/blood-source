@@ -9,7 +9,7 @@ priv struct Row {
     size: i64, is_empty: bool, archived_at: Option<i64>, deleted_at: Option<i64>, purge_after: Option<i64>,
     owns: bool, role: Option<str>, given: Option<str>, teams: Option<str>,
     person_is_admin: bool, person_owns: bool, person_role: Option<str>, person_given: Option<str>, person_teams: Option<str>,
-    in_token: bool, in_job: bool,
+    in_token: bool, in_job: bool, key_writes: Option<bool>,
 }
 
 /// No account has this number.
@@ -40,6 +40,7 @@ priv fn select(who: bs.access.Subject) -> sql.Query needs { sql.Db } fails { sql
         if credential is .Token { id, .. } { token = id }
         if credential is .Job { id, repository, .. } && does_count(id)? { of_job = repository }
     }
+    let key: str = if who is .DeployKey { fingerprint } { fingerprint.clone() } else { "" }
     sql"SELECT r.id, r.storage_key, r.owner_id, o.name AS owner, r.name, r.description, r.website,
             r.is_private, r.default_branch, r.object_format, r.created_at, r.updated_at, r.pushed_at,
             r.size, NOT EXISTS (SELECT 1 FROM refs WHERE refs.repository_id = r.id
@@ -49,7 +50,8 @@ priv fn select(who: bs.access.Subject) -> sql.Query needs { sql.Db } fails { sql
             (r.owner_id = $person OR COALESCE(o.owner_id = $person, FALSE)) AS person_owns,
             pm.role AS person_role, pc.permission AS person_given, ${bs.access.team_rights_column(person)} AS person_teams,
             EXISTS (SELECT 1 FROM token_repositories t WHERE t.token_id = $token AND t.repository_id = r.id) AS in_token,
-            r.id = $of_job AS in_job
+            r.id = $of_job AS in_job,
+            (SELECT d.can_write FROM deploy_keys d WHERE d.repository_id = r.id AND d.fingerprint = $key AND d.is_active = 1) AS key_writes
         FROM repositories r
         JOIN accounts o ON o.id = r.owner_id
         LEFT JOIN organisation_members m ON m.organisation_id = r.owner_id AND m.account_id = $me
@@ -88,6 +90,7 @@ priv fn know(who: bs.access.Subject, move row: Row) -> Known {
             teams: bs.access.team_rights(r.person_teams),
         },
         in_token: r.in_token,
+        given_to_key: if r.key_writes is .Some(writes) { if writes { .Write } else { .Read } } else { .None },
         in_job: r.in_job,
     }
     let repository = Repository {

@@ -1,0 +1,12 @@
+/// What reaches out of the server, or lets a machine into it, in the name of somebody: webhooks and
+/// deploy keys. Each has a maker, who answers for it, and works only as long as they may still administer its place.
+namespace bs.makers
+
+/// Looks at everything that `which` names and switches off what its maker may not have any more. In the transaction
+/// that takes a right away. `by` is who did that.
+pub fn check(which: bs.hooks.Those, by: Option<i64>) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    bs.hooks.check_makers(which, by)?
+    // Only repositories have deploy keys.
+    if which is .At(.Account(_)) | .At(.Server) { return }
+    bs.deploykeys.check_makers(which, by)?
+}

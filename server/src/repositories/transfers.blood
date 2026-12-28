@@ -98,7 +98,7 @@ priv fn hand_over(who: bs.access.Subject, before: Repository, to: i64, teams: Ve
     let _ = run(sql"DELETE FROM team_repositories WHERE repository_id = $id")?
     for t in teams { let _ = run(sql"INSERT INTO team_repositories (team_id, repository_id, created_at) VALUES ($t, $id, ${now()}) ON CONFLICT DO NOTHING")? }
     let after = move_to(who, before, to, before.name, "transferred")?
-    look_after_hooks(who, .At(.Repository(id)))?
+    look_after_makers(who, .At(.Repository(id)))?
     for_owner(try bs.protection.forget_roles(id))?
     for_owner(try bs.merges.on_transferred(id, doer(who)))?
     for_owner(try bs.actions.on_transferred(id))?

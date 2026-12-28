@@ -70,6 +70,9 @@ pub struct Rule {
     pub protected_files: str,
     pub unprotected_files: str,
     pub applies_to_admins: bool,
+    /// Whether deploy keys that may write are among those who are listed for `Push`, and for `ForcePush`.
+    pub push_keys: bool,
+    pub force_push_keys: bool,
     pub created_at: i64,
     pub updated_at: i64,
     /// One for each of [[RIGHTS]], in that order.
@@ -80,7 +83,8 @@ pub struct Rule {
 priv struct RuleRow {
     id: i64, repository_id: i64, pattern: str, priority: i64, push: Holders, force_push: Holders, deletion: Holders, merge: Holders, approve: Holders, bypass: Holders,
     approvals: i64, dismiss_stale: bool, ignore_stale: bool, ignore_pusher: bool, block_on_changes: bool, block_on_requests: bool, block_on_outdated: bool,
-    require_signed: bool, needs_checks: bool, checks: str, protected_files: str, unprotected_files: str, applies_to_admins: bool, created_at: i64, updated_at: i64,
+    require_signed: bool, needs_checks: bool, checks: str, protected_files: str, unprotected_files: str, applies_to_admins: bool,
+    push_deploy_keys: bool, force_push_deploy_keys: bool, created_at: i64, updated_at: i64,
 }
 
 @derive(sql.Row)
@@ -90,7 +94,7 @@ priv struct ListRow { protection_id: i64, what: str, account_id: Option<i64>, na
 priv fn rules_of(repository: i64) -> Vec<Rule> needs { sql.Db } fails { bs.work.Failure } {
     let rows = bs.work.all<RuleRow>(sql"SELECT id, repository_id, pattern, priority, push, force_push, deletion, merge, approve, bypass, approvals, dismiss_stale,
             ignore_stale, ignore_pusher, block_on_changes, block_on_requests, block_on_outdated, require_signed, needs_checks, checks, protected_files, unprotected_files,
-            applies_to_admins, created_at, updated_at
+            applies_to_admins, push_deploy_keys, force_push_deploy_keys, created_at, updated_at
         FROM protected_branches WHERE repository_id = $repository ORDER BY instr(pattern, '*') > 0, priority, id")?
     if rows.is_empty() { return [] }
     let listed = bs.work.all<ListRow>(sql"SELECT l.protection_id, l.what, l.account_id, a.name, COALESCE(a.deleted_at IS NOT NULL, FALSE) AS is_deleted, l.role
@@ -116,7 +120,8 @@ priv fn rule_from(r: RuleRow, listed: [ListRow]) -> Rule {
         ignore_pusher: r.ignore_pusher,
         block_on_changes: r.block_on_changes, block_on_requests: r.block_on_requests, block_on_outdated: r.block_on_outdated,
         require_signed: r.require_signed, needs_checks: r.needs_checks, checks: std.json.decode<Vec<str>>(r.checks) ?? [], protected_files: r.protected_files.clone(),
-        unprotected_files: r.unprotected_files.clone(), applies_to_admins: r.applies_to_admins, created_at: r.created_at, updated_at: r.updated_at, lists,
+        unprotected_files: r.unprotected_files.clone(), applies_to_admins: r.applies_to_admins, push_keys: r.push_deploy_keys,
+        force_push_keys: r.force_push_deploy_keys, created_at: r.created_at, updated_at: r.updated_at, lists,
     }
 }
 
@@ -126,6 +131,9 @@ pub fn forget_roles(repository: i64) needs { sql.Db, std.sys.Clock } fails { bs.
     let which = sql"protection_id IN (SELECT id FROM protected_branches WHERE repository_id = $repository) AND role IS NOT NULL"
     let _ = bs.work.run(sql"UPDATE protected_branches SET updated_at = ${bs.db.now()} WHERE id IN (SELECT protection_id FROM protected_branch_lists WHERE $which)")?
     let _ = bs.work.run(sql"DELETE FROM protected_branch_lists WHERE $which")?
+    let tags = sql"protection_id IN (SELECT id FROM protected_tags WHERE repository_id = $repository) AND role IS NOT NULL"
+    let _ = bs.work.run(sql"UPDATE protected_tags SET updated_at = ${bs.db.now()} WHERE id IN (SELECT protection_id FROM protected_tag_lists WHERE $tags)")?
+    let _ = bs.work.run(sql"DELETE FROM protected_tag_lists WHERE $tags")?
 }
 
 /// The rule that counts for a branch, by its short name.
@@ -154,21 +162,22 @@ priv fn has_right(rule: Rule, right: Right, who: bs.access.Subject, can_write: b
         .Nobody => false,
         .Writers => true,
         .Listed => {
+            if who is .DeployKey { .. } { return (right is .Push && rule.push_keys) || (right is .ForcePush && rule.force_push_keys) }
             let .Known { account, .. } = who else { return false }
             let list = rule.listing(right)
-            if !is_listed(rule, list, account.id)? { return false }
-            if account.belongs_to is .Some(person) { is_listed(rule, list, person)? } else { true }
+            if !is_listed(rule.repository, list.people, list.roles, account.id)? { return false }
+            if account.belongs_to is .Some(person) { is_listed(rule.repository, list.people, list.roles, person)? } else { true }
         },
     }
 }
 
-priv fn is_listed(rule: Rule, list: Listing, account: i64) -> bool needs { sql.Db } fails { bs.work.Failure } {
-    if list.people.any({ p => p.0 == account }) { return true }
-    if list.roles.is_empty() { return false }
+priv fn is_listed(repository: i64, people: [(i64, str)], roles: [bs.access.Role], account: i64) -> bool needs { sql.Db } fails { bs.work.Failure } {
+    if people.any({ p => p.0 == account }) { return true }
+    if roles.is_empty() { return false }
     let role = bs.work.first<RoleRow>(sql"SELECT m.role FROM organisation_members m JOIN repositories r ON r.owner_id = m.organisation_id
-        WHERE r.id = ${rule.repository} AND m.account_id = $account")?
+        WHERE r.id = $repository AND m.account_id = $account")?
     let .Some(has) = role else { return false }
-    list.roles.any({ wanted => height(has.role) >= height(wanted) })
+    roles.any({ wanted => height(has.role) >= height(wanted) })
 }
 
 @derive(sql.Row, Copy)

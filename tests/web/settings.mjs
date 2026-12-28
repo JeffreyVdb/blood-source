@@ -75,6 +75,8 @@ const EVERYWHERE = [
   ["dora", "/dot/valves/settings/danger"],
   ["dot", "/dot/given/settings/danger"],
   ["dora", "/user/waiting"],
+  ["dora", "/dot/valves/settings/tags"],
+  ["dot", "/dot/valves/settings/keys"],
   ["dot", `/dot/${LONG}/settings`],
   ["dot", `/dot/${LONG}/settings/people`],
   ["dot", `/dot/${LONG}/settings/danger`],
@@ -235,6 +237,65 @@ describe("settings of a repository", { concurrency: 4 }, () => {
       // The old address leads to the new one.
       await visit(page, "/dot/spare/settings");
       await page.waitForURL("**/dot/spare-parts/settings");
+    },
+  );
+
+  inPage("protects tags by a pattern", { who: "dot" }, async (page) => {
+    await visit(page, "/dot/shared/settings/tags");
+    await says(page, "No tag is protected.");
+    await button(page, "Protect tags").click();
+    assert.equal(await focusedField(page), "tag-pattern");
+    await button(page, "Protect tags").click();
+    await says(page, "Enter the name of a tag or a pattern.");
+    await field(page, "Tag or pattern").fill("/(/");
+    await button(page, "Protect tags").click();
+    await says(page, "This is not a valid name or pattern for tags");
+    await field(page, "Tag or pattern").fill("v*");
+    await page.getByRole("button", { name: /^Choose/ }).click();
+    await page.getByRole("checkbox", { name: /Dot Vessel/ }).click();
+    await page.keyboard.press("Escape");
+    await button(page, "Protect tags").click();
+    await says(page, "Only dot may create, move or delete them.");
+    await button(page, "Change the rule for v*").click();
+    await field(page, "Tag or pattern").fill("/^v[0-9]+$/");
+    await button(page, "Save").click();
+    await button(page, "Delete the rule for /^v[0-9]+$/").click();
+    await page
+      .getByRole("dialog")
+      .getByRole("button", { name: "Delete the rule" })
+      .click();
+    await says(page, "No tag is protected.");
+  });
+
+  inPage(
+    "adds a deploy key, switches it off and deletes it",
+    { who: "dot" },
+    async (page) => {
+      await visit(page, "/dot/shared/settings/keys");
+      await says(page, "There are no deploy keys.");
+      await button(page, "Add the key").click();
+      await says(page, "Paste a public key.");
+      await field(page, "Public key").fill(
+        "-----BEGIN OPENSSH PRIVATE KEY-----",
+      );
+      await button(page, "Add the key").click();
+      await says(page, "This is the private key");
+      await field(page, "Public key").fill(
+        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl pump@example",
+      );
+      await page.getByRole("checkbox", { name: /^It may write/ }).check();
+      await button(page, "Add the key").click();
+      await says(page, "The key is added.");
+      await says(page, "Read and write");
+      await button(page, "Switch off the key pump@example").click();
+      await button(page, "Switch on the key pump@example").click();
+      await button(page, "Switch off the key pump@example").waitFor();
+      await button(page, "Delete the key pump@example").click();
+      await page
+        .getByRole("dialog")
+        .getByRole("button", { name: "Delete the key" })
+        .click();
+      await says(page, "There are no deploy keys.");
     },
   );
 
