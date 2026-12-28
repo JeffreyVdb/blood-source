@@ -137,6 +137,22 @@ test "a team with actions gets no address of another part" {
     }
 }
 
+test "a team that writes releases alone can publish at a tag but cannot create one" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("web")?
+        defer { tmp.close()? }
+        let store = bs.store.open(tmp.join("data")?, .{ readers: 1 })?
+        defer bs.store.Store.close(move store)
+        let t = settle_village(store.handle(), tmp.join("data")?)?.town
+        let team = parts_team(t)?
+        let _ = expect(t, t.bob, "PATCH", "/api/v1/teams/$team", r#"{"units_map":{"repo.releases":"write"}}"#, 200)?
+        let repo = "/api/v1/repos/acme/vault"
+        let _ = expect(t, t.carol, "POST", "$repo/releases", r#"{"tag_name":"rel/1"}"#, 201)?
+        let _ = expect(t, t.carol, "POST", "$repo/releases", r#"{"tag_name":"v2"}"#, 404)?
+        let _ = expect(t, t.bob, "GET", "$repo/tags/v2", "", 404)?
+    }
+}
+
 test "the teams of the API can be made, changed and given repositories, and nothing gives more than write" {
     provide { TestMachine } {
         let tmp = std.r#test.TempDir.with_prefix("web")?
