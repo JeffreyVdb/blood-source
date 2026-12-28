@@ -131,25 +131,73 @@ test "what is not as announced leaves nothing" {
 
 priv fn sized(digit: str, size: u64) -> File { File { sha256: digit.repeat(64), size } }
 
-test "places and room are shared out" {
+test "places are shared out, and what is announced takes nothing from others" {
     let limits = Limits { at_once: 3, per_person: 2 }
     provide { std.sys.Host, Traffic.Live(limits) } {
-        let a = Traffic.begin(1, .Some(9), sized("1", 40), 100)?
-        let _ = Traffic.begin(1, .Some(9), sized("1", 40), 100)?
-        assert (try Traffic.begin(1, .Some(9), sized("1", 1), 100)).err() == .Some(Failure.TooMany { most: 2 })
-        // 80 of the 100 are promised.
-        assert (try Traffic.begin(2, .Some(9), sized("2", 21), 100)).err() == .Some(Failure.NoRoom)
-        Traffic.wrote(a, 30)
-        let _ = Traffic.begin(2, .Some(9), sized("2", 21), 71)?
-        assert (try Traffic.begin(3, .Some(9), sized("3", 0), 100)).err() == .Some(Failure.Busy)
-        // Each file once, with the largest size that somebody gave.
-        assert Traffic.promised(9) == [sized("1", 40), sized("2", 21)] && Traffic.promised(1).is_empty()
+        let a = Traffic.begin(1, .Some(9), sized("1", 40))?
+        let b = Traffic.begin(1, .Some(9), sized("1", 50))?
+        assert (try Traffic.begin(1, .Some(9), sized("1", 1))).err() == .Some(Failure.TooMany { most: 2 })
+        // Only for the same person.
+        assert Traffic.announced(b) == 90
+        let c = Traffic.begin(2, .Some(9), sized("2", 21))?
+        assert Traffic.announced(c) == 21 && Traffic.announced(a) == 90
+        assert (try Traffic.begin(3, .Some(9), sized("3", 0))).err() == .Some(Failure.Busy)
+        // What is being written counts for all.
+        assert Traffic.set_aside(a, 30) == 30 && Traffic.set_aside(c, 5) == 35 && Traffic.announced(c) == 51 && Traffic.announced(a) == 95
+        assert Traffic.wrote(a, 30) && Traffic.set_aside(c, 5) == 5 && Traffic.announced(a) == 65
+        // Each file once, with the largest size that somebody gave, and none of other people.
+        assert Traffic.promised(1, 9) == [sized("1", 50)] && Traffic.promised(2, 9) == [sized("2", 21)] && Traffic.promised(1, 1).is_empty()
         Traffic.end(a)
-        // What nobody pays for takes a place and room, and nothing of a limit.
-        let b = Traffic.begin(3, .None, sized("3", 5), 100)?
-        assert Traffic.promised(9) == [sized("1", 40), sized("2", 21)]
-        Traffic.end(b)
-        let _ = Traffic.begin(3, .Some(9), sized("3", 0), 100)?
+        // What nobody pays for takes a place, and nothing of a limit.
+        let _ = Traffic.begin(2, .None, sized("3", 5))?
+        assert Traffic.promised(2, 9) == [sized("2", 21)]
+    }
+}
+
+test "uploads that hardly move give way when the disk is full" {
+    let (s, limits) = (State {}, Limits {})
+    let second: u64 = 1_000_000_000
+    let begin = begin_in(mut s, limits, 1, .None, sized("1", 5_000_000), 0)?
+    let quick = begin_in(mut s, limits, 1, .None, sized("2", 5_000_000), 0)?
+    let small = begin_in(mut s, limits, 2, .None, sized("3", 5_000), 0)?
+    for t in [begin, quick, small] { assert wrote_in(mut s, t, if t == small { 5_000 } else { 1_000_000 }, second) }
+    let mine = begin_in(mut s, limits, 3, .None, sized("4", 400_000), second)?
+    // Nobody is slow yet.
+    assert !make_room_in(mut s, mine, 300_000, 2 * second)
+    assert wrote_in(mut s, begin, 1, 9 * second) && wrote_in(mut s, quick, 1, 9 * second)
+    assert wrote_in(mut s, begin, 1_000, 18 * second) && wrote_in(mut s, quick, 1_000_000, 18 * second)
+    // There is not that much to get, so nobody ends for nothing.
+    assert !make_room_in(mut s, mine, 1_100_000, 19 * second) && wrote_in(mut s, begin, 1, 19 * second)
+    assert make_room_in(mut s, mine, 300_000, 19 * second)
+    assert !wrote_in(mut s, begin, 1, 20 * second) && wrote_in(mut s, quick, 1, 20 * second) && wrote_in(mut s, small, 0, 20 * second)
+    // Whoever asks for more than others have gets nothing of theirs.
+    s.uploads.retain({ u => u.ticket != begin && u.ticket != quick })
+    assert !make_room_in(mut s, mine, 1, 40 * second)
+}
+
+test "only one at a time changes files that share a lock" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Traffic.Live(Limits {}) } {
+        let inside = std.sync.Atomic.new<u64>(0)
+        let together = std.sync.Atomic.new<u64>(0)
+        let name = "a".repeat(64)
+        // A name of another kind does no harm.
+        Traffic.enter("zz")
+        scope {
+            let threads = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+            for _ in 0..8 {
+                threads.push_linear(fork {
+                    for _ in 0..200 {
+                        Traffic.enter(name)
+                        if inside.fetch_add(1, .SeqCst) != 0 { together.store(1, .SeqCst) }
+                        let _ = inside.fetch_sub(1, .SeqCst)
+                        Traffic.leave(name)
+                    }
+                })
+            }
+            for t in move threads { std.tasks.Task.join_ok(move t) }
+        }
+        Traffic.leave("zz")
+        assert together.load(.SeqCst) == 0
     }
 }
 

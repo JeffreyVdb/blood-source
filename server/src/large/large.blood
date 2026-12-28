@@ -82,19 +82,20 @@ pub linear struct Incoming {
     priv size: u64 = 0,
     /// Its place in [[Traffic]].
     priv ticket: u64,
-    /// At this size the free room is looked at again.
-    priv look_at: u64 = LOOK_EVERY,
+    /// At this size it is synced again.
+    priv sync_at: u64 = SYNC_EVERY,
 }
 
-/// Others write to the disk too, so an upload looks again after so many bytes.
-priv const LOOK_EVERY: u64 = 67_108_864
+/// After so many bytes they are synced. Then the end of a large file is not a long silence, and the memory of the system is not
+/// full of it.
+priv const SYNC_EVERY: u64 = 67_108_864
 
-/// Takes a place for the file `want`, which `person` uploads and which counts for the account `payer`, and opens it. Fails before a byte is read if
-/// there is no place, or no room for all of it.
+/// Takes a place for the file `want`, which `person` uploads and which counts for the account `payer`, and opens it. Fails
+/// before a byte is read if there is no place, or no room for all that this person is uploading.
 pub fn begin(l: bs.store.Layout, person: i64, payer: Option<i64>, want: File) -> Incoming needs { Disk } fails { Failure } {
-    let free = room(l)?
-    let ticket = Traffic.begin(person, payer, want, free)?
+    let ticket = Traffic.begin(person, payer, want)?
     errdefer Traffic.end(ticket)
+    need_room(l, ticket, Traffic.announced(ticket))?
     let path = std.path.join(l.new_large_files(), bs.store.new_large_file(ticket))
     let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, PRIVATE_FILE) catch { e => fail broken(e) }
     Incoming { fd, path, want: want.clone(), ticket }
@@ -106,20 +107,26 @@ pub fn room(l: bs.store.Layout) -> u64 needs { Disk } fails { Failure } {
     std.u64.saturating_sub(free, Traffic.limits().keep_free)
 }
 
+/// Fails if the disk has less than `bytes` for uploads. If others give way, it is only a matter of time.
+priv fn need_room(l: bs.store.Layout, ticket: u64, bytes: u64) needs { Disk } fails { Failure } {
+    let free = room(l)?
+    if bytes <= free { return }
+    fail if Traffic.make_room(ticket, bytes - free) { Failure.Busy } else { Failure.NoRoom }
+}
+
 /// Adds the next bytes. After a failure it can only be given up.
 pub fn Incoming.add(mut i: Incoming, l: bs.store.Layout, bytes: [u8]) needs { Disk } fails { Failure } {
     let size = std.u64.saturating_add(i.size, bytes.len())
     if size > i.want.size { fail Failure.WrongSize { came: size } }
-    if size >= i.look_at {
-        if room(l)? == 0 { fail Failure.NoRoom }
-        // A little at a time: then the end of a large file is not a long silence, and the memory of the system is not full of it.
+    if size >= i.sync_at {
         std.sys.Fs.sync(i.fd, .Stable) catch { e => fail broken(std.sys.io(e.kind, i.path)) }
-        i.look_at = size + LOOK_EVERY
+        i.sync_at = std.u64.saturating_add(size, SYNC_EVERY)
     }
+    need_room(l, i.ticket, Traffic.set_aside(i.ticket, bytes.len()))?
     std.sys.Fs.write_all(i.fd, bytes) catch { e => fail broken(std.sys.io(e.kind, i.path)) }
     i.hash.update(bytes)
     i.size = size
-    Traffic.wrote(i.ticket, bytes.len())
+    if !Traffic.wrote(i.ticket, bytes.len()) { fail Failure.Busy }
 }
 
 /// Removes what has arrived.
@@ -172,22 +179,24 @@ pub fn keep(l: bs.store.Layout, move i: Incoming, refer: |u64| -> () from { refe
 }
 
 /// Moves a file that is on the disk into its place, and returns once it is there after a power cut too.
-priv fn put(l: bs.store.Layout, from: str, sha256: str) needs { std.sys.Fs, Traffic } fails { std.sys.IoError } {
+///
+/// The same steps, whether the directories were there or not and whether this file was: how long it takes would tell which
+/// others are here. So first everything changes, and then all three are synced. Each gets a new time before, because syncing
+/// a directory in which nothing has changed takes no time.
+priv fn put(l: bs.store.Layout, from: str, sha256: str) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
     let to = l.large_file(sha256)
     let shelf = std.path.parent(to) ?? l.large_files.clone()
-    if !Traffic.knows(sha256) {
-        let above = std.path.parent(shelf) ?? l.large_files.clone()
-        for (path, parent) in [(above.clone(), l.large_files.clone()), (shelf.clone(), above.clone())] {
-            if !std.sys.Fs.exists(path)? { std.sys.Fs.create_dir_mode(path, PRIVATE)? }
-            // No link, so that nothing happens elsewhere.
-            if !(std.sys.Fs.stat(path)?.kind is .Dir) { fail std.sys.io(.NotDir, path) }
-            // Also if it was there: whoever made it may not have come to this.
-            sync_dir(parent)?
-        }
-        Traffic.know(sha256)
+    let above = std.path.parent(shelf) ?? l.large_files.clone()
+    for path in [above.clone(), shelf.clone()] {
+        if !std.sys.Fs.exists(path)? { std.sys.Fs.create_dir_mode(path, PRIVATE)? }
+        // No link, so that nothing happens elsewhere.
+        if !(std.sys.Fs.stat(path)?.kind is .Dir) { fail std.sys.io(.NotDir, path) }
     }
     std.sys.Fs.rename(from, to)?
-    sync_dir(shelf)?
+    let now = std.sys.FileTime.At(std.sys.Clock.wall())
+    let all = [shelf, above, l.large_files.clone()]
+    for path in all { std.sys.Fs.set_times(path, now, now)? }
+    for path in all { sync_dir(path)? }
 }
 
 priv fn sync_dir(path: str) needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(path))? }

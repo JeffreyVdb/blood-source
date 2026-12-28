@@ -8,6 +8,7 @@ Python's standard library, git, OpenSSH, and git-lfs from scripts/fetch-clients.
 
 import base64
 import contextlib
+import http.client
 import json
 import os
 import re
@@ -129,6 +130,14 @@ class Exchange(Case):
         self.assertEqual((there / "a.bin").read_bytes(), data)
         self.assertIn("206", r.stderr)
 
+    def test_one_way_to_write_a_size(self):
+        w = self.world(ssh=False)
+        w.create("tool")
+        data = b"0123456789"
+        for size in ("+10", "0010", "%2B10", "1_0", "10.0"):
+            self.assertEqual(w.put("bob/tool", data, "bob", size=size)[0], 422, size)
+        w.upload("bob/tool", data)
+
     def test_ranges(self):
         w = self.world(ssh=False)
         w.create("tool")
@@ -151,6 +160,8 @@ class Exchange(Case):
                 self.assertEqual((got[0], got[1], got[2]["Content-Range"], got[2]["Accept-Ranges"] if status != 416 else "bytes"), (status, body, about, "bytes"))
         self.assertEqual(w.get("bob/tool", data, "bob", headers={"Range": "bytes=5-", "If-Range": '"other"'})[0], 200)
         self.assertEqual(w.get("bob/tool", data, "bob", headers={"If-None-Match": tag})[:2], (304, b""))
+        for bad in ("bytes=18446744073709551615-", "bytes=18446744073709551615-18446744073709551615"):
+            self.assertEqual(w.get("bob/tool", data, "bob", headers={"Range": bad})[0], 416, bad)
 
     def test_what_arrives_is_checked(self):
         w = self.world(ssh=False)
@@ -324,7 +335,12 @@ class Exchange(Case):
         self.assertEqual(w.call("POST", locks + "/verify", {}, "dave")[0], 403)
         self.assertEqual([unlock(0, "dave", force=True), unlock(0, "carol"), unlock(0, "carol", force=True), unlock(1, "bob"), unlock(1, "bob", force=True), unlock(1, "bob"), unlock(0, "bob")],
                          [403, 403, 403, 403, 200, 404, 200])
-        self.assertEqual(w.call("POST", locks, {"path": "dir/5"}, "bob")[0], 201)
+        status, text, _ = w.call("POST", locks, {"path": "dir/5"}, "bob")
+        self.assertEqual(status, 201)
+        # No body at all, without saying so before.
+        with contextlib.closing(socket.create_connection(w.server.address.split(":"))) as s:
+            s.sendall(f"POST /{locks}/{json.loads(text)['lock']['id']}/unlock HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {w.tokens['bob']}\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n".encode())
+            self.assertRegex(s.recv(100), rb"^HTTP/1.1 200")
 
     def test_files_for_people(self):
         """`media` has the file and `raw` the pointer, as with Forgejo and Gitea."""
@@ -848,6 +864,26 @@ class Between(Case):
         self.assertIn(sha(new), w.has(fork))
         self.assertEqual(w.put("carol/tool", b"dave's", "dave")[0], 403)
 
+    def test_the_right_to_upload_to_a_fork_ends_with_the_merge_request(self):
+        for how in ("closed", "merged", "not allowed any more"):
+            with self.subTest(how=how):
+                w = self.world()
+                tool, fork, _ = self.shared(w)
+                w.contents("carol/tool", "x", b"x", who="carol")
+                number = w.ask("carol", "POST", "repos/bob/tool/pulls", {"title": "t", "head": "carol:main", "base": "main"}, 201)["number"]
+                w.ask("carol", "PATCH", f"repos/bob/tool/pulls/{number}", {"allow_maintainer_edit": True}, 201)
+                lock = lambda path: w.call("POST", "carol/tool.git/info/lfs/locks", {"path": path}, "bob")[0]  # noqa: E731
+                self.assertEqual((w.put("carol/tool", b"during", "bob")[0], lock("a")), (200, 201))
+                if how == "closed":
+                    w.ask("carol", "PATCH", f"repos/bob/tool/pulls/{number}", {"state": "closed"}, 201)
+                elif how == "merged":
+                    w.ask("bob", "POST", f"repos/bob/tool/pulls/{number}/merge", {"Do": "merge"}, 200)
+                else:
+                    w.ask("carol", "PATCH", f"repos/bob/tool/pulls/{number}", {"allow_maintainer_edit": False}, 201)
+                self.assertEqual((w.put("carol/tool", b"after", "bob")[0], lock("b")), (403, 403))
+                self.assertEqual(w.batch("carol/tool", "upload", b"after", who="bob")[0], 403)
+                self.assertNotIn(sha(b"after"), w.has(fork))
+
     def test_moving_and_deleting(self):
         w = self.world()
         w.ask("bob", "POST", "orgs", {"username": "acme"}, 201)
@@ -977,6 +1013,53 @@ class Limits(Case):
         self.assertRegex(last.recv(100), rb"^HTTP/1.1 507")
         self.assertFalse(w.large(b"c" * 700_000).exists())
         self.assertEqual(w.query("SELECT count(*) FROM large_files"), [(1,)])
+
+    def test_whoever_is_done_first_gets_the_room_of_an_owner(self):
+        """An upload that goes on takes nothing from other people's, however long it lasts. At the end the limit holds."""
+        w = self.world(people=PEOPLE, ssh=False, config="[lfs]\nowner_mb = 1\n")
+        w.create("tool")
+        w.ask("bob", "PUT", "repos/bob/tool/collaborators/carol", {"permission": "write"}, 204)
+        slow, mine = os.urandom(700_000), os.urandom(700_000)
+        s = self.begin(w, "carol", "bob/tool", slow)
+        until(lambda: list((w.data / "large-files" / "tmp").iterdir()))
+        # Her own do count for her.
+        self.assertEqual(w.put("bob/tool", os.urandom(700_000), "carol")[0], 507)
+        w.upload("bob/tool", mine)
+        s.sendall(slow[-1:])
+        self.assertRegex(s.recv(100), rb"^HTTP/1.1 507")
+        self.assertEqual((w.large(slow).exists(), w.large(mine).exists()), (False, True))
+
+    def test_the_end_of_an_upload_tells_nothing(self):
+        """The room of an owner can go while somebody uploads. Whether the file is in a private repository of theirs makes no
+        difference to those who may not read that."""
+        w = self.world(people=PEOPLE, ssh=False, config="[lfs]\nowner_mb = 3\n")
+        for name in ("tool", "vault"):
+            w.create(name)
+        w.ask("bob", "PUT", "repos/bob/tool/collaborators/carol", {"permission": "write"}, 204)
+        hidden, new = os.urandom(900_000), os.urandom(900_000)
+        w.upload("bob/vault", hidden)
+        w.create("large", who="carol", private=False, auto_init=True)
+        big = os.urandom(1_500_000)
+        w.upload("carol/large", big, "carol")
+        w.contents("carol/large", "big.bin", pointer(big), who="carol")
+        going = []
+        for n, data in enumerate((hidden, new)):
+            going.append((self.begin(w, "carol", "bob/tool", data), data))
+            until(lambda n=n: len(list((w.data / "large-files" / "tmp").iterdir())) == n + 1)
+        # A fork is never refused, so it can take the room.
+        fork = w.ask("bob", "POST", "repos/carol/large/forks", {}, 202)["id"]
+        until(lambda: w.has(fork))
+        answers = []
+        for s, data in going:
+            s.sendall(data[-1:])
+            answer = http.client.HTTPResponse(s)
+            answer.begin()
+            self.assertEqual(answer.status, 507, data is hidden)
+            answers.append(json.loads(answer.read())["message"])
+        self.assertEqual(*answers)
+        self.assertEqual(w.get("bob/vault", hidden, "bob")[1], hidden)
+        # For those who may read it, it costs nothing.
+        w.upload("bob/tool", hidden)
 
     def test_a_file_that_the_owner_has_is_free(self):
         w = self.world(people=PEOPLE, ssh=False, config="[lfs]\nowner_mb = 1\n")

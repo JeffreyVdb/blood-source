@@ -90,7 +90,9 @@ An upload, a batch request from git-lfs before a push, or a new commit with the 
 - **Uploads have places of their own**, apart from pages, from Git and from downloads. They wait and give way [as everything slow does](ARCHITECTURE.md#slow-clients): one address has at most three quarters, and those who send almost nothing lose their place when somebody else needs it.
 - **Eight for one person** is what git-lfs opens. With fewer, a push with large files would fail, because git-lfs gives up on a file after eight refusals.
 - **The sum of an owner** counts each file once, no matter how many of their repositories have it, including forks and deleted repositories that can still be restored. So a file that counts already can be uploaded again when nothing else fits, for example to heal it. That holds for those who may read a repository that has it. For anybody else it is as if it were new, so that the answer tells nothing. What others bring with merge requests does not count, also not while somebody uploads it again. A fork is never refused for this.
-- The size is known before the first byte: it is in the address. So nobody can send more than was announced, and the room for all uploads that are going on is set aside.
+- The size is known before the first byte: it is in the address. So nobody can send more than was announced.
+- **Only what arrives takes room.** An upload begins if the disk has room for all of it next to the free space above, and that is checked again before every piece that is written. What somebody announced and has not sent yet counts for their own next uploads, never for those of others, neither on the disk nor for the limit of an owner. If two people upload to one owner and only one of the files fits, the one that is done first stays, and the other gets 507 at the end.
+- **Those who hardly send anything give way when the disk is full.** That holds for uploads that got less than 128 KiB in 8 seconds, and only if ending them makes enough room. They get 429 with `Retry-After`, as does whoever asked, and git-lfs tries both again.
 
 ## Backup, and finding damage
 
