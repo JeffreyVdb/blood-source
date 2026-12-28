@@ -195,12 +195,19 @@ priv fn whole(mut call: httpd.Call, status: u16, at: bs.web.At, w: bs.wiki.Wiki,
     if p.size > MOST_READ { fail bs.web.refuse(422, .TooLargeForJson) }
     let sidebar = part(w, bs.wiki.SIDEBAR)?
     let footer = part(w, bs.wiki.FOOTER)?
-    // A writer took a place before saving, since the other pages can change until then.
-    let large = saved is .None && bs.web.enter_large(p.size + size_of(sidebar) + size_of(footer))?
-    defer { if large { bs.web.Large.leave() } }
     let last = bs.web.from_git(try bs.vcs.VersionControl.history(w.git, bs.vcs.HistoryQuery { from: commit, path: .Some(p.path()), limit: 1 }))?
     let count = bs.web.from_git(try bs.vcs.VersionControl.count_commits(w.git, commit, .None, .Some(p.path()), MOST_COUNTED))?
     let sub = sub_url(p)
+    // A saved page is at most 1 MiB. If all places are busy, answer with just that page.
+    let large = bs.web.enter_large(p.size + size_of(sidebar) + size_of(footer)) catch {
+        e => {
+            if saved is .None { fail e }
+            sidebar = .None
+            footer = .None
+            false
+        },
+    }
+    defer { if large { bs.web.Large.leave() } }
     let answer = Shape {
         title: p.title.clone(), html_url: "${bs.web.page_url(bs.web.site_url(call), at.it)}/wiki/$sub", sub_url: sub,
         last_commit: if last.steps.get_view(0) is .Some(s) { .Some(commit_of(s.commit)) } else { .None },
@@ -266,8 +273,6 @@ priv fn sha_in(text: Option<str>) -> Option<bs.vcs.ObjectId> fails { bs.web.Refu
 priv fn create(mut call: httpd.Call, at: bs.web.At) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
     let o = bs.web.read_large_json<Options>(mut call, MOST_IN_REQUEST)?
     let d = draft(at, o, o.title.clone() ?? "", bs.web.site_url(call))?
-    let large = bs.web.enter_large(MOST_READ)?
-    defer { if large { bs.web.Large.leave() } }
     let saved = from(try bs.wiki.create(at.who, at.it.id, d))?
     whole(mut call, 201, at, saved.wiki, .Some(saved.page.clone()))?
 }
@@ -279,8 +284,6 @@ priv fn change(mut call: httpd.Call, at: bs.web.At) needs { bs.web.Services } fa
     let before = sha_in(o.sha)?
     let p = from(try opened(at)?.page(name))?
     let d = draft(at, o, if (o.title.clone() ?? "") == "" { p.title.clone() } else { o.title.clone() ?? "" }, bs.web.site_url(call))?
-    let large = bs.web.enter_large(MOST_READ)?
-    defer { if large { bs.web.Large.leave() } }
     if o.content_base64 is .None {
         // The text that this renames is the one that was read here, and no later one.
         before = .Some(before ?? p.id)

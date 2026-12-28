@@ -291,6 +291,8 @@ pub service Pushes {
     /// Brings the record of one repository up to date with Git, and answers how many changes were
     /// missing.
     fn reconcile(repository: i64) -> u64 fails { Failure };
+    /// Compares with Git only if this repository has an open push.
+    fn reconcile_open(repository: i64) fails { Failure };
     /// Does that for every repository in which a crash cut a push short. Before anything is served.
     fn repair_open() -> Repaired fails { Failure };
     /// Does that for the first repository after the number `after`, deleted ones too, and answers

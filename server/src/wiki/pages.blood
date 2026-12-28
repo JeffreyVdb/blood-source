@@ -148,7 +148,7 @@ pub fn create(who: bs.access.Subject, id: i64, d: Draft) -> Saved needs { Writin
     let w = writable(who, id)?
     if titled_so(w, title)? is .Some(_) {
         // Git may have taken this very page when there was no more room to record its push.
-        let _ = bs.pushes.Pushes.reconcile(w.it.id) catch { e => fail Problem.Edit(.Push(e)) }
+        bs.pushes.Pushes.reconcile_open(w.it.id) catch { e => fail Problem.Edit(.Push(e)) }
         fail Problem.Exists
     }
     let path = path_of(title)

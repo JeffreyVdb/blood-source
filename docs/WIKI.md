@@ -85,6 +85,8 @@ The addresses and fields of both servers, below `/api/v1/repos/{owner}/{repo}/wi
 
 `/{owner}/{repo}/wiki/raw/{path}` has any file of the wiki as it is, with the same protection as files of a repository.
 
+The server reserves room for a large JSON answer only while reading and sending it. If all places are busy after a save, the answer leaves out the sidebar and footer.
+
 **Webhooks** with the event `wiki` hear of each page that is saved, renamed or deleted here. It is read from the record of the push that saving makes. So a server that ends in between neither forgets one nor sends one for a page that was not saved.
 
 ## Limits
@@ -101,6 +103,7 @@ The addresses and fields of both servers, below `/api/v1/repos/{owner}/{repo}/wi
 
 - `#1` and `@name` are no links in a wiki.
 - A page whose text is in Git LFS shows no text.
+- The files of a wiki that is off or archived still count towards the owner’s Git LFS limit, but an upload of the same file can need room again if the uploader cannot read or restore it.
 - Pages in directories are no pages, as at both servers.
 - Search does not look into wikis.
 
