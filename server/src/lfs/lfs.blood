@@ -205,6 +205,14 @@ priv fn write<T>(body: |u64| -> T from { body } fails E) -> T needs { sql.Db } f
 priv fn allowed(who: bs.access.Subject, id: i64, action: bs.access.Action) -> bs.repositories.Repository needs { sql.Db } fails { Failure } {
     let found = bs.repositories.look_up(who, id) catch { e => fail Failure.Database(.Database(e)) }
     let .Some(k) = found else { fail Failure.NotFound }
+    if who is .DeployKey { fingerprint } {
+        // Whoever answers for it can have lost the repository a moment ago.
+        let does_open = try {
+            let row = bs.deploykeys.in_repository(id, fingerprint)?
+            row is .Some(key) && bs.deploykeys.does_open(key)?
+        } catch { p => fail failed(p) }
+        if !does_open { fail Failure.NotFound }
+    }
     match bs.access.decide(who, action, .Repository(k.facts)) {
         .Allow => k.repository.clone(),
         .Hide => fail Failure.NotFound,
@@ -228,10 +236,23 @@ priv fn writing(who: bs.access.Subject, id: i64) -> bs.repositories.Repository n
 
 priv fn takes_files(id: i64) -> bool needs { sql.Db } fails { Failure } { number(sql"SELECT has_lfs FROM repositories WHERE id = $id")? == 1 }
 
-/// The account that did something. An agent counts for its person where places are given out.
-priv fn doer(who: bs.access.Subject) -> i64 fails { Failure } { bs.repositories.doer(who) ?? fail Failure.Refused(.SignIn) }
-priv fn person_of(who: bs.access.Subject) -> i64 fails { Failure } {
-    match who { .Known { account, .. } => account.belongs_to ?? account.id, .Stranger => fail Failure.Refused(.SignIn) }
+/// The account that did something. A deploy key has none, so it cannot have locks.
+priv fn doer(who: bs.access.Subject) -> i64 fails { Failure } {
+    if who is .DeployKey { .. } { fail Failure.Refused(.Permission) }
+    bs.repositories.doer(who) ?? fail Failure.Refused(.SignIn)
+}
+/// An agent counts for its person where places are given out, and a
+/// deploy key of the repository `id` for whoever answers for it.
+priv fn person_of(who: bs.access.Subject, id: i64) -> i64 needs { sql.Db } fails { Failure } {
+    match who {
+        .Known { account, .. } => account.belongs_to ?? account.id,
+        .DeployKey { fingerprint } => {
+            let found = bs.deploykeys.in_repository(id, fingerprint) catch { p => fail failed(p) }
+            let .Some(k) = found else { fail Failure.NotFound }
+            (bs.deploykeys.person_behind(k.number()) catch { p => fail failed(p) }) ?? fail Failure.NotFound
+        },
+        .Stranger => fail Failure.Refused(.SignIn),
+    }
 }
 
 priv fn turn_to(who: bs.access.Subject, id: i64, on: bool) needs { sql.Db } fails { Failure } {
@@ -352,7 +373,7 @@ priv fn check_upload(limits: Limits, who: bs.access.Subject, id: i64, f: bs.larg
     let r = writing(who, id)?
     if !takes_files(id)? { fail Failure.Off }
     if f.size > limits.file { fail Failure.TooLarge { most: limits.file } }
-    let person = person_of(who)?
+    let person = person_of(who, id)?
     bs.large.Traffic.look(person) catch { e => fail Failure.File(e) }
     (r, person)
 }
@@ -374,7 +395,8 @@ priv fn keep_upload(l: bs.store.Layout, limits: Limits, who: bs.access.Subject, 
         let now = bs.identify.renewed(who, key) catch { p => fail failed(p) }
         let present = now ?? fail Failure.Refused(.SignIn)
         let _ = writing(present, id)?
-        (doer(who)?, present)
+        let by: Option<i64> = if who is .DeployKey { .. } { .None } else { .Some(doer(who)?) }
+        (by, present)
     }
     let (by, present) = match checked {
         .Ok(found) => found,

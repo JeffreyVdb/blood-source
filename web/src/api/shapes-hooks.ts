@@ -22,6 +22,13 @@ export interface Hook {
   maker: string | null;
   /** `maker` if the server switched it off because of them. */
   off_because: string | null;
+  /** Of a chat or another service: its chat, room or package, and what else it has to know. */
+  target: string;
+  thread: string;
+  login: string;
+  manifest: string;
+  visibility: string;
+  with_secrets: boolean;
 }
 
 export type DeliveryState = 'waiting' | 'done' | 'failed';

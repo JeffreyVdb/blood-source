@@ -390,9 +390,6 @@ priv struct BlameHead {
     blame: Option<BlameShape>,
 }
 
-/// Long enough for nearly every file, and short enough that nobody holds a place for minutes.
-priv const PATIENT_BLAME_MS: u64 = 30_000
-
 priv fn blame(mut call: httpd.Call, move s: bs.web.page.Shown) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
     let here = bs.web.page.point_in(call, s)?
     let packs = bs.web.takes_gzip(mut call)
@@ -411,7 +408,7 @@ priv fn blame(mut call: httpd.Call, move s: bs.web.page.Shown) needs { bs.web.Se
     let shape: Option<BlameShape> = .Some(BlameShape { complete: true, ranges: [], commits: [] })
     if is_text {
         shape = .None
-        let limit = if bs.web.page.is_patient(call) { PATIENT_BLAME_MS } else { bs.browse.BLAME_MS }
+        let limit = if bs.web.page.is_patient(call) { bs.browse.PATIENT_BLAME_MS } else { bs.browse.BLAME_MS }
         if bs.web.from_git(try bs.browse.blame(s.place, here.commit, here.path, limit))? is .Some(found) { shape = .Some(blame_shape(s, found, mut faces)?) }
     }
     let blame_ok = if shape is .Some(b) { b.complete } else { false }

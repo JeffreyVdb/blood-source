@@ -5,9 +5,9 @@
 /// `bs.repositories`, which decided, for this very request.
 namespace bs.browse
 
-/// Answers that never change, in a bounded piece of memory. The whole server shares one.
+/// Answers about fixed objects, in a bounded piece of memory. The whole server shares one.
 ///
-/// A key begins with the storage key of the repository, which is never used again, or it is the
+/// A key includes the storage key of the repository, which is never used again, or it is the
 /// hash of the content itself. It names a commit or object by its full id. So nothing has ever to be
 /// taken out because it is wrong, and rights are not in here: they are asked for before the cache is.
 pub shareable service Cache {
@@ -202,4 +202,37 @@ pub fn kept<T: std.Json>(key: str, make: () -> T from { make } fails E) -> T nee
     let value = make()?
     Cache.put(key, std.bytes.of_str(std.json.encode(value)))
     value
+}
+
+/// Three minutes between attempts at a search that timed out. This spans six
+/// 30-second searches on a busy page and still allows recovery on a later visit.
+priv const CUT_NS: u64 = 180_000_000_000
+
+@derive(std.Json)
+priv struct Cut<T> { at: u64, answer: T }
+
+priv fn cut_key(key: str, limit_ms: u64) -> str { "cut/$limit_ms/$key" }
+
+/// Keep partial answers apart by time limit. A late timeout cannot replace a finished
+/// search or prevent a longer one. Reading a partial answer never extends its life.
+priv fn partial<T: std.Json>(key: str, limit_ms: u64) -> Option<T> needs { Cache, std.sys.Clock } {
+    let bytes = Cache.get(cut_key(key, limit_ms))?
+    let .Ok(one) = try std.json.decode_bytes<Cut<T>>(bytes) else { return .None }
+    let now = std.sys.Clock.now()
+    if now >= one.at && now - one.at < CUT_NS { .Some(one.answer) } else { .None }
+}
+
+priv fn searched<T: std.Json>(key: str, limit_ms: u64, patient_ms: u64) -> Option<T> needs { Cache, std.sys.Clock } {
+    if Cache.get(key) is .Some(bytes) && (try std.json.decode_bytes<T>(bytes)) is .Ok(done) { return .Some(done) }
+    if limit_ms < patient_ms && partial<T>(key, patient_ms) is .Some(one) { return .Some(one) }
+    partial<T>(key, limit_ms)
+}
+
+priv fn keep_search<T: std.Json + std.Clone>(key: str, limit_ms: u64, cut: bool, answer: T) needs { Cache, std.sys.Clock } {
+    if cut {
+        let one = Cut<T> { at: std.sys.Clock.now(), answer: answer.clone() }
+        Cache.put(cut_key(key, limit_ms), std.bytes.of_str(std.json.encode(one)))
+    } else {
+        Cache.put(key, std.bytes.of_str(std.json.encode(answer)))
+    }
 }

@@ -1,0 +1,255 @@
+/// What happened, in a sentence for a chat, read out of the payload that programs get.
+///
+/// The words are English, as those of the API: a chat has no language that this server knows of. Everything in a payload
+/// that people wrote goes through [[said]], and an address through [[linked]].
+namespace bs.hooks
+
+/// A piece of a line. With an address it is a link.
+@derive(Eq, Show)
+priv struct Piece { text: str, url: str = "" }
+
+@derive(Eq, Show)
+priv struct News {
+    head: Vec<Piece>,
+    /// The commits, or the beginning of what somebody wrote.
+    lines: Vec<Vec<Piece>> = [],
+    /// Where all of it is.
+    url: str = "",
+}
+
+/// How many commits are named.
+priv const MOST_NAMED: u64 = 10
+priv const MOST_TITLE: u64 = 200
+priv const MOST_WORDS: u64 = 300
+/// Of names of branches, tags, people and checks.
+priv const MOST_SHORT: u64 = 100
+priv const MOST_LINK: u64 = 500
+
+/// Text of people for a chat: on one line, not longer than `most` bytes, and without anything that a program could take
+/// for a command to it. What stands behind an `@` is no name any more: an invisible character (U+2060) comes between.
+priv fn said(text: str, most: u64) -> str {
+    let out = ""
+    let gap = false
+    // More than is ever kept, so that a long text costs nothing.
+    for c in bs.system.beginning(text, most * 4 + 64).chars() {
+        if c <= 0x20 || c == 0x7f || c == 0x85 || c == 0xa0 || c == 0x2028 || c == 0x2029 {
+            gap = out != ""
+            continue
+        }
+        if gap { out.push(" ") }
+        gap = false
+        out.push(std.text.from_scalar(c))
+    }
+    // One that somebody put there already is no reason to leave ours out.
+    bs.system.without_hazards(bs.system.shortened(out, most)).replace("@", "@\u{2060}").replace("＠", "＠\u{2060}")
+}
+
+/// `url` if it can stand in a message of any service, or nothing.
+priv fn linked(url: str) -> str {
+    let low = std.text.ascii_lower_str(bs.system.beginning(url, 8))
+    if url.len() > MOST_LINK || !(low.starts_with("https://") || low.starts_with("http://")) { return "" }
+    let digits = "0123456789ABCDEF"
+    let out: Vec<u8> = []
+    for i in 0..url.len() {
+        let c = url.byte(i)
+        if c <= ' ' || c >= 127 || "\"'<>()[]{}|\\^`*".contains(std.text.from_scalar(c.to_u32())) {
+            out.push('%')
+            out.push(digits.byte((c >> 4).to_u64()))
+            out.push(digits.byte((c & 15).to_u64()))
+        } else { out.push(c) }
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+priv fn link(text: str, url: str) -> Piece { Piece { text: text.clone(), url: linked(url) } }
+priv fn words(text: str) -> Piece { Piece { text: text.clone() } }
+
+// What is read of a payload. Whatever is not there is empty.
+
+@derive(std.Json, Eq)
+priv struct SaidPerson { login: str = "", name: str = "" }
+@derive(std.Json, Eq)
+priv struct SaidRepository { id: i64 = 0, name: str = "", full_name: str = "", html_url: str = "", clone_url: str = "", ssh_url: str = "", private: bool = false }
+@derive(std.Json, Eq)
+priv struct SaidCommit { id: str = "", message: str = "", url: str = "", author: Option<SaidPerson> = .None }
+@derive(std.Json, Eq)
+priv struct SaidIssue { number: i64 = 0, title: str = "", html_url: str = "", body: str = "", merged: bool = false }
+@derive(std.Json, Eq)
+priv struct SaidComment { html_url: str = "", body: str = "" }
+@derive(std.Json, Eq)
+priv struct SaidReview { content: str = "" }
+
+@derive(std.Json, Eq)
+priv struct Payload {
+    action: str = "",
+    ref: str = "",
+    ref_type: str = "",
+    before: str = "",
+    after: str = "",
+    compare_url: str = "",
+    commits: Vec<SaidCommit> = [],
+    total_commits: i64 = 0,
+    head_commit: Option<SaidCommit> = .None,
+    repository: SaidRepository = SaidRepository {},
+    forkee: Option<SaidRepository> = .None,
+    sender: SaidPerson = SaidPerson {},
+    issue: Option<SaidIssue> = .None,
+    pull_request: Option<SaidIssue> = .None,
+    comment: Option<SaidComment> = .None,
+    review: Option<SaidReview> = .None,
+    requested_reviewer: Option<SaidPerson> = .None,
+    context: str = "",
+    state: str = "",
+    description: str = "",
+    target_url: str = "",
+    sha: str = "",
+}
+
+priv fn read_payload(text: str) -> Option<Payload> { (try std.json.decode<Payload>(text)).ok() }
+
+priv fn is_zeros(id: str) -> bool {
+    for i in 0..id.len() { if id.byte(i) != '0' { return false } }
+    true
+}
+
+/// What to say of an event, or nothing, if there is nothing to say.
+priv fn news_of(event: str, payload: str) -> Option<News> {
+    let .Some(p) = read_payload(payload) else { return .None }
+    let news = match event {
+        "push" => push_news(p)?,
+        "create" | "delete" => {
+            let done = if event == "create" { "created" } else { "deleted" }
+            let name = said(short_ref(p.ref), MOST_SHORT)
+            let url = if event == "create" { "${p.repository.html_url}/src/${p.ref_type}/${path_escaped(short_ref(p.ref))}" } else { "" }
+            News { head: [place(p), words(" $done the ${p.ref_type} "), link(name, url)], url }
+        },
+        "fork" => {
+            let original = p.forkee.clone()?
+            let to = link(said(p.repository.full_name, MOST_TITLE), p.repository.html_url)
+            News { head: [link("[${said(original.full_name, MOST_TITLE)}] ${said(p.sender.login, MOST_SHORT)}", original.html_url), words(" forked it to "), to], url: p.repository.html_url.clone() }
+        },
+        "repository" => {
+            let did = match p.action {
+                "created" => "created", "deleted" => "deleted", "renamed" => "renamed", "transferred" => "transferred", "restored" => "restored",
+                _ => "changed",
+            }
+            News { head: [place(p), words(" $did the repository")], url: p.repository.html_url.clone() }
+        },
+        "status" => status_news(p),
+        _ => return issue_news(event, p),
+    }
+    .Some(news)
+}
+
+/// `[ada/tool] ada`: where, and who it was.
+priv fn place(p: Payload) -> Piece { link("[${said(p.repository.full_name, MOST_TITLE)}] ${said(p.sender.login, MOST_SHORT)}", p.repository.html_url) }
+
+/// The name of a branch or tag in an address of ours.
+priv fn path_escaped(name: str) -> str { std.text.join([escaped(part) for part in name.split("/")], "/") }
+
+priv fn push_news(p: Payload) -> Option<News> {
+    // That something is gone is the event `delete`.
+    if is_zeros(p.after) { return .None }
+    let is_tag = p.ref.starts_with("refs/tags/")
+    let name = said(short_ref(p.ref), MOST_SHORT)
+    let is_new = is_zeros(p.before)
+    let kind = if is_tag { "tag" } else { "branch" }
+    let there = link(name, "${p.repository.html_url}/src/$kind/${path_escaped(short_ref(p.ref))}")
+    let short = bs.system.beginning(p.after, 10)
+    let news = News { head: [place(p)], url: if p.compare_url != "" { p.compare_url.clone() } else { "${p.repository.html_url}/src/$kind/${path_escaped(short_ref(p.ref))}" } }
+    if is_tag {
+        news.head.push(words(if is_new || p.before == p.after { " pushed the tag " } else { " moved the tag " }))
+        news.head.push(there)
+        return .Some(news)
+    }
+    let count = if p.total_commits == 1 { "1 commit" } else { "${p.total_commits} commits" }
+    if is_new {
+        news.head.push(words(" pushed the new branch "))
+        news.head.push(there)
+        if p.total_commits > 0 { news.head.push(words(" with $count")) }
+    } else if p.total_commits > 0 {
+        news.head.push(words(" pushed "))
+        news.head.push(link(count, p.compare_url))
+        news.head.push(words(" to "))
+        news.head.push(there)
+    } else {
+        // Back to a commit that was there already, or Git could not say what came.
+        news.head.push(words(" moved the branch "))
+        news.head.push(there)
+        news.head.push(words(" to $short"))
+    }
+    for i in 0..std.num.min(p.commits.len(), MOST_NAMED) {
+        let c = p.commits[i].clone()
+        let title = said(c.message.trim().split("\n")[0].clone(), MOST_TITLE)
+        let line: Vec<Piece> = [link(bs.system.beginning(said(c.id, MOST_SHORT), 10), c.url), words(" $title")]
+        if c.author is .Some(a) && a.name != "" { line.push(words(" – ${said(a.name, MOST_SHORT)}")) }
+        news.lines.push(line)
+    }
+    let more = p.total_commits - news.lines.len().to_i64()
+    if more > 0 && !news.lines.is_empty() { news.lines.push([words("and $more more")]) }
+    .Some(news)
+}
+
+priv fn status_news(p: Payload) -> News {
+    let went = match p.state {
+        "success" => "passed", "failure" => "failed", "error" => "could not be finished", "warning" => "passed with warnings", "skipped" => "was skipped",
+        _ => "is running",
+    }
+    let commit = "${p.repository.html_url}/commit/${p.sha}"
+    let news = News {
+        head: [link("[${said(p.repository.full_name, MOST_TITLE)}]", p.repository.html_url), words(" The check "), link(said(p.context, MOST_SHORT), p.target_url),
+            words(" $went on "), link(bs.system.beginning(p.sha, 10), commit)],
+        url: if linked(p.target_url) != "" { p.target_url.clone() } else { commit },
+    }
+    if p.description.trim() != "" { news.lines.push([words(said(p.description, MOST_WORDS))]) }
+    news
+}
+
+priv fn issue_news(event: str, p: Payload) -> Option<News> {
+    let is_merge = p.pull_request is .Some(_)
+    let about = (if is_merge { p.pull_request.clone() } else { p.issue.clone() })?
+    let thing = if is_merge { "merge request" } else { "issue" }
+    let (url, text): (str, str) = (about.html_url.clone(), "")
+    let person = if p.requested_reviewer is .Some(r) { said(r.login, MOST_SHORT) } else { "somebody" }
+    let did = match event {
+        "issue_comment" | "pull_request_comment" => {
+            let c = p.comment.clone()?
+            url = c.html_url
+            if p.action == "created" || p.action == "edited" { text = c.body }
+            match p.action {
+                "created" => "commented on the $thing", "edited" => "changed a comment on the $thing", "deleted" => "deleted a comment on the $thing",
+                "resolved" => "resolved a conversation in the $thing", "unresolved" => "reopened a conversation in the $thing", _ => return .None,
+            }
+        },
+        "pull_request_review_approved" | "pull_request_review_rejected" | "pull_request_review_comment" => {
+            if p.action == "reviewed" && p.review is .Some(r) { text = r.content.clone() }
+            if p.action == "dismissed" { "dismissed a review of the $thing" } else if p.action == "undismissed" { "restored a review of the $thing" }
+            else if event == "pull_request_review_approved" { "approved the $thing" } else if event == "pull_request_review_rejected" { "asked for changes to the $thing" }
+            else { "reviewed the $thing" }
+        },
+        "pull_request_sync" => "pushed to the $thing",
+        "pull_request_review_request" => if p.action == "review_requested" { "asked $person to review the $thing" } else { "no longer asks $person to review the $thing" },
+        "issue_assign" | "pull_request_assign" => if p.action == "assigned" { "assigned somebody to the $thing" } else { "took somebody off the $thing" },
+        "issue_label" | "pull_request_label" => if p.action == "label_cleared" { "removed all labels from the $thing" } else { "changed the labels of the $thing" },
+        "issue_milestone" | "pull_request_milestone" => if p.action == "milestoned" { "set the milestone of the $thing" } else { "removed the milestone of the $thing" },
+        "issues" | "pull_request" => {
+            if p.action == "opened" { text = about.body.clone() }
+            match p.action {
+                "opened" => "opened the $thing", "reopened" => "reopened the $thing", "closed" => if about.merged { "merged the $thing" } else { "closed the $thing" },
+                "deleted" => "deleted the $thing", _ => "changed the $thing",
+            }
+        },
+        _ => return .None,
+    }
+    let news = News { head: [place(p), words(" $did "), link("#${about.number}: ${said(about.title, MOST_TITLE)}", about.html_url)], url }
+    let shown = said(text, MOST_WORDS)
+    if shown != "" { news.lines.push([words(shown)]) }
+    .Some(news)
+}
+
+/// Whether a webhook of this kind has anything to send for `p`. For what it does not, there is no delivery.
+priv fn has_news(kind: str, p: Parcel) -> bool {
+    if is_chat(kind) { return news_of(p.event, p.payload) is .Some(_) }
+    if kind == "sourcehut_builds" { return p.event == "push" && read_payload(p.payload) is .Some(q) && !is_zeros(q.after) }
+    kind != "packagist" || p.event == "push"
+}

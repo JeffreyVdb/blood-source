@@ -335,6 +335,105 @@ describe("changing webhooks", { concurrency: 4 }, () => {
     );
   });
 
+  for (const [name, size] of [
+    ["desktop", DESKTOP],
+    ["a narrow phone", NARROW],
+  ])
+    inPage(
+      `asks each service for what it needs on ${name}`,
+      { size, touch: size !== DESKTOP },
+      async (page) => {
+        await visit(page, `${HERE}/new`);
+        const kind = page.getByLabel("Who gets it");
+        const fields = {
+          slack: [],
+          telegram: ["Chat", "Thread", "Token"],
+          matrix: ["Room", "Token"],
+          feishu: ["Secret"],
+          packagist: ["Package", "Name of the account", "Token"],
+          sourcehut_builds: ["Token", "Manifest", "Who may see the build"],
+        };
+        const all = new Set(Object.values(fields).flat());
+        for (const [value, wanted] of Object.entries(fields)) {
+          await kind.selectOption(value);
+          for (const label of all)
+            assert.equal(
+              await page.getByLabel(label, { exact: true }).count(),
+              wanted.includes(label) ? 1 : 0,
+              `${label} for ${value}`,
+            );
+          assert.equal(
+            await page.getByText("How the request looks").count(),
+            0,
+          );
+          await checkWidth(page);
+          await checkAxe(page);
+        }
+        await page
+          .getByText("It is told of pushes, and of nothing else.")
+          .waitFor();
+        await kind.selectOption("gitea");
+        await page.getByText("How the request looks").waitFor();
+        await page.getByLabel("Authorization header").waitFor();
+        await kind.selectOption("forgejo");
+      },
+    );
+
+  inPage("tells a chat, and keeps its token", {}, async (page) => {
+    await visit(page, "/ada/chats/settings/hooks/new");
+    const kind = page.getByLabel("Who gets it");
+    const add = page.getByRole("button", { name: "Add this webhook" });
+    await kind.selectOption("telegram");
+    // The usual address is meant if there is none, but the rest is needed.
+    await page.getByLabel("Chat", { exact: true }).fill("news");
+    await add.click();
+    await errorAt(page, "hook-target")
+      .getByText("Enter the number of the chat")
+      .waitFor();
+    await page.getByLabel("Chat", { exact: true }).fill("-1001234");
+    await add.click();
+    await errorAt(page, "hook-secret").getByText("Enter a token").waitFor();
+    await page.getByLabel("Token", { exact: true }).fill("12:the-Token_1");
+    await page
+      .getByLabel("Address", { exact: true })
+      .fill(`${receiver}/ok/telegram`);
+    await add.click();
+    await page.waitForURL(/\/ada\/chats\/settings\/hooks\/\d+$/);
+    let [hook] = await own("repos/ada/chats/hooks");
+    assert.deepEqual(
+      [hook.kind, hook.target, hook.has_secret],
+      ["telegram", "-1001234", true],
+    );
+    await page.getByText("There is one, and it is not shown again.").waitFor();
+    assert.equal((await page.content()).includes("the-Token"), false);
+
+    // Something else can be changed without entering the token again.
+    await page.getByLabel("Thread", { exact: true }).fill("7");
+    await page.getByRole("button", { name: "Save", exact: true }).click();
+    await page.getByText("The webhook is saved.").waitFor();
+    [hook] = await own("repos/ada/chats/hooks");
+    assert.deepEqual([hook.thread, hook.has_secret], ["7", true]);
+
+    // Another service takes nothing of that along.
+    await page.getByLabel("Who gets it").selectOption("slack");
+    await page
+      .getByLabel("Address", { exact: true })
+      .fill(`${receiver}/ok/slack`);
+    const saved = page.waitForResponse((r) => r.request().method() === "PATCH");
+    await page.getByRole("button", { name: "Save", exact: true }).click();
+    assert.equal((await saved).status(), 200);
+    [hook] = await own("repos/ada/chats/hooks");
+    assert.deepEqual(
+      [hook.kind, hook.target, hook.thread, hook.has_secret],
+      ["slack", "", "", false],
+    );
+    await page.getByRole("button", { name: "Send a test" }).click();
+    const first = rows(page, "What it sent").first();
+    await first.getByText("Arrived", { exact: true }).waitFor();
+    await first.getByRole("link").click();
+    await part(page, "What was sent").getByText('"text":').waitFor();
+  });
+
   inPage("says why the server switched one off", {}, async (page) => {
     await visit(page, `/ada/left/settings/hooks/${left}`);
     const why = page.getByText(/The server switched this webhook off/);

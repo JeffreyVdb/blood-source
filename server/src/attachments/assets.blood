@@ -123,7 +123,7 @@ pub fn keep_asset(l: bs.store.Layout, limits: AssetLimits, n: NewAsset, picture:
     let uuid = new_uuid()
     let now = bs.db.now()
     let (format, width, height): (Option<str>, Option<i64>, Option<i64>) = if picture is .Some(p) { (.Some(p.format.clone()), signed(p.width), signed(p.height)) } else { (.None, .None, .None) }
-    let (by, person): (i64, i64) = match who { .Known { account, .. } => (account.id, account.belongs_to ?? account.id), .Stranger => (0, 0) }
+    let (by, person): (i64, i64) = match who { .Known { account, .. } => (account.id, account.belongs_to ?? account.id), .Stranger | .DeployKey { .. } => (0, 0) }
     bs.large.keep(l, move i, { tx, file => provide { sql.InTx(tx) } {
         // An upload can take long, and rights, the release and the repository can be gone.
         bs.releases.check_upload(who, n.repository, n.release) catch { e => fail Failure.Work(e) }

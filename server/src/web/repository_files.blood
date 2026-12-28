@@ -127,6 +127,8 @@ pub fn page_of(at: bs.web.At, page: bs.db.Page) -> Page needs { bs.web.Services 
     // First: a page that hears that a removal is over does not ask again, so what follows has to be newer than this.
     let removal = removal_in(at)?
     let on = from_lfs(try bs.lfs.Lfs.is_on(at.who, at.it.id))?
+    // Before the files are counted: whoever hears that the removal is over sees what it left, and nobody asks again after that.
+    let removal = removal_in(at)?
     let total = from_lfs(try bs.lfs.Lfs.total(at.who, at.it.id))?
     let unused = from_lfs(try bs.lfs.Lfs.unused(at.who, at.it.id))?
     let found = from_lfs(try bs.lfs.Lfs.files(at.who, at.it.id, page))?

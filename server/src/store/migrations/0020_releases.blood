@@ -1,7 +1,7 @@
 /// Releases with their files, and topics. docs/RELEASES-AND-TOPICS.md explains both.
 namespace bs.store
 
-priv const M0017: str = r#"
+priv const M0020: str = r#"
 -- A release of a repository, on a tag. The tag itself is in Git.
 CREATE TABLE releases (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,

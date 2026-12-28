@@ -18,10 +18,44 @@ pub fn Guarded.term(g: Guarded) -> Term {
     }
 }
 
+/// What a protected tag does not allow. The English is the whole sentence.
+@derive(Copy, Eq, Show)
+pub enum TagGuarded { Create, Move, Delete, TooMany }
+
+pub fn TagGuarded.term(g: TagGuarded) -> Term {
+    match g {
+        .Create => term("create", "A rule protects tags of this name, and you may not create one. Choose another name, or ask an administrator of the repository to add you to the rule."),
+        .Move => term("move", "This tag is protected, and you may not move it. Create a new tag, or ask an administrator of the repository to add you to the rule."),
+        .Delete => term("delete", "This tag is protected, and you may not delete it. Ask an administrator of the repository to add you to the rule."),
+        .TooMany => term("too-many", "Checking these tags against the rules for tags took too many steps. Push fewer tags at once, or make the rules simpler."),
+    }
+}
+
+/// What is wrong with a webhook for a service that is no program such as Forgejo. The English is the whole sentence.
+@derive(Copy, Eq, Show)
+pub enum HookPart { Chat, Room, Thread, Token, Login, Package, Manifest, Visibility, NoSecret, Events, Format, Address }
+
+pub fn HookPart.term(p: HookPart) -> Term {
+    match p {
+        .Chat => term("chat", "Enter the number of the chat, such as -1001234567890, or @ and the name of a public channel."),
+        .Room => term("room", "Enter the id of the room, which begins with !. The settings of the room show it."),
+        .Thread => term("thread", "Enter the number of the thread or topic, with digits only."),
+        .Token => term("token", "Enter a token. It is needed again after the address or the service was changed. A token of Telegram looks like 123456:ABC."),
+        .Login => term("login", "Enter the name of the account that the token belongs to."),
+        .Package => term("package", "Enter an address of the package that begins with https:// or http://."),
+        .Manifest => term("manifest", "Enter the path of a file in the repository, such as .build.yml."),
+        .Visibility => term("visibility", "Choose public, unlisted or private for the build."),
+        .NoSecret => term("no-secret", "This service does not check signatures, so leave the secret empty."),
+        .Events => term("events", "This service only takes pushes. Choose pushes and no other event."),
+        .Format => term("format", "This service only takes JSON in its own format. Leave out method, http_method and content_type."),
+        .Address => term("address", "Enter only the address of the service, without ? and what follows it."),
+    }
+}
+
 /// What there can be too many of.
 @derive(Copy, Eq, Show)
 pub enum Things {
-    Agents, EmailAddresses, ReviewComments, BoardColumns, PinnedIssues, PinnedMergeRequests, Labels, Webhooks, SshKeys,
+    Agents, EmailAddresses, ReviewComments, BoardColumns, PinnedIssues, PinnedMergeRequests, Labels, Webhooks, SshKeys, DeployKeys, TagRules,
     Attachments, LooseAttachments, Assets, Topics, Secrets, Variables, Runners, WaitingRunners,
 }
 
@@ -37,6 +71,8 @@ pub fn Things.term(t: Things) -> Term {
         .Labels => term("labels", "labels"),
         .Webhooks => term("webhooks", "webhooks in one place"),
         .SshKeys => term("ssh-keys", "SSH keys"),
+        .DeployKeys => term("deploy-keys", "deploy keys in one repository"),
+        .TagRules => term("tag-rules", "rules for tags in one repository"),
         .Attachments => term("attachments", "files at one text"),
         .LooseAttachments => term("loose-attachments", "uploaded files that no text uses"),
         .Assets => term("assets", "files in one release"),

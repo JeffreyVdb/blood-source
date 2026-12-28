@@ -53,6 +53,8 @@ pub fn may_list_issues(who: Subject) -> Verdict { decide(who, .ReadIssues, .Repo
 priv fn readable(who: Subject) -> sql.Query {
     let (account, credential) = match who {
         .Stranger => return sql"(r.deleted_at IS NULL AND r.is_private = 0)",
+        .DeployKey { fingerprint } => return sql"(r.deleted_at IS NULL AND EXISTS (SELECT 1 FROM deploy_keys d
+            WHERE d.repository_id = r.id AND d.fingerprint = $fingerprint AND d.is_active = 1))",
         .Known { account, credential } => (account.clone(), credential.clone()),
     }
     if credential is .Job { id, repository, rights } { return of_job(id, repository, rights.contents.includes(.Read)) }
@@ -72,7 +74,7 @@ priv fn readable(who: Subject) -> sql.Query {
 /// It allows nothing. It narrows [[visible_repositories]] to what somebody calls theirs.
 pub fn tied_repositories(who: Subject) -> sql.Query {
     match who {
-        .Stranger => sql"(0 = 1)",
+        .Stranger | .DeployKey { .. } => sql"(0 = 1)",
         .Known { credential: .Job { repository, .. }, .. } => sql"(r.id = $repository)",
         .Known { account, .. } => has_tie(account.id),
     }

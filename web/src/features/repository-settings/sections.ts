@@ -33,9 +33,19 @@ export const SECTIONS: Section[] = [
     component: sectionPage(lazy(() => import('./BranchesSection'))),
   },
   {
+    name: 'tags',
+    words: t.tags,
+    component: sectionPage(lazy(() => import('./TagsSection'))),
+  },
+  {
     name: 'people',
     words: t.people,
     component: sectionPage(lazy(() => import('./PeopleSection'))),
+  },
+  {
+    name: 'keys',
+    words: t.deployKeys,
+    component: sectionPage(lazy(() => import('./KeysSection'))),
   },
   {
     name: 'large-files',

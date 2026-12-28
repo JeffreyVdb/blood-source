@@ -1,0 +1,64 @@
+/// Protected tags, with the fields of Forgejo and Gitea.
+namespace bs.web.tagprotection
+
+priv const LIST: u32 = 1
+priv const CREATE: u32 = 2
+priv const GET: u32 = 3
+priv const CHANGE: u32 = 4
+priv const DELETE: u32 = 5
+
+pub fn routes() -> Vec<bs.web.Route> {
+    let base = "/api/v1/repos/{owner}/{repo}/tag_protections"
+    [
+        bs.web.Route { method: .Get, path: base.clone(), id: LIST },
+        bs.web.Route { method: .Post, path: base.clone(), id: CREATE },
+        bs.web.Route { method: .Get, path: "$base/{id}", id: GET },
+        bs.web.Route { method: .Patch, path: "$base/{id}", id: CHANGE },
+        bs.web.Route { method: .Delete, path: "$base/{id}", id: DELETE },
+    ]
+}
+
+pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    // The service asks for more, and lets administrators look also while the repository is archived.
+    let at = bs.web.repository_at(call, .ReadRepository)?
+    if id != LIST && id != GET { let _ = bs.web.repository_at(call, .AdminRepository)? }
+    let (who, repository) = (at.who.clone(), at.it.id)
+    let rule = bs.web.number(call, "id") ?? 0
+    match id {
+        LIST => bs.web.reply_json(mut call, 200, [shape_of(r) for r in bs.web.from_work(try bs.protection.Protections.tags(who, repository))?])?,
+        CREATE => {
+            let wish = bs.web.read_json<TagBody>(mut call)?.wish()
+            bs.web.reply_json(mut call, 201, shape_of(bs.web.from_work(try bs.protection.Protections.protect_tags(who, repository, wish))?))?
+        },
+        GET => bs.web.reply_json(mut call, 200, shape_of(bs.web.from_work(try bs.protection.Protections.tag(who, repository, rule))?))?,
+        CHANGE => {
+            // 404 before anything is said about the body.
+            let _ = bs.web.from_work(try bs.protection.Protections.tag(who, repository, rule))?
+            let wish = bs.web.read_json<TagBody>(mut call)?.wish()
+            bs.web.reply_json(mut call, 200, shape_of(bs.web.from_work(try bs.protection.Protections.change_tags(who, repository, rule, wish))?))?
+        },
+        _ => {
+            bs.web.from_work(try bs.protection.Protections.release_tags(who, repository, rule))?
+            bs.web.reply_nothing(mut call)?
+        },
+    }
+}
+
+/// `CreateTagProtectionOption` and `EditTagProtectionOption` of both.
+@derive(std.Json)
+priv struct TagBody { name_pattern: Option<str>, whitelist_usernames: Option<Vec<str>>, whitelist_teams: Option<Vec<str>> }
+
+priv fn TagBody.wish(b: TagBody) -> bs.protection.TagWish {
+    bs.protection.TagWish { pattern: b.name_pattern.clone(), people: b.whitelist_usernames.clone(), teams: b.whitelist_teams.clone() }
+}
+
+/// `TagProtection` of both.
+@derive(std.Json)
+pub struct TagShape { id: i64, name_pattern: str, whitelist_usernames: Vec<str>, whitelist_teams: Vec<str>, created_at: str, updated_at: str }
+
+pub fn shape_of(r: bs.protection.TagRule) -> TagShape {
+    TagShape {
+        id: r.id, name_pattern: r.pattern.clone(), whitelist_usernames: [p.1.clone() for p in r.people],
+        whitelist_teams: [bs.protection.team_name(role) for role in r.roles], created_at: bs.web.time_text(r.created_at), updated_at: bs.web.time_text(r.updated_at),
+    }
+}

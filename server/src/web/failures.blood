@@ -53,7 +53,7 @@ pub fn refusal_of_push(f: bs.pushes.Failure) -> Refusal {
     match f {
         .NotFound => missing(),
         .Refused(reason) => refusal_of_reason(reason),
-        .ReservedRef { .. } | .Protected { .. } => refuse(403, code),
+        .ReservedRef { .. } | .Protected { .. } | .TagProtected { .. } => refuse(403, code),
         .BadRef { .. } => refuse(422, code),
         .TwiceInOne { .. } => refuse(422, code),
         .BadTarget { .. } => refuse(422, code),

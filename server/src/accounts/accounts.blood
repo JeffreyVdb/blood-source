@@ -318,15 +318,15 @@ priv fn set_admin_in(who: bs.access.Subject, id: i64, is_admin: bool) -> Account
     let _ = bs.db.run(sql"UPDATE accounts SET is_admin = $is_admin, updated_at = ${bs.db.now()} WHERE id = $id")?
     if !is_admin {
         keep_an_administrator()?
-        look_after_hooks(who, id)?
+        look_after_makers(who, id)?
     }
     record(if is_admin { "account.made_admin" } else { "account.unmade_admin" }, who.account_id(), id)?
     load(id)?
 }
 
-/// What the account and its agents set up ends with the rights that it takes.
-priv fn look_after_hooks(who: bs.access.Subject, id: i64) needs { sql.Db, std.sys.Clock } fails { Problem } {
-    bs.hooks.check_makers(.MadeBy(id), who.account_id()) catch { e => fail Problem.Database(e) }
+/// Webhooks and deploy keys that the account and its agents set up end with the rights that they take.
+priv fn look_after_makers(who: bs.access.Subject, id: i64) needs { sql.Db, std.sys.Clock } fails { Problem } {
+    bs.makers.check(.MadeBy(id), who.account_id()) catch { e => fail Problem.Database(e) }
 }
 
 /// Only the database can fail where this is used.
@@ -343,7 +343,7 @@ priv fn disable_in(who: bs.access.Subject, id: i64) -> Account needs { sql.Db, s
         bs.organisations.keep_an_owner(o)?
     }
     if a.is_admin { keep_an_administrator()? }
-    look_after_hooks(who, id)?
+    look_after_makers(who, id)?
     // Nothing merges in the name of somebody who may not come in.
     bs.merges.end_orders_of(id, who.account_id()) catch { e => fail of_work(e) }
     bs.actions.on_account_gone(id) catch { e => fail of_work(e) }
@@ -385,7 +385,7 @@ priv fn delete_in(who: bs.access.Subject, id: i64) needs { sql.Db, std.sys.Clock
     let gone = bs.db.ids(sql"SELECT id FROM accounts WHERE id IN $theirs ORDER BY id")?
     let _ = bs.db.run(sql"UPDATE accounts SET deleted_at = $now, updated_at = $now WHERE id IN $theirs")?
     if a.is_admin { keep_an_administrator()? }
-    look_after_hooks(who, id)?
+    look_after_makers(who, id)?
     bs.merges.end_orders_of(id, who.account_id()) catch { e => fail of_work(e) }
     bs.actions.on_account_gone(id) catch { e => fail of_work(e) }
     for g in gone { record("account.deleted", who.account_id(), g)? }

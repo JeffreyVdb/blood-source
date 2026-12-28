@@ -137,6 +137,8 @@ pub enum Failure {
     Undecided,
     /// The rule for the branch does not allow it.
     Protected { branch: str, why: Guard },
+    /// A rule for tags does not allow it.
+    TagProtected { tag: str, why: TagGuard },
     /// A file in an ordinary commit has more bytes than the repository takes. `files` are all of those, the largest first.
     FileTooLarge { most: u64, files: Vec<Heavy>, has_lfs: bool },
     /// The server handles as many as it can already.
@@ -162,6 +164,24 @@ pub enum Guard {
     Delete,
     /// Changing these files.
     Files { paths: Vec<str> },
+}
+
+/// What a protected tag does not allow. The last one: asking all rules about all tags would take too long.
+@derive(Copy, Eq, Show)
+pub enum TagGuard { Create, Move, Delete, TooMany }
+
+pub fn TagGuard.word(g: TagGuard) -> bs.errors.TagGuarded {
+    match g { .Create => .Create, .Move => .Move, .Delete => .Delete, .TooMany => .TooMany }
+}
+
+priv fn TagGuard.message(g: TagGuard, tag: str) -> str {
+    let name = bs.system.quoted(tag)
+    match g {
+        .Create => "A rule protects tags like $name, and you may not create this one. Choose another name, or ask an administrator of the repository to add you to the rule.",
+        .Move => "The tag $name is protected, and you may not move it. Create a new tag, or ask an administrator of the repository to add you to the rule.",
+        .Delete => "The tag $name is protected, and you may not delete it. Ask an administrator of the repository to add you to the rule.",
+        .TooMany => "Checking these tags against the rules for tags took too many steps. Push fewer tags at once, or make the rules simpler.",
+    }
 }
 
 /// The word for programs.
@@ -203,6 +223,7 @@ pub fn Failure.code(f: Failure) -> bs.errors.Code {
         .OtherFormat { is, sent } => .OtherFormat { is, sent },
         .Undecided => .Undecided,
         .Protected { why, .. } => .BranchProtected { from: why.word() },
+        .TagProtected { why, .. } => .TagProtected { from: why.word() },
         .FileTooLarge { most, .. } => .TooLargeForCommit { most },
         .TooMany => .Busy { with: .Pushes },
         .MergeChanged => .Outdated { what: .MergeRequest },
@@ -225,6 +246,7 @@ pub fn Failure.message(f: Failure) -> str {
         .Outdated { name } => "$name has changed in the meantime. Fetch and try again.",
         .Busy { name } => "Another push is changing $name. Try again in a moment.",
         .Protected { branch, why } => why.message(branch),
+        .TagProtected { tag, why } => why.message(tag),
         .FileTooLarge { most, files, has_lfs } => too_large_message(most, files, has_lfs),
         .OtherFormat { .. } | .Undecided | .TooMany | .MergeChanged | .MergeBlocked | .Release(_) => f.code().message(),
         .Git { .. } => "The server could not work on the repository. Its log says why.",

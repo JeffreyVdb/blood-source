@@ -61,6 +61,7 @@ required file tests/waiting.py
 required file tests/reviews/run.py
 required file tests/reviews/shapes.json
 required file tests/protection/run.py
+required file tests/keys/run.py
 required file tests/forks/run.py
 required file tests/board/run.py
 required file tests/references/run.py

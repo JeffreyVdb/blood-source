@@ -229,7 +229,7 @@ pub layer Releases.Live(l: bs.store.Layout, limits: bs.attachments.AssetLimits):
 
 /// The account that places for uploads are counted for: an agent counts for its person.
 priv fn person_of(who: bs.access.Subject) -> Option<i64> {
-    match who { .Known { account, .. } => .Some(account.belongs_to ?? account.id), .Stranger => .None }
+    match who { .Known { account, .. } => .Some(account.belongs_to ?? account.id), .Stranger | .DeployKey { .. } => .None }
 }
 
 // Reading
