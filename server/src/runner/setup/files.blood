@@ -73,7 +73,7 @@ priv fn write_control(path: str, text: str) needs { std.sys.Fs } fails { std.sys
 
 /// Takes one line out of /etc/subuid or /etc/subgid, and nothing else: usermod needs the account, and userdel takes all lines
 /// of a name. The lock is the one of the programs that change these files.
-priv fn drop_line(file: str, line: str) needs { Host, Progress } fails { Trouble } {
+priv fn drop_line(file: str, line: str) needs { Host, Progress, std.sys.Process } fails { Trouble } {
     if line == "" || !text_of(file).split("\n").contains(line) { return }
     let lock = lock_of(file)
     let until = std.sys.Clock.now() + 15_000_000_000
@@ -81,7 +81,7 @@ priv fn drop_line(file: str, line: str) needs { Host, Progress } fails { Trouble
         if !is_there(lock) {
             // Those programs take a lock over when the process in it is gone, but never one without a number. So it gets its
             // name when the number is in it.
-            stage(lock, status_line("Pid"), 384)?
+            stage(lock, "${std.sys.Process.pid()}", 384)?
             Progress.reached("staged lock of $file")
             let made = try publish_new(staged_for(lock), lock)
             if made is .Ok(_) { break }
@@ -107,8 +107,17 @@ priv fn drop_line(file: str, line: str) needs { Host, Progress } fails { Trouble
 priv fn lock_of(file: str) -> str { "$file.lock" }
 
 /// What a kill can have left beside the files with subordinate ids.
+priv fn beside_ids() -> Vec<str> {
+    let out: Vec<str> = []
+    for file in ["/etc/subuid", "/etc/subgid"] {
+        out.push(staged_for(file))
+        out.push(staged_for(lock_of(file)))
+    }
+    out
+}
+
 priv fn clear_beside_ids() needs { std.sys.Fs } {
-    for file in ["/etc/subuid", "/etc/subgid"] { for path in [file.clone(), lock_of(file)] { let _ = try std.sys.Fs.remove(staged_for(path)) } }
+    for path in beside_ids() { let _ = try std.sys.Fs.remove(path) }
 }
 
 priv fn drop_line_now(file: str, line: str) needs { Host } fails { Trouble } {

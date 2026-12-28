@@ -13,7 +13,7 @@ pub layer Progress.Quiet: Progress {
 }
 
 /// What changing needs.
-pub bundle Change = { Host, Progress, std.sys.Stdio, copenssl.Sys }
+pub bundle Change = { Host, Progress, std.sys.Process, std.sys.Stdio, copenssl.Sys }
 
 /// What the user hears while something happens. On standard error, so that standard output has the answer only.
 priv fn say(what: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("  $what") }
@@ -100,7 +100,7 @@ priv fn sign_base(n: Names, mut w: Wanted) needs { Host } fails { Trouble } {
 pub fn build(n: Names, mut w: Wanted, exe: str, ca_file: Option<str>) needs { Change } fails { Trouble } {
     if w.uuid == "" { w.is_done = false }
     say("Writing down what is chosen, and what will be made: ${n.mark()}")
-    clear_beside_ids()
+    if read_mark(n) is .Some(_) { clear_beside_ids() }
     begin(n, mut w, if ca_file is .Some(path) { path != n.ca() } else { false })?
 
     say("Account ${n.name}, without a password or a shell")
@@ -606,11 +606,11 @@ priv fn note_removal(n: Names) needs { Change } fails { Trouble } {
     Progress.reached("removal noted")
 }
 
-/// Removes what setup made, and answers what stays because it did not. It can be called at any time: without a record it only
-/// takes what says itself that it is from setup. The server is told by [[begin_removal]].
+/// After [[begin_removal]], removes what setup made, and answers what stays because it did not. Without a record it only takes
+/// what says itself that it is from setup.
 pub fn unbuild(n: Names) -> Vec<str> needs { Change } fails { Trouble } {
+    // Someone may have changed the files while the server answered.
     require_removable(n)?
-    note_removal(n)?
     let has_record = read_mark(n) is .Some(_)
     let w = known_parts(n)
 
@@ -668,7 +668,7 @@ pub fn unbuild(n: Names) -> Vec<str> needs { Change } fails { Trouble } {
         if w.part(kind, n.name) is .Some(p) && p.is_ours() { drop_line("/etc/$kind", "${n.name}:${p.detail}")? }
         Progress.reached("$kind removed")
     }
-    clear_beside_ids()
+    if has_record { clear_beside_ids() }
     if w.part("account", n.name) is .Some(p) && p.is_ours() { let _ = call("The account ${n.name} cannot be removed", ["userdel", n.name.clone()])? }
     Progress.reached("account removed")
     // Usually it went with the account.

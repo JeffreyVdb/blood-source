@@ -1104,6 +1104,8 @@ class Before(Machine):
             "a unit of this start": file(f"/run/systemd/system/{NAME}.service"),
             "an enabled unit": (f"ln -s /nowhere /etc/systemd/system/multi-user.target.wants/{NAME}.service", f"rm /etc/systemd/system/multi-user.target.wants/{NAME}.service"),
         }
+        for name in ("subuid", "subgid", "subuid.lock", "subgid.lock"):
+            out[name + " staged"] = file(f"/etc/{name}.blood-source-new")
         for unit in UNITS:
             out[unit] = file(unit)
             make, _ = file(f"{unit}.d/mine.conf")
@@ -1144,7 +1146,8 @@ class Before(Machine):
                     self.assertEqual(said.returncode, 1, said.stderr)
                     self.assertIn("did not make", said.stderr)
                     said = runner("remove", "--yes")
-                    self.assertEqual([line for line in theirs if not line.startswith("/etc [") and line not in world()], [], said.stderr)
+                    after = set(world())
+                    self.assertEqual([line for line in theirs if not line.startswith("/etc [") and line not in after], [], said.stderr)
                 finally:
                     sudo("sh", "-c", away, check=True)
                 self.clear()

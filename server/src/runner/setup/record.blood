@@ -217,6 +217,7 @@ pub fn strangers(n: Names) -> Vec<str> needs { Host, copenssl.Sys } {
     let out = [p.for_person() for p in parts_of(n, true) if p.is_there()]
     if is_there(n.etc()) { out.push(n.etc()) }
     if is_there(staged_for(n.etc())) && !is_leftover(n) { out.push(staged_for(n.etc())) }
+    for path in beside_ids() { if is_there(path) { out.push(path.clone()) } }
     let places = n.unit_files()
     places.push(n.base())
     for path in places { if is_there(staged_for(path)) { out.push(staged_for(path)) } }
