@@ -51,13 +51,10 @@ priv fn Job.make_group(mut j: Job) -> Option<str> needs { Host } fails { Trouble
     let b = j.config.bounds
     // Beside the container of the job: where that has limits, others can have some too.
     let own = j.podman.group_of(j.container)? ?? ""
-    let at = own.rfind("/libpod-") ?? own.len()
-    // slice: from a slash that was found, or nothing.
-    let (around, rest) = (own[0..at].clone(), own[at..own.len()].clone())
+    let (around, is_unit) = around_container(own)
     let quota = std.num.max<u64>(b.processors * 100, 1000)
-    let is_unit = rest.split("/").any({ part => part.ends_with(".scope") })
     let made: Option<(str, str)> = .None
-    if rest != "" && !is_unit {
+    if own != "" && !is_unit {
         let g = Group { path: "$GROUPS$around/${j.podman.name(j.given.id, "build")}", unit: "" }
         write_durable("${j.place}/group", std.json.encode<Group>(g))?
         std.sys.Fs.create_dir_mode(g.path, PROGRAM_FILE) ?? ()
@@ -65,7 +62,7 @@ priv fn Job.make_group(mut j: Job) -> Option<str> needs { Host } fails { Trouble
         for c in ["cpu", "memory", "pids"] { std.sys.write_text("${g.path}/cgroup.subtree_control", "+$c") ?? () }
         for (file, text) in [("memory.max", "${b.memory}"), ("memory.swap.max", "0"), ("cpu.max", "$quota 100000"), ("pids.max", "${b.processes}")] { std.sys.write_text("${g.path}/$file", text) ?? () }
         made = .Some((g.path, "$around/${j.podman.name(j.given.id, "build")}/run"))
-    } else if rest != "" {
+    } else if own != "" {
         // Without dashes, which would mean groups in groups.
         let g = Group { path: "", unit: "${j.podman.name(j.given.id, "build").replace("-", "_")}.slice" }
         write_durable("${j.place}/group", std.json.encode<Group>(g))?
@@ -95,6 +92,18 @@ priv fn Job.make_group(mut j: Job) -> Option<str> needs { Host } fails { Trouble
     end_group(j.place, j.podman.env)
     if b.is_enforced { fail Trouble { what: "This machine does not enforce the limits of builds, so the image is not built. The administrator of the runner finds help in docs/RUNNERS.md." } }
     .None
+}
+
+/// Around the group of a container, which has its number as its name with `libpod-` before it or not, and whether systemd
+/// made that group.
+pub fn around_container(group: str) -> (str, bool) {
+    let around = ""
+    for part in group.split("/") {
+        let name = part.replace("libpod-", "").replace(".scope", "")
+        if name.len() == 64 && is_hex(name) { return (around, part.ends_with(".scope")) }
+        if part != "" { around.push("/$part") }
+    }
+    (around, false)
 }
 
 /// Ends everything that still runs in the group of a build of this job, and removes the group.

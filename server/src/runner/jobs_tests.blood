@@ -174,3 +174,11 @@ test "a job can bring as much as the server lets it" {
     let g = read_given("{\"id\":7,\"token\":\"bs_job_x\",\"secrets\":{\"S\":\"$large\"}}")?
     assert g.secrets.len() == 1 && g.secrets[0].1.len() == 11_200_000
 }
+
+test "where the group of a build goes" {
+    let id = "0b29e869973254d83e8a03bc168b8fe20b7a3d4ca33c53b834e08239dacbfdba"
+    // Podman names them differently, by its version and by who makes them.
+    assert around_container("/a.slice/jobs.service/$id") == ("/a.slice/jobs.service", false)
+    assert around_container("/a.slice/jobs.service/libpod_parent/libpod-$id/container") == ("/a.slice/jobs.service/libpod_parent", false)
+    assert around_container("/user@1.service/user.slice/libpod-$id.scope/container") == ("/user@1.service/user.slice", true)
+}

@@ -157,7 +157,7 @@ priv fn Job.write_files(j: Job, signs: Signs, store: str, url: str, commit: str,
     }
 }
 
-priv fn is_hex(text: str) -> bool {
+pub fn is_hex(text: str) -> bool {
     for i in 0..text.len() { if !(std.text.is_ascii_digit(text.byte(i)) || (text.byte(i) | 32) >= 'a' && (text.byte(i) | 32) <= 'f') { return false } }
     true
 }

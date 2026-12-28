@@ -50,8 +50,7 @@ WORLD = None
 
 
 def storage():
-    out = [f"--root={WORLD.store / 'root'}", f"--runroot={WORLD.store / 'run'}"]
-    return out + ["--cgroup-manager=cgroupfs"] if WORLD.cgroupfs else out
+    return [f"--root={WORLD.store / 'root'}", f"--runroot={WORLD.store / 'run'}"]
 
 
 def podman(*words, check=True, text=None):
@@ -75,7 +74,6 @@ class World:
         except BlockingIOError:
             shutil.rmtree(self.temporary)
             sys.exit(f"{self.store} is in use by another run")
-        self.cgroupfs = False
         self.missing = []
 
     def prepare(self):
@@ -174,7 +172,6 @@ export CONTAINERS_REGISTRIES_CONF='{self.directory}/registries.conf'
 exec '{PODMAN}' "$@"
 """)
         program.chmod(0o755)
-        manager = 'cgroup_manager = "cgroupfs"\n' if WORLD.cgroupfs else ""
         self.config.write_text(f'''name = "bench"
 server = "{server.url}"
 secret_file = "{self.directory}/secret"
@@ -193,7 +190,7 @@ program = "{program}"
 {settings.get("podman", "")}
 root = "{WORLD.store / 'root'}"
 runroot = "{WORLD.store / 'run'}"
-{manager}[actions]
+[actions]
 default_url = "{settings.get("actions_url", server.url)}"
 {settings.get("tables", "")}''')
         self.log = open(self.directory / "log", "ab")
@@ -732,6 +729,15 @@ runs:
             "action.yml": ("/etc/hostname", "link"), ".gitattributes": "* filter=evil\n", ".gitmodules": '[submodule "x"]\npath = x\nurl = ext::sh -c touch% /tmp/bad\n', "link": ("/", "link")})
         job = self.do([{"uses": "tools/evil@v1"}], result="failure")
         self.assertIn("There is no action.yml", job.text())
+
+
+class BuildsInFiles(Actions):
+    """Podman can make control groups through systemd or by itself. A runner after `runner setup` does the second."""
+    settings = {"podman": 'cgroup_manager = "cgroupfs"'}
+
+
+for name in [n for n in dir(Actions) if n.startswith("test_") and "build" not in n]:
+    setattr(BuildsInFiles, name, None)
 
 
 class Room(Case):
