@@ -164,11 +164,12 @@ priv fn give(l: bs.store.Layout, key: str, asked: str, n: u64) needs { bs.cli.Ma
 /// Bells for one process.
 priv struct Rung { priv counts: std.sync.Atomic<u64>, priv stopping: std.sync.Atomic<u64> }
 
-priv layer Rings: bs.store.Bell needs { std.sys.Clock } {
+priv layer Rings: bs.store.Bell needs { std.sys.Clock, std.sys.Stdio } {
     let rung: std.sync.Shared<Rung> = new_rung()
     defer drop_rung(move rung)
 
     fn ring(news: u32) {
+        if news & bs.store.NEW_RESULTS != 0 { std.sys.Stdio.eprintln("worker asked") }
         rung.with { r =>
             let _ = r.counts.fetch_add(1, .AcqRel)
             if news & bs.store.STOPPING != 0 { r.stopping.store(1, .Release) }

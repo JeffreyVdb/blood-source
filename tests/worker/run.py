@@ -87,13 +87,8 @@ class Place:
 
     def close(self):
         for p in self.started:
-            with contextlib.suppress(ProcessLookupError):
-                os.killpg(p.pid, signal.SIGKILL)
-        for p in Path("/proc").iterdir():
-            with contextlib.suppress(OSError, ValueError):
-                if str(self.data).encode() in (p / "cmdline").read_bytes():
-                    os.kill(int(p.name), signal.SIGKILL)
-        for p in self.started:
+            if p.poll() is None:
+                p.kill()
             p.wait()
 
 
@@ -237,8 +232,11 @@ def only_one_works():
         gate = p.top / "gate"
         order = p.order(f"hold {gate}", "say after")
         wait(gate.exists, why=p.log)
+        # A long job must leave the worker listening for a change of version or settings.
+        before_call = p.count("worker asked")
+        wait(lambda: p.count("worker asked") > before_call, why=p.log)
         assert p.present() == first.pid
-        os.killpg(first.pid, signal.SIGKILL)
+        first.kill()
         os.kill(int(gate.read_text()), signal.SIGKILL)
         first.wait()
         gate.unlink()

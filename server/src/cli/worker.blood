@@ -72,10 +72,8 @@ priv fn run_worker(data: str, settings: bs.worker.Settings, is_child: bool) -> E
             let work = fork {
                 bs.worker.work_until_told(l, bs.link.worker_socket(data), is_child, std.json.encode(settings))
                 // The other thread waits for a signal, which nothing else can end.
-                if !bs.vcs.Engine.is_halted() {
-                    std.Log.log(.Info, "worker", "stopped, because it is not needed here any more")
-                    std.sys.Process.exit(0)
-                }
+                std.Log.log(.Info, "worker", "stopped, because it is not needed here any more")
+                std.sys.Process.exit(0)
             }
             while !is_told(signals, 3_600_000_000_000) {}
             bs.vcs.Engine.halt()

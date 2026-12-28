@@ -141,11 +141,27 @@ priv const CHILD_AWAY_MS: u64 = 120_000
 /// shows a running service the old directory, and only a new start sees the new one.
 priv const SERVICE_AWAY_MS: u64 = 300_000
 /// Before looking again at jobs that cannot be done now.
-priv const MOMENT_MS: i64 = 2000
+priv const MOMENT_MS: i64 = 500
+pub const JOB_THREADS: u64 = 3
 
 /// For the one who has the [[Post]]: does jobs until the server says that this worker is to end,
 /// until [[bs.vcs.Engine.halt]], or until the lock is not the one of this directory any more.
-pub fn work_until_told(l: bs.store.Layout, socket: str, is_child: bool, settings: str) needs { Shop } {
+pub fn work_until_told(l: bs.store.Layout, socket: str, is_child: bool, settings: str) needs { Shop, std.tasks.Tasks } {
+    let calls = std.sync.Channel.new<str>(JOB_THREADS)
+    scope {
+        let hands = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        for i in 0..JOB_THREADS { hands.push_linear(fork { work_at(l, calls) }) }
+        ask_until_told(l, socket, is_child, settings, calls)
+        // Git stops before the lock passes to the next worker. A deliberate stop costs no try.
+        bs.vcs.Engine.halt()
+        calls.close()
+        for t in move hands { std.tasks.Task.join_ok(move t) }
+    }
+    std.sync.Channel.close_drain(move calls) { move _ => () }
+}
+
+/// Keep asking even when all hands are busy. The queue only holds hints. The claim decides who does the job.
+priv fn ask_until_told(l: bs.store.Layout, socket: str, is_child: bool, settings: str, calls: std.sync.Channel<str>) needs { Shop } {
     let me = Present { pid: std.sys.Process.pid().to_u64(), version: bs.build_info.VERSION, is_child, since: wall_ms() }
     write_present(l, me)
     let known = present(l)
@@ -157,10 +173,12 @@ pub fn work_until_told(l: bs.store.Layout, socket: str, is_child: bool, settings
             std.Log.log(.Warn, "worker", "another data directory is in the place of the one this worker began with")
             return
         }
-        let (worked, wait_ms) = do_all(l)
+        tidy_results(l)
+        for name in names(l) {
+            if !has_outcome(l, name) && !is_claimed(l, name) { let _ = calls.try_send(name.clone()) }
+        }
+        if has_work(l) { rest_for(MOMENT_MS) }
         if bs.vcs.Engine.is_halted() { return }
-        // The server hears of a result by the next call.
-        if !worked && wait_ms > 0 { rest_for(wait_ms) }
         match try bs.link.ask_worker(socket, bs.link.WorkerCall { version: bs.build_info.VERSION, is_child, settings: .Some(settings.clone()) }) {
             .Ok(said) => {
                 if said.leave { return }
@@ -198,31 +216,19 @@ priv fn rest_for(ms: i64) needs { bs.vcs.Engine, std.sys.Clock } {
     }
 }
 
-/// Does what can be done. Answers whether anything was, and how long to wait if there is something that cannot be done now.
-priv fn do_all(l: bs.store.Layout) -> (bool, i64) needs { Shop } {
-    let worked = false
-    let wait_ms: i64 = 0
-    tidy_results(l)
-    for name in names(l) {
-        if bs.vcs.Engine.is_halted() { break }
+priv fn work_at(l: bs.store.Layout, calls: std.sync.Channel<str>) needs { Shop } {
+    while !bs.vcs.Engine.is_halted() {
+        let name = calls.recv() ?? return
+        if bs.vcs.Engine.is_halted() { return }
         if has_outcome(l, name) { continue }
-        let .Some(job) = read_job(l, name) else { wait_ms = MOMENT_MS; continue }
+        let .Some(job) = read_job(l, name) else { continue }
         let begin = std.sys.Clock.now()
-        let turn = do_job(l, name)
-        match turn {
-            .Done => {
-                worked = true
-                let failed = if read_outcome(l, name) is .Some(o) { o.failed.clone() } else { Option<str>.None }
-                let fields: Vec<std.log.Field> = [.Str("kind", job.kind), .Int("repository", job.repository), .Uint("ms", (std.sys.Clock.now() - begin) / 1_000_000)]
-                let is_bad = failed is .Some(_)
-                let reason = failed ?? ""
-                if is_bad { fields.push(.Str("reason", reason)) }
-                std.Log.log(if is_bad { .Warn } else { .Info }, "worker", if is_bad { "a job failed" } else { "did a job" }, fields)
-            },
-            .Wait(ms) => { wait_ms = std.num.max(wait_ms, std.num.min(ms, MOMENT_MS)) },
-            .Taken | .Left => { wait_ms = MOMENT_MS },
-            .Stopping => break,
-        }
+        if do_job(l, name) != .Done { continue }
+        let failed = if read_outcome(l, name) is .Some(o) { o.failed.clone() } else { Option<str>.None }
+        let fields: Vec<std.log.Field> = [.Str("kind", job.kind), .Int("repository", job.repository), .Uint("ms", (std.sys.Clock.now() - begin) / 1_000_000)]
+        let is_bad = failed is .Some(_)
+        let reason = failed ?? ""
+        if is_bad { fields.push(.Str("reason", reason)) }
+        std.Log.log(if is_bad { .Warn } else { .Info }, "worker", if is_bad { "a job failed" } else { "did a job" }, fields)
     }
-    (worked, wait_ms)
 }
