@@ -228,7 +228,7 @@ def at_every_step(fail):
                 "start": [h.binary(), "start", place],
                 "start again": [h.binary(), "start", place],
             }[what]
-            env = stops.at(shim, h.binary(), n, fail)
+            env = stops.at(shim, words[0], n, fail)
             done = subprocess.run(words, capture_output=True, text=True, env=env, timeout=60)
             assert done.returncode in ((0, 1) if fail else (0, -9)) and "trap" not in done.stderr, done
             if what == "restore":
