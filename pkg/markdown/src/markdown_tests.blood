@@ -177,3 +177,16 @@ test "no text takes long" {
     }
     if slowest > 400_000_000 { std.r#test.fail_msg("$which: ${slowest / 1_000_000} ms") }
 }
+
+test "files that belong to a text keep their address, and nothing else does" {
+    let id = "0a1b2c3d-0000-4000-8000-00000000000F"
+    let place = Place { links: "/l/", images: "/i/", folder: "", attached: "/attachments/", site: "https://git.example" }
+    same(render("![a](/attachments/$id)", place), "<p><img src=\"/attachments/$id\" alt=\"a\" loading=\"lazy\"></p>\n")
+    same(render("![a](https://git.example/attachments/$id) [b](/attachments/$id)", place),
+        "<p><img src=\"/attachments/$id\" alt=\"a\" loading=\"lazy\"> <a href=\"/attachments/$id\">b</a></p>\n")
+    for other in ["/attachments/x", "attachments/$id", "/attachments/$id/x", "/attachments/../$id", "/x/attachments/$id"] {
+        assert render("[b]($other)", place).contains("<a href=\"/l/")
+    }
+    assert render("![a](https://git.example.evil/attachments/$id)", place).contains("remote-image")
+    assert render("![a](/attachments/$id)", Place { links: "/l/", images: "/i/", folder: "" }).contains("src=\"/i/attachments/$id\"")
+}

@@ -123,6 +123,20 @@ export async function askWhole<T>(
     });
   }
 
+  const value = await understand(response, text, read, signal);
+  return { value, response, size: text.length };
+}
+
+/** What of an answer counts, however the browser asked for it. */
+type Answer = Pick<Response, 'status' | 'ok' | 'statusText'> & { headers?: Pick<Headers, 'get'> };
+
+/** The value in an answer that has come whole, or the error that it is. */
+async function understand<T>(
+  response: Answer,
+  text: string,
+  read: (json: unknown) => T,
+  signal?: AbortSignal,
+): Promise<T> {
   const whom = response.headers?.get(FOR_WHOM);
   if (whom && whom !== (shown ??= whom)) {
     const error = await otherAccount(response.status);
@@ -139,13 +153,61 @@ export async function askWhole<T>(
     throw new ApiError('status', said, response.status, { code, values });
   }
   try {
-    return { value: read(json), response, size: text.length };
+    return read(json);
   } catch (cause) {
     throw new ApiError('format', t.otherAnswer, response.status, {
       code: 'bad-format',
       cause,
     });
   }
+}
+
+/** Without any progress for so long, nobody answers any more. */
+const STALLED_MS = 60_000;
+
+/**
+ * Sends a file, once, and says how much of it is on its way: `fetch` cannot do that. Fails like
+ * getJson.
+ */
+export async function sendFile<T>(
+  path: string,
+  file: Blob,
+  options: Pick<Options<T>, 'read'> & { signal: AbortSignal; onSent: (bytes: number) => void },
+): Promise<T> {
+  const { read, signal, onSent } = options;
+  signal.throwIfAborted();
+  const request = new XMLHttpRequest();
+  const isWhole = await new Promise<boolean>((resolve) => {
+    let timer: ReturnType<typeof setTimeout>;
+    const wait = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => request.abort(), STALLED_MS);
+    };
+    const stop = () => request.abort();
+    request.upload.onprogress = ({ loaded }) => {
+      wait();
+      onSent(loaded);
+    };
+    request.onloadend = () => {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', stop);
+      resolve(request.status !== 0);
+    };
+    signal.addEventListener('abort', stop);
+    request.open('POST', path);
+    request.setRequestHeader('Accept', 'application/json');
+    // What it is, the server finds out itself.
+    request.setRequestHeader('Content-Type', 'application/octet-stream');
+    if (shown) request.setRequestHeader(FOR_WHOM, shown);
+    wait();
+    request.send(file);
+  });
+  signal.throwIfAborted();
+  if (!isWhole) throw new ApiError('unreachable', t.noResponse, 0, { code: 'unreachable' });
+  const { status, statusText } = request;
+  const headers = { get: (name: string) => request.getResponseHeader(name) };
+  const answer = { status, statusText, headers, ok: status >= 200 && status < 300 };
+  return understand(answer, request.responseText, read, signal);
 }
 
 const OTHER = 'other-account';

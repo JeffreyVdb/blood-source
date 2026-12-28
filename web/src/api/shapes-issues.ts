@@ -117,6 +117,22 @@ export interface Reaction {
   names: string[];
 }
 
+/** A file that somebody attached to a text. */
+export interface Attached {
+  id: number;
+  uuid: string;
+  name: string;
+  size: number;
+  uploader: string;
+  at: string;
+  /** Its address is not in the text, so it is shown below. */
+  listed: boolean;
+  /** These three only for pictures: `PNG`, and how large it is. */
+  format: string | null;
+  width: number | null;
+  height: number | null;
+}
+
 /** A text that people write in Markdown. */
 export interface Text {
   html: string;
@@ -126,6 +142,8 @@ export interface Text {
   version: number;
   edited_at: string | null;
   reactions: Reaction[];
+  /** Those of texts in reviews are not said: they are in the text itself. */
+  files?: Attached[];
 }
 
 /** Something that happened to an issue or merge request: a comment, or a line. */

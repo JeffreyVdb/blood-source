@@ -1,6 +1,8 @@
 import type { JSX } from '@solidjs/web';
 import { createSignal, onSettled, untrack } from 'solid-js';
 import * as t from '#texts/discussion';
+import * as writingTexts from '#texts/writing';
+import { ApiError } from '../../api/client';
 import type { Repo, Someone } from '../../api/shapes';
 import { createForm } from '../../app/form';
 import { FormError, SendButton } from '../../design/Field';
@@ -40,6 +42,7 @@ export function CommentForm(props: {
   onSettled(look);
 
   const send = async (body = writing.text()) => {
+    if (writing.isUploading()) throw new ApiError('status', writingTexts.stillUploading);
     if (!body.trim()) return;
     const { repo, number } = untrack(() => ({ ...props }));
     await changeIn(repo, 'POST', `${forgejo(repo)}/issues/${number}/comments`, { body });

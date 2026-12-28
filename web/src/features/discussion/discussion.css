@@ -202,6 +202,104 @@ a.chip:hover {
   color: inherit;
 }
 
+/* Files on their way into a text, and those beside one. */
+.writing-box.dropping {
+  border-color: var(--ink);
+}
+.writing-drop {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  margin: 0;
+  border-radius: calc(var(--r-control) - 1.5px);
+  background: var(--plasma);
+  color: var(--clot);
+  font-weight: 650;
+  pointer-events: none;
+}
+.uploads,
+.attached > ul {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.uploads > li,
+.attached li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px var(--s3);
+  min-height: var(--control);
+}
+.uploads > li > .icon {
+  flex: none;
+}
+.uploads .error {
+  margin: 0;
+}
+.upload-name {
+  flex: 1 1 12em;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.uploads progress {
+  appearance: none;
+  flex: 0 1 180px;
+  height: 14px;
+  overflow: hidden;
+  border: 2px solid var(--ink);
+  border-radius: var(--r-full);
+  background: var(--sheet);
+}
+.uploads progress::-webkit-progress-bar {
+  background: var(--sheet);
+}
+.uploads progress::-webkit-progress-value {
+  border-radius: var(--r-full);
+  background: var(--act);
+}
+.uploads progress::-moz-progress-bar {
+  border-radius: var(--r-full);
+  background: var(--act);
+}
+@media (forced-colors: active) {
+  .uploads progress::-webkit-progress-value {
+    background: Highlight;
+  }
+}
+@media (max-width: 640px) {
+  .uploads > li {
+    padding-bottom: var(--s2);
+  }
+  .uploads :is(.error, progress, .as-link) {
+    order: 1;
+  }
+  .uploads :is(.error, progress) {
+    flex: 1 0 100%;
+  }
+}
+.attached {
+  padding-top: var(--s2);
+  border-top: 1px solid var(--line);
+}
+.attached li + li {
+  margin-top: var(--s1);
+}
+.attached-sign {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border-radius: var(--r-control);
+  color: var(--muted);
+  object-fit: cover;
+}
+
 /* A text of somebody, and what others say to it. */
 .text-card {
   overflow: visible;
