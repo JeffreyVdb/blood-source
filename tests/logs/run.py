@@ -12,17 +12,20 @@ that, or it sends the same again, sometimes twice at the same time. Others send 
 - `doctor --full` finds nothing, and nothing of unfinished uploads stays for ever.
 
 With a full disk a request fails, and nothing that was acknowledged before is lost. With room again the job goes on.
+Lines leave as much room to the repositories as artifacts do. Joining blocks holds up no page.
 It proves nothing about a power cut.
 
 BLOOD_SOURCE_TEST_SECONDS    how long the server is killed, 25 by default
 BLOOD_SOURCE_TEST_SEED       repeat the choices of an earlier run. Its timing cannot be repeated
 """
 
+import base64
 import hashlib
 import http.client
 import json
 import os
 import random
+import select
 import shutil
 import subprocess
 import sys
@@ -40,6 +43,8 @@ from merges.full_disk import Disk  # noqa: E402
 SECONDS = float(os.environ.get("BLOOD_SOURCE_TEST_SECONDS", "25"))
 SEED = int(os.environ.get("BLOOD_SOURCE_TEST_SEED", random.randrange(1 << 32)))
 WRITERS, SENDERS = 6, 3
+# What neither logs nor artifacts take from the others on the disk.
+SPARE = 200_000_000
 # What a server that dies, or is not there, looks like to a client.
 GONE = (OSError, http.client.HTTPException, json.JSONDecodeError)
 
@@ -320,19 +325,20 @@ def fill_disk(top):
         t = Torment(top)
         writer = Writer(t, job)
         failed = 0
-        for room in [*range(0, 80, 4), 200, 1000]:
+        for room in [0, 40, 1000, *range(SPARE // 1024, SPARE // 1024 + 80, 4), SPARE // 1024 + 1000]:
             disk.leave(room * 1024)
             for _ in range(3):
                 batch = [line(job.id, n) for n in range(writer.acknowledged, writer.acknowledged + 100)]
                 writer.sent = writer.acknowledged + 100
                 status, body = job.lines(writer.acknowledged, batch)
                 if status == 200:
+                    assert room * 1024 > SPARE - 4096, f"lines took the last {room} KB"
                     writer.acknowledged = body["next"]
                 else:
-                    assert status == 500, (status, body)
+                    assert status == 507, (status, body)
                     failed += 1
             # Reading goes on, and a server that is killed here finds the same.
-            if room % 16 == 8:
+            if room % 16 == 8 or room == 0:
                 disk.free()
                 world.server.kill()
                 world.start()
@@ -379,6 +385,58 @@ def fill_disk(top):
         disk.close()
 
 
+def join_beside_pages(top):
+    """Blocks are joined where uploads run, and not on the threads that answer pages. One upload has the only place there, so a list has to wait for it."""
+    top.mkdir()
+    world = Jobs(top, config="[http]\nworkers = 1\nexchanges = 1\n")
+    links = []
+    try:
+        job, other = world.furnish(2)
+        world.start()
+
+        def place_for(job):
+            status, made = job.ask("CreateArtifact", name=f"out {job.id}")
+            assert status == 200, made
+            return "/" + made["signed_upload_url"].split("/", 3)[3]
+
+        def begin(place, body, sent):
+            links.append(http.client.HTTPConnection(world.server.address, timeout=60))
+            links[-1].putrequest("PUT", place)
+            links[-1].putheader("Content-Length", str(len(body)))
+            links[-1].endheaders()
+            links[-1].send(body[:sent])
+            return links[-1]
+
+        whole = place_for(job)
+        names = []
+        for n in range(2):
+            names.append(base64.b64encode(b"%08d" % n).decode())
+            status, text = job.send("PUT", f"{whole}&comp=block&blockid={names[-1].replace('=', '%3D')}", b"x" * 1000)
+            assert status == 201, text
+        content, piece = os.urandom(20 * 131_072), 131_072
+        upload = begin(f"{place_for(other)}&comp=block&blockid=MQ%3D%3D", content, piece)
+        wait_until(world, lambda: list((world.data / "artifacts").rglob("unfinished/2/*")), "no block is on its way")
+        listed = "".join(f"<Latest>{n}</Latest>" for n in names).encode()
+        listed = b"<BlockList>" + listed + b"</BlockList>"
+        joining = begin(f"{whole}&comp=blocklist", listed, len(listed))
+        for n in range(1, 20):
+            assert world.raw("GET", "/api/v1/repos/ada/r", Authorization="token " + world.tokens["ada"])[0] == 200
+            assert not select.select([joining.sock], [], [], 0.02)[0], "the list did not wait for a place"
+            # A client that moves nothing would lose its place.
+            upload.send(content[n * piece:(n + 1) * piece])
+        assert upload.getresponse().status == 201
+        assert joining.getresponse().status == 201
+        print("blocks are joined beside the pages", flush=True)
+    except BaseException:
+        if world.server:
+            print(json.dumps(world.server.problems()[-5:], indent=1), flush=True)
+        raise
+    finally:
+        for link in links:
+            link.close()
+        world.close()
+
+
 def inside_namespace():
     """Runs [[fill_disk]] where mounting is allowed. Answers the process, or None if that is impossible."""
     for prefix in (["unshare", "-Urm"], ["sudo", "-n", "unshare", "-m"]):
@@ -405,6 +463,7 @@ def main():
         print(f"seed {SEED}", flush=True)
         disk = inside_namespace()
         try:
+            join_beside_pages(top / "lanes")
             Torment(top).run()
         finally:
             status = disk.wait() if disk else 0

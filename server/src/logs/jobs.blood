@@ -27,7 +27,7 @@ pub service Records {
 
 pub layer Records.Live: Records needs { sql.Db } {
     fn owner(who: bs.access.Subject, repository: i64, job: i64, attempt: Option<i64>) -> Owner fails { bs.work.Failure } {
-        let _ = bs.work.allowed(who, repository, .ReadRepository)?
+        let _ = bs.work.allowed(who, repository, .ReadActions)?
         bs.work.first<Owner>(sql"SELECT j.id AS job, j.name, j.attempt, j.state = 'done' AS is_done, j.log_gone_at IS NOT NULL AS is_gone
             FROM jobs o JOIN jobs j ON j.run_id = o.run_id AND j.key = o.key AND j.entry = o.entry AND j.attempt = COALESCE($attempt, o.attempt)
             WHERE o.id = $job AND o.repository_id = $repository")? ?? fail bs.work.Failure.NotFound

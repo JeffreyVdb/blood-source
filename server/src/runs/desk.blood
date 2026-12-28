@@ -65,7 +65,7 @@ pub layer Desk.Live: Desk needs { Waiting, bs.actions.Engine, bs.store.Bell, bs.
     }
     fn told_by(secret: str) -> Option<i64> fails { bs.work.Failure } {
         let .Some(t) = bs.values.from_accounts(try bs.identify.job_with(secret))? else { return .None }
-        if bs.work.number(sql"SELECT count(*) FROM jobs WHERE id = ${t.job} AND state = 'running'")? > 0 { .Some(t.job) } else { .None }
+        if bs.work.number(sql"SELECT count(*) FROM jobs WHERE id = ${t.job} AND state = 'running'")? > 0 && !bs.actions.is_withdrawn(t.job)? { .Some(t.job) } else { .None }
     }
     fn is_token_of(secret: str, job: i64) -> bool fails { bs.work.Failure } {
         let found = bs.values.from_accounts(try bs.identify.job_with(secret))?
