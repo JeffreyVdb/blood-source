@@ -11944,6 +11944,16 @@ msgid "Deletes for good what has expired: old sign-ins, and repositories and acc
 msgstr ""
 
 #. What the server does, as the name of a task. A verb.
+msgctxt "background-work.largeFiles"
+msgid "Clean up large files"
+msgstr ""
+
+#. Below background-work.largeFiles: what that does and why.
+msgctxt "background-work.largeFilesAbout"
+msgid "Looks for files of Git LFS that no commit needs any more. They stay for another 30 days in their repository, and then for 30 days in the store."
+msgstr ""
+
+#. What the server does, as the name of a task. A verb.
 msgctxt "background-work.packAll"
 msgid "Pack all repositories"
 msgstr ""

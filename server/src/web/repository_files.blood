@@ -1,0 +1,48 @@
+/// The large files of a repository, for its settings and for agents. `bs.web.lfs` is what git-lfs talks to.
+///
+///     GET /api/blood-source/v1/repos/{owner}/{repo}/large-files?page=&limit=    the largest first
+///     PUT /api/blood-source/v1/repos/{owner}/{repo}/large-files    {"on": false} takes no new ones
+namespace bs.web.repository_files
+
+priv const LIST: u32 = 1
+priv const TURN: u32 = 2
+
+pub fn routes() -> Vec<bs.web.Route> {
+    let base = "/api/blood-source/v1/repos/{owner}/{repo}/large-files"
+    [bs.web.Route { method: .Get, path: base.clone(), id: LIST }, bs.web.Route { method: .Put, path: base, id: TURN }]
+}
+
+/// `came_by` is `upload`, `fork` or `merge`. `unused_since` is null while something in Git points to the file.
+@derive(std.Json)
+priv struct FileShape { sha256: str, size: i64, came_by: str, added_at: str, unused_since: Option<str> }
+
+/// `on` says whether new files are taken, and `count` and `bytes` are about all files, not only this page.
+@derive(std.Json)
+priv struct Page { on: bool, count: i64, bytes: i64, files: Vec<FileShape> }
+
+@derive(std.Json)
+priv struct Wish { on: bool }
+
+pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    if id == TURN {
+        let at = bs.web.repository_at(call, .AdminRepository)?
+        let on = bs.web.read_json<Wish>(mut call)?.on
+        bs.lfs.Lfs.turn(at.who, at.it.id, on) catch { f => fail problem(f) }
+        return call.reply(http.Response.empty(204))?
+    }
+    let at = bs.web.repository_at(call, .ReadRepository)?
+    let page = bs.web.wanted_page(call)
+    let on = bs.lfs.Lfs.is_on(at.who, at.it.id) catch { f => fail problem(f) }
+    let total = bs.lfs.Lfs.total(at.who, at.it.id) catch { f => fail problem(f) }
+    let found = bs.lfs.Lfs.files(at.who, at.it.id, page) catch { f => fail problem(f) }
+    bs.web.set_page_headers(mut call, page, found.total)
+    bs.web.reply_json(mut call, 200, Page { on, count: total.files, bytes: total.bytes, files: [shape(f) for f in found.items] })?
+}
+
+priv fn shape(f: bs.lfs.Held) -> FileShape {
+    FileShape { sha256: f.sha256.clone(), size: f.size, came_by: f.came_by.clone(), added_at: bs.web.time_text(f.added_at), unused_since: bs.web.time_or_none(f.unused_since) }
+}
+
+priv fn problem(f: bs.lfs.Failure) -> bs.accounts.Problem {
+    match f { .Refused(reason) => .Refused(reason), .Database(p) => p.clone(), _ => .NotFound }
+}

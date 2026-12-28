@@ -1,0 +1,153 @@
+/// Which files are still in use, and forgetting those that are not.
+///
+/// A file is in use as long as Git keeps a pointer to it, in whatever object: in a branch, in a merge request, or in
+/// commits that no branch has any more and that Git keeps for 30 days. So a look reads all small files of a repository.
+/// That takes a while, and nobody waits for it: it is a task, never a part of a push.
+///
+/// A look notes every file that it finds. Those that it does not find are unused from then on. A repository loses a file
+/// that was unused for [[bs.large.GRACE]], if the look that has just ended did not find it either and nothing was pushed
+/// since it began. An upload, a question of git-lfs before a push, or a merge request makes it used again. After
+/// that, `bs.large.sweep` keeps the file for as long again if no other repository has it.
+namespace bs.lfs
+
+/// The task of [[tidy]].
+pub const TIDY: str = "large-files"
+
+/// How long to wait before looking again at a repository in which nothing happened. Maintenance deletes old commits
+/// without an event.
+priv const QUIET: i64 = 7 * bs.db.DAY
+
+pub bundle Looking = { sql.Db, std.sys.Clock, std.Log, std.sys.Fs, bs.vcs.VersionControl, bs.vcs.Engine, bs.repositories.Locks, bs.large.Traffic }
+
+/// Looks at every repository that has large files and in which something may have changed, and then deletes the files
+/// that nobody needs.
+pub fn tidy(l: bs.store.Layout, w: bs.tasks.Work) -> bs.tasks.Outcome needs { Looking } {
+    match try look_and_sweep(l) {
+        .Ok(end) => end,
+        .Err(Stuck { reason }) => .Again { at: bs.tasks.next_try(w, bs.db.MINUTE), reason: reason.clone() },
+    }
+}
+
+priv fn look_and_sweep(l: bs.store.Layout) -> bs.tasks.Outcome needs { Looking } fails { Stuck } {
+    let broken: u64 = 0
+    // When a repository that waits may be looked at.
+    let next: Option<i64> = .None
+    for r in due() catch { e => fail stuck(e) } {
+        if bs.vcs.Engine.is_halted() { return .Later { at: bs.db.now() } }
+        match bs.tasks.enter(TIDY, r.id) catch { e => fail stuck(e) } {
+            .Go => (),
+            .Over => { bs.tasks.log_left_out(TIDY, "repository", r.id); continue },
+            .Out => continue,
+            // The last server ended while it looked at this one.
+            .Wait(ms) => {
+                let at = bs.db.now() + ms
+                next = .Some(std.num.min(at, next ?? at))
+                continue
+            },
+        }
+        let looked = try look_at(l, r)
+        bs.tasks.leave(TIDY, r.id) catch { e => fail stuck(e) }
+        match looked {
+            .Ok(gone) => if gone > 0 {
+                std.Log.log(.Info, "large files", "a repository no longer has files that it did not use", [.Int("repository", r.id), .Int("files", gone)])
+            },
+            .Err(.Git(.Halted)) => return .Later { at: bs.db.now() },
+            .Err(e) => {
+                broken += 1
+                let reason = match e { .Git(g) => "$g", .Database(d) => d.message() }
+                std.Log.log(.Error, "large files", "could not look for the files that a repository uses, so it keeps all of them", [.Int("repository", r.id), .Str("reason", bs.system.without_hazards(reason))])
+            },
+        }
+    }
+    let done = sweep_all(l)?
+    if bs.vcs.Engine.is_halted() { return .Later { at: bs.db.now() } }
+    // A backup is reading files.
+    if done.waiting { return .Later { at: bs.db.now() + 10 * bs.db.MINUTE } }
+    if next is .Some(at) { return .Later { at } }
+    if broken > 0 { return .Failed { reason: "$broken repositories could not be searched for the files that they use. The log says why. They keep all of their files." } }
+    .Done
+}
+
+priv fn stuck(e: sql.Error) -> Stuck { Stuck { reason: bs.accounts.Problem.Database(e).message() } }
+
+priv struct Stuck { reason: str }
+
+priv fn sweep_all(l: bs.store.Layout) -> bs.large.Swept needs { Looking } fails { Stuck } {
+    let done = bs.large.sweep(l, || bs.vcs.Engine.is_halted()) catch {
+        bs.large.Failure.Broken { reason } => fail Stuck { reason: reason.clone() },
+        bs.accounts.Problem.Database(e) => fail stuck(e),
+        _ => fail Stuck { reason: "The large files could not be looked at." },
+    }
+    if done.gone > 0 || done.strange > 0 {
+        std.Log.log(if done.strange > 0 { .Warn } else { .Info }, "large files", "looked at all large files", [
+            .Uint("deleted", done.gone), .Uint("bytes", done.bytes), .Uint("unused", done.unused), .Uint("unknown", done.strange),
+        ])
+    }
+    done
+}
+
+@derive(sql.Row)
+priv struct Due { id: i64, storage_key: str }
+
+/// Those with files where something was pushed or came since the last look, or where that is a week ago.
+priv fn due() -> Vec<Due> needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let quiet = bs.db.now() - QUIET
+    sql"SELECT r.id, r.storage_key FROM repositories r LEFT JOIN lfs_looks k ON k.repository_id = r.id
+        WHERE EXISTS (SELECT 1 FROM lfs_files x WHERE x.repository_id = r.id) AND (k.ended_at IS NULL OR k.begun_at <= $quiet
+            OR k.event_id < (SELECT COALESCE(max(e.id), 0) FROM events e WHERE e.repository_id = r.id)
+            OR EXISTS (SELECT 1 FROM lfs_files x WHERE x.repository_id = r.id AND x.added_at >= k.begun_at))
+        ORDER BY r.id".query_as<Due>()?
+}
+
+priv enum Trouble { Git(bs.vcs.Error), Database(bs.accounts.Problem) }
+
+@derive(Copy, sql.Row)
+priv struct Look { number: i64, begun_at: i64, event_id: i64 }
+
+/// Looks for the files that a repository uses, and answers how many it lost.
+priv fn look_at(l: bs.store.Layout, r: Due) -> i64 needs { Looking } fails { Trouble } {
+    let look = begin_look(r.id) catch { p => fail Trouble.Database(p) }
+    let git = bs.vcs.Repository.at(l.repository(r.storage_key))
+    let s = bs.vcs.VersionControl.open_small(git, POINTER) catch { e => fail Trouble.Git(e) }
+    defer bs.vcs.VersionControl.close_small(move s)
+    loop {
+        let some = bs.vcs.VersionControl.read_small(mut s) catch { e => fail Trouble.Git(e) }
+        let .Some(texts) = some else { break }
+        let found: Vec<str> = []
+        for t in texts { if bs.files.pointer_in(t) is .Some(p) { found.push(p.sha256.clone()) } }
+        if !found.is_empty() { note_found(r.id, look, found) catch { p => fail Trouble.Database(p) } }
+    }
+    end_look(r.id, look) catch { p => fail Trouble.Database(p) }
+}
+
+priv fn begin_look(id: i64) -> Look needs { sql.Db, std.sys.Clock } fails { bs.accounts.Problem } {
+    let now = bs.db.now()
+    bs.db.changed<Look>(sql"INSERT INTO lfs_looks (repository_id, number, begun_at, event_id)
+            SELECT $id, 1, $now, COALESCE(max(id), 0) FROM events WHERE repository_id = $id
+        ON CONFLICT (repository_id) DO UPDATE SET number = number + 1, begun_at = excluded.begun_at, ended_at = NULL, event_id = excluded.event_id
+        RETURNING number, begun_at, event_id")? ?? fail bs.accounts.Problem.NotFound
+}
+
+priv fn note_found(id: i64, look: Look, found: [str]) needs { sql.Db } fails { bs.accounts.Problem } {
+    bs.db.write({ tx => provide { sql.InTx(tx) } {
+        for sha256 in found {
+            let _ = bs.db.run(sql"UPDATE lfs_files SET seen_in = ${look.number}, unused_since = NULL WHERE repository_id = $id AND sha256 = $sha256 AND seen_in < ${look.number}")?
+        }
+    } })?
+}
+
+/// Marks what was not found, and forgets what has been unused for long.
+priv fn end_look(id: i64, look: Look) -> i64 needs { sql.Db, std.sys.Clock, bs.repositories.Locks } fails { bs.accounts.Problem } {
+    // Nobody announces or changes refs meanwhile.
+    bs.repositories.Locks.enter(id)
+    defer bs.repositories.Locks.leave(id)
+    bs.db.write({ tx => provide { sql.InTx(tx) } {
+        let now = bs.db.now()
+        let _ = bs.db.run(sql"UPDATE lfs_looks SET ended_at = $now WHERE repository_id = $id")?
+        let _ = bs.db.run(sql"UPDATE lfs_files SET unused_since = $now WHERE repository_id = $id AND seen_in < ${look.number} AND added_at < ${look.begun_at} AND unused_since IS NULL")?
+        // Something was pushed while this looked, and it may not have seen that. The next look decides.
+        if bs.db.number(sql"SELECT COALESCE(max(id), 0) FROM events WHERE repository_id = $id")? != look.event_id { return 0 }
+        let before = now - bs.large.GRACE
+        bs.db.run(sql"DELETE FROM lfs_files WHERE repository_id = $id AND seen_in < ${look.number} AND added_at < ${look.begun_at} AND unused_since <= $before")?
+    } })?
+}

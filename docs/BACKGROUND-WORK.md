@@ -73,7 +73,7 @@ Each lane has threads of its own, so that a slow one holds up nothing else:
 |---|---|
 | network, 6 threads | Requests to other servers: webhooks. The threads only wait. One host gets two of them at most, and one that did not answer gets one, with rests in between. One owner gets three. Hosts still proving themselves get five in all, the fifth for an owner without a turn. The sixth is for a host known to answer quickly. Three consecutive answers in under three seconds each qualify a host. One slow or missing answer starts the count over |
 | data, 2 threads | Short work with the database and small changes of refs: following branches, merging automatically, clean-up. SQLite lets one write at a time, so more would not be quicker, but nothing waits for a long clean-up |
-| heavy, 1 thread | Long Git work, one at a time: packing. Git uses several cores by itself, and two at once would need the memory twice. It keeps apart from the scheduler's own code, because it moves to `blood-source worker` in phase 4b |
+| heavy, 1 thread | Long Git work, one at a time: packing, and looking for [large files](LARGE-FILES.md#the-store) that nobody needs. Git uses several cores by itself, and two at once would need the memory twice. It keeps apart from the scheduler's own code, because it moves to `blood-source worker` in phase 4b |
 
 A lane without kinds has no threads. One more thread looks after the schedules.
 

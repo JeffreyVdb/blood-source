@@ -1,9 +1,9 @@
 /// The one place where the content of a file in a repository is read for people: pages, raw
-/// addresses, READMEs and diffs. Large files come in phase 4b. Then Git has only a pointer to them,
-/// and [[read]] and [[open]] will answer with the real file. Until then they answer with what Git
-/// has and say that it is a pointer. Whatever shows a file asks here, and not `VersionControl`.
+/// addresses, READMEs and diffs. Of a large file, Git has only a pointer. [[read]] and [[open]] answer with what
+/// Git has and say that it is a pointer, and [[behind]] with the file that it stands for. Whatever shows a file
+/// asks here, and not `VersionControl`.
 ///
-/// `git archive` writes archives by itself. `bs.web.raw` is the only place that starts it.
+/// `git archive` writes archives by itself, with pointers in them. `bs.web.raw` is the only place that starts it.
 namespace bs.files
 
 /// What a pointer of Git LFS says about the file it stands for.
@@ -45,6 +45,25 @@ pub fn read_all(repo: bs.vcs.Repository, files: Vec<bs.vcs.ObjectId>, each: u64,
 /// The whole file, whatever its size.
 pub fn open(repo: bs.vcs.Repository, file: bs.vcs.ObjectId) -> bs.vcs.Stream needs { bs.vcs.VersionControl } fails { bs.vcs.Error } {
     bs.vcs.VersionControl.open_file(repo, file)?
+}
+
+/// The large file that a pointer stands for, if this repository has it and `who` may read it. The pointer alone gives nobody anything:
+/// whoever may push can write any.
+pub fn behind(who: bs.access.Subject, repository: i64, c: Content) -> Option<bs.large.File> needs { bs.lfs.Lfs } fails { bs.lfs.Failure } {
+    let .Some(p) = c.pointer else { return .None }
+    let found = bs.lfs.Lfs.find(who, repository, p.sha256)?
+    if found is .Some(f) && f.size == p.size { found } else { .None }
+}
+
+/// At most `most` bytes from the start of a large file, as [[read]] answers them. `None` if the disk does not have it.
+pub fn read_large(file: bs.large.File, most: u64) -> Option<Content> needs { bs.large.Store } fails { bs.large.Failure } {
+    let opened = move bs.large.Store.open(file)? ?? return .None
+    defer bs.large.Store.close(move opened)
+    let bytes = std.bytes.Bytes.new()
+    let want = std.num.min(most, file.size)
+    while bytes.len() < want { if bs.large.Store.read(opened, bytes.len(), want - bytes.len(), mut bytes)? == 0 { break } }
+    let all = bytes.into_vec()
+    .Some(Content { size: file.size, is_binary: bs.vcs.is_binary(all), bytes: all, pointer: .None })
 }
 
 /// A pointer is smaller than this, says the specification of Git LFS.

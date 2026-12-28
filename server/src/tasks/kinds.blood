@@ -27,6 +27,7 @@ priv const MERGE_TRIES: i64 = 10
 
 priv fn own_kinds() -> Vec<Kind> {
     [
+        Kind { name: bs.lfs.TIDY.clone(), lane: .Heavy, start: .Every("@every 24h") },
         Kind { name: CLEANUP.clone(), lane: .Data, start: .Every("@every 1h") },
         Kind { name: PACK_ALL.clone(), lane: .Heavy, start: .ByHand, other_name: "git_gc_repos" },
         // The delivery itself counts its tries, and gives up before this.
@@ -49,9 +50,11 @@ pub fn known_kinds() -> Vec<Kind> needs { More } {
 pub bundle Tools = {
     sql.Db, std.sys.Clock, std.Log, bs.vcs.Engine, bs.store.Bell, bs.repositories.Repositories, bs.maintenance.Orders, bs.browse.Answers,
     bs.secrets.Vault, copenssl.Sys, bs.hooks.Wire, bs.hooks.Pace, bs.merges.Following, bs.merges.Host,
+    bs.lfs.Looking,
 }
 
-priv fn do_own(w: Work) -> Option<Outcome> needs { Tools } {
+priv fn do_own(w: Work, l: bs.store.Layout) -> Option<Outcome> needs { Tools } {
+    if w.kind == bs.lfs.TIDY { return .Some(bs.lfs.tidy(l, w)) }
     if w.kind == CLEANUP { return .Some(bs.maintenance.clean_up(w)) }
     if w.kind == PACK_ALL { return .Some(bs.maintenance.pack_everything(w)) }
     if w.kind.starts_with("merge.") { return .Some(bs.merges.do_task(w)) }
@@ -65,9 +68,9 @@ pub service Kinds {
     fn work(w: Work) -> Outcome;
 }
 
-pub layer Kinds.Live(db: bs.store.Handle): Kinds needs { Tools, More } {
+pub layer Kinds.Live(db: bs.store.Handle, l: bs.store.Layout): Kinds needs { Tools, More } {
     fn all() -> Vec<Kind> { known_kinds() }
-    fn work(w: Work) -> Outcome { do_own(w) ?? More.work(w, db) }
+    fn work(w: Work) -> Outcome { do_own(w, l) ?? More.work(w, db) }
 }
 
 /// Kinds that only a program for tests has: see `server/src/testing/server.blood`. In `blood-source` it is

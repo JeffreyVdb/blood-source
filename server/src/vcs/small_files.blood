@@ -1,0 +1,107 @@
+/// The small files of a repository that begin with certain words, wherever they are in it: for finding the
+/// pointers to large files. `bs.lfs` knows what is in them.
+namespace bs.vcs
+
+/// All small files that Git keeps, also those that no ref leads to any more, while they are read. It has to be
+/// closed with [[VersionControl.close_small]], at any time.
+pub linear struct SmallFiles {
+    /// Git writes all objects here: `<kind> <size> <id>`.
+    priv list: Stream,
+    priv held: std.bytes.Bytes,
+    priv at: u64,
+    priv ended: bool,
+    /// And answers what is in them here.
+    priv talk: Talk,
+    priv start: Vec<u8>,
+}
+
+/// Files of this many bytes and fewer are small.
+pub const SMALL_FILE: u64 = 1023
+
+/// How many are asked for at once. All of their bytes fit into 1 MiB.
+priv const SMALL_AT_ONCE: u64 = 1000
+
+/// How many bytes one commit may bring. Enough for a hundred thousand pointers.
+priv const MOST_SMALL_BYTES: u64 = 16_777_216
+
+priv fn stream_small(repo: Repository, start: str) -> SmallFiles needs { Machine } fails { Error } {
+    let talk = talk(repo, slow(["cat-file", "--batch-command", "-Z", "--buffer"]))?
+    errdefer Talk.stop(move talk)
+    let list = open_stream(repo, slow(["cat-file", "--batch-all-objects", "--unordered", "--buffer", "--batch-check=%(objecttype) %(objectsize) %(objectname)"]), .Long)?
+    SmallFiles { list: move list, held: std.bytes.Bytes.new(), at: 0, ended: false, talk: move talk, start: std.bytes.of_str(start) }
+}
+
+/// The next ones. `None` is the end, and everything was fine. There can be none in a piece.
+priv fn next_small(mut s: SmallFiles) -> Option<Vec<Vec<u8>>> needs { Machine } fails { Error } {
+    if s.ended { return .None }
+    let ids: Vec<ObjectId> = []
+    while !s.ended && ids.len() < SMALL_AT_ONCE {
+        let end = std.bytes.find_byte(s.held.view_of(), s.at, s.held.len(), '\n')
+        if end < s.held.len() {
+            if small_in(s.held.view_range(s.at, end)) is .Some(id) { ids.push(id) }
+            s.at = end + 1
+            continue
+        }
+        s.held.consume(s.at)
+        s.at = 0
+        if s.held.len() > LONGEST_LINE { fail Error.Damaged { detail: "the list of objects cannot be read" } }
+        if read_stream(mut s.list, mut s.held, PIPE_BYTES)? == 0 { s.ended = true }
+    }
+    .Some(read_beginning(mut s.talk, ids, s.start)?)
+}
+
+/// The id in a line of the list, if it is one of a small file.
+priv fn small_in(line: [u8]) -> Option<ObjectId> {
+    let words = split_bytes(line, ' ')
+    if words.len() != 3 || words[0] != b"blob".to_vec() { return .None }
+    if (number_in(words[1]) ?? return .None) > SMALL_FILE { return .None }
+    id_of_digits(words[2])
+}
+
+/// The content of those of `ids` that are small files and begin with `start`.
+priv fn read_beginning(mut t: Talk, ids: [ObjectId], start: [u8]) -> Vec<Vec<u8>> needs { Machine } fails { Error } {
+    let out: Vec<Vec<u8>> = []
+    if ids.is_empty() { return out }
+    for id in ids { ask_object(mut t, false, std.bytes.of_str(id.hex())) }
+    flush_questions(mut t)
+    for _ in ids {
+        // Maintenance can have deleted it a moment ago.
+        let .Some(head) = read_head(mut t)? else { continue }
+        let bytes = read_body(mut t, head)?
+        if head.kind is .Blob && head.size <= SMALL_FILE && bytes.len() >= start.len() && bytes[0..start.len()] == start { out.push(bytes) }
+    }
+    out
+}
+
+priv fn close_small_files(move s: SmallFiles) needs { Machine } {
+    let SmallFiles { list, talk, .. } = move s
+    close_stream(move list)
+    Talk.stop(move talk)
+}
+
+/// The same for what `commit` leads to and no branch or tag does. Fails with `TooLarge` if that is very much.
+priv fn small_of(repo: Repository, commit: ObjectId, start: str) -> Vec<Vec<u8>> needs { Machine } fails { Error } {
+    let list = Command {
+        args: ["rev-list", "--objects", "--no-object-names", "--filter=combine:object:type=blob+blob:limit=${SMALL_FILE + 1}", commit.hex(), "--not", "--branches", "--tags"],
+        slot: .Long, limit_ms: FETCH_MS,
+    }
+    let ids: Vec<ObjectId> = []
+    for line in split_bytes(ask(repo, list, [])?, '\n') { if id_of_digits(line) is .Some(id) && id != commit { ids.push(id) } }
+    let out: Vec<Vec<u8>> = []
+    if ids.is_empty() { return out }
+    let t = talk(repo, Command { args: ["cat-file", "--batch-command", "-Z", "--buffer"], slot: .Long, limit_ms: FETCH_MS })?
+    defer Talk.stop(move t)
+    let bytes: u64 = 0
+    let at: u64 = 0
+    while at < ids.len() {
+        let next = std.num.min(at + SMALL_AT_ONCE, ids.len())
+        // slice: `next` is never beyond the end.
+        for one in read_beginning(mut t, ids[at..next], std.bytes.of_str(start))? {
+            bytes += one.len()
+            if bytes > MOST_SMALL_BYTES { fail Error.TooLarge { max: MOST_SMALL_BYTES } }
+            out.push(one.clone())
+        }
+        at = next
+    }
+    out
+}

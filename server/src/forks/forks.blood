@@ -154,7 +154,16 @@ priv fn follow(who: bs.access.Subject, fork: i64, wanted: Option<str>) -> Standi
     }
     // Copying takes a while. The original can have become private, and the fork public.
     let _ = pair_of(who, fork, .WriteRepository)?
-    if (bs.repositories.admit(way) catch { e => fail database(e) }) is .Some(_) { fail Failure.OriginalPrivate }
+    let may = bs.db.write({ tx => provide { sql.InTx(tx) } {
+        let is_free = (bs.repositories.admit(way) catch { e => fail bs.accounts.Problem.Database(e) }) is .None
+        // People can get the files as soon as this is committed.
+        if is_free { bs.lfs.share_all(p.original.id, fork) catch { e => fail bs.accounts.Problem.Database(e) } }
+        is_free
+    } }) catch {
+        bs.accounts.Problem.Database(e) => fail database(e),
+        _ => fail database(sql.Error.Internal),
+    }
+    if !may { fail Failure.OriginalPrivate }
     let change = bs.pushes.Change { name: "refs/heads/${s.branch}", old: s.ours.clone(), new: .Some(s.theirs.clone()) }
     let _ = bs.pushes.Pushes.change_refs(who, fork, [change]) catch { e => fail Failure.Push(e) }
     s

@@ -111,6 +111,7 @@ layer GitIn(root: str): bs.link.Sessions needs { bs.link.Wire, std.sys.Process, 
                 stream.say("Hello, owner of key ${asked.key} at ${asked.address}. There is no shell here.")?
                 0
             },
+            .Files { .. } => 0,
             .Git { service, owner, name } => if owner == "test" {
                 let ended = try play(name, stream)
                 if ended is .Err(e) { std.Log.log(.Info, "desk", "$name ended by $e") }

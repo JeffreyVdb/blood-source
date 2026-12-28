@@ -22,7 +22,28 @@ priv fn carry(p: bs.repositories.Passage, git: bs.vcs.Repository, commit: bs.vcs
         bs.repositories.Stopped.Database(e) => fail bs.work.Failure.Database(e),
         e => fail e,
     }
+    bring_files(p, git, commit)?
     .None
+}
+
+/// Brings the large files that pointers in these commits name, if the first repository has them. Before any ref
+/// leads to the commits, so nobody sees them without their files. If they may not go there, or not any more, it brings
+/// nothing: whoever makes the refs asks too, and says so.
+priv fn bring_files(p: bs.repositories.Passage, git: bs.vcs.Repository, commit: bs.vcs.ObjectId) needs { Parts } fails { bs.work.Failure } {
+    if !(bs.lfs.can_bring(p.from, p.to) catch { e => fail bs.work.Failure.Database(e) }) { return }
+    let found = asked(try bs.vcs.VersionControl.new_small(git, commit, bs.lfs.POINTER))?
+    if found.is_empty() { return }
+    bs.work.write({ tx => provide { sql.InTx(tx) } {
+        // From this transaction on, people can get them. Reading the commits took a while.
+        if admitted(p)? is .None { bs.lfs.bring_files(p.from, p.to, found) catch { e => fail bs.work.Failure.Database(e) } }
+    } })?
+}
+
+/// The same once more before a merge: somebody can have uploaded a file after the commit that needs it.
+priv fn bring_late_files(m: MergeRequest) needs { Parts } fails { bs.work.Failure } {
+    let from = m.head_repository_id ?? return
+    if from == m.repository_id { return }
+    bring_files(way_in(m, from)?, place_of(m.repository_id)?, id_of(m.head_commit)?)?
 }
 
 priv fn admitted(p: bs.repositories.Passage) -> Option<bs.repositories.Barrier> needs { sql.Db } fails { bs.work.Failure } {

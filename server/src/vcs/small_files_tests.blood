@@ -1,0 +1,36 @@
+/// Small files that begin with some words, wherever Git keeps them.
+namespace bs.vcs
+
+priv fn all_small(repo: Repository, start: str) -> Vec<str> needs { VersionControl } fails { Error } {
+    let out: Vec<str> = []
+    let s = VersionControl.open_small(repo, start)?
+    defer VersionControl.close_small(move s)
+    while VersionControl.read_small(mut s)? is .Some(some) { for t in some { out.push(std.text.from_utf8_lossy(t)) } }
+    out.sort()
+    out
+}
+
+test "small files are found by how they begin, also those that no branch has" {
+    provide { TestMachine } {
+        provide { Engine.Of(test_git()?), Git } {
+            let tmp = std.r#test.TempDir.with_prefix("vcs")?
+            defer { tmp.close()? }
+            for hash in [HashKind.Sha1, HashKind.Sha256] {
+                let repo = VersionControl.create(tmp.join("$hash.git")?, branch("main"), hash)?
+                assert all_small(repo, "find ")?.is_empty()
+                let (most, more) = ("find ${"x".repeat(1018)}", "find ${"y".repeat(1019)}")
+                let one = commit_on(repo, .None, 1, "one", [write_file(path("a"), "find a"), write_file(path("b"), "finds b"), write_file(path("c"), most), write_file(path("d"), more)])?
+                VersionControl.change_refs(repo, [point(branch("main"), .Missing, .Some(one))], "one")?
+                // No ref leads to these.
+                let two = commit_on(repo, .Some(one), 2, "find in a message", [write_file(path("e/f"), "find\n"), write_file(path("e/g"), "find g\n"), write_file(path("empty"), "")])?
+                assert all_small(repo, "find ")? == ["find a", "find g\n", most]
+                assert [std.text.from_utf8_lossy(t) for t in VersionControl.new_small(repo, two, "find ")?] == ["find g\n"]
+                assert VersionControl.new_small(repo, one, "find ")?.is_empty()
+                // One that is closed early. tests/lfs has a repository with thousands.
+                let s = VersionControl.open_small(repo, "find ")?
+                let _ = try VersionControl.read_small(mut s)
+                VersionControl.close_small(move s)
+            }
+        }
+    }
+}

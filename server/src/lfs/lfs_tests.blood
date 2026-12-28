@@ -1,0 +1,68 @@
+/// tests/lfs has the rest, with the real git-lfs.
+namespace bs.lfs
+
+test "a credential from SSH is read only as it was made, and for half an hour" {
+    provide { std.sys.Host, copenssl.Sys } {
+        let tmp = std.r#test.TempDir.with_prefix("lfs")?
+        defer { tmp.close()? }
+        let l = bs.store.Layout.new(tmp.path())
+        std.sys.Fs.create_dir_mode(l.tmp, 448)?
+        provide { bs.secrets.Vault.In(l) } {
+            assert (try make_pass(Pass { repository: 7, writes: true, key: 3, ends_at: 1 })).is_err()
+            bs.store.write_secret_key(l, Vec.filled<u8>(32, 7))?
+            let now = bs.db.now()
+            let good = Pass { repository: 7, writes: true, key: 3, ends_at: now + PASS_SECONDS * 1000 - 5000 }
+            let text = make_pass(good)?
+            assert read_pass(text) == .Some(good)
+            // Over, and longer than any that this server makes.
+            for ends_at in [now, now - 1, now + PASS_SECONDS * 1000 + 60_000] { assert read_pass(make_pass(Pass { ends_at, ..good })?) is .None }
+            for i in PASS_PREFIX.len()..text.len() {
+                let changed = std.bytes.of_str(text)
+                changed[i] = if changed[i] == '0' { '1' } else { '0' }
+                assert read_pass(std.text.from_utf8_lossy(changed)) is .None
+            }
+            for bad in ["", PASS_PREFIX, "bslfs_00", "bslfs_xyz", "bs_pat_${text}"] { assert read_pass(bad) is .None }
+            // The same secret for something else is no credential.
+            let other = bs.secrets.Vault.seal(std.json.encode(good), "webhook/1/secret")?
+            assert read_pass("$PASS_PREFIX${std.enc.hex_str(other)}") is .None
+        }
+    }
+}
+
+priv fn pointer_to(digit: str, size: i64) -> Vec<u8> { std.bytes.of_str("${POINTER}oid sha256:${digit.repeat(64)}\nsize $size\n") }
+
+@derive(sql.Row)
+priv struct Came { line: str }
+
+priv fn files_in(id: i64) -> Vec<str> needs { sql.Db } fails { bs.accounts.Problem } {
+    [c.line.clone() for c in bs.db.all<Came>(sql"SELECT substr(sha256, 1, 1) || ' ' || came_by || CASE WHEN unused_since IS NULL THEN '' ELSE ' unused' END AS line
+        FROM lfs_files WHERE repository_id = $id ORDER BY sha256")?]
+}
+
+test "commits bring the files that the other repository has, and no others" {
+    provide { std.sys.Host, csqlite.Sys, csqlite.Open("", .{ access: .Memory }) } {
+        let _ = sql.migrate(bs.store.migrations())?
+        bs.repositories.add_accounts()?
+        for id in 1..5 {
+            let key = "0123456789abcdef0123456789abcde$id"
+            let _ = bs.db.run(sql"INSERT INTO repositories (id, storage_key, owner_id, name, name_key, is_private, default_branch, created_at, updated_at)
+                VALUES ($id, $key, 1, $key, $key, 1, 'main', 1, 1)")?
+        }
+        for digit in ["a", "b", "c", "d"] { let _ = bs.db.run(sql"INSERT INTO large_files (sha256, size, created_at) VALUES (${digit.repeat(64)}, 100, 1)")? }
+        for (id, digit) in [(1i64, "a"), (1, "b"), (2, "b"), (3, "c")] {
+            let _ = bs.db.run(sql"INSERT INTO lfs_files (repository_id, sha256, came_by, added_at, unused_since) VALUES ($id, ${digit.repeat(64)}, 'upload', 1, 5)")?
+        }
+        assert can_bring(1, 4)? && can_bring(4, 1)? && !can_bring(4, 4)?
+        // "c" is only in a third repository, "d" in none, "e" nowhere, and the size of the second "a" is wrong.
+        bring_files(1, 2, [pointer_to("a", 99), pointer_to("c", 100), pointer_to("d", 100), pointer_to("e", 100), std.bytes.of_str(POINTER)])?
+        assert files_in(2)? == ["b upload unused"]
+        bring_files(1, 2, [pointer_to("a", 100), pointer_to("b", 100)])?
+        assert files_in(2)? == ["a merge", "b upload"] && files_in(1)? == ["a upload unused", "b upload unused"]
+        share_all(1, 4)?
+        assert files_in(4)? == ["a fork", "b fork"]
+        // What others bring does not count for an owner, and each file counts once.
+        assert used_by(1)? == 300 && used_by(2)? == 0
+        let _ = bs.db.run(sql"DELETE FROM lfs_files WHERE repository_id IN (1, 4)")?
+        assert used_by(1)? == 200
+    }
+}
