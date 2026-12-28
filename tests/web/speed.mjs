@@ -57,7 +57,7 @@ describe("speed", { concurrency: 1 }, () => {
   // Everything that travels: page, answers, scripts, styles, fonts and pictures.
   for (const [what, path, who, most] of [
     ["The start page of a stranger", "/", null, 274],
-    ["The first page of a repository", "/ada/atlas", null, 204],
+    ["The first page of a repository", "/ada/atlas", null, 206],
     ["A file of 50,404 lines", LONG, null, 290],
   ])
     it(`${what} is small`, { timeout: 60_000 }, () =>

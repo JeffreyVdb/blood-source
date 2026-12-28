@@ -6,7 +6,7 @@ import * as t from '#texts/time-spent';
 import type { Repo } from '../../api/shapes';
 import type { SpentTime } from '../../api/shapes-issues';
 import { repoAddress } from '../../app/addresses';
-import { duration } from '../../app/language';
+import { duration } from '../../app/duration';
 import { Icon } from '../../design/Icon';
 import { Menu } from '../../design/Menu';
 import { Time } from '../../design/Time';

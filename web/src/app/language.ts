@@ -16,7 +16,7 @@ export function setDocumentLanguage(root: HTMLElement = document.documentElement
 export const isRightToLeft = () => document.documentElement.dir === 'rtl';
 
 /** Makes something when it is first needed: a format costs time, and few pages need them all. */
-function later<T>(make: () => T): () => T {
+export function later<T>(make: () => T): () => T {
   let made: T | undefined;
   return () => (made ??= make());
 }
@@ -68,21 +68,6 @@ const relativeDay = later(() => new Intl.RelativeTimeFormat(LANGUAGE, { numeric:
 /** '3 weeks ago', 'yesterday', 'in 2 hours' */
 export const distance = (count: number, unit: Intl.RelativeTimeFormatUnit) =>
   (unit === 'day' ? relativeDay() : relative()).format(count, unit);
-
-const unit = (unit: string) =>
-  later(() => new Intl.NumberFormat(LANGUAGE, { style: 'unit', unit, unitDisplay: 'short' }));
-const [hours, minutes, seconds] = [unit('hour'), unit('minute'), unit('second')];
-const together = later(() => new Intl.ListFormat(LANGUAGE, { type: 'unit', style: 'narrow' }));
-/** '1 hr 5 mins'. Seconds only count while there is no hour. */
-export const duration = (length: number) => {
-  const [h, m, s] = [Math.floor(length / 3600), Math.floor(length / 60) % 60, length % 60];
-  const parts = [
-    ...(h > 0 ? [hours().format(h)] : []),
-    ...(m > 0 ? [minutes().format(m)] : []),
-    ...(h === 0 && (s > 0 || m === 0) ? [seconds().format(s)] : []),
-  ];
-  return together().format(parts);
-};
 
 const all = later(() => new Intl.ListFormat(LANGUAGE));
 /** 'ISC, MIT and Zlib', in a sentence. */

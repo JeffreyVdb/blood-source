@@ -556,8 +556,8 @@ class Templates(Case):
         w.ask("bob", "POST", f"{ONE}/branch_protections", {"rule_name": "main", "enable_push": True, "enable_push_whitelist": True, "push_whitelist_usernames": ["bob"],
                                                            "required_approvals": 2, "require_signed_commits": True, "enable_status_check": True, "status_check_contexts": ["test/*"]}, 201)
         w.ask("bob", "PATCH", f"{ONE}/branch_protections/main", {"push_whitelist_deploy_keys": True})
-        w.ask("bob", "POST", f"{ONE}/hooks", {"type": "slack", "active": True, "events": ["push"], "config": {
-            "url": "https://hooks.example.org/chat", "content_type": "json", "channel": "#builds"}}, 201)
+        w.ask("bob", "POST", f"{ONE}/hooks", {"type": "discord", "active": True, "events": ["push"], "config": {
+            "url": "https://hooks.example.org/chat", "content_type": "json", "thread_id": "77"}}, 201)
         w.ask("bob", "POST", f"{ONE}/tag_protections", {"name_pattern": "v*", "whitelist_usernames": ["bob"]}, 201)
         w.ask("bob", "POST", f"{ONE}/tag_protections", {"name_pattern": "/^old-/"}, 201)
         subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", w.top / "machine"], check=True)
@@ -578,7 +578,9 @@ class Templates(Case):
         r = self.generate(w, "bob", name="mine", labels=True, webhooks=True, protected_branch=True)
         hooks = {h["config"]["url"].rsplit("/")[-1]: h for h in w.ask("bob", "GET", "repos/bob/mine/hooks")}
         self.assertEqual({name: h["active"] for name, h in hooks.items()}, {"plain": True, "signed": False, "header": False, "chat": True})
-        self.assertEqual((hooks["chat"]["type"], hooks["chat"]["config"]["channel"]), ("slack", "#builds"))
+        self.assertEqual(hooks["chat"]["type"], "discord")
+        [(options,), (same,)] = w.query("SELECT options FROM webhooks WHERE service = 'discord'")
+        self.assertEqual((options, json.loads(options)["thread"]), (same, "77"))
         self.assertEqual(w.query("SELECT count(*) FROM webhooks WHERE repository_id = ? AND (secret IS NOT NULL OR authorization IS NOT NULL)", r["id"]), [(0,)])
         [rule] = w.ask("bob", "GET", "repos/bob/mine/branch_protections")
         [first] = w.ask("bob", "GET", f"{ONE}/branch_protections")

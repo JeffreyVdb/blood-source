@@ -5,7 +5,7 @@ import * as t from '#texts/events';
 import type { Repo } from '../../api/shapes';
 import type { TimelineEntry } from '../../api/shapes-issues';
 import { accountAddress, commitAddress, repoAddress, shortId } from '../../app/addresses';
-import { duration } from '../../app/language';
+import { duration } from '../../app/duration';
 import { Icon, type IconName } from '../../design/Icon';
 import { Time } from '../../design/Time';
 import { nameOf } from './AvatarRow';
