@@ -13,7 +13,7 @@ pub layer Progress.Quiet: Progress {
 }
 
 /// What changing needs.
-pub bundle Change = { Host, Progress, std.sys.Process, std.sys.Stdio, copenssl.Sys }
+pub bundle Change = { Host, Progress, std.os.Libc, std.sys.Process, std.sys.Stdio, copenssl.Sys }
 
 /// What the user hears while something happens. On standard error, so that standard output has the answer only.
 priv fn say(what: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("  $what") }

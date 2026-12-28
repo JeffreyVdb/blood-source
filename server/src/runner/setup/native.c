@@ -15,6 +15,7 @@
 #include <netdb.h>
 #include <netinet/in.h>
 #include <poll.h>
+#include <shadow.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -357,6 +358,23 @@ int32_t bs_setup_alone(const char *directory) {
     int failed = errno;
     close(fd);
     return failed == EWOULDBLOCK ? 0 : -failed;
+}
+
+/* Serialize with the tools that edit the account databases, also during recovery of their per-file locks. */
+int32_t bs_setup_lock_accounts(void) { return lckpwdf(); }
+void bs_setup_unlock_accounts(void) { ulckpwdf(); }
+
+/* Exchange a dead holder for our own number without ever exposing a free name. Only discard the inode
+ * read through fd. If someone got there first, put theirs back, keeping the name occupied throughout. */
+int32_t bs_setup_replace_lock(int32_t fd, const char *path, const char *ours) {
+    struct stat seen, taken;
+    if (fstat(fd, &seen) != 0) return -errno;
+    if (syscall(SYS_renameat2, AT_FDCWD, ours, AT_FDCWD, path, RENAME_EXCHANGE) != 0)
+        return errno == ENOENT ? 0 : -errno;
+    if (!lstat(ours, &taken) && seen.st_dev == taken.st_dev && seen.st_ino == taken.st_ino)
+        return unlink(ours) == 0 ? 1 : -errno;
+    if (syscall(SYS_renameat2, AT_FDCWD, ours, AT_FDCWD, path, RENAME_EXCHANGE) != 0) return -errno;
+    return 0;
 }
 
 /* No file with the memory of this process, or of what it starts, when one of them crashes. */

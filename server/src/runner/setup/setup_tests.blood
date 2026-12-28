@@ -257,3 +257,33 @@ test "accounts of the machine that a container would have" {
     assert foreign_ids("  0 950 1\n 1 100000 65536\n", t).is_empty()
     for bad in ["", "0 0 4294967295", "0 0 1", "0 950 2", "0 99999 5", "0 100000 65537", "0 165535 2", "0 1000 1", "0 18446744073709551615 5", "x y z"] { assert !foreign_ids(bad, t).is_empty() }
 }
+
+test "only the lock that was read can be taken over, and the ids keep their owner and mode" {
+    provide { std.sys.Host, std.os.Libc, bs.system.Programs, Sys } {
+        let t = std.r#test.TempDir.with_prefix("setup")?
+        defer t.close() ?? ()
+        let root = t.path().clone()
+        let lock = "$root/lock"
+        let staged = "$root/staged"
+        std.sys.write_text(lock, "90000000")?
+        std.sys.write_text(staged, "1")?
+        let seen = std.sys.Fs.open(lock, .Read)?
+        defer std.sys.Fs.close_quiet(move seen)
+        std.sys.Fs.rename(lock, "$root/old")?
+        std.sys.write_text(lock, "2")?
+        assert Sys.replace_lock(seen.borrow().raw_fd(), c_text(lock), c_text(staged)) == 0
+        assert text_of(lock) == "2" && text_of(staged) == "1"
+        std.sys.Fs.rename("$root/old", lock)?
+        assert take_dead(lock, staged)? && text_of(lock) == "1" && !is_there(staged)
+        let file = "$root/subuid"
+        std.sys.write_text(file, "ann:1:2\nben:3:4\n")?
+        let before = std.sys.Fs.open(file, .Read)?
+        defer std.sys.Fs.close_quiet(move before)
+        drop_line_now(file, "ann:1:2", staged)?
+        let after = std.sys.Fs.open(file, .Read)?
+        defer std.sys.Fs.close_quiet(move after)
+        assert text_of(file) == "ben:3:4\n"
+        assert std.sys.stat_uid(before.fstat()?) == std.sys.stat_uid(after.fstat()?) && std.sys.stat_gid(before.fstat()?) == std.sys.stat_gid(after.fstat()?)
+        assert std.sys.Fs.stat_fd(before)?.mode == std.sys.Fs.stat_fd(after)?.mode
+    }
+}
