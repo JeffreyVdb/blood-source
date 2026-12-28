@@ -1,0 +1,120 @@
+/// Whose signature is on a commit. docs/GIT-AND-ACCOUNTS.md says what counts under "Signed commits".
+///
+/// `bs.vcs` checks that a signature fits the commit and the key. This says whose key it is, now: a key or an address
+/// that somebody took away does not count any more, and the dates in a commit prove nothing.
+namespace bs.signing
+
+/// The most commits of one push or merge whose signatures are checked. With more it is refused.
+pub const MOST_CHECKED: u64 = 1000
+
+@derive(Eq, Show)
+pub enum Verdict {
+    Unsigned,
+    /// This server made the commit for its committer, who was signed in.
+    Server,
+    /// By a key of the account that has the committer's address.
+    Account { id: i64, name: str },
+    /// The commit was changed, or the signature is damaged.
+    Wrong,
+    /// By a key that no account here has.
+    UnknownKey,
+    /// The key belongs to an account, and the committer's address does not.
+    OtherAddress,
+    /// By a kind of key that this server cannot check, or something is odd about it.
+    Unchecked,
+}
+
+/// Whether it says for certain who made the commit.
+pub fn Verdict.is_verified(v: Verdict) -> bool { v is .Server | .Account { .. } }
+
+/// [[judge]] and [[public_keys]] for whoever has no database: the web.
+pub service Signatures {
+    fn judge(proofs: [bs.vcs.Proof]) -> Vec<Verdict> fails { bs.work.Failure };
+    fn public_keys() -> Vec<str> fails { bs.work.Failure };
+}
+
+pub layer Signatures.Live: Signatures needs { sql.Db } {
+    fn judge(proofs: [bs.vcs.Proof]) -> Vec<Verdict> fails { bs.work.Failure } { judge(proofs)? }
+    fn public_keys() -> Vec<str> fails { bs.work.Failure } { public_keys()? }
+}
+
+@derive(sql.Row)
+priv struct KeyRow { fingerprint: str, id: i64, name: str, name_key: str, addresses: str }
+
+@derive(sql.Row)
+priv struct ServerKey { fingerprint: str }
+
+/// What each of these proofs means, in their order.
+pub fn judge(proofs: [bs.vcs.Proof]) -> Vec<Verdict> needs { sql.Db } fails { bs.work.Failure } {
+    let wanted: Vec<str> = []
+    for p in proofs { if p.state is .Good && !wanted.contains(p.key) { wanted.push(p.key.clone()) } }
+    let owners: Map<str, KeyRow> = Map.new()
+    let own: Set<str> = Set.new()
+    if !wanted.is_empty() {
+        let keys = std.json.encode(wanted)
+        for k in bs.work.all<ServerKey>(sql"SELECT fingerprint FROM signing_keys WHERE fingerprint IN (SELECT value FROM json_each($keys))")? { let _ = own.insert(k.fingerprint.clone()) }
+        for k in bs.work.all<KeyRow>(sql"SELECT k.fingerprint, a.id, a.name, a.name_key,
+                (SELECT json_group_array(e.address_key) FROM emails e WHERE e.account_id = a.id AND e.verified_at IS NOT NULL) AS addresses
+            FROM ssh_keys k JOIN accounts a ON a.id = k.account_id
+            WHERE a.deleted_at IS NULL AND a.disabled_at IS NULL AND k.fingerprint IN (SELECT value FROM json_each($keys))")? { owners.insert(k.fingerprint.clone(), k.clone()) }
+    }
+    [verdict_of(p, own, owners) for p in proofs]
+}
+
+priv fn verdict_of(p: bs.vcs.Proof, own: Set<str>, owners: Map<str, KeyRow>) -> Verdict {
+    match p.state {
+        .Unsigned => .Unsigned,
+        .Wrong => .Wrong,
+        .Unchecked => .Unchecked,
+        .Good => {
+            // First, because anybody can put a public key that is not theirs into their account.
+            if own.contains(p.key) { return .Server }
+            let .Some(k) = owners.lookup(p.key) else { return .UnknownKey }
+            if has_address(k, p.email) { .Account { id: k.id, name: k.name.clone() } } else { .OtherAddress }
+        },
+    }
+}
+
+/// Whether the account confirmed this address, or it is the one that it has here without a confirmed one:
+/// `<name>@noreply.<host>`. The host is not asked, because a push does not know under which name people see this server.
+priv fn has_address(k: KeyRow, email: str) -> bool {
+    let key = bs.accounts.email_key(email)
+    if key == "" { return false }
+    if (std.json.decode<Vec<str>>(k.addresses) ?? []).contains(key) { return true }
+    let parts = key.split("@")
+    parts.len() == 2 && bs.names.key(parts[0]) == k.name_key && parts[1].starts_with("noreply.")
+}
+
+/// The first commit whose signature does not count, and how many there are. `None` if all of them count.
+@derive(Eq, Show)
+pub struct Doubt { pub commit: str, pub why: Verdict, pub count: i64 }
+
+pub fn doubt_in(commits: [Signed]) -> Option<Doubt> needs { sql.Db } fails { bs.work.Failure } {
+    let verdicts = judge([c.proof.clone() for c in commits])?
+    let found: Option<Doubt> = .None
+    let count: i64 = 0
+    for i in 0..commits.len() {
+        if verdicts[i].is_verified() { continue }
+        count += 1
+        if found is .None { found = .Some(Doubt { commit: commits[i].commit.clone(), why: verdicts[i].clone(), count }) }
+    }
+    match found { .Some(d) => .Some(Doubt { count, ..d }), .None => .None }
+}
+
+@derive(Eq, Show)
+pub struct Signed { pub commit: str, pub proof: bs.vcs.Proof }
+
+/// What came with `new` and is in none of `without`. `None` if that is more than [[MOST_CHECKED]].
+pub fn signed_in(git: bs.vcs.Repository, new: bs.vcs.ObjectId, without: Vec<bs.vcs.ObjectId>) -> Option<Vec<Signed>> needs { bs.vcs.VersionControl } fails { bs.vcs.Error } {
+    let .Some(ids) = bs.vcs.VersionControl.only_in(git, new, without, MOST_CHECKED)? else { return .None }
+    let out: Vec<Signed> = []
+    let at: u64 = 0
+    while at < ids.len() {
+        // slice: a list, and never more than there are.
+        let some = ids[at..std.num.min(at + bs.vcs.MAX_COMMITS, ids.len())].to_vec()
+        let proofs = bs.vcs.VersionControl.proofs(git, some.clone())?
+        for i in 0..some.len() { out.push(Signed { commit: some[i].hex(), proof: proofs[i].clone() }) }
+        at += some.len()
+    }
+    .Some(out)
+}

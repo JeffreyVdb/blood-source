@@ -22,7 +22,13 @@ const commits = {};
 before(async () => {
   browser = await launch();
   const headers = { Cookie: people.ada.cookie };
-  for (const name of ["strange", "strange-256", "pictures", "too-large"]) {
+  for (const name of [
+    "strange",
+    "strange-256",
+    "pictures",
+    "too-large",
+    "signed",
+  ]) {
     const answer = await fetch(`${address}${API}/page/ada/${name}/graph`, {
       headers,
     });
@@ -96,6 +102,8 @@ const EVERYWHERE = {
   "a commit without words": () => at("strange", "") && commits["strange: "],
   "an empty commit": () => at("strange", "An empty commit"),
   images: () => at("pictures", "Draw it again"),
+  "commits with signatures": () => "/ada/signed/commits/branch/main",
+  "a signature": () => at("signed", "Signed by Ada"),
   "too many files": () => at("too-large", "A million files"),
   "a comparison": () => "/ada/strange/compare/main...topic/ahead",
   "nothing in common": () => "/ada/strange/compare/main...alone",
@@ -602,6 +610,56 @@ describe("branches and tags", () => {
     await page.getByRole("button", { name: "Delete tag" }).click();
     await page.getByText("There are no tags yet.").waitFor();
   });
+
+  inPage(
+    "who signed a commit, and why that is not certain",
+    {},
+    async (page) => {
+      await visit(page, "/ada/signed/commits/branch/main");
+      const signed = await rows(page).evaluateAll((all) =>
+        all.map((row) => [
+          row.querySelector(".commit-subject").textContent,
+          row.querySelector(".commit-signed")?.textContent ?? "",
+        ]),
+      );
+      // Only what is certain is said in a list, and always with the name.
+      assert.deepEqual(signed, [
+        ["Made in the browser", "Signed by this server"],
+        ["Of a kind that is not checked", ""],
+        ["Changed after it was signed", ""],
+        ["With a key that nobody has here", ""],
+        ["With the key of Bo", ""],
+        ["Signed by Ada, written by Bo", "Signed by ada"],
+        ["Begin without a signature", ""],
+      ]);
+      for (const [subject, words] of [
+        ["Made in", "By this server, which made the commit"],
+        ["Of a kind", "OpenPGP. Blood Source cannot check it"],
+        ["Changed after", "SSH. It does not fit the commit"],
+        ["With a key", "SSH. No account here has the key"],
+        [
+          "With the key",
+          "SSH. Whoever has the key does not have the address of the committer",
+        ],
+        ["Signed by", "SSH, by a key of ada"],
+      ]) {
+        await visit(page, at("signed", subject));
+        const fact = page.locator(".commit-facts dt", {
+          hasText: /^Signature$/,
+        });
+        assert.equal(await fact.locator("+ dd").innerText(), words);
+      }
+      await visit(page, at("signed", "Begin"));
+      assert.equal(
+        await page.getByText("Signature", { exact: true }).count(),
+        0,
+      );
+      await visit(page, "/ada/signed/pulls/1");
+      await page
+        .getByText(/main only takes signed commits\. This one has no signature/)
+        .waitFor();
+    },
+  );
 
   inPage(
     "410 branches in pages, and found by a part of the name",

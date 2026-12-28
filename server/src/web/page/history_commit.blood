@@ -41,8 +41,11 @@ priv struct CommitShape {
     committer: Contact,
     committed_at: str,
     parents: Vec<Parent>,
-    /// `OpenPGP`, `SSH`, `X.509`, `unknown`, or nothing. Nobody has checked it.
+    /// `OpenPGP`, `SSH`, `X.509`, `unknown`, or nothing.
     signature: str,
+    /// What it is worth. Not there without a signature.
+    @std.Json(omit_empty)
+    signed: Option<Signer>,
 }
 
 @derive(std.Json)
@@ -74,6 +77,7 @@ priv fn one_commit(mut call: httpd.Call, move s: bs.web.page.Shown) needs { bs.w
     let ignores_space = (call.query("w") ?? "") == "1"
     let query = bs.browse.ChangeQuery { head: here.commit, base: if parents.is_empty() { .None } else { .Some(parents[0]) }, ignore_space: ignores_space }
     let line = c.line.clone()
+    let verdicts = verdicts_of(s, [here.commit])?
     let (subject_parts, body_parts) = (bs.web.page.pieces_of(s, line.subject)?, bs.web.page.pieces_of(s, body)?)
     bs.web.page.reply(mut call, CommitPage {
         page: "commit", repo: s.repo, point: here.point,
@@ -82,6 +86,7 @@ priv fn one_commit(mut call: httpd.Call, move s: bs.web.page.Shown) needs { bs.w
             author: contact(line.author, mut faces)?, authored_at: bs.web.time_there(line.author.seconds, line.author.zone),
             committer: contact(line.committer, mut faces)?, committed_at: bs.web.time_there(line.committer.seconds, line.committer.zone),
             parents: [Parent { id: p.hex(), subject: if known.lookup(p.hex()) is .Some(l) { l.subject.clone() } else { "" } } for p in parents], signature: c.signature.clone(),
+            signed: if verdicts.lookup(line.id) is .Some(v) { signer_of(v) } else { .None },
         },
         branches: bs.web.from_git(try bs.browse.holding(s.place, version, here.commit, .Branch, bs.web.page.time_for(call)))?,
         tags: bs.web.from_git(try bs.browse.holding(s.place, version, here.commit, .Tag, bs.web.page.time_for(call)))?,

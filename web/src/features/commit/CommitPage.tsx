@@ -4,8 +4,14 @@ import * as changes from '#texts/diff';
 import { createMemo, For, Show } from 'solid-js';
 import { usePatience, type Later } from '../../api/patient';
 import type { Repo } from '../../api/shapes';
-import type { CommitData, Names, Signer } from '../../api/shapes-history';
-import { commitAddress, pointAddress, repoAddress, shortId } from '../../app/addresses';
+import type { CommitData, Names, Signed, Signer } from '../../api/shapes-history';
+import {
+  accountAddress,
+  commitAddress,
+  pointAddress,
+  repoAddress,
+  shortId,
+} from '../../app/addresses';
 import { useActions } from '../../app/actions';
 import { Answered } from '../../app/Answered';
 import { Awaited } from '../../app/Awaited';
@@ -158,13 +164,12 @@ function Commit(props: { data: CommitData }) {
           </div>
           <Holders repo={props.data.repo} kind="branch" of={props.data.branches} later={later} />
           <Holders repo={props.data.repo} kind="tag" of={props.data.tags} later={later} />
-          <Show when={commit().signature}>
-            {(kind) => (
+          <Show when={commit().signed}>
+            {(signed) => (
               <div>
                 <dt>{t.signature}</dt>
                 <dd>
-                  {kind() === 'unknown' ? t.unknownSignature : kind()}{' '}
-                  <span class="muted">{commits.notChecked}</span>
+                  <Signature kind={commit().signature} of={signed()} />
                 </dd>
               </div>
             )}
@@ -219,6 +224,33 @@ function Person(props: { of: Signer }) {
         <bdi class="muted small email">{props.of.email}</bdi>
       </Show>
     </span>
+  );
+}
+
+/** Who signed a commit, or why that is not certain. Never only that it is "verified". */
+function Signature(props: { kind: string; of: Signed }) {
+  const kind = () => (props.kind === 'unknown' ? t.unknownSignature : props.kind);
+  const doubt = () =>
+    ({
+      wrong: t.signedWrong,
+      'unknown-key': t.signedUnknownKey,
+      'other-address': t.signedOtherAddress,
+      unchecked: t.signedUnchecked,
+    })[props.of.state as Exclude<Signed['state'], 'account' | 'server'>];
+  return (
+    <Show
+      when={props.of.account}
+      fallback={props.of.state === 'server' ? t.signedByServer : doubt()({ kind: kind() })}
+    >
+      {(name) => (
+        <span>
+          {t.signedBy({
+            kind: kind(),
+            name: () => <a href={accountAddress(name())}>{name()}</a>,
+          })}
+        </span>
+      )}
+    </Show>
   );
 }
 

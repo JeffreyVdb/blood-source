@@ -45,6 +45,12 @@ pub layer Git.Real: Git needs { bs.vcs.VersionControl, sql.Db } {
         let found = bs.vcs.VersionControl.merge_base(repo, one, other) catch { e => fail failed(e) }
         if found is .Some(id) { .Some(id.hex()) } else { .None }
     }
+    fn signed_in(path: str, quarantine: Option<str>, new: str, without: Vec<str>) -> Option<Vec<bs.signing.Signed>> fails { GitFailed } {
+        let known: Vec<bs.vcs.ObjectId> = []
+        for id in without { known.push(object_of(id)?) }
+        let to = object_of(new)?
+        bs.signing.signed_in(bs.vcs.Repository { dir: path.clone(), incoming: quarantine.clone() }, to, known) catch { e => fail failed(e) }
+    }
     fn change(path: str, changes: [Change]) fails { GitFailed } {
         let all: Vec<bs.vcs.RefChange> = []
         for c in changes {

@@ -6,7 +6,7 @@ namespace bs.errors
 
 /// What a protected branch does not allow. The English is the whole sentence.
 @derive(Copy, Eq, Show)
-pub enum Guarded { Push, Create, Force, Delete, Files }
+pub enum Guarded { Push, Create, Force, Delete, Files, Unsigned, Commits }
 
 pub fn Guarded.term(g: Guarded) -> Term {
     match g {
@@ -15,6 +15,8 @@ pub fn Guarded.term(g: Guarded) -> Term {
         .Force => term("force", "This branch is protected, and its history cannot be rewritten. Push without force."),
         .Delete => term("delete", "This branch is protected, and you may not delete it."),
         .Files => term("files", "This branch is protected, and some of these files cannot be changed in it. Take those changes out first."),
+        .Unsigned => term("unsigned", "This branch only takes signed commits. Sign them with an SSH key of your account, and commit with an address that you confirmed here."),
+        .Commits => term("commits", "This branch only takes signed commits, and these are too many to check at once. Bring them in parts."),
     }
 }
 

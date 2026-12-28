@@ -197,7 +197,7 @@ class Rules(Case):
         self.tool(w)
         w.ask("bob", "POST", RULES, {"rule_name": "kept", "required_approvals": 1}, 201)
         kept = w.ask("bob", "GET", f"{RULES}/kept")
-        for field, on in (("require_signed_commits", True), ("push_whitelist_deploy_keys", True), ("force_push_allowlist_deploy_keys", True),
+        for field, on in (("push_whitelist_deploy_keys", True), ("force_push_allowlist_deploy_keys", True),
                           ("block_on_codeowner_reviews", True), ("require_merge_queue", True), ("merge_queue", {"max_entries_to_build": 5})):
             for method, path, more in (("POST", RULES, {"rule_name": "new"}), ("PATCH", f"{RULES}/kept", {})):
                 message = self.refused(w, "bob", method, path, {**more, "required_approvals": 5, field: on}, 422, "rule-not-enforced")
@@ -320,6 +320,240 @@ class Merging(Case):
         w.ask("carol", "POST", f"{ONE}/pulls/1/merge", {"Do": "merge"}, 200)
         w.ask("bob", "PATCH", f"{RULES}/main", {"ignore_pusher_approvals": False}, 200)
         w.ask("carol", "POST", f"{ONE}/pulls/2/merge", {"Do": "merge"}, 200)
+
+
+class Signing(Case):
+    """Branches that only take signed commits, and the commits that the server signs."""
+
+    def sign(self, w, here, who, address=None, key=None, **more):
+        """From here on, commits in this clone are by `who` and signed with their key."""
+        address = address or f"{who}@example.org"
+        for name, value in {"user.name": who, "user.email": address, "gpg.format": "ssh", "user.signingkey": key or w.key(who), "commit.gpgsign": "true", **more}.items():
+            w.git(None, "config", name, value, cwd=here)
+        # The helper of these tests names the people in the environment, which would win.
+        self.names = {f"GIT_{role}_{part}": value for role in ("AUTHOR", "COMMITTER") for part, value in (("NAME", who), ("EMAIL", address))}
+
+    def commit(self, w, here, text, **more):
+        (here / text).write_text(text)
+        w.git(None, "add", "-A", cwd=here)
+        w.git(None, "commit", "-q", "-m", text, cwd=here, **{**self.names, **more})
+        return w.git(None, "rev-parse", "HEAD", cwd=here).stdout.strip()
+
+    def push(self, w, who, here, *words, says=None, way="http"):
+        r = w.git(who, "push", w.url("bob/tool", who, way), *words, cwd=here, ok=says is None)
+        if says:
+            self.assertIn(says, " ".join(line.removeprefix("remote:").strip() for line in r.stderr.splitlines()))
+
+    def verification(self, w, id, who="dave"):
+        return self.shaped(w.ask(who, "GET", f"{ONE}/git/commits/{id}"), "Commit")["commit"]["verification"]
+
+    def by_git(self, w, here, id):
+        """What the real Git says of a commit of the server, with the keys that the server gives everybody."""
+        status, keys, _ = w.raw("GET", "/api/v1/signing-key.ssh")
+        self.assertEqual(status, 200, keys)
+        allowed = w.top / "allowed"
+        allowed.write_text("".join(f'* namespaces="git" {line}\n' for line in keys.decode().splitlines()))
+        w.git("bob", "fetch", "-q", w.url("bob/tool", "bob", "http"), id, cwd=here)
+        return w.git(None, "-c", f"gpg.ssh.allowedSignersFile={allowed}", "verify-commit", id, cwd=here, ok=None)
+
+    def test_pushing(self):
+        w = self.world()
+        made, here = self.tool(w)
+        rule = self.shaped(w.ask("bob", "POST", RULES, {"rule_name": "main", "enable_push": True, "enable_force_push": True, "require_signed_commits": True}, 201), "BranchProtection")
+        self.assertIs(rule["require_signed_commits"], True)
+        self.sign(w, here, "carol")
+        # What was there stays, also without a signature. For people and administrators the rule is the same.
+        one = self.commit(w, here, "one")
+        self.push(w, "carol", here, "main")
+        v = self.verification(w, one)
+        self.assertEqual((v["verified"], v["signer"]), (True, {"name": "carol", "email": "carol@example.org", "username": "carol"}))
+        self.assertIn("BEGIN SSH SIGNATURE", v["signature"])
+
+        def refused(says, who="carol", way="http", undo=1):
+            head = w.git(None, "rev-parse", "HEAD", cwd=here).stdout.strip()
+            self.push(w, who, here, "main", says=says, way=way)
+            self.assertEqual(w.check(made)["refs/heads/main"], one)
+            # Any other branch takes it.
+            self.push(w, who, here, "--force", "main:free")
+            answer = self.verification(w, head)
+            w.git(None, "reset", "-q", "--hard", f"HEAD~{undo}", cwd=here)
+            return answer["verified"], answer["reason"]
+
+        self.commit(w, here, "plain", GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="commit.gpgsign", GIT_CONFIG_VALUE_0="false")
+        self.assertEqual(refused("only takes signed commits", "ada", "ssh"), (False, "gpg.error.not_signed_commit"))
+        # One in the middle is enough, although the last is good.
+        bad = self.commit(w, here, "bad", GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="commit.gpgsign", GIT_CONFIG_VALUE_0="false")
+        self.commit(w, here, "good")
+        self.assertTrue(refused(f"{bad[:10]} is not signed", undo=2)[0])
+        # With the key of Bob in the name of Carol, and with a key that nobody has here.
+        self.sign(w, here, "carol", key=w.key("bob"))
+        self.commit(w, here, "borrowed")
+        self.assertFalse(refused("does not have the address of its committer")[0])
+        accounts.subprocess.run(["ssh-keygen", "-q", "-N", "", "-t", "ecdsa", "-f", w.home / "strange"], check=True)
+        self.sign(w, here, "carol", key=w.home / "strange")
+        self.commit(w, here, "strange")
+        self.assertFalse(refused("a key that no account here has")[0])
+        # An address that Carol does not have, and the one that every account has here.
+        self.sign(w, here, "carol", "carol@else.example")
+        self.commit(w, here, "elsewhere")
+        self.assertFalse(refused("does not have the address of its committer")[0])
+        self.sign(w, here, "carol", "carol@noreply.127.0.0.1")
+        one = self.commit(w, here, "at home")
+        self.push(w, "carol", here, "main")
+
+        # The signature of another commit.
+        raw = w.git(None, "cat-file", "commit", one, cwd=here).stdout
+        forged = w.git(None, "hash-object", "-t", "commit", "-w", "--stdin", cwd=here, stdin=raw.replace("at home", "at work")).stdout.strip()
+        w.git(None, "reset", "-q", "--hard", forged, cwd=here)
+        self.push(w, "carol", here, "--force", "main", says="has a signature that does not fit it")
+
+        # What the rule let in before does not count any more when the account is gone, and nobody has to rewrite it.
+        w.git(None, "reset", "-q", "--hard", one, cwd=here)
+        w.admin("person", "disable", "carol")
+        self.assertIs(self.verification(w, one)["verified"], False)
+        self.sign(w, here, "bob")
+        one = self.commit(w, here, "by bob")
+        self.push(w, "bob", here, "main")
+
+        # A new branch is asked for what the default branch does not have, and nobody gets in by deleting and making it again.
+        w.ask("bob", "POST", RULES, {"rule_name": "release", "enable_push": True, "enable_deletion": True, "require_signed_commits": True}, 201)
+        self.push(w, "bob", here, "main:release")
+        self.push(w, "bob", here, ":release")
+        self.commit(w, here, "sly", GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="commit.gpgsign", GIT_CONFIG_VALUE_0="false")
+        self.push(w, "bob", here, "main:release", says="is not signed")
+        self.refused(w, "bob", "POST", f"{ONE}/branches", {"new_branch_name": "release", "old_ref_name": "free"}, 403, "branch-protected")
+        w.check(made)
+
+    def test_many_commits(self):
+        w = self.world(ssh=False)
+        made, here = self.tool(w)
+        w.ask("bob", "POST", RULES, {"rule_name": "main", "enable_push": True, "require_signed_commits": True}, 201)
+        base = w.git(None, "rev-parse", "HEAD", cwd=here).stdout.strip()
+        # 1,001 commits without a signature: one too many to look at them at all.
+        lines = [f"commit refs/heads/many\nmark :{n}\ncommitter bob <bob@example.org> 1700000000 +0000\ndata 1\nx{f'\nfrom {base}' if n == 1 else ''}\n\n" for n in range(1, 1002)]
+        w.git(None, "fast-import", "--quiet", cwd=here, stdin="".join(lines))
+        self.push(w, "bob", here, "many:main", says="more than 1000, too many to check at once")
+        self.push(w, "bob", here, "many~1:main", says="is not signed")
+        self.assertEqual(w.check(made)["refs/heads/main"], base)
+        self.push(w, "bob", here, "many")
+        n = w.ask("bob", "POST", f"{ONE}/pulls", {"title": "many", "base": "main", "head": "many"}, 201)["number"]
+        self.refused(w, "bob", "POST", f"{ONE}/pulls/{n}/merge", {"Do": "squash"}, 405, "too-many-to-check")
+
+    def test_what_the_server_makes(self):
+        w = self.world(ssh=False)
+        made, here = self.tool(w)
+        fresh = w.ask("bob", "POST", "user/repos", {"name": "fresh", "auto_init": True}, 201)
+        self.assertEqual(fresh["default_branch"], "main")
+        self.assertIs(w.ask("bob", "GET", "repos/bob/fresh/commits?limit=1")[0]["commit"]["verification"]["verified"], True)
+
+        w.ask("bob", "POST", RULES, {"rule_name": "main", "enable_push": True, "require_signed_commits": True, "enable_deletion": True}, 201)
+        body = {"content": "eA==", "branch": "main"}
+        id = w.ask("carol", "POST", f"{ONE}/contents/a", body, 201)["commit"]["sha"]
+        v = self.verification(w, id)
+        self.assertEqual((v["verified"], v["signer"]["name"]), (True, "Blood Source"))
+        said = w.ask("carol", "POST", f"{ONE}/contents/a2", body, 201)
+        self.assertEqual(said["verification"]["verified"], True)
+        said = self.by_git(w, here, id)
+        self.assertEqual(said.returncode, 0, said.stderr)
+        self.assertIn('Good "git" signature for * with ED25519 key', said.stderr)
+        # The server signs for the committer that it knows, and for nobody whom a client names. The author is free.
+        w.ask("carol", "POST", f"{ONE}/contents/b", {**body, "author": {"name": "Eve", "email": "eve@example.org"}, "committer": {"name": "carol", "email": "carol@example.org"}}, 201)
+        for who in ({"committer": {"name": "Bob", "email": "bob@example.org"}}, {"author": {"name": "Bob", "email": "bob@example.org"}}):
+            self.refused(w, "carol", "POST", f"{ONE}/contents/c", {**body, **who}, 403, "branch-protected")
+        off = w.ask("carol", "POST", f"{ONE}/contents/c", {**body, "new_branch": "off", "committer": {"name": "Bob", "email": "bob@example.org"}}, 201)["commit"]["sha"]
+        self.assertEqual(self.verification(w, off)["reason"], "gpg.error.not_signed_commit")
+
+        # Each way to merge. Those of the merge request are signed, and so is what the server makes of them.
+        w.git("bob", "fetch", "-q", w.url("bob/tool", "bob", "http"), "main", cwd=here)
+        w.git(None, "reset", "-q", "--hard", "FETCH_HEAD", cwd=here)
+        self.sign(w, here, "carol")
+        w.ask("bob", "PATCH", ONE, {"allow_fast_forward_only_merge": True})
+        for way in ("merge", "rebase", "rebase-merge", "squash", "fast-forward-only"):
+            w.git("bob", "fetch", "-q", w.url("bob/tool", "bob", "http"), "main", cwd=here)
+            w.git(None, "checkout", "-q", "-B", way, "FETCH_HEAD" if way == "fast-forward-only" else "FETCH_HEAD~1", cwd=here)
+            for part in ("x", "y"):
+                self.commit(w, here, f"{way}-{part}")
+            self.push(w, "carol", here, way)
+            n = w.ask("carol", "POST", f"{ONE}/pulls", {"title": way, "base": "main", "head": way}, 201)["number"]
+            w.ask("bob", "POST", f"{ONE}/pulls/{n}/merge", {"Do": way}, 200)
+            for c in w.ask("dave", "GET", f"{ONE}/commits?sha=main&limit=2"):
+                v = c["commit"]["verification"]
+                self.assertIs(v["verified"], True, (way, c["commit"]["message"], v["reason"]))
+                if v["signer"]["name"] == "Blood Source":
+                    self.assertEqual(self.by_git(w, here, c["sha"]).returncode, 0)
+        # Bringing a branch up to date is signed too.
+        w.git(None, "checkout", "-q", "-B", "late", "main", cwd=here)
+        self.commit(w, here, "late")
+        self.push(w, "carol", here, "late")
+        n = w.ask("carol", "POST", f"{ONE}/pulls", {"title": "late", "base": "main", "head": "late"}, 201)["number"]
+        w.ask("carol", "POST", f"{ONE}/pulls/{n}/update", None, 200)
+        head = w.ask("carol", "GET", f"{ONE}/branches/late")["commit"]
+        self.assertEqual((head["verification"]["verified"], head["verification"]["signer"]["name"]), (True, "Blood Source"))
+        w.check(made)
+
+        # One without a signature, and no method helps. Whoever may pass the rules may do it, and then it is their decision.
+        self.sign(w, here, "carol", **{"commit.gpgsign": "false"})
+        w.git("bob", "fetch", "-q", w.url("bob/tool", "bob", "http"), "main", cwd=here)
+        w.git(None, "checkout", "-q", "-B", "plain", "FETCH_HEAD", cwd=here)
+        self.commit(w, here, "plain")
+        self.push(w, "carol", here, "plain")
+        n = w.ask("carol", "POST", f"{ONE}/pulls", {"title": "plain", "base": "main", "head": "plain"}, 201)["number"]
+        for way in ("merge", "rebase", "rebase-merge", "squash", "fast-forward-only"):
+            self.refused(w, "carol", "POST", f"{ONE}/pulls/{n}/merge", {"Do": way}, 405, "commits-unsigned")
+        w.ask("bob", "POST", f"{ONE}/pulls/{n}/merge", {"Do": "merge", "force_merge": True}, 200)
+        w.check(made)
+
+    def test_the_key_of_the_server(self):
+        w = self.world(ssh=False)
+        made, here = self.tool(w)
+        keys = lambda: w.raw("GET", "/api/v1/signing-key.ssh")[1].decode().splitlines()  # noqa: E731
+        first = keys()
+        self.assertEqual(len(first), 1)
+        self.assertRegex(first[0], r"^ssh-ed25519 [A-Za-z0-9+/]+=*$")
+        body = lambda name: {"content": "eA==", "branch": "main", "message": name}  # noqa: E731
+        old = w.ask("bob", "POST", f"{ONE}/contents/a", body("a"), 201)["commit"]["sha"]
+        # Killed and started again it is the same, and so it is in a backup.
+        w.server.kill()
+        w.start()
+        self.assertEqual(keys(), first)
+        (w.top / "backups").mkdir()
+        run = lambda *words: accounts.subprocess.run([str(w.program()), *map(str, words)], env={"PATH": "/usr/bin:/bin"}, capture_output=True, encoding="utf-8", timeout=60, check=True).stdout  # noqa: E731
+        backup = accounts.json.loads(run("backup", w.top / "backups", "--data", w.data, "--json"))["path"]
+        w.server.stop()
+        accounts.shutil.rmtree(w.data)
+        run("restore", backup, "--data", w.data)
+        w.start()
+        self.assertEqual(keys(), first)
+        self.assertEqual(self.by_git(w, here, w.ask("bob", "POST", f"{ONE}/contents/b", body("b"), 201)["commit"]["sha"]).returncode, 0)
+
+        # The key for secrets is lost while nothing else needs it: both are made anew, and what the old one signed still counts.
+        w.server.stop()
+        (w.data / "secret-key").unlink()
+        w.start()
+        self.assertEqual((len(keys()), keys()[1]), (2, first[0]))
+        new = w.ask("bob", "POST", f"{ONE}/contents/c", body("c"), 201)["commit"]["sha"]
+        for id in (old, new):
+            self.assertIs(self.verification(w, id)["verified"], True)
+            self.assertEqual(self.by_git(w, here, id).returncode, 0)
+
+        # Damaged, it is not replaced. Then nothing is signed, the log says so, and a branch that asks for it stays as it is.
+        w.server.stop()
+        (w.data / "secret-key").write_bytes(b"x")
+        w.start()
+        self.assertIn("commits that the server makes are not signed", [p["msg"] for p in w.server.problems()])
+        self.assertEqual(self.verification(w, w.ask("bob", "POST", f"{ONE}/contents/d", body("d"), 201)["commit"]["sha"])["verified"], False)
+        w.ask("bob", "POST", RULES, {"rule_name": "main", "enable_push": True, "require_signed_commits": True}, 201)
+        self.refused(w, "bob", "POST", f"{ONE}/contents/e", body("e"), 403, "branch-protected")
+        self.sign(w, here, "bob")
+        w.git("bob", "fetch", "-q", w.url("bob/tool", "bob", "http"), "main", cwd=here)
+        w.git(None, "checkout", "-q", "-B", "topic", "FETCH_HEAD", cwd=here)
+        self.commit(w, here, "topic")
+        self.push(w, "bob", here, "topic")
+        n = w.ask("bob", "POST", f"{ONE}/pulls", {"title": "t", "base": "main", "head": "topic"}, 201)["number"]
+        self.refused(w, "bob", "POST", f"{ONE}/pulls/{n}/merge", {"Do": "merge"}, 405, "cannot-sign")
+        w.ask("bob", "PATCH", ONE, {"allow_fast_forward_only_merge": True})
+        w.ask("bob", "POST", f"{ONE}/pulls/{n}/merge", {"Do": "fast-forward-only"}, 200)
+        w.check(made)
 
 
 class Statuses(Case):

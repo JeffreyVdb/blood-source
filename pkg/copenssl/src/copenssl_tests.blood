@@ -215,6 +215,20 @@ priv const PSS_20: str = "el8yf8hKqpmV3ib0vpr-vj33Qsw5yCzGe0FSHBtTQOtKYN0D_YzX9B
 priv const SHORT_N: str = "wImhRdbl-ZurB0HP2Rx-YzMlkC2ckdBGKImHpP-Rde7SasdafXFEBOhJs0Z6e4iCnbQ-u92k0d8z9K3-Ffm0FNQSLMerIbTYkr9XmKO_DYTe-__ApVabtY_hqx8Uiyx4qHelsJ6Llc0piqj_41KCADCvPpOsGSZ1FZ4J3uMnPTN6DCl1CkTuLQbauji0dfdyV0Y7acgAXlxQcJ938vEPkJmj8pSXUYqjRi2jw3j_crXuJkpAtnAC5Wd9u5xg2cbvfy3DzkizGfMoCFprZyNTJXvcn_QGb8FoirvjkC0x2HfGXR1HVwKvVE3R3rRrbhQPxvixKeEW4N9WIFN0dTXP"
 priv const SHORT_SIGNATURE: str = "sA_sLvqE84uGTwU04g-FCICOaEh2xHbmSS34yoa1BoyITfcdzA0MfXq2KNfK4ll2tNREZh8u7OmL_GFN3KQLNIyB7hf6OXOQfQL0kvhRQrYAi7XS0BzxfzmbwHP7kegWLMDzE6iXDuyynE1g9gid8Vr-4HqubCGNayDSGfMZl3TptToUzhYZc0AFqMzxMOiexfxvTW2ifWUgEDqE3Bb0RYHkdrs4NWNtlSDMWUY-HHnaCXWevd8htOfBtI1hDONUYE5JJOlflsi8ejIxo_Q8-4pEnOWO4m5bf1Ta0dCdT8q2JTrUqtVUtaYroIdxnWhWGBAHpIcDLhIjtJLAXOzm"
 
+// Made with the openssl program for the text "signed text", with keys that were thrown away.
+priv const RS512_N: str = "or7mDOKXJ4VhI-Pgvb-MSPZ_KqjQVVKwv_SUvEZh5D3sWgX25Mf_hPCR3ngEGUKm3NzF27LvWrKkh5hxDuBVP0WGFUoaxgGADLoqRzcFhwk7rYraqA_LeqRq0T0MguH4d3DrCPq02xf9vNBDb1YjqOz1mK8cXZQI_baBSGITCvvCVWXgQzVnJT-D4TthQoLK02a-5xfim7Ud6fvB2qIOjIIRi-iw1rSRpLakGqdKX6WuyWtxv73CyP7ubf87GkFeh6mQMMkdN3s602wf6_6ge5hJDdqd1WzIERerUJMrXxvkmv-PpKN6etAi-oS4gi1OXiXbrRlZJv-5QoTQQWhyyw"
+priv const RS512: str = "ENGeL8647NgrKbcvkZCHRofmq1YPP1j-hn4TbvwZ1YXc-eVIxonleUlkbkHBgvsB2zeU3mcqTWKcuUaDP6DYXQuufPSsuqkDuoDQwRWlC_2FB5mcyxYrf1dEJznPINl74BkCMizVAhhqe4djf4IFyEUv05s_vHA9P_EU31hdF5Mkf5P6yB6CYy2fusYvAZ_QIDiSHZtrrh_58fPt5gIK3E5MAFGlaJA1pBzLw_MdZ8v2O3-THBRqTZzfW_RPcOK3pRKj8gH6p9Cr8pn3g5lQZL11JwY2PTAn149q-SYpn17tnQ44nv8yJTcw6Gp-dDxeSxn0581Ax_UvOpSxFa61Gg"
+priv const ES384_X: str = "yKrSYKisJzeuvb2Mp7mTLwWHJtxPdIJP7xUQU0MuBf8GFx_7BVeC4A4fKwu65jyf"
+priv const ES384_Y: str = "pEg9zuMcvsdANEovuXsvEbK3PKh-SlwFJ7d-uGprwbyNnxiETBywdV_3DY48ARVr"
+priv const ES384: str = "o_H98d9AOI_L4g2ntbMTx3w5E_Drbnd3GehTao350eoTXXZvlO1Vf2TLbqiAvL1-hUn6YlyFk-0X4xjeKai3WLbaHzywRNFjrcw7bjELFxOqpRRvLBXLsryV2_cYQz2B"
+priv const ES512_X: str = "AZ8upknbywSMF5ocRKb4IHRx7Ktr6fS9r1zFz7fe9peehBFRqcAXVo6ZUfyfbriRhvKmBZYWvCciQK3QAok3Brm_"
+priv const ES512_Y: str = "AU8-njbTg9hLRlww6R0E5lwfGbznRnoItz-ODQHJLSvDQKatTwYsV3FTG5X8Y-HaB-xs-vvLt4CGDJWobimlnEop"
+priv const ES512: str = "AEmpB1AnT_3yDewwvm05FPuUrLwlTed5_BDSEBDwWiUFlj4TmFTF2kpHJVBhzZq5V2DQXZcvn7gNKIXoJzu0D-FlAVkvdhRlet1yhTWcX0Ya9f8tcScwWaB8p5RD-FTnAQJK8BuVf15NJvNpLaYiNsYTtnbmm-5vUag5CrT0I_C6hQ3o"
+// RFC 8032, 7.1, test 3.
+priv const RFC_SEED: str = "c5aa8df43f9f837bedb7442f31dcb7b166d38535076f094b85ce3a2e0b4458f7"
+priv const RFC_PUBLIC: str = "fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025"
+priv const RFC_SIGNED: str = "6291d657deec24024827e69c3abe01a30ce548a284743a445e3680d7db5ac3ac18ff9b538d16f290ae67f760984dc6594a7c15e9716ed28dc027beceea1ec40a"
+
 priv fn rs256(n: str) -> PublicKey { .Rs256 { n: decode(n), e: [1, 0, 1] } }
 priv fn ps256(n: str) -> PublicKey { .Ps256 { n: decode(n), e: [1, 0, 1] } }
 priv fn es256(x: str, y: str) -> PublicKey { .Es256 { x: decode(x), y: decode(y) } }
@@ -244,6 +258,20 @@ test "good signatures pass, and only those" {
         only_this_passes(ps256(PSS_N), "signed text", decode(PSS_32))?
         only_this_passes(es256(RFC_EC_X, RFC_EC_Y), "eyJhbGciOiJFUzI1NiJ9.$RFC_CLAIMS", decode(RFC_ES256))?
         only_this_passes(.Ed25519 { x: decode(RFC_ED_X) }, RFC_ED_DATA, decode(RFC_ED25519))?
+        only_this_passes(.Rs512 { n: decode(RS512_N), e: [1, 0, 1] }, "signed text", decode(RS512))?
+        only_this_passes(.Es384 { x: decode(ES384_X), y: decode(ES384_Y) }, "signed text", decode(ES384))?
+        only_this_passes(.Es512 { x: decode(ES512_X), y: decode(ES512_Y) }, "signed text", decode(ES512))?
+    }
+}
+
+test "signing with Ed25519" {
+    provide { Sys } {
+        let seed = std.enc.hex_decode_vec(RFC_SEED)?
+        let made = sign_ed25519(seed, [0xaf, 0x82])?
+        assert std.enc.hex_str(made.public) == RFC_PUBLIC && std.enc.hex_str(made.signature) == RFC_SIGNED
+        verify(.Ed25519 { x: made.public.clone() }, [0xaf, 0x82], made.signature)?
+        assert kind(try sign_ed25519([1, 2], "a")) == Option.Some(Kind.Usage)
+        assert std.enc.hex_str(sha512("abc")?) == "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f"
     }
 }
 

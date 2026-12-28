@@ -1,0 +1,367 @@
+/// Signatures of commits: reading and checking those of SSH, and making the server's own.
+///
+/// The form is that of OpenSSH, as its PROTOCOL.sshsig describes it, and the one Git uses with
+/// `gpg.format=ssh`. What is signed is the commit without its signature. OpenPGP and X.509 are only recognised.
+///
+/// Nothing here says whose key it was. `bs.signing` does.
+namespace bs.vcs
+
+/// What a commit says about who made it, as far as the bytes of the commit can say it. It never changes.
+@derive(Eq, Show, std.Json)
+pub struct Proof {
+    /// `SSH`, `OpenPGP`, `X.509`, `unknown`, or nothing for a commit without a signature.
+    pub kind: str,
+    pub state: ProofState,
+    /// The key that made it, as `ssh-keygen -l` shows it. Empty unless the state is `Good`.
+    pub key: str,
+    /// The address of the committer, whom a signature speaks for.
+    pub email: str,
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum ProofState {
+    Unsigned,
+    /// Made with the private half of `key` for exactly this commit.
+    Good,
+    /// The signature is of another commit, or broken.
+    Wrong,
+    /// Of a kind that this server cannot check, or a commit too large or too odd to be sure.
+    Unchecked,
+}
+
+/// The key with which the server signs what it makes: 32 random bytes for Ed25519.
+@derive(Eq)
+pub struct SigningKey { pub seed: Vec<u8> }
+
+/// How an answer of [[Engine.is_signed]] can end.
+@derive(Copy, Eq, Show)
+pub enum Checked { Good, Wrong, Unable }
+
+/// The bytes of commits that are read to check signatures for one question. What is behind that is `Unchecked`.
+priv const MOST_CHECKED: u64 = 67_108_864
+/// The longest signature: one by a key of RSA with 8192 bits has less than 4 KB.
+priv const MOST_ARMOR: u64 = 16_384
+priv const BEGIN: str = "-----BEGIN SSH SIGNATURE-----"
+priv const END: str = "-----END SSH SIGNATURE-----"
+priv const MAGIC: str = "SSHSIG"
+priv const FOR_GIT: str = "git"
+
+priv fn read_proofs(repo: Repository, ids: Vec<ObjectId>) -> Vec<Proof> needs { Machine } fails { Error } {
+    if ids.is_empty() { return [] }
+    if ids.len() > MAX_COMMITS { fail .TooLarge { max: MAX_COMMITS } }
+    let t = open_objects(repo)?
+    defer Talk.stop(move t)
+    for id in ids { ask_object(mut t, false, std.bytes.of_str(id.hex())) }
+    flush_questions(mut t)
+    let out: Vec<Proof> = []
+    let left = MOST_CHECKED
+    for id in ids {
+        let .Some(head) = read_head(mut t)? else { fail .NotFound }
+        if !(head.kind is .Commit) { fail .WrongKind }
+        if head.size > MAX_MESSAGE || head.size > left {
+            skip_body(mut t, head)?
+            out.push(Proof { kind: "unknown", state: .Unchecked, key: "", email: "" })
+            continue
+        }
+        left -= head.size
+        out.push(proof_of(read_body(mut t, head)?, id.hash()))
+    }
+    out
+}
+
+priv fn skip_body(mut t: Talk, head: Head) needs { Machine } fails { Error } {
+    let left = head.size + 1
+    while left > 0 { left -= t.exactly(std.num.min(left, PIPE_BYTES))?.len() }
+}
+
+/// The headers of a commit that matter here, and all of it but its signature.
+priv struct Looked {
+    priv signatures: u64 = 0,
+    priv committers: u64 = 0,
+    /// Whether a signature is for the ids of the other kind of repository.
+    priv is_other: bool = false,
+    priv committer: Vec<u8> = [],
+    priv armor: Vec<u8> = [],
+    priv payload: Vec<u8> = [],
+}
+
+/// `None` if it has no empty line behind its headers.
+priv fn look_at(raw: [u8], hash: HashKind) -> Option<Looked> {
+    let l = Looked {}
+    let (at, is_inside) = (0u64, false)
+    while at < raw.len() {
+        let end = std.bytes.find_byte(raw, at, raw.len(), '\n')
+        if end >= raw.len() { return .None }
+        let line = raw[at..end]
+        if line.is_empty() {
+            l.payload.push_bytes(raw[at..raw.len()])
+            return .Some(l)
+        }
+        if line[0] != ' ' {
+            let (here, there) = if hash is .Sha1 { ("gpgsig ", "gpgsig-sha256 ") } else { ("gpgsig-sha256 ", "gpgsig ") }
+            is_inside = begins_with(line, here) || begins_with(line, there)
+            if is_inside {
+                l.signatures += 1
+                l.is_other = l.is_other || begins_with(line, there)
+                l.armor = line[(if begins_with(line, here) { here.len() } else { there.len() })..line.len()].to_vec()
+            } else if begins_with(line, "committer ") {
+                l.committers += 1
+                l.committer = line["committer ".len()..line.len()].to_vec()
+            }
+        } else if is_inside {
+            l.armor.push('\n')
+            l.armor.push_bytes(line[1..line.len()])
+        }
+        if !is_inside { l.payload.push_bytes(raw[at..end + 1]) }
+        at = end + 1
+    }
+    .None
+}
+
+/// What the raw commit says. `hash` is that of its repository.
+priv fn proof_of(raw: [u8], hash: HashKind) -> Proof needs { Engine } {
+    let .Some(l) = look_at(raw, hash) else { return Proof { kind: "unknown", state: .Unchecked, key: "", email: "" } }
+    let email = person_of(l.committer).email.lossy()
+    if l.signatures == 0 { return Proof { kind: "", state: .Unsigned, key: "", email } }
+    let armor = std.text.from_utf8_lossy(l.armor)
+    let kind = signature_kind(armor)
+    let unsure = Proof { kind: kind.clone(), state: .Unchecked, key: "", email: email.clone() }
+    // With two of them, or one for another hash, programs do not agree on what was signed.
+    if kind != "SSH" || l.signatures != 1 || l.committers != 1 || l.is_other { return unsure }
+    let .Some(s) = ssh_signature_in(armor) else { return Proof { state: .Wrong, ..unsure } }
+    match Engine.is_signed(s, l.payload) {
+        .Good => Proof { kind, state: .Good, key: key_name(s.key), email },
+        .Wrong => Proof { state: .Wrong, ..unsure },
+        .Unable => unsure,
+    }
+}
+
+/// The kind of a signature, by its first line.
+pub fn signature_kind(armor: str) -> str {
+    let start = armor.trim()
+    if start.starts_with(BEGIN) { return "SSH" }
+    if start.starts_with("-----BEGIN PGP ") { return "OpenPGP" }
+    if start.starts_with("-----BEGIN SIGNED MESSAGE-----") { return "X.509" }
+    "unknown"
+}
+
+/// As `ssh-keygen -l` shows a key.
+priv fn key_name(blob: [u8]) -> str { "SHA256:${std.enc.base64_str(std.crypto.sha256(blob), .StandardNoPad)}" }
+
+priv fn begins_with(line: [u8], word: str) -> bool {
+    if line.len() < word.len() { return false }
+    for i in 0..word.len() { if line[i] != word.byte(i) { return false } }
+    true
+}
+
+/// A signature of SSH, taken apart.
+pub struct SshSignature {
+    /// The public key as SSH sends it.
+    priv key: Vec<u8>,
+    priv reserved: Vec<u8>,
+    /// `sha256` or `sha512`.
+    priv hash: str,
+    /// The kind of the signature and the signature itself.
+    priv signature: Vec<u8>,
+}
+
+priv fn ssh_signature_in(armor: str) -> Option<SshSignature> {
+    let text = armor.trim()
+    if text.len() > MOST_ARMOR || !text.starts_with(BEGIN) || !text.ends_with(END) || text.len() < BEGIN.len() + END.len() { return .None }
+    // slice: both ends were just found there.
+    let inside = text[BEGIN.len()..text.len() - END.len()].clone()
+    let digits = inside.replace("
+", "").replace("
+", "").clone()
+    let .Ok(blob) = try std.enc.base64_decode_vec(std.bytes.of_str(digits), .Standard) else { return .None }
+    if !begins_with(blob, MAGIC) { return .None }
+    let at = MAGIC.len()
+    if count_in(blob, mut at) != .Some(1) { return .None }
+    let key = part_in(blob, mut at) ?? return .None
+    let space = part_in(blob, mut at) ?? return .None
+    if space != bytes_of(FOR_GIT) { return .None }
+    let reserved = part_in(blob, mut at) ?? return .None
+    let hash = std.text.from_utf8_lossy(part_in(blob, mut at) ?? return .None)
+    let signature = part_in(blob, mut at) ?? return .None
+    if at != blob.len() || (hash != "sha256" && hash != "sha512") { return .None }
+    .Some(SshSignature { key, reserved, hash, signature })
+}
+
+priv fn bytes_of(text: str) -> Vec<u8> { std.bytes.of_str(text) }
+
+/// Four bytes, the highest first.
+priv fn count_in(blob: [u8], mut at: u64) -> Option<u64> {
+    if at > blob.len() || blob.len() - at < 4 { return .None }
+    let n: u64 = 0
+    for i in 0..4u64 { n = n * 256 + blob[at + i].to_u64() }
+    at += 4
+    .Some(n)
+}
+
+/// The length, then that many bytes.
+priv fn part_in(blob: [u8], mut at: u64) -> Option<Vec<u8>> {
+    let len = count_in(blob, mut at) ?? return .None
+    if blob.len() - at < len { return .None }
+    let start = at
+    at += len
+    .Some(blob[start..start + len].to_vec())
+}
+
+/// A positive number as SSH writes it, with exactly `size` bytes.
+priv fn padded_in(blob: [u8], mut at: u64, size: u64) -> Option<Vec<u8>> { padded(part_in(blob, mut at) ?? return .None, size) }
+
+priv fn padded(digits: [u8], size: u64) -> Option<Vec<u8>> {
+    let from: u64 = 0
+    while from < digits.len() && digits[from] == 0 { from += 1 }
+    if digits.len() - from > size { return .None }
+    let out = Vec.filled<u8>(size - (digits.len() - from), 0)
+    out.push_bytes(digits[from..digits.len()])
+    .Some(out)
+}
+
+priv fn add_part(mut out: Vec<u8>, bytes: [u8]) {
+    let n = bytes.len()
+    for shift in [16_777_216u64, 65_536, 256, 1] { out.push((n / shift % 256).to_u8()) }
+    out.push_bytes(bytes)
+}
+
+/// What SSH signs instead of the message.
+priv fn signed_text(reserved: [u8], hash: str, digest: [u8]) -> Vec<u8> {
+    let out = bytes_of(MAGIC)
+    for part in [bytes_of(FOR_GIT), reserved.to_vec(), bytes_of(hash), digest.to_vec()] { add_part(mut out, part) }
+    out
+}
+
+/// Whether `s` was made for `payload`. `Unable` also for keys that are too short or of a kind that nobody should use.
+priv fn check_signature(s: SshSignature, payload: [u8]) -> Checked needs { copenssl.Sys } {
+    let digest = if s.hash == "sha512" { try copenssl.sha512(payload) } else { try copenssl.sha256(payload) }
+    let .Ok(d) = digest else { return .Unable }
+    let text = signed_text(s.reserved, s.hash, d)
+    let .Some((key, data, signature)) = question(s, text) else { return .Unable }
+    match try copenssl.verify(key, data, signature) {
+        .Ok(_) => .Good,
+        .Err(e) => if e.kind is .Signature { .Wrong } else { .Unable },
+    }
+}
+
+/// The key, the bytes that were signed and the signature, as OpenSSL wants them.
+priv fn question(s: SshSignature, text: Vec<u8>) -> Option<(copenssl.PublicKey, Vec<u8>, Vec<u8>)> {
+    let (k, at) = (0u64, 0u64)
+    let kind = std.text.from_utf8_lossy(part_in(s.key, mut k) ?? return .None)
+    let method = std.text.from_utf8_lossy(part_in(s.signature, mut at) ?? return .None)
+    let made = part_in(s.signature, mut at) ?? return .None
+    if kind != "ssh-rsa" && method != kind { return .None }
+    let is_token = kind.starts_with("sk-")
+    let data = if is_token {
+        // A security key signs what it was asked for, whether somebody touched it, and how often it was used.
+        let from: u64 = 0
+        let _ = part_in(s.key, mut from) ?? return .None
+        if kind == "sk-ecdsa-sha2-nistp256@openssh.com" { let _ = part_in(s.key, mut from) ?? return .None }
+        let _ = part_in(s.key, mut from) ?? return .None
+        let application = part_in(s.key, mut from) ?? return .None
+        if from != s.key.len() || s.signature.len() != at + 5 || s.signature[at] % 2 == 0 { return .None }
+        let out = std.crypto.sha256(application).to_vec()
+        // slice: its length was compared just above.
+        out.push_bytes(s.signature[at..at + 5])
+        out.push_bytes(std.crypto.sha256(text))
+        out
+    } else {
+        if s.signature.len() != at { return .None }
+        text
+    }
+    match kind {
+        "ssh-ed25519" | "sk-ssh-ed25519@openssh.com" => {
+            let x = part_in(s.key, mut k) ?? return .None
+            if !is_token && k != s.key.len() { return .None }
+            .Some((.Ed25519 { x }, data, made))
+        },
+        "ssh-rsa" => {
+            let e = part_in(s.key, mut k) ?? return .None
+            let n = part_in(s.key, mut k) ?? return .None
+            if k != s.key.len() { return .None }
+            let zeros: u64 = 0
+            while zeros < n.len() && n[zeros] == 0 { zeros += 1 }
+            let signature = padded(made, n.len() - zeros) ?? return .None
+            match method { "rsa-sha2-256" => .Some((.Rs256 { n, e }, data, signature)), "rsa-sha2-512" => .Some((.Rs512 { n, e }, data, signature)), _ => .None }
+        },
+        "ecdsa-sha2-nistp256" | "sk-ecdsa-sha2-nistp256@openssh.com" => {
+            let (x, y, signature) = on_curve(s.key, mut k, "nistp256", 32, made, is_token) ?? return .None
+            .Some((.Es256 { x, y }, data, signature))
+        },
+        "ecdsa-sha2-nistp384" => {
+            let (x, y, signature) = on_curve(s.key, mut k, "nistp384", 48, made, false) ?? return .None
+            .Some((.Es384 { x, y }, data, signature))
+        },
+        "ecdsa-sha2-nistp521" => {
+            let (x, y, signature) = on_curve(s.key, mut k, "nistp521", 66, made, false) ?? return .None
+            .Some((.Es512 { x, y }, data, signature))
+        },
+        _ => .None,
+    }
+}
+
+/// Both parts of a key on a curve, and the two numbers of a signature behind each other.
+priv fn on_curve(key: [u8], mut k: u64, curve: str, size: u64, made: [u8], has_more: bool) -> Option<(Vec<u8>, Vec<u8>, Vec<u8>)> {
+    let named = part_in(key, mut k) ?? return .None
+    if named != bytes_of(curve) { return .None }
+    let point = part_in(key, mut k) ?? return .None
+    if point.len() != 1 + 2 * size || point[0] != 4 || (!has_more && k != key.len()) { return .None }
+    let at: u64 = 0
+    let signature = padded_in(made, mut at, size) ?? return .None
+    signature.push_bytes(padded_in(made, mut at, size) ?? return .None)
+    if at != made.len() { return .None }
+    .Some((point[1..1 + size].to_vec(), point[1 + size..point.len()].to_vec(), signature))
+}
+
+// The server's own
+
+/// The public half as SSH sends it.
+priv fn public_blob(public: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    add_part(mut out, bytes_of("ssh-ed25519"))
+    add_part(mut out, public)
+    out
+}
+
+/// The public half of a key, as a line for a file of public keys, and its name.
+pub fn public_line(key: SigningKey) -> (str, str) needs { copenssl.Sys } fails { copenssl.Failure } {
+    let blob = public_blob(copenssl.sign_ed25519(key.seed, [])?.public)
+    ("ssh-ed25519 ${std.enc.base64_str(blob, .Standard)}", key_name(blob))
+}
+
+/// A signature for `payload`, as `ssh-keygen -Y sign -n git` writes it.
+priv fn sign_with(key: SigningKey, payload: [u8]) -> str needs { copenssl.Sys } fails { copenssl.Failure } {
+    let text = signed_text([], "sha512", copenssl.sha512(payload)?)
+    let made = copenssl.sign_ed25519(key.seed, text)?
+    let signature: Vec<u8> = []
+    add_part(mut signature, bytes_of("ssh-ed25519"))
+    add_part(mut signature, made.signature)
+    let blob = bytes_of(MAGIC)
+    for b in [0u8, 0, 0, 1] { blob.push(b) }
+    for part in [public_blob(made.public), bytes_of(FOR_GIT), [], bytes_of("sha512"), signature] { add_part(mut blob, part) }
+    let digits = std.enc.base64_str(blob, .Standard)
+    let lines: Vec<str> = [BEGIN]
+    let at: u64 = 0
+    while at < digits.len() {
+        let end = std.num.min(at + 70, digits.len())
+        // slice: base64 is ASCII.
+        lines.push(digits[at..end].clone())
+        at = end
+    }
+    lines.push(END.clone())
+    std.text.join(lines, "\n")
+}
+
+/// `raw`, a commit without a signature, with one of the server if it can sign.
+priv fn signed(raw: [u8], hash: HashKind) -> Vec<u8> needs { Engine } {
+    let .Some(signature) = Engine.sign(raw) else { return raw.to_vec() }
+    // The headers end at the first empty line.
+    let end: u64 = 0
+    while end + 1 < raw.len() && !(raw[end] == '\n' && raw[end + 1] == '\n') { end += 1 }
+    if end + 1 >= raw.len() { return raw.to_vec() }
+    let out = raw[0..end + 1].to_vec()
+    out.push_bytes(bytes_of(if hash is .Sha1 { "gpgsig " } else { "gpgsig-sha256 " }))
+    out.push_bytes(bytes_of(signature.replace("\n", "\n ")))
+    out.push_bytes(raw[end..raw.len()])
+    out
+}

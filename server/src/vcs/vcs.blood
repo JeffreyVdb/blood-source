@@ -69,6 +69,10 @@ pub shareable service VersionControl {
 
     /// These commits in this order, at most [[MAX_COMMITS]].
     fn commits(repo: Repository, ids: Vec<ObjectId>) -> Vec<Commit> fails { Error };
+    /// Whether and by which key these commits are signed, in this order, at most [[MAX_COMMITS]].
+    fn proofs(repo: Repository, ids: Vec<ObjectId>) -> Vec<Proof> fails { Error };
+    /// The commits that led to `from`, itself included, and not to any of `without`. `None` if there are more than `most`.
+    fn only_in(repo: Repository, from: ObjectId, without: Vec<ObjectId>, most: u64) -> Option<Vec<ObjectId>> fails { Error };
     /// The commits whose ids are or begin with these words, in the same order. `None` for what is no commit, or
     /// fits more than one object. For references in texts.
     fn find_commits(repo: Repository, words: Vec<str>) -> Vec<Option<ObjectId>> fails { Error };
@@ -296,6 +300,10 @@ pub layer Git: VersionControl needs { Machine, std.sys.Clock } {
 
     fn commits(repo: Repository, ids: Vec<ObjectId>) -> Vec<Commit> fails { Error } { in_room(repo, { r => try read_commits(r, ids) })? }
     fn read_tag(repo: Repository, id: ObjectId) -> Tag fails { Error } { in_room(repo, { r => try read_annotated_tag(r, id) })? }
+    fn proofs(repo: Repository, ids: Vec<ObjectId>) -> Vec<Proof> fails { Error } { in_room(repo, { r => try read_proofs(r, ids) })? }
+    fn only_in(repo: Repository, from: ObjectId, without: Vec<ObjectId>, most: u64) -> Option<Vec<ObjectId>> fails { Error } {
+        in_room(repo, { r => try list_only_in(r, from, without, most) })?
+    }
     fn history(repo: Repository, query: HistoryQuery) -> History fails { Error } { in_room(repo, { r => try read_history(r, query) })? }
     fn walk(repo: Repository, query: WalkQuery) -> Walk fails { Error } { in_room(repo, { r => try walk_nodes(r, query) })? }
     fn entry_of(repo: Repository, trunk: ObjectId, tip: ObjectId, limit_ms: u64) -> Option<ObjectId> fails { Error } { in_room(repo, { r => try find_entry_of(r, trunk, tip, limit_ms) })? }

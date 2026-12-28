@@ -2108,6 +2108,10 @@ msgctxt "errors.branch-protected.create"
 msgid "A rule protects branches of this name, and you may not create one. Choose another name."
 msgstr ""
 
+msgctxt "errors.branch-protected.commits"
+msgid "This branch only takes signed commits, and these are too many to check at once. Bring them in parts."
+msgstr ""
+
 msgctxt "errors.branch-protected.delete"
 msgid "This branch is protected, and you may not delete it."
 msgstr ""
@@ -2124,6 +2128,10 @@ msgctxt "errors.branch-protected.push"
 msgid "This branch is protected, and you may not change it directly. Use another branch and open a merge request."
 msgstr ""
 
+msgctxt "errors.branch-protected.unsigned"
+msgid "This branch only takes signed commits. Sign them with an SSH key of your account, and commit with an address that you confirmed here."
+msgstr ""
+
 msgctxt "errors.busy.anything"
 msgid "The server is busy. Try again in a moment."
 msgstr ""
@@ -2134,6 +2142,10 @@ msgstr ""
 
 msgctxt "errors.busy.requests"
 msgid "The server is busy with other requests. Try again in a moment."
+msgstr ""
+
+msgctxt "errors.cannot-sign"
+msgid "The base branch only takes signed commits, and the server has no key to sign what it would make. Ask an administrator to look at the server’s log."
 msgstr ""
 
 msgctxt "errors.comment-empty"
@@ -2652,6 +2664,11 @@ msgstr ""
 #. {most} is a number.
 msgctxt "errors.too-many-runs"
 msgid "This repository already has {most} unfinished runs. Cancel one, or wait for one to finish."
+msgstr ""
+
+#. {most} is a number.
+msgctxt "errors.too-many-to-check"
+msgid "The base branch only takes signed commits, and only {most} can be checked at once. Bring them in parts."
 msgstr ""
 
 #. {most} is a number.
@@ -3996,10 +4013,19 @@ msgctxt "commits.browseAt"
 msgid "Browse the files at {id}"
 msgstr ""
 
-#. Said of the signature of a commit or tag. Stands behind the kind of signature, and is shown when
-#. the pointer rests on tags.signed.
+#. Said of the signature of a tag, when the pointer rests on tags.signed.
 msgctxt "commits.notChecked"
 msgid "Blood Source has not checked it."
+msgstr ""
+
+#. Beside a commit in a list. {name} is the name of an account, which can be another one than the author.
+msgctxt "commits.signedBy"
+msgid "Signed by {name}"
+msgstr ""
+
+#. Beside a commit in a list. The server made it, for a merge or a change in the browser.
+msgctxt "commits.signedByServer"
+msgid "Signed by this server"
 msgstr ""
 
 #. A noun. Heading of the page of one commit while it is loading.
@@ -4126,6 +4152,32 @@ msgstr ""
 #. Behind commit.signature, in the place of a kind such as SSH.
 msgctxt "commit.unknownSignature"
 msgid "Of an unknown kind"
+msgstr ""
+
+#. <name/> is a link to an account. {kind} is SSH.
+msgctxt "commit.signedBy"
+msgid "{kind}, by a key of <name/>"
+msgstr ""
+
+msgctxt "commit.signedByServer"
+msgid "By this server, which made the commit"
+msgstr ""
+
+#. {kind} is SSH, OpenPGP or X.509, or commit.unknownSignature. The same goes for the next ones.
+msgctxt "commit.signedWrong"
+msgid "{kind}. It does not fit the commit"
+msgstr ""
+
+msgctxt "commit.signedUnknownKey"
+msgid "{kind}. No account here has the key"
+msgstr ""
+
+msgctxt "commit.signedOtherAddress"
+msgid "{kind}. Whoever has the key does not have the address of the committer"
+msgstr ""
+
+msgctxt "commit.signedUnchecked"
+msgid "{kind}. Blood Source cannot check it"
 msgstr ""
 
 #. Above the changes of a merge. <parent/> is the short id of a commit, as a link.
@@ -10408,6 +10460,12 @@ msgctxt "errors.commit-too-old"
 msgid "This commit was there before the merge request. Give the one with which it was merged."
 msgstr ""
 
+msgctxt "errors.commits-unsigned"
+msgid "The base branch only takes signed commits, and the signature of {count} does not count. Sign it with an SSH key of an account here."
+msgid_plural "The base branch only takes signed commits, and the signatures of {count} do not count. Sign them with an SSH key of an account here."
+msgstr[0] ""
+msgstr[1] ""
+
 msgctxt "errors.nothing-to-merge"
 msgid "The base branch has all of these changes already."
 msgstr ""
@@ -11389,6 +11447,20 @@ msgid_plural "It waits for {count} others that are open."
 msgstr[0] ""
 msgstr[1] ""
 
+#. <base/> is the name of a branch. <commit/> is the short id of a commit, as a link.
+msgctxt "merging.unsigned"
+msgid "<base/> only takes signed commits. This one has no signature that counts: <commit/>"
+msgid_plural "<base/> only takes signed commits. {count} have no signature that counts, among them <commit/>"
+msgstr[0] ""
+msgstr[1] ""
+
+#. <base/> is the name of a branch.
+msgctxt "merging.tooManyToCheck"
+msgid "<base/> only takes signed commits, and more than {count} cannot be checked at once."
+msgid_plural "<base/> only takes signed commits, and more than {count} cannot be checked at once."
+msgstr[0] ""
+msgstr[1] ""
+
 msgctxt "merging.notAllowed"
 msgid "The rules of <base/> do not let you merge into it."
 msgstr ""
@@ -11981,6 +12053,19 @@ msgstr ""
 #. Below “Do not count the approval of whoever pushed last”.
 msgctxt "branch-rules.ignorePusherHint"
 msgid "Somebody else has to have looked at the newest commits. An agent counts as the person it belongs to."
+msgstr ""
+
+msgctxt "branch-rules.requireSigned"
+msgid "Take signed commits only"
+msgstr ""
+
+msgctxt "branch-rules.requireSignedHint"
+msgid "Every new commit needs a signature by an SSH key of the account that has the committer’s address. The server signs what it makes itself. This counts for pushes too, and for administrators."
+msgstr ""
+
+#. Heading of a group of settings.
+msgctxt "branch-rules.commits"
+msgid "Commits"
 msgstr ""
 
 msgctxt "branch-rules.checks"

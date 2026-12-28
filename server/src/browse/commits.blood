@@ -94,6 +94,33 @@ pub fn lines_of(p: Place, ids: [bs.vcs.ObjectId]) -> std.Map<str, Line> needs { 
     out
 }
 
+/// Whether and by which key these commits are signed, by their ids. That stays as it is, so it is kept. Whose key it is
+/// does not: ask `bs.signing.judge` each time.
+pub fn proofs_of(p: Place, ids: [bs.vcs.ObjectId]) -> std.Map<str, bs.vcs.Proof> needs { Reading } fails { bs.vcs.Error } {
+    let out: std.Map<str, bs.vcs.Proof> = std.Map.new()
+    let missing: std.Map<str, bs.vcs.ObjectId> = std.Map.new()
+    for id in ids {
+        let hex = id.hex()
+        if out.contains(hex) || missing.contains(hex) { continue }
+        if Cache.get(key_of(p, "proof", hex, [])) is .Some(bytes) && (try std.json.decode_bytes<bs.vcs.Proof>(bytes)) is .Ok(one) { out.insert(hex, one) } else { missing.insert(hex, id) }
+    }
+    let asked = [id for (_, id) in missing.entries()]
+    let from: u64 = 0
+    while from < asked.len() {
+        // slice: a list, and never more than there are.
+        let some = asked[from..std.num.min(from + bs.vcs.MAX_COMMITS, asked.len())].to_vec()
+        let found = bs.vcs.VersionControl.proofs(p.git, some.clone())?
+        for i in 0..some.len() {
+            let (hex, one) = (some[i].hex(), found[i].clone())
+            // What was too much for one question may be fine in the next.
+            if !(one.state is .Unchecked) { Cache.put(key_of(p, "proof", hex, []), std.bytes.of_str(std.json.encode(one))) }
+            out.insert(hex, one)
+        }
+        from += some.len()
+    }
+    out
+}
+
 /// One entry of a directory.
 @derive(Eq, Show, std.Json)
 pub struct Entry {

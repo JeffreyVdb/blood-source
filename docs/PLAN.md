@@ -191,6 +191,15 @@ How the parts work together is in [ISSUES-AND-MERGE-REQUESTS.md](ISSUES-AND-MERG
 - **The address of an issue has to have `{index}`, and nobody can put a placeholder into the name of the host.** Forgejo and Gitea take an address without it, and then every link leads to the same place.
 - **Only plain addresses are links outside.** They carry `nofollow noopener noreferrer`, so the other site does not learn from which private page somebody comes.
 
+*Signed commits*, see [Git and accounts](GIT-AND-ACCOUNTS.md#signed-commits)
+
+- **SSH signatures only.** OpenPGP would need another library, or GnuPG on every server, and a place for people's keys. A branch that asks for signatures refuses it, because it cannot be checked.
+- **Checked in the server, not by `ssh-keygen`.** OpenSSL is loaded anyway, a page with 100 commits would start 100 programs, and nobody has to install OpenSSH for it. The tests compare the result with Git's own.
+- **A signature counts for the committer's address, and only as long as the key and the address are there.** "At that time" cannot be proven: the dates are written by whoever signs.
+- **The server signs with a key of its own what it makes,** instead of refusing merges. It vouches only for the committer that it knows, so not for a name that a client sends.
+- **One rule for all ways to merge.** With a squash the commits do not get into the branch, but who made them is what the rule asks for.
+- **The noreply address counts by its beginning.** A push does not know under which name people see the server. A key of the account of that name is needed all the same.
+
 *The worker*, as planned in [Scheduled and background work](#scheduled-and-background-work). [BACKGROUND-WORK.md](BACKGROUND-WORK.md#the-worker) says how it works.
 
 - **A job is a directory, and its state is what is in it.** No table and no message carries it, so the server and the worker can end and begin again in any order, also with different versions.
@@ -524,6 +533,13 @@ From phase 4:
 - Low priority for the disk made no difference on the disk that it was measured on, and lower priority for the processor little for pages. Packing beside busy pages took 77 s instead of 50.
 
 From phase 4b:
+
+*Signed commits*
+- Signatures of tags are not checked. Pages say that there is one, and that nobody checked it.
+- OpenPGP and X.509 are not checked, and nobody can add such a key.
+- An SSH key is for both, logging in and signing. There is no key that may only sign.
+- The key with which the server signs cannot be replaced by hand.
+- Security keys were tested with signatures that a script put together and `ssh-keygen` took, not with a real one.
 
 *Time tracking*
 - There is no page with the times of a whole repository or person. The API has them.

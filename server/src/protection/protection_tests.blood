@@ -57,6 +57,12 @@ priv layer Paper: bs.pushes.Git {
             _ => ["src/a.txt"],
         }
     }
+    fn signed_in(path: str, quarantine: Option<str>, new: str, without: Vec<str>) -> Option<Vec<bs.signing.Signed>> fails { bs.pushes.GitFailed } {
+        // `5` brings one commit that is not signed, and `6` too many.
+        if new.starts_with("6") { return .None }
+        let proof = bs.vcs.Proof { kind: "", state: .Unsigned, key: "", email: "ada@example.org" }
+        if new.starts_with("5") { .Some([bs.signing.Signed { commit: new.clone(), proof }]) } else { .Some([]) }
+    }
     fn parting(path: str, quarantine: Option<str>, a: str, b: str) -> Option<str> fails { bs.pushes.GitFailed } { .Some(a.clone()) }
     fn change(path: str, changes: [bs.pushes.Change]) fails { bs.pushes.GitFailed } { () }
     fn rule(who: bs.access.Subject, r: bs.repositories.Repository, path: str, issue: i64) -> bs.protection.Ruling fails { bs.pushes.GitFailed } {
@@ -191,6 +197,26 @@ test "patterns of files" {
     }
 }
 
+test "a branch that takes signed commits only" {
+    provide { std.sys.Host, csqlite.Sys, csqlite.Open("", .{ access: .Memory }) } {
+        furnish()?
+        provide { Protections.Live } {
+            let open = Door { is_open: .Some(true), people: names(["bob"]) }
+            let made = Protections.create(ann(), 1, "main", Wish { push: open.clone(), force_push: open.clone(), deletion: open })?
+            assert !made.require_signed && push(bob(), "main", "a", "5", false) == "yes"
+            assert Protections.change(ann(), 1, "main", Wish { require_signed: .Some(true) })?.require_signed
+            assert Protections.change(ann(), 1, "main", Wish {})?.require_signed && Protections.get(ann(), 1, "main")?.require_signed
+            assert push(bob(), "main", "a", "b", false) == "yes" && push(bob(), "main", "a", "", true) == "yes" && push(bob(), "other", "a", "5", false) == "yes"
+            for forced in [false, true] { assert push(bob(), "main", "a", "5", forced) == "unsigned" && push(bob(), "main", "a", "6", forced) == "commits" }
+            assert push(bob(), "main", "", "5", false) == "unsigned"
+            // Who may not push hears that first, and free files are no way around it.
+            assert push(eve(), "main", "a", "5", false) == "push"
+            let _ = Protections.change(ann(), 1, "main", Wish { push: Door { is_open: .Some(false) }, unprotected_files: .Some("**") })?
+            assert push(bob(), "main", "a", "b", false) == "yes" && push(bob(), "main", "a", "5", false) == "unsigned"
+        }
+    }
+}
+
 test "who may change rules, and which ones are refused" {
     provide { std.sys.Host, csqlite.Sys, csqlite.Open("", .{ access: .Memory }) } {
         furnish()?
@@ -248,7 +274,7 @@ priv fn merging(who: bs.access.Subject, git: bs.vcs.Repository) -> str needs { s
         out.push(match o {
             .NotAllowed => "not allowed;", .Approvals { has, needs } => "$has of $needs;", .ChangesAsked => "changes;", .ReviewsOpen => "open;", .Behind => "behind;",
             .Checks { missing } => "checks ${std.text.join(missing, ",")};", .ProtectedFiles { paths } => "files ${std.text.join(paths, ",")};",
-            .Dependencies { count } => "waits for $count;",
+            .Dependencies { count } => "waits for $count;", .Signatures { count, .. } => "$count unsigned;", .TooManyCommits => "too many;",
         })
     }
     out

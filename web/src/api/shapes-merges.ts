@@ -221,10 +221,12 @@ export interface Obstacle {
     | 'behind'
     | 'checks'
     | 'files'
-    | 'dependencies';
+    | 'dependencies'
+    | 'signatures'
+    | 'too-many-commits';
   has: number;
   needs: number;
-  /** Of checks or files. */
+  /** Of checks or files, or one of the commits. */
   names: string[];
 }
 

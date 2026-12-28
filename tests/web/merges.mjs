@@ -987,6 +987,9 @@ describe("settings", { concurrency: 4 }, () => {
       await page
         .getByRole("checkbox", { name: /^Checks have to pass/ })
         .check();
+      await page
+        .getByRole("checkbox", { name: /^Take signed commits only/ })
+        .check();
       await page.getByLabel("Which ones?").fill("build\n\nlint\nbuild");
       await checkAxe(page);
       await button(page, "Protect").click();
@@ -997,6 +1000,7 @@ describe("settings", { concurrency: 4 }, () => {
       const [rule] = await api("ada", "GET", "restore/branch_protections");
       assert.deepEqual(rule.push_whitelist_usernames, ["bo"]);
       assert.deepEqual(rule.status_check_contexts, ["build", "lint"]);
+      assert.equal(rule.require_signed_commits, true);
       await button(page, "Change the rule for main").click();
       await page
         .getByLabel("Who may push directly?", { exact: true })

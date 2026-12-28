@@ -349,20 +349,68 @@ priv fn two_digits(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }
 
 pub fn commit_user(p: bs.vcs.Person) -> CommitUser { CommitUser { name: p.name.lossy(), email: p.email.lossy(), date: person_time(p) } }
 
-/// Nobody checks signatures yet, so none is called valid. The words for a commit without one are
-/// those that clients of Forgejo know.
+/// What is said of a commit whose signature nobody looked at: nothing that sounds like a yes. The words for one without a
+/// signature are those that clients of Forgejo know.
 pub fn verification_of(signature: Option<bs.vcs.Text>) -> Verification {
-    let reason: str = if signature is .Some(_) { "Blood Source does not check signatures yet." } else { "gpg.error.not_signed_commit" }
+    let reason: str = if signature is .Some(_) { "This signature was not checked here." } else { NOT_SIGNED.clone() }
     Verification { verified: false, reason, signature: if signature is .Some(s) { s.lossy() } else { "" }, signer: .None, payload: "" }
+}
+
+priv const NOT_SIGNED: str = "gpg.error.not_signed_commit"
+
+/// The name under which the server itself signs.
+pub const SERVER_NAME: str = "Blood Source"
+
+priv fn verification(c: bs.vcs.Commit, verdict: bs.signing.Verdict) -> Verification {
+    let out = verification_of(c.signature)
+    let email = c.committer.email.lossy()
+    match verdict {
+        .Unsigned => { out.reason = NOT_SIGNED.clone() },
+        .Server => {
+            out.verified = true
+            out.reason = "This server made and signed the commit."
+            out.signer = .Some(PayloadUser { name: SERVER_NAME.clone(), email: "", username: "" })
+        },
+        .Account { name, .. } => {
+            out.verified = true
+            out.reason = "Signed with an SSH key of $name."
+            out.signer = .Some(PayloadUser { name: name.clone(), email, username: name.clone() })
+        },
+        .Wrong => { out.reason = "The signature does not fit the commit." },
+        .UnknownKey => { out.reason = "No account here has the key that signed it." },
+        .OtherAddress => { out.reason = "The account that has the key does not have the address of the committer." },
+        .Unchecked => { out.reason = "This server cannot check this signature." },
+    }
+    out
 }
 
 /// Whose commits those with an address are. Remembers whom it asked for.
 pub struct Authors {
     priv site: str,
     priv known: Map<str, Option<bs.accounts.Account>>,
+    priv verdicts: Map<str, bs.signing.Verdict>,
 }
 
-pub fn Authors.new(site: str) -> Authors { Authors { site: site.clone(), known: Map.new() } }
+pub fn Authors.new(site: str) -> Authors { Authors { site: site.clone(), known: Map.new(), verdicts: Map.new() } }
+
+/// Checks the signatures of these commits, for [[commit_shape]] and [[payload_commit]]. Without it they say that nobody did.
+pub fn Authors.check(mut a: Authors, git: bs.vcs.Repository, commits: [bs.vcs.Commit]) needs { bs.signing.Signatures, bs.vcs.VersionControl } fails { bs.work.Failure } {
+    let ids = [c.id for c in commits if c.signature is .Some(_)]
+    let from: u64 = 0
+    while from < ids.len() {
+        // slice: a list, and never more than there are.
+        let some = ids[from..std.num.min(from + bs.vcs.MAX_COMMITS, ids.len())].to_vec()
+        let proofs = bs.vcs.VersionControl.proofs(git, some.clone()) catch { e => fail bs.work.Failure.Git { reason: "$e" } }
+        let verdicts = bs.signing.Signatures.judge(proofs)?
+        for i in 0..some.len() { a.verdicts.insert(some[i].hex(), verdicts[i].clone()) }
+        from += some.len()
+    }
+}
+
+/// What [[Authors.check]] found out about `c`.
+pub fn Authors.verification(a: Authors, c: bs.vcs.Commit) -> Verification {
+    if a.verdicts.lookup(c.id.hex()) is .Some(verdict) { verification(c, verdict) } else { verification_of(c.signature) }
+}
 
 /// The account with this confirmed address, or whose address here it is, see [[noreply_address]].
 pub fn Authors.account(mut a: Authors, email: str) -> Option<bs.accounts.Account> needs { bs.accounts.Accounts } fails { bs.accounts.Problem } {
@@ -430,7 +478,7 @@ pub fn commit_shape(r: bs.repositories.Repository, c: bs.vcs.Commit, mut authors
         commit: RepoCommit {
             url, author: commit_user(c.author), committer: commit_user(c.committer), message: c.message.lossy(),
             tree: CommitMeta { url: "$api/git/trees/${c.tree.hex()}", sha: c.tree.hex(), created: when },
-            verification: if verify { .Some(verification_of(c.signature)) } else { .None },
+            verification: if verify { .Some(authors.verification(c)) } else { .None },
             message_cut: if c.is_cut { .Some(true) } else { .None },
         },
         author: authors.find(c.author.email.lossy())?, committer: authors.find(c.committer.email.lossy())?,
@@ -447,7 +495,7 @@ pub fn payload_commit(r: bs.repositories.Repository, c: bs.vcs.Commit, mut autho
     PayloadCommit {
         id: c.id.hex(), message: c.message.lossy(), url: "${page_url(authors.site, r)}/commit/${c.id.hex()}",
         author: payload_user(c.author, mut authors)?, committer: payload_user(c.committer, mut authors)?,
-        verification: verification_of(c.signature), timestamp: person_time(c.committer), added: .None, removed: .None, modified: .None,
+        verification: authors.verification(c), timestamp: person_time(c.committer), added: .None, removed: .None, modified: .None,
     }
 }
 

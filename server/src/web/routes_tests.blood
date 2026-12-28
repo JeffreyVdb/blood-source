@@ -90,6 +90,8 @@ priv fn decisions() -> Vec<(str, u16, u16)> {
         ("GET /api/blood-source/v1/status", 200, 200),
         ("GET /api/v1/version", 200, 200),
         ("GET /api/v1/settings/api", 200, 200),
+        // Nothing has signed yet in this test.
+        ("GET /api/v1/signing-key.ssh", 404, 404),
         ("GET /api/v1/users/search", 200, 200),
         ("GET /api/v1/users/{username}", 200, 200),
         ("GET /api/v1/orgs", 200, 200),

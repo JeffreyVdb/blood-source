@@ -31,6 +31,7 @@ pub struct Wish {
     pub block_on_changes: Option<bool> = .None,
     pub block_on_requests: Option<bool> = .None,
     pub block_on_outdated: Option<bool> = .None,
+    pub require_signed: Option<bool> = .None,
     pub needs_checks: Option<bool> = .None,
     pub checks: Option<Vec<str>> = .None,
     pub protected_files: Option<str> = .None,
@@ -120,7 +121,7 @@ priv fn new_rule(repository: i64, pattern: str, at: i64) -> Rule {
     Rule {
         id: 0, repository, pattern: pattern.clone(), priority: 0, push: .Nobody, force_push: .Nobody, deletion: .Nobody, merge: .Writers, approve: .Writers,
         bypass: .Nobody, approvals: 0, dismiss_stale: false, ignore_stale: false, ignore_pusher: false, block_on_changes: false, block_on_requests: false,
-        block_on_outdated: false, needs_checks: false, checks: [], protected_files: "", unprotected_files: "", applies_to_admins: false,
+        block_on_outdated: false, require_signed: false, needs_checks: false, checks: [], protected_files: "", unprotected_files: "", applies_to_admins: false,
         created_at: at, updated_at: at, lists: [Listing { right, people: [], roles: [] } for right in RIGHTS],
     }
 }
@@ -155,6 +156,7 @@ priv fn wished(before: Rule, wish: Wish) -> Rule needs { sql.Db } fails { bs.wor
     rule.block_on_changes = wish.block_on_changes ?? rule.block_on_changes
     rule.block_on_requests = wish.block_on_requests ?? rule.block_on_requests
     rule.block_on_outdated = wish.block_on_outdated ?? rule.block_on_outdated
+    rule.require_signed = wish.require_signed ?? rule.require_signed
     rule.needs_checks = wish.needs_checks ?? rule.needs_checks
     if wish.checks is .Some(names) { rule.checks = checks_from(names)? }
     if wish.protected_files is .Some(files) { rule.protected_files = files.clone() }
@@ -261,7 +263,8 @@ priv fn store_rule(r: Rule) needs { sql.Db } fails { bs.work.Failure } {
     let _ = bs.work.run(sql"UPDATE protected_branches SET priority = ${r.priority}, push = ${r.push.word()}, force_push = ${r.force_push.word()},
             deletion = ${r.deletion.word()}, merge = ${r.merge.word()}, approve = ${r.approve.word()}, bypass = ${r.bypass.word()},
             approvals = ${r.approvals}, dismiss_stale = ${r.dismiss_stale}, ignore_stale = ${r.ignore_stale}, ignore_pusher = ${r.ignore_pusher},
-            block_on_changes = ${r.block_on_changes}, block_on_requests = ${r.block_on_requests}, block_on_outdated = ${r.block_on_outdated}, needs_checks = ${r.needs_checks}, checks = $checks,
+            block_on_changes = ${r.block_on_changes}, block_on_requests = ${r.block_on_requests}, block_on_outdated = ${r.block_on_outdated},
+            require_signed = ${r.require_signed}, needs_checks = ${r.needs_checks}, checks = $checks,
             protected_files = ${r.protected_files}, unprotected_files = ${r.unprotected_files}, applies_to_admins = ${r.applies_to_admins},
             updated_at = ${r.updated_at}
         WHERE id = ${r.id}")?

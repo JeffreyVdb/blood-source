@@ -279,6 +279,22 @@ Branches, tags and files that the API changes go through `Pushes.change_refs`, w
 
 Such a commit has the full name of the account, or its name, and its main email address if that is confirmed. Otherwise it is `<account>@noreply.<host>`, and the server recognises that address as the account's.
 
+The server signs such a commit if the committer is who is signed in, see [Signed commits](#signed-commits).
+
+## Signed commits
+
+`bs.vcs` checks whether a signature fits a commit, and `bs.signing` says whose it is.
+
+- **What counts.** The signature is by an SSH key of an account here, and that account has the committer's address: one that it confirmed, or `<name>@noreply.<host>`. Or it is by the server itself. Everything else is not certain, and pages say why.
+- **Now, not then.** The key, the address and the account have to be there at the moment somebody looks. A key that was removed, or an account that is disabled, takes its signatures with it. The dates in a commit prove nothing, because whoever makes it writes them.
+- **The committer, not the author.** A signature speaks for whoever made the commit. The author can be somebody else, so pages always name who signed.
+- **How.** The server checks them itself with OpenSSL, in the form of OpenSSH (`gpg.format=ssh`), for Ed25519, RSA from 2048 bits, ECDSA, and security keys that somebody touched. No program is started. Of OpenPGP and X.509 it only says the kind: checking them would need another library, and lists of keys that nobody has here yet.
+- **In doubt it does not count:** two signatures, two committers, a signature for the other object format, a commit of more than a megabyte.
+- **The server's own key** is Ed25519, made at the first start. It signs merges, squashes, rebased commits, updates of a branch, and files that somebody changes through the API as themselves. It says that the server made the commit for its committer, who was signed in. Everybody can read the public half at `/api/v1/signing-key.ssh`. With each of its lines behind `* namespaces="git" ` in a file, `git -c gpg.ssh.allowedSignersFile=<file> verify-commit` checks the same.
+- **The private half** is in the database, encrypted with `secret-key`, and so in every backup. If `secret-key` was replaced, the server makes a new one and keeps the old public halves, so older commits still count. If it is missing or damaged while something else needs it, nothing is signed, the log says so, and branches that ask for signatures take no merges that need a new commit.
+
+Protected branches can [take signed commits only](ISSUES-AND-MERGE-REQUESTS.md#protected-branches).
+
 ## Events
 
 `events` is the only thing later phases read: an increasing number, a kind, the repository, the account, the time, and details in `ref_changes`. Each consumer keeps its position in `event_consumers` and moves it in the same transaction as its own work (`bs.events.unread` and `advance`). So nothing is missed and nothing happens twice.

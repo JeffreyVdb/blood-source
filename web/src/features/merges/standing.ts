@@ -60,7 +60,7 @@ export function offerOf(data: Known): Offer | undefined {
 
 /** Whether what hinders it can go away without another commit or another rule. */
 const canPass = (obstacles: Obstacle[]) =>
-  !obstacles.some(({ kind }) => kind === 'not-allowed' || kind === 'files');
+  !obstacles.some(({ kind }) => ['not-allowed', 'files', 'too-many-commits'].includes(kind));
 
 /** These make a commit of their own, whose message can be written. */
 export const hasMessage = (method: Method) =>

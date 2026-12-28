@@ -73,7 +73,7 @@ priv fn samples() -> Vec<Code> {
         .ApprovalsMissing { has: 1, needs: 2 },
         .ChangesAsked,
         .ReviewsOpen,
-        .MergeBehind,
+        .MergeBehind, .CommitsUnsigned { count: 2 }, .TooManyToCheck { most: 1000 }, .CannotSign,
         .ChecksMissing { count: 2 },
         .NoChecks,
         .ProtectedFiles { count: 2 },
@@ -101,7 +101,7 @@ priv fn samples() -> Vec<Code> {
     for code in [Code.RuleExists, .BadPattern, .BadFilePatterns, .BadChecks, .NoRolesHere, .BadRuleOrder] { all.push(code.clone()) }
     all.push(.NotEnforced { field: "require_signed_commits" })
     all.push(.SameSwitch { one: "apply_to_admins", other: "block_admin_merge_override" })
-    for from in [Guarded.Push, .Create, .Force, .Delete, .Files] { all.push(.BranchProtected { from }) }
+    for from in [Guarded.Push, .Create, .Force, .Delete, .Files, .Unsigned, .Commits] { all.push(.BranchProtected { from }) }
     for field in [Needed.Content, .Files, .Sha] { all.push(.Missing { field }) }
     for with in [Work.Anything, .Requests, .Pushes] { all.push(.Busy { with }) }
     for by in [Taken.Name, .Repository, .Label, .Variable] { all.push(.NameTaken { by }) }

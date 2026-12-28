@@ -14,6 +14,8 @@ pub struct Wanted {
     pub author: bs.vcs.Person,
     pub committer: bs.vcs.Person,
     pub message: str,
+    /// Whether the committer is `who`, as this server knows them. Then the server signs the commit.
+    pub signs: bool = false,
 }
 
 @derive(Eq, Show)
@@ -67,7 +69,7 @@ pub fn make(who: bs.access.Subject, id: i64, repo: bs.vcs.Repository, w: Wanted)
 }
 
 priv fn write(repo: bs.vcs.Repository, parent: Option<bs.vcs.ObjectId>, w: Wanted) -> bs.vcs.ObjectId needs { bs.vcs.VersionControl } fails { Problem } {
-    let new = bs.vcs.NewCommit { parent, edits: w.edits.clone(), author: w.author.clone(), committer: w.committer.clone(), message: w.message.clone() }
+    let new = bs.vcs.NewCommit { parent, edits: w.edits.clone(), author: w.author.clone(), committer: w.committer.clone(), message: w.message.clone(), signs: w.signs }
     let made = bs.vcs.VersionControl.commit(repo, new) catch {
         bs.vcs.EditProblem.Exists { path } => fail Problem.Edit(.Exists { path }),
         bs.vcs.EditProblem.Missing { path } => fail Problem.Edit(.Missing { path }),

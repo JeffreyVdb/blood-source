@@ -257,8 +257,11 @@ If a password got in, change it.
 - Pushing, forcing, deleting, merging, approving and merging past the rule each have who may: nobody, whoever may write, or those in a list. Deleting and merging past the rule begin with nobody. Forcing needs the right to push too.
 - A role in a list includes the roles above it. An agent needs to be allowed itself, and its person too.
 - **Protected files** cannot be changed by a push, whoever pushes. **Unprotected files** can be changed also by those who may not push, if the push changes nothing else and neither creates nor forces the branch. What counts is the difference between before and after, for a new branch the one from where it left the default branch.
+- **Signed commits only** (`require_signed`): every commit that the branch gets needs a signature that says for certain who made it, see [Signed commits](GIT-AND-ACCOUNTS.md#signed-commits). It holds for pushes, forced ones too, and for changes through the API, whoever makes them. A new branch is asked for the commits that the default branch does not have, and in an empty repository for all. What the branch had before is not looked at.
+- For a merge it holds for all commits of the merge request, whatever the method. A squash would hide who made them. What the server makes itself, it signs. If it cannot, it refuses, and only a fast-forward is left. Whoever may merge past the rules can do that here too.
+- At most 1,000 new commits are checked at once. More are refused, and have to come in parts.
 - Renaming a branch deletes one name and creates another, and both rules hold. Making another branch the default changes no branch.
-- A switch for something that is not enforced (code owners, signed commits, deploy keys in lists, merge queues) is refused by its name with 422. A rule that seems to protect and does not is worse than none.
+- A switch for something that is not enforced (code owners, deploy keys in lists, merge queues) is refused by its name with 422. A rule that seems to protect and does not is worse than none.
 - **Checks of commits**: the last 100 reports for each commit and context stay, for at most 1000 contexts of a commit. Older ones are deleted when a new one comes. What Actions report, the server writes itself (`bs.statuses.report`), without an account. Nobody else can report under a context that a run of that commit uses.
 
 ## Forks

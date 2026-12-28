@@ -107,14 +107,17 @@ base-private {} The base is private, and more people can read the repository of 
 body-too-large {"most":65536} The request body is larger than the 65536-byte limit.
 branch-exists {} There is a branch of this name already.
 branch-in-the-way {} Another branch is in the way. If one is called "fix", no other can begin with "fix/".
+branch-protected {"from":"commits"} This branch only takes signed commits, and these are too many to check at once. Bring them in parts.
 branch-protected {"from":"create"} A rule protects branches of this name, and you may not create one. Choose another name.
 branch-protected {"from":"delete"} This branch is protected, and you may not delete it.
 branch-protected {"from":"files"} This branch is protected, and some of these files cannot be changed in it. Take those changes out first.
 branch-protected {"from":"force"} This branch is protected, and its history cannot be rewritten. Push without force.
 branch-protected {"from":"push"} This branch is protected, and you may not change it directly. Use another branch and open a merge request.
+branch-protected {"from":"unsigned"} This branch only takes signed commits. Sign them with an SSH key of your account, and commit with an address that you confirmed here.
 busy {"with":"anything"} The server is busy. Try again in a moment.
 busy {"with":"pushes"} The server is busy with other pushes. Try again in a moment.
 busy {"with":"requests"} The server is busy with other requests. Try again in a moment.
+cannot-sign {} The base branch only takes signed commits, and the server has no key to sign what it would make. Ask an administrator to look at the server's log.
 cards-need-column {} The column still has cards. Choose another column for them.
 changes-asked {} Somebody asked for changes.
 check-of-server {} This check is reported by the server itself, so nobody else can report under its name.
@@ -123,6 +126,7 @@ closed-to-reviews {} The merge request is closed. You can still comment on it.
 comment-empty {} A comment needs a text.
 commit-not-in-merge-request {} This commit does not belong to the merge request.
 commit-too-old {} This commit was there before the merge request. Give the one with which it was merged.
+commits-unsigned {"count":2} The base branch only takes signed commits. Commits whose signature does not count: 2. Sign them with an SSH key of an account here.
 conversation-locked {} The conversation is locked. Only those who may write to the repository can comment.
 database-failed {} The database did not answer. The log of the server says why.
 database-not-ready {} The database is not ready. To see why, look at the server's log: on standard error, or with journalctl under systemd.
@@ -377,6 +381,7 @@ too-many-attempts {"seconds":7} Too many failed attempts. Try again in 7 seconds
 too-many-checks {"most":1000} One commit can have at most 1000 different contexts.
 too-many-files {} At most 50 files can be asked for at once.
 too-many-runs {"most":500} This repository already has 500 unfinished runs. Cancel one, or wait for one to finish.
+too-many-to-check {"most":1000} The base branch only takes signed commits, and only 1000 can be checked at once. Bring them in parts.
 took-too-long {} This took too long. Ask for less at once, or try again.
 update-method-off {} Updating by rebase is not allowed here, so it cannot be offered first.
 usual-method-off {} The way to merge that is offered first has to be one that is allowed.

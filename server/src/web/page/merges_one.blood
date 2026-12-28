@@ -145,6 +145,8 @@ priv fn obstacle_shape(o: bs.protection.Obstacle) -> ObstacleShape {
         .ReviewsOpen => plain("reviews"),
         .Behind => plain("behind"),
         .Checks { missing } => ObstacleShape { kind: "checks", has: 0, needs: 0, names: missing.clone() },
+        .Signatures { commit, count } => ObstacleShape { kind: "signatures", has: 0, needs: count, names: [commit.clone()] },
+        .TooManyCommits => ObstacleShape { kind: "too-many-commits", has: 0, needs: bs.signing.MOST_CHECKED.to_i64(), names: [] },
         .Dependencies { count } => ObstacleShape { kind: "dependencies", has: 0, needs: count, names: [] },
         .ProtectedFiles { paths } => ObstacleShape { kind: "files", has: 0, needs: 0, names: paths.clone() },
     }

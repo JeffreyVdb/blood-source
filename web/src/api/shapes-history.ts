@@ -16,6 +16,15 @@ export interface CommitRow extends CommitLine {
   /** In the history of a file: what it was called then. */
   path?: string;
   link?: string;
+  /** Only if it is certain who signed it. */
+  signed?: Signed;
+}
+
+/** Whose signature is on a commit, or why nobody can say. */
+export interface Signed {
+  state: 'account' | 'server' | 'wrong' | 'unknown-key' | 'other-address' | 'unchecked';
+  /** For `account`. */
+  account?: string;
 }
 
 /** Where the default branch is in a list of commits: its first commit there. */
@@ -79,8 +88,10 @@ export interface CommitText {
   committer: Signer;
   committed_at: string;
   parents: { id: string; subject: string }[];
-  /** The kind of signature. Nobody has checked it. */
+  /** The kind of signature. */
   signature: '' | 'OpenPGP' | 'SSH' | 'X.509' | 'unknown';
+  /** What it is worth. Not there without a signature. */
+  signed?: Signed;
 }
 
 export interface Names {

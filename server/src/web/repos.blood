@@ -276,7 +276,7 @@ priv fn write_readme(call: httpd.Call, me: bs.identify.Caller, r: bs.repositorie
     let path = bs.vcs.TreePath.of("README.md") ?? fail NoReadme { reason: "it has no path" }
     let done = try bs.edits.make(me.subject, r.id, git, bs.edits.Wanted {
         branch: r.default_branch.clone(), edits: [bs.vcs.Edit.Create { path, content: std.bytes.of_str(text), kind: .File }],
-        author: person.clone(), committer: person, message: "Initial commit",
+        author: person.clone(), committer: person, message: "Initial commit", signs: true,
     })
     if done is .Err(p) { fail NoReadme { reason: "$p" } }
 }

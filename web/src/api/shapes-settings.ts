@@ -422,6 +422,7 @@ export interface BranchRule {
   dismiss_stale_approvals: boolean;
   ignore_stale_approvals: boolean;
   ignore_pusher_approvals: boolean;
+  require_signed_commits: boolean;
   protected_file_patterns: string;
   unprotected_file_patterns: string;
   apply_to_admins: boolean;

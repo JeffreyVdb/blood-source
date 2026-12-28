@@ -54,6 +54,7 @@ const FRESH: BranchRule = {
   dismiss_stale_approvals: false,
   ignore_stale_approvals: false,
   ignore_pusher_approvals: false,
+  require_signed_commits: false,
   protected_file_patterns: '',
   unprotected_file_patterns: '',
   apply_to_admins: false,
@@ -66,6 +67,7 @@ const SWITCHES = [
   'dismiss_stale_approvals',
   'ignore_stale_approvals',
   'ignore_pusher_approvals',
+  'require_signed_commits',
   'enable_status_check',
   'apply_to_admins',
 ] as const;
@@ -223,6 +225,14 @@ export function RuleForm(props: {
           hint={t.needChecksHint}
         />
         <Checks known={props.checks} value={rule().status_check_contexts.join('\n')} />
+      </Group>
+      <Group title={t.commits}>
+        <Tick
+          name="require_signed_commits"
+          on={rule().require_signed_commits}
+          words={t.requireSigned}
+          hint={t.requireSignedHint}
+        />
       </Group>
       <Group title={t.files}>
         <TextField

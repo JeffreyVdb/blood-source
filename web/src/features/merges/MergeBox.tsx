@@ -171,6 +171,35 @@ export function MergeBox(props: { data: MergeData }) {
               </Point>
             )}
           </For>
+          <For each={merging().obstacles.filter(({ kind }) => kind === 'signatures')}>
+            {(obstacle) => (
+              <Point look="failed">
+                <p>
+                  {t.unsigned({
+                    count: obstacle.needs,
+                    base: () => <code>{merge().base}</code>,
+                    commit: () => (
+                      <a href={commitAddress(props.data.repo, obstacle.names[0] ?? '')}>
+                        <code>{shortId(obstacle.names[0] ?? '')}</code>
+                      </a>
+                    ),
+                  })}
+                </p>
+              </Point>
+            )}
+          </For>
+          <For each={merging().obstacles.filter(({ kind }) => kind === 'too-many-commits')}>
+            {(obstacle) => (
+              <Point look="failed">
+                <p>
+                  {t.tooManyToCheck({
+                    count: obstacle.needs,
+                    base: () => <code>{merge().base}</code>,
+                  })}
+                </p>
+              </Point>
+            )}
+          </For>
           <Show when={props.data.may.merge && merging().obstacles.some(isNotAllowed)}>
             <Point look="failed">
               <p>{t.notAllowed({ base: () => <code>{merge().base}</code> })}</p>

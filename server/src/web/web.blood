@@ -89,7 +89,7 @@ pub bundle Services = {
     bs.oversight.Oversight, bs.setup.Setup, bs.tasks.Tasks, bs.worker.Window,
     // Reviews.
     bs.reviews.Reviews,
-    bs.protection.Protections, bs.statuses.Statuses, bs.forks.Forks, bs.hooks.Hooks,
+    bs.protection.Protections, bs.signing.Signatures, bs.statuses.Statuses, bs.forks.Forks, bs.hooks.Hooks,
     // The board, references and templates.
     bs.board.Board,
     bs.references.References,
@@ -383,7 +383,7 @@ pub layer Site(db: bs.store.Handle, setup: Setup): httpd.Site needs {
             bs.oversight.Oversight.Live, bs.setup.Setup.Live, bs.tasks.Tasks.Live, bs.worker.Window.On(bs.store.Layout.new(setup.data)),
             // Reviews.
             bs.reviews.Reviews.Live,
-            bs.protection.Protections.Live, bs.statuses.Statuses.Live,
+            bs.protection.Protections.Live, bs.signing.Signatures.Live, bs.statuses.Statuses.Live,
             bs.repositories.Copies.On(layout), bs.forks.Forks.Live, bs.hooks.Hooks.Live,
             // The board, references and templates.
             bs.board.Board.Live,
