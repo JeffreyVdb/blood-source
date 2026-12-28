@@ -149,14 +149,14 @@ priv fn list_labels(who: bs.access.Subject, home: Home, sort: LabelSort, page: b
 priv struct CountOn { id: i64, open: i64 }
 
 /// The labels `l` of the organisation that has the repository. Somebody who sees the repository need not see
-/// the organisation. Then there are only those that its issues here have.
+/// the organisation. Then only labels on issues or merge requests that they may read here are shared.
 priv fn shared_with(p: Place) -> sql.Query needs { sql.Db } fails { bs.work.Failure } {
     let owner = p.repository.owner_id
     if p.may(.ManageIssues) { return sql"l.account_id = $owner" }
     match try reach(p.who, .Organisation(owner), false) {
         .Ok(_) => sql"l.account_id = $owner",
-        .Err(.NotFound) | .Err(.Refused(_)) => sql"(l.account_id = $owner AND EXISTS (SELECT 1 FROM issue_labels x JOIN issues y ON y.id = x.issue_id
-            WHERE x.label_id = l.id AND y.repository_id = ${p.repository.id} AND y.deleted_at IS NULL))",
+        .Err(.NotFound) | .Err(.Refused(_)) => sql"(l.account_id = $owner AND EXISTS (SELECT 1 FROM issue_labels x JOIN issues i ON i.id = x.issue_id
+            WHERE x.label_id = l.id AND i.repository_id = ${p.repository.id} AND i.deleted_at IS NULL AND ${kinds(p)}))",
         .Err(e) => fail e,
     }
 }
