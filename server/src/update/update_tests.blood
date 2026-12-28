@@ -12,8 +12,8 @@ test "a redirect cannot take a credential or downgrade HTTPS" {
     let .Some(site) = parse_url("https://git.example.com") else { assert false; return }
     let .Some(other) = parse_url("https://other.example.com") else { assert false; return }
     let .Some(plain) = parse_url("http://git.example.com") else { assert false; return }
-    assert (try check_redirect_allowed(site, plain, true)).is_err()
-    assert filter_headers_for_redirect([("Authorization", "Bearer secret")], site, other).is_empty()
+    assert (try check_redirect_allowed(site, plain, true, [])).is_err()
+    assert (try check_redirect_allowed(site, other, false, [("Authorization", "Bearer secret")])).is_err()
 }
 
 test "a prerelease or a lower numbered version is older" {

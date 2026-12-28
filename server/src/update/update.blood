@@ -142,7 +142,7 @@ priv fn has_server_systemd_unit() -> bool needs { std.sys.Fs } {
 /// Resolves parent symlinks and `.`/`..` components so `/bin/blood-source` or `/usr/bin/./blood-source`
 /// cannot bypass the managed-server guard.
 priv fn canonical_target_path(path: str) -> str needs { bs.system.Programs } {
-    if bs.system.run_program(["realpath", "-m", "--", path.clone()], 5_000, 4096) is .Some(said) {
+    if bs.system.run_program(["/usr/bin/realpath", "-m", "--", path.clone()], 5_000, 4096) is .Some(said) {
         if said.code == 0 {
             let trimmed = said.out.trim().clone()
             if !trimmed.is_empty() { return trimmed }
@@ -797,7 +797,7 @@ priv fn extract_and_verify(archive_path: str, work_dir: str, entry: ArchiveEntry
     let top_dir = if entry.archive.ends_with(".tar.gz") { entry.archive[0..entry.archive.len() - 7].clone() } else { entry.archive.clone() }
     let member = "$top_dir/blood-source"
     let said = bs.system.run_program([
-        "tar", "--extract", "--gzip", "--no-same-owner", "--no-same-permissions",
+        "/usr/bin/tar", "--extract", "--gzip", "--no-same-owner", "--no-same-permissions",
         "--file", archive_path.clone(), "--directory", unpack_dir.clone(), member.clone(),
     ], 120_000, 65_536) ?? fail Trouble {
         what: "Could not start tar to unpack the release.",
@@ -921,7 +921,7 @@ priv fn copy_and_sync_exec(from: str, to: str) needs { std.sys.Fs, bs.system.Pro
 }
 
 priv fn make_executable(path: str) needs { bs.system.Programs } fails { Trouble } {
-    let said = bs.system.run_program(["chmod", "0755", "--", path.clone()], 10_000, 4096) ?? fail Trouble {
+    let said = bs.system.run_program(["/usr/bin/chmod", "0755", "--", path.clone()], 10_000, 4096) ?? fail Trouble {
         what: "Could not run chmod on $path.", next: "Nothing was changed.",
     }
     if said.code != 0 {

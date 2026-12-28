@@ -25,10 +25,6 @@ pub fn Url.text(u: Url) -> str {
     "http${if u.is_plain { "" } else { "s" }}://$host${if u.port == usual { "" } else { ":${u.port}" }}${u.target}"
 }
 
-pub fn Url.origin_matches(a: Url, b: Url) -> bool {
-    a.is_plain == b.is_plain && a.host == b.host && a.port == b.port
-}
-
 /// Whether `host` is a loopback address (`localhost`, `::1`, or a valid `127.x.y.z` IPv4 address).
 pub fn is_loopback(host: str) -> bool {
     let low = std.text.ascii_lower_str(host)
@@ -134,8 +130,13 @@ pub fn check_url_allowed(url: Url, allow_http: bool) fails { Trouble } {
     }
 }
 
-/// Refuses HTTPS-to-HTTP downgrades unconditionally, and non-loopback HTTP unless `allow_http` is set.
-pub fn check_redirect_allowed(from: Url, to: Url, allow_http: bool) fails { Trouble } {
+/// Signed releases can redirect to a CDN. Runner downloads must come from the chosen server.
+pub fn check_redirect_allowed(from: Url, to: Url, allow_http: bool, headers: Vec<(str, str)>) fails { Trouble } {
+    for h in headers {
+        if std.text.ascii_lower_str(h.0) == "authorization" {
+            fail Trouble { what: "The runner download was redirected.", next: "Use the final address of the Blood Source server.", kind: .Unreachable }
+        }
+    }
     if !from.is_plain && to.is_plain {
         fail Trouble {
             what: "The server redirected from HTTPS to unencrypted HTTP (${to.host}), which is refused.",
@@ -150,18 +151,6 @@ pub fn check_redirect_allowed(from: Url, to: Url, allow_http: bool) fails { Trou
             kind: .Unreachable,
         }
     }
-}
-
-/// Removes `Authorization` when a redirect changes scheme, host, or port.
-pub fn filter_headers_for_redirect(headers: Vec<(str, str)>, from: Url, to: Url) -> Vec<(str, str)> {
-    if from.origin_matches(to) { return headers.clone() }
-    let out: Vec<(str, str)> = []
-    for h in headers {
-        if std.text.ascii_lower_str(h.0) != "authorization" {
-            out.push((h.0.clone(), h.1.clone()))
-        }
-    }
-    out
 }
 
 pub fn is_redirect_status(status: u64) -> bool {
@@ -432,7 +421,6 @@ pub fn fetch_bytes(
 ) -> BytesReply needs { copenssl.Sys } fails { Trouble } {
     check_url_allowed(start, allow_http)?
     let current = start.clone()
-    let current_headers = headers.clone()
     for hop in 0..MAX_REDIRECTS + 1 {
         let req = copenssl.Request {
             method: .Get,
@@ -440,7 +428,7 @@ pub fn fetch_bytes(
             host: current.host.clone(),
             port: current.port,
             target: current.target.clone(),
-            headers: current_headers.clone(),
+            headers: headers.clone(),
         }
         let reply = copenssl.send(req, ca_file, copenssl.Limits { time_ms: timeout_ms, connect_ms: std.num.min(timeout_ms, 20_000u32), max_body: max_bytes }) catch {
             e => fail net_trouble(current, e)
@@ -449,8 +437,7 @@ pub fn fetch_bytes(
             if hop >= MAX_REDIRECTS { fail too_many_redirects(start) }
             let loc = reply_header(reply.headers, "location") ?? fail Trouble { what: "The server sent a redirect without a Location header.", next: "Nothing was changed.", kind: .Unreachable }
             let next = resolve_redirect(current, loc) ?? fail Trouble { what: "The server sent an invalid redirect address.", next: "Nothing was changed.", kind: .Unreachable }
-            check_redirect_allowed(current, next, allow_http)?
-            current_headers = filter_headers_for_redirect(current_headers, current, next)
+            check_redirect_allowed(current, next, allow_http, headers)?
             current = next
             continue
         }
@@ -485,7 +472,6 @@ pub fn fetch_head_location(
 ) -> HeadReply needs { copenssl.Sys } fails { Trouble } {
     check_url_allowed(start, allow_http)?
     let current = start.clone()
-    let current_headers = headers.clone()
     for hop in 0..MAX_REDIRECTS + 1 {
         let req = copenssl.Request {
             method: .Head,
@@ -493,7 +479,7 @@ pub fn fetch_head_location(
             host: current.host.clone(),
             port: current.port,
             target: current.target.clone(),
-            headers: current_headers.clone(),
+            headers: headers.clone(),
         }
         let reply = copenssl.send(req, ca_file, copenssl.Limits { time_ms: timeout_ms, connect_ms: std.num.min(timeout_ms, 20_000u32), max_body: 0 }) catch {
             e => fail net_trouble(current, e)
@@ -502,8 +488,7 @@ pub fn fetch_head_location(
             if hop >= MAX_REDIRECTS { fail too_many_redirects(start) }
             let loc = reply_header(reply.headers, "location") ?? fail Trouble { what: "The server sent a redirect without a Location header.", next: "Nothing was changed.", kind: .Unreachable }
             let next = resolve_redirect(current, loc) ?? fail Trouble { what: "The server sent an invalid redirect address.", next: "Nothing was changed.", kind: .Unreachable }
-            check_redirect_allowed(current, next, allow_http)?
-            current_headers = filter_headers_for_redirect(current_headers, current, next)
+            check_redirect_allowed(current, next, allow_http, headers)?
             current = next
             continue
         }
@@ -520,11 +505,10 @@ pub fn download_file_sha256(
 ) -> Downloaded needs { std.sys.Fs, copenssl.Sys } fails { Trouble } {
     check_url_allowed(start, allow_http)?
     let current = start.clone()
-    let current_headers = headers.clone()
     let part_path = "$dest_path.part"
     for hop in 0..MAX_REDIRECTS + 1 {
         let _ = try std.sys.Fs.remove(part_path)
-        let res = try stream_one_hop(current, part_path, current_headers, ca_file, max_bytes, timeout_ms)
+        let res = try stream_one_hop(current, part_path, headers, ca_file, max_bytes, timeout_ms)
         if res is .Err(t) {
             let _ = try std.sys.Fs.remove(part_path)
             fail t.clone()
@@ -535,8 +519,7 @@ pub fn download_file_sha256(
             if hop >= MAX_REDIRECTS { fail too_many_redirects(start) }
             let loc = reply_header(one.headers, "location") ?? fail Trouble { what: "The server sent a redirect without a Location header.", next: "Nothing was changed.", kind: .Unreachable }
             let next = resolve_redirect(current, loc) ?? fail Trouble { what: "The server sent an invalid redirect address.", next: "Nothing was changed.", kind: .Unreachable }
-            check_redirect_allowed(current, next, allow_http)?
-            current_headers = filter_headers_for_redirect(current_headers, current, next)
+            check_redirect_allowed(current, next, allow_http, headers)?
             current = next
             continue
         }
