@@ -953,7 +953,7 @@ class Life(Case):
         for n in range(20):
             machines.append(Machine(self, f"m{n}", labels=("other",)))
             machines[-1].join(code(homes[n % len(homes)]))
-        run, job = self.add_run(self.repository, labels=["later"])
+        run, _ = self.add_run(self.repository, labels=["later"])
         self.ask("bob", "POST", f"{ONE}/actions/runs/{run}/cancel")
         late = self.runner("late", labels=("later",))
         with concurrent.futures.ThreadPoolExecutor(21) as pool:
@@ -963,8 +963,11 @@ class Life(Case):
             self.assertTrue(any(not f.done() for f in all_), "nobody waits")
             # Somebody else has a place: it hears of a job that comes only now, instead of a no.
             other = pool.submit(late.claim, wait=40)
-            run, job = self.add_run(self.repository, labels=["later"])
-            self.assertEqual(other.result(60)["id"], job)
+            # It may have the job before anybody else can see that it is there.
+            file = self.rows("SELECT path FROM runs WHERE id = (SELECT max(id) FROM runs)")[0][0].rsplit("/", 1)[1]
+            self.ask("bob", "POST", f"{ONE}/actions/workflows/{file}/dispatches", {"ref": "main"}, 204)
+            given = other.result(60)
+            self.assertEqual(self.rows("SELECT max(id) FROM jobs"), [(given["id"],)])
             for f in all_:
                 f.result(60)
 
