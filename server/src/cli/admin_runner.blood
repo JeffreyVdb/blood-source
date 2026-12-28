@@ -1,0 +1,109 @@
+/// `blood-source admin runner`: the machines that do the jobs of Actions, from the machine of the server.
+namespace bs.cli
+
+@derive(cli.Command)
+pub enum AdminRunnerArguments {
+    @cli.Command(help: "List runners, and the machines that ask to become one")
+    List(Output),
+    @cli.Command(help: r#"Let a machine that waits do jobs
+
+Check its address and name first: whoever reaches the server can ask. It sees the
+secrets of the jobs that it does."#)
+    Approve(AdminApproveArguments),
+    @cli.Command(help: "Refuse a machine that waits")
+    Refuse(AdminRunnerNumber),
+    @cli.Command(help: r#"Remove a runner
+
+Its secret does not work any more, and the jobs that it does are lost."#)
+    Remove(AdminRunnerNumber),
+    @cli.Command(help: r#"Create a code with which a machine becomes a runner at once
+
+It works for one machine and for one hour. Standard output gets the code and
+nothing else."#)
+    Code(AdminCodeArguments),
+}
+
+@derive(cli.Command)
+pub struct AdminApproveArguments {
+    @cli.Command(positional: true, value_name: "NUMBER", help: "Its number in the list")
+    pub number: i64,
+    @cli.Command(value_name: "WHOSE", help: "Only for the jobs of this account, or of this OWNER/NAME [default: all of the server]")
+    pub r#for: Option<str>,
+    pub output: Output,
+}
+
+@derive(cli.Command)
+pub struct AdminRunnerNumber {
+    @cli.Command(positional: true, value_name: "NUMBER", help: "Its number in the list")
+    pub number: i64,
+    pub output: Output,
+}
+
+@derive(cli.Command)
+pub struct AdminCodeArguments {
+    @cli.Command(value_name: "WHOSE", help: "Only for the jobs of this account, or of this OWNER/NAME [default: all of the server]")
+    pub r#for: Option<str>,
+    pub output: Output,
+}
+
+priv fn admin_runner(globals: Globals, a: AdminRunnerArguments) -> Exit needs { Machine } fails { Problem } {
+    match a {
+        .List(output) => admin_runners(globals, output)?,
+        .Approve(r) => admin_one(globals, .ApproveRunner { id: r.number, whose: r.r#for.clone() }, r.output)?,
+        .Refuse(r) => admin_one(globals, .RefuseRunner { id: r.number }, r.output)?,
+        .Remove(r) => admin_one(globals, .RemoveRunner { id: r.number }, r.output)?,
+        .Code(c) => admin_one(globals, .RunnerCode { whose: c.r#for.clone() }, c.output)?,
+    }
+}
+
+priv fn admin_runners(globals: Globals, output: Output) -> Exit needs { Machine } fails { Problem } {
+    let config = configure(globals, [])?.config
+    let all = AdminRunners { runners: [] }
+    let page: u64 = 1
+    loop {
+        let found = ask_or_do(config, .ListRunners { page })?
+        if found is .Runners { runners, total } {
+            for r in runners { all.runners.push(r.clone()) }
+            if runners.is_empty() || all.runners.len().to_i64() >= total { break }
+        } else { fail no_sense() }
+        page += 1
+    }
+    answer(all, output)?
+    .Fine
+}
+
+@derive(std.Json)
+priv struct AdminRunners { runners: Vec<bs.admin.Runner> }
+
+/// What a machine says about itself was written by whoever runs it.
+impl Answer for AdminRunners {
+    fn words(a: Self) -> str {
+        if a.runners.is_empty() { return "There are no runners. Make a code for the first one with \"blood-source admin runner code\"." }
+        let rows: Vec<Vec<str>> = [["NUMBER", "NAME", "STATE", "FOR", "MACHINE", "ADDRESS", "LABELS", "ID"]]
+        for r in a.runners {
+            let state = if r.state != "approved" { r.state.clone() } else if r.is_paused { "paused" } else if r.is_online { "online" } else { "offline" }
+            let address = if r.tailnet_name == "" { r.address.clone() } else { "${r.address} (${r.tailnet_name})" }
+            let machine = "${r.system} ${r.processor}".trim().clone()
+            rows.push(["${r.id}", r.name.clone(), state, r.whose.clone() ?? "the server", or_dash(machine), or_dash(address), or_dash(std.text.join(r.labels, ", ")), r.uuid.clone()])
+        }
+        safe(columns(rows))
+    }
+}
+
+priv fn or_dash(text: str) -> str { if text == "" { "-" } else { text.clone() } }
+
+impl Answer for bs.admin.Runner {
+    fn words(a: Self) -> str {
+        let how: str = match a.state {
+            "approved" => "does jobs of ${a.whose ?? "the whole server"} now",
+            "refused" => "was refused",
+            "removed" => "is no runner any more",
+            _ => "waits",
+        }
+        safe("${a.name} (number ${a.id}) $how.")
+    }
+}
+
+impl Answer for bs.admin.RunnerCode {
+    fn words(a: Self) -> str { a.code.clone() }
+}

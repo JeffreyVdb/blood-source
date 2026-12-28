@@ -1,0 +1,78 @@
+/// What the server remembers of logs, so that it reads no large file for every batch, and who is at which log.
+namespace bs.logs
+
+/// One for the whole server.
+pub shareable service Memory {
+    /// Waits until nobody else writes to the log of `job` or looks through it. Then call `leave`.
+    fn enter(job: i64);
+    fn leave(job: i64);
+    fn known(job: i64) -> Option<Extent>;
+    fn keep(job: i64, x: Extent);
+    fn forget(job: i64);
+    /// Somebody reads the log piece by piece, so it has to stay until [[Memory.release]].
+    fn hold(job: i64);
+    fn release(job: i64);
+    fn is_held(job: i64) -> bool;
+}
+
+/// So many logs are remembered. Each takes at most some 16 KB: see [[MARK_EVERY]].
+priv const MOST_KNOWN: u64 = 256
+priv const PAUSE_MS: i64 = 1
+
+priv struct Entry { job: i64, extent: Extent, used: u64 }
+
+priv struct Table {
+    busy: Vec<i64> = [],
+    /// A number for each reader.
+    held: Vec<i64> = [],
+    entries: Vec<Entry> = [],
+    /// Goes up with every use, so the smallest number is the one that nobody used for longest.
+    uses: u64 = 0,
+}
+
+pub layer Memory.Live: Memory needs { std.sys.Clock } {
+    let table: std.sync.Shared<std.sync.Mutex<Table>> = new_table()
+    defer drop_table(move table)
+
+    fn enter(job: i64) {
+        while !table.with_mutex({ mut t => t.take(job) }) { std.time.sleep(std.time.millis(PAUSE_MS)) }
+    }
+    fn leave(job: i64) { table.with_mutex({ mut t => t.busy.retain({ id => id != job }) }) }
+    fn known(job: i64) -> Option<Extent> { table.with_mutex({ mut t => t.find(job) }) }
+    fn keep(job: i64, x: Extent) { table.with_mutex({ mut t => t.keep(job, x) }) }
+    fn forget(job: i64) { table.with_mutex({ mut t => t.entries.retain({ e => e.job != job }) }) }
+    fn hold(job: i64) { table.with_mutex({ mut t => t.held.push(job) }) }
+    fn release(job: i64) { table.with_mutex({ mut t => if t.held.find_index({ id => id == job }) is .Some(i) { let _ = (try t.held.remove(i)).is_ok() } }) }
+    fn is_held(job: i64) -> bool { table.with_mutex({ mut t => t.held.contains(job) }) }
+}
+
+// A layer can only call plain functions for its own state, not generic ones.
+priv fn new_table() -> std.sync.Shared<std.sync.Mutex<Table>> { std.sync.Shared.new_mutex<Table>(Table {}) }
+priv fn drop_table(move t: std.sync.Shared<std.sync.Mutex<Table>>) { std.sync.Shared.release_mutex(move t) }
+
+priv fn Table.take(mut t: Table, job: i64) -> bool {
+    if t.busy.contains(job) { return false }
+    t.busy.push(job)
+    true
+}
+
+priv fn Table.find(mut t: Table, job: i64) -> Option<Extent> {
+    t.uses += 1
+    for i in 0..t.entries.len() {
+        if t.entries[i].job != job { continue }
+        t.entries[i].used = t.uses
+        return .Some(t.entries[i].extent.clone())
+    }
+    .None
+}
+
+priv fn Table.keep(mut t: Table, job: i64, x: Extent) {
+    t.uses += 1
+    t.entries.retain({ e => e.job != job })
+    if t.entries.len() >= MOST_KNOWN {
+        let oldest = std.u64.MAX
+        for e in t.entries { oldest = std.num.min(oldest, e.used) }
+        t.entries.retain({ e => e.used != oldest })
+    }
+    t.entries.push(Entry { job, extent: x.clone(), used: t.uses })
+}

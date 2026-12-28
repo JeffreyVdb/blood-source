@@ -1,0 +1,51 @@
+namespace bs.tailnet
+
+priv const STATUS: str = r#"{"BackendState":"Running","Self":{"HostName":"shed","DNSName":"shed.example.ts.net.","OS":"linux","UserID":8765432109876543,"TailscaleIPs":["100.101.1.1","fd7a:115c:a1e0::1"],"Online":false},
+ "Peer":{"nodekey:a":{"HostName":"attic","DNSName":"","OS":"macOS","UserID":8765432109876543,"TailscaleIPs":["100.101.1.2"],"Online":true},
+  "nodekey:b":{"HostName":"tagged","DNSName":"tagged.example.ts.net.","Tags":["tag:ci"],"UserID":8765432109876543,"TailscaleIPs":["100.101.1.3"],"Online":false},
+  "nodekey:c":{"HostName":"elsewhere","TailscaleIPs":["203.0.113.9","127.0.0.1","evil"],"Online":true},
+  "nodekey:d":{"HostName":"","TailscaleIPs":["100.101.1.4"]},"nodekey:e":null},
+ "User":{"8765432109876543":{"LoginName":"erin@example.com"}}}"#
+
+test "machines of the network, with this one first" {
+    let all = read_status(STATUS)
+    assert [m.name.clone() for m in all] == ["shed.example.ts.net", "attic", "tagged.example.ts.net"]
+    assert all[0].is_this && all[0].is_online && all[0].owner == "erin@example.com" && all[0].addresses == ["100.101.1.1", "fd7a:115c:a1e0::1"]
+    assert !all[1].is_this && all[1].is_online && all[1].owner == "erin@example.com" && all[1].system == "macOS"
+    // What has a tag belongs to nobody.
+    assert !all[2].is_online && all[2].owner == ""
+}
+
+test "what is no status has no machines" {
+    for text in ["", "null", "[]", "{}", "[".repeat(100_000), STATUS.replace("Running", "Stopped"), STATUS[0..200].clone(), r#"{"BackendState":"Running","Self":[],"Peer":[1],"User":3}"#] {
+        assert read_status(text).is_empty()
+    }
+}
+
+test "names of machines are what others chose" {
+    let bad = STATUS.replace("shed.example.ts.net.", "a\\u001b[31m\\nb\\u202e${"é".repeat(500)}")
+    let name = read_status(bad)[0].name.clone()
+    assert !name.contains("\n") && !name.contains("\u{1b}") && !name.contains("\u{202e}") && name.len() <= 210
+}
+
+test "no more machines than anybody can look at" {
+    let peers = ["\"k$i\":{\"HostName\":\"m$i\",\"TailscaleIPs\":[\"100.64.1.1\"]}" for i in 0..MOST_MACHINES + 50]
+    assert read_status("{\"BackendState\":\"Running\",\"Peer\":{${std.text.join(peers, ",")}}}").len() == MOST_MACHINES
+}
+
+fn told(p: Option<Peer>) -> str { if p is .Some(it) { it.text() } else { "" } }
+fn of(text: str) -> bool { (try std.sys.IpAddr.parse(text)) is .Ok(a) && is_ours(a) }
+
+test "who is at the other end has to be about that address" {
+    let text = r#"{"Node":{"Name":"attic.example.ts.net.","Addresses":["100.101.1.2/32","fd7a:115c:a1e0::2/128"]},"UserProfile":{"LoginName":"erin@example.com"}}"#
+    assert read_whois(text, "100.101.1.2") == .Some(Peer { name: "attic.example.ts.net", owner: "erin@example.com" })
+    assert told(read_whois(text, "100.101.1.2")) == "attic.example.ts.net (erin@example.com)"
+    assert read_whois(text, "fd7a:115c:a1e0::2") is .Some(_) && read_whois(text, "100.101.1.20") is .None && read_whois(text, "") is .None
+    assert told(read_whois(text.replace("\"Name\"", "\"Tags\":[\"tag:x\"],\"Name\""), "100.101.1.2")) == "attic.example.ts.net"
+    for bad in ["", "{}", "{\"Node\":3}", text.replace("attic.example.ts.net.", "")] { assert read_whois(bad, "100.101.1.2") is .None }
+}
+
+test "addresses that Tailscale gives out" {
+    assert of("100.64.0.0") && of("100.127.255.255") && of("fd7a:115c:a1e0::53")
+    assert !of("100.63.255.255") && !of("100.128.0.0") && !of("127.0.0.1") && !of("fd7a:115c:a1e1::1") && !of("192.168.1.1")
+}

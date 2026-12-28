@@ -63,6 +63,7 @@ tool() { # name
 need_blood() {
     use_blood
     write_build_info
+    scripts/pack-helper
 }
 
 # The files with Blood tests below a directory.
@@ -100,6 +101,7 @@ step_parts() {
 step_format() {
     python3 -I scripts/lib/check_format.py
     python3 -I scripts/lib/check_slices.py
+    python3 -I scripts/lib/check_test_ports.py
 }
 
 step_shell() {
@@ -258,7 +260,7 @@ step_external() {
         esac
         case $suite in
             httpd) need_comp=yes ;;
-            hooks | link | oidc | ops | repositories | ssh | store | tasks) need_helpers=yes ;;
+            activity | hooks | lfs | link | oidc | ops | repositories | setup | ssh | store | tasks) need_helpers=yes ;;
         esac
     done
     if [ "$need_bin" = yes ]; then need_binary; fi

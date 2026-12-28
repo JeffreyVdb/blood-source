@@ -5,8 +5,9 @@ namespace bs.maintenance
 priv const IN_THE_WAY_MS: i64 = 10_000
 
 /// Deletes what is over. Doing it twice does no harm: the second time finds nothing.
-pub fn clean_up(w: bs.tasks.Work) -> bs.tasks.Outcome needs { sql.Db, std.sys.Clock, std.Log, bs.repositories.Repositories, bs.browse.Answers } {
+pub fn clean_up(w: bs.tasks.Work) -> bs.tasks.Outcome needs { sql.Db, std.sys.Clock, std.Log, bs.repositories.Repositories, bs.browse.Answers, bs.artifacts.Artifacts } {
     let left = clean()
+    clean_jobs(mut left)
     if left.problem is .Some(reason) { return .Again { at: bs.tasks.next_try(w, bs.db.MINUTE), reason } }
     if left.waiting { .Later { at: bs.db.now() + IN_THE_WAY_MS } } else { .Done }
 }

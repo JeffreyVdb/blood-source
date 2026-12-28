@@ -69,11 +69,12 @@ def main():
             pool.submit(on_an_example, [[LARGE]], None, None, large.Large),
         ]
         # Machines of CI have four cores. A browser and a server more would only make everything wait.
-        if (os.cpu_count() or 1) < 8:
+        if len(os.sched_getaffinity(0)) < 8:
             wait(beside)
         big = 60_000 if not ONLY or set(ONLY) & {"pages.mjs", "speed.mjs"} else 0
         failed = on_an_example([TESTS, [SPEED]], None, lambda: [one.result() for one in beside], big=big)
-        return int(failed or any(one.result() for one in beside))
+        results = [one.result() for one in beside]
+        return int(failed or any(results))
 
 
 def scratch_dir():
@@ -117,7 +118,9 @@ def on_an_example(groups, check, before_last, kind=example.Example, **example_of
                 words = ["node", "--test", "--test-concurrency=1", "--test-reporter=spec", *files]
                 done = subprocess.run(words, env=env, timeout=300 * len(files), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8")
                 print(done.stdout, flush=True)
-                failed |= done.returncode != 0
+                if done.returncode:
+                    print(w.server.state(), flush=True)
+                    failed = True
             problems = w.server.problems()
         finally:
             w.close()

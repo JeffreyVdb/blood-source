@@ -10,6 +10,7 @@ import {
   launch,
   openTab,
   PHONE,
+  savedDraft,
   visit,
 } from "./browser.mjs";
 
@@ -569,7 +570,7 @@ describe("writing", { concurrency: 4 }, () => {
       try {
         await visit(page, `${HOME}/issues/2`);
         await comment(page).fill("Only for ada");
-        await page.waitForTimeout(800);
+        await savedDraft(page, "Only for ada");
         const [name, value] = people.bo.cookie.split("=");
         await page.context().addCookies([{ name, value, url: address }]);
         await visit(page, `${HOME}/issues/2`);

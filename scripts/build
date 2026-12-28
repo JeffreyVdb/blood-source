@@ -40,6 +40,7 @@ esac
 
 use_blood
 write_build_info
+"$root/scripts/pack-helper"
 if [ "$packed" = no ]; then
     build_web
 elif [ ! -f "$root/web/dist/index.html" ] || [ ! "$root/server/generated/web.inc" -nt "$root/web/dist/index.html" ]; then

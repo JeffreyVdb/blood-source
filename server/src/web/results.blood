@@ -1,0 +1,275 @@
+/// Artifacts for jobs, as the actions `upload-artifact` 4 and later and `download-artifact` speak of them.
+///
+/// The client calls five functions in JSON, in the form of Twirp, with the token of the job. For the content it gets
+/// addresses with a secret in them, and there it speaks as to a store of Azure: a block at a time and then the list of
+/// them, or all at once. docs/ACTIONS.md says what a runner has to give to the client.
+namespace bs.web.results
+
+priv const CREATE: u32 = 1
+priv const FINALIZE: u32 = 2
+priv const LIST: u32 = 3
+priv const ADDRESS: u32 = 4
+priv const DELETE: u32 = 5
+priv const PUT: u32 = 6
+priv const GET: u32 = 7
+
+/// A list of [[bs.artifacts.MOST_BLOCKS]] blocks has far less.
+priv const MOST_LIST: u64 = 262_144
+priv const PIECE: u64 = 65_536
+
+pub fn routes() -> Vec<bs.web.Route> {
+    let service = "/twirp/github.actions.results.api.v1.ArtifactService"
+    let content = "/api/blood-source/v1/artifacts/{id}/content"
+    [
+        bs.web.Route { method: .Post, path: "$service/CreateArtifact", id: CREATE },
+        bs.web.Route { method: .Post, path: "$service/FinalizeArtifact", id: FINALIZE },
+        bs.web.Route { method: .Post, path: "$service/ListArtifacts", id: LIST },
+        bs.web.Route { method: .Post, path: "$service/GetSignedArtifactURL", id: ADDRESS },
+        bs.web.Route { method: .Post, path: "$service/DeleteArtifact", id: DELETE },
+        bs.web.Route { method: .Put, path: content.clone(), id: PUT, policy: http.RoutePolicy { body_plan: .Pipe {} } },
+        bs.web.Route { method: .Get, path: content, id: GET },
+    ]
+}
+
+pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal } {
+    match id {
+        PUT => put(mut call)?,
+        GET => {
+            let wanted = bs.web.number(call, "id")?
+            let a = bs.artifacts.Artifacts.addressed(call.query("sig") ?? "", wanted) catch { e => return answer_store(mut call, e)? }
+            bs.web.artifacts.send(mut call, a)?
+        },
+        _ => answer_function(mut call, id)?,
+    }
+}
+
+// The functions
+
+/// What the client sends to any of them. Fields without a value are left out, and numbers can be texts. It also
+/// says which run and job it means, and nobody looks at that: the token says it.
+@derive(std.Json)
+priv struct Asked {
+    name: str = "",
+    expires_at: Option<str> = .None,
+    mime_type: Option<str> = .None,
+    size: Option<str> = .None,
+    hash: Option<str> = .None,
+    name_filter: Option<str> = .None,
+    id_filter: Option<str> = .None,
+}
+
+@derive(std.Json)
+priv struct Created { ok: bool, signed_upload_url: str }
+@derive(std.Json)
+priv struct Finalized { ok: bool, artifact_id: str }
+@derive(std.Json)
+priv struct Addressed { name: str, signed_url: str }
+@derive(std.Json)
+priv struct All { artifacts: Vec<One> }
+@derive(std.Json)
+priv struct One {
+    workflow_run_backend_id: str,
+    workflow_job_run_backend_id: str,
+    database_id: str,
+    name: str,
+    size: str,
+    created_at: str,
+    digest: str,
+}
+
+/// An error of Twirp. The client shows `msg`.
+@derive(std.Json)
+priv struct Trouble { code: str, msg: str }
+
+priv fn answer_function(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal } {
+    let .Some(job) = bs.web.job_of(call)? else {
+        return bs.web.reply_json(mut call, 401, Trouble { code: "unauthenticated", msg: "The token is not that of a job that is running." })?
+    }
+    let bytes = call.read_all(PIECE)?
+    let asked = std.json.decode_bytes<Asked>(bytes) catch {
+        _ => return bs.web.reply_json(mut call, 400, Trouble { code: "malformed", msg: "The body is not the JSON that this function takes." })?,
+    }
+    match try do_function(mut call, id, job, asked) {
+        .Ok(_) => (),
+        .Err(.Client(e)) => fail e,
+        .Err(.Artifact(e)) => {
+            let (status, code): (u16, str) = match e {
+                .NotFound => (404, "not_found"),
+                .Exists => (409, "already_exists"),
+                .Bad { .. } => (400, "invalid_argument"),
+                // Trying again does not help, so it is none of the answers after which the client does.
+                .TooMuch { .. } => (413, "resource_exhausted"),
+                .Closed => (403, "permission_denied"),
+                .DiskFull => (507, "resource_exhausted"),
+                .Work(.Busy) => (503, "unavailable"),
+                .Broken { .. } | .Work(_) => (500, "internal"),
+            }
+            log_broken(call, e)
+            let msg: str = if status == 500 { "The server could not do this. Its log says why." } else { e.message() }
+            bs.web.reply_json(mut call, status, Trouble { code, msg })?
+        },
+    }
+}
+
+priv enum Stopped { Client(httpd.Error), Artifact(bs.artifacts.Failure) }
+
+priv fn done<T>(move r: Result<T, bs.artifacts.Failure>) -> T fails { Stopped } { match move r { .Ok(v) => v, .Err(e) => fail Stopped.Artifact(e) } }
+
+priv fn do_function(mut call: httpd.Call, id: u32, job: bs.artifacts.Job, asked: Asked) needs { bs.web.Services } fails { Stopped } {
+    let sent = match id {
+        CREATE => {
+            let a = done(try bs.artifacts.Artifacts.create(job, asked.name, asked.mime_type ?? bs.artifacts.ZIP, read_time(asked.expires_at)))?
+            try bs.web.reply_json(mut call, 200, Created { ok: true, signed_upload_url: address_of(call, a) })
+        },
+        FINALIZE => {
+            let size = std.num.parse_i64(asked.size ?? "0") ?? fail Stopped.Artifact(.Bad { why: "The size is not a number." })
+            let hash = done(try read_hash(asked.hash))?
+            let artifact = done(try bs.artifacts.Artifacts.finalize(job, asked.name, size, hash))?
+            try bs.web.reply_json(mut call, 200, Finalized { ok: true, artifact_id: "$artifact" })
+        },
+        LIST => {
+            let wanted: Option<i64> = if asked.id_filter is .Some(text) { .Some(std.num.parse_i64(text) ?? 0) } else { .None }
+            let found = done(try bs.artifacts.Artifacts.of_run(job, asked.name_filter, wanted))?
+            try bs.web.reply_json(mut call, 200, All { artifacts: [One {
+                workflow_run_backend_id: "${a.run}", workflow_job_run_backend_id: "${a.job}", database_id: "${a.id}", name: a.name.clone(),
+                size: "${a.size}", created_at: bs.web.time_text(a.created_at), digest: "sha256:${std.enc.hex_str(a.sha256)}",
+            } for a in found] })
+        },
+        ADDRESS => {
+            let a = done(try bs.artifacts.Artifacts.address(job, asked.name))?
+            try bs.web.reply_json(mut call, 200, Addressed { name: a.name.clone(), signed_url: address_of(call, a) })
+        },
+        _ => {
+            let artifact = done(try bs.artifacts.Artifacts.delete_own(job, asked.name))?
+            try bs.web.reply_json(mut call, 200, Finalized { ok: true, artifact_id: "$artifact" })
+        },
+    }
+    if sent is .Err(e) { fail Stopped.Client(e) }
+}
+
+/// The client hides what stands in `sig` from its log.
+priv fn address_of(call: httpd.Call, a: bs.artifacts.Address) -> str needs { bs.web.Front } {
+    "${bs.web.site_url(call)}/api/blood-source/v1/artifacts/${a.artifact}/content?sig=${a.secret}"
+}
+
+priv fn read_time(text: Option<str>) -> Option<i64> {
+    let at = (try std.time.parse_rfc3339(text?)).ok()?
+    .Some(at.ns / 1_000_000)
+}
+
+/// `sha256:` and 64 digits.
+priv fn read_hash(text: Option<str>) -> Option<str> fails { bs.artifacts.Failure } {
+    let .Some(all) = text else { return .None }
+    let parts = all.split(":")
+    if parts.len() != 2 || parts[0] != "sha256" || parts[1].len() != 64 { fail bs.artifacts.Failure.Bad { why: "The hash is not one of SHA-256." } }
+    .Some(parts[1].clone())
+}
+
+priv fn log_broken(call: httpd.Call, e: bs.artifacts.Failure) needs { std.Log } {
+    if e is .Broken { .. } | .DiskFull | .Work(.Database(_)) {
+        std.Log.log(.Error, "artifacts", "an artifact could not be stored or read", [.Str("reason", e.message()), .Str("request_id", call.reply_header(bs.web.REQUEST_ID) ?? "")])
+    }
+}
+
+// The store
+
+/// One block, the list of them, or a whole artifact in one piece.
+priv fn put(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal } {
+    let artifact = bs.web.number(call, "id")?
+    let secret = call.query("sig") ?? ""
+    let what = call.query("comp") ?? ""
+    // Before the body, and before it takes a place: anybody can call this address.
+    if (try bs.artifacts.Artifacts.need_open(secret, artifact)) is .Err(e) { return answer_store(mut call, e)? }
+    if what == "blocklist" {
+        let list = call.read_all(MOST_LIST)?
+        let done = try { bs.artifacts.Artifacts.join(secret, artifact, read_list(list)?)? }
+        if done is .Err(e) { return answer_store(mut call, e)? }
+        return answer_stored(mut call)?
+    }
+    if what != "" && what != "block" { return answer_store(mut call, .Bad { why: "This store knows only blocks and lists of them." })? }
+    // An empty name is that of a whole artifact in one piece. No block has it.
+    let block = if what == "block" { call.query("blockid") ?? "" } else { "" }
+    if what == "block" && block == "" { return answer_store(mut call, .Bad { why: "The block has no name." })? }
+    let .Some(size) = call.body_len() else { return answer_store(mut call, .Bad { why: "The request does not say how long it is." })? }
+    if size > bs.artifacts.LARGEST.to_u64() { fail httpd.Error.BodyTooLarge { max: bs.artifacts.LARGEST.to_u64() } }
+    // As long as the client takes.
+    call.move_to(.Exchange)?
+    let piece = std.bytes.Bytes.new()
+    // The first look at the body can begin the request again elsewhere, so nothing is written before it.
+    let n = call.read(mut piece, PIECE)?
+    let u = match move try bs.artifacts.Artifacts.begin(secret, artifact, block, size.to_i64()) {
+        .Ok(u) => u,
+        .Err(e) => return answer_store(mut call, e)?,
+    }
+    while n > 0 {
+        if (try bs.artifacts.Artifacts.write(mut u, piece)) is .Err(e) {
+            bs.artifacts.Artifacts.abandon(move u)
+            return answer_store(mut call, e)?
+        }
+        piece.clear()
+        match try call.read(mut piece, PIECE) {
+            .Ok(more) => { n = more },
+            .Err(e) => {
+                bs.artifacts.Artifacts.abandon(move u)
+                fail e
+            },
+        }
+    }
+    if (try bs.artifacts.Artifacts.finish(move u)) is .Err(e) { return answer_store(mut call, e)? }
+    if what == "" && (try bs.artifacts.Artifacts.join(secret, artifact, [""])) is .Err(e) { return answer_store(mut call, e)? }
+    answer_stored(mut call)?
+}
+
+priv fn answer_stored(mut call: httpd.Call) needs { httpd.Io } fails { httpd.Error } {
+    // The client of Azure expects these.
+    let _ = call.set_header("ETag", "\"0\"")
+    let _ = call.set_header("x-ms-request-server-encrypted", "false")
+    call.reply(http.Response.empty(201))?
+}
+
+/// An error in the form of Azure, which has its code in a header too.
+priv fn answer_store(mut call: httpd.Call, e: bs.artifacts.Failure) needs { httpd.Io, std.Log } fails { httpd.Error } {
+    let (status, code): (u16, str) = match e {
+        .NotFound | .Closed => (403, "AuthenticationFailed"),
+        .Exists => (409, "BlobAlreadyExists"),
+        .Bad { .. } => (400, "InvalidInput"),
+        .TooMuch { .. } => (413, "RequestBodyTooLarge"),
+        .DiskFull => (507, "InsufficientStorage"),
+        .Work(.Busy) => (503, "ServerBusy"),
+        .Broken { .. } | .Work(_) => (500, "InternalError"),
+    }
+    log_broken(call, e)
+    let message: str = if status == 500 { "The server could not do this. Its log says why." } else { e.message() }
+    let _ = call.set_header("x-ms-error-code", code)
+    let safe = message.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    let body = "<?xml version=\"1.0\" encoding=\"utf-8\"?><Error><Code>$code</Code><Message>$safe</Message></Error>"
+    call.reply(http.Response.bytes(status, std.bytes.of_str(body)).with_content_type("application/xml"))?
+}
+
+/// The names in a list of blocks: `<Latest>` or the like around each. No name has a character that XML writes in
+/// another way, so nothing more of XML is read, and anything else is refused.
+priv fn read_list(bytes: [u8]) -> Vec<str> fails { bs.artifacts.Failure } {
+    let bad = bs.artifacts.Failure.Bad { why: "The list of blocks cannot be read." }
+    let text = std.bytes.to_str(bytes) catch { _ => fail bad }
+    let start = text.find("<BlockList>") ?? if text.contains("<BlockList/>") || text.contains("<BlockList />") { return [] } else { fail bad }
+    let end = text.find("</BlockList>") ?? fail bad
+    if end < start { fail bad }
+    let out: Vec<str> = []
+    // slice: between the ends of two finds.
+    let inside = text[start + 11..end].clone()
+    for part in inside.split("</") {
+        // What is before each closing tag: the rest of the last one, and `<Latest>name`.
+        let at = part.find("<") ?? continue
+        // slice: from a find on.
+        let inner = part[at + 1..part.len()].clone()
+        let close = inner.find(">") ?? fail bad
+        // slice: the same.
+        let kind = inner[0..close].clone()
+        if kind != "Latest" && kind != "Uncommitted" { fail bad }
+        // slice: the same.
+        let name = inner[close + 1..inner.len()].trim().clone()
+        if name.is_empty() || out.len().to_i64() >= bs.artifacts.MOST_BLOCKS { fail bad }
+        out.push(name)
+    }
+    out
+}

@@ -1,0 +1,245 @@
+/// The file of a log.
+///
+/// ```
+/// "BSLOG001"  number of the job  salt                          32 bytes, once
+/// "BSLF"  kind  first  count  length  sum  sum of this header  60 bytes, for each batch
+///   time  step  length  text                                   for each line
+/// ```
+///
+/// All numbers are little-endian. A batch is written behind the last one and synced before anybody hears that
+/// it is there. So what a crash leaves half done is always at the end, and nobody was told of it. Such an end is cut off
+/// before the next batch. Something wrong with a batch behind it is damage: it is reported, and stays as it is.
+///
+/// A line can hold anything, also what looks like a batch. The salt is a secret of the file that goes into every
+/// sum, so no line can pass for one.
+namespace bs.logs
+
+priv const MAGIC: str = "BSLOG001"
+priv const MARK: str = "BSLF"
+priv const SALT: u64 = 16
+priv const TOP: u64 = 32
+priv const HEAD: u64 = 60
+/// The part of the header that its own sum covers.
+priv const SUMMED: u64 = 44
+priv const SUM: u64 = 16
+/// Before the text of each line.
+priv const LINE_HEAD: u64 = 16
+
+/// The kinds of batches. The second says that there are no more lines.
+priv const LINES: u32 = 1
+priv const END: u32 = 2
+
+/// A place where a batch begins is remembered for about every so many bytes.
+priv const MARK_EVERY: u64 = 262_144
+priv const WINDOW: u64 = 262_144
+
+@derive(Copy)
+pub struct Mark { priv first: i64, priv at: u64 }
+
+/// What is known of a file without reading all of it.
+pub struct Extent {
+    /// The number of the line that comes next.
+    pub next: i64,
+    /// Where the last whole batch ends.
+    pub end: u64,
+    /// The file is longer than that: a batch was never finished.
+    pub is_torn: bool,
+    pub is_complete: bool,
+    /// How many places are damaged, and the number of the first line that is missing because of it.
+    pub damaged: u64,
+    pub first_lost: i64,
+    priv salt: Vec<u8>,
+    priv marks: Vec<Mark>,
+}
+
+@derive(Copy)
+priv struct Frame { kind: u32, first: i64, count: u64, length: u64 }
+
+/// A file with the piece of it that was read last.
+priv struct Window { path: str, size: u64, from: u64 = 0, bytes: std.bytes.Bytes }
+
+priv fn broken(doing: str, e: std.sys.IoError) -> Failure { .Broken { reason: "Could not $doing: ${e.kind.message()} (${e.path})." } }
+
+/// `len` bytes of the file from `at` on, or `None` if it does not have them.
+priv fn Window.get(mut w: Window, fd: std.os.Fd, at: u64, len: u64) -> Option<Vec<u8>> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let end = std.u64.checked_add(at, len) ?? return .None
+    if end > w.size { return .None }
+    if at < w.from || end > w.from + w.bytes.len() {
+        w.bytes.clear()
+        w.from = at
+        let want = std.num.min(std.num.max(len, WINDOW), w.size - at)
+        while w.bytes.len() < want {
+            let n = std.sys.Fs.read_at(fd, at + w.bytes.len(), want - w.bytes.len(), mut w.bytes) catch { e => fail std.sys.io(e.kind, w.path) }
+            // Somebody made it shorter meanwhile.
+            if n == 0 { break }
+        }
+        if w.bytes.len() < len { return .None }
+    }
+    // slice: the window has all of it now.
+    .Some(w.bytes.view_range(at - w.from, end - w.from).to_vec())
+}
+
+/// 0 behind the end.
+priv fn byte_at(b: [u8], at: u64) -> u8 { if at < b.len { b[at] } else { 0 } }
+
+priv fn u32_at(b: [u8], at: u64) -> u32 {
+    let out: u32 = 0
+    for i in 0..4u64 { out = out << 8 | byte_at(b, at + 3 - i).to_u32() }
+    out
+}
+
+priv fn u64_at(b: [u8], at: u64) -> u64 { u32_at(b, at + 4).to_u64() << 32 | u32_at(b, at).to_u64() }
+
+priv fn sum_of(salt: [u8], what: [u8]) -> Vec<u8> {
+    let hash = std.crypto.Sha256.new()
+    hash.update(salt)
+    hash.update(what)
+    // slice: a hash has 32 bytes.
+    hash.finish()[0..SUM].to_vec()
+}
+
+/// The beginning of a new file.
+priv fn top_of(job: i64, salt: [u8]) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(TOP)
+    out.push_str(MAGIC)
+    out.push_u64_le(job.to_u64())
+    out.push_bytes(salt)
+    out.into_vec()
+}
+
+/// The salt of a file, or `None` if it does not begin as the log of `job`.
+priv fn salt_in(top: [u8], job: i64) -> Option<Vec<u8>> {
+    if top.len != TOP { return .None }
+    // slice: the length was just looked at.
+    let salt = top[TOP - SALT..TOP].to_vec()
+    // slice: the same.
+    if top_of(job, salt)[0..TOP - SALT] == top[0..TOP - SALT] { .Some(salt) } else { .None }
+}
+
+/// One batch as it stands in the file.
+priv fn frame_of(salt: [u8], kind: u32, first: i64, lines: [Line]) -> Vec<u8> {
+    let body = std.bytes.Bytes.new()
+    for l in lines {
+        body.push_u64_le(l.at.to_u64())
+        body.push_u32_le(l.step.to_u32())
+        body.push_u32_le(l.text.len().to_u32())
+        body.push_str(l.text)
+    }
+    let out = std.bytes.Bytes.with_capacity(HEAD + body.len())
+    out.push_str(MARK)
+    out.push_u32_le(kind)
+    out.push_u64_le(first.to_u64())
+    out.push_u32_le(lines.len.to_u32())
+    out.push_u64_le(body.len())
+    out.push_bytes(sum_of(salt, body))
+    out.push_bytes(sum_of(salt, out))
+    out.push_bytes(body)
+    out.into_vec()
+}
+
+/// How many bytes a line takes in a file.
+priv fn size_of(l: Line) -> u64 { LINE_HEAD + l.text.len() }
+
+/// The batch whose header is at `at`, if there is one and the file is long enough for it.
+priv fn frame_at(mut w: Window, fd: std.os.Fd, salt: [u8], at: u64) -> Option<Frame> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let .Some(h) = w.get(fd, at, HEAD)? else { return .None }
+    // slice: all of these are inside the header.
+    if h[0..4] != std.bytes.of_str(MARK) || sum_of(salt, h[0..SUMMED]) != h[SUMMED..HEAD] { return .None }
+    let f = Frame { kind: u32_at(h, 4), first: u64_at(h, 8).to_i64(), count: u32_at(h, 16).to_u64(), length: u64_at(h, 20) }
+    if f.first < 0 || f.first > MOST_LINES || f.length > w.size - at - HEAD { return .None }
+    .Some(f)
+}
+
+/// The next batch from `at` on and where it is. If there is none right there, something is damaged, and this looks
+/// for one behind it.
+priv fn frame_from(mut w: Window, fd: std.os.Fd, salt: [u8], at: u64) -> Option<(Frame, u64)> needs { std.sys.Fs } fails { std.sys.IoError } {
+    if frame_at(mut w, fd, salt, at)? is .Some(f) { return .Some((f, at)) }
+    let here = at + 1
+    while here + HEAD <= w.size {
+        let len = std.num.min(WINDOW, w.size - here)
+        let .Some(bytes) = w.get(fd, here, len)? else { return .None }
+        for i in 0..bytes.len() {
+            if bytes[i] != 'B' || byte_at(bytes, i + 1) != 'S' { continue }
+            // It reads somewhere else than `bytes`, which is a copy.
+            if frame_at(mut w, fd, salt, here + i)? is .Some(f) { return .Some((f, here + i)) }
+        }
+        // The first letter can be the last byte of this piece.
+        here += std.num.max(len - 1, 1)
+    }
+    .None
+}
+
+/// The lines of a batch, or `None` if they are damaged.
+priv fn lines_of(mut w: Window, fd: std.os.Fd, salt: [u8], at: u64, f: Frame) -> Option<Vec<Line>> needs { std.sys.Fs } fails { std.sys.IoError } {
+    // slice: the header is there, because `f` was read from it.
+    let .Some(h) = w.get(fd, at, HEAD)? else { return .None }
+    let .Some(body) = w.get(fd, at + HEAD, f.length)? else { return .None }
+    // slice: inside the header.
+    if sum_of(salt, body) != h[SUMMED - SUM..SUMMED] { return .None }
+    let out: Vec<Line> = []
+    let here: u64 = 0
+    while here < body.len() {
+        if body.len() - here < LINE_HEAD { return .None }
+        let len = u32_at(body, here + 12).to_u64()
+        if len > body.len() - here - LINE_HEAD { return .None }
+        // slice: there are so many bytes.
+        let text = std.text.from_utf8_lossy(body[here + LINE_HEAD..here + LINE_HEAD + len])
+        out.push(Line { at: u64_at(body, here).to_i64(), step: u32_at(body, here + 8).to_i64(), text })
+        here += LINE_HEAD + len
+    }
+    if out.len() == f.count { .Some(out) } else { .None }
+}
+
+/// Goes through the headers of a file. Of the lines it reads only those of the last batch, which alone can be half
+/// written, or all of them if `full`.
+priv fn look_through(fd: std.os.Fd, path: str, job: i64, full: bool) -> Extent needs { std.sys.Fs } fails { Failure } {
+    let w = Window { path: path.clone(), size: 0, bytes: std.bytes.Bytes.new() }
+    let doing = "read a log"
+    w.size = std.sys.Fs.size(fd) catch { e => fail broken(doing, std.sys.io(e.kind, path)) }
+    let top = w.get(fd, 0, TOP) catch { e => fail broken(doing, e) }
+    let .Some(salt) = salt_in(top ?? [], job) else { fail Failure.Broken { reason: "$path is not the log of job $job, or its beginning is damaged." } }
+    let x = Extent { next: 0, end: TOP, is_torn: false, is_complete: false, damaged: 0, first_lost: -1, salt: salt.clone(), marks: [] }
+    // How it was before the last batch.
+    let (before, before_end, last): (i64, u64, Option<(Frame, u64)>) = (0, TOP, .None)
+    let is_last_sound = true
+    let at = TOP
+    try {
+        while at < w.size && !x.is_complete {
+            let .Some((f, place)) = frame_from(mut w, fd, salt, at)? else { break }
+            // With a batch behind it, this is damage and no crash.
+            if place != at || f.first != x.next || !is_last_sound { x.lose(if is_last_sound { x.next } else { before }) }
+            before = x.next
+            before_end = x.end
+            last = .Some((f, place))
+            is_last_sound = !full || lines_of(mut w, fd, salt, place, f)? is .Some(_)
+            add_mark(mut x, f.first, place)
+            x.next = std.num.max(x.next, f.first + f.count.to_i64())
+            at = place + HEAD + f.length
+            x.end = at
+            x.is_complete = f.kind == END
+        }
+        if last is .Some((f, place)) && !(lines_of(mut w, fd, salt, place, f)? is .Some(_)) {
+            x.next = before
+            x.end = before_end
+            x.marks.retain({ m => m.at < place })
+        }
+    } catch { e => fail broken(doing, e) }
+    x.is_torn = x.end < w.size
+    x
+}
+
+priv fn Extent.lose(mut x: Extent, first: i64) {
+    if x.damaged == 0 { x.first_lost = first }
+    x.damaged += 1
+}
+
+priv fn add_mark(mut x: Extent, first: i64, at: u64) {
+    if x.marks.is_empty() || at - x.marks[x.marks.len() - 1].at >= MARK_EVERY { x.marks.push(Mark { first, at }) }
+}
+
+/// Looks at a file without changing it, for backups and `doctor`. With `full` every line is read.
+pub fn examine(path: str, job: i64, full: bool) -> Extent needs { std.sys.Fs } fails { Failure } {
+    let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow) catch { e => fail broken("read a log", e) }
+    defer std.sys.Fs.close_quiet(move fd)
+    look_through(fd, path, job, full)?
+}

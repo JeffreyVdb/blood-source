@@ -1,0 +1,55 @@
+/// Ranges of subordinate ids: the numbers that the people inside of containers have on this machine.
+namespace bs.runner.setup
+
+/// The size that rootless Podman wants, for the usual 65,536 users of an image.
+pub const RANGE: u64 = 65_536
+
+/// Where to look: below what systemd gives to its own containers, and then above.
+priv const PLACES: [(u64, u64); 2] = [(100_000, 524_288), (1_879_048_192, 2_147_418_112)]
+
+@derive(Copy, Eq, Show)
+pub struct Range { pub first: u64, pub count: u64 }
+
+/// The lines of /etc/subuid or /etc/subgid as whose they are and which. Lines that nobody understands are left out by
+/// everybody who reads them.
+pub fn read_ranges(text: str) -> Vec<(str, Range)> {
+    let out: Vec<(str, Range)> = []
+    for line in text.split("\n") {
+        let parts = line.trim().split(":")
+        if parts.len() != 3 { continue }
+        let (.Some(first), .Some(count)) = (number_of(parts[1]), number_of(parts[2])) else { continue }
+        if count > 0 && (try first.checked_add(count)) is .Ok(_) { out.push((parts[0].clone(), Range { first, count })) }
+    }
+    out
+}
+
+priv fn number_of(text: str) -> Option<u64> { (try std.num.parse_u64(text)).ok() }
+
+/// The numbers of accounts or groups: the third field of each line.
+pub fn read_numbers(text: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for line in text.split("\n") {
+        let parts = line.split(":")
+        if parts.len() > 2 && number_of(parts[2]) is .Some(n) { out.push(n) }
+    }
+    out
+}
+
+/// The first free place for a range that touches none of `taken` and holds none of the accounts `used`.
+pub fn free_range(taken: Vec<Range>, used: Vec<u64>) -> Option<Range> {
+    for (from, to) in PLACES {
+        let first = from
+        while first + RANGE <= to {
+            // The end of what is in the way, or 0.
+            let after: u64 = 0
+            for t in taken { if t.first < first + RANGE && first < end_of(t) { after = std.num.max(after, end_of(t)) } }
+            for u in used { if u >= first && u < first + RANGE { after = std.num.max(after, u + 1) } }
+            if after == 0 { return .Some(Range { first, count: RANGE }) }
+            first = after
+        }
+    }
+    .None
+}
+
+/// The first number behind it. Those above 2^32 are no ids.
+priv fn end_of(r: Range) -> u64 { std.num.min(r.first.checked_add(r.count) ?? 4_294_967_296, 4_294_967_296) }

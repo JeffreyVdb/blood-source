@@ -3,7 +3,7 @@
 namespace bs.web
 
 /// The token of a job of `bob/$name` that is running.
-priv fn job_of(t: Town, name: str, may_write: bool, permissions: str) -> Who needs { csqlite.Sys, std.sys.Clock, bs.secrets.Secrets } fails { bs.accounts.Problem } {
+priv fn worker(t: Town, name: str, may_write: bool, permissions: str) -> Who needs { csqlite.Sys, std.sys.Clock, bs.secrets.Secrets } fails { bs.accounts.Problem } {
     provide { bs.store.Database(t.db) } {
         let id = bs.db.number(sql"SELECT id FROM repositories WHERE name = $name")?
         Who { header: "Authorization", value: "Bearer ${bs.fixtures.job(id, may_write, permissions)?.1}" }
@@ -37,6 +37,7 @@ priv fn elsewhere() -> Vec<(str, u16)> {
         ("GET /api/v1/user", 200), ("GET /api/v1/user/settings", 200), ("GET /api/blood-source/v1/session", 200), ("GET /api/blood-source/v1/page/user/settings", 200),
         // Its own repository and its own run, and nothing else.
         ("GET /api/v1/actions/run", 200),
+        ("POST /twirp/github.actions.results.api.v1.ArtifactService/CreateArtifact", 200), ("POST /twirp/github.actions.results.api.v1.ArtifactService/ListArtifacts", 200),
         ("GET /api/v1/user/repos", 200), ("GET /api/blood-source/v1/deleted-repositories", 200),
         // Lists of what belongs to the account: they are empty.
         ("GET /api/v1/user/projects", 200), ("GET /api/blood-source/v1/waiting", 200), ("GET /api/blood-source/v1/page/issues", 200),
@@ -50,7 +51,7 @@ priv fn elsewhere() -> Vec<(str, u16)> {
 
 /// Asks as jobs of `home` at all addresses about repositories, or about issues. Bob owns `other` too, and both are private.
 priv fn check_job(t: Town, home: str, other: str, about_issues: bool) needs { Machine } fails { bs.accounts.Problem, http.RouteConflict } {
-    let (writer, reader, nothing) = (job_of(t, home, true, "null")?, job_of(t, home, false, "null")?, job_of(t, home, true, "{}")?)
+    let (writer, reader, nothing) = (worker(t, home, true, "null")?, worker(t, home, false, "null")?, worker(t, home, true, "{}")?)
     let table = if about_issues { issue_decisions() } else { repository_decisions() }
     let wrong: Vec<str> = []
     for r in all_routes() {
@@ -110,7 +111,7 @@ test "a job is a stranger to accounts, organisations and the site" {
         defer bs.store.Store.close(move store)
         let v = settle_village(store.handle(), tmp.join("data")?)?
         let t = v.town
-        let job = job_of(t, "vault", true, "null")?
+        let job = worker(t, "vault", true, "null")?
         let table = decisions()
         let wrong: Vec<str> = []
         for r in all_routes() {

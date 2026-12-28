@@ -19,7 +19,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from accounts import run as accounts  # noqa: E402
-from git.world import World, environment, free_port  # noqa: E402
+from git.world import World, environment, reserve  # noqa: E402
 from hooks.steps import Play  # noqa: E402
 from programs import helper  # noqa: E402
 
@@ -75,7 +75,8 @@ class Forgejo(Host):
     name = "theirs"
 
     def __init__(self, image, home, receiver):
-        port = free_port()
+        self.held = reserve()
+        port = self.held.getsockname()[1]
         self.program = "gitea" if "/gitea" in image else "forgejo"
         self.box, self.receiver = f"bs-hooks-{secrets.token_hex(4)}", receiver
         settings = {
@@ -118,6 +119,7 @@ class Forgejo(Host):
         raise AssertionError("it cannot be restored there")
 
     def close(self):
+        self.held.close()
         subprocess.run(["podman", "rm", "-f", "-t", "1", self.box], stdout=subprocess.DEVNULL)
 
 
@@ -234,7 +236,7 @@ def main():
             accounts.BINARY = Path(helper("test_server"))
             w = World(top, people=PEOPLE, config=LOCAL, ssh=False)
             try:
-                w.start(BLOOD_SOURCE_TEST_PACE="600")
+                w.start(BS_TEST_PACE="600")
                 play = Play(Ours(w), receiver, top / "clone")
                 report(plain(play.all()), json.loads(kept.read_text()))
             finally:

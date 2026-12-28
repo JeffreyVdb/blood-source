@@ -1,0 +1,119 @@
+/// Loading the rules, and seeing whether they are there.
+namespace bs.runner.setup
+
+/// The addresses of the server at the moment.
+pub fn server_places(server: str) -> Vec<(str, u64)> needs { copenssl.Sys } {
+    let site = bs.cli.read_site(server) ?? return []
+    let found = copenssl.look_up(site.host, 10_000) ?? return []
+    [(ip.text(), site.port.to_u64()) for ip in found]
+}
+
+/// Reads the state of the machine and replaces the table. Only for root. Answers what has to be said about it.
+pub fn raise(n: Names) -> Vec<str> needs { Host, copenssl.Sys } fails { Trouble } {
+    let w = read_mark(n) ?? fail Trouble { what: "${n.mark()} is missing, so there is no runner called ${n.name} here" }
+    let account = account_of(n) ?? fail Trouble { what: "There is no account ${n.name}" }
+    let ids = range_of(n) ?? fail Trouble { what: "The account ${n.name} has no range of subordinate ids" }
+    let notes: Vec<str> = []
+    let servers = server_places(w.server)
+    if servers.is_empty() && w.server != "" { notes.push("The address of ${w.server} cannot be found. If it is in a private network, jobs and the runner cannot reach it until this unit is reloaded.") }
+    let (routers, devices) = read_routes(call("The routes of this machine cannot be read", ["ip", "-json", "route", "show", "table", "all"]) ?? "")
+    let (more, others) = read_routes(call("The routes of this machine cannot be read", ["ip", "-6", "-json", "route", "show", "table", "all"]) ?? "")
+    for r in more { if !routers.contains(r) { routers.push(r.clone()) } }
+    for d in others { if !devices.contains(d) { devices.push(d.clone()) } }
+    let f = Fence { table: n.table(), uid: account.uid, ids, servers, resolvers: read_resolvers(text_of("/etc/resolv.conf")), routers, devices, refuse: w.refuse.clone() }
+    let _ = call("The rules of the firewall cannot be loaded", ["nft", rules(f)])?
+    place_helpers(n, account)?
+    open_way(n, account)?
+    hold_jobs(n.group(), n.jobs(), false)
+    notes
+}
+
+/// Copies the two programs that give people inside of containers their ids, each with the one right that it needs. Done at every
+/// start, so that they are as new as those of the machine.
+priv fn place_helpers(n: Names, a: Account) needs { Host } fails { Trouble } {
+    // The numbers of CAP_SETUID and CAP_SETGID.
+    for (name, capability) in [("newuidmap", 7u32), ("newgidmap", 6u32)] {
+        let from = ""
+        for d in ["/usr/bin", "/bin", "/usr/sbin", "/usr/local/bin"] { if from == "" && is_there("$d/$name") { from = "$d/$name" } }
+        if from == "" { fail Trouble { what: "The program $name is missing" } }
+        let to = "${n.base()}/program/$name"
+        let _ = call("$name cannot be copied", ["install", "--mode=750", "--owner=0", "--group=${a.gid}", from.clone(), "$to.new"])?
+        let code = 0 - Sys.allow(c_text("$to.new"), capability)
+        if code != 0 { fail trouble_of("$name cannot get the right to give ids", std.sys.io_of(code, to)) }
+        if std.sys.Fs.exists("/sys/fs/selinux/enforce") ?? false { let _ = does(["chcon", "--reference=$from", "$to.new"]) }
+        std.sys.Fs.rename("$to.new", to) catch { e => fail trouble_of("$name cannot be copied", e) }
+    }
+}
+
+/// Lets the account move its own processes from the runner to the jobs. The kernel asks for that right on the group above both.
+priv fn open_way(n: Names, a: Account) needs { Host } fails { Trouble } {
+    if !is_there(n.group()) { return }
+    // The holder of the jobs has just been started.
+    for _ in 0..100u64 { if is_there(n.launch()) { break } else { std.sys.Clock.sleep(std.time.millis(100)) } }
+    if !is_there(n.launch()) { fail Trouble { what: "The group for jobs is not there: ${n.launch()}", next: "See: systemctl status ${n.jobs()}" } }
+    // The unit of the jobs did this when it started, but systemd takes it back when somebody changes that unit. If it does not
+    // work, the self-test says so.
+    for c in ["cpu", "memory", "pids", "io"] { let _ = try write_control("${n.group()}/${n.jobs()}/cgroup.subtree_control", "+$c") }
+    give("${n.group()}/cgroup.procs", a.uid, a.gid, 420)?
+}
+
+/// Stops all jobs where they are, or lets them go on. The runner does the first when its rules are gone, and [[raise]] the second.
+/// `group` is the slice, `unit` the one that holds the jobs.
+priv fn hold_jobs(group: str, unit: str, stop: bool) needs { std.sys.Fs } {
+    for e in std.sys.Fs.list("$group/$unit") ?? [] {
+        // Not the holder: it does nothing. The files here are not directories, and have no such file in them.
+        if e.name != "holder" { let _ = try write_control("$group/$unit/${e.name}/cgroup.freeze", if stop { "1" } else { "0" }) }
+    }
+}
+
+/// For the runner: whether its rules are still there. If not, it stops all jobs before they can use that. `launch` is
+/// [[Names.launch]], which the service has in a variable.
+pub fn is_guarded(launch: str) -> bool needs { Sys, std.sys.Fs } {
+    if is_fenced() { return true }
+    let parts = launch.split("/")
+    if parts.len() > 2 { hold_jobs(std.text.join([parts[i].clone() for i in 0..parts.len() - 2], "/"), parts[parts.len() - 2], true) }
+    false
+}
+
+/// Moves this process to the jobs. What it starts goes with it.
+pub fn enter(n: Names) needs { std.sys.Fs } fails { Trouble } {
+    write_control("${n.launch()}/cgroup.procs", "0") catch { e => fail trouble_of("The group for jobs cannot be entered", e) }
+}
+
+/// How a place answers to this process.
+@derive(Copy, Eq, Show)
+pub enum Way {
+    /// The rules refuse it.
+    Refused,
+    /// There is no way there anyway.
+    None,
+    /// Nothing stops it.
+    Open,
+}
+
+// The last is ENETDOWN, which the library has no name for.
+priv const NOWHERE: [i32; 6] = [std.os.ENETUNREACH, std.os.EHOSTUNREACH, std.os.EAFNOSUPPORT, std.os.EADDRNOTAVAIL, std.os.EINVAL, 100]
+
+/// Sends one datagram that nobody waits for, to the port "discard" unless another is named.
+pub fn way_to(address: str, port: u32 = 9) -> Way needs { Sys } {
+    let code = 0 - Sys.send(c_text(address), port, std.bytes.of_str("?"))
+    if code == std.os.EPERM || code == std.os.EACCES { .Refused } else if NOWHERE.any({ e => e == code }) { .None } else { .Open }
+}
+
+/// One address of each kind that jobs must not reach.
+priv const SAMPLES: [str; 14] = [
+    "127.0.0.1", "10.0.0.1", "100.64.0.1", "100.100.100.100", "169.254.169.254", "172.16.0.1", "192.168.0.1", "224.0.0.1",
+    "::1", "fd00::1", "fd7a:115c:a1e0::53", "::ffff:127.0.0.1", "64:ff9b::a00:1", "2002:a00:1::1",
+]
+
+/// Whether this process, which has to be one of the account, is kept in. It costs a few calls of the system, and the runner
+/// asks before every job and every second: a firewall that is loaded again removes the rules of others.
+pub fn is_fenced() -> bool needs { Sys } { way_to("127.0.0.1") == .Refused && way_to("169.254.169.254") != .Open && way_to("10.0.0.1") != .Open }
+
+/// What of the network is open to this process and must not be.
+pub fn holes() -> Vec<str> needs { Host } {
+    let out: Vec<str> = []
+    for s in SAMPLES { if way_to(s) == .Open { out.push(s.clone()) } }
+    for (_, address) in own_addresses() { if way_to(address) == .Open && !out.contains(address) { out.push(address.clone()) } }
+    out
+}

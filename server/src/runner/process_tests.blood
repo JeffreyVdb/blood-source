@@ -1,0 +1,61 @@
+namespace bs.runner
+
+bundle Real = { std.sys.Host, std.os.Libc, Sys }
+
+fn sh(script: str, input: str) -> Program { Program { words: ["/bin/sh", "-c", script.clone()], env: ["PATH=/usr/bin:/bin", "A=b"], input: std.bytes.Bytes.from_vec(std.bytes.of_str(input)) } }
+
+test "a program gets its input and environment, and nothing else" {
+    provide { Real } {
+        let o = run_program(sh("cat; env | sort | grep -v ^PWD | grep -v ^_ | grep -v ^SHLVL; pwd; echo bad >&2; ls /proc/self/fd | wc -l; exit 3", "in\n"), 20_000, 1_000_000)?
+        // The last descriptor is the one that ls has open itself.
+        assert o.text() == "in\nA=b\nPATH=/usr/bin:/bin\n/\n4"
+        assert o.code == 3 && o.errors == "bad"
+    }
+}
+
+test "a large input and a large output do not wait for each other" {
+    provide { Real } {
+        let o = run_program(sh("cat", "0123456789".repeat(300_000)), 20_000, 10_000_000)?
+        assert o.code == 0 && o.output.len() == 3_000_000
+    }
+}
+
+test "what a program leaves running does not hold it up" {
+    provide { Real } {
+        let began = now_ms()
+        let o = run_program(sh("sleep 25 & echo done", ""), 20_000, 1000)?
+        assert o.code == 0 && o.text() == "done" && now_ms() - began < 20_000
+    }
+}
+
+test "a program that takes too long or prints too much is ended" {
+    provide { Real } {
+        let late = run_program(sh("echo x; sleep 100", ""), 300, 1000)?
+        assert late.is_late && late.code == 265
+        let loud = run_program(sh("while :; do echo xxxxxxxxxxxxxxxx; done", ""), 20_000, 100_000)?
+        assert !loud.is_late && loud.code == 265
+        assert (try run_program(Program { words: ["/nowhere/at/all"], env: [] }, 1000, 10)).is_err()
+    }
+}
+
+test "files are opened below a directory and nowhere else" {
+    provide { Real } {
+        let t = std.r#test.TempDir.with_prefix("runner")?
+        defer t.close() ?? ()
+        let root = t.path().clone()
+        std.sys.write_text("$root/outside", "secret")?
+        std.sys.Fs.make_dir_all("$root/in/deep")?
+        std.sys.write_text("$root/in/deep/file", "text")?
+        for (link, to) in [("up", "../outside"), ("abs", "/etc/passwd"), ("near", "deep/file"), ("dir", "..")] { std.sys.Fs.symlink(to, "$root/in/$link")? }
+        let _ = run_program(sh("mkfifo $root/in/pipe", ""), 10_000, 100)?
+        assert read_below("$root/in", "deep/file", 100, true)? == "text"
+        assert read_below("$root/in", "near", 100, true)? == "text"
+        assert (try read_below("$root/in", "near", 100, false)).is_err()
+        for path in ["up", "abs", "../outside", "dir/outside", "$root/outside", "pipe", "deep", "none", ""] { assert (try read_below("$root/in", path, 100, true)).is_err() }
+        assert (try read_below("$root/in", "deep/file", 3, true)).is_err()
+        write_new("$root/in", "new", "x", 420)?
+        assert (try write_new("$root/in", "new", "y", 420)).is_err()
+        assert (try write_new("$root/in", "up", "y", 420)).is_err()
+        assert std.sys.Fs.read_text("$root/outside")? == "secret"
+    }
+}

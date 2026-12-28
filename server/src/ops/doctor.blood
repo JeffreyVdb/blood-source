@@ -72,6 +72,7 @@ pub fn examine(p: Patient) -> Examination needs { Machine, copenssl.Sys } {
             check_worker(l, running),
             look_at_large_files(l, p.full),
             check_all_repositories(p, l, running, if git is .Ok(found) { .Some(found.clone()) } else { .None }),
+            check_job_files(p, l, running),
         ] {
             findings.append_move(found.clone())
         }

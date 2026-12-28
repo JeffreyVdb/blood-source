@@ -104,7 +104,7 @@ describe("switching branches", { concurrency: 4 }, () => {
     await page.goBack();
     await page.locator(".tree a", { hasText: "circuit.blood" }).waitFor();
     held.go();
-    await page.waitForTimeout(500);
+    await page._waitQuiet();
     assert.equal(
       new URL(page.url()).pathname,
       "/ada/showcase/src/branch/main/src",
@@ -230,7 +230,7 @@ describe("small things", { concurrency: 4 }, () => {
     await button(page, "Save").click();
     await says(page, "The settings are saved.");
     await page.locator("a.wordmark").click();
-    await page.waitForTimeout(300);
+    await held.asked;
     assert.equal(await page.getByText("All valves, by size").count(), 0);
     held.go();
     await says(page, "Sorted by colour");

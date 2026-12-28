@@ -1,0 +1,202 @@
+/// What jobs print: runners bring lines, and people read them.
+namespace bs.web.logs
+
+priv const APPEND: u32 = 1
+priv const DOWNLOAD: u32 = 2
+priv const LINES: u32 = 3
+
+/// Ten thousand lines, or fewer long ones, with every character escaped.
+priv const MOST_SENT: u64 = 4_194_304
+/// How many lines one answer in JSON has, if nobody says.
+priv const USUAL_LINES: u64 = 1000
+priv const MOST_LINES: u64 = 10_000
+/// How long somebody can wait for the next line.
+priv const LONGEST_WAIT_S: i64 = 25
+/// Whoever finds no place to wait comes again after this.
+priv const AGAIN_MS: i64 = 3000
+
+pub fn routes() -> Vec<bs.web.Route> {
+    let one = "/api/v1/repos/{owner}/{repo}/actions/jobs/{job}/logs"
+    [
+        bs.web.Route { method: .Post, path: "/api/blood-source/v1/runner/jobs/{id}/lines", id: APPEND, policy: http.RoutePolicy { max_body: .Some(MOST_SENT) } },
+        bs.web.Route { method: .Get, path: one, id: DOWNLOAD },
+        bs.web.Route { method: .Get, path: "/api/blood-source/v1/repos/{owner}/{repo}/actions/jobs/{job}/lines", id: LINES },
+    ]
+}
+
+pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    match id {
+        APPEND => append(mut call)?,
+        DOWNLOAD => download(mut call)?,
+        LINES => lines(mut call)?,
+        _ => (),
+    }
+}
+
+/// `[time, step, "text"]` for each line.
+@derive(std.Json)
+priv struct Batch { first: i64, lines: Vec<Vec<std.json.Value>> }
+
+@derive(Copy, std.Json)
+priv struct Stored { next: i64, cancel: bool }
+
+priv fn append(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal } {
+    let (secret, id) = (bs.web.runner.bearer(call)?, bs.web.number(call, "id")?)
+    if !bs.web.from_work(try bs.runs.Desk.is_token_of(secret, id))? { fail bs.web.refuse(401, .BadCredentials) }
+    let job = bs.web.from_work(try bs.runs.Desk.told_by(secret))? ?? fail bs.web.refuse(409, .JobDone)
+    let sent = bs.web.read_large_json<Batch>(mut call, MOST_SENT)?
+    let next = from_logs(try bs.logs.Logs.append(job, sent.first, read_batch(sent.lines)?))?
+    if !sent.lines.is_empty() { bs.store.Bell.ring(bs.store.NEW_LINES) }
+    bs.web.reply_json(mut call, 200, Stored { next, cancel: bs.web.from_work(try bs.logs.Records.is_cancelled(job))? })?
+}
+
+priv fn read_batch(sent: Vec<Vec<std.json.Value>>) -> Vec<bs.logs.Line> fails { bs.web.Refusal } {
+    let out: Vec<bs.logs.Line> = []
+    for l in sent {
+        if l.len() != 3 || !(l[2] is .Str { .. }) { fail bs.web.refuse(422, .BadBody) }
+        let (at, step) = (l[0].as_i64() ?? fail bs.web.refuse(422, .BadBody), l[1].as_i64() ?? fail bs.web.refuse(422, .BadBody))
+        out.push(bs.logs.Line { at, step, text: l[2].as_str() ?? "" })
+    }
+    out
+}
+
+pub fn from_logs<T>(move r: Result<T, bs.logs.Failure>) -> T fails { bs.web.Refusal } {
+    match move r {
+        .Ok(value) => value,
+        .Err(e) => fail match e {
+            .Gap { want } => bs.web.refuse(409, .LogGap { want }),
+            .Complete => bs.web.refuse(409, .LogComplete),
+            .Full => bs.web.refuse(413, .LogFull),
+            .Bad => bs.web.refuse(422, .BadBody),
+            .Broken { reason } => bs.web.broken(reason),
+        },
+    }
+}
+
+/// The job of the address, for whoever may read the repository. Its log may have been deleted, and that is said only here.
+priv fn owner_of(call: httpd.Call) -> bs.logs.Owner needs { bs.web.Services } fails { bs.web.Refusal, bs.accounts.Problem } {
+    let at = bs.web.repository_at(call, .ReadRepository)?
+    let owner = bs.web.from_work(try bs.logs.Records.owner(at.who, at.it.id, bs.web.number(call, "job")?, count_in(call, "attempt")))?
+    if owner.is_gone { fail bs.web.refuse(410, .LogGone) }
+    owner
+}
+
+/// A number from 0 on in the query, if there is one.
+priv fn count_in(call: httpd.Call, name: str) -> Option<i64> {
+    let n = std.num.parse_i64(call.query(name) ?? "") ?? return .None
+    if n >= 0 { .Some(n) } else { .None }
+}
+
+/// Which lines somebody wants.
+@derive(Copy)
+priv struct Wanted { from: i64, step: Option<i64>, end: Option<i64> }
+
+priv fn wanted_lines(call: httpd.Call, job: i64) -> Wanted needs { bs.web.Services } fails { bs.web.Refusal } {
+    let w = Wanted { from: count_in(call, "from") ?? 0, step: count_in(call, "step"), end: .None }
+    if count_in(call, "tail") is .Some(n) {
+        w.from = std.num.max(w.from, from_logs(try bs.logs.tail(job, n))?)
+    }
+    if w.step is .Some(n) && bs.web.from_work(try bs.logs.Records.step(job, n))? is .Some(span) {
+        // This only spares reading the rest. Which line belongs to a step, the line itself says.
+        w.from = std.num.max(w.from, span.first)
+        if span.is_done { w.end = .Some(std.i64.saturating_add(span.first, std.num.max(span.lines, 0))) }
+    }
+    w
+}
+
+/// The log as text, or as one JSON object for each line.
+priv fn download(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    call.move_to(.Download)?
+    let job = owner_of(call)?.job
+    bs.logs.Logs.hold(job)
+    defer bs.logs.Logs.release(job)
+    let w = wanted_lines(call, job)?
+    if from_logs(try bs.logs.Logs.state(job))? is .None { fail bs.web.missing() }
+    let is_json = (call.query("format") ?? "") == "ndjson"
+    let find = call.query("q") ?? ""
+    let folds = bs.web.flag(call, "qi", false)
+    if folds { find = std.text.ascii_lower_str(find) }
+    // Before the reply begins, so that a log that cannot be read is an error and no empty file.
+    let piece = from_logs(try bs.logs.Logs.read(job, w.from, bs.logs.MOST_IN_BATCH, w.step))?
+    let headers = http.HeaderBuf.new()
+    let _ = headers.set("Content-Type", if is_json { "application/x-ndjson" } else { "text/plain; charset=utf-8" })
+    let _ = headers.set("Content-Security-Policy", bs.web.NOTHING_RUNS)
+    let _ = headers.set("Content-Disposition", bs.web.disposition("attachment", std.bytes.of_str(if is_json { "job-$job.ndjson" } else { "job-$job.txt" })))
+    call.start(200, headers)?
+    if call.method() is .Head { return }
+    let expected = w.from
+    loop {
+        let out = std.bytes.Bytes.new()
+        for n in piece.lines {
+            if w.end is .Some(end) && n.number >= end { break }
+            // Between lines of one step others can be missing.
+            if w.step is .None && n.number > expected && !is_json { out.push_str(if n.number == expected + 1 { "[line $expected is damaged]\n" } else { "[lines $expected to ${n.number - 1} are damaged]\n" }) }
+            expected = n.number + 1
+            let text = bs.logs.plain(n.line.text)
+            if find != "" && !(if folds { std.text.ascii_lower_str(text) } else { text.clone() }).contains(find) { continue }
+            if is_json { out.push_str(std.json.encode(Ndjson { time: time_of(n.line.at), content: text })) } else { out.push_str("${time_of(n.line.at)} $text") }
+            out.push_byte('\n')
+        }
+        if !out.is_empty() { call.write(out)? }
+        if piece.is_end || (w.end is .Some(end) && piece.next >= end) { return }
+        piece = bs.logs.Logs.read(job, piece.next, bs.logs.MOST_IN_BATCH, w.step) catch {
+            e => {
+                // The reply has begun. It is cut, so that nobody takes a part for all of it.
+                let reason = "$e"
+                std.Log.log(.Error, "http", "a log could not be sent whole", [.Str("reason", reason), .Str("request_id", call.reply_header(bs.web.REQUEST_ID) ?? "")])
+                fail httpd.Error.Misuse
+            },
+        }
+    }
+}
+
+@derive(std.Json)
+priv struct Ndjson { time: str, content: str }
+
+priv fn time_of(ms: i64) -> str { std.time.format_rfc3339(std.time.Timestamp { ns: std.num.clamp(ms, 0, LAST_NS / 1_000_000) * 1_000_000 }) }
+/// The last moment that fits into nanoseconds since 1970, in 2262. A runner can send any number.
+priv const LAST_NS: i64 = 9_223_372_036_000_000_000
+
+@derive(std.Json)
+priv struct OneLine {
+    number: i64,
+    /// In milliseconds since 1970.
+    time: i64,
+    step: i64,
+    /// With sequences for colours, and no others.
+    text: str,
+}
+
+@derive(std.Json)
+priv struct Lines {
+    lines: Vec<OneLine>,
+    /// Ask from here on the next time.
+    next: i64,
+    /// Nothing comes any more.
+    is_complete: bool,
+    /// So many milliseconds to wait before asking again. 0 is at once.
+    again_ms: i64,
+}
+
+/// Some lines, for following a log: ask again with `from` as the last answer said. `wait` holds the answer back until
+/// there is something, for so many seconds at most.
+priv fn lines(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let wait = std.num.min(count_in(call, "wait") ?? 0, LONGEST_WAIT_S)
+    if wait > 0 && bs.web.Watching.has_place(bs.web.client_of(call).address) { call.move_to(.Waiting)? }
+    let owner = owner_of(call)?
+    let w = wanted_lines(call, owner.job)?
+    let most = std.num.clamp((count_in(call, "limit") ?? USUAL_LINES.to_i64()).to_u64(), 1, MOST_LINES)
+    // Before looking at the log: then the end of the job is never seen without its last lines.
+    let is_done = owner.is_done
+    let again_ms: i64 = 0
+    if wait > 0 && !is_done {
+        match bs.web.wait_for_lines(owner.job, w.from, wait * 1000, mut call) {
+            .NoPlace => { again_ms = AGAIN_MS },
+            _ => { is_done = bs.web.from_work(try bs.logs.Records.is_done(owner.job))? },
+        }
+    }
+    let piece = from_logs(try bs.logs.Logs.read(owner.job, w.from, most, w.step))?
+    let out: Vec<OneLine> = []
+    for n in piece.lines { out.push(OneLine { number: n.number, time: n.line.at, step: n.line.step, text: bs.logs.coloured(n.line.text) }) }
+    bs.web.reply_json(mut call, 200, Lines { lines: out, next: piece.next, is_complete: piece.is_end && (piece.is_complete || is_done), again_ms })?
+}

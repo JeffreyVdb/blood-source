@@ -1,0 +1,13 @@
+/// The job that sent a request to an address for artifacts.
+namespace bs.web
+
+/// The running job whose token the request has, also in the form that docs/ACTIONS.md has for `ACTIONS_RUNTIME_TOKEN`:
+/// three parts with dots between them, of which the last one is the token.
+pub fn job_of(call: httpd.Call) -> Option<bs.artifacts.Job> needs { bs.runs.Desk } fails { Refusal } {
+    if call.header_count("Authorization") != 1 { return .None }
+    let .Some(.Token { secret }) = read_authorization(call.header("Authorization") ?? "", "") else { return .None }
+    let parts = secret.split(".")
+    // Whatever stands before the last dot is never looked at: anybody can write it.
+    if parts.len() != 1 && parts.len() != 3 { return .None }
+    from_work(try bs.runs.Desk.holder(parts[parts.len() - 1]))?
+}

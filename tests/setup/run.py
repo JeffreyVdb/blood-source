@@ -23,6 +23,10 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tests"))
+from programs import helper  # noqa: E402
+import waiting  # noqa: E402
+
 BINARY = ROOT / "build" / "blood-source"
 API = "/api/blood-source/v1/"
 PASSWORD = "correct horse battery"
@@ -45,11 +49,13 @@ class Reply:
 class Server:
     """A running server on the directory `data`."""
 
-    def __init__(self, data, *options, level="trace", ready='"msg":"listening"'):
+    def __init__(self, data, *options, level="trace", clock=None, ready='"msg":"listening"'):
+        self.data = data
         self.lines, self.changed = [], threading.Condition()
+        program = helper("test_server") if clock else str(BINARY)
         self.process = subprocess.Popen(
-            [str(BINARY), "serve", "--data", str(data), "--listen", "127.0.0.1:0", "--log-format", "json", "--log-level", level, *options],
-            env={}, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, encoding="utf-8")
+            [program, "serve", "--data", str(data), "--listen", "127.0.0.1:0", "--log-format", "json", "--log-level", level, *options],
+            env={"BS_TEST_CLOCK": str(clock)} if clock else {}, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, encoding="utf-8")
         self.reader = threading.Thread(target=self._read, daemon=True)
         self.reader.start()
         try:
@@ -78,7 +84,7 @@ class Server:
                     if line and text in line:
                         return json.loads(line)
                 if None in self.lines or not self.changed.wait(end - time.monotonic()):
-                    raise AssertionError(f"no {text} in the log:\n" + self.log())
+                    raise AssertionError(f"no {text} in the log:\n{self.log()}\n{waiting.state(self.data, self.process)}")
 
     def log(self):
         return "".join(line for line in self.lines if line)
@@ -338,7 +344,11 @@ class Setup(unittest.TestCase):
         self.assertGreater(log.count('"msg":"request"'), 15)
 
     def test_wrong_codes_are_limited(self):
-        s = self.serve()
+        # The first wait lasts one second, even when the 150 other requests take longer.
+        clock = self.dir / "clock"
+        now = time.time_ns() // 1_000_000
+        clock.write_text(f"={now}")
+        s = self.serve(clock=clock)
         (code,) = s.codes()
         here, neighbour = {"X_Forwarded_For": "2001:db8:1:1::1"}, {"X_Forwarded_For": "2001:db8:1:1::2"}
         replies = together(*[lambda: s.create(WRONG, **here).status] * 20)
@@ -354,7 +364,8 @@ class Setup(unittest.TestCase):
         self.assertEqual(s.create(WRONG, X_Forwarded_For="198.51.7.7").status, 429)
         self.assertEqual(s.create(code, "setup", X_Forwarded_For="203.0.113.9").code(), "name-reserved")
         # Whoever waits gets in afterwards.
-        time.sleep(1.1)
+        clock.with_suffix(".new").write_text(f"={now + 1100}")
+        clock.with_suffix(".new").replace(clock)
         r = s.create(WRONG, X_Forwarded_For="198.51.7.7")
         self.assertEqual(r.status, 403)
         self.assertEqual(s.create(code, X_Forwarded_For="203.0.113.9").status, 201)
@@ -517,7 +528,7 @@ def main():
         return test, result, time.monotonic() - began
 
     failed = 0
-    with concurrent.futures.ThreadPoolExecutor(min(len(tests), 12, os.cpu_count() or 4)) as pool:
+    with concurrent.futures.ThreadPoolExecutor(min(len(tests), 12, len(os.sched_getaffinity(0)))) as pool:
         for job in concurrent.futures.as_completed([pool.submit(one, test) for test in tests]):
             test, result, seconds = job.result()
             problems = [text for _, text in result.errors + result.failures]

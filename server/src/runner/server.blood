@@ -1,0 +1,80 @@
+/// Asking the server, over HTTPS. Every request can be sent twice without harm: docs/ACTIONS.md says why.
+namespace bs.runner
+
+priv const API: str = "/api/blood-source/v1/runner"
+
+/// The server, and as whom to ask it.
+pub struct Server { pub site: bs.cli.Site, pub ca_file: Option<str>, pub token: str }
+
+/// How a request went.
+@derive(Eq, Show)
+pub enum Answer {
+    /// The status is 200 to 299.
+    Good { status: u64, body: str, wait_ms: u64 },
+    /// The server says no, and means it: the job is over, or this runner is not wanted. Asking again is of no use.
+    No { status: u64, body: str },
+    /// It is away, too busy, or something on the way answered in its place.
+    Away { why: str, wait_ms: u64 },
+}
+
+pub fn Server.new(c: Config, token: str) -> Server fails { Trouble } {
+    let site = bs.cli.read_site(c.server) ?? fail Trouble { what: "${c.server} is no address of a server" }
+    Server { site, ca_file: c.ca_file.clone(), token: token.clone() }
+}
+
+pub fn Server.post(s: Server, path: str, body: str, limit_ms: u32) -> Answer needs { copenssl.Sys } {
+    let request = copenssl.Request {
+        method: .Post, secure: !s.site.is_plain, host: s.site.host.clone(), port: s.site.port, target: "${s.site.path}$API/$path",
+        headers: [("Authorization", "Bearer ${s.token}"), ("Content-Type", "application/json"), ("User-Agent", "blood-source-runner")], body: body.clone(),
+    }
+    let limits = copenssl.Limits { time_ms: limit_ms, connect_ms: 10_000, max_body: MOST_GIVEN }
+    let r = copenssl.send(request, s.ca_file, limits) catch { e => return .Away { why: bs.system.without_hazards(e.why), wait_ms: 0 } }
+    let text = std.text.from_utf8_lossy(r.body)
+    let asked: Option<u64> = if r.header("retry-after") is .Some(t) { try std.num.parse_u64(t) } else { .None }
+    let wait_ms = std.num.min<u64>(asked ?? 0, 600) * 1000
+    if r.status >= 200 && r.status < 300 { return .Good { status: r.status, body: text, wait_ms } }
+    // Only our own server says no in our own words. A proxy whose server is away answers 404 or 403 at times,
+    // and that must not end a job.
+    let is_no = match r.status { 400 | 401 | 403 | 404 | 409 | 410 | 413 | 422 => true, _ => false }
+    if is_no && has_code(text) { return .No { status: r.status, body: text } }
+    .Away { why: "it answered ${r.status}", wait_ms }
+}
+
+priv fn has_code(text: str) -> bool {
+    let c = std.json.Cursor.new(std.bytes.of_str(text))
+    let code: Option<Option<str>> = try c.opt_str("code")
+    code is .Some(.Some(_))
+}
+
+/// A number or a yes in an answer.
+pub fn number_in(body: str, name: str) -> Option<u64> {
+    let c = std.json.Cursor.new(std.bytes.of_str(body))
+    let found: Option<Option<u64>> = try c.opt_u64(name)
+    found ?? .None
+}
+/// Which line the server wants next, if it says that some are missing.
+pub fn wanted_in(body: str) -> Option<u64> {
+    let v: Option<workflow.Value> = try workflow.from_json(body)
+    if v is .Some(all) && all.get("values") is .Some(values) { whole(values.get("want")) } else { .None }
+}
+pub fn text_of(body: str, name: str) -> str {
+    let v: Option<workflow.Value> = try workflow.from_json(body)
+    if v is .Some(all) { text_in(all, name) } else { "" }
+}
+pub fn yes_in(body: str, name: str) -> bool {
+    let c = std.json.Cursor.new(std.bytes.of_str(body))
+    let found: Option<Option<bool>> = try c.opt_bool(name)
+    (found ?? .None) ?? false
+}
+
+/// How long to wait before asking again: longer each time, up to `most_ms`, and never at the same moment as all other runners.
+pub struct Patience { priv next_ms: u64 = 1000 }
+
+pub fn Patience.new() -> Patience { Patience {} }
+pub fn Patience.wait_ms(mut p: Patience, asked_ms: u64, most_ms: u64) -> u64 needs { std.sys.Random } {
+    let now = p.next_ms
+    p.next_ms = std.num.min(now * 2, most_ms)
+    let spread = std.rand.below(now / 2 + 1) ?? 0
+    std.num.max(asked_ms, now / 2 + spread)
+}
+pub fn Patience.reset(mut p: Patience) { p.next_ms = 1000 }

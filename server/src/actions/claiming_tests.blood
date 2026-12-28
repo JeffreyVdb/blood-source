@@ -151,8 +151,16 @@ test "a run ends when nobody stands behind it any more" {
             // To be trusted is for merge requests, and is less than what a push takes.
             let _ = bs.work.run(sql"INSERT INTO action_trust (repository_id, account_id, created_at) VALUES (${c.repository}, ${c.bob}, 1)")?
             assert is_known_in(c.repository, c.bob)?
+            // Nor is it enough for a branch of the repository itself, which has secrets. For what comes from outside it is.
+            for (event, outside, is_enough) in [("pull_request", 0i64, false), ("pull_request_comment", 0, false), ("pull_request", 1, true), ("issues", 0, true)] {
+                let _ = bs.work.run(sql"UPDATE runs SET event = $event, is_outside = $outside WHERE id = ${p.run}")?
+                assert counts(p.job)? == is_enough
+            }
+            let _ = bs.work.run(sql"UPDATE runs SET event = 'push', is_outside = 0 WHERE id = ${p.run}")?
             assert !counts(p.job)? && beat(p.job)?
-            finish(p.job, .Failure, "", [], 0)?
+            // It ended well in the same moment, and that no longer counts. Saying it again is no mistake.
+            for _ in 0..2 { finish(p.job, .Success, "", [], 0)? }
+            assert bs.work.number(sql"SELECT count(*) FROM jobs WHERE id = ${p.job} AND result = 'cancelled'")? == 1
             // What waits is not begun, and does not wait for ever.
             assert claimed(r, "2")? is .None
             drive()?
@@ -184,6 +192,27 @@ test "a run ends when nobody stands behind it any more" {
             // A stranger who may not even read any more.
             let _ = bs.work.run(sql"UPDATE repositories SET is_private = 1 WHERE id = ${c.repository}")?
             assert !is_backed(run)?
+        }
+    }
+}
+
+test "a job that lost its rights before its runner heard of it is over at once" {
+    provide { Props, csqlite.Open("", .{ access: .Memory }) } {
+        provide { Shelf(stock("on: push\njobs: {a: {runs-on: linux, steps: [{run: x}]}}\n")) } {
+            let c = furnish()?
+            let _ = begun(c)?
+            let r = add_runner("", 0, "[\"linux\"]")?
+            let p = claimed(r, "1")? ?? fail bs.work.Failure.NotFound
+            for _ in 0..2 { take_back(p.job)? }
+            assert load_job(p.job)? is .Some(j) && is_over(j)
+            assert bs.work.number(sql"SELECT count(*) FROM jobs WHERE id = ${p.job} AND result = 'cancelled'")? == 1
+            // One that its machine began is not taken back: it says itself how it ends.
+            let _ = begun(c)?
+            drive()?
+            let q = claimed(r, "2")? ?? fail bs.work.Failure.NotFound
+            let _ = start(q.job)?
+            take_back(q.job)?
+            assert load_job(q.job)? is .Some(k) && !is_over(k)
         }
     }
 }

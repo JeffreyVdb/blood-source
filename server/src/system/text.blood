@@ -91,12 +91,14 @@ pub fn visible_line(text: str) -> str {
 /// The spaces of Unicode besides U+0020.
 priv fn is_space(c: u32) -> bool { c == 0xa0 || c == 0x1680 || (c >= 0x2000 && c <= 0x200a) || c == 0x202f || c == 0x205f || c == 0x3000 || c == 0x2800 }
 
-/// What Unicode calls ignorable by default, the fillers of Hangul, and other spaces.
+/// What Unicode calls ignorable by default, all of its category Cf (format), the fillers of Hangul, and other spaces.
 priv fn is_invisible(c: u32) -> bool {
     if c < 0xa0 { return false }
-    is_space(c) || c == 0xad || c == 0x34f || c == 0x61c || c == 0x115f || c == 0x1160 || c == 0x17b4 || c == 0x17b5 || (c >= 0x180b && c <= 0x180f)
+    is_space(c) || c == 0xad || c == 0x34f || (c >= 0x600 && c <= 0x605) || c == 0x61c || c == 0x6dd || c == 0x70f || c == 0x890 || c == 0x891 || c == 0x8e2
+        || c == 0x115f || c == 0x1160 || c == 0x17b4 || c == 0x17b5 || (c >= 0x180b && c <= 0x180f)
         || (c >= 0x200b && c <= 0x200f) || (c >= 0x2028 && c <= 0x202e) || (c >= 0x2060 && c <= 0x206f) || c == 0x3164 || (c >= 0xfe00 && c <= 0xfe0f)
-        || c == 0xfeff || c == 0xffa0 || (c >= 0xfff0 && c <= 0xfffb) || (c >= 0x1bca0 && c <= 0x1bca3) || (c >= 0x1d173 && c <= 0x1d17a) || (c >= 0xe0000 && c <= 0xe0fff)
+        || c == 0xfeff || c == 0xffa0 || (c >= 0xfff0 && c <= 0xfffb) || c == 0x110bd || c == 0x110cd
+        || (c >= 0x13430 && c <= 0x1343f) || (c >= 0x1bca0 && c <= 0x1bca3) || (c >= 0x1d173 && c <= 0x1d17a) || (c >= 0xe0000 && c <= 0xe0fff)
 }
 
 /// The beginning of `text`, at most `most` bytes, without a character that would be cut in two. Use it for all
